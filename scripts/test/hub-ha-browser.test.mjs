@@ -168,7 +168,7 @@ test("Warm add/probe cancellation/failure blocking, Cold schedule history preser
   // Reachable probe enables Save, live sanitized command template never shows a real token
   await page.fill("#warm-form-url", "https://standby-north.example.com");
   const cmdText = await page.locator("#warm-cmd-text").textContent();
-  assert.ok(cmdText.includes("--advertise https://standby-north.example.com --token <STANDBY_TOKEN>"));
+  assert.ok(cmdText.includes("--advertise https://standby-north.example.com --ha-token <HA_PEER_TOKEN>"));
   await page.locator("#warm-probe-btn").click();
   await page.locator("#warm-probe-res.ok").waitFor({ state: "visible" });
   await page.locator("#warm-save-btn").click();
@@ -277,7 +277,7 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   assert.ok(m390.saveH >= 44, `390 mobile save button >=44px (got ${m390.saveH})`);
   assert.ok(m390.inputFS >= 16, `390 mobile input font-size >=16px (got ${m390.inputFS})`);
 
-  // 5. Outage recovery shell (4-step out-of-band cold start guide)
+  // 5. Outage recovery shell (4-step out-of-band cold start guide + direct standby outage-promote)
   const pOutage = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=outage&clean#/devices/connect");
   await pOutage.locator("#ha-recovery-shell:not([hidden])").waitFor({ state: "visible" });
   const outageInfo = await pOutage.evaluate(() => {
@@ -293,4 +293,16 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   });
   assert.equal(outageInfo.visible, true, "outage recovery shell is visible");
   assert.equal(outageInfo.steps, 4, `outage recovery shell lists 4-step out-of-band cold guide (got ${outageInfo.steps})`);
+
+  // P1-5: Promoting during primary outage calls standby's direct /api/ha/outage-promote endpoint (never dead primary)
+  await pOutage.locator('[data-ha-act="rec-promote"]').click();
+  await pOutage.locator("#ask[open]").waitFor({ state: "visible" });
+  await pOutage.locator("#ask-ok").click();
+  await pOutage.locator("#ha-rec-open-standby").waitFor({ state: "visible" });
+  const promoted = await pOutage.evaluate(() => ({
+    promoteURL: window.__duomuLastOutagePromoteURL || "",
+    standbyHref: document.querySelector("#ha-rec-open-standby")?.getAttribute("href") || "",
+  }));
+  assert.equal(promoted.promoteURL, "https://standby-east.example.com/api/ha/outage-promote", "outage promote must call standby direct endpoint, not dead primary");
+  assert.equal(promoted.standbyHref, "https://standby-east.example.com", "outage promote renders direct link to promoted standby");
 });

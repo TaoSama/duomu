@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -133,6 +134,15 @@ type Server struct {
 
 	promptButtonsMu    sync.Mutex
 	promptButtonsCache *promptButtonsState
+
+	haWriteMu        sync.RWMutex
+	haRuntimeMu      sync.Mutex
+	haRuntimeCancel  context.CancelFunc
+	haRuntimeFactory func(context.Context)
+	coldCommitMu     sync.Mutex
+	nodeHubsMu       sync.RWMutex
+	nodeHubs         []string
+	nodeConfigDir    string
 }
 
 func (s *Server) Routes() http.Handler {
@@ -164,7 +174,7 @@ func (s *Server) Routes() http.Handler {
 	s.pushRoutes(mux)
 	s.hubRoutes(mux)
 	s.haRoutes(mux)
-	h := securityHeaders(compress(cors(mux)))
+	h := securityHeaders(compress(cors(s.haLeaseGate(mux))))
 	preview := securityHeaders(compress(http.HandlerFunc(s.servePreview)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A module's own host is its site, through the hub: none of Duomu's routes.
@@ -287,6 +297,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
 	mux.HandleFunc("GET "+nodePingPath, s.nodePing)
 	mux.HandleFunc("POST "+nodeHAColdSnapshotPath, s.nodeHAColdSnapshot)
+	mux.HandleFunc("POST "+nodeHAHubsPath, s.nodeHAHubs)
 	if s.kbRuntimeNode != nil {
 		mux.HandleFunc(kbOwnerPath, s.kbRuntimeNode.serveNode)
 	}

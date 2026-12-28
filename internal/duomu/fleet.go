@@ -740,3 +740,42 @@ func suffixIDs(raw json.RawMessage, machine string) json.RawMessage {
 	b, _ := json.Marshal(walk(v))
 	return b
 }
+
+// DisconnectAllRemotes tears down every active remote node tunnel when this Hub
+// transitions to fenced/standby mode so nodes reconnect to the active primary.
+func (h *Herdr) DisconnectAllRemotes() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	var closers []func()
+	for _, m := range h.remote {
+		if m != nil && m.Online {
+			m.Online = false
+			if m.close != nil {
+				closers = append(closers, m.close)
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, fn := range closers {
+		fn()
+	}
+	return len(closers)
+}
+
+// OnlineRemoteCount returns the number of currently online remote working machines.
+func (h *Herdr) OnlineRemoteCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	n := 0
+	for _, m := range h.remote {
+		if m != nil && m.Online {
+			n++
+		}
+	}
+	return n
+}

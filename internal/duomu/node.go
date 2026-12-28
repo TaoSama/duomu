@@ -133,7 +133,8 @@ func runNode(args []string) {
 	}
 
 	bin := agentCLIPath(dir)
-	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, dataDir: dir, node: true}
+	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, dataDir: dir, node: true, nodeConfigDir: dir}
+	srv.setNodeHubs(cfg.hubCandidates())
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
@@ -167,7 +168,6 @@ func runNode(args []string) {
 	srv.sysmon.enableMemSnapshots(collieDir(), "node")
 	defer clearServiceReady(dir, "node")
 	backoff := time.Second
-	hubs := cfg.hubCandidates()
 	hubIdx := 0
 	connected := func() {
 		markServiceReady(dir, "node")
@@ -187,6 +187,10 @@ func runNode(args []string) {
 		}
 		if wasPaused {
 			backoff = time.Second
+		}
+		hubs := srv.getNodeHubs()
+		if len(hubs) == 0 {
+			hubs = cfg.hubCandidates()
 		}
 		attemptCfg := cfg
 		if len(hubs) > 0 {
@@ -239,9 +243,10 @@ func pairNode(hub, code, name string) (nodeConfig, error) {
 	}
 	defer resp.Body.Close()
 	var out struct {
-		ID    string `json:"id"`
-		Token string `json:"token"`
-		Error string `json:"error"`
+		ID    string   `json:"id"`
+		Token string   `json:"token"`
+		Hubs  []string `json:"hubs"`
+		Error string   `json:"error"`
 	}
 	json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode != 200 || out.Token == "" {
@@ -256,7 +261,7 @@ func pairNode(hub, code, name string) (nodeConfig, error) {
 		}
 		return nodeConfig{}, errors.New(out.Error)
 	}
-	cfg := nodeConfig{Hub: hub, ID: out.ID, Name: name, Token: out.Token}
+	cfg := nodeConfig{Hub: hub, Hubs: out.Hubs, ID: out.ID, Name: name, Token: out.Token}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := os.WriteFile(nodeConfigPath(), b, 0o600); err != nil {
 		return cfg, err

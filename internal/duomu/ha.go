@@ -1,12 +1,16 @@
 package duomu
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,16 +29,19 @@ const (
 	haColdWeeklyOverdue    = 7 * 24 * time.Hour
 	haColdBackupDirName    = ".duomu-cold-backup"
 	haStandbySubdir        = "ha-standby"
-	haSanitizedTokenHolder = "<STANDBY_TOKEN>"
+	haSanitizedTokenHolder = "<HA_PEER_TOKEN>"
+	haProtocolVersion      = "duomu-ha-v1"
 	nodePingPath           = "/api/node/ping"
 	nodeHAColdSnapshotPath = "/api/node/ha/cold-snapshot"
 )
 
 // HAOptions holds CLI startup options for Hub high-availability roles.
 type HAOptions struct {
-	Standby      bool
-	PrimaryURL   string
-	AdvertiseURL string
+	Standby           bool
+	PrimaryURL        string
+	AdvertiseURL      string
+	PeerToken         string
+	AllowInsecureHTTP bool
 }
 
 // WarmStandby represents an independently addressed standby Hub VPS.
@@ -43,7 +50,9 @@ type WarmStandby struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	URL         string    `json:"url"`
+	PeerToken   string    `json:"peer_token,omitempty"`
 	Reachable   bool      `json:"reachable"`
+	Synced      bool      `json:"synced"`
 	LatencyMS   int64     `json:"latency_ms"`
 	SyncLagSec  int       `json:"sync_lag_sec"`
 	LastSyncAt  time.Time `json:"last_sync_at,omitempty"`
@@ -51,11 +60,18 @@ type WarmStandby struct {
 	LastError   string    `json:"last_error,omitempty"`
 }
 
+// redacted returns a copy safe for UI/API responses (strips PeerToken).
+func (w WarmStandby) redacted() WarmStandby {
+	w.PeerToken = ""
+	return w
+}
+
 // ColdRecord persists the most recent successful cold snapshot for a working machine.
 type ColdRecord struct {
 	LastOKAt  time.Time `json:"last_ok_at,omitempty"`
 	SizeBytes int64     `json:"size_bytes,omitempty"`
 	Path      string    `json:"path,omitempty"`
+	Files     []string  `json:"files,omitempty"`
 	LastError string    `json:"last_error,omitempty"`
 }
 
@@ -69,9 +85,22 @@ type HALease struct {
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
+// HATransition persists in-flight or committed failover transitions so retries
+// are idempotent and lost responses never un-fence an old primary.
+type HATransition struct {
+	Epoch       uint64    `json:"epoch"`
+	Action      string    `json:"action"` // "drill" | "promote" | "failback" | "demote"
+	TargetID    string    `json:"target_id,omitempty"`
+	TargetURL   string    `json:"target_url,omitempty"`
+	Holder      string    `json:"holder,omitempty"`
+	Stage       string    `json:"stage,omitempty"` // "fenced" | "promote_uncertain" | "demoting_standby" | "failback_sync_pending" | "committed"
+	StartedAt   time.Time `json:"started_at,omitempty"`
+	CommittedAt time.Time `json:"committed_at,omitempty"`
+}
+
 // HAFailoverState tracks an in-progress or completed failover transition.
 type HAFailoverState struct {
-	State            string    `json:"state"` // "idle" | "switching" | "standby" | "lagging"
+	State            string    `json:"state"` // "idle" | "switching" | "standby" | "lagging" | "uncertain"
 	Action           string    `json:"action,omitempty"`
 	FromName         string    `json:"from_name,omitempty"`
 	ToName           string    `json:"to_name,omitempty"`
@@ -86,13 +115,16 @@ type HAFailoverState struct {
 
 // HAConfig is persisted in herd.db kv under ha_config_v1.
 type HAConfig struct {
-	WarmStandbys  []WarmStandby         `json:"warm_standbys"`
-	ActiveWarmID  string                `json:"active_warm_id"`
-	GraceMin      int                   `json:"grace_min"`
-	ColdMachineID string                `json:"cold_machine_id"`
-	ColdSchedule  string                `json:"cold_schedule"` // "daily" | "weekly"
-	ColdHistory   map[string]ColdRecord `json:"cold_history,omitempty"`
-	Lease         HALease               `json:"lease"`
+	WarmStandbys   []WarmStandby         `json:"warm_standbys"`
+	ActiveWarmID   string                `json:"active_warm_id"`
+	GraceMin       int                   `json:"grace_min"`
+	ColdMachineID  string                `json:"cold_machine_id"`
+	ColdSchedule   string                `json:"cold_schedule"` // "daily" | "weekly"
+	ColdHistory    map[string]ColdRecord `json:"cold_history,omitempty"`
+	Lease          HALease               `json:"lease"`
+	PersistedRole  string                `json:"persisted_role,omitempty"` // "primary" | "standby" | "fenced"
+	LastTransition *HATransition         `json:"last_transition,omitempty"`
+	Pending        *HATransition         `json:"pending,omitempty"`
 }
 
 type nodeLatencyStat struct {
@@ -108,7 +140,9 @@ type HAProbeResult struct {
 	Name       string    `json:"name,omitempty"`
 	Role       string    `json:"role,omitempty"`
 	Version    string    `json:"version,omitempty"`
+	Protocol   string    `json:"protocol,omitempty"`
 	LatencyMS  int64     `json:"latency_ms"`
+	Synced     bool      `json:"synced"`
 	SyncLagSec int       `json:"sync_lag_sec"`
 	Epoch      uint64    `json:"epoch,omitempty"`
 	LastSyncAt time.Time `json:"last_sync_at,omitempty"`
@@ -135,6 +169,7 @@ type HAColdStatus struct {
 	LastOKAt    *time.Time            `json:"last_ok_at,omitempty"`
 	SizeBytes   int64                 `json:"size_bytes,omitempty"`
 	Path        string                `json:"path,omitempty"`
+	Files       []string              `json:"files,omitempty"`
 	Overdue     bool                  `json:"overdue"`
 	BackupDir   string                `json:"backup_dir"`
 	History     map[string]ColdRecord `json:"history,omitempty"`
@@ -162,38 +197,48 @@ type HAColdRecoveryGuide struct {
 }
 
 type HAStatusResponse struct {
-	Mode            string              `json:"mode"` // "single" | "ha"
-	Sys             string              `json:"sys"`  // "single" | "healthy" | "lagging" | "switching" | "standby"
-	Role            string              `json:"role"` // "primary" | "standby" | "fenced"
-	Primary         HAPrimaryStatus     `json:"primary"`
-	WarmStandbys    []WarmStandby       `json:"warm_standbys"`
-	ActiveWarmID    string              `json:"active_warm_id"`
-	GraceMin        int                 `json:"grace_min"`
-	Lease           HALease             `json:"lease"`
-	Failover        HAFailoverState     `json:"failover"`
-	Cold            HAColdStatus        `json:"cold"`
-	Machines        []HAMachineLatency  `json:"machines"`
-	CommandTemplate string              `json:"command_template"`
-	ColdRecovery    HAColdRecoveryGuide `json:"cold_recovery"`
+	Mode               string              `json:"mode"` // "single" | "ha"
+	Sys                string              `json:"sys"`  // "single" | "healthy" | "lagging" | "switching" | "standby"
+	Role               string              `json:"role"` // "primary" | "standby" | "fenced"
+	Primary            HAPrimaryStatus     `json:"primary"`
+	WarmStandbys       []WarmStandby       `json:"warm_standbys"`
+	ActiveWarmID       string              `json:"active_warm_id"`
+	GraceMin           int                 `json:"grace_min"`
+	Lease              HALease             `json:"lease"`
+	Failover           HAFailoverState     `json:"failover"`
+	Cold               HAColdStatus        `json:"cold"`
+	Machines           []HAMachineLatency  `json:"machines"`
+	CommandTemplate    string              `json:"command_template"`
+	ColdRecovery       HAColdRecoveryGuide `json:"cold_recovery"`
+	OutagePromoteToken string              `json:"outage_promote_token,omitempty"`
+	StandbyURL         string              `json:"standby_url,omitempty"`
 }
 
 type haManager struct {
-	mu               sync.RWMutex
-	srv              *Server
-	db               *sql.DB
-	dataDir          string
-	opts             HAOptions
-	cfg              HAConfig
-	failover         HAFailoverState
-	role             string // "primary" | "standby" | "fenced"
-	standbySyncAt    time.Time
-	standbySyncBytes int64
-	standbySnapPath  string
-	primaryLatencyMS int64
-	nodeStats        map[string]nodeLatencyStat
-	httpClient       *http.Client
-	nowFn            func() time.Time
-	stepDelay        time.Duration // optional delay for failover step pacing in tests (0 = immediate)
+	mu                sync.RWMutex
+	syncCommitMu      sync.Mutex
+	srv               *Server
+	db                *sql.DB
+	dataDir           string
+	opts              HAOptions
+	cfg               HAConfig
+	configVersion     uint64
+	failover          HAFailoverState
+	role              string // "primary" | "standby" | "fenced"
+	peerTokenVal      string
+	standbySyncAt     time.Time
+	standbySyncBytes  int64
+	standbySnapPath   string
+	standbySnapSHA    string
+	standbySyncSeq    uint64
+	primarySyncSeq    uint64
+	primaryDownSince  time.Time
+	primaryLatencyMS  int64
+	nodeStats         map[string]nodeLatencyStat
+	httpClient        *http.Client
+	nowFn             func() time.Time
+	stepDelay         time.Duration
+	allowInsecureHTTP bool
 }
 
 func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haManager {
@@ -201,15 +246,32 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	if opts.Standby {
 		role = "standby"
 	}
+	allowHTTP := opts.AllowInsecureHTTP || duomuEnv("HA_ALLOW_HTTP") == "1"
+	peerTok := strings.TrimSpace(opts.PeerToken)
+	if peerTok == "" && dataDir != "" {
+		if b, err := os.ReadFile(filepath.Join(dataDir, "ha_token")); err == nil {
+			peerTok = strings.TrimSpace(string(b))
+		}
+	}
+	if peerTok == "" {
+		peerTok = randomToken()
+		if dataDir != "" {
+			if realDir, err := evalExistingOrCreateDir(dataDir); err == nil {
+				_ = writeAtomicVerifiedFile(realDir, "ha_token", []byte(peerTok+"\n"), 0o600, nil)
+			}
+		}
+	}
 	m := &haManager{
-		srv:        srv,
-		db:         db,
-		dataDir:    dataDir,
-		opts:       opts,
-		role:       role,
-		failover:   HAFailoverState{State: "idle"},
-		nodeStats:  map[string]nodeLatencyStat{},
-		httpClient: &http.Client{Timeout: 8 * time.Second},
+		srv:               srv,
+		db:                db,
+		dataDir:           dataDir,
+		opts:              opts,
+		role:              role,
+		peerTokenVal:      peerTok,
+		failover:          HAFailoverState{State: "idle"},
+		nodeStats:         map[string]nodeLatencyStat{},
+		httpClient:        &http.Client{Timeout: 8 * time.Second},
+		allowInsecureHTTP: allowHTTP,
 	}
 	m.cfg = m.defaultConfig()
 	m.loadConfig()
@@ -221,6 +283,119 @@ func (m *haManager) now() time.Time {
 		return m.nowFn()
 	}
 	return time.Now()
+}
+
+// PeerToken returns the dedicated scoped HA peer token (never the master token).
+func (m *haManager) PeerToken() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.peerTokenVal
+}
+
+// VerifyPeerToken verifies an incoming HA peer token in constant time.
+func (m *haManager) VerifyPeerToken(candidate string) bool {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return false
+	}
+	m.mu.RLock()
+	want := m.peerTokenVal
+	m.mu.RUnlock()
+	if want == "" {
+		return false
+	}
+	x, y := sha256.Sum256([]byte(candidate)), sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(x[:], y[:]) == 1
+}
+
+// OutagePromoteToken derives a scoped HMAC token from the peer HA token so
+// authenticated browsers can request direct standby promotion during primary outage
+// without ever exposing the master token or raw peer token.
+func (m *haManager) OutagePromoteToken(peerTok string) string {
+	if strings.TrimSpace(peerTok) == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(peerTok))
+	mac.Write([]byte("duomu-ha-outage-promote-v1"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (m *haManager) VerifyOutagePromoteToken(candidate string) bool {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return false
+	}
+	want := m.OutagePromoteToken(m.PeerToken())
+	if want == "" {
+		return false
+	}
+	x, y := sha256.Sum256([]byte(candidate)), sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(x[:], y[:]) == 1
+}
+
+// Role returns the current HA role ("primary", "standby", or "fenced").
+func (m *haManager) Role() string {
+	if m == nil {
+		return "primary"
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.role
+}
+
+// AcceptsBusinessWrites reports whether this Hub currently holds an unfenced
+// primary lease and may accept mutating business requests or node tunnels.
+func (m *haManager) AcceptsBusinessWrites() bool {
+	if m == nil {
+		return true
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.role != "primary" || m.cfg.Lease.Fenced {
+		return false
+	}
+	if m.cfg.Pending != nil && m.cfg.Pending.Stage != "" && m.cfg.Pending.Stage != "committed" {
+		return false
+	}
+	if m.cfg.Lease.HolderID != "" && m.cfg.Lease.HolderID != "primary" {
+		return false
+	}
+	return true
+}
+
+// ShouldRunActiveRuntime reports whether active schedulers/extensions should run.
+func (m *haManager) ShouldRunActiveRuntime() bool {
+	return m.AcceptsBusinessWrites()
+}
+
+// HubCandidates returns the ordered list of Hub URLs working nodes should dial
+// (primary first, followed by active warm standby if configured).
+func (m *haManager) HubCandidates() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		if u, err := normalizeHAURL(raw); err == nil && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	if m.role == "primary" {
+		if m.opts.AdvertiseURL != "" {
+			add(m.opts.AdvertiseURL)
+		}
+		add(m.primaryURL())
+	} else {
+		add(m.primaryURL())
+	}
+	if w := m.activeWarmLocked(); w != nil {
+		add(w.URL)
+	}
+	return out
 }
 
 func (m *haManager) primaryName() string {
@@ -258,11 +433,16 @@ func (m *haManager) primaryURL() string {
 }
 
 func (m *haManager) defaultConfig() HAConfig {
+	initRole := "primary"
+	if m.opts.Standby {
+		initRole = "standby"
+	}
 	return HAConfig{
-		WarmStandbys: []WarmStandby{},
-		GraceMin:     haDefaultGraceMin,
-		ColdSchedule: "daily",
-		ColdHistory:  map[string]ColdRecord{},
+		WarmStandbys:  []WarmStandby{},
+		GraceMin:      haDefaultGraceMin,
+		ColdSchedule:  "daily",
+		ColdHistory:   map[string]ColdRecord{},
+		PersistedRole: initRole,
 		Lease: HALease{
 			Epoch:     1,
 			Holder:    m.primaryName(),
@@ -305,9 +485,35 @@ func (m *haManager) loadConfig() {
 		cfg.Lease.HolderID = "primary"
 	}
 	m.cfg = cfg
-	if m.cfg.Lease.HolderID != "" && m.cfg.Lease.HolderID != "primary" && !m.opts.Standby {
-		m.failover.State = "standby"
+
+	// Restore role from persisted lease/role rather than blindly trusting CLI flags
+	// so promoted standbys reboot as primary and fenced primaries reboot fenced.
+	switch cfg.PersistedRole {
+	case "primary":
+		m.role = "primary"
+		if cfg.Lease.HolderID != "" && cfg.Lease.HolderID != "primary" {
+			m.role = "fenced"
+			m.failover.State = "standby"
+		}
+	case "fenced":
 		m.role = "fenced"
+		if cfg.Pending != nil && cfg.Pending.Stage != "" {
+			m.failover = HAFailoverState{
+				State:    "uncertain",
+				Action:   cfg.Pending.Action,
+				TargetID: cfg.Pending.TargetID,
+				Error:    "unfinished failover transition: " + cfg.Pending.Stage,
+			}
+		} else {
+			m.failover.State = "standby"
+		}
+	case "standby":
+		m.role = "standby"
+	default:
+		if cfg.Lease.HolderID != "" && cfg.Lease.HolderID != "primary" && !m.opts.Standby {
+			m.role = "fenced"
+			m.failover.State = "standby"
+		}
 	}
 }
 
@@ -325,6 +531,15 @@ func (m *haManager) saveConfigLocked() error {
 
 func isValidGraceMin(v int) bool {
 	return v == 0 || v == 5 || v == 10 || v == 15
+}
+
+func isHALoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func normalizeHAURL(raw string) (string, error) {
@@ -349,9 +564,22 @@ func normalizeHAURL(raw string) (string, error) {
 	u.Scheme = scheme
 	u.RawQuery = ""
 	u.Fragment = ""
-	cleanPath := strings.TrimRight(u.Path, "/")
-	u.Path = cleanPath
+	u.Path = strings.TrimRight(u.Path, "/")
 	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// normalizeRemoteHAURL validates standby URLs and enforces HTTPS for non-loopback
+// destinations unless insecure HTTP is explicitly opted in for local testing.
+func (m *haManager) normalizeRemoteHAURL(raw string) (string, error) {
+	clean, err := normalizeHAURL(raw)
+	if err != nil {
+		return "", err
+	}
+	u, _ := url.Parse(clean)
+	if u.Scheme == "http" && !isHALoopbackHost(u.Hostname()) && !m.allowInsecureHTTP {
+		return "", errors.New("remote standby URL must use https:// (plaintext http:// is only allowed on loopback)")
+	}
+	return clean, nil
 }
 
 func hostOfHAURL(raw string) string {
@@ -363,7 +591,7 @@ func hostOfHAURL(raw string) string {
 }
 
 // StandbyStartCommand builds the sanitized standby Hub startup command template.
-// It never embeds the live master token.
+// It uses the dedicated HA peer token placeholder and never embeds any live secret.
 func StandbyStartCommand(primaryURL, advertiseURL string) string {
 	p := strings.TrimSpace(primaryURL)
 	if p == "" {
@@ -373,7 +601,7 @@ func StandbyStartCommand(primaryURL, advertiseURL string) string {
 	if a == "" {
 		a = "https://standby.example.com"
 	}
-	return fmt.Sprintf("duomu --standby --primary %s --advertise %s --token %s", p, a, haSanitizedTokenHolder)
+	return fmt.Sprintf("duomu --standby --primary %s --advertise %s --ha-token %s", p, a, haSanitizedTokenHolder)
 }
 
 func newWarmStandbyID() string {
@@ -384,12 +612,6 @@ func newWarmStandbyID() string {
 
 func (m *haManager) isLeaseHeldByStandbyLocked() bool {
 	return m.cfg.Lease.HolderID != "" && m.cfg.Lease.HolderID != "primary"
-}
-
-func (m *haManager) isStandbyActiveRole() bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.role == "standby" || m.role == "fenced"
 }
 
 func (m *haManager) activeWarmLocked() *WarmStandby {
@@ -413,7 +635,6 @@ func (m *haManager) findWarmLocked(id string) int {
 	return -1
 }
 
-// isWarmStandbyIDLocked checks whether id belongs to a warm standby VPS.
 func (m *haManager) isWarmStandbyIDLocked(id string) bool {
 	if id == "" {
 		return false
@@ -476,10 +697,8 @@ func (m *haManager) workingMachinesSnapshot() []HAMachineLatency {
 			item.Online = mc.Online
 			item.Version = mc.Version
 		}
-		if st, ok := stats[d.ID]; ok {
-			if item.Online {
-				item.LatencyMS = st.LatencyMS
-			}
+		if st, ok := stats[d.ID]; ok && item.Online {
+			item.LatencyMS = st.LatencyMS
 			item.FreeGB = st.FreeGB
 		}
 		out = append(out, item)
@@ -505,20 +724,13 @@ func (m *haManager) isWorkingMachineID(id string) bool {
 	return d != nil && d.Kind == "machine"
 }
 
-// resolveSafeSubpath validates that target stays within root after resolving symlinks.
-// This handles environments where HOME is a symlink (e.g. /home/user -> /data00/home/user).
+// resolveSafeSubpath validates that target stays within root after resolving
+// root symlinks and rejects symlinks on any target component.
 func resolveSafeSubpath(root, rel string) (string, error) {
 	if strings.TrimSpace(root) == "" {
 		return "", errors.New("empty root directory")
 	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(absRoot, 0o700); err != nil {
-		return "", err
-	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
+	realRoot, err := evalExistingOrCreateDir(root)
 	if err != nil {
 		return "", err
 	}
@@ -528,8 +740,11 @@ func resolveSafeSubpath(root, rel string) (string, error) {
 	}
 	target := filepath.Join(realRoot, cleanRel)
 	parent := filepath.Dir(target)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
+	if err := ensureRealDirChain(realRoot, parent); err != nil {
 		return "", err
+	}
+	if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("target path is a symlink")
 	}
 	realParent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
@@ -558,7 +773,9 @@ func (m *haManager) Status() HAStatusResponse {
 	pHost := hostOfHAURL(pURL)
 
 	warms := make([]WarmStandby, len(m.cfg.WarmStandbys))
-	copy(warms, m.cfg.WarmStandbys)
+	for i, w := range m.cfg.WarmStandbys {
+		warms[i] = w.redacted()
+	}
 	activeWarm := m.activeWarmLocked()
 
 	coldHistory := make(map[string]ColdRecord, len(m.cfg.ColdHistory))
@@ -589,6 +806,7 @@ func (m *haManager) Status() HAStatusResponse {
 			}
 			cold.SizeBytes = rec.SizeBytes
 			cold.Path = rec.Path
+			cold.Files = rec.Files
 			cold.Overdue = isColdRecordOverdue(rec, m.cfg.ColdSchedule, now)
 		}
 	}
@@ -602,25 +820,27 @@ func (m *haManager) Status() HAStatusResponse {
 	sys := "single"
 	if mode == "ha" {
 		switch {
-		case m.failover.State == "switching":
+		case m.failover.State == "switching" || m.failover.State == "uncertain":
 			sys = "switching"
 		case m.isLeaseHeldByStandbyLocked():
 			sys = "standby"
-		case activeWarm != nil && (!activeWarm.Reachable || activeWarm.SyncLagSec > haLagThresholdSec):
+		case activeWarm != nil && (!activeWarm.Reachable || !activeWarm.Synced || activeWarm.SyncLagSec > haLagThresholdSec):
 			sys = "lagging"
 		default:
 			sys = "healthy"
 		}
 	}
 
-	var standbyName, standbyHost string
+	var standbyName, standbyHost, standbyURL, outageTok string
 	if activeWarm != nil {
 		standbyName = activeWarm.Name
 		standbyHost = hostOfHAURL(activeWarm.URL)
-	}
-	pLat := m.primaryLatencyMS
-	if pLat <= 0 {
-		pLat = 1
+		standbyURL = activeWarm.URL
+		pt := activeWarm.PeerToken
+		if pt == "" {
+			pt = m.peerTokenVal
+		}
+		outageTok = m.OutagePromoteToken(pt)
 	}
 
 	lease := m.cfg.Lease
@@ -641,18 +861,20 @@ func (m *haManager) Status() HAStatusResponse {
 			URL:       pURL,
 			Host:      pHost,
 			Online:    m.role != "fenced",
-			LatencyMS: pLat,
+			LatencyMS: m.primaryLatencyMS,
 			Version:   version,
 			Latest:    latestVersion(true),
 		},
-		WarmStandbys:    warms,
-		ActiveWarmID:    m.cfg.ActiveWarmID,
-		GraceMin:        m.cfg.GraceMin,
-		Lease:           lease,
-		Failover:        m.failover,
-		Cold:            cold,
-		Machines:        machines,
-		CommandTemplate: StandbyStartCommand(pURL, ""),
+		WarmStandbys:       warms,
+		ActiveWarmID:       m.cfg.ActiveWarmID,
+		GraceMin:           m.cfg.GraceMin,
+		Lease:              lease,
+		Failover:           m.failover,
+		Cold:               cold,
+		Machines:           machines,
+		CommandTemplate:    StandbyStartCommand(pURL, ""),
+		OutagePromoteToken: outageTok,
+		StandbyURL:         standbyURL,
 		ColdRecovery: HAColdRecoveryGuide{
 			PrimaryName: pName,
 			PrimaryHost: pHost,

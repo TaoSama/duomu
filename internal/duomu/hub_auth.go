@@ -470,3 +470,47 @@ func (a *Auth) saveErr() error {
 	a.mu.Unlock()
 	return nil
 }
+
+// reloadFromDB replaces the in-memory device table with the devices persisted in
+// db (used after HA snapshot takeover or failback reverse-sync).
+func (a *Auth) reloadFromDB(db *sql.DB) error {
+	if a == nil || db == nil {
+		return nil
+	}
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.db = db
+	a.devices = map[string]*Device{}
+	var raw string
+	if err := db.QueryRow(`SELECT v FROM kv WHERE k='devices'`).Scan(&raw); err == nil && raw != "" {
+		var list []*Device
+		if err := json.Unmarshal([]byte(raw), &list); err != nil {
+			return err
+		}
+		for _, d := range list {
+			if d != nil && d.Hash != "" {
+				a.devices[d.Hash] = d
+			}
+		}
+	}
+	a.dirty = false
+	a.rev++
+	return nil
+}
+
+func (a *Auth) machineCount() int {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, d := range a.devices {
+		if d != nil && d.Kind == "machine" {
+			n++
+		}
+	}
+	return n
+}

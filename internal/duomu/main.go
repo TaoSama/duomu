@@ -81,6 +81,7 @@ func serve() {
 	standby := flag.Bool("standby", duomuEnv("STANDBY") == "1", "run this hub in warm standby mode (stays passive until promoted)")
 	primaryURL := flag.String("primary", duomuEnv("PRIMARY"), "primary hub URL to replicate from when running with --standby")
 	advertiseURL := flag.String("advertise", duomuEnv("ADVERTISE"), "public URL advertised by this standby hub")
+	haToken := flag.String("ha-token", duomuEnv("HA_TOKEN"), "dedicated HA peer token (separate from master access token; default: ~/.duomu/ha_token)")
 	ephemeral := flag.Bool("ephemeral", duomuEnv("EPHEMERAL") == "1" || ephemeralHome(collieDir()),
 		"close the Router and workers this hub started when it exits (default: on when DUOMU_HOME is under the temp dir; a production hub keeps them across restarts)")
 	flag.Usage = func() {
@@ -131,10 +132,16 @@ func serve() {
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
 	srv.dataDir = dir
+	if *haToken == "" {
+		*haToken = loadOrCreateToken(filepath.Join(dir, "ha_token"), "")
+	} else {
+		_ = os.WriteFile(filepath.Join(dir, "ha_token"), []byte(strings.TrimSpace(*haToken)+"\n"), 0o600)
+	}
 	srv.ha = newHAManager(srv, sup.db, dir, HAOptions{
 		Standby:      *standby,
 		PrimaryURL:   *primaryURL,
 		AdvertiseURL: *advertiseURL,
+		PeerToken:    strings.TrimSpace(*haToken),
 	})
 	srv.kbPlacement, err = newKBPlacement(srv, dir)
 	if err != nil {
@@ -160,12 +167,21 @@ func serve() {
 	go maintainCodexCache(ctx)
 	go runReportOutboxWith(ctx, sup.isolatedWorkerLiveness)
 	go srv.ha.Run(ctx)
-	if !*standby {
-		go sup.Run(ctx)
-		go srv.kbPlacement.run(ctx)
-		go srv.ext.Run(ctx)
-		go srv.watchEndings(ctx)
-		go srv.watchAutoArchive(ctx)
+	srv.setHARuntimeFactory(ctx, func(rctx context.Context) {
+		if sp := srv.sup; sp != nil {
+			go sp.Run(rctx)
+		}
+		if srv.kbPlacement != nil {
+			go srv.kbPlacement.run(rctx)
+		}
+		if srv.ext != nil {
+			go srv.ext.Run(rctx)
+		}
+		go srv.watchEndings(rctx)
+		go srv.watchAutoArchive(rctx)
+	})
+	if srv.ha.ShouldRunActiveRuntime() {
+		srv.startActiveRuntime()
 	}
 	srv.sysmon = startSysmon(ctx, home)
 	srv.sysmon.enableMemSnapshots(dir, "hub")

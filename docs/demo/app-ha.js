@@ -31,6 +31,8 @@ duomuApp.register(function* (shared) {
   let outageAttempt = 1;
   let outageTimer = null;
   let outagePromoting = false;
+  let outagePromotedURL = "";
+  let outagePromoteErr = "";
 
   const warmForm = {
     open: false,
@@ -63,6 +65,8 @@ duomuApp.register(function* (shared) {
         warm_standbys: st.warm_standbys,
         cold: st.cold,
         cold_recovery: st.cold_recovery,
+        outage_promote_token: st.outage_promote_token || "",
+        standby_url: st.standby_url || "",
       }));
     } catch {}
   }
@@ -127,7 +131,7 @@ duomuApp.register(function* (shared) {
   function buildStandbyCmd(primaryUrl, advertiseUrl) {
     const p = String(primaryUrl || "").trim() || location.origin;
     const a = normalizeWarmUrl(advertiseUrl)?.cleanUrl || "https://standby.example.com";
-    return `duomu --standby --primary ${p} --advertise ${a} --token <STANDBY_TOKEN>`;
+    return `duomu --standby --primary ${p} --advertise ${a} --ha-token <HA_PEER_TOKEN>`;
   }
 
   function formatOS(os) {
@@ -862,6 +866,8 @@ duomuApp.register(function* (shared) {
     if (outageActive) {
       outageSince = Date.now();
       outageAttempt = 1;
+      outagePromotedURL = "";
+      outagePromoteErr = "";
       clearInterval(outageTimer);
       outageTimer = setInterval(() => {
         if (!outageActive) return;
@@ -872,6 +878,8 @@ duomuApp.register(function* (shared) {
       clearInterval(outageTimer);
       outageTimer = null;
       outagePromoting = false;
+      outagePromotedURL = "";
+      outagePromoteErr = "";
     }
     renderHaRecoveryShell();
     syncHaFooterStatus();
@@ -976,8 +984,14 @@ duomuApp.register(function* (shared) {
           </div>` : ""}
         </div>
         <div class="ha-recovery-actions">
+          ${outagePromoteErr ? `<p class="ha-kv bad" id="ha-rec-promote-err">${esc(outagePromoteErr)}</p>` : ""}
+          ${outagePromotedURL ? `<p class="ha-kv ok" id="ha-rec-promoted-ok">${esc(t("haRec.promotedDone", { standby: sbName }))}</p>` : ""}
           <div class="ha-recovery-actions-row">
-            ${warm ? `<button type="button" class="btn primary danger" data-ha-act="rec-promote"${outagePromoting ? ' disabled aria-busy="true"' : ""}>${esc(outagePromoting ? t("haRec.btnPromoteBusy") : t("haRec.btnPromote"))}</button>` : ""}
+            ${outagePromotedURL
+              ? `<a class="btn primary" id="ha-rec-open-standby" href="${esc(outagePromotedURL)}" rel="noopener">${esc(t("haRec.btnLocalStandby", { standby: sbName }))}</a>`
+              : warm
+                ? `<button type="button" class="btn primary danger" data-ha-act="rec-promote"${outagePromoting ? ' disabled aria-busy="true"' : ""}>${esc(outagePromoting ? t("haRec.btnPromoteBusy") : t("haRec.btnPromote"))}</button>`
+                : ""}
             <button type="button" class="btn" data-ha-act="rec-retry">${esc(t("haRec.btnRetryPrimary"))}</button>
           </div>
           ${warm ? `
@@ -1138,11 +1152,38 @@ duomuApp.register(function* (shared) {
       warn: true,
     });
     if (!ok) return;
-    if (isPromote) { outagePromoting = true; renderHaRecoveryShell(); }
+    if (isPromote) {
+      outagePromoting = true;
+      outagePromoteErr = "";
+      renderHaRecoveryShell();
+    }
     try {
+      if (isPromote) {
+        const cached = haStatus || readCachedHA() || st;
+        const standbyBase = String(warm?.url || cached?.standby_url || "").replace(/\/+$/, "");
+        const outageTok = String(cached?.outage_promote_token || "");
+        if (!standbyBase) throw new Error(t("haRec.promoteNoStandby"));
+        const resp = await fetch(`${standbyBase}/api/ha/outage-promote`, {
+          method: "POST",
+          credentials: "omit",
+          headers: {
+            "Content-Type": "application/json",
+            ...(outageTok ? { "X-Duomu-Outage-Token": outageTok } : {}),
+          },
+          body: JSON.stringify({ action: "promote" }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `HTTP ${resp.status}`);
+        }
+        outagePromoting = false;
+        outagePromotedURL = data.standby_url || standbyBase;
+        renderHaRecoveryShell();
+        (0, shared.toast)(t("haRec.promotedDone", { standby: sbName }));
+        return;
+      }
       const res = await (0, shared.api)("/api/ha/failover", { method: "POST", body: { action } });
       outagePromoting = false;
-      if (isPromote) setHaOutageActive(false);
       applyHAStatus(res.status);
       const on = (res.status?.machines || []).filter((m) => m.online).length;
       const total = (res.status?.machines || []).length;
@@ -1151,7 +1192,10 @@ duomuApp.register(function* (shared) {
         : t("haToast.switchedStandby", { standby: sbName, on, total }));
     } catch (err) {
       outagePromoting = false;
-      if (isPromote) renderHaRecoveryShell();
+      if (isPromote) {
+        outagePromoteErr = err.message || t("ha.warmProbeFail");
+        renderHaRecoveryShell();
+      }
       (0, shared.toast)(err.message, "attn");
     }
   }

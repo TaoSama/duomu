@@ -2,36 +2,41 @@ package duomu
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
 
 func (s *Server) haRoutes(mux *http.ServeMux) {
-	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
+	read := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
+	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.haAdminAuth(h)) }
 	peer := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.haPeerAuth(h)) }
 
-	// User/UI HA control plane
-	api("GET /api/ha/status", s.getHAStatus)
-	api("POST /api/ha/warm/probe", s.probeHAWarm)
-	api("POST /api/ha/warm", s.addHAWarm)
-	api("PUT /api/ha/warm/active", s.setHAWarmActive)
-	api("PUT /api/ha/warm/{id}", s.updateHAWarm)
-	api("DELETE /api/ha/warm/{id}", s.deleteHAWarm)
-	api("PUT /api/ha/grace", s.setHAGrace)
-	api("POST /api/ha/health-check", s.haHealthCheck)
-	api("POST /api/ha/failover", s.haFailover)
-	api("PUT /api/ha/cold", s.setHACold)
-	api("POST /api/ha/cold/snapshot", s.triggerHAColdSnapshot)
+	// Public credential-free probe & CORS-enabled direct outage promotion endpoint
+	mux.HandleFunc("GET /api/ha/probe", s.haPublicProbe)
+	mux.HandleFunc("OPTIONS /api/ha/probe", s.haCORSOptions)
+	mux.HandleFunc("POST /api/ha/outage-promote", s.haOutagePromote)
+	mux.HandleFunc("OPTIONS /api/ha/outage-promote", s.haCORSOptions)
 
-	// Hub-to-Hub standby replication & control endpoints (shared master token)
+	// User/UI HA control plane (read allowed for authenticated users; mutations
+	// restricted to master or paired browser — rejects machine node tokens).
+	read("GET /api/ha/status", s.getHAStatus)
+	admin("POST /api/ha/warm/probe", s.probeHAWarm)
+	admin("POST /api/ha/warm", s.addHAWarm)
+	admin("PUT /api/ha/warm/active", s.setHAWarmActive)
+	admin("PUT /api/ha/warm/{id}", s.updateHAWarm)
+	admin("DELETE /api/ha/warm/{id}", s.deleteHAWarm)
+	admin("PUT /api/ha/grace", s.setHAGrace)
+	admin("POST /api/ha/health-check", s.haHealthCheck)
+	admin("POST /api/ha/failover", s.haFailover)
+	admin("PUT /api/ha/cold", s.setHACold)
+	admin("POST /api/ha/cold/snapshot", s.triggerHAColdSnapshot)
+
+	// Hub-to-Hub standby replication & control endpoints (dedicated scoped HA peer token ONLY)
 	peer("GET /api/ha/health", s.haPeerHealth)
 	peer("GET /api/ha/sync/snapshot", s.haPeerSyncSnapshot)
 	peer("POST /api/ha/sync/push", s.haPeerSyncPush)
@@ -39,20 +44,53 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("POST /api/ha/demote", s.haPeerDemote)
 }
 
+// haAdminAuth restricts HA mutating control-plane routes to the Hub master or a
+// paired browser session, explicitly rejecting worker machine node tokens.
+func (s *Server) haAdminAuth(h http.HandlerFunc) http.Handler {
+	return s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		master, d := s.identity(r)
+		if !master && (d == nil || d.Kind != "browser") {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "HA administration requires browser or hub master authorization"})
+			return
+		}
+		h(w, r)
+	}))
+}
+
+// haPeerAuth enforces strict dedicated HA peer token authentication on Hub-to-Hub
+// replication and failover endpoints. Master tokens, browser cookies, and node
+// tokens are NOT accepted here.
 func (s *Server) haPeerAuth(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		master, _ := s.identity(r)
-		if !master {
-			// Also allow direct Bearer check against s.token when auths is nil in tests.
-			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			x, y := sha256.Sum256([]byte(tok)), sha256.Sum256([]byte(s.token))
-			if tok == "" || s.token == "" || subtle.ConstantTimeCompare(x[:], y[:]) != 1 {
-				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-				return
+		ha := s.ensureHA()
+		tok := strings.TrimSpace(r.Header.Get(haPeerTokenHeader))
+		if tok == "" {
+			if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+				tok = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 			}
+		}
+		if !ha.VerifyPeerToken(tok) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid or missing HA peer token"})
+			return
 		}
 		h(w, r)
 	})
+}
+
+func setHACORS(w http.ResponseWriter, r *http.Request) {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+	} else {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	}
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Duomu-Outage-Token")
+}
+
+func (s *Server) haCORSOptions(w http.ResponseWriter, r *http.Request) {
+	setHACORS(w, r)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) ensureHA() *haManager {
@@ -69,7 +107,8 @@ func (s *Server) ensureHA() *haManager {
 
 func writeHAError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy):
+	case errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
+		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case errors.Is(err, errHAProbeFailed):
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "reachable": false})
@@ -111,9 +150,10 @@ func (s *Server) probeHAWarm(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) addHAWarm(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name   string `json:"name"`
-		URL    string `json:"url"`
-		Enable *bool  `json:"enable"`
+		Name      string `json:"name"`
+		URL       string `json:"url"`
+		PeerToken string `json:"peer_token"`
+		Enable    *bool  `json:"enable"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -123,7 +163,7 @@ func (s *Server) addHAWarm(w http.ResponseWriter, r *http.Request) {
 		enable = *body.Enable
 	}
 	ha := s.ensureHA()
-	ws, err := ha.AddWarmStandby(r.Context(), body.Name, body.URL, enable)
+	ws, err := ha.AddWarmStandby(r.Context(), body.Name, body.URL, body.PeerToken, enable)
 	if err != nil {
 		writeHAError(w, err)
 		return
@@ -134,14 +174,15 @@ func (s *Server) addHAWarm(w http.ResponseWriter, r *http.Request) {
 func (s *Server) updateHAWarm(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Name string `json:"name"`
-		URL  string `json:"url"`
+		Name      string `json:"name"`
+		URL       string `json:"url"`
+		PeerToken string `json:"peer_token"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
-	ws, err := ha.UpdateWarmStandby(r.Context(), id, body.Name, body.URL)
+	ws, err := ha.UpdateWarmStandby(r.Context(), id, body.Name, body.URL, body.PeerToken)
 	if err != nil {
 		writeHAError(w, err)
 		return
@@ -242,6 +283,64 @@ func (s *Server) triggerHAColdSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
 }
 
+// ---------------------------------------------------------------- public probe & outage promote
+
+// haPublicProbe returns minimal health metadata without requiring or accepting
+// credentials, so primary reachability probing never leaks tokens.
+func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
+	setHACORS(w, r)
+	ha := s.ensureHA()
+	ha.mu.RLock()
+	role := ha.role
+	ha.mu.RUnlock()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"ready":    true,
+		"role":     role,
+		"version":  version,
+		"protocol": haProtocolVersion,
+	})
+}
+
+// haOutagePromote allows an authenticated browser (holding the scoped
+// outage_promote_token from its last HA status snapshot) to request promotion
+// directly on the standby Hub when the primary Hub is unreachable.
+func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
+	setHACORS(w, r)
+	ha := s.ensureHA()
+	tok := strings.TrimSpace(r.Header.Get("X-Duomu-Outage-Token"))
+	if !ha.VerifyOutagePromoteToken(tok) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized outage promotion request"})
+		return
+	}
+	// Confirm configured primary is actually unreachable before promoting to prevent split-brain.
+	if primaryURL := strings.TrimSpace(ha.opts.PrimaryURL); primaryURL != "" {
+		if probe, err := ha.ProbeStandby(r.Context(), primaryURL); err == nil && probe.Reachable && probe.Role == "primary" {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": "primary hub is still reachable as primary; use normal failover from primary",
+				"code":  "primary_still_alive",
+			})
+			return
+		}
+	}
+	ha.mu.RLock()
+	nextEpoch := ha.cfg.Lease.Epoch + 1
+	adv := ha.opts.AdvertiseURL
+	ha.mu.RUnlock()
+	lease, err := ha.PromoteLocal(nextEpoch, "outage-promote", ha.primaryName(), adv)
+	if err != nil {
+		writeHAError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"role":        "primary",
+		"lease":       lease,
+		"standby_url": adv,
+	})
+}
+
 // ---------------------------------------------------------------- peer HA handlers
 
 func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
@@ -252,23 +351,40 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	holder := ha.cfg.Lease.Holder
 	lastSync := ha.standbySyncAt
 	syncBytes := ha.standbySyncBytes
+	snapSHA := ha.standbySnapSHA
 	ha.mu.RUnlock()
 
-	lagSec := 0
-	if role == "standby" && !lastSync.IsZero() {
+	synced := !lastSync.IsZero() && snapSHA != ""
+	lagSec := -1
+	if synced {
 		lagSec = max(0, int(ha.now().Sub(lastSync).Seconds()))
+	} else if role == "primary" {
+		synced = true
+		lagSec = 0
+	}
+	connectedNodes := 0
+	if s.herdr != nil {
+		connectedNodes = s.herdr.OnlineRemoteCount()
+	}
+	totalNodes := 0
+	if s.auths != nil {
+		totalNodes = s.auths.machineCount()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"name":         ha.primaryName(),
-		"role":         role,
-		"version":      version,
-		"epoch":        epoch,
-		"lease_holder": holder,
-		"sync_lag_sec": lagSec,
-		"last_sync_at": lastSync,
-		"db_bytes":     syncBytes,
-		"ready":        true,
+		"ok":              true,
+		"name":            ha.primaryName(),
+		"role":            role,
+		"version":         version,
+		"epoch":           epoch,
+		"lease_holder":    holder,
+		"synced":          synced,
+		"sync_lag_sec":    lagSec,
+		"last_sync_at":    lastSync,
+		"snap_sha256":     snapSHA,
+		"db_bytes":        syncBytes,
+		"connected_nodes": connectedNodes,
+		"total_nodes":     totalNodes,
+		"ready":           true,
 	})
 }
 
@@ -299,8 +415,9 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ep, _ := strconv.ParseUint(r.Header.Get("X-Duomu-HA-Epoch"), 10, 64)
+	seq, _ := strconv.ParseUint(r.Header.Get("X-Duomu-HA-Seq"), 10, 64)
 	wantSHA := r.Header.Get("X-Duomu-HA-SHA256")
-	n, err := ha.ReceiveSyncSnapshot(r.Context(), ep, wantSHA, data)
+	n, err := ha.ReceiveSyncSnapshot(r.Context(), ep, seq, wantSHA, data)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
@@ -311,12 +428,13 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Epoch     uint64 `json:"epoch"`
+		Action    string `json:"action"`
 		Holder    string `json:"holder"`
 		HolderURL string `json:"holder_url"`
 	}
 	_ = decode(w, r, &body)
 	ha := s.ensureHA()
-	lease, err := ha.PromoteLocal(body.Epoch, body.Holder, body.HolderURL)
+	lease, err := ha.PromoteLocal(body.Epoch, body.Action, body.Holder, body.HolderURL)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
@@ -327,11 +445,12 @@ func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 func (s *Server) haPeerDemote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Epoch  uint64 `json:"epoch"`
+		Action string `json:"action"`
 		Holder string `json:"holder"`
 	}
 	_ = decode(w, r, &body)
 	ha := s.ensureHA()
-	lease, err := ha.DemoteLocal(body.Epoch, body.Holder)
+	lease, err := ha.DemoteLocal(body.Epoch, body.Action, body.Holder)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
@@ -358,52 +477,23 @@ func (s *Server) nodeHAColdSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid snapshot body"})
 		return
 	}
-	wantSHA := strings.TrimSpace(r.Header.Get("X-Duomu-HA-SHA256"))
-	if wantSHA != "" {
-		got := sha256.Sum256(data)
-		if !strings.EqualFold(hex.EncodeToString(got[:]), wantSHA) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "snapshot checksum mismatch"})
-			return
-		}
-	}
 	home := s.home
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	backupRoot := filepath.Join(home, haColdBackupDirName)
-	target, err := resolveSafeSubpath(backupRoot, "herd.db")
+	format := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Format"))
+	wantSHA := strings.TrimSpace(r.Header.Get("X-Duomu-HA-SHA256"))
+	primaryName := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Primary"))
+	manifest, dbPath, err := s.commitColdBackupOnNode(r.Context(), home, format, wantSHA, primaryName, data)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if err := verifySQLiteQuickCheck(r.Context(), tmp); err != nil {
-		_ = os.Remove(tmp)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	metaPath, err := resolveSafeSubpath(backupRoot, "manifest.json")
-	if err == nil {
-		meta, _ := json.MarshalIndent(map[string]any{
-			"primary":    r.Header.Get("X-Duomu-HA-Primary"),
-			"size_bytes": len(data),
-			"sha256":     wantSHA,
-		}, "", "  ")
-		_ = os.WriteFile(metaPath, meta, 0o600)
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
-		"path":       target,
-		"size_bytes": int64(len(data)),
+		"path":       dbPath,
+		"size_bytes": manifest.BundleBytes,
+		"files":      manifest.Files,
 		"free_gb":    diskFreeGB(home),
 	})
 }

@@ -73,8 +73,8 @@ test("app-pickers.js assigns #pick-pop and clears DOM on closePick and language 
   assert.match(src, /DuomuI18n\?\.onChange\?\.\(\(\)\s*=>\s*\{[\s\S]*?pickPop\.innerHTML\s*=\s*""/);
 });
 
-test("app-ha.js sanitizes standby startup command template with <STANDBY_TOKEN>", () => {
+test("app-ha.js sanitizes standby startup command template with <HA_PEER_TOKEN>", () => {
   const src = readFileSync(path.join(root, "web/app-ha.js"), "utf8");
-  assert.match(src, /--token <STANDBY_TOKEN>/);
+  assert.match(src, /--ha-token <HA_PEER_TOKEN>/);
   assert.match(src, /https:\/\/standby\.example\.com/);
 });

@@ -4082,7 +4082,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             history: ha.cold_history,
           },
           machines: ha.machines,
-          command_template: "duomu --standby --primary https://hub.example.com --advertise https://standby.example.com --token <STANDBY_TOKEN>",
+          command_template: "duomu --standby --primary https://hub.example.com --advertise https://standby.example.com --ha-token <HA_PEER_TOKEN>",
+          outage_promote_token: "demo-outage-promote-token",
+          standby_url: warm?.url || "",
           cold_recovery: {
             primary_name: ha.primary.name,
             primary_host: ha.primary.host,
@@ -4096,6 +4098,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         };
       };
       if (p === "/api/ha/status") return json(haStatus());
+      if (p === "/api/ha/outage-promote" && method === "POST") {
+        const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id);
+        if (!w) return json({ error: "no active warm standby" }, 400);
+        window.__duomuLastOutagePromoteURL = typeof input === "string" ? input : input.url;
+        ha.lease = { epoch: ha.lease.epoch + 1, holder: w.name, holder_id: w.id, holder_url: w.url };
+        ha.failover = { state: "standby", action: "promote", step: 4 };
+        return json({ ok: true, role: "primary", lease: ha.lease, standby_url: w.url });
+      }
       if (p === "/api/ha/warm/probe") {
         const u = String(body.url || "").trim();
         if (/slow-probe/i.test(u)) {
@@ -4424,7 +4434,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         { id: "iphone", kind: "browser", name: "iPhone · Safari", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
         { id: "chrome", kind: "browser", name: "Mac · Chrome", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
       ],
-      hub: { name: "devbox", home: "/home/alex", herdr: true, version: "v0.2.41", agents: ["claude", "codex", "agy"], cores: 16, workers_running: 5, workers_limit: 32, guard: "ok" }, addresses: ["http://192.168.1.20:7788"], latest: new URLSearchParams(location.search).get("ha") === "update" ? "v0.2.42" : "v0.2.41",
+      hub: { name: "hub-primary", home: "/home/alex", herdr: true, version: "v0.2.41", agents: ["claude", "codex", "agy"], cores: 16, workers_running: 5, workers_limit: 32, guard: "ok" }, addresses: ["https://hub.example.com"], latest: new URLSearchParams(location.search).get("ha") === "update" ? "v0.2.42" : "v0.2.41",
     });
     if (p === "/api/pair/new") return json({ code: "DEMO2026", expires: new Date(Date.now() + 600000).toISOString(), kind: body.kind });
     if ((m = /^\/api\/panes\/([^/]+)\/ask$/.exec(p))) {
