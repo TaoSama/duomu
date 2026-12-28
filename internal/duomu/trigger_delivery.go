@@ -90,7 +90,7 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 			next := *w
 			next.DraftTrigger, next.ConvTrigger = draft, convTrigger
 			if next.ConvTrigger != w.ConvTrigger {
-				next.ConvStartedAt, next.ConvProgressAt = time.Time{}, time.Time{}
+				next.clearConvProgressState()
 				if next.ConvTrigger != "" {
 					next.ConvStartedAt = baseAttempt.At
 				}
@@ -230,7 +230,7 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 		}
 		if next.ConvTrigger == list[0].ID && (retry || (failure != "" && isDocWorker(w))) {
 			next.ConvTrigger = ""
-			next.ConvStartedAt, next.ConvProgressAt = time.Time{}, time.Time{}
+			next.clearConvProgressState()
 		}
 		if !retry && failure == "" {
 			next.clearResume()

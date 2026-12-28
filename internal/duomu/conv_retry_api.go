@@ -335,11 +335,13 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			sp.changed()
 		}
 	}
+	var cleanupRef, cleanupMsgID string
 	if old != nil {
 		if curOld, ok := sp.workerMatchesGenerationLocked(oldName, old, oldCreatedAt); ok && curOld.Conv == key {
 			if curOld.ConvTrigger == trig.ID {
+				cleanupRef, cleanupMsgID = curOld.ConvProgressRef, curOld.ConvProgressMsgID
 				curOld.ConvTrigger = ""
-				curOld.ConvStartedAt, curOld.ConvProgressAt = time.Time{}, time.Time{}
+				curOld.clearConvProgressState()
 			}
 			if !curOld.Ended {
 				sp.retireBotAgentLocked(curOld)
@@ -349,6 +351,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sp.mu.Unlock()
+	sp.cleanupConvProgressAsync(convID, cleanupRef, cleanupMsgID)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":         true,
