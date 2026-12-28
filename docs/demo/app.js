@@ -24,8 +24,23 @@ duomuApp.register(function* (shared) {
     const height = v?.height ?? innerHeight;
     const top = Math.max(0, v?.offsetTop ?? 0);
     const width = innerWidth;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const editing = !!active && active !== document.body && active !== document.documentElement && (
+      active.isContentEditable
+      || (active.tagName === "TEXTAREA" && !active.readOnly && !active.disabled)
+      || (active.tagName === "INPUT" && !active.readOnly && !active.disabled && !["button", "submit", "reset", "checkbox", "radio", "file", "range", "color", "hidden"].includes((active.type || "text").toLowerCase()))
+    );
+    const maxHForW = setVH._maxH || (setVH._maxH = new Map());
+    const wKey = Math.round(width);
+    // Track baseline full height per width so Android resizes-content keyboard shrink
+    // is distinguished from a non-editing short viewport.
+    if (!editing || !maxHForW.has(wKey) || height > maxHForW.get(wKey)) {
+      maxHForW.set(wKey, Math.max(maxHForW.get(wKey) || 0, innerHeight, height));
+    }
     // Pinch zoom also shrinks the visual viewport.
-    const kb = !!v && v.scale < 1.05 && innerHeight - height > 120;
+    const vvShrink = !!v && v.scale < 1.05 && innerHeight - height > 120;
+    const layoutShrink = editing && (!v || v.scale < 1.05) && maxHForW.has(wKey) && maxHForW.get(wKey) - height > 120;
+    const kb = editing ? (vvShrink || layoutShrink) : vvShrink;
     const previous = viewportState;
     if (previous?.height === height && previous.top === top && previous.width === width && previous.kb === kb) return;
     viewportState = { height, top, width, kb };
@@ -36,7 +51,14 @@ duomuApp.register(function* (shared) {
     if (previous?.kb !== kb) {
       root.classList.toggle("kb-open", kb);
       const field = document.activeElement;
-      if (kb && field?.closest?.(".auto-body")) requestAnimationFrame(() => field.scrollIntoView({ block: "nearest" }));
+      if (kb && field && (field.closest?.(".auto-body") || field.closest?.(".composer"))) {
+        requestAnimationFrame(() => field.scrollIntoView?.({ block: "nearest" }));
+      }
+    } else if (editing && previous?.height !== height) {
+      const field = document.activeElement;
+      if (field?.closest?.(".auto-body, .composer")) {
+        requestAnimationFrame(() => field.scrollIntoView?.({ block: "nearest" }));
+      }
     }
     shared.mainChatScroll?.viewportChanged();
     // Size changes pin chat and terminal scrollers through the resize observers.
@@ -56,6 +78,8 @@ duomuApp.register(function* (shared) {
   window.visualViewport?.addEventListener("resize", scheduleVH);
   window.visualViewport?.addEventListener("scroll", scheduleVH);
   addEventListener("resize", scheduleVH);
+  document.addEventListener?.("focusin", scheduleVH);
+  document.addEventListener?.("focusout", scheduleVH);
   setVH();
 
   // A keyboard or a growing composer can shrink the scroller. Compare the

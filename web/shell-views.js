@@ -156,6 +156,27 @@
         <button data-tab="stats" data-i18n="dev.tabStats">统计</button>
       </div>
       <div class="auto-body" id="devices-body"></div>
+    </section>
+
+    <!-- ── mobile 5-tab root views (<720px only) ── -->
+    <section class="view" id="v-tasks" hidden>
+      <div class="v-tasks-host" id="v-tasks-host"></div>
+    </section>
+
+    <section class="view" id="v-more" hidden>
+      <header class="d-head">
+        <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-tip="common.back" aria-label="返回" data-tip="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <div class="d-title"><div class="d-name" data-i18n="mob.tabMore">更多</div></div>
+      </header>
+      <div class="mob-more-body" id="more-body"></div>
+    </section>
+
+    <section class="view" id="v-today" hidden>
+      <header class="d-head">
+        <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-tip="common.back" aria-label="返回" data-tip="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <div class="d-title"><div class="d-name" data-i18n="mob.todayTitle">今日</div><div class="d-meta muted"></div></div>
+      </header>
+      <div class="mob-today-body" id="today-body"></div>
     </section>`);
   wb.insertAdjacentHTML("afterend", `    <!-- ── an agent running in another terminal: read-only, can be taken over ── -->
     <section class="view" id="v-ext" hidden>

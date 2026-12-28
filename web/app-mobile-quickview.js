@@ -153,6 +153,7 @@ duomuApp.register(function* (shared) {
     if (history.state?.quickView) syncHistory();
   }
   quickMQ.addEventListener?.("change", syncContext);
+  addEventListener("resize", syncContext);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshSetting(); });
   addEventListener("focus", () => refreshSetting());
 
@@ -185,7 +186,11 @@ duomuApp.register(function* (shared) {
     clearInterval(timer);
     timer = 0;
   }
-  dialog.addEventListener("close", () => { clearInterval(timer); timer = 0; entry.focus({ preventScroll: true }); });
+  dialog.addEventListener("close", () => {
+    clearInterval(timer);
+    timer = 0;
+    if (!entry.hidden && entry.offsetParent !== null) entry.focus({ preventScroll: true });
+  });
 
   function syncHistory() {
     const marked = !!history.state?.quickView;
@@ -217,6 +222,7 @@ duomuApp.register(function* (shared) {
 
   function go(hash, openSearch = false) {
     closeDialog();
+    if (typeof shared.closeMobileDrawer === "function") shared.closeMobileDrawer({ restoreFocus: false });
     (0, shared.replaceQuickviewTarget)(hash);
     (0, shared.route)();
     (0, shared.restoreQuickviewReturn)();

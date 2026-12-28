@@ -480,6 +480,7 @@ duomuApp.register(function* (shared) {
       }
       launchSubmitted = true;
       sheet.close();
+      if (typeof shared.closeMobileDrawer === "function") shared.closeMobileDrawer({ restoreFocus: false });
       if (r.warning) (0, shared.toast)(r.warning, "attn");
       location.hash = "#/p/" + encodeURIComponent(r.pane_id);
     } catch (err) {

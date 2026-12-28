@@ -1,0 +1,511 @@
+/* Mobile 5-Tab navigation shell (< 720px phone & foldable cover screen only).
+   Foldable unfolded (720px / 768px) and desktop (1440px) remain untouched. */
+
+.mob-tabbar,
+.mob-drawer-scrim,
+#mob-drawer-close {
+  display: none;
+}
+
+@media (max-width: 719.98px) {
+  body.mob-5tab .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    height: var(--vh, 100dvh);
+  }
+
+  body.mob-5tab .main {
+    grid-row: 1;
+    grid-column: 1;
+    min-height: 0;
+  }
+
+  /* ── 5-Tab bottom bar (Today · Tasks · Chat · Inbox · More) ── */
+  body.mob-5tab.show-main #mob-tabbar {
+    grid-row: 2;
+    grid-column: 1;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: stretch;
+    background: var(--bg);
+    border-top: var(--bw) solid var(--line);
+    padding: 4px max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+    z-index: 30;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Hide bottom bar while soft keyboard is open in an editable input,
+     or in full-screen detail/reader flows that own the bottom edge. */
+  html.kb-open body.mob-5tab #mob-tabbar,
+  body.mob-5tab.reading-file #mob-tabbar,
+  body.mob-5tab:has(#v-auto.inbox-detail-open) #mob-tabbar,
+  body.mob-5tab:has(#v-wb.inbox-detail-open) #mob-tabbar,
+  body.mob-5tab #mob-tabbar[hidden] {
+    display: none;
+  }
+
+  .mob-tab {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 44px;
+    min-height: 48px;
+    padding: 6px 2px 3px;
+    border: 0;
+    border-radius: calc(10px * var(--round));
+    background: transparent;
+    color: var(--t-meta);
+    text-decoration: none;
+    font-family: var(--sans);
+    -webkit-tap-highlight-color: transparent;
+    transition: color .14s ease, background-color .14s ease;
+  }
+
+  .mob-tab:active {
+    background: var(--bg-2);
+  }
+
+  .mob-tab:focus-visible {
+    outline: 2px solid var(--fg-3);
+    outline-offset: -2px;
+  }
+
+  .mob-tab[aria-current="page"] {
+    color: var(--fg);
+  }
+
+  .mob-tab[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 24px;
+    height: 2.5px;
+    border-radius: 0 0 999px 999px;
+    background: var(--accent);
+  }
+
+  .mob-tab-ico {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+  }
+
+  .mob-tab-ico svg {
+    width: 20px;
+    height: 20px;
+    stroke-width: 1.85;
+  }
+
+  .mob-tab[aria-current="page"] .mob-tab-ico svg {
+    stroke-width: 2.1;
+  }
+
+  .mob-tab-lbl {
+    font-size: 11px;
+    line-height: 1.15;
+    font-weight: var(--fw-medium);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    letter-spacing: -0.01em;
+  }
+
+  .mob-tab[aria-current="page"] .mob-tab-lbl {
+    font-weight: var(--fw-strong);
+  }
+
+  .mob-tab-badge {
+    position: absolute;
+    top: -3px;
+    right: -10px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--attn);
+    color: #fff;
+    font-size: 10px;
+    font-weight: var(--fw-strong);
+    line-height: 16px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 0 0 1.5px var(--bg);
+  }
+
+  .mob-tab-badge.is-dot {
+    top: 0;
+    right: -2px;
+    min-width: 7px;
+    width: 7px;
+    height: 7px;
+    padding: 0;
+  }
+
+  .mob-tab-badge.is-info {
+    background: var(--info);
+  }
+
+  /* Narrow cover screens (344px): tighter label & badge fit */
+  @media (max-width: 359px) {
+    .mob-tab {
+      padding: 4px 1px 3px;
+    }
+    .mob-tab-lbl {
+      font-size: 10px;
+    }
+    .mob-tab-badge {
+      right: -8px;
+    }
+  }
+
+  /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ── */
+  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(:has(#v-auto.inbox-detail-open)):not(:has(#v-wb.inbox-detail-open)) .composer {
+    padding-bottom: 8px;
+  }
+
+  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file) .ext-bar {
+    padding-bottom: 10px;
+  }
+
+  /* Lift update bar above 5-Tab bar */
+  html:not(.kb-open) body.mob-5tab.show-main > #update-bar {
+    bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+
+  /* ── Hide duplicate workbench bottom bar & automation 7-tab strip under 5-Tab ── */
+  body.mob-5tab #wb-tabs {
+    display: none;
+  }
+
+  body.mob-5tab #v-wb {
+    grid-template:
+      "head" auto
+      "main" minmax(0, 1fr) / minmax(0, 1fr);
+  }
+
+  body.mob-5tab #v-auto > #auto-tabs {
+    display: none;
+  }
+
+  body.mob-5tab #v-auto[data-mob-root="1"] > .d-head > .back {
+    display: none;
+  }
+
+  /* Hide redundant workbench back-to-sidebar button on Today root */
+  body.mob-5tab #v-wb[data-mob-today-root="1"] .wb-back-root {
+    display: none;
+  }
+
+  /* ── Session Drawer (slide-over real #session-sidebar on <720px) ── */
+  body.mob-5tab.show-main.mob-drawer-open .mob-drawer-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 59;
+    background: var(--scrim);
+  }
+
+  body.mob-5tab.show-main.mob-drawer-open .side {
+    display: flex;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(86vw, 340px);
+    max-width: 100vw;
+    height: var(--vh, 100dvh);
+    z-index: 60;
+    border-right: var(--bw) solid var(--line-2);
+    box-shadow: var(--shadow-lg);
+    padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left);
+    padding-right: 0;
+    background: var(--bg-2);
+  }
+
+  body.mob-5tab.show-main.mob-drawer-open #mob-drawer-close {
+    display: inline-grid;
+    width: 44px;
+    height: 44px;
+  }
+
+  /* Inside the Chat session drawer, keep focus on sessions + Duomu + quickview + launcher;
+     Automation & footer live in Tabs 4 & 5. Full #/ route keeps full sidebar intact. */
+  body.mob-5tab.show-main.mob-drawer-open .side #nav-auto,
+  body.mob-5tab.show-main.mob-drawer-open .side .side-foot {
+    display: none;
+  }
+
+  body.mob-5tab.show-main.mob-drawer-open .side .side-scroll {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  /* ── Tab 2: Full-screen Tasks view hosting real #task-panel ── */
+  #v-tasks {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg);
+  }
+
+  #v-tasks[hidden] {
+    display: none;
+  }
+
+  .v-tasks-host {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  #v-tasks .task-panel {
+    position: static;
+    inset: auto;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--bg);
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 0 max(16px, env(safe-area-inset-bottom));
+  }
+
+  #v-tasks .task-panel .tp-header {
+    padding-top: max(10px, env(safe-area-inset-top));
+  }
+
+  /* Hide desktop floating/dock chrome when #task-panel is mounted as Tab 2 root */
+  #v-tasks .task-panel .tp-controls,
+  #v-tasks .task-panel .tp-pin-btn,
+  #v-tasks .task-panel .tp-pin-hint,
+  #v-tasks .task-panel .tp-dock-handle {
+    display: none;
+  }
+
+  #v-tasks .task-panel [data-task-tab] {
+    min-height: 44px;
+  }
+
+  /* ── Tab 1 Fallback: Native Today view (when workbench extension is disabled) ── */
+  .mob-today-body,
+  .mob-more-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px max(14px, env(safe-area-inset-right)) 20px max(14px, env(safe-area-inset-left));
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .mob-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mob-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 4px;
+  }
+
+  .mob-sec-title {
+    margin: 0;
+    font-size: var(--fs-small);
+    font-weight: var(--fw-strong);
+    color: var(--t-meta);
+    letter-spacing: 0.01em;
+  }
+
+  .mob-sec-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 44px;
+    padding: 0 4px;
+    margin: -10px -4px;
+    font-size: var(--fs-small);
+    color: var(--t-secondary);
+    text-decoration: none;
+  }
+
+  .mob-sec-link svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .mob-card {
+    background: var(--bg);
+    border: var(--bw) solid var(--line);
+    border-radius: calc(12px * var(--round));
+    overflow: hidden;
+  }
+
+  .mob-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px 14px;
+    border: 0;
+    border-top: var(--bw) solid var(--line);
+    background: transparent;
+    color: var(--fg);
+    text-decoration: none;
+    text-align: start;
+    font: var(--fw-normal) var(--fs-row-title)/var(--lh-ui) var(--sans);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .mob-row:first-child {
+    border-top: 0;
+  }
+
+  .mob-row:active {
+    background: var(--bg-2);
+  }
+
+  .mob-row:focus-visible {
+    outline: 2px solid var(--fg-3);
+    outline-offset: -2px;
+  }
+
+  .mob-row-ico {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: calc(8px * var(--round));
+    background: var(--bg-2);
+    color: var(--t-icon);
+  }
+
+  .mob-row-ico svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .mob-row-ico.is-attn {
+    background: var(--attn-soft);
+    color: var(--attn);
+  }
+
+  .mob-row-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .mob-row-title {
+    font-weight: var(--fw-medium);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mob-row-sub {
+    font-size: var(--fs-small);
+    color: var(--t-meta);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mob-row-trail {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    color: var(--t-meta);
+    font-size: var(--fs-small);
+  }
+
+  .mob-row-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--bg-2);
+    color: var(--t-secondary);
+    font-size: var(--fs-micro);
+    font-weight: var(--fw-medium);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mob-row-pill.is-attn {
+    background: var(--attn-soft);
+    color: var(--attn);
+  }
+
+  .mob-row-chev {
+    display: grid;
+    place-items: center;
+    color: var(--t-hint);
+    flex: none;
+  }
+
+  .mob-row-chev svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .mob-row.danger {
+    color: var(--danger);
+  }
+
+  .mob-row.danger .mob-row-ico {
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    color: var(--danger);
+  }
+
+  .mob-empty {
+    margin: 0;
+    padding: 14px;
+    font-size: var(--fs-small);
+    color: var(--t-meta);
+  }
+
+  /* Ensure touch inputs stay >= 16px so iOS Safari never auto-zooms on focus */
+  input:where(:not([type=checkbox], [type=radio])),
+  textarea,
+  select {
+    font-size: max(16px, var(--fs-lead));
+  }
+
+  /* Guarantee >= 44px touch targets on key mobile topbar/drawer controls */
+  #v-more > .d-head,
+  #v-today > .d-head {
+    padding-top: max(10px, env(safe-area-inset-top));
+  }
+
+  #v-more > .d-head > .back,
+  #v-today > .d-head > .back {
+    display: none;
+  }
+}

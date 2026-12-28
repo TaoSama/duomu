@@ -299,7 +299,7 @@ duomuApp.register(function* (shared) {
     let bottom = 0, centerX = null, maxW = null;
     if ((0, shared.narrow)()) {
       const sel = document.body.classList.contains("show-main")
-        ? ".view:not([hidden]) .composer, .runpane.open .composer, .view:not([hidden]) .keys"
+        ? ".view:not([hidden]) .composer, .runpane.open .composer, .view:not([hidden]) .keys, #mob-tabbar"
         : ".side-foot";
       for (const el of (0, shared.$$)(sel)) {
         if (!el.offsetParent) continue;
@@ -337,7 +337,7 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function toast(msg, kind = "", { action, ms, nearFile } = {}) {
+  function toast(msg, kind = "", { action, ms, nearFile, getText } = {}) {
     const t = document.createElement("div");
     t.className = ["toast", kind, action ? "has-act" : "", nearFile ? "for-file" : ""].filter(Boolean).join(" ");
     let timer = null;
@@ -354,14 +354,22 @@ duomuApp.register(function* (shared) {
         close();
         Promise.resolve(action.onClick()).catch((err) => toast(err.message, "attn"));
       }, { once: true });
+      t._refreshLang = () => {
+        if (typeof getText === "function") span.textContent = getText();
+        if (typeof action.getLabel === "function") btn.textContent = action.getLabel();
+      };
       t.append(span, btn);
     } else {
       t.textContent = msg;
+      if (typeof getText === "function") t._refreshLang = () => { t.textContent = getText(); };
     }
     (0, shared.$)("#toasts").append(t);
     syncToastPos();
     timer = setTimeout(close, ms ?? (action ? 6000 : kind === "attn" ? 5000 : 2600));
     return close;
   }
+  globalThis.DuomuI18n?.onChange?.(() => {
+    for (const el of (0, shared.$$)("#toasts .toast")) el._refreshLang?.();
+  });
 
 });
