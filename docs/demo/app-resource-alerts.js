@@ -1,6 +1,10 @@
 duomuApp.register(function* (shared) {
   "use strict";
-  yield { get renderResourceAlerts() { return renderResourceAlerts; } };
+  yield {
+    get renderResourceAlerts() { return renderResourceAlerts; },
+    get activeAlertItems() { return lastVisibleItems; },
+    get hasComputedAlerts() { return hasComputedAlerts; },
+  };
 
   const tx = (key, zh, vars) => (0, shared.tx)(key, zh, vars);
   const esc = (value) => (0, shared.esc)(value);
@@ -21,7 +25,9 @@ duomuApp.register(function* (shared) {
 
   let lastSignature = "";
   let lastItems = [];
+  let lastVisibleItems = [];
   let lastSnoozed = [];
+  let hasComputedAlerts = false;
   let inlineSnoozeId = null;
   let expiryTimer = null;
   const seenActiveIds = new Set();
@@ -380,7 +386,10 @@ duomuApp.register(function* (shared) {
     scheduleExpiry(reconciled.nextExpiryMs, nowMs);
 
     lastItems = items;
+    lastVisibleItems = reconciled.visible;
     lastSnoozed = reconciled.snoozed;
+    hasComputedAlerts = true;
+    if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
 
     if (inlineSnoozeId && !reconciled.visible.some((i) => i.id === inlineSnoozeId)) {
       inlineSnoozeId = null;

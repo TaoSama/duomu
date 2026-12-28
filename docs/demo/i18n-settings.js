@@ -95,6 +95,12 @@ globalThis.DuomuI18n?.add({
     "prefs.pushTestOk": ["推送服务已收下，看看通知栏", "Accepted by push service; check your notifications"],
     "prefs.pushTestFail": ["推送失败：{err}", "Push failed: {err}"],
     "prefs.notifyNotAllowed": ["浏览器没有允许通知", "Browser did not grant notification permission"],
+    "prefs.dockBadge": ["程序坞角标", "Dock badge"],
+    "prefs.dockBadgeOff": ["关闭", "Off"],
+    "prefs.dockBadgePending": ["待确认", "Pending"],
+    "prefs.dockBadgePendingAlerts": ["待确认 + 报警", "Pending + Alerts"],
+    "prefs.dockBadgeDesc": ["在已安装应用的图标上显示计数；报警仅计 error 及以上级别", "Shows the count on the installed app icon; alerts include error and above only"],
+    "prefs.dockBadgeUnsupported": ["当前浏览器不支持应用图标角标", "This browser does not support app icon badges"],
     "prefs.footer": [
       '<a href="#/settings/duomu">Duomu 设置</a> · <a href="#/devices">设备</a>',
       '<a href="#/settings/duomu">Duomu settings</a> · <a href="#/devices">Devices</a>.',

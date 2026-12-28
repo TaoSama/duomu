@@ -18,16 +18,21 @@
 
   function normalizeSeverity(value) {
     const raw = String(value || "").toLowerCase();
-    if (raw === "fatal") return "fatal";
+    if (raw === "fatal" || raw === "critical") return "fatal";
     if (raw === "error" || raw === "danger") return "error";
     if (raw === "warn" || raw === "warning") return "warn";
     return "info";
   }
 
+  function isErrorOrAbove(value) {
+    return SEV_RANK[normalizeSeverity(value)] <= SEV_RANK.error;
+  }
+
   function resourceSeverity(alert) {
     if (!alert) return "info";
-    if (alert.severity === "fatal" || alert.kind === "resource_critical") return "fatal";
-    return normalizeSeverity(alert.severity);
+    const sev = normalizeSeverity(alert.severity);
+    if (sev === "fatal" || alert.kind === "resource_critical") return "fatal";
+    return sev;
   }
 
   function failoverSeverity(fallback) {
@@ -530,6 +535,7 @@
     SEV_ICON,
     SNOOZE_MODES,
     normalizeSeverity,
+    isErrorOrAbove,
     resourceSeverity,
     failoverSeverity,
     computeSnoozeUntil,

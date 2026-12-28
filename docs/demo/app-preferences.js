@@ -15,6 +15,10 @@ duomuApp.register(function* (shared) {
     text: () => shared.store.get("text", "normal"),
     sendKey: () => shared.store.get("sendKey", "enter"),
     notify: () => shared.store.get("notify", true),
+    dockBadge: () => {
+      const raw = shared.store.get("dockBadge", "pending");
+      return globalThis.duomuDockBadge?.normalizeMode?.(raw) ?? (["off", "pending", "pending_alerts"].includes(raw) ? raw : "pending");
+    },
     fold: () => shared.store.get("fold", true),
     leaderAutoPin: () => shared.store.get("leaderAutoPin", true),
     readOnly: () => shared.store.get("showReadOnly", false),
@@ -69,6 +73,10 @@ duomuApp.register(function* (shared) {
   darkMQ.addEventListener("change", applyLook);
   addEventListener("storage", (ev) => {
     if (!ev.key || ["duomu.theme", "duomu.skin", "duomu.text"].includes(ev.key)) applyLook();
+    if (!ev.key || ev.key === "duomu.dockBadge") {
+      if (typeof shared.syncDockBadge === "function") shared.syncDockBadge({ force: true });
+      if (shared.view === "settings" && shared.current === "general") renderPrefs();
+    }
   });
   applyLook();
 
@@ -105,6 +113,19 @@ duomuApp.register(function* (shared) {
     const perm = !("Notification" in window) ? L("prefs.notifyUnsupported", "这个浏览器不支持通知（手机上通常要先添加到主屏幕）")
       : Notification.permission === "denied" ? L("prefs.notifyDenied", "浏览器已拒绝通知，需要在浏览器的网站设置里打开")
       : L("prefs.notifyDesc", "页面在后台时，agent 需要你确认或完成任务会弹通知");
+    const badgeMode = prefs.dockBadge();
+    const badgeSupported = globalThis.duomuDockBadge?.isSupported?.() ?? (typeof navigator.setAppBadge === "function");
+    const badgeDesc = badgeSupported
+      ? L("prefs.dockBadgeDesc", "在已安装应用的图标上显示计数；报警仅计 error 及以上级别")
+      : L("prefs.dockBadgeUnsupported", "当前浏览器不支持应用图标角标");
+    const badgeSeg = `<div class="seg" data-pref="dockBadge" role="radiogroup" aria-label="${(0, shared.esc)(L("prefs.dockBadge", "程序坞角标"))}">${[
+      ["off", L("prefs.dockBadgeOff", "关闭")],
+      ["pending", L("prefs.dockBadgePending", "待确认")],
+      ["pending_alerts", L("prefs.dockBadgePendingAlerts", "待确认 + 报警")],
+    ].map(([v, label]) => {
+      const on = v === badgeMode;
+      return `<button type="button" role="radio" data-v="${v}" aria-checked="${on}" tabindex="${on ? 0 : -1}" class="${on ? "on" : ""}">${label}</button>`;
+    }).join("")}</div>`;
     body.innerHTML = `<div class="prefs">
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("palette", L("prefs.appearance", "外观"))}</div>
         ${row(L("prefs.lang", "语言"), L("prefs.langDesc", "默认跟随浏览器或系统语言，切换后立即生效"), langSeg)}
@@ -126,6 +147,7 @@ duomuApp.register(function* (shared) {
         ${prefs.notify() ? row(L("prefs.bgPush", "后台推送"), (0, shared.esc)(shared.pushSub ? L("prefs.pushOn", "已开：需要你选或确认的事由 hub 推送，页面关掉、锁屏也能收到") + (0, shared.pushLastLine)()
           : shared.pushWhy ? L("prefs.pushErr", `没开成：${shared.pushWhy}`, { why: shared.pushWhy }) : L("prefs.pushConnecting", "正在连接…")), shared.pushSub ? `<button type="button" class="btn small" data-act="push-test">${L("prefs.pushTest", "发一条试试")}</button>`
           : shared.pushWhy ? `<button type="button" class="btn small" data-act="push-retry">${L("common.retry", "重试")}</button>` : "") : ""}
+        ${row(L("prefs.dockBadge", "程序坞角标"), (0, shared.esc)(badgeDesc), badgeSeg)}
       </div>
       <p class="panel-intro">${L("prefs.footer", '<a href="#/settings/duomu">Duomu 设置</a> · <a href="#/devices">设备</a>')}</p>
     </div>`;
@@ -133,8 +155,10 @@ duomuApp.register(function* (shared) {
     if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
   }
   (0, shared.$)("#prefs-body").addEventListener("keydown", (e) => {
-    const group = e.target.closest?.('.seg[data-pref="lang"][role="radiogroup"]');
+    const group = e.target.closest?.('.seg[role="radiogroup"][data-pref]');
     if (!group || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    const prefKey = group.dataset.pref;
+    if (prefKey !== "lang" && prefKey !== "dockBadge") return;
     const btns = [...group.querySelectorAll('button[role="radio"]')];
     const idx = btns.indexOf(e.target.closest('button[role="radio"]'));
     if (idx < 0 || !btns.length) return;
@@ -142,9 +166,14 @@ duomuApp.register(function* (shared) {
     const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
     const next = btns[(idx + step + btns.length) % btns.length];
     const v = next.dataset.v;
-    if (globalThis.DuomuI18n) globalThis.DuomuI18n.setLang(v);
+    if (prefKey === "lang") {
+      if (globalThis.DuomuI18n) globalThis.DuomuI18n.setLang(v);
+    } else {
+      shared.store.set(prefKey, v);
+      if (typeof shared.syncDockBadge === "function") shared.syncDockBadge({ force: true });
+    }
     renderPrefs();
-    (0, shared.$)(`.seg[data-pref="lang"] button[data-v="${v}"]`)?.focus({ preventScroll: true });
+    (0, shared.$)(`.seg[data-pref="${cssEsc(prefKey)}"] button[data-v="${cssEsc(v)}"]`)?.focus({ preventScroll: true });
   });
   (0, shared.$)("#prefs-body").addEventListener("click", async (e) => {
     const act = e.target.closest("button[data-act]")?.dataset.act;
@@ -187,6 +216,7 @@ duomuApp.register(function* (shared) {
       shared.store.set(key, v);
       if (key === "theme" || key === "skin" || key === "text") applyLook();
       if (key === "sendKey") applySendShortcut();
+      if (key === "dockBadge" && typeof shared.syncDockBadge === "function") shared.syncDockBadge({ force: true });
     }
     renderPrefs();
   });

@@ -43,6 +43,7 @@
   }
   #prefs-body .pref .seg { align-self: stretch; height: auto; }
   #prefs-body .pref .seg button { flex: 1; min-height: 44px; }
+  #prefs-body .pref .seg[data-pref="dockBadge"] button { flex: 1 1 auto; }
   .shortcut-platform { height: auto; }
   #shortcuts-dialog { width: 100vw; }
   #shortcuts-dialog .sheet-body { padding-inline: 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }

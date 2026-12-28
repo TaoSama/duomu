@@ -648,6 +648,7 @@ duomuApp.register(function* (shared) {
   }
   const replyHref = (item) => item.inboxId ? item.href : "#/d/pane/" + encodeURIComponent(item.pane);
   function renderPendingBar() {
+    if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
     const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
     if ((0, shared.$)(".pending-defer-toast")) requestAnimationFrame(() => (0, shared.syncToastPos)());
     if (!wrap) return;

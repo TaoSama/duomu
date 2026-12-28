@@ -295,6 +295,8 @@ duomuApp.register(function* (shared) {
     }
     (0, shared.route)();
     (0, shared.renderSessions)();
+    if (typeof shared.renderResourceAlerts === "function") shared.renderResourceAlerts();
+    if (typeof shared.syncDockBadge === "function") shared.syncDockBadge({ force: true });
     shared.booted = true;
   }
   // The installed app (index.html links the manifest; the demo doesn't).
@@ -608,6 +610,8 @@ duomuApp.register(function* (shared) {
       shared.superRead.receive(shared.sup.read);
       (0, shared.applyWorkbench)();
       shared.syncLeaderPins?.(shared.sup, { firstFrame: true });
+      if (typeof shared.renderResourceAlerts === "function") shared.renderResourceAlerts();
+      if (typeof shared.syncDockBadge === "function") shared.syncDockBadge({ force: true });
     };
     if (su.status === "fulfilled") applySuper(su.value);
     else if (su.status === "timeout") {

@@ -29,7 +29,17 @@ function makeStorage(initial = {}) {
 
 test("maps resource alerts and failover phases into 4 distinct severity tiers", () => {
   const M = loadModel();
+  assert.equal(M.normalizeSeverity("critical"), "fatal");
+  assert.equal(M.normalizeSeverity("CRITICAL"), "fatal");
+  assert.equal(M.isErrorOrAbove("fatal"), true);
+  assert.equal(M.isErrorOrAbove("critical"), true);
+  assert.equal(M.isErrorOrAbove("error"), true);
+  assert.equal(M.isErrorOrAbove("danger"), true);
+  assert.equal(M.isErrorOrAbove("warn"), false);
+  assert.equal(M.isErrorOrAbove("warning"), false);
+  assert.equal(M.isErrorOrAbove("info"), false);
   assert.equal(M.resourceSeverity({ kind: "resource_critical", severity: "danger" }), "fatal");
+  assert.equal(M.resourceSeverity({ kind: "custom", severity: "critical" }), "fatal");
   assert.equal(M.resourceSeverity({ kind: "small_model_fail", severity: "danger" }), "error");
   assert.equal(M.resourceSeverity({ kind: "node_offline", severity: "danger" }), "error");
   assert.equal(M.resourceSeverity({ kind: "cache_low", severity: "warn" }), "warn");
