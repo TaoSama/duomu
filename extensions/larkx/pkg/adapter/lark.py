@@ -46,7 +46,11 @@ NAME_ERROR_TTL = 20  # short backoff after transient lookup errors; avoids 1h/2m
 # A group Meego (飞书项目) opened for one story or issue: its description is the
 # item's link, and its name ends in a tag Feishu cuts off when the name is long.
 MEEGO_LINK = re.compile(r"https?://(?:meego|project)\.[\w.-]+/[\w.-]+/(story|issue)/detail/\d+\S*")
+MEEGO_CHAT_LINK = re.compile(
+    r"https?://(?:meego|project)\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/[\w.-]+/(?:story|issue|bug|feature)/detail/\d+[^\s<>()\[\]\"'，。；：！？）】」』]*"
+)
 MEEGO_NAME = {"story": "[需求同步群]", "issue": "[缺陷同步群]"}
+CHAT_LINK_MAX = 512
 CREDENTIAL_FIELDS = ("cookies", "saved_at", "device_id", "app_key", "user_id", "csrf_token", "web_app_id")
 
 
@@ -113,6 +117,20 @@ def chat_tags(info):
     link = MEEGO_LINK.fullmatch((info.get("description") or "").strip())
     name = info.get("name") or ""
     return ["meego-" + kind for kind, tag in MEEGO_NAME.items() if link and link.group(1) == kind or tag in name]
+
+
+def chat_link(info):
+    """A whitelisted Meego/Project item link from a group's description, or ''."""
+    desc = (info.get("description") or "").strip()
+    if not desc:
+        return ""
+    match = MEEGO_CHAT_LINK.search(desc)
+    if not match:
+        return ""
+    url = match.group(0).rstrip(".,;:!?")
+    if len(url) > CHAT_LINK_MAX or not MEEGO_CHAT_LINK.fullmatch(url):
+        return ""
+    return url
 
 
 def make_auth(U, region, saved, on_save):
@@ -643,6 +661,8 @@ class Feishu(FeishuConversations, FeishuSending):
             tags = chat_tags(info)
             if tags:
                 out["chat_tags"] = tags
+            if link := chat_link(info):
+                out["chat_link"] = link
 
     def _add_chat_flags(self, out, chat, info):
         if "isRemind" in info:

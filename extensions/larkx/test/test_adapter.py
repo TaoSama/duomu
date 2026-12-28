@@ -482,10 +482,12 @@ class Normalize(unittest.TestCase):
         m = f.normalize({"msg_id": "4", "chat_id": "c_g", "from_id": "u_a", "msg_type": 14, "chat_type": 2, "content_data": card})
         self.assertEqual(m["text"], "[卡片] 分析中", "a card shows its title, not its JSON")
         self.assertNotIn("chat_tags", m, "a plain group has no tags")
+        self.assertNotIn("chat_link", m, "a plain group has no chat_link")
         f.chat_info = lambda chat: {"name": "[纸飞机][测试版] 预览画布调整尺寸后，缩略图仍显示调整前的比例 - [缺...",
                                     "description": "https://meego.example/paper-plane/issue/detail/1001?panel=summary"}
         m = f.normalize({"msg_id": "5", "chat_id": "c_m", "from_id": "u_a", "msg_type": 14, "chat_type": 2, "content_data": card})
         self.assertEqual(m["chat_tags"], ["meego-issue"], "a Meego group whose cut name lost its tag")
+        self.assertEqual(m["chat_link"], "https://meego.example/paper-plane/issue/detail/1001?panel=summary")
         f.chat_info = lambda chat: {"name": "话题测试群", "chatMode": 3, "type": 2, "isRemind": True}
         m = f.normalize({"msg_id": "6", "chat_id": "c_topic", "from_id": "u_a", "msg_type": 4, "chat_type": 2,
                          "content_data": content, "root_id": "0"})
@@ -511,6 +513,22 @@ class ChatTags(unittest.TestCase):
             ({"name": "示例读书群", "description": ""}, []),
         ]:
             self.assertEqual(lark.chat_tags(info), want, info["name"])
+
+    def test_chat_link(self):
+        story = "https://meego.example/paper-plane/story/detail/1002?panel=summary"
+        issue = "https://project.feishu.cn/space/issue/detail/42"
+        for desc, want in [
+            (story, story),
+            (" " + issue + " ", issue),
+            ("工单链接：" + story + "）", story),
+            ("需求见 (" + issue + ")，请及时跟进。", issue),
+            ("https://meego.example/paper-plane/bug/detail/99", "https://meego.example/paper-plane/bug/detail/99"),
+            ("https://meego.example/paper-plane/issue/homepage", ""),
+            ("https://example.com/space/issue/detail/42", ""),
+            ("https://meego.example@evil.com/space/issue/detail/42", ""),
+            ("", ""),
+        ]:
+            self.assertEqual(lark.chat_link({"description": desc}), want, desc)
 
 
 def at_rich(uid, name, text):
