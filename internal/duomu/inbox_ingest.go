@@ -202,7 +202,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	var ctxWin ContextWindow
 	if requestCandidate {
 		var err error
-		text, ctxWin, err = h.requestText(m, c, in, reqStr)
+		text, ctxWin, err = h.requestTextWithPolicy(m, c, in, reqStr, larkReq)
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("read conversation context: %w", err)
 		}

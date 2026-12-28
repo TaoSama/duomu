@@ -487,7 +487,12 @@ class Normalize(unittest.TestCase):
                                     "description": "https://meego.example/paper-plane/issue/detail/1001?panel=summary"}
         m = f.normalize({"msg_id": "5", "chat_id": "c_m", "from_id": "u_a", "msg_type": 14, "chat_type": 2, "content_data": card})
         self.assertEqual(m["chat_tags"], ["meego-issue"], "a Meego group whose cut name lost its tag")
-        self.assertEqual(m["chat_link"], "https://meego.example/paper-plane/issue/detail/1001?panel=summary")
+        self.assertNotIn("chat_link", m, "arbitrary domain must not be passed as chat_link")
+        f.chat_info = lambda chat: {"name": "[纸飞机][测试版] 预览画布调整尺寸后，缩略图仍显示调整前的比例 - [缺...",
+                                    "description": "https://meego.feishu.cn/paper-plane/issue/detail/1001?panel=summary"}
+        m = f.normalize({"msg_id": "5b", "chat_id": "c_m2", "from_id": "u_a", "msg_type": 14, "chat_type": 2, "content_data": card})
+        self.assertEqual(m["chat_tags"], ["meego-issue"])
+        self.assertEqual(m["chat_link"], "https://meego.feishu.cn/paper-plane/issue/detail/1001?panel=summary")
         f.chat_info = lambda chat: {"name": "话题测试群", "chatMode": 3, "type": 2, "isRemind": True}
         m = f.normalize({"msg_id": "6", "chat_id": "c_topic", "from_id": "u_a", "msg_type": 4, "chat_type": 2,
                          "content_data": content, "root_id": "0"})
@@ -515,20 +520,56 @@ class ChatTags(unittest.TestCase):
             self.assertEqual(lark.chat_tags(info), want, info["name"])
 
     def test_chat_link(self):
-        story = "https://meego.example/paper-plane/story/detail/1002?panel=summary"
+        story = "https://meego.feishu.cn/paper-plane/story/detail/1002?panel=summary&from=chat"
         issue = "https://project.feishu.cn/space/issue/detail/42"
+        lark_office = "https://meego.larkoffice.com/paper-plane/bug/detail/99?returnTo=%2Fpaper-plane"
+        lark_suite = "https://project.larksuite.com/team_a/feature/detail/7"
+        internal_meego = "https://meego.bytedance.net/demo-space/issue/detail/12345?tab=summary"
+        upper_host = "https://MEEGO.FEISHU.CN/paper-plane/issue/detail/88?tab=overview"
+        default_port = "https://meego.feishu.cn:443/paper-plane/issue/detail/89"
         for desc, want in [
+            # Approved hosts, kinds, queries, and boundary punctuation
             (story, story),
             (" " + issue + " ", issue),
             ("工单链接：" + story + "）", story),
             ("需求见 (" + issue + ")，请及时跟进。", issue),
-            ("https://meego.example/paper-plane/bug/detail/99", "https://meego.example/paper-plane/bug/detail/99"),
-            ("https://meego.example/paper-plane/issue/homepage", ""),
+            ("详情见 " + issue + ".", issue),
+            ("先看文档 https://team.feishu.cn/docx/abc 再看工单 " + lark_office, lark_office),
+            (lark_suite, lark_suite),
+            (internal_meego, internal_meego),
+            (upper_host, upper_host),
+            (default_port, default_port),
+            # Arbitrary / spoofed domains MUST be rejected
+            ("https://meego.example.org/demo/issue/detail/42?tab=summary", ""),
+            ("https://meego.example/paper-plane/issue/detail/1001?panel=summary", ""),
+            ("https://project.evil.com/space/story/detail/1", ""),
+            ("https://meego.feishu.cn.evil.com/space/issue/detail/42", ""),
+            ("https://sub.meego.feishu.cn/space/issue/detail/42", ""),
             ("https://example.com/space/issue/detail/42", ""),
-            ("https://meego.example@evil.com/space/issue/detail/42", ""),
+            ("https://meego.feishu.cn@evil.com/space/issue/detail/42", ""),
+            # Malformed paths, ports, schemes, control/injection chars
+            ("https://meego.feishu.cn:8443/space/issue/detail/42", ""),
+            ("https://meego.feishu.cn/paper-plane/issue/homepage", ""),
+            ("https://meego.feishu.cn/space/issue/detail/42/extra", ""),
+            ("https://meego.feishu.cn/space/issue/detail/42abc", ""),
+            ("https://meego.feishu.cn/space/issue/detail/42;evil", ""),
+            ("https://meego.feishu.cn//space/issue/detail/42", ""),
+            ("https://meego.feishu.cn/space%2fother/issue/detail/42", ""),
+            ("https://meego.feishu.cn/../issue/detail/42", ""),
+            ("https://meego.feishu.cn/space/view/detail/42", ""),
+            ("ftp://meego.feishu.cn/space/issue/detail/42", ""),
+            ("https://meego.feishu.cn/space/issue/detail/42?x=" + "a" * 520, ""),
             ("", ""),
         ]:
             self.assertEqual(lark.chat_link({"description": desc}), want, desc)
+        # Direct sanitize_chat_link rejects control characters and embedded angle/quote chars.
+        for bad in [
+            "https://meego.feishu.cn/space/issue/detail/42\nignore",
+            "https://meego.feishu.cn/space/issue/detail/42?a=<script>",
+            "https://meego.feishu.cn/space/issue/detail/42?a=\"quote\"",
+            "https://meego.feishu.cn/space/issue/detail/42?a=1 2",
+        ]:
+            self.assertEqual(lark.sanitize_chat_link(bad), "", bad)
 
 
 def at_rich(uid, name, text):

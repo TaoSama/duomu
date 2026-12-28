@@ -12,6 +12,7 @@ import types
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 import actions
 import history
@@ -28,6 +29,7 @@ from lark_conversations import (
     RECENT_MOST, WORKING_REACTION, FeishuConversations, NotSent, Unsure, is_request, picture_url, unread_of,
 )
 from lark_ws import PushStream
+from link_preview import MEEGO_HOST_RE
 from link_preview_fetch import LinkPreviews
 
 log = logging.getLogger("larkx")
@@ -46,9 +48,11 @@ NAME_ERROR_TTL = 20  # short backoff after transient lookup errors; avoids 1h/2m
 # A group Meego (飞书项目) opened for one story or issue: its description is the
 # item's link, and its name ends in a tag Feishu cuts off when the name is long.
 MEEGO_LINK = re.compile(r"https?://(?:meego|project)\.[\w.-]+/[\w.-]+/(story|issue)/detail/\d+\S*")
-MEEGO_CHAT_LINK = re.compile(
-    r"https?://(?:meego|project)\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/[\w.-]+/(?:story|issue|bug|feature)/detail/\d+[^\s<>()\[\]\"'，。；：！？）】」』]*"
-)
+CHAT_LINK_CANDIDATE = re.compile(r"https?://[^\s<>()\[\]\"'`\\，。；：！？）】」』]+")
+MEEGO_SPACE_SEG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+MEEGO_ITEM_KINDS = frozenset(("story", "issue", "bug", "feature"))
+MEEGO_ITEM_ID = re.compile(r"^[0-9]{1,32}$")
+CHAT_LINK_BAD_CHARS = frozenset("<>\"'`\\")
 MEEGO_NAME = {"story": "[需求同步群]", "issue": "[缺陷同步群]"}
 CHAT_LINK_MAX = 512
 CREDENTIAL_FIELDS = ("cookies", "saved_at", "device_id", "app_key", "user_id", "csrf_token", "web_app_id")
@@ -119,18 +123,56 @@ def chat_tags(info):
     return ["meego-" + kind for kind, tag in MEEGO_NAME.items() if link and link.group(1) == kind or tag in name]
 
 
+def sanitize_chat_link(raw):
+    """Validate and return a whitelisted Meego/Project item link, or ''."""
+    s = (raw or "").strip()
+    if not s or len(s) > CHAT_LINK_MAX:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() or ch in CHAT_LINK_BAD_CHARS for ch in s):
+        return ""
+    try:
+        u = urlparse(s)
+        port = u.port
+    except ValueError:
+        return ""
+    scheme = (u.scheme or "").lower()
+    if scheme not in ("http", "https") or u.params or u.username is not None or u.password is not None or "@" in u.netloc:
+        return ""
+    if port is not None and not ((scheme == "https" and port == 443) or (scheme == "http" and port == 80)):
+        return ""
+    host = (u.hostname or "").lower()
+    if not MEEGO_HOST_RE.fullmatch(host):
+        return ""
+    raw_path = u.path or ""
+    low_path = raw_path.lower()
+    if not raw_path.startswith("/") or "//" in raw_path or "%2f" in low_path or "%5c" in low_path:
+        return ""
+    trimmed = raw_path[1:-1] if raw_path.endswith("/") else raw_path[1:]
+    segs = trimmed.split("/")
+    if len(segs) != 4:
+        return ""
+    space, kind, action, item_id = segs
+    if (
+        space in (".", "..")
+        or not MEEGO_SPACE_SEG.fullmatch(space)
+        or kind not in MEEGO_ITEM_KINDS
+        or action != "detail"
+        or not MEEGO_ITEM_ID.fullmatch(item_id)
+    ):
+        return ""
+    return s
+
+
 def chat_link(info):
     """A whitelisted Meego/Project item link from a group's description, or ''."""
     desc = (info.get("description") or "").strip()
     if not desc:
         return ""
-    match = MEEGO_CHAT_LINK.search(desc)
-    if not match:
-        return ""
-    url = match.group(0).rstrip(".,;:!?")
-    if len(url) > CHAT_LINK_MAX or not MEEGO_CHAT_LINK.fullmatch(url):
-        return ""
-    return url
+    for match in CHAT_LINK_CANDIDATE.finditer(desc):
+        candidate = match.group(0).rstrip(".,;:!?")
+        if url := sanitize_chat_link(candidate):
+            return url
+    return ""
 
 
 def make_auth(U, region, saved, on_save):
