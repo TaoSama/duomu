@@ -80,6 +80,12 @@ duomuApp.register(function* (shared) {
     const machines = shared.state?.machines || [];
     const online = machines.filter((m) => m.online).length;
     const machinePill = machines.length ? `${online}/${machines.length}` : "";
+    const status = (0, shared.$)("#mob-more-status");
+    if (status) {
+      status.hidden = !machines.length;
+      status.className = online ? "pill ok" : "pill off";
+      status.textContent = online ? t("dev.online", "在线") : t("dev.offline", "离线");
+    }
     const updateNote = (0, shared.$)("#update-note");
     const hasUpdate = !!updateNote && !updateNote.hidden;
     const connEl = (0, shared.$)("#conn");
@@ -96,7 +102,7 @@ duomuApp.register(function* (shared) {
       rowHTML({
         href: "#/auto/hooks",
         entry: "hooks",
-        icon: "webhook",
+        icon: "package",
         title: t("mob.moreIntegrations", "接入与扩展"),
         pill: exts ? String(exts) : "",
       }),
@@ -131,7 +137,7 @@ duomuApp.register(function* (shared) {
     const devRows = [
       rowHTML({
         href: "#/devices/machines",
-        icon: "monitor",
+        icon: "server",
         title: t("mob.moreMachines", "电脑与设备"),
         pill: hasUpdate ? t("side.updateNote", "有新版") : machinePill,
         pillAttn: hasUpdate,
@@ -175,24 +181,19 @@ duomuApp.register(function* (shared) {
         icon: "refresh-cw",
         title: t("mob.moreReload", "强制刷新"),
       }),
-      rowHTML({
-        action: "logout",
-        icon: "log-out",
-        title: t("mob.moreLogout", "退出"),
-        danger: true,
-      }),
     ];
 
-    const group = (label, rows) => `
-      <section class="mob-section">
-        <div class="mob-sec-head"><h3 class="mob-sec-title">${esc(label)}</h3></div>
-        <div class="mob-card">${rows.join("")}</div>
+    const group = (icon, label, rows) => `
+      <section class="mob-card">
+        <h3 class="mob-sec-title">${shared.ico(icon)}${esc(label)}</h3>
+        ${rows.join("")}
       </section>`;
 
     const html =
-      group(t("mob.moreGroupAuto", "自动化与工具"), autoRows) +
-      group(t("mob.moreGroupDev", "设备与偏好"), devRows) +
-      group(t("mob.moreGroupSys", "系统"), sysRows);
+      group("sliders-horizontal", t("mob.moreGroupAuto", "自动化与工具"), autoRows) +
+      group("server", t("mob.moreGroupDev", "设备与偏好"), devRows) +
+      group("settings-2", t("mob.moreGroupSys", "系统"), sysRows) +
+      rowHTML({ action: "logout", icon: "log-out", title: t("mob.moreLogout", "退出"), danger: true });
 
     if (moreBody._html !== html) {
       moreBody._html = moreBody.innerHTML = html;

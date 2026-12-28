@@ -231,3 +231,51 @@ test("Live zh -> en language switch leaves zero Han characters across More and 5
   });
   assert.equal(/[\u4e00-\u9fff]/.test(text), false, `zero Han characters in EN More + 5-Tab bar:\n${text}`);
 });
+
+test("Chat uses the Duomu mark in all skins, themes and selection states", async (t) => {
+  const { page } = await openDemo(t, { safeBottom: 34 }, "#/collie");
+  for (const active of ["chat", "more"]) {
+    await page.locator('[data-mob-tab="' + active + '"]').click();
+    await page.locator('[data-mob-tab="' + active + '"][aria-current="page"]').waitFor();
+    const rows = await page.evaluate(() => {
+      const root = document.documentElement;
+      const chat = document.querySelector('[data-mob-tab="chat"]');
+      const logo = chat.querySelector("svg");
+      const paths = (svg) => Array.from(svg.querySelectorAll("path"), p => p.getAttribute("d"));
+      const expected = paths(document.querySelector("#boot-logo svg"));
+      const result = [];
+      for (const skin of ["", "codex", "linear", "kami"]) {
+        if (skin) root.dataset.skin = skin;
+        else delete root.dataset.skin;
+        for (const theme of ["light", "dark"]) {
+          root.dataset.theme = theme;
+          const box = logo.getBoundingClientRect();
+          const slot = logo.parentElement.getBoundingClientRect();
+          result.push({
+            skin, theme, viewBox: logo.getAttribute("viewBox"),
+            exact: expected.length === 5 && JSON.stringify(paths(logo)) === JSON.stringify(expected),
+            size: [box.width, box.height], stroke: getComputedStyle(logo).stroke,
+            centered: Math.abs(box.x + box.width / 2 - slot.x - slot.width / 2) < 0.1 &&
+              Math.abs(box.y + box.height / 2 - slot.y - slot.height / 2) < 0.1,
+            coral: getComputedStyle(logo.querySelector(".boot-logo-coral")).fill,
+            ink: getComputedStyle(logo.querySelector("path")).fill,
+            label: getComputedStyle(chat.querySelector(".mob-tab-lbl")).color,
+          });
+        }
+      }
+      return result;
+    });
+    for (const row of rows) {
+      const id = [active, row.skin, row.theme].join("/");
+      assert.equal(row.viewBox, "0 0 64 64", id);
+      assert.ok(row.exact && row.centered, id);
+      assert.deepEqual(row.size, [19, 19], id);
+      assert.equal(row.stroke, "none", id);
+      assert.equal(row.coral, "rgb(227, 93, 66)", id);
+      assert.equal(row.ink, row.label, id);
+    }
+  }
+  await page.setViewportSize({ width: 720, height: 844 });
+  await page.locator("#mob-tabbar").waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".mob-logo:visible").count(), 0);
+});

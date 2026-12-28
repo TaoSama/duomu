@@ -167,6 +167,7 @@
       <header class="d-head">
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-tip="common.back" aria-label="返回" data-tip="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title"><div class="d-name" data-i18n="mob.tabMore">更多</div></div>
+        <span id="mob-more-status" hidden></span>
       </header>
       <div class="mob-more-body" id="more-body"></div>
     </section>
