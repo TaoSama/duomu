@@ -48,6 +48,9 @@
   border: 0;
   border-radius: calc(5px * var(--round));
   background: transparent;
+  box-shadow: none;
+  filter: none;
+  text-shadow: none;
   color: var(--t-icon);
   cursor: pointer;
 }
@@ -61,9 +64,21 @@
   padding: 0 1px;
 }
 
-/* Project summary keeps the title and its pin/archive actions on one line. */
+/* Project summary keeps the title and its 2-key ([+] [···]) actions on one line. */
 .group.proj > summary { position: relative; display: flex; align-items: center; }
 .group.proj > summary h2 { flex: 1; min-width: 0; }
+/* Quiet inline pin mark when a project is pinned (0 extra buttons). */
+.proj-pin-flag {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-left: 3px;
+  color: var(--pin-accent);
+}
+.proj-pin-flag svg { width: 12px; height: 12px; }
+.proj-pin-flag .pin-body { fill: color-mix(in srgb, currentColor 28%, transparent); }
 .proj-acts {
   display: inline-flex;
   align-items: center;
@@ -72,24 +87,15 @@
   /* the fold chevron's slot already keeps the acts off the title; another
      gap here would cut the computer tag short on a 300px sidebar */
   margin-left: 0;
-  /* the pin centers over the rows' status dots: a row keeps 6px at its right
-     edge (.item:has(> .item-end)) and centers its status slot there */
+  /* the rightmost action centers over the rows' status dots: a row keeps 6px
+     at its right edge (.item:has(> .item-end)) and centers its status slot there */
   --pa-slot: 24px; --pa-btn: 24px;
   margin-right: calc(6px + (var(--pa-slot) - var(--pa-btn)) / 2 - var(--row-px));
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity .12s;
+  opacity: 1;
+  pointer-events: auto;
 }
-.group.proj > summary:hover .proj-acts,
-.group.proj > summary:focus-within .proj-acts { opacity: 1; pointer-events: auto; }
-/* the pin stays in view on every project; archive still waits for a pointer */
-.proj-acts:has([data-proj-pin]) { opacity: 1; pointer-events: auto; }
-/* the pin holds the far right on every screen, so archive appearing on hover
-   opens to its left and never slides under a pointer aimed at the pin */
-.proj-act-btn[data-proj-pin] { order: 1; }
-@media not (pointer: coarse) {
-  .group.proj > summary:not(:hover, :focus-within) .proj-act-btn[data-proj-archive] { display: none; }
-}
+/* Status view hides directory quick-create trigger. */
+.side[data-side-view="status"] .proj-act-btn[data-proj-add] { display: none !important; }
 /* the computer a project is on: a tag in that computer's own color, with its
    status dot. --mc is the computer's color; each computer gets a different one. */
 .proj-machine {
@@ -100,8 +106,13 @@
 }
 .group h2 .proj-machine .dot { flex: none; width: 6px; height: 6px; margin: 0; vertical-align: 0; }
 .proj-machine .pm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* the name keeps its width up to half the row; the computer tag gives way first */
+/* the name keeps full readability up to half the row while computer tag gives way first */
 .group.proj > summary .gname { flex: 0 0 auto; max-width: 50%; }
+@media (min-width: 761px) {
+  .group.proj > summary .proj-machine { flex: 0 4 auto; min-width: 36px; }
+  .group.has-projects > .group.proj > summary .gname { flex: 0 1 auto; min-width: 42px; }
+  .group.has-projects > .group.proj > summary .proj-machine { min-width: 46px; }
+}
 /* a project head is the tightest line in the list: its fold chevron sits
    closer, so the computer tag keeps the room the 26px icon column took */
 .group.proj > summary h2::after { margin-left: 4px; }
@@ -130,18 +141,85 @@
   border: 0;
   border-radius: calc(6px * var(--round));
   background: transparent;
+  box-shadow: none;
+  filter: none;
+  text-shadow: none;
+  opacity: 1;
   color: var(--t-icon);
   cursor: pointer;
+  flex: none;
   transition: background .12s, color .12s;
 }
-.proj-act-btn svg { width: 14px; height: 14px; }
-.proj-act-btn:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
-.proj-act-btn.on { color: var(--pin-accent); }
-.proj-act-btn.on .pin-body { fill: color-mix(in srgb, currentColor 22%, transparent); }
-.proj-act-btn.danger-hover:hover {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
+.proj-act-btn svg { width: 14px; height: 14px; display: block; }
+.proj-act-btn:hover,
+.proj-act-btn.on,
+.proj-act-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg);
+  box-shadow: none;
 }
+.proj-act-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 10%, transparent);
+}
+
+/* Project [···] More Menu (reuses native .pick-pop / .pick-back). */
+.proj-more-pop {
+  min-width: 224px;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 6px;
+  border-radius: calc(12px * var(--round));
+}
+.proj-more-pop .pop-handle {
+  display: none;
+  width: 36px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--line-2);
+  margin: 4px auto 6px;
+}
+.proj-more-pop .ph {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px 8px;
+  border-bottom: var(--bw) solid var(--line);
+  margin-bottom: 4px;
+}
+.dir-pop-head-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--fg);
+}
+.dir-pop-head-row svg { width: 14px; height: 14px; color: var(--t-icon); flex: none; }
+.dir-pop-head-row .proj-machine { margin-left: 0; }
+.dir-pop-path {
+  font-family: var(--mono);
+  font-size: var(--fs-tiny);
+  color: var(--t-meta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proj-more-pop .po {
+  gap: 10px;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: calc(8px * var(--round));
+}
+.proj-more-pop .po .pi { width: 18px; height: 18px; }
+.proj-more-pop .po .pi svg { width: 16px; height: 16px; }
+.proj-more-pop .po.on { color: var(--pin-accent); }
+.proj-more-pop .po.on .pi { color: var(--pin-accent); }
+.proj-more-pop .po.on .pin-body { fill: color-mix(in srgb, currentColor 25%, transparent); }
+.proj-more-pop .po.danger { color: var(--danger); }
+.proj-more-pop .po.danger .pi { color: var(--danger); }
+.proj-more-pop .po.danger:hover,
+.proj-more-pop .po.danger:focus-visible { background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
 
 /* Inline mark-as-read on an unread row; touch screens keep the context menu. */
 .row-act.read-act { color: var(--t-icon); }
@@ -206,17 +284,42 @@
 .derived-group[open] > summary .dg-chev { transform: rotate(90deg); }
 .derived-group > .list { margin-top: 2px; }
 
-/* Touch pointers have no hover: project actions stay reachable on every width,
-   including wide touch layouts that miss the narrow-width media query. */
-@media (pointer: coarse) {
-  .proj-acts { opacity: 1; pointer-events: auto; --pa-slot: 32px; --pa-btn: 44px; }
-  .proj-act-btn { width: 44px; height: 44px; }
+/* Narrow/foldable (<=760px) and touch pointers: 44px flat shadowless targets
+   and bottom-sheet More menu. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
+  .group.proj > summary { min-height: 46px; padding-block: 0; }
+  .proj-acts { gap: 0; --pa-slot: 32px; --pa-btn: 44px; }
+  .proj-act-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: calc(10px * var(--round));
+    background: transparent;
+    box-shadow: none;
+  }
+  .proj-act-btn svg { width: 16px; height: 16px; }
+  .proj-more-pop.sheet {
+    left: 0; right: 0; bottom: 0; top: auto;
+    width: 100%; max-width: 100%; max-height: 70dvh;
+    border-radius: calc(18px * var(--round)) calc(18px * var(--round)) 0 0;
+    border-left: 0; border-right: 0; border-bottom: 0;
+    padding: 6px max(10px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    animation: pick-up .18s ease-out;
+  }
+  .proj-more-pop.sheet .pop-handle { display: block; }
+  .proj-more-pop.sheet .po { min-height: 48px; padding: 11px 12px; font-size: var(--fs-body); }
+  .proj-more-pop.sheet .po .pi { width: 20px; height: 20px; }
+  .proj-more-pop.sheet .po .pi svg { width: 18px; height: 18px; }
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .side-search-field { border-radius: 999px; }
   .side-search-clear { width: 44px; height: 44px; }
   .derived-group > summary { min-height: 44px; }
+}
+
+@media (max-width: 440px) {
+  .group.proj > summary .gname { flex: 0 1 auto; max-width: none; }
+  .group.proj > summary .proj-machine { max-width: 96px; }
 }
 
 /* 需要你 leads with a small hand in the attention color */

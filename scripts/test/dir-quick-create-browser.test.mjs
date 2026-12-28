@@ -1,0 +1,411 @@
+// Headless Chromium E2E regression for Option A directory quick-create
+// ([+] [···] on sidebar project rows + prefilled #launch + native More menu):
+// covers desktop 1440, foldable 720, mobile 390, light/dark themes, flat
+// shadowless icon audit, zh/en instant switching with 0 CJK leakage in EN,
+// status-view hiding, launching Agent/Shell with prefilled cwd/machine,
+// pin/unpin, native archive confirm dialog, keyboard navigation, and 0 errors.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+const require = createRequire(import.meta.url);
+const demo = "http://collie-test.local/";
+
+let browser;
+before(async () => {
+  assert.ok(playwright, "Run scripts/check.sh or set COLLIE_TEST_PLAYWRIGHT");
+  const { chromium } = require(playwright);
+  const options = { headless: true, args: ["--no-sandbox"] };
+  if (process.env.COLLIE_TEST_CHROMIUM) options.executablePath = process.env.COLLIE_TEST_CHROMIUM;
+  browser = await chromium.launch(options);
+});
+after(async () => { await browser?.close(); });
+
+async function open(t, { width, height, mobile = false, lang = "zh", theme = "light" }) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    hasTouch: mobile,
+    isMobile: mobile,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+    colorScheme: theme,
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  const consoleErrors = [];
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  await context.addInitScript(({ th, lg }) => {
+    localStorage.setItem("duomu.theme", JSON.stringify(th));
+    localStorage.removeItem("duomu.skin");
+    localStorage.setItem("duomu.lang", JSON.stringify(lg));
+    localStorage.removeItem("duomu.sideProjects");
+    localStorage.removeItem("duomu.sideView");
+    localStorage.removeItem("duomu.sideOnly");
+    localStorage.removeItem("duomu.sideFold");
+  }, { th: theme, lg: lang });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() !== "error") return;
+    // Demo showcase thumbnails live under docs/img/ rather than docs/demo/img/.
+    if (msg.location()?.url?.includes("/img/")) return;
+    consoleErrors.push(msg.text());
+  });
+  await page.goto(demo + "#/", { waitUntil: "networkidle" });
+  await page.waitForSelector("#side-groups .group.proj .proj-act-btn[data-proj-add]");
+  await page.evaluate(() => {
+    document.querySelector(".demo-badge")?.remove();
+    window.__launchRequests = [];
+    const orig = window.fetch;
+    window.fetch = async (input, init) => {
+      const url = String(input?.url || input);
+      const cleanPath = url.replace(/^.*?\/api\//, "/api/").split(/[?#]/)[0];
+      const method = (init?.method || "GET").toUpperCase();
+      if ((cleanPath === "/api/agents" || cleanPath === "/api/agents/launch") && method === "POST") {
+        try { window.__launchRequests.push(JSON.parse(String(init?.body || "{}"))); } catch {}
+      }
+      return orig(input, init);
+    };
+  });
+  t.after(() => {
+    assert.deepEqual(errors, [], "zero page errors");
+    assert.deepEqual(consoleErrors, [], "zero console errors");
+  });
+  return page;
+}
+
+async function auditFlatIconButtons(page, label) {
+  const res = await page.evaluate(() => {
+    const selectors = [
+      "#new-btn",
+      ".side-search-row > .icon-btn",
+      ".side-foot .icon-btn",
+      "#side-groups .proj-act-btn",
+    ];
+    const items = [];
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (!el.checkVisibility()) continue;
+        const cs = getComputedStyle(el);
+        const before = getComputedStyle(el, "::before");
+        const r = el.getBoundingClientRect();
+        items.push({
+          sel,
+          cls: el.className,
+          bg: cs.backgroundColor,
+          shadow: cs.boxShadow,
+          border: cs.borderTopWidth,
+          opacity: cs.opacity,
+          filter: cs.filter,
+          beforeContent: before.content,
+          beforeBg: before.backgroundColor,
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+        });
+      }
+    }
+    return items;
+  });
+  assert.ok(res.length >= 6, `${label}: audited visible icon buttons (${res.length})`);
+  for (const item of res) {
+    assert.equal(item.shadow, "none", `${label}: ${item.sel} has zero box-shadow`);
+    assert.equal(item.border, "0px", `${label}: ${item.sel} has zero border`);
+    assert.equal(item.filter, "none", `${label}: ${item.sel} has zero filter`);
+    assert.equal(item.opacity, "1", `${label}: ${item.sel} keeps full opacity`);
+    const isActive = /\bon\b/.test(item.cls);
+    if (!isActive) {
+      assert.equal(item.bg, "rgba(0, 0, 0, 0)", `${label}: ${item.sel} rest background is transparent (${item.bg})`);
+    } else {
+      // Calm 8% tint, never a solid opaque black/white block.
+      assert.doesNotMatch(item.bg, /^rgb\(/, `${label}: active ${item.sel} uses translucent tint, not solid fill (${item.bg})`);
+    }
+    assert.ok(item.beforeContent === "none" || item.beforeBg === "rgba(0, 0, 0, 0)",
+      `${label}: ${item.sel} has no grey ::before backing (${item.beforeContent} / ${item.beforeBg})`);
+  }
+  return res;
+}
+
+test("desktop 1440 (light & dark): flat shadowless [+] [···], prefilled Agent/Shell launch, status hiding, More menu & keyboard", async (t) => {
+  for (const theme of ["light", "dark"]) {
+    const page = await open(t, { width: 1440, height: 900, mobile: false, lang: "zh", theme });
+    const audited = await auditFlatIconButtons(page, `1440-${theme}`);
+    const projBtns = audited.filter((b) => b.sel === "#side-groups .proj-act-btn");
+    assert.ok(projBtns.length >= 4, `1440-${theme}: project rows show [+] and [···]`);
+    for (const b of projBtns) {
+      assert.equal(b.w, 24, `1440-${theme}: desktop proj-act-btn width is 24px`);
+      assert.equal(b.h, 24, `1440-${theme}: desktop proj-act-btn height is 24px`);
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    assert.equal(overflow, false, `1440-${theme}: zero horizontal overflow`);
+
+    if (theme === "dark") continue;
+
+    // Click first project's [+] to open prefilled #launch.
+    const firstAdd = page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first();
+    const firstKey = await firstAdd.getAttribute("data-proj-add");
+    await firstAdd.click();
+    await page.locator("#launch[open]").waitFor({ state: "visible" });
+
+    // Audit active [+] button uses calm 8% tint, never solid black block, zero shadow.
+    await auditFlatIconButtons(page, "1440-light-dialog-open");
+
+    const launchState = await page.evaluate(() => ({
+      noteHidden: document.querySelector("#launch-note").hidden,
+      lockedHidden: document.querySelector("#l-locked-dir-field").hidden,
+      cwdHidden: document.querySelector("#l-cwd-field").hidden,
+      machHidden: document.querySelector("#l-machine-field").hidden,
+      dirName: document.querySelector("#l-locked-dir-name").textContent.trim(),
+      dirPath: document.querySelector("#l-locked-dir-path").textContent.trim(),
+      cwdVal: document.querySelector("#l-cwd").value,
+      editText: document.querySelector("#l-locked-dir-edit").textContent.trim(),
+      goText: document.querySelector("#launch-go").textContent.trim(),
+      goHeight: Math.round(document.querySelector("#launch-go").getBoundingClientRect().height),
+    }));
+    assert.equal(launchState.noteHidden, true, "dir mode hides generic #launch-note");
+    assert.equal(launchState.lockedHidden, false, "dir mode shows locked-dir bar");
+    assert.equal(launchState.cwdHidden, true, "dir mode collapses full cwd picker by default");
+    assert.equal(launchState.machHidden, true, "dir mode collapses machine picker by default");
+    assert.ok(launchState.dirName.length > 0 && launchState.cwdVal.length > 1, "prefilled project name and cwd");
+    assert.equal(launchState.editText, "修改");
+    assert.equal(launchState.goText, "启动");
+    assert.ok(launchState.goHeight >= 32 && launchState.goHeight <= 36, `desktop button height stays compact (${launchState.goHeight}px)`);
+
+    // Toggle 修改 / 收起.
+    await page.locator("#l-locked-dir-edit").click();
+    assert.equal(await page.locator("#l-cwd-field").isVisible(), true, "clicking 修改 reveals directory field");
+    assert.equal(await page.locator("#l-locked-dir-edit").textContent(), "收起");
+    await page.locator("#l-locked-dir-edit").click();
+    assert.equal(await page.locator("#l-cwd-field").isVisible(), false, "clicking 收起 re-hides directory field");
+
+    // Keyboard: switch kind to shell via Arrow keys, verify Agent fields hide & submit button says 打开.
+    await page.locator('#launch input[name="kind"]:checked').focus();
+    for (let i = 0; i < 4; i++) {
+      const val = await page.evaluate(() => document.querySelector('#launch input[name="kind"]:checked')?.value);
+      if (val === "shell") break;
+      await page.keyboard.press("ArrowRight");
+    }
+    const shellCheck = await page.evaluate(() => ({
+      val: document.querySelector('#launch input[name="kind"]:checked')?.value,
+      agentHidden: [...document.querySelectorAll("#launch .agent-only")].every((el) => el.hidden),
+      goText: document.querySelector("#launch-go").textContent.trim(),
+    }));
+    assert.equal(shellCheck.val, "shell", "ArrowRight reaches shell card");
+    assert.equal(shellCheck.agentHidden, true, "shell mode hides agent-only fields");
+    assert.equal(shellCheck.goText, "打开", "shell mode updates submit label to 打开");
+
+    // Escape closes #launch and restores focus to triggering [+] button.
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector("#launch")?.open);
+    await page.waitForFunction((k) => document.activeElement?.dataset?.projAdd === k, firstKey);
+    const focusedAdd = await page.evaluate(() => document.activeElement?.dataset?.projAdd || "");
+    assert.equal(focusedAdd, firstKey, "Escape restores focus to triggering [+] button");
+
+    // Launch a real Agent from directory [+].
+    await firstAdd.click();
+    await page.locator("#launch[open]").waitFor({ state: "visible" });
+    await page.locator('#launch .kind-card:has(input[value="claude"])').click();
+    await page.locator("#l-name").fill("dir-agent-test");
+    await page.locator("#launch-go").click();
+    await page.waitForFunction(() => !document.querySelector("#launch")?.open);
+    await page.waitForFunction(() => window.__launchRequests.length === 1);
+    const agentReq = await page.evaluate(() => window.__launchRequests[0]);
+    assert.equal(agentReq.kind, "claude");
+    assert.equal(agentReq.cwd, launchState.cwdVal);
+    assert.equal(agentReq.name, "dir-agent-test");
+    assert.match(await page.evaluate(() => location.hash), /^#\/p\//, "navigated to newly launched Agent pane");
+
+    // Launch a real Shell from directory [+].
+    await page.evaluate((k) => document.querySelector(`#side-groups .proj-act-btn[data-proj-add="${CSS.escape(k)}"]`).click(), firstKey);
+    await page.locator("#launch[open]").waitFor({ state: "visible" });
+    await page.locator('#launch .kind-card:has(input[value="shell"])').click();
+    await page.locator("#launch-go").click();
+    await page.waitForFunction(() => !document.querySelector("#launch")?.open);
+    await page.waitForFunction(() => window.__launchRequests.length === 2);
+    const shellReq = await page.evaluate(() => window.__launchRequests[1]);
+    assert.equal(shellReq.kind, "shell");
+    assert.equal(shellReq.cwd, launchState.cwdVal);
+    assert.equal(shellReq.machine, agentReq.machine);
+
+    // Click [···] More menu: desktop popover, keyboard navigation, pin -> inline flag, archive -> native #ask.
+    await page.evaluate((k) => document.querySelector(`#side-groups .proj-act-btn[data-proj-more="${CSS.escape(k)}"]`).click(), firstKey);
+    await page.locator(".proj-more-pop:not([hidden])").waitFor({ state: "visible" });
+    const moreInfo = await page.evaluate(() => {
+      const pop = document.querySelector(".proj-more-pop");
+      return {
+        isSheet: pop.classList.contains("sheet"),
+        items: [...pop.querySelectorAll(".po")].map((b) => ({ text: b.textContent.trim(), danger: b.classList.contains("danger") })),
+      };
+    });
+    assert.equal(moreInfo.isSheet, false, "desktop opens anchored popover, not bottom sheet");
+    assert.equal(moreInfo.items.length, 2);
+    assert.equal(moreInfo.items[0].text, "置顶项目");
+    assert.equal(moreInfo.items[1].text, "归档项目");
+    assert.equal(moreInfo.items[1].danger, true);
+
+    // Pin via keyboard Enter on first focused menu item.
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(150);
+    const pinCheck = await page.evaluate((key) => {
+      const pinnedGrp = document.querySelector('#side-groups > .group[data-fold="status:pinned"]');
+      const proj = pinnedGrp?.querySelector(`details.group.proj[data-fold="p:${CSS.escape(key)}"]`);
+      return {
+        inPinned: Boolean(proj),
+        hasPinFlag: Boolean(proj?.querySelector(".proj-pin-flag")),
+        btnCount: proj?.querySelectorAll(":scope > summary .proj-act-btn").length || 0,
+        pinnedHeaderHasAdd: Boolean(pinnedGrp?.querySelector(":scope > summary [data-proj-add]")),
+      };
+    }, firstKey);
+    assert.equal(pinCheck.inPinned, true, "pinned project moves into 置顶");
+    assert.equal(pinCheck.hasPinFlag, true, "pinned project shows quiet inline pin flag");
+    assert.equal(pinCheck.btnCount, 2, "pinned project keeps exactly 2 buttons");
+    assert.equal(pinCheck.pinnedHeaderHasAdd, false, "置顶 group header itself has no [+] button");
+
+    // Archive opens native #ask confirm dialog (cancel keeps state).
+    await page.evaluate((k) => document.querySelector(`#side-groups .proj-act-btn[data-proj-more="${CSS.escape(k)}"]`).click(), firstKey);
+    await page.locator(".proj-more-pop [data-more-archive]").click();
+    await page.locator("#ask[open]").waitFor({ state: "visible" });
+    await page.locator("#ask [data-ask-cancel]").click();
+    await page.waitForFunction(() => !document.querySelector("#ask")?.open);
+
+    // Status view hides ALL directory [+] buttons; switching back restores them.
+    await page.locator('#side-view button[data-view="status"]').click();
+    await page.waitForTimeout(150);
+    const visibleAddsInStatus = await page.evaluate(() =>
+      [...document.querySelectorAll("#side-groups .proj-act-btn[data-proj-add]")].filter((el) => el.checkVisibility()).length
+    );
+    assert.equal(visibleAddsInStatus, 0, "status view hides every directory [+] button");
+
+    await page.locator('#side-view button[data-view="all"]').click();
+    await page.waitForTimeout(150);
+    const visibleAddsInAll = await page.evaluate(() =>
+      [...document.querySelectorAll("#side-groups .proj-act-btn[data-proj-add]")].filter((el) => el.checkVisibility()).length
+    );
+    assert.ok(visibleAddsInAll >= 2, "returning to all view restores directory [+] buttons");
+  }
+});
+
+test("foldable 720 and phone 390: >=44px flat touch targets, bottom sheet More menu, centered native #ask, 100vw #launch, 0 overflow", async (t) => {
+  for (const vp of [
+    { name: "foldable-720", width: 720, height: 900, mobile: true, theme: "light" },
+    { name: "mobile-390-light", width: 390, height: 844, mobile: true, theme: "light" },
+    { name: "mobile-390-dark", width: 390, height: 844, mobile: true, theme: "dark" },
+  ]) {
+    const page = await open(t, vp);
+    const audited = await auditFlatIconButtons(page, vp.name);
+    const projBtns = audited.filter((b) => b.sel === "#side-groups .proj-act-btn");
+    assert.ok(projBtns.length >= 4, `${vp.name}: project rows show [+] and [···]`);
+    for (const b of projBtns) {
+      assert.ok(b.w >= 44 && b.h >= 44, `${vp.name}: touch target >=44px (${b.w}x${b.h})`);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${vp.name}: 0 horizontal overflow`);
+
+    // Open [···] bottom sheet.
+    const firstMore = page.locator("#side-groups .group.proj .proj-act-btn[data-proj-more]").first();
+    await firstMore.click();
+    await page.locator(".proj-more-pop.sheet:not([hidden])").waitFor({ state: "visible" });
+    const sheetMetrics = await page.evaluate(() => {
+      const pop = document.querySelector(".proj-more-pop.sheet");
+      const r = pop.getBoundingClientRect();
+      const itemHeights = [...pop.querySelectorAll(".po")].map((b) => Math.round(b.getBoundingClientRect().height));
+      return { width: Math.round(r.width), vw: window.innerWidth, itemHeights, overflow: document.documentElement.scrollWidth > window.innerWidth };
+    });
+    assert.equal(sheetMetrics.width, sheetMetrics.vw, `${vp.name}: More bottom sheet spans 100vw`);
+    assert.ok(sheetMetrics.itemHeights.every((h) => h >= 44), `${vp.name}: bottom sheet menu items >=44px (${sheetMetrics.itemHeights})`);
+    assert.equal(sheetMetrics.overflow, false, `${vp.name}: 0 overflow with More sheet open`);
+
+    // Tap archive -> verify native #ask confirm dialog is horizontally centered (no left-offset regression).
+    await page.locator(".proj-more-pop.sheet [data-more-archive]").click();
+    await page.locator("#ask[open]").waitFor({ state: "visible" });
+    const askMetrics = await page.evaluate(() => {
+      const d = document.querySelector("#ask");
+      const r = d.getBoundingClientRect();
+      return { left: r.left, right: window.innerWidth - r.right, width: r.width, vw: window.innerWidth };
+    });
+    assert.ok(Math.abs(askMetrics.left - askMetrics.right) <= 4,
+      `${vp.name}: native #ask confirm dialog is centered (left=${askMetrics.left}, rightGap=${askMetrics.right})`);
+    await page.locator("#ask [data-ask-cancel]").click();
+    await page.waitForFunction(() => !document.querySelector("#ask")?.open);
+
+    // Tap [+] -> verify #launch drawer width, 2x2 .kinds on 390, and >=44px controls.
+    await page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first().click();
+    await page.locator("#launch[open]").waitFor({ state: "visible" });
+    const dialogMetrics = await page.evaluate(() => {
+      const d = document.querySelector("#launch");
+      const r = d.getBoundingClientRect();
+      const cards = [...d.querySelectorAll(".kind-card")].map((c) => c.getBoundingClientRect());
+      const rows = new Set(cards.map((c) => Math.round(c.top))).size;
+      const editH = Math.round(d.querySelector("#l-locked-dir-edit").getBoundingClientRect().height);
+      const goH = Math.round(d.querySelector("#launch-go").getBoundingClientRect().height);
+      return { width: Math.round(r.width), vw: window.innerWidth, rows, editH, goH, overflow: document.documentElement.scrollWidth > window.innerWidth };
+    });
+    assert.equal(dialogMetrics.width, dialogMetrics.vw, `${vp.name}: #launch bottom sheet spans 100vw`);
+    if (vp.width <= 440) assert.equal(dialogMetrics.rows, 2, `${vp.name}: .kinds uses 2x2 grid on narrow phone`);
+    assert.ok(dialogMetrics.editH >= 44 && dialogMetrics.goH >= 44, `${vp.name}: launcher controls >=44px (edit=${dialogMetrics.editH}, go=${dialogMetrics.goH})`);
+    assert.equal(dialogMetrics.overflow, false, `${vp.name}: 0 overflow with #launch open`);
+  }
+});
+
+test("zh <-> en instant switching updates sidebar actions, open More menu, and open #launch with 0 CJK residue in EN", async (t) => {
+  const page = await open(t, { width: 1440, height: 900, mobile: false, lang: "zh", theme: "light" });
+
+  // 1. Switch to EN while [···] More menu is open.
+  await page.locator("#side-groups .group.proj .proj-act-btn[data-proj-more]").first().click();
+  await page.locator(".proj-more-pop:not([hidden])").waitFor({ state: "visible" });
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForTimeout(100);
+  const enMore = await page.evaluate(() => {
+    const pop = document.querySelector(".proj-more-pop");
+    const addBtn = document.querySelector("#side-groups .proj-act-btn[data-proj-add]");
+    const moreBtn = document.querySelector("#side-groups .proj-act-btn[data-proj-more]");
+    return {
+      popText: pop.innerText,
+      popAria: pop.getAttribute("aria-label") || "",
+      addAria: addBtn?.getAttribute("aria-label") || "",
+      addTitle: addBtn?.getAttribute("title") || "",
+      moreAria: moreBtn?.getAttribute("aria-label") || "",
+      moreTitle: moreBtn?.getAttribute("title") || "",
+    };
+  });
+  for (const [k, v] of Object.entries(enMore)) {
+    assert.ok(v.length > 0, `en ${k} is non-empty`);
+    assert.equal(/[\u4e00-\u9fff]/.test(v), false, `en ${k} has 0 CJK characters: ${v}`);
+  }
+  await page.keyboard.press("Escape");
+
+  // 2. Open #launch from directory [+] in EN, check Agent & Shell & expanded edit mode have 0 CJK.
+  await page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first().click();
+  await page.locator("#launch[open]").waitFor({ state: "visible" });
+  await page.locator("#l-locked-dir-edit").click();
+  const collectLaunchStrings = () => page.evaluate(() => {
+    const d = document.querySelector("#launch");
+    const texts = [d.innerText];
+    for (const el of d.querySelectorAll("[placeholder], [aria-label], [title]")) {
+      if (el.getAttribute("placeholder")) texts.push(el.getAttribute("placeholder"));
+      if (el.getAttribute("aria-label")) texts.push(el.getAttribute("aria-label"));
+      if (el.getAttribute("title")) texts.push(el.getAttribute("title"));
+    }
+    return texts.join("\n");
+  });
+  const enAgentLaunch = await collectLaunchStrings();
+  assert.equal(/[\u4e00-\u9fff]/.test(enAgentLaunch), false, `EN #launch (Agent, expanded) has 0 CJK:\n${enAgentLaunch}`);
+  assert.equal(await page.locator("#l-locked-dir-edit").textContent(), "Done");
+  assert.equal(await page.locator("#launch-go").textContent(), "Start");
+
+  // Switch to shell in EN.
+  await page.locator('#launch .kind-card:has(input[value="shell"])').click();
+  assert.equal(await page.locator("#launch-go").textContent(), "Open");
+  const enShellLaunch = await collectLaunchStrings();
+  assert.equal(/[\u4e00-\u9fff]/.test(enShellLaunch), false, `EN #launch (Shell) has 0 CJK:\n${enShellLaunch}`);
+
+  // Switch back EN -> ZH while #launch is open.
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator("#l-locked-dir-edit").textContent(), "收起");
+  assert.equal(await page.locator("#launch-go").textContent(), "打开");
+});

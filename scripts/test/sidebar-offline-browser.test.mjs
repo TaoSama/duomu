@@ -142,20 +142,28 @@ test("an offline computer's project can still be pinned and unpinned; its archiv
     await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); window.__setOffline(true); });
     await page.waitForSelector('#side-groups .group.proj[data-machine-offline="macbook"]');
     const proj = '#side-groups .group.proj[data-machine-offline="macbook"]';
-    const pinKey = await page.locator(`${proj} [data-proj-pin]`).first().getAttribute("data-proj-pin");
-    await page.locator(`${proj} [data-proj-pin]`).first().click();
+    const projKey = await page.locator(`${proj} [data-proj-more]`).first().getAttribute("data-proj-more");
+    // Quick-create on an offline computer explains instead of opening the launcher.
+    await page.locator(`${proj} [data-proj-add]`).first().click();
+    await page.waitForTimeout(150);
+    assert.match(await toastText(page), /macbook 离线/);
+    await page.evaluate(() => { document.querySelector("#toasts").innerHTML = ""; });
+    await page.locator(`${proj} [data-proj-more]`).first().click();
+    await page.locator(".proj-more-pop [data-more-pin]").click();
     await page.waitForTimeout(150);
     assert.doesNotMatch(await toastText(page), /离线/, "pinning is this browser's own setting");
     // Project keys hold a newline, so they go through CSS.escape.
-    const pinCount = (scope) => page.evaluate(([scope, key]) => document.querySelectorAll(`${scope} [data-proj-pin="${CSS.escape(key)}"].on`).length, [scope, pinKey]);
+    const pinCount = (scope) => page.evaluate(([scope, key]) => document.querySelectorAll(`${scope} .group.proj[data-fold="p:${CSS.escape(key)}"] .proj-pin-flag`).length, [scope, projKey]);
     assert.equal(await pinCount('#side-groups > .group[data-fold="status:pinned"]'), 1, "the project moved into 置顶");
-    await page.evaluate((key) => document.querySelector(`#side-groups [data-proj-pin="${CSS.escape(key)}"]`).click(), pinKey);
+    await page.evaluate((key) => {
+      document.querySelector(`#side-groups [data-proj-more="${CSS.escape(key)}"]`).click();
+      document.querySelector(".proj-more-pop [data-more-pin]").click();
+    }, projKey);
     await page.waitForTimeout(150);
     assert.equal(await pinCount("#side-groups"), 0, "and unpins while offline too");
     // Archive asks the computer, so it explains instead.
-    const summary = page.locator(`${proj} > summary`).first();
-    await summary.hover();
-    await page.locator(`${proj} [data-proj-archive]`).first().click();
+    await page.locator(`${proj} [data-proj-more]`).first().click();
+    await page.locator(".proj-more-pop [data-more-archive]").click();
     await page.waitForTimeout(150);
     assert.match(await toastText(page), /macbook 离线/);
     const cached = await page.evaluate(() => {
