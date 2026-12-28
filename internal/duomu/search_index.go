@@ -933,13 +933,13 @@ func (sp *Super) syncPendingSearchDocs() {
 			}
 			proj := snap.projects.forEntry(e)
 			ed := searchDocForEntry(e, snap.pinned)
-			if ed.DocID != "" && proj != "" {
+			if ed.DocID != "" && ed.Project != proj {
 				ed.Project = proj
 				ed = ed.withHash()
 			}
 			add(ed)
 			for _, fd := range searchDocsForEntryFiles(e) {
-				if proj != "" {
+				if fd.Project != proj {
 					fd.Project = proj
 					fd = fd.withHash()
 				}
@@ -958,7 +958,8 @@ func (sp *Super) syncPendingSearchDocs() {
 			}
 			wd := searchDocForWorker(w)
 			if wd.DocID != "" {
-				if proj := snap.projects.forWorker(w); proj != "" {
+				proj := snap.projects.forWorker(w)
+				if wd.Project != proj {
 					wd.Project = proj
 					wd = wd.withHash()
 				}
@@ -991,7 +992,8 @@ func (sp *Super) syncPendingSearchDocs() {
 			needed[key] = a
 		}
 		for _, d := range topicDocsFromAggs(needed) {
-			if proj := snap.projects.forTopic(d.Title); proj != "" {
+			proj := snap.projects.forTopic(d.Title)
+			if d.Project != proj {
 				d.Project = proj
 				d = d.withHash()
 			}
@@ -1062,7 +1064,8 @@ func (sp *Super) refreshEntrySearchDoc(id string) {
 		if doc.DocID == "" {
 			return
 		}
-		if proj := projects.forEntry(cp); proj != "" {
+		proj := projects.forEntry(cp)
+		if doc.Project != proj {
 			doc.Project = proj
 			doc = doc.withHash()
 		}
@@ -1353,13 +1356,28 @@ func (sp *Super) syncMemorySearchDocs() {
 // ---------------------------------------------------------------- backfill
 
 const (
-	searchBackfillMarker = "search_index_v1"
+	searchBackfillMarker        = "search_index_v1"
+	searchProjectBackfillMarker = "search_index_project_v1"
 
 	// searchBackfillRetryDefault is the initial delay between full backfill
 	// attempts after a failure; the delay doubles up to searchBackfillRetryMax.
 	searchBackfillRetryDefault = 5 * time.Second
 	searchBackfillRetryMax     = 5 * time.Minute
 )
+
+func searchBackfillMarkersComplete(db *sql.DB) bool {
+	if db == nil {
+		return true
+	}
+	var v1, projV1 string
+	if err := db.QueryRow(`SELECT v FROM kv WHERE k=?`, searchBackfillMarker).Scan(&v1); err != nil || v1 != "done" {
+		return false
+	}
+	if err := db.QueryRow(`SELECT v FROM kv WHERE k=?`, searchProjectBackfillMarker).Scan(&projV1); err != nil || projV1 != "done" {
+		return false
+	}
+	return true
+}
 
 func (sp *Super) startSearchBackfill() {
 	if sp == nil || sp.db == nil {
@@ -1370,8 +1388,7 @@ func (sp *Super) startSearchBackfill() {
 		firstDone := make(chan struct{})
 		sp.searchBackfillDone = done
 		sp.searchBackfillFirstDone = firstDone
-		var marker string
-		if err := sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, searchBackfillMarker).Scan(&marker); err == nil && marker == "done" {
+		if searchBackfillMarkersComplete(sp.db) {
 			close(done)
 			close(firstDone)
 			return
@@ -1526,10 +1543,82 @@ func (sp *Super) searchBackfillStep(name string, fn func() error) error {
 // stable. It returns nil once the marker is durable, errSearchBackfillStopped
 // on shutdown, or the underlying error when an attempt cannot converge; the
 // caller is responsible for retrying.
+// buildBackfillProjectResolver builds the deterministic topic->project map
+// across both in-memory state and all persisted DB rows so historical entries
+// outside the in-memory working window receive authoritative project tags.
+func (sp *Super) buildBackfillProjectResolver() searchProjectResolver {
+	sp.mu.Lock()
+	configs := make(map[string]*ProjectScopeConfig, len(sp.projectScopes))
+	for k, v := range sp.projectScopes {
+		configs[k] = cloneProjectScopeConfig(v)
+	}
+	r := buildSearchProjectResolver(sp.st, configs)
+	sp.mu.Unlock()
+
+	if sp.db == nil {
+		return r
+	}
+	explicit := map[string]string{}
+	for _, c := range configs {
+		if c != nil && c.Kind == "topic" && c.Project != "" {
+			explicit[strings.ToLower(c.Name)] = c.Project
+		}
+	}
+	observed := map[string]map[string]string{}
+	observe := func(topic, cwd string) {
+		t := strings.ToLower(cleanTopic(topic))
+		if t == "" || explicit[t] != "" {
+			return
+		}
+		p := projectNameFromCwd(cwd)
+		if p == "" {
+			return
+		}
+		m := observed[t]
+		if m == nil {
+			m = map[string]string{}
+			observed[t] = m
+		}
+		m[strings.ToLower(p)] = p
+	}
+	for t, p := range r.topicToProject {
+		if explicit[t] == "" && p != "" {
+			m := map[string]string{strings.ToLower(p): p}
+			observed[t] = m
+		}
+	}
+	for _, q := range []string{
+		`SELECT DISTINCT COALESCE(json_extract(data,'$.topic'),''), COALESCE(json_extract(data,'$.cwd'),'') FROM entries WHERE COALESCE(json_extract(data,'$.removed'), 0) = 0 AND COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != ''`,
+		`SELECT DISTINCT COALESCE(json_extract(data,'$.topic'),''), COALESCE(json_extract(data,'$.cwd'),'') FROM workers WHERE COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != ''`,
+	} {
+		rows, err := sp.db.Query(q)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var topic, cwd string
+			if rows.Scan(&topic, &cwd) == nil {
+				observe(topic, cwd)
+			}
+		}
+		rows.Close()
+	}
+	out := searchProjectResolver{topicToProject: map[string]string{}}
+	for t, projs := range observed {
+		if len(projs) == 1 {
+			for _, p := range projs {
+				out.topicToProject[t] = p
+			}
+		}
+	}
+	for t, p := range explicit {
+		out.topicToProject[t] = p
+	}
+	return out
+}
+
 func (sp *Super) runSearchBackfill() error {
-	var marker string
-	_ = sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, searchBackfillMarker).Scan(&marker)
-	if marker == "done" {
+	if searchBackfillMarkersComplete(sp.db) {
 		return nil
 	}
 	log.Printf("search: starting background index backfill")
@@ -1540,8 +1629,8 @@ func (sp *Super) runSearchBackfill() error {
 		startGen := readSearchDeleteGen(sp.db)
 		sp.mu.Lock()
 		pinned := sp.pinnedSetLocked()
-		projects := sp.snapshotSearchProjectResolverLocked()
 		sp.mu.Unlock()
+		projects := sp.buildBackfillProjectResolver()
 		aggs := map[string]*topicAgg{}
 		if err := sp.searchBackfillStep("entries", func() error { return sp.backfillEntries(startGen, aggs, pinned, projects) }); errors.Is(err, errSearchStaleSnapshot) {
 			continue
@@ -1571,15 +1660,21 @@ func (sp *Super) runSearchBackfill() error {
 			tx.Rollback()
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?, 'done') ON CONFLICT(k) DO UPDATE SET v=excluded.v`, searchBackfillMarker); err != nil {
-			tx.Rollback()
-			log.Printf("search: backfill marker: %v", err)
-			return fmt.Errorf("marker write: %w", err)
+		for _, k := range []string{searchBackfillMarker, searchProjectBackfillMarker} {
+			if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?, 'done') ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k); err != nil {
+				tx.Rollback()
+				log.Printf("search: backfill marker: %v", err)
+				return fmt.Errorf("marker write: %w", err)
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			log.Printf("search: backfill marker commit: %v", err)
 			return fmt.Errorf("marker commit: %w", err)
 		}
+		sp.mu.Lock()
+		sp.searchHashesInit = false
+		sp.searchHashes = map[string]string{}
+		sp.mu.Unlock()
 		_, _ = walCheckpoint(sp.db, "TRUNCATE")
 		log.Printf("search: background index backfill complete")
 		return nil
@@ -1640,7 +1735,7 @@ func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, 
 			}
 			proj := projects.forEntry(&e)
 			ed := searchDocForEntry(&e, pinned)
-			if proj != "" {
+			if ed.Project != proj {
 				ed.Project = proj
 				ed = ed.withHash()
 			}
@@ -1649,7 +1744,7 @@ func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, 
 				return err
 			}
 			for _, fd := range searchDocsForEntryFiles(&e) {
-				if proj != "" {
+				if fd.Project != proj {
 					fd.Project = proj
 					fd = fd.withHash()
 				}
@@ -1692,7 +1787,8 @@ func (sp *Super) backfillWorkersAndTopics(expectedGen uint64, aggs map[string]*t
 	for _, w := range workers {
 		addTopicAgg(aggs, w.Topic, w.CreatedAt, w.Thread, w.Name)
 		wd := searchDocForWorker(w)
-		if proj := projects.forWorker(w); proj != "" {
+		proj := projects.forWorker(w)
+		if wd.Project != proj {
 			wd.Project = proj
 			wd = wd.withHash()
 		}
@@ -1721,7 +1817,8 @@ func (sp *Super) backfillWorkersAndTopics(expectedGen uint64, aggs map[string]*t
 func (sp *Super) backfillTopicDocs(expectedGen uint64, aggs map[string]*topicAgg, projects searchProjectResolver) error {
 	docs := topicDocsFromAggs(aggs)
 	for i := range docs {
-		if proj := projects.forTopic(docs[i].Title); proj != "" {
+		proj := projects.forTopic(docs[i].Title)
+		if docs[i].Project != proj {
 			docs[i].Project = proj
 			docs[i] = docs[i].withHash()
 		}

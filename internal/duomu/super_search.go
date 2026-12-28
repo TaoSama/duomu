@@ -415,6 +415,9 @@ func (sp *Super) BrowseChatWithOptions(thread string, limit int, cursor string, 
 	strictProject := ""
 	if opts.StrictProjectScope {
 		strictProject = normalizeProjectName(opts.Project)
+		if strictProject == "" {
+			return SearchResult{Results: []SearchHit{}, Scope: searchScopeChat}, errInvalidStrictProject
+		}
 	}
 	out := SearchResult{Results: []SearchHit{}, Scope: searchScopeChat, Project: strictProject, StrictProjectScope: strictProject != ""}
 	if sp == nil || sp.db == nil {
@@ -664,6 +667,9 @@ func (sp *Super) SearchScopedWithOptions(thread, query string, limit int, scope,
 	strictProject := ""
 	if opts.StrictProjectScope && scope != searchScopeSession {
 		strictProject = normalizeProjectName(opts.Project)
+		if strictProject == "" {
+			return SearchResult{Query: q, Results: []SearchHit{}, Scope: scope}, errInvalidStrictProject
+		}
 	}
 	out := SearchResult{
 		Query:              q,

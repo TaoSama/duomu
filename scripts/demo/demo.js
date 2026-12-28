@@ -2687,7 +2687,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ ok: true, pinned: !!body.pinned });
     }
     if (p === "/api/super/bookmarks") {
-      const sortBm = () => [...demoBookmarks].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.created_at - a.created_at));
+      const bmProject = (b) => {
+        if (b?.project) return b.project;
+        if (b?.source_topic) {
+          const tc = demoProjectScopes.get("topic:" + String(b.source_topic).toLowerCase());
+          if (tc?.project) return tc.project;
+        }
+        return "";
+      };
+      const sortBm = () => [...demoBookmarks]
+        .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.created_at - a.created_at))
+        .map((b) => ({ ...b, project: bmProject(b) }));
       if (method === "GET") return json({ items: sortBm() });
       const content = String(body.content || "").trim();
       if (!content) return json({ error: "content is required" }, 400);
@@ -2813,7 +2823,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const rawQ = (q.get("q") || "").trim();
       const withWorkers = q.get("workers") === "1";
       const browse = q.get("browse") === "1";
-      const strictProj = (q.get("strict_project_scope") === "1" || q.get("strict_project_scope") === "true") ? String(q.get("project") || "").trim().toLowerCase() : "";
+      const strictFlag = q.get("strict_project_scope") === "1" || q.get("strict_project_scope") === "true";
+      const strictProj = strictFlag ? String(q.get("project") || "").trim().toLowerCase() : "";
+      if (strictFlag && (!strictProj || strictProj.includes("/") || strictProj.includes("\\") || strictProj === "." || strictProj === "..")) {
+        return json({ error: "strict project scope requires a valid project name" }, 400);
+      }
       const taskQ = (q.has("task_q") ? q.get("task_q") : rawQ).trim();
       const legacyOnly = !browse && !rawQ && !q.has("task_q");
       const lim = Math.min(50, Math.max(1, parseInt(q.get("limit") || "30", 10) || 30));

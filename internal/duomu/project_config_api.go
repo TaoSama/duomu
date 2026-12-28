@@ -297,7 +297,7 @@ func (s *Server) superSaveProjectScopeNote(w http.ResponseWriter, r *http.Reques
 	status, err := s.sup.writeProjectNote(body.Project, body.Text)
 	if err != nil {
 		httpStatus := http.StatusInternalServerError
-		if errors.Is(err, errInvalidProjectNoteName) {
+		if errors.Is(err, errInvalidProjectNoteName) || errors.Is(err, errUnsafeNoteTarget) {
 			httpStatus = http.StatusBadRequest
 		}
 		writeJSON(w, httpStatus, map[string]any{"error": err.Error()})

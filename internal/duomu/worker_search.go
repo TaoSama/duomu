@@ -149,6 +149,9 @@ func (s *Server) searchWorkerTasksFiltered(q string, mode workerSearchMode, stat
 	strictProject := ""
 	if strict {
 		strictProject = normalizeProjectName(project)
+		if strictProject == "" {
+			return []WorkerSearchHit{}
+		}
 	}
 	s.sup.mu.Lock()
 	var projResolver searchProjectResolver

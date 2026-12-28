@@ -250,9 +250,10 @@ type Super struct {
 	worktreeAfterCreateHook func(worktreeCreateResult) // test hook between node create and Hub registration
 
 	projectScopes  map[string]*ProjectScopeConfig
-	autoRecallMu   sync.Mutex
-	lastAutoRecall *AutoRecallMeta
-	recallByTrig   map[string]*AutoRecallMeta
+	autoRecallMu     sync.Mutex
+	lastAutoRecall   *AutoRecallMeta
+	activeTurnRecall *activeRouterRecall
+	recallByTrig     map[string]*AutoRecallMeta
 }
 
 type screenMark struct {
@@ -558,7 +559,8 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
 	e.Topic = sp.replyTopicLocked(topic, reID)
 	if isMainThread(thread) {
-		e.AutoRecall = sp.consumeAutoRecallForReply(reID, e.Topic)
+		replyProj := sp.snapshotSearchProjectResolverLocked().resolveEntity(e.Cwd, e.Topic)
+		e.AutoRecall = sp.consumeAutoRecallForReply(reID, e.Topic, replyProj)
 	}
 	pane := ""
 	if (sp.st.Settings.RouterFailover.Enabled || sp.routerFallback.Intent != nil) &&

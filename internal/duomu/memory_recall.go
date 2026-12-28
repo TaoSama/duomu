@@ -202,30 +202,55 @@ func (sp *Super) BuildAutoRecallBlock(scope, project, query string) (string, *Au
 
 	var sections []string
 	var hits []AutoRecallHit
-	usedBytes := 0
+	totalSectionBytes := 0
 	directRel := ""
 	hasDirect := false
 	hasFTS := false
 
-	// Stage 1: direct injection for small project notes (<= 2048 B).
+	appendSection := func(header, rawBody string) (string, bool) {
+		sepLen := 0
+		if len(sections) > 0 {
+			sepLen = 2 // "\n\n"
+		}
+		// Reserve 1 byte for the final trailing "\n" of the whole serialized block.
+		avail := autoRecallBudgetBytes - (totalSectionBytes + sepLen + len(header) + 1)
+		if avail < 32 {
+			return "", false
+		}
+		body := strings.TrimSpace(rawBody)
+		if body == "" {
+			return "", false
+		}
+		if len(body) > avail {
+			if avail <= 3 {
+				return "", false
+			}
+			body = strings.TrimSpace(truncateUTF8Bytes(body, avail-3)) + "…"
+		}
+		sec := header + body
+		if totalSectionBytes+sepLen+len(sec)+1 > autoRecallBudgetBytes {
+			return "", false
+		}
+		sections = append(sections, sec)
+		totalSectionBytes += sepLen + len(sec)
+		return body, true
+	}
+
+	// Stage 1: direct injection for small project notes (<= 2048 B),
+	// capped so the final serialized recall block never exceeds autoRecallBudgetBytes (1536 B).
 	if effProject != "" {
 		if rel, ok := projectNoteRelPath(effProject); ok {
 			if body, size, ok := sp.readDirectProjectNote(rel); ok {
 				directRel = rel
-				trimmed := strings.TrimSpace(body)
-				if len(trimmed) > autoRecallBudgetBytes {
-					trimmed = strings.TrimSpace(truncateUTF8Bytes(trimmed, autoRecallBudgetBytes-3)) + "…"
-				}
-				if trimmed != "" {
-					sections = append(sections, fmt.Sprintf("[项目小档案 · memory/%s]\n%s", rel, trimmed))
-					usedBytes += len(trimmed)
+				header := fmt.Sprintf("[项目小档案 · memory/%s]\n", rel)
+				if usedBody, added := appendSection(header, body); added {
 					hasDirect = true
 					hits = append(hits, AutoRecallHit{
 						Path:    rel,
 						Title:   effProject,
 						Kind:    "direct",
 						Project: effProject,
-						Snippet: clip(oneLine(trimmed), 140),
+						Snippet: clip(oneLine(usedBody), 140),
 						Size:    size,
 					})
 				}
@@ -234,29 +259,27 @@ func (sp *Super) BuildAutoRecallBlock(scope, project, query string) (string, *Au
 	}
 
 	// Stage 2: FTS5 keyword recall with whole-word filter & strict isolation.
-	remaining := autoRecallBudgetBytes - usedBytes
+	remainingForNext := func() int {
+		sepLen := 0
+		if len(sections) > 0 {
+			sepLen = 2
+		}
+		return autoRecallBudgetBytes - (totalSectionBytes + sepLen + 1)
+	}
 	keywords := extractRecallKeywords(query)
-	if remaining >= 96 && len(keywords) > 0 && sp.db != nil {
+	if rem := remainingForNext(); rem >= 96 && len(keywords) > 0 && sp.db != nil {
 		sp.syncMemorySearchDocs()
-		ftsHits := sp.recallMemoryByKeywords(keywords, effProject, strict, directRel, remaining)
+		ftsHits := sp.recallMemoryByKeywords(keywords, effProject, strict, directRel, rem)
 		for _, fh := range ftsHits {
-			snippet := strings.TrimSpace(fh.Snippet)
-			if snippet == "" {
-				continue
+			header := fmt.Sprintf("[记忆召回 · memory/%s]\n", fh.Path)
+			usedBody, added := appendSection(header, fh.Snippet)
+			if !added {
+				break
 			}
-			if len(snippet) > remaining {
-				if remaining < 64 {
-					break
-				}
-				snippet = strings.TrimSpace(truncateUTF8Bytes(snippet, remaining-3)) + "…"
-			}
-			sections = append(sections, fmt.Sprintf("[记忆召回 · memory/%s]\n%s", fh.Path, snippet))
-			usedBytes += len(snippet)
-			remaining = autoRecallBudgetBytes - usedBytes
 			hasFTS = true
-			fh.Snippet = clip(oneLine(snippet), 140)
+			fh.Snippet = clip(oneLine(usedBody), 140)
 			hits = append(hits, fh)
-			if remaining < 64 {
+			if remainingForNext() < 96 {
 				break
 			}
 		}
@@ -266,6 +289,7 @@ func (sp *Super) BuildAutoRecallBlock(scope, project, query string) (string, *Au
 		return "", nil
 	}
 
+	out := strings.Join(sections, "\n\n") + "\n"
 	mode := "fts"
 	switch {
 	case hasDirect && hasFTS:
@@ -282,10 +306,10 @@ func (sp *Super) BuildAutoRecallBlock(scope, project, query string) (string, *Au
 		CiteLabel: citeLabel,
 		Hits:      hits,
 		Excerpt:   hits[0].Snippet,
-		Bytes:     usedBytes,
+		Bytes:     len(out),
 		At:        sp.now(),
 	}
-	return strings.Join(sections, "\n\n") + "\n", meta
+	return out, meta
 }
 
 func buildAutoRecallCiteLabel(project, mode string, count int) string {
@@ -452,19 +476,30 @@ func extractWholeWordSnippet(body, term string, maxBytes int) string {
 
 const maxTrackedRecallTriggers = 128
 
-func (sp *Super) recordAutoRecall(list []*Trigger, meta *AutoRecallMeta) {
-	if sp == nil || meta == nil {
+type activeRouterRecall struct {
+	meta       *AutoRecallMeta
+	triggerIDs map[string]bool
+}
+
+// recordConfirmedAutoRecall records recall metadata ONLY after a Router
+// delivery has been confirmed. Passing meta == nil clears activeTurnRecall so
+// an un-replied older turn's recall cannot leak onto a new no-recall turn.
+func (sp *Super) recordConfirmedAutoRecall(list []*Trigger, meta *AutoRecallMeta) {
+	if sp == nil {
 		return
 	}
 	sp.autoRecallMu.Lock()
 	defer sp.autoRecallMu.Unlock()
+	if meta == nil {
+		sp.activeTurnRecall = nil
+		return
+	}
 	cp := cloneAutoRecallMeta(meta)
 	sp.lastAutoRecall = cp
 	if sp.recallByTrig == nil {
 		sp.recallByTrig = map[string]*AutoRecallMeta{}
 	}
 	if len(sp.recallByTrig) > maxTrackedRecallTriggers {
-		// Evict oldest half by timestamp.
 		cutoff := sp.now().Add(-30 * time.Minute)
 		for id, m := range sp.recallByTrig {
 			if m == nil || m.At.Before(cutoff) {
@@ -475,14 +510,21 @@ func (sp *Super) recordAutoRecall(list []*Trigger, meta *AutoRecallMeta) {
 			sp.recallByTrig = map[string]*AutoRecallMeta{}
 		}
 	}
+	tids := make(map[string]bool, len(list))
 	for _, t := range list {
 		if t != nil && t.ID != "" {
 			sp.recallByTrig[t.ID] = cloneAutoRecallMeta(cp)
+			tids[t.ID] = true
 		}
+	}
+	sp.activeTurnRecall = &activeRouterRecall{
+		meta:       cloneAutoRecallMeta(cp),
+		triggerIDs: tids,
 	}
 }
 
-// LastAutoRecallMeta returns a copy of the most recent auto-recall metadata.
+// LastAutoRecallMeta returns a copy of the most recent confirmed auto-recall
+// metadata for independent status display (never used as a reply fallback).
 func (sp *Super) LastAutoRecallMeta() *AutoRecallMeta {
 	if sp == nil {
 		return nil
@@ -492,45 +534,213 @@ func (sp *Super) LastAutoRecallMeta() *AutoRecallMeta {
 	return cloneAutoRecallMeta(sp.lastAutoRecall)
 }
 
-func (sp *Super) consumeAutoRecallForReply(reID, topic string) *AutoRecallMeta {
+func recallMetaCompatibleWithReply(m *AutoRecallMeta, replyTopic, replyProject string, requireExact bool) bool {
+	if m == nil {
+		return false
+	}
+	normTopic := strings.ToLower(cleanTopic(replyTopic))
+	normProj := strings.ToLower(normalizeProjectName(replyProject))
+	if wantTopic, isTopic := strings.CutPrefix(m.Scope, "topic:"); isTopic {
+		if requireExact {
+			if normTopic == "" || normTopic != wantTopic {
+				return false
+			}
+		} else if normTopic != "" && normTopic != wantTopic {
+			return false
+		}
+	}
+	if m.Project != "" {
+		wantProj := strings.ToLower(m.Project)
+		if requireExact {
+			if normProj == "" || normProj != wantProj {
+				return false
+			}
+		} else if normProj != "" && normProj != wantProj {
+			return false
+		}
+	} else if requireExact && m.Scope == "" && (normTopic != "" || normProj != "") {
+		return false
+	}
+	return true
+}
+
+func (sp *Super) consumeAutoRecallForReply(reID, replyTopic, replyProject string) *AutoRecallMeta {
 	if sp == nil {
 		return nil
 	}
 	sp.autoRecallMu.Lock()
 	defer sp.autoRecallMu.Unlock()
-	if reID != "" && sp.recallByTrig != nil {
-		if m := sp.recallByTrig[reID]; m != nil {
-			delete(sp.recallByTrig, reID)
-			return cloneAutoRecallMeta(m)
-		}
-	}
-	if sp.lastAutoRecall == nil {
-		return nil
-	}
-	if sp.now().Sub(sp.lastAutoRecall.At) > 10*time.Minute {
-		return nil
-	}
-	// If topic is specified, ensure the latest recall matches the topic or project.
-	if t := cleanTopic(topic); t != "" && sp.lastAutoRecall.Scope != "" {
-		wantTopicKey := "topic:" + strings.ToLower(t)
-		if sp.lastAutoRecall.Scope != wantTopicKey && !strings.HasPrefix(sp.lastAutoRecall.Scope, "project:") {
+	now := sp.now()
+	// Exact trigger match: never fall back to global lastAutoRecall when an
+	// explicit --re ID has no confirmed recall metadata.
+	if reID != "" {
+		if sp.recallByTrig == nil {
 			return nil
 		}
+		m := sp.recallByTrig[reID]
+		if m == nil {
+			return nil
+		}
+		delete(sp.recallByTrig, reID)
+		if sp.activeTurnRecall != nil && sp.activeTurnRecall.triggerIDs[reID] {
+			delete(sp.activeTurnRecall.triggerIDs, reID)
+			if len(sp.activeTurnRecall.triggerIDs) == 0 {
+				sp.activeTurnRecall = nil
+			}
+		}
+		if now.Sub(m.At) > 10*time.Minute {
+			return nil
+		}
+		if !recallMetaCompatibleWithReply(m, replyTopic, replyProject, false) {
+			return nil
+		}
+		return cloneAutoRecallMeta(m)
 	}
-	m := cloneAutoRecallMeta(sp.lastAutoRecall)
-	sp.lastAutoRecall = nil
+	// No --re ID: only match the single currently-active unconsumed confirmed
+	// Router turn, and require strict topic/project agreement.
+	cur := sp.activeTurnRecall
+	if cur == nil || cur.meta == nil {
+		return nil
+	}
+	if now.Sub(cur.meta.At) > 10*time.Minute {
+		sp.activeTurnRecall = nil
+		return nil
+	}
+	if !recallMetaCompatibleWithReply(cur.meta, replyTopic, replyProject, true) {
+		return nil
+	}
+	m := cloneAutoRecallMeta(cur.meta)
+	for id := range cur.triggerIDs {
+		delete(sp.recallByTrig, id)
+	}
+	sp.activeTurnRecall = nil
 	return m
 }
 
-// deliveryScopeContext determines the primary (scope, project, queryText) for
-// a Router delivery batch so standing instructions and auto-recall can be
-// injected without altering unrelated deliveries.
+// triggerDeliveryScope captures one trigger's authoritative routing scope for
+// Router batch partitioning and prompt injection.
+type triggerDeliveryScope struct {
+	scopeKey  string
+	project   string
+	strict    bool
+	hasConfig bool
+}
+
+func (sp *Super) triggerCwdLocked(t *Trigger) string {
+	if sp == nil || t == nil {
+		return ""
+	}
+	for _, id := range []string{t.Ref, t.From} {
+		if id == "" {
+			continue
+		}
+		if e, _ := sp.entryLocked(id); e != nil {
+			if strings.TrimSpace(e.Cwd) != "" {
+				return e.Cwd
+			}
+			if e.Re != nil && e.Re.Entry != "" {
+				if parent, _ := sp.entryLocked(e.Re.Entry); parent != nil && strings.TrimSpace(parent.Cwd) != "" {
+					return parent.Cwd
+				}
+			}
+		}
+		if w := sp.st.Workers[id]; w != nil && strings.TrimSpace(w.Cwd) != "" {
+			return w.Cwd
+		}
+	}
+	return ""
+}
+
+func (sp *Super) triggerEffectiveScopeLocked(t *Trigger, topics map[string]string) triggerDeliveryScope {
+	if sp == nil || t == nil {
+		return triggerDeliveryScope{}
+	}
+	var topic string
+	if topics != nil {
+		topic = cleanTopic(topics[t.ID])
+	}
+	if topic == "" {
+		topic = cleanTopic(sp.triggerTopicLocked(t))
+	}
+	cwd := sp.triggerCwdLocked(t)
+	resolver := sp.snapshotSearchProjectResolverLocked()
+	cwdProj := projectNameFromCwd(cwd)
+	topicProj := resolver.forTopic(topic)
+
+	if topic != "" {
+		scopeKey := "topic:" + strings.ToLower(topic)
+		effProj := ""
+		if cwdProj != "" && topicProj != "" {
+			if strings.EqualFold(cwdProj, topicProj) {
+				effProj = cwdProj
+			}
+		} else if cwdProj != "" {
+			effProj = cwdProj
+		} else {
+			effProj = topicProj
+		}
+		res := sp.resolveProjectScopeConfigLocked(scopeKey, effProj)
+		// If Cwd and topic config explicitly conflicted, do not inherit project
+		// directives/archive from the conflicting side.
+		if cwdProj != "" && topicProj != "" && !strings.EqualFold(cwdProj, topicProj) {
+			tc := sp.projectScopes[scopeKey]
+			if tc == nil {
+				return triggerDeliveryScope{scopeKey: scopeKey}
+			}
+			strict := tc.StrictProjectScope != nil && *tc.StrictProjectScope
+			return triggerDeliveryScope{
+				scopeKey:  scopeKey,
+				strict:    strict,
+				hasConfig: strings.TrimSpace(tc.Instructions) != "" || strict,
+			}
+		}
+		return triggerDeliveryScope{
+			scopeKey:  scopeKey,
+			project:   res.Project,
+			strict:    res.StrictProjectScope,
+			hasConfig: res.HasOwnConfig || strings.TrimSpace(res.Instructions) != "" || res.StrictProjectScope,
+		}
+	}
+	if cwdProj != "" {
+		scopeKey := "project:" + strings.ToLower(cwdProj)
+		res := sp.resolveProjectScopeConfigLocked(scopeKey, cwdProj)
+		return triggerDeliveryScope{
+			scopeKey:  scopeKey,
+			project:   res.Project,
+			strict:    res.StrictProjectScope,
+			hasConfig: res.HasOwnConfig || strings.TrimSpace(res.Instructions) != "" || res.StrictProjectScope,
+		}
+	}
+	return triggerDeliveryScope{}
+}
+
+func routerScopesCompatible(a, b triggerDeliveryScope) bool {
+	if a.strict || b.strict {
+		return a.strict == b.strict && a.project != "" && strings.EqualFold(a.project, b.project) && a.scopeKey == b.scopeKey
+	}
+	if a.project == "" && b.project == "" && !a.hasConfig && !b.hasConfig {
+		return true
+	}
+	return strings.EqualFold(a.project, b.project) && a.scopeKey == b.scopeKey
+}
+
+// deliveryScopeContext resolves the authoritative (scope, project, queryText)
+// for a Router delivery batch. Every trigger in the batch is resolved
+// individually; if triggers carry conflicting projects/scopes, it fails closed
+// to an explicit no-project context so one project's instructions/archive can
+// never bleed onto another project's event.
 func (sp *Super) deliveryScopeContext(list []*Trigger, topics map[string]string) (scope, project, queryText string) {
 	if sp == nil || len(list) == 0 {
 		return "", "", ""
 	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+
 	var queryParts []string
-	var topic string
+	var chosen triggerDeliveryScope
+	hasChosen := false
+	conflict := false
+
 	for _, t := range list {
 		if t == nil {
 			continue
@@ -540,22 +750,19 @@ func (sp *Super) deliveryScopeContext(list []*Trigger, topics map[string]string)
 				queryParts = append(queryParts, txt)
 			}
 		}
-		if topic == "" && topics != nil {
-			if tp := cleanTopic(topics[t.ID]); tp != "" {
-				topic = tp
-			}
+		cur := sp.triggerEffectiveScopeLocked(t, topics)
+		if !hasChosen {
+			chosen = cur
+			hasChosen = true
+			continue
+		}
+		if !routerScopesCompatible(chosen, cur) {
+			conflict = true
 		}
 	}
 	queryText = strings.Join(queryParts, "\n")
-
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if topic != "" {
-		scope = "topic:" + strings.ToLower(topic)
-		project = sp.inferTopicProjectLocked(topic)
-		return scope, project, queryText
+	if conflict || !hasChosen {
+		return "", "", ""
 	}
-	// If no topic is set, check whether a single configured project matches
-	// the only active project or explicit project reference.
-	return "", "", queryText
+	return chosen.scopeKey, chosen.project, queryText
 }
