@@ -64,7 +64,8 @@ async function openWb(t, {
   page.setDefaultTimeout(6000);
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(demo + query + hash, { waitUntil: "networkidle" });
-  await page.waitForSelector("#v-wb:not([hidden])");
+  if (hash.startsWith("#/wb")) await page.waitForSelector("#v-wb:not([hidden])");
+  else await page.waitForFunction(() => !!document.querySelector("#v-wb")?.hidden);
   t.after(() => assert.deepEqual(errors, [], "unexpected page errors"));
   return page;
 }
@@ -172,58 +173,58 @@ test("workbench page and cards strictly follow Duomu theme & skin background tok
 });
 
 test("iOS vs Android 390x844 bottom Tab renders distinct native-feel styles and >=44px touch targets", async (t) => {
-  const iosPage = await openWb(t, { width: 390, height: 844, mobile: true, userAgent: IOS_UA });
-  await iosPage.waitForSelector("#wb-tabs .wb-item[aria-current='page']");
-  const ios = await iosPage.evaluate(() => {
-    const bar = document.querySelector("#wb-tabs");
-    const active = bar.querySelector('.wb-item[aria-current="page"]');
-    const activeIco = active.querySelector(".wb-ico");
+  const inspectVisibleTabbar = () => {
+    const mob = document.querySelector("#mob-tabbar");
+    const wb = document.querySelector("#wb-tabs");
+    const mobVis = !!mob && getComputedStyle(mob).display !== "none";
+    const wbVis = !!wb && getComputedStyle(wb).display !== "none";
+    const bar = mobVis ? mob : wb;
+    const itemSel = mobVis ? ".mob-tab" : ".wb-item";
+    const icoSel = mobVis ? ".mob-tab-ico" : ".wb-ico";
+    const active = bar.querySelector(`${itemSel}[aria-current="page"]`);
+    const activeIco = active.querySelector(icoSel);
     const cs = getComputedStyle(bar);
     const activeCs = getComputedStyle(active);
     const icoCs = getComputedStyle(activeIco);
     const r = bar.getBoundingClientRect();
-    const minItemH = Math.min(...[...bar.querySelectorAll(".wb-item")].map((el) => el.getBoundingClientRect().height));
+    const icoR = activeIco.getBoundingClientRect();
+    const minItemH = Math.min(...[...bar.querySelectorAll(itemSel)].map((el) => el.getBoundingClientRect().height));
     const minChipH = Math.min(...[...document.querySelectorAll(".wb-chip, .wb-sticker-btn, .wb-quick-btn")].map((el) => el.getBoundingClientRect().height));
     return {
       platform: document.documentElement.dataset.mobilePlatform,
+      bothVisible: mobVis && wbVis,
       radius: parseFloat(cs.borderTopLeftRadius),
       backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "",
       leftInset: r.left,
       width: r.width,
       activeBg: activeCs.backgroundColor,
       activeIcoBg: icoCs.backgroundColor,
+      activeIcoRadius: parseFloat(icoCs.borderTopLeftRadius),
+      activeIcoW: icoR.width,
       minItemH,
       minChipH,
       overflow: document.querySelector("#wb-main").scrollWidth > document.querySelector("#wb-main").clientWidth,
     };
+  };
+
+  const iosPage = await openWb(t, { width: 390, height: 844, mobile: true, userAgent: IOS_UA });
+  await iosPage.waitForFunction(() => {
+    const m = document.querySelector("#mob-tabbar");
+    const w = document.querySelector("#wb-tabs");
+    return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
   });
+  const ios = await iosPage.evaluate(inspectVisibleTabbar);
 
   const androidPage = await openWb(t, { width: 390, height: 844, mobile: true, userAgent: ANDROID_UA });
-  await androidPage.waitForSelector("#wb-tabs .wb-item[aria-current='page']");
-  const android = await androidPage.evaluate(() => {
-    const bar = document.querySelector("#wb-tabs");
-    const active = bar.querySelector('.wb-item[aria-current="page"]');
-    const activeIco = active.querySelector(".wb-ico");
-    const cs = getComputedStyle(bar);
-    const icoCs = getComputedStyle(activeIco);
-    const r = bar.getBoundingClientRect();
-    const icoR = activeIco.getBoundingClientRect();
-    const minItemH = Math.min(...[...bar.querySelectorAll(".wb-item")].map((el) => el.getBoundingClientRect().height));
-    return {
-      platform: document.documentElement.dataset.mobilePlatform,
-      radius: parseFloat(cs.borderTopLeftRadius),
-      backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "",
-      leftInset: r.left,
-      width: r.width,
-      activeIcoBg: icoCs.backgroundColor,
-      activeIcoRadius: parseFloat(icoCs.borderTopLeftRadius),
-      activeIcoW: icoR.width,
-      minItemH,
-      overflow: document.querySelector("#wb-main").scrollWidth > document.querySelector("#wb-main").clientWidth,
-    };
+  await androidPage.waitForFunction(() => {
+    const m = document.querySelector("#mob-tabbar");
+    const w = document.querySelector("#wb-tabs");
+    return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
   });
+  const android = await androidPage.evaluate(inspectVisibleTabbar);
 
   // iOS: floating frosted-glass capsule
+  assert.equal(ios.bothVisible, false, "only one mobile tab bar may be visible");
   assert.equal(ios.platform, "ios");
   assert.ok(ios.radius >= 24, `iOS capsule border-radius >= 24px, got ${ios.radius}`);
   assert.match(ios.backdrop, /blur\(/i, `iOS tab bar uses frosted backdrop-filter blur, got ${ios.backdrop}`);
@@ -235,6 +236,7 @@ test("iOS vs Android 390x844 bottom Tab renders distinct native-feel styles and 
   assert.equal(ios.overflow, false, "iOS 390px zero horizontal overflow");
 
   // Android: full-width edge-to-edge solid Material Design 3 bar + pill around icon
+  assert.equal(android.bothVisible, false, "only one mobile tab bar may be visible");
   assert.equal(android.platform, "android");
   assert.equal(android.radius, 0, `Android MD3 tab bar is flat edge-to-edge (radius 0), got ${android.radius}`);
   assert.equal(android.backdrop, "none", `Android MD3 bar is solid opaque (backdrop none), got ${android.backdrop}`);
@@ -399,11 +401,11 @@ test("R2 P1-3: ZH cold-open switched in-place to EN refreshes card copy & peek t
   assert.match(customTitle, /MyCustomPortal/, "user custom module title stays preserved across ZH <-> EN switch");
 });
 
-test("R2 P1-4: 720-760px unfolded foldable keeps baseline #wb-tabs while <720px and coarse landscape phones apply iOS/Android styles", async (t) => {
-  for (const width of [720, 760]) {
+test("R2/R3 P1-4: 720/760 x 480/900 unfolded foldables keep baseline #wb-tabs while 719 x 480/900 applies iOS/Android styles", async (t) => {
+  for (const [width, height] of [[720, 900], [760, 900], [720, 480], [760, 480]]) {
     const snap = {};
     for (const [label, ua] of [["ios", IOS_UA], ["android", ANDROID_UA]]) {
-      const page = await openWb(t, { width, height: 900, mobile: true, userAgent: ua });
+      const page = await openWb(t, { width, height, mobile: true, userAgent: ua });
       await page.waitForSelector("#wb-tabs .wb-item[aria-current='page']");
       snap[label] = await page.evaluate(() => {
         const bar = document.querySelector("#wb-tabs");
@@ -417,19 +419,106 @@ test("R2 P1-4: 720-760px unfolded foldable keeps baseline #wb-tabs while <720px 
           itemH: Math.round(active.getBoundingClientRect().height),
         };
       });
-      assert.equal(snap[label].radius, 0, `${label} ${width}px unfolded foldable must not get iOS 28px capsule`);
-      assert.equal(snap[label].backdrop, "none", `${label} ${width}px unfolded foldable must not get frosted backdrop`);
-      assert.ok(snap[label].icoW < 50, `${label} ${width}px unfolded foldable must not get Android 56px MD3 icon pill (got ${snap[label].icoW})`);
-      assert.ok(snap[label].itemH < 52, `${label} ${width}px unfolded foldable must not get Android 54px MD3 bar item (got ${snap[label].itemH})`);
+      assert.equal(snap[label].radius, 0, `${label} ${width}x${height} unfolded foldable must not get iOS 28px capsule`);
+      assert.equal(snap[label].backdrop, "none", `${label} ${width}x${height} unfolded foldable must not get frosted backdrop`);
+      assert.ok(snap[label].icoW < 50, `${label} ${width}x${height} unfolded foldable must not get Android 56px MD3 icon pill (got ${snap[label].icoW})`);
+      assert.ok(snap[label].itemH < 52, `${label} ${width}x${height} unfolded foldable must not get Android 54px MD3 bar item (got ${snap[label].itemH})`);
     }
-    assert.deepEqual(snap.ios, snap.android, `${width}px unfolded foldable must keep identical baseline #wb-tabs across platforms`);
+    assert.deepEqual(snap.ios, snap.android, `${width}x${height} unfolded foldable must keep identical baseline #wb-tabs across platforms`);
   }
 
-  // 719px outer cover screen DOES get platform tab bar styles.
-  const ios719 = await openWb(t, { width: 719, height: 900, mobile: true, userAgent: IOS_UA });
-  await ios719.waitForSelector("#wb-tabs");
-  const r719 = await ios719.evaluate(() => parseFloat(getComputedStyle(document.querySelector("#wb-tabs")).borderTopLeftRadius));
-  assert.ok(r719 >= 24, `iOS 719px phone applies frosted capsule (radius=${r719})`);
+  // 719 x 900 & 719 x 480 (<720px mobile width) apply distinct iOS frosted capsule & Android MD3 bar on whichever mobile bar is active.
+  for (const height of [900, 480]) {
+    const ios719 = await openWb(t, { width: 719, height, mobile: true, userAgent: IOS_UA });
+    await ios719.waitForFunction(() => {
+      const m = document.querySelector("#mob-tabbar");
+      const w = document.querySelector("#wb-tabs");
+      return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
+    });
+    const iosBar = await ios719.evaluate(() => {
+      const m = document.querySelector("#mob-tabbar");
+      const w = document.querySelector("#wb-tabs");
+      const bar = (m && getComputedStyle(m).display !== "none") ? m : w;
+      const cs = getComputedStyle(bar);
+      return { radius: parseFloat(cs.borderTopLeftRadius), backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "" };
+    });
+    assert.ok(iosBar.radius >= 24, `iOS 719x${height} applies frosted capsule (radius=${iosBar.radius})`);
+    assert.match(iosBar.backdrop, /blur\(/i, `iOS 719x${height} applies frosted blur`);
+
+    const and719 = await openWb(t, { width: 719, height, mobile: true, userAgent: ANDROID_UA });
+    await and719.waitForFunction(() => {
+      const m = document.querySelector("#mob-tabbar");
+      const w = document.querySelector("#wb-tabs");
+      return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
+    });
+    const andBar = await and719.evaluate(() => {
+      const m = document.querySelector("#mob-tabbar");
+      const w = document.querySelector("#wb-tabs");
+      const mobVis = !!m && getComputedStyle(m).display !== "none";
+      const bar = mobVis ? m : w;
+      const ico = bar.querySelector(mobVis ? '.mob-tab[aria-current="page"] .mob-tab-ico' : '.wb-item[aria-current="page"] .wb-ico');
+      return { radius: parseFloat(getComputedStyle(bar).borderTopLeftRadius), icoW: Math.round(ico.getBoundingClientRect().width) };
+    });
+    assert.equal(andBar.radius, 0, `Android 719x${height} stays flat MD3 bar`);
+    assert.ok(andBar.icoW >= 50, `Android 719x${height} applies MD3 icon pill (icoW=${andBar.icoW})`);
+  }
+});
+
+test("R3 P1-2: same-page background home-summaries refresh does NOT abort in-flight /prepare and still opens #wb-confirm", async (t) => {
+  const page = await openWb(t, { width: 1440, height: 900, hash: "#/collie" });
+
+  await page.evaluate(() => {
+    window.__releaseFeed = null;
+    window.__releasePrepare = null;
+    window.__prepareAborted = false;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.url, location.href);
+      if (url.pathname.endsWith("/api/wb/home-summaries") && url.searchParams.get("source") === "feed") {
+        await new Promise((resolve) => { window.__releaseFeed = resolve; });
+        return new Response(JSON.stringify({ summaries: { books: { text: "Updated" }, ledger: { text: "共 12 条记录 · 2 项近期续费" } } }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.pathname.endsWith("/prepare")) {
+        if (init?.signal) {
+          init.signal.addEventListener("abort", () => { window.__prepareAborted = true; });
+        }
+        await new Promise((resolve) => { window.__releasePrepare = resolve; });
+        return origFetch(input, init);
+      }
+      return origFetch(input, init);
+    };
+  });
+
+  // Enter Overview while feed summary is held back.
+  await page.evaluate(() => { location.hash = "#/wb/_/modules"; });
+  await page.waitForSelector('.wb-tile.is-hero [data-wb-collage-action="mark-read"]');
+  await page.waitForFunction(() => typeof window.__releaseFeed === "function");
+
+  // Click Hero action -> /prepare starts and waits.
+  await page.click('.wb-tile.is-hero [data-wb-collage-action="mark-read"]');
+  await page.waitForFunction(() => typeof window.__releasePrepare === "function");
+
+  // Release background summary update first -> triggers same-page Overview re-render.
+  await page.evaluate(() => window.__releaseFeed());
+  await page.waitForFunction(() => document.querySelector('[data-wb-tile="books"]')?.textContent.includes("Updated"));
+
+  // 200ms later release /prepare -> confirm modal MUST still open and allow execution.
+  await page.waitForTimeout(200);
+  await page.evaluate(() => window.__releasePrepare());
+  await page.waitForSelector("#wb-confirm[open]");
+
+  const beforeConfirm = await page.evaluate(() => ({
+    aborted: window.__prepareAborted,
+    confirmOpen: !!document.querySelector("#wb-confirm")?.open,
+  }));
+  assert.equal(beforeConfirm.aborted, false, "same-page summary refresh must NOT abort in-flight /prepare");
+  assert.equal(beforeConfirm.confirmOpen, true, "#wb-confirm must open after same-page summary refresh");
+
+  // Confirming executes cleanly and updates reading progress.
+  await page.click('#wb-confirm button[value="ok"]');
+  await page.waitForFunction(() => document.querySelector('.wb-tile.is-hero')?.textContent.includes("4 / 5"));
 });
 
 test("R2 P1-5: leaving Workbench while delayed /prepare is in-flight cancels confirmation modal and blocks /execute", async (t) => {
