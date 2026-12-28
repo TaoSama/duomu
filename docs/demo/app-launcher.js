@@ -261,6 +261,7 @@ duomuApp.register(function* (shared) {
     }
   }
   function resetDir() {
+    clearTimeout(browseTimer);
     const recent = shared.store.get(recentKey(), []);
     cwdInput.value = recent[0] || "~";
     (0, shared.$)("#recent").innerHTML = recent.slice(0, 6).map((d) => `<button type="button" data-d="${(0, shared.esc)(d)}">${(0, shared.esc)(d)}</button>`).join("");
@@ -333,7 +334,7 @@ duomuApp.register(function* (shared) {
   nameInput.addEventListener("input", () => { nameTouched = true; });
   (0, shared.$)("#recent").addEventListener("click", (e) => {
     const d = e.target.closest("button")?.dataset.d;
-    if (d) { cwdInput.value = d; syncRecentActive(); syncLockedDirBar(); browse(d); }
+    if (d) { clearTimeout(browseTimer); cwdInput.value = d; syncRecentActive(); syncLockedDirBar(); browse(d); }
   });
 
   let browseTimer, browseSeq = 0;
@@ -353,13 +354,15 @@ duomuApp.register(function* (shared) {
   (0, shared.$)("#dirs").addEventListener("click", (e) => {
     const d = e.target.closest("li")?.dataset.d;
     if (!d) return;
-    cwdInput.value = (cwdInput.value.replace(/\/+$/, "") || "~") + "/" + d;
+    clearTimeout(browseTimer);
+    cwdInput.value = ((cwdInput.value.trim() || "~").replace(/\/+$/, "") || "~") + "/" + d;
     syncRecentActive();
     syncLockedDirBar();
     browse(cwdInput.value);
   });
   (0, shared.$)("#dir-up").addEventListener("click", () => {
-    const v = cwdInput.value.replace(/\/+$/, "");
+    clearTimeout(browseTimer);
+    const v = (cwdInput.value.trim() || "~").replace(/\/+$/, "");
     const up = v.includes("/") ? v.slice(0, v.lastIndexOf("/")) || "/" : "~";
     cwdInput.value = up;
     syncRecentActive();

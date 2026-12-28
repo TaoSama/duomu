@@ -285,15 +285,6 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	stashRows, commitStash := sp.notifyStashDeliveryRowsLocked(target, list, retry, failure)
 	rows = append(rows, stashRows...)
 	first := list[0]
-	var routerAttempts map[string]deliveryAttempt
-	if target == routerName {
-		routerAttempts = make(map[string]deliveryAttempt, len(list))
-		for _, t := range list {
-			if a, ok := t.Deliveries[routerName]; ok {
-				routerAttempts[t.ID] = a
-			}
-		}
-	}
 	// Settlement releases held notices and clears the attempt. Use the
 	// pre-settlement state when deciding if this was a background dispatch.
 	updateFairness := target == routerName && !retry && first.Deliveries[target].Pane != "" &&
@@ -301,6 +292,12 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	if !sp.updateDeliveryStateWithRowsLocked(list, notice, worker, progress, rows, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
+		if target == routerName && !retry {
+			t.RouterRecall = attempt.Recall
+			if failure == "" {
+				t.RouterRecall = confirmedRouterRecall(attempt.Recall)
+			}
+		}
 		if !retry && tracksDelivery(t, target) {
 			r := *t.Receipt
 			r.PaneID, r.Started, r.Finished = attempt.Pane, &attempt.At, receiptTime()
@@ -348,24 +345,6 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 		}
 	}) {
 		return
-	}
-	if target == routerName {
-		switch {
-		case !retry && failure == "":
-			sp.commitPendingAutoRecall(list, routerAttempts)
-		case retry:
-			sp.clearPendingAutoRecall(list, routerAttempts)
-		default:
-			var permanentlyFailed []*Trigger
-			for _, t := range list {
-				if t.Receipt == nil || t.Receipt.State != "unknown" {
-					permanentlyFailed = append(permanentlyFailed, t)
-				}
-			}
-			if len(permanentlyFailed) > 0 {
-				sp.clearPendingAutoRecall(permanentlyFailed, routerAttempts)
-			}
-		}
 	}
 	if !retry {
 		now := sp.now()
@@ -471,12 +450,14 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		updated[i].ConvChannel = cloneConvChannelTarget(t.ConvChannel)
 		update(&updated[i])
 	}
-	if err := sp.saveDeliveryProgressLocked(updated, notice, worker, progress, rows...); err != nil {
+	recall := sp.nextRouterRecallState(list, updated)
+	if err := sp.saveDeliveryWithRecallLocked(updated, notice, worker, progress, recall, rows...); err != nil {
 		log.Printf("save delivery for %s: %v", list[0].ID, err)
 		return false
 	}
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
+		t.RouterRecall = updated[i].RouterRecall
 		t.CancelReason = updated[i].CancelReason
 		t.FirstDeliveryAttemptAt = updated[i].FirstDeliveryAttemptAt
 		t.RetryCount, t.RetryAt, t.RetryHoldUntil = updated[i].RetryCount, updated[i].RetryAt, updated[i].RetryHoldUntil
@@ -488,6 +469,9 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.ConvFallbackTried = updated[i].ConvFallbackTried
 		t.ConvRetried = updated[i].ConvRetried
 		t.ConvChannel = cloneConvChannelTarget(updated[i].ConvChannel)
+	}
+	if recall != nil {
+		sp.routerRecall = *recall
 	}
 	if progress != nil {
 		progress.publish(sp)
@@ -515,6 +499,10 @@ func (sp *Super) saveDeliveryStateLocked(list []Trigger, notice *Entry, worker *
 }
 
 func (sp *Super) saveDeliveryProgressLocked(list []Trigger, notice *Entry, worker *Worker, progress *routerProgress, rows ...*Entry) error {
+	return sp.saveDeliveryWithRecallLocked(list, notice, worker, progress, nil, rows...)
+}
+
+func (sp *Super) saveDeliveryWithRecallLocked(list []Trigger, notice *Entry, worker *Worker, progress *routerProgress, recall *routerRecallState, rows ...*Entry) error {
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
@@ -554,6 +542,11 @@ func (sp *Super) saveDeliveryProgressLocked(list []Trigger, notice *Entry, worke
 	}
 	if progress != nil {
 		if err := progress.write(tx); err != nil {
+			return err
+		}
+	}
+	if recall != nil {
+		if err := recall.write(tx); err != nil {
 			return err
 		}
 	}

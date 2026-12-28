@@ -42,10 +42,10 @@ func (sp *Super) markGenerationRejectedLocked(t *Trigger, target, pane string) {
 		cp := *next.Receipt
 		cp.RejectClass = rejectClassGeneration
 		next.Receipt = &cp
-	}) {
 		if target == routerName {
-			sp.clearPendingAutoRecallForReceipt(t)
+			next.RouterRecall = nil
 		}
+	}) {
 		log.Printf("receipt %s: referenced reply belongs to a superseded attempt, recorded %s", t.ID, rejectClassGeneration)
 	}
 }
@@ -76,10 +76,15 @@ func (sp *Super) confirmReceiptFromPaneLocked(t *Trigger, pane string, now time.
 			next.Status = "delivered"
 		}
 		next.Receipt = &r
-	}) {
-		if t.Receipt != nil && t.Receipt.Target == routerName {
-			sp.commitPendingAutoRecallForReceipt(t)
+		if r.Target == routerName {
+			if late {
+				next.RouterRecall = confirmedRouterRecall(next.RouterRecall)
+			} else if attempt, ok := next.Deliveries[routerName]; ok {
+				attempt.Recall = confirmedRouterRecall(attempt.Recall)
+				next.Deliveries[routerName] = attempt
+			}
 		}
+	}) {
 		if commitSummary != nil {
 			commitSummary()
 		}
@@ -133,7 +138,7 @@ func (sp *Super) lateReceiptViewsLocked(now time.Time, machines map[string]recei
 }
 
 func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now time.Time) bool {
-	id := strings.TrimPrefix(strings.TrimSpace(ref), "#")
+	id := deliveryReferenceID(ref)
 	if !strings.HasPrefix(id, "t") {
 		return false
 	}

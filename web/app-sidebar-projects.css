@@ -217,7 +217,13 @@
   color: var(--fg);
 }
 .dir-pop-head-row svg { width: 14px; height: 14px; color: var(--t-icon); flex: none; }
-.dir-pop-head-row .proj-machine { margin-left: 0; }
+.dir-pop-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dir-pop-head-row .proj-machine { flex: none; max-width: 60%; margin-left: 0; }
 .dir-pop-path {
   font-family: var(--mono);
   font-size: var(--fs-tiny);

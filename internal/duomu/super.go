@@ -249,12 +249,8 @@ type Super struct {
 	worktreeProcCheck       func(string) ([]int, error)
 	worktreeAfterCreateHook func(worktreeCreateResult) // test hook between node create and Hub registration
 
-	projectScopes  map[string]*ProjectScopeConfig
-	autoRecallMu        sync.Mutex
-	lastAutoRecall      *AutoRecallMeta
-	activeTurnRecall    *activeRouterRecall
-	recallByTrig        map[string]*AutoRecallMeta
-	pendingRecallByTrig map[string]pendingDeliveryRecall
+	projectScopes map[string]*ProjectScopeConfig
+	routerRecall  routerRecallState
 }
 
 type screenMark struct {
@@ -336,6 +332,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.syncArchivedTasksLocked(time.Now())
 	sp.loadCallerTokensLocked()
 	sp.loadRouterCallerTokensLocked()
+	if err := sp.loadRouterRecall(); err != nil {
+		return nil, fmt.Errorf("load Router recall: %w", err)
+	}
 	sp.recoverReceiptLaunches()
 	sp.recoverHeldSelfMentionTriggers()
 	sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
@@ -559,10 +558,6 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	}
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
 	e.Topic = sp.replyTopicLocked(topic, reID)
-	if isMainThread(thread) {
-		replyProj := sp.snapshotSearchProjectResolverLocked().resolveEntity(e.Cwd, e.Topic)
-		e.AutoRecall = sp.consumeAutoRecallForReply(reID, e.Topic, replyProj)
-	}
 	pane := ""
 	if (sp.st.Settings.RouterFailover.Enabled || sp.routerFallback.Intent != nil) &&
 		len(sources) != 0 && sources[0] != "" && sp.s != nil && sp.s.herdr != nil &&
@@ -647,14 +642,10 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	} else {
 		sp.appendEntryLocked(e)
 	}
-	confirmed := sp.confirmReferencedReceiptLocked(reID, routerName, pane, e.At)
-	if confirmed && isMainThread(thread) && e.AutoRecall == nil && reID != "" {
+	sp.confirmReferencedReceiptLocked(reID, routerName, pane, e.At)
+	if isMainThread(thread) {
 		replyProj := sp.snapshotSearchProjectResolverLocked().resolveEntity(e.Cwd, e.Topic)
-		if m := sp.consumeAutoRecallForReply(reID, e.Topic, replyProj); m != nil {
-			e.AutoRecall = m
-			sp.persistEntryAutoRecallLocked(e)
-			sp.changed()
-		}
+		sp.attachAutoRecallToReplyLocked(e, reID, replyProj)
 	}
 	sp.mu.Unlock()
 	var warn string

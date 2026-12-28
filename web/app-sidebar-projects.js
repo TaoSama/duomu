@@ -303,8 +303,8 @@ duomuApp.register(function* (shared) {
 
   // The computer a project lives on, as a dot and its name: green while it is
   // up, hollow while its sessions are only the last cached view.
-  function projectMachineHTML(g) {
-    if ((shared.state?.machines || []).length < 2) return g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : "";
+  function projectMachineHTML(g, { alwaysShow = false } = {}) {
+    if (!alwaysShow && (shared.state?.machines || []).length < 2) return g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : "";
     const up = (0, shared.machineOnline)(g.machine);
     const name = (0, shared.machineName)(g.machine);
     const tip = up ? name : tSide("side.machineOfflineCached", `${name} 离线，显示上次的缓存`, { name });
@@ -321,13 +321,13 @@ duomuApp.register(function* (shared) {
     const cfgLabel = tSide("side.projectConfig", "项目配置");
     const archLabel = tSide("side.archiveProject", "归档项目");
     const archiveBusy = archivingProjects.has(meta.key) ? ' aria-busy="true" disabled' : "";
-    const machineChip = projectMachineHTML({ machine: meta.machine, on: meta.on });
+    const machineChip = projectMachineHTML(meta, { alwaysShow: true });
     const pathText = meta.displayPath || meta.cwd || "";
     const morePinAttr = prefix === "more" ? ` data-more-pin="${esc(meta.key)}"` : "";
     const moreArchAttr = prefix === "more" ? ` data-more-archive="${esc(meta.key)}"` : "";
     return `${showHandle ? '<div class="pop-handle" aria-hidden="true"></div>' : ""}
       <div class="ph">
-        <div class="dir-pop-head-row">${shared.ico("folder")}<span class="gname">${esc(meta.label)}</span>${machineChip}</div>
+        <div class="dir-pop-head-row">${shared.ico("folder")}<span class="dir-pop-name" title="${esc(meta.label)}">${esc(meta.label)}</span>${machineChip}</div>
         ${pathText ? `<div class="dir-pop-path" title="${esc(pathText)}">${esc(pathText)}</div>` : ""}
       </div>
       ${meta.hasRealDir ? `<button type="button" class="po" role="menuitem" data-${prefix}-proj="config" data-proj-key="${esc(meta.key)}"><span class="pi">${shared.ico("sliders-horizontal")}</span><span class="pl"><span>${esc(cfgLabel)}</span></span></button>` : ""}

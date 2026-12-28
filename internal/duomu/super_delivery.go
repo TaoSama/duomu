@@ -631,8 +631,12 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		if target == routerName {
 			sp.mu.Lock()
 			attemptAt := list[0].Deliveries[routerName].At
+			if !sp.stageRouterRecallLocked(list, pane, attemptAt, pendingRecall) {
+				sp.finishDeliveryUnreachedLocked(target, list)
+				sp.mu.Unlock()
+				return
+			}
 			sp.mu.Unlock()
-			sp.stagePendingAutoRecall(list, pane, attemptAt, pendingRecall)
 		}
 	}
 	if workerRetry {
@@ -670,15 +674,6 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			if private {
 				sp.finishDeliveryLocked(target, list, false, "Duomu 拒绝了问题")
 			} else {
-				if target == routerName {
-					attempts := make(map[string]deliveryAttempt, len(list))
-					for _, t := range list {
-						if a, ok := t.Deliveries[routerName]; ok {
-							attempts[t.ID] = a
-						}
-					}
-					sp.clearPendingAutoRecall(list, attempts)
-				}
 				stopActivity = sp.deliveryRejectedLocked(target, pane, list, he.Message)
 			}
 		case he != nil && he.Code == "prompt_unconfirmed":

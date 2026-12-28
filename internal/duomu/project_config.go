@@ -244,10 +244,7 @@ func (sp *Super) loadProjectScopeConfigs() error {
 	return nil
 }
 
-func (sp *Super) saveProjectScopeConfigsLocked() error {
-	if sp == nil || sp.db == nil {
-		return nil
-	}
+func (sp *Super) writeProjectScopeConfigsLocked(ex sqlExecer) error {
 	list := make([]*ProjectScopeConfig, 0, len(sp.projectScopes))
 	for _, c := range sp.projectScopes {
 		if c != nil {
@@ -261,7 +258,7 @@ func (sp *Super) saveProjectScopeConfigsLocked() error {
 	if err != nil {
 		return err
 	}
-	_, err = sp.db.Exec(
+	_, err = ex.Exec(
 		`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
 		projectScopeConfigsKVKey, string(raw),
 	)
@@ -347,30 +344,13 @@ func (sp *Super) SetProjectScopeConfig(in ProjectScopeConfig) (*ProjectScopeConf
 	}
 
 	sp.mu.Lock()
-	ensureMap(&sp.projectScopes)
+	defer sp.mu.Unlock()
 	prev := sp.projectScopes[key]
-	sp.projectScopes[key] = cfg
-	if err := sp.saveProjectScopeConfigsLocked(); err != nil {
-		if prev == nil {
-			delete(sp.projectScopes, key)
-		} else {
-			sp.projectScopes[key] = prev
-		}
-		sp.mu.Unlock()
+	reconcile := kind == "topic" && (prev == nil || prev.Project != cfg.Project)
+	if err := sp.changeProjectScopeConfigLocked(key, cfg, reconcile); err != nil {
 		return nil, err
 	}
-	needReconcile := kind == "topic" && sp.db != nil && (prev == nil || !strings.EqualFold(prev.Project, cfg.Project))
-	if needReconcile {
-		sp.searchHashesInit = false
-		sp.searchHashes = map[string]string{}
-	}
-	sp.notifySubscribersLocked()
-	out := cloneProjectScopeConfig(cfg)
-	sp.mu.Unlock()
-	if needReconcile {
-		sp.reconcileTopicSearchDocsProject(cfg.Name)
-	}
-	return out, nil
+	return cloneProjectScopeConfig(cfg), nil
 }
 
 func (sp *Super) DeleteProjectScopeConfig(key string) (bool, error) {
@@ -382,179 +362,42 @@ func (sp *Super) DeleteProjectScopeConfig(key string) (bool, error) {
 		return false, errInvalidScopeKey
 	}
 	sp.mu.Lock()
-	prev, exists := sp.projectScopes[normKey]
-	if !exists {
-		sp.mu.Unlock()
+	defer sp.mu.Unlock()
+	if sp.projectScopes[normKey] == nil {
 		return false, nil
 	}
-	delete(sp.projectScopes, normKey)
-	if err := sp.saveProjectScopeConfigsLocked(); err != nil {
-		sp.projectScopes[normKey] = prev
-		sp.mu.Unlock()
+	if err := sp.changeProjectScopeConfigLocked(normKey, nil, kind == "topic"); err != nil {
 		return false, err
-	}
-	needReconcile := kind == "topic" && sp.db != nil
-	if needReconcile {
-		sp.searchHashesInit = false
-		sp.searchHashes = map[string]string{}
-	}
-	sp.notifySubscribersLocked()
-	sp.mu.Unlock()
-	if needReconcile {
-		sp.reconcileTopicSearchDocsProject(prev.Name)
 	}
 	return true, nil
 }
 
-// reconcileTopicSearchDocsProject recomputes authoritative search_docs.project
-// for one topic's topic, entry, worker, and entry-derived file docs in a single
-// transaction using the full DB resolver, bumping searchDeleteGen so any
-// concurrent backfill pass retries with the updated attribution.
-func (sp *Super) reconcileTopicSearchDocsProject(topicName string) {
-	if sp == nil || sp.db == nil {
-		return
+func (sp *Super) changeProjectScopeConfigLocked(key string, cfg *ProjectScopeConfig, reconcile bool) error {
+	ensureMap(&sp.projectScopes)
+	prev := sp.projectScopes[key]
+	if cfg == nil {
+		delete(sp.projectScopes, key)
+	} else {
+		sp.projectScopes[key] = cfg
 	}
-	t := cleanTopic(topicName)
-	if t == "" {
-		return
-	}
-	resolver, err := sp.buildBackfillProjectResolver()
-	if err != nil {
-		sp.mu.Lock()
-		resolver = sp.snapshotSearchProjectResolverLocked()
-		sp.mu.Unlock()
-	}
-
-	tx, err := sp.db.Begin()
-	if err != nil {
-		return
-	}
-	defer tx.Rollback()
-
-	topicProj := resolver.forTopic(t)
-	if _, err := tx.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, topicProj, "topic:"+strings.ToLower(t)); err != nil {
-		return
-	}
-
-	affectedFiles := map[string]bool{}
-	entryIDs := make([]string, 0)
-	type upd struct {
-		docID   string
-		project string
-	}
-	var updates []upd
-
-	rows, err := tx.Query(`SELECT id, data FROM entries WHERE LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?) AND COALESCE(json_extract(data,'$.removed'), 0) = 0`, t)
-	if err != nil {
-		return
-	}
-	for rows.Next() {
-		var id, raw string
-		if rows.Scan(&id, &raw) != nil {
-			continue
-		}
-		var e Entry
-		if json.Unmarshal([]byte(raw), &e) != nil {
-			continue
-		}
-		if e.ID == "" {
-			e.ID = id
-		}
-		entryIDs = append(entryIDs, e.ID)
-		updates = append(updates, upd{docID: "entry:" + e.ID, project: resolver.forEntry(&e)})
-		for _, p := range entryFilePaths(&e) {
-			if p != "" {
-				affectedFiles[p] = true
-			}
+	var topic string
+	if reconcile {
+		if cfg != nil {
+			topic = cfg.Name
+		} else {
+			topic = prev.Name
 		}
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return
-	}
-	rows.Close()
-
-	// Also catch any indexed file doc whose route_json points at one of these entries.
-	if len(entryIDs) > 0 {
-		const chunk = 200
-		for start := 0; start < len(entryIDs); start += chunk {
-			part := entryIDs[start:min(start+chunk, len(entryIDs))]
-			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
-			args := make([]any, 0, len(part))
-			for _, id := range part {
-				args = append(args, id)
-			}
-			fRows, err := tx.Query(`SELECT doc_id, COALESCE(json_extract(route_json,'$.path'),'') FROM search_docs WHERE kind='file' AND json_extract(route_json,'$.entry') IN (`+placeholders+`)`, args...)
-			if err != nil {
-				return
-			}
-			for fRows.Next() {
-				var docID, p string
-				if fRows.Scan(&docID, &p) == nil {
-					if p == "" {
-						p = strings.TrimPrefix(docID, "file:")
-					}
-					if p != "" {
-						affectedFiles[p] = true
-					}
-				}
-			}
-			if err := fRows.Err(); err != nil {
-				fRows.Close()
-				return
-			}
-			fRows.Close()
+	if err := sp.commitProjectScopeConfigsLocked(topic); err != nil {
+		if prev == nil {
+			delete(sp.projectScopes, key)
+		} else {
+			sp.projectScopes[key] = prev
 		}
+		return err
 	}
-
-	wRows, err := tx.Query(`SELECT name, data FROM workers WHERE LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?)`, t)
-	if err != nil {
-		return
-	}
-	for wRows.Next() {
-		var name, raw string
-		if wRows.Scan(&name, &raw) != nil {
-			continue
-		}
-		var w Worker
-		if json.Unmarshal([]byte(raw), &w) != nil {
-			continue
-		}
-		if w.Name == "" {
-			w.Name = name
-		}
-		updates = append(updates, upd{docID: "worker:" + w.Name, project: resolver.forWorker(&w)})
-	}
-	if err := wRows.Err(); err != nil {
-		wRows.Close()
-		return
-	}
-	wRows.Close()
-
-	for _, u := range updates {
-		if _, err := tx.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, u.project, u.docID); err != nil {
-			return
-		}
-	}
-
-	if len(affectedFiles) > 0 {
-		if _, err := reconcileDeletedSearchDocsTx(tx, nil, affectedFiles, nil, &resolver); err != nil {
-			return
-		}
-	}
-
-	nextGen, err := bumpSearchDeleteGenTx(tx)
-	if err != nil {
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		return
-	}
-	sp.mu.Lock()
-	sp.searchDeleteGen = nextGen
-	sp.searchHashesInit = false
-	sp.searchHashes = map[string]string{}
-	sp.mu.Unlock()
+	sp.notifySubscribersLocked()
+	return nil
 }
 
 func (sp *Super) strictProjectsLocked() []string {
@@ -932,12 +775,14 @@ func (sp *Super) writeProjectNote(project, text string) (ProjectNoteStatus, erro
 //     if they disagree, the entity is conflicting/ambiguous ("") so strict search
 //     never leaks cross-project entities; if only one is present, that one wins.
 type searchProjectResolver struct {
-	topicToProject map[string]string // lowercase topic -> unambiguous/explicit project
+	topicToProject   map[string]string // lowercase topic -> unambiguous/explicit project
+	observedProjects map[string]map[string]string
 }
 
 func buildSearchProjectResolver(st *State, configs map[string]*ProjectScopeConfig) searchProjectResolver {
 	r := searchProjectResolver{
-		topicToProject: map[string]string{},
+		topicToProject:   map[string]string{},
+		observedProjects: map[string]map[string]string{},
 	}
 	explicitTopics := map[string]string{}
 	for _, c := range configs {
@@ -946,7 +791,7 @@ func buildSearchProjectResolver(st *State, configs map[string]*ProjectScopeConfi
 		}
 	}
 	// Collect distinct observed Cwd projects per unconfigured topic deterministically.
-	observed := map[string]map[string]string{}
+	observed := r.observedProjects
 	observe := func(topic, cwd string) {
 		t := strings.ToLower(cleanTopic(topic))
 		if t == "" || explicitTopics[t] != "" {
