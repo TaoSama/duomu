@@ -57,18 +57,24 @@
     return pending + toNonNegInt(errorAlertCount);
   }
 
-  function safeInvoke(fn, thisArg, args) {
+  function invokeBadge(fn, thisArg, args, onError) {
     try {
       const res = fn.apply(thisArg, args);
-      if (res && typeof res.catch === "function") res.catch(() => {});
+      if (res && typeof res.then === "function") {
+        res.then(undefined, () => {
+          onError();
+        });
+      }
       return true;
     } catch {
+      onError();
       return false;
     }
   }
 
   function createController({ navigator: nav } = {}) {
     let lastApplied = null;
+    let seq = 0;
 
     function resolveNav() {
       return nav !== undefined ? nav : globalThis.navigator;
@@ -86,9 +92,12 @@
         if (!force && lastApplied === n) {
           return { supported: true, applied: false, count: n };
         }
+        const callSeq = ++seq;
         lastApplied = n;
-        safeInvoke(target.setAppBadge, target, [n]);
-        return { supported: true, applied: true, count: n };
+        const ok = invokeBadge(target.setAppBadge, target, [n], () => {
+          if (seq === callSeq) lastApplied = null;
+        });
+        return { supported: true, applied: ok, count: n };
       }
 
       const canClear = typeof target.clearAppBadge === "function";
@@ -99,10 +108,15 @@
       if (!force && lastApplied === 0) {
         return { supported: true, applied: false, count: 0 };
       }
+      const callSeq = ++seq;
       lastApplied = 0;
-      if (canClear) safeInvoke(target.clearAppBadge, target, []);
-      else safeInvoke(target.setAppBadge, target, [0]);
-      return { supported: true, applied: true, count: 0 };
+      const onError = () => {
+        if (seq === callSeq) lastApplied = null;
+      };
+      const ok = canClear
+        ? invokeBadge(target.clearAppBadge, target, [], onError)
+        : invokeBadge(target.setAppBadge, target, [0], onError);
+      return { supported: true, applied: ok, count: 0 };
     }
 
     function clear({ force = true } = {}) {
@@ -110,6 +124,7 @@
     }
 
     function reset() {
+      seq++;
       lastApplied = null;
     }
 

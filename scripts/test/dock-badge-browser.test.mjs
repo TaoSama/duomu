@@ -29,6 +29,7 @@ async function open(t, {
   mobile = false,
   lang = "zh",
   theme = "light",
+  skin = null,
   supported = true,
   initialMode = null,
   keepStorage = false,
@@ -47,9 +48,10 @@ async function open(t, {
   const errors = [];
   await context.route("**/*", (route) => route.abort());
   await installDemoRoute(context);
-  await context.addInitScript(({ th, lg, sup, mode, keep }) => {
+  await context.addInitScript(({ th, lg, sk, sup, mode, keep }) => {
     localStorage.setItem("duomu.theme", JSON.stringify(th));
-    localStorage.removeItem("duomu.skin");
+    if (sk) localStorage.setItem("duomu.skin", JSON.stringify(sk));
+    else localStorage.removeItem("duomu.skin");
     localStorage.setItem("duomu.lang", JSON.stringify(lg));
     if (!keep) {
       localStorage.removeItem("duomu.topAlerts.snoozed.v1");
@@ -76,7 +78,7 @@ async function open(t, {
       Object.defineProperty(navigator, "setAppBadge", { configurable: true, value: undefined });
       Object.defineProperty(navigator, "clearAppBadge", { configurable: true, value: undefined });
     }
-  }, { th: theme, lg: lang, sup: supported, mode: initialMode, keep: keepStorage });
+  }, { th: theme, lg: lang, sk: skin, sup: supported, mode: initialMode, keep: keepStorage });
 
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
@@ -265,13 +267,137 @@ test("graceful silent degradation when Badging API is unsupported", async (t) =>
   assert.ok(rowTextEn.includes("This browser does not support app icon badges"));
 });
 
-test("zh/en live switch, light/dark themes, and 3-viewport layout sizing (desktop 32px, mobile 44px, zero overflow)", async (t) => {
+test("cross-tab snooze and restore keep Dock badge consistent across tabs on storage and focus", async (t) => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    locale: "zh-CN",
+    colorScheme: "light",
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  await context.addInitScript(() => {
+    window.__badgeCalls = [];
+    Object.defineProperty(navigator, "setAppBadge", {
+      configurable: true,
+      value(n) {
+        window.__badgeCalls.push({ op: "set", count: n });
+        return Promise.resolve();
+      },
+    });
+    Object.defineProperty(navigator, "clearAppBadge", {
+      configurable: true,
+      value() {
+        window.__badgeCalls.push({ op: "clear", count: 0 });
+        return Promise.resolve();
+      },
+    });
+  });
+
+  const attachErrorListeners = (p, label) => {
+    p.setDefaultTimeout(5000);
+    p.on("pageerror", (err) => errors.push(`${label}: ${err.message}`));
+    p.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(`${label} console.error: ${msg.text()}`);
+    });
+  };
+
+  const pageA = await context.newPage();
+  attachErrorListeners(pageA, "tabA");
+  await pageA.goto(demo + "?failover=active&resource-alert=all#/collie", { waitUntil: "networkidle" });
+  await pageA.evaluate(() => {
+    localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+    localStorage.setItem("duomu.dockBadge", JSON.stringify("pending_alerts"));
+    localStorage.removeItem("duomu.topAlerts.snoozed.v1");
+  });
+  await pageA.reload({ waitUntil: "networkidle" });
+  await pageA.locator('#resource-alert-bar .ta-row[data-sev="fatal"]').first().waitFor({ state: "visible" });
+  await pageA.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "set" && window.__badgeCalls.at(-1).count > 0);
+  const initialCount = await pageA.evaluate(() => window.__badgeCalls.at(-1).count);
+
+  // Open same-origin tab B with the same pending_alerts mode
+  const pageB = await context.newPage();
+  attachErrorListeners(pageB, "tabB");
+  await pageB.goto(demo + "?failover=active&resource-alert=all#/collie", { waitUntil: "networkidle" });
+  await pageB.locator('#resource-alert-bar .ta-row[data-sev="fatal"]').first().waitFor({ state: "visible" });
+  await pageB.waitForFunction((want) => window.__badgeCalls.at(-1)?.count === want, initialCount);
+
+  // Tab A snoozes the fatal alert for 1h using the real alert bar controls
+  const fatalRowA = pageA.locator('#resource-alert-bar .ta-row[data-sev="fatal"]').first();
+  await fatalRowA.locator("[data-ta-snooze-open]").click();
+  await pageA.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
+  await pageA.waitForFunction((want) => window.__badgeCalls.at(-1)?.count === want, initialCount - 1);
+
+  // Tab B immediately reconciles via storage event and hides the snoozed fatal alert
+  await pageB.waitForFunction((want) => window.__badgeCalls.at(-1)?.count === want, initialCount - 1);
+  assert.equal(await pageB.locator('#resource-alert-bar .ta-row[data-sev="fatal"]').count(), 0);
+
+  // Focusing tab B or returning visibility MUST write initialCount - 1, NEVER reverting to initialCount
+  const lenBeforeFocus = await pageB.evaluate(() => window.__badgeCalls.length);
+  await pageB.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await pageB.waitForFunction((n) => window.__badgeCalls.length > n, lenBeforeFocus);
+  const bAfterFocus = await pageB.evaluate((start) => window.__badgeCalls.slice(start), lenBeforeFocus);
+  assert.ok(bAfterFocus.length >= 1);
+  assert.ok(
+    bAfterFocus.every((c) => c.op === "set" && c.count === initialCount - 1),
+    `tab B focus must keep ${initialCount - 1}, got ${JSON.stringify(bAfterFocus)}`
+  );
+
+  // Even if storage event were missed/same-tab mutated, focus alone reconciles fresh snooze state
+  await pageB.evaluate(async () => {
+    const M = window.duomuTopAlerts;
+    const raw = M.readSnoozed();
+    const sup = await fetch("/api/super").then((r) => r.json());
+    const built = M.buildItems({ resourceAlerts: sup.resource_alerts || [] });
+    const errItem = built.find((item) => item.sev === "error");
+    if (!errItem) throw new Error("expected error resource alert in /api/super");
+    const next = M.snoozeItem(raw, errItem, "1h", Date.now());
+    // Direct localStorage write on the same tab does NOT emit a storage event on tab B
+    M.writeSnoozed(next);
+  });
+  const lenBeforeDirectFocus = await pageB.evaluate(() => window.__badgeCalls.length);
+  await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await pageB.waitForFunction((n) => window.__badgeCalls.length > n, lenBeforeDirectFocus);
+  const expectedAfterSecondSnooze = initialCount - 2 > 0
+    ? { op: "set", count: initialCount - 2 }
+    : { op: "clear", count: 0 };
+  assert.deepEqual(await pageB.evaluate(() => window.__badgeCalls.at(-1)), expectedAfterSecondSnooze);
+
+  // Tab A restores all snoozed alerts via the real recall menu -> both tabs return to initialCount
+  await pageA.locator("#top-alert-recall-btn").click();
+  await pageA.locator('.ta-pop [data-ta-act="restore-all"]').click();
+  await pageA.waitForFunction((want) => window.__badgeCalls.at(-1)?.count === want, initialCount);
+  await pageB.waitForFunction((want) => window.__badgeCalls.at(-1)?.count === want, initialCount);
+
+  // Focus tab B again -> stays at initialCount
+  const lenAfterRestore = await pageB.evaluate(() => window.__badgeCalls.length);
+  await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await pageB.waitForFunction((n) => window.__badgeCalls.length > n, lenAfterRestore);
+  assert.deepEqual(await pageB.evaluate(() => window.__badgeCalls.at(-1)), { op: "set", count: initialCount });
+  assert.deepEqual(errors, [], "page/console errors across tabs");
+});
+
+test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and 3-viewport layout sizing", async (t) => {
   for (const vp of [
-    { name: "desktop-1440-light-zh", width: 1440, height: 900, mobile: false, theme: "light", lang: "zh" },
-    { name: "desktop-1440-dark-en", width: 1440, height: 900, mobile: false, theme: "dark", lang: "en" },
-    { name: "half-960-light-zh", width: 960, height: 900, mobile: false, theme: "light", lang: "zh" },
-    { name: "mobile-390-light-zh", width: 390, height: 844, mobile: true, theme: "light", lang: "zh" },
-    { name: "mobile-390-dark-en", width: 390, height: 844, mobile: true, theme: "dark", lang: "en" },
+    { name: "desktop-1440-default-light-zh", width: 1440, height: 900, mobile: false, theme: "light", lang: "zh", skin: null, expectedBtnFs: "13px" },
+    { name: "desktop-1440-default-dark-en", width: 1440, height: 900, mobile: false, theme: "dark", lang: "en", skin: null, expectedBtnFs: "13px" },
+    { name: "desktop-1440-linear-light-zh", width: 1440, height: 900, mobile: false, theme: "light", lang: "zh", skin: "linear", expectedBtnFs: "12px" },
+    { name: "desktop-1440-linear-dark-en", width: 1440, height: 900, mobile: false, theme: "dark", lang: "en", skin: "linear", expectedBtnFs: "12px" },
+    { name: "half-960-linear-light-zh", width: 960, height: 900, mobile: false, theme: "light", lang: "zh", skin: "linear", expectedBtnFs: "12px" },
+    { name: "desktop-1440-codex-light-zh", width: 1440, height: 900, mobile: false, theme: "light", lang: "zh", skin: "codex", expectedBtnFs: "13px" },
+    { name: "desktop-1440-kami-dark-en", width: 1440, height: 900, mobile: false, theme: "dark", lang: "en", skin: "kami", expectedBtnFs: "12px" },
+    { name: "half-960-default-light-zh", width: 960, height: 900, mobile: false, theme: "light", lang: "zh", skin: null, expectedBtnFs: "13px" },
+    { name: "mobile-390-default-light-zh", width: 390, height: 844, mobile: true, theme: "light", lang: "zh", skin: null, expectedBtnFs: "13px" },
+    { name: "mobile-390-default-dark-en", width: 390, height: 844, mobile: true, theme: "dark", lang: "en", skin: null, expectedBtnFs: "13px" },
+    { name: "mobile-390-linear-dark-en", width: 390, height: 844, mobile: true, theme: "dark", lang: "en", skin: "linear", expectedBtnFs: "12px" },
   ]) {
     const page = await open(t, vp, "#/settings/general");
     const row = page.locator('#prefs-body .pref:has(.seg[data-pref="dockBadge"])');
@@ -283,12 +409,14 @@ test("zh/en live switch, light/dark themes, and 3-viewport layout sizing (deskto
       const btns = [...seg.querySelectorAll("button")];
       const title = el.querySelector(".pl b");
       const desc = el.querySelector(".pl small");
+      const langSeg = document.querySelector('#prefs-body .seg[data-pref="lang"]');
       return {
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         segHeight: Math.round(seg.getBoundingClientRect().height),
         segOverflow: seg.scrollWidth > seg.clientWidth + 1,
         btnHeights: btns.map((b) => Math.round(b.getBoundingClientRect().height)),
         btnClipped: btns.some((b) => b.scrollWidth > b.clientWidth + 1),
+        langSegHeight: langSeg ? Math.round(langSeg.getBoundingClientRect().height) : null,
         titleText: title.textContent.trim(),
         descText: desc.textContent.trim(),
         btnTexts: btns.map((b) => b.textContent.trim()),
@@ -302,9 +430,13 @@ test("zh/en live switch, light/dark themes, and 3-viewport layout sizing (deskto
     assert.equal(metrics.overflowX, false, `${vp.name}: zero horizontal page overflow`);
     assert.equal(metrics.segOverflow, false, `${vp.name}: segmented control has zero horizontal overflow`);
     assert.equal(metrics.btnClipped, false, `${vp.name}: no button text clipping`);
-    assert.equal(metrics.btnFs, "13px", `${vp.name}: segmented button uses --fs-meta (13px)`);
+    assert.equal(metrics.btnFs, vp.expectedBtnFs, `${vp.name}: segmented button font-size inherits skin --btn-fs`);
     if (!vp.mobile) {
       assert.equal(metrics.segHeight, 32, `${vp.name}: desktop segmented control height is 32px`);
+      assert.ok(metrics.btnHeights.every((h) => h === 28), `${vp.name}: desktop segmented buttons are 28px (${metrics.btnHeights})`);
+      if (vp.skin === "linear") {
+        assert.equal(metrics.langSegHeight, 30, `${vp.name}: untouched Linear lang seg stays 30px`);
+      }
     } else {
       assert.ok(metrics.btnHeights.every((h) => h >= 44), `${vp.name}: mobile touch buttons >= 44px (${metrics.btnHeights})`);
     }

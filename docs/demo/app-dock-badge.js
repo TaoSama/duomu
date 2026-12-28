@@ -26,11 +26,15 @@ duomuApp.register(function* (shared) {
   function computeErrorAlertCount() {
     const badge = api();
     if (!badge) return 0;
+    const M = globalThis.duomuTopAlerts;
     if (shared.hasComputedAlerts) {
+      if (Array.isArray(shared.allAlertItems) && M?.reconcileSnoozed && M?.readSnoozed) {
+        const reconciled = M.reconcileSnoozed(shared.allAlertItems, M.readSnoozed(), Date.now(), { pruneMissing: false });
+        return badge.countErrorAlerts(reconciled.visible);
+      }
       return badge.countErrorAlerts(shared.activeAlertItems);
     }
     const alerts = Array.isArray(shared.sup?.resource_alerts) ? shared.sup.resource_alerts : [];
-    const M = globalThis.duomuTopAlerts;
     if (M?.buildItems) {
       const sseDown = Boolean(shared.sseDisconnected || shared.sup?.sse_disconnected);
       const fallback = shared.sup?.router?.fallback || null;
@@ -67,21 +71,35 @@ duomuApp.register(function* (shared) {
     return controller?.clear({ force: true }) ?? { supported: false, applied: false, count: 0 };
   }
 
+  let syncingForeground = false;
+
   function syncDockBadge({ force = false } = {}) {
     if (!controller) return { supported: false, applied: false, count: 0 };
+    if (syncingForeground) return { supported: Boolean(api()?.isSupported?.()), applied: false, count: 0 };
     if (isSignedOut()) return controller.clear({ force });
     const snap = getDockBadgeSnapshot();
     return controller.apply(snap.count, { force });
   }
 
+  function syncOnForeground() {
+    if (syncingForeground) return;
+    syncingForeground = true;
+    try {
+      if (typeof shared.renderResourceAlerts === "function") shared.renderResourceAlerts();
+    } finally {
+      syncingForeground = false;
+    }
+    syncDockBadge({ force: true });
+  }
+
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) syncDockBadge({ force: true });
+      if (!document.hidden) syncOnForeground();
     });
   }
   if (typeof addEventListener === "function") {
     addEventListener("focus", () => {
-      syncDockBadge({ force: true });
+      syncOnForeground();
     });
   }
 });

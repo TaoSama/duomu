@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderResourceAlerts() { return renderResourceAlerts; },
+    get allAlertItems() { return lastItems; },
     get activeAlertItems() { return lastVisibleItems; },
     get hasComputedAlerts() { return hasComputedAlerts; },
   };
@@ -503,6 +504,16 @@ duomuApp.register(function* (shared) {
   });
 
   globalThis.DuomuI18n?.onChange?.(() => {
+    closePop(false);
+    inlineSnoozeId = null;
+    lastSignature = "";
+    renderResourceAlerts();
+  });
+
+  globalThis.addEventListener?.("storage", (event) => {
+    const key = model()?.STORAGE_KEY;
+    if (!key) return;
+    if (event.key !== null && event.key !== key) return;
     closePop(false);
     inlineSnoozeId = null;
     lastSignature = "";

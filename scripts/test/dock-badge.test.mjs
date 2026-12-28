@@ -122,15 +122,163 @@ test("controller invokes setAppBadge/clearAppBadge, deduplicates, and degrades s
   assert.deepEqual({ ...ctl2.apply(5) }, { supported: false, applied: false, count: 5 });
   assert.deepEqual({ ...ctl2.clear() }, { supported: false, applied: false, count: 0 });
 
-  // Throwing / rejecting Badging API degrades silently
-  const brokenNav = {
-    setAppBadge() { return Promise.reject(new Error("denied")); },
-    clearAppBadge() { throw new Error("not allowed"); },
+  // Throwing / rejecting Badging API degrades silently and invalidates dedup so retries succeed
+  let rejectFirstSet = true;
+  const retryCalls = [];
+  const flakyNav = {
+    setAppBadge(n) {
+      retryCalls.push(["set", n]);
+      if (rejectFirstSet) {
+        rejectFirstSet = false;
+        return Promise.reject(new Error("denied"));
+      }
+      return Promise.resolve();
+    },
+    clearAppBadge() {
+      retryCalls.push(["clear"]);
+      throw new Error("not allowed");
+    },
   };
-  const ctl3 = badge.createController({ navigator: brokenNav });
-  assert.doesNotThrow(() => ctl3.apply(2));
-  assert.doesNotThrow(() => ctl3.clear());
+  const ctl3 = badge.createController({ navigator: flakyNav });
+  assert.doesNotThrow(() => ctl3.apply(3));
   await new Promise((r) => setTimeout(r, 10));
+  // After first rejection, retrying the same count (3) MUST NOT be deduplicated
+  assert.deepEqual({ ...ctl3.apply(3) }, { supported: true, applied: true, count: 3 });
+  // Once succeeded, same count IS deduplicated again
+  assert.deepEqual({ ...ctl3.apply(3) }, { supported: true, applied: false, count: 3 });
+  // Synchronous throw returns applied: false and does not poison dedup
+  assert.deepEqual({ ...ctl3.apply(0) }, { supported: true, applied: false, count: 0 });
+  assert.deepEqual({ ...ctl3.apply(0) }, { supported: true, applied: false, count: 0 });
+  assert.deepEqual(retryCalls, [["set", 3], ["set", 3], ["clear"], ["clear"]]);
+
+  // Out-of-order stale rejection MUST NOT clobber newer successful write state
+  let rejectStale;
+  const orderCalls = [];
+  const orderedNav = {
+    setAppBadge(n) {
+      orderCalls.push(n);
+      if (n === 3) {
+        return new Promise((_, reject) => { rejectStale = reject; });
+      }
+      return Promise.resolve();
+    },
+    clearAppBadge() { return Promise.resolve(); },
+  };
+  const ctl4 = badge.createController({ navigator: orderedNav });
+  assert.deepEqual({ ...ctl4.apply(3) }, { supported: true, applied: true, count: 3 });
+  assert.deepEqual({ ...ctl4.apply(5) }, { supported: true, applied: true, count: 5 });
+  rejectStale(new Error("stale rejection"));
+  await new Promise((r) => setTimeout(r, 10));
+  // Newer count 5 must still be considered applied (deduplicated)
+  assert.deepEqual({ ...ctl4.apply(5) }, { supported: true, applied: false, count: 5 });
+  assert.deepEqual(orderCalls, [3, 5]);
+});
+
+test("app-dock-badge reconciles cross-tab snooze/unsnooze and foreground refresh without stale overwrite", () => {
+  const calls = [];
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const store = new Map();
+  const localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  const nav = {
+    setAppBadge(n) { calls.push(["set", n]); return Promise.resolve(); },
+    clearAppBadge() { calls.push(["clear"]); return Promise.resolve(); },
+  };
+  const doc = {
+    hidden: false,
+    addEventListener(ev, fn) { docListeners.set(ev, fn); },
+  };
+  let moduleExports = null;
+  let renderCalls = 0;
+  let allItems = [];
+  let staleVisibleItems = [];
+
+  const shared = {
+    $: (sel) => (sel === "#login" ? { hidden: true } : sel === "#app" ? { hidden: false } : null),
+    prefs: { dockBadge: () => "pending_alerts" },
+    activePending: () => [{ id: "p1" }, { id: "p2" }, { id: "p3" }],
+    panePrompts: () => [{ pane: "w1:p1" }],
+    get hasComputedAlerts() { return true; },
+    get allAlertItems() { return allItems; },
+    get activeAlertItems() { return staleVisibleItems; },
+    renderResourceAlerts() {
+      renderCalls++;
+      // Simulate renderResourceAlerts updating visible list and calling syncDockBadge() re-entrantly
+      const M = ctx.window.duomuTopAlerts;
+      staleVisibleItems = M.reconcileSnoozed(allItems, M.readSnoozed()).visible;
+      moduleExports.syncDockBadge();
+    },
+  };
+
+  const ctx = {
+    window: null,
+    globalThis: null,
+    navigator: nav,
+    document: doc,
+    localStorage,
+    addEventListener(ev, fn) { winListeners.set(ev, fn); },
+    duomuApp: {
+      register(fn) {
+        const gen = fn(shared);
+        moduleExports = gen.next().value;
+        gen.next();
+      },
+    },
+    console,
+    Date,
+    JSON,
+    Math,
+    Number,
+    String,
+    Object,
+    Array,
+    Set,
+    Promise,
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(topAlertSource, ctx, { filename: "top-alert-model.js" });
+  vm.runInContext(dockBadgeSource, ctx, { filename: "dock-badge.js" });
+  vm.runInContext(appDockBadgeSource, ctx, { filename: "app-dock-badge.js" });
+
+  const M = ctx.window.duomuTopAlerts;
+  allItems = M.buildItems({
+    resourceAlerts: [
+      { id: "r1", kind: "resource_critical", severity: "danger", summary: "mem critical" },
+      { id: "s1", kind: "small_model_fail", severity: "danger", summary: "small model fail" },
+    ],
+  });
+  staleVisibleItems = [...allItems];
+
+  // Initial: 4 pending + 2 error/fatal = 6
+  moduleExports.syncDockBadge();
+  assert.deepEqual(calls.at(-1), ["set", 6]);
+
+  // Simulate another tab snoozing r1 in shared localStorage while this tab's staleVisibleItems still has r1
+  const snoozed = M.snoozeItem({}, allItems[0], "1h", Date.now());
+  M.writeSnoozed(snoozed);
+
+  // Even before renderResourceAlerts runs, snapshot/sync uses fresh snooze state -> 5 (never 6)
+  assert.equal(moduleExports.getDockBadgeSnapshot().count, 5);
+
+  // Focus triggers renderResourceAlerts + exactly ONE force badge write with 5 (never writes 6)
+  const beforeFocusLen = calls.length;
+  winListeners.get("focus")();
+  assert.equal(renderCalls, 1);
+  assert.equal(calls.length, beforeFocusLen + 1, "focus writes badge exactly once without re-entrant duplicate");
+  assert.deepEqual(calls.at(-1), ["set", 5]);
+
+  // Simulate another tab restoring r1 -> visibilitychange visible resyncs back to 6
+  M.writeSnoozed({});
+  doc.hidden = false;
+  docListeners.get("visibilitychange")();
+  assert.equal(renderCalls, 2);
+  assert.deepEqual(calls.at(-1), ["set", 6]);
 });
 
 test("app-dock-badge wires pending + error alerts, ignores unread, clears on sign-out, and resyncs on foreground", () => {
