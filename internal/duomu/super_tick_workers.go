@@ -93,7 +93,7 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 					if !sp.clearDraftTurnLocked(w, next) {
 						continue
 					}
-					sp.failWorkerDocTurnLocked(w, docWorkerExited)
+					sp.failWorkerConvTurnLocked(w, docWorkerExited)
 				case w.DraftTrigger == "" || a.Status == "working" || a.Status == "blocked":
 					*w = next
 				default:

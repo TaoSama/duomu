@@ -85,13 +85,16 @@ func (sp *Super) sendConvProgress() {
 		case n.larkx && n.editMsgID != "":
 			go sp.s.ext.editLarkProgress(n.convID, n.trigger, n.editRef, n.editMsgID, n.text)
 		case n.larkx:
-			out, err := sp.s.ext.sendOutAutoProgress(n.thread, n.text, n.trigger)
+			out, reused, err := sp.s.ext.sendOutAutoProgress(n.thread, n.text, n.trigger)
 			if err != nil {
 				log.Printf("worker %s: queue larkx progress placeholder: %v", n.worker, err)
 				continue
 			}
 			if out != nil {
 				sp.recordConvProgressOutbox(n.worker, n.convID, n.trigger, out.Ref)
+				if reused && out.State == extproto.DeliverySent && out.MessageID != "" && !out.ProgressRecalled {
+					go sp.s.ext.editLarkProgress(n.convID, n.trigger, out.Ref, out.MessageID, n.text)
+				}
 			}
 		default:
 			if _, err := sp.s.ext.sendOutMessage(n.thread, n.text, extproto.KindProgress, runInfo{}, n.trigger, nil, nil); err != nil {
@@ -195,17 +198,45 @@ func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProg
 		return convProgressNotice{}, time.Time{}, false
 	}
 	if isLarkx {
-		editMsgID := w.ConvProgressMsgID
-		if hasPlaceholder && editMsgID == "" && w.ConvProgressRef != "" {
-			if stored := sp.s.ext.store.out(w.ConvProgressRef); stored != nil && stored.State == extproto.DeliverySent && stored.MessageID != "" {
-				w.ConvProgressMsgID = stored.MessageID
-				editMsgID = stored.MessageID
+		editRef, editMsgID := w.ConvProgressRef, w.ConvProgressMsgID
+		var existing *OutboxItem
+		if editRef != "" {
+			existing = sp.s.ext.store.out(editRef)
+		}
+		if existing == nil {
+			existing = sp.s.ext.store.autoProgressOut(convID, w.ConvTrigger)
+		}
+		if existing != nil {
+			if w.ConvProgressRef != existing.Ref {
+				w.ConvProgressRef = existing.Ref
+				editRef = existing.Ref
 				sp.changed()
-			} else {
-				// Placeholder was already attempted but has no confirmed message ID
-				// yet (pending, failed or uncertain): never send a duplicate message.
+			}
+			if existing.State == extproto.DeliverySent && existing.MessageID != "" && w.ConvProgressMsgID != existing.MessageID {
+				w.ConvProgressMsgID = existing.MessageID
+				editMsgID = existing.MessageID
+				sp.changed()
+			}
+			if existing.ProgressRecalled {
 				return convProgressNotice{}, time.Time{}, false
 			}
+			if !hasPlaceholder {
+				hasPlaceholder = true
+				if !larkxConvProgressDue(started, w.ConvProgressAt, true, now) {
+					return convProgressNotice{}, time.Time{}, false
+				}
+			}
+			if existing.State != extproto.DeliverySent || existing.MessageID == "" {
+				// Placeholder was already persisted for this (conv, trigger) but
+				// has no confirmed message ID yet (pending, failed, expired, or
+				// uncertain): never send a duplicate message.
+				return convProgressNotice{}, time.Time{}, false
+			}
+			editMsgID = existing.MessageID
+		} else if hasPlaceholder && editMsgID == "" {
+			// Worker tracks a placeholder ref whose outbox row is missing or
+			// unconfirmed: never send a duplicate message.
+			return convProgressNotice{}, time.Time{}, false
 		}
 		return convProgressNotice{
 			convID:    convID,
@@ -213,7 +244,7 @@ func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProg
 			trigger:   w.ConvTrigger,
 			text:      larkxConvProgressText(w, now.Sub(started)),
 			larkx:     true,
-			editRef:   w.ConvProgressRef,
+			editRef:   editRef,
 			editMsgID: editMsgID,
 		}, w.ConvProgressAt, true
 	}
@@ -310,22 +341,26 @@ func (sp *Super) recordConvProgressOutbox(workerName, convID, trigger, ref strin
 	}
 }
 
-func (sp *Super) cleanupConvProgressAsync(convID, ref, msgID string) {
+func (sp *Super) cleanupConvProgressAsync(convID, triggerID, ref, msgID string) {
 	if sp == nil || sp.s == nil || sp.s.ext == nil || !strings.HasPrefix(convID, larkxID+":") {
 		return
 	}
-	if msgID == "" && ref == "" {
+	if msgID == "" && ref == "" && triggerID == "" {
 		return
 	}
 	go func() {
 		id := msgID
 		if id == "" && ref != "" {
-			if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent {
+			if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && !stored.ProgressRecalled {
 				id = stored.MessageID
 			}
 		}
 		if id != "" {
 			sp.s.ext.recallLarkProgress(convID, ref, id)
+			return
+		}
+		if triggerID != "" {
+			sp.s.ext.recallLarkProgressForTrigger(convID, triggerID)
 		}
 	}()
 }

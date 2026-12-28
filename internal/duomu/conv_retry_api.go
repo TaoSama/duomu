@@ -351,7 +351,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sp.mu.Unlock()
-	sp.cleanupConvProgressAsync(convID, cleanupRef, cleanupMsgID)
+	sp.cleanupConvProgressAsync(convID, trig.ID, cleanupRef, cleanupMsgID)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":         true,
