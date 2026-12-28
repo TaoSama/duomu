@@ -5,24 +5,27 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
+	"github.com/google/uuid"
 )
 
 func TestLarkActionManifestContract(t *testing.T) {
 	_, h, _ := newExtTestHub(t)
 	m := loadBuiltinLarkxManifest(t, h)
 	actions := m.Contributes.Connector.Actions
-	if len(actions) != 32 {
-		t.Fatalf("larkx action count = %d, want 32", len(actions))
+	if len(actions) != 34 {
+		t.Fatalf("larkx action count = %d, want 34", len(actions))
 	}
 	openWorld := map[string]bool{
 		"send_message": true, "send_images": true, "send_files": true, "edit_message": true, "recall_message": true,
 		"react_message": true, "forward_message": true, "forward_topic": true, "urgent_message": true, "card_action": true,
-		"calendar_rsvp": true, "reply_doc_comment": true, "set_doc_comment_status": true,
+		"calendar_rsvp": true, "reply_doc_comment": true, "set_doc_comment_status": true, "add_chat_members": true,
 	}
 	slow := map[string]bool{"draft_message": true, "send_images": true, "send_files": true, "draft_doc_reply": true}
 	seen := map[string]bool{}
@@ -51,13 +54,21 @@ func TestLarkActionManifestContract(t *testing.T) {
 	}
 	for _, name := range []string{"send_message", "send_images", "send_files", "download_media", "edit_message", "recall_message", "react_message",
 		"forward_message", "forward_topic", "urgent_message", "subscribe_topic", "mark_read", "card_action", "calendar_rsvp",
-		"reply_doc_comment", "set_doc_comment_status", "mark_doc_read"} {
+		"reply_doc_comment", "set_doc_comment_status", "mark_doc_read", "add_chat_members"} {
 		if a := m.action(name); a == nil || a.Readonly {
 			t.Errorf("%s must be a write action", name)
 		}
 	}
-	if a := m.action("list_chat_members"); a == nil || !a.Readonly {
-		t.Error("list_chat_members must be a readonly action")
+	for _, name := range []string{"list_chat_members", "search_users"} {
+		if a := m.action(name); a == nil || !a.Readonly {
+			t.Errorf("%s must be a readonly action", name)
+		}
+	}
+	if a := m.action("search_users"); a == nil || !a.Untrusted {
+		t.Error("search_users must mark returned user metadata as untrusted")
+	}
+	if a := m.action("add_chat_members"); a == nil || a.Destructive == nil || *a.Destructive || a.TimeoutS != 45 {
+		t.Errorf("add_chat_members contract mismatch: %+v", a)
 	}
 	for _, name := range []string{"edit_message", "recall_message", "download_media"} {
 		if a := m.action(name); a == nil || a.Destructive == nil || !*a.Destructive {
@@ -337,4 +348,149 @@ func TestLarkActionFooterCallerPermissions(t *testing.T) {
 			t.Fatal("owner action did not reach the extension")
 		}
 	})
+}
+
+func TestLarkSearchUsersAndAddChatMembersPermissions(t *testing.T) {
+	sp, h, _ := newExtActionCLITest(t)
+	m := loadBuiltinLarkxManifest(t, h)
+	now := time.Now()
+
+	putLarkActionConv(t, sp, h, InboxConv{
+		ID: "larkx:chat_own", Ext: larkxID, Chat: "chat_own", Kind: chatGroup,
+		On: true, Handler: handlerAgent, LastAt: now,
+	})
+	putLarkActionConv(t, sp, h, InboxConv{
+		ID: "larkx:chat_other", Ext: larkxID, Chat: "chat_other", Kind: chatGroup,
+		On: true, Anyone: true, AllowDangerous: true, LarkGrant: 2, LarkPublicEpoch: 1,
+		Handler: handlerAgent, LastAt: now,
+	})
+
+	hubConn, extConn := net.Pipe()
+	defer hubConn.Close()
+	defer extConn.Close()
+	calls := make(chan extproto.ActionsDo, 32)
+	hubPeer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	extPeer := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		var call extproto.ActionsDo
+		if err := json.Unmarshal(raw, &call); err != nil {
+			return nil, err
+		}
+		calls <- call
+		return extproto.ActionResult{Text: "ok"}, nil
+	}, nil)
+	go hubPeer.Serve(t.Context())
+	go extPeer.Serve(t.Context())
+
+	h.mu.Lock()
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: hubPeer, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	mux := http.NewServeMux()
+	sp.s.superRoutes(mux)
+	sp.s.extRoutes(mux)
+
+	sp.mu.Lock()
+	sp.st.Triggers = []*Trigger{
+		{ID: "t_owner", Source: larkSource, Thread: "ext:larkx:chat_own", At: now, Status: "delivered",
+			LarkRequest: &larkRequest{Actor: larkOwner}},
+		{ID: "t_aiq", Source: larkSource, Thread: "ext:larkx:chat_other", At: now, Status: "delivered",
+			LarkRequest: &larkRequest{Actor: larkMember, OtherTrigger: true}},
+		{ID: "t_allowed", Source: larkSource, Thread: "ext:larkx:chat_other", At: now, Status: "delivered",
+			LarkRequest: &larkRequest{Actor: larkMember, Grant: 2, PublicEpoch: 1}},
+	}
+	wOwner := &Worker{Name: "owner-wk", PaneID: "owner-wk:p1", Thread: "ext:larkx:chat_own", Conv: "larkx:chat_own", ConvTrigger: "t_owner", InstanceID: uuid.NewString()}
+	wAiq := &Worker{Name: "aiq-wk", PaneID: "aiq-wk:p1", Thread: "ext:larkx:chat_other", Conv: "larkx:chat_other", ConvTrigger: "t_aiq", Restricted: true, InstanceID: uuid.NewString()}
+	wAllowed := &Worker{Name: "allowed-wk", PaneID: "allowed-wk:p1", Thread: "ext:larkx:chat_other", Conv: "larkx:chat_other", ConvTrigger: "t_allowed", InstanceID: uuid.NewString()}
+	for _, w := range []*Worker{wOwner, wAiq, wAllowed} {
+		sp.st.Workers[w.Name] = w
+	}
+	sp.mu.Unlock()
+
+	tokRouter := issueRouterTokenForTest(t, sp)
+	tokOwner := issueWorkerTokenForTest(t, sp, wOwner)
+	tokAiq := issueWorkerTokenForTest(t, sp, wAiq)
+	tokAllowed := issueWorkerTokenForTest(t, sp, wAllowed)
+
+	doAction := func(tok, action string, args map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"action": action, "args": args})
+		req := httptest.NewRequest(http.MethodPost, "/api/super/ext/larkx/do", strings.NewReader(string(payload)))
+		if tok == "" {
+			tok = sp.s.token
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	drainCall := func() *extproto.ActionsDo {
+		select {
+		case c := <-calls:
+			return &c
+		default:
+			return nil
+		}
+	}
+
+	// 1. Owner (master & dedicated owner worker): search_users and same-chat add_chat_members succeed;
+	//    owner worker stays scoped to its own chat for add_chat_members.
+	if rec := doAction("", "search_users", map[string]any{"query": "张三"}); rec.Code != http.StatusOK || drainCall() == nil {
+		t.Fatalf("master search_users failed: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doAction("", "add_chat_members", map[string]any{"chat": "chat_other", "users": "1001"}); rec.Code != http.StatusOK || drainCall() == nil {
+		t.Fatalf("master add_chat_members failed: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doAction(tokOwner, "search_users", map[string]any{"query": "李四"}); rec.Code != http.StatusOK || drainCall() == nil {
+		t.Fatalf("owner-wk search_users failed: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doAction(tokOwner, "add_chat_members", map[string]any{"chat": "chat_own", "users": "1002"}); rec.Code != http.StatusOK || drainCall() == nil {
+		t.Fatalf("owner-wk own-chat add_chat_members failed: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doAction(tokOwner, "add_chat_members", map[string]any{"chat": "chat_other", "users": "1002"}); rec.Code != http.StatusForbidden || drainCall() != nil {
+		t.Fatalf("owner-wk cross-chat add_chat_members = %d %s, want 403", rec.Code, rec.Body)
+	}
+
+	// 2. Non-owner /aiq & allowed workers and /aiq Router: search_users 403, add_chat_members rejected with 0 calls.
+	for _, tc := range []struct {
+		label, tok string
+	}{
+		{"aiq-wk", tokAiq},
+		{"allowed-wk", tokAllowed},
+	} {
+		if rec := doAction(tc.tok, "search_users", map[string]any{"query": "全员"}); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s search_users = %d %s, want 403", tc.label, rec.Code, rec.Body)
+		}
+		if rec := doAction(tc.tok, "add_chat_members", map[string]any{"chat": "chat_other", "users": "1003"}); rec.Code != http.StatusBadRequest && rec.Code != http.StatusForbidden {
+			t.Fatalf("%s add_chat_members = %d %s, want 400 or 403", tc.label, rec.Code, rec.Body)
+		}
+		if c := drainCall(); c != nil {
+			t.Fatalf("%s leaked call to extension: %+v", tc.label, c)
+		}
+	}
+	sp.mu.Lock()
+	sp.routerTurn = &routerTurn{Pane: "router:p1", Triggers: []string{"t_aiq"}}
+	sp.mu.Unlock()
+	if rec := doAction(tokRouter, "search_users", map[string]any{"query": "同事"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("router(/aiq) search_users = %d %s, want 403", rec.Code, rec.Body)
+	}
+	if rec := doAction(tokRouter, "add_chat_members", map[string]any{"chat": "chat_other", "users": "1004"}); rec.Code != http.StatusBadRequest && rec.Code != http.StatusForbidden {
+		t.Fatalf("router(/aiq) add_chat_members = %d %s, want 400 or 403", rec.Code, rec.Body)
+	}
+	if c := drainCall(); c != nil {
+		t.Fatalf("router(/aiq) leaked call to extension: %+v", c)
+	}
+
+	// 3. NoWrites=true blocks add_chat_members while search_users (readonly) still works.
+	h.mu.Lock()
+	s := h.sets[larkxID]
+	s.NoWrites = true
+	h.sets[larkxID] = s
+	h.mu.Unlock()
+	if rec := doAction(tokOwner, "add_chat_members", map[string]any{"chat": "chat_own", "users": "1005"}); rec.Code != http.StatusBadRequest || drainCall() != nil {
+		t.Fatalf("owner-wk add_chat_members with NoWrites = %d %s, want 400", rec.Code, rec.Body)
+	}
+	if rec := doAction(tokOwner, "search_users", map[string]any{"query": "只读"}); rec.Code != http.StatusOK || drainCall() == nil {
+		t.Fatalf("owner-wk search_users with NoWrites = %d %s, want 200", rec.Code, rec.Body)
+	}
 }

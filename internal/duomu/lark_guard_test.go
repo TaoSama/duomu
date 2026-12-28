@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -198,10 +197,20 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 	bot := sp.deliveryPrompt("feishu-bot-worker", "collie", []*Trigger{{Source: larkBotSource, WaitForConvWorker: true}},
 		larkDelivery{actor: larkMember, mode: larkRestricted}, false, 300)
 	mustInclude(t, bot, "推送代码分支后，必须用 `collie report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。")
-	for _, prompt := range slices.Concat(router.said, worker.said, []string{bot}) {
+	for _, prompt := range []string{router.said[0], worker.said[0], bot} {
 		if !strings.Contains(prompt, "查不到或无法核实答案时，直接告诉提问人") ||
 			!strings.Contains(prompt, "不要替提问人向其他群友追问或 @ 他们，包括在最终答复里") {
-			t.Errorf("the Feishu prompt must tell the requester when it cannot verify an answer: %q", prompt)
+			t.Errorf("the non-owner Feishu prompt must keep strict no-@ guidance: %q", prompt)
+		}
+	}
+	for _, prompt := range []string{router.said[1], worker.said[1]} {
+		if !strings.Contains(prompt, "在群聊里，查不到答案时直接告诉账户本人；本人要求时可以 @ 相关群友。") {
+			t.Errorf("the owner Feishu prompt must allow @ when owner requests: %q", prompt)
+		}
+		for _, phrase := range []string{"list_chat_members", "search_users", "add_chat_members", "send_message", `<at user_id="数字ID">显示名</at>`, "勿填 `ou_`"} {
+			if !strings.Contains(prompt, phrase) {
+				t.Errorf("owner larkx prompt missing %q:\n%s", phrase, prompt)
+			}
 		}
 	}
 	if plain := sp.deliveryPrompt(routerName, "collie", []*Trigger{chat}, larkDelivery{}, false, 300); strings.Contains(plain, "飞书投递标记") {
@@ -255,16 +264,18 @@ func TestLarkPromptTuning(t *testing.T) {
 
 func TestLarkGuardContextHintByMode(t *testing.T) {
 	const wantPrefix = "如需查看本会话更早历史（受限范围最多 2 页 / 7 天），运行 `"
+	const ownerPrefix = "如需查看本会话更早历史，运行 `"
 
 	for _, tc := range []struct {
-		name      string
-		actor     string
-		mode      string
-		anchorID  string
-		memberIDs []string
-		tr        *Trigger
-		wantHint  bool
-		wantShow  string
+		name          string
+		actor         string
+		mode          string
+		anchorID      string
+		memberIDs     []string
+		tr            *Trigger
+		wantHint      bool
+		wantOwnerHint bool
+		wantShow      string
 	}{
 		{
 			name:     "restricted_single",
@@ -292,10 +303,23 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 			wantShow: "需要取回长正文时，只用 `duomu show t-allow` 读取当前事件。\n",
 		},
 		{
-			name:     "owner_unchanged",
+			name:          "owner_larkx_chat",
+			actor:         larkOwner,
+			mode:          larkOwner,
+			anchorID:      "t-owner",
+			wantOwnerHint: true,
+		},
+		{
+			name:     "owner_doc_comment_excluded",
 			actor:    larkOwner,
 			mode:     larkOwner,
-			anchorID: "t-owner",
+			anchorID: "t-doc-owner",
+			tr: &Trigger{
+				ID:          "t-doc-owner",
+				Source:      larkSource,
+				Thread:      "ext:larkx:doc:abc",
+				LarkRequest: &larkRequest{Actor: larkOwner, Doc: &larkDocReplyRoute{Comment: "c1", Reply: "r1"}},
+			},
 			wantHint: false,
 		},
 		{
@@ -352,21 +376,65 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 			d.writePromptForAnchor(&b, tr, tc.anchorID, tc.memberIDs, routerName, "duomu")
 			prompt := b.String()
 			wantLine := wantPrefix + "duomu context --re " + tc.anchorID + "`。\n"
+			wantOwnerLine := ownerPrefix + "duomu context --re " + tc.anchorID + "`。\n"
 			if tc.wantShow != "" && !strings.Contains(prompt, tc.wantShow) {
 				t.Fatalf("mode=%s missing expected show line %q:\n%s", tc.mode, tc.wantShow, prompt)
 			}
-			if tc.wantHint {
+			switch {
+			case tc.wantHint:
 				if !strings.Contains(prompt, tc.wantShow+wantLine) {
 					t.Fatalf("mode=%s missing expected show+context block:\nwant:\n%s%s\ngot:\n%s",
 						tc.mode, tc.wantShow, wantLine, prompt)
 				}
-			} else {
-				if strings.Contains(prompt, wantPrefix) || strings.Contains(prompt, "context --re") {
+			case tc.wantOwnerHint:
+				if !strings.Contains(prompt, wantOwnerLine) || strings.Contains(prompt, wantPrefix) {
+					t.Fatalf("mode=%s unexpected owner context hint:\n%s", tc.mode, prompt)
+				}
+			default:
+				if strings.Contains(prompt, wantPrefix) || strings.Contains(prompt, ownerPrefix) || strings.Contains(prompt, "context --re") {
 					t.Fatalf("%s prompt must not include context --re hint:\n%s", tc.name, prompt)
 				}
 			}
 		})
 	}
+
+	t.Run("owner_vs_non_owner_larkx_prompt_boundaries", func(t *testing.T) {
+		render := func(target string, d larkDelivery, tr *Trigger) string {
+			var b strings.Builder
+			d.writePromptForAnchor(&b, tr, tr.ID, nil, target, "duomu")
+			return b.String()
+		}
+		// Owner larkx (worker & Router) get concise search/invite/@ guidance; lark-bot, doc, and non-owner /aiq do not.
+		ownerWorker := render("worker-1", larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{
+			ID: "t-ow-wk", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true,
+		})
+		if !strings.Contains(ownerWorker, "在最终答复或 `send_message` 中写 `<at user_id=\"数字ID\">显示名</at>`") || strings.Contains(ownerWorker, "执行只读动作") {
+			t.Fatalf("unexpected owner larkx worker prompt:\n%s", ownerWorker)
+		}
+		ownerRouter := render(routerName, larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{
+			ID: "t-ow-rt", Source: larkSource, Thread: "ext:larkx:chat1",
+		})
+		if !strings.Contains(ownerRouter, "在 `duomu reply` 或 `send_message` 中写 `<at user_id=\"数字ID\">显示名</at>`") {
+			t.Fatalf("unexpected owner larkx router prompt:\n%s", ownerRouter)
+		}
+		for _, tc := range []struct {
+			name string
+			d    larkDelivery
+			tr   *Trigger
+		}{
+			{"owner_bot", larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{ID: "t-bot", Source: larkBotSource, Thread: "ext:lark-bot:c1", WaitForConvWorker: true}},
+			{"owner_doc", larkDelivery{actor: larkOwner, mode: larkOwner, isDoc: true}, &Trigger{ID: "t-doc", Source: larkSource, Thread: "ext:larkx:doc:1", WaitForConvWorker: true}},
+			{"restricted_aiq", larkDelivery{actor: larkMember, mode: larkRestricted}, &Trigger{ID: "t-aiq", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true}},
+			{"allowed_member", larkDelivery{actor: larkMember, mode: larkAllowed}, &Trigger{ID: "t-alw", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true}},
+		} {
+			p := render("worker-1", tc.d, tc.tr)
+			for _, forbid := range []string{"search_users", "add_chat_members", "<at user_id=", "本人要求时可以 @ 相关群友"} {
+				if strings.Contains(p, forbid) {
+					t.Fatalf("%s must not contain %q:\n%s", tc.name, forbid, p)
+				}
+			}
+		}
+	})
 
 	t.Run("doc_conv_resolved_via_larkDeliveryLocked_excludes_context_hint", func(t *testing.T) {
 		sp, h, _ := newExtTestHub(t)

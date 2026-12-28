@@ -547,6 +547,11 @@ func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scop
 	switch name {
 	case larkActionListChats, larkActionSearchMessages:
 		return extproto.Errorf(errScopeRefused, "外部或受限会话不能执行跨会话动作 %s.%s", id, name)
+	case "search_users":
+		if scope.Tier == callerTierOwnerExt && !scope.HasNonOwnerLarkRequest {
+			return nil
+		}
+		return extproto.Errorf(errScopeRefused, "外部或受限会话不能执行全员搜人动作 %s.%s", id, name)
 	case larkActionGetDraft:
 		draftID := strings.TrimSpace(actionString(args, "id"))
 		if draftID == "" {
@@ -579,9 +584,12 @@ func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scop
 			}
 		}
 		return nil
-	case "read_messages", "read_message", "read_topic", "get_chat", "list_chat_members", "message_readers",
+	case "read_messages", "read_message", "read_topic", "get_chat", "list_chat_members", "add_chat_members", "message_readers",
 		"download_media", "send_message", "edit_message", "send_images", "send_files",
 		"react_message", "recall_message", "urgent_message", "calendar_rsvp":
+		if name == "add_chat_members" && (scope.Tier != callerTierOwnerExt || scope.HasNonOwnerLarkRequest) {
+			return extproto.Errorf(errScopeRefused, "外部或受限会话不能执行拉人动作 %s.%s", id, name)
+		}
 		rawChat, hasChat := args["chat"].(string)
 		chat := strings.TrimSpace(rawChat)
 		if !hasChat {

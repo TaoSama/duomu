@@ -19,7 +19,7 @@ FOOTER = "AI 代发（Duomu）"
 ALL_NAMES = {"get_chat", "read_messages", "read_message", "read_topic", "download_media",
              "send_message", "send_images", "send_files", "edit_message", "recall_message", "react_message",
              "forward_message", "forward_topic", "subscribe_topic", "mark_read", "message_readers",
-             "list_chat_members", "urgent_message",
+             "list_chat_members", "search_users", "add_chat_members", "urgent_message",
              "list_emojis", "card_action", "calendar_rsvp", "read_doc_comments", "draft_doc_reply",
              "reply_doc_comment", "set_doc_comment_status", "mark_doc_read"}
 
@@ -126,9 +126,9 @@ def execute(ext, name, args=None, rid="r1"):
     return aa.execute(ext, name, args or {}, rid)
 
 class DispatchTests(unittest.TestCase):
-    def test_registry_covers_26_actions(self):
+    def test_registry_covers_28_actions(self):
         self.assertEqual(set(aa.HANDLERS), ALL_NAMES)
-        self.assertEqual(len(aa.HANDLERS), 26)
+        self.assertEqual(len(aa.HANDLERS), 28)
     def test_unknown_action_and_bad_args(self):
         with self.assertRaises(peer.Error) as cm:
             execute(FakeExt(), "nope")
@@ -465,6 +465,124 @@ class ActionMappingTests(unittest.TestCase):
                 "users": ",".join(str(100 + i) for i in range(201)),
             })
 
+    def test_search_users_and_add_chat_members(self):
+        self.backend.native_inbox.result = {
+            "users": [
+                {"id": "1001", "name": "林溪", "email": "linxi@example.com"},
+                {"id": "1002", "name": "林溪", "email": "linxi2@example.com", "cross_tenant": True},
+            ],
+            "total": 2,
+            "has_more": False,
+            "truncated": False,
+            "partial_failure": False,
+            "incomplete": False,
+        }
+        out = execute(self.ext, "search_users", {"query": "林溪", "limit": 50})
+        self.assertEqual(self.backend.native_inbox.calls[-1],
+                         {"action": "search_users", "query": "林溪", "limit": 20})
+        self.assertIn("找到 2 名飞书用户", out["text"])
+        self.assertIn("林溪(1001)", out["text"])
+        self.assertNotIn("结果不全", out["text"])
+
+        # Incomplete search result (single returned user, total=2, has_more=True) MUST warn against unique match.
+        self.backend.native_inbox.result = {
+            "users": [{"id": "1001", "name": "林溪"}],
+            "total": 2,
+            "has_more": True,
+            "truncated": True,
+            "partial_failure": False,
+            "incomplete": True,
+        }
+        inc_out = execute(self.ext, "search_users", {"query": "林溪"})
+        self.assertIn("找到 2 名飞书用户（返回 1 人）", inc_out["text"])
+        self.assertIn("结果不全", inc_out["text"])
+        self.assertIn("禁止据此判定唯一候选", inc_out["text"])
+
+        # Incomplete empty search result MUST NOT claim no matches.
+        self.backend.native_inbox.result = {
+            "users": [],
+            "total": 0,
+            "has_more": False,
+            "truncated": False,
+            "partial_failure": True,
+            "incomplete": True,
+        }
+        inc_empty = execute(self.ext, "search_users", {"query": "林溪"})
+        self.assertIn("结果不全", inc_empty["text"])
+        self.assertIn("禁止据此判定无匹配", inc_empty["text"])
+
+        self.backend.native_inbox.result = {"users": [], "total": 0, "truncated": False, "incomplete": False}
+        empty_out = execute(self.ext, "search_users", {"query": "不存在"})
+        self.assertEqual(self.backend.native_inbox.calls[-1],
+                         {"action": "search_users", "query": "不存在", "limit": 10})
+        self.assertIn("未找到", empty_out["text"])
+
+        with self.assertRaises(peer.Error) as cm:
+            execute(self.ext, "search_users", {"query": "  "})
+        self.assertEqual(cm.exception.code, "invalid_params")
+
+        self.backend.native_inbox.result = {
+            "added": {
+                "status": "ok",
+                "chat": "41",
+                "added_ids": ["1001", "1002"],
+                "unconfirmed_ids": [],
+                "results": [
+                    {"id": "1001", "name": "林溪", "confirmed": True},
+                    {"id": "1002", "name": "苏航", "confirmed": True},
+                ],
+                "method": "chats.PutChatChatterRequest",
+            }
+        }
+        add_out = execute(self.ext, "add_chat_members", {"chat": "41", "users": "1001, 1002\n1001"})
+        self.assertEqual(self.backend.native_inbox.calls[-1],
+                         {"action": "add_members", "chat_id": "41", "user_ids": ["1001", "1002"]})
+        self.assertIn("已确认 2 名成员进入群 41", add_out["text"])
+        self.assertIn("林溪(1001)", add_out["text"])
+
+        # Partial confirmation reports confirmed & unconfirmed separately; never assumes all succeeded.
+        self.backend.native_inbox.result = {
+            "added": {
+                "status": "partial",
+                "chat": "41",
+                "added_ids": ["1001"],
+                "unconfirmed_ids": ["1002"],
+                "results": [
+                    {"id": "1001", "name": "林溪", "confirmed": True},
+                    {"id": "1002", "confirmed": False},
+                ],
+            }
+        }
+        part_out = execute(self.ext, "add_chat_members", {"chat": "41", "users": "1001,1002"})
+        self.assertIn("已确认入群 1 人", part_out["text"])
+        self.assertIn("未确认入群 1 人", part_out["text"])
+
+        # Zero confirmed reports unconfirmed (never falls back to requested uids as added).
+        self.backend.native_inbox.result = {
+            "added": {"status": "unconfirmed", "chat": "41", "added_ids": [], "unconfirmed_ids": ["1001", "1002"]}
+        }
+        unc_out = execute(self.ext, "add_chat_members", {"chat": "41", "users": "1001,1002"})
+        self.assertIn("未确认任何目标成员入群", unc_out["text"])
+        self.assertNotIn("已确认", unc_out["text"])
+
+        # Empty/malformed backend payload MUST raise uncertain (never fall back to requested uids).
+        for bad_payload in ({}, {"added": {}}, {"added": {"added_ids": [], "unconfirmed_ids": []}}):
+            self.backend.native_inbox.result = bad_payload
+            with self.assertRaises(peer.Error) as cm:
+                execute(self.ext, "add_chat_members", {"chat": "41", "users": "1001,1002"})
+            self.assertEqual(cm.exception.code, "uncertain")
+
+        for bad_args in (
+            {"chat": "41", "users": "ou_abc123"},
+            {"chat": "41", "users": "0"},
+            {"chat": "41", "users": " , \n "},
+            {"chat": "41", "users": ",".join(str(100 + i) for i in range(21))},
+        ):
+            with self.subTest(bad_args=bad_args):
+                with self.assertRaises(peer.Error) as cm:
+                    execute(self.ext, "add_chat_members", bad_args)
+                self.assertEqual(cm.exception.code, "invalid_params")
+
 class SmokeTests(unittest.TestCase):
     def test_every_action_runs_and_is_json_safe(self):
         with tempfile.TemporaryDirectory() as data:
@@ -487,6 +605,8 @@ class SmokeTests(unittest.TestCase):
                 "subscribe_topic": {"chat": "41", "thread_id": "t", "active": True},
                 "mark_read": {"chats": "41"}, "message_readers": {"chat": "41", "message_id": "m"},
                 "list_chat_members": {"chat": "41"},
+                "search_users": {"query": "测试"},
+                "add_chat_members": {"chat": "41", "users": "1001"},
                 "urgent_message": {"chat": "41", "message_id": "m", "users": "u2"},
                 "list_emojis": {}, "card_action": {"chat": "41", "message_id": "m", "action_id": "a"},
                 "calendar_rsvp": {"chat": "41", "message_id": "m", "response": "accept"},
@@ -499,6 +619,10 @@ class SmokeTests(unittest.TestCase):
                     patch.object(backend.history, "render_rows", create=True, return_value=[{"id": "m", "text": "x"}]):
                 for name, arg in args.items():
                     with self.subTest(name=name):
+                        backend.native_inbox.result = (
+                            {"added": {"status": "ok", "chat": "41", "added_ids": ["1001"], "unconfirmed_ids": []}}
+                            if name == "add_chat_members" else {}
+                        )
                         out = execute(ext, name, arg, "smoke-" + name)
                         self.assertIsInstance(out["text"], str)
                         json.dumps(out, ensure_ascii=False)
