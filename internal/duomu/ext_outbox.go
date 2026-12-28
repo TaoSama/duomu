@@ -718,10 +718,6 @@ func (h *extHost) editLarkProgress(convID, triggerID, progRef, msgID, text strin
 	}
 }
 
-func isTransientRecallErr(err error) bool {
-	return unreachable(err) || extproto.IsCode(err, extproto.ErrNotReady) || extproto.IsCode(err, extproto.ErrNotSignedIn)
-}
-
 func isUnknownLarkActionErr(err error) bool {
 	if err == nil {
 		return false
@@ -747,73 +743,42 @@ func (h *extHost) queryLarkSendStatus(r *extRun, ref string) (extproto.SendStatu
 	return res, err
 }
 
-// verifyLarkProgressRecall performs a strictly read-only status check for a
-// placeholder whose prior recall write returned uncertain. It never invokes
-// action:"recall" or DeleteMessageRequest again, only marks ProgressRecalled
-// when confirmed gone, and bounds repeated "present" checks.
-func (h *extHost) verifyLarkProgressRecall(r *extRun, conv InboxConv, convID, progRef, msgID string) {
+// verifyLarkProgressRecall checks an attempted recall using only read RPCs.
+func (h *extHost) verifyLarkProgressRecall(r *extRun, conv InboxConv, progRef, msgID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), larkProgressActionWait)
 	defer cancel()
 	var res extproto.InboxLarkActionResult
-	req := extproto.InboxLarkActionRequest{
-		Action:    "recall_status",
-		ChatID:    conv.Chat,
-		MessageID: msgID,
+	req := extproto.InboxLarkActionRequest{Action: "recall_status", ChatID: conv.Chat, MessageID: msgID}
+	check := func() (bool, error) {
+		started, err := h.store.beginProgressRecallCheck(conv.ID, msgID)
+		if err != nil || !started {
+			return false, err
+		}
+		return true, r.call(ctx, extproto.MInboxLarkAction, req, &res)
 	}
-	err := r.call(ctx, extproto.MInboxLarkAction, req, &res)
-	if err != nil && isUnknownLarkActionErr(err) {
-		// Older connector without recall_status: fall back to read-only read_message.
-		readReq := extproto.InboxLarkActionRequest{
-			Action:    "read_message",
-			ChatID:    conv.Chat,
-			MessageID: msgID,
-		}
-		var readRes extproto.InboxLarkActionResult
-		err = r.call(ctx, extproto.MInboxLarkAction, readReq, &readRes)
-		if err == nil {
-			res.RecallStatus = "present"
-		}
+	checked, err := check()
+	if checked && isUnknownLarkActionErr(err) {
+		// Older connectors can verify disappearance through read_message.
+		req.Action = "read_message"
+		_, err = check()
 	}
-	if err != nil {
-		if extproto.IsCode(err, extproto.ErrMessageRecalled) || extproto.IsCode(err, extproto.ErrMessageNotFound) {
-			h.store.completeProgressRecall(convID, msgID, progRef, true)
-			if progRef != "" {
-				h.store.updateMsgView(convID, "out:"+progRef, inboxRecallText, &extproto.MessageView{Kind: "recalled"})
-			}
-			return
-		}
+	if err != nil && !extproto.IsCode(err, extproto.ErrMessageRecalled) && !extproto.IsCode(err, extproto.ErrMessageNotFound) {
 		log.Printf("ext %s: verify progress recall %s: %v", conv.Ext, msgID, err)
-		if isTransientRecallErr(err) || extproto.IsCode(err, extproto.ErrUncertain) {
-			// Keep verify state without marking recalled or consuming a check.
-			return
-		}
-		h.store.completeProgressRecall(convID, msgID, progRef, false)
 		return
 	}
-	if res.RecallStatus == "recalled" {
-		h.store.completeProgressRecall(convID, msgID, progRef, true)
-		if progRef != "" {
-			h.store.updateMsgView(convID, "out:"+progRef, inboxRecallText, &extproto.MessageView{Kind: "recalled"})
-		}
-		return
+	if extproto.IsCode(err, extproto.ErrMessageRecalled) || extproto.IsCode(err, extproto.ErrMessageNotFound) || res.RecallStatus == "recalled" {
+		h.finishLarkProgressRecall(conv.ID, progRef, msgID)
 	}
-	// Still present: never mark ProgressRecalled=true; keep bounded read-only verification.
-	h.store.recordProgressRecallVerifyPresent(convID, msgID, progressRecallVerifyMax)
 }
 
-// recallLarkProgress best-effort recalls a larkx progress placeholder after the
-// turn finishes. Transient connector/network failures keep the persisted todo
-// in ext_progress_recalls for reconnect recovery; uncertain recalls transition
-// to a durable verify-only state that performs bounded read-only checks without
-// repeating DeleteMessageRequest; permanent failures degrade silently without
-// marking ProgressRecalled=true.
+// recallLarkProgress issues one write RPC per placeholder. If its result is
+// missing or ambiguous, subsequent attempts only verify the remote state.
 func (h *extHost) recallLarkProgress(convID, progRef, msgID string) {
 	if h == nil || h.store == nil || convID == "" || msgID == "" {
 		return
 	}
 	conv, ok := h.store.conv(convID)
 	if !ok || conv.Ext != larkxID || conv.Kind == "doc" {
-		h.store.completeProgressRecall(convID, msgID, progRef, false)
 		return
 	}
 	key := convID + "\x00" + msgID
@@ -822,22 +787,42 @@ func (h *extHost) recallLarkProgress(convID, progRef, msgID string) {
 	}
 	defer h.progressRecalling.Delete(key)
 
+	todo, err := h.store.progressRecallTodo(convID, msgID)
+	if err != nil {
+		log.Printf("ext %s: read progress recall %s: %v", conv.Ext, msgID, err)
+		return
+	}
+	if todo == nil || todo.State == progressRecallStateExhausted {
+		return
+	}
+	if progRef == "" {
+		progRef = todo.Ref
+	}
 	if progRef != "" {
-		if stored := h.store.out(progRef); stored != nil && stored.ProgressRecalled {
-			h.store.completeProgressRecall(convID, msgID, progRef, false)
+		stored, err := h.store.readOut(progRef)
+		if err != nil {
+			log.Printf("ext %s: read progress %s: %v", conv.Ext, progRef, err)
 			return
 		}
-	}
-	todo, hasTodo := h.store.progressRecallTodo(convID, msgID)
-	if hasTodo && progRef == "" {
-		progRef = todo.Ref
+		if stored != nil && stored.ProgressRecalled {
+			h.finishLarkProgressRecall(convID, progRef, msgID)
+			return
+		}
 	}
 	r := h.run(conv.Ext)
 	if r == nil || !r.running() || !r.man.has(capLarkInbox) {
 		return
 	}
-	if hasTodo && todo.State == progressRecallStateVerify {
-		h.verifyLarkProgressRecall(r, conv, convID, progRef, msgID)
+	if todo.State == progressRecallStateVerify {
+		h.verifyLarkProgressRecall(r, conv, progRef, msgID)
+		return
+	}
+	started, err := h.store.beginProgressRecall(convID, msgID)
+	if err != nil {
+		log.Printf("ext %s: record progress recall %s: %v", conv.Ext, msgID, err)
+		return
+	}
+	if !started {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), larkProgressActionWait)
@@ -848,27 +833,19 @@ func (h *extHost) recallLarkProgress(convID, progRef, msgID string) {
 		ChatID:    conv.Chat,
 		MessageID: msgID,
 	}
-	if err := r.call(ctx, extproto.MInboxLarkAction, req, &res); err != nil {
-		if extproto.IsCode(err, extproto.ErrMessageRecalled) || extproto.IsCode(err, extproto.ErrMessageNotFound) {
-			h.store.completeProgressRecall(convID, msgID, progRef, true)
-			if progRef != "" {
-				h.store.updateMsgView(convID, "out:"+progRef, inboxRecallText, &extproto.MessageView{Kind: "recalled"})
-			}
-			return
-		}
+	if err := r.call(ctx, extproto.MInboxLarkAction, req, &res); err != nil &&
+		!extproto.IsCode(err, extproto.ErrMessageRecalled) && !extproto.IsCode(err, extproto.ErrMessageNotFound) {
 		log.Printf("ext %s: recall progress %s: %v", conv.Ext, msgID, err)
-		if extproto.IsCode(err, extproto.ErrUncertain) {
-			// Write may have arrived without readback confirmation: never mark
-			// recalled and never repeat DeleteMessageRequest; persist verify-only.
-			h.store.markProgressRecallVerify(convID, msgID, progRef, todo.TriggerID, time.Now())
-			return
-		}
-		if !isTransientRecallErr(err) {
-			h.store.completeProgressRecall(convID, msgID, progRef, false)
-		}
 		return
 	}
-	h.store.completeProgressRecall(convID, msgID, progRef, true)
+	h.finishLarkProgressRecall(convID, progRef, msgID)
+}
+
+func (h *extHost) finishLarkProgressRecall(convID, progRef, msgID string) {
+	if err := h.store.completeProgressRecall(convID, msgID, progRef); err != nil {
+		log.Printf("ext %s: complete progress recall %s: %v", larkxID, msgID, err)
+		return
+	}
 	if progRef != "" {
 		h.store.updateMsgView(convID, "out:"+progRef, inboxRecallText, &extproto.MessageView{Kind: "recalled"})
 	}
@@ -878,15 +855,16 @@ func (h *extHost) flushLarkProgressReceipts(r *extRun) {
 	if h == nil || h.store == nil || r == nil || r.man.ID != larkxID || !r.running() {
 		return
 	}
+	if !h.progressReceipts.TryLock() {
+		return
+	}
+	defer h.progressReceipts.Unlock()
 	for _, todo := range h.store.pendingProgressReceipts() {
 		if !r.running() {
 			return
 		}
 		res, err := h.queryLarkSendStatus(r, todo.Ref)
 		if err != nil {
-			if extproto.IsCode(err, extproto.ErrUnknownMethod) || unreachable(err) || extproto.IsCode(err, extproto.ErrNotReady) {
-				return
-			}
 			log.Printf("ext %s: check progress receipt %s: %v", r.man.ID, todo.Ref, err)
 			continue
 		}
@@ -904,7 +882,7 @@ func (h *extHost) flushLarkProgressReceipts(r *extRun) {
 			if err := h.store.resolveProgressReceiptUncertain(todo.Ref, res.Reason, time.Now()); err != nil {
 				log.Printf("ext %s: resolve uncertain progress receipt %s: %v", r.man.ID, todo.Ref, err)
 			}
-		default:
+		case extproto.SendStatusNotFound:
 			// Confirmed not sent ("not_found"): clear check while preserving outbox history.
 			h.store.deleteProgressReceipt(todo.Ref)
 		}
