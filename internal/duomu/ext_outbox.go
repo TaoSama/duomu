@@ -931,6 +931,10 @@ func (h *extHost) recallLarkProgressForTrigger(convID, triggerID string) {
 	for _, p := range h.store.sentAutoProgressOuts(convID, triggerID) {
 		h.store.enqueueProgressRecall(p.Conv, p.MessageID, p.Ref, p.Trigger, now)
 	}
+	r := h.run(larkxID)
+	if r == nil || !r.running() || !r.man.has(capLarkInbox) {
+		return
+	}
 	for _, todo := range h.store.pendingProgressRecallsForTrigger(convID, triggerID) {
 		go h.recallLarkProgress(todo.Conv, todo.Ref, todo.MsgID)
 	}
