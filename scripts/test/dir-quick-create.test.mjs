@@ -360,13 +360,17 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
       "launch.editDir": "修改", "launch.lockDir": "收起", "launch.open": "打开", "menu.start": "启动",
       "launch.opening": "打开中…", "launch.starting": "启动中…",
       "launch.machineOffline": "{name} 当前离线，请等待上线或点「修改」切换电脑",
+      "launch.defaultWith": "默认（{v}）", "launch.nowIs": "现在是 {id}",
       "pane.defaultModel": "默认模型", "mach.default": "默认", "pane.agentOwn": "agent 自己的设置", "pane.agentDecides": "agent 自己定",
+      "effort.medium": "中", "effort.high": "高",
     },
     en: {
       "launch.editDir": "Edit", "launch.lockDir": "Done", "launch.open": "Open", "menu.start": "Start",
       "launch.opening": "Opening…", "launch.starting": "Starting…",
       "launch.machineOffline": "{name} is currently offline. Wait for it to reconnect or click Edit to switch computers",
+      "launch.defaultWith": "Default ({v})", "launch.nowIs": "Currently {id}",
       "pane.defaultModel": "Default model", "mach.default": "Default", "pane.agentOwn": "Agent default", "pane.agentDecides": "Agent decides",
+      "effort.medium": "Medium", "effort.high": "High",
     },
   };
   const onChangeHandlers = [];
@@ -420,7 +424,8 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
   ];
   const keepSeen = [];
   const apiCalls = [];
-  let pendingPostResolve = null;
+  let pendingPost = null;
+  let holdNextPost = false;
   const storeData = {};
   const shared = {
     $: (sel) => {
@@ -454,7 +459,9 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
     machineColor: () => "#2563eb",
     shortKind: (k) => k,
     AGENT_LABEL: { claude: "Claude" },
-    EFFORT_LABEL: { high: "高" },
+    EFFORT_LABEL: new Proxy({ medium: "中", high: "高" }, {
+      get: (target, prop) => (typeof prop === "string" && prop in target ? fakeI18n.t("effort." + prop, null, target[prop]) : target[prop]),
+    }),
     modelName: (id) => id,
     modelsFor: async () => ({
       default: "sonnet",
@@ -474,8 +481,9 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
     hubOf: () => "",
     api: (url, opts) => {
       apiCalls.push({ url, body: opts?.body });
-      if (url === "/api/agents" && pendingPostResolve === "hold") {
-        return new Promise((resolve) => { pendingPostResolve = resolve; });
+      if (url === "/api/agents" && holdNextPost) {
+        holdNextPost = false;
+        return new Promise((resolve, reject) => { pendingPost = { resolve, reject }; });
       }
       return Promise.resolve({ pane_id: "w99:p1", dirs: [] });
     },
@@ -537,23 +545,60 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
   assert.match(els["#launch-error"].textContent, /devbox is currently offline/);
   assert.equal(/[\u4e00-\u9fff]/.test(els["#launch-error"].textContent), false);
 
-  // P1-3b: in-flight Shell submit updates disabled button label on lang switch ("打开中…" -> "Opening…").
+  // R2 P1-2: Pending Claude submit + ZH -> EN immediately localizes model & effort options
+  // (0 CJK) while preserving values, and stays localized after HTTP 500 failure.
   machines[1].online = true;
+  lang = "zh";
+  for (const fn of onChangeHandlers) fn("zh");
+  await new Promise((r) => setTimeout(r, 0));
+  els["#l-model"].value = "opus";
+  els["#l-effort"].value = "high";
+  holdNextPost = true;
+  els["#launch-form"].dispatch("submit", { submitter: { value: "go" }, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(els["#launch-go"].disabled, true);
+  assert.equal(els["#launch-go"].textContent, "启动中…");
+  lang = "en";
+  els["#launch-go"].textContent = "Start";
+  for (const fn of onChangeHandlers) fn("en");
+  assert.equal(els["#launch-go"].textContent, "Starting…");
+  assert.equal(els["#l-model"].value, "opus", "pending Claude submit keeps model value on lang switch");
+  assert.equal(els["#l-effort"].value, "high", "pending Claude submit keeps effort value on lang switch");
+  assert.match(els["#l-model"].innerHTML, /Default model/, "pending Claude submit localizes model options");
+  assert.match(els["#l-effort"].innerHTML, /Medium/, "pending Claude submit localizes effort options");
+  assert.equal(/[\u4e00-\u9fff]/.test(els["#l-model"].innerHTML + els["#l-effort"].innerHTML), false, "zero CJK in pending model/effort options");
+  pendingPost.reject(new Error("HTTP 500"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(els["#launch-go"].disabled, false);
+  assert.equal(els["#launch-go"].textContent, "Start");
+  assert.equal(els["#l-model"].value, "opus");
+  assert.equal(els["#l-effort"].value, "high");
+  assert.equal(/[\u4e00-\u9fff]/.test(els["#l-model"].innerHTML + els["#l-effort"].innerHTML), false, "zero CJK after failure recovery");
+
+  // R2 P1-3: Pending Shell submit keeps 打开中… / Opening… even when clicking Claude tab,
+  // and recovers to idle Start (matching Claude) after failure.
   lang = "zh";
   for (const fn of onChangeHandlers) fn("zh");
   claudeRadio.checked = false;
   shellRadio.checked = true;
   shellRadio.dispatch("change");
-  pendingPostResolve = "hold";
+  holdNextPost = true;
   els["#launch-form"].dispatch("submit", { submitter: { value: "go" }, preventDefault() {} });
   assert.equal(els["#launch-go"].disabled, true);
   assert.equal(els["#launch-go"].textContent, "打开中…");
-  // Simulate static data-i18n pass setting #launch-go back to "Start" before onChange runs.
+  // Switch radio to Claude while Shell POST is still pending -> must stay 打开中….
+  shellRadio.checked = false;
+  claudeRadio.checked = true;
+  claudeRadio.dispatch("change");
+  assert.equal(els["#launch-go"].textContent, "打开中…", "switching to Claude during pending Shell submit keeps 打开中…");
+  // Switch lang to EN while Shell POST is pending -> must become Opening… (not Starting…).
   lang = "en";
   els["#launch-go"].textContent = "Start";
   for (const fn of onChangeHandlers) fn("en");
-  assert.equal(els["#launch-go"].textContent, "Opening…", "in-flight disabled submit button stays Opening… on lang switch");
-  pendingPostResolve({ pane_id: "w99:p1" });
+  assert.equal(els["#launch-go"].textContent, "Opening…", "EN switch during pending Shell submit stays Opening… even with Claude selected");
+  // Fail Shell POST -> idle button switches to Start (current Claude selection).
+  pendingPost.reject(new Error("HTTP 500"));
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(els["#launch-go"].disabled, false);
+  assert.equal(els["#launch-go"].textContent, "Start", "idle button after Shell failure follows current Claude selection");
 });

@@ -410,53 +410,103 @@ test("zh <-> en instant switching updates sidebar actions, open More menu, and o
   assert.equal(await page.locator("#launch-go").textContent(), "打开");
 });
 
-test("R1 P1-2: 960px half-screen keeps [+] and [···] completely unobstructed (5-point hit test + center click launch)", async (t) => {
-  for (const lang of ["zh", "en"]) {
-    const page = await open(t, { width: 960, height: 900, mobile: false, lang, theme: "light" });
-    const addBtn = page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first();
-    await addBtn.scrollIntoViewIfNeeded();
-    const hitCheck = await page.evaluate(() => {
-      const summary = document.querySelector("#side-groups .group.proj:not(.lark-task-fold) > summary");
-      const h2 = summary.querySelector("h2");
-      const acts = summary.querySelector(".proj-acts");
-      const add = summary.querySelector(".proj-act-btn[data-proj-add]");
-      const more = summary.querySelector(".proj-act-btn[data-proj-more]");
-      const sample = (btn) => {
-        const r = btn.getBoundingClientRect();
-        const y = r.top + r.height / 2;
-        return [0.15, 0.3, 0.5, 0.7, 0.85].map((f) => {
-          const el = document.elementFromPoint(r.left + r.width * f, y);
-          return Boolean(el && (el === btn || btn.contains(el)));
+test("R1 P1-2 & R2 P1-1: 960px and 1100px narrow desktop keep short names readable, truncate long names, and keep [+] [···] 5-point hit unobstructed", async (t) => {
+  for (const width of [960, 1100]) {
+    for (const lang of ["zh", "en"]) {
+      const page = await open(t, { width, height: 900, mobile: false, lang, theme: "light" });
+      const addBtn = page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first();
+      await addBtn.scrollIntoViewIfNeeded();
+      const check = await page.evaluate(() => {
+        const sample = (btn) => {
+          const r = btn.getBoundingClientRect();
+          const y = r.top + r.height / 2;
+          return [0.15, 0.3, 0.5, 0.7, 0.85].map((f) => {
+            const el = document.elementFromPoint(r.left + r.width * f, y);
+            return Boolean(el && (el === btn || btn.contains(el)));
+          });
+        };
+        const rows = [...document.querySelectorAll("#side-groups .group.proj:not(.lark-task-fold) > summary")].map((summary) => {
+          summary.scrollIntoView({ block: "center" });
+          const h2 = summary.querySelector("h2");
+          const gname = summary.querySelector(".gname");
+          const acts = summary.querySelector(".proj-acts");
+          const add = summary.querySelector(".proj-act-btn[data-proj-add]");
+          const more = summary.querySelector(".proj-act-btn[data-proj-more]");
+          return {
+            name: gname.textContent.trim(),
+            clientW: gname.clientWidth,
+            scrollW: gname.scrollWidth,
+            h2Right: h2.getBoundingClientRect().right,
+            actsLeft: acts.getBoundingClientRect().left,
+            addHits: sample(add),
+            moreHits: sample(more),
+          };
         });
-      };
-      return {
-        overflowX: document.documentElement.scrollWidth > window.innerWidth,
-        h2Right: h2.getBoundingClientRect().right,
-        actsLeft: acts.getBoundingClientRect().left,
-        addHits: sample(add),
-        moreHits: sample(more),
-      };
-    });
-    assert.equal(hitCheck.overflowX, false, `960-${lang}: zero horizontal overflow`);
-    assert.ok(hitCheck.h2Right <= hitCheck.actsLeft + 0.5,
-      `960-${lang}: h2 never overlaps .proj-acts (${hitCheck.h2Right} <= ${hitCheck.actsLeft})`);
-    assert.deepEqual(hitCheck.addHits, [true, true, true, true, true],
-      `960-${lang}: all 5 horizontal sample points on [+] hit the button directly`);
-    assert.deepEqual(hitCheck.moreHits, [true, true, true, true, true],
-      `960-${lang}: all 5 horizontal sample points on [···] hit the button directly`);
+        return {
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          rows,
+        };
+      });
+      assert.equal(check.overflowX, false, `${width}-${lang}: zero horizontal overflow`);
+      for (const shortName of ["shop-web", "shop-api"]) {
+        const matching = check.rows.filter((r) => r.name === shortName);
+        assert.ok(matching.length >= 1, `${width}-${lang}: demo renders ${shortName}`);
+        for (const row of matching) {
+          assert.equal(row.clientW, row.scrollW, `${width}-${lang}: ${shortName} is not truncated (${row.clientW}/${row.scrollW})`);
+          assert.ok(row.h2Right <= row.actsLeft + 0.5, `${width}-${lang}: ${shortName} h2 clears .proj-acts (${row.h2Right} <= ${row.actsLeft})`);
+          assert.deepEqual(row.addHits, [true, true, true, true, true], `${width}-${lang}: ${shortName} [+] 5-point hit test passes`);
+          assert.deepEqual(row.moreHits, [true, true, true, true, true], `${width}-${lang}: ${shortName} [···] 5-point hit test passes`);
+        }
+      }
 
-    // Real pointer click at the exact center of [+] opens locked #launch.
-    const box = await addBtn.boundingBox();
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.locator("#launch[open]").waitFor({ state: "visible" });
-    assert.equal(await page.locator("#l-locked-dir-field").isVisible(), true, `960-${lang}: center click opens locked-dir #launch`);
+      // Long project name truncates cleanly without blocking [+] or [···].
+      const longCheck = await page.evaluate(() => {
+        const summary = document.querySelector("#side-groups .group.proj:not(.lark-task-fold) > summary");
+        summary.scrollIntoView({ block: "center" });
+        const gname = summary.querySelector(".gname");
+        const orig = gname.textContent;
+        gname.textContent = "very-long-enterprise-payments-platform-service";
+        const h2 = summary.querySelector("h2");
+        const acts = summary.querySelector(".proj-acts");
+        const add = summary.querySelector(".proj-act-btn[data-proj-add]");
+        const more = summary.querySelector(".proj-act-btn[data-proj-more]");
+        const sample = (btn) => {
+          const r = btn.getBoundingClientRect();
+          const y = r.top + r.height / 2;
+          return [0.15, 0.3, 0.5, 0.7, 0.85].map((f) => {
+            const el = document.elementFromPoint(r.left + r.width * f, y);
+            return Boolean(el && (el === btn || btn.contains(el)));
+          });
+        };
+        const res = {
+          clientW: gname.clientWidth,
+          scrollW: gname.scrollWidth,
+          h2Right: h2.getBoundingClientRect().right,
+          actsLeft: acts.getBoundingClientRect().left,
+          addHits: sample(add),
+          moreHits: sample(more),
+        };
+        gname.textContent = orig;
+        return res;
+      });
+      assert.ok(longCheck.scrollW > longCheck.clientW, `${width}-${lang}: long directory name truncates as planned (${longCheck.clientW}/${longCheck.scrollW})`);
+      assert.ok(longCheck.h2Right <= longCheck.actsLeft + 0.5, `${width}-${lang}: long name h2 never overlaps .proj-acts`);
+      assert.deepEqual(longCheck.addHits, [true, true, true, true, true], `${width}-${lang}: long name [+] 5-point hit passes`);
+      assert.deepEqual(longCheck.moreHits, [true, true, true, true, true], `${width}-${lang}: long name [···] 5-point hit passes`);
+
+      // Real pointer click at the exact center of [+] opens locked #launch.
+      const box = await addBtn.boundingBox();
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.locator("#launch[open]").waitFor({ state: "visible" });
+      assert.equal(await page.locator("#l-locked-dir-field").isVisible(), true, `${width}-${lang}: center click opens locked-dir #launch`);
+    }
   }
 });
 
-test("R1 P1-3: lang switch preserves selected model/effort and keeps in-flight disabled submit button localized", async (t) => {
+test("R1 P1-3 & R2 P1-2/P1-3: lang switch during pending submit localizes model/effort & error recovery, and pending Shell ignores Claude switch", async (t) => {
   const page = await open(t, { width: 1440, height: 900, mobile: false, lang: "zh", theme: "light" });
 
-  // 1. Select non-default model & effort, switch ZH -> EN, verify preserved and submitted.
+  // 1. Select non-default model & effort, switch ZH -> EN, verify preserved.
   await page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first().click();
   await page.locator("#launch[open]").waitFor({ state: "visible" });
   await page.waitForFunction(() => document.querySelectorAll("#l-model option").length > 1);
@@ -482,28 +532,116 @@ test("R1 P1-3: lang switch preserves selected model/effort and keeps in-flight d
   }));
   assert.deepEqual(afterLang, picked, "switching language preserves selected model and effort");
 
-  // 2. Delayed Shell POST keeps disabled button localized ("打开中…" -> "Opening…") on lang switch.
-  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
-  await page.locator('#launch .kind-card:has(input[value="shell"])').click();
+  // 2. R2 P1-2: Pending Claude POST + ZH -> EN refreshes model/effort labels immediately AND after HTTP 500 failure.
+  await page.evaluate(() => {
+    window.DuomuI18n.setLang("zh");
+    const mSel = document.querySelector("#l-model");
+    const eSel = document.querySelector("#l-effort");
+    mSel.value = "";
+    mSel.dispatchEvent(new Event("change", { bubbles: true }));
+    eSel.value = "";
+    eSel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.waitForTimeout(100);
+  await page.locator("#l-locked-dir-edit").click();
   await page.evaluate(() => {
     const prev = window.fetch;
-    window.__releaseSlowLaunch = null;
+    window.__pendingLaunches = [];
+    window.__lastLaunchBodies = [];
     window.fetch = async (input, init) => {
       const u = String(input?.url || input);
       if (u.includes("/api/agents") && (init?.method || "").toUpperCase() === "POST") {
-        await new Promise((resolve) => { window.__releaseSlowLaunch = resolve; });
+        try { window.__lastLaunchBodies.push(JSON.parse(String(init?.body || "{}"))); } catch {}
+        const mode = await new Promise((resolve) => { window.__pendingLaunches.push(resolve); });
+        if (mode === "fail500") {
+          return new Response(JSON.stringify({ error: "simulated backend failure" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
       }
       return prev(input, init);
     };
   });
   await page.locator("#launch-go").click();
   await page.waitForFunction(() => document.querySelector("#launch-go").disabled === true);
-  assert.equal(await page.locator("#launch-go").textContent(), "打开中…");
+  assert.equal(await page.locator("#launch-go").textContent(), "启动中…");
+
   await page.evaluate(() => window.DuomuI18n.setLang("en"));
   await page.waitForTimeout(80);
-  assert.equal(await page.locator("#launch-go").textContent(), "Opening…", "disabled shell submit button updates to Opening… on EN switch");
-  await page.evaluate(() => window.__releaseSlowLaunch?.());
-  await page.waitForFunction(() => !document.querySelector("#launch")?.open);
+  const pendingEn = await page.evaluate(() => ({
+    go: document.querySelector("#launch-go").textContent.trim(),
+    goDisabled: document.querySelector("#launch-go").disabled,
+    modelPick: document.querySelector("#l-model")._pick?.textContent.trim() || "",
+    effortPick: document.querySelector("#l-effort")._pick?.textContent.trim() || "",
+    modelVal: document.querySelector("#l-model").value,
+    effortVal: document.querySelector("#l-effort").value,
+    editText: document.querySelector("#l-locked-dir-edit").textContent.trim(),
+  }));
+  assert.equal(pendingEn.go, "Starting…", "pending Claude submit updates button to Starting… on EN switch");
+  assert.equal(pendingEn.goDisabled, true);
+  assert.equal(pendingEn.modelPick, "Default model", "pending submit localizes model picker to Default model");
+  assert.equal(pendingEn.effortPick, "Medium", "pending submit localizes effort picker to Medium");
+  assert.equal(pendingEn.modelVal, "");
+  assert.equal(pendingEn.effortVal, "");
+  assert.equal(pendingEn.editText, "Done");
+  assert.equal(/[\u4e00-\u9fff]/.test(pendingEn.modelPick + pendingEn.effortPick), false, "zero CJK in pending model/effort pickers");
+
+  // Release with HTTP 500 -> dialog stays open, button recovers to Start, pickers remain EN with 0 CJK.
+  await page.evaluate(() => window.__pendingLaunches.shift()?.("fail500"));
+  await page.waitForFunction(() => document.querySelector("#launch-go").disabled === false);
+  const failedEn = await page.evaluate(() => ({
+    open: document.querySelector("#launch").open,
+    go: document.querySelector("#launch-go").textContent.trim(),
+    modelPick: document.querySelector("#l-model")._pick?.textContent.trim() || "",
+    effortPick: document.querySelector("#l-effort")._pick?.textContent.trim() || "",
+    modelVal: document.querySelector("#l-model").value,
+    effortVal: document.querySelector("#l-effort").value,
+    err: document.querySelector("#launch-error").textContent.trim(),
+    postedKind: window.__lastLaunchBodies[window.__lastLaunchBodies.length - 1]?.kind,
+  }));
+  assert.equal(failedEn.open, true);
+  assert.equal(failedEn.go, "Start", "button recovers to Start after HTTP 500");
+  assert.equal(failedEn.modelPick, "Default model", "model picker stays Default model after HTTP 500");
+  assert.equal(failedEn.effortPick, "Medium", "effort picker stays Medium after HTTP 500");
+  assert.equal(failedEn.modelVal, "");
+  assert.equal(failedEn.effortVal, "");
+  assert.equal(failedEn.postedKind, "claude");
+  assert.match(failedEn.err, /simulated backend failure/);
+  assert.equal(/[\u4e00-\u9fff]/.test(failedEn.modelPick + failedEn.effortPick + failedEn.go), false, "zero CJK after failure recovery");
+
+  // 3. R2 P1-3: Pending Shell POST keeps 打开中… / Opening… even when clicking Claude tab, then recovers to Start on failure.
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  await page.waitForTimeout(80);
+  await page.locator('#launch .kind-card:has(input[value="shell"])').click();
+  await page.locator("#launch-go").click();
+  await page.waitForFunction(() => document.querySelector("#launch-go").disabled === true);
+  assert.equal(await page.locator("#launch-go").textContent(), "打开中…");
+  assert.equal(await page.evaluate(() => window.__lastLaunchBodies[window.__lastLaunchBodies.length - 1]?.kind), "shell");
+
+  // Click Claude while Shell POST is still pending -> must stay 打开中… (not 启动中…).
+  await page.locator('#launch .kind-card:has(input[value="claude"])').click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.locator("#launch-go").isDisabled(), true);
+  assert.equal(await page.locator("#launch-go").textContent(), "打开中…", "switching to Claude during pending Shell submit keeps 打开中…");
+
+  // Switch to EN while Shell POST is still pending -> must become Opening… (not Starting…).
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator("#launch-go").textContent(), "Opening…", "EN switch during pending Shell submit keeps Opening… even with Claude selected");
+
+  // Fail Shell POST -> idle button now follows Claude ("Start") and Claude pickers are localized in EN.
+  await page.evaluate(() => window.__pendingLaunches.shift()?.("fail500"));
+  await page.waitForFunction(() => document.querySelector("#launch-go").disabled === false);
+  const recovered = await page.evaluate(() => ({
+    go: document.querySelector("#launch-go").textContent.trim(),
+    modelPick: document.querySelector("#l-model")._pick?.textContent.trim() || "",
+    effortPick: document.querySelector("#l-effort")._pick?.textContent.trim() || "",
+  }));
+  assert.equal(recovered.go, "Start", "idle button after Shell failure reflects current Claude tab (Start)");
+  assert.equal(recovered.modelPick, "Default model");
+  assert.equal(recovered.effortPick, "Medium");
+  assert.equal(/[\u4e00-\u9fff]/.test(recovered.go + recovered.modelPick + recovered.effortPick), false);
 });
 
 test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #launch is open, lang switch preserves target & blocks local fallback", async (t) => {
