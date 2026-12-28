@@ -493,6 +493,7 @@ globalThis.DuomuI18n?.add({
     "pane.remove": ["移除", "Remove"],
     "pane.hubDisconnected": ["该 hub 尚未连接", "This hub is not connected"],
     "pane.noAttachPath": ["电脑没有返回附件路径", "Computer did not return attachment path"],
+    "pane.verifyAttachFailed": ["校验附件失败", "Failed to verify attachment"],
     "pane.filePickerErr": ["打不开文件管理器：{msg}", "Could not open file picker: {msg}"],
     "pane.filesFailed": ["有文件没传上去，点 ↻ 重传或移除后再发", "Some files failed to upload — retry (↻) or remove them before sending"],
     "pane.openFileTitle": ["打开这个文件", "Open this file"],
