@@ -80,6 +80,12 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 	failPending := func(state, reason string) trySendOutcome {
 		o.State, o.Reason, o.DoneAt = state, reason, time.Now()
 		_, saveErr := h.settleOutboxTransition(o, outPending)
+		if saveErr != nil {
+			if cur, rerr := h.store.readOut(o.Ref); rerr == nil && cur != nil && cur.State != outPending {
+				h.dispatchOutboxSettled(cur)
+				return trySendSettled
+			}
+		}
 		return trySendSaved(saveErr)
 	}
 	if err := h.checkPendingLarkSend(conv, o); err != nil {
@@ -252,6 +258,15 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 	}
 	changed, saveErr := h.settleOutboxTransition(o, outPending)
 	if saveErr != nil {
+		// Read back on ambiguous write error so a committed transition still
+		// fires its idempotent post-settlement hooks instead of stalling.
+		if cur, rerr := h.store.readOut(o.Ref); rerr == nil && cur != nil && cur.State != outPending {
+			h.dispatchOutboxSettled(cur)
+			if cur.State == extproto.DeliverySent {
+				persistedSent = true
+			}
+			return trySendSettled
+		}
 		log.Printf("ext %s: settle send %s: %v", r.man.ID, o.Ref, saveErr)
 		return trySendConnectorBlocked
 	}
@@ -269,13 +284,20 @@ func (h *extHost) settleOutboxTransition(o *OutboxItem, from ...string) (bool, e
 	if err != nil || !changed {
 		return false, err
 	}
+	h.dispatchOutboxSettled(o)
+	return true, nil
+}
+
+func (h *extHost) dispatchOutboxSettled(o *OutboxItem) {
+	if o == nil {
+		return
+	}
 	switch o.State {
 	case extproto.DeliverySent:
 		h.onOutboxSent(o)
 	case extproto.DeliveryFailed, extproto.DeliveryExpired, extproto.DeliveryUncertain:
 		h.handleLarkProgressOutboxTerminal(o)
 	}
-	return true, nil
 }
 
 // settleOutboxIfChanged persists an outbox state transition. When a manual
@@ -473,5 +495,8 @@ func (h *extHost) retrySends(r *extRun) {
 			}
 			blocked[binding] = true
 		}
+	}
+	if r.man.ID == larkxID {
+		h.flushLarkProgressRecalls(r)
 	}
 }

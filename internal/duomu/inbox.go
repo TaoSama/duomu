@@ -717,6 +717,7 @@ func saveBlob(b extproto.Blob) (string, error) {
 func (h *extHost) housekeep() {
 	h.store.trimOutbox(time.Now())
 	h.store.trimRecallTombstones(time.Now())
+	h.store.trimProgressRecalls(time.Now().Add(-outboxGiveUp))
 	h.trimStaged(time.Now())
 	for _, expired := range h.store.expireStale(time.Now().Add(-outboxGiveUp)) {
 		h.handleLarkProgressOutboxTerminal(expired)

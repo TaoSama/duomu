@@ -78,9 +78,8 @@ type extHost struct {
 	deciding         sync.Map // cards whose terminal submission is in progress
 	sending          sync.Map // refs claimed by trySend, including preparation
 	sendAttempts     sync.Map // ref -> time the active connector send RPC started
-	progressEdits    sync.Map // msgID -> true while an in-place progress edit RPC is running
-	progressRecallMu sync.Mutex
-	progressRecalled map[string]struct{} // bounded dedup set of recalled progress placeholders
+	progressEdits     sync.Map // msgID -> true while an in-place progress edit RPC is running
+	progressRecalling sync.Map // conv\x00msgID -> true while a progress recall RPC is in flight
 	starting         sync.Map // conversation IDs with a dedicated worker launch in flight (key -> uint64 token)
 	startingSeq      atomic.Uint64
 	mu               sync.Mutex
