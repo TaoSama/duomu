@@ -10,8 +10,8 @@ import (
 
 func TestConvProgressEveryTenMinutesAnchorsOriginalTopic(t *testing.T) {
 	f := newBotTestFixture(t)
-	botReceive(t, f.account, extproto.Message{ChatID: "progress-chat", ChatKind: chatGroup, ID: "seed"})
-	conv, ok := f.h.store.conv(convID(larkxID, "progress-chat"))
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "seed", Sender: botOwner})
+	conv, ok := f.h.store.conv(convID(larkBotID, botGroup))
 	if !ok {
 		t.Fatal("progress conversation was not created")
 	}
@@ -19,12 +19,12 @@ func TestConvProgressEveryTenMinutesAnchorsOriginalTopic(t *testing.T) {
 	started := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	now := started.Add(convProgressInterval - time.Second)
 	f.sp.nowFn = func() time.Time { return now }
-	w := &Worker{Name: "larkx-progress", Kind: "claude", Thread: thread, Conv: conv.convKey("topic-1"),
+	w := &Worker{Name: "larkbot-progress", Kind: "claude", Thread: thread, Conv: conv.convKey("topic-1"),
 		Status: "working", BusySince: started, TurnAt: started.Add(5 * time.Minute), ConvStartedAt: started}
 	f.sp.st.Workers[w.Name] = w
-	request := f.sp.Ingest(larkSource, thread, "owner", "request", "", w.Name, "ask-1")
+	request := f.sp.Ingest(larkBotSource, thread, "owner", "request", "", w.Name, "ask-1")
 	request.Status = "delivered"
-	request.LarkRequest = &larkRequest{Actor: larkOwner}
+	request.LarkRequest = &larkRequest{Actor: larkOwner, Sender: botOwner}
 	request.LarkText = "修复长任务进度提示"
 	w.ConvTrigger = request.ID
 

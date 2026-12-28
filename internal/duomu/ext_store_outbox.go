@@ -35,6 +35,7 @@ type OutboxItem struct {
 	DocReply          *larkDocReplyRoute    `json:"doc_reply,omitempty"`
 	Personal           *larkBotPersonalRoute `json:"personal,omitempty"`
 	ManualHuman        bool                  `json:"manual_human,omitempty"`
+	AutoProgress       bool                  `json:"auto_progress,omitempty"`
 	WatchRuleID        string                `json:"watch_rule_id,omitempty"`
 	WatchMsgKey        string                `json:"watch_msg_key,omitempty"`
 	WatchReplyKind     string                `json:"watch_reply_kind,omitempty"`
@@ -117,6 +118,20 @@ func toAny(ss []string) []any {
 }
 
 func (st *extStore) putOut(o *OutboxItem) error { return putOut(st.db, o) }
+
+func (st *extStore) sentAutoProgressOuts(conv, trigger string) []*OutboxItem {
+	if st == nil || conv == "" || trigger == "" {
+		return nil
+	}
+	var out []*OutboxItem
+	for _, o := range st.outs("conv = ?", conv) {
+		if o != nil && o.AutoProgress && o.Kind == extproto.KindProgress &&
+			o.Trigger == trigger && o.State == extproto.DeliverySent && o.MessageID != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
 
 type outboxCommitError struct{ err error }
 

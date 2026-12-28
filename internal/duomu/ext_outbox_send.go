@@ -94,6 +94,10 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 			return trySendSettled
 		}
 	}
+	if conv.Ext == larkxID && o.AutoProgress && o.Kind == extproto.KindProgress && o.Trigger != "" && h.sp != nil && !h.sp.isConvProgressTurnActive(o.Conv, o.Trigger) {
+		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, "任务已结束，跳过过期进度提示", time.Now()
+		return trySendSaved(h.store.putOutIf(o, outPending))
+	}
 	if conv.Ext == larkxID && (o.Trigger != "" || o.isWatchAutoReply()) {
 		if allowed, err := h.larkxReplyAllowed(o); err != nil {
 			log.Printf("larkx: check reply %s: %v", o.Ref, err)
@@ -263,6 +267,8 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 	if changed && o.State == extproto.DeliverySent {
 		persistedSent = true
 		h.onOutboxSent(o)
+	} else if changed && (o.State == extproto.DeliveryFailed || o.State == extproto.DeliveryExpired) {
+		h.handleLarkProgressOutboxTerminalFailure(o)
 	}
 	return trySendSettled
 }
@@ -317,6 +323,7 @@ func (h *extHost) onOutboxSent(o *OutboxItem) {
 	// chat; only now may its feedback side effect enter chat:main.
 	h.deliverOutboxFeedback(o)
 	h.recordWatchReplySentIfNeeded(o)
+	h.handleLarkProgressOutboxSent(o)
 }
 
 func (h *extHost) cancelPendingWatchAutoIfSelfReplied(conv InboxConv, o *OutboxItem) (bool, error) {

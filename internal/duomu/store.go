@@ -86,6 +86,8 @@ type Worker struct {
 	ConvTrigger       string    `json:"conv_trigger,omitempty"`
 	ConvStartedAt     time.Time `json:"conv_started_at,omitzero"`
 	ConvProgressAt    time.Time `json:"conv_progress_at,omitzero"`
+	ConvProgressRef   string    `json:"conv_progress_ref,omitempty"`
+	ConvProgressMsgID string    `json:"conv_progress_msg_id,omitempty"`
 	FollowedFallback  bool      `json:"followed_fallback,omitempty"`
 	FallbackGen       uint64    `json:"fallback_gen,omitempty"`
 	LastFailedTrigger string    `json:"last_failed_trigger,omitempty"`

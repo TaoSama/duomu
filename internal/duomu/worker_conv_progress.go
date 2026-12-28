@@ -3,18 +3,28 @@ package duomu
 import (
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
-const convProgressInterval = 10 * time.Minute
+const (
+	convProgressInterval     = 10 * time.Minute
+	larkxConvProgressFirst   = 40 * time.Second
+	larkxConvProgressRefresh = 60 * time.Second
+	larkProgressActionWait   = 15 * time.Second
+)
 
 type convProgressNotice struct {
-	worker  string
-	thread  string
-	trigger string
-	text    string
+	worker    string
+	convID    string
+	thread    string
+	trigger   string
+	text      string
+	larkx     bool
+	editRef   string
+	editMsgID string
 }
 
 type convProgressAttempt struct {
@@ -22,9 +32,17 @@ type convProgressAttempt struct {
 	previous time.Time
 }
 
+func (w *Worker) clearConvProgressState() {
+	w.ConvStartedAt = time.Time{}
+	w.ConvProgressAt = time.Time{}
+	w.ConvProgressRef = ""
+	w.ConvProgressMsgID = ""
+}
+
 // sendConvProgress reports active external-conversation turns through the
-// ordinary anchored outbox. It never reads the terminal or lets the agent send
-// its own intermediate narration.
+// ordinary anchored outbox (and for larkx, sends one lightweight placeholder
+// after 40s then refreshes it in place at most once per minute). It never
+// reads the terminal or lets the agent send its own intermediate narration.
 func (sp *Super) sendConvProgress() {
 	if sp == nil || sp.s == nil || sp.s.ext == nil {
 		return
@@ -63,8 +81,22 @@ func (sp *Super) sendConvProgress() {
 	sp.mu.Unlock()
 	for _, attempt := range attempts {
 		n := attempt.notice
-		if _, err := sp.s.ext.sendOutMessage(n.thread, n.text, extproto.KindProgress, runInfo{}, n.trigger, nil, nil); err != nil {
-			log.Printf("worker %s: queue conversation progress: %v", n.worker, err)
+		switch {
+		case n.larkx && n.editMsgID != "":
+			go sp.s.ext.editLarkProgress(n.convID, n.trigger, n.editRef, n.editMsgID, n.text)
+		case n.larkx:
+			out, err := sp.s.ext.sendOutAutoProgress(n.thread, n.text, n.trigger)
+			if err != nil {
+				log.Printf("worker %s: queue larkx progress placeholder: %v", n.worker, err)
+				continue
+			}
+			if out != nil {
+				sp.recordConvProgressOutbox(n.worker, n.convID, n.trigger, out.Ref)
+			}
+		default:
+			if _, err := sp.s.ext.sendOutMessage(n.thread, n.text, extproto.KindProgress, runInfo{}, n.trigger, nil, nil); err != nil {
+				log.Printf("worker %s: queue conversation progress: %v", n.worker, err)
+			}
 		}
 	}
 }
@@ -77,6 +109,33 @@ func convProgressDue(started, last, now time.Time) bool {
 	return !now.Before(due)
 }
 
+func larkxConvProgressDue(started, last time.Time, hasPlaceholder bool, now time.Time) bool {
+	if !hasPlaceholder {
+		due := started.Add(larkxConvProgressFirst)
+		if last.After(started) {
+			due = last.Add(larkxConvProgressRefresh)
+		}
+		return !now.Before(due)
+	}
+	due := started.Add(larkxConvProgressRefresh)
+	if last.After(started) {
+		due = last.Add(larkxConvProgressRefresh)
+	}
+	return !now.Before(due)
+}
+
+func larkxConvProgressText(w *Worker, elapsed time.Duration) string {
+	dur := elapsedText(elapsed)
+	switch {
+	case w.compacting:
+		return fmt.Sprintf("处理中（已进行 %s）：正在整理上下文，完成后将直接回复。", dur)
+	case w.Status == "blocked":
+		return fmt.Sprintf("处理中（已进行 %s）：正在等待例行操作确认，完成后将直接回复。", dur)
+	default:
+		return fmt.Sprintf("处理中（已进行 %s）…", dur)
+	}
+}
+
 func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProgressNotice, time.Time, bool) {
 	w := sp.st.Workers[name]
 	if w == nil || w.Ended || w.Stopped || w.stopping || w.BotAgentRetiring || w.Conv == "" || w.ConvTrigger == "" || isDocWorker(w) {
@@ -86,10 +145,22 @@ func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProg
 	if !w.ResumeAt.IsZero() || w.BusySince.IsZero() && w.Background == nil {
 		return convProgressNotice{}, time.Time{}, false
 	}
+	ext, convID, ok := channelOf(w.Thread)
+	if !ok {
+		return convProgressNotice{}, time.Time{}, false
+	}
+	isLarkx := ext == larkxID
+	hasPlaceholder := w.ConvProgressRef != "" || w.ConvProgressMsgID != ""
+	dueCheck := func(started time.Time) bool {
+		if isLarkx {
+			return larkxConvProgressDue(started, w.ConvProgressAt, hasPlaceholder, now)
+		}
+		return convProgressDue(started, w.ConvProgressAt, now)
+	}
 	started := w.ConvStartedAt
 	// New turns carry their start in memory: avoid scanning the trigger ledger
 	// and SQLite on every tick before a notice is due.
-	if !started.IsZero() && !convProgressDue(started, w.ConvProgressAt, now) {
+	if !started.IsZero() && !dueCheck(started) {
 		return convProgressNotice{}, time.Time{}, false
 	}
 	t, err := sp.deliveryTriggerLocked(w.ConvTrigger)
@@ -98,6 +169,9 @@ func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProg
 		return convProgressNotice{}, time.Time{}, false
 	}
 	if t == nil || t.effectiveExtThread() != w.Thread || t.Status != "delivered" {
+		return convProgressNotice{}, time.Time{}, false
+	}
+	if isLarkx && (t.Source == watchSource || t.WatchRuleID != "") {
 		return convProgressNotice{}, time.Time{}, false
 	}
 	if started.IsZero() {
@@ -117,8 +191,31 @@ func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProg
 			sp.changed()
 		}
 	}
-	if started.IsZero() || !convProgressDue(started, w.ConvProgressAt, now) {
+	if started.IsZero() || !dueCheck(started) {
 		return convProgressNotice{}, time.Time{}, false
+	}
+	if isLarkx {
+		editMsgID := w.ConvProgressMsgID
+		if hasPlaceholder && editMsgID == "" && w.ConvProgressRef != "" {
+			if stored := sp.s.ext.store.out(w.ConvProgressRef); stored != nil && stored.State == extproto.DeliverySent && stored.MessageID != "" {
+				w.ConvProgressMsgID = stored.MessageID
+				editMsgID = stored.MessageID
+				sp.changed()
+			} else {
+				// Placeholder was already attempted but has no confirmed message ID
+				// yet (pending, failed or uncertain): never send a duplicate message.
+				return convProgressNotice{}, time.Time{}, false
+			}
+		}
+		return convProgressNotice{
+			convID:    convID,
+			thread:    w.Thread,
+			trigger:   w.ConvTrigger,
+			text:      larkxConvProgressText(w, now.Sub(started)),
+			larkx:     true,
+			editRef:   w.ConvProgressRef,
+			editMsgID: editMsgID,
+		}, w.ConvProgressAt, true
 	}
 	current := "继续处理本轮请求并核对工具结果"
 	if subject := clip(oneLine(larkThreadText(t)), 48); subject != "" {
@@ -133,5 +230,102 @@ func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProg
 	}
 	text := fmt.Sprintf("进度：本轮已进行 %d 分钟。已完成：%s。当前：%s。",
 		int(now.Sub(started)/time.Minute), completed, current)
-	return convProgressNotice{thread: w.Thread, trigger: w.ConvTrigger, text: text}, w.ConvProgressAt, true
+	return convProgressNotice{convID: convID, thread: w.Thread, trigger: w.ConvTrigger, text: text}, w.ConvProgressAt, true
+}
+
+func (sp *Super) isConvProgressTurnActive(convID, trigger string) bool {
+	if sp == nil || convID == "" || trigger == "" {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.Stopped || w.stopping || w.ConvTrigger != trigger {
+			continue
+		}
+		if _, wConv, ok := channelOf(w.Thread); ok && wConv == convID {
+			return true
+		}
+	}
+	return false
+}
+
+// noteConvProgressSent records the Feishu message ID for an active larkx
+// placeholder. If the turn already settled before the send completed, it
+// returns stale=true so the caller can immediately recall the late placeholder.
+func (sp *Super) noteConvProgressSent(convID, trigger, ref, msgID string) bool {
+	if sp == nil || convID == "" || trigger == "" || msgID == "" {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.Stopped || w.stopping || w.ConvTrigger != trigger {
+			continue
+		}
+		if _, wConv, ok := channelOf(w.Thread); !ok || wConv != convID {
+			continue
+		}
+		if w.ConvProgressRef != "" && w.ConvProgressRef != ref {
+			continue
+		}
+		w.ConvProgressRef = ref
+		w.ConvProgressMsgID = msgID
+		sp.changed()
+		if err := sp.flushLocked(); err != nil {
+			log.Printf("worker %s: save progress placeholder message id: %v", w.Name, err)
+		}
+		return false
+	}
+	return true
+}
+
+func (sp *Super) recordConvProgressOutbox(workerName, convID, trigger, ref string) {
+	if sp == nil || ref == "" {
+		return
+	}
+	var recallMsgID string
+	sp.mu.Lock()
+	if cur := sp.st.Workers[workerName]; cur != nil && !cur.Ended && !cur.Stopped && cur.ConvTrigger == trigger {
+		if cur.ConvProgressRef == "" {
+			cur.ConvProgressRef = ref
+			if sp.s != nil && sp.s.ext != nil {
+				if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && stored.MessageID != "" {
+					cur.ConvProgressMsgID = stored.MessageID
+				}
+			}
+			sp.changed()
+			if err := sp.flushLocked(); err != nil {
+				log.Printf("worker %s: save progress placeholder ref: %v", workerName, err)
+			}
+		}
+	} else if sp.s != nil && sp.s.ext != nil {
+		if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && stored.MessageID != "" {
+			recallMsgID = stored.MessageID
+		}
+	}
+	sp.mu.Unlock()
+	if recallMsgID != "" && sp.s != nil && sp.s.ext != nil {
+		go sp.s.ext.recallLarkProgress(convID, ref, recallMsgID)
+	}
+}
+
+func (sp *Super) cleanupConvProgressAsync(convID, ref, msgID string) {
+	if sp == nil || sp.s == nil || sp.s.ext == nil || !strings.HasPrefix(convID, larkxID+":") {
+		return
+	}
+	if msgID == "" && ref == "" {
+		return
+	}
+	go func() {
+		id := msgID
+		if id == "" && ref != "" {
+			if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent {
+				id = stored.MessageID
+			}
+		}
+		if id != "" {
+			sp.s.ext.recallLarkProgress(convID, ref, id)
+		}
+	}()
 }

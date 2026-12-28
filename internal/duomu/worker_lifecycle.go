@@ -170,10 +170,11 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		sp.mu.Unlock()
 		keepTrigger := false
+		answerQueued := false
 		if trigger != "" {
 			defer func() {
 				if !keepTrigger {
-					sp.clearConvTrigger(w, trigger)
+					sp.clearConvTriggerWithCleanup(w, trigger, !answerQueued)
 				}
 			}()
 		}
@@ -300,6 +301,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", w.Name))
 			}
 		} else {
+			answerQueued = true
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, text, "")
 			sp.clearWorkerRecovery(w)
 		}
@@ -384,9 +386,12 @@ func (sp *Super) failWorkerConvTurnLocked(w *Worker, reason string) {
 			sp.s.ext.failDocTurn(request, reason)
 		}
 	}
+	_, convID, _ := channelOf(w.Thread)
+	progressRef, progressMsgID := w.ConvProgressRef, w.ConvProgressMsgID
 	w.ConvTrigger = ""
-	w.ConvStartedAt, w.ConvProgressAt = time.Time{}, time.Time{}
+	w.clearConvProgressState()
 	sp.changed()
+	sp.cleanupConvProgressAsync(convID, progressRef, progressMsgID)
 }
 
 func (sp *Super) failWorkerDocTurnLocked(w *Worker, reason string) {
@@ -553,16 +558,29 @@ func (sp *Super) workerDialogCurrentLocked(w *Worker, pane string) bool {
 }
 
 func (sp *Super) clearConvTrigger(w *Worker, trigger string) {
+	sp.clearConvTriggerWithCleanup(w, trigger, true)
+}
+
+func (sp *Super) clearConvTriggerWithCleanup(w *Worker, trigger string, recallProgress bool) {
+	var convID, progressRef, progressMsgID string
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	if sp.st.Workers[w.Name] != w || w.ConvTrigger != trigger {
+		sp.mu.Unlock()
 		return
 	}
+	if recallProgress {
+		_, convID, _ = channelOf(w.Thread)
+		progressRef, progressMsgID = w.ConvProgressRef, w.ConvProgressMsgID
+	}
 	w.ConvTrigger = ""
-	w.ConvStartedAt, w.ConvProgressAt = time.Time{}, time.Time{}
+	w.clearConvProgressState()
 	sp.changed()
 	if err := sp.flushLocked(); err != nil {
 		log.Printf("worker %s: save completed conversation turn: %v", w.Name, err)
+	}
+	sp.mu.Unlock()
+	if recallProgress {
+		sp.cleanupConvProgressAsync(convID, progressRef, progressMsgID)
 	}
 }
 
