@@ -1,12 +1,27 @@
 package duomu
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 )
+
+// inlinedHelpSections lists the 7 built-in help topics that older releases
+// wrote under help/<topic>.md and that now live inline in ROUTER.md.
+// Explicitly excludes "memory" (which was never generated as help/memory.md)
+// and any user-created custom help files.
+var inlinedHelpSections = map[string]string{
+	"authorization": "## Authorization and recovery",
+	"cli":           "## CLI",
+	"ledger":        "### Human-message ledger",
+	"replies":       "## Replies",
+	"tasks":         "## Task follow-up",
+	"topics":        "### Topics",
+	"workers":       "## Worker and webhook events",
+}
 
 var legacyHelpSections = map[string]string{
 	"authorization": "## Authorization and recovery",
@@ -79,10 +94,18 @@ func splitRouterHelp(doc string) (string, map[string]string, error) {
 }
 
 func writeRouterHelpFiles(dir string, topics map[string]string, render func(string) string) error {
+	helpDir := filepath.Join(dir, "help")
+	for topic := range inlinedHelpSections {
+		if _, ok := topics[topic]; ok {
+			continue
+		}
+		if err := os.Remove(filepath.Join(helpDir, topic+".md")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	if len(topics) == 0 {
 		return nil
 	}
-	helpDir := filepath.Join(dir, "help")
 	if err := os.MkdirAll(helpDir, 0o700); err != nil {
 		return err
 	}
@@ -158,6 +181,31 @@ func helpTopics(dir string) ([]string, error) {
 func readRouterHelp(dir, topic string) (string, error) {
 	if !validHelpTopic(topic) {
 		return "", fmt.Errorf("invalid help topic %q", topic)
+	}
+	if heading := inlinedHelpSections[topic]; heading != "" {
+		manual, err := os.ReadFile(filepath.Join(dir, "ROUTER.md"))
+		if err == nil {
+			if body, ok := markdownSection(string(manual), heading); ok {
+				return body, nil
+			}
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		raw, herr := os.ReadFile(filepath.Join(dir, "help", topic+".md"))
+		if herr == nil {
+			return string(raw), nil
+		}
+		if !os.IsNotExist(herr) {
+			return "", herr
+		}
+		if os.IsNotExist(err) {
+			return "", errRouterDirNotFound
+		}
+		topics, terr := helpTopics(dir)
+		if terr != nil {
+			return "", terr
+		}
+		return "", fmt.Errorf("unknown help topic %q; available: %s", topic, strings.Join(topics, ", "))
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "help", topic+".md"))
 	if err == nil {

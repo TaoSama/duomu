@@ -2617,3 +2617,280 @@ func TestFileDiffLocalizedGitLocaleForcedToC(t *testing.T) {
 		t.Fatalf("utf8 file diff must not emit warning logs, got %v", got)
 	}
 }
+
+func TestFileDiffDeepDirectorySubprocessBudgetAndBoundaries(t *testing.T) {
+	// Mirror a symlinked home directory (linkHome -> realHome) to verify both
+	// bounded git subprocess counts and strict EvalSymlinks/O_NOFOLLOW boundaries.
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	if err := os.MkdirAll(realHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := filepath.Join(realHome, "deep-repo")
+	deepRelDir := filepath.Join("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10")
+	deepDir := filepath.Join(repo, deepRelDir)
+	if err := os.MkdirAll(deepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+
+	trackedFile := filepath.Join(deepDir, "main.go")
+	writeDiffTestFile(t, trackedFile, []byte("package deep\n\nconst v = 1\n"))
+	writeDiffTestFile(t, filepath.Join(repo, "other.txt"), []byte("base\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init deep")
+
+	var mu sync.Mutex
+	var calls [][]string
+	resetCalls := func() {
+		mu.Lock()
+		calls = nil
+		mu.Unlock()
+	}
+	snapshotCalls := func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([][]string, len(calls))
+		copy(out, calls)
+		return out
+	}
+	countStageRevParse := func(recorded [][]string) int {
+		n := 0
+		for _, args := range recorded {
+			if len(args) >= 4 && args[0] == "rev-parse" && strings.HasPrefix(args[3], ":") {
+				n++
+			}
+		}
+		return n
+	}
+	countDiscover := func(recorded [][]string) int {
+		n := 0
+		for _, args := range recorded {
+			if len(args) >= 2 && args[0] == "rev-parse" && args[1] == "--show-toplevel" {
+				n++
+			}
+		}
+		return n
+	}
+
+	fileDiffGitCapMu.Lock()
+	fileDiffGitExecHook = func(args []string) {
+		cp := append([]string(nil), args...)
+		mu.Lock()
+		calls = append(calls, cp)
+		mu.Unlock()
+	}
+	fileDiffGitCapMu.Unlock()
+	t.Cleanup(func() {
+		fileDiffGitCapMu.Lock()
+		fileDiffGitExecHook = nil
+		fileDiffGitCapMu.Unlock()
+	})
+
+	s := &Server{home: linkHome}
+	logs, _, _ := captureFileDiffWarnings(t)
+
+	// Warm capability probe once before counting per-request git invocations.
+	if _, ok := fileDiffCheckGitCapability(context.Background()); !ok {
+		t.Fatal("git capability probe failed")
+	}
+
+	// 1. 10-level tracked modified file via symlinked home: O(1) git calls, 0 stage rev-parse calls.
+	writeDiffTestFile(t, trackedFile, []byte("package deep\n\nconst v = 2\n"))
+	resetCalls()
+	modRes := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", deepRelDir, "main.go"))
+	if modRes.Status != "modified" || modRes.RelPath != filepath.ToSlash(filepath.Join(deepRelDir, "main.go")) || modRes.Added != 1 || modRes.Removed != 1 {
+		t.Fatalf("deep tracked modified = %+v", modRes)
+	}
+	gotCalls := snapshotCalls()
+	if len(gotCalls) > 10 || countStageRevParse(gotCalls) != 0 {
+		t.Fatalf("deep tracked modified spawned %d git calls (stage rev-parse=%d), want <=10 and 0 stage rev-parse: %v",
+			len(gotCalls), countStageRevParse(gotCalls), gotCalls)
+	}
+
+	// 2. 10-level untracked file inside existing tracked directory: O(1) git calls, 0 stage rev-parse calls.
+	untrackedExisting := filepath.Join(deepDir, "new.go")
+	writeDiffTestFile(t, untrackedExisting, []byte("package deep\n// fresh\n"))
+	resetCalls()
+	utRes := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", deepRelDir, "new.go"))
+	if utRes.Status != "untracked" || utRes.Added != 2 || utRes.Removed != 0 {
+		t.Fatalf("deep untracked in existing dir = %+v", utRes)
+	}
+	gotCalls = snapshotCalls()
+	if len(gotCalls) > 12 || countStageRevParse(gotCalls) != 0 {
+		t.Fatalf("deep untracked existing dir spawned %d git calls (stage rev-parse=%d), want <=12 and 0 stage rev-parse: %v",
+			len(gotCalls), countStageRevParse(gotCalls), gotCalls)
+	}
+
+	// 3. 10-level untracked file inside brand-new nested dirs: O(log depth) HEAD checks, 0 stage rev-parse calls.
+	brandNewRel := filepath.Join("n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "fresh.go")
+	writeDiffTestFile(t, filepath.Join(repo, brandNewRel), []byte("package brandnew\n"))
+	resetCalls()
+	bnRes := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", brandNewRel))
+	if bnRes.Status != "untracked" || bnRes.Added != 1 {
+		t.Fatalf("deep untracked brand-new dir = %+v", bnRes)
+	}
+	gotCalls = snapshotCalls()
+	if len(gotCalls) > 16 || countStageRevParse(gotCalls) != 0 {
+		t.Fatalf("deep untracked brand-new dir spawned %d git calls (stage rev-parse=%d), want <=16 and 0 stage rev-parse: %v",
+			len(gotCalls), countStageRevParse(gotCalls), gotCalls)
+	}
+
+	// 4. Linked worktree under outer repo via symlinked home: outer owner discovery is NOT duplicated,
+	//    while independent nested repo and in-workspace symlink remain strictly blocked.
+	wtDir := filepath.Join(repo, ".worktrees", "wt-deep")
+	runDiffTestGit(t, repo, "worktree", "add", "-q", "-b", "wt-deep-branch", wtDir)
+	wtFile := filepath.Join(wtDir, deepRelDir, "main.go")
+	writeDiffTestFile(t, wtFile, []byte("package deep\n\nconst v = 3\n"))
+	resetCalls()
+	wtRes := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", ".worktrees", "wt-deep", deepRelDir, "main.go"))
+	if wtRes.Status != "modified" || wtRes.Added != 1 || wtRes.Removed != 1 {
+		t.Fatalf("linked worktree deep modified = %+v", wtRes)
+	}
+	gotCalls = snapshotCalls()
+	if d := countDiscover(gotCalls); d != 2 {
+		t.Fatalf("linked worktree rev-parse --show-toplevel count = %d, want 2 (no duplicate outer check): %v", d, gotCalls)
+	}
+
+	nestedRepo := filepath.Join(repo, "nested-sub")
+	if err := os.MkdirAll(nestedRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, nestedRepo)
+	nestedFile := filepath.Join(nestedRepo, "f.txt")
+	writeDiffTestFile(t, nestedFile, []byte("nested\n"))
+	runDiffTestGit(t, nestedRepo, "add", ".")
+	runDiffTestGit(t, nestedRepo, "commit", "-qm", "nested")
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", "nested-sub", "f.txt")); res.Status != "not_repo" {
+		t.Fatalf("independent nested repo must return not_repo, got %+v", res)
+	}
+
+	symEscape := filepath.Join(repo, "sym-escape")
+	if err := os.Symlink(deepDir, symEscape); err != nil {
+		t.Fatal(err)
+	}
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", "sym-escape", "main.go")); res.Status != "not_repo" {
+		t.Fatalf("in-workspace symlink must return not_repo, got %+v", res)
+	}
+
+	// 5. Small unmerged conflict elsewhere in repo (<=64 KiB) uses single ls-files --unmerged -z
+	//    with 0 stage rev-parse calls, and exact ancestor conflict still fails closed.
+	blobOID := runDiffTestGit(t, repo, "rev-parse", "HEAD:other.txt")
+	headOID := runDiffTestGit(t, repo, "rev-parse", "HEAD")
+	idxCmd := exec.Command("git", "update-index", "--index-info")
+	idxCmd.Dir = repo
+	idxCmd.Env = worktreeGitEnv()
+	idxCmd.Stdin = strings.NewReader(fmt.Sprintf("100644 %s 2\tunrelated-conflict.txt\n", blobOID))
+	if out, err := idxCmd.CombinedOutput(); err != nil {
+		t.Fatalf("inject small unmerged entry: %v\n%s", err, out)
+	}
+	resetCalls()
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", deepRelDir, "main.go")); res.Status != "modified" {
+		t.Fatalf("small unrelated conflict blocked valid file: %+v", res)
+	}
+	if n := countStageRevParse(snapshotCalls()); n != 0 {
+		t.Fatalf("small unmerged conflict should not fall back to stage rev-parse, got %d", n)
+	}
+
+	// Exact ancestor unmerged D/F conflict must fail closed via the ls-files --unmerged -z fast path.
+	dfCmd := exec.Command("git", "update-index", "--index-info")
+	dfCmd.Dir = repo
+	dfCmd.Env = worktreeGitEnv()
+	dfCmd.Stdin = strings.NewReader(fmt.Sprintf("100644 %s 2\tl1/l2/l3\n", blobOID))
+	if out, err := dfCmd.CombinedOutput(); err != nil {
+		t.Fatalf("inject ancestor unmerged entry: %v\n%s", err, out)
+	}
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", deepRelDir, "main.go")); res.Status != "not_repo" {
+		t.Fatalf("small ancestor unmerged conflict must return not_repo, got %+v", res)
+	}
+	runDiffTestGit(t, repo, "read-tree", "HEAD")
+
+	// 6. Stage-0 ancestor traps on deep untracked paths: staged gitlink, staged symlink,
+	//    intent-to-add ancestor, and large (>64 KiB) staged Added fallback.
+	stageCases := []struct {
+		name  string
+		setup func()
+		path  string
+	}{
+		{
+			name: "staged_gitlink_replacing_dir",
+			setup: func() {
+				runDiffTestGit(t, repo, "rm", "-rfq", "--cached", "l1/l2/l3")
+				runDiffTestGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+headOID+",l1/l2/l3")
+			},
+			path: filepath.Join(linkHome, "deep-repo", deepRelDir, "new.go"),
+		},
+		{
+			name: "staged_symlink_ancestor",
+			setup: func() {
+				runDiffTestGit(t, repo, "update-index", "--add", "--cacheinfo", "120000,"+blobOID+",n1/n2/n3")
+			},
+			path: filepath.Join(linkHome, "deep-repo", brandNewRel),
+		},
+		{
+			name: "intent_to_add_ancestor",
+			setup: func() {
+				itaPath := filepath.Join(repo, "ita_anc")
+				writeDiffTestFile(t, itaPath, []byte("tmp\n"))
+				runDiffTestGit(t, repo, "add", "-N", "ita_anc")
+				if err := os.Remove(itaPath); err != nil {
+					t.Fatal(err)
+				}
+				writeDiffTestFile(t, filepath.Join(repo, "ita_anc", "sub", "child.txt"), []byte("x\n"))
+			},
+			path: filepath.Join(linkHome, "deep-repo", "ita_anc", "sub", "child.txt"),
+		},
+	}
+	for _, tc := range stageCases {
+		runDiffTestGit(t, repo, "read-tree", "HEAD")
+		tc.setup()
+		if res := callFileDiff(t, s, tc.path); res.Status != "not_repo" {
+			t.Fatalf("%s must return not_repo, got %+v", tc.name, res)
+		}
+	}
+
+	// Large (>64 KiB) staged Added set triggers silent fallback to :0:<anc> probes with 0 warnings.
+	runDiffTestGit(t, repo, "read-tree", "HEAD")
+	var bigAdded strings.Builder
+	for i := 0; i < 1600; i++ {
+		fmt.Fprintf(&bigAdded, "100644 %s 0\tstaged_bulk/generated_added_file_entry_%04d.txt\n", blobOID, i)
+	}
+	addCmd := exec.Command("git", "update-index", "--index-info")
+	addCmd.Dir = repo
+	addCmd.Env = worktreeGitEnv()
+	addCmd.Stdin = strings.NewReader(bigAdded.String())
+	if out, err := addCmd.CombinedOutput(); err != nil {
+		t.Fatalf("inject large staged Added set: %v\n%s", err, out)
+	}
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "deep-repo", deepRelDir, "new.go")); res.Status != "untracked" {
+		t.Fatalf("large staged Added fallback untracked = %+v, want untracked", res)
+	}
+	if got := logs(); len(got) != 0 {
+		t.Fatalf("deep directory tests and silent fallbacks must not emit warnings, got %v", got)
+	}
+
+	// 7. Unborn repo: deep untracked file works in O(1) git calls, staged ancestor gitlink fails closed.
+	unborn := filepath.Join(realHome, "unborn-deep")
+	if err := os.MkdirAll(filepath.Join(unborn, deepRelDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, unborn)
+	unbornFile := filepath.Join(unborn, deepRelDir, "init.go")
+	writeDiffTestFile(t, unbornFile, []byte("package initpkg\n"))
+	resetCalls()
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "unborn-deep", deepRelDir, "init.go")); res.Status != "untracked" {
+		t.Fatalf("unborn deep untracked = %+v, want untracked", res)
+	}
+	if n := countStageRevParse(snapshotCalls()); n != 0 {
+		t.Fatalf("unborn deep untracked should use single ls-files --stage fast path, got %d stage rev-parse calls", n)
+	}
+	runDiffTestGit(t, unborn, "update-index", "--add", "--cacheinfo", "160000,"+headOID+",l1/l2")
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "unborn-deep", deepRelDir, "init.go")); res.Status != "not_repo" {
+		t.Fatalf("unborn staged ancestor gitlink must return not_repo, got %+v", res)
+	}
+}

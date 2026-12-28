@@ -697,3 +697,204 @@ func TestRemoteRouterRereadDroppedOnMove(t *testing.T) {
 		t.Fatal("a local write left a remote re-read waiting")
 	}
 }
+
+func TestSyncRouterSkipsSecondFullReadAndGuardsConcurrentEdits(t *testing.T) {
+	var onPost func()
+	sp, hubDir, nodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" && onPost != nil {
+				fn := onPost
+				onPost = nil
+				fn()
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	ctx := context.Background()
+
+	var fullReads atomic.Int32
+	origReadAll := routerSyncReadAll
+	routerSyncReadAll = func(dir string) (map[string]routerFile, error) {
+		fullReads.Add(1)
+		return origReadAll(dir)
+	}
+	t.Cleanup(func() { routerSyncReadAll = origReadAll })
+
+	write := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(dir, rel string) string {
+		b, err := os.ReadFile(filepath.Join(dir, rel))
+		if err != nil {
+			return "<missing>"
+		}
+		return string(b)
+	}
+
+	write(hubDir, "ROUTER.md", "doc-v1")
+	write(hubDir, "memory/notes/n1.md", "note-1")
+	write(hubDir, "memory/notes/n2.md", "note-2")
+	write(hubDir, "memory/notes/delme.md", "del-orig")
+
+	// Initial push-only sync: must scan routerDir only once.
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := fullReads.Load(); got != 1 {
+		t.Fatalf("initial push sync fullReads = %d, want 1", got)
+	}
+
+	// Steady-state no-change sync: must scan routerDir only once (zero second read under rs.write).
+	fullReads.Store(0)
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := fullReads.Load(); got != 1 {
+		t.Fatalf("steady-state no-op sync fullReads = %d, want 1", got)
+	}
+
+	// Push-only sync with concurrent writeRouterFiles during POST must still
+	// detect genChanged and schedule immediate follow-up sync via syncRouterNow.
+	fullReads.Store(0)
+	write(hubDir, "memory/notes/n1.md", "note-1-hub")
+	sp.rsync.mu.Lock()
+	sp.rsync.last = time.Now()
+	sp.rsync.mu.Unlock()
+	onPost = func() {
+		sp.rsync.write.Lock()
+		sp.rsync.writeGen++
+		sp.rsync.write.Unlock()
+	}
+	sp.rsync.run.Lock()
+	err := sp.syncRouterWith(ctx, "mac")
+	sp.rsync.run.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fullReads.Load(); got != 1 {
+		t.Fatalf("push-only sync fullReads = %d, want 1", got)
+	}
+	sp.rsync.mu.Lock()
+	lastAfterGen := sp.rsync.last
+	sp.rsync.mu.Unlock()
+	if !lastAfterGen.IsZero() {
+		t.Fatal("expected syncRouterNow() to clear rs.last when writeGen advanced during no-pull sync")
+	}
+
+	// Pull sync with concurrent local edits on one pulled Put and one pulled Del:
+	// targeted readRouterFilePaths must catch both stale pulls without a second
+	// full-directory walk, while applying the non-conflicting remote Put.
+	fullReads.Store(0)
+	write(hubDir, "memory/notes/n1.md", "note-1-push") // triggers POST so onPost fires between snapshot and apply
+	write(nodeDir, "memory/notes/n2.md", "note-2-remote")
+	write(nodeDir, "memory/notes/n3.md", "note-3-remote")
+	if err := os.Remove(filepath.Join(nodeDir, "memory/notes/delme.md")); err != nil {
+		t.Fatal(err)
+	}
+	sp.rsync.mu.Lock()
+	sp.rsync.last = time.Now()
+	sp.rsync.mu.Unlock()
+	onPost = func() {
+		// Mutate n2.md and delme.md locally after snapshot but before apply.
+		write(hubDir, "memory/notes/n2.md", "note-2-concurrent-local")
+		write(hubDir, "memory/notes/delme.md", "del-concurrent-local")
+	}
+	sp.rsync.run.Lock()
+	err = sp.syncRouterWith(ctx, "mac")
+	sp.rsync.run.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fullReads.Load(); got != 1 {
+		t.Fatalf("pull sync fullReads = %d, want 1 (targeted key read instead of full rescan)", got)
+	}
+	if got := read(hubDir, "memory/notes/n3.md"); got != "note-3-remote" {
+		t.Fatalf("non-conflicting pulled file n3.md = %q, want note-3-remote", got)
+	}
+	if got := read(hubDir, "memory/notes/n2.md"); got != "note-2-concurrent-local" {
+		t.Fatalf("concurrently edited n2.md was overwritten by stale pull: %q", got)
+	}
+	if got := read(hubDir, "memory/notes/delme.md"); got != "del-concurrent-local" {
+		t.Fatalf("concurrently edited delme.md was deleted by stale pull: %q", got)
+	}
+	sp.rsync.mu.Lock()
+	lastAfterSkip := sp.rsync.last
+	sp.rsync.mu.Unlock()
+	if !lastAfterSkip.IsZero() {
+		t.Fatal("expected syncRouterNow() to clear rs.last when stale pulls were skipped")
+	}
+
+	// Next sync reconciles cleanly: local concurrent edits win/push to node.
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(nodeDir, "memory/notes/n2.md"); got != "note-2-concurrent-local" {
+		t.Fatalf("node n2.md after reconcile = %q, want note-2-concurrent-local", got)
+	}
+	if got := read(nodeDir, "memory/notes/delme.md"); got != "del-concurrent-local" {
+		t.Fatalf("node delme.md after reconcile = %q, want del-concurrent-local", got)
+	}
+}
+
+func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
+	sp, hubDir, nodeDir := remoteRig(t)
+	ctx := context.Background()
+	write := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	inlined := []string{"authorization", "cli", "ledger", "replies", "tasks", "topics", "workers"}
+	for _, topic := range inlined {
+		write(hubDir, "help/"+topic+".md", "stale "+topic+"\n")
+	}
+	write(hubDir, "help/memory.md", "custom memory\n")
+	write(hubDir, "help/custom.md", "custom topic\n")
+
+	// Initial sync establishes baseline with the 7 legacy help files on both sides.
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, topic := range inlined {
+		if _, err := os.Stat(filepath.Join(nodeDir, "help", topic+".md")); err != nil {
+			t.Fatalf("baseline node help/%s.md missing: %v", topic, err)
+		}
+	}
+
+	// Regenerating router files on the hub removes the 7 obsolete built-in files,
+	// and the next sync deletes them from the remote node while keeping custom files.
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, topic := range inlined {
+		if _, err := os.Stat(filepath.Join(nodeDir, "help", topic+".md")); !os.IsNotExist(err) {
+			t.Fatalf("remote node still has obsolete help/%s.md: err=%v", topic, err)
+		}
+	}
+	for _, custom := range []struct {
+		name string
+		want string
+	}{
+		{"memory.md", "custom memory\n"},
+		{"custom.md", "custom topic\n"},
+	} {
+		got, err := os.ReadFile(filepath.Join(nodeDir, "help", custom.name))
+		if err != nil || string(got) != custom.want {
+			t.Fatalf("remote node custom help/%s = %q, %v", custom.name, got, err)
+		}
+	}
+}

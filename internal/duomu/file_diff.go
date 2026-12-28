@@ -73,6 +73,7 @@ var (
 	fileDiffMetaHook        func(ctx context.Context, canonicalPath string)
 	fileDiffIgnoreReadHook  func(ctx context.Context, name string, r io.Reader, limit int) error
 	fileDiffHeadTreeHook    func(ctx context.Context, target string)
+	fileDiffGitExecHook     func(args []string)
 
 	fileDiffWarnMu         sync.Mutex
 	fileDiffWarnLast       = map[string]time.Time{}
@@ -551,7 +552,7 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 
 	ancestors := fileDiffAncestors(parts)
 
-	// Step C.3: index entry & ancestor gitlink / conflict checks.
+	// Step C.3: index entry & unmerged ancestor checks.
 	inIndex, ok := fileDiffCheckIndex(ctx, repo.realToplevel, rel, ancestors)
 	if !ok {
 		return notRepo
@@ -560,9 +561,18 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 	// Step C.4: HEAD entry & ancestor gitlink checks (only when HEAD exists).
 	var inHead bool
 	var headOID string
+	var headNonTreeAnc string
 	if headCommitOID != "" {
-		inHead, headOID, ok = fileDiffCheckHeadTree(ctx, repo.realToplevel, headCommitOID, rel, ancestors)
+		inHead, headOID, headNonTreeAnc, ok = fileDiffCheckHeadTree(ctx, repo.realToplevel, headCommitOID, rel, ancestors)
 		if !ok {
+			return notRepo
+		}
+	}
+
+	// Step C.4b: stage-0 ancestor checks when rel itself is not staged, using
+	// headNonTreeAnc + diff-index against the pinned HEAD commit OID.
+	if len(ancestors) > 0 && !inIndex {
+		if !fileDiffCheckStage0Ancestors(ctx, repo.realToplevel, headCommitOID, headNonTreeAnc, ancestors) {
 			return notRepo
 		}
 	}
@@ -893,20 +903,23 @@ func fileDiffIsOwnedLinkedWorktree(ctx context.Context, repo fileDiffRepo, outer
 }
 
 // fileDiffHasOuterNonOwnerRepoAbove checks every ancestor strictly above
-// repo.realToplevel for an enclosing .git marker. Any stat error (other than
-// ENOENT) or unparseable outer .git fails closed (returns true).
-func fileDiffHasOuterNonOwnerRepoAbove(ctx context.Context, repo fileDiffRepo) bool {
+// repo.realToplevel for an enclosing .git marker, skipping outer dirs already
+// verified as owning linked-worktree roots in verifiedOuter. Any stat error
+// (other than ENOENT) or unparseable outer .git fails closed (returns true).
+func fileDiffHasOuterNonOwnerRepoAbove(ctx context.Context, repo fileDiffRepo, verifiedOuter map[string]bool) bool {
 	for anc := filepath.Dir(repo.realToplevel); anc != "" && anc != repo.realToplevel; {
 		if err := ctx.Err(); err != nil {
 			return true
 		}
-		_, err := os.Lstat(filepath.Join(anc, ".git"))
-		if err == nil {
-			if !fileDiffIsOwnedLinkedWorktree(ctx, repo, anc) {
+		if !verifiedOuter[anc] {
+			_, err := os.Lstat(filepath.Join(anc, ".git"))
+			if err == nil {
+				if !fileDiffIsOwnedLinkedWorktree(ctx, repo, anc) {
+					return true
+				}
+			} else if !os.IsNotExist(err) {
 				return true
 			}
-		} else if !os.IsNotExist(err) {
-			return true
 		}
 		parent := filepath.Dir(anc)
 		if parent == anc {
@@ -1076,6 +1089,7 @@ func (s *Server) fileDiffOpenAndReadAnchored(
 	if err != nil {
 		return fileDiffRepo{}, nil, "", nil, nil, errFileDiffNotRepo
 	}
+	var verifiedOuter map[string]bool
 	if len(gitMarkers) > 0 {
 		deepest := gitMarkers[len(gitMarkers)-1]
 		if repo.realToplevel != deepest.path {
@@ -1083,10 +1097,14 @@ func (s *Server) fileDiffOpenAndReadAnchored(
 		}
 		// Every known shallower .git marker encountered along the walk MUST
 		// prove it owns repo as a linked worktree; discovery failure fails closed.
+		if len(gitMarkers) > 1 {
+			verifiedOuter = make(map[string]bool, len(gitMarkers)-1)
+		}
 		for i := len(gitMarkers) - 2; i >= 0; i-- {
 			if !fileDiffIsOwnedLinkedWorktree(ctx, repo, gitMarkers[i].path) {
 				return fileDiffRepo{}, nil, "", nil, nil, errFileDiffNotRepo
 			}
+			verifiedOuter[gitMarkers[i].path] = true
 		}
 	} else {
 		// No .git encountered under trustedRoot: repo must enclose trustedRoot itself.
@@ -1113,7 +1131,7 @@ func (s *Server) fileDiffOpenAndReadAnchored(
 	}
 
 	// Also reject nested repos whose enclosing outer .git sits above repo.realToplevel.
-	if fileDiffHasOuterNonOwnerRepoAbove(ctx, repo) {
+	if fileDiffHasOuterNonOwnerRepoAbove(ctx, repo, verifiedOuter) {
 		return fileDiffRepo{}, nil, "", nil, nil, errFileDiffNotRepo
 	}
 
@@ -1447,6 +1465,133 @@ func fileDiffAncestors(parts []string) []string {
 	return out
 }
 
+func fileDiffProbeIndexStages(ctx context.Context, toplevel string, ancestors, stages []string) bool {
+	for _, anc := range ancestors {
+		for _, stage := range stages {
+			stStart := time.Now()
+			_, c, e := fileDiffGit(ctx, toplevel, 4096, "rev-parse", "--verify", "-q", ":"+stage+":"+anc)
+			if e == nil && c == 0 {
+				// Exact ancestor path exists as an index entry (e.g. 160000 gitlink or unmerged D/F conflict).
+				return false
+			}
+			if c != 1 || errors.Is(e, errFileDiffOutputLimit) || errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
+				fileDiffLogGitErr("rev-parse", 4096, c, e, time.Since(stStart), true)
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func fileDiffAncestorSet(ancestors []string) map[string]struct{} {
+	ancSet := make(map[string]struct{}, len(ancestors))
+	for _, anc := range ancestors {
+		ancSet[anc] = struct{}{}
+	}
+	return ancSet
+}
+
+func fileDiffCheckUnmergedAncestors(ctx context.Context, toplevel string, ancestors []string) bool {
+	ancSet := fileDiffAncestorSet(ancestors)
+	// Fast path: one pathspec-free unmerged scan returns 0 bytes in the common
+	// conflict-free case, avoiding 3*len(ancestors) serial rev-parse calls.
+	t0 := time.Now()
+	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "ls-files", "--unmerged", "-z")
+	if err == nil && code == 0 {
+		if len(out) == 0 {
+			return true
+		}
+		if out[len(out)-1] != 0 {
+			return false
+		}
+		for _, rec := range strings.Split(string(out[:len(out)-1]), "\x00") {
+			_, pathPart, found := strings.Cut(rec, "\t")
+			if !found {
+				return false
+			}
+			if _, hit := ancSet[pathPart]; hit {
+				return false
+			}
+		}
+		return true
+	}
+	if errors.Is(err, errFileDiffOutputLimit) {
+		// Huge conflict (>64 KiB): fall back silently to exact ancestor probes.
+		return fileDiffProbeIndexStages(ctx, toplevel, ancestors, []string{"1", "2", "3"})
+	}
+	fileDiffLogGitErr("ls-files", 64<<10, code, err, time.Since(t0), false)
+	return false
+}
+
+func fileDiffCheckStage0Ancestors(ctx context.Context, toplevel, headCommitOID, headNonTreeAnc string, ancestors []string) bool {
+	ancSet := fileDiffAncestorSet(ancestors)
+	if headCommitOID == "" {
+		// Unborn HEAD: scan stage entries in one call when small, falling back
+		// silently to exact :0:<anc> probes if the index output exceeds 64 KiB.
+		t0 := time.Now()
+		out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "ls-files", "--stage", "-z")
+		if err == nil && code == 0 {
+			if len(out) == 0 {
+				return true
+			}
+			if out[len(out)-1] != 0 {
+				return false
+			}
+			for _, rec := range strings.Split(string(out[:len(out)-1]), "\x00") {
+				_, pathPart, found := strings.Cut(rec, "\t")
+				if !found {
+					return false
+				}
+				if _, hit := ancSet[pathPart]; hit {
+					return false
+				}
+			}
+			return true
+		}
+		if errors.Is(err, errFileDiffOutputLimit) {
+			return fileDiffProbeIndexStages(ctx, toplevel, ancestors, []string{"0"})
+		}
+		fileDiffLogGitErr("ls-files", 64<<10, code, err, time.Since(t0), false)
+		return false
+	}
+
+	// If HEAD already has a non-tree ancestor (e.g. symlink/blob replaced on
+	// disk), check whether that exact stage-0 entry is still in the index.
+	if headNonTreeAnc != "" {
+		if !fileDiffProbeIndexStages(ctx, toplevel, []string{headNonTreeAnc}, []string{"0"}) {
+			return false
+		}
+	}
+
+	// Any other stage-0 ancestor entry (gitlink, symlink, file) was either
+	// absent or a 040000 tree in headCommitOID, so it must appear as Added or
+	// Typechanged in diff-index --cached against headCommitOID.
+	t0 := time.Now()
+	out, code, err := fileDiffGit(ctx, toplevel, 64<<10,
+		"diff-index", "--cached", "--no-renames", "--ignore-submodules=none",
+		"--diff-filter=AT", "--name-only", "-z", headCommitOID,
+	)
+	if err == nil && code == 0 {
+		if len(out) == 0 {
+			return true
+		}
+		if out[len(out)-1] != 0 {
+			return false
+		}
+		for _, pathPart := range strings.Split(string(out[:len(out)-1]), "\x00") {
+			if _, hit := ancSet[pathPart]; hit {
+				return false
+			}
+		}
+		return true
+	}
+	if errors.Is(err, errFileDiffOutputLimit) {
+		return fileDiffProbeIndexStages(ctx, toplevel, ancestors, []string{"0"})
+	}
+	fileDiffLogGitErr("diff-index", 64<<10, code, err, time.Since(t0), false)
+	return false
+}
+
 func fileDiffCheckIndex(ctx context.Context, toplevel, rel string, ancestors []string) (inIndex bool, ok bool) {
 	t0 := time.Now()
 	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel)
@@ -1484,28 +1629,8 @@ func fileDiffCheckIndex(ctx context.Context, toplevel, rel string, ancestors []s
 		inIndex = matched == 1
 	}
 
-	// Probe exact ancestor paths in the index across unmerged stages (1..3) and,
-	// when rel itself is not staged, stage 0 (e.g. 160000 gitlink / 120000 symlink),
-	// without enumerating sibling conflicts inside ancestor directories.
-	if len(ancestors) > 0 {
-		stages := []string{"1", "2", "3"}
-		if !inIndex {
-			stages = []string{"0", "1", "2", "3"}
-		}
-		for _, anc := range ancestors {
-			for _, stage := range stages {
-				stStart := time.Now()
-				_, c, e := fileDiffGit(ctx, toplevel, 4096, "rev-parse", "--verify", "-q", ":"+stage+":"+anc)
-				if e == nil && c == 0 {
-					// Exact ancestor path exists as an index entry (e.g. 160000 gitlink or unmerged D/F conflict).
-					return false, false
-				}
-				if c != 1 || errors.Is(e, errFileDiffOutputLimit) || errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
-					fileDiffLogGitErr("rev-parse", 4096, c, e, time.Since(stStart), true)
-					return false, false
-				}
-			}
-		}
+	if len(ancestors) > 0 && !fileDiffCheckUnmergedAncestors(ctx, toplevel, ancestors) {
+		return false, false
 	}
 	return inIndex, true
 }
@@ -1544,7 +1669,7 @@ func fileDiffHeadTreeEntry(ctx context.Context, toplevel, headCommitOID, target 
 	return true, fields[0], fields[1], fields[2], true
 }
 
-func fileDiffCheckHeadTree(ctx context.Context, toplevel, headCommitOID, rel string, ancestors []string) (inHead bool, oid string, ok bool) {
+func fileDiffCheckHeadTree(ctx context.Context, toplevel, headCommitOID, rel string, ancestors []string) (inHead bool, oid string, nonTreeAnc string, ok bool) {
 	// Query rel alone first against the pinned immutable commit OID so Git never
 	// descends into ancestor trees and enumerates sibling entries (which
 	// overflows the 64 KiB output cap on large directories), and concurrent HEAD
@@ -1552,30 +1677,66 @@ func fileDiffCheckHeadTree(ctx context.Context, toplevel, headCommitOID, rel str
 	// proves every ancestor in that tree is a 040000 tree, not a 160000 gitlink.
 	found, mode, objType, objOID, ok := fileDiffHeadTreeEntry(ctx, toplevel, headCommitOID, rel)
 	if !ok {
-		return false, "", false
+		return false, "", "", false
 	}
 	if found {
 		if objType != "blob" || (mode != "100644" && mode != "100755") {
-			return false, "", false
+			return false, "", "", false
 		}
-		return true, objOID, true
+		return true, objOID, "", true
 	}
-	for _, anc := range ancestors {
-		ancFound, ancMode, ancType, _, ancOK := fileDiffHeadTreeEntry(ctx, toplevel, headCommitOID, anc)
-		if !ancOK {
-			return false, "", false
-		}
-		if !ancFound {
-			break
-		}
+	if len(ancestors) == 0 {
+		return false, "", "", true
+	}
+	// Ancestor existence in headCommitOID is monotonic: once an ancestor exists,
+	// every shallower ancestor must be a 040000 tree. Check the deepest ancestor
+	// first (1 call for a new file in an existing tracked directory), and
+	// binary-search shallower ancestors only when absent.
+	last := len(ancestors) - 1
+	ancFound, ancMode, ancType, _, ancOK := fileDiffHeadTreeEntry(ctx, toplevel, headCommitOID, ancestors[last])
+	if !ancOK {
+		return false, "", "", false
+	}
+	if ancFound {
 		if ancMode == "160000" {
-			return false, "", false
+			return false, "", "", false
 		}
 		if ancType != "tree" {
-			break
+			return false, "", ancestors[last], true
+		}
+		return false, "", "", true
+	}
+	lo, hi := 0, last-1
+	bestIdx := -1
+	bestMode := ""
+	bestType := ""
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		f, m, t, _, fOK := fileDiffHeadTreeEntry(ctx, toplevel, headCommitOID, ancestors[mid])
+		if !fOK {
+			return false, "", "", false
+		}
+		if f {
+			bestIdx = mid
+			bestMode = m
+			bestType = t
+			if t != "tree" {
+				break
+			}
+			lo = mid + 1
+		} else {
+			hi = mid - 1
 		}
 	}
-	return false, "", true
+	if bestIdx >= 0 {
+		if bestMode == "160000" {
+			return false, "", "", false
+		}
+		if bestType != "tree" {
+			return false, "", ancestors[bestIdx], true
+		}
+	}
+	return false, "", "", true
 }
 
 func fileDiffDrainIgnoreReader(ctx context.Context, name string, r io.Reader, limit int) error {
@@ -1817,6 +1978,9 @@ func fileDiffGit(ctx context.Context, dir string, limit int, args ...string) ([]
 }
 
 func fileDiffGitWithStdinStderr(ctx context.Context, dir string, stdin io.Reader, limit, stderrLimit int, args ...string) ([]byte, []byte, bool, int, error) {
+	if hook := fileDiffHook(&fileDiffGitExecHook); hook != nil {
+		hook(args)
+	}
 	capInfo := fileDiffCachedGitCap()
 	prefix := make([]string, 0, 12)
 	if capInfo.noLazyFetchFlag {

@@ -273,3 +273,107 @@ func TestWriteRouterFilesPreservesCustomHelpMemory(t *testing.T) {
 		t.Fatalf("custom help/custom.md lost: got=%q err=%v", gotCustom, err)
 	}
 }
+
+func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
+	sp := &Super{s: &Server{}, dir: t.TempDir(), bin: "duomu", st: &State{}}
+	dir := sp.routerDir()
+	helpDir := filepath.Join(dir, "help")
+	if err := os.MkdirAll(helpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// First generate a fresh manual so ROUTER.md is up to date.
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an upgraded instance that still has the 7 obsolete built-in
+	// help/*.md files from <= v2026.1227.7 alongside custom help/memory.md and
+	// user-defined help/custom.md.
+	inlined := []string{"authorization", "cli", "ledger", "replies", "tasks", "topics", "workers"}
+	for _, topic := range inlined {
+		stale := "# STALE LEGACY " + topic + "\nold pre-inline content\n"
+		if err := os.WriteFile(filepath.Join(helpDir, topic+".md"), []byte(stale), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const customMemory = "# User custom memory help\nkeep intact\n"
+	const customTopic = "# User custom topic\nkeep intact\n"
+	if err := os.WriteFile(filepath.Join(helpDir, "memory.md"), []byte(customMemory), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(helpDir, "custom.md"), []byte(customTopic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even before writeRouterFiles runs again, readRouterHelp must prefer
+	// ROUTER.md for all 7 inlined topics rather than returning stale files,
+	// while still honoring custom help/memory.md and help/custom.md.
+	for _, topic := range inlined {
+		got, err := readRouterHelp(dir, topic)
+		if err != nil {
+			t.Fatalf("readRouterHelp(%q) before cleanup: %v", topic, err)
+		}
+		if strings.Contains(got, "STALE LEGACY") {
+			t.Fatalf("readRouterHelp(%q) was shadowed by stale legacy file:\n%s", topic, got)
+		}
+		if !strings.HasPrefix(got, inlinedHelpSections[topic]) {
+			t.Fatalf("readRouterHelp(%q) did not read ROUTER.md section %q:\n%s", topic, inlinedHelpSections[topic], got)
+		}
+	}
+	if got, err := readRouterHelp(dir, "memory"); err != nil || got != customMemory {
+		t.Fatalf("readRouterHelp(memory) = %q, %v; want custom file", got, err)
+	}
+	if got, err := readRouterHelp(dir, "custom"); err != nil || got != customTopic {
+		t.Fatalf("readRouterHelp(custom) = %q, %v; want custom file", got, err)
+	}
+
+	// Running writeRouterFiles after a settings change must delete only the 7
+	// obsolete built-in files, keep the 6 on-demand files, and preserve custom
+	// help/memory.md and help/custom.md.
+	sp.st.Settings.AskPermissions = true
+	sp.st.Settings.ReplyChars = 321
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	for _, topic := range inlined {
+		if _, err := os.Stat(filepath.Join(helpDir, topic+".md")); !os.IsNotExist(err) {
+			t.Fatalf("legacy inlined help/%s.md was not removed: err=%v", topic, err)
+		}
+	}
+	workersBody, err := readRouterHelp(dir, "workers")
+	if err != nil || !strings.Contains(workersBody, "is `ask-before-tool`.") {
+		t.Fatalf("workers help did not reflect updated AskPermissions setting: err=%v\n%s", err, workersBody)
+	}
+	repliesBody, err := readRouterHelp(dir, "replies")
+	if err != nil || !strings.Contains(repliesBody, "321") {
+		t.Fatalf("replies help did not reflect updated ReplyChars setting: err=%v\n%s", err, repliesBody)
+	}
+	for _, kept := range []string{"timers", "richtext", "external", "workbench", "okr", "kb"} {
+		if _, err := os.Stat(filepath.Join(helpDir, kept+".md")); err != nil {
+			t.Fatalf("on-demand help/%s.md missing after writeRouterFiles: %v", kept, err)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(helpDir, "memory.md")); err != nil || string(got) != customMemory {
+		t.Fatalf("custom help/memory.md changed: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(helpDir, "custom.md")); err != nil || string(got) != customTopic {
+		t.Fatalf("custom help/custom.md changed: %q, %v", got, err)
+	}
+
+	// Fallback check: an older ROUTER.md without the inlined section still falls
+	// back to help/<topic>.md when present.
+	oldDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(oldDir, "help"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "ROUTER.md"), []byte("# Old Router\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "help", "cli.md"), []byte("## CLI\nold-file-body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readRouterHelp(oldDir, "cli"); err != nil || got != "## CLI\nold-file-body\n" {
+		t.Fatalf("legacy manual fallback for cli = %q, %v", got, err)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -381,7 +382,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	}
 	rs.write.Lock()
 	snapGen := rs.writeGen
-	local, err := readRouterFiles(sp.routerDir())
+	local, err := routerSyncReadAll(sp.routerDir())
 	rs.write.Unlock()
 	if err != nil {
 		return err
@@ -398,26 +399,34 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 			return err
 		}
 	}
-	rs.write.Lock()
-	localNow, rerr := readRouterFiles(sp.routerDir())
-	if rerr != nil {
+	var effectivePull routerChanges
+	var skippedAny, genChanged bool
+	if len(pull.Put) == 0 && len(pull.Del) == 0 {
+		rs.write.Lock()
+		genChanged = rs.writeGen != snapGen
 		rs.write.Unlock()
-		return rerr
-	}
-	genChanged := rs.writeGen != snapGen
-	effectivePull, skippedAny := filterStalePull(pull, local, localNow, base, planned)
-	_, pullsIndex := effectivePull.Put[routerTaskIndexPath]
-	serializeIndex := pullsIndex || taskIndexNameConflict(effectivePull.Put)
-	if serializeIndex {
-		sp.mu.Lock()
-	}
-	err = applyRouterChanges(sp.routerDir(), effectivePull)
-	if serializeIndex {
-		sp.mu.Unlock()
-	}
-	rs.write.Unlock()
-	if err != nil {
-		return err
+	} else {
+		rs.write.Lock()
+		localNow, rerr := readRouterFilePaths(sp.routerDir(), pull)
+		if rerr != nil {
+			rs.write.Unlock()
+			return rerr
+		}
+		genChanged = rs.writeGen != snapGen
+		effectivePull, skippedAny = filterStalePull(pull, local, localNow, base, planned)
+		_, pullsIndex := effectivePull.Put[routerTaskIndexPath]
+		serializeIndex := pullsIndex || taskIndexNameConflict(effectivePull.Put)
+		if serializeIndex {
+			sp.mu.Lock()
+		}
+		err = applyRouterChanges(sp.routerDir(), effectivePull)
+		if serializeIndex {
+			sp.mu.Unlock()
+		}
+		rs.write.Unlock()
+		if err != nil {
+			return err
+		}
 	}
 	if skippedAny || genChanged {
 		sp.syncRouterNow()
@@ -710,6 +719,64 @@ func hashOf(f routerFile, ok bool) string {
 	}
 	h := sha256.Sum256(f.Data)
 	return hex.EncodeToString(h[:])
+}
+
+// routerSyncReadAll is overridden in tests to count full-directory scans during sync.
+var routerSyncReadAll = readRouterFiles
+
+// readRouterFilePaths reads only the local paths referenced by pull.Put and
+// pull.Del (skipping Gemini rule paths, which filterStalePull always rejects),
+// matching readRouterFiles semantics without walking the entire router folder.
+func readRouterFilePaths(dir string, pull routerChanges) (map[string]routerFile, error) {
+	out := make(map[string]routerFile, len(pull.Put)+len(pull.Del))
+	seen := make(map[string]struct{}, len(pull.Put)+len(pull.Del))
+	readOne := func(p string) error {
+		if isRemoteGeminiRulePath(p) {
+			return nil
+		}
+		if _, dup := seen[p]; dup {
+			return nil
+		}
+		seen[p] = struct{}{}
+		full, err := routerPath(dir, p)
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(full)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				return nil
+			}
+			return err
+		}
+		if !fi.Mode().IsRegular() || strings.HasPrefix(fi.Name(), ".duomu-archive-") || strings.HasPrefix(fi.Name(), ".collie-archive-") {
+			return nil
+		}
+		if fi.Size() > maxRouterFile {
+			out[p] = routerFile{Mod: fi.ModTime(), Big: true}
+			return nil
+		}
+		b, err := os.ReadFile(full)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		out[p] = routerFile{Data: b, Mod: fi.ModTime()}
+		return nil
+	}
+	for p := range pull.Put {
+		if err := readOne(p); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range pull.Del {
+		if err := readOne(p); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // readRouterFiles lists the folder: regular files only, by slash path.
