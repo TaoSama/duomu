@@ -187,6 +187,14 @@ func (st *extStore) finishPendingReconcileLocked(c *InboxConv, id string, at tim
 // source boundary so remote write-back and async reconciliation never swallow
 // messages that arrive after the click.
 func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
+	plan, ok, _ := st.markConvReadIfCurrent(id, nil)
+	return plan, ok
+}
+
+// markConvReadIfCurrent marks one conversation read when its current unread
+// state still matches ifCurrent (if provided), ensuring delayed batch commits
+// never swallow messages that arrived after the user clicked.
+func (st *extStore) markConvReadIfCurrent(id string, ifCurrent *inboxReadPosition) (markReadPlan, bool, error) {
 	var notify bool
 	defer func() {
 		if notify {
@@ -197,7 +205,16 @@ func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
 	defer st.mu.Unlock()
 	current := st.conversationLocked(id)
 	if current == nil {
-		return markReadPlan{}, false
+		return markReadPlan{}, false, nil
+	}
+	if ifCurrent != nil {
+		sameTime := current.LastAt.Equal(ifCurrent.LastAt)
+		if sameTime && current.Unread == 0 && current.AppUnread <= ifCurrent.AppUnread {
+			return markReadPlan{conv: *current}, false, errInboxAlreadyRead
+		}
+		if !sameTime || current.Unread != ifCurrent.Unread || current.AppUnread != ifCurrent.AppUnread {
+			return markReadPlan{conv: *current}, false, errInboxReadChanged
+		}
 	}
 	before := *current
 	c := before
@@ -240,7 +257,7 @@ func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
 	c.markRead()
 	if err := putInboxConv(st.db, &c); err != nil {
 		log.Printf("ext: save conversation: %v", err)
-		return markReadPlan{conv: before}, false
+		return markReadPlan{conv: before}, false, err
 	}
 	st.convs[c.ID] = &c
 	plan.conv = c
@@ -251,7 +268,7 @@ func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
 		delete(st.pendingRead, c.ID)
 	}
 	notify = larkPendingMaybeDiffers(&before, &c)
-	return plan, true
+	return plan, true, nil
 }
 
 // clickReadTail uses the accepted source and the live pushes it has yet to

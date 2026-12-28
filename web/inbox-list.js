@@ -71,8 +71,21 @@
         timer: 0,
         close: null,
         commit: async () => {
-          try { await commitFn(); }
-          finally { draw(); }
+          const activeIds = [];
+          const activePositions = {};
+          for (const [id, pos] of positions) {
+            const latest = conversation(id);
+            if (latest && !samePosition(latest, pos)) continue;
+            activeIds.push(id);
+            activePositions[id] = pos;
+          }
+          try {
+            if (activeIds.length) {
+              await commitFn({ ids: activeIds, if_current_by_id: activePositions });
+            }
+          } finally {
+            draw();
+          }
         },
       };
       batch.timer = setTimeout(() => {

@@ -1,0 +1,306 @@
+// Mobile 5-Tab More hub (#/more) and native Today fallback (#/today) views.
+duomuApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get renderMoreView() { return renderMoreView; },
+    get renderTodayFallback() { return renderTodayFallback; },
+    get ensureMoreCounts() { return ensureMoreCounts; },
+    get resetMobile5TabViewCache() { return resetMobile5TabViewCache; },
+  };
+
+  const t = (key, fallback, vars) => shared.tx(key, fallback, vars);
+  const esc = (v) => shared.esc(String(v ?? ""));
+  const moreBody = (0, shared.$)("#more-body");
+  const todayBody = (0, shared.$)("#today-body");
+
+  let moreTimersAuth = null;
+  let moreExtAuth = null;
+  const authEpoch = () => (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
+
+  function rowHTML({ href, action, entry, icon, title, sub, pill, pillAttn, danger, dotClass }) {
+    const tag = href ? "a" : "button";
+    const attrs = href
+      ? ` href="${esc(href)}"`
+      : ` type="button" data-more-act="${esc(action)}"`;
+    const entryAttr = entry ? ` data-entry="${esc(entry)}"` : "";
+    const cls = `mob-row${danger ? " danger" : ""}`;
+    const dot = dotClass ? `<span class="dot ${esc(dotClass)}" aria-hidden="true"></span>` : "";
+    const trail = (dot || pill)
+      ? `<span class="mob-row-trail">${dot}${pill ? `<span class="mob-row-pill${pillAttn ? " is-attn" : ""}">${esc(pill)}</span>` : ""}</span>`
+      : "";
+    const chev = href ? `<span class="mob-row-chev">${shared.ico("chevron-right")}</span>` : "";
+    return `<${tag} class="${cls}"${attrs}${entryAttr}>
+      <span class="mob-row-ico">${shared.ico(icon)}</span>
+      <span class="mob-row-body"><span class="mob-row-title">${esc(title)}</span>${sub ? `<span class="mob-row-sub">${esc(sub)}</span>` : ""}</span>
+      ${trail}${chev}
+    </${tag}>`;
+  }
+
+  function ensureMoreCounts() {
+    if (!shared.taskAuthenticated || typeof shared.fetchAuto !== "function") return;
+    const epoch = authEpoch();
+    if (!shared.autoData?.timers && moreTimersAuth !== epoch) {
+      moreTimersAuth = epoch;
+      void shared.fetchAuto("timers")
+        .then(() => { if (shared.view === "more") renderMoreView(); })
+        .catch(() => { if (moreTimersAuth === epoch) moreTimersAuth = null; });
+    }
+    if (!shared.autoData?.ext && moreExtAuth !== epoch) {
+      moreExtAuth = epoch;
+      void shared.fetchAuto("ext")
+        .then(() => { if (shared.view === "more") renderMoreView(); })
+        .catch(() => { if (moreExtAuth === epoch) moreExtAuth = null; });
+    }
+  }
+
+  function activeTimerCount() {
+    const list = shared.autoData?.timers?.timers;
+    if (!Array.isArray(list)) return 0;
+    return list.filter((item) => item && item.enabled === true && !item.paused).length;
+  }
+
+  function enabledExtensionCount() {
+    const list = shared.autoData?.ext?.extensions;
+    if (!Array.isArray(list)) return 0;
+    return list.filter((item) => item && item.setting?.enabled).length;
+  }
+
+  function renderMoreView() {
+    if (!moreBody) return;
+    ensureMoreCounts();
+    const headTitle = (0, shared.$)("#v-more > .d-head .d-name");
+    if (headTitle) headTitle.textContent = t("mob.tabMore", "更多");
+
+    const timers = activeTimerCount();
+    const exts = enabledExtensionCount();
+    const machines = shared.state?.machines || [];
+    const online = machines.filter((m) => m.online).length;
+    const machinePill = machines.length ? `${online}/${machines.length}` : "";
+    const updateNote = (0, shared.$)("#update-note");
+    const hasUpdate = !!updateNote && !updateNote.hidden;
+    const connEl = (0, shared.$)("#conn");
+    const connOnline = connEl?.classList.contains("on");
+
+    const autoRows = [
+      rowHTML({
+        href: "#/auto/timers",
+        entry: "timers",
+        icon: "alarm-clock",
+        title: t("mob.moreTimers", "定时"),
+        pill: timers ? String(timers) : "",
+      }),
+      rowHTML({
+        href: "#/auto/hooks",
+        entry: "hooks",
+        icon: "webhook",
+        title: t("mob.moreIntegrations", "接入与扩展"),
+        pill: exts ? String(exts) : "",
+      }),
+    ];
+    if (shared.kbTabAvailable?.()) {
+      autoRows.push(rowHTML({
+        href: "#/auto/kb",
+        icon: "book-open",
+        title: t("mob.moreKB", "知识库"),
+      }));
+    }
+    if (shared.wbOn?.()) {
+      autoRows.push(rowHTML({
+        href: "#/wb/_/modules",
+        icon: "layout-dashboard",
+        title: t("mob.moreWorkbench", "工作台模块"),
+      }));
+    }
+    autoRows.push(
+      rowHTML({
+        href: "#/auto/events",
+        icon: "scroll-text",
+        title: t("mob.moreEvents", "事件与活动日志"),
+      }),
+      rowHTML({
+        href: "#/auto/memory",
+        icon: "brain",
+        title: t("mob.moreMemory", "记忆与任务档案"),
+      }),
+    );
+
+    const devRows = [
+      rowHTML({
+        href: "#/devices/machines",
+        icon: "monitor",
+        title: t("mob.moreMachines", "电脑与设备"),
+        pill: hasUpdate ? t("side.updateNote", "有新版") : machinePill,
+        pillAttn: hasUpdate,
+        dotClass: machines.length ? (online > 0 ? "online" : "offline") : (connOnline ? "online" : "offline"),
+      }),
+      rowHTML({
+        href: "#/devices/connect",
+        icon: "link",
+        title: t("mob.moreConnect", "连接与配对"),
+      }),
+      rowHTML({
+        href: "#/devices/stats",
+        icon: "trending-up",
+        title: t("mob.moreStats", "统计"),
+      }),
+      rowHTML({
+        href: "#/settings/general",
+        icon: "settings-2",
+        title: t("mob.moreSettings", "设置"),
+      }),
+      rowHTML({
+        href: "#/settings/shortcuts",
+        icon: "command",
+        title: t("mob.moreShortcuts", "快捷键"),
+      }),
+    ];
+
+    const sysRows = [
+      rowHTML({
+        href: "#/changelog",
+        icon: "file-text",
+        title: t("mob.moreChangelog", "更新日志"),
+      }),
+      rowHTML({
+        action: "feedback",
+        icon: "message-square-warning",
+        title: t("mob.moreFeedback", "反馈问题"),
+      }),
+      rowHTML({
+        action: "hard-reload",
+        icon: "refresh-cw",
+        title: t("mob.moreReload", "强制刷新"),
+      }),
+      rowHTML({
+        action: "logout",
+        icon: "log-out",
+        title: t("mob.moreLogout", "退出"),
+        danger: true,
+      }),
+    ];
+
+    const group = (label, rows) => `
+      <section class="mob-section">
+        <div class="mob-sec-head"><h3 class="mob-sec-title">${esc(label)}</h3></div>
+        <div class="mob-card">${rows.join("")}</div>
+      </section>`;
+
+    const html =
+      group(t("mob.moreGroupAuto", "自动化与工具"), autoRows) +
+      group(t("mob.moreGroupDev", "设备与偏好"), devRows) +
+      group(t("mob.moreGroupSys", "系统"), sysRows);
+
+    if (moreBody._html !== html) {
+      moreBody._html = moreBody.innerHTML = html;
+    }
+  }
+
+  moreBody?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-more-act]");
+    if (!btn) return;
+    const act = btn.dataset.moreAct;
+    if (act === "feedback") (0, shared.$)("#feedback-side")?.click();
+    else if (act === "hard-reload") shared.hardReload?.();
+    else if (act === "logout") (0, shared.$)("#logout")?.click();
+  });
+
+  function renderTodayFallback() {
+    if (!todayBody) return;
+    const headTitle = (0, shared.$)("#v-today > .d-head .d-name");
+    const headMeta = (0, shared.$)("#v-today > .d-head .d-meta");
+    if (headTitle) headTitle.textContent = t("mob.todayTitle", "今日");
+    if (headMeta) {
+      const now = new Date();
+      const fmt = new Intl.DateTimeFormat(globalThis.DuomuI18n?.isEn?.() ? "en-US" : "zh-CN", {
+        month: "long", day: "numeric", weekday: "short",
+      });
+      headMeta.textContent = fmt.format(now);
+    }
+
+    const pending = [];
+    if (typeof shared.activePending === "function") {
+      for (const p of shared.activePending()) {
+        pending.push({
+          href: "#/d/" + encodeURIComponent(p.id),
+          title: p.summary || p.task || p.id,
+          sub: [p.task, shared.when?.(p.at)].filter(Boolean).join(" · "),
+        });
+      }
+    }
+    if (typeof shared.panePrompts === "function") {
+      for (const p of shared.panePrompts()) {
+        pending.push({
+          href: shared.replyHref?.(p) || "#/collie",
+          title: p.summary || p.context || p.pane,
+          sub: p.context || "",
+        });
+      }
+    }
+
+    const tasks = typeof shared.activeTaskRows === "function" ? shared.activeTaskRows().slice(0, 5) : [];
+    const unread = typeof shared.unreadInboxCount === "function" ? shared.unreadInboxCount() : 0;
+
+    const waitCard = pending.length
+      ? pending.map((p) => `<a class="mob-row" href="${esc(p.href)}">
+          <span class="mob-row-ico is-attn">${shared.ico("triangle-alert")}</span>
+          <span class="mob-row-body"><span class="mob-row-title">${esc(p.title)}</span>${p.sub ? `<span class="mob-row-sub">${esc(p.sub)}</span>` : ""}</span>
+          <span class="mob-row-chev">${shared.ico("chevron-right")}</span>
+        </a>`).join("")
+      : `<p class="mob-empty">${esc(t("mob.todayEmptyWaiting", "暂无待处理事项"))}</p>`;
+
+    const taskCard = tasks.length
+      ? tasks.map((row) => `<a class="mob-row" href="#/tasks">
+          <span class="mob-row-ico">${shared.ico("list-checks")}</span>
+          <span class="mob-row-body"><span class="mob-row-title">${esc(row.t.title)}</span>${row.t.next || row.t.goal ? `<span class="mob-row-sub">${esc(row.t.next || row.t.goal)}</span>` : ""}</span>
+          ${row.state ? `<span class="mob-row-pill${row.state === "wait" ? " is-attn" : ""}">${esc(shared.taskStateLabel?.(row.state) || "")}</span>` : ""}
+          <span class="mob-row-chev">${shared.ico("chevron-right")}</span>
+        </a>`).join("")
+      : `<p class="mob-empty">${esc(t("mob.todayEmptyTasks", "暂无进行中的任务"))}</p>`;
+
+    const quickCard = [
+      rowHTML({
+        href: "#/auto/inbox",
+        icon: "inbox",
+        title: t("mob.todayOpenInbox", "查看收件箱"),
+        pill: unread ? String(unread) : "",
+        pillAttn: unread > 0,
+      }),
+      rowHTML({
+        href: "#/collie",
+        icon: "message-circle",
+        title: t("mob.todayOpenChat", "和 Duomu 对话"),
+      }),
+      rowHTML({
+        href: "#/auto/hooks",
+        icon: "layout-dashboard",
+        title: t("mob.todayEnableWb", "在接入中开启工作台"),
+      }),
+    ].join("");
+
+    const html = `
+      <section class="mob-section">
+        <div class="mob-sec-head"><h3 class="mob-sec-title">${esc(t("mob.todayWaiting", "等你处理"))}</h3></div>
+        <div class="mob-card">${waitCard}</div>
+      </section>
+      <section class="mob-section">
+        <div class="mob-sec-head">
+          <h3 class="mob-sec-title">${esc(t("mob.todayTasks", "进行中任务"))}</h3>
+          <a class="mob-sec-link" href="#/tasks">${esc(t("mob.todayAllTasks", "全部任务"))}${shared.ico("chevron-right")}</a>
+        </div>
+        <div class="mob-card">${taskCard}</div>
+      </section>
+      <section class="mob-section">
+        <div class="mob-sec-head"><h3 class="mob-sec-title">${esc(t("mob.todayInbox", "快捷入口"))}</h3></div>
+        <div class="mob-card">${quickCard}</div>
+      </section>`;
+
+    if (todayBody._html !== html) {
+      todayBody._html = todayBody.innerHTML = html;
+    }
+  }
+
+  function resetMobile5TabViewCache() {
+    if (moreBody) moreBody._html = "";
+    if (todayBody) todayBody._html = "";
+  }
+});

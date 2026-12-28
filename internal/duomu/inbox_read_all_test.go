@@ -958,3 +958,97 @@ func TestInboxReadAllPostMarkStateSyncUsesPerBatchTimeoutAndContinuesOnError(t *
 	}
 	_ = sp
 }
+
+func TestInboxReadAllIfCurrentByIDPreservesNewMessagesAfterClick(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	at1 := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	at2 := at1.Add(3 * time.Second)
+	var (
+		mu     sync.Mutex
+		marked []string
+	)
+	attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == extproto.MReadMark {
+			var req extproto.ReadChats
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			marked = append(marked, req.Chats...)
+			mu.Unlock()
+			return extproto.ReadMarked{Marked: req.Chats}, nil
+		}
+		return nil, nil
+	})
+	manifest := h.manifest(larkxID)
+	convA, _, err := h.fileIncoming(manifest, incomingMsg{
+		Chat: "chat_a", ChatKind: "dm", ID: "ma1", Text: "first A", At: at1, Live: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	convB, _, err := h.fileIncoming(manifest, incomingMsg{
+		Chat: "chat_b", ChatKind: "dm", ID: "mb1", Text: "first B", At: at1, Live: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := int64(10)
+	h.store.appRead(larkxID, map[string]extproto.ChatRead{
+		"chat_a": {Unread: 1, Boundary: &extproto.InboxReadBoundary{Account: "feishu:u1", Stream: "m", Position: 9, LastPosition: &tail, Badge: 9, LastBadge: 10, SampleSource: "p1", SampledMS: 1000}},
+		"chat_b": {Unread: 1, Boundary: &extproto.InboxReadBoundary{Account: "feishu:u1", Stream: "m", Position: 9, LastPosition: &tail, Badge: 9, LastBadge: 10, SampleSource: "p1", SampledMS: 1000}},
+	})
+
+	// Capture click-time positions for both conversations (what the browser records when Mark All Read is clicked).
+	snapA, _ := h.store.conv(convA.ID)
+	snapB, _ := h.store.conv(convB.ID)
+
+	// During the 5-second Undo window, a new message arrives in chat_a.
+	if _, _, err := h.fileIncoming(manifest, incomingMsg{
+		Chat: "chat_a", ChatKind: "dm", ID: "ma2", Text: "new after click", At: at2, Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"ids": []string{convA.ID, convB.ID},
+		"if_current_by_id": map[string]any{
+			convA.ID: map[string]any{"last_at": snapA.LastAt, "unread": snapA.Unread, "app_unread": snapA.AppUnread},
+			convB.ID: map[string]any{"last_at": snapB.LastAt, "unread": snapB.Unread, "app_unread": snapB.AppUnread},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(string(payload))))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Read    int `json:"read"`
+		Synced  int `json:"synced"`
+		Skipped int `json:"skipped"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Read != 1 || resp.Synced != 1 || resp.Skipped != 1 {
+		t.Fatalf("expected read=1 synced=1 skipped=1, got %+v (%s)", resp, w.Body.String())
+	}
+	mu.Lock()
+	gotMarked := append([]string(nil), marked...)
+	mu.Unlock()
+	if len(gotMarked) != 1 || gotMarked[0] != "chat_b" {
+		t.Fatalf("remote read-back must ONLY mark unchanged chat_b, got %v", gotMarked)
+	}
+	gotA, _ := h.store.conv(convA.ID)
+	gotB, _ := h.store.conv(convB.ID)
+	if gotA.Unread == 0 {
+		t.Fatalf("chat_a received a message during Undo window and must remain unread, got %+v", gotA)
+	}
+	if gotB.Unread != 0 {
+		t.Fatalf("unchanged chat_b must be marked read, got %+v", gotB)
+	}
+}

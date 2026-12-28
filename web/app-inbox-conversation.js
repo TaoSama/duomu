@@ -356,6 +356,7 @@ duomuApp.register(function* (shared) {
       delete autoErr[src];
       if (src === "ext" || src === "inbox") duomuExt.learn(r);
       if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
+      if ((src === "inbox" || src === "timers" || src === "ext") && typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
       if (src === "memory") (window.requestIdleCallback || setTimeout)(() => (0, shared.memHTML)(r));
       return r;
     }, (err) => {
@@ -565,11 +566,13 @@ duomuApp.register(function* (shared) {
     if (typeof shared.inboxList?.cancelRead === "function") {
       for (const id of ids) shared.inboxList.cancelRead(id);
     }
-    const commitReadAll = async ({ silentDoneToast = false } = {}) => {
-      const invalidatedBefore = typeof shared.invalidateInboxConvs === "function" ? (0, shared.invalidateInboxConvs)(ids) : false;
+    const commitReadAll = async ({ silentDoneToast = false, ids: targetIds = ids, ifCurrentById = null } = {}) => {
+      if (!targetIds.length) return;
+      const invalidatedBefore = typeof shared.invalidateInboxConvs === "function" ? (0, shared.invalidateInboxConvs)(targetIds) : false;
       (0, shared.busy)(button);
       try {
-        const res = await (0, shared.api)("/api/inbox/read-all", { body: { ids } });
+        const body = ifCurrentById ? { ids: targetIds, if_current_by_id: ifCurrentById } : { ids: targetIds };
+        const res = await (0, shared.api)("/api/inbox/read-all", { body });
         if (!silentDoneToast || res?.local_only > 0) {
           const msg = res?.local_only > 0
             ? (globalThis.DuomuI18n?.t("inbox.readAllDoneLocalOnly", { n: res.read, local: res.local_only }) ?? `${res.read} 个会话已读（其中 ${res.local_only} 个仅在 Duomu 已读）`)
@@ -587,12 +590,12 @@ duomuApp.register(function* (shared) {
           (0, shared.toast)(err.message, "attn");
         }
       }
-      const invalidatedAfter = typeof shared.invalidateInboxConvs === "function" ? (0, shared.invalidateInboxConvs)(ids) : false;
+      const invalidatedAfter = typeof shared.invalidateInboxConvs === "function" ? (0, shared.invalidateInboxConvs)(targetIds) : false;
       await fetchAuto("inbox", { force: true }).catch(() => {});
       if (typeof shared.inboxDetails === "object" && shared.inboxDetails?.delete) {
-        for (const id of ids) shared.inboxDetails.delete(id);
+        for (const id of targetIds) shared.inboxDetails.delete(id);
       }
-      if (typeof shared.inboxCur === "string" && shared.inboxCur && ids.includes(shared.inboxCur)) {
+      if (typeof shared.inboxCur === "string" && shared.inboxCur && targetIds.includes(shared.inboxCur)) {
         const latest = autoData.inbox?.convs?.find((c) => c.id === shared.inboxCur);
         if (latest) {
           const latestUnread = latest.unread || 0;
@@ -653,7 +656,11 @@ duomuApp.register(function* (shared) {
         shared.inboxDetail = { ...shared.inboxDetail, conv: { ...shared.inboxDetail.conv, unread: 0, at_me: false } };
         shared.inboxUnread = null;
       }
-      shared.inboxList.queueReadAll(convs, () => commitReadAll({ silentDoneToast: true }), {
+      shared.inboxList.queueReadAll(convs, ({ ids: targetIds, if_current_by_id } = {}) => commitReadAll({
+        silentDoneToast: true,
+        ids: Array.isArray(targetIds) ? targetIds : ids,
+        ifCurrentById: if_current_by_id || null,
+      }), {
         getText: () => globalThis.DuomuI18n?.t("inbox.readAllDone", { n: convs.length }) ?? `${convs.length} 个会话已读`,
         onUndo: () => {
           if (prevDetail && typeof shared.inboxDetail === "object" && shared.inboxDetail?.conv?.id === prevDetail.conv.id) {

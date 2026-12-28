@@ -28,14 +28,15 @@ var (
 
 func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		IDs       []string           `json:"ids"`
-		IfCurrent *inboxReadPosition `json:"if_current"`
+		IDs           []string                     `json:"ids"`
+		IfCurrent     *inboxReadPosition           `json:"if_current"`
+		IfCurrentByID map[string]inboxReadPosition `json:"if_current_by_id"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	if body.IfCurrent == nil {
-		s.inboxReadAll(w, r, body.IDs)
+		s.inboxReadAll(w, r, body.IDs, body.IfCurrentByID)
 		return
 	}
 	if len(body.IDs) != 1 {
@@ -376,7 +377,7 @@ type pendingDocReadTask struct {
 	pending map[string][]string
 }
 
-func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []string) {
+func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []string, ifCurrentByID map[string]inboxReadPosition) {
 	seen := make(map[string]struct{}, len(ids))
 	var docTasks []pendingDocReadTask
 	exts := map[string]struct{}{}
@@ -387,18 +388,27 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 	byExtTargets := map[string]map[string]extproto.ReadTarget{}
 	byExtPending := map[string]map[string]pendingMarkRead{}
 
-	n, localFailed := 0, 0
+	n, skipped, localFailed := 0, 0, 0
 	for _, id := range ids {
 		if _, dup := seen[id]; dup {
 			continue
 		}
 		seen[id] = struct{}{}
+		var ifCurrent *inboxReadPosition
+		if pos, ok := ifCurrentByID[id]; ok {
+			p := pos
+			ifCurrent = &p
+		}
 		if c, ok := s.ext.store.conv(id); ok && c.Kind == "doc" {
 			if !s.ext.showLarkDoc(c) {
 				continue
 			}
-			pending, err := s.prepareLarkDocRead(c, nil)
+			pending, err := s.prepareLarkDocRead(c, ifCurrent)
 			if err != nil {
+				if errors.Is(err, errInboxReadChanged) || errors.Is(err, errInboxAlreadyRead) {
+					skipped++
+					continue
+				}
 				log.Printf("inbox: mark document read: %v", err)
 				localFailed++
 				continue
@@ -409,8 +419,12 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 			}
 			continue
 		}
-		plan, ok := s.ext.store.markConvRead(id)
+		plan, ok, err := s.ext.store.markConvReadIfCurrent(id, ifCurrent)
 		if !ok {
+			if errors.Is(err, errInboxReadChanged) || errors.Is(err, errInboxAlreadyRead) {
+				skipped++
+				continue
+			}
 			localFailed++
 			continue
 		}
@@ -530,11 +544,15 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{
+	resp := map[string]int{
 		"read":       n,
 		"synced":     synced,
 		"local_only": localOnly,
-	})
+	}
+	if skipped > 0 {
+		resp["skipped"] = skipped
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) syncLarkDocsRead(ctx context.Context, tasks []pendingDocReadTask) (synced, failed int) {

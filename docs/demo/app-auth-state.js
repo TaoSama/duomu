@@ -714,7 +714,10 @@ duomuApp.register(function* (shared) {
       // A failed startup settings read may have coincided with the restart;
       // retry once the event stream is back. The loader coalesces requests and
       // becomes a no-op after a successful read.
-      if (shared.taskAuthenticated) shared.refreshMobileQuickview?.();
+      if (shared.taskAuthenticated) {
+        shared.refreshMobileQuickview?.();
+        if (typeof shared.syncMobile5Tab === "function") shared.syncMobile5Tab();
+      }
     };
     ev.onerror = async () => {
       if (!current()) return;

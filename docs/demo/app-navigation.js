@@ -264,6 +264,7 @@ duomuApp.register(function* (shared) {
     if (settingsHash !== h) replaceHash(h = settingsHash);
     navHash = normHash(h);
     navTrail.set(navCur, navHash);
+    if (typeof shared.syncMobileDrawerForRoute === "function") shared.syncMobileDrawerForRoute(navHash);
     const inboxMenu = history.state?.inboxMenu;
     if (inboxMenu && shared.inboxLark.consumedForward(inboxMenu) && (0, shared.skipConsumedStep)(prevIdx)) return;
     (0, shared.closeRouteOverlays)(history.state?.overlays);

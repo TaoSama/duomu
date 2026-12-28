@@ -367,9 +367,19 @@
 .th-state-err { color: var(--danger); }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .tm-form .seg.tm-mode { width: 100%; height: auto; min-height: 44px; flex-wrap: wrap; padding: 3px; }
+  .tm-form .seg.tm-mode button { flex: 1 1 calc(33.333% - 4px); min-width: 44px; min-height: 44px; height: auto; padding: 0 8px; justify-content: center; }
+  .tm-form .tm-days button { min-width: 44px; width: 44px; height: 44px; }
+  .tm-form .tm-submit-group .btn.small,
+  .tm-form .tm-add-clock,
+  .tm-form .chip-btn,
+  .tm-form .pick:not(.chip),
+  .tm-form input:where(:not([type=checkbox], [type=radio])) { min-height: 44px; height: auto; }
+  .tm-form .tm-submit-group .btn.small { min-width: 64px; padding: 0 16px; }
+  .tm-form .tm-clock-rm { width: 44px; height: 44px; }
   .tm-days-wrap { gap: 4px; }
-  .tm-days-wrap .tm-days { gap: 3px; }
-  .tm-days-wrap .chip-btn { padding: 0 8px; }
+  .tm-days-wrap .tm-days { gap: 4px; }
+  .tm-days-wrap .chip-btn { padding: 0 10px; }
   .tm-field, .form .tm-text { flex-direction: column; gap: 6px; }
   .tm-lab { width: auto; line-height: calc(var(--lh-ui) - 0.1); }
   .tm-text .tm-lab { padding-top: 0; }

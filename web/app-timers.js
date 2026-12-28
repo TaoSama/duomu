@@ -602,6 +602,7 @@ duomuApp.register(function* (shared) {
       shared.autoData.timers = { ...shared.autoData.timers, timers: nextList, summary: counts };
       const body = (0, shared.$)("#auto-body");
       if (body) body._sig = "";
+      if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
     }
     return patchTimersList(nextList);
   }
