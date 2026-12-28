@@ -94,7 +94,7 @@ test("topic chips show color dots and no permanent 全部 pill; the expanded lis
   assert.doesNotMatch(doneRow, />已完成</, "done row omits redundant 已完成 status label");
   assert.match(open, /只看「任务浮层」· 1 条/);
   assert.match(open, /ptx-bar-note[^>]*><span class="ptx-bar-note-main"><span class="pt-dot"/);
-  assert.match(open, /ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="任务浮层">在面板里读<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="任务浮层">[\s\S]*?标记已完成[\s\S]*?<\/button><\/span>/);
+  assert.match(open, /ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="任务浮层">在面板里读<\/button><button type="button" class="pt-link" data-scope-sheet-open="topic:任务浮层">配置<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="任务浮层">[\s\S]*?标记已完成[\s\S]*?<\/button><\/span>/);
   assert.match(open, /<button type="button" class="pt-row-act" data-pt-close="任务浮层"[^>]*aria-label="标记已完成 任务浮层">/);
   assert.match(open, /<button type="button" class="pt-row-act" data-pt-reopen="方向评审"[^>]*aria-label="重新打开 方向评审">/);
   assert.doesNotMatch(open, /看全部/);

@@ -425,7 +425,8 @@
       }
       const action = t.scheduled || t.state === "done" ? "data-pt-open" : "data-ptx-filter";
       const preview = t.scheduled ? "" : `<span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span>`;
-      return `<div class="pt-row-wrap"><button type="button" class="pt-row${isCur ? " is-active" : ""}" ${action}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span>${preview}</span>${tail}</button>${act}</div>`;
+      const cfg = `<button type="button" class="btn small pt-row-cfg" data-scope-sheet-open="topic:${esc(t.name)}" title="${esc(tx("topic.configAria", "配置话题 {name}", { name: t.name }))}" aria-label="${esc(tx("topic.configAria", "配置话题 {name}", { name: t.name }))}">${esc(tx("topic.config", "配置"))}</button>`;
+      return `<div class="pt-row-wrap"><button type="button" class="pt-row${isCur ? " is-active" : ""}" ${action}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span>${preview}</span>${tail}</button>${cfg}${act}</div>`;
     };
     const waitCount = act.filter((x) => x.state === "pending").length;
     const workCount = act.filter((x) => x.state === "doing").length;
@@ -439,10 +440,11 @@
   }
   function topicsTabHTML(topics, opts, esc) {
     const body = topicListHTML(topics, opts, esc);
+    const manage = `<button type="button" class="tp-more" data-scope-manage-all>${esc(tx("scopes.manageAll", "管理全部项目与话题"))}</button>`;
     if (!body) {
-      return `<div class="tp-empty">${esc(tx("topic.listEmpty", "还没有话题"))}<span>${esc(tx("topic.listEmptySub", "和 Duomu 聊起的事情会按话题整理在这里。"))}</span></div>`;
+      return `<div class="tp-empty">${esc(tx("topic.listEmpty", "还没有话题"))}<span>${esc(tx("topic.listEmptySub", "和 Duomu 聊起的事情会按话题整理在这里。"))}</span></div>${manage}`;
     }
-    return `<div class="ptt">${body}</div>`;
+    return `<div class="ptt">${body}</div>${manage}`;
   }
   function barHTML(topics, { filter = "", open = false, washes = true, shown = 0, formatTime = null, nowMs = null }, esc) {
     if (!topics.size) return "";
@@ -464,7 +466,8 @@
         noteClose = `<button type="button" class="pt-link pt-close-link" data-pt-close="${esc(t.name)}"><span class="ico" aria-hidden="true">${icon("circle-check")}</span><span>${esc(tx("topic.markDone", "标记已完成"))}</span></button>`;
       }
     }
-    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button>${noteClose}</span></div>` : "";
+    const noteCfg = t ? `<button type="button" class="pt-link" data-scope-sheet-open="topic:${esc(t.name)}">${esc(tx("topic.config", "配置"))}</button>` : "";
+    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button>${noteCfg}${noteClose}</span></div>` : "";
     const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${topicListHTML(topics, { filter, formatTime, nowMs }, esc)}</div>` : "";
     const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
     const moreAria = esc(tx("topic.allTopicsAria", "全部话题（共 {n} 个）", { n: topics.size }));

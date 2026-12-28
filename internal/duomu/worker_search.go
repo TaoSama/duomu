@@ -142,12 +142,28 @@ func workerSearchMatchesStatus(filter string, w Worker, hasHistoryID bool) bool 
 }
 
 func (s *Server) searchWorkerTasks(q string, mode workerSearchMode, statusFilter string) []WorkerSearchHit {
+	return s.searchWorkerTasksFiltered(q, mode, statusFilter, "", false)
+}
+
+func (s *Server) searchWorkerTasksFiltered(q string, mode workerSearchMode, statusFilter, project string, strict bool) []WorkerSearchHit {
+	strictProject := ""
+	if strict {
+		strictProject = normalizeProjectName(project)
+	}
 	s.sup.mu.Lock()
+	var projResolver searchProjectResolver
+	if strictProject != "" {
+		projResolver = s.sup.snapshotSearchProjectResolverLocked()
+	}
 	var candidates []Worker
 	for _, worker := range s.sup.st.Workers {
-		if worker.searchableTask() {
-			candidates = append(candidates, *s.sup.snapshotWorkerLocked(worker))
+		if !worker.searchableTask() {
+			continue
 		}
+		if strictProject != "" && !strings.EqualFold(projResolver.forWorker(worker), strictProject) {
+			continue
+		}
+		candidates = append(candidates, *s.sup.snapshotWorkerLocked(worker))
 	}
 	s.sup.mu.Unlock()
 

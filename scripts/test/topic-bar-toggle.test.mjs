@@ -74,7 +74,7 @@ test("topic bar filtered state adds has-filter, trailing ×, clear aria-label, a
   const doneRow = html.match(/<button type="button" class="pt-row" data-pt-open="决策选项交互"[\s\S]*?<\/button>/)?.[0] || "";
   assert.match(doneRow, /<span class="pt-row-tail"><time class="tp-time pt-row-time" datetime="2026-12-07T18:23:00\+08:00">[^<]+<\/time><\/span>/);
   assert.doesNotMatch(doneRow, /pt-cue|已完成/, "done row shows completion time instead of redundant 已完成 label");
-  assert.match(html, /class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="新版话题排查">在面板里读<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="新版话题排查">[\s\S]*?标记已完成[\s\S]*?<\/button><\/span>/);
+  assert.match(html, /class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="新版话题排查">在面板里读<\/button><button type="button" class="pt-link" data-scope-sheet-open="topic:新版话题排查">配置<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="新版话题排查">[\s\S]*?标记已完成[\s\S]*?<\/button><\/span>/);
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="新版话题排查"[^>]*aria-label="标记已完成 新版话题排查">/);
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-reopen="决策选项交互"[^>]*aria-label="重新打开 决策选项交互">/);
   assert.doesNotMatch(html, /看全部/);
@@ -117,7 +117,7 @@ test("topic bar English locale renders complete bilingual copy with zero CJK res
   const doneRowEn = html.match(/<button type="button" class="pt-row" data-pt-open="Gamma"[\s\S]*?<\/button>/)?.[0] || "";
   assert.match(doneRowEn, /<time class="tp-time pt-row-time" datetime="2026-12-07T18:10:00Z">[^<]+<\/time>/);
   assert.doesNotMatch(doneRowEn, />Done</, "English done row omits redundant Done status label");
-  assert.match(html, /class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="Alpha">Read in panel<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="Alpha">[\s\S]*?Mark done[\s\S]*?<\/button><\/span>/);
+  assert.match(html, /class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="Alpha">Read in panel<\/button><button type="button" class="pt-link" data-scope-sheet-open="topic:Alpha">Config<\/button><button type="button" class="pt-link pt-close-link" data-pt-close="Alpha">[\s\S]*?Mark done[\s\S]*?<\/button><\/span>/);
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-reopen="Gamma"[^>]*aria-label="Reopen Gamma">/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/, "English barHTML must contain zero CJK characters");
 });

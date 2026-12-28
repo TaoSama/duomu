@@ -290,7 +290,51 @@ duomuApp.register(function* (shared) {
     if (mode !== "pop" || positionFrame) return;
     positionFrame = requestAnimationFrame(position);
   }
+  function renderAutoRecallPop(details) {
+    const hitsHTML = (details.hits || []).map((h) => `<li class="mem-cite-hit"><span class="mem-cite-hit-path" title="memory/${esc(h.path)}">memory/${esc(h.path)}</span><span class="mem-cite-hit-tag">${esc(h.tag)}</span></li>`).join("");
+    const cfgBtn = details.project
+      ? `<button type="button" class="mem-cite-pop-link" data-auto-recall-config="${esc(details.project)}"><span>${esc(tx("memCite.projectConfig", "项目配置"))}</span>${icon("arrow-up-right")}</button>`
+      : "";
+    const openBtn = details.firstPath
+      ? `<button type="button" class="mem-cite-pop-link" data-auto-recall-open="${esc(details.firstPath)}"><span>${esc(tx("memCite.openFull", "查看完整记忆"))}</span>${icon("arrow-up-right")}</button>`
+      : "";
+    scroll.innerHTML = `<div class="mem-cite-pop-head"><span class="mem-cite-pop-src">${icon("book-open")}<span>${esc(details.title)}</span></span></div>
+      <div class="mem-cite-pop-path" title="${esc(details.scopeLine)}">${esc(details.scopeLine)}</div>
+      ${hitsHTML ? `<ul class="mem-cite-hits">${hitsHTML}</ul>` : ""}
+      ${details.excerpt ? `<p class="mem-cite-pop-excerpt">${esc(details.excerpt)}</p>` : ""}
+      <div class="mem-cite-pop-foot"><span class="mem-cite-pop-foot-acts">${cfgBtn}${openBtn}</span></div>`;
+  }
+  function fillAutoRecallSheet(details) {
+    sheet.querySelector("h3").textContent = details.title;
+    const body = sheet.querySelector(".sheet-body");
+    const hitsHTML = (details.hits || []).map((h) => `<li class="mem-cite-hit"><span class="mem-cite-hit-path">memory/${esc(h.path)}</span><span class="mem-cite-hit-tag">${esc(h.tag)}</span></li>`).join("");
+    const cfgBtn = details.project
+      ? `<button type="button" class="btn small" data-auto-recall-config="${esc(details.project)}">${esc(tx("memCite.projectConfig", "项目配置"))}</button>`
+      : "";
+    const openBtn = details.firstPath
+      ? `<button type="button" class="btn small ghost" data-auto-recall-open="${esc(details.firstPath)}">${esc(tx("memCite.openFull", "查看完整记忆"))}</button>`
+      : "";
+    body.innerHTML = `<div class="mem-cite-pop-path" title="${esc(details.scopeLine)}">${esc(details.scopeLine)}</div>
+      ${hitsHTML ? `<ul class="mem-cite-hits">${hitsHTML}</ul>` : ""}
+      ${details.excerpt ? `<p class="mem-cite-pop-excerpt">${esc(details.excerpt)}</p>` : ""}
+      ${(cfgBtn || openBtn) ? `<div class="mem-cite-pop-foot"><span class="mem-cite-pop-foot-acts">${cfgBtn}${openBtn}</span></div>` : ""}`;
+  }
   function openPop(button, pin, focus = false) {
+    const autoId = button.dataset?.autoRecallEntry;
+    if (autoId) {
+      const details = shared.autoRecallDetailsForEntry?.(autoId);
+      if (!details) return;
+      if (mode === "sheet") closeSheet();
+      if (active && active !== button) closePop();
+      active = button; mode = "pop"; pinned = pin;
+      button.setAttribute("aria-expanded", "true");
+      button.setAttribute("aria-controls", pop.id);
+      renderAutoRecallPop(details);
+      pop.hidden = false;
+      position();
+      if (focus) pop.focus({ preventScroll: true });
+      return;
+    }
     const citation = fromButton(button);
     if (!citation) return;
     if (mode === "sheet") closeSheet();
@@ -328,6 +372,19 @@ duomuApp.register(function* (shared) {
     if (refocus && button?.isConnected) button.focus({ preventScroll: true });
   }
   function openSheet(button) {
+    const autoId = button.dataset?.autoRecallEntry;
+    if (autoId) {
+      const details = shared.autoRecallDetailsForEntry?.(autoId);
+      if (!details) return;
+      closePop();
+      if (sheet.open) closeSheet();
+      sheetButton = button; active = button; mode = "sheet"; pinned = true;
+      button.setAttribute("aria-expanded", "true");
+      button.setAttribute("aria-controls", sheet.id);
+      fillAutoRecallSheet(details);
+      sheet.showModal();
+      return;
+    }
     const citation = fromButton(button);
     if (!citation) return;
     closePop();
@@ -336,11 +393,29 @@ duomuApp.register(function* (shared) {
     sheetButton = button; active = button; mode = "sheet"; pinned = true;
     button.setAttribute("aria-expanded", "true");
     button.setAttribute("aria-controls", sheet.id);
+    sheet.querySelector(".sheet-body").innerHTML = `<div class="mem-cite-pop-path"></div><p class="mem-cite-pop-excerpt"></p>`;
     fillSheet(d);
     sheet.showModal();
     void loadDetail(citation, button);
   }
   document.addEventListener("click", (event) => {
+    const autoCfg = event.target.closest?.("[data-auto-recall-config]");
+    if (autoCfg) {
+      const proj = autoCfg.dataset.autoRecallConfig;
+      const opener = active;
+      closePop();
+      closeSheet();
+      if (proj) shared.openScopeSheet?.(`project:${proj.toLowerCase()}`, opener);
+      return;
+    }
+    const autoOpen = event.target.closest?.("[data-auto-recall-open]");
+    if (autoOpen) {
+      const rel = autoOpen.dataset.autoRecallOpen;
+      closePop();
+      closeSheet();
+      if (rel) (0, shared.openTaskFile)(rel);
+      return;
+    }
     const button = event.target.closest?.(".mem-cite");
     if (button) {
       event.preventDefault();

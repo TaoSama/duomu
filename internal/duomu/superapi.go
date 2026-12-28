@@ -92,6 +92,11 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/watches/{id}/delete", s.superDeleteWatch)
 	api("GET /api/super/settings", s.superSettings)
 	api("POST /api/super/settings", s.superSaveSettings)
+	api("GET /api/super/project-scopes", s.superProjectScopes)
+	api("POST /api/super/project-scopes", s.superSaveProjectScope)
+	api("POST /api/super/project-scopes/delete", s.superDeleteProjectScope)
+	api("GET /api/super/project-scopes/note", s.superProjectScopeNote)
+	api("POST /api/super/project-scopes/note", s.superSaveProjectScopeNote)
 	api("GET /api/super/command-families", s.superCommandFamilies)
 	api("POST /api/super/command-families/delete", s.superCommandFamilyDelete)
 	api("GET /api/super/prompt-history", s.superPromptHistoryGet)
@@ -321,10 +326,14 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 		result SearchResult
 		err    error
 	)
+	project := strings.TrimSpace(query.Get("project"))
+	strictRaw := strings.ToLower(strings.TrimSpace(query.Get("strict_project_scope")))
+	strict := strictRaw == "1" || strictRaw == "true"
+	opts := searchOptions{Project: project, StrictProjectScope: strict}
 	if strings.TrimSpace(q) == "" && browse && normalizeSearchScope(scope) == searchScopeChat {
-		result, err = s.sup.BrowseChat(thread, limit, cursor)
+		result, err = s.sup.BrowseChatWithOptions(thread, limit, cursor, opts)
 	} else {
-		result, err = s.sup.SearchScoped(thread, q, limit, scope, cursor)
+		result, err = s.sup.SearchScopedWithOptions(thread, q, limit, scope, cursor, opts)
 	}
 	if err != nil {
 		log.Printf("search: %v", err)
@@ -335,13 +344,13 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 		taskStatus := query.Get("task_status")
 		switch {
 		case query.Has("task_q"):
-			result.Workers = s.searchWorkerTasks(query.Get("task_q"), workerSearchQuery, taskStatus)
+			result.Workers = s.searchWorkerTasksFiltered(query.Get("task_q"), workerSearchQuery, taskStatus, project, strict)
 		case result.Query != "":
-			result.Workers = s.searchWorkerTasks(result.Query, workerSearchQuery, taskStatus)
+			result.Workers = s.searchWorkerTasksFiltered(result.Query, workerSearchQuery, taskStatus, project, strict)
 		case browse:
-			result.Workers = s.searchWorkerTasks("", workerSearchBrowse, taskStatus)
+			result.Workers = s.searchWorkerTasksFiltered("", workerSearchBrowse, taskStatus, project, strict)
 		default:
-			result.Workers = s.searchWorkerTasks("", workerSearchLegacyOnly, taskStatus)
+			result.Workers = s.searchWorkerTasksFiltered("", workerSearchLegacyOnly, taskStatus, project, strict)
 		}
 	}
 	writeJSON(w, 200, result)

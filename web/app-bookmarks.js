@@ -560,8 +560,9 @@ duomuApp.register(function* (shared) {
     const rail = taskPanel?.querySelector(".bm-tab-rail");
     const seg = rail?.querySelector(".seg");
     if (!seg || !seg.clientWidth) return;
-    const max = seg.scrollWidth - seg.clientWidth;
-    rail.toggleAttribute("data-overflow", max > 4);
+    const rawMax = seg.scrollWidth - seg.clientWidth;
+    rail.toggleAttribute("data-overflow", rawMax > 4);
+    const max = Math.max(0, seg.scrollWidth - seg.clientWidth);
     if (reveal) {
       const on = seg.querySelector("button.on");
       if (on) {
@@ -569,8 +570,11 @@ duomuApp.register(function* (shared) {
         const padL = parseFloat(cs.paddingLeft) || 0;
         const padR = parseFloat(cs.paddingRight) || 0;
         const v = seg.getBoundingClientRect(), r = on.getBoundingClientRect();
-        if (r.right + padR > v.right) seg.scrollLeft += (r.right + padR - v.right);
-        else if (r.left - padL < v.left) seg.scrollLeft += (r.left - padL - v.left);
+        if (r.right + padR > v.right) {
+          seg.scrollLeft = Math.min(max, Math.ceil(seg.scrollLeft + (r.right + padR - v.right)));
+        } else if (r.left - padL < v.left) {
+          seg.scrollLeft = Math.max(0, Math.floor(seg.scrollLeft + (r.left - padL - v.left)));
+        }
       }
     }
     const back = seg.scrollLeft > 4;
@@ -619,6 +623,9 @@ duomuApp.register(function* (shared) {
     if (typeof ResizeObserver === "function") {
       new ResizeObserver(() => syncTabRail()).observe(taskPanel);
     }
+    globalThis.DuomuI18n?.onChange?.(() => {
+      requestAnimationFrame(() => syncTabRail({ reveal: true }));
+    });
     taskPanel.addEventListener("click", (ev) => {
       const arrow = ev.target.closest?.("[data-bm-tabs-arrow]");
       if (arrow) {

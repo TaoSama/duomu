@@ -1,0 +1,593 @@
+/* Project & Topic Standing Instructions, Direct Note & Strict Isolation UI */
+
+/* ── Settings → Projects & Topics (2-column desktop, 1-column narrow) ── */
+#scopes-settings-body .scopes-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (min-width: 1080px) {
+  #scopes-settings-body .scopes-grid {
+    grid-template-columns: 340px minmax(0, 1fr);
+  }
+}
+
+.scopes-list-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.scopes-editor-col {
+  min-width: 0;
+}
+
+.scopes-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t-meta);
+}
+
+.scopes-group-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.scopes-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.scopes-item:last-child {
+  border-bottom: 0;
+}
+
+.scopes-item:hover {
+  background: var(--bg-2);
+}
+
+.scopes-item.is-active {
+  background: color-mix(in srgb, var(--fg) 7%, var(--bg));
+  box-shadow: inset 3px 0 0 var(--fg);
+}
+
+.scopes-item-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--t-icon);
+}
+
+.scopes-item-ico svg {
+  width: 15px;
+  height: 15px;
+}
+
+.scopes-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scopes-item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.scopes-item-name {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scopes-item-sub {
+  font-size: 12px;
+  color: var(--t-meta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scopes-item-tags {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scopes-lock-ico,
+.proj-lock-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--t-icon);
+  opacity: 0.85;
+}
+
+.scopes-lock-ico svg,
+.proj-lock-ico svg {
+  width: 11px;
+  height: 11px;
+}
+
+.proj-lock-ico {
+  margin-left: 4px;
+}
+
+.scopes-editor-card {
+  padding: 18px 20px;
+}
+
+.scopes-editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+
+.scopes-editor-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--fg);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scopes-inherit-note {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--t-secondary);
+}
+
+.scopes-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.scopes-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scopes-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.scopes-field label,
+.scopes-field-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.scopes-byte-counter {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--t-meta);
+}
+
+.scopes-byte-counter.is-over {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.scopes-form input[type="text"],
+.scopes-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.scopes-form textarea {
+  min-height: 136px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.scopes-form input[type="text"]:focus,
+.scopes-form textarea:focus {
+  outline: none;
+  border-color: var(--fg);
+}
+
+.scopes-field-err {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.scopes-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-2);
+}
+
+.scopes-pref-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.scopes-pref-copy strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.scopes-pref-copy span {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--t-secondary);
+}
+
+.scopes-note-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-2);
+}
+
+.scopes-note-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scopes-note-path {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--fg);
+}
+
+.scopes-note-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--t-secondary);
+}
+
+.scopes-note-status.is-warn {
+  color: var(--attn);
+}
+
+.scopes-note-preview {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--t-secondary);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.scopes-note-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scopes-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.scopes-form-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.scopes-add-row {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.scopes-add-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+
+/* ── Quick Scope Sheet dialog ── */
+dialog.scope-sheet {
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(86vh, 680px);
+  padding: 0;
+}
+
+dialog.scope-sheet .scope-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+dialog.scope-sheet .scope-sheet-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+dialog.scope-sheet .scope-sheet-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+dialog.scope-sheet .scope-sheet-body {
+  padding: 14px 16px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+dialog.scope-sheet .scopes-form textarea {
+  min-height: 112px;
+}
+
+/* ── Task panel topic row Config button (R2 P2-3: 32px desktop baseline) ── */
+.pt-row-cfg {
+  flex: none;
+  margin-right: 4px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* ── Assistant reply auto-recall citation row ── */
+.msg-recall-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mem-cite-strict-ico {
+  display: inline-flex;
+  align-items: center;
+  color: var(--t-icon);
+}
+
+.mem-cite-strict-ico svg {
+  width: 11px;
+  height: 11px;
+}
+
+.mem-cite-hits {
+  list-style: none;
+  margin: 8px 0 6px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mem-cite-hit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.mem-cite-hit-path {
+  font-family: var(--mono);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-cite-hit-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--t-secondary);
+  font-size: 11px;
+}
+
+.mem-cite-pop-foot-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* ── Global search strict project bar & landing word highlight ── */
+.search-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.search-strict-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.search-strict-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--t-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.search-strict-btn svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.search-strict-btn.on {
+  border-color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 8%, var(--bg));
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.search-strict-btn[aria-disabled="true"],
+.search-strict-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.search-hit-mark {
+  background: color-mix(in srgb, var(--attn) 28%, transparent);
+  color: var(--fg);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* ── Automation → Memory project note status tag ── */
+.mem-note-tag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--bg-3);
+  color: var(--t-secondary);
+  margin-right: 6px;
+}
+
+.mem-note-tag.is-fts {
+  color: var(--attn);
+}
+
+/* ── Touch & mobile viewport rules (44px targets strictly scoped here) ── */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .scopes-editor-card {
+    padding: 14px;
+  }
+
+  .scopes-item {
+    min-height: 44px;
+  }
+
+  .pt-row-cfg {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .search-strict-btn {
+    min-height: 44px;
+  }
+
+  dialog.scope-sheet {
+    width: 100vw;
+    max-width: 100vw;
+    margin: auto 0 0;
+    border-radius: 16px 16px 0 0;
+    max-height: 88vh;
+  }
+}
+
+@media (pointer: coarse) {
+  .scopes-item,
+  .pt-row-cfg,
+  .search-strict-btn {
+    min-height: 44px;
+  }
+}

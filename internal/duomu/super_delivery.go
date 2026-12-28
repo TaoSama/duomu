@@ -242,6 +242,20 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 	if coalescedWatch {
 		fmt.Fprintf(&b, "\n以上 %d 条事件来自同一会话与同一规则，请合并为一条回复或草稿，并统一使用 `--re %s`（本轮共享一次回复上限，不得逐条分别回复）。\n", len(list), anchorID)
 	}
+	if target == routerName && lark.mode == "" && !hasNonLarkExtTrigger(list) {
+		scope, project, queryText := sp.deliveryScopeContext(list, topics)
+		if instBlock := sp.FormatProjectInstructionsBlock(scope, project); instBlock != "" {
+			b.WriteByte('\n')
+			b.WriteString(instBlock)
+		}
+		if recallBlock, recallMeta := sp.BuildAutoRecallBlock(scope, project, queryText); recallBlock != "" {
+			if recallMeta != nil {
+				sp.recordAutoRecall(list, recallMeta)
+			}
+			b.WriteByte('\n')
+			b.WriteString(recallBlock)
+		}
+	}
 	if target == routerName {
 		if coalescedWatch {
 			fmt.Fprintf(&b, "\n%s Reply once for this coalesced watch turn using the single `--re %s` command above. In ordinary Duomu chat, use `%s reply` only for an answer, verified result or decision the human needs. Usually ≤%d characters.", routerReplyGuidance, anchorID, bin, words)

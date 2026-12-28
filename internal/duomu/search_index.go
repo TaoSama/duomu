@@ -89,6 +89,7 @@ type searchDoc struct {
 	Body      string
 	Meta      string
 	RouteJSON string
+	Project   string
 	TS        int64
 	Boost     float64
 	Hash      string
@@ -96,7 +97,7 @@ type searchDoc struct {
 
 func (d searchDoc) withHash() searchDoc {
 	h := sha256.New()
-	for _, s := range []string{d.Kind, d.Title, d.Meta, d.Body, d.RouteJSON} {
+	for _, s := range []string{d.Kind, d.Title, d.Meta, d.Body, d.RouteJSON, d.Project} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
@@ -140,8 +141,8 @@ func upsertSearchDocCounted(ex sqlExecer, d searchDoc) (bool, error) {
 		if existingHash == d.Hash {
 			return false, nil
 		}
-		if _, err := ex.Exec(`UPDATE search_docs SET kind=?, title=?, body=?, meta=?, route_json=?, ts=?, boost=?, hash=? WHERE id=?`,
-			d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.TS, d.Boost, d.Hash, existingID); err != nil {
+		if _, err := ex.Exec(`UPDATE search_docs SET kind=?, title=?, body=?, meta=?, route_json=?, project=?, ts=?, boost=?, hash=? WHERE id=?`,
+			d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.Project, d.TS, d.Boost, d.Hash, existingID); err != nil {
 			return false, err
 		}
 		if existingKind == d.Kind && existingTitle == d.Title && existingMeta == d.Meta && existingBody == d.Body {
@@ -160,8 +161,8 @@ func upsertSearchDocCounted(ex sqlExecer, d searchDoc) (bool, error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	res, err := ex.Exec(`INSERT INTO search_docs(doc_id,kind,title,body,meta,route_json,ts,boost,hash) VALUES(?,?,?,?,?,?,?,?,?)`,
-		d.DocID, d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.TS, d.Boost, d.Hash)
+	res, err := ex.Exec(`INSERT INTO search_docs(doc_id,kind,title,body,meta,route_json,project,ts,boost,hash) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		d.DocID, d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.Project, d.TS, d.Boost, d.Hash)
 	if err != nil {
 		return false, err
 	}
@@ -466,6 +467,7 @@ func searchDocForEntry(e *Entry, pinned map[string]bool) searchDoc {
 		Body:      b.String(),
 		Meta:      meta,
 		RouteJSON: string(route),
+		Project:   projectNameFromCwd(e.Cwd),
 		TS:        e.At.UnixMilli(),
 		Boost:     entryBoost(e, pinned),
 	}.withHash()
@@ -512,6 +514,7 @@ func searchDocForWorker(w *Worker) searchDoc {
 		Body:      body,
 		Meta:      meta,
 		RouteJSON: string(route),
+		Project:   projectNameFromCwd(w.Cwd),
 		TS:        ts.UnixMilli(),
 		Boost:     boost,
 	}.withHash()
@@ -660,6 +663,7 @@ func searchDocForEntryFile(e *Entry, p string) searchDoc {
 		Body:      p,
 		Meta:      p,
 		RouteJSON: string(route),
+		Project:   projectNameFromCwd(e.Cwd),
 		TS:        e.At.UnixMilli(),
 		Boost:     0,
 	}.withHash()
@@ -750,15 +754,20 @@ func (sp *Super) pruneSearchHashesLocked() {
 // searchStateSnapshot is the lock-free view copied under sp.mu so text
 // cleaning, hashing, and SQLite writes never hold sp.mu.
 type searchStateSnapshot struct {
-	entries []Entry
-	workers []Worker
-	threads []Thread
-	pinned  map[string]bool
-	dirty   bool
+	entries  []Entry
+	workers  []Worker
+	threads  []Thread
+	pinned   map[string]bool
+	projects searchProjectResolver
+	dirty    bool
 }
 
 func snapshotSearchStateLocked(sp *Super) searchStateSnapshot {
-	snap := searchStateSnapshot{pinned: sp.pinnedSetLocked(), dirty: sp.dirty}
+	snap := searchStateSnapshot{
+		pinned:   sp.pinnedSetLocked(),
+		projects: sp.snapshotSearchProjectResolverLocked(),
+		dirty:    sp.dirty,
+	}
 	snap.entries = make([]Entry, 0, len(sp.st.Entries))
 	for _, e := range sp.st.Entries {
 		if e != nil {
@@ -922,8 +931,18 @@ func (sp *Super) syncPendingSearchDocs() {
 			if !snap.dirty && existing[docID] != "" {
 				continue
 			}
-			add(searchDocForEntry(e, snap.pinned))
+			proj := snap.projects.forEntry(e)
+			ed := searchDocForEntry(e, snap.pinned)
+			if ed.DocID != "" && proj != "" {
+				ed.Project = proj
+				ed = ed.withHash()
+			}
+			add(ed)
 			for _, fd := range searchDocsForEntryFiles(e) {
+				if proj != "" {
+					fd.Project = proj
+					fd = fd.withHash()
+				}
 				if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
 					latestFiles[fd.DocID] = fd
 				}
@@ -937,7 +956,14 @@ func (sp *Super) syncPendingSearchDocs() {
 			if w.Name == "" || (!snap.dirty && existing["worker:"+w.Name] != "") {
 				continue
 			}
-			add(searchDocForWorker(w))
+			wd := searchDocForWorker(w)
+			if wd.DocID != "" {
+				if proj := snap.projects.forWorker(w); proj != "" {
+					wd.Project = proj
+					wd = wd.withHash()
+				}
+			}
+			add(wd)
 		}
 		for i := range snap.threads {
 			th := &snap.threads[i]
@@ -965,6 +991,10 @@ func (sp *Super) syncPendingSearchDocs() {
 			needed[key] = a
 		}
 		for _, d := range topicDocsFromAggs(needed) {
+			if proj := snap.projects.forTopic(d.Title); proj != "" {
+				d.Project = proj
+				d = d.withHash()
+			}
 			add(d)
 		}
 
@@ -1020,6 +1050,7 @@ func (sp *Super) refreshEntrySearchDoc(id string) {
 			cp = &v
 		}
 		pinned := sp.pinnedSetLocked()
+		projects := sp.snapshotSearchProjectResolverLocked()
 		sp.mu.Unlock()
 		if cp == nil {
 			cp = loadEntryByID(sp.db, id)
@@ -1030,6 +1061,10 @@ func (sp *Super) refreshEntrySearchDoc(id string) {
 		doc := searchDocForEntry(cp, pinned)
 		if doc.DocID == "" {
 			return
+		}
+		if proj := projects.forEntry(cp); proj != "" {
+			doc.Project = proj
+			doc = doc.withHash()
 		}
 		err := indexSearchDocsIfGen(sp.db, gen, []searchDoc{doc})
 		if errors.Is(err, errSearchStaleSnapshot) {
@@ -1115,6 +1150,10 @@ func memoryDocFor(text, rel, routePath, kind string, mtime time.Time) searchDoc 
 	meta := strings.TrimSuffix(rel, ".md")
 	meta = strings.TrimPrefix(meta, "memory/")
 	meta = strings.TrimPrefix(meta, "dreams/")
+	proj := ""
+	if kind == searchKindMemory {
+		proj = projectFromMemoryRoutePath(routePath)
+	}
 	return searchDoc{
 		DocID:     kind + ":" + rel,
 		Kind:      kind,
@@ -1122,6 +1161,7 @@ func memoryDocFor(text, rel, routePath, kind string, mtime time.Time) searchDoc 
 		Body:      text,
 		Meta:      meta,
 		RouteJSON: string(route),
+		Project:   proj,
 		TS:        mtime.UnixMilli(),
 		Boost:     boost,
 	}.withHash()
@@ -1500,19 +1540,20 @@ func (sp *Super) runSearchBackfill() error {
 		startGen := readSearchDeleteGen(sp.db)
 		sp.mu.Lock()
 		pinned := sp.pinnedSetLocked()
+		projects := sp.snapshotSearchProjectResolverLocked()
 		sp.mu.Unlock()
 		aggs := map[string]*topicAgg{}
-		if err := sp.searchBackfillStep("entries", func() error { return sp.backfillEntries(startGen, aggs, pinned) }); errors.Is(err, errSearchStaleSnapshot) {
+		if err := sp.searchBackfillStep("entries", func() error { return sp.backfillEntries(startGen, aggs, pinned, projects) }); errors.Is(err, errSearchStaleSnapshot) {
 			continue
 		} else if err != nil {
 			return fmt.Errorf("entries: %w", err)
 		}
-		if err := sp.searchBackfillStep("workers/topics", func() error { return sp.backfillWorkersAndTopics(startGen, aggs) }); errors.Is(err, errSearchStaleSnapshot) {
+		if err := sp.searchBackfillStep("workers/topics", func() error { return sp.backfillWorkersAndTopics(startGen, aggs, projects) }); errors.Is(err, errSearchStaleSnapshot) {
 			continue
 		} else if err != nil {
 			return fmt.Errorf("workers/topics: %w", err)
 		}
-		if err := sp.searchBackfillStep("topics", func() error { return sp.backfillTopicDocs(startGen, aggs) }); errors.Is(err, errSearchStaleSnapshot) {
+		if err := sp.searchBackfillStep("topics", func() error { return sp.backfillTopicDocs(startGen, aggs, projects) }); errors.Is(err, errSearchStaleSnapshot) {
 			continue
 		} else if err != nil {
 			return fmt.Errorf("topics: %w", err)
@@ -1546,7 +1587,7 @@ func (sp *Super) runSearchBackfill() error {
 	return fmt.Errorf("backfill did not converge after 4 passes")
 }
 
-func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, pinned map[string]bool) error {
+func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, pinned map[string]bool, projects searchProjectResolver) error {
 	last := int64(0)
 	for {
 		if sp.searchStopped() {
@@ -1597,11 +1638,21 @@ func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, 
 			if !searchEntryIndexable(&e) {
 				continue
 			}
-			if err := upsertSearchDoc(tx, searchDocForEntry(&e, pinned)); err != nil {
+			proj := projects.forEntry(&e)
+			ed := searchDocForEntry(&e, pinned)
+			if proj != "" {
+				ed.Project = proj
+				ed = ed.withHash()
+			}
+			if err := upsertSearchDoc(tx, ed); err != nil {
 				tx.Rollback()
 				return err
 			}
 			for _, fd := range searchDocsForEntryFiles(&e) {
+				if proj != "" {
+					fd.Project = proj
+					fd = fd.withHash()
+				}
 				if err := upsertSearchDoc(tx, fd); err != nil {
 					tx.Rollback()
 					return err
@@ -1619,7 +1670,7 @@ func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, 
 	}
 }
 
-func (sp *Super) backfillWorkersAndTopics(expectedGen uint64, aggs map[string]*topicAgg) error {
+func (sp *Super) backfillWorkersAndTopics(expectedGen uint64, aggs map[string]*topicAgg, projects searchProjectResolver) error {
 	var workers []*Worker
 	if err := loadRows(sp.db, `SELECT data FROM workers`, func(w *Worker) {
 		if w.Topic != "" {
@@ -1640,7 +1691,12 @@ func (sp *Super) backfillWorkersAndTopics(expectedGen uint64, aggs map[string]*t
 	docs := make([]searchDoc, 0, len(workers)+len(threads))
 	for _, w := range workers {
 		addTopicAgg(aggs, w.Topic, w.CreatedAt, w.Thread, w.Name)
-		docs = append(docs, searchDocForWorker(w))
+		wd := searchDocForWorker(w)
+		if proj := projects.forWorker(w); proj != "" {
+			wd.Project = proj
+			wd = wd.withHash()
+		}
+		docs = append(docs, wd)
 	}
 	for _, th := range threads {
 		docs = append(docs, searchDocForThread(th))
@@ -1662,8 +1718,14 @@ func (sp *Super) backfillWorkersAndTopics(expectedGen uint64, aggs map[string]*t
 	return nil
 }
 
-func (sp *Super) backfillTopicDocs(expectedGen uint64, aggs map[string]*topicAgg) error {
+func (sp *Super) backfillTopicDocs(expectedGen uint64, aggs map[string]*topicAgg, projects searchProjectResolver) error {
 	docs := topicDocsFromAggs(aggs)
+	for i := range docs {
+		if proj := projects.forTopic(docs[i].Title); proj != "" {
+			docs[i].Project = proj
+			docs[i] = docs[i].withHash()
+		}
+	}
 	for start := 0; start < len(docs); start += 500 {
 		if sp.searchStopped() {
 			return errSearchBackfillStopped

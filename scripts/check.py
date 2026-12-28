@@ -42,6 +42,7 @@ BROWSER_TESTS = (
     "scripts/test/file-reader-rich-markdown-browser.test.mjs",
     "scripts/test/preview-inline-git-diff-browser.test.mjs",
     "scripts/test/boot-logo-loader-browser.test.mjs",
+    "scripts/test/project-scope-browser.test.mjs",
 )
 
 

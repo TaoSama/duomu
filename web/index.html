@@ -42,6 +42,7 @@
   <link rel="stylesheet" href="/app-memory.css">
   <link rel="stylesheet" href="/app-settings.css">
   <link rel="stylesheet" href="/app-unified-settings.css">
+  <link rel="stylesheet" href="/app-project-scope.css">
   <link rel="stylesheet" href="/app-changelog.css">
   <link rel="stylesheet" href="/app-session-states.css">
   <link rel="stylesheet" href="/app-sidebar-git.css">
@@ -219,6 +220,9 @@
             <button data-act="router-restart">强制重启 Duomu</button>
             <button type="button" class="menu-toggle" data-act="crew-strip" role="switch" aria-checked="true"><span data-i18n="collie.menuCrewStrip">顶部显示派出的 Agent</span><span class="menu-switch" aria-hidden="true"></span></button>
             <button data-act="pause" data-i18n="collie.menuPause">暂停投递</button>
+            <hr>
+            <button type="button" data-scope-sheet-open data-i18n="scopes.menuConfig">项目与话题配置</button>
+            <button type="button" data-scope-manage-all data-i18n="scopes.menuManageAll">管理全部项目与话题</button>
             <hr>
             <button data-act="auto" data-i18n="collie.menuAuto">自动化与设置</button>
             <button type="button" id="feedback-menu" data-feedback-open><span data-feedback-icon></span><span data-i18n="feedback.title">反馈问题</span></button>
@@ -644,6 +648,7 @@
 <script src="/app-external-session-tail.js"></script>
 <script src="/app-preferences.js"></script>
 <script src="/app-unified-settings.js"></script>
+<script src="/app-project-scope.js"></script>
 <script src="/app-shortcuts.js"></script>
 <script src="/app-changelog.js"></script>
 <script src="/app-workbench.js"></script>

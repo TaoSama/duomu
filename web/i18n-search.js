@@ -92,4 +92,10 @@ globalThis.DuomuI18n?.add({
     "tsearch.contextStale": ["会话记录已更新，未能重新定位到原命中，请刷新搜索结果", "Session log updated and the original match could not be relocated. Refresh search results."],
     "tsearch.remoteImageBlocked": ["[外部图片已隐藏：{alt}]", "[External image hidden: {alt}]"],
     "tsearch.you": ["你", "You"],
+    "search.strictOnly": ["仅 {project}", "{project} only"],
+    "search.strictAll": ["全部项目", "All projects"],
+    "search.strictNone": ["未选项目", "No project"],
+    "search.strictAria": ["切换严格项目隔离筛选", "Toggle strict project isolation filter"],
+    "search.strictAgentBoundary": ["Agent 会话全文检索暂不按项目隔离", "Agent session full-text search is not project-scoped"],
+    "search.strictActiveHint": ["严格隔离 · 仅显示项目「{project}」内的结果", "Strict isolation · showing results in \"{project}\" only"],
 });

@@ -194,6 +194,7 @@ CREATE TABLE IF NOT EXISTS search_docs (
     body       TEXT NOT NULL DEFAULT '',
     meta       TEXT NOT NULL DEFAULT '',
     route_json TEXT NOT NULL DEFAULT '{}',
+    project    TEXT NOT NULL DEFAULT '',
     ts         INTEGER NOT NULL DEFAULT 0,
     boost      REAL NOT NULL DEFAULT 0,
     hash       TEXT NOT NULL DEFAULT ''
@@ -298,6 +299,10 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateSearchDocsProject(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := purgeRemoteSessionSearchDocs(db); err != nil {
 		log.Printf("search: deferred remote session index purge during openDB (will retry in background): %v", err)
 	}
@@ -356,6 +361,20 @@ func migrateSearchSessionState(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func migrateSearchDocsProject(db *sql.DB) error {
+	var has int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('search_docs') WHERE name='project'`).Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
+		if _, err := db.Exec(`ALTER TABLE search_docs ADD COLUMN project TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS search_docs_project ON search_docs(project) WHERE project != ''`)
+	return err
 }
 
 // purgeRemoteSessionSearchDocs removes any pre-existing remote-machine
@@ -1456,7 +1475,12 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			}
 		}
 	}
+	projResolver := loadSearchProjectResolverTx(tx, st)
 	for _, d := range searchDocsForTopics(st) {
+		if p := projResolver.forTopic(d.Title); p != "" && d.Project != p {
+			d.Project = p
+			d = d.withHash()
+		}
 		indexDoc(d)
 	}
 	for _, t := range st.Triggers {
@@ -1488,7 +1512,14 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 					}
 				}
 			}
-			indexDoc(delta.searchDoc("workers", w.Name, func() searchDoc { return searchDocForWorker(w) }))
+			wd := delta.searchDoc("workers", w.Name, func() searchDoc { return searchDocForWorker(w) })
+			if wd.DocID != "" {
+				if p := projResolver.forWorker(w); p != "" && wd.Project != p {
+					wd.Project = p
+					wd = wd.withHash()
+				}
+			}
+			indexDoc(wd)
 		}
 	}
 	for key, wt := range st.ManagedWorktrees {
@@ -1511,8 +1542,18 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			}
 			if err == nil && e.ID != "" {
 				if searchEntryIndexable(e) {
-					indexDoc(delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) }))
+					proj := projResolver.forEntry(e)
+					ed := delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) })
+					if ed.DocID != "" && proj != "" && ed.Project != proj {
+						ed.Project = proj
+						ed = ed.withHash()
+					}
+					indexDoc(ed)
 					for _, fd := range delta.entryFiles(e) {
+						if proj != "" && fd.Project != proj {
+							fd.Project = proj
+							fd = fd.withHash()
+						}
 						if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
 							latestFiles[fd.DocID] = fd
 						}

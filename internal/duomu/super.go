@@ -248,6 +248,11 @@ type Super struct {
 	worktreeCreating        map[string]int  // machine -> in-flight --worktree creations not yet registered
 	worktreeProcCheck       func(string) ([]int, error)
 	worktreeAfterCreateHook func(worktreeCreateResult) // test hook between node create and Hub registration
+
+	projectScopes  map[string]*ProjectScopeConfig
+	autoRecallMu   sync.Mutex
+	lastAutoRecall *AutoRecallMeta
+	recallByTrig   map[string]*AutoRecallMeta
 }
 
 type screenMark struct {
@@ -289,6 +294,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		bypassRelaunching:         map[string]bool{},
 		bypassRelaunchAt:          map[string]time.Time{},
 		bypassRelaunchAttempts:    map[string]int{},
+		projectScopes:             map[string]*ProjectScopeConfig{},
 	}
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {
@@ -346,6 +352,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	if err := sp.loadWatchRules(); err != nil {
 		return nil, fmt.Errorf("load watch rules: %w", err)
+	}
+	if err := sp.loadProjectScopeConfigs(); err != nil {
+		return nil, fmt.Errorf("load project scope configs: %w", err)
 	}
 	sp.startSearchBackfill()
 	return sp, nil
@@ -548,6 +557,9 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	}
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
 	e.Topic = sp.replyTopicLocked(topic, reID)
+	if isMainThread(thread) {
+		e.AutoRecall = sp.consumeAutoRecallForReply(reID, e.Topic)
+	}
 	pane := ""
 	if (sp.st.Settings.RouterFailover.Enabled || sp.routerFallback.Intent != nil) &&
 		len(sources) != 0 && sources[0] != "" && sp.s != nil && sp.s.herdr != nil &&

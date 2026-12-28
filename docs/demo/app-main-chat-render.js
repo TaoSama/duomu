@@ -630,11 +630,12 @@ duomuApp.register(function* (shared) {
           const bmHTML = e.id && bookmarkBtn ? bookmarkBtn(e.id) : "";
           const rem = e.inbox_reminder;
           const remKey = rem ? (rem.href || "") + "|" + (rem.draft ? 1 : 0) : "";
+          const recallKey = e.auto_recall ? JSON.stringify(e.auto_recall) : "";
           const depKey = "c\0" + renderLang + "\0" + renderTheme + "\0" + todayStr
             + "\0" + (e.id || "") + "\0" + (e.at || "") + "\0" + (e.cwd || "") + "\0" + (e.machine || "")
             + "\0" + (cont ? 1 : 0) + "\0" + (pinned ? 1 : 0)
             + "\0" + qHTML + "\0" + optsHTML + "\0" + workerLinksSig(wLinks) + "\0" + moreHTML + "\0" + bmHTML
-            + "\0" + remKey + "\0" + (e.retry_trigger || "") + "\0" + entryFilesSig(e.files) + "\0" + (e.text || "");
+            + "\0" + remKey + "\0" + recallKey + "\0" + (e.retry_trigger || "") + "\0" + entryFilesSig(e.files) + "\0" + (e.text || "");
           seenTalkKeys.add(rk);
           let cached = talkRowCache.get(rk);
           if (!cached || cached.depKey !== depKey) {
