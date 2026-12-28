@@ -41,8 +41,11 @@ func writeEntry(tx *sql.Tx, e *Entry) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO entries(id,n,at,thread,data) VALUES(?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE entries.data IS NOT excluded.data`, e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(data))
+	tk := topicKey(e.Topic)
+	_, err = tx.Exec(`INSERT INTO entries(id,n,at,thread,data,topic_key) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET data=excluded.data, topic_key=excluded.topic_key
+		WHERE entries.data IS NOT excluded.data OR entries.topic_key IS NOT excluded.topic_key`,
+		e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(data), tk)
 	return err
 }
 
@@ -51,8 +54,11 @@ func writeWorker(tx *sql.Tx, w *Worker) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO workers(name,created_at,data) VALUES(?,?,?)
-		ON CONFLICT(name) DO UPDATE SET data=excluded.data WHERE workers.data IS NOT excluded.data`, w.Name, w.CreatedAt.Unix(), string(data))
+	tk := topicKey(w.Topic)
+	_, err = tx.Exec(`INSERT INTO workers(name,created_at,data,topic_key) VALUES(?,?,?,?)
+		ON CONFLICT(name) DO UPDATE SET data=excluded.data, topic_key=excluded.topic_key
+		WHERE workers.data IS NOT excluded.data OR workers.topic_key IS NOT excluded.topic_key`,
+		w.Name, w.CreatedAt.Unix(), string(data), tk)
 	if err != nil {
 		return err
 	}

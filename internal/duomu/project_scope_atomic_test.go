@@ -682,7 +682,232 @@ func TestRoutineDirtyAndNoopFlushSkipUnrelatedProjectHistoryScans(t *testing.T) 
 				t.Fatalf("query plan = %q, want covering index %q", plan, wantIdx)
 			}
 		}
-		checkPlan(entriesTopicCwdQuery+` AND LOWER(COALESCE(json_extract(data,'$.topic'),'')) IN (?)`, "entries_topic_cwd")
-		checkPlan(workersTopicCwdQuery+` AND LOWER(COALESCE(json_extract(data,'$.topic'),'')) IN (?)`, "workers_topic_cwd")
+		checkPlan(entriesTopicCwdQuery+` AND `+topicKeySQLExpr+` IN (?)`, "entries_topic_cwd")
+		checkPlan(workersTopicCwdQuery+` AND `+topicKeySQLExpr+` IN (?)`, "workers_topic_cwd")
+	})
+}
+
+func TestSharedFileFlushKeepsNewerOtherTopicSource(t *testing.T) {
+	sp, db, _ := newPendingTestEnv(t)
+	must(t, sp.initStateSaveVersions())
+	now := time.Now().Truncate(time.Second)
+	mk := func(id, topic string, at time.Time) *Entry {
+		return &Entry{
+			ID:     id,
+			Topic:  topic,
+			Thread: mainThread,
+			Role:   "collie",
+			Text:   "deliverable",
+			Cwd:    "/work/" + topic,
+			At:     at,
+			Files:  []replyFile{{Path: "/reports/independent.md"}},
+		}
+	}
+	olderAlpha := mk("e10", "alpha", now.Add(-time.Hour))
+	newerBeta := mk("e11", "beta", now)
+	alphaTextOnly := mk("e12", "alpha", now)
+	alphaTextOnly.Files = nil
+
+	sp.mu.Lock()
+	sp.st.Entries = []*Entry{olderAlpha, newerBeta, alphaTextOnly}
+	sp.mu.Unlock()
+
+	for i := 0; i < 2; i++ {
+		sp.mu.Lock()
+		if i == 1 {
+			alphaTextOnly.Text = "edited"
+		}
+		sp.changed()
+		err := sp.flushLocked()
+		sp.mu.Unlock()
+		must(t, err)
+
+		var proj, route string
+		must(t, db.QueryRow(`SELECT project, route_json FROM search_docs WHERE doc_id='file:/reports/independent.md'`).Scan(&proj, &route))
+		hits, err := sp.SearchScopedWithOptions(mainThread, "independent", 10, searchScopeFile, "", searchOptions{
+			Project:            "alpha",
+			StrictProjectScope: true,
+		})
+		must(t, err)
+		if proj != "beta" || !strings.Contains(route, `"e11"`) || len(hits.Results) != 0 {
+			t.Fatalf("flush %d: shared file regressed to proj=%q route=%s alphaHits=%d (want beta / e11 / 0)", i, proj, route, len(hits.Results))
+		}
+	}
+}
+
+func TestUnicodeTopicHistoryResolvesColdEntriesWorkersAndMigration(t *testing.T) {
+	t.Run("cold_entry_conflict", func(t *testing.T) {
+		sp, db, _ := newPendingTestEnv(t)
+		now := time.Now().Truncate(time.Second)
+		tx, err := db.Begin()
+		must(t, err)
+		defer tx.Rollback()
+		must(t, writeEntry(tx, &Entry{
+			ID:     "e90",
+			Topic:  "Équipe",
+			Role:   "user",
+			Thread: mainThread,
+			Cwd:    "/work/beta",
+			At:     now.Add(-time.Hour),
+		}))
+		must(t, tx.Commit())
+
+		sp.mu.Lock()
+		sp.st.Entries = []*Entry{
+			{ID: "e91", Topic: "Équipe", Role: "user", Thread: mainThread, Cwd: "/work/alpha", At: now},
+			{ID: "e92", Topic: "Équipe", Role: "collie", Thread: mainThread, At: now, Files: []replyFile{{Path: "/reports/unicode-entry.md"}}},
+		}
+		sp.changed()
+		err = sp.flushLocked()
+		sp.mu.Unlock()
+		must(t, err)
+
+		var proj string
+		must(t, db.QueryRow(`SELECT project FROM search_docs WHERE doc_id='file:/reports/unicode-entry.md'`).Scan(&proj))
+		hits, err := sp.SearchScopedWithOptions(mainThread, "unicode-entry", 10, searchScopeFile, "", searchOptions{
+			Project:            "alpha",
+			StrictProjectScope: true,
+		})
+		must(t, err)
+		if proj != "" || len(hits.Results) != 0 {
+			t.Fatalf("unicode cold entry conflict leaked: proj=%q alphaHits=%d, want empty / 0", proj, len(hits.Results))
+		}
+	})
+
+	t.Run("cold_worker_conflict", func(t *testing.T) {
+		sp, db, _ := newPendingTestEnv(t)
+		now := time.Now().Truncate(time.Second)
+		tx, err := db.Begin()
+		must(t, err)
+		defer tx.Rollback()
+		must(t, writeWorker(tx, &Worker{
+			Name:      "w-unicode-beta",
+			Topic:     "Équipe",
+			Thread:    mainThread,
+			Cwd:       "/work/beta",
+			Status:    "done",
+			CreatedAt: now.Add(-time.Hour),
+		}))
+		must(t, tx.Commit())
+
+		sp.mu.Lock()
+		sp.st.Entries = []*Entry{
+			{ID: "e93", Topic: "équipe", Role: "user", Thread: mainThread, Cwd: "/work/alpha", At: now},
+			{ID: "e94", Topic: "Équipe", Role: "collie", Thread: mainThread, At: now, Files: []replyFile{{Path: "/reports/unicode-worker.md"}}},
+		}
+		sp.changed()
+		err = sp.flushLocked()
+		sp.mu.Unlock()
+		must(t, err)
+
+		var proj string
+		must(t, db.QueryRow(`SELECT project FROM search_docs WHERE doc_id='file:/reports/unicode-worker.md'`).Scan(&proj))
+		hits, err := sp.SearchScopedWithOptions(mainThread, "unicode-worker", 10, searchScopeFile, "", searchOptions{
+			Project:            "alpha",
+			StrictProjectScope: true,
+		})
+		must(t, err)
+		if proj != "" || len(hits.Results) != 0 {
+			t.Fatalf("unicode cold worker conflict leaked: proj=%q alphaHits=%d, want empty / 0", proj, len(hits.Results))
+		}
+	})
+
+	t.Run("legacy_db_upgrade_migrates_unicode_topic_key", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "legacy-unicode.db")
+		rawDB, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+		must(t, err)
+		// Create legacy entries & workers tables without topic_key column.
+		_, err = rawDB.Exec(`
+			CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+			CREATE TABLE workers (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
+			CREATE TABLE entries (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
+			INSERT INTO entries(id,n,at,thread,data) VALUES('e-leg',1,100,'chat:main','{"id":"e-leg","role":"user","thread":"chat:main","topic":"Équipe","cwd":"/work/beta"}');
+			INSERT INTO workers(name,created_at,data) VALUES('w-leg',100,'{"name":"w-leg","thread":"chat:main","topic":"Übung","cwd":"/work/beta"}');
+		`)
+		must(t, err)
+		must(t, rawDB.Close())
+
+		db, err := openDB(path)
+		must(t, err)
+		defer db.Close()
+
+		var eKey, wKey string
+		must(t, db.QueryRow(`SELECT topic_key FROM entries WHERE id='e-leg'`).Scan(&eKey))
+		must(t, db.QueryRow(`SELECT topic_key FROM workers WHERE name='w-leg'`).Scan(&wKey))
+		if eKey != "équipe" || wKey != "übung" {
+			t.Fatalf("migrated topic_key = (%q, %q), want (\"équipe\", \"übung\")", eKey, wKey)
+		}
+	})
+
+	t.Run("unicode_topic_rebind_and_organize_reconciles_cold_history", func(t *testing.T) {
+		sp, db, _ := newPendingTestEnv(t)
+		now := time.Now().Truncate(time.Second)
+		tx, err := db.Begin()
+		must(t, err)
+		defer tx.Rollback()
+		must(t, writeEntry(tx, &Entry{
+			ID:     "e95",
+			Topic:  "Équipe",
+			Role:   "user",
+			Thread: mainThread,
+			Cwd:    "/work/alpha",
+			At:     now.Add(-2 * time.Hour),
+		}))
+		must(t, writeEntry(tx, &Entry{
+			ID:     "e96",
+			Topic:  "Équipe",
+			Role:   "collie",
+			Thread: mainThread,
+			Text:   "Unicode report",
+			Files:  []replyFile{{Path: "/reports/unicode-org.md"}},
+			At:     now.Add(-2 * time.Hour),
+		}))
+		must(t, writeWorker(tx, &Worker{
+			Name:      "w-unicode-cold",
+			Topic:     "Équipe",
+			Thread:    mainThread,
+			Status:    "done",
+			CreatedAt: now.Add(-2 * time.Hour),
+		}))
+		must(t, tx.Commit())
+		must(t, sp.runSearchBackfill())
+
+		for _, docID := range []string{"topic:équipe", "entry:e96", "worker:w-unicode-cold", "file:/reports/unicode-org.md"} {
+			var p string
+			must(t, db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, docID).Scan(&p))
+			if p != "alpha" {
+				t.Fatalf("before organize: %s project = %q, want alpha", docID, p)
+			}
+		}
+
+		// Move a beta entry into lowercase "équipe"; cold "Équipe" docs must reconcile to "".
+		incoming := &Entry{ID: "e97", Topic: "other", Role: "user", Thread: mainThread, Cwd: "/work/beta", Text: "beta", At: now}
+		sp.mu.Lock()
+		sp.st.Entries = append(sp.st.Entries, incoming)
+		sp.changed()
+		sp.mu.Unlock()
+		sp.flush()
+
+		_, err = sp.organizeTopics(context.Background(), topicOrganizeRequest{
+			Entries: []string{incoming.ID},
+			To:      "équipe",
+		})
+		must(t, err)
+
+		for _, docID := range []string{"topic:équipe", "entry:e96", "worker:w-unicode-cold", "file:/reports/unicode-org.md"} {
+			var p string
+			must(t, db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, docID).Scan(&p))
+			if p != "" {
+				t.Fatalf("after unicode organize conflict: %s project = %q, want empty", docID, p)
+			}
+		}
+		hits, err := sp.SearchScopedWithOptions(mainThread, "unicode-org", 10, searchScopeFile, "", searchOptions{
+			Project:            "alpha",
+			StrictProjectScope: true,
+		})
+		must(t, err)
+		if len(hits.Results) != 0 {
+			t.Fatalf("strict alpha search leaked unicode file after organize: %+v", hits.Results)
+		}
 	})
 }

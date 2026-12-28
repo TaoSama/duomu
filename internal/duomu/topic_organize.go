@@ -354,7 +354,7 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 			next = &cp
 		}
 		if change.inDB {
-			if _, err := tx.Exec(`UPDATE entries SET data=json_set(data,'$.topic',?) WHERE id=?`, to, id); err != nil {
+			if _, err := tx.Exec(`UPDATE entries SET data=json_set(data,'$.topic',?), topic_key=? WHERE id=?`, to, topicKey(to), id); err != nil {
 				return res, err
 			}
 			if next == nil {
@@ -400,7 +400,7 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 		}
 		next.Topic = to
 		if change.inDB {
-			if _, err := tx.Exec(`UPDATE workers SET data=json_set(data,'$.topic',?) WHERE name=?`, to, name); err != nil {
+			if _, err := tx.Exec(`UPDATE workers SET data=json_set(data,'$.topic',?), topic_key=? WHERE name=?`, to, topicKey(to), name); err != nil {
 				return res, err
 			}
 		} else {

@@ -45,8 +45,9 @@ func (sp *Super) commitProjectScopeConfigsLocked(topic string) error {
 }
 
 func reconcileTopicSearchDocsProjectTx(tx *sql.Tx, t string, resolver searchProjectResolver) error {
+	tk := topicKey(t)
 	topicProj := resolver.forTopic(t)
-	if _, err := tx.Exec(`UPDATE search_docs SET project=?, hash='' WHERE doc_id=? AND project != ?`, topicProj, "topic:"+strings.ToLower(t), topicProj); err != nil {
+	if _, err := tx.Exec(`UPDATE search_docs SET project=?, hash='' WHERE doc_id=? AND project != ?`, topicProj, "topic:"+tk, topicProj); err != nil {
 		return err
 	}
 
@@ -58,7 +59,7 @@ func reconcileTopicSearchDocsProjectTx(tx *sql.Tx, t string, resolver searchProj
 	}
 	var updates []upd
 
-	rows, err := tx.Query(`SELECT id, data FROM entries WHERE CASE WHEN json_valid(data) THEN LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?) AND COALESCE(json_extract(data,'$.removed'), 0) = 0 ELSE 0 END`, t)
+	rows, err := tx.Query(`SELECT id, data FROM entries WHERE CASE WHEN json_valid(data) THEN `+topicKeySQLExpr+` = ? AND COALESCE(json_extract(data,'$.removed'), 0) = 0 ELSE 0 END`, tk)
 	if err != nil {
 		return err
 	}
@@ -125,7 +126,7 @@ func reconcileTopicSearchDocsProjectTx(tx *sql.Tx, t string, resolver searchProj
 		}
 	}
 
-	wRows, err := tx.Query(`SELECT name, data FROM workers WHERE CASE WHEN json_valid(data) THEN LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?) ELSE 0 END`, t)
+	wRows, err := tx.Query(`SELECT name, data FROM workers WHERE CASE WHEN json_valid(data) THEN `+topicKeySQLExpr+` = ? ELSE 0 END`, tk)
 	if err != nil {
 		return err
 	}

@@ -35,22 +35,14 @@ CREATE INDEX IF NOT EXISTS idx_triggers_status_source_at ON triggers(status, sou
 CREATE INDEX IF NOT EXISTS triggers_watch_delivery_group ON triggers(` + watchTriggerGroupExpr + `)
     WHERE ` + watchTriggerGroupWhere + `;
 CREATE TABLE IF NOT EXISTS threads  (id TEXT PRIMARY KEY, last_at INTEGER NOT NULL, data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS workers  (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS workers_topic_cwd ON workers(
-    LOWER(COALESCE(json_extract(data,'$.topic'),'')),
-    COALESCE(json_extract(data,'$.cwd'),'')
-) WHERE ` + workersTopicCwdWhere + `;
-CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workers  (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL, topic_key TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL, topic_key TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread, n);
 CREATE INDEX IF NOT EXISTS idx_entries_at ON entries(at);
 CREATE INDEX IF NOT EXISTS entries_client_id ON entries(data->>'client_id')
     WHERE data->>'client_id' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_topic ON entries(data->>'topic', n)
     WHERE data->>'topic' IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_topic_cwd ON entries(
-    LOWER(COALESCE(json_extract(data,'$.topic'),'')),
-    COALESCE(json_extract(data,'$.cwd'),'')
-) WHERE ` + entriesTopicCwdWhere + `;
 CREATE INDEX IF NOT EXISTS entries_reply_at ON entries(at)
     WHERE data->>'role' = 'user' AND data->>'$.re.entry' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_re_entry ON entries(data->>'$.re.entry', n)
@@ -329,6 +321,10 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateTopicKey(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := purgeRemoteSessionSearchDocs(db); err != nil {
 		log.Printf("search: deferred remote session index purge during openDB (will retry in background): %v", err)
 	}
@@ -405,6 +401,111 @@ func migrateSearchDocsProject(db *sql.DB) error {
 	}
 	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS search_docs_project ON search_docs(project) WHERE project != ''`)
 	return err
+}
+
+const topicKeyMigratedKVKey = "topic_key_migrated_v1"
+
+// migrateTopicKey adds Go-normalized Unicode topic_key columns to entries and
+// workers, backfills existing rows once, and creates covering indexes used by
+// topic-scoped project inference so SQLite never relies on ASCII-only LOWER().
+func migrateTopicKey(db *sql.DB) error {
+	for _, table := range []string{"entries", "workers"} {
+		var has int
+		if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('` + table + `') WHERE name='topic_key'`).Scan(&has); err != nil {
+			return err
+		}
+		if has == 0 {
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN topic_key TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+		}
+	}
+
+	var migrated string
+	if err := db.QueryRow(`SELECT v FROM kv WHERE k=?`, topicKeyMigratedKVKey).Scan(&migrated); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if migrated != "1" {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		type keyRow struct {
+			id  string
+			key string
+		}
+		for _, spec := range []struct {
+			table string
+			pk    string
+		}{
+			{"entries", "id"},
+			{"workers", "name"},
+		} {
+			rows, err := tx.Query(`SELECT ` + spec.pk + `, COALESCE(json_extract(data,'$.topic'),'') FROM ` + spec.table + ` WHERE CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') != '' ELSE 0 END AND topic_key = ''`)
+			if err != nil {
+				return err
+			}
+			var updates []keyRow
+			for rows.Next() {
+				var id, rawTopic string
+				if err := rows.Scan(&id, &rawTopic); err != nil {
+					rows.Close()
+					return err
+				}
+				if k := topicKey(rawTopic); k != "" {
+					updates = append(updates, keyRow{id: id, key: k})
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+			for _, u := range updates {
+				if _, err := tx.Exec(`UPDATE `+spec.table+` SET topic_key=? WHERE `+spec.pk+`=?`, u.key, u.id); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, topicKeyMigratedKVKey, "1"); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	for _, idx := range []struct {
+		name string
+		ddl  string
+	}{
+		{
+			name: "entries_topic_cwd",
+			ddl: `CREATE INDEX IF NOT EXISTS entries_topic_cwd ON entries(` +
+				topicKeySQLExpr + `, COALESCE(json_extract(data,'$.cwd'),'')) WHERE ` + entriesTopicCwdWhere,
+		},
+		{
+			name: "workers_topic_cwd",
+			ddl: `CREATE INDEX IF NOT EXISTS workers_topic_cwd ON workers(` +
+				topicKeySQLExpr + `, COALESCE(json_extract(data,'$.cwd'),'')) WHERE ` + workersTopicCwdWhere,
+		},
+	} {
+		var existingSQL string
+		err := db.QueryRow(`SELECT COALESCE(sql,'') FROM sqlite_master WHERE type='index' AND name=?`, idx.name).Scan(&existingSQL)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if existingSQL != "" && !strings.Contains(existingSQL, "topic_key") {
+			if _, err := db.Exec(`DROP INDEX IF EXISTS ` + idx.name); err != nil {
+				return err
+			}
+		}
+		if _, err := db.Exec(idx.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // purgeRemoteSessionSearchDocs removes any pre-existing remote-machine
@@ -1647,16 +1748,42 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 				}
 			}
 		}
-		if len(touchedFiles) > 0 {
-			for _, e := range st.Entries {
-				if !searchEntryIndexable(e) {
-					continue
-				}
-				for _, fd := range delta.entryFiles(e) {
-					if touchedFiles[fd.DocID] {
-						addTopic(e.Topic)
-						break
+		if len(neededTopics) > 0 || len(touchedFiles) > 0 {
+			// Any entry participating in latestFiles (whether directly changed
+			// or pulled in via neededTopics) must pull in every other in-memory
+			// entry sharing the same file path so an older source never shadows
+			// a newer one from another topic.
+			for {
+				prevTopics, prevFiles := len(neededTopics), len(touchedFiles)
+				for _, e := range st.Entries {
+					if !searchEntryIndexable(e) {
+						continue
 					}
+					files := delta.entryFiles(e)
+					if len(files) == 0 {
+						continue
+					}
+					k := topicKey(e.Topic)
+					inTopic := k != "" && neededTopics[k]
+					sharesFile := false
+					for _, fd := range files {
+						if touchedFiles[fd.DocID] {
+							sharesFile = true
+							break
+						}
+					}
+					if !inTopic && !sharesFile {
+						continue
+					}
+					if k != "" {
+						neededTopics[k] = true
+					}
+					for _, fd := range files {
+						touchedFiles[fd.DocID] = true
+					}
+				}
+				if len(neededTopics) == prevTopics && len(touchedFiles) == prevFiles {
+					break
 				}
 			}
 		}
@@ -1668,7 +1795,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	}
 	if err == nil {
 		for _, d := range topicDocs {
-			k := strings.ToLower(cleanTopic(d.Title))
+			k := topicKey(d.Title)
 			if !fullIndex && k != "" && !neededTopics[k] && searchHashes[d.DocID] != "" {
 				continue
 			}
@@ -1687,7 +1814,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	}
 	for _, w := range st.Workers {
 		if err == nil {
-			k := strings.ToLower(cleanTopic(w.Topic))
+			k := topicKey(w.Topic)
 			if !fullIndex && k != "" && !neededTopics[k] && !delta.writes("workers", w.Name) && searchHashes["worker:"+w.Name] != "" {
 				continue
 			}
@@ -1705,9 +1832,19 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	latestFiles := map[string]searchDoc{}
 	for _, e := range st.Entries {
 		if err == nil && searchEntryIndexable(e) {
-			k := strings.ToLower(cleanTopic(e.Topic))
-			if !fullIndex && k != "" && !neededTopics[k] && !delta.writes("entries", e.ID) && delta.previous.pinned[e.ID] == delta.next.pinned[e.ID] && searchHashes["entry:"+e.ID] != "" {
-				continue
+			files := delta.entryFiles(e)
+			if !fullIndex {
+				k := topicKey(e.Topic)
+				sharesFile := false
+				for _, fd := range files {
+					if touchedFiles[fd.DocID] {
+						sharesFile = true
+						break
+					}
+				}
+				if !sharesFile && !(k != "" && neededTopics[k]) && !delta.writes("entries", e.ID) && delta.previous.pinned[e.ID] == delta.next.pinned[e.ID] && searchHashes["entry:"+e.ID] != "" {
+					continue
+				}
 			}
 			proj := projResolver.forEntry(e)
 			ed := delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) })
@@ -1716,7 +1853,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 				ed = ed.withHash()
 			}
 			indexDoc(ed)
-			for _, fd := range delta.entryFiles(e) {
+			for _, fd := range files {
 				if fd.Project != proj {
 					fd.Project = proj
 					fd = fd.withHash()

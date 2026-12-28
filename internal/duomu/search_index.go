@@ -1697,11 +1697,16 @@ func (sp *Super) buildBackfillProjectResolver() (searchProjectResolver, error) {
 	return sp.completeSearchProjectResolver(sp.db, configs, r)
 }
 
+func topicKey(topic string) string {
+	return strings.ToLower(cleanTopic(topic))
+}
+
 const (
-	entriesTopicCwdWhere = `CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.removed'), 0) = 0 AND COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`
-	workersTopicCwdWhere = `CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`
-	entriesTopicCwdQuery = `SELECT DISTINCT LOWER(COALESCE(json_extract(data,'$.topic'),'')), COALESCE(json_extract(data,'$.cwd'),'') FROM entries WHERE ` + entriesTopicCwdWhere
-	workersTopicCwdQuery = `SELECT DISTINCT LOWER(COALESCE(json_extract(data,'$.topic'),'')), COALESCE(json_extract(data,'$.cwd'),'') FROM workers WHERE ` + workersTopicCwdWhere
+	topicKeySQLExpr      = `CASE WHEN topic_key != '' THEN topic_key ELSE LOWER(COALESCE(json_extract(data,'$.topic'),'')) END`
+	entriesTopicCwdWhere = `CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.removed'), 0) = 0 AND ` + topicKeySQLExpr + ` != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`
+	workersTopicCwdWhere = `CASE WHEN json_valid(data) THEN ` + topicKeySQLExpr + ` != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`
+	entriesTopicCwdQuery = `SELECT DISTINCT ` + topicKeySQLExpr + `, COALESCE(json_extract(data,'$.cwd'),'') FROM entries WHERE ` + entriesTopicCwdWhere
+	workersTopicCwdQuery = `SELECT DISTINCT ` + topicKeySQLExpr + `, COALESCE(json_extract(data,'$.cwd'),'') FROM workers WHERE ` + workersTopicCwdWhere
 )
 
 func (sp *Super) completeSearchProjectResolver(db rowQuerier, configs map[string]*ProjectScopeConfig, r searchProjectResolver) (searchProjectResolver, error) {
@@ -1791,7 +1796,7 @@ func completeSearchProjectResolverTopics(db rowQuerier, configs map[string]*Proj
 			for _, t := range part {
 				args = append(args, t)
 			}
-			q := baseQ + ` AND LOWER(COALESCE(json_extract(data,'$.topic'),'')) IN (` + placeholders + `)`
+			q := baseQ + ` AND ` + topicKeySQLExpr + ` IN (` + placeholders + `)`
 			rows, err := db.Query(q, args...)
 			if err != nil {
 				return searchProjectResolver{}, fmt.Errorf("project scan query: %w", err)
