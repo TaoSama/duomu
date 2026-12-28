@@ -132,10 +132,12 @@
     const collageState = { groupFilter: "all", peekModId: "", heroId: readHeroId() };
     let collageActionPending = false;
     let collageActionController = null;
+    let collageActionModId = "";
     function cancelCollageAction() {
       collageActionController?.abort();
       collageActionController = null;
       collageActionPending = false;
+      collageActionModId = "";
       const dlg = $("#wb-confirm");
       if (dlg?.open) dlg.close();
     }
@@ -321,7 +323,11 @@
       }
       const keepScroll = main._wbPage === cur && viewReady;
       const preservedTop = keepScroll ? main.scrollTop : 0;
-      unmountView();
+      const sameOverviewRedraw = overview && keepScroll && main._wbPage === cur;
+      if (collageActionController && (!overview || (collageActionModId && !mod(collageActionModId)))) {
+        cancelCollageAction();
+      }
+      if (!sameOverviewRedraw) unmountView();
       main._key = key;
       main._wbPage = cur;
       main._wbIdx = activeIdx;
@@ -360,7 +366,6 @@
       }
     }
     function unmountView() {
-      cancelCollageAction();
       agenda.hide();
       frame?.close();
       frame = null;
@@ -368,7 +373,8 @@
     }
 
     async function open(id, saved = null) {
-      cancelCollageAction();
+      const nextCur = id || "";
+      if (nextCur !== cur) cancelCollageAction();
       if (switcher.open) switcher.close();
       add.close();
       review.closeSnooze();
@@ -507,6 +513,7 @@
       const ctrl = new AbortController();
       collageActionController = ctrl;
       collageActionPending = true;
+      collageActionModId = modId;
       busy(button, true);
       try {
         const path = `/api/wb/${encodeURIComponent(m.id)}`;
@@ -525,6 +532,7 @@
         if (collageActionController === ctrl) {
           collageActionController = null;
           collageActionPending = false;
+          collageActionModId = "";
         }
         busy(button, false);
       }
