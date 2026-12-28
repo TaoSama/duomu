@@ -117,8 +117,9 @@
   .group.has-projects > .group.proj > summary .proj-machine { min-width: 46px; }
 }
 @media (max-width: 1100px) and (min-width: 761px) {
-  .group.proj > summary .gname { flex: 0 1 auto; min-width: 32px; max-width: 55%; }
+  .group.proj > summary .gname { flex: 0 0 auto; min-width: 0; max-width: 52%; }
   .group.proj > summary .proj-machine { flex: 0 4 auto; min-width: 0; }
+  .group.has-projects > .group.proj > summary .gname { flex: 0 0 auto; max-width: 48%; }
 }
 /* a project head is the tightest line in the list: its fold chevron sits
    closer, so the computer tag keeps the room the 26px icon column took */

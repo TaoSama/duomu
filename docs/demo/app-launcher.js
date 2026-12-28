@@ -20,11 +20,11 @@ duomuApp.register(function* (shared) {
   const nameInput = (0, shared.$)("#l-name");
   let nameTouched = false;
 
-  let launchModels, launchInfo, launchKey, launchOpen = 0, launchEdit = 0;
+  let launchModels, launchInfo, launchAliases, launchKey, launchOpen = 0, launchEdit = 0;
   let pickMachine = "";
   let launchDirMode = false, launchDirEditOpen = false;
   let activeProjectKey = "", activeProjectLabel = "", initialDirCwd = "", initialDirMachine = "";
-  let launchReturnTarget = null, launchSubmitted = false, launchSubmitting = false;
+  let launchReturnTarget = null, launchSubmitted = false, launchSubmitting = false, launchSubmittingKind = null;
   let launchOfflineErrorMachine = null;
   const launchKind = () => (0, shared.$)("input[name=kind]:checked")?.value;
 
@@ -38,12 +38,12 @@ duomuApp.register(function* (shared) {
     return m.local ? shared.state?.ok !== false : !!m.online;
   }
   function machineKeepId() {
-    return launchDirMode ? pickMachine : undefined;
+    return launchDirMode || launchSubmitting ? pickMachine : undefined;
   }
   function syncLaunchGoLabel() {
     const go = (0, shared.$)("#launch-go");
     if (!go) return;
-    const shell = launchKind() === "shell";
+    const shell = (launchSubmitting ? launchSubmittingKind : launchKind()) === "shell";
     if (launchSubmitting) {
       go.textContent = shell
         ? (globalThis.DuomuI18n?.t("launch.opening") ?? "打开中…")
@@ -149,6 +149,39 @@ duomuApp.register(function* (shared) {
     syncLaunchGoLabel();
     if (!shell) refreshLaunchModels();
   }
+  // Render model/effort/alias options synchronously from already-resolved info
+  // (also safe during an in-flight submit because it preserves launchModels).
+  function renderLaunchModelOptions(kind, info, aliases, useAliasEffort = false) {
+    const mSel = (0, shared.$)("#l-model"), eSel = (0, shared.$)("#l-effort"), aSel = (0, shared.$)("#l-alias");
+    if (!info) {
+      mSel._html = mSel.innerHTML = `<option value="">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型")}</option>`;
+      (0, shared.syncPick)(mSel);
+      (0, shared.syncPick)(aSel);
+      fillLaunchEfforts({}, eSel.value);
+      return;
+    }
+    (0, shared.setModelRetry)(mSel, info, () => refreshLaunchModels(false, true));
+    const list = (0, shared.aliasesOfKind)(aliases || [], kind), selected = (0, shared.keptAlias)(aliases || [], list, aSel.value);
+    const a = list.find((x) => x.name === selected) || (selected ? { name: selected } : null);
+    aSel.innerHTML = (0, shared.aliasOpts)(list, selected);
+    aSel.value = selected;
+    aSel.hidden = list.length === 0 && !selected;
+    (0, shared.syncPick)(aSel);
+    const effort = useAliasEffort ? a?.effort || "" : eSel.value;
+    if ((0, shared.followAlias)(mSel, a, info)) {
+      fillLaunchEfforts(info, effort, (0, shared.aliasRuns)(a), a?.effort, a);
+      return;
+    }
+    const model = mSel.value, def = info.default ? (0, shared.modelName)(info.default) : "";
+    const defModelLbl = globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型";
+    const subDef = info.default ? (globalThis.DuomuI18n?.t("launch.nowIs", { id: info.default }) ?? ("现在是 " + info.default)) : (globalThis.DuomuI18n?.t("pane.agentOwn") ?? "agent 自己的设置");
+    const defOptText = def ? (globalThis.DuomuI18n?.t("launch.defaultWith", { v: def }) ?? `默认（${def}）`) : (globalThis.DuomuI18n?.t("mach.default") ?? "默认");
+    mSel._html = mSel.innerHTML = `<option value="" data-short="${(0, shared.esc)(defModelLbl)}" data-sub="${(0, shared.esc)(subDef)}">${(0, shared.esc)(defOptText)}</option>` +
+      (info.models || []).map((m) => `<option value="${(0, shared.esc)(m.id)}" data-sub="${(0, shared.esc)((0, shared.modelName)(m.id) !== m.id ? m.id : "")}">${(0, shared.esc)((0, shared.modelName)(m.id))}</option>`).join("");
+    mSel.value = (info.models || []).some((m) => m.id === model) ? model : "";
+    fillLaunchEfforts(info, effort);
+    (0, shared.syncPick)(mSel);
+  }
   // Model and effort for a new agent: "" leaves it to that computer's settings.
   function refreshLaunchModels(useAliasEffort = false, refresh = false) {
     const kind = launchKind(), machine = pickMachine, key = kind + "@" + machine;
@@ -156,6 +189,7 @@ duomuApp.register(function* (shared) {
     if (launchKey !== key) {
       launchKey = key;
       launchInfo = null;
+      launchAliases = null;
       (0, shared.setModelRetry)(mSel, null);
       for (const sel of [mSel, eSel, aSel]) {
         sel._html = sel.innerHTML = "";
@@ -163,35 +197,13 @@ duomuApp.register(function* (shared) {
       }
       aSel.hidden = true;
       (0, shared.followAlias)(mSel, null);
-      mSel._html = mSel.innerHTML = `<option value="">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型")}</option>`;
-      (0, shared.syncPick)(mSel);
-      (0, shared.syncPick)(aSel);
-      fillLaunchEfforts({}, "");
+      renderLaunchModelOptions(kind, null, null, false);
     }
     const ready = Promise.all([(0, shared.modelsFor)(kind, machine, refresh), (0, shared.aliasesOn)(machine)]).then(([info, aliases]) => {
       if (launchModels !== ready || launchKind() !== kind || pickMachine !== machine) return;
       launchInfo = info;
-      (0, shared.setModelRetry)(mSel, info, () => refreshLaunchModels(false, true));
-      const list = (0, shared.aliasesOfKind)(aliases, kind), selected = (0, shared.keptAlias)(aliases, list, aSel.value);
-      const a = list.find((x) => x.name === selected) || (selected ? { name: selected } : null);
-      aSel.innerHTML = (0, shared.aliasOpts)(list, selected);
-      aSel.value = selected;
-      aSel.hidden = list.length === 0 && !selected;
-      (0, shared.syncPick)(aSel);
-      const effort = useAliasEffort ? a?.effort || "" : eSel.value;
-      if ((0, shared.followAlias)(mSel, a, info)) {
-        fillLaunchEfforts(info, effort, (0, shared.aliasRuns)(a), a?.effort, a);
-        return;
-      }
-      const model = mSel.value, def = info.default ? (0, shared.modelName)(info.default) : "";
-      const defModelLbl = globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型";
-      const subDef = info.default ? (globalThis.DuomuI18n?.t("launch.nowIs", { id: info.default }) ?? ("现在是 " + info.default)) : (globalThis.DuomuI18n?.t("pane.agentOwn") ?? "agent 自己的设置");
-      const defOptText = def ? (globalThis.DuomuI18n?.t("launch.defaultWith", { v: def }) ?? `默认（${def}）`) : (globalThis.DuomuI18n?.t("mach.default") ?? "默认");
-      mSel._html = mSel.innerHTML = `<option value="" data-short="${(0, shared.esc)(defModelLbl)}" data-sub="${(0, shared.esc)(subDef)}">${(0, shared.esc)(defOptText)}</option>` +
-        (info.models || []).map((m) => `<option value="${(0, shared.esc)(m.id)}" data-sub="${(0, shared.esc)((0, shared.modelName)(m.id) !== m.id ? m.id : "")}">${(0, shared.esc)((0, shared.modelName)(m.id))}</option>`).join("");
-      mSel.value = (info.models || []).some((m) => m.id === model) ? model : "";
-      fillLaunchEfforts(info, effort);
-      (0, shared.syncPick)(mSel);
+      launchAliases = aliases;
+      renderLaunchModelOptions(kind, info, aliases, useAliasEffort);
     });
     launchModels = ready;
     return ready;
@@ -220,18 +232,18 @@ duomuApp.register(function* (shared) {
   });
   const recentKey = (machine = pickMachine) => "recentDirs" + (machine ? ":" + machine : "");
   // Other hubs' computers too: a session can be started there by hand.
-  function renderMachinePick() {
+  function renderMachinePick(allowReassign = true) {
     const ms = (0, shared.machineChoices)(machineKeepId(), true);
     if (machineField) machineField.hidden = (launchDirMode && !launchDirEditOpen) || ms.length < 2;
-    if (!launchDirMode && !ms.some((m) => m.id === pickMachine)) pickMachine = ms[0]?.id || "";
+    if (allowReassign && !launchDirMode && !ms.some((m) => m.id === pickMachine)) pickMachine = ms[0]?.id || "";
     const sel = (0, shared.$)("#l-machine"), html = (0, shared.machineOptions)(ms, pickMachine);
     if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
     sel.value = pickMachine;
     (0, shared.syncPick)(sel);
-    markKinds();
+    markKinds(allowReassign);
   }
   // Agents the chosen computer doesn't have can't be picked.
-  function markKinds() {
+  function markKinds(allowReassign = true) {
     const have = (shared.state.machines || []).find((m) => m.id === pickMachine)?.agents;
     for (const r of (0, shared.$$)("input[name=kind]")) {
       const k = (0, shared.shortKind)(r.value);
@@ -243,7 +255,7 @@ duomuApp.register(function* (shared) {
       card.title = missing ? (globalThis.DuomuI18n?.t("launch.notInstalledOn", { agent: shared.AGENT_LABEL[k] }) ?? ("这台电脑上没装 " + shared.AGENT_LABEL[k])) : "";
       small.textContent = missing ? (globalThis.DuomuI18n?.t("launch.notInstalledShort") ?? "没装") : small.dataset.cmd;
     }
-    if ((0, shared.$)("input[name=kind]:checked")?.disabled) {
+    if (allowReassign && (0, shared.$)("input[name=kind]:checked")?.disabled) {
       const first = (0, shared.$$)("input[name=kind]").find((r) => !r.disabled);
       if (first) { first.checked = true; first.dispatchEvent(new Event("change")); }
     }
@@ -281,6 +293,7 @@ duomuApp.register(function* (shared) {
     nameTouched = false;
     launchSubmitted = false;
     launchSubmitting = false;
+    launchSubmittingKind = null;
     launchOfflineErrorMachine = null;
     launchDirMode = Boolean(projectKey && cwd);
     activeProjectKey = launchDirMode ? projectKey : "";
@@ -369,6 +382,7 @@ duomuApp.register(function* (shared) {
     launchReturnTarget = null;
     launchSubmitted = false;
     launchSubmitting = false;
+    launchSubmittingKind = null;
     launchOfflineErrorMachine = null;
     if (wasDir) shared.renderSessions?.();
     if (!submitted && ret) {
@@ -389,13 +403,22 @@ duomuApp.register(function* (shared) {
   globalThis.DuomuI18n?.onChange?.(() => {
     if (!sheet?.open) {
       launchKey = "";
+      launchInfo = null;
+      launchAliases = null;
       syncLockedDirBar();
       return;
     }
     if (launchSubmitting) {
+      renderMachinePick(false);
       syncLockedDirBar();
+      syncDirFieldsVisibility();
       syncLaunchGoLabel();
       syncLaunchOfflineError();
+      const kind = launchKind();
+      if (kind !== "shell") {
+        const key = kind + "@" + pickMachine;
+        renderLaunchModelOptions(kind, launchKey === key ? launchInfo : null, launchKey === key ? launchAliases : null, false);
+      }
       return;
     }
     renderMachinePick();
@@ -422,6 +445,7 @@ duomuApp.register(function* (shared) {
     const opening = launchOpen, edit = launchEdit;
     go.disabled = true;
     launchSubmitting = true;
+    launchSubmittingKind = kind;
     syncLaunchGoLabel();
     (0, shared.$)("#launch-error").textContent = "";
     try {
@@ -462,7 +486,27 @@ duomuApp.register(function* (shared) {
       const error = (0, shared.$)("#launch-error");
       error.textContent = err.message;
       error.scrollIntoView({ block: "nearest" });
-    } finally { go.disabled = false; launchSubmitting = false; syncLaunchGoLabel(); }
+    } finally {
+      go.disabled = false;
+      launchSubmitting = false;
+      launchSubmittingKind = null;
+      syncLaunchGoLabel();
+      if (sheet?.open) {
+        renderMachinePick();
+        syncLockedDirBar();
+        syncDirFieldsVisibility();
+        syncLaunchOfflineError();
+        const curKind = launchKind();
+        if (curKind !== "shell") {
+          const curKey = curKind + "@" + pickMachine;
+          if (launchKey === curKey && launchInfo) {
+            renderLaunchModelOptions(curKind, launchInfo, launchAliases, false);
+          } else {
+            refreshLaunchModels();
+          }
+        }
+      }
+    }
   });
 
 });
