@@ -139,6 +139,13 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "仅支持普通文件"})
 		return
 	}
+	if r.Method == http.MethodHead {
+		h := w.Header()
+		h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
+		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if !download && as == "html" && fi.Size() > fileHTMLMax {
 		writeJSON(w, 413, map[string]any{"error": "HTML 文件超过 20 MB，无法预览"})
 		return

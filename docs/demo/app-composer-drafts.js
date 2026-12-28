@@ -201,7 +201,7 @@ duomuApp.register(function* (shared) {
       if (!draftsSignedOut && auth === signOutVersion && updateDraftIndex(key, next)) shared.sharePicker.refresh();
     } catch (err) { console.warn("reading draft metadata:", err); }
   }
-  const fileSnapshot = ({ file, name, size, path }) => ({ file, name, size, path });
+  const fileSnapshot = ({ file, name, size, path, uploadedAt }) => ({ file, name, size, path, uploadedAt });
   const snapshotDraft = (draft) => ({
     text: draft.text, reply: draft.reply,
     quotes: draft.quotes.map((q) => ({ ...q })),

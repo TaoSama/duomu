@@ -419,11 +419,15 @@ func (sp *Super) subscribe() (chan struct{}, func()) {
 }
 
 func (sp *Super) flush() {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if err := sp.flushLocked(); err != nil {
+	if err := sp.flushErr(); err != nil {
 		log.Printf("save state: %v", err)
 	}
+}
+
+func (sp *Super) flushErr() error {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.flushLocked()
 }
 
 func (sp *Super) flushLocked() error {
