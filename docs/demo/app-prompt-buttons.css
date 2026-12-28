@@ -322,6 +322,7 @@ body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt
   .prompt-buttons [data-prompt-button] { width: 44px; height: 44px; }
   .prompt-buttons [data-prompt-button].has-label { width: auto; min-width: 44px; max-width: min(124px, 44vw); }
   .pb-overflow-btn { height: 44px; min-width: 44px; }
+  .prompt-btn-ctx-menu .menu-item { min-height: 44px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :root:not(.prompt-buttons-off) .chat-quote-bar button {

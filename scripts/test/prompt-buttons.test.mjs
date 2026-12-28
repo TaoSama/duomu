@@ -492,4 +492,5 @@ test("prompt-button context menu icons all resolve in web/icons.js and menu item
   const css = read("web/app-prompt-buttons.css");
   assert.match(css, /\.prompt-btn-ctx-menu\s*\{[^}]*right:\s*auto;/);
   assert.match(css, /\.prompt-btn-ctx-menu \.menu-item\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;/);
+  assert.match(css, /@media \(pointer: coarse\)[\s\S]*?\.prompt-btn-ctx-menu \.menu-item\s*\{\s*min-height:\s*44px;\s*\}/);
 });

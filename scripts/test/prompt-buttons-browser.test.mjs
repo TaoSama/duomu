@@ -648,10 +648,38 @@ test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, 
     await planBtn.click({ button: "right" });
     const ctx = page.locator(".prompt-btn-ctx-menu");
     await ctx.waitFor({ state: "visible" });
+    const desktopRowHeights = await ctx.locator('[role="menuitem"]').evaluateAll((els) =>
+      els.map((el) => ({ h: el.getBoundingClientRect().height, hasSvg: !!el.querySelector("svg") })),
+    );
+    assert.equal(desktopRowHeights.length, 6);
+    assert.ok(desktopRowHeights.every((r) => r.hasSvg && r.h < 44), JSON.stringify(desktopRowHeights));
     await ctx.locator('[data-pb-ctx="pause"]').click();
     await planBtn.waitFor({ state: "hidden" });
     await page.locator(".toast-act").click();
     await planBtn.waitFor({ state: "visible" });
+  });
+
+  // Mobile coarse-pointer touch target check across all four skins (including Kami).
+  await withPage({ width: 390, height: 844, mobile: true, hash: "#/collie" }, async (page) => {
+    await page.addStyleTag({ content: ".demo-badge{display:none!important}" });
+    const planBtn = action(page, "#super-composer", "拆方案");
+    await planBtn.waitFor();
+    for (const skin of ["", "codex", "linear", "kami"]) {
+      await page.evaluate((s) => {
+        if (s) document.documentElement.dataset.skin = s;
+        else delete document.documentElement.dataset.skin;
+      }, skin);
+      await planBtn.click({ button: "right" });
+      const ctx = page.locator(".prompt-btn-ctx-menu");
+      await ctx.waitFor({ state: "visible" });
+      const heights = await ctx.locator('[role="menuitem"]').evaluateAll((els) =>
+        els.map((el) => el.getBoundingClientRect().height),
+      );
+      assert.equal(heights.length, 6, `skin=${skin || "default"}`);
+      assert.ok(heights.every((h) => h >= 44), `skin=${skin || "default"} heights=${JSON.stringify(heights)}`);
+      await page.keyboard.press("Escape");
+      await ctx.waitFor({ state: "hidden" });
+    }
   });
 
   // P1-6: inbox direct-reply 0 buttons, AI draft leading chip, duomu chip writes draft, extension-off restores original chip.
