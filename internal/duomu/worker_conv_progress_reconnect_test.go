@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -198,5 +199,50 @@ func TestLarkxProgressRecallDisconnectMidRPCResumesReadOnly(t *testing.T) {
 	defer fresh.mu.Unlock()
 	if len(fresh.recalls) != 0 || len(fresh.recallChecks) != 1 {
 		t.Fatalf("expected only one read, got writes=%d reads=%d", len(fresh.recalls), len(fresh.recallChecks))
+	}
+}
+
+func TestLarkxProgressRecallRetriesWhenWriteWasRejected(t *testing.T) {
+	for _, code := range []string{extproto.ErrNotReady, extproto.ErrNotSignedIn, extproto.ErrNotRunning, extproto.ErrHubUnavailable} {
+		t.Run(code, func(t *testing.T) {
+			const msgID = "recovered"
+			mock := &larkxProgressMock{
+				sendStatusFn: func(string) (extproto.SendStatusResult, error) {
+					return extproto.SendStatusResult{State: extproto.DeliverySent, MessageID: msgID}, nil
+				},
+				recallErr: extproto.Errorf(code, "recall rejected before the Feishu write"),
+			}
+			_, h, remote, closeFixture := openLarkxProgressFixtureOnDir(t, t.TempDir(), mock)
+			defer closeFixture()
+			botReceive(t, remote, extproto.Message{ChatID: "74", ChatKind: chatGroup, ID: "seed"})
+			prog := &OutboxItem{Ref: "progress", Conv: convID(larkxID, "74"), Kind: extproto.KindProgress, Trigger: "turn", State: outPending, AutoProgress: true, At: time.Now()}
+			if err := h.store.putOut(prog); err != nil {
+				t.Fatal(err)
+			}
+			run := h.runs[larkxID]
+			h.retrySends(run)
+			if item := h.store.out(prog.Ref); item == nil || item.State != extproto.DeliverySent || item.MessageID != msgID || item.ProgressRecalled {
+				t.Fatalf("expected the receipt to be recovered before recall, got %+v", item)
+			}
+			todo, err := h.store.progressRecallTodo(prog.Conv, msgID)
+			if err != nil || todo == nil || todo.State != progressRecallStateRecall || todo.Checks != 0 {
+				t.Fatalf("expected the rejected write to stay eligible for recall, got %+v err=%v", todo, err)
+			}
+
+			mock.mu.Lock()
+			mock.recallErr = nil
+			mock.mu.Unlock()
+			run.event(extproto.EChanged, json.RawMessage("{\"scope\":\"outbox\"}"))
+			waitFor(t, "recall after connector becomes ready", func() bool {
+				item := h.store.out(prog.Ref)
+				_, busy := h.progressRecalling.Load(prog.Conv + "\x00" + msgID)
+				return item != nil && item.ProgressRecalled && !busy
+			})
+			mock.mu.Lock()
+			defer mock.mu.Unlock()
+			if len(mock.recalls) != 2 || len(mock.recallChecks) != 0 || len(mock.sends) != 0 {
+				t.Fatalf("expected a rejected recall and a successful retry, got recalls=%d checks=%d sends=%d", len(mock.recalls), len(mock.recallChecks), len(mock.sends))
+			}
+		})
 	}
 }

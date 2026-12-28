@@ -771,8 +771,8 @@ func (h *extHost) verifyLarkProgressRecall(r *extRun, conv InboxConv, progRef, m
 	}
 }
 
-// recallLarkProgress issues one write RPC per placeholder. If its result is
-// missing or ambiguous, subsequent attempts only verify the remote state.
+// recallLarkProgress retries only definite pre-write refusals. If the result
+// is missing or ambiguous, subsequent attempts only verify the remote state.
 func (h *extHost) recallLarkProgress(convID, progRef, msgID string) {
 	if h == nil || h.store == nil || convID == "" || msgID == "" {
 		return
@@ -835,6 +835,15 @@ func (h *extHost) recallLarkProgress(convID, progRef, msgID string) {
 	}
 	if err := r.call(ctx, extproto.MInboxLarkAction, req, &res); err != nil &&
 		!extproto.IsCode(err, extproto.ErrMessageRecalled) && !extproto.IsCode(err, extproto.ErrMessageNotFound) {
+		var rpcErr *extproto.Error
+		if errors.As(err, &rpcErr) {
+			switch rpcErr.Code {
+			case extproto.ErrNotReady, extproto.ErrNotSignedIn, extproto.ErrNotRunning, extproto.ErrHubUnavailable:
+				if saveErr := h.store.requeueUnstartedProgressRecall(convID, msgID); saveErr != nil {
+					log.Printf("ext %s: requeue unstarted progress recall %s: %v", conv.Ext, msgID, saveErr)
+				}
+			}
+		}
 		log.Printf("ext %s: recall progress %s: %v", conv.Ext, msgID, err)
 		return
 	}

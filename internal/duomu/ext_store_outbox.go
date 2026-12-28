@@ -257,6 +257,13 @@ func (st *extStore) beginProgressRecall(conv, msgID string) (bool, error) {
 	return n == 1, err
 }
 
+// requeueUnstartedProgressRecall is safe only after a definite pre-write refusal.
+func (st *extStore) requeueUnstartedProgressRecall(conv, msgID string) error {
+	_, err := st.db.Exec(`UPDATE ext_progress_recalls SET state = ? WHERE conv = ? AND msg_id = ? AND state = ? AND checks = 0`,
+		progressRecallStateRecall, conv, msgID, progressRecallStateVerify)
+	return err
+}
+
 // beginProgressRecallCheck charges each read-only RPC, even if it fails or the hub exits.
 // The exhausted row keeps later enqueue attempts from starting another write.
 func (st *extStore) beginProgressRecallCheck(conv, msgID string) (bool, error) {
