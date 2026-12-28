@@ -94,7 +94,15 @@ CREATE TABLE IF NOT EXISTS ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL,
 CREATE INDEX IF NOT EXISTS ext_outbox_conv ON ext_outbox(conv, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_state ON ext_outbox(state, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_watch_rule ON ext_outbox(json_extract(data, '$.watch_rule_id'), at) WHERE json_extract(data, '$.watch_rule_id') IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS ext_outbox_auto_progress ON ext_outbox(conv, json_extract(data, '$.trigger')) WHERE json_extract(data, '$.auto_progress') = 1 AND json_extract(data, '$.kind') = 'progress' AND COALESCE(json_extract(data, '$.trigger'), '') != '';
+CREATE TABLE IF NOT EXISTS ext_progress_recalls (
+    conv       TEXT NOT NULL,
+    msg_id     TEXT NOT NULL,
+    ref        TEXT NOT NULL DEFAULT '',
+    trigger_id TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (conv, msg_id)
+);
+CREATE INDEX IF NOT EXISTS ext_progress_recalls_at ON ext_progress_recalls(created_at);
 CREATE INDEX IF NOT EXISTS ext_msgs_at ON ext_msgs(conv, at);
 ` + inboxSearchChangeSchema + inboxListChangeSchema + `
 CREATE TABLE IF NOT EXISTS inbox_drafts (
@@ -307,6 +315,10 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	if err := migrateExtWatchBatches(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateExtOutboxAutoProgress(db); err != nil {
 		db.Close()
 		return nil, err
 	}

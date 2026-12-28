@@ -317,13 +317,16 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 			}
 		}
 		if a.Status == "done" || a.Status == "idle" {
-			if (!w.BusySince.IsZero() || w.busyPhase != busyPhaseNone) && !(a.Status == "idle" && w.busyPhase == busyPhaseQuietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
+			quietResume := a.Status == "idle" && w.busyPhase == busyPhaseQuietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw
+			if (!w.BusySince.IsZero() || w.busyPhase != busyPhaseNone) && !quietResume {
 				w.BusySince = time.Time{}
 				w.busyPhase = busyPhaseNone
 				sp.changed()
 			}
 			draft := w.DraftTrigger
 			docTurn := w.ConvTrigger != "" && isDocWorker(w)
+			ext, _, extOK := channelOf(w.Thread)
+			larkxConvTurn := w.ConvTrigger != "" && !docTurn && extOK && ext == larkxID
 			completed := prev == "working" || (a.Status == "done" && prev != "blocked" &&
 				(prev != "done" || (prevComp > 0 && a.CompletionSeq > prevComp)))
 			interrupted := prev == "blocked" && a.CompletionSeq <= prevComp
@@ -363,6 +366,8 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 					w.Background = newWorkerBackgroundWait(w, now)
 				}
 				fin = append(fin, workerTickResult{w: w})
+			case draft == "" && larkxConvTurn && interrupted && w.ResumeAt.IsZero() && !quietResume:
+				sp.failWorkerConvTurnLocked(w, "专属助手处理已中断，请在 Duomu 查看会话")
 			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError):
 				// herdr can report completion before the agent paints its
 				// footer, and an extension agent deliberately ends its turn

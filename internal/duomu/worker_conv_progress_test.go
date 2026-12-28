@@ -2,10 +2,12 @@ package duomu
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,22 +18,30 @@ import (
 )
 
 type larkxProgressMock struct {
-	mu          sync.Mutex
-	sends       []extproto.Send
-	edits       []extproto.ActionsDo
-	recalls     []extproto.InboxLarkActionRequest
-	sendErr     error
-	sendErrKind string
-	editErr     error
-	recallErr   error
-	sendBlock   chan struct{}
-	sendStarted chan struct{}
-	seq         atomic.Int64
+	mu            sync.Mutex
+	sends         []extproto.Send
+	edits         []extproto.ActionsDo
+	recalls       []extproto.InboxLarkActionRequest
+	sendErr       error
+	sendErrKind   string
+	editErr       error
+	recallErr     error
+	sendBlock     chan struct{}
+	sendBlockKind string
+	sendStarted   chan struct{}
+	seq           atomic.Int64
 }
 
 func newLarkxProgressFixture(t *testing.T) (*Super, *extHost, *extproto.Peer, *larkxProgressMock) {
 	t.Helper()
-	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp, h, remote, mock, _ := newLarkxProgressFixtureWithHerdr(t)
+	return sp, h, remote, mock
+}
+
+func newLarkxProgressFixtureWithHerdr(t *testing.T) (*Super, *extHost, *extproto.Peer, *larkxProgressMock, *fakeHerdr) {
+	t.Helper()
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
 	h := newExtHost(sp.s, sp, sp.dir)
 	sp.s.ext = h
 	mock := &larkxProgressMock{}
@@ -53,18 +63,20 @@ func newLarkxProgressFixture(t *testing.T) (*Super, *extHost, *extproto.Peer, *l
 			}
 			mock.mu.Lock()
 			block := mock.sendBlock
+			blockKind := mock.sendBlockKind
 			started := mock.sendStarted
 			sErr := mock.sendErr
 			sErrKind := mock.sendErrKind
 			mock.sends = append(mock.sends, s)
 			mock.mu.Unlock()
-			if started != nil {
+			shouldBlock := block != nil && (blockKind == "" || blockKind == s.Kind)
+			if started != nil && (blockKind == "" || blockKind == s.Kind) {
 				select {
 				case started <- struct{}{}:
 				default:
 				}
 			}
-			if block != nil {
+			if shouldBlock {
 				<-block
 			}
 			if sErr != nil && (sErrKind == "" || sErrKind == s.Kind) {
@@ -105,7 +117,7 @@ func newLarkxProgressFixture(t *testing.T) (*Super, *extHost, *extproto.Peer, *l
 	h.cat[larkxID], h.sets[larkxID], h.runs[larkxID] = m, set, r
 	go r.peer.Serve(t.Context())
 	go remote.Serve(t.Context())
-	return sp, h, remote, mock
+	return sp, h, remote, mock, fh
 }
 
 func TestLarkxConvProgressPlaceholderInPlaceEditAndRecall(t *testing.T) {
@@ -852,4 +864,357 @@ func TestSentAutoProgressOutsDirectSQLFilter(t *testing.T) {
 		t.Fatalf("expected newly recalled progress to be excluded, got %+v", after)
 	}
 	_ = sp
+}
+
+func TestLarkxConvProgressOutOfOrderAckAndReconnectRecallRecovery(t *testing.T) {
+	t.Run("final_reply_sent_before_placeholder_ack_still_recalls_while_trigger_active", func(t *testing.T) {
+		sp, h, remote, mock := newLarkxProgressFixture(t)
+		mock.sendBlock = make(chan struct{})
+		mock.sendBlockKind = extproto.KindProgress
+		mock.sendStarted = make(chan struct{}, 1)
+
+		botReceive(t, remote, extproto.Message{ChatID: "44", ChatKind: chatGroup, ID: "seed"})
+		conv, _ := h.store.conv(convID(larkxID, "44"))
+		thread := conv.threadOf("topic-ooo")
+		started := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		sp.nowFn = func() time.Time { return started.Add(larkxConvProgressFirst) }
+
+		w := &Worker{Name: "larkx-ooo", Kind: "claude", Thread: thread, Conv: conv.convKey("topic-ooo"),
+			Status: "working", BusySince: started, ConvStartedAt: started}
+		sp.st.Workers[w.Name] = w
+		req := sp.Ingest(larkSource, thread, "you", "乱序 ACK 测试", "", w.Name, "ask-ooo")
+		req.Status = "delivered"
+		req.LarkRequest = &larkRequest{Actor: larkOwner}
+		w.ConvTrigger = req.ID
+
+		// 1. Placeholder send starts and blocks in flight (still pending).
+		sp.sendConvProgress()
+		<-mock.sendStarted
+		progOut := h.store.autoProgressOut(conv.ID, req.ID)
+		if progOut == nil || progOut.State != outPending {
+			t.Fatalf("expected pending placeholder, got %+v", progOut)
+		}
+
+		// 2. Final answer settles DeliverySent BEFORE placeholder ACK, while w.ConvTrigger is still set.
+		ans, err := h.sendOutMessage(thread, "最终回复先达。", extproto.KindAnswer, runInfo{Agent: "claude"}, req.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("sendOutMessage: %v", err)
+		}
+		waitFor(t, "final answer settles sent first", func() bool {
+			o := h.store.out(ans.Ref)
+			return o != nil && o.State == extproto.DeliverySent
+		})
+
+		// 3. Placeholder ACK lands while w.ConvTrigger is STILL active -> must still recall!
+		close(mock.sendBlock)
+		waitFor(t, "late placeholder recalled despite active ConvTrigger", func() bool {
+			mock.mu.Lock()
+			recalled := len(mock.recalls)
+			mock.mu.Unlock()
+			o := h.store.out(progOut.Ref)
+			return recalled == 1 && o != nil && o.ProgressRecalled && len(h.store.pendingProgressRecalls()) == 0
+		})
+
+		// 4. Worker clears ConvTrigger with recallProgress=false (answerQueued path).
+		sp.clearConvTriggerWithCleanup(w, req.ID, false)
+		mock.mu.Lock()
+		recalls := len(mock.recalls)
+		mock.mu.Unlock()
+		if recalls != 1 {
+			t.Fatalf("recalls = %d, want 1", recalls)
+		}
+	})
+
+	t.Run("durable_recall_todo_recovers_after_disconnect_and_reconnect", func(t *testing.T) {
+		sp, h, remote, mock := newLarkxProgressFixture(t)
+		botReceive(t, remote, extproto.Message{ChatID: "45", ChatKind: chatGroup, ID: "seed"})
+		conv, _ := h.store.conv(convID(larkxID, "45"))
+		thread := conv.threadOf("topic-reconn")
+		started := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		sp.nowFn = func() time.Time { return started.Add(larkxConvProgressFirst) }
+
+		w := &Worker{Name: "larkx-reconn", Kind: "claude", Thread: thread, Conv: conv.convKey("topic-reconn"),
+			Status: "working", BusySince: started, ConvStartedAt: started}
+		sp.st.Workers[w.Name] = w
+		req := sp.Ingest(larkSource, thread, "you", "重连恢复撤回测试", "", w.Name, "ask-reconn")
+		req.Status = "delivered"
+		req.LarkRequest = &larkRequest{Actor: larkOwner}
+		w.ConvTrigger = req.ID
+
+		sp.sendConvProgress()
+		waitFor(t, "placeholder delivered", func() bool {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			return w.ConvProgressMsgID != ""
+		})
+		progRef := w.ConvProgressRef
+		progMsgID := w.ConvProgressMsgID
+
+		// Enqueue final answer, then simulate connector disconnect right as terminal
+		// state commits (hook cannot reach connector before restart/reconnect).
+		run := h.runs[larkxID]
+		h.mu.Lock()
+		delete(h.runs, larkxID)
+		h.mu.Unlock()
+
+		ans, err := h.sendOutMessage(thread, "离线前落库回复。", extproto.KindAnswer, runInfo{Agent: "claude"}, req.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("sendOutMessage: %v", err)
+		}
+		sp.clearConvTriggerWithCleanup(w, req.ID, false)
+
+		// Deliver receipt while runner is detached -> terminal state + recall todo commit atomically.
+		if err := h.delivered(run, extproto.Delivery{Ref: ans.Ref, State: extproto.DeliverySent, MessageID: "m_ans_45"}); err != nil {
+			t.Fatalf("delivered: %v", err)
+		}
+		todos := h.store.pendingProgressRecalls()
+		if len(todos) != 1 || todos[0].Conv != conv.ID || todos[0].MsgID != progMsgID || todos[0].Ref != progRef {
+			t.Fatalf("expected 1 persisted recall todo, got %+v", todos)
+		}
+		mock.mu.Lock()
+		if len(mock.recalls) != 0 {
+			mock.mu.Unlock()
+			t.Fatalf("expected 0 recalls while disconnected, got %d", len(mock.recalls))
+		}
+		mock.mu.Unlock()
+
+		// Reconnect runner and drain via retrySends -> persisted todo is recalled and cleared.
+		h.mu.Lock()
+		h.runs[larkxID] = run
+		h.mu.Unlock()
+		h.retrySends(run)
+
+		mock.mu.Lock()
+		recalls := append([]extproto.InboxLarkActionRequest(nil), mock.recalls...)
+		mock.mu.Unlock()
+		if len(recalls) != 1 || recalls[0].MessageID != progMsgID {
+			t.Fatalf("expected reconnect recall for %q, got %+v", progMsgID, recalls)
+		}
+		if rem := h.store.pendingProgressRecalls(); len(rem) != 0 {
+			t.Fatalf("expected recall queue drained, got %+v", rem)
+		}
+		if o := h.store.out(progRef); o == nil || !o.ProgressRecalled {
+			t.Fatalf("expected placeholder marked recalled, got %+v", o)
+		}
+	})
+
+	t.Run("transient_recall_failure_retains_todo_until_reconnect", func(t *testing.T) {
+		sp, h, remote, mock := newLarkxProgressFixture(t)
+		botReceive(t, remote, extproto.Message{ChatID: "46", ChatKind: chatGroup, ID: "seed"})
+		conv, _ := h.store.conv(convID(larkxID, "46"))
+		thread := conv.threadOf("topic-tr")
+		started := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		sp.nowFn = func() time.Time { return started.Add(larkxConvProgressFirst) }
+
+		w := &Worker{Name: "larkx-tr", Kind: "claude", Thread: thread, Conv: conv.convKey("topic-tr"),
+			Status: "working", BusySince: started, ConvStartedAt: started}
+		sp.st.Workers[w.Name] = w
+		req := sp.Ingest(larkSource, thread, "you", "瞬时超时重连测试", "", w.Name, "ask-tr")
+		req.Status = "delivered"
+		req.LarkRequest = &larkRequest{Actor: larkOwner}
+		w.ConvTrigger = req.ID
+
+		sp.sendConvProgress()
+		waitFor(t, "placeholder delivered", func() bool {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			return w.ConvProgressMsgID != ""
+		})
+		progRef := w.ConvProgressRef
+
+		mock.mu.Lock()
+		mock.recallErr = extproto.Errorf(extproto.ErrTimeout, "transient rpc timeout")
+		mock.mu.Unlock()
+
+		sp.clearConvTrigger(w, req.ID)
+		waitFor(t, "first transient recall attempted", func() bool {
+			mock.mu.Lock()
+			defer mock.mu.Unlock()
+			return len(mock.recalls) == 1
+		})
+		// Todo must remain persisted for reconnect recovery.
+		waitFor(t, "todo remains in ext_progress_recalls after transient error", func() bool {
+			return len(h.store.pendingProgressRecalls()) == 1
+		})
+
+		mock.mu.Lock()
+		mock.recallErr = nil
+		mock.mu.Unlock()
+		h.retrySends(h.runs[larkxID])
+
+		mock.mu.Lock()
+		recalls := len(mock.recalls)
+		mock.mu.Unlock()
+		if recalls != 2 {
+			t.Fatalf("expected reconnect retry recall (total 2), got %d", recalls)
+		}
+		if rem := h.store.pendingProgressRecalls(); len(rem) != 0 {
+			t.Fatalf("expected recall queue drained after retry, got %+v", rem)
+		}
+		if o := h.store.out(progRef); o == nil || !o.ProgressRecalled {
+			t.Fatalf("expected placeholder marked recalled, got %+v", o)
+		}
+	})
+}
+
+func TestOpenDBMigratesLegacyDuplicateAutoProgressRows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	rawDB, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := rawDB.Exec(`CREATE TABLE ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL);`); err != nil {
+		rawDB.Close()
+		t.Fatalf("create legacy ext_outbox: %v", err)
+	}
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	dup1 := OutboxItem{
+		Ref: "o_dup_1", Conv: "larkx:oc_legacy", Kind: extproto.KindProgress, Trigger: "t_dup",
+		State: extproto.DeliverySent, MessageID: "om_dup_1", AutoProgress: true, At: now,
+	}
+	dup2 := OutboxItem{
+		Ref: "o_dup_2", Conv: "larkx:oc_legacy", Kind: extproto.KindProgress, Trigger: "t_dup",
+		State: extproto.DeliverySent, MessageID: "om_dup_2", AutoProgress: true, At: now.Add(60 * time.Second),
+	}
+	for _, it := range []OutboxItem{dup1, dup2} {
+		b, _ := json.Marshal(&it)
+		if _, err := rawDB.Exec(`INSERT INTO ext_outbox(ref, conv, at, state, data) VALUES(?,?,?,?,?)`,
+			it.Ref, it.Conv, it.At.Unix(), it.State, string(b)); err != nil {
+			rawDB.Close()
+			t.Fatalf("insert %s: %v", it.Ref, err)
+		}
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw sqlite: %v", err)
+	}
+
+	// Opening with openDB must deduplicate cleanly instead of failing with UNIQUE constraint (2067).
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatalf("openDB failed on legacy duplicate auto_progress rows: %v", err)
+	}
+	defer db.Close()
+
+	st := &extStore{db: db}
+	outs := st.outs("conv = ?", "larkx:oc_legacy")
+	if len(outs) != 2 {
+		t.Fatalf("expected both history rows preserved, got %d", len(outs))
+	}
+	o1, o2 := st.out("o_dup_1"), st.out("o_dup_2")
+	if o1 == nil || !o1.AutoProgress || o1.LegacyDupProgress {
+		t.Fatalf("expected o_dup_1 kept as canonical auto_progress key, got %+v", o1)
+	}
+	if o2 == nil || o2.AutoProgress || !o2.LegacyDupProgress {
+		t.Fatalf("expected o_dup_2 demoted with LegacyDupProgress, got %+v", o2)
+	}
+	todos := st.pendingProgressRecalls()
+	if len(todos) != 1 || todos[0].Conv != "larkx:oc_legacy" || todos[0].MsgID != "om_dup_2" || todos[0].Ref != "o_dup_2" {
+		t.Fatalf("expected demoted delivered duplicate queued for recall, got %+v", todos)
+	}
+
+	// Unique index must now enforce at most one auto_progress key per (conv, trigger).
+	dup3 := OutboxItem{
+		Ref: "o_dup_3", Conv: "larkx:oc_legacy", Kind: extproto.KindProgress, Trigger: "t_dup",
+		State: outPending, AutoProgress: true, At: now.Add(2 * time.Minute),
+	}
+	if err := putOut(db, &dup3); err == nil {
+		t.Fatal("expected unique index to reject new duplicate auto_progress row")
+	}
+}
+
+func TestLarkxConvProgressTickBlockedToIdleInterruptionRecallsPlaceholder(t *testing.T) {
+	sp, h, remote, mock, fh := newLarkxProgressFixtureWithHerdr(t)
+	botReceive(t, remote, extproto.Message{ChatID: "47", ChatKind: chatGroup, ID: "seed"})
+	conv, _ := h.store.conv(convID(larkxID, "47"))
+	thread := conv.threadOf("topic-int")
+	started := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := started.Add(larkxConvProgressFirst)
+	sp.nowFn = func() time.Time { return now }
+
+	paneID := fh.add("w47", "larkx-int", "larkx-int", "claude", sp.dir)
+	fh.panes[paneID].status = "blocked"
+	w := &Worker{
+		Name: "larkx-int", Kind: "claude", PaneID: paneID, WorkspaceID: "w47",
+		Thread: thread, Conv: conv.convKey("topic-int"),
+		Status: "blocked", CompletionSeq: 0, BusySince: started, ConvStartedAt: started, CreatedAt: started,
+	}
+	sp.st.Workers[w.Name] = w
+	req := sp.Ingest(larkSource, thread, "you", "在线中断测试", "", w.Name, "ask-int")
+	req.Status = "delivered"
+	req.LarkRequest = &larkRequest{Actor: larkOwner}
+	w.ConvTrigger = req.ID
+
+	// Deliver placeholder while worker is blocked on a dialog.
+	sp.sendConvProgress()
+	waitFor(t, "placeholder delivered while blocked", func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return w.ConvProgressMsgID != ""
+	})
+	progRef := w.ConvProgressRef
+	progMsgID := w.ConvProgressMsgID
+
+	// Feed real tick path: blocked -> idle, CompletionSeq unchanged (0), no draft/background.
+	fh.mu.Lock()
+	fh.panes[paneID].status = "idle"
+	fh.mu.Unlock()
+	sp.tick(t.Context())
+
+	waitFor(t, "interrupted larkx worker recalls placeholder via tick", func() bool {
+		mock.mu.Lock()
+		recalled := len(mock.recalls)
+		mock.mu.Unlock()
+		o := h.store.out(progRef)
+		return recalled == 1 && o != nil && o.ProgressRecalled && len(h.store.pendingProgressRecalls()) == 0
+	})
+	sp.mu.Lock()
+	status, trig, progID := w.Status, w.ConvTrigger, w.ConvProgressMsgID
+	sp.mu.Unlock()
+	if status != "idle" || trig != "" || progID != "" {
+		t.Fatalf("expected worker idle with cleared turn state, got status=%q trig=%q progID=%q", status, trig, progID)
+	}
+	mock.mu.Lock()
+	got := mock.recalls[0]
+	mock.mu.Unlock()
+	if got.Action != "recall" || got.ChatID != "47" || got.MessageID != progMsgID {
+		t.Fatalf("unexpected recall on tick interruption: %+v", got)
+	}
+}
+
+func TestAutoProgressQueriesUsePartialIndex(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "idx.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer db.Close()
+
+	checkPlan := func(name, query string, args ...any) {
+		t.Helper()
+		rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			t.Fatalf("%s EXPLAIN failed: %v", name, err)
+		}
+		defer rows.Close()
+		var details []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatalf("%s scan plan: %v", name, err)
+			}
+			details = append(details, detail)
+		}
+		plan := strings.Join(details, " | ")
+		if !strings.Contains(plan, "USING INDEX ext_outbox_auto_progress") {
+			t.Fatalf("%s did not use partial index ext_outbox_auto_progress; plan=%s", name, plan)
+		}
+	}
+
+	checkPlan("autoProgressOutExec",
+		`SELECT data FROM ext_outbox WHERE `+autoProgressLookupWhere+` LIMIT 1`,
+		"larkx:oc_1", "t1")
+	checkPlan("sentAutoProgressOuts",
+		`SELECT data FROM ext_outbox WHERE `+sentAutoProgressLookupWhere+` ORDER BY at`,
+		"larkx:oc_1", "t1", extproto.DeliverySent)
 }

@@ -348,13 +348,23 @@ func (sp *Super) cleanupConvProgressAsync(convID, triggerID, ref, msgID string) 
 	if msgID == "" && ref == "" && triggerID == "" {
 		return
 	}
-	go func() {
-		id := msgID
-		if id == "" && ref != "" {
-			if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && !stored.ProgressRecalled {
-				id = stored.MessageID
-			}
+	// Persist durable recall intent synchronously so a crash or connector
+	// disconnect before the async RPC runs still recovers on reconnect.
+	now := sp.now()
+	id := msgID
+	if id == "" && ref != "" {
+		if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && !stored.ProgressRecalled {
+			id = stored.MessageID
 		}
+	}
+	if id != "" {
+		sp.s.ext.store.enqueueProgressRecall(convID, id, ref, triggerID, now)
+	} else if triggerID != "" {
+		for _, p := range sp.s.ext.store.sentAutoProgressOuts(convID, triggerID) {
+			sp.s.ext.store.enqueueProgressRecall(p.Conv, p.MessageID, p.Ref, p.Trigger, now)
+		}
+	}
+	go func() {
 		if id != "" {
 			sp.s.ext.recallLarkProgress(convID, ref, id)
 			return

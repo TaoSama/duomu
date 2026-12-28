@@ -644,32 +644,23 @@ func (h *extHost) delivered(r *extRun, d extproto.Delivery) error {
 		from = append(from, extproto.DeliveryExpired)
 	}
 	changed, err := h.settleOutboxTransition(o, from...)
-	if err != nil || !changed {
+	if err != nil {
+		if cur, rerr := h.store.readOut(o.Ref); rerr == nil && cur != nil && cur.State == d.State {
+			h.dispatchOutboxSettled(cur)
+			if cur.State == extproto.DeliveryFailed || cur.State == extproto.DeliveryExpired {
+				h.recordWatchReplyFailedIfNeeded(cur)
+			}
+			return nil
+		}
 		return err
+	}
+	if !changed {
+		return nil
 	}
 	if d.State == extproto.DeliveryFailed || d.State == extproto.DeliveryExpired {
 		h.recordWatchReplyFailedIfNeeded(o)
 	}
 	return nil
-}
-
-const larkProgressRecalledCap = 512
-
-func (h *extHost) claimLarkProgressRecall(convID, msgID string) bool {
-	key := convID + "\x00" + msgID
-	h.progressRecallMu.Lock()
-	defer h.progressRecallMu.Unlock()
-	if h.progressRecalled == nil {
-		h.progressRecalled = make(map[string]struct{})
-	}
-	if _, seen := h.progressRecalled[key]; seen {
-		return false
-	}
-	if len(h.progressRecalled) >= larkProgressRecalledCap {
-		clear(h.progressRecalled)
-	}
-	h.progressRecalled[key] = struct{}{}
-	return true
 }
 
 // editLarkProgress updates an existing larkx progress placeholder in place.
@@ -728,20 +719,32 @@ func (h *extHost) editLarkProgress(convID, triggerID, progRef, msgID, text strin
 }
 
 // recallLarkProgress best-effort recalls a larkx progress placeholder after the
-// turn finishes. Failures degrade silently without retrying or blocking replies.
+// turn finishes. Transient connector/network failures keep the persisted todo
+// in ext_progress_recalls for reconnect recovery; permanent failures degrade
+// silently without blocking replies or looping forever.
 func (h *extHost) recallLarkProgress(convID, progRef, msgID string) {
 	if h == nil || h.store == nil || convID == "" || msgID == "" {
 		return
 	}
 	conv, ok := h.store.conv(convID)
 	if !ok || conv.Ext != larkxID || conv.Kind == "doc" {
+		h.store.completeProgressRecall(convID, msgID, progRef, false)
 		return
+	}
+	key := convID + "\x00" + msgID
+	if _, busy := h.progressRecalling.LoadOrStore(key, true); busy {
+		return
+	}
+	defer h.progressRecalling.Delete(key)
+
+	if progRef != "" {
+		if stored := h.store.out(progRef); stored != nil && stored.ProgressRecalled {
+			h.store.completeProgressRecall(convID, msgID, progRef, false)
+			return
+		}
 	}
 	r := h.run(conv.Ext)
 	if r == nil || !r.running() || !r.man.has(capLarkInbox) {
-		return
-	}
-	if !h.claimLarkProgressRecall(convID, msgID) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), larkProgressActionWait)
@@ -754,11 +757,26 @@ func (h *extHost) recallLarkProgress(convID, progRef, msgID string) {
 	}
 	if err := r.call(ctx, extproto.MInboxLarkAction, req, &res); err != nil {
 		log.Printf("ext %s: recall progress %s: %v", conv.Ext, msgID, err)
+		if !unreachable(err) && !extproto.IsCode(err, extproto.ErrNotReady) {
+			h.store.completeProgressRecall(convID, msgID, progRef, extproto.IsCode(err, extproto.ErrUncertain))
+		}
 		return
 	}
+	h.store.completeProgressRecall(convID, msgID, progRef, true)
 	if progRef != "" {
-		h.store.markAutoProgressRecalled(progRef)
 		h.store.updateMsgView(convID, "out:"+progRef, inboxRecallText, &extproto.MessageView{Kind: "recalled"})
+	}
+}
+
+func (h *extHost) flushLarkProgressRecalls(r *extRun) {
+	if h == nil || h.store == nil || r == nil || r.man.ID != larkxID || !r.running() || !r.man.has(capLarkInbox) {
+		return
+	}
+	for _, todo := range h.store.pendingProgressRecalls() {
+		if !r.running() {
+			return
+		}
+		h.recallLarkProgress(todo.Conv, todo.Ref, todo.MsgID)
 	}
 }
 
@@ -766,8 +784,12 @@ func (h *extHost) recallLarkProgressForTrigger(convID, triggerID string) {
 	if h == nil || h.store == nil || !strings.HasPrefix(convID, larkxID+":") || triggerID == "" {
 		return
 	}
+	now := time.Now()
 	for _, p := range h.store.sentAutoProgressOuts(convID, triggerID) {
-		go h.recallLarkProgress(p.Conv, p.Ref, p.MessageID)
+		h.store.enqueueProgressRecall(p.Conv, p.MessageID, p.Ref, p.Trigger, now)
+	}
+	for _, todo := range h.store.pendingProgressRecallsForTrigger(convID, triggerID) {
+		go h.recallLarkProgress(todo.Conv, todo.Ref, todo.MsgID)
 	}
 }
 
@@ -776,10 +798,22 @@ func (h *extHost) handleLarkProgressOutboxSent(o *OutboxItem) {
 		return
 	}
 	if o.AutoProgress && o.Kind == extproto.KindProgress {
-		if o.MessageID == "" || h.sp == nil {
+		if o.MessageID == "" {
+			return
+		}
+		// If a final reply already settled (queued atomically in the same
+		// transaction or present in the outbox/ledger), recall this late
+		// placeholder immediately without attaching it to the worker as live.
+		if h.store.hasProgressRecall(o.Conv, o.MessageID) || h.store.hasTerminalFinalReply(o.Conv, o.Trigger) {
+			h.store.enqueueProgressRecall(o.Conv, o.MessageID, o.Ref, o.Trigger, time.Now())
+			go h.recallLarkProgress(o.Conv, o.Ref, o.MessageID)
+			return
+		}
+		if h.sp == nil {
 			return
 		}
 		if stale := h.sp.noteConvProgressSent(o.Conv, o.Trigger, o.Ref, o.MessageID); stale {
+			h.store.enqueueProgressRecall(o.Conv, o.MessageID, o.Ref, o.Trigger, time.Now())
 			go h.recallLarkProgress(o.Conv, o.Ref, o.MessageID)
 		}
 		return
