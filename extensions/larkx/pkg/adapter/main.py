@@ -292,6 +292,17 @@ class Extension(PendingMessages):
         ref, chat = p.get("ref") or "", p.get("chat") or ""
         if not ref or not chat:
             raise peer.Error("invalid_params", "a send needs ref and chat")
+        with self.mu:
+            if ref in self._sending_refs:
+                raise peer.Error("not_ready", "这条消息正在发送")
+            self._sending_refs.add(ref)
+        try:
+            return self._send(p, ref, chat)
+        finally:
+            with self.mu:
+                self._sending_refs.remove(ref)
+
+    def _send(self, p, ref, chat):
         images = p.get("images") or []
         files = p.get("files") or []
         backend = self._backend()
@@ -319,36 +330,30 @@ class Extension(PendingMessages):
         text, footer = p.get("text") or "", (p.get("footer") or "").strip()
         if footer and text.rstrip().endswith(footer):
             text = text.rstrip()[:-len(footer)].rstrip()
-        with self.mu:
-            self._sending_refs.add(ref)
         try:
-            try:
-                link = p.get("link") or ""
-                if expected:
-                    if images or files or footer or p.get("reply_to") or p.get("reply_mode"):
-                        raise lark.NotSent("以本人身份只支持直接发送文字")
-                    mid = backend.post_bot_dm_text(expected, chat, text)
-                elif images or files or link:
-                    mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "",
-                                       images=images, files=files, link=link)
-                else:
-                    args = (chat, text, footer, p.get("reply_to") or "")
-                    mid = backend.post(*args, p["reply_mode"]) if p.get("reply_mode") else backend.post(*args)
-            except lark.NotSent as e:
-                self._mark(ref, None)
-                raise peer.Error("cannot_send", str(e))
-            except lark.Unsure as e:
-                raise peer.Error("uncertain", str(e))
-            except Exception as e:
-                raise peer.Error("uncertain", "发送时出错，可能已经发出：%s" % e)
-            try:
-                self._mark(ref, {"at": time.time(), "id": mid})
-            except OSError as e:  # it went out: say so even if the record didn't stick
-                log.error("recording send %s: %s", ref, e)
-            return {"message_id": mid}
-        finally:
-            with self.mu:
-                self._sending_refs.discard(ref)
+            link = p.get("link") or ""
+            if expected:
+                if images or files or footer or p.get("reply_to") or p.get("reply_mode"):
+                    raise lark.NotSent("以本人身份只支持直接发送文字")
+                mid = backend.post_bot_dm_text(expected, chat, text)
+            elif images or files or link:
+                mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "",
+                                   images=images, files=files, link=link)
+            else:
+                args = (chat, text, footer, p.get("reply_to") or "")
+                mid = backend.post(*args, p["reply_mode"]) if p.get("reply_mode") else backend.post(*args)
+        except lark.NotSent as e:
+            self._mark(ref, None)
+            raise peer.Error("cannot_send", str(e))
+        except lark.Unsure as e:
+            raise peer.Error("uncertain", str(e))
+        except Exception as e:
+            raise peer.Error("uncertain", "发送时出错，可能已经发出：%s" % e)
+        try:
+            self._mark(ref, {"at": time.time(), "id": mid})
+        except OSError as e:  # it went out: say so even if the record didn't stick
+            log.error("recording send %s: %s", ref, e)
+        return {"message_id": mid}
 
     def send_status(self, p):
         """Strictly read-only receipt lookup for a prior send ref.
@@ -408,7 +413,7 @@ class Extension(PendingMessages):
         os.replace(tmp, path)
 
     def _claim_send(self, ref):
-        # Complete the durable claim before another call can classify this ref.
+        # The caller publishes the in-flight ref before this durable claim.
         with self.write_mu:
             with self.mu:
                 done = self.sent.get(ref)

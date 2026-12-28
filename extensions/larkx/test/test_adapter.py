@@ -72,6 +72,56 @@ class Outbox(unittest.TestCase):
             self.assertEqual(len(posts), 1)
 
 
+    def test_send_status_during_durable_claim(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import patch
+
+        from main import Extension
+        from peer import Error
+
+        with tempfile.TemporaryDirectory() as data:
+            ext = Extension()
+            ext.data, ext.account, ext.lark = data, "test-account", lark
+            posts = []
+            ext.backend = types.SimpleNamespace(post=lambda *args: posts.append(args) or "sent-id")
+            request = {"ref": "progress", "chat": "chat", "text": "working"}
+            before_claim, allow_claim = Event(), Event()
+            after_claim, allow_send = Event(), Event()
+            claim = ext._claim_send
+
+            def gated_claim(ref):
+                before_claim.set()
+                self.assertTrue(allow_claim.wait(5))
+                result = claim(ref)
+                after_claim.set()
+                self.assertTrue(allow_send.wait(5))
+                return result
+
+            self.assertEqual(ext.send_status(request), {"state": "not_found"})
+            with patch.object(ext, "_claim_send", side_effect=gated_claim), ThreadPoolExecutor(1) as pool:
+                original = pool.submit(ext.send, request)
+                try:
+                    self.assertTrue(before_claim.wait(5))
+                    self.assertEqual(ext.send_status(request), {"state": "pending"})
+                    self.assertFalse(os.path.exists(ext._sent_file()))
+                    allow_claim.set()
+                    self.assertTrue(after_claim.wait(5))
+                    self.assertNotIn("id", ext._read_sent()["progress"])
+                    self.assertEqual(ext.send_status(request), {"state": "pending"})
+                    with self.assertRaises(Error) as duplicate:
+                        ext.send(request)
+                    self.assertEqual(duplicate.exception.code, "not_ready")
+                    self.assertEqual(posts, [])
+                finally:
+                    allow_claim.set()
+                    allow_send.set()
+                self.assertEqual(original.result(timeout=5), {"message_id": "sent-id"})
+            self.assertEqual(ext.send_status(request), {"state": "sent", "message_id": "sent-id"})
+            self.assertEqual(ext._read_sent()["progress"]["id"], "sent-id")
+            self.assertEqual(len(posts), 1)
+
+
 class Blocks(unittest.TestCase):
     def test_markdown(self):
         md = "# 标题\n\n第一段 `x = 1` 和 **粗** 与 *斜*\n> 引用一\n> 引用二\n```py\nprint(1)\n\n```\n- 项目\n见 [文档](https://example.com/d) 或 https://example.com/x。"

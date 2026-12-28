@@ -94,6 +94,9 @@ type extHost struct {
 	inboxItems       map[string]*inboxItemSnapshot // guarded by mu
 	inboxList        inboxListCache
 
+	// Serializes receipt sweeps across reconnect and outbox events.
+	progressReceipts sync.Mutex
+
 	avatarBytes []byte
 	avatarType  string
 	avatarURL   string

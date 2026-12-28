@@ -29,6 +29,7 @@ type larkxProgressMock struct {
 	sendStatusFn     func(ref string) (extproto.SendStatusResult, error)
 	editErr          error
 	recallErr        error
+	recallFn         func() error
 	recallStatusFn   func(req extproto.InboxLarkActionRequest) (extproto.InboxLarkActionResult, error)
 	sendBlock        chan struct{}
 	sendBlockKind    string
@@ -1025,7 +1026,7 @@ func TestLarkxConvProgressOutOfOrderAckAndReconnectRecallRecovery(t *testing.T) 
 		}
 	})
 
-	t.Run("transient_recall_failure_retains_todo_until_reconnect", func(t *testing.T) {
+	t.Run("recall_timeout_recovers_with_read_only_check", func(t *testing.T) {
 		sp, h, remote, mock := newLarkxProgressFixture(t)
 		botReceive(t, remote, extproto.Message{ChatID: "46", ChatKind: chatGroup, ID: "seed"})
 		conv, _ := h.store.conv(convID(larkxID, "46"))
@@ -1047,10 +1048,13 @@ func TestLarkxConvProgressOutOfOrderAckAndReconnectRecallRecovery(t *testing.T) 
 			defer sp.mu.Unlock()
 			return w.ConvProgressMsgID != ""
 		})
-		progRef := w.ConvProgressRef
+		progRef, progMsgID := w.ConvProgressRef, w.ConvProgressMsgID
 
 		mock.mu.Lock()
 		mock.recallErr = extproto.Errorf(extproto.ErrTimeout, "transient rpc timeout")
+		mock.recallStatusFn = func(extproto.InboxLarkActionRequest) (extproto.InboxLarkActionResult, error) {
+			return extproto.InboxLarkActionResult{RecallStatus: "recalled"}, nil
+		}
 		mock.mu.Unlock()
 
 		sp.clearConvTrigger(w, req.ID)
@@ -1059,21 +1063,17 @@ func TestLarkxConvProgressOutOfOrderAckAndReconnectRecallRecovery(t *testing.T) 
 			defer mock.mu.Unlock()
 			return len(mock.recalls) == 1
 		})
-		// Todo must remain persisted for reconnect recovery.
-		waitFor(t, "todo remains in ext_progress_recalls after transient error", func() bool {
-			return len(h.store.pendingProgressRecalls()) == 1
+		waitFor(t, "timed-out recall returned", func() bool {
+			_, busy := h.progressRecalling.Load(conv.ID + "\x00" + progMsgID)
+			return !busy
 		})
-
-		mock.mu.Lock()
-		mock.recallErr = nil
-		mock.mu.Unlock()
 		h.retrySends(h.runs[larkxID])
 
 		mock.mu.Lock()
-		recalls := len(mock.recalls)
+		writes, checks := len(mock.recalls), len(mock.recallChecks)
 		mock.mu.Unlock()
-		if recalls != 2 {
-			t.Fatalf("expected reconnect retry recall (total 2), got %d", recalls)
+		if writes != 1 || checks != 1 {
+			t.Fatalf("expected one recall and one read-only check, got writes=%d checks=%d", writes, checks)
 		}
 		if rem := h.store.pendingProgressRecalls(); len(rem) != 0 {
 			t.Fatalf("expected recall queue drained after retry, got %+v", rem)
@@ -1323,8 +1323,11 @@ func openLarkxProgressFixtureOnDir(t *testing.T, dir string, mock *larkxProgress
 			}
 			mock.mu.Lock()
 			mock.recalls = append(mock.recalls, req)
-			err := mock.recallErr
+			err, fn := mock.recallErr, mock.recallFn
 			mock.mu.Unlock()
+			if fn != nil {
+				err = fn()
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -1337,12 +1340,14 @@ func openLarkxProgressFixtureOnDir(t *testing.T, dir string, mock *larkxProgress
 	ctx, cancel := context.WithCancel(t.Context())
 	go r.peer.Serve(ctx)
 	go remote.Serve(ctx)
-	closeFn := func() {
+	closeFn := sync.OnceFunc(func() {
 		cancel()
 		a.Close()
 		b.Close()
-		db.Close()
-	}
+		if err := db.Close(); err != nil {
+			t.Errorf("close SQLite: %v", err)
+		}
+	})
 	return sp, h, remote, closeFn
 }
 
@@ -1650,10 +1655,9 @@ func TestLarkxConvProgressUncertainRecallPersistsVerifyStateAndBoundsReadOnlyChe
 }
 
 // Regression for R3 3/3: when placeholder ACK is lost (outbox still pending in
-// Hub while connector persisted ref->msg_id) and the turn ends before reconnect,
-// retrySends must query read-only channel.send_status BEFORE failing pending:
-// - if sent: fill message_id, atomically enqueue recall, and recall without resending;
-// - if not_found: terminate failed without sending or recalling.
+// Hub while connector persisted ref->msg_id), the stale ref moves to receipt
+// recovery. The read-only query either recovers its ID for recall or confirms
+// that nothing was sent.
 func TestLarkxConvProgressLostAckRecoveredReadOnlyAndRecalledAfterTurnEnds(t *testing.T) {
 	t.Run("lost_ack_recovered_and_recalled_across_sqlite_reopen", func(t *testing.T) {
 		dir := t.TempDir()
