@@ -193,10 +193,52 @@ class RequestContextTests(unittest.TestCase):
         self.adapter.defer_group = True
         self.adapter.native_inbox.comments = record
         self.adapter.native_inbox.quote_message = record
-        msg = self.adapter.normalize(self.msg("共存模式下交给 bot"))
+        # Owner mentioning another user/bot, owner mentioning @all, owner with
+        # incomplete richText, and non-owner group messages all yield to bot.
+        owner_at_other = self.msg("共存模式下交给 bot", mid="191")
+        owner_at_other["content_data"]["richText"] = at_between("/ai ", "u_bot", "机器人", " 帮看")
+        owner_at_all = self.msg("共存模式下交给 bot", mid="192")
+        owner_at_all["content_data"]["richText"] = at_between("/ai ", "all", "所有人", " 帮看")
+        owner_no_rich = self.msg("共存模式下交给 bot", mid="193")
+        owner_no_rich["content_data"] = {"text": "/ai 无富文本"}
+        other_user = self.msg("别人发的群消息", mid="194")
+        other_user["from_id"] = "u_a"
+        for raw in (owner_at_other, owner_at_all, owner_no_rich, other_user):
+            self.assertFalse(lark.request_context.may_enrich(self.adapter, raw))
+            msg = self.adapter.normalize(raw)
+            self.assertNotIn("context", msg)
+            self.assertNotIn("quote", msg)
         self.assertEqual(calls, [])
-        self.assertNotIn("context", msg)
-        self.assertNotIn("quote", msg)
+
+    def test_coexistence_owner_group_request_without_other_mention_prefetches_context_and_quote_image(self):
+        calls = []
+
+        def comments(chat, tid, root):
+            calls.append((chat, tid, root))
+            return [
+                {"id": "77", "root_id": "77", "sender": "u_a", "sender_name": "甲",
+                 "text": "群里先发的问题背景", "at": "2026-12-10T15:00:00+08:00"},
+                {"id": "92", "root_id": "77", "sender": "u_b", "sender_name": "乙",
+                 "text": "[图片]", "view": {"nodes": [{"kind": "image", "key": "img_quoted"}]},
+                 "at": "2026-12-10T15:02:00+08:00"},
+            ]
+
+        self.adapter.defer_group = True
+        self.adapter.native_inbox.comments = comments
+        raw = self.msg("看下这张截图")
+        self.assertTrue(lark.request_context.may_enrich(self.adapter, raw))
+        msg = self.adapter.normalize(raw)
+        self.assertEqual(calls, [("31", "79", "77")])
+        self.assertEqual(msg["quote"], "[图片]")
+        self.assertEqual([row["id"] for row in msg["context"]], ["77"])
+        self.assertEqual(msg["media_refs"], [{"message_id": "92", "kind": "image", "key": "img_quoted"}])
+
+        # Owner self-mention in group also stays with larkx during coexistence.
+        self_at = self.msg("看下", mid="94", request=False)
+        self_at["content_data"]["richText"] = at_rich("u_me", "我", " 看下")
+        self.assertTrue(lark.request_context.may_enrich(self.adapter, self_at))
+        msg_self = self.adapter.normalize(self_at)
+        self.assertEqual([row["id"] for row in msg_self["context"]], ["77"])
 
     def test_zero_parent_id_does_not_read_a_quote(self):
         calls = []
@@ -568,8 +610,16 @@ class RequestContextTests(unittest.TestCase):
         dm_non_req["chat_type"] = U.L.entities.Message.P2P
         self.adapter.normalize(dm_non_req)
         self.adapter.defer_group = True
-        self.adapter.normalize(self.msg("共存群消息", mid="96", root="0", parent="0", tid="0"))
+        other_group = self.msg("共存群他人消息", mid="96", root="0", parent="0", tid="0")
+        other_group["from_id"] = "u_a"
+        self.adapter.normalize(other_group)
+        bot_group = self.msg("共存群点名机器人", mid="96b", root="0", parent="0", tid="0")
+        bot_group["content_data"]["richText"] = at_between("/ai ", "u_bot", "机器人", " 查下")
+        self.adapter.normalize(bot_group)
         self.assertEqual(calls, [])
+        # Owner plain group /ai still fetches recent chat context in coexistence.
+        self.adapter.normalize(self.msg("本人共存群请求", mid="96c", root="0", parent="0", tid="0"))
+        self.assertEqual(calls, ["31"])
 
     def test_chat_context_failure_still_delivers_request(self):
         self.adapter.chatters = lambda chat: {}

@@ -10,7 +10,7 @@ import history
 import lark_inbox
 import message_view
 import richtext
-from lark_conversations import CHAT_P2P, MSG_FILE, MSG_TEXT, REQUEST_FRESH, is_request
+from lark_conversations import CHAT_P2P, MSG_FILE, MSG_TEXT, REQUEST_FRESH, defer_group_message, is_request
 
 log = logging.getLogger("larkx")
 REQUEST_IMAGES = 4
@@ -137,8 +137,7 @@ def may_enrich(adapter, msg):
         M = adapter.U.L.entities.Message
         if message_view.is_removed(M, msg) or msg.get("status") == M.MODIFIED:
             return False
-        p2p = msg.get("chat_type") == CHAT_P2P
-        if adapter.ignored or (adapter.defer_group and not p2p) or is_stale(msg):
+        if adapter.ignored or defer_group_message(adapter, msg) or is_stale(msg):
             return False
         mid = str(msg.get("msg_id") or "")
         chat = str(msg.get("chat_id") or "")
@@ -163,9 +162,7 @@ def may_enrich(adapter, msg):
 
 def is_candidate_request(adapter, msg, out):
     """Return True when msg/out is a fresh non-deferred candidate request eligible for context enrichment."""
-    p2p = msg.get("chat_type") == CHAT_P2P
-    deferred = adapter.defer_group and not p2p
-    if out.get("updated") or adapter.ignored or deferred or not _candidate(adapter, out):
+    if out.get("updated") or adapter.ignored or defer_group_message(adapter, msg, out) or not _candidate(adapter, out):
         return False
     return not is_stale(msg)
 

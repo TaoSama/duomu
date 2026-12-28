@@ -49,6 +49,25 @@ def is_request(text, word):
     return rest == "" or rest[0].isspace() or rest[0] in ":："
 
 
+def defer_group_message(adapter, msg, out=None):
+    """Return True when bot coexistence defers this group message to the hub/bot.
+
+    Matches Hub's deferToBot rule for owner messages: group messages from
+    someone else, mentioning anyone other than the owner (including @all),
+    or lacking complete richText yield to the bot. Owner group requests with
+    complete richText and no other mentions keep larkx prefetch and reaction.
+    """
+    if not adapter.defer_group or msg.get("chat_type") == CHAT_P2P:
+        return False
+    sender = str(msg.get("from_id") or "")
+    if not adapter.me or sender != adapter.me:
+        return True
+    if out is not None and "other_mention" in out:
+        return bool(out["other_mention"])
+    users = richtext.at_users(adapter.U.L, (msg.get("content_data") or {}).get("richText"), complete=True)
+    return users is None or bool(users - {adapter.me})
+
+
 class NotSent(Exception):
     """The send surely did not go out."""
 
@@ -574,12 +593,14 @@ class FeishuConversations:
         """Your own request is marked before Duomu hears of it: nothing to ask, the trigger word is enough."""
         if not self.trigger or not self.me or str(msg.get("from_id") or "") != self.me:
             return
-        # Group requests wait for the hub's routing decision.
-        if self.defer_group and msg.get("chat_type") != CHAT_P2P:
-            return
         if (msg.get("msg_type") not in (richtext.MSG_POST, MSG_TEXT)
                 or msg.get("status") == self.U.L.entities.Message.MODIFIED
                 or message_view.is_removed(self.U.L.entities.Message, msg)):
+            return
+        # In bot coexistence, group requests mentioning someone else (or with
+        # unclassifiable richText) wait for the hub's routing decision; owner
+        # group requests without other mentions stay with larkx.
+        if defer_group_message(self, msg):
             return
         with self._mu:
             echo = bool(msg.get("cid")) and msg["cid"] in self.own_cids
