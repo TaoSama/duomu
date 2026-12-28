@@ -44,6 +44,7 @@ test("workbench-collage renders all user modules (web, extension, link) without 
       id: "work",
       title: "工作",
       modules: [
+        { id: "inbox", title: "消息", kind: "link", url: "auto:inbox", share: "off" },
         { id: "timers", title: "定时", kind: "link", url: "auto:timers", share: "off" },
         { id: "machines", title: "电脑", kind: "link", url: "devices:machines", share: "off" },
       ],
@@ -61,6 +62,7 @@ test("workbench-collage renders all user modules (web, extension, link) without 
         },
       },
       moduleMetrics: {
+        inbox: { kind: "metric", label: "未读会话", value: "4" },
         timers: { kind: "metric", label: "今日定时", value: "3" },
         machines: { kind: "metric", label: "电脑在线", value: "3/3" },
       },
@@ -74,11 +76,15 @@ test("workbench-collage renders all user modules (web, extension, link) without 
     esc: (s) => String(s ?? ""),
     ico: (n) => `<svg data-ico="${n}"></svg>`,
     icon: (m) => `<span data-mod-ico="${m.id}"></span>`,
-    href: (m) => "#/wb/" + m.id,
-    linkAttr: (m) => (m.kind === "link" ? ` data-wb-link="${m.url}"` : ""),
+    href: (m) => (m.url === "auto:inbox" ? "#/wb/_/messages" : "#/wb/" + m.id),
+    linkAttr: (m) => (m.kind === "link" && m.url !== "auto:inbox" ? ` data-wb-link="${m.url}"` : ""),
     host: (u) => { try { return new URL(u).host; } catch { return ""; } },
     share: { off: "不给", read: "按需读", keep: "沉淀" },
-    links: { "auto:timers": ["auto", "timers", "自动化 · 定时"], "devices:machines": ["devices", "machines", "设备 · 电脑"] },
+    links: {
+      "auto:inbox": ["auto", "inbox", "自动化 · 收件箱"],
+      "auto:timers": ["auto", "timers", "自动化 · 定时"],
+      "devices:machines": ["devices", "machines", "设备 · 电脑"],
+    },
     states: {},
     modTitle: (m) => m.title,
     grpTitle: (g) => g.title,
@@ -86,18 +92,23 @@ test("workbench-collage renders all user modules (web, extension, link) without 
     duomuStatusHTML: (c) => `<div class="wb-duomu-status">${c.running}/${c.pending}</div>`,
   });
 
-  // All 4 primary modules rendered as Bento tiles + 2 link modules rendered as shortcut cards.
+  // All 4 primary modules rendered as Bento tiles + 3 link modules (incl. auto:inbox) as shortcut cards.
   assert.match(html, /data-wb-tile="ext-reading"/);
   assert.match(html, /data-wb-tile="custom-site"/);
   assert.match(html, /data-wb-tile="ledger"/);
   assert.match(html, /data-wb-tile="custom-tool"/);
+  assert.match(html, /data-wb-shortcut="inbox"/);
   assert.match(html, /data-wb-shortcut="timers"/);
   assert.match(html, /data-wb-shortcut="machines"/);
-  // Hero has quick peek, primary action, meter, sparkline, and expanded peek panel.
+  // Hero has quick peek, primary action, meter, sparkline, and expanded peek panel right after hero.
   assert.match(html, /class="wb-tile is-hero is-peeked"/);
   assert.match(html, /data-wb-collage-action="mark-read"/);
   assert.match(html, /class="wb-spark"/);
   assert.match(html, /data-wb-peek-panel="ext-reading"/);
+  assert.ok(
+    html.indexOf('data-wb-peek-panel="ext-reading"') < html.indexOf('data-wb-tile="custom-site"'),
+    "quick peek panel is placed immediately after hero tile before remaining tiles",
+  );
   // Sensitive lock badge rendered on ledger.
   assert.match(html, /wb-tile-badge lock/);
   // Existing custom module summaries preserved.

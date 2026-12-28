@@ -131,6 +131,14 @@
     const writeHeroId = (id) => { try { if (id) localStorage.setItem(HERO_STORAGE_KEY, id); else localStorage.removeItem(HERO_STORAGE_KEY); } catch {} };
     const collageState = { groupFilter: "all", peekModId: "", heroId: readHeroId() };
     let collageActionPending = false;
+    let collageActionController = null;
+    function cancelCollageAction() {
+      collageActionController?.abort();
+      collageActionController = null;
+      collageActionPending = false;
+      const dlg = $("#wb-confirm");
+      if (dlg?.open) dlg.close();
+    }
     const scrollByIdx = new Map();
     const scrollByRoute = new Map();
     const readTzKey = () => {
@@ -352,6 +360,7 @@
       }
     }
     function unmountView() {
+      cancelCollageAction();
       agenda.hide();
       frame?.close();
       frame = null;
@@ -359,6 +368,7 @@
     }
 
     async function open(id, saved = null) {
+      cancelCollageAction();
       if (switcher.open) switcher.close();
       add.close();
       review.closeSnooze();
@@ -390,7 +400,7 @@
         const next = await api("/api/wb");
         if (mine === seq) {
           cfg = next;
-          if (onAgenda() || isOverview()) readouts.open(navigationConfig(cfg), overviewSummaries());
+          if (onAgenda() || isOverview()) readouts.open(isOverview() ? cfg : navigationConfig(cfg), overviewSummaries());
           else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
           if (!use) prefetched?.controller.abort();
@@ -404,6 +414,7 @@
       }
     }
     function close() {
+      cancelCollageAction();
       cancelAgendaRAF();
       saveCurrentScroll();
       seq++;
@@ -488,25 +499,56 @@
       const modId = button.dataset.wbCollageMod;
       const actionId = button.dataset.wbCollageAction;
       const m = mod(modId);
-      if (!m || !actionId || button.disabled || collageActionPending) return;
+      const dlg = $("#wb-confirm");
+      if (!m || !actionId || button.disabled || collageActionPending || dlg?.open) return;
+      const mySeq = seq;
+      const myRoute = cur;
+      const isStillValid = () => mySeq === seq && cur === myRoute && isOverview() && !$("#v-wb")?.hidden && !!mod(modId);
+      const ctrl = new AbortController();
+      collageActionController = ctrl;
       collageActionPending = true;
       busy(button, true);
       try {
         const path = `/api/wb/${encodeURIComponent(m.id)}`;
-        const preview = await api(path + "/prepare", { body: { action: actionId } });
-        if (!(await views.confirm(preview.title, preview.detail, tx("wb.confirmExec", "确认执行")))) return;
-        const result = await api(path + "/execute", { body: { ticket: preview.ticket } });
+        const preview = await api(path + "/prepare", { body: { action: actionId }, signal: ctrl.signal });
+        if (ctrl.signal.aborted || !isStillValid()) return;
+        const confirmed = await views.confirm(preview.title, preview.detail, tx("wb.confirmExec", "确认执行"));
+        if (!confirmed || ctrl.signal.aborted || !isStillValid()) return;
+        const result = await api(path + "/execute", { body: { ticket: preview.ticket }, signal: ctrl.signal });
+        if (ctrl.signal.aborted || !isStillValid()) return;
         if (result?.message) toast(result.message);
         await readouts.refreshModule?.(m.id);
+      } catch (err) {
+        if (err?.name === "AbortError" || ctrl.signal.aborted || !isStillValid()) return;
+        throw err;
       } finally {
-        collageActionPending = false;
+        if (collageActionController === ctrl) {
+          collageActionController = null;
+          collageActionPending = false;
+        }
         busy(button, false);
       }
     }
 
+    function revealPeekPanel() {
+      const main = $("#wb-main");
+      const panel = main?.querySelector("[data-wb-peek-panel]");
+      if (!main || !panel) return;
+      const mainRect = main.getBoundingClientRect();
+      const panelRect = panel.getBoundingClientRect();
+      if (panelRect.top < mainRect.top + 8) {
+        main.scrollTop = Math.max(0, main.scrollTop + (panelRect.top - mainRect.top) - 12);
+      } else if (panelRect.bottom > mainRect.bottom - 12) {
+        const delta = panelRect.bottom - mainRect.bottom + 16;
+        const maxDelta = Math.max(0, panelRect.top - mainRect.top - 12);
+        main.scrollTop += Math.min(delta, maxDelta);
+      }
+      panel.focus?.({ preventScroll: true });
+    }
+
     function cycleHero() {
       if (!cfg) return;
-      const primary = navigationConfig(cfg).modules.filter((m) => {
+      const primary = (cfg.modules || []).filter((m) => {
         if (m.kind === "link") return false;
         if (collageState.groupFilter === "agent") return m.share !== "off";
         if (collageState.groupFilter !== "all") return m.group === collageState.groupFilter;
@@ -516,8 +558,10 @@
       const curIdx = Math.max(0, primary.findIndex((m) => m.id === collageState.heroId));
       const next = primary[(curIdx + 1) % primary.length];
       collageState.heroId = next.id;
+      if (collageState.peekModId) collageState.peekModId = next.id;
       writeHeroId(next.id);
       render();
+      if (collageState.peekModId) revealPeekPanel();
     }
 
     function handleClick(e) {
@@ -532,15 +576,19 @@
       const peekBtn = e.target.closest("[data-wb-peek]");
       if (peekBtn) {
         const id = peekBtn.dataset.wbPeek || "";
-        collageState.peekModId = collageState.peekModId === id ? "" : id;
+        const opening = collageState.peekModId !== id && !!id;
+        collageState.peekModId = opening ? id : "";
         render();
+        if (opening) revealPeekPanel();
         return;
       }
       const pinBtn = e.target.closest("[data-wb-pin-hero]");
       if (pinBtn) {
         collageState.heroId = pinBtn.dataset.wbPinHero || "";
+        if (collageState.peekModId) collageState.peekModId = collageState.heroId;
         writeHeroId(collageState.heroId);
         render();
+        if (collageState.peekModId) revealPeekPanel();
         return;
       }
       if (e.target.closest("[data-wb-cycle-hero]")) {
@@ -661,6 +709,21 @@
         render();
         views.refreshLang?.();
         palette.refreshLang?.(layout.pickerHTML(cfg, cur, views.paletteActions()));
+        const mySeq = seq;
+        const myRoute = cur;
+        if (!$("#v-wb")?.hidden) {
+          void api("/api/wb").then((next) => {
+            if (!next || mySeq !== seq || myRoute !== cur || $("#v-wb")?.hidden) return;
+            cfg = next;
+            const m = $("#wb-main");
+            if (m) m._key = "";
+            if (onAgenda() || isOverview()) {
+              void readouts.open(isOverview() ? cfg : navigationConfig(cfg), overviewSummaries(), { force: true });
+            }
+            render();
+            palette.refreshLang?.(layout.pickerHTML(cfg, cur, views.paletteActions()));
+          }).catch(() => {});
+        }
       }
       editor.refreshLang?.();
       add.refreshLang?.();

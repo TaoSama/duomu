@@ -272,10 +272,10 @@
         ${arrange(cfg).map((group) => groupHTML(group, true)).join("") || `<p class="wb-empty">${tx("wb.emptyGroups", "还没有分组")}</p>`}
         <div class="wb-foot"><button type="button" class="btn ghost" data-wb-newgroup>${ico("plus")}${tx("wb.newGroup", "新建分组")}</button></div>
       </div>`;
-      const groups = arrange(navigationConfig(cfg));
       if (window.duomuWorkbenchCollage?.renderOverview) {
-        return overviewHTML(groups, cur === "_/modules" ? tx("wb.pageOverview", "概览") : pages[cur], options);
+        return overviewHTML(arrange(cfg), cur === "_/modules" ? tx("wb.pageOverview", "概览") : pages[cur], options);
       }
+      const groups = arrange(navigationConfig(cfg));
       if (cur !== "_/modules") return overviewHTML(groups, pages[cur], options);
       const moduleMetrics = { ...options.moduleMetrics };
       for (const group of groups) for (const { id } of group.modules) {

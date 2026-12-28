@@ -265,13 +265,14 @@
       date.setHours(hour);
       return date.toISOString();
     };
+    const isEn = !!window.DuomuI18n?.isEn?.();
     const history = url.searchParams.get("mode") === "history";
     const rows = history ? [
-      { title: "验收浅色与深色主题", kind: "done", source: "任务 · 已结案", at: at(10), href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md" },
-      { title: "核对订单列表回归结果", kind: "done", source: "Leader · 已完成", at: at(14), href: "#/collie" },
+      { title: isEn ? "Verify light and dark themes" : "验收浅色与深色主题", kind: "done", source: isEn ? "Task · Done" : "任务 · 已结案", at: at(10), href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md" },
+      { title: isEn ? "Review order list regression" : "核对订单列表回归结果", kind: "done", source: isEn ? "Leader · Done" : "Leader · 已完成", at: at(14), href: "#/collie" },
     ] : [
-      { title: "复查订单分页回归结果", kind: "event", source: "定时", link: "auto:timers", at: at(9), href: "#/auto" },
-      { title: "跟进构建缓存验证", kind: "event", source: "任务跟进", at: at(15), href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md" },
+      { title: isEn ? "Recheck order pagination regression" : "复查订单分页回归结果", kind: "event", source: isEn ? "Timer" : "定时", link: "auto:timers", at: at(9), href: "#/auto" },
+      { title: isEn ? "Follow up on build cache check" : "跟进构建缓存验证", kind: "event", source: isEn ? "Task follow-up" : "任务跟进", at: at(15), href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md" },
     ];
     return Promise.resolve(json({ rows }));
   };

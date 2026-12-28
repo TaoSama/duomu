@@ -3443,19 +3443,25 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       const isEn = !!window.DuomuI18n?.isEn?.();
       if (!isEn) return json(wb);
-      const enGroups = { fav: "Favorites", life: "Life", collie: "Work" };
+      const enGroups = { fav: ["收藏", "Favorites"], life: ["生活", "Life"], collie: ["工作", "Work"] };
       const enTitles = {
-        [wbDemoReading.route_id]: "Reading List",
-        [wbDemoMilestones.route_id]: "Milestones",
-        books: "Quick Notes",
-        [wbDemoWorkout.route_id]: "Workout Log",
-        ledger: "Ledger",
-        router: "Router Proxy",
+        [wbDemoReading.route_id]: ["阅读书单", "Reading List"],
+        [wbDemoMilestones.route_id]: ["项目里程碑", "Milestones"],
+        books: ["灵感速记", "Quick Notes"],
+        [wbDemoWorkout.route_id]: ["运动打卡", "Workout Log"],
+        ledger: ["账本", "Ledger"],
+        router: ["路由代理", "Router Proxy"],
       };
       return json({
         ...wb,
-        groups: wb.groups.map((g) => ({ ...g, title: enGroups[g.id] || g.title })),
-        modules: wb.modules.map((m) => ({ ...m, title: enTitles[m.id] || m.title })),
+        groups: wb.groups.map((g) => {
+          const map = enGroups[g.id];
+          return map && g.title === map[0] ? { ...g, title: map[1] } : g;
+        }),
+        modules: wb.modules.map((m) => {
+          const map = enTitles[m.id];
+          return map && m.title === map[0] ? { ...m, title: map[1] } : m;
+        }),
       });
     }
     if (p === `/api/wb/${wbDemoReading.route_id}/render`) {
@@ -3584,22 +3590,38 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       wbWorkoutDone = true;
       return json({ message: window.DuomuI18n?.isEn?.() ? "Workout logged (5 / 5)" : "已记录今日运动（5 / 5 天）" });
     }
-    if (p === `/api/wb/${wbFixture.route_id}/render`) return json({
-      state: "ready", view: { version: 1, status: "示意数据", summary: "样例项可更新，近期指标为 5。", sections: [
-        { title: "状态", rows: [{ kind: "text", label: "样例项", value: wbFixtureValue,
-          tone: wbFixtureValue === "已更新" ? "ok" : "", action: { id: "update", label: "更新" } }] },
-        { title: "指标", rows: [{ kind: "metric", label: "样例指标", value: "5", trend: [1, 3, 2, 5] }] },
-      ] },
-    });
+    if (p === `/api/wb/${wbFixture.route_id}/render`) {
+      const isEn = !!window.DuomuI18n?.isEn?.();
+      const updated = wbFixtureValue === "已更新";
+      return json({
+        state: "ready",
+        view: {
+          version: 1,
+          status: isEn ? "Demo data" : "示意数据",
+          summary: isEn ? "Sample item can be updated; recent metric is 5." : "样例项可更新，近期指标为 5。",
+          sections: [
+            { title: isEn ? "Status" : "状态", rows: [{ kind: "text", label: isEn ? "Sample item" : "样例项",
+              value: isEn ? (updated ? "Updated" : "Ready") : wbFixtureValue,
+              tone: updated ? "ok" : "", action: { id: "update", label: isEn ? "Update" : "更新" } }] },
+            { title: isEn ? "Metrics" : "指标", rows: [{ kind: "metric", label: isEn ? "Sample metric" : "样例指标", value: "5", trend: [1, 3, 2, 5] }] },
+          ],
+        },
+      });
+    }
     if (p === `/api/wb/${wbFixture.route_id}/prepare`) {
+      const isEn = !!window.DuomuI18n?.isEn?.();
       wbFixtureTicket = "fixture-" + ++wbFixtureSequence;
-      return json({ ticket: wbFixtureTicket, title: "确认更新样例项", detail: "确认后将示例值设为已更新。" });
+      return json({
+        ticket: wbFixtureTicket,
+        title: isEn ? "Update sample item?" : "确认更新样例项",
+        detail: isEn ? "Sets the sample value to Updated." : "确认后将示例值设为已更新。",
+      });
     }
     if (p === `/api/wb/${wbFixture.route_id}/execute`) {
       if (!wbFixtureTicket || body.ticket !== wbFixtureTicket) return json({ error: "操作已失效" }, 409);
       wbFixtureTicket = "";
       wbFixtureValue = "已更新";
-      return json({ message: "样例项已更新" });
+      return json({ message: window.DuomuI18n?.isEn?.() ? "Sample item updated" : "样例项已更新" });
     }
     if (p === "/api/wb/token") { const m = wb.modules.find((x) => x.id === body.id); if (m) m.has_token = !!body.token; return json({ ok: true }); }
     if (p === "/api/wb/probe") return json({ embed: "tab", reason: "演示里不检测网站" });

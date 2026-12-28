@@ -281,10 +281,54 @@
 
     const ctxOpts = { ...options, host, states };
 
+    let peekHTML = "";
+    if (peekId) {
+      const pm = ordered.find((x) => x.id === peekId);
+      if (pm) {
+        const vis = semanticVisual(pm, ordered.indexOf(pm));
+        const card = extractModuleCardData(pm, ctxOpts);
+        const pmTitle = modTitle(pm);
+        const canAct = pm.kind === "extension" && pm.ext_view?.state === "ready";
+        const peekRows = card.rows.length
+          ? card.rows.slice(0, 3).map((r) => `<div class="wb-peek-item">
+              <div class="wb-peek-item-copy">
+                <div class="wb-peek-item-title">${esc(r.label)}</div>
+                ${r.detail ? `<div class="wb-peek-item-sub">${esc(r.detail)}</div>` : ""}
+              </div>
+              <div class="wb-peek-item-right">
+                ${r.value ? `<span class="wb-ext-reading" data-tone="${esc(r.tone || "")}">${esc(r.value)}</span>` : ""}
+                ${r.action ? `<button type="button" class="btn small" data-wb-collage-action="${esc(r.action.id)}" data-wb-collage-mod="${esc(pm.id)}" ${!canAct || r.action.disabled ? "disabled" : ""}>${esc(r.action.label)}</button>` : ""}
+              </div>
+            </div>`).join("")
+          : `<div class="wb-peek-item">
+              <div class="wb-peek-item-copy">
+                <div class="wb-peek-item-title">${esc(card.headline || pmTitle)}</div>
+                ${card.sub ? `<div class="wb-peek-item-sub">${esc(card.sub)}</div>` : ""}
+              </div>
+              <div class="wb-peek-item-right">
+                <span class="wb-tile-badge sticker">${esc(share[pm.share] || "")}</span>
+              </div>
+            </div>`;
+        peekHTML = `<section class="wb-peek-panel" tabindex="-1" style="${washStyle(vis.wash)}" aria-label="${esc(pmTitle)}" data-wb-peek-panel="${esc(pm.id)}">
+          <div class="wb-peek-head">
+            <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(pm)}</span><span>${esc(pmTitle)}</span>${card.countText ? `<span class="wb-tile-badge sticker">${esc(card.countText)}</span>` : ""}</span>
+            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起快览"))}</span></button>
+          </div>
+          <div class="wb-peek-rows">${peekRows}</div>
+          <div class="wb-peek-foot">
+            <a class="wb-sticker-btn solid" href="${href(pm)}"${linkAttr(pm)}>${ico("chevron-right")}<span>${esc(tx("wb.openDetail", "打开详情"))}</span></a>
+            ${pm.id !== heroId ? `<button type="button" class="wb-sticker-btn" data-wb-pin-hero="${esc(pm.id)}">${ico("pin")}<span>${esc(tx("wb.pinAsHero", "设为主卡"))}</span></button>` : ""}
+            <button type="button" class="wb-sticker-btn" data-wb-collage-ask="${esc(pm.id)}">${PAW_SVG(14)}<span>${esc(tx("wb.askDuomu", "问 Duomu"))}</span></button>
+          </div>
+        </section>`;
+      }
+    }
+
     const tilesHTML = ordered.map((m, idx) => {
       const vis = semanticVisual(m, idx);
       const card = extractModuleCardData(m, ctxOpts);
       const isHero = idx === 0;
+      const isRow1 = idx === 1;
       const isTall = idx === 2 && ordered.length >= 4;
       const isLastSpan = idx === ordered.length - 1 && ordered.length === 6;
       const isPeeked = peekId === m.id;
@@ -320,10 +364,10 @@
                 : "")}
           </div>
           ${spotArt(vis.art)}
-        </article>`;
+        </article>${peekHTML}`;
       }
 
-      return `<a class="wb-tile${isTall ? " is-tall" : ""}${isLastSpan ? " is-span-4" : ""}${isPeeked ? " is-peeked" : ""}" style="${washStyle(vis.wash)}" href="${href(m)}"${linkAttr(m)} data-wb-tile="${esc(m.id)}" data-wb-wash="${esc(vis.wash)}">
+      return `<a class="wb-tile${isRow1 ? " is-row1" : ""}${isTall ? " is-tall" : ""}${isLastSpan ? " is-span-4" : ""}${isPeeked ? " is-peeked" : ""}" style="${washStyle(vis.wash)}" href="${href(m)}"${linkAttr(m)} data-wb-tile="${esc(m.id)}" data-wb-wash="${esc(vis.wash)}">
         <div class="wb-tile-top">
           <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(m)}</span><span>${esc(mTitle)}</span></span>
           <span class="wb-tile-badges">${badges}</span>
@@ -340,52 +384,9 @@
       </a>`;
     }).join("");
 
-    let peekHTML = "";
-    if (peekId) {
-      const pm = ordered.find((x) => x.id === peekId);
-      if (pm) {
-        const vis = semanticVisual(pm, ordered.indexOf(pm));
-        const card = extractModuleCardData(pm, ctxOpts);
-        const pmTitle = modTitle(pm);
-        const canAct = pm.kind === "extension" && pm.ext_view?.state === "ready";
-        const peekRows = card.rows.length
-          ? card.rows.slice(0, 3).map((r) => `<div class="wb-peek-item">
-              <div class="wb-peek-item-copy">
-                <div class="wb-peek-item-title">${esc(r.label)}</div>
-                ${r.detail ? `<div class="wb-peek-item-sub">${esc(r.detail)}</div>` : ""}
-              </div>
-              <div class="wb-peek-item-right">
-                ${r.value ? `<span class="wb-ext-reading" data-tone="${esc(r.tone || "")}">${esc(r.value)}</span>` : ""}
-                ${r.action ? `<button type="button" class="btn small" data-wb-collage-action="${esc(r.action.id)}" data-wb-collage-mod="${esc(pm.id)}" ${!canAct || r.action.disabled ? "disabled" : ""}>${esc(r.action.label)}</button>` : ""}
-              </div>
-            </div>`).join("")
-          : `<div class="wb-peek-item">
-              <div class="wb-peek-item-copy">
-                <div class="wb-peek-item-title">${esc(card.headline || pmTitle)}</div>
-                ${card.sub ? `<div class="wb-peek-item-sub">${esc(card.sub)}</div>` : ""}
-              </div>
-              <div class="wb-peek-item-right">
-                <span class="wb-tile-badge sticker">${esc(share[pm.share] || "")}</span>
-              </div>
-            </div>`;
-        peekHTML = `<section class="wb-peek-panel" style="${washStyle(vis.wash)}" aria-label="${esc(pmTitle)}" data-wb-peek-panel="${esc(pm.id)}">
-          <div class="wb-peek-head">
-            <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(pm)}</span><span>${esc(pmTitle)}</span>${card.countText ? `<span class="wb-tile-badge sticker">${esc(card.countText)}</span>` : ""}</span>
-            <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起快览"))}</span></button>
-          </div>
-          <div class="wb-peek-rows">${peekRows}</div>
-          <div class="wb-peek-foot">
-            <a class="wb-sticker-btn solid" href="${href(pm)}"${linkAttr(pm)}>${ico("chevron-right")}<span>${esc(tx("wb.openDetail", "打开详情"))}</span></a>
-            ${pm.id !== heroId ? `<button type="button" class="wb-sticker-btn" data-wb-pin-hero="${esc(pm.id)}">${ico("pin")}<span>${esc(tx("wb.pinAsHero", "设为主卡"))}</span></button>` : ""}
-            <button type="button" class="wb-sticker-btn" data-wb-collage-ask="${esc(pm.id)}">${PAW_SVG(14)}<span>${esc(tx("wb.askDuomu", "问 Duomu"))}</span></button>
-          </div>
-        </section>`;
-      }
-    }
-
     const dockHTML = ordered.length ? `<div class="wb-bento-dock">
       ${ordered.length > 1 ? `<button type="button" class="wb-quick-btn" data-wb-cycle-hero>${ico("pin")}<span>${esc(tx("wb.pinHero", "置顶主卡"))}</span></button>` : ""}
-      <button type="button" class="wb-quick-btn${peekId ? " is-active" : ""}" data-wb-peek="${esc(ordered[0].id)}" aria-expanded="${!!peekId}">${ico("eye")}<span>${esc(peekId ? tx("wb.peekClose", "收起快览") : tx("wb.peekOpen", "展开快览"))}</span></button>
+      <button type="button" class="wb-quick-btn${peekId ? " is-active" : ""}" data-wb-peek="${esc(peekId || ordered[0].id)}" aria-expanded="${!!peekId}">${ico("eye")}<span>${esc(peekId ? tx("wb.peekClose", "收起快览") : tx("wb.peekOpen", "展开快览"))}</span></button>
       <button type="button" class="wb-quick-btn primary" data-wb-collage-ask="">${PAW_SVG(16)}<span>${esc(tx("wb.askDuomu", "问 Duomu"))}</span></button>
     </div>` : "";
 
@@ -408,7 +409,7 @@
     </div>` : "";
 
     const bentoHTML = ordered.length
-      ? `<div class="wb-bento">${tilesHTML}${peekHTML}</div>`
+      ? `<div class="wb-bento">${tilesHTML}</div>`
       : `<div class="wb-empty-box">
           ${ico("layout-dashboard")}
           <strong>${esc(tx("wb.emptyModules", "还没有模块"))}</strong>
