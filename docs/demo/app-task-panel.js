@@ -470,10 +470,11 @@ duomuApp.register(function* (shared) {
     }
     if (Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
     if (taskAuthenticated) taskCompletions.refresh();
+    if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
   }
   setInterval(renderTaskPanel, TASK_REFRESH_MS);
   function prefetchTasks() {
-    if (taskAuthenticated && shared.view === "collie" && Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
+    if (taskAuthenticated && (shared.view === "collie" || shared.view === "tasks" || shared.view === "today") && Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
   }
   async function findDeliveryTitle(path) {
     let file;
@@ -781,8 +782,15 @@ duomuApp.register(function* (shared) {
     if (topicFilterBtn) {
       e.stopPropagation();
       const name = topicFilterBtn.dataset.ptxFilter || "";
-      const go = () => { if (typeof shared.selectTopicFilter === "function") (0, shared.selectTopicFilter)(name, true); };
-      if (shared.taskDock.pinned) go();
+      const go = () => {
+        if (shared.view === "tasks") {
+          location.hash = "#/collie";
+          requestAnimationFrame(() => { if (typeof shared.selectTopicFilter === "function") (0, shared.selectTopicFilter)(name, true); });
+          return;
+        }
+        if (typeof shared.selectTopicFilter === "function") (0, shared.selectTopicFilter)(name, true);
+      };
+      if (shared.view === "tasks" || shared.taskDock.pinned) go();
       else dismissTaskPanel(go);
       return;
     }
@@ -808,7 +816,7 @@ duomuApp.register(function* (shared) {
     } else if (e.target.closest("[data-task-remind]")) editTaskReminder(item.dataset.task);
   });
   function closeTaskOnOutsideClick(e) {
-    if (taskPanel.hidden || shared.taskDock.pinned || e.target.closest("#task-delivery")) return;
+    if (shared.view === "tasks" || taskPanel.hidden || shared.taskDock.pinned || e.target.closest("#task-delivery")) return;
     const link = e.target.closest("#task-panel a[href]");
     if (e.target.closest(".task-wrap") && !link) return;
     if (!taskPanelLayer) { toggleTaskPanel(false); return; }
@@ -822,7 +830,7 @@ duomuApp.register(function* (shared) {
   }
   document.addEventListener("click", closeTaskOnOutsideClick);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !taskPanel.hidden && !shared.taskDock.pinned && !(0, shared.$)("dialog[open]") && !(0, shared.composing)(e)) {
+    if (shared.view !== "tasks" && e.key === "Escape" && !taskPanel.hidden && !shared.taskDock.pinned && !(0, shared.$)("dialog[open]") && !(0, shared.composing)(e)) {
       const hadFocus = taskPanel.contains(document.activeElement);
       dismissTaskPanel();
       if (hadFocus) (0, shared.$)("#task-btn")?.focus({ preventScroll: true });

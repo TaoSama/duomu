@@ -858,7 +858,10 @@ test("mobile R2 P1-2: touch+mouse interleave, window blur before touchEnd, and c
   assert.deepEqual(await page.evaluate(() => window.__leakedTouchClicks), [], "cancelled touch must not leak click to other controls");
   assert.equal(await page.evaluate(() => document.querySelector("#super-input")?.value || ""), "draft");
 
-  // Return to main chat if the mouse click at (30, 35) opened the mobile sidebar.
+  // Return to main chat if the mouse click at (30, 35) opened the mobile sidebar or drawer.
+  if (await page.locator("#mob-drawer-close").isVisible().catch(() => false)) {
+    await page.locator("#mob-drawer-close").click();
+  }
   if (!(await input.isVisible())) {
     await page.evaluate(() => { location.hash = "#/collie"; });
     await input.waitFor({ state: "visible" });

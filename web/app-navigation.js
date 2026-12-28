@@ -99,6 +99,10 @@ duomuApp.register(function* (shared) {
   }
   function fallbackHash() {
     if (shared.view === "wb" && shared.current) return "#/wb";
+    if (typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
+      const mobDest = typeof shared.mobile5TabFallbackHash === "function" ? shared.mobile5TabFallbackHash() : "";
+      if (mobDest) return mobDest;
+    }
     if (!(0, shared.narrow)()) return "#/collie";
     if (shared.view === "pane") {
       const v = (0, shared.find)(shared.current);
@@ -146,7 +150,16 @@ duomuApp.register(function* (shared) {
     else location.hash = dest;
   }
   document.addEventListener("click", (e) => {
-    if (e.target.closest(".back")) { e.preventDefault(); goBack(); return; }
+    const backBtn = e.target.closest(".back");
+    if (backBtn) {
+      e.preventDefault();
+      if (backBtn.closest("#v-duomu") && typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
+        if (typeof shared.openMobileDrawer === "function") shared.openMobileDrawer(backBtn);
+        return;
+      }
+      goBack();
+      return;
+    }
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const a = e.target.closest('a[href^="#/"]');
     if (a && a.getAttribute("href") === location.hash) e.preventDefault();
@@ -282,7 +295,46 @@ duomuApp.register(function* (shared) {
     else if (h.startsWith("#/devices/")) { next = "devices"; id = h.slice(10); }
     else if (settings) { next = "settings"; id = settings[1]; }
     else if (h === "#/changelog") next = "changelog";
+    else if (h === "#/tasks") {
+      if (typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
+        next = "tasks";
+      } else {
+        replaceHash("#/collie");
+        route();
+        if (typeof shared.toggleTaskPanel === "function") shared.toggleTaskPanel(true);
+        return;
+      }
+    }
+    else if (h === "#/more") {
+      if (typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
+        next = "more";
+      } else {
+        replaceHash("#/collie");
+        route();
+        return;
+      }
+    }
+    else if (h === "#/today") {
+      if ((0, shared.wbOn)()) {
+        replaceHash("#/wb");
+        route();
+        return;
+      }
+      if (typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
+        next = "today";
+      } else {
+        replaceHash("#/collie");
+        route();
+        return;
+      }
+    }
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
+    else if (!h && typeof shared.isMobile5Tab === "function" && shared.isMobile5Tab()) {
+      const dest = "#/collie";
+      replaceHash(dest);
+      h = dest;
+      next = "collie";
+    }
     else if (h === "#/kb" || h.startsWith("#/kb/")) {
       const sub = h === "#/kb" ? "" : decodeURIComponent(h.slice(5).replace(/^\/+/, ""));
       if (shared.kbTabAvailable?.()) {
@@ -371,6 +423,7 @@ duomuApp.register(function* (shared) {
       if ((0, shared.inboxOpen)()) (0, shared.syncInboxConv)();
       shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
       (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);
+      if (typeof shared.syncMobile5Tab === "function") shared.syncMobile5Tab();
       return;
     }
     (0, shared.hideSessionCwdTips)();
@@ -404,6 +457,7 @@ duomuApp.register(function* (shared) {
       shared.machineMonitor?.detach?.();
     }
     if (prevView === "settings" && next !== "settings") shared.closeSettings();
+    if (prevView === "tasks" && next !== "tasks" && typeof shared.unmountTasksView === "function") shared.unmountTasksView();
     if (shared.view === "changelog" && next !== "changelog") (0, shared.closeChangelog)();
     if ((0, shared.workbenchInbox)() && (next !== "wb" || id !== shared.wbMessagesPage)) (0, shared.closeWorkbenchInbox)();
     if (shared.view === "wb" && next !== "wb") shared.workbench.close();
@@ -453,6 +507,9 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#v-ext").hidden = next !== "ext";
     (0, shared.$)("#detail").hidden = next !== "pane";
     (0, shared.$)("#v-file").hidden = next !== "file";
+    const vTasks = (0, shared.$)("#v-tasks"); if (vTasks) vTasks.hidden = next !== "tasks";
+    const vMore = (0, shared.$)("#v-more"); if (vMore) vMore.hidden = next !== "more";
+    const vToday = (0, shared.$)("#v-today"); if (vToday) vToday.hidden = next !== "today";
     const head = (0, shared.$)(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
     if (next !== "wb" && head && shared.sidebarToggle.parentElement !== head) head.prepend(shared.sidebarToggle);
     if (prevView && typeof shared.scheduleRouteSidebar === "function") {
@@ -489,6 +546,9 @@ duomuApp.register(function* (shared) {
     if (next === "devices") (0, shared.syncMachineDetail)(history.state?.machine);
     if (next === "settings") shared.openSettings(id, saved);
     if (next === "changelog") (0, shared.renderChangelog)(saved);
+    if (next === "tasks" && typeof shared.mountTasksView === "function") shared.mountTasksView();
+    if (next === "more" && typeof shared.renderMoreView === "function") shared.renderMoreView();
+    if (next === "today") { (0, shared.prefetchTasks)(); if (typeof shared.renderTodayFallback === "function") shared.renderTodayFallback(); }
     if (next === "wb") {
       shared.workbench.open(id);
       if ((0, shared.workbenchInbox)()) (0, shared.openWorkbenchInbox)(saved);
@@ -512,6 +572,7 @@ duomuApp.register(function* (shared) {
     (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);
     (0, shared.fitHeaderStatus)();
     (0, shared.maybeRefreshHeaderStatus)();
+    if (typeof shared.syncMobile5Tab === "function") shared.syncMobile5Tab();
   }
   addEventListener("popstate", route);
   addEventListener("hashchange", route);

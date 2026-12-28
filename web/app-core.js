@@ -407,6 +407,7 @@ duomuApp.register(function* (shared) {
     }
     shared.sharePicker?.refresh?.();
     shared.githubInbox?.refreshSettingsLang?.();
+    if (typeof shared.refreshMobile5TabForLang === "function") shared.refreshMobile5TabForLang();
   }
   globalThis.DuomuI18n?.onChange?.(() => refreshAllForLang());
 });

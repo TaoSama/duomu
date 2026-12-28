@@ -13,6 +13,7 @@
     row: rowSelector = ".inbox-row", rowID = (row) => row.dataset.conv, search = "[data-inbox-search]", canPin = true, saveRead, readBackLabel,
   }) {
     const pins = new Map(), reads = new Map(), seenReads = new Map();
+    let pendingReadAll = null;
     let seenRetry;
     const conversation = (id) => data()?.convs.find((c) => c.id === id);
     function cancelRead(id) {
@@ -23,23 +24,84 @@
       pending.close();
     }
 
+    function cancelReadAll({ runCommit = false } = {}) {
+      const batch = pendingReadAll;
+      if (!batch) return;
+      pendingReadAll = null;
+      clearTimeout(batch.timer);
+      batch.close?.();
+      if (runCommit) void batch.commit();
+      else draw();
+    }
+
     function pendingRead(c) {
       const pending = reads.get(c.id);
       if (pending && !samePosition(c, pending.pos)) {
         cancelRead(c.id);
         return null;
       }
-      return pending;
+      if (pending) return pending;
+      if (pendingReadAll?.positions.has(c.id)) {
+        const pos = pendingReadAll.positions.get(c.id);
+        if (samePosition(c, pos)) return pendingReadAll;
+      }
+      return null;
     }
 
     function present(r) {
-      if (!r?.convs || (!pins.size && !reads.size && !seenReads.size)) return r;
+      if (!r?.convs || (!pins.size && !reads.size && !seenReads.size && !pendingReadAll)) return r;
       return { ...r, convs: r.convs.map((c) => {
         if (pins.has(c.id)) c = { ...c, pinned: pins.get(c.id) };
         const seen = seenReads.get(c.id);
         if (seen?.confirmed) c = seen.apply(c);
         return pendingRead(c) ? asRead(c) : c;
       }) };
+    }
+
+    function queueReadAll(convs, commitFn, { getText, onUndo } = {}) {
+      if (!Array.isArray(convs) || !convs.length) return;
+      if (pendingReadAll) cancelReadAll({ runCommit: true });
+      const positions = new Map();
+      for (const c of convs) {
+        cancelRead(c.id);
+        positions.set(c.id, position(c));
+      }
+      const batch = {
+        positions,
+        timer: 0,
+        close: null,
+        commit: async () => {
+          try { await commitFn(); }
+          finally { draw(); }
+        },
+      };
+      batch.timer = setTimeout(() => {
+        if (pendingReadAll !== batch) return;
+        pendingReadAll = null;
+        batch.close?.();
+        void batch.commit();
+      }, UNDO_MS);
+      const text = typeof getText === "function" ? getText() : tx("inbox.readAllDone", "{n} 个会话已读", { n: convs.length });
+      batch.close = toast(text, "", {
+        ms: UNDO_MS,
+        getText: typeof getText === "function" ? getText : undefined,
+        action: {
+          label: tx("common.undo", "撤销"),
+          getLabel: () => tx("common.undo", "撤销"),
+          onClick: () => {
+            if (pendingReadAll !== batch) return;
+            pendingReadAll = null;
+            clearTimeout(batch.timer);
+            onUndo?.();
+            draw();
+          },
+        },
+      });
+      pendingReadAll = batch;
+      draw();
+    }
+    if (typeof addEventListener === "function") {
+      addEventListener("pagehide", () => { if (pendingReadAll) cancelReadAll({ runCommit: true }); });
     }
 
     function forOpen(c) {
@@ -120,10 +182,20 @@
       const rawSync = readBackLabel ? readBackLabel(c) : (c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext]) && (globalThis.DuomuI18n?.localizeExtLabel?.(c.ext, c.label) || c.label);
       const sync = typeof rawSync === "string" ? rawSync.trim() : rawSync;
       const close = toast(sync ? tx("inbox.markedReadSync", "已标为已读 · 将同步{ch}", { ch: rawSync }) : tx("inbox.markedRead", "已标为已读"), "", {
-        ms: UNDO_MS, action: { label: tx("common.undo", "撤销"), onClick: () => {
-          if (reads.get(c.id) === pending) cancelRead(c.id);
-          draw();
-        } },
+        ms: UNDO_MS,
+        getText: () => {
+          const curRaw = readBackLabel ? readBackLabel(c) : (c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext]) && (globalThis.DuomuI18n?.localizeExtLabel?.(c.ext, c.label) || c.label);
+          const curSync = typeof curRaw === "string" ? curRaw.trim() : curRaw;
+          return curSync ? tx("inbox.markedReadSync", "已标为已读 · 将同步{ch}", { ch: curRaw }) : tx("inbox.markedRead", "已标为已读");
+        },
+        action: {
+          label: tx("common.undo", "撤销"),
+          getLabel: () => tx("common.undo", "撤销"),
+          onClick: () => {
+            if (reads.get(c.id) === pending) cancelRead(c.id);
+            draw();
+          },
+        },
       });
       const pending = { pos, timer, close };
       reads.set(c.id, pending);
@@ -191,7 +263,7 @@
       e.preventDefault();
     }, true);
 
-    return { present, act, cancelRead, seen, forOpen, retrySeen, tracking: () => !!touch?.row.isConnected };
+    return { present, act, cancelRead, queueReadAll, cancelReadAll, seen, forOpen, retrySeen, tracking: () => !!touch?.row.isConnected };
   }
 
   window.duomuInboxList = { bind };

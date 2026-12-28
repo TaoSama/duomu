@@ -775,6 +775,7 @@ duomuApp.register(function* (shared) {
     renderNavDuomuTip();
     syncNavActive();
     (0, shared.renderSessions)();
+    if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
   }
 
   // A column edge dragged with mouse, finger or pen. onStart measures the
