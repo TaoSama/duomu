@@ -475,3 +475,21 @@ test("prompt-buttons undo success toast evaluates copy in the active language af
   await toasts.at(-1).opts.action.onClick();
   assert.equal(toasts.at(-1).msg, "已恢复「拆方案」");
 });
+
+test("prompt-button context menu icons all resolve in web/icons.js and menu items align as flex rows", () => {
+  const iconCtx = { window: {} };
+  runInNewContext(read("web/icons.js"), iconCtx);
+  const svg = iconCtx.window.duomuIcons.svg;
+  const src = read("web/app-prompt-buttons.js");
+  const start = src.indexOf("function openCtxMenu(");
+  const end = src.indexOf("ctxMenu.hidden = false;", start);
+  assert.ok(start >= 0 && end > start);
+  const names = [...src.slice(start, end).matchAll(/shared\.ico\("([a-z0-9-]+)"\)/g)].map((m) => m[1]);
+  assert.deepEqual(names, ["arrow-left-right", "pencil", "type", "pause"]);
+  for (const name of names) {
+    assert.match(svg(name), /^<svg\b[^>]*viewBox="0 0 24 24"/, `missing icon ${name} in web/icons.js`);
+  }
+  const css = read("web/app-prompt-buttons.css");
+  assert.match(css, /\.prompt-btn-ctx-menu\s*\{[^}]*right:\s*auto;/);
+  assert.match(css, /\.prompt-btn-ctx-menu \.menu-item\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;/);
+});
