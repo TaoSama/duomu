@@ -270,12 +270,15 @@ func (s *Server) readLarkSheetCellsChunk(ctx context.Context, sheetURL, sheetID 
 	return res
 }
 
+const (
+	larkStyledCellsPrefixFalse = `{"has_more":false,"ranges":[`
+	larkStyledCellsPrefixTrue  = `{"has_more":true,"ranges":[`
+	larkStyledCellsSuffix      = `]}`
+)
+
 func mergeLarkStyledCells(results []larkStyledChunkResult, capped bool, maxBytes int) json.RawMessage {
-	merged := make([]larkStyledCellsRange, 0, len(results))
 	anyOK := false
 	hasMore := capped
-	totalBytes := 0
-	byteBudgetHit := false
 	for _, res := range results {
 		if res.ok {
 			anyOK = true
@@ -283,29 +286,56 @@ func mergeLarkStyledCells(results []larkStyledChunkResult, capped bool, maxBytes
 		if res.hasMore {
 			hasMore = true
 		}
-		if byteBudgetHit {
-			continue
-		}
-		for _, r := range res.ranges {
-			size := len(r.Cells) + len(r.ActualRange) + len(r.RowIndices)*6 + len(r.ColIndices)*4 + 64
-			if maxBytes > 0 && totalBytes+size > maxBytes {
-				hasMore = true
-				byteBudgetHit = true
-				break
-			}
-			totalBytes += size
-			merged = append(merged, r)
-		}
 	}
 	if !anyOK {
 		return nil
 	}
-	raw, err := json.Marshal(larkStyledCellsPayload{HasMore: hasMore, Ranges: merged})
-	if err != nil {
-		log.Printf("lark reader: marshal sheet cell styles: %v", err)
+	encoded := make([][]byte, 0, len(results))
+	itemsBytes := 0
+merge:
+	for _, res := range results {
+		for _, r := range res.ranges {
+			item, err := json.Marshal(r)
+			if err != nil {
+				log.Printf("lark reader: marshal sheet cell styles: %v", err)
+				hasMore = true
+				continue
+			}
+			sep := 0
+			if len(encoded) > 0 {
+				sep = 1
+			}
+			wrapperLen := len(larkStyledCellsPrefixFalse) + len(larkStyledCellsSuffix)
+			if hasMore {
+				wrapperLen = len(larkStyledCellsPrefixTrue) + len(larkStyledCellsSuffix)
+			}
+			if maxBytes > 0 && wrapperLen+itemsBytes+sep+len(item) > maxBytes {
+				hasMore = true
+				break merge
+			}
+			encoded = append(encoded, item)
+			itemsBytes += sep + len(item)
+		}
+	}
+	prefix := larkStyledCellsPrefixFalse
+	if hasMore {
+		prefix = larkStyledCellsPrefixTrue
+	}
+	totalLen := len(prefix) + itemsBytes + len(larkStyledCellsSuffix)
+	if maxBytes > 0 && totalLen > maxBytes {
 		return nil
 	}
-	return raw
+	var buf bytes.Buffer
+	buf.Grow(totalLen)
+	buf.WriteString(prefix)
+	for i, item := range encoded {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		buf.Write(item)
+	}
+	buf.WriteString(larkStyledCellsSuffix)
+	return buf.Bytes()
 }
 
 func (s *Server) readLarkSheetCells(ctx context.Context, sheetURL, sheetID, actualRange string, colCount int, rowIndices []int) json.RawMessage {

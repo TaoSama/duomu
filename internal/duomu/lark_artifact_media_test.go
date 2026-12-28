@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -384,17 +385,79 @@ func TestLarkSheetStyleContinuesHasMoreSplits413AndRespectsByteCap(t *testing.T)
 		t.Fatalf("partial payload = %+v, err=%v", partialPayload, err)
 	}
 
-	// 4. Byte budget stops merging cleanly in row order instead of skipping a chunk.
+	// 4. Byte budget stops merging cleanly in row order instead of skipping a chunk,
+	//    and strictly bounds the final serialized JSON length (including HTML escaping).
 	big := json.RawMessage(`[[` + strings.Repeat(`{"ha":"center"},`, 10) + `{"ha":"center"}]]`)
+	firstEncoded, err := json.Marshal(larkStyledCellsRange{ActualRange: "A1:D200", Cells: big})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capBytes := len(larkStyledCellsPrefixFalse) + len(firstEncoded) + len(larkStyledCellsSuffix) + 16
 	merged := mergeLarkStyledCells([]larkStyledChunkResult{
 		{ok: true, ranges: []larkStyledCellsRange{{ActualRange: "A1:D200", Cells: big}}},
 		{ok: true, ranges: []larkStyledCellsRange{{ActualRange: "A201:D400", Cells: big}}},
 		{ok: true, ranges: []larkStyledCellsRange{{ActualRange: "A401:D401", Cells: json.RawMessage(`[[{"b":1}]]`)}}},
-	}, false, len(big)+120)
+	}, false, capBytes)
 	var cappedPayload larkStyledCellsPayload
-	if err := json.Unmarshal(merged, &cappedPayload); err != nil || !cappedPayload.HasMore ||
+	if len(merged) > capBytes || json.Unmarshal(merged, &cappedPayload) != nil || !cappedPayload.HasMore ||
 		len(cappedPayload.Ranges) != 1 || cappedPayload.Ranges[0].ActualRange != "A1:D200" {
-		t.Fatalf("byte-capped payload = %+v, err=%v", cappedPayload, err)
+		t.Fatalf("byte-capped payload len=%d (cap=%d) payload=%+v", len(merged), capBytes, cappedPayload)
+	}
+
+	// 5. HTML-escaped characters (&, <, >) expand up to 6x during json.Marshal
+	//    (\u0026 / \u003c / \u003e); mergeLarkStyledCells must cap by final encoded
+	//    bytes so len(raw) <= maxLarkStyledBytes and has_more=true.
+	linkWithAmps := "https://example.com/?" + strings.Repeat("a=1&", 200) + "x=2"
+	rowJSON := `[{"rt":[["link","item","` + linkWithAmps + `"]]}]`
+	chunkCells := json.RawMessage("[" + strings.Repeat(rowJSON+",", 199) + rowJSON + "]")
+	ampChunks := make([]larkStyledChunkResult, 12)
+	for i := range ampChunks {
+		start := i*200 + 1
+		end := start + 199
+		rIdx := make([]int, 200)
+		for j := range rIdx {
+			rIdx[j] = start + j
+		}
+		ampChunks[i] = larkStyledChunkResult{
+			ok: true,
+			ranges: []larkStyledCellsRange{{
+				ActualRange: fmt.Sprintf("A%d:A%d", start, end),
+				RowIndices:  rIdx,
+				ColIndices:  []string{"A"},
+				Cells:       chunkCells,
+			}},
+		}
+	}
+	ampRaw := mergeLarkStyledCells(ampChunks, false, maxLarkStyledBytes)
+	if len(ampRaw) == 0 || len(ampRaw) > maxLarkStyledBytes {
+		t.Fatalf("amp-escaped merged size = %d; want 1..%d", len(ampRaw), maxLarkStyledBytes)
+	}
+	var ampPayload larkStyledCellsPayload
+	if err := json.Unmarshal(ampRaw, &ampPayload); err != nil {
+		t.Fatalf("amp-escaped merged invalid JSON: %v", err)
+	}
+	if !ampPayload.HasMore {
+		t.Fatalf("amp-escaped merged expected has_more=true, got false (ranges=%d len=%d)", len(ampPayload.Ranges), len(ampRaw))
+	}
+	if len(ampPayload.Ranges) == 0 || len(ampPayload.Ranges) >= len(ampChunks) {
+		t.Fatalf("amp-escaped merged kept %d ranges of %d", len(ampPayload.Ranges), len(ampChunks))
+	}
+	for i, r := range ampPayload.Ranges {
+		wantRange := fmt.Sprintf("A%d:A%d", i*200+1, (i+1)*200)
+		if r.ActualRange != wantRange {
+			t.Fatalf("amp-escaped prefix range[%d] = %q; want %q", i, r.ActualRange, wantRange)
+		}
+	}
+	// Re-encoding through json.NewEncoder (like writeJSON) must not exceed the cap either.
+	var wireStyle bytes.Buffer
+	if err := json.NewEncoder(&wireStyle).Encode(larkSheetStyle{Cells: ampRaw}); err != nil {
+		t.Fatal(err)
+	}
+	var decodedStyle struct {
+		Cells json.RawMessage `json:"cells"`
+	}
+	if err := json.Unmarshal(wireStyle.Bytes(), &decodedStyle); err != nil || len(decodedStyle.Cells) > maxLarkStyledBytes {
+		t.Fatalf("wire-encoded cells len=%d (cap=%d), err=%v", len(decodedStyle.Cells), maxLarkStyledBytes, err)
 	}
 }
 
