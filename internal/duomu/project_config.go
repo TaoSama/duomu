@@ -68,9 +68,11 @@ type ProjectNoteStatus struct {
 
 var (
 	errInvalidScopeKey        = errors.New("invalid project or topic scope")
+	errInvalidStrictProject   = errors.New("strict project scope requires a valid project name")
 	errInstructionsTooLong    = fmt.Errorf("standing instructions exceed %d bytes", maxProjectInstructionsBytes)
 	errInvalidScopeCwd        = errors.New("invalid working directory")
 	errInvalidProjectNoteName = errors.New("invalid project name")
+	errUnsafeNoteTarget       = errors.New("project note target must be a regular file inside memory/notes")
 	projectNoteSlugRe         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
@@ -357,19 +359,17 @@ func (sp *Super) SetProjectScopeConfig(in ProjectScopeConfig) (*ProjectScopeConf
 		sp.mu.Unlock()
 		return nil, err
 	}
-	// Re-sync existing search_docs rows for this topic so strict project search
-	// immediately reflects the updated topic->project association.
-	if kind == "topic" && sp.db != nil && (prev == nil || !strings.EqualFold(prev.Project, cfg.Project)) {
-		_, _ = sp.db.Exec(
-			`UPDATE search_docs SET project=? WHERE (kind='entry' AND LOWER(title)=LOWER(?)) OR doc_id=?`,
-			cfg.Project, cfg.Name, "topic:"+strings.ToLower(cfg.Name),
-		)
+	needReconcile := kind == "topic" && sp.db != nil && (prev == nil || !strings.EqualFold(prev.Project, cfg.Project))
+	if needReconcile {
 		sp.searchHashesInit = false
 		sp.searchHashes = map[string]string{}
 	}
 	sp.notifySubscribersLocked()
 	out := cloneProjectScopeConfig(cfg)
 	sp.mu.Unlock()
+	if needReconcile {
+		sp.reconcileTopicSearchDocsProject(cfg.Name)
+	}
 	return out, nil
 }
 
@@ -393,18 +393,90 @@ func (sp *Super) DeleteProjectScopeConfig(key string) (bool, error) {
 		sp.mu.Unlock()
 		return false, err
 	}
-	if kind == "topic" && sp.db != nil {
-		fallbackProj := sp.inferTopicProjectLocked(prev.Name)
-		_, _ = sp.db.Exec(
-			`UPDATE search_docs SET project=? WHERE (kind='entry' AND LOWER(title)=LOWER(?)) OR doc_id=?`,
-			fallbackProj, prev.Name, "topic:"+strings.ToLower(prev.Name),
-		)
+	needReconcile := kind == "topic" && sp.db != nil
+	if needReconcile {
 		sp.searchHashesInit = false
 		sp.searchHashes = map[string]string{}
 	}
 	sp.notifySubscribersLocked()
 	sp.mu.Unlock()
+	if needReconcile {
+		sp.reconcileTopicSearchDocsProject(prev.Name)
+	}
 	return true, nil
+}
+
+// reconcileTopicSearchDocsProject recomputes authoritative search_docs.project
+// for one topic's topic/entry/worker docs using the unified resolver so
+// directory-vs-topic conflicts and shared multi-project topics never misattribute.
+func (sp *Super) reconcileTopicSearchDocsProject(topicName string) {
+	if sp == nil || sp.db == nil {
+		return
+	}
+	t := cleanTopic(topicName)
+	if t == "" {
+		return
+	}
+	sp.mu.Lock()
+	resolver := sp.snapshotSearchProjectResolverLocked()
+	sp.mu.Unlock()
+
+	topicProj := resolver.forTopic(t)
+	_, _ = sp.db.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, topicProj, "topic:"+strings.ToLower(t))
+
+	rows, err := sp.db.Query(`SELECT id, data FROM entries WHERE LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?) AND COALESCE(json_extract(data,'$.removed'), 0) = 0`, t)
+	if err == nil {
+		type upd struct {
+			docID   string
+			project string
+		}
+		var updates []upd
+		for rows.Next() {
+			var id, raw string
+			if rows.Scan(&id, &raw) != nil {
+				continue
+			}
+			var e Entry
+			if json.Unmarshal([]byte(raw), &e) != nil {
+				continue
+			}
+			if e.ID == "" {
+				e.ID = id
+			}
+			updates = append(updates, upd{docID: "entry:" + e.ID, project: resolver.forEntry(&e)})
+		}
+		rows.Close()
+		for _, u := range updates {
+			_, _ = sp.db.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, u.project, u.docID)
+		}
+	}
+
+	wRows, err := sp.db.Query(`SELECT name, data FROM workers WHERE LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?)`, t)
+	if err == nil {
+		type upd struct {
+			docID   string
+			project string
+		}
+		var updates []upd
+		for wRows.Next() {
+			var name, raw string
+			if wRows.Scan(&name, &raw) != nil {
+				continue
+			}
+			var w Worker
+			if json.Unmarshal([]byte(raw), &w) != nil {
+				continue
+			}
+			if w.Name == "" {
+				w.Name = name
+			}
+			updates = append(updates, upd{docID: "worker:" + w.Name, project: resolver.forWorker(&w)})
+		}
+		wRows.Close()
+		for _, u := range updates {
+			_, _ = sp.db.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, u.project, u.docID)
+		}
+	}
 }
 
 func (sp *Super) strictProjectsLocked() []string {
@@ -432,27 +504,28 @@ func (sp *Super) inferTopicProjectLocked(topic string) string {
 	if sp.st == nil {
 		return ""
 	}
-	var bestProj string
-	var bestAt time.Time
+	// Collect all distinct directory projects observed for this topic across
+	// workers and entries. Shared multi-project topics are ambiguous and must
+	// never arbitrarily pick one project from unordered maps.
+	distinct := map[string]string{}
 	for _, w := range sp.st.Workers {
 		if w == nil || !strings.EqualFold(cleanTopic(w.Topic), t) {
 			continue
 		}
 		if p := projectNameFromCwd(w.Cwd); p != "" {
-			if bestProj == "" || w.CreatedAt.After(bestAt) {
-				bestProj, bestAt = p, w.CreatedAt
-			}
+			distinct[strings.ToLower(p)] = p
 		}
 	}
-	if bestProj != "" {
-		return bestProj
-	}
-	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-		e := sp.st.Entries[i]
+	for _, e := range sp.st.Entries {
 		if e == nil || e.Removed || !strings.EqualFold(cleanTopic(e.Topic), t) {
 			continue
 		}
 		if p := projectNameFromCwd(e.Cwd); p != "" {
+			distinct[strings.ToLower(p)] = p
+		}
+	}
+	if len(distinct) == 1 {
+		for _, p := range distinct {
 			return p
 		}
 	}
@@ -463,12 +536,7 @@ func (sp *Super) inferWorkerProjectLocked(w *Worker) string {
 	if w == nil {
 		return ""
 	}
-	if w.Topic != "" {
-		if p := sp.inferTopicProjectLocked(w.Topic); p != "" {
-			return p
-		}
-	}
-	return projectNameFromCwd(w.Cwd)
+	return sp.snapshotSearchProjectResolverLocked().forWorker(w)
 }
 
 func (sp *Super) inferEntryProjectLocked(e *Entry) string {
@@ -676,79 +744,182 @@ func (sp *Super) readProjectNote(project string) (string, ProjectNoteStatus, err
 }
 
 func (sp *Super) writeProjectNote(project, text string) (ProjectNoteStatus, error) {
-	rel, ok := projectNoteRelPath(project)
+	slug := normalizeProjectName(project)
+	rel, ok := projectNoteRelPath(slug)
 	if !ok || sp == nil {
 		return ProjectNoteStatus{}, errInvalidProjectNoteName
 	}
 	memDir := sp.memDir()
-	notesDir := filepath.Join(memDir, "notes")
-	if err := os.MkdirAll(notesDir, 0o700); err != nil {
+	if err := os.MkdirAll(memDir, 0o700); err != nil {
 		return ProjectNoteStatus{}, err
 	}
-	target := filepath.Join(memDir, filepath.FromSlash(rel))
+	root, err := os.OpenRoot(memDir)
+	if err != nil {
+		return ProjectNoteStatus{}, err
+	}
+	defer root.Close()
+
+	// Ensure memory/notes is a real directory inside root (never a symlink).
+	if fi, err := root.Lstat("notes"); errors.Is(err, fs.ErrNotExist) {
+		if err := root.Mkdir("notes", 0o700); err != nil {
+			return ProjectNoteStatus{}, err
+		}
+	} else if err != nil {
+		return ProjectNoteStatus{}, err
+	} else if !fi.IsDir() {
+		return ProjectNoteStatus{}, errUnsafeNoteTarget
+	}
+
+	// Refuse symlink or non-regular targets inside notes/.
+	if fi, err := root.Lstat(rel); err == nil {
+		if !fi.Mode().IsRegular() {
+			return ProjectNoteStatus{}, errUnsafeNoteTarget
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return ProjectNoteStatus{}, err
+	}
+
 	if strings.TrimSpace(text) == "" {
-		text = fmt.Sprintf("# %s\n\n- 关键约定与背景写在这里（≤ 2 KB 可直接注入对话）。\n", normalizeProjectName(project))
+		text = fmt.Sprintf("# %s\n\n- 关键约定与背景写在这里（≤ 2 KB 可直接注入对话）。\n", slug)
 	}
-	if err := os.WriteFile(target, []byte(text), 0o600); err != nil {
+
+	// Atomic create + rename strictly inside os.Root so no symlink can redirect
+	// or truncate files outside memory/.
+	var tmpRel string
+	var f *os.File
+	base := time.Now().UnixNano()
+	for attempt := 0; attempt < 16; attempt++ {
+		cand := fmt.Sprintf("notes/.%s.tmp-%d-%d", slug, base, attempt)
+		var openErr error
+		f, openErr = root.OpenFile(cand, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if openErr == nil {
+			tmpRel = cand
+			break
+		}
+		if !errors.Is(openErr, fs.ErrExist) {
+			return ProjectNoteStatus{}, openErr
+		}
+	}
+	if f == nil {
+		return ProjectNoteStatus{}, errors.New("failed to create temporary project note")
+	}
+	cleanupTmp := func() {
+		if tmpRel != "" {
+			_ = root.Remove(tmpRel)
+		}
+	}
+	if _, err := f.WriteString(text); err != nil {
+		_ = f.Close()
+		cleanupTmp()
 		return ProjectNoteStatus{}, err
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		cleanupTmp()
+		return ProjectNoteStatus{}, err
+	}
+	if err := f.Close(); err != nil {
+		cleanupTmp()
+		return ProjectNoteStatus{}, err
+	}
+	// Re-check target immediately before rename to prevent replacing a symlink.
+	if fi, err := root.Lstat(rel); err == nil && !fi.Mode().IsRegular() {
+		cleanupTmp()
+		return ProjectNoteStatus{}, errUnsafeNoteTarget
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		cleanupTmp()
+		return ProjectNoteStatus{}, err
+	}
+	if err := root.Rename(tmpRel, rel); err != nil {
+		cleanupTmp()
+		return ProjectNoteStatus{}, err
+	}
+	tmpRel = ""
 	sp.invalidateMemorySearchFile(rel)
-	return sp.projectNoteStatus(project), nil
+	return sp.projectNoteStatus(slug), nil
 }
 
-// buildProjectResolver builds a lightweight project-inference snapshot for
-// search indexing outside sp.mu.
+// searchProjectResolver resolves authoritative project attribution for search
+// indexing, strict search, and bookmark filtering.
+//
+// Attribution rules (deterministic, fail-closed on ambiguity/conflict):
+//   - An explicit topic->project config defines that topic's authoritative project.
+//   - An unconfigured topic inherits a project ONLY when every observed Cwd across
+//     workers and entries for that topic agrees on a single project; shared
+//     multi-project topics remain unassigned ("").
+//   - For an entry or worker with both a Cwd project and a topic project:
+//     if they disagree, the entity is conflicting/ambiguous ("") so strict search
+//     never leaks cross-project entities; if only one is present, that one wins.
 type searchProjectResolver struct {
-	topicToProject  map[string]string // lowercase topic -> project
-	workerToProject map[string]string
+	topicToProject map[string]string // lowercase topic -> unambiguous/explicit project
 }
 
 func buildSearchProjectResolver(st *State, configs map[string]*ProjectScopeConfig) searchProjectResolver {
 	r := searchProjectResolver{
-		topicToProject:  map[string]string{},
-		workerToProject: map[string]string{},
+		topicToProject: map[string]string{},
 	}
-	if st != nil {
-		for _, w := range st.Workers {
-			if w == nil {
-				continue
-			}
-			p := projectNameFromCwd(w.Cwd)
-			if p != "" {
-				r.workerToProject[w.Name] = p
-				if t := strings.ToLower(cleanTopic(w.Topic)); t != "" && r.topicToProject[t] == "" {
-					r.topicToProject[t] = p
-				}
-			}
-		}
-		for i := len(st.Entries) - 1; i >= 0; i-- {
-			e := st.Entries[i]
-			if e == nil || e.Removed {
-				continue
-			}
-			if t := strings.ToLower(cleanTopic(e.Topic)); t != "" && r.topicToProject[t] == "" {
-				if p := projectNameFromCwd(e.Cwd); p != "" {
-					r.topicToProject[t] = p
-				}
-			}
-		}
-	}
+	explicitTopics := map[string]string{}
 	for _, c := range configs {
 		if c != nil && c.Kind == "topic" && c.Project != "" {
-			r.topicToProject[strings.ToLower(c.Name)] = c.Project
+			explicitTopics[strings.ToLower(c.Name)] = c.Project
 		}
+	}
+	// Collect distinct observed Cwd projects per unconfigured topic deterministically.
+	observed := map[string]map[string]string{}
+	observe := func(topic, cwd string) {
+		t := strings.ToLower(cleanTopic(topic))
+		if t == "" || explicitTopics[t] != "" {
+			return
+		}
+		p := projectNameFromCwd(cwd)
+		if p == "" {
+			return
+		}
+		m := observed[t]
+		if m == nil {
+			m = map[string]string{}
+			observed[t] = m
+		}
+		m[strings.ToLower(p)] = p
 	}
 	if st != nil {
 		for _, w := range st.Workers {
-			if w == nil || w.Topic == "" {
-				continue
+			if w != nil {
+				observe(w.Topic, w.Cwd)
 			}
-			if p := r.topicToProject[strings.ToLower(cleanTopic(w.Topic))]; p != "" {
-				r.workerToProject[w.Name] = p
+		}
+		for _, e := range st.Entries {
+			if e != nil && !e.Removed {
+				observe(e.Topic, e.Cwd)
 			}
 		}
 	}
+	for t, projs := range observed {
+		if len(projs) == 1 {
+			for _, p := range projs {
+				r.topicToProject[t] = p
+			}
+		}
+	}
+	for t, p := range explicitTopics {
+		r.topicToProject[t] = p
+	}
 	return r
+}
+
+func (r searchProjectResolver) resolveEntity(cwd, topic string) string {
+	cwdProj := projectNameFromCwd(cwd)
+	topicProj := r.forTopic(topic)
+	if cwdProj != "" && topicProj != "" {
+		if !strings.EqualFold(cwdProj, topicProj) {
+			return ""
+		}
+		return cwdProj
+	}
+	if cwdProj != "" {
+		return cwdProj
+	}
+	return topicProj
 }
 
 func loadSearchProjectResolverTx(ex sqlExecer, st *State) searchProjectResolver {
@@ -790,27 +961,14 @@ func (r searchProjectResolver) forEntry(e *Entry) string {
 	if e == nil {
 		return ""
 	}
-	if t := strings.ToLower(cleanTopic(e.Topic)); t != "" {
-		if p := r.topicToProject[t]; p != "" {
-			return p
-		}
-	}
-	return projectNameFromCwd(e.Cwd)
+	return r.resolveEntity(e.Cwd, e.Topic)
 }
 
 func (r searchProjectResolver) forWorker(w *Worker) string {
 	if w == nil {
 		return ""
 	}
-	if p := r.workerToProject[w.Name]; p != "" {
-		return p
-	}
-	if t := strings.ToLower(cleanTopic(w.Topic)); t != "" {
-		if p := r.topicToProject[t]; p != "" {
-			return p
-		}
-	}
-	return projectNameFromCwd(w.Cwd)
+	return r.resolveEntity(w.Cwd, w.Topic)
 }
 
 func (r searchProjectResolver) forTopic(topic string) string {

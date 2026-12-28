@@ -72,6 +72,7 @@ type Bookmark struct {
 	UpdatedAt          int64    `json:"updated_at"`
 	SourceStatus       string   `json:"source_status,omitempty"`       // "ok" | "archived" | "missing"
 	SourceQueryStatus  string   `json:"source_query_status,omitempty"` // "ok" | "missing"
+	Project            string   `json:"project,omitempty"`
 }
 
 var (
@@ -170,21 +171,30 @@ func scanBookmarkRow(scan func(dest ...any) error) (Bookmark, error) {
 	return b, nil
 }
 
+type bookmarkEntryScope struct {
+	cwd   string
+	topic string
+}
+
 type bookmarkSourceSnap struct {
 	db           *sql.DB
 	liveEntries  map[string]bool
+	entryScopes  map[string]bookmarkEntryScope
 	liveTopics   map[string]bool
 	closedTopics map[string]bool
+	projects     searchProjectResolver
 }
 
 func (sp *Super) bookmarkSourceSnapshotLocked() bookmarkSourceSnap {
 	liveEntries := make(map[string]bool)
+	entryScopes := make(map[string]bookmarkEntryScope)
 	liveTopics := make(map[string]bool)
 	for _, e := range sp.st.Entries {
 		if e == nil || e.Removed || !isMainThread(e.Thread) {
 			continue
 		}
 		liveEntries[e.ID] = true
+		entryScopes[e.ID] = bookmarkEntryScope{cwd: e.Cwd, topic: e.Topic}
 		if e.Topic != "" {
 			liveTopics[e.Topic] = true
 		}
@@ -198,8 +208,10 @@ func (sp *Super) bookmarkSourceSnapshotLocked() bookmarkSourceSnap {
 	return bookmarkSourceSnap{
 		db:           sp.db,
 		liveEntries:  liveEntries,
+		entryScopes:  entryScopes,
 		liveTopics:   liveTopics,
 		closedTopics: closedTopics,
+		projects:     sp.snapshotSearchProjectResolverLocked(),
 	}
 }
 
@@ -332,17 +344,20 @@ func enrichBookmarkStatuses(items []Bookmark, snap bookmarkSourceSnap) error {
 			for _, id := range part {
 				args = append(args, id)
 			}
-			rows, err := snap.db.Query(`SELECT id FROM entries WHERE thread = ? AND id IN (`+placeholders+`) AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, args...)
+			rows, err := snap.db.Query(`SELECT id, COALESCE(json_extract(data, '$.cwd'), ''), COALESCE(json_extract(data, '$.topic'), '') FROM entries WHERE thread = ? AND id IN (`+placeholders+`) AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, args...)
 			if err != nil {
 				return err
 			}
 			for rows.Next() {
-				var id string
-				if err := rows.Scan(&id); err != nil {
+				var id, cwd, topic string
+				if err := rows.Scan(&id, &cwd, &topic); err != nil {
 					rows.Close()
 					return err
 				}
 				liveEntries[id] = true
+				if snap.entryScopes != nil {
+					snap.entryScopes[id] = bookmarkEntryScope{cwd: cwd, topic: topic}
+				}
 			}
 			if err := rows.Err(); err != nil {
 				rows.Close()
@@ -414,6 +429,19 @@ func enrichBookmarkStatuses(items []Bookmark, snap bookmarkSourceSnap) error {
 			b.SourceStatus = "archived"
 		default:
 			b.SourceStatus = "missing"
+		}
+		if b.SourceEntryID != "" {
+			if sc, ok := snap.entryScopes[b.SourceEntryID]; ok {
+				topic := sc.topic
+				if topic == "" {
+					topic = b.SourceTopic
+				}
+				b.Project = snap.projects.resolveEntity(sc.cwd, topic)
+			} else if b.SourceTopic != "" {
+				b.Project = snap.projects.forTopic(b.SourceTopic)
+			}
+		} else if b.SourceTopic != "" {
+			b.Project = snap.projects.forTopic(b.SourceTopic)
 		}
 		if b.SourceQueryEntryID != "" {
 			if liveEntries[b.SourceQueryEntryID] {

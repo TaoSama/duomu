@@ -1477,7 +1477,8 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	}
 	projResolver := loadSearchProjectResolverTx(tx, st)
 	for _, d := range searchDocsForTopics(st) {
-		if p := projResolver.forTopic(d.Title); p != "" && d.Project != p {
+		p := projResolver.forTopic(d.Title)
+		if d.Project != p {
 			d.Project = p
 			d = d.withHash()
 		}
@@ -1514,7 +1515,8 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			}
 			wd := delta.searchDoc("workers", w.Name, func() searchDoc { return searchDocForWorker(w) })
 			if wd.DocID != "" {
-				if p := projResolver.forWorker(w); p != "" && wd.Project != p {
+				p := projResolver.forWorker(w)
+				if wd.Project != p {
 					wd.Project = p
 					wd = wd.withHash()
 				}
@@ -1544,13 +1546,13 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 				if searchEntryIndexable(e) {
 					proj := projResolver.forEntry(e)
 					ed := delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) })
-					if ed.DocID != "" && proj != "" && ed.Project != proj {
+					if ed.DocID != "" && ed.Project != proj {
 						ed.Project = proj
 						ed = ed.withHash()
 					}
 					indexDoc(ed)
 					for _, fd := range delta.entryFiles(e) {
-						if proj != "" && fd.Project != proj {
+						if fd.Project != proj {
 							fd.Project = proj
 							fd = fd.withHash()
 						}

@@ -3,8 +3,10 @@ package duomu
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -241,6 +243,55 @@ func TestProjectScopeConfigHTTPAPIAndNotes(t *testing.T) {
 	badRec := call("GET", "/api/super/project-scopes/note?project=../secret", nil)
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for path traversal project name, got %d", badRec.Code)
+	}
+}
+
+func TestWriteProjectNoteRejectsSymlinkEscapeAndNonRegularTargets(t *testing.T) {
+	sp, _, call := newProjectScopeTestEnv(t)
+
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "sentinel.txt")
+	if err := os.WriteFile(outsideFile, []byte("DO_NOT_OVERWRITE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Symlinked file inside memory/notes/<project>.md pointing outside memory/ MUST be rejected.
+	notesDir := filepath.Join(sp.memDir(), "notes")
+	if err := os.MkdirAll(notesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkFile := filepath.Join(notesDir, "escape.md")
+	if err := os.Symlink(outsideFile, linkFile); err != nil {
+		t.Fatal(err)
+	}
+	rec := call("POST", "/api/super/project-scopes/note", map[string]any{
+		"project": "escape",
+		"text":    "malicious overwrite",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for symlinked note target, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	gotOutside, err := os.ReadFile(outsideFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotOutside) != "DO_NOT_OVERWRITE" {
+		t.Fatalf("outside symlink target was modified: %q", string(gotOutside))
+	}
+
+	// 2. Symlinked memory/notes directory pointing outside memory/ MUST be rejected.
+	sp2, _, _ := newProjectScopeTestEnv(t)
+	if err := os.MkdirAll(sp2.memDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(sp2.memDir(), "notes")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp2.writeProjectNote("escape2", "# should fail\n"); !errors.Is(err, errUnsafeNoteTarget) {
+		t.Fatalf("expected errUnsafeNoteTarget for symlinked notes dir, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "escape2.md")); !os.IsNotExist(err) {
+		t.Fatalf("symlinked notes dir allowed file creation outside root")
 	}
 }
 

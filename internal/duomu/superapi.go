@@ -329,6 +329,10 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(query.Get("project"))
 	strictRaw := strings.ToLower(strings.TrimSpace(query.Get("strict_project_scope")))
 	strict := strictRaw == "1" || strictRaw == "true"
+	if strict && normalizeProjectName(project) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errInvalidStrictProject.Error()})
+		return
+	}
 	opts := searchOptions{Project: project, StrictProjectScope: strict}
 	if strings.TrimSpace(q) == "" && browse && normalizeSearchScope(scope) == searchScopeChat {
 		result, err = s.sup.BrowseChatWithOptions(thread, limit, cursor, opts)
@@ -336,6 +340,10 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 		result, err = s.sup.SearchScopedWithOptions(thread, q, limit, scope, cursor, opts)
 	}
 	if err != nil {
+		if errors.Is(err, errInvalidStrictProject) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		log.Printf("search: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "搜索失败，请稍后重试"})
 		return

@@ -218,21 +218,26 @@
 .scopes-form textarea {
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 6px 10px;
   border: 1px solid var(--line-2);
   border-radius: 8px;
   background: var(--bg);
   color: var(--fg);
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--fs-meta);
   line-height: 1.5;
+}
+
+.scopes-form input[type="text"] {
+  height: var(--input-h);
 }
 
 .scopes-form textarea {
   min-height: 136px;
+  padding: 8px 10px;
   resize: vertical;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--fs-meta);
 }
 
 .scopes-form input[type="text"]:focus,
@@ -353,16 +358,28 @@
   border-top: 1px solid var(--line);
 }
 
+.scopes-pref-tri {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.scopes-pref-tri .pick {
+  flex: none;
+  min-width: 180px;
+}
+
 .scopes-add-row input {
   flex: 1;
   min-width: 0;
-  padding: 6px 10px;
+  height: var(--input-h);
+  padding: 0 10px;
   border: 1px solid var(--line-2);
   border-radius: 8px;
   background: var(--bg);
   color: var(--fg);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-meta);
 }
 
 /* ── Quick Scope Sheet dialog ── */
@@ -415,9 +432,9 @@ dialog.scope-sheet .scopes-form textarea {
 .pt-row-cfg {
   flex: none;
   margin-right: 4px;
-  height: 32px;
+  height: var(--input-h);
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--btn-fs);
   white-space: nowrap;
 }
 
@@ -503,14 +520,14 @@ dialog.scope-sheet .scopes-form textarea {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
+  height: var(--input-h);
   padding: 0 10px;
   border: 1px solid var(--line-2);
   border-radius: 8px;
   background: var(--bg);
   color: var(--t-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--btn-fs);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -556,23 +573,47 @@ dialog.scope-sheet .scopes-form textarea {
   color: var(--attn);
 }
 
-/* ── Touch & mobile viewport rules (44px targets strictly scoped here) ── */
+/* ── Touch & mobile viewport rules (touch targets strictly scoped here) ── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .scopes-editor-card {
     padding: 14px;
   }
 
-  .scopes-item {
+  #settings-tabs a,
+  .scopes-item,
+  .scopes-add-row input,
+  .scopes-add-row .btn,
+  .scopes-form input[type="text"],
+  .scopes-form .pick,
+  .scopes-form .btn,
+  .scopes-note-acts .btn,
+  dialog.scope-sheet .pick,
+  dialog.scope-sheet .btn,
+  .pt-row-cfg,
+  .search-strict-btn {
+    height: auto;
     min-height: 44px;
+  }
+
+  dialog.scope-sheet .icon-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .scopes-pref-tri {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .scopes-pref-tri .pick {
+    width: 100%;
+    min-width: 0;
   }
 
   .pt-row-cfg {
-    min-height: 44px;
     padding: 0 12px;
-  }
-
-  .search-strict-btn {
-    min-height: 44px;
   }
 
   dialog.scope-sheet {
@@ -585,9 +626,26 @@ dialog.scope-sheet .scopes-form textarea {
 }
 
 @media (pointer: coarse) {
+  #settings-tabs a,
   .scopes-item,
+  .scopes-add-row input,
+  .scopes-add-row .btn,
+  .scopes-form input[type="text"],
+  .scopes-form .pick,
+  .scopes-form .btn,
+  .scopes-note-acts .btn,
+  dialog.scope-sheet .pick,
+  dialog.scope-sheet .btn,
   .pt-row-cfg,
   .search-strict-btn {
+    height: auto;
+    min-height: 44px;
+  }
+
+  dialog.scope-sheet .icon-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
     min-height: 44px;
   }
 }

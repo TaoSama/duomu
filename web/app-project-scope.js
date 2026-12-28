@@ -71,23 +71,32 @@ duomuApp.register(function* (shared) {
     return [...map.values()].sort((a, b) => a.localeCompare(b));
   }
 
+  function inferUnambiguousTopicProject(topicLow) {
+    const seen = new Map();
+    const observe = (cwd) => {
+      if (!cwd) return;
+      const b = shared.base?.(shared.repoOf?.(cwd) || cwd);
+      if (b) seen.set(b.toLowerCase(), b);
+    };
+    for (const w of (shared.sup?.workers || [])) {
+      if (String(w?.topic || "").trim().toLowerCase() === topicLow) observe(w.cwd);
+    }
+    for (const e of (shared.sup?.entries || [])) {
+      if (String(e?.topic || "").trim().toLowerCase() === topicLow) observe(e.cwd);
+    }
+    return seen.size === 1 ? [...seen.values()][0] : "";
+  }
+
   function explicitProjectContext() {
-    // 1. Active topic filter linked to a project (via loaded config or workers/entries).
+    // 1. Active topic filter linked to a project (explicit config first, else unambiguous observed cwd).
     const tf = typeof shared.topicFilter === "string" ? shared.topicFilter.trim() : "";
     if (tf) {
       const low = tf.toLowerCase();
       const hit = (scopeData?.topics || []).find((x) => String(x.name || "").toLowerCase() === low);
+      if (hit?.effective?.project) return hit.effective.project;
       if (hit?.project) return hit.project;
-      const w = (shared.sup?.workers || []).find((x) => String(x?.topic || "").trim().toLowerCase() === low && x.cwd);
-      if (w?.cwd) {
-        const b = shared.base?.(shared.repoOf?.(w.cwd) || w.cwd);
-        if (b) return b;
-      }
-      const e = (shared.sup?.entries || []).find((x) => String(x?.topic || "").trim().toLowerCase() === low && x.cwd);
-      if (e?.cwd) {
-        const b = shared.base?.(shared.repoOf?.(e.cwd) || e.cwd);
-        if (b) return b;
-      }
+      const inferred = inferUnambiguousTopicProject(low);
+      if (inferred) return inferred;
     }
     // 2. Currently viewing a pane/external session with a known repo/cwd.
     if (shared.view === "pane" && shared.current) {
@@ -111,6 +120,22 @@ duomuApp.register(function* (shared) {
   }
 
   function defaultStrictSearchEnabled() {
+    const tf = typeof shared.topicFilter === "string" ? shared.topicFilter.trim() : "";
+    if (tf) {
+      const low = tf.toLowerCase();
+      const hit = (scopeData?.topics || []).find((x) => String(x.name || "").toLowerCase() === low);
+      if (hit) {
+        const proj = hit.effective?.project || hit.project || inferUnambiguousTopicProject(low);
+        if (!proj) return false;
+        if (hit.config && typeof hit.config.strict_project_scope === "boolean") {
+          return hit.config.strict_project_scope;
+        }
+        if (hit.effective && typeof hit.effective.strict_project_scope === "boolean") {
+          return hit.effective.strict_project_scope;
+        }
+        return isProjectStrict(proj);
+      }
+    }
     const explicit = explicitProjectContext();
     return !!(explicit && isProjectStrict(explicit));
   }
@@ -230,6 +255,33 @@ duomuApp.register(function* (shared) {
     return { text: t("scopes.noteDirect", { size: kb }, `可直接使用 (${kb})`), warn: false };
   }
 
+  function strictInheritOptionLabel(linkedProj) {
+    const proj = String(linkedProj || "").trim();
+    if (!proj) return t("scopes.strictModeInheritUnlinked", undefined, "继承（未关联项目 · 关闭）");
+    return isProjectStrict(proj)
+      ? t("scopes.strictModeInheritOn", undefined, "继承项目（当前：开启）")
+      : t("scopes.strictModeInheritOff", undefined, "继承项目（当前：关闭）");
+  }
+
+  function strictDescText(isTopic, mode, linkedProj) {
+    if (isTopic && !mode && linkedProj) {
+      return t("scopes.strictInheritedDesc", { project: linkedProj }, `按所属项目「${linkedProj}」的隔离设置自动同步`);
+    }
+    return t("scopes.strictDesc", undefined, "仅在当前项目范围内检索与召回历史对话、任务和记忆，不混入其他项目");
+  }
+
+  function syncTopicStrictInheritOption(form) {
+    if (!form || form.dataset.scopeKind !== "topic") return;
+    const modeSel = form.elements.strict_project_scope_mode;
+    if (!modeSel) return;
+    const linkedProj = form.elements.project?.value || "";
+    const inheritOpt = modeSel.querySelector('option[value=""]');
+    if (inheritOpt) inheritOpt.textContent = strictInheritOptionLabel(linkedProj);
+    shared.syncPick?.(modeSel);
+    const descEl = form.querySelector("[data-scope-strict-desc]");
+    if (descEl) descEl.textContent = strictDescText(true, modeSel.value, linkedProj);
+  }
+
   function editorFormHTML(item, { compact = false } = {}) {
     if (!item) {
       return `<div class="card scopes-editor-card"><div class="empty-row">${esc(t("scopes.emptySelect", undefined, "在左侧选择一个项目或话题，或先添加新项目。"))}</div></div>`;
@@ -241,10 +293,8 @@ duomuApp.register(function* (shared) {
     const bytes = utf8Bytes(ownInst);
     const maxB = MAX_BYTES();
     const over = bytes > maxB;
-    const strictVal = isTopic
-      ? (cfg.strict_project_scope != null ? !!cfg.strict_project_scope : !!eff.strict_project_scope)
-      : !!eff.strict_project_scope;
-    const strictInherited = isTopic && cfg.strict_project_scope == null && !!eff.strict_project_scope;
+    const strictVal = !!eff.strict_project_scope;
+    const topicStrictMode = cfg.strict_project_scope === true ? "on" : cfg.strict_project_scope === false ? "off" : "";
     const cwdVal = cfg.cwd ?? item.cwd ?? "";
     const hasOwn = !!item.config;
     const projects = (scopeData?.projects || []).map((p) => p.name);
@@ -255,8 +305,8 @@ duomuApp.register(function* (shared) {
 
     const inheritHint = isTopic && linkedProj
       ? `<div class="scopes-inherit-note">${esc(eff.instructions_source === "topic"
-        ? t("scopes.inheritOverrideHint", { project: linkedProj }, `当前由本话题覆盖项目「${linkedProj}」的常驻指令；清空后将回退到项目指令。`)
-        : t("scopes.inheritFallbackHint", { project: linkedProj }, `留空时自动继承项目「${linkedProj}」的常驻指令与隔离设置。`))}</div>`
+        ? t("scopes.inheritOverrideHint", { project: linkedProj }, `当前覆盖项目「${linkedProj}」指令；清空后恢复继承。`)
+        : t("scopes.inheritFallbackHint", { project: linkedProj }, `已关联项目「${linkedProj}」，未填项自动继承。`))}</div>`
       : "";
 
     let noteHTML = "";
@@ -276,6 +326,26 @@ duomuApp.register(function* (shared) {
         </div>
       </div>`;
     }
+
+    const strictControlHTML = isTopic
+      ? `<div class="scopes-pref-row scopes-pref-tri">
+        <div class="scopes-pref-copy">
+          <label for="scope-strict-${compact ? "sheet" : "page"}"><strong>${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</strong></label>
+          <span data-scope-strict-desc>${esc(strictDescText(true, topicStrictMode, linkedProj))}</span>
+        </div>
+        <select id="scope-strict-${compact ? "sheet" : "page"}" name="strict_project_scope_mode" aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
+          <option value=""${topicStrictMode === "" ? " selected" : ""}>${esc(strictInheritOptionLabel(linkedProj))}</option>
+          <option value="on"${topicStrictMode === "on" ? " selected" : ""}>${esc(t("scopes.strictModeOn", undefined, "开启（覆盖项目）"))}</option>
+          <option value="off"${topicStrictMode === "off" ? " selected" : ""}>${esc(t("scopes.strictModeOff", undefined, "关闭（覆盖项目）"))}</option>
+        </select>
+      </div>`
+      : `<div class="scopes-pref-row">
+        <div class="scopes-pref-copy">
+          <strong>${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</strong>
+          <span data-scope-strict-desc>${esc(strictDescText(false, "", ""))}</span>
+        </div>
+        <input type="checkbox" class="switch" role="switch" name="strict_project_scope"${strictVal ? " checked" : ""} aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
+      </div>`;
 
     return `<form class="scopes-form" data-scope-form data-scope-key="${esc(item.key)}" data-scope-kind="${esc(item.kind)}" data-scope-name="${esc(item.name)}">
       ${!compact ? `<div class="scopes-editor-head">
@@ -301,19 +371,11 @@ duomuApp.register(function* (shared) {
           <span class="scopes-byte-counter${over ? " is-over" : ""}" data-scope-bytes>${bytes} / ${maxB} B</span>
         </div>
         <textarea id="scope-inst-${compact ? "sheet" : "page"}" name="instructions" spellcheck="false" placeholder="${esc(isTopic
-          ? t("scopes.topicInstPlaceholder", undefined, "留空则继承所属项目的常驻指令…")
-          : t("scopes.projInstPlaceholder", undefined, "每次对话自动注入的项目约定与约束（≤ 2048 字节）…"))}">${esc(ownInst)}</textarea>
+          ? t("scopes.topicInstPlaceholder", undefined, "输入本话题补充指令…")
+          : t("scopes.projInstPlaceholder", undefined, "例如：分页固定双键排序、提交前运行单测…"))}">${esc(ownInst)}</textarea>
         <p class="scopes-field-err" data-scope-err${over ? "" : " hidden"}>${over ? esc(t("scopes.errOverLimit", { max: maxB }, `常驻指令超过 ${maxB} 字节上限`)) : ""}</p>
       </div>
-      <div class="scopes-pref-row">
-        <div class="scopes-pref-copy">
-          <strong>${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</strong>
-          <span>${esc(strictInherited
-            ? t("scopes.strictInheritedDesc", { project: linkedProj }, `继承自项目「${linkedProj}」：仅在当前项目范围内检索对话、任务与记忆`)
-            : t("scopes.strictDesc", undefined, "仅在当前项目范围内检索与召回历史对话、任务和记忆，不混入其他项目"))}</span>
-        </div>
-        <input type="checkbox" class="switch" role="switch" name="strict_project_scope"${strictVal ? " checked" : ""} aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
-      </div>
+      ${strictControlHTML}
       ${noteHTML}
       <div class="scopes-form-foot">
         ${hasOwn ? `<button type="button" class="btn small warn" data-scope-clear="${esc(item.key)}">${esc(t("scopes.clearConfig", undefined, "清空配置"))}</button>` : "<span></span>"}
@@ -417,12 +479,88 @@ duomuApp.register(function* (shared) {
     settingsActive = false;
   }
 
+  function captureContainerDraft(container) {
+    if (!container) return null;
+    const draft = { form: null, addProject: null, focus: null };
+    const form = container.querySelector("[data-scope-form]");
+    if (form) {
+      draft.form = {
+        key: form.dataset.scopeKey || "",
+        cwd: form.elements.cwd ? form.elements.cwd.value : undefined,
+        instructions: form.elements.instructions ? form.elements.instructions.value : undefined,
+        project: form.elements.project ? form.elements.project.value : undefined,
+        strictMode: form.elements.strict_project_scope_mode ? form.elements.strict_project_scope_mode.value : undefined,
+        strictChecked: form.elements.strict_project_scope ? !!form.elements.strict_project_scope.checked : undefined,
+      };
+    }
+    const addInput = container.querySelector("[data-scope-add-project] input[name='project_name']");
+    if (addInput) draft.addProject = addInput.value;
+    const ae = document.activeElement;
+    if (ae && container.contains(ae)) {
+      draft.focus = {
+        id: ae.id || "",
+        name: ae.getAttribute?.("name") || "",
+        inAdd: !!ae.closest?.("[data-scope-add-project]"),
+        selStart: typeof ae.selectionStart === "number" ? ae.selectionStart : null,
+        selEnd: typeof ae.selectionEnd === "number" ? ae.selectionEnd : null,
+      };
+    }
+    return draft;
+  }
+
+  function restoreContainerDraft(container, draft) {
+    if (!container || !draft) return;
+    const form = container.querySelector("[data-scope-form]");
+    if (form && draft.form && (form.dataset.scopeKey || "") === draft.form.key) {
+      if (draft.form.project !== undefined && form.elements.project) {
+        form.elements.project.value = draft.form.project;
+        shared.syncPick?.(form.elements.project);
+      }
+      if (draft.form.cwd !== undefined && form.elements.cwd) {
+        form.elements.cwd.value = draft.form.cwd;
+      }
+      if (draft.form.instructions !== undefined && form.elements.instructions) {
+        form.elements.instructions.value = draft.form.instructions;
+        syncFormByteCounter(form.elements.instructions);
+      }
+      if (draft.form.strictMode !== undefined && form.elements.strict_project_scope_mode) {
+        form.elements.strict_project_scope_mode.value = draft.form.strictMode;
+        shared.syncPick?.(form.elements.strict_project_scope_mode);
+      }
+      if (draft.form.strictChecked !== undefined && form.elements.strict_project_scope) {
+        form.elements.strict_project_scope.checked = draft.form.strictChecked;
+      }
+      syncTopicStrictInheritOption(form);
+    }
+    if (draft.addProject != null) {
+      const addInput = container.querySelector("[data-scope-add-project] input[name='project_name']");
+      if (addInput) addInput.value = draft.addProject;
+    }
+    if (draft.focus) {
+      let target = null;
+      if (draft.focus.id) target = container.querySelector(`#${globalThis.CSS?.escape ? CSS.escape(draft.focus.id) : draft.focus.id}`);
+      if (!target && draft.focus.inAdd) target = container.querySelector("[data-scope-add-project] input[name='project_name']");
+      if (!target && draft.focus.name) target = container.querySelector(`[data-scope-form] [name="${draft.focus.name}"]`);
+      if (target && typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+        if (draft.focus.selStart != null && typeof target.setSelectionRange === "function") {
+          try { target.setSelectionRange(draft.focus.selStart, draft.focus.selEnd ?? draft.focus.selStart); } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+
   function refreshScopeSettingsForLang() {
     if (settingsActive && shared.view === "settings" && shared.current === "scopes") {
+      const body = (0, shared.$)("#scopes-settings-body");
+      const draft = captureContainerDraft(body);
       renderSettingsPage();
+      restoreContainerDraft(body, draft);
     }
     if (sheetDialog.open) {
+      const draft = captureContainerDraft(sheetDialog);
       renderScopeSheet();
+      restoreContainerDraft(sheetDialog, draft);
     }
   }
 
@@ -576,7 +714,13 @@ duomuApp.register(function* (shared) {
     }
     const cwd = form.elements.cwd?.value?.trim() || "";
     const project = kind === "topic" ? (form.elements.project?.value || "") : name;
-    const strictChecked = !!form.elements.strict_project_scope?.checked;
+    let strictVal;
+    if (kind === "topic") {
+      const mode = form.elements.strict_project_scope_mode?.value || "";
+      strictVal = mode === "on" ? true : mode === "off" ? false : null;
+    } else {
+      strictVal = !!form.elements.strict_project_scope?.checked;
+    }
     const saveBtn = form.querySelector("[data-scope-save]");
     if (saveBtn) saveBtn.disabled = true;
     try {
@@ -588,7 +732,7 @@ duomuApp.register(function* (shared) {
           project,
           cwd,
           instructions,
-          strict_project_scope: strictChecked,
+          strict_project_scope: strictVal,
         },
       });
       await ensureProjectScopesLoaded(true);
@@ -656,6 +800,10 @@ duomuApp.register(function* (shared) {
     if (e.target.matches?.("[data-scope-sheet-select]")) {
       sheetCurrentKey = e.target.value;
       renderScopeSheet();
+      return;
+    }
+    if (e.target.matches?.("[data-scope-form] select[name='project'], [data-scope-form] select[name='strict_project_scope_mode']")) {
+      syncTopicStrictInheritOption(e.target.closest("[data-scope-form]"));
     }
   });
 

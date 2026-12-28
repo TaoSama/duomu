@@ -27,8 +27,8 @@ test("app-project-scope.css uses design tokens only and scopes 44px touch height
   const css = readWeb("app-project-scope.css");
   // No raw hex color literals.
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/);
-  // Desktop topic config button sits on the 32px .btn.small baseline.
-  assert.match(css, /\.pt-row-cfg\s*\{[^}]*height:\s*32px;/);
+  // Desktop topic config button sits on the 32px .btn.small / --input-h baseline.
+  assert.match(css, /\.pt-row-cfg\s*\{[^}]*height:\s*(?:32px|var\(--input-h\));/);
   // Every 44px declaration must live inside @media (max-width: 760px) or @media (pointer: coarse).
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const firstMediaIdx = stripped.indexOf("@media (max-width: 760px)");
@@ -116,4 +116,59 @@ test("app-navigation routes #/settings/scopes and restores it on reload", () => 
   assert.equal(shared.current, "scopes");
   assert.deepEqual(openedSettings, ["scopes"]);
   assert.equal(storeData.get("last"), "#/settings/scopes");
+});
+
+test("R1 contracts: tri-state topic strict, live draft preservation, authoritative bookmark filter, and Agent search boundary", () => {
+  const scopeJs = readWeb("app-project-scope.js");
+  const mainSearchJs = readWeb("app-main-chat-search.js");
+  const globalSearchJs = readWeb("app-global-search.js");
+
+  assert.match(scopeJs, /strict_project_scope_mode/);
+  assert.match(scopeJs, /captureContainerDraft/);
+  assert.match(scopeJs, /restoreContainerDraft/);
+  assert.match(scopeJs, /inferUnambiguousTopicProject/);
+
+  // Bookmark strict filter must NOT match tags or title/topic substrings.
+  assert.doesNotMatch(mainSearchJs, /bm\.tags/);
+  assert.match(mainSearchJs, /bm\.project/);
+
+  // Global search must always show Agent session boundary and never emit redundant strictActiveHint on main chat.
+  assert.match(globalSearchJs, /search\.strictAgentBoundary/);
+  assert.doesNotMatch(globalSearchJs, /search\.strictActiveHint/);
+});
+
+test("app-main-chat-search strict bookmark filter excludes tag/title decoys and cwd-vs-topic conflicts", async () => {
+  const mainSearchSrc = readWeb("app-main-chat-search.js");
+  const bookmarks = [
+    { id: "bm-auth", title: "Alpha", project: "shop-api" },
+    { id: "bm-decoy", title: "shop-api decoy title", tags: ["shop-api"], project: "", source_topic: "shop-api-chat" },
+    { id: "bm-conflict", title: "Conflict", project: "", source_topic: "订单分页与发布", source_entry_id: "e-web" },
+    { id: "bm-entry", title: "FromEntry", project: "", source_topic: "", source_entry_id: "e-api" },
+  ];
+  const shared = {
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    parseBookmarkSearchQuery: () => ({ onlyBookmark: true, cleanQ: "" }),
+    matchBookmarksForSearch: () => bookmarks,
+    projectScopeData: () => ({ topics: [{ name: "订单分页与发布", project: "shop-api" }] }),
+    sup: {
+      entries: [
+        { id: "e-web", cwd: "/repo/shop-web" },
+        { id: "e-api", cwd: "/repo/shop-api" },
+      ],
+    },
+    repoOf: (p) => p,
+    base: (p) => String(p || "").split("/").pop(),
+  };
+  let api;
+  vm.runInNewContext(mainSearchSrc, {
+    duomuApp: { register(gen) { const it = gen(shared); api = it.next().value; it.next(); } },
+    duomuSearchTaskQuery: { parse: () => ({ status: "", textQuery: "" }) },
+    DuomuI18n: { t: (k) => k },
+    URLSearchParams,
+  });
+  const strictRes = await api.searchMainChat("", "bookmarks", null, "", { project: "shop-api", strict: true });
+  assert.deepEqual(strictRes.hits.map((h) => h.bookmark.id), ["bm-auth", "bm-entry"]);
+  const looseRes = await api.searchMainChat("", "bookmarks", null, "", { project: "shop-api", strict: false });
+  assert.equal(looseRes.hits.length, 4);
 });

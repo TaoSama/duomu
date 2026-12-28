@@ -243,11 +243,50 @@ func (sp *Super) externalEffectiveAgeLocked(t *Trigger, now time.Time) (wait, ef
 	return wait, effective, dmApproval
 }
 
+// trimRouterBatchByProjectScopeLocked prevents triggers belonging to different
+// projects/scopes (or any strict project mixed with another project/unscoped
+// trigger) from sharing one Router delivery turn.
+func (sp *Super) trimRouterBatchByProjectScopeLocked(batch []*Trigger) []*Trigger {
+	if sp == nil || len(batch) <= 1 || isCoalescedWatchList(batch) {
+		return batch
+	}
+	anchor := sp.triggerEffectiveScopeLocked(batch[0], nil)
+	out := make([]*Trigger, 0, len(batch))
+	out = append(out, batch[0])
+	for _, t := range batch[1:] {
+		cur := sp.triggerEffectiveScopeLocked(t, nil)
+		if !routerScopesCompatible(anchor, cur) {
+			break
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
 // routerDeliveryBatchLocked schedules Router deliveries with wait-time aging
 // and DM-approval prioritization while capping consecutive external turns so
 // internal worker reports cannot starve. Human chat, handoffs, and retry IDs
 // keep their existing priority.
 func (sp *Super) routerDeliveryBatchLocked(list []*Trigger, retrying bool) ([]*Trigger, bool) {
+	batch, tracked := sp.selectRouterDeliveryBatchLocked(list, retrying)
+	if retrying || len(batch) <= 1 {
+		return batch, tracked
+	}
+	trimmed := sp.trimRouterBatchByProjectScopeLocked(batch)
+	if len(trimmed) == len(batch) {
+		return batch, tracked
+	}
+	trimmedTracked := false
+	for _, t := range trimmed {
+		if tracksDelivery(t, routerName) {
+			trimmedTracked = true
+			break
+		}
+	}
+	return trimmed, trimmedTracked
+}
+
+func (sp *Super) selectRouterDeliveryBatchLocked(list []*Trigger, retrying bool) ([]*Trigger, bool) {
 	batch, tracked := deliveryBatch(list, routerName)
 	if retrying || len(batch) == 0 || tracked {
 		return batch, tracked

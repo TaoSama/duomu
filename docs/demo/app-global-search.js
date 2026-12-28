@@ -226,11 +226,11 @@ duomuApp.register(function* (shared) {
     more.dataset.i18n = moreKey;
     more.textContent = t(moreKey);
     more.setAttribute("aria-disabled", String(loading));
-    coverage.textContent = result.coverage
+    const baseCoverage = result.coverage
       ? model.formatCoverageSummary(result.coverage, result.total, shared.tx, { omitTotal: true, totalCapped: result.totalCapped })
-      : (!onAgentScope() && strictEnabled && strictProject
-        ? t("search.strictActiveHint", { project: strictProject })
-        : (onAgentScope() && strictEnabled && strictProject ? t("search.strictAgentBoundary") : ""));
+      : "";
+    const agentBoundary = onAgentScope() ? t("search.strictAgentBoundary") : "";
+    coverage.textContent = [baseCoverage, agentBoundary].filter(Boolean).join(" · ");
     coverage.hidden = !coverage.textContent;
     const incompleteNodes = !!(result.coverage?.timed_out_machines || result.coverage?.failed_machines);
     const uncertainCount = !!result.coverage?.count_uncertain;

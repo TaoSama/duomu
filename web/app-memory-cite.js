@@ -213,7 +213,7 @@ duomuApp.register(function* (shared) {
     <header class="sheet-head"><h3 id="mem-cite-sheet-title"></h3><button type="button" class="icon-btn" data-mem-cite-close aria-label="${esc(tx("common.close", "关闭"))}" title="${esc(tx("common.close", "关闭"))}">${icon("x")}</button></header>
     <div class="sheet-body"><div class="mem-cite-pop-path"></div><p class="mem-cite-pop-excerpt"></p></div>`;
   document.body.append(pop, sheet);
-  let active = null, mode = "", pinned = false, sheetButton = null, closeTimer = 0, positionFrame = 0;
+  let active = null, activeAutoEntryId = "", mode = "", pinned = false, sheetButton = null, closeTimer = 0, positionFrame = 0;
   function cancelClose() {
     clearTimeout(closeTimer);
     closeTimer = 0;
@@ -326,7 +326,7 @@ duomuApp.register(function* (shared) {
       if (!details) return;
       if (mode === "sheet") closeSheet();
       if (active && active !== button) closePop();
-      active = button; mode = "pop"; pinned = pin;
+      active = button; activeAutoEntryId = autoId; mode = "pop"; pinned = pin;
       button.setAttribute("aria-expanded", "true");
       button.setAttribute("aria-controls", pop.id);
       renderAutoRecallPop(details);
@@ -335,6 +335,7 @@ duomuApp.register(function* (shared) {
       if (focus) pop.focus({ preventScroll: true });
       return;
     }
+    activeAutoEntryId = "";
     const citation = fromButton(button);
     if (!citation) return;
     if (mode === "sheet") closeSheet();
@@ -353,7 +354,7 @@ duomuApp.register(function* (shared) {
     cancelPosition();
     if (mode !== "pop" || !active) return;
     const button = active;
-    active = null; mode = ""; pinned = false;
+    active = null; activeAutoEntryId = ""; mode = ""; pinned = false;
     pop.hidden = true;
     deactivate(button);
     if (refocus && button.isConnected) button.focus({ preventScroll: true });
@@ -362,7 +363,7 @@ duomuApp.register(function* (shared) {
     const button = sheetButton;
     sheetButton = null;
     deactivate(button);
-    if (button && active === button) { active = null; mode = ""; pinned = false; }
+    if (button && active === button) { active = null; activeAutoEntryId = ""; mode = ""; pinned = false; }
   }
   function closeSheet(refocus = false) {
     if (!sheet.open) return;
@@ -378,13 +379,14 @@ duomuApp.register(function* (shared) {
       if (!details) return;
       closePop();
       if (sheet.open) closeSheet();
-      sheetButton = button; active = button; mode = "sheet"; pinned = true;
+      sheetButton = button; active = button; activeAutoEntryId = autoId; mode = "sheet"; pinned = true;
       button.setAttribute("aria-expanded", "true");
       button.setAttribute("aria-controls", sheet.id);
       fillAutoRecallSheet(details);
       sheet.showModal();
       return;
     }
+    activeAutoEntryId = "";
     const citation = fromButton(button);
     if (!citation) return;
     closePop();
@@ -470,7 +472,57 @@ duomuApp.register(function* (shared) {
   document.addEventListener("scroll", (event) => {
     if (mode === "pop" && !pop.contains(event.target)) schedulePosition();
   }, { capture: true, passive: true });
+  function rebindAutoRecallTrigger() {
+    if (!activeAutoEntryId) return null;
+    const escapedId = globalThis.CSS?.escape
+      ? globalThis.CSS.escape(activeAutoEntryId)
+      : String(activeAutoEntryId).replace(/["\\]/g, "\\$&");
+    const nextBtn = document.querySelector(`#super-thread .mem-cite[data-auto-recall-entry="${escapedId}"]`);
+    if (nextBtn && nextBtn.isConnected && !nextBtn.closest("[hidden]")) {
+      active = nextBtn;
+      if (mode === "sheet") sheetButton = nextBtn;
+      nextBtn.setAttribute("aria-expanded", "true");
+      nextBtn.setAttribute("aria-controls", mode === "sheet" ? sheet.id : pop.id);
+      return nextBtn;
+    }
+    return null;
+  }
+  function refreshOpenAutoRecallForLang() {
+    pop.setAttribute("aria-label", tx("memCite.detailAria", "记忆引用详情"));
+    scroll.setAttribute("aria-label", tx("memCite.detailAria", "记忆引用详情"));
+    const closeBtn = sheet.querySelector("[data-mem-cite-close]");
+    if (closeBtn) {
+      const closeLabel = tx("common.close", "关闭");
+      closeBtn.setAttribute("aria-label", closeLabel);
+      closeBtn.setAttribute("title", closeLabel);
+    }
+    if (!activeAutoEntryId || (mode !== "pop" && mode !== "sheet")) return;
+    const btn = (active && active.isConnected && !active.closest("[hidden]")) ? active : rebindAutoRecallTrigger();
+    if (!btn) return;
+    const details = shared.autoRecallDetailsForEntry?.(activeAutoEntryId);
+    if (!details) {
+      mode === "sheet" ? closeSheet() : closePop();
+      return;
+    }
+    if (mode === "pop") {
+      renderAutoRecallPop(details);
+      position();
+    } else if (mode === "sheet") {
+      fillAutoRecallSheet(details);
+    }
+  }
+  globalThis.DuomuI18n?.onChange?.(() => {
+    refreshOpenAutoRecallForLang();
+    requestAnimationFrame(refreshOpenAutoRecallForLang);
+  });
   new MutationObserver(() => {
-    if (active && (!active.isConnected || active.closest("[hidden]"))) mode === "sheet" ? closeSheet() : closePop();
+    if (!active) return;
+    if (!active.isConnected || active.closest("[hidden]")) {
+      if (activeAutoEntryId && rebindAutoRecallTrigger()) {
+        refreshOpenAutoRecallForLang();
+        return;
+      }
+      mode === "sheet" ? closeSheet() : closePop();
+    }
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
 });

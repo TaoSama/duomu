@@ -140,6 +140,11 @@ func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, la
 }
 
 func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int, nonce string, tail coldDeliveryTail) string {
+	text, _ := sp.buildDeliveryPromptWithTail(target, bin, list, lark, fresh, words, nonce, tail)
+	return text
+}
+
+func (sp *Super) buildDeliveryPromptWithTail(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int, nonce string, tail coldDeliveryTail) (string, *AutoRecallMeta) {
 	bin = shellQuote(bin)
 	topics := sp.deliveryTopics(target, list)
 	var b strings.Builder
@@ -242,16 +247,15 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 	if coalescedWatch {
 		fmt.Fprintf(&b, "\n以上 %d 条事件来自同一会话与同一规则，请合并为一条回复或草稿，并统一使用 `--re %s`（本轮共享一次回复上限，不得逐条分别回复）。\n", len(list), anchorID)
 	}
+	var recallMeta *AutoRecallMeta
 	if target == routerName && lark.mode == "" && !hasNonLarkExtTrigger(list) {
 		scope, project, queryText := sp.deliveryScopeContext(list, topics)
 		if instBlock := sp.FormatProjectInstructionsBlock(scope, project); instBlock != "" {
 			b.WriteByte('\n')
 			b.WriteString(instBlock)
 		}
-		if recallBlock, recallMeta := sp.BuildAutoRecallBlock(scope, project, queryText); recallBlock != "" {
-			if recallMeta != nil {
-				sp.recordAutoRecall(list, recallMeta)
-			}
+		var recallBlock string
+		if recallBlock, recallMeta = sp.BuildAutoRecallBlock(scope, project, queryText); recallBlock != "" {
 			b.WriteByte('\n')
 			b.WriteString(recallBlock)
 		}
@@ -264,7 +268,7 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 		}
 	}
 
-	return b.String()
+	return b.String(), recallMeta
 }
 
 const (
@@ -566,6 +570,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		}
 	}
 	var text string
+	var pendingRecall *AutoRecallMeta
 	var ok bool
 	if private {
 		text, _, ok = sp.prepareWBAskDelivery(pane, list[0])
@@ -615,7 +620,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				}
 			}
 		}
-		text = sp.deliveryPromptWithTail(target, sp.promptBin(machine), list, lark, fresh, words, nonce, tail)
+		text, pendingRecall = sp.buildDeliveryPromptWithTail(target, sp.promptBin(machine), list, lark, fresh, words, nonce, tail)
 		if lark.mode == "" && machine != "" && hasNonLarkExtTrigger(list) {
 			text = sp.s.localizeUploadsFrom(ctx, "", machine, text)
 		}
@@ -712,6 +717,9 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		evidence.Confirmed = receiptTime()
 	}
 	sp.finishDeliveryLocked(target, list, false, "", evidence)
+	if target == routerName && !private {
+		sp.recordConfirmedAutoRecall(list, pendingRecall)
+	}
 	if w := sp.st.Workers[target]; w != nil {
 		delete(sp.workerReportState, target)
 		w.clearResume() // new words for it: they carry it on

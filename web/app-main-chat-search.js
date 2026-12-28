@@ -197,16 +197,31 @@ duomuApp.register(function* (shared) {
 
   function bookmarkMatchesStrictProject(bm, strictProject) {
     if (!strictProject) return true;
-    const want = String(strictProject).toLowerCase();
-    const scopeTopics = shared.projectScopeData?.()?.topics || [];
-    if (bm?.topic) {
-      const hit = scopeTopics.find((t) => String(t.name || "").toLowerCase() === String(bm.topic).toLowerCase());
-      if (hit?.project) return String(hit.project).toLowerCase() === want;
+    const want = String(strictProject).trim().toLowerCase();
+    if (!want) return false;
+    // 1. Authoritative backend-resolved project attribution.
+    if (typeof bm?.project === "string" && bm.project.trim()) {
+      return bm.project.trim().toLowerCase() === want;
     }
-    const tags = Array.isArray(bm?.tags) ? bm.tags : [];
-    if (tags.some((tg) => String(tg || "").toLowerCase() === want)) return true;
-    const hay = `${bm?.title || ""} ${bm?.topic || ""}`.toLowerCase();
-    return hay.includes(want);
+    // 2. Fall back only to authoritative source entry / explicit topic binding
+    // (never tag or title/topic substring heuristics).
+    const scopeTopics = shared.projectScopeData?.()?.topics || [];
+    const topicName = String(bm?.source_topic || bm?.topic || "").trim();
+    const explicitTopicProj = topicName
+      ? String(scopeTopics.find((t) => String(t.name || "").toLowerCase() === topicName.toLowerCase())?.project || "").trim().toLowerCase()
+      : "";
+    if (bm?.source_entry_id) {
+      const entry = (shared.sup?.entries || []).find((e) => e && e.id === bm.source_entry_id);
+      if (entry?.cwd) {
+        const cwdProj = String(shared.base?.(shared.repoOf?.(entry.cwd) || entry.cwd) || "").trim().toLowerCase();
+        if (cwdProj) {
+          if (explicitTopicProj && explicitTopicProj !== cwdProj) return false;
+          return cwdProj === want;
+        }
+      }
+    }
+    if (explicitTopicProj) return explicitTopicProj === want;
+    return false;
   }
 
   async function searchMainChat(q, scope, signal, pageState = "", scopeOpts = null) {
