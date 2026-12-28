@@ -81,8 +81,12 @@
 
     function navModule(m, cur) {
       const label = modTitle(m);
+      const collage = window.duomuWorkbenchCollage;
+      const iconHTML = m.kind !== "link" && collage
+        ? `<span class="wb-nav-swatch" style="${collage.washStyle(m)}">${icon(m)}</span>`
+        : `<span class="wb-ico wb-module-icon">${icon(m)}</span>`;
       return `<a class="wb-item${cur === m.id ? " on" : ""}"${currentAttr(cur === m.id)} href="${href(m)}"${linkAttr(m)} title="${esc(label)}">
-        <span class="wb-ico wb-module-icon">${icon(m)}</span><span>${esc(label)}${moduleKind(m)}</span>
+        ${iconHTML}<span>${esc(label)}${moduleKind(m)}</span>
         ${m.share !== "off" ? `<span class="wb-dot${m.snap_err ? " err" : ""}" title="${esc(m.snap_err ? tx("wb.snapFailed", "快照失败") : tx("wb.shareColon", "给 Agent：{share}", { share: share[m.share] }))}"></span>` : ""}
         ${m.kind === "web" && m.embed !== "iframe" ? `<span class="wb-out" aria-hidden="true">${ico("external-link")}</span>` : ""}
       </a>`;
@@ -203,15 +207,42 @@
         <span>${tx("wb.duomuStatus", "Duomu {status}", { status })}</span><a href="${internalHref(href) || homePath}">${tx("wb.view", "查看")}${chevron}</a></div>`;
     }
 
-    function overviewHTML(groups, title, options) {
+    function formatOverviewDate() {
       const now = new Date();
       const tz = readTzKey();
       const isEn = globalThis.DuomuI18n?.isEn?.();
-      const date = isEn
+      return isEn
         ? getFmt("en-US", "mdw", { month: "short", day: "numeric", weekday: "short" }, tz).format(now)
         : `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${getFmt("zh-CN", "w", { weekday: "short" }, tz).format(now)}`;
+    }
+
+    function overviewHTML(groups, title, options) {
+      const date = formatOverviewDate();
+      if (window.duomuWorkbenchCollage?.renderOverview) {
+        return window.duomuWorkbenchCollage.renderOverview({
+          groups,
+          title,
+          dateText: date,
+          options,
+          state: options.collageState || {},
+          esc,
+          ico,
+          icon,
+          href,
+          linkAttr,
+          host,
+          share,
+          links,
+          states,
+          modTitle,
+          grpTitle,
+          moduleReading,
+          duomuStatusHTML,
+        });
+      }
+      const isEn = globalThis.DuomuI18n?.isEn?.();
       const sep = isEn ? ", " : "，", end = isEn ? "." : "。";
-      return `<header class="wb-page-heading"><p class="wb-date">${date}</p><h1>${title}</h1></header>
+      return `<div class="wb-page wb-overview"><header class="wb-page-heading"><p class="wb-date">${date}</p><h1>${title}</h1></header>
         ${groups.map((group) => {
           const summaries = group.modules.flatMap((m) => {
             const summary = options.moduleSummaries?.[m.id];
@@ -232,7 +263,7 @@
             ${metrics.length ? `<div class="wb-glance-stats">${metrics.map(metricHTML).join("")}</div>` : ""}
           </div></section>`;
         }).join("") || `<p class="wb-empty">${tx("wb.emptyGroups", "还没有分组")}</p>`}
-        ${duomuStatusHTML(options.collie)}`;
+        ${duomuStatusHTML(options.collie)}</div>`;
     }
 
     function pageHTML(cfg, cur, options = {}) {
@@ -242,13 +273,16 @@
         <div class="wb-foot"><button type="button" class="btn ghost" data-wb-newgroup>${ico("plus")}${tx("wb.newGroup", "新建分组")}</button></div>
       </div>`;
       const groups = arrange(navigationConfig(cfg));
-      if (cur !== "_/modules") return `<div class="wb-page wb-overview">${overviewHTML(groups, pages[cur], options)}</div>`;
+      if (window.duomuWorkbenchCollage?.renderOverview) {
+        return overviewHTML(groups, cur === "_/modules" ? tx("wb.pageOverview", "概览") : pages[cur], options);
+      }
+      if (cur !== "_/modules") return overviewHTML(groups, pages[cur], options);
       const moduleMetrics = { ...options.moduleMetrics };
       for (const group of groups) for (const { id } of group.modules) {
         const summary = options.moduleSummaries?.[id];
         if (summary?.text && !summary.empty && !moduleMetrics[id]) moduleMetrics[id] = { kind: "status", value: summary.text };
       }
-      return `<div class="wb-page wb-overview wb-desktop-only">${overviewHTML(groups, tx("wb.pageOverview", "概览"), options)}</div>
+      return `${overviewHTML(groups, tx("wb.pageOverview", "概览"), options)}
         <div class="wb-page wb-mobile-modules wb-mobile-only">
           ${groups.map((group) => groupHTML(group, false, moduleMetrics)).join("")}
         </div>`;
@@ -294,8 +328,20 @@
           ${menu(tx("common.more", "更多"), tool('data-wb-settings', tx("wb.pageSettings", "设置")), true)}` : ""}`;
     }
 
+    function syncDocTitle(m, cur) {
+      if (typeof document === "undefined" || typeof document.title !== "string") return;
+      const base = typeof window !== "undefined" && window.__duomuDemo
+        ? tx("demo.title", "Duomu 演示")
+        : tx("app.title", "Duomu");
+      const wbTitle = tx("wb.title", "工作台");
+      const sub = modTitle(m) || pages[cur] || wbTitle;
+      const next = sub && sub !== wbTitle ? `${sub} · ${wbTitle} · ${base}` : `${wbTitle} · ${base}`;
+      if (document.title !== next) document.title = next;
+    }
+
     let shellKey;
     function update(cfg, cur, m, options = {}) {
+      syncDocTitle(m, cur);
       const key = JSON.stringify([globalThis.DuomuI18n?.getLang?.() || "zh", cfg, cur, options.agenda]);
       if (key === shellKey) {
         updateTodayCount(options.todayCount);
@@ -309,6 +355,11 @@
       view.classList.toggle("wb-on-page", !!m);
       view.classList.toggle("wb-settings", cur === "_/settings");
       view.classList.toggle("wb-overview-route", cur === "_/overview");
+      const brandMark = $("#v-wb .wb-brand .wb-mark");
+      if (brandMark && window.duomuWorkbenchCollage?.PAW_SVG && brandMark.dataset.paw !== "1") {
+        brandMark.dataset.paw = "1";
+        brandMark.innerHTML = window.duomuWorkbenchCollage.PAW_SVG(18);
+      }
       $("#wb-nav").innerHTML = navHTML(cfg, cur, options);
       $("#wb-side-foot").innerHTML = routeLink(settingsPath, tx("wb.pageSettings", "设置"), "settings-2", cur === "_/settings");
       $("#wb-tabs").innerHTML = routeLink(homePath, tx("wb.pageToday", "今天"), "sun", isToday(cur), "data-wb-home") +

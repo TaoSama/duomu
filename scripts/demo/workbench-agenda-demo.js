@@ -6,9 +6,10 @@
   window.fetch = (input, init) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.href);
     if (url.pathname.endsWith("/api/wb/home-summaries") && url.searchParams.get("source") === "feed") {
+      const isEn = !!window.DuomuI18n?.isEn?.();
       return Promise.resolve(json({ summaries: {
-        books: { text: "阅读笔记 · " + new Date().toISOString().slice(0, 10) },
-        ledger: { text: "共 12 条记录" },
+        books: { text: isEn ? "5 notes · 2 archived this week" : "5 条便签 · 近 7 天新增" },
+        ledger: { text: isEn ? "12 entries · 2 renewals due" : "共 12 条记录 · 2 项近期续费" },
       } }));
     }
     if (!url.pathname.endsWith("/api/wb/agenda")) return fetchDemo(input, init);

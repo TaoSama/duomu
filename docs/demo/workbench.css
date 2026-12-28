@@ -18,6 +18,7 @@ body.workbench-active .app > .side { display: none; }
 .wb-sidebar { grid-area: side; display: flex; flex-direction: column; min-height: 0; padding: 14px 10px 10px; background: var(--wb-rail); }
 .wb-brand { display: flex; align-items: center; gap: 9px; padding: 6px 8px 14px; font-size: var(--fs-body); font-weight: var(--fw-strong); }
 .wb-mark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: calc(5px * var(--round)); background: var(--fg); color: var(--bg); font-size: var(--fs-tiny); }
+.wb-mark[data-paw="1"] { background: transparent; color: var(--fg); }
 .wb-brand a { margin-inline-start: auto; color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-normal); text-decoration: none; }
 .wb-brand a:hover { text-decoration: underline; }
 .wb-nav { flex: 1; overflow: auto; margin-inline: -2px; padding-inline: 2px; scrollbar-width: thin; }

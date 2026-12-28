@@ -46,6 +46,7 @@ BROWSER_TESTS = (
     "scripts/test/dir-quick-create-browser.test.mjs",
     "scripts/test/project-scope-browser.test.mjs",
     "scripts/test/project-menu-launch-browser.test.mjs",
+    "scripts/test/workbench-fused-v3-browser.test.mjs",
 )
 
 

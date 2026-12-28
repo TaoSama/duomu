@@ -126,6 +126,11 @@
     let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
     let agendaRAF = 0, activeIdx = null, pendingScroll = null;
     let viewReady = false, userScrolled = false, programmaticScrollActual = null;
+    const HERO_STORAGE_KEY = "duomu.wbHeroId";
+    const readHeroId = () => { try { return localStorage.getItem(HERO_STORAGE_KEY) || ""; } catch { return ""; } };
+    const writeHeroId = (id) => { try { if (id) localStorage.setItem(HERO_STORAGE_KEY, id); else localStorage.removeItem(HERO_STORAGE_KEY); } catch {} };
+    const collageState = { groupFilter: "all", peekModId: "", heroId: readHeroId() };
+    let collageActionPending = false;
     const scrollByIdx = new Map();
     const scrollByRoute = new Map();
     const readTzKey = () => {
@@ -301,7 +306,7 @@
       }
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const tz = readTzKey();
-      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries]);
+      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cfg, overview && collageState, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries, overview && data?.moduleViews]);
       if (main._key === key) {
         if (viewReady && pendingScroll) applyPendingScroll(main);
         return;
@@ -329,7 +334,7 @@
         });
         if (!viewReady && !pendingScroll) main.scrollTop = 0;
       } else {
-        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, data || {});
+        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...(data || {}), collageState });
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL, {
           fitButton: () => $("#wb-acts [data-wb-fit]"),
           menuButton: () => $("#wb-acts [data-menu]"),
@@ -479,8 +484,94 @@
         else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast(tx("wb.actionUnavail", "该动作已不可用"), "attn");
       },
     });
+    async function runCollageAction(button) {
+      const modId = button.dataset.wbCollageMod;
+      const actionId = button.dataset.wbCollageAction;
+      const m = mod(modId);
+      if (!m || !actionId || button.disabled || collageActionPending) return;
+      collageActionPending = true;
+      busy(button, true);
+      try {
+        const path = `/api/wb/${encodeURIComponent(m.id)}`;
+        const preview = await api(path + "/prepare", { body: { action: actionId } });
+        if (!(await views.confirm(preview.title, preview.detail, tx("wb.confirmExec", "确认执行")))) return;
+        const result = await api(path + "/execute", { body: { ticket: preview.ticket } });
+        if (result?.message) toast(result.message);
+        await readouts.refreshModule?.(m.id);
+      } finally {
+        collageActionPending = false;
+        busy(button, false);
+      }
+    }
+
+    function cycleHero() {
+      if (!cfg) return;
+      const primary = navigationConfig(cfg).modules.filter((m) => {
+        if (m.kind === "link") return false;
+        if (collageState.groupFilter === "agent") return m.share !== "off";
+        if (collageState.groupFilter !== "all") return m.group === collageState.groupFilter;
+        return true;
+      });
+      if (primary.length < 2) return;
+      const curIdx = Math.max(0, primary.findIndex((m) => m.id === collageState.heroId));
+      const next = primary[(curIdx + 1) % primary.length];
+      collageState.heroId = next.id;
+      writeHeroId(next.id);
+      render();
+    }
+
     function handleClick(e) {
       if (e.target.closest("[data-wb-switch]")) { openPalette(); return; }
+      const filterBtn = e.target.closest("[data-wb-filter-group]");
+      if (filterBtn) {
+        collageState.groupFilter = filterBtn.dataset.wbFilterGroup || "all";
+        collageState.peekModId = "";
+        render();
+        return;
+      }
+      const peekBtn = e.target.closest("[data-wb-peek]");
+      if (peekBtn) {
+        const id = peekBtn.dataset.wbPeek || "";
+        collageState.peekModId = collageState.peekModId === id ? "" : id;
+        render();
+        return;
+      }
+      const pinBtn = e.target.closest("[data-wb-pin-hero]");
+      if (pinBtn) {
+        collageState.heroId = pinBtn.dataset.wbPinHero || "";
+        writeHeroId(collageState.heroId);
+        render();
+        return;
+      }
+      if (e.target.closest("[data-wb-cycle-hero]")) {
+        cycleHero();
+        return;
+      }
+      const openModBtn = e.target.closest("[data-wb-open-mod]");
+      if (openModBtn) {
+        const target = mod(openModBtn.dataset.wbOpenMod);
+        if (target?.kind === "web") openTab(target);
+        return;
+      }
+      const collageAct = e.target.closest("[data-wb-collage-action]");
+      if (collageAct) {
+        guard(runCollageAction)(collageAct);
+        return;
+      }
+      const collageAsk = e.target.closest("[data-wb-collage-ask]");
+      if (collageAsk) {
+        const m = mod(collageAsk.dataset.wbCollageAsk);
+        askDuomu(m ? tx("wb.assistantSummarize", "总结一下{title}", { title: m.title }) : "");
+        return;
+      }
+      const refreshOverview = e.target.closest("[data-wb-refresh-overview]");
+      if (refreshOverview) {
+        if (!refreshOverview.hasAttribute("aria-busy")) guard(async () => {
+          busy(refreshOverview, true);
+          try { await readouts.refreshAll?.(); } finally { busy(refreshOverview, false); }
+        })();
+        return;
+      }
       const addModule = e.target.closest("[data-wb-add-module]");
       if (addModule) { add.open(addModule.dataset.wbGroupTarget); return; }
       const refresh = e.target.closest("[data-wb-refresh-messages]");

@@ -300,6 +300,22 @@
       assisting = request;
       $("#wb-assistant-title").innerHTML = ico("sparkles") + (current ? tx("wb.pageAssistant", "本页助手") : tx("wb.askDuomu", "问 Duomu"));
       $("#wb-assistant-source").textContent = current ? current.title : tx("wb.assistantNoData", "不附页面数据");
+      const ctxEl = $(".wb-assistant-context");
+      if (ctxEl?.setAttribute) {
+        const collage = window.duomuWorkbenchCollage;
+        if (current && collage?.washName) {
+          const w = collage.washName(current);
+          ctxEl.setAttribute("data-wb-wash", w);
+          if (ctxEl.style?.setProperty) {
+            ctxEl.style.setProperty("--tile-bg", `var(--wb-wash-${w})`);
+            ctxEl.style.setProperty("--tile-ink", `var(--wb-wash-${w}-ink)`);
+          }
+        } else {
+          ctxEl.removeAttribute?.("data-wb-wash");
+          ctxEl.style?.removeProperty?.("--tile-bg");
+          ctxEl.style?.removeProperty?.("--tile-ink");
+        }
+      }
       for (const selector of ["#wb-assistant-read-mark", "#wb-assistant-sharing", "#wb-assistant-preview", "#wb-assistant-share", ".wb-assistant-suggestions"]) {
         $(selector).hidden = !current;
       }
@@ -404,6 +420,22 @@
       const current = assisting.id ? module() : null;
       $("#wb-assistant-title").innerHTML = ico("sparkles") + (current ? tx("wb.pageAssistant", "本页助手") : tx("wb.askDuomu", "问 Duomu"));
       $("#wb-assistant-source").textContent = current ? current.title : tx("wb.assistantNoData", "不附页面数据");
+      const ctxEl = $(".wb-assistant-context");
+      if (ctxEl?.setAttribute) {
+        const collage = window.duomuWorkbenchCollage;
+        if (current && collage?.washName) {
+          const w = collage.washName(current);
+          ctxEl.setAttribute("data-wb-wash", w);
+          if (ctxEl.style?.setProperty) {
+            ctxEl.style.setProperty("--tile-bg", `var(--wb-wash-${w})`);
+            ctxEl.style.setProperty("--tile-ink", `var(--wb-wash-${w}-ink)`);
+          }
+        } else {
+          ctxEl.removeAttribute?.("data-wb-wash");
+          ctxEl.style?.removeProperty?.("--tile-bg");
+          ctxEl.style?.removeProperty?.("--tile-ink");
+        }
+      }
       questionField().placeholder = current ? tx("wb.assistantPhMod", "问这个模块，或让 Duomu 处理…") : tx("wb.assistantPhFree", "输入你的问题…");
       if (!current) return;
       showSharing(current);
