@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 )
@@ -216,17 +217,72 @@ func pruneColdUploads(home string, inv uploadInventory) error {
 	return nil
 }
 
-// Keep the acknowledgement and persisted HA status independent of file count.
+// Keep the acknowledgement and persisted HA status independent of file count
+// by folding subdirectory trees (router/, uploads/, ext/, etc.) into compact
+// per-directory count and byte summaries.
 func coldFileSummary(files []string) []string {
-	var out []string
+	return coldFileSummaryWithSizes(files, nil)
+}
+
+func coldFileSummaryWithSizes(files []string, sizes map[string]int64) []string {
+	type dirStat struct {
+		files int
+		bytes int64
+	}
+	topFiles := map[string]bool{}
+	dirs := map[string]*dirStat{}
 	for _, name := range files {
-		if strings.HasPrefix(name, "uploads/") {
-			if len(out) == 0 || out[len(out)-1] != "uploads/" {
-				out = append(out, "uploads/")
+		if name == "" {
+			continue
+		}
+		if dir, rest, hasSlash := strings.Cut(name, "/"); hasSlash && dir != "" {
+			st := dirs[dir]
+			if st == nil {
+				st = &dirStat{}
+				dirs[dir] = st
 			}
-		} else {
-			out = append(out, name)
+			if rest != "" {
+				st.files++
+				if sizes != nil {
+					st.bytes += sizes[name]
+				}
+			}
+			continue
+		}
+		topFiles[name] = true
+	}
+
+	out := make([]string, 0, len(topFiles)+len(dirs))
+	for name := range topFiles {
+		out = append(out, name)
+	}
+	for dir, st := range dirs {
+		unit := "files"
+		if st.files == 1 {
+			unit = "file"
+		}
+		switch {
+		case st.files == 0:
+			out = append(out, dir+"/")
+		case sizes != nil:
+			out = append(out, fmt.Sprintf("%s/ (%d %s, %s)", dir, st.files, unit, formatHABytes(st.bytes)))
+		default:
+			out = append(out, fmt.Sprintf("%s/ (%d %s)", dir, st.files, unit))
 		}
 	}
+	sort.Strings(out)
 	return out
+}
+
+func formatHABytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }

@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -139,27 +140,155 @@ func (m *haManager) queryConfirmedPeerHealth(ctx context.Context, ws WarmStandby
 	return out, elapsed, nil
 }
 
-// buildConsistentDBSnapshot creates an integrity-checked SQLite snapshot of herd.db.
-func (m *haManager) buildConsistentDBSnapshot(ctx context.Context) ([]byte, error) {
+func (m *haManager) effectiveTransferTimeout() time.Duration {
+	m.mu.RLock()
+	ov := m.transferTimeoutOverride
+	m.mu.RUnlock()
+	if ov > 0 {
+		return ov
+	}
+	return haTransferTimeout
+}
+
+func (m *haManager) transferClient() *http.Client {
+	c := *m.httpClient
+	c.Timeout = m.effectiveTransferTimeout()
+	return &c
+}
+
+func acceptsGzipEncoding(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			continue
+		}
+		name, params, hasParams := strings.Cut(tok, ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
+		}
+		if !hasParams {
+			return true
+		}
+		q := 1.0
+		for _, param := range strings.Split(params, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+					q = parsed
+				}
+			}
+		}
+		if q > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func haETagMatches(ifNoneMatch, shaHex string) bool {
+	if shaHex == "" || strings.TrimSpace(ifNoneMatch) == "" {
+		return false
+	}
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		tok := strings.TrimSpace(part)
+		tok = strings.TrimPrefix(tok, "W/")
+		tok = strings.TrimPrefix(tok, "w/")
+		tok = strings.Trim(tok, `"`)
+		if tok != "" && strings.EqualFold(tok, shaHex) {
+			return true
+		}
+	}
+	return false
+}
+
+// dbChangeFingerprint returns a monotonic fingerprint for the current herd.db
+// instance, lease epoch, commit counter, and backing DB/WAL file metadata.
+// Empty string disables 304 skipping (e.g. non-leaseDriver test DBs).
+func (m *haManager) dbChangeFingerprint() (string, uint64) {
+	m.mu.RLock()
+	db := m.db
+	dataDir := m.dataDir
+	epoch := m.cfg.Lease.Epoch
+	m.mu.RUnlock()
+	if db == nil {
+		return "", epoch
+	}
+	d, ok := db.Driver().(*leaseDriver)
+	if !ok {
+		return "", epoch
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "db=%p;ep=%d;gen=%d", db, epoch, d.writeGen.Load())
+	if dataDir != "" {
+		dbPath := filepath.Join(dataDir, "herd.db")
+		if fi, err := os.Stat(dbPath); err == nil {
+			fmt.Fprintf(&b, ";db=%d:%d", fi.Size(), fi.ModTime().UnixNano())
+		}
+		if fi, err := os.Stat(dbPath + "-wal"); err == nil {
+			fmt.Fprintf(&b, ";wal=%d:%d", fi.Size(), fi.ModTime().UnixNano())
+		} else if os.IsNotExist(err) {
+			b.WriteString(";wal=none")
+		}
+	}
+	return b.String(), epoch
+}
+
+type versionedSnapshotFile struct {
+	path    string
+	size    int64
+	sha256  string
+	epoch   uint64
+	seq     uint64
+	cleanup func()
+}
+
+// buildConsistentDBSnapshotFile creates an integrity-checked SQLite snapshot of
+// herd.db on disk and computes its uncompressed SHA-256 via streaming I/O.
+func (m *haManager) buildConsistentDBSnapshotFile(ctx context.Context) (string, int64, string, func(), error) {
 	m.mu.RLock()
 	db := m.db
 	m.mu.RUnlock()
 	if db == nil {
-		return nil, errors.New("database unavailable")
+		return "", 0, "", nil, errors.New("database unavailable")
 	}
 	tmpDir, err := os.MkdirTemp("", "duomu-ha-snap-*")
 	if err != nil {
-		return nil, err
+		return "", 0, "", nil, err
 	}
-	defer os.RemoveAll(tmpDir)
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
 	snapPath := filepath.Join(tmpDir, "herd.db")
 	escaped := strings.ReplaceAll(snapPath, "'", "''")
+	m.snapshotBuilds.Add(1)
 	if _, err := db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); err != nil {
-		return nil, fmt.Errorf("snapshot herd.db: %w", err)
+		cleanup()
+		return "", 0, "", nil, fmt.Errorf("snapshot herd.db: %w", err)
 	}
 	if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
+		cleanup()
+		return "", 0, "", nil, err
+	}
+	f, err := os.Open(snapPath)
+	if err != nil {
+		cleanup()
+		return "", 0, "", nil, err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(h, f)
+	closeErr := f.Close()
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		cleanup()
+		return "", 0, "", nil, err
+	}
+	return snapPath, n, hex.EncodeToString(h.Sum(nil)), cleanup, nil
+}
+
+// buildConsistentDBSnapshot creates an integrity-checked SQLite snapshot of herd.db.
+func (m *haManager) buildConsistentDBSnapshot(ctx context.Context) ([]byte, error) {
+	snapPath, _, _, cleanup, err := m.buildConsistentDBSnapshotFile(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer cleanup()
 	return os.ReadFile(snapPath)
 }
 
@@ -179,27 +308,62 @@ func verifySQLiteQuickCheck(ctx context.Context, path string) error {
 	return nil
 }
 
-// buildVersionedDBSnapshot serializes snapshot creation and sequence assignment
-// so push and pull replication share one strictly monotonic source sequence per
-// epoch, preventing late pulls from ever overwriting a newer push.
-func (m *haManager) buildVersionedDBSnapshot(ctx context.Context) ([]byte, uint64, uint64, string, error) {
+// buildVersionedDBSnapshotFile serializes snapshot creation and sequence
+// assignment so push and pull replication share one strictly monotonic source
+// sequence per epoch. When ifNoneMatch matches an unchanged DB fingerprint for
+// the same epoch, it returns notModified=true without running VACUUM INTO.
+func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatch string, clientEpoch uint64) (versionedSnapshotFile, bool, error) {
 	m.snapshotGenMu.Lock()
 	defer m.snapshotGenMu.Unlock()
 
-	data, err := m.buildConsistentDBSnapshot(ctx)
-	if err != nil {
-		return nil, 0, 0, "", err
+	fpBefore, curEpoch := m.dbChangeFingerprint()
+	if ifNoneMatch != "" && fpBefore != "" {
+		m.mu.RLock()
+		sameFP := m.lastSnapFP != "" && m.lastSnapFP == fpBefore
+		sameEpoch := m.lastSnapEpoch == curEpoch && (clientEpoch == 0 || clientEpoch == curEpoch)
+		lastSHA := m.lastSnapSHA
+		lastSeq := m.lastSnapSeq
+		m.mu.RUnlock()
+		if sameFP && sameEpoch && lastSHA != "" && haETagMatches(ifNoneMatch, lastSHA) {
+			return versionedSnapshotFile{
+				sha256: lastSHA,
+				epoch:  curEpoch,
+				seq:    lastSeq,
+			}, true, nil
+		}
 	}
-	sum := sha256.Sum256(data)
-	shaHex := hex.EncodeToString(sum[:])
+
+	snapPath, size, shaHex, cleanup, err := m.buildConsistentDBSnapshotFile(ctx)
+	if err != nil {
+		return versionedSnapshotFile{}, false, err
+	}
+	fpAfter, epochAfter := m.dbChangeFingerprint()
 
 	m.mu.Lock()
 	m.primarySyncSeq++
 	seq := m.primarySyncSeq
 	epoch := m.cfg.Lease.Epoch
+	if fpBefore != "" && fpBefore == fpAfter && epoch == curEpoch && epochAfter == curEpoch {
+		m.lastSnapFP = fpBefore
+		m.lastSnapSHA = shaHex
+		m.lastSnapEpoch = epoch
+		m.lastSnapSeq = seq
+	} else {
+		m.lastSnapFP = ""
+		m.lastSnapSHA = ""
+		m.lastSnapEpoch = 0
+		m.lastSnapSeq = 0
+	}
 	_ = m.saveLocalStateLocked()
 	m.mu.Unlock()
-	return data, epoch, seq, shaHex, nil
+	return versionedSnapshotFile{
+		path:    snapPath,
+		size:    size,
+		sha256:  shaHex,
+		epoch:   epoch,
+		seq:     seq,
+		cleanup: cleanup,
+	}, false, nil
 }
 
 func (m *haManager) standbyPolicyForLocked(ws WarmStandby) (uint64, bool, int) {
@@ -325,15 +489,18 @@ func (m *haManager) pushPolicyToStandbys(ctx context.Context) error {
 	return arbErr
 }
 
-// pushSnapshotToStandby pushes a consistent, versioned herd.db snapshot and
-// current auto-failover policy to a confirmed warm standby Hub.
+// pushSnapshotToStandby streams a consistent, versioned herd.db snapshot and
+// current auto-failover policy to a confirmed warm standby Hub using the
+// dedicated long transfer timeout and streaming gzip compression (falling back
+// cleanly to uncompressed for older peers that do not accept gzip pushes).
 func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStandby, epoch uint64) (int64, int64, uint64, string, error) {
-	data, snapEpoch, seq, shaHex, err := m.buildVersionedDBSnapshot(ctx)
+	snap, _, err := m.buildVersionedDBSnapshotFile(ctx, "", 0)
 	if err != nil {
 		return 0, 0, 0, "", err
 	}
+	defer snap.cleanup()
 	if epoch == 0 {
-		epoch = snapEpoch
+		epoch = snap.epoch
 	}
 
 	m.mu.RLock()
@@ -341,49 +508,115 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 	pVer, eligible, grace := m.standbyPolicyForLocked(standby)
 	m.mu.RUnlock()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, standby.URL+"/api/ha/sync/push", bytes.NewReader(data))
-	if err != nil {
-		return 0, 0, 0, "", err
-	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set(haPeerTokenHeader, m.peerTokenFor(standby))
-	req.Header.Set("X-Duomu-HA-Epoch", strconv.FormatUint(epoch, 10))
-	if final {
-		req.Header.Set("X-Duomu-HA-Final", "1")
-	}
-	req.Header.Set("X-Duomu-HA-Seq", strconv.FormatUint(seq, 10))
-	req.Header.Set("X-Duomu-HA-SHA256", shaHex)
-	req.Header.Set("X-Duomu-HA-Policy-Ver", strconv.FormatUint(pVer, 10))
-	if eligible {
-		req.Header.Set("X-Duomu-HA-Auto-Eligible", "1")
-	} else {
-		req.Header.Set("X-Duomu-HA-Auto-Eligible", "0")
-	}
-	req.Header.Set("X-Duomu-HA-Grace-Min", strconv.Itoa(grace))
-	started := time.Now()
-	client := *m.httpClient
-	if final {
-		client.Timeout = haTransferTimeout
-	}
-	resp, err := client.Do(req)
-	elapsed := max(int64(1), time.Since(started).Milliseconds())
-	if err != nil {
-		return elapsed, 0, 0, "", err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode != http.StatusOK {
-		var eb struct{ Error string }
-		_ = json.Unmarshal(body, &eb)
-		if eb.Error != "" {
-			return elapsed, 0, 0, "", errors.New(eb.Error)
+	client := m.transferClient()
+	sendOnce := func(compress bool) (elapsed int64, status int, acceptEnc string, errMsg string, reqErr error) {
+		var (
+			body     io.Reader
+			pr       *io.PipeReader
+			pipeDone chan struct{}
+			rawFile  *os.File
+		)
+		if compress {
+			var pw *io.PipeWriter
+			pr, pw = io.Pipe()
+			pipeDone = make(chan struct{})
+			go func() {
+				defer close(pipeDone)
+				f, err := os.Open(snap.path)
+				if err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+				defer f.Close()
+				gz, err := gzip.NewWriterLevel(pw, gzip.BestSpeed)
+				if err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+				if _, err := io.Copy(gz, f); err != nil {
+					_ = gz.Close()
+					_ = pw.CloseWithError(err)
+					return
+				}
+				_ = pw.CloseWithError(gz.Close())
+			}()
+			body = pr
+		} else {
+			var err error
+			rawFile, err = os.Open(snap.path)
+			if err != nil {
+				return 0, 0, "", "", err
+			}
+			defer rawFile.Close()
+			body = rawFile
 		}
-		return elapsed, 0, 0, "", fmt.Errorf("standby sync push returned HTTP %d", resp.StatusCode)
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, standby.URL+"/api/ha/sync/push", body)
+		if err != nil {
+			if pr != nil {
+				_ = pr.Close()
+				<-pipeDone
+			}
+			return 0, 0, "", "", err
+		}
+		req.Header.Set("Content-Type", "application/octet-stream")
+		if compress {
+			req.Header.Set("Content-Encoding", "gzip")
+		} else {
+			req.ContentLength = snap.size
+		}
+		req.Header.Set(haPeerTokenHeader, m.peerTokenFor(standby))
+		req.Header.Set("X-Duomu-HA-Epoch", strconv.FormatUint(epoch, 10))
+		if final {
+			req.Header.Set("X-Duomu-HA-Final", "1")
+		}
+		req.Header.Set("X-Duomu-HA-Seq", strconv.FormatUint(snap.seq, 10))
+		req.Header.Set("X-Duomu-HA-SHA256", snap.sha256)
+		req.Header.Set("X-Duomu-HA-Policy-Ver", strconv.FormatUint(pVer, 10))
+		if eligible {
+			req.Header.Set("X-Duomu-HA-Auto-Eligible", "1")
+		} else {
+			req.Header.Set("X-Duomu-HA-Auto-Eligible", "0")
+		}
+		req.Header.Set("X-Duomu-HA-Grace-Min", strconv.Itoa(grace))
+
+		started := time.Now()
+		resp, err := client.Do(req)
+		elapsed = max(int64(1), time.Since(started).Milliseconds())
+		if pr != nil {
+			_ = pr.Close()
+			<-pipeDone
+		}
+		if err != nil {
+			return elapsed, 0, "", "", err
+		}
+		defer resp.Body.Close()
+		acceptEnc = resp.Header.Get("Accept-Encoding")
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode != http.StatusOK {
+			var eb struct{ Error string }
+			_ = json.Unmarshal(respBody, &eb)
+			errMsg = eb.Error
+			if errMsg == "" {
+				errMsg = fmt.Sprintf("standby sync push returned HTTP %d", resp.StatusCode)
+			}
+			return elapsed, resp.StatusCode, acceptEnc, errMsg, errors.New(errMsg)
+		}
+		if final && resp.Header.Get("X-Duomu-HA-Uploads") != "verified" {
+			return elapsed, resp.StatusCode, acceptEnc, "", errors.New("standby did not verify uploads")
+		}
+		return elapsed, resp.StatusCode, acceptEnc, "", nil
 	}
-	if final && resp.Header.Get("X-Duomu-HA-Uploads") != "verified" {
-		return elapsed, 0, 0, "", errors.New("standby did not verify uploads")
+
+	elapsed, status, acceptEnc, errMsg, pushErr := sendOnce(true)
+	if pushErr != nil && (status == http.StatusUnsupportedMediaType ||
+		(status == http.StatusConflict && !acceptsGzipEncoding(acceptEnc) && strings.Contains(strings.ToLower(errMsg), "checksum"))) {
+		elapsed, _, _, _, pushErr = sendOnce(false)
 	}
-	return elapsed, int64(len(data)), seq, shaHex, nil
+	if pushErr != nil {
+		return elapsed, 0, 0, "", pushErr
+	}
+	return elapsed, snap.size, snap.seq, snap.sha256, nil
 }
 
 type pulledSnapshot struct {
@@ -398,52 +631,58 @@ type pulledSnapshot struct {
 	GraceMin     int
 }
 
-// pullSnapshotFromPeer pulls a consistent, versioned herd.db snapshot from a
-// peer Hub (used by standby pull replication AND by primary failback reverse-sync).
-func (m *haManager) pullSnapshotFromPeer(ctx context.Context, peerURL, peerTok string) (pulledSnapshot, error) {
+type pulledSnapshotFile struct {
+	NotModified  bool
+	Fenced       bool
+	FilePath     string
+	SizeBytes    int64
+	Epoch        uint64
+	Seq          uint64
+	SHA256       string
+	Compressed   bool
+	HasPolicy    bool
+	PolicyVer    uint64
+	AutoEligible bool
+	GraceMin     int
+}
+
+// pullSnapshotToFile streams a consistent, versioned herd.db snapshot from a
+// peer Hub directly into an exclusive temp file inside destDir using the
+// dedicated long transfer timeout, Accept-Encoding: gzip negotiation, and
+// optional If-None-Match 304 skipping.
+func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, ifNoneMatch string, haveEpoch uint64, destDir string) (pulledSnapshotFile, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerURL+"/api/ha/sync/snapshot", nil)
 	if err != nil {
-		return pulledSnapshot{}, err
+		return pulledSnapshotFile{}, err
 	}
 	req.Header.Set(haPeerTokenHeader, peerTok)
+	req.Header.Set("Accept-Encoding", "gzip")
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", `"`+ifNoneMatch+`"`)
+		if haveEpoch > 0 {
+			req.Header.Set("X-Duomu-HA-Have-Epoch", strconv.FormatUint(haveEpoch, 10))
+		}
+	}
 	if adv := strings.TrimSpace(m.opts.AdvertiseURL); adv != "" {
 		req.Header.Set("X-Duomu-HA-Standby-URL", adv)
 	}
 	if name := m.primaryName(); name != "" {
 		req.Header.Set("X-Duomu-HA-Standby-Name", name)
 	}
-	resp, err := m.httpClient.Do(req)
+	resp, err := m.transferClient().Do(req)
 	if err != nil {
-		return pulledSnapshot{}, err
+		return pulledSnapshotFile{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		var eb struct{ Error string }
-		_ = json.Unmarshal(body, &eb)
-		if eb.Error != "" {
-			return pulledSnapshot{}, errors.New(eb.Error)
-		}
-		return pulledSnapshot{}, fmt.Errorf("peer snapshot returned HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
-	if err != nil || len(data) == 0 {
-		return pulledSnapshot{}, errors.New("empty snapshot payload from peer")
-	}
-	wantSHA := strings.TrimSpace(resp.Header.Get("X-Duomu-HA-SHA256"))
-	got := sha256.Sum256(data)
-	gotHex := hex.EncodeToString(got[:])
-	if wantSHA != "" && !strings.EqualFold(gotHex, wantSHA) {
-		return pulledSnapshot{}, errors.New("peer snapshot checksum mismatch")
-	}
+
 	ep, _ := strconv.ParseUint(resp.Header.Get("X-Duomu-HA-Epoch"), 10, 64)
 	seq, _ := strconv.ParseUint(resp.Header.Get("X-Duomu-HA-Seq"), 10, 64)
-	out := pulledSnapshot{
+	wantSHA := strings.TrimSpace(resp.Header.Get("X-Duomu-HA-SHA256"))
+	out := pulledSnapshotFile{
 		Fenced: resp.Header.Get("X-Duomu-HA-Fenced") == "1",
-		Data:   data,
 		Epoch:  ep,
 		Seq:    seq,
-		SHA256: gotHex,
+		SHA256: wantSHA,
 	}
 	if rawVer := strings.TrimSpace(resp.Header.Get("X-Duomu-HA-Policy-Ver")); rawVer != "" {
 		out.HasPolicy = true
@@ -451,35 +690,144 @@ func (m *haManager) pullSnapshotFromPeer(ctx context.Context, peerURL, peerTok s
 		out.AutoEligible = strings.TrimSpace(resp.Header.Get("X-Duomu-HA-Auto-Eligible")) == "1"
 		out.GraceMin, _ = strconv.Atoi(strings.TrimSpace(resp.Header.Get("X-Duomu-HA-Grace-Min")))
 	}
+
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		out.NotModified = true
+		return out, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		var eb struct{ Error string }
+		_ = json.Unmarshal(body, &eb)
+		if eb.Error != "" {
+			return pulledSnapshotFile{}, errors.New(eb.Error)
+		}
+		return pulledSnapshotFile{}, fmt.Errorf("peer snapshot returned HTTP %d", resp.StatusCode)
+	}
+
+	var (
+		src io.Reader = resp.Body
+		gzr *gzip.Reader
+	)
+	ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	switch ce {
+	case "", "identity":
+	case "gzip":
+		gzr, err = gzip.NewReader(io.LimitReader(resp.Body, haMaxSnapshotBytes+1))
+		if err != nil {
+			return pulledSnapshotFile{}, fmt.Errorf("invalid gzip snapshot from peer: %w", err)
+		}
+		defer gzr.Close()
+		src = gzr
+		out.Compressed = true
+	default:
+		return pulledSnapshotFile{}, fmt.Errorf("unsupported snapshot Content-Encoding %q", ce)
+	}
+
+	f, err := os.CreateTemp(destDir, ".tmp-pull-*")
+	if err != nil {
+		return pulledSnapshotFile{}, err
+	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return pulledSnapshotFile{}, err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(src, haMaxSnapshotBytes+1))
+	if copyErr != nil {
+		_ = f.Close()
+		return pulledSnapshotFile{}, copyErr
+	}
+	if n > haMaxSnapshotBytes {
+		_ = f.Close()
+		return pulledSnapshotFile{}, errors.New("peer snapshot exceeds maximum allowed size")
+	}
+	if gzr != nil {
+		if err := gzr.Close(); err != nil {
+			_ = f.Close()
+			return pulledSnapshotFile{}, fmt.Errorf("corrupt gzip snapshot from peer: %w", err)
+		}
+	}
+	if n == 0 {
+		_ = f.Close()
+		return pulledSnapshotFile{}, errors.New("empty snapshot payload from peer")
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return pulledSnapshotFile{}, err
+	}
+	if err := f.Close(); err != nil {
+		return pulledSnapshotFile{}, err
+	}
+	gotHex := hex.EncodeToString(h.Sum(nil))
+	if wantSHA != "" && !strings.EqualFold(gotHex, wantSHA) {
+		return pulledSnapshotFile{}, errors.New("peer snapshot checksum mismatch")
+	}
+	out.FilePath = tmpPath
+	out.SizeBytes = n
+	out.SHA256 = gotHex
+	cleanup = false
 	return out, nil
 }
 
-// ReceiveSyncSnapshot serializes concurrent snapshot receipts, verifies checksum
-// and SQLite integrity on an exclusive temp file inside a verified non-symlink
-// ha-standby directory, and enforces strict monotonic (epoch, seq) ordering so
-// late pulls can NEVER overwrite a newer committed snapshot.
+// pullSnapshotFromPeer pulls a consistent, versioned herd.db snapshot from a
+// peer Hub into memory (convenience wrapper used by tests).
+func (m *haManager) pullSnapshotFromPeer(ctx context.Context, peerURL, peerTok string) (pulledSnapshot, error) {
+	tmpDir, err := os.MkdirTemp("", "duomu-ha-pull-*")
+	if err != nil {
+		return pulledSnapshot{}, err
+	}
+	defer os.RemoveAll(tmpDir)
+	pulled, err := m.pullSnapshotToFile(ctx, peerURL, peerTok, "", 0, tmpDir)
+	if err != nil {
+		return pulledSnapshot{}, err
+	}
+	data, err := os.ReadFile(pulled.FilePath)
+	if err != nil {
+		return pulledSnapshot{}, err
+	}
+	return pulledSnapshot{
+		Fenced:       pulled.Fenced,
+		Data:         data,
+		Epoch:        pulled.Epoch,
+		Seq:          pulled.Seq,
+		SHA256:       pulled.SHA256,
+		HasPolicy:    pulled.HasPolicy,
+		PolicyVer:    pulled.PolicyVer,
+		AutoEligible: pulled.AutoEligible,
+		GraceMin:     pulled.GraceMin,
+	}, nil
+}
+
+// ReceiveSyncSnapshot commits an in-memory snapshot payload via the streaming
+// staging & verification pipeline.
 func (m *haManager) ReceiveSyncSnapshot(ctx context.Context, epoch, seq uint64, wantSHA string, data []byte) (int64, error) {
 	if len(data) == 0 {
 		return 0, errors.New("empty snapshot payload")
 	}
+	return m.receiveSyncSnapshotStream(ctx, epoch, seq, wantSHA, bytes.NewReader(data), nil)
+}
+
+// receiveSyncSnapshotStream streams a snapshot into an exclusive temp file
+// inside a verified non-symlink ha-standby directory, checks uncompressed
+// checksum and SQLite integrity, and commits it under strict monotonic
+// (epoch, seq) ordering.
+func (m *haManager) receiveSyncSnapshotStream(ctx context.Context, epoch, seq uint64, wantSHA string, r io.Reader, closeSrc func() error) (int64, error) {
 	if seq == 0 {
 		return 0, errors.New("snapshot sequence number is required")
 	}
-	got := sha256.Sum256(data)
-	gotHex := hex.EncodeToString(got[:])
-	if wantSHA != "" && !strings.EqualFold(gotHex, strings.TrimSpace(wantSHA)) {
-		return 0, errors.New("snapshot checksum mismatch")
-	}
-
-	m.syncCommitMu.Lock()
-	defer m.syncCommitMu.Unlock()
-
 	standbyDir, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
 	if err != nil {
 		return 0, err
 	}
-
-	// Stage and verify integrity on an exclusive temp file before acquiring state lock.
 	f, err := os.CreateTemp(standbyDir, ".tmp-snap-*")
 	if err != nil {
 		return 0, err
@@ -495,9 +843,25 @@ func (m *haManager) ReceiveSyncSnapshot(ctx context.Context, epoch, seq uint64, 
 		_ = f.Close()
 		return 0, err
 	}
-	if _, err := f.Write(data); err != nil {
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(r, haMaxSnapshotBytes+1))
+	if copyErr != nil {
 		_ = f.Close()
-		return 0, err
+		return 0, copyErr
+	}
+	if n > haMaxSnapshotBytes {
+		_ = f.Close()
+		return 0, errors.New("snapshot exceeds maximum allowed size")
+	}
+	if closeSrc != nil {
+		if err := closeSrc(); err != nil {
+			_ = f.Close()
+			return 0, fmt.Errorf("corrupt compressed snapshot: %w", err)
+		}
+	}
+	if n == 0 {
+		_ = f.Close()
+		return 0, errors.New("empty snapshot payload")
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
@@ -506,37 +870,57 @@ func (m *haManager) ReceiveSyncSnapshot(ctx context.Context, epoch, seq uint64, 
 	if err := f.Close(); err != nil {
 		return 0, err
 	}
-	if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
+	gotHex := hex.EncodeToString(h.Sum(nil))
+	if wantSHA != "" && !strings.EqualFold(gotHex, strings.TrimSpace(wantSHA)) {
+		return 0, errors.New("snapshot checksum mismatch")
+	}
+	if err := m.commitStagedSyncSnapshot(ctx, standbyDir, tmpPath, epoch, seq, gotHex, n); err != nil {
 		return 0, err
 	}
+	cleanup = false
+	return n, nil
+}
+
+// commitStagedSyncSnapshot verifies SQLite integrity of an already-staged temp
+// file inside standbyDir and atomically publishes it as herd.db.snap under
+// strict monotonic (epoch, seq) ordering.
+func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tmpPath string, epoch, seq uint64, gotHex string, sizeBytes int64) error {
+	if seq == 0 {
+		return errors.New("snapshot sequence number is required")
+	}
+	if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
+		return err
+	}
+
+	m.syncCommitMu.Lock()
+	defer m.syncCommitMu.Unlock()
 
 	finalPath := filepath.Join(standbyDir, "herd.db.snap")
 	if fi, err := os.Lstat(finalPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return 0, errors.New("refusing symlink snapshot destination")
+		return errors.New("refusing symlink snapshot destination")
 	}
 
 	// Re-verify lease role, epoch, and strict monotonic sequence right at commit time.
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.role == "primary" {
-		return 0, errors.New("cannot apply standby snapshot while acting as active primary")
+		return errors.New("cannot apply standby snapshot while acting as active primary")
 	}
 	if epoch > 0 && epoch < m.cfg.Lease.Epoch {
-		return 0, fmt.Errorf("stale epoch %d < %d", epoch, m.cfg.Lease.Epoch)
+		return fmt.Errorf("stale epoch %d < %d", epoch, m.cfg.Lease.Epoch)
 	}
 	if epoch < m.standbySnapEpoch {
-		return 0, fmt.Errorf("stale snapshot epoch %d < %d", epoch, m.standbySnapEpoch)
+		return fmt.Errorf("stale snapshot epoch %d < %d", epoch, m.standbySnapEpoch)
 	}
 	if epoch == m.standbySnapEpoch && seq <= m.standbySyncSeq {
-		return 0, fmt.Errorf("stale snapshot sequence %d <= %d for epoch %d", seq, m.standbySyncSeq, epoch)
+		return fmt.Errorf("stale snapshot sequence %d <= %d for epoch %d", seq, m.standbySyncSeq, epoch)
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return 0, err
+		return err
 	}
-	cleanup = false
 
 	m.standbySyncAt = m.now()
-	m.standbySyncBytes = int64(len(data))
+	m.standbySyncBytes = sizeBytes
 	m.standbySnapPath = finalPath
 	m.standbySnapSHA = gotHex
 	m.standbySnapEpoch = epoch
@@ -545,9 +929,9 @@ func (m *haManager) ReceiveSyncSnapshot(ctx context.Context, epoch, seq uint64, 
 		m.cfg.Lease.Epoch = epoch
 	}
 	if err := m.saveConfigLocked(); err != nil {
-		return 0, fmt.Errorf("persist standby snapshot metadata: %w", err)
+		return fmt.Errorf("persist standby snapshot metadata: %w", err)
 	}
-	return int64(len(data)), nil
+	return nil
 }
 
 // PromoteLocal transitions this standby Hub into an active primary.
@@ -1470,7 +1854,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 			promotePayload["expected_snap_sha"] = finalSHA
 			promotePayload["expected_snap_seq"] = finalSeq
 		}
-		promoteErr := m.callPeerJSON(ctx, standby, standby.URL+"/api/ha/promote", promotePayload)
+		promoteErr := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, standby.URL+"/api/ha/promote", promotePayload)
 		if promoteErr != nil {
 			// Response lost or error: reconcile by checking standby health. NEVER un-fence primary blindly!
 			ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
@@ -1587,7 +1971,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		m.mu.Unlock()
 
 		// Step 1: Demote & freeze standby so standby stops accepting writes and drains in-flight requests.
-		if err := m.callPeerJSON(ctx, standby, standby.URL+"/api/ha/demote", map[string]any{
+		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, standby.URL+"/api/ha/demote", map[string]any{
 			"epoch":  nextEpoch,
 			"action": "failback",
 			"holder": pName,
@@ -1630,9 +2014,14 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		m.mu.Unlock()
 		waitStep()
 
-		// Step 2: Pull final consistent snapshot from demoted standby and atomically install
-		// & reload into primary so ALL writes made during standby operation are preserved!
-		pulled, pullErr := m.pullSnapshotFromPeer(ctx, standby.URL, m.peerTokenFor(standby))
+		// Step 2: Stream final consistent snapshot from demoted standby into an
+		// exclusive temp file inside verified ha-standby dir and atomically
+		// install & reload into primary so ALL writes during standby operation survive.
+		revDir, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
+		if err != nil {
+			return m.Status(), err
+		}
+		pulled, pullErr := m.pullSnapshotToFile(ctx, standby.URL, m.peerTokenFor(standby), "", 0, revDir)
 		if pullErr != nil {
 			// Standby is already demoted: keep primary FENCED (never drop standby writes!).
 			m.mu.Lock()
@@ -1647,24 +2036,8 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 			m.mu.Unlock()
 			return m.Status(), fmt.Errorf("step 2 reverse snapshot pull from standby: %w", pullErr)
 		}
-
-		// Stage reverse snapshot to exclusive temp file inside verified ha-standby dir, then reload.
-		revDir, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
-		if err != nil {
-			return m.Status(), err
-		}
-		revFile, err := os.CreateTemp(revDir, ".tmp-failback-*")
-		if err != nil {
-			return m.Status(), err
-		}
-		revPath := revFile.Name()
+		revPath := pulled.FilePath
 		defer os.Remove(revPath)
-		if _, err := revFile.Write(pulled.Data); err != nil {
-			_ = revFile.Close()
-			return m.Status(), err
-		}
-		_ = revFile.Sync()
-		_ = revFile.Close()
 
 		if err := m.pullUploads(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
 			m.mu.Lock()
@@ -1795,6 +2168,10 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 }
 
 func (m *haManager) callPeerJSON(ctx context.Context, ws WarmStandby, endpoint string, payload any) error {
+	return m.callPeerJSONWithClient(ctx, m.httpClient, ws, endpoint, payload)
+}
+
+func (m *haManager) callPeerJSONWithClient(ctx context.Context, client *http.Client, ws WarmStandby, endpoint string, payload any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -1805,7 +2182,7 @@ func (m *haManager) callPeerJSON(ctx context.Context, ws WarmStandby, endpoint s
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(haPeerTokenHeader, m.peerTokenFor(ws))
-	resp, err := m.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1954,7 +2331,10 @@ func (m *haManager) TriggerColdSnapshot(ctx context.Context) (HAStatusResponse, 
 		return m.Status(), fmt.Errorf("push cold snapshot: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	body, readErr := readBoundedHA(resp.Body, haColdAckLimit)
+	if readErr != nil {
+		return m.Status(), fmt.Errorf("read cold snapshot acknowledgement: %w", readErr)
+	}
 	if resp.StatusCode != http.StatusOK {
 		var eb struct{ Error string }
 		_ = json.Unmarshal(body, &eb)
@@ -1968,6 +2348,7 @@ func (m *haManager) TriggerColdSnapshot(ctx context.Context) (HAStatusResponse, 
 		Generation    string   `json:"generation"`
 		Path          string   `json:"path"`
 		SizeBytes     int64    `json:"size_bytes"`
+		FileCount     int      `json:"file_count"`
 		FreeGB        int64    `json:"free_gb"`
 		Files         []string `json:"files"`
 		MirrorWarning string   `json:"mirror_warning"`
@@ -1979,8 +2360,17 @@ func (m *haManager) TriggerColdSnapshot(ctx context.Context) (HAStatusResponse, 
 	if sizeBytes <= 0 {
 		sizeBytes = int64(len(bundleBytes))
 	}
+	fileCount := out.FileCount
+	summaryFiles := coldFileSummary(files)
 	if len(out.Files) > 0 {
-		files = out.Files
+		if fileCount > 0 {
+			summaryFiles = out.Files
+		} else {
+			fileCount = len(out.Files)
+			summaryFiles = coldFileSummary(out.Files)
+		}
+	} else if fileCount == 0 {
+		fileCount = len(files)
 	}
 
 	now := m.now()
@@ -1991,8 +2381,9 @@ func (m *haManager) TriggerColdSnapshot(ctx context.Context) (HAStatusResponse, 
 	m.cfg.ColdHistory[coldID] = ColdRecord{
 		LastOKAt:      now,
 		SizeBytes:     sizeBytes,
+		FileCount:     fileCount,
 		Path:          out.Path,
-		Files:         files,
+		Files:         summaryFiles,
 		MirrorWarning: out.MirrorWarning,
 	}
 	if out.FreeGB > 0 {
@@ -2329,16 +2720,26 @@ func (m *haManager) Run(ctx context.Context) {
 	}
 }
 
-// standbyTickOnce performs one standby replication pull, applies primary-propagated
-// auto-failover policy, and evaluates exclusive-lease automatic failover when the
-// primary has been continuously unreachable past grace_min.
+// standbyTickOnce performs one single-flight standby replication pull, applies
+// primary-propagated auto-failover policy, and evaluates exclusive-lease
+// automatic failover when the primary has been continuously unreachable past
+// grace_min.
 func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
+	if !m.standbyTickRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer m.standbyTickRunning.Store(false)
+
 	m.mu.RLock()
 	role := m.role
 	graceMin := m.cfg.GraceMin
 	autoEligible := m.autoEligible
 	peerTok := m.peerTokenVal
 	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
+	curEpoch := m.cfg.Lease.Epoch
+	snapSHA := m.standbySnapSHA
+	snapPath := m.standbySnapPath
+	snapEpoch := m.standbySnapEpoch
 	m.mu.RUnlock()
 
 	if role == "primary" {
@@ -2349,16 +2750,46 @@ func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
 		return
 	}
 
-	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	pulled, err := m.pullSnapshotFromPeer(pctx, primaryURL, peerTok)
+	standbyDir, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
+	if err != nil {
+		log.Printf("ha standby: prepare snapshot dir failed: %v", err)
+		return
+	}
+
+	var ifNoneMatch string
+	var haveEpoch uint64
+	if snapSHA != "" && snapPath != "" && snapEpoch == curEpoch {
+		if _, serr := os.Stat(snapPath); serr == nil {
+			ifNoneMatch = snapSHA
+			haveEpoch = snapEpoch
+		}
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, m.effectiveTransferTimeout())
+	pulled, err := m.pullSnapshotToFile(pctx, primaryURL, peerTok, ifNoneMatch, haveEpoch, standbyDir)
 	cancel()
 	if err == nil {
 		if pulled.HasPolicy {
 			_ = m.ApplyStandbyPolicy(pulled.PolicyVer, pulled.AutoEligible, pulled.GraceMin)
 		}
-		if !pulled.Fenced {
-			if _, rerr := m.ReceiveSyncSnapshot(ctx, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.Data); rerr != nil {
-				log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
+		if pulled.NotModified {
+			if !pulled.Fenced {
+				m.mu.Lock()
+				if m.role == "standby" && m.standbySnapSHA == ifNoneMatch && m.standbySnapEpoch == haveEpoch && ifNoneMatch != "" &&
+					(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
+					m.standbySyncAt = m.now()
+					_ = m.saveLocalStateLocked()
+				}
+				m.mu.Unlock()
+			}
+		} else {
+			if pulled.FilePath != "" {
+				defer os.Remove(pulled.FilePath)
+			}
+			if !pulled.Fenced {
+				if rerr := m.commitStagedSyncSnapshot(ctx, standbyDir, pulled.FilePath, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.SizeBytes); rerr != nil {
+					log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
+				}
 			}
 		}
 		m.mu.Lock()
@@ -2416,15 +2847,14 @@ func (m *haManager) runStandbyLoop(ctx context.Context) {
 		return
 	}
 	go m.runUploadLoop(ctx, primaryURL)
-	m.standbyTickOnce(ctx, primaryURL)
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
 	for {
+		m.standbyTickOnce(ctx, primaryURL)
+		timer := time.NewTimer(haStandbySyncInterval)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			m.standbyTickOnce(ctx, primaryURL)
+		case <-timer.C:
 		}
 	}
 }

@@ -494,10 +494,10 @@ func TestHAPrimaryStandbyE2EFailoverRuntimeAndSplitBrain(t *testing.T) {
 
 	// Simulate replication lag -> blocks drill failover until health-check catches up
 	primary.ha.mu.Lock()
-	primary.ha.cfg.WarmStandbys[0].SyncLagSec = 25
+	primary.ha.cfg.WarmStandbys[0].SyncLagSec = haLagThresholdSec + 10
 	primary.ha.mu.Unlock()
 	if primary.ha.Status().Sys != "lagging" {
-		t.Fatalf("expected sys=lagging when sync_lag_sec=25, got %s", primary.ha.Status().Sys)
+		t.Fatalf("expected sys=lagging when sync_lag_sec=%d, got %s", haLagThresholdSec+10, primary.ha.Status().Sys)
 	}
 	if code, _ := primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"}); code != http.StatusConflict {
 		t.Fatalf("drill while lagging = %d, want 409", code)

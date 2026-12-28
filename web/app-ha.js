@@ -334,11 +334,12 @@ duomuApp.register(function* (shared) {
     const curWarm = activeWarmOf(st);
     const isLagging = st.sys === "lagging";
     const isStandby = st.sys === "standby";
+    const lagThreshold = st.lag_threshold_sec > 0 ? st.lag_threshold_sec : 180;
     const opts = [
       `<option value="" data-dot="offline" data-sub="${esc(t("ha.warmOffSub"))}" ${!curWarm ? "selected" : ""}>${esc(t("ha.disabled"))}</option>`,
       ...(st.warm_standbys || []).map((s) => {
         const isSel = !!(curWarm && curWarm.id === s.id);
-        const lagging = (isSel && isLagging) || !s.reachable || s.sync_lag_sec > 5;
+        const lagging = (isSel && isLagging) || !s.reachable || s.sync_lag_sec > lagThreshold;
         const dot = !s.reachable ? "bad" : lagging ? "attn" : "online";
         const host = hostOfUrl(s.url);
         const syncPart = !s.reachable

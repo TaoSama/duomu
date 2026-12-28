@@ -25,7 +25,10 @@ import (
 const (
 	haConfigKVKey          = "ha_config_v1"
 	haDefaultGraceMin      = 10
-	haLagThresholdSec      = 5
+	haLagThresholdSec      = 180
+	haStandbySyncInterval  = 30 * time.Second
+	haMaxSnapshotBytes     = 1 << 30
+	haColdAckLimit         = 256 << 10
 	haColdDailyOverdue     = 24 * time.Hour
 	haColdWeeklyOverdue    = 7 * 24 * time.Hour
 	haColdBackupDirName    = ".duomu-cold-backup"
@@ -74,6 +77,7 @@ func (w WarmStandby) redacted() WarmStandby {
 type ColdRecord struct {
 	LastOKAt      time.Time `json:"last_ok_at,omitempty"`
 	SizeBytes     int64     `json:"size_bytes,omitempty"`
+	FileCount     int       `json:"file_count,omitempty"`
 	Path          string    `json:"path,omitempty"`
 	Files         []string  `json:"files,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
@@ -220,46 +224,54 @@ type HAStatusResponse struct {
 	StandbyURL         string              `json:"standby_url,omitempty"`
 	HasArbiter         bool                `json:"has_arbiter"`
 	PolicySyncPending  bool                `json:"policy_sync_pending,omitempty"`
+	LagThresholdSec    int                 `json:"lag_threshold_sec,omitempty"`
 }
 
 type haManager struct {
-	uploadMu             sync.Mutex
-	uploadCache          haUploadCache
-	uploadStatus         HAUploadStatus
-	coldRunning          atomic.Bool
-	mu                   sync.RWMutex
-	syncCommitMu         sync.Mutex
-	snapshotGenMu        sync.Mutex
-	srv                  *Server
-	db                   *sql.DB
-	dataDir              string
-	opts                 HAOptions
-	cfg                  HAConfig
-	configVersion        uint64
-	failover             HAFailoverState
-	role                 string // "primary" | "standby" | "fenced"
-	peerTokenVal         string
-	standbySyncAt        time.Time
-	standbySyncBytes     int64
-	standbySnapPath      string
-	standbySnapSHA       string
-	standbySnapEpoch     uint64
-	standbySyncSeq       uint64
-	primarySyncSeq       uint64
-	primaryDownSince     time.Time
-	primaryLatencyMS     int64
-	leaseExpiresAt       time.Time
-	leaseFenceTimer      *time.Timer
-	leaseTTLOverride     time.Duration
-	needsBootArbitration bool
-	policyVersion        uint64
-	arbiterPolicyPending bool
-	autoEligible         bool
-	nodeStats            map[string]nodeLatencyStat
-	httpClient           *http.Client
-	nowFn                func() time.Time
-	stepDelay            time.Duration
-	allowInsecureHTTP    bool
+	uploadMu                sync.Mutex
+	uploadCache             haUploadCache
+	uploadStatus            HAUploadStatus
+	coldRunning             atomic.Bool
+	standbyTickRunning      atomic.Bool
+	snapshotBuilds          atomic.Int64
+	mu                      sync.RWMutex
+	syncCommitMu            sync.Mutex
+	snapshotGenMu           sync.Mutex
+	srv                     *Server
+	db                      *sql.DB
+	dataDir                 string
+	opts                    HAOptions
+	cfg                     HAConfig
+	configVersion           uint64
+	failover                HAFailoverState
+	role                    string // "primary" | "standby" | "fenced"
+	peerTokenVal            string
+	standbySyncAt           time.Time
+	standbySyncBytes        int64
+	standbySnapPath         string
+	standbySnapSHA          string
+	standbySnapEpoch        uint64
+	standbySyncSeq          uint64
+	primarySyncSeq          uint64
+	lastSnapFP              string
+	lastSnapSHA             string
+	lastSnapEpoch           uint64
+	lastSnapSeq             uint64
+	primaryDownSince        time.Time
+	primaryLatencyMS        int64
+	leaseExpiresAt          time.Time
+	leaseFenceTimer         *time.Timer
+	leaseTTLOverride        time.Duration
+	transferTimeoutOverride time.Duration
+	needsBootArbitration    bool
+	policyVersion           uint64
+	arbiterPolicyPending    bool
+	autoEligible            bool
+	nodeStats               map[string]nodeLatencyStat
+	httpClient              *http.Client
+	nowFn                   func() time.Time
+	stepDelay               time.Duration
+	allowInsecureHTTP       bool
 }
 
 func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haManager {
@@ -954,6 +966,7 @@ func (m *haManager) Status() HAStatusResponse {
 		StandbyURL:         standbyURL,
 		HasArbiter:         strings.TrimSpace(m.opts.LeaseURL) != "",
 		PolicySyncPending:  policySyncPending,
+		LagThresholdSec:    haLagThresholdSec,
 		ColdRecovery: HAColdRecoveryGuide{
 			PrimaryName: pName,
 			PrimaryHost: pHost,

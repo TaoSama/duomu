@@ -1,7 +1,9 @@
 package duomu
 
 import (
+	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -422,10 +424,14 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 	ha := s.ensureHA()
-	data, epoch, seq, shaHex, err := ha.buildVersionedDBSnapshot(r.Context())
+	haveEpoch, _ := strconv.ParseUint(strings.TrimSpace(r.Header.Get("X-Duomu-HA-Have-Epoch")), 10, 64)
+	snap, notModified, err := ha.buildVersionedDBSnapshotFile(r.Context(), r.Header.Get("If-None-Match"), haveEpoch)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if snap.cleanup != nil {
+		defer snap.cleanup()
 	}
 	// A periodic pull must not overtake a fenced primary's final push.
 	// Failback still needs the DB from the demoted peer.
@@ -436,10 +442,10 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 		r.Header.Get("X-Duomu-HA-Standby-URL"),
 		r.Header.Get("X-Duomu-HA-Standby-Name"),
 	)
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Duomu-HA-Epoch", strconv.FormatUint(epoch, 10))
-	w.Header().Set("X-Duomu-HA-Seq", strconv.FormatUint(seq, 10))
-	w.Header().Set("X-Duomu-HA-SHA256", shaHex)
+	w.Header().Set("ETag", `"`+snap.sha256+`"`)
+	w.Header().Set("X-Duomu-HA-Epoch", strconv.FormatUint(snap.epoch, 10))
+	w.Header().Set("X-Duomu-HA-Seq", strconv.FormatUint(snap.seq, 10))
+	w.Header().Set("X-Duomu-HA-SHA256", snap.sha256)
 	w.Header().Set("X-Duomu-HA-Policy-Ver", strconv.FormatUint(pVer, 10))
 	if eligible {
 		w.Header().Set("X-Duomu-HA-Auto-Eligible", "1")
@@ -448,23 +454,72 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Duomu-HA-Grace-Min", strconv.Itoa(grace))
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Vary", "Accept-Encoding")
+	if notModified {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	f, err := os.Open(snap.path)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if acceptsGzipEncoding(r.Header.Get("Accept-Encoding")) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(gz, f)
+		_ = gz.Close()
+		return
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(snap.size, 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = io.Copy(w, f)
 }
 
 func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 	ha := s.ensureHA()
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<20))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
+	w.Header().Set("Accept-Encoding", "gzip")
 	ep, _ := strconv.ParseUint(r.Header.Get("X-Duomu-HA-Epoch"), 10, 64)
 	seq, _ := strconv.ParseUint(r.Header.Get("X-Duomu-HA-Seq"), 10, 64)
 	wantSHA := r.Header.Get("X-Duomu-HA-SHA256")
-	n, err := ha.ReceiveSyncSnapshot(r.Context(), ep, seq, wantSHA, data)
+
+	var (
+		src      io.Reader = http.MaxBytesReader(w, r.Body, haMaxSnapshotBytes+1)
+		closeSrc func() error
+	)
+	ce := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
+	switch ce {
+	case "", "identity":
+	case "gzip":
+		gzr, err := gzip.NewReader(src)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid gzip snapshot: %v", err)})
+			return
+		}
+		defer gzr.Close()
+		src = gzr
+		closeSrc = gzr.Close
+	default:
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": fmt.Sprintf("unsupported Content-Encoding %q", ce)})
+		return
+	}
+
+	n, err := ha.receiveSyncSnapshotStream(r.Context(), ep, seq, wantSHA, src, closeSrc)
 	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		status := http.StatusConflict
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 	if r.Header.Get("X-Duomu-HA-Final") == "1" {
@@ -578,7 +633,8 @@ func (s *Server) nodeHAColdSnapshot(w http.ResponseWriter, r *http.Request) {
 		"generation":     manifest.Generation,
 		"path":           dbPath,
 		"size_bytes":     manifest.BundleBytes,
-		"files":          coldFileSummary(manifest.Files),
+		"file_count":     len(manifest.Files),
+		"files":          coldFileSummaryWithSizes(manifest.Files, manifest.fileSizes),
 		"free_gb":        diskFreeGB(home),
 		"mirror_warning": manifest.MirrorWarning,
 	})

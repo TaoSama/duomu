@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -166,10 +167,11 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 	if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
 		return fmt.Errorf("verify snapshot before install: %w", err)
 	}
-	raw, err := os.ReadFile(snapPath)
+	snapFile, err := os.Open(snapPath)
 	if err != nil {
-		return fmt.Errorf("read snapshot: %w", err)
+		return fmt.Errorf("open snapshot: %w", err)
 	}
+	defer snapFile.Close()
 
 	realDir, err := evalExistingOrCreateDir(dataDir)
 	if err != nil {
@@ -185,6 +187,10 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 	s.ha.mu.Lock()
 	oldHADB := s.ha.db
 	s.ha.db = nil
+	s.ha.lastSnapFP = ""
+	s.ha.lastSnapSHA = ""
+	s.ha.lastSnapEpoch = 0
+	s.ha.lastSnapSeq = 0
 	s.ha.mu.Unlock()
 	if oldHADB != nil && !closedDBs[oldHADB] {
 		_ = oldHADB.Close()
@@ -194,9 +200,9 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 	_ = os.Remove(dbPath + "-wal")
 	_ = os.Remove(dbPath + "-shm")
 
-	if err := writeAtomicVerifiedFile(realDir, "herd.db", raw, 0o600, func(tmpPath string) error {
+	if err := writeAtomicWithCommitReader(realDir, "herd.db", snapFile, 0o600, func(tmpPath string) error {
 		return verifySQLiteQuickCheck(ctx, tmpPath)
-	}); err != nil {
+	}, os.Rename); err != nil {
 		return fmt.Errorf("install restored herd.db: %w", err)
 	}
 
@@ -310,6 +316,10 @@ func writeAtomicVerifiedFile(dir, finalName string, data []byte, perm os.FileMod
 }
 
 func writeAtomicWithCommit(dir, finalName string, data []byte, perm os.FileMode, verifyFn func(string) error, commit func(string, string) error) error {
+	return writeAtomicWithCommitReader(dir, finalName, bytes.NewReader(data), perm, verifyFn, commit)
+}
+
+func writeAtomicWithCommitReader(dir, finalName string, r io.Reader, perm os.FileMode, verifyFn func(string) error, commit func(string, string) error) error {
 	if strings.TrimSpace(finalName) == "" || strings.ContainsAny(finalName, `/\`) || finalName == "." || finalName == ".." {
 		return errors.New("invalid target filename")
 	}
@@ -336,7 +346,7 @@ func writeAtomicWithCommit(dir, finalName string, data []byte, perm os.FileMode,
 		_ = f.Close()
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err := io.Copy(f, r); err != nil {
 		_ = f.Close()
 		return err
 	}

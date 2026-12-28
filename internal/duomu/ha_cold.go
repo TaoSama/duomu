@@ -41,6 +41,7 @@ type ColdBackupManifest struct {
 	Files         []string          `json:"files"`
 	FileHashes    map[string]string `json:"file_hashes,omitempty"`
 	MirrorWarning string            `json:"mirror_warning,omitempty"`
+	fileSizes     map[string]int64
 }
 
 // coldCurrentPointer atomically selects the single published generation.
@@ -297,6 +298,7 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 
 	genID := newColdGenerationID()
 	fileHashes := map[string]string{}
+	fileSizes := map[string]int64{}
 	var extracted []string
 	var uploads uploadInventory
 
@@ -311,6 +313,7 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 		}
 		extracted = []string{"herd.db"}
 		fileHashes["herd.db"] = gotHex
+		fileSizes["herd.db"] = int64(len(data))
 		format = "sqlite-v1"
 	} else {
 		gz, err := gzip.NewReader(bytes.NewReader(data))
@@ -348,7 +351,11 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 					return ColdBackupManifest{}, "", err
 				}
 				for rel := range uploads {
-					extracted = append(extracted, "uploads/"+rel)
+					name := "uploads/" + rel
+					extracted = append(extracted, name)
+					if fi, err := os.Stat(filepath.Join(stageDir, filepath.FromSlash(name))); err == nil {
+						fileSizes[name] = fi.Size()
+					}
 				}
 				continue
 			}
@@ -377,6 +384,7 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 			}
 			fsum := sha256.Sum256(content)
 			fileHashes[rel] = hex.EncodeToString(fsum[:])
+			fileSizes[rel] = int64(len(content))
 			extracted = append(extracted, rel)
 			if rel == "herd.db" {
 				hasDB = true
@@ -401,6 +409,7 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 		BundleSHA:   gotHex,
 		Files:       extracted,
 		FileHashes:  fileHashes,
+		fileSizes:   fileSizes,
 	}
 	mb, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {

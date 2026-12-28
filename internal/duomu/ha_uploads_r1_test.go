@@ -60,7 +60,10 @@ func TestHAUploadCleanupAcrossSnapshotReplacement(t *testing.T) {
 		done <- s.ha.pruneUploadCandidates(ctx, scan, filepath.Join(s.dir, "uploads"), func() bool { return s.ha.role == "standby" }, []uploadFileEntry{{relPath: rel}, {relPath: dead}}, remote, uploadInventory{rel: "live", dead: "dead"})
 	}()
 	<-scan.started
-	// Replace the snapshot while the whitelist query still holds the old inode.
+	// Write a DB change and replace the snapshot while the whitelist query still holds the old inode.
+	if err := testKVSet(p.ha.db, "replace_tick", "2"); err != nil {
+		t.Fatal(err)
+	}
 	s.ha.standbyTickOnce(ctx, p.ts.URL)
 	close(scan.resume)
 	if err := <-done; err != nil {

@@ -25,8 +25,9 @@ var registeredSQLiteDriver = sync.OnceValues(func() (driver.Driver, error) {
 // lock held, so they must never take haManager.mu (config saves hold it).
 type leaseDriver struct {
 	driver.Driver
-	dsn   string
-	lease atomic.Pointer[commitLease]
+	dsn      string
+	lease    atomic.Pointer[commitLease]
+	writeGen atomic.Uint64
 }
 
 type commitLease struct {
@@ -87,6 +88,7 @@ func (c leaseConnector) Connect(context.Context) (driver.Conn, error) {
 		if current != nil && (current.ctx.Err() != nil || !current.now().Before(current.deadline)) {
 			return 1
 		}
+		d.writeGen.Add(1)
 		return 0
 	})
 	return leaseConnection{hooks}, nil

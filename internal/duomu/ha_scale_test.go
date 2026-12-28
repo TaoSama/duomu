@@ -1,0 +1,721 @@
+package duomu
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
+	ctx := t.Context()
+	const peerTok = "scale-timeout-tok"
+	const controlTimeout = 80 * time.Millisecond
+	const transferDelay = 200 * time.Millisecond
+
+	primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok})
+	standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	})
+
+	// Delay snapshot & failover RPCs past the short control timeout to simulate
+	// a large DB transfer across a high-latency link.
+	var slowProbe atomic.Bool
+	var finalPushSeen atomic.Bool
+	var pushCount, pullCount atomic.Int32
+
+	wrapSlow := func(next http.Handler) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/ha/sync/snapshot":
+				pullCount.Add(1)
+				time.Sleep(transferDelay)
+			case "/api/ha/sync/push":
+				pushCount.Add(1)
+				if r.Header.Get("X-Duomu-HA-Final") == "1" {
+					finalPushSeen.Store(true)
+				}
+				time.Sleep(transferDelay)
+			case "/api/ha/promote", "/api/ha/demote":
+				time.Sleep(transferDelay)
+			case "/api/ha/probe":
+				if slowProbe.Load() {
+					time.Sleep(transferDelay)
+				}
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+
+	primaryProxy := wrapSlow(primary.mux)
+	defer primaryProxy.Close()
+	standbyProxy := wrapSlow(standby.mux)
+	defer standbyProxy.Close()
+
+	standby.ha.opts.PrimaryURL = primaryProxy.URL
+
+	// Enforce an ultra-short control timeout while keeping transfer timeout ample.
+	primary.ha.httpClient = &http.Client{Timeout: controlTimeout}
+	primary.ha.transferTimeoutOverride = 5 * time.Second
+	standby.ha.httpClient = &http.Client{Timeout: controlTimeout}
+	standby.ha.transferTimeoutOverride = 5 * time.Second
+
+	if err := testKVSet(primary.ha.db, "k_before_add", "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Control-plane probe MUST still fail fast when /api/ha/probe exceeds controlTimeout.
+	slowProbe.Store(true)
+	started := time.Now()
+	if _, err := primary.ha.ProbeStandby(ctx, standbyProxy.URL); err == nil {
+		t.Fatal("expected slow control-plane probe to time out")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("control-plane probe did not fail fast: took %s", elapsed)
+	}
+	slowProbe.Store(false)
+
+	// 2. Initial AddWarmStandby (non-final push) succeeds despite 200ms > 80ms control timeout.
+	if _, err := primary.ha.AddWarmStandby(ctx, "standby-slow", standbyProxy.URL, peerTok, true); err != nil {
+		t.Fatalf("AddWarmStandby with slow push failed: %v", err)
+	}
+	if pushCount.Load() < 1 {
+		t.Fatalf("expected push to hit standby proxy")
+	}
+
+	// 3. Standby periodic pull succeeds despite 200ms > 80ms control timeout.
+	if err := testKVSet(primary.ha.db, "k_pull", "pulled_v2"); err != nil {
+		t.Fatal(err)
+	}
+	standby.ha.standbyTickOnce(ctx, primaryProxy.URL)
+	if pullCount.Load() < 1 {
+		t.Fatalf("expected pull to hit primary proxy")
+	}
+	standby.ha.mu.RLock()
+	gotSeq := standby.ha.standbySyncSeq
+	standby.ha.mu.RUnlock()
+	if gotSeq < 2 {
+		t.Fatalf("standby pull did not commit newer snapshot: seq=%d", gotSeq)
+	}
+
+	// 4. Planned switchover (drill with X-Duomu-HA-Final=1 push + slow /api/ha/promote) succeeds.
+	if err := testKVSet(primary.ha.db, "k_final", "final_v3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := primary.ha.TriggerFailover(ctx, "drill"); err != nil {
+		t.Fatalf("planned drill failover with slow final push/promote failed: %v", err)
+	}
+	if !finalPushSeen.Load() {
+		t.Fatal("expected X-Duomu-HA-Final=1 push during planned drill")
+	}
+	if standby.ha.Role() != "primary" {
+		t.Fatalf("standby role after drill = %s, want primary", standby.ha.Role())
+	}
+	standby.ha.mu.RLock()
+	gotFinal := testKVGet(standby.ha.db, "k_final")
+	standby.ha.mu.RUnlock()
+	if gotFinal != "final_v3" {
+		t.Fatalf("standby missing final write: got %q", gotFinal)
+	}
+
+	// 5. Write on promoted standby and run failback (slow demote + slow reverse snapshot pull).
+	if err := testKVSet(standby.ha.db, "k_failback", "from_standby_v4"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := primary.ha.TriggerFailover(ctx, "failback"); err != nil {
+		t.Fatalf("failback with slow reverse pull failed: %v", err)
+	}
+	if primary.ha.Role() != "primary" {
+		t.Fatalf("primary role after failback = %s, want primary", primary.ha.Role())
+	}
+	primary.ha.mu.RLock()
+	gotFailback := testKVGet(primary.ha.db, "k_failback")
+	primary.ha.mu.RUnlock()
+	if gotFailback != "from_standby_v4" {
+		t.Fatalf("primary missing standby write after failback: got %q", gotFailback)
+	}
+}
+
+func TestHASnapshotNoChangeSkipsVacuumWith304AndSingleFlight(t *testing.T) {
+	ctx := t.Context()
+	const peerTok = "scale-304-tok"
+
+	primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok})
+	standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	})
+
+	var mu sync.Mutex
+	var statuses []int
+	var bodyLens []int
+	var pauseFirstPull atomic.Bool
+	pullEntered := make(chan struct{}, 4)
+	pullRelease := make(chan struct{})
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ha/sync/snapshot" {
+			if pauseFirstPull.CompareAndSwap(true, false) {
+				pullEntered <- struct{}{}
+				<-pullRelease
+			}
+			rec := httptest.NewRecorder()
+			primary.mux.ServeHTTP(rec, r)
+			mu.Lock()
+			statuses = append(statuses, rec.Code)
+			bodyLens = append(bodyLens, rec.Body.Len())
+			mu.Unlock()
+			for k, vals := range rec.Header() {
+				for _, v := range vals {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+			return
+		}
+		primary.mux.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+
+	if err := testKVSet(primary.ha.db, "seed", "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// First pull: 200 OK, builds snapshot #1.
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	if got := primary.ha.snapshotBuilds.Load(); got != 1 {
+		t.Fatalf("after first pull snapshotBuilds=%d, want 1", got)
+	}
+
+	// Advance clock by 90s (< haLagThresholdSec=180): standby still healthy, and
+	// next unchanged pull returns 304 Not Modified without running VACUUM INTO,
+	// refreshing standbySyncAt so lag returns to 0.
+	standby.nowVal = standby.nowVal.Add(90 * time.Second)
+	phBefore, _, err := primary.ha.queryConfirmedPeerHealth(ctx, WarmStandby{URL: standby.ts.URL, PeerToken: peerTok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phBefore.SyncLagSec != 90 {
+		t.Fatalf("expected 90s lag before 304 refresh, got %d", phBefore.SyncLagSec)
+	}
+	if phBefore.SyncLagSec > haLagThresholdSec {
+		t.Fatalf("90s lag must stay within haLagThresholdSec=%d", haLagThresholdSec)
+	}
+
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	if got := primary.ha.snapshotBuilds.Load(); got != 1 {
+		t.Fatalf("unchanged DB pull ran redundant VACUUM INTO: snapshotBuilds=%d, want 1", got)
+	}
+	mu.Lock()
+	if len(statuses) != 2 || statuses[0] != http.StatusOK || statuses[1] != http.StatusNotModified || bodyLens[1] != 0 {
+		t.Fatalf("unexpected pull statuses=%v bodyLens=%v", statuses, bodyLens)
+	}
+	mu.Unlock()
+
+	phAfter304, _, err := primary.ha.queryConfirmedPeerHealth(ctx, WarmStandby{URL: standby.ts.URL, PeerToken: peerTok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !phAfter304.Synced || phAfter304.SyncLagSec != 0 {
+		t.Fatalf("304 did not refresh standby sync timestamp: synced=%v lag=%d", phAfter304.Synced, phAfter304.SyncLagSec)
+	}
+
+	// Write a new DB row -> next pull MUST return 200 OK and build snapshot #2.
+	if err := testKVSet(primary.ha.db, "seed", "v2"); err != nil {
+		t.Fatal(err)
+	}
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	if got := primary.ha.snapshotBuilds.Load(); got != 2 {
+		t.Fatalf("after DB write snapshotBuilds=%d, want 2", got)
+	}
+	mu.Lock()
+	if len(statuses) != 3 || statuses[2] != http.StatusOK || bodyLens[2] == 0 {
+		t.Fatalf("expected 200 OK after DB write, got statuses=%v bodyLens=%v", statuses, bodyLens)
+	}
+	mu.Unlock()
+
+	// Next unchanged pull returns 304 again with no additional VACUUM INTO.
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	if got := primary.ha.snapshotBuilds.Load(); got != 2 {
+		t.Fatalf("second unchanged pull ran redundant VACUUM INTO: snapshotBuilds=%d, want 2", got)
+	}
+	mu.Lock()
+	if len(statuses) != 4 || statuses[3] != http.StatusNotModified {
+		t.Fatalf("expected 304 on 4th pull, got statuses=%v", statuses)
+	}
+	mu.Unlock()
+
+	// Single-flight guard: overlapping standbyTickOnce calls must NOT run concurrently.
+	pauseFirstPull.Store(true)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		standby.ha.standbyTickOnce(ctx, proxy.URL)
+	}()
+	<-pullEntered
+	// While first tick is in-flight, a second call returns immediately without issuing an HTTP request.
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	close(pullRelease)
+	<-done
+	mu.Lock()
+	gotTotalPulls := len(statuses)
+	mu.Unlock()
+	if gotTotalPulls != 5 {
+		t.Fatalf("single-flight violated: expected 5 total pulls, got %d", gotTotalPulls)
+	}
+}
+
+func TestHASnapshotGzipNegotiationCompatAndIntegrity(t *testing.T) {
+	ctx := t.Context()
+	const peerTok = "scale-gzip-tok"
+
+	primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok})
+	standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	})
+
+	// Insert repetitive data so SQLite snapshot compresses significantly.
+	payload := strings.Repeat("compressible-snapshot-payload-", 4000)
+	if err := testKVSet(primary.ha.db, "big_blob", payload); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Server GET /api/ha/sync/snapshot with Accept-Encoding: gzip returns gzipped stream.
+	reqGz, err := http.NewRequestWithContext(ctx, http.MethodGet, primary.ts.URL+"/api/ha/sync/snapshot", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqGz.Header.Set(haPeerTokenHeader, peerTok)
+	reqGz.Header.Set("Accept-Encoding", "gzip")
+	respGz, err := http.DefaultClient.Do(reqGz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wireGz, err := io.ReadAll(respGz.Body)
+	respGz.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if respGz.StatusCode != http.StatusOK || respGz.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected 200 gzip response, got %d encoding=%q", respGz.StatusCode, respGz.Header.Get("Content-Encoding"))
+	}
+	gzr, err := gzip.NewReader(bytes.NewReader(wireGz))
+	if err != nil {
+		t.Fatalf("invalid gzip response: %v", err)
+	}
+	rawFromGz, err := io.ReadAll(gzr)
+	if err != nil {
+		t.Fatalf("decompress gzip response: %v", err)
+	}
+	if err := gzr.Close(); err != nil {
+		t.Fatalf("gzip trailer check: %v", err)
+	}
+	gotSum := sha256.Sum256(rawFromGz)
+	wantSHA := respGz.Header.Get("X-Duomu-HA-SHA256")
+	if !strings.EqualFold(hex.EncodeToString(gotSum[:]), wantSHA) {
+		t.Fatalf("decompressed SHA mismatch: got %x want %s", gotSum, wantSHA)
+	}
+	if len(wireGz) >= len(rawFromGz) {
+		t.Fatalf("expected gzip wire size (%d) < uncompressed size (%d)", len(wireGz), len(rawFromGz))
+	}
+
+	// 2. Server GET /api/ha/sync/snapshot with Accept-Encoding: identity returns uncompressed raw bytes.
+	reqRaw, err := http.NewRequestWithContext(ctx, http.MethodGet, primary.ts.URL+"/api/ha/sync/snapshot", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqRaw.Header.Set(haPeerTokenHeader, peerTok)
+	reqRaw.Header.Set("Accept-Encoding", "identity")
+	respRaw, err := http.DefaultClient.Do(reqRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wireRaw, err := io.ReadAll(respRaw.Body)
+	respRaw.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if respRaw.StatusCode != http.StatusOK || respRaw.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("expected uncompressed 200 response, got %d encoding=%q", respRaw.StatusCode, respRaw.Header.Get("Content-Encoding"))
+	}
+	rawSum := sha256.Sum256(wireRaw)
+	if !strings.EqualFold(hex.EncodeToString(rawSum[:]), respRaw.Header.Get("X-Duomu-HA-SHA256")) {
+		t.Fatalf("uncompressed SHA mismatch")
+	}
+
+	// 3. Client pullSnapshotToFile works with both gzipped AND uncompressed peer responses.
+	tmpDir := t.TempDir()
+	pulledGz, err := standby.ha.pullSnapshotToFile(ctx, primary.ts.URL, peerTok, "", 0, tmpDir)
+	if err != nil {
+		t.Fatalf("pullSnapshotToFile (gzip): %v", err)
+	}
+	defer os.Remove(pulledGz.FilePath)
+	if !pulledGz.Compressed || pulledGz.SizeBytes != int64(len(rawFromGz)) {
+		t.Fatalf("expected compressed pull matching uncompressed size: %+v", pulledGz)
+	}
+
+	// Uncompressed server fallback (ignores Accept-Encoding: gzip)
+	uncompressedPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r2 := r.Clone(r.Context())
+		r2.Header.Del("Accept-Encoding")
+		primary.mux.ServeHTTP(w, r2)
+	}))
+	defer uncompressedPeer.Close()
+	pulledRaw, err := standby.ha.pullSnapshotToFile(ctx, uncompressedPeer.URL, peerTok, "", 0, tmpDir)
+	if err != nil {
+		t.Fatalf("pullSnapshotToFile (uncompressed fallback): %v", err)
+	}
+	defer os.Remove(pulledRaw.FilePath)
+	if pulledRaw.Compressed || pulledRaw.SizeBytes != int64(len(wireRaw)) {
+		t.Fatalf("expected uncompressed fallback pull: %+v", pulledRaw)
+	}
+
+	// 4. Corrupt gzip stream & checksum mismatch on pull are rejected with no temp leak.
+	corruptPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("X-Duomu-HA-Epoch", "1")
+		w.Header().Set("X-Duomu-HA-Seq", "99")
+		w.Header().Set("X-Duomu-HA-SHA256", wantSHA)
+		w.WriteHeader(http.StatusOK)
+		// Write truncated gzip stream
+		_, _ = w.Write(wireGz[:len(wireGz)/2])
+	}))
+	defer corruptPeer.Close()
+	corruptDir := t.TempDir()
+	if _, err := standby.ha.pullSnapshotToFile(ctx, corruptPeer.URL, peerTok, "", 0, corruptDir); err == nil {
+		t.Fatal("expected corrupt gzip pull to fail")
+	}
+	if entries, _ := os.ReadDir(corruptDir); len(entries) != 0 {
+		t.Fatalf("corrupt pull leaked temp files: %v", entries)
+	}
+
+	// 5. Push uses streaming gzip, accepts uncompressed push directly, and falls back
+	// to uncompressed once when talking to a legacy standby without rebuilding snapshot.
+	var pushEncodings []string
+	var pushMu sync.Mutex
+	standbyObs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ha/sync/push" {
+			pushMu.Lock()
+			pushEncodings = append(pushEncodings, r.Header.Get("Content-Encoding"))
+			pushMu.Unlock()
+		}
+		standby.mux.ServeHTTP(w, r)
+	}))
+	defer standbyObs.Close()
+
+	if _, _, _, _, err := primary.ha.pushSnapshotToStandby(ctx, WarmStandby{
+		ID: "ws-gz", Name: "sb", URL: standbyObs.URL, PeerToken: peerTok,
+	}, 1); err != nil {
+		t.Fatalf("gzip pushSnapshotToStandby failed: %v", err)
+	}
+	pushMu.Lock()
+	if len(pushEncodings) != 1 || pushEncodings[0] != "gzip" {
+		t.Fatalf("expected gzip push encoding, got %v", pushEncodings)
+	}
+	pushMu.Unlock()
+
+	// Uncompressed direct push to new standby also succeeds.
+	uncompReq, err := http.NewRequestWithContext(ctx, http.MethodPost, standby.ts.URL+"/api/ha/sync/push", bytes.NewReader(wireRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncompReq.Header.Set(haPeerTokenHeader, peerTok)
+	uncompReq.Header.Set("X-Duomu-HA-Epoch", "1")
+	uncompReq.Header.Set("X-Duomu-HA-Seq", "999")
+	uncompReq.Header.Set("X-Duomu-HA-SHA256", hex.EncodeToString(rawSum[:]))
+	uncompResp, err := http.DefaultClient.Do(uncompReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncompResp.Body.Close()
+	if uncompResp.StatusCode != http.StatusOK {
+		t.Fatalf("uncompressed push returned HTTP %d, want 200", uncompResp.StatusCode)
+	}
+
+	// Corrupted gzip push to new standby MUST be rejected.
+	badPushReq, err := http.NewRequestWithContext(ctx, http.MethodPost, standby.ts.URL+"/api/ha/sync/push", bytes.NewReader(wireGz[:len(wireGz)/2]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPushReq.Header.Set(haPeerTokenHeader, peerTok)
+	badPushReq.Header.Set("Content-Encoding", "gzip")
+	badPushReq.Header.Set("X-Duomu-HA-Epoch", "1")
+	badPushReq.Header.Set("X-Duomu-HA-Seq", "1000")
+	badPushReq.Header.Set("X-Duomu-HA-SHA256", wantSHA)
+	badPushResp, err := http.DefaultClient.Do(badPushReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPushResp.Body.Close()
+	if badPushResp.StatusCode == http.StatusOK {
+		t.Fatal("expected corrupt gzip push to be rejected")
+	}
+
+	// Legacy peer without gzip support rejects compressed push with 409 checksum mismatch
+	// (without Accept-Encoding: gzip response header) -> client retries uncompressed once
+	// using the same snapshot file (only 1 VACUUM INTO).
+	var legacyAttempts []string
+	var legacyMu sync.Mutex
+	legacyStandby := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		legacyMu.Lock()
+		legacyAttempts = append(legacyAttempts, r.Header.Get("Content-Encoding"))
+		legacyMu.Unlock()
+		sum := sha256.Sum256(body)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), r.Header.Get("X-Duomu-HA-SHA256")) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "snapshot checksum mismatch"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "size_bytes": len(body), "sync_lag_sec": 0})
+	}))
+	defer legacyStandby.Close()
+
+	buildsBefore := primary.ha.snapshotBuilds.Load()
+	if _, _, _, _, err := primary.ha.pushSnapshotToStandby(ctx, WarmStandby{
+		ID: "ws-legacy", Name: "legacy", URL: legacyStandby.URL, PeerToken: peerTok,
+	}, 1); err != nil {
+		t.Fatalf("legacy uncompressed fallback push failed: %v", err)
+	}
+	if buildsAfter := primary.ha.snapshotBuilds.Load(); buildsAfter != buildsBefore+1 {
+		t.Fatalf("legacy fallback ran extra VACUUM INTO: before=%d after=%d", buildsBefore, buildsAfter)
+	}
+	legacyMu.Lock()
+	if len(legacyAttempts) != 2 || legacyAttempts[0] != "gzip" || legacyAttempts[1] != "" {
+		t.Fatalf("expected [gzip, ''] fallback sequence, got %v", legacyAttempts)
+	}
+	legacyMu.Unlock()
+}
+
+func TestHAColdBackup2000RouterFilesFoldedACKAndLimit(t *testing.T) {
+	ctx := t.Context()
+	primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: "cold-scale-tok"})
+
+	if err := os.WriteFile(filepath.Join(primary.dir, "token"), []byte("p-master\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(primary.dir, "ha_token"), []byte("cold-scale-tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := testKVSet(primary.ha.db, "cold_scale_key", "ok-2000"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Populate 2,050 files across router/ subdirectories, 10 uploads, and 4 ext secrets.
+	const routerCount = 2050
+	for i := range routerCount {
+		sub := fmt.Sprintf("bucket-%02d", i%20)
+		dir := filepath.Join(primary.dir, "router", "memory", sub)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		name := fmt.Sprintf("note-%04d-long-descriptive-filename.md", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(fmt.Sprintf("content-%d\n", i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const uploadCount = 10
+	for i := range uploadCount {
+		writeTimedUpload(t, primary.dir, "20261229", fmt.Sprintf("file-%02d.png", i), 32, time.Now())
+	}
+	const extCount = 4
+	for i := range extCount {
+		dir := filepath.Join(primary.dir, "ext", fmt.Sprintf("ext-%d", i))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config-secrets.json"), []byte(`{"secret":"ok"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	node := &Server{home: t.TempDir()}
+	var ackBytes []byte
+	var snapshotPosts atomic.Int32
+	nodeTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == nodeHAColdSnapshotPath {
+			snapshotPosts.Add(1)
+			rec := httptest.NewRecorder()
+			node.NodeRoutes().ServeHTTP(rec, r)
+			ackBytes = append([]byte(nil), rec.Body.Bytes()...)
+			for k, vals := range rec.Header() {
+				for _, v := range vals {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(ackBytes)
+			return
+		}
+		node.NodeRoutes().ServeHTTP(w, r)
+	}))
+	defer nodeTS.Close()
+
+	nodeClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		clone := req.Clone(req.Context())
+		u, err := url.Parse(nodeTS.URL + req.URL.RequestURI())
+		if err != nil {
+			return nil, err
+		}
+		clone.URL = u
+		clone.RequestURI = ""
+		return http.DefaultTransport.RoundTrip(clone)
+	})}
+
+	primary.addWorkingMachine("cold-mac", "cold-mac", "darwin/arm64", true, nodeClient)
+	primary.ha.mu.Lock()
+	primary.ha.cfg.ColdMachineID = "cold-mac"
+	primary.ha.cfg.ColdSchedule = "daily"
+	primary.ha.mu.Unlock()
+
+	st, err := primary.ha.TriggerColdSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("TriggerColdSnapshot with 2050 router files failed: %v", err)
+	}
+	if snapshotPosts.Load() != 1 {
+		t.Fatalf("expected 1 cold snapshot POST, got %d", snapshotPosts.Load())
+	}
+	if len(ackBytes) == 0 || len(ackBytes) > 2048 {
+		t.Fatalf("expected compact cold ACK < 2 KiB, got %d bytes: %s", len(ackBytes), string(ackBytes))
+	}
+	if st.Cold.LastOKAt == nil || st.Cold.Overdue {
+		t.Fatalf("Hub failed to record cold LastOKAt: %+v", st.Cold)
+	}
+	rec := st.Cold.History["cold-mac"]
+	wantTotalFiles := routerCount + uploadCount + extCount + 3 // herd.db, token, ha_token
+	if rec.FileCount != wantTotalFiles {
+		t.Fatalf("ColdRecord.FileCount=%d, want %d", rec.FileCount, wantTotalFiles)
+	}
+	if len(rec.Files) != 6 {
+		t.Fatalf("expected 6 folded summary entries (ext/, ha_token, herd.db, router/, token, uploads/), got %d: %v", len(rec.Files), rec.Files)
+	}
+	joined := strings.Join(rec.Files, "\n")
+	for _, wantSub := range []string{
+		fmt.Sprintf("router/ (%d files,", routerCount),
+		fmt.Sprintf("uploads/ (%d files,", uploadCount),
+		fmt.Sprintf("ext/ (%d files,", extCount),
+		"herd.db",
+		"token",
+		"ha_token",
+	} {
+		if !strings.Contains(joined, wantSub) {
+			t.Fatalf("cold file summary missing %q; got %v", wantSub, rec.Files)
+		}
+	}
+
+	// Verify Run() scheduler condition will NOT re-trigger cold backup once LastOKAt is recorded.
+	if rec.LastOKAt.IsZero() || isColdRecordOverdue(rec, "daily", primary.ha.now()) {
+		t.Fatalf("cold backup would re-trigger unexpectedly: %+v", rec)
+	}
+
+	// Verify on-disk manifest still contains all 2,067 individual files and restores cleanly.
+	backupDir := filepath.Join(node.home, haColdBackupDirName)
+	restoreDir := t.TempDir()
+	restoredManifest, err := RestoreColdBackupDir(backupDir, restoreDir)
+	if err != nil {
+		t.Fatalf("RestoreColdBackupDir: %v", err)
+	}
+	if len(restoredManifest.Files) != wantTotalFiles {
+		t.Fatalf("restored manifest file count=%d, want %d", len(restoredManifest.Files), wantTotalFiles)
+	}
+	samplePath := filepath.Join(restoreDir, "router", "memory", "bucket-00", "note-2040-long-descriptive-filename.md")
+	if b, err := os.ReadFile(samplePath); err != nil || string(b) != "content-2040\n" {
+		t.Fatalf("restored sample router file mismatch: err=%v val=%q", err, string(b))
+	}
+
+	// Defense-in-depth: Hub also accepts a ~110 KiB legacy unfolded ACK (> old 32 KiB limit,
+	// < new 256 KiB limit), records LastOKAt, and folds ColdRecord.Files on the Hub side.
+	t.Run("legacy-110kib-ack-accepted-and-folded", func(t *testing.T) {
+		legacyHub := newTestHAHub(t, "hub-legacy-ack", "p-master", HAOptions{PeerToken: "legacy-ack-tok"})
+		unfolded := make([]string, 0, 2000)
+		unfolded = append(unfolded, "herd.db", "token", "ha_token")
+		for i := range 1990 {
+			unfolded = append(unfolded, fmt.Sprintf("router/memory/nested/entry-%04d-long-filename.md", i))
+		}
+		ackJSON, err := json.Marshal(map[string]any{
+			"ok":         true,
+			"generation": "gen-legacy",
+			"path":       "/tmp/gen-legacy/herd.db",
+			"size_bytes": 12345,
+			"files":      unfolded,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ackJSON) <= 32<<10 || len(ackJSON) >= haColdAckLimit {
+			t.Fatalf("expected legacy ACK between 32 KiB and 256 KiB, got %d bytes", len(ackJSON))
+		}
+		fakeClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			if req.URL.Path == nodeColdUploadsPath {
+				writeJSON(w, http.StatusOK, uploadInventory{})
+			} else {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(ackJSON)
+			}
+			return w.Result(), nil
+		})}
+		legacyHub.addWorkingMachine("old-node", "old-node", "darwin/arm64", true, fakeClient)
+		legacyHub.ha.mu.Lock()
+		legacyHub.ha.cfg.ColdMachineID = "old-node"
+		legacyHub.ha.mu.Unlock()
+
+		st, err := legacyHub.ha.TriggerColdSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("TriggerColdSnapshot rejected 110 KiB legacy ACK: %v", err)
+		}
+		if st.Cold.LastOKAt == nil {
+			t.Fatal("LastOKAt not recorded for legacy 110 KiB ACK")
+		}
+		gotRec := st.Cold.History["old-node"]
+		if gotRec.FileCount != len(unfolded) {
+			t.Fatalf("legacy FileCount=%d, want %d", gotRec.FileCount, len(unfolded))
+		}
+		if len(gotRec.Files) != 4 {
+			t.Fatalf("Hub did not fold legacy unfolded ACK files: got %d entries (%v)", len(gotRec.Files), gotRec.Files)
+		}
+	})
+
+	// Oversized ACK (> 256 KiB) is bounded and rejected cleanly.
+	t.Run("oversized-ack-rejected", func(t *testing.T) {
+		overHub := newTestHAHub(t, "hub-over-ack", "p-master", HAOptions{PeerToken: "over-ack-tok"})
+		huge := bytes.Repeat([]byte("a"), haColdAckLimit+1024)
+		fakeClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			if req.URL.Path == nodeColdUploadsPath {
+				writeJSON(w, http.StatusOK, uploadInventory{})
+			} else {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(huge)
+			}
+			return w.Result(), nil
+		})}
+		overHub.addWorkingMachine("huge-node", "huge-node", "linux/amd64", true, fakeClient)
+		overHub.ha.mu.Lock()
+		overHub.ha.cfg.ColdMachineID = "huge-node"
+		overHub.ha.mu.Unlock()
+
+		if _, err := overHub.ha.TriggerColdSnapshot(ctx); err == nil {
+			t.Fatal("expected >256 KiB ACK to be rejected")
+		}
+	})
+}
