@@ -1,8 +1,6 @@
 package duomu
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -42,6 +40,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("POST /api/ha/sync/push", s.haPeerSyncPush)
 	peer("POST /api/ha/promote", s.haPeerPromote)
 	peer("POST /api/ha/demote", s.haPeerDemote)
+	peer("POST /api/ha/policy", s.haPeerPolicy)
 }
 
 // haAdminAuth restricts HA mutating control-plane routes to the Hub master or a
@@ -85,7 +84,8 @@ func setHACORS(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Duomu-Outage-Token")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Duomu-Outage-Token")
+	w.Header().Set("Access-Control-Max-Age", "600")
 }
 
 func (s *Server) haCORSOptions(w http.ResponseWriter, r *http.Request) {
@@ -108,11 +108,12 @@ func (s *Server) ensureHA() *haManager {
 func writeHAError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
-		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap):
+		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap),
+		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case errors.Is(err, errHAProbeFailed):
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "reachable": false})
-	case errors.Is(err, errHAColdOffline):
+	case errors.Is(err, errHAColdOffline), errors.Is(err, errHALeaseUnavailable):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -306,6 +307,12 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 // haOutagePromote allows an authenticated browser (holding the scoped
 // outage_promote_token from its last HA status snapshot) to request promotion
 // directly on the standby Hub when the primary Hub is unreachable.
+// Split-brain guard:
+//   - Always rejects when the configured primary is still reachable as primary.
+//   - When an exclusive lease arbiter (--lease-url) is configured, promotion
+//     MUST acquire the exclusive lease (failing with 409 if primary still holds it).
+//   - Without an exclusive lease arbiter, promotion REQUIRES explicit operator
+//     out-of-band isolation attestation (out_of_band_fenced: true).
 func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 	setHACORS(w, r)
 	ha := s.ensureHA()
@@ -314,6 +321,12 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized outage promotion request"})
 		return
 	}
+	var body struct {
+		Action          string `json:"action"`
+		OutOfBandFenced bool   `json:"out_of_band_fenced"`
+	}
+	_ = decodeOptional(w, r, &body)
+
 	// Confirm configured primary is actually unreachable before promoting to prevent split-brain.
 	if primaryURL := strings.TrimSpace(ha.opts.PrimaryURL); primaryURL != "" {
 		if probe, err := ha.ProbeStandby(r.Context(), primaryURL); err == nil && probe.Reachable && probe.Role == "primary" {
@@ -324,11 +337,18 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if strings.TrimSpace(ha.opts.LeaseURL) == "" && !body.OutOfBandFenced {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": errHAOutOfBandReq.Error(),
+			"code":  "out_of_band_isolation_required",
+		})
+		return
+	}
 	ha.mu.RLock()
 	nextEpoch := ha.cfg.Lease.Epoch + 1
 	adv := ha.opts.AdvertiseURL
 	ha.mu.RUnlock()
-	lease, err := ha.PromoteLocal(nextEpoch, "outage-promote", ha.primaryName(), adv)
+	lease, err := ha.PromoteLocalWithExpect(nextEpoch, "outage-promote", ha.primaryName(), adv, "", 0)
 	if err != nil {
 		writeHAError(w, err)
 		return
@@ -352,6 +372,10 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	lastSync := ha.standbySyncAt
 	syncBytes := ha.standbySyncBytes
 	snapSHA := ha.standbySnapSHA
+	snapSeq := ha.standbySyncSeq
+	autoEligible := ha.autoEligible
+	graceMin := ha.cfg.GraceMin
+	policyVer := ha.policyVersion
 	ha.mu.RUnlock()
 
 	synced := !lastSync.IsZero() && snapSHA != ""
@@ -381,27 +405,39 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 		"sync_lag_sec":    lagSec,
 		"last_sync_at":    lastSync,
 		"snap_sha256":     snapSHA,
+		"snap_seq":        snapSeq,
 		"db_bytes":        syncBytes,
 		"connected_nodes": connectedNodes,
 		"total_nodes":     totalNodes,
+		"auto_eligible":   autoEligible,
+		"grace_min":       graceMin,
+		"policy_version":  policyVer,
 		"ready":           true,
 	})
 }
 
 func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 	ha := s.ensureHA()
-	data, err := ha.buildConsistentDBSnapshot(r.Context())
+	data, epoch, seq, shaHex, err := ha.buildVersionedDBSnapshot(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	ha.mu.RLock()
-	epoch := ha.cfg.Lease.Epoch
-	ha.mu.RUnlock()
-	sum := sha256.Sum256(data)
+	pVer, eligible, grace := ha.standbyPolicyForRequest(
+		r.Header.Get("X-Duomu-HA-Standby-URL"),
+		r.Header.Get("X-Duomu-HA-Standby-Name"),
+	)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Duomu-HA-Epoch", strconv.FormatUint(epoch, 10))
-	w.Header().Set("X-Duomu-HA-SHA256", hex.EncodeToString(sum[:]))
+	w.Header().Set("X-Duomu-HA-Seq", strconv.FormatUint(seq, 10))
+	w.Header().Set("X-Duomu-HA-SHA256", shaHex)
+	w.Header().Set("X-Duomu-HA-Policy-Ver", strconv.FormatUint(pVer, 10))
+	if eligible {
+		w.Header().Set("X-Duomu-HA-Auto-Eligible", "1")
+	} else {
+		w.Header().Set("X-Duomu-HA-Auto-Eligible", "0")
+	}
+	w.Header().Set("X-Duomu-HA-Grace-Min", strconv.Itoa(grace))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -422,24 +458,49 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
+	if rawVer := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Policy-Ver")); rawVer != "" {
+		pVer, _ := strconv.ParseUint(rawVer, 10, 64)
+		elig := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Auto-Eligible")) == "1"
+		grace, _ := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Duomu-HA-Grace-Min")))
+		_ = ha.ApplyStandbyPolicy(pVer, elig, grace)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "size_bytes": n, "sync_lag_sec": 0})
 }
 
 func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Epoch     uint64 `json:"epoch"`
-		Action    string `json:"action"`
-		Holder    string `json:"holder"`
-		HolderURL string `json:"holder_url"`
+		Epoch           uint64 `json:"epoch"`
+		Action          string `json:"action"`
+		Holder          string `json:"holder"`
+		HolderURL       string `json:"holder_url"`
+		ExpectedSnapSHA string `json:"expected_snap_sha"`
+		ExpectedSnapSeq uint64 `json:"expected_snap_seq"`
 	}
 	_ = decode(w, r, &body)
 	ha := s.ensureHA()
-	lease, err := ha.PromoteLocal(body.Epoch, body.Action, body.Holder, body.HolderURL)
+	lease, err := ha.PromoteLocalWithExpect(body.Epoch, body.Action, body.Holder, body.HolderURL, body.ExpectedSnapSHA, body.ExpectedSnapSeq)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "primary", "lease": lease})
+}
+
+func (s *Server) haPeerPolicy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PolicyVersion uint64 `json:"policy_version"`
+		AutoEligible  bool   `json:"auto_eligible"`
+		GraceMin      int    `json:"grace_min"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	ha := s.ensureHA()
+	if err := ha.ApplyStandbyPolicy(body.PolicyVersion, body.AutoEligible, body.GraceMin); err != nil {
+		writeHAError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) haPeerDemote(w http.ResponseWriter, r *http.Request) {

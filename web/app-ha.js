@@ -1170,7 +1170,7 @@ duomuApp.register(function* (shared) {
             "Content-Type": "application/json",
             ...(outageTok ? { "X-Duomu-Outage-Token": outageTok } : {}),
           },
-          body: JSON.stringify({ action: "promote" }),
+          body: JSON.stringify({ action: "promote", out_of_band_fenced: true }),
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
@@ -1185,8 +1185,13 @@ duomuApp.register(function* (shared) {
       const res = await (0, shared.api)("/api/ha/failover", { method: "POST", body: { action } });
       outagePromoting = false;
       applyHAStatus(res.status);
-      const on = (res.status?.machines || []).filter((m) => m.online).length;
-      const total = (res.status?.machines || []).length;
+      const fo = res.status?.failover || {};
+      const on = typeof fo.reconnected_nodes === "number"
+        ? fo.reconnected_nodes
+        : (res.status?.machines || []).filter((m) => m.online).length;
+      const total = typeof fo.total_nodes === "number" && fo.total_nodes > 0
+        ? fo.total_nodes
+        : (res.status?.machines || []).length;
       (0, shared.toast)(isBack
         ? t("haToast.switchedPrimary", { primary: pName, on, total })
         : t("haToast.switchedStandby", { standby: sbName, on, total }));

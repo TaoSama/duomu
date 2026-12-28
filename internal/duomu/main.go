@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -82,6 +83,7 @@ func serve() {
 	primaryURL := flag.String("primary", duomuEnv("PRIMARY"), "primary hub URL to replicate from when running with --standby")
 	advertiseURL := flag.String("advertise", duomuEnv("ADVERTISE"), "public URL advertised by this standby hub")
 	haToken := flag.String("ha-token", duomuEnv("HA_TOKEN"), "dedicated HA peer token (separate from master access token; default: ~/.duomu/ha_token)")
+	leaseURL := flag.String("lease-url", duomuEnv("HA_LEASE_URL"), "optional exclusive HA lease arbiter URL for split-brain-safe automatic failover")
 	ephemeral := flag.Bool("ephemeral", duomuEnv("EPHEMERAL") == "1" || ephemeralHome(collieDir()),
 		"close the Router and workers this hub started when it exits (default: on when DUOMU_HOME is under the temp dir; a production hub keeps them across restarts)")
 	flag.Usage = func() {
@@ -142,6 +144,7 @@ func serve() {
 		PrimaryURL:   *primaryURL,
 		AdvertiseURL: *advertiseURL,
 		PeerToken:    strings.TrimSpace(*haToken),
+		LeaseURL:     strings.TrimSpace(*leaseURL),
 	})
 	srv.kbPlacement, err = newKBPlacement(srv, dir)
 	if err != nil {
@@ -168,17 +171,26 @@ func serve() {
 	go runReportOutboxWith(ctx, sup.isolatedWorkerLiveness)
 	go srv.ha.Run(ctx)
 	srv.setHARuntimeFactory(ctx, func(rctx context.Context) {
+		var wg sync.WaitGroup
+		launch := func(fn func()) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fn()
+			}()
+		}
 		if sp := srv.sup; sp != nil {
-			go sp.Run(rctx)
+			launch(func() { sp.Run(rctx) })
 		}
 		if srv.kbPlacement != nil {
-			go srv.kbPlacement.run(rctx)
+			launch(func() { srv.kbPlacement.run(rctx) })
 		}
 		if srv.ext != nil {
-			go srv.ext.Run(rctx)
+			launch(func() { srv.ext.Run(rctx) })
 		}
-		go srv.watchEndings(rctx)
-		go srv.watchAutoArchive(rctx)
+		launch(func() { srv.watchEndings(rctx) })
+		launch(func() { srv.watchAutoArchive(rctx) })
+		wg.Wait()
 	})
 	if srv.ha.ShouldRunActiveRuntime() {
 		srv.startActiveRuntime()

@@ -207,6 +207,70 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	return h
 }
 
+// reloadFromDB stops all active extension runs and reloads extension settings
+// and DB-derived state from a freshly loaded Super/SQLite instance after HA
+// snapshot installation (standby promotion or primary failback).
+func (h *extHost) reloadFromDB(sp *Super) {
+	if h == nil || sp == nil {
+		return
+	}
+	h.mu.Lock()
+	oldRuns := make([]*extRun, 0, len(h.runs))
+	for _, r := range h.runs {
+		oldRuns = append(oldRuns, r)
+	}
+	h.runs = map[string]*extRun{}
+	h.sp = sp
+	if h.store != nil {
+		h.store.db = sp.db
+	}
+	h.mu.Unlock()
+
+	for _, r := range oldRuns {
+		r.stop(false)
+	}
+
+	h.mu.Lock()
+	h.sets = map[string]ExtSetting{}
+	var sets []ExtSetting
+	if h.store != nil {
+		if raw := h.store.kv("ext_settings"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &sets); err != nil {
+				log.Printf("ext: reload settings: %v", err)
+			}
+		}
+	}
+	cleaned := false
+	for _, x := range sets {
+		if x.ID == larkxID && x.Config != nil {
+			if _, ok := x.Config["rule_reaction"]; ok {
+				delete(x.Config, "rule_reaction")
+				cleaned = true
+			}
+		}
+		h.sets[x.ID] = x
+	}
+	if sp.kb != nil {
+		set, exists := h.sets[featureKB]
+		enabled := sp.kb.currentSettings().Enabled
+		if !exists || set.Enabled != enabled {
+			set.ID, set.Enabled = featureKB, enabled
+			h.sets[featureKB], cleaned = set, true
+		}
+	}
+	if cleaned && h.store != nil {
+		h.saveSetsLocked()
+	}
+	h.refreshLarkPendingLocked()
+	h.loadWechatAvatarLocked()
+	h.mu.Unlock()
+
+	h.loadMarketInstalled()
+	h.loadLarkBotViews()
+	h.loadBotAgents()
+	h.loadGitHubWebhook()
+}
+
 // Run starts the enabled extensions and keeps their housekeeping going.
 func (h *extHost) Run(ctx context.Context) {
 	h.resetUpdateJobs() // live jobs never survive a hub restart; the next sweep reconciles from installed packages

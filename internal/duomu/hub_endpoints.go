@@ -431,9 +431,23 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	if u := getDualHeader(r.Header, "X-Duomu-UI"); strings.HasPrefix(u, "http://127.0.0.1:") || strings.HasPrefix(u, "http://localhost:") {
 		m.ui = u
 	}
+	// Atomically verify active primary lease and attach the tunnel under
+	// haWriteMu.RLock so concurrent fencing/DisconnectAllRemotes can never miss
+	// a tunnel that passed initial admission before fencing completed.
+	s.haWriteMu.RLock()
+	if s.ha != nil && !s.ha.AcceptsBusinessWrites() {
+		s.haWriteMu.RUnlock()
+		sess.Close()
+		return
+	}
 	s.herdr.attach(m)
-	s.sup.nodeConnected(m.ID, m.Name, m.epoch, time.Now())
-	s.ext.wakeMachine(m.ID)
+	s.haWriteMu.RUnlock()
+	if s.sup != nil {
+		s.sup.nodeConnected(m.ID, m.Name, m.epoch, time.Now())
+	}
+	if s.ext != nil {
+		s.ext.wakeMachine(m.ID)
+	}
 	if m.sessionSearch {
 		go s.drainNodeSearchDeleteOutbox(m.ID)
 	}

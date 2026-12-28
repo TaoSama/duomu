@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const nodeHAHubsPath = "/api/node/ha/hubs"
@@ -54,10 +55,14 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 func (s *Server) setHARuntimeFactory(parent context.Context, fn func(context.Context)) {
 	s.haRuntimeMu.Lock()
 	defer s.haRuntimeMu.Unlock()
-	s.haRuntimeFactory = func(_ context.Context) {
+	s.haRuntimeFactory = func() (context.CancelFunc, <-chan struct{}) {
 		rctx, cancel := context.WithCancel(parent)
-		s.haRuntimeCancel = cancel
-		fn(rctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			fn(rctx)
+		}()
+		return cancel, done
 	}
 }
 
@@ -70,7 +75,7 @@ func (s *Server) startActiveRuntime() {
 	if s.haRuntimeCancel != nil || s.haRuntimeFactory == nil {
 		return
 	}
-	s.haRuntimeFactory(context.Background())
+	s.haRuntimeCancel, s.haRuntimeDone = s.haRuntimeFactory()
 }
 
 func (s *Server) stopActiveRuntime() {
@@ -79,10 +84,30 @@ func (s *Server) stopActiveRuntime() {
 	}
 	s.haRuntimeMu.Lock()
 	cancel := s.haRuntimeCancel
+	done := s.haRuntimeDone
 	s.haRuntimeCancel = nil
+	s.haRuntimeDone = nil
 	s.haRuntimeMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if s.ext != nil {
+		s.ext.mu.Lock()
+		runs := make([]*extRun, 0, len(s.ext.runs))
+		for _, r := range s.ext.runs {
+			runs = append(runs, r)
+		}
+		s.ext.runs = map[string]*extRun{}
+		s.ext.mu.Unlock()
+		for _, r := range runs {
+			r.stop(false)
+		}
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
 	}
 }
 
@@ -154,10 +179,7 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 		}
 		s.setSuper(newSup)
 		if s.ext != nil {
-			s.ext.sp = newSup
-			if s.ext.store != nil {
-				s.ext.store.db = newSup.db
-			}
+			s.ext.reloadFromDB(newSup)
 			newSup.wb.ext = s.ext
 		}
 		s.ha.mu.Lock()
@@ -191,7 +213,7 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 }
 
 // evalExistingOrCreateDir creates baseDir if needed and returns its
-// symlink-resolved physical path (to support symlinked HOME like /home -> /data00/home).
+// symlink-resolved physical path so symlinked system HOME directories work cleanly.
 func evalExistingOrCreateDir(baseDir string) (string, error) {
 	if strings.TrimSpace(baseDir) == "" {
 		return "", errors.New("empty directory")

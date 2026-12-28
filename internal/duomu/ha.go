@@ -41,6 +41,7 @@ type HAOptions struct {
 	PrimaryURL        string
 	AdvertiseURL      string
 	PeerToken         string
+	LeaseURL          string
 	AllowInsecureHTTP bool
 }
 
@@ -215,30 +216,36 @@ type HAStatusResponse struct {
 }
 
 type haManager struct {
-	mu                sync.RWMutex
-	syncCommitMu      sync.Mutex
-	srv               *Server
-	db                *sql.DB
-	dataDir           string
-	opts              HAOptions
-	cfg               HAConfig
-	configVersion     uint64
-	failover          HAFailoverState
-	role              string // "primary" | "standby" | "fenced"
-	peerTokenVal      string
-	standbySyncAt     time.Time
-	standbySyncBytes  int64
-	standbySnapPath   string
-	standbySnapSHA    string
-	standbySyncSeq    uint64
-	primarySyncSeq    uint64
-	primaryDownSince  time.Time
-	primaryLatencyMS  int64
-	nodeStats         map[string]nodeLatencyStat
-	httpClient        *http.Client
-	nowFn             func() time.Time
-	stepDelay         time.Duration
-	allowInsecureHTTP bool
+	mu                   sync.RWMutex
+	syncCommitMu         sync.Mutex
+	snapshotGenMu        sync.Mutex
+	srv                  *Server
+	db                   *sql.DB
+	dataDir              string
+	opts                 HAOptions
+	cfg                  HAConfig
+	configVersion        uint64
+	failover             HAFailoverState
+	role                 string // "primary" | "standby" | "fenced"
+	peerTokenVal         string
+	standbySyncAt        time.Time
+	standbySyncBytes     int64
+	standbySnapPath      string
+	standbySnapSHA       string
+	standbySnapEpoch     uint64
+	standbySyncSeq       uint64
+	primarySyncSeq       uint64
+	primaryDownSince     time.Time
+	primaryLatencyMS     int64
+	leaseExpiresAt       time.Time
+	needsBootArbitration bool
+	policyVersion        uint64
+	autoEligible         bool
+	nodeStats            map[string]nodeLatencyStat
+	httpClient           *http.Client
+	nowFn                func() time.Time
+	stepDelay            time.Duration
+	allowInsecureHTTP    bool
 }
 
 func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haManager {
@@ -274,7 +281,18 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 		allowInsecureHTTP: allowHTTP,
 	}
 	m.cfg = m.defaultConfig()
-	m.loadConfig()
+	hadDB := m.loadConfig()
+	hadLocal := m.loadLocalState()
+	// On startup/re-entry, require exclusive lease / peer arbitration before
+	// opening business writes whenever an external lease arbiter is configured
+	// OR a restarted primary has an active warm standby that may have promoted.
+	if m.role == "primary" {
+		if strings.TrimSpace(m.opts.LeaseURL) != "" {
+			m.needsBootArbitration = true
+		} else if (hadLocal || hadDB) && m.cfg.ActiveWarmID != "" {
+			m.needsBootArbitration = true
+		}
+	}
 	return m
 }
 
@@ -343,15 +361,16 @@ func (m *haManager) Role() string {
 	return m.role
 }
 
-// AcceptsBusinessWrites reports whether this Hub currently holds an unfenced
-// primary lease and may accept mutating business requests or node tunnels.
+// AcceptsBusinessWrites reports whether this Hub currently holds an unfenced,
+// arbitrated, unexpired primary lease and may accept mutating business requests
+// or node tunnels.
 func (m *haManager) AcceptsBusinessWrites() bool {
 	if m == nil {
 		return true
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.role != "primary" || m.cfg.Lease.Fenced {
+	if m.role != "primary" || m.cfg.Lease.Fenced || m.needsBootArbitration {
 		return false
 	}
 	if m.cfg.Pending != nil && m.cfg.Pending.Stage != "" && m.cfg.Pending.Stage != "committed" {
@@ -359,6 +378,11 @@ func (m *haManager) AcceptsBusinessWrites() bool {
 	}
 	if m.cfg.Lease.HolderID != "" && m.cfg.Lease.HolderID != "primary" {
 		return false
+	}
+	if strings.TrimSpace(m.opts.LeaseURL) != "" {
+		if m.leaseExpiresAt.IsZero() || !m.now().Before(m.leaseExpiresAt) {
+			return false
+		}
 	}
 	return true
 }
@@ -434,12 +458,16 @@ func (m *haManager) primaryURL() string {
 
 func (m *haManager) defaultConfig() HAConfig {
 	initRole := "primary"
+	grace := haDefaultGraceMin
 	if m.opts.Standby {
 		initRole = "standby"
+		// Standbys NEVER self-authorize automatic failover; grace_min &
+		// auto_eligible must be explicitly propagated from the active primary.
+		grace = 0
 	}
 	return HAConfig{
 		WarmStandbys:  []WarmStandby{},
-		GraceMin:      haDefaultGraceMin,
+		GraceMin:      grace,
 		ColdSchedule:  "daily",
 		ColdHistory:   map[string]ColdRecord{},
 		PersistedRole: initRole,
@@ -453,23 +481,27 @@ func (m *haManager) defaultConfig() HAConfig {
 	}
 }
 
-func (m *haManager) loadConfig() {
+func (m *haManager) loadConfig() bool {
 	if m.db == nil {
-		return
+		return false
 	}
 	var raw string
 	if err := m.db.QueryRow("SELECT v FROM kv WHERE k = ?", haConfigKVKey).Scan(&raw); err != nil || raw == "" {
-		return
+		return false
 	}
 	var cfg HAConfig
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return
+		return false
 	}
 	if cfg.WarmStandbys == nil {
 		cfg.WarmStandbys = []WarmStandby{}
 	}
 	if !isValidGraceMin(cfg.GraceMin) {
-		cfg.GraceMin = haDefaultGraceMin
+		if m.opts.Standby {
+			cfg.GraceMin = 0
+		} else {
+			cfg.GraceMin = haDefaultGraceMin
+		}
 	}
 	if cfg.ColdSchedule != "daily" && cfg.ColdSchedule != "weekly" {
 		cfg.ColdSchedule = "daily"
@@ -515,9 +547,15 @@ func (m *haManager) loadConfig() {
 			m.failover.State = "standby"
 		}
 	}
+	return true
 }
 
 func (m *haManager) saveConfigLocked() error {
+	// Always persist the local HA journal OUTSIDE herd.db first so a reverse
+	// snapshot install or crash can never lose this Hub's role or pending journal.
+	if err := m.saveLocalStateLocked(); err != nil {
+		return err
+	}
 	if m.db == nil {
 		return nil
 	}

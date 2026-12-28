@@ -138,7 +138,8 @@ type Server struct {
 	haWriteMu        sync.RWMutex
 	haRuntimeMu      sync.Mutex
 	haRuntimeCancel  context.CancelFunc
-	haRuntimeFactory func(context.Context)
+	haRuntimeDone    <-chan struct{}
+	haRuntimeFactory func() (context.CancelFunc, <-chan struct{})
 	coldCommitMu     sync.Mutex
 	nodeHubsMu       sync.RWMutex
 	nodeHubs         []string
@@ -633,6 +634,10 @@ func crossSite(r *http.Request) bool {
 func cors(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if crossSite(r) && strings.HasPrefix(r.URL.Path, "/api/") {
+			if r.Method == http.MethodOptions && (r.URL.Path == "/api/ha/outage-promote" || r.URL.Path == "/api/ha/probe") {
+				h.ServeHTTP(w, r)
+				return
+			}
 			hd := w.Header()
 			hd.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 			hd.Add("Vary", "Origin")

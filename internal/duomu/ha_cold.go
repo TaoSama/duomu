@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,16 +21,31 @@ import (
 	"time"
 )
 
-const haColdBundleFormat = "bundle-v1"
+const (
+	haColdBundleFormat        = "bundle-v1"
+	haColdGenerationsDirName  = "generations"
+	haColdCurrentPointerName  = "current.json"
+	haColdRetainedGenerations = 2
+)
 
-// ColdBackupManifest records the verified files committed in a cold backup set.
+// ColdBackupManifest records the verified files committed in an immutable
+// cold backup generation.
 type ColdBackupManifest struct {
-	Format      string   `json:"format"`
-	Primary     string   `json:"primary"`
-	CreatedAt   string   `json:"created_at"`
-	BundleBytes int64    `json:"bundle_bytes"`
-	BundleSHA   string   `json:"bundle_sha256"`
-	Files       []string `json:"files"`
+	Format      string            `json:"format"`
+	Generation  string            `json:"generation,omitempty"`
+	Primary     string            `json:"primary"`
+	CreatedAt   string            `json:"created_at"`
+	BundleBytes int64             `json:"bundle_bytes"`
+	BundleSHA   string            `json:"bundle_sha256"`
+	Files       []string          `json:"files"`
+	FileHashes  map[string]string `json:"file_hashes,omitempty"`
+}
+
+// coldCurrentPointer atomically selects the single published generation.
+type coldCurrentPointer struct {
+	Generation     string `json:"generation"`
+	ManifestSHA256 string `json:"manifest_sha256"`
+	CreatedAt      string `json:"created_at"`
 }
 
 // buildColdBackupBundle constructs a complete, self-contained, restorable tar.gz
@@ -178,9 +194,40 @@ func validateColdRelPath(raw string) (string, error) {
 	return "", fmt.Errorf("disallowed cold backup entry %q", raw)
 }
 
-// commitColdBackupOnNode validates, stages into an exclusive temp directory,
-// checks herd.db integrity, and atomically commits all files + manifest.json
-// inside <realHome>/.duomu-cold-backup/ with strict symlink rejection.
+func newColdGenerationID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("gen-%s-%s", time.Now().UTC().Format("20060102T150405.000000000Z"), hex.EncodeToString(b[:]))
+}
+
+func writeSyncedFile(fullPath string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func syncDir(dir string) {
+	if df, err := os.Open(dir); err == nil {
+		_ = df.Sync()
+		_ = df.Close()
+	}
+}
+
+// commitColdBackupOnNode validates, stages an entire new generation into an
+// isolated directory under <realHome>/.duomu-cold-backup/generations/, verifies
+// herd.db integrity and per-file hashes, publishes the generation directory, and
+// switches current.json atomically. A failed commit NEVER modifies or mixes
+// files from any previously committed generation.
 func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantSHA, primaryName string, data []byte) (ColdBackupManifest, string, error) {
 	if len(data) == 0 {
 		return ColdBackupManifest{}, "", errors.New("empty snapshot body")
@@ -198,126 +245,178 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 	if err != nil {
 		return ColdBackupManifest{}, "", err
 	}
-
-	// Backward compatibility: raw SQLite snapshot (legacy format)
-	if format != haColdBundleFormat {
-		if err := writeAtomicVerifiedFile(backupRoot, "herd.db", data, 0o600, func(tmpPath string) error {
-			return verifySQLiteQuickCheck(ctx, tmpPath)
-		}); err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-		manifest := ColdBackupManifest{
-			Format:      "sqlite-v1",
-			Primary:     primaryName,
-			CreatedAt:   time.Now().UTC().Format(time.RFC3339),
-			BundleBytes: int64(len(data)),
-			BundleSHA:   gotHex,
-			Files:       []string{"herd.db"},
-		}
-		mb, _ := json.MarshalIndent(manifest, "", "  ")
-		if err := writeAtomicVerifiedFile(backupRoot, "manifest.json", mb, 0o600, nil); err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-		return manifest, filepath.Join(backupRoot, "herd.db"), nil
-	}
-
-	// Bundle-v1: extract into an exclusive staging directory inside backupRoot.
-	stageDir, err := os.MkdirTemp(backupRoot, ".tmp-cold-stage-*")
+	gensDir, err := ensureNoSymlinkSubdir(backupRoot, haColdGenerationsDirName)
 	if err != nil {
 		return ColdBackupManifest{}, "", err
 	}
-	defer os.RemoveAll(stageDir)
 
-	gz, err := gzip.NewReader(bytes.NewReader(data))
+	stageDir, err := os.MkdirTemp(gensDir, ".tmp-gen-*")
 	if err != nil {
-		return ColdBackupManifest{}, "", fmt.Errorf("invalid cold bundle gzip: %w", err)
+		return ColdBackupManifest{}, "", err
 	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
+	cleanupStage := true
+	defer func() {
+		if cleanupStage {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
 
+	genID := newColdGenerationID()
+	fileHashes := map[string]string{}
 	var extracted []string
-	var hasDB bool
-	const maxBundleExtracted = 512 << 20
-	var totalBytes int64
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return ColdBackupManifest{}, "", fmt.Errorf("read cold bundle tar: %w", err)
-		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
-			return ColdBackupManifest{}, "", fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
-		}
-		rel, err := validateColdRelPath(hdr.Name)
-		if err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-		totalBytes += hdr.Size
-		if totalBytes > maxBundleExtracted {
-			return ColdBackupManifest{}, "", errors.New("cold bundle exceeds maximum allowed size")
-		}
-		content, err := io.ReadAll(io.LimitReader(tr, hdr.Size+1))
-		if err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-		dst := filepath.Join(stageDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-		if err := os.WriteFile(dst, content, 0o600); err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-		extracted = append(extracted, rel)
-		if rel == "herd.db" {
-			hasDB = true
-		}
-	}
-	if !hasDB {
-		return ColdBackupManifest{}, "", errors.New("cold bundle missing herd.db")
-	}
 
-	// Verify SQLite integrity on the staged herd.db before touching live backup files.
-	if err := verifySQLiteQuickCheck(ctx, filepath.Join(stageDir, "herd.db")); err != nil {
-		return ColdBackupManifest{}, "", err
+	if format != haColdBundleFormat {
+		// Backward compatibility: raw SQLite snapshot committed into its own isolated generation.
+		dbStage := filepath.Join(stageDir, "herd.db")
+		if err := writeSyncedFile(dbStage, data, 0o600); err != nil {
+			return ColdBackupManifest{}, "", err
+		}
+		if err := verifySQLiteQuickCheck(ctx, dbStage); err != nil {
+			return ColdBackupManifest{}, "", err
+		}
+		extracted = []string{"herd.db"}
+		fileHashes["herd.db"] = gotHex
+		format = "sqlite-v1"
+	} else {
+		gz, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return ColdBackupManifest{}, "", fmt.Errorf("invalid cold bundle gzip: %w", err)
+		}
+		defer gz.Close()
+		tr := tar.NewReader(gz)
+
+		const maxBundleExtracted = 512 << 20
+		var totalBytes int64
+		var hasDB bool
+		seen := map[string]bool{}
+		for {
+			hdr, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return ColdBackupManifest{}, "", fmt.Errorf("read cold bundle tar: %w", err)
+			}
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+				return ColdBackupManifest{}, "", fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
+			}
+			rel, err := validateColdRelPath(hdr.Name)
+			if err != nil {
+				return ColdBackupManifest{}, "", err
+			}
+			if seen[rel] {
+				return ColdBackupManifest{}, "", fmt.Errorf("duplicate cold bundle entry %q", rel)
+			}
+			seen[rel] = true
+			totalBytes += hdr.Size
+			if totalBytes > maxBundleExtracted {
+				return ColdBackupManifest{}, "", errors.New("cold bundle exceeds maximum allowed size")
+			}
+			content, err := io.ReadAll(io.LimitReader(tr, hdr.Size+1))
+			if err != nil {
+				return ColdBackupManifest{}, "", err
+			}
+			dst := filepath.Join(stageDir, filepath.FromSlash(rel))
+			if err := ensureRealDirChain(stageDir, filepath.Dir(dst)); err != nil {
+				return ColdBackupManifest{}, "", err
+			}
+			if err := writeSyncedFile(dst, content, 0o600); err != nil {
+				return ColdBackupManifest{}, "", err
+			}
+			fsum := sha256.Sum256(content)
+			fileHashes[rel] = hex.EncodeToString(fsum[:])
+			extracted = append(extracted, rel)
+			if rel == "herd.db" {
+				hasDB = true
+			}
+		}
+		if !hasDB {
+			return ColdBackupManifest{}, "", errors.New("cold bundle missing herd.db")
+		}
+		if err := verifySQLiteQuickCheck(ctx, filepath.Join(stageDir, "herd.db")); err != nil {
+			return ColdBackupManifest{}, "", err
+		}
 	}
 
 	sort.Strings(extracted)
-	for _, rel := range extracted {
-		src := filepath.Join(stageDir, filepath.FromSlash(rel))
-		dst := filepath.Join(backupRoot, filepath.FromSlash(rel))
-		parentDir := filepath.Dir(dst)
-		// Ensure every intermediate directory under backupRoot is a real dir (no symlinks).
-		if err := ensureRealDirChain(backupRoot, parentDir); err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-		b, err := os.ReadFile(src)
-		if err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-		var verify func(string) error
-		if rel == "herd.db" {
-			verify = func(p string) error { return verifySQLiteQuickCheck(ctx, p) }
-		}
-		if err := writeAtomicVerifiedFile(parentDir, filepath.Base(dst), b, 0o600, verify); err != nil {
-			return ColdBackupManifest{}, "", err
-		}
-	}
-
+	createdAt := time.Now().UTC().Format(time.RFC3339)
 	manifest := ColdBackupManifest{
-		Format:      haColdBundleFormat,
+		Format:      format,
+		Generation:  genID,
 		Primary:     primaryName,
-		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+		CreatedAt:   createdAt,
 		BundleBytes: int64(len(data)),
 		BundleSHA:   gotHex,
 		Files:       extracted,
+		FileHashes:  fileHashes,
 	}
-	mb, _ := json.MarshalIndent(manifest, "", "  ")
+	mb, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return ColdBackupManifest{}, "", err
+	}
+	if err := writeSyncedFile(filepath.Join(stageDir, "manifest.json"), mb, 0o600); err != nil {
+		return ColdBackupManifest{}, "", err
+	}
+	syncDir(stageDir)
+
+	// Publish immutable generation directory without touching any prior generation.
+	genDir := filepath.Join(gensDir, genID)
+	if err := os.Rename(stageDir, genDir); err != nil {
+		return ColdBackupManifest{}, "", err
+	}
+	cleanupStage = false
+	syncDir(gensDir)
+
+	// Atomically switch the single active pointer (current.json).
+	mSum := sha256.Sum256(mb)
+	ptr := coldCurrentPointer{
+		Generation:     genID,
+		ManifestSHA256: hex.EncodeToString(mSum[:]),
+		CreatedAt:      createdAt,
+	}
+	ptrBytes, err := json.MarshalIndent(ptr, "", "  ")
+	if err != nil {
+		return ColdBackupManifest{}, "", err
+	}
+	if err := writeAtomicVerifiedFile(backupRoot, haColdCurrentPointerName, ptrBytes, 0o600, nil); err != nil {
+		return ColdBackupManifest{}, "", err
+	}
+	// Mirror top-level manifest.json for operator visibility after pointer commit.
 	if err := writeAtomicVerifiedFile(backupRoot, "manifest.json", mb, 0o600, nil); err != nil {
 		return ColdBackupManifest{}, "", err
 	}
-	return manifest, filepath.Join(backupRoot, "herd.db"), nil
+	syncDir(backupRoot)
+
+	pruneOldColdGenerations(gensDir, genID, haColdRetainedGenerations)
+	return manifest, filepath.Join(genDir, "herd.db"), nil
+}
+
+func pruneOldColdGenerations(gensDir, currentGen string, keep int) {
+	if keep < 1 {
+		keep = 1
+	}
+	entries, err := os.ReadDir(gensDir)
+	if err != nil {
+		return
+	}
+	var gens []string
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || !strings.HasPrefix(name, "gen-") {
+			continue
+		}
+		gens = append(gens, name)
+	}
+	sort.Strings(gens)
+	if len(gens) <= keep {
+		return
+	}
+	for _, old := range gens[:len(gens)-keep] {
+		if old == currentGen {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(gensDir, old))
+	}
 }
 
 func ensureRealDirChain(root, targetDir string) error {
@@ -345,8 +444,16 @@ func ensureRealDirChain(root, targetDir string) error {
 	return nil
 }
 
-// RestoreColdBackupDir restores a verified cold backup directory into a fresh
-// target DUOMU_HOME without modifying the original backup directory.
+func validateColdGenID(gen string) error {
+	if !strings.HasPrefix(gen, "gen-") || strings.ContainsAny(gen, `/\`) || strings.Contains(gen, "..") {
+		return fmt.Errorf("invalid cold backup generation %q", gen)
+	}
+	return nil
+}
+
+// RestoreColdBackupDir restores the single atomically-pointed cold backup
+// generation into a fresh target DUOMU_HOME, verifying manifest hash, every
+// file's SHA-256 checksum, and SQLite quick_check without modifying the backup.
 func RestoreColdBackupDir(backupDir, targetDataDir string) (ColdBackupManifest, error) {
 	realBackup, err := evalExistingOrCreateDir(backupDir)
 	if err != nil {
@@ -356,9 +463,38 @@ func RestoreColdBackupDir(backupDir, targetDataDir string) (ColdBackupManifest, 
 	if err != nil {
 		return ColdBackupManifest{}, err
 	}
-	mb, err := os.ReadFile(filepath.Join(realBackup, "manifest.json"))
+
+	sourceDir := realBackup
+	var wantManifestSHA string
+	if ptrBytes, err := os.ReadFile(filepath.Join(realBackup, haColdCurrentPointerName)); err == nil && len(ptrBytes) > 0 {
+		var ptr coldCurrentPointer
+		if err := json.Unmarshal(ptrBytes, &ptr); err != nil {
+			return ColdBackupManifest{}, fmt.Errorf("parse cold pointer: %w", err)
+		}
+		if err := validateColdGenID(ptr.Generation); err != nil {
+			return ColdBackupManifest{}, err
+		}
+		gensDir, err := ensureNoSymlinkSubdir(realBackup, haColdGenerationsDirName)
+		if err != nil {
+			return ColdBackupManifest{}, err
+		}
+		genDir, err := ensureNoSymlinkSubdir(gensDir, ptr.Generation)
+		if err != nil {
+			return ColdBackupManifest{}, err
+		}
+		sourceDir = genDir
+		wantManifestSHA = strings.TrimSpace(ptr.ManifestSHA256)
+	}
+
+	mb, err := os.ReadFile(filepath.Join(sourceDir, "manifest.json"))
 	if err != nil {
 		return ColdBackupManifest{}, fmt.Errorf("read cold manifest: %w", err)
+	}
+	if wantManifestSHA != "" {
+		gotMSum := sha256.Sum256(mb)
+		if !strings.EqualFold(hex.EncodeToString(gotMSum[:]), wantManifestSHA) {
+			return ColdBackupManifest{}, errors.New("cold generation manifest checksum mismatch")
+		}
 	}
 	var manifest ColdBackupManifest
 	if err := json.Unmarshal(mb, &manifest); err != nil {
@@ -367,17 +503,32 @@ func RestoreColdBackupDir(backupDir, targetDataDir string) (ColdBackupManifest, 
 	if len(manifest.Files) == 0 {
 		return ColdBackupManifest{}, errors.New("cold manifest has no files")
 	}
+
+	// Stage restoration atomically before finalizing files in targetDataDir.
 	for _, raw := range manifest.Files {
 		rel, err := validateColdRelPath(raw)
 		if err != nil {
 			return ColdBackupManifest{}, err
 		}
-		src := filepath.Join(realBackup, filepath.FromSlash(rel))
+		src := filepath.Join(sourceDir, filepath.FromSlash(rel))
+		if fi, err := os.Lstat(src); err != nil || !fi.Mode().IsRegular() {
+			return ColdBackupManifest{}, fmt.Errorf("cold backup source %q invalid or missing", rel)
+		}
+		content, err := os.ReadFile(src)
+		if err != nil {
+			return ColdBackupManifest{}, err
+		}
+		if wantHash, ok := manifest.FileHashes[rel]; ok && wantHash != "" {
+			gotHash := sha256.Sum256(content)
+			if !strings.EqualFold(hex.EncodeToString(gotHash[:]), wantHash) {
+				return ColdBackupManifest{}, fmt.Errorf("cold backup file %q checksum mismatch", rel)
+			}
+		}
 		dst := filepath.Join(realTarget, filepath.FromSlash(rel))
 		if err := ensureRealDirChain(realTarget, filepath.Dir(dst)); err != nil {
 			return ColdBackupManifest{}, err
 		}
-		if err := copyFileNoSymlink(src, dst, 0o600); err != nil {
+		if err := writeAtomicVerifiedFile(filepath.Dir(dst), filepath.Base(dst), content, 0o600, nil); err != nil {
 			return ColdBackupManifest{}, err
 		}
 	}
