@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
+
+function loadI18n() {
+  const ctx = { window: {}, globalThis: {} };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  for (const name of ["i18n.js", "i18n-core.js", "i18n-settings.js", "i18n-ha.js"]) {
+    vm.runInNewContext(readFileSync(path.join(root, "web", name), "utf8"), ctx);
+  }
+  return ctx.DuomuI18n;
+}
+
+test("every t(...) key referenced in web/app-ha.js exists in DuomuI18n dictionary", () => {
+  const i18n = loadI18n();
+  const src = readFileSync(path.join(root, "web/app-ha.js"), "utf8");
+  const keys = [...src.matchAll(/\bt\("([a-zA-Z0-9_.-]+)"/g)].map((m) => m[1]);
+  assert.ok(keys.length >= 60);
+  for (const k of new Set(keys)) {
+    assert.equal(i18n.has(k), true, `missing i18n key referenced in app-ha.js: ${k}`);
+  }
+});
+
+test("HA i18n dictionary provides complete zh/en parity with zero Chinese chars in EN", () => {
+  const i18n = loadI18n();
+  const src = readFileSync(path.join(root, "web/i18n-ha.js"), "utf8");
+  const keyMatches = [...src.matchAll(/"(ha\.[^"]+)":/g)].map((m) => m[1]);
+  assert.ok(keyMatches.length >= 60, `expected >= 60 HA i18n keys, got ${keyMatches.length}`);
+
+  i18n.setLang("en", { persist: false });
+  for (const key of new Set(keyMatches)) {
+    const val = i18n.t(key, {
+      n: 2, sec: 3, min: 10, ms: 48, days: 3, hm: "12:00", size: "241 MB",
+      name: "standby-a", from: "hub-a", to: "standby-a", host: "hub.example.com",
+      primary: "hub-a", standby: "standby-a", ver: "v0.2.42", step: "1",
+      dir: "~/.duomu-cold-backup", when: "today 12:00", machine: "macbook",
+      free: "186", err: "timeout",
+    });
+    assert.notEqual(val, key, `missing EN translation for ${key}`);
+    assert.equal(/[\u4e00-\u9fff]/.test(val), false, `EN translation for ${key} leaked CJK: ${val}`);
+  }
+
+  i18n.setLang("zh", { persist: false });
+  for (const key of new Set(keyMatches)) {
+    const val = i18n.t(key, {
+      n: 2, sec: 3, min: 10, ms: 48, days: 3, hm: "12:00", size: "241 MB",
+      name: "standby-a", from: "hub-a", to: "standby-a", host: "hub.example.com",
+      primary: "hub-a", standby: "standby-a", ver: "v0.2.42", step: "1",
+      dir: "~/.duomu-cold-backup", when: "今天 12:00", machine: "macbook",
+      free: "186", err: "timeout",
+    });
+    assert.notEqual(val, key, `missing ZH translation for ${key}`);
+  }
+});
+
+test("index.html includes HA static assets for automatic SW shell precaching", () => {
+  const html = readFileSync(path.join(root, "web/index.html"), "utf8");
+  assert.match(html, /href="\/app-ha\.css"/);
+  assert.match(html, /src="\/i18n-ha\.js"/);
+  assert.match(html, /src="\/app-ha\.js"/);
+});
+
+test("app-pickers.js assigns #pick-pop and clears DOM on closePick and language change (R2 P2)", () => {
+  const src = readFileSync(path.join(root, "web/app-pickers.js"), "utf8");
+  assert.match(src, /pickPop\.id\s*=\s*"pick-pop"/);
+  assert.match(src, /function closePick\([^)]*\)[\s\S]*?pickPop\.innerHTML\s*=\s*""/);
+  assert.match(src, /DuomuI18n\?\.onChange\?\.\(\(\)\s*=>\s*\{[\s\S]*?pickPop\.innerHTML\s*=\s*""/);
+});
+
+test("app-ha.js sanitizes standby startup command template with <STANDBY_TOKEN>", () => {
+  const src = readFileSync(path.join(root, "web/app-ha.js"), "utf8");
+  assert.match(src, /--token <STANDBY_TOKEN>/);
+  assert.match(src, /https:\/\/standby\.example\.com/);
+});

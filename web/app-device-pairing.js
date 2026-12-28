@@ -45,6 +45,7 @@ duomuApp.register(function* (shared) {
     const seq = ++devSeq, tab = shared.devTab, body = (0, shared.$)("#devices-body");
     const listing = deviceList();
     const code = tab === "connect" ? browserCode() : null;
+    if (tab === "connect" && typeof shared.loadHAStatus === "function") void shared.loadHAStatus();
     if (tab === "machines" && Date.now() - shared.sysmAt > 9000 && document.visibilityState !== "hidden" && typeof shared.pollSummary === "function") {
       void (0, shared.pollSummary)(() => (shared.lastDevices
         ? ["", ...shared.lastDevices.devices.filter((d) => d.kind === "machine" && d.online).map((d) => d.id)]
@@ -69,7 +70,7 @@ duomuApp.register(function* (shared) {
     }
     const draw = () => {
       if (!current()) return;
-      const keepOpen = (shared.pickOpen && shared.pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub");
+      const keepOpen = (shared.pickOpen && shared.pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub") || (typeof shared.isHaFormActive === "function" && shared.isHaFormActive());
       if (keepOpen) return;
       const typed = [...document.querySelectorAll("#add-hub input")].map((i) => i.value);
       (0, shared.drawDevicesBody)(body, shared.DEV_VIEW[tab](r), r);

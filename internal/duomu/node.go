@@ -37,10 +37,28 @@ import (
 //	          directories, launching agents
 //	"ext"   — an extension that runs here (ext_proc.go)
 type nodeConfig struct {
-	Hub   string `json:"hub"`
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Token string `json:"token"`
+	Hub   string   `json:"hub"`
+	Hubs  []string `json:"hubs,omitempty"`
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Token string   `json:"token"`
+}
+
+func (c nodeConfig) hubCandidates() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		u := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	add(c.Hub)
+	for _, h := range c.Hubs {
+		add(h)
+	}
+	return out
 }
 
 func nodeConfigPath() string { return filepath.Join(collieDir(), "node.json") }
@@ -149,6 +167,8 @@ func runNode(args []string) {
 	srv.sysmon.enableMemSnapshots(collieDir(), "node")
 	defer clearServiceReady(dir, "node")
 	backoff := time.Second
+	hubs := cfg.hubCandidates()
+	hubIdx := 0
 	connected := func() {
 		markServiceReady(dir, "node")
 		if reportService != nil {
@@ -168,13 +188,17 @@ func runNode(args []string) {
 		if wasPaused {
 			backoff = time.Second
 		}
+		attemptCfg := cfg
+		if len(hubs) > 0 {
+			attemptCfg.Hub = hubs[hubIdx%len(hubs)]
+		}
 		start := time.Now()
-		err := nodeSessionForServer(ctx, cfg, *name, home, bin, *sock, srv, api, connected)
+		err := nodeSessionForServer(ctx, attemptCfg, *name, home, bin, *sock, srv, api, connected)
 		srv.kbRuntimeNode.pause()
 		if errors.Is(err, errRevoked) {
 			publishNodeUI("", "")
 			srv.previews.close()
-			fmt.Fprintln(os.Stderr, "hub 拒绝了这台电脑（可能已在设备列表里移除）。重新配对：duomu node --hub", cfg.Hub, "--code <新配对码>")
+			fmt.Fprintln(os.Stderr, "hub 拒绝了这台电脑（可能已在设备列表里移除）。重新配对：duomu node --hub", attemptCfg.Hub, "--code <新配对码>")
 			os.Exit(1)
 		}
 		if ctx.Err() != nil {
@@ -182,6 +206,9 @@ func runNode(args []string) {
 		}
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
+			hubIdx = 0
+		} else if len(hubs) > 1 {
+			hubIdx = (hubIdx + 1) % len(hubs)
 		}
 		if nodeDialPaused(ctx) {
 			log.Printf("hub 连接断开：%v", err)

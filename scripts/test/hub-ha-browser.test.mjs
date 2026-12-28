@@ -1,0 +1,296 @@
+// Headless Chromium E2E regressions for Hub HA (Primary/Warm Standby + Cold Backup):
+// - 3-section bottom-left connection popover with explicit dividers, preserving Version & Update Note
+// - Single-Hub compatibility (collapses Standby section + divider in popover, keeps Warm & Cold pickers in Connect)
+// - Devices -> Connect Warm Standby add/probe/cancel/block-on-fail/edit/delete & sanitized start command
+// - Hard isolation: Warm Standby VPS never leaks into working machines or Cold Backup candidates
+// - Cold Backup daily/weekly toggle preserves historical last_ok_at & dynamically recomputes overdue
+// - R1 P2-2: Health check preserves keyboard focus inside popover
+// - R2 P2: Switching to EN leaves 0 CJK chars across the entire DOM including hidden #pick-pop
+// - Design System: 1440 desktop 32-34px controls, 1024 coarse pointer >=44px & 16px inputs,
+//   720 foldable, 390 mobile bottom drawer & form >=44px & 0 horizontal overflow, light/dark themes
+// - Outage recovery shell with 4-step out-of-band cold start guide
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+const require = createRequire(import.meta.url);
+const demo = "http://collie-test.local/";
+
+let browser;
+before(async () => {
+  assert.ok(playwright, "Run scripts/check.sh or set COLLIE_TEST_PLAYWRIGHT");
+  const { chromium } = require(playwright);
+  const options = { headless: true, args: ["--no-sandbox"] };
+  if (process.env.COLLIE_TEST_CHROMIUM) options.executablePath = process.env.COLLIE_TEST_CHROMIUM;
+  browser = await chromium.launch(options);
+});
+after(async () => { await browser?.close(); });
+
+async function open(t, { width = 1440, height = 900, mobile = false, coarse = false, lang = "zh", theme = "light" }, path) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    hasTouch: mobile || coarse,
+    isMobile: mobile,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+    colorScheme: theme,
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  await context.addInitScript(({ th, lg }) => {
+    localStorage.setItem("duomu.theme", JSON.stringify(th));
+    localStorage.removeItem("duomu.skin");
+    localStorage.setItem("duomu.lang", JSON.stringify(lg));
+  }, { th: theme, lg: lang });
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  page.on("pageerror", (err) => errors.push(err.message));
+  if (coarse && !mobile) {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "pointer", value: "coarse" }],
+    });
+  }
+  await page.goto(demo + path, { waitUntil: "networkidle" });
+  t.after(() => assert.deepEqual(errors, [], "page errors"));
+  return page;
+}
+
+test("3-section bottom-left popover, update note sibling, focus retention on health check, and single-Hub collapse", async (t) => {
+  // HA mode + update note visible
+  const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
+  await page.locator("#ha-connect-card").waitFor({ state: "visible" });
+  await page.locator("#update-note").waitFor({ state: "visible" });
+
+  // Open bottom-left connection popover
+  await page.locator("#nav-devices").click();
+  await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+
+  const popInfo = await page.evaluate(() => {
+    const pop = document.querySelector("#ha-pop");
+    const sections = pop.querySelectorAll(".ha-pop-sec").length;
+    const dividers = pop.querySelectorAll(".ha-pop-divider").length;
+    const updateBtn = document.querySelector("#update-note");
+    const navDev = document.querySelector("#nav-devices");
+    const btns = [...pop.querySelectorAll("button.btn, button.icon-btn")]
+      .filter((b) => b.getClientRects().length > 0)
+      .map((b) => Math.round(b.getBoundingClientRect().height));
+    return {
+      sections,
+      dividers,
+      siblingUpdate: updateBtn && updateBtn.tagName === "BUTTON" && updateBtn.parentElement === navDev.parentElement && !navDev.contains(updateBtn),
+      hasStandby: pop.textContent.includes("standby-east"),
+      hasWorking: pop.textContent.includes("macbook") && pop.textContent.includes("studio"),
+      btns,
+    };
+  });
+  assert.equal(popInfo.sections, 3, "HA mode popover shows 3 sections (Primary / Standby / Working machines)");
+  assert.equal(popInfo.dividers, 2, "HA mode popover shows 2 explicit dividers");
+  assert.equal(popInfo.siblingUpdate, true, "#update-note is an independent sibling button next to #nav-devices");
+  assert.equal(popInfo.hasStandby, true);
+  assert.equal(popInfo.hasWorking, true);
+  assert.ok(popInfo.btns.every((h) => h >= 28 && h <= 34), `desktop popover buttons stay 28-34px (${popInfo.btns})`);
+
+  // R1 P2-2: Focus stays on health-check button after clicking it
+  const hcBtn = page.locator('#ha-pop [data-ha-act="health-check"]');
+  await hcBtn.focus();
+  await hcBtn.click();
+  await page.waitForTimeout(150);
+  const activeAct = await page.evaluate(() => document.activeElement?.getAttribute("data-ha-act"));
+  assert.equal(activeAct, "health-check", "health check must preserve keyboard focus on its button");
+
+  // Single-Hub mode: collapses Standby section + its divider in popover, keeps Warm & Cold pickers in Connect
+  const singlePage = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=single&clean#/devices/connect");
+  await singlePage.locator("#ha-connect-card").waitFor({ state: "visible" });
+  assert.equal(await singlePage.locator("#ha-warm-row .pick").isVisible(), true, "single-Hub keeps Warm picker in Connect");
+  assert.equal(await singlePage.locator("#ha-cold-row .pick").isVisible(), true, "single-Hub keeps Cold picker in Connect");
+  await singlePage.locator("#nav-devices").click();
+  await singlePage.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+  const singlePop = await singlePage.evaluate(() => ({
+    sections: document.querySelectorAll("#ha-pop .ha-pop-sec").length,
+    dividers: document.querySelectorAll("#ha-pop .ha-pop-divider").length,
+  }));
+  assert.equal(singlePop.sections, 2, "single-Hub popover collapses Standby section (2 sections remain)");
+  assert.equal(singlePop.dividers, 1, "single-Hub popover shows 1 divider");
+});
+
+test("Warm add/probe cancellation/failure blocking, Cold schedule history preservation, and hard isolation", async (t) => {
+  const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=overdue&clean#/devices/connect");
+  await page.locator("#ha-connect-card").waitFor({ state: "visible" });
+
+  // Verify Cold Backup picker lists ONLY working machines (no warm standby VPS)
+  await page.locator("#ha-cold-row .pick").click();
+  await page.locator("#pick-pop:not([hidden])").waitFor({ state: "visible" });
+  const coldOpts = await page.locator("#pick-pop .po").allTextContents();
+  assert.equal(coldOpts.some((s) => s.includes("standby-east") || s.includes("standby-west")), false, "Warm Standby VPS must NEVER appear in Cold Backup picker");
+  assert.equal(coldOpts.some((s) => s.includes("macbook")), true);
+  assert.equal(coldOpts.some((s) => s.includes("studio")), true);
+  await page.keyboard.press("Escape");
+
+  // Cold Backup: studio is 72h old -> overdue under daily; switching to weekly preserves last_ok_at and clears overdue
+  const beforeOverdue = await page.locator("#ha-cold-last-status").textContent();
+  assert.ok(beforeOverdue.includes("已逾周期"), `72h snapshot under daily must show overdue (got ${beforeOverdue})`);
+  await page.locator('[data-ha-cold-sched="weekly"]').click();
+  await page.waitForTimeout(100);
+  const afterWeekly = await page.locator("#ha-cold-last-status").textContent();
+  assert.equal(afterWeekly.includes("已逾周期"), false, `switching to weekly must clear overdue (got ${afterWeekly})`);
+  assert.equal(afterWeekly.includes("尚未备份"), false, `switching to weekly must preserve historical last_ok_at (got ${afterWeekly})`);
+  await page.locator('[data-ha-cold-sched="daily"]').click();
+  await page.waitForTimeout(100);
+  assert.ok((await page.locator("#ha-cold-last-status").textContent()).includes("已逾周期"), "switching back to daily recomputes overdue");
+
+  // Warm Standby: open inline "+ 添加温备" form
+  await page.locator("#ha-add-warm-btn").click();
+  await page.locator("#ha-warm-form").waitFor({ state: "visible" });
+
+  // R1 P1-1: Start a slow probe, immediately edit URL while in-flight -> stale probe must NOT mark reachable
+  await page.fill("#warm-form-name", "standby-north");
+  await page.fill("#warm-form-url", "https://slow-probe.example.com");
+  await page.locator("#warm-probe-btn").click();
+  await page.waitForTimeout(60);
+  await page.fill("#warm-form-url", "https://unreachable.example.com");
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator("#warm-probe-res.ok").count(), 0, "editing URL mid-probe must NOT show stale reachable result");
+
+  // Unreachable probe blocks save (form stays open, standby not added)
+  await page.locator("#warm-probe-btn").click();
+  await page.locator("#warm-probe-res.bad").waitFor({ state: "visible" });
+  await page.locator("#warm-save-btn").click();
+  await page.waitForTimeout(120);
+  assert.equal(await page.locator("#ha-warm-form").isVisible(), true, "unreachable standby must block Save and keep form open");
+
+  // Reachable probe enables Save, live sanitized command template never shows a real token
+  await page.fill("#warm-form-url", "https://standby-north.example.com");
+  const cmdText = await page.locator("#warm-cmd-text").textContent();
+  assert.ok(cmdText.includes("--advertise https://standby-north.example.com --token <STANDBY_TOKEN>"));
+  await page.locator("#warm-probe-btn").click();
+  await page.locator("#warm-probe-res.ok").waitFor({ state: "visible" });
+  await page.locator("#warm-save-btn").click();
+  await page.locator("#ha-warm-form").waitFor({ state: "hidden" });
+  assert.ok((await page.locator("#ha-warm-row .pick").textContent()).includes("standby-north"));
+
+  // Drill failover uses native confirm dialog with coral paw / danger button, then transitions to standby & failback works
+  await page.locator('[data-ha-act="ask-drill"]').click();
+  await page.locator("#ask[open]").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ask-ok.warn").isVisible(), true, "drill confirm uses native danger (.warn) button");
+  await page.locator("#ask-ok").click();
+  await page.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  assert.ok((await page.locator("#dev-top-alert").textContent()).includes("standby-north"));
+
+  // Failback returns to primary
+  await page.locator('#dev-top-alert [data-ha-act="ask-failback"]').click();
+  await page.locator("#ask[open]").waitFor({ state: "visible" });
+  await page.locator("#ask-ok").click();
+  await page.locator("#dev-top-alert").waitFor({ state: "hidden" });
+});
+
+test("R2 P2: Switching ZH -> EN leaves 0 CJK chars across entire DOM including hidden #pick-pop", async (t) => {
+  const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "dark" }, "?clean#/devices/connect");
+  await page.locator("#ha-connect-card").waitFor({ state: "visible" });
+
+  // Open & close a picker in ZH so #pick-pop was populated with Chinese text
+  await page.locator("#ha-warm-row .pick").click();
+  await page.locator("#pick-pop:not([hidden])").waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
+
+  // Switch language to EN at runtime via DuomuI18n.setLang("en")
+  await page.evaluate(() => { globalThis.DuomuI18n.setLang("en", { persist: false }); });
+  await page.waitForTimeout(150);
+
+  // Also open popover and warm add form in EN to check every rendered surface
+  await page.locator("#nav-devices").click();
+  await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+  const domAudit = await page.evaluate(() => {
+    const pickPopText = document.querySelector("#pick-pop")?.textContent || "";
+    const haCardText = document.querySelector("#ha-connect-card")?.textContent || "";
+    const haPopText = document.querySelector("#ha-pop")?.textContent || "";
+    const topAlertText = document.querySelector("#dev-top-alert")?.textContent || "";
+    const cjk = /[\u4e00-\u9fff]/;
+    return {
+      pickPopCJK: cjk.test(pickPopText),
+      haCardCJK: cjk.test(haCardText),
+      haPopCJK: cjk.test(haPopText),
+      topAlertCJK: cjk.test(topAlertText),
+      pickPopLen: pickPopText.length,
+    };
+  });
+  assert.equal(domAudit.pickPopCJK, false, "hidden #pick-pop must have 0 CJK chars after EN switch");
+  assert.equal(domAudit.pickPopLen, 0, "closed #pick-pop must be emptied");
+  assert.equal(domAudit.haCardCJK, false, "HA card must have 0 CJK chars in EN");
+  assert.equal(domAudit.haPopCJK, false, "HA popover must have 0 CJK chars in EN");
+  assert.equal(domAudit.topAlertCJK, false, "HA top alert must have 0 CJK chars in EN");
+});
+
+test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mobile drawer & form, plus outage recovery shell", async (t) => {
+  // 1. 1440 desktop fine pointer: controls 32-34px
+  const p1440 = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?clean#/devices/connect");
+  await p1440.locator("#ha-connect-card").waitFor({ state: "visible" });
+  const m1440 = await p1440.evaluate(() => {
+    const pickH = Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height);
+    const btnH = Math.round(document.querySelector('#ha-connect-card [data-ha-act="ask-drill"]').getBoundingClientRect().height);
+    return { pickH, btnH, overflowX: document.documentElement.scrollWidth > window.innerWidth };
+  });
+  assert.equal(m1440.overflowX, false);
+  assert.ok(m1440.pickH >= 32 && m1440.pickH <= 34, `1440 desktop picker height 32-34px (got ${m1440.pickH})`);
+  assert.ok(m1440.btnH >= 32 && m1440.btnH <= 34, `1440 desktop button height 32-34px (got ${m1440.btnH})`);
+
+  // 2. 1024 coarse pointer (iPad): touch targets >=44px & input font-size >=16px
+  const p1024 = await open(t, { width: 1024, height: 900, coarse: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
+  await p1024.locator("#ha-connect-card").waitFor({ state: "visible" });
+  await p1024.locator("#ha-add-warm-btn").click();
+  await p1024.locator("#ha-warm-form").waitFor({ state: "visible" });
+  const m1024 = await p1024.evaluate(() => ({
+    pickH: Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height),
+    inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
+    inputH: Math.round(document.querySelector("#warm-form-url").getBoundingClientRect().height),
+    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+  assert.equal(m1024.overflowX, false);
+  assert.ok(m1024.pickH >= 44, `1024 coarse picker height >=44px (got ${m1024.pickH})`);
+  assert.ok(m1024.inputH >= 44, `1024 coarse input height >=44px (got ${m1024.inputH})`);
+  assert.ok(m1024.inputFS >= 16, `1024 coarse input font-size >=16px (got ${m1024.inputFS})`);
+
+  // 3. 720 foldable: zero horizontal overflow
+  const p720 = await open(t, { width: 720, height: 900, lang: "en", theme: "dark" }, "?clean#/devices/connect");
+  await p720.locator("#ha-connect-card").waitFor({ state: "visible" });
+  assert.equal(await p720.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "720 foldable zero horizontal overflow");
+
+  // 4. 390 mobile: bottom drawer + warm form >=44px & 16px input & zero overflow
+  const p390 = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
+  await p390.locator("#ha-connect-card").waitFor({ state: "visible" });
+  await p390.locator("#ha-add-warm-btn").click();
+  await p390.locator("#ha-warm-form").waitFor({ state: "visible" });
+  const m390 = await p390.evaluate(() => ({
+    pickH: Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height),
+    inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
+    saveH: Math.round(document.querySelector("#warm-save-btn").getBoundingClientRect().height),
+    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+  assert.equal(m390.overflowX, false, "390 mobile zero horizontal overflow");
+  assert.ok(m390.pickH >= 44, `390 mobile picker >=44px (got ${m390.pickH})`);
+  assert.ok(m390.saveH >= 44, `390 mobile save button >=44px (got ${m390.saveH})`);
+  assert.ok(m390.inputFS >= 16, `390 mobile input font-size >=16px (got ${m390.inputFS})`);
+
+  // 5. Outage recovery shell (4-step out-of-band cold start guide)
+  const pOutage = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=outage&clean#/devices/connect");
+  await pOutage.locator("#ha-recovery-shell:not([hidden])").waitFor({ state: "visible" });
+  const outageInfo = await pOutage.evaluate(() => {
+    const shell = document.querySelector("#ha-recovery-shell");
+    const coldGuide = shell.querySelector("#ha-rec-cold-guide");
+    if (coldGuide) coldGuide.open = true;
+    const steps = shell.querySelectorAll("#ha-rec-cold-guide ol li").length;
+    return {
+      visible: !shell.hidden,
+      hasGrace: shell.textContent.includes("10"),
+      steps,
+    };
+  });
+  assert.equal(outageInfo.visible, true, "outage recovery shell is visible");
+  assert.equal(outageInfo.steps, 4, `outage recovery shell lists 4-step out-of-band cold guide (got ${outageInfo.steps})`);
+});

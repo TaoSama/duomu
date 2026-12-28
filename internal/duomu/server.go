@@ -30,6 +30,7 @@ type Server struct {
 	web             fs.FS
 	webBuildCache   webBuildCache
 	sup             *Super
+	ha              *haManager // hub only: warm/cold HA failover & latency aggregation
 	kbOwnerEngine   *kbEngine
 	kbSourceHost    *Server
 	kbRemoteSources *kbRemoteSources
@@ -162,6 +163,7 @@ func (s *Server) Routes() http.Handler {
 	}
 	s.pushRoutes(mux)
 	s.hubRoutes(mux)
+	s.haRoutes(mux)
 	h := securityHeaders(compress(cors(mux)))
 	preview := securityHeaders(compress(http.HandlerFunc(s.servePreview)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -283,6 +285,8 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeSessionSearchPath, s.nodeSearchSessions)
 	mux.HandleFunc("POST "+nodeSessionSearchDeletePath, s.nodeSearchSessionsDelete)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
+	mux.HandleFunc("GET "+nodePingPath, s.nodePing)
+	mux.HandleFunc("POST "+nodeHAColdSnapshotPath, s.nodeHAColdSnapshot)
 	if s.kbRuntimeNode != nil {
 		mux.HandleFunc(kbOwnerPath, s.kbRuntimeNode.serveNode)
 	}

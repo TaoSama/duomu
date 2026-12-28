@@ -4012,6 +4012,169 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (/^\/api\/sessions\/[^/]+\/(rename|archive|unarchive)$/.test(p)) return json({ ok: true });
     if (p === "/api/hubs") return json({ hubs: [] });
+    if (p.startsWith("/api/ha/")) {
+      const haModeParam = new URLSearchParams(location.search).get("ha") || "";
+      if (!window.__duomuDemoHA) {
+        const isSingle = haModeParam === "single";
+        const isLagging = haModeParam === "lagging";
+        const isStandby = haModeParam === "standby";
+        const isOverdue = haModeParam === "overdue";
+        const latestVer = haModeParam === "update" ? "v0.2.42" : "v0.2.41";
+        window.__duomuDemoHA = {
+          role: isStandby ? "fenced" : "primary",
+          primary: { name: "hub-primary", url: "https://hub.example.com", host: "hub.example.com", online: !isStandby, latency_ms: 48, version: "v0.2.41", latest: latestVer },
+          warm_standbys: isSingle ? [] : [
+            { id: "ws-east", name: "standby-east", url: "https://standby-east.example.com", reachable: true, latency_ms: 55, sync_lag_sec: isLagging ? 18 : 2, last_sync_at: ago(isLagging ? 0.3 : 0.03), last_probe_at: ago(0) },
+            { id: "ws-west", name: "standby-west", url: "https://standby-west.example.com", reachable: true, latency_ms: 68, sync_lag_sec: 4, last_sync_at: ago(0.07), last_probe_at: ago(0) },
+          ],
+          active_warm_id: isSingle ? "" : "ws-east",
+          grace_min: 10,
+          lease: isStandby
+            ? { epoch: 15, holder: "standby-east", holder_id: "ws-east", holder_url: "https://standby-east.example.com" }
+            : { epoch: 14, holder: "hub-primary", holder_id: "primary", holder_url: "https://hub.example.com" },
+          failover: isStandby ? { state: "standby", action: "drill", step: 4 } : { state: "idle" },
+          cold_machine_id: isSingle ? "" : (isOverdue ? "studio" : "macbook"),
+          cold_schedule: "daily",
+          cold_history: {
+            macbook: { last_ok_at: new Date(Date.now() - 4 * 3600_000).toISOString(), size_bytes: 241 * 1024 * 1024, path: "~/.duomu-cold-backup/herd.db" },
+            studio: { last_ok_at: new Date(Date.now() - 72 * 3600_000).toISOString(), size_bytes: 241 * 1024 * 1024, path: "~/.duomu-cold-backup/herd.db" },
+          },
+          machines: [
+            { id: "macbook", name: "macbook", os: "darwin/arm64", online: true, latency_ms: 28, free_gb: 186, version: "v0.2.41" },
+            { id: "studio", name: "studio", os: "darwin/arm64", online: false, latency_ms: 0, free_gb: 412, version: "v0.2.41" },
+          ],
+        };
+      }
+      const ha = window.__duomuDemoHA;
+      const haStatus = () => {
+        const warm = ha.warm_standbys.find((w) => w.id === ha.active_warm_id) || null;
+        const coldM = ha.machines.find((x) => x.id === ha.cold_machine_id) || null;
+        const rec = ha.cold_machine_id ? ha.cold_history[ha.cold_machine_id] : null;
+        const winMs = ha.cold_schedule === "weekly" ? 7 * 86_400_000 : 86_400_000;
+        const overdue = !!(rec?.last_ok_at && (Date.now() - new Date(rec.last_ok_at).getTime() > winMs));
+        const hasAny = !!(warm || coldM);
+        const sys = !hasAny ? "single"
+          : ha.failover.state === "switching" ? "switching"
+          : ha.lease.holder_id !== "primary" ? "standby"
+          : warm && (!warm.reachable || warm.sync_lag_sec > 5) ? "lagging" : "healthy";
+        return {
+          mode: hasAny ? "ha" : "single",
+          sys,
+          role: ha.role,
+          primary: ha.primary,
+          warm_standbys: ha.warm_standbys,
+          active_warm_id: ha.active_warm_id,
+          grace_min: ha.grace_min,
+          lease: ha.lease,
+          failover: ha.failover,
+          cold: {
+            machine_id: ha.cold_machine_id,
+            machine_name: coldM?.name || "",
+            schedule: ha.cold_schedule,
+            online: !!coldM?.online,
+            latency_ms: coldM?.latency_ms || 0,
+            free_gb: coldM?.free_gb || 0,
+            last_ok_at: rec?.last_ok_at || null,
+            size_bytes: rec?.size_bytes || 0,
+            path: rec?.path || "",
+            overdue,
+            backup_dir: "~/.duomu-cold-backup",
+            history: ha.cold_history,
+          },
+          machines: ha.machines,
+          command_template: "duomu --standby --primary https://hub.example.com --advertise https://standby.example.com --token <STANDBY_TOKEN>",
+          cold_recovery: {
+            primary_name: ha.primary.name,
+            primary_host: ha.primary.host,
+            standby_name: warm?.name || "",
+            standby_host: warm ? new URL(warm.url).host : "",
+            cold_machine: coldM?.name || "",
+            backup_dir: "~/.duomu-cold-backup",
+            last_ok_at: rec?.last_ok_at || null,
+            overdue,
+          },
+        };
+      };
+      if (p === "/api/ha/status") return json(haStatus());
+      if (p === "/api/ha/warm/probe") {
+        const u = String(body.url || "").trim();
+        if (/slow-probe/i.test(u)) {
+          await new Promise((resolve, reject) => {
+            const tm = setTimeout(resolve, 400);
+            if (init?.signal) {
+              if (init.signal.aborted) { clearTimeout(tm); reject(new DOMException("Aborted", "AbortError")); return; }
+              init.signal.addEventListener("abort", () => { clearTimeout(tm); reject(new DOMException("Aborted", "AbortError")); }, { once: true });
+            }
+          });
+        }
+        const bad = /unreachable|fail|invalid|127\.0\.0\.2/i.test(u);
+        return json(bad
+          ? { ok: false, reachable: false, url: u, latency_ms: 120, error: "probe unreachable" }
+          : { ok: true, reachable: true, url: u, latency_ms: 77, sync_lag_sec: 1, role: "standby", epoch: ha.lease.epoch });
+      }
+      if (p === "/api/ha/warm" && method === "POST") {
+        const u = String(body.url || "").trim();
+        if (/unreachable|fail|invalid|127\.0\.0\.2/i.test(u)) return json({ error: "standby probe unreachable", reachable: false }, 422);
+        const ws = { id: "ws-" + Math.random().toString(36).slice(2, 8), name: String(body.name || "").trim(), url: u, reachable: true, latency_ms: 77, sync_lag_sec: 1, last_sync_at: new Date().toISOString(), last_probe_at: new Date().toISOString() };
+        ha.warm_standbys.push(ws);
+        if (body.enable !== false) ha.active_warm_id = ws.id;
+        return json({ ok: true, standby: ws, status: haStatus() });
+      }
+      if (p === "/api/ha/warm/active" && method === "PUT") {
+        if (ha.lease.holder_id !== "primary") return json({ error: "standby holds active lease" }, 409);
+        ha.active_warm_id = String(body.id || "");
+        return json({ ok: true, status: haStatus() });
+      }
+      if ((m = /^\/api\/ha\/warm\/([^/]+)$/.exec(p))) {
+        const id = decodeURIComponent(m[1]);
+        if (ha.lease.holder_id !== "primary" && ha.active_warm_id === id) return json({ error: "standby holds active lease" }, 409);
+        const idx = ha.warm_standbys.findIndex((w) => w.id === id);
+        if (idx < 0) return json({ error: "warm standby not found" }, 404);
+        if (method === "DELETE") {
+          ha.warm_standbys.splice(idx, 1);
+          if (ha.active_warm_id === id) ha.active_warm_id = "";
+          return json({ ok: true, status: haStatus() });
+        }
+        const u = String(body.url || "").trim();
+        if (u !== ha.warm_standbys[idx].url && /unreachable|fail|invalid|127\.0\.0\.2/i.test(u)) {
+          return json({ error: "standby probe unreachable", reachable: false }, 422);
+        }
+        ha.warm_standbys[idx] = { ...ha.warm_standbys[idx], name: String(body.name || "").trim(), url: u };
+        return json({ ok: true, standby: ha.warm_standbys[idx], status: haStatus() });
+      }
+      if (p === "/api/ha/grace" && method === "PUT") {
+        ha.grace_min = Number(body.grace_min);
+        return json({ ok: true, status: haStatus() });
+      }
+      if (p === "/api/ha/health-check" && method === "POST") {
+        const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id);
+        if (w) { w.reachable = true; w.sync_lag_sec = 1; w.latency_ms = 55; w.last_sync_at = new Date().toISOString(); }
+        return json({ ok: true, status: haStatus() });
+      }
+      if (p === "/api/ha/failover" && method === "POST") {
+        const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id);
+        if (!w) return json({ error: "no active warm standby" }, 400);
+        if (body.action === "failback") {
+          ha.lease = { epoch: ha.lease.epoch + 1, holder: ha.primary.name, holder_id: "primary", holder_url: ha.primary.url };
+          ha.failover = { state: "idle", action: "failback", step: 4 };
+        } else {
+          ha.lease = { epoch: ha.lease.epoch + 1, holder: w.name, holder_id: w.id, holder_url: w.url };
+          ha.failover = { state: "standby", action: body.action || "drill", step: 4 };
+        }
+        return json({ ok: true, status: haStatus() });
+      }
+      if (p === "/api/ha/cold" && method === "PUT") {
+        ha.cold_machine_id = String(body.machine_id || "");
+        if (body.schedule) ha.cold_schedule = body.schedule;
+        return json({ ok: true, status: haStatus() });
+      }
+      if (p === "/api/ha/cold/snapshot" && method === "POST") {
+        const coldM = ha.machines.find((x) => x.id === ha.cold_machine_id);
+        if (!coldM || !coldM.online) return json({ error: "cold backup machine is offline" }, 503);
+        ha.cold_history[coldM.id] = { last_ok_at: new Date().toISOString(), size_bytes: 241 * 1024 * 1024, path: "~/.duomu-cold-backup/herd.db" };
+        return json({ ok: true, status: haStatus() });
+      }
+    }
     if (p === "/api/releases") {
       const page = Math.max(1, Number(q.get("page")) || 1), size = 4;
       const start = (page - 1) * size;
@@ -4261,7 +4424,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         { id: "iphone", kind: "browser", name: "iPhone · Safari", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
         { id: "chrome", kind: "browser", name: "Mac · Chrome", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
       ],
-      hub: { name: "devbox", home: "/home/alex", herdr: true, version: "v0.2.41", agents: ["claude", "codex", "agy"], cores: 16, workers_running: 5, workers_limit: 32, guard: "ok" }, addresses: ["http://192.168.1.20:7788"], latest: "v0.2.41",
+      hub: { name: "devbox", home: "/home/alex", herdr: true, version: "v0.2.41", agents: ["claude", "codex", "agy"], cores: 16, workers_running: 5, workers_limit: 32, guard: "ok" }, addresses: ["http://192.168.1.20:7788"], latest: new URLSearchParams(location.search).get("ha") === "update" ? "v0.2.42" : "v0.2.41",
     });
     if (p === "/api/pair/new") return json({ code: "DEMO2026", expires: new Date(Date.now() + 600000).toISOString(), kind: body.kind });
     if ((m = /^\/api\/panes\/([^/]+)\/ask$/.exec(p))) {
@@ -4454,6 +4617,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
 
   // A demo has nothing to notify about: never ask for the permission.
   try { if (window.Notification) Object.defineProperty(Notification, "permission", { get: () => "denied" }); Notification.requestPermission = async () => "denied"; } catch {}
+
+  if (new URLSearchParams(location.search).get("ha") === "outage") {
+    addEventListener("DOMContentLoaded", () => {
+      setTimeout(() => window.dispatchEvent(new CustomEvent("duomu:ha-outage", { detail: { active: true } })), 250);
+    });
+  }
 
   // ───────────────────────────── a quiet badge: this is a demo
   if (!failoverDemo && !/[?&]clean\b/.test(location.search)) {

@@ -78,6 +78,9 @@ func serve() {
 	token := flag.String("token", duomuEnv("TOKEN"), "access token (default: generated and stored in ~/.duomu/token)")
 	publicURL := flag.String("url", duomuEnv("URL"), "address phones and computers should use, e.g. http://10.0.0.5:7788 (default: detected LAN addresses)")
 	wbDomain := flag.String("wb-domain", duomuEnv("WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Duomu; default: off)")
+	standby := flag.Bool("standby", duomuEnv("STANDBY") == "1", "run this hub in warm standby mode (stays passive until promoted)")
+	primaryURL := flag.String("primary", duomuEnv("PRIMARY"), "primary hub URL to replicate from when running with --standby")
+	advertiseURL := flag.String("advertise", duomuEnv("ADVERTISE"), "public URL advertised by this standby hub")
 	ephemeral := flag.Bool("ephemeral", duomuEnv("EPHEMERAL") == "1" || ephemeralHome(collieDir()),
 		"close the Router and workers this hub started when it exits (default: on when DUOMU_HOME is under the temp dir; a production hub keeps them across restarts)")
 	flag.Usage = func() {
@@ -127,6 +130,12 @@ func serve() {
 	sup.wb.refreshIndex()
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
+	srv.dataDir = dir
+	srv.ha = newHAManager(srv, sup.db, dir, HAOptions{
+		Standby:      *standby,
+		PrimaryURL:   *primaryURL,
+		AdvertiseURL: *advertiseURL,
+	})
 	srv.kbPlacement, err = newKBPlacement(srv, dir)
 	if err != nil {
 		log.Fatalf("knowledge-base placement: %v", err)
@@ -150,11 +159,14 @@ func serve() {
 	defer stop()
 	go maintainCodexCache(ctx)
 	go runReportOutboxWith(ctx, sup.isolatedWorkerLiveness)
-	go sup.Run(ctx)
-	go srv.kbPlacement.run(ctx)
-	go srv.ext.Run(ctx)
-	go srv.watchEndings(ctx)
-	go srv.watchAutoArchive(ctx)
+	go srv.ha.Run(ctx)
+	if !*standby {
+		go sup.Run(ctx)
+		go srv.kbPlacement.run(ctx)
+		go srv.ext.Run(ctx)
+		go srv.watchEndings(ctx)
+		go srv.watchAutoArchive(ctx)
+	}
 	srv.sysmon = startSysmon(ctx, home)
 	srv.sysmon.enableMemSnapshots(dir, "hub")
 	if mh, err := startMetricsHub(ctx, srv, dir); err != nil {

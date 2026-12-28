@@ -50,7 +50,7 @@ duomuApp.register(function* (shared) {
     const r = routeReq(path, opts.body, opts.hub);
     const headers = opts.body ? { "Content-Type": "application/json" } : {};
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
-    const method = opts.body ? "POST" : (opts.method || "GET"), now = () => globalThis.performance?.now?.() ?? Date.now(), started = now();
+    const method = opts.method || (opts.body ? "POST" : "GET"), now = () => globalThis.performance?.now?.() ?? Date.now(), started = now();
     let res;
     try {
       res = await fetch(r.url, {

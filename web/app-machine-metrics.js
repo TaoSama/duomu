@@ -473,6 +473,8 @@ duomuApp.register(function* (shared) {
       return `
       <p class="panel-intro">${globalThis.DuomuI18n?.t("dev.pairIntro") ?? "Duomu 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>duomu node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。"}</p>
 
+      ${typeof shared.renderHaCardHTML === "function" ? shared.renderHaCardHTML(r) : ""}
+
       <div class="pair-grid">
         <div class="card pair-card">
           <div class="card-h">${(0, shared.cardTitle)("smartphone", globalThis.DuomuI18n?.t("dev.pairPhone") ?? "连接手机或平板")}</div>

@@ -17,6 +17,7 @@ duomuApp.register(function* (shared) {
   // Options may carry data-glyph (agent icon), data-dot (status) and data-sub.
   // A <select> may carry data-icon (Lucide icon name) for its button only.
   const pickPop = document.createElement("div");
+  pickPop.id = "pick-pop";
   pickPop.className = "pick-pop"; pickPop.hidden = true; pickPop.setAttribute("role", "listbox");
   const pickBack = document.createElement("div");
   pickBack.className = "pick-back"; pickBack.hidden = true;
@@ -36,7 +37,8 @@ duomuApp.register(function* (shared) {
     if (sel._pickDisplayHTML !== undefined && sel._pickDisplayHTML !== null) {
       b.querySelector(".pv").innerHTML = sel._pickDisplayHTML;
     } else {
-      b.querySelector(".pv").innerHTML = o ? (optIcon(o) || selIcon(sel)) + `<span class="pt">${(0, shared.esc)(label)}</span>` : "";
+      const meta = o?.dataset?.meta ? `<span class="pm">${(0, shared.esc)(o.dataset.meta)}</span>` : "";
+      b.querySelector(".pv").innerHTML = o ? (optIcon(o) || selIcon(sel)) + `<span class="pt">${(0, shared.esc)(label)}</span>${meta}` : "";
     }
     b.classList.toggle("queued", !!sel._pickQueued);
     b.disabled = sel.disabled;
@@ -141,8 +143,13 @@ duomuApp.register(function* (shared) {
     const row = (o) => {
       const isCur = curVal !== undefined ? o.value === curVal : o.selected;
       const badge = badges?.get(o.value);
+      const dataBadge = !badge && o.dataset.badge ? { text: o.dataset.badge, tone: o.dataset.badgeTone || "" } : null;
       const cls = `po${isCur ? " on" : ""}${badge?.cls ? " " + badge.cls : ""}`;
-      const badgeHTML = badge ? `<span class="opt-badge">${(0, shared.esc)(badge.text)}</span>` : "";
+      const badgeHTML = badge
+        ? `<span class="opt-badge">${(0, shared.esc)(badge.text)}</span>`
+        : dataBadge
+          ? `<span class="opt-badge${dataBadge.tone ? " " + (0, shared.esc)(dataBadge.tone) : ""}">${(0, shared.esc)(dataBadge.text)}</span>`
+          : "";
       return `<button type="button" class="${cls}" role="option" aria-selected="${isCur}" data-i="${o.index}" ${isOptionDisabled(o) ? "disabled" : ""}${o.title ? ` title="${(0, shared.esc)(o.title)}"` : ""}>
       ${optIcon(o) || iconGap}<span class="pl"><span>${(0, shared.esc)(o.textContent)}</span>${o.dataset.sub ? `<small>${(0, shared.esc)(o.dataset.sub)}</small>` : ""}</span>
       ${badgeHTML}<svg class="ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
@@ -212,15 +219,24 @@ duomuApp.register(function* (shared) {
     if (!sel.closest("[data-pick-local]")) (0, shared.trackOverlay)(pickPop, () => openPick(sel, sel._group), closePick);
   }
   function closePick(refocus) {
-    if (!pickOpen) return;
+    if (!pickOpen) {
+      if (pickPop.hidden && pickPop.innerHTML) pickPop.innerHTML = "";
+      return;
+    }
     const sel = pickOpen;
     pickOpen = null;
     pickPop.hidden = true;
+    pickPop.innerHTML = "";
     pickBack.hidden = true;
     sel._pick.setAttribute("aria-expanded", "false");
     (0, shared.untrackOverlay)(pickPop);
     if (refocus) sel._pick.focus({ preventScroll: true });
   }
+  globalThis.DuomuI18n?.onChange?.(() => {
+    if (pickOpen && pickOpen.isConnected) openPick(pickOpen, pickOpen._group);
+    else if (pickPop.hidden) pickPop.innerHTML = "";
+    (0, shared.$$)("select.picked").forEach(syncPick);
+  });
   pickPop.addEventListener("click", async (e) => {
     const o = e.target.closest(".po");
     if (!o || o.disabled || !pickOpen) return;

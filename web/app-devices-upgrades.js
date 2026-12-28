@@ -114,17 +114,21 @@ duomuApp.register(function* (shared) {
     versionHovered = false;
     if (!versionFocused) hideVersionTip();
   });
-  versionAnchor.addEventListener("focus", () => {
-    if (!versionAnchor.matches(":focus-visible")) return;
-    versionFocused = true;
-    versionDismissed = false;
-    clearTimeout(versionTimer);
-    showVersionTip();
-  });
-  versionAnchor.addEventListener("blur", () => {
-    versionFocused = false;
-    if (!versionHovered) hideVersionTip();
-  });
+  const updateBtn = (0, shared.$)("#update-note");
+  for (const el of [versionAnchor, updateBtn]) {
+    if (!el) continue;
+    el.addEventListener("focus", () => {
+      if (!el.matches(":focus-visible")) return;
+      versionFocused = true;
+      versionDismissed = false;
+      clearTimeout(versionTimer);
+      showVersionTip();
+    });
+    el.addEventListener("blur", () => {
+      versionFocused = false;
+      if (!versionHovered) hideVersionTip();
+    });
+  }
   versionAnchor.addEventListener("click", () => {
     versionDismissed = true;
     hideVersionTip();
@@ -164,9 +168,12 @@ duomuApp.register(function* (shared) {
   }
   setInterval(checkUpdates, 30 * 60 * 1000);
   // 有新版 opens the computers, where 全部更新 is.
-  (0, shared.$)("#update-note").addEventListener("click", () => {
+  (0, shared.$)("#update-note").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (typeof shared.closeHaPopover === "function") shared.closeHaPopover(false);
     shared.devTab = "machines"; shared.store.set("devTab", shared.devTab);
     shared.scrollByRoute.delete("devices:machines");
+    location.hash = "#/devices/machines";
   });
   const verTag = (have, latest, cmd) => !have ? "" : isOld(have, latest)
     ? `<span class="tag attn" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("dev.verCmdTitle", { cmd }) ?? ("更新：" + cmd))}">${(0, shared.esc)(have)} → ${(0, shared.esc)(latest)}</span>` : `<span>${(0, shared.esc)(have)}</span>`;

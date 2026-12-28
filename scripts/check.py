@@ -50,6 +50,7 @@ BROWSER_TESTS = (
     "scripts/test/project-scope-browser.test.mjs",
     "scripts/test/project-menu-launch-browser.test.mjs",
     "scripts/test/workbench-fused-v3-browser.test.mjs",
+    "scripts/test/hub-ha-browser.test.mjs",
 )
 
 

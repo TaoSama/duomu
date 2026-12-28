@@ -383,6 +383,7 @@ duomuApp.register(function* (shared) {
     clearSSEDisconnectTimer();
     if (wait <= 0) {
       sseDisconnected = true;
+      if (typeof shared.setHaOutageActive === "function") shared.setHaOutageActive(true);
       if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
       return;
     }
@@ -390,11 +391,13 @@ duomuApp.register(function* (shared) {
       sseDisconnectTimer = 0;
       if (!sseTransportDown || sseDisconnected) return;
       sseDisconnected = true;
+      if (typeof shared.setHaOutageActive === "function") shared.setHaOutageActive(true);
       if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
     }, wait);
     sseDisconnectTimer?.unref?.();
   }
   function markSSEConnected() {
+    if (typeof shared.setHaOutageActive === "function") shared.setHaOutageActive(false);
     if (!sseTransportDown && !sseDisconnected && !sseDisconnectAt) return false;
     clearSSEDisconnectState();
     return true;

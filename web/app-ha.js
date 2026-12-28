@@ -1,0 +1,1414 @@
+duomuApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get haStatus() { return haStatus; },
+    get loadHAStatus() { return loadHAStatus; },
+    get renderHaCardHTML() { return renderHaCardHTML; },
+    get openHaPopover() { return openHaPopover; },
+    get closeHaPopover() { return closeHaPopover; },
+    get syncHaFooterStatus() { return syncHaFooterStatus; },
+    get renderHaTopAlert() { return renderHaTopAlert; },
+    get renderHaRecoveryShell() { return renderHaRecoveryShell; },
+    get setHaOutageActive() { return setHaOutageActive; },
+    get isHaFormActive() { return isHaFormActive; },
+  };
+
+  const CACHE_KEY = "duomu.ha.lastSnapshot";
+  const t = (key, vars, fallback) => globalThis.DuomuI18n?.t(key, vars, fallback) ?? fallback ?? key;
+  const esc = (v) => (0, shared.esc)(v);
+  const ico = (name) => (0, shared.ico)(name);
+
+  let haStatus = null;
+  let haFetchInFlight = null;
+  let popOpen = false;
+  let lastPopTrigger = null;
+  let popRestoreBodyAction = false;
+  let probingHealth = false;
+  let coldSnapping = false;
+  let bannerDismissed = false;
+  let outageActive = false;
+  let outageSince = 0;
+  let outageAttempt = 1;
+  let outageTimer = null;
+  let outagePromoting = false;
+
+  const warmForm = {
+    open: false,
+    mode: "add", // "add" | "edit"
+    editId: "",
+    name: "",
+    url: "",
+    probeState: "idle", // "idle" | "probing" | "ok" | "fail"
+    probeUrl: "",
+    probeMs: 0,
+    probeEpoch: 0,
+    probeAbort: null,
+  };
+
+  function readCachedHA() {
+    try {
+      const raw = localStorage.getItem(CACHE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  }
+
+  function writeCachedHA(st) {
+    if (!st) return;
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({
+        mode: st.mode,
+        grace_min: st.grace_min,
+        primary: st.primary,
+        active_warm_id: st.active_warm_id,
+        warm_standbys: st.warm_standbys,
+        cold: st.cold,
+        cold_recovery: st.cold_recovery,
+      }));
+    } catch {}
+  }
+
+  function fallbackHAStatus(devResp) {
+    const dev = devResp || shared.lastDevices;
+    const hubName = dev?.hub?.name || shared.state?.machines?.find((m) => m.local)?.name || "hub";
+    const addr = dev?.addresses?.[0] || location.origin;
+    const machines = dev?.devices
+      ? dev.devices.filter((d) => d.kind === "machine").map((d) => ({
+          id: d.id, name: d.name, os: d.os || "", online: !!d.online, latency_ms: 0, free_gb: 0, version: d.version || "",
+        }))
+      : (shared.state?.machines || []).filter((m) => !m.local).map((m) => ({
+          id: m.id, name: m.name, os: m.os || "", online: !!m.online, latency_ms: 0, free_gb: 0, version: m.version || "",
+        }));
+    return {
+      mode: "single",
+      sys: "single",
+      role: "primary",
+      primary: {
+        name: hubName,
+        url: addr,
+        host: hostOfUrl(addr),
+        online: true,
+        latency_ms: 1,
+        version: dev?.hub?.version || "",
+        latest: dev?.latest || "",
+      },
+      warm_standbys: [],
+      active_warm_id: "",
+      grace_min: 10,
+      lease: { epoch: 1, holder: hubName, holder_id: "primary" },
+      failover: { state: "idle" },
+      cold: { machine_id: "", schedule: "daily", backup_dir: "~/.duomu-cold-backup", history: {} },
+      machines,
+      command_template: buildStandbyCmd(addr, ""),
+      cold_recovery: { primary_name: hubName, primary_host: hostOfUrl(addr), backup_dir: "~/.duomu-cold-backup" },
+    };
+  }
+
+  function effectiveStatus(devResp) {
+    return haStatus || fallbackHAStatus(devResp);
+  }
+
+  function normalizeWarmUrl(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return null;
+    let u;
+    try { u = new URL(s); } catch { return null; }
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    if (!u.hostname || u.username || u.password) return null;
+    const cleanPath = u.pathname.replace(/\/+$/, "");
+    const cleanUrl = `${u.protocol}//${u.host}${cleanPath}`;
+    return { cleanUrl, host: u.host };
+  }
+
+  function hostOfUrl(raw) {
+    try { return new URL(String(raw || "").trim()).host || String(raw || ""); }
+    catch { return String(raw || ""); }
+  }
+
+  function buildStandbyCmd(primaryUrl, advertiseUrl) {
+    const p = String(primaryUrl || "").trim() || location.origin;
+    const a = normalizeWarmUrl(advertiseUrl)?.cleanUrl || "https://standby.example.com";
+    return `duomu --standby --primary ${p} --advertise ${a} --token <STANDBY_TOKEN>`;
+  }
+
+  function formatOS(os) {
+    const s = String(os || "");
+    if (!s) return "";
+    const en = !!globalThis.DuomuI18n?.isEn?.();
+    const [sys, arch] = s.split("/");
+    const sysLabel = sys === "darwin" ? "macOS" : sys === "linux" ? "Linux" : sys === "windows" ? "Windows" : sys;
+    const archLabel = arch === "arm64" ? (sys === "darwin" ? (en ? "Apple Silicon" : "Apple 芯片") : "ARM64")
+      : arch === "amd64" ? "x86_64" : (arch || "");
+    return archLabel ? `${sysLabel} · ${archLabel}` : sysLabel;
+  }
+
+  function formatBytes(n) {
+    const v = Number(n) || 0;
+    if (v <= 0) return "—";
+    if (v >= 1024 * 1024 * 1024) return `${(v / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+    if (v >= 1024 * 1024) return `${Math.max(1, Math.round(v / (1024 * 1024)))} MB`;
+    return `${Math.max(1, Math.round(v / 1024))} KB`;
+  }
+
+  function formatColdWhen(iso, overdue) {
+    if (!iso) return t("ha.coldNever");
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return t("ha.coldNever");
+    const now = new Date();
+    const diffMs = now.getTime() - d.getTime();
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    let whenStr;
+    if (diffMs < 120_000) {
+      whenStr = t("ha.coldJustNow");
+    } else if (d.toDateString() === now.toDateString()) {
+      whenStr = t("ha.coldTodayAt", { hm });
+    } else {
+      const days = Math.max(1, Math.floor(diffMs / 86_400_000));
+      whenStr = t("ha.coldDaysAgoAt", { days, hm });
+    }
+    return overdue ? whenStr + t("ha.coldOverdueSuffix") : whenStr;
+  }
+
+  function isColdOverdue(st) {
+    const cold = st?.cold;
+    if (!cold?.machine_id || !cold.last_ok_at) return false;
+    if (typeof cold.overdue === "boolean") {
+      // Also dynamically verify against schedule so local transitions match backend
+      const ts = new Date(cold.last_ok_at).getTime();
+      if (!Number.isNaN(ts)) {
+        const win = cold.schedule === "weekly" ? 7 * 86_400_000 : 86_400_000;
+        return Date.now() - ts > win;
+      }
+      return cold.overdue;
+    }
+    return false;
+  }
+
+  function activeWarmOf(st) {
+    if (!st?.active_warm_id) return null;
+    return (st.warm_standbys || []).find((w) => w.id === st.active_warm_id) || null;
+  }
+
+  function isWarmLocked(st) {
+    return st?.sys === "switching" || st?.sys === "standby" || (st?.lease?.holder_id && st.lease.holder_id !== "primary");
+  }
+
+  function invalidateWarmProbe() {
+    if (warmForm.probeAbort) {
+      try { warmForm.probeAbort.abort(); } catch {}
+      warmForm.probeAbort = null;
+    }
+    warmForm.probeEpoch += 1;
+    warmForm.probeState = "idle";
+    warmForm.probeUrl = "";
+    warmForm.probeMs = 0;
+  }
+
+  function isHaFormActive() {
+    return warmForm.open
+      || (shared.pickOpen && (shared.pickOpen.id === "ha-warm-select" || shared.pickOpen.id === "ha-cold-select"))
+      || !!document.activeElement?.closest?.("#ha-warm-form");
+  }
+
+  async function loadHAStatus(opts = {}) {
+    if (haFetchInFlight && !opts.force) return haFetchInFlight;
+    const qs = opts.refresh ? "?refresh=1" : "";
+    const req = (0, shared.api)("/api/ha/status" + qs).then((data) => {
+      haStatus = data;
+      writeCachedHA(data);
+      syncHaUI();
+      return data;
+    }).catch(() => haStatus).finally(() => {
+      if (haFetchInFlight === req) haFetchInFlight = null;
+    });
+    haFetchInFlight = req;
+    return req;
+  }
+
+  function applyHAStatus(next) {
+    if (!next) return;
+    haStatus = next;
+    writeCachedHA(next);
+    syncHaUI();
+  }
+
+  function syncHaUI() {
+    syncHaFooterStatus();
+    renderHaTopAlert();
+    if (popOpen) renderHaPopover();
+    if (shared.view === "devices" && shared.devTab === "connect" && !isHaFormActive()) {
+      rerenderHaCardInPlace();
+    }
+    if (outageActive) renderHaRecoveryShell();
+  }
+
+  function rerenderHaCardInPlace() {
+    const existing = (0, shared.$)("#ha-connect-card");
+    if (!existing) return;
+    const html = renderHaCardHTML(shared.lastDevices);
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html.trim();
+    const next = tpl.content.firstElementChild;
+    if (!next) return;
+    existing.replaceWith(next);
+    next.querySelectorAll("select").forEach((s) => shared.enhance?.(s));
+  }
+
+  // ───────────────────────────── Devices → Connect Hub & Failover Card
+  function renderStepsHTML(st) {
+    const fo = st.failover || {};
+    const step = fo.step || 1;
+    const online = (st.machines || []).filter((m) => m.online).length;
+    const shownNodes = step >= 4 ? (fo.reconnected_nodes ?? online) : 0;
+    const items = [
+      t("haStep.1", { from: fo.from_name || st.primary?.name || "hub" }),
+      t("haStep.2"),
+      t("haStep.3", { to: fo.to_name || activeWarmOf(st)?.name || "standby" }),
+      t("haStep.4", { n: shownNodes, online }),
+    ];
+    return `<div class="ha-steps">${items.map((label, idx) => {
+      const n = idx + 1;
+      const cls = n < step ? "done" : n === step ? "active" : "pending";
+      const ic = cls === "done" ? ico("check") : cls === "active" ? ico("loader-circle") : ico("circle");
+      return `<div class="ha-step ${cls}">${ic}<span>${esc(label)}</span></div>`;
+    }).join("")}</div>`;
+  }
+
+  function renderWarmFormHTML(st) {
+    if (!warmForm.open) return "";
+    const isEdit = warmForm.mode === "edit";
+    const locked = isEdit && isWarmLocked(st) && warmForm.editId === st.active_warm_id;
+    const cmd = buildStandbyCmd(st.primary?.url, warmForm.url);
+    const curParsed = normalizeWarmUrl(warmForm.url)?.cleanUrl || "";
+    const probeMatches = Boolean(curParsed && curParsed === warmForm.probeUrl);
+    let probeTag = "";
+    if (probeMatches && warmForm.probeState === "ok") {
+      probeTag = `<span class="ha-kv ok" id="warm-probe-res">${esc(t("ha.warmProbeOk", { ms: warmForm.probeMs }))}</span>`;
+    } else if (probeMatches && warmForm.probeState === "fail") {
+      probeTag = `<span class="ha-kv bad" id="warm-probe-res">${esc(t("ha.warmProbeFail"))}</span>`;
+    }
+    const copyTitle = t("common.copy");
+    const standbyName = activeWarmOf(st)?.name || warmForm.name || "";
+    return `
+      <div class="ha-form" id="ha-warm-form">
+        <div class="ha-form-head">
+          <b>${esc(isEdit ? t("ha.warmEditTitle", { name: warmForm.name || standbyName }) : t("ha.warmAddTitle"))}</b>
+          ${probeTag}
+        </div>
+        <div class="ha-form-grid">
+          <label>
+            <span>${esc(t("ha.warmNameLabel"))}</span>
+            <input type="text" id="warm-form-name" name="warmName" value="${esc(warmForm.name)}" placeholder="${esc(t("ha.warmNamePh"))}" autocomplete="off" ${locked ? "disabled" : ""}>
+          </label>
+          <label>
+            <span>${esc(t("ha.warmUrlLabel"))}</span>
+            <input type="url" id="warm-form-url" name="warmUrl" value="${esc(warmForm.url)}" placeholder="${esc(t("ha.warmUrlPh"))}" autocomplete="off" spellcheck="false" ${locked ? "disabled" : ""}>
+          </label>
+        </div>
+        <div class="ha-form-cmd">
+          <span class="ha-form-cmd-label">${esc(t("ha.warmCmdLabel"))}</span>
+          <div class="code big">
+            <span id="warm-cmd-text">${esc(cmd)}</span>
+            <button type="button" class="icon-btn" id="warm-cmd-copy" data-copy="${esc(cmd)}" aria-label="${esc(copyTitle)}" title="${esc(copyTitle)}">${ico("copy")}</button>
+          </div>
+        </div>
+        <div class="ha-form-foot">
+          <div class="ha-form-left">
+            <button type="button" class="btn small" id="warm-probe-btn" data-ha-act="warm-form-probe" ${warmForm.probeState === "probing" ? 'disabled aria-busy="true"' : ""}>${esc(warmForm.probeState === "probing" ? t("ha.probing") : t("ha.btnProbe"))}</button>
+            ${isEdit && !locked ? `<button type="button" class="btn small danger" id="warm-del-btn" data-ha-act="ask-del-warm">${esc(t("common.delete"))}</button>` : ""}
+            ${locked ? `<span class="ha-kv">${esc(t("ha.formDisableLocked", { standby: standbyName, primary: st.primary?.name || "hub" }))}</span>` : ""}
+          </div>
+          <div class="ha-form-acts">
+            <button type="button" class="btn small ghost" data-ha-act="close-warm-form">${esc(t("common.cancel"))}</button>
+            <button type="button" class="btn primary small" id="warm-save-btn" data-ha-act="submit-warm-form" ${locked ? "disabled" : ""}>${esc(isEdit ? t("common.save") : t("ha.warmSaveEnable"))}</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function renderWarmSelectHTML(st) {
+    const curWarm = activeWarmOf(st);
+    const isLagging = st.sys === "lagging";
+    const isStandby = st.sys === "standby";
+    const opts = [
+      `<option value="" data-dot="offline" data-sub="${esc(t("ha.warmOffSub"))}" ${!curWarm ? "selected" : ""}>${esc(t("ha.disabled"))}</option>`,
+      ...(st.warm_standbys || []).map((s) => {
+        const isSel = !!(curWarm && curWarm.id === s.id);
+        const lagging = (isSel && isLagging) || !s.reachable || s.sync_lag_sec > 5;
+        const dot = !s.reachable ? "bad" : lagging ? "attn" : "online";
+        const host = hostOfUrl(s.url);
+        const syncPart = !s.reachable
+          ? t("ha.statusUnreachable")
+          : isSel && isStandby
+            ? t("ha.statusStandbyActiveNoMs")
+            : lagging
+              ? t("ha.statusSyncLagNoMs", { sec: Math.max(1, s.sync_lag_sec || 0) })
+              : t("ha.statusSyncOkNoMs", { sec: Math.max(0, s.sync_lag_sec || 0) });
+        const badge = s.reachable && s.latency_ms > 0 ? `${s.latency_ms}ms` : t("ha.statusUnreachable");
+        const badgeTone = !s.reachable || lagging ? "attn" : "ok";
+        return `<option value="${esc(s.id)}" data-dot="${dot}" data-sub="${esc(`${host} · ${syncPart}`)}" data-meta="${esc(badge)}" data-badge="${esc(badge)}" data-badge-tone="${badgeTone}" ${isSel ? "selected" : ""}>${esc(s.name)}</option>`;
+      }),
+    ].join("");
+    return `<select id="ha-warm-select" data-pick="compact" data-title="${esc(t("ha.warmPickTitle"))}" aria-label="${esc(t("ha.warmTitle"))}" ${isWarmLocked(st) ? "disabled" : ""}>${opts}</select>`;
+  }
+
+  function renderColdSelectHTML(st) {
+    const coldId = st.cold?.machine_id || "";
+    const isSwitching = st.sys === "switching";
+    const machines = st.machines || [];
+    const opts = [
+      `<option value="" data-dot="offline" data-sub="${esc(t("ha.coldOffSub"))}" ${!coldId ? "selected" : ""}>${esc(t("ha.disabled"))}</option>`,
+      ...machines.map((m) => {
+        const isSel = coldId === m.id;
+        const dot = m.online ? "online" : "offline";
+        const lat = m.online && m.latency_ms > 0 ? `${m.latency_ms}ms` : m.online ? t("dev.online") : t("dev.offline");
+        const osPart = formatOS(m.os);
+        const sub = osPart ? `${osPart} · ${lat}` : lat;
+        const badgeAttr = m.free_gb > 0 ? ` data-badge="${esc(t("ha.coldFreeGb", { gb: m.free_gb }))}"` : "";
+        return `<option value="${esc(m.id)}" data-dot="${dot}" data-sub="${esc(sub)}" data-meta="${esc(lat)}"${badgeAttr} ${isSel ? "selected" : ""}>${esc(m.name)}</option>`;
+      }),
+    ].join("");
+    return `<select id="ha-cold-select" data-pick="compact" data-title="${esc(t("ha.coldPickTitle"))}" aria-label="${esc(t("ha.coldRowTitle"))}" ${isSwitching ? "disabled" : ""}>${opts}</select>`;
+  }
+
+  function renderHaCardHTML(devResp) {
+    const st = effectiveStatus(devResp);
+    const warm = activeWarmOf(st);
+    const coldId = st.cold?.machine_id || "";
+    const coldMachine = coldId ? (st.machines || []).find((m) => m.id === coldId) : null;
+    const isSingle = !warm && !coldId;
+    const isSwitching = st.sys === "switching";
+    const isStandby = st.sys === "standby";
+    const isLagging = st.sys === "lagging";
+    const pName = st.primary?.name || "hub";
+    const pHost = st.primary?.host || hostOfUrl(st.primary?.url || location.origin);
+    const pMs = st.primary?.latency_ms || 1;
+    const sbName = warm?.name || "";
+
+    let headerPill = "";
+    if (isSingle) headerPill = `<span class="pill plain off">${esc(t("ha.singleMode"))}</span>`;
+    else if (warm && isLagging) headerPill = `<span class="pill attn">${esc(t("ha.pillLag"))}</span>`;
+    else if (warm && isStandby) headerPill = `<span class="pill attn">${esc(t("ha.pillStandby", { standby: sbName }))}</span>`;
+    else if (warm && isSwitching) headerPill = `<span class="pill info busy">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</span>`;
+
+    const headerAction = !warm ? ""
+      : isStandby
+        ? `<button type="button" class="btn small" data-ha-act="ask-failback">${esc(t("ha.btnBackPrimary"))}</button>`
+        : isSwitching
+          ? `<button type="button" class="btn small" disabled aria-busy="true">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</button>`
+          : `<button type="button" class="btn small" data-ha-act="ask-drill">${esc(t("ha.btnDrill"))}</button>`;
+
+    const primaryDot = isSwitching ? (st.failover?.action === "failback" ? "working" : "offline") : "online";
+    const primaryRole = isSingle ? t("ha.singleMode") : isStandby ? t("ha.roleRecovered") : t("ha.rolePrimary");
+    const primaryRight = isSwitching
+      ? (st.failover?.action === "failback"
+          ? `<span class="ha-kv info">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</span>`
+          : `<span class="ha-kv">${esc(t("ha.statusFenced"))}</span>`)
+      : isStandby
+        ? `<span class="ha-kv">${esc(t("ha.statusPrimaryStandby", { ms: pMs }))}</span>`
+        : `<span class="ha-kv ok">${esc(t("ha.statusOnline", { ms: pMs }))}</span>`;
+
+    const warmSubline = warm
+      ? `<div class="ha-subline"><span class="mono">${esc(hostOfUrl(warm.url))}</span><span>·</span><span class="ha-kv ${isLagging ? "attn" : isStandby ? "ok" : ""}">${esc(
+          isSwitching
+            ? (st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 }))
+            : isStandby ? t("ha.statusStandbyActive", { ms: warm.latency_ms || 1 })
+            : !warm.reachable ? t("ha.statusUnreachable")
+            : isLagging ? t("ha.statusSyncLag", { sec: warm.sync_lag_sec || 0, ms: warm.latency_ms || 1 })
+            : t("ha.statusSyncOk", { sec: warm.sync_lag_sec || 0, ms: warm.latency_ms || 1 })
+        )}</span></div>`
+      : "";
+
+    const graceMin = st.grace_min ?? 10;
+    const graceDesc = graceMin === 0 ? t("ha.graceDescManual") : t("ha.graceDescAuto", { min: graceMin });
+    const leaseText = isSwitching
+      ? t("ha.leaseMoving", { to: st.failover?.to_name || sbName })
+      : t("ha.leaseHeld", { epoch: st.lease?.epoch || 1, holder: st.lease?.holder || pName });
+
+    const coldName = coldMachine?.name || st.cold?.machine_name || "";
+    const coldTitle = coldId && coldName ? t("ha.coldRowTitleNamed", { cold: coldName }) : t("ha.coldRowTitle");
+    const overdue = isColdOverdue(st);
+    const coldLastText = st.cold?.last_ok_at
+      ? t(overdue ? "ha.coldLastOkOverdue" : "ha.coldLastOk", {
+          when: formatColdWhen(st.cold.last_ok_at, false),
+          size: formatBytes(st.cold.size_bytes),
+        })
+      : t("ha.coldNever");
+    const coldMetaLine = coldId
+      ? `<div class="ha-subline">
+           <span>${esc(st.cold?.schedule === "weekly" ? t("ha.coldTargetWeekly") : t("ha.coldTargetDaily"))}</span>
+           <span>·</span>
+           <span class="ha-kv${overdue ? " attn" : ""}" id="ha-cold-last-status">${esc(coldLastText)}</span>
+         </div>`
+      : "";
+
+    return `
+      <div class="card" id="ha-connect-card">
+        <div class="card-h">
+          <span class="ha-card-h-l">${(0, shared.cardTitle)(isSingle ? "server" : "shield-check", isSingle ? t("ha.cardSingle") : t("ha.cardTitle"))}${headerPill}</span>
+          <span class="ha-card-h-acts">${headerAction}</span>
+        </div>
+        <ul class="rows">
+          <li class="row dev-row">
+            <span class="dot ${primaryDot}"></span>
+            <div>
+              <div class="meta"><b>${esc(pName)}</b><span class="tag">${esc(primaryRole)}</span></div>
+              <div class="text mono">${esc(pHost)}</div>
+            </div>
+            <div class="ha-node-end">${primaryRight}</div>
+          </li>
+        </ul>
+        ${isSwitching ? renderStepsHTML(st) : ""}
+
+        <div class="pref" id="ha-warm-row">
+          <div class="pl">
+            <b>${esc(t("ha.warmTitle"))}</b>
+            ${warmSubline}
+          </div>
+          <div class="ha-pref-val">
+            <div class="ha-pick-wrap">
+              ${renderWarmSelectHTML(st)}
+              <button type="button" class="btn small" id="ha-add-warm-btn" data-ha-act="open-warm-add" ${isSwitching ? "disabled" : ""}>${esc(t("ha.btnAddWarm"))}</button>
+              ${warm ? `<button type="button" class="btn small ghost" id="ha-edit-warm-btn" data-ha-act="open-warm-edit" ${isSwitching ? "disabled" : ""}>${esc(t("common.edit"))}</button>` : ""}
+            </div>
+          </div>
+        </div>
+        ${renderWarmFormHTML(st)}
+
+        ${warm ? `
+        <div class="pref">
+          <div class="pl"><b>${esc(t("ha.healthTitle"))}</b></div>
+          <div class="ha-pref-val">
+            <span class="ha-kv${isLagging ? " attn" : ""}">${esc(isLagging ? t("ha.healthLagVal") : t("ha.healthOkVal"))}</span>
+            <button type="button" class="btn small" id="ha-health-btn" data-ha-act="health-check" ${probingHealth || isSwitching ? "disabled" : ""}${probingHealth ? ' aria-busy="true"' : ""}>${esc(probingHealth ? t("ha.checking") : (isLagging ? t("ha.btnCatchup") : t("ha.btnCheck")))}</button>
+          </div>
+        </div>
+        <div class="pref">
+          <div class="pl">
+            <b>${esc(t("ha.graceTitle"))}</b>
+            <small>${esc(graceDesc)}</small>
+          </div>
+          <div class="ha-pref-val">
+            <div class="seg" role="radiogroup" id="ha-grace-seg" aria-label="${esc(t("ha.graceTitle"))}">
+              <button type="button" role="radio" data-ha-grace="0" aria-checked="${graceMin === 0}" class="${graceMin === 0 ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.graceManual"))}</button>
+              <button type="button" role="radio" data-ha-grace="5" aria-checked="${graceMin === 5}" class="${graceMin === 5 ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.grace5"))}</button>
+              <button type="button" role="radio" data-ha-grace="10" aria-checked="${graceMin === 10}" class="${graceMin === 10 ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.grace10"))}</button>
+              <button type="button" role="radio" data-ha-grace="15" aria-checked="${graceMin === 15}" class="${graceMin === 15 ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.grace15"))}</button>
+            </div>
+          </div>
+        </div>
+        <div class="pref">
+          <div class="pl"><b>${esc(t("ha.leaseTitle"))}</b></div>
+          <div class="ha-pref-val"><span class="ha-kv mono">${esc(leaseText)}</span></div>
+        </div>` : ""}
+
+        <div class="pref" id="ha-cold-row">
+          <div class="pl">
+            <b>${esc(coldTitle)}</b>
+            <small>${esc(t("ha.coldDesc"))}</small>
+            ${coldMetaLine}
+          </div>
+          <div class="ha-pref-val">
+            <div class="ha-pick-wrap">
+              ${renderColdSelectHTML(st)}
+              ${coldId ? `
+                <div class="seg" role="radiogroup" id="ha-cold-seg" aria-label="${esc(coldTitle)}">
+                  <button type="button" role="radio" data-ha-cold-sched="daily" aria-checked="${st.cold?.schedule !== "weekly"}" class="${st.cold?.schedule !== "weekly" ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.coldDailyOpt"))}</button>
+                  <button type="button" role="radio" data-ha-cold-sched="weekly" aria-checked="${st.cold?.schedule === "weekly"}" class="${st.cold?.schedule === "weekly" ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.coldWeeklyOpt"))}</button>
+                </div>
+                <button type="button" class="btn small" id="ha-cold-snap-btn" data-ha-act="cold-snap" ${coldSnapping || isSwitching ? "disabled" : ""}${coldSnapping ? ' aria-busy="true"' : ""}>${esc(coldSnapping ? t("ha.coldSnapping") : t("ha.coldSnapBtn"))}</button>
+              ` : ""}
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  // ───────────────────────────── Bottom-Left 3-Section Connection Popover
+  function renderHaPopover() {
+    const pop = (0, shared.$)("#ha-pop");
+    const scrim = (0, shared.$)("#ha-pop-scrim");
+    if (!pop || !scrim) return;
+    if (!popOpen) {
+      pop.hidden = true;
+      scrim.hidden = true;
+      return;
+    }
+
+    const prevFocus = document.activeElement;
+    const wasInPop = !!(prevFocus && pop.contains(prevFocus));
+    const prevAct = wasInPop ? prevFocus.dataset?.haAct : null;
+    const prevId = wasInPop ? prevFocus.id : null;
+
+    pop.hidden = false;
+    scrim.hidden = false;
+
+    const st = effectiveStatus();
+    const warm = activeWarmOf(st);
+    const coldId = st.cold?.machine_id || "";
+    const coldMachine = coldId ? (st.machines || []).find((m) => m.id === coldId) : null;
+    const showStandbySec = Boolean(warm || coldId);
+    const isSwitching = st.sys === "switching";
+    const isStandby = st.sys === "standby";
+    const isLagging = st.sys === "lagging";
+    const machines = st.machines || [];
+    const on = machines.filter((m) => m.online).length;
+    const total = machines.length;
+    const pName = st.primary?.name || "hub";
+    const pHost = st.primary?.host || hostOfUrl(st.primary?.url || location.origin);
+    const pMs = st.primary?.latency_ms || 1;
+
+    // Section 1: Primary Hub
+    const pDot = isSwitching ? (st.failover?.action === "failback" ? "working" : "offline") : "online";
+    const pRole = !showStandbySec ? t("ha.singleMode") : isStandby ? t("ha.roleRecovered") : t("ha.rolePrimary");
+    const pRight = isSwitching
+      ? (st.failover?.action === "failback" ? t("ha.pillSwitching", { n: st.failover?.step || 1 }) : t("ha.statusFenced"))
+      : isStandby ? t("ha.statusPrimaryStandby", { ms: pMs }) : t("ha.statusOnline", { ms: pMs });
+    const pRightCls = isSwitching ? (st.failover?.action === "failback" ? "info" : "") : isStandby ? "" : "ok";
+
+    const primarySec = `
+      <div class="ha-pop-sec" id="ha-pop-sec-primary">
+        <div class="ha-pop-sec-head">
+          <span>${esc(t("haPop.secPrimary"))}</span>
+          ${total > 0 ? `<span class="ha-pop-sec-meta">${esc(t("haPop.onlineRatio", { on, total }))}</span>` : ""}
+        </div>
+        <div class="ha-pop-hub-row">
+          <div class="ha-pop-hub-l">
+            <span class="dot ${pDot}"></span>
+            <div class="ha-pop-hub-text">
+              <div class="ha-pop-hub-title"><b>${esc(pName)}</b><span class="tag">${esc(pRole)}</span></div>
+              <small class="mono">${esc(pHost)}</small>
+            </div>
+          </div>
+          <span class="ha-pop-hub-r ${pRightCls}">${esc(pRight)}</span>
+        </div>
+      </div>`;
+
+    // Section 2: Standby Hubs (Warm + Cold) — automatically collapsed in Single Hub mode
+    let standbySec = "";
+    if (showStandbySec) {
+      const graceMin = st.grace_min ?? 10;
+      const graceMeta = warm ? (graceMin === 0 ? t("ha.graceManual") : t("ha.graceShortAuto", { min: graceMin })) : "";
+      let warmRow = "";
+      if (warm) {
+        const wDot = isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online";
+        const wRole = isStandby ? t("ha.roleActive") : t("ha.roleStandby");
+        const wSub = isSwitching
+          ? (st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 }))
+          : isStandby ? t("ha.statusStandbyActiveNoMs")
+          : !warm.reachable ? t("ha.statusUnreachable")
+          : isLagging ? t("ha.statusSyncLagNoMs", { sec: warm.sync_lag_sec || 0 })
+          : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 });
+        const wRight = isSwitching ? "" : warm.reachable && warm.latency_ms > 0 ? `${warm.latency_ms}ms` : t("ha.statusUnreachable");
+        const wRightCls = !warm.reachable ? "bad" : isLagging ? "attn" : isStandby ? "ok" : "";
+        warmRow = `
+          <div class="ha-pop-hub-row" id="ha-pop-warm-row">
+            <div class="ha-pop-hub-l">
+              <span class="dot ${wDot}"></span>
+              <div class="ha-pop-hub-text">
+                <div class="ha-pop-hub-title"><b>${esc(warm.name)}</b><span class="tag">${esc(wRole)}</span></div>
+                <small class="${!warm.reachable ? "bad" : isLagging ? "attn" : ""}">${esc(wSub)}</small>
+              </div>
+            </div>
+            ${wRight ? `<span class="ha-pop-hub-r ${wRightCls}">${esc(wRight)}</span>` : ""}
+          </div>`;
+      }
+
+      let coldRow = "";
+      if (coldId) {
+        const cName = coldMachine?.name || st.cold?.machine_name || coldId;
+        const cOnline = coldMachine ? coldMachine.online : !!st.cold?.online;
+        const cMs = coldMachine ? coldMachine.latency_ms : (st.cold?.latency_ms || 0);
+        const overdue = isColdOverdue(st);
+        const cWhen = formatColdWhen(st.cold?.last_ok_at, overdue);
+        coldRow = `
+          <div class="ha-pop-hub-row" id="ha-pop-cold-row">
+            <div class="ha-pop-hub-l">
+              <span class="dot ${cOnline ? "idle" : "offline"}"></span>
+              <div class="ha-pop-hub-text">
+                <div class="ha-pop-hub-title"><b>${esc(cName)}</b><span class="tag">${esc(t("ha.roleCold"))}</span></div>
+                <small class="${overdue ? "attn" : ""}">${esc(t("haPop.coldLast", { when: cWhen }))}</small>
+              </div>
+            </div>
+            <span class="ha-pop-hub-r">${esc(cOnline && cMs > 0 ? `${cMs}ms` : cOnline ? t("dev.online") : t("dev.offline"))}</span>
+          </div>`;
+      }
+
+      let acts = "";
+      if (!isSwitching) {
+        if (warm) {
+          const checkBtn = `<button type="button" class="btn small" data-ha-act="health-check"${probingHealth ? ' aria-busy="true" disabled' : ""}>${esc(probingHealth ? t("ha.checking") : (isLagging ? t("ha.btnCatchup") : t("ha.btnCheck")))}</button>`;
+          const swBtn = isStandby
+            ? `<button type="button" class="btn small" data-ha-act="ask-failback">${esc(t("ha.btnBackPrimary"))}</button>`
+            : `<button type="button" class="btn small" data-ha-act="ask-drill">${esc(t("ha.btnDrill"))}</button>`;
+          acts = `<div class="ha-pop-acts">${checkBtn}${swBtn}</div>`;
+        } else if (coldId) {
+          acts = `<div class="ha-pop-acts"><button type="button" class="btn small" data-ha-act="cold-snap"${coldSnapping ? ' aria-busy="true" disabled' : ""}>${esc(coldSnapping ? t("ha.coldSnapping") : t("ha.coldSnapBtn"))}</button></div>`;
+        }
+      }
+
+      standbySec = `
+        <hr class="ha-pop-divider" data-divider="standby">
+        <div class="ha-pop-sec" id="ha-pop-sec-standby">
+          <div class="ha-pop-sec-head">
+            <span>${esc(t("haPop.secStandby"))}</span>
+            ${graceMeta ? `<span class="ha-pop-sec-meta">${esc(graceMeta)}</span>` : ""}
+          </div>
+          ${warmRow}
+          ${coldRow}
+          ${isSwitching ? renderStepsHTML(st) : ""}
+          ${acts}
+        </div>`;
+    }
+
+    // Section 3: Connected Working Machines Real-Time Latency (strictly working machines, never standby VPS)
+    const machineRows = machines.length
+      ? `<ul class="ha-pop-machines">${machines.map((m) => `
+          <li class="ha-pop-m-row${m.online ? "" : " off"}" data-pop-machine="${esc(m.id)}">
+            <span class="ha-pop-m-l"><span class="dot ${m.online ? "online" : "offline"}"></span><span class="ha-pop-m-name">${esc(m.name)}</span></span>
+            <span class="ha-pop-m-ms">${esc(m.online ? (m.latency_ms > 0 ? `${m.latency_ms}ms` : t("dev.online")) : t("dev.offline"))}</span>
+          </li>`).join("")}</ul>`
+      : `<div class="ha-pop-empty">${esc(t("haPop.noMachines"))}</div>`;
+
+    const machinesSec = `
+      <hr class="ha-pop-divider" data-divider="machines">
+      <div class="ha-pop-sec" id="ha-pop-sec-machines">
+        <div class="ha-pop-sec-head"><span>${esc(t("haPop.secMachines"))}</span></div>
+        ${machineRows}
+      </div>`;
+
+    const bodyEl = (0, shared.$)("#ha-pop-body");
+    if (bodyEl) bodyEl.innerHTML = primarySec + standbySec + machinesSec;
+
+    const verEl = (0, shared.$)("#ha-pop-ver");
+    const hasUpdate = !(0, shared.$)("#update-note")?.hidden;
+    if (verEl) {
+      const verText = st.primary?.version || shared.lastDevices?.hub?.version || "";
+      verEl.innerHTML = `<span>${esc(verText)}</span>${hasUpdate ? `<button type="button" class="ha-pop-ver-new" data-ha-act="pop-goto-machines">${esc(t("side.updateNote"))}</button>` : ""}`;
+    }
+
+    // Focus preservation (R1 P2-2): never steal keyboard focus if user Tabbed to another live control inside #ha-pop
+    const cur = document.activeElement;
+    const lostFocus = !cur || cur === document.body || !pop.contains(cur);
+    if (wasInPop && prevFocus !== pop) {
+      let nextTarget = null;
+      if (prevId) nextTarget = pop.querySelector(`#${CSS.escape(prevId)}:not([disabled])`);
+      if (!nextTarget && prevAct) nextTarget = pop.querySelector(`[data-ha-act="${prevAct}"]:not([disabled])`);
+      if (nextTarget) {
+        if (!probingHealth) popRestoreBodyAction = false;
+        if (nextTarget !== document.activeElement) {
+          try { nextTarget.focus({ preventScroll: true }); } catch {}
+        }
+        return;
+      }
+      if (probingHealth && prevAct === "health-check") {
+        try { pop.focus({ preventScroll: true }); } catch {}
+        return;
+      }
+    }
+    if (popRestoreBodyAction && !probingHealth && (lostFocus || prevFocus === pop)) {
+      popRestoreBodyAction = false;
+      const eqAct = pop.querySelector('[data-ha-act="health-check"]:not([disabled])')
+        || pop.querySelector("#ha-pop-body button:not([disabled])");
+      if (eqAct) {
+        try { eqAct.focus({ preventScroll: true }); } catch {}
+        return;
+      }
+    }
+    if (probingHealth && prevFocus === pop) return;
+    if (wasInPop || lostFocus) {
+      const first = pop.querySelector('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') || pop;
+      try { first.focus({ preventScroll: true }); } catch {}
+    }
+  }
+
+  function openHaPopover(triggerEl) {
+    lastPopTrigger = triggerEl || (0, shared.$)("#nav-devices");
+    popOpen = true;
+    const tip = (0, shared.$)("#version-tip");
+    if (tip) tip.hidden = true;
+    syncHaFooterStatus();
+    renderHaPopover();
+    void loadHAStatus({ refresh: true, force: true });
+    if (typeof shared.trackOverlay === "function") {
+      shared.trackOverlay((0, shared.$)("#ha-pop"), () => renderHaPopover(), () => closeHaPopover(false));
+    }
+  }
+
+  function closeHaPopover(restoreFocus = false) {
+    if (!popOpen) return;
+    popOpen = false;
+    popRestoreBodyAction = false;
+    const pop = (0, shared.$)("#ha-pop");
+    const scrim = (0, shared.$)("#ha-pop-scrim");
+    if (pop) pop.hidden = true;
+    if (scrim) scrim.hidden = true;
+    if (typeof shared.untrackOverlay === "function" && pop) shared.untrackOverlay(pop);
+    syncHaFooterStatus();
+    if (restoreFocus && lastPopTrigger) {
+      try { lastPopTrigger.focus({ preventScroll: true }); } catch {}
+    }
+  }
+
+  // ───────────────────────────── Footer Status & Top Alert Bar
+  function syncHaFooterStatus() {
+    const anchor = (0, shared.$)("#nav-devices");
+    const dot = (0, shared.$)("#conn");
+    const text = (0, shared.$)("#herdr-status");
+    const shortText = (0, shared.$)("#herdr-status-short");
+    if (!anchor || !dot) return;
+    anchor.setAttribute("aria-haspopup", "dialog");
+    anchor.setAttribute("aria-expanded", String(popOpen));
+    anchor.classList.toggle("active", popOpen || shared.view === "devices");
+    anchor.classList.remove("is-attn", "is-bad", "is-info");
+
+    const st = haStatus;
+    if (!st || st.mode === "single" || st.sys === "healthy" || st.sys === "single") return;
+
+    const machines = st.machines || [];
+    const on = machines.filter((m) => m.online).length;
+    const total = machines.length;
+    const warm = activeWarmOf(st);
+    const sbName = warm?.name || "";
+
+    if (outageActive) {
+      dot.className = "conn bad";
+      anchor.classList.add("is-bad");
+      if (text) text.textContent = t("haFoot.down");
+      if (shortText) shortText.textContent = t("haFoot.downShort");
+    } else if (st.sys === "lagging") {
+      dot.className = "conn off";
+      anchor.classList.add("is-attn");
+      if (text) text.textContent = t("haFoot.lagging", { on, total });
+      if (shortText) shortText.textContent = t("haFoot.laggingShort");
+    } else if (st.sys === "switching") {
+      dot.className = "conn info";
+      anchor.classList.add("is-info");
+      if (text) text.textContent = t("haFoot.switchingTo", { to: st.failover?.to_name || sbName });
+      if (shortText) shortText.textContent = t("haFoot.switchingShort");
+    } else if (st.sys === "standby") {
+      dot.className = "conn off";
+      anchor.classList.add("is-attn");
+      if (text) text.textContent = t("haFoot.standby", { standby: sbName, on, total });
+      if (shortText) shortText.textContent = t("haFoot.standbyShort", { standby: sbName });
+    }
+  }
+
+  function renderHaTopAlert() {
+    const slot = (0, shared.$)("#dev-top-alert");
+    if (!slot) return;
+    const st = haStatus;
+    const warm = activeWarmOf(st);
+    if (!st || !warm || bannerDismissed || st.sys === "healthy" || st.sys === "single") {
+      slot.innerHTML = "";
+      slot.hidden = true;
+      return;
+    }
+    const closeBtn = `<button type="button" class="icon-btn" data-ha-act="dismiss-banner" aria-label="${esc(t("common.close"))}">${ico("x")}</button>`;
+    let html = "";
+    if (st.sys === "lagging") {
+      html = `<div class="ha-ta-row warn">
+        <span class="ha-ta-ico">${ico("triangle-alert")}</span>
+        <div class="ha-ta-main">
+          <span class="ha-ta-title">${esc(t("haBanner.lagTitle", { standby: warm.name, sec: warm.sync_lag_sec || 0 }))}</span>
+          <span class="ha-ta-reason">${esc(t("haBanner.lagReason"))}</span>
+        </div>
+        <div class="ha-ta-acts">
+          <button type="button" class="btn small" data-ha-act="health-check"${probingHealth ? ' aria-busy="true" disabled' : ""}>${esc(probingHealth ? t("ha.checking") : t("ha.btnCatchup"))}</button>
+          ${closeBtn}
+        </div>
+      </div>`;
+    } else if (st.sys === "switching") {
+      const step = st.failover?.step || 1;
+      html = `<div class="ha-ta-row info">
+        <span class="ha-ta-ico">${ico("loader-circle")}</span>
+        <div class="ha-ta-main">
+          <span class="ha-ta-title">${esc(t("haBanner.switchingTitle", { to: st.failover?.to_name || warm.name, phase: t(`haPhase.${step}`) }))}</span>
+        </div>
+        <div class="ha-ta-acts">
+          <button type="button" class="btn small" data-ha-act="open-pop">${esc(t("haBanner.viewProgress"))}</button>
+        </div>
+      </div>`;
+    } else if (st.sys === "standby") {
+      const on = (st.machines || []).filter((m) => m.online).length;
+      const total = (st.machines || []).length;
+      html = `<div class="ha-ta-row warn">
+        <span class="ha-ta-ico">${ico("triangle-alert")}</span>
+        <div class="ha-ta-main">
+          <span class="ha-ta-title">${esc(t("haBanner.standbyTitle", { standby: warm.name }))}</span>
+          <span class="ha-ta-reason">${esc(t("haBanner.standbyReason", { on, total, ms: warm.latency_ms || 1 }))}</span>
+        </div>
+        <div class="ha-ta-acts">
+          <button type="button" class="btn small" data-ha-act="ask-failback">${esc(t("ha.btnBackPrimary"))}</button>
+          ${closeBtn}
+        </div>
+      </div>`;
+    }
+    slot.innerHTML = html;
+    slot.hidden = !html;
+  }
+
+  // ───────────────────────────── Outage Recovery Shell (with 4-step Cold Backup Guide)
+  function fmtClock(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function setHaOutageActive(active) {
+    const next = !!active;
+    if (next === outageActive) return;
+    const cached = haStatus || readCachedHA();
+    if (next && (!cached || cached.mode !== "ha")) return;
+    outageActive = next;
+    if (outageActive) {
+      outageSince = Date.now();
+      outageAttempt = 1;
+      clearInterval(outageTimer);
+      outageTimer = setInterval(() => {
+        if (!outageActive) return;
+        outageAttempt += 1;
+        renderHaRecoveryShell();
+      }, 5000);
+    } else {
+      clearInterval(outageTimer);
+      outageTimer = null;
+      outagePromoting = false;
+    }
+    renderHaRecoveryShell();
+    syncHaFooterStatus();
+  }
+
+  function renderHaRecoveryShell() {
+    const shell = (0, shared.$)("#ha-recovery-shell");
+    if (!shell) return;
+    if (!outageActive) {
+      shell.hidden = true;
+      shell.innerHTML = "";
+      return;
+    }
+    const st = haStatus || readCachedHA();
+    if (!st || st.mode !== "ha") {
+      shell.hidden = true;
+      shell.innerHTML = "";
+      return;
+    }
+    const warm = activeWarmOf(st);
+    const cold = st.cold || {};
+    const pName = st.primary?.name || st.cold_recovery?.primary_name || "hub";
+    const pHost = st.primary?.host || st.cold_recovery?.primary_host || hostOfUrl(location.origin);
+    const sbName = warm?.name || st.cold_recovery?.standby_name || "";
+    const sbHost = warm ? hostOfUrl(warm.url) : (st.cold_recovery?.standby_host || "");
+    const graceMin = st.grace_min ?? 10;
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - outageSince) / 1000));
+    const clock = fmtClock(elapsedSec);
+    const thresholdSec = graceMin * 60;
+    const pct = thresholdSec > 0 ? Math.min(100, Math.max(8, Math.round((elapsedSec / thresholdSec) * 100))) : 35;
+    const acquiring = graceMin > 0 && elapsedSec >= thresholdSec;
+    const coldName = cold.machine_name || st.cold_recovery?.cold_machine || "";
+    const overdue = isColdOverdue(st);
+    const coldWhen = formatColdWhen(cold.last_ok_at, overdue);
+
+    const descText = acquiring
+      ? t("haRec.descWarmAcquiring", { min: graceMin, standby: sbName })
+      : graceMin > 0
+        ? t("haRec.descWarmAuto", { min: graceMin })
+        : t("haRec.descWarmManual", { standby: sbName });
+
+    const standbyPart = sbName ? t("haRec.coldStep1Standby", { standby: sbName }) : "";
+    const chev = ico("chevron-down");
+    const warmWasOpen = !!shell.querySelector("#ha-rec-warm-guide[open]");
+    const coldWasOpen = !!shell.querySelector("#ha-rec-cold-guide[open]");
+
+    shell.hidden = false;
+    shell.innerHTML = `
+      <div class="ha-recovery-panel">
+        <div class="boot-logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" focusable="false" aria-hidden="true">
+            <path d="M 11.28 21.24 C 13.78 20.23 16.89 22.08 18.23 25.38 C 19.56 28.69 18.61 32.18 16.11 33.19 C 13.61 34.21 10.50 32.35 9.16 29.05 C 7.83 25.75 8.78 22.25 11.28 21.24 Z"/>
+            <path d="M 24.40 10.54 C 27.19 10.15 29.87 12.83 30.39 16.52 C 30.91 20.22 29.07 23.53 26.28 23.93 C 23.50 24.32 20.82 21.64 20.30 17.94 C 19.78 14.24 21.62 10.93 24.40 10.54 Z"/>
+            <path class="boot-logo-coral" d="M 39.60 10.54 C 42.38 10.93 44.22 14.24 43.70 17.94 C 43.18 21.64 40.50 24.32 37.72 23.93 C 34.93 23.53 33.09 20.22 33.61 16.52 C 34.13 12.83 36.81 10.15 39.60 10.54 Z"/>
+            <path d="M 52.72 21.24 C 55.22 22.25 56.17 25.75 54.84 29.05 C 53.50 32.35 50.39 34.21 47.89 33.19 C 45.39 32.18 44.44 28.69 45.77 25.38 C 47.11 22.08 50.22 20.23 52.72 21.24 Z"/>
+            <path d="M 32.00 30.75 C 39.70 30.75 46.98 36.99 46.98 44.27 C 46.98 49.26 43.23 52.38 38.66 52.38 C 35.95 52.38 34.08 50.93 32.00 50.93 C 29.92 50.93 28.05 52.38 25.34 52.38 C 20.77 52.38 17.02 49.26 17.02 44.27 C 17.02 36.99 24.30 30.75 32.00 30.75 Z"/>
+          </svg>
+        </div>
+        <div class="ha-recovery-head">
+          <h2>${esc(t("haRec.title", { primary: pName }))}</h2>
+          <p>${esc(descText)}</p>
+        </div>
+        <div class="ha-rec-progress">
+          <div class="ha-rec-progress-top">
+            <span>${esc(t("haRec.autoRetry", { attempt: outageAttempt, clock }))}</span>
+            <span class="muted">${esc(acquiring ? t("haRec.graceReached", { min: graceMin }) : graceMin > 0 ? t("haRec.graceWindow", { min: graceMin }) : t("haRec.manualModeTag"))}</span>
+          </div>
+          <div class="ha-rec-progress-bar"><i style="width:${pct}%"></i></div>
+        </div>
+        <div class="ha-recovery-card">
+          <div class="ha-recovery-row">
+            <span class="ha-recovery-row-l">
+              <span class="dot bad"></span>
+              <span class="ha-recovery-row-l-text">
+                <span class="ha-recovery-row-l-name">${esc(pName)}</span>
+                <span class="ha-recovery-row-l-host">${esc(pHost)}</span>
+              </span>
+            </span>
+            <span class="ha-recovery-row-r bad">${esc(t("haRec.primaryTimeout", { clock }))}</span>
+          </div>
+          ${warm ? `
+          <div class="ha-recovery-row">
+            <span class="ha-recovery-row-l">
+              <span class="dot ${acquiring ? "working" : "offline"}"></span>
+              <span class="ha-recovery-row-l-text">
+                <span class="ha-recovery-row-l-name">${esc(sbName)}</span>
+                <span class="ha-recovery-row-l-host">${esc(sbHost)}</span>
+              </span>
+            </span>
+            <span class="ha-recovery-row-r attn">${esc(acquiring ? t("haRec.standbyAcquiring") : t("haRec.standbyWarm", { sec: warm.sync_lag_sec || 0 }))}</span>
+          </div>` : ""}
+          ${coldName ? `
+          <div class="ha-recovery-row">
+            <span class="ha-recovery-row-l">
+              <span class="dot idle"></span>
+              <span class="ha-recovery-row-l-text">
+                <span class="ha-recovery-row-l-name">${esc(coldName)}</span>
+                <span class="ha-recovery-row-l-host">${esc(cold.backup_dir || "~/.duomu-cold-backup")}</span>
+              </span>
+            </span>
+            <span class="ha-recovery-row-r${overdue ? " attn" : ""}">${esc(t("haRec.coldStatus", { when: coldWhen }))}</span>
+          </div>` : ""}
+        </div>
+        <div class="ha-recovery-actions">
+          <div class="ha-recovery-actions-row">
+            ${warm ? `<button type="button" class="btn primary danger" data-ha-act="rec-promote"${outagePromoting ? ' disabled aria-busy="true"' : ""}>${esc(outagePromoting ? t("haRec.btnPromoteBusy") : t("haRec.btnPromote"))}</button>` : ""}
+            <button type="button" class="btn" data-ha-act="rec-retry">${esc(t("haRec.btnRetryPrimary"))}</button>
+          </div>
+          ${warm ? `
+          <details class="ha-rec-manual" id="ha-rec-warm-guide"${warmWasOpen ? " open" : ""}>
+            <summary><span>${esc(t("haRec.warmSummary"))}</span>${chev}</summary>
+            <div class="ha-rec-guide-body">
+              <ol class="ha-rec-guide-list">
+                <li>${esc(t("haRec.warmStep1", { primary: pName }))}</li>
+                <li>${esc(t("haRec.warmStep2", { standby: sbName }))}</li>
+                <li>${esc(t("haRec.warmStep3", { host: sbHost }))}</li>
+              </ol>
+            </div>
+          </details>` : ""}
+          ${coldName ? `
+          <details class="ha-rec-manual" id="ha-rec-cold-guide"${coldWasOpen ? " open" : ""}>
+            <summary><span>${esc(t("haRec.coldSummary", { cold: coldName, when: coldWhen }))}</span>${chev}</summary>
+            <div class="ha-rec-guide-body">
+              <ol class="ha-rec-guide-list">
+                <li>${esc(t("haRec.coldStep1", { primary: pName, standbyPart }))}</li>
+                <li>${esc(t("haRec.coldStep2", { cold: coldName }))}</li>
+                <li>${esc(t("haRec.coldStep3"))}</li>
+                <li>${esc(t("haRec.coldStep4", { host: pHost }))}</li>
+              </ol>
+            </div>
+          </details>` : ""}
+        </div>
+      </div>`;
+  }
+
+  // ───────────────────────────── Actions
+  async function runWarmFormProbe() {
+    const parsed = normalizeWarmUrl(warmForm.url);
+    if (!parsed) {
+      (0, shared.toast)(t("ha.warmNeedUrl"), "attn");
+      return;
+    }
+    invalidateWarmProbe();
+    const epoch = warmForm.probeEpoch;
+    const ctrl = new AbortController();
+    warmForm.probeAbort = ctrl;
+    warmForm.probeState = "probing";
+    warmForm.probeUrl = parsed.cleanUrl;
+    rerenderHaCardInPlace();
+
+    try {
+      const res = await (0, shared.api)("/api/ha/warm/probe", {
+        body: { url: parsed.cleanUrl },
+        signal: ctrl.signal,
+      });
+      if (epoch !== warmForm.probeEpoch || normalizeWarmUrl(warmForm.url)?.cleanUrl !== parsed.cleanUrl) return;
+      if (res.reachable) {
+        warmForm.probeState = "ok";
+        warmForm.probeMs = res.latency_ms || 1;
+        (0, shared.toast)(t("ha.warmProbeOk", { ms: warmForm.probeMs }));
+      } else {
+        warmForm.probeState = "fail";
+        (0, shared.toast)(t("ha.warmProbeFail"), "attn");
+      }
+      rerenderHaCardInPlace();
+    } catch (err) {
+      if (ctrl.signal.aborted || epoch !== warmForm.probeEpoch) return;
+      warmForm.probeState = "fail";
+      (0, shared.toast)(err.message || t("ha.warmProbeFail"), "attn");
+      rerenderHaCardInPlace();
+    }
+  }
+
+  async function submitWarmForm() {
+    const st = effectiveStatus();
+    const name = String(warmForm.name || "").trim();
+    if (!name) {
+      (0, shared.toast)(t("ha.warmNeedName"), "attn");
+      return;
+    }
+    const parsed = normalizeWarmUrl(warmForm.url);
+    if (!parsed) {
+      (0, shared.toast)(t("ha.warmNeedUrl"), "attn");
+      return;
+    }
+    if (warmForm.probeState === "probing") {
+      (0, shared.toast)(t("ha.warmProbeWait"), "attn");
+      return;
+    }
+    if (warmForm.probeState === "fail" && warmForm.probeUrl === parsed.cleanUrl) {
+      (0, shared.toast)(t("ha.warmProbeBlockSave"), "attn");
+      return;
+    }
+    const dup = (st.warm_standbys || []).find((w) => w.id !== warmForm.editId && w.name.toLowerCase() === name.toLowerCase());
+    if (dup) {
+      (0, shared.toast)(t("ha.warmDupName", { name }), "attn");
+      return;
+    }
+    const btn = (0, shared.$)("#warm-save-btn");
+    if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
+    try {
+      const isEdit = warmForm.mode === "edit" && warmForm.editId;
+      const res = isEdit
+        ? await (0, shared.api)(`/api/ha/warm/${encodeURIComponent(warmForm.editId)}`, { method: "PUT", body: { name, url: parsed.cleanUrl } })
+        : await (0, shared.api)("/api/ha/warm", { method: "POST", body: { name, url: parsed.cleanUrl, enable: true } });
+      invalidateWarmProbe();
+      warmForm.open = false;
+      applyHAStatus(res.status);
+      rerenderHaCardInPlace();
+      if (isEdit) (0, shared.toast)(t("ha.warmUpdatedToast", { name }));
+      else (0, shared.toast)(t("ha.warmSavedToast", { name, ms: res.standby?.latency_ms || 1 }));
+    } catch (err) {
+      warmForm.probeState = "fail";
+      warmForm.probeUrl = parsed.cleanUrl;
+      rerenderHaCardInPlace();
+      (0, shared.toast)(t("ha.warmProbeBlockSave"), "attn");
+    } finally {
+      if (btn && btn.isConnected) { btn.disabled = false; btn.removeAttribute("aria-busy"); }
+    }
+  }
+
+  async function runHealthCheck(fromPop) {
+    if (probingHealth) return;
+    const st = effectiveStatus();
+    const wasLagging = st.sys === "lagging";
+    const wasStandby = st.sys === "standby";
+    probingHealth = true;
+    if (fromPop) popRestoreBodyAction = true;
+    syncHaUI();
+    try {
+      const res = await (0, shared.api)("/api/ha/health-check", { method: "POST", body: {} });
+      probingHealth = false;
+      applyHAStatus(res.status);
+      const warm = activeWarmOf(res.status);
+      if (wasLagging) (0, shared.toast)(t("ha.catchupToast", { sec: warm?.sync_lag_sec || 0, ms: warm?.latency_ms || 1 }));
+      else if (wasStandby) (0, shared.toast)(t("ha.probeStandbyToast", { standby: warm?.name || "", ms: warm?.latency_ms || 1, primary: res.status?.primary?.name || "hub" }));
+      else (0, shared.toast)(t("ha.probeOkToast", { standby: warm?.name || "", ms: warm?.latency_ms || 1, sec: warm?.sync_lag_sec || 0 }));
+    } catch (err) {
+      probingHealth = false;
+      syncHaUI();
+      (0, shared.toast)(err.message || t("ha.warmProbeFail"), "attn");
+    }
+  }
+
+  async function runFailoverAction(action) {
+    const st = effectiveStatus();
+    const warm = activeWarmOf(st);
+    const pName = st.primary?.name || "hub";
+    const sbName = warm?.name || "";
+    if (action === "drill" && st.sys === "lagging") {
+      (0, shared.toast)(t("ha.needCatchup", { standby: sbName }), "attn");
+      return;
+    }
+    const isBack = action === "failback";
+    const isPromote = action === "promote";
+    const ok = await (0, shared.ask)({
+      title: isBack ? t("haConfirm.backPrimaryTitle", { primary: pName })
+        : isPromote ? t("haConfirm.promoteTitle", { standby: sbName })
+        : t("haConfirm.drillTitle", { standby: sbName }),
+      text: t("haConfirm.textSwitch"),
+      ok: isBack ? t("haConfirm.okBackPrimary")
+        : isPromote ? t("haConfirm.okPromote")
+        : t("haConfirm.okToStandby", { standby: sbName }),
+      warn: true,
+    });
+    if (!ok) return;
+    if (isPromote) { outagePromoting = true; renderHaRecoveryShell(); }
+    try {
+      const res = await (0, shared.api)("/api/ha/failover", { method: "POST", body: { action } });
+      outagePromoting = false;
+      if (isPromote) setHaOutageActive(false);
+      applyHAStatus(res.status);
+      const on = (res.status?.machines || []).filter((m) => m.online).length;
+      const total = (res.status?.machines || []).length;
+      (0, shared.toast)(isBack
+        ? t("haToast.switchedPrimary", { primary: pName, on, total })
+        : t("haToast.switchedStandby", { standby: sbName, on, total }));
+    } catch (err) {
+      outagePromoting = false;
+      if (isPromote) renderHaRecoveryShell();
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+
+  async function runColdSnapshot() {
+    if (coldSnapping) return;
+    const st = effectiveStatus();
+    const coldId = st.cold?.machine_id;
+    const coldMachine = (st.machines || []).find((m) => m.id === coldId);
+    const coldName = coldMachine?.name || st.cold?.machine_name || coldId;
+    if (coldMachine && !coldMachine.online) {
+      (0, shared.toast)(t("ha.coldOfflineToast", { cold: coldName }), "attn");
+      return;
+    }
+    coldSnapping = true;
+    syncHaUI();
+    try {
+      const res = await (0, shared.api)("/api/ha/cold/snapshot", { method: "POST", body: {} });
+      coldSnapping = false;
+      applyHAStatus(res.status);
+      (0, shared.toast)(t("ha.coldSnapToast", { cold: coldName, size: formatBytes(res.status?.cold?.size_bytes) }));
+    } catch (err) {
+      coldSnapping = false;
+      syncHaUI();
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+
+  // ───────────────────────────── Event Delegation
+  (0, shared.$)("#nav-devices")?.addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (popOpen) closeHaPopover(true);
+    else openHaPopover(e.currentTarget);
+  });
+
+  document.addEventListener("input", (e) => {
+    if (e.target.id === "warm-form-name") {
+      warmForm.name = e.target.value;
+    } else if (e.target.id === "warm-form-url") {
+      warmForm.url = e.target.value;
+      invalidateWarmProbe();
+      const cmd = buildStandbyCmd(effectiveStatus().primary?.url, e.target.value);
+      const cmdSpan = (0, shared.$)("#warm-cmd-text");
+      const cmdCopy = (0, shared.$)("#warm-cmd-copy");
+      if (cmdSpan) cmdSpan.textContent = cmd;
+      if (cmdCopy) cmdCopy.dataset.copy = cmd;
+      const probeRes = (0, shared.$)("#warm-probe-res");
+      if (probeRes) probeRes.remove();
+      const probeBtn = (0, shared.$)("#warm-probe-btn");
+      if (probeBtn) {
+        probeBtn.disabled = false;
+        probeBtn.removeAttribute("aria-busy");
+        probeBtn.textContent = t("ha.btnProbe");
+      }
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && popOpen) {
+      e.preventDefault();
+      closeHaPopover(true);
+      return;
+    }
+    if (e.key === "Enter" && e.target.closest?.("#ha-warm-form") && e.target.tagName === "INPUT") {
+      e.preventDefault();
+      void submitWarmForm();
+    }
+  });
+
+  document.addEventListener("change", async (e) => {
+    if (e.target.id === "ha-warm-select") {
+      const nextId = e.target.value;
+      try {
+        const res = await (0, shared.api)("/api/ha/warm/active", { method: "PUT", body: { id: nextId } });
+        invalidateWarmProbe();
+        warmForm.open = false;
+        applyHAStatus(res.status);
+        rerenderHaCardInPlace();
+        if (!nextId) (0, shared.toast)(t("ha.warmDisabledToast"));
+        else {
+          const w = activeWarmOf(res.status);
+          (0, shared.toast)(t("ha.warmSwitchedToast", { name: w?.name || nextId, ms: w?.latency_ms || 1 }));
+        }
+      } catch (err) {
+        (0, shared.toast)(err.message, "attn");
+        rerenderHaCardInPlace();
+      }
+    } else if (e.target.id === "ha-cold-select") {
+      const nextId = e.target.value;
+      const st = effectiveStatus();
+      try {
+        const res = await (0, shared.api)("/api/ha/cold", { method: "PUT", body: { machine_id: nextId, schedule: st.cold?.schedule || "daily" } });
+        applyHAStatus(res.status);
+        rerenderHaCardInPlace();
+        if (!nextId) (0, shared.toast)(t("ha.coldDisabledToast"));
+        else (0, shared.toast)(t("ha.coldSwitchedToast", { cold: res.status?.cold?.machine_name || nextId }));
+      } catch (err) {
+        (0, shared.toast)(err.message, "attn");
+        rerenderHaCardInPlace();
+      }
+    }
+  });
+
+  document.addEventListener("click", async (e) => {
+    const graceBtn = e.target.closest("[data-ha-grace]");
+    if (graceBtn) {
+      const min = Number(graceBtn.dataset.haGrace);
+      try {
+        const res = await (0, shared.api)("/api/ha/grace", { method: "PUT", body: { grace_min: min } });
+        applyHAStatus(res.status);
+        rerenderHaCardInPlace();
+        (0, shared.toast)(min === 0 ? t("ha.graceToastManual") : t("ha.graceToastAuto", { min }));
+      } catch (err) { (0, shared.toast)(err.message, "attn"); }
+      return;
+    }
+
+    const schedBtn = e.target.closest("[data-ha-cold-sched]");
+    if (schedBtn) {
+      const sched = schedBtn.dataset.haColdSched;
+      const st = effectiveStatus();
+      try {
+        const res = await (0, shared.api)("/api/ha/cold", { method: "PUT", body: { machine_id: st.cold?.machine_id || "", schedule: sched } });
+        applyHAStatus(res.status);
+        rerenderHaCardInPlace();
+        const modeLabel = sched === "weekly" ? t("ha.coldWeeklyOpt") : t("ha.coldDailyOpt");
+        (0, shared.toast)(t("ha.coldScheduleToast", { cold: res.status?.cold?.machine_name || "", mode: modeLabel }));
+      } catch (err) { (0, shared.toast)(err.message, "attn"); }
+      return;
+    }
+
+    const actEl = e.target.closest("[data-ha-act]");
+    if (!actEl) return;
+    const act = actEl.dataset.haAct;
+    const st = effectiveStatus();
+
+    switch (act) {
+      case "close-pop":
+        closeHaPopover(true);
+        break;
+      case "open-pop":
+        openHaPopover(actEl);
+        break;
+      case "pop-goto-connect":
+        closeHaPopover(false);
+        shared.devTab = "connect";
+        shared.store?.set?.("devTab", "connect");
+        location.hash = "#/devices/connect";
+        break;
+      case "pop-goto-machines":
+        closeHaPopover(false);
+        shared.devTab = "machines";
+        shared.store?.set?.("devTab", "machines");
+        location.hash = "#/devices/machines";
+        break;
+      case "dismiss-banner":
+        bannerDismissed = true;
+        renderHaTopAlert();
+        break;
+      case "open-warm-add":
+        invalidateWarmProbe();
+        warmForm.open = true;
+        warmForm.mode = "add";
+        warmForm.editId = "";
+        warmForm.name = "";
+        warmForm.url = "";
+        rerenderHaCardInPlace();
+        (0, shared.$)("#warm-form-name")?.focus();
+        break;
+      case "open-warm-edit": {
+        const cur = activeWarmOf(st);
+        if (!cur) break;
+        invalidateWarmProbe();
+        warmForm.open = true;
+        warmForm.mode = "edit";
+        warmForm.editId = cur.id;
+        warmForm.name = cur.name;
+        warmForm.url = cur.url;
+        warmForm.probeState = cur.reachable ? "ok" : "fail";
+        warmForm.probeUrl = normalizeWarmUrl(cur.url)?.cleanUrl || "";
+        warmForm.probeMs = cur.latency_ms || 0;
+        rerenderHaCardInPlace();
+        (0, shared.$)("#warm-form-name")?.focus();
+        break;
+      }
+      case "close-warm-form":
+        invalidateWarmProbe();
+        warmForm.open = false;
+        rerenderHaCardInPlace();
+        break;
+      case "warm-form-probe":
+        void runWarmFormProbe();
+        break;
+      case "submit-warm-form":
+        void submitWarmForm();
+        break;
+      case "ask-del-warm": {
+        const target = (st.warm_standbys || []).find((w) => w.id === warmForm.editId);
+        if (!target) break;
+        const ok = await (0, shared.ask)({
+          title: t("haConfirm.delWarmTitle", { name: target.name }),
+          text: t("haConfirm.textDelWarm", { primary: st.primary?.name || "hub" }),
+          ok: t("haConfirm.okDelWarm"),
+          warn: true,
+        });
+        if (!ok) break;
+        try {
+          const res = await (0, shared.api)(`/api/ha/warm/${encodeURIComponent(target.id)}`, { method: "DELETE" });
+          invalidateWarmProbe();
+          warmForm.open = false;
+          applyHAStatus(res.status);
+          rerenderHaCardInPlace();
+          (0, shared.toast)(t("ha.warmDeletedToast", { name: target.name }));
+        } catch (err) { (0, shared.toast)(err.message, "attn"); }
+        break;
+      }
+      case "health-check":
+        void runHealthCheck(!!actEl.closest("#ha-pop"));
+        break;
+      case "ask-drill":
+        void runFailoverAction("drill");
+        break;
+      case "ask-failback":
+        void runFailoverAction("failback");
+        break;
+      case "cold-snap":
+        void runColdSnapshot();
+        break;
+      case "rec-promote":
+        void runFailoverAction("promote");
+        break;
+      case "rec-retry":
+        try {
+          const res = await loadHAStatus({ refresh: true, force: true });
+          if (res) setHaOutageActive(false);
+        } catch {}
+        break;
+    }
+  });
+
+  globalThis.DuomuI18n?.onChange?.(() => {
+    syncHaFooterStatus();
+    renderHaTopAlert();
+    if (popOpen) renderHaPopover();
+    if (shared.view === "devices" && shared.devTab === "connect") rerenderHaCardInPlace();
+    if (outageActive) renderHaRecoveryShell();
+  });
+
+  window.addEventListener("duomu:ha-outage", (e) => {
+    setHaOutageActive(!!e.detail?.active);
+  });
+
+  // Periodic background refresh of HA status & latency when visible
+  setInterval(() => {
+    if (document.hidden) return;
+    if (popOpen || (shared.view === "devices" && shared.devTab === "connect")) {
+      void loadHAStatus();
+    }
+  }, 15_000);
+});

@@ -710,6 +710,7 @@ duomuApp.register(function* (shared) {
     if (statusShort && statusShort.textContent !== wantShort) statusShort.textContent = wantShort;
     const wantDevTitle = !shared.state.ok && shared.state.error ? shared.state.error : "";
     if (devicesLink && devicesLink.title !== wantDevTitle) devicesLink.title = wantDevTitle;
+    if (typeof shared.syncHaFooterStatus === "function") shared.syncHaFooterStatus();
     const baseDocTitle = globalThis.__duomuDemo
       ? (globalThis.DuomuI18n?.t("demo.title", null, "Duomu 演示") ?? "Duomu 演示")
       : (globalThis.DuomuI18n?.t("app.title", null, "Duomu") ?? "Duomu");

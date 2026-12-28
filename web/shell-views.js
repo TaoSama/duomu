@@ -74,8 +74,9 @@
     <footer class="side-foot">
       <div class="foot-devices">
         <a class="foot-status" href="#/devices" id="nav-devices">
-          <span class="conn" id="conn"></span><span class="update-note" id="update-note" data-i18n="side.updateNote" hidden>有新版</span><span id="herdr-status" class="muted status-text status-text-full">connecting…</span><span id="herdr-status-short" class="muted status-text status-text-short">connecting…</span>
+          <span class="conn" id="conn"></span><span id="herdr-status" class="muted status-text status-text-full">connecting…</span><span id="herdr-status-short" class="muted status-text status-text-short">connecting…</span>
         </a>
+        <button type="button" class="update-note" id="update-note" data-i18n="side.updateNote" hidden>有新版</button>
         <div class="version-tip" id="version-tip" role="tooltip" hidden></div>
       </div>
       <div class="foot-actions">
@@ -160,6 +161,7 @@
         <button data-tab="machines" data-i18n="dev.tabMachines">电脑</button>
         <button data-tab="stats" data-i18n="dev.tabStats">统计</button>
       </div>
+      <div class="ha-top-alert" id="dev-top-alert" role="status" aria-live="polite" hidden></div>
       <div class="auto-body" id="devices-body"></div>
     </section>
 
@@ -513,5 +515,19 @@
     <div id="fv-ancestors" hidden></div>
     <div class="fv-body" id="fv-body"></div>
     </div>
-  </aside>`);
+  </aside>
+  <div class="ha-pop-scrim" id="ha-pop-scrim" data-ha-act="close-pop" hidden></div>
+  <section class="ha-pop" id="ha-pop" role="dialog" aria-modal="true" aria-labelledby="ha-pop-title" tabindex="-1" hidden>
+    <div class="ha-pop-handle" aria-hidden="true"></div>
+    <div class="ha-pop-mobile-head">
+      <span id="ha-pop-title" data-i18n="haPop.title">连接与主备状态</span>
+      <button type="button" class="icon-btn" id="ha-pop-close" data-ha-act="close-pop" data-i18n-aria="common.close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div class="ha-pop-body" id="ha-pop-body"></div>
+    <div class="ha-pop-foot">
+      <span class="ha-pop-ver" id="ha-pop-ver"></span>
+      <button type="button" class="ha-pop-link" data-ha-act="pop-goto-connect"><span data-i18n="haPop.openConnect">连接设置</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+    </div>
+  </section>
+  <section class="ha-recovery-shell" id="ha-recovery-shell" role="alertdialog" aria-live="polite" hidden></section>`);
 })();

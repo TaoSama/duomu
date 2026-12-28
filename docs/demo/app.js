@@ -538,6 +538,7 @@ duomuApp.register(function* (shared) {
       ? (runId ? { signal: attemptCtrl.signal, bootGen: runId } : { signal: attemptCtrl.signal })
       : (runId ? { bootGen: runId } : undefined);
     shared.hubsLoaded = (0, shared.loadHubs)(bootReqOpts);
+    if (typeof shared.loadHAStatus === "function") void shared.loadHAStatus();
     if (fromSnap) showApp();
     const launchRead = shared.superRead.read, launchPlacement = shared.readPlacement, launchJump = shared.jumpSeq;
     const initialHash = location.hash;
