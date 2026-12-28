@@ -20,6 +20,7 @@ import (
 )
 
 const (
+	haUploadStateName = "uploads.json"
 	haUploadsPath     = "/api/ha/sync/uploads"
 	haUploadLimit     = 64 << 20
 	haInventoryLimit  = 16 << 20
@@ -100,27 +101,38 @@ func readBoundedHA(r io.Reader, limit int64) ([]byte, error) {
 	return b, err
 }
 
-func indexHAUploads(ctx context.Context, dir string) (string, uploadInventory, error) {
-	root, err := ensureNoSymlinkSubdir(dir, "uploads")
+func (m *haManager) indexHAUploads(ctx context.Context) (string, uploadInventory, error) {
+	return m.uploadCache.index(ctx, m.dataDir, time.Now(), hashHAUpload)
+}
+
+func (m *haManager) peerUploadInventory(ctx context.Context, final bool) (uploadInventory, error) {
+	// Before acknowledging reverse sync, track files written while this standby
+	// held the lease. The old primary may GC them before the first routine pull.
+	handoff := final && m.Role() == "standby"
+	if handoff {
+		m.uploadMu.Lock()
+		defer m.uploadMu.Unlock()
+	}
+	_, inv, err := m.indexHAUploads(ctx)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	files, err := walkUploadFiles(ctx, root)
-	if err != nil {
-		return "", nil, err
-	}
-	inv := uploadInventory{}
-	for _, f := range files {
-		if err := ctx.Err(); err != nil {
-			return "", nil, err
+	if handoff {
+		m.mu.RLock()
+		transition := m.cfg.LastTransition
+		demoted := m.role == "standby" && transition != nil && transition.Action == "failback" && transition.Epoch == m.cfg.Lease.Epoch
+		m.mu.RUnlock()
+		if demoted {
+			dir, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
+			if err != nil {
+				return nil, err
+			}
+			if err := saveUploadInventory(dir, inv, nil); err != nil {
+				return nil, err
+			}
 		}
-		digest, err := hashHAUpload(root, f.relPath)
-		if err != nil {
-			return "", nil, err
-		}
-		inv[f.relPath] = digest
 	}
-	return root, inv, nil
+	return inv, nil
 }
 
 func (s *Server) haPeerUploads(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +142,7 @@ func (s *Server) haPeerUploads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !r.URL.Query().Has("file") {
-		_, inv, err := indexHAUploads(r.Context(), m.dataDir)
+		inv, err := m.peerUploadInventory(r.Context(), r.URL.Query().Has("final"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -249,7 +261,7 @@ func (m *haManager) pullUploads(ctx context.Context, peer, token, finalDB string
 	if err != nil {
 		return err
 	}
-	root, local, err := indexHAUploads(ctx, m.dataDir)
+	root, local, err := m.indexHAUploads(ctx)
 	if err != nil {
 		return err
 	}
@@ -299,7 +311,7 @@ func (m *haManager) pullUploads(ctx context.Context, peer, token, finalDB string
 		}
 	}
 	m.mu.RLock()
-	snap, seq := m.standbySnapPath, m.standbySyncSeq
+	snap, snapEpoch := m.standbySnapPath, m.standbySnapEpoch
 	m.mu.RUnlock()
 	if finalDB != "" {
 		snap = finalDB
@@ -310,9 +322,9 @@ func (m *haManager) pullUploads(ctx context.Context, peer, token, finalDB string
 	if err != nil {
 		return err
 	}
-	const stateName = "uploads.json"
+
 	prior := uploadInventory{}
-	old, err := os.ReadFile(filepath.Join(stateDir, stateName))
+	old, err := os.ReadFile(filepath.Join(stateDir, haUploadStateName))
 	if err == nil {
 		if err := json.Unmarshal(old, &prior); err != nil {
 			return err
@@ -323,6 +335,13 @@ func (m *haManager) pullUploads(ctx context.Context, peer, token, finalDB string
 	var extras []uploadFileEntry
 	for rel, digest := range local {
 		if remote[rel] == "" && (prior[rel] == digest || role == "fenced") {
+			// Immediately after failback, the installed snapshot may still
+			// predate the entire term we just served. Retain ownership until
+			// a snapshot from the new term can confirm deletion.
+			if finalDB == "" && snapEpoch < epoch {
+				remote[rel] = digest
+				continue
+			}
 			extras = append(extras, uploadFileEntry{relPath: rel})
 		}
 	}
@@ -330,10 +349,14 @@ func (m *haManager) pullUploads(ctx context.Context, peer, token, finalDB string
 		if snap == "" {
 			return errHANoVerifiedSnap
 		}
-		if err := m.pruneReplicatedUploads(ctx, root, snap, seq, stillPassive, extras, remote, local); err != nil {
+		if err := m.pruneReplicatedUploads(ctx, root, snap, stillPassive, extras, remote, local); err != nil {
 			return err
 		}
 	}
+	return saveUploadInventory(stateDir, remote, old)
+}
+
+func saveUploadInventory(stateDir string, remote uploadInventory, old []byte) error {
 	data, err := json.Marshal(remote)
 	if err != nil {
 		return err
@@ -341,10 +364,10 @@ func (m *haManager) pullUploads(ctx context.Context, peer, token, finalDB string
 	if string(data) == string(old) {
 		return nil
 	}
-	return writeAtomicVerifiedFile(stateDir, stateName, data, 0600, nil)
+	return writeAtomicVerifiedFile(stateDir, haUploadStateName, data, 0600, nil)
 }
 
-func (m *haManager) pruneReplicatedUploads(ctx context.Context, root, snap string, seq uint64, stillPassive func() bool, extras []uploadFileEntry, remote, local uploadInventory) error {
+func (m *haManager) pruneReplicatedUploads(ctx context.Context, root, snap string, stillPassive func() bool, extras []uploadFileEntry, remote, local uploadInventory) error {
 	dsn, err := sqliteFileDSN(snap, "mode=ro&immutable=1")
 	if err != nil {
 		return err
@@ -354,7 +377,19 @@ func (m *haManager) pruneReplicatedUploads(ctx context.Context, root, snap strin
 		return err
 	}
 	defer db.Close()
-	refs, _, err := scanReferencedUploadsOnDB(ctx, db, newUploadDiskIndex(extras))
+	// One immutable connection pins the scanned inode across snapshot renames.
+	// The source inventory already excludes every candidate. A newer DB tick
+	// must not invalidate a long scan of the same passive lease.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return m.pruneUploadCandidates(ctx, conn, root, stillPassive, extras, remote, local)
+}
+
+func (m *haManager) pruneUploadCandidates(ctx context.Context, conn uploadsGCQuerier, root string, stillPassive func() bool, extras []uploadFileEntry, remote, local uploadInventory) error {
+	refs, _, err := scanReferencedUploadsOnDB(ctx, conn, newUploadDiskIndex(extras))
 	if err != nil {
 		return err
 	}
@@ -369,9 +404,9 @@ func (m *haManager) pruneReplicatedUploads(ctx context.Context, root, snap strin
 			continue
 		}
 		m.mu.RLock()
-		if !stillPassive() || seq != m.standbySyncSeq {
+		if !stillPassive() {
 			m.mu.RUnlock()
-			return errors.New("snapshot changed during upload cleanup")
+			return errors.New("upload receiver role changed during cleanup")
 		}
 		err = dir.Remove(filepath.FromSlash(f.relPath))
 		m.mu.RUnlock()

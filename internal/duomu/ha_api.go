@@ -427,6 +427,11 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	// A periodic pull must not overtake a fenced primary's final push.
+	// Failback still needs the DB from the demoted peer.
+	if ha.Role() == "fenced" {
+		w.Header().Set("X-Duomu-HA-Fenced", "1")
+	}
 	pVer, eligible, grace := ha.standbyPolicyForRequest(
 		r.Header.Get("X-Duomu-HA-Standby-URL"),
 		r.Header.Get("X-Duomu-HA-Standby-Name"),
@@ -474,8 +479,8 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return
 		}
+		w.Header().Set("X-Duomu-HA-Uploads", "verified")
 	}
-	w.Header().Set("X-Duomu-HA-Uploads", "verified")
 	if rawVer := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Policy-Ver")); rawVer != "" {
 		pVer, _ := strconv.ParseUint(rawVer, 10, 64)
 		elig := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Auto-Eligible")) == "1"

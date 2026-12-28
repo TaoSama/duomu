@@ -80,7 +80,7 @@ func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([
 		{rel: "herd.db", mode: 0o600, data: dbBytes},
 	}
 
-	root, inv, err := indexHAUploads(ctx, m.dataDir)
+	root, inv, err := m.indexHAUploads(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

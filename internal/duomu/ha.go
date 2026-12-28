@@ -224,6 +224,7 @@ type HAStatusResponse struct {
 
 type haManager struct {
 	uploadMu             sync.Mutex
+	uploadCache          haUploadCache
 	uploadStatus         HAUploadStatus
 	coldRunning          atomic.Bool
 	mu                   sync.RWMutex

@@ -387,6 +387,7 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 }
 
 type pulledSnapshot struct {
+	Fenced       bool
 	Data         []byte
 	Epoch        uint64
 	Seq          uint64
@@ -438,6 +439,7 @@ func (m *haManager) pullSnapshotFromPeer(ctx context.Context, peerURL, peerTok s
 	ep, _ := strconv.ParseUint(resp.Header.Get("X-Duomu-HA-Epoch"), 10, 64)
 	seq, _ := strconv.ParseUint(resp.Header.Get("X-Duomu-HA-Seq"), 10, 64)
 	out := pulledSnapshot{
+		Fenced: resp.Header.Get("X-Duomu-HA-Fenced") == "1",
 		Data:   data,
 		Epoch:  ep,
 		Seq:    seq,
@@ -2354,8 +2356,10 @@ func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
 		if pulled.HasPolicy {
 			_ = m.ApplyStandbyPolicy(pulled.PolicyVer, pulled.AutoEligible, pulled.GraceMin)
 		}
-		if _, rerr := m.ReceiveSyncSnapshot(ctx, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.Data); rerr != nil {
-			log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
+		if !pulled.Fenced {
+			if _, rerr := m.ReceiveSyncSnapshot(ctx, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.Data); rerr != nil {
+				log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
+			}
 		}
 		m.mu.Lock()
 		m.primaryDownSince = time.Time{}

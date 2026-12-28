@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -34,6 +35,23 @@ func coldCacheDir(home string) (string, error) {
 	return ensureNoSymlinkSubdir(root, coldUploadCache)
 }
 
+func coldCacheEntry(e os.DirEntry) (bool, error) {
+	if len(e.Name()) != 64 {
+		return false, nil
+	}
+	if _, err := hex.DecodeString(e.Name()); err != nil {
+		return false, nil
+	}
+	info, err := e.Info()
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
+}
+
 func (s *Server) nodeColdUploads(w http.ResponseWriter, r *http.Request) {
 	s.coldCommitMu.Lock()
 	defer s.coldCommitMu.Unlock()
@@ -50,7 +68,12 @@ func (s *Server) nodeColdUploads(w http.ResponseWriter, r *http.Request) {
 		}
 		inv := uploadInventory{}
 		for _, e := range entries {
-			if !e.Type().IsRegular() || len(e.Name()) != 64 {
+			ok, err := coldCacheEntry(e)
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			if !ok {
 				continue
 			}
 			digest, err := hashHAUpload(dir, e.Name())
@@ -104,11 +127,12 @@ func pushColdUploads(ctx context.Context, client *http.Client, root string, inv 
 		if err != nil {
 			return err
 		}
-		if err := resp.Body.Close(); err != nil {
+		body, readErr := readBoundedHA(resp.Body, 4096)
+		if err := errors.Join(readErr, resp.Body.Close()); err != nil {
 			return err
 		}
 		if resp.StatusCode != http.StatusNoContent {
-			return fmt.Errorf("cold upload %q HTTP %d", rel, resp.StatusCode)
+			return fmt.Errorf("cold upload %q HTTP %d: %s", rel, resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 		have[digest] = digest
 	}
@@ -148,12 +172,20 @@ func stageColdUploads(ctx context.Context, home, stage string, content []byte, h
 		if err := ensureRealDirChain(stage, filepath.Dir(dst)); err != nil {
 			return nil, err
 		}
-		if err := os.Link(filepath.Join(cache, digest), dst); err != nil {
+		if err := linkColdUpload(filepath.Join(cache, digest), dst, os.Link); err != nil {
 			return nil, err
 		}
 		hashes[name] = digest
 	}
 	return inv, nil
+}
+
+func linkColdUpload(src, dst string, link func(string, string) error) error {
+	err := link(src, dst)
+	if errors.Is(err, syscall.EXDEV) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.ENOSYS) {
+		return copyFileNoSymlink(src, dst, 0600)
+	}
+	return err
 }
 
 func pruneColdUploads(home string, inv uploadInventory) error {
@@ -170,7 +202,11 @@ func pruneColdUploads(home string, inv uploadInventory) error {
 		keep[digest] = true
 	}
 	for _, e := range entries {
-		if _, err := hex.DecodeString(e.Name()); err != nil || len(e.Name()) != 64 || keep[e.Name()] || !e.Type().IsRegular() {
+		ok, err := coldCacheEntry(e)
+		if err != nil {
+			return err
+		}
+		if !ok || keep[e.Name()] {
 			continue
 		}
 		if err := os.Remove(filepath.Join(cache, e.Name())); err != nil {
