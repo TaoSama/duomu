@@ -128,7 +128,7 @@
 .worker-diff-file:last-child { border-bottom: 0; }
 .worker-diff-file-head {
   position: sticky; top: 0; z-index: 2; width: 100%;
-  display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 7px 12px;
+  display: flex; align-items: center; gap: 8px; min-height: var(--btn-h); padding: 4px 12px;
   background: var(--bg); color: var(--fg); border: 0; border-bottom: var(--bw) solid var(--line);
   text-align: left; cursor: pointer;
 }
@@ -173,6 +173,13 @@
   .thread > .worker-turn-receipt { margin-top: 16px; }
   .worker-turn-file { min-height: 44px; }
   .worker-turn-path small:not(:empty) { display: block; margin-left: 0; font-size: var(--fs-tiny); }
+  .worker-diff-file-head .worker-turn-path small:not(:empty) { display: inline; margin-left: 6px; font-size: var(--fs-small); }
+  .worker-diff-button { min-width: 44px; min-height: 44px; }
+  .worker-diff-file-head { min-height: 44px; padding-block: 7px; }
+  .worker-diff-toggle-all { min-height: 44px; }
+  .worker-diff-qbtn { min-height: 44px; padding-inline: 12px; }
+}
+@media (max-width: 520px), (max-height: 500px) and (pointer: coarse) {
   .worker-diff {
     width: 100%; height: calc(var(--vh) * .86); max-height: calc(var(--vh) * .86);
     margin: auto 0 0; border-bottom: 0;
@@ -182,10 +189,6 @@
   .worker-diff-title, .worker-diff-file-head, .worker-diff-foot {
     padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
   }
-  .worker-diff-file-head .worker-turn-path small:not(:empty) { display: inline; margin-left: 6px; font-size: var(--fs-small); }
-  .worker-diff-button { min-width: 44px; min-height: 44px; }
-  .worker-diff-file-head, .worker-diff-toggle-all { min-height: 44px; }
-  .worker-diff-qbtn { min-height: 44px; padding-inline: 12px; }
 }
 @media (max-width: 520px) {
   .worker-diff-title { flex-wrap: wrap; row-gap: 6px; column-gap: 6px; padding: 8px max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left)); }

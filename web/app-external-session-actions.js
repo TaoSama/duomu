@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get extMessageRow() { return extMessageRow; },
+    get gotoDuomu() { return gotoDuomu; },
     get quoteSelectionToDuomu() { return quoteSelectionToDuomu; },
     get quoteMessageToMain() { return quoteMessageToMain; },
     get isQuotedToMain() { return isQuotedToMain; },

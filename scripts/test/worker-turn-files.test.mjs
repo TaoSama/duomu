@@ -84,7 +84,7 @@ test("Diff viewer escapes source, maps hunk line numbers and renders accordion m
   assert.doesNotMatch(singleTool, /data-diff-action="toggle-all"/);
 });
 
-test("extractQuote reads selected diff lines with file path and line range, falling back to first open file", () => {
+test("extractQuote reads partial-line, multi-line, and cross-file selections accurately and falls back to first open file", () => {
   const files = [
     { path: "src/first.go", added: 2, removed: 1, lines: ["@@ -10,3 +10,4 @@", " ctx", "-old", "+new1", "+new2"] },
     { path: "src/second.go", added: 3, removed: 0, lines: ["@@ -20,2 +20,5 @@", "+alpha", "+beta", "+gamma", "+delta"] },
@@ -94,28 +94,60 @@ test("extractQuote reads selected diff lines with file path and line range, fall
   assert.equal(fallback.path, "src/second.go");
   assert.equal(fallback.formatted, "> src/second.go\n> +alpha\n> +beta\n> +gamma\n");
 
-  // Selection inside a diff code block extracts exact path, line range and lines.
-  const rows = [
-    { dataset: { lineNo: "20" }, querySelector: () => ({ textContent: "+alpha" }) },
-    { dataset: { lineNo: "21" }, querySelector: () => ({ textContent: "+beta" }) },
-    { dataset: { lineNo: "22" }, querySelector: () => ({ textContent: "+gamma" }) },
-  ];
-  const codeEl = {
-    dataset: { diffPath: "src/second.go" },
-    querySelectorAll: (sel) => sel === ".worker-diff-line" ? rows : [],
+  const makeRow = (lineNo, text) => {
+    const textNode = { textContent: text };
+    const code = { textContent: text, firstChild: textNode };
+    return { dataset: { lineNo: String(lineNo) }, querySelector: () => code, textNode, code };
   };
-  const anchorEl = { nodeType: 1, closest: (sel) => sel === ".worker-diff-code" ? codeEl : null };
-  const dialog = { contains: (node) => node === codeEl };
-  const range = {
-    startContainer: anchorEl,
-    intersectsNode: (row) => row !== rows[0],
+  const firstRows = [makeRow(10, " ctx"), makeRow(11, "+new1"), makeRow(12, "+new2")];
+  const secondRows = [makeRow(20, "+alpha"), makeRow(21, "+beta"), makeRow(22, "+gamma")];
+  const firstCode = { dataset: { diffPath: "src/first.go" }, querySelectorAll: (sel) => sel === ".worker-diff-line" ? firstRows : [] };
+  const secondCode = { dataset: { diffPath: "src/second.go" }, querySelectorAll: (sel) => sel === ".worker-diff-line" ? secondRows : [] };
+  const dialog = {
+    contains: (node) => node === firstCode || node === secondCode,
+    querySelectorAll: (sel) => sel === ".worker-diff-code" ? [firstCode, secondCode] : [],
   };
+
   const prevGetSel = context.getSelection;
-  context.getSelection = () => ({ isCollapsed: false, rangeCount: 1, anchorNode: anchorEl, getRangeAt: () => range });
   try {
-    const picked = turns.extractQuote(dialog, files, new Set([0, 1]));
-    assert.equal(picked.path, "src/second.go");
-    assert.equal(picked.formatted, "> src/second.go:21-22\n> +beta\n> +gamma\n");
+    // Half-line selection: keeps only the selected substring, not the full line.
+    const partialRange = {
+      startContainer: secondRows[1].textNode,
+      startOffset: 1,
+      endContainer: secondRows[1].textNode,
+      endOffset: 4,
+      intersectsNode: (node) => node === secondCode || node === secondRows[1],
+    };
+    context.getSelection = () => ({ isCollapsed: false, rangeCount: 1, anchorNode: secondRows[1].textNode, getRangeAt: () => partialRange });
+    const partial = turns.extractQuote(dialog, files, new Set([0, 1]));
+    assert.equal(partial.path, "src/second.go");
+    assert.equal(partial.formatted, "> src/second.go:21\n> bet\n");
+
+    // Multi-line selection with partial start and end offsets.
+    const multiRange = {
+      startContainer: secondRows[1].textNode,
+      startOffset: 2,
+      endContainer: secondRows[2].textNode,
+      endOffset: 4,
+      intersectsNode: (node) => node === secondCode || node === secondRows[1] || node === secondRows[2],
+    };
+    context.getSelection = () => ({ isCollapsed: false, rangeCount: 1, anchorNode: secondRows[1].textNode, getRangeAt: () => multiRange });
+    const multi = turns.extractQuote(dialog, files, new Set([0, 1]));
+    assert.equal(multi.path, "src/second.go");
+    assert.equal(multi.formatted, "> src/second.go:21-22\n> eta\n> +gam\n");
+
+    // Cross-file selection preserves both files with their respective paths and line numbers.
+    const crossRange = {
+      startContainer: firstRows[2].textNode,
+      startOffset: 1,
+      endContainer: secondRows[0].textNode,
+      endOffset: 4,
+      intersectsNode: (node) => node === firstCode || node === secondCode || node === firstRows[2] || node === secondRows[0],
+    };
+    context.getSelection = () => ({ isCollapsed: false, rangeCount: 1, anchorNode: firstRows[2].textNode, getRangeAt: () => crossRange });
+    const cross = turns.extractQuote(dialog, files, new Set([0, 1]));
+    assert.equal(cross.path, "src/first.go, src/second.go");
+    assert.equal(cross.formatted, "> src/first.go:12\n> new2\n\n> src/second.go:20\n> +alp\n");
   } finally {
     context.getSelection = prevGetSel;
   }
