@@ -144,6 +144,7 @@ type InboxLarkActionResult struct {
 	Members       []LarkChatMember   `json:"members,omitempty"`
 	CanAtAll      bool               `json:"can_at_all,omitempty"`
 	Total         int                `json:"total,omitempty"`
+	RecallStatus  string             `json:"recall_status,omitempty"` // recalled | present (read-only recall_status action)
 }
 
 // LarkUserProfile is the read-only card projection. Values are transient.

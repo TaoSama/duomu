@@ -206,6 +206,38 @@ class NativeInbox(unittest.TestCase):
             self.assertEqual(first.result(timeout=2), {})
             self.assertEqual([p.DESCRIPTOR.name for p in self.posts].count("DeleteMessageRequest"), 1)
 
+    def test_recall_status_is_read_only_and_distinguishes_present_recalled_and_transient(self):
+        import requests
+
+        # 1. Present message -> returns present, zero DeleteMessageRequest writes.
+        with self.recall_gateway(delete=False):
+            self.posts.clear()
+            self.assertEqual(self.action("recall_status"), {"recall_status": "present"})
+            self.assertEqual([p.DESCRIPTOR.name for p in self.posts], ["PullMessagesByIdsRequest"])
+
+        # 2. Deleted message -> returns recalled, clears recall_requested, zero DeleteMessageRequest writes.
+        self.inbox.recall_requested.add(("31", "90"))
+        with self.recall_gateway(fields={"isRemoved": True}):
+            self.posts.clear()
+            self.assertEqual(self.action("recall_status"), {"recall_status": "recalled"})
+            self.assertEqual([p.DESCRIPTOR.name for p in self.posts], ["PullMessagesByIdsRequest"])
+            self.assertNotIn(("31", "90"), self.inbox.recall_requested)
+
+        # 3. Missing message (no-trace removed / empty map) -> returns recalled.
+        def empty_messages(pkt):
+            response = self.U.gateway.resolve_cmd("messages.PullMessagesByIdsRequest")[2]
+            payload = self.U.gateway.request_from_dict(response, {"messages": {}}).SerializeToString()
+            return self.U.P.Packet(cmd=8, payload=payload).SerializeToString()
+
+        with patch.object(self, "_gateway_post", side_effect=empty_messages):
+            self.assertEqual(self.action("recall_status"), {"recall_status": "recalled"})
+
+        # 4. Gateway timeout on a fresh message -> raises uncertain (transient), never writes DeleteMessageRequest.
+        with patch.object(self, "_gateway_post", side_effect=requests.exceptions.ReadTimeout()):
+            with self.assertRaises(peer.Error) as err:
+                self.inbox.action({"chat_id": "31", "message_id": "99", "action": "recall_status"})
+            self.assertEqual(err.exception.code, "uncertain")
+
     def test_reaction_lookup_also_caches_avatars(self):
         del self.adapter.user_pictures
         names = self.inbox._reaction_names("31", {"12", "19"})

@@ -32,9 +32,10 @@ const (
 	MLogout         = "connector.logout"
 	MArchiveChanges = "connector.archive.changes"
 	MActionsDo      = "connector.actions.do"
-	MHeaderStatus   = "connector.header_status"
-	MChannelSend    = "channel.send"
-	MInboxRecent    = "connector.inbox.recent"
+	MHeaderStatus      = "connector.header_status"
+	MChannelSend       = "channel.send"
+	MChannelSendStatus = "channel.send_status"
+	MInboxRecent       = "connector.inbox.recent"
 	MInboxMedia     = "connector.inbox.media"
 	MInboxAction    = "connector.inbox.action"
 )
@@ -477,6 +478,22 @@ type SendResult struct {
 	Deferred  bool   `json:"deferred,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 }
+
+// SendStatusRequest queries an extension's persisted receipt for Ref without
+// claiming the ref or performing any outbound send.
+type SendStatusRequest struct {
+	Contribution string `json:"contribution,omitempty"`
+	Ref          string `json:"ref"`
+}
+
+// SendStatusResult is channel.send_status's strictly read-only answer.
+type SendStatusResult struct {
+	State     string `json:"state"` // sent | pending | uncertain | not_found
+	MessageID string `json:"message_id,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+const SendStatusNotFound = "not_found"
 
 // Delivery is the channel.delivery receipt: what became of a send.
 type Delivery struct {

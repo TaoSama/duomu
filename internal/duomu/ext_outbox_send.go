@@ -49,6 +49,72 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 }
 
 func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
+	return h.trySendOneWithOpts(r, o, false)
+}
+
+func isLarkAutoProgressItem(conv InboxConv, o *OutboxItem) bool {
+	return conv.Ext == larkxID && o != nil && o.Kind == extproto.KindProgress && (o.AutoProgress || o.LegacyDupProgress)
+}
+
+// reconcileStalePendingProgress verifies via read-only channel.send_status
+// whether a stale pending larkx progress placeholder was already sent before
+// its ACK was lost. If delivered, it recovers the message ID and atomically
+// queues durable recall; if not sent, it settles failed without ever sending.
+func (h *extHost) reconcileStalePendingProgress(r *extRun, o *OutboxItem, failReason string, deferRecall bool, failPending func(string, string) trySendOutcome) trySendOutcome {
+	res, err := h.queryLarkSendStatus(r, o.Ref)
+	if err != nil {
+		if extproto.IsCode(err, extproto.ErrUnknownMethod) {
+			return failPending(extproto.DeliveryFailed, failReason)
+		}
+		if extproto.IsCode(err, extproto.ErrInvalidParams) {
+			return failPending(extproto.DeliveryFailed, failReason)
+		}
+		log.Printf("ext %s: check stale progress %s: %v", r.man.ID, o.Ref, err)
+		return trySendConnectorBlocked
+	}
+	switch res.State {
+	case extproto.DeliverySent:
+		if res.MessageID == "" {
+			return failPending(extproto.DeliveryUncertain, "旧进度提示缺少消息 ID，已终止重发")
+		}
+		o.MessageID = res.MessageID
+		target, queued, saveErr := h.store.settlePendingProgressSentAndQueueRecall(o, time.Now())
+		if saveErr != nil {
+			if cur, rerr := h.store.readOut(o.Ref); rerr == nil && cur != nil && cur.State != outPending {
+				if cur.State == extproto.DeliverySent && cur.MessageID != "" && !cur.ProgressRecalled {
+					h.store.enqueueProgressRecall(cur.Conv, cur.MessageID, cur.Ref, cur.Trigger, time.Now())
+					if !deferRecall {
+						go h.recallLarkProgress(cur.Conv, cur.Ref, cur.MessageID)
+					}
+				}
+				return trySendSettled
+			}
+			log.Printf("ext %s: settle recovered progress %s: %v", r.man.ID, o.Ref, saveErr)
+			return trySendConnectorBlocked
+		}
+		if target != nil {
+			*o = *target
+		}
+		if queued && !deferRecall && target != nil && target.MessageID != "" {
+			go h.recallLarkProgress(target.Conv, target.Ref, target.MessageID)
+		}
+		return trySendSettled
+	case outPending:
+		// In-flight send in connector; keep pending to re-check on next pass.
+		return trySendItemDeferred
+	case extproto.DeliveryUncertain:
+		reason := res.Reason
+		if reason == "" {
+			reason = "旧进度提示发送结果不明，已终止重发"
+		}
+		return failPending(extproto.DeliveryUncertain, reason)
+	default:
+		// Confirmed not_found: never sent by connector, safe to terminate.
+		return failPending(extproto.DeliveryFailed, failReason)
+	}
+}
+
+func (h *extHost) trySendOneWithOpts(r *extRun, o *OutboxItem, deferRecall bool) trySendOutcome {
 	if !r.running() {
 		return trySendConnectorBlocked
 	}
@@ -88,7 +154,18 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 		}
 		return trySendSaved(saveErr)
 	}
+	if isLarkAutoProgressItem(conv, o) {
+		if o.LegacyDupProgress {
+			return h.reconcileStalePendingProgress(r, o, "旧版本重复进度占位，已停发", deferRecall, failPending)
+		}
+		if o.Trigger != "" && ((h.sp != nil && !h.sp.isConvProgressTurnActive(o.Conv, o.Trigger)) || h.store.hasTerminalFinalReply(o.Conv, o.Trigger)) {
+			return h.reconcileStalePendingProgress(r, o, "任务已结束，跳过过期进度提示", deferRecall, failPending)
+		}
+	}
 	if err := h.checkPendingLarkSend(conv, o); err != nil {
+		if isLarkAutoProgressItem(conv, o) {
+			return h.reconcileStalePendingProgress(r, o, err.Error(), deferRecall, failPending)
+		}
 		return failPending(extproto.DeliveryFailed, err.Error())
 	}
 	if o.isWatchAutoReply() && h.setting(conv.Ext).NoWrites {
@@ -103,14 +180,14 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 			return trySendSettled
 		}
 	}
-	if conv.Ext == larkxID && o.AutoProgress && o.Kind == extproto.KindProgress && o.Trigger != "" && h.sp != nil && !h.sp.isConvProgressTurnActive(o.Conv, o.Trigger) {
-		return failPending(extproto.DeliveryFailed, "任务已结束，跳过过期进度提示")
-	}
 	if conv.Ext == larkxID && (o.Trigger != "" || o.isWatchAutoReply()) {
 		if allowed, err := h.larkxReplyAllowed(o); err != nil {
 			log.Printf("larkx: check reply %s: %v", o.Ref, err)
 			return trySendConnectorBlocked
 		} else if !allowed {
+			if isLarkAutoProgressItem(conv, o) {
+				return h.reconcileStalePendingProgress(r, o, "飞书会话授权已变更", deferRecall, failPending)
+			}
 			return failPending(extproto.DeliveryFailed, "飞书会话授权已变更")
 		}
 	}
@@ -483,7 +560,7 @@ func (h *extHost) retrySends(r *extRun) {
 		if o.isWatchAutoReply() && blockedAutoConv[o.Conv] {
 			continue
 		}
-		switch h.trySendOne(r, o) {
+		switch h.trySendOneWithOpts(r, o, true) {
 		case trySendSettled:
 		case trySendItemDeferred:
 			if o.isWatchAutoReply() {
@@ -497,6 +574,7 @@ func (h *extHost) retrySends(r *extRun) {
 		}
 	}
 	if r.man.ID == larkxID {
+		h.flushLarkProgressReceipts(r)
 		h.flushLarkProgressRecalls(r)
 	}
 }

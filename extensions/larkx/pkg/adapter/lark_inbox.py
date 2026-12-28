@@ -597,6 +597,8 @@ class Inbox:
             return {"messages": messages}
         if action == "recall":
             return self.recall(chat, mid)
+        if action == "recall_status":
+            return self.recall_status(chat, mid)
         if action == "topic":
             locale = inbox_locale(params.get("lang"))
             with gateway_locale(locale):
@@ -648,6 +650,45 @@ class Inbox:
         else:
             raise ValueError("未知的飞书收件箱操作")
         return {}
+
+    def recall_status(self, chat, mid):
+        """Read-only check for whether a message is already recalled or still present.
+
+        Never sends DeleteMessageRequest or mutates remote Feishu state.
+        """
+        if not raw_id(chat) or not raw_id(mid):
+            raise peer.Error("invalid_params", "无效的飞书消息")
+        adapter = self.adapter
+        client = require_client(adapter)
+        history = adapter.history
+        is_known_recalled = getattr(adapter, "is_known_recalled", None)
+        if callable(is_known_recalled) and is_known_recalled(chat, mid):
+            return {"recall_status": "recalled"}
+        reply = _request(adapter, "messages.PullMessagesByIdsRequest", {"messageIds": [mid]},
+                         uncertain_message="暂时无法向飞书确认消息撤回状态", client=client, require_payload=True)
+        if adapter.client is not client:
+            raise peer.Error("not_signed_in", "飞书登录账号已变更")
+        raw = (reply.get("messages") or {}).get(mid)
+        M = adapter.U.L.entities.Message
+        if not raw:
+            with self.lock:
+                self.recall_requested.discard((chat, mid))
+            return {"recall_status": "recalled"}
+        if str(raw.get("id") or "") != mid or not _matches_chat(raw, chat):
+            raise peer.Error("message_unreadable", "该消息不属于当前会话或不可读取")
+        no_trace = bool(raw.get("isNoTraceRemoved") or raw.get("is_no_trace_removed"))
+        if message_view.is_removed(M, raw) or raw.get("status") == M.DELETED:
+            with self.lock:
+                self.recall_requested.discard((chat, mid))
+            if adapter.history is history:
+                forget = getattr(adapter, "_forget_recalled", None)
+                if callable(forget):
+                    forget(chat, mid, no_trace=no_trace)
+                else:
+                    history.invalidate(chat)
+            self.invalidate(chat)
+            return {"recall_status": "recalled"}
+        return {"recall_status": "present"}
 
     def recall(self, chat, mid):
         if not raw_id(chat) or not raw_id(mid):
