@@ -66,7 +66,7 @@
 
 /* Project summary keeps the title and its 2-key ([+] [···]) actions on one line. */
 .group.proj > summary { position: relative; display: flex; align-items: center; }
-.group.proj > summary h2 { flex: 1; min-width: 0; }
+.group.proj > summary h2 { flex: 1 1 0; min-width: 0; overflow: hidden; }
 /* Quiet inline pin mark when a project is pinned (0 extra buttons). */
 .proj-pin-flag {
   display: inline-grid;
@@ -80,6 +80,8 @@
 .proj-pin-flag svg { width: 12px; height: 12px; }
 .proj-pin-flag .pin-body { fill: color-mix(in srgb, currentColor 28%, transparent); }
 .proj-acts {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -106,12 +108,17 @@
 }
 .group h2 .proj-machine .dot { flex: none; width: 6px; height: 6px; margin: 0; vertical-align: 0; }
 .proj-machine .pm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* the name keeps full readability up to half the row while computer tag gives way first */
-.group.proj > summary .gname { flex: 0 0 auto; max-width: 50%; }
-@media (min-width: 761px) {
+/* the name keeps full readability on wide desktop while shrinking cleanly on narrow 268px sidebars (e.g. 960px) so h2 and its chevron never overlap [+] [···] */
+.group.proj > summary .gname { flex: 0 1 auto; min-width: 0; max-width: 52%; }
+@media (min-width: 1101px) {
+  .group.proj > summary .gname { flex: 0 0 auto; max-width: 50%; }
   .group.proj > summary .proj-machine { flex: 0 4 auto; min-width: 36px; }
   .group.has-projects > .group.proj > summary .gname { flex: 0 1 auto; min-width: 42px; }
   .group.has-projects > .group.proj > summary .proj-machine { min-width: 46px; }
+}
+@media (max-width: 1100px) and (min-width: 761px) {
+  .group.proj > summary .gname { flex: 0 1 auto; min-width: 32px; max-width: 55%; }
+  .group.proj > summary .proj-machine { flex: 0 4 auto; min-width: 0; }
 }
 /* a project head is the tightest line in the list: its fold chevron sits
    closer, so the computer tag keeps the room the 26px icon column took */

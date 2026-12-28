@@ -409,3 +409,199 @@ test("zh <-> en instant switching updates sidebar actions, open More menu, and o
   assert.equal(await page.locator("#l-locked-dir-edit").textContent(), "收起");
   assert.equal(await page.locator("#launch-go").textContent(), "打开");
 });
+
+test("R1 P1-2: 960px half-screen keeps [+] and [···] completely unobstructed (5-point hit test + center click launch)", async (t) => {
+  for (const lang of ["zh", "en"]) {
+    const page = await open(t, { width: 960, height: 900, mobile: false, lang, theme: "light" });
+    const addBtn = page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first();
+    await addBtn.scrollIntoViewIfNeeded();
+    const hitCheck = await page.evaluate(() => {
+      const summary = document.querySelector("#side-groups .group.proj:not(.lark-task-fold) > summary");
+      const h2 = summary.querySelector("h2");
+      const acts = summary.querySelector(".proj-acts");
+      const add = summary.querySelector(".proj-act-btn[data-proj-add]");
+      const more = summary.querySelector(".proj-act-btn[data-proj-more]");
+      const sample = (btn) => {
+        const r = btn.getBoundingClientRect();
+        const y = r.top + r.height / 2;
+        return [0.15, 0.3, 0.5, 0.7, 0.85].map((f) => {
+          const el = document.elementFromPoint(r.left + r.width * f, y);
+          return Boolean(el && (el === btn || btn.contains(el)));
+        });
+      };
+      return {
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        h2Right: h2.getBoundingClientRect().right,
+        actsLeft: acts.getBoundingClientRect().left,
+        addHits: sample(add),
+        moreHits: sample(more),
+      };
+    });
+    assert.equal(hitCheck.overflowX, false, `960-${lang}: zero horizontal overflow`);
+    assert.ok(hitCheck.h2Right <= hitCheck.actsLeft + 0.5,
+      `960-${lang}: h2 never overlaps .proj-acts (${hitCheck.h2Right} <= ${hitCheck.actsLeft})`);
+    assert.deepEqual(hitCheck.addHits, [true, true, true, true, true],
+      `960-${lang}: all 5 horizontal sample points on [+] hit the button directly`);
+    assert.deepEqual(hitCheck.moreHits, [true, true, true, true, true],
+      `960-${lang}: all 5 horizontal sample points on [···] hit the button directly`);
+
+    // Real pointer click at the exact center of [+] opens locked #launch.
+    const box = await addBtn.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.locator("#launch[open]").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#l-locked-dir-field").isVisible(), true, `960-${lang}: center click opens locked-dir #launch`);
+  }
+});
+
+test("R1 P1-3: lang switch preserves selected model/effort and keeps in-flight disabled submit button localized", async (t) => {
+  const page = await open(t, { width: 1440, height: 900, mobile: false, lang: "zh", theme: "light" });
+
+  // 1. Select non-default model & effort, switch ZH -> EN, verify preserved and submitted.
+  await page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first().click();
+  await page.locator("#launch[open]").waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.querySelectorAll("#l-model option").length > 1);
+  const picked = await page.evaluate(() => {
+    const mSel = document.querySelector("#l-model");
+    const eSel = document.querySelector("#l-effort");
+    const mOpt = [...mSel.options].find((o) => o.value);
+    mSel.value = mOpt.value;
+    mSel.dispatchEvent(new Event("change", { bubbles: true }));
+    const eOpt = [...eSel.options].find((o) => o.value === "high") || [...eSel.options].find((o) => o.value);
+    if (eOpt) {
+      eSel.value = eOpt.value;
+      eSel.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    return { model: mSel.value, effort: eSel.value };
+  });
+  assert.ok(picked.model, "selected a non-default model");
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForTimeout(150);
+  const afterLang = await page.evaluate(() => ({
+    model: document.querySelector("#l-model").value,
+    effort: document.querySelector("#l-effort").value,
+  }));
+  assert.deepEqual(afterLang, picked, "switching language preserves selected model and effort");
+
+  // 2. Delayed Shell POST keeps disabled button localized ("打开中…" -> "Opening…") on lang switch.
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  await page.locator('#launch .kind-card:has(input[value="shell"])').click();
+  await page.evaluate(() => {
+    const prev = window.fetch;
+    window.__releaseSlowLaunch = null;
+    window.fetch = async (input, init) => {
+      const u = String(input?.url || input);
+      if (u.includes("/api/agents") && (init?.method || "").toUpperCase() === "POST") {
+        await new Promise((resolve) => { window.__releaseSlowLaunch = resolve; });
+      }
+      return prev(input, init);
+    };
+  });
+  await page.locator("#launch-go").click();
+  await page.waitForFunction(() => document.querySelector("#launch-go").disabled === true);
+  assert.equal(await page.locator("#launch-go").textContent(), "打开中…");
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator("#launch-go").textContent(), "Opening…", "disabled shell submit button updates to Opening… on EN switch");
+  await page.evaluate(() => window.__releaseSlowLaunch?.());
+  await page.waitForFunction(() => !document.querySelector("#launch")?.open);
+});
+
+test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #launch is open, lang switch preserves target & blocks local fallback", async (t) => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    locale: "zh-CN",
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  await context.addInitScript(() => {
+    localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+    localStorage.removeItem("duomu.sideProjects");
+    let downMachine = "";
+    const stateListeners = new Set();
+    let lastState = null;
+    let ES = window.EventSource;
+    Object.defineProperty(window, "EventSource", {
+      configurable: true,
+      get: () => ES,
+      set(Base) {
+        ES = class extends Base {
+          addEventListener(type, fn) {
+            if (type !== "state") return super.addEventListener(type, fn);
+            const wrapped = (e) => {
+              lastState = e.data;
+              if (!downMachine) return fn(e);
+              const parsed = JSON.parse(e.data);
+              parsed.machines = (parsed.machines || []).map((m) => (m.id === downMachine ? { ...m, online: false } : m));
+              fn({ ...e, data: JSON.stringify(parsed) });
+            };
+            stateListeners.add(wrapped);
+            return super.addEventListener(type, wrapped);
+          }
+        };
+      },
+    });
+    window.__dropMachine = (id) => {
+      downMachine = id;
+      if (lastState) for (const fn of stateListeners) fn({ type: "state", data: lastState });
+    };
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", (err) => errors.push(err.message));
+  await page.goto(demo + "#/", { waitUntil: "networkidle" });
+  await page.waitForSelector("#side-groups .group.proj .proj-act-btn[data-proj-add]");
+  await page.evaluate(() => {
+    document.querySelector(".demo-badge")?.remove();
+    window.__launchPosts = [];
+    const orig = window.fetch;
+    window.fetch = async (input, init) => {
+      const u = String(input?.url || input);
+      if (u.includes("/api/agents") && (init?.method || "").toUpperCase() === "POST") {
+        window.__launchPosts.push(JSON.parse(String(init?.body || "{}")));
+      }
+      return orig(input, init);
+    };
+  });
+
+  // Open locked #launch on shop-web (macbook) and switch to shell.
+  await page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first().click();
+  await page.locator("#launch[open]").waitFor({ state: "visible" });
+  await page.locator('#launch .kind-card:has(input[value="shell"])').click();
+  const targetMachine = await page.evaluate(() => document.querySelector("#l-machine").value);
+  assert.equal(targetMachine, "macbook", "locked target is macbook");
+
+  // Drop macbook offline via SSE, then switch language to EN.
+  await page.evaluate(() => window.__dropMachine("macbook"));
+  await page.waitForTimeout(100);
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForTimeout(100);
+
+  const stateAfterLang = await page.evaluate(() => ({
+    machineVal: document.querySelector("#l-machine").value,
+    lockedOffline: document.querySelector("#l-locked-dir-machine").classList.contains("offline"),
+    lockedName: document.querySelector("#l-locked-dir-machine").textContent.trim(),
+  }));
+  assert.equal(stateAfterLang.machineVal, "macbook", "machine select retains offline macbook instead of falling back to local");
+  assert.equal(stateAfterLang.lockedOffline, true, "locked-dir bar shows macbook offline");
+  assert.equal(stateAfterLang.lockedName, "macbook");
+
+  // Attempt to submit -> must NOT POST to local, must show EN offline error with 0 CJK.
+  await page.locator("#launch-go").click();
+  await page.waitForTimeout(150);
+  const submitRes = await page.evaluate(() => ({
+    open: document.querySelector("#launch").open,
+    posts: window.__launchPosts,
+    err: document.querySelector("#launch-error").textContent.trim(),
+  }));
+  assert.equal(submitRes.open, true, "dialog stays open when target machine is offline");
+  assert.deepEqual(submitRes.posts, [], "zero POST requests sent to local fallback");
+  assert.match(submitRes.err, /macbook.*offline/i, "shows clear EN offline message");
+  assert.equal(/[\u4e00-\u9fff]/.test(submitRes.err), false, "EN offline error has zero CJK");
+  assert.deepEqual(errors, [], "zero page errors");
+});

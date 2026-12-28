@@ -24,8 +24,51 @@ duomuApp.register(function* (shared) {
   let pickMachine = "";
   let launchDirMode = false, launchDirEditOpen = false;
   let activeProjectKey = "", activeProjectLabel = "", initialDirCwd = "", initialDirMachine = "";
-  let launchReturnTarget = null, launchSubmitted = false;
+  let launchReturnTarget = null, launchSubmitted = false, launchSubmitting = false;
+  let launchOfflineErrorMachine = null;
   const launchKind = () => (0, shared.$)("input[name=kind]:checked")?.value;
+
+  function isPickedMachineOnline(id) {
+    const target = id || "";
+    const list = shared.state?.machines || [];
+    const m = list.find((x) => x.id === target);
+    if (!m) return !target;
+    if (typeof shared.machineUp === "function") return !!(0, shared.machineUp)(m);
+    if (typeof shared.machineOnline === "function") return !!(0, shared.machineOnline)(target);
+    return m.local ? shared.state?.ok !== false : !!m.online;
+  }
+  function machineKeepId() {
+    return launchDirMode ? pickMachine : undefined;
+  }
+  function syncLaunchGoLabel() {
+    const go = (0, shared.$)("#launch-go");
+    if (!go) return;
+    const shell = launchKind() === "shell";
+    if (launchSubmitting) {
+      go.textContent = shell
+        ? (globalThis.DuomuI18n?.t("launch.opening") ?? "打开中…")
+        : (globalThis.DuomuI18n?.t("launch.starting") ?? "启动中…");
+    } else {
+      go.textContent = shell
+        ? (globalThis.DuomuI18n?.t("launch.open") ?? "打开")
+        : (globalThis.DuomuI18n?.t("menu.start") ?? "启动");
+    }
+  }
+  function syncLaunchOfflineError() {
+    const error = (0, shared.$)("#launch-error");
+    if (!error) return;
+    if (launchOfflineErrorMachine === null) return;
+    if (isPickedMachineOnline(launchOfflineErrorMachine)) {
+      launchOfflineErrorMachine = null;
+      error.textContent = "";
+      return;
+    }
+    const mName = typeof shared.machineName === "function"
+      ? (shared.machineName)(launchOfflineErrorMachine)
+      : (launchOfflineErrorMachine || (globalThis.DuomuI18n?.t("side.localMachine") ?? "本机"));
+    error.textContent = globalThis.DuomuI18n?.t("launch.machineOffline", { name: mName })
+      ?? `${mName} 当前离线，请等待上线或点「修改」切换电脑`;
+  }
 
   function syncRecentActive() {
     const cur = cwdInput?.value?.trim() || "";
@@ -56,7 +99,7 @@ duomuApp.register(function* (shared) {
     if (lockedDirMachine) {
       const machines = shared.state?.machines || [];
       if (machines.length >= 2 || pickMachine) {
-        const up = typeof shared.machineOnline === "function" ? (0, shared.machineOnline)(pickMachine) : true;
+        const up = isPickedMachineOnline(pickMachine);
         const mName = typeof shared.machineName === "function"
           ? (0, shared.machineName)(pickMachine)
           : (pickMachine || (globalThis.DuomuI18n?.t("side.localMachine") ?? "本机"));
@@ -79,7 +122,7 @@ duomuApp.register(function* (shared) {
     const showFull = !launchDirMode || launchDirEditOpen;
     if (cwdField) cwdField.hidden = !showFull;
     if (machineField) {
-      const ms = (0, shared.machineChoices)(undefined, true);
+      const ms = (0, shared.machineChoices)(machineKeepId(), true);
       machineField.hidden = !showFull || ms.length < 2;
     }
   }
@@ -103,12 +146,12 @@ duomuApp.register(function* (shared) {
     // A terminal needs only a computer and a folder.
     const shell = launchKind() === "shell";
     (0, shared.$$)("#launch .agent-only").forEach((f) => f.hidden = shell);
-    if (!(0, shared.$)("#launch-go").disabled) (0, shared.$)("#launch-go").textContent = shell ? (globalThis.DuomuI18n?.t("launch.open") ?? "打开") : (globalThis.DuomuI18n?.t("menu.start") ?? "启动");
+    syncLaunchGoLabel();
     if (!shell) refreshLaunchModels();
   }
   // Model and effort for a new agent: "" leaves it to that computer's settings.
   function refreshLaunchModels(useAliasEffort = false, refresh = false) {
-    const kind = launchKind(), machine = pickMachine, key = kind + "@" + machine + "@" + (globalThis.DuomuI18n?.getLang?.() || "zh");
+    const kind = launchKind(), machine = pickMachine, key = kind + "@" + machine;
     const mSel = (0, shared.$)("#l-model"), eSel = (0, shared.$)("#l-effort"), aSel = (0, shared.$)("#l-alias");
     if (launchKey !== key) {
       launchKey = key;
@@ -132,6 +175,7 @@ duomuApp.register(function* (shared) {
       const list = (0, shared.aliasesOfKind)(aliases, kind), selected = (0, shared.keptAlias)(aliases, list, aSel.value);
       const a = list.find((x) => x.name === selected) || (selected ? { name: selected } : null);
       aSel.innerHTML = (0, shared.aliasOpts)(list, selected);
+      aSel.value = selected;
       aSel.hidden = list.length === 0 && !selected;
       (0, shared.syncPick)(aSel);
       const effort = useAliasEffort ? a?.effort || "" : eSel.value;
@@ -177,9 +221,9 @@ duomuApp.register(function* (shared) {
   const recentKey = (machine = pickMachine) => "recentDirs" + (machine ? ":" + machine : "");
   // Other hubs' computers too: a session can be started there by hand.
   function renderMachinePick() {
-    const ms = (0, shared.machineChoices)(undefined, true);
+    const ms = (0, shared.machineChoices)(machineKeepId(), true);
     if (machineField) machineField.hidden = (launchDirMode && !launchDirEditOpen) || ms.length < 2;
-    if (!ms.some((m) => m.id === pickMachine)) pickMachine = ms[0]?.id || "";
+    if (!launchDirMode && !ms.some((m) => m.id === pickMachine)) pickMachine = ms[0]?.id || "";
     const sel = (0, shared.$)("#l-machine"), html = (0, shared.machineOptions)(ms, pickMachine);
     if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
     sel.value = pickMachine;
@@ -214,6 +258,8 @@ duomuApp.register(function* (shared) {
   }
   (0, shared.$)("#l-machine").addEventListener("change", (e) => {
     pickMachine = e.target.value;
+    launchOfflineErrorMachine = null;
+    (0, shared.$)("#launch-error").textContent = "";
     shared.store.set("machine", pickMachine);
     renderMachinePick();
     (0, shared.$)("#dirs").innerHTML = "";
@@ -222,6 +268,7 @@ duomuApp.register(function* (shared) {
   });
   lockedDirEdit?.addEventListener("click", () => {
     launchDirEditOpen = !launchDirEditOpen;
+    if (launchDirEditOpen) renderMachinePick();
     syncLockedDirBar();
     syncDirFieldsVisibility();
     if (launchDirEditOpen) browse(cwdInput.value);
@@ -233,6 +280,8 @@ duomuApp.register(function* (shared) {
     launchOpen++;
     nameTouched = false;
     launchSubmitted = false;
+    launchSubmitting = false;
+    launchOfflineErrorMachine = null;
     launchDirMode = Boolean(projectKey && cwd);
     activeProjectKey = launchDirMode ? projectKey : "";
     activeProjectLabel = launchDirMode ? (projectLabel || "") : "";
@@ -319,6 +368,8 @@ duomuApp.register(function* (shared) {
     initialDirMachine = "";
     launchReturnTarget = null;
     launchSubmitted = false;
+    launchSubmitting = false;
+    launchOfflineErrorMachine = null;
     if (wasDir) shared.renderSessions?.();
     if (!submitted && ret) {
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => restoreLaunchFocus(ret));
@@ -336,22 +387,42 @@ duomuApp.register(function* (shared) {
   });
   launchForm.addEventListener("change", () => launchEdit++);
   globalThis.DuomuI18n?.onChange?.(() => {
-    launchKey = "";
-    syncLockedDirBar();
-    if (!sheet?.open) return;
+    if (!sheet?.open) {
+      launchKey = "";
+      syncLockedDirBar();
+      return;
+    }
+    if (launchSubmitting) {
+      syncLockedDirBar();
+      syncLaunchGoLabel();
+      syncLaunchOfflineError();
+      return;
+    }
     renderMachinePick();
+    syncLockedDirBar();
     syncDirFieldsVisibility();
+    syncLaunchOfflineError();
     suggestName();
   });
   (0, shared.$)("#launch-form").addEventListener("submit", async (e) => {
     if (e.submitter?.value !== "go") return;
     e.preventDefault();
     const kind = launchKind(), machine = pickMachine, shell = kind === "shell";
-    const body = { kind, cwd: cwdInput.value.trim(), machine, require_cwd: true };
-    const opening = launchOpen, edit = launchEdit;
     const go = (0, shared.$)("#launch-go");
     if (go.disabled) return;
-    go.disabled = true; go.textContent = shell ? (globalThis.DuomuI18n?.t("launch.opening") ?? "打开中…") : (globalThis.DuomuI18n?.t("launch.starting") ?? "启动中…");
+    if (!isPickedMachineOnline(machine)) {
+      launchOfflineErrorMachine = machine;
+      syncLockedDirBar();
+      syncLaunchOfflineError();
+      (0, shared.$)("#launch-error").scrollIntoView({ block: "nearest" });
+      return;
+    }
+    launchOfflineErrorMachine = null;
+    const body = { kind, cwd: cwdInput.value.trim(), machine, require_cwd: true };
+    const opening = launchOpen, edit = launchEdit;
+    go.disabled = true;
+    launchSubmitting = true;
+    syncLaunchGoLabel();
     (0, shared.$)("#launch-error").textContent = "";
     try {
       if (!shell) {
@@ -391,7 +462,7 @@ duomuApp.register(function* (shared) {
       const error = (0, shared.$)("#launch-error");
       error.textContent = err.message;
       error.scrollIntoView({ block: "nearest" });
-    } finally { go.disabled = false; go.textContent = launchKind() === "shell" ? (globalThis.DuomuI18n?.t("launch.open") ?? "打开") : (globalThis.DuomuI18n?.t("menu.start") ?? "启动"); }
+    } finally { go.disabled = false; launchSubmitting = false; syncLaunchGoLabel(); }
   });
 
 });

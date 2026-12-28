@@ -524,6 +524,7 @@ globalThis.DuomuI18n?.add({
     "launch.dirUp": ["上一级", "Parent directory"],
     "launch.editDir": ["修改", "Edit"],
     "launch.lockDir": ["收起", "Done"],
+    "launch.machineOffline": ["{name} 当前离线，请等待上线或点「修改」切换电脑", "{name} is currently offline. Wait for it to reconnect or click Edit to switch computers"],
     "launch.prompt": ["第一个任务", "Initial prompt"],
     "launch.promptPlaceholder": ["例如：跑一遍测试，修掉失败的用例", "e.g., Run the test suite and fix failing tests"],
     "launch.open": ["打开", "Open"],
