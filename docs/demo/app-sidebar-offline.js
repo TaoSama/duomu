@@ -142,7 +142,7 @@ duomuApp.register(function* (shared) {
   function offlineTarget(target) {
     const li = target.closest?.("#side-groups li");
     if (li?.querySelector(`:scope > ${OFFLINE_ROW}, :scope > .leader-parent-line > ${OFFLINE_ROW}`) || target.closest?.(OFFLINE_ROW)) return li || target.closest(OFFLINE_ROW);
-    const act = target.closest?.("#side-groups .proj-act-btn[data-proj-archive]");
+    const act = target.closest?.("#side-groups .proj-act-btn:is([data-proj-archive], [data-proj-add])");
     return act?.closest(".group.proj[data-machine-offline]") ? act : null;
   }
   function blockOffline(event) {

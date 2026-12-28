@@ -154,26 +154,30 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
       const [width, , mobile] = size;
       const { context, page } = await openDemo(browser, size);
       await view(page, "all");
-      await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-pin]").click());
+      await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-more]").click());
+      await page.waitForSelector('#proj-more-pop [data-more-proj="pin"]');
+      await page.evaluate(() => document.querySelector('#proj-more-pop [data-more-proj="pin"]').click());
       await page.waitForTimeout(150);
       const m = await page.evaluate(() => {
         const r = (el) => el.getBoundingClientRect();
         const pinned = document.querySelector('#side-groups > .group[data-fold="status:pinned"]');
-        const on = pinned.querySelector(".proj-act-btn[data-proj-pin].on"), off = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .proj-act-btn[data-proj-pin]:not(.on)");
+        const pinFlag = pinned.querySelector(".group.proj .proj-pin-flag");
+        const unpinnedFlag = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .proj-pin-flag");
         const proj = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) > summary");
         const projRight = r(proj).right - parseFloat(getComputedStyle(proj).paddingRight);
         const filters = document.querySelector(".side-filter-row");
         const lastFilter = [...filters.children].filter((el) => !el.hidden).pop();
         const searchLast = [...document.querySelector(".side-search-row").children].filter((el) => el.checkVisibility()).pop();
         const acts = proj.querySelector(".proj-acts");
-        const order = [...acts.children].filter((el) => getComputedStyle(el).display !== "none").sort((a, b) => r(a).left - r(b).left).map((el) => (el.dataset.projPin !== undefined ? "pin" : "archive"));
+        const order = [...acts.children].filter((el) => getComputedStyle(el).display !== "none").sort((a, b) => r(a).left - r(b).left).map((el) => (el.dataset.projMore !== undefined ? "more" : "add"));
         const machine = document.querySelector("#side-groups .proj-machine");
         const vm = document.querySelector("#side-view button.vm:not(.on)");
         return {
           hasProjects: pinned.classList.contains("has-projects"),
           rule: getComputedStyle(pinned).borderBottomWidth,
           emptyList: !!pinned.querySelector(":scope > ul.list:empty"),
-          pinColors: [getComputedStyle(on).color, getComputedStyle(off).color],
+          hasPinFlag: !!pinFlag && pinFlag.checkVisibility(),
+          hasUnpinnedFlag: !!unpinnedFlag,
           projRight: Math.round(projRight), filterRight: Math.round(r(lastFilter).right), searchRight: Math.round(r(searchLast).right),
           order, machineWeight: getComputedStyle(machine).fontWeight, vmWeight: vm ? getComputedStyle(vm).fontWeight : "400",
         };
@@ -182,10 +186,11 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
       assert.equal(m.hasProjects, true, `${tag}: 置顶 holds the pinned project`);
       assert.equal(m.rule, "1px", `${tag}: and closes with a rule`);
       assert.equal(m.emptyList, false, `${tag}: no empty list inside 置顶`);
-      assert.notEqual(m.pinColors[0], m.pinColors[1], `${tag}: a pinned project's pin reads apart from an unpinned one`);
+      assert.equal(m.hasPinFlag, true, `${tag}: a pinned project shows its quiet inline pin flag`);
+      assert.equal(m.hasUnpinnedFlag, false, `${tag}: an unpinned project has no pin flag`);
       assert.equal(m.filterRight, m.projRight, `${tag}: the filter row ends where the group heads do`);
       assert.equal(m.searchRight, m.projRight, `${tag}: so does the search row`);
-      if (mobile) assert.deepEqual(m.order, ["archive", "pin"], `${tag}: the pin holds the far right, as on desktop`);
+      if (mobile) assert.deepEqual(m.order, ["add", "more"], `${tag}: the more button holds the far right, as on desktop`);
       assert.equal(m.machineWeight, "500", `${tag}: the project's computer tag is medium weight`);
       assert.equal(m.vmWeight, "400", `${tag}: an unpicked computer in the filter stays regular`);
 
@@ -220,7 +225,9 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
     for (const size of [...SIZES, [820, 1180, true]]) {
       const { context, page } = await openDemo(browser, size);
       await view(page, "all");
-      await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-pin]").click());
+      await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-more]").click());
+      await page.waitForSelector('#proj-more-pop [data-more-proj="pin"]');
+      await page.evaluate(() => document.querySelector('#proj-more-pop [data-more-proj="pin"]').click());
       await page.waitForTimeout(150);
       if (!size[2]) {
         // On the default 300px desktop sidebar the pinned project's computer tag
@@ -269,7 +276,7 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
           const proj = pinned.querySelector(":scope > .group.proj > summary");
           const row = pinned.querySelector(":scope > ul > li .item");
           const slot = [...row.querySelectorAll(".item-end > .row-slot")].pop();
-          const pin = proj.querySelector(".proj-act-btn.on");
+          const moreBtn = proj.querySelector(".proj-act-btn[data-proj-more]");
           // The plain sidebar icon size, so the column's wider box never scales the folder.
           const probe = document.createElementNS("http://www.w3.org/2000/svg", "svg");
           probe.setAttribute("class", "gico");
@@ -279,7 +286,7 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
           const folder = proj.querySelector("h2 > .gico");
           return { step, folds, lists, ends, icons, texts, counts, direct, projects, rails, base, folderH: r(folder).height,
             folderInk: ink(folder), markInk: ink(row.querySelector(".glyph > svg")),
-            pinMid: r(pin).left + r(pin).width / 2, slotMid: r(slot).left + r(slot).width / 2 };
+            pinMid: r(moreBtn).left + r(moreBtn).width / 2, slotMid: r(slot).left + r(slot).width / 2 };
         });
         const tag = `${size[0]} ${v}`;
         assert.equal(new Set(m.icons).size, 1, `${tag}: every section head icon shares one column (${m.icons})`);

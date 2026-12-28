@@ -535,6 +535,28 @@ a.url:hover { text-decoration-color: currentColor; }
 .kind-card.missing small { font-family: var(--sans); }
 .kind-card:has(input:checked) { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
 .kind-card:hover { background: var(--bg-2); }
+.locked-dir-field { padding-bottom: 4px; }
+.locked-dir-bar {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 8px 10px; border: var(--bw) solid var(--line);
+  border-radius: calc(10px * var(--round)); background: var(--bg-2);
+}
+.locked-dir-ico { width: 15px; height: 15px; color: var(--t-icon); flex: none; }
+.locked-dir-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.locked-dir-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.locked-dir-top strong {
+  font-size: var(--fs-meta); font-weight: var(--fw-strong);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.locked-dir-top .proj-machine { margin-left: 0; }
+.locked-dir-path {
+  font-family: var(--mono); font-size: var(--fs-tiny); color: var(--t-meta);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.locked-dir-edit { flex: none; height: 28px; padding: 0 9px; font-size: var(--fs-small); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
+  #launch .locked-dir-edit { min-height: 44px; height: auto; padding: 0 12px; }
+}
 .dir { display: flex; align-items: center; gap: 6px; }
 .dir .icon-btn { border: var(--bw) solid var(--line-2); background: var(--bg); }
 .dir .icon-btn:hover { border-color: var(--fg-4); background: var(--bg-2); }

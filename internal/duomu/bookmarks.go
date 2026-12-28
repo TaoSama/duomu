@@ -437,9 +437,10 @@ func enrichBookmarkStatuses(items []Bookmark, snap bookmarkSourceSnap) error {
 					topic = b.SourceTopic
 				}
 				b.Project = snap.projects.resolveEntity(sc.cwd, topic)
-			} else if b.SourceTopic != "" {
-				b.Project = snap.projects.forTopic(b.SourceTopic)
 			}
+			// When a bookmark points to a specific source entry that is now
+			// missing/removed, do NOT fall back to source_topic: we can no
+			// longer verify whether that entry had a conflicting directory.
 		} else if b.SourceTopic != "" {
 			b.Project = snap.projects.forTopic(b.SourceTopic)
 		}

@@ -170,7 +170,17 @@
         <input id="l-name" pattern="[a-z][a-z0-9_\\-]{0,31}" data-i18n-placeholder="launch.namePlaceholder" placeholder="不填就用会话自己的标题" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
         <small class="muted" data-i18n="launch.nameHint">想用命令行或让 Duomu 按名字找它时再起，小写字母开头，可含数字、- 和 _</small>
       </div>
-      <div class="field">
+      <div class="field locked-dir-field" id="l-locked-dir-field" hidden>
+        <div class="locked-dir-bar">
+          <svg class="locked-dir-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          <div class="locked-dir-info">
+            <div class="locked-dir-top"><strong id="l-locked-dir-name"></strong><span id="l-locked-dir-machine"></span></div>
+            <div class="locked-dir-path" id="l-locked-dir-path"></div>
+          </div>
+          <button type="button" class="btn small ghost locked-dir-edit" id="l-locked-dir-edit" aria-expanded="false" data-i18n="launch.editDir">修改目录</button>
+        </div>
+      </div>
+      <div class="field" id="l-cwd-field">
         <label for="l-cwd" data-i18n="launch.cwd">目录</label>
         <div class="dir">
           <input id="l-cwd" class="mono" value="~" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">

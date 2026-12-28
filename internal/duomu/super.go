@@ -250,10 +250,11 @@ type Super struct {
 	worktreeAfterCreateHook func(worktreeCreateResult) // test hook between node create and Hub registration
 
 	projectScopes  map[string]*ProjectScopeConfig
-	autoRecallMu     sync.Mutex
-	lastAutoRecall   *AutoRecallMeta
-	activeTurnRecall *activeRouterRecall
-	recallByTrig     map[string]*AutoRecallMeta
+	autoRecallMu        sync.Mutex
+	lastAutoRecall      *AutoRecallMeta
+	activeTurnRecall    *activeRouterRecall
+	recallByTrig        map[string]*AutoRecallMeta
+	pendingRecallByTrig map[string]pendingDeliveryRecall
 }
 
 type screenMark struct {
@@ -646,7 +647,15 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	} else {
 		sp.appendEntryLocked(e)
 	}
-	sp.confirmReferencedReceiptLocked(reID, routerName, pane, e.At)
+	confirmed := sp.confirmReferencedReceiptLocked(reID, routerName, pane, e.At)
+	if confirmed && isMainThread(thread) && e.AutoRecall == nil && reID != "" {
+		replyProj := sp.snapshotSearchProjectResolverLocked().resolveEntity(e.Cwd, e.Topic)
+		if m := sp.consumeAutoRecallForReply(reID, e.Topic, replyProj); m != nil {
+			e.AutoRecall = m
+			sp.persistEntryAutoRecallLocked(e)
+			sp.changed()
+		}
+	}
 	sp.mu.Unlock()
 	var warn string
 	if strings.TrimSpace(reID) != "" && re == nil {

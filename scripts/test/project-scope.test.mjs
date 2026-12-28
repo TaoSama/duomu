@@ -137,13 +137,14 @@ test("R1 contracts: tri-state topic strict, live draft preservation, authoritati
   assert.doesNotMatch(globalSearchJs, /search\.strictActiveHint/);
 });
 
-test("app-main-chat-search strict bookmark filter excludes tag/title decoys and cwd-vs-topic conflicts", async () => {
+test("app-main-chat-search strict bookmark filter trusts only authoritative server project attribution (R2 P0 #3)", async () => {
   const mainSearchSrc = readWeb("app-main-chat-search.js");
   const bookmarks = [
     { id: "bm-auth", title: "Alpha", project: "shop-api" },
     { id: "bm-decoy", title: "shop-api decoy title", tags: ["shop-api"], project: "", source_topic: "shop-api-chat" },
     { id: "bm-conflict", title: "Conflict", project: "", source_topic: "订单分页与发布", source_entry_id: "e-web" },
-    { id: "bm-entry", title: "FromEntry", project: "", source_topic: "", source_entry_id: "e-api" },
+    { id: "bm-missing", title: "RemovedSource", project: "", source_status: "missing", source_topic: "订单分页与发布", source_entry_id: "e-gone" },
+    { id: "bm-no-server-proj", title: "NoServerProject", project: "", source_topic: "订单分页与发布", source_entry_id: "e-api" },
   ];
   const shared = {
     esc: (s) => String(s ?? ""),
@@ -168,7 +169,34 @@ test("app-main-chat-search strict bookmark filter excludes tag/title decoys and 
     URLSearchParams,
   });
   const strictRes = await api.searchMainChat("", "bookmarks", null, "", { project: "shop-api", strict: true });
-  assert.deepEqual(strictRes.hits.map((h) => h.bookmark.id), ["bm-auth", "bm-entry"]);
+  assert.deepEqual(strictRes.hits.map((h) => h.bookmark.id), ["bm-auth"]);
   const looseRes = await api.searchMainChat("", "bookmarks", null, "", { project: "shop-api", strict: false });
-  assert.equal(looseRes.hits.length, 4);
+  assert.equal(looseRes.hits.length, 5);
+});
+
+test("R2 P1 #6 & #7 and v4 contracts: touch 44px hit rules, no redundant inherit copy, and sidebar project menu wiring", () => {
+  const scopeJs = readWeb("app-project-scope.js");
+  const scopeCss = readWeb("app-project-scope.css");
+  const citeCss = readWeb("app-memory-cite.css");
+  const i18nSettings = readWeb("i18n-settings.js");
+  const sideProjJs = readWeb("app-sidebar-projects.js");
+  const ctxJs = readWeb("app-session-dialogs-menu.js");
+
+  // P1 #7: redundant strictInheritedDesc subtitle removed.
+  assert.doesNotMatch(scopeJs, /strictInheritedDesc/);
+  assert.doesNotMatch(i18nSettings, /strictInheritedDesc/);
+
+  // P1 #6: coarse-pointer 44px rules cover recall pill, recall popover links, recall sheet buttons, and topics manage-all footer.
+  assert.match(citeCss, /\(pointer:\s*coarse\)[\s\S]*\.mem-cite::after/);
+  assert.match(citeCss, /\.mem-cite-pop-link\s*\{[^}]*min-height:\s*44px/);
+  assert.match(citeCss, /\.mem-cite-sheet \.mem-cite-pop-foot \.btn\s*\{[^}]*min-height:\s*44px/);
+  assert.match(scopeCss, /\.tp-more\[data-scope-manage-all\]/);
+
+  // v4 Entry A + Entry B + locked-dir-bar wiring.
+  assert.match(sideProjJs, /data-proj-add=/);
+  assert.match(sideProjJs, /data-proj-more=/);
+  assert.match(sideProjJs, /buildProjectMenuHTML/);
+  assert.match(ctxJs, /openProjectCtx/);
+  assert.match(ctxJs, /data-ctx-proj/);
+  assert.match(ctxJs, /"project-config"/);
 });

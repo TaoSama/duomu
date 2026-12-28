@@ -2,13 +2,22 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openLauncher() { return openLauncher; },
+    get launchProjectKey() { return sheet.open ? launchProjectKey : ""; },
   };
 
   // ───────────────────────────── launcher
   const sheet = (0, shared.$)("#launch");
   const cwdInput = (0, shared.$)("#l-cwd");
   const nameInput = (0, shared.$)("#l-name");
+  const lockedField = (0, shared.$)("#l-locked-dir-field");
+  const cwdField = (0, shared.$)("#l-cwd-field");
+  const lockedEditBtn = (0, shared.$)("#l-locked-dir-edit");
   let nameTouched = false;
+  let launchDirMode = false;
+  let launchDirEditOpen = false;
+  let launchProjectKey = "";
+  let launchProjectLabel = "";
+  let launchReturnFocus = null;
 
   let launchModels, launchInfo, launchKey, launchOpen = 0, launchEdit = 0;
   let pickMachine = "";
@@ -134,16 +143,79 @@ duomuApp.register(function* (shared) {
     resetDir();
     suggestName();
   });
-  function openLauncher({ machine, prompt = "" } = {}) {
+  function syncLockedDirBar() {
+    if (!lockedField || !cwdField) return;
+    lockedField.hidden = !launchDirMode;
+    cwdField.hidden = launchDirMode && !launchDirEditOpen;
+    if (lockedEditBtn) {
+      const key = launchDirEditOpen ? "launch.lockDir" : "launch.editDir";
+      lockedEditBtn.dataset.i18n = key;
+      lockedEditBtn.textContent = globalThis.DuomuI18n?.t(key) ?? (launchDirEditOpen ? "收起" : "修改目录");
+      lockedEditBtn.setAttribute("aria-expanded", String(launchDirEditOpen));
+    }
+    if (launchDirMode) {
+      const nameEl = (0, shared.$)("#l-locked-dir-name");
+      const pathEl = (0, shared.$)("#l-locked-dir-path");
+      const machEl = (0, shared.$)("#l-locked-dir-machine");
+      if (nameEl) nameEl.textContent = launchProjectLabel || "";
+      if (pathEl) pathEl.textContent = cwdInput.value || "~";
+      if (machEl) {
+        if ((shared.state?.machines || []).length >= 2) {
+          const up = (0, shared.machineOnline)?.(pickMachine) ?? true;
+          const mName = (0, shared.machineName)?.(pickMachine) || pickMachine || "hub";
+          const color = (0, shared.machineColor)?.(pickMachine) || "";
+          machEl.innerHTML = `<span class="proj-machine${up ? "" : " offline"}"${color ? ` style="--mc: ${color}"` : ""}><span class="dot ${up ? "online" : "offline"}"></span><span class="pm-name">${(0, shared.esc)(mName)}</span></span>`;
+        } else {
+          machEl.innerHTML = "";
+        }
+      }
+    }
+  }
+  function restoreLaunchFocus() {
+    const ret = launchReturnFocus;
+    launchReturnFocus = null;
+    if (!ret) return;
+    const el = typeof ret === "string" ? document.querySelector(ret) : ret;
+    if (el?.isConnected && el.getClientRects?.().length) el.focus({ preventScroll: true });
+  }
+  lockedEditBtn?.addEventListener("click", () => {
+    launchDirEditOpen = !launchDirEditOpen;
+    syncLockedDirBar();
+    if (launchDirEditOpen) cwdInput.focus({ preventScroll: true });
+  });
+  sheet.addEventListener("close", () => {
+    const hadProj = !!launchProjectKey;
+    launchProjectKey = "";
+    launchProjectLabel = "";
+    launchDirMode = false;
+    launchDirEditOpen = false;
+    syncLockedDirBar();
+    const nameEl = (0, shared.$)("#l-locked-dir-name");
+    const pathEl = (0, shared.$)("#l-locked-dir-path");
+    const machEl = (0, shared.$)("#l-locked-dir-machine");
+    if (nameEl) nameEl.textContent = "";
+    if (pathEl) pathEl.textContent = "";
+    if (machEl) machEl.innerHTML = "";
+    if (hadProj) shared.renderSessions?.();
+    restoreLaunchFocus();
+  });
+  globalThis.DuomuI18n?.onChange?.(() => syncLockedDirBar());
+
+  function openLauncher({ machine, prompt = "", cwd = "", projectLabel = "", projectKey = "", returnFocus = null } = {}) {
     launchOpen++;
     nameTouched = false;
+    launchDirMode = Boolean(cwd);
+    launchDirEditOpen = false;
+    launchProjectKey = projectKey || "";
+    launchProjectLabel = projectLabel || "";
+    launchReturnFocus = returnFocus || document.activeElement;
     (0, shared.$)("#launch-error").textContent = "";
     (0, shared.$)("#l-prompt").value = prompt;
     // The computer picked here last; never picked: the one work goes to by default.
     pickMachine = machine ?? shared.store.get("machine", null) ?? shared.targetDefault?.machine ?? "";
     renderMachinePick();
     const recent = shared.store.get(recentKey(), []);
-    cwdInput.value = recent[0] || "~";
+    cwdInput.value = cwd || recent[0] || "~";
     (0, shared.$)("#recent").innerHTML = recent.slice(0, 6).map((d) => `<button type="button" data-d="${(0, shared.esc)(d)}">${(0, shared.esc)(d)}</button>`).join("");
     const radio = (0, shared.$)(`input[name=kind][value="${shared.store.get("kind", "claude")}"]`);
     if (radio && !radio.disabled) radio.checked = true;
@@ -153,11 +225,13 @@ duomuApp.register(function* (shared) {
       if (agent) agent.checked = true;
     }
     suggestName();
+    syncLockedDirBar();
     browse(cwdInput.value);
+    if (launchProjectKey) shared.renderSessions?.();
     sheet.showModal();
     if (shared.prefs.notify() && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
   }
-  (0, shared.$)("#new-btn").addEventListener("click", () => openLauncher());
+  (0, shared.$)("#new-btn").addEventListener("click", (e) => openLauncher({ returnFocus: e.currentTarget }));
   (0, shared.$$)("input[name=kind]").forEach((r) => r.addEventListener("change", suggestName));
   nameInput.addEventListener("input", () => { nameTouched = true; });
   (0, shared.$)("#recent").addEventListener("click", (e) => { const d = e.target.closest("button")?.dataset.d; if (d) { cwdInput.value = d; browse(d); } });
@@ -170,7 +244,11 @@ duomuApp.register(function* (shared) {
       if (seq === browseSeq && p === cwdInput.value) (0, shared.$)("#dirs").innerHTML = r.dirs.map((d) => `<li data-d="${(0, shared.esc)(d)}">${(0, shared.esc)(d)}</li>`).join("");
     } catch { if (seq === browseSeq) (0, shared.$)("#dirs").innerHTML = ""; }
   }
-  cwdInput.addEventListener("input", () => { clearTimeout(browseTimer); browseTimer = setTimeout(() => browse(cwdInput.value), 250); });
+  cwdInput.addEventListener("input", () => {
+    if (launchDirMode) syncLockedDirBar();
+    clearTimeout(browseTimer);
+    browseTimer = setTimeout(() => browse(cwdInput.value), 250);
+  });
   (0, shared.$)("#dirs").addEventListener("click", (e) => {
     const d = e.target.closest("li")?.dataset.d;
     if (!d) return;

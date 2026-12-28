@@ -42,7 +42,14 @@ duomuApp.register(function* (shared) {
     return new Promise((resolve) => askEnd = (rv) => { askEnd = null; resolve(rv !== "ok" ? null : value === undefined ? true : input.value); });
   }
   // A close queued by replacing an ask arrives once the new one is open: not its answer.
-  askDlg.addEventListener("close", () => { if (!askDlg.open) { askDlg.classList.remove("ask-compact"); askEnd?.(askDlg.returnValue); } });
+  function clearClosedAsk() {
+    if (askDlg.open) return;
+    (0, shared.$)("#ask-title").textContent = "";
+    (0, shared.$)("#ask-text").textContent = "";
+    (0, shared.$)("#ask-text").hidden = true;
+    (0, shared.$)("#ask-ok").textContent = globalThis.DuomuI18n?.t("common.ok") ?? "确定";
+  }
+  askDlg.addEventListener("close", () => { if (!askDlg.open) { askDlg.classList.remove("ask-compact"); clearClosedAsk(); askEnd?.(askDlg.returnValue); } });
   askDlg.addEventListener("click", (e) => { if (e.target.closest("[data-ask-cancel]") || e.target === askDlg) askDlg.close(""); });
   // Enter that picks an input-method word must not submit.
   (0, shared.$)("#ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && (0, shared.composing)(e)) e.preventDefault(); });
@@ -91,32 +98,73 @@ duomuApp.register(function* (shared) {
   }
 
   // ───────────────────────────── a session's menu
-  // Right-click a session (or hold it on a touch screen): rename it, mark it
-  // unread, copy its id, or archive it in Duomu.
-  // A terminal's menu only closes it.
+  // Right-click a session or project (or hold on touch / Shift+F10):
+  // project row opens Entry B (config / pin / archive); session row adds
+  // "Project config" above archive when belonging to a real project.
   const ctxPop = document.createElement("div");
+  ctxPop.id = "ctx-pop";
   ctxPop.className = "pick-pop ctx-menu"; ctxPop.hidden = true; ctxPop.setAttribute("role", "menu");
   const ctxBack = document.createElement("div");
+  ctxBack.id = "ctx-back";
   ctxBack.className = "pick-back"; ctxBack.hidden = true;
   document.body.append(ctxBack, ctxPop);
   let ctxRow = null;
+  let ctxMode = "";
+  let ctxProjKey = "";
+  let ctxCoords = { x: 0, y: 0 };
+  let ctxReturnSelector = "";
+  const escAttrSel = (s) => (typeof CSS !== "undefined" && typeof CSS.escape === "function")
+    ? CSS.escape(s)
+    : String(s ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\a ");
+  const projSummarySel = (key) => `details.group.proj[data-fold="${escAttrSel("p:" + key)}"] > summary`;
+  const rowItemSel = (id) => `#side-groups .item[data-row="${escAttrSel(id)}"]`;
   const CTX_ICONS = {
     rename: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
     unread: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
     read: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>',
     copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
     pin: shared.ICON_PIN,
+    "project-config": shared.ico("sliders-horizontal"),
     archive: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4.5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></svg>',
     delete: '<svg viewBox="0 0 24 24"><path d="M3 6h18m-2 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m-6 4v7m4-7v7"/></svg>',
     close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   };
   // A running Claude Code renames itself by its /rename; the others by their own API.
   const typesRename = (r) => r.src === "pane" && r.kind === "claude";
-  function openCtx(row, x, y) {
+  function positionCtx(x, y, returnSel, focusIdx = 0) {
+    // A phone or a touch screen (an unfolded phone is wider than narrow())
+    // gets it in the middle, as the app's confirm; a mouse, at the pointer.
+    const center = (0, shared.narrow)() || shared.touchMQ.matches;
+    ctxPop.classList.toggle("center", center);
+    ctxBack.hidden = !center;
+    ctxPop.hidden = false;
+    if (center) {
+      ctxPop.style.cssText = "";
+    } else {
+      ctxPop.style.cssText = "";
+      ctxPop.style.minWidth = ctxMode === "project" ? "224px" : "200px";
+      let px = x, py = y;
+      if (!px && !py && returnSel) {
+        const anchor = document.querySelector(returnSel)?.getBoundingClientRect();
+        if (anchor) { px = anchor.left + 16; py = anchor.bottom + 4; }
+      }
+      const w = ctxPop.offsetWidth, h = ctxPop.offsetHeight;
+      ctxPop.style.left = Math.round(Math.min(Math.max(8, px), innerWidth - w - 8)) + "px";
+      ctxPop.style.top = Math.round(Math.min(Math.max(8, py), innerHeight - h - 8)) + "px";
+    }
+    const btns = [...ctxPop.querySelectorAll(".po:not([disabled])")];
+    btns[Math.min(focusIdx, Math.max(0, btns.length - 1))]?.focus({ preventScroll: true });
+  }
+  function openCtx(row, x, y, returnSel = rowItemSel(row.id), focusIdx = 0) {
     if ((0, shared.offlineReadOnly)(row)) return;
     (0, shared.closePick)();
     (0, shared.closeAttach)();
+    shared.closeProjMore?.(false);
+    ctxMode = "session";
     ctxRow = row;
+    ctxProjKey = "";
+    ctxCoords = { x, y };
+    ctxReturnSelector = returnSel || "";
     ctxPop.setAttribute("aria-label", globalThis.DuomuI18n?.t("ctx.menuLabel") ?? "会话操作菜单");
     const unread = !!row.mark?.unread || (row.src === "pane" && row.status === "done");
     const archived = (0, shared.isDuomuArchived)(row) || (0, shared.isArchivedHistory)(row.lifecycle);
@@ -130,67 +178,146 @@ duomuApp.register(function* (shared) {
       ["archive", archived ? (globalThis.DuomuI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.DuomuI18n?.t("side.archive") ?? "归档"), !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
     ];
     if ((0, shared.isArchivedHistory)(row.lifecycle)) items.push(["delete", globalThis.DuomuI18n?.t("common.delete") ?? "删除", false]);
-    ctxPop.innerHTML = `<div class="ph">${(0, shared.esc)(row.term || row.name)}</div>` + items.map(([act, label, off]) => {
-      const danger = act === "close" || act === "delete" || (act === "archive" && !archived && archiveClosesPane(row));
-      return `<button type="button" class="po${danger ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`;
-    }).join("");
-    // A phone or a touch screen (an unfolded phone is wider than narrow())
-    // gets it in the middle, as the app's confirm; a mouse, at the pointer.
-    const center = (0, shared.narrow)() || shared.touchMQ.matches;
-    ctxPop.classList.toggle("center", center);
-    ctxBack.hidden = !center;
-    ctxPop.hidden = false;
-    if (center) ctxPop.style.cssText = "";
-    else {
-      ctxPop.style.minWidth = "180px";
-      const w = ctxPop.offsetWidth, h = ctxPop.offsetHeight;
-      ctxPop.style.left = Math.min(Math.max(8, x), innerWidth - w - 8) + "px";
-      ctxPop.style.top = Math.min(Math.max(8, y), innerHeight - h - 8) + "px";
+    if (!row.term) {
+      const projRoot = typeof shared.repoOf === "function" ? shared.repoOf(row.projectPath || row.projectDir || row.cwd) : "";
+      const projName = projRoot && typeof shared.base === "function" ? shared.base(projRoot) : "";
+      const projCwd = projRoot && typeof shared.tilde === "function" ? shared.tilde(projRoot) : projRoot;
+      if (projName) {
+        const cfgEntry = ["project-config", globalThis.DuomuI18n?.t("side.projectConfig") ?? "项目配置", false, { badge: projName, cwd: projCwd }];
+        const archIdx = items.findIndex(([act]) => act === "archive");
+        if (archIdx >= 0) items.splice(archIdx, 0, ["sep"], cfgEntry, ["sep"]);
+        else items.push(["sep"], cfgEntry);
+      }
     }
-    (0, shared.$)(".po:not([disabled])", ctxPop)?.focus({ preventScroll: true });
-    (0, shared.trackOverlay)(ctxPop, () => openCtx(row, x, y), closeCtx);
+    ctxPop.innerHTML = `<div class="ph"><div class="dir-pop-head-row"><span>${(0, shared.esc)(row.term || row.name)}</span></div></div>` + items.map((entry) => {
+      if (entry[0] === "sep") return '<hr class="pop-sep" role="separator">';
+      const [act, label, off, extra] = entry;
+      const danger = act === "close" || act === "delete" || (act === "archive" && !archived && archiveClosesPane(row));
+      const badge = extra?.badge ? `<span class="opt-badge">${(0, shared.esc)(extra.badge)}</span>` : "";
+      const dataExtra = act === "project-config"
+        ? ` data-ctx-proj-name="${(0, shared.esc)(extra.badge)}" data-ctx-proj-cwd="${(0, shared.esc)(extra.cwd || "")}"`
+        : "";
+      return `<button type="button" class="po${danger ? " danger" : ""}" role="menuitem" data-ctx="${act}"${dataExtra} ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${(0, shared.esc)(label)}</span></span>${badge}</button>`;
+    }).join("");
+    positionCtx(x, y, ctxReturnSelector, focusIdx);
+    (0, shared.trackOverlay)(ctxPop, () => openCtx(row, x, y, ctxReturnSelector), () => closeCtx(false));
   }
-  function closeCtx() {
+  function openProjectCtx(projKey, x, y, returnSel = projSummarySel(projKey), focusIdx = 0) {
+    const meta = shared.projectMeta?.(projKey);
+    if (!meta || typeof shared.buildProjectMenuHTML !== "function") return;
+    (0, shared.closePick)();
+    (0, shared.closeAttach)();
+    shared.closeProjMore?.(false);
+    ctxMode = "project";
+    ctxRow = null;
+    ctxProjKey = projKey;
+    ctxCoords = { x, y };
+    ctxReturnSelector = returnSel || "";
+    ctxPop.setAttribute("aria-label", globalThis.DuomuI18n?.t("ctx.projectMenuLabel") ?? "项目操作菜单");
+    ctxPop.innerHTML = shared.buildProjectMenuHTML(meta, { prefix: "ctx", showHandle: false });
+    positionCtx(x, y, ctxReturnSelector, focusIdx);
+    (0, shared.trackOverlay)(ctxPop, () => openProjectCtx(projKey, x, y, ctxReturnSelector), () => closeCtx(false));
+  }
+  function closeCtx(restoreFocus = false) {
+    const retSel = ctxReturnSelector;
     ctxPop.hidden = true;
     ctxBack.hidden = true;
+    ctxPop.classList.remove("center");
+    ctxPop.innerHTML = "";
+    ctxPop.removeAttribute("aria-label");
     ctxRow = null;
+    ctxMode = "";
+    ctxProjKey = "";
+    ctxReturnSelector = "";
     (0, shared.untrackOverlay)(ctxPop);
+    if (restoreFocus && retSel) {
+      document.querySelector(retSel)?.focus({ preventScroll: true });
+    }
   }
   const sideBox = (0, shared.$)("#side-groups");
-  // Holding a session on a touch screen opens the menu too (iOS sends no
-  // contextmenu for a link); the tap that ends the hold doesn't open it.
+  const projSummaryFromTarget = (target) => {
+    if (target.closest?.(".proj-act-btn, [data-row-act]")) return null;
+    return target.closest?.('details.group.proj[data-fold^="p:"]:not(.lark-task-fold) > summary') || null;
+  };
+  const projKeyOfSummary = (sum) => {
+    const fold = sum?.closest("details.group.proj")?.dataset?.fold || "";
+    return fold.startsWith("p:") ? fold.slice(2) : "";
+  };
+  // Holding a session or project on a touch screen opens the menu too (iOS sends
+  // no contextmenu for a link/summary); the tap that ends the hold doesn't open
+  // or fold it.
   const HOLD_MS = 500, HOLD_SLOP = 10;
   let hold = null;
   const dropHold = () => { if (hold) clearTimeout(hold.t); };
   sideBox.addEventListener("contextmenu", (e) => {
-    const row = shared.sideByRow.get(e.target.closest(".item[data-row]")?.dataset.row);
-    if (!row) return;
-    e.preventDefault();
-    dropHold();
-    if (hold) hold.fired = true;
-    openCtx(row, e.clientX, e.clientY);
+    const itemEl = e.target.closest(".item[data-row]");
+    if (itemEl) {
+      const row = shared.sideByRow.get(itemEl.dataset.row);
+      if (!row) return;
+      e.preventDefault();
+      dropHold();
+      if (hold) hold.fired = true;
+      openCtx(row, e.clientX, e.clientY, rowItemSel(row.id));
+      return;
+    }
+    const sum = projSummaryFromTarget(e.target);
+    if (sum) {
+      const key = projKeyOfSummary(sum);
+      if (!key || !shared.projectMeta?.(key)) return;
+      e.preventDefault();
+      dropHold();
+      if (hold) hold.fired = true;
+      openProjectCtx(key, e.clientX, e.clientY, projSummarySel(key));
+    }
+  });
+  sideBox.addEventListener("keydown", (e) => {
+    if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+    const itemEl = e.target.closest?.(".item[data-row]");
+    if (itemEl) {
+      const row = shared.sideByRow.get(itemEl.dataset.row);
+      if (!row) return;
+      e.preventDefault();
+      openCtx(row, 0, 0, rowItemSel(row.id));
+      return;
+    }
+    const sum = projSummaryFromTarget(e.target);
+    if (sum) {
+      const key = projKeyOfSummary(sum);
+      if (!key || !shared.projectMeta?.(key)) return;
+      e.preventDefault();
+      openProjectCtx(key, 0, 0, projSummarySel(key));
+    }
   });
   sideBox.addEventListener("pointerdown", (e) => {
     hold = null;
-    const a = e.pointerType === "touch" && e.target.closest(".item[data-row]");
-    if (!a) return;
+    if (e.pointerType !== "touch") return;
+    if (e.target.closest?.(".proj-act-btn, [data-row-act]")) return;
+    const itemEl = e.target.closest(".item[data-row]");
+    const sum = itemEl ? null : projSummaryFromTarget(e.target);
+    if (!itemEl && !sum) return;
     const h = hold = { x: e.clientX, y: e.clientY, fired: false };
     // Lifting the finger after the menu opened would send compatibility mouse
-    // events that close it again, open the row, or pick the menu item under
-    // the finger; cancel them. Opening re-renders the list and can take the
-    // touched row out of the page, and a touchend still goes to that row but
-    // no longer bubbles, so listen on the row itself.
+    // events that close it again, open the row, fold the project, or pick the
+    // menu item under the finger; cancel them on the initial touch target.
     e.target.addEventListener("touchend", (te) => {
       if (!h.fired) return;
       te.preventDefault();
       if (hold === h) hold = null;
     }, { once: true, passive: false });
     hold.t = setTimeout(() => {
-      const row = shared.sideByRow.get(a.dataset.row);
-      if (!hold || !row) return;
-      hold.fired = true;
-      if (!shared.view) { shared.lastSideRow = row.id; (0, shared.renderSessions)(); }
-      openCtx(row, hold.x, hold.y);
+      if (!hold || hold !== h) return;
+      if (itemEl) {
+        const row = shared.sideByRow.get(itemEl.dataset.row);
+        if (!row) return;
+        h.fired = true;
+        if (!shared.view) { shared.lastSideRow = row.id; (0, shared.renderSessions)(); }
+        openCtx(row, h.x, h.y, rowItemSel(row.id));
+      } else if (sum) {
+        const key = projKeyOfSummary(sum);
+        if (!key || !shared.projectMeta?.(key)) return;
+        h.fired = true;
+        openProjectCtx(key, h.x, h.y, projSummarySel(key));
+      }
     }, HOLD_MS);
   });
   sideBox.addEventListener("pointermove", (e) => {
@@ -219,15 +346,100 @@ duomuApp.register(function* (shared) {
     if (hold?.fired) { e.preventDefault(); e.stopPropagation(); }
     hold = null;
   }, true);
-  ctxBack.addEventListener("click", closeCtx);
-  document.addEventListener("mousedown", (e) => { if (!ctxPop.hidden && !ctxPop.contains(e.target)) closeCtx(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !ctxPop.hidden) closeCtx(); });
-  addEventListener("resize", () => { if (!ctxPop.hidden) closeCtx(); });
+  ctxBack.addEventListener("click", () => closeCtx(true));
+  document.addEventListener("mousedown", (e) => { if (!ctxPop.hidden && !ctxPop.contains(e.target)) closeCtx(false); });
+  ctxPop.addEventListener("keydown", (e) => {
+    if (ctxPop.hidden) return;
+    const btns = [...ctxPop.querySelectorAll(".po:not([disabled])")];
+    if (!btns.length) return;
+    const idx = btns.indexOf(document.activeElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCtx(true);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      btns[(idx + 1 + btns.length) % btns.length].focus({ preventScroll: true });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      btns[(idx - 1 + btns.length) % btns.length].focus({ preventScroll: true });
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      btns[0].focus({ preventScroll: true });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      btns[btns.length - 1].focus({ preventScroll: true });
+    } else if (e.key === "Tab") {
+      closeCtx(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !ctxPop.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCtx(true);
+    }
+  });
+  addEventListener("resize", () => { if (!ctxPop.hidden) closeCtx(false); });
+  globalThis.DuomuI18n?.onChange?.(() => {
+    clearClosedAsk();
+    if (ctxPop.hidden) {
+      ctxPop.innerHTML = "";
+      ctxPop.removeAttribute("aria-label");
+      return;
+    }
+    const btns = [...ctxPop.querySelectorAll(".po:not([disabled])")];
+    const focusIdx = Math.max(0, btns.indexOf(document.activeElement));
+    if (ctxMode === "project" && ctxProjKey) openProjectCtx(ctxProjKey, ctxCoords.x, ctxCoords.y, ctxReturnSelector, focusIdx);
+    else if (ctxMode === "session" && ctxRow) openCtx(ctxRow, ctxCoords.x, ctxCoords.y, ctxReturnSelector, focusIdx);
+  });
   ctxPop.addEventListener("click", async (e) => {
+    const projBtn = e.target.closest("[data-ctx-proj]");
+    if (projBtn && ctxMode === "project") {
+      const act = projBtn.dataset.ctxProj;
+      const key = projBtn.dataset.projKey || ctxProjKey;
+      const retSel = ctxReturnSelector || projSummarySel(key);
+      const meta = shared.projectMeta?.(key);
+      closeCtx(false);
+      if (!meta) return;
+      if (act === "config") {
+        void shared.openScopeSheet?.("project:" + meta.scopeName.toLowerCase(), retSel, { cwd: meta.cwd });
+        return;
+      }
+      if (act === "pin") {
+        shared.toggleProjectPin?.(key);
+        (0, shared.renderSessions)();
+        requestAnimationFrame(() => document.querySelector(retSel)?.focus({ preventScroll: true }));
+        return;
+      }
+      if (act === "archive") {
+        if (meta.offlineName) {
+          (0, shared.toast)(globalThis.DuomuI18n?.t("side.offlineReadOnly", { name: meta.offlineName }) ?? `${meta.offlineName} 离线，这里是上次的缓存，上线后才能操作`);
+          requestAnimationFrame(() => document.querySelector(retSel)?.focus({ preventScroll: true }));
+          return;
+        }
+        try {
+          await shared.archiveProject?.(key, document.querySelector(retSel));
+        } catch (err) {
+          (0, shared.toast)(err.message, "attn");
+        } finally {
+          requestAnimationFrame(() => {
+            (document.querySelector(retSel) || document.querySelector("#side-search-input"))?.focus({ preventScroll: true });
+          });
+        }
+      }
+      return;
+    }
     const b = e.target.closest("[data-ctx]");
     if (!b || !ctxRow) return;
-    const row = ctxRow, act = b.dataset.ctx;
-    closeCtx();
+    const row = ctxRow, act = b.dataset.ctx, retSel = ctxReturnSelector || rowItemSel(row.id);
+    const projName = b.dataset.ctxProjName || "";
+    const projCwd = b.dataset.ctxProjCwd || "";
+    closeCtx(false);
+    if (act === "project-config" && projName) {
+      void shared.openScopeSheet?.("project:" + projName.toLowerCase(), retSel, { cwd: projCwd });
+      return;
+    }
     if ((0, shared.offlineReadOnly)(shared.sideByRow.get(row.id) || row)) return;
     try { await ctxAct(row, act); } catch (err) { (0, shared.toast)(err.message, "attn", err.toastOpts); }
   });

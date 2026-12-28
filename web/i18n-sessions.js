@@ -67,6 +67,11 @@ globalThis.DuomuI18n?.add({
     "side.searchEmpty": ["未找到匹配「{q}」的项目或会话。", "No projects or sessions match \"{q}\"."],
     "side.pinProject": ["置顶项目", "Pin project"],
     "side.unpinProject": ["取消置顶项目", "Unpin project"],
+    "side.projectPinnedFlag": ["已置顶", "Pinned"],
+    "side.projectActionsAria": ["项目操作", "Project actions"],
+    "side.projectMoreAria": ["{name} 更多操作", "More actions for {name}"],
+    "side.newInProject": ["在 {name} 中新建", "New session in {name}"],
+    "side.projectConfig": ["项目配置", "Project config"],
     "side.archiveProject": ["归档项目", "Archive project"],
     "side.archiveProjectTitle": ["归档项目「{name}」？", "Archive project \"{name}\"?"],
     "side.archiveProjectText": ["将逐个归档 {n} 个会话，并同步原生归档状态。", "Archive each session individually ({n} total) and synchronize its native archive state."],
@@ -106,6 +111,7 @@ globalThis.DuomuI18n?.add({
 
     // Session context menu & dialogs
     "ctx.menuLabel": ["会话操作菜单", "Session actions"],
+    "ctx.projectMenuLabel": ["项目操作菜单", "Project actions"],
     "ctx.copySessionId": ["复制对话 ID", "Copy session ID"],
     "ctx.rename": ["重命名", "Rename"],
     "ctx.markRead": ["标记为已读", "Mark as read"],
@@ -515,6 +521,8 @@ globalThis.DuomuI18n?.add({
     "launch.namePlaceholder": ["不填就用会话自己的标题", "Leave blank to use the session's own title"],
     "launch.nameHint": ["想用命令行或让 Duomu 按名字找它时再起，小写字母开头，可含数字、- 和 _", "Optional handle for CLI or Duomu reference; starts with a lowercase letter, allows digits, - and _"],
     "launch.cwd": ["目录", "Directory"],
+    "launch.editDir": ["修改目录", "Change dir"],
+    "launch.lockDir": ["收起", "Done"],
     "launch.dirUp": ["上一级", "Parent directory"],
     "launch.prompt": ["第一个任务", "Initial prompt"],
     "launch.promptPlaceholder": ["例如：跑一遍测试，修掉失败的用例", "e.g., Run the test suite and fix failing tests"],

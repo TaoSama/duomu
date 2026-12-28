@@ -471,7 +471,6 @@ globalThis.DuomuI18n?.add({
     "scopes.strictTitle": ["严格项目隔离", "Strict project isolation"],
     "scopes.strictBadge": ["严格隔离", "Strict isolation"],
     "scopes.strictDesc": ["仅在当前项目范围内检索与召回历史对话、任务和记忆，不混入其他项目", "Restrict chat, task, and memory recall/search to this project only"],
-    "scopes.strictInheritedDesc": ["按所属项目「{project}」的隔离设置自动同步", "Follows isolation setting of project \"{project}\""],
     "scopes.strictModeInheritOn": ["继承项目（当前：开启）", "Inherit project (currently On)"],
     "scopes.strictModeInheritOff": ["继承项目（当前：关闭）", "Inherit project (currently Off)"],
     "scopes.strictModeInheritUnlinked": ["继承（未关联项目 · 关闭）", "Inherit (unlinked · Off)"],

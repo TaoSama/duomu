@@ -29,6 +29,7 @@ duomuApp.register(function* (shared) {
   let settingsActive = false;
   let sheetReturnFocus = null;
   let sheetCurrentKey = "";
+  let sheetFallbackCwd = "";
 
   const MAX_BYTES = () => scopeData?.max_instructions_bytes || 2048;
 
@@ -190,7 +191,7 @@ duomuApp.register(function* (shared) {
     return first;
   }
 
-  function syntheticItemForKey(rawKey) {
+  function syntheticItemForKey(rawKey, fallbackCwd = "") {
     const colon = rawKey.indexOf(":");
     const kind = colon > 0 ? rawKey.slice(0, colon) : "project";
     const name = colon > 0 ? rawKey.slice(colon + 1) : rawKey;
@@ -200,14 +201,14 @@ duomuApp.register(function* (shared) {
       kind,
       name,
       project: kind === "project" ? name : "",
-      cwd: "",
+      cwd: fallbackCwd || "",
       config: null,
       effective: {
         key,
         kind,
         name,
         project: kind === "project" ? name : "",
-        cwd: "",
+        cwd: fallbackCwd || "",
         instructions: "",
         instructions_source: "",
         strict_project_scope: false,
@@ -263,10 +264,7 @@ duomuApp.register(function* (shared) {
       : t("scopes.strictModeInheritOff", undefined, "继承项目（当前：关闭）");
   }
 
-  function strictDescText(isTopic, mode, linkedProj) {
-    if (isTopic && !mode && linkedProj) {
-      return t("scopes.strictInheritedDesc", { project: linkedProj }, `按所属项目「${linkedProj}」的隔离设置自动同步`);
-    }
+  function strictDescText() {
     return t("scopes.strictDesc", undefined, "仅在当前项目范围内检索与召回历史对话、任务和记忆，不混入其他项目");
   }
 
@@ -278,8 +276,6 @@ duomuApp.register(function* (shared) {
     const inheritOpt = modeSel.querySelector('option[value=""]');
     if (inheritOpt) inheritOpt.textContent = strictInheritOptionLabel(linkedProj);
     shared.syncPick?.(modeSel);
-    const descEl = form.querySelector("[data-scope-strict-desc]");
-    if (descEl) descEl.textContent = strictDescText(true, modeSel.value, linkedProj);
   }
 
   function editorFormHTML(item, { compact = false } = {}) {
@@ -331,7 +327,7 @@ duomuApp.register(function* (shared) {
       ? `<div class="scopes-pref-row scopes-pref-tri">
         <div class="scopes-pref-copy">
           <label for="scope-strict-${compact ? "sheet" : "page"}"><strong>${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</strong></label>
-          <span data-scope-strict-desc>${esc(strictDescText(true, topicStrictMode, linkedProj))}</span>
+          <span data-scope-strict-desc>${esc(strictDescText())}</span>
         </div>
         <select id="scope-strict-${compact ? "sheet" : "page"}" name="strict_project_scope_mode" aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
           <option value=""${topicStrictMode === "" ? " selected" : ""}>${esc(strictInheritOptionLabel(linkedProj))}</option>
@@ -342,7 +338,7 @@ duomuApp.register(function* (shared) {
       : `<div class="scopes-pref-row">
         <div class="scopes-pref-copy">
           <strong>${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</strong>
-          <span data-scope-strict-desc>${esc(strictDescText(false, "", ""))}</span>
+          <span data-scope-strict-desc>${esc(strictDescText())}</span>
         </div>
         <input type="checkbox" class="switch" role="switch" name="strict_project_scope"${strictVal ? " checked" : ""} aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
       </div>`;
@@ -573,6 +569,7 @@ duomuApp.register(function* (shared) {
   document.body.append(sheetDialog);
 
   function resolvePersistentReturnFocus(openerEl) {
+    if (typeof openerEl === "string" && openerEl.trim()) return openerEl.trim();
     if (!openerEl || typeof openerEl.closest !== "function") {
       return (0, shared.$)('[data-menu="duomu-menu"]') || (0, shared.$)("#super-input");
     }
@@ -586,8 +583,9 @@ duomuApp.register(function* (shared) {
 
   function restoreSheetFocus() {
     if (!sheetReturnFocus) return;
-    const target = sheetReturnFocus;
+    const rawTarget = sheetReturnFocus;
     sheetReturnFocus = null;
+    const target = typeof rawTarget === "string" ? document.querySelector(rawTarget) : rawTarget;
     if (target && target.isConnected && target.getClientRects?.().length) {
       target.focus({ preventScroll: true });
       return;
@@ -598,6 +596,8 @@ duomuApp.register(function* (shared) {
 
   sheetDialog.addEventListener("close", () => {
     if (shared.pickOpen && sheetDialog.contains(shared.pickOpen)) (0, shared.closePick)?.();
+    sheetDialog.innerHTML = "";
+    sheetFallbackCwd = "";
     restoreSheetFocus();
   });
 
@@ -616,7 +616,7 @@ duomuApp.register(function* (shared) {
 
   function renderScopeSheet() {
     const items = allScopeItems();
-    const cur = findScopeItem(sheetCurrentKey) || (sheetCurrentKey ? syntheticItemForKey(sheetCurrentKey) : items[0] || null);
+    const cur = findScopeItem(sheetCurrentKey) || (sheetCurrentKey ? syntheticItemForKey(sheetCurrentKey, sheetFallbackCwd) : items[0] || null);
     if (cur) sheetCurrentKey = cur.key;
     const options = [];
     if (cur && !items.some((x) => x.key === cur.key)) {
@@ -647,10 +647,13 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  async function openScopeSheet(scopeKey = "", openerEl = null) {
+  async function openScopeSheet(scopeKey = "", openerEl = null, opts = null) {
     sheetReturnFocus = resolvePersistentReturnFocus(openerEl || document.activeElement);
+    sheetFallbackCwd = typeof opts?.cwd === "string" ? opts.cwd : "";
     // Close any open dropdown menus so focus & Escape are clean.
     (0, shared.$$)(".menu").forEach((m) => { m.hidden = true; });
+    shared.closeProjMore?.(false);
+    shared.closeCtx?.(false);
     if (scopeKey) {
       sheetCurrentKey = scopeKey;
     } else {
@@ -753,7 +756,7 @@ duomuApp.register(function* (shared) {
     const label = item?.name || key;
     const ok = await (0, shared.ask)?.({
       title: t("scopes.clearConfirmTitle", { name: label }, `清空「${label}」的配置？`),
-      body: t("scopes.clearConfirmBody", undefined, "清空后将移除常驻指令与隔离设置，不会删除已有的记忆笔记文件。"),
+      text: t("scopes.clearConfirmBody", undefined, "清空后将移除常驻指令与隔离设置，不会删除已有的记忆笔记文件。"),
       ok: t("scopes.clearConfig", undefined, "清空配置"),
       warn: true,
     });

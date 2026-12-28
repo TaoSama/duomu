@@ -43,6 +43,9 @@ func (sp *Super) markGenerationRejectedLocked(t *Trigger, target, pane string) {
 		cp.RejectClass = rejectClassGeneration
 		next.Receipt = &cp
 	}) {
+		if target == routerName {
+			sp.clearPendingAutoRecallForReceipt(t)
+		}
 		log.Printf("receipt %s: referenced reply belongs to a superseded attempt, recorded %s", t.ID, rejectClassGeneration)
 	}
 }
@@ -74,6 +77,9 @@ func (sp *Super) confirmReceiptFromPaneLocked(t *Trigger, pane string, now time.
 		}
 		next.Receipt = &r
 	}) {
+		if t.Receipt != nil && t.Receipt.Target == routerName {
+			sp.commitPendingAutoRecallForReceipt(t)
+		}
 		if commitSummary != nil {
 			commitSummary()
 		}
@@ -126,18 +132,18 @@ func (sp *Super) lateReceiptViewsLocked(now time.Time, machines map[string]recei
 	return views
 }
 
-func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now time.Time) {
+func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now time.Time) bool {
 	id := strings.TrimPrefix(strings.TrimSpace(ref), "#")
 	if !strings.HasPrefix(id, "t") {
-		return
+		return false
 	}
 	t, err := sp.deliveryTriggerLocked(id)
 	if err != nil {
 		log.Printf("look up delivery reference %s: %v", id, err)
-		return
+		return false
 	}
 	if t == nil || !tracksDelivery(t, target) {
-		return
+		return false
 	}
 	if !sp.currentReceiptLocked(t) {
 		// The entry's current trigger is a newer attempt, so this referenced
@@ -146,34 +152,35 @@ func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now ti
 		// generations. The same target/pane equality gate as below prevents
 		// associating a reply from a different task or session.
 		sp.markGenerationRejectedLocked(t, target, pane)
-		return
+		return false
 	}
 	r := t.Receipt
 	intent := sp.routerFallback.Intent
 	if target == routerName && intent != nil && intent.NewPane != pane {
-		return
+		return false
 	}
 	switch {
 	case t.Status == "failed" && r.State == "unknown" && r.Started != nil && r.PaneID != "":
 		if (target != routerName || intent != nil) && r.PaneID != pane {
-			return
+			return false
 		}
 	case t.Status == "queued" && r.Confirmed == nil && t.Deliveries[target].Pane != "":
 		attempt := t.Deliveries[target]
 		if (target != routerName || attempt.TailGen != 0 || intent != nil) && attempt.Pane != pane {
-			return
+			return false
 		}
 		if attempt.ReadBack != nil {
 			sp.finishDeliveryLocked(target, []*Trigger{t}, false, "", deliveryReceipt{
 				Submitted: attempt.ReadBack.Submitted, Confirmed: &now, PaneID: pane,
 			})
-			return
+			return true
 		}
 		// The synchronous read may still be running. Record the evidence for it.
 	default:
-		return
+		return false
 	}
 	sp.confirmReceiptFromPaneLocked(t, pane, now)
+	return true
 }
 
 func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, live map[string]liveAgent) {

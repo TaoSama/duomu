@@ -199,29 +199,9 @@ duomuApp.register(function* (shared) {
     if (!strictProject) return true;
     const want = String(strictProject).trim().toLowerCase();
     if (!want) return false;
-    // 1. Authoritative backend-resolved project attribution.
-    if (typeof bm?.project === "string" && bm.project.trim()) {
-      return bm.project.trim().toLowerCase() === want;
-    }
-    // 2. Fall back only to authoritative source entry / explicit topic binding
-    // (never tag or title/topic substring heuristics).
-    const scopeTopics = shared.projectScopeData?.()?.topics || [];
-    const topicName = String(bm?.source_topic || bm?.topic || "").trim();
-    const explicitTopicProj = topicName
-      ? String(scopeTopics.find((t) => String(t.name || "").toLowerCase() === topicName.toLowerCase())?.project || "").trim().toLowerCase()
-      : "";
-    if (bm?.source_entry_id) {
-      const entry = (shared.sup?.entries || []).find((e) => e && e.id === bm.source_entry_id);
-      if (entry?.cwd) {
-        const cwdProj = String(shared.base?.(shared.repoOf?.(entry.cwd) || entry.cwd) || "").trim().toLowerCase();
-        if (cwdProj) {
-          if (explicitTopicProj && explicitTopicProj !== cwdProj) return false;
-          return cwdProj === want;
-        }
-      }
-    }
-    if (explicitTopicProj) return explicitTopicProj === want;
-    return false;
+    // Consume only authoritative backend-resolved project attribution so
+    // server-side conflicts and missing/removed sources stay excluded.
+    return typeof bm?.project === "string" && bm.project.trim().toLowerCase() === want;
   }
 
   async function searchMainChat(q, scope, signal, pageState = "", scopeOpts = null) {

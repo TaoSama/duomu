@@ -132,10 +132,12 @@
 .mem-cite-sheet .sheet-body { padding: 4px 16px max(18px, env(safe-area-inset-bottom)); }
 .mem-cite-sheet .mem-cite-pop-path { margin-bottom: 10px; }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
   .mem-cite { min-height: 28px; padding: 2px 9px; font-size: var(--fs-small); }
-  /* Inset starts inside the 1px border, leaving 8px outward on each side. */
+  /* Inset starts inside the 1px border, leaving 8px outward on each side (>=44px hit box). */
   .mem-cite::after { content: ""; position: absolute; inset: -9px 0; }
+  .mem-cite-pop-link { min-height: 44px; padding: 0 10px; }
+  .mem-cite-sheet .mem-cite-pop-foot .btn { min-height: 44px; padding-inline: 14px; }
   .mem-cite-sheet .sheet-handle { display: block; }
   .mem-cite-sheet .sheet-head .icon-btn { width: 44px; height: 44px; }
 }
