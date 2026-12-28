@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL,
 CREATE INDEX IF NOT EXISTS ext_outbox_conv ON ext_outbox(conv, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_state ON ext_outbox(state, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_watch_rule ON ext_outbox(json_extract(data, '$.watch_rule_id'), at) WHERE json_extract(data, '$.watch_rule_id') IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ext_outbox_auto_progress ON ext_outbox(conv, json_extract(data, '$.trigger')) WHERE json_extract(data, '$.auto_progress') = 1 AND json_extract(data, '$.kind') = 'progress' AND COALESCE(json_extract(data, '$.trigger'), '') != '';
 CREATE INDEX IF NOT EXISTS ext_msgs_at ON ext_msgs(conv, at);
 ` + inboxSearchChangeSchema + inboxListChangeSchema + `
 CREATE TABLE IF NOT EXISTS inbox_drafts (

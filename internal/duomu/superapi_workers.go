@@ -536,7 +536,7 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 				sp.markWorkerPaneClosedByStopLocked(wk)
 			}
 		}
-		sp.failWorkerDocTurnLocked(wk, "专属助手已停止，请在 Duomu 查看会话")
+		sp.failWorkerConvTurnLocked(wk, "专属助手已停止，请在 Duomu 查看会话")
 		sp.invalidateBypassVerificationLocked(wk.PaneID)
 		wk.markEnded(time.Now())
 		wk.Stopped, wk.Status = true, "gone"

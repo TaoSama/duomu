@@ -718,7 +718,9 @@ func (h *extHost) housekeep() {
 	h.store.trimOutbox(time.Now())
 	h.store.trimRecallTombstones(time.Now())
 	h.trimStaged(time.Now())
-	h.store.expireStale(time.Now().Add(-outboxGiveUp))
+	for _, expired := range h.store.expireStale(time.Now().Add(-outboxGiveUp)) {
+		h.handleLarkProgressOutboxTerminal(expired)
+	}
 	h.store.expireWatchDeferred(time.Now().Add(-watchDeferredGiveUp))
 	for _, c := range h.store.list("") {
 		asks := []ConvAsk{c.askOf("")}

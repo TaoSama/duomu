@@ -36,6 +36,7 @@ type OutboxItem struct {
 	Personal           *larkBotPersonalRoute `json:"personal,omitempty"`
 	ManualHuman        bool                  `json:"manual_human,omitempty"`
 	AutoProgress       bool                  `json:"auto_progress,omitempty"`
+	ProgressRecalled   bool                  `json:"progress_recalled,omitempty"`
 	WatchRuleID        string                `json:"watch_rule_id,omitempty"`
 	WatchMsgKey        string                `json:"watch_msg_key,omitempty"`
 	WatchReplyKind     string                `json:"watch_reply_kind,omitempty"`
@@ -119,18 +120,74 @@ func toAny(ss []string) []any {
 
 func (st *extStore) putOut(o *OutboxItem) error { return putOut(st.db, o) }
 
+func (st *extStore) autoProgressOut(conv, trigger string) *OutboxItem {
+	if st == nil || conv == "" || trigger == "" {
+		return nil
+	}
+	o, err := autoProgressOutExec(st.db, conv, trigger)
+	if err != nil {
+		log.Printf("ext: read auto progress outbox: %v", err)
+		return nil
+	}
+	return o
+}
+
+func autoProgressOutExec(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, conv, trigger string) (*OutboxItem, error) {
+	if conv == "" || trigger == "" {
+		return nil, nil
+	}
+	var raw string
+	err := q.QueryRow(`
+		SELECT data FROM ext_outbox
+		WHERE conv = ?
+		  AND json_extract(data, '$.trigger') = ?
+		  AND json_extract(data, '$.auto_progress') = 1
+		  AND json_extract(data, '$.kind') = ?
+		LIMIT 1`,
+		conv, trigger, extproto.KindProgress,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var o OutboxItem
+	if err := json.Unmarshal([]byte(raw), &o); err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
 func (st *extStore) sentAutoProgressOuts(conv, trigger string) []*OutboxItem {
 	if st == nil || conv == "" || trigger == "" {
 		return nil
 	}
-	var out []*OutboxItem
-	for _, o := range st.outs("conv = ?", conv) {
-		if o != nil && o.AutoProgress && o.Kind == extproto.KindProgress &&
-			o.Trigger == trigger && o.State == extproto.DeliverySent && o.MessageID != "" {
-			out = append(out, o)
-		}
+	return st.outs(
+		`conv = ? AND state = ? AND json_extract(data, '$.trigger') = ? AND json_extract(data, '$.auto_progress') = 1 AND json_extract(data, '$.kind') = ? AND COALESCE(json_extract(data, '$.message_id'), '') != '' AND COALESCE(json_extract(data, '$.progress_recalled'), 0) = 0`,
+		conv, extproto.DeliverySent, trigger, extproto.KindProgress,
+	)
+}
+
+func (st *extStore) markAutoProgressRecalled(ref string) {
+	if st == nil || ref == "" {
+		return
 	}
-	return out
+	o := st.out(ref)
+	if o == nil || !o.AutoProgress || o.ProgressRecalled {
+		return
+	}
+	o.ProgressRecalled = true
+	b, err := json.Marshal(o)
+	if err != nil {
+		log.Printf("ext: marshal recalled progress %s: %v", ref, err)
+		return
+	}
+	if _, err := st.db.Exec(`UPDATE ext_outbox SET data = ? WHERE ref = ?`, string(b), ref); err != nil {
+		log.Printf("ext: mark recalled progress %s: %v", ref, err)
+	}
 }
 
 type outboxCommitError struct{ err error }
@@ -213,31 +270,66 @@ func (sp *Super) needsTriggerAnswerDedupLocked(o *OutboxItem) bool {
 	return false
 }
 
+func (sp *Super) putAutoProgressOutLocked(o *OutboxItem) (*OutboxItem, bool, error) {
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	existing, err := autoProgressOutExec(tx, o.Conv, o.Trigger)
+	if err != nil {
+		return nil, false, err
+	}
+	if existing != nil {
+		return existing, true, nil
+	}
+	if err := putOut(tx, o); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return o, false, nil
+}
+
 // Recheck the anchor under the scheduler lock before publishing a send.
 func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) error {
+	_, _, err := h.saveThreadReplyOrReuse(o, thread, anchored)
+	return err
+}
+
+func (h *extHost) saveThreadReplyOrReuse(o *OutboxItem, thread string, anchored bool) (*OutboxItem, bool, error) {
+	needAutoProgressDedup := o.AutoProgress && o.Kind == extproto.KindProgress && o.Trigger != ""
 	needTriggerDedup := o.WatchRuleID == "" && o.Trigger != "" && o.Kind == extproto.KindAnswer
-	if !anchored && o.WatchRuleID == "" && !needTriggerDedup {
-		return h.store.putOut(o)
+	if !anchored && o.WatchRuleID == "" && !needTriggerDedup && !needAutoProgressDedup {
+		return o, false, h.store.putOut(o)
 	}
 	h.sp.mu.Lock()
 	defer h.sp.mu.Unlock()
 	if anchored {
 		t, err := h.sp.deliveryTriggerLocked(o.Trigger)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
 		if t == nil || t.effectiveExtThread() != thread {
-			return fmt.Errorf("request %s is outside this conversation", o.Trigger)
+			return nil, false, fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}
-	return h.sp.putWatchReplyOutLocked(o)
+	if needAutoProgressDedup {
+		return h.sp.putAutoProgressOutLocked(o)
+	}
+	if err := h.sp.putWatchReplyOutLocked(o); err != nil {
+		return nil, false, err
+	}
+	return o, false, nil
 }
 
 // saveThreadReplyWithWake commits the outbox row and optional wake-on timer in
 // a single SQLite transaction before publishing the timer or starting async send.
-func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored bool, wakePlan *replyWakePlan, wakeOwner string) (*Timer, error) {
+func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored bool, wakePlan *replyWakePlan, wakeOwner string) (*OutboxItem, bool, *Timer, error) {
 	if wakePlan == nil {
-		return nil, h.saveThreadReply(o, thread, anchored)
+		saved, reused, err := h.saveThreadReplyOrReuse(o, thread, anchored)
+		return saved, reused, nil, err
 	}
 	sp := h.sp
 	sp.mu.Lock()
@@ -245,15 +337,15 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 	if anchored {
 		t, err := sp.deliveryTriggerLocked(o.Trigger)
 		if err != nil {
-			return nil, err
+			return nil, false, nil, err
 		}
 		if t == nil || t.effectiveExtThread() != thread {
-			return nil, fmt.Errorf("request %s is outside this conversation", o.Trigger)
+			return nil, false, nil, fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}
 	batch, err := sp.watchReplyBatchLocked(o)
 	if err != nil {
-		return nil, err
+		return nil, false, nil, err
 	}
 	now := sp.now()
 	prevSeq := sp.st.Seq
@@ -279,44 +371,44 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 	tx, err := sp.db.Begin()
 	if err != nil {
 		sp.st.Seq = prevSeq
-		return nil, outboxCommitError{err}
+		return nil, false, nil, outboxCommitError{err}
 	}
 	defer tx.Rollback()
 	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
 		sp.st.Seq = prevSeq
-		return nil, commitWatchReplyRefusal(tx, err)
+		return nil, false, nil, commitWatchReplyRefusal(tx, err)
 	}
 	if sp.needsTriggerAnswerDedupLocked(o) {
 		if dup, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.Trigger); err != nil {
 			sp.st.Seq = prevSeq
-			return nil, outboxCommitError{err}
+			return nil, false, nil, outboxCommitError{err}
 		} else if dup {
 			sp.st.Seq = prevSeq
-			return nil, errDuplicateTriggerReply
+			return nil, false, nil, errDuplicateTriggerReply
 		}
 	}
 	if err := putOut(tx, o); err != nil {
 		sp.st.Seq = prevSeq
-		return nil, outboxCommitError{err}
+		return nil, false, nil, outboxCommitError{err}
 	}
 	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 		sp.st.Seq = prevSeq
-		return nil, outboxCommitError{err}
+		return nil, false, nil, outboxCommitError{err}
 	}
 	if err := writeTimerRow(tx, tm); err != nil {
 		sp.st.Seq = prevSeq
-		return nil, outboxCommitError{err}
+		return nil, false, nil, outboxCommitError{err}
 	}
 	if err := tx.Commit(); err != nil {
 		sp.st.Seq = prevSeq
-		return nil, outboxCommitError{err}
+		return nil, false, nil, outboxCommitError{err}
 	}
 	sp.st.Timers = append(sp.st.Timers, tm)
 	sp.changed()
 	out := *tm
 	outWO := tm.WakeOn.clone()
 	out.WakeOn = &outWO
-	return &out, nil
+	return o, false, &out, nil
 }
 
 func putOut(w inboxWriter, o *OutboxItem) error {
@@ -430,14 +522,18 @@ func (st *extStore) waitingConvs(states ...string) []string {
 }
 
 // expireStale ends sends pending for too long (the extension stayed off).
-func (st *extStore) expireStale(before time.Time) {
+func (st *extStore) expireStale(before time.Time) []*OutboxItem {
 	// The indexed time is in seconds. Check the full timestamp at the cutoff.
+	var expired []*OutboxItem
 	for _, o := range st.outs(`state = ? AND at <= ?`, outPending, before.Unix()) {
 		if o.At.Before(before) {
-			o.State, o.Reason, o.DoneAt = "expired", "扩展一直没有运行，没有发出", time.Now()
-			st.putOutIf(o, outPending)
+			o.State, o.Reason, o.DoneAt = extproto.DeliveryExpired, "扩展一直没有运行，没有发出", time.Now()
+			if changed, err := st.putOutIfChanged(o, outPending); err == nil && changed {
+				expired = append(expired, o)
+			}
 		}
 	}
+	return expired
 }
 
 // expireWatchDeferred ends watch rule replies an extension deferred and has

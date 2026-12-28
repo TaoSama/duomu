@@ -398,13 +398,14 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 	}
 	if w != nil {
 		progressRef, progressMsgID := w.ConvProgressRef, w.ConvProgressMsgID
+		trigID := w.ConvTrigger
 		w.ConvTrigger = ""
 		w.clearConvProgressState()
 		w.LastFailedTrigger = ""
 		if !w.Ended {
 			sp.retireBotAgentLocked(w)
 		}
-		sp.cleanupConvProgressAsync(convID, progressRef, progressMsgID)
+		sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
 	}
 	label := sp.s.ext.convLabel(convID)
 	toLabel := routerFallbackLabel(target.targetRef())

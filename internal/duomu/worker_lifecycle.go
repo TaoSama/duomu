@@ -121,7 +121,7 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Stopped || w.stopping {
 		return
 	}
-	sp.failWorkerDocTurnLocked(w, docWorkerExited)
+	sp.failWorkerConvTurnLocked(w, docWorkerExited)
 	sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusFailed, w.Name+" 的 CLI 已退出", orStr(tail, w.Kind+" is no longer running in its pane"), sp.now())
 	if w.CompletionSeq > 0 || !w.ReportAt.IsZero() {
 		t := sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf(
@@ -378,8 +378,9 @@ func (sp *Super) failWorkerConvTurnLocked(w *Worker, reason string) {
 	if w.ConvTrigger == "" {
 		return
 	}
+	trigID := w.ConvTrigger
 	if isDocWorker(w) {
-		request, err := sp.deliveryTriggerLocked(w.ConvTrigger)
+		request, err := sp.deliveryTriggerLocked(trigID)
 		if err != nil {
 			log.Printf("worker %s: read interrupted document turn: %v", w.Name, err)
 		} else if sp.s.ext != nil {
@@ -391,7 +392,7 @@ func (sp *Super) failWorkerConvTurnLocked(w *Worker, reason string) {
 	w.ConvTrigger = ""
 	w.clearConvProgressState()
 	sp.changed()
-	sp.cleanupConvProgressAsync(convID, progressRef, progressMsgID)
+	sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
 }
 
 func (sp *Super) failWorkerDocTurnLocked(w *Worker, reason string) {
@@ -580,7 +581,7 @@ func (sp *Super) clearConvTriggerWithCleanup(w *Worker, trigger string, recallPr
 	}
 	sp.mu.Unlock()
 	if recallProgress {
-		sp.cleanupConvProgressAsync(convID, progressRef, progressMsgID)
+		sp.cleanupConvProgressAsync(convID, trigger, progressRef, progressMsgID)
 	}
 }
 
