@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -186,12 +187,95 @@ func normalizeLegacyInlinedHelp(topic string, data []byte) string {
 		const prefix = "\n  launches in the background. Defaults: "
 		if i := strings.Index(text, prefix); i >= 0 {
 			rest := text[i+len(prefix):]
-			if nl := strings.IndexByte(rest, '\n'); nl > 1 && rest[nl-1] == '.' && strings.HasPrefix(rest[:nl-1], `kind "`) {
+			if nl := strings.IndexByte(rest, '\n'); nl > 1 && rest[nl-1] == '.' && isLegacyWorkerDefaultsText(rest[:nl-1]) {
 				text = text[:i+len(prefix)] + "{{WDEFAULTS}}" + rest[nl-1:]
 			}
 		}
 	}
 	return text
+}
+
+// consumeGoQuotedPrefix parses a single canonical Go double-quoted string
+// literal (as produced by fmt.Sprintf("%q", v)) at the start of s.
+func consumeGoQuotedPrefix(s string) (val, rest string, ok bool) {
+	if len(s) < 2 || s[0] != '"' {
+		return "", "", false
+	}
+	escaped := false
+	for i := 1; i < len(s); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch s[i] {
+		case '\\':
+			escaped = true
+		case '"':
+			tok := s[:i+1]
+			v, err := strconv.Unquote(tok)
+			if err != nil || strconv.Quote(v) != tok {
+				return "", "", false
+			}
+			return v, s[i+1:], true
+		case '\n', '\r':
+			return "", "", false
+		}
+	}
+	return "", "", false
+}
+
+// isLegacyWorkerDefaultsText reports whether s strictly matches the grammar
+// emitted by workerDefaultsText for {{WDEFAULTS}}, with no extra free-form text.
+func isLegacyWorkerDefaultsText(s string) bool {
+	consumeQuotedField := func(in, prefix string, allowEmpty bool) (string, bool) {
+		after, ok := strings.CutPrefix(in, prefix)
+		if !ok {
+			return "", false
+		}
+		v, rest, ok := consumeGoQuotedPrefix(after)
+		if !ok || (!allowEmpty && v == "") {
+			return "", false
+		}
+		return rest, true
+	}
+
+	rest, ok := consumeQuotedField(s, "kind ", true)
+	if !ok {
+		return false
+	}
+	rest, ok = consumeQuotedField(rest, ", computer ", false)
+	if !ok {
+		return false
+	}
+	rest, ok = consumeQuotedField(rest, ", cwd ", false)
+	if !ok {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(rest, ", alias "):
+		rest, ok = consumeQuotedField(rest, ", alias ", false)
+		if !ok {
+			return false
+		}
+		rest, ok = strings.CutPrefix(rest, " (supplies the model)")
+		if !ok {
+			return false
+		}
+	case strings.HasPrefix(rest, ", model chosen by the agent"):
+		rest = strings.TrimPrefix(rest, ", model chosen by the agent")
+	case strings.HasPrefix(rest, ", model "):
+		rest, ok = consumeQuotedField(rest, ", model ", false)
+		if !ok {
+			return false
+		}
+	default:
+		return false
+	}
+	if rest == "" {
+		return true
+	}
+	rest, ok = consumeQuotedField(rest, ", effort ", false)
+	return ok && rest == ""
 }
 
 // isLegacyInlinedHelpFile reports whether data matches an exact built-in help

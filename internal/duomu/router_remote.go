@@ -55,7 +55,12 @@ type routerFiles struct {
 type routerChanges struct {
 	Put       map[string]routerFile `json:"put,omitempty"`
 	Del       []string              `json:"del,omitempty"`
-	DelIfHash map[string]string     `json:"del_if_hash,omitempty"` // optional expected old hash for conditional delete
+	Replace   map[string]routerFile `json:"replace,omitempty"`     // conditional put (only if current hash matches Replace)
+	DelIfHash map[string]string     `json:"del_if_hash,omitempty"` // conditional delete (only if current hash matches)
+}
+
+func (c routerChanges) empty() bool {
+	return len(c.Put) == 0 && len(c.Del) == 0 && len(c.Replace) == 0 && len(c.DelIfHash) == 0
 }
 
 // routerSync is the hub's side of the mirror. base is what both copies held
@@ -395,14 +400,14 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	if geminiBigErr != nil && sp.routerNeedsGeminiRules() {
 		return geminiBigErr
 	}
-	if len(push.Put) > 0 || len(push.Del) > 0 {
+	if !push.empty() {
 		if err := nodeJSON(ctx, client, "POST", "/api/router/files", push, nil); err != nil {
 			return err
 		}
 	}
 	var effectivePull routerChanges
 	var skippedAny, genChanged bool
-	if len(pull.Put) == 0 && len(pull.Del) == 0 {
+	if pull.empty() {
 		rs.write.Lock()
 		genChanged = rs.writeGen != snapGen
 		rs.write.Unlock()
@@ -557,17 +562,18 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string
 			rh := hashOf(r, true)
 			if !lok {
 				// Never pull an obsolete built-in help artifact back to the hub;
-				// conditionally purge the stale snapshot from the remote node so a
-				// concurrent user edit between GET and POST is preserved.
+				// conditionally purge the stale snapshot via DelIfHash only (never
+				// Put/Del) so older nodes safely skip until upgraded and concurrent
+				// user edits between GET and POST are preserved.
 				push.delIfHash(p, rh)
 				continue
 			}
 			if !isLegacyInlinedHelpFile(topic, l.Data) {
-				// Hub holds a user-authored file at this path; push it over the
-				// remote's obsolete built-in artifact only if the remote file still
-				// matches the legacy snapshot observed on GET.
-				l.Replace = rh
-				push.take(p, l, true)
+				// Hub holds a user-authored file at this path; conditionally replace
+				// the remote's obsolete built-in artifact via Replace only (never Put)
+				// so older nodes safely skip until upgraded and concurrent node edits
+				// between GET and POST are preserved.
+				push.replaceIfHash(p, l, rh)
 				next[p] = hashOf(l, true)
 				continue
 			}
@@ -733,8 +739,18 @@ func (c *routerChanges) take(p string, f routerFile, ok bool) {
 	}
 }
 
+func (c *routerChanges) replaceIfHash(p string, f routerFile, expected string) {
+	if expected == "" {
+		return
+	}
+	f.Replace = expected
+	if c.Replace == nil {
+		c.Replace = map[string]routerFile{}
+	}
+	c.Replace[p] = f
+}
+
 func (c *routerChanges) delIfHash(p, expected string) {
-	c.Del = append(c.Del, p)
 	if expected == "" {
 		return
 	}
@@ -911,6 +927,16 @@ func routerChangesTouchTasks(c routerChanges) bool {
 			return true
 		}
 	}
+	for p := range c.Replace {
+		if strings.HasPrefix(p, "memory/tasks/") {
+			return true
+		}
+	}
+	for p := range c.DelIfHash {
+		if strings.HasPrefix(p, "memory/tasks/") {
+			return true
+		}
+	}
 	return false
 }
 
@@ -963,15 +989,6 @@ func applyRouterChanges(dir string, c routerChanges) error {
 			}
 			continue
 		}
-		if f.Replace != "" {
-			ok, err := routerFileMatchesHash(full, f.Replace, true)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				continue
-			}
-		}
 		if err := os.WriteFile(full, f.Data, 0o600); err != nil {
 			return err
 		}
@@ -986,14 +1003,66 @@ func applyRouterChanges(dir string, c routerChanges) error {
 		if err != nil {
 			return err
 		}
-		if expected := c.DelIfHash[p]; expected != "" {
-			ok, err := routerFileMatchesHash(full, expected, false)
-			if err != nil {
+		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+
+	var replacePaths []string
+	for p := range c.Replace {
+		if !isRemoteGeminiRulePath(p) {
+			replacePaths = append(replacePaths, p)
+		}
+	}
+	sort.Strings(replacePaths)
+	for _, p := range replacePaths {
+		f := c.Replace[p]
+		if f.Replace == "" {
+			continue
+		}
+		full, err := routerPath(dir, p)
+		if err != nil {
+			return err
+		}
+		ok, err := routerFileMatchesHash(full, f.Replace)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		if err := os.WriteFile(full, f.Data, 0o600); err != nil {
+			return err
+		}
+		if !f.Mod.IsZero() {
+			if err := os.Chtimes(full, f.Mod, f.Mod); err != nil {
 				return err
 			}
-			if !ok {
-				continue
-			}
+		}
+	}
+
+	var delIfHashPaths []string
+	for p := range c.DelIfHash {
+		if !isRemoteGeminiRulePath(p) {
+			delIfHashPaths = append(delIfHashPaths, p)
+		}
+	}
+	sort.Strings(delIfHashPaths)
+	for _, p := range delIfHashPaths {
+		expected := c.DelIfHash[p]
+		if expected == "" {
+			continue
+		}
+		full, err := routerPath(dir, p)
+		if err != nil {
+			return err
+		}
+		ok, err := routerFileMatchesHash(full, expected)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
 		}
 		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -1003,13 +1072,12 @@ func applyRouterChanges(dir string, c routerChanges) error {
 }
 
 // routerFileMatchesHash reports whether full currently holds a regular file
-// within maxRouterFile whose SHA-256 equals expected. When allowMissing is
-// true, ENOENT also returns true.
-func routerFileMatchesHash(full, expected string, allowMissing bool) (bool, error) {
+// within maxRouterFile whose SHA-256 equals expected.
+func routerFileMatchesHash(full, expected string) (bool, error) {
 	fi, err := os.Lstat(full)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return allowMissing, nil
+			return false, nil
 		}
 		return false, err
 	}
@@ -1019,7 +1087,7 @@ func routerFileMatchesHash(full, expected string, allowMissing bool) (bool, erro
 	b, err := os.ReadFile(full)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return allowMissing, nil
+			return false, nil
 		}
 		return false, err
 	}

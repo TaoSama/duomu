@@ -2,7 +2,9 @@ package duomu
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -1173,5 +1175,204 @@ func TestSyncRouterSkipsPullWhenRouterRootReplacedBySymlinkAfterSnapshot(t *test
 	}
 	if _, err := os.Stat(filepath.Join(movedRoot, "remote-added.md")); !os.IsNotExist(err) {
 		t.Fatalf("remote Put wrote through moved routerDir root symlink: err=%v", err)
+	}
+}
+
+func TestRemoteSyncLegacyHelpRollingUpgradeAndConditionalFields(t *testing.T) {
+	// 1. Verify wire compatibility with an older node decoder that only knows
+	// Put and Del: conditional legacy purge/replace MUST NOT populate Put or Del.
+	t0 := time.Now().Add(-time.Minute)
+	legacyCLI := legacyBuiltInHelpFixture(t, "cli", "collie")
+	legacyWorkers := legacyBuiltInHelpFixture(t, "workers", "collie")
+	const hubCustomWorkers = "# Hub custom workers guide\n"
+
+	push, pull, _ := planRouterSync(
+		map[string]routerFile{
+			"help/workers.md": rf(hubCustomWorkers, t0),
+		},
+		map[string]routerFile{
+			"help/cli.md":     rf(legacyCLI, t0),
+			"help/workers.md": rf(legacyWorkers, t0),
+		},
+		nil,
+	)
+	if len(push.Put) != 0 || len(push.Del) != 0 {
+		t.Fatalf("conditional legacy push leaked into Put/Del: Put=%v Del=%v", push.Put, push.Del)
+	}
+	if !pull.empty() {
+		t.Fatalf("expected empty pull for legacy remote files, got %+v", pull)
+	}
+	if push.DelIfHash["help/cli.md"] != hashOf(rf(legacyCLI, t0), true) {
+		t.Fatalf("DelIfHash[help/cli.md] = %q, want legacy hash", push.DelIfHash["help/cli.md"])
+	}
+	if push.Replace["help/workers.md"].Replace != hashOf(rf(legacyWorkers, t0), true) {
+		t.Fatalf("Replace[help/workers.md].Replace = %q, want legacy hash", push.Replace["help/workers.md"].Replace)
+	}
+
+	rawWire, err := json.Marshal(push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldNodeDecoded struct {
+		Put map[string]routerFile `json:"put,omitempty"`
+		Del []string              `json:"del,omitempty"`
+	}
+	if err := json.Unmarshal(rawWire, &oldNodeDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(oldNodeDecoded.Put) != 0 || len(oldNodeDecoded.Del) != 0 {
+		t.Fatalf("old node decoder saw unconditional Put/Del in conditional legacy push: %s", rawWire)
+	}
+
+	// 2. End-to-end rolling upgrade: Hub is upgraded while Node is still old
+	// (ignores del_if_hash and replace), then Node upgrades and next sync sends
+	// a POST with ONLY DelIfHash / ONLY Replace and safely applies them.
+	var (
+		oldNodeMode atomic.Bool
+		postCount   atomic.Int32
+		lastBody    []byte
+		onPost      func()
+	)
+	oldNodeMode.Store(true)
+
+	var nodeDir string
+	sp, hubDir, gotNodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/api/router/files" {
+				postCount.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read POST body: %v", err)
+					return
+				}
+				lastBody = body
+				if fn := onPost; fn != nil {
+					onPost = nil
+					fn()
+				}
+				if oldNodeMode.Load() {
+					// Simulate an older node that only decodes Put and Del.
+					var oldReq struct {
+						Put map[string]routerFile `json:"put,omitempty"`
+						Del []string              `json:"del,omitempty"`
+					}
+					if err := json.Unmarshal(body, &oldReq); err != nil {
+						writeJSON(w, 400, map[string]any{"error": err.Error()})
+						return
+					}
+					if err := applyRouterChanges(nodeDir, routerChanges{Put: oldReq.Put, Del: oldReq.Del}); err != nil {
+						writeJSON(w, 400, map[string]any{"error": err.Error()})
+						return
+					}
+					writeJSON(w, 200, map[string]any{"ok": true})
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	nodeDir = gotNodeDir
+	ctx := context.Background()
+
+	write := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Converge baseline first with ROUTER.md only.
+	write(hubDir, "ROUTER.md", "doc-v1")
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Place legacy help/cli.md on old node and replace it between GET and POST:
+	// old node must NOT delete it because Del is empty (only DelIfHash is sent).
+	write(nodeDir, "help/cli.md", legacyCLI)
+	const racedOnOldNode = "# User wrote custom CLI on old node between GET and POST\n"
+	onPost = func() {
+		write(nodeDir, "help/cli.md", racedOnOldNode)
+	}
+	postCount.Store(0)
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if postCount.Load() != 1 {
+		t.Fatalf("expected POST for DelIfHash-only push, got postCount=%d", postCount.Load())
+	}
+	if got, err := os.ReadFile(filepath.Join(nodeDir, "help", "cli.md")); err != nil || string(got) != racedOnOldNode {
+		t.Fatalf("old node unconditionally deleted raced custom help/cli.md: %q, %v", got, err)
+	}
+
+	// Now upgrade node to new decoder/handler. First remove the raced custom file
+	// on both sides so we can test a pure DelIfHash-only sync on the new node.
+	_ = os.Remove(filepath.Join(nodeDir, "help", "cli.md"))
+	_ = os.Remove(filepath.Join(hubDir, "help", "cli.md"))
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	oldNodeMode.Store(false)
+
+	// Pure DelIfHash-only sync (len(Put)==0, len(Del)==0, len(Replace)==0, len(DelIfHash)==1):
+	// must still fire POST and delete the unchanged legacy file on the upgraded node.
+	write(nodeDir, "help/cli.md", legacyCLI)
+	postCount.Store(0)
+	lastBody = nil
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if postCount.Load() != 1 {
+		t.Fatalf("DelIfHash-only sync skipped POST: postCount=%d", postCount.Load())
+	}
+	var sentDelOnly routerChanges
+	if err := json.Unmarshal(lastBody, &sentDelOnly); err != nil {
+		t.Fatalf("unmarshal DelIfHash-only POST: %v", err)
+	}
+	if len(sentDelOnly.Put) != 0 || len(sentDelOnly.Del) != 0 || len(sentDelOnly.Replace) != 0 || len(sentDelOnly.DelIfHash) != 1 {
+		t.Fatalf("unexpected DelIfHash-only payload: %s", lastBody)
+	}
+	if _, err := os.Stat(filepath.Join(nodeDir, "help", "cli.md")); !os.IsNotExist(err) {
+		t.Fatalf("upgraded node did not delete unchanged legacy help/cli.md via DelIfHash: err=%v", err)
+	}
+
+	// Pure Replace-only sync (len(Put)==0, len(Del)==0, len(Replace)==1, len(DelIfHash)==0):
+	// First verify old node skips without clobbering, then upgraded node replaces cleanly.
+	write(hubDir, "help/workers.md", hubCustomWorkers)
+	write(nodeDir, "help/workers.md", legacyWorkers)
+	oldNodeMode.Store(true)
+	postCount.Store(0)
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if postCount.Load() != 1 {
+		t.Fatalf("Replace-only sync against old node skipped POST: postCount=%d", postCount.Load())
+	}
+	if got, err := os.ReadFile(filepath.Join(nodeDir, "help", "workers.md")); err != nil || string(got) != legacyWorkers {
+		t.Fatalf("old node unexpectedly modified help/workers.md on Replace-only push: err=%v", err)
+	}
+
+	oldNodeMode.Store(false)
+	postCount.Store(0)
+	lastBody = nil
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if postCount.Load() != 1 {
+		t.Fatalf("Replace-only sync against upgraded node skipped POST: postCount=%d", postCount.Load())
+	}
+	var sentReplaceOnly routerChanges
+	if err := json.Unmarshal(lastBody, &sentReplaceOnly); err != nil {
+		t.Fatalf("unmarshal Replace-only POST: %v", err)
+	}
+	if len(sentReplaceOnly.Put) != 0 || len(sentReplaceOnly.Del) != 0 || len(sentReplaceOnly.DelIfHash) != 0 || len(sentReplaceOnly.Replace) != 1 {
+		t.Fatalf("unexpected Replace-only payload: %s", lastBody)
+	}
+	if got, err := os.ReadFile(filepath.Join(nodeDir, "help", "workers.md")); err != nil || string(got) != hubCustomWorkers {
+		t.Fatalf("upgraded node did not replace legacy help/workers.md via Replace: %q, %v", got, err)
 	}
 }

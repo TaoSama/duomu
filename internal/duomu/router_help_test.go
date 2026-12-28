@@ -420,3 +420,87 @@ func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
 		t.Fatalf("legacy manual fallback for cli mismatch: err=%v", err)
 	}
 }
+
+func TestLegacyCLIHelpDefaultsStrictNormalization(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "legacy_help", "cli.md"))
+	if err != nil {
+		t.Fatalf("read legacy cli fixture: %v", err)
+	}
+	renderCLI := func(defaultsLine string) string {
+		return strings.NewReplacer(
+			"{{BIN}}", "/opt/old/collie",
+			"{{WDEFAULTS}}", defaultsLine,
+		).Replace(string(raw))
+	}
+
+	// All legitimate historical workerDefaultsText variants must match and clean up.
+	validVariants := []struct {
+		name string
+		st   WorkerAgentSettings
+	}{
+		{"agent-chosen model", WorkerAgentSettings{WorkerKind: "claude"}},
+		{"explicit model", WorkerAgentSettings{WorkerKind: "claude", WorkerModel: "sonnet"}},
+		{"explicit model with effort", WorkerAgentSettings{WorkerKind: "codex", WorkerMachine: "mac", WorkerCwd: "/Users/me/My, Repo", WorkerModel: "gpt-5", WorkerEffort: "high"}},
+		{"alias supplies model", WorkerAgentSettings{WorkerKind: "claude", WorkerAlias: "fast"}},
+		{"alias with effort", WorkerAgentSettings{WorkerKind: "claude", WorkerAlias: "fast", WorkerEffort: "medium"}},
+		{"empty kind default", WorkerAgentSettings{}},
+	}
+	for _, tc := range validVariants {
+		body := renderCLI(workerDefaultsText(tc.st))
+		if !isLegacyInlinedHelpFile("cli", []byte(body)) {
+			t.Fatalf("valid variant %q (%s) was not recognized as legacy cli.md", tc.name, workerDefaultsText(tc.st))
+		}
+	}
+
+	// Appending any custom rule/free text before the trailing period on the
+	// Defaults: line must NOT normalize to {{WDEFAULTS}} and must preserve the file.
+	baseDefaults := workerDefaultsText(WorkerAgentSettings{WorkerKind: "claude", WorkerModel: "sonnet"})
+	customDefaultsCases := []struct {
+		name string
+		line string
+	}{
+		{"semicolon team rule", baseDefaults + "; team rule: always pass --effort high"},
+		{"parenthetical note", baseDefaults + " (team override for prod)"},
+		{"extra unknown key", baseDefaults + `, note "always review diffs"`},
+		{"trailing text after effort", workerDefaultsText(WorkerAgentSettings{WorkerKind: "claude", WorkerModel: "sonnet", WorkerEffort: "high"}) + "; extra rule"},
+		{"trailing text after alias", workerDefaultsText(WorkerAgentSettings{WorkerKind: "claude", WorkerAlias: "fast"}) + "; extra rule"},
+		{"trailing text after agent model", workerDefaultsText(WorkerAgentSettings{WorkerKind: "claude"}) + "; prefer opus"},
+	}
+
+	sp := &Super{s: &Server{}, dir: t.TempDir(), bin: "duomu", st: &State{}}
+	dir := sp.routerDir()
+	helpDir := filepath.Join(dir, "help")
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range customDefaultsCases {
+		customCLI := renderCLI(tc.line)
+		if isLegacyInlinedHelpFile("cli", []byte(customCLI)) {
+			t.Fatalf("custom Defaults case %q was falsely matched as legacy built-in cli.md", tc.name)
+		}
+		if err := os.WriteFile(filepath.Join(helpDir, "cli.md"), []byte(customCLI), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(helpDir, "cli.md")); err != nil || string(got) != customCLI {
+			t.Fatalf("custom Defaults case %q was deleted or modified on writeRouterFiles: err=%v", tc.name, err)
+		}
+		if got, err := readRouterHelp(dir, "cli"); err != nil || got != customCLI {
+			t.Fatalf("readRouterHelp(cli) did not preserve custom Defaults case %q: err=%v", tc.name, err)
+		}
+	}
+
+	// Confirm a clean valid historical variant IS removed when written back.
+	cleanValid := renderCLI(workerDefaultsText(WorkerAgentSettings{WorkerKind: "claude", WorkerAlias: "fast", WorkerEffort: "high"}))
+	if err := os.WriteFile(filepath.Join(helpDir, "cli.md"), []byte(cleanValid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(helpDir, "cli.md")); !os.IsNotExist(err) {
+		t.Fatalf("clean valid legacy cli.md variant was not removed: err=%v", err)
+	}
+}
