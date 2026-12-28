@@ -302,18 +302,23 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		bypassRelaunchAttempts:    map[string]int{},
 		projectScopes:             map[string]*ProjectScopeConfig{},
 	}
+	if err := sp.acquireHubLiveLock(); err != nil {
+		return nil, err
+	}
+	var initOK bool
+	defer func() {
+		if !initOK {
+			sp.releaseHubLiveLock()
+			if sp.db != nil {
+				_ = sp.db.Close()
+			}
+		}
+	}()
 	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
 	if err != nil {
 		return nil, err
 	}
 	sp.db = db
-	sp.acquireHubLiveLock()
-	var initOK bool
-	defer func() {
-		if !initOK {
-			sp.releaseHubLiveLock()
-		}
-	}()
 	sp.searchDeleteGen = readSearchDeleteGen(db)
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
@@ -384,9 +389,6 @@ func newSuper(s *Server, dir string) (*Super, error) {
 // changed requires sp.mu to be held.
 func (sp *Super) changed() {
 	sp.dirty = true
-	if !sp.hubLiveLockReady.Load() && sp.dir != "" {
-		sp.acquireHubLiveLock()
-	}
 	sp.notifySubscribersLocked()
 }
 

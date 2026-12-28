@@ -328,31 +328,37 @@ func normalizeUploadsGCOpts(opts UploadsGCOpts) (UploadsGCOpts, error) {
 // LOCK_SH without conflict, while offline `RunUploadsGC(..., DryRun=false)` /
 // `--local --apply` takes LOCK_EX|LOCK_NB and refuses to delete while any live
 // Hub may still hold unflushed in-memory references. The OS kernel releases the
-// flock automatically if the Hub exits or is killed with SIGKILL.
-func (sp *Super) acquireHubLiveLock() {
+// flock automatically if the Hub exits or is killed with SIGKILL. Disk-backed
+// Hubs (sp.dir != "") fail closed if the lock cannot be acquired.
+func (sp *Super) acquireHubLiveLock() error {
 	if sp == nil || sp.dir == "" {
-		return
+		return nil
 	}
 	sp.hubLiveLockMu.Lock()
 	defer sp.hubLiveLockMu.Unlock()
 	if sp.hubLiveLock != nil {
 		sp.hubLiveLockReady.Store(true)
-		return
+		return nil
 	}
-	if fi, err := os.Stat(sp.dir); err != nil || !fi.IsDir() {
-		return
+	fi, err := os.Stat(sp.dir)
+	if err != nil {
+		return fmt.Errorf("hub live lock: stat %s: %w", sp.dir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("hub live lock: %s is not a directory", sp.dir)
 	}
 	lockPath := filepath.Join(sp.dir, hubLiveLockFile)
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return
+		return fmt.Errorf("hub live lock: open %s: %w", lockPath, err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
 		_ = f.Close()
-		return
+		return fmt.Errorf("hub live lock: flock %s: %w", lockPath, err)
 	}
 	sp.hubLiveLock = f
 	sp.hubLiveLockReady.Store(true)
+	return nil
 }
 
 func (sp *Super) releaseHubLiveLock() {
