@@ -37,8 +37,8 @@ duomuApp.register(function* (shared) {
     if (typeof shared.machineOnline === "function") return !!(0, shared.machineOnline)(target);
     return m.local ? shared.state?.ok !== false : !!m.online;
   }
-  function machineKeepId() {
-    return launchDirMode || launchSubmitting ? pickMachine : undefined;
+  function machineKeepId(preserve = false) {
+    return launchDirMode || launchSubmitting || preserve ? pickMachine : undefined;
   }
   function syncLaunchGoLabel() {
     const go = (0, shared.$)("#launch-go");
@@ -116,13 +116,13 @@ duomuApp.register(function* (shared) {
       }
     }
   }
-  function syncDirFieldsVisibility() {
+  function syncDirFieldsVisibility(preserveMachine = false) {
     if (launchNote) launchNote.hidden = launchDirMode;
     if (lockedDirField) lockedDirField.hidden = !launchDirMode;
     const showFull = !launchDirMode || launchDirEditOpen;
     if (cwdField) cwdField.hidden = !showFull;
     if (machineField) {
-      const ms = (0, shared.machineChoices)(machineKeepId(), true);
+      const ms = (0, shared.machineChoices)(machineKeepId(preserveMachine), true);
       machineField.hidden = !showFull || ms.length < 2;
     }
   }
@@ -233,7 +233,7 @@ duomuApp.register(function* (shared) {
   const recentKey = (machine = pickMachine) => "recentDirs" + (machine ? ":" + machine : "");
   // Other hubs' computers too: a session can be started there by hand.
   function renderMachinePick(allowReassign = true) {
-    const ms = (0, shared.machineChoices)(machineKeepId(), true);
+    const ms = (0, shared.machineChoices)(machineKeepId(!allowReassign), true);
     if (machineField) machineField.hidden = (launchDirMode && !launchDirEditOpen) || ms.length < 2;
     if (allowReassign && !launchDirMode && !ms.some((m) => m.id === pickMachine)) pickMachine = ms[0]?.id || "";
     const sel = (0, shared.$)("#l-machine"), html = (0, shared.machineOptions)(ms, pickMachine);
@@ -411,7 +411,7 @@ duomuApp.register(function* (shared) {
     if (launchSubmitting) {
       renderMachinePick(false);
       syncLockedDirBar();
-      syncDirFieldsVisibility();
+      syncDirFieldsVisibility(true);
       syncLaunchGoLabel();
       syncLaunchOfflineError();
       const kind = launchKind();
@@ -421,9 +421,9 @@ duomuApp.register(function* (shared) {
       }
       return;
     }
-    renderMachinePick();
+    renderMachinePick(false);
     syncLockedDirBar();
-    syncDirFieldsVisibility();
+    syncDirFieldsVisibility(true);
     syncLaunchOfflineError();
     suggestName();
   });
@@ -492,9 +492,9 @@ duomuApp.register(function* (shared) {
       launchSubmittingKind = null;
       syncLaunchGoLabel();
       if (sheet?.open) {
-        renderMachinePick();
+        renderMachinePick(false);
         syncLockedDirBar();
-        syncDirFieldsVisibility();
+        syncDirFieldsVisibility(true);
         syncLaunchOfflineError();
         const curKind = launchKind();
         if (curKind !== "shell") {

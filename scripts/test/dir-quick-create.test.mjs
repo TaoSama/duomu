@@ -601,4 +601,51 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(els["#launch-go"].disabled, false);
   assert.equal(els["#launch-go"].textContent, "Start", "idle button after Shell failure follows current Claude selection");
+
+  // R3 P1: Global top [+] launcher (non-dir mode) targeting remote Shell -> remote goes offline
+  // while POST is pending + lang switch + HTTP 500 -> retry must NOT fall back to local hub (0 new POST).
+  els["#launch"].close();
+  machines[1].online = true;
+  lang = "zh";
+  for (const fn of onChangeHandlers) fn("zh");
+  api.openLauncher({ returnTarget: { kind: "global" } });
+  els["#l-machine"].value = "devbox";
+  els["#l-machine"].dispatch("change", { target: els["#l-machine"] });
+  claudeRadio.checked = false;
+  shellRadio.checked = true;
+  shellRadio.dispatch("change");
+  els["#l-cwd"].value = "/home/dev/collie";
+  apiCalls.length = 0;
+  holdNextPost = true;
+  els["#launch-form"].dispatch("submit", { submitter: { value: "go" }, preventDefault() {} });
+  assert.equal(apiCalls.length, 1);
+  assert.equal(apiCalls[0].body.machine, "devbox");
+  assert.equal(apiCalls[0].body.kind, "shell");
+  assert.equal(apiCalls[0].body.cwd, "/home/dev/collie");
+
+  // Remote drops offline during pending POST and user switches to EN, then POST returns HTTP 500.
+  machines[1].online = false;
+  lang = "en";
+  for (const fn of onChangeHandlers) fn("en");
+  assert.equal(els["#l-machine"].value, "devbox");
+  assert.equal(els["#l-machine-field"].hidden, false);
+  pendingPost.reject(new Error("HTTP 500"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(els["#l-machine"].value, "devbox", "global launcher keeps offline remote target after 500 failure");
+  assert.equal(els["#l-machine-field"].hidden, false, "machine selector remains visible after 500 failure");
+  assert.equal(els["#l-cwd"].value, "/home/dev/collie", "cwd remains unchanged");
+  assert.equal(els["#launch-go"].textContent, "Open");
+
+  // Clicking retry must be blocked by offline guard (0 new POST to local hub).
+  els["#launch-form"].dispatch("submit", { submitter: { value: "go" }, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(apiCalls.length, 1, "retrying offline remote from global launcher sends 0 additional POST");
+  assert.match(els["#launch-error"].textContent, /devbox is currently offline/);
+  assert.equal(/[\u4e00-\u9fff]/.test(els["#launch-error"].textContent), false);
+
+  // Subsequent idle lang switch EN -> ZH also keeps offline remote target intact.
+  lang = "zh";
+  for (const fn of onChangeHandlers) fn("zh");
+  assert.equal(els["#l-machine"].value, "devbox", "idle lang switch keeps offline remote target");
+  assert.match(els["#launch-error"].textContent, /devbox.*离线/);
 });

@@ -741,5 +741,85 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
   assert.deepEqual(submitRes.posts, [], "zero POST requests sent to local fallback");
   assert.match(submitRes.err, /macbook.*offline/i, "shows clear EN offline message");
   assert.equal(/[\u4e00-\u9fff]/.test(submitRes.err), false, "EN offline error has zero CJK");
+
+  // R3 P1: Global top [+] launcher targeting remote Shell -> macbook goes offline while POST
+  // is pending + EN switch + HTTP 500 -> retry must keep macbook target and send 0 new POST.
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector("#launch")?.open);
+  await page.evaluate(() => {
+    window.__dropMachine("");
+    window.DuomuI18n.setLang("zh");
+  });
+  await page.waitForTimeout(100);
+  await page.evaluate(() => {
+    const prev = window.fetch;
+    window.__pendingGlobalLaunch = null;
+    window.__globalLaunchPosts = [];
+    window.fetch = async (input, init) => {
+      const u = String(input?.url || input);
+      if (u.includes("/api/agents") && (init?.method || "").toUpperCase() === "POST") {
+        try { window.__globalLaunchPosts.push(JSON.parse(String(init?.body || "{}"))); } catch {}
+        const mode = await new Promise((resolve) => { window.__pendingGlobalLaunch = resolve; });
+        if (mode === "fail500") {
+          return new Response(JSON.stringify({ error: "simulated 500" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+      return prev(input, init);
+    };
+  });
+  await page.locator("#new-btn").click();
+  await page.locator("#launch[open]").waitFor({ state: "visible" });
+  await page.evaluate(() => {
+    const sel = document.querySelector("#l-machine");
+    sel.value = "macbook";
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await page.locator('#launch .kind-card:has(input[value="shell"])').click();
+  await page.locator("#l-cwd").fill("/Users/alex/code/shop-web");
+  await page.locator("#launch-go").click();
+  await page.waitForFunction(() => document.querySelector("#launch-go").disabled === true);
+  assert.equal(await page.evaluate(() => window.__globalLaunchPosts.length), 1);
+  assert.equal(await page.evaluate(() => window.__globalLaunchPosts[0].machine), "macbook");
+
+  // Drop macbook offline via SSE and switch to EN while POST is pending, then return 500.
+  await page.evaluate(() => window.__dropMachine("macbook"));
+  await page.waitForTimeout(100);
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForTimeout(100);
+  await page.evaluate(() => window.__pendingGlobalLaunch?.("fail500"));
+  await page.waitForFunction(() => document.querySelector("#launch-go").disabled === false);
+
+  const after500 = await page.evaluate(() => ({
+    open: document.querySelector("#launch").open,
+    machineVal: document.querySelector("#l-machine").value,
+    machineHidden: document.querySelector("#l-machine-field").hidden,
+    machinePickText: document.querySelector("#l-machine")._pick?.textContent.trim() || "",
+    cwdVal: document.querySelector("#l-cwd").value,
+    goText: document.querySelector("#launch-go").textContent.trim(),
+  }));
+  assert.equal(after500.open, true);
+  assert.equal(after500.machineVal, "macbook", "global launcher keeps offline macbook after 500");
+  assert.equal(after500.machineHidden, false, "machine selector stays visible after 500");
+  assert.match(after500.machinePickText, /macbook/i);
+  assert.equal(after500.cwdVal, "/Users/alex/code/shop-web");
+  assert.equal(after500.goText, "Open");
+
+  // Click Open to retry -> must NOT POST to local hub; must stay at 1 POST and show EN offline error.
+  await page.locator("#launch-go").click();
+  await page.waitForTimeout(150);
+  const retryRes = await page.evaluate(() => ({
+    open: document.querySelector("#launch").open,
+    postCount: window.__globalLaunchPosts.length,
+    machineVal: document.querySelector("#l-machine").value,
+    err: document.querySelector("#launch-error").textContent.trim(),
+  }));
+  assert.equal(retryRes.open, true);
+  assert.equal(retryRes.postCount, 1, "retrying after 500 with offline macbook sends 0 additional POST");
+  assert.equal(retryRes.machineVal, "macbook");
+  assert.match(retryRes.err, /macbook.*offline/i);
+  assert.equal(/[\u4e00-\u9fff]/.test(retryRes.err), false);
   assert.deepEqual(errors, [], "zero page errors");
 });
