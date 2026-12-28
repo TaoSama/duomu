@@ -2,8 +2,11 @@ package duomu
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -402,5 +405,284 @@ func TestDeleteAndOrganizePreserveBoundTopicProjectAttribution(t *testing.T) {
 				t.Fatalf("topic organize set %s project = %q, want %q", docID, got, want)
 			}
 		}
+	})
+}
+
+func TestTopicOrganizeReconcilesUnmovedHistoryWhenInferredProjectChanges(t *testing.T) {
+	sp, file := seedHistoricalScopeFile(t)
+	// Seed a cold alpha cwd row in DB (outside sp.st.Entries) and unbind history
+	// so history's attribution is inferred as alpha from historical DB state.
+	alphaRow := &Entry{ID: "e101", Role: "user", Thread: mainThread, Topic: file.Topic, Cwd: "/work/alpha", At: file.At}
+	incoming := &Entry{ID: "e200", Role: "user", Thread: mainThread, Topic: "incoming", Cwd: "/work/beta", Text: "beta note", At: time.Now()}
+	tx, err := sp.db.Begin()
+	must(t, err)
+	defer tx.Rollback()
+	must(t, writeEntry(tx, alphaRow))
+	must(t, tx.Commit())
+
+	_, err = sp.DeleteProjectScopeConfig("topic:history")
+	must(t, err)
+	sp.mu.Lock()
+	sp.st.Entries = append(sp.st.Entries, incoming)
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	for _, docID := range []string{"topic:history", "entry:" + file.ID, "file:" + file.Files[0].Path} {
+		var proj string
+		must(t, sp.db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, docID).Scan(&proj))
+		if proj != "alpha" {
+			t.Fatalf("before organize: %s project = %q, want alpha", docID, proj)
+		}
+	}
+
+	genBefore := sp.searchDeleteGen
+	_, err = sp.organizeTopics(context.Background(), topicOrganizeRequest{
+		Entries: []string{incoming.ID},
+		To:      file.Topic,
+	})
+	must(t, err)
+
+	if sp.searchDeleteGen <= genBefore {
+		t.Fatalf("expected searchDeleteGen to advance after topic project inference change: before=%d after=%d", genBefore, sp.searchDeleteGen)
+	}
+	for _, docID := range []string{"topic:history", "entry:" + file.ID, "file:" + file.Files[0].Path} {
+		var proj string
+		must(t, sp.db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, docID).Scan(&proj))
+		if proj != "" {
+			t.Fatalf("after organize ambiguity: %s project = %q, want empty", docID, proj)
+		}
+	}
+	fileRes, err := sp.SearchScopedWithOptions(mainThread, "scope-history", 10, searchScopeFile, "", searchOptions{
+		Project:            "alpha",
+		StrictProjectScope: true,
+	})
+	must(t, err)
+	if len(fileRes.Results) != 0 {
+		t.Fatalf("strict file search leaked ambiguous historical file after organize: %+v", fileRes.Results)
+	}
+
+	// Moving the conflicting beta entry back out restores unambiguous alpha attribution.
+	_, err = sp.organizeTopics(context.Background(), topicOrganizeRequest{
+		Entries: []string{incoming.ID},
+		To:      "incoming",
+	})
+	must(t, err)
+	for _, docID := range []string{"topic:history", "entry:" + file.ID, "file:" + file.Files[0].Path} {
+		var proj string
+		must(t, sp.db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, docID).Scan(&proj))
+		if proj != "alpha" {
+			t.Fatalf("after removing conflict: %s project = %q, want alpha", docID, proj)
+		}
+	}
+	fileRes, err = sp.SearchScopedWithOptions(mainThread, "scope-history", 10, searchScopeFile, "", searchOptions{
+		Project:            "alpha",
+		StrictProjectScope: true,
+	})
+	must(t, err)
+	if len(fileRes.Results) != 1 || fileRes.Results[0].ID != file.Files[0].Path {
+		t.Fatalf("strict file search after restoring alpha = %+v, want %s", fileRes.Results, file.Files[0].Path)
+	}
+}
+
+func TestTopicOrganizePreservesColdUnboundSharedFileAttribution(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	_, err := sp.SetProjectScopeConfig(ProjectScopeConfig{Kind: "topic", Name: "src", Project: "alpha"})
+	must(t, err)
+	_, err = sp.SetProjectScopeConfig(ProjectScopeConfig{Kind: "topic", Name: "dst", Project: "beta"})
+	must(t, err)
+
+	now := time.Now().Truncate(time.Second)
+	coldCwd := &Entry{
+		ID:     "e301",
+		Role:   "user",
+		Thread: mainThread,
+		Topic:  "cold",
+		Cwd:    "/work/gamma",
+		Text:   "cold gamma context",
+		At:     now.Add(-72 * time.Hour),
+	}
+	coldFile := &Entry{
+		ID:     "e302",
+		Role:   "collie",
+		Thread: mainThread,
+		Topic:  "cold",
+		Text:   "Cold shared deliverable",
+		Files:  []replyFile{{Path: "/reports/shared-cold.md"}},
+		At:     now.Add(-1 * time.Hour),
+	}
+	tx, err := sp.db.Begin()
+	must(t, err)
+	defer tx.Rollback()
+	must(t, writeEntry(tx, coldCwd))
+	must(t, writeEntry(tx, coldFile))
+	must(t, tx.Commit())
+	must(t, sp.runSearchBackfill())
+
+	var beforeProj string
+	must(t, sp.db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, "file:/reports/shared-cold.md").Scan(&beforeProj))
+	if beforeProj != "gamma" {
+		t.Fatalf("before organize: cold shared file project = %q, want gamma", beforeProj)
+	}
+
+	moved := &Entry{
+		ID:     "e303",
+		Role:   "collie",
+		Thread: mainThread,
+		Topic:  "src",
+		Text:   "Older src reference",
+		Files:  []replyFile{{Path: "/reports/shared-cold.md"}},
+		At:     now.Add(-48 * time.Hour),
+	}
+	sp.mu.Lock()
+	sp.st.Entries = append(sp.st.Entries, moved)
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	_, err = sp.organizeTopics(context.Background(), topicOrganizeRequest{
+		Entries: []string{moved.ID},
+		To:      "dst",
+	})
+	must(t, err)
+
+	var afterProj string
+	must(t, sp.db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, "file:/reports/shared-cold.md").Scan(&afterProj))
+	if afterProj != "gamma" {
+		t.Fatalf("after organize between bound topics: cold shared file project = %q, want gamma", afterProj)
+	}
+	hits, err := sp.SearchScopedWithOptions(mainThread, "shared-cold", 10, searchScopeFile, "", searchOptions{
+		Project:            "gamma",
+		StrictProjectScope: true,
+	})
+	must(t, err)
+	if len(hits.Results) != 1 || hits.Results[0].ID != "/reports/shared-cold.md" {
+		t.Fatalf("strict gamma file search after organize = %+v, want /reports/shared-cold.md", hits.Results)
+	}
+}
+
+func TestRoutineDirtyAndNoopFlushSkipUnrelatedProjectHistoryScans(t *testing.T) {
+	openCaptured := func(t *testing.T) (*sql.DB, *queryCaptureConnector) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "herd.db")
+		setup, err := openDB(path)
+		must(t, err)
+		must(t, setup.Close())
+		counter := &queryCaptureConnector{dsn: "file:" + path}
+		db := sql.OpenDB(counter)
+		t.Cleanup(func() { _ = db.Close() })
+		db.SetMaxOpenConns(1)
+		return db, counter
+	}
+
+	t.Run("unrelated_dirty_flush_skips_project_history_scans", func(t *testing.T) {
+		db, counter := openCaptured(t)
+		now := time.Now().Truncate(time.Second)
+
+		// Seed ambiguous historical topic (DB beta + memory alpha) plus an old removed entry.
+		oldBeta := &Entry{ID: "e401", Role: "user", Thread: mainThread, Topic: "history", Cwd: "/work/beta", At: now.Add(-48 * time.Hour)}
+		tx, err := db.Begin()
+		must(t, err)
+		defer tx.Rollback()
+		must(t, writeEntry(tx, oldBeta))
+		must(t, tx.Commit())
+
+		st := defaultState()
+		st.Threads[mainThread] = &Thread{ID: mainThread, LastAt: now}
+		liveFile := &Entry{
+			ID:     "e402",
+			Role:   "collie",
+			Thread: mainThread,
+			Topic:  "history",
+			Text:   "Live report",
+			Files:  []replyFile{{Path: "/reports/live-history.md"}},
+			At:     now.Add(-2 * time.Hour),
+		}
+		liveAlpha := &Entry{ID: "e403", Role: "user", Thread: mainThread, Topic: "history", Cwd: "/work/alpha", Text: "alpha msg", At: now.Add(-1 * time.Hour)}
+		removedOld := &Entry{ID: "e404", Role: "user", Thread: mainThread, Topic: "removed-topic", Text: "gone", Removed: true, At: now.Add(-30 * time.Minute)}
+		st.Entries = []*Entry{liveFile, liveAlpha, removedOld}
+
+		sp := &Super{db: db, st: st, searchHashes: map[string]string{}}
+		must(t, sp.initStateSaveVersions())
+
+		// Initial flush indexes live entries and resolves history as ambiguous ("").
+		sp.mu.Lock()
+		sp.changed()
+		sp.mu.Unlock()
+		sp.flush()
+
+		for _, docID := range []string{"topic:history", "entry:e402", "file:/reports/live-history.md"} {
+			var proj string
+			must(t, db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, docID).Scan(&proj))
+			if proj != "" {
+				t.Fatalf("initial flush: %s project = %q, want empty", docID, proj)
+			}
+		}
+
+		// Trigger an unrelated dirty flush (no topic/entry/worker change).
+		counter.reset()
+		sp.mu.Lock()
+		sp.st.RemindedAt = now
+		sp.changed()
+		sp.mu.Unlock()
+		sp.flush()
+
+		if got := counter.projectHistoryScans(); got != 0 {
+			t.Fatalf("unrelated dirty flush ran %d project history scans, want 0", got)
+		}
+		// Ambiguous attribution must remain intact after the skipped flush.
+		for _, docID := range []string{"topic:history", "entry:e402", "file:/reports/live-history.md"} {
+			var proj string
+			must(t, db.QueryRow(`SELECT project FROM search_docs WHERE doc_id=?`, docID).Scan(&proj))
+			if proj != "" {
+				t.Fatalf("after unrelated dirty flush: %s project = %q, want empty", docID, proj)
+			}
+		}
+	})
+
+	t.Run("noop_removed_entry_flush_skips_project_history_scans", func(t *testing.T) {
+		db, counter := openCaptured(t)
+		now := time.Now().Truncate(time.Second)
+		st := defaultState()
+		st.Threads[mainThread] = &Thread{ID: mainThread, LastAt: now}
+		e1 := &Entry{ID: "e501", Role: "user", Thread: mainThread, Text: "see /repo/a.png", Topic: "Alpha", At: now}
+		st.Entries = []*Entry{e1}
+		must(t, saveStateWithKVAndSearchCache(db, st, nil, nil, map[string]string{}))
+
+		e1.Removed = true
+		must(t, saveStateWithKVAndSearchCache(db, st, nil, nil, map[string]string{}))
+
+		counter.reset()
+		must(t, saveStateWithKVAndSearchCache(db, st, nil, nil, map[string]string{}))
+		if got := counter.entryReconcileScans(); got != 0 {
+			t.Fatalf("no-op flush ran %d reconcile scans, want 0", got)
+		}
+		if got := counter.projectHistoryScans(); got != 0 {
+			t.Fatalf("no-op flush ran %d project history scans, want 0", got)
+		}
+	})
+
+	t.Run("topic_project_lookup_uses_covering_index", func(t *testing.T) {
+		db, _ := openCaptured(t)
+		checkPlan := func(query string, wantIdx string) {
+			t.Helper()
+			rows, err := db.Query("EXPLAIN QUERY PLAN "+query, "history")
+			must(t, err)
+			defer rows.Close()
+			var lines []string
+			for rows.Next() {
+				var id, parent, notused int
+				var detail string
+				must(t, rows.Scan(&id, &parent, &notused, &detail))
+				lines = append(lines, detail)
+			}
+			must(t, rows.Err())
+			plan := strings.Join(lines, " | ")
+			if !strings.Contains(plan, wantIdx) {
+				t.Fatalf("query plan = %q, want covering index %q", plan, wantIdx)
+			}
+		}
+		checkPlan(entriesTopicCwdQuery+` AND LOWER(COALESCE(json_extract(data,'$.topic'),'')) IN (?)`, "entries_topic_cwd")
+		checkPlan(workersTopicCwdQuery+` AND LOWER(COALESCE(json_extract(data,'$.topic'),'')) IN (?)`, "workers_topic_cwd")
 	})
 }

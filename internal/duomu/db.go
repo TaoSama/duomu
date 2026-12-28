@@ -36,6 +36,10 @@ CREATE INDEX IF NOT EXISTS triggers_watch_delivery_group ON triggers(` + watchTr
     WHERE ` + watchTriggerGroupWhere + `;
 CREATE TABLE IF NOT EXISTS threads  (id TEXT PRIMARY KEY, last_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workers  (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS workers_topic_cwd ON workers(
+    LOWER(COALESCE(json_extract(data,'$.topic'),'')),
+    COALESCE(json_extract(data,'$.cwd'),'')
+) WHERE ` + workersTopicCwdWhere + `;
 CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread, n);
 CREATE INDEX IF NOT EXISTS idx_entries_at ON entries(at);
@@ -43,6 +47,10 @@ CREATE INDEX IF NOT EXISTS entries_client_id ON entries(data->>'client_id')
     WHERE data->>'client_id' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_topic ON entries(data->>'topic', n)
     WHERE data->>'topic' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_topic_cwd ON entries(
+    LOWER(COALESCE(json_extract(data,'$.topic'),'')),
+    COALESCE(json_extract(data,'$.cwd'),'')
+) WHERE ` + entriesTopicCwdWhere + `;
 CREATE INDEX IF NOT EXISTS entries_reply_at ON entries(at)
     WHERE data->>'role' = 'user' AND data->>'$.re.entry' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_re_entry ON entries(data->>'$.re.entry', n)
@@ -1534,12 +1542,136 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 		}
 	}
 
+	reconcileTopics := map[string]bool{}
+	reconcileFiles := map[string]bool{}
+	// reconcileTopicRaw holds the unmodified topic strings paired with the
+	// cleaned keys above, letting the reconcile query filter on exact stored
+	// values instead of scanning every entry.
+	reconcileTopicRaw := []string{}
+	for _, e := range st.Entries {
+		if err == nil && e.ID != "" && !searchEntryIndexable(e) {
+			write := delta.writes("entries", e.ID)
+			if e.Removed && (write || searchHashes["entry:"+e.ID] != "") && dropDoc("entry:"+e.ID) {
+				// A removed entry stays in the in-memory working set until
+				// pruned. Only the flush that actually deletes its search
+				// doc may trigger aggregate reconciliation; later flushes
+				// have nothing to reconcile and must not rescan history.
+				if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
+					reconcileTopics[key] = true
+					reconcileTopicRaw = append(reconcileTopicRaw, e.Topic)
+				}
+				for _, p := range entryFilePaths(e) {
+					reconcileFiles[p] = true
+				}
+			}
+		}
+	}
+
+	fullIndex := delta == nil || searchHashes == nil
+	topicDocs := searchDocsForTopics(st)
+	neededTopics := map[string]bool{}
+	addTopic := func(t string) {
+		if k := strings.ToLower(cleanTopic(t)); k != "" {
+			neededTopics[k] = true
+		}
+	}
+	for k := range reconcileTopics {
+		neededTopics[k] = true
+	}
+	touchedFiles := map[string]bool{}
+	if fullIndex {
+		for _, d := range topicDocs {
+			addTopic(d.Title)
+		}
+		for _, w := range st.Workers {
+			if w != nil {
+				addTopic(w.Topic)
+			}
+		}
+		for _, e := range st.Entries {
+			if searchEntryIndexable(e) {
+				addTopic(e.Topic)
+			}
+		}
+	} else {
+		for _, d := range topicDocs {
+			if searchHashes[d.DocID] == "" {
+				addTopic(d.Title)
+			}
+		}
+		for _, w := range st.Workers {
+			if w == nil {
+				continue
+			}
+			write := delta.writes("workers", w.Name)
+			if write {
+				if prev, ok := delta.previous.rows[stateRowKey{"workers", w.Name}]; ok {
+					if pw, ok := prev.value.(*Worker); ok && pw != nil {
+						addTopic(pw.Topic)
+					}
+				}
+			}
+			if write || searchHashes["worker:"+w.Name] == "" {
+				addTopic(w.Topic)
+			}
+		}
+		for _, e := range st.Entries {
+			if e == nil || e.ID == "" {
+				continue
+			}
+			write := delta.writes("entries", e.ID)
+			if write {
+				if prev, ok := delta.previous.rows[stateRowKey{"entries", e.ID}]; ok {
+					if pe, ok := prev.value.(*Entry); ok && pe != nil {
+						addTopic(pe.Topic)
+					}
+				}
+			}
+			if !searchEntryIndexable(e) {
+				continue
+			}
+			pinChanged := delta.previous.pinned[e.ID] != delta.next.pinned[e.ID]
+			entryUncached := searchHashes["entry:"+e.ID] == ""
+			fileUncached := false
+			files := delta.entryFiles(e)
+			for _, fd := range files {
+				if searchHashes[fd.DocID] == "" {
+					fileUncached = true
+					break
+				}
+			}
+			if write || pinChanged || entryUncached || fileUncached {
+				addTopic(e.Topic)
+				for _, fd := range files {
+					touchedFiles[fd.DocID] = true
+				}
+			}
+		}
+		if len(touchedFiles) > 0 {
+			for _, e := range st.Entries {
+				if !searchEntryIndexable(e) {
+					continue
+				}
+				for _, fd := range delta.entryFiles(e) {
+					if touchedFiles[fd.DocID] {
+						addTopic(e.Topic)
+						break
+					}
+				}
+			}
+		}
+	}
+
 	var projResolver searchProjectResolver
-	if err == nil {
-		projResolver, err = loadSearchProjectResolverTx(tx, st)
+	if err == nil && (len(neededTopics) > 0 || len(reconcileFiles) > 0) {
+		projResolver, err = loadSearchProjectResolverTopicsTx(tx, st, neededTopics)
 	}
 	if err == nil {
-		for _, d := range searchDocsForTopics(st) {
+		for _, d := range topicDocs {
+			k := strings.ToLower(cleanTopic(d.Title))
+			if !fullIndex && k != "" && !neededTopics[k] && searchHashes[d.DocID] != "" {
+				continue
+			}
 			p := projResolver.forTopic(d.Title)
 			if d.Project != p {
 				d.Project = p
@@ -1555,6 +1687,10 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	}
 	for _, w := range st.Workers {
 		if err == nil {
+			k := strings.ToLower(cleanTopic(w.Topic))
+			if !fullIndex && k != "" && !neededTopics[k] && !delta.writes("workers", w.Name) && searchHashes["worker:"+w.Name] != "" {
+				continue
+			}
 			wd := delta.searchDoc("workers", w.Name, func() searchDoc { return searchDocForWorker(w) })
 			if wd.DocID != "" {
 				p := projResolver.forWorker(w)
@@ -1567,43 +1703,26 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 		}
 	}
 	latestFiles := map[string]searchDoc{}
-	reconcileTopics := map[string]bool{}
-	reconcileFiles := map[string]bool{}
-	// reconcileTopicRaw holds the unmodified topic strings paired with the
-	// cleaned keys above, letting the reconcile query filter on exact stored
-	// values instead of scanning every entry.
-	reconcileTopicRaw := []string{}
 	for _, e := range st.Entries {
-		if err == nil && e.ID != "" {
-			write := delta.writes("entries", e.ID)
-			if searchEntryIndexable(e) {
-				proj := projResolver.forEntry(e)
-				ed := delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) })
-				if ed.DocID != "" && ed.Project != proj {
-					ed.Project = proj
-					ed = ed.withHash()
+		if err == nil && searchEntryIndexable(e) {
+			k := strings.ToLower(cleanTopic(e.Topic))
+			if !fullIndex && k != "" && !neededTopics[k] && !delta.writes("entries", e.ID) && delta.previous.pinned[e.ID] == delta.next.pinned[e.ID] && searchHashes["entry:"+e.ID] != "" {
+				continue
+			}
+			proj := projResolver.forEntry(e)
+			ed := delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) })
+			if ed.DocID != "" && ed.Project != proj {
+				ed.Project = proj
+				ed = ed.withHash()
+			}
+			indexDoc(ed)
+			for _, fd := range delta.entryFiles(e) {
+				if fd.Project != proj {
+					fd.Project = proj
+					fd = fd.withHash()
 				}
-				indexDoc(ed)
-				for _, fd := range delta.entryFiles(e) {
-					if fd.Project != proj {
-						fd.Project = proj
-						fd = fd.withHash()
-					}
-					if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
-						latestFiles[fd.DocID] = fd
-					}
-				}
-			} else if e.Removed && (write || searchHashes["entry:"+e.ID] != "") && dropDoc("entry:"+e.ID) {
-				// A removed entry stays in the in-memory working set until
-				// pruned. Only the flush that actually deletes its search
-				// doc may trigger aggregate reconciliation; later flushes
-				// have nothing to reconcile and must not rescan history.
-				if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
-					reconcileTopics[key] = true
-					reconcileTopicRaw = append(reconcileTopicRaw, e.Topic)
-				}
-				for _, p := range entryFilePaths(e) {
-					reconcileFiles[p] = true
+				if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
+					latestFiles[fd.DocID] = fd
 				}
 			}
 		}

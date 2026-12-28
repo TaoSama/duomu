@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -283,6 +284,19 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 	}
 	updates := map[string]string{}
 	if len(affectedTopics) > 0 {
+		if resolver != nil {
+			missingTopics := make([]string, 0, len(affectedTopics))
+			for key := range affectedTopics {
+				if key != "" {
+					missingTopics = append(missingTopics, key)
+				}
+			}
+			completed, err := completeSearchProjectResolverTopics(tx, nil, *resolver, missingTopics, nil)
+			if err != nil {
+				return nil, err
+			}
+			*resolver = completed
+		}
 		aggs := map[string]*topicAgg{}
 		topicQuery := `SELECT data FROM entries WHERE CASE WHEN json_valid(data) THEN COALESCE(data->>'topic', '') != '' ELSE 0 END`
 		topicArgs := []any{}
@@ -354,6 +368,24 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 			}
 		}); err != nil {
 			return nil, err
+		}
+
+		if resolver != nil && len(best) > 0 {
+			missingTopics := make([]string, 0, len(best))
+			for _, e := range best {
+				if e != nil {
+					if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
+						missingTopics = append(missingTopics, key)
+					}
+				}
+			}
+			if len(missingTopics) > 0 {
+				completed, err := completeSearchProjectResolverTopics(tx, nil, *resolver, missingTopics, nil)
+				if err != nil {
+					return nil, err
+				}
+				*resolver = completed
+			}
 		}
 
 		for p := range affectedFiles {
@@ -1155,7 +1187,7 @@ func (sp *Super) refreshEntrySearchDoc(id string) {
 		if key := topicDocID(cp.Topic); key != "" {
 			if cfg := configs[key]; cfg == nil || cfg.Project == "" {
 				var err error
-				projects, err = sp.completeSearchProjectResolver(sp.db, configs, projects)
+				projects, err = completeSearchProjectResolverTopics(sp.db, configs, projects, []string{cp.Topic}, sp.searchStopped)
 				if err != nil {
 					log.Printf("search: refresh %s project resolver: %v", id, err)
 					return
@@ -1665,19 +1697,38 @@ func (sp *Super) buildBackfillProjectResolver() (searchProjectResolver, error) {
 	return sp.completeSearchProjectResolver(sp.db, configs, r)
 }
 
+const (
+	entriesTopicCwdWhere = `CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.removed'), 0) = 0 AND COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`
+	workersTopicCwdWhere = `CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`
+	entriesTopicCwdQuery = `SELECT DISTINCT LOWER(COALESCE(json_extract(data,'$.topic'),'')), COALESCE(json_extract(data,'$.cwd'),'') FROM entries WHERE ` + entriesTopicCwdWhere
+	workersTopicCwdQuery = `SELECT DISTINCT LOWER(COALESCE(json_extract(data,'$.topic'),'')), COALESCE(json_extract(data,'$.cwd'),'') FROM workers WHERE ` + workersTopicCwdWhere
+)
+
 func (sp *Super) completeSearchProjectResolver(db rowQuerier, configs map[string]*ProjectScopeConfig, r searchProjectResolver) (searchProjectResolver, error) {
 	return completeSearchProjectResolverQuery(db, configs, r, sp.searchStopped)
 }
 
-func completeSearchProjectResolverQuery(db rowQuerier, configs map[string]*ProjectScopeConfig, r searchProjectResolver, stopped func() bool) (searchProjectResolver, error) {
+func explicitTopicsFromConfigsOrResolver(configs map[string]*ProjectScopeConfig, r searchProjectResolver) map[string]string {
 	explicit := map[string]string{}
-	for _, c := range configs {
-		if c != nil && c.Kind == "topic" && c.Project != "" {
-			explicit[strings.ToLower(c.Name)] = c.Project
+	if configs != nil {
+		for _, c := range configs {
+			if c != nil && c.Kind == "topic" && c.Project != "" {
+				explicit[strings.ToLower(c.Name)] = c.Project
+			}
+		}
+		return explicit
+	}
+	for t, p := range r.explicitTopics {
+		if t != "" && p != "" {
+			explicit[t] = p
 		}
 	}
-	observed := make(map[string]map[string]string, len(r.observedProjects))
-	for t, projs := range r.observedProjects {
+	return explicit
+}
+
+func cloneObservedProjects(src map[string]map[string]string, explicit map[string]string) map[string]map[string]string {
+	observed := make(map[string]map[string]string, len(src))
+	for t, projs := range src {
 		if explicit[t] != "" {
 			continue
 		}
@@ -1687,6 +1738,30 @@ func completeSearchProjectResolverQuery(db rowQuerier, configs map[string]*Proje
 		}
 		observed[t] = cp
 	}
+	return observed
+}
+
+func completeSearchProjectResolverTopics(db rowQuerier, configs map[string]*ProjectScopeConfig, r searchProjectResolver, topics []string, stopped func() bool) (searchProjectResolver, error) {
+	explicit := explicitTopicsFromConfigsOrResolver(configs, r)
+	if r.allDBResolved || db == nil {
+		return r, nil
+	}
+	seen := map[string]bool{}
+	missing := make([]string, 0, len(topics))
+	for _, raw := range topics {
+		t := strings.ToLower(cleanTopic(raw))
+		if t == "" || explicit[t] != "" || r.resolvedTopics[t] || seen[t] {
+			continue
+		}
+		seen[t] = true
+		missing = append(missing, t)
+	}
+	if len(missing) == 0 {
+		return r, nil
+	}
+	sort.Strings(missing)
+
+	observed := cloneObservedProjects(r.observedProjects, explicit)
 	observe := func(topic, cwd string) {
 		t := strings.ToLower(cleanTopic(topic))
 		if t == "" || explicit[t] != "" {
@@ -1703,10 +1778,90 @@ func completeSearchProjectResolverQuery(db rowQuerier, configs map[string]*Proje
 		}
 		m[strings.ToLower(p)] = p
 	}
-	for _, q := range []string{
-		`SELECT DISTINCT CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') ELSE '' END, CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.cwd'),'') ELSE '' END FROM entries WHERE CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.removed'), 0) = 0 AND COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`,
-		`SELECT DISTINCT CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') ELSE '' END, CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.cwd'),'') ELSE '' END FROM workers WHERE CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`,
-	} {
+
+	const chunk = 200
+	for _, baseQ := range []string{entriesTopicCwdQuery, workersTopicCwdQuery} {
+		for start := 0; start < len(missing); start += chunk {
+			if stopped != nil && stopped() {
+				return searchProjectResolver{}, errSearchBackfillStopped
+			}
+			part := missing[start:min(start+chunk, len(missing))]
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+			args := make([]any, 0, len(part))
+			for _, t := range part {
+				args = append(args, t)
+			}
+			q := baseQ + ` AND LOWER(COALESCE(json_extract(data,'$.topic'),'')) IN (` + placeholders + `)`
+			rows, err := db.Query(q, args...)
+			if err != nil {
+				return searchProjectResolver{}, fmt.Errorf("project scan query: %w", err)
+			}
+			for rows.Next() {
+				var topic, cwd string
+				if err := rows.Scan(&topic, &cwd); err != nil {
+					rows.Close()
+					return searchProjectResolver{}, fmt.Errorf("project scan row: %w", err)
+				}
+				observe(topic, cwd)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return searchProjectResolver{}, fmt.Errorf("project scan iter: %w", err)
+			}
+			rows.Close()
+		}
+	}
+
+	out := searchProjectResolver{
+		topicToProject:   maps.Clone(r.topicToProject),
+		observedProjects: observed,
+		explicitTopics:   explicit,
+		resolvedTopics:   maps.Clone(r.resolvedTopics),
+		allDBResolved:    r.allDBResolved,
+	}
+	if out.topicToProject == nil {
+		out.topicToProject = map[string]string{}
+	}
+	if out.resolvedTopics == nil {
+		out.resolvedTopics = map[string]bool{}
+	}
+	for _, t := range missing {
+		out.resolvedTopics[t] = true
+		projs := observed[t]
+		if len(projs) == 1 {
+			for _, p := range projs {
+				out.topicToProject[t] = p
+			}
+		} else {
+			delete(out.topicToProject, t)
+		}
+	}
+	for t, p := range explicit {
+		out.topicToProject[t] = p
+	}
+	return out, nil
+}
+
+func completeSearchProjectResolverQuery(db rowQuerier, configs map[string]*ProjectScopeConfig, r searchProjectResolver, stopped func() bool) (searchProjectResolver, error) {
+	explicit := explicitTopicsFromConfigsOrResolver(configs, r)
+	observed := cloneObservedProjects(r.observedProjects, explicit)
+	observe := func(topic, cwd string) {
+		t := strings.ToLower(cleanTopic(topic))
+		if t == "" || explicit[t] != "" {
+			return
+		}
+		p := projectNameFromCwd(cwd)
+		if p == "" {
+			return
+		}
+		m := observed[t]
+		if m == nil {
+			m = map[string]string{}
+			observed[t] = m
+		}
+		m[strings.ToLower(p)] = p
+	}
+	for _, q := range []string{entriesTopicCwdQuery, workersTopicCwdQuery} {
 		if stopped != nil && stopped() {
 			return searchProjectResolver{}, errSearchBackfillStopped
 		}
@@ -1731,6 +1886,8 @@ func completeSearchProjectResolverQuery(db rowQuerier, configs map[string]*Proje
 	out := searchProjectResolver{
 		topicToProject:   map[string]string{},
 		observedProjects: observed,
+		explicitTopics:   explicit,
+		allDBResolved:    true,
 	}
 	for t, projs := range observed {
 		if len(projs) == 1 {

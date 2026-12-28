@@ -777,14 +777,18 @@ func (sp *Super) writeProjectNote(project, text string) (ProjectNoteStatus, erro
 type searchProjectResolver struct {
 	topicToProject   map[string]string // lowercase topic -> unambiguous/explicit project
 	observedProjects map[string]map[string]string
+	explicitTopics   map[string]string // lowercase topic -> explicit configured project
+	resolvedTopics   map[string]bool   // lowercase topics whose DB history was merged
+	allDBResolved    bool              // true when full-DB entries+workers history was merged
 }
 
 func buildSearchProjectResolver(st *State, configs map[string]*ProjectScopeConfig) searchProjectResolver {
 	r := searchProjectResolver{
 		topicToProject:   map[string]string{},
 		observedProjects: map[string]map[string]string{},
+		explicitTopics:   map[string]string{},
 	}
-	explicitTopics := map[string]string{}
+	explicitTopics := r.explicitTopics
 	for _, c := range configs {
 		if c != nil && c.Kind == "topic" && c.Project != "" {
 			explicitTopics[strings.ToLower(c.Name)] = c.Project
@@ -899,56 +903,25 @@ func loadProjectScopeConfigsTx(ex sqlExecer) (map[string]*ProjectScopeConfig, er
 	return configs, nil
 }
 
-func stateNeedsProjectHistory(st *State, configs map[string]*ProjectScopeConfig, affectedTopics ...map[string]bool) bool {
-	if st == nil {
-		return true
-	}
-	unbound := func(topic string) bool {
-		key := topicDocID(topic)
-		if key == "" {
-			return false
-		}
-		cfg := configs[key]
-		return cfg == nil || cfg.Project == ""
-	}
-	for _, topics := range affectedTopics {
-		for topic := range topics {
-			if unbound(topic) {
-				return true
-			}
-		}
-	}
-	for _, w := range st.Workers {
-		if w != nil && unbound(w.Topic) {
-			return true
-		}
-	}
-	for _, e := range st.Entries {
-		if e == nil {
-			continue
-		}
-		if unbound(e.Topic) {
-			return true
-		}
-		// A removed entry can reconcile a shared file whose surviving entry
-		// belongs to an unconfigured topic outside the in-memory window.
-		if e.Removed && len(entryFilePaths(e)) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func loadSearchProjectResolverTx(ex sqlQueryExecer, st *State, affectedTopics ...map[string]bool) (searchProjectResolver, error) {
+func loadSearchProjectResolverTopicsTx(ex sqlQueryExecer, st *State, topics map[string]bool) (searchProjectResolver, error) {
 	configs, err := loadProjectScopeConfigsTx(ex)
 	if err != nil {
 		return searchProjectResolver{}, err
 	}
 	r := buildSearchProjectResolver(st, configs)
-	if ex != nil && stateNeedsProjectHistory(st, configs, affectedTopics...) {
-		return completeSearchProjectResolverQuery(ex, configs, r, nil)
+	if ex == nil || len(topics) == 0 {
+		return r, nil
 	}
-	return r, nil
+	list := make([]string, 0, len(topics))
+	for topic := range topics {
+		if t := strings.ToLower(cleanTopic(topic)); t != "" && r.explicitTopics[t] == "" {
+			list = append(list, t)
+		}
+	}
+	if len(list) == 0 {
+		return r, nil
+	}
+	return completeSearchProjectResolverTopics(ex, configs, r, list, nil)
 }
 
 func (sp *Super) snapshotSearchProjectResolverLocked() searchProjectResolver {

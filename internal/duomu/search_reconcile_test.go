@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 // statement, letting tests assert which SQL actually ran during a flush.
 type queryCaptureConnector struct {
 	dsn     string
+	mu      sync.Mutex
 	queries []string
 }
 
@@ -26,23 +28,49 @@ func (c *queryCaptureConnector) Connect(context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &queryCaptureConn{Conn: conn, queries: &c.queries}, nil
+	return &queryCaptureConn{Conn: conn, parent: c}, nil
 }
 
 type queryCaptureConn struct {
 	driver.Conn
-	queries *[]string
+	parent *queryCaptureConnector
 }
 
 func (c *queryCaptureConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	*c.queries = append(*c.queries, query)
+	c.parent.mu.Lock()
+	c.parent.queries = append(c.parent.queries, query)
+	c.parent.mu.Unlock()
 	return c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+}
+
+func (c *queryCaptureConnector) reset() {
+	c.mu.Lock()
+	c.queries = nil
+	c.mu.Unlock()
+}
+
+func (c *queryCaptureConnector) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, len(c.queries))
+	copy(out, c.queries)
+	return out
 }
 
 func (c *queryCaptureConnector) entryReconcileScans() int {
 	n := 0
-	for _, q := range c.queries {
+	for _, q := range c.snapshot() {
 		if strings.HasPrefix(q, "SELECT data FROM entries") {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *queryCaptureConnector) projectHistoryScans() int {
+	n := 0
+	for _, q := range c.snapshot() {
+		if strings.Contains(q, "json_extract(data,'$.cwd')") || strings.Contains(q, "json_extract(data, '$.cwd')") {
 			n++
 		}
 	}

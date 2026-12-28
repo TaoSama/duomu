@@ -255,7 +255,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	}
 	var projResolver *searchProjectResolver
 	if len(affectedTopics) > 0 || len(affectedFiles) > 0 {
-		r, err := loadSearchProjectResolverTx(tx, nil)
+		r, err := loadSearchProjectResolverTopicsTx(tx, nil, affectedTopics)
 		if err != nil {
 			return result, err
 		}
