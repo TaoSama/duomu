@@ -188,7 +188,10 @@ duomuApp.register(function* (shared) {
   const inboxList = duomuInboxList.bind((0, shared.$)("#auto-body"), {
     data: () => shared.autoData.inbox, api:shared.api, toast:shared.toast,
     active: () => inboxOpen() ? inboxCur : "",
-    draw: (fromPoll = false) => { if (inboxOpen()) (0, shared.drawAuto)(shared.autoData.inbox, null, fromPoll); },
+    draw: (fromPoll = false) => {
+      if (inboxOpen()) (0, shared.drawAuto)(shared.autoData.inbox, null, fromPoll);
+      else if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
+    },
     commit: commitInboxConv,
   });
   function inboxReadView() {

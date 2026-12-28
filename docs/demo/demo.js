@@ -3024,9 +3024,21 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (pos && !cs.some((c) => c.last_at === pos.last_at && (c.unread || 0) === pos.unread && (c.app_unread || 0) === pos.app_unread)) {
         return json({ error: "会话有新的未读状态，请重试" }, 409);
       }
-      for (const c of cs) if (c.kind === "doc") docsDemo.inboxRead(c.id, docReadBack());
-      else { c.unread = 0; c.at_me = false; }
-      return json({ read: cs.length });
+      const byId = body.if_current_by_id;
+      let read = 0, skipped = 0;
+      for (const c of cs) {
+        if (byId && byId[c.id]) {
+          const want = byId[c.id];
+          if (c.last_at !== want.last_at || (c.unread || 0) !== (want.unread || 0) || (c.app_unread || 0) !== (want.app_unread || 0)) {
+            skipped++;
+            continue;
+          }
+        }
+        if (c.kind === "doc") docsDemo.inboxRead(c.id, docReadBack());
+        else { c.unread = 0; c.at_me = false; }
+        read++;
+      }
+      return json(skipped > 0 ? { read, skipped } : { read });
     }
     if (p === "/api/inbox/conv" && method === "POST") {
       const c = inboxConvs.find((x) => x.id === body.id);

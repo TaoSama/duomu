@@ -176,14 +176,14 @@
   .inbox-ch-issue .inbox-ch-l { flex-wrap: nowrap; }
   .inbox-chs-sep { width: var(--bw); height: 20px; margin: 0 2px; flex: none; }
   .conv-back { display: inline-grid; }
-  #v-wb.inbox-detail-open :is(.conv-back, .conv-cfg-btn, .conv-cbar .icon-btn) { min-width: 44px; min-height: 44px; }
-  #v-wb.inbox-detail-open :is(.conv-mode, .conv-ai-pill, [data-wb-inbox-done], .wb-conv-watch-options > summary) { min-height: 44px; }
+  :is(#v-auto, #v-wb).inbox-detail-open :is(.conv-back, .conv-cfg-btn, .conv-cbar .icon-btn) { min-width: 44px; min-height: 44px; }
+  :is(#v-auto, #v-wb).inbox-detail-open :is(.conv-mode, .conv-ai-pill, [data-wb-inbox-done], .wb-conv-watch-options > summary) { min-height: 44px; }
   #v-wb.inbox-detail-open .wb-conv-watch-options > summary { align-content: center; cursor: pointer; }
-  #v-wb.inbox-detail-open .conv-ai-pill .switch { position: relative; }
-  #v-wb.inbox-detail-open .conv-ai-pill .switch::before {
+  :is(#v-auto, #v-wb).inbox-detail-open .conv-ai-pill .switch { position: relative; }
+  :is(#v-auto, #v-wb).inbox-detail-open .conv-ai-pill .switch::before {
     content: ""; position: absolute; inset: 50% auto auto 50%; width: 52px; height: 52px; transform: translate(-50%, -50%);
   }
-  .conv-mode { font-size: var(--fs-small); height: 32px; }
+  .conv-mode { font-size: var(--fs-small); min-height: 44px; height: auto; }
   .conv-shortcut, .conv-draft-discard-foot { display: none; }
   .conv-draft { padding: 9px 10px; gap: 7px; }
   .conv-draft-tools { width: 100%; }
