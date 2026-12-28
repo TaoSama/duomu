@@ -114,7 +114,7 @@ func claudeEffortSuggestion(raw string) bool {
 	cells = cells[start:]
 	var cursor, hasFaded, needsSuggestion bool
 	for i, cell := range cells {
-		blank := strings.TrimSpace(raw[cell.start:cell.end]) == ""
+		blank := strings.TrimSpace(trimZeroWidthSpace(raw[cell.start:cell.end])) == ""
 		faded := cell.dim || cell.gray
 		if cell.inverse {
 			if cursor || hasFaded || (i+1 < len(cells) && cells[i+1].inverse) {
@@ -153,12 +153,23 @@ func claudePromptRules(lines []string) (top, bottom int, ok bool) {
 
 func claudeEffortPrompt(screen string) (above string, empty, ok bool) {
 	raw := strings.Split(screen, "\n")
-	lines := strings.Split(plainClaudeEffort(screen), "\n")
+	lines := make([]string, len(raw))
+	for i, row := range raw {
+		lines[i] = plainScreenLine(row, parseScreenLine(row))
+	}
 	top, bottom, ok := claudePromptRules(lines)
 	if !ok {
 		return "", false, false
 	}
-	input := strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n"))
+	// If another Claude prompt sits below the matched rule pair (for example,
+	// the composer's bottom rule carries status text or scrolled off), the pair
+	// frames historical scrollback rather than the active composer.
+	for i := len(lines) - 1; i > bottom; i-- {
+		if isClaudePromptLine(lines[i]) {
+			return "", false, false
+		}
+	}
+	input := trimZeroWidthSpace(strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n")))
 	empty = input == "❯" || claudeEffortSuggestion(strings.Join(raw[top+1:bottom], "\n"))
 	return strings.TrimSpace(strings.Join(lines[:top], "\n")), empty, strings.HasPrefix(input, "❯")
 }

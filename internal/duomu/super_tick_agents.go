@@ -35,7 +35,7 @@ func (prev tickAgentSample) sameOrOlder(next tickAgentSample) bool {
 	if !prev.sampledAt.IsZero() && !next.sampledAt.IsZero() {
 		return !next.sampledAt.After(prev.sampledAt)
 	}
-	return false
+	return (!prev.ver.zero() || !prev.sampledAt.IsZero()) && next.ver.zero() && next.sampledAt.IsZero()
 }
 
 type tickAgentFence struct {

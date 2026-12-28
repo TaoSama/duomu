@@ -115,7 +115,7 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 		if alive && settled[w.Name] != nil && settled[w.Name] != w {
 			continue // stale live snapshot from a previous generation of this name
 		}
-		if !alive && (unconfirmed[w.Name] || away[w.Machine] || sp.taskWorkerOfflineLocked(w, answered)) {
+		if !alive && (unconfirmed[w.Name] || away[w.Machine] || (answered != nil && !answered[w.Machine]) || sp.taskWorkerOfflineLocked(w, answered)) {
 			continue // its computer didn't answer: it may well be running
 		}
 		if !alive {
@@ -132,7 +132,14 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 				}
 				// Absorb single-frame herdr/tunnel glitches: require several
 				// consecutive independent samples before declaring the worker gone.
-				sample := samples[w.Machine]
+				var sample tickAgentSample
+				if samples != nil {
+					var ok bool
+					sample, ok = samples[w.Machine]
+					if !ok || (sample.ver.zero() && sample.sampledAt.IsZero()) {
+						continue
+					}
+				}
 				if prev, ok := sp.workerMissSample[w.Name]; ok && prev.sameOrOlder(sample) {
 					continue
 				}

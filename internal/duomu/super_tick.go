@@ -552,7 +552,9 @@ const (
 	tickListWait = 3 * time.Second
 	deliverWait  = 30 * time.Second // a send, read back, and its retries
 	// awayGrace: how long a computer that doesn't answer (reconnecting,
-	// hanging) keeps its workers. Past it they count as gone, as before.
+	// hanging) pauses delivery rerouting, receipt timeouts, router failover,
+	// and task offline notices. Workers themselves are only marked gone after
+	// their own machine answers and confirms the pane is absent.
 	awayGrace = 2 * time.Minute
 )
 
