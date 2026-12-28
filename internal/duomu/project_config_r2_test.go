@@ -338,10 +338,15 @@ func TestR2P1LateReadbackConfirmationPreservesAutoRecall(t *testing.T) {
 		routerName: {Pane: pane, At: attemptAt1, ReadBack: &deliveryReadBack{Until: attemptAt1.Add(15 * time.Second), Reason: "unconfirmed"}},
 	}
 	sp.mu.Unlock()
-	sp.stagePendingAutoRecall([]*Trigger{t1}, pane, attemptAt1, meta1)
+	sp.mu.Lock()
+	staged := sp.stageRouterRecallLocked([]*Trigger{t1}, pane, attemptAt1, meta1)
+	sp.mu.Unlock()
+	if !staged {
+		t.Fatal("stage Router recall")
+	}
 
 	// Before confirmation, reply must NOT get recall metadata.
-	if got := sp.consumeAutoRecallForReply(t1.ID, "alpha-topic", "alpha"); got != nil {
+	if got := sp.routerRecall.forReply(t1.ID, "alpha-topic", "alpha", sp.now()); got != nil {
 		t.Fatalf("unconfirmed trigger leaked recall before late confirm: %+v", got)
 	}
 
@@ -368,7 +373,12 @@ func TestR2P1LateReadbackConfirmationPreservesAutoRecall(t *testing.T) {
 		routerName: {Pane: pane, At: attemptAt2, ReadBack: &deliveryReadBack{Until: attemptAt2.Add(15 * time.Second), Reason: "unconfirmed"}},
 	}
 	sp.mu.Unlock()
-	sp.stagePendingAutoRecall([]*Trigger{t2}, pane, attemptAt2, meta2)
+	sp.mu.Lock()
+	staged = sp.stageRouterRecallLocked([]*Trigger{t2}, pane, attemptAt2, meta2)
+	sp.mu.Unlock()
+	if !staged {
+		t.Fatal("stage Router recall")
+	}
 
 	reply2, _, err := sp.replyWithAutoPick(mainThread, "Confirmed reply B", t2.ID, nil, false, nil, nil, "", "", "alpha-topic", nil)
 	if err != nil {
@@ -385,12 +395,17 @@ func TestR2P1LateReadbackConfirmationPreservesAutoRecall(t *testing.T) {
 	sp.mu.Lock()
 	t3.Deliveries = map[string]deliveryAttempt{routerName: {Pane: pane, At: attemptAt3}}
 	sp.mu.Unlock()
-	sp.stagePendingAutoRecall([]*Trigger{t3}, pane, attemptAt3, meta3)
+	sp.mu.Lock()
+	staged = sp.stageRouterRecallLocked([]*Trigger{t3}, pane, attemptAt3, meta3)
+	sp.mu.Unlock()
+	if !staged {
+		t.Fatal("stage Router recall")
+	}
 
 	sp.mu.Lock()
 	sp.finishDeliveryLocked(routerName, []*Trigger{t3}, false, "timed out waiting for readback")
 	sp.mu.Unlock()
-	if got := sp.consumeAutoRecallForReply(t3.ID, "alpha-topic", "alpha"); got != nil {
+	if got := sp.routerRecall.forReply(t3.ID, "alpha-topic", "alpha", sp.now()); got != nil {
 		t.Fatalf("unknown failed trigger leaked recall before reconcile: %+v", got)
 	}
 	sp.mu.Lock()
@@ -411,14 +426,19 @@ func TestR2P1LateReadbackConfirmationPreservesAutoRecall(t *testing.T) {
 	sp.mu.Lock()
 	tOld.Deliveries = map[string]deliveryAttempt{routerName: {Pane: pane, At: attemptOld}}
 	sp.mu.Unlock()
-	sp.stagePendingAutoRecall([]*Trigger{tOld}, pane, attemptOld, metaOld)
+	sp.mu.Lock()
+	staged = sp.stageRouterRecallLocked([]*Trigger{tOld}, pane, attemptOld, metaOld)
+	sp.mu.Unlock()
+	if !staged {
+		t.Fatal("stage Router recall")
+	}
 	sp.mu.Lock()
 	sp.finishDeliveryLocked(routerName, []*Trigger{tOld}, false, "unconfirmed")
 	// Entry moves to a newer trigger generation.
 	eSup.TriggerID = "t99999"
 	sp.confirmReferencedReceiptLocked(tOld.ID, routerName, pane, sp.now())
 	sp.mu.Unlock()
-	if got := sp.consumeAutoRecallForReply(tOld.ID, "alpha-topic", "alpha"); got != nil {
+	if got := sp.routerRecall.forReply(tOld.ID, "alpha-topic", "alpha", sp.now()); got != nil {
 		t.Fatalf("superseded trigger leaked recall: %+v", got)
 	}
 }

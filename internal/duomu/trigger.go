@@ -50,8 +50,9 @@ type Trigger struct {
 	CancelReason string `json:"cancel_reason,omitempty"`
 	Targets    []string  `json:"targets,omitempty"`
 	// Deliveries records each target whose prompt may already be in its terminal.
-	Deliveries map[string]deliveryAttempt `json:"deliveries,omitempty"`
-	Receipt    *deliveryReceipt           `json:"delivery_receipt,omitempty"`
+	Deliveries   map[string]deliveryAttempt `json:"deliveries,omitempty"`
+	Receipt      *deliveryReceipt           `json:"delivery_receipt,omitempty"`
+	RouterRecall *routerRecallAttempt       `json:"router_recall,omitempty"`
 	// FirstDeliveryAttemptAt is permanent: Deliveries may be cleared by completion or retry.
 	FirstDeliveryAttemptAt time.Time           `json:"first_delivery_attempt_at,omitzero"`
 	AutoPickTimerID        string              `json:"auto_pick_timer_id,omitempty"`
@@ -216,13 +217,14 @@ func (t *Trigger) effectiveExtThread() string {
 }
 
 type deliveryAttempt struct {
-	Pane                  string            `json:"pane"`
-	At                    time.Time         `json:"at"`
-	SessionStart          bool              `json:"session_start,omitempty"`
-	TailGen               uint64            `json:"tail_gen,omitempty"`
-	NewWatchDeliveryGroup bool              `json:"new_watch_delivery_group,omitempty"`
-	ReadBack              *deliveryReadBack `json:"read_back,omitempty"`
-	Baseline              *deliveryBaseline `json:"baseline,omitempty"`
+	Pane                  string               `json:"pane"`
+	At                    time.Time            `json:"at"`
+	SessionStart          bool                 `json:"session_start,omitempty"`
+	TailGen               uint64               `json:"tail_gen,omitempty"`
+	NewWatchDeliveryGroup bool                 `json:"new_watch_delivery_group,omitempty"`
+	ReadBack              *deliveryReadBack    `json:"read_back,omitempty"`
+	Baseline              *deliveryBaseline    `json:"baseline,omitempty"`
+	Recall                *routerRecallAttempt `json:"recall,omitempty"`
 }
 
 // deliveryBaseline records the pre-submit terminal and log state for a retry

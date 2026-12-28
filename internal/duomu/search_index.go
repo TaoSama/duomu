@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,20 +37,35 @@ const (
 var errSearchStaleSnapshot = errors.New("search snapshot superseded by delete")
 
 func readSearchDeleteGen(ex sqlExecer) uint64 {
-	if ex == nil {
-		return 0
-	}
-	var raw string
-	if err := ex.QueryRow(`SELECT v FROM kv WHERE k=?`, searchDeleteGenKey).Scan(&raw); err != nil {
-		return 0
-	}
-	n, _ := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	n, _ := readSearchDeleteGenValue(ex)
 	return n
 }
 
+func readSearchDeleteGenValue(ex sqlExecer) (uint64, error) {
+	if ex == nil {
+		return 0, nil
+	}
+	var raw string
+	err := ex.QueryRow(`SELECT v FROM kv WHERE k=?`, searchDeleteGenKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+}
+
 func bumpSearchDeleteGenTx(tx *sql.Tx) (uint64, error) {
-	next := readSearchDeleteGen(tx) + 1
-	_, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
+	gen, err := readSearchDeleteGenValue(tx)
+	if err != nil {
+		return 0, err
+	}
+	next := gen + 1
+	if next == 0 {
+		return 0, errors.New("search generation overflow")
+	}
+	_, err = tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
 		searchDeleteGenKey, strconv.FormatUint(next, 10))
 	return next, err
 }
@@ -377,7 +393,11 @@ func indexSearchDocsIfGen(db *sql.DB, expectedGen uint64, docs []searchDoc) erro
 		return err
 	}
 	defer tx.Rollback()
-	if readSearchDeleteGen(tx) != expectedGen {
+	gen, err := readSearchDeleteGenValue(tx)
+	if err != nil {
+		return err
+	}
+	if gen != expectedGen {
 		return errSearchStaleSnapshot
 	}
 	for _, d := range docs {
@@ -397,7 +417,11 @@ func applyPendingSearchDocsTx(db *sql.DB, expectedGen uint64, docs []searchDoc, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	if readSearchDeleteGen(tx) != expectedGen {
+	gen, err := readSearchDeleteGenValue(tx)
+	if err != nil {
+		return nil, err
+	}
+	if gen != expectedGen {
 		return nil, errSearchStaleSnapshot
 	}
 	for _, id := range stale {
@@ -775,6 +799,7 @@ type searchStateSnapshot struct {
 	threads  []Thread
 	pinned   map[string]bool
 	projects searchProjectResolver
+	configs  map[string]*ProjectScopeConfig
 	dirty    bool
 }
 
@@ -782,6 +807,7 @@ func snapshotSearchStateLocked(sp *Super) searchStateSnapshot {
 	snap := searchStateSnapshot{
 		pinned:   sp.pinnedSetLocked(),
 		projects: sp.snapshotSearchProjectResolverLocked(),
+		configs:  maps.Clone(sp.projectScopes),
 		dirty:    sp.dirty,
 	}
 	snap.entries = make([]Entry, 0, len(sp.st.Entries))
@@ -806,6 +832,32 @@ func snapshotSearchStateLocked(sp *Super) searchStateSnapshot {
 		}
 	}
 	return snap
+}
+
+// An incremental writer must use the same inference as the historical
+// reindex. A topic can look unambiguous in the working window after unbinding.
+func (snap searchStateSnapshot) needsProjectHistory(existing map[string]string) bool {
+	needs := func(topic, docID string) bool {
+		key := topicDocID(topic)
+		if key == "" || (!snap.dirty && existing[docID] != "" && existing[key] != "") {
+			return false
+		}
+		cfg := snap.configs[key]
+		return cfg == nil || cfg.Project == ""
+	}
+	for i := range snap.entries {
+		e := &snap.entries[i]
+		if needs(e.Topic, "entry:"+e.ID) {
+			return true
+		}
+	}
+	for i := range snap.workers {
+		w := &snap.workers[i]
+		if needs(w.Topic, "worker:"+w.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 func (snap searchStateSnapshot) candidateDocIDs() []string {
@@ -911,6 +963,15 @@ func (sp *Super) syncPendingSearchDocs() {
 				sp.searchHashesInit = true
 			}
 			sp.mu.Unlock()
+		}
+
+		if snap.needsProjectHistory(existing) {
+			projects, err := sp.completeSearchProjectResolver(sp.db, snap.configs, snap.projects)
+			if err != nil {
+				log.Printf("search: pending project resolver: %v", err)
+				return
+			}
+			snap.projects = projects
 		}
 
 		docs := make([]searchDoc, 0, len(snap.entries)+len(snap.workers)+len(snap.threads))
@@ -1576,13 +1637,17 @@ func (sp *Super) buildBackfillProjectResolver() (searchProjectResolver, error) {
 	if sp.db == nil {
 		return r, nil
 	}
+	return sp.completeSearchProjectResolver(sp.db, configs, r)
+}
+
+func (sp *Super) completeSearchProjectResolver(db rowQuerier, configs map[string]*ProjectScopeConfig, r searchProjectResolver) (searchProjectResolver, error) {
 	explicit := map[string]string{}
 	for _, c := range configs {
 		if c != nil && c.Kind == "topic" && c.Project != "" {
 			explicit[strings.ToLower(c.Name)] = c.Project
 		}
 	}
-	observed := map[string]map[string]string{}
+	observed := r.observedProjects
 	observe := func(topic, cwd string) {
 		t := strings.ToLower(cleanTopic(topic))
 		if t == "" || explicit[t] != "" {
@@ -1599,12 +1664,6 @@ func (sp *Super) buildBackfillProjectResolver() (searchProjectResolver, error) {
 		}
 		m[strings.ToLower(p)] = p
 	}
-	for t, p := range r.topicToProject {
-		if explicit[t] == "" && p != "" {
-			m := map[string]string{strings.ToLower(p): p}
-			observed[t] = m
-		}
-	}
 	for _, q := range []string{
 		`SELECT DISTINCT COALESCE(json_extract(data,'$.topic'),''), COALESCE(json_extract(data,'$.cwd'),'') FROM entries WHERE COALESCE(json_extract(data,'$.removed'), 0) = 0 AND COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != ''`,
 		`SELECT DISTINCT COALESCE(json_extract(data,'$.topic'),''), COALESCE(json_extract(data,'$.cwd'),'') FROM workers WHERE COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != ''`,
@@ -1612,7 +1671,7 @@ func (sp *Super) buildBackfillProjectResolver() (searchProjectResolver, error) {
 		if sp.searchStopped() {
 			return searchProjectResolver{}, errSearchBackfillStopped
 		}
-		rows, err := sp.db.Query(q)
+		rows, err := db.Query(q)
 		if err != nil {
 			return searchProjectResolver{}, fmt.Errorf("project scan query: %w", err)
 		}

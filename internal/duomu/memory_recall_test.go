@@ -208,7 +208,7 @@ func TestDeliveryInjectionAndReplyAutoRecallMetadata(t *testing.T) {
 	}
 
 	// Simulate confirmed delivery.
-	sp.recordConfirmedAutoRecall([]*Trigger{trig}, pendingMeta)
+	sp.routerRecall.record(trig.ID, &routerRecallAttempt{Order: 1, Meta: pendingMeta, Confirmed: true}, sp.now())
 	lastMeta := sp.LastAutoRecallMeta()
 	if lastMeta == nil || !lastMeta.Strict || lastMeta.Project != "alpha" || lastMeta.Mode != "direct" {
 		t.Fatalf("unexpected LastAutoRecallMeta: %+v", lastMeta)
@@ -251,7 +251,7 @@ func TestDeliveryInjectionAndReplyAutoRecallMetadata(t *testing.T) {
 	if otherPending != nil {
 		t.Fatalf("expected no recall for unrelated trigger, got %+v", otherPending)
 	}
-	sp.recordConfirmedAutoRecall([]*Trigger{otherTrig}, nil)
+	sp.routerRecall.record(otherTrig.ID, &routerRecallAttempt{Order: 2, Confirmed: true}, sp.now())
 
 	otherReply, _, err := sp.replyWithAutoPick(mainThread, "No recall here.", otherTrig.ID, nil, false, nil, nil, "", "", "other-topic", nil)
 	if err != nil {

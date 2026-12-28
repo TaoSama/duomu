@@ -43,6 +43,7 @@ BROWSER_TESTS = (
     "scripts/test/preview-inline-git-diff-browser.test.mjs",
     "scripts/test/boot-logo-loader-browser.test.mjs",
     "scripts/test/project-scope-browser.test.mjs",
+    "scripts/test/project-menu-launch-browser.test.mjs",
 )
 
 

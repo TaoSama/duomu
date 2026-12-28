@@ -129,11 +129,17 @@ duomuApp.register(function* (shared) {
       if (first) { first.checked = true; first.dispatchEvent(new Event("change")); }
     }
   }
-  function resetDir() {
+  const launchCwd = () => cwdInput.value.trim() || (launchDirMode ? "~" : "");
+  function selectDir(dir) {
+    clearTimeout(browseTimer);
+    cwdInput.value = dir;
+    syncLockedDirBar();
+    browse(dir);
+  }
+  function resetDir(cwd = "") {
     const recent = shared.store.get(recentKey(), []);
-    cwdInput.value = recent[0] || "~";
     (0, shared.$)("#recent").innerHTML = recent.slice(0, 6).map((d) => `<button type="button" data-d="${(0, shared.esc)(d)}">${(0, shared.esc)(d)}</button>`).join("");
-    browse(cwdInput.value);
+    selectDir(cwd || recent[0] || "~");
   }
   (0, shared.$)("#l-machine").addEventListener("change", (e) => {
     pickMachine = e.target.value;
@@ -158,7 +164,7 @@ duomuApp.register(function* (shared) {
       const pathEl = (0, shared.$)("#l-locked-dir-path");
       const machEl = (0, shared.$)("#l-locked-dir-machine");
       if (nameEl) nameEl.textContent = launchProjectLabel || "";
-      if (pathEl) pathEl.textContent = cwdInput.value || "~";
+      if (pathEl) pathEl.textContent = launchCwd();
       if (machEl) {
         if ((shared.state?.machines || []).length >= 2) {
           const up = (0, shared.machineOnline)?.(pickMachine) ?? true;
@@ -214,9 +220,7 @@ duomuApp.register(function* (shared) {
     // The computer picked here last; never picked: the one work goes to by default.
     pickMachine = machine ?? shared.store.get("machine", null) ?? shared.targetDefault?.machine ?? "";
     renderMachinePick();
-    const recent = shared.store.get(recentKey(), []);
-    cwdInput.value = cwd || recent[0] || "~";
-    (0, shared.$)("#recent").innerHTML = recent.slice(0, 6).map((d) => `<button type="button" data-d="${(0, shared.esc)(d)}">${(0, shared.esc)(d)}</button>`).join("");
+    resetDir(cwd);
     const radio = (0, shared.$)(`input[name=kind][value="${shared.store.get("kind", "claude")}"]`);
     if (radio && !radio.disabled) radio.checked = true;
     markKinds();
@@ -225,16 +229,14 @@ duomuApp.register(function* (shared) {
       if (agent) agent.checked = true;
     }
     suggestName();
-    syncLockedDirBar();
-    browse(cwdInput.value);
-    if (launchProjectKey) shared.renderSessions?.();
     sheet.showModal();
+    if (launchProjectKey) shared.renderSessions?.();
     if (shared.prefs.notify() && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
   }
   (0, shared.$)("#new-btn").addEventListener("click", (e) => openLauncher({ returnFocus: e.currentTarget }));
   (0, shared.$$)("input[name=kind]").forEach((r) => r.addEventListener("change", suggestName));
   nameInput.addEventListener("input", () => { nameTouched = true; });
-  (0, shared.$)("#recent").addEventListener("click", (e) => { const d = e.target.closest("button")?.dataset.d; if (d) { cwdInput.value = d; browse(d); } });
+  (0, shared.$)("#recent").addEventListener("click", (e) => { const d = e.target.closest("button")?.dataset.d; if (d) selectDir(d); });
 
   let browseTimer, browseSeq = 0;
   async function browse(p) {
@@ -245,28 +247,26 @@ duomuApp.register(function* (shared) {
     } catch { if (seq === browseSeq) (0, shared.$)("#dirs").innerHTML = ""; }
   }
   cwdInput.addEventListener("input", () => {
-    if (launchDirMode) syncLockedDirBar();
+    syncLockedDirBar();
     clearTimeout(browseTimer);
     browseTimer = setTimeout(() => browse(cwdInput.value), 250);
   });
   (0, shared.$)("#dirs").addEventListener("click", (e) => {
     const d = e.target.closest("li")?.dataset.d;
     if (!d) return;
-    cwdInput.value = (cwdInput.value.replace(/\/+$/, "") || "~") + "/" + d;
-    browse(cwdInput.value);
+    selectDir((launchCwd().replace(/\/+$/, "") || "~") + "/" + d);
   });
   (0, shared.$)("#dir-up").addEventListener("click", () => {
-    const v = cwdInput.value.replace(/\/+$/, "");
+    const v = launchCwd().replace(/\/+$/, "");
     const up = v.includes("/") ? v.slice(0, v.lastIndexOf("/")) || "/" : "~";
-    cwdInput.value = up;
-    browse(up);
+    selectDir(up);
   });
   (0, shared.$)("#launch-form").addEventListener("change", () => launchEdit++);
   (0, shared.$)("#launch-form").addEventListener("submit", async (e) => {
     if (e.submitter?.value !== "go") return;
     e.preventDefault();
     const kind = launchKind(), machine = pickMachine, shell = kind === "shell";
-    const body = { kind, cwd: cwdInput.value.trim(), machine, require_cwd: true };
+    const body = { kind, cwd: launchCwd(), machine, require_cwd: true };
     const opening = launchOpen, edit = launchEdit;
     const go = (0, shared.$)("#launch-go");
     if (go.disabled) return;
@@ -282,7 +282,7 @@ duomuApp.register(function* (shared) {
           await ready;
           if (!sheet.open || opening !== launchOpen) return;
           if (edit !== launchEdit || ready !== launchModels || machine !== pickMachine || kind !== launchKind() ||
-              body.cwd !== cwdInput.value.trim() || body.name !== nameInput.value.trim() || body.prompt !== (0, shared.$)("#l-prompt").value) {
+              body.cwd !== launchCwd() || body.name !== nameInput.value.trim() || body.prompt !== (0, shared.$)("#l-prompt").value) {
             throw new Error(globalThis.DuomuI18n?.t("launch.optionsChanged") ?? "启动选项已更改，请确认后重新启动");
           }
           if (launchInfo.error) throw new Error(globalThis.DuomuI18n?.t("launch.verifyModelErr", { msg: launchInfo.error.message }) ?? ("无法核对这台电脑的模型和档位，请重试：" + launchInfo.error.message));

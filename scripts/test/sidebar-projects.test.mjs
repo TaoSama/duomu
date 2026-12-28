@@ -522,3 +522,16 @@ test("置顶 counts in the project chips: sessions by agent marks, then a folder
   assert.doesNotMatch(api.pinnedCountHTML(rows, 0), /pin-projects/);
   assert.match(api.pinnedCountHTML([], 1), /^<span class="proj-agents pin-projects"/);
 });
+
+test("both project menus render the computer label in single-machine mode", () => {
+  const { api, shared } = loadModule();
+  shared.state = { machines: [{ id: "", name: "local" }] };
+  shared.machineColor = () => "";
+  const project = { label: "<project>", cwd: "/work/project", machine: "", key: "project", hasRealDir: true };
+  for (const prefix of ["more", "ctx"]) {
+    const html = api.buildProjectMenuHTML(project, { prefix });
+    assert.match(html, /class="dir-pop-name" title="&lt;project&gt;">&lt;project&gt;<\/span>/);
+    assert.match(html, /class="pm-name">local<\/span>/);
+    assert.match(html, new RegExp(`data-${prefix}-proj="config"`));
+  }
+});
