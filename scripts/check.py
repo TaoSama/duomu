@@ -37,6 +37,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-topbar-layout-browser.test.mjs",
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
+    "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",

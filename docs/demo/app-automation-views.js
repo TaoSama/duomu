@@ -309,6 +309,9 @@ duomuApp.register(function* (shared) {
     if (shared.view === "auto" && (0, shared.shownAutoTab)() === "timers") {
       void loadAuto(null, { background: true });
     }
+    if (shared.view === "more" && typeof shared.ensureMoreCounts === "function") {
+      shared.ensureMoreCounts();
+    }
   }
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are
