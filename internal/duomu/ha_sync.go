@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -707,8 +709,9 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 	}
 
 	var (
-		src io.Reader = resp.Body
-		gzr *gzip.Reader
+		src       io.Reader = resp.Body
+		gzr       *gzip.Reader
+		gzrClosed bool
 	)
 	ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
 	switch ce {
@@ -718,7 +721,11 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 		if err != nil {
 			return pulledSnapshotFile{}, fmt.Errorf("invalid gzip snapshot from peer: %w", err)
 		}
-		defer gzr.Close()
+		defer func() {
+			if !gzrClosed {
+				_ = gzr.Close()
+			}
+		}()
 		src = gzr
 		out.Compressed = true
 	default:
@@ -751,6 +758,7 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 		return pulledSnapshotFile{}, errors.New("peer snapshot exceeds maximum allowed size")
 	}
 	if gzr != nil {
+		gzrClosed = true
 		if err := gzr.Close(); err != nil {
 			_ = f.Close()
 			return pulledSnapshotFile{}, fmt.Errorf("corrupt gzip snapshot from peer: %w", err)
@@ -881,6 +889,112 @@ func (m *haManager) receiveSyncSnapshotStream(ctx context.Context, epoch, seq ui
 	return n, nil
 }
 
+func statLocalRegularFile(path string) (uploadStamp, error) {
+	if strings.TrimSpace(path) == "" {
+		return uploadStamp{}, errors.New("empty path")
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return uploadStamp{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size <= 0 {
+		return uploadStamp{}, errors.New("snapshot is not a non-empty regular file")
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil || realPath != path {
+		return uploadStamp{}, errors.New("snapshot path contains symlink")
+	}
+	return uploadStamp{
+		dev:   uint64(st.Dev),
+		ino:   uint64(st.Ino),
+		size:  st.Size,
+		mtime: st.Mtim.Nano(),
+		ctime: st.Ctim.Nano(),
+	}, nil
+}
+
+func hashLocalRegularFile(path string) (string, uploadStamp, error) {
+	stampBefore, err := statLocalRegularFile(path)
+	if err != nil {
+		return "", uploadStamp{}, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", uploadStamp{}, err
+	}
+	h := sha256.New()
+	_, copyErr := io.Copy(h, io.LimitReader(f, haMaxSnapshotBytes+1))
+	closeErr := f.Close()
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		return "", uploadStamp{}, err
+	}
+	stampAfter, err := statLocalRegularFile(path)
+	if err != nil {
+		return "", uploadStamp{}, err
+	}
+	if stampAfter != stampBefore {
+		return "", uploadStamp{}, errors.New("snapshot modified during verification")
+	}
+	return hex.EncodeToString(h.Sum(nil)), stampAfter, nil
+}
+
+// verifyLocalStandbySnapshot checks that snapPath is an uncorrupted regular
+// file matching wantSHA. When forceHash is false and the cached (dev, ino,
+// size, mtime, ctime) stamp matches with a settled ctime (>2s old), it avoids
+// re-hashing the whole DB on every 30s tick; after restart or any file change,
+// it re-hashes and runs SQLite quick_check.
+func (m *haManager) verifyLocalStandbySnapshot(ctx context.Context, snapPath, wantSHA string, forceHash bool) (uploadStamp, bool) {
+	if snapPath == "" || wantSHA == "" {
+		return uploadStamp{}, false
+	}
+	standbyDir, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
+	if err != nil {
+		return uploadStamp{}, false
+	}
+	expectedPrefix := standbyDir + string(filepath.Separator)
+	if !strings.HasPrefix(snapPath, expectedPrefix) {
+		return uploadStamp{}, false
+	}
+	curStamp, err := statLocalRegularFile(snapPath)
+	if err != nil {
+		return uploadStamp{}, false
+	}
+	const ctimeStableWindow = 2 * time.Second
+	stableBefore := time.Now().Add(-ctimeStableWindow).UnixNano()
+
+	if !forceHash {
+		m.mu.RLock()
+		cached := m.verifiedSnap
+		m.mu.RUnlock()
+		if cached.path == snapPath && strings.EqualFold(cached.sha256, wantSHA) &&
+			cached.stamp == curStamp && curStamp.ctime < stableBefore {
+			return curStamp, true
+		}
+	}
+
+	gotHex, hashedStamp, err := hashLocalRegularFile(snapPath)
+	if err != nil || !strings.EqualFold(gotHex, wantSHA) {
+		return uploadStamp{}, false
+	}
+	if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
+		return uploadStamp{}, false
+	}
+	afterStamp, err := statLocalRegularFile(snapPath)
+	if err != nil || afterStamp != hashedStamp {
+		return uploadStamp{}, false
+	}
+	m.mu.Lock()
+	if m.standbySnapPath == snapPath && strings.EqualFold(m.standbySnapSHA, wantSHA) {
+		m.verifiedSnap = verifiedSnapStamp{
+			path:   snapPath,
+			sha256: wantSHA,
+			stamp:  afterStamp,
+		}
+	}
+	m.mu.Unlock()
+	return afterStamp, true
+}
+
 // commitStagedSyncSnapshot verifies SQLite integrity of an already-staged temp
 // file inside standbyDir and atomically publishes it as herd.db.snap under
 // strict monotonic (epoch, seq) ordering.
@@ -925,6 +1039,15 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	m.standbySnapSHA = gotHex
 	m.standbySnapEpoch = epoch
 	m.standbySyncSeq = seq
+	if stamp, err := statLocalRegularFile(finalPath); err == nil {
+		m.verifiedSnap = verifiedSnapStamp{
+			path:   finalPath,
+			sha256: gotHex,
+			stamp:  stamp,
+		}
+	} else {
+		m.verifiedSnap = verifiedSnapStamp{}
+	}
 	if epoch > m.cfg.Lease.Epoch {
 		m.cfg.Lease.Epoch = epoch
 	}
@@ -1005,6 +1128,9 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 		if expectedSnapSeq > 0 && snapSeq < expectedSnapSeq {
 			return HALease{}, fmt.Errorf("%w: have seq %d want >= %d", errHASnapMismatch, snapSeq, expectedSnapSeq)
 		}
+		if _, ok := m.verifyLocalStandbySnapshot(context.Background(), snapPath, snapSHA, true); !ok {
+			return HALease{}, fmt.Errorf("%w: local standby snapshot failed on-disk digest check", errHASnapMismatch)
+		}
 		if strings.TrimSpace(m.opts.LeaseURL) != "" {
 			ttl := m.effectiveLeaseTTL(graceMin)
 			reason := action
@@ -1021,7 +1147,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 			promotedDeadline = deadline
 		}
 		if m.srv != nil {
-			if err := m.srv.reloadFromHASnapshot(snapPath); err != nil {
+			if err := m.srv.reloadFromHASnapshotWithSHA(snapPath, snapSHA); err != nil {
 				if !promotedDeadline.IsZero() {
 					_ = m.releaseArbiterLease(context.Background(), epoch)
 				}
@@ -1036,6 +1162,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 
 	m.mu.Lock()
 	now := m.now()
+	m.cancelActiveStandbyPullLocked()
 	m.role = "primary"
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
@@ -1065,6 +1192,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	}
 	lease := m.cfg.Lease
 	m.mu.Unlock()
+	m.wakeLeaseLoop()
 
 	if m.srv != nil {
 		m.srv.startActiveRuntime()
@@ -2057,7 +2185,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		m.mu.Unlock()
 
 		if m.srv != nil {
-			if err := m.srv.reloadFromHASnapshot(revPath); err != nil {
+			if err := m.srv.reloadFromHASnapshotWithSHA(revPath, pulled.SHA256); err != nil {
 				m.mu.Lock()
 				m.role = "fenced"
 				m.cfg.PersistedRole = "fenced"
@@ -2360,18 +2488,7 @@ func (m *haManager) TriggerColdSnapshot(ctx context.Context) (HAStatusResponse, 
 	if sizeBytes <= 0 {
 		sizeBytes = int64(len(bundleBytes))
 	}
-	fileCount := out.FileCount
-	summaryFiles := coldFileSummary(files)
-	if len(out.Files) > 0 {
-		if fileCount > 0 {
-			summaryFiles = out.Files
-		} else {
-			fileCount = len(out.Files)
-			summaryFiles = coldFileSummary(out.Files)
-		}
-	} else if fileCount == 0 {
-		fileCount = len(files)
-	}
+	fileCount, summaryFiles := resolveColdAckSummary(files, out.FileCount, out.Files)
 
 	now := m.now()
 	m.mu.Lock()
@@ -2659,6 +2776,66 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 	return nil
 }
 
+// resolveColdAckSummary reconciles the Hub's packed file inventory with a
+// node's cold-backup ACK. New nodes report an explicit file_count and already
+// folded files. Legacy nodes pre-fold uploads/* into "uploads/" without
+// file_count; we expand that directory using the Hub's packed upload inventory
+// (or omit file_count when an unknown directory placeholder cannot be resolved).
+func resolveColdAckSummary(packedFiles []string, ackFileCount int, ackFiles []string) (int, []string) {
+	if ackFileCount > 0 {
+		if len(ackFiles) > 0 {
+			return ackFileCount, ackFiles
+		}
+		return ackFileCount, coldFileSummary(packedFiles)
+	}
+	if len(ackFiles) == 0 {
+		return len(packedFiles), coldFileSummary(packedFiles)
+	}
+
+	var dirMarkers []string
+	var rawNonDir []string
+	for _, f := range ackFiles {
+		if f == "" {
+			continue
+		}
+		if strings.HasSuffix(f, "/") {
+			dirMarkers = append(dirMarkers, f)
+		} else {
+			rawNonDir = append(rawNonDir, f)
+		}
+	}
+	if len(dirMarkers) == 0 {
+		return len(rawNonDir), coldFileSummary(rawNonDir)
+	}
+
+	packedDirCounts := map[string]int{}
+	for _, f := range packedFiles {
+		if dir, rest, ok := strings.Cut(f, "/"); ok && dir != "" && rest != "" {
+			packedDirCounts[dir+"/"]++
+		}
+	}
+	total := len(rawNonDir)
+	resolvedAll := true
+	expanded := append([]string(nil), rawNonDir...)
+	for _, marker := range dirMarkers {
+		cnt := packedDirCounts[marker]
+		if cnt <= 0 {
+			resolvedAll = false
+			break
+		}
+		total += cnt
+		for _, pf := range packedFiles {
+			if strings.HasPrefix(pf, marker) && pf != marker {
+				expanded = append(expanded, pf)
+			}
+		}
+	}
+	if resolvedAll {
+		return total, coldFileSummary(expanded)
+	}
+	return 0, coldFileSummary(ackFiles)
+}
+
 // Run drives background HA lease arbitration/renewal, latency polling, standby
 // health/sync, scheduled (and initial) cold snapshots, and standby auto-failover.
 func (m *haManager) Run(ctx context.Context) {
@@ -2670,6 +2847,7 @@ func (m *haManager) Run(ctx context.Context) {
 		return
 	}
 	_ = m.ArbitrateLeaseOnce(ctx)
+	go m.runLeaseLoop(ctx)
 	go m.RefreshNodeLatencies(ctx)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -2720,88 +2898,217 @@ func (m *haManager) Run(ctx context.Context) {
 	}
 }
 
-// standbyTickOnce performs one single-flight standby replication pull, applies
-// primary-propagated auto-failover policy, and evaluates exclusive-lease
-// automatic failover when the primary has been continuously unreachable past
-// grace_min.
-func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
-	if !m.standbyTickRunning.CompareAndSwap(false, true) {
-		return
+func (m *haManager) nextLeaseRenewWait() time.Duration {
+	m.mu.RLock()
+	role := m.role
+	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
+	exp := m.leaseExpiresAt
+	graceMin := m.cfg.GraceMin
+	ttlOv := m.leaseTTLOverride
+	m.mu.RUnlock()
+
+	if leaseURL == "" || role != "primary" {
+		return haLeaseRenewMaxInterval
 	}
-	defer m.standbyTickRunning.Store(false)
+	ttl := computeLeaseTTL(graceMin)
+	if ttlOv > 0 {
+		ttl = ttlOv
+	}
+	wait := ttl / 3
+	if !exp.IsZero() {
+		rem := exp.Sub(m.now())
+		if rem <= 0 {
+			return 50 * time.Millisecond
+		}
+		if rem/2 < wait {
+			wait = rem / 2
+		}
+	}
+	if wait > haLeaseRenewMaxInterval {
+		wait = haLeaseRenewMaxInterval
+	}
+	if wait < 50*time.Millisecond {
+		wait = 50 * time.Millisecond
+	}
+	return wait
+}
+
+// runLeaseLoop keeps primary lease renewal strictly decoupled from slow DB
+// snapshot pulls so promoted standbys (including grace_min=0 with 30s TTL)
+// always renew well ahead of the local self-fence deadline.
+func (m *haManager) runLeaseLoop(ctx context.Context) {
+	for {
+		wait := m.nextLeaseRenewWait()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-m.leaseWakeCh:
+			timer.Stop()
+			// Recompute wait immediately after role/lease state transition.
+			continue
+		case <-timer.C:
+		}
+		if m.Role() == "primary" {
+			_ = m.ArbitrateLeaseOnce(ctx)
+			select {
+			case <-m.leaseWakeCh:
+			default:
+			}
+		}
+	}
+}
+
+func (m *haManager) effectiveStandbySyncInterval() time.Duration {
+	m.mu.RLock()
+	ov := m.standbySyncIntervalOverride
+	m.mu.RUnlock()
+	if ov > 0 {
+		return ov
+	}
+	return haStandbySyncInterval
+}
+
+func (m *haManager) effectiveStandbyHealthInterval() time.Duration {
+	m.mu.RLock()
+	ov := m.standbyHealthIntervalOverride
+	m.mu.RUnlock()
+	if ov > 0 {
+		return ov
+	}
+	return haStandbyHealthInterval
+}
+
+// standbyPullOnce runs one single-flight DB snapshot pull from primaryURL.
+// Returns true when primary responded cleanly (200 or verified 304).
+func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool {
+	if !m.standbyPullRunning.CompareAndSwap(false, true) {
+		return true
+	}
+	defer m.standbyPullRunning.Store(false)
 
 	m.mu.RLock()
 	role := m.role
-	graceMin := m.cfg.GraceMin
-	autoEligible := m.autoEligible
 	peerTok := m.peerTokenVal
-	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
 	curEpoch := m.cfg.Lease.Epoch
 	snapSHA := m.standbySnapSHA
 	snapPath := m.standbySnapPath
 	snapEpoch := m.standbySnapEpoch
 	m.mu.RUnlock()
 
-	if role == "primary" {
-		_ = m.ArbitrateLeaseOnce(ctx)
-		return
-	}
 	if role != "standby" {
-		return
+		return true
 	}
 
 	standbyDir, err := ensureNoSymlinkSubdir(m.dataDir, haStandbySubdir)
 	if err != nil {
 		log.Printf("ha standby: prepare snapshot dir failed: %v", err)
-		return
+		return false
 	}
 
-	var ifNoneMatch string
-	var haveEpoch uint64
+	var (
+		ifNoneMatch string
+		haveEpoch   uint64
+		preStamp    uploadStamp
+	)
 	if snapSHA != "" && snapPath != "" && snapEpoch == curEpoch {
-		if _, serr := os.Stat(snapPath); serr == nil {
+		if st, ok := m.verifyLocalStandbySnapshot(ctx, snapPath, snapSHA, false); ok {
 			ifNoneMatch = snapSHA
 			haveEpoch = snapEpoch
+			preStamp = st
+		} else {
+			// Local snapshot missing, tampered, or symlinked: drop verified
+			// state so /api/ha/health does not claim synced while repair runs.
+			m.mu.Lock()
+			if m.standbySnapPath == snapPath && m.standbySnapSHA == snapSHA {
+				m.verifiedSnap = verifiedSnapStamp{}
+				m.standbySnapSHA = ""
+				m.standbySyncAt = time.Time{}
+				_ = m.saveLocalStateLocked()
+			}
+			m.mu.Unlock()
 		}
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, m.effectiveTransferTimeout())
-	pulled, err := m.pullSnapshotToFile(pctx, primaryURL, peerTok, ifNoneMatch, haveEpoch, standbyDir)
-	cancel()
-	if err == nil {
-		if pulled.HasPolicy {
-			_ = m.ApplyStandbyPolicy(pulled.PolicyVer, pulled.AutoEligible, pulled.GraceMin)
-		}
-		if pulled.NotModified {
-			if !pulled.Fenced {
-				m.mu.Lock()
-				if m.role == "standby" && m.standbySnapSHA == ifNoneMatch && m.standbySnapEpoch == haveEpoch && ifNoneMatch != "" &&
-					(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
-					m.standbySyncAt = m.now()
-					_ = m.saveLocalStateLocked()
-				}
-				m.mu.Unlock()
-			}
-		} else {
-			if pulled.FilePath != "" {
-				defer os.Remove(pulled.FilePath)
-			}
-			if !pulled.Fenced {
-				if rerr := m.commitStagedSyncSnapshot(ctx, standbyDir, pulled.FilePath, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.SizeBytes); rerr != nil {
-					log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
-				}
-			}
-		}
-		m.mu.Lock()
-		m.primaryDownSince = time.Time{}
+	m.mu.Lock()
+	if m.role != "standby" {
 		m.mu.Unlock()
+		cancel()
+		return true
+	}
+	m.standbyPullCancel = cancel
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.standbyPullCancel = nil
+		m.mu.Unlock()
+		cancel()
+	}()
+
+	pulled, err := m.pullSnapshotToFile(pctx, primaryURL, peerTok, ifNoneMatch, haveEpoch, standbyDir)
+	if err != nil {
+		return false
+	}
+
+	if pulled.HasPolicy {
+		_ = m.ApplyStandbyPolicy(pulled.PolicyVer, pulled.AutoEligible, pulled.GraceMin)
+	}
+	if pulled.NotModified {
+		if !pulled.Fenced {
+			// Re-verify the exact same on-disk snapshot generation before refreshing lastSync.
+			curStamp, statErr := statLocalRegularFile(snapPath)
+			m.mu.Lock()
+			if statErr == nil && curStamp == preStamp &&
+				m.role == "standby" && m.standbySnapPath == snapPath &&
+				m.standbySnapSHA == ifNoneMatch && m.standbySnapEpoch == haveEpoch &&
+				ifNoneMatch != "" &&
+				(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
+				m.standbySyncAt = m.now()
+				_ = m.saveLocalStateLocked()
+			} else if m.standbySnapPath == snapPath {
+				m.verifiedSnap = verifiedSnapStamp{}
+			}
+			m.mu.Unlock()
+		}
+	} else {
+		if pulled.FilePath != "" {
+			defer os.Remove(pulled.FilePath)
+		}
+		if !pulled.Fenced {
+			if rerr := m.commitStagedSyncSnapshot(ctx, standbyDir, pulled.FilePath, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.SizeBytes); rerr != nil {
+				log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
+			}
+		}
+	}
+	m.mu.Lock()
+	m.primaryDownSince = time.Time{}
+	m.mu.Unlock()
+	return true
+}
+
+// standbyHealthTickOnce probes primary reachability with a short control-plane
+// timeout completely independent of any in-flight DB snapshot stream, tracks
+// outage duration, and triggers exclusive-lease auto-failover once grace_min
+// elapses.
+func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string) {
+	if !m.standbyHealthRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer m.standbyHealthRunning.Store(false)
+
+	m.mu.RLock()
+	role := m.role
+	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
+	m.mu.RUnlock()
+	if role != "standby" {
 		return
 	}
 
-	// Primary pull failed: check public probe to distinguish transient sync error vs outage.
-	pctx2, cancel2 := context.WithTimeout(ctx, 4*time.Second)
-	probe, perr := m.ProbeStandby(pctx2, primaryURL)
-	cancel2()
+	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	probe, perr := m.ProbeStandby(pctx, primaryURL)
+	cancel()
 	if perr == nil && probe.Reachable && probe.Role == "primary" {
 		m.mu.Lock()
 		m.primaryDownSince = time.Time{}
@@ -2811,14 +3118,18 @@ func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
 
 	now := m.now()
 	m.mu.Lock()
+	if m.role != "standby" {
+		m.mu.Unlock()
+		return
+	}
 	if m.primaryDownSince.IsZero() {
 		m.primaryDownSince = now
 	}
 	downFor := now.Sub(m.primaryDownSince)
 	hasSnap := m.standbySnapPath != "" && m.standbySnapSHA != ""
 	nextEpoch := m.cfg.Lease.Epoch + 1
-	graceMin = m.cfg.GraceMin
-	autoEligible = m.autoEligible
+	graceMin := m.cfg.GraceMin
+	autoEligible := m.autoEligible
 	m.mu.Unlock()
 
 	if !autoEligible || graceMin <= 0 || !hasSnap || downFor < time.Duration(graceMin)*time.Minute {
@@ -2837,6 +3148,35 @@ func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
 	}
 }
 
+func (m *haManager) runStandbyHealthLoop(ctx context.Context, primaryURL string) {
+	for {
+		wait := m.effectiveStandbyHealthInterval()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if m.Role() == "standby" {
+			m.standbyHealthTickOnce(ctx, primaryURL)
+		}
+	}
+}
+
+// standbyTickOnce performs one synchronous standby replication step (and falls
+// back to an immediate health probe / outage evaluation when the pull fails,
+// or lease renewal if already promoted).
+func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
+	if m.Role() == "primary" {
+		_ = m.ArbitrateLeaseOnce(ctx)
+		return
+	}
+	if !m.standbyPullOnce(ctx, primaryURL) {
+		m.standbyHealthTickOnce(ctx, primaryURL)
+	}
+}
+
 func (m *haManager) runStandbyLoop(ctx context.Context) {
 	if strings.TrimSpace(m.opts.PrimaryURL) == "" {
 		return
@@ -2846,10 +3186,20 @@ func (m *haManager) runStandbyLoop(ctx context.Context) {
 		log.Printf("ha standby: invalid primary URL %q: %v", m.opts.PrimaryURL, err)
 		return
 	}
+	defer func() {
+		m.mu.Lock()
+		m.stopLeaseTimerLocked()
+		m.cancelActiveStandbyPullLocked()
+		m.mu.Unlock()
+	}()
+	go m.runLeaseLoop(ctx)
+	go m.runStandbyHealthLoop(ctx, primaryURL)
 	go m.runUploadLoop(ctx, primaryURL)
 	for {
-		m.standbyTickOnce(ctx, primaryURL)
-		timer := time.NewTimer(haStandbySyncInterval)
+		if m.Role() == "standby" {
+			m.standbyPullOnce(ctx, primaryURL)
+		}
+		timer := time.NewTimer(m.effectiveStandbySyncInterval())
 		select {
 		case <-ctx.Done():
 			timer.Stop()

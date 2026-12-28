@@ -812,11 +812,20 @@ duomuApp.register(function* (shared) {
     const closeBtn = `<button type="button" class="icon-btn" data-ha-act="dismiss-banner" aria-label="${esc(t("common.close"))}">${ico("x")}</button>`;
     let html = "";
     if (st.sys === "lagging") {
+      const lagThreshold = st.lag_threshold_sec > 0 ? st.lag_threshold_sec : 180;
+      const lagTitle = !warm.reachable
+        ? t("haBanner.unreachableTitle", { standby: warm.name })
+        : warm.synced === false || (warm.sync_lag_sec ?? 0) < 0
+          ? t("haBanner.unsyncedTitle", { standby: warm.name })
+          : t("haBanner.lagTitle", { standby: warm.name, sec: warm.sync_lag_sec || 0 });
+      const lagReason = !warm.reachable
+        ? t("haBanner.unreachableReason")
+        : t("haBanner.lagReason", { threshold: lagThreshold });
       html = `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         <div class="ha-ta-main">
-          <span class="ha-ta-title">${esc(t("haBanner.lagTitle", { standby: warm.name, sec: warm.sync_lag_sec || 0 }))}</span>
-          <span class="ha-ta-reason">${esc(t("haBanner.lagReason"))}</span>
+          <span class="ha-ta-title">${esc(lagTitle)}</span>
+          <span class="ha-ta-reason">${esc(lagReason)}</span>
         </div>
         <div class="ha-ta-acts">
           <button type="button" class="btn small" data-ha-act="health-check"${probingHealth ? ' aria-busy="true" disabled' : ""}>${esc(probingHealth ? t("ha.checking") : t("ha.btnCatchup"))}</button>

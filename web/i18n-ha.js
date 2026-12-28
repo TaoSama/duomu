@@ -110,7 +110,10 @@ globalThis.DuomuI18n?.add({
   "haFoot.standbyShort": ["{standby}", "{standby}"],
 
   "haBanner.lagTitle": ["{standby} 同步滞后（{sec}s）", "{standby} lagging ({sec}s)"],
-  "haBanner.lagReason": ["WAL 超出 1–5s 目标", "WAL behind 1–5s target"],
+  "haBanner.lagReason": ["周期快照超出 {threshold}s 阈值", "Snapshot sync exceeded {threshold}s threshold"],
+  "haBanner.unreachableTitle": ["{standby} 不可达", "{standby} unreachable"],
+  "haBanner.unreachableReason": ["温备探测失败，无法同步快照", "Standby probe failed; unable to sync snapshots"],
+  "haBanner.unsyncedTitle": ["{standby} 尚未完成同步", "{standby} not synced yet"],
   "haBanner.switchingTitle": ["正在切至 {to} · {phase}", "Switching to {to} · {phase}"],
   "haBanner.standbyTitle": ["当前运行在 {standby}", "Running on {standby}"],
   "haBanner.standbyReason": ["{on}/{total} 台电脑在线 · {ms}ms", "{on}/{total} online · {ms}ms"],
@@ -131,7 +134,7 @@ globalThis.DuomuI18n?.add({
   "haPhase.3": ["拉起目标并切流", "Activating target"],
   "haPhase.4": ["远端节点重连", "Reconnecting nodes"],
   "haStep.1": ["1. 隔离旧主并移交租约（{from}）", "1. Fence old primary and transfer lease ({from})"],
-  "haStep.2": ["2. 恢复最新快照（目标延迟 1–5s）", "2. Restore latest snapshot (1–5s RPO target)"],
+  "haStep.2": ["2. 同步并校验最新快照", "2. Sync and verify latest snapshot"],
   "haStep.3": ["3. 拉起 {to} 并切流", "3. Activate {to} and switch traffic"],
   "haStep.4": ["4. 远端节点重连（{n}/{online}）", "4. Reconnect remote nodes ({n}/{online})"],
 

@@ -358,3 +358,20 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   assert.ok(oob390.okH >= 44, `390 mobile outage isolation confirm button >=44px (got ${oob390.okH})`);
   assert.ok(oob390.chkRowH >= 44, `390 mobile outage isolation checkbox label >=44px (got ${oob390.chkRowH})`);
 });
+
+test("Lagging banner reflects server lag_threshold_sec without outdated 1-5s or WAL copy in ZH and EN", async (t) => {
+  const pZh = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=lagging&clean#/devices/connect");
+  await pZh.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  const zhText = await pZh.locator("#dev-top-alert").textContent();
+  assert.match(zhText, /210s/);
+  assert.match(zhText, /180s/);
+  assert.equal(/1[–-]5s|\bWAL\b/.test(zhText), false, `ZH lagging banner leaked outdated copy: ${zhText}`);
+
+  const pEn = await open(t, { width: 1440, height: 900, lang: "en", theme: "dark" }, "?ha=lagging&clean#/devices/connect");
+  await pEn.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  const enText = await pEn.locator("#dev-top-alert").textContent();
+  assert.match(enText, /210s/);
+  assert.match(enText, /180s/);
+  assert.equal(/1[–-]5s|\bWAL\b/.test(enText), false, `EN lagging banner leaked outdated copy: ${enText}`);
+  assert.equal(/[\u4e00-\u9fff]/.test(enText), false, `EN lagging banner leaked CJK: ${enText}`);
+});

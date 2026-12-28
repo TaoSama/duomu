@@ -3,9 +3,11 @@ package duomu
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -716,6 +718,688 @@ func TestHAColdBackup2000RouterFilesFoldedACKAndLimit(t *testing.T) {
 
 		if _, err := overHub.ha.TriggerColdSnapshot(ctx); err == nil {
 			t.Fatal("expected >256 KiB ACK to be rejected")
+		}
+	})
+}
+
+func TestHAPromotedStandbyManualModeRenewsLeaseAcrossTTLsAndCancelsBlockedPull(t *testing.T) {
+	t.Run("manual-mode-sustains-writes-across-two-ttls", func(t *testing.T) {
+		const peerTok = "r1-p0-manual-lease"
+		arbiter := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nil, t.TempDir()))
+		defer arbiter.Close()
+
+		primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok, LeaseURL: arbiter.URL})
+		primary.ha.nowFn = nil
+		if err := primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+			t.Fatalf("primary acquire lease: %v", err)
+		}
+
+		standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+			Standby:      true,
+			PrimaryURL:   primary.ts.URL,
+			AdvertiseURL: "",
+			PeerToken:    peerTok,
+			LeaseURL:     arbiter.URL,
+		})
+		standby.ha.nowFn = nil
+		standby.ha.opts.AdvertiseURL = standby.ts.URL
+		standby.ha.leaseTTLOverride = 600 * time.Millisecond
+		// Keep snapshot pull cadence at the full 30s (50x longer than the 600ms TTL!)
+		// to prove promoted lease renewal is completely decoupled from snapshot pulls.
+		standby.ha.standbySyncIntervalOverride = 30 * time.Second
+
+		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-manual", standby.ts.URL, peerTok, true); err != nil {
+			t.Fatalf("AddWarmStandby: %v", err)
+		}
+		// Manual cutover mode (grace_min = 0)
+		if err := primary.ha.SetGraceMin(0); err != nil {
+			t.Fatalf("SetGraceMin(0): %v", err)
+		}
+
+		runCtx, runCancel := context.WithCancel(t.Context())
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			standby.ha.Run(runCtx)
+		}()
+		defer func() {
+			runCancel()
+			<-runDone
+		}()
+
+		if _, err := primary.ha.TriggerFailover(t.Context(), "drill"); err != nil {
+			t.Fatalf("drill failover: %v", err)
+		}
+		if standby.ha.Role() != "primary" {
+			t.Fatalf("expected standby promoted to primary, got %s", standby.ha.Role())
+		}
+
+		// Span >2.5 full lease TTLs (600ms each = 1.5s) verifying continuous writability.
+		for i := range 6 {
+			time.Sleep(280 * time.Millisecond)
+			code, body := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{
+				"key": fmt.Sprintf("manual_write_%d", i),
+				"val": "ok",
+			})
+			if code != http.StatusOK {
+				t.Fatalf("promoted standby self-fenced at step %d (elapsed ~%dms): HTTP %d %v", i, (i+1)*280, code, body)
+			}
+		}
+	})
+
+	t.Run("promotion-cancels-blocked-pull-and-renews-lease", func(t *testing.T) {
+		const peerTok = "r1-p0-blocked-pull"
+		arbiter := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nil, t.TempDir()))
+		defer arbiter.Close()
+
+		primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok, LeaseURL: arbiter.URL})
+		primary.ha.nowFn = nil
+		if err := primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+			t.Fatalf("primary acquire lease: %v", err)
+		}
+
+		pullStarted := make(chan struct{}, 4)
+		pullCanceled := make(chan struct{}, 4)
+		var blockPull atomic.Bool
+		primaryProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/ha/sync/snapshot" && blockPull.Load() {
+				select {
+				case pullStarted <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+				select {
+				case pullCanceled <- struct{}{}:
+				default:
+				}
+				return
+			}
+			primary.mux.ServeHTTP(w, r)
+		}))
+		defer primaryProxy.Close()
+
+		standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+			Standby:    true,
+			PrimaryURL: primaryProxy.URL,
+			PeerToken:  peerTok,
+			LeaseURL:   arbiter.URL,
+		})
+		standby.ha.nowFn = nil
+		standby.ha.opts.AdvertiseURL = standby.ts.URL
+		standby.ha.leaseTTLOverride = 600 * time.Millisecond
+		standby.ha.standbySyncIntervalOverride = 30 * time.Second
+
+		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-blocked", standby.ts.URL, peerTok, true); err != nil {
+			t.Fatalf("AddWarmStandby: %v", err)
+		}
+		if err := primary.ha.SetGraceMin(0); err != nil {
+			t.Fatalf("SetGraceMin(0): %v", err)
+		}
+
+		// Block the standby's pull stream before starting Run().
+		blockPull.Store(true)
+		runCtx, runCancel := context.WithCancel(t.Context())
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			standby.ha.Run(runCtx)
+		}()
+		defer func() {
+			runCancel()
+			<-runDone
+		}()
+
+		select {
+		case <-pullStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("standby never entered blocked snapshot pull")
+		}
+
+		// Promote standby while its snapshot pull is blocked mid-flight.
+		if _, err := primary.ha.TriggerFailover(t.Context(), "drill"); err != nil {
+			t.Fatalf("drill during blocked pull failed: %v", err)
+		}
+
+		select {
+		case <-pullCanceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("promotion did not cancel in-flight blocked snapshot pull")
+		}
+
+		// Must stay writable across >2 lease TTLs after promotion.
+		for i := range 5 {
+			time.Sleep(300 * time.Millisecond)
+			code, body := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{
+				"key": fmt.Sprintf("after_cancel_%d", i),
+				"val": "ok",
+			})
+			if code != http.StatusOK {
+				t.Fatalf("promoted standby lost lease at step %d: HTTP %d %v", i, code, body)
+			}
+		}
+	})
+}
+
+func TestHAStandbyHealthProbeDecoupledFromHungAndSlowStreams(t *testing.T) {
+	t.Run("hung-body-with-failing-probe-auto-promotes-without-15m-wait", func(t *testing.T) {
+		const peerTok = "r1-p1-hung-stream"
+		var clockMu sync.Mutex
+		sharedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+		getNow := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return sharedNow
+		}
+		advance := func(d time.Duration) {
+			clockMu.Lock()
+			sharedNow = sharedNow.Add(d)
+			clockMu.Unlock()
+		}
+
+		arbiter := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow, t.TempDir()))
+		defer arbiter.Close()
+
+		primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok, LeaseURL: arbiter.URL})
+		primary.ha.nowFn = getNow
+		if err := primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+			t.Fatalf("primary acquire lease: %v", err)
+		}
+
+		var hangSnap, failProbe atomic.Bool
+		hungEntered := make(chan struct{}, 4)
+		hungCanceled := make(chan struct{}, 4)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/ha/probe" && failProbe.Load() {
+				http.Error(w, "primary dead", http.StatusServiceUnavailable)
+				return
+			}
+			if r.URL.Path == "/api/ha/sync/snapshot" && hangSnap.Load() {
+				// Simulate half-open connection: headers sent, body stalls indefinitely.
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.WriteHeader(http.StatusOK)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				select {
+				case hungEntered <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+				select {
+				case hungCanceled <- struct{}{}:
+				default:
+				}
+				return
+			}
+			primary.mux.ServeHTTP(w, r)
+		}))
+		defer proxy.Close()
+
+		standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+			Standby:    true,
+			PrimaryURL: proxy.URL,
+			PeerToken:  peerTok,
+			LeaseURL:   arbiter.URL,
+		})
+		standby.ha.nowFn = getNow
+		standby.ha.opts.AdvertiseURL = standby.ts.URL
+		standby.ha.standbyHealthIntervalOverride = 40 * time.Millisecond
+		standby.ha.standbySyncIntervalOverride = 30 * time.Second
+
+		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-hung", standby.ts.URL, peerTok, true); err != nil {
+			t.Fatalf("AddWarmStandby: %v", err)
+		}
+		if err := primary.ha.SetGraceMin(5); err != nil {
+			t.Fatalf("SetGraceMin(5): %v", err)
+		}
+
+		// Hang future snapshot bodies and fail /api/ha/probe (half-open outage).
+		hangSnap.Store(true)
+		failProbe.Store(true)
+
+		runCtx, runCancel := context.WithCancel(t.Context())
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			standby.ha.Run(runCtx)
+		}()
+		defer func() {
+			runCancel()
+			<-runDone
+		}()
+
+		select {
+		case <-hungEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("standby pull never entered hung snapshot stream")
+		}
+
+		// Wait until health loop records primaryDownSince while pull is still hung.
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			standby.ha.mu.RLock()
+			down := !standby.ha.primaryDownSince.IsZero()
+			standby.ha.mu.RUnlock()
+			if down {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		standby.ha.mu.RLock()
+		downRecorded := !standby.ha.primaryDownSince.IsZero()
+		standby.ha.mu.RUnlock()
+		if !downRecorded {
+			t.Fatal("health probe loop failed to record outage while snapshot stream was hung")
+		}
+
+		// Advance clock past grace_min=5 (and primary's 2.5m lease TTL).
+		advance(6 * time.Minute)
+
+		deadline = time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && standby.ha.Role() != "primary" {
+			time.Sleep(25 * time.Millisecond)
+		}
+		if standby.ha.Role() != "primary" {
+			t.Fatalf("standby did not auto-promote while snapshot stream was hung: role=%s", standby.ha.Role())
+		}
+		select {
+		case <-hungCanceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("auto-promotion did not cancel hung snapshot stream")
+		}
+	})
+
+	t.Run("slow-stream-with-healthy-probe-never-false-promotes", func(t *testing.T) {
+		const peerTok = "r1-p1-slow-healthy"
+		var clockMu sync.Mutex
+		sharedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+		getNow := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return sharedNow
+		}
+		advance := func(d time.Duration) {
+			clockMu.Lock()
+			sharedNow = sharedNow.Add(d)
+			clockMu.Unlock()
+		}
+
+		arbiter := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow, t.TempDir()))
+		defer arbiter.Close()
+
+		primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok, LeaseURL: arbiter.URL})
+		primary.ha.nowFn = getNow
+		if err := primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+			t.Fatalf("primary acquire lease: %v", err)
+		}
+
+		var holdSnap atomic.Bool
+		var probeHits atomic.Int32
+		snapEntered := make(chan struct{}, 4)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/ha/probe" {
+				probeHits.Add(1)
+			}
+			if r.URL.Path == "/api/ha/sync/snapshot" && holdSnap.Load() {
+				select {
+				case snapEntered <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+				return
+			}
+			primary.mux.ServeHTTP(w, r)
+		}))
+		defer proxy.Close()
+
+		standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+			Standby:    true,
+			PrimaryURL: proxy.URL,
+			PeerToken:  peerTok,
+			LeaseURL:   arbiter.URL,
+		})
+		standby.ha.nowFn = getNow
+		standby.ha.opts.AdvertiseURL = standby.ts.URL
+		standby.ha.standbyHealthIntervalOverride = 40 * time.Millisecond
+		standby.ha.standbySyncIntervalOverride = 30 * time.Second
+
+		if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-healthy", standby.ts.URL, peerTok, true); err != nil {
+			t.Fatalf("AddWarmStandby: %v", err)
+		}
+		if err := primary.ha.SetGraceMin(5); err != nil {
+			t.Fatalf("SetGraceMin(5): %v", err)
+		}
+
+		holdSnap.Store(true)
+		runCtx, runCancel := context.WithCancel(t.Context())
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			standby.ha.Run(runCtx)
+		}()
+		defer func() {
+			runCancel()
+			<-runDone
+		}()
+
+		select {
+		case <-snapEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("standby never entered slow snapshot pull")
+		}
+
+		// Even past grace_min, healthy probes keep primaryDownSince cleared and prevent false promotion.
+		advance(10 * time.Minute)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && probeHits.Load() < 3 {
+			time.Sleep(25 * time.Millisecond)
+		}
+		if probeHits.Load() < 3 {
+			t.Fatalf("expected >=3 independent health probes during slow pull, got %d", probeHits.Load())
+		}
+		standby.ha.mu.RLock()
+		down := standby.ha.primaryDownSince
+		role := standby.ha.role
+		standby.ha.mu.RUnlock()
+		if !down.IsZero() || role != "standby" {
+			t.Fatalf("slow transfer with healthy primary falsely triggered outage/promotion: down=%v role=%s", down, role)
+		}
+	})
+}
+
+func TestHA304DetectsTruncatedSwappedSymlinkedAndRestartedSnapshot(t *testing.T) {
+	ctx := t.Context()
+	const peerTok = "r1-p1-304-verify"
+
+	// Helper to build a DIFFERENT valid SQLite DB with the exact same byte size
+	// as origBytes by adjusting a KV value length (both 1-2 page SQLite files).
+	buildSameSizeDifferentDB := func(t *testing.T, targetSize int, key, val string) []byte {
+		t.Helper()
+		dir := t.TempDir()
+		db, err := openDB(filepath.Join(dir, "other.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := testKVSet(db, key, val); err != nil {
+			t.Fatal(err)
+		}
+		outPath := filepath.Join(dir, "vac.db")
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", strings.ReplaceAll(outPath, "'", "''"))); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) != targetSize {
+			t.Fatalf("expected same SQLite page size %d, got %d", targetSize, len(b))
+		}
+		return b
+	}
+
+	primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok})
+	standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	})
+
+	if err := testKVSet(primary.ha.db, "truth", "real_v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var reqStatuses []int
+	var sawIfNoneMatch []bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ha/sync/snapshot" {
+			rec := httptest.NewRecorder()
+			primary.mux.ServeHTTP(rec, r)
+			mu.Lock()
+			reqStatuses = append(reqStatuses, rec.Code)
+			sawIfNoneMatch = append(sawIfNoneMatch, r.Header.Get("If-None-Match") != "")
+			mu.Unlock()
+			for k, vals := range rec.Header() {
+				for _, v := range vals {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+			return
+		}
+		primary.mux.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+
+	// Initial valid pull.
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	standby.ha.mu.RLock()
+	snapPath := standby.ha.standbySnapPath
+	snapSHA := standby.ha.standbySnapSHA
+	standby.ha.mu.RUnlock()
+	origBytes, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origStat, err := os.Stat(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Truncated file: must NOT send If-None-Match (no 304) and must repair via 200 OK.
+	if err := os.Truncate(snapPath, 16); err != nil {
+		t.Fatal(err)
+	}
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	mu.Lock()
+	idx := len(reqStatuses) - 1
+	if sawIfNoneMatch[idx] || reqStatuses[idx] != http.StatusOK {
+		t.Fatalf("truncated snapshot reused 304: ifNoneMatch=%v status=%d", sawIfNoneMatch[idx], reqStatuses[idx])
+	}
+	mu.Unlock()
+	if repaired, err := os.ReadFile(snapPath); err != nil || len(repaired) != len(origBytes) {
+		t.Fatalf("truncated snapshot was not repaired: err=%v len=%d want=%d", err, len(repaired), len(origBytes))
+	}
+
+	// 2. Same-size replacement with a DIFFERENT valid SQLite DB (even with preserved mtime!):
+	//    - PromoteLocalWithExpect MUST reject it (errHASnapMismatch)!
+	//    - Next standbyTickOnce MUST detect mismatch, skip 304, and repair via 200 OK!
+	evilDB := buildSameSizeDifferentDB(t, len(origBytes), "truth", "evil_v1")
+	if err := os.WriteFile(snapPath, evilDB, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(snapPath, origStat.ModTime(), origStat.ModTime())
+	if _, err := standby.ha.PromoteLocal(2, "drill", "hub-standby", standby.ts.URL); !errors.Is(err, errHASnapMismatch) {
+		t.Fatalf("expected PromoteLocal to reject tampered same-size SQLite snapshot with errHASnapMismatch, got %v", err)
+	}
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	mu.Lock()
+	idx = len(reqStatuses) - 1
+	if sawIfNoneMatch[idx] || reqStatuses[idx] != http.StatusOK {
+		t.Fatalf("same-size swapped DB reused 304: ifNoneMatch=%v status=%d", sawIfNoneMatch[idx], reqStatuses[idx])
+	}
+	mu.Unlock()
+	gotSum := sha256.Sum256(func() []byte { b, _ := os.ReadFile(snapPath); return b }())
+	if !strings.EqualFold(hex.EncodeToString(gotSum[:]), snapSHA) {
+		t.Fatalf("swapped snapshot was not repaired to original digest")
+	}
+
+	// 3. Symlink swap: PromoteLocal rejects, and standbyTickOnce refuses 304 & does not trust symlink.
+	outside := filepath.Join(t.TempDir(), "outside.db")
+	if err := os.WriteFile(outside, origBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(snapPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, snapPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standby.ha.PromoteLocal(2, "drill", "hub-standby", standby.ts.URL); !errors.Is(err, errHASnapMismatch) {
+		t.Fatalf("expected PromoteLocal to reject symlinked snapshot, got %v", err)
+	}
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+	mu.Lock()
+	idx = len(reqStatuses) - 1
+	if sawIfNoneMatch[idx] {
+		t.Fatalf("symlinked snapshot must not send If-None-Match")
+	}
+	mu.Unlock()
+	// Remove symlink and restore clean file for restart test.
+	_ = os.Remove(snapPath)
+	standby.ha.standbyTickOnce(ctx, proxy.URL)
+
+	// 4. Standby restart with on-disk file swapped to another valid same-size SQLite DB:
+	//    Restarted haManager MUST re-hash disk file, detect tamper, refuse 304, and repair via 200 OK.
+	if err := os.WriteFile(snapPath, evilDB, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	standby.ha.mu.RLock()
+	sbDB := standby.ha.db
+	standby.ha.mu.RUnlock()
+	restarted := newHAManager(standby.srv, sbDB, standby.dir, HAOptions{
+		Standby:    true,
+		PrimaryURL: proxy.URL,
+		PeerToken:  peerTok,
+	})
+	standby.srv.ha = restarted
+	restarted.nowFn = func() time.Time { return standby.nowVal }
+	restarted.standbyTickOnce(ctx, proxy.URL)
+	mu.Lock()
+	idx = len(reqStatuses) - 1
+	if sawIfNoneMatch[idx] || reqStatuses[idx] != http.StatusOK {
+		t.Fatalf("restarted standby with tampered snapshot reused 304: ifNoneMatch=%v status=%d", sawIfNoneMatch[idx], reqStatuses[idx])
+	}
+	mu.Unlock()
+	if _, err := restarted.PromoteLocal(2, "drill", "hub-standby", standby.ts.URL); err != nil {
+		t.Fatalf("restarted standby promote after repair failed: %v", err)
+	}
+	restarted.mu.RLock()
+	gotTruth := testKVGet(restarted.db, "truth")
+	restarted.mu.RUnlock()
+	if gotTruth != "real_v1" {
+		t.Fatalf("promoted restarted standby read %q, want real_v1", gotTruth)
+	}
+}
+
+func TestHAColdBackupLegacyACKUploadCountsAndEmptyFallback(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("legacy-folded-uploads-marker-uses-real-upload-count", func(t *testing.T) {
+		hub := newTestHAHub(t, "hub-legacy-up", "p-master", HAOptions{PeerToken: "legacy-up-tok"})
+		if err := os.WriteFile(filepath.Join(hub.dir, "token"), []byte("p-master\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(hub.dir, "ha_token"), []byte("legacy-up-tok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		const uploadCount = 12
+		for i := range uploadCount {
+			writeTimedUpload(t, hub.dir, "20261229", fmt.Sprintf("img-%02d.png", i), 24, time.Now())
+		}
+		const routerCount = 5
+		routerDir := filepath.Join(hub.dir, "router", "memory")
+		if err := os.MkdirAll(routerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		legacyFiles := []string{"ha_token", "herd.db", "token", "uploads/"}
+		for i := range routerCount {
+			name := fmt.Sprintf("m-%02d.md", i)
+			if err := os.WriteFile(filepath.Join(routerDir, name), []byte("note\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			legacyFiles = append(legacyFiles, "router/memory/"+name)
+		}
+
+		fakeClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch {
+			case req.URL.Path == nodeColdUploadsPath && req.Method == http.MethodGet:
+				writeJSON(w, http.StatusOK, uploadInventory{})
+			case req.URL.Path == nodeColdUploadsPath && req.Method == http.MethodPut:
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"generation": "gen-old",
+					"path":       "/tmp/gen-old/herd.db",
+					"size_bytes": 4096,
+					"files":      legacyFiles,
+				})
+			}
+			return w.Result(), nil
+		})}
+		hub.addWorkingMachine("old-node", "old-node", "darwin/arm64", true, fakeClient)
+		hub.ha.mu.Lock()
+		hub.ha.cfg.ColdMachineID = "old-node"
+		hub.ha.mu.Unlock()
+
+		st, err := hub.ha.TriggerColdSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("TriggerColdSnapshot legacy uploads/: %v", err)
+		}
+		rec := st.Cold.History["old-node"]
+		wantCount := 3 + routerCount + uploadCount // herd.db, token, ha_token + router + 12 uploads = 20
+		if rec.FileCount != wantCount {
+			t.Fatalf("legacy uploads/ counted wrongly: FileCount=%d, want %d (files=%v)", rec.FileCount, wantCount, rec.Files)
+		}
+		joined := strings.Join(rec.Files, "\n")
+		if !strings.Contains(joined, fmt.Sprintf("uploads/ (%d files)", uploadCount)) || !strings.Contains(joined, fmt.Sprintf("router/ (%d files)", routerCount)) {
+			t.Fatalf("expected accurate folded counts in summary, got %v", rec.Files)
+		}
+	})
+
+	t.Run("empty-ack-files-excludes-uploads-json-and-counts-real-uploads", func(t *testing.T) {
+		hub := newTestHAHub(t, "hub-empty-ack", "p-master", HAOptions{PeerToken: "empty-ack-tok"})
+		for i := range 4 {
+			writeTimedUpload(t, hub.dir, "20261229", fmt.Sprintf("u-%02d.png", i), 16, time.Now())
+		}
+		fakeClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch {
+			case req.URL.Path == nodeColdUploadsPath && req.Method == http.MethodGet:
+				writeJSON(w, http.StatusOK, uploadInventory{})
+			case req.URL.Path == nodeColdUploadsPath && req.Method == http.MethodPut:
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"generation": "gen-min",
+					"path":       "/tmp/gen-min/herd.db",
+					"size_bytes": 2048,
+				})
+			}
+			return w.Result(), nil
+		})}
+		hub.addWorkingMachine("min-node", "min-node", "linux/amd64", true, fakeClient)
+		hub.ha.mu.Lock()
+		hub.ha.cfg.ColdMachineID = "min-node"
+		hub.ha.mu.Unlock()
+
+		st, err := hub.ha.TriggerColdSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("TriggerColdSnapshot empty files fallback: %v", err)
+		}
+		rec := st.Cold.History["min-node"]
+		// herd.db + ha_token (created by newHAManager) + 4 uploads = 6; must NOT include uploads.json.
+		joined := strings.Join(rec.Files, "\n")
+		if strings.Contains(joined, coldUploadIndex) {
+			t.Fatalf("empty ACK fallback leaked transport index %q into ColdRecord.Files: %v", coldUploadIndex, rec.Files)
+		}
+		if !strings.Contains(joined, "uploads/ (4 files)") {
+			t.Fatalf("empty ACK fallback missing real uploads count: %v", rec.Files)
+		}
+		if rec.FileCount < 5 {
+			t.Fatalf("expected FileCount to include all 4 real uploads + herd.db, got %d (%v)", rec.FileCount, rec.Files)
+		}
+	})
+
+	t.Run("unresolved-directory-marker-omits-unknown-file-count", func(t *testing.T) {
+		count, summary := resolveColdAckSummary([]string{"herd.db"}, 0, []string{"herd.db", "uploads/"})
+		if count != 0 {
+			t.Fatalf("expected unknown count 0 when uploads/ cannot be resolved from packed files, got %d (summary=%v)", count, summary)
 		}
 	})
 }

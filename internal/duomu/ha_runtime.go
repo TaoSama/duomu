@@ -3,6 +3,8 @@ package duomu
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,6 +146,10 @@ func (s *Server) stopActiveRuntime() {
 // quick_check, atomically installs it over dataDir/herd.db using an exclusive
 // temporary file, reopens SQLite, and reloads Server auths, Super, and ExtHost.
 func (s *Server) reloadFromHASnapshot(snapPath string) error {
+	return s.reloadFromHASnapshotWithSHA(snapPath, "")
+}
+
+func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 	if s == nil || s.ha == nil {
 		return errors.New("server HA unavailable")
 	}
@@ -164,6 +170,9 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 	defer s.haWriteMu.Unlock()
 
 	ctx := context.Background()
+	if _, err := statLocalRegularFile(snapPath); err != nil {
+		return fmt.Errorf("verify snapshot file before install: %w", err)
+	}
 	if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
 		return fmt.Errorf("verify snapshot before install: %w", err)
 	}
@@ -200,7 +209,15 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 	_ = os.Remove(dbPath + "-wal")
 	_ = os.Remove(dbPath + "-shm")
 
-	if err := writeAtomicWithCommitReader(realDir, "herd.db", snapFile, 0o600, func(tmpPath string) error {
+	h := sha256.New()
+	reader := io.TeeReader(snapFile, h)
+	if err := writeAtomicWithCommitReader(realDir, "herd.db", reader, 0o600, func(tmpPath string) error {
+		if wantSHA != "" {
+			gotHex := hex.EncodeToString(h.Sum(nil))
+			if !strings.EqualFold(gotHex, strings.TrimSpace(wantSHA)) {
+				return fmt.Errorf("%w: on-disk snapshot digest %s != %s", errHASnapMismatch, gotHex, wantSHA)
+			}
+		}
 		return verifySQLiteQuickCheck(ctx, tmpPath)
 	}, os.Rename); err != nil {
 		return fmt.Errorf("install restored herd.db: %w", err)

@@ -290,6 +290,24 @@ func (m *haManager) setLeaseDeadlineLocked(deadline time.Time) {
 	m.leaseFenceTimer = time.AfterFunc(wait, func() {
 		m.fenceIfLeaseExpired()
 	})
+	m.wakeLeaseLoop()
+}
+
+func (m *haManager) wakeLeaseLoop() {
+	if m == nil || m.leaseWakeCh == nil {
+		return
+	}
+	select {
+	case m.leaseWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *haManager) cancelActiveStandbyPullLocked() {
+	if m.standbyPullCancel != nil {
+		m.standbyPullCancel()
+		m.standbyPullCancel = nil
+	}
 }
 
 func (m *haManager) fenceIfLeaseExpired() {

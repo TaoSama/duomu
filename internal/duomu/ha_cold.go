@@ -178,7 +178,7 @@ func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	names := make([]string, 0, len(entries))
+	names := make([]string, 0, len(entries)+len(inv))
 	now := m.now()
 	for _, e := range entries {
 		hdr := &tar.Header{
@@ -197,8 +197,16 @@ func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([
 			_ = gz.Close()
 			return nil, nil, err
 		}
-		names = append(names, e.rel)
+		if e.rel != coldUploadIndex {
+			names = append(names, e.rel)
+		}
 	}
+	if client != nil {
+		for rel := range inv {
+			names = append(names, "uploads/"+rel)
+		}
+	}
+	sort.Strings(names)
 	if err := tw.Close(); err != nil {
 		_ = gz.Close()
 		return nil, nil, err

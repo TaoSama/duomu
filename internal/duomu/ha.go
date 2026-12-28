@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,20 +24,22 @@ import (
 )
 
 const (
-	haConfigKVKey          = "ha_config_v1"
-	haDefaultGraceMin      = 10
-	haLagThresholdSec      = 180
-	haStandbySyncInterval  = 30 * time.Second
-	haMaxSnapshotBytes     = 1 << 30
-	haColdAckLimit         = 256 << 10
-	haColdDailyOverdue     = 24 * time.Hour
-	haColdWeeklyOverdue    = 7 * 24 * time.Hour
-	haColdBackupDirName    = ".duomu-cold-backup"
-	haStandbySubdir        = "ha-standby"
-	haSanitizedTokenHolder = "<HA_PEER_TOKEN>"
-	haProtocolVersion      = "duomu-ha-v1"
-	nodePingPath           = "/api/node/ping"
-	nodeHAColdSnapshotPath = "/api/node/ha/cold-snapshot"
+	haConfigKVKey           = "ha_config_v1"
+	haDefaultGraceMin       = 10
+	haLagThresholdSec       = 180
+	haStandbySyncInterval   = 30 * time.Second
+	haStandbyHealthInterval = 5 * time.Second
+	haLeaseRenewMaxInterval = 5 * time.Second
+	haMaxSnapshotBytes      = 1 << 30
+	haColdAckLimit          = 256 << 10
+	haColdDailyOverdue      = 24 * time.Hour
+	haColdWeeklyOverdue     = 7 * 24 * time.Hour
+	haColdBackupDirName     = ".duomu-cold-backup"
+	haStandbySubdir         = "ha-standby"
+	haSanitizedTokenHolder  = "<HA_PEER_TOKEN>"
+	haProtocolVersion       = "duomu-ha-v1"
+	nodePingPath            = "/api/node/ping"
+	nodeHAColdSnapshotPath  = "/api/node/ha/cold-snapshot"
 )
 
 // HAOptions holds CLI startup options for Hub high-availability roles.
@@ -227,51 +230,63 @@ type HAStatusResponse struct {
 	LagThresholdSec    int                 `json:"lag_threshold_sec,omitempty"`
 }
 
+type verifiedSnapStamp struct {
+	path   string
+	sha256 string
+	stamp  uploadStamp
+}
+
 type haManager struct {
-	uploadMu                sync.Mutex
-	uploadCache             haUploadCache
-	uploadStatus            HAUploadStatus
-	coldRunning             atomic.Bool
-	standbyTickRunning      atomic.Bool
-	snapshotBuilds          atomic.Int64
-	mu                      sync.RWMutex
-	syncCommitMu            sync.Mutex
-	snapshotGenMu           sync.Mutex
-	srv                     *Server
-	db                      *sql.DB
-	dataDir                 string
-	opts                    HAOptions
-	cfg                     HAConfig
-	configVersion           uint64
-	failover                HAFailoverState
-	role                    string // "primary" | "standby" | "fenced"
-	peerTokenVal            string
-	standbySyncAt           time.Time
-	standbySyncBytes        int64
-	standbySnapPath         string
-	standbySnapSHA          string
-	standbySnapEpoch        uint64
-	standbySyncSeq          uint64
-	primarySyncSeq          uint64
-	lastSnapFP              string
-	lastSnapSHA             string
-	lastSnapEpoch           uint64
-	lastSnapSeq             uint64
-	primaryDownSince        time.Time
-	primaryLatencyMS        int64
-	leaseExpiresAt          time.Time
-	leaseFenceTimer         *time.Timer
-	leaseTTLOverride        time.Duration
-	transferTimeoutOverride time.Duration
-	needsBootArbitration    bool
-	policyVersion           uint64
-	arbiterPolicyPending    bool
-	autoEligible            bool
-	nodeStats               map[string]nodeLatencyStat
-	httpClient              *http.Client
-	nowFn                   func() time.Time
-	stepDelay               time.Duration
-	allowInsecureHTTP       bool
+	uploadMu                      sync.Mutex
+	uploadCache                   haUploadCache
+	uploadStatus                  HAUploadStatus
+	coldRunning                   atomic.Bool
+	standbyPullRunning            atomic.Bool
+	standbyHealthRunning          atomic.Bool
+	snapshotBuilds                atomic.Int64
+	mu                            sync.RWMutex
+	syncCommitMu                  sync.Mutex
+	snapshotGenMu                 sync.Mutex
+	srv                           *Server
+	db                            *sql.DB
+	dataDir                       string
+	opts                          HAOptions
+	cfg                           HAConfig
+	configVersion                 uint64
+	failover                      HAFailoverState
+	role                          string // "primary" | "standby" | "fenced"
+	peerTokenVal                  string
+	standbySyncAt                 time.Time
+	standbySyncBytes              int64
+	standbySnapPath               string
+	standbySnapSHA                string
+	standbySnapEpoch              uint64
+	standbySyncSeq                uint64
+	verifiedSnap                  verifiedSnapStamp
+	primarySyncSeq                uint64
+	lastSnapFP                    string
+	lastSnapSHA                   string
+	lastSnapEpoch                 uint64
+	lastSnapSeq                   uint64
+	primaryDownSince              time.Time
+	primaryLatencyMS              int64
+	leaseExpiresAt                time.Time
+	leaseFenceTimer               *time.Timer
+	leaseWakeCh                   chan struct{}
+	standbyPullCancel             context.CancelFunc
+	leaseTTLOverride              time.Duration
+	transferTimeoutOverride       time.Duration
+	standbySyncIntervalOverride   time.Duration
+	standbyHealthIntervalOverride time.Duration
+	needsBootArbitration          bool
+	policyVersion                 uint64
+	arbiterPolicyPending          bool
+	autoEligible                  bool
+	nodeStats                     map[string]nodeLatencyStat
+	httpClient                    *http.Client
+	nowFn                         func() time.Time
+	stepDelay                     time.Duration
+	allowInsecureHTTP             bool
 }
 
 func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haManager {
@@ -302,6 +317,7 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 		role:              role,
 		peerTokenVal:      peerTok,
 		failover:          HAFailoverState{State: "idle"},
+		leaseWakeCh:       make(chan struct{}, 1),
 		nodeStats:         map[string]nodeLatencyStat{},
 		httpClient:        &http.Client{Timeout: 8 * time.Second},
 		allowInsecureHTTP: allowHTTP,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -473,15 +474,23 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
 		if err != nil {
+			log.Printf("ha: init gzip snapshot writer: %v", err)
 			return
 		}
-		_, _ = io.Copy(gz, f)
-		_ = gz.Close()
+		if _, err := io.Copy(gz, f); err != nil {
+			log.Printf("ha: stream gzip snapshot failed: %v", err)
+			return
+		}
+		if err := gz.Close(); err != nil {
+			log.Printf("ha: finalize gzip snapshot failed: %v", err)
+		}
 		return
 	}
 	w.Header().Set("Content-Length", strconv.FormatInt(snap.size, 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	if _, err := io.Copy(w, f); err != nil {
+		log.Printf("ha: stream raw snapshot failed: %v", err)
+	}
 }
 
 func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
@@ -492,8 +501,9 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 	wantSHA := r.Header.Get("X-Duomu-HA-SHA256")
 
 	var (
-		src      io.Reader = http.MaxBytesReader(w, r.Body, haMaxSnapshotBytes+1)
-		closeSrc func() error
+		src       io.Reader = http.MaxBytesReader(w, r.Body, haMaxSnapshotBytes+1)
+		closeSrc  func() error
+		gzrClosed bool
 	)
 	ce := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
 	switch ce {
@@ -504,9 +514,16 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid gzip snapshot: %v", err)})
 			return
 		}
-		defer gzr.Close()
+		defer func() {
+			if !gzrClosed {
+				_ = gzr.Close()
+			}
+		}()
 		src = gzr
-		closeSrc = gzr.Close
+		closeSrc = func() error {
+			gzrClosed = true
+			return gzr.Close()
+		}
 	default:
 		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": fmt.Sprintf("unsupported Content-Encoding %q", ce)})
 		return

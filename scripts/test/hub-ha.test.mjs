@@ -78,3 +78,15 @@ test("app-ha.js sanitizes standby startup command template with <HA_PEER_TOKEN>"
   assert.match(src, /--ha-token <HA_PEER_TOKEN>/);
   assert.match(src, /https:\/\/standby\.example\.com/);
 });
+
+test("HA i18n dictionary removes outdated 1-5s RPO and WAL lag copy in zh and en", () => {
+  const src = readFileSync(path.join(root, "web/i18n-ha.js"), "utf8");
+  assert.equal(/1[–-]5s/.test(src), false, "i18n-ha.js must not promise outdated 1-5s RPO");
+  assert.equal(/\bWAL\b/.test(src), false, "i18n-ha.js must not refer to outdated WAL lag target");
+  const i18n = loadI18n();
+  i18n.setLang("zh", { persist: false });
+  assert.match(i18n.t("haBanner.lagReason", { threshold: 180 }), /180s/);
+  i18n.setLang("en", { persist: false });
+  assert.match(i18n.t("haBanner.lagReason", { threshold: 180 }), /180s/);
+  assert.equal(/[\u4e00-\u9fff]/.test(i18n.t("haBanner.lagReason", { threshold: 180 })), false);
+});
