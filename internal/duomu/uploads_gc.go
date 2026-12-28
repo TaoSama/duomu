@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -44,6 +45,8 @@ const (
 
 	uploadsGCLockFile = ".uploads-gc.lock"
 
+	hubLiveLockFile = ".hub-live.lock"
+
 	uploadsGCLockErrMsg = "uploads GC 已在运行中"
 
 	// uploadsGCDeleteBatchSize bounds the number of unlinks executed under one
@@ -53,7 +56,10 @@ const (
 	uploadsGCBatchMaxRetries = 8
 )
 
-var errUploadsGCRunning = errors.New(uploadsGCLockErrMsg)
+var (
+	errUploadsGCRunning   = errors.New(uploadsGCLockErrMsg)
+	errUploadsGCHubActive = errors.New("uploads GC 检测到在线 Hub 正在使用该数据目录；请去掉 --local 经由在线 Hub 执行，或先停止 Hub 再离线清理")
+)
 
 // uploadRefSource names a herd.db table and the text/JSON columns that may
 // contain references to hub upload files (e.g. .../uploads/YYYYMMDD/<file>).
@@ -167,7 +173,7 @@ func newUploadDiskIndex(files []uploadFileEntry) *uploadDiskIndex {
 }
 
 func uploadPrefixBucketKey(rel string) string {
-	slash := strings.LastIndexByte(rel, '/')
+	slash := strings.IndexByte(rel, '/')
 	var dir, base string
 	if slash >= 0 {
 		dir = rel[:slash]
@@ -317,6 +323,76 @@ func normalizeUploadsGCOpts(opts UploadsGCOpts) (UploadsGCOpts, error) {
 	return opts, nil
 }
 
+// acquireHubLiveLock takes a shared flock on <dir>/.hub-live.lock for the
+// lifetime of a live Super instance. Multiple Super instances in tests share
+// LOCK_SH without conflict, while offline `RunUploadsGC(..., DryRun=false)` /
+// `--local --apply` takes LOCK_EX|LOCK_NB and refuses to delete while any live
+// Hub may still hold unflushed in-memory references. The OS kernel releases the
+// flock automatically if the Hub exits or is killed with SIGKILL.
+func (sp *Super) acquireHubLiveLock() {
+	if sp == nil || sp.dir == "" {
+		return
+	}
+	sp.hubLiveLockMu.Lock()
+	defer sp.hubLiveLockMu.Unlock()
+	if sp.hubLiveLock != nil {
+		sp.hubLiveLockReady.Store(true)
+		return
+	}
+	if fi, err := os.Stat(sp.dir); err != nil || !fi.IsDir() {
+		return
+	}
+	lockPath := filepath.Join(sp.dir, hubLiveLockFile)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+		_ = f.Close()
+		return
+	}
+	sp.hubLiveLock = f
+	sp.hubLiveLockReady.Store(true)
+}
+
+func (sp *Super) releaseHubLiveLock() {
+	if sp == nil {
+		return
+	}
+	sp.hubLiveLockMu.Lock()
+	defer sp.hubLiveLockMu.Unlock()
+	sp.hubLiveLockReady.Store(false)
+	if sp.hubLiveLock != nil {
+		_ = syscall.Flock(int(sp.hubLiveLock.Fd()), syscall.LOCK_UN)
+		_ = sp.hubLiveLock.Close()
+		sp.hubLiveLock = nil
+	}
+}
+
+// acquireOfflineHubExclusiveLock ensures no live Hub owns dataDir while an
+// offline (non-Hub, non-dry-run) RunUploadsGC deletes files.
+func acquireOfflineHubExclusiveLock(dataDir string) (func(), error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("uploads gc: ensure data dir: %w", err)
+	}
+	lockPath := filepath.Join(dataDir, hubLiveLockFile)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("uploads gc: open hub live lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, errUploadsGCHubActive
+		}
+		return nil, fmt.Errorf("uploads gc: flock %s: %w", lockPath, err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
 // acquireUploadsGCFileLock takes a non-blocking exclusive flock on
 // <dataDir>/.uploads-gc.lock so live hub GC and CLI `--local --apply` cannot
 // run concurrently. Dry-run never creates or touches this lock file.
@@ -378,6 +454,13 @@ func RunUploadsGC(ctx context.Context, opts UploadsGCOpts) (UploadsGCReport, err
 	rep.MaxBytes = opts.MaxBytes
 
 	if !opts.DryRun {
+		if opts.super == nil {
+			unlockHub, hubLockErr := acquireOfflineHubExclusiveLock(opts.DataDir)
+			if hubLockErr != nil {
+				return rep, hubLockErr
+			}
+			defer unlockHub()
+		}
 		unlock, lockErr := acquireUploadsGCFileLock(opts.DataDir)
 		if lockErr != nil {
 			return rep, lockErr
@@ -404,7 +487,7 @@ func RunUploadsGC(ctx context.Context, opts UploadsGCOpts) (UploadsGCReport, err
 		return rep, nil
 	}
 
-	roDB, closeRO, err := openUploadsGCReadOnlyDB(opts.DataDir, opts.DB)
+	roDB, closeRO, err := openUploadsGCReadOnlyDB(ctx, opts.DataDir, opts.DB)
 	if err != nil {
 		return rep, err
 	}
@@ -503,6 +586,7 @@ func RunUploadsGC(ctx context.Context, opts UploadsGCOpts) (UploadsGCReport, err
 		}
 
 		lateRefs := make(map[string]struct{})
+		var dirtyScan uploadsGCDirtyScanState
 		for batchIdx, bStart := 0, 0; bStart < len(orphans); batchIdx, bStart = batchIdx+1, bStart+uploadsGCDeleteBatchSize {
 			if err := ctx.Err(); err != nil {
 				rep.AfterFiles = remainingFiles
@@ -525,6 +609,7 @@ func RunUploadsGC(ctx context.Context, opts UploadsGCOpts) (UploadsGCReport, err
 				orphans[bStart:bEnd],
 				orphans[bStart:],
 				lateRefs,
+				&dirtyScan,
 				scannedVer,
 				now,
 				&rep,
@@ -586,20 +671,48 @@ func RunUploadsGC(ctx context.Context, opts UploadsGCOpts) (UploadsGCReport, err
 			remainingFiles = len(freshFiles)
 			remainingBytes = 0
 			var freshGraceBytes int64
-			var freshCapUnref, freshCapRef []uploadFileEntry
+			var freshNonGrace []uploadFileEntry
+			var needRefCheck []uploadFileEntry
 			for _, f := range freshFiles {
 				remainingBytes += f.size
 				if now.Sub(f.modTime) < opts.Grace {
 					freshGraceBytes += f.size
 					continue
 				}
-				if _, isRef := referenced[f.relPath]; isRef {
-					freshCapRef = append(freshCapRef, f)
-				} else {
-					freshCapUnref = append(freshCapUnref, f)
+				freshNonGrace = append(freshNonGrace, f)
+				if _, isRef := referenced[f.relPath]; !isRef {
+					needRefCheck = append(needRefCheck, f)
 				}
 			}
 			if remainingBytes > opts.MaxBytes {
+				// Re-verify any non-grace file not already confirmed in
+				// `referenced` (e.g. files migrated with preserved older mtime
+				// after Phase 1 started) so newly referenced files are never
+				// misclassified as orphans and evicted ahead of older files.
+				if len(needRefCheck) > 0 {
+					checkIdx := newUploadDiskIndex(needRefCheck)
+					recheckRefs, _, scanErr := scanReferencedUploadsOnDB(ctx, roDB, checkIdx)
+					if scanErr != nil {
+						rep.AfterFiles = remainingFiles
+						rep.AfterBytes = remainingBytes
+						rep.DurationMs = time.Since(start).Milliseconds()
+						return rep, scanErr
+					}
+					if opts.super != nil {
+						collectSuperUploadRefs(opts.super, checkIdx, recheckRefs)
+					}
+					for rel := range recheckRefs {
+						referenced[rel] = struct{}{}
+					}
+				}
+				var freshCapUnref, freshCapRef []uploadFileEntry
+				for _, f := range freshNonGrace {
+					if _, isRef := referenced[f.relPath]; isRef {
+						freshCapRef = append(freshCapRef, f)
+					} else {
+						freshCapUnref = append(freshCapUnref, f)
+					}
+				}
 				sortUploadEntriesOldestFirst(freshCapUnref)
 				sortUploadEntriesOldestFirst(freshCapRef)
 				capOrder := append(freshCapUnref, freshCapRef...)
@@ -663,6 +776,11 @@ func RunUploadsGC(ctx context.Context, opts UploadsGCOpts) (UploadsGCReport, err
 	return rep, nil
 }
 
+type uploadsGCDirtyScanState struct {
+	scannedSeq  uint64
+	scannedOnce bool
+}
+
 // deleteOrphanBatchSafely verifies that no file in chunk was newly referenced
 // in herd.db or in-memory Super state after the initial scan, then unlinks the
 // small batch under a brief writer fence (sp.mu + SQLite BEGIN IMMEDIATE).
@@ -676,6 +794,7 @@ func deleteOrphanBatchSafely(
 	chunk []uploadFileEntry,
 	remainingTail []uploadFileEntry,
 	lateRefs map[string]struct{},
+	dirtyScan *uploadsGCDirtyScanState,
 	scannedVer int64,
 	now time.Time,
 	rep *UploadsGCReport,
@@ -757,7 +876,22 @@ func deleteOrphanBatchSafely(
 		// Acquire brief fence: sp.mu (if live Hub) -> SQLite BEGIN IMMEDIATE.
 		if opts.super != nil {
 			opts.super.mu.Lock()
-			collectSuperUploadRefsLocked(opts.super, chunkIdx, lateRefs)
+			if opts.super.dirty {
+				curSeq := opts.super.snapshotSeq.Load()
+				if dirtyScan == nil || !dirtyScan.scannedOnce || curSeq == 0 || curSeq != dirtyScan.scannedSeq {
+					// Scan dirty in-memory state once against the remaining
+					// tail so subsequent batches skip re-marshaling unless
+					// another state mutation occurs.
+					tailIdx := newUploadDiskIndex(filterUnref(remainingTail))
+					collectSuperUploadRefsLocked(opts.super, tailIdx, lateRefs)
+					if dirtyScan != nil {
+						dirtyScan.scannedSeq = curSeq
+						dirtyScan.scannedOnce = true
+					}
+				}
+			} else if len(opts.super.clearedHeld) > 0 {
+				collectSuperClearedHeldLocked(opts.super, chunkIdx, lateRefs)
+			}
 			liveChunk = filterUnref(liveChunk)
 			if len(liveChunk) == 0 {
 				opts.super.mu.Unlock()
@@ -765,7 +899,7 @@ func deleteOrphanBatchSafely(
 			}
 		}
 
-		unlockFence, fenceErr := acquireSQLiteWriteFence(ctx, fenceDB)
+		fenceConn, unlockFence, fenceErr := acquireSQLiteWriteFence(ctx, fenceDB)
 		if fenceErr != nil {
 			if opts.super != nil {
 				opts.super.mu.Unlock()
@@ -795,8 +929,10 @@ func deleteOrphanBatchSafely(
 				continue
 			}
 		} else {
-			// Fallback for pure in-memory DB without a separate roDB connection.
-			found, _, scanErr := scanReferencedUploadsOnDB(ctx, fenceDB, newUploadDiskIndex(liveChunk))
+			// Fallback for pure :memory: DB without a separate roDB connection:
+			// query directly on the already-acquired fenceConn so single-conn
+			// pools (SetMaxOpenConns(1)) never self-deadlock.
+			found, _, scanErr := scanReferencedUploadsOnDB(ctx, fenceConn, newUploadDiskIndex(liveChunk))
 			if scanErr != nil {
 				unlockFence()
 				if opts.super != nil {
@@ -849,7 +985,29 @@ func deleteOrphanBatchSafely(
 	return scannedVer, nil
 }
 
-func openUploadsGCReadOnlyDB(dataDir string, fallbackDB *sql.DB) (db *sql.DB, closeOnExit bool, err error) {
+func sqliteDBMainFilePath(ctx context.Context, db *sql.DB) (string, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA database_list`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			seq  int
+			name string
+			file string
+		)
+		if err := rows.Scan(&seq, &name, &file); err != nil {
+			return "", err
+		}
+		if name == "main" {
+			return strings.TrimSpace(file), nil
+		}
+	}
+	return "", rows.Err()
+}
+
+func openUploadsGCReadOnlyDB(ctx context.Context, dataDir string, fallbackDB *sql.DB) (db *sql.DB, closeOnExit bool, err error) {
 	dbPath := filepath.Join(dataDir, "herd.db")
 	if fi, statErr := os.Stat(dbPath); statErr == nil && fi.Mode().IsRegular() {
 		dsn, dsnErr := sqliteFileDSN(dbPath, "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)")
@@ -864,6 +1022,16 @@ func openUploadsGCReadOnlyDB(dataDir string, fallbackDB *sql.DB) (db *sql.DB, cl
 		return ro, true, nil
 	}
 	if fallbackDB != nil {
+		// Fail closed if the fallback handle belongs to an on-disk database
+		// whose file was moved or deleted; allow fallback ONLY for pure
+		// in-memory (:memory:) test databases.
+		mainFile, dbErr := sqliteDBMainFilePath(ctx, fallbackDB)
+		if dbErr != nil {
+			return nil, false, fmt.Errorf("uploads gc: herd.db missing at %s and inspect fallback db failed: %w", dbPath, dbErr)
+		}
+		if mainFile != "" {
+			return nil, false, fmt.Errorf("uploads gc: herd.db missing on disk at %s (fail-closed)", dbPath)
+		}
 		return fallbackDB, false, nil
 	}
 	return nil, false, fmt.Errorf("uploads gc: herd.db not found at %s (fail-closed)", dbPath)
@@ -891,17 +1059,19 @@ func openUploadsGCFenceDB(dataDir string, sp *Super, fallbackDB *sql.DB) (db *sq
 
 // acquireSQLiteWriteFence opens a short BEGIN IMMEDIATE transaction (writing
 // zero pages) to serialize a tiny unlink batch against all SQLite writers
-// across connections and processes, and rolls it back on release.
-func acquireSQLiteWriteFence(ctx context.Context, db *sql.DB) (func(), error) {
+// across connections and processes, and rolls it back on release. The pinned
+// *sql.Conn is returned so pure in-memory single-conn pools can query on it
+// directly without self-deadlocking.
+func acquireSQLiteWriteFence(ctx context.Context, db *sql.DB) (*sql.Conn, func(), error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	return func() {
+	return conn, func() {
 		_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
 		_ = conn.Close()
 	}, nil
@@ -1042,10 +1212,14 @@ func pruneEmptyUploadDirs(uploadsDir, today string) int {
 	return removed
 }
 
+type uploadsGCQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // scanReferencedUploadsOnDB queries every existing whitelist table on db and
 // extracts disk upload relative paths present in diskIdx. Any error aborts
 // (fail-closed) so callers delete zero files.
-func scanReferencedUploadsOnDB(ctx context.Context, db *sql.DB, diskIdx *uploadDiskIndex) (map[string]struct{}, int, error) {
+func scanReferencedUploadsOnDB(ctx context.Context, db uploadsGCQuerier, diskIdx *uploadDiskIndex) (map[string]struct{}, int, error) {
 	existingTables, err := listSQLiteTables(ctx, db)
 	if err != nil {
 		return nil, 0, fmt.Errorf("uploads gc: list herd.db tables: %w", err)
@@ -1080,7 +1254,7 @@ func scanReferencedUploadsOnDB(ctx context.Context, db *sql.DB, diskIdx *uploadD
 	return refs, scanned, nil
 }
 
-func listSQLiteTables(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+func listSQLiteTables(ctx context.Context, db uploadsGCQuerier) (map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table'`)
 	if err != nil {
 		return nil, err
@@ -1097,7 +1271,7 @@ func listSQLiteTables(ctx context.Context, db *sql.DB) (map[string]bool, error) 
 	return out, rows.Err()
 }
 
-func existingTableColumns(ctx context.Context, db *sql.DB, table string, want []string) ([]string, error) {
+func existingTableColumns(ctx context.Context, db uploadsGCQuerier, table string, want []string) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return nil, err
@@ -1130,12 +1304,14 @@ func existingTableColumns(ctx context.Context, db *sql.DB, table string, want []
 	return out, nil
 }
 
-func scanTableUploadRefs(ctx context.Context, db *sql.DB, table string, cols []string, diskIdx *uploadDiskIndex, out map[string]struct{}) error {
+func scanTableUploadRefs(ctx context.Context, db uploadsGCQuerier, table string, cols []string, diskIdx *uploadDiskIndex, out map[string]struct{}) error {
 	selectExprs := make([]string, len(cols))
 	whereExprs := make([]string, len(cols))
 	for i, c := range cols {
 		selectExprs[i] = "COALESCE(" + c + ", '')"
-		whereExprs[i] = "instr(COALESCE(" + c + ", ''), 'uploads') > 0"
+		// Match literal "uploads", percent-encoded paths (e.g. %75ploads),
+		// or JSON unicode escapes (e.g. \u002f / \u0075).
+		whereExprs[i] = "(instr(COALESCE(" + c + ", ''), 'uploads') > 0 OR instr(COALESCE(" + c + ", ''), '%') > 0 OR instr(COALESCE(" + c + ", ''), '\\u') > 0)"
 	}
 	query := "SELECT " + strings.Join(selectExprs, ", ") + " FROM " + table + " WHERE " + strings.Join(whereExprs, " OR ")
 	rows, err := db.QueryContext(ctx, query)
@@ -1201,6 +1377,17 @@ func collectExtDraftUploadRefs(sp *Super, idx *uploadDiskIndex, out map[string]s
 	}
 }
 
+// collectSuperClearedHeldLocked scans only the tiny clearedHeld undo map.
+// Caller holds sp.mu.
+func collectSuperClearedHeldLocked(sp *Super, idx *uploadDiskIndex, out map[string]struct{}) {
+	if sp == nil || len(sp.clearedHeld) == 0 || idx.len() == 0 {
+		return
+	}
+	if b, err := json.Marshal(sp.clearedHeld); err == nil {
+		extractUploadRelPaths(string(b), idx, out)
+	}
+}
+
 // collectSuperUploadRefsLocked scans live in-memory Super state (including
 // dirty unflushed entries, triggers, workers, threads, timers, caches,
 // settings, and watches). Caller holds sp.mu.
@@ -1233,10 +1420,239 @@ func collectSuperUploadRefsLocked(sp *Super, idx *uploadDiskIndex, out map[strin
 	}
 }
 
+func mayContainUploadRef(s string) bool {
+	return strings.Contains(s, "uploads") || strings.Contains(s, "%") || strings.Contains(s, `\u`)
+}
+
 // extractUploadRelPaths scans raw text/JSON/Markdown/URLs for references to
-// upload files present in idx, handling Unicode/Chinese punctuation boundaries,
-// zero-punctuation glued text, slash-escaped JSON, and percent-encoded URLs.
+// upload files present in idx. Structured JSON strings (decoding \u002f,
+// \u0075, \/) and URL query parameters (decoding %75ploads, %2F, etc.) are
+// parsed and normalized with path.Clean (matching readFile/hubUploadPath)
+// before falling back to literal text scanning for plain-text and CJK edges.
 func extractUploadRelPaths(raw string, idx *uploadDiskIndex, out map[string]struct{}) {
+	if idx.len() == 0 || !mayContainUploadRef(raw) {
+		return
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"') {
+		var parsed any
+		if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+			extractUploadFromJSONValue(parsed, 0, idx, out)
+		}
+	}
+	extractUploadFromString(raw, idx, out)
+	if strings.Contains(raw, `\u`) {
+		if unesc := decodeJSONUnicodeEscapes(raw); unesc != raw {
+			extractUploadFromString(unesc, idx, out)
+		}
+	}
+}
+
+func extractUploadFromJSONValue(v any, depth int, idx *uploadDiskIndex, out map[string]struct{}) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if mayContainUploadRef(k) {
+				extractUploadFromString(k, idx, out)
+			}
+			extractUploadFromJSONValue(val, depth, idx, out)
+		}
+	case []any:
+		for _, elem := range x {
+			extractUploadFromJSONValue(elem, depth, idx, out)
+		}
+	case string:
+		if !mayContainUploadRef(x) {
+			return
+		}
+		extractUploadFromString(x, idx, out)
+		if depth < 3 {
+			trimmed := strings.TrimSpace(x)
+			if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"') {
+				var nested any
+				if json.Unmarshal([]byte(trimmed), &nested) == nil {
+					extractUploadFromJSONValue(nested, depth+1, idx, out)
+				}
+			}
+		}
+	}
+}
+
+// extractUploadFromString parses URLs / query parameters and percent-encoded
+// paths before running literal/cleaned path matching on the string.
+func extractUploadFromString(s string, idx *uploadDiskIndex, out map[string]struct{}) {
+	if !mayContainUploadRef(s) {
+		return
+	}
+	// 1. Parse full string if it looks like a URL or query string.
+	if trimmed := strings.TrimSpace(s); strings.Contains(trimmed, "?") || strings.Contains(trimmed, "://") {
+		extractUploadFromURLToken(trimmed, idx, out)
+	}
+	// 2. Scan embedded URLs and query fragments inside prose/markdown.
+	for _, prefix := range []string{"http://", "https://", "file://", "/api/file?", "path="} {
+		for pos := 0; pos < len(s); {
+			hit := strings.Index(s[pos:], prefix)
+			if hit < 0 {
+				break
+			}
+			start := pos + hit
+			end := scanUntilURLTokenEnd(s, start)
+			if end > start {
+				tok := s[start:end]
+				if prefix == "path=" {
+					if vals, err := url.ParseQuery(tok); err == nil {
+						for _, vs := range vals {
+							for _, v := range vs {
+								extractUploadFromPathOrText(v, idx, out)
+							}
+						}
+					}
+				} else {
+					extractUploadFromURLToken(tok, idx, out)
+				}
+			}
+			pos = start + len(prefix)
+		}
+	}
+	// 3. Direct path/text scan on original string.
+	extractUploadFromPathOrText(s, idx, out)
+	// 4. Tolerant percent-unescape catches arbitrary encodings like %75ploads
+	// even alongside unrelated '%' characters (e.g. "100% done").
+	if strings.Contains(s, "%") {
+		if dec := tolerantPercentUnescape(s); dec != s {
+			extractUploadFromPathOrText(dec, idx, out)
+		}
+	}
+}
+
+func extractUploadFromURLToken(tok string, idx *uploadDiskIndex, out map[string]struct{}) {
+	u, err := url.Parse(tok)
+	if err != nil {
+		return
+	}
+	if u.Path != "" {
+		extractUploadFromPathOrText(u.Path, idx, out)
+	}
+	if u.RawQuery != "" {
+		if q, qErr := url.ParseQuery(u.RawQuery); qErr == nil {
+			for _, vs := range q {
+				for _, v := range vs {
+					extractUploadFromPathOrText(v, idx, out)
+				}
+			}
+		}
+	}
+}
+
+func scanUntilURLTokenEnd(s string, start int) int {
+	i := start
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r < utf8.RuneSelf {
+			switch r {
+			case ' ', '\t', '\r', '\n', '"', '\'', '<', '>', '(', ')', '[', ']', '{', '}', '`', '\\':
+				return i
+			}
+		} else if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			return i
+		}
+		i += size
+	}
+	return i
+}
+
+// tolerantPercentUnescape decodes valid %HH hex pairs while leaving invalid
+// '%' sequences untouched.
+func tolerantPercentUnescape(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := 0; i < len(s); {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, ok1 := fromHexChar(s[i+1])
+			lo, ok2 := fromHexChar(s[i+2])
+			if ok1 && ok2 {
+				b.WriteByte((hi << 4) | lo)
+				i += 3
+				changed = true
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+// decodeJSONUnicodeEscapes decodes \uXXXX escapes in non-JSON plain text.
+func decodeJSONUnicodeEscapes(s string) string {
+	if !strings.Contains(s, `\u`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+5 < len(s) && s[i+1] == 'u' {
+			h0, ok0 := fromHexChar(s[i+2])
+			h1, ok1 := fromHexChar(s[i+3])
+			h2, ok2 := fromHexChar(s[i+4])
+			h3, ok3 := fromHexChar(s[i+5])
+			if ok0 && ok1 && ok2 && ok3 {
+				r := rune(uint16(h0)<<12 | uint16(h1)<<8 | uint16(h2)<<4 | uint16(h3))
+				if r >= 0x20 && r <= 0x7e {
+					b.WriteRune(r)
+					i += 6
+					changed = true
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+func fromHexChar(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// normalizeUploadRelCandidate cleans dot-segments (e.g. ./20261201/a.png or
+// 20261201/../20261201/a.png) identically to readFile/hubUploadPath's
+// path.Clean while refusing traversal above uploads/.
+func normalizeUploadRelCandidate(cand string) string {
+	cand = strings.ReplaceAll(cand, "\\", "/")
+	cand = strings.TrimLeft(cand, "/")
+	if cand == "" {
+		return ""
+	}
+	cleaned := path.Clean("uploads/" + cand)
+	if !strings.HasPrefix(cleaned, "uploads/") {
+		return ""
+	}
+	return strings.TrimPrefix(cleaned, "uploads/")
+}
+
+func extractUploadFromPathOrText(raw string, idx *uploadDiskIndex, out map[string]struct{}) {
 	if idx.len() == 0 || !strings.Contains(raw, "uploads") {
 		return
 	}
@@ -1272,8 +1688,7 @@ func extractUploadRelPaths(raw string, idx *uploadDiskIndex, out map[string]stru
 		return matched
 	}
 
-	checkCandidate := func(cand string) bool {
-		cand = strings.TrimLeft(cand, "/")
+	matchNormalized := func(cand string) bool {
 		if cand == "" {
 			return false
 		}
@@ -1287,38 +1702,56 @@ func extractUploadRelPaths(raw string, idx *uploadDiskIndex, out map[string]stru
 				return true
 			}
 		}
-		if matchPrefix(cand) {
+		return matchPrefix(cand)
+	}
+
+	checkCandidate := func(cand string) bool {
+		cand = strings.TrimLeft(cand, "/")
+		if cand == "" {
+			return false
+		}
+		if matchNormalized(cand) {
 			return true
 		}
+		if norm := normalizeUploadRelCandidate(cand); norm != "" && norm != cand {
+			if matchNormalized(norm) {
+				return true
+			}
+		}
 		if strings.Contains(cand, "%") {
-			if unesc, err := url.PathUnescape(cand); err == nil {
+			for _, unesc := range []string{tolerantPercentUnescape(cand)} {
 				unesc = strings.TrimLeft(strings.ReplaceAll(unesc, "\\", "/"), "/")
-				if _, ok := idx.exact[unesc]; ok {
-					out[unesc] = struct{}{}
+				if matchNormalized(unesc) {
 					return true
 				}
-				if trimmed := strings.TrimRight(unesc, ".,:;!?"); trimmed != unesc {
-					if _, ok := idx.exact[trimmed]; ok {
-						out[trimmed] = struct{}{}
+				if norm := normalizeUploadRelCandidate(unesc); norm != "" && norm != unesc {
+					if matchNormalized(norm) {
 						return true
 					}
-				}
-				if matchPrefix(unesc) {
-					return true
 				}
 			}
 			if unesc, err := url.QueryUnescape(cand); err == nil {
 				unesc = strings.TrimLeft(strings.ReplaceAll(unesc, "\\", "/"), "/")
-				if _, ok := idx.exact[unesc]; ok {
-					out[unesc] = struct{}{}
+				if matchNormalized(unesc) {
 					return true
 				}
-				if matchPrefix(unesc) {
-					return true
+				if norm := normalizeUploadRelCandidate(unesc); norm != "" && norm != unesc {
+					if matchNormalized(norm) {
+						return true
+					}
 				}
 			}
 		}
 		return false
+	}
+
+	// If the string itself is a path (e.g. from JSON field or URL path param),
+	// clean it first so parent traversals like /a/../uploads/./20261201/x.png
+	// resolve identically to readFile.
+	if cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(s), "\\", "/")); strings.Contains(cleaned, "uploads/") {
+		if hit := strings.Index(cleaned, "uploads/"); hit >= 0 {
+			checkCandidate(cleaned[hit+len("uploads/"):])
+		}
 	}
 
 	const marker = "uploads/"

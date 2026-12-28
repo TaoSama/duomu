@@ -436,7 +436,9 @@ duomuApp.register(function* (shared) {
     };
     const upload = (f, draft) => {
       f.err = "";
+      f.verifyErr = false;
       f.path = "";
+      f.verifiedAt = 0;
       // An edit starts a new upload for the same destination.
       cancelUpload(f);
       const ctl = f.abort = new AbortController(), { file, name, machine } = f;
@@ -461,7 +463,9 @@ duomuApp.register(function* (shared) {
         if (f.abort === ctl) {
           f.path = d.path;
           f.uploadedAt = Date.now();
+          f.verifiedAt = f.uploadedAt;
           f.restored = false;
+          f.verifyErr = false;
           (0, shared.seedImage)(d.path, file, machine);
         }
       }).catch((err) => { if (f.abort !== ctl) return; f.err = err.message; (0, shared.toast)(`${f.name}：${err.message}`, "attn"); }).finally(() => {
@@ -472,18 +476,34 @@ duomuApp.register(function* (shared) {
     // Draft files stored in IndexedDB can outlive the hub's orphan GC grace
     // window (24h). Before sending a restored or aged upload path, probe it
     // with a zero-body HEAD request and transparently re-upload from the local
-    // File blob if the server cleaned it up (404).
+    // File blob if the server cleaned it up (404). Non-OK responses or network
+    // failures fail closed (blocking send with retry) rather than sending an
+    // unverified path, and successful HEAD keeps the real uploadedAt timestamp
+    // separate from verifiedAt so aged files are still re-checked on retry.
     const UPLOAD_RECHECK_MS = 12 * 3600 * 1000;
     const needsVerify = (f) => Boolean(
-      f.path && f.file && !f.err &&
-      (f.restored || !f.uploadedAt || Date.now() - f.uploadedAt >= UPLOAD_RECHECK_MS)
+      f.path && f.file && (
+        f.verifyErr ||
+        (!f.err && (f.restored || !f.uploadedAt || Date.now() - f.uploadedAt >= UPLOAD_RECHECK_MS))
+      )
     );
     const verifyUpload = async (f, draft) => {
       if (!needsVerify(f)) return;
+      f.err = "";
+      f.verifyErr = false;
+      const failVerify = (msg) => {
+        f.err = msg;
+        f.verifyErr = true;
+        (0, shared.toast)(`${f.name}：${msg}`, "attn");
+        draw();
+      };
       const machine = f.machine;
       if ((0, shared.hubSuffix)(machine) && !(0, shared.hubOf)(machine)) await shared.hubsLoaded;
       const hub = (0, shared.hubOf)(machine) || f.hub;
-      if (!hub && (0, shared.hubSuffix)(machine)) return;
+      if (!hub && (0, shared.hubSuffix)(machine)) {
+        failVerify(globalThis.DuomuI18n?.t("pane.hubDisconnected") ?? "该 hub 尚未连接");
+        return;
+      }
       const probe = (0, shared.routeReq)("/api/file", undefined, hub);
       const query = new URLSearchParams({ path: f.path, uploads: "1" });
       const node = hub ? (0, shared.untag)(machine, hub) : machine;
@@ -497,21 +517,27 @@ duomuApp.register(function* (shared) {
         if (res.status === 404) {
           f.path = "";
           f.uploadedAt = 0;
+          f.verifiedAt = 0;
           f.restored = false;
+          f.verifyErr = false;
           upload(f, draft);
           return;
         }
         if (res.ok) {
           f.restored = false;
-          f.uploadedAt = Date.now();
+          f.verifiedAt = Date.now();
+          return;
         }
-      } catch {}
+        failVerify(res.statusText || `HTTP ${res.status}`);
+      } catch (err) {
+        failVerify(err?.message || (globalThis.DuomuI18n?.t("pane.verifyAttachFailed") ?? "校验附件失败"));
+      }
     };
     // ready: every file in a message uploaded, the failed ones tried once
     // more; a retry clicked meanwhile is waited for too. Removed files stop waiting.
     const ready = async (files, draft) => {
       await Promise.all(files.filter(needsVerify).map((f) => verifyUpload(f, draft)));
-      files.filter((f) => f.err || (!f.path && !f.done)).forEach((f) => upload(f, draft));
+      files.filter((f) => (!f.verifyErr && f.err) || (!f.path && !f.done && !f.verifyErr)).forEach((f) => upload(f, draft));
       do await Promise.all(files.map((f) => f.done));
       while (files.some((f) => f.abort && !f.path && !f.err));
     };

@@ -40,6 +40,9 @@ type Super struct {
 	uploadsGCWG           sync.WaitGroup
 	lastUploadsGC         time.Time
 	lastUploadsGCLoaded   bool
+	hubLiveLockMu         sync.Mutex
+	hubLiveLock           *os.File
+	hubLiveLockReady      atomic.Bool
 	startedAt             time.Time
 	shutdownDeadline      time.Time
 	searchBackfillOnce    sync.Once
@@ -304,6 +307,13 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		return nil, err
 	}
 	sp.db = db
+	sp.acquireHubLiveLock()
+	var initOK bool
+	defer func() {
+		if !initOK {
+			sp.releaseHubLiveLock()
+		}
+	}()
 	sp.searchDeleteGen = readSearchDeleteGen(db)
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
@@ -365,6 +375,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		return nil, fmt.Errorf("load project scope configs: %w", err)
 	}
 	sp.startSearchBackfill()
+	initOK = true
 	return sp, nil
 }
 
@@ -373,6 +384,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 // changed requires sp.mu to be held.
 func (sp *Super) changed() {
 	sp.dirty = true
+	if !sp.hubLiveLockReady.Load() && sp.dir != "" {
+		sp.acquireHubLiveLock()
+	}
 	sp.notifySubscribersLocked()
 }
 

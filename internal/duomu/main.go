@@ -127,6 +127,7 @@ func serve() {
 	if err != nil {
 		log.Fatalf("open %s: %v", dir, err)
 	}
+	defer sup.releaseHubLiveLock()
 	srv.setSuper(sup)
 	srv.startSessionSearchIndexer()
 	srv.ext = newExtHost(srv, sup, dir)

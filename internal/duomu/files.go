@@ -139,7 +139,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "仅支持普通文件"})
 		return
 	}
-	if r.Method == http.MethodHead {
+	if r.Method == http.MethodHead && q.Get("uploads") == "1" && as == "" && !download {
 		h := w.Header()
 		h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
 		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))

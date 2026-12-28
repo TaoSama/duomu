@@ -533,6 +533,7 @@ func (sp *Super) FlushForShutdown() {
 	if !sp.flushWithTimeout(d) {
 		log.Printf("final flush exceeded %s shutdown budget; exiting without waiting", d.Round(time.Millisecond))
 	}
+	sp.releaseHubLiveLock()
 }
 
 // maybeRunNightlyDBMaintenance triggers async maintenance after the nightly
