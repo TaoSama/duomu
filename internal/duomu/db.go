@@ -267,7 +267,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
 `
 
 func openDB(path string) (*sql.DB, error) {
-	db := sql.OpenDB(leaseConnector{&leaseDriver{dsn: "file:" + path + "?_pragma=busy_timeout(5000)"}})
+	base, err := registeredSQLiteDriver()
+	if err != nil {
+		return nil, err
+	}
+	db := sql.OpenDB(leaseConnector{&leaseDriver{Driver: base, dsn: "file:" + path + "?_pragma=busy_timeout(5000)"}})
 	db.SetMaxOpenConns(1)
 	// Brand-new databases opt into incremental auto_vacuum before any table is
 	// created, so later pruning can reclaim dead pages without a full VACUUM.

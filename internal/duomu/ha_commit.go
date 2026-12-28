@@ -2,17 +2,29 @@ package duomu
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"modernc.org/sqlite"
 )
 
+// Resolve the registered driver once without opening a physical connection.
+// Separate sqlite.Driver instances do not inherit package-level SQL functions.
+var registeredSQLiteDriver = sync.OnceValues(func() (driver.Driver, error) {
+	pool, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	return pool.Driver(), pool.Close()
+})
+
 // Each herd.db pool owns its fence. SQLite calls the hooks with its writer
 // lock held, so they must never take haManager.mu (config saves hold it).
 type leaseDriver struct {
-	sqlite.Driver
+	driver.Driver
 	dsn   string
 	lease atomic.Pointer[commitLease]
 }

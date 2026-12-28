@@ -134,6 +134,7 @@ func TestTimerAddTopicCLIAndPersistence(t *testing.T) {
 
 func TestRecurringTopicListsPausedTimerAndReadsPastRuns(t *testing.T) {
 	sp := manualCloseTestSuper(t)
+	t.Cleanup(func() { waitRouterLaunch(t, sp) })
 	timer := &Timer{ID: "m1", Spec: "daily 09:00", Thread: mainThread, Topic: "每日简报", Enabled: true}
 	sp.mu.Lock()
 	sp.st.Timers = []*Timer{
