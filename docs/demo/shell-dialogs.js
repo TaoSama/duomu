@@ -136,14 +136,27 @@
   </form>
 </dialog>
 
-<dialog class="sheet" id="launch">
+<dialog class="sheet" id="launch" aria-labelledby="launch-title">
   <form method="dialog" id="launch-form">
     <header class="sheet-head">
       <h3 id="launch-title" data-i18n="launch.title">新建</h3>
-      <button class="icon-btn" value="cancel" formnovalidate data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button type="button" class="icon-btn" value="cancel" formnovalidate data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body">
       <p class="sheet-note muted" id="launch-note" data-i18n="launch.note">想让 Duomu 拆解并派活？直接在「和 Duomu 对话」里说就行。这里是手动启动一个独立的 agent，或开一个终端。</p>
+      <div class="field locked-dir-field" id="l-locked-dir-field" hidden>
+        <div class="locked-dir-bar" id="l-locked-dir-bar">
+          <svg class="locked-dir-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          <div class="locked-dir-info">
+            <div class="locked-dir-top">
+              <strong id="l-locked-dir-name"></strong>
+              <span class="proj-machine" id="l-locked-dir-machine" hidden></span>
+            </div>
+            <div class="locked-dir-path" id="l-locked-dir-path"></div>
+          </div>
+          <button type="button" class="btn ghost small locked-dir-edit" id="l-locked-dir-edit" aria-expanded="false" data-i18n="launch.editDir">修改</button>
+        </div>
+      </div>
       <div class="field">
         <label data-i18n="launch.type">类型</label>
         <div class="kinds" id="kinds">
@@ -170,7 +183,7 @@
         <input id="l-name" pattern="[a-z][a-z0-9_\\-]{0,31}" data-i18n-placeholder="launch.namePlaceholder" placeholder="不填就用会话自己的标题" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
         <small class="muted" data-i18n="launch.nameHint">想用命令行或让 Duomu 按名字找它时再起，小写字母开头，可含数字、- 和 _</small>
       </div>
-      <div class="field">
+      <div class="field" id="l-cwd-field">
         <label for="l-cwd" data-i18n="launch.cwd">目录</label>
         <div class="dir">
           <input id="l-cwd" class="mono" value="~" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
@@ -186,8 +199,8 @@
       <p class="form-error" id="launch-error"></p>
     </div>
     <footer class="sheet-foot">
-      <button class="btn" value="cancel" formnovalidate data-i18n="common.cancel">取消</button>
-      <button class="btn primary" id="launch-go" value="go" data-i18n="common.start">启动</button>
+      <button type="button" class="btn" value="cancel" formnovalidate data-i18n="common.cancel">取消</button>
+      <button type="submit" class="btn primary" id="launch-go" value="go" data-i18n="common.start">启动</button>
     </footer>
   </form>
 </dialog>

@@ -278,9 +278,12 @@ duomuApp.register(function* (shared) {
     const by = new Map();
     for (const r of rows) {
       const path = repoOf(r.projectPath || r.projectDir || r.cwd), label = (0, shared.projectLabelOf)(r), key = (0, shared.rowProjectKey)(r);
-      if (!by.has(key)) by.set(key, { key, machine: r.machine, label, baseLabel: label, paths: new Set(), project: true, rows: [], rootRows: [], derivedRows: [], last: 0 });
+      if (!by.has(key)) by.set(key, { key, machine: r.machine, label, baseLabel: label, rootPath: path || "", paths: new Set(), project: true, rows: [], rootRows: [], derivedRows: [], last: 0 });
       const g = by.get(key);
-      if (path) g.paths.add((0, shared.tilde)(path));
+      if (path) {
+        if (!g.rootPath) g.rootPath = path;
+        g.paths.add((0, shared.tilde)(path));
+      }
       g.rows.push(r); g.last = Math.max(g.last, r.human || 0);
     }
     const displayLabels = shared.projectDisplayLabels?.(allProjectRows) || new Map();

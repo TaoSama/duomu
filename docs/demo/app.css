@@ -348,8 +348,8 @@ a { color: inherit; }
   outline: none; box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 10%, transparent);
 }
 .icon-btn {
-  display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: calc(8px * var(--round));
-  border: 0; background: transparent; color: var(--t-secondary); flex: none;
+  display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: calc(8px * var(--round));
+  border: 0; background: transparent; box-shadow: none; filter: none; text-shadow: none; color: var(--t-secondary); flex: none;
 }
 .icon-btn:hover, .icon-btn.on { background: var(--bg-3); color: var(--fg); }
 .visually-hidden:where(:not(:focus-within, :active)) {

@@ -534,13 +534,42 @@ a.url:hover { text-decoration-color: currentColor; }
 .kind-card.missing { opacity: .45; cursor: not-allowed; }
 .kind-card.missing small { font-family: var(--sans); }
 .kind-card:has(input:checked) { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
+.kind-card:has(input:focus-visible) { box-shadow: inset 0 0 0 1px var(--fg), 0 0 0 2.5px color-mix(in srgb, var(--fg) 10%, transparent); }
 .kind-card:hover { background: var(--bg-2); }
+/* Pre-filled Target Directory Bar inside #launch when opened from a project [+]. */
+.locked-dir-field { padding-bottom: 4px; }
+.locked-dir-bar {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 8px 10px; border: var(--bw) solid var(--line);
+  border-radius: calc(10px * var(--round)); background: var(--bg-2);
+}
+.locked-dir-ico { width: 15px; height: 15px; color: var(--t-icon); flex: none; }
+.locked-dir-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.locked-dir-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.locked-dir-top strong {
+  font-size: var(--fs-meta); font-weight: var(--fw-strong);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.locked-dir-top .proj-machine { margin-left: 0; }
+.locked-dir-path {
+  font-family: var(--mono); font-size: var(--fs-tiny); color: var(--t-meta);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.locked-dir-edit { flex: none; height: 28px; padding: 0 9px; font-size: var(--fs-small); }
 .dir { display: flex; align-items: center; gap: 6px; }
-.dir .icon-btn { border: var(--bw) solid var(--line-2); background: var(--bg); }
+.dir .icon-btn { border: var(--bw) solid var(--line-2); background: var(--bg); box-shadow: none; }
 .dir .icon-btn:hover { border-color: var(--fg-4); background: var(--bg-2); }
 .recent { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .recent button { border: var(--bw) solid var(--line); background: var(--bg-2); border-radius: 999px; padding: 3px 10px; font: var(--fs-small) var(--mono); color: var(--t-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent button:hover { border-color: var(--line-2); color: var(--fg); }
+.recent button.on { border-color: var(--fg-3); color: var(--fg); background: var(--bg-3); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
+  #launch .locked-dir-edit { min-height: 44px; height: auto; padding: 0 12px; }
+  #launch .dir .icon-btn { width: 44px; height: 44px; }
+  #launch .recent button { min-height: 44px; padding: 8px 12px; }
+  #launch .dirs li { min-height: 44px; display: flex; align-items: center; }
+  #launch .sheet-foot .btn { flex: 1; height: 44px; min-height: 44px; }
+}
 .dirs { list-style: none; margin: 8px 0 0; padding: 4px; max-height: 172px; overflow: auto; border: var(--bw) solid var(--line); border-radius: calc(8px * var(--round)); }
 .dirs:empty { display: none; }
 .dirs li { padding: 6px 10px; border-radius: calc(7px * var(--round)); cursor: pointer; font: var(--fs-meta) var(--mono); color: var(--t-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -583,6 +612,7 @@ a.url:hover { text-decoration-color: currentColor; }
   background: var(--fg); color: var(--bg); box-shadow: var(--shadow);
   pointer-events: auto; animation: rise .2s ease-out;
 }
+.toast:not(.has-act) { pointer-events: none; }
 .toast.has-act { padding-block: 2px; }
 .toast-msg { flex: 1; min-width: 0; padding: 10px 0; text-align: left; }
 .toast-act {

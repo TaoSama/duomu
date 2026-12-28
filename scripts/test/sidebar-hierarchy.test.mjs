@@ -129,7 +129,7 @@ test("load-more and the git line start where row text does, on a foldable too", 
   const compact = readWeb("app-compact-layout.css");
   // The compact layout insets 6px, draws a 20px glyph and leaves 6px.
   assert.match(compact, /\.side \.session-git \{ inset-inline-start: 32px; \}/);
-  for (const [file, rule] of [["app-sidebar-projects.css", /\.proj-act-btn\.on \{ color: var\(--pin-accent\); \}/], ["app-session-states.css", /\.row-act\.pin-act\.on \{ color: var\(--pin-accent\); \}/]]) {
+  for (const [file, rule] of [["app-sidebar-projects.css", /\.proj-pin-flag \{[^}]*color: var\(--pin-accent\);/], ["app-session-states.css", /\.row-act\.pin-act\.on \{ color: var\(--pin-accent\); \}/]]) {
     assert.match(readWeb(file), rule, `${file}: a pinned pin uses the pinned accent`);
   }
 });

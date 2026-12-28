@@ -154,26 +154,33 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
       const [width, , mobile] = size;
       const { context, page } = await openDemo(browser, size);
       await view(page, "all");
-      await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-pin]").click());
+      await page.evaluate(() => {
+        document.querySelector("#side-groups .proj-act-btn[data-proj-more]").click();
+        document.querySelector(".proj-more-pop [data-more-pin]").click();
+      });
       await page.waitForTimeout(150);
       const m = await page.evaluate(() => {
         const r = (el) => el.getBoundingClientRect();
         const pinned = document.querySelector('#side-groups > .group[data-fold="status:pinned"]');
-        const on = pinned.querySelector(".proj-act-btn[data-proj-pin].on"), off = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .proj-act-btn[data-proj-pin]:not(.on)");
+        const pinFlag = pinned.querySelector(".proj-pin-flag");
+        const plainFlag = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .proj-pin-flag");
         const proj = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) > summary");
         const projRight = r(proj).right - parseFloat(getComputedStyle(proj).paddingRight);
         const filters = document.querySelector(".side-filter-row");
         const lastFilter = [...filters.children].filter((el) => !el.hidden).pop();
         const searchLast = [...document.querySelector(".side-search-row").children].filter((el) => el.checkVisibility()).pop();
         const acts = proj.querySelector(".proj-acts");
-        const order = [...acts.children].filter((el) => getComputedStyle(el).display !== "none").sort((a, b) => r(a).left - r(b).left).map((el) => (el.dataset.projPin !== undefined ? "pin" : "archive"));
+        const order = [...acts.children].filter((el) => getComputedStyle(el).display !== "none").sort((a, b) => r(a).left - r(b).left).map((el) => (el.dataset.projAdd !== undefined ? "add" : "more"));
         const machine = document.querySelector("#side-groups .proj-machine");
         const vm = document.querySelector("#side-view button.vm:not(.on)");
         return {
           hasProjects: pinned.classList.contains("has-projects"),
           rule: getComputedStyle(pinned).borderBottomWidth,
           emptyList: !!pinned.querySelector(":scope > ul.list:empty"),
-          pinColors: [getComputedStyle(on).color, getComputedStyle(off).color],
+          hasPinFlag: Boolean(pinFlag),
+          hasPlainFlag: Boolean(plainFlag),
+          pinFlagColor: pinFlag ? getComputedStyle(pinFlag).color : "",
+          iconColor: getComputedStyle(proj.querySelector(".proj-act-btn[data-proj-more]")).color,
           projRight: Math.round(projRight), filterRight: Math.round(r(lastFilter).right), searchRight: Math.round(r(searchLast).right),
           order, machineWeight: getComputedStyle(machine).fontWeight, vmWeight: vm ? getComputedStyle(vm).fontWeight : "400",
         };
@@ -182,10 +189,12 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
       assert.equal(m.hasProjects, true, `${tag}: 置顶 holds the pinned project`);
       assert.equal(m.rule, "1px", `${tag}: and closes with a rule`);
       assert.equal(m.emptyList, false, `${tag}: no empty list inside 置顶`);
-      assert.notEqual(m.pinColors[0], m.pinColors[1], `${tag}: a pinned project's pin reads apart from an unpinned one`);
+      assert.equal(m.hasPinFlag, true, `${tag}: a pinned project shows its inline pin indicator`);
+      assert.equal(m.hasPlainFlag, false, `${tag}: an unpinned project has no inline pin indicator`);
+      assert.notEqual(m.pinFlagColor, m.iconColor, `${tag}: the inline pin indicator reads apart from action icons`);
       assert.equal(m.filterRight, m.projRight, `${tag}: the filter row ends where the group heads do`);
       assert.equal(m.searchRight, m.projRight, `${tag}: so does the search row`);
-      if (mobile) assert.deepEqual(m.order, ["archive", "pin"], `${tag}: the pin holds the far right, as on desktop`);
+      assert.deepEqual(m.order, ["add", "more"], `${tag}: [+] sits left of [···] on both desktop and mobile`);
       assert.equal(m.machineWeight, "500", `${tag}: the project's computer tag is medium weight`);
       assert.equal(m.vmWeight, "400", `${tag}: an unpicked computer in the filter stays regular`);
 
@@ -220,16 +229,34 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
     for (const size of [...SIZES, [820, 1180, true]]) {
       const { context, page } = await openDemo(browser, size);
       await view(page, "all");
-      await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-pin]").click());
+      await page.evaluate(() => {
+        document.querySelector("#side-groups .proj-act-btn[data-proj-more]").click();
+        document.querySelector(".proj-more-pop [data-more-pin]").click();
+      });
       await page.waitForTimeout(150);
       if (!size[2]) {
-        // On the default 300px desktop sidebar the pinned project's computer tag
-        // shows whole at rest (hover and focus add the archive button).
+        // On the default 300px desktop sidebar with permanent [+] [···] actions
+        // and the inline pin indicator, the pinned project's computer tag keeps
+        // a readable width and never collapses or overlaps the actions.
         await page.evaluate(() => document.activeElement?.blur());
         await page.mouse.move(size[0] - 2, size[1] - 2);
-        const cut = await page.evaluate(() => [...document.querySelectorAll('#side-groups > .group[data-fold="status:pinned"] .proj-machine, #side-groups > .group[data-fold="status:pinned"] .proj-machine *')]
-          .filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent));
-        assert.deepEqual(cut, [], `${size[0]}: the pinned project's computer tag is not cut short`);
+        const tagMetrics = await page.evaluate(() => [...document.querySelectorAll('#side-groups > .group[data-fold="status:pinned"] > .group.proj > summary')].map((s) => {
+          const pm = s.querySelector(".proj-machine");
+          const name = pm?.querySelector(".pm-name");
+          const acts = s.querySelector(".proj-acts");
+          const pmr = pm?.getBoundingClientRect();
+          const ar = acts?.getBoundingClientRect();
+          return {
+            width: pmr ? Math.round(pmr.width) : 0,
+            nameWidth: name ? Math.round(name.getBoundingClientRect().width) : 0,
+            overlapsActs: Boolean(pmr && ar && pmr.right > ar.left + 0.5),
+          };
+        }));
+        assert.ok(tagMetrics.length >= 1, `${size[0]}: pinned project renders`);
+        for (const tm of tagMetrics) {
+          assert.ok(tm.width >= 46 && tm.nameWidth >= 22, `${size[0]}: pinned project's computer tag stays readable (${JSON.stringify(tm)})`);
+          assert.equal(tm.overlapsActs, false, `${size[0]}: pinned project's computer tag never overlaps [+] [···]`);
+        }
       }
       await page.evaluate(() => document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .srow .pin-act:not(.on)").click());
       await page.waitForTimeout(150);
@@ -269,7 +296,7 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
           const proj = pinned.querySelector(":scope > .group.proj > summary");
           const row = pinned.querySelector(":scope > ul > li .item");
           const slot = [...row.querySelectorAll(".item-end > .row-slot")].pop();
-          const pin = proj.querySelector(".proj-act-btn.on");
+          const more = proj.querySelector(".proj-act-btn[data-proj-more]");
           // The plain sidebar icon size, so the column's wider box never scales the folder.
           const probe = document.createElementNS("http://www.w3.org/2000/svg", "svg");
           probe.setAttribute("class", "gico");
@@ -279,7 +306,7 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
           const folder = proj.querySelector("h2 > .gico");
           return { step, folds, lists, ends, icons, texts, counts, direct, projects, rails, base, folderH: r(folder).height,
             folderInk: ink(folder), markInk: ink(row.querySelector(".glyph > svg")),
-            pinMid: r(pin).left + r(pin).width / 2, slotMid: r(slot).left + r(slot).width / 2 };
+            moreMid: r(more).left + r(more).width / 2, slotMid: r(slot).left + r(slot).width / 2 };
         });
         const tag = `${size[0]} ${v}`;
         assert.equal(new Set(m.icons).size, 1, `${tag}: every section head icon shares one column (${m.icons})`);
@@ -300,7 +327,7 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
         assert.ok(Math.abs(center(m.folderInk) - center(m.markInk)) <= 0.5, `${tag}: the folder centers on an agent mark (${m.folderInk} / ${m.markInk})`);
         assert.ok(m.folderInk[1] - m.folderInk[0] <= m.markInk[1] - m.markInk[0], `${tag}: the folder is not scaled up to an agent mark (${m.folderInk} / ${m.markInk})`);
         // The compact layout moves a row's status under its glyph, so only the others share a right column.
-        if (size[0] !== 820) assert.ok(Math.abs(m.pinMid - m.slotMid) <= 0.5, `${tag}: a pinned project's pin centers over the rows' status (${m.pinMid} / ${m.slotMid})`);
+        if (size[0] !== 820) assert.ok(Math.abs(m.moreMid - m.slotMid) <= 0.5, `${tag}: a project's rightmost action centers over the rows' status (${m.moreMid} / ${m.slotMid})`);
         assert.ok(m.rails.every((c) => c === "none"), `${tag}: unread rows have no rail`);
       }
       await context.close();

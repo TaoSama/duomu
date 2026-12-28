@@ -377,7 +377,7 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  const SIDE_FOCUS_ATTRS = [["data-row-act", "data-row"], "data-row", "data-rowmenu", "data-lifecycle-more", "data-proj-pin", "data-proj-archive", "data-leader-tree"];
+  const SIDE_FOCUS_ATTRS = [["data-row-act", "data-row"], "data-row", "data-rowmenu", "data-lifecycle-more", "data-proj-add", "data-proj-more", "data-proj-pin", "data-proj-archive", "data-leader-tree"];
 
   function migrateSessionPrOpen(oldLi, newLi) {
     const oldPr = oldLi?.querySelector?.("details.session-prs[open]");

@@ -4056,10 +4056,19 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const warning = typeof window !== "undefined" && typeof window.__demoHandoverWarning === "string" ? window.__demoHandoverWarning : "";
       return json({ pane_id: pane, workspace_id: pane.split(":")[0], ...(warning ? { warning } : {}) });
     }
-    if (p === "/api/agents" && method === "POST") {
-      const n = agents.length + 10, pane = `w${n}:p1${body.machine ? "@" + body.machine : ""}`;
+    if ((p === "/api/agents" || p === "/api/agents/launch") && method === "POST") {
+      const n = agents.length + shells.length + 10;
+      const machine = body.machine || "";
+      const pane = `w${n}:p1${machine ? "@" + machine : ""}`;
+      const cwd = (body.cwd || "~/code").replace(/^~/, machine ? "/Users/alex" : "/home/alex");
+      if (body.kind === "shell") {
+        const baseName = cwd.split("/").filter(Boolean).pop() || "shell";
+        shells.push({ pane_id: pane, workspace_id: pane.split(":")[0], workspace_label: `${baseName}-shell`, name: `${baseName}-shell`, kind: "", status: "shell", cwd, title: "", is_agent: false, machine });
+        pushAll();
+        return json({ pane_id: pane, workspace_id: pane.split(":")[0] });
+      }
       const kind = body.kind === "antigravity" ? "agy" : body.kind;
-      agents.push(agent({ pane_id: pane, workspace_id: pane.split(":")[0], name: body.name || `${kind}-${n}`, kind, status: body.prompt ? "working" : "idle", cwd: (body.cwd || "~/code").replace(/^~/, body.machine ? "/Users/alex" : "/home/alex"), run: [body.model || "", body.effort || ""] }));
+      agents.push(agent({ pane_id: pane, workspace_id: pane.split(":")[0], machine, name: body.name || `${kind}-${n}`, kind, status: body.prompt ? "working" : "idle", cwd, run: [body.model || "", body.effort || ""] }));
       chats[pane] = [];
       if (body.prompt) promptPane(pane, body.prompt); else pushAll();
       return json({ pane_id: pane, workspace_id: pane.split(":")[0] });

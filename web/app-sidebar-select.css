@@ -32,7 +32,7 @@
 /* a cached row is a still picture: no spinning or turning status dot */
 .item[data-offline-cache] .dot, .item[data-offline-cache] .dot::after { animation: none; }
 .group.proj[data-machine-offline] > summary .gname { color: var(--t-meta); }
-.group.proj[data-machine-offline] .proj-act-btn[data-proj-archive] { cursor: not-allowed; }
+.group.proj[data-machine-offline] .proj-act-btn:is([data-proj-archive], [data-proj-add]) { cursor: not-allowed; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .ssb-head .btn { height: 44px; }

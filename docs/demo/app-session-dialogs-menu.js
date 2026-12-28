@@ -116,6 +116,7 @@ duomuApp.register(function* (shared) {
     if ((0, shared.offlineReadOnly)(row)) return;
     (0, shared.closePick)();
     (0, shared.closeAttach)();
+    shared.closeProjMore?.();
     ctxRow = row;
     ctxPop.setAttribute("aria-label", globalThis.DuomuI18n?.t("ctx.menuLabel") ?? "会话操作菜单");
     const unread = !!row.mark?.unread || (row.src === "pane" && row.status === "done");
