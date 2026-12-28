@@ -408,7 +408,7 @@ func indexSearchDocsIfGen(db *sql.DB, expectedGen uint64, docs []searchDoc) erro
 	return tx.Commit()
 }
 
-func applyPendingSearchDocsTx(db *sql.DB, expectedGen uint64, docs []searchDoc, stale []string, reconcileTopics, reconcileFiles map[string]bool) (map[string]string, error) {
+func applyPendingSearchDocsTx(db *sql.DB, expectedGen uint64, docs []searchDoc, stale []string, reconcileTopics, reconcileFiles map[string]bool, projects *searchProjectResolver) (map[string]string, error) {
 	if db == nil {
 		return nil, nil
 	}
@@ -434,7 +434,7 @@ func applyPendingSearchDocsTx(db *sql.DB, expectedGen uint64, docs []searchDoc, 
 			return nil, err
 		}
 	}
-	reconciled, err := reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles, nil)
+	reconciled, err := reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles, nil, projects)
 	if err != nil {
 		return nil, err
 	}
@@ -847,7 +847,21 @@ func (snap searchStateSnapshot) needsProjectHistory(existing map[string]string) 
 	}
 	for i := range snap.entries {
 		e := &snap.entries[i]
-		if needs(e.Topic, "entry:"+e.ID) {
+		docID := "entry:" + e.ID
+		if !searchEntryIndexable(e) {
+			if existing[docID] != "" {
+				if len(entryFilePaths(e)) > 0 {
+					return true
+				}
+				if key := topicDocID(e.Topic); key != "" {
+					if cfg := snap.configs[key]; cfg == nil || cfg.Project == "" {
+						return true
+					}
+				}
+			}
+			continue
+		}
+		if needs(e.Topic, docID) {
 			return true
 		}
 	}
@@ -1083,7 +1097,7 @@ func (sp *Super) syncPendingSearchDocs() {
 		if hook := sp.searchSyncBeforeWrite; hook != nil {
 			hook()
 		}
-		reconciled, err := applyPendingSearchDocsTx(sp.db, gen, docs, stale, reconcileTopics, reconcileFiles)
+		reconciled, err := applyPendingSearchDocsTx(sp.db, gen, docs, stale, reconcileTopics, reconcileFiles, &snap.projects)
 		if errors.Is(err, errSearchStaleSnapshot) {
 			continue
 		}
@@ -1129,6 +1143,7 @@ func (sp *Super) refreshEntrySearchDoc(id string) {
 			cp = &v
 		}
 		pinned := sp.pinnedSetLocked()
+		configs := maps.Clone(sp.projectScopes)
 		projects := sp.snapshotSearchProjectResolverLocked()
 		sp.mu.Unlock()
 		if cp == nil {
@@ -1136,6 +1151,16 @@ func (sp *Super) refreshEntrySearchDoc(id string) {
 		}
 		if cp == nil || !searchEntryIndexable(cp) {
 			return
+		}
+		if key := topicDocID(cp.Topic); key != "" {
+			if cfg := configs[key]; cfg == nil || cfg.Project == "" {
+				var err error
+				projects, err = sp.completeSearchProjectResolver(sp.db, configs, projects)
+				if err != nil {
+					log.Printf("search: refresh %s project resolver: %v", id, err)
+					return
+				}
+			}
 		}
 		doc := searchDocForEntry(cp, pinned)
 		if doc.DocID == "" {
@@ -1641,13 +1666,27 @@ func (sp *Super) buildBackfillProjectResolver() (searchProjectResolver, error) {
 }
 
 func (sp *Super) completeSearchProjectResolver(db rowQuerier, configs map[string]*ProjectScopeConfig, r searchProjectResolver) (searchProjectResolver, error) {
+	return completeSearchProjectResolverQuery(db, configs, r, sp.searchStopped)
+}
+
+func completeSearchProjectResolverQuery(db rowQuerier, configs map[string]*ProjectScopeConfig, r searchProjectResolver, stopped func() bool) (searchProjectResolver, error) {
 	explicit := map[string]string{}
 	for _, c := range configs {
 		if c != nil && c.Kind == "topic" && c.Project != "" {
 			explicit[strings.ToLower(c.Name)] = c.Project
 		}
 	}
-	observed := r.observedProjects
+	observed := make(map[string]map[string]string, len(r.observedProjects))
+	for t, projs := range r.observedProjects {
+		if explicit[t] != "" {
+			continue
+		}
+		cp := make(map[string]string, len(projs))
+		for k, v := range projs {
+			cp[k] = v
+		}
+		observed[t] = cp
+	}
 	observe := func(topic, cwd string) {
 		t := strings.ToLower(cleanTopic(topic))
 		if t == "" || explicit[t] != "" {
@@ -1665,10 +1704,10 @@ func (sp *Super) completeSearchProjectResolver(db rowQuerier, configs map[string
 		m[strings.ToLower(p)] = p
 	}
 	for _, q := range []string{
-		`SELECT DISTINCT COALESCE(json_extract(data,'$.topic'),''), COALESCE(json_extract(data,'$.cwd'),'') FROM entries WHERE COALESCE(json_extract(data,'$.removed'), 0) = 0 AND COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != ''`,
-		`SELECT DISTINCT COALESCE(json_extract(data,'$.topic'),''), COALESCE(json_extract(data,'$.cwd'),'') FROM workers WHERE COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != ''`,
+		`SELECT DISTINCT CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') ELSE '' END, CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.cwd'),'') ELSE '' END FROM entries WHERE CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.removed'), 0) = 0 AND COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`,
+		`SELECT DISTINCT CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') ELSE '' END, CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.cwd'),'') ELSE '' END FROM workers WHERE CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != '' ELSE 0 END`,
 	} {
-		if sp.searchStopped() {
+		if stopped != nil && stopped() {
 			return searchProjectResolver{}, errSearchBackfillStopped
 		}
 		rows, err := db.Query(q)
@@ -1689,7 +1728,10 @@ func (sp *Super) completeSearchProjectResolver(db rowQuerier, configs map[string
 		}
 		rows.Close()
 	}
-	out := searchProjectResolver{topicToProject: map[string]string{}}
+	out := searchProjectResolver{
+		topicToProject:   map[string]string{},
+		observedProjects: observed,
+	}
 	for t, projs := range observed {
 		if len(projs) == 1 {
 			for _, p := range projs {

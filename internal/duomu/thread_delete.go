@@ -253,7 +253,15 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	if err := removeDeletedWorkerLinks(tx, workers, affectedTopics); err != nil {
 		return result, err
 	}
-	reconciledSearch, err := reconcileDeletedSearchDocsTx(tx, affectedTopics, affectedFiles, nil)
+	var projResolver *searchProjectResolver
+	if len(affectedTopics) > 0 || len(affectedFiles) > 0 {
+		r, err := loadSearchProjectResolverTx(tx, nil)
+		if err != nil {
+			return result, err
+		}
+		projResolver = &r
+	}
+	reconciledSearch, err := reconcileDeletedSearchDocsTx(tx, affectedTopics, affectedFiles, nil, projResolver)
 	if err != nil {
 		return result, err
 	}

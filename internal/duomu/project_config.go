@@ -848,32 +848,107 @@ func (r searchProjectResolver) resolveEntity(cwd, topic string) string {
 	return topicProj
 }
 
-func loadSearchProjectResolverTx(ex sqlExecer, st *State) searchProjectResolver {
+type sqlQueryExecer interface {
+	sqlExecer
+	rowQuerier
+}
+
+func loadProjectScopeConfigsTx(ex sqlExecer) (map[string]*ProjectScopeConfig, error) {
 	configs := map[string]*ProjectScopeConfig{}
-	if ex != nil {
-		var raw string
-		if err := ex.QueryRow(`SELECT v FROM kv WHERE k=?`, projectScopeConfigsKVKey).Scan(&raw); err == nil && raw != "" {
-			var list []ProjectScopeConfig
-			if json.Unmarshal([]byte(raw), &list) == nil {
-				for i := range list {
-					c := list[i]
-					if key, kind, name, ok := parseProjectScopeKey(c.Key, c.Kind, c.Name); ok {
-						cp := c
-						cp.Key = key
-						cp.Kind = kind
-						cp.Name = name
-						if cp.Kind == "project" {
-							cp.Project = name
-						} else {
-							cp.Project = normalizeProjectName(cp.Project)
-						}
-						configs[key] = &cp
-					}
-				}
+	if ex == nil {
+		return configs, nil
+	}
+	var raw string
+	err := ex.QueryRow(`SELECT v FROM kv WHERE k=?`, projectScopeConfigsKVKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return configs, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return configs, nil
+	}
+	var list []*ProjectScopeConfig
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		var asMap map[string]*ProjectScopeConfig
+		if err2 := json.Unmarshal([]byte(raw), &asMap); err2 != nil {
+			return nil, err
+		}
+		for _, c := range asMap {
+			list = append(list, c)
+		}
+	}
+	for _, c := range list {
+		if c == nil {
+			continue
+		}
+		if key, kind, name, ok := parseProjectScopeKey(c.Key, c.Kind, c.Name); ok {
+			cp := cloneProjectScopeConfig(c)
+			cp.Key = key
+			cp.Kind = kind
+			cp.Name = name
+			if cp.Kind == "project" {
+				cp.Project = name
+			} else {
+				cp.Project = normalizeProjectName(cp.Project)
+			}
+			configs[key] = cp
+		}
+	}
+	return configs, nil
+}
+
+func stateNeedsProjectHistory(st *State, configs map[string]*ProjectScopeConfig, affectedTopics ...map[string]bool) bool {
+	if st == nil {
+		return true
+	}
+	unbound := func(topic string) bool {
+		key := topicDocID(topic)
+		if key == "" {
+			return false
+		}
+		cfg := configs[key]
+		return cfg == nil || cfg.Project == ""
+	}
+	for _, topics := range affectedTopics {
+		for topic := range topics {
+			if unbound(topic) {
+				return true
 			}
 		}
 	}
-	return buildSearchProjectResolver(st, configs)
+	for _, w := range st.Workers {
+		if w != nil && unbound(w.Topic) {
+			return true
+		}
+	}
+	for _, e := range st.Entries {
+		if e == nil {
+			continue
+		}
+		if unbound(e.Topic) {
+			return true
+		}
+		// A removed entry can reconcile a shared file whose surviving entry
+		// belongs to an unconfigured topic outside the in-memory window.
+		if e.Removed && len(entryFilePaths(e)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func loadSearchProjectResolverTx(ex sqlQueryExecer, st *State, affectedTopics ...map[string]bool) (searchProjectResolver, error) {
+	configs, err := loadProjectScopeConfigsTx(ex)
+	if err != nil {
+		return searchProjectResolver{}, err
+	}
+	r := buildSearchProjectResolver(st, configs)
+	if ex != nil && stateNeedsProjectHistory(st, configs, affectedTopics...) {
+		return completeSearchProjectResolverQuery(ex, configs, r, nil)
+	}
+	return r, nil
 }
 
 func (sp *Super) snapshotSearchProjectResolverLocked() searchProjectResolver {

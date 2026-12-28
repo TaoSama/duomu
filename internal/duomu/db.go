@@ -1497,44 +1497,64 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			}
 		}
 	}
-	projResolver := loadSearchProjectResolverTx(tx, st)
-	for _, d := range searchDocsForTopics(st) {
-		p := projResolver.forTopic(d.Title)
-		if d.Project != p {
-			d.Project = p
-			d = d.withHash()
-		}
-		indexDoc(d)
-	}
 	for _, t := range st.Triggers {
 		if err == nil && delta.writes("triggers", t.ID) {
 			err = writeTrigger(tx, t)
 		}
 	}
 	for _, th := range st.Threads {
-		if err == nil {
-			if delta.writes("threads", th.ID) {
-				err = writeThread(tx, th)
-			}
-			indexDoc(delta.searchDoc("threads", th.ID, func() searchDoc { return searchDocForThread(th) }))
+		if err == nil && delta.writes("threads", th.ID) {
+			err = writeThread(tx, th)
 		}
 	}
 	extSubs := externalSubscribedWorkers(st)
 	var writtenExcluded []string
 	for _, w := range st.Workers {
-		if err == nil {
-			if delta.writes("workers", w.Name) {
-				err = writeWorker(tx, w)
-				if err == nil && (workerInherentlySearchExcluded(w) || extSubs[w.Name]) {
-					keys := workerSearchSessionKeys(w)
-					if !workerInherentlySearchExcluded(w) && len(keys) > 0 {
-						err = writeSearchExcludedSessionKeysTx(tx, keys, time.Now().UnixMilli())
-					}
-					if err == nil && len(keys) > 0 {
-						writtenExcluded = append(writtenExcluded, keys...)
-					}
+		if err == nil && delta.writes("workers", w.Name) {
+			err = writeWorker(tx, w)
+			if err == nil && (workerInherentlySearchExcluded(w) || extSubs[w.Name]) {
+				keys := workerSearchSessionKeys(w)
+				if !workerInherentlySearchExcluded(w) && len(keys) > 0 {
+					err = writeSearchExcludedSessionKeysTx(tx, keys, time.Now().UnixMilli())
+				}
+				if err == nil && len(keys) > 0 {
+					writtenExcluded = append(writtenExcluded, keys...)
 				}
 			}
+		}
+	}
+	for key, wt := range st.ManagedWorktrees {
+		if err == nil && delta.writes("managed_worktrees", key) {
+			err = writeManagedWorktree(tx, wt)
+		}
+	}
+	for _, e := range st.Entries {
+		if err == nil && delta.writes("entries", e.ID) {
+			err = writeEntry(tx, e)
+		}
+	}
+
+	var projResolver searchProjectResolver
+	if err == nil {
+		projResolver, err = loadSearchProjectResolverTx(tx, st)
+	}
+	if err == nil {
+		for _, d := range searchDocsForTopics(st) {
+			p := projResolver.forTopic(d.Title)
+			if d.Project != p {
+				d.Project = p
+				d = d.withHash()
+			}
+			indexDoc(d)
+		}
+	}
+	for _, th := range st.Threads {
+		if err == nil {
+			indexDoc(delta.searchDoc("threads", th.ID, func() searchDoc { return searchDocForThread(th) }))
+		}
+	}
+	for _, w := range st.Workers {
+		if err == nil {
 			wd := delta.searchDoc("workers", w.Name, func() searchDoc { return searchDocForWorker(w) })
 			if wd.DocID != "" {
 				p := projResolver.forWorker(w)
@@ -1546,11 +1566,6 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			indexDoc(wd)
 		}
 	}
-	for key, wt := range st.ManagedWorktrees {
-		if err == nil && delta.writes("managed_worktrees", key) {
-			err = writeManagedWorktree(tx, wt)
-		}
-	}
 	latestFiles := map[string]searchDoc{}
 	reconcileTopics := map[string]bool{}
 	reconcileFiles := map[string]bool{}
@@ -1559,41 +1574,36 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	// values instead of scanning every entry.
 	reconcileTopicRaw := []string{}
 	for _, e := range st.Entries {
-		if err == nil {
+		if err == nil && e.ID != "" {
 			write := delta.writes("entries", e.ID)
-			if write {
-				err = writeEntry(tx, e)
-			}
-			if err == nil && e.ID != "" {
-				if searchEntryIndexable(e) {
-					proj := projResolver.forEntry(e)
-					ed := delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) })
-					if ed.DocID != "" && ed.Project != proj {
-						ed.Project = proj
-						ed = ed.withHash()
+			if searchEntryIndexable(e) {
+				proj := projResolver.forEntry(e)
+				ed := delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) })
+				if ed.DocID != "" && ed.Project != proj {
+					ed.Project = proj
+					ed = ed.withHash()
+				}
+				indexDoc(ed)
+				for _, fd := range delta.entryFiles(e) {
+					if fd.Project != proj {
+						fd.Project = proj
+						fd = fd.withHash()
 					}
-					indexDoc(ed)
-					for _, fd := range delta.entryFiles(e) {
-						if fd.Project != proj {
-							fd.Project = proj
-							fd = fd.withHash()
-						}
-						if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
-							latestFiles[fd.DocID] = fd
-						}
+					if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
+						latestFiles[fd.DocID] = fd
 					}
-				} else if e.Removed && (write || searchHashes["entry:"+e.ID] != "") && dropDoc("entry:"+e.ID) {
-					// A removed entry stays in the in-memory working set until
-					// pruned. Only the flush that actually deletes its search
-					// doc may trigger aggregate reconciliation; later flushes
-					// have nothing to reconcile and must not rescan history.
-					if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
-						reconcileTopics[key] = true
-						reconcileTopicRaw = append(reconcileTopicRaw, e.Topic)
-					}
-					for _, p := range entryFilePaths(e) {
-						reconcileFiles[p] = true
-					}
+				}
+			} else if e.Removed && (write || searchHashes["entry:"+e.ID] != "") && dropDoc("entry:"+e.ID) {
+				// A removed entry stays in the in-memory working set until
+				// pruned. Only the flush that actually deletes its search
+				// doc may trigger aggregate reconciliation; later flushes
+				// have nothing to reconcile and must not rescan history.
+				if key := strings.ToLower(cleanTopic(e.Topic)); key != "" {
+					reconcileTopics[key] = true
+					reconcileTopicRaw = append(reconcileTopicRaw, e.Topic)
+				}
+				for _, p := range entryFilePaths(e) {
+					reconcileFiles[p] = true
 				}
 			}
 		}
@@ -1603,7 +1613,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	}
 	if err == nil && (len(reconcileTopics) > 0 || len(reconcileFiles) > 0) {
 		var reconciled map[string]string
-		reconciled, err = reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles, reconcileTopicRaw)
+		reconciled, err = reconcileDeletedSearchDocsTx(tx, reconcileTopics, reconcileFiles, reconcileTopicRaw, &projResolver)
 		if err == nil && searchHashes != nil {
 			for id, h := range reconciled {
 				if h == "" {

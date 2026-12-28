@@ -286,6 +286,11 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 		delete(sp.pinnedCache, id)
 		delete(sp.heldCache, id)
 		delete(sp.searchHashes, "entry:"+id)
+		if next := nextEntries[id]; next != nil {
+			for _, p := range entryFilePaths(next) {
+				delete(sp.searchHashes, "file:"+p)
+			}
+		}
 	}
 	for name := range plan.workers {
 		delete(sp.searchHashes, "worker:"+name)
@@ -313,6 +318,8 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revision int) (map[string]*Entry, error) {
 	pinned := sp.pinnedSetLocked()
 	nextEntries := make(map[string]*Entry, len(plan.entries))
+	nextWorkers := make(map[string]*Worker, len(plan.workers))
+	affectedFiles := map[string]bool{}
 	newRow := false
 
 	for id, change := range plan.entries {
@@ -346,10 +353,8 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 			newRow = true
 		}
 		nextEntries[id] = next
-		if searchEntryIndexable(next) {
-			if err := upsertSearchDoc(tx, searchDocForEntry(next, pinned)); err != nil {
-				return nil, err
-			}
+		for _, p := range entryFilePaths(next) {
+			affectedFiles[p] = true
 		}
 	}
 
@@ -380,9 +385,7 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 			}
 			newRow = true
 		}
-		if err := upsertSearchDoc(tx, searchDocForWorker(next)); err != nil {
-			return nil, err
-		}
+		nextWorkers[name] = next
 	}
 
 	for id, change := range plan.timers {
@@ -414,6 +417,61 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 		newRow = true
 	}
 
+	postState := &State{
+		Entries: make([]*Entry, 0, len(sp.st.Entries)),
+		Workers: make(map[string]*Worker, len(sp.st.Workers)),
+	}
+	for _, e := range sp.st.Entries {
+		if e == nil {
+			continue
+		}
+		if next := nextEntries[e.ID]; next != nil {
+			postState.Entries = append(postState.Entries, next)
+		} else {
+			postState.Entries = append(postState.Entries, e)
+		}
+	}
+	for name, w := range sp.st.Workers {
+		if w == nil {
+			continue
+		}
+		if next := nextWorkers[name]; next != nil {
+			postState.Workers[name] = next
+		} else {
+			postState.Workers[name] = w
+		}
+	}
+	projResolver, err := loadSearchProjectResolverTx(tx, postState, plan.affected)
+	if err != nil {
+		return nil, err
+	}
+	for _, next := range nextEntries {
+		if searchEntryIndexable(next) {
+			doc := searchDocForEntry(next, pinned)
+			if doc.DocID != "" {
+				if proj := projResolver.forEntry(next); doc.Project != proj {
+					doc.Project = proj
+					doc = doc.withHash()
+				}
+				if err := upsertSearchDoc(tx, doc); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	for _, next := range nextWorkers {
+		doc := searchDocForWorker(next)
+		if doc.DocID != "" {
+			if proj := projResolver.forWorker(next); doc.Project != proj {
+				doc.Project = proj
+				doc = doc.withHash()
+			}
+			if err := upsertSearchDoc(tx, doc); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if newRow {
 		if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 			return nil, err
@@ -423,7 +481,7 @@ func (sp *Super) writeTopicChangesTx(tx *sql.Tx, to string, plan topicPlan, revi
 		ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.Itoa(revision)); err != nil {
 		return nil, err
 	}
-	if _, err := reconcileDeletedSearchDocsTx(tx, plan.affected, nil, nil); err != nil {
+	if _, err := reconcileDeletedSearchDocsTx(tx, plan.affected, affectedFiles, nil, &projResolver); err != nil {
 		return nil, err
 	}
 	return nextEntries, nil
