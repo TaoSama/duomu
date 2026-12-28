@@ -373,6 +373,7 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	sp.mu.Unlock()
 	if d != nil && d.reason == "nightly" {
 		sp.maybeRunNightlyDBMaintenance(sp.now())
+		sp.maybeRunNightlyUploadsGC(ctx, sp.now())
 	}
 	sp.ensureRouter(ctx)
 }

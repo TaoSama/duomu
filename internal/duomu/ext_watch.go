@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -748,6 +751,11 @@ type watchSemanticDispatch struct {
 	hook  IngressSemanticHook
 	rule  ExtWatchRule
 	event IngressEvent
+	// ephemeralUploads lists hub uploads materialized solely for this semantic
+	// batch (e.g. inline blobs when no legacy/deterministic trigger kept them).
+	// They are removed once every rule in the batch finishes without persisting
+	// the event's attachments.
+	ephemeralUploads []string
 }
 
 type ingressEvalResult struct {
@@ -2364,7 +2372,7 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 		semCh := sp.semanticSem
 		imgSemCh := sp.semanticImgSem
 		sp.mu.Unlock()
-		runOne := func(d watchSemanticDispatch) bool {
+		runOne := func(d watchSemanticDispatch) (claimedReply bool, attachmentsKept bool) {
 			// Acquire the tighter image semaphore before the general semaphore so
 			// image-bearing evaluations are capped at <=2 and can never starve
 			// text-only rules out of the remaining general slots.
@@ -2383,7 +2391,8 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 		// Reply/draft semantic rules for the same message evaluate sequentially
 		// in specificity order so specific scenario rules always preempt broad
 		// fallback rules and short-circuit without calling lower-priority models.
-		runBatch := func(items []watchSemanticDispatch) {
+		runBatch := func(items []watchSemanticDispatch, ephemeral []string) {
+			cleanup := newSemanticBatchMediaCleanup(sp.uploadsRootDir(), ephemeral, len(items))
 			var replyItems, otherItems []watchSemanticDispatch
 			for _, item := range items {
 				if isWatchReplySemanticRule(&item.rule) {
@@ -2395,7 +2404,9 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 			for _, item := range otherItems {
 				go func(d watchSemanticDispatch) {
 					defer sp.semanticWg.Done()
-					runOne(d)
+					kept := false
+					defer func() { cleanup.finish(kept) }()
+					_, kept = runOne(d)
 				}(item)
 			}
 			if len(replyItems) == 0 {
@@ -2411,17 +2422,31 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 						sp.recordWatchSemanticOutcome(d.rule.ID, d.event.MsgKey, watchVerdictSkip,
 							watchReplyDedupSummary(*winner), 0, d.event, sp.now())
 						sp.finishSelfMentionTakeover(d.event.MsgKey, true)
+						cleanup.finish(false)
 						sp.semanticWg.Done()
 						continue
 					}
-					claimed := runOne(d)
-					sp.semanticWg.Done()
+					claimed := false
+					func() {
+						defer sp.semanticWg.Done()
+						kept := false
+						defer func() { cleanup.finish(kept) }()
+						claimed, kept = runOne(d)
+					}()
 					if claimed {
 						w := d.rule
 						winner = &w
 					}
 				}
 			}(replyItems)
+		}
+		var baseEphemeral []string
+		for _, item := range sem {
+			for _, p := range item.ephemeralUploads {
+				if p != "" && !slices.Contains(baseEphemeral, p) {
+					baseEphemeral = append(baseEphemeral, p)
+				}
+			}
 		}
 		needsSemanticMedia := false
 		if sem[0].event.Channel == larkxID && len(sem[0].event.MediaRefs) > 0 {
@@ -2436,11 +2461,24 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 		if needsSemanticMedia {
 			// Resolve lazy Feishu attachments once asynchronously off the
 			// channel.receive hot path, then fan out to every matched rule.
-			go func(items []watchSemanticDispatch) {
+			go func(items []watchSemanticDispatch, preEphemeral []string) {
 				shared := items[0].event
+				prevImages := len(shared.Images)
+				prevFiles := len(shared.Files)
 				ctx, cancel := context.WithTimeout(context.Background(), larkMediaFetchTimeout)
 				sp.resolveIngressEventMediaForSemantic(ctx, &shared)
 				cancel()
+				ephemeral := slices.Clone(preEphemeral)
+				for _, p := range shared.Images[prevImages:] {
+					if p != "" && !slices.Contains(ephemeral, p) {
+						ephemeral = append(ephemeral, p)
+					}
+				}
+				for _, p := range shared.Files[prevFiles:] {
+					if p != "" && !slices.Contains(ephemeral, p) {
+						ephemeral = append(ephemeral, p)
+					}
+				}
 				imgCache := &smallModelImageCache{}
 				for i := range items {
 					items[i].event.Images = slices.Clone(shared.Images)
@@ -2452,16 +2490,104 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 					items[i].event.nodeImageRefs = slices.Clone(shared.nodeImageRefs)
 					items[i].event.smallModelImages = imgCache
 				}
-				runBatch(items)
-			}(sem)
+				runBatch(items, ephemeral)
+			}(sem, baseEphemeral)
 		} else {
 			imgCache := &smallModelImageCache{}
 			for i := range sem {
 				sem[i].event.smallModelImages = imgCache
 			}
-			runBatch(sem)
+			runBatch(sem, baseEphemeral)
 		}
 	}
+}
+
+// semanticBatchMediaCleanup tracks hub uploads created specifically for one
+// semantic watch evaluation batch. Once every rule in the batch finishes, any
+// unpersisted temporary uploads are removed immediately so skipped/discarded
+// messages never leak into hub uploads/.
+type semanticBatchMediaCleanup struct {
+	uploadsDir string
+	ephemeral  []string
+	remaining  atomic.Int32
+	persisted  atomic.Bool
+}
+
+func newSemanticBatchMediaCleanup(uploadsDir string, ephemeral []string, total int) *semanticBatchMediaCleanup {
+	c := &semanticBatchMediaCleanup{
+		uploadsDir: uploadsDir,
+		ephemeral:  ephemeral,
+	}
+	c.remaining.Store(int32(total))
+	return c
+}
+
+func (c *semanticBatchMediaCleanup) finish(kept bool) {
+	if kept {
+		c.persisted.Store(true)
+	}
+	if c.remaining.Add(-1) != 0 {
+		return
+	}
+	if c.persisted.Load() || len(c.ephemeral) == 0 {
+		return
+	}
+	for _, p := range c.ephemeral {
+		removeEphemeralUpload(c.uploadsDir, p)
+	}
+}
+
+// removeEphemeralUpload deletes p only when it is a regular file strictly
+// inside uploadsDir (never following symlinks or escaping the uploads root).
+func removeEphemeralUpload(uploadsDir, p string) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		return
+	}
+	if uploadsDir == "" {
+		uploadsDir = filepath.Join(collieDir(), "uploads")
+	}
+	if !pathStrictlyInsideDir(uploadsDir, p) {
+		return
+	}
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		log.Printf("watch semantic cleanup: remove %s: %v", filepath.Base(p), err)
+	}
+}
+
+func pathStrictlyInsideDir(rootDir, filePath string) bool {
+	if rootDir == "" || filePath == "" {
+		return false
+	}
+	rootAbs, err := filepath.Abs(rootDir)
+	if err != nil {
+		return false
+	}
+	base, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		base = filepath.Clean(rootAbs)
+	}
+	parentAbs, err := filepath.Abs(filepath.Dir(filePath))
+	if err != nil {
+		return false
+	}
+	parentReal, err := filepath.EvalSymlinks(parentAbs)
+	if err != nil {
+		return false
+	}
+	resolved := filepath.Join(parentReal, filepath.Base(filePath))
+	rel, err := filepath.Rel(base, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
 }
 
 // heldSelfMentionKey is the idempotency key of the durable held legacy wake for
@@ -2700,8 +2826,10 @@ func (sp *Super) recoverHeldSelfMentionTriggers() {
 
 // rule is the snapshot the hook evaluated; a verdict for a rule whose execution
 // policy changed meanwhile is dropped rather than run under the new policy.
-// Returns true when a v7 semantic reply/draft rule claimed ev.MsgKey.
-func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, result IngressSemanticResult, hookErr error) (claimedReply bool) {
+// Returns (claimedReply, attachmentsKept) where claimedReply is true when a v7
+// semantic reply/draft rule claimed ev.MsgKey and attachmentsKept is true when
+// this decision durably persisted ev.Images / ev.Files (trigger or watch batch).
+func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, result IngressSemanticResult, hookErr error) (claimedReply bool, attachmentsKept bool) {
 	ruleID := rule.ID
 	// Read extension settings and conversation existence before taking sp.mu:
 	// configure paths hold h.mu while writing SQLite and conversation writes
@@ -3024,6 +3152,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	var res ingressEvalResult
 	res.ruleUpdates = map[string]*ExtWatchRule{cp.ID: cp}
 	stagedThreads := map[string]*Thread{}
+	enqueuedBatch := false
 
 	switch verdict {
 	case watchActionNotify:
@@ -3083,6 +3212,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 					rollback()
 					return
 				}
+				enqueuedBatch = true
 				break
 			}
 			if cfg.isFixedReply() {
@@ -3207,6 +3337,9 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 		rollback()
 		return
 	}
+	if enqueuedBatch || len(res.triggers) > 0 {
+		attachmentsKept = true
+	}
 	// Commit succeeded: only now mirror the revoke into memory. A rollback above
 	// left the trigger held in both memory and disk, with the takeover absent, so
 	// the deferred coordination releases the legacy wake instead of dropping it.
@@ -3236,7 +3369,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 			sp.sendWatchReaction(*reaction)
 		}()
 	}
-	return claimedReply
+	return claimedReply, attachmentsKept
 }
 
 // fireWatchTimerTimeoutLocked atomically consumes a one-shot wake-on or

@@ -36,6 +36,11 @@ type Super struct {
 	dbMaintWG             sync.WaitGroup
 	lastDBMaint           time.Time
 	lastDBMaintLoaded     bool
+	uploadsGCRunning      atomic.Bool
+	uploadsGCWG           sync.WaitGroup
+	lastUploadsGC         time.Time
+	lastUploadsGCLoaded   bool
+	startedAt             time.Time
 	shutdownDeadline      time.Time
 	searchBackfillOnce    sync.Once
 	searchBackfillDone    chan struct{}
@@ -310,6 +315,8 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		return nil, fmt.Errorf("initialize state save versions: %w", err)
 	}
 	sp.loadLastDBMaint()
+	sp.loadLastUploadsGC()
+	sp.startedAt = sp.now()
 	if sp.mainRead, err = loadMainChatRead(db); err != nil {
 		return nil, fmt.Errorf("load main chat read cursor: %w", err)
 	}
@@ -889,6 +896,11 @@ func (sp *Super) Run(ctx context.Context) {
 					log.Printf("db maintenance still running after %s shutdown wait; exiting without waiting", rem.Round(time.Millisecond))
 				}
 			}
+			if rem := time.Until(deadline); rem > 0 {
+				if !sp.waitUploadsGCWithTimeout(rem) {
+					log.Printf("uploads gc still running after %s shutdown wait; exiting without waiting", rem.Round(time.Millisecond))
+				}
+			}
 			if !waitWithTimeout(time.Until(deadline), sp.notifications.wg.Wait) {
 				log.Printf("notification shutdown exceeded budget")
 			}
@@ -905,6 +917,7 @@ func (sp *Super) Run(ctx context.Context) {
 			now := sp.now()
 			sp.maybeCheckpointWAL(now)
 			sp.maybeRunScheduledDBMaintenance(now)
+			sp.maybeRunScheduledUploadsGC(ctx, now)
 		case <-activityPrune.C:
 			if err := sp.pruneActivityLogs(sp.now()); err != nil {
 				log.Printf("activity log retention: %v", err)

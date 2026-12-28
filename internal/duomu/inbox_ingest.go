@@ -373,6 +373,11 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	sp.applySelfReplyCancelLocked(selfCancel)
 	watchWake, watchNotify, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)
+	if !keptTrigger && !keptWatchTrigger && len(watchSem) > 0 && len(savedUploads) > 0 {
+		// Inline attachments were materialized only for async semantic rules;
+		// hand ownership to the semantic batch so all-skip cleans them up.
+		watchSem[0].ephemeralUploads = slices.Clone(savedUploads)
+	}
 	return c, t, nil
 }
 

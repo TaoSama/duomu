@@ -419,6 +419,7 @@ func isRouterControlPlaneRoute(r *http.Request) bool {
 		p == "/api/super/stop" ||
 		p == "/api/super/settings" ||
 		p == "/api/super/dream" ||
+		p == "/api/super/uploads/gc" ||
 		p == threadDeletePath ||
 		strings.HasPrefix(p, "/api/super/router/") ||
 		strings.HasPrefix(p, "/api/super/watches"):

@@ -70,7 +70,8 @@ const serveUsageHeader = "usage: duomu [serve] [flags]          run the hub\n" +
 	"       duomu reply|say|spawn|send|report|subscribe|stop|answer|show|context|list|search|task|timer|watch|thread|hook|ext|wb|kb|worktree|command-family|ledger|help …\n" +
 	"       duomu topic ls|mv|set …                 list, merge, or reclassify topics (use duomu topic --help)\n" +
 	"       duomu command-family ls|rm <lark-cli:<family>>  list/revoke granted lark-cli command families\n" +
-	"       duomu outbox-gc --instance ID --legacy-writers-stopped  reclaim an ended worker's empty outbox offline\n\n"
+	"       duomu outbox-gc --instance ID --legacy-writers-stopped  reclaim an ended worker's empty outbox offline\n" +
+	"       duomu uploads-gc [--dry-run | --apply] [--grace 24h] [--max-bytes 2GiB] [--local] [--json]  estimate or reclaim unreferenced/over-cap hub uploads\n\n"
 
 func serve() {
 	home, _ := os.UserHomeDir()
