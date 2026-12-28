@@ -18,18 +18,22 @@ import (
 )
 
 type larkxProgressMock struct {
-	mu            sync.Mutex
-	sends         []extproto.Send
-	edits         []extproto.ActionsDo
-	recalls       []extproto.InboxLarkActionRequest
-	sendErr       error
-	sendErrKind   string
-	editErr       error
-	recallErr     error
-	sendBlock     chan struct{}
-	sendBlockKind string
-	sendStarted   chan struct{}
-	seq           atomic.Int64
+	mu               sync.Mutex
+	sends            []extproto.Send
+	sendStatusChecks []extproto.SendStatusRequest
+	edits            []extproto.ActionsDo
+	recalls          []extproto.InboxLarkActionRequest
+	recallChecks     []extproto.InboxLarkActionRequest
+	sendErr          error
+	sendErrKind      string
+	sendStatusFn     func(ref string) (extproto.SendStatusResult, error)
+	editErr          error
+	recallErr        error
+	recallStatusFn   func(req extproto.InboxLarkActionRequest) (extproto.InboxLarkActionResult, error)
+	sendBlock        chan struct{}
+	sendBlockKind    string
+	sendStarted      chan struct{}
+	seq              atomic.Int64
 }
 
 func newLarkxProgressFixture(t *testing.T) (*Super, *extHost, *extproto.Peer, *larkxProgressMock) {
@@ -84,6 +88,19 @@ func newLarkxProgressFixtureWithHerdr(t *testing.T) (*Super, *extHost, *extproto
 			}
 			id := mock.seq.Add(1)
 			return extproto.SendResult{MessageID: "7000" + strings.Repeat("0", 4) + string(rune('0'+id))}, nil
+		case extproto.MChannelSendStatus:
+			var req extproto.SendStatusRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			mock.mu.Lock()
+			mock.sendStatusChecks = append(mock.sendStatusChecks, req)
+			fn := mock.sendStatusFn
+			mock.mu.Unlock()
+			if fn != nil {
+				return fn(req.Ref)
+			}
+			return extproto.SendStatusResult{State: extproto.SendStatusNotFound}, nil
 		case extproto.MActionsDo:
 			var act extproto.ActionsDo
 			if err := json.Unmarshal(raw, &act); err != nil {
@@ -101,6 +118,16 @@ func newLarkxProgressFixtureWithHerdr(t *testing.T) (*Super, *extHost, *extproto
 			var req extproto.InboxLarkActionRequest
 			if err := json.Unmarshal(raw, &req); err != nil {
 				return nil, err
+			}
+			if req.Action == "recall_status" || req.Action == "read_message" {
+				mock.mu.Lock()
+				mock.recallChecks = append(mock.recallChecks, req)
+				fn := mock.recallStatusFn
+				mock.mu.Unlock()
+				if fn != nil {
+					return fn(req)
+				}
+				return extproto.InboxLarkActionResult{RecallStatus: "present"}, nil
 			}
 			mock.mu.Lock()
 			mock.recalls = append(mock.recalls, req)
@@ -1217,4 +1244,527 @@ func TestAutoProgressQueriesUsePartialIndex(t *testing.T) {
 	checkPlan("sentAutoProgressOuts",
 		`SELECT data FROM ext_outbox WHERE `+sentAutoProgressLookupWhere+` ORDER BY at`,
 		"larkx:oc_1", "t1", extproto.DeliverySent)
+}
+
+func openLarkxProgressFixtureOnDir(t *testing.T, dir string, mock *larkxProgressMock) (*Super, *extHost, *extproto.Peer, func()) {
+	t.Helper()
+	fh := newFakeHerdr(t)
+	herdr := newHerdr("", "test", dir)
+	herdr.local.conn.dial = fh.dial
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatalf("openDB(%s): %v", dir, err)
+	}
+	st, err := loadState(db)
+	if err != nil {
+		db.Close()
+		t.Fatalf("loadState: %v", err)
+	}
+	srv := &Server{herdr: herdr, home: dir}
+	sp := &Super{
+		s: srv, db: db, dir: dir, bin: "duomu", st: st,
+		subs: map[chan struct{}]bool{}, routerWakeCh: make(chan struct{}, 1), routerDebounceDisabled: true,
+		lastScreen: map[string]screenMark{}, transcripts: map[string]*transcript{}, noAgent: map[string]time.Time{},
+		unanswered: map[string]time.Time{},
+	}
+	h := newExtHost(srv, sp, dir)
+	srv.ext = h
+
+	a, b := net.Pipe()
+	m := fakeManifest(larkxID, "receive")
+	m.Defaults.Conversations = "off"
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox, capSendImages, capSendFiles)
+	set := ExtSetting{ID: larkxID, Enabled: true, Chosen: true}
+	r := &extRun{h: h, man: m, set: set, proc: extProcState{State: extRunning}}
+	r.peer = extproto.NewPeer(a, a, "h", r.handle, nil)
+	remote := extproto.NewPeer(b, b, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MChannelSend:
+			var s extproto.Send
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return nil, err
+			}
+			mock.mu.Lock()
+			mock.sends = append(mock.sends, s)
+			sErr := mock.sendErr
+			mock.mu.Unlock()
+			if sErr != nil {
+				return nil, sErr
+			}
+			id := mock.seq.Add(1)
+			return extproto.SendResult{MessageID: "7100000" + string(rune('0'+id))}, nil
+		case extproto.MChannelSendStatus:
+			var req extproto.SendStatusRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			mock.mu.Lock()
+			mock.sendStatusChecks = append(mock.sendStatusChecks, req)
+			fn := mock.sendStatusFn
+			mock.mu.Unlock()
+			if fn != nil {
+				return fn(req.Ref)
+			}
+			return extproto.SendStatusResult{State: extproto.SendStatusNotFound}, nil
+		case extproto.MInboxLarkAction:
+			var req extproto.InboxLarkActionRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			if req.Action == "recall_status" || req.Action == "read_message" {
+				mock.mu.Lock()
+				mock.recallChecks = append(mock.recallChecks, req)
+				fn := mock.recallStatusFn
+				mock.mu.Unlock()
+				if fn != nil {
+					return fn(req)
+				}
+				return extproto.InboxLarkActionResult{RecallStatus: "present"}, nil
+			}
+			mock.mu.Lock()
+			mock.recalls = append(mock.recalls, req)
+			err := mock.recallErr
+			mock.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			return extproto.InboxLarkActionResult{}, nil
+		default:
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+	}, nil)
+	h.cat[larkxID], h.sets[larkxID], h.runs[larkxID] = m, set, r
+	ctx, cancel := context.WithCancel(t.Context())
+	go r.peer.Serve(ctx)
+	go remote.Serve(ctx)
+	closeFn := func() {
+		cancel()
+		a.Close()
+		b.Close()
+		db.Close()
+	}
+	return sp, h, remote, closeFn
+}
+
+// Regression for R3 1/3: legacy DB migration with 1 sent + 1 pending duplicate
+// must never resend the demoted pending duplicate, preserves history, and runs
+// read-only ref receipt verification to recall any duplicate that did go out.
+func TestMigrateLegacyPendingDuplicateAutoProgressNeverResendsAndRecallsIfSent(t *testing.T) {
+	seedLegacyDB := func(t *testing.T, dir string) {
+		t.Helper()
+		dbPath := filepath.Join(dir, "herd.db")
+		rawDB, err := sql.Open("sqlite", "file:"+dbPath)
+		if err != nil {
+			t.Fatalf("open raw sqlite: %v", err)
+		}
+		// Seed a legacy DB (including pre-R4 ext_progress_recalls without state/checks columns).
+		if _, err := rawDB.Exec(`
+			CREATE TABLE ext_convs (id TEXT PRIMARY KEY, ext TEXT NOT NULL, last_at INTEGER NOT NULL, data TEXT NOT NULL);
+			CREATE TABLE ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL);
+			CREATE TABLE ext_progress_recalls (conv TEXT NOT NULL, msg_id TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', trigger_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, PRIMARY KEY (conv, msg_id));
+		`); err != nil {
+			rawDB.Close()
+			t.Fatalf("create legacy tables: %v", err)
+		}
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		conv := InboxConv{ID: "larkx:oc_mig", Ext: larkxID, Chat: "oc_mig", Kind: chatGroup, Handler: handlerAgent}
+		cb, _ := json.Marshal(&conv)
+		if _, err := rawDB.Exec(`INSERT INTO ext_convs(id, ext, last_at, data) VALUES(?,?,?,?)`,
+			conv.ID, conv.Ext, now.Unix(), string(cb)); err != nil {
+			rawDB.Close()
+			t.Fatalf("insert conv: %v", err)
+		}
+		sentDup := OutboxItem{
+			Ref: "o_mig_sent", Conv: conv.ID, Kind: extproto.KindProgress, Trigger: "t_mig",
+			State: extproto.DeliverySent, MessageID: "om_mig_1", AutoProgress: true, Text: "处理中…", At: now,
+		}
+		pendDup := OutboxItem{
+			Ref: "o_mig_pend", Conv: conv.ID, Kind: extproto.KindProgress, Trigger: "t_mig",
+			State: outPending, AutoProgress: true, Text: "处理中…", At: now.Add(30 * time.Second),
+		}
+		for _, it := range []OutboxItem{sentDup, pendDup} {
+			b, _ := json.Marshal(&it)
+			if _, err := rawDB.Exec(`INSERT INTO ext_outbox(ref, conv, at, state, data) VALUES(?,?,?,?,?)`,
+				it.Ref, it.Conv, it.At.Unix(), it.State, string(b)); err != nil {
+				rawDB.Close()
+				t.Fatalf("insert %s: %v", it.Ref, err)
+			}
+		}
+		if err := rawDB.Close(); err != nil {
+			t.Fatalf("close raw sqlite: %v", err)
+		}
+	}
+
+	t.Run("unsent_pending_duplicate_stopped_and_never_sent", func(t *testing.T) {
+		dir := t.TempDir()
+		seedLegacyDB(t, dir)
+
+		mock := &larkxProgressMock{
+			sendStatusFn: func(ref string) (extproto.SendStatusResult, error) {
+				return extproto.SendStatusResult{State: extproto.SendStatusNotFound}, nil
+			},
+		}
+		_, h, _, close1 := openLarkxProgressFixtureOnDir(t, dir, mock)
+
+		// Immediately after migration: pending duplicate is no longer pending, history kept, receipt check persisted.
+		if p := h.store.out("o_mig_pend"); p == nil || p.State != extproto.DeliveryFailed || !p.LegacyDupProgress || p.AutoProgress {
+			close1()
+			t.Fatalf("migrated pending duplicate = %+v, want failed LegacyDupProgress", p)
+		}
+		if pending := h.store.pendingOutsFor(larkxID); len(pending) != 0 {
+			close1()
+			t.Fatalf("expected 0 pending sends after migration, got %+v", pending)
+		}
+		if checks := h.store.pendingProgressReceipts(); len(checks) != 1 || checks[0].Ref != "o_mig_pend" {
+			close1()
+			t.Fatalf("expected 1 receipt check for o_mig_pend, got %+v", checks)
+		}
+
+		// Run retrySends -> zero channel.send calls, read-only check clears receipt todo.
+		h.retrySends(h.runs[larkxID])
+		close1()
+
+		mock.mu.Lock()
+		sends, statusChecks, recalls := len(mock.sends), len(mock.sendStatusChecks), len(mock.recalls)
+		mock.mu.Unlock()
+		if sends != 0 {
+			t.Fatalf("demoted pending duplicate must never be sent, got %d channel.send calls", sends)
+		}
+		if statusChecks != 1 {
+			t.Fatalf("expected 1 read-only send_status check, got %d", statusChecks)
+		}
+		if recalls != 0 {
+			t.Fatalf("expected 0 recalls for unsent duplicate, got %d", recalls)
+		}
+
+		// Reopen SQLite from disk and verify durable state.
+		db2, err := openDB(filepath.Join(dir, "herd.db"))
+		if err != nil {
+			t.Fatalf("reopen db: %v", err)
+		}
+		defer db2.Close()
+		st2 := &extStore{db: db2}
+		if p := st2.out("o_mig_pend"); p == nil || p.State != extproto.DeliveryFailed || !p.LegacyDupProgress {
+			t.Fatalf("after reopen o_mig_pend = %+v, want preserved failed history", p)
+		}
+		if checks := st2.pendingProgressReceipts(); len(checks) != 0 {
+			t.Fatalf("after reopen expected 0 pending receipt checks, got %+v", checks)
+		}
+	})
+
+	t.Run("on_wire_pending_duplicate_recovered_readonly_and_recalled", func(t *testing.T) {
+		dir := t.TempDir()
+		seedLegacyDB(t, dir)
+
+		mock := &larkxProgressMock{
+			sendStatusFn: func(ref string) (extproto.SendStatusResult, error) {
+				if ref == "o_mig_pend" {
+					return extproto.SendStatusResult{State: extproto.DeliverySent, MessageID: "om_mig_2"}, nil
+				}
+				return extproto.SendStatusResult{State: extproto.SendStatusNotFound}, nil
+			},
+		}
+		_, h, _, close1 := openLarkxProgressFixtureOnDir(t, dir, mock)
+		h.retrySends(h.runs[larkxID])
+		close1()
+
+		mock.mu.Lock()
+		sends := len(mock.sends)
+		statusChecks := append([]extproto.SendStatusRequest(nil), mock.sendStatusChecks...)
+		recalls := append([]extproto.InboxLarkActionRequest(nil), mock.recalls...)
+		mock.mu.Unlock()
+		if sends != 0 {
+			t.Fatalf("expected 0 channel.send calls, got %d", sends)
+		}
+		if len(statusChecks) != 1 || statusChecks[0].Ref != "o_mig_pend" {
+			t.Fatalf("expected read-only send_status for o_mig_pend, got %+v", statusChecks)
+		}
+		if len(recalls) != 1 || recalls[0].MessageID != "om_mig_2" {
+			t.Fatalf("expected recovered duplicate om_mig_2 recalled, got %+v", recalls)
+		}
+
+		// Reopen SQLite from disk and verify recovered ID + recall completion survived restart.
+		db2, err := openDB(filepath.Join(dir, "herd.db"))
+		if err != nil {
+			t.Fatalf("reopen db: %v", err)
+		}
+		defer db2.Close()
+		st2 := &extStore{db: db2}
+		p := st2.out("o_mig_pend")
+		if p == nil || p.State != extproto.DeliverySent || p.MessageID != "om_mig_2" || !p.ProgressRecalled || !p.LegacyDupProgress {
+			t.Fatalf("after reopen o_mig_pend = %+v, want sent/recalled om_mig_2", p)
+		}
+		if rem := st2.pendingProgressReceipts(); len(rem) != 0 {
+			t.Fatalf("expected 0 receipt checks after reopen, got %+v", rem)
+		}
+		if rem := st2.pendingProgressRecalls(); len(rem) != 0 {
+			t.Fatalf("expected 0 recall todos after reopen, got %+v", rem)
+		}
+	})
+}
+
+// Regression for R3 2/3: uncertain recall must NOT mark ProgressRecalled=true
+// or drop the durable todo; after SQLite close & reopen, reconnect performs
+// bounded read-only recall_status verification without repeating action:"recall".
+func TestLarkxConvProgressUncertainRecallPersistsVerifyStateAndBoundsReadOnlyChecks(t *testing.T) {
+	t.Run("uncertain_then_reopen_readonly_verify_confirms_recalled_without_rewrite", func(t *testing.T) {
+		dir := t.TempDir()
+		mock1 := &larkxProgressMock{
+			recallErr: extproto.Errorf(extproto.ErrUncertain, "撤回结果不确定，请到飞书确认"),
+		}
+		_, h1, remote1, close1 := openLarkxProgressFixtureOnDir(t, dir, mock1)
+		botReceive(t, remote1, extproto.Message{ChatID: "51", ChatKind: chatGroup, ID: "seed"})
+		conv, _ := h1.store.conv(convID(larkxID, "51"))
+		now := time.Now()
+		prog := &OutboxItem{
+			Ref: "o_unc_1", Conv: conv.ID, Kind: extproto.KindProgress, Trigger: "t_unc_1",
+			State: extproto.DeliverySent, MessageID: "om_unc_1", AutoProgress: true, Text: "处理中…", At: now,
+		}
+		if err := h1.store.putOut(prog); err != nil {
+			close1()
+			t.Fatalf("putOut: %v", err)
+		}
+		h1.store.enqueueProgressRecall(conv.ID, prog.MessageID, prog.Ref, prog.Trigger, now)
+		h1.recallLarkProgress(conv.ID, prog.Ref, prog.MessageID)
+
+		// Must NOT mark ProgressRecalled=true, and must persist state='verify'.
+		if cur := h1.store.out(prog.Ref); cur == nil || cur.ProgressRecalled {
+			close1()
+			t.Fatalf("uncertain recall falsely marked ProgressRecalled=true: %+v", cur)
+		}
+		todos := h1.store.pendingProgressRecalls()
+		if len(todos) != 1 || todos[0].State != progressRecallStateVerify || todos[0].Checks != 0 {
+			close1()
+			t.Fatalf("expected 1 verify todo with checks=0, got %+v", todos)
+		}
+		close1()
+
+		// Reopen SQLite from disk into a fresh host (simulates hub + larkx restart).
+		checkCalls := 0
+		mock2 := &larkxProgressMock{
+			recallStatusFn: func(req extproto.InboxLarkActionRequest) (extproto.InboxLarkActionResult, error) {
+				checkCalls++
+				if checkCalls == 1 {
+					return extproto.InboxLarkActionResult{RecallStatus: "present"}, nil
+				}
+				return extproto.InboxLarkActionResult{RecallStatus: "recalled"}, nil
+			},
+		}
+		_, h2, _, close2 := openLarkxProgressFixtureOnDir(t, dir, mock2)
+
+		// First reconnect pass: read-only check returns present -> checks=1, still not recalled, zero writes.
+		h2.retrySends(h2.runs[larkxID])
+		if cur := h2.store.out(prog.Ref); cur == nil || cur.ProgressRecalled {
+			close2()
+			t.Fatalf("still-present verify must keep ProgressRecalled=false, got %+v", cur)
+		}
+		todos = h2.store.pendingProgressRecalls()
+		if len(todos) != 1 || todos[0].State != progressRecallStateVerify || todos[0].Checks != 1 {
+			close2()
+			t.Fatalf("expected verify todo with checks=1 after first present check, got %+v", todos)
+		}
+
+		// Second reconnect pass: read-only check confirms recalled -> marks ProgressRecalled=true & clears todo.
+		h2.retrySends(h2.runs[larkxID])
+		close2()
+
+		mock2.mu.Lock()
+		rewrites := len(mock2.recalls)
+		readonlyChecks := append([]extproto.InboxLarkActionRequest(nil), mock2.recallChecks...)
+		mock2.mu.Unlock()
+		if rewrites != 0 {
+			t.Fatalf("verify pass must NEVER re-issue action:recall, got %d writes", rewrites)
+		}
+		if len(readonlyChecks) != 2 || readonlyChecks[0].Action != "recall_status" || readonlyChecks[1].Action != "recall_status" {
+			t.Fatalf("expected 2 read-only recall_status checks, got %+v", readonlyChecks)
+		}
+
+		// Reopen SQLite a third time to verify confirmed recalled state persisted.
+		db3, err := openDB(filepath.Join(dir, "herd.db"))
+		if err != nil {
+			t.Fatalf("reopen db: %v", err)
+		}
+		defer db3.Close()
+		st3 := &extStore{db: db3}
+		if cur := st3.out(prog.Ref); cur == nil || !cur.ProgressRecalled {
+			t.Fatalf("expected confirmed ProgressRecalled=true after reopen, got %+v", cur)
+		}
+		if rem := st3.pendingProgressRecalls(); len(rem) != 0 {
+			t.Fatalf("expected 0 pending recalls after confirmation, got %+v", rem)
+		}
+	})
+
+	t.Run("uncertain_present_forever_stops_at_bound_without_marking_recalled", func(t *testing.T) {
+		dir := t.TempDir()
+		mock := &larkxProgressMock{
+			recallErr: extproto.Errorf(extproto.ErrUncertain, "撤回结果不确定"),
+			recallStatusFn: func(req extproto.InboxLarkActionRequest) (extproto.InboxLarkActionResult, error) {
+				return extproto.InboxLarkActionResult{RecallStatus: "present"}, nil
+			},
+		}
+		_, h, remote, close1 := openLarkxProgressFixtureOnDir(t, dir, mock)
+		botReceive(t, remote, extproto.Message{ChatID: "52", ChatKind: chatGroup, ID: "seed"})
+		conv, _ := h.store.conv(convID(larkxID, "52"))
+		now := time.Now()
+		prog := &OutboxItem{
+			Ref: "o_unc_bound", Conv: conv.ID, Kind: extproto.KindProgress, Trigger: "t_unc_bound",
+			State: extproto.DeliverySent, MessageID: "om_unc_bound", AutoProgress: true, Text: "处理中…", At: now,
+		}
+		if err := h.store.putOut(prog); err != nil {
+			close1()
+			t.Fatalf("putOut: %v", err)
+		}
+		h.store.enqueueProgressRecall(conv.ID, prog.MessageID, prog.Ref, prog.Trigger, now)
+		h.recallLarkProgress(conv.ID, prog.Ref, prog.MessageID)
+
+		// Run more ticks than progressRecallVerifyMax -> must stop at exactly progressRecallVerifyMax.
+		for i := 0; i < progressRecallVerifyMax+3; i++ {
+			h.retrySends(h.runs[larkxID])
+		}
+		close1()
+
+		mock.mu.Lock()
+		writes, checks := len(mock.recalls), len(mock.recallChecks)
+		mock.mu.Unlock()
+		if writes != 1 {
+			t.Fatalf("expected exactly 1 initial recall write, got %d", writes)
+		}
+		if checks != progressRecallVerifyMax {
+			t.Fatalf("expected bounded %d read-only recall_status checks, got %d", progressRecallVerifyMax, checks)
+		}
+
+		// Reopen SQLite: todo is cleared (bounded), and ProgressRecalled remains false.
+		db2, err := openDB(filepath.Join(dir, "herd.db"))
+		if err != nil {
+			t.Fatalf("reopen db: %v", err)
+		}
+		defer db2.Close()
+		st2 := &extStore{db: db2}
+		if cur := st2.out(prog.Ref); cur == nil || cur.ProgressRecalled {
+			t.Fatalf("expected ProgressRecalled=false when never confirmed recalled, got %+v", cur)
+		}
+		if rem := st2.pendingProgressRecalls(); len(rem) != 0 {
+			t.Fatalf("expected bounded todo cleared, got %+v", rem)
+		}
+	})
+}
+
+// Regression for R3 3/3: when placeholder ACK is lost (outbox still pending in
+// Hub while connector persisted ref->msg_id) and the turn ends before reconnect,
+// retrySends must query read-only channel.send_status BEFORE failing pending:
+// - if sent: fill message_id, atomically enqueue recall, and recall without resending;
+// - if not_found: terminate failed without sending or recalling.
+func TestLarkxConvProgressLostAckRecoveredReadOnlyAndRecalledAfterTurnEnds(t *testing.T) {
+	t.Run("lost_ack_recovered_and_recalled_across_sqlite_reopen", func(t *testing.T) {
+		dir := t.TempDir()
+		mock1 := &larkxProgressMock{}
+		sp1, h1, remote1, close1 := openLarkxProgressFixtureOnDir(t, dir, mock1)
+		botReceive(t, remote1, extproto.Message{ChatID: "61", ChatKind: chatGroup, ID: "seed"})
+		conv, _ := h1.store.conv(convID(larkxID, "61"))
+		now := time.Now()
+
+		// Simulate lost ACK: Hub persisted pending placeholder, then final answer already settled
+		// and turn is no longer active on any worker.
+		prog := &OutboxItem{
+			Ref: "o_lost_ack", Conv: conv.ID, Kind: extproto.KindProgress, Trigger: "t_lost_ack",
+			State: outPending, AutoProgress: true, Text: "处理中…", At: now,
+		}
+		ans := &OutboxItem{
+			Ref: "o_lost_ans", Conv: conv.ID, Kind: extproto.KindAnswer, Trigger: "t_lost_ack",
+			State: extproto.DeliverySent, MessageID: "om_ans_61", Text: "已完成。", At: now.Add(5 * time.Second),
+		}
+		if err := h1.store.putOut(prog); err != nil {
+			close1()
+			t.Fatalf("putOut prog: %v", err)
+		}
+		if err := h1.store.putOut(ans); err != nil {
+			close1()
+			t.Fatalf("putOut ans: %v", err)
+		}
+		_ = sp1
+		close1()
+
+		// Reopen SQLite from disk & reconnect connector that HAS ref->message_id in sent.json.
+		mock2 := &larkxProgressMock{
+			sendStatusFn: func(ref string) (extproto.SendStatusResult, error) {
+				if ref == "o_lost_ack" {
+					return extproto.SendStatusResult{State: extproto.DeliverySent, MessageID: "om_lost_61"}, nil
+				}
+				return extproto.SendStatusResult{State: extproto.SendStatusNotFound}, nil
+			},
+		}
+		_, h2, _, close2 := openLarkxProgressFixtureOnDir(t, dir, mock2)
+		h2.retrySends(h2.runs[larkxID])
+		close2()
+
+		mock2.mu.Lock()
+		sends := len(mock2.sends)
+		statusChecks := append([]extproto.SendStatusRequest(nil), mock2.sendStatusChecks...)
+		recalls := append([]extproto.InboxLarkActionRequest(nil), mock2.recalls...)
+		mock2.mu.Unlock()
+		if sends != 0 {
+			t.Fatalf("stale pending recovery must never call channel.send, got %d sends", sends)
+		}
+		if len(statusChecks) != 1 || statusChecks[0].Ref != "o_lost_ack" {
+			t.Fatalf("expected 1 read-only send_status for o_lost_ack, got %+v", statusChecks)
+		}
+		if len(recalls) != 1 || recalls[0].MessageID != "om_lost_61" {
+			t.Fatalf("expected recovered placeholder om_lost_61 recalled, got %+v", recalls)
+		}
+
+		// Reopen SQLite again to verify recovered ID + ProgressRecalled survived close & reopen.
+		db3, err := openDB(filepath.Join(dir, "herd.db"))
+		if err != nil {
+			t.Fatalf("reopen db: %v", err)
+		}
+		defer db3.Close()
+		st3 := &extStore{db: db3}
+		cur := st3.out("o_lost_ack")
+		if cur == nil || cur.State != extproto.DeliverySent || cur.MessageID != "om_lost_61" || !cur.ProgressRecalled {
+			t.Fatalf("after reopen o_lost_ack = %+v, want sent + om_lost_61 + ProgressRecalled", cur)
+		}
+		if rem := st3.pendingProgressRecalls(); len(rem) != 0 {
+			t.Fatalf("expected recall queue drained after reopen, got %+v", rem)
+		}
+	})
+
+	t.Run("stale_pending_confirmed_not_sent_terminates_without_sending", func(t *testing.T) {
+		dir := t.TempDir()
+		mock := &larkxProgressMock{
+			sendStatusFn: func(ref string) (extproto.SendStatusResult, error) {
+				return extproto.SendStatusResult{State: extproto.SendStatusNotFound}, nil
+			},
+		}
+		_, h, remote, close1 := openLarkxProgressFixtureOnDir(t, dir, mock)
+		botReceive(t, remote, extproto.Message{ChatID: "62", ChatKind: chatGroup, ID: "seed"})
+		conv, _ := h.store.conv(convID(larkxID, "62"))
+		now := time.Now()
+		prog := &OutboxItem{
+			Ref: "o_unsent_stale", Conv: conv.ID, Kind: extproto.KindProgress, Trigger: "t_unsent_stale",
+			State: outPending, AutoProgress: true, Text: "处理中…", At: now,
+		}
+		if err := h.store.putOut(prog); err != nil {
+			close1()
+			t.Fatalf("putOut: %v", err)
+		}
+		h.retrySends(h.runs[larkxID])
+		close1()
+
+		mock.mu.Lock()
+		sends, checks, recalls := len(mock.sends), len(mock.sendStatusChecks), len(mock.recalls)
+		mock.mu.Unlock()
+		if sends != 0 || recalls != 0 || checks != 1 {
+			t.Fatalf("got sends=%d checks=%d recalls=%d, want 0/1/0", sends, checks, recalls)
+		}
+
+		db2, err := openDB(filepath.Join(dir, "herd.db"))
+		if err != nil {
+			t.Fatalf("reopen db: %v", err)
+		}
+		defer db2.Close()
+		st2 := &extStore{db: db2}
+		if cur := st2.out("o_unsent_stale"); cur == nil || cur.State != extproto.DeliveryFailed {
+			t.Fatalf("expected failed stale pending after reopen, got %+v", cur)
+		}
+	})
 }

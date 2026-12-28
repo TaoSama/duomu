@@ -337,6 +337,7 @@ func (sp *Super) recordConvProgressOutbox(workerName, convID, trigger, ref strin
 	}
 	sp.mu.Unlock()
 	if recallMsgID != "" && sp.s != nil && sp.s.ext != nil {
+		sp.s.ext.store.enqueueProgressRecall(convID, recallMsgID, ref, trigger, sp.now())
 		go sp.s.ext.recallLarkProgress(convID, ref, recallMsgID)
 	}
 }

@@ -629,3 +629,75 @@ class Methods(unittest.TestCase):
         f.client = Client()
         self.assertEqual(f.user_name("u_me", "c"), "示例甲")
         self.assertEqual(f.dm_name("c", f.peer("c")), "示例甲（我）")
+
+
+class SendStatus(unittest.TestCase):
+    def _ext(self, folder, backend=None):
+        from main import Extension
+
+        ext = Extension()
+        ext.data = folder
+        ext.account = "example"
+        ext.lark = lark
+        ext.backend = backend
+        ext.sent = ext._read_sent()
+        return ext
+
+    def test_send_status_is_read_only_and_reports_persisted_receipts(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as folder:
+            f = lark.Feishu(U, "feishu", lambda d: None)
+            f.client = FakeClient(answer("7099"))
+            ext = self._ext(folder, f)
+
+            # 1. Unknown ref returns not_found without mutating sent.json or posting.
+            res = ext.handle("channel.send_status", {"ref": "ref_never_sent"})
+            self.assertEqual(res, {"state": "not_found"})
+            self.assertEqual(len(f.client.sent), 0)
+            self.assertNotIn("ref_never_sent", ext.sent)
+            self.assertFalse(os.path.exists(os.path.join(folder, "sent.json")))
+
+            # 2. Sent ref returns message_id both before and after reload from sent.json.
+            sent = ext.handle("channel.send", {"ref": "ref_sent_1", "chat": "42", "text": "处理中…"})
+            self.assertEqual(sent, {"message_id": "7099"})
+            self.assertEqual(len(f.client.sent), 1)
+
+            reloaded = self._ext(folder, f)
+            status = reloaded.handle("channel.send_status", {"ref": "ref_sent_1"})
+            self.assertEqual(status, {"state": "sent", "message_id": "7099"})
+            self.assertEqual(len(f.client.sent), 1)
+
+            # 3. Claimed-without-id ref (prior crash/uncertain) reports uncertain without re-posting.
+            import time as _time
+            reloaded._mark("ref_uncertain", {"at": _time.time()})
+            uncertain = reloaded.handle("channel.send_status", {"ref": "ref_uncertain"})
+            self.assertEqual(uncertain["state"], "uncertain")
+            self.assertEqual(len(f.client.sent), 1)
+
+            # 4. Actively in-flight send reports pending until post completes.
+            entered, release = threading.Event(), threading.Event()
+            orig_post = f.post
+
+            def blocking_post(*args, **kwargs):
+                entered.set()
+                self.assertTrue(release.wait(2))
+                return orig_post(*args, **kwargs)
+
+            f.post = blocking_post
+            out = {}
+
+            def run_send():
+                out["res"] = reloaded.handle("channel.send", {"ref": "ref_inflight", "chat": "42", "text": "in flight"})
+
+            t = threading.Thread(target=run_send)
+            t.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(reloaded.handle("channel.send_status", {"ref": "ref_inflight"}), {"state": "pending"})
+            finally:
+                release.set()
+            t.join(timeout=2)
+            self.assertEqual(out.get("res"), {"message_id": "7099"})
+            self.assertEqual(reloaded.handle("channel.send_status", {"ref": "ref_inflight"}),
+                             {"state": "sent", "message_id": "7099"})

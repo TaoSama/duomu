@@ -150,6 +150,11 @@ class Fake:
         chat, mid = params["chat_id"], params.get("message_id")
         action, thread = params["action"], params.get("thread_id")
         with self.lock:
+            if action == "recall_status":
+                msg = next((m for m in self.inbox if m["chat_id"] == chat and m["id"] == mid), None)
+                if not msg or (msg.get("view") or {}).get("kind") == "recalled":
+                    return {"recall_status": "recalled"}
+                return {"recall_status": "present"}
             msg = self._find(chat, mid) if mid else None
             root = self._find(chat, thread) if thread else None
             if root is not None and (root.get("thread_id") != thread or

@@ -59,6 +59,7 @@ class Extension(PendingMessages):
         self.shutting_down = False
         self.loaded = threading.Event()
         self.sent = {}
+        self._sending_refs = set()
         self.pending = {}
         self.pending_mu = threading.Lock()
         self.pending_db = None
@@ -92,6 +93,8 @@ class Extension(PendingMessages):
             return self.logout()
         if method == "channel.send":
             return self.send(params)
+        if method == "channel.send_status":
+            return self.send_status(params)
         if method == "connector.actions.do":
             import agent_actions
 
@@ -316,30 +319,55 @@ class Extension(PendingMessages):
         text, footer = p.get("text") or "", (p.get("footer") or "").strip()
         if footer and text.rstrip().endswith(footer):
             text = text.rstrip()[:-len(footer)].rstrip()
+        with self.mu:
+            self._sending_refs.add(ref)
         try:
-            link = p.get("link") or ""
-            if expected:
-                if images or files or footer or p.get("reply_to") or p.get("reply_mode"):
-                    raise lark.NotSent("以本人身份只支持直接发送文字")
-                mid = backend.post_bot_dm_text(expected, chat, text)
-            elif images or files or link:
-                mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "",
-                                   images=images, files=files, link=link)
-            else:
-                args = (chat, text, footer, p.get("reply_to") or "")
-                mid = backend.post(*args, p["reply_mode"]) if p.get("reply_mode") else backend.post(*args)
-        except lark.NotSent as e:
-            self._mark(ref, None)
-            raise peer.Error("cannot_send", str(e))
-        except lark.Unsure as e:
-            raise peer.Error("uncertain", str(e))
-        except Exception as e:
-            raise peer.Error("uncertain", "发送时出错，可能已经发出：%s" % e)
-        try:
-            self._mark(ref, {"at": time.time(), "id": mid})
-        except OSError as e:  # it went out: say so even if the record didn't stick
-            log.error("recording send %s: %s", ref, e)
-        return {"message_id": mid}
+            try:
+                link = p.get("link") or ""
+                if expected:
+                    if images or files or footer or p.get("reply_to") or p.get("reply_mode"):
+                        raise lark.NotSent("以本人身份只支持直接发送文字")
+                    mid = backend.post_bot_dm_text(expected, chat, text)
+                elif images or files or link:
+                    mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "",
+                                       images=images, files=files, link=link)
+                else:
+                    args = (chat, text, footer, p.get("reply_to") or "")
+                    mid = backend.post(*args, p["reply_mode"]) if p.get("reply_mode") else backend.post(*args)
+            except lark.NotSent as e:
+                self._mark(ref, None)
+                raise peer.Error("cannot_send", str(e))
+            except lark.Unsure as e:
+                raise peer.Error("uncertain", str(e))
+            except Exception as e:
+                raise peer.Error("uncertain", "发送时出错，可能已经发出：%s" % e)
+            try:
+                self._mark(ref, {"at": time.time(), "id": mid})
+            except OSError as e:  # it went out: say so even if the record didn't stick
+                log.error("recording send %s: %s", ref, e)
+            return {"message_id": mid}
+        finally:
+            with self.mu:
+                self._sending_refs.discard(ref)
+
+    def send_status(self, p):
+        """Strictly read-only receipt lookup for a prior send ref.
+
+        Never claims the ref, never mutates sent.json, and never posts a message.
+        """
+        ref = p.get("ref") or ""
+        if not ref:
+            raise peer.Error("invalid_params", "send_status needs ref")
+        with self.mu:
+            done = self.sent.get(ref)
+            in_flight = ref in self._sending_refs
+        if done and done.get("id"):
+            return {"state": "sent", "message_id": str(done["id"])}
+        if in_flight:
+            return {"state": "pending"}
+        if done:
+            return {"state": "uncertain", "reason": "这条上次发到一半，可能已经发出，不再重发"}
+        return {"state": "not_found"}
 
     def _backend(self):
         """The signed-in backend, or the error to answer."""

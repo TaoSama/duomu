@@ -100,9 +100,18 @@ CREATE TABLE IF NOT EXISTS ext_progress_recalls (
     ref        TEXT NOT NULL DEFAULT '',
     trigger_id TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
+    state      TEXT NOT NULL DEFAULT 'recall',
+    checks     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (conv, msg_id)
 );
 CREATE INDEX IF NOT EXISTS ext_progress_recalls_at ON ext_progress_recalls(created_at);
+CREATE TABLE IF NOT EXISTS ext_progress_receipts (
+    ref        TEXT PRIMARY KEY,
+    conv       TEXT NOT NULL,
+    trigger_id TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ext_progress_receipts_at ON ext_progress_receipts(created_at);
 CREATE INDEX IF NOT EXISTS ext_msgs_at ON ext_msgs(conv, at);
 ` + inboxSearchChangeSchema + inboxListChangeSchema + `
 CREATE TABLE IF NOT EXISTS inbox_drafts (
