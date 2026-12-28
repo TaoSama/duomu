@@ -256,6 +256,9 @@ func TestExtActionScopeHardeningMatrix(t *testing.T) {
 		for _, tc := range []expectation{
 			{"list_chats", map[string]any{}, http.StatusForbidden},
 			{"search_messages", map[string]any{"query": "secret"}, http.StatusForbidden},
+			{"search_users", map[string]any{"query": "colleague"}, http.StatusForbidden},
+			{"add_chat_members", map[string]any{"chat": "chat_example_pub", "users": "1001"}, http.StatusBadRequest},
+			{"add_chat_members", map[string]any{"chat": "chat_example_priv", "users": "1001"}, http.StatusBadRequest},
 			{"get_draft", map[string]any{"id": d.ID}, http.StatusForbidden},
 			{"read_messages", map[string]any{"chat": "chat_example_priv"}, http.StatusForbidden},
 			{"read_message", map[string]any{"chat": "chat_example_priv", "message_id": "1"}, http.StatusForbidden},
@@ -284,11 +287,12 @@ func TestExtActionScopeHardeningMatrix(t *testing.T) {
 	//    read_message (cached & uncached live), and message_readers (cached & uncached live).
 	for _, actor := range []struct {
 		label, tok string
+		owner      bool
 	}{
-		{"rest-topic", tokRestTopic},
-		{"owner-topic-wk", tokOwnerTopic},
+		{"rest-topic", tokRestTopic, false},
+		{"owner-topic-wk", tokOwnerTopic, true},
 	} {
-		for _, tc := range []expectation{
+		cases := []expectation{
 			{"list_chats", map[string]any{}, http.StatusForbidden},
 			{"search_messages", map[string]any{"query": "secret"}, http.StatusForbidden},
 			{"get_draft", map[string]any{"id": d.ID}, http.StatusForbidden},
@@ -305,7 +309,21 @@ func TestExtActionScopeHardeningMatrix(t *testing.T) {
 			{"read_topic", map[string]any{"chat": "chat_example_pub", "thread_id": "th_1"}, http.StatusOK},
 			{"read_message", map[string]any{"chat": "chat_example_pub", "message_id": "m_t1_1"}, http.StatusOK},
 			{"message_readers", map[string]any{"chat": "chat_example_pub", "message_id": "m_t1_1"}, http.StatusOK},
-		} {
+		}
+		if actor.owner {
+			cases = append(cases,
+				expectation{"search_users", map[string]any{"query": "colleague"}, http.StatusOK},
+				expectation{"add_chat_members", map[string]any{"chat": "chat_example_pub", "users": "1001"}, http.StatusOK},
+				expectation{"add_chat_members", map[string]any{"chat": "chat_example_priv", "users": "1001"}, http.StatusForbidden},
+			)
+		} else {
+			cases = append(cases,
+				expectation{"search_users", map[string]any{"query": "colleague"}, http.StatusForbidden},
+				expectation{"add_chat_members", map[string]any{"chat": "chat_example_pub", "users": "1001"}, http.StatusBadRequest},
+				expectation{"add_chat_members", map[string]any{"chat": "chat_example_priv", "users": "1001"}, http.StatusBadRequest},
+			)
+		}
+		for _, tc := range cases {
 			rec := doAction(actor.tok, "", false, tc.action, tc.args)
 			if rec.Code != tc.want {
 				t.Errorf("%s %s %v = %d %s, want %d", actor.label, tc.action, tc.args, rec.Code, rec.Body, tc.want)

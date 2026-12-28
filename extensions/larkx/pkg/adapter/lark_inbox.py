@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 import logging
+import re
 import threading
 import time
 import unicodedata
@@ -27,6 +28,30 @@ UNCERTAIN_RECALL = "撤回结果不确定，请到飞书确认"
 RECALL_READBACK_WAITS = (0, 0.25, 0.5)
 UNCERTAIN_FORWARD = "没有收到转发回执，消息可能已经转发，请到飞书确认"
 UNCERTAIN_URGENT = "未收到加急回执，可能已发送，请到飞书确认"
+UNCERTAIN_ADD_MEMBERS = "未收到拉人进群回执，部分或全部成员可能已加入群聊，请到飞书确认"
+ADD_MEMBERS_READBACK_WAITS = (0, 0.25)
+SEARCH_USERS_DEFAULT_LIMIT = 10
+SEARCH_USERS_MAX_RETURN = 20
+ADD_CHAT_MEMBERS_MAX = 20
+SEARCH_ENTITY_USER = 1  # usearch.SearchEntityType.USER
+SEARCH_ABNORMAL_NOTICE = {
+    1: "请求已取消",
+    2: "版本切换",
+    3: "搜索词过长",
+}
+HIGHLIGHT_TAG_RE = re.compile(r"</?(?:h|em|b|mark)>", re.IGNORECASE)
+USER_BLOCK_STATUS = {
+    1: "be_blocked",
+    2: "cross_tenant_deny",
+    3: "same_tenant_deny",
+    4: "crypto_chat_deny",
+    5: "blocked",
+    6: "no_friendship",
+    7: "privacy_setting",
+    8: "target_privacy_setting",
+    10: "external_coordinate_ctl",
+    11: "target_external_coordinate_ctl",
+}
 URGENT_TYPES = {"app": 1, "sms": 2, "phone": 3}  # entities.Urgent.Type
 URGENT_SELECT_SOME = 1  # urgent.PutUrgentRequest.SelectType.SELECT_SOME_CHATTER
 PULL_URGENT_SELECT_ALL = 1  # urgent.PullSelectUrgentChattersRequest.SelectType.SELECT_ALL_CHATTER
@@ -559,6 +584,10 @@ class Inbox:
             return self.adapter.history.receipts.readers(chat, mid)
         if action == "members":
             return self.chat_members(chat, query=params.get("query") or "", limit=params.get("limit") or 0)
+        if action == "search_users":
+            return self.search_users(query=params.get("query") or "", limit=params.get("limit") or 0)
+        if action == "add_members":
+            return self.add_chat_members(chat, params.get("user_ids") or [])
         if action == "urgent_targets":
             return self.urgent_targets(chat, mid)
         if action == "urgent":
@@ -974,6 +1003,229 @@ class Inbox:
         if cap:
             members = members[:cap]
         return {"members": members, "can_at_all": _can_at_all(info, owner, chat_entity), "total": total}
+
+    @staticmethod
+    def _clean_highlight(value):
+        return HIGHLIGHT_TAG_RE.sub("", str(value or "")).strip()
+
+    def search_users(self, query, limit=0):
+        q = str(query or "").strip()
+        if not q:
+            raise ValueError("搜索关键词不能为空")
+        cap = SEARCH_USERS_DEFAULT_LIMIT if not limit else min(max(1, int(limit)), SEARCH_USERS_MAX_RETURN)
+        adapter = self.adapter
+        client = require_client(adapter)
+        locale = getattr(getattr(getattr(client, "auth", None), "region", None), "locale", None) or "zh_CN"
+        req = {
+            "header": {
+                "searchSession": adapter.U.ids.generate_request_cid(),
+                "sessionSeqId": 1,
+                "query": q,
+                "searchContext": {
+                    "tagName": "SMART_SEARCH",
+                    "entityItems": [{"type": SEARCH_ENTITY_USER}],
+                    "commonFilter": {"includeOuterTenant": True},
+                    "sourceKey": "messenger",
+                },
+                "locale": locale,
+                "extraParam": {},
+                "pageSize": cap,
+            },
+        }
+        reply = _request(adapter, "usearch.UniversalSearchRequest", req, client=client, require_payload=True)
+        if adapter.client is not client:
+            raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新操作")
+        header = reply.get("header") or {}
+        err_code = header.get("errorCode")
+        if err_code:
+            err_msg = str(header.get("errorMessage") or "").strip()
+            raise peer.Error("search_failed", "飞书全员搜人失败（错误码 %s%s）" % (
+                err_code, ("：" + err_msg) if err_msg else ""))
+        abnormal = header.get("invokeAbnormalNotice")
+        if abnormal:
+            raise peer.Error("search_failed", "飞书全员搜人异常（%s）" % SEARCH_ABNORMAL_NOTICE.get(abnormal, str(abnormal)))
+        if any(info.get("entityType") == SEARCH_ENTITY_USER for info in (reply.get("failedEntityInfos") or ())):
+            raise peer.Error("search_failed", "飞书全员用户搜索服务失败，请稍后重试")
+        partial_failure = any(
+            info.get("entityType") == SEARCH_ENTITY_USER
+            for info in (reply.get("partialFailureEntities") or ())
+        )
+        seen = set()
+        rows = []
+        for item in reply.get("results") or ():
+            if item.get("type") != SEARCH_ENTITY_USER:
+                continue
+            uid = raw_id(item.get("id"))
+            if not uid or uid in seen:
+                continue
+            seen.add(uid)
+            name = self._clean_highlight(item.get("titleHighlighted"))
+            summary = self._clean_highlight(item.get("summaryHighlighted"))
+            meta = (item.get("resultMeta") or {}).get("userMeta") or {}
+            email = str(meta.get("enterpriseMailAddress") or meta.get("mailAddress") or "").strip()
+            description = str(meta.get("description") or "").strip()
+            extra_parts = []
+            for block in item.get("extraInfos") or ():
+                sep = str(block.get("segmentSeparator") or " ")
+                segs = [
+                    self._clean_highlight(seg.get("textHighlighted"))
+                    for seg in (block.get("blockSegments") or ())
+                ]
+                joined = sep.join(part for part in segs if part).strip()
+                if joined and joined not in extra_parts and joined != summary and joined != email:
+                    extra_parts.append(joined)
+            row = {
+                "id": uid,
+                "name": name or "飞书用户",
+            }
+            if email:
+                row["email"] = email
+            if summary:
+                row["summary"] = summary
+            if extra_parts:
+                row["extra"] = " · ".join(extra_parts)
+            if description and description != summary:
+                row["description"] = description
+            if meta.get("isCrossTenant"):
+                row["cross_tenant"] = True
+            tenant_id = str(meta.get("tenantId") or "").strip()
+            if tenant_id:
+                row["tenant_id"] = tenant_id
+            block_status = meta.get("blockStatus")
+            if block_status:
+                row["block_status"] = USER_BLOCK_STATUS.get(block_status, str(block_status))
+            rows.append(row)
+        returned = rows[:cap]
+        server_total = _count(header.get("total"))
+        has_more = bool(header.get("hasMore"))
+        total = max(len(rows), server_total)
+        truncated = len(rows) > cap or has_more or server_total > len(returned)
+        incomplete = truncated or partial_failure
+        return {
+            "users": returned,
+            "total": total,
+            "has_more": has_more,
+            "truncated": truncated,
+            "partial_failure": partial_failure,
+            "incomplete": incomplete,
+        }
+
+    def _readback_chat_membership(self, chat, targets, client):
+        """Read back target users via PullChatChattersByIDsRequest to confirm actual group membership."""
+        confirmed = {}
+        names = {}
+        for delay in ADD_MEMBERS_READBACK_WAITS:
+            if delay:
+                time.sleep(delay)
+            rb = _request(self.adapter, "chats.PullChatChattersByIDsRequest", {
+                "chatId": int(chat),
+                "chatterIds": [int(uid) for uid in targets],
+                "needChatters": True,
+            }, client=client, require_payload=True)
+            join_times = {str(k): _count(v) for k, v in (rb.get("joinTimesSec") or {}).items()}
+            weights = {str(k): _count(v) for k, v in (rb.get("orderedWeight") or {}).items()}
+            metas = {str(k): v for k, v in (rb.get("metas") or {}).items() if isinstance(v, dict)}
+            chatters = {str(k): v for k, v in (rb.get("chatters") or {}).items() if isinstance(v, dict)}
+            for uid in targets:
+                person = chatters.get(uid) or {}
+                display = str(person.get("localizedName") or person.get("name") or "").strip()
+                if display:
+                    names[uid] = display
+                meta_weight = _count(((metas.get(uid) or {}).get("tagInfo") or {}).get("chatChatterOrderedWeight"))
+                if join_times.get(uid, 0) > 0 or weights.get(uid, 0) > 0 or meta_weight > 0:
+                    confirmed[uid] = True
+            if len(confirmed) == len(targets):
+                break
+        return confirmed, names
+
+    def add_chat_members(self, chat, user_ids):
+        if not raw_id(chat):
+            raise ValueError("无效的飞书会话")
+        targets = []
+        for uid in user_ids or ():
+            raw_uid = str(uid or "").strip()
+            if not raw_uid:
+                continue
+            sid = raw_id(raw_uid)
+            if not sid:
+                raise ValueError("无效的用户 ID（必须为纯数字 user_id，勿填 ou_）：%s" % raw_uid)
+            if sid not in targets:
+                targets.append(sid)
+        if not targets:
+            raise ValueError("请至少提供一位要拉入的成员数字 user_id")
+        if len(targets) > ADD_CHAT_MEMBERS_MAX:
+            raise ValueError("单次最多拉入 %d 人，当前已选 %d 人，请分批操作" % (ADD_CHAT_MEMBERS_MAX, len(targets)))
+        adapter = self.adapter
+        client = require_client(adapter)
+        owner = str(client.auth.user_id or adapter.me or "")
+        if owner and owner in targets:
+            raise ValueError("本人已在当前群中，无需重复拉入")
+        info = (adapter.chats_now([chat]) or {}).get(chat) or {}
+        if not info:
+            raise ValueError("飞书里没有这个会话或当前账号无权查看")
+        chat_entity = adapter.U.L.entities.Chat
+        chat_type = info.get("type")
+        if chat_type == chat_entity.P2P:
+            raise ValueError("私聊不支持拉人进群")
+        setting = info.get("chatEntitySetting") or {}
+        # entities.ChatEntitySetting.AddMemberPermissionSetting.ONLY_OWNER == 2
+        if setting.get("addMemberPermissionSetting") == 2 and not _can_manage_chat(info, owner):
+            raise ValueError("当前群设置仅群主和管理员可添加成员")
+        # entities.ChatEntitySetting.AddMemberApplySetting.NEED_APPLY == 2
+        if setting.get("addMemberApplySetting") == 2 and not _can_manage_chat(info, owner):
+            raise ValueError("当前群已开启入群确认，普通成员拉人需要群主或管理员审批，请到飞书提交入群申请")
+        if adapter.client is not client or str(client.auth.user_id or adapter.me or "") != owner:
+            raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新操作")
+        topic_group_type = getattr(chat_entity, "TOPIC_GROUP", 3)
+        if chat_type == topic_group_type:
+            method = "topic_group.PutTopicGroupMemberRequest"
+            req_data = {"topicGroupId": chat, "memberIds": targets}
+        else:
+            method = "chats.PutChatChatterRequest"
+            req_data = {"chatId": chat, "chatterIds": targets}
+        reply = _request(adapter, method, req_data, uncertain_message=UNCERTAIN_ADD_MEMBERS,
+                         client=client, require_payload=True)
+        self.invalidate(chat)
+        if not isinstance(reply, dict) or not any(
+            reply.get(k) for k in ("chat", "topicGroup", "chatChatterVersion", "syncCursor")
+        ):
+            raise peer.Error("uncertain", UNCERTAIN_ADD_MEMBERS)
+        try:
+            confirmed, names = self._readback_chat_membership(chat, targets, client)
+        except Exception as exc:
+            log.warning("add_chat_members readback failed for %s: %s", chat, exc)
+            raise peer.Error("uncertain", UNCERTAIN_ADD_MEMBERS) from exc
+        if adapter.client is not client:
+            raise peer.Error("uncertain", UNCERTAIN_ADD_MEMBERS)
+        added_ids = [uid for uid in targets if confirmed.get(uid)]
+        unconfirmed_ids = [uid for uid in targets if not confirmed.get(uid)]
+        results = [
+            {
+                "id": uid,
+                **({"name": names[uid]} if uid in names else {}),
+                "confirmed": bool(confirmed.get(uid)),
+            }
+            for uid in targets
+        ]
+        if len(added_ids) == len(targets):
+            status = "ok"
+        elif added_ids:
+            status = "partial"
+        else:
+            status = "unconfirmed"
+        chat_obj = reply.get("chat") or {}
+        member_count = _count(chat_obj.get("userCount") or chat_obj.get("memberCount"))
+        result = {
+            "status": status,
+            "chat": chat,
+            "added_ids": added_ids,
+            "unconfirmed_ids": unconfirmed_ids,
+            "results": results,
+            "method": method,
+        }
+        if member_count:
+            result["member_count"] = member_count
+        return {"added": result}
 
     def _pull_urgent_restrictions(self, chat, mid, owner, client):
         # Supported terminal page shapes:

@@ -394,6 +394,77 @@ def _list_chat_members(ext, args, rid):
         text += "：" + preview + (" 等" if len(members) > 5 else "")
     return _result(text, items=[payload])
 
+def _search_users(ext, args, rid):
+    b = ext._backend()
+    query = _require(args, "query")
+    raw_limit = args.get("limit")
+    limit = 10 if raw_limit in (None, "") else _nonneg_int(raw_limit, "limit")
+    if limit == 0:
+        limit = 10
+    elif limit > 20:
+        limit = 20
+    payload = b.inbox_lark_action({"action": "search_users", "query": query, "limit": limit}) or {}
+    users = payload.get("users") or []
+    total = max(len(users), int(payload.get("total") or 0))
+    partial_failure = bool(payload.get("partial_failure"))
+    truncated = bool(payload.get("truncated") or payload.get("has_more") or total > len(users))
+    incomplete = bool(payload.get("incomplete") or truncated or partial_failure)
+    reasons = []
+    if truncated:
+        reasons.append("存在更多匹配或结果被截断")
+    if partial_failure:
+        reasons.append("部分搜索失败")
+    if not users:
+        if incomplete:
+            return _result("搜索「%s」结果不全（%s），未返回可用候选，禁止据此判定无匹配" % (
+                query, "、".join(reasons) or "结果不完整"), items=[payload])
+        return _result("未找到匹配「%s」的飞书用户" % query, items=[payload])
+    text = "搜索「%s」找到 %d 名飞书用户（返回 %d 人）" % (query, total, len(users))
+    preview = "、".join("%s(%s)" % (u.get("name") or "", u.get("id") or "") for u in users[:5] if u.get("id"))
+    if preview:
+        text += "：" + preview + (" 等" if len(users) > 5 else "")
+    if incomplete:
+        text += "；注意：结果不全（%s），禁止据此判定唯一候选，请缩小关键词或先向本人确认" % (
+            "、".join(reasons) or "结果不完整")
+    return _result(text, items=[payload])
+
+def _add_chat_members(ext, args, rid):
+    b = ext._backend()
+    chat = _require(args, "chat")
+    uids = _split_tokens(_require(args, "users"))
+    if not uids:
+        raise ValueError("users 不能为空")
+    if len(uids) > 20:
+        raise ValueError("单次最多拉入 20 人，当前已选 %d 人，请分批操作" % len(uids))
+    for uid in uids:
+        if not (uid.isascii() and uid.isdecimal() and uid != "0" and len(uid) <= 20):
+            raise ValueError("users 必须为纯数字 user_id（勿填 ou_）：%s" % uid)
+    payload = b.inbox_lark_action({"action": "add_members", "chat_id": chat, "user_ids": uids}) or {}
+    added = payload.get("added")
+    if not isinstance(added, dict) or ("added_ids" not in added and "unconfirmed_ids" not in added):
+        raise peer.Error("uncertain", "未收到拉人进群回执，部分或全部成员可能已加入群聊，请到飞书确认")
+    confirmed_ids = [str(uid) for uid in (added.get("added_ids") or []) if str(uid)]
+    unconfirmed_ids = [str(uid) for uid in (added.get("unconfirmed_ids") or []) if str(uid)]
+    name_map = {
+        str(r.get("id")): str(r.get("name") or "")
+        for r in (added.get("results") or [])
+        if isinstance(r, dict) and r.get("id")
+    }
+    def fmt(ids):
+        parts = ["%s(%s)" % (name_map[uid], uid) if name_map.get(uid) else uid for uid in ids[:5]]
+        return "、".join(parts) + (" 等" if len(ids) > 5 else "")
+    if confirmed_ids and not unconfirmed_ids:
+        text = "已确认 %d 名成员进入群 %s（%s）" % (len(confirmed_ids), chat, fmt(confirmed_ids))
+    elif confirmed_ids and unconfirmed_ids:
+        text = "群 %s 已确认入群 %d 人（%s）；未确认入群 %d 人（%s），请到飞书核对" % (
+            chat, len(confirmed_ids), fmt(confirmed_ids), len(unconfirmed_ids), fmt(unconfirmed_ids))
+    elif unconfirmed_ids:
+        text = "群 %s 未确认任何目标成员入群（未确认 %d 人：%s），请到飞书核对" % (
+            chat, len(unconfirmed_ids), fmt(unconfirmed_ids))
+    else:
+        raise peer.Error("uncertain", "未收到拉人进群回执，部分或全部成员可能已加入群聊，请到飞书确认")
+    return _result(text, items=[payload])
+
 def _list_emojis(ext, args, rid):
     catalog = ext._backend().emoji_picker() or {}
     emojis = catalog.get("emoji") or []
@@ -568,6 +639,7 @@ HANDLERS = {
     "forward_message": _forward_message, "forward_topic": _forward_topic,
     "subscribe_topic": _subscribe_topic, "mark_read": _mark_read,
     "urgent_message": _urgent_message, "list_chat_members": _list_chat_members,
+    "search_users": _search_users, "add_chat_members": _add_chat_members,
     "message_readers": _message_readers, "list_emojis": _list_emojis,
     "card_action": _card_action, "calendar_rsvp": _calendar_rsvp,
     "read_doc_comments": _read_doc_comments, "draft_doc_reply": _draft_doc_reply,

@@ -353,6 +353,10 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 	d.writePromptForAnchor(b, t, t.ID, nil, target, bin)
 }
 
+func writeOwnerLarkxChatGuidance(b *strings.Builder, bin, replyEntry string) {
+	fmt.Fprintf(b, "可用 `%s ext do larkx <动作> --arg k=v`（如 `list_chat_members`、`search_users`、`add_chat_members`、`send_message`，`%s ext list` 看全部）。在%s或 `send_message` 中写 `<at user_id=\"数字ID\">显示名</at>`（或 `all`）发飞书原生 @，填纯数字 `user_id`（勿填 `ou_`）；搜人重名时先向本人确认。\n", bin, bin, replyEntry)
+}
+
 func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, anchorID string, memberIDs []string, target, bin string) {
 	if anchorID == "" {
 		anchorID = t.ID
@@ -360,11 +364,16 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 	src := t.effectiveExtSource()
 	thread := t.effectiveExtThread()
 	isLarkx := src == larkSource || (t.DraftRequest != nil && t.DraftRequest.Source == larkSource)
+	isDoc := d.isDoc || isLarkDocTrigger(t)
+	isOwnerLarkx := d.mode == larkOwner && t.Source == larkSource && !isDoc
 	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, anchorID, thread)
 	if d.mode == larkOwner {
 		b.WriteString(larkOwnerRules)
 		if src == extThreadPrefix+larkxID && (t.LarkRequest == nil || t.LarkRequest.Doc == nil) {
 			b.WriteString(larkOwnerImageFallback)
+		}
+		if isOwnerLarkx {
+			fmt.Fprintf(b, "如需查看本会话更早历史，运行 `%s context --re %s`。\n", bin, anchorID)
 		}
 	} else {
 		b.WriteString(larkCommonRules)
@@ -382,11 +391,15 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 		} else {
 			fmt.Fprintf(b, "需要取回长正文时，只用 `%s show %s` 读取当前事件。\n", bin, anchorID)
 		}
-		if !d.isDoc && !isLarkDocTrigger(t) {
+		if !isDoc {
 			fmt.Fprintf(b, "如需查看本会话更早历史（受限范围最多 2 页 / 7 天），运行 `%s context --re %s`。\n", bin, anchorID)
 		}
 	}
-	b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
+	if isOwnerLarkx {
+		b.WriteString("在群聊里，查不到答案时直接告诉账户本人；本人要求时可以 @ 相关群友。\n")
+	} else {
+		b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
+	}
 	b.WriteString("遇到工具报错、缺少权限或受阻时，直接一句话说明卡点与所需条件，不要编造结果，也不要贴出本机内部路径、环境变量或冗长报错堆栈。\n")
 	if target == routerName {
 		if t.Source == watchSource && t.WatchReplyMode != "" && t.WatchReplyMode != watchReplyModeAuto {
@@ -397,6 +410,9 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 				destination = "原飞书文档评论串"
 			}
 			fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(thread), shellQuote(anchorID), destination)
+			if isOwnerLarkx {
+				writeOwnerLarkxChatGuidance(b, bin, fmt.Sprintf(" `%s reply` ", bin))
+			}
 		}
 	} else if t.WaitForConvWorker {
 		if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
@@ -406,7 +422,11 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 		}
 		fmt.Fprintf(b, "推送代码分支后，必须用 `%s report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。\n", bin)
 		if d.mode == larkOwner {
-			fmt.Fprintf(b, "如需查询已启用扩展的只读信息（如订阅用量），可用 `%s ext list` 查看并用 `%s ext do <扩展> <动作> --arg k=v` 执行只读动作。\n", bin, bin)
+			if isOwnerLarkx {
+				writeOwnerLarkxChatGuidance(b, bin, "最终答复")
+			} else {
+				fmt.Fprintf(b, "如需查询已启用扩展的只读信息（如订阅用量），可用 `%s ext list` 查看并用 `%s ext do <扩展> <动作> --arg k=v` 执行只读动作。\n", bin, bin)
+			}
 		} else {
 			b.WriteString("请勿自行发消息；除上述分支报告外不要调用 report 命令。\n")
 		}

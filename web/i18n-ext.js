@@ -412,6 +412,8 @@
         mark_read: "Mark conversations read, changing only your own read state; topic groups are unsupported.",
         message_readers: "Read reader lists for your outgoing message in ordinary groups; DM receipts are available from read_messages.",
         list_chat_members: "List or search members of a Feishu group (including IDs, names, pinyin, SMS/phone availability, and @all permission) for @ mentions or urgent alerts.",
+        search_users: "Search Feishu directory users by name, pinyin, email, or keyword, returning numeric user_id, name, email, department/summary, and cross-tenant flags; confirm with the owner when multiple matches appear before inviting or mentioning.",
+        add_chat_members: "Invite Feishu users (numeric user_id, up to 20 per call) into a group chat as yourself; confirm ambiguous matches with the owner first; not supported in DMs.",
         list_emojis: "List available and frequently used emoji keys for the signed-in account.",
         card_action: "Trigger an active button or menu callback on an existing interactive card. Confirm its scope because side effects depend on the card.",
         calendar_rsvp: "Accept, decline, or tentatively answer an existing calendar invitation; the organizer may be notified.",

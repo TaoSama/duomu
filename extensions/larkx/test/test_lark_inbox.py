@@ -1228,3 +1228,322 @@ class NativeInbox(unittest.TestCase):
                 self.inbox.action({"action": "read_message", "chat_id": "31", "message_id": "90"})
             self.assertNotIsInstance(ctx.exception, peer.Error)
             self.assertFalse(self.adapter.is_known_recalled("31", "90"))
+
+    def test_search_users_cleans_highlights_filters_users_and_caps_limit(self):
+        import agent_actions
+
+        seen_reqs = []
+
+        def post_search(packet):
+            self.assertEqual(packet.cmd, 11021)
+            _, req_cls, resp_cls = self.U.gateway.resolve_cmd("usearch.UniversalSearchRequest")
+            req = req_cls.FromString(packet.payload)
+            seen_reqs.append(req)
+            payload = self.U.gateway.request_from_dict(resp_cls, {
+                "results": [
+                    {
+                        "id": "2001",
+                        "type": 1,
+                        "titleHighlighted": "<h>林溪</h>",
+                        "summaryHighlighted": "研发部门 · <em>终端</em>",
+                        "resultMeta": {
+                            "userMeta": {
+                                "id": "2001",
+                                "enterpriseMailAddress": "linxi@example.com",
+                                "tenantId": "t1",
+                                "isCrossTenant": False,
+                                "description": "客户端",
+                            },
+                        },
+                        "extraInfos": [{
+                            "blockSegments": [{"textHighlighted": "<h>基础设施</h>"}, {"textHighlighted": "平台"}],
+                            "segmentSeparator": "/",
+                        }],
+                    },
+                    {
+                        "id": "2001",  # duplicate id must be deduplicated
+                        "type": 1,
+                        "titleHighlighted": "林溪重复",
+                    },
+                    {
+                        "id": "9001",  # GROUP_CHAT must be ignored
+                        "type": 3,
+                        "titleHighlighted": "<h>林溪</h>讨论群",
+                    },
+                    {
+                        "id": "2002",
+                        "type": 1,
+                        "titleHighlighted": "<b>林溪</b>(外)",
+                        "resultMeta": {
+                            "userMeta": {
+                                "id": "2002",
+                                "mailAddress": "ext@partner.example",
+                                "isCrossTenant": True,
+                                "blockStatus": 6,  # NO_FRIENDSHIP
+                            },
+                        },
+                    },
+                ],
+            }).SerializeToString()
+            return self.U.P.Packet(cmd=11021, status=0, payload=payload).SerializeToString()
+
+        with patch.object(self, "_gateway_post", side_effect=post_search):
+            res = self.inbox.search_users("林溪", limit=1)
+            self.assertEqual(seen_reqs[-1].header.query, "林溪")
+            self.assertEqual([e.type for e in seen_reqs[-1].header.searchContext.entityItems], [1])
+            self.assertEqual(res["total"], 2)
+            self.assertTrue(res["truncated"])
+            self.assertEqual(len(res["users"]), 1)
+            u0 = res["users"][0]
+            self.assertEqual(u0["id"], "2001")
+            self.assertEqual(u0["name"], "林溪")
+            self.assertEqual(u0["email"], "linxi@example.com")
+            self.assertEqual(u0["summary"], "研发部门 · 终端")
+            self.assertEqual(u0["extra"], "基础设施/平台")
+            self.assertEqual(u0["description"], "客户端")
+            self.assertNotIn("cross_tenant", u0)
+
+            ext = main.Extension()
+            ext.account = "feishu:12"
+            ext.backend = self.adapter
+            full = agent_actions.execute(ext, "search_users", {"query": "林溪", "limit": 10}, "su1")
+            users = full["items"][0]["users"]
+            self.assertEqual([u["id"] for u in users], ["2001", "2002"])
+            self.assertTrue(users[1]["cross_tenant"])
+            self.assertEqual(users[1]["block_status"], "no_friendship")
+            self.assertIn("林溪(2001)", full["text"])
+
+        err_pkt = self.U.P.Packet(cmd=11021, status=403, payload=b"").SerializeToString()
+        with patch.object(self, "_gateway_post", return_value=err_pkt):
+            with self.assertRaises(ValueError):
+                self.inbox.search_users("林溪")
+
+        # P1-3 regression: header.total=2 & hasMore=True with 1 returned user MUST report total=2, truncated=True, incomplete=True
+        _, _, resp_cls = self.U.gateway.resolve_cmd("usearch.UniversalSearchRequest")
+        paged_payload = self.U.gateway.request_from_dict(resp_cls, {
+            "header": {"total": 2, "hasMore": True},
+            "results": [{"id": "2001", "type": 1, "titleHighlighted": "<h>林溪</h>"}],
+        }).SerializeToString()
+        paged_pkt = self.U.P.Packet(cmd=11021, status=0, payload=paged_payload).SerializeToString()
+        with patch.object(self, "_gateway_post", return_value=paged_pkt):
+            ext = main.Extension()
+            ext.account = "feishu:12"
+            ext.backend = self.adapter
+            paged_res = agent_actions.execute(ext, "search_users", {"query": "林溪", "limit": 10}, "su-paged")
+            item = paged_res["items"][0]
+            self.assertEqual(item["total"], 2)
+            self.assertTrue(item["has_more"])
+            self.assertTrue(item["truncated"])
+            self.assertTrue(item["incomplete"])
+            self.assertIn("结果不全", paged_res["text"])
+            self.assertIn("禁止据此判定唯一候选", paged_res["text"])
+
+        # P1-3 regression: inner header.errorCode=1 MUST raise search_failed (never report "未找到")
+        biz_err_payload = self.U.gateway.request_from_dict(resp_cls, {
+            "header": {"errorCode": 1, "errorMessage": "rate limited"},
+        }).SerializeToString()
+        biz_err_pkt = self.U.P.Packet(cmd=11021, status=0, payload=biz_err_payload).SerializeToString()
+        with patch.object(self, "_gateway_post", return_value=biz_err_pkt):
+            with self.assertRaises(peer.Error) as ctx:
+                self.inbox.search_users("林溪")
+            self.assertEqual(ctx.exception.code, "search_failed")
+            self.assertIn("rate limited", ctx.exception.message)
+
+        # P1-3 regression: failedEntityInfos for USER raises search_failed; partialFailureEntities marks incomplete=True
+        fail_ent_payload = self.U.gateway.request_from_dict(resp_cls, {
+            "failedEntityInfos": [{"entityType": 1}],
+        }).SerializeToString()
+        fail_ent_pkt = self.U.P.Packet(cmd=11021, status=0, payload=fail_ent_payload).SerializeToString()
+        with patch.object(self, "_gateway_post", return_value=fail_ent_pkt):
+            with self.assertRaises(peer.Error) as ctx:
+                self.inbox.search_users("林溪")
+            self.assertEqual(ctx.exception.code, "search_failed")
+
+        partial_ent_payload = self.U.gateway.request_from_dict(resp_cls, {
+            "partialFailureEntities": [{"entityType": 1}],
+            "results": [{"id": "2001", "type": 1, "titleHighlighted": "林溪"}],
+        }).SerializeToString()
+        partial_ent_pkt = self.U.P.Packet(cmd=11021, status=0, payload=partial_ent_payload).SerializeToString()
+        with patch.object(self, "_gateway_post", return_value=partial_ent_pkt):
+            ext = main.Extension()
+            ext.account = "feishu:12"
+            ext.backend = self.adapter
+            part_res = agent_actions.execute(ext, "search_users", {"query": "林溪"}, "su-part")
+            self.assertTrue(part_res["items"][0]["partial_failure"])
+            self.assertTrue(part_res["items"][0]["incomplete"])
+            self.assertIn("部分搜索失败", part_res["text"])
+            self.assertIn("禁止据此判定唯一候选", part_res["text"])
+
+    def test_add_chat_members_routing_guards_cache_and_uncertain(self):
+        import agent_actions
+        C = self.U.L.entities.Chat
+        orig_api = self.api
+        chat_defs = {
+            "31": {"id": "31", "type": C.GROUP, "chatMode": C.DEFAULT, "ownerId": "99", "isAdmin": False,
+                   "chatEntitySetting": {"addMemberPermissionSetting": 1, "addMemberApplySetting": 1}},
+            "32": {"id": "32", "type": C.GROUP, "chatMode": C.THREAD_V2, "ownerId": "99", "isAdmin": False,
+                   "chatEntitySetting": {"addMemberPermissionSetting": 1, "addMemberApplySetting": 1}},
+            "33": {"id": "33", "type": C.TOPIC_GROUP, "ownerId": "99", "isAdmin": False,
+                   "chatEntitySetting": {"addMemberPermissionSetting": 1, "addMemberApplySetting": 1}},
+            "34": {"id": "34", "type": C.P2P},
+            "35": {"id": "35", "type": C.GROUP, "ownerId": "99", "isAdmin": False,
+                   "chatEntitySetting": {"addMemberPermissionSetting": 2, "addMemberApplySetting": 1}},
+            "36": {"id": "36", "type": C.GROUP, "ownerId": "12", "isAdmin": False,
+                   "chatEntitySetting": {"addMemberPermissionSetting": 2, "addMemberApplySetting": 2}},
+            "37": {"id": "37", "type": C.GROUP, "ownerId": "99", "isAdmin": False,
+                   "chatEntitySetting": {"addMemberPermissionSetting": 1, "addMemberApplySetting": 2}},
+        }
+        member_pulls = [0]
+
+        def api_chats(method, params):
+            if method == "chats.PullChatsByIdsRequest":
+                ids = params.get("chatIds") or []
+                return {"chats": {cid: chat_defs[cid] for cid in ids if cid in chat_defs}}
+            if method == "chatters.PullWantedAtChatterRequest":
+                return {}
+            if method == "chats.PullChatChattersRequest":
+                member_pulls[0] += 1
+                return {"chatters": {"12": {"id": "12", "name": "我", "type": 1}, "20": {"id": "20", "name": "林溪", "type": 1}}}
+            return orig_api(method, params)
+
+        calls = []
+        readback_mode = {"confirmed": None, "fail": False}
+
+        def post_add(packet):
+            calls.append(packet.cmd)
+            if packet.cmd == 47:
+                _, req_cls, resp_cls = self.U.gateway.resolve_cmd("chats.PutChatChatterRequest")
+                req = req_cls.FromString(packet.payload)
+                payload = self.U.gateway.request_from_dict(resp_cls, {
+                    "chat": {"id": req.chatId, "userCount": 5},
+                }).SerializeToString()
+                return self.U.P.Packet(cmd=47, status=0, payload=payload).SerializeToString()
+            if packet.cmd == 1604:
+                _, req_cls, resp_cls = self.U.gateway.resolve_cmd("topic_group.PutTopicGroupMemberRequest")
+                req = req_cls.FromString(packet.payload)
+                payload = self.U.gateway.request_from_dict(resp_cls, {
+                    "chat": {"id": req.topicGroupId, "userCount": 6},
+                }).SerializeToString()
+                return self.U.P.Packet(cmd=1604, status=0, payload=payload).SerializeToString()
+            if packet.cmd == 5023:
+                if readback_mode["fail"]:
+                    return b""
+                _, req_cls, resp_cls = self.U.gateway.resolve_cmd("chats.PullChatChattersByIDsRequest")
+                req = req_cls.FromString(packet.payload)
+                ids = [int(uid) for uid in req.chatterIds]
+                confirmed = ids if readback_mode["confirmed"] is None else [
+                    uid for uid in ids if str(uid) in readback_mode["confirmed"]
+                ]
+                payload = self.U.gateway.request_from_dict(resp_cls, {
+                    "chatters": {uid: {"id": str(uid), "name": f"成员{uid}", "type": 1} for uid in ids},
+                    "joinTimesSec": {uid: 1793000000 for uid in confirmed},
+                    "orderedWeight": {uid: 7700000000 + uid for uid in confirmed},
+                }).SerializeToString()
+                return self.U.P.Packet(cmd=5023, status=0, payload=payload).SerializeToString()
+            raise AssertionError(f"unexpected cmd {packet.cmd}")
+
+        with patch.object(self, "api", side_effect=api_chats), patch.object(self, "_gateway_post", side_effect=post_add):
+            # Prime members cache on chat 31 so we can verify add_chat_members invalidates it.
+            self.inbox.chat_members("31")
+            self.assertEqual(member_pulls[0], 1)
+
+            ext = main.Extension()
+            ext.account = "feishu:12"
+            ext.backend = self.adapter
+
+            # Normal group -> cmd 47 + readback cmd 5023, invalidates member cache
+            res = agent_actions.execute(ext, "add_chat_members", {"chat": "31", "users": "2001,2002"}, "a1")
+            self.assertEqual(calls[-2:], [47, 5023])
+            added = res["items"][0]["added"]
+            self.assertEqual(added["status"], "ok")
+            self.assertEqual(added["added_ids"], ["2001", "2002"])
+            self.assertEqual(added["unconfirmed_ids"], [])
+            self.assertEqual(added["member_count"], 5)
+            self.inbox.chat_members("31")
+            self.assertEqual(member_pulls[0], 2, "add_chat_members must invalidate chat_members cache")
+
+            # P1-2 regression: partial readback confirms ONLY 2001, reports 2002 unconfirmed (per-user results)
+            readback_mode["confirmed"] = {"2001"}
+            res_part = agent_actions.execute(ext, "add_chat_members", {"chat": "31", "users": "2001,2002"}, "a-part")
+            part_added = res_part["items"][0]["added"]
+            self.assertEqual(part_added["status"], "partial")
+            self.assertEqual(part_added["added_ids"], ["2001"])
+            self.assertEqual(part_added["unconfirmed_ids"], ["2002"])
+            self.assertEqual([(r["id"], r["confirmed"]) for r in part_added["results"]],
+                             [("2001", True), ("2002", False)])
+            self.assertIn("已确认入群 1 人", res_part["text"])
+            self.assertIn("未确认入群 1 人", res_part["text"])
+
+            # P1-2 regression: zero confirmed on readback reports unconfirmed (never echoes requested IDs as added)
+            readback_mode["confirmed"] = set()
+            res_none = agent_actions.execute(ext, "add_chat_members", {"chat": "31", "users": "2001,2002"}, "a-none")
+            none_added = res_none["items"][0]["added"]
+            self.assertEqual(none_added["status"], "unconfirmed")
+            self.assertEqual(none_added["added_ids"], [])
+            self.assertEqual(none_added["unconfirmed_ids"], ["2001", "2002"])
+            self.assertIn("未确认任何目标成员入群", res_none["text"])
+
+            # P1-2 regression: readback failure after write raises uncertain and NEVER retries cmd 47
+            readback_mode["confirmed"] = None
+            readback_mode["fail"] = True
+            writes_before = calls.count(47)
+            with self.assertRaises(peer.Error) as ctx:
+                self.inbox.add_chat_members("31", ["2001"])
+            self.assertEqual(ctx.exception.code, "uncertain")
+            self.assertEqual(calls.count(47), writes_before + 1)
+            readback_mode["fail"] = False
+
+            # New-style topic group (type=GROUP, chatMode=THREAD_V2) -> cmd 47
+            res_tg_new = self.inbox.add_chat_members("32", ["2003"])
+            self.assertEqual(calls[-2:], [47, 5023])
+            self.assertEqual(res_tg_new["added"]["method"], "chats.PutChatChatterRequest")
+
+            # Legacy topic group (type=TOPIC_GROUP) -> cmd 1604
+            res_tg_old = self.inbox.add_chat_members("33", ["2004"])
+            self.assertEqual(calls[-2:], [1604, 5023])
+            self.assertEqual(res_tg_old["added"]["method"], "topic_group.PutTopicGroupMemberRequest")
+
+            # Group owner bypasses ONLY_OWNER and NEED_APPLY prechecks
+            res_owner = self.inbox.add_chat_members("36", ["2005"])
+            self.assertEqual(calls[-2:], [47, 5023])
+            self.assertEqual(res_owner["added"]["added_ids"], ["2005"])
+
+            # Prechecks block before sending any gateway write
+            calls_before = len(calls)
+            for chat, uids, msg in (
+                ("34", ["2001"], "私聊不支持"),
+                ("35", ["2001"], "仅群主和管理员"),
+                ("37", ["2001"], "入群确认"),
+                ("31", ["12"], "本人已在当前群中"),
+                ("31", ["ou_abc"], "纯数字"),
+            ):
+                with self.subTest(chat=chat, uids=uids):
+                    with self.assertRaisesRegex(ValueError, msg):
+                        self.inbox.add_chat_members(chat, uids)
+            self.assertEqual(len(calls), calls_before, "blocked add_chat_members must not hit gateway")
+
+        # P1-2 regression: serialized cmd 47 with status=0 and EMPTY payload MUST return uncertain (NO retry, NO false success)
+        empty_payload_attempts = [0]
+
+        def post_empty_payload(packet):
+            empty_payload_attempts[0] += 1
+            return self.U.P.Packet(cmd=47, status=0, payload=b"").SerializeToString()
+
+        with patch.object(self, "api", side_effect=api_chats), patch.object(self, "_gateway_post", side_effect=post_empty_payload):
+            with self.assertRaises(peer.Error) as ctx:
+                self.inbox.add_chat_members("31", ["2001", "2002"])
+            self.assertEqual(ctx.exception.code, "uncertain")
+            self.assertEqual(empty_payload_attempts[0], 1)
+
+        # Empty HTTP body / timeout -> uncertain with NO automatic retry
+        attempts = [0]
+
+        def post_empty(packet):
+            attempts[0] += 1
+            return b""
+
+        with patch.object(self, "api", side_effect=api_chats), patch.object(self, "_gateway_post", side_effect=post_empty):
+            with self.assertRaises(peer.Error) as ctx:
+                self.inbox.add_chat_members("31", ["2001"])
+            self.assertEqual(ctx.exception.code, "uncertain")
+            self.assertEqual(attempts[0], 1)

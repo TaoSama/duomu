@@ -3,7 +3,7 @@
   "id": "larkx",
   "label": "飞书",
   "name": "飞书（以你本人身份）",
-  "version": "0.4.94",
+  "version": "0.4.95",
   "icon": "icon.png",
   "description": "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Duomu 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
   "warning": "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
@@ -668,6 +668,47 @@
           },
           "required": [
             "chat"
+          ]
+        },
+        {
+          "name": "search_users",
+          "description": "按姓名、拼音、邮箱或关键词在飞书全员通讯录中搜索用户，返回纯数字 user_id、姓名、邮箱、部门/简介与跨租户标记；命中多人或无法确认唯一人选时，必须先向本人确认再拉人或 @。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "query": {
+              "type": "string",
+              "title": "姓名、拼音、邮箱或关键词"
+            },
+            "limit": {
+              "type": "integer",
+              "title": "最多返回人数（默认 10，最大 20）"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        },
+        {
+          "name": "add_chat_members",
+          "description": "以本人身份将指定飞书用户（纯数字 user_id）拉入指定群聊；单次最多 20 人，重名或不确定人选时须先向本人确认，不可用于私聊。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 45,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书群会话 ID"
+            },
+            "users": {
+              "type": "string",
+              "title": "要拉入的成员数字 user_id，多个用逗号或换行分隔（最多 20 人，勿填 ou_）"
+            }
+          },
+          "required": [
+            "chat",
+            "users"
           ]
         },
         {
