@@ -2,6 +2,8 @@ package duomu
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -144,17 +146,255 @@ func TestLarkReaderAllowsOnlyTheReadersSheetStyleReads(t *testing.T) {
 	}
 }
 
-func TestStyledRangeCapsRowsAndCells(t *testing.T) {
-	for in, want := range map[string]string{"A1:U203": "A1:U200", "B2:C3": "B2:C3", "A1:CV500": "A1:CV42", "bad": "", "A0:B2": ""} {
-		cols := 21
-		if strings.HasSuffix(in, "CV500") {
-			cols = 100
-		} else if in == "B2:C3" {
-			cols = 2
+func TestStyledRangesSplitsLargeAndSparseSheets(t *testing.T) {
+	stringify := func(spans []larkRowRange) []string {
+		out := make([]string, len(spans))
+		for i, sp := range spans {
+			out[i] = sp.String()
 		}
-		if got := styledRange(in, cols); got != want {
-			t.Errorf("styledRange(%q, %d) = %q; want %q", in, cols, got, want)
+		return out
+	}
+	if spans, capped := styledRanges("A1:U203", 21, nil); capped || !slices.Equal(stringify(spans), []string{"A1:U200", "A201:U203"}) {
+		t.Fatalf("A1:U203 = %v capped=%v", stringify(spans), capped)
+	}
+	if spans, capped := styledRanges("B2:C3", 2, nil); capped || !slices.Equal(stringify(spans), []string{"B2:C3"}) {
+		t.Fatalf("B2:C3 = %v capped=%v", stringify(spans), capped)
+	}
+	if spans, capped := styledRanges("A1:H1170", 8, nil); capped || !slices.Equal(stringify(spans), []string{
+		"A1:H200", "A201:H400", "A401:H600", "A601:H800", "A801:H1000", "A1001:H1170",
+	}) {
+		t.Fatalf("A1:H1170 = %v capped=%v", stringify(spans), capped)
+	}
+	// Wide sheets size each chunk by maxLarkStyledChunkCells (4200 / 100 = 42 rows).
+	if spans, capped := styledRanges("A1:CV500", 100, nil); capped || len(spans) != 12 ||
+		spans[0].String() != "A1:CV42" || spans[1].String() != "A43:CV84" || spans[11].String() != "A463:CV500" {
+		t.Fatalf("A1:CV500 = %v capped=%v", stringify(spans), capped)
+	}
+	// Sparse col_indices still respect the wider A1 column span (A..CV = 100 cols).
+	if spans, capped := styledRanges("A1:CV100", 3, nil); capped || !slices.Equal(stringify(spans), []string{"A1:CV42", "A43:CV84", "A85:CV100"}) {
+		t.Fatalf("sparse cols A1:CV100 = %v capped=%v", stringify(spans), capped)
+	}
+	// Sparse row_indices skip large empty gaps instead of issuing empty chunk calls.
+	if spans, capped := styledRanges("A1:H950", 8, []int{1, 2, 50, 901, 950}); capped ||
+		!slices.Equal(stringify(spans), []string{"A1:H50", "A901:H950"}) {
+		t.Fatalf("sparse rows = %v capped=%v", stringify(spans), capped)
+	}
+	// Sheets exceeding maxLarkStyledChunks cap cleanly at the budget.
+	if spans, capped := styledRanges("A1:H6000", 8, nil); !capped || len(spans) != maxLarkStyledChunks ||
+		spans[0].String() != "A1:H200" || spans[len(spans)-1].String() != fmt.Sprintf("A%d:H%d", (maxLarkStyledChunks-1)*maxLarkStyledChunkRows+1, maxLarkStyledChunks*maxLarkStyledChunkRows) {
+		t.Fatalf("A1:H6000 = len=%d capped=%v last=%v", len(spans), capped, spans[len(spans)-1])
+	}
+	for _, bad := range []string{"bad", "A0:B2", "C1:B5", "A5:B2", ""} {
+		if spans, capped := styledRanges(bad, 2, nil); len(spans) != 0 || capped {
+			t.Errorf("styledRanges(%q) = %v capped=%v; want empty", bad, spans, capped)
 		}
+	}
+}
+
+func TestLarkSheetStyleChunksBeyond200RowsAndMergesInOrder(t *testing.T) {
+	var csvLines []string
+	rowIndices := make([]int, 0, 1170)
+	for r := 1; r <= 1170; r++ {
+		csvLines = append(csvLines, fmt.Sprintf("[row=%d] @User%d,Plan,handle%d,row%d.example.com", r, r, r, r))
+		rowIndices = append(rowIndices, r)
+	}
+	workbook := fakeLarkEnvelope(t, "user", map[string]any{"spreadsheet_token": "sht1", "title": "Registry",
+		"sheets": []map[string]any{{"sheet_id": "tab1", "title": "Main"}}})
+	csv := fakeLarkEnvelope(t, "user", map[string]any{"spreadsheet_token": "sht1", "sheet_id": "tab1",
+		"annotated_csv": strings.Join(csvLines, "\n"), "actual_range": "A1:D1170",
+		"row_indices": rowIndices, "col_indices": []string{"A", "B", "C", "D"}})
+	layout := fakeLarkEnvelope(t, "user", map[string]any{"column_widths": []map[string]any{{"cols": "A:D", "width": 140}}})
+	filter := fakeLarkEnvelope(t, "user", map[string]any{"sheets": []map[string]any{}})
+
+	var mu sync.Mutex
+	var requestedRanges []string
+	s := &Server{larkArtifactRun: func(_ context.Context, args []string) ([]byte, error) {
+		switch args[1] {
+		case "+workbook-info":
+			return []byte(workbook), nil
+		case "+csv-get":
+			return []byte(csv), nil
+		case "+sheet-info":
+			return []byte(layout), nil
+		case "+filter-list":
+			return []byte(filter), nil
+		case "+cells-get":
+			rng := larkFlag(args, "--range")
+			mu.Lock()
+			requestedRanges = append(requestedRanges, rng)
+			mu.Unlock()
+			from, to, _ := strings.Cut(rng, ":")
+			_, startRow := splitA1(from)
+			_, endRow := splitA1(to)
+			// Return pretty-printed JSON like lark-cli does, covering startRow..endRow.
+			rows := []int{startRow, endRow}
+			cells := [][]map[string]any{
+				{{"ha": "center", "rt": [][]any{{"mention", fmt.Sprintf("@User%d", startRow), nil}}}, {"ha": "center"}, {"ha": "center"},
+					{"ha": "center", "rt": [][]any{{"link", fmt.Sprintf("row%d.example.com", startRow), fmt.Sprintf("https://row%d.example.com", startRow)}}}},
+				{{"ha": "center", "rt": [][]any{{"mention", fmt.Sprintf("@User%d", endRow), nil}}}, {"ha": "center"}, {"ha": "center"},
+					{"ha": "center", "rt": [][]any{{"link", fmt.Sprintf("row%d.example.com", endRow), fmt.Sprintf("https://row%d.example.com", endRow)}}}},
+			}
+			pretty, err := json.MarshalIndent(map[string]any{
+				"ok": true, "identity": "user",
+				"data": map[string]any{
+					"has_more": false,
+					"ranges": []map[string]any{{
+						"actual_range": rng, "row_indices": rows, "col_indices": []string{"A", "B", "C", "D"}, "cells": cells,
+					}},
+				},
+			}, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pretty, nil
+		default:
+			t.Fatalf("unexpected command: %v", args)
+			return nil, nil
+		}
+	}}
+
+	got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/sheets/sht1?sheet=tab1"))
+	if err != nil || got.SheetStyle == nil || len(got.SheetStyle.Cells) == 0 {
+		t.Fatalf("sheet read = %+v, %v", got.SheetStyle, err)
+	}
+	wantRanges := []string{"A1:D200", "A201:D400", "A401:D600", "A601:D800", "A801:D1000", "A1001:D1170"}
+	slices.Sort(requestedRanges)
+	wantSorted := slices.Clone(wantRanges)
+	slices.Sort(wantSorted)
+	if !slices.Equal(requestedRanges, wantSorted) {
+		t.Fatalf("requested ranges = %v; want %v", requestedRanges, wantSorted)
+	}
+	// Merged ranges must preserve strict ascending row order and compact JSON (no pretty newlines).
+	if strings.Contains(string(got.SheetStyle.Cells), "\n") {
+		t.Fatalf("merged cells payload was not compacted: %s", string(got.SheetStyle.Cells)[:min(200, len(got.SheetStyle.Cells))])
+	}
+	var payload larkStyledCellsPayload
+	if err := json.Unmarshal(got.SheetStyle.Cells, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.HasMore || len(payload.Ranges) != len(wantRanges) {
+		t.Fatalf("merged payload = has_more:%v len:%d", payload.HasMore, len(payload.Ranges))
+	}
+	for i, want := range wantRanges {
+		if payload.Ranges[i].ActualRange != want {
+			t.Fatalf("range[%d] = %q; want %q", i, payload.Ranges[i].ActualRange, want)
+		}
+	}
+	if !strings.Contains(string(got.SheetStyle.Cells), "@User201") ||
+		!strings.Contains(string(got.SheetStyle.Cells), "https://row201.example.com") ||
+		!strings.Contains(string(got.SheetStyle.Cells), "@User1170") {
+		t.Fatalf("merged cells missing >200-row styles: %s", string(got.SheetStyle.Cells))
+	}
+}
+
+func TestLarkSheetStyleContinuesHasMoreSplits413AndRespectsByteCap(t *testing.T) {
+	// 1. has_more continuation + 413 halving within chunks.
+	var mu sync.Mutex
+	var calls []string
+	s := &Server{larkArtifactRun: func(_ context.Context, args []string) ([]byte, error) {
+		if args[1] != "+cells-get" {
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{})), nil
+		}
+		rng := larkFlag(args, "--range")
+		mu.Lock()
+		calls = append(calls, rng)
+		mu.Unlock()
+		switch rng {
+		case "A1:D200":
+			// Simulate lark-cli --max-chars truncation at row 120.
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{
+				"has_more": true,
+				"ranges": []map[string]any{{
+					"actual_range": "A1:D120", "row_indices": []int{1, 120}, "col_indices": []string{"A"},
+					"cells": [][]map[string]any{{{"ha": "center"}}, {{"ha": "center"}}},
+				}},
+			})), nil
+		case "A121:D200":
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{
+				"has_more": false,
+				"ranges": []map[string]any{{
+					"actual_range": "A121:D200", "row_indices": []int{121, 200}, "col_indices": []string{"A"},
+					"cells": [][]map[string]any{{{"ha": "center"}}, {{"ha": "center"}}},
+				}},
+			})), nil
+		case "A201:D300":
+			// Simulate exceeding maxLarkArtifactOutput (413) on a dense chunk.
+			return nil, larkReadError(http.StatusRequestEntityTooLarge, "too large")
+		case "A201:D250", "A251:D300":
+			from, to, _ := strings.Cut(rng, ":")
+			_, startRow := splitA1(from)
+			_, endRow := splitA1(to)
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{
+				"has_more": false,
+				"ranges": []map[string]any{{
+					"actual_range": rng, "row_indices": []int{startRow, endRow}, "col_indices": []string{"A"},
+					"cells": [][]map[string]any{{{"ha": "center"}}, {{"ha": "center"}}},
+				}},
+			})), nil
+		default:
+			t.Fatalf("unexpected range %q", rng)
+			return nil, nil
+		}
+	}}
+
+	raw := s.readLarkSheetCells(t.Context(), "https://team.feishu.cn/sheets/sht1", "tab1", "A1:D300", 4, nil)
+	var payload larkStyledCellsPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal merged = %v (raw=%s)", err, raw)
+	}
+	gotRanges := make([]string, len(payload.Ranges))
+	for i, r := range payload.Ranges {
+		gotRanges[i] = r.ActualRange
+	}
+	wantRanges := []string{"A1:D120", "A121:D200", "A201:D250", "A251:D300"}
+	if payload.HasMore || !slices.Equal(gotRanges, wantRanges) {
+		t.Fatalf("ranges = %v has_more=%v; want %v (calls=%v)", gotRanges, payload.HasMore, wantRanges, calls)
+	}
+
+	// 2. has_more with zero row progress must terminate without looping.
+	stuckCalls := 0
+	stuck := &Server{larkArtifactRun: func(_ context.Context, args []string) ([]byte, error) {
+		stuckCalls++
+		return []byte(fakeLarkEnvelope(t, "user", map[string]any{
+			"has_more": true,
+			"ranges":   []map[string]any{},
+		})), nil
+	}}
+	rawStuck := stuck.readLarkSheetCells(t.Context(), "https://team.feishu.cn/sheets/sht1", "tab1", "A1:D10", 4, nil)
+	if stuckCalls != 1 || !strings.Contains(string(rawStuck), `"has_more":true`) {
+		t.Fatalf("stuck has_more calls=%d raw=%s", stuckCalls, rawStuck)
+	}
+
+	// 3. Partial chunk failure preserves the successful chunks and marks has_more.
+	partial := &Server{larkArtifactRun: func(_ context.Context, args []string) ([]byte, error) {
+		if larkFlag(args, "--range") == "A201:D250" {
+			return nil, larkReadError(http.StatusBadGateway, "transient")
+		}
+		return []byte(fakeLarkEnvelope(t, "user", map[string]any{
+			"has_more": false,
+			"ranges": []map[string]any{{
+				"actual_range": "A1:D200", "row_indices": []int{1}, "col_indices": []string{"A"},
+				"cells": [][]map[string]any{{{"ha": "center"}}},
+			}},
+		})), nil
+	}}
+	rawPartial := partial.readLarkSheetCells(t.Context(), "https://team.feishu.cn/sheets/sht1", "tab1", "A1:D250", 4, nil)
+	var partialPayload larkStyledCellsPayload
+	if err := json.Unmarshal(rawPartial, &partialPayload); err != nil || !partialPayload.HasMore || len(partialPayload.Ranges) != 1 {
+		t.Fatalf("partial payload = %+v, err=%v", partialPayload, err)
+	}
+
+	// 4. Byte budget stops merging cleanly in row order instead of skipping a chunk.
+	big := json.RawMessage(`[[` + strings.Repeat(`{"ha":"center"},`, 10) + `{"ha":"center"}]]`)
+	merged := mergeLarkStyledCells([]larkStyledChunkResult{
+		{ok: true, ranges: []larkStyledCellsRange{{ActualRange: "A1:D200", Cells: big}}},
+		{ok: true, ranges: []larkStyledCellsRange{{ActualRange: "A201:D400", Cells: big}}},
+		{ok: true, ranges: []larkStyledCellsRange{{ActualRange: "A401:D401", Cells: json.RawMessage(`[[{"b":1}]]`)}}},
+	}, false, len(big)+120)
+	var cappedPayload larkStyledCellsPayload
+	if err := json.Unmarshal(merged, &cappedPayload); err != nil || !cappedPayload.HasMore ||
+		len(cappedPayload.Ranges) != 1 || cappedPayload.Ranges[0].ActualRange != "A1:D200" {
+		t.Fatalf("byte-capped payload = %+v, err=%v", cappedPayload, err)
 	}
 }
 

@@ -440,3 +440,103 @@ browserTest("an exceptionally tall HTML block keeps its own bounded scroller", a
   assert.deepEqual(heights, { frame: 4000, content: 5000 });
   assert.deepEqual(errors, []);
 });
+
+browserTest("embedded and expanded sheets preserve alignment, mentions and links beyond row 200", async (t) => {
+  const totalRows = 1200;
+  const csvLines = [];
+  const rowIndices = [];
+  for (let r = 1; r <= totalRows; r++) {
+    csvLines.push(`[row=${r}] @Member${r},Max,handle${r},site${r}.example.com`);
+    rowIndices.push(r);
+  }
+  const ranges = [];
+  for (let start = 1; start <= totalRows; start += 200) {
+    const end = Math.min(totalRows, start + 199);
+    const rIdx = [];
+    const cells = [];
+    for (let r = start; r <= end; r++) {
+      rIdx.push(r);
+      cells.push([
+        { ha: "center", va: "middle", rt: [["mention", `@Member${r}`, null]] },
+        { ha: "center", va: "middle" },
+        { ha: "center", va: "middle" },
+        { ha: "center", va: "middle", rt: [["link", `site${r}.example.com`, `https://site${r}.example.com`]] },
+      ]);
+    }
+    ranges.push({ actual_range: `A${start}:D${end}`, row_indices: rIdx, col_indices: ["A", "B", "C", "D"], cells });
+  }
+  const child = {
+    ...SHEET,
+    title: "Registry",
+    content: csvLines.join("\n"),
+    row_indices: rowIndices,
+    col_indices: ["A", "B", "C", "D"],
+    location: { sheet_id: "t", sheet_title: "Sheet1", actual_range: `A1:D${totalRows}`, block_id: "tall-sheet" },
+    parent: { artifact: DOC.artifact, share: DOC.share, block_id: "tall-sheet", url: DOC.url },
+    sheet_style: {
+      layout: { frozen_rows: 1, column_widths: [{ cols: "A:D", width: 160 }] },
+      cells: { has_more: false, ranges },
+    },
+  };
+  const { page, errors, release } = await setup(t, {
+    width: 1024, height: 900,
+    docResult: {
+      ...DOC,
+      content: '<title id="D1">Tall registry</title><sheet id="tall-sheet" sheet-id="t" token="S1"></sheet>',
+      embedded_sheets: [child],
+    },
+  });
+  release();
+  await open(page, "s");
+  await page.waitForSelector(".lk-embed .lk-grid");
+
+  const inspectBoundary = (scopeSel) => page.evaluate((sel) => {
+    const scope = document.querySelector(sel);
+    const sample = (key) => {
+      const cell = scope.querySelector(`[data-lk-cell="${key}"]`);
+      const td = cell.closest("td");
+      const at = cell.querySelector(".lk-at");
+      const link = cell.querySelector("a[href]");
+      return {
+        align: getComputedStyle(td).textAlign,
+        atText: at?.textContent || "",
+        atColor: at ? getComputedStyle(at).color : "",
+        href: link?.getAttribute("href") || "",
+        linkColor: link ? getComputedStyle(link).color : "",
+      };
+    };
+    const r201 = scope.querySelector('[data-lk-cell="A201"]');
+    r201.scrollIntoView({ block: "center" });
+    return {
+      a200: sample("A200"),
+      a201: sample("A201"),
+      b201: sample("B201"),
+      d201: sample("D201"),
+      a1200: sample("A1200"),
+      d1200: sample("D1200"),
+    };
+  }, scopeSel);
+
+  const embedded = await inspectBoundary(".lk-embed");
+  assert.equal(embedded.a200.align, "center");
+  assert.equal(embedded.a201.align, "center");
+  assert.equal(embedded.b201.align, "center");
+  assert.equal(embedded.a201.atText, "@Member201");
+  assert.equal(embedded.a201.atColor, embedded.a200.atColor);
+  assert.equal(embedded.d201.href, "https://site201.example.com/");
+  assert.equal(embedded.a1200.align, "center");
+  assert.equal(embedded.a1200.atText, "@Member1200");
+  assert.equal(embedded.d1200.href, "https://site1200.example.com/");
+
+  // Expanding into its own sheet tab keeps identical formatting beyond row 200.
+  await page.locator('[data-lk-embed-open="tall-sheet"]').click();
+  await page.waitForSelector(".lk-inner > .lk-sheet .lk-grid");
+  const expanded = await inspectBoundary(".lk-inner > .lk-sheet");
+  assert.equal(expanded.a201.align, "center");
+  assert.equal(expanded.a201.atText, "@Member201");
+  assert.equal(expanded.a201.atColor, expanded.a200.atColor);
+  assert.equal(expanded.d201.href, "https://site201.example.com/");
+  assert.equal(expanded.a1200.align, "center");
+  assert.equal(expanded.a1200.atText, "@Member1200");
+  assert.deepEqual(errors, []);
+});

@@ -46,7 +46,7 @@ func TestLarkLookupLive(t *testing.T) {
 	out["chats"], _ = s.larkChats(ctx, in.Chats)
 	out["doc"] = s.larkDocMeta(ctx, in.Doc)
 	if in.SheetURL != "" {
-		style := s.readLarkSheetStyle(ctx, in.SheetURL, in.SheetID, "A1:U203", 21)
+		style := s.readLarkSheetStyle(ctx, in.SheetURL, in.SheetID, "A1:U203", 21, nil)
 		out["sheet_filter"] = style.Filter
 		out["sheet_notes"] = strings.Count(strings.ReplaceAll(string(style.Cells), " ", ""), `"nt":1`)
 	}

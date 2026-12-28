@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -134,6 +135,69 @@ func TestLarkArtifactReadRejectsForgedOrExcessiveEmbeddedReferences(t *testing.T
 	s := &Server{larkArtifactRun: cli.run}
 	if got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1")); larkErrorStatus(err) != 413 || got.Content != "" || len(cli.allCalls()) != 1 {
 		t.Fatalf("excessive embedded references = %+v, %v", got, err)
+	}
+}
+
+func TestLarkArtifactReadEmbeddedSheetStylesBeyond200Rows(t *testing.T) {
+	documentXML := `<h1 id="heading">Registry</h1><sheet id="embed-tall" token="embedded1" sheet-id="tab1"></sheet>`
+	var csvLines []string
+	rowIndices := make([]int, 0, 260)
+	for r := 1; r <= 260; r++ {
+		csvLines = append(csvLines, fmt.Sprintf("[row=%d] @Member%d,Tier,user%d,host%d.example.com", r, r, r, r))
+		rowIndices = append(rowIndices, r)
+	}
+	cli := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+			"document_id": "doc1", "revision_id": 2, "content": documentXML}})},
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"spreadsheet_token": "embedded1", "title": "Registry",
+			"sheets": []map[string]any{{"sheet_id": "tab1", "title": "Sheet1"}}})},
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"spreadsheet_token": "embedded1", "sheet_id": "tab1",
+			"annotated_csv": strings.Join(csvLines, "\n"), "actual_range": "A1:D260",
+			"row_indices": rowIndices, "col_indices": []string{"A", "B", "C", "D"}})},
+	}}
+	s := &Server{larkArtifactRun: func(ctx context.Context, args []string) ([]byte, error) {
+		switch args[1] {
+		case "+sheet-info":
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{"frozen_rows": 1})), nil
+		case "+filter-list":
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{"sheets": []map[string]any{}})), nil
+		case "+cells-get":
+			rng := larkFlag(args, "--range")
+			from, to, _ := strings.Cut(rng, ":")
+			_, startRow := splitA1(from)
+			_, endRow := splitA1(to)
+			return []byte(fakeLarkEnvelope(t, "user", map[string]any{
+				"has_more": false,
+				"ranges": []map[string]any{{
+					"actual_range": rng,
+					"row_indices":  []int{startRow, endRow},
+					"col_indices":  []string{"A", "B", "C", "D"},
+					"cells": [][]map[string]any{
+						{{"ha": "center", "rt": [][]any{{"mention", fmt.Sprintf("@Member%d", startRow), nil}}}, {"ha": "center"}, {"ha": "center"},
+							{"ha": "center", "rt": [][]any{{"link", fmt.Sprintf("host%d.example.com", startRow), fmt.Sprintf("https://host%d.example.com", startRow)}}}},
+						{{"ha": "center", "rt": [][]any{{"mention", fmt.Sprintf("@Member%d", endRow), nil}}}, {"ha": "center"}, {"ha": "center"},
+							{"ha": "center", "rt": [][]any{{"link", fmt.Sprintf("host%d.example.com", endRow), fmt.Sprintf("https://host%d.example.com", endRow)}}}},
+					},
+				}},
+			})), nil
+		default:
+			return cli.run(ctx, args)
+		}
+	}}
+	got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
+	if err != nil || len(got.EmbeddedSheets) != 1 || got.EmbeddedSheets[0].SheetStyle == nil {
+		t.Fatalf("embedded tall sheet = %+v, %v", got.EmbeddedSheets, err)
+	}
+	var payload larkStyledCellsPayload
+	if err := json.Unmarshal(got.EmbeddedSheets[0].SheetStyle.Cells, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Ranges) != 2 || payload.Ranges[0].ActualRange != "A1:D200" || payload.Ranges[1].ActualRange != "A201:D260" {
+		t.Fatalf("embedded styled ranges = %+v", payload.Ranges)
+	}
+	if !strings.Contains(string(got.EmbeddedSheets[0].SheetStyle.Cells), "@Member201") ||
+		!strings.Contains(string(got.EmbeddedSheets[0].SheetStyle.Cells), "https://host260.example.com") {
+		t.Fatalf("embedded >200-row styles missing: %s", string(got.EmbeddedSheets[0].SheetStyle.Cells))
 	}
 }
 

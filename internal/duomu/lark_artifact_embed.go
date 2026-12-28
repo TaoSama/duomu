@@ -120,7 +120,7 @@ func (s *Server) addLarkEmbeddedSheets(ctx context.Context, parentRef larkArtifa
 			return larkArtifactReadResult{}, larkReadError(http.StatusNotFound, "飞书链接产物不可用")
 		}
 		if embedded.inline {
-			child.SheetStyle = s.readLarkSheetStyle(ctx, childRef.share.URL, child.Location.SheetID, child.Location.ActualRange, len(child.ColIndices))
+			child.SheetStyle = s.readLarkSheetStyle(ctx, childRef.share.URL, child.Location.SheetID, child.Location.ActualRange, len(child.ColIndices), child.RowIndices)
 		}
 		child.Location.BlockID = embedded.blockID
 		child.Parent = &larkArtifactReadParent{ArtifactID: parentRef.id, ShareID: parentRef.share.ID,
