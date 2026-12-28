@@ -548,7 +548,7 @@ duomuApp.register(function* (shared) {
     if (next === "settings") shared.openSettings(id, saved);
     if (next === "changelog") (0, shared.renderChangelog)(saved);
     if (next === "tasks" && typeof shared.mountTasksView === "function") shared.mountTasksView();
-    if (next === "more" && typeof shared.renderMoreView === "function") shared.renderMoreView();
+    if (next === "more" && typeof shared.renderMoreView === "function") shared.renderMoreView({ retry: prevView !== "more" });
     if (next === "today") { (0, shared.prefetchTasks)(); if (typeof shared.renderTodayFallback === "function") shared.renderTodayFallback(); }
     if (next === "wb") {
       shared.workbench.open(id);

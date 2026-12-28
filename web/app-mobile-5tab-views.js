@@ -13,9 +13,9 @@ duomuApp.register(function* (shared) {
   const moreBody = (0, shared.$)("#more-body");
   const todayBody = (0, shared.$)("#today-body");
 
-  let moreTimersAuth = null;
-  let moreExtAuth = null;
+  const moreFailedKey = { timers: "", ext: "" };
   const authEpoch = () => (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
+  const autoSrcKey = (src) => `${authEpoch()}:${shared.autoInflight?._ver?.[src] || 0}`;
 
   function rowHTML({ href, action, entry, icon, title, sub, pill, pillAttn, danger, dotClass }) {
     const tag = href ? "a" : "button";
@@ -36,20 +36,24 @@ duomuApp.register(function* (shared) {
     </${tag}>`;
   }
 
-  function ensureMoreCounts() {
+  function ensureMoreCounts({ retry = false } = {}) {
     if (!shared.taskAuthenticated || typeof shared.fetchAuto !== "function") return;
-    const epoch = authEpoch();
-    if (!shared.autoData?.timers && moreTimersAuth !== epoch) {
-      moreTimersAuth = epoch;
-      void shared.fetchAuto("timers")
-        .then(() => { if (shared.view === "more") renderMoreView(); })
-        .catch(() => { if (moreTimersAuth === epoch) moreTimersAuth = null; });
-    }
-    if (!shared.autoData?.ext && moreExtAuth !== epoch) {
-      moreExtAuth = epoch;
-      void shared.fetchAuto("ext")
-        .then(() => { if (shared.view === "more") renderMoreView(); })
-        .catch(() => { if (moreExtAuth === epoch) moreExtAuth = null; });
+    for (const src of ["timers", "ext"]) {
+      if (shared.autoData?.[src]) {
+        moreFailedKey[src] = "";
+        continue;
+      }
+      const key = autoSrcKey(src);
+      if (!retry && moreFailedKey[src] === key) continue;
+      moreFailedKey[src] = "";
+      void shared.fetchAuto(src)
+        .then(() => {
+          moreFailedKey[src] = "";
+          if (shared.view === "more") renderMoreView();
+        })
+        .catch(() => {
+          moreFailedKey[src] = key;
+        });
     }
   }
 
@@ -65,9 +69,9 @@ duomuApp.register(function* (shared) {
     return list.filter((item) => item && item.setting?.enabled).length;
   }
 
-  function renderMoreView() {
+  function renderMoreView({ retry = false } = {}) {
     if (!moreBody) return;
-    ensureMoreCounts();
+    ensureMoreCounts({ retry });
     const headTitle = (0, shared.$)("#v-more > .d-head .d-name");
     if (headTitle) headTitle.textContent = t("mob.tabMore", "更多");
 

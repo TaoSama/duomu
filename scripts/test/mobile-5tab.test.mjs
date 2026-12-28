@@ -10,6 +10,10 @@ const mobile5TabSrc = readFileSync(new URL("../../web/app-mobile-5tab.js", impor
 const mobile5TabViewsSrc = readFileSync(new URL("../../web/app-mobile-5tab-views.js", import.meta.url), "utf8");
 const mobile5TabCSS = readFileSync(new URL("../../web/app-mobile-5tab.css", import.meta.url), "utf8");
 const mobile5TabViewsCSS = readFileSync(new URL("../../web/app-mobile-5tab-views.css", import.meta.url), "utf8");
+const autoViewsSrc = readFileSync(new URL("../../web/app-automation-views.js", import.meta.url), "utf8");
+const browserHarnessSrc = readFileSync(new URL("./mobile-5tab-browser-harness.mjs", import.meta.url), "utf8");
+const browserCoreSrc = readFileSync(new URL("./mobile-5tab-browser.test.mjs", import.meta.url), "utf8");
+const browserRegSrc = readFileSync(new URL("./mobile-5tab-regressions-browser.test.mjs", import.meta.url), "utf8");
 
 test("mobile 5-tab assets are wired into index.html and shell-views.js in bundle-safe order and within line budget", () => {
   const qv = indexHTML.indexOf('<script src="/app-mobile-quickview.js"></script>');
@@ -32,6 +36,13 @@ test("mobile 5-tab assets are wired into index.html and shell-views.js in bundle
   ]) {
     assert.match(css, /@media \(max-width: 719\.98px\)/, `${name}: strictly scoped below 720px`);
     assert.ok(css.split("\n").length <= 500, `${name}: <= 500 lines`);
+  }
+  for (const [name, src] of [
+    ["mobile-5tab-browser-harness.mjs", browserHarnessSrc],
+    ["mobile-5tab-browser.test.mjs", browserCoreSrc],
+    ["mobile-5tab-regressions-browser.test.mjs", browserRegSrc],
+  ]) {
+    assert.ok(src.split("\n").length <= 500, `${name}: <= 500 lines (got ${src.split("\n").length})`);
   }
   assert.match(mobile5TabCSS, /color:\s*var\(--on-attn\)/, "attn badge uses semantic --on-attn contrast token");
   assert.match(mobile5TabCSS, /color:\s*var\(--on-info\)/, "info badge uses semantic --on-info contrast token");
@@ -131,4 +142,111 @@ test("inbox-list queueReadAll supports Undo and preserves conversations that rec
     "larkx:2": { last_at: "2026-04-01T09:50:00Z", unread: 2, app_unread: 2 },
   });
   assert.ok(draws >= 3);
+});
+
+test("timersVersionChanged refreshes More counts when on #/more and ensureMoreCounts refetches after cache invalidation", async () => {
+  const moreBody = { innerHTML: "", _html: "", addEventListener() {} };
+  const autoData = {};
+  const autoInflight = { _ver: {} };
+  let fetchCalls = 0;
+  let nextTimers = { timers: [{ id: "t1", enabled: true, paused: false }, { id: "t2", enabled: true, paused: false }] };
+  let failNext = false;
+  let viewsExport = null;
+  let autoViewsExport = null;
+
+  const shared = {
+    $: (sel) => (sel === "#more-body" ? moreBody : null),
+    tx: (_k, fb) => fb,
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    taskAuthenticated: true,
+    signOutVersion: 0,
+    view: "more",
+    state: { machines: [] },
+    autoData,
+    autoInflight,
+    shownAutoTab: () => "inbox",
+    invalidateAuto(src) {
+      autoInflight._ver[src] = (autoInflight._ver[src] || 0) + 1;
+      delete autoData[src];
+      delete autoInflight[src];
+    },
+    fetchAuto(src) {
+      if (src === "ext") {
+        autoData.ext = { extensions: [] };
+        return Promise.resolve(autoData.ext);
+      }
+      if (autoInflight[src]) return autoInflight[src];
+      fetchCalls++;
+      const p = Promise.resolve().then(() => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("boom");
+        }
+        autoData.timers = nextTimers;
+        return autoData.timers;
+      }).finally(() => {
+        if (autoInflight[src] === p) delete autoInflight[src];
+      });
+      autoInflight[src] = p;
+      return p;
+    },
+    ensureMoreCounts: (...args) => viewsExport.ensureMoreCounts(...args),
+  };
+
+  const makeCtx = () => {
+    const c = vm.createContext({
+      duomuApp: { register(gen) { const it = gen(shared); return it.next().value; } },
+      document: { addEventListener() {} },
+      window: { addEventListener() {} },
+      Intl, Date, Promise, Object, Array, Set, Map, Math, JSON, console,
+    });
+    c.globalThis = c;
+    return c;
+  };
+
+  const ctx1 = makeCtx();
+  ctx1.duomuApp = { register(gen) { const it = gen(shared); viewsExport = it.next().value; it.next(); } };
+  vm.runInContext(mobile5TabViewsSrc, ctx1);
+
+  const ctx2 = makeCtx();
+  ctx2.duomuApp = { register(gen) { const it = gen(shared); autoViewsExport = it.next().value; it.next(); } };
+  vm.runInContext(autoViewsSrc, ctx2);
+
+  // 1. Initial load coalesces duplicate calls into 1 GET and renders count 2
+  viewsExport.renderMoreView();
+  viewsExport.ensureMoreCounts();
+  assert.equal(fetchCalls, 1, "concurrent cold-start calls coalesce into 1 GET");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(moreBody.innerHTML, />2</);
+
+  // 2. Same-page timers-version invalidates cache and triggers immediate refetch -> count 1
+  nextTimers = { timers: [{ id: "t1", enabled: true, paused: false }, { id: "t2", enabled: true, paused: true }] };
+  autoViewsExport.timersVersionChanged();
+  assert.equal(fetchCalls, 2, "timersVersionChanged on #/more immediately refetches");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(moreBody.innerHTML, />1</);
+
+  // 3. Off-page timers-version invalidates cache without fetching, then returning to #/more refetches
+  shared.view = "collie";
+  nextTimers = { timers: [] };
+  autoViewsExport.timersVersionChanged();
+  assert.equal(fetchCalls, 2, "timersVersionChanged off #/more does not eagerly fetch");
+  shared.view = "more";
+  viewsExport.renderMoreView({ retry: true });
+  assert.equal(fetchCalls, 3, "re-entering #/more refetches invalidated timers cache");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.doesNotMatch(moreBody.innerHTML, /mob-row-pill/);
+
+  // 4. Transient error suppresses tight-loop retries on same version until retry:true or version bump
+  shared.invalidateAuto("timers");
+  failNext = true;
+  viewsExport.ensureMoreCounts();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(fetchCalls, 4);
+  viewsExport.renderMoreView();
+  assert.equal(fetchCalls, 4, "failed version does not tight-loop retry on redraw");
+  viewsExport.renderMoreView({ retry: true });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(fetchCalls, 5, "explicit re-entry retries after transient error");
 });
