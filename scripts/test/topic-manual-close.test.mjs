@@ -34,7 +34,7 @@ test("topic rows expose close on active topics and reopen only on manually close
   for (const wrap of wraps) {
     const head = wrap.slice(0, wrap.indexOf("</div>") + 6);
     const buttons = [...head.matchAll(/<button[\s\S]*?<\/button>/g)].map((m) => m[0]);
-    assert.equal(buttons.length, 2, "wrap holds the row button and one action button as siblings");
+    assert.equal(buttons.length, 3, "wrap holds the row button, topic config button, and state action button as siblings");
     assert.ok(!/<button[^>]*>[\s\S]*<button/.test(buttons[0]), "the row button never nests another button");
   }
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="评审"[^>]*aria-label="标记已完成 评审">[\s\S]*<circle cx="12" cy="12" r="10"\/>/);
@@ -45,7 +45,8 @@ test("topic rows expose close on active topics and reopen only on manually close
   const naturalHtml = T.topicsTabHTML(naturalDoneTopics(T), {}, esc);
   assert.doesNotMatch(naturalHtml, /data-pt-close|data-pt-reopen/);
   const naturalWrap = naturalHtml.split('<div class="pt-row-wrap">').slice(1)[0];
-  assert.equal([...naturalWrap.matchAll(/<button[\s\S]*?<\/button>/g)].length, 1, "natural-done row keeps only its reader button");
+  const naturalHead = naturalWrap.slice(0, naturalWrap.indexOf("</div>") + 6);
+  assert.equal([...naturalHead.matchAll(/<button[\s\S]*?<\/button>/g)].length, 2, "natural-done row keeps its reader and config buttons without close/reopen");
 });
 
 test("selected topic note shows the close button while active and reopen only when manually closed", () => {

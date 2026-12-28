@@ -571,7 +571,10 @@ duomuApp.register(function* (shared) {
     // computer or many, for the read-only notice.
     const offlineName = (0, shared.machineOnline)(g.machine) ? "" : (0, shared.machineName)(g.machine);
     const offline = offlineName ? ` data-machine-offline="${(0, shared.esc)(offlineName)}"` : "";
-    const summaryHTML = `<h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${pinFlag}${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}`;
+    const strictLock = shared.isProjectStrict?.(g.label)
+      ? `<span class="proj-lock-ico" title="${(0, shared.esc)(tSide("scopes.strictBadge", "严格隔离"))}" aria-label="${(0, shared.esc)(tSide("scopes.strictBadge", "严格隔离"))}">${(0, shared.ico)("lock")}</span>`
+      : "";
+    const summaryHTML = `<h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${pinFlag}${strictLock}${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}`;
     const listItems = [];
     if (derivedOnly) {
       const subHTML = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(tSide("side.derivedOnly", `没有 main 上的会话 · ${branchRows.length}\u00a0个在派生分支`, { n: branchRows.length }))}</li>`;

@@ -284,8 +284,65 @@ duomuApp.register(function* (shared) {
     const sr = sc.getBoundingClientRect(), mr = m.getBoundingClientRect();
     return Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, sc.scrollTop + (mr.top - sr.top) - Math.max(24, (sc.clientHeight - mr.height) / 2)));
   }
+  let landingMarks = [];
+  let landingMarkTimer = 0;
+  function clearLandingMarks() {
+    clearTimeout(landingMarkTimer);
+    landingMarkTimer = 0;
+    for (const mark of landingMarks) {
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+      parent.normalize();
+    }
+    landingMarks = [];
+  }
+  function applyLandingWordHighlight(root, rawQuery) {
+    clearLandingMarks();
+    const terms = [...new Set(String(rawQuery || "").trim().split(/\s+/).filter((w) => w.length >= 1))];
+    if (!root || !terms.length || typeof document.createTreeWalker !== "function") return;
+    const pattern = new RegExp("(" + terms.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")", "gi");
+    const scopeEl = root.querySelector(".chat-quote-body") || root;
+    const walker = document.createTreeWalker(scopeEl, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || p.closest("button, mark, script, style, .msg-acts, .reply-opts, .msg-recall-row")) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    let n;
+    while ((n = walker.nextNode())) nodes.push(n);
+    const created = [];
+    for (const textNode of nodes) {
+      const val = textNode.nodeValue;
+      pattern.lastIndex = 0;
+      if (!pattern.test(val)) continue;
+      pattern.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      for (const m of val.matchAll(pattern)) {
+        if (m.index > last) frag.append(document.createTextNode(val.slice(last, m.index)));
+        if (!m[0]) continue;
+        const mark = document.createElement("mark");
+        mark.className = "search-hit-mark";
+        mark.textContent = m[0];
+        frag.append(mark);
+        created.push(mark);
+        last = m.index + m[0].length;
+      }
+      if (last < val.length) frag.append(document.createTextNode(val.slice(last)));
+      textNode.parentNode?.replaceChild(frag, textNode);
+    }
+    landingMarks = created;
+    if (created.length) {
+      landingMarkTimer = setTimeout(clearLandingMarks, 4500);
+    }
+  }
+
   const chatEntrySelector = (id) => `:is(.msg, .event)[data-id="${CSS.escape(id)}"]`;
-  async function jumpToEntry(id) {
+  async function jumpToEntry(id, opts = {}) {
     if (!id) return;
     const token = shared.mainChatScroll.beginNavigation("entry", id);
     const current = () => shared.mainChatScroll.valid(token) && shared.view === "collie";
@@ -331,7 +388,10 @@ duomuApp.register(function* (shared) {
     (0, shared.captureViewScroll)("collie", null, shared.navCur);
     (0, shared.updateSuperJump)();
     shared.flashEntry = { id, until: Date.now() + 1550 };
-    if (hit) (0, shared.replayClass)(hit, "flash");
+    if (hit) {
+      (0, shared.replayClass)(hit, "flash");
+      if (opts?.highlightQuery) applyLandingWordHighlight(hit, opts.highlightQuery);
+    }
     setTimeout(() => {
       if (shared.flashEntry.id === id && Date.now() >= shared.flashEntry.until) {
         document.querySelector(sel)?.classList.remove("flash");

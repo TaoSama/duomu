@@ -182,13 +182,15 @@ type SearchHit struct {
 
 // SearchResult is the response payload of GET /api/super/search.
 type SearchResult struct {
-	Query      string            `json:"query"`
-	Results    []SearchHit       `json:"results"`
-	Total      int               `json:"total"`
-	HasMore    bool              `json:"has_more"`
-	Scope      string            `json:"scope,omitempty"`
-	NextCursor string            `json:"next_cursor,omitempty"`
-	Workers    []WorkerSearchHit `json:"workers,omitempty"`
+	Query              string            `json:"query"`
+	Results            []SearchHit       `json:"results"`
+	Total              int               `json:"total"`
+	HasMore            bool              `json:"has_more"`
+	Scope              string            `json:"scope,omitempty"`
+	Project            string            `json:"project,omitempty"`
+	StrictProjectScope bool              `json:"strict_project_scope,omitempty"`
+	NextCursor         string            `json:"next_cursor,omitempty"`
+	Workers            []WorkerSearchHit `json:"workers,omitempty"`
 }
 
 // A Quote is what a reply answers: a message of yours, a worker's work, a timer.

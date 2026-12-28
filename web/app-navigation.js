@@ -31,7 +31,7 @@ duomuApp.register(function* (shared) {
     if (hash === "#/auto/settings") return "#/settings/duomu";
     return hash;
   };
-  const settingsRoute = /^#\/settings\/(general|duomu|shortcuts)$/;
+  const settingsRoute = /^#\/settings\/(general|duomu|scopes|shortcuts)$/;
   let navCur = typeof history.state?.duomuIdx === "number" ? history.state.duomuIdx : 0;
   let navHash = normHash(location.hash);
   const navTrail = new Map([[navCur, navHash]]);

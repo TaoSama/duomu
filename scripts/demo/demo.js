@@ -251,7 +251,21 @@
     entry("collie", "结论：分页重复源于同一秒内记录的排序不稳定。\n用订单 ID 作为第二排序键后，200 轮基线测试通过。", { at: ago(8) }),
     entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6), report_source: { title: "整理 v1.4 发布说明", agent: "Claude Code", machine: "macbook", worker: "release-notes", created_at: ago(14), pane_id: "w6:p1@macbook" } }),
     entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "根据 v1.3..main 的提交写 v1.4 发布说明" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
-    entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), check: true }),
+    entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", {
+      at: ago(2.5),
+      check: true,
+      auto_recall: {
+        project: "shop-api",
+        scope: "topic:订单分页与发布",
+        strict: true,
+        mode: "direct",
+        cite_label: "小档案 · shop-api",
+        excerpt: "订单分页固定使用 created_at DESC, id DESC 双键排序；提交前运行 go test -count=1 ./...。",
+        hits: [
+          { path: "notes/shop-api.md", title: "shop-api", kind: "direct", project: "shop-api", snippet: "订单分页固定使用 created_at DESC, id DESC 双键排序；提交前运行 go test -count=1 ./...。" },
+        ],
+      },
+    }),
     entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。<oai-mem-citation>[memory:notes/release-checklist.md#L42-L56]</oai-mem-citation>\n\n<oai-mem-citation>\n<citation_entries>\nnotes/shop-api.md:2-3|note=[订单接口沿用稳定排序约定；回归时使用既有测试数据库流程。]\n</citation_entries>\n<rollout_ids>\n019c6e27-e55b-73d1-87d8-4e01f1f75043\n</rollout_ids>\n</oai-mem-citation>", { at: ago(1) }),
   ];
   // ?auto-pick adds stable scheduled + fired examples for screenshots and the
@@ -569,11 +583,119 @@
       return { ...topic, state: pendingIDs.length ? "pending" : "doing", pending_ids: pendingIDs };
     });
   };
+  const demoProjectScopes = new Map([
+    ["project:shop-api", {
+      key: "project:shop-api", kind: "project", name: "shop-api", project: "shop-api",
+      cwd: "~/code/shop-api",
+      instructions: "订单分页必须使用 created_at DESC, id DESC 稳定排序；提交前运行 go test -race ./...。",
+      strict_project_scope: true,
+      updated_at: ago(30),
+    }],
+    ["project:shop-web", {
+      key: "project:shop-web", kind: "project", name: "shop-web", project: "shop-web",
+      cwd: "~/code/shop-web",
+      instructions: "样式统一使用 CSS design token；变更前检查明暗主题对比度。",
+      strict_project_scope: false,
+      updated_at: ago(50),
+    }],
+    ["topic:订单分页与发布", {
+      key: "topic:订单分页与发布", kind: "topic", name: "订单分页与发布", project: "shop-api",
+      cwd: "",
+      instructions: "优先验证 200 轮分页稳定性，再起草发布说明。",
+      strict_project_scope: null,
+      updated_at: ago(12),
+    }],
+    ["topic:首页性能优化", {
+      key: "topic:首页性能优化", kind: "topic", name: "首页性能优化", project: "shop-web",
+      cwd: "",
+      instructions: "",
+      strict_project_scope: null,
+      updated_at: ago(20),
+    }],
+  ]);
+  const demoProjectNotes = new Map([
+    ["shop-api", "# shop-api\n- 订单分页固定使用 created_at DESC, id DESC 双键排序。\n- 迁移脚本需支持空库一路升到最新。\n- 本地回归命令：go test -count=1 ./...\n"],
+    ["shop-web", "# shop-web\n- 前端要求 Node 22 起步，首页优先优化 LCP 与首屏字体加载。\n"],
+  ]);
+  const demoStrictProjects = () => [...demoProjectScopes.values()]
+    .filter((c) => c.kind === "project" && c.strict_project_scope === true)
+    .map((c) => c.name);
+  const demoEntryProject = (e) => {
+    if (e?.topic) {
+      const tc = demoProjectScopes.get("topic:" + String(e.topic).toLowerCase());
+      if (tc?.project) return tc.project;
+    }
+    const txt = String(e?.text || "");
+    if (txt.includes("shop-api") || txt.includes("订单")) return "shop-api";
+    if (txt.includes("shop-web") || txt.includes("首页")) return "shop-web";
+    return "";
+  };
+  const demoWorkerProject = (w) => {
+    const cwd = String(w?.cwd || "");
+    if (cwd.includes("shop-api")) return "shop-api";
+    if (cwd.includes("shop-web")) return "shop-web";
+    if (w?.name === "fix-flaky-test") return "shop-api";
+    if (w?.name === "release-notes") return "shop-web";
+    return "";
+  };
+  const demoProjectScopesPayload = () => {
+    const knownProjects = new Map([["shop-api", "~/code/shop-api"], ["shop-web", "~/code/shop-web"]]);
+    for (const c of demoProjectScopes.values()) {
+      if (c.kind === "project") knownProjects.set(c.name, c.cwd || knownProjects.get(c.name) || "");
+      else if (c.project && !knownProjects.has(c.project)) knownProjects.set(c.project, "");
+    }
+    const projects = [...knownProjects.entries()].map(([name, dfltCwd]) => {
+      const key = "project:" + name.toLowerCase();
+      const cfg = demoProjectScopes.get(key) || null;
+      const noteText = demoProjectNotes.get(name) || "";
+      const noteBytes = new TextEncoder().encode(noteText).length;
+      const mode = !noteBytes ? "missing" : noteBytes <= 1536 ? "direct" : noteBytes <= 2048 ? "direct_truncated" : "fts_only";
+      return {
+        key, kind: "project", name, project: name, cwd: cfg?.cwd || dfltCwd,
+        config: cfg,
+        effective: {
+          key, kind: "project", name, project: name,
+          cwd: cfg?.cwd || dfltCwd,
+          instructions: cfg?.instructions || "",
+          instructions_source: cfg?.instructions ? "project" : "",
+          strict_project_scope: !!cfg?.strict_project_scope,
+          strict_source: cfg?.strict_project_scope != null ? "project" : "",
+          has_own_config: !!cfg,
+        },
+        note: {
+          project: name, path: `notes/${name}.md`, exists: noteBytes > 0, size_bytes: noteBytes, mode,
+          preview: noteText ? noteText.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" ") : "",
+        },
+      };
+    }).sort((a, b) => a.name.localeCompare(b.name));
+    const topics = demoTopics.map((tv) => {
+      const key = "topic:" + tv.name.toLowerCase();
+      const cfg = demoProjectScopes.get(key) || null;
+      const proj = cfg?.project || "";
+      const pcfg = proj ? demoProjectScopes.get("project:" + proj.toLowerCase()) : null;
+      const inst = cfg?.instructions || pcfg?.instructions || "";
+      const strict = cfg?.strict_project_scope != null ? !!cfg.strict_project_scope : !!pcfg?.strict_project_scope;
+      return {
+        key, kind: "topic", name: tv.name, project: proj, cwd: cfg?.cwd || pcfg?.cwd || "", closed: tv.state === "done",
+        config: cfg,
+        effective: {
+          key, kind: "topic", name: tv.name, project: proj, cwd: cfg?.cwd || pcfg?.cwd || "",
+          instructions: inst,
+          instructions_source: cfg?.instructions ? "topic" : (pcfg?.instructions ? "project" : ""),
+          strict_project_scope: strict,
+          strict_source: cfg?.strict_project_scope != null ? "topic" : (pcfg?.strict_project_scope != null ? "project" : ""),
+          has_own_config: !!cfg,
+        },
+      };
+    });
+    return { max_instructions_bytes: 2048, direct_note_max_bytes: 2048, auto_recall_budget_bytes: 1536, projects, topics };
+  };
+
   const sup = () => ({
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5", ...demoFailoverView() },
     entries, read: readPosition(), pending: computePending(), other_pending: failoverDemo ? [] : computePending(false, false),
     inbox_pending: failoverDemo ? [] : computeInboxPending(), pinned: failoverDemo ? [] : computePinned(),
-    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title,
+    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), strict_projects: demoStrictProjects(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title,
     worker_default: { kind: settings.settings.worker_kind || "claude", machine: settings.settings.worker_machine || "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
     conv_dispatch: {
       larkx: { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
@@ -2647,10 +2769,51 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ entries: page, more: older.length > olderLimit, newer: newer.length > newerLimit,
         before: page[0]?.id, after: page.at(-1)?.id });
     }
+    if (p === "/api/super/project-scopes") {
+      if (method === "GET") return json(demoProjectScopesPayload());
+      if (method === "POST") {
+        const kind = body.kind === "topic" ? "topic" : "project";
+        const name = String(body.name || "").trim();
+        const key = String(body.key || `${kind}:${name.toLowerCase()}`).toLowerCase();
+        const inst = String(body.instructions || "");
+        if (new TextEncoder().encode(inst).length > 2048) return json({ error: "standing instructions exceed 2048 bytes" }, 400);
+        const saved = {
+          key, kind, name: name || key.slice(key.indexOf(":") + 1),
+          project: kind === "project" ? (name || key.slice(key.indexOf(":") + 1)) : String(body.project || "").trim(),
+          cwd: String(body.cwd || "").trim(),
+          instructions: inst,
+          strict_project_scope: typeof body.strict_project_scope === "boolean" ? body.strict_project_scope : null,
+          updated_at: new Date().toISOString(),
+        };
+        demoProjectScopes.set(key, saved);
+        pushAll();
+        return json({ ok: true, config: saved });
+      }
+    }
+    if (p === "/api/super/project-scopes/delete" && method === "POST") {
+      const key = String(body.key || "").toLowerCase();
+      const deleted = demoProjectScopes.delete(key);
+      pushAll();
+      return json({ ok: true, deleted });
+    }
+    if (p === "/api/super/project-scopes/note") {
+      if (method === "GET") {
+        const proj = String(q.get("project") || "").trim();
+        const text = demoProjectNotes.get(proj) || "";
+        return json({ text, note: { project: proj, path: `notes/${proj}.md`, exists: !!text, size_bytes: new TextEncoder().encode(text).length } });
+      }
+      if (method === "POST") {
+        const proj = String(body.project || "").trim();
+        const text = String(body.text || "").trim() || `# ${proj}\n\n- 关键约定与背景写在这里（≤ 2 KB 可直接注入对话）。\n`;
+        demoProjectNotes.set(proj, text);
+        return json({ ok: true, note: { project: proj, path: `notes/${proj}.md`, exists: true, size_bytes: new TextEncoder().encode(text).length, mode: "direct" } });
+      }
+    }
     if (p === "/api/super/search") {
       const rawQ = (q.get("q") || "").trim();
       const withWorkers = q.get("workers") === "1";
       const browse = q.get("browse") === "1";
+      const strictProj = (q.get("strict_project_scope") === "1" || q.get("strict_project_scope") === "true") ? String(q.get("project") || "").trim().toLowerCase() : "";
       const taskQ = (q.has("task_q") ? q.get("task_q") : rawQ).trim();
       const legacyOnly = !browse && !rawQ && !q.has("task_q");
       const lim = Math.min(50, Math.max(1, parseInt(q.get("limit") || "30", 10) || 30));
@@ -2658,7 +2821,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (!rawQ && !browse && !withWorkers) return json({ query: "", results: [], total: 0, has_more: false });
       const terms = [...new Set(rawQ.toLowerCase().split(/\s+/).filter(Boolean))];
       const taskTerms = [...new Set(taskQ.toLowerCase().split(/\s+/).filter(Boolean))];
-      const all = [...earlierEntries, ...entries].filter((e) => e.role === "user" || e.role === "collie");
+      const all = [...earlierEntries, ...entries].filter((e) => (e.role === "user" || e.role === "collie") && (!strictProj || demoEntryProject(e).toLowerCase() === strictProj));
       const cleanOne = (e, withLinks) => {
         let t = String(e.text || "").replace(/<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi, " ").replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, " $1 ");
         if (!withLinks) t = t.replace(/\[image:[^\]]+\]/g, " ").replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1");
@@ -2711,6 +2874,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       };
       const rawTasks = !withWorkers ? [] : workers.flatMap((w) => {
         if (w.conv || (w.thread && w.thread !== "chat:main")) return [];
+        if (strictProj && demoWorkerProject(w).toLowerCase() !== strictProj) return [];
         if (legacyOnly && !w.ended) return [];
         const live = !w.ended && agents.find((a) => a.pane_id === w.pane_id);
         const ended = w.ended && history.find((h) => h.name === w.name && h.session === w.session);

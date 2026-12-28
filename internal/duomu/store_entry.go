@@ -51,8 +51,9 @@ type Entry struct {
 	Receipt     *deliveryReceipt     `json:"receipt,omitempty"`      // populated only in the chat view
 	FailedItems []failedDeliveryItem `json:"failed_items,omitempty"` // per-message details & resend targets for coalesced send failures
 	// Topic files it under a topic (topics.go).
-	Topic        string        `json:"topic,omitempty"`
-	ReportSource *reportSource `json:"report_source,omitempty"`
+	Topic        string          `json:"topic,omitempty"`
+	ReportSource *reportSource   `json:"report_source,omitempty"`
+	AutoRecall   *AutoRecallMeta `json:"auto_recall,omitempty"`
 }
 
 const toneQuotaSwitch = "quota-switch"

@@ -104,6 +104,10 @@
               <svg viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 16v-5"/><path d="M12 16V8"/><path d="M17 16V4"/></svg>
               <span data-i18n="dev.tabStats">统计</span>
             </a>
+            <button type="button" class="foot-menu-item" role="menuitem" id="menu-project-scopes" data-scope-sheet-open>
+              <svg viewBox="0 0 24 24"><path d="M4 7h10M4 17h6M18 7h2M14 17h6"/><circle cx="16" cy="7" r="2"/><circle cx="12" cy="17" r="2"/></svg>
+              <span data-i18n="scopes.menuConfig">项目与话题配置</span>
+            </button>
             <a class="foot-menu-item" role="menuitem" href="#/settings/shortcuts">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></svg>
               <span data-i18n="settings.shortcuts">快捷键</span><kbd class="shortcut-key">?</kbd>
@@ -256,10 +260,12 @@
       <nav class="tabs" id="settings-tabs" data-i18n-aria="settings.title" aria-label="设置">
         <a href="#/settings/general" data-settings-tab="general" data-i18n="settings.general">通用</a>
         <a href="#/settings/duomu" data-settings-tab="duomu">Duomu</a>
+        <a href="#/settings/scopes" data-settings-tab="scopes" data-i18n="settings.scopes">项目与话题</a>
         <a href="#/settings/shortcuts" data-settings-tab="shortcuts" data-i18n="settings.shortcuts">快捷键</a>
       </nav>
       <div class="auto-body" id="prefs-body" hidden></div>
       <div class="auto-body" id="duomu-settings-body" hidden></div>
+      <div class="auto-body" id="scopes-settings-body" hidden></div>
       <div class="auto-body" id="shortcuts-body" hidden></div>
     </section>
 

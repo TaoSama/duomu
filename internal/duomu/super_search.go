@@ -388,12 +388,21 @@ func browseThreadMatch(entryThread, wantThread string) bool {
 	return entryThread == wantThread
 }
 
+type searchOptions struct {
+	Project            string
+	StrictProjectScope bool
+}
+
 // BrowseChat returns recent indexable messages in one conversation thread,
 // ordered strictly by (at DESC, n DESC, id DESC) via reverse index seeks on
 // partial index entries_search_thread_at_n(thread, at, n) merged with in-memory
 // entries (skipping timeline events and removed rows without full-table scan,
 // temp B-tree, or COUNT(*)).
 func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResult, error) {
+	return sp.BrowseChatWithOptions(thread, limit, cursor, searchOptions{})
+}
+
+func (sp *Super) BrowseChatWithOptions(thread string, limit int, cursor string, opts searchOptions) (SearchResult, error) {
 	rawThread := strings.TrimSpace(thread)
 	if rawThread == "" {
 		rawThread = mainThread
@@ -403,9 +412,25 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 	} else if limit > maxSearchLimit {
 		limit = maxSearchLimit
 	}
-	out := SearchResult{Results: []SearchHit{}, Scope: searchScopeChat}
+	strictProject := ""
+	if opts.StrictProjectScope {
+		strictProject = normalizeProjectName(opts.Project)
+	}
+	out := SearchResult{Results: []SearchHit{}, Scope: searchScopeChat, Project: strictProject, StrictProjectScope: strictProject != ""}
 	if sp == nil || sp.db == nil {
 		return out, nil
+	}
+	var projResolver searchProjectResolver
+	if strictProject != "" {
+		sp.mu.Lock()
+		projResolver = sp.snapshotSearchProjectResolverLocked()
+		sp.mu.Unlock()
+	}
+	entryMatchesProject := func(e *Entry) bool {
+		if strictProject == "" {
+			return true
+		}
+		return strings.EqualFold(projResolver.forEntry(e), strictProject)
 	}
 	bound := decodeBrowseCursor(cursor)
 	memByID := sp.searchMemEntries()
@@ -530,7 +555,7 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 				continue
 			}
 			seen[item.entry.ID] = true
-			if !searchEntryIndexable(item.entry) || !browseThreadMatch(item.entry.Thread, rawThread) {
+			if !searchEntryIndexable(item.entry) || !browseThreadMatch(item.entry.Thread, rawThread) || !entryMatchesProject(item.entry) {
 				continue
 			}
 			bucket = append(bucket, item)
@@ -555,7 +580,7 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 					item.entry = e
 					item.atNsec = entryTimeNanos(e)
 				}
-				if !searchEntryIndexable(e) || !browseThreadMatch(e.Thread, rawThread) {
+				if !searchEntryIndexable(e) || !browseThreadMatch(e.Thread, rawThread) || !entryMatchesProject(e) {
 					continue
 				}
 				bucket = append(bucket, item)
@@ -621,6 +646,10 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 // restricts entry hits to that thread. DB/FTS query failures are returned to
 // the caller instead of being swallowed as an empty result.
 func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor string) (SearchResult, error) {
+	return sp.SearchScopedWithOptions(thread, query, limit, scope, cursor, searchOptions{})
+}
+
+func (sp *Super) SearchScopedWithOptions(thread, query string, limit int, scope, cursor string, opts searchOptions) (SearchResult, error) {
 	scope = normalizeSearchScope(scope)
 	rawThread := strings.TrimSpace(thread)
 	if scope == searchScopeChat && rawThread == "" {
@@ -632,7 +661,17 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		limit = maxSearchLimit
 	}
 	q := strings.TrimSpace(query)
-	out := SearchResult{Query: q, Results: []SearchHit{}, Scope: scope}
+	strictProject := ""
+	if opts.StrictProjectScope && scope != searchScopeSession {
+		strictProject = normalizeProjectName(opts.Project)
+	}
+	out := SearchResult{
+		Query:              q,
+		Results:            []SearchHit{},
+		Scope:              scope,
+		Project:            strictProject,
+		StrictProjectScope: strictProject != "",
+	}
 	if q == "" || sp == nil || sp.db == nil {
 		return out, nil
 	}
@@ -684,6 +723,10 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		where = append(where, "d.kind = 'file'")
 	case searchScopeSession:
 		where = append(where, "d.kind = 'session_turn'")
+	}
+	if strictProject != "" {
+		where = append(where, "LOWER(d.project) = LOWER(?)")
+		filterArgs = append(filterArgs, strictProject)
 	}
 	whereSQL := ""
 	if len(where) > 0 {

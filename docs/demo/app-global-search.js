@@ -54,7 +54,12 @@ duomuApp.register(function* (shared) {
         <button class="ts-case-btn" type="button" data-search-case data-i18n-tip="tsearch.caseSensitive" data-i18n-aria="tsearch.caseSensitive" data-tip="${label("tsearch.caseSensitive")}" aria-pressed="false">Aa</button>
         <button class="icon-btn ts-close" type="button" id="super-search-close" data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="${label("common.close")}" aria-label="${label("common.close")}">${ico("x")}</button>
       </div>
-      <div class="seg search-scopes" role="group" data-i18n-aria="search.scope">${scopeHTML}</div>
+      <div class="search-scope-row">
+        <div class="seg search-scopes" role="group" data-i18n-aria="search.scope">${scopeHTML}</div>
+        <div class="search-strict-wrap">
+          <button type="button" class="search-strict-btn" data-search-strict aria-pressed="false" data-i18n-aria="search.strictAria" aria-label="${label("search.strictAria")}">${ico("lock")}<span data-search-strict-label></span></button>
+        </div>
+      </div>
       <div class="ts-filters search-filters" hidden>
         <div class="ts-role-chips" role="group" data-i18n-aria="search.role">${roleHTML}</div>
         <div class="ts-cross-filters">
@@ -94,6 +99,7 @@ duomuApp.register(function* (shared) {
   const sessionSelect = $("[data-search-filter=session]", dialog);
   const filtersDefault = () => ({ role: "", engine: "", since: "all", session: "", caseSensitive: false });
   let scope = "main", criteria = filtersDefault(), currentTarget, opener, routeAtOpen;
+  let strictProject = "", strictEnabled = false;
   let result = { hits: [] }, active = -1, previewing = false, timer = 0, request, slowTimer = 0;
   let loading = false, stale = false, staleKey = "search.stale", slow = false;
   const lastQuery = { main: "", current: "", all: "", bookmarks: "" };
@@ -137,6 +143,24 @@ duomuApp.register(function* (shared) {
     const caseButton = $("[data-search-case]", dialog);
     caseButton.hidden = !onAgentScope();
     setPressed(caseButton, criteria.caseSensitive);
+    const strictBtn = $("[data-search-strict]", dialog);
+    if (strictBtn) {
+      const strictLabelEl = strictBtn.querySelector("[data-search-strict-label]");
+      const disabled = onAgentScope() || !strictProject;
+      const activeStrict = !disabled && strictEnabled;
+      strictBtn.disabled = disabled;
+      strictBtn.setAttribute("aria-disabled", String(disabled));
+      setPressed(strictBtn, activeStrict);
+      if (strictLabelEl) {
+        strictLabelEl.textContent = !strictProject
+          ? t("search.strictNone")
+          : activeStrict
+            ? t("search.strictOnly", { project: strictProject })
+            : t("search.strictAll");
+      }
+      if (onAgentScope()) strictBtn.title = t("search.strictAgentBoundary");
+      else strictBtn.removeAttribute("title");
+    }
     $("#super-search-clear").hidden = !input.value;
     const notice = $("[data-search-notice]", dialog);
     notice.hidden = !stale;
@@ -203,7 +227,10 @@ duomuApp.register(function* (shared) {
     more.textContent = t(moreKey);
     more.setAttribute("aria-disabled", String(loading));
     coverage.textContent = result.coverage
-      ? model.formatCoverageSummary(result.coverage, result.total, shared.tx, { omitTotal: true, totalCapped: result.totalCapped }) : "";
+      ? model.formatCoverageSummary(result.coverage, result.total, shared.tx, { omitTotal: true, totalCapped: result.totalCapped })
+      : (!onAgentScope() && strictEnabled && strictProject
+        ? t("search.strictActiveHint", { project: strictProject })
+        : (onAgentScope() && strictEnabled && strictProject ? t("search.strictAgentBoundary") : ""));
     coverage.hidden = !coverage.textContent;
     const incompleteNodes = !!(result.coverage?.timed_out_machines || result.coverage?.failed_machines);
     const uncertainCount = !!result.coverage?.count_uncertain;
@@ -292,7 +319,7 @@ duomuApp.register(function* (shared) {
     try {
       const data = onAgentScope()
         ? await shared.searchSessionHits(scope, currentTarget, q, criteria, append ? result : null, refreshGen, ctrl.signal, sessionPageSize)
-        : await shared.searchMainChat(q, scope, ctrl.signal, append ? result.cursor : "");
+        : await shared.searchMainChat(q, scope, ctrl.signal, append ? result.cursor : "", { project: strictProject, strict: !!(strictEnabled && strictProject) });
       if (ctrl.signal.aborted) return;
       if (data.generation && currentTarget) currentTarget.generation = data.generation;
       syncSessions(data.sessions);
@@ -336,6 +363,8 @@ duomuApp.register(function* (shared) {
       if (scopeToOpen === "main" && shared.optCompose?.isLinked?.("main")) {
         shared.optCompose.unlink("search", { restoreSearch: false });
       }
+      strictProject = shared.activeProjectForSearch?.() || "";
+      strictEnabled = !!(strictProject && shared.defaultStrictSearchEnabled?.());
     }
     scope = scopeToOpen;
     currentTarget = target || (scope === "current" ? shared.activeSessionTarget(shared.view) : null);
@@ -399,9 +428,10 @@ duomuApp.register(function* (shared) {
     if (!hit) return;
     const target = onAgentScope() ? hitTarget(hit) : null;
     const position = loc || shared.searchPreviewLoc(hit) || hit.loc;
+    const highlightQ = !target ? effectiveTextQuery(hit) : "";
     closeGlobalSearch();
     if (target) void shared.locateTranscriptHit(target, position);
-    else void shared.jumpMainSearchHit(hit);
+    else void shared.jumpMainSearchHit(hit, highlightQ);
   }
 
   dialog.addEventListener("click", (e) => {
@@ -433,6 +463,11 @@ duomuApp.register(function* (shared) {
       void search();
     } else if (button.hasAttribute("data-search-case")) {
       criteria.caseSensitive = !criteria.caseSensitive;
+      syncUI();
+      void search();
+    } else if (button.hasAttribute("data-search-strict")) {
+      if (onAgentScope() || !strictProject) return;
+      strictEnabled = !strictEnabled;
       syncUI();
       void search();
     }

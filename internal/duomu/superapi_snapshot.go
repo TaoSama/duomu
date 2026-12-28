@@ -100,6 +100,8 @@ type superView struct {
 	// ExtLinks reports connection health (healthy|pending|login|error|off)
 	// for the extensions whose task folders the sidebar renders, keyed by ext id.
 	ExtLinks map[string]string `json:"ext_links,omitempty"`
+	// StrictProjects lists project names with strict project isolation enabled.
+	StrictProjects []string `json:"strict_projects,omitempty"`
 }
 
 // endedWorkerSnapshotCap bounds how many recently ended workers keep their
@@ -345,6 +347,7 @@ type superCompactView struct {
 	EndedWorkersTotal   int                     `json:"ended_workers_total,omitempty"`
 	EndedWorkersOmitted int                     `json:"ended_workers_omitted,omitempty"`
 	EndedWorkerIndex    []endedWorkerIndexEntry `json:"ended_worker_index,omitempty"`
+	StrictProjects      []string                `json:"strict_projects,omitempty"`
 }
 
 type followView struct {
@@ -395,7 +398,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		routerLive, routerAlive = sp.routerFromProbeLocked(*res, now)
 	}
 	effective := sp.effectiveRouterSettingsLocked()
-	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, PromptButtons: promptButtons, PromptButtonsRev: promptButtonsRev, ResourceAlerts: resourceAlerts}
+	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, PromptButtons: promptButtons, PromptButtonsRev: promptButtonsRev, ResourceAlerts: resourceAlerts, StrictProjects: sp.strictProjectsLocked()}
 	if routerAlive {
 		v.Router = routerView{Alive: true, Status: routerLive.Status, PaneID: routerLive.Pane, Kind: routerLive.Kind}
 		if s.paneActivity(routerLive.Pane, routerLive.Kind, routerLive.Status) == compacting {
@@ -681,6 +684,7 @@ func (s *Server) superCompactStateCtx(ctx context.Context, allWorkers bool) supe
 		EndedWorkerIndex:    endedIndex,
 		EndedWorkersTotal:   endedTotal,
 		EndedWorkersOmitted: endedOmitted,
+		StrictProjects:      sp.strictProjectsLocked(),
 	}
 }
 

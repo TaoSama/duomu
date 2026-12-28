@@ -11,6 +11,7 @@ duomuApp.register(function* (shared) {
   const bodies = {
     general: shared.$("#prefs-body"),
     duomu: shared.$("#duomu-settings-body"),
+    scopes: shared.$("#scopes-settings-body"),
     shortcuts: shared.$("#shortcuts-body"),
   };
   const body = bodies.duomu;
@@ -20,6 +21,7 @@ duomuApp.register(function* (shared) {
     loadVersion++;
     data = lark = null;
     body.replaceChildren();
+    shared.closeScopeSettings?.();
   }
 
   function openSettings(tab, restore) {
@@ -29,8 +31,13 @@ duomuApp.register(function* (shared) {
     }
     for (const [key, panel] of Object.entries(bodies)) panel.hidden = key !== tab;
     shared.$("#settings-local-scope").hidden = tab !== "general";
+    if (tab !== "scopes") shared.closeScopeSettings?.();
     if (tab === "general") shared.renderPrefs(restore);
     if (tab === "shortcuts") shared.renderShortcuts(bodies.shortcuts);
+    if (tab === "scopes") {
+      void shared.openScopeSettings?.(restore);
+      return;
+    }
     if (tab === "duomu") {
       if (!data) { void loadDuomuSettings(restore); return; }
     }
@@ -88,6 +95,7 @@ duomuApp.register(function* (shared) {
 
   function refreshSettingsForLang() {
     if (shared.current === "general") shared.renderPrefs();
+    if (shared.current === "scopes") shared.refreshScopeSettingsForLang?.();
     if (shared.current === "shortcuts") shared.renderShortcuts(bodies.shortcuts);
     if (!data) {
       if (shared.current === "duomu") void loadDuomuSettings();

@@ -399,8 +399,12 @@ duomuApp.register(function* (shared) {
             const segScroll = hdr.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
             hdr.innerHTML = built.headerInnerHTML;
             shared.taskDock.syncControls();
-            if (segScroll) hdr.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
-            if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
+            const nextSeg = hdr.querySelector?.(".tp-tabs .seg");
+            if (segScroll && nextSeg) {
+              if (typeof nextSeg.scrollTo === "function") nextSeg.scrollTo({ left: segScroll, behavior: "instant" });
+              else nextSeg.scrollLeft = segScroll;
+            }
+            if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: true });
           }
           taskPanel._headerHTML = built.headerInnerHTML;
         }
@@ -425,8 +429,12 @@ duomuApp.register(function* (shared) {
           taskPanel._html = html;
           taskPanel._headerHTML = built.headerInnerHTML;
           shared.taskDock.syncControls();
-          if (segScroll) hdr.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
-          if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
+          const nextSeg = hdr.querySelector?.(".tp-tabs .seg");
+          if (segScroll && nextSeg) {
+            if (typeof nextSeg.scrollTo === "function") nextSeg.scrollTo({ left: segScroll, behavior: "instant" });
+            else nextSeg.scrollLeft = segScroll;
+          }
+          if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: true });
           restoreFocus(true, false);
         } else {
           const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
@@ -435,8 +443,12 @@ duomuApp.register(function* (shared) {
           taskPanel._contentHTML = built && !built.isLeaderDetail ? built.contentHTML : "";
           if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(taskPanel);
           shared.taskDock.syncControls();
-          if (segScroll) taskPanel.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
-          if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
+          const nextSeg = taskPanel.querySelector?.(".tp-tabs .seg");
+          if (segScroll && nextSeg) {
+            if (typeof nextSeg.scrollTo === "function") nextSeg.scrollTo({ left: segScroll, behavior: "instant" });
+            else nextSeg.scrollLeft = segScroll;
+          }
+          if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: true });
           if (bmInputFocused) {
             const nextIn = taskPanel.querySelector("#bm-panel-q");
             if (nextIn) {
@@ -728,9 +740,13 @@ duomuApp.register(function* (shared) {
     renderTaskPanel();
     const selected = (0, shared.$)("#tp-tab-" + taskTab);
     selected?.focus({ preventScroll: true });
-    // Narrow pinned docks can clip a tab; bring it back without vertical scrolling.
-    if (typeof shared.syncTabRail === "function") shared.syncTabRail({ reveal: true });
-    else selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // Narrow pinned docks and EN mobile panels can clip a tab; bring it back cleanly.
+    if (typeof shared.syncTabRail === "function") {
+      shared.syncTabRail({ reveal: true });
+      requestAnimationFrame(() => shared.syncTabRail({ reveal: true }));
+    } else {
+      selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
   }
   taskPanel.addEventListener("keydown", (e) => {
     if (!e.target.matches("[data-task-tab]") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
