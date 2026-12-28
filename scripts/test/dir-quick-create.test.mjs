@@ -318,7 +318,7 @@ test("app-launcher directory mode locks directory bar, toggles edit/collapse, ha
   assert.equal(api.launchProjectKey, "");
 });
 
-test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POST), model/effort and submitting label survive lang switch", async () => {
+test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POST), model/effort and submitting label survive lang switch", async (t) => {
   function mkEl(tag = "div", extras = {}) {
     const attrs = new Map();
     const listeners = {};
@@ -384,10 +384,18 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
     onChange: (fn) => onChangeHandlers.push(fn),
   };
 
-  const agentCard = mkEl("label", { querySelector: () => mkEl("small", { textContent: "claude" }) });
-  const shellCard = mkEl("label", { querySelector: () => mkEl("small", { textContent: "shell" }) });
-  const claudeRadio = mkEl("input", { value: "claude", checked: true, closest: () => agentCard });
-  const shellRadio = mkEl("input", { value: "shell", checked: false, closest: () => shellCard });
+  const radios = ["claude", "codex", "shell"].map((value) => {
+    const small = mkEl("small", { textContent: value });
+    const card = mkEl("label", { querySelector: () => small });
+    return mkEl("input", {
+      value, checked: value === "claude", closest: () => card,
+      dispatchEvent(event) {
+        if (this.checked) for (const radio of radios) radio.checked = radio === this;
+        this.dispatch(event.type, event);
+      },
+    });
+  });
+  const [claudeRadio, codexRadio, shellRadio] = radios;
   const agentField = mkEl("div");
   const els = {
     "#launch": mkEl("dialog", {
@@ -429,12 +437,12 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
   const storeData = {};
   const shared = {
     $: (sel) => {
-      if (sel === "input[name=kind]:checked") return [claudeRadio, shellRadio].find((r) => r.checked) || null;
-      if (sel.startsWith("input[name=kind][value=")) return sel.includes("shell") ? shellRadio : claudeRadio;
+      if (sel === "input[name=kind]:checked") return radios.find((r) => r.checked) || null;
+      if (sel.startsWith("input[name=kind][value=")) return radios.find((r) => sel.includes(`"${r.value}"`));
       return els[sel] || null;
     },
     $$: (sel) => {
-      if (sel === "input[name=kind]") return [claudeRadio, shellRadio];
+      if (sel === "input[name=kind]") return radios;
       if (sel === "#launch .agent-only") return [agentField];
       return [];
     },
@@ -458,7 +466,7 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
     machineName: (id) => id || "hub",
     machineColor: () => "#2563eb",
     shortKind: (k) => k,
-    AGENT_LABEL: { claude: "Claude" },
+    AGENT_LABEL: { claude: "Claude", codex: "Codex" },
     EFFORT_LABEL: new Proxy({ medium: "中", high: "高" }, {
       get: (target, prop) => (typeof prop === "string" && prop in target ? fakeI18n.t("effort." + prop, null, target[prop]) : target[prop]),
     }),
@@ -648,4 +656,33 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
   for (const fn of onChangeHandlers) fn("zh");
   assert.equal(els["#l-machine"].value, "devbox", "idle lang switch keeps offline remote target");
   assert.match(els["#launch-error"].textContent, /devbox.*离线/);
+
+  await t.test("failed launch reselects an available agent only after the pending POST settles", async () => {
+    els["#launch"].close();
+    machines[1].online = true;
+    machines[1].agents = ["claude", "codex"];
+    shellRadio.checked = false;
+    api.openLauncher({ machine: "devbox", cwd: "/home/dev/collie" });
+    const submit = async () => {
+      holdNextPost = true;
+      els["#launch-form"].dispatch("submit", { submitter: { value: "go" }, preventDefault() {} });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    apiCalls.length = 0;
+    await submit();
+    assert.equal(apiCalls[0].body.kind, "claude");
+    machines[1].agents = ["codex"];
+    lang = "en";
+    for (const fn of onChangeHandlers) fn(lang);
+    assert.equal(claudeRadio.disabled, true);
+    assert.equal(claudeRadio.checked, true);
+    pendingPost.reject(new Error("HTTP 500"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(codexRadio.checked, true);
+    assert.equal(codexRadio.disabled, false);
+    await submit();
+    assert.deepEqual(apiCalls.map(({ body }) => [body.machine, body.kind]), [["devbox", "claude"], ["devbox", "codex"]]);
+    pendingPost.reject(new Error("HTTP 500"));
+    await new Promise((resolve) => setImmediate(resolve));
+  });
 });

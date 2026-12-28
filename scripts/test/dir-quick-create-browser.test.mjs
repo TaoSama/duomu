@@ -644,7 +644,7 @@ test("R1 P1-3 & R2 P1-2/P1-3: lang switch during pending submit localizes model/
   assert.equal(/[\u4e00-\u9fff]/.test(recovered.go + recovered.modelPick + recovered.effortPick), false);
 });
 
-test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #launch is open, lang switch preserves target & blocks local fallback", async (t) => {
+async function openLauncherFixture(t) {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 2,
@@ -660,7 +660,7 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
     localStorage.setItem("duomu.theme", JSON.stringify("light"));
     localStorage.setItem("duomu.lang", JSON.stringify("zh"));
     localStorage.removeItem("duomu.sideProjects");
-    let downMachine = "";
+    let targetMachine = "", patch;
     const stateListeners = new Set();
     let lastState = null;
     let ES = window.EventSource;
@@ -673,9 +673,9 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
             if (type !== "state") return super.addEventListener(type, fn);
             const wrapped = (e) => {
               lastState = e.data;
-              if (!downMachine) return fn(e);
+              if (!targetMachine) return fn(e);
               const parsed = JSON.parse(e.data);
-              parsed.machines = (parsed.machines || []).map((m) => (m.id === downMachine ? { ...m, online: false } : m));
+              parsed.machines = (parsed.machines || []).map((m) => (m.id === targetMachine ? { ...m, ...patch } : m));
               fn({ ...e, data: JSON.stringify(parsed) });
             };
             stateListeners.add(wrapped);
@@ -684,8 +684,9 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
         };
       },
     });
-    window.__dropMachine = (id) => {
-      downMachine = id;
+    window.__updateMachine = (id, changes) => {
+      targetMachine = id;
+      patch = changes;
       if (lastState) for (const fn of stateListeners) fn({ type: "state", data: lastState });
     };
   });
@@ -707,6 +708,11 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
     };
   });
 
+  return { page, errors };
+}
+
+test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #launch is open, lang switch preserves target & blocks local fallback", async (t) => {
+  const { page, errors } = await openLauncherFixture(t);
   // Open locked #launch on shop-web (macbook) and switch to shell.
   await page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first().click();
   await page.locator("#launch[open]").waitFor({ state: "visible" });
@@ -715,7 +721,7 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
   assert.equal(targetMachine, "macbook", "locked target is macbook");
 
   // Drop macbook offline via SSE, then switch language to EN.
-  await page.evaluate(() => window.__dropMachine("macbook"));
+  await page.evaluate(() => window.__updateMachine("macbook", { online: false }));
   await page.waitForTimeout(100);
   await page.evaluate(() => window.DuomuI18n.setLang("en"));
   await page.waitForTimeout(100);
@@ -747,36 +753,11 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector("#launch")?.open);
   await page.evaluate(() => {
-    window.__dropMachine("");
+    window.__updateMachine("");
     window.DuomuI18n.setLang("zh");
   });
   await page.waitForTimeout(100);
-  await page.evaluate(() => {
-    const prev = window.fetch;
-    window.__pendingGlobalLaunch = null;
-    window.__globalLaunchPosts = [];
-    window.fetch = async (input, init) => {
-      const u = String(input?.url || input);
-      if (u.includes("/api/agents") && (init?.method || "").toUpperCase() === "POST") {
-        try { window.__globalLaunchPosts.push(JSON.parse(String(init?.body || "{}"))); } catch {}
-        const mode = await new Promise((resolve) => { window.__pendingGlobalLaunch = resolve; });
-        if (mode === "fail500") {
-          return new Response(JSON.stringify({ error: "simulated 500" }), {
-            status: 500,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-      }
-      return prev(input, init);
-    };
-  });
-  await page.locator("#new-btn").click();
-  await page.locator("#launch[open]").waitFor({ state: "visible" });
-  await page.evaluate(() => {
-    const sel = document.querySelector("#l-machine");
-    sel.value = "macbook";
-    sel.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await openPendingRemoteLaunch(page);
   await page.locator('#launch .kind-card:has(input[value="shell"])').click();
   await page.locator("#l-cwd").fill("/Users/alex/code/shop-web");
   await page.locator("#launch-go").click();
@@ -785,7 +766,7 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
   assert.equal(await page.evaluate(() => window.__globalLaunchPosts[0].machine), "macbook");
 
   // Drop macbook offline via SSE and switch to EN while POST is pending, then return 500.
-  await page.evaluate(() => window.__dropMachine("macbook"));
+  await page.evaluate(() => window.__updateMachine("macbook", { online: false }));
   await page.waitForTimeout(100);
   await page.evaluate(() => window.DuomuI18n.setLang("en"));
   await page.waitForTimeout(100);
@@ -822,4 +803,74 @@ test("R1 P1-1 (real SSE offline): remote machine drops offline while locked #lau
   assert.match(retryRes.err, /macbook.*offline/i);
   assert.equal(/[\u4e00-\u9fff]/.test(retryRes.err), false);
   assert.deepEqual(errors, [], "zero page errors");
+});
+
+async function openPendingRemoteLaunch(page) {
+  await page.evaluate(() => {
+    const prev = window.fetch;
+    window.__pendingGlobalLaunch = null;
+    window.__globalLaunchPosts = [];
+    window.fetch = async (input, init) => {
+      const u = String(input?.url || input);
+      if (u.includes("/api/agents") && (init?.method || "").toUpperCase() === "POST") {
+        window.__globalLaunchPosts.push(JSON.parse(init.body));
+        const mode = await new Promise((resolve) => { window.__pendingGlobalLaunch = resolve; });
+        if (mode === "fail500") {
+          return new Response(JSON.stringify({ error: "simulated 500" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+      return prev(input, init);
+    };
+  });
+  await page.locator("#new-btn").click();
+  await page.locator("#launch[open]").waitFor({ state: "visible" });
+  await page.evaluate(() => {
+    const sel = document.querySelector("#l-machine");
+    sel.value = "macbook";
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+test("global launcher retries with Codex when the online remote loses Claude during a failed POST", async (t) => {
+  const { page, errors } = await openLauncherFixture(t);
+  await page.evaluate(() => {
+    localStorage.setItem("duomu.recentDirs", JSON.stringify(["/home/alex/code/shop-api"]));
+    localStorage.setItem("duomu.recentDirs:macbook", JSON.stringify(["/Users/alex/code/shop-web"]));
+  });
+  await openPendingRemoteLaunch(page);
+  const cwd = "/Users/alex/code/shop-web";
+  assert.equal(await page.inputValue("#l-cwd"), cwd);
+  await page.locator('#launch .kind-card:has(input[value="claude"])').click();
+  await page.click("#launch-go");
+  await page.waitForFunction(() => window.__globalLaunchPosts.length === 1);
+  await page.evaluate(() => {
+    window.__updateMachine("macbook", { agents: ["codex"] });
+    window.__pendingGlobalLaunch("fail500");
+  });
+  await page.waitForSelector("#launch-go:enabled");
+  assert.equal(await page.isDisabled('#launch input[value="claude"]'), true);
+  assert.equal(await page.isChecked('#launch input[value="codex"]'), true);
+  await page.click("#launch-go");
+  await page.waitForFunction(() => window.__globalLaunchPosts.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.__globalLaunchPosts.map(
+    ({ machine, kind, cwd }) => [machine, kind, cwd],
+  )), [["macbook", "claude", cwd], ["macbook", "codex", cwd]]);
+  await page.evaluate(() => window.__pendingGlobalLaunch("fail500"));
+  await page.waitForSelector("#launch-go:enabled");
+  await page.keyboard.press("Escape");
+  await page.click("#new-btn");
+  assert.equal(await page.inputValue("#l-machine"), "macbook");
+  assert.equal(await page.inputValue("#l-cwd"), cwd);
+  assert.equal(await page.isChecked('#launch input[value="codex"]'), true);
+  await page.evaluate(() => {
+    const sel = document.querySelector("#l-machine");
+    sel.value = "";
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  assert.equal(await page.inputValue("#l-cwd"), "/home/alex/code/shop-api");
+  assert.equal(await page.isEnabled('#launch input[value="claude"]'), true);
+  assert.deepEqual(errors, []);
 });

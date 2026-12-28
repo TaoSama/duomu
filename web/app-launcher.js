@@ -240,7 +240,7 @@ duomuApp.register(function* (shared) {
     if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
     sel.value = pickMachine;
     (0, shared.syncPick)(sel);
-    markKinds(allowReassign);
+    markKinds(!launchSubmitting);
   }
   // Agents the chosen computer doesn't have can't be picked.
   function markKinds(allowReassign = true) {
