@@ -274,25 +274,19 @@ func TestWriteRouterFilesPreservesCustomHelpMemory(t *testing.T) {
 	}
 }
 
-func legacyBuiltInHelpFixture(topic, bin string) string {
-	switch topic {
-	case "authorization":
-		return "## Authorization and recovery\n\nOwn the requested outcome. On a failed or partial attempt, retry, change agent,\nSTALE_BUILTIN_SENTINEL\n"
-	case "cli":
-		return "## CLI\n\nPass messages and briefs on stdin with a single-quoted heredoc, especially\nSTALE_BUILTIN_SENTINEL\n"
-	case "ledger":
-		return "# Human-message ledger\n\n`memory/ledger.json` is not loaded up front. Every record names the human message\nSTALE_BUILTIN_SENTINEL\n"
-	case "replies":
-		return "## Replies\n\nWrite in the human's language, lead with the answer or verified findings, and\nSTALE_BUILTIN_SENTINEL\n"
-	case "tasks":
-		return "## Task follow-up\n\n- Choose a unique slug and write goal and next step in `memory/tasks/<slug>.md`.\nSTALE_BUILTIN_SENTINEL\n"
-	case "topics":
-		return "- `" + bin + " reply --topic \"TITLE\"` and `" + bin + " spawn --topic \"TITLE\"` file a reply or a\n  worker under a topic (话题): a 4–12 character title in the human's language for one\nSTALE_BUILTIN_SENTINEL\n"
-	case "workers":
-		return "## Worker and webhook events\n\n- Act on a `candidate` webhook only when the human's instructions or\n  memory/instructions.md cover it.\nSTALE_BUILTIN_SENTINEL\n"
-	default:
-		panic("unexpected topic " + topic)
+func legacyBuiltInHelpFixture(t *testing.T, topic, bin string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "legacy_help", topic+".md"))
+	if err != nil {
+		t.Fatalf("read legacy help fixture %s: %v", topic, err)
 	}
+	repl := strings.NewReplacer(
+		"{{BIN}}", bin,
+		"{{WORDS}}", "180",
+		"{{PERMS}}", "bypass",
+		"{{WDEFAULTS}}", workerDefaultsText(WorkerAgentSettings{WorkerKind: "claude", WorkerModel: "sonnet"}),
+	)
+	return repl.Replace(string(raw))
 }
 
 func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
@@ -308,12 +302,12 @@ func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate an upgraded instance that still has the 7 obsolete built-in
-	// help/*.md files from <= v2026.1227.7 alongside custom help/memory.md and
-	// user-defined help/custom.md.
+	// Simulate an upgraded instance that still has the 7 real v2026.1227.7
+	// built-in help/*.md files rendered with old settings/bin, alongside custom
+	// help/memory.md and user-defined help/custom.md.
 	inlined := []string{"authorization", "cli", "ledger", "replies", "tasks", "topics", "workers"}
 	for _, topic := range inlined {
-		stale := legacyBuiltInHelpFixture(topic, "/opt/old/collie")
+		stale := legacyBuiltInHelpFixture(t, topic, "/opt/old/collie")
 		if err := os.WriteFile(filepath.Join(helpDir, topic+".md"), []byte(stale), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -328,14 +322,14 @@ func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
 	}
 
 	// Even before writeRouterFiles runs again, readRouterHelp must prefer
-	// ROUTER.md for all 7 stale built-in files rather than returning stale files,
-	// while still honoring custom help/memory.md and help/custom.md.
+	// ROUTER.md for all 7 stale built-in files rather than returning stale files
+	// rendered with /opt/old/collie, while honoring custom help/memory.md and help/custom.md.
 	for _, topic := range inlined {
 		got, err := readRouterHelp(dir, topic)
 		if err != nil {
 			t.Fatalf("readRouterHelp(%q) before cleanup: %v", topic, err)
 		}
-		if strings.Contains(got, "STALE_BUILTIN_SENTINEL") {
+		if strings.Contains(got, "/opt/old/collie") {
 			t.Fatalf("readRouterHelp(%q) was shadowed by stale legacy file:\n%s", topic, got)
 		}
 		if !strings.HasPrefix(got, inlinedHelpSections[topic]) {
@@ -350,7 +344,7 @@ func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
 	}
 
 	// Running writeRouterFiles after a settings change must delete only the 7
-	// obsolete built-in files, keep the 6 on-demand files, and preserve custom
+	// untouched built-in files, keep the 6 on-demand files, and preserve custom
 	// help/memory.md and help/custom.md.
 	sp.st.Settings.AskPermissions = true
 	sp.st.Settings.ReplyChars = 321
@@ -383,11 +377,11 @@ func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
 	}
 
 	// User-authored files sharing the exact same filename as an inlined topic
-	// (e.g. help/cli.md, help/workers.md) must NOT be deleted on regeneration
-	// and must still be returned by readRouterHelp.
-	const userCLI = "## CLI\nMy personal CLI cheatsheet\n"
+	// AND copies based on v2026.1227.7 with a custom appended appendix must NOT
+	// be deleted on regeneration and must still be returned by readRouterHelp.
+	appendedCLI := legacyBuiltInHelpFixture(t, "cli", "duomu") + "\n## Local appendix\nKeep my custom CLI shortcuts.\n"
 	const userWorkers = "# My custom workers notes\nkeep me\n"
-	if err := os.WriteFile(filepath.Join(helpDir, "cli.md"), []byte(userCLI), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(helpDir, "cli.md"), []byte(appendedCLI), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(helpDir, "workers.md"), []byte(userWorkers), 0o600); err != nil {
@@ -396,14 +390,14 @@ func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(helpDir, "cli.md")); err != nil || string(got) != userCLI {
-		t.Fatalf("user-authored help/cli.md was deleted or modified: %q, %v", got, err)
+	if got, err := os.ReadFile(filepath.Join(helpDir, "cli.md")); err != nil || string(got) != appendedCLI {
+		t.Fatalf("legacy help/cli.md with custom appendix was deleted or modified: err=%v", err)
 	}
 	if got, err := os.ReadFile(filepath.Join(helpDir, "workers.md")); err != nil || string(got) != userWorkers {
 		t.Fatalf("user-authored help/workers.md was deleted or modified: %q, %v", got, err)
 	}
-	if got, err := readRouterHelp(dir, "cli"); err != nil || got != userCLI {
-		t.Fatalf("readRouterHelp(cli) = %q, %v; want user-authored file", got, err)
+	if got, err := readRouterHelp(dir, "cli"); err != nil || got != appendedCLI {
+		t.Fatalf("readRouterHelp(cli) did not preserve appended custom file: err=%v", err)
 	}
 	if got, err := readRouterHelp(dir, "workers"); err != nil || got != userWorkers {
 		t.Fatalf("readRouterHelp(workers) = %q, %v; want user-authored file", got, err)
@@ -418,11 +412,11 @@ func TestUpgradeCleansLegacyInlinedHelpFilesAndPrefersManual(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(oldDir, "ROUTER.md"), []byte("# Old Router\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	oldLegacyCLI := legacyBuiltInHelpFixture("cli", "collie")
+	oldLegacyCLI := legacyBuiltInHelpFixture(t, "cli", "collie")
 	if err := os.WriteFile(filepath.Join(oldDir, "help", "cli.md"), []byte(oldLegacyCLI), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := readRouterHelp(oldDir, "cli"); err != nil || got != oldLegacyCLI {
-		t.Fatalf("legacy manual fallback for cli = %q, %v", got, err)
+		t.Fatalf("legacy manual fallback for cli mismatch: err=%v", err)
 	}
 }

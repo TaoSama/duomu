@@ -843,7 +843,17 @@ func TestSyncRouterSkipsSecondFullReadAndGuardsConcurrentEdits(t *testing.T) {
 }
 
 func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
-	sp, hubDir, nodeDir := remoteRig(t)
+	var onPost func()
+	sp, hubDir, nodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" && onPost != nil {
+				fn := onPost
+				onPost = nil
+				fn()
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	ctx := context.Background()
 	write := func(dir, rel, body string) {
 		p := filepath.Join(dir, rel)
@@ -857,7 +867,7 @@ func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
 
 	inlined := []string{"authorization", "cli", "ledger", "replies", "tasks", "topics", "workers"}
 	for _, topic := range inlined {
-		write(hubDir, "help/"+topic+".md", legacyBuiltInHelpFixture(topic, "/Users/me/.local/bin/collie"))
+		write(hubDir, "help/"+topic+".md", legacyBuiltInHelpFixture(t, topic, "/Users/me/.local/bin/collie"))
 	}
 	write(hubDir, "help/memory.md", "custom memory\n")
 	write(hubDir, "help/custom.md", "custom topic\n")
@@ -901,8 +911,8 @@ func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
 	// Even when sync base lacks the key or an older node restores a legacy
 	// built-in copy of help/cli.md with a fresh mtime, sync must NOT pull it
 	// back to the hub and must purge the stale built-in copy on the remote node.
-	write(nodeDir, "help/cli.md", legacyBuiltInHelpFixture("cli", "/Users/me/.local/bin/duomu"))
-	write(nodeDir, "help/workers.md", legacyBuiltInHelpFixture("workers", "/Users/me/.local/bin/duomu"))
+	write(nodeDir, "help/cli.md", legacyBuiltInHelpFixture(t, "cli", "/Users/me/.local/bin/duomu"))
+	write(nodeDir, "help/workers.md", legacyBuiltInHelpFixture(t, "workers", "/Users/me/.local/bin/duomu"))
 	// Simultaneously, a user-authored custom file sharing the same filename
 	// (help/tasks.md) created on the remote node must be preserved and pulled!
 	const remoteCustomTasks = "# My team task checklist\ndo not purge\n"
@@ -932,6 +942,31 @@ func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
 		}
 	}
 
+	// Race guard (R2 P0 #3): node returns obsolete built-in help/cli.md on GET,
+	// then replaces it locally with user-authored content BEFORE the purge POST
+	// arrives. The conditional delete must skip removing the new custom content,
+	// and the next sync must pull that custom content onto the hub cleanly.
+	write(nodeDir, "help/cli.md", legacyBuiltInHelpFixture(t, "cli", "/Users/me/.local/bin/duomu"))
+	const racedCustomCLI = "## CLI\nUser replaced legacy file between GET and POST\n"
+	onPost = func() {
+		write(nodeDir, "help/cli.md", racedCustomCLI)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(nodeDir, "help", "cli.md")); err != nil || string(got) != racedCustomCLI {
+		t.Fatalf("concurrent user replacement on node was deleted by purge POST: %q, %v", got, err)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{hubDir, nodeDir} {
+		got, err := os.ReadFile(filepath.Join(dir, "help", "cli.md"))
+		if err != nil || string(got) != racedCustomCLI {
+			t.Fatalf("after follow-up sync help/cli.md in %s = %q, %v; want raced custom content", dir, got, err)
+		}
+	}
+
 	// If hub holds a user-authored help/cli.md and remote holds a newer-mtime
 	// legacy built-in help/cli.md, hub's custom file must win and overwrite remote.
 	const hubCustomCLI = "## CLI\nMy custom hub CLI notes\n"
@@ -940,7 +975,7 @@ func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(hubDir, "help", "cli.md"), oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
-	write(nodeDir, "help/cli.md", legacyBuiltInHelpFixture("cli", "duomu"))
+	write(nodeDir, "help/cli.md", legacyBuiltInHelpFixture(t, "cli", "duomu"))
 	if err := sp.syncRouter(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -949,6 +984,23 @@ func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
 		if err != nil || string(got) != hubCustomCLI {
 			t.Fatalf("hub custom help/cli.md in %s = %q, %v; want hub custom content", dir, got, err)
 		}
+	}
+
+	// Same race guard for conditional Put over a remote legacy file: if node
+	// replaces its legacy file with custom content between GET and POST, hub's
+	// conditional Put must NOT clobber the node's concurrent replacement.
+	write(nodeDir, "help/workers.md", legacyBuiltInHelpFixture(t, "workers", "duomu"))
+	const hubCustomWorkers = "# Hub custom workers\n"
+	const nodeRacedWorkers = "# Node custom workers written between GET and POST\n"
+	write(hubDir, "help/workers.md", hubCustomWorkers)
+	onPost = func() {
+		write(nodeDir, "help/workers.md", nodeRacedWorkers)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(nodeDir, "help", "workers.md")); err != nil || string(got) != nodeRacedWorkers {
+		t.Fatalf("conditional Put clobbered concurrent node custom replacement: %q, %v", got, err)
 	}
 }
 
@@ -1039,5 +1091,87 @@ func TestSyncRouterSkipsPullWhenParentReplacedBySymlinkAfterSnapshot(t *testing.
 	// The remote new file MUST NOT be written through the parent symlink either.
 	if _, err := os.Stat(filepath.Join(movedOutside, "remote-new.md")); !os.IsNotExist(err) {
 		t.Fatalf("remote Put wrote through parent symlink into moved-out directory: err=%v", err)
+	}
+}
+
+func TestSyncRouterSkipsPullWhenRouterRootReplacedBySymlinkAfterSnapshot(t *testing.T) {
+	var onPost func()
+	sp, _, nodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" && onPost != nil {
+				fn := onPost
+				onPost = nil
+				fn()
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	ctx := context.Background()
+
+	// Keep hub inside a symlinked home root (linkHome -> realHome) to confirm
+	// ancestor symlinks above routerDir remain allowed while replacing routerDir
+	// itself with a symlink blocks remote Del/Put.
+	baseDir := t.TempDir()
+	realHub := filepath.Join(baseDir, "real-hub")
+	linkHub := filepath.Join(baseDir, "link-hub")
+	if err := os.MkdirAll(realHub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHub, linkHub); err != nil {
+		t.Fatal(err)
+	}
+	sp.dir = linkHub
+	hubDir := filepath.Join(linkHub, "router")
+
+	write := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(hubDir, "ROUTER.md", "doc-v1")
+	write(hubDir, "top.md", "top-precious")
+	write(hubDir, "memory/notes/nested.md", "nested-precious")
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger POST (ROUTER.md push) alongside remote deletes and a new remote Put.
+	write(hubDir, "ROUTER.md", "doc-v2")
+	if err := os.Remove(filepath.Join(nodeDir, "top.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(nodeDir, "memory", "notes", "nested.md")); err != nil {
+		t.Fatal(err)
+	}
+	write(nodeDir, "remote-added.md", "must-not-write-into-moved-root")
+
+	movedRoot := filepath.Join(t.TempDir(), "router-moved-outside")
+	onPost = func() {
+		if err := os.Rename(hubDir, movedRoot); err != nil {
+			t.Errorf("rename routerDir: %v", err)
+			return
+		}
+		if err := os.Symlink(movedRoot, hubDir); err != nil {
+			t.Errorf("symlink routerDir: %v", err)
+		}
+	}
+
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := os.ReadFile(filepath.Join(movedRoot, "top.md")); err != nil || string(got) != "top-precious" {
+		t.Fatalf("top-level file in moved routerDir was deleted through root symlink: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(movedRoot, "memory", "notes", "nested.md")); err != nil || string(got) != "nested-precious" {
+		t.Fatalf("nested file in moved routerDir was deleted through root symlink: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(movedRoot, "remote-added.md")); !os.IsNotExist(err) {
+		t.Fatalf("remote Put wrote through moved routerDir root symlink: err=%v", err)
 	}
 }

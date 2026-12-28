@@ -53,8 +53,9 @@ type routerFiles struct {
 }
 
 type routerChanges struct {
-	Put map[string]routerFile `json:"put,omitempty"`
-	Del []string              `json:"del,omitempty"`
+	Put       map[string]routerFile `json:"put,omitempty"`
+	Del       []string              `json:"del,omitempty"`
+	DelIfHash map[string]string     `json:"del_if_hash,omitempty"` // optional expected old hash for conditional delete
 }
 
 // routerSync is the hub's side of the mirror. base is what both copies held
@@ -553,15 +554,19 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string
 			continue
 		}
 		if topic, isInlined := legacyInlinedHelpTopic(p); isInlined && rok && isLegacyInlinedHelpFile(topic, r.Data) {
+			rh := hashOf(r, true)
 			if !lok {
 				// Never pull an obsolete built-in help artifact back to the hub;
-				// purge the stale copy from the remote node instead.
-				push.take(p, routerFile{}, false)
+				// conditionally purge the stale snapshot from the remote node so a
+				// concurrent user edit between GET and POST is preserved.
+				push.delIfHash(p, rh)
 				continue
 			}
 			if !isLegacyInlinedHelpFile(topic, l.Data) {
 				// Hub holds a user-authored file at this path; push it over the
-				// remote's obsolete built-in artifact regardless of mtime.
+				// remote's obsolete built-in artifact only if the remote file still
+				// matches the legacy snapshot observed on GET.
+				l.Replace = rh
 				push.take(p, l, true)
 				next[p] = hashOf(l, true)
 				continue
@@ -728,6 +733,17 @@ func (c *routerChanges) take(p string, f routerFile, ok bool) {
 	}
 }
 
+func (c *routerChanges) delIfHash(p, expected string) {
+	c.Del = append(c.Del, p)
+	if expected == "" {
+		return
+	}
+	if c.DelIfHash == nil {
+		c.DelIfHash = map[string]string{}
+	}
+	c.DelIfHash[p] = expected
+}
+
 func hashOf(f routerFile, ok bool) string {
 	if !ok {
 		return ""
@@ -741,10 +757,11 @@ var routerSyncReadAll = readRouterFiles
 
 // readRouterFilePaths reads only the local paths referenced by pull.Put and
 // pull.Del (skipping Gemini rule paths, which filterStalePull always rejects),
-// verifying every parent component inside dir is a real directory without
-// following any intermediate or leaf symlinks (while still allowing dir itself
-// to live under a symlinked home directory). Paths whose parent or leaf hits a
-// symlink inside dir are recorded in blocked so filterStalePull skips them.
+// verifying dir itself and every parent component inside dir are real
+// directories without following symlinks (while still allowing ancestor
+// components above dir, such as a symlinked home directory). Paths whose root,
+// parent, or leaf hits a symlink are recorded in blocked so filterStalePull
+// skips them.
 func readRouterFilePaths(dir string, pull routerChanges) (map[string]routerFile, map[string]bool, error) {
 	out := make(map[string]routerFile, len(pull.Put)+len(pull.Del))
 	var blocked map[string]bool
@@ -753,6 +770,26 @@ func readRouterFilePaths(dir string, pull routerChanges) (map[string]routerFile,
 			blocked = map[string]bool{}
 		}
 		blocked[p] = true
+	}
+	cleanDir := filepath.Clean(dir)
+	rootInfo, err := os.Lstat(cleanDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return out, nil, nil
+		}
+		return nil, nil, err
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 {
+		for p := range pull.Put {
+			markBlocked(p)
+		}
+		for _, p := range pull.Del {
+			markBlocked(p)
+		}
+		return out, blocked, nil
+	}
+	if !rootInfo.IsDir() {
+		return out, nil, nil
 	}
 	seen := make(map[string]struct{}, len(pull.Put)+len(pull.Del))
 	readOne := func(p string) error {
@@ -763,12 +800,12 @@ func readRouterFilePaths(dir string, pull routerChanges) (map[string]routerFile,
 			return nil
 		}
 		seen[p] = struct{}{}
-		full, err := routerPath(dir, p)
+		full, err := routerPath(cleanDir, p)
 		if err != nil {
 			return err
 		}
 		parts := strings.Split(p, "/")
-		cur := dir
+		cur := cleanDir
 		for _, part := range parts[:len(parts)-1] {
 			cur = filepath.Join(cur, part)
 			fi, err := os.Lstat(cur)
@@ -926,6 +963,15 @@ func applyRouterChanges(dir string, c routerChanges) error {
 			}
 			continue
 		}
+		if f.Replace != "" {
+			ok, err := routerFileMatchesHash(full, f.Replace, true)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+		}
 		if err := os.WriteFile(full, f.Data, 0o600); err != nil {
 			return err
 		}
@@ -940,11 +986,44 @@ func applyRouterChanges(dir string, c routerChanges) error {
 		if err != nil {
 			return err
 		}
+		if expected := c.DelIfHash[p]; expected != "" {
+			ok, err := routerFileMatchesHash(full, expected, false)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+		}
 		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
 	return nil
+}
+
+// routerFileMatchesHash reports whether full currently holds a regular file
+// within maxRouterFile whose SHA-256 equals expected. When allowMissing is
+// true, ENOENT also returns true.
+func routerFileMatchesHash(full, expected string, allowMissing bool) (bool, error) {
+	fi, err := os.Lstat(full)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return allowMissing, nil
+		}
+		return false, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxRouterFile {
+		return false, nil
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return allowMissing, nil
+		}
+		return false, err
+	}
+	return hashOf(routerFile{Data: b}, true) == expected, nil
 }
 
 func applyGeminiRouterChanges(dir string, putPaths, delPaths []string, put map[string]routerFile) error {
