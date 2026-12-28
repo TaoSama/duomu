@@ -787,7 +787,8 @@ func isAgyPickerHint(t string) bool {
 
 func isAgyPickerHeader(plain string) bool {
 	t := strings.TrimSpace(plain)
-	if t == "" || isClaudeOutputLine(t) || strings.HasPrefix(t, "• ") || isPromptLine(t) {
+	if t == "" || len([]rune(t)) > 60 || strings.HasSuffix(t, ".") ||
+		isClaudeOutputLine(t) || strings.HasPrefix(t, "• ") || isPromptLine(t) {
 		return false
 	}
 	low := strings.ToLower(t)
@@ -815,8 +816,7 @@ func isAgyIndentedOption(plain string) bool {
 // or "> Gemini 4 Neon (current)" using surrounding selection-menu context so
 // real user drafts ending in "(current)" are never mistaken for a picker.
 func agySelectionLine(lines []string, idx int, rowPlain, input string) bool {
-	bareCurrent := input == "(current)"
-	if !bareCurrent && !strings.HasSuffix(input, " (current)") {
+	if input != "(current)" && !strings.HasSuffix(input, " (current)") {
 		return false
 	}
 	if strings.ContainsAny(rowPlain, "│┃|") {
@@ -858,11 +858,8 @@ func agySelectionLine(lines []string, idx int, rowPlain, input string) bool {
 			break
 		}
 	}
-	if hasBottomRule && !hasPickerHint && !hasPickerHeader {
+	if hasBottomRule && !hasPickerHint {
 		return false
-	}
-	if bareCurrent {
-		return hasPickerHint || hasSiblingOption || hasPickerHeader
 	}
 	return hasPickerHint || (hasSiblingOption && hasPickerHeader)
 }
