@@ -47,6 +47,10 @@ test("More contains iconed Connect and Stats before hard reload, then a separate
     const end = footer.indexOf(id === "logout" ? "</button>" : id === "menu-hard-reload" ? "</button>" : "</a>", positions[ids.indexOf(id)]);
     assert.match(footer.slice(positions[ids.indexOf(id)], end), /<svg\b[\s\S]*<span\b[^>]*data-i18n="/, `${id} needs an icon and translated label`);
   }
+  const shortcutsMatch = footer.match(/<a\b[^>]*href="#\/settings\/shortcuts"[^>]*>([\s\S]*?)<\/a>/);
+  assert.ok(shortcutsMatch, "shortcuts menu item exists in foot-menu");
+  assert.match(shortcutsMatch[0], /role="menuitem"/);
+  assert.match(shortcutsMatch[1], /<svg\b[^>]*viewBox="0 0 24 24"[\s\S]*<span\b[^>]*data-i18n="settings\.shortcuts"[\s\S]*<kbd class="shortcut-key">\?<\/kbd>/, "shortcuts item needs a leading 24x24 icon and trailing ? keycap");
   assert.match(footer, /id="menu-hard-reload"[\s\S]*?<hr>[\s\S]*?class="foot-menu-item danger"[^>]*id="logout"/);
   assert.doesNotMatch(footer, /id="menu-devices"/, "the approved menu replaces the ambiguous combined device entry");
 });

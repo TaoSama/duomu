@@ -210,8 +210,26 @@
 }
 .prompt-btn-ctx-menu {
   position: fixed;
+  right: auto;
   z-index: 90;
   min-width: 152px;
+}
+.prompt-btn-ctx-menu .menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-ui);
+}
+.prompt-btn-ctx-menu .menu-item svg {
+  width: 16px;
+  height: 16px;
+  color: var(--t-icon);
+  flex: none;
+  transition: color .12s;
+}
+.prompt-btn-ctx-menu .menu-item:hover svg {
+  color: var(--fg);
 }
 /* Unified light/dark surface hover tooltip matching .nav-badge-tip.icon-hover-tip.
    Automatically defers when the global .icon-hover-tip module is active. */

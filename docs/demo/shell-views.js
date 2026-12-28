@@ -105,6 +105,7 @@
               <span data-i18n="dev.tabStats">统计</span>
             </a>
             <a class="foot-menu-item" role="menuitem" href="#/settings/shortcuts">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></svg>
               <span data-i18n="settings.shortcuts">快捷键</span><kbd class="shortcut-key">?</kbd>
             </a>
             <button type="button" class="foot-menu-item" role="menuitem" id="menu-hard-reload">
