@@ -857,7 +857,7 @@ func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
 
 	inlined := []string{"authorization", "cli", "ledger", "replies", "tasks", "topics", "workers"}
 	for _, topic := range inlined {
-		write(hubDir, "help/"+topic+".md", "stale "+topic+"\n")
+		write(hubDir, "help/"+topic+".md", legacyBuiltInHelpFixture(topic, "/Users/me/.local/bin/collie"))
 	}
 	write(hubDir, "help/memory.md", "custom memory\n")
 	write(hubDir, "help/custom.md", "custom topic\n")
@@ -896,5 +896,148 @@ func TestRemoteSyncRemovesLegacyInlinedHelpAndPreservesCustom(t *testing.T) {
 		if err != nil || string(got) != custom.want {
 			t.Fatalf("remote node custom help/%s = %q, %v", custom.name, got, err)
 		}
+	}
+
+	// Even when sync base lacks the key or an older node restores a legacy
+	// built-in copy of help/cli.md with a fresh mtime, sync must NOT pull it
+	// back to the hub and must purge the stale built-in copy on the remote node.
+	write(nodeDir, "help/cli.md", legacyBuiltInHelpFixture("cli", "/Users/me/.local/bin/duomu"))
+	write(nodeDir, "help/workers.md", legacyBuiltInHelpFixture("workers", "/Users/me/.local/bin/duomu"))
+	// Simultaneously, a user-authored custom file sharing the same filename
+	// (help/tasks.md) created on the remote node must be preserved and pulled!
+	const remoteCustomTasks = "# My team task checklist\ndo not purge\n"
+	write(nodeDir, "help/tasks.md", remoteCustomTasks)
+
+	// Drop base entries to simulate a base that never recorded those legacy keys.
+	sp.rsync.mu.Lock()
+	delete(sp.rsync.base, "help/cli.md")
+	delete(sp.rsync.base, "help/workers.md")
+	sp.rsync.mu.Unlock()
+
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, purged := range []string{"cli.md", "workers.md"} {
+		if _, err := os.Stat(filepath.Join(hubDir, "help", purged)); !os.IsNotExist(err) {
+			t.Fatalf("obsolete built-in help/%s was pulled back to hub: err=%v", purged, err)
+		}
+		if _, err := os.Stat(filepath.Join(nodeDir, "help", purged)); !os.IsNotExist(err) {
+			t.Fatalf("obsolete built-in help/%s was not purged from remote node: err=%v", purged, err)
+		}
+	}
+	for _, dir := range []string{hubDir, nodeDir} {
+		got, err := os.ReadFile(filepath.Join(dir, "help", "tasks.md"))
+		if err != nil || string(got) != remoteCustomTasks {
+			t.Fatalf("user-authored help/tasks.md in %s = %q, %v; want preserved", dir, got, err)
+		}
+	}
+
+	// If hub holds a user-authored help/cli.md and remote holds a newer-mtime
+	// legacy built-in help/cli.md, hub's custom file must win and overwrite remote.
+	const hubCustomCLI = "## CLI\nMy custom hub CLI notes\n"
+	write(hubDir, "help/cli.md", hubCustomCLI)
+	oldTime := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(hubDir, "help", "cli.md"), oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	write(nodeDir, "help/cli.md", legacyBuiltInHelpFixture("cli", "duomu"))
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{hubDir, nodeDir} {
+		got, err := os.ReadFile(filepath.Join(dir, "help", "cli.md"))
+		if err != nil || string(got) != hubCustomCLI {
+			t.Fatalf("hub custom help/cli.md in %s = %q, %v; want hub custom content", dir, got, err)
+		}
+	}
+}
+
+func TestSyncRouterSkipsPullWhenParentReplacedBySymlinkAfterSnapshot(t *testing.T) {
+	var onPost func()
+	sp, hubDir, nodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "POST" && onPost != nil {
+				fn := onPost
+				onPost = nil
+				fn()
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	ctx := context.Background()
+
+	// Also verify symlinked hub home root (linkHome -> realHome) remains valid
+	// while intermediate symlinks inside routerDir are strictly refused.
+	baseDir := t.TempDir()
+	realHub := filepath.Join(baseDir, "real-hub")
+	linkHub := filepath.Join(baseDir, "link-hub")
+	if err := os.MkdirAll(realHub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHub, linkHub); err != nil {
+		t.Fatal(err)
+	}
+	sp.dir = linkHub
+	hubDir = filepath.Join(linkHub, "router")
+
+	write := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(hubDir, "ROUTER.md", "doc-v1")
+	write(hubDir, "memory/notes/moved.md", "precious-content")
+	write(hubDir, "memory/notes/stay.md", "stay-v1")
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal pull under symlinked hub home works when router subdirectories are real dirs.
+	write(nodeDir, "memory/notes/stay.md", "stay-v2")
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(hubDir, "memory", "notes", "stay.md")); err != nil || string(got) != "stay-v2" {
+		t.Fatalf("pull under symlinked home failed: %q, %v", got, err)
+	}
+
+	// Prepare a sync that has:
+	// - a push (ROUTER.md) so onPost fires between snapshot and apply,
+	// - a remote Del (memory/notes/moved.md),
+	// - a remote Put of a new file (memory/notes/remote-new.md).
+	write(hubDir, "ROUTER.md", "doc-v2")
+	if err := os.Remove(filepath.Join(nodeDir, "memory", "notes", "moved.md")); err != nil {
+		t.Fatal(err)
+	}
+	write(nodeDir, "memory/notes/remote-new.md", "should-not-write-through-symlink")
+
+	movedOutside := filepath.Join(t.TempDir(), "notes-moved-outside")
+	onPost = func() {
+		origNotes := filepath.Join(hubDir, "memory", "notes")
+		if err := os.Rename(origNotes, movedOutside); err != nil {
+			t.Errorf("rename notes dir: %v", err)
+			return
+		}
+		if err := os.Symlink(movedOutside, origNotes); err != nil {
+			t.Errorf("symlink notes dir: %v", err)
+		}
+	}
+
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// The moved-out file MUST NOT be deleted through the parent symlink.
+	if got, err := os.ReadFile(filepath.Join(movedOutside, "moved.md")); err != nil || string(got) != "precious-content" {
+		t.Fatalf("moved-out file was deleted or modified through parent symlink: %q, %v", got, err)
+	}
+	// The remote new file MUST NOT be written through the parent symlink either.
+	if _, err := os.Stat(filepath.Join(movedOutside, "remote-new.md")); !os.IsNotExist(err) {
+		t.Fatalf("remote Put wrote through parent symlink into moved-out directory: err=%v", err)
 	}
 }
