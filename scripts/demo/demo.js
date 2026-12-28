@@ -4085,6 +4085,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           command_template: "duomu --standby --primary https://hub.example.com --advertise https://standby.example.com --ha-token <HA_PEER_TOKEN>",
           outage_promote_token: "demo-outage-promote-token",
           standby_url: warm?.url || "",
+          has_arbiter: haModeParam === "outage-arbiter",
           cold_recovery: {
             primary_name: ha.primary.name,
             primary_host: ha.primary.host,
@@ -4102,6 +4103,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id);
         if (!w) return json({ error: "no active warm standby" }, 400);
         window.__duomuLastOutagePromoteURL = typeof input === "string" ? input : input.url;
+        window.__duomuLastOutagePromoteBody = body || {};
+        const hasArb = haModeParam === "outage-arbiter";
+        if (!hasArb && !body?.out_of_band_fenced) {
+          return json({
+            error: "out-of-band isolation confirmation is required when no exclusive lease arbiter is configured",
+            code: "out_of_band_isolation_required",
+          }, 409);
+        }
         ha.lease = { epoch: ha.lease.epoch + 1, holder: w.name, holder_id: w.id, holder_url: w.url };
         ha.failover = { state: "standby", action: "promote", step: 4 };
         return json({ ok: true, role: "primary", lease: ha.lease, standby_url: w.url });
@@ -4628,7 +4637,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   // A demo has nothing to notify about: never ask for the permission.
   try { if (window.Notification) Object.defineProperty(Notification, "permission", { get: () => "denied" }); Notification.requestPermission = async () => "denied"; } catch {}
 
-  if (new URLSearchParams(location.search).get("ha") === "outage") {
+  const haParamInit = new URLSearchParams(location.search).get("ha") || "";
+  if (haParamInit === "outage" || haParamInit === "outage-arbiter") {
     addEventListener("DOMContentLoaded", () => {
       setTimeout(() => window.dispatchEvent(new CustomEvent("duomu:ha-outage", { detail: { active: true } })), 250);
     });

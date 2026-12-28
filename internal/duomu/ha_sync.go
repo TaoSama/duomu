@@ -270,14 +270,28 @@ func (m *haManager) pushPolicyToStandbys(ctx context.Context) {
 	}
 	m.mu.RUnlock()
 
+	_ = m.publishArbiterPolicy(ctx)
+
 	for _, t := range targets {
 		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		_ = m.callPeerJSON(pctx, t.ws, t.ws.URL+"/api/ha/policy", map[string]any{
+		pushErr := m.callPeerJSON(pctx, t.ws, t.ws.URL+"/api/ha/policy", map[string]any{
 			"policy_version": t.ver,
 			"auto_eligible":  t.eligible,
 			"grace_min":      t.grace,
 		})
 		cancel()
+
+		m.mu.Lock()
+		if m.policyVersion == t.ver {
+			if idx := m.findWarmLocked(t.ws.ID); idx >= 0 && m.cfg.WarmStandbys[idx].URL == t.ws.URL {
+				wantPending := pushErr != nil
+				if m.cfg.WarmStandbys[idx].PolicySyncPending != wantPending {
+					m.cfg.WarmStandbys[idx].PolicySyncPending = wantPending
+					_ = m.saveConfigLocked()
+				}
+			}
+		}
+		m.mu.Unlock()
 	}
 }
 
@@ -546,8 +560,10 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	snapSeq := m.standbySyncSeq
 	wasStandby := m.role == "standby"
 	graceMin := m.cfg.GraceMin
+	policyVer := m.policyVersion
 	m.mu.Unlock()
 
+	var promotedDeadline time.Time
 	if wasStandby {
 		if snapPath == "" || snapSHA == "" {
 			return HALease{}, errHANoVerifiedSnap
@@ -559,23 +575,31 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 			return HALease{}, fmt.Errorf("%w: have seq %d want >= %d", errHASnapMismatch, snapSeq, expectedSnapSeq)
 		}
 		if strings.TrimSpace(m.opts.LeaseURL) != "" {
-			ttl := computeLeaseTTL(graceMin)
-			grant, err := m.acquireArbiterLease(context.Background(), epoch, ttl)
+			ttl := m.effectiveLeaseTTL(graceMin)
+			reason := action
+			if action == "auto-promote" {
+				reason = "auto_failover"
+			}
+			grant, deadline, err := m.acquireArbiterLeaseBounded(context.Background(), epoch, ttl, reason, policyVer)
 			if err != nil {
 				return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", err)
 			}
 			if grant.Epoch > epoch {
 				epoch = grant.Epoch
 			}
-			m.mu.Lock()
-			m.leaseExpiresAt = m.now().Add(ttl)
-			m.needsBootArbitration = false
-			m.mu.Unlock()
+			promotedDeadline = deadline
 		}
 		if m.srv != nil {
 			if err := m.srv.reloadFromHASnapshot(snapPath); err != nil {
+				if !promotedDeadline.IsZero() {
+					_ = m.releaseArbiterLease(context.Background(), epoch)
+				}
 				return HALease{}, fmt.Errorf("load standby snapshot for promotion: %w", err)
 			}
+		}
+		if !promotedDeadline.IsZero() && !m.now().Before(promotedDeadline) {
+			_ = m.releaseArbiterLease(context.Background(), epoch)
+			return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", errHALeaseExpired)
 		}
 	}
 
@@ -585,6 +609,9 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
 	m.needsBootArbitration = false
+	if !promotedDeadline.IsZero() {
+		m.setLeaseDeadlineLocked(promotedDeadline)
+	}
 	m.cfg.Lease = HALease{
 		Epoch:     epoch,
 		Holder:    holderName,
@@ -655,6 +682,7 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	}
 	m.mu.Lock()
 	now := m.now()
+	m.stopLeaseTimerLocked()
 	m.role = "standby"
 	m.cfg.PersistedRole = "standby"
 	m.cfg.Pending = nil
@@ -872,6 +900,9 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 	m.cfg.WarmStandbys[idx] = updated
 	m.configVersion++
 	isActive := m.cfg.ActiveWarmID == id
+	if isActive && urlChanged {
+		m.policyVersion++
+	}
 	if err := m.saveConfigLocked(); err != nil {
 		m.mu.Unlock()
 		return WarmStandby{}, err
@@ -879,6 +910,7 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 	m.mu.Unlock()
 
 	if isActive && urlChanged {
+		m.pushPolicyToStandbys(ctx)
 		go m.PushHubCandidatesToNodes(context.Background())
 	}
 	return updated.redacted(), nil
@@ -908,6 +940,7 @@ func (m *haManager) DeleteWarmStandby(id string) error {
 	err := m.saveConfigLocked()
 	m.mu.Unlock()
 	if err == nil {
+		_ = m.publishArbiterPolicy(context.Background())
 		// Explicitly revoke auto-failover eligibility on the removed standby.
 		pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = m.callPeerJSON(pctx, removed, removed.URL+"/api/ha/policy", map[string]any{
@@ -1094,6 +1127,90 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		return m.Status(), errors.New("action must be drill, failback, or promote")
 	}
 
+	// For failback, inspect authoritative arbiter + standby state BEFORE choosing
+	// the transition epoch or replaying a persisted Pending transition so an
+	// outage auto-failover (which bumped standby/arbiter epoch while primary was
+	// fenced) never traps failback in a stale conflicting epoch.
+	var (
+		reconciledFailback      bool
+		reconciledNextEpoch     uint64
+		reconciledResumeStage   string
+		reconciledDiscardPend   bool
+	)
+	if action == "failback" {
+		m.mu.RLock()
+		activePre := m.activeWarmLocked()
+		var standbyPre WarmStandby
+		hasStandbyPre := activePre != nil
+		if hasStandbyPre {
+			standbyPre = *activePre
+		}
+		localEpoch := m.cfg.Lease.Epoch
+		var pendingCopy *HATransition
+		if m.cfg.Pending != nil {
+			cp := *m.cfg.Pending
+			pendingCopy = &cp
+		}
+		m.mu.RUnlock()
+
+		if hasStandbyPre {
+			authoritativeEpoch := localEpoch
+			var (
+				arbGrant HALeaseGrant
+				arbErr   error
+			)
+			if strings.TrimSpace(m.opts.LeaseURL) != "" {
+				qctx, qcancel := context.WithTimeout(ctx, 4*time.Second)
+				arbGrant, arbErr = m.queryArbiterStatus(qctx)
+				qcancel()
+				if arbErr == nil && arbGrant.Epoch > authoritativeEpoch {
+					authoritativeEpoch = arbGrant.Epoch
+				}
+			}
+			pctx, pcancel := context.WithTimeout(ctx, 4*time.Second)
+			ph, _, phErr := m.queryConfirmedPeerHealth(pctx, standbyPre)
+			pcancel()
+			if phErr == nil && ph.Epoch > authoritativeEpoch {
+				authoritativeEpoch = ph.Epoch
+			}
+
+			reconciledFailback = true
+			if pendingCopy != nil && pendingCopy.Action == "failback" {
+				switch pendingCopy.Stage {
+				case "failback_installing", "failback_installed":
+					reconciledResumeStage = pendingCopy.Stage
+					reconciledNextEpoch = pendingCopy.Epoch
+					if authoritativeEpoch > reconciledNextEpoch {
+						reconciledNextEpoch = authoritativeEpoch
+					}
+					if arbErr == nil && !arbGrant.Expired && arbGrant.HolderID != "" && arbGrant.HolderID != m.leaseHolderID() {
+						reconciledNextEpoch = authoritativeEpoch + 1
+					}
+				case "failback_sync_pending":
+					if phErr == nil && ph.Role == "primary" {
+						reconciledDiscardPend = true
+						reconciledResumeStage = ""
+						reconciledNextEpoch = authoritativeEpoch + 1
+					} else {
+						reconciledResumeStage = "failback_sync_pending"
+						reconciledNextEpoch = pendingCopy.Epoch
+					}
+				default: // demoting_standby, failback_uncertain, etc.
+					if phErr == nil && ph.Role == "standby" && ph.Epoch >= pendingCopy.Epoch {
+						reconciledResumeStage = "failback_sync_pending"
+						reconciledNextEpoch = pendingCopy.Epoch
+					} else {
+						reconciledDiscardPend = true
+						reconciledResumeStage = ""
+						reconciledNextEpoch = authoritativeEpoch + 1
+					}
+				}
+			} else {
+				reconciledNextEpoch = authoritativeEpoch + 1
+			}
+		}
+	}
+
 	m.mu.Lock()
 	if m.failover.State == "switching" {
 		m.mu.Unlock()
@@ -1107,6 +1224,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	standby := *active
 	pName := m.primaryName()
 	onStandby := m.isLeaseHeldByStandbyLocked()
+	isFenced := m.role == "fenced" || m.cfg.Lease.Fenced
 	pending := m.cfg.Pending
 
 	var nextEpoch uint64
@@ -1125,11 +1243,17 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 			nextEpoch = m.cfg.Lease.Epoch + 1
 		}
 	} else { // failback
-		if !onStandby && (pending == nil || pending.Action != "failback") {
+		if !onStandby && !isFenced && (pending == nil || pending.Action != "failback") {
 			m.mu.Unlock()
 			return m.Status(), errors.New("already running on primary")
 		}
-		if pending != nil && pending.Action == "failback" {
+		if reconciledFailback {
+			nextEpoch = reconciledNextEpoch
+			if reconciledDiscardPend {
+				m.cfg.Pending = nil
+				pending = nil
+			}
+		} else if pending != nil && pending.Action == "failback" {
 			nextEpoch = pending.Epoch
 		} else {
 			nextEpoch = m.cfg.Lease.Epoch + 1
@@ -1173,6 +1297,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		}
 		m.mu.Lock()
 		prevEpoch := m.cfg.Lease.Epoch
+		m.stopLeaseTimerLocked()
 		m.role = "fenced"
 		m.cfg.PersistedRole = "fenced"
 		m.cfg.Lease.Fenced = true
@@ -1221,12 +1346,13 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 				ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
 				if herr == nil && ph.Role == "standby" && ph.Epoch < nextEpoch {
 					// Safe rollback: standby confirmed still passive at older epoch.
+					var rollbackDeadline time.Time
 					if strings.TrimSpace(m.opts.LeaseURL) != "" {
-						ttl := computeLeaseTTL(m.cfg.GraceMin)
-						if grant, aerr := m.acquireArbiterLease(ctx, prevEpoch, ttl); aerr == nil {
+						ttl := m.effectiveLeaseTTL(m.cfg.GraceMin)
+						if grant, dl, aerr := m.acquireArbiterLeaseBounded(ctx, prevEpoch, ttl, "rollback", 0); aerr == nil {
+							rollbackDeadline = dl
 							m.mu.Lock()
 							m.cfg.Lease.Epoch = grant.Epoch
-							m.leaseExpiresAt = m.now().Add(ttl)
 							m.mu.Unlock()
 						} else {
 							return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, err)
@@ -1237,6 +1363,9 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 					m.cfg.PersistedRole = "primary"
 					m.cfg.Lease.Fenced = false
 					m.cfg.Pending = nil
+					if !rollbackDeadline.IsZero() {
+						m.setLeaseDeadlineLocked(rollbackDeadline)
+					}
 					m.failover = HAFailoverState{State: "idle", Error: err.Error(), UpdatedAt: m.now()}
 					saveErr := m.saveConfigLocked()
 					m.mu.Unlock()
@@ -1376,8 +1505,8 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	}
 
 	// ───────────────────────────── FAILBACK (standby -> primary with crash-safe reverse sync)
-	resumeStage := ""
-	if pending != nil && pending.Action == "failback" {
+	resumeStage := reconciledResumeStage
+	if !reconciledFailback && pending != nil && pending.Action == "failback" {
 		resumeStage = pending.Stage
 	}
 	needDemote := resumeStage != "failback_sync_pending" && resumeStage != "failback_installing" && resumeStage != "failback_installed"
@@ -1528,15 +1657,15 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	// Step 3 & 4: Reclaim exclusive lease (if arbiter configured) and primary role on restored DB.
 	var newLeaseExpires time.Time
 	if strings.TrimSpace(m.opts.LeaseURL) != "" {
-		ttl := computeLeaseTTL(graceMin)
-		grant, err := m.acquireArbiterLease(ctx, nextEpoch, ttl)
+		ttl := m.effectiveLeaseTTL(graceMin)
+		grant, deadline, err := m.acquireArbiterLeaseBounded(ctx, nextEpoch, ttl, "failback", 0)
 		if err != nil {
 			return m.Status(), fmt.Errorf("step 3 acquire arbiter lease for failback: %w", err)
 		}
 		if grant.Epoch > nextEpoch {
 			nextEpoch = grant.Epoch
 		}
-		newLeaseExpires = m.now().Add(ttl)
+		newLeaseExpires = deadline
 	}
 
 	m.mu.Lock()
@@ -1545,7 +1674,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
 	m.needsBootArbitration = false
-	m.leaseExpiresAt = newLeaseExpires
+	m.setLeaseDeadlineLocked(newLeaseExpires)
 	m.cfg.Lease = HALease{
 		Epoch:     nextEpoch,
 		Holder:    pName,
@@ -1767,11 +1896,13 @@ func (m *haManager) TriggerColdSnapshot(ctx context.Context) (HAStatusResponse, 
 		return m.Status(), fmt.Errorf("node cold snapshot returned HTTP %d", resp.StatusCode)
 	}
 	var out struct {
-		OK        bool     `json:"ok"`
-		Path      string   `json:"path"`
-		SizeBytes int64    `json:"size_bytes"`
-		FreeGB    int64    `json:"free_gb"`
-		Files     []string `json:"files"`
+		OK            bool     `json:"ok"`
+		Generation    string   `json:"generation"`
+		Path          string   `json:"path"`
+		SizeBytes     int64    `json:"size_bytes"`
+		FreeGB        int64    `json:"free_gb"`
+		Files         []string `json:"files"`
+		MirrorWarning string   `json:"mirror_warning"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil || !out.OK {
 		return m.Status(), errors.New("node cold snapshot returned invalid acknowledgement")
@@ -1790,10 +1921,11 @@ func (m *haManager) TriggerColdSnapshot(ctx context.Context) (HAStatusResponse, 
 		m.cfg.ColdHistory = map[string]ColdRecord{}
 	}
 	m.cfg.ColdHistory[coldID] = ColdRecord{
-		LastOKAt:  now,
-		SizeBytes: sizeBytes,
-		Path:      out.Path,
-		Files:     files,
+		LastOKAt:      now,
+		SizeBytes:     sizeBytes,
+		Path:          out.Path,
+		Files:         files,
+		MirrorWarning: out.MirrorWarning,
 	}
 	if out.FreeGB > 0 {
 		st := m.nodeStats[coldID]
@@ -1938,6 +2070,7 @@ func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string)
 	}
 	m.mu.Lock()
 	now := m.now()
+	m.stopLeaseTimerLocked()
 	m.role = "fenced"
 	m.cfg.PersistedRole = "fenced"
 	m.cfg.Lease.Fenced = true
@@ -1993,12 +2126,14 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 
 	// Mode 1: Exclusive lease arbiter (--lease-url) configured.
 	if leaseURL != "" {
-		ttl := computeLeaseTTL(graceMin)
+		ttl := m.effectiveLeaseTTL(graceMin)
 		if needBoot || leaseExp.IsZero() {
-			grant, err := m.acquireArbiterLease(ctx, epoch, ttl)
+			grant, deadline, err := m.acquireArbiterLeaseBounded(ctx, epoch, ttl, "boot", 0)
 			if err != nil {
 				if errors.Is(err, errHALeaseHeld) {
 					m.fenceSelf(grant.Epoch, standbyCopy.ID, grant.HolderName, "superseded by active lease holder")
+				} else if errors.Is(err, errHALeaseExpired) {
+					_ = m.releaseArbiterLease(ctx, grant.Epoch)
 				}
 				return err
 			}
@@ -2006,8 +2141,8 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 			if grant.Epoch > m.cfg.Lease.Epoch {
 				m.cfg.Lease.Epoch = grant.Epoch
 			}
-			m.leaseExpiresAt = m.now().Add(ttl)
 			m.needsBootArbitration = false
+			m.setLeaseDeadlineLocked(deadline)
 			_ = m.saveConfigLocked()
 			m.mu.Unlock()
 			if m.srv != nil {
@@ -2015,15 +2150,15 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 			}
 			return nil
 		}
-		grant, err := m.renewArbiterLease(ctx, epoch, ttl)
+		grant, deadline, err := m.renewArbiterLeaseBounded(ctx, epoch, ttl)
 		if err != nil {
-			if errors.Is(err, errHALeaseHeld) || !m.now().Before(leaseExp) {
+			if errors.Is(err, errHALeaseHeld) || errors.Is(err, errHALeaseExpired) || !m.now().Before(leaseExp) {
 				m.fenceSelf(grant.Epoch, standbyCopy.ID, grant.HolderName, "exclusive lease lost or expired")
 			}
 			return err
 		}
 		m.mu.Lock()
-		m.leaseExpiresAt = m.now().Add(ttl)
+		m.setLeaseDeadlineLocked(deadline)
 		_ = m.saveLocalStateLocked()
 		m.mu.Unlock()
 		return nil
@@ -2078,6 +2213,9 @@ func (m *haManager) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			m.mu.Lock()
+			m.stopLeaseTimerLocked()
+			m.mu.Unlock()
 			return
 		case <-ticker.C:
 			_ = m.ArbitrateLeaseOnce(ctx)
@@ -2090,7 +2228,18 @@ func (m *haManager) Run(ctx context.Context) {
 			coldID := m.cfg.ColdMachineID
 			coldSched := m.cfg.ColdSchedule
 			coldRec := m.cfg.ColdHistory[coldID]
+			needPolicySync := false
+			for _, w := range m.cfg.WarmStandbys {
+				if w.PolicySyncPending {
+					needPolicySync = true
+					break
+				}
+			}
 			m.mu.RUnlock()
+
+			if role == "primary" && needPolicySync {
+				m.pushPolicyToStandbys(ctx)
+			}
 
 			// Run initial backup when LastOKAt is zero, or periodic backup when overdue.
 			if role == "primary" && m.AcceptsBusinessWrites() && !switching && coldID != "" && (coldRec.LastOKAt.IsZero() || isColdRecordOverdue(coldRec, coldSched, m.now())) {

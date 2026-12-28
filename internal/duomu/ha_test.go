@@ -86,9 +86,11 @@ func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testH
 		nowVal:    baseNow,
 	}
 	t.Cleanup(func() {
-		ha.mu.RLock()
+		ha.mu.Lock()
+		ha.stopLeaseTimerLocked()
 		curDB := ha.db
-		ha.mu.RUnlock()
+		ha.mu.Unlock()
+		srv.stopActiveRuntime()
 		if curDB != nil && curDB != db {
 			_ = curDB.Close()
 		}
@@ -2146,5 +2148,551 @@ func TestHAR2ProductionRoutesTwoOriginCORSPreflight(t *testing.T) {
 	}
 	if gotOrigin := postResp.Header.Get("Access-Control-Allow-Origin"); gotOrigin != primaryOrigin {
 		t.Fatalf("POST ACAO = %q, want %q", gotOrigin, primaryOrigin)
+	}
+}
+
+// ---------------------------------------------------------------- R3 Fault-Injection Regressions
+
+func TestHAR3LeaseReplyDelayNoDualWrite(t *testing.T) {
+	peerTok := "r3-delay-lease-tok"
+	var clockMu sync.Mutex
+	sharedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return sharedNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		sharedNow = sharedNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	defer arbiterTS.Close()
+
+	// Proxy in front of arbiter for primary: when delayNextReply is set, forwards
+	// the request to arbiter (so arbiter grants TTL at T0), then advances clock
+	// past arbiter's TTL BEFORE returning the HTTP 200 reply to old primary.
+	arbURL, _ := url.Parse(arbiterTS.URL)
+	var delayReplyBy atomic.Int64 // nanoseconds
+	primaryArbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		req, _ := http.NewRequestWithContext(r.Context(), r.Method, arbURL.String()+r.URL.RequestURI(), bytes.NewReader(body))
+		req.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		respBody, _ := io.ReadAll(resp.Body)
+		if d := time.Duration(delayReplyBy.Swap(0)); d > 0 {
+			advance(d)
+		}
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(respBody)
+	}))
+	defer primaryArbProxy.Close()
+
+	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: primaryArbProxy.URL})
+	primary.ha.nowFn = getNow
+	// Use grace=0 -> TTL=30s on arbiter.
+	if err := primary.ha.ArbitrateLeaseOnce(context.Background()); err != nil {
+		t.Fatalf("primary initial acquire: %v", err)
+	}
+	if code, _ := primary.doJSON(t, http.MethodPut, "/api/ha/grace", map[string]any{"grace_min": 0}); code != http.StatusOK {
+		t.Fatalf("set grace=0 = %d", code)
+	}
+
+	standby := newTestHAHub(t, "standby-delay", "s-tok", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+		LeaseURL:   arbiterTS.URL,
+	})
+	standby.ha.nowFn = getNow
+	if code, res := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name":   "standby-delay",
+		"url":    standby.ts.URL,
+		"enable": true,
+	}); code != http.StatusOK {
+		t.Fatalf("add standby = %d (%v)", code, res)
+	}
+
+	// Simulate delayed /renew reply: arbiter grants 30s TTL at T0, reply is delayed
+	// by 31s (1s past arbiter expiry).
+	delayReplyBy.Store(int64(31 * time.Second))
+	_ = primary.ha.ArbitrateLeaseOnce(context.Background())
+
+	// Arbiter lease expired 1s ago -> standby acquires lease and promotes to primary!
+	if _, err := standby.ha.PromoteLocalWithExpect(2, "outage-promote", "standby-delay", standby.ts.URL, "", 0); err != nil {
+		t.Fatalf("standby promote after arbiter lease expired: %v", err)
+	}
+
+	// Both hubs attempt business writes: old primary MUST be fenced (503), ONLY standby returns 200!
+	pCode, _ := primary.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "split", "val": "old"})
+	sCode, _ := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "split", "val": "new"})
+	if pCode == http.StatusOK && sCode == http.StatusOK {
+		t.Fatalf("R3 P0-1 split-brain: delayed lease reply allowed dual writes (old=%d, new=%d)", pCode, sCode)
+	}
+	if pCode != http.StatusServiceUnavailable {
+		t.Fatalf("old primary after delayed expired lease reply = %d, want 503", pCode)
+	}
+	if sCode != http.StatusOK {
+		t.Fatalf("new primary write = %d, want 200", sCode)
+	}
+	if primary.ha.Role() != "fenced" || primary.runtimeRunning.Load() {
+		t.Fatalf("old primary did not fence runtime on expired reply: role=%s running=%v", primary.ha.Role(), primary.runtimeRunning.Load())
+	}
+
+	// Subtest 2: Real monotonic time.Now() with short TTL + pre-expiry timer fences
+	// both writes and active runtime BEFORE arbiter's TTL expires!
+	t.Run("realMonotonicPreExpiryTimerFencesRuntime", func(t *testing.T) {
+		mArbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nil))
+		defer mArbTS.Close()
+
+		p2 := newTestHAHub(t, "hub-mono", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: mArbTS.URL})
+		p2.ha.nowFn = nil // real time.Now() with Go monotonic clock
+		p2.ha.mu.Lock()
+		p2.ha.leaseTTLOverride = 250 * time.Millisecond
+		p2.ha.mu.Unlock()
+		if err := p2.ha.ArbitrateLeaseOnce(context.Background()); err != nil {
+			t.Fatalf("initial monotonic acquire: %v", err)
+		}
+		p2.waitRuntimeRunning(t, true)
+		if code, _ := p2.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "m", "val": "ok"}); code != http.StatusOK {
+			t.Fatalf("write while lease valid = %d, want 200", code)
+		}
+
+		// Wait until pre-expiry timer fires (~225ms < 250ms arbiter TTL) -> BOTH writes & runtime must be fenced!
+		p2.waitRuntimeRunning(t, false)
+		if p2.ha.Role() != "fenced" {
+			t.Fatalf("expected pre-expiry timer to fence primary, got role=%s", p2.ha.Role())
+		}
+		if code, _ := p2.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "m", "val": "late"}); code != http.StatusServiceUnavailable {
+			t.Fatalf("write after pre-expiry timer = %d, want 503", code)
+		}
+	})
+}
+
+func TestHAR3OutagePromoteServerGate(t *testing.T) {
+	// Verifies real production Server.Routes() outage-promote gating in BOTH
+	// no-arbiter (one-way partition) and arbiter modes.
+	peerTok := "r3-oob-server-gate"
+	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: peerTok})
+
+	// One-way partition proxy cutting standby -> primary while primary stays alive.
+	pURL, _ := url.Parse(primary.ts.URL)
+	pRP := httputil.NewSingleHostReverseProxy(pURL)
+	var severed atomic.Bool
+	partProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if severed.Load() {
+			http.Error(w, "partition", http.StatusBadGateway)
+			return
+		}
+		pRP.ServeHTTP(w, r)
+	}))
+	defer partProxy.Close()
+
+	// Real production Server.Routes() standby WITHOUT arbiter.
+	sDir := t.TempDir()
+	sDB, err := openDB(filepath.Join(sDir, "herd.db"))
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer sDB.Close()
+	sSrv := &Server{
+		herdr:   &Herdr{local: &Machine{ID: "", Name: "standby-oob", Local: true, Online: true}, remote: map[string]*Machine{}},
+		auths:   newAuth(sDB, "s-tok"),
+		token:   "s-tok",
+		dataDir: sDir,
+		home:    sDir,
+	}
+	sHA := newHAManager(sSrv, sDB, sDir, HAOptions{
+		Standby:      true,
+		PrimaryURL:   partProxy.URL,
+		AdvertiseURL: "https://standby-oob.example.com",
+		PeerToken:    peerTok,
+	})
+	sSrv.ha = sHA
+	sTS := httptest.NewServer(sSrv.Routes())
+	defer sTS.Close()
+
+	if _, _, _, _, err := primary.ha.pushSnapshotToStandby(context.Background(), WarmStandby{
+		ID:        "ws-oob",
+		Name:      "standby-oob",
+		URL:       sTS.URL,
+		PeerToken: peerTok,
+	}, 1); err != nil {
+		t.Fatalf("push snapshot: %v", err)
+	}
+	outageTok := primary.ha.OutagePromoteToken(peerTok)
+	severed.Store(true)
+
+	// 1. No-arbiter mode: request WITHOUT out_of_band_fenced:true MUST be rejected (409) -> no split-brain!
+	req, _ := http.NewRequest(http.MethodPost, sTS.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Duomu-Outage-Token", outageTok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST outage-promote: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("no-arbiter outage-promote without out_of_band_fenced = %d, want 409", resp.StatusCode)
+	}
+	if sHA.AcceptsBusinessWrites() {
+		t.Fatalf("standby opened writes despite 409 rejection")
+	}
+
+	// 2. Arbiter mode: while primary holds valid lease, outage-promote (even with out_of_band_fenced:true)
+	// MUST be rejected by arbiter; once primary lease expires, request WITHOUT out_of_band_fenced succeeds!
+	var clockMu sync.Mutex
+	sharedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return sharedNow }
+	arbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	defer arbTS.Close()
+
+	pArb := newTestHAHub(t, "hub-arb-p", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: arbTS.URL})
+	pArb.ha.nowFn = getNow
+	if err := pArb.ha.ArbitrateLeaseOnce(context.Background()); err != nil {
+		t.Fatalf("pArb acquire: %v", err)
+	}
+	if !pArb.ha.Status().HasArbiter {
+		t.Fatalf("expected Status().HasArbiter=true when LeaseURL is configured")
+	}
+
+	sDir2 := t.TempDir()
+	sDB2, err := openDB(filepath.Join(sDir2, "herd.db"))
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer sDB2.Close()
+	sSrv2 := &Server{
+		herdr:   &Herdr{local: &Machine{ID: "", Name: "standby-arb-oob", Local: true, Online: true}, remote: map[string]*Machine{}},
+		auths:   newAuth(sDB2, "s-tok"),
+		token:   "s-tok",
+		dataDir: sDir2,
+		home:    sDir2,
+	}
+	sHA2 := newHAManager(sSrv2, sDB2, sDir2, HAOptions{
+		Standby:      true,
+		PrimaryURL:   partProxy.URL,
+		AdvertiseURL: "https://standby-arb-oob.example.com",
+		PeerToken:    peerTok,
+		LeaseURL:     arbTS.URL,
+	})
+	sHA2.nowFn = getNow
+	sSrv2.ha = sHA2
+	sTS2 := httptest.NewServer(sSrv2.Routes())
+	defer sTS2.Close()
+
+	if _, _, _, _, err := pArb.ha.pushSnapshotToStandby(context.Background(), WarmStandby{
+		ID:        "ws-arb2",
+		Name:      "standby-arb-oob",
+		URL:       sTS2.URL,
+		PeerToken: peerTok,
+	}, 1); err != nil {
+		t.Fatalf("push snapshot to sTS2: %v", err)
+	}
+
+	// Primary still holds lease -> arbiter MUST reject outage-promote even if out_of_band_fenced:true!
+	req2, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote","out_of_band_fenced":true}`))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Duomu-Outage-Token", pArb.ha.OutagePromoteToken(peerTok))
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("arbiter outage-promote while held: %v", err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode == http.StatusOK {
+		t.Fatalf("arbiter standby promoted while primary still held lease (HTTP 200)")
+	}
+
+	// Advance clock past primary's 5m lease -> arbiter grants lease WITHOUT out_of_band_fenced!
+	clockMu.Lock()
+	sharedNow = sharedNow.Add(6 * time.Minute)
+	clockMu.Unlock()
+	req3, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote"}`))
+	req3.Header.Set("Content-Type", "application/json")
+	req3.Header.Set("X-Duomu-Outage-Token", pArb.ha.OutagePromoteToken(peerTok))
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatalf("arbiter outage-promote after expiry: %v", err)
+	}
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("arbiter outage-promote after expiry without out_of_band_fenced = %d, want 200", resp3.StatusCode)
+	}
+}
+
+func TestHAR3RevokingUnreachableStandbyBlocksAutoPromote(t *testing.T) {
+	peerTok := "r3-revoke-503-tok"
+	var clockMu sync.Mutex
+	sharedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return sharedNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		sharedNow = sharedNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	defer arbiterTS.Close()
+
+	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: arbiterTS.URL})
+	primary.ha.nowFn = getNow
+	if err := primary.ha.ArbitrateLeaseOnce(context.Background()); err != nil {
+		t.Fatalf("primary acquire lease: %v", err)
+	}
+
+	standby := newTestHAHub(t, "standby-revoke", "s-tok", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+		LeaseURL:   arbiterTS.URL,
+	})
+	standby.ha.nowFn = getNow
+
+	// Wrap standby behind a proxy so we can inject 503 on /api/ha/policy during revocation.
+	sbURL, _ := url.Parse(standby.ts.URL)
+	sbRP := httputil.NewSingleHostReverseProxy(sbURL)
+	var failPolicy503 atomic.Bool
+	sbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failPolicy503.Load() && r.URL.Path == "/api/ha/policy" {
+			http.Error(w, "standby policy endpoint unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		sbRP.ServeHTTP(w, r)
+	}))
+	defer sbProxy.Close()
+
+	// Activate standby with default grace=10 -> standby receives autoEligible=true, grace=10.
+	if code, res := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name":   "standby-revoke",
+		"url":    sbProxy.URL,
+		"enable": true,
+	}); code != http.StatusOK {
+		t.Fatalf("add standby = %d (%v)", code, res)
+	}
+	standby.ha.mu.RLock()
+	if !standby.ha.autoEligible || standby.ha.cfg.GraceMin != 10 {
+		standby.ha.mu.RUnlock()
+		t.Fatalf("expected standby activated with autoEligible=true grace=10")
+	}
+	standby.ha.mu.RUnlock()
+
+	// Inject 503 on standby /api/ha/policy, then switch primary to Manual (grace_min=0).
+	failPolicy503.Store(true)
+	if code, res := primary.doJSON(t, http.MethodPut, "/api/ha/grace", map[string]any{"grace_min": 0}); code != http.StatusOK {
+		t.Fatalf("set grace=0 returned %d (%v)", code, res)
+	}
+	if !primary.ha.Status().PolicySyncPending {
+		t.Fatalf("expected primary Status().PolicySyncPending=true after standby 503 on policy push")
+	}
+
+	// Shut down primary and advance clock by 11 minutes (> stale 10m grace and > 5m lease TTL).
+	primary.ts.Close()
+	standby.ha.standbyTickOnce(context.Background(), primary.ts.URL)
+	advance(11 * time.Minute)
+	standby.ha.standbyTickOnce(context.Background(), primary.ts.URL)
+
+	// Standby MUST NOT auto-promote using stale autoEligible=true/grace=10 after primary revoked to manual!
+	if standby.ha.Role() != "standby" {
+		t.Fatalf("R3 P1-1: unreachable standby auto-promoted with stale policy after primary switched to manual (role=%s)", standby.ha.Role())
+	}
+}
+
+func TestHAR3ColdBackupMirrorFailureConsistentCommit(t *testing.T) {
+	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{})
+	nodeHome := t.TempDir()
+	nodeSrv := &Server{home: nodeHome}
+
+	// Generation 1 succeeds cleanly.
+	testKVSet(primary.ha.db, "cold_gen", "v1")
+	b1, _, err := primary.ha.buildColdBackupBundle(context.Background())
+	if err != nil {
+		t.Fatalf("build bundle v1: %v", err)
+	}
+	m1, _, err := nodeSrv.commitColdBackupOnNode(context.Background(), nodeHome, haColdBundleFormat, "", "hub-primary", b1)
+	if err != nil {
+		t.Fatalf("commit v1: %v", err)
+	}
+
+	// Replace top-level mirror manifest.json with a directory to force mirror write failure.
+	backupDir := filepath.Join(nodeHome, haColdBackupDirName)
+	mirrorPath := filepath.Join(backupDir, "manifest.json")
+	if err := os.Remove(mirrorPath); err != nil {
+		t.Fatalf("remove mirror manifest: %v", err)
+	}
+	if err := os.Mkdir(mirrorPath, 0o700); err != nil {
+		t.Fatalf("mkdir mirror path: %v", err)
+	}
+
+	// Generation 2 commit: caller receipt and RestoreColdBackupDir MUST agree!
+	testKVSet(primary.ha.db, "cold_gen", "v2")
+	b2, _, err := primary.ha.buildColdBackupBundle(context.Background())
+	if err != nil {
+		t.Fatalf("build bundle v2: %v", err)
+	}
+	m2, _, commitErr := nodeSrv.commitColdBackupOnNode(context.Background(), nodeHome, haColdBundleFormat, "", "hub-primary", b2)
+
+	restoreDir := t.TempDir()
+	restoredManifest, rerr := RestoreColdBackupDir(backupDir, restoreDir)
+	if rerr != nil {
+		t.Fatalf("RestoreColdBackupDir: %v", rerr)
+	}
+	rdb, err := openDB(filepath.Join(restoreDir, "herd.db"))
+	if err != nil {
+		t.Fatalf("open restored db: %v", err)
+	}
+	defer rdb.Close()
+	gotVal := testKVGet(rdb, "cold_gen")
+
+	if commitErr != nil {
+		if gotVal != "v1" || restoredManifest.Generation != m1.Generation {
+			t.Fatalf("R3 P1-2 divergence: commit returned error (%v) yet restore loaded generation %s (val=%q) instead of %s (v1)",
+				commitErr, restoredManifest.Generation, gotVal, m1.Generation)
+		}
+	} else {
+		if gotVal != "v2" || restoredManifest.Generation != m2.Generation {
+			t.Fatalf("R3 P1-2 divergence: commit succeeded (%s) yet restore loaded %s (val=%q)",
+				m2.Generation, restoredManifest.Generation, gotVal)
+		}
+		if m2.MirrorWarning == "" {
+			t.Fatalf("expected non-empty MirrorWarning when top-level manifest.json mirror failed")
+		}
+	}
+}
+
+func TestHAR3FailbackAfterOutageAutoFailover(t *testing.T) {
+	peerTok := "r3-failback-outage-tok"
+	var clockMu sync.Mutex
+	sharedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return sharedNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		sharedNow = sharedNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	defer arbiterTS.Close()
+
+	arbURL, _ := url.Parse(arbiterTS.URL)
+	arbRP := httputil.NewSingleHostReverseProxy(arbURL)
+	var cutPrimaryFromArbiter atomic.Bool
+	primaryArbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cutPrimaryFromArbiter.Load() {
+			http.Error(w, "arbiter unreachable", http.StatusBadGateway)
+			return
+		}
+		arbRP.ServeHTTP(w, r)
+	}))
+	defer primaryArbProxy.Close()
+
+	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: primaryArbProxy.URL})
+	primary.ha.nowFn = getNow
+	if err := primary.ha.ArbitrateLeaseOnce(context.Background()); err != nil {
+		t.Fatalf("primary acquire lease: %v", err)
+	}
+
+	pURL, _ := url.Parse(primary.ts.URL)
+	pRP := httputil.NewSingleHostReverseProxy(pURL)
+	var cutStandbyFromPrimary atomic.Bool
+	sbPrimaryProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cutStandbyFromPrimary.Load() {
+			http.Error(w, "partition", http.StatusBadGateway)
+			return
+		}
+		pRP.ServeHTTP(w, r)
+	}))
+	defer sbPrimaryProxy.Close()
+
+	standby := newTestHAHub(t, "standby-fb", "s-tok", HAOptions{
+		Standby:    true,
+		PrimaryURL: sbPrimaryProxy.URL,
+		PeerToken:  peerTok,
+		LeaseURL:   arbiterTS.URL,
+	})
+	standby.ha.nowFn = getNow
+
+	if code, res := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name":   "standby-fb",
+		"url":    standby.ts.URL,
+		"enable": true,
+	}); code != http.StatusOK {
+		t.Fatalf("add standby = %d (%v)", code, res)
+	}
+
+	// Simulate outage: primary loses arbiter & self-fences (remains at epoch 1),
+	// standby observes 11m outage and auto-promotes via arbiter to epoch 2.
+	cutPrimaryFromArbiter.Store(true)
+	cutStandbyFromPrimary.Store(true)
+	standby.ha.standbyTickOnce(context.Background(), sbPrimaryProxy.URL)
+	advance(6 * time.Minute)
+	_ = primary.ha.ArbitrateLeaseOnce(context.Background())
+	if primary.ha.Role() != "fenced" {
+		t.Fatalf("expected primary fenced after arbiter outage, got %s", primary.ha.Role())
+	}
+	advance(5 * time.Minute)
+	standby.ha.standbyTickOnce(context.Background(), sbPrimaryProxy.URL)
+	if standby.ha.Role() != "primary" {
+		t.Fatalf("expected standby auto-promoted to primary, got %s", standby.ha.Role())
+	}
+
+	// Standby accepts business writes during outage takeover.
+	if code, _ := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{
+		"key": "outage_write",
+		"val": "from_standby_epoch2",
+	}); code != http.StatusOK {
+		t.Fatalf("standby write during takeover = %d, want 200", code)
+	}
+
+	// Network recovers! Also inject a pre-existing stale conflicting Pending{Epoch: 2}
+	// to verify retry reconciliation never loops on a conflicting epoch.
+	cutPrimaryFromArbiter.Store(false)
+	cutStandbyFromPrimary.Store(false)
+	primary.ha.mu.Lock()
+	primary.ha.cfg.Pending = &HATransition{
+		Epoch:  2,
+		Action: "failback",
+		Stage:  "failback_uncertain",
+	}
+	_ = primary.ha.saveLocalStateLocked()
+	primary.ha.mu.Unlock()
+
+	if code, res := primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"}); code != http.StatusOK {
+		t.Fatalf("R3 P1-3: failback after outage auto-failover failed = %d (%v)", code, res)
+	}
+	if primary.ha.Role() != "primary" || !primary.ha.AcceptsBusinessWrites() {
+		t.Fatalf("primary did not reclaim active role: role=%s writes=%v", primary.ha.Role(), primary.ha.AcceptsBusinessWrites())
+	}
+	if standby.ha.Role() != "standby" {
+		t.Fatalf("standby did not demote on failback: role=%s", standby.ha.Role())
+	}
+	primary.ha.mu.RLock()
+	pDB := primary.ha.db
+	pEpoch := primary.ha.cfg.Lease.Epoch
+	primary.ha.mu.RUnlock()
+	if pEpoch < 3 {
+		t.Fatalf("expected failback epoch >= 3, got %d", pEpoch)
+	}
+	if got := testKVGet(pDB, "outage_write"); got != "from_standby_epoch2" {
+		t.Fatalf("failback lost standby-era write: got %q, want from_standby_epoch2", got)
 	}
 }

@@ -294,15 +294,67 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   assert.equal(outageInfo.visible, true, "outage recovery shell is visible");
   assert.equal(outageInfo.steps, 4, `outage recovery shell lists 4-step out-of-band cold guide (got ${outageInfo.steps})`);
 
-  // P1-5: Promoting during primary outage calls standby's direct /api/ha/outage-promote endpoint (never dead primary)
+  // P1-5 & R3 P0-2: Outage promotion MUST NOT send out_of_band_fenced:true from a generic cutover dialog.
+  // In no-arbiter mode, the operator must go through the dedicated out-of-band isolation dialog (#ha-oob-dlg),
+  // read explicit fencing/isolation warning text, and check the explicit attestation box before confirm enables.
   await pOutage.locator('[data-ha-act="rec-promote"]').click();
-  await pOutage.locator("#ask[open]").waitFor({ state: "visible" });
-  await pOutage.locator("#ask-ok").click();
+  await pOutage.locator("#ha-oob-dlg[open]").waitFor({ state: "visible" });
+  const oobDialogInfo = await pOutage.evaluate(() => {
+    const dlg = document.querySelector("#ha-oob-dlg");
+    const txt = dlg?.textContent || "";
+    const okBtn = dlg?.querySelector("#ha-oob-ok");
+    const chk = dlg?.querySelector("#ha-oob-check");
+    return {
+      hasIsolationCopy: /停服|隔离|带外/.test(txt),
+      okDisabledInitially: !!okBtn?.disabled,
+      checkUncheckedInitially: chk ? !chk.checked : false,
+    };
+  });
+  assert.equal(oobDialogInfo.hasIsolationCopy, true, "outage promote dialog must explicitly explain out-of-band isolation");
+  assert.equal(oobDialogInfo.okDisabledInitially, true, "confirm button must stay disabled until operator attests out-of-band isolation");
+  assert.equal(oobDialogInfo.checkUncheckedInitially, true, "out-of-band isolation checkbox must start unchecked");
+
+  await pOutage.locator("#ha-oob-check").check();
+  assert.equal(await pOutage.locator("#ha-oob-ok").isDisabled(), false, "checking isolation box enables confirm button");
+  await pOutage.locator("#ha-oob-ok").click();
   await pOutage.locator("#ha-rec-open-standby").waitFor({ state: "visible" });
   const promoted = await pOutage.evaluate(() => ({
     promoteURL: window.__duomuLastOutagePromoteURL || "",
+    promoteBody: window.__duomuLastOutagePromoteBody || null,
     standbyHref: document.querySelector("#ha-rec-open-standby")?.getAttribute("href") || "",
   }));
   assert.equal(promoted.promoteURL, "https://standby-east.example.com/api/ha/outage-promote", "outage promote must call standby direct endpoint, not dead primary");
+  assert.equal(promoted.promoteBody?.out_of_band_fenced, true, "out_of_band_fenced:true sent only after explicit isolation attestation");
   assert.equal(promoted.standbyHref, "https://standby-east.example.com", "outage promote renders direct link to promoted standby");
+
+  // Arbiter mode (?ha=outage-arbiter): relies on exclusive lease arbiter and NEVER sends out_of_band_fenced:true
+  const pArb = await open(t, { width: 960, height: 800, lang: "en", theme: "dark" }, "?ha=outage-arbiter&clean#/devices/connect");
+  await pArb.locator("#ha-recovery-shell:not([hidden])").waitFor({ state: "visible" });
+  await pArb.locator('[data-ha-act="rec-promote"]').click();
+  await pArb.locator("#ask[open]").waitFor({ state: "visible" });
+  const arbDlgText = await pArb.locator("#ask").textContent();
+  assert.match(arbDlgText, /arbiter|lease/i, "arbiter outage confirm dialog explains lease arbitration");
+  assert.equal(/[\u4e00-\u9fff]/.test(arbDlgText), false, "EN arbiter confirm dialog has 0 CJK chars");
+  await pArb.locator("#ask-ok").click();
+  await pArb.locator("#ha-rec-open-standby").waitFor({ state: "visible" });
+  const arbPromoted = await pArb.evaluate(() => ({
+    promoteURL: window.__duomuLastOutagePromoteURL || "",
+    promoteBody: window.__duomuLastOutagePromoteBody || null,
+  }));
+  assert.equal(arbPromoted.promoteURL, "https://standby-east.example.com/api/ha/outage-promote");
+  assert.equal(Boolean(arbPromoted.promoteBody?.out_of_band_fenced), false, "arbiter mode must NOT send out_of_band_fenced:true");
+
+  // 390px mobile viewport: outage isolation dialog has >=44px touch targets & zero horizontal overflow
+  const pOutage390 = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?ha=outage&clean#/devices/connect");
+  await pOutage390.locator("#ha-recovery-shell:not([hidden])").waitFor({ state: "visible" });
+  await pOutage390.locator('[data-ha-act="rec-promote"]').click();
+  await pOutage390.locator("#ha-oob-dlg[open]").waitFor({ state: "visible" });
+  const oob390 = await pOutage390.evaluate(() => ({
+    okH: Math.round(document.querySelector("#ha-oob-ok").getBoundingClientRect().height),
+    chkRowH: Math.round(document.querySelector(".ha-oob-check").getBoundingClientRect().height),
+    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+  assert.equal(oob390.overflowX, false, "390 mobile outage isolation dialog zero horizontal overflow");
+  assert.ok(oob390.okH >= 44, `390 mobile outage isolation confirm button >=44px (got ${oob390.okH})`);
+  assert.ok(oob390.chkRowH >= 44, `390 mobile outage isolation checkbox label >=44px (got ${oob390.chkRowH})`);
 });

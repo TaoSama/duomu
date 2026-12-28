@@ -37,8 +37,9 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 			return
 		}
 		s.haWriteMu.RLock()
-		defer s.haWriteMu.RUnlock()
 		if !s.ha.AcceptsBusinessWrites() {
+			s.haWriteMu.RUnlock()
+			s.ha.fenceIfLeaseExpired()
 			st := s.ha.Status()
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"error": "hub is fenced or in standby mode; writes are only accepted on the active primary",
@@ -48,6 +49,7 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 			})
 			return
 		}
+		defer s.haWriteMu.RUnlock()
 		next.ServeHTTP(w, r)
 	})
 }
@@ -86,7 +88,6 @@ func (s *Server) stopActiveRuntime() {
 	cancel := s.haRuntimeCancel
 	done := s.haRuntimeDone
 	s.haRuntimeCancel = nil
-	s.haRuntimeDone = nil
 	s.haRuntimeMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -108,6 +109,11 @@ func (s *Server) stopActiveRuntime() {
 		case <-done:
 		case <-time.After(5 * time.Second):
 		}
+		s.haRuntimeMu.Lock()
+		if s.haRuntimeDone == done {
+			s.haRuntimeDone = nil
+		}
+		s.haRuntimeMu.Unlock()
 	}
 }
 

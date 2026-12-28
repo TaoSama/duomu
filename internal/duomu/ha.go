@@ -48,17 +48,18 @@ type HAOptions struct {
 // WarmStandby represents an independently addressed standby Hub VPS.
 // Warm standbys are strictly isolated from paired working machines (duomu node).
 type WarmStandby struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	URL         string    `json:"url"`
-	PeerToken   string    `json:"peer_token,omitempty"`
-	Reachable   bool      `json:"reachable"`
-	Synced      bool      `json:"synced"`
-	LatencyMS   int64     `json:"latency_ms"`
-	SyncLagSec  int       `json:"sync_lag_sec"`
-	LastSyncAt  time.Time `json:"last_sync_at,omitempty"`
-	LastProbeAt time.Time `json:"last_probe_at,omitempty"`
-	LastError   string    `json:"last_error,omitempty"`
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	URL               string    `json:"url"`
+	PeerToken         string    `json:"peer_token,omitempty"`
+	Reachable         bool      `json:"reachable"`
+	Synced            bool      `json:"synced"`
+	LatencyMS         int64     `json:"latency_ms"`
+	SyncLagSec        int       `json:"sync_lag_sec"`
+	LastSyncAt        time.Time `json:"last_sync_at,omitempty"`
+	LastProbeAt       time.Time `json:"last_probe_at,omitempty"`
+	LastError         string    `json:"last_error,omitempty"`
+	PolicySyncPending bool      `json:"policy_sync_pending,omitempty"`
 }
 
 // redacted returns a copy safe for UI/API responses (strips PeerToken).
@@ -69,11 +70,12 @@ func (w WarmStandby) redacted() WarmStandby {
 
 // ColdRecord persists the most recent successful cold snapshot for a working machine.
 type ColdRecord struct {
-	LastOKAt  time.Time `json:"last_ok_at,omitempty"`
-	SizeBytes int64     `json:"size_bytes,omitempty"`
-	Path      string    `json:"path,omitempty"`
-	Files     []string  `json:"files,omitempty"`
-	LastError string    `json:"last_error,omitempty"`
+	LastOKAt      time.Time `json:"last_ok_at,omitempty"`
+	SizeBytes     int64     `json:"size_bytes,omitempty"`
+	Path          string    `json:"path,omitempty"`
+	Files         []string  `json:"files,omitempty"`
+	LastError     string    `json:"last_error,omitempty"`
+	MirrorWarning string    `json:"mirror_warning,omitempty"`
 }
 
 // HALease tracks the monotonic split-brain lease lock epoch and active holder.
@@ -213,6 +215,8 @@ type HAStatusResponse struct {
 	ColdRecovery       HAColdRecoveryGuide `json:"cold_recovery"`
 	OutagePromoteToken string              `json:"outage_promote_token,omitempty"`
 	StandbyURL         string              `json:"standby_url,omitempty"`
+	HasArbiter         bool                `json:"has_arbiter"`
+	PolicySyncPending  bool                `json:"policy_sync_pending,omitempty"`
 }
 
 type haManager struct {
@@ -238,6 +242,8 @@ type haManager struct {
 	primaryDownSince     time.Time
 	primaryLatencyMS     int64
 	leaseExpiresAt       time.Time
+	leaseFenceTimer      *time.Timer
+	leaseTTLOverride     time.Duration
 	needsBootArbitration bool
 	policyVersion        uint64
 	autoEligible         bool
@@ -432,6 +438,19 @@ func (m *haManager) primaryName() string {
 		return "hub"
 	}
 	return h
+}
+
+func (m *haManager) selfURL() string {
+	if m.opts.Standby {
+		if u, err := normalizeHAURL(m.opts.AdvertiseURL); err == nil {
+			return u
+		}
+		return strings.TrimSpace(m.opts.AdvertiseURL)
+	}
+	if u, err := normalizeHAURL(m.opts.AdvertiseURL); err == nil {
+		return u
+	}
+	return m.primaryURL()
 }
 
 func (m *haManager) primaryURL() string {
@@ -811,8 +830,12 @@ func (m *haManager) Status() HAStatusResponse {
 	pHost := hostOfHAURL(pURL)
 
 	warms := make([]WarmStandby, len(m.cfg.WarmStandbys))
+	policySyncPending := false
 	for i, w := range m.cfg.WarmStandbys {
 		warms[i] = w.redacted()
+		if w.PolicySyncPending {
+			policySyncPending = true
+		}
 	}
 	activeWarm := m.activeWarmLocked()
 
@@ -913,6 +936,8 @@ func (m *haManager) Status() HAStatusResponse {
 		CommandTemplate:    StandbyStartCommand(pURL, ""),
 		OutagePromoteToken: outageTok,
 		StandbyURL:         standbyURL,
+		HasArbiter:         strings.TrimSpace(m.opts.LeaseURL) != "",
+		PolicySyncPending:  policySyncPending,
 		ColdRecovery: HAColdRecoveryGuide{
 			PrimaryName: pName,
 			PrimaryHost: pHost,

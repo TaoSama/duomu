@@ -610,6 +610,55 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   gap: 6px;
 }
 
+/* ─── Dedicated Out-of-Band Isolation Confirmation Dialog ─── */
+.ha-oob-sheet {
+  width: min(440px, calc(100vw - 32px));
+}
+.ha-oob-body {
+  padding: 6px 20px 14px;
+  display: grid;
+  gap: 12px;
+}
+.ha-oob-desc {
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-ui);
+  color: var(--t-secondary);
+}
+.ha-oob-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(10px * var(--round));
+  background: var(--bg-2);
+  font-size: var(--fs-small);
+  line-height: var(--lh-ui);
+  color: var(--fg);
+  cursor: pointer;
+}
+.ha-oob-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--danger);
+  flex: none;
+  cursor: pointer;
+}
+.ha-oob-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 20px 16px;
+  border-top: var(--bw) solid var(--line);
+}
+.ha-oob-foot .btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
 @keyframes ha-spin { to { transform: rotate(360deg); } }
 @keyframes ha-rest { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
 
@@ -629,6 +678,8 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-ta-acts .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .ha-pop-link, .ha-pop-ver-new { min-height: 44px; height: 44px; min-width: 44px; }
   .ha-rec-manual summary { min-height: 44px; padding: 4px 0; }
+  .ha-oob-check { min-height: 44px; }
+  .ha-oob-foot .btn { min-height: 44px; height: auto; padding: 0 14px; }
 }
 
 /* ─── Mobile & foldable single-column breakpoint (DESIGN_SYSTEM.md) ─── */
@@ -673,6 +724,9 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-recovery-actions-row { flex-direction: column; gap: 10px; }
   .ha-recovery-actions-row .btn { width: 100%; flex: none; }
   .ha-rec-manual summary { min-height: 44px; padding: 4px 0; }
+  .ha-oob-check { min-height: 48px; }
+  .ha-oob-foot { flex-wrap: wrap; padding: 10px 16px max(16px, env(safe-area-inset-bottom)); }
+  .ha-oob-foot .btn { flex: 1 1 auto; min-height: 44px; height: auto; padding: 0 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -31,14 +31,15 @@ const (
 // ColdBackupManifest records the verified files committed in an immutable
 // cold backup generation.
 type ColdBackupManifest struct {
-	Format      string            `json:"format"`
-	Generation  string            `json:"generation,omitempty"`
-	Primary     string            `json:"primary"`
-	CreatedAt   string            `json:"created_at"`
-	BundleBytes int64             `json:"bundle_bytes"`
-	BundleSHA   string            `json:"bundle_sha256"`
-	Files       []string          `json:"files"`
-	FileHashes  map[string]string `json:"file_hashes,omitempty"`
+	Format        string            `json:"format"`
+	Generation    string            `json:"generation,omitempty"`
+	Primary       string            `json:"primary"`
+	CreatedAt     string            `json:"created_at"`
+	BundleBytes   int64             `json:"bundle_bytes"`
+	BundleSHA     string            `json:"bundle_sha256"`
+	Files         []string          `json:"files"`
+	FileHashes    map[string]string `json:"file_hashes,omitempty"`
+	MirrorWarning string            `json:"mirror_warning,omitempty"`
 }
 
 // coldCurrentPointer atomically selects the single published generation.
@@ -368,6 +369,7 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 	syncDir(gensDir)
 
 	// Atomically switch the single active pointer (current.json).
+	// This pointer write is the SOLE commit point for the generation.
 	mSum := sha256.Sum256(mb)
 	ptr := coldCurrentPointer{
 		Generation:     genID,
@@ -376,16 +378,23 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 	}
 	ptrBytes, err := json.MarshalIndent(ptr, "", "  ")
 	if err != nil {
+		_ = os.RemoveAll(genDir)
 		return ColdBackupManifest{}, "", err
 	}
 	if err := writeAtomicVerifiedFile(backupRoot, haColdCurrentPointerName, ptrBytes, 0o600, nil); err != nil {
-		return ColdBackupManifest{}, "", err
-	}
-	// Mirror top-level manifest.json for operator visibility after pointer commit.
-	if err := writeAtomicVerifiedFile(backupRoot, "manifest.json", mb, 0o600, nil); err != nil {
+		_ = os.RemoveAll(genDir)
 		return ColdBackupManifest{}, "", err
 	}
 	syncDir(backupRoot)
+
+	// Best-effort derived mirror of top-level manifest.json for operator inspection.
+	// Because current.json is already committed, a mirror write error is recorded as
+	// MirrorWarning rather than failing an already-committed generation.
+	if err := writeAtomicVerifiedFile(backupRoot, "manifest.json", mb, 0o600, nil); err != nil {
+		manifest.MirrorWarning = err.Error()
+	} else {
+		syncDir(backupRoot)
+	}
 
 	pruneOldColdGenerations(gensDir, genID, haColdRetainedGenerations)
 	return manifest, filepath.Join(genDir, "herd.db"), nil

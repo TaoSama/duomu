@@ -296,11 +296,12 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 	ha.mu.RUnlock()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"ready":    true,
-		"role":     role,
-		"version":  version,
-		"protocol": haProtocolVersion,
+		"ok":          true,
+		"ready":       true,
+		"role":        role,
+		"version":     version,
+		"protocol":    haProtocolVersion,
+		"has_arbiter": strings.TrimSpace(ha.opts.LeaseURL) != "",
 	})
 }
 
@@ -551,10 +552,12 @@ func (s *Server) nodeHAColdSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"path":       dbPath,
-		"size_bytes": manifest.BundleBytes,
-		"files":      manifest.Files,
-		"free_gb":    diskFreeGB(home),
+		"ok":             true,
+		"generation":     manifest.Generation,
+		"path":           dbPath,
+		"size_bytes":     manifest.BundleBytes,
+		"files":          manifest.Files,
+		"free_gb":        diskFreeGB(home),
+		"mirror_warning": manifest.MirrorWarning,
 	})
 }

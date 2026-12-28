@@ -67,6 +67,7 @@ duomuApp.register(function* (shared) {
         cold_recovery: st.cold_recovery,
         outage_promote_token: st.outage_promote_token || "",
         standby_url: st.standby_url || "",
+        has_arbiter: !!st.has_arbiter,
       }));
     } catch {}
   }
@@ -1130,6 +1131,70 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // Dedicated out-of-band isolation confirmation modal (used ONLY when no
+  // exclusive lease arbiter is configured so out_of_band_fenced:true can NEVER
+  // be constructed from a generic cutover confirmation).
+  function ensureOobDialog() {
+    let dlg = document.querySelector("#ha-oob-dlg");
+    if (!dlg) {
+      dlg = document.createElement("dialog");
+      dlg.id = "ha-oob-dlg";
+      dlg.className = "sheet ha-oob-sheet";
+      dlg.setAttribute("aria-labelledby", "ha-oob-title");
+      document.body.append(dlg);
+    }
+    return dlg;
+  }
+
+  function clearClosedOobDialog() {
+    const dlg = document.querySelector("#ha-oob-dlg");
+    if (dlg && !dlg.open) dlg.innerHTML = "";
+  }
+
+  function askOutOfBandIsolation({ primary, standby }) {
+    const dlg = ensureOobDialog();
+    if (dlg.open) dlg.close("");
+    dlg.innerHTML = `
+      <form method="dialog">
+        <header class="sheet-head">
+          <h3 id="ha-oob-title">${esc(t("haOob.title"))}</h3>
+        </header>
+        <div class="sheet-body ha-oob-body">
+          <p class="ha-oob-desc">${esc(t("haOob.desc", { primary, standby }))}</p>
+          <label class="ha-oob-check" for="ha-oob-check">
+            <input type="checkbox" id="ha-oob-check">
+            <span>${esc(t("haOob.check", { primary }))}</span>
+          </label>
+        </div>
+        <footer class="sheet-foot ha-oob-foot">
+          <button type="button" class="btn" id="ha-oob-cancel" data-ha-oob-cancel>${esc(t("common.cancel"))}</button>
+          <button type="submit" class="btn primary danger" id="ha-oob-ok" value="ok" disabled>${esc(t("haOob.ok", { standby }))}</button>
+        </footer>
+      </form>`;
+    const chk = dlg.querySelector("#ha-oob-check");
+    const okBtn = dlg.querySelector("#ha-oob-ok");
+    const cancelBtn = dlg.querySelector("#ha-oob-cancel");
+    chk.addEventListener("change", () => {
+      okBtn.disabled = !chk.checked;
+    });
+    cancelBtn.addEventListener("click", () => dlg.close(""));
+    dlg.returnValue = "";
+    dlg.showModal();
+    chk.focus({ preventScroll: true });
+    return new Promise((resolve) => {
+      const onBackdrop = (e) => {
+        if (e.target === dlg) dlg.close("");
+      };
+      dlg.addEventListener("click", onBackdrop);
+      dlg.addEventListener("close", () => {
+        dlg.removeEventListener("click", onBackdrop);
+        const attested = dlg.returnValue === "ok" && !!chk.checked;
+        dlg.innerHTML = "";
+        resolve(attested ? { confirmed: true, out_of_band_fenced: true } : null);
+      }, { once: true });
+    });
+  }
+
   async function runFailoverAction(action) {
     const st = effectiveStatus();
     const warm = activeWarmOf(st);
@@ -1141,17 +1206,36 @@ duomuApp.register(function* (shared) {
     }
     const isBack = action === "failback";
     const isPromote = action === "promote";
-    const ok = await (0, shared.ask)({
-      title: isBack ? t("haConfirm.backPrimaryTitle", { primary: pName })
-        : isPromote ? t("haConfirm.promoteTitle", { standby: sbName })
-        : t("haConfirm.drillTitle", { standby: sbName }),
-      text: t("haConfirm.textSwitch"),
-      ok: isBack ? t("haConfirm.okBackPrimary")
-        : isPromote ? t("haConfirm.okPromote")
-        : t("haConfirm.okToStandby", { standby: sbName }),
-      warn: true,
-    });
-    if (!ok) return;
+    const cached = haStatus || readCachedHA() || st;
+    const hasArbiter = !!cached?.has_arbiter;
+    let outOfBandFenced = false;
+
+    if (isPromote) {
+      if (hasArbiter) {
+        const ok = await (0, shared.ask)({
+          title: t("haConfirm.promoteTitle", { standby: sbName }),
+          text: t("haConfirm.textPromoteArbiter", { primary: pName, standby: sbName }),
+          ok: t("haConfirm.okPromote"),
+          warn: true,
+        });
+        if (!ok) return;
+      } else {
+        const oob = await askOutOfBandIsolation({ primary: pName, standby: sbName });
+        if (!oob || oob.out_of_band_fenced !== true) return;
+        outOfBandFenced = true;
+      }
+    } else {
+      const ok = await (0, shared.ask)({
+        title: isBack ? t("haConfirm.backPrimaryTitle", { primary: pName })
+          : t("haConfirm.drillTitle", { standby: sbName }),
+        text: t("haConfirm.textSwitch"),
+        ok: isBack ? t("haConfirm.okBackPrimary")
+          : t("haConfirm.okToStandby", { standby: sbName }),
+        warn: true,
+      });
+      if (!ok) return;
+    }
+
     if (isPromote) {
       outagePromoting = true;
       outagePromoteErr = "";
@@ -1159,10 +1243,12 @@ duomuApp.register(function* (shared) {
     }
     try {
       if (isPromote) {
-        const cached = haStatus || readCachedHA() || st;
         const standbyBase = String(warm?.url || cached?.standby_url || "").replace(/\/+$/, "");
         const outageTok = String(cached?.outage_promote_token || "");
         if (!standbyBase) throw new Error(t("haRec.promoteNoStandby"));
+        const payload = outOfBandFenced
+          ? { action: "promote", out_of_band_fenced: true }
+          : { action: "promote" };
         const resp = await fetch(`${standbyBase}/api/ha/outage-promote`, {
           method: "POST",
           credentials: "omit",
@@ -1170,7 +1256,7 @@ duomuApp.register(function* (shared) {
             "Content-Type": "application/json",
             ...(outageTok ? { "X-Duomu-Outage-Token": outageTok } : {}),
           },
-          body: JSON.stringify({ action: "promote", out_of_band_fenced: true }),
+          body: JSON.stringify(payload),
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
@@ -1442,6 +1528,7 @@ duomuApp.register(function* (shared) {
   });
 
   globalThis.DuomuI18n?.onChange?.(() => {
+    clearClosedOobDialog();
     syncHaFooterStatus();
     renderHaTopAlert();
     if (popOpen) renderHaPopover();
