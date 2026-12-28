@@ -102,6 +102,7 @@ test("i18n-sessions.js defines all Option A directory quick-create keys in zh an
     "side.projectUnpinned",
     "launch.editDir",
     "launch.lockDir",
+    "launch.machineOffline",
   ];
   for (const key of requiredKeys) {
     const pair = table[key];
@@ -315,4 +316,244 @@ test("app-launcher directory mode locks directory bar, toggles edit/collapse, ha
   // Closing clears active project key.
   els["#launch"].close();
   assert.equal(api.launchProjectKey, "");
+});
+
+test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POST), model/effort and submitting label survive lang switch", async () => {
+  function mkEl(tag = "div", extras = {}) {
+    const attrs = new Map();
+    const listeners = {};
+    const cls = new Set();
+    return {
+      tagName: tag.toUpperCase(),
+      hidden: false,
+      disabled: false,
+      value: "",
+      textContent: "",
+      innerHTML: "",
+      className: "",
+      title: "",
+      open: false,
+      checked: false,
+      dataset: {},
+      style: { setProperty() {}, removeProperty() {} },
+      classList: {
+        add: (...a) => a.forEach((x) => cls.add(x)),
+        remove: (...a) => a.forEach((x) => cls.delete(x)),
+        toggle: (x, on) => (on === undefined ? (cls.has(x) ? cls.delete(x) : cls.add(x)) : (on ? cls.add(x) : cls.delete(x))),
+        contains: (x) => cls.has(x),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+      dispatch: (type, ev = {}) => { for (const fn of listeners[type] || []) fn(ev); },
+      focus() {},
+      closest: () => null,
+      querySelector: () => null,
+      scrollIntoView() {},
+      ...extras,
+    };
+  }
+
+  let lang = "zh";
+  const dict = {
+    zh: {
+      "launch.editDir": "修改", "launch.lockDir": "收起", "launch.open": "打开", "menu.start": "启动",
+      "launch.opening": "打开中…", "launch.starting": "启动中…",
+      "launch.machineOffline": "{name} 当前离线，请等待上线或点「修改」切换电脑",
+      "pane.defaultModel": "默认模型", "mach.default": "默认", "pane.agentOwn": "agent 自己的设置", "pane.agentDecides": "agent 自己定",
+    },
+    en: {
+      "launch.editDir": "Edit", "launch.lockDir": "Done", "launch.open": "Open", "menu.start": "Start",
+      "launch.opening": "Opening…", "launch.starting": "Starting…",
+      "launch.machineOffline": "{name} is currently offline. Wait for it to reconnect or click Edit to switch computers",
+      "pane.defaultModel": "Default model", "mach.default": "Default", "pane.agentOwn": "Agent default", "pane.agentDecides": "Agent decides",
+    },
+  };
+  const onChangeHandlers = [];
+  const fakeI18n = {
+    getLang: () => lang,
+    t: (k, v, fb) => {
+      let s = dict[lang]?.[k] ?? fb ?? k;
+      if (v) s = s.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "");
+      return s;
+    },
+    onChange: (fn) => onChangeHandlers.push(fn),
+  };
+
+  const agentCard = mkEl("label", { querySelector: () => mkEl("small", { textContent: "claude" }) });
+  const shellCard = mkEl("label", { querySelector: () => mkEl("small", { textContent: "shell" }) });
+  const claudeRadio = mkEl("input", { value: "claude", checked: true, closest: () => agentCard });
+  const shellRadio = mkEl("input", { value: "shell", checked: false, closest: () => shellCard });
+  const agentField = mkEl("div");
+  const els = {
+    "#launch": mkEl("dialog", {
+      showModal() { this.open = true; },
+      close() { this.open = false; this.dispatch("close"); },
+    }),
+    "#launch-form": mkEl("form"),
+    "#launch-note": mkEl("p"),
+    "#l-locked-dir-field": mkEl("div"),
+    "#l-locked-dir-name": mkEl("span"),
+    "#l-locked-dir-machine": mkEl("span"),
+    "#l-locked-dir-path": mkEl("span"),
+    "#l-locked-dir-edit": mkEl("button"),
+    "#l-machine-field": mkEl("div"),
+    "#l-machine": mkEl("select"),
+    "#l-cwd-field": mkEl("div"),
+    "#l-cwd": mkEl("input"),
+    "#l-name": mkEl("input"),
+    "#l-prompt": mkEl("textarea"),
+    "#l-model": mkEl("select"),
+    "#l-effort": mkEl("select"),
+    "#l-alias": mkEl("select"),
+    "#launch-go": mkEl("button"),
+    "#launch-error": mkEl("p"),
+    "#new-btn": mkEl("button"),
+    "#recent": mkEl("div"),
+    "#dirs": mkEl("ul"),
+    "#dir-up": mkEl("button"),
+  };
+
+  const machines = [
+    { id: "", name: "hub", local: true, online: true },
+    { id: "devbox", name: "devbox", online: true },
+  ];
+  const keepSeen = [];
+  const apiCalls = [];
+  let pendingPostResolve = null;
+  const storeData = {};
+  const shared = {
+    $: (sel) => {
+      if (sel === "input[name=kind]:checked") return [claudeRadio, shellRadio].find((r) => r.checked) || null;
+      if (sel.startsWith("input[name=kind][value=")) return sel.includes("shell") ? shellRadio : claudeRadio;
+      return els[sel] || null;
+    },
+    $$: (sel) => {
+      if (sel === "input[name=kind]") return [claudeRadio, shellRadio];
+      if (sel === "#launch .agent-only") return [agentField];
+      return [];
+    },
+    store: {
+      get: (k, d) => (k in storeData ? storeData[k] : d),
+      set: (k, v) => { storeData[k] = v; },
+    },
+    esc: (s) => String(s ?? ""),
+    base: (p) => String(p || "").split("/").filter(Boolean).pop() || "",
+    tilde: (p) => String(p || "").replace(/^\/home\/dev/, "~"),
+    machineChoices: (keep) => {
+      keepSeen.push(keep);
+      return machines.filter((m) => m.online || m.id === keep);
+    },
+    machineOptions: (ms) => ms.map((m) => `<option value="${m.id}">${m.name}</option>`).join(""),
+    machineUp: (m) => (m.local ? true : !!m.online),
+    machineOnline: (id) => {
+      const m = machines.find((x) => x.id === (id || ""));
+      return !m || !!m.online;
+    },
+    machineName: (id) => id || "hub",
+    machineColor: () => "#2563eb",
+    shortKind: (k) => k,
+    AGENT_LABEL: { claude: "Claude" },
+    EFFORT_LABEL: { high: "高" },
+    modelName: (id) => id,
+    modelsFor: async () => ({
+      default: "sonnet",
+      models: [{ id: "sonnet", efforts: ["medium", "high"] }, { id: "opus", efforts: ["medium", "high"] }],
+    }),
+    aliasesOn: async () => [],
+    aliasesOfKind: () => [],
+    keptAlias: () => "",
+    aliasOpts: () => "",
+    followAlias: () => false,
+    setModelRetry() {},
+    syncPick() {},
+    modelOption: (info, id) => (info.models || []).find((m) => m.id === id) || null,
+    effortsOf: (_info, cur) => cur?.efforts || ["medium", "high"],
+    defaultEffortOf: () => "medium",
+    aliasUsesOtherCodexConfig: () => false,
+    hubOf: () => "",
+    api: (url, opts) => {
+      apiCalls.push({ url, body: opts?.body });
+      if (url === "/api/agents" && pendingPostResolve === "hold") {
+        return new Promise((resolve) => { pendingPostResolve = resolve; });
+      }
+      return Promise.resolve({ pane_id: "w99:p1", dirs: [] });
+    },
+    prefs: { notify: () => false },
+    state: { machines },
+    renderSessions() {},
+    closeProjMore() {},
+    closeCtx() {},
+    closePick() {},
+  };
+
+  let register;
+  vm.runInNewContext(readWeb("app-launcher.js"), {
+    duomuApp: { register: (fn) => { register = fn; } },
+    globalThis: { DuomuI18n: fakeI18n },
+    window: {},
+    location: { hash: "" },
+    document: { querySelector: () => null },
+    setTimeout,
+    clearTimeout,
+    Event: class { constructor(t) { this.type = t; } },
+  });
+  const gen = register(shared);
+  const api = gen.next().value;
+  gen.next();
+
+  // P1-3: pick model="opus" and effort="high", switch lang ZH -> EN, verify preserved.
+  api.openLauncher({
+    machine: "devbox",
+    cwd: "/home/dev/collie",
+    projectKey: "devbox\n/home/dev/collie",
+    projectLabel: "collie",
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  els["#l-model"].value = "opus";
+  els["#l-model"].dispatch("change");
+  els["#l-effort"].value = "high";
+  lang = "en";
+  for (const fn of onChangeHandlers) fn("en");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(els["#l-model"].value, "opus", "model selection survives language switch");
+  assert.equal(els["#l-effort"].value, "high", "effort selection survives language switch");
+
+  // P1-1: remote devbox goes offline, switch lang EN -> ZH -> EN, verify pickMachine stays devbox & submit is blocked.
+  machines[1].online = false;
+  lang = "zh";
+  for (const fn of onChangeHandlers) fn("zh");
+  assert.equal(keepSeen[keepSeen.length - 1], "devbox", "machineChoices keeps locked remote machine");
+  assert.equal(els["#l-machine"].value, "devbox", "machine select does not fall back to local");
+  assert.match(els["#l-locked-dir-machine"].className, /\boffline\b/, "locked-dir bar reflects offline state");
+  apiCalls.length = 0;
+  els["#launch-form"].dispatch("submit", { submitter: { value: "go" }, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(apiCalls.length, 0, "offline remote machine must not submit to local fallback");
+  assert.match(els["#launch-error"].textContent, /devbox.*离线/);
+  // Language switch updates offline error text cleanly to EN.
+  lang = "en";
+  for (const fn of onChangeHandlers) fn("en");
+  assert.match(els["#launch-error"].textContent, /devbox is currently offline/);
+  assert.equal(/[\u4e00-\u9fff]/.test(els["#launch-error"].textContent), false);
+
+  // P1-3b: in-flight Shell submit updates disabled button label on lang switch ("打开中…" -> "Opening…").
+  machines[1].online = true;
+  lang = "zh";
+  for (const fn of onChangeHandlers) fn("zh");
+  claudeRadio.checked = false;
+  shellRadio.checked = true;
+  shellRadio.dispatch("change");
+  pendingPostResolve = "hold";
+  els["#launch-form"].dispatch("submit", { submitter: { value: "go" }, preventDefault() {} });
+  assert.equal(els["#launch-go"].disabled, true);
+  assert.equal(els["#launch-go"].textContent, "打开中…");
+  // Simulate static data-i18n pass setting #launch-go back to "Start" before onChange runs.
+  lang = "en";
+  els["#launch-go"].textContent = "Start";
+  for (const fn of onChangeHandlers) fn("en");
+  assert.equal(els["#launch-go"].textContent, "Opening…", "in-flight disabled submit button stays Opening… on lang switch");
+  pendingPostResolve({ pane_id: "w99:p1" });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(els["#launch-go"].disabled, false);
 });
