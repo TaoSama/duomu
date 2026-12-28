@@ -23,6 +23,57 @@ duomuApp.register(function* (shared) {
   const retryNoticeKind = (m) => window.duomuWorkerTurns.retryKind(m);
   const isRealUserTurn = (m) => window.duomuWorkerTurns.isRealUserTurn(m);
   const isTurnBoundary = (m) => window.duomuWorkerTurns.isTurnBoundary(m);
+  function insertComposerSnippet(form, input, snippet) {
+    if (!input || input.disabled) return false;
+    input.value = (input.value ? input.value.replace(/\n*$/, "\n") : "") + snippet;
+    form?._saveDraft?.();
+    if (typeof shared.grow === "function") (0, shared.grow)(input);
+    else input.dispatchEvent?.(new Event("input", { bubbles: true }));
+    return true;
+  }
+  function focusComposerEnd(input) {
+    if (!input) return;
+    input.focus?.({ preventScroll: true });
+    const end = input.value.length;
+    try { input.setSelectionRange?.(end, end); } catch {}
+  }
+  function quoteDiffIntoComposer(el, picked) {
+    if (!picked?.formatted) return;
+    const isVisible = (form, input) => !!form && !!input && !input.disabled && !form.hidden && !form.closest?.("[hidden]");
+    const primary = el?.id === "x-thread"
+      ? ["#x-composer", "#x-input"]
+      : el?.id === "thread"
+        ? ["#composer", "#input"]
+        : ["#super-composer", "#super-input"];
+    const form = (0, shared.$)(primary[0]);
+    const input = (0, shared.$)(primary[1]);
+    if (isVisible(form, input) && insertComposerSnippet(form, input, picked.formatted)) {
+      focusComposerEnd(input);
+      shared.toast?.(globalThis.DuomuI18n?.t("wt.quotedToInput", { path: picked.path }) ?? `已引用 ${picked.path} 到输入框`);
+      return;
+    }
+    // Read-only or historical sessions cannot receive input directly: carry the
+    // diff quote into Duomu's main composer and offer a one-click jump.
+    const superForm = (0, shared.$)("#super-composer");
+    const superInput = (0, shared.$)("#super-input");
+    if (!insertComposerSnippet(superForm, superInput, picked.formatted)) return;
+    if (isVisible(superForm, superInput)) {
+      focusComposerEnd(superInput);
+      shared.toast?.(globalThis.DuomuI18n?.t("wt.quotedToInput", { path: picked.path }) ?? `已引用 ${picked.path} 到输入框`);
+      return;
+    }
+    const msg = globalThis.DuomuI18n?.t("wt.quotedToMain", { path: picked.path }) ?? `已引用 ${picked.path} 到主会话输入框`;
+    shared.toast?.(msg, "", typeof shared.gotoDuomu === "function" ? {
+      action: {
+        label: globalThis.DuomuI18n?.t("msg.quotedToMainGo") ?? "前往 →",
+        onClick: () => {
+          (0, shared.gotoDuomu)();
+          if (typeof shared.grow === "function") (0, shared.grow)(superInput);
+          focusComposerEnd(superInput);
+        },
+      },
+    } : undefined);
+  }
   function retryNoticeHTML(m, kind) {
     const full = String(m.text || "").replace(/\s+/g, " ").trim();
     const label = kind === "watchdog"
@@ -114,8 +165,16 @@ duomuApp.register(function* (shared) {
       }
       return true;
     };
+    const turnsApi = typeof window !== "undefined" ? window.duomuWorkerTurns : null;
+    const hasFileChanges = !worker && !!turnsApi && msgs.some((m) => m && (m.tool_files?.length || m.turn_files?.files?.length));
+    const fileTurns = worker || (hasFileChanges ? turnsApi : null);
     const plan = worker ? worker.plan(msgs, status) : null;
-    if (worker) worker.bind(el, msgs, plan.receipts);
+    const fileReceipts = plan ? plan.receipts : (hasFileChanges ? turnsApi.plan(msgs, status).receipts : null);
+    if (fileTurns) {
+      fileTurns.bind(el, msgs, fileReceipts, {
+        onQuote: (picked) => quoteDiffIntoComposer(el, picked),
+      });
+    }
     if (el.id === "thread" || el.id === "x-thread") drawWorkerPlan(el);
     if (!msgs.length) {
       el.innerHTML = `<div class="thread-empty" role="status">${empty}</div>`;
@@ -150,8 +209,8 @@ duomuApp.register(function* (shared) {
         html = "";
       };
       const appendReceipt = (index) => {
-        const receipt = top && plan?.receipts.get(index);
-        if (receipt) { html += worker.receipt(receipt, index, open.has("files" + index)); cut(index); }
+        const receipt = top && fileReceipts?.get(index);
+        if (receipt) { html += fileTurns.receipt(receipt, index, open.has("files" + index)); cut(index); }
       };
       while (i < to) {
         if (i === skip) { i++; continue; }
@@ -191,6 +250,7 @@ duomuApp.register(function* (shared) {
           html += `<details class="turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span class="n">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.workedFor", { dur: (0, shared.took)(turn[1]) }) ?? `已工作 ${(0, shared.took)(turn[1])}`)}</span>${ICON_MORE}</summary>
             <div class="turn-body">${body}</div></details>`;
           cut();
+          if (!worker) appendReceipt(i - 1);
           continue;
         }
         const retryKind = retryNoticeKind(m);
@@ -221,13 +281,14 @@ duomuApp.register(function* (shared) {
             const locAttr = t.loc ? ` data-loc-at="${t.loc.at}" data-loc-part="${t.loc.part || 0}"` : "";
             return `<details class="tool ${cls}" data-i="${k}"${locAttr} ${open.has(String(k)) ? "open" : ""}>`
               + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? `<span class="worker-tool-error">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.wstate.failed") ?? "失败")}</span>` : ""}</summary>`
-              + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + (worker ? worker.toolLinks(t, k) : "") + `</details>`;
+              + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + (fileTurns ? fileTurns.toolLinks(t, k) : "") + `</details>`;
           };
           // The adjacent running step already has its own visible live card.
           const live = i === skip;
           if (run.length + Number(live) <= 3 || !shared.prefs.fold()) {
             html += `<div class="tools">${run.map((t, k) => row(t, start + k)).join("")}</div>`;
             cut();
+            if (!worker && top) appendReceipt(i - 1);
             continue;
           }
           if (live) run.push(msgs[i]);
@@ -244,6 +305,7 @@ duomuApp.register(function* (shared) {
             <div class="toolrun-body">${run.map((t, k) => k === featured ? "" : row(t, start + k)).join("")}</div>
           </details>${live ? "" : row(run[featured], start + featured)}</div>`;
           cut();
+          if (!worker && top) appendReceipt(i - 1);
           continue;
         }
         if (m.kind === "ask" && m.name === "recap") {

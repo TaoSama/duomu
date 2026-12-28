@@ -379,6 +379,21 @@ test("key modules render clean English copy without CJK residue when lang=en", (
   assert.match(receipt, /Changed this turn/);
   assert.match(receipt, /1 file/);
   assert.doesNotMatch(receipt, /本轮改动/);
+  const diffHtml = ctx.duomuWorkerTurns.dialogHTML([
+    { path: "web/i18n.js", added: 10, removed: 2, lines: ["@@ -1 +1 @@", "-a", "+b"] },
+    { path: "web/app.js", added: 4, removed: 1, lines: ["@@ -2 +2 @@", "-c", "+d"] },
+  ], 0, false);
+  assert.match(diffHtml, /Turn file diff/);
+  assert.match(diffHtml, /Expand all/);
+  assert.match(diffHtml, /Quote to composer/);
+  assert.match(diffHtml, /From this turn(?:&#39;|')s tool log/);
+  assert.doesNotMatch(diffHtml, /[\u4e00-\u9fff]/);
+  const diffAllOpen = ctx.duomuWorkerTurns.dialogHTML([
+    { path: "web/i18n.js", added: 10, removed: 2, lines: ["@@ -1 +1 @@", "-a", "+b"] },
+    { path: "web/app.js", added: 4, removed: 1, lines: ["@@ -2 +2 @@", "-c", "+d"] },
+  ], 0, false, { openFiles: new Set([0, 1]) });
+  assert.match(diffAllOpen, /Collapse all/);
+  assert.doesNotMatch(diffAllOpen, /[\u4e00-\u9fff]/);
 
   // compact multi-bucket pending bar labels (P1-3)
   assert.equal(I.t("chat.pendingConfirmShort"), "Confirm");

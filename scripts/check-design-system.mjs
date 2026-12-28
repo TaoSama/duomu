@@ -21,7 +21,6 @@ const SELECT_RIGHT_PADDING_PROPERTIES = new Set(["padding-inline", "padding-righ
 const NATIVE_SELECT_ALLOWLIST = new Set([
   "web/inbox-docs.js",
   "web/inbox-github.js",
-  "web/worker-turn-files.js",
 ]);
 
 // Preserve offsets while hiding comments and strings from the block parser.

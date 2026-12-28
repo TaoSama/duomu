@@ -60,20 +60,65 @@ test("failure jump expands the original details and both containing folds", () =
   assert.ok(focused && scrolled);
 });
 
-test("Diff viewer escapes source, maps hunk line numbers and renders selected file and tool scope", () => {
+test("Diff viewer escapes source, maps hunk line numbers and renders accordion multi-file and tool scope", () => {
   let lines = turns.diffLines(["@@ -8,2 +10,2 @@", "-<script>", "+</script>", " context", "@@", "+no line number"]);
-  assert.match(lines, /del.*>8<.*&lt;script&gt;/);
-  assert.match(lines, /add.*>10<.*&lt;\/script&gt;/);
-  assert.match(lines, />11<.* context/);
+  assert.match(lines, /del" data-line-no="8">.*>8<.*&lt;script&gt;/);
+  assert.match(lines, /add" data-line-no="10">.*>10<.*&lt;\/script&gt;/);
+  assert.match(lines, /data-line-no="11">.*>11<.* context/);
   assert.match(lines, /aria-hidden="true"><\/span><code>\+no line number/);
   const files = [edit("src/a.js", 1, 1).tool_files[0], { path: "src/b<.js", added: 2, removed: 0, partial: true, unknown: true }];
   const first = turns.dialogHTML(files, 0, false);
   const second = turns.dialogHTML(files, 1, false);
-  assert.match(first, /切换文件.*data-diff-action="previous" disabled/s);
-  assert.match(second, /value="1" selected>src\/b&lt;\.js.*data-diff-action="next" disabled.*补丁节选/s);
+  const allOpen = turns.dialogHTML(files, 0, false, { openFiles: new Set([0, 1]) });
+  assert.match(first, /worker-diff-summary-pill.*\+3.*−1.*2 个文件/s);
+  assert.match(first, /data-diff-action="toggle-all">全部展开<\/button>/);
+  assert.match(first, /data-diff-file-index="0" data-open="1".*data-diff-toggle="0" aria-expanded="true".*<strong>a\.js<\/strong><small>src\/<\/small>/s);
+  assert.match(first, /data-diff-file-index="1">.*data-diff-toggle="1" aria-expanded="false".*worker-diff-file-body" hidden>/s);
+  assert.match(first, /data-diff-action="quote-snippet".*引用到输入框/s);
+  assert.match(second, /data-diff-file-index="1" data-open="1".*<strong>b&lt;\.js<\/strong><small>src\/<\/small>.*补丁节选/s);
   assert.match(second, /部分变更行数未知/);
-  assert.match(turns.dialogHTML(files.slice(0, 1), 0, true), /工具 Diff/);
-  assert.doesNotMatch(turns.dialogHTML(files.slice(0, 1), 0, true), /切换文件/);
+  assert.match(allOpen, /data-diff-action="toggle-all">全部收起<\/button>/);
+  assert.doesNotMatch(first, /<select/);
+  const singleTool = turns.dialogHTML(files.slice(0, 1), 0, true);
+  assert.match(singleTool, /工具 Diff/);
+  assert.doesNotMatch(singleTool, /data-diff-action="toggle-all"/);
+});
+
+test("extractQuote reads selected diff lines with file path and line range, falling back to first open file", () => {
+  const files = [
+    { path: "src/first.go", added: 2, removed: 1, lines: ["@@ -10,3 +10,4 @@", " ctx", "-old", "+new1", "+new2"] },
+    { path: "src/second.go", added: 3, removed: 0, lines: ["@@ -20,2 +20,5 @@", "+alpha", "+beta", "+gamma", "+delta"] },
+  ];
+  // Fallback with no selection uses the first currently open file (index 1, not hardcoded 0).
+  const fallback = turns.extractQuote(null, files, new Set([1]));
+  assert.equal(fallback.path, "src/second.go");
+  assert.equal(fallback.formatted, "> src/second.go\n> +alpha\n> +beta\n> +gamma\n");
+
+  // Selection inside a diff code block extracts exact path, line range and lines.
+  const rows = [
+    { dataset: { lineNo: "20" }, querySelector: () => ({ textContent: "+alpha" }) },
+    { dataset: { lineNo: "21" }, querySelector: () => ({ textContent: "+beta" }) },
+    { dataset: { lineNo: "22" }, querySelector: () => ({ textContent: "+gamma" }) },
+  ];
+  const codeEl = {
+    dataset: { diffPath: "src/second.go" },
+    querySelectorAll: (sel) => sel === ".worker-diff-line" ? rows : [],
+  };
+  const anchorEl = { nodeType: 1, closest: (sel) => sel === ".worker-diff-code" ? codeEl : null };
+  const dialog = { contains: (node) => node === codeEl };
+  const range = {
+    startContainer: anchorEl,
+    intersectsNode: (row) => row !== rows[0],
+  };
+  const prevGetSel = context.getSelection;
+  context.getSelection = () => ({ isCollapsed: false, rangeCount: 1, anchorNode: anchorEl, getRangeAt: () => range });
+  try {
+    const picked = turns.extractQuote(dialog, files, new Set([0, 1]));
+    assert.equal(picked.path, "src/second.go");
+    assert.equal(picked.formatted, "> src/second.go:21-22\n> +beta\n> +gamma\n");
+  } finally {
+    context.getSelection = prevGetSel;
+  }
 });
 
 test("file list folds excess rows and avoids rendering path labels as markup", () => {
@@ -374,4 +419,65 @@ test("opening cached worker history resets the panel even when two plans have id
   assert.equal(el.panel.open, true);
   el.openCached(el, "three", [user, answer], done);
   assert.equal(el.panel.open, false);
+});
+
+test("ordinary managed panes and external sessions render turn file receipts and tool diff links while keeping legacy turn folds", () => {
+  for (const id of ["thread", "x-thread"]) {
+    const bound = [];
+    const el = { id, children: [], _historyWorker: false, querySelector: () => null, openDetails: [], panel: {} };
+    el.fold = true;
+    const forms = {
+      "#composer": { hidden: false, saved: 0, _saveDraft() { this.saved++; } },
+      "#input": { value: "", disabled: false, focused: false, focus() { this.focused = true; } },
+      "#x-composer": { hidden: id === "x-thread", saved: 0, _saveDraft() { this.saved++; } },
+      "#x-input": { value: "", disabled: false, focused: false, focus() { this.focused = true; } },
+      "#super-composer": { hidden: true, saved: 0, _saveDraft() { this.saved++; } },
+      "#super-input": { value: "", disabled: false, focused: false, focus() { this.focused = true; } },
+    };
+    const toasts = [];
+    const shared = {
+      $: (selector) => selector.endsWith("-plan") ? el.panel : (forms[selector] || { addEventListener() {} }),
+      $$: () => el.openDetails,
+      find: () => ({ name: "sample" }), workerAtPane: () => false, nearBottom: () => true, stick() {},
+      selectionWithin: () => false, grow() {}, toast: (msg, tone, opts) => toasts.push({ msg, tone, opts }),
+      gotoDuomu() {},
+      userText: (text) => text, md: (text) => text, esc: (text) => window.duomuMarkdown.esc(text),
+      prefs: { fold: () => el.fold }, took: () => "1s",
+      nonMainShare: { virtualId, shareActHTML: () => "" },
+    };
+    const renderContext = vm.createContext({
+      window: {
+        duomuWorkerTurns: { ...turns, bind(target, msgs, receipts, opts) { bound.push({ target, msgs, receipts, opts }); } },
+        duomuWorkerInstructions: window.duomuWorkerInstructions,
+        duomuHighlight: { createHighlighter: () => ({}) },
+        duomuIcons: window.duomuIcons,
+      },
+      duomuIcons: window.duomuIcons,
+      duomuApp: { register(init) {
+        const generator = init(shared);
+        el.draw = shared.drawThread = generator.next().value.drawThread;
+        generator.next();
+      } },
+    });
+    vm.runInContext(readFileSync(new URL("../../web/app-pane-thread-render.js", import.meta.url), "utf8"), renderContext);
+    el.draw([user, edit("src/a.js", 2, 1), edit("src/b.js", 3, 0), answer], el);
+    assert.match(el.innerHTML, /class="turn"[^>]*>.*已工作 1s/s);
+    assert.doesNotMatch(el.innerHTML, /class="turn worker-turn"/);
+    assert.match(el.innerHTML, /worker-turn-tool-link.*工具 Diff/s);
+    assert.match(el.innerHTML, /worker-turn-receipt.*本轮改动.*2 个文件.*\+5.*−1/s);
+    assert.equal(bound.length, 1);
+    bound[0].opts.onQuote({ path: "src/a.js", formatted: "> src/a.js:3\n> +new\n" });
+    if (id === "thread") {
+      assert.equal(forms["#input"].value, "> src/a.js:3\n> +new\n");
+      assert.equal(forms["#input"].focused, true);
+      assert.equal(forms["#composer"].saved, 1);
+      assert.match(toasts[0].msg, /已引用 src\/a\.js 到输入框/);
+    } else {
+      // Read-only external session (#x-composer hidden) carries quote into main composer.
+      assert.equal(forms["#super-input"].value, "> src/a.js:3\n> +new\n");
+      assert.equal(forms["#super-composer"].saved, 1);
+      assert.match(toasts[0].msg, /已引用 src\/a\.js 到主会话输入框/);
+      assert.equal(typeof toasts[0].opts?.action?.onClick, "function");
+    }
+  }
 });
