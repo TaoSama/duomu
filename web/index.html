@@ -96,6 +96,8 @@
   <link rel="stylesheet" href="/workbench-triage.css">
   <link rel="stylesheet" href="/workbench-tools.css">
   <link rel="stylesheet" href="/workbench-messages.css">
+  <link rel="stylesheet" href="/workbench-collage.css">
+  <link rel="stylesheet" href="/mobile-tabbar-platform.css">
   <link rel="stylesheet" href="/icons.css">
   <link rel="stylesheet" href="/skins.css">
   <link rel="stylesheet" href="/share.css">
@@ -137,6 +139,24 @@
         document.head.appendChild(l);
       }
       if (x === "small" || x === "large") root.dataset.text = x;
+      {
+        const q = new URLSearchParams(location.search);
+        const qp = (q.get("mobile_platform") || q.get("platform") || "").toLowerCase();
+        let mp = qp === "ios" || qp === "android" ? qp : "";
+        if (!mp) {
+          try {
+            const raw = localStorage.getItem("duomu.mobilePlatform");
+            const sp = raw ? String(JSON.parse(raw)).toLowerCase() : "";
+            if (sp === "ios" || sp === "android") mp = sp;
+          } catch {}
+        }
+        if (!mp) {
+          const ua = navigator.userAgent || "";
+          if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1)) mp = "ios";
+          else if (/Android/i.test(ua) || navigator.userAgentData?.platform === "Android") mp = "android";
+        }
+        if (mp) root.dataset.mobilePlatform = mp;
+      }
       const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
       if (bg) document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.removeAttribute("media"); m.content = bg; });
     }
@@ -525,6 +545,8 @@
 <script src="/stats.js"></script>
 <script src="/wheel.js"></script>
 <script src="/screencache.js"></script>
+<script src="/mobile-platform.js"></script>
+<script src="/workbench-collage.js"></script>
 <script src="/workbench-views.js"></script>
 <script src="/workbench-shell.js"></script>
 <script src="/workbench-triage.js"></script>

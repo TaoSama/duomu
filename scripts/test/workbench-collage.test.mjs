@@ -1,0 +1,145 @@
+// Unit tests for web/workbench-collage.js (fused-v3 Bento Collage, all user modules preserved,
+// pastel washes, hero pinning, filtering, quick peek, and bilingual document.title).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+function loadCollage(lang = "zh") {
+  const ctx = vm.createContext({
+    window: {},
+    globalThis: {},
+    URL,
+    Intl,
+  });
+  ctx.globalThis = ctx;
+  for (const file of ["i18n.js", "i18n-core.js", "i18n-workbench.js", "icons.js", "workbench-collage.js"]) {
+    vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
+  }
+  ctx.DuomuI18n.setLang(lang, { persist: false, notify: false });
+  return ctx;
+}
+
+test("workbench-collage renders all user modules (web, extension, link) without dropping any", () => {
+  const ctx = loadCollage("zh");
+  const { renderOverview } = ctx.window.duomuWorkbenchCollage;
+  const groups = [
+    {
+      id: "fav",
+      title: "收藏",
+      modules: [
+        { id: "ext-reading", title: "阅读书单", kind: "extension", share: "keep", ext_view: { state: "ready", capabilities: ["render", "read", "action"] } },
+        { id: "custom-site", title: "自建面板", kind: "web", url: "https://panel.example.com", embed: "iframe", share: "read" },
+      ],
+    },
+    {
+      id: "life",
+      title: "生活",
+      modules: [
+        { id: "ledger", title: "账本", kind: "web", url: "https://ledger.example.com", embed: "tab", share: "read", sensitive: true },
+        { id: "custom-tool", title: "工具箱", kind: "web", url: "https://tool.example.com", embed: "tab", share: "off" },
+      ],
+    },
+    {
+      id: "work",
+      title: "工作",
+      modules: [
+        { id: "timers", title: "定时", kind: "link", url: "auto:timers", share: "off" },
+        { id: "machines", title: "电脑", kind: "link", url: "devices:machines", share: "off" },
+      ],
+    },
+  ];
+  const html = renderOverview({
+    groups,
+    title: "概览",
+    dateText: "12 月 28 日 · 周一",
+    options: {
+      moduleViews: {
+        "ext-reading": {
+          summary: "本月在读 2 本",
+          sections: [{ rows: [{ kind: "metric", label: "岛屿的形状", value: "3 / 5 本", trend: [2, 3, 5], action: { id: "mark-read", label: "标记读完" } }] }],
+        },
+      },
+      moduleMetrics: {
+        timers: { kind: "metric", label: "今日定时", value: "3" },
+        machines: { kind: "metric", label: "电脑在线", value: "3/3" },
+      },
+      moduleSummaries: {
+        "custom-site": { text: "运行正常 · 99.9%" },
+        ledger: { text: "共 12 条记录" },
+      },
+      collie: { running: 2, pending: 1, href: "#/collie" },
+    },
+    state: { groupFilter: "all", peekModId: "ext-reading", heroId: "ext-reading" },
+    esc: (s) => String(s ?? ""),
+    ico: (n) => `<svg data-ico="${n}"></svg>`,
+    icon: (m) => `<span data-mod-ico="${m.id}"></span>`,
+    href: (m) => "#/wb/" + m.id,
+    linkAttr: (m) => (m.kind === "link" ? ` data-wb-link="${m.url}"` : ""),
+    host: (u) => { try { return new URL(u).host; } catch { return ""; } },
+    share: { off: "不给", read: "按需读", keep: "沉淀" },
+    links: { "auto:timers": ["auto", "timers", "自动化 · 定时"], "devices:machines": ["devices", "machines", "设备 · 电脑"] },
+    states: {},
+    modTitle: (m) => m.title,
+    grpTitle: (g) => g.title,
+    moduleReading: (_m, metric) => metric.value,
+    duomuStatusHTML: (c) => `<div class="wb-duomu-status">${c.running}/${c.pending}</div>`,
+  });
+
+  // All 4 primary modules rendered as Bento tiles + 2 link modules rendered as shortcut cards.
+  assert.match(html, /data-wb-tile="ext-reading"/);
+  assert.match(html, /data-wb-tile="custom-site"/);
+  assert.match(html, /data-wb-tile="ledger"/);
+  assert.match(html, /data-wb-tile="custom-tool"/);
+  assert.match(html, /data-wb-shortcut="timers"/);
+  assert.match(html, /data-wb-shortcut="machines"/);
+  // Hero has quick peek, primary action, meter, sparkline, and expanded peek panel.
+  assert.match(html, /class="wb-tile is-hero is-peeked"/);
+  assert.match(html, /data-wb-collage-action="mark-read"/);
+  assert.match(html, /class="wb-spark"/);
+  assert.match(html, /data-wb-peek-panel="ext-reading"/);
+  // Sensitive lock badge rendered on ledger.
+  assert.match(html, /wb-tile-badge lock/);
+  // Existing custom module summaries preserved.
+  assert.match(html, /运行正常 · 99\.9%/);
+  assert.match(html, /共 12 条记录/);
+});
+
+test("workbench-collage supports group and Agent-readable filters and English mode with zero Han chars", () => {
+  const ctx = loadCollage("en");
+  const { renderOverview } = ctx.window.duomuWorkbenchCollage;
+  const groups = [
+    {
+      id: "fav",
+      title: "Favorites",
+      modules: [
+        { id: "m1", title: "Reading", kind: "web", url: "https://read.example.com", embed: "tab", share: "keep" },
+        { id: "m2", title: "Router", kind: "web", url: "https://router.example.com", embed: "tab", share: "off" },
+      ],
+    },
+  ];
+  const html = renderOverview({
+    groups,
+    title: "Overview",
+    dateText: "Mon, Dec 28",
+    options: { moduleSummaries: { m1: { text: "3 books read" } } },
+    state: { groupFilter: "agent", peekModId: "", heroId: "" },
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    icon: () => "",
+    href: (m) => "#/wb/" + m.id,
+    linkAttr: () => "",
+    host: (u) => new URL(u).host,
+    share: { off: "Off", read: "On demand", keep: "Archive" },
+    links: {},
+    states: {},
+    modTitle: (m) => m.title,
+    grpTitle: (g) => g.title,
+    moduleReading: (_m, metric) => metric.value,
+    duomuStatusHTML: () => "",
+  });
+
+  assert.match(html, /data-wb-tile="m1"/);
+  assert.doesNotMatch(html, /data-wb-tile="m2"/);
+  assert.doesNotMatch(html, /[\u4e00-\u9fff]/, "EN collage HTML must contain zero Han characters");
+});

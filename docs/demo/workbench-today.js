@@ -130,7 +130,8 @@
           .filter((reading) => reading.title && reading.value),
         summaries: summaries ? group.modules.flatMap((module) => {
           const summary = summaries[module.id];
-          return summary?.text ? [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary.text, empty: summary.empty, summary: true }] : [];
+          const wash = window.duomuWorkbenchCollage?.washName?.(module) || "";
+          return summary?.text ? [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary.text, empty: summary.empty, summary: true, wash }] : [];
         }) : [],
       })).filter((group) => group.rows.length || group.summaries.length);
       const counts = [
@@ -148,8 +149,11 @@
 
     function readingHTML(row) {
       const tag = row.href ? "a" : "span";
+      const swatch = row.wash && window.duomuWorkbenchCollage?.washStyle
+        ? `<span class="wb-glance-swatch" style="${window.duomuWorkbenchCollage.washStyle(row.wash)}" aria-hidden="true"></span>`
+        : "";
       return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
-        <span>${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
+        <span>${swatch}${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
       </${tag}>`;
     }
 
@@ -220,8 +224,9 @@
         : day === 1 && followups ? tx("wb.briefFollowups", "另有 {n} 项任务跟进", { n: followups }) : "";
       const activitySentence = [daySummary, currentWork, unread, alerts ? tx("wb.briefAlerts", "时间线记录了 {n} 条运行异常", { n: alerts }) : ""].filter(Boolean).join(comma);
       const briefTitles = [tx("wb.briefYesterday", "Duomu · 昨日简报"), tx("wb.briefToday", "Duomu · 今日简报"), tx("wb.briefTomorrow", "Duomu · 明日简报")];
+      const briefPaw = window.duomuWorkbenchCollage?.PAW_SVG ? window.duomuWorkbenchCollage.PAW_SVG(15) : "";
       return `<section class="wb-agenda-brief${briefOpen ? " is-expanded" : ""}" aria-label="${esc(tx("wb.briefAria", "Duomu 概况"))}">
-        <div class="wb-agenda-brief-label">${briefTitles[day + 1]}</div>
+        <div class="wb-agenda-brief-label">${briefPaw}<span>${briefTitles[day + 1]}</span></div>
         <p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + end : ""}</p>
         <button type="button" data-wb-agenda-brief aria-expanded="${briefOpen}" hidden>${tx("common.more", "更多")}</button>
       </section>`;

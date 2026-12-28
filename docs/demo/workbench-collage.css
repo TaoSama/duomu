@@ -1,0 +1,660 @@
+/* Fused-v3 Workbench Bento Collage & calm pastel accents.
+   Strictly reuses Duomu's active theme & skin surface tokens (--bg, --bg-2,
+   --bg-3, --line, --line-2, --fg, --accent, --on-accent, --wb-rail, etc.).
+   Desktop control heights stay 32-34px; 44px touch targets apply only inside
+   mobile / coarse-pointer media queries (DESIGN_SYSTEM.md). */
+
+.wb-paw { display: block; flex: none; }
+
+/* Sidebar brand & soft pastel module swatches */
+.wb-brand .wb-paw { width: 20px; height: 20px; color: var(--fg); }
+.wb-nav-swatch {
+  width: 21px;
+  height: 21px;
+  border-radius: calc(6px * var(--round));
+  background: var(--tile-bg, var(--bg-2));
+  color: var(--tile-ink, var(--fg-2));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: var(--fs-small);
+  line-height: 1;
+}
+.wb-nav-swatch svg { width: 13px; height: 13px; color: currentColor; }
+.wb-nav-swatch img { width: 14px; height: 14px; object-fit: contain; }
+.wb-item.on {
+  background: var(--sel-bg);
+  box-shadow: var(--sel-ring);
+  color: var(--fg);
+  font-weight: var(--fw-strong);
+}
+
+/* Bento overview page container */
+.wb-collage-page {
+  max-width: 1020px;
+  padding: 20px clamp(16px, 3.2vw, 32px) 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wb-hero-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+.wb-hero-h {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.wb-hero-h h1 {
+  margin: 0;
+  font-size: calc(var(--fs-title) + 6px);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-title);
+  line-height: 1.2;
+}
+.wb-hero-date {
+  font-size: var(--fs-meta);
+  color: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+.wb-hero-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.wb-hero-tools .btn.small {
+  gap: 5px;
+}
+.wb-hero-tools .btn.small svg { width: 14px; height: 14px; }
+
+/* Filter chips */
+.wb-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+.wb-filter-row::-webkit-scrollbar { display: none; }
+.wb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--seg-h);
+  padding: 0 12px;
+  border-radius: 999px;
+  border: var(--bw) solid var(--line);
+  background: var(--bg);
+  color: var(--t-secondary);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  flex: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.wb-chip:hover { border-color: var(--line-2); color: var(--fg); background: var(--bg-2); }
+.wb-chip.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: var(--fw-strong);
+}
+.wb-chip-cnt {
+  font-size: var(--fs-tiny);
+  opacity: .75;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 6-Column Asymmetric Bento Grid */
+.wb-bento {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+.wb-tile {
+  position: relative;
+  grid-column: span 2;
+  border-radius: calc(20px * var(--round));
+  background: var(--tile-bg, var(--bg-2));
+  color: var(--fg);
+  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--fg)) 14%, transparent);
+  padding: 15px 16px;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  overflow: hidden;
+  text-align: start;
+  text-decoration: none;
+  isolation: isolate;
+  transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 190ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease;
+}
+.wb-tile:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--tile-ink, var(--fg)) 28%, transparent);
+  box-shadow: var(--shadow);
+}
+.wb-tile:active { transform: translateY(0) scale(0.992); }
+.wb-tile.is-peeked {
+  border-color: color-mix(in srgb, var(--tile-ink, var(--wb-accent)) 45%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tile-ink, var(--wb-accent)) 18%, transparent);
+}
+.wb-tile.is-hero {
+  grid-column: span 4;
+  min-height: 168px;
+  padding: 18px 20px;
+}
+.wb-tile.is-tall {
+  grid-column: span 2;
+  grid-row: span 2;
+  min-height: 168px;
+}
+.wb-tile.is-span-4 {
+  grid-column: span 4;
+}
+
+.wb-tile-hit {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: start;
+  text-decoration: none;
+  color: inherit;
+  z-index: 2;
+}
+.wb-tile-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  z-index: 2;
+}
+.wb-tile-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--fg);
+  min-width: 0;
+}
+.wb-tile-name > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-tile-ico-chip {
+  width: 22px;
+  height: 22px;
+  border-radius: calc(7px * var(--round));
+  background: color-mix(in srgb, var(--bg) 74%, transparent);
+  color: var(--tile-ink, var(--fg-2));
+  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--fg)) 14%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: var(--fs-small);
+  line-height: 1;
+}
+.wb-tile-ico-chip svg { width: 13px; height: 13px; color: currentColor; }
+.wb-tile-ico-chip img { width: 14px; height: 14px; object-fit: contain; }
+.wb-tile-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.wb-tile-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 74%, transparent);
+  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--fg)) 12%, transparent);
+  color: var(--tile-ink, var(--fg-2));
+  font-size: var(--fs-tiny);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+}
+.wb-tile-badge svg { width: 11px; height: 11px; }
+.wb-tile-badge.sticker {
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  border-color: color-mix(in srgb, var(--tile-ink, var(--fg)) 18%, transparent);
+}
+.wb-tile-badge.lock {
+  color: var(--attn);
+  background: var(--attn-soft);
+  border-color: transparent;
+}
+.wb-tile-badge.err {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, var(--bg));
+  border-color: transparent;
+}
+
+.wb-tile-body {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 2;
+  max-width: calc(100% - 118px);
+}
+.wb-tile:not(.is-hero) .wb-tile-body { max-width: calc(100% - 76px); }
+.wb-tile.is-tall .wb-tile-body { max-width: 100%; padding-bottom: 62px; }
+.wb-tile-headline {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-title);
+  line-height: 1.28;
+  color: var(--fg);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+}
+.wb-tile:not(.is-hero) .wb-tile-headline { font-size: var(--fs-lead); }
+.wb-tile-sub {
+  font-size: var(--fs-small);
+  color: var(--tile-ink, var(--t-secondary));
+  font-weight: var(--fw-medium);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.wb-tile-meter-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 2;
+}
+.wb-tile-meter-row .wb-tile-badge { display: none; }
+.wb-meter {
+  height: 5.5px;
+  width: 104px;
+  max-width: 44%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tile-ink, var(--fg)) 18%, transparent);
+  overflow: hidden;
+  flex: none;
+}
+.wb-meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tile-ink, var(--accent));
+}
+.wb-tile-count {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  font-variant-numeric: tabular-nums;
+  color: var(--tile-ink, var(--fg-2));
+}
+.wb-spark { width: 68px; height: 22px; color: var(--tile-ink, var(--wb-accent)); flex: none; }
+
+/* Hero inline quick-action pills */
+.wb-tile-hero-acts {
+  width: 100%;
+  max-width: calc(100% - 122px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  z-index: 3;
+  margin-top: 2px;
+}
+.wb-sticker-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--seg-h);
+  padding: 0 11px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--line-2)) 22%, transparent);
+  color: var(--tile-ink, var(--fg));
+  font-size: var(--fs-small);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.wb-sticker-btn svg { width: 13px; height: 13px; }
+.wb-sticker-btn:hover:not(:disabled) {
+  background: var(--bg);
+  border-color: color-mix(in srgb, var(--tile-ink, var(--line-2)) 38%, transparent);
+}
+.wb-sticker-btn.solid {
+  background: var(--tile-sticker, var(--accent));
+  border-color: transparent;
+  color: var(--tile-on, var(--on-accent));
+}
+.wb-sticker-btn.solid:hover:not(:disabled) { filter: brightness(1.06); }
+
+/* Editorial Spot Illustrations inside Bento Tiles */
+.wb-tile-art {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  width: 90px;
+  height: 74px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: .94;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.wb-tile:hover .wb-tile-art { transform: translateY(-3px) rotate(1.5deg); }
+.wb-tile.is-hero .wb-tile-art { width: 122px; height: 100px; right: 12px; bottom: 8px; }
+.wb-tile.is-tall .wb-tile-art { width: 102px; height: 84px; right: 10px; bottom: 10px; }
+
+/* In-Place Quick Peek Panel (strictly Duomu theme --bg surface + tinted border) */
+.wb-peek-panel {
+  grid-column: 1 / -1;
+  border-radius: calc(18px * var(--round));
+  background: var(--bg);
+  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--line-2)) 26%, var(--line));
+  box-shadow: var(--shadow);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.wb-peek-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.wb-peek-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+.wb-peek-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: calc(12px * var(--round));
+  background: var(--bg-2);
+  border: var(--bw) solid var(--line);
+}
+.wb-peek-item-copy { min-width: 0; }
+.wb-peek-item-title {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-peek-item-sub {
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-peek-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: var(--fs-meta);
+}
+.wb-peek-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Quick Action Dock */
+.wb-bento-dock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wb-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--btn-h);
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: var(--bw) solid var(--line-2);
+  color: var(--fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.wb-quick-btn svg { width: 14px; height: 14px; }
+.wb-quick-btn:hover { background: var(--bg-2); }
+.wb-quick-btn.is-active {
+  background: color-mix(in srgb, var(--wb-accent) 14%, var(--bg));
+  border-color: color-mix(in srgb, var(--wb-accent) 36%, transparent);
+  color: var(--wb-accent-ink);
+}
+.wb-quick-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: var(--fw-strong);
+  margin-inline-start: auto;
+}
+.wb-quick-btn.primary:hover { filter: brightness(1.06); }
+
+/* Shortcut Cards Row (strictly Duomu theme --bg card + pastel icon chip) */
+.wb-shortcuts-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.wb-shortcut-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: calc(14px * var(--round));
+  background: var(--bg);
+  border: var(--bw) solid var(--line);
+  color: var(--fg);
+  text-align: start;
+  text-decoration: none;
+  transition: transform 160ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+.wb-shortcut-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--line-2);
+  background: var(--bg-2);
+}
+.wb-shortcut-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.wb-shortcut-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: calc(10px * var(--round));
+  background: var(--tile-bg, var(--bg-2));
+  color: var(--tile-ink, var(--fg-2));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.wb-shortcut-ico svg { width: 16px; height: 16px; color: currentColor; }
+.wb-shortcut-copy { display: flex; flex-direction: column; min-width: 0; }
+.wb-shortcut-title { font-size: var(--fs-body); font-weight: var(--fw-strong); color: var(--fg); }
+.wb-shortcut-meta { font-size: var(--fs-small); color: var(--t-meta); }
+.wb-shortcut-val {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--tile-ink, var(--t-secondary));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Duomu Status Strip (clean Duomu card style) */
+.wb-collage-page .wb-duomu-status {
+  margin-top: 0;
+  padding: 11px 14px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(14px * var(--round));
+  background: var(--bg);
+}
+
+/* Empty box */
+.wb-empty-box {
+  padding: 40px 20px;
+  border-radius: calc(18px * var(--round));
+  background: var(--bg-2);
+  border: var(--bw) dashed var(--line-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  color: var(--t-meta);
+}
+.wb-empty-box > svg { width: 28px; height: 28px; }
+
+/* Today route calm fused-v3 accents (strictly Duomu theme surfaces) */
+.wb-agenda-brief {
+  padding: 14px 16px;
+  border-radius: calc(14px * var(--round));
+  background: var(--bg);
+  border: var(--bw) solid var(--line);
+  border-inline-start: 3px solid var(--wb-timeline-accent);
+}
+.wb-agenda-brief-label {
+  font-weight: var(--fw-strong);
+  color: var(--wb-timeline-ink);
+}
+.wb-today-attention > .card-h {
+  background: color-mix(in srgb, var(--wb-wash-rose) 22%, var(--bg));
+}
+.wb-today-attention > .card-h h2 { color: var(--wb-wash-rose-ink); }
+.wb-today-activity > .card-h {
+  background: color-mix(in srgb, var(--wb-wash-blue) 22%, var(--bg));
+}
+.wb-today-activity > .card-h h2 { color: var(--wb-wash-blue-ink); }
+.wb-today-outcomes > .card-h {
+  background: color-mix(in srgb, var(--wb-wash-mint) 22%, var(--bg));
+}
+.wb-today-outcomes > .card-h h2 { color: var(--wb-wash-mint-ink); }
+.wb-glance-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 6px;
+  border-radius: 3px;
+  background: var(--tile-bg, var(--bg-3));
+  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--wb-accent)) 36%, transparent);
+  vertical-align: middle;
+  flex: none;
+}
+
+/* Assistant drawer subtle module wash tint on context card */
+.wb-assistant-context[data-wb-wash] {
+  padding: 10px 12px;
+  border-radius: calc(10px * var(--round));
+  background: color-mix(in srgb, var(--tile-bg, var(--bg-2)) 34%, var(--bg));
+  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--line)) 18%, var(--line));
+}
+
+/* Tablet / Half-screen / Unfolded foldable (761px - 1000px) */
+@media (min-width: 761px) and (max-width: 1000px) {
+  .wb-tile { grid-column: span 3; }
+  .wb-tile.is-hero { grid-column: span 6; }
+  .wb-tile.is-tall { grid-column: span 3; grid-row: span 1; }
+  .wb-tile.is-tall .wb-tile-body { max-width: calc(100% - 90px); padding-bottom: 0; }
+  .wb-tile.is-span-4 { grid-column: span 6; }
+}
+
+/* Mobile single-column breakpoint (DESIGN_SYSTEM.md: >=44px touch targets) */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .wb-collage-page { padding: 8px 14px 28px; gap: 11px; }
+  .wb-hero-h h1 { display: none; }
+  .wb-filter-row { padding-inline-end: 8px; }
+  .wb-bento { gap: 10px; }
+  .wb-tile { grid-column: span 3; min-height: 136px; padding: 13px; border-radius: calc(18px * var(--round)); }
+  .wb-tile.is-hero { grid-column: span 6; min-height: 160px; padding: 16px; }
+  .wb-tile.is-tall { grid-column: span 3; grid-row: span 2; }
+  .wb-tile.is-span-4 { grid-column: span 3; }
+  .wb-tile.is-hero .wb-tile-body { max-width: calc(100% - 92px); }
+  .wb-tile:not(.is-hero):not(.is-tall) .wb-tile-body { max-width: 100%; padding-inline-end: 4px; padding-bottom: 6px; }
+  .wb-tile.is-tall .wb-tile-body { max-width: 100%; padding-bottom: 58px; }
+  .wb-tile.is-hero .wb-tile-headline { font-size: var(--fs-title); line-height: 1.28; }
+  .wb-tile:not(.is-hero) .wb-tile-headline { font-size: var(--fs-body); line-height: 1.32; }
+  .wb-tile.is-hero .wb-tile-art { width: 92px; height: 76px; right: 8px; bottom: 6px; }
+  .wb-tile:not(.is-hero) .wb-tile-art { width: 48px; height: 40px; right: 6px; bottom: 6px; }
+  .wb-tile:not(.is-hero) .wb-tile-top .wb-tile-badge:not(.lock):not(.err) { display: none; }
+  .wb-tile-meter-row .wb-tile-badge { display: inline-flex; }
+  .wb-tile:not(.is-hero) .wb-tile-meter-row { flex-wrap: wrap; align-items: center; gap: 3px 5px; max-width: calc(100% - 54px); }
+  .wb-tile-hero-acts { max-width: calc(100% - 88px); }
+  .wb-shortcuts-row { grid-template-columns: 1fr; }
+  .wb-hero-tools .btn.small,
+  .wb-chip,
+  .wb-sticker-btn,
+  .wb-quick-btn,
+  .wb-peek-item-right .btn.small {
+    min-height: 44px;
+    min-width: 44px;
+    height: auto;
+  }
+  .wb-chip { padding: 0 10px; }
+  .wb-sticker-btn { padding: 0 13px; font-size: var(--fs-meta); }
+  .wb-shortcut-card { min-height: 54px; }
+}
+
+@media (max-width: 360px) {
+  .wb-collage-page { padding: 8px 10px 24px; }
+  .wb-bento { gap: 8px; }
+  .wb-tile { padding: 11px; min-height: 126px; }
+  .wb-tile:not(.is-hero) .wb-tile-art { width: 44px; height: 37px; right: 4px; bottom: 4px; opacity: .88; }
+  .wb-tile:not(.is-hero) .wb-tile-meter-row { gap: 4px; max-width: calc(100% - 44px); }
+}
+
+@media (pointer: coarse) {
+  .wb-chip,
+  .wb-sticker-btn,
+  .wb-quick-btn {
+    min-height: 44px;
+    min-width: 44px;
+    height: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-tile, .wb-tile-art, .wb-shortcut-card { transition: none; }
+}

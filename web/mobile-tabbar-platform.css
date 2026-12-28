@@ -1,0 +1,260 @@
+/* Platform-differentiated mobile bottom tab bars:
+   - iOS / iPadOS (:root[data-mobile-platform="ios"]): floating translucent frosted-glass
+     capsule with hairline specular border, safe-area inset margin, and compact iOS tab items.
+   - Android (:root[data-mobile-platform="android"] and non-iOS mobile fallback): full-width
+     Material Design 3 solid tonal navigation bar with iconic active pill indicator on icon.
+   Scoped strictly to mobile breakpoints; desktop & unfolded foldable screens stay untouched.
+   Compatible with both Workbench #wb-tabs and feat/web-mobile-5tab #mob-tabbar. */
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  /* ── Android Material Design 3 Navigation Bar (default mobile & explicit Android) ── */
+  :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs {
+    margin: 0;
+    padding: 8px max(8px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    border-top: var(--bw) solid var(--line);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--bg-2) 65%, var(--bg));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+    gap: 4px;
+  }
+
+  :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs .wb-item {
+    min-height: 54px;
+    padding: 2px 4px;
+    gap: 4px;
+    border-radius: calc(12px * var(--round));
+    color: var(--t-meta);
+    font-size: calc(var(--fs-small) - .5px);
+    font-weight: var(--fw-medium);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs .wb-item:active {
+    background: color-mix(in srgb, var(--fg) 6%, transparent);
+  }
+
+  :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs .wb-item .wb-ico {
+    width: 56px;
+    height: 30px;
+    border-radius: 999px;
+    transition: background-color 180ms ease, color 160ms ease;
+  }
+
+  :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs .wb-item[aria-current="page"] {
+    color: var(--fg);
+    font-weight: var(--fw-strong);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs .wb-item[aria-current="page"] .wb-ico {
+    width: 56px;
+    height: 30px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--wb-accent) 18%, var(--bg));
+    color: var(--wb-accent-ink);
+  }
+
+  :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs .wb-nav-count {
+    top: 2px;
+    left: calc(50% + 10px);
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    line-height: 16px;
+    font-size: var(--fs-micro);
+    font-weight: var(--fw-strong);
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--bg-2) 65%, var(--bg));
+  }
+
+  /* ── iOS Native Translucent Frosted-Glass Floating Capsule ── */
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs {
+    margin: 4px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    padding: 4px 6px;
+    border: 0.5px solid color-mix(in srgb, var(--fg) 14%, transparent);
+    border-radius: 28px;
+    background: color-mix(in srgb, var(--bg) 76%, transparent);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, .09), 0 1px 3px rgba(0, 0, 0, .04), inset 0 0.5px 0 rgba(255, 255, 255, .72);
+    gap: 2px;
+  }
+
+  :root[data-theme="dark"][data-mobile-platform="ios"] #wb-tabs.wb-tabs {
+    background: color-mix(in srgb, var(--bg-2) 78%, transparent);
+    border-color: color-mix(in srgb, var(--fg) 16%, transparent);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .48), inset 0 0.5px 0 rgba(255, 255, 255, .14);
+  }
+
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item {
+    min-height: 48px;
+    padding: 4px 4px 3px;
+    gap: 2px;
+    border-radius: 22px;
+    color: var(--t-meta);
+    font-size: calc(var(--fs-tiny) - .5px);
+    font-weight: var(--fw-medium);
+    letter-spacing: -.01em;
+    background: transparent;
+    box-shadow: none;
+    transition: background-color 160ms ease, color 160ms ease, transform 140ms ease;
+  }
+
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item:active {
+    transform: scale(0.96);
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
+  }
+
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item .wb-ico {
+    width: 24px;
+    height: 24px;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item .wb-ico svg {
+    width: 21px;
+    height: 21px;
+  }
+
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item[aria-current="page"] {
+    background: color-mix(in srgb, var(--wb-accent) 13%, transparent);
+    color: var(--wb-accent-ink);
+    font-weight: var(--fw-strong);
+    box-shadow: none;
+  }
+
+  :root[data-theme="dark"][data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item[aria-current="page"] {
+    background: color-mix(in srgb, var(--fg) 10%, transparent);
+    color: var(--wb-accent-ink);
+  }
+
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item[aria-current="page"] .wb-ico {
+    width: 24px;
+    height: 24px;
+    border-radius: 0;
+    background: transparent;
+    color: var(--wb-accent-ink);
+  }
+
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item[aria-current="page"] .wb-ico svg {
+    stroke-width: calc(var(--stroke) * 1.9);
+  }
+
+  :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-nav-count {
+    top: 2px;
+    left: calc(50% + 7px);
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--danger);
+    color: var(--on-danger);
+    line-height: 16px;
+    font-size: var(--fs-micro);
+    font-weight: var(--fw-bold);
+    box-shadow: 0 0 0 1.5px var(--bg);
+  }
+
+  @media (max-width: 359px) {
+    :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs {
+      margin-inline: max(6px, env(safe-area-inset-left)) max(6px, env(safe-area-inset-right));
+      padding: 4px;
+    }
+    :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs .wb-item .wb-ico,
+    :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs .wb-item[aria-current="page"] .wb-ico {
+      width: 48px;
+      height: 28px;
+    }
+  }
+}
+
+/* ── Compatibility layer for origin/feat/web-mobile-5tab (#mob-tabbar, < 720px) ──
+   Zero conflict with app-mobile-5tab.css; enhances #mob-tabbar with the same
+   iOS frosted capsule vs Android Material 3 pill distinction upon branch merge. */
+@media (max-width: 719.98px) {
+  /* Android Material Design 3 for 5-Tab #mob-tabbar */
+  :root:not([data-mobile-platform="ios"]) body.mob-5tab.show-main #mob-tabbar.mob-tabbar {
+    margin: 0;
+    padding: 6px max(4px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+    border-top: var(--bw) solid var(--line);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--bg-2) 65%, var(--bg));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+
+  :root:not([data-mobile-platform="ios"]) body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"]::before {
+    display: none;
+  }
+
+  :root:not([data-mobile-platform="ios"]) body.mob-5tab #mob-tabbar .mob-tab {
+    min-height: 54px;
+    gap: 4px;
+  }
+
+  :root:not([data-mobile-platform="ios"]) body.mob-5tab #mob-tabbar .mob-tab-ico {
+    width: 52px;
+    height: 28px;
+    border-radius: 999px;
+    transition: background-color 180ms ease, color 160ms ease;
+  }
+
+  :root:not([data-mobile-platform="ios"]) body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"] .mob-tab-ico {
+    background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+    color: var(--fg);
+  }
+
+  /* iOS Translucent Frosted-Glass Capsule for 5-Tab #mob-tabbar */
+  :root[data-mobile-platform="ios"] body.mob-5tab.show-main #mob-tabbar.mob-tabbar {
+    margin: 4px max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    padding: 4px 5px;
+    border: 0.5px solid color-mix(in srgb, var(--fg) 14%, transparent);
+    border-radius: 28px;
+    background: color-mix(in srgb, var(--bg) 76%, transparent);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, .09), 0 1px 3px rgba(0, 0, 0, .04), inset 0 0.5px 0 rgba(255, 255, 255, .72);
+  }
+
+  :root[data-theme="dark"][data-mobile-platform="ios"] body.mob-5tab.show-main #mob-tabbar.mob-tabbar {
+    background: color-mix(in srgb, var(--bg-2) 78%, transparent);
+    border-color: color-mix(in srgb, var(--fg) 16%, transparent);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .48), inset 0 0.5px 0 rgba(255, 255, 255, .14);
+  }
+
+  :root[data-mobile-platform="ios"] body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"]::before {
+    display: none;
+  }
+
+  :root[data-mobile-platform="ios"] body.mob-5tab #mob-tabbar .mob-tab {
+    min-height: 48px;
+    border-radius: 22px;
+    gap: 2px;
+  }
+
+  :root[data-mobile-platform="ios"] body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"] {
+    background: color-mix(in srgb, var(--wb-accent) 13%, transparent);
+    color: var(--wb-accent-ink);
+  }
+
+  :root[data-theme="dark"][data-mobile-platform="ios"] body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"] {
+    background: color-mix(in srgb, var(--fg) 10%, transparent);
+    color: var(--wb-accent-ink);
+  }
+
+  @media (max-width: 359px) {
+    :root[data-mobile-platform="ios"] body.mob-5tab.show-main #mob-tabbar.mob-tabbar {
+      margin-inline: max(6px, env(safe-area-inset-left)) max(6px, env(safe-area-inset-right));
+    }
+    :root:not([data-mobile-platform="ios"]) body.mob-5tab #mob-tabbar .mob-tab-ico {
+      width: 44px;
+      height: 26px;
+    }
+  }
+}

@@ -44,6 +44,7 @@ BROWSER_TESTS = (
     "scripts/test/multifile-sticky-diff-browser.test.mjs",
     "scripts/test/boot-logo-loader-browser.test.mjs",
     "scripts/test/dir-quick-create-browser.test.mjs",
+    "scripts/test/workbench-fused-v3-browser.test.mjs",
 )
 
 

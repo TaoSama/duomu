@@ -1109,18 +1109,36 @@
     key: "fixture:panel", route_id: "ext-2ff096fb3c3cf23b9328dd8253e1", id: "panel",
     title: "示例面板", name: "示例扩展", group: "fav", state: "ready", capabilities: ["render", "read", "action"],
   };
+  const wbDemoReading = {
+    key: "demo:reading", route_id: "ext-11a0b2c3d4e5f60718293a4b5c6d", id: "reading",
+    title: "阅读书单", name: "阅读扩展", group: "fav", state: "ready", capabilities: ["render", "read", "action"],
+  };
+  const wbDemoMilestones = {
+    key: "demo:milestones", route_id: "ext-22b1c3d4e5f60718293a4b5c6d7e", id: "milestones",
+    title: "项目里程碑", name: "项目扩展", group: "fav", state: "ready", capabilities: ["render", "read", "action"],
+  };
+  const wbDemoWorkout = {
+    key: "demo:workout", route_id: "ext-33c2d4e5f60718293a4b5c6d7e8f", id: "workout",
+    title: "运动打卡", name: "健康扩展", group: "life", state: "ready", capabilities: ["render", "read", "action"],
+  };
+  const wbExtMap = new Map([wbFixture, wbDemoReading, wbDemoMilestones, wbDemoWorkout].map((x) => [x.key, x]));
   let wbFixtureValue = "初始", wbFixtureTicket = "", wbFixtureSequence = 0;
+  let wbReadingDone = false, wbWorkoutDone = false, wbDemoActionTicket = "", wbDemoActionKind = "";
   const wbAsks = new Map();
   let wbAskSequence = 0;
   const demoBookAnswer = "这周读完了 **2 本**，还有 **1 本**在读。摘要没有列出书名。\n\n建议先读完手头这本，再从想读清单里挑下一本。";
   const wb = {
-    extensions: [wbFixture],
-    groups: [{ id: "fav", title: "收藏" }, { id: "life", title: "生活" }, { id: "collie", title: "Duomu" }],
+    extensions: [wbFixture, wbDemoReading, wbDemoMilestones, wbDemoWorkout],
+    groups: [{ id: "fav", title: "收藏" }, { id: "life", title: "生活" }, { id: "collie", title: "工作" }],
     modules: [
-      { id: "books", title: "读书", icon: "📚", group: "life", kind: "web", url: "https://example.com/books", embed: "tab", feed: "https://example.com/agent.md", share: "keep", has_token: true, snap_at: later(-600) },
-      { id: "ledger", title: "账本", icon: "📒", group: "life", kind: "web", url: "https://example.com/ledger", embed: "tab", feed: "https://example.com/ledger.md", share: "read", sensitive: true, has_token: true },
-      { id: "router", title: "路由代理", icon: "🛜", group: "fav", kind: "web", url: "https://example.com/router", embed: "tab", share: "off" },
+      { id: wbDemoReading.route_id, title: "阅读书单", group: "fav", kind: "extension", extension: wbDemoReading.key, share: "keep", ext_view: wbDemoReading },
+      { id: wbDemoMilestones.route_id, title: "项目里程碑", group: "fav", kind: "extension", extension: wbDemoMilestones.key, share: "read", ext_view: wbDemoMilestones },
+      { id: "books", title: "灵感速记", icon: "💡", group: "fav", kind: "web", url: "https://example.com/notes", embed: "tab", feed: "https://example.com/notes.md", share: "keep", has_token: true, snap_at: later(-180) },
+      { id: wbDemoWorkout.route_id, title: "运动打卡", group: "life", kind: "extension", extension: wbDemoWorkout.key, share: "read", ext_view: wbDemoWorkout },
+      { id: "ledger", title: "账本", icon: "📒", group: "life", kind: "web", url: "https://example.com/ledger", embed: "tab", feed: "https://example.com/ledger.md", share: "read", sensitive: true, has_token: true, snap_at: later(-420) },
+      { id: "router", title: "路由代理", icon: "🌐", group: "fav", kind: "web", url: "https://example.com/router", embed: "tab", share: "off" },
       { id: "inbox", title: "收件箱", icon: "📥", group: "collie", kind: "link", url: "auto:inbox", share: "off" },
+      { id: "timers", title: "定时", icon: "⏰", group: "collie", kind: "link", url: "auto:timers", share: "off" },
       { id: "memory", title: "记忆", icon: "🧠", group: "collie", kind: "link", url: "auto:memory", share: "off" },
       { id: "machines", title: "电脑", icon: "🖥", group: "collie", kind: "link", url: "devices:machines", share: "off" },
     ],
@@ -3419,10 +3437,152 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         wb.groups = body.groups;
         wb.modules = body.modules.map((m) => {
           const next = { ...wb.modules.find((x) => x.id === m.id), ...m };
-          return m.extension === wbFixture.key ? { ...next, title_override: m.title, title: m.title || wbFixture.title, ext_view: wbFixture } : next;
+          const ext = wbExtMap.get(m.extension);
+          return ext ? { ...next, title_override: m.title, title: m.title || ext.title, ext_view: ext } : next;
         });
       }
-      return json(wb);
+      const isEn = !!window.DuomuI18n?.isEn?.();
+      if (!isEn) return json(wb);
+      const enGroups = { fav: "Favorites", life: "Life", collie: "Work" };
+      const enTitles = {
+        [wbDemoReading.route_id]: "Reading List",
+        [wbDemoMilestones.route_id]: "Milestones",
+        books: "Quick Notes",
+        [wbDemoWorkout.route_id]: "Workout Log",
+        ledger: "Ledger",
+        router: "Router Proxy",
+      };
+      return json({
+        ...wb,
+        groups: wb.groups.map((g) => ({ ...g, title: enGroups[g.id] || g.title })),
+        modules: wb.modules.map((m) => ({ ...m, title: enTitles[m.id] || m.title })),
+      });
+    }
+    if (p === `/api/wb/${wbDemoReading.route_id}/render`) {
+      const isEn = !!window.DuomuI18n?.isEn?.();
+      const count = wbReadingDone ? (isEn ? "4 / 5 books" : "4 / 5 本") : (isEn ? "3 / 5 books" : "3 / 5 本");
+      return json({
+        state: "ready",
+        view: {
+          version: 1,
+          status: isEn ? "Demo data" : "示意数据",
+          updated_at: ago(12),
+          summary: isEn
+            ? "2 books in progress, 4.5 hours logged this week."
+            : "本月在读 2 本，本周累计阅读 4.5 小时。",
+          sections: [
+            {
+              title: isEn ? "In progress" : "进行中",
+              rows: [
+                {
+                  kind: "metric",
+                  label: isEn ? "The Shape of Islands" : "岛屿的形状",
+                  detail: isEn ? "Ch. 4 · 64% read" : "第 4 章 · 进度 64%",
+                  value: count,
+                  tone: "ok",
+                  trend: [2, 3, 2, 4, 5, 4, 6],
+                  action: wbReadingDone ? undefined : { id: "mark-read", label: isEn ? "Mark read" : "标记读完" },
+                },
+                {
+                  kind: "text",
+                  label: isEn ? "Letters to Trees" : "写给树的信",
+                  detail: isEn ? "Queued · est. 3h" : "待开始 · 预计 3 小时",
+                  value: isEn ? "Up next" : "待读",
+                },
+                {
+                  kind: "metric",
+                  label: isEn ? "This week" : "本周累计",
+                  detail: isEn ? "6-day streak" : "连续 6 天有记录",
+                  value: "4.5 h",
+                  tone: "ok",
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    if (p === `/api/wb/${wbDemoReading.route_id}/prepare`) {
+      const isEn = !!window.DuomuI18n?.isEn?.();
+      wbDemoActionTicket = "demo-act-" + ++wbFixtureSequence;
+      wbDemoActionKind = "reading";
+      return json({
+        ticket: wbDemoActionTicket,
+        title: isEn ? "Mark chapter read?" : "确认标记读完？",
+        detail: isEn ? "Updates reading progress to 4 / 5 books." : "确认后将本月阅读进度更新为 4 / 5 本。",
+      });
+    }
+    if (p === `/api/wb/${wbDemoReading.route_id}/execute`) {
+      if (!wbDemoActionTicket || body.ticket !== wbDemoActionTicket || wbDemoActionKind !== "reading") return json({ error: "操作已失效" }, 409);
+      wbDemoActionTicket = "";
+      wbReadingDone = true;
+      return json({ message: window.DuomuI18n?.isEn?.() ? "Marked as read (4 / 5)" : "已标记读完（4 / 5 本）" });
+    }
+    if (p === `/api/wb/${wbDemoMilestones.route_id}/render`) {
+      const isEn = !!window.DuomuI18n?.isEn?.();
+      return json({
+        state: "ready",
+        view: {
+          version: 1,
+          status: isEn ? "Demo data" : "示意数据",
+          updated_at: ago(25),
+          summary: isEn ? "API boundary review pending confirmation." : "接口边界评审待确认。",
+          sections: [
+            {
+              title: isEn ? "Sprint" : "当前迭代",
+              rows: [
+                { kind: "metric", label: isEn ? "Completion" : "完成度", detail: isEn ? "1 review pending" : "1 项待评审", value: isEn ? "68% · 1 review" : "68% · 1 待评审", tone: "warn" },
+                { kind: "text", label: isEn ? "Release checklist" : "发布核对清单", value: isEn ? "Ready" : "已就绪", tone: "ok" },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    if (p === `/api/wb/${wbDemoWorkout.route_id}/render`) {
+      const isEn = !!window.DuomuI18n?.isEn?.();
+      const val = wbWorkoutDone ? (isEn ? "5 / 5 days" : "5 / 5 天") : (isEn ? "4 / 5 days" : "4 / 5 天");
+      return json({
+        state: "ready",
+        view: {
+          version: 1,
+          status: isEn ? "Demo data" : "示意数据",
+          updated_at: ago(45),
+          summary: isEn ? "18.4 km logged this week." : "本周累计 18.4 km。",
+          sections: [
+            {
+              title: isEn ? "Weekly target" : "本周目标",
+              rows: [
+                {
+                  kind: "metric",
+                  label: isEn ? "Check-ins" : "本周打卡",
+                  detail: isEn ? "18.4 km running" : "累计 18.4 km",
+                  value: val,
+                  tone: "ok",
+                  trend: [3, 5, 4, 6, 4],
+                  action: wbWorkoutDone ? undefined : { id: "log-today", label: isEn ? "Log today" : "今日打卡" },
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    if (p === `/api/wb/${wbDemoWorkout.route_id}/prepare`) {
+      const isEn = !!window.DuomuI18n?.isEn?.();
+      wbDemoActionTicket = "demo-act-" + ++wbFixtureSequence;
+      wbDemoActionKind = "workout";
+      return json({
+        ticket: wbDemoActionTicket,
+        title: isEn ? "Log today's workout?" : "记录今日运动打卡？",
+        detail: isEn ? "Updates weekly streak to 5 / 5 days." : "确认后将本周运动进度更新为 5 / 5 天。",
+      });
+    }
+    if (p === `/api/wb/${wbDemoWorkout.route_id}/execute`) {
+      if (!wbDemoActionTicket || body.ticket !== wbDemoActionTicket || wbDemoActionKind !== "workout") return json({ error: "操作已失效" }, 409);
+      wbDemoActionTicket = "";
+      wbWorkoutDone = true;
+      return json({ message: window.DuomuI18n?.isEn?.() ? "Workout logged (5 / 5)" : "已记录今日运动（5 / 5 天）" });
     }
     if (p === `/api/wb/${wbFixture.route_id}/render`) return json({
       state: "ready", view: { version: 1, status: "示意数据", summary: "样例项可更新，近期指标为 5。", sections: [
