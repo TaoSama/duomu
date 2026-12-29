@@ -313,6 +313,7 @@ test("More Timers row counts only enabled non-paused timers, shares green pill c
     state: { machines: [] },
     autoData,
     autoInflight: { _ver: {} },
+    tabShell: tabShellStub(),
   };
   let viewsExport = null;
   const ctx = vm.createContext({
