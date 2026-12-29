@@ -64,7 +64,37 @@ duomuApp.register(function* (shared) {
     return reply;
   }
 
-  let lastToolsSig = "", lastDotsHTML = "", lastActiveScrub = -1;
+  let lastToolsSig = "", lastDotsHTML = "", lastActiveScrub = -1, lastBoundSig = "";
+  function syncBounds() {
+    if (!visible()) return;
+    const vr = view.getBoundingClientRect(), cr = viewer.getBoundingClientRect();
+    if (!vr.height) return;
+    const topEdge = cr.top;
+    let bottomEdge = cr.bottom;
+    for (const sel of ["#pending-list:not([hidden])", "#notify-stash-list:not([hidden])"]) {
+      const overlay = view.querySelector(sel);
+      if (!overlay) continue;
+      const or = overlay.getBoundingClientRect();
+      if (or.height > 0 && or.top < bottomEdge) bottomEdge = Math.max(topEdge, or.top);
+    }
+    const avail = Math.max(0, bottomEdge - topEdge);
+    const inset = Math.min(8, Math.floor(avail * 0.08));
+    const maxH = Math.max(0, Math.floor(avail - inset * 2));
+    const mid = Math.round((topEdge - vr.top) + avail / 2);
+    const toolsH = Math.ceil(tools.getBoundingClientRect().height) || 58;
+    const minDotsH = 24;
+    const hideDots = maxH < toolsH + 4 + minDotsH;
+    const tightRail = maxH < toolsH;
+    const tightScrub = maxH < minDotsH;
+    const sig = `${mid}|${maxH}|${hideDots ? 1 : 0}|${tightRail ? 1 : 0}|${tightScrub ? 1 : 0}`;
+    if (sig === lastBoundSig) return;
+    lastBoundSig = sig;
+    view.style.setProperty("--rail-bound-mid", `${mid}px`);
+    view.style.setProperty("--rail-bound-h", `${maxH}px`);
+    if (dots.hidden !== hideDots) dots.hidden = hideDots;
+    rail.classList.toggle("is-cramped", tightRail);
+    scrub.classList.toggle("is-cramped", tightScrub);
+  }
   function syncTools() {
     const lang = document.documentElement.lang || "";
     const sig = `${state.searchOpen ? 1 : 0}|${shared.topicWashes ? 1 : 0}|${lang}`;
@@ -125,7 +155,7 @@ duomuApp.register(function* (shared) {
       dots.innerHTML = lastDotsHTML = nextDotsHTML;
     }
     patchScrubBar(state.items);
-    syncTools(); scheduleSync(true);
+    syncTools(); syncBounds(); scheduleSync(true);
     if (state.searchOpen) renderSearch(tip.querySelector(".tr-search-in")?.value || "");
   }
 
@@ -320,6 +350,19 @@ duomuApp.register(function* (shared) {
     if (state.searchOpen && !rail.contains(ev.target)) closeSearch();
   });
   shared.narrowMQ?.addEventListener?.("change", () => { closeSearch(); refresh(); });
-  addEventListener("resize", scheduleSync);
+  if (typeof ResizeObserver === "function") {
+    const boundsRO = new ResizeObserver(syncBounds);
+    for (const el of [view, viewer, view.querySelector(".d-head"), view.querySelector("#super-composer"), view.querySelector("#pending-list"), view.querySelector("#notify-stash-list")]) {
+      if (el) boundsRO.observe(el);
+    }
+  }
+  if (typeof MutationObserver === "function") {
+    const boundsMO = new MutationObserver(syncBounds);
+    for (const el of [view, view.querySelector("#pending-list"), view.querySelector("#notify-stash-list")]) {
+      if (el) boundsMO.observe(el, { attributes: true, attributeFilter: ["hidden"] });
+    }
+  }
+  addEventListener("resize", () => { syncBounds(); scheduleSync(); });
+  window.visualViewport?.addEventListener?.("resize", syncBounds);
   refresh();
 });

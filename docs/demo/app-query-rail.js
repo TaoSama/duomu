@@ -40,7 +40,23 @@ duomuApp.register(function* (shared) {
     jumpButton.setAttribute("aria-label", tx("pane.jumpLatest", "回到最新")); jumpButton.title = tx("pane.jumpLatest", "回到最新"); jumpButton.innerHTML = ico("arrow-down");
     jumpAnchor.append(jumpButton); (kind === "ext" && thread.parentElement ? thread.parentElement : thread).after(jumpAnchor);
     const scroller = () => (0, shared.viewScroller)(kind);
-    let tipTimer = 0, refreshRAF = 0, syncRAF = 0;
+    const viewerEl = kind === "pane" ? $("#viewer") : view.querySelector(":scope > .viewer");
+    let tipTimer = 0, refreshRAF = 0, syncRAF = 0, lastBoundSig = "";
+    function syncBounds() {
+      if (!active() || !viewerEl) return;
+      const vr = view.getBoundingClientRect(), cr = viewerEl.getBoundingClientRect();
+      if (!vr.height) return;
+      const inset = Math.min(8, Math.floor(cr.height * 0.08));
+      const maxH = Math.max(0, Math.floor(cr.height - inset * 2));
+      const mid = Math.round((cr.top - vr.top) + cr.height / 2);
+      const tight = maxH < 24;
+      const sig = `${mid}|${maxH}|${tight ? 1 : 0}`;
+      if (sig === lastBoundSig) return;
+      lastBoundSig = sig;
+      view.style.setProperty("--rail-bound-mid", `${mid}px`);
+      view.style.setProperty("--rail-bound-h", `${maxH}px`);
+      rail.classList.toggle("is-cramped", tight);
+    }
     const currentKey = () => (0, shared.routeKeyFor)(kind, kind === "pane" ? shared.current : shared.extCur);
     const active = () => {
       if (shared.view !== kind || view.hidden) return false;
@@ -139,6 +155,7 @@ duomuApp.register(function* (shared) {
       thread.classList.toggle("has-rail", !rail.hidden);
       queryButton.hidden = !active() || (items.length < 2 && (0, shared.earlierCursor)(thread) <= 0);
       if (!active()) closePanel();
+      syncBounds();
       syncActive(restoring);
       if (state.panelOpen) renderPanel();
       applyAnchorHold();
@@ -417,8 +434,13 @@ duomuApp.register(function* (shared) {
       if (tail) new MutationObserver(scheduleRefresh).observe(tail, { attributes: true, attributeFilter: ["hidden"] });
       if (modes) new MutationObserver(scheduleRefresh).observe(modes, { attributes: true, subtree: true, attributeFilter: ["aria-selected"] });
     }
-    if (typeof ResizeObserver === "function") new ResizeObserver(scheduleSync).observe(scroller());
-    addEventListener("resize", scheduleSync);
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(scheduleSync).observe(scroller());
+      const boundsRO = new ResizeObserver(syncBounds);
+      for (const el of [view, viewerEl, header, view.querySelector(".composer")]) if (el) boundsRO.observe(el);
+    }
+    addEventListener("resize", () => { syncBounds(); scheduleSync(); });
+    window.visualViewport?.addEventListener?.("resize", syncBounds);
     controllers.set(kind, { capture: captureState, restore: restoreState });
     refresh();
   }

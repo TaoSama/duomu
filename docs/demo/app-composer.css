@@ -46,7 +46,7 @@
   display: flex; align-items: center; gap: 9px; margin: 8px 0;
   color: var(--info); font-size: var(--fs-small); white-space: nowrap;
 }
-.super-unread-separator::before, .super-unread-separator::after {
+.super-unread-separator::after {
   content: ""; height: var(--bw); flex: 1;
   background: color-mix(in srgb, var(--info) 32%, var(--line));
 }
