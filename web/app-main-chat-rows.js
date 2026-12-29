@@ -153,7 +153,8 @@ duomuApp.register(function* (shared) {
   // iframes and clear the active text selection. Stale nodes (including a
   // same-key replacement's old node) are removed BEFORE the ordered alignment
   // pass, so edits above a kept row never re-insert the rows below it.
-  // Returns the keys whose nodes were freshly created or replaced.
+  // Returns the keys whose rows were created or changed.
+  const drawnHTML = new WeakMap(); // row -> the markup it shows
   function patchThreadRows(box, rows) {
     const previous = new Map();
     for (const el of box.children) {
@@ -165,12 +166,17 @@ duomuApp.register(function* (shared) {
     const kept = new Set();
     const dirty = [];
     const dirtyIndices = [];
+    const changed = new Set();
     rows.forEach((row, i) => {
       const existing = previous.get(row.key);
       const wantTag = existing ? rootTagOf(row.html) : "";
       if (existing && existing.dataset.rowSig === row.sig &&
           (!wantTag || existing.tagName === wantTag)) {
         kept.add(existing);
+      } else if (existing && shared.patchRow?.(existing, drawnHTML.get(existing), row.html)) {
+        drawnHTML.set(existing, row.html);
+        kept.add(existing);
+        changed.add(row.key);
       } else {
         dirty.push(row);
         dirtyIndices.push(i);
@@ -199,7 +205,10 @@ duomuApp.register(function* (shared) {
         if (existing) {
           migrateRichDetails(existing, fresh);
           migrateShowTime(existing, fresh);
-          if (patchFocusedPinRow(existing, fresh)) kept.add(existing);
+          if (patchFocusedPinRow(existing, fresh)) {
+            kept.add(existing);
+            drawnHTML.delete(existing); // patched another way: replaced whole next time
+          }
         }
       }
     }
@@ -211,7 +220,6 @@ duomuApp.register(function* (shared) {
     }
     // Pass 3: align order in place. Kept nodes move only when their order
     // actually changed; fresh nodes insert before the current cursor.
-    const changed = new Set();
     let cursor = box.firstChild;
     rows.forEach((row, i) => {
       const existing = previous.get(row.key);
@@ -223,6 +231,8 @@ duomuApp.register(function* (shared) {
         const fresh = freshByIndex.get(i);
         decorateRow(fresh, row);
         box.insertBefore(fresh, cursor);
+        shared.rememberRow?.(fresh);
+        drawnHTML.set(fresh, row.html);
         changed.add(row.key);
       }
     });
