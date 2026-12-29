@@ -39,9 +39,9 @@
 .mc-spark { display: block; width: 100%; height: 40px; margin-top: 10px; overflow: hidden; }
 .mc-spark-skel { border-radius: calc(6px * var(--round)); background: var(--bg-2); animation: skel-pulse 1.5s ease-in-out infinite; }
 .mc-grid-skel, .mc-disk-skel { pointer-events: none; }
-.mc-grid-skel .mc-v, .mc-grid-empty .mc-v { min-height: 28px; display: flex; align-items: center; }
-.mc-grid-skel .mc-d, .mc-grid-empty .mc-d { min-height: 18px; }
-.mc-disk-skel, .mc-disk-empty { min-height: 40px; }
+.mc-grid-skel .mc-v { min-height: 28px; display: flex; align-items: center; }
+.mc-grid-skel .mc-d { min-height: 18px; }
+.mc-disk-skel { min-height: 40px; }
 .mc-skel-v { width: 54%; height: 20px; }
 .mc-skel-d { width: 70%; height: 12px; margin-top: 3px; }
 .mc-skel-dv { width: 72px; height: 12px; }

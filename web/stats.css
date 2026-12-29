@@ -392,15 +392,9 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
 .st-skel-att-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .st-skel-att-kpis .skel-line { width: 70%; height: 26px; }
 .st-skel-att-rows { display: grid; gap: 10px; }
-#sec-token > .st-card:has(> .skel-err),
-#sec-token > .st-card:has(> .st-empty-box) { min-height: 669px; display: grid; align-content: center; }
-#sec-attention > .st-card:has(> .skel-err),
-#sec-attention > .st-card:has(> .st-empty-box) { min-height: 156px; display: grid; align-content: center; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .st-skel-split { grid-template-columns: minmax(0, 1fr); min-height: 690px; }
   .st-skel-att-kpis { grid-template-columns: minmax(0, 1fr); }
-  #sec-token > .st-card:has(> .skel-err),
-  #sec-token > .st-card:has(> .st-empty-box) { min-height: 997px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .st-skel-chart { animation: none; opacity: .7; }

@@ -3,7 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get sysm() { return sysm; },
     get mcOpen() { return mcOpen; },
-    get sysmAt() { return sysmAt; }, set sysmAt(value) { sysmAt = value; },
+    get sysmAt() { return sysmAt; }, set sysmAt(value) { sysmAt = value; if (!value) summarySettled = false; },
     get lastDevices() { return lastDevices; }, set lastDevices(value) { lastDevices = value; },
     get machineDisk() { return machineDisk; },
     get machineMonitor() { return machineMonitor; },
@@ -32,7 +32,7 @@ duomuApp.register(function* (shared) {
   const SUMMARY_CACHE_KEY = "duomu.metricsSummary.v1";
   const sysm = new Map(); // machine id ("" for the hub's own) → { r, samples, key, html, blackboxCount, lastSampleAt }
   const mcOpen = new Set(); // cards with their details open
-  let sysmAt = 0, lastDevices = null, summaryRequest = null, summarySupported = true;
+  let sysmAt = 0, lastDevices = null, summaryRequest = null, summarySupported = true, summarySettled = false;
   const MACHINE_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
   const num = (v, d) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(Math.min(d, 1)) : v.toFixed(d));
   const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -150,6 +150,7 @@ duomuApp.register(function* (shared) {
           applySummaryEntry(m);
         }
         for (const id of [...sysm.keys()]) if (!seen.has(id)) sysm.delete(id);
+        summarySettled = true;
         const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
         for (const id of (ids || [])) {
           if (!sysm.has(id)) sysm.set(id, { samples: [], settled: true, failed: false });
@@ -165,6 +166,7 @@ duomuApp.register(function* (shared) {
           const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
           if (ids?.length) return pollSysmon(ids);
         }
+        summarySettled = true;
         const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
         for (const id of (ids || [])) {
           const cur = sysm.get(id) || { samples: [] };
@@ -227,33 +229,12 @@ duomuApp.register(function* (shared) {
     </div>`;
   }
 
-  function metricsEmptyHTML(failed) {
-    const note = failed
-      ? (globalThis.DuomuI18n?.t("mc.loadFail") ?? "暂时无法读取监控")
-      : (globalThis.DuomuI18n?.t("mc.noRecord") ?? "暂无监控数据");
-    const cell = (label) => `<div class="mc-cell"><div class="mc-l"><span>${label}</span></div>
-      <div class="mc-v muted">—</div>
-      <div class="mc-d">${note}</div>
-      <div class="mc-wait"></div></div>`;
-    return `<div class="mc-grid mc-grid-empty">
-      ${cell("CPU")}
-      ${cell(globalThis.DuomuI18n?.t("mc.mem") ?? "内存")}
-      ${cell(globalThis.DuomuI18n?.t("mc.net") ?? "网络")}
-      ${cell("Token")}
-    </div>
-    <div class="mc-disk mc-disk-empty">
-      <span class="mc-l">${globalThis.DuomuI18n?.t("mc.disk") ?? "磁盘"}</span>
-      <span class="mc-bar"></span>
-      <span class="muted">—</span>
-    </div>`;
-  }
-
   // Drawn again only when a new sample or minute of tokens came.
   function metricsHTML(m) {
     const st = sysm.get(m.id), r = st?.r;
     if (!r || !st.samples.length) {
-      if (!m.online) return "";
-      return st?.settled ? metricsEmptyHTML(!!st.failed) : metricsSkeletonHTML();
+      if (!m.online || st?.settled || summarySettled) return "";
+      return metricsSkeletonHTML();
     }
     const key = `${globalThis.DuomuI18n?.getLang?.() || "zh"}:${m.online ? 1 : 0}:${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
     if (st.key !== key) st.key = key, st.html = drawMetrics(m, st, r);
