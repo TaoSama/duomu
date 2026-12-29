@@ -50,10 +50,10 @@ type Trigger struct {
 	CancelReason string `json:"cancel_reason,omitempty"`
 	Targets    []string  `json:"targets,omitempty"`
 	// Deliveries records each target whose prompt may already be in its terminal.
-	Deliveries      map[string]deliveryAttempt `json:"deliveries,omitempty"`
-	Receipt         *deliveryReceipt           `json:"delivery_receipt,omitempty"`
-	DeliveryFailure *deliveryFailure           `json:"delivery_failure,omitempty"`
-	RouterRecall    *routerRecallAttempt       `json:"router_recall,omitempty"`
+	Deliveries       map[string]deliveryAttempt `json:"deliveries,omitempty"`
+	Receipt          *deliveryReceipt           `json:"delivery_receipt,omitempty"`
+	DeliveryFailures map[string]deliveryFailure `json:"delivery_failures,omitempty"`
+	RouterRecall     *routerRecallAttempt       `json:"router_recall,omitempty"`
 	// FirstDeliveryAttemptAt is permanent: Deliveries may be cleared by completion or retry.
 	FirstDeliveryAttemptAt time.Time           `json:"first_delivery_attempt_at,omitzero"`
 	AutoPickTimerID        string              `json:"auto_pick_timer_id,omitempty"`
@@ -245,9 +245,10 @@ type deliveryReadBack struct {
 	EnterSent bool       `json:"enter_sent,omitempty"`
 }
 
-// deliveryFailure persists an unconfirmed delivery outcome for triggers without
-// a tracked deliveryReceipt (such as ordinary timers or webhook/worker events),
-// allowing unified delivery alerts to derive directly from persisted triggers.
+// deliveryFailure persists an unconfirmed delivery outcome for one target of a
+// trigger without a tracked deliveryReceipt (such as ordinary timers or
+// webhook/worker events), allowing unified delivery alerts to derive directly
+// from persisted triggers per target.
 type deliveryFailure struct {
 	Target    string     `json:"target"`
 	TriggerID string     `json:"trigger_id,omitempty"`
@@ -257,4 +258,16 @@ type deliveryFailure struct {
 	FailedAt  time.Time  `json:"failed_at,omitzero"`
 	EntryID   string     `json:"entry_id,omitempty"`
 	Confirmed *time.Time `json:"confirmed,omitempty"`
+}
+
+func (t *Trigger) hasUnconfirmedDeliveryFailure() bool {
+	if t == nil {
+		return false
+	}
+	for _, df := range t.DeliveryFailures {
+		if df.Confirmed == nil {
+			return true
+		}
+	}
+	return false
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -266,63 +268,68 @@ func (sp *Super) collectDeliveryAlertCandidatesLocked(now time.Time, dismissed m
 	}
 
 	for _, t := range sp.st.Triggers {
-		if t == nil || t.Status != "failed" {
+		if t == nil {
 			continue
 		}
-		var c deliveryAlertCandidate
-		switch {
-		case t.Receipt != nil:
+		receiptTarget := ""
+		if t.Status == "failed" && t.Receipt != nil {
 			r := t.Receipt
 			target := strings.TrimSpace(r.Target)
-			if target == "" || r.State != "unknown" || r.Confirmed != nil || r.RoutedBack {
-				continue
-			}
-			if target != routerName {
-				w := sp.st.Workers[target]
-				if w == nil || w.Ended || w.Stopped || !sp.canRetryReceiptLocked(t, *r) {
-					continue
+			receiptTarget = target
+			if target != "" && r.State == "unknown" && r.Confirmed == nil && !r.RoutedBack {
+				workerOK := true
+				if target != routerName {
+					w := sp.st.Workers[target]
+					workerOK = w != nil && !w.Ended && !w.Stopped && sp.canRetryReceiptLocked(t, *r)
 				}
-			}
-			at := deliveryAlertTime(t, r)
-			if at.IsZero() || now.Sub(at) > deliveryAlertMaxAge {
-				continue
-			}
-			if dismissed[deliveryTriggerDismissKey(target, t.ID)] {
-				continue
-			}
-			c = deliveryAlertCandidate{
-				target:                target,
-				triggerID:             t.ID,
-				reason:                clip(strings.TrimSpace(r.Reason), 200),
-				at:                    at,
-				entryID:               r.EntryID,
-				summaryEntryID:        r.SummaryEntryID,
-				requireCurrentReceipt: r.EntryID != "",
-			}
-			if c.requireCurrentReceipt {
-				if e, ok := lookupMem(c.entryID); ok {
-					if e.Removed || e.TriggerID != t.ID {
-						continue
+				at := deliveryAlertTime(t, r)
+				if workerOK && !at.IsZero() && now.Sub(at) <= deliveryAlertMaxAge && !dismissed[deliveryTriggerDismissKey(target, t.ID)] {
+					c := deliveryAlertCandidate{
+						target:                target,
+						triggerID:             t.ID,
+						reason:                clip(strings.TrimSpace(r.Reason), 200),
+						at:                    at,
+						entryID:               r.EntryID,
+						summaryEntryID:        r.SummaryEntryID,
+						requireCurrentReceipt: r.EntryID != "",
 					}
-					c.entryResolved = true
-				} else {
-					wantDBEntry(c.entryID)
+					keep := true
+					if c.requireCurrentReceipt {
+						if e, ok := lookupMem(c.entryID); ok {
+							if e.Removed || e.TriggerID != t.ID {
+								keep = false
+							} else {
+								c.entryResolved = true
+							}
+						} else {
+							wantDBEntry(c.entryID)
+						}
+					}
+					if keep {
+						if c.summaryEntryID != "" {
+							if e, ok := lookupMem(c.summaryEntryID); ok {
+								c.summaryResolved = true
+								c.summaryVisible = !e.Removed
+							} else {
+								wantDBEntry(c.summaryEntryID)
+							}
+						}
+						c.machineID, c.machine = sp.deliveryAlertMachineLocked(target, r.Machine, r.PaneID)
+						if c.reason == "" {
+							c.reason = promptUnknown.why()
+						}
+						candidates = append(candidates, c)
+					}
 				}
 			}
-			if c.summaryEntryID != "" {
-				if e, ok := lookupMem(c.summaryEntryID); ok {
-					c.summaryResolved = true
-					c.summaryVisible = !e.Removed
-				} else {
-					wantDBEntry(c.summaryEntryID)
-				}
-			}
-			c.machineID, c.machine = sp.deliveryAlertMachineLocked(target, r.Machine, r.PaneID)
-
-		case t.DeliveryFailure != nil:
-			df := t.DeliveryFailure
-			target := strings.TrimSpace(df.Target)
-			if target == "" || df.Confirmed != nil {
+		}
+		if len(t.DeliveryFailures) == 0 {
+			continue
+		}
+		for _, key := range slices.Sorted(maps.Keys(t.DeliveryFailures)) {
+			df := t.DeliveryFailures[key]
+			target := strings.TrimSpace(orStr(df.Target, key))
+			if target == "" || target == receiptTarget || df.Confirmed != nil {
 				continue
 			}
 			tid := orStr(strings.TrimSpace(df.TriggerID), t.ID)
@@ -351,7 +358,7 @@ func (sp *Super) collectDeliveryAlertCandidatesLocked(now time.Time, dismissed m
 					entryID = ""
 				}
 			}
-			c = deliveryAlertCandidate{
+			c := deliveryAlertCandidate{
 				target:    target,
 				triggerID: tid,
 				reason:    clip(strings.TrimSpace(df.Reason), 200),
@@ -359,14 +366,11 @@ func (sp *Super) collectDeliveryAlertCandidatesLocked(now time.Time, dismissed m
 				entryID:   entryID,
 			}
 			c.machineID, c.machine = sp.deliveryAlertMachineLocked(target, df.Machine, df.PaneID)
-
-		default:
-			continue
+			if c.reason == "" {
+				c.reason = promptUnknown.why()
+			}
+			candidates = append(candidates, c)
 		}
-		if c.reason == "" {
-			c.reason = promptUnknown.why()
-		}
-		candidates = append(candidates, c)
 	}
 	return candidates, missingEntryIDs
 }

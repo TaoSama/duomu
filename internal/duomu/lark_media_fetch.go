@@ -438,7 +438,8 @@ func (sp *Super) failPendingLarkMediaLocked(target string, t *Trigger) bool {
 			} else if w := sp.st.Workers[ref]; w != nil {
 				machine = w.Machine
 			}
-			cur.DeliveryFailure = &deliveryFailure{
+			ensureMap(&cur.DeliveryFailures)
+			cur.DeliveryFailures[ref] = deliveryFailure{
 				Target:    ref,
 				TriggerID: cur.ID,
 				Machine:   machine,

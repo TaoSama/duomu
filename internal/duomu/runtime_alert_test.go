@@ -936,13 +936,14 @@ func TestRuntimeAlertTimerDeliveryFailLifecycle(t *testing.T) {
 
 	// 2) Real ordinary timer chain: fireTimerLocked -> beginDeliveryLocked -> finishDeliveryLocked(unconfirmed).
 	tr1, notice1 := fireAndFailTimer(promptUnknown.why())
-	if tr1.Status != "failed" || tr1.Receipt != nil || tr1.DeliveryFailure == nil {
-		t.Fatalf("failed timer trigger state = status:%q receipt:%+v failure:%+v", tr1.Status, tr1.Receipt, tr1.DeliveryFailure)
+	df1, ok := tr1.DeliveryFailures[routerName]
+	if tr1.Status != "failed" || tr1.Receipt != nil || !ok {
+		t.Fatalf("failed timer trigger state = status:%q receipt:%+v failures:%+v", tr1.Status, tr1.Receipt, tr1.DeliveryFailures)
 	}
-	if tr1.DeliveryFailure.Target != routerName || tr1.DeliveryFailure.TriggerID != tr1.ID ||
-		tr1.DeliveryFailure.Reason != promptUnknown.why() || tr1.DeliveryFailure.EntryID != notice1.ID ||
-		tr1.DeliveryFailure.FailedAt.IsZero() {
-		t.Fatalf("unexpected persisted DeliveryFailure: %+v", tr1.DeliveryFailure)
+	if df1.Target != routerName || df1.TriggerID != tr1.ID ||
+		df1.Reason != promptUnknown.why() || df1.EntryID != notice1.ID ||
+		df1.FailedAt.IsZero() {
+		t.Fatalf("unexpected persisted deliveryFailure: %+v", df1)
 	}
 
 	alerts := snapshot()
@@ -1047,7 +1048,7 @@ func TestRuntimeAlertTimerDeliveryFailLifecycle(t *testing.T) {
 	}
 }
 
-func TestRuntimeAlertTimerReconcileUnknownConfirmsFailure(t *testing.T) {
+func TestRuntimeAlertUntrackedFailureNotAutoClearedByScreenReconcile(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
 	paneID := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
@@ -1071,20 +1072,246 @@ func TestRuntimeAlertTimerReconcileUnknownConfirmsFailure(t *testing.T) {
 		t.Fatalf("expected active timer delivery alert before reconcile, got %+v", alerts)
 	}
 
-	// Simulate the prompt subsequently appearing submitted on the router terminal screen.
+	// Residual text on screen mentioning #tr.ID must NEVER auto-clear an untracked failure (no receipt/baseline).
 	p.sim = true
 	p.said = []string{"[collie] 1 new event\n\n" + receiptProbe(tr.ID) + "chat:main · timer"}
-	sp.reconcileUnknownReceipts(t.Context(), now.Add(receiptReconcileEvery), map[string]liveAgent{
-		routerName: {Pane: paneID, Kind: "claude", Status: "idle"},
-	})
+	live := map[string]liveAgent{routerName: {Pane: paneID, Kind: "claude", Status: "idle"}}
+	sp.reconcileUnknownReceipts(t.Context(), now.Add(receiptReconcileEvery), live)
 
-	if alerts := sp.resourceAlertViews(now.Add(receiptReconcileEvery)); len(alerts) != 0 {
-		t.Fatalf("reconcileUnknownReceipts did not auto-clear timer delivery alert: %+v", alerts)
+	alerts := sp.resourceAlertViews(now.Add(receiptReconcileEvery))
+	if len(alerts) != 1 || alerts[0].Kind != deliveryAlertKind || alerts[0].ID != "delivery:"+routerName {
+		t.Fatalf("screen text falsely auto-cleared untracked failure alert: got %+v", alerts)
 	}
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if tr.Status != "delivered" || tr.DeliveryFailure == nil || tr.DeliveryFailure.Confirmed == nil {
-		t.Fatalf("expected reconciled timer trigger delivered+confirmed, got status=%q failure=%+v", tr.Status, tr.DeliveryFailure)
+	if tr.Status != "failed" {
+		sp.mu.Unlock()
+		t.Fatalf("screen text falsely marked untracked trigger delivered: status=%q", tr.Status)
+	}
+	sp.mu.Unlock()
+
+	// Untracked failure expires automatically after 24h.
+	if expired := sp.resourceAlertViews(now.Add(deliveryAlertMaxAge + time.Minute)); len(expired) != 0 {
+		t.Fatalf("untracked failure did not expire after 24h: %+v", expired)
+	}
+
+	// Tracked receipt (explicit receipt) still auto-clears via late reconcile so alerts do not accumulate.
+	sp.mu.Lock()
+	_, trTracked, err := sp.sayLocked("tracked msg", "", "", "")
+	if err != nil {
+		sp.mu.Unlock()
+		t.Fatalf("sayLocked: %v", err)
+	}
+	if !sp.beginDeliveryLocked(routerName, paneID, []*Trigger{trTracked}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(trTracked) returned false")
+	}
+	sp.finishDeliveryLocked(routerName, []*Trigger{trTracked}, false, promptUnknown.why())
+	sp.mu.Unlock()
+
+	p.said = append(p.said, "[collie] 1 new event\n\n"+receiptProbe(trTracked.ID)+"chat:main · chat")
+	sp.reconcileUnknownReceipts(t.Context(), now.Add(2*receiptReconcileEvery), live)
+
+	sp.mu.Lock()
+	if trTracked.Status != "delivered" || trTracked.Receipt == nil || trTracked.Receipt.State != "delivered" {
+		sp.mu.Unlock()
+		t.Fatalf("tracked receipt did not auto-confirm via reconcile: status=%q receipt=%+v", trTracked.Status, trTracked.Receipt)
+	}
+	sp.mu.Unlock()
+	// Only the untracked timer trigger remains in the router delivery alert; tracked trigger is cleared.
+	alerts = sp.resourceAlertViews(now.Add(2 * receiptReconcileEvery))
+	if len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（#%s）", tr.ID) {
+		t.Fatalf("after tracked reconcile alerts = %+v, want only untracked #%s", alerts, tr.ID)
+	}
+}
+
+func TestRuntimeAlertMultiTargetUntrackedFailuresIndependent(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+
+	wA := &Worker{Name: "wk-a", Kind: "claude", Thread: mainThread, Status: "working", Machine: "hub", PaneID: "pane-a", CreatedAt: now.Add(-time.Minute)}
+	wB := &Worker{Name: "wk-b", Kind: "claude", Thread: mainThread, Status: "working", Machine: "hub", PaneID: "pane-b", CreatedAt: now.Add(-time.Minute)}
+	sp.mu.Lock()
+	sp.st.Workers[wA.Name] = wA
+	sp.st.Workers[wB.Name] = wB
+	tx, err := sp.db.Begin()
+	if err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := writeWorker(tx, wA); err != nil {
+		tx.Rollback()
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := writeWorker(tx, wB); err != nil {
+		tx.Rollback()
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	newMultiTargetTimerTrigger := func(text string) *Trigger {
+		t.Helper()
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		tr, th := sp.prepareTriggerLocked("timer", mainThread, "m300", text, "", "", "m300")
+		tr.Targets = []string{wA.Name, wB.Name}
+		sp.publishTriggerLocked(tr, th)
+		return tr
+	}
+
+	alertMap := func(at time.Time) map[string]resourceAlertView {
+		t.Helper()
+		out := map[string]resourceAlertView{}
+		for _, a := range sp.resourceAlertViews(at) {
+			out[a.ID] = a
+		}
+		return out
+	}
+
+	reloadAlertMap := func(at time.Time) map[string]resourceAlertView {
+		t.Helper()
+		db, err := openDB(filepath.Join(sp.dir, "herd.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		st, err := loadState(db)
+		if err != nil {
+			t.Fatalf("loadState: %v", err)
+		}
+		reopened := &Super{db: db, st: st, nowFn: func() time.Time { return at }}
+		out := map[string]resourceAlertView{}
+		for _, a := range reopened.resourceAlertViews(at) {
+			out[a.ID] = a
+		}
+		return out
+	}
+
+	// 1) Fail then succeed: wk-a fails first, then wk-b succeeds -> wk-a alert MUST stay active (and survive restart).
+	tr1 := newMultiTargetTimerTrigger("multi fail-then-ok")
+	sp.mu.Lock()
+	if !sp.beginDeliveryLocked(wA.Name, wA.PaneID, []*Trigger{tr1}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(wk-a, tr1) failed")
+	}
+	sp.finishDeliveryLocked(wA.Name, []*Trigger{tr1}, false, promptUnknown.why())
+	sp.mu.Unlock()
+
+	// While wk-b is still queued, wk-a's failure must already surface.
+	if got := alertMap(now); len(got) != 1 || got["delivery:wk-a"].ID == "" {
+		t.Fatalf("fail-then-ok while wk-b queued: got %+v, want delivery:wk-a", got)
+	}
+
+	sp.mu.Lock()
+	if !sp.beginDeliveryLocked(wB.Name, wB.PaneID, []*Trigger{tr1}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(wk-b, tr1) failed")
+	}
+	sp.finishDeliveryLocked(wB.Name, []*Trigger{tr1}, false, "")
+	sp.mu.Unlock()
+
+	if got := alertMap(now); len(got) != 1 || got["delivery:wk-a"].ID == "" {
+		t.Fatalf("fail-then-ok after wk-b succeeded: wk-a alert lost! got %+v", got)
+	}
+	if got := reloadAlertMap(now.Add(time.Minute)); len(got) != 1 || got["delivery:wk-a"].ID == "" {
+		t.Fatalf("fail-then-ok after restart: wk-a alert lost! got %+v", got)
+	}
+
+	// 2) Succeed then fail: wk-a succeeds first, then wk-b fails -> wk-b alert active alongside wk-a's earlier alert.
+	tr2 := newMultiTargetTimerTrigger("multi ok-then-fail")
+	sp.mu.Lock()
+	if !sp.beginDeliveryLocked(wA.Name, wA.PaneID, []*Trigger{tr2}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(wk-a, tr2) failed")
+	}
+	sp.finishDeliveryLocked(wA.Name, []*Trigger{tr2}, false, "")
+	if !sp.beginDeliveryLocked(wB.Name, wB.PaneID, []*Trigger{tr2}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(wk-b, tr2) failed")
+	}
+	sp.finishDeliveryLocked(wB.Name, []*Trigger{tr2}, false, promptTyped.why())
+	sp.mu.Unlock()
+
+	got := alertMap(now)
+	if len(got) != 2 || got["delivery:wk-a"].ID == "" || got["delivery:wk-b"].ID == "" {
+		t.Fatalf("after ok-then-fail: got %+v, want both delivery:wk-a and delivery:wk-b", got)
+	}
+
+	// 3) Both fail on same trigger tr3 -> neither overwrites the other; retrying wk-a to success clears ONLY wk-a on tr3.
+	tr3 := newMultiTargetTimerTrigger("multi both-fail-then-retry-a")
+	sp.mu.Lock()
+	if !sp.beginDeliveryLocked(wA.Name, wA.PaneID, []*Trigger{tr3}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(wk-a, tr3) failed")
+	}
+	sp.finishDeliveryLocked(wA.Name, []*Trigger{tr3}, false, promptUnknown.why())
+	if !sp.beginDeliveryLocked(wB.Name, wB.PaneID, []*Trigger{tr3}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(wk-b, tr3) failed")
+	}
+	sp.finishDeliveryLocked(wB.Name, []*Trigger{tr3}, false, promptMissing.why())
+	sp.mu.Unlock()
+
+	got = alertMap(now)
+	if !strings.Contains(got["delivery:wk-a"].Summary, "2 条消息") || !strings.Contains(got["delivery:wk-b"].Summary, "2 条消息") {
+		t.Fatalf("after both fail on tr3: got wk-a=%q wk-b=%q, want 2 each", got["delivery:wk-a"].Summary, got["delivery:wk-b"].Summary)
+	}
+
+	// Retry rollback on wk-a must NOT clear wk-a's failure on tr3; only a real success for wk-a clears wk-a on tr3.
+	sp.mu.Lock()
+	tr3.Status = "queued"
+	tr3.Targets = []string{wA.Name}
+	if !sp.beginDeliveryLocked(wA.Name, wA.PaneID, []*Trigger{tr3}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(wk-a retry rollback, tr3) failed")
+	}
+	sp.finishDeliveryLocked(wA.Name, []*Trigger{tr3}, true, "")
+	sp.mu.Unlock()
+
+	if got = alertMap(now); !strings.Contains(got["delivery:wk-a"].Summary, "2 条消息") {
+		t.Fatalf("retry rollback wrongly cleared wk-a on tr3: %+v", got["delivery:wk-a"])
+	}
+
+	// Now retry wk-a to actual success on tr3 -> wk-a drops to 1 (tr1 only), wk-b keeps 2 (tr2+tr3).
+	sp.mu.Lock()
+	if !sp.beginDeliveryLocked(wA.Name, wA.PaneID, []*Trigger{tr3}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(wk-a retry ok, tr3) failed")
+	}
+	sp.finishDeliveryLocked(wA.Name, []*Trigger{tr3}, false, "")
+	sp.mu.Unlock()
+
+	got = alertMap(now)
+	if got["delivery:wk-a"].Summary != fmt.Sprintf("没能把消息送进 wk-a 的终端（#%s）", tr1.ID) {
+		t.Fatalf("after wk-a retry succeeded on tr3: wk-a=%+v, want only #%s", got["delivery:wk-a"], tr1.ID)
+	}
+	if got["delivery:wk-b"].Summary != fmt.Sprintf("2 条消息未送进 wk-b 的终端（#%s、#%s）", tr2.ID, tr3.ID) {
+		t.Fatalf("after wk-a retry succeeded on tr3: wk-b=%+v, want #%s and #%s", got["delivery:wk-b"], tr2.ID, tr3.ID)
+	}
+
+	// Restart preserves exact per-target state (wk-a=tr1, wk-b=tr2+tr3).
+	reloaded := reloadAlertMap(now.Add(2 * time.Minute))
+	if len(reloaded) != 2 || reloaded["delivery:wk-a"].Summary != got["delivery:wk-a"].Summary ||
+		reloaded["delivery:wk-b"].Summary != got["delivery:wk-b"].Summary {
+		t.Fatalf("after restart multi-target alerts mismatch: got %+v, want %+v", reloaded, got)
+	}
+
+	// 4) Manual dismiss of wk-a hides ONLY wk-a (including after restart); wk-b remains active until 24h expiry.
+	rec := call(http.MethodPost, "/api/super/resource-alert/dismiss", map[string]string{"id": got["delivery:wk-a"].DismissID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dismiss wk-a = %d: %s", rec.Code, rec.Body.String())
+	}
+	if afterDismiss := reloadAlertMap(now.Add(3 * time.Minute)); len(afterDismiss) != 1 || afterDismiss["delivery:wk-b"].ID == "" {
+		t.Fatalf("after dismissing wk-a: got %+v, want only delivery:wk-b", afterDismiss)
+	}
+	if expired := reloadAlertMap(now.Add(deliveryAlertMaxAge + time.Minute)); len(expired) != 0 {
+		t.Fatalf("after 24h expiry: got %+v, want empty", expired)
 	}
 }
 

@@ -330,7 +330,8 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 				if notice != nil {
 					entryID = notice.ID
 				}
-				t.DeliveryFailure = &deliveryFailure{
+				ensureMap(&t.DeliveryFailures)
+				t.DeliveryFailures[target] = deliveryFailure{
 					Target:    target,
 					TriggerID: t.ID,
 					Machine:   machineOf(attempt.Pane),
@@ -339,8 +340,11 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 					FailedAt:  sp.now().UTC(),
 					EntryID:   entryID,
 				}
-			} else if failure == "" && t.DeliveryFailure != nil && t.DeliveryFailure.Target == target {
-				t.DeliveryFailure = nil
+			} else if failure == "" && len(t.DeliveryFailures) > 0 {
+				delete(t.DeliveryFailures, target)
+				if len(t.DeliveryFailures) == 0 {
+					t.DeliveryFailures = nil
+				}
 			}
 		}
 		if retry {
@@ -357,7 +361,7 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 		t.Targets = remove(t.Targets, target)
 		if len(t.Targets) == 0 {
 			t.Status = "delivered"
-			if failure != "" && (!tracksDelivery(t, target) || t.Receipt.Confirmed == nil) {
+			if (failure != "" && (!tracksDelivery(t, target) || t.Receipt.Confirmed == nil)) || t.hasUnconfirmedDeliveryFailure() {
 				t.Status = "failed"
 			}
 		}
@@ -465,6 +469,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	for i, t := range list {
 		updated[i] = *t
 		updated[i].Deliveries = maps.Clone(t.Deliveries)
+		updated[i].DeliveryFailures = cloneDeliveryFailures(t.DeliveryFailures)
 		updated[i].ConvChannel = cloneConvChannelTarget(t.ConvChannel)
 		update(&updated[i])
 	}
@@ -475,7 +480,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	}
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
-		t.DeliveryFailure = updated[i].DeliveryFailure
+		t.DeliveryFailures = updated[i].DeliveryFailures
 		t.RouterRecall = updated[i].RouterRecall
 		t.CancelReason = updated[i].CancelReason
 		t.FirstDeliveryAttemptAt = updated[i].FirstDeliveryAttemptAt
