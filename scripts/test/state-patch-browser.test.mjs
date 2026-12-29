@@ -35,11 +35,46 @@ function patchOf(from, to, seq) {
   return { seq, from: from.length, len: to.length, sum: sum(to), ops: [[0, a], to.slice(a, to.length - b), [from.length - b, from.length]] };
 }
 
-async function open(t) {
-  const streams = [], account = { signedIn: true, set(value) { current = value; } };
+// Another hub this page follows directly, with one agent of its own.
+async function otherHub(t, agent, { down = false } = {}) {
+  const hub = { asked: 0, streams: 0 };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1"), cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" };
+    if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
+    if (url.pathname !== "/api/events") { res.writeHead(200, { ...cors, "Content-Type": "application/json" }); res.end('{"sessions":[]}'); return; }
+    hub.asked++;
+    if (down && hub.asked === 1) { res.writeHead(503, cors); res.end(); return; } // closes an EventSource for good
+    res.writeHead(200, { ...cors, "Content-Type": "text/event-stream" });
+    hub.streams++;
+    req.on("close", () => { hub.streams--; });
+    res.write(`event: state\ndata: ${JSON.stringify({ ...state, agents: [{ pane_id: "p1", name: agent, topic: agent, status: "idle", kind: "claude", cwd: "/srv/demo", machine: "", is_agent: true }] })}\n\n`);
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  t.after(async () => { server.closeAllConnections(); await new Promise((ok) => server.close(ok)); });
+  hub.entry = { key: "other", name: "other", url: `http://127.0.0.1:${server.address().port}`, token: agent };
+  return hub;
+}
+
+// account.hold(path) keeps answers back until the function it returns is called.
+async function open(t, { hash = "#/collie", hubs = [], external = [], history = [], tasks = { files: [] }, completed = { tasks: [] }, hold = [] } = {}) {
+  const held = new Map(), asked = [];
+  const streams = [], account = {
+    signedIn: true, hubs, external, asked, history, tasks, completed, failing: [], thread: [], sessionStreams: 0,
+    set(value) { current = value; },
+    hold(path) { let release; held.set(path, new Promise((ok) => { release = ok; })); return () => { held.delete(path); release(); }; },
+  };
+  account.release = Object.fromEntries(hold.map((path) => [path, account.hold(path)]));
   let current = superOf("第一条 😀");
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname.startsWith("/api/")) asked.push(url.pathname);
+    if (/^\/api\/external\/.+\/chat$/.test(url.pathname) && account.signedIn && !account.failing.includes(url.pathname)) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`: open\n\nevent: messages\ndata: ${JSON.stringify({ msgs: account.thread })}\n\n`);
+      account.sessionStreams++;
+      req.on("close", () => { account.sessionStreams--; });
+      return;
+    }
     if (url.pathname === "/api/events" && account.signedIn) {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       const stream = {
@@ -59,20 +94,22 @@ async function open(t) {
       streams.push(stream);
       return;
     }
-    const json = { "/api/session": { ok: true }, "/api/state": state, "/api/super": current, "/api/super/settings": { policies: [], settings: {} }, "/api/hubs": { hubs: [] }, "/api/external": { sessions: [] }, "/api/ext": { extensions: [] }, "/api/super/aliases": { machines: [] }, "/api/models": { models: [], efforts: [] } };
+    const json = { "/api/session": { ok: true }, "/api/state": state, "/api/super": current, "/api/super/settings": { policies: [], settings: {} }, "/api/hubs": { hubs: account.hubs }, "/api/external": { sessions: account.external }, "/api/history": { sessions: account.history }, "/api/super/memory": account.tasks, "/api/super/tasks/completed": account.completed, "/api/ext": { extensions: [] }, "/api/super/aliases": { machines: [] }, "/api/models": { models: [], efforts: [] } };
     if (!account.signedIn && url.pathname.startsWith("/api/") && url.pathname !== "/api/logout") {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end('{"error":"unauthorized"}');
       return;
     }
-    if (account.superFails && url.pathname === "/api/super") {
+    if (account.failing.includes(url.pathname)) {
       res.writeHead(503, { "Content-Type": "application/json" });
       res.end('{"error":"busy"}');
       return;
     }
     if (url.pathname.startsWith("/api/")) {
+      const body = JSON.stringify(json[url.pathname] ?? {});
+      await held.get(url.pathname);
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(json[url.pathname] ?? {}));
+      res.end(body);
       return;
     }
     const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
@@ -96,15 +133,29 @@ async function open(t) {
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.goto(`http://127.0.0.1:${server.address().port}/#/collie`, { waitUntil: "domcontentloaded" });
+  await page.goto(`http://127.0.0.1:${server.address().port}/${hash}`, { waitUntil: "domcontentloaded" });
   const until = async (ok, what) => {
     for (const end = Date.now() + 8000; !ok(); await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, what);
   };
   const shown = (text) => page.locator("#super-thread", { hasText: text }).first().waitFor({ timeout: 8000 });
   await until(() => streams.length === 1, "the page follows the hub");
-  await shown("第一条 😀");
+  if (hash === "#/collie") await shown("第一条 😀");
   return { page, streams, until, shown, account };
 }
+async function signOutElsewhere(page, account) {
+  account.signedIn = false;
+  const other = await page.context().newPage();
+  await other.goto(new URL("/icon.svg", page.url()).href);
+  await other.evaluate(() => new BroadcastChannel("duomu-drafts").postMessage({ key: null }));
+  await page.waitForFunction(() => !document.querySelector("#login").hidden && document.querySelector("#app").hidden);
+  await other.close();
+}
+async function signIn(page, account) {
+  account.signedIn = true;
+  await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
+  await page.waitForFunction(() => !document.querySelector("#app").hidden && document.querySelector("#login").hidden);
+}
+const snapshot = (page) => page.evaluate(() => { dispatchEvent(new Event("pagehide")); return localStorage.getItem("duomu.snap") || ""; });
 
 test("patches show new, changed and removed messages", async (t) => {
   const { page, streams: [stream], shown } = await open(t);
@@ -184,11 +235,110 @@ test("a new account whose chat fails to load does not get the previous one's", a
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   streams[0].drop(); // the page checks its session and is turned away
   await page.waitForFunction(() => !document.querySelector("#login").hidden);
-  account.signedIn = account.superFails = account.quiet = true;
+  account.signedIn = account.quiet = true;
+  account.failing = ["/api/super"];
   await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
   await page.waitForFunction(() => !document.querySelector("#app").hidden && document.querySelector("#login").hidden);
   await until(() => streams.length === 2, "the second account has its own stream");
   assert.equal((await page.evaluate(() => document.body.textContent)).includes("first account"), false);
+});
+
+// What the first sign-in left running must not act for the second one.
+for (const due of ["on the sign-in form", "after the next sign-in"]) test(`a reconnection from before the sign-out, due ${due}, does not replace the new account's hub`, async (t) => {
+  const before = await otherHub(t, "first-account-agent", { down: true }), after = await otherHub(t, "second-account-agent");
+  const { page, until, account } = await open(t, { hubs: [before.entry] });
+  await until(() => before.asked === 1, "the page asked the other hub");
+  await page.waitForTimeout(300); // its retry is due 5 s after the 503
+  await signOutElsewhere(page, account);
+  if (due === "on the sign-in form") {
+    await page.waitForTimeout(5500);
+    assert.equal(before.asked, 1, "the sign-in form does not ask the first account's hub");
+  }
+  account.hubs = [after.entry];
+  await signIn(page, account);
+  await until(() => after.streams === 1, "the second account's hub is followed");
+  await page.waitForTimeout(5500);
+  assert.equal(before.asked, 1, "the first account's hub is not asked again");
+  assert.equal(after.streams, 1, "the new stream stays open");
+  const snap = await snapshot(page);
+  assert.ok(snap.includes("second-account-agent"));
+  assert.equal(snap.includes("first-account-agent"), false);
+});
+
+test("answers asked for before the sign-out are not used after it", async (t) => {
+  const before = await otherHub(t, "first-account-agent");
+  const history = [{ id: "h1", session: "h1", title: "first account history", kind: "claude", cwd: "/srv/demo", ended: Date.now() }];
+  const { page, until, account } = await open(t, { hubs: [before.entry], history, hold: ["/api/hubs", "/api/history"] });
+  await until(() => account.asked.includes("/api/history"), "the page asked for the history");
+  await signOutElsewhere(page, account);
+  account.release["/api/hubs"]();
+  await page.waitForTimeout(500);
+  assert.equal(before.asked, 0, "the first account's hub is not followed from the sign-in form");
+  account.hubs = account.history = [];
+  await signIn(page, account);
+  account.release["/api/history"]();
+  await page.waitForTimeout(500);
+  assert.equal(before.asked, 0);
+  assert.equal((await snapshot(page)).includes("first account"), false);
+});
+
+// The hub turns the page away: the device was removed, or its sign-in ran out.
+for (const failing of [false, true]) {
+  test(`after the sign-in ends elsewhere, no page shows the next account the previous one's text${failing ? " while its own fails to load" : ""}`, async (t) => {
+    const external = [{ id: "s1", session: "s1", title: "first account session", kind: "claude", cwd: "/srv/demo", status: "idle" }];
+    const { page, streams, until, shown, account } = await open(t, {
+      external,
+      tasks: { files: [{ name: "tasks/demo.md", text: "# demo · first account task\n\n- 目标：first account goal" }] },
+      completed: { tasks: [{ path: "tasks/done/old.md", title: "first account done", at: new Date().toISOString() }] },
+    });
+    account.thread = [{ role: "user", text: "first account question" }, { role: "assistant", text: "first account answer" }];
+    streams[0].patch(superOf("first account chat"));
+    await shown("first account chat");
+    const visit = async (hash) => { await page.evaluate((to) => { location.hash = to; }, hash); await page.waitForTimeout(400); };
+    const text = () => page.evaluate(() => document.body.innerText + [...document.querySelectorAll("#app, dialog")].map((el) => el.textContent).join(" "));
+    // What each tab of the tasks page shows, all together.
+    const tasksPage = async () => {
+      let all = "";
+      await visit("#/tasks");
+      for (const tab of await page.locator("#task-panel [data-task-tab]").evaluateAll((tabs) => tabs.map((el) => el.dataset.taskTab))) {
+        await page.evaluate((name) => document.querySelector(`#task-panel [data-task-tab="${name}"]`).click(), tab);
+        await page.waitForTimeout(150);
+        all += await text();
+      }
+      return all;
+    };
+    const before = await tasksPage();
+    for (const what of ["first account task", "first account done"]) assert.ok(before.includes(what), what);
+    await visit("#/x/s1");
+    assert.ok((await text()).includes("first account answer"));
+    account.signedIn = false; // the next list refresh is answered 401
+    await page.waitForFunction(() => !document.querySelector("#login").hidden && document.querySelector("#app").hidden);
+    account.external = [{ ...external[0], title: "second account session" }];
+    Object.assign(account, { tasks: { files: [] }, completed: { tasks: [] }, thread: [] });
+    account.set(superOf("second account chat"));
+    if (failing) { account.failing = ["/api/super", "/api/super/memory", "/api/super/tasks/completed", "/api/external/s1/chat"]; account.quiet = true; }
+    await signIn(page, account);
+    await until(() => streams.length === 2, "the second account has its own stream");
+    for (const hash of ["#/x/s1", "#/tasks", "#/collie", "#/more", "#/x/s1"]) {
+      const all = hash === "#/tasks" ? await tasksPage() : (await visit(hash), await text());
+      assert.equal(all.includes("first account"), false, `${hash}: ${all.slice(Math.max(0, all.indexOf("first account") - 80), all.indexOf("first account") + 60)}`);
+    }
+    await snapshot(page);
+    assert.equal((await page.evaluate(() => JSON.stringify({ ...localStorage }))).includes("first account"), false);
+  });
+}
+
+test("the sign-in form leaves no stream or list refresh running", async (t) => {
+  const external = [{ id: "s1", session: "s1", title: "a session", kind: "claude", cwd: "/srv/demo", status: "idle" }];
+  const { page, streams, until, account } = await open(t, { hash: "#/x/s1", external });
+  await until(() => account.sessionStreams === 1, "the open session has a stream");
+  await signOutElsewhere(page, account);
+  await until(() => account.sessionStreams === 0 && streams[0].closed, "both streams closed");
+  await page.waitForTimeout(300);
+  const asked = account.asked.length;
+  await page.evaluate(() => { dispatchEvent(new Event("focus")); dispatchEvent(new Event("online")); });
+  await page.waitForTimeout(3500); // the lists are read every 3 s
+  assert.deepEqual(account.asked.slice(asked).filter((path) => ["/api/events", "/api/external", "/api/history", "/api/session"].includes(path)), []);
 });
 
 test("a dropped stream starts over with a whole text, then patches", async (t) => {
