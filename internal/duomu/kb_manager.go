@@ -17,7 +17,6 @@ type kbEngine struct {
 	db       *sql.DB
 	store    *kbStore
 	recovery *kbRecoveryMeter
-	failures kbFailureGuard
 
 	models          func() *smallModelHost
 	modelAvailable  func(kbSettings) bool
@@ -36,6 +35,8 @@ type kbEngine struct {
 	status      string
 	lastErr     string
 	rev         uint64
+
+	generationFailures kbGenerationFailures
 
 	// lifeMu serializes enable/disable/retry transitions. A generation
 	// counter identifies each transition so a slow bring-up cannot publish
@@ -90,9 +91,6 @@ func openKBEngine(db *sql.DB, store *kbStore, clock func() time.Time) (*kbEngine
 	e := &kbEngine{
 		db: db, store: store, settings: settings, rules: rules,
 		status: kbStatusOff, clock: clock, ingest: &kbIngest{},
-	}
-	if err := e.loadFailures(); err != nil {
-		return nil, err
 	}
 	e.ingest.engine = e
 	return e, nil
@@ -167,7 +165,11 @@ func (sp *Super) kbStateView() (enabled bool, status, lastErr string, rev uint64
 func (sp *Super) kbViewLocked() (bool, uint64, string) {
 	if sp.s != nil && sp.s.kbPlacement != nil {
 		view := sp.s.kbPlacement.view.Load()
-		return sp.kb.currentSettings().Enabled && view.Status == kbStatusOn, view.Rev, view.Status
+		status := view.Status
+		if view.Owner.Generation.WarningSince != 0 && status == kbStatusOn {
+			status = "degraded"
+		}
+		return sp.kb.currentSettings().Enabled && view.Status == kbStatusOn, view.Rev, status
 	}
 	kb := sp.kb
 	if kb == nil {
@@ -364,7 +366,7 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !e.canRun() || e.pauseReason() != "" {
+			if !e.canRun() {
 				continue
 			}
 			now := e.clock()
@@ -386,9 +388,6 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 			}
 			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: ingest drain: %v", err)
-			}
-			if e.pauseReason() != "" {
-				continue
 			}
 			if e.ingest.generationBound() {
 				if err := e.ingest.scheduleGeneration(); err != nil && ctx.Err() == nil {
@@ -421,7 +420,7 @@ func (e *kbEngine) runItemTitleResolver(ctx context.Context, wg *sync.WaitGroup,
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !e.canRun() || e.recovery.active() != nil || e.pauseReason() != "" {
+			if !e.canRun() || e.recovery.active() != nil {
 				continue
 			}
 			batchCtx, cancel := context.WithTimeout(ctx, kbItemsTitleResolveBatchTimeout)

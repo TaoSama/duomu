@@ -425,9 +425,6 @@ func (o *kbOwnerRuntime) ingest(epoch uint64, events []kbIngressDelivery) (int64
 	if o.epoch != epoch || o.engine == nil || !live || !o.engine.isOn() {
 		return 0, errKBOwnerOffline
 	}
-	if o.engine.pauseReason() != "" {
-		return 0, errKBProcessingPaused
-	}
 	return o.engine.acceptIngress(events)
 }
 

@@ -98,9 +98,6 @@ func (p *kbPlacement) recoverOwnership(ctx context.Context, in kbRecoveryRequest
 	if json.Unmarshal([]byte(raw), &persisted) != nil || !reflect.DeepEqual(persisted, p.record) {
 		return nil, errKBAdoptConflict
 	}
-	if in.Action == "resume-processing" {
-		return p.resumeProcessing(ctx)
-	}
 	state := p.record.Recovery
 	report := kbRecoveryReport{Placement: p.record, Revision: revision, Owner: p.view.Load().Owner.Recovery}
 	if err := p.countRecovery(ctx, &report); err != nil {

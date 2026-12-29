@@ -130,7 +130,7 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		return err
 	}
 	for _, j := range jobs {
-		if in.engine.recoveryBudgetSpent() || in.engine.pauseReason() != "" {
+		if in.engine.recoveryBudgetSpent() {
 			break
 		}
 		if ctx.Err() != nil {
@@ -279,7 +279,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	if j.LeaseUntil == 0 {
 		in.finishJob(j.ID, kbJobDone, "", time.Now().Unix())
 	}
-	e.recordAttempt(true, kbJobDiagnostic{})
+	e.observeGeneration(j.ID, "")
 	e.publishArchiveChange()
 }
 
@@ -610,9 +610,10 @@ func (in *kbIngest) backoffJob(j kbJob, cause error) {
 		THEN ? ELSE ? END WHERE job_id=?`,
 		status, attempt, next, failure.At, failure.At, stored, failure.encode(), j.ID); err != nil {
 		log.Printf("knowledge-base: backoff job %s: %v", j.ID, err)
+		return
 	}
 	if !errors.Is(cause, errKBCommitConflict) && !errors.Is(cause, context.Canceled) {
-		in.engine.recordAttempt(true, failure)
+		in.engine.observeGeneration(j.ID, failure.Code)
 	}
 }
 

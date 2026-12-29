@@ -66,6 +66,8 @@ type kbPlacement struct {
 	lastPrune       time.Time
 	outcomeInstance string
 	outcomeAck      uint64
+
+	lastGenerationAlert string
 }
 
 func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
@@ -119,6 +121,10 @@ func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 		next.Machine != last.Machine || next.Epoch != last.Epoch || next.Stage != last.Stage || next.Error != last.Error {
 		next.Rev++
 		p.view.Store(next)
+		if a, ok := next.generationAlert(); ok && a.ID != p.lastGenerationAlert {
+			p.lastGenerationAlert = a.ID
+			p.host.sup.resourceAlertBecameVisible(a.Reason, a.ID, false)
+		}
 		p.host.sup.kb.notifyChanged()
 		return
 	}
@@ -214,7 +220,7 @@ func (p *kbPlacement) step(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, kbHeartbeatTimeout)
 	defer cancel()
-	if owner.Status == kbStatusOn && !owner.Ingestion.Paused {
+	if owner.Status == kbStatusOn {
 		if err := p.deliverIngress(ctx); err != nil {
 			return err
 		}

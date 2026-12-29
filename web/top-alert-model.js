@@ -15,7 +15,7 @@
   });
   const SNOOZE_MODES = Object.freeze(["15m", "1h", "today", "change"]);
   const MAX_SNOOZE_RECORDS = 64;
-  const NON_MUTABLE_KINDS = new Set(["router_launch_fail", "router_problem", "delivery_fail"]);
+  const NON_MUTABLE_KINDS = new Set(["router_launch_fail", "router_problem", "delivery_fail", "kb_generation"]);
 
   function normalizeSeverity(value) {
     const raw = String(value || "").toLowerCase();

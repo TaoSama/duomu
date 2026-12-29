@@ -399,7 +399,7 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 	asked, merged := 0, 0
 	gone := map[string]bool{}
 	for _, c := range candidates {
-		if asked >= maxPairs || ctx.Err() != nil || e.pauseReason() != "" {
+		if asked >= maxPairs || ctx.Err() != nil {
 			break
 		}
 		if gone[c.A.ID] || gone[c.B.ID] {
@@ -415,13 +415,9 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 			if errors.Is(err, errKBModelUnbound) {
 				break
 			}
-			if !errors.Is(err, context.Canceled) {
-				e.recordAttempt(true, kbJobFailure(err, now))
-			}
 			log.Printf("knowledge-base: dedupe %s: %v", key, err)
 			continue
 		}
-		e.recordAttempt(true, kbJobDiagnostic{})
 		// Re-check persisted verdict in case the pair was manually split while
 		// the model request was in flight.
 		var curSplit int
