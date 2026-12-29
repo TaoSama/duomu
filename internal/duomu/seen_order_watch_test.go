@@ -67,7 +67,21 @@ func TestSeenPanesDelayedWatchFrameCannotRegressLiveSeenRound(t *testing.T) {
 			conn1Opened := make(chan struct{}, 1)
 			conn1Cancelled := make(chan struct{}, 1)
 			conn2Opened := make(chan struct{}, 1)
-			conn2Frames := make(chan []byte, 4)
+			// Like a real node, every stream opens with the current lists and
+			// sends them again when they change. A live fallback poll replaces
+			// the stream, so a frame bound to one connection could be lost.
+			var (
+				frameMu      sync.Mutex
+				frame        []byte
+				frameChanged = make(chan struct{})
+			)
+			sendFrame := func(next []byte) {
+				frameMu.Lock()
+				defer frameMu.Unlock()
+				frame = next
+				close(frameChanged)
+				frameChanged = make(chan struct{})
+			}
 			staleFrame := watchFrameJSON(t, tc.stalePanes, tc.staleAgents)
 
 			watchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,12 +120,17 @@ func TestSeenPanesDelayedWatchFrameCannotRegressLiveSeenRound(t *testing.T) {
 					}
 				}
 				for {
+					frameMu.Lock()
+					line, changed := frame, frameChanged
+					frameMu.Unlock()
+					if line != nil {
+						_, _ = w.Write(line)
+						fl.Flush()
+					}
 					select {
 					case <-r.Context().Done():
 						return
-					case frame := <-conn2Frames:
-						_, _ = w.Write(frame)
-						fl.Flush()
+					case <-changed:
 					}
 				}
 			}))
@@ -253,14 +272,14 @@ func TestSeenPanesDelayedWatchFrameCannotRegressLiveSeenRound(t *testing.T) {
 				t.Fatalf("run metadata pruned/corrupted: ok=%v run=%v", ok, run)
 			}
 
-			// 5. Post-RPC watch conn2 delivering round 7 stays idle; then a fresh empty list genuinely prunes.
+			// 5. The post-RPC watch stream delivering round 7 stays idle; then a fresh empty list genuinely prunes.
 			round7Frame := watchFrameJSON(t,
 				[]Pane{{ID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "done"}},
 				[]Agent{{PaneID: "w2:p1", WorkspaceID: "w2", Agent: &codex, AgentStatus: "done", CompletionSeq: 7}},
 			)
 			woke, stopUpdates := herdr.listsUpdates()
 			defer stopUpdates()
-			conn2Frames <- round7Frame
+			sendFrame(round7Frame)
 			select {
 			case <-woke:
 			case <-time.After(2 * time.Second):
@@ -271,8 +290,8 @@ func TestSeenPanesDelayedWatchFrameCannotRegressLiveSeenRound(t *testing.T) {
 				t.Fatalf("post-RPC round 7 watch state = %+v, want idle", st)
 			}
 
-			// Now genuine pane close on post-RPC watch conn2 MUST prune both pane_seen and run metadata.
-			conn2Frames <- watchFrameJSON(t, []Pane{}, []Agent{})
+			// Now genuine pane close on the post-RPC watch stream MUST prune both pane_seen and run metadata.
+			sendFrame(watchFrameJSON(t, []Pane{}, []Agent{}))
 			select {
 			case <-woke:
 			case <-time.After(2 * time.Second):
