@@ -43,6 +43,7 @@ BROWSER_TESTS = (
     "scripts/test/conv-retry-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
     "scripts/test/mobile-topbar-layout-browser.test.mjs",
+    "scripts/test/foldable-source-policies-browser.test.mjs",
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
     "scripts/test/fold-sidebar-default-hidden-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
