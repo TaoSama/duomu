@@ -561,6 +561,7 @@ duomuApp.register(function* (shared) {
     }
     const sesPromise = (0, shared.api)("/api/session", bootReqOpts);
     const suPromise = (0, shared.api)("/api/super?workers=summary" + (compactStartup ? "&startup=1" : ""), bootReqOpts);
+    if (typeof shared.dropEarly === "function") shared.dropEarly();
     const suSettled = suPromise.then(
       (value) => ({ status: "fulfilled", value }),
       (reason) => ({ status: "rejected", reason }),

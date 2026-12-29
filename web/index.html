@@ -10,6 +10,25 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Duomu">
   <title>Duomu</title>
+  <script id="early-api">
+    // Ask for what boot() needs while the page's scripts load. api() takes each
+    // answer once (app-hubs.js), so the paths must match the ones boot() uses.
+    {
+      const q = new URLSearchParams(location.search);
+      if (!q.has("t") && !q.has("pair")) {
+        let snap = false;
+        try { snap = ["duomu.snap", "collie.snap"].some((k) => localStorage.getItem(k)); } catch { /* storage blocked: no snapshot */ }
+        const startup = !snap && ["", "#/", "#/collie"].includes(location.hash);
+        const early = globalThis.duomuEarlyAPI = new Map();
+        for (const path of ["/api/session", "/api/super?workers=summary" + (startup ? "&startup=1" : ""), "/api/state", "/api/hubs"]) {
+          const ctrl = new AbortController();
+          const res = fetch(path, { credentials: "same-origin", signal: ctrl.signal });
+          res.catch(() => {}); // api() asks again
+          early.set(path, { res, ctrl, at: performance.now() });
+        }
+      }
+    }
+  </script>
   <link rel="icon" href="/icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
   <link rel="icon" href="/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="/icon-512.png">
