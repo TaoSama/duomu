@@ -219,12 +219,68 @@ func (p *kbPlacement) verifyHAReady(ctx context.Context) error {
 	return nil
 }
 
+// Both pushed and pulled snapshots must respect the local placement and
+// the last accepted standby owner. Losing the file digest invalidates sync
+// freshness, not the known generation. Called under m.mu or during startup.
+func (m *haManager) checkKBSnapshotOwner(path, previous string) (*kbHAOwner, error) {
+	if m.srv == nil || m.srv.kbPlacement == nil {
+		return nil, nil
+	}
+	incoming, err := readKBPlacementFile(path)
+	if err != nil {
+		return nil, err
+	}
+	local := m.srv.kbPlacement.view.Load().kbPlacementRecord
+	stored, err := readKBPlacement(m.srv.sup.db)
+	if err != nil {
+		return nil, err
+	}
+	for _, current := range []kbPlacementRecord{local, stored} {
+		if current.Epoch == 0 {
+			continue
+		}
+		if incoming.Epoch == 0 && current.Stage == kbPlacementInit {
+			continue
+		}
+		if err := checkKBHATransition(current.haOwner(), incoming); err != nil && !kbHAConfirmedRollback(current, incoming, path) {
+			return nil, err
+		}
+		if incoming.Stage == kbPlacementInit && current.Stage != kbPlacementInit {
+			return nil, errors.New("知识库已存在，拒绝回到初始化阶段")
+		}
+	}
+	if known := m.kbSnapshotOwner; known != nil {
+		if err := checkKBHATransition(*known, incoming); err != nil {
+			if previous == "" || m.standbySnapSHA == "" {
+				return nil, err
+			}
+			old, readErr := readKBPlacementFile(previous)
+			if readErr != nil || old.haOwner() != *known || !kbHAConfirmedRollback(old, incoming, path) {
+				return nil, errors.Join(err, readErr)
+			}
+		}
+	}
+	if incoming.Epoch == 0 {
+		return nil, nil
+	}
+	owner := incoming.haOwner()
+	return &owner, nil
+}
+
 // Recover the peer comparison even when subsequent pulls return 304. Startup
 // runs before the polling goroutines; do not trust paths from a stale journal.
-func (m *haManager) restoreKBSnapshotOwner() error {
+func (m *haManager) restoreKBSnapshotOwner() (err error) {
 	if m.role != "standby" || m.standbySnapSHA == "" {
 		return nil
 	}
+	// A rejected snapshot cannot be renewed by a 304 or promoted.
+	defer func() {
+		if err != nil {
+			m.standbySnapSHA = ""
+			m.standbySyncAt = time.Time{}
+			m.verifiedSnap = verifiedSnapStamp{}
+		}
+	}()
 	base, err := filepath.EvalSymlinks(m.dataDir)
 	if err != nil {
 		return err
@@ -241,21 +297,17 @@ func (m *haManager) restoreKBSnapshotOwner() error {
 	if resolved != path || recorded != path {
 		return errors.New("unexpected standby snapshot path")
 	}
-	rec, err := readKBPlacementFile(path)
+	owner, err := m.checkKBSnapshotOwner(path, "")
 	if err != nil {
 		return err
 	}
-	if rec.Epoch == 0 {
-		m.kbSnapshotOwner = nil
-		return nil
-	}
-	owner := rec.haOwner()
-	m.kbSnapshotOwner = &owner
+	m.kbSnapshotOwner = owner
 	return nil
 }
 
-// Only the last explicitly audited cancellation of an unstarted adoption
-// can legitimately return to an older generation.
+// Standbys may miss complete adopt/rollback pairs. Walk back only through
+// contiguous, audited cancellations to the exact same original placement.
+// A start, a missing link or a different target ends the proof.
 func kbHARollbackMatches(old, next kbPlacementRecord, db *sql.DB) bool {
 	if old.Recovery == nil || old.Recovery.Started || old.Recovery.Before == nil || !reflect.DeepEqual(*old.Recovery.Before, next) {
 		return false
@@ -264,15 +316,35 @@ func kbHARollbackMatches(old, next kbPlacementRecord, db *sql.DB) bool {
 	if err != nil || id == "" {
 		return false
 	}
-	raw, err := kbKVString(db, "kb_recovery_audit_"+id)
-	if err != nil {
-		return false
+	seen := make(map[string]bool)
+	want := next
+	for id != "" && !seen[id] {
+		seen[id] = true
+		raw, err := kbKVString(db, "kb_recovery_audit_"+id)
+		if err != nil {
+			return false
+		}
+		var event struct {
+			ID, Action, Previous string
+			From, To             kbPlacementRecord
+		}
+		if json.Unmarshal([]byte(raw), &event) != nil || event.ID != id || !reflect.DeepEqual(event.To, want) {
+			return false
+		}
+		if want.Recovery == nil {
+			r := event.From.Recovery
+			if event.Action != "rollback" || r == nil || r.Started || r.Before == nil || !reflect.DeepEqual(*r.Before, next) {
+				return false
+			}
+			if reflect.DeepEqual(event.From, old) {
+				return true
+			}
+		} else if event.Action != "adopt" || !reflect.DeepEqual(event.From, next) {
+			return false
+		}
+		want, id = event.From, event.Previous
 	}
-	var event struct {
-		ID, Action string
-		From, To   kbPlacementRecord
-	}
-	return json.Unmarshal([]byte(raw), &event) == nil && event.Action == "rollback" && event.ID == id && reflect.DeepEqual(event.From, old) && reflect.DeepEqual(event.To, next)
+	return false
 }
 
 func kbHAConfirmedRollback(old, next kbPlacementRecord, path string) bool {

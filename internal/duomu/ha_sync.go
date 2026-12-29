@@ -1031,30 +1031,9 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	if epoch == m.standbySnapEpoch && seq <= m.standbySyncSeq {
 		return fmt.Errorf("stale snapshot sequence %d <= %d for epoch %d", seq, m.standbySyncSeq, epoch)
 	}
-	var snapshotOwner *kbHAOwner
-	if m.srv != nil && m.srv.kbPlacement != nil {
-		incoming, err := readKBPlacementFile(tmpPath)
-		if err != nil {
-			return err
-		}
-		if incoming.Epoch == 0 && (m.kbSnapshotOwner != nil || m.srv.kbPlacement.view.Load().Stage != kbPlacementInit) {
-			return errors.New("已有知识库归属，拒绝缺少归属的快照")
-		}
-		if m.kbSnapshotOwner != nil && m.standbySnapSHA != "" {
-			if err := checkKBHATransition(*m.kbSnapshotOwner, incoming); err != nil {
-				old, readErr := readKBPlacementFile(finalPath)
-				if readErr != nil {
-					return errors.Join(err, readErr)
-				}
-				if old.haOwner() != *m.kbSnapshotOwner || !kbHAConfirmedRollback(old, incoming, tmpPath) {
-					return err
-				}
-			}
-		}
-		if incoming.Epoch != 0 {
-			next := incoming.haOwner()
-			snapshotOwner = &next
-		}
+	snapshotOwner, err := m.checkKBSnapshotOwner(tmpPath, finalPath)
+	if err != nil {
+		return err
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return err
@@ -1226,6 +1205,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	m.cancelActiveStandbyPullLocked()
 	m.primaryDownSince = time.Time{}
 	m.role = "primary"
+	m.kbSnapshotOwner, m.kbPeerOwner, m.kbPeerID = nil, nil, ""
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
 	m.needsBootArbitration = false
@@ -1310,6 +1290,12 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	m.stopLeaseTimerLocked()
 	m.setCommitLeaseLocked(time.Time{})
 	m.leaseRenewGen++
+	// A repeated demotion can change the HA epoch without installing the
+	// last standby snapshot into the local DB. Retain its owner in that case.
+	if m.role == "primary" {
+		m.kbSnapshotOwner = nil
+	}
+	m.kbPeerOwner, m.kbPeerID = nil, ""
 	m.role = "standby"
 	m.cfg.PersistedRole = "standby"
 	m.cfg.Pending = nil

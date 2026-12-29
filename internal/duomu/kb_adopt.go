@@ -66,7 +66,7 @@ func (s *Server) recoverKBPlacement(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), kbOwnerStartupTimeout)
 	defer cancel()
 	result, err := s.kbPlacement.recoverOwnership(ctx, in)
 	if err != nil {
@@ -151,6 +151,11 @@ func (p *kbPlacement) recoverOwnership(ctx context.Context, in kbRecoveryRequest
 		return nil, err
 	}
 	p.record = next
+	// Only a committed start has re-inspected this exact owner and matched
+	// it against the approved non-empty catalog. A restart checks it again.
+	if in.Action == "start" {
+		p.verifyHAOwner = false
+	}
 	p.publish(kbStatusStarting, kbOwnerView{})
 	p.poke()
 	return map[string]any{"placement": next, "revision": id}, nil
@@ -213,6 +218,9 @@ func (p *kbPlacement) checkRecoveryExpiry(ctx context.Context, end int64) error 
 		return err
 	}
 	if expired {
+		if state := p.record.Recovery; state != nil && state.Started {
+			return errors.New("批准范围包含已过期内容，请等待清理并核对来源缺口，禁止撤回或重设额度")
+		}
 		return errors.New("批准范围包含已过期内容，请核对来源缺口后重新预检")
 	}
 	return nil
