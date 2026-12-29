@@ -183,10 +183,10 @@
 
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .thread-rail { display: none !important; }
-  .query-jump-btn:not([hidden]) { display: inline-grid; min-width: 44px; min-height: 44px; }
+  .query-jump-btn:not([hidden]) { display: inline-grid; }
   #detail:not(.chat-mode) .query-jump-btn { display: none; }
   #detail > .d-head, #v-ext > .d-head { position: relative; z-index: 12; }
-  .session-jump { width: 44px; height: 44px; }
+  .session-jump::after { content: ""; position: absolute; inset: -5px; }
   #v-duomu { --topic-scrub-width: 44px; }
   #v-duomu #super-thread.has-scrub {
     padding-inline-end: max(var(--chat-gutter), calc(var(--topic-scrub-width) + var(--thread-rail-clearance)));

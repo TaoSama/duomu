@@ -111,7 +111,7 @@
 .pt-row-wrap { display: flex; align-items: center; width: 100%; border-radius: calc(8px * var(--round)); }
 .pt-row-wrap > .pt-row { flex: 1; min-width: 0; }
 .pt-row-wrap:hover > .pt-row, .pt-row-wrap:focus-within > .pt-row { background: var(--bg-2); }
-.pt-row-act { flex: none; align-self: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: calc(7px * var(--round));
+.pt-row-act { flex: none; align-self: center; width: var(--icon-btn-h); height: var(--icon-btn-h); padding: 0; border: 0; border-radius: calc(7px * var(--round));
   background: transparent; color: var(--t-icon); display: inline-flex; align-items: center; justify-content: center;
   opacity: 0; cursor: pointer; transition: opacity .12s, background .12s, color .12s; }
 .pt-row-wrap:hover .pt-row-act, .pt-row-wrap:focus-within .pt-row-act, .pt-row-act.always-show { opacity: 1; }
@@ -122,7 +122,7 @@
 /* Three-class specificity beats the later .ptx-bar-note .pt-link 44px rule on
    desktop: this bordered pill stays a strict 32px visual control. */
 .ptx-bar-note-acts { gap: 6px; }
-.ptx-bar-note .pt-link.pt-close-link { flex: none; gap: 4px; height: 32px; min-height: 32px; padding: 0 9px;
+.ptx-bar-note .pt-link.pt-close-link { flex: none; gap: 4px; height: var(--ctl-h); min-height: var(--ctl-h); padding: 0 9px;
   border: var(--bw) solid var(--line-2); border-radius: calc(7px * var(--round)); background: var(--bg);
   font-weight: var(--fw-medium); white-space: nowrap; text-decoration: none; }
 .ptx-bar-note .pt-link.pt-close-link:hover { background: var(--bg-2); border-color: var(--fg-4); color: var(--fg); }
@@ -171,7 +171,7 @@
 .ptx-chip:focus-visible .ptx-pill,
 .ptx-eye:focus-visible .ptx-ico-pill,
 .ptx-more:focus-visible .ptx-ico-pill { outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent); outline-offset: 1px; }
-.ptx-pill { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px 0 7px; border-radius: 999px;
+.ptx-pill { display: inline-flex; align-items: center; gap: 5px; height: var(--chip-compact-h); padding: 0 9px 0 7px; border-radius: 999px;
   background: color-mix(in srgb, var(--tc) var(--topic-pill-bg), var(--bg));
   color: color-mix(in srgb, var(--tc) var(--topic-pill-fg), var(--fg));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc) var(--topic-pill-border), transparent);
@@ -224,7 +224,7 @@
   border-color: color-mix(in srgb, var(--tc) var(--topic-pill-border-on), transparent);
   box-shadow: none;
 }
-.ptx-ico-pill { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 28px; padding: 0 5px; border-radius: 8px;
+.ptx-ico-pill { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: var(--chip-compact-h); padding: 0 5px; border-radius: 8px;
   font-size: var(--fs-small); color: var(--t-secondary); transition: background .12s, color .12s; }
 .ptx-eye .ico, .ptx-more .ico { width: 15px; height: 15px; }
 .ptx-eye:not(.off) .ico path { fill: color-mix(in srgb, currentColor 18%, transparent); }
@@ -247,9 +247,20 @@
 .ptx-bar-tally > span { white-space: nowrap; }
 .ptx-bar-tally > span:not(:first-child)::before { content: "·"; margin-inline-end: 6px; color: var(--t-meta); }
 .ptx-bar-tally .wait { color: var(--attn); font-weight: var(--fw-medium); }
-/* The full list over the chat, or one topic shown alone: the jump to the
-   whole chat's unread or bottom would cover it or point elsewhere. */
+/* The full list over the chat, or one topic shown alone: hide floating jump
+   and the right-side thread rail so they never overlap topic stats or checkmarks. */
 #super-composer:has(> #ptx-bar > :is(.ptx-bar-panel, .ptx-bar-note)) > #super-jump { display: none !important; }
+@media (pointer: coarse), (max-width: 760px) {
+  #v-duomu.ptx-panel-open > #collie-rail {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  #super-composer:has(> #ptx-bar > .ptx-bar-panel) {
+    position: relative;
+    z-index: 20;
+  }
+}
 @media (min-width: 761px) and (pointer: fine) {
   .ptx-bar-row.done-only, .ptx-bar-row.done-only .ptx-chips { min-height: var(--btn-h); }
   .ptx-bar-row.done-only :is(.ptx-chip, .ptx-eye, .ptx-more) { min-height: var(--btn-h); min-width: var(--btn-h); }
@@ -259,33 +270,30 @@
   #super-thread > .time-sep + .pt-seg { margin-top: 14px; }
   .ptx-bar-row { min-height: 44px; gap: 4px; }
   .ptx-chips { min-height: 44px; gap: 5px; padding-block: 0; margin-block: 0; }
-  .ptx-chip, .ptx-eye, .ptx-more { min-height: 44px; min-width: 44px; padding: 0; margin: 0; }
   .ptx-bar-note { min-height: 44px; margin: 0 2px 4px; gap: 4px 8px; }
-  .ptx-bar-note .pt-link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; margin: 0; }
+  .ptx-bar-note .pt-link { min-height: var(--ctl-h); min-width: 0; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; margin: 0; position: relative; }
+  .ptx-bar-note .pt-link:not(.pt-close-link)::after { content: ""; position: absolute; inset: -6px -4px; }
   .ptx-bar-panel { max-height: min(334px, calc(var(--vh, 100dvh) * .42), var(--composer-overlay-max, 42vh)); }
   .pt-row { min-height: 48px; padding: 8px 10px; }
-  .pt-row-act { opacity: 1; width: 44px; height: 44px; }
-  /* 30px visual pill, with a transparent ::before hit area expanded to 44px. */
-  .ptx-bar-note .pt-link.pt-close-link { height: 30px; min-height: 30px; min-width: 0; position: relative; }
-  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px 0; }
-  #run-view .fv-actions .pt-topic-state { height: 32px; min-height: 0; position: relative; }
+  .pt-row-act { opacity: 1; position: relative; z-index: 1; }
+  /* 32px visual pill, with a transparent ::before hit area expanded to 44px. */
+  .ptx-bar-note .pt-link.pt-close-link { height: var(--ctl-h); min-height: var(--ctl-h); min-width: 0; position: relative; }
+  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -6px 0; }
+  #run-view .fv-actions .pt-topic-state { height: var(--ctl-h); min-height: 0; position: relative; }
   #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px 0; }
 }
 /* Real 44x44px non-overlapping touch targets without negative vertical margins. */
 @media (pointer: coarse) {
   .ptx-bar-row { min-height: 44px; gap: 4px; }
   .ptx-chips { min-height: 44px; gap: 5px; padding-block: 0; margin-block: 0; }
-  .ptx-chip, .ptx-eye, .ptx-more { min-height: 44px; min-width: 44px; padding: 0; margin: 0; }
   .ptx-bar-note { min-height: 44px; margin: 0 2px 4px; gap: 4px 8px; }
-  .ptx-bar-note .pt-link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; margin: 0; }
+  .ptx-bar-note .pt-link { min-height: var(--ctl-h); min-width: 0; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; margin: 0; position: relative; }
+  .ptx-bar-note .pt-link:not(.pt-close-link)::after { content: ""; position: absolute; inset: -6px -4px; }
   .pt-row { min-height: 48px; padding: 8px 10px; }
-  .pt-row-act { opacity: 1; width: 44px; height: 44px; }
-  .ptx-bar-note .pt-link.pt-close-link { height: 30px; min-height: 30px; min-width: 0; position: relative; }
-  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px 0; }
-  #run-view .fv-actions .pt-topic-state { height: 32px; min-height: 0; position: relative; }
+  .pt-row-act { opacity: 1; position: relative; z-index: 1; }
+  .pt-row-act::after { content: ""; position: absolute; inset: -6px -3px; }
+  .ptx-bar-note .pt-link.pt-close-link { height: var(--ctl-h); min-height: var(--ctl-h); min-width: 0; position: relative; }
+  .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -6px 0; }
+  #run-view .fv-actions .pt-topic-state { height: var(--ctl-h); min-height: 0; position: relative; }
   #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px 0; }
-}
-
-@media (max-width: 760px), (pointer: coarse) {
-  #run-thread [data-topic-older] { min-height: 44px; }
 }

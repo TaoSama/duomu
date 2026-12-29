@@ -370,6 +370,24 @@
   font-size: var(--fs-meta);
   line-height: var(--lh-ui);
 }
+@media (max-width: 599.98px), (pointer: coarse) {
+  .mt-form, .mt-grid {
+    row-gap: 14px;
+  }
+  .mt-field {
+    position: relative;
+    padding-bottom: 8px;
+    margin-bottom: -8px;
+  }
+  .mt-field input,
+  .mt-field select,
+  .mt-field textarea,
+  .mt-inline-row input,
+  .mt-inline-row select,
+  .mt-chat-q {
+    font-size: var(--fs-lead);
+  }
+}
 .mt-field input,
 .mt-field select,
 .mt-inline-row input,

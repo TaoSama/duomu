@@ -65,7 +65,7 @@
     align-items: center;
     justify-content: center;
     min-width: 44px;
-    min-height: 44px;
+    min-height: var(--mob-nav-h);
     -webkit-touch-callout: none;
     border: 0;
     border-radius: calc(10px * var(--round));
@@ -224,15 +224,15 @@
     body.mob-5tab #v-duomu .d-meta > :is(#router-status, #router-apply, #router-queue, #router-ctx) { flex: none; white-space: nowrap; }
     body.mob-5tab #v-duomu .d-meta > #router-apply { order: 1; }
     body.mob-5tab #v-duomu > .d-head > .hdr-slots { flex: 0 1 168px; max-width: 32%; min-width: 88px; order: 0; padding-top: 0; border-top: 0; }
-    body.mob-5tab #v-duomu > .d-head > .hdr-slots :is(.hs-wrap, .hs-trigger) { height: 44px; min-height: 44px; margin-left: 0; padding: 0 6px; }
+    body.mob-5tab #v-duomu > .d-head > .hdr-slots :is(.hs-wrap, .hs-trigger) { height: var(--ctl-h); min-height: var(--ctl-h); margin-left: 0; padding: 0 6px; }
     body.mob-5tab #v-duomu .crew { padding-block: 2px; }
     body.mob-5tab #super-composer { padding-top: 1px; padding-bottom: 2px; }
     body.mob-5tab #super-composer .ptx-bar { margin-bottom: 0; }
-    body.mob-5tab #super-composer .pending-wrap { margin-bottom: 2px; }
+    body.mob-5tab #super-composer .pending-wrap { margin-bottom: 4px; }
     body.mob-5tab #super-composer .cbox { flex-direction: row; flex-wrap: wrap; align-items: center; }
     body.mob-5tab #super-composer .cbox > * { flex: 1 0 100%; min-width: 0; max-width: 100%; }
-    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock { flex: 0 1 auto; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 42%; padding: 0 0 0 4px; }
-    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock [data-prompt-button] { min-width: 44px; min-height: 44px; }
+    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock { flex: 0 1 auto; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 42%; padding: 6px 0 6px 4px; margin-block: -6px; }
+    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock [data-prompt-button] { min-width: var(--ctl-h); min-height: var(--ctl-h); }
     body.mob-5tab #super-composer .cbox > .composer-editor { flex: 1 1 55%; min-width: 0; }
     body.mob-5tab #super-composer .cbox > .composer-editor textarea { width: 100%; min-height: 44px; max-height: calc(var(--vh, 100dvh) * .22); padding: 10px 12px 4px; }
     body.mob-5tab #super-composer .cbox > .cbar { padding: 0 6px 0; }
@@ -320,8 +320,8 @@
   body.mob-5tab.show-main.mob-drawer-open .side-head .icon-btn,
   body.mob-5tab.show-main.mob-drawer-open .side-search-row > .icon-btn {
     position: relative;
-    width: 32px;
-    height: 32px;
+    width: var(--icon-btn-h);
+    height: var(--icon-btn-h);
     border-radius: calc(8px * var(--round));
   }
   body.mob-5tab.show-main.mob-drawer-open .side-head .icon-btn::after,
@@ -332,11 +332,12 @@
   }
   body.mob-5tab.show-main.mob-drawer-open .side-search-row {
     gap: 4px;
+    margin-bottom: 6px;
   }
   body.mob-5tab.show-main.mob-drawer-open .side-search-clear {
     position: relative;
-    width: 28px;
-    height: 28px;
+    width: var(--chip-compact-h);
+    height: var(--chip-compact-h);
   }
   body.mob-5tab.show-main.mob-drawer-open .side-search-clear::after {
     content: "";
@@ -385,8 +386,8 @@
   }
   body.mob-5tab.show-main.mob-drawer-open .proj-act-btn {
     position: relative;
-    width: 32px;
-    height: 32px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     border-radius: calc(8px * var(--round));
   }
   body.mob-5tab.show-main.mob-drawer-open .proj-act-btn::after {
@@ -458,10 +459,6 @@
   #v-tasks .task-panel .tp-pin-hint,
   #v-tasks .task-panel .tp-dock-handle {
     display: none;
-  }
-
-  #v-tasks .task-panel [data-task-tab] {
-    min-height: 44px;
   }
 
   /* Ensure touch inputs stay >= 16px so iOS Safari never auto-zooms on focus */

@@ -424,8 +424,9 @@ test("batch 6 #34: workbench overview and empty-state Add Module buttons use wb-
   const matches = [...js.matchAll(/class="btn(?:\s+small)?\s+wb-add"\s+data-wb-add-module/g)];
   assert.equal(matches.length, 2, "both Add Module buttons in workbench-collage.js must use wb-add");
   assert.doesNotMatch(css, /,\s*\.wb-add\.btn\s*\{\s*min-width:\s*44px;\s*min-height:\s*44px;\s*\}/,
-    "mobile 44px rule must stay scoped to .wb-manage .wb-add.btn, not global .wb-add.btn");
-  assert.match(css, /\.wb-manage \.wb-add\.btn \{ min-width: 44px; min-height: 44px; \}/);
+    "mobile 44px rule must never enlarge .wb-add.btn visible height to 44px");
+  assert.doesNotMatch(css, /\.wb-manage \.wb-add\.btn\s*\{[^}]*min-height:\s*44px/,
+    "mobile workbench Add Module buttons stay compact 32px with transparent ::after hit area");
 });
 
 test("batch 6 #35: desktop settings header keeps min-height 68px across tab switches", () => {

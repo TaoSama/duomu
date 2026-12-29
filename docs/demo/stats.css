@@ -1,7 +1,7 @@
 /* ─── Unified Stats Tab (设备 → 统计) & Computers Today Token Summary ─── */
 
 .d-return-btn {
-  display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 10px;
+  display: inline-flex; align-items: center; gap: 4px; height: var(--ctl-h); padding: 0 10px;
   border: var(--bw) solid var(--line-2); border-radius: var(--btn-radius);
   background: var(--bg); color: var(--t-secondary); font-size: var(--fs-small); white-space: nowrap;
   cursor: pointer; flex: none;
@@ -378,7 +378,7 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
 
 /* ─── Mobile breakpoint (matches Duomu: docs/pitfall/mobile.md) ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .d-return-btn { min-height: 44px; padding: 0 12px; }
+  .d-return-btn { padding: 0 12px; }
   .mc-tok-summary { min-height: 56px; padding: 10px 12px; gap: 10px; }
   .mc-tok-sub { white-space: normal; line-height: 1.35; }
 
@@ -407,11 +407,12 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
     width: 100%;
     margin-top: 2px;
   }
-  .st-sec-head:has(.seg) .tu-info-btn { margin-left: -8px; }
+  .st-sec-head:has(.seg) .tu-info-btn { margin-left: -4px; }
   .tu-info-btn {
-    min-height: 44px; min-width: 44px; padding: 0 8px; margin-block: -6px;
+    position: relative; padding: 0 6px;
     justify-content: center;
   }
+  .tu-info-btn::after { content: ""; position: absolute; inset: -13px -4px; }
   .tu-formula-box { margin: 0 0 6px; padding: 10px 12px; }
 
   .tu-hero { padding: 14px 14px 12px; }
@@ -436,15 +437,15 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   .tu-pane + .tu-pane { border-left: 0; border-top: var(--bw) solid var(--line); }
 
   .tu-panel-bar { gap: 6px 8px; margin-bottom: 10px; }
-  .st-page .seg { height: 38px; padding: 2px; }
+  .st-page .seg { height: var(--seg-h); padding: 2px; }
   .st-page .seg button {
     position: relative;
-    height: 34px; min-height: 34px;
+    height: var(--seg-item-h);
     padding: 0 9px;
     font-size: var(--fs-small);
     justify-content: center;
   }
-  .st-page .seg button::after { content: ""; position: absolute; inset: -5px 0; }
+  .st-page .seg button::after { content: ""; position: absolute; inset: -8px 0; }
 
   .tu-cat-bar { height: 6px; margin-bottom: 10px; }
   .tu-group-h { padding: 8px 6px 4px; }
@@ -470,7 +471,8 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 4px 12px;
   }
-  .tu-more-btn { min-height: 44px; padding: 0 6px; display: inline-flex; align-items: center; }
+  .tu-more-btn { padding: 0 6px; display: inline-flex; align-items: center; position: relative; }
+  .tu-more-btn::after { content: ""; position: absolute; inset: -6px 0; }
 
   .tu-mchart { margin-bottom: 10px; padding: 8px 8px 4px; }
 
@@ -482,9 +484,10 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   .tu-hm-foot { font-size: var(--fs-small); }
   .tu-hm-note { font-size: var(--fs-small); line-height: 1.5; }
   .tu-hm-picker { display: grid; margin-top: 10px; padding-top: 10px; }
-  .tu-hm-pick-row { grid-template-columns: 44px minmax(0, 1fr) 44px; }
-  .tu-hm-step { width: 44px; height: 44px; }
-  .tu-hm-select, .tu-hm-pick-row .pick { height: 44px; min-height: 44px; }
+  .tu-hm-pick-row { grid-template-columns: var(--icon-btn-h) minmax(0, 1fr) var(--icon-btn-h); }
+  .tu-hm-step { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
+  .tu-hm-step::after { content: ""; position: absolute; inset: -6px -4px; }
+  .tu-hm-select, .tu-hm-pick-row .pick { height: var(--input-h); }
 
   .att-lead {
     display: grid;
@@ -509,13 +512,15 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
 }
 
 @media (pointer: coarse) {
-  .tu-info-btn, .tu-row-btn, .tu-more-btn, .d-return-btn, .mc-tok-summary, .att-foot-link { min-height: 44px; }
-  .st-page .seg button { position: relative; }
-  .st-page .seg button::after { content: ""; position: absolute; inset: -5px 0; }
+  .tu-row-btn, .mc-tok-summary { min-height: 44px; }
+  .tu-info-btn, .tu-more-btn, .att-foot-link { position: relative; }
+  .tu-info-btn::after { content: ""; position: absolute; inset: -13px -4px; }
+  .tu-more-btn::after, .att-foot-link::after { content: ""; position: absolute; inset: -6px 0; }
   .tu-chart-tap { min-height: 44px; }
   .tu-hm-picker { display: grid; }
-  .tu-hm-pick-row { grid-template-columns: 44px minmax(0, 1fr) 44px; }
-  .tu-hm-step { width: 44px; height: 44px; }
-  .tu-hm-select, .tu-hm-pick-row .pick { height: 44px; min-height: 44px; }
+  .tu-hm-pick-row { grid-template-columns: var(--icon-btn-h) minmax(0, 1fr) var(--icon-btn-h); }
+  .tu-hm-step { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
+  .tu-hm-step::after { content: ""; position: absolute; inset: -6px -4px; }
+  .tu-hm-select, .tu-hm-pick-row .pick { height: var(--input-h); }
 }
 .st-page .skel-err b { display: block; }

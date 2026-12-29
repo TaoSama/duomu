@@ -81,6 +81,5 @@
 }
 @media (max-width: 599.98px), (pointer: coarse) {
   .sh-it button::after { content: ""; position: absolute; top: 0; right: 0; width: 44px; height: 44px; }
-  .sh-go { height: 44px; padding: 0 18px; }
 }
 @media (prefers-reduced-motion: reduce) { .sheet.share-sheet, .file.sh-new { animation: none; } }

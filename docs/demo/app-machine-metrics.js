@@ -455,8 +455,8 @@ duomuApp.register(function* (shared) {
           <button class="btn small danger" data-del-hub="${(0, shared.esc)(h.key)}" data-name="${(0, shared.esc)(h.name)}">${globalThis.DuomuI18n?.t("dev.delDevOk") ?? "移除"}</button></li>`; }).join("")}
         </ul>
         <form id="add-hub" class="hub-add">
-          <input name="link" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("dev.addHubLinkPh") ?? "粘贴那个 hub「设备 → 连接」里手机的链接")}">
-          <input name="name" autocomplete="off" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("dev.addHubNamePh") ?? "叫它什么（可选）")}">
+          <label class="input-hit"><input name="link" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("dev.addHubLinkPh") ?? "粘贴那个 hub「设备 → 连接」里手机的链接")}"></label>
+          <label class="input-hit"><input name="name" autocomplete="off" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("dev.addHubNamePh") ?? "叫它什么（可选）")}"></label>
           <button class="btn primary small">${globalThis.DuomuI18n?.t("dev.add") ?? "添加"}</button>
         </form>
         <p class="pair-hint muted">${globalThis.DuomuI18n?.t("dev.hubMinVer") ?? "那个 hub 也要是 v0.2.4 以后的版本。"}</p>

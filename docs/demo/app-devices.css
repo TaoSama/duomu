@@ -84,53 +84,53 @@
 .mc-tg svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: calc(1.8 * var(--stroke)); transition: transform .15s; }
 .mc-tg[aria-expanded="true"] svg { transform: rotate(90deg); }
 
-/* ─── phones: finger-sized controls ───
-   Primary controls get a 44px hit area; small type is raised to 12px. */
+/* ─── phones: finger-sized touch hit areas without enlarging visible control boxes ─── */
 @media (pointer: coarse) {
   .login { bottom: auto; height: var(--vh); transform: translateY(var(--vtop, 0px)); }
   .login-card input { font-size: var(--fs-lead); }
-  .login-card input, .login-card .btn { height: 44px; }
-  .side-head .icon-btn, .side-foot .icon-btn { width: 44px; height: 44px; }
   .foot-status { min-height: 44px; }
   .group > :is(summary, .group-label) { padding-block: 8px; }
   .group h2, .group > :is(summary, .group-label), .count-pill, .item .name .by-duomu { font-size: var(--fs-small); }
   /* Long-press on the Duomu nav row must not trigger the system callout or text selection. */
   #nav-duomu { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-  .sheet-head .icon-btn { width: 44px; height: 44px; margin-right: -8px; }
-  .sheet-foot .btn { height: 44px; padding: 0 20px; }
+  .sheet-head .icon-btn { --hit-inset-x: -4px; }
+  .sheet-foot .btn { padding: 0 20px; }
   .dirs li { padding: 11px 10px; }
   .recent button { padding: 7px 12px; }
-  .d-head .icon-btn { width: 40px; height: 40px; }
-  .d-head .back { margin-left: -10px; }
-  /* Small round buttons in the input bar keep their look; the hit area grows. */
-  .send, .cbar .icon-btn, .fv-head .icon-btn { position: relative; }
-  .send::after, .cbar .icon-btn::after, .fv-head .icon-btn::after { content: ""; position: absolute; inset: -6px; }
-  .seg { height: 40px; }
-  .seg button { height: 36px; }
-  .pick.chip { height: 34px; }
-  .crew .chip { min-height: 44px; }
+  .d-head .back { margin-left: -4px; }
+  /* Small round buttons in the input bar keep their 32px look; the invisible hit area grows. */
+  .send { position: relative; }
+  .send::after { content: ""; position: absolute; inset: -6px; }
+  .cbar .icon-btn, .fv-head .icon-btn { --hit-inset-x: -4px; }
+  .crew .chip { position: relative; min-height: var(--chip-h); }
+  .crew .chip::after { content: ""; position: absolute; inset: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
   .menu button { padding: 12px; }
   .menu .foot-menu-item { min-height: 44px; padding: 10px 12px; }
-  .ask-keys button { height: 40px; }
-  .ask-head a, .ask-head button { padding: 10px 6px; margin: -10px -6px; }
+  .ask-keys button { position: relative; }
+  .ask-keys button::after { content: ""; position: absolute; inset: -6px 0; }
+  .ask-head a, .ask-head button { position: relative; display: inline-flex; align-items: center; height: var(--ctl-h); padding: 0 6px; margin: 0 -6px; }
+  .ask-head a::after, .ask-head button::after { content: ""; position: absolute; inset: -6px 0; }
   .kind, .chip .k { font-size: var(--fs-small); }
   .tag, .group h2 .tag, .meta .tag, .row .tag, #v-ext .d-name .tag { font-size: var(--fs-tiny); }
   .mem-edit textarea { font-size: var(--fs-lead); min-height: min(360px, calc(var(--vh) - 260px)); }
-  .mc-tg { min-height: 44px; padding: 0 4px; }
+  .mc-tg { position: relative; padding: 0 4px; }
+  .mc-tg::after { content: ""; position: absolute; inset: -13px -4px; }
   .switch::before { content: ""; position: absolute; inset: -11px -3px; }
-  .tabs button { height: 40px; }
+  .tabs button { position: relative; }
+  .tabs button::after { content: ""; position: absolute; inset: -6px 0; }
   .pref .seg button { min-width: 44px; justify-content: center; }
   .toolrun > summary { padding-block: 8px; }
   .turn > summary { padding-block: 10px; }
   .choice .n { font-size: var(--fs-small); }
   .set-adv > summary { padding: 12px 0; }
   .keys { gap: 4px; }
-  .keys button { min-width: 44px; height: 40px; font-size: var(--fs-meta); }
+  .keys button { position: relative; min-width: 38px; font-size: var(--fs-meta); }
+  .keys button::after { content: ""; position: absolute; inset: -6px -2px; }
   /* With the keyboard up the home indicator is hidden; drop its padding. */
   .kb-open .composer, .kb-open .detail:not(.chat-mode) .composer, .kb-open #v-ext .composer, .kb-open .viewer[data-mode="screen"] ~ .keys { padding-bottom: 8px; }
 }
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .side-head .icon-btn, .side-foot .icon-btn { position: relative; width: 32px; height: 32px; }
+  .side-head .icon-btn, .side-foot .icon-btn { position: relative; width: var(--icon-btn-h); height: var(--icon-btn-h); }
   .side-head .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
   .side-foot .icon-btn::after { content: ""; position: absolute; inset: -6px -4px; }
 }

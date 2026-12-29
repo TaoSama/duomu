@@ -354,31 +354,41 @@ test("foldable (720px) stays floating sheet while mobile (390px) uses bottom she
     await page.waitForSelector("dialog.worker-diff[open]");
 
     const check = await page.evaluate(() => {
+      const hitOf = (el) => {
+        const r = el.getBoundingClientRect();
+        const af = getComputedStyle(el, "::after");
+        const hasAf = af.content && af.content !== "none" && af.position === "absolute";
+        return {
+          w: Math.round(r.width), h: Math.round(r.height),
+          hitW: Math.round(Math.max(r.width, hasAf ? (parseFloat(af.width) || 0) : 0)),
+          hitH: Math.round(Math.max(r.height, hasAf ? (parseFloat(af.height) || 0) : 0)),
+        };
+      };
       const dlg = document.querySelector("dialog.worker-diff[open]");
       const acc = dlg.querySelector(".worker-diff-accordion");
       acc.scrollTop = 220;
       const head = dlg.querySelector('[data-diff-toggle="0"]');
-      const close = dlg.querySelector('[data-diff-action="close"]');
-      const toggle = dlg.querySelector('[data-diff-action="toggle-all"]');
-      const qbtn = dlg.querySelector('[data-diff-action="quote-snippet"]');
+      const close = hitOf(dlg.querySelector('[data-diff-action="close"]'));
+      const toggle = hitOf(dlg.querySelector('[data-diff-action="toggle-all"]'));
+      const qbtn = hitOf(dlg.querySelector('[data-diff-action="quote-snippet"]'));
       return {
         dlgRect: dlg.getBoundingClientRect().toJSON(),
         docOverflow: document.documentElement.scrollWidth - window.innerWidth,
         dlgOverflow: dlg.scrollWidth - dlg.clientWidth,
-        closeH: Math.round(close.getBoundingClientRect().height),
-        closeW: Math.round(close.getBoundingClientRect().width),
-        toggleH: Math.round(toggle.getBoundingClientRect().height),
+        closeH: close.h, closeW: close.w, closeHitW: close.hitW, closeHitH: close.hitH,
+        toggleH: toggle.h, toggleHitH: toggle.hitH,
         headH: Math.round(head.getBoundingClientRect().height),
-        qbtnH: Math.round(qbtn.getBoundingClientRect().height),
+        qbtnH: qbtn.h, qbtnHitH: qbtn.hitH,
         stickyDelta: Math.abs(head.getBoundingClientRect().top - acc.getBoundingClientRect().top),
       };
     });
     assert.ok(check.docOverflow <= 1, `${vp.name} docOverflow=${check.docOverflow}`);
     assert.ok(check.dlgOverflow <= 1, `${vp.name} dlgOverflow=${check.dlgOverflow}`);
-    assert.ok(check.closeH >= 44 && check.closeW >= 44, `${vp.name} close=${check.closeW}x${check.closeH}`);
-    assert.ok(check.toggleH >= 44, `${vp.name} toggleH=${check.toggleH}`);
+    assert.ok(check.closeH <= 34 && check.closeW <= 34 && check.closeHitH >= 44 && check.closeHitW >= 44,
+      `${vp.name} close=${check.closeW}x${check.closeH} hit=${check.closeHitW}x${check.closeHitH}`);
+    assert.ok(check.toggleH <= 34 && check.toggleHitH >= 44, `${vp.name} toggleH=${check.toggleH}/${check.toggleHitH}`);
     assert.ok(check.headH >= 44, `${vp.name} headH=${check.headH}`);
-    assert.ok(check.qbtnH >= 44, `${vp.name} qbtnH=${check.qbtnH}`);
+    assert.ok(check.qbtnH <= 34 && check.qbtnHitH >= 44, `${vp.name} qbtnH=${check.qbtnH}/${check.qbtnHitH}`);
     assert.ok(check.stickyDelta <= 2, `${vp.name} stickyDelta=${check.stickyDelta}`);
     if (vp.bottomSheet) {
       assert.ok(Math.abs(check.dlgRect.width - vp.width) <= 2, `${vp.name} expected full-width sheet, got ${check.dlgRect.width}`);

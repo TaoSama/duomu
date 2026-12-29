@@ -133,13 +133,12 @@
 .mem-cite-sheet .mem-cite-pop-path { margin-bottom: 10px; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
-  .mem-cite { min-height: 28px; padding: 2px 9px; font-size: var(--fs-small); }
-  /* Inset starts inside the 1px border, leaving 8px outward on each side (>=44px hit box). */
-  .mem-cite::after { content: ""; position: absolute; inset: -9px 0; }
-  .mem-cite-pop-link { min-height: 44px; padding: 0 10px; }
-  .mem-cite-sheet .mem-cite-pop-foot .btn { min-height: 44px; padding-inline: 14px; }
+  .mem-cite { min-height: var(--chip-compact-h); padding: 2px 9px; font-size: var(--fs-small); }
+  /* Inset starts inside the 1px border, expanding symmetrically to >=44px real hit height. */
+  .mem-cite::after { content: ""; position: absolute; inset: -12px 0; }
+  .mem-cite-pop-link { position: relative; min-height: var(--ctl-h); padding: 0 10px; }
+  .mem-cite-pop-link::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
   .mem-cite-sheet .sheet-handle { display: block; }
-  .mem-cite-sheet .sheet-head .icon-btn { width: 44px; height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

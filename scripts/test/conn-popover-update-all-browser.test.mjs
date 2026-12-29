@@ -346,10 +346,24 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
     assert.equal(audit.hasUpdateBtn, true);
     assert.equal(audit.statusClipped, false, `footer status clipped at ${vp.width}x${vp.height}: ${audit.footText}`);
     if (vp.mobile) {
-      // R2 P1-6: touch/foldable .btn.small ("健康检查"/"演练切主") and .btn.compact ("全部更新") must be >=44px
-      const btnHeights = await page.evaluate(() =>
-        [...document.querySelectorAll("#ha-pop button.btn")].map((b) => Math.round(b.getBoundingClientRect().height)));
-      assert.ok(btnHeights.length >= 3 && btnHeights.every((h) => h >= 44), `mobile/foldable buttons >=44px at ${vp.width}px: ${btnHeights}`);
+      // Unified mobile control spec: visible height ~32px, real elementFromPoint hit height >=44px
+      const btnMetrics = await page.evaluate(() => {
+        const vw = window.innerWidth, vh = window.innerHeight;
+        return [...document.querySelectorAll("#ha-pop button.btn")].map((b) => {
+          const r = b.getBoundingClientRect();
+          const cx = Math.min(vw - 1, Math.max(0, Math.round((r.left + r.right) / 2)));
+          const owns = (y) => {
+            if (y < 0 || y >= vh) return false;
+            const h = document.elementFromPoint(cx, y);
+            return Boolean(h && (h === b || b.contains(h)));
+          };
+          let top = r.top, bot = r.bottom;
+          for (let dy = 1; dy <= 16; dy++) { if (owns(r.top - dy)) top = r.top - dy; else break; }
+          for (let dy = 1; dy <= 16; dy++) { if (owns(r.bottom + dy)) bot = r.bottom + dy; else break; }
+          return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
+        });
+      });
+      assert.ok(btnMetrics.length >= 3 && btnMetrics.every((m) => m.visH <= 34 && m.hitH >= 43), `mobile/foldable buttons compact (~32px) with >=44px hit at ${vp.width}px: ${JSON.stringify(btnMetrics)}`);
     }
   }
 });
@@ -363,10 +377,24 @@ test("R2 P1-1 & P2: Primary Hub failure stops queue cleanly, inline Hub retry au
   await page.locator("#update-note").click();
   await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
 
-  // R2 P1-6 on 390px: verify Health check / Drill failover / Update all are >=44px
-  const mobileBtnH = await page.evaluate(() =>
-    [...document.querySelectorAll("#ha-pop button.btn")].map((b) => Math.round(b.getBoundingClientRect().height)));
-  assert.ok(mobileBtnH.length >= 3 && mobileBtnH.every((h) => h >= 44), `390px popover buttons >=44px: ${mobileBtnH}`);
+  // Unified mobile control spec on 390px: compact ~32px visible box + >=44px real hit height
+  const mobileBtnM = await page.evaluate(() => {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    return [...document.querySelectorAll("#ha-pop button.btn")].map((b) => {
+      const r = b.getBoundingClientRect();
+      const cx = Math.min(vw - 1, Math.max(0, Math.round((r.left + r.right) / 2)));
+      const owns = (y) => {
+        if (y < 0 || y >= vh) return false;
+        const h = document.elementFromPoint(cx, y);
+        return Boolean(h && (h === b || b.contains(h)));
+      };
+      let top = r.top, bot = r.bottom;
+      for (let dy = 1; dy <= 16; dy++) { if (owns(r.top - dy)) top = r.top - dy; else break; }
+      for (let dy = 1; dy <= 16; dy++) { if (owns(r.bottom + dy)) bot = r.bottom + dy; else break; }
+      return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
+    });
+  });
+  assert.ok(mobileBtnM.length >= 3 && mobileBtnM.every((m) => m.visH <= 34 && m.hitH >= 43), `390px popover buttons compact (~32px) with >=44px hit: ${JSON.stringify(mobileBtnM)}`);
 
   // Start Update All -> Primary Hub fails first
   await page.locator('#ha-pop [data-ha-act="update-all"]').click();

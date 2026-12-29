@@ -346,29 +346,43 @@ test("mobile 390 touch: long-press first tap opens urgent sheet immediately, >=4
 
   // Verify mobile >=44px touch targets AND outer container alignment (P1-6)
   const touchMetrics = await sheet.evaluate((d) => {
+    const hitH = (el) => {
+      const r = el.getBoundingClientRect();
+      const af = getComputedStyle(el, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return Math.round(Math.max(r.height, ah));
+    };
     const seg = d.querySelector(".lark-urgent-type").getBoundingClientRect();
-    const segBtn = d.querySelector(".lark-urgent-type button").getBoundingClientRect();
+    const segBtnEl = d.querySelector(".lark-urgent-type button");
+    const segBtn = segBtnEl.getBoundingClientRect();
     const search = d.querySelector(".lark-urgent-search").getBoundingClientRect();
-    const searchInput = d.querySelector(".lark-urgent-search input").getBoundingClientRect();
+    const searchInputEl = d.querySelector(".lark-urgent-search input");
+    const searchInput = searchInputEl.getBoundingClientRect();
     const row = d.querySelector("label.urgent-row").getBoundingClientRect();
-    const submit = d.querySelector("[data-lark-urgent-confirm]").getBoundingClientRect();
+    const submitEl = d.querySelector("[data-lark-urgent-confirm]");
+    const submit = submitEl.getBoundingClientRect();
     return {
       segOuter: Math.round(seg.height),
       segBtn: Math.round(segBtn.height),
+      segBtnHitH: hitH(segBtnEl),
       segFits: segBtn.bottom <= seg.bottom + 1,
       search: Math.round(search.height),
       searchInput: Math.round(searchInput.height),
+      searchInputFS: parseFloat(getComputedStyle(searchInputEl).fontSize),
       row: Math.round(row.height),
       submit: Math.round(submit.height),
+      submitHitH: hitH(submitEl),
     };
   });
-  assert.ok(touchMetrics.segOuter >= 44, `mobile seg outer height=${touchMetrics.segOuter}`);
-  assert.ok(touchMetrics.segBtn >= 44, `mobile seg button height=${touchMetrics.segBtn}`);
+  assert.ok(touchMetrics.segOuter >= 30 && touchMetrics.segOuter <= 34, `mobile seg outer compact 32px, got ${touchMetrics.segOuter}`);
+  assert.ok(touchMetrics.segBtn >= 26 && touchMetrics.segBtn <= 30 && touchMetrics.segBtnHitH >= 44,
+    `mobile seg button compact + >=44px hit: ${touchMetrics.segBtn}/${touchMetrics.segBtnHitH}`);
   assert.equal(touchMetrics.segFits, true, "mobile seg buttons must fit inside outer .seg container");
-  assert.ok(touchMetrics.search >= 44, `mobile search height=${touchMetrics.search}`);
-  assert.ok(touchMetrics.searchInput >= 44, `mobile search input height=${touchMetrics.searchInput}`);
+  assert.ok(touchMetrics.search >= 31 && touchMetrics.search <= 34, `mobile search compact 32px, got ${touchMetrics.search}`);
+  assert.ok(touchMetrics.searchInputFS >= 16, `mobile search input font-size >= 16px, got ${touchMetrics.searchInputFS}`);
   assert.ok(touchMetrics.row >= 44, `mobile row height=${touchMetrics.row}`);
-  assert.ok(touchMetrics.submit >= 44, `mobile submit height=${touchMetrics.submit}`);
+  assert.ok(touchMetrics.submit >= 31 && touchMetrics.submit <= 36 && touchMetrics.submitHitH >= 44,
+    `mobile submit compact + >=44px hit: ${touchMetrics.submit}/${touchMetrics.submitHitH}`);
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   assert.equal(overflow, false, "mobile 390 must have zero horizontal overflow");
@@ -389,10 +403,17 @@ test("mobile 390 touch: long-press first tap opens urgent sheet immediately, >=4
   await remBtn.waitFor({ state: "visible" });
   const remHit = await remBtn.evaluate((el) => {
     const r = el.getBoundingClientRect();
+    const af = getComputedStyle(el, "::after");
+    const hasAf = af.content && af.content !== "none" && af.position === "absolute";
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    return { w: Math.round(r.width), h: Math.round(r.height), hitOk: el === hit || el.contains(hit) };
+    return {
+      w: Math.round(r.width), h: Math.round(r.height),
+      hitW: Math.round(Math.max(r.width, hasAf ? (parseFloat(af.width) || 0) : 0)),
+      hitH: Math.round(Math.max(r.height, hasAf ? (parseFloat(af.height) || 0) : 0)),
+      hitOk: el === hit || el.contains(hit),
+    };
   });
-  assert.ok(remHit.w >= 44 && remHit.h >= 44, `mobile remove-mention size=${remHit.w}x${remHit.h}`);
+  assert.ok(remHit.hitW >= 44 && remHit.hitH >= 44, `mobile remove-mention hit=${remHit.hitW}x${remHit.hitH} (vis=${remHit.w}x${remHit.h})`);
   assert.equal(remHit.hitOk, true, "mobile remove-mention button must pass elementFromPoint hit test");
   assert.deepEqual(lightMob.errors, []);
 });

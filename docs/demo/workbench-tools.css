@@ -171,10 +171,10 @@
   .wb-assistant[open] { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
   .wb-assistant-composer { padding-inline-end: 0; }
   #wb-assistant-send:hover:not(:focus-visible) { background: transparent; }
-  .wb-assistant-composer textarea { font-size: max(16px, var(--fs-body)); }
 }
 @media (max-width: 599.98px), (pointer: coarse) {
+  .wb-assistant-composer textarea { font-size: max(16px, var(--fs-body)); }
   .wb-snooze .wb-item { min-height: 44px; }
-  .wb-assistant :is(.icon-btn, .wb-assistant-suggestions button, .btn.small) { min-height: 44px; }
-  .wb-assistant .icon-btn { min-width: 44px; }
+  .wb-assistant-suggestions button { position: relative; }
+  .wb-assistant-suggestions button::after { content: ""; position: absolute; inset: -6px 0; }
 }

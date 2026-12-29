@@ -71,10 +71,7 @@
   #v-wb.wb-messages-open.inbox-detail-open :is(.wb-head, .wb-tabs, .wb-messages-overview, .inbox-help-bar) { display: none; }
   #v-wb.wb-messages-open.inbox-detail-open .wb-messages-page > .auto-body { padding: 0; }
   .wb-messages-head { padding: 0 12px; }
-  .wb-messages-toolbar > .icon-btn, .wb-messages-tools > [data-menu] { min-width: 44px; min-height: 44px; }
   .wb-messages-menu { max-height: 65dvh; }
   .wb-messages-menu button { min-height: 44px; }
-  .wb-messages-search-panel .inbox-search-clr, .wb-messages-page .inbox-help-bar .icon-btn { min-width: 44px; min-height: 44px; }
-  .wb-messages-more .btn { min-height: 44px; min-width: 44px; }
   .wb-messages-page .inbox-split { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 }

@@ -69,7 +69,8 @@
     inset: auto 0 0; width: 100%; max-width: none; max-height: min(calc(var(--vh) - 48px), 84dvh);
     border-radius: calc(18px * var(--round)) calc(18px * var(--round)) 0 0; padding-bottom: env(safe-area-inset-bottom);
   }
-  .inbox-profile .icon-btn, .inbox-profile .profile-link, .profile-actions .btn { min-width: 44px; min-height: 44px; }
+  .inbox-profile .profile-link { position: relative; }
+  .inbox-profile .profile-link::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
   .profile-field { min-height: 44px; padding-block: 0; }
   .profile-trigger::after { content: ""; position: absolute; inset: 50% auto auto 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
   .conv-msg.head:has(> .profile-trigger) { padding-top: 18px; }

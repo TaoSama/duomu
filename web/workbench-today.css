@@ -234,7 +234,8 @@
   .wb-agenda-page { max-width: none; padding: 6px 20px 28px; }
   .wb-agenda-head { align-items: center; }
   .wb-agenda-head h1 { font-size: 24px; }
-  .wb-agenda-search { display: inline-grid; width: 44px; height: 44px; }
+  .wb-agenda-search { display: inline-grid; width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
+  .wb-agenda-search::after { content: ""; position: absolute; inset: -6px; }
   .wb-agenda-sub { margin-bottom: 18px; }
   .wb-agenda-mobile-days {
     position: sticky;
@@ -248,12 +249,14 @@
     backdrop-filter: blur(12px);
   }
   .wb-agenda-mobile-days button {
-    min-height: 40px;
+    height: var(--ctl-h);
     min-width: 44px;
-    padding: 0 14px;
+    padding: 0 12px;
     border-radius: 15px;
     font-size: 14px;
+    position: relative;
   }
+  .wb-agenda-mobile-days button::after { content: ""; position: absolute; inset: -6px 0; }
   .wb-agenda-mobile-days button[aria-pressed="true"] { font-weight: 600; }
   .wb-agenda-mobile-glance {
     display: grid;
@@ -302,8 +305,10 @@
   .wb-agenda-mobile-glance .is-module-summary[role="button"] { cursor: pointer; }
   .wb-agenda-mobile-glance .wb-agenda-reading > :last-child.muted { color: var(--t-meta); font-weight: var(--fw-normal); }
   .wb-agenda-task-results { scroll-margin-top: 56px; }
-  .wb-completed-back { min-height: 44px; }
-  .wb-agenda-capture { height: 46px; margin-bottom: 28px; }
+  .wb-completed-back { position: relative; }
+  .wb-completed-back::after { content: ""; position: absolute; inset: -6px 0; }
+  .wb-agenda-capture { position: relative; height: var(--input-h); margin-bottom: 24px; }
+  .wb-agenda-capture::after { content: ""; position: absolute; inset: calc((var(--input-h) - var(--hit-min)) / 2) 0; }
   .wb-agenda-brief p {
     display: -webkit-box;
     overflow: hidden;
@@ -316,12 +321,14 @@
   .wb-agenda-brief [data-wb-agenda-brief] {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
-    min-width: 44px;
+    height: var(--ctl-h);
+    position: relative;
     color: var(--wb-timeline-ink);
     font-size: 12.5px;
   }
-  .wb-agenda-section button { min-height: 44px; margin-block: -12px; }
+  .wb-agenda-brief [data-wb-agenda-brief]::after { content: ""; position: absolute; inset: -6px 0; }
+  .wb-agenda-section button { position: relative; }
+  .wb-agenda-section button::after { content: ""; position: absolute; inset: -6px 0; }
   .wb-agenda-row, .wb-agenda-now { grid-template-columns: 44px 20px minmax(0, 1fr); column-gap: 6px; }
   .wb-agenda-row-body { padding: 10px 8px 12px; margin-left: -8px; }
   .wb-agenda-row time { padding-top: 12px; }

@@ -72,7 +72,8 @@
 .lark-receipt-columns p { color: var(--t-meta); font-size: var(--fs-meta); }
 
 @media (pointer: coarse) {
-  .lark-group-receipt.lark-message-receipt { width: 44px; height: 44px; }
+  .lark-group-receipt.lark-message-receipt { position: relative; }
+  .lark-group-receipt.lark-message-receipt::after { content: ""; position: absolute; inset: -6px -2px 0 -2px; }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .lark-receipt-panel.lark-inbox-menu {
@@ -81,7 +82,6 @@
     margin-bottom: max(0px, calc(100dvh - var(--vh, 100dvh) - var(--vtop, 0px)));
     padding: 8px max(12px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   }
-  .lark-receipt-panel .icon-btn { min-width: 44px; min-height: 44px; }
   .lark-receipt-columns li { min-height: 36px; }
   .lark-receipt-columns ul { max-height: min(324px, calc(var(--vh, 100dvh) * .72 - 123px)); }
 }

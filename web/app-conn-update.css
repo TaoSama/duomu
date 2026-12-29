@@ -164,8 +164,8 @@ button.update-note.is-done {
 
 /* ─── Popover desktop compact buttons (preserve standard .btn.small 32px desktop / 44px touch) ─── */
 .ha-pop .btn.compact {
-  height: 32px;
-  min-height: 32px;
+  height: var(--ctl-h);
+  min-height: var(--ctl-h);
   padding: 0 10px;
   font-size: var(--fs-small);
 }
@@ -318,24 +318,24 @@ html[lang="en"] .ha-pop-hub-r {
 .ha-pop-foot-msg.ok { color: var(--ok); }
 .ha-pop-foot-msg.err { color: var(--danger); }
 
-/* ─── Mobile & coarse pointer touch targets (>=44px, strictly inside touch queries) ─── */
+/* ─── Mobile & coarse pointer: compact 32px visible box + 44px transparent ::after hit ─── */
 @media (pointer: coarse) {
   .ha-pop .btn.compact,
   .ha-pop .btn.xs {
-    min-height: 44px;
-    min-width: 44px;
-    height: auto;
-    padding: 0 12px;
+    height: var(--ctl-h);
+    min-height: var(--ctl-h);
+    min-width: var(--ctl-h);
+    padding: 0 10px;
   }
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .ha-pop .btn.compact,
   .ha-pop .btn.xs {
-    min-height: 44px;
-    min-width: 44px;
-    height: auto;
-    padding: 0 12px;
+    height: var(--ctl-h);
+    min-height: var(--ctl-h);
+    min-width: var(--ctl-h);
+    padding: 0 10px;
   }
   .ha-pop-foot.is-progress {
     padding: 8px 12px max(12px, env(safe-area-inset-bottom));

@@ -447,19 +447,26 @@ test("non-target devices stay identical to main: 700/960 mouse, 844x390 landscap
   assert.ok(l844.filterH <= 50, `844x390 landscape filter stays single-row 44px (got ${l844.filterH.toFixed(1)}px)`);
   assert.ok(l844.scrollW > l844.clientW && l844.scrollH <= l844.clientH + 1, "844x390 landscape filter scrolls horizontally");
 
-  // P2-2: Standalone phone list (#/, not drawer) keeps baseline 44px icons and 14px group margin.
+  // P2-2: Standalone phone list (#/, not drawer) keeps unified 32px visible icons + >=44px hit and 14px group margin.
   const phoneList = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", hash: "#/" });
   const pl = await phoneList.evaluate(() => {
-    const w = (s) => Math.round(document.querySelector(s).getBoundingClientRect().width);
+    const m = (s) => {
+      const el = document.querySelector(s);
+      const r = el.getBoundingClientRect();
+      const af = getComputedStyle(el, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return { w: Math.round(r.width), hitH: Math.round(Math.max(r.height, ah)) };
+    };
     const g2 = document.querySelectorAll("#side-groups > .group")[1];
     return {
       drawerOpen: document.body.classList.contains("mob-drawer-open"),
-      headW: w(".side-head-actions #new-btn"), searchW: w(".side-search-row > .icon-btn"),
-      moreW: w("#side-groups .proj-act-btn[data-proj-more]"), groupMarginTop: g2 ? parseFloat(getComputedStyle(g2).marginTop) : 0,
+      head: m(".side-head-actions #new-btn"), search: m(".side-search-row > .icon-btn"),
+      more: m("#side-groups .proj-act-btn[data-proj-more]"), groupMarginTop: g2 ? parseFloat(getComputedStyle(g2).marginTop) : 0,
     };
   });
   assert.equal(pl.drawerOpen, false);
-  assert.deepEqual([pl.headW, pl.searchW, pl.moreW, pl.groupMarginTop], [44, 44, 44, 14], "standalone phone list #/ unchanged");
+  assert.deepEqual([pl.head.w, pl.search.w, pl.more.w, pl.groupMarginTop], [32, 32, 32, 14], "standalone phone list #/ unified 32px visible icons");
+  assert.ok(pl.head.hitH >= 44 && pl.search.hitH >= 44 && pl.more.hitH >= 44, `standalone phone list #/ >=44px touch hit (${JSON.stringify(pl)})`);
 
   // Desktop & >1000px touch tablet (1024/1440): zero regression vs main.
   for (const vp of [
@@ -471,29 +478,40 @@ test("non-target devices stay identical to main: 700/960 mouse, 844x390 landscap
     const tag = `${vp.width}-${vp.mobile ? "touch" : "mouse"}-${vp.lang}`;
     const page = await openDemo(t, vp);
     const m = await page.evaluate(() => {
+      const hitH = (el) => {
+        const r = el.getBoundingClientRect();
+        const af = getComputedStyle(el, "::after");
+        const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+        return Math.round(Math.max(r.height, ah));
+      };
       const field = document.querySelector(".side-search-field").getBoundingClientRect();
-      const sBtns = [...document.querySelectorAll(".side-search-row > .icon-btn")].map((el) => el.getBoundingClientRect());
+      const sBtns = [...document.querySelectorAll(".side-search-row > .icon-btn")].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { w: Math.round(r.width), h: Math.round(r.height), cy: r.top + r.height / 2, hitH: hitH(el) };
+      });
       const filter = document.querySelector(".side-filter-row").getBoundingClientRect();
-      const projBtn = document.querySelector("#side-groups .proj-act-btn").getBoundingClientRect();
+      const projEl = document.querySelector("#side-groups .proj-act-btn");
+      const projBtn = projEl.getBoundingClientRect();
       const conn = document.querySelector("#conn").getBoundingClientRect();
       const g2 = document.querySelectorAll("#side-groups > .group")[1];
       return {
         overflowX: document.documentElement.scrollWidth > innerWidth, fieldCy: field.top + field.height / 2,
-        sBtns: sBtns.map((r) => ({ w: Math.round(r.width), h: Math.round(r.height), cy: r.top + r.height / 2 })),
-        filterH: Math.round(filter.height), projBtnW: Math.round(projBtn.width), projBtnH: Math.round(projBtn.height),
+        sBtns,
+        filterH: Math.round(filter.height), projBtnW: Math.round(projBtn.width), projBtnH: Math.round(projBtn.height), projHitH: hitH(projEl),
         connLeft: conn.left, groupMarginTop: g2 ? parseFloat(getComputedStyle(g2).marginTop) : 0,
       };
     });
     assert.equal(m.overflowX, false, `${tag}: zero overflow`);
     assert.ok(m.connLeft >= 8, `${tag}: conn inset`);
     assert.equal(m.groupMarginTop, 14, `${tag}: group margin stays baseline 14px`);
-    const expBtn = vp.mobile ? 44 : 32;
     assert.ok(vp.mobile ? m.filterH >= 43 : m.filterH <= 36, `${tag}: filter height matches main (${m.filterH})`);
     for (const b of m.sBtns) {
-      assert.ok(Math.abs(b.cy - m.fieldCy) <= 2 && b.w === expBtn && b.h === expBtn, `${tag}: search icon ${expBtn}px (got ${b.w}x${b.h})`);
+      assert.ok(Math.abs(b.cy - m.fieldCy) <= 2 && b.w === 32 && b.h === 32, `${tag}: search icon 32px visible (got ${b.w}x${b.h})`);
+      if (vp.mobile) assert.ok(b.hitH >= 44, `${tag}: search icon >=44px hit (got ${b.hitH})`);
     }
-    const expProj = vp.mobile ? 44 : 24;
+    const expProj = vp.mobile ? 32 : 24;
     assert.equal(m.projBtnW, expProj, `${tag}: project action width ${expProj}px`);
     assert.equal(m.projBtnH, expProj, `${tag}: project action height ${expProj}px`);
+    if (vp.mobile) assert.ok(m.projHitH >= 44, `${tag}: project action >=44px hit (got ${m.projHitH})`);
   }
 });

@@ -26,7 +26,7 @@
     background: color-mix(in srgb, var(--bg) 96%, var(--bg-2));
     overflow: hidden;
   }
-  body.mob-5tab #mob-tabbar .mob-tab { flex: none; width: 100%; height: 44px; }
+  body.mob-5tab #mob-tabbar .mob-tab { flex: none; width: 100%; height: var(--mob-nav-h); }
   body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"] { background: var(--bg-3); }
   body.mob-5tab #mob-tabbar .mob-tab-ico:has(.mob-tab-badge:not([hidden], .is-dot)) { left: -6px; }
   body.mob-5tab #mob-tabbar .mob-tab-badge { left: calc(50% + 4px); }
@@ -121,8 +121,10 @@
   #v-wb .wb-agenda-mobile-glance :is(.is-module-summary, .is-wide-reading) { grid-column: span 2; }
   /* Sideways these keep the size they had: height is what is short. */
   #v-auto .inbox-ch { min-height: 34px; }
-  #v-tasks .task-panel [data-task-tab] { min-height: 36px; }
-  #v-wb .wb-agenda-mobile-days button { min-width: 44px; min-height: 40px; }
+  #v-tasks .task-panel [data-task-tab] { position: relative; min-height: var(--ctl-h); }
+  #v-tasks .task-panel [data-task-tab]::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
+  #v-wb .wb-agenda-mobile-days button { position: relative; min-width: var(--ctl-h); min-height: var(--ctl-h); }
+  #v-wb .wb-agenda-mobile-days button::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2); }
   /* An inbox conversation: hint and modes on one line, the reply box on the next. */
   .conv-card .conv-head { min-height: 48px; padding-block: 2px; }
   html.kb-open .inbox-detail-open .conv-head { display: none; }

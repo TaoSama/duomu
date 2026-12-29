@@ -36,15 +36,21 @@
   }
 
   .mob-sec-link {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    min-height: 44px;
+    min-height: var(--ctl-h);
     padding: 0 4px;
-    margin: -10px -4px;
+    margin: -4px -4px;
     font-size: var(--fs-small);
     color: var(--t-secondary);
     text-decoration: none;
+  }
+  .mob-sec-link::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--ctl-h) - var(--hit-min)) / 2) -4px;
   }
 
   .mob-sec-link svg {
@@ -257,7 +263,6 @@
   #v-tasks .tp-tally { column-gap: 6px; }
   #v-tasks .tp-tally > span::after { content: none; }
   #v-tasks .tp-tabs { padding-inline: 12px; }
-  #v-tasks .tp-tabs .seg { height: auto; }
   #v-tasks .tp-group-head {
     margin-inline: 10px;
     padding-inline: 10px;
@@ -283,14 +288,20 @@
     border-radius: 0;
   }
   #v-auto .inbox-ch {
-    min-height: 44px;
+    position: relative;
+    height: var(--chip-h);
     gap: 6px;
     border: var(--bw) solid var(--line);
     font-size: var(--fs-meta);
   }
+  #v-auto .inbox-ch::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw)) 0;
+  }
   #v-auto .inbox-ch.on { border-color: color-mix(in srgb, var(--info) 35%, var(--bg)); }
   #v-auto .inbox-ch-n { min-width: 18px; line-height: 18px; padding-inline: 5px; }
-  #v-auto .inbox-split:not(.has-cur) { gap: 8px; }
+  #v-auto .inbox-split:not(.has-cur) { gap: 14px; }
   #v-auto .inbox-search-actions { gap: 7px; }
 
   #v-wb .wb-agenda-mobile-days {
@@ -300,12 +311,18 @@
     background: color-mix(in srgb, var(--bg) 94%, transparent);
   }
   #v-wb .wb-agenda-mobile-days button {
+    position: relative;
     min-width: 56px;
-    min-height: 44px;
+    height: var(--chip-h);
     padding-inline: 12px;
     border-radius: 999px;
     font-size: var(--fs-meta);
     color: var(--t-meta);
+  }
+  #v-wb .wb-agenda-mobile-days button::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--chip-h) - var(--hit-min)) / 2) 0;
   }
   #v-wb .wb-agenda-mobile-days button[aria-pressed="true"] {
     background: var(--bg-3);

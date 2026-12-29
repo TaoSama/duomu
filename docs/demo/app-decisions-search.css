@@ -20,7 +20,10 @@
 .decided .t { min-width: 0; overflow-wrap: anywhere; }
 .decided button { flex: none; border: 0; background: none; color: var(--t-meta); font-size: var(--fs-lead); line-height: 1; padding: 4px 8px; cursor: pointer; }
 .decided button:hover { color: var(--fg); }
-@media (pointer: coarse) { .decided button { min-width: 44px; min-height: 44px; margin: -8px -4px -8px 0; } }
+@media (pointer: coarse) {
+  .decided button { position: relative; min-width: var(--icon-btn-h); min-height: var(--icon-btn-h); }
+  .decided button::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2); }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   body.has-update .decided {
     top: calc(env(safe-area-inset-top) + 64px + var(--update-bar-h, 48px) + 8px);
@@ -74,9 +77,6 @@
 .approval-preview-mention { max-width: 100%; padding: 1px 7px; border: var(--bw) solid var(--line); border-radius: 999px; background: var(--bg); color: var(--fg); font-size: var(--fs-tiny); line-height: 1.5; overflow-wrap: anywhere; }
 .approval-preview-body { max-height: 32vh; overflow: auto; color: var(--fg); font-size: var(--fs-body); line-height: var(--lh-msg); white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval-preview-truncated { margin: 0; color: var(--t-desc); font-size: var(--fs-small); line-height: var(--lh-ui); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .approval-context-actions .btn { min-height: 44px; }
-}
 .ask-raw { margin: 0 16px 12px; padding: 10px 12px; max-height: 30vh; overflow: auto; border-radius: calc(10px * var(--round)); background: var(--term-bg); border: var(--bw) solid var(--line); font: var(--fs-small)/calc(var(--lh-code) - 0.05) var(--mono); white-space: pre-wrap; word-break: break-word; }
 .choices { border-top: var(--bw) solid var(--line); }
 .choice {
@@ -96,7 +96,7 @@
 .ask-keys { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: var(--bw) solid var(--line); background: var(--bg-2); }
 .ask-keys button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 32px; min-width: 40px; padding: 0 12px; border-radius: var(--btn-radius); border: var(--bw) solid var(--line-2);
+  height: var(--ctl-h); min-width: 40px; padding: 0 12px; border-radius: var(--btn-radius); border: var(--bw) solid var(--line-2);
   background: var(--bg); font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--t-secondary); white-space: nowrap;
 }
 .ask-keys button.go { margin-left: auto; background: var(--fg); border-color: var(--fg); color: var(--bg); font-weight: var(--fw-medium); }
@@ -114,8 +114,9 @@
   border: 1.5px solid currentColor; border-right-color: transparent;
   animation: spin .8s linear infinite; flex: none;
 }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .ask-keys button.danger { min-height: 44px; padding: 0 14px; }
+@media (pointer: coarse) {
+  .ask-keys button { position: relative; }
+  .ask-keys button::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
 }
 
 /* attention cards in the Duomu conversation */
@@ -209,7 +210,7 @@ a.ta-title:is(:hover, :focus-visible) { text-decoration: underline; }
 .ta-acts .ta-snooze-btn { gap: 4px; padding-inline: 8px; color: var(--t-secondary); }
 .ta-acts .ta-snooze-btn:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
 .ta-acts .ta-snooze-btn svg { width: 13px; height: 13px; }
-.ta-acts .ta-icon-act { width: 32px; height: 32px; border-radius: calc(8px * var(--round)); color: var(--t-secondary); }
+.ta-acts .ta-icon-act { width: var(--icon-btn-h); height: var(--icon-btn-h); border-radius: calc(8px * var(--round)); color: var(--t-secondary); }
 .ta-acts .ta-icon-act:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
 .ta-acts .ta-icon-act svg { width: 15px; height: 15px; }
 .ta-acts .ta-icon-act.is-muted { color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); opacity: .75; }
@@ -277,13 +278,14 @@ a.ta-title:is(:hover, :focus-visible) { text-decoration: underline; }
   .ta-row { padding: 7px 16px; }
   .ta-row[data-sev="fatal"] { padding-inline-start: 13px; }
   .ta-acts { gap: 12px; }
-  .ta-acts .btn.small { position: relative; height: 32px; min-height: 32px; }
-  .ta-acts .btn.small::after { content: ""; position: absolute; inset: calc(-7px - var(--bw)) 0; }
-  .ta-acts .ta-icon-act { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
+  .ta-acts .btn.small { position: relative; height: var(--ctl-h); }
+  .ta-acts .btn.small::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
+  .ta-acts .ta-icon-act { position: relative; width: var(--icon-btn-h); height: var(--icon-btn-h); }
   .ta-acts .ta-icon-act::after { content: ""; position: absolute; inset: -6px; }
-  .ta-inline-snooze { height: auto; min-height: 44px; padding: 2px; gap: 2px; flex-wrap: wrap; }
-  .ta-dur-btn { min-width: 44px; min-height: 44px; height: 44px; padding: 0 10px; }
-  .ta-dur-btn.cancel { min-width: 44px; padding: 0; }
+  .ta-inline-snooze { height: auto; min-height: var(--seg-h); padding: 2px; gap: 2px; flex-wrap: wrap; }
+  .ta-dur-btn { height: var(--seg-item-h); padding: 0 10px; position: relative; }
+  .ta-dur-btn::after { content: ""; position: absolute; inset: -8px 0; }
+  .ta-dur-btn.cancel { width: var(--seg-item-h); padding: 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .resource-alert-bar { max-height: min(360px, calc(var(--vh, 100vh) * 0.43)); }
@@ -296,16 +298,17 @@ a.ta-title:is(:hover, :focus-visible) { text-decoration: underline; }
   .ta-reason { display: none; }
   .ta-acts { margin-inline-start: auto; gap: 10px; flex-wrap: wrap; }
   .ta-acts .btn.small {
-    flex: 0 0 auto; position: relative; height: 30px; min-height: 30px; padding: 0 10px; font-size: var(--fs-small);
+    flex: 0 0 auto; position: relative; height: var(--ctl-h); padding: 0 10px; font-size: var(--fs-small);
   }
-  .ta-acts .btn.small::after { content: ""; position: absolute; inset: calc(-8px - var(--bw)) 0; }
-  .ta-acts .ta-icon-act { position: relative; width: 30px; height: 30px; min-width: 30px; min-height: 30px; }
-  .ta-acts .ta-icon-act::after { content: ""; position: absolute; inset: -8px; }
-  .ta-inline-snooze { height: auto; min-height: 44px; padding: 2px; gap: 2px; flex-wrap: wrap; }
-  .ta-dur-btn { min-width: 44px; min-height: 44px; height: 44px; padding: 0 10px; }
-  .ta-dur-btn.cancel { min-width: 44px; padding: 0; }
+  .ta-acts .btn.small::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
+  .ta-acts .ta-icon-act { position: relative; width: var(--icon-btn-h); height: var(--icon-btn-h); }
+  .ta-acts .ta-icon-act::after { content: ""; position: absolute; inset: -6px; }
+  .ta-inline-snooze { height: auto; min-height: var(--seg-h); padding: 2px; gap: 2px; flex-wrap: wrap; }
+  .ta-dur-btn { height: var(--seg-item-h); padding: 0 10px; position: relative; }
+  .ta-dur-btn::after { content: ""; position: absolute; inset: -8px 0; }
+  .ta-dur-btn.cancel { width: var(--seg-item-h); padding: 0; }
   .ta-pop.sheet .ta-recall-row { padding: 10px 12px; }
-  .ta-pop.sheet .ta-recall-row .btn.small { min-height: 44px; padding: 0 12px; font-size: var(--fs-meta); }
+  .ta-pop.sheet .ta-recall-row .btn.small { padding: 0 12px; font-size: var(--fs-meta); }
 }
 
 /* crew strip: active workers */
@@ -427,10 +430,10 @@ a.ta-title:is(:hover, :focus-visible) { text-decoration: underline; }
 .crew .chip.crew-external svg { width: 12px; height: 12px; color: var(--t-icon); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .crew { padding: 8px 12px; }
-  .crew .chip { min-height: 44px; padding: 6px 12px 6px 10px; }
 }
 @media (pointer: coarse) {
-  .crew .chip { min-height: 44px; padding: 6px 12px 6px 10px; }
+  .crew .chip.tier-error-act { position: relative; }
+  .crew .chip.tier-error-act::after { content: ""; position: absolute; inset: -10px 0; }
 }
 
 /* empty state for Duomu */

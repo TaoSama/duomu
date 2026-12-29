@@ -51,21 +51,22 @@ test("clear button stays visually small (24px) but extends a centered 44px hit a
   const mobile = mediaBlockContaining(automationCSS, "@media (max-width: 760px)", ".log-search-clear::after");
   const pseudo = mobile.match(/\.log-search-clear::after\s*\{([^}]*)\}/);
   assert.ok(pseudo, "mobile .log-search-clear::after hit extension exists");
-  assert.match(pseudo[1], /width:\s*44px/);
-  assert.match(pseudo[1], /height:\s*44px/);
+  assert.match(pseudo[1], /width:\s*(?:44px|var\(--hit-min\))/);
+  assert.match(pseudo[1], /height:\s*(?:44px|var\(--hit-min\))/);
   assert.match(pseudo[1], /left:\s*50%/);
   assert.match(pseudo[1], /top:\s*50%/);
   assert.match(pseudo[1], /translate\(-50%,\s*-50%\)/);
   assert.match(pseudo[1], /content:\s*""|content:\s*''/);
 });
 
-test("desktop log chips are 30px and the mobile breakpoint raises them to 44px", () => {
+test("desktop log chips are 30px and the mobile breakpoint uses unified --chip-h with ::after hit area", () => {
   const chip = automationCSS.match(/\.log-chip\s*\{([^}]*)\}/);
   assert.ok(chip);
   assert.match(chip[1], /height:\s*30px/);
-  const mobile = mediaBlockContaining(automationCSS, "@media (max-width: 760px)", ".log-chip { height: 44px");
-  assert.match(mobile, /\.log-chip\s*\{[^}]*height:\s*44px/);
-  assert.match(mobile, /\.log-machine\s*\{[^}]*height:\s*44px/);
+  const mobile = mediaBlockContaining(automationCSS, "@media (max-width: 760px)", ".log-chip { height: var(--chip-h)");
+  assert.match(mobile, /\.log-chip\s*\{[^}]*height:\s*var\(--chip-h\)/);
+  assert.match(mobile, /\.log-chip::after\s*\{[^}]*inset:/);
+  assert.match(mobile, /\.log-machine\s*\{[^}]*height:\s*var\(--input-h\)/);
 });
 
 test("unified top alert bar keeps compact desktop rows and >=44px mobile hit extensions", () => {
@@ -73,8 +74,8 @@ test("unified top alert bar keeps compact desktop rows and >=44px mobile hit ext
   assert.ok(row);
   assert.match(row[1], /min-height:\s*36px/);
   const mobile = mediaBlockContaining(decisionsCSS, "@media (max-width: 760px)", ".ta-acts .btn.small");
-  assert.match(mobile, /\.ta-acts \.btn\.small\s*\{[^}]*height:\s*30px/);
-  assert.match(mobile, /\.ta-acts \.btn\.small::after\s*\{[^}]*inset:\s*calc\(-8px - var\(--bw\)\) 0/);
+  assert.match(mobile, /\.ta-acts \.btn\.small\s*\{[^}]*height:\s*(?:30px|var\(--ctl-h\))/);
+  assert.match(mobile, /\.ta-acts \.btn\.small::after\s*\{[^}]*inset:\s*calc\(/);
 });
 
 test("task dock top is chat top plus the 12px inset and exposes the INSET constant", () => {

@@ -205,8 +205,8 @@
   white-space: nowrap;
 }
 .wb-tile-ico-chip {
-  width: 22px;
-  height: 22px;
+  width: var(--pill-h);
+  height: var(--pill-h);
   border-radius: calc(7px * var(--round));
   background: color-mix(in srgb, var(--bg) 74%, transparent);
   color: var(--tile-ink, var(--fg-2));
@@ -635,15 +635,6 @@
   .wb-tile:not(.is-hero) .wb-tile-meter-row { flex-wrap: wrap; align-items: center; gap: 3px 5px; max-width: calc(100% - 54px); }
   .wb-tile-hero-acts { max-width: calc(100% - 88px); }
   .wb-shortcuts-row { grid-template-columns: 1fr; }
-  .wb-hero-tools .btn.small,
-  .wb-chip,
-  .wb-sticker-btn,
-  .wb-quick-btn,
-  .wb-peek-item-right .btn.small {
-    min-height: 44px;
-    min-width: 44px;
-    height: auto;
-  }
   .wb-chip { padding: 0 10px; }
   .wb-sticker-btn { padding: 0 13px; font-size: var(--fs-meta); }
   .wb-shortcut-card { min-height: 54px; }
@@ -660,10 +651,13 @@
 @media (pointer: coarse) {
   .wb-chip,
   .wb-sticker-btn,
-  .wb-quick-btn {
-    min-height: 44px;
-    min-width: 44px;
-    height: auto;
+  .wb-quick-btn { position: relative; }
+  .wb-chip::after,
+  .wb-sticker-btn::after,
+  .wb-quick-btn::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw)) 0;
   }
 }
 

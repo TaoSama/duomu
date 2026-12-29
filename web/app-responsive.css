@@ -8,8 +8,6 @@
   .app { grid-template-columns: minmax(0, 1fr); }
   .side { min-width: 0; border-right: 0; padding-right: env(safe-area-inset-right); }
   .side-foot { padding: 6px 8px max(6px, env(safe-area-inset-bottom)) 14px; }
-  .side-head .icon-btn, .side-foot .icon-btn { width: 44px; height: 44px; border-radius: calc(10px * var(--round)); }
-  .side-foot .icon-btn svg { width: 19px; height: 19px; }
   .foot-status { min-height: 44px; }
   .foot-menu { right: 2px; bottom: calc(100% + 8px); min-width: 210px; }
   .menu .foot-menu-item { min-height: 44px; padding: 10px 12px; font-size: var(--fs-body); }
@@ -23,7 +21,7 @@
   .seg button { padding: 0 9px; }
   .d-meta .ctx-n { display: none; }
   .item, .nav-item { padding: calc(var(--row-py) + 3px) var(--row-px); }
-  .form-row, .policy { grid-template-columns: 1fr; }
+  .form-row, .policy { grid-template-columns: 1fr; row-gap: 14px; }
   .policy .pick { width: 100%; }
   .row { gap: 10px; padding: 12px 14px; }
   /* Above the keyboard: iOS keeps the layout viewport, so lift the sheet to
@@ -180,6 +178,7 @@ input.switch[type=checkbox] { appearance: none; -webkit-appearance: none; width:
 .theme-swatch.dark { background: #0b0b0c; }
 .theme-swatch.system { background: linear-gradient(135deg, #fff 50%, #0b0b0c 50%); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .hub-add { row-gap: 14px; }
   .pref { flex-direction: column; align-items: stretch; gap: 10px; }
   .pref .seg { align-self: flex-start; }
   .pref .switch { align-self: flex-start; }

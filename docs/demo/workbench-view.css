@@ -84,7 +84,7 @@
 }
 .wb-ext-reading { min-width: 0; color: var(--t-secondary); font-variant-numeric: tabular-nums; }
 .wb-ext-value .btn.small {
-  min-height: 32px;
+  min-height: var(--ctl-h);
   height: auto;
   padding-block: 4px;
   max-width: 100%;
@@ -186,7 +186,6 @@
   .wb-ext-summary { margin-bottom: 22px; font-size: calc(var(--fs-lead) - 1px); }
   .wb-ext-head { margin-bottom: 18px; padding-bottom: 12px; }
   .wb-ext-row { min-height: 52px; }
-  .wb-ext-value .btn.small { min-width: 44px; min-height: 44px; }
   .wb-trend summary { padding-block: calc((44px - 1lh) / 2); }
   .wb-frame-page { padding: 0 0 4px; }
   #v-wb .wb-frame-source {
@@ -199,5 +198,4 @@
   .wb-frame-source span:last-child { flex: none; padding-inline-start: 8px; border-inline-start: var(--bw) solid var(--line-2); }
   .wb-frame-area { border-inline-width: 0; border-radius: 0; }
   .wb-frame-area .wb-link-card { padding-block: 12px; }
-  .wb-frame-exit.btn, .wb-frame-links .btn, .wb-module-notice .btn { min-width: 44px; min-height: 44px; }
 }

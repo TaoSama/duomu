@@ -240,20 +240,30 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   assert.ok(m1440.pickH >= 32 && m1440.pickH <= 34, `1440 desktop picker height 32-34px (got ${m1440.pickH})`);
   assert.ok(m1440.btnH >= 32 && m1440.btnH <= 34, `1440 desktop button height 32-34px (got ${m1440.btnH})`);
 
-  // 2. 1024 coarse pointer (iPad): touch targets >=44px & input font-size >=16px
+  // 2. 1024 coarse pointer (iPad): settings-row picker keeps ~32px visible height with >=44px transparent hit area; form inputs >=44px & 16px
   const p1024 = await open(t, { width: 1024, height: 900, coarse: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
   await p1024.locator("#ha-connect-card").waitFor({ state: "visible" });
   await p1024.locator("#ha-add-warm-btn").click();
   await p1024.locator("#ha-warm-form").waitFor({ state: "visible" });
-  const m1024 = await p1024.evaluate(() => ({
-    pickH: Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height),
-    inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
-    inputH: Math.round(document.querySelector("#warm-form-url").getBoundingClientRect().height),
-    overflowX: document.documentElement.scrollWidth > window.innerWidth,
-  }));
+  const m1024 = await p1024.evaluate(() => {
+    const hitH = (el) => {
+      const r = el.getBoundingClientRect();
+      const af = getComputedStyle(el, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return { vis: Math.round(r.height), hit: Math.round(Math.max(r.height, ah)) };
+    };
+    const pick = hitH(document.querySelector("#ha-warm-row .pick"));
+    return {
+      pickH: pick.vis,
+      pickHitH: pick.hit,
+      inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
+      inputH: Math.round(document.querySelector("#warm-form-url").getBoundingClientRect().height),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
   assert.equal(m1024.overflowX, false);
-  assert.ok(m1024.pickH >= 44, `1024 coarse picker height >=44px (got ${m1024.pickH})`);
-  assert.ok(m1024.inputH >= 44, `1024 coarse input height >=44px (got ${m1024.inputH})`);
+  assert.ok(m1024.pickH <= 34 && m1024.pickHitH >= 44, `1024 coarse picker compact + >=44px hit (got ${m1024.pickH}/${m1024.pickHitH})`);
+  assert.ok(m1024.inputH >= 31 && m1024.inputH <= 34, `1024 coarse input height stays compact 32px (got ${m1024.inputH})`);
   assert.ok(m1024.inputFS >= 16, `1024 coarse input font-size >=16px (got ${m1024.inputFS})`);
 
   // 3. 680 & 720 foldable/split: zero horizontal overflow and no 240px flex-basis height stretch on column .pref > .pl
@@ -261,7 +271,7 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await p680.locator("#ha-connect-card").waitFor({ state: "visible" });
   const m680 = await p680.evaluate(() => ({
     overflowX: document.documentElement.scrollWidth > window.innerWidth,
-    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > .pl")].map((el) => Math.round(el.getBoundingClientRect().height)),
+    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > :is(.pl, .set-row-main, .set-row-head)")].map((el) => Math.round(el.getBoundingClientRect().height)),
   }));
   assert.equal(m680.overflowX, false, "680 connect view zero horizontal overflow");
   assert.ok(m680.plHeights.length >= 4, `680 connect view renders HA pref rows (got ${m680.plHeights.length})`);
@@ -271,25 +281,37 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await p720.locator("#ha-connect-card").waitFor({ state: "visible" });
   const m720 = await p720.evaluate(() => ({
     overflowX: document.documentElement.scrollWidth > window.innerWidth,
-    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > .pl")].map((el) => Math.round(el.getBoundingClientRect().height)),
+    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > :is(.pl, .set-row-main, .set-row-head)")].map((el) => Math.round(el.getBoundingClientRect().height)),
   }));
   assert.equal(m720.overflowX, false, "720 foldable zero horizontal overflow");
   assert.ok(m720.plHeights.every((h) => h > 0 && h < 160), `720 column .pref > .pl heights must stay compact (got ${m720.plHeights})`);
 
-  // 4. 390 mobile: bottom drawer + warm form >=44px & 16px input & zero overflow
+  // 4. 390 mobile: settings-row picker ~32px visible + >=44px transparent hit area; warm form >=44px & 16px input & zero overflow
   const p390 = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
   await p390.locator("#ha-connect-card").waitFor({ state: "visible" });
   await p390.locator("#ha-add-warm-btn").click();
   await p390.locator("#ha-warm-form").waitFor({ state: "visible" });
-  const m390 = await p390.evaluate(() => ({
-    pickH: Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height),
-    inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
-    saveH: Math.round(document.querySelector("#warm-save-btn").getBoundingClientRect().height),
-    overflowX: document.documentElement.scrollWidth > window.innerWidth,
-  }));
+  const m390 = await p390.evaluate(() => {
+    const hitH = (el) => {
+      const r = el.getBoundingClientRect();
+      const af = getComputedStyle(el, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return { vis: Math.round(r.height), hit: Math.round(Math.max(r.height, ah)) };
+    };
+    const pick = hitH(document.querySelector("#ha-warm-row .pick"));
+    const save = hitH(document.querySelector("#warm-save-btn"));
+    return {
+      pickH: pick.vis,
+      pickHitH: pick.hit,
+      inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
+      saveH: save.vis,
+      saveHitH: save.hit,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
   assert.equal(m390.overflowX, false, "390 mobile zero horizontal overflow");
-  assert.ok(m390.pickH >= 44, `390 mobile picker >=44px (got ${m390.pickH})`);
-  assert.ok(m390.saveH >= 44, `390 mobile save button >=44px (got ${m390.saveH})`);
+  assert.ok(m390.pickH <= 34 && m390.pickHitH >= 44, `390 mobile picker compact + >=44px hit (got ${m390.pickH}/${m390.pickHitH})`);
+  assert.ok(m390.saveH <= 36 && m390.saveHitH >= 44, `390 mobile save button compact + >=44px hit (got ${m390.saveH}/${m390.saveHitH})`);
   assert.ok(m390.inputFS >= 16, `390 mobile input font-size >=16px (got ${m390.inputFS})`);
 
   // 5. Outage recovery shell (4-step out-of-band cold start guide + direct standby outage-promote)
@@ -364,13 +386,20 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await pOutage390.locator("#ha-recovery-shell:not([hidden])").waitFor({ state: "visible" });
   await pOutage390.locator('[data-ha-act="rec-promote"]').click();
   await pOutage390.locator("#ha-oob-dlg[open]").waitFor({ state: "visible" });
-  const oob390 = await pOutage390.evaluate(() => ({
-    okH: Math.round(document.querySelector("#ha-oob-ok").getBoundingClientRect().height),
-    chkRowH: Math.round(document.querySelector(".ha-oob-check").getBoundingClientRect().height),
-    overflowX: document.documentElement.scrollWidth > window.innerWidth,
-  }));
+  const oob390 = await pOutage390.evaluate(() => {
+    const ok = document.querySelector("#ha-oob-ok");
+    const r = ok.getBoundingClientRect();
+    const af = getComputedStyle(ok, "::after");
+    const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+    return {
+      okH: Math.round(r.height),
+      okHitH: Math.round(Math.max(r.height, ah)),
+      chkRowH: Math.round(document.querySelector(".ha-oob-check").getBoundingClientRect().height),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
   assert.equal(oob390.overflowX, false, "390 mobile outage isolation dialog zero horizontal overflow");
-  assert.ok(oob390.okH >= 44, `390 mobile outage isolation confirm button >=44px (got ${oob390.okH})`);
+  assert.ok(oob390.okH <= 36 && oob390.okHitH >= 44, `390 mobile outage isolation confirm button compact + >=44px hit (got ${oob390.okH}/${oob390.okHitH})`);
   assert.ok(oob390.chkRowH >= 44, `390 mobile outage isolation checkbox label >=44px (got ${oob390.chkRowH})`);
 });
 

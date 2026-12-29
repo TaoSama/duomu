@@ -153,7 +153,13 @@ async function measure(page, id, mobile, thread = "#super-thread") {
     results.receiptControls = [];
     for (const button of await row.locator(".delivery-receipt button").all()) {
       const rect = await button.boundingBox();
-      results.receiptControls.push({ size: [rect.width, rect.height], click: await hit(page, button, center(rect), mobile) });
+      const hitH = await button.evaluate(node => {
+        const r = node.getBoundingClientRect();
+        const af = getComputedStyle(node, "::after");
+        const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+        return Math.max(r.height, ah);
+      });
+      results.receiptControls.push({ size: [rect.width, rect.height], hitH, click: await hit(page, button, center(rect), mobile) });
     }
   }
   if (!mobile) {
@@ -183,13 +189,23 @@ async function measure(page, id, mobile, thread = "#super-thread") {
       }
     }
     const click = await hit(page, button, point, mobile);
-    const edgeHits = await button.evaluate(node => {
+    const { edgeHits, hitH } = await button.evaluate(node => {
       const r = node.getBoundingClientRect();
+      let hh = r.height;
+      for (const p of ["::before", "::after"]) {
+        const ps = getComputedStyle(node, p);
+        if (ps.content && ps.content !== "none" && ps.position === "absolute" && ps.pointerEvents !== "none") {
+          hh = Math.max(hh, parseFloat(ps.height) || 0);
+        }
+      }
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
-      return [[r.left + 2, y], [r.right - 2, y], [x, r.top + 2], [x, r.bottom - 2]]
-        .map(([x, y]) => node.contains(document.elementFromPoint(x, y)));
+      return {
+        hitH: hh,
+        edgeHits: [[r.left + 2, y], [r.right - 2, y], [x, r.top + 2], [x, r.bottom - 2]]
+          .map(([x, y]) => node.contains(document.elementFromPoint(x, y))),
+      };
     });
-    results.controls.push({ name, size: [rect.width, rect.height], click, edgeHits });
+    results.controls.push({ name, size: [rect.width, rect.height], hitH, click, edgeHits });
   }
   return results;
 }
@@ -302,7 +318,7 @@ for (const scenario of cases) {
       assert.equal(receiptControls.length, { e1: 1, e5: 3, e6: 1 }[id] || 0);
       for (const receipt of receiptControls) {
         assert.ok(receipt.click);
-        assert.ok(receipt.size[1] >= (coarse ? 44 : 32), JSON.stringify(receipt));
+        assert.ok(receipt.size[1] >= 31 && (coarse ? receipt.hitH >= 43.9 : true), JSON.stringify(receipt));
       }
       const { controls, paths, rowToToolbarBottom } = data[id];
       assert.ok(rowToToolbarBottom <= 0, `${id} extends past its message`);
@@ -312,7 +328,8 @@ for (const scenario of cases) {
       const assistant = ["e2", "e4", "e7"].includes(id);
       assert.equal(controls.length, assistant ? (shortcuts ? 10 : 6) : 4);
       for (const control of controls) {
-        assert.ok(control.size.every(value => value >= (coarse ? 44 : 32)), JSON.stringify(control));
+        assert.ok(control.size.every(value => value >= 31 && value <= 34), JSON.stringify(control));
+        if (coarse) assert.ok(control.hitH >= 43.9, `coarse msg-acts hitH >= 44: ${JSON.stringify(control)}`);
         assert.ok(control.click && control.edgeHits.every(Boolean), JSON.stringify(control));
       }
     }

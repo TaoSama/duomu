@@ -610,7 +610,18 @@ for (const tc of [
       await page.waitForSelector("#fv-body .fv-code.fv-diff", { timeout: 5000 });
 
       const metrics = await page.evaluate(() => {
-        const d = document.getElementById("fv-diff").getBoundingClientRect();
+        const hitH = (el) => {
+          let hh = el.getBoundingClientRect().height;
+          for (const p of ["::before", "::after"]) {
+            const ps = getComputedStyle(el, p);
+            if (ps.content && ps.content !== "none" && ps.position === "absolute" && ps.pointerEvents !== "none") {
+              hh = Math.max(hh, parseFloat(ps.height) || 0);
+            }
+          }
+          return hh;
+        };
+        const diffEl = document.getElementById("fv-diff");
+        const d = diffEl.getBoundingClientRect();
         const pane = document.getElementById("file-view");
         const backEl = pane.querySelector(".fv-back");
         const closeEl = pane.querySelector(".fv-x");
@@ -632,8 +643,10 @@ for (const tc of [
         return {
           w: d.width,
           h: d.height,
+          hitH: hitH(diffEl),
           backW: backRect.width,
           backH: backRect.height,
+          backHitH: hitH(backEl),
           backLabel: backEl.getAttribute("aria-label") || "",
           backRight: backRect.right,
           nameW: nameRect.width,
@@ -648,8 +661,8 @@ for (const tc of [
           docOverflow,
         };
       });
-      assert.ok(metrics.w >= 43.5 && metrics.h >= 43.5, `${tc.name} touch target >= 44x44px (got ${metrics.w}x${metrics.h})`);
-      assert.ok(metrics.backW >= 43.5 && metrics.backH >= 43.5, `${tc.name} .fv-back touch target >= 44x44px (got ${metrics.backW}x${metrics.backH})`);
+      assert.ok(metrics.w <= 34 && metrics.h <= 34 && metrics.hitH >= 43.5, `${tc.name} diff button compact + >=44px hit (got ${metrics.w}x${metrics.h}, hitH=${metrics.hitH})`);
+      assert.ok(metrics.backW <= 34 && metrics.backH <= 34 && metrics.backHitH >= 43.5, `${tc.name} .fv-back compact + >=44px hit (got ${metrics.backW}x${metrics.backH}, hitH=${metrics.backHitH})`);
       assert.equal(metrics.backLabel, tc.lang === "en" ? "Back" : "返回", `${tc.name} .fv-back localized aria-label`);
       assert.equal(metrics.closeDispSingle, "none", `${tc.name} hides duplicate .fv-x without multi-level history`);
       assert.notEqual(metrics.closeDispHistory, "none", `${tc.name} keeps .fv-x when multi-level history (.has-file-back) is active`);
@@ -671,6 +684,13 @@ for (const tc of [
         const closeEl = pane.querySelector(".fv-x");
         const wrapEl = document.getElementById("fv-wrap");
         const closeRect = closeEl.getBoundingClientRect();
+        let closeHitH = closeRect.height;
+        for (const p of ["::before", "::after"]) {
+          const ps = getComputedStyle(closeEl, p);
+          if (ps.content && ps.content !== "none" && ps.position === "absolute" && ps.pointerEvents !== "none") {
+            closeHitH = Math.max(closeHitH, parseFloat(ps.height) || 0);
+          }
+        }
         const nameRect = document.getElementById("fv-name").getBoundingClientRect();
         const actsRect = pane.querySelector(".fv-actions").getBoundingClientRect();
         return {
@@ -678,6 +698,7 @@ for (const tc of [
           closeDisp: getComputedStyle(closeEl).display,
           closeW: closeRect.width,
           closeH: closeRect.height,
+          closeHitH,
           nameW: nameRect.width,
           nameRight: nameRect.right,
           actsLeft: actsRect.left,
@@ -686,7 +707,8 @@ for (const tc of [
       });
       assert.equal(mdFull.wrapHidden, true, `${tc.name} markdown full view hides #fv-wrap`);
       assert.notEqual(mdFull.closeDisp, "none", `${tc.name} markdown full view keeps .fv-x visible`);
-      assert.ok(mdFull.closeW >= 43.5 && mdFull.closeH >= 43.5, `${tc.name} markdown full view .fv-x keeps >= 44x44 touch target (got ${mdFull.closeW}x${mdFull.closeH})`);
+      assert.ok(mdFull.closeW <= 34 && mdFull.closeH <= 34 && mdFull.closeHitH >= 43.5,
+        `${tc.name} markdown full view .fv-x compact + >=44px hit (got ${mdFull.closeW}x${mdFull.closeH}, hitH=${mdFull.closeHitH})`);
       assert.ok(mdFull.nameW >= 105, `${tc.name} markdown full view keeps readable filename width (got ${mdFull.nameW}px)`);
       assert.ok(mdFull.nameRight <= mdFull.actsLeft + 0.5, `${tc.name} markdown full view #fv-name does not overlap .fv-actions`);
       assert.ok(mdFull.docOverflow <= 1, `${tc.name} markdown full view zero doc overflow`);
@@ -707,17 +729,26 @@ for (const tc of [
         const body = document.getElementById("fv-body");
         const closeEl = document.querySelector("#file-view .fv-x");
         const closeRect = closeEl.getBoundingClientRect();
+        let closeHitH = closeRect.height;
+        for (const p of ["::before", "::after"]) {
+          const ps = getComputedStyle(closeEl, p);
+          if (ps.content && ps.content !== "none" && ps.position === "absolute" && ps.pointerEvents !== "none") {
+            closeHitH = Math.max(closeHitH, parseFloat(ps.height) || 0);
+          }
+        }
         return {
           isCode: body.classList.contains("is-code"),
           closeDisp: getComputedStyle(closeEl).display,
           closeW: closeRect.width,
           closeH: closeRect.height,
+          closeHitH,
           docOverflow: document.documentElement.scrollWidth - window.innerWidth,
         };
       });
       assert.equal(plainInit.isCode, false, `${tc.name} plain text initial full view lacks is-code`);
       assert.notEqual(plainInit.closeDisp, "none", `${tc.name} plain text initial full view keeps .fv-x visible`);
-      assert.ok(plainInit.closeW >= 43.5 && plainInit.closeH >= 43.5, `${tc.name} plain text initial .fv-x keeps >= 44x44 touch target (got ${plainInit.closeW}x${plainInit.closeH})`);
+      assert.ok(plainInit.closeW <= 34 && plainInit.closeH <= 34 && plainInit.closeHitH >= 43.5,
+        `${tc.name} plain text initial .fv-x compact + >=44px hit (got ${plainInit.closeW}x${plainInit.closeH}, hitH=${plainInit.closeHitH})`);
       assert.ok(plainInit.docOverflow <= 1, `${tc.name} plain text initial full view zero doc overflow`);
 
       await diffBtn.click();
@@ -737,17 +768,26 @@ for (const tc of [
         const body = document.getElementById("fv-body");
         const closeEl = document.querySelector("#file-view .fv-x");
         const closeRect = closeEl.getBoundingClientRect();
+        let closeHitH = closeRect.height;
+        for (const p of ["::before", "::after"]) {
+          const ps = getComputedStyle(closeEl, p);
+          if (ps.content && ps.content !== "none" && ps.position === "absolute" && ps.pointerEvents !== "none") {
+            closeHitH = Math.max(closeHitH, parseFloat(ps.height) || 0);
+          }
+        }
         return {
           isCode: body.classList.contains("is-code"),
           closeDisp: getComputedStyle(closeEl).display,
           closeW: closeRect.width,
           closeH: closeRect.height,
+          closeHitH,
           docOverflow: document.documentElement.scrollWidth - window.innerWidth,
         };
       });
       assert.equal(plainBack.isCode, false, `${tc.name} plain text diff->full removes is-code`);
       assert.notEqual(plainBack.closeDisp, "none", `${tc.name} plain text diff->full restores .fv-x`);
-      assert.ok(plainBack.closeW >= 43.5 && plainBack.closeH >= 43.5, `${tc.name} plain text diff->full .fv-x keeps >= 44x44 touch target (got ${plainBack.closeW}x${plainBack.closeH})`);
+      assert.ok(plainBack.closeW <= 34 && plainBack.closeH <= 34 && plainBack.closeHitH >= 43.5,
+        `${tc.name} plain text diff->full .fv-x compact + >=44px hit (got ${plainBack.closeW}x${plainBack.closeH}, hitH=${plainBack.closeHitH})`);
       assert.ok(plainBack.docOverflow <= 1, `${tc.name} plain text diff->full zero doc overflow`);
 
       assert.deepEqual(pageErrors, [], `${tc.name} zero pageerror`);

@@ -408,13 +408,37 @@ for (const mobile of [false, true]) {
       const phone = width < 600;
       if (phone) await page.locator("#v-duomu .back").click();
       await page.fill("#side-search-input", "a");
-      const [clear, field, icon] = await page.evaluate(() =>
-        ["#side-search-clear", ".side-search-field", "#v-duomu .d-head .icon-btn:not([hidden])"]
-          .map(selector => [...document.querySelectorAll(selector)].find(el => el.offsetHeight)?.offsetHeight));
-      assert.ok(clear <= field, `${width}: clear control fits the input`);
-      for (const size of [field, icon]) {
-        assert.ok(phone || mobile ? size >= 44 : size >= 32 && size <= 34, `${width}: control height ${size}`);
-      }
+      const [clear, field, icon] = await page.evaluate(() => {
+        const probeHitH = (el) => {
+          const r = el.getBoundingClientRect();
+          const cx = Math.round(r.left + r.width / 2);
+          const owns = (y) => {
+            if (y < 0 || y >= window.innerHeight) return false;
+            const h = document.elementFromPoint(cx, y);
+            return !!h && (h === el || el.contains(h));
+          };
+          let top = Math.round(r.top + r.height / 2);
+          let bot = top;
+          while (top > 0 && owns(top - 1)) top--;
+          while (bot < window.innerHeight && owns(bot + 1)) bot++;
+          return bot - top + 1;
+        };
+        return ["#side-search-clear", ".side-search-field", "#v-duomu .d-head .icon-btn:not([hidden])"]
+          .map(selector => {
+            const el = [...document.querySelectorAll(selector)].find(n => n.offsetHeight);
+            if (!el) return null;
+            const af = getComputedStyle(el, "::after");
+            const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+            const realHitH = probeHitH(el);
+            return { h: el.offsetHeight, hitH: Math.max(el.offsetHeight, ah), realHitH };
+          });
+      });
+      assert.ok(clear.h <= field.h, `${width}: clear control fits the input`);
+      // All viewports keep 32px visible search field; touch viewports must reach >=44px real elementFromPoint hit.
+      assert.ok(field.h >= 32 && field.h <= 34, `${width}: search field visible height ${field.h}`);
+      if (mobile) assert.ok(field.realHitH >= 44, `${width}: search field real touch hit height ${field.realHitH} >= 44`);
+      assert.ok(icon.h >= 32 && icon.h <= 34, `${width}: icon visible height ${icon.h}`);
+      if (mobile) assert.ok(icon.hitH >= 43.9, `${width}: icon touch hit height ${icon.hitH}`);
       await page.click("#side-search-clear");
       if (width === 680) {
         const more = page.locator("#side-groups [data-proj-more]").first();

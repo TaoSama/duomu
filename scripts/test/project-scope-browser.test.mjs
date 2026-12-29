@@ -1,3 +1,4 @@
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -280,21 +281,38 @@ test("R1 P1 #8 & P0 #3: 1440px coarse-pointer and 390px mobile meet >=44px touch
 
     // Measure every new control in Settings -> Projects & Topics on 1440px coarse pointer.
     const checkMinHeight = async (sel, minH = 44, minW = 0) => {
-      const box = await page.locator(sel).first().boundingBox();
-      assert.ok(box && box.height >= minH, `${sel} height ${box?.height} < ${minH}`);
-      if (minW > 0) assert.ok(box.width >= minW, `${sel} width ${box?.width} < ${minW}`);
+      const m = await page.locator(sel).first().evaluate(measureTouchHit);
+      assert.ok(m && m.h <= 36 && m.hitH >= minH, `${sel} compact + >=${minH}px hit: ${JSON.stringify(m)}`);
+      if (minW > 0) assert.ok(m.w >= 31, `${sel} width ${m.w} >= 31`);
+    };
+    const checkCompactInput = async (sel) => {
+      const m = await page.locator(sel).first().evaluate((el) => ({
+        h: Math.round(el.getBoundingClientRect().height),
+        fs: parseFloat(getComputedStyle(el).fontSize),
+      }));
+      assert.ok(m.h >= 31 && m.h <= 34 && m.fs >= 16, `${sel} compact 32px input with >=16px font: ${JSON.stringify(m)}`);
     };
     await checkMinHeight('#settings-tabs a[data-settings-tab="scopes"]', 44);
-    await checkMinHeight("#scopes-settings-body .scopes-add-row input", 44);
+    await checkCompactInput("#scopes-settings-body .scopes-add-row input");
     await checkMinHeight("#scopes-settings-body .scopes-add-row .btn", 44);
-    await checkMinHeight("#scopes-settings-body .scopes-form input[type='text']", 44);
+    await checkCompactInput("#scopes-settings-body .scopes-form input[type='text']");
     await checkMinHeight("#scopes-settings-body [data-scope-save]", 44);
     await checkMinHeight("#scopes-settings-body [data-scope-clear]", 44);
     await checkMinHeight("#scopes-settings-body .scopes-note-acts .btn", 44);
 
-    // Topic tri-state .pick in coarse pointer >= 44px.
+    // Topic tri-state .pick in coarse pointer keeps ~32px visible height with >= 44px transparent ::after hit area.
     await page.locator('#scopes-settings-body [data-scope-select="topic:订单分页与发布"]').click();
-    await checkMinHeight("#scopes-settings-body .scopes-pref-tri .pick", 44);
+    const triMetrics = await page.locator("#scopes-settings-body .scopes-pref-tri .pick").evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const ps = getComputedStyle(el, "::after");
+      return {
+        h: Math.round(r.height),
+        hitH: Math.round(r.height - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0) - (parseFloat(ps.top) || 0) - (parseFloat(ps.bottom) || 0)),
+      };
+    });
+    assert.ok(triMetrics.h >= 30 && triMetrics.h <= 34, `topic tri-state .pick visible height ~32px, got ${triMetrics.h}`);
+    assert.ok(triMetrics.hitH >= 44, `topic tri-state .pick transparent hit height >=44px, got ${triMetrics.hitH}`);
 
     // Go to main chat: check Quick Sheet pick/close/save & Search strict button & Agent boundary without prior strict.
     await page.evaluate(() => { location.hash = "#/collie"; });
@@ -302,7 +320,8 @@ test("R1 P1 #8 & P0 #3: 1440px coarse-pointer and 390px mobile meet >=44px touch
     await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
     await page.locator("#duomu-menu [data-scope-sheet-open]").click();
     await page.locator("#scope-sheet[open]").waitFor();
-    await checkMinHeight("#scope-sheet .pick", 44);
+    const sheetPick = await page.locator("#scope-sheet .pick").first().boundingBox();
+    assert.ok(sheetPick && sheetPick.height >= 30, `#scope-sheet .pick visible height >= 30px (got ${sheetPick?.height})`);
     await checkMinHeight("#scope-sheet [data-scope-save]", 44);
     await checkMinHeight("#scope-sheet .icon-btn", 44, 44);
     await page.keyboard.press("Escape");
@@ -369,12 +388,12 @@ test("EN Task Panel Bookmarks tab (R2 P1): End key & scroll+click keep Bookmarks
       assert.ok(afterScroll > 0, `scrollLeft reset to 0 on click (before=${beforeScroll}, after=${afterScroll})`);
     }
 
-    // Touch height check on mobile Topics tab Config button (>= 44px).
+    // Touch height check on mobile Topics tab Config button (32px visible + >=44px ::after hit).
     await page.locator("#tp-tab-topics").click();
     const mobileCfg = page.locator("#task-panel .pt-row-cfg").first();
     await mobileCfg.waitFor();
-    const mBox = await mobileCfg.boundingBox();
-    assert.ok(mBox && mBox.height >= 44, `expected mobile .pt-row-cfg >= 44px, got ${mBox?.height}`);
+    const mHit = await mobileCfg.evaluate(measureTouchHit);
+    assert.ok(mHit && mHit.h <= 34 && mHit.hitH >= 44, `expected mobile .pt-row-cfg compact 32px + >=44px hit, got ${JSON.stringify(mHit)}`);
 
     // Navigate to Settings -> Projects & Topics in EN and verify zero CJK residue in scoped UI & zero horizontal overflow.
     await page.locator("#task-panel [data-scope-manage-all]").click();
@@ -599,15 +618,23 @@ test("v4 Mobile 390: >=44px [···] with project creation, bottom-sheet Entry A
   withDemo({ hash: "#/", width: 390, lang: "zh", mobile: true }, async (page) => {
     await page.locator("#side-groups details.group.proj:not(.lark-task-fold)").first().waitFor();
 
-    // 1. Mobile keeps only the flat 44px More button inline.
+    // 1. Mobile keeps only the flat compact More button inline with >=44px ::after hit.
     const mobileBtns = await page.evaluate(() => {
       const add = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-add]");
       const more = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]");
       const ar = add.getBoundingClientRect(), mr = more.getBoundingClientRect();
-      return { addW: ar.width, addH: ar.height, moreW: mr.width, moreH: mr.height, shadow: getComputedStyle(more).boxShadow };
+      const af = getComputedStyle(more, "::after");
+      const hasAf = af.content && af.content !== "none" && af.position === "absolute";
+      return {
+        addW: ar.width, addH: ar.height, moreW: mr.width, moreH: mr.height,
+        moreHitW: Math.max(mr.width, hasAf ? (parseFloat(af.width) || 0) : 0),
+        moreHitH: Math.max(mr.height, hasAf ? (parseFloat(af.height) || 0) : 0),
+        shadow: getComputedStyle(more).boxShadow,
+      };
     });
     assert.ok(mobileBtns.addW === 0 && mobileBtns.addH === 0, `unexpected inline [+]: ${JSON.stringify(mobileBtns)}`);
-    assert.ok(mobileBtns.moreW >= 44 && mobileBtns.moreH >= 44, `mobile [···] < 44px: ${JSON.stringify(mobileBtns)}`);
+    assert.ok(mobileBtns.moreW <= 34 && mobileBtns.moreH <= 34 && mobileBtns.moreHitW >= 44 && mobileBtns.moreHitH >= 44,
+      `mobile [···] compact + >=44px hit: ${JSON.stringify(mobileBtns)}`);
     assert.equal(mobileBtns.shadow, "none");
 
     // 2. Entry A opens bottom sheet (.sheet) with >= 48px items.

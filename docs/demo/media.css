@@ -199,7 +199,7 @@ dialog.lightbox[open][data-closing] { display: flex; flex-direction: column; }
 }
 .lb-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  min-width: 32px; height: 32px; padding: 0 7px; border: 0; border-radius: calc(8px * var(--round));
+  min-width: var(--icon-btn-h); height: var(--ctl-h); padding: 0 7px; border: 0; border-radius: calc(8px * var(--round));
   background: transparent; color: rgba(247, 247, 245, .88); text-decoration: none;
   font: var(--fw-medium) calc(var(--fs-tiny) + 0.5px)/1 var(--mono); font-variant-numeric: tabular-nums;
   transition: background .12s, color .12s, opacity .12s, transform .1s;
@@ -275,7 +275,8 @@ dialog.lightbox.is-dragging .lb-img, dialog.lightbox.no-anim .lb-img { transitio
   .lb-stage { padding: max(52px, calc(env(safe-area-inset-top) + 46px)) max(12px, env(safe-area-inset-right)) max(16px, calc(env(safe-area-inset-bottom) + 12px)) max(12px, env(safe-area-inset-left)); }
   .lb-img { max-width: min(92vw, calc(100vw - 20px)); max-height: min(86dvh, calc(var(--vh) - 68px)); }
   .lb-img.is-svg { padding: 6px; }
-  .lb-nav { width: 36px; height: 36px; background: rgba(18, 18, 22, .64); }
+  .lb-nav { width: var(--icon-btn-h); height: var(--icon-btn-h); background: rgba(18, 18, 22, .64); }
+  .lb-nav::after { content: ""; position: absolute; inset: -6px; }
   .lb-nav.prev { left: max(8px, env(safe-area-inset-left)); }
   .lb-nav.next { right: max(8px, env(safe-area-inset-right)); }
 }
@@ -283,7 +284,8 @@ dialog.lightbox.is-dragging .lb-img, dialog.lightbox.no-anim .lb-img { transitio
   .lb-zoom-pct { display: none; }
 }
 @media (pointer: coarse) {
-  .lb-btn { min-width: 36px; height: 36px; padding: 0 8px; }
+  .lb-btn { position: relative; padding: 0 8px; }
+  .lb-btn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) -2px; }
 }
 /* ─── image editor: always dark, like the lightbox it opens from ─── */
 dialog.imgedit { background: #000; }
@@ -337,5 +339,5 @@ dialog.imgedit::backdrop { background: #000; }
 @media (max-width: 380px) { .ie-inks, .ie-marks { gap: 9px; } .ie-ink { width: 26px; height: 26px; } .ie-tool { padding: 0 12px; } }
 @media (pointer: coarse) {
   .lb-btn { position: relative; }
-  .lb-btn::after { content: ""; position: absolute; inset: -6px; }
+  .lb-btn::after { content: ""; position: absolute; inset: -6px 0; }
 }

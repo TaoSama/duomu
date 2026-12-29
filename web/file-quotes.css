@@ -85,11 +85,11 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   /* the reader covers the screen here (z-index 50): its quote bar comes after it on that layer, the send-to menu (51) stays above the bar */
   .qbar:not(.chat-quote-bar) { z-index: 50; left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
-  .qbar button { height: 40px; padding: 0 12px; }
+  .qbar button { padding: 0 12px; }
   .qbar .q-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .qbar button.q-main { background: var(--accent); color: var(--on-accent); }
   .qbar button.q-main:hover { background: var(--accent); color: var(--on-accent); }
-  .qd-note { height: 34px !important; }
+  .qd-note { height: var(--input-h) !important; }
   .qt-menu { z-index: 51; left: 8px !important; right: 8px; width: auto; top: auto !important; bottom: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { .qbar { animation: none; } }
@@ -113,7 +113,6 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .qt-menu img { width: 20px; height: 20px; border-radius: calc(5px * var(--round)); }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   #app.has-file ~ .toasts:has(.for-file) { bottom: calc(10px + env(safe-area-inset-bottom)); }
-  .qbar button { height: 44px; }
   .qt-menu { bottom: calc(8px + env(safe-area-inset-bottom)); }
   /* bottom-anchored overlays sit above the reader's send-to row (8px + 24px button + 1px rule + bottom padding) and leave an 8px gap */
   :root { --qt-row-clear: calc(41px + max(8px, env(safe-area-inset-bottom))); }
@@ -121,13 +120,15 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
   #app.has-file.has-qt-row ~ .toasts:has(.for-file),
   #app.has-file.has-qt-row ~ .qt-menu { bottom: var(--qt-row-clear); }
   /* grow the tap target to 44px without changing the line's visual height; chat quotes keep their legacy inline size */
-  .thread .msg.user .qs a.re-who:not([data-chat-source]) { display: inline-flex; align-items: center; min-height: 44px;
-    padding: 0 2px; margin: -13px 4px -13px -2px; }
+  .thread .msg.user .qs a.re-who:not([data-chat-source]) { position: relative; display: inline-flex; align-items: center; }
+  .thread .msg.user .qs a.re-who:not([data-chat-source])::after { content: ""; position: absolute; inset: -13px -2px; }
 }
 .qt-row { border-top: var(--bw) solid var(--line); }
 .qt-menu .name, .qt-menu .sub { display: block; }
 
 @media (pointer: coarse) {
+  .qbar button { position: relative; }
+  .qbar button::after { content: ""; position: absolute; inset: calc((30px - var(--hit-min)) / 2) 0; }
   .qd-note { font-size: max(16px, var(--fs-lead)) !important; }
   .qd-src button { position: relative; }
   .qd-src button::after { content: ""; position: absolute; inset: -10px; }

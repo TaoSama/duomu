@@ -1405,6 +1405,6 @@ test("demo API round-trips wake_policy and mobile batch controls get 44px hit sl
   assert.match(demo, /wake_policy: body\.wake_policy,/);
   assert.match(demo, /wake_policy: body\.wake_policy \?\? w\.wake_policy/);
   const css = readWeb("app-msg-triggers-log.css");
-  assert.match(css, /\.mt-step \.seg button::after\s*\{[^}]*inset: -4px 0/, "every step's segmented buttons get the hit slop");
+  assert.match(css, /\.mt-step \.seg button\s*\{[^}]*--hit-inset-y:\s*-3px/, "every step's segmented buttons get the hit slop");
   assert.doesNotMatch(css, /\[data-mt-step="\w+"\] \.seg button/, "no per-step list to forget a new step");
 });
