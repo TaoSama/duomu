@@ -195,11 +195,12 @@ duomuApp.register(function* (shared) {
 
     function drawStatus(current) {
       const placement = current?.placement?.state;
-      const generation = placement === "offline" || placement === "moving"
+      const generation = current?.generation?.state !== "unknown" && (placement === "offline" || placement === "moving")
         ? { state: "paused" } : current?.generation || {};
       const key = generation.state || "unbound";
       const labels = {
         paused: ["kb.generationPaused", "整理已暂停"],
+        unknown: ["kb.generationUnknown", "暂时无法读取入库和整理任务状态"],
         unbound: ["kb.generationUnbound", "未配置整理模型"],
         invalid: ["kb.generationInvalid", "已保存的模型不可用，请重新选择"],
         ready: ["kb.generationReady", "整理已就绪"],
@@ -213,7 +214,7 @@ duomuApp.register(function* (shared) {
         provider.value && !modelsFor(provider.value).length && key !== "invalid"
           ? tt("kb.modelNoChoices", "当前提供方暂无已勾选模型") : "";
       const generationText = tt(...(labels[key] || labels.unbound), { n: generation.pending || 0 });
-      const text = error || (key === "paused" ? generationText :
+      const text = error || (key === "paused" || key === "unknown" ? generationText :
         pollError || (key === "invalid" || key === "error" ? generationText : hint || generationText) +
           last + recentGenerationFailure(generation));
       if (status.textContent !== text) status.textContent = text;

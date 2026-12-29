@@ -15,6 +15,7 @@
   });
   const SNOOZE_MODES = Object.freeze(["15m", "1h", "today", "change"]);
   const MAX_SNOOZE_RECORDS = 64;
+  const NON_MUTABLE_KINDS = new Set(["router_launch_fail", "router_problem", "delivery_fail"]);
 
   function normalizeSeverity(value) {
     const raw = String(value || "").toLowerCase();
@@ -236,11 +237,13 @@
         titleAttr: "",
         muted: Number.isFinite(mutedUntil) && mutedUntil > nowMs,
         mutedUntil: alert.muted_until || "",
-        canMute: Boolean(alert.machine_id || alert.kind),
+        canMute: Boolean((alert.machine_id || alert.kind) && !NON_MUTABLE_KINDS.has(alert.kind)),
         canDismiss: Boolean(alert.dismiss_id),
         dismissId: alert.dismiss_id || "",
         kind: alert.kind || "",
         machineId: alert.machine_id || "hub",
+        since: alert.since || "",
+        entryId: alert.entry_id || "",
         signature: resourceSignature(alert, sev),
         baseSignature: resourceBaseSignature(alert, sev),
         raw: alert,
@@ -457,6 +460,11 @@
     if (item.kind === "small_model_fail") {
       actions.push(`<a class="btn small ghost ta-biz" href="#/auto/hooks/ext/small-model">${esc(tx("alert.switchModel", "去换模型"))}</a>`);
     }
+    if (item.entryId || NON_MUTABLE_KINDS.has(item.kind)) {
+      const href = item.entryId ? `#/collie?entry=${encodeURIComponent(item.entryId)}` : "#/collie";
+      actions.push(`<a class="btn small ghost ta-biz" href="${esc(href)}">${esc(tx("wb.view", "查看"))}</a>`);
+      return actions.join("");
+    }
     const logClass = item.sev === "fatal" ? "btn small primary danger" : "btn small ghost ta-biz";
     actions.push(`<a class="${logClass}" href="#/auto/events/logs?cat=alert">${esc(tx("alert.viewLogs", "查看日志"))}</a>`);
     return actions.join("");
@@ -547,6 +555,8 @@
     reconcileSnoozed,
     reconcileLiveState,
     formatRemaining,
+    inlineSnoozeHTML,
+    rowActionsHTML,
     renderRowHTML,
     snoozeItem,
     unsnoozeItem,

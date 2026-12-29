@@ -134,7 +134,7 @@ duomuApp.register(function* (shared) {
       ...workerAgentValues(f, cur),
       reply_chars: +f.reply_chars.value, quiet_chat: f.quiet_chat.checked, notify_stash: f.notify_stash.checked,
       mobile_quickview: f.mobile_quickview.checked, stall_minutes: +f.stall_minutes.value,
-      rotate_pct: +f.rotate_pct.value, dream_at: f.dream_at.value,
+      rotate_pct: +f.rotate_pct.value, dream_at: f.dream_at.value, auto_memory_recall: !!f.auto_memory_recall?.checked,
       notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
       ask_permissions: !f.bypass.checked, auto_approve_command: !!f.auto_approve_command?.checked, worker_title: f.worker_title.value,
       auto_archive: f.auto_archive.checked, auto_archive_hours: +f.auto_archive_hours.value,
@@ -351,6 +351,7 @@ duomuApp.register(function* (shared) {
           <label>${globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话"}<select name="rotate_pct" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话")}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? (globalThis.DuomuI18n?.t("set.never") ?? "从不") : p + "%"}</option>`).join("")}</select><small>${globalThis.DuomuI18n?.t("set.rotateHint") ?? "窗口大小按 agent 自己的设置算"}</small></label>
           <label>${globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦"}<select name="dream_at" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦")}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? (globalThis.DuomuI18n?.t("set.dreamOff") ?? "不做") : t}</option>`).join("")}</select><small>${globalThis.DuomuI18n?.t("set.dreamHint") ?? "当天没有新对话就跳过"}</small></label>
         </div>
+        <label class="check"><input type="checkbox" class="switch" role="switch" name="auto_memory_recall" ${s.auto_memory_recall ? "checked" : ""}> ${setT("set.autoMemoryRecall", "自动召回记忆（默认关闭）：随消息附带项目小档案和关键词匹配的记忆")}</label>
       </section>
 
       <section class="card set-sec">

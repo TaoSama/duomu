@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/testenv"
 )
 
 func launcherAliases(t *testing.T, defs ...[2]string) []LauncherAlias {
@@ -142,7 +144,10 @@ func TestMain(m *testing.M) {
 	// Unit tests close fake panes: never scan this machine's processes for
 	// them (worker_orphans_test.go exercises the real reaper).
 	reapLocalOrphans = func(context.Context, string, string) (int, error) { return 0, nil }
-	os.Exit(m.Run())
+	cleanupEnv := testenv.Isolate(testenv.Options{KeepUpdated: os.Getenv("COLLIE_REAP_HELPER") != ""})
+	code := m.Run()
+	cleanupEnv()
+	os.Exit(code)
 }
 
 // An external agent started through an alias: a real process with the

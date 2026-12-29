@@ -1499,7 +1499,7 @@ test("R1 P1#7 (#21): keyboard load-more preserves focus (in-place button or firs
 
   // 3) Mobile media query ensures >= 44px touch target for load-more button
   const css = readWeb("workbench-messages.css");
-  const mobileBlock = css.slice(css.indexOf("@media (max-width: 760px)"));
+  const mobileBlock = css.slice(css.indexOf("@media (max-width: 599.98px)"));
   assert.match(mobileBlock, /\.wb-messages-more\s+\.btn[^{]*\{[^}]*min-height\s*:\s*44px/i, "mobile load-more button must have >= 44px touch target");
 });
 

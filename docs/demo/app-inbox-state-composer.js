@@ -137,6 +137,7 @@ duomuApp.register(function* (shared) {
   const inboxTopicDrafts = new Map();
   function switchInboxTopic(threadID) {
     if (threadID === inboxTopicContext) return;
+    if (typeof shared.clearEmptyInboxDraft === "function") (0, shared.clearEmptyInboxDraft)(inboxCur);
     const draft = inboxDraft?.loading ? (inboxDraft.text ? { ...inboxDraft, loading: false } : null) : inboxDraft;
     const mentions = inboxCur ? globalThis.duomuInboxMention?.snapshot?.(inboxCur) || null : null;
     if (mentions) {
@@ -280,6 +281,7 @@ duomuApp.register(function* (shared) {
     action: (body) => (0, shared.api)("/api/inbox/lark-action", { body }),
   });
   window.duomuInboxProfile?.bind((0, shared.$)("#auto-body"), {
+    narrowMQ: shared.narrowMQ,
     esc: shared.esc,
     read: async (body) => (await (0, shared.api)("/api/inbox/lark-action", { body: { ...body, action: "get_user_profile" } })).profile,
     copy: (...args) => (0, shared.copyText)(...args),

@@ -269,6 +269,9 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
   const MIME = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json" };
   async function open(w, h) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, serviceWorkers: "block", reducedMotion: "reduce" });
+    await ctx.addInitScript(() => {
+      if (window === window.top && location.origin !== "null") localStorage.setItem("duomu.crewStrip.mobile", "true");
+    });
     await ctx.route("http://collie-test.local/**", (route) => {
       const rel = new URL(route.request().url()).pathname === "/" ? "/index.html" : new URL(route.request().url()).pathname;
       if (rel === "/demo.js") return route.fulfill({ status: 200, contentType: MIME[".js"], body: origDemoJs + patch });

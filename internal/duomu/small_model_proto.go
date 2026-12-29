@@ -138,6 +138,7 @@ type smallModelImage struct {
 }
 
 type smallModelCall struct {
+	beforeSend                           func() error
 	proto, baseURL, proxyURL, machine    string
 	apiKey, model, sysPrompt, userPrompt string
 	maxTokens                            int
@@ -270,7 +271,20 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	}
 
 	var resp *http.Response
-	if machine != "" {
+	if call.beforeSend != nil {
+		client, clientErr := sm.httpClientForProxy(proxyURL)
+		if clientErr != nil {
+			return "", smallModelLocalRequestError(clientErr, apiKey, proxyURL)
+		}
+		// A metered POST must not be replayed by redirects or transport retries.
+		once := *client
+		once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		req.GetBody = nil
+		if err := call.beforeSend(); err != nil {
+			return "", err
+		}
+		resp, err = once.Do(req)
+	} else if machine != "" {
 		resp, err = sm.doNodeHTTPWithOpts(req, proxyURL, machine, smallModelNodeHTTPOpts{
 			proto:            proto,
 			localImagePaths:  call.localImagePaths,

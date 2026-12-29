@@ -149,7 +149,7 @@ type Super struct {
 	routerLiveKnown           bool      // whether routerLiveKnownAt applies to current gen/closeSeq
 	routerLiveSampleAt        time.Time // source timestamp for ordering observations
 	routerViewProbe           routerViewProbe
-	routerAuthProbe           chan struct{}
+	routerAuthProbe           *routerAuthRead
 	lastRouterLive            *routerLiveCache // most recently confirmed live Router for current identity
 	closingRetiredRouters     map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
@@ -240,6 +240,7 @@ type Super struct {
 	watchPruneAt            time.Time
 	semanticHook            IngressSemanticHook // optional Layer-1 small-model classifier hook
 	superGuard
+	runtimeAlerts         runtimeAlertTracker
 
 	snapshotSeq           atomic.Uint64
 	resourceDismissMu     sync.Mutex

@@ -41,6 +41,7 @@ type HALocalState struct {
 	PrimarySyncSeq       uint64                `json:"primary_sync_seq,omitempty"`
 	StandbySnapEpoch     uint64                `json:"standby_snap_epoch,omitempty"`
 	StandbySyncSeq       uint64                `json:"standby_sync_seq,omitempty"`
+	KBSnapshotOwner      *kbHAOwner            `json:"kb_snapshot_owner,omitempty"`
 	StandbySnapSHA       string                `json:"standby_snap_sha,omitempty"`
 	StandbySnapPath      string                `json:"standby_snap_path,omitempty"`
 	StandbySyncAt        time.Time             `json:"standby_sync_at,omitempty"`
@@ -97,6 +98,7 @@ func (m *haManager) loadLocalState() bool {
 	if st.StandbySyncSeq > 0 {
 		m.standbySyncSeq = st.StandbySyncSeq
 	}
+	m.kbSnapshotOwner = st.KBSnapshotOwner
 	if st.StandbySnapSHA != "" {
 		m.standbySnapSHA = st.StandbySnapSHA
 	}
@@ -163,6 +165,7 @@ func (m *haManager) saveLocalStateLocked() error {
 		PrimarySyncSeq:       m.primarySyncSeq,
 		StandbySnapEpoch:     m.standbySnapEpoch,
 		StandbySyncSeq:       m.standbySyncSeq,
+		KBSnapshotOwner:      m.kbSnapshotOwner,
 		StandbySnapSHA:       m.standbySnapSHA,
 		StandbySnapPath:      m.standbySnapPath,
 		StandbySyncAt:        m.standbySyncAt,

@@ -4,7 +4,6 @@
   const profileLang = () => globalThis.DuomuI18n?.getLang() ?? "zh";
   const triggerLabel = (name) => tx("profile.open", "查看名片") + " · " + name;
   const icon = (name) => window.duomuIcons.svg(name);
-  const mobileQuery = "(max-width: 760px), (max-height: 500px) and (pointer: coarse)";
   const maxLeaders = 8;
 
   function trigger(conv, message, avatar, esc) {
@@ -157,12 +156,12 @@
       <div class="profile-toast" role="status"${feedback ? "" : " hidden"}>${feedback ? esc(note) : ""}</div>`;
   }
 
-  function bind(root, { esc, read, copy, openDM }) {
+  function bind(root, { esc, read, copy, openDM, narrowMQ }) {
     const card = document.createElement("dialog");
     card.className = "sheet inbox-profile";
     card.setAttribute("aria-labelledby", "inbox-profile-name");
     document.body.append(card);
-    const mobile = matchMedia(mobileQuery);
+    const mobile = narrowMQ ?? matchMedia("(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)");
     let anchor, origin, observer, timer;
     const focus = (action) => card.querySelector(`[data-profile-action="${action}"]`)?.focus({ preventScroll: true });
     function place() {

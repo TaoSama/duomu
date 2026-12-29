@@ -401,11 +401,16 @@ test("R2 P1-3: ZH cold-open switched in-place to EN refreshes card copy & peek t
   assert.match(customTitle, /MyCustomPortal/, "user custom module title stays preserved across ZH <-> EN switch");
 });
 
-test("R2/R3 P1-4: 720/760 x 480/900 unfolded foldables keep baseline #wb-tabs while 719 x 480/900 applies iOS/Android styles", async (t) => {
+test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail except on short screens while 599 x 480/900 applies iOS/Android styles", async (t) => {
   for (const [width, height] of [[720, 900], [760, 900], [720, 480], [760, 480]]) {
     const snap = {};
     for (const [label, ua] of [["ios", IOS_UA], ["android", ANDROID_UA]]) {
       const page = await openWb(t, { width, height, mobile: true, userAgent: ua });
+      if (height > 500) {
+        await page.locator(".wb-sidebar").waitFor();
+        assert.equal(await page.locator("#wb-tabs").isVisible(), false);
+        continue;
+      }
       await page.waitForSelector("#wb-tabs .wb-item[aria-current='page']");
       snap[label] = await page.evaluate(() => {
         const bar = document.querySelector("#wb-tabs");
@@ -427,31 +432,31 @@ test("R2/R3 P1-4: 720/760 x 480/900 unfolded foldables keep baseline #wb-tabs wh
     assert.deepEqual(snap.ios, snap.android, `${width}x${height} unfolded foldable must keep identical baseline #wb-tabs across platforms`);
   }
 
-  // 719 x 900 & 719 x 480 (<720px mobile width) apply distinct iOS frosted capsule & Android MD3 bar on whichever mobile bar is active.
+  // 599 x 900 & 599 x 480 (<600px mobile width) apply distinct iOS frosted capsule & Android MD3 bar on whichever mobile bar is active.
   for (const height of [900, 480]) {
-    const ios719 = await openWb(t, { width: 719, height, mobile: true, userAgent: IOS_UA });
-    await ios719.waitForFunction(() => {
+    const ios599 = await openWb(t, { width: 599, height, mobile: true, userAgent: IOS_UA });
+    await ios599.waitForFunction(() => {
       const m = document.querySelector("#mob-tabbar");
       const w = document.querySelector("#wb-tabs");
       return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
     });
-    const iosBar = await ios719.evaluate(() => {
+    const iosBar = await ios599.evaluate(() => {
       const m = document.querySelector("#mob-tabbar");
       const w = document.querySelector("#wb-tabs");
       const bar = (m && getComputedStyle(m).display !== "none") ? m : w;
       const cs = getComputedStyle(bar);
       return { radius: parseFloat(cs.borderTopLeftRadius), backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "" };
     });
-    assert.ok(iosBar.radius >= 24, `iOS 719x${height} applies frosted capsule (radius=${iosBar.radius})`);
-    assert.match(iosBar.backdrop, /blur\(/i, `iOS 719x${height} applies frosted blur`);
+    assert.ok(iosBar.radius >= 24, `iOS 599x${height} applies frosted capsule (radius=${iosBar.radius})`);
+    assert.match(iosBar.backdrop, /blur\(/i, `iOS 599x${height} applies frosted blur`);
 
-    const and719 = await openWb(t, { width: 719, height, mobile: true, userAgent: ANDROID_UA });
-    await and719.waitForFunction(() => {
+    const and599 = await openWb(t, { width: 599, height, mobile: true, userAgent: ANDROID_UA });
+    await and599.waitForFunction(() => {
       const m = document.querySelector("#mob-tabbar");
       const w = document.querySelector("#wb-tabs");
       return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
     });
-    const andBar = await and719.evaluate(() => {
+    const andBar = await and599.evaluate(() => {
       const m = document.querySelector("#mob-tabbar");
       const w = document.querySelector("#wb-tabs");
       const mobVis = !!m && getComputedStyle(m).display !== "none";
@@ -459,8 +464,8 @@ test("R2/R3 P1-4: 720/760 x 480/900 unfolded foldables keep baseline #wb-tabs wh
       const ico = bar.querySelector(mobVis ? '.mob-tab[aria-current="page"] .mob-tab-ico' : '.wb-item[aria-current="page"] .wb-ico');
       return { radius: parseFloat(getComputedStyle(bar).borderTopLeftRadius), icoW: Math.round(ico.getBoundingClientRect().width) };
     });
-    assert.equal(andBar.radius, 0, `Android 719x${height} stays flat MD3 bar`);
-    assert.ok(andBar.icoW >= 50, `Android 719x${height} applies MD3 icon pill (icoW=${andBar.icoW})`);
+    assert.equal(andBar.radius, 0, `Android 599x${height} stays flat MD3 bar`);
+    assert.ok(andBar.icoW >= 50, `Android 599x${height} applies MD3 icon pill (icoW=${andBar.icoW})`);
   }
 });
 

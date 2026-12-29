@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openInboxConv() { return openInboxConv; },
+    get clearEmptyInboxDraft() { return clearEmptyInboxDraft; },
     get closeInboxConv() { return closeInboxConv; },
     get syncInboxConv() { return syncInboxConv; },
     get inboxDraftSeq() { return inboxDraftSeq; }, set inboxDraftSeq(value) { inboxDraftSeq = value; },
@@ -119,24 +120,27 @@ duomuApp.register(function* (shared) {
       }
     });
   }
+  function clearEmptyInboxDraft(id = shared.inboxCur) {
+    if (!shared.inboxDraft || shared.inboxDraft.loading || shared.inboxDraft.text) return false;
+    const cleared = shared.inboxDraft;
+    shared.inboxDraft = null;
+    if (cleared.source === "reminder") {
+      shared.inboxAiFooter = true;
+      shared.inboxAiFooterManual = false;
+      if (activeInboxLink?.prefilled && (!cleared.reminderId || activeInboxLink.draft === cleared.reminderId)) {
+        activeInboxLink.prefilled = false;
+      }
+    }
+    if (id) globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
+    return true;
+  }
   function refreshInboxAfterBlur(e) {
     const control = e.target.closest(".conv-dock, .im-card");
     if (!control || control.contains(e.relatedTarget)) return;
     const id = shared.inboxCur;
     requestAnimationFrame(() => {
       if (id && id === shared.inboxCur && (0, shared.inboxOpen)()) {
-        if (shared.inboxDraft && !shared.inboxDraft.loading && !shared.inboxDraft.text) {
-          const cleared = shared.inboxDraft;
-          shared.inboxDraft = null;
-          if (cleared.source === "reminder") {
-            shared.inboxAiFooter = true;
-            shared.inboxAiFooterManual = false;
-            if (activeInboxLink?.prefilled && (!cleared.reminderId || activeInboxLink.draft === cleared.reminderId)) {
-              activeInboxLink.prefilled = false;
-            }
-          }
-          globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
-        }
+        clearEmptyInboxDraft(id);
         (0, shared.drawAuto)(autoData.inbox, null, true);
       }
     });
@@ -201,6 +205,7 @@ duomuApp.register(function* (shared) {
   async function generateInboxDraft(hint, tone) {
     const id = shared.inboxCur;
     if (!id) return;
+    if (!tone && typeof clearEmptyInboxDraft === "function") clearEmptyInboxDraft(id);
     const seq = ++inboxDraftSeq;
     const current = () => inboxDraftSeq === seq && shared.inboxCur === id;
     const previous = shared.inboxDraft?.conv === id ? shared.inboxDraft : null;
