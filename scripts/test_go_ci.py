@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,6 +14,7 @@ from unittest import mock
 
 import check
 import ci_reuse
+import ci_runs
 import go_test_shards as shards
 import release_gate
 
@@ -396,6 +398,16 @@ class ReleaseGateTests(unittest.TestCase):
         self.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
         self.states = {"go.yml": ["success"], "web-e2e.yml": ["success"]}
         self.asked = []
+        self.on_wait = lambda seconds: None
+
+    def change(self, path):
+        target = self.work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(target.name + str(len(list(self.work.rglob("*")))), encoding="utf-8")
+        self.git("add", "-A")
+        commit = self.commit(f"change {path}")
+        self.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
+        return commit
 
     def git(self, *args, cwd=None):
         identity = ("-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
@@ -415,18 +427,20 @@ class ReleaseGateTests(unittest.TestCase):
         self.git("push", "--quiet", "origin", f"refs/tags/{name}")
 
     def decide(self, revision, wait_seconds=0):
-        def state(repo, workflow, asked):
-            self.assertEqual(asked, revision)
+        def runs(repo, workflow):
             self.asked.append(workflow)
-            states = self.states[workflow]
-            return (states.pop(0) if len(states) > 1 else states[0]), "https://example.com/run"
+            answers = self.states[workflow]
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            if isinstance(answer, str):
+                answer = {revision: answer}
+            return {commit: (state, "https://example.com/run") for commit, state in answer.items()}
 
         previous = os.getcwd()
         os.chdir(self.work)
         try:
             with (
-                mock.patch.object(release_gate, "check_state", side_effect=state),
-                mock.patch.object(release_gate.time, "sleep"),
+                mock.patch.object(release_gate, "main_runs", side_effect=runs),
+                mock.patch.object(release_gate, "time", mock.Mock(monotonic=time.monotonic, sleep=self.on_wait)),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
                 return release_gate.decide("example/project", revision, wait_seconds)
@@ -467,15 +481,66 @@ class ReleaseGateTests(unittest.TestCase):
     def test_every_check_must_be_green_on_main(self):
         self.release(self.commits[2])
         for workflow, state in (
-            ("go.yml", "failure"), ("go.yml", "cancelled"), ("go.yml", "none"), ("go.yml", "running"),
-            ("web-e2e.yml", "failure"), ("web-e2e.yml", "cancelled"), ("web-e2e.yml", "running"),
+            ("go.yml", "failure"), ("go.yml", "cancelled"), ("go.yml", {}), ("go.yml", "running"),
+            ("web-e2e.yml", "failure"), ("web-e2e.yml", "cancelled"), ("web-e2e.yml", {}), ("web-e2e.yml", "running"),
         ):
             with self.subTest(workflow=workflow, state=state):
                 self.states = {"go.yml": ["success"], "web-e2e.yml": ["success"], workflow: [state]}
                 with self.assertRaisesRegex(release_gate.Refused, workflow):
                     self.decide(self.commits[2], wait_seconds=-1)
-        self.states = {"go.yml": ["success"], "web-e2e.yml": ["none"]}
-        self.assertTrue(self.decide(self.commits[2]))
+
+    def test_a_later_documentation_commit_does_not_vouch_for_unfinished_code(self):
+        code = self.change("web/app.js")
+        docs = self.change("docs/guide.md")
+        self.release(docs)
+        for state, accepted in (("failure", False), ("running", False), ("success", True)):
+            with self.subTest(state):
+                self.states = {"go.yml": [{docs: "success"}], "web-e2e.yml": [{code: state}]}
+                if accepted:
+                    self.assertTrue(self.decide(docs, wait_seconds=-1))
+                else:
+                    with self.assertRaisesRegex(release_gate.Refused, "web-e2e.yml"):
+                        self.decide(docs, wait_seconds=-1)
+        # The code changed again, but nothing replayed it.
+        latest = self.change("web/app.js")
+        self.release(latest)
+        self.states = {"go.yml": ["success"], "web-e2e.yml": [{code: "success"}]}
+        with self.assertRaisesRegex(release_gate.Refused, "no run covers the latest changes"):
+            self.decide(latest)
+
+    def test_waiting_ends_when_a_newer_tip_arrives(self):
+        self.release(self.commits[2])
+        self.states["go.yml"] = ["running"]
+        self.on_wait = lambda seconds: self.release(self.commits[3])
+        self.assertFalse(self.decide(self.commits[2], wait_seconds=60))
+        self.assertEqual(self.asked, ["go.yml"])
+
+    def test_main_checks_start_from_the_newest_green_commit(self):
+        first, broken, docs = self.change("a.go"), self.change("b.go"), self.change("docs/c.md")
+        # Main was fast-forwarded to a merge that has the old tip as its second parent.
+        self.git("checkout", "--quiet", "-b", "side", self.commits[0])
+        self.git("merge", "--quiet", "--no-ff", "--no-edit", docs)
+        merged = self.git("rev-parse", "HEAD")
+        previous = os.getcwd()
+        os.chdir(self.work)
+        self.addCleanup(os.chdir, previous)
+        states = {first: "success", broken: "failure", docs: "running", merged: "success"}
+        for revision, expected in ((merged, first), (docs, first), (first, "")):
+            with mock.patch.object(ci_runs, "main_runs", return_value={c: (s, "") for c, s in states.items()}):
+                self.assertEqual(ci_runs.proven_base("example/project", revision), expected)
+        states[docs] = "success"
+        with mock.patch.object(ci_runs, "main_runs", return_value={c: (s, "") for c, s in states.items()}):
+            self.assertEqual(ci_runs.proven_base("example/project", merged), docs)
+
+    def test_the_signing_job_runs_nothing_before_the_gate(self):
+        workflow = (check.ROOT / ".github/workflows/publish-release.yml").read_text(encoding="utf-8")
+        gate = workflow[workflow.index("  gate:"):workflow.index("  publish:")]
+        publish = workflow[workflow.index("  publish:"):workflow.index("  backfill:")]
+        for forbidden in ("secrets.", "environment:", ": write", "ref: ${{ github.event.workflow_run.head_sha }}"):
+            self.assertNotIn(forbidden, gate)
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", gate)
+        self.assertIn("    needs: gate\n    if: needs.gate.outputs.state == 'ready'\n", publish)
+        self.assertIn("internal/duomu/**", release_gate.covered_paths("web-e2e.yml"))
 
     def test_running_checks_are_awaited(self):
         self.release(self.commits[2])

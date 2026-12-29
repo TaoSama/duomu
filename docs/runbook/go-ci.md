@@ -32,7 +32,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 `.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/duomu` 四分片、其他受影响 Go 包、前端检查、浏览器用例五分片各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
 
-- 主分支 push：与该次 push 的 `before` 提交比较。
+- 主分支 push：与它之前最近一个全绿的 `main` 提交比较（`scripts/ci_runs.py`）。前一次 push 失败、取消或还在跑时，它的改动会一起检查。查不到时检查全部。
 - 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
 - PR：与目标分支 SHA 的 merge-base 比较。
 - 手动触发：不使用增量，始终全量。
