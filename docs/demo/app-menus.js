@@ -574,7 +574,14 @@ duomuApp.register(function* (shared) {
       if (!touchDismiss || e.pointerId !== touchDismiss.pointerId) return;
       const td = touchDismiss;
       touchDismiss = null;
-      if (td.moved) return;
+      if (td.moved) {
+        // Finger drifted past TOUCH_DISMISS_SLOP (e.g. 11-14px) where the
+        // browser may still classify the gesture as a tap rather than a scroll.
+        // Leave pointerup/scroll untouched, but if a synthetic click follows,
+        // swallow it and close the menu instead of activating controls beneath.
+        swallowTouchClick = { x: e.clientX, y: e.clientY, until: Date.now() + 600, menus: td.menus };
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       for (const m of td.menus) m.close();
@@ -586,15 +593,24 @@ duomuApp.register(function* (shared) {
       if (Date.now() > swallowTouchClick.until) { swallowTouchClick = null; return; }
       e.preventDefault();
       e.stopPropagation();
+      if (swallowTouchClick.menus) {
+        const menus = swallowTouchClick.menus;
+        swallowTouchClick.menus = null;
+        for (const m of menus) m.close();
+      }
     }, true);
 
     window.addEventListener("click", (e) => {
       if (!swallowTouchClick) return;
-      const active = Date.now() <= swallowTouchClick.until;
+      const sc = swallowTouchClick;
+      const active = Date.now() <= sc.until;
       swallowTouchClick = null;
       if (!active || e.detail === 0) return;
       e.preventDefault();
       e.stopPropagation();
+      if (sc.menus) {
+        for (const m of sc.menus) m.close();
+      }
     }, true);
   }
 

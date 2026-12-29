@@ -153,6 +153,39 @@ async function realTouchTap(page, x, y) {
   await page.waitForTimeout(180);
 }
 
+async function realTouchDriftedTap(page, x, y, dx = 12, dy = 0) {
+  if (engine === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    const x0 = Math.round(x);
+    const y0 = Math.round(y);
+    const x1 = Math.round(x + dx);
+    const y1 = Math.round(y + dy);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: x0, y: y0, id: 4, radiusX: 8, radiusY: 8, force: 1 }],
+    });
+    await page.waitForTimeout(20);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: x1, y: y1, id: 4, radiusX: 8, radiusY: 8, force: 1 }],
+    });
+    await page.waitForTimeout(20);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await cdp.detach();
+  } else {
+    await page.evaluate(({ cx, cy, ddx, ddy }) => {
+      const el = document.elementFromPoint(cx, cy);
+      if (!el) return;
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 4, clientX: cx, clientY: cy, isPrimary: true }));
+      el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 4, clientX: cx + ddx, clientY: cy + ddy, isPrimary: true }));
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 4, clientX: cx + ddx, clientY: cy + ddy, isPrimary: true }));
+      el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, detail: 1, clientX: cx + ddx, clientY: cy + ddy }));
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: cx + ddx, clientY: cy + ddy }));
+    }, { cx: x, cy: y, ddx: dx, ddy: dy });
+  }
+  await page.waitForTimeout(180);
+}
+
 async function realTouchSwipe(page, x, y0, y1, steps = 8) {
   if (engine === "chromium") {
     const cdp = await page.context().newCDPSession(page);
@@ -184,7 +217,8 @@ async function realTouchSwipe(page, x, y0, y1, steps = 8) {
 async function findAllowButtonPoint(page) {
   const allowBtn = page.locator('#super-thread button:has-text("允许")').first();
   await allowBtn.waitFor({ state: "visible" });
-  await allowBtn.scrollIntoViewIfNeeded();
+  await allowBtn.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(80);
   const box = await allowBtn.boundingBox();
   assert.ok(box && box.width > 0 && box.height > 0, "Allow decision button must have a visible bounding box");
   return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
@@ -518,6 +552,71 @@ test("P1-3 (R2): desktop mouse, right-click switch, wheel scroll, keyboard Enter
       const afterTop = await page.evaluate(() => document.querySelector("#v-duomu .viewer").scrollTop);
       assert.ok(afterTop < before.top, `foldable swipe with #proj-more-pop open must scroll (${afterTop} < ${before.top})`);
     }
+  });
+});
+
+test("P2-2 (R3): touch tap with 12px drift while menu is open closes menu without triggering '允许' or Send; second tap works", async () => {
+  // 1) '允许' button with #duomu-menu open at 390x844
+  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
+    await instrumentActions(page);
+    const allow = await findAllowButtonPoint(page);
+    await page.locator('[data-menu="duomu-menu"]').tap();
+    await page.locator("#duomu-menu:not([hidden])").waitFor();
+
+    // Tap the left portion of '允许' (guaranteed outside top-right #duomu-menu) with 12px drift.
+    const tapX = allow.box.x + 28;
+    const tapY = allow.y;
+    const hitsAllow = await page.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(x, y);
+      return !!el && !el.closest("#duomu-menu") && !!el.closest("button");
+    }, { x: tapX, y: tapY });
+    assert.equal(hitsAllow, true, "chosen point on '允许' must be outside #duomu-menu");
+
+    await realTouchDriftedTap(page, tapX, tapY, 12, 0);
+    const afterDrift = await page.evaluate(() => ({
+      menuHidden: document.getElementById("duomu-menu").hidden,
+      decideCalls: window.__decideCalls.length,
+    }));
+    assert.equal(afterDrift.menuHidden, true, "12px drifted tap on '允许' must close #duomu-menu");
+    assert.equal(afterDrift.decideCalls, 0, "12px drifted tap on '允许' must NOT submit authorization");
+
+    // Second tap submits normally
+    const allow2 = await findAllowButtonPoint(page);
+    await realTouchTap(page, allow2.box.x + 28, allow2.y);
+    await page.waitForFunction(() => window.__decideCalls.length === 1);
+  });
+
+  // 2) Send button with .prompt-btn-ctx-menu open at 390x844
+  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
+    await instrumentActions(page);
+    const input = page.locator("#super-input");
+    await input.waitFor({ state: "visible" });
+    await input.fill("drifted tap draft");
+    await input.focus();
+
+    const pb = page.locator("#super-composer [data-prompt-button]").first();
+    await pb.waitFor({ state: "visible" });
+    await pb.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + 8 }));
+    });
+    await page.locator(".prompt-btn-ctx-menu:not([hidden])").waitFor();
+
+    const sendBox = await page.locator("#super-composer button.send").boundingBox();
+    assert.ok(sendBox && sendBox.width > 0);
+    await realTouchDriftedTap(page, sendBox.x + sendBox.width / 2 - 6, sendBox.y + sendBox.height / 2, 12, 0);
+    const afterDrift = await page.evaluate(() => ({
+      menuHidden: document.querySelector(".prompt-btn-ctx-menu")?.hidden,
+      sayCalls: window.__sayCalls.length,
+      draft: document.getElementById("super-input")?.value,
+    }));
+    assert.equal(afterDrift.menuHidden, true, "12px drifted tap on Send must close .prompt-btn-ctx-menu");
+    assert.equal(afterDrift.sayCalls, 0, "12px drifted tap on Send must NOT send message");
+    assert.equal(afterDrift.draft, "drifted tap draft");
+
+    // Second tap sends normally
+    await realTouchTap(page, sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
+    await page.waitForFunction(() => window.__sayCalls.length === 1);
   });
 });
 

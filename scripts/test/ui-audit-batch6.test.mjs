@@ -372,6 +372,30 @@ test("batch 6 #32 & R2 unified touch guard: menu icons, shared.$$, pause/play sw
   win.dispatch("pointerup", mkEv({ pointerType: "touch", pointerId: 6, clientX: 300, clientY: 300 }));
   assert.equal(ctxClosed, 1, "unfolded #ctx-pop closes via shared.closeCtx");
 
+  // 7) P2-2: 12px drift (> TOUCH_DISMISS_SLOP=10) still swallows a browser-synthesized click and closes menu,
+  //    while a subsequent fresh pointerdown clears swallowTouchClick (so real scrolls never eat the next tap).
+  openMenu.hidden = false;
+  win.dispatch("pointerdown", mkEv({ pointerType: "touch", pointerId: 7, clientX: 60, clientY: 60 }));
+  win.dispatch("pointermove", mkEv({ pointerType: "touch", pointerId: 7, clientX: 60, clientY: 72 }));
+  const driftUp = mkEv({ pointerType: "touch", pointerId: 7, clientX: 60, clientY: 72 });
+  win.dispatch("pointerup", driftUp);
+  assert.equal(driftUp.state.prevented, false, "drifted pointerup does not preventDefault");
+  const driftClick = mkEv({ detail: 1 });
+  win.dispatch("click", driftClick);
+  assert.equal(driftClick.state.prevented, true, "browser-synthesized click after 12px drift must be swallowed");
+  assert.equal(driftClick.state.stopped, true, "browser-synthesized click after 12px drift must stopPropagation");
+  assert.equal(openMenu.hidden, true, "swallowing drifted synthetic click also closes the menu");
+  // After a real scroll (no click synthesized), the next tap starts with pointerdown and works normally.
+  openMenu.hidden = false;
+  win.dispatch("pointerdown", mkEv({ pointerType: "touch", pointerId: 8, clientX: 60, clientY: 60 }));
+  win.dispatch("pointermove", mkEv({ pointerType: "touch", pointerId: 8, clientX: 60, clientY: 120 }));
+  win.dispatch("pointerup", mkEv({ pointerType: "touch", pointerId: 8, clientX: 60, clientY: 120 }));
+  openMenu.hidden = true;
+  win.dispatch("pointerdown", mkEv({ pointerType: "mouse", pointerId: 9, clientX: 60, clientY: 60 }));
+  const nextClick = mkEv({ detail: 1 });
+  win.dispatch("click", nextClick);
+  assert.equal(nextClick.state.prevented, false, "next pointerdown clears swallowTouchClick so subsequent taps work");
+
   // syncPauseMenuLabel swaps pause <-> play icon alongside text.
   const chatRenderSrc = readWeb("app-main-chat-render.js");
   assert.match(chatRenderSrc, /const iconName = paused \? "play" : "pause";/);
