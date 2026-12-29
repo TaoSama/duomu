@@ -20,6 +20,7 @@ duomuApp.register(function* (shared) {
     get draftMissingFromLists() { return draftMissingFromLists; },
     get syncDraftIndex() { return syncDraftIndex; },
     get receiveDraftIndexChange() { return receiveDraftIndexChange; },
+    get claimStagedDrafts() { return claimStagedDrafts; },
     get bindComposer() { return bindComposer; },
   };
 
@@ -214,6 +215,64 @@ duomuApp.register(function* (shared) {
   const { draftFilesDiffer } = draftStorage;
   const sameDraftReply = (a, b) => a?.entry === b?.entry && a?.who === b?.who && a?.label === b?.label && a?.text === b?.text;
 
+  // IndexedDB does not finish a write while the page goes away. What is typed but
+  // not saved yet is staged in localStorage instead, under the account it belongs
+  // to, and joins the saved draft once the hub confirms that account.
+  // Keys: duomu.draft-staged.<tab>.<draft>, and duomu.draft-account for the last
+  // confirmed account (the hub's principal).
+  const STAGED = "draft-staged.", DRAFT_ACCOUNT = "draft-account", STAGED_AGE = 7 * 86400e3;
+  const stagedTab = STAGED + draftStorage.newID() + ".";
+  const SEND_CUT_OFF_WAIT = 500;
+  const claiming = new Map();
+  var draftReloaders; // the main chat binds its composer before this runs
+  globalThis.addEventListener?.("pagehide", () => { for (const [name, entry] of claiming) shared.store.set(name, entry); });
+  // Until the hub confirms who this is, it is most likely the last account, but not surely.
+  function draftAccount() {
+    const last = shared.store.get(DRAFT_ACCOUNT, ""), account = shared.sessionPrincipal || last;
+    return { account, sure: !!shared.sessionPrincipal && account === last };
+  }
+  const validStaged = (e) => typeof e?.key === "string" && typeof e.text === "string" && typeof e.from === "string" &&
+    Array.isArray(e.seen) && Array.isArray(e.pastes);
+  async function replayStaged(entry, session) {
+    const empty = draftStorage.emptyDraft();
+    const stored = (await draftStorage.getDraft(entry.key, session))?.text || "";
+    // One of this page's own saves may have gone through after all.
+    const own = stored === entry.text || entry.seen.includes(stored);
+    const before = own || !entry.from ? stored : entry.from;
+    const text = own || entry.from ? entry.text : [stored, entry.text].filter(Boolean).join("\n\n");
+    return draftStorage.writeDraft(entry.key, session, { ...empty, text: before }, { ...empty, text, pastes: entry.pastes }, false);
+  }
+  async function claimStagedDrafts(account) {
+    if (!account || draftsSignedOut) return;
+    shared.store.set(DRAFT_ACCOUNT, account);
+    await legacyDrafts;
+    const sessionPromise = draftSession, session = await sessionPromise ?? await retryDraftSession(sessionPromise);
+    if (session == null) return;
+    const entries = shared.store.keys(STAGED).filter((name) => !name.startsWith(stagedTab))
+      .map((name) => [name, shared.store.get(name)]).sort(([, a], [, b]) => (a?.at || 0) - (b?.at || 0));
+    for (const [name, entry] of entries) {
+      if (draftsSignedOut || shared.sessionPrincipal !== account) return;
+      if (!validStaged(entry)) { shared.store.del(name); continue; }
+      if (entry.account !== account) {
+        if (entry.sure || Date.now() - entry.at > STAGED_AGE) shared.store.del(name);
+        continue;
+      }
+      if (shared.store.get(name) == null) continue; // another tab took it
+      claiming.set(name, entry);
+      shared.store.del(name);
+      try {
+        const record = await replayStaged(entry, session);
+        if (!record) throw new Error("the drafts were cleared meanwhile");
+        if (updateDraftIndex(entry.key, record.meta)) shared.sharePicker?.refresh();
+        for (const reload of draftReloaders) reload(entry.key);
+        (0, shared.notifyDraftChange)(entry.key, false, record.meta);
+      } catch (err) {
+        console.warn("restoring staged draft:", err);
+        shared.store.set(name, entry);
+      } finally { claiming.delete(name); }
+    }
+  }
+
   function bindComposer(form, input, send, machine, onEmpty, slashOf, scope = () => "", onSelect) {
     const drafts = new Map();
     const keyOf = (id, node) => draftStorage.draftKey(form.id, id, node);
@@ -253,13 +312,57 @@ duomuApp.register(function* (shared) {
       draft.saveDeadline = null;
       draft.saveWhenReady = false;
     };
+    const unstage = (draft) => {
+      if (!draft.staged) return;
+      draft.staged = null;
+      shared.store.del(stagedTab + draft.key);
+    };
+    // The stored draft is still the message being sent, and has to outlive a reload until that is out.
+    const holdsSent = (draft) => !!draft.held && draft.held.text === (draft.inFlight ? draft.queued : draft.baseline).text;
+    const readInput = (draft) => {
+      if (active === draft && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
+    };
+    // Returns false when there is nothing to stage or no way to: then the ordinary save has to do.
+    const stage = (draft) => {
+      if (draftsSignedOut || draft.revoked) return false;
+      readInput(draft);
+      const { text, baseline } = draft;
+      const pastes = (draft.pastes || []).filter((p) => !baseline.pastes.some((q) => q.id === p.id && q.text === p.text)).map(({ id, text }) => ({ id, text }));
+      const typed = text !== baseline.text && text;
+      if (!typed && !pastes.length) return false;
+      const { account, sure } = draftAccount();
+      if (!account) return false;
+      const next = holdsSent(draft); // then this text comes after it
+      const entry = { key: draft.key, account, sure, at: Date.now(), text, pastes,
+        from: next ? "" : baseline.text, seen: next ? [] : draft.inFlight ? draft.saves : [baseline.text] };
+      if (!shared.store.set(stagedTab + draft.key, entry)) return false;
+      draft.staged = { text, pastes, version: draft.version };
+      return true;
+    };
     const save = (draft) => {
       cancelDeferredSave(draft);
-      if (active === draft && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
+      readInput(draft);
+      if (holdsSent(draft) && !draft.files.length && !draft.quotes.length) {
+        if (!draft.text && !draft.pastes?.length) { unstage(draft); return draft.writing; }
+        if (stage(draft)) return draft.writing;
+      }
+      if (draft.staged && !draft.inFlight && shared.store.get(stagedTab + draft.key) == null) {
+        // Another tab has put the staged text into the saved draft.
+        const { text, pastes } = draft.staged;
+        const kept = draft.baseline.pastes.filter((p) => !pastes.some((q) => q.id === p.id));
+        draft.baseline = { ...draft.baseline, text, pastes: kept.concat(pastes) };
+        draft.staged = null;
+      }
       const compare = draft.inFlight ? draft.queued : draft.baseline;
       const next = snapshotDraft(draft);
-      if (draftsSignedOut || draft.revoked || !draftDiffers(compare, next)) return draft.writing;
+      if (draftsSignedOut || draft.revoked) return draft.writing;
+      if (!draftDiffers(compare, next)) {
+        if (!draft.inFlight) unstage(draft);
+        return draft.writing;
+      }
       const version = ++draft.version, sessionPromise = draftSession;
+      if (!draft.inFlight) draft.saves = [draft.baseline.text];
+      draft.saves.push(next.text);
       draft.queued = next;
       draft.inFlight++;
       draft.writing = draft.writing.then(async () => {
@@ -274,6 +377,7 @@ duomuApp.register(function* (shared) {
         if (!record || draftsSignedOut || draft.revoked) return;
         draft.saveFailed = false;
         draft.baseline = next;
+        if (draft.staged?.version <= version) unstage(draft);
         if (updateDraftIndex(draft.key, record.meta)) shared.sharePicker?.refresh();
         if (draft.version === version && !draft.pending) apply(draft, record, false);
         else if (draft.pending) draft.needsSync = true;
@@ -328,7 +432,7 @@ duomuApp.register(function* (shared) {
         const draft = {
           key, machine: node, hub: (0, shared.hubOf)(node), text: active ? "" : input.value, reply: null, files: [], quotes: [], pastes: [],
           restored: "", pending: 0, last: Promise.resolve(), writing: Promise.resolve(), submits: 0, version: 0,
-          inFlight: 0, queued: null, saveFailed: false,
+          inFlight: 0, queued: null, saveFailed: false, saves: [], staged: null, held: null,
         };
         draft.baseline = snapshotDraft(draft);
         drafts.set(key, draft);
@@ -366,6 +470,11 @@ duomuApp.register(function* (shared) {
       () => { if (form._isOptLinked?.()) form._onOptDraftChanged?.(); },
       saveAny,
     );
+    const reloadStored = (key) => {
+      const draft = drafts.get(key);
+      if (draft) draft.loading = reload(draft);
+    };
+    (draftReloaders ||= new Set()).add(reloadStored);
     (0, shared.onDraftChange)(({ key, indexOnly }) => {
       if (indexOnly) return;
       if (key == null) {
@@ -378,8 +487,7 @@ duomuApp.register(function* (shared) {
         active = null;
         return;
       }
-      const draft = drafts.get(key);
-      if (draft) draft.loading = reload(draft);
+      reloadStored(key);
     });
     const quoteBox = shared.fileQuotes.bindDraft(form, input, activeDraft, {
       narrowMQ: shared.narrowMQ,
@@ -510,8 +618,10 @@ duomuApp.register(function* (shared) {
       (0, shared.grow)(input);
     });
     input.addEventListener("blur", () => flushDeferred(active));
-    document.addEventListener("visibilitychange", () => { if (document.hidden) flushDeferred(active); });
-    globalThis.addEventListener?.("pagehide", () => flushDeferred(active));
+    // A staged draft keeps its timer: a page that lives on saves it as usual.
+    const leave = () => { for (const draft of drafts.values()) if (!stage(draft)) flushDeferred(draft); };
+    document.addEventListener("visibilitychange", () => { if (document.hidden) leave(); });
+    globalThis.addEventListener?.("pagehide", leave);
     const hint = () => { input.enterKeyHint = shared.touchMQ.matches ? "enter" : "send"; };
     hint(); shared.touchMQ.addEventListener("change", hint);
     input.addEventListener("keydown", (e) => {
@@ -541,7 +651,7 @@ duomuApp.register(function* (shared) {
       if (quotes.length) (0, shared.drawFeedback)();
       return saved;
     };
-    const queue = (owner, text, files, restore, quotes = [], pastes = [], includeReply = true) => {
+    const queue = (owner, text, files, restore, quotes = [], pastes = [], includeReply = true, held = null) => {
       for (const f of files) inflightFiles.add(f);
       const hasPastes = pastes.length > 0;
       const bodyText = globalThis.duomuPasteCards ? globalThis.duomuPasteCards.format(pastes, text) : text;
@@ -552,18 +662,23 @@ duomuApp.register(function* (shared) {
         // The last arg is the raw textarea text: envelopes (quotes, paste
         // cards, local attachment paths) must not enter prompt history.
         const sent = send(shown.text, ready, owner, files.length > 0, hasPastes, text, includeReply);
-        if (!hasPastes) save(owner);
+        if (!held) save(owner);
         return sent;
       };
+      const release = () => { if (owner.held === held) owner.held = null; };
       owner.pending++;
-      owner.last = Promise.all([ready, deliver()]).then(([, sent]) => {
+      owner.last = Promise.all([ready, deliver()]).then(async ([, sent]) => {
+        // A reload cuts the request off, which looks the same: let the page go first, with the draft.
+        if (held && sent?.receipt?.state === "unknown") await (0, shared.sleep)(SEND_CUT_OFF_WAIT);
+        release();
         if (restore && hasPastes && sent?.receipt?.state === "failed") {
           restoreDraft(owner, text, files, quotes, pastes).catch((err) => console.warn("restoring unsent draft:", err));
           return;
         }
-        if (hasPastes) save(owner);
+        if (held) save(owner);
         if (files.length) files.forEach(fileBox.release);
       }, (err) => {
+        release();
         if (restore) restoreDraft(owner, text, files, quotes, pastes).catch((restoreErr) => console.warn("restoring unsent draft:", restoreErr));
         (0, shared.toast)(err.message, "attn", err.toastOpts);
       }).finally(() => {
@@ -610,19 +725,23 @@ duomuApp.register(function* (shared) {
       const hasPasteText = pastes.some((p) => p.text.trim());
       if (!text.trim() && !hasPasteText && !files.length && !quotes.length) { onEmpty?.(); return; }
       flushDeferred(owner);
+      unstage(owner);
+      // Cards and attachments take time to go out: their draft stays saved until then.
+      const held = pastes.length || files.length ? { text } : null;
+      owner.held ??= held;
       owner.submits++;
       input.value = owner.text = owner.restored = "";
       owner.files = [];
       owner.quotes = [];
       owner.pastes = [];
       pasteBox?.resetExpanded?.();
-      if (!pastes.length) save(owner);
+      if (!held) save(owner);
       (0, shared.grow)(input);
       fileBox?.draw();
       quoteBox.draw(owner);
       pasteBox?.draw(owner);
       if (quotes.length) (0, shared.drawFeedback)();
-      return queue(owner, text, files, true, quotes, pastes);
+      return queue(owner, text, files, true, quotes, pastes, true, held);
     });
   }
 

@@ -503,6 +503,13 @@ duomuApp.register(function* (shared) {
       attemptCtrl?.abort();
       if (typeof bootAttemptCtrl !== "undefined" && bootAttemptCtrl === attemptCtrl) bootAttemptCtrl = null;
     };
+    const confirmAccount = (session) => {
+      shared.sessionPrincipal = session?.principal || "";
+      if (typeof shared.claimStagedDrafts === "function") {
+        (0, shared.claimStagedDrafts)(shared.sessionPrincipal).catch((err) => console.warn("restoring staged drafts:", err));
+      }
+      globalThis.duomuXfer?.sweepDownloadCache?.({ principal: shared.sessionPrincipal });
+    };
     registerSW();
     shared.draftStorage.prune().catch((err) => console.warn("clearing expired shares:", err));
     shared.legacyDrafts.then(shared.syncDraftIndex).then(() => sharePicker.refresh()).catch((err) => console.warn("refreshing share drafts:", err));
@@ -578,6 +585,13 @@ duomuApp.register(function* (shared) {
       if (typeof scheduleBootRetry === "function") scheduleBootRetry(ses.reason);
       return;
     }
+    if (ses.status === "fulfilled") {
+      if (shared.draftsSignedOut) {
+        shared.draftSession = (0, shared.openDraftSession)();
+        shared.draftsSignedOut = false;
+      }
+      confirmAccount(ses.value);
+    }
     const needSuperBeforeShow = shared.duomuEntryLink.test(initialHash) || /^#\/d\/e\d+$/.test(initialHash) || duomuTaskDelivery.deliveryLink.test(initialHash);
     const waitWithCap = (promise) => {
       if (typeof BOOT_STEP_TIMEOUT_MS !== "number") return promise;
@@ -590,10 +604,6 @@ duomuApp.register(function* (shared) {
     const su = ses.status === "rejected" ? await suSettled : await waitWithCap(suSettled);
     if (!stillCurrent()) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
-    if (ses.status === "fulfilled") {
-      shared.sessionPrincipal = ses.value?.principal || "";
-      globalThis.duomuXfer?.sweepDownloadCache?.({ principal: shared.sessionPrincipal });
-    }
     if (ses.status === "fulfilled" && typeof shared.refreshMobileQuickview === "function") shared.refreshMobileQuickview();
     if (ses.status === "fulfilled" && typeof shared.syncMobile5Tab === "function") shared.syncMobile5Tab();
     // Authenticated now: the history module deliberately skipped its request
@@ -625,10 +635,6 @@ duomuApp.register(function* (shared) {
           if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
         }
       });
-    }
-    if (ses.status === "fulfilled" && shared.draftsSignedOut) {
-      shared.draftSession = (0, shared.openDraftSession)();
-      shared.draftsSignedOut = false;
     }
     const earlyChat = !fromSnap && initialHash === "#/collie" && location.hash === initialHash && su.status === "fulfilled";
     if (earlyChat || offlineSnap) showApp();
@@ -667,9 +673,18 @@ duomuApp.register(function* (shared) {
     clearInterval(shared.extTimer);
     (0, shared.loadHistory)();
     // The hub answers the list from its own copy, so this is cheap.
-    let tick = 0;
+    let tick = 0, accountKnown = ses.status === "fulfilled", askingAccount = false;
     shared.extTimer = setInterval(() => {
       (0, shared.loadExternal)();
+      // The page opened from its snapshot without an answer: ask again who this is.
+      if (!accountKnown && !askingAccount && stillCurrent()) {
+        askingAccount = true;
+        (0, shared.api)("/api/session", { signal: AbortSignal.timeout?.(BOOT_SESSION_TIMEOUT_MS) }).then((session) => {
+          if (!stillCurrent()) return;
+          accountKnown = true;
+          confirmAccount(session);
+        }).catch((err) => console.warn("asking for the account again:", err)).finally(() => { askingAccount = false; });
+      }
       if (++tick % 3 === 0) (0, shared.loadHistory)();
       if (Date.now() >= shared.nextDraftPrune) (0, shared.scheduleDraftPrune)();
     }, 3000);

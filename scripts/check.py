@@ -52,6 +52,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-tab-shell-browser.test.mjs",
     "scripts/test/chat-rendering-browser.test.mjs",
     "scripts/test/chat-press-hold-browser.test.mjs",
+    "scripts/test/composer-draft-flush-browser.test.mjs",
     "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
