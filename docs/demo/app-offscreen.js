@@ -112,7 +112,7 @@ duomuApp.register(function* (shared) {
     if (e.newState === "open") skipOffscreen();
     restoreOffscreen(); // closing, or it turned out not to be modal
   }, true);
-  for (const type of ["transitionrun", "transitionend"]) {
+  for (const type of ["transitionrun", "transitionend", "transitioncancel"]) {
     document.addEventListener(type, (e) => {
       if (e.target.id !== "app" || e.propertyName !== COLUMNS) return;
       if (type === "transitionrun") skipOffscreen();
