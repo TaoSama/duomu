@@ -126,31 +126,38 @@ func (sp *Super) stopRouterViewProbe() {
 	}
 }
 
+type routerAuthRead struct {
+	done   chan struct{}
+	result routerListResult
+}
+
 // refreshRouterAuth shares a bounded live read across concurrent CLI requests.
 // Callers revalidate credentials and launch identity after the read completes.
-func (sp *Super) refreshRouterAuth(ctx context.Context) {
+func (sp *Super) refreshRouterAuth(ctx context.Context) *routerListResult {
 	sp.mu.Lock()
 	if _, live := sp.cachedRouterLiveLocked(time.Now()); live || sp.routerViewProbe.closed {
 		sp.mu.Unlock()
-		return
+		return nil
 	}
-	done := sp.routerAuthProbe
-	if done == nil {
-		done = make(chan struct{})
-		sp.routerAuthProbe = done
+	read := sp.routerAuthProbe
+	if read == nil {
+		read = &routerAuthRead{done: make(chan struct{})}
+		sp.routerAuthProbe = read
 		go func() {
 			probeCtx, cancel := context.WithTimeout(context.Background(), superLiveAgentsColdTimeout)
 			defer cancel()
-			sp.probeRouterView(probeCtx, sp.routerCacheIdentity())
+			read.result = sp.probeRouterView(probeCtx, sp.routerCacheIdentity())
 			sp.mu.Lock()
 			sp.routerAuthProbe = nil
-			close(done)
+			close(read.done)
 			sp.mu.Unlock()
 		}()
 	}
 	sp.mu.Unlock()
 	select {
-	case <-done:
+	case <-read.done:
+		return &read.result
 	case <-ctx.Done():
+		return nil
 	}
 }
