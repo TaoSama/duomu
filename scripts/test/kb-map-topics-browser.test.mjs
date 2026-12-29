@@ -190,6 +190,23 @@ test("topics map keeps nodes, focus and the view across clicks, keys and the vie
       assert.equal(await expanded(page, id), "true");
       assert.equal(await page.getAttribute(`[data-kbm-node="${id}"]`, "aria-pressed"), "true");
 
+      // The ring of the picked node reaches past its shape, up to the button: a tap there still toggles.
+      const onRing = await page.evaluate((id) => {
+        const r = document.querySelector(`[data-kbm-toggle="${id}"] rect:not(.kbm-toggle-hit)`).getBoundingClientRect();
+        const y = r.top + r.height / 2;
+        for (let x = r.left - 12; x < r.right + 12; x += 0.25) {
+          const under = document.elementsFromPoint(x, y), has = (sel) => under.some((e) => e.matches(sel));
+          if (has(`[data-kbm-node="${id}"] .kbm-ring`) && has(`[data-kbm-toggle="${id}"] .kbm-toggle-hit`)
+            && !has(`[data-kbm-node="${id}"] :not(.kbm-ring)`) && !has("[data-kbm-toggle] :not(.kbm-toggle-hit)")) return { x, y };
+        }
+        return null;
+      }, id);
+      assert.ok(onRing, "the ring shows between the node and its button");
+      await page.touchscreen.tap(onRing.x, onRing.y);
+      assert.equal(await expanded(page, id), "false", "a tap on the ring toggles");
+      await page.locator(`[data-kbm-node="${id}"]`).press("ArrowRight");
+      assert.equal(await expanded(page, id), "true");
+
       // Reset the first toggle to closed, then test left (10%), middle (50%) and right (90%) on right & left branches.
       await page.locator(`[data-kbm-node="${id}"]`).press("ArrowLeft");
       assert.equal(await expanded(page, id), "false");

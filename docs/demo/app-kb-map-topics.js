@@ -334,6 +334,10 @@ duomuApp.register(function* (shared) {
     return near[0] ? { tg: near[0] } : {};
   }
 
+  /** The node whose shape is under the point. A picked node's ring does not count: it reaches past the shape, into
+   *  the toggle's target. */
+  const nodeUnder = (under) => under.map((e) => (e.classList?.contains("kbm-ring") ? null : e.closest?.("#kb-map-inner [data-kbm-node]"))).find(Boolean);
+
   /** What a click hit. On a phone the toggles' transparent targets outgrow their buttons (app-kb-map.css): a tap on a
    *  toggle's button toggles it, a tap on a node's shape picks the node, and elsewhere where targets overlap the
    *  toggle whose button is nearest wins. Touch taps resolve this at pointerdown so browser touch-adjustment and
@@ -346,7 +350,7 @@ duomuApp.register(function* (shared) {
         return g && e !== g && !e.classList?.contains("kbm-toggle-hit");
       });
       if (vis) return { tg: vis.closest("#kb-map-inner [data-kbm-toggle]") };
-      const nd = under.map((e) => e.closest?.("#kb-map-inner [data-kbm-node]")).find(Boolean);
+      const nd = nodeUnder(under);
       if (nd) return { nd };
       return nearestToggle(under, point.x, point.y);
     }
@@ -354,7 +358,7 @@ duomuApp.register(function* (shared) {
     if (!tg) return { nd: ev.target?.closest?.("#kb-map-inner [data-kbm-node]") };
     if (!ev.target.classList?.contains("kbm-toggle-hit") || !document.elementsFromPoint || ev.clientX == null) return { tg };
     const under = document.elementsFromPoint(ev.clientX, ev.clientY);
-    const nd = under.map((e) => e.closest?.("#kb-map-inner [data-kbm-node]")).find(Boolean);
+    const nd = nodeUnder(under);
     if (nd) return { nd };
     return nearestToggle(under, ev.clientX, ev.clientY, tg);
   }
