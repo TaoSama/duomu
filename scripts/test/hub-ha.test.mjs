@@ -89,4 +89,8 @@ test("HA i18n dictionary removes outdated 1-5s RPO and WAL lag copy in zh and en
   i18n.setLang("en", { persist: false });
   assert.match(i18n.t("haBanner.lagReason", { threshold: 180 }), /180s/);
   assert.equal(/[\u4e00-\u9fff]/.test(i18n.t("haBanner.lagReason", { threshold: 180 })), false);
+  assert.equal(i18n.has("ha.statusUnsynced"), true);
+  assert.equal(i18n.has("ha.statusUnsyncedNoMs"), true);
+  assert.equal(/[\u4e00-\u9fff]/.test(i18n.t("ha.statusUnsynced", { ms: 55 })), false);
+  assert.equal(/[\u4e00-\u9fff]/.test(i18n.t("ha.statusUnsyncedNoMs")), false);
 });

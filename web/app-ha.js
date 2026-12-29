@@ -339,16 +339,19 @@ duomuApp.register(function* (shared) {
       `<option value="" data-dot="offline" data-sub="${esc(t("ha.warmOffSub"))}" ${!curWarm ? "selected" : ""}>${esc(t("ha.disabled"))}</option>`,
       ...(st.warm_standbys || []).map((s) => {
         const isSel = !!(curWarm && curWarm.id === s.id);
-        const lagging = (isSel && isLagging) || !s.reachable || s.sync_lag_sec > lagThreshold;
+        const unsynced = s.synced === false || (s.sync_lag_sec ?? 0) < 0;
+        const lagging = (isSel && isLagging) || !s.reachable || unsynced || s.sync_lag_sec > lagThreshold;
         const dot = !s.reachable ? "bad" : lagging ? "attn" : "online";
         const host = hostOfUrl(s.url);
         const syncPart = !s.reachable
           ? t("ha.statusUnreachable")
           : isSel && isStandby
             ? t("ha.statusStandbyActiveNoMs")
-            : lagging
-              ? t("ha.statusSyncLagNoMs", { sec: Math.max(1, s.sync_lag_sec || 0) })
-              : t("ha.statusSyncOkNoMs", { sec: Math.max(0, s.sync_lag_sec || 0) });
+            : unsynced
+              ? t("ha.statusUnsyncedNoMs")
+              : lagging
+                ? t("ha.statusSyncLagNoMs", { sec: Math.max(1, s.sync_lag_sec || 0) })
+                : t("ha.statusSyncOkNoMs", { sec: Math.max(0, s.sync_lag_sec || 0) });
         const badge = s.reachable && s.latency_ms > 0 ? `${s.latency_ms}ms` : t("ha.statusUnreachable");
         const badgeTone = !s.reachable || lagging ? "attn" : "ok";
         return `<option value="${esc(s.id)}" data-dot="${dot}" data-sub="${esc(`${host} · ${syncPart}`)}" data-meta="${esc(badge)}" data-badge="${esc(badge)}" data-badge-tone="${badgeTone}" ${isSel ? "selected" : ""}>${esc(s.name)}</option>`;
@@ -413,12 +416,14 @@ duomuApp.register(function* (shared) {
         ? `<span class="ha-kv">${esc(t("ha.statusPrimaryStandby", { ms: pMs }))}</span>`
         : `<span class="ha-kv ok">${esc(t("ha.statusOnline", { ms: pMs }))}</span>`;
 
+    const warmUnsynced = !!(warm && (warm.synced === false || (warm.sync_lag_sec ?? 0) < 0));
     const warmSubline = warm
       ? `<div class="ha-subline"><span class="mono">${esc(hostOfUrl(warm.url))}</span><span>·</span><span class="ha-kv ${isLagging ? "attn" : isStandby ? "ok" : ""}">${esc(
           isSwitching
             ? (st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 }))
             : isStandby ? t("ha.statusStandbyActive", { ms: warm.latency_ms || 1 })
             : !warm.reachable ? t("ha.statusUnreachable")
+            : warmUnsynced ? t("ha.statusUnsynced", { ms: warm.latency_ms || 1 })
             : isLagging ? t("ha.statusSyncLag", { sec: warm.sync_lag_sec || 0, ms: warm.latency_ms || 1 })
             : t("ha.statusSyncOk", { sec: warm.sync_lag_sec || 0, ms: warm.latency_ms || 1 })
         )}</span></div>`
@@ -598,10 +603,12 @@ duomuApp.register(function* (shared) {
       if (warm) {
         const wDot = isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online";
         const wRole = isStandby ? t("ha.roleActive") : t("ha.roleStandby");
+        const wUnsynced = warm.synced === false || (warm.sync_lag_sec ?? 0) < 0;
         const wSub = isSwitching
           ? (st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 }))
           : isStandby ? t("ha.statusStandbyActiveNoMs")
           : !warm.reachable ? t("ha.statusUnreachable")
+          : wUnsynced ? t("ha.statusUnsyncedNoMs")
           : isLagging ? t("ha.statusSyncLagNoMs", { sec: warm.sync_lag_sec || 0 })
           : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 });
         const wRight = isSwitching ? "" : warm.reachable && warm.latency_ms > 0 ? `${warm.latency_ms}ms` : t("ha.statusUnreachable");
@@ -813,19 +820,23 @@ duomuApp.register(function* (shared) {
     let html = "";
     if (st.sys === "lagging") {
       const lagThreshold = st.lag_threshold_sec > 0 ? st.lag_threshold_sec : 180;
+      const isUnsynced = warm.synced === false || (warm.sync_lag_sec ?? 0) < 0;
+      const lagSec = warm.sync_lag_sec ?? 0;
       const lagTitle = !warm.reachable
         ? t("haBanner.unreachableTitle", { standby: warm.name })
-        : warm.synced === false || (warm.sync_lag_sec ?? 0) < 0
+        : isUnsynced
           ? t("haBanner.unsyncedTitle", { standby: warm.name })
-          : t("haBanner.lagTitle", { standby: warm.name, sec: warm.sync_lag_sec || 0 });
+          : t("haBanner.lagTitle", { standby: warm.name, sec: lagSec });
       const lagReason = !warm.reachable
         ? t("haBanner.unreachableReason")
-        : t("haBanner.lagReason", { threshold: lagThreshold });
+        : !isUnsynced && lagSec > lagThreshold
+          ? t("haBanner.lagReason", { threshold: lagThreshold })
+          : "";
       html = `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         <div class="ha-ta-main">
           <span class="ha-ta-title">${esc(lagTitle)}</span>
-          <span class="ha-ta-reason">${esc(lagReason)}</span>
+          ${lagReason ? `<span class="ha-ta-reason">${esc(lagReason)}</span>` : ""}
         </div>
         <div class="ha-ta-acts">
           <button type="button" class="btn small" data-ha-act="health-check"${probingHealth ? ' aria-busy="true" disabled' : ""}>${esc(probingHealth ? t("ha.checking") : t("ha.btnCatchup"))}</button>

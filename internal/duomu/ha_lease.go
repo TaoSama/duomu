@@ -225,14 +225,18 @@ func computeLeaseTTL(graceMin int) time.Duration {
 	return time.Duration(graceMin) * time.Minute / 2
 }
 
-func (m *haManager) effectiveLeaseTTL(graceMin int) time.Duration {
-	m.mu.RLock()
-	ov := m.leaseTTLOverride
-	m.mu.RUnlock()
-	if ov > 0 {
-		return ov
+func (m *haManager) effectiveLeaseTTLLocked(graceMin int) time.Duration {
+	if m.leaseTTLOverride > 0 {
+		return m.leaseTTLOverride
 	}
 	return computeLeaseTTL(graceMin)
+}
+
+func (m *haManager) effectiveLeaseTTL(graceMin int) time.Duration {
+	m.mu.RLock()
+	ttl := m.effectiveLeaseTTLLocked(graceMin)
+	m.mu.RUnlock()
+	return ttl
 }
 
 // leaseGuardMargin returns a conservative pre-expiry safety buffer so local
@@ -277,6 +281,7 @@ func (m *haManager) stopLeaseTimerLocked() {
 
 func (m *haManager) setLeaseDeadlineLocked(deadline time.Time) {
 	m.stopLeaseTimerLocked()
+	m.leaseRenewGen++
 	m.leaseExpiresAt = deadline
 	if deadline.IsZero() || strings.TrimSpace(m.opts.LeaseURL) == "" || m.role != "primary" {
 		return
@@ -291,6 +296,25 @@ func (m *haManager) setLeaseDeadlineLocked(deadline time.Time) {
 		m.fenceIfLeaseExpired()
 	})
 	m.wakeLeaseLoop()
+}
+
+func (m *haManager) lockLeaseOp(ctx context.Context) error {
+	if m == nil || m.leaseOpSem == nil {
+		return nil
+	}
+	select {
+	case m.leaseOpSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *haManager) unlockLeaseOp() {
+	if m == nil || m.leaseOpSem == nil {
+		return
+	}
+	<-m.leaseOpSem
 }
 
 func (m *haManager) wakeLeaseLoop() {
@@ -440,11 +464,16 @@ func (m *haManager) publishArbiterPolicy(ctx context.Context) error {
 	if errors.Is(err, errHALeaseUnavailable) {
 		// A witness can still accept the policy via the lease owner's CAS renewal.
 		// Keep the original local deadline, even if this extends the remote lease.
+		if lerr := m.lockLeaseOp(ctx); lerr != nil {
+			return fmt.Errorf("%w: %v", errHALeaseUnavailable, lerr)
+		}
 		m.mu.RLock()
+		epoch = m.cfg.Lease.Epoch
 		remaining := m.leaseExpiresAt.Sub(m.now())
 		m.mu.RUnlock()
 		ttl := max(m.effectiveLeaseTTL(pol.GraceMin), remaining+leaseGuardMargin(remaining)+time.Second)
 		grant, _, err = m.renewArbiterLeaseBounded(ctx, epoch, ttl)
+		m.unlockLeaseOp()
 	}
 	if err != nil || !sameAutoPolicy(grant.AutoPolicy, pol) {
 		return fmt.Errorf("%w: policy change not confirmed, previous authorization may remain active", errHALeaseUnavailable)

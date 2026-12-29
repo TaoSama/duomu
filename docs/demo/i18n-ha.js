@@ -23,6 +23,8 @@ globalThis.DuomuI18n?.add({
   "ha.statusSyncOkNoMs": ["同步 {sec}s 前", "Synced {sec}s ago"],
   "ha.statusSyncLag": ["同步滞后 {sec}s · {ms}ms", "Lagging {sec}s · {ms}ms"],
   "ha.statusSyncLagNoMs": ["同步滞后 {sec}s", "Lagging {sec}s"],
+  "ha.statusUnsynced": ["尚未同步 · {ms}ms", "Not synced yet · {ms}ms"],
+  "ha.statusUnsyncedNoMs": ["尚未同步", "Not synced yet"],
   "ha.statusStandbyActive": ["运行中 · {ms}ms", "Active · {ms}ms"],
   "ha.statusStandbyActiveNoMs": ["运行中", "Active"],
   "ha.statusPrimaryStandby": ["已恢复待命 · {ms}ms", "Recovered · {ms}ms"],

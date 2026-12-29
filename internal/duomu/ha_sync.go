@@ -1020,7 +1020,7 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	if m.role == "primary" {
 		return errors.New("cannot apply standby snapshot while acting as active primary")
 	}
-	if epoch > 0 && epoch < m.cfg.Lease.Epoch {
+	if epoch < m.cfg.Lease.Epoch {
 		return fmt.Errorf("stale epoch %d < %d", epoch, m.cfg.Lease.Epoch)
 	}
 	if epoch < m.standbySnapEpoch {
@@ -1039,6 +1039,7 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	m.standbySnapSHA = gotHex
 	m.standbySnapEpoch = epoch
 	m.standbySyncSeq = seq
+	m.primaryDownSince = time.Time{}
 	if stamp, err := statLocalRegularFile(finalPath); err == nil {
 		m.verifiedSnap = verifiedSnapStamp{
 			path:   finalPath,
@@ -1108,6 +1109,8 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	snapPath := m.standbySnapPath
 	snapSHA := m.standbySnapSHA
 	snapSeq := m.standbySyncSeq
+	snapEpoch := m.standbySnapEpoch
+	curEpoch := m.cfg.Lease.Epoch
 	wasStandby := m.role == "standby"
 	if action == "auto-promote" && (!wasStandby || !m.autoEligible || m.policyVersion == 0 || m.cfg.GraceMin <= 0 || strings.TrimSpace(m.opts.LeaseURL) == "") {
 		m.mu.Unlock()
@@ -1118,8 +1121,14 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	m.mu.Unlock()
 
 	var promotedDeadline time.Time
+	var leaseLocked bool
+	defer func() {
+		if leaseLocked {
+			m.unlockLeaseOp()
+		}
+	}()
 	if wasStandby {
-		if snapPath == "" || snapSHA == "" {
+		if snapPath == "" || snapSHA == "" || snapEpoch == 0 || snapEpoch < curEpoch {
 			return HALease{}, errHANoVerifiedSnap
 		}
 		if expectedSnapSHA != "" && !strings.EqualFold(snapSHA, strings.TrimSpace(expectedSnapSHA)) {
@@ -1132,6 +1141,10 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 			return HALease{}, fmt.Errorf("%w: local standby snapshot failed on-disk digest check", errHASnapMismatch)
 		}
 		if strings.TrimSpace(m.opts.LeaseURL) != "" {
+			if err := m.lockLeaseOp(context.Background()); err != nil {
+				return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", err)
+			}
+			leaseLocked = true
 			ttl := m.effectiveLeaseTTL(graceMin)
 			reason := action
 			if action == "auto-promote" {
@@ -1145,6 +1158,23 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 				epoch = grant.Epoch
 			}
 			promotedDeadline = deadline
+		}
+		// Re-verify role, epoch, snapshot freshness, and auto-promote eligibility
+		// under syncCommitMu immediately before swapping herd.db.
+		m.mu.RLock()
+		stillEligible := m.role == "standby" && m.cfg.Lease.Epoch == curEpoch &&
+			m.standbySnapPath == snapPath && m.standbySnapSHA == snapSHA &&
+			m.standbySnapEpoch > 0 && m.standbySnapEpoch >= curEpoch
+		autoStillOK := action != "auto-promote" || (m.autoEligible && m.policyVersion == policyVer && policyVer > 0 && m.cfg.GraceMin > 0)
+		m.mu.RUnlock()
+		if !stillEligible || !autoStillOK {
+			if !promotedDeadline.IsZero() {
+				_ = m.releaseArbiterLease(context.Background(), epoch)
+			}
+			if !autoStillOK {
+				return HALease{}, errHAPolicyRevoked
+			}
+			return HALease{}, errHANoVerifiedSnap
 		}
 		if m.srv != nil {
 			if err := m.srv.reloadFromHASnapshotWithSHA(snapPath, snapSHA); err != nil {
@@ -1163,6 +1193,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	m.mu.Lock()
 	now := m.now()
 	m.cancelActiveStandbyPullLocked()
+	m.primaryDownSince = time.Time{}
 	m.role = "primary"
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
@@ -1208,6 +1239,9 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	if action == "" {
 		action = "demote"
 	}
+	m.syncCommitMu.Lock()
+	defer m.syncCommitMu.Unlock()
+
 	m.mu.Lock()
 	if epoch == 0 {
 		epoch = m.cfg.Lease.Epoch + 1
@@ -1244,10 +1278,22 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	now := m.now()
 	m.stopLeaseTimerLocked()
 	m.setCommitLeaseLocked(time.Time{})
+	m.leaseRenewGen++
 	m.role = "standby"
 	m.cfg.PersistedRole = "standby"
 	m.cfg.Pending = nil
 	m.leaseExpiresAt = time.Time{}
+	m.primaryDownSince = time.Time{}
+	// Invalidate pre-demotion standby snapshot state so this node can NEVER
+	// auto-promote using a pre-term snapshot before receiving a valid snapshot
+	// from the new primary epoch.
+	m.standbySyncAt = time.Time{}
+	m.standbySyncBytes = 0
+	m.standbySnapPath = ""
+	m.standbySnapSHA = ""
+	m.standbySnapEpoch = 0
+	m.standbySyncSeq = 0
+	m.verifiedSnap = verifiedSnapStamp{}
 	m.cfg.Lease = HALease{
 		Epoch:     epoch,
 		Holder:    newHolder,
@@ -1611,6 +1657,7 @@ func (m *haManager) SetGraceMin(min int) error {
 	m.mu.Unlock()
 	if err == nil {
 		err = m.pushPolicyToStandbys(context.Background())
+		m.wakeLeaseLoop()
 	}
 	return err
 }
@@ -1916,7 +1963,12 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 				if herr == nil && ph.Role == "standby" && ph.Epoch < nextEpoch {
 					// Safe rollback: standby confirmed still passive at older epoch.
 					var rollbackDeadline time.Time
+					var rollbackLeaseLocked bool
 					if strings.TrimSpace(m.opts.LeaseURL) != "" {
+						if lerr := m.lockLeaseOp(ctx); lerr != nil {
+							return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, lerr)
+						}
+						rollbackLeaseLocked = true
 						ttl := m.effectiveLeaseTTL(m.cfg.GraceMin)
 						if grant, dl, aerr := m.acquireArbiterLeaseBounded(ctx, prevEpoch, ttl, "rollback", 0); aerr == nil {
 							rollbackDeadline = dl
@@ -1924,6 +1976,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 							m.cfg.Lease.Epoch = grant.Epoch
 							m.mu.Unlock()
 						} else {
+							m.unlockLeaseOp()
 							return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, err)
 						}
 					}
@@ -1932,12 +1985,16 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 					m.cfg.PersistedRole = "primary"
 					m.cfg.Lease.Fenced = false
 					m.cfg.Pending = nil
+					m.primaryDownSince = time.Time{}
 					if !rollbackDeadline.IsZero() {
 						m.setLeaseDeadlineLocked(rollbackDeadline)
 					}
 					m.failover = HAFailoverState{State: "idle", Error: err.Error(), UpdatedAt: m.now()}
 					saveErr := m.saveConfigLocked()
 					m.mu.Unlock()
+					if rollbackLeaseLocked {
+						m.unlockLeaseOp()
+					}
 					if saveErr != nil {
 						return m.Status(), fmt.Errorf("step 2 rollback persist: %w", saveErr)
 					}
@@ -2220,10 +2277,16 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 
 	// Step 3 & 4: Reclaim exclusive lease (if arbiter configured) and primary role on restored DB.
 	var newLeaseExpires time.Time
+	var failbackLeaseLocked bool
 	if strings.TrimSpace(m.opts.LeaseURL) != "" {
+		if lerr := m.lockLeaseOp(ctx); lerr != nil {
+			return m.Status(), fmt.Errorf("step 3 acquire arbiter lease for failback: %w", lerr)
+		}
+		failbackLeaseLocked = true
 		ttl := m.effectiveLeaseTTL(graceMin)
 		grant, deadline, err := m.acquireArbiterLeaseBounded(ctx, nextEpoch, ttl, "failback", 0)
 		if err != nil {
+			m.unlockLeaseOp()
 			return m.Status(), fmt.Errorf("step 3 acquire arbiter lease for failback: %w", err)
 		}
 		if grant.Epoch > nextEpoch {
@@ -2238,6 +2301,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
 	m.needsBootArbitration = false
+	m.primaryDownSince = time.Time{}
 
 	m.cfg.Lease = HALease{
 		Epoch:     nextEpoch,
@@ -2258,9 +2322,15 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	}
 	if err := m.saveConfigLocked(); err != nil {
 		m.mu.Unlock()
+		if failbackLeaseLocked {
+			m.unlockLeaseOp()
+		}
 		return m.Status(), fmt.Errorf("step 3 persist reclaimed primary lease: %w", err)
 	}
 	m.mu.Unlock()
+	if failbackLeaseLocked {
+		m.unlockLeaseOp()
+	}
 
 	if m.srv != nil {
 		m.srv.startActiveRuntime()
@@ -2645,11 +2715,13 @@ func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string)
 	now := m.now()
 	m.setCommitLeaseLocked(time.Time{})
 	m.stopLeaseTimerLocked()
+	m.leaseRenewGen++
 	m.role = "fenced"
 	m.cfg.PersistedRole = "fenced"
 	m.cfg.Lease.Fenced = true
 	m.needsBootArbitration = false
 	m.leaseExpiresAt = time.Time{}
+	m.primaryDownSince = time.Time{}
 	if epoch > m.cfg.Lease.Epoch {
 		m.cfg.Lease.Epoch = epoch
 	}
@@ -2681,6 +2753,11 @@ func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string)
 // ArbitrateLeaseOnce enforces exclusive lease startup arbitration, renewal,
 // lost-lease self-fencing, and old-primary re-entry protection.
 func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
+	if err := m.lockLeaseOp(ctx); err != nil {
+		return err
+	}
+	defer m.unlockLeaseOp()
+
 	m.mu.RLock()
 	role := m.role
 	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
@@ -2688,6 +2765,7 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 	epoch := m.cfg.Lease.Epoch
 	graceMin := m.cfg.GraceMin
 	leaseExp := m.leaseExpiresAt
+	startGen := m.leaseRenewGen
 	active := m.activeWarmLocked()
 	var standbyCopy WarmStandby
 	if active != nil {
@@ -2703,6 +2781,7 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 	if leaseURL != "" {
 		ttl := m.effectiveLeaseTTL(graceMin)
 		if needBoot || leaseExp.IsZero() {
+			sentAt := m.now()
 			grant, deadline, err := m.acquireArbiterLeaseBounded(ctx, epoch, ttl, "boot", 0)
 			if err != nil {
 				if errors.Is(err, errHALeaseHeld) {
@@ -2713,6 +2792,20 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 				return err
 			}
 			m.mu.Lock()
+			if m.role != "primary" || m.leaseRenewGen != startGen {
+				m.mu.Unlock()
+				return nil
+			}
+			if curTTL := m.effectiveLeaseTTLLocked(m.cfg.GraceMin); curTTL < ttl {
+				if capped := computeLocalLeaseDeadline(sentAt, curTTL, grant.TTLMS); capped.Before(deadline) {
+					deadline = capped
+				}
+			}
+			if !m.now().Before(deadline) {
+				m.mu.Unlock()
+				_ = m.releaseArbiterLease(ctx, grant.Epoch)
+				return errHALeaseExpired
+			}
 			if grant.Epoch > m.cfg.Lease.Epoch {
 				m.cfg.Lease.Epoch = grant.Epoch
 			}
@@ -2725,6 +2818,7 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 			}
 			return nil
 		}
+		sentAt := m.now()
 		grant, deadline, err := m.renewArbiterLeaseBounded(ctx, epoch, ttl)
 		if err != nil {
 			if errors.Is(err, errHALeaseHeld) || errors.Is(err, errHALeaseExpired) || !m.now().Before(leaseExp) {
@@ -2733,7 +2827,17 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 			return err
 		}
 		m.mu.Lock()
-		if m.role != "primary" || m.cfg.Lease.Epoch != epoch || !m.now().Before(m.leaseExpiresAt) {
+		if m.role != "primary" || m.cfg.Lease.Epoch != epoch || m.leaseRenewGen != startGen || !m.now().Before(m.leaseExpiresAt) {
+			m.mu.Unlock()
+			m.fenceIfLeaseExpired()
+			return errHALeaseExpired
+		}
+		if curTTL := m.effectiveLeaseTTLLocked(m.cfg.GraceMin); curTTL < ttl {
+			if capped := computeLocalLeaseDeadline(sentAt, curTTL, grant.TTLMS); capped.Before(deadline) {
+				deadline = capped
+			}
+		}
+		if !m.now().Before(deadline) {
 			m.mu.Unlock()
 			m.fenceIfLeaseExpired()
 			return errHALeaseExpired
@@ -2859,7 +2963,6 @@ func (m *haManager) Run(ctx context.Context) {
 			m.mu.Unlock()
 			return
 		case <-ticker.C:
-			_ = m.ArbitrateLeaseOnce(ctx)
 			m.RefreshNodeLatencies(ctx)
 			m.pollActiveStandbyOnce(ctx)
 
@@ -3122,17 +3225,26 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 		m.mu.Unlock()
 		return
 	}
+	hasSnap := m.standbySnapPath != "" && m.standbySnapSHA != "" &&
+		m.standbySnapEpoch > 0 && m.standbySnapEpoch >= m.cfg.Lease.Epoch
+	if !hasSnap {
+		// Do not accumulate outage duration or attempt auto-promotion until a
+		// verified snapshot from the current epoch has been received (for example,
+		// while a failback demotion is reverse-syncing back to the fenced primary).
+		m.primaryDownSince = time.Time{}
+		m.mu.Unlock()
+		return
+	}
 	if m.primaryDownSince.IsZero() {
 		m.primaryDownSince = now
 	}
 	downFor := now.Sub(m.primaryDownSince)
-	hasSnap := m.standbySnapPath != "" && m.standbySnapSHA != ""
 	nextEpoch := m.cfg.Lease.Epoch + 1
 	graceMin := m.cfg.GraceMin
 	autoEligible := m.autoEligible
 	m.mu.Unlock()
 
-	if !autoEligible || graceMin <= 0 || !hasSnap || downFor < time.Duration(graceMin)*time.Minute {
+	if !autoEligible || graceMin <= 0 || downFor < time.Duration(graceMin)*time.Minute {
 		return
 	}
 	// Never unilaterally auto-promote on a 2-node network partition without an

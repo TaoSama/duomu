@@ -379,12 +379,13 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	syncBytes := ha.standbySyncBytes
 	snapSHA := ha.standbySnapSHA
 	snapSeq := ha.standbySyncSeq
+	snapEpoch := ha.standbySnapEpoch
 	autoEligible := ha.autoEligible
 	graceMin := ha.cfg.GraceMin
 	policyVer := ha.policyVersion
 	ha.mu.RUnlock()
 
-	synced := !lastSync.IsZero() && snapSHA != ""
+	synced := !lastSync.IsZero() && snapSHA != "" && (epoch == 0 || snapEpoch >= epoch)
 	lagSec := -1
 	if synced {
 		lagSec = max(0, int(ha.now().Sub(lastSync).Seconds()))

@@ -273,6 +273,8 @@ type haManager struct {
 	leaseExpiresAt                time.Time
 	leaseFenceTimer               *time.Timer
 	leaseWakeCh                   chan struct{}
+	leaseOpSem                    chan struct{}
+	leaseRenewGen                 uint64
 	standbyPullCancel             context.CancelFunc
 	leaseTTLOverride              time.Duration
 	transferTimeoutOverride       time.Duration
@@ -318,6 +320,7 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 		peerTokenVal:      peerTok,
 		failover:          HAFailoverState{State: "idle"},
 		leaseWakeCh:       make(chan struct{}, 1),
+		leaseOpSem:        make(chan struct{}, 1),
 		nodeStats:         map[string]nodeLatencyStat{},
 		httpClient:        &http.Client{Timeout: 8 * time.Second},
 		allowInsecureHTTP: allowHTTP,

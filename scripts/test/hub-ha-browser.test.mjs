@@ -359,7 +359,8 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   assert.ok(oob390.chkRowH >= 44, `390 mobile outage isolation checkbox label >=44px (got ${oob390.chkRowH})`);
 });
 
-test("Lagging banner reflects server lag_threshold_sec without outdated 1-5s or WAL copy in ZH and EN", async (t) => {
+test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable states in ZH and EN", async (t) => {
+  // 1. Measured lag > threshold (?ha=lagging): shows lag seconds and server threshold, no outdated 1-5s/WAL copy.
   const pZh = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=lagging&clean#/devices/connect");
   await pZh.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
   const zhText = await pZh.locator("#dev-top-alert").textContent();
@@ -374,4 +375,58 @@ test("Lagging banner reflects server lag_threshold_sec without outdated 1-5s or 
   assert.match(enText, /180s/);
   assert.equal(/1[–-]5s|\bWAL\b/.test(enText), false, `EN lagging banner leaked outdated copy: ${enText}`);
   assert.equal(/[\u4e00-\u9fff]/.test(enText), false, `EN lagging banner leaked CJK: ${enText}`);
+
+  // 2. Reachable but unsynced (?ha=unsynced, synced=false, sync_lag_sec=-1): shows unsynced title ONLY, NO false "180s threshold" reason and NO "-1s" copy.
+  const pUnsyncedZh = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?ha=unsynced&clean#/devices/connect");
+  await pUnsyncedZh.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  const unsyncedZh = await pUnsyncedZh.evaluate(() => ({
+    title: document.querySelector("#dev-top-alert .ha-ta-title")?.textContent || "",
+    reasonCount: document.querySelectorAll("#dev-top-alert .ha-ta-reason").length,
+    alertText: document.querySelector("#dev-top-alert")?.textContent || "",
+    cardText: document.querySelector("#ha-connect-card")?.textContent || "",
+    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+  assert.match(unsyncedZh.title, /尚未完成同步/);
+  assert.equal(unsyncedZh.reasonCount, 0, `ZH unsynced banner must not render threshold reason: ${unsyncedZh.alertText}`);
+  assert.equal(/180s|阈值|-1s/.test(unsyncedZh.alertText), false, `ZH unsynced banner falsely claimed threshold or -1s: ${unsyncedZh.alertText}`);
+  assert.equal(/-1s/.test(unsyncedZh.cardText), false, `ZH unsynced card leaked -1s: ${unsyncedZh.cardText}`);
+  assert.match(unsyncedZh.cardText, /尚未同步/);
+  assert.equal(unsyncedZh.overflowX, false, "390 mobile unsynced view zero horizontal overflow");
+
+  const pUnsyncedEn = await open(t, { width: 960, height: 900, lang: "en", theme: "dark" }, "?ha=unsynced&clean#/devices/connect");
+  await pUnsyncedEn.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  const unsyncedEn = await pUnsyncedEn.evaluate(() => ({
+    title: document.querySelector("#dev-top-alert .ha-ta-title")?.textContent || "",
+    reasonCount: document.querySelectorAll("#dev-top-alert .ha-ta-reason").length,
+    alertText: document.querySelector("#dev-top-alert")?.textContent || "",
+    cardText: document.querySelector("#ha-connect-card")?.textContent || "",
+  }));
+  assert.match(unsyncedEn.title, /not synced yet/i);
+  assert.equal(unsyncedEn.reasonCount, 0, `EN unsynced banner must not render threshold reason: ${unsyncedEn.alertText}`);
+  assert.equal(/180s|threshold|-1s/i.test(unsyncedEn.alertText), false, `EN unsynced banner falsely claimed threshold or -1s: ${unsyncedEn.alertText}`);
+  assert.equal(/-1s/.test(unsyncedEn.cardText), false, `EN unsynced card leaked -1s: ${unsyncedEn.cardText}`);
+  assert.match(unsyncedEn.cardText, /Not synced yet/);
+  assert.equal(/[\u4e00-\u9fff]/.test(unsyncedEn.alertText + unsyncedEn.cardText), false, "EN unsynced view must have 0 CJK chars");
+
+  // 3. Unreachable (?ha=unreachable): shows unreachable title + probe-failed reason, no threshold claim.
+  const pUnreachZh = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=unreachable&clean#/devices/connect");
+  await pUnreachZh.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  const unreachZh = await pUnreachZh.evaluate(() => ({
+    title: document.querySelector("#dev-top-alert .ha-ta-title")?.textContent || "",
+    reason: document.querySelector("#dev-top-alert .ha-ta-reason")?.textContent || "",
+  }));
+  assert.match(unreachZh.title, /不可达/);
+  assert.match(unreachZh.reason, /探测失败/);
+  assert.equal(/180s|阈值/.test(unreachZh.reason), false);
+
+  const pUnreachEn = await open(t, { width: 1440, height: 900, lang: "en", theme: "dark" }, "?ha=unreachable&clean#/devices/connect");
+  await pUnreachEn.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  const unreachEn = await pUnreachEn.evaluate(() => ({
+    title: document.querySelector("#dev-top-alert .ha-ta-title")?.textContent || "",
+    reason: document.querySelector("#dev-top-alert .ha-ta-reason")?.textContent || "",
+  }));
+  assert.match(unreachEn.title, /unreachable/i);
+  assert.match(unreachEn.reason, /probe failed/i);
+  assert.equal(/180s|threshold/i.test(unreachEn.reason), false);
+  assert.equal(/[\u4e00-\u9fff]/.test(unreachEn.title + unreachEn.reason), false, "EN unreachable banner must have 0 CJK chars");
 });

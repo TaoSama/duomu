@@ -4017,6 +4017,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (!window.__duomuDemoHA) {
         const isSingle = haModeParam === "single";
         const isLagging = haModeParam === "lagging";
+        const isUnsynced = haModeParam === "unsynced";
+        const isUnreachable = haModeParam === "unreachable";
         const isStandby = haModeParam === "standby";
         const isOverdue = haModeParam === "overdue";
         const latestVer = haModeParam === "update" ? "v0.2.42" : "v0.2.41";
@@ -4024,8 +4026,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           role: isStandby ? "fenced" : "primary",
           primary: { name: "hub-primary", url: "https://hub.example.com", host: "hub.example.com", online: !isStandby, latency_ms: 48, version: "v0.2.41", latest: latestVer },
           warm_standbys: isSingle ? [] : [
-            { id: "ws-east", name: "standby-east", url: "https://standby-east.example.com", reachable: true, latency_ms: 55, sync_lag_sec: isLagging ? 210 : 2, last_sync_at: ago(isLagging ? 3.5 : 0.03), last_probe_at: ago(0) },
-            { id: "ws-west", name: "standby-west", url: "https://standby-west.example.com", reachable: true, latency_ms: 68, sync_lag_sec: 4, last_sync_at: ago(0.07), last_probe_at: ago(0) },
+            { id: "ws-east", name: "standby-east", url: "https://standby-east.example.com", reachable: !isUnreachable, synced: !isUnsynced && !isUnreachable, latency_ms: isUnreachable ? 0 : 55, sync_lag_sec: isUnsynced || isUnreachable ? -1 : isLagging ? 210 : 2, last_sync_at: isUnsynced || isUnreachable ? "" : ago(isLagging ? 3.5 : 0.03), last_probe_at: ago(0) },
+            { id: "ws-west", name: "standby-west", url: "https://standby-west.example.com", reachable: true, synced: true, latency_ms: 68, sync_lag_sec: 4, last_sync_at: ago(0.07), last_probe_at: ago(0) },
           ],
           active_warm_id: isSingle ? "" : "ws-east",
           grace_min: 10,
@@ -4056,7 +4058,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const sys = !hasAny ? "single"
           : ha.failover.state === "switching" ? "switching"
           : ha.lease.holder_id !== "primary" ? "standby"
-          : warm && (!warm.reachable || warm.sync_lag_sec > 180) ? "lagging" : "healthy";
+          : warm && (!warm.reachable || warm.synced === false || warm.sync_lag_sec < 0 || warm.sync_lag_sec > 180) ? "lagging" : "healthy";
         return {
           mode: hasAny ? "ha" : "single",
           sys,
