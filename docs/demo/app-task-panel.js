@@ -27,6 +27,7 @@ duomuApp.register(function* (shared) {
     get openLeaderChat() { return openLeaderChat; },
     get dismissTaskPanel() { return dismissTaskPanel; },
     get selectTaskTab() { return selectTaskTab; },
+    get tasksPage() { return tasksPage; },
   };
 
   // ───────────────────────────── task view: Duomu's open tasks, one per
@@ -159,7 +160,7 @@ duomuApp.register(function* (shared) {
   function buildTaskPanel() {
     const { controlsHTML, pinHTML, pinHintHTML } = shared.taskDock;
     const detail = shared.leaderDetailHTML(controlsHTML(true), pinHintHTML);
-    if (detail) return { html: detail, headerInnerHTML: "", contentHTML: "", tab: taskTab, isLeaderDetail: true, bookmarkParts: null };
+    if (detail) return { html: detail, headerInnerHTML: "", contentHTML: "", list: null, tab: taskTab, isLeaderDetail: true, bookmarkParts: null };
     const tasks = activeTaskRows();
     const activeLeaders = typeof shared.leaderTaskItems === "function" ? shared.leaderTaskItems("active") : [];
     const doneLeaders = typeof shared.leaderTaskItems === "function" ? shared.leaderTaskItems("done") : [];
@@ -206,29 +207,35 @@ duomuApp.register(function* (shared) {
     const header = `<div class="tp-header">
       ${headerInnerHTML}
     </div>`;
-    const activeHTML = () => {
-      if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.readErr", { err: taskErr }) ?? ("读取失败：" + taskErr)) : (0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`;
-      const groups = window.duomuTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, shared.esc, { lazyFold: true });
-      return (groups || (activeLeaders.length ? "" : `<div class="tp-empty">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.empty") ?? "没有进行中的任务")}<span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.emptySub") ?? "Duomu 接下的活会列在这里，一件事一条。")}</span></div>`)) +
-        `<button type="button" class="tp-more" data-task-memory="">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.viewAllMem") ?? "在「记忆」里查看全部，包括已完成的")}</button>`;
+    // { before, groups, after }, see duomuTasks.patchList.
+    const activeList = () => {
+      const before = shared.leaderListHTML(false, activeLeaders);
+      if (!taskFiles) return { before, groups: [], after: `<div class="tp-empty" role="status">${taskErr ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.readErr", { err: taskErr }) ?? ("读取失败：" + taskErr)) : (0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>` };
+      const groups = window.duomuTasks.groupParts(tasks, taskTab, foldedTaskGroups, row, shared.esc, { lazyFold: true });
+      return { before, groups, after: (groups.length || activeLeaders.length ? "" : `<div class="tp-empty">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.empty") ?? "没有进行中的任务")}<span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.emptySub") ?? "Duomu 接下的活会列在这里，一件事一条。")}</span></div>`) +
+        `<button type="button" class="tp-more" data-task-memory="">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.viewAllMem") ?? "在「记忆」里查看全部，包括已完成的")}</button>` };
     };
-    const doneHTML = () => {
+    const doneList = () => {
       const link = shared.sup.workbench === true ? `<a class="tp-workbench" href="${window.duomuWorkbenchShell.completedTasksPath}">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.viewWorkbench") ?? "在工作台「今天」查看")}${(0, shared.ico)("arrow-up-right")}</a>` : "";
       const delivery = duomuTaskDelivery.action();
       const doneTasks = [...(done?.tasks || [])].sort(window.duomuTasks.compareCompletedTasks);
-      const groups = window.duomuTasks.groupsHTML(doneTasks, taskTab, foldedTaskGroups,
+      const groups = window.duomuTasks.groupParts(doneTasks, taskTab, foldedTaskGroups,
         (item, projects) => window.duomuTasks.doneRow(item, projects, shared.esc, delivery), shared.esc, { lazyFold: true });
       const notice = done?.error ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.readErr", { err: done.error }) ?? ("读取失败：" + done.error)) : done ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.doneEmpty") ?? "今天还没有完成的任务") : (0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…");
-      return link + (groups || (done && !done.error && doneLeaders.length ? "" : `<div class="tp-empty" role="status">${notice}</div>`));
+      return { before: shared.leaderListHTML(true, doneLeaders) + link, groups, after: groups.length || (done && !done.error && doneLeaders.length) ? "" : `<div class="tp-empty" role="status">${notice}</div>` };
     };
-    const content = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : taskTab === "bookmarks" && hasBookmarks ? bookmarks.html : isDone ? shared.leaderListHTML(true, doneLeaders) + doneHTML() : shared.leaderListHTML(false, activeLeaders) + activeHTML();
-    const html = header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
-    return { html, headerInnerHTML, contentHTML: content, tab: taskTab, isLeaderDetail: false, bookmarkParts: taskTab === "bookmarks" && hasBookmarks ? (bookmarks.parts || null) : null };
+    const plain = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : taskTab === "bookmarks" && hasBookmarks ? bookmarks.html : null;
+    const list = plain === null ? { tab: taskTab, ...(isDone ? doneList() : activeList()) } : null;
+    const tab = taskTab;
+    const contentHTML = (limit) => list ? window.duomuTasks.listHTML(list, limit) : plain;
+    const pageHTML = (limit) => header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${tab}">${contentHTML(limit)}</div>`;
+    return { get html() { return pageHTML(); }, pageHTML, headerInnerHTML, get contentHTML() { return contentHTML(); }, contentAt: contentHTML, list, tab, isLeaderDetail: false, bookmarkParts: taskTab === "bookmarks" && hasBookmarks ? (bookmarks.parts || null) : null };
   }
-  function taskPanelHTML() {
+  function taskPanelHTML(opts) {
     const built = buildTaskPanel();
     taskPanelHTML._last = built;
-    return built.html;
+    // A grouped list is compared row by row, without joining it first.
+    return opts?.lazy && built.list ? null : built.html;
   }
   function taskFollowupHTML(f, path, activeDecision) {
     const delivery = duomuTaskDelivery.action();
@@ -369,14 +376,19 @@ duomuApp.register(function* (shared) {
     d.querySelector("summary").focus({ preventScroll: true });
   }
   function renderTaskPanel() {
-    if (taskPanel.hidden || shared.taskDock?.collapsed || taskPanel.hasAttribute?.("data-collapsed")) return;
+    // The parked #/tasks page is brought up to date in idle time (tasksPage).
+    const parked = typeof shared.tabShell !== "undefined" && tasksParked();
+    if (parked && !tasksPage.drawing) { markTasksStale(); return; }
+    if (!parked && (taskPanel.hidden || shared.taskDock?.collapsed || taskPanel.hasAttribute?.("data-collapsed"))) return;
     const focused = document.activeElement;
     const bmInputFocused = focused?.id === "bm-panel-q";
     if (bmInputFocused && shared.bmInputComposing) return;
     taskPanelHTML._last = null;
-    const html = taskPanelHTML();
+    const html = taskPanelHTML({ lazy: true });
     const built = taskPanelHTML._last || null;
-    if (taskPanel._html !== html) {
+    if (built?.list) drawTaskList(built, focused);
+    else if (taskPanel._html !== html) {
+      taskRows.tab = "";
       const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
       const topicFilter = focused?.dataset?.ptxFilter;
       const bmSelStart = bmInputFocused ? focused.selectionStart : null;
@@ -396,14 +408,7 @@ duomuApp.register(function* (shared) {
         if (built && !built.isLeaderDetail && taskPanel._headerHTML !== built.headerInnerHTML) {
           const hdr = taskPanel.querySelector?.(".tp-header");
           if (hdr) {
-            const segScroll = hdr.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
-            hdr.innerHTML = built.headerInnerHTML;
-            shared.taskDock.syncControls();
-            const nextSeg = hdr.querySelector?.(".tp-tabs .seg");
-            if (segScroll && nextSeg) {
-              if (typeof nextSeg.scrollTo === "function") nextSeg.scrollTo({ left: segScroll, behavior: "instant" });
-              else nextSeg.scrollLeft = segScroll;
-            }
+            drawTaskHeader(hdr, built.headerInnerHTML);
             if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: true });
           }
           taskPanel._headerHTML = built.headerInnerHTML;
@@ -424,16 +429,9 @@ duomuApp.register(function* (shared) {
           if (typeof shared.syncBookmarkTabUI === "function" && built.tab === "bookmarks") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
           restoreFocus(false, true);
         } else if (hdr && contentEl && headerChanged && !contentChanged) {
-          const segScroll = hdr.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
-          hdr.innerHTML = built.headerInnerHTML;
           taskPanel._html = html;
           taskPanel._headerHTML = built.headerInnerHTML;
-          shared.taskDock.syncControls();
-          const nextSeg = hdr.querySelector?.(".tp-tabs .seg");
-          if (segScroll && nextSeg) {
-            if (typeof nextSeg.scrollTo === "function") nextSeg.scrollTo({ left: segScroll, behavior: "instant" });
-            else nextSeg.scrollLeft = segScroll;
-          }
+          drawTaskHeader(hdr, built.headerInnerHTML);
           if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: true });
           restoreFocus(true, false);
         } else {
@@ -463,6 +461,7 @@ duomuApp.register(function* (shared) {
     } else if (typeof window !== "undefined") {
       window.duomuTime?.syncTimers?.();
     }
+    if (parked) return;
     // A restored panel may show a loading state until its tab's data arrives.
     if (taskScrollRestore && (taskTab === "done" ? taskCompletions.snapshot() : taskTab === "active" ? taskFiles : true)) {
       taskPanel.scrollTop = taskScrollRestore;
@@ -471,6 +470,83 @@ duomuApp.register(function* (shared) {
     if (Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
     if (taskAuthenticated) taskCompletions.refresh();
     if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
+  }
+  // Redraw the title and tab row, keeping the tab row's sideways scroll.
+  function drawTaskHeader(hdr, html) {
+    const segScroll = hdr.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
+    hdr.innerHTML = html;
+    shared.taskDock.syncControls();
+    const nextSeg = hdr.querySelector?.(".tp-tabs .seg");
+    if (segScroll && nextSeg) {
+      if (typeof nextSeg.scrollTo === "function") nextSeg.scrollTo({ left: segScroll, behavior: "instant" });
+      else nextSeg.scrollLeft = segScroll;
+    }
+  }
+  // A long list draws its first rows at once and the rest in later tasks,
+  // below the fold: a phone shows about four rows, a docked panel about eight.
+  const FIRST_ROWS = 12, MORE_ROWS = 40, ROWS_AHEAD = 5; // ROWS_AHEAD: screens
+  const taskRows = { tab: "", limit: FIRST_ROWS, list: null, filling: false };
+  // 进行中 and 今日完成: replace the rows that changed and leave the rest.
+  function drawTaskList(built, focused) {
+    const T = window.duomuTasks, { list } = built;
+    if (taskRows.tab !== list.tab) { taskRows.tab = list.tab; taskRows.limit = FIRST_ROWS; }
+    // A saved scroll position may lie below the first rows.
+    if (taskScrollRestore) taskRows.limit = Infinity;
+    const { taskTab: tab, taskGroup: group, taskControl: control } = focused?.dataset || {};
+    const hdr = taskPanel._html ? taskPanel.querySelector?.(".tp-header") : null;
+    let box = hdr ? taskPanel.querySelector?.("#tp-content") : null;
+    let headerChanged = false, changed = false;
+    if (box) {
+      headerChanged = taskPanel._headerHTML !== built.headerInnerHTML;
+      if (headerChanged) drawTaskHeader(hdr, built.headerInnerHTML);
+      changed = T.patchList(box, list, taskRows.limit);
+      if (changed === null) {
+        box.innerHTML = built.contentAt(taskRows.limit);
+        T.bindList(box, list, taskRows.limit);
+        box.setAttribute("aria-labelledby", "tp-tab-" + list.tab);
+        changed = true;
+      }
+      taskPanel._html = "list";
+    } else {
+      const html = built.pageHTML(taskRows.limit);
+      if (taskPanel._html !== html) {
+        headerChanged = changed = true;
+        taskPanel.innerHTML = taskPanel._html = html;
+        shared.taskDock.syncControls();
+        box = taskPanel.querySelector?.("#tp-content");
+        T.bindList(box, list, taskRows.limit);
+      }
+    }
+    taskPanel._headerHTML = built.headerInnerHTML;
+    taskPanel._contentHTML = null;
+    window.duomuTime?.syncTimers?.(changed ? box || taskPanel : null);
+    if (headerChanged && typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: true });
+    // Only a replaced control lost its focus.
+    const selector = headerChanged && tab ? `#tp-tab-${tab}`
+      : headerChanged && control ? `[data-task-control="${control}"]`
+      : changed && group ? `[data-task-group="${CSS.escape(group)}"]` : "";
+    if (selector && document.activeElement !== focused) taskPanel.querySelector(selector)?.focus({ preventScroll: true });
+    fillTaskRows(list);
+  }
+  // Draw the rows a long list still lacks, a few at a time after each frame.
+  // On #/tasks only as far as a few screens below the reader; scrolling asks
+  // for more, so a parked page does not hold hundreds of rows.
+  function fillTaskRows(list) {
+    taskRows.list = list;
+    const total = window.duomuTasks.listRows(list);
+    if (total && taskRows.limit >= total) { taskRows.limit = Infinity; return; }
+    if (taskRows.filling || !total) return;
+    taskRows.filling = true;
+    requestAnimationFrame(() => setTimeout(() => {
+      taskRows.filling = false;
+      const box = taskPanel.querySelector("#tp-content");
+      // Hidden or on another tab: the next draw of this list picks it up.
+      if (taskPanel.hidden || taskTab !== taskRows.tab || box?._list?.tab !== taskRows.tab) return;
+      if (shared.view === "tasks" && taskPanel.scrollHeight - taskPanel.scrollTop > ROWS_AHEAD * taskPanel.clientHeight) return;
+      taskRows.limit += MORE_ROWS;
+      if (window.duomuTasks.patchList(box, taskRows.list, taskRows.limit)) window.duomuTime?.syncTimers?.(box);
+      fillTaskRows(taskRows.list);
+    }, 0));
   }
   setInterval(renderTaskPanel, TASK_REFRESH_MS);
   function prefetchTasks() {
@@ -529,6 +605,7 @@ duomuApp.register(function* (shared) {
     taskFreshness = 0;
     if (workbenchCompletionsVisible()) taskCompletions.refresh(true, { coalesce: true });
     else taskCompletions.invalidate?.();
+    if (tasksParked()) markTasksStale();
   }
   function resetTaskPanel() {
     taskAuthenticated = false;
@@ -540,6 +617,7 @@ duomuApp.register(function* (shared) {
     taskReminderEdit = null;
     if (taskReminder.open) taskReminder.close();
     toggleTaskPanel(false);
+    tasksPage.reset();
   }
   function loadTasks(force = false, opts = null) {
     if (taskLoad) {
@@ -657,6 +735,10 @@ duomuApp.register(function* (shared) {
   }
   function toggleTaskPanel(open, snapshot) {
     const opening = open && taskPanel.hidden;
+    const asPage = shared.view === "tasks" && taskPanel.parentElement?.id === "v-tasks-host";
+    if (asPage && !open && !taskPanel.hidden) tasksPage.left = captureTaskView();
+    if (asPage && opening) snapshot ??= tasksPage.left;
+    else if (opening && typeof shared.homeTaskPanel === "function") shared.homeTaskPanel();
     taskPanel.hidden = !open;
     if (!open && shared.view === "collie" && history.state?.taskPanel) {
       const state = { ...history.state };
@@ -666,7 +748,11 @@ duomuApp.register(function* (shared) {
     if (!open) {
       taskPanelLayer = 0;
       taskScrollRestore = 0;
-      (0, shared.setLeaderDetail)();
+      // A Leader's detail covered the page: its list is drawn again from the top.
+      if ((0, shared.setLeaderDetail)() && asPage && tasksPage.left) {
+        tasksPage.left.scrollTop = taskPanel.scrollTop = 0;
+        tasksPage.stale = true;
+      }
     }
     if (snapshot) taskPanelLayer = snapshot.layer || 0;
     if (opening) {
@@ -687,6 +773,59 @@ duomuApp.register(function* (shared) {
       window.duomuTime?.syncTimers?.();
     }
   }
+  // #/tasks as a root tab of the phone (docs/runbook/web-perf.md). Its page
+  // keeps the rows, sub-tab, folds and scroll position while parked.
+  // stale: something changed since the parked rows were drawn.
+  const tasksParked = () => !!shared.tabShell?.isParked("tasks");
+  function markTasksStale() {
+    tasksPage.stale = true;
+    shared.tabShell.parkedStale("tasks");
+  }
+  function drawParkedTasks() {
+    tasksPage.drawing = true;
+    try { renderTaskPanel(); } finally { tasksPage.drawing = false; }
+    tasksPage.stale = false;
+  }
+  const tasksPage = {
+    left: null, stale: false, drawing: false, readAt: 0, retry: 0,
+    async warm() {
+      if (!taskPanel.hidden) return false; // open beside the chat
+      shared.hostTaskPanel();
+      await Promise.all([Date.now() - taskAt >= TASK_REFRESH_MS ? loadTasks() : null, taskCompletions.refresh()]);
+      if (tasksParked()) drawParkedTasks();
+    },
+    show() {
+      taskPanel.hidden = false;
+      shared.taskDock.syncPanel();
+      // Never show rows known to be out of date, not even for one frame.
+      if (tasksPage.stale) renderTaskPanel();
+      tasksPage.stale = false;
+    },
+    async refresh({ parked }) {
+      if (!parked) { renderTaskPanel(); return; }
+      // Changed task files are read again before the tap, not on every change.
+      if (!taskAt) {
+        const wait = tasksPage.readAt + TASK_REFRESH_MS - Date.now();
+        clearTimeout(tasksPage.retry);
+        if (wait > 0) tasksPage.retry = setTimeout(() => shared.tabShell.parkedStale("tasks"), wait);
+        else {
+          tasksPage.readAt = Date.now();
+          await Promise.all([loadTasks(), taskCompletions.refresh()]);
+        }
+      }
+      if (tasksParked()) drawParkedTasks();
+    },
+    reset() {
+      if (tasksPage.retry) clearTimeout(tasksPage.retry);
+      tasksPage.retry = 0;
+      tasksPage.left = null;
+      tasksPage.readAt = 0;
+      tasksPage.stale = false;
+      taskRows.tab = "";
+      foldedTaskGroups.clear();
+      taskTab = "topics";
+    },
+  };
   function openTaskPanel() {
     toggleTaskPanel(true);
     if (!(0, shared.narrow)()) return;
@@ -749,6 +888,7 @@ duomuApp.register(function* (shared) {
       selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   }
+  taskPanel.addEventListener("scroll", () => { if (taskRows.list && taskRows.limit < Infinity) fillTaskRows(taskRows.list); }, { passive: true });
   taskPanel.addEventListener("keydown", (e) => {
     if (!e.target.matches("[data-task-tab]") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
     e.preventDefault();
