@@ -121,28 +121,29 @@ def _image_set_fields(image):
 def _image_set_key(image):
     """Extract the best poster key from a Feishu ImageSet dict or protobuf.
 
-    Prefer plain keys across all variants before falling back to URLs and
-    secureKey/secureUrls, so an unverified secureKey on an earlier variant
-    cannot shadow a working plain key on a later variant.
+    Prefer secureKey/secureUrls across all variants before falling back to
+    plain top-level or variant keys/URLs: Feishu standalone MediaContent fills
+    plain key fields with a legacy 20-hex placeholder that returns 403, while
+    the working img_v3_* poster lives in secureKey/secureUrls.
     """
     if not image:
         return ""
-    for attr in ("key", "imageKey", "image_key"):
-        if key := _normalize_media_key(_field(image, attr)):
-            return key
     entries = [entry for variant in _IMAGE_SET_VARIANTS if (entry := _field(image, variant))]
-    for entry in entries:
-        if key := _normalize_media_key(_field(entry, "key")):
-            return key
-    for entry in entries:
-        if key := _entry_urls_key(entry, ("urls",)):
-            return key
     for entry in entries:
         for attr in ("secureKey", "secure_key"):
             if key := _normalize_media_key(_field(entry, attr)):
                 return key
     for entry in entries:
         if key := _entry_urls_key(entry, ("secureUrls", "secure_urls")):
+            return key
+    for attr in ("key", "imageKey", "image_key"):
+        if key := _normalize_media_key(_field(image, attr)):
+            return key
+    for entry in entries:
+        if key := _normalize_media_key(_field(entry, "key")):
+            return key
+    for entry in entries:
+        if key := _entry_urls_key(entry, ("urls",)):
             return key
     return ""
 

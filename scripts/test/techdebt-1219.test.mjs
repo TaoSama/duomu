@@ -218,7 +218,6 @@ test("C18-04: scheduleRouteSidebar and replaceSessionGroups scope to .item[data-
   const groupsBox = buildTree([{ id: "p1", active: true }, { id: "p2", active: false }]);
   const doc = {
     activeElement: null,
-    documentElement: { style: { setProperty() {}, removeProperty() {} } },
     addEventListener() {},
     createElement(tag) {
       if (tag === "template") {
@@ -238,7 +237,7 @@ test("C18-04: scheduleRouteSidebar and replaceSessionGroups scope to .item[data-
     devTab: "",
     esc: (s) => String(s ?? ""),
     ico: () => "<svg/>",
-    $: (sel) => (sel === "#side-groups" ? groupsBox : navEls[sel] || { classList: makeClassList(), addEventListener() {}, setAttribute() {}, style: {} }),
+    $: (sel) => (sel === "#side-groups" ? groupsBox : navEls[sel] || { classList: makeClassList(), addEventListener() {}, setAttribute() {}, style: { setProperty() {}, removeProperty() {} } }),
     store: { get: () => 0, set() {} },
     state: { agents: [], machines: [{ id: "", name: "hub", local: true, online: true }], ok: true },
     sup: { router: {}, workers: [] },

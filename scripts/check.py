@@ -55,10 +55,16 @@ BROWSER_TESTS = (
     "scripts/test/mobile-inbox-window-browser.test.mjs",
     "scripts/test/chat-rendering-browser.test.mjs",
     "scripts/test/chat-press-hold-browser.test.mjs",
+    "scripts/test/chat-row-patch-browser.test.mjs",
     "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
     "scripts/test/mobile-inbox-skipped-rows-browser.test.mjs",
+    "scripts/test/layout-reads-browser.test.mjs",
+    "scripts/test/file-rows-browser.test.mjs",
+    "scripts/test/offscreen-rows-browser.test.mjs",
+    "scripts/test/column-slide-place-browser.test.mjs",
+    "scripts/test/hidden-parts-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/inbox-emoji-doc-card-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
@@ -79,6 +85,7 @@ BROWSER_TESTS = (
     "scripts/test/ui-audit-batch2-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
+    "scripts/test/query-rail-tooltip-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
     "scripts/test/mobile-clipped-text-browser.test.mjs",
     "scripts/test/mobile-load-states-browser.test.mjs",
@@ -89,6 +96,7 @@ BROWSER_TESTS = (
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
     "scripts/test/today-summary-shift-browser.test.mjs",
     "scripts/test/fold-header-restore-browser.test.mjs",
+    "scripts/test/inbox-loading-shift-browser.test.mjs",
 )
 
 
