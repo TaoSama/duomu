@@ -132,7 +132,9 @@
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   .side-head .icon-btn, .side-foot .icon-btn { position: relative; width: 32px; height: 32px; }
   .side-head .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
-  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -6px -4px; }
+  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -1px -4px -11px; }
+  .side-foot .foot-devices > .foot-status { position: relative; min-height: 36px; margin-block: 0; }
+  .side-foot .foot-devices > .foot-status::after { content: ""; position: absolute; inset: -8px 0 -1px; }
 }
 @media (max-width: 599.98px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse), (min-width: 1000.02px) and (pointer: coarse) {
   :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) { height: 44px; }
