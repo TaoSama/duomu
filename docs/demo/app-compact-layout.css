@@ -219,4 +219,6 @@
   .split-typing #v-auto.inbox-detail-open > :is(.d-head, .tabs) { display: none; }
   .split-typing #v-auto.inbox-detail-open > #auto-body { padding-block: 6px; }
   .split-typing .app > .side { align-self: start; height: 100lvh; margin-bottom: calc(var(--vh) - 100lvh); }
+  /* A dialog centers in what the keyboard leaves, not in the whole page. */
+  .kb-open dialog.sheet { inset-block: var(--vtop, 0px) calc(100dvh - var(--vh) - var(--vtop, 0px)); }
 }
