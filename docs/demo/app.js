@@ -423,6 +423,7 @@ duomuApp.register(function* (shared) {
   const sharePicker = duomuShare.createPicker({
     dialog: (0, shared.$)("#share-sheet"), esc:shared.esc, ico:shared.ico, fmtSize:shared.fmtSize, groups: shareGroups, renderRow: shareRowHTML, groupTitle: shared.sessionGroupTitle,
     defaultTarget: "#/collie",
+    draftSession: () => shared.draftSession,
     recent: () => shared.store.get("share-recent", shared.store.get("last", "")),
     openTarget: openShareTarget, toast:shared.toast, leave: () => { (0, shared.replaceHash)((0, shared.narrow)() ? "#/" : "#/collie"); if (!(0, shared.$)("#app").hidden) (0, shared.route)(); },
   });
@@ -525,6 +526,7 @@ duomuApp.register(function* (shared) {
     const q = new URLSearchParams(location.search);
     const t = q.get("t"), code = q.get("pair");
     if (t || code) {
+      shared.store.del(SNAP_KEY); // somebody else may be signing in
       try { if (code) await (0, shared.pair)(code); else await (0, shared.login)(t); }
       catch (err) { if (code) (0, shared.setLoginError)({ kind: "pair", raw: err.message }); }
       q.delete("t"); q.delete("pair");
@@ -551,7 +553,10 @@ duomuApp.register(function* (shared) {
       : (runId ? { bootGen: runId } : undefined);
     shared.hubsLoaded = (0, shared.loadHubs)(bootReqOpts);
     if (typeof shared.loadHAStatus === "function") void shared.loadHAStatus();
-    if (fromSnap) showApp();
+    if (fromSnap) {
+      if (typeof shared.trustAccount === "function") shared.trustAccount();
+      showApp();
+    }
     const launchRead = shared.superRead.read, launchPlacement = shared.readPlacement, launchJump = shared.jumpSeq;
     const initialHash = location.hash;
     const compactStartup = !fromSnap && ["", "#/", "#/collie"].includes(initialHash);
@@ -595,6 +600,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     const offlineSnap = ses.status === "rejected" && !fromSnap && canUseSnap && loadSnap();
+    if (offlineSnap && typeof shared.trustAccount === "function") shared.trustAccount();
     if (ses.status === "rejected" && !fromSnap && !offlineSnap) {
       abortAttempt();
       if (typeof scheduleBootRetry === "function") scheduleBootRetry(ses.reason);

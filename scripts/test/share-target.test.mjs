@@ -56,7 +56,7 @@ test("undo can remove an intact share without removing later typing", () => {
   assert.equal(undoPosition("nothing remains", 5, share), -1);
 });
 
-function picker(items, expires = Date.now() + 30 * 60_000) {
+function picker(items, expires = Date.now() + 30 * 60_000, { session = 1 } = {}) {
   const make = () => ({
     listeners: new Map(), value: "", innerHTML: "", dataset: {}, hidden: false,
     addEventListener(type, callback) { this.listeners.set(type, callback); },
@@ -102,6 +102,7 @@ function picker(items, expires = Date.now() + 30 * 60_000) {
     recent: () => rows[0].href, defaultTarget: "#/collie",
     openTarget: async (target, text, files) => { merged.push({ target, text, files }); return { undo: async () => true }; },
     toast: (message) => messages.push(message),
+    draftSession: async () => session,
     leave: () => { sandbox.location.hash = "#/"; },
   });
   const click = (selector, data) => dialog.listeners.get("click")({ target: { closest: (s) => s === selector ? data : null } });
@@ -114,6 +115,13 @@ function picker(items, expires = Date.now() + 30 * 60_000) {
     rows,
   };
 }
+
+test("the picker shows no share while the drafts are closed", async () => {
+  const p = picker([{ kind: "text", text: "somebody else's" }], undefined, { session: null });
+  await p.auth(true);
+  assert.equal(p.el("share-items").innerHTML, "");
+  assert.equal(p.record(), null, "it is dropped as expired");
+});
 
 test("the picker saves removals while signed out and consumes only remaining items after login", async () => {
   const p = picker([{ kind: "text", text: "deleted" }, { kind: "text", text: "keep" }]);
