@@ -3,7 +3,9 @@
 Each JSONL row requires id and text (Entry.Text). Supply raw (Trigger.Text,
 including any reply wrapper), answer (Entry.Answer), and optionally expected
 (an array of acceptable relative paths, [] for negatives, omit if unlabeled).
-Omit answer for unknown buttons, excluded from labeled metrics.
+Omit answer for unknown buttons. Main results assume typed text and
+button_paths reports the alternative. Set group to split summaries and
+quoted to override the default raw-versus-text quote detection.
 Results go to stdout as JSONL. The last line is a summary. Only memory/*.md
 and descendants are indexed, so shared-index BM25 scores can differ online.
 """
@@ -48,7 +50,6 @@ def summarize(sha, rows):
     for row in rows:
         if row["answer_unknown"]:
             unknown += 1
-            continue
         if "expected" not in row:
             continue
         labeled += 1
@@ -85,8 +86,23 @@ def main():
         if "expected" in r and not isinstance(r["expected"], list):
             parser.error("expected must be an array")
     with tempfile.TemporaryDirectory() as temp:
+        # Re-run unknown answers through each revision's actual delivery code.
+        alternatives = [dict(r, answer=True) for r in samples if "answer" not in r]
+        args.samples = Path(temp) / "expanded.jsonl"
+        args.samples.write_text("".join(json.dumps(r) + "\n" for r in samples + alternatives))
         base, old = evaluate(args.base, args, temp)
         head, new = evaluate(args.head, args, temp)
+    for results in (old, new):
+        buttons = results[len(samples):]
+        del results[len(samples):]
+        by_id = {}
+        for sample, button in zip(alternatives, buttons, strict=True):
+            if sample["id"] != button["id"]:
+                raise ValueError("mismatched button IDs")
+            by_id[sample["id"]] = button["paths"]
+        for result in results:
+            if result["id"] in by_id:
+                result["button_paths"] = by_id[result["id"]]
     for sample, before, after in zip(samples, old, new, strict=True):
         if sample["id"] != before["id"] or before["id"] != after["id"]:
             raise ValueError("mismatched sample IDs")
@@ -99,11 +115,22 @@ def main():
     groups = {}
     for i, sample in enumerate(samples):
         groups.setdefault(sample.get("group", "all"), []).append(i)
-    summaries = {
-        name: dict(old=summarize(base, [old[i] for i in indexes]),
-                   new=summarize(head, [new[i] for i in indexes]))
-        for name, indexes in groups.items()
-    }
+    def comparison(indexes):
+        return dict(old=summarize(base, [old[i] for i in indexes]),
+                    new=summarize(head, [new[i] for i in indexes]))
+
+    summaries = {}
+    for name, indexes in groups.items():
+        plain = [i for i in indexes if not samples[i].get(
+            "quoted", samples[i].get("raw", samples[i]["text"]) != samples[i]["text"]
+        )]
+        summaries[name] = comparison(indexes)
+        summaries[name]["unquoted"] = comparison(plain) if plain else None
+        unknown = [i for i in indexes if "answer" not in samples[i]]
+        summaries[name]["button_hits"] = {
+            key: sum(len(rows[i]["button_paths"]) for i in unknown)
+            for key, rows in (("old", old), ("new", new))
+        }
     print(json.dumps(dict(summary=dict(old=summarize(base, old), new=summarize(head, new)),
                           groups=summaries)))
 
