@@ -39,7 +39,22 @@ async function installFixture(context) {
     prompt_buttons: true,
   });
   const fetchDemo = window.fetch.bind(window);
+  // The first load of the button config, and a second one asked for meanwhile,
+  // each replace every mounted prompt button.
+  const config = window.promptConfigLoads = { pending: 0, applied: 0 };
   window.fetch = async (input, init) => {
+    if (new URL(input, location.href).pathname === "/api/prompt-buttons" && (init?.method || "GET") === "GET") {
+      config.pending++;
+      const res = await fetchDemo(input, init);
+      const json = res.json.bind(res);
+      res.json = async () => {
+        const body = await json();
+        // The page applies the body, and asks again if it has to, before this runs.
+        setTimeout(() => { config.pending--; config.applied++; }, 0);
+        return body;
+      };
+      return res;
+    }
     const res = await fetchDemo(input, init);
     return new URL(input, location.href).pathname === "/api/super"
       ? Response.json(patch(await res.json())) : res;
@@ -75,6 +90,7 @@ async function openPage(t, { width = 1440, height = 900, theme = "light", lang =
   }, { theme, lang });
   await page.goto("http://collie-test.local/" + hash);
   await page.evaluate(() => document.fonts.ready);
+  await page.waitForFunction(() => window.promptConfigLoads.applied > 0 && window.promptConfigLoads.pending === 0);
   return { page, errors };
 }
 
