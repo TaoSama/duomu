@@ -39,8 +39,9 @@
 .mc-spark { display: block; width: 100%; height: 40px; margin-top: 10px; overflow: hidden; }
 .mc-spark-skel { border-radius: calc(6px * var(--round)); background: var(--bg-2); animation: skel-pulse 1.5s ease-in-out infinite; }
 .mc-grid-skel, .mc-disk-skel { pointer-events: none; }
-.mc-grid-skel .mc-v { min-height: 25px; display: flex; align-items: center; }
-.mc-disk-skel { min-height: 40px; }
+.mc-grid-skel .mc-v, .mc-grid-empty .mc-v { min-height: 25px; display: flex; align-items: center; }
+.mc-grid-skel .mc-d, .mc-grid-empty .mc-d { min-height: 18px; }
+.mc-disk-skel, .mc-disk-empty { min-height: 40px; }
 .mc-skel-v { width: 54%; height: 20px; }
 .mc-skel-d { width: 70%; height: 12px; margin-top: 3px; }
 .mc-skel-dv { width: 72px; height: 12px; }
@@ -102,10 +103,6 @@
   .login-card input, .login-card .btn { height: 44px; }
   .side-head .icon-btn, .side-foot .icon-btn { width: 44px; height: 44px; }
   .foot-status { min-height: 44px; }
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) { height: 44px; }
-  /* the strip buttons sit inside the strip's 2px inset; their touch area reaches its full height */
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { position: relative; }
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button::before { content: ""; position: absolute; inset: -2px 0; }
   .group > :is(summary, .group-label) { padding-block: 8px; }
   .group h2, .group > :is(summary, .group-label), .count-pill, .item .name .by-duomu { font-size: var(--fs-small); }
   /* Long-press on the Duomu nav row must not trigger the system callout or text selection. */
@@ -142,6 +139,17 @@
   .keys button { min-width: 44px; height: 40px; font-size: var(--fs-meta); }
   /* With the keyboard up the home indicator is hidden; drop its padding. */
   .kb-open .composer, .kb-open .detail:not(.chat-mode) .composer, .kb-open #v-ext .composer, .kb-open .viewer[data-mode="screen"] ~ .keys { padding-bottom: 8px; }
+}
+@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  .side-head .icon-btn, .side-foot .icon-btn { position: relative; width: 32px; height: 32px; }
+  .side-head .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
+  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -6px -4px; }
+}
+@media (max-width: 599.98px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse), (min-width: 1000.02px) and (pointer: coarse) {
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) { height: 44px; }
+  /* the strip buttons sit inside the strip's 2px inset; their touch area reaches its full height */
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { position: relative; }
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button::before { content: ""; position: absolute; inset: -2px 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   /* Snackbars sit at the bottom, inset 16px from the edges, clear of safe area and composer. */

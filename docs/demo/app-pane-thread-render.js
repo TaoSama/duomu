@@ -406,12 +406,7 @@ duomuApp.register(function* (shared) {
     el._sig = sig;
     const old = el._blocks;
     if (old && el.children.length === old.length && el.lastElementChild === el._last) {
-      // Keep what did not change (and its open/closed state); redraw from
-      // the first block that did.
-      let k = 0;
-      while (k < old.length && k < blocks.length && old[k] === blocks[k]) k++;
-      while (el.children.length > k) el.lastElementChild.remove();
-      el.insertAdjacentHTML("beforeend", blocks.slice(k).join(""));
+      patchBlocks(el, old, blocks, shift);
     } else {
       el.innerHTML = sig;
     }
@@ -429,6 +424,32 @@ duomuApp.register(function* (shared) {
       (0, shared.stick)(el, was);
     }
     fillShortHistory(el, earlier);
+  }
+
+  // Keep what did not change (and its open/closed state) at both ends; redraw
+  // what lies between. Rows whose messages only moved down when a page was put
+  // before them keep their nodes too and take their new positions.
+  const ROW_INDEX_RE = /( data-(?:i|x-msg)="[^"\d]*)(\d+)(?=")/g;
+  function patchBlocks(el, old, blocks, shift) {
+    const moved = shift ? old.map((html) => html.replace(ROW_INDEX_RE, (_, lead, i) => lead + (+i + shift))) : old;
+    const both = Math.min(old.length, blocks.length);
+    let head = 0, tail = 0;
+    while (head < both && old[head] === blocks[head]) head++;
+    while (tail < both - head && moved[old.length - 1 - tail] === blocks[blocks.length - 1 - tail]) tail++;
+    const rows = [...el.children], kept = rows.slice(old.length - tail);
+    for (const row of rows.slice(head, old.length - tail)) row.remove();
+    const html = blocks.slice(head, blocks.length - tail).join("");
+    if (kept.length) kept[0].insertAdjacentHTML("beforebegin", html);
+    else el.insertAdjacentHTML("beforeend", html);
+    if (!shift) return;
+    kept.forEach((row, i) => {
+      if (old[old.length - tail + i] === moved[old.length - tail + i]) return;
+      for (const node of [row, ...row.querySelectorAll("[data-i], [data-x-msg]")]) {
+        for (const name of ["data-i", "data-x-msg"]) {
+          if (node.hasAttribute(name)) node.setAttribute(name, node.getAttribute(name).replace(/\d+$/, (n) => +n + shift));
+        }
+      }
+    });
   }
 
   // A page can collapse into the same folded block as the previous page.

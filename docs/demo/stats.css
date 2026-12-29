@@ -149,6 +149,8 @@
 .tu-pace-pill.flat { background: var(--bg-2); color: var(--t-secondary); }
 
 .tu-chart-box { position: relative; margin: 4px 0 4px; }
+/* The drawing scales with its box, and its text with it. */
+@media (max-height: 500px) and (pointer: coarse) { .tu-chart-box { max-width: 480px; } }
 .tu-chart-svg { display: block; width: 100%; height: auto; overflow: visible; stroke: none; fill: none; }
 .tu-chart-svg text { stroke: none; font-family: var(--sans); font-variant-numeric: tabular-nums; }
 .tu-chart-svg .tu-chart-lbl { paint-order: stroke; stroke: var(--bg); stroke-width: 3.5px; stroke-linejoin: round; }
@@ -390,9 +392,15 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
 .st-skel-att-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .st-skel-att-kpis .skel-line { width: 70%; height: 26px; }
 .st-skel-att-rows { display: grid; gap: 10px; }
+#sec-token > .st-card:has(> .skel-err),
+#sec-token > .st-card:has(> .st-empty-box) { min-height: 669px; display: grid; align-content: center; }
+#sec-attention > .st-card:has(> .skel-err),
+#sec-attention > .st-card:has(> .st-empty-box) { min-height: 156px; display: grid; align-content: center; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .st-skel-split { grid-template-columns: minmax(0, 1fr); min-height: 160px; }
+  .st-skel-split { grid-template-columns: minmax(0, 1fr); min-height: 690px; }
   .st-skel-att-kpis { grid-template-columns: minmax(0, 1fr); }
+  #sec-token > .st-card:has(> .skel-err),
+  #sec-token > .st-card:has(> .st-empty-box) { min-height: 997px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .st-skel-chart { animation: none; opacity: .7; }

@@ -90,7 +90,7 @@ button.task-delivery-state {
 .task-delivery-artifacts { border-top: var(--bw) solid var(--line); margin-top: 10px; padding-top: 12px; }
 .task-delivery-artifacts h4 { margin: 0 0 5px; font-size: var(--fs-body); }
 .task-delivery-artifacts ul { margin: 0; padding: 0; list-style: none; }
-.task-delivery-artifacts li + li { border-top: var(--bw) solid var(--line); }
+.task-delivery-artifacts li:not(:first-child) { border-top: var(--bw) solid var(--line); }
 .task-delivery-artifact { color: var(--fg); }
 .task-delivery-artifact > span:nth-child(2) { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
 .task-delivery-artifact small { min-width: 3.1em; flex: none; }

@@ -152,7 +152,8 @@
       const swatch = row.wash && window.duomuWorkbenchCollage?.washStyle
         ? `<span class="wb-glance-swatch" style="${window.duomuWorkbenchCollage.washStyle(row.wash)}" aria-hidden="true"></span>`
         : "";
-      return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
+      const wide = !row.summary && String(row.value || "").length > 10;
+      return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}${wide ? " is-wide-reading" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
         <span>${swatch}${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
       </${tag}>`;
     }
@@ -723,6 +724,32 @@
       programmaticScrollActual = null;
     }
 
+    function startClock() {
+      clock = setInterval(() => {
+        if (document.hidden) return;
+        paint();
+        loadTimers();
+        loadDateAgenda();
+        loadClosed();
+        if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
+      }, 60_000);
+    }
+
+    // The phone keeps today's page while another tab is open. Only the plain
+    // page is kept: other days and unfolded parts start over, as after hide().
+    function park() {
+      if (!target || detail || completionsFirst || day !== 0 || briefOpen || !hideDone || futureOpen) return false;
+      clearInterval(clock);
+      clock = null;
+      return true;
+    }
+    function resume() {
+      if (!target || clock) return;
+      startClock();
+      loadTimers();
+      loadClosed();
+    }
+
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
       if (target && target !== main) hide();
       const newTarget = !target;
@@ -737,14 +764,7 @@
         target.addEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
         window.addEventListener("resize", updateMore);
         if (restore) applyRestoreState(restore);
-        clock = setInterval(() => {
-          if (document.hidden) return;
-          paint();
-          loadTimers();
-          loadDateAgenda();
-          loadClosed();
-          if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
-        }, 60_000);
+        startClock();
       } else if (restore && !focusCompleted) {
         applyRestoreState(restore);
         restoredSameShell = true;
@@ -801,7 +821,7 @@
     }
 
     return {
-      show, hide, prepare, captureState,
+      show, hide, park, resume, prepare, captureState,
       reloadTimers() {
         if (!target) return;
         void loadTimers(true);

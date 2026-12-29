@@ -205,7 +205,9 @@ duomuApp.register(function* (shared) {
   document.addEventListener("error", (e) => {
     if (!e.target.matches?.(".im-video-poster")) return;
     e.target.hidden = true;
-    e.target.closest(".im-video-btn")?.classList.add("no-poster");
+    const btn = e.target.closest(".im-video-btn");
+    btn?.classList.add("no-poster");
+    console.warn("inbox video poster failed to load", { kind: btn?.dataset?.previewKind || "video" });
   }, true);
   // Wide screens: a panel to the right of the conversation, which stays
   // usable; its width is dragged and remembered. Narrow ones: full screen.

@@ -683,6 +683,7 @@ duomuApp.register(function* (shared) {
     offerLocalApp();
     (0, shared.syncPush)();
     setTimeout(saveSnap, 5000);
+    void shared.tabShell?.warm();
   }
 
   // On a computer that serves Duomu at 127.0.0.1 (a node, or the hub's own

@@ -150,6 +150,11 @@ duomuApp.register(function* (shared) {
           applySummaryEntry(m);
         }
         for (const id of [...sysm.keys()]) if (!seen.has(id)) sysm.delete(id);
+        const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
+        for (const id of (ids || [])) {
+          if (!sysm.has(id)) sysm.set(id, { samples: [], settled: true, failed: false });
+          else { const cur = sysm.get(id); cur.settled = true; cur.failed = false; }
+        }
         persistSummaryCache(data);
         const box = (0, shared.$)("#dev-machines");
         if (box && lastDevices && shared.view === "devices" && !machineDetail) box.innerHTML = machineCards(lastDevices);
@@ -160,6 +165,15 @@ duomuApp.register(function* (shared) {
           const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
           if (ids?.length) return pollSysmon(ids);
         }
+        const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
+        for (const id of (ids || [])) {
+          const cur = sysm.get(id) || { samples: [] };
+          cur.settled = true;
+          cur.failed = true;
+          sysm.set(id, cur);
+        }
+        const box = (0, shared.$)("#dev-machines");
+        if (box && lastDevices && shared.view === "devices" && !machineDetail) box.innerHTML = machineCards(lastDevices);
       } finally {
         if (summaryRequest === req) summaryRequest = null;
       }
@@ -182,25 +196,14 @@ duomuApp.register(function* (shared) {
         const end = r.samples.at(-1)?.t || cur.samples.at(-1)?.t || 0;
         cur.samples = [...cur.samples, ...r.samples].filter((p) => p.t > end - SYS_SPAN);
         cur.r = r;
+        cur.failed = false;
         cur.settled = true;
       } catch (err) {
+        cur.failed = true;
         cur.settled = true;
         if (err.name !== "TimeoutError") cur.r = null;
       }
     }));
-    // Persist latest sysmon snapshot so reopen/tab-switch paints metrics immediately without shift.
-    try {
-      const machines = [];
-      for (const [id, st] of sysm.entries()) {
-        if (!st?.r || !st.samples?.length) continue;
-        machines.push({
-          id, online: true, last_sample_at: st.samples.at(-1)?.t || 0, blackbox_count_24h: st.blackboxCount || 0,
-          system: st.r.system || {}, latest: st.samples.at(-1) || null, disks: st.r.disks || [],
-          versions: st.r.versions || {}, tokens: st.r.tokens || null, spark: st.samples.slice(-60),
-        });
-      }
-      if (machines.length) persistSummaryCache({ at: Math.floor(Date.now() / 1000), machines });
-    } catch {}
     const box = (0, shared.$)("#dev-machines");
     if (box && lastDevices && shared.view === "devices") box.innerHTML = machineCards(lastDevices);
     else if (machineDetail?.tab === "disk") (0, shared.drawFleetUp)();
@@ -224,11 +227,33 @@ duomuApp.register(function* (shared) {
     </div>`;
   }
 
+  function metricsEmptyHTML(failed) {
+    const note = failed
+      ? (globalThis.DuomuI18n?.t("mc.loadFail") ?? "暂时无法读取监控")
+      : (globalThis.DuomuI18n?.t("mc.noRecord") ?? "暂无监控数据");
+    const cell = (label) => `<div class="mc-cell"><div class="mc-l"><span>${label}</span></div>
+      <div class="mc-v muted">—</div>
+      <div class="mc-d">${note}</div>
+      <div class="mc-wait"></div></div>`;
+    return `<div class="mc-grid mc-grid-empty">
+      ${cell("CPU")}
+      ${cell(globalThis.DuomuI18n?.t("mc.mem") ?? "内存")}
+      ${cell(globalThis.DuomuI18n?.t("mc.net") ?? "网络")}
+      ${cell("Token")}
+    </div>
+    <div class="mc-disk mc-disk-empty">
+      <span class="mc-l">${globalThis.DuomuI18n?.t("mc.disk") ?? "磁盘"}</span>
+      <span class="mc-bar"></span>
+      <span class="muted">—</span>
+    </div>`;
+  }
+
   // Drawn again only when a new sample or minute of tokens came.
   function metricsHTML(m) {
     const st = sysm.get(m.id), r = st?.r;
     if (!r || !st.samples.length) {
-      return m.online && !st?.settled ? metricsSkeletonHTML() : "";
+      if (!m.online) return "";
+      return st?.settled ? metricsEmptyHTML(!!st.failed) : metricsSkeletonHTML();
     }
     const key = `${globalThis.DuomuI18n?.getLang?.() || "zh"}:${m.online ? 1 : 0}:${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
     if (st.key !== key) st.key = key, st.html = drawMetrics(m, st, r);

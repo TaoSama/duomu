@@ -11,8 +11,6 @@ duomuApp.register(function* (shared) {
   };
 
   const STATS_CACHE_MS = 15_000;
-  const STATS_SWR_KEY = "duomu.statsCache.v1";
-  const STATS_SWR_TTL_MS = 30 * 60 * 1000;
   let statsFromDrawer = false;
   let statsReqSeq = 0;
   const tx = (key, zh, vars) => (
@@ -21,65 +19,10 @@ duomuApp.register(function* (shared) {
       : (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : zh)
   );
 
-  const readStatsAuthGen = () => {
-    const v = shared.store?.get?.("header-status-auth-gen", "");
-    return typeof v === "string" && v ? v : "0";
-  };
-  const isStatsAuthSwitching = () => !!shared.hsCache?.isAuthSwitching?.(shared.store);
-  let statsAuthGen = readStatsAuthGen();
-  const loadStatsCache = () => {
-    if (isStatsAuthSwitching()) return null;
-    try {
-      const raw = localStorage.getItem(STATS_SWR_KEY);
-      if (!raw) return null;
-      const p = JSON.parse(raw);
-      if (!p || p.authGen !== readStatsAuthGen()) {
-        localStorage.removeItem(STATS_SWR_KEY);
-        return null;
-      }
-      if (!Number.isFinite(p.savedAt) || Date.now() - p.savedAt > STATS_SWR_TTL_MS || p.savedAt > Date.now() + 60e3) {
-        localStorage.removeItem(STATS_SWR_KEY);
-        return null;
-      }
-      return p;
-    } catch { return null; }
-  };
-  const saveStatsCache = () => {
-    if (isStatsAuthSwitching()) return;
-    try {
-      localStorage.setItem(STATS_SWR_KEY, JSON.stringify({
-        authGen: readStatsAuthGen(),
-        savedAt: Date.now(),
-        today: statsData.today,
-        summary: statsData.summary,
-        attention: statsData.attention,
-      }));
-    } catch {}
-  };
-  function syncStatsAuth() {
-    const gen = readStatsAuthGen();
-    if (gen === statsAuthGen) return;
-    statsAuthGen = gen;
-    statsData.today = statsData.summary = null;
-    statsData.attention = { 7: null, 30: null };
-    statsData.todayAt = statsData.summaryAt = 0;
-    statsData.attentionAt = { 7: 0, 30: 0 };
-    const next = loadStatsCache();
-    if (next) {
-      statsData.today = next.today || null;
-      statsData.summary = next.summary || null;
-      statsData.attention = { 7: next.attention?.[7] || null, 30: next.attention?.[30] || null };
-    }
-  }
-
-  const cachedStats = loadStatsCache();
   const statsData = {
-    today: cachedStats?.today || null,
-    summary: cachedStats?.summary || null,
-    attention: {
-      7: cachedStats?.attention?.[7] || null,
-      30: cachedStats?.attention?.[30] || null,
-    },
+    today: null,
+    summary: null,
+    attention: { 7: null, 30: null },
     todayAt: 0,
     summaryAt: 0,
     attentionAt: { 7: 0, 30: 0 },
@@ -143,7 +86,6 @@ duomuApp.register(function* (shared) {
   );
 
   function renderStatsPage() {
-    syncStatsAuth();
     if (!window.duomuStats) return "";
     const tokenError = localizeErr(statsData.tokenError) || (statsData.tokenErrorKey
       ? tx(statsData.tokenErrorKey, statsData.tokenErrorKey === "stats.tok.failSummary" ? "无法读取用量明细" : "无法读取今日用量")
@@ -203,7 +145,6 @@ duomuApp.register(function* (shared) {
       statsData.todayAt = Date.now();
       statsData.tokenError = "";
       statsData.tokenErrorKey = "";
-      saveStatsCache();
     } catch (err) {
       if (err.message === "unauthorized") throw err;
       statsData.tokenError = err.message || "";
@@ -222,7 +163,6 @@ duomuApp.register(function* (shared) {
       statsData.summaryAt = Date.now();
       statsData.tokenError = "";
       statsData.tokenErrorKey = "";
-      saveStatsCache();
     } catch (err) {
       if (err.message === "unauthorized") throw err;
       statsData.tokenError = err.message || "";
@@ -240,7 +180,6 @@ duomuApp.register(function* (shared) {
       statsData.attentionAt[d] = Date.now();
       statsData.attentionError = "";
       statsData.attentionErrorKey = "";
-      saveStatsCache();
     } catch (err) {
       if (err.message === "unauthorized") throw err;
       statsData.attentionError = err.message || "";
@@ -533,9 +472,4 @@ duomuApp.register(function* (shared) {
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("duomu:lang", refreshForLang);
   }
-  (0, shared.$)("#logout")?.addEventListener("click", () => {
-    try { localStorage.removeItem(STATS_SWR_KEY); } catch {}
-    statsData.today = statsData.summary = null;
-    statsData.attention = { 7: null, 30: null };
-  });
 });

@@ -103,6 +103,7 @@
   <link rel="stylesheet" href="/workbench-messages.css">
   <link rel="stylesheet" href="/workbench-collage.css">
   <link rel="stylesheet" href="/mobile-tabbar-platform.css">
+  <link rel="stylesheet" href="/app-mobile-landscape.css">
   <link rel="stylesheet" href="/icons.css">
   <link rel="stylesheet" href="/skins.css">
   <link rel="stylesheet" href="/share.css">
@@ -239,16 +240,16 @@
             <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
           </button>
           <div class="menu" id="duomu-menu" hidden>
-            <button data-act="router-open" data-i18n="collie.menuOpenTerm">查看 Duomu 的终端</button>
-            <button data-router-picker="switch" data-i18n="collie.switchMain">切换 Duomu 的 Agent</button>
-            <button data-act="router-restart">强制重启 Duomu</button>
-            <button type="button" class="menu-toggle" data-act="crew-strip" role="switch" aria-checked="true"><span data-i18n="collie.menuCrewStrip">顶部显示派出的 Agent</span><span class="menu-switch" aria-hidden="true"></span></button>
-            <button data-act="pause" data-i18n="collie.menuPause">暂停投递</button>
+            <button data-act="router-open"><span data-menu-icon="terminal"></span><span data-i18n="collie.menuOpenTerm">查看 Duomu 的终端</span></button>
+            <button data-router-picker="switch"><span data-menu-icon="arrow-left-right"></span><span data-i18n="collie.switchMain">切换 Duomu 的 Agent</span></button>
+            <button data-act="router-restart"><span data-menu-icon="refresh-cw"></span><span data-menu-label>强制重启 Duomu</span></button>
+            <button type="button" class="menu-toggle" data-act="crew-strip" role="switch" aria-checked="true"><span data-menu-icon="bot"></span><span class="grow" data-i18n="collie.menuCrewStrip">顶部显示派出的 Agent</span><span class="menu-switch" aria-hidden="true"></span></button>
+            <button data-act="pause"><span data-menu-icon="pause"></span><span data-menu-label data-i18n="collie.menuPause">暂停投递</span></button>
             <hr>
-            <button type="button" data-scope-sheet-open data-i18n="scopes.menuConfig">项目与话题配置</button>
-            <button type="button" data-scope-manage-all data-i18n="scopes.menuManageAll">管理全部项目与话题</button>
+            <button type="button" data-scope-sheet-open><span data-menu-icon="sliders-horizontal"></span><span data-i18n="scopes.menuConfig">项目与话题配置</span></button>
+            <button type="button" data-scope-manage-all><span data-menu-icon="layers"></span><span data-i18n="scopes.menuManageAll">管理全部项目与话题</span></button>
             <hr>
-            <button data-act="auto" data-i18n="collie.menuAuto">自动化与设置</button>
+            <button data-act="auto"><span data-menu-icon="settings-2"></span><span data-i18n="collie.menuAuto">自动化与设置</span></button>
             <button type="button" id="feedback-menu" data-feedback-open><span data-feedback-icon></span><span data-i18n="feedback.title">反馈问题</span></button>
           </div>
         </div>
@@ -616,6 +617,7 @@
 <script src="/app-sidebar-select.js"></script>
 <script src="/app-navigation-scroll.js"></script>
 <script src="/app-main-chat-scroll.js"></script>
+<script src="/app-thread-keep.js"></script>
 <script src="/app-main-chat-rows.js"></script>
 <script src="/app-navigation.js"></script>
 <script src="/app-overlay-navigation.js"></script>
@@ -743,7 +745,9 @@
 <script src="/app-mobile-quickview-model.js"></script>
 <script src="/app-mobile-quickview-return.js"></script>
 <script src="/app-mobile-quickview.js"></script>
+<script src="/app-tab-shell.js"></script>
 <script src="/app-mobile-5tab.js"></script>
+<script src="/app-mobile-keyboard.js"></script>
 <script src="/app-mobile-5tab-views.js"></script>
 <script src="/app-mobile-edge-guard.js"></script>
 <script src="/app-mobile-send-tap.js"></script>

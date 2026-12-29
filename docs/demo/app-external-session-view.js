@@ -78,7 +78,7 @@ duomuApp.register(function* (shared) {
       es.addEventListener("messages", (ev) => { // an older computer
         if (!active()) return;
         const data = JSON.parse(ev.data);
-        const msgs = Array.isArray(data) ? data : data.msgs || [];
+        const msgs = (0, shared.sameMessages)(el._renderedMsgs || [], Array.isArray(data) ? data : data.msgs || []);
         (0, shared.resetEarlier)(el, el._earlier?.url);
         // Persist the full snapshot before drawing: an active selection can make
         // drawThread defer, and the redraw after it ends must rebuild from this
