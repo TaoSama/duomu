@@ -81,8 +81,10 @@
     if (request) onResult(request, finish);
   });
   const epoch = () => single("composeSession", "readonly", (s) => s.get("epoch")).then((value) => value || 0);
-  const inSession = (stores, session, run) =>
-    transaction([...stores, "composeSession"], "readwrite", (store, finish) => {
+  // What is stored belongs to one session: a page holding another one, from
+  // before it was cleared for somebody else, neither reads nor writes it.
+  const inSession = (stores, session, run, mode = "readwrite") =>
+    transaction([...stores, "composeSession"], mode, (store, finish) => {
       onResult(store("composeSession").get("epoch"), (value) => {
         if ((value || 0) === session) run(store, finish);
       });
@@ -103,14 +105,17 @@
     request.onsuccess = () => { if (request.result && record.expires > Date.now()) s.put(record, id); };
   });
   const deleteShare = (id) => single("shares", "readwrite", (s) => s.delete(id));
-  async function getShare(id, consume = false) {
-    const record = await transaction("shares", consume ? "readwrite" : "readonly", (store, finish) => {
+  // Without a session: for the sign-in form, which only says a share is waiting.
+  async function getShare(id, consume = false, session) {
+    const mode = consume ? "readwrite" : "readonly";
+    const read = (store, finish) => {
       const s = store("shares");
       onResult(s.get(id), (item) => {
         if (consume && item) s.delete(id);
         finish(item);
       });
-    });
+    };
+    const record = await (session === undefined ? transaction("shares", mode, read) : inSession(["shares"], session, read, mode));
     return record?.expires > Date.now() ? record : null;
   }
 
@@ -159,8 +164,9 @@
       + record.files.reduce((n, f) => n + f.file.size + (f.orig?.file.size || 0), 0);
     return { key: record.key, at: record.at, text: !!(record.text.trim() || record.pastes?.some((p) => p.text?.trim())), bytes };
   };
-  const draftIndex = () => single("draftIndex", "readonly", (s) => s.getAll());
-  const getDraftMeta = (key) => single("draftIndex", "readonly", (s) => s.get(key));
+  const readIndex = (session, run) => inSession(["draftIndex"], session, (store, finish) => onResult(run(store("draftIndex")), finish), "readonly");
+  const draftIndex = (session) => readIndex(session, (s) => s.getAll()).then((entries) => entries || []);
+  const getDraftMeta = (key, session) => readIndex(session, (s) => s.get(key));
   const PART_FIELDS = ["files", "pastes"];
   const DRAFT_CONTENT_STORES = ["draftFiles", "draftParts"];
   const DRAFT_STORES = [...DRAFT_CONTENT_STORES, "draftIndex"];
@@ -182,7 +188,7 @@
       }
     });
   }
-  const getDraft = (key) => transaction(DRAFT_CONTENT_STORES, "readonly", (store, finish) => readDraft(store, key, finish));
+  const getDraft = (key, session) => inSession(DRAFT_CONTENT_STORES, session, (store, finish) => readDraft(store, key, finish), "readonly");
   // A failed or partial session list can omit an active conversation.
   // Track absence within this page's observations and reset on reappearance.
   function orphanDeadline(missingSince, key, missing, now) {
@@ -200,7 +206,7 @@
       return true;
     });
   }
-  const pruneDrafts = (canRemove) => transaction(DRAFT_STORES, "readwrite", (store, finish) => {
+  const pruneDrafts = (canRemove, session) => inSession(DRAFT_STORES, session, (store, finish) => {
     onResult(store("draftIndex").getAll(), (index) => {
       const removed = expiredDrafts(index, canRemove);
       for (const { key } of removed) {
@@ -210,7 +216,7 @@
       }
       finish(removed.map(({ key }) => key));
     });
-  });
+  }).then((removed) => removed || []);
 
   // Apply the local text edit to the latest committed draft. Disjoint edits
   // (including two appends) survive. On an overlapping replacement keep the
@@ -304,16 +310,38 @@
       });
     });
   }
-  const clear = () => transaction(["shares", ...DRAFT_STORES, "composeSession"], "readwrite", (store) => {
+  // "owner" is the account all this belongs to, NOBODY once it was cleared, and
+  // missing when that is not known. It changes only together with the clearing:
+  // one that was cut short leaves the old owner, whom nobody else matches.
+  const NOBODY = "";
+  function clearFor(store, names, owner, epoch) {
+    const session = store("composeSession");
+    for (const name of names) store(name).clear();
+    session.put(epoch, "epoch");
+    if (owner == null) session.delete("owner"); else session.put(owner, "owner");
+  }
+  const ALL_STORES = ["shares", ...DRAFT_STORES, "composeSession"];
+  const clear = () => transaction(ALL_STORES, "readwrite", (store) => {
+    onResult(store("composeSession").get("epoch"), (value) => clearFor(store, ["shares", ...DRAFT_STORES], NOBODY, (value || 0) + 1));
+  });
+  // Opens the drafts for an account and returns the session to use them with.
+  // Drafts that are not known to be its own are cleared first; if that fails so
+  // does this. It writes nothing for the owner, so a full disk keeps the drafts.
+  const claim = (account) => transaction(ALL_STORES, "readwrite", (store, finish) => {
     const session = store("composeSession");
     onResult(session.get("epoch"), (value) => {
-      for (const name of ["shares", ...DRAFT_STORES]) store(name).clear();
-      session.put((value || 0) + 1, "epoch");
+      const epoch = value || 0;
+      onResult(session.get("owner"), (owner) => {
+        if (account && owner === account) { finish(epoch); return; }
+        // A share received after signing out waits for whoever signs in.
+        clearFor(store, owner === NOBODY ? DRAFT_STORES : ["shares", ...DRAFT_STORES], account || null, epoch + 1);
+        finish(epoch + 1);
+      });
     });
   });
 
   globalThis.duomuShareStorage = {
-    MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear,
+    MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear, claim,
     draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftFilesDiffer, draftQuotesDiffer, draftPastesDiffer, draftIndex, draftMeta, getDraftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
   };
 })();

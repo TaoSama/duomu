@@ -99,7 +99,7 @@ duomuApp.register(function* (shared) {
   const draftStorage = duomuShareStorage;
   // Only the submit's restore wait is bounded; logout cleanup and draft writes keep their own lifetime.
   const DRAFT_RESTORE_WAIT = 5000, DRAFT_SAVE_DELAY = 250, DRAFT_SAVE_MAX_DELAY = 1000;
-  const openDraftSession = () => draftStorage.epoch().catch((err) => { console.warn("opening local drafts:", err); return null; });
+  const openDraftSession = () => (0, shared.openDrafts)().catch((err) => { console.warn("opening local drafts:", err); return null; });
   let draftSession = openDraftSession(), draftsSignedOut = false, signOutVersion = 0;
   const retryDraftSession = async (sessionPromise) => {
     const session = await sessionPromise;
@@ -139,6 +139,8 @@ duomuApp.register(function* (shared) {
       if ((0, shared.$)("#app").hidden) return;
       try {
         await legacyDrafts;
+        const session = await draftSession;
+        if (session == null) return;
         const protectedKeys = new Set(justSavedDrafts);
         justSavedDrafts.clear();
         const now = Date.now();
@@ -148,7 +150,7 @@ duomuApp.register(function* (shared) {
           const due = draftStorage.orphanDeadline(missingSince, key, missing, now);
           if (due > now) nextDraftPrune = Math.min(nextDraftPrune, due);
           return due !== 0 && due <= now;
-        });
+        }, session);
         let refresh = false;
         for (const key of removed) {
           missingSince.delete(key);
@@ -181,7 +183,8 @@ duomuApp.register(function* (shared) {
   async function syncDraftIndex() {
     const notice = ++draftNotice, changes = indexChanges = new Map();
     try {
-      const entries = await draftStorage.draftIndex();
+      const session = await draftSession;
+      const entries = session == null ? [] : await draftStorage.draftIndex(session);
       if (notice !== draftNotice) return;
       draftIndex = new Map(entries.map((record) => [record.key, record]));
       for (const [key, meta] of changes) setDraftMeta(draftIndex, key, meta);
@@ -197,7 +200,9 @@ duomuApp.register(function* (shared) {
     if (!key) { await syncDraftIndex(); shared.sharePicker.refresh(); return; }
     const auth = signOutVersion;
     try {
-      const next = meta === undefined ? await draftStorage.getDraftMeta(key) : meta;
+      const session = await draftSession;
+      if (session == null) return;
+      const next = meta === undefined ? await draftStorage.getDraftMeta(key, session) : meta;
       if (!draftsSignedOut && auth === signOutVersion && updateDraftIndex(key, next)) shared.sharePicker.refresh();
     } catch (err) { console.warn("reading draft metadata:", err); }
   }
@@ -313,7 +318,9 @@ duomuApp.register(function* (shared) {
           await save(draft);
           return;
         }
-        const record = await draftStorage.getDraft(draft.key);
+        const session = await draftSession;
+        if (session == null) return;
+        const record = await draftStorage.getDraft(draft.key, session);
         if (draft.pending) { draft.needsSync = true; return; }
         if (version !== draft.version || submits !== draft.submits || draft.revoked || (!record && resume)) return;
         apply(draft, record || draftStorage.emptyDraft(), resume);
