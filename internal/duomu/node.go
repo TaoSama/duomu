@@ -167,63 +167,125 @@ func runNode(args []string) {
 	srv.sysmon = startSysmon(ctx, home)
 	srv.sysmon.enableMemSnapshots(collieDir(), "node")
 	defer clearServiceReady(dir, "node")
-	var backoff nodeReconnectBackoff
-	hubIdx := 0
 	connected := func() {
 		markServiceReady(dir, "node")
 		if reportService != nil {
 			reportService.kick()
 		}
 	}
-	for ctx.Err() == nil {
-		wasPaused := false
-		if !waitForDialResume(ctx, darkwakePollInterval, func() {
-			wasPaused = true
-			log.Printf("检测到合盖休眠/DarkWake，暂停连接 hub（等待唤醒）")
-		}, func() {
-			log.Printf("系统已唤醒，恢复连接 hub")
-		}) {
-			break
-		}
-		if wasPaused {
-			backoff = nodeReconnectBackoff{}
-		}
-		hubs := srv.getNodeHubs()
-		if len(hubs) == 0 {
-			hubs = cfg.hubCandidates()
-		}
-		attemptCfg := cfg
-		if len(hubs) > 0 {
-			attemptCfg.Hub = hubs[hubIdx%len(hubs)]
-		}
-		start := time.Now()
-		err := nodeSessionForServer(ctx, attemptCfg, *name, home, bin, *sock, srv, api, connected)
-		srv.kbRuntimeNode.pause()
-		if errors.Is(err, errRevoked) {
+	runNodeReconnectLoop(ctx, nodeReconnectLoopOptions{
+		hubs: func() []string {
+			hubs := srv.getNodeHubs()
+			if len(hubs) == 0 {
+				return cfg.hubCandidates()
+			}
+			return hubs
+		},
+		fallbackHub: cfg.Hub,
+		token:       cfg.Token,
+		waitResume: func(ctx context.Context) (bool, bool) {
+			wasPaused := false
+			ok := waitForDialResume(ctx, darkwakePollInterval, func() {
+				wasPaused = true
+				log.Printf("检测到合盖休眠/DarkWake，暂停连接 hub（等待唤醒）")
+			}, func() {
+				log.Printf("系统已唤醒，恢复连接 hub")
+			})
+			return ok, wasPaused
+		},
+		dialPaused: nodeDialPaused,
+		runSession: func(ctx context.Context, hubURL string, onConnect func()) error {
+			attemptCfg := cfg
+			attemptCfg.Hub = hubURL
+			err := nodeSessionForServer(ctx, attemptCfg, *name, home, bin, *sock, srv, api, onConnect)
+			srv.kbRuntimeNode.pause()
+			return err
+		},
+		onConnect: connected,
+		onRevoked: func(hubURL string) {
 			publishNodeUI("", "")
 			srv.previews.close()
-			fmt.Fprintln(os.Stderr, "hub 拒绝了这台电脑（可能已在设备列表里移除）。重新配对：duomu node --hub", attemptCfg.Hub, "--code <新配对码>")
+			fmt.Fprintln(os.Stderr, "hub 拒绝了这台电脑（可能已在设备列表里移除）。重新配对：duomu node --hub", sanitizeHubLogURL(hubURL), "--code <新配对码>")
 			os.Exit(1)
+		},
+	})
+}
+
+type nodeReconnectLoopOptions struct {
+	hubs        func() []string
+	fallbackHub string
+	token       string
+	waitResume  func(context.Context) (ok bool, wasPaused bool)
+	dialPaused  func(context.Context) bool
+	runSession  func(ctx context.Context, hubURL string, onConnect func()) error
+	onConnect   func()
+	onRevoked   func(hubURL string)
+	now         func() time.Time
+	sleep       func(context.Context, time.Duration) bool
+	logf        func(format string, args ...any)
+}
+
+func runNodeReconnectLoop(ctx context.Context, opts nodeReconnectLoopOptions) {
+	nowFn := opts.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	sleepFn := opts.sleep
+	if sleepFn == nil {
+		sleepFn = func(ctx context.Context, d time.Duration) bool {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(d):
+				return true
+			}
+		}
+	}
+	logf := opts.logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	var state nodeReconnectState
+	for ctx.Err() == nil {
+		if opts.waitResume != nil {
+			ok, wasPaused := opts.waitResume(ctx)
+			if !ok {
+				break
+			}
+			if wasPaused {
+				state.reset()
+			}
+		}
+		hubs := opts.hubs()
+		attemptHub := state.target(hubs, opts.fallbackHub)
+		attemptConnected := false
+		start := nowFn()
+		err := opts.runSession(ctx, attemptHub, func() {
+			attemptConnected = true
+			if opts.onConnect != nil {
+				opts.onConnect()
+			}
+		})
+		if errors.Is(err, errRevoked) {
+			if opts.onRevoked != nil {
+				opts.onRevoked(attemptHub)
+			}
+			return
 		}
 		if ctx.Err() != nil {
 			break
 		}
-		if time.Since(start) > time.Minute {
-			backoff = nodeReconnectBackoff{}
-			hubIdx = 0
-		} else if len(hubs) > 1 {
-			hubIdx = (hubIdx + 1) % len(hubs)
-		}
-		if nodeDialPaused(ctx) {
-			log.Printf("hub 连接断开：%v", err)
-			backoff = nodeReconnectBackoff{}
+		if opts.dialPaused != nil && opts.dialPaused(ctx) {
+			logf("%s", formatNodePausedDisconnectLog(attemptHub, attemptConnected, err, opts.token))
+			state.reset()
 			continue
 		}
-		delay := backoff.next(err, len(hubs))
-		log.Printf("hub 连接断开：%v；%s 后重连", err, delay)
-		select {
-		case <-ctx.Done():
-		case <-time.After(delay):
+		hubs = opts.hubs()
+		delay := state.onDisconnect(hubs, attemptHub, err, attemptConnected, nowFn().Sub(start))
+		nextHub := state.target(hubs, opts.fallbackHub)
+		logf("%s", formatNodeReconnectLog(attemptHub, nextHub, attemptConnected, err, opts.token, delay))
+		if !sleepFn(ctx, delay) {
+			break
 		}
 	}
 }
@@ -394,7 +456,7 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 	if srv != nil && srv.kbRuntimeNode != nil {
 		srv.kbRuntimeNode.sources.setActiveHub(cfg.Hub)
 	}
-	log.Printf("已连接 hub %s（本机：%s）", cfg.Hub, name)
+	log.Printf("已连接 hub %s（本机：%s）", sanitizeHubLogURL(cfg.Hub), name)
 	if onConnect != nil {
 		onConnect()
 	}
