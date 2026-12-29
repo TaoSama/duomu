@@ -722,14 +722,64 @@ func TestHAColdBackup2000RouterFilesFoldedACKAndLimit(t *testing.T) {
 	})
 }
 
+// haTestClock is the time hubs and the arbiter share. It moves only when the
+// test says so: a stalled test machine must not use up a sub-second lease.
+type haTestClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *haTestClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+func (c *haTestClock) advance(d time.Duration) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = c.at.Add(d)
+	return c.at
+}
+
+// requireWritableAcrossRenewals advances the clock in steps shorter than the
+// lease. After each step the hub's own loop must renew from the new time, and
+// business writes must be accepted before and after that renewal.
+func requireWritableAcrossRenewals(t *testing.T, hub *testHAHub, clock *haTestClock, key string, steps int, step time.Duration) {
+	t.Helper()
+	write := func(i int, when string) {
+		t.Helper()
+		code, body := hub.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{
+			"key": fmt.Sprintf("%s_%d_%s", key, i, when),
+			"val": "ok",
+		})
+		if code != http.StatusOK {
+			t.Fatalf("promoted standby lost its lease at step %d (%s renewal): HTTP %d %v", i, when, code, body)
+		}
+	}
+	for i := range steps {
+		now := clock.advance(step)
+		write(i, "before")
+		ttl := hub.ha.effectiveLeaseTTL(0)
+		renewed := now.Add(ttl - leaseGuardMargin(ttl))
+		waitFor(t, "lease renewal", func() bool {
+			hub.ha.mu.RLock()
+			defer hub.ha.mu.RUnlock()
+			return !hub.ha.leaseExpiresAt.Before(renewed)
+		})
+		write(i, "after")
+	}
+}
+
 func TestHAPromotedStandbyManualModeRenewsLeaseAcrossTTLsAndCancelsBlockedPull(t *testing.T) {
 	t.Run("manual-mode-sustains-writes-across-two-ttls", func(t *testing.T) {
 		const peerTok = "r1-p0-manual-lease"
-		arbiter := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nil, t.TempDir()))
+		clock := &haTestClock{at: time.Now()}
+		arbiter := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, clock.now, t.TempDir()))
 		defer arbiter.Close()
 
 		primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok, LeaseURL: arbiter.URL})
-		primary.ha.nowFn = nil
+		primary.ha.nowFn = clock.now
 		if err := primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
 			t.Fatalf("primary acquire lease: %v", err)
 		}
@@ -741,7 +791,7 @@ func TestHAPromotedStandbyManualModeRenewsLeaseAcrossTTLsAndCancelsBlockedPull(t
 			PeerToken:    peerTok,
 			LeaseURL:     arbiter.URL,
 		})
-		standby.ha.nowFn = nil
+		standby.ha.nowFn = clock.now
 		standby.ha.opts.AdvertiseURL = standby.ts.URL
 		standby.ha.leaseTTLOverride = 600 * time.Millisecond
 		// Keep snapshot pull cadence at the full 30s (50x longer than the 600ms TTL!)
@@ -775,25 +825,17 @@ func TestHAPromotedStandbyManualModeRenewsLeaseAcrossTTLsAndCancelsBlockedPull(t
 		}
 
 		// Span >2.5 full lease TTLs (600ms each = 1.5s) verifying continuous writability.
-		for i := range 6 {
-			time.Sleep(280 * time.Millisecond)
-			code, body := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{
-				"key": fmt.Sprintf("manual_write_%d", i),
-				"val": "ok",
-			})
-			if code != http.StatusOK {
-				t.Fatalf("promoted standby self-fenced at step %d (elapsed ~%dms): HTTP %d %v", i, (i+1)*280, code, body)
-			}
-		}
+		requireWritableAcrossRenewals(t, standby, clock, "manual_write", 6, 280*time.Millisecond)
 	})
 
 	t.Run("promotion-cancels-blocked-pull-and-renews-lease", func(t *testing.T) {
 		const peerTok = "r1-p0-blocked-pull"
-		arbiter := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nil, t.TempDir()))
+		clock := &haTestClock{at: time.Now()}
+		arbiter := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, clock.now, t.TempDir()))
 		defer arbiter.Close()
 
 		primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok, LeaseURL: arbiter.URL})
-		primary.ha.nowFn = nil
+		primary.ha.nowFn = clock.now
 		if err := primary.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
 			t.Fatalf("primary acquire lease: %v", err)
 		}
@@ -824,7 +866,7 @@ func TestHAPromotedStandbyManualModeRenewsLeaseAcrossTTLsAndCancelsBlockedPull(t
 			PeerToken:  peerTok,
 			LeaseURL:   arbiter.URL,
 		})
-		standby.ha.nowFn = nil
+		standby.ha.nowFn = clock.now
 		standby.ha.opts.AdvertiseURL = standby.ts.URL
 		standby.ha.leaseTTLOverride = 600 * time.Millisecond
 		standby.ha.standbySyncIntervalOverride = 30 * time.Second
@@ -867,16 +909,7 @@ func TestHAPromotedStandbyManualModeRenewsLeaseAcrossTTLsAndCancelsBlockedPull(t
 		}
 
 		// Must stay writable across >2 lease TTLs after promotion.
-		for i := range 5 {
-			time.Sleep(300 * time.Millisecond)
-			code, body := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{
-				"key": fmt.Sprintf("after_cancel_%d", i),
-				"val": "ok",
-			})
-			if code != http.StatusOK {
-				t.Fatalf("promoted standby lost lease at step %d: HTTP %d %v", i, code, body)
-			}
-		}
+		requireWritableAcrossRenewals(t, standby, clock, "after_cancel", 5, 300*time.Millisecond)
 	})
 }
 

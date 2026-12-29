@@ -245,7 +245,12 @@ func newHarness(t testing.TB, o harnessOptions) *harness {
 			SplitMaxChars: o.splitMax, Health: &HealthTracker{}})
 	})
 	mustNoErr(t, err)
-	t.Cleanup(func() { h.gateway.Stop() })
+	t.Cleanup(func() {
+		h.gateway.Stop()
+		// A message still being handed over writes the state under h.dir, which
+		// TempDir removes next.
+		h.loop.do(h.gateway.runner.Stop)
+	})
 	return h
 }
 
