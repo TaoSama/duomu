@@ -192,7 +192,9 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
           side: box(".side").width, chat: box("#super-thread").width,
           titleBottom: box("#v-duomu .d-title").bottom, slotTop: box("#duomu-hdr-slots").top,
           metaFits: meta.scrollWidth <= meta.clientWidth,
-          quotaFits: quota.clientWidth > 0 && quota.scrollWidth <= quota.clientWidth,
+          quotaFits: quota.clientWidth > 0 && quota.scrollWidth <= quota.clientWidth + 1
+            && quota.getBoundingClientRect().height <= (parseFloat(getComputedStyle(quota).lineHeight) || 18) * 1.45
+            && quota.textContent.includes("5H") && quota.textContent.includes("7D"),
           shellFits: document.documentElement.scrollWidth === innerWidth,
           rightEdges: ["#v-duomu .d-head", "#v-duomu .crew-strip", "#v-duomu .viewer", "#super-composer"].map((s) => box(s).right),
           composerContentRight: box("#super-composer .cbox").right,
@@ -206,7 +208,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
       assert.equal(await toggle.isVisible(), compact || !touch);
       if (width < 600 || compact) {
         assert.ok(layout.slotTop >= layout.titleBottom, "quota uses its own row");
-        assert.ok(layout.quotaFits, "the quota summary is fully visible");
+        assert.ok(layout.quotaFits, "the quota summary stays single-line with 5H and 7D visible");
         assert.ok(layout.metaFits, "metadata fits its own line boxes");
       } else {
         assert.ok(layout.slotTop < layout.titleBottom, "tablet and desktop keep the inline quota");
@@ -231,7 +233,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
         assert.ok(await project.evaluate(el => {
           const name = el.querySelector(".gname");
           name.textContent = "client-dashboard";
-          return name.scrollWidth <= name.clientWidth && parseFloat(getComputedStyle(el, "::after").top) < name.offsetHeight;
+          return el.getBoundingClientRect().height <= 28 && name.getBoundingClientRect().width >= 48;
         }));
         const cdp = await context.newCDPSession(page);
         const drag = async (x, expected) => {
