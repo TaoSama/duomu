@@ -276,7 +276,7 @@
 }
 @keyframes hs-scrim-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes hs-drawer-in { from { transform: translate3d(0, 18px, 0); } to { transform: translate3d(0, 0, 0); } }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .d-head:has(.hdr-slots:not([hidden])) { position: relative; flex-wrap: wrap; row-gap: 4px; padding-bottom: 6px; }
   .hdr-slots { flex: 1 0 100%; max-width: 100%; order: 10; justify-content: flex-start; padding-top: 4px; border-top: var(--bw) solid var(--line); }
   .hs-wrap { position: static; display: flex; align-items: center; gap: 4px; width: 100%; height: 36px; }
@@ -325,11 +325,12 @@
   .hs-sec-link { min-height: 44px; padding: 0 10px; margin: -8px -10px -8px 0; font-size: var(--fs-small); }
 }
 @media (pointer: coarse) {
+  .hs-trigger { min-height: 44px; }
   .hs-sec-h.is-toggle, .hs-fold-row { min-height: 40px; }
   .hs-card-fold-btn { min-height: 44px; }
   .hs-sec-link { min-height: 44px; padding: 0 10px; }
   .hs-ref, .hs-close { width: 40px; height: 40px; }
 }
-@media (max-width: 760px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
   .hs-wrap, .hs-trigger { height: 40px; }
 }

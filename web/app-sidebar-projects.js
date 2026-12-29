@@ -653,7 +653,7 @@ duomuApp.register(function* (shared) {
     if (!ensureProjMoreDOM()) return;
     const meta = projectMeta(key);
     if (!meta) { closeProjMore(false); return; }
-    const isSheet = (typeof shared.narrow === "function" && shared.narrow()) || !!shared.touchMQ?.matches;
+    const isSheet = shared.narrow?.();
     morePop.classList.toggle("sheet", isSheet);
     moreBack.hidden = !isSheet;
     morePop.setAttribute("aria-label", tSide("side.projectMoreAria", `${meta.label} 的更多操作`, { name: meta.label }));

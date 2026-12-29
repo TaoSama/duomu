@@ -146,7 +146,16 @@
   }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .wb-snooze .wb-item { min-height: 44px; }
+  .wb-assistant::backdrop { background: var(--scrim); backdrop-filter: none; }
+}
+@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) {
+  .wb-assistant[open] {
+    position: fixed; inset: 0 0 0 auto; margin: 0;
+    width: min(380px, 60vw); height: var(--vh); max-height: none;
+    border-radius: 0; box-shadow: var(--shadow-lg);
+  }
+}
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .wb-assistant[open] {
     position: fixed;
     inset: auto 0 max(0px, calc(100dvh - var(--vh) - var(--vtop, 0px)));
@@ -158,11 +167,13 @@
     border-radius: calc(14px * var(--round)) calc(14px * var(--round)) 0 0;
     box-shadow: var(--shadow-lg);
   }
-  .wb-assistant::backdrop { background: var(--scrim); backdrop-filter: none; }
   .wb-assistant-foot { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .wb-assistant-composer { padding-inline-end: 0; }
   #wb-assistant-send:hover:not(:focus-visible) { background: transparent; }
   .wb-assistant-composer textarea { font-size: max(16px, var(--fs-body)); }
+}
+@media (max-width: 599.98px), (pointer: coarse) {
+  .wb-snooze .wb-item { min-height: 44px; }
   .wb-assistant :is(.icon-btn, .wb-assistant-suggestions button, .btn.small) { min-height: 44px; }
   .wb-assistant .icon-btn { min-width: 44px; }
 }

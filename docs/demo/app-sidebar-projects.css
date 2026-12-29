@@ -122,7 +122,7 @@
   .group.has-projects > .group.proj > summary .gname { flex: 0 1 auto; min-width: 42px; }
   .group.has-projects > .group.proj > summary .proj-machine { min-width: 46px; }
 }
-@media (max-width: 1100px) and (min-width: 761px) {
+@media (max-width: 1100px) and (min-width: 600px) {
   .group.proj > summary .gname { flex: 0 0 auto; min-width: 0; max-width: 52%; }
   .group.proj > summary .proj-machine { flex: 0 4 auto; min-width: 0; }
   .group.has-projects > .group.proj > summary .gname { flex: 0 0 auto; max-width: 48%; }
@@ -338,6 +338,7 @@
     box-shadow: none;
   }
   .proj-act-btn svg { width: 16px; height: 16px; }
+  .proj-more-pop .po { min-height: 44px; }
   .proj-more-pop.sheet {
     left: 0; right: 0; bottom: 0; top: auto;
     width: 100%; max-width: 100%; max-height: 70dvh;
@@ -352,7 +353,7 @@
   .proj-more-pop.sheet .po .pi svg { width: 18px; height: 18px; }
 }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .side-search-field { border-radius: 999px; }
   .side-search-clear { width: 44px; height: 44px; }
   .derived-group > summary { min-height: 44px; }
@@ -394,7 +395,7 @@
   .group.proj > summary .proj-machine { min-width: min(30%, 60px); }
 }
 @media (min-width: 600px) and (max-width: 760px) and (pointer: fine) {
-  .side-search-field { height: var(--input-h); }
+  .side-search-clear { width: var(--input-h); height: var(--input-h); }
 }
 @media (max-width: 599.98px), (pointer: coarse) {
   .side-filter-row { --filter-hit: 44px; }

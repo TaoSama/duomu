@@ -17,7 +17,7 @@
 .aside-sheet > form.composer { flex: none; padding: 6px 12px 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 /* Docked beside the conversation when app-chat-aside.js finds room by the
    pinned task panel's measure; it sets --aside-dock-width. */
-@media (min-width: 761px) {
+@media (min-width: 600px) {
   .aside-sheet:not(:modal) {
     position: fixed; inset: 12px 12px 12px auto; z-index: 19; margin: 0; width: var(--aside-dock-width); height: auto; max-height: none;
     border-radius: calc(14px * var(--round));
@@ -48,7 +48,7 @@
 .handover-stale span { flex: 1; }
 .handover-stale[hidden] { display: none; }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .aside-sheet { width: 100vw; max-width: 100vw; height: min(86dvh, calc(var(--vh) - 40px)); }
   .aside-sheet .sheet-head .icon-btn { width: 44px; height: 44px; margin-right: -8px; }
   .aside-acts .btn.small, .aside-status .btn.small, .handover-brief-tools .btn.small, .handover-stale .btn.small { min-height: 44px; }

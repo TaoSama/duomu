@@ -50,7 +50,7 @@
 @media (pointer: coarse) {
   .qbar.chat-quote-bar button { height: 44px; }
 }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .qbar.chat-quote-bar {
     right: auto;
     bottom: auto;

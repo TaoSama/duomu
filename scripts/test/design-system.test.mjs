@@ -8,7 +8,7 @@ import {
 } from "../check-design-system.mjs";
 
 const readWebCSS = (name) => readFileSync(new URL(`../../web/${name}`, import.meta.url), "utf8");
-const narrow = "(max-width: 760px), (max-height: 500px) and (pointer: coarse)";
+const narrow = "(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)";
 
 test("rejects every supported desktop control size property", () => {
   const properties = [

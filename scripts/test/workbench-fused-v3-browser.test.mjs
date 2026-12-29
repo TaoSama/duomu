@@ -401,11 +401,16 @@ test("R2 P1-3: ZH cold-open switched in-place to EN refreshes card copy & peek t
   assert.match(customTitle, /MyCustomPortal/, "user custom module title stays preserved across ZH <-> EN switch");
 });
 
-test("R2/R3 P1-4: 720/760 x 480/900 unfolded foldables keep baseline #wb-tabs while 599 x 480/900 applies iOS/Android styles", async (t) => {
+test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail except on short screens while 599 x 480/900 applies iOS/Android styles", async (t) => {
   for (const [width, height] of [[720, 900], [760, 900], [720, 480], [760, 480]]) {
     const snap = {};
     for (const [label, ua] of [["ios", IOS_UA], ["android", ANDROID_UA]]) {
       const page = await openWb(t, { width, height, mobile: true, userAgent: ua });
+      if (height > 500) {
+        await page.locator(".wb-sidebar").waitFor();
+        assert.equal(await page.locator("#wb-tabs").isVisible(), false);
+        continue;
+      }
       await page.waitForSelector("#wb-tabs .wb-item[aria-current='page']");
       snap[label] = await page.evaluate(() => {
         const bar = document.querySelector("#wb-tabs");

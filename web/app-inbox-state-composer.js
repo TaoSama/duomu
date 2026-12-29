@@ -280,6 +280,7 @@ duomuApp.register(function* (shared) {
     action: (body) => (0, shared.api)("/api/inbox/lark-action", { body }),
   });
   window.duomuInboxProfile?.bind((0, shared.$)("#auto-body"), {
+    narrowMQ: shared.narrowMQ,
     esc: shared.esc,
     read: async (body) => (await (0, shared.api)("/api/inbox/lark-action", { body: { ...body, action: "get_user_profile" } })).profile,
     copy: (...args) => (0, shared.copyText)(...args),

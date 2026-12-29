@@ -292,7 +292,7 @@ test("desktop 1440 (light & dark): flat shadowless [+] [···], prefilled Agent
   }
 });
 
-test("foldable 720 and phone 390: >=44px flat touch targets, bottom sheet More menu, centered native #ask, 100vw #launch, 0 overflow", async (t) => {
+test("foldable 720 and phone 390: >=44px flat touch targets, anchored or sheet More menu, centered native #ask, responsive #launch, 0 overflow", async (t) => {
   for (const vp of [
     { name: "foldable-720", width: 720, height: 900, mobile: true, theme: "light" },
     { name: "mobile-390-light", width: 390, height: 844, mobile: true, theme: "light" },
@@ -307,22 +307,22 @@ test("foldable 720 and phone 390: >=44px flat touch targets, bottom sheet More m
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${vp.name}: 0 horizontal overflow`);
 
-    // Open [···] bottom sheet.
+    // A foldable retains an anchored menu and touch-sized rows.
     const firstMore = page.locator("#side-groups .group.proj .proj-act-btn[data-proj-more]").first();
     await firstMore.click();
-    await page.locator(".proj-more-pop.sheet:not([hidden])").waitFor({ state: "visible" });
+    await page.locator(".proj-more-pop:not([hidden])").waitFor({ state: "visible" });
     const sheetMetrics = await page.evaluate(() => {
-      const pop = document.querySelector(".proj-more-pop.sheet");
+      const pop = document.querySelector(".proj-more-pop");
       const r = pop.getBoundingClientRect();
       const itemHeights = [...pop.querySelectorAll(".po")].map((b) => Math.round(b.getBoundingClientRect().height));
       return { width: Math.round(r.width), vw: window.innerWidth, itemHeights, overflow: document.documentElement.scrollWidth > window.innerWidth };
     });
-    assert.equal(sheetMetrics.width, sheetMetrics.vw, `${vp.name}: More bottom sheet spans 100vw`);
-    assert.ok(sheetMetrics.itemHeights.every((h) => h >= 44), `${vp.name}: bottom sheet menu items >=44px (${sheetMetrics.itemHeights})`);
+    assert.equal(sheetMetrics.width === sheetMetrics.vw, vp.width < 600, `${vp.name}: only phones use a full-width sheet`);
+    assert.ok(sheetMetrics.itemHeights.every((h) => h >= 44), `${vp.name}: menu items >=44px (${sheetMetrics.itemHeights})`);
     assert.equal(sheetMetrics.overflow, false, `${vp.name}: 0 overflow with More sheet open`);
 
     // Tap archive -> verify native #ask confirm dialog is horizontally centered (no left-offset regression).
-    await page.locator(".proj-more-pop.sheet [data-more-archive]").click();
+    await page.locator(".proj-more-pop [data-more-archive]").click();
     await page.locator("#ask[open]").waitFor({ state: "visible" });
     const askMetrics = await page.evaluate(() => {
       const d = document.querySelector("#ask");
