@@ -213,7 +213,7 @@ test("Router shows the unknown mark on the existing unreadable-dialog card", () 
     const KEYS = { needs: "needs" };
     function push(markup) { html += markup; }
     function renderPendingBar() {}
-    ${fragment("    const needs = state.agents.filter", "    renderPendingBar();")}
+    ${fragment("    const needs = state.agents.filter", "    renderPendingBar(")}
   `, ctx);
   assert.match(ctx.html, /href="#\/p\/w1%3Ap1"/);
   assert.match(ctx.html, /class="pill approval-mark attn">需要确认 · 类型不明</);
@@ -246,7 +246,7 @@ test("an initial approval read failure draws the pending fallback once", async (
     function push(markup) { html += markup; }
     function renderNeeds() {
       html = "";
-      ${fragment("    const needs = state.agents.filter", "    renderPendingBar();")}
+      ${fragment("    const needs = state.agents.filter", "    renderPendingBar(")}
     }
   `, ctx);
 

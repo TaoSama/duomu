@@ -2,17 +2,17 @@
 
 ## 什么算手机
 
-单栏布局的条件是 `(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)`：横着拿的手机宽 800 多，但只有 390 高，放两栏时对话区只剩一百来像素，键盘一弹就是 0。`narrow()` 和 `app.css` 里所有单栏规则用同一个查询，改一处要改全部。终端字号（`fitTerm`）只看宽度，不在此列。
+单栏布局的条件是 `(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)`：横着拿的手机宽 800 多，但只有 390 高，放两栏时对话区只剩一百来像素，键盘一弹就是 0。`narrow()` 和 `app.css` 里所有单栏规则用同一个查询，改一处要改全部。手机 5-Tab 导航在竖屏用底栏，横屏 `(min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)` 改为贴左 52px 图标导航轨（宽于 1000px 的触屏平板不进入这套手机横屏布局）。终端字号（`fitTerm`）只看宽度，不在此列。
 
-横屏还要避开左右的刘海：`.side`、`.view`、底部弹层、看图和文件面板都加了 `env(safe-area-inset-left/right)`。宽 600–1000 CSS px、高至少 501 CSS px 的粗指针窗口默认显示侧栏，主动收起后记住选择。侧栏默认 268 CSS px，分隔线可触摸或鼠标拖动，双击还原。宽度限制为 222–360 CSS px，在保留侧栏最小宽度的前提下，扣除右安全区后尽量给主栏留 380 CSS px。这个区间把安全区留在各行的控件和内容旁，标题栏、页签和阅读区的背景铺到边缘。触屏分栏宽度与桌面宽度分开保存，折叠或旋转时只限制显示宽度。
+横屏还要避开左右的刘海：`.side`、`.view`、底部弹层、看图和文件面板都加了 `env(safe-area-inset-left/right)`。宽 600–1000 CSS px、高至少 501 CSS px 的粗指针窗口默认收起侧栏，主动展开或收起后记住选择；展开时默认 268 CSS px，分隔线可触摸或鼠标拖动，双击还原。宽度限制为 222–360 CSS px，在保留侧栏最小宽度的前提下，扣除右安全区后尽量给主栏留 380 CSS px。这个区间把安全区留在各行的控件和内容旁，标题栏、页签和阅读区的背景铺到边缘。触屏分栏宽度与桌面宽度分开保存，折叠或旋转时只限制显示宽度。
 
 宽至少 600 CSS px 的非粗指针窗口也能用顶栏按钮收起或展开会话列表。桌面和宽屏触屏共用收起状态。桌面再次展开时按窗口宽度恢复侧栏，并给主栏留出至少 420 CSS px（右侧面板并排时）。空间不足以同时显示两块右侧面板时，保留文件预览。工作台和独立文件阅读页沿用各自的桌面布局。
 
 ## 键盘
 
-- Android 按 `interactive-widget=resizes-content` 缩小整个视口；iOS 不认它，只缩 `visualViewport`，`innerHeight` 和 `dvh` 都不变。所以高度一律用 `setVH` 维护的 `--vh` / `--vtop`，底部弹层用 `margin-bottom: calc(100dvh - var(--vh) - var(--vtop))` 抬到键盘上面。
-- 「键盘是否打开」只能在 iOS 上判断（`innerHeight - visualViewport.height > 120`，排除双指缩放），结果写成 `<html class="kb-open">`，用来去掉被键盘挡住的底部安全区留白。
-- 手机横屏输入时用 `:has(textarea:focus)` 收起标题栏，不要用高度媒体查询：iOS 键盘不改变视口高度。顶部派出的 Agent 条带不再随输入聚焦或短屏自动隐藏，改为由主对话右上角菜单里的双端独立开关控制。
+- 手机按 `interactive-widget=resizes-content` 缩小整个视口；宽至少 600 CSS px、高至少 501 CSS px 的粗指针设备（折叠屏展开态与触屏平板）由 `web/app-mobile-keyboard.js` 在非输入态将 `meta[name=viewport]` 切为 `interactive-widget=resizes-visual`，避免键盘把视口压到 500px 以下而误切手机横屏，并给 `<html>` 加 `.split-typing` 收起消息区上方占位；iOS 不认 `interactive-widget`，只缩 `visualViewport`，`innerHeight` 和 `dvh` 都不变。所以高度一律用 `setVH` 维护的 `--vh` / `--vtop`，底部弹层用 `margin-bottom: calc(100dvh - var(--vh) - var(--vtop))` 抬到键盘上面。
+- 「键盘是否打开」由 `setVH` 判断并写成 `<html class="kb-open">`（iOS 按 `innerHeight - visualViewport.height > 120` 排除双指缩放，Android 按视口明显缩矮判断），用来去掉被键盘挡住的底部安全区留白，也用来控制横屏标题栏与竖屏辅助条的收起。
+- 手机横屏（`(min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)`）输入时由 `html.kb-open` 配合聚焦状态收起标题栏（限定 560px 下限避免竖屏弹键盘误隐标题栏，Android 按返回收键盘后即使焦点还在标题栏也能恢复），不要只用 `:has(textarea:focus)` 或裸高度媒体查询。顶部派出的 Agent 条带在非输入态由主对话右上角菜单里的双端独立开关控制。
 - 输入框低于 16px 时 iOS 聚焦会放大页面。全局规则用了 `:where()`，任何自带 `font` 简写的输入框（登录、记忆编辑）都会把它盖掉，要在 `(pointer: coarse)` 里单独补上。
 - 触屏输入时直接点发送按钮，若交给原生 `click`，输入框 `blur` 会先触发键盘收起与视口高度恢复（`--vh` / `interactive-widget=resizes-content`），把底部发送栏往下推走并吞掉首击 `click`；收件箱 `focusout` 也会在 `relatedTarget === null` 时触发重绘。统一由 `web/app-mobile-send-tap.js` 仅接管单指主键短击（多指、笔副键、滑出按钮热区、长按、`contextmenu`、触鼠交错或窗口失焦均立即释放编辑器锁，同时按接触 `gestureId` 保留为单一待收尾取消态拦截其尾随 `touchend`/`click`，并在下一次同 `pointerId` 新接触按下时退役旧 `pointerId` 避免误拦复用 ID 的笔点击），在 `pointerup` 完成首击发送并显式 `blur()` 收键盘；IME 组合态先 `blur()` 等待 `compositionend` 确认最终文本后再发，等待期间对同一编辑器的重复触控、键盘 `Enter` 与表单提交统一合并拦截，超时或取消按真实草稿身份键（含 GitHub 评论/派活模式、文档评论线程与模式、表单与输入槽标识）与当前值保留未确认态（跨收件箱轮询重建 DOM 节点仍生效且多模式草稿互不干扰）直到新输入、落词或草稿变化；点击防重/防穿透按手势绑定，放行无指针的键盘 Enter/辅助技术激活且不被无关后续 `pointerdown`/近处触控释放破坏；收件箱 `lockDock` 仅按 `#inbox-detail` 作用域锁住触控与等待 IME 落词期间的轮询重绘，并在 `window` `blur`、`pagehide`、`visibilitychange`（隐藏）或节点脱离 DOM 时兜底释放。回归用 `COLLIE_TEST_PLAYWRIGHT=/path/to/playwright node --test scripts/test/mobile-send-first-tap-browser.test.mjs`。
 

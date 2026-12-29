@@ -407,3 +407,30 @@ test("row icon_url rejects unsafe URLs and falls back to built-in icon", () => {
   assert.doesNotMatch(html, /evil\.example/);
   assert.equal((html.match(/data-ico="provider"/g) || []).length, 3);
 });
+
+test("compactCandidates drops cache, today, account count, and brand before 5H/7D windows", () => {
+  assert.deepEqual(
+    [...hs.compactCandidates("Claude 3/3 · 5H 90% · 7D 92% · 今日 3.12B · 缓存 97.7%")],
+    [
+      "Claude 3/3 · 5H 90% · 7D 92% · 今日 3.12B · 缓存 97.7%",
+      "Claude 3/3 · 5H 90% · 7D 92% · 今日 3.12B",
+      "Claude 3/3 · 5H 90% · 7D 92%",
+      "Claude · 5H 90% · 7D 92%",
+      "5H 90% · 7D 92%",
+    ],
+  );
+  assert.deepEqual(
+    [...hs.compactCandidates("Claude 3/3 · 5H 90% · 7D 92% · Today 3.12B · Cache 97.7%")],
+    [
+      "Claude 3/3 · 5H 90% · 7D 92% · Today 3.12B · Cache 97.7%",
+      "Claude 3/3 · 5H 90% · 7D 92% · Today 3.12B",
+      "Claude 3/3 · 5H 90% · 7D 92%",
+      "Claude · 5H 90% · 7D 92%",
+      "5H 90% · 7D 92%",
+    ],
+  );
+  assert.deepEqual(
+    [...hs.compactCandidates("Team Quota 剩 99% ($2.43 / $483.87)")],
+    ["Team Quota 剩 99% ($2.43 / $483.87)"],
+  );
+});

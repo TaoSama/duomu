@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { readAppSource } from "./app-source.cjs";
+import { tabShellStub } from "./tab-shell-stub.mjs";
 
 const web = (file) => readFileSync(new URL(`../../web/${file}.js`, import.meta.url), "utf8");
 const app = readAppSource();
@@ -75,7 +76,7 @@ function paneContext(initial = {}, extra = {}) {
   };
   const ctx = vm.createContext({
     localStorage, view: "pane", current: "A", find: () => ({ is_agent: true }), workerAtPane: () => null, $, $$: () => [],
-    hideJump: noop, closeStream: noop, resetChat: noop, resetScreen: noop, openStream: noop, leaderPinViewChange: noop, ...extra,
+    hideJump: noop, closeStream: noop, resetChat: noop, resetScreen: noop, openStream: noop, leaderPinViewChange: noop, tabShell: tabShellStub(), ...extra,
   });
   vm.runInContext(paneSource, ctx);
   return ctx;

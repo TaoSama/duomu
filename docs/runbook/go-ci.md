@@ -5,7 +5,7 @@
 在仓库任意目录运行同一个入口：
 
 ```bash
-sh scripts/check.sh                         # 全量门禁；internal/duomu 本地四片并行
+sh scripts/check.sh                         # 全量门禁；internal/duomu 本地四进程并行
 sh scripts/check.sh --base origin/main      # 相对目标分支的增量门禁，包含未提交改动
 sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执行检查
 ```
@@ -13,22 +13,24 @@ sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执�
 前端门禁要求 Node.js 和 npm。首次运行会从 npm 和 Playwright 下载固定版本的测试工具及 Chromium Headless Shell，后续复用本机缓存。构建产物写到临时目录并与 `docs/demo/` 核对。浏览器用临时产物测试消息操作栏，覆盖真实鼠标轨迹、触控命中和相邻消息间距。源码改动后用 `sh scripts/demo.sh` 更新提交里的演示产物。
 
 ```bash
-sh scripts/check.sh --component frontend
+sh scripts/check.sh --component frontend       # 语法、设计规则、Node 测试和浏览器用例
+sh scripts/check.sh --component frontend-unit  # 不含浏览器用例
+sh scripts/check.sh --component browser --shard-index 0 --shard-count 5
 ```
 
-已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。`Go / frontend` 作业会自动安装。
+已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。CI 用 `scripts/setup-browser.sh` 准备浏览器，见下文。
 
 `--base` 先取与 `HEAD` 的 merge-base，再比较工作区，因此包含已提交、暂存、未暂存和未跟踪文件。基线无效时直接失败，不自动降级为空计划。无参数始终全量；没有受影响检查时要确认基线是否符合预期。
 
 单独调试一个分片（编号从 0 开始）：
 
 ```bash
-python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --shard-count 4
+python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --shard-count 4 --procs 4
 ```
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/duomu` 四分片、其他受影响 Go 包、前端检查各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
+`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/duomu` 四分片、其他受影响 Go 包、前端检查、浏览器用例五分片各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
 
 - 主分支 push：与该次 push 的 `before` 提交比较。
 - 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
@@ -38,16 +40,28 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 `actions/setup-go` 按 `go.mod` 选择 Go 版本，并缓存模块与构建缓存。所有 CI 组件和本地入口调用同一组 Python 脚本。
 
+### 复用同一代码树的结果
+
+分支 push 整条全绿后，`verify` 会上传名为 `go-green-<树 SHA>` 的记录，内容是当次计划。之后任何 push（通常是合入主分支）的 Git 树与它完全一致时，`plan` 用 `scripts/ci_reuse.py` 核对原运行：同仓库、同一 workflow、push 触发、整条成功，并且当时选中的检查覆盖这次需要的全部检查。都满足才跳过，运行摘要会给出原运行链接。树有任何差异、记录缺失或过期（保留 7 天）、查询失败时照常检查。PR 和手动触发不复用，需要强制重跑时用手动触发。
+
+### 浏览器缓存
+
+`.github/actions/setup-browser` 缓存固定版本的 Playwright、Chromium Headless Shell 和所需系统包，缓存键包含 runner 镜像版本。命中时不访问网络。未命中时从 npm、Playwright CDN 和 Ubuntu 软件源安装，每步单次限时 60 秒、最多三次，系统包重试时换用镜像列表里的下一个源。安装后立即写缓存，后面的测试失败不影响下次命中。分支只能读到自己和主分支的缓存。
+
 ## 分片与重试
 
-`internal/duomu` 通过 `go test -list .` 枚举顶层 Test、Example 和 Fuzz 用例，以测试名 SHA-256 的前 64 位对 4 取模。分片与测试枚举顺序无关，每个用例恰好属于一片；Benchmark 不因普通 `go test` 而运行，所以不纳入分片。
+每个分片只编译一次测试程序，再用它枚举顶层 Test、Example 和 Fuzz 用例，按 `scripts/go_test_weights.json` 记录的秒数从长到短依次放进当前最空的一组。组数等于分片数乘以每片进程数，每个用例恰好属于一组，结果与枚举顺序无关。未记录的用例按 0.06 秒计，记录过期只影响均衡，不会漏跑。Benchmark 不因普通 `go test` 而运行，所以不纳入分片。
+
+编译测试时用 `-vet=off`：只要选中 Go 测试，build 组件就会对全仓库运行 `go vet ./...`，已包含 `go test` 默认的检查子集。
+
+浏览器用例按文件分五片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。
 
 其他受影响 Go 包也通过同一 runner 逐包并发执行，每包为 1/1 单片；无测试包由 other 组件显式传 `--allow-empty` 跳过。`internal/duomu` 不允许空枚举，避免分片器失效时静默漏测。
 
-每片运行 `go test -json -count=1`。首次失败时：
+每组在独立进程和独立数据目录中运行一次，本片全部结束后处理失败：
 
 - 只收集失败事件中的顶层测试名，失败的子测试随所属顶层测试重跑；已通过的顶层用例不重跑。
-- 所有失败顶层用例合并重跑一次。重试通过则发出 GitHub warning 并留名，但整体不判失败；再次失败则保持失败。
+- 本片所有失败顶层用例合并重跑一次，不重新编译。重试通过则发出 GitHub warning 并留名，但整体不判失败；再次失败则保持失败。
 - 没有可识别失败用例，或出现 panic、fatal error、超时、data race、build failed 等包级错误时，不自动重试。
 - 分片使用独立测试进程。新增测试不得依赖固定端口、共享临时路径或跨用例执行顺序。
 

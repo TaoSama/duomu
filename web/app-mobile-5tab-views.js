@@ -17,19 +17,21 @@ duomuApp.register(function* (shared) {
   const authEpoch = () => (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
   const autoSrcKey = (src) => `${authEpoch()}:${shared.autoInflight?._ver?.[src] || 0}`;
 
-  function rowHTML({ href, action, entry, icon, title, sub, pill, pillAttn, danger, dotClass }) {
+  function rowHTML({ href, action, entry, icon, title, sub, pill, pillAttn, pillOk, ariaLabel, danger, dotClass }) {
     const tag = href ? "a" : "button";
     const attrs = href
       ? ` href="${esc(href)}"`
       : ` type="button" data-more-act="${esc(action)}"`;
     const entryAttr = entry ? ` data-entry="${esc(entry)}"` : "";
+    const ariaAttr = ariaLabel ? ` aria-label="${esc(ariaLabel)}"` : "";
     const cls = `mob-row${danger ? " danger" : ""}`;
     const dot = dotClass ? `<span class="dot ${esc(dotClass)}" aria-hidden="true"></span>` : "";
+    const pillCls = `mob-row-pill${pillAttn ? " is-attn" : pillOk ? " is-ok" : ""}`;
     const trail = (dot || pill)
-      ? `<span class="mob-row-trail">${dot}${pill ? `<span class="mob-row-pill${pillAttn ? " is-attn" : ""}">${esc(pill)}</span>` : ""}</span>`
+      ? `<span class="mob-row-trail">${dot}${pill ? `<span class="${pillCls}">${esc(pill)}</span>` : ""}</span>`
       : "";
     const chev = href ? `<span class="mob-row-chev">${shared.ico("chevron-right")}</span>` : "";
-    return `<${tag} class="${cls}"${attrs}${entryAttr}>
+    return `<${tag} class="${cls}"${attrs}${entryAttr}${ariaAttr}>
       <span class="mob-row-ico">${shared.ico(icon)}</span>
       <span class="mob-row-body"><span class="mob-row-title">${esc(title)}</span>${sub ? `<span class="mob-row-sub">${esc(sub)}</span>` : ""}</span>
       ${trail}${chev}
@@ -100,6 +102,8 @@ duomuApp.register(function* (shared) {
         icon: "alarm-clock",
         title: t("mob.moreTimers", "定时"),
         pill: timers ? String(timers) : "",
+        pillOk: true,
+        ariaLabel: timers ? t("mob.moreTimersActiveAria", "定时，{n} 个已开启", { n: timers }) : "",
       }),
       rowHTML({
         href: "#/auto/hooks",
@@ -107,6 +111,7 @@ duomuApp.register(function* (shared) {
         icon: "package",
         title: t("mob.moreIntegrations", "接入与扩展"),
         pill: exts ? String(exts) : "",
+        pillOk: true,
       }),
     ];
     if (shared.kbTabAvailable?.()) {
@@ -305,6 +310,64 @@ duomuApp.register(function* (shared) {
       todayBody._html = todayBody.innerHTML = html;
     }
   }
+
+  // ── Root tabs drawn here or in modules shared with the desktop ──
+  shared.tabShell.register("more", {
+    warm() { renderMoreView(); },
+    show() { renderMoreView(); },
+    refresh({ entered }) { if (entered) ensureMoreCounts({ retry: true }); },
+  });
+  shared.tabShell.register("today", {
+    async warm() {
+      if (!shared.wbOn?.()) { renderTodayFallback(); return; }
+      await shared.workbench.open("");
+      if (shared.tabShell.isParked("today")) return shared.workbench.park();
+    },
+    hide: () => shared.view !== "wb" || shared.workbench.park(),
+    show({ stale }) {
+      if (!stale) return;
+      if (shared.wbOn?.()) shared.workbench.redraw();
+      else renderTodayFallback();
+    },
+    refresh({ parked, entered }) {
+      const fallback = !shared.wbOn?.();
+      if (entered) (0, shared.prefetchTasks)();
+      if (fallback) return renderTodayFallback();
+      if (parked) return shared.workbench.redraw();
+      return entered ? shared.workbench.resume() : undefined;
+    },
+    reset() { if (shared.view !== "wb") shared.workbench.close(); },
+  });
+  let chatPlaced = "", placing = null;
+  // Draws what changed since the chat was left. New unread messages open it at
+  // the first of them, like a fresh visit; otherwise the place is kept.
+  function redrawChat() {
+    if (shared.readingHistory) return;
+    const latest = shared.superRead.read?.latest || "", moved = latest !== chatPlaced;
+    chatPlaced = latest;
+    if (moved && shared.superRead.unread) return (0, shared.openSuperRead)();
+    (0, shared.renderSuper)({ preserve: true });
+  }
+  shared.tabShell.register("chat", {
+    async warm() {
+      chatPlaced = shared.superRead.read?.latest || "";
+      await (0, shared.openSuperRead)();
+    },
+    hide() { chatPlaced = shared.superRead.read?.latest || ""; },
+    show({ stale }) { placing = stale ? redrawChat() : null; },
+    async refresh({ parked, entered }) {
+      if (parked) return redrawChat();
+      if (!entered) return;
+      shared.superRead.reopen();
+      shared.superJumpBack = null;
+      (0, shared.prefetchTasks)();
+      // Not before the first unread message is in place, or it would count as read.
+      await placing;
+      (0, shared.markSuperRead)();
+      (0, shared.syncRun)();
+      void (0, shared.renderTarget)(true);
+    },
+  });
 
   function resetMobile5TabViewCache() {
     if (moreBody) moreBody._html = "";

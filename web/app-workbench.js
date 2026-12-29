@@ -141,7 +141,8 @@ duomuApp.register(function* (shared) {
     agendaInputs: workbenchAgendaInputs, inbox: () => shared.autoData.inbox,
     trackOverlay: shared.trackOverlay, untrackOverlay: shared.untrackOverlay,
     refreshMessages: () => (0, shared.loadAuto)(),
-    load: shared.fetchAuto,
+    // Drawn while another tab is on screen, it uses what is already loaded.
+    load: (src) => shared.tabShell?.isParked("today") && shared.autoData[src] ? Promise.resolve(shared.autoData[src]) : (0, shared.fetchAuto)(src),
     review: { read: () => shared.store.get("wbReview", null), write: (records) => shared.store.set("wbReview", records) },
     exit() {
       // On mobile the Duomu tab returns to the app. Keep the session list

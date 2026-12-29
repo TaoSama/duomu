@@ -92,10 +92,10 @@ async function checkSettingsWidth(page, right) {
 
 const cases = [
   { name: "390-phone", width: 390, height: 844, touch: true, side: 0 },
-  { name: "640-portrait", width: 640, height: 800, touch: true, side: 260 },
-  { name: "709-portrait", width: 709, height: 735, touch: true, side: 268 },
-  { name: "768-landscape", width: 768, height: 670, touch: true, side: 268, right: 36, savedSide: 313 },
-  { name: "820-touch-tablet", width: 820, height: 1180, touch: true, side: 268 },
+  { name: "640-portrait", width: 640, height: 800, touch: true, side: 0, exp: 260 },
+  { name: "709-portrait", width: 709, height: 735, touch: true, side: 0, exp: 268 },
+  { name: "768-landscape", width: 768, height: 670, touch: true, side: 0, exp: 268, right: 36, savedSide: 313 },
+  { name: "820-touch-tablet", width: 820, height: 1180, touch: true, side: 0, exp: 268 },
   { name: "900-desktop", width: 900, height: 700, touch: false, side: 313, savedSide: 313 },
   { name: "1024-tablet", width: 1024, height: 768, touch: true, side: 268 },
   { name: "1440-desktop", width: 1440, height: 900, touch: false, side: 300 },
@@ -170,7 +170,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   t.after(() => browser.close());
-  for (const { name, width, height, touch, side, right = 0, savedSide } of cases) {
+  for (const { name, width, height, touch, side, exp, right = 0, savedSide } of cases) {
     await t.test(name, async (subtest) => {
       const context = await browser.newContext({
         viewport: { width, height }, isMobile: touch, hasTouch: touch, deviceScaleFactor: touch ? 2.625 : 1,
@@ -192,7 +192,9 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
           side: box(".side").width, chat: box("#super-thread").width,
           titleBottom: box("#v-duomu .d-title").bottom, slotTop: box("#duomu-hdr-slots").top,
           metaFits: meta.scrollWidth <= meta.clientWidth,
-          quotaFits: quota.clientWidth > 0 && quota.scrollWidth <= quota.clientWidth,
+          quotaFits: quota.clientWidth > 0 && quota.scrollWidth <= quota.clientWidth + 1
+            && quota.getBoundingClientRect().height <= (parseFloat(getComputedStyle(quota).lineHeight) || 18) * 1.45
+            && quota.textContent.includes("5H") && quota.textContent.includes("7D"),
           shellFits: document.documentElement.scrollWidth === innerWidth,
           rightEdges: ["#v-duomu .d-head", "#v-duomu .crew-strip", "#v-duomu .viewer", "#super-composer"].map((s) => box(s).right),
           composerContentRight: box("#super-composer .cbox").right,
@@ -206,18 +208,22 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
       assert.equal(await toggle.isVisible(), compact || !touch);
       if (width < 600 || compact) {
         assert.ok(layout.slotTop >= layout.titleBottom, "quota uses its own row");
-        assert.ok(layout.quotaFits, "the quota summary is fully visible");
+        assert.ok(layout.quotaFits, "the quota summary stays single-line with 5H and 7D visible");
         assert.ok(layout.metaFits, "metadata fits its own line boxes");
       } else {
         assert.ok(layout.slotTop < layout.titleBottom, "tablet and desktop keep the inline quota");
       }
       await saveScreenshot(page, "after-" + name);
       if (width === 390) {
-        await page.locator("#v-duomu .back").tap();
-        await page.locator(".side").waitFor();
-        await page.locator("#nav-duomu").tap();
-        await page.locator("#v-duomu").waitFor();
+        await page.locator("#v-duomu .back").tap(); await page.locator(".side").waitFor();
+        await page.locator("#nav-duomu").tap(); await page.locator("#v-duomu").waitFor();
         assert.equal(await toggle.isVisible(), false);
+      }
+      if (compact) {
+        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+        await toggle.tap();
+        await page.locator(".side").waitFor();
+        assert.equal(Math.round((await page.locator(".side").boundingBox()).width), exp);
       }
       if (width === 709) {
         const sidebar = page.locator(".side"), grip = page.locator("#side-grip");
@@ -227,7 +233,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
         assert.ok(await project.evaluate(el => {
           const name = el.querySelector(".gname");
           name.textContent = "client-dashboard";
-          return name.scrollWidth <= name.clientWidth && parseFloat(getComputedStyle(el, "::after").top) < name.offsetHeight;
+          return el.getBoundingClientRect().height <= 28 && name.getBoundingClientRect().width >= 48;
         }));
         const cdp = await context.newCDPSession(page);
         const drag = async (x, expected) => {
@@ -344,17 +350,12 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
       await composer.waitFor();
       assert.equal(await toggle.getAttribute("aria-expanded"), "false");
       assert.equal(await page.locator(".side").isVisible(), false);
-      await page.setViewportSize({ width: 599, height: 735 });
-      await toggle.waitFor({ state: "hidden" });
-      await page.setViewportSize({ width: 1024, height: 768 });
-      await page.locator(".side").waitFor();
+      await page.setViewportSize({ width: 599, height: 735 }); await toggle.waitFor({ state: "hidden" });
+      await page.setViewportSize({ width: 1024, height: 768 }); await page.locator(".side").waitFor();
       assert.equal(await toggle.isVisible(), false);
-      await page.setViewportSize({ width, height });
-      await toggle.waitFor();
+      await page.setViewportSize({ width, height }); await toggle.waitFor();
       assert.equal(await page.locator(".side").isVisible(), false);
-      await cdp.send("Emulation.setSafeAreaInsetsOverride", {
-        insets: { left: 24, leftMax: 24, right, rightMax: right },
-      });
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 24, leftMax: 24, right, rightMax: right } });
 
       const routes = [
         ["auto", "#/auto", "#v-auto .d-head", ".auto-body"],

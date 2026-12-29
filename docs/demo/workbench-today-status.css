@@ -184,14 +184,15 @@
 }
 .wb-today-page.is-queue .wb-today-attention-group { padding-bottom: 3px; }
 
+/* One list alone takes the whole card. */
+.wb-today-page.is-queue .wb-today-attention:not(:has(> .wb-today-attention-group ~ .wb-today-attention-group)) { grid-template-columns: minmax(0, 1fr); }
+
 @container (max-width: 760px) {
   .wb-today-grid {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "attention" "activity" "outcomes";
     gap: 20px;
   }
-}
-@container (max-width: 540px) {
   .wb-today-page.is-queue .wb-today-attention { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
