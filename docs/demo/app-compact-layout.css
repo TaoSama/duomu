@@ -51,6 +51,11 @@
   }
   .group.proj > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
   .group.proj > summary .proj-agents .pa-marks { display: none; }
+  @container compact-groups (max-width: 220px) {
+    #side-groups .group.proj > summary h2 > .gico { width: 16px; margin-right: 4px; }
+    .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: 0; max-width: none; }
+    .group.proj > summary .proj-machine { flex: 0 0 auto; min-width: 0; max-width: 72px; font-size: var(--fs-tiny); }
+  }
   @container compact-groups (min-width: 280px) {
     .group.proj > summary .proj-agents { padding: 0 5px 0 3px; }
     .group.proj > summary .proj-agents .pa-marks { display: inline-flex; }

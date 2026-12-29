@@ -22,7 +22,7 @@
 @media (max-width: 599.98px), (pointer: coarse) {
   .side-search-row > .icon-btn { width: 44px; height: 44px; }
 }
-@media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
+@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   .side-head-actions { gap: 4px; }
   .side-search-row { gap: 4px; }
   .side-search-row > .icon-btn { position: relative; width: 32px; height: 32px; }
@@ -365,7 +365,7 @@
   .derived-group > summary { min-height: 44px; }
 }
 
-@media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
+@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   .group.proj > summary { min-height: 44px; padding-block: 0; }
   .proj-acts { gap: 2px; --pa-slot: 32px; --pa-btn: 32px; }
   .proj-act-btn { position: relative; width: 32px; height: 32px; border-radius: calc(8px * var(--round)); }
@@ -412,13 +412,13 @@
 @media (min-width: 600px) and (max-width: 760px) and (pointer: fine) {
   .side-search-clear { width: var(--input-h); height: var(--input-h); }
 }
-/* The open phone drawer, unfolded foldable sidebar, and touch tablets reuse
-   the compact desktop strips from app-layout.css. Keep wrapped filters only in
-   the standalone narrow phone list and narrow fine-pointer windows. */
-@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+/* The open phone drawer, unfolded foldable sidebar, wide touch landscape, and
+   touch tablets reuse the horizontal strips from app-layout.css. Keep wrapped
+   filters only in the standalone narrow phone list and narrow windows (<=760px). */
+@media (max-width: 599.98px), (max-width: 760px) and (max-height: 500px) and (pointer: coarse) {
   :where(body:not(.mob-drawer-open)) .side-filter-row { --filter-hit: 44px; }
 }
-@media (max-width: 599.98px), (max-width: 760px) and (pointer: fine), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-width: 760px) and (pointer: fine), (max-width: 760px) and (max-height: 500px) and (pointer: coarse) {
   :where(body:not(.mob-drawer-open)) .side-filter-row { display: grid; padding-inline: 4px; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   :where(body:not(.mob-drawer-open)) .side-filter-row button { padding-inline: 4px; gap: 4px; }
   :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips) {

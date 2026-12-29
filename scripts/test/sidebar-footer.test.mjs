@@ -63,8 +63,8 @@ test("footer layout stays compact on desktop, shortens status in a narrow contai
   assert.match(layout, /\.foot-menu-item\.danger\s*\{[^}]*color:\s*var\(--danger\)/);
   assert.match(responsive, /@container \(max-width:\s*118px\)\s*\{[\s\S]*?\.status-text-full\s*\{\s*display:\s*none;[\s\S]*?\.status-text-short\s*\{\s*display:\s*inline;/);
   assert.match(devices, /@media \(pointer: coarse\)\s*\{[\s\S]*?\.side-foot \.icon-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px;/);
-  assert.match(devices, /@media \(min-width:\s*600px\) and \(min-height:\s*501px\) and \(pointer: coarse\)\s*\{[\s\S]*?\.side-foot \.icon-btn\s*\{[^}]*width:\s*32px;\s*height:\s*32px;/);
-  assert.match(devices, /@media \(min-width:\s*600px\) and \(min-height:\s*501px\) and \(pointer: coarse\)\s*\{[\s\S]*?\.side-foot \.icon-btn::after\s*\{[^}]*inset:\s*-6px/);
+  assert.match(devices, /@media \(min-width:\s*600px\) and \(max-width:\s*1000px\) and \(min-height:\s*501px\) and \(pointer: coarse\)\s*\{[\s\S]*?\.side-foot \.icon-btn\s*\{[^}]*width:\s*32px;\s*height:\s*32px;/);
+  assert.match(devices, /@media \(min-width:\s*600px\) and \(max-width:\s*1000px\) and \(min-height:\s*501px\) and \(pointer: coarse\)\s*\{[\s\S]*?\.side-foot \.icon-btn::after\s*\{[^}]*inset:\s*-6px/);
   assert.match(devices, /@media \(pointer: coarse\)\s*\{[\s\S]*?\.menu \.foot-menu-item\s*\{[^}]*min-height:\s*44px;/);
   assert.match(compact, /\.side-foot\s*\{[^}]*flex-wrap:\s*wrap;[^}]*padding-inline:\s*12px/);
   assert.match(compact, /\.foot-devices, \.foot-actions\s*\{\s*flex:\s*1 0 100%;/);

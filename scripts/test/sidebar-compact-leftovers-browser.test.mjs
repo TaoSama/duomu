@@ -11,14 +11,7 @@ import { demoDir } from "./activity-log-browser-harness.mjs";
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
 const origin = "http://collie-sidebar-leftovers.local";
-const MIME = {
-  html: "text/html; charset=utf-8",
-  js: "text/javascript; charset=utf-8",
-  css: "text/css; charset=utf-8",
-  svg: "image/svg+xml",
-  png: "image/png",
-  woff2: "font/woff2",
-};
+const MIME = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png", woff2: "font/woff2" };
 
 const QUOTA_SLOT = {
   id: "usage", label: "Claude 额度", icon_url: "icon.svg", state: "ready",
@@ -66,9 +59,9 @@ function buildPatchedDemo() {
   body = body.replace(
     "const machines = [",
     `const machines = [
-      { id: "workstation", name: "workstation", os: "linux/amd64", home: "/home/dev", online: true, version: "v0.2.41", agents: ["claude", "codex"] },
+      { id: "devos", name: "devos", os: "linux/amd64", home: "/home/dev", online: true, version: "v0.2.41", agents: ["claude", "codex"] },
+      { id: "devsg", name: "devsg", os: "linux/amd64", home: "/home/sg", online: true, version: "v0.2.41", agents: ["claude", "codex"] },
       { id: "studio-arm", name: "studio-arm", os: "darwin/arm64", home: "/Users/dev", online: true, version: "v0.2.41", agents: ["claude", "codex"] },
-      { id: "build-vm-01", name: "build-vm-01", os: "linux/amd64", home: "/home/ci", online: true, version: "v0.2.41", agents: ["codex"] },
       { id: "edge-runner", name: "edge-runner", os: "linux/arm64", home: "/home/edge", online: true, version: "v0.2.41", agents: ["claude", "agy"] },
       { id: "lab-node", name: "lab-node", os: "linux/amd64", home: "/home/lab", online: true, version: "v0.2.41", agents: ["claude"] },
       { id: "cloud-box", name: "cloud-box", os: "linux/amd64", home: "/home/cloud", online: true, version: "v0.2.41", agents: ["codex"] },`,
@@ -76,10 +69,10 @@ function buildPatchedDemo() {
   body = body.replace(
     'const agents = [',
     `const agents = [
-      agent({ pane_id: "w81:p1@workstation", workspace_id: "w81@workstation", name: "api-worker", kind: "codex", status: "working", cwd: "/home/dev/code/shop-api", topic: "Compare query plans" }),
+      agent({ pane_id: "w81:p1@devos", workspace_id: "w81@devos", name: "api-worker", kind: "codex", status: "working", cwd: "/home/dev/code/shop-api", topic: "Compare query plans" }),
       agent({ pane_id: "w82:p1@studio-arm", workspace_id: "w82@studio-arm", name: "analytics-1", kind: "claude", status: "idle", cwd: "/Users/dev/code/enterprise-analytics-dashboard", topic: "Audit metrics pipeline" }),
       agent({ pane_id: "w83:p1@edge-runner", workspace_id: "w83@edge-runner", name: "edge-agent", kind: "agy", status: "working", cwd: "/home/edge/code/duomu", topic: "Verify mobile layout" }),
-      agent({ pane_id: "w84:p1@build-vm-01", workspace_id: "w84@build-vm-01", name: "ci-runner", kind: "codex", status: "idle", cwd: "/home/ci/code/shop-web", topic: "Run nightly checks" }),
+      agent({ pane_id: "w84:p1@devsg", workspace_id: "w84@devsg", name: "sg-runner", kind: "codex", status: "idle", cwd: "/home/sg/code/shop-web", topic: "Run nightly checks" }),
       agent({ pane_id: "w85:p1@lab-node", workspace_id: "w85@lab-node", name: "lab-agent", kind: "claude", status: "idle", cwd: "/home/lab/code/docs-site", topic: "Check guides" }),
       agent({ pane_id: "w86:p1@cloud-box", workspace_id: "w86@cloud-box", name: "cloud-agent", kind: "codex", status: "idle", cwd: "/home/cloud/code/billing-svc", topic: "Audit webhook retries" }),`,
   );
@@ -88,14 +81,8 @@ function buildPatchedDemo() {
 
 async function openDemo(t, { width, height, mobile = true, lang = "zh", compactSideW = 0, hash = "#/collie" } = {}) {
   const context = await browser.newContext({
-    viewport: { width, height },
-    deviceScaleFactor: mobile ? 2 : 1,
-    isMobile: mobile,
-    hasTouch: mobile,
-    locale: lang === "en" ? "en-US" : "zh-CN",
-    colorScheme: "light",
-    serviceWorkers: "block",
-    reducedMotion: "reduce",
+    viewport: { width, height }, deviceScaleFactor: mobile ? 2 : 1, isMobile: mobile, hasTouch: mobile,
+    locale: lang === "en" ? "en-US" : "zh-CN", colorScheme: "light", serviceWorkers: "block", reducedMotion: "reduce",
   });
   t.after(() => context.close());
   const errors = [];
@@ -128,6 +115,10 @@ async function openDemo(t, { width, height, mobile = true, lang = "zh", compactS
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(origin + "/" + hash, { waitUntil: "domcontentloaded" });
   if (hash === "#/collie") await page.locator("#v-duomu .hs-trigger").waitFor({ state: "visible" });
+  if (hash === "#/collie" && (!mobile || width >= 600)) {
+    const toggle = page.locator("#v-duomu .sidebar-toggle");
+    if (await page.locator("#app.sidebar-collapsed").count() && await toggle.isVisible()) await toggle.click();
+  }
   if (!mobile || width >= 600 || hash === "#/") await page.locator("#side-groups .group.proj").first().waitFor({ state: "visible" });
   t.after(() => assert.deepEqual(errors, [], "zero page errors"));
   return page;
@@ -263,6 +254,7 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
             gnameW: gnr.width, gnameCy: gnr.top + gnr.height / 2,
             pmW: pmr?.width || 0, pmCy: pmr ? pmr.top + pmr.height / 2 : null,
             pmNameW: pmnr?.width || 0,
+            pmNameClipped: pmName ? pmName.scrollWidth > pmName.clientWidth + 1 : false,
             paW: par?.width || 0, paRight: par?.right || 0, paNW: panr?.width || 0,
             actsLeft: ar.left, actsCy: ar.top + ar.height / 2, actsRight: ar.right,
             addVisible: Boolean(addBtn && addBtn.getBoundingClientRect().width > 0),
@@ -324,9 +316,10 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
         assert.ok(p.h2H <= 28 && p.summaryH <= 48, `${tag} [${p.name}]: single-line summary`);
         assert.ok(p.h2Overflow <= 1, `${tag} [${p.name}]: h2 must not overflow (overflow=${p.h2Overflow.toFixed(1)}px)`);
         assert.ok(Math.abs(p.actsCy - p.gnameCy) <= 4, `${tag} [${p.name}]: [...] stays level with name`);
-        assert.ok(p.gnameW >= 30, `${tag} [${p.name}]: project name readable (${p.gnameW.toFixed(1)}px)`);
-        assert.ok(p.pmW >= 46 && p.pmNameW >= 24,
-          `${tag} [${p.name}/${p.machine}]: machine tag stays recognizable (pmW=${p.pmW.toFixed(1)}, pmNameW=${p.pmNameW.toFixed(1)})`);
+        assert.ok(p.gnameW >= 24, `${tag} [${p.name}]: project name readable (${p.gnameW.toFixed(1)}px)`);
+        assert.ok(p.pmW >= 46 && p.pmNameW >= 30,
+          `${tag} [${p.name}/${p.machine}]: machine tag stays distinguishable (pmW=${p.pmW.toFixed(1)}, pmNameW=${p.pmNameW.toFixed(1)})`);
+        if (p.machine.length <= 6) assert.equal(p.pmNameClipped, false, `${tag} [${p.name}/${p.machine}]: <=6-char machine name must not truncate`);
         assert.ok(Math.abs(p.pmCy - p.gnameCy) <= 4, `${tag} [${p.name}]: machine tag on same line`);
         assert.ok(p.paNW >= 5 && p.paRight <= p.h2Right + 0.5,
           `${tag} [${p.name}]: session count stays visible and unclipped (paNW=${p.paNW.toFixed(1)}, paRight=${p.paRight.toFixed(1)}, h2Right=${p.h2Right.toFixed(1)})`);
@@ -427,38 +420,48 @@ test("phone drawer (390x844, zh/en): issues 6 & 7 + P2-1 filter matches 1440 des
   }
 });
 
-test("mouse 700 (P1-3), standalone phone list #/ (P2-2), and desktop/tablet 1024/1440 stay unchanged", async (t) => {
-  // P1-3: 700x900 mouse window keeps wrapped full quota text identical to main.
-  const mouse700 = await openDemo(t, { width: 700, height: 900, mobile: false, lang: "zh" });
-  const m700 = await mouse700.evaluate(() => {
-    const q = document.querySelector("#duomu-hdr-slots .hs-mobile-t");
-    return { whiteSpace: getComputedStyle(q).whiteSpace, text: q.textContent.trim(), scrollW: q.scrollWidth, clientW: q.clientWidth };
+test("non-target devices stay identical to main: 700/960 mouse, 844x390 landscape, 390 #/, 1024/1440", async (t) => {
+  // P1-3 & P1-2b: 700x900 and 960x900 mouse windows preserve baseline full quota (with cache).
+  for (const [w, h, expectWrap] of [[700, 900, true], [960, 900, false]]) {
+    const p = await openDemo(t, { width: w, height: h, mobile: false, lang: "zh" });
+    const q = await p.evaluate(() => {
+      const m = document.querySelector("#duomu-hdr-slots .hs-mobile-t");
+      const d = document.querySelector("#duomu-hdr-slots .hs-desktop");
+      const useMob = getComputedStyle(d).display === "none";
+      const el = useMob ? m : d;
+      return { whiteSpace: getComputedStyle(m).whiteSpace, text: el.textContent.trim(), scrollW: m.scrollWidth, clientW: m.clientWidth };
+    });
+    if (expectWrap) assert.equal(q.whiteSpace, "normal", `${w}px mouse preserves wrapped quota`);
+    assert.ok(q.text.includes("5H") && q.text.includes("90%") && q.text.includes("7D") && q.text.includes("92%") && q.text.includes("97.7%"),
+      `${w}px mouse preserves full quota incl. cache (${q.text})`);
+    if (expectWrap) assert.ok(q.scrollW <= q.clientW + 1, `${w}px mouse quota has no horizontal truncation`);
+  }
+
+  // P1-1 (R2): 844x390 wide touch phone landscape keeps single-row 44px scrollable filter strip (not 146px wrapped).
+  const land844 = await openDemo(t, { width: 844, height: 390, mobile: true, lang: "zh", hash: "#/" });
+  const l844 = await land844.evaluate(() => {
+    const row = document.querySelector(".side-filter-row").getBoundingClientRect();
+    const v = document.querySelector("#side-view");
+    return { filterH: row.height, scrollW: v.scrollWidth, clientW: v.clientWidth, scrollH: v.scrollHeight, clientH: v.clientHeight };
   });
-  assert.equal(m700.whiteSpace, "normal", "700px mouse window preserves baseline wrapped quota");
-  assert.ok(m700.text.includes("5H 90%") && m700.text.includes("7D 92%") && m700.text.includes("97.7%"),
-    `700px mouse window keeps full quota text (${m700.text})`);
-  assert.ok(m700.scrollW <= m700.clientW + 1, "700px mouse quota does not truncate horizontally");
+  assert.ok(l844.filterH <= 50, `844x390 landscape filter stays single-row 44px (got ${l844.filterH.toFixed(1)}px)`);
+  assert.ok(l844.scrollW > l844.clientW && l844.scrollH <= l844.clientH + 1, "844x390 landscape filter scrolls horizontally");
 
   // P2-2: Standalone phone list (#/, not drawer) keeps baseline 44px icons and 14px group margin.
   const phoneList = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", hash: "#/" });
   const pl = await phoneList.evaluate(() => {
-    const headBtn = document.querySelector(".side-head-actions #new-btn").getBoundingClientRect();
-    const searchBtn = document.querySelector(".side-search-row > .icon-btn").getBoundingClientRect();
-    const moreBtn = document.querySelector("#side-groups .proj-act-btn[data-proj-more]").getBoundingClientRect();
+    const w = (s) => Math.round(document.querySelector(s).getBoundingClientRect().width);
     const g2 = document.querySelectorAll("#side-groups > .group")[1];
     return {
       drawerOpen: document.body.classList.contains("mob-drawer-open"),
-      headW: Math.round(headBtn.width), searchW: Math.round(searchBtn.width), moreW: Math.round(moreBtn.width),
-      groupMarginTop: g2 ? parseFloat(getComputedStyle(g2).marginTop) : 0,
+      headW: w(".side-head-actions #new-btn"), searchW: w(".side-search-row > .icon-btn"),
+      moreW: w("#side-groups .proj-act-btn[data-proj-more]"), groupMarginTop: g2 ? parseFloat(getComputedStyle(g2).marginTop) : 0,
     };
   });
-  assert.equal(pl.drawerOpen, false, "standalone phone list is not drawer mode");
-  assert.equal(pl.headW, 44, "standalone phone list keeps baseline 44px head icon");
-  assert.equal(pl.searchW, 44, "standalone phone list keeps baseline 44px search icon");
-  assert.equal(pl.moreW, 44, "standalone phone list keeps baseline 44px project [...] icon");
-  assert.equal(pl.groupMarginTop, 14, "standalone phone list keeps baseline 14px group spacing");
+  assert.equal(pl.drawerOpen, false);
+  assert.deepEqual([pl.headW, pl.searchW, pl.moreW, pl.groupMarginTop], [44, 44, 44, 14], "standalone phone list #/ unchanged");
 
-  // Desktop & tablet (1024/1440, mouse & touch, zh/en): zero regression.
+  // Desktop & >1000px touch tablet (1024/1440): zero regression vs main.
   for (const vp of [
     { width: 1024, height: 768, mobile: false, lang: "zh" },
     { width: 1024, height: 768, mobile: true, lang: "en" },
@@ -475,22 +478,22 @@ test("mouse 700 (P1-3), standalone phone list #/ (P2-2), and desktop/tablet 1024
       const conn = document.querySelector("#conn").getBoundingClientRect();
       const g2 = document.querySelectorAll("#side-groups > .group")[1];
       return {
-        overflowX: document.documentElement.scrollWidth > innerWidth,
-        fieldCy: field.top + field.height / 2,
-        sBtns: sBtns.map((r) => ({ w: r.width, h: r.height, cy: r.top + r.height / 2 })),
-        filterH: filter.height, projBtnW: projBtn.width, projBtnH: projBtn.height,
+        overflowX: document.documentElement.scrollWidth > innerWidth, fieldCy: field.top + field.height / 2,
+        sBtns: sBtns.map((r) => ({ w: Math.round(r.width), h: Math.round(r.height), cy: r.top + r.height / 2 })),
+        filterH: Math.round(filter.height), projBtnW: Math.round(projBtn.width), projBtnH: Math.round(projBtn.height),
         connLeft: conn.left, groupMarginTop: g2 ? parseFloat(getComputedStyle(g2).marginTop) : 0,
       };
     });
     assert.equal(m.overflowX, false, `${tag}: zero overflow`);
-    assert.ok(m.filterH <= 36 && m.connLeft >= 8, `${tag}: filter single line & conn inset`);
+    assert.ok(m.connLeft >= 8, `${tag}: conn inset`);
+    assert.equal(m.groupMarginTop, 14, `${tag}: group margin stays baseline 14px`);
+    const expBtn = vp.mobile ? 44 : 32;
+    assert.ok(vp.mobile ? m.filterH >= 43 : m.filterH <= 36, `${tag}: filter height matches main (${m.filterH})`);
     for (const b of m.sBtns) {
-      assert.ok(Math.abs(b.cy - m.fieldCy) <= 2 && b.w >= 31.5 && b.w <= 34.5, `${tag}: search icon 32px inline`);
+      assert.ok(Math.abs(b.cy - m.fieldCy) <= 2 && b.w === expBtn && b.h === expBtn, `${tag}: search icon ${expBtn}px (got ${b.w}x${b.h})`);
     }
-    if (!vp.mobile) {
-      assert.equal(Math.round(m.projBtnW), 24, `${tag}: desktop project action 24px`);
-      assert.equal(Math.round(m.projBtnH), 24, `${tag}: desktop project action 24px`);
-      assert.equal(m.groupMarginTop, 14, `${tag}: desktop group margin 14px`);
-    }
+    const expProj = vp.mobile ? 44 : 24;
+    assert.equal(m.projBtnW, expProj, `${tag}: project action width ${expProj}px`);
+    assert.equal(m.projBtnH, expProj, `${tag}: project action height ${expProj}px`);
   }
 });
