@@ -228,7 +228,8 @@
     background: var(--scrim);
   }
 
-  body.mob-5tab.show-main.mob-drawer-open .side {
+  /* Closed, it stays laid out under the page, so opening it only has to paint. */
+  body.mob-5tab.show-main .side {
     display: flex;
     position: fixed;
     inset: 0 auto 0 0;
@@ -244,7 +245,13 @@
     background: var(--bg-2);
   }
 
-  body.mob-5tab.show-main.mob-drawer-open #mob-drawer-close {
+  body.mob-5tab.show-main:not(.mob-drawer-open) .side {
+    z-index: -1;
+    opacity: 0;
+    content-visibility: hidden;
+  }
+
+  body.mob-5tab.show-main #mob-drawer-close {
     display: inline-grid;
     width: 44px;
     height: 44px;
@@ -252,12 +259,12 @@
 
   /* Inside the Chat session drawer, keep focus on sessions + Duomu + quickview + launcher;
      Automation & footer live in Tabs 4 & 5. Full #/ route keeps full sidebar intact. */
-  body.mob-5tab.show-main.mob-drawer-open .side #nav-auto,
-  body.mob-5tab.show-main.mob-drawer-open .side .side-foot {
+  body.mob-5tab.show-main .side #nav-auto,
+  body.mob-5tab.show-main .side .side-foot {
     display: none;
   }
 
-  body.mob-5tab.show-main.mob-drawer-open .side .side-scroll {
+  body.mob-5tab.show-main .side .side-scroll {
     padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
 

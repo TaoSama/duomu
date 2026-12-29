@@ -1,0 +1,154 @@
+// Off-screen rows skip rendering only while a dialog or the phone drawer covers
+// the page, and the phone drawer opens without laying out its list.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { DEMO_URL, launchChromium } from "./mobile-5tab-browser-harness.mjs";
+
+let browser;
+before(async () => { browser = await launchChromium(); });
+after(async () => { await browser?.close(); });
+
+async function openPage(t, viewport, touch) {
+  const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block", reducedMotion: "reduce" });
+  t.after(() => context.close());
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  const modules = readFileSync(`${demoDir}/app-modules.js`, "utf8").replace("const state = ", "const state = window.__app = ");
+  await context.route("**/app-modules.js*", (route) => route.fulfill({ contentType: "text/javascript", body: modules }));
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  await page.goto(DEMO_URL + "?clean#/collie");
+  await page.locator("#super-thread .msg").first().waitFor();
+  t.after(() => assert.deepEqual(errors, []));
+  return page;
+}
+
+const LISTS = "#super-thread, #side-groups";
+// Where every row of the long lists is, and which ones are skipped.
+const look = (page) => page.evaluate((lists) => [...document.querySelectorAll(lists)].map((list) => {
+  const view = list.closest(".viewer, .side-scroll"), rows = [...list.children];
+  return {
+    height: view.scrollHeight, top: view.scrollTop,
+    rows: rows.map((row) => { const box = row.getBoundingClientRect(); return [Math.round(box.top), Math.round(box.height)]; }),
+    behind: rows.filter((row) => row.hasAttribute("data-behind")).length,
+    onScreen: rows.filter((row) => { const box = row.getBoundingClientRect(); return row.hasAttribute("data-behind") && box.bottom > 0 && box.top < innerHeight; }).length,
+  };
+}), LISTS);
+const places = (seen) => seen.map(({ height, top, rows }) => ({ height, top, rows }));
+const restored = (page) => page.waitForFunction(() => !document.querySelector("[data-behind]"));
+
+test("off-screen rows are skipped only while a dialog blocks the page, and nothing moves", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 420 }, false);
+  await page.waitForTimeout(500);
+  const before = await look(page);
+  assert.deepEqual(before.map((list) => list.behind), [0, 0]);
+
+  await page.locator("#new-btn").click();
+  await page.locator("#launch[open]").waitFor();
+  const open = await look(page);
+  for (const list of open) {
+    assert.ok(list.behind > 0, "rows are skipped");
+    assert.equal(list.onScreen, 0, "a visible row never is");
+  }
+  assert.deepEqual(places(open), places(before));
+  await page.waitForTimeout(1500);
+  assert.ok((await look(page))[0].behind > 0, "they stay skipped while the dialog is open");
+  await page.keyboard.press("Escape");
+  await restored(page);
+  assert.deepEqual(await look(page), before);
+
+  // Taken out of the page while open: no event says so.
+  await page.evaluate(() => { const dialog = document.createElement("dialog"); document.body.append(dialog); dialog.showModal(); });
+  assert.ok((await look(page))[0].behind > 0);
+  await page.evaluate(() => document.querySelector("body > dialog[open]:not([id])").remove());
+  await restored(page);
+
+  // A dialog that leaves the page usable, and a window of another width.
+  await page.evaluate(() => { const dialog = document.createElement("dialog"); dialog.id = "zz"; document.body.append(dialog); dialog.show(); });
+  await restored(page);
+  await page.evaluate(() => { const dialog = document.querySelector("#zz"); dialog.close(); dialog.showModal(); });
+  await page.setViewportSize({ width: 1200, height: 420 });
+  await restored(page);
+});
+
+test("a screen reader reaches every session and message of a page in use", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 420 }, false);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("DOM.enable");
+  await cdp.send("Accessibility.enable");
+  // Rows in folded groups are not shown to anyone.
+  await page.evaluate(() => document.querySelectorAll("#side-groups .item, #super-thread > .msg").forEach((row) => row.toggleAttribute("data-shown", row.checkVisibility())));
+  const missing = async () => {
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    const exposed = new Set(nodes.filter((node) => !node.ignored).map((node) => node.backendDOMNodeId));
+    const { root } = await cdp.send("DOM.getDocument");
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "[data-shown]" });
+    assert.ok(nodeIds.length > 10);
+    let count = 0;
+    for (const nodeId of nodeIds) if (!exposed.has((await cdp.send("DOM.describeNode", { nodeId })).node.backendNodeId)) count++;
+    return count;
+  };
+  const before = await missing();
+  await page.locator("#new-btn").click();
+  await page.locator("#launch[open]").waitFor();
+  await page.keyboard.press("Escape");
+  await restored(page);
+  assert.equal(before, 0);
+  assert.equal(await missing(), 0);
+});
+
+test("the closed phone drawer is laid out, but cannot be seen, tapped or focused", async (t) => {
+  const page = await openPage(t, { width: 390, height: 844 }, true);
+  const drawer = () => page.evaluate(() => {
+    const side = document.querySelector(".side"), box = side.getBoundingClientRect(), row = side.querySelector("#side-groups .item");
+    row.focus();
+    return {
+      rows: row.getBoundingClientRect().height > 0,
+      seen: row.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true }),
+      hit: side.contains(document.elementFromPoint(box.left + box.width / 2, 300)),
+      focus: side.contains(document.activeElement),
+    };
+  });
+  assert.deepEqual(await drawer(), { rows: true, seen: false, hit: false, focus: false });
+  await page.locator("#v-duomu .d-head .back").click();
+  await page.waitForFunction(() => document.querySelector(".main").inert);
+  assert.deepEqual(await drawer(), { rows: true, seen: true, hit: true, focus: true });
+  await page.evaluate(() => { document.querySelector(".side-scroll").scrollTop = 120; });
+  await page.locator("#mob-drawer-close").click();
+  await page.waitForFunction(() => !document.querySelector(".main").inert);
+  assert.deepEqual(await drawer(), { rows: true, seen: false, hit: false, focus: false });
+  assert.equal(await page.evaluate(() => document.querySelector(".side-scroll").scrollTop), 120);
+});
+
+test("the phone drawer blocks the page behind it only while it is open", async (t) => {
+  const page = await openPage(t, { width: 390, height: 844 }, true);
+  const inert = () => page.evaluate(() => document.querySelector(".main").inert);
+  const waitInert = (want) => page.waitForFunction((want) => document.querySelector(".main").inert === want, want);
+  const opener = page.locator("#v-duomu .d-head .back");
+
+  const during = await page.evaluate(() => {
+    document.querySelector("#v-duomu .d-head .back").click();
+    return { open: document.body.classList.contains("mob-drawer-open"), scrim: !document.querySelector("#mob-drawer-scrim").hidden, inert: document.querySelector(".main").inert };
+  });
+  assert.deepEqual(during, { open: true, scrim: true, inert: false }, "the drawer opens before the page is restyled");
+  await waitInert(true);
+  await page.locator("#mob-drawer-close").click();
+  await waitInert(false);
+  await page.waitForFunction(() => document.activeElement === document.querySelector("#v-duomu .d-head .back"));
+
+  // Closing before the page was blocked, and reopening before it was released.
+  await page.evaluate(() => { window.__app.openMobileDrawer(); window.__app.closeMobileDrawer(); });
+  await page.waitForTimeout(200);
+  assert.equal(await inert(), false);
+  await opener.click();
+  await waitInert(true);
+  await page.evaluate(() => { window.__app.closeMobileDrawer(); window.__app.openMobileDrawer(); });
+  await page.waitForTimeout(200);
+  assert.equal(await inert(), true);
+  await page.evaluate(() => { location.hash = "#/tasks"; });
+  await waitInert(false);
+});

@@ -40,6 +40,16 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 - 只有展示用的调用（`state`、`superState`，带 `withCachedLists`）用推来的列表。要据此动手的代码（起 Router、找 agent 名字）仍然现问，免得用到旧列表。
 - 推来的列表超过 15 秒没更新就不用了。老 node 没有 `/api/watch`，hub 照旧去问它。
 
+## 弹窗、抽屉和长文件
+
+测量用 `scripts/bench/overlay/run.mjs`（参数见 `--help`），两份演示目录交替测。
+
+- **弹窗和 `inert` 会重算整页样式**。`showModal()` 和 `inert` 在打开、关闭时各让所有参与布局的元素重算一次样式，元素越多越慢。`app-behind-dialog.js` 在弹窗打开前（`beforetoggle`）给长列表里屏外的行加 `data-behind` 跳过渲染，页面恢复可用后在空闲时分批去掉。新的长列表加进它的 `LISTS`；要用 `inert` 挡住页面时调 `setInert()`。
+- **只在页面不可用时跳过**。`content-visibility: auto` 跳过的行不在 Chromium 的无障碍树里，页面可用时一行都不能留下。
+- **关着的手机抽屉也保留布局**（`content-visibility: hidden`），打开时只需绘制。它的样式不要按开关状态区分尺寸和边距，否则打开时又要重新排版。
+- **长文件先画前几屏**（`app-file-rows.js`）。剩下的行在下一帧之后分段补上；要定位到某一行、恢复滚动位置时传 `allRows`，一次画完。
+- **拖动时会变的尺寸不要继承**。`--side-set`、`--file-w`、`--run-w` 用 `@property` 声明成不继承，值直接写在用到它的元素上。WebKit 不会把显式 `inherit` 的变化传到布局，不能靠它往下传。
+
 ## 打字时别让整页重新排版
 
 - `toLocaleTimeString` / `toLocaleString` 带 options 时，每次调用都会新建一个格式器。Duomu 对话重绘时每条消息都要调几次，曾经占了重绘耗时的一半。格式器用模块级的 `Intl.DateTimeFormat`，只建一次。

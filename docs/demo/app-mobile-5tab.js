@@ -228,7 +228,7 @@ duomuApp.register(function* (shared) {
     // moves first. The scrim takes every tap until then.
     afterPaint(() => {
       if (!drawerOpen) return;
-      if (mainEl) mainEl.inert = true;
+      if (mainEl) shared.setInert(mainEl, true);
       shared.renderSide?.();
     });
     requestAnimationFrame(() => {
@@ -248,7 +248,7 @@ duomuApp.register(function* (shared) {
     drawerOpener = null;
     const release = () => {
       if (drawerOpen) return;
-      if (mainEl) mainEl.inert = false;
+      if (mainEl) shared.setInert(mainEl, false);
       if (restoreFocus && opener?.isConnected && !opener.hidden) opener.focus({ preventScroll: true });
     };
     // Without a return to the opener, the caller is about to use the page.
