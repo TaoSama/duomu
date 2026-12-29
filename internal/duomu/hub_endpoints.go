@@ -22,6 +22,7 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	mux.HandleFunc("POST /api/pair", s.pair)
 	mux.HandleFunc("GET "+nodeConnectPath, s.nodeConnect)
+	mux.HandleFunc("POST "+nodeRestartNotifyPath, s.nodeRestarting)
 	api("POST /api/pair/new", s.pairNew)
 	api("GET /api/local-app", s.localApp)
 	api("POST /api/direct", s.offerDirect)
@@ -163,6 +164,8 @@ func (s *Server) qr(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	allMachines := s.herdr.Machines()
+	now := s.restartNow()
+	s.enrichMachinesConnState(allMachines, now)
 	machines := map[string]Machine{}
 	for _, m := range allMachines {
 		machines[m.ID] = m
@@ -173,21 +176,24 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	type view struct {
 		Device
-		Online             bool     `json:"online"`
-		Current            bool     `json:"current"`
-		Home               string   `json:"home,omitempty"`
-		Version            string   `json:"version,omitempty"`
-		Migrated           bool     `json:"migrated,omitempty"`
-		MigrationError     string   `json:"migration_error,omitempty"`
-		Agents             []string `json:"agents"`
-		Diagnostics        bool     `json:"diagnostics"`
-		DiskScan           bool     `json:"disk_scan"`
-		Cores              int      `json:"cores,omitempty"`
-		WorkersRunning     int      `json:"workers_running,omitempty"`
-		WorkersLimit       int      `json:"workers_limit,omitempty"`
-		WorkersLimitCustom bool     `json:"workers_limit_custom,omitempty"`
-		Guard              string   `json:"guard,omitempty"`
-		GuardReason        string   `json:"guard_reason,omitempty"`
+		Online             bool      `json:"online"`
+		ConnState          string    `json:"conn_state,omitempty"`
+		ConnReason         string    `json:"conn_reason,omitempty"`
+		ConnSince          time.Time `json:"conn_since,omitempty"`
+		Current            bool      `json:"current"`
+		Home               string    `json:"home,omitempty"`
+		Version            string    `json:"version,omitempty"`
+		Migrated           bool      `json:"migrated,omitempty"`
+		MigrationError     string    `json:"migration_error,omitempty"`
+		Agents             []string  `json:"agents"`
+		Diagnostics        bool      `json:"diagnostics"`
+		DiskScan           bool      `json:"disk_scan"`
+		Cores              int       `json:"cores,omitempty"`
+		WorkersRunning     int       `json:"workers_running,omitempty"`
+		WorkersLimit       int       `json:"workers_limit,omitempty"`
+		WorkersLimitCustom bool      `json:"workers_limit_custom,omitempty"`
+		Guard              string    `json:"guard,omitempty"`
+		GuardReason        string    `json:"guard_reason,omitempty"`
 	}
 	_, me := s.identity(r)
 	out := []view{}
@@ -196,6 +202,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		v.Hash = ""
 		if m, ok := machines[d.ID]; ok && d.Kind == "machine" {
 			v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
+			v.ConnState, v.ConnReason, v.ConnSince = m.ConnState, m.ConnReason, m.ConnSince
 			v.Migrated, v.MigrationError = m.Migrated, m.MigrationError
 			v.Diagnostics, v.DiskScan = m.diagnostics, m.diskScan
 			v.Cores = m.Cores
@@ -203,13 +210,23 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 				v.Cores, v.WorkersRunning, v.WorkersLimit, v.WorkersLimitCustom = ci.Cores, ci.Running, ci.Limit, ci.LimitCustom
 				v.Guard, v.GuardReason = ci.GuardLevel, ci.GuardReason
 			}
+		} else if d.Kind == "machine" {
+			cs := s.machineConnStatus(d.ID, false, now)
+			v.ConnState, v.ConnReason, v.ConnSince = cs.State, cs.Reason, cs.Since
 		}
 		v.Current = me != nil && me.ID == d.ID
 		out = append(out, v)
 	}
 	local := allMachines[0]
 	_, herdrErr := s.herdr.local.conn.call(r.Context(), "workspace.list", nil)
-	hubInfo := map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "migrated": local.Migrated, "agents": localAgents(local.Home, true), "cores": local.Cores}
+	hubConn := s.machineConnStatus("", true, now)
+	hubInfo := map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "migrated": local.Migrated, "agents": localAgents(local.Home, true), "cores": local.Cores, "conn_state": hubConn.State}
+	if hubConn.Reason != "" {
+		hubInfo["conn_reason"] = hubConn.Reason
+	}
+	if !hubConn.Since.IsZero() {
+		hubInfo["conn_since"] = hubConn.Since
+	}
 	if local.MigrationError != "" {
 		hubInfo["migration_error"] = local.MigrationError
 	}

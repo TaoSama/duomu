@@ -696,21 +696,37 @@ duomuApp.register(function* (shared) {
     const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !shared.mutedAsksLocal?.has(a.pane_id));
     const machines = (shared.state.machines || [{ id: "", name: localMachineLabel(), local: true, online: shared.state.ok }]);
     const multi = machines.length > 1;
+    if (typeof shared.onConnUpdateStateFrame === "function") shared.onConnUpdateStateFrame();
 
-    const online = machines.filter((m) => m.local ? shared.state.ok : m.online).length;
     const waiting = shared.localState === shared.initialPaneState;
+    const connSum = !waiting && multi && typeof shared.getFleetConnSummary === "function" ? shared.getFleetConnSummary() : null;
+    const online = connSum ? connSum.activeTotal : machines.filter((m) => m.local ? shared.state.ok : m.online).length;
     const connEl = (0, shared.$)("#conn");
-    const wantConn = waiting ? "conn" : "conn " + (online ? "on" : "off");
+    const wantConn = waiting ? "conn" : connSum?.hasTransit ? "conn attn" : "conn " + (online ? "on" : "off");
     if (connEl && connEl.className !== wantConn) connEl.className = wantConn;
-    const statusText = waiting ? (globalThis.DuomuI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.DuomuI18n?.t("side.herdrDown") ?? "herdr 不可用") : multi ? (globalThis.DuomuI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.DuomuI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
+    const statusText = waiting ? (globalThis.DuomuI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.DuomuI18n?.t("side.herdrDown") ?? "herdr 不可用") : connSum ? connSum.footerFullText : multi ? (globalThis.DuomuI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.DuomuI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
     const status = (0, shared.$)("#herdr-status"), statusShort = (0, shared.$)("#herdr-status-short");
     const devicesLink = (0, shared.$)("#nav-devices");
-    if (status && status.textContent !== statusText) status.textContent = statusText;
-    const wantShort = multi && online ? (globalThis.DuomuI18n?.t("side.onlineShort", { online, total: machines.length }) ?? `${online}/${machines.length} 在线`) : statusText;
-    if (statusShort && statusShort.textContent !== wantShort) statusShort.textContent = wantShort;
+    const writeFootStatus = (el, text, parts) => {
+      if (!el) return;
+      if (parts && parts.transit) {
+        const html = `${(0, shared.esc)(parts.prefix)}<span class="foot-transit-part">${(0, shared.esc)(parts.transit)}</span>`;
+        if (el.innerHTML !== html) el.innerHTML = html;
+      } else if (el.textContent !== text || el.querySelector?.(".foot-transit-part")) {
+        el.textContent = text;
+      }
+    };
+    writeFootStatus(status, statusText, connSum?.isSplit ? connSum.footerFullParts : null);
+    const wantShort = connSum && online ? connSum.footerShortText : multi && online ? (globalThis.DuomuI18n?.t("side.onlineShort", { online, total: machines.length }) ?? `${online}/${machines.length} 在线`) : statusText;
+    writeFootStatus(statusShort, wantShort, connSum?.isSplit && online ? connSum.footerShortParts : null);
     const wantDevTitle = !shared.state.ok && shared.state.error ? shared.state.error : "";
     if (devicesLink && devicesLink.title !== wantDevTitle) devicesLink.title = wantDevTitle;
+    if (devicesLink && typeof devicesLink.classList?.toggle === "function") {
+      devicesLink.classList.toggle("is-attn", !!connSum?.hasTransit);
+      devicesLink.classList.toggle("is-split", !!connSum?.isSplit);
+    }
     if (typeof shared.syncHaFooterStatus === "function") shared.syncHaFooterStatus();
+    if (typeof shared.renderHaPopover === "function") shared.renderHaPopover();
     const baseDocTitle = globalThis.__duomuDemo
       ? (globalThis.DuomuI18n?.t("demo.title", null, "Duomu 演示") ?? "Duomu 演示")
       : (globalThis.DuomuI18n?.t("app.title", null, "Duomu") ?? "Duomu");

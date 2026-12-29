@@ -41,6 +41,7 @@ BROWSER_TESTS = (
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
+    "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",
@@ -53,6 +54,7 @@ BROWSER_TESTS = (
     "scripts/test/project-menu-launch-browser.test.mjs",
     "scripts/test/workbench-fused-v3-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",
+    "scripts/test/conn-popover-update-all-browser.test.mjs",
 )
 
 
