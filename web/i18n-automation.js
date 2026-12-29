@@ -75,6 +75,7 @@
     "set.workerTitle": ["派活默认", "Default Dispatch"],
     "set.workerDesc": ["Duomu 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。", "Default launch config for spawned agents; say \"use Codex…\" or \"on Mac…\" to override on the fly."],
     "set.memTitle": ["记忆与会话", "Memory & Sessions"],
+    "set.autoMemoryRecall": ["自动召回记忆（默认关闭）：随消息附带项目小档案和关键词匹配的记忆", "Automatic memory recall (off by default): include project notes and keyword matches with messages."],
     "set.memDesc": ["Duomu 换新会话时会带上已有记忆，并在晚上回顾当天的对话。", "Duomu carries memory into new conversations and reviews the day’s conversations at night."],
     "set.rotateLabel": ["上下文用到多少时换新会话", "Rotate session at context usage"],
     "set.never": ["从不", "Never"],

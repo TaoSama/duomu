@@ -34,7 +34,7 @@ test("mobile 5-tab assets are wired into index.html and shell-views.js in bundle
     ["app-mobile-5tab.css", mobile5TabCSS],
     ["app-mobile-5tab-views.css", mobile5TabViewsCSS],
   ]) {
-    assert.match(css, /@media \(max-width: 719\.98px\)/, `${name}: strictly scoped below 720px`);
+    assert.match(css, /@media \(max-width: 599\.98px\)/, `${name}: strictly scoped below 600px`);
     assert.ok(css.split("\n").length <= 500, `${name}: <= 500 lines`);
   }
   for (const [name, src] of [

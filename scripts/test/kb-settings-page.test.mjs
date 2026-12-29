@@ -465,3 +465,31 @@ test("organization status renders only localized diagnostics and updates them wh
   await pollers.shift()();
   assert.equal(status.textContent, "Ready to organize");
 });
+
+test("owner failures identify the expected generation, then ingestion warnings track the live owner", async () => {
+  const { shared, panel, fields, placementFields, settle, pollers } = placementFixture();
+  const originalAPI = shared.api;
+  let response = {
+    settings: { enabled: true, version: 1 }, status: "error", generation: { state: "unknown" }, ingestion: null,
+    placement: { machine: "", epoch: 1, legacy_target: "node", state: "error", issue: "marker_missing" },
+    machines: [{ id: "node", name: "Laptop", online: true }],
+  };
+  shared.api = (path, opts) => path === "/api/super/kb/settings" ? Promise.resolve(response) : originalAPI(path, opts);
+  await shared.mountKBSettingsPanel(panel);
+  await settle();
+  const status = placementFields.get("#kb-placement-status");
+  assert.equal(placementFields.get("#kb-machine").value, "", "a historical computer is only a hint");
+  assert.match(status.textContent, /ownership file is missing.*generation 1 on hub.*Laptop/);
+  assert.match(fields.get(".kb-model-status").textContent, /status is unavailable/);
+  assert.equal(placementFields.get("#kb-machine-move").disabled, true);
+  response = { ...response, status: "on", generation: { state: "ready" },
+    placement: { machine: "node", epoch: 2, state: "ready", ha_warning: "Standby differs" },
+    ingestion: { known: true, failed: 7, retrying: 2, pending: 3 } };
+  await pollers.shift()();
+  assert.match(status.textContent, /Standby differs.*7 items failed to archive.*Laptop.*Retrying 2 items/);
+  assert.equal(fields.get("#kb-model-retry").hidden, true);
+  response = { ...response, placement: { machine: "node", epoch: 2, state: "ready" },
+    ingestion: { known: true, failed: 0, retrying: 0, pending: 0 } };
+  await pollers.shift()();
+  assert.equal(status.hidden, true);
+});

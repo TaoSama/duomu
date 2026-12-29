@@ -239,6 +239,7 @@ test("headless Chromium: fold, expand, urgent promotion, whole-strip switch, the
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
+        if (viewport.mobile) await context.addInitScript(() => localStorage.setItem("duomu.crewStrip.mobile", "true"));
         await page.goto(origin + "/#/collie");
         const toggle = page.locator("[data-crew-external-toggle]");
         await toggle.waitFor();
@@ -281,8 +282,8 @@ test("headless Chromium: fold, expand, urgent promotion, whole-strip switch, the
         await page.locator('[data-menu="duomu-menu"]').click();
         await page.locator('#duomu-menu [data-act="crew-strip"]').click();
         assert.equal(await page.locator(".crew-strip").isHidden(), true);
-        const crewStorage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("collie.crewStrip.")).map((k) => [k, localStorage.getItem(k)])));
-        assert.equal(crewStorage[`collie.crewStrip.${viewport.mobile ? "mobile" : "desktop"}`], "false", `${viewport.name}/${theme}: ${JSON.stringify(crewStorage)}`);
+        const crewStorage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("duomu.crewStrip.")).map((k) => [k, localStorage.getItem(k)])));
+        assert.equal(crewStorage[`duomu.crewStrip.${viewport.mobile ? "mobile" : "desktop"}`], "false", `${viewport.name}/${theme}: ${JSON.stringify(crewStorage)}`);
         assert.deepEqual(errors, [], `${viewport.name}/${theme}: page errors`);
       } finally {
         await context.close();

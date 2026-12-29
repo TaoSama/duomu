@@ -574,7 +574,7 @@ dialog.scope-sheet .scopes-form textarea {
 }
 
 /* ── Touch & mobile viewport rules (touch targets strictly scoped here) ── */
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .scopes-editor-card {
     padding: 14px;
   }

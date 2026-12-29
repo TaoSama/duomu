@@ -167,7 +167,7 @@ func runNode(args []string) {
 	srv.sysmon = startSysmon(ctx, home)
 	srv.sysmon.enableMemSnapshots(collieDir(), "node")
 	defer clearServiceReady(dir, "node")
-	backoff := time.Second
+	var backoff nodeReconnectBackoff
 	hubIdx := 0
 	connected := func() {
 		markServiceReady(dir, "node")
@@ -186,7 +186,7 @@ func runNode(args []string) {
 			break
 		}
 		if wasPaused {
-			backoff = time.Second
+			backoff = nodeReconnectBackoff{}
 		}
 		hubs := srv.getNodeHubs()
 		if len(hubs) == 0 {
@@ -209,23 +209,21 @@ func runNode(args []string) {
 			break
 		}
 		if time.Since(start) > time.Minute {
-			backoff = time.Second
+			backoff = nodeReconnectBackoff{}
 			hubIdx = 0
 		} else if len(hubs) > 1 {
 			hubIdx = (hubIdx + 1) % len(hubs)
 		}
 		if nodeDialPaused(ctx) {
 			log.Printf("hub 连接断开：%v", err)
-			backoff = time.Second
+			backoff = nodeReconnectBackoff{}
 			continue
 		}
-		log.Printf("hub 连接断开：%v；%s 后重连", err, backoff)
+		delay := backoff.next(err, len(hubs))
+		log.Printf("hub 连接断开：%v；%s 后重连", err, delay)
 		select {
 		case <-ctx.Done():
-		case <-time.After(backoff):
-		}
-		if backoff < 30*time.Second {
-			backoff *= 2
+		case <-time.After(delay):
 		}
 	}
 }
@@ -395,6 +393,9 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 		return err
 	}
 	defer sess.Close()
+	if srv != nil && srv.kbRuntimeNode != nil {
+		srv.kbRuntimeNode.sources.setActiveHub(cfg.Hub)
+	}
 	log.Printf("已连接 hub %s（本机：%s）", cfg.Hub, name)
 	if onConnect != nil {
 		onConnect()
@@ -499,11 +500,16 @@ func openNodeTunnel(req *http.Request, upgrade string) (*bufConn, error) {
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		defer conn.Close()
-		if resp.StatusCode == http.StatusUnauthorized {
-			var body struct{ Error string }
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusServiceUnavailable {
+			var body struct{ Error, Code string }
 			data, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			if err == nil && json.Unmarshal(data, &body) == nil && body.Error == "unauthorized" {
-				return nil, errRevoked
+			if err == nil && json.Unmarshal(data, &body) == nil {
+				if resp.StatusCode == http.StatusUnauthorized && body.Error == "unauthorized" {
+					return nil, errRevoked
+				}
+				if resp.StatusCode == http.StatusServiceUnavailable && body.Code == "ha_fenced" {
+					return nil, errHubFenced
+				}
 			}
 		}
 		// Older hubs explicitly reject unknown upgrade types. Retry once

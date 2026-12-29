@@ -100,13 +100,27 @@ duomuApp.register(function* (shared) {
     });
   }
 
+  function workbenchAlerts() {
+    if (shared.hasComputedAlerts && Array.isArray(shared.activeAlertItems)) {
+      return shared.activeAlertItems.filter((item) => item && item.sev !== "info");
+    }
+    const M = globalThis.duomuTopAlerts;
+    const raw = Array.isArray(shared.sup?.resource_alerts) ? shared.sup.resource_alerts : [];
+    if (!M) return [];
+    const localize = (text) => globalThis.DuomuI18n?.localizeAlertText?.(text) ?? String(text ?? "");
+    const built = M.buildItems({ resourceAlerts: raw, localize, nowMs: Date.now() });
+    return M.reconcileSnoozed(built, M.readSnoozed(), Date.now(), { pruneMissing: false })
+      .visible.filter((item) => item && item.sev !== "info");
+  }
+
   const workbenchAgendaInputs = () => ({
     pending: (0, shared.activePending)(), entries: shared.sup.entries, workers: shared.sup.workers,
   });
 
   function workbenchAgenda(workerProgress) {
     const snapshot = { ...workbenchAgendaInputs(), router: shared.sup.router,
-      machines: shared.localState.machines, inbox: shared.autoData.inbox };
+      machines: shared.localState.machines, inbox: shared.autoData.inbox,
+      alerts: workbenchAlerts(), alertInlineSnoozeId: shared.topAlertInlineSnoozeId || "" };
     if (shared.view !== "wb" || (shared.current && shared.current !== window.duomuWorkbenchShell.completedTasksPage && !shared.current.startsWith("_/item/"))) return snapshot;
     return {
       ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),
@@ -118,8 +132,10 @@ duomuApp.register(function* (shared) {
 
   // A shortcut module opens one of Duomu's pages on a given tab.
   const workbench = window.duomuWorkbench.mount({
-    narrowViewport: shared.narrowMQ,
+    // The assistant needs room for a third column in addition to navigation and content.
+    narrowViewport: globalThis.matchMedia?.("(max-width: 760px), (max-height: 500px) and (pointer: coarse)") ?? shared.narrowMQ,
     api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
+    onAlertAction: (event) => shared.handleTopAlertClick?.(event),
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
     loadCompletedTasks: () => { if (shared.taskAuthenticated && shared.sup.workbench === true) shared.taskCompletions.refresh(); },
     agendaInputs: workbenchAgendaInputs, inbox: () => shared.autoData.inbox,

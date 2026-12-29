@@ -102,7 +102,9 @@ function draftFixture(result) {
     toast: (...args) => toasts.push(args),
     api: async (path, options) => { calls.push({ path, body: options?.body }); return typeof result === "function" ? result() : result; },
   };
-  const code = slice("  async function generateInboxDraft(", "  // A chat's picture");
+  const code = "let activeInboxLink = this.activeInboxLink || null;\n"
+    + slice("  function clearEmptyInboxDraft(", "  function refreshInboxAfterBlur(")
+    + slice("  async function generateInboxDraft(", "  // A chat's picture");
   return { ctx, calls, toasts, run: (tone) => vm.runInNewContext("(async () => {\n" + code + `\nawait generateInboxDraft("", ${JSON.stringify(tone)});\n})()`, ctx) };
 }
 
@@ -320,7 +322,7 @@ test("watch reminder keeps rule default on draft without poisoning conversation 
   assert.equal(toggleCtx.inboxAiFooterManual, false);
 
   // 7. Clearing a reminder draft's text to empty and blurring resets AI footer and detaches prefilled link.
-  const blurCode = slice("  function refreshInboxAfterBlur(e) {", '  $("#auto-body").addEventListener("focusout", refreshInboxAfterBlur);');
+  const blurCode = slice("  function clearEmptyInboxDraft(", '  $("#auto-body").addEventListener("focusout", refreshInboxAfterBlur);');
   const blurCtx = {
     inboxCur: "larkx:g",
     inboxDraft: { conv: "larkx:g", text: "", loading: false, footer: false, footerManual: false, source: "reminder", reminderId: "e41" },
@@ -338,6 +340,84 @@ test("watch reminder keeps rule default on draft without poisoning conversation 
   assert.equal(blurCtx.inboxAiFooter, true);
   assert.equal(blurCtx.inboxAiFooterManual, false);
   assert.equal(blurCtx.activeInboxLink.prefilled, false);
+});
+
+test("C27-08: clearing a no-AI-footer reminder draft then switching mode, topic, or regenerating keeps AI footer consistent", async () => {
+  const link = reminderLink();
+  const clearHelper = slice("  function clearEmptyInboxDraft(", "  function refreshInboxAfterBlur(");
+
+  // 1. Mode switch inside .conv-dock (reply -> ai) without external blur clears empty reminder draft & prefilled link.
+  const modeCode = slice("    if (b.dataset.convMode) {", "    if (b.dataset.convAiQuick) {");
+  const modeCtx = {
+    inboxCur: "larkx:g",
+    inboxMode: "ai",
+    inboxModePicked: false,
+    inboxDraft: { conv: "larkx:g", text: "", loading: false, footer: false, footerManual: false, source: "reminder", reminderId: "e41" },
+    inboxAiFooter: false,
+    inboxAiFooterManual: false,
+    activeInboxLink: { ...link, prefilled: true },
+    autoData: { inbox: {} },
+    drawAuto() {},
+    narrow: () => true,
+    $: () => null,
+    b: { dataset: { convMode: "reply" } },
+  };
+  vm.runInNewContext("let activeInboxLink = this.activeInboxLink;\n" + clearHelper + "\n(() => {\n" + modeCode + "\n})();", modeCtx);
+  assert.equal(modeCtx.inboxDraft, null);
+  assert.equal(modeCtx.inboxAiFooter, true);
+  assert.equal(modeCtx.inboxAiFooterManual, false);
+  assert.equal(modeCtx.activeInboxLink.prefilled, false);
+
+  // Subsequent AI direct send in the same conversation sends ai_footer: true with no stale reminder_entry_id.
+  const directSend = sendFixture({ confirmDraft: false, mode: "ai" });
+  directSend.ctx.activeInboxLink = modeCtx.activeInboxLink;
+  directSend.ctx.inboxAiFooter = modeCtx.inboxAiFooter;
+  directSend.ctx.inboxAiFooterManual = modeCtx.inboxAiFooterManual;
+  directSend.ctx.$ = (selector) => selector.includes("conv-input") ? { value: directSend.text } : { checked: true };
+  directSend.ctx.testButton = {
+    hasAttribute: (name) => name === "data-conv-ai-direct",
+    innerHTML: "直接发送", disabled: false, closest: () => null,
+  };
+  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", directSend.ctx);
+  assert.equal(Object.hasOwn(directSend.calls[0].body, "reminder_entry_id"), false);
+  assert.equal(directSend.calls[0].body.ai_footer, true);
+
+  // 2. Switching topic before blur rAF runs clears empty reminder draft before snapshotting inboxTopicDrafts.
+  const topicCode = slice("  function switchInboxTopic(", "  // 收件箱's channel");
+  const topicCtx = {
+    inboxCur: "larkx:g",
+    inboxTopicContext: "",
+    inboxInput: "",
+    inboxDraft: { conv: "larkx:g", text: "", loading: false, footer: false, footerManual: false, source: "reminder", reminderId: "e41" },
+    inboxAiFooter: false,
+    inboxAiFooterManual: false,
+    inboxDraftSeq: 0,
+    inboxEditorRevision: 0,
+    inboxEditorRevisions: { reply: 0, aiDraft: 0 },
+    inboxTopicDrafts: new Map(),
+    inboxJumpBack: null,
+    activeInboxLink: { ...link, prefilled: true },
+  };
+  vm.runInNewContext(
+    "let activeInboxLink = this.activeInboxLink;\n" + clearHelper + "\n" + topicCode + "\nswitchInboxTopic('t_other');\nswitchInboxTopic('');",
+    topicCtx,
+  );
+  assert.equal(topicCtx.inboxDraft, null, "returning to original topic must not resurrect empty reminder draft");
+  assert.equal(topicCtx.inboxAiFooter, true);
+  assert.equal(topicCtx.inboxAiFooterManual, false);
+  assert.equal(topicCtx.activeInboxLink.prefilled, false);
+
+  // 3. Starting a fresh generateInboxDraft("", "") while an empty reminder draft lingers detaches reminder metadata & keeps footer=true.
+  const gen = draftFixture({ status: "done", draft: "新生成回复", via: "Duomu" });
+  gen.ctx.inboxDraft = { conv: "larkx:g", text: "", loading: false, footer: false, footerManual: false, source: "reminder", reminderId: "e41" };
+  gen.ctx.inboxAiFooter = true;
+  gen.ctx.inboxAiFooterManual = false;
+  gen.ctx.activeInboxLink = { ...link, prefilled: true };
+  await gen.run("");
+  assert.equal(gen.ctx.activeInboxLink.prefilled, false);
+  assert.equal(gen.ctx.inboxDraft.source, undefined, "fresh draft must not inherit cleared reminder source");
+  assert.equal(gen.ctx.inboxDraft.reminderId, undefined, "fresh draft must not inherit cleared reminderId");
+  assert.equal(gen.ctx.inboxDraft.footer, true, "fresh draft must honor checked AI footer default");
 });
 
 test("AI direct send locks the whole composer until the in-flight request settles", async () => {

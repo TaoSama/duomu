@@ -444,11 +444,11 @@ func isRouterControlPlaneRoute(r *http.Request) bool {
 // authorizeRequest enforces authentication, active generation / paired machine
 // checks, and capability-tier route boundaries across the Super API.
 // Returns 0 when allowed, 401 when unauthenticated/revoked, or 403 when
-// authenticated but lacking route capability.
+// authenticated but lacking route capability. A pending remote Router check returns 503.
 func (s *Server) authorizeRequest(r *http.Request) int {
-	if bc, isBound, valid := s.boundCaller(r); isBound {
-		if !valid {
-			return http.StatusUnauthorized
+	if bc, isBound, status := s.boundCallerStatus(r); isBound {
+		if status != 0 {
+			return status
 		}
 		if !isSuperOrExtActionRoute(r) {
 			return http.StatusForbidden
@@ -523,10 +523,19 @@ func (s *Server) authed(r *http.Request) bool {
 	return s.authorizeRequest(r) == 0
 }
 
+func writeRouterAuthUnavailable(w http.ResponseWriter) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"code":  "router_node_unavailable",
+		"error": "Router 节点暂时离线或探活未完成，请稍后重试",
+	})
+}
+
 func (s *Server) auth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if status := s.authorizeRequest(r); status != 0 {
-			if status == http.StatusForbidden {
+			if status == http.StatusServiceUnavailable {
+				writeRouterAuthUnavailable(w)
+			} else if status == http.StatusForbidden {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden"})
 			} else {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})

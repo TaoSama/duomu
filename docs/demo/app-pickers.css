@@ -92,14 +92,14 @@ select.picked { display: none; }
 /* "/" in a composer: the agent's commands and skills, above the box */
 .cbox { position: relative; }
 .slash-pop { position: absolute; left: 0; right: 0; top: auto; bottom: calc(100% + 6px); z-index: 30; max-width: none; max-height: min(320px, 42dvh); }
-@media (min-width: 761px) and (min-height: 501px), (min-width: 761px) and (not (pointer: coarse)) { .slash-pop { right: auto; width: min(560px, 100%); } }
+@media (min-width: 600px) and (min-height: 501px), (min-width: 600px) and (not (pointer: coarse)) { .slash-pop { right: auto; width: min(560px, 100%); } }
 .slash-pop .po { gap: 10px; }
 .slash-pop .po.act { background: var(--bg-2); }
 .slash-pop .sn { font: var(--fw-medium) var(--fs-meta) var(--mono); }
 .slash-pop small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slash-pop .sh { font-style: normal; font-size: var(--fs-small); color: var(--t-desc); }
 .slash-pop .ss { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .slash-pop .po { padding: 9px 10px; } .slash-pop .sn { font-size: var(--fs-body); }
   .pick.chip.queued { padding: 0 7px; gap: 3px; font-size: var(--fs-tiny); }
   .pick.chip.queued .q-dot, .pick.chip.queued .q-cur { display: none; }

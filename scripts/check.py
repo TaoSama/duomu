@@ -13,6 +13,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from go_test_shards import isolated_test_env
+
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
 INTERNAL_DUOMU = MODULE + "/internal/duomu"
@@ -215,7 +217,7 @@ def demo_i18n_drift():
     )
 
 
-def run_frontend():
+def run_frontend(*, env=None):
     drift = demo_i18n_drift()
     if drift:
         raise CheckError("docs/demo i18n differs from web/, run sh scripts/demo.sh: " + ", ".join(drift))
@@ -223,14 +225,14 @@ def run_frontend():
     if not sources:
         raise CheckError("no web JavaScript sources found")
     for source in sources:
-        run(["node", "--check", source])
-    run(["node", "scripts/check-design-system.mjs"])
+        run(["node", "--check", source], env=env)
+    run(["node", "scripts/check-design-system.mjs"], env=env)
     mandatory = {ROOT / name for name in BROWSER_TESTS}
     tests = sorted(path for path in (ROOT / "scripts" / "test").glob("*.test.mjs") if path not in mandatory)
     if not tests:
         raise CheckError("no frontend tests found")
-    run(["node", "--test", *tests])
-    run_browser_tests()
+    run(["node", "--test", *tests], env=env)
+    run_browser_tests(base_env=env)
 
 
 def playwright_module():
@@ -250,22 +252,25 @@ def playwright_module():
     return str(cli.parent)
 
 
-def run_browser_tests():
+def run_browser_tests(*, base_env=None):
     with tempfile.TemporaryDirectory(prefix="duomu-browser-test-") as directory:
         demo = str(Path(directory) / "demo")
-        run(["sh", "scripts/demo.sh"], env={**os.environ, "DUOMU_DEMO_OUTPUT": demo})
+        home = Path(directory) / "home"
+        home.mkdir()
+        env = isolated_test_env(base_env, temp_home=home)
+        run(["sh", "scripts/demo.sh"], env={**env, "DUOMU_DEMO_OUTPUT": demo})
         try:
             capture(["diff", "-qr", str(ROOT / "docs" / "demo"), demo])
         except CheckError as error:
             raise CheckError(f"docs/demo differs from the current web source. Run sh scripts/demo.sh.\n{error}") from error
         run(["node", "--test", *BROWSER_TESTS], env={
-            **os.environ,
+            **env,
             "COLLIE_TEST_PLAYWRIGHT": playwright_module(),
             "DUOMU_TEST_DEMO_DIR": demo,
         })
 
 
-def run_parallel_tests(jobs):
+def run_parallel_tests(jobs, *, env=None):
     def run_job(job):
         package, shard_index, shard_count, allow_empty, label = job
         command = [
@@ -283,6 +288,7 @@ def run_parallel_tests(jobs):
         result = subprocess.run(
             command,
             cwd=ROOT,
+            env=env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -302,36 +308,45 @@ def run_parallel_tests(jobs):
         raise CheckError(f"Go test job(s) failed: {failures}")
 
 
-def run_internal_shards():
+def run_internal_shards(*, env=None):
     started = time.monotonic()
     jobs = [
         (INTERNAL_DUOMU, index, SHARD_COUNT, False, f"internal/duomu shard {index + 1}/{SHARD_COUNT}")
         for index in range(SHARD_COUNT)
     ]
-    run_parallel_tests(jobs)
+    if env is None:
+        run_parallel_tests(jobs)
+    else:
+        run_parallel_tests(jobs, env=env)
     print(f"internal/duomu sharded wall time: {time.monotonic() - started:.1f}s")
 
 
-def run_other_packages(packages):
+def run_other_packages(packages, *, env=None):
     jobs = [(package, 0, 1, True, package) for package in packages]
-    run_parallel_tests(jobs)
+    if env is None:
+        run_parallel_tests(jobs)
+    else:
+        run_parallel_tests(jobs, env=env)
 
 
 def execute(plan, component):
-    if component in ("all", "build") and plan["build"]:
-        run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_go_ci.py"])
-        run(["go", "build", "./..."])
-        run(["go", "vet", "./..."])
-    if component in ("all", "internal") and plan["internal_duomu"]:
-        run_internal_shards()
-    if component in ("all", "other") and plan["go_packages"]:
-        run_other_packages(plan["go_packages"])
-    if component in ("all", "frontend") and plan["frontend"]:
-        run_frontend()
-    if component == "all" and not any(
-        (plan["build"], plan["internal_duomu"], plan["go_packages"], plan["frontend"])
-    ):
-        print("No changed files require this gate; nothing to run.")
+    with tempfile.TemporaryDirectory(prefix="duomu-check-home-") as temp_home:
+        env = isolated_test_env(temp_home=temp_home)
+        if component in ("all", "build") and plan["build"]:
+            run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_go_ci.py"], env=env)
+            run(["go", "build", "./..."], env=env)
+            run(["go", "vet", "./..."], env=env)
+            run(["go", "test", "-count=1", "./internal/testenv"], env=env)
+        if component in ("all", "internal") and plan["internal_duomu"]:
+            run_internal_shards(env=env)
+        if component in ("all", "other") and plan["go_packages"]:
+            run_other_packages(plan["go_packages"], env=env)
+        if component in ("all", "frontend") and plan["frontend"]:
+            run_frontend(env=env)
+        if component == "all" and not any(
+            (plan["build"], plan["internal_duomu"], plan["go_packages"], plan["frontend"])
+        ):
+            print("No changed files require this gate; nothing to run.")
 
 
 def main(argv=None):

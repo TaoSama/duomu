@@ -573,6 +573,10 @@
     }
 
     function handleClick(e) {
+      if (e.target.closest("[data-ta-dismiss], [data-resource-dismiss], [data-ta-snooze-open], [data-ta-pick], [data-ta-snooze-cancel], [data-resource-mute], [data-ta-reconnect], [data-ta-router-restart]")) {
+        app.onAlertAction?.(e);
+        return;
+      }
       if (e.target.closest("[data-wb-switch]")) { openPalette(); return; }
       const filterBtn = e.target.closest("[data-wb-filter-group]");
       if (filterBtn) {

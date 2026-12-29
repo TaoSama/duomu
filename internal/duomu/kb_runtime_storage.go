@@ -72,11 +72,16 @@ func openKBRuntimeDB(path string) (*sql.DB, error) {
 		if err := file.Close(); err != nil {
 			return nil, err
 		}
-	case errors.Is(err, os.ErrExist):
-		if err := checkKBDatabaseFile(path); err != nil {
-			return nil, err
-		}
-	default:
+	case !errors.Is(err, os.ErrExist):
+		return nil, err
+	}
+	return openExistingKBRuntimeDB(path)
+}
+
+// A live owner must never create an empty database when its catalog is missing.
+// Only stage creation and explicit initialization may create files.
+func openExistingKBRuntimeDB(path string) (*sql.DB, error) {
+	if err := checkKBDatabaseFile(path); err != nil {
 		return nil, err
 	}
 	dsn, err := kbSQLiteDSN(path, "rw")
