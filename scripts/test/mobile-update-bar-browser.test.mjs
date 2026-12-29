@@ -354,6 +354,52 @@ test("Short landscape (568x390) with/without #update-bar preserves all header/co
   }
 });
 
+test("Devices secondary tabs (#/devices/machines & #/devices/connect), subpages, open session drawer, and 844x390 landscape keep #update-bar compact and non-occluding", async (t) => {
+  // Regression for v2026.1229.13/.14 where top:64px + bottom:64px stretched #update-bar to ~716px on #/devices/*.
+  for (const route of ["?clean#/devices/machines", "?clean#/devices/connect", "?clean#/auto/timers", "?clean#/auto/settings"]) {
+    const page = await openApp(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, route);
+    await showRealUpdateBar(page);
+    const m = await page.evaluate(() => {
+      const b = document.getElementById("update-bar")?.getBoundingClientRect();
+      const t = document.getElementById("mob-tabbar")?.getBoundingClientRect();
+      const h = document.querySelector("#app > .main > .view:not([hidden]) > .d-head")?.getBoundingClientRect();
+      return {
+        barTop: b ? Math.round(b.top) : -1,
+        barBottom: b ? Math.round(b.bottom) : -1,
+        barH: b ? Math.round(b.height) : -1,
+        tabTop: t ? Math.round(t.top) : -1,
+        headTop: h ? Math.round(h.top) : -1,
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    assert.ok(m.barH >= 44 && m.barH <= 80, `${route}: #update-bar height stays compact (got ${m.barH}px; old .13/.14 stretched to 716px)`);
+    assert.equal(m.barTop, 0, `${route}: #update-bar pinned at y=0`);
+    assert.ok(m.barBottom < m.tabTop, `${route}: #update-bar (${m.barBottom}) never reaches #mob-tabbar (${m.tabTop})`);
+    assert.ok(m.headTop >= m.barBottom - 1, `${route}: view header (${m.headTop}) clears #update-bar (${m.barBottom})`);
+    assert.equal(m.overflowX, false, `${route}: zero horizontal overflow`);
+  }
+
+  // Open session drawer on 390x844 must sit below #update-bar so #mob-drawer-close remains clickable
+  const drawerPage = await openApp(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/collie");
+  await showRealUpdateBar(drawerPage);
+  await drawerPage.locator("#v-duomu > .d-head > .back:visible").click({ timeout: 3000 });
+  await drawerPage.locator("#mob-drawer-close").waitFor({ state: "visible", timeout: 3000 });
+  const drawerBox = await drawerPage.evaluate(() => {
+    const b = document.getElementById("update-bar")?.getBoundingClientRect();
+    const c = document.getElementById("mob-drawer-close")?.getBoundingClientRect();
+    return { barH: b ? Math.round(b.height) : -1, barBottom: b ? Math.round(b.bottom) : -1, closeTop: c ? Math.round(c.top) : -1 };
+  });
+  assert.ok(drawerBox.barH >= 44 && drawerBox.barH <= 80, `drawer open: #update-bar height ${drawerBox.barH}px`);
+  assert.ok(drawerBox.closeTop >= drawerBox.barBottom - 1, `drawer close (${drawerBox.closeTop}) clears #update-bar (${drawerBox.barBottom})`);
+  await drawerPage.locator("#mob-drawer-close").click({ timeout: 3000 });
+
+  // Wide phone landscape (844x390 coarse) stays compact floating pill without stretching
+  const wide = await openApp(t, { width: 844, height: 390, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/machines");
+  await showRealUpdateBar(wide);
+  const wideH = await wide.evaluate(() => Math.round(document.getElementById("update-bar")?.getBoundingClientRect()?.height || -1));
+  assert.ok(wideH >= 28 && wideH <= 64, `844x390 landscape #update-bar height stays compact (${wideH}px)`);
+});
+
 test("Foldable (760x900) and Desktop (1440x900) #update-bar stay floating, compact, and unaffected", async (t) => {
   for (const vp of [
     { name: "foldable-760", width: 760, height: 900, mobile: true, lang: "zh", theme: "light" },

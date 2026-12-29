@@ -207,7 +207,7 @@
     justify-content: center;
     width: 100%;
     max-width: none;
-    min-height: 44px;
+    min-height: calc(44px + env(safe-area-inset-top));
     margin: 0;
     border-radius: 0;
     padding: calc(env(safe-area-inset-top) + 8px) 14px 8px;
@@ -216,6 +216,11 @@
     white-space: normal;
     box-shadow: none;
     animation: none;
+  }
+
+  /* Avoid double safe-area-inset-top when #update-bar already absorbs the top inset. */
+  body.mob-5tab.has-update .view {
+    padding-top: 0;
   }
 
   /* Cancel floating-bar top reservation on #v-duomu header when #update-bar
@@ -284,7 +289,7 @@
   body.mob-5tab.show-main.mob-drawer-open .mob-drawer-scrim {
     display: block;
     position: fixed;
-    inset: 0;
+    inset: var(--update-bar-h, 0px) 0 0 0;
     z-index: 59;
     background: var(--scrim);
   }
@@ -292,10 +297,10 @@
   body.mob-5tab.show-main.mob-drawer-open .side {
     display: flex;
     position: fixed;
-    inset: 0 auto 0 0;
+    inset: var(--update-bar-h, 0px) auto 0 0;
     width: min(86vw, 312px);
     max-width: 100vw;
-    height: var(--vh, 100dvh);
+    height: calc(var(--vh, 100dvh) - var(--update-bar-h, 0px));
     z-index: 60;
     border-right: var(--bw) solid var(--line-2);
     box-shadow: var(--shadow-lg);
@@ -303,6 +308,10 @@
     padding-left: env(safe-area-inset-left);
     padding-right: 0;
     background: var(--bg-2);
+  }
+
+  body.mob-5tab.has-update.show-main.mob-drawer-open .side {
+    padding-top: 0;
   }
 
   body.mob-5tab.show-main.mob-drawer-open #mob-drawer-close {
