@@ -237,18 +237,18 @@
 
     const smallModelDetail = previewEngine === "small-model"
       ? (smallModelActive
-        ? `<div class="pb-pref-sub">
-            <label><span>${esc(tx("pb.previewProviderLabel", null, "指定提供方"))}</span>
-              <select data-pb-pref="preview_provider_id">
+        ? `<div class="pb-pref-sub srow-fields srow-divided">
+            <label class="srow-field"><span class="srow-key">${esc(tx("pb.previewProviderLabel", null, "指定提供方"))}</span>
+              <span class="srow-val"><select data-pb-pref="preview_provider_id">
                 <option value="">${esc(tx("pb.previewAutoProvider", null, "自动选择首个可用提供方"))}</option>
                 ${readyProviders.map((p) => `<option value="${esc(p.id)}"${p.id === data.preview_provider_id ? " selected" : ""}>${esc(p.name || p.id)}</option>`).join("")}
-              </select>
+              </select></span>
             </label>
-            ${chosenProvider && modelOptions.length ? `<label><span>${esc(tx("pb.previewModelLabel", null, "指定模型"))}</span>
-              <select data-pb-pref="preview_model">
+            ${chosenProvider && modelOptions.length ? `<label class="srow-field"><span class="srow-key">${esc(tx("pb.previewModelLabel", null, "指定模型"))}</span>
+              <span class="srow-val"><select data-pb-pref="preview_model">
                 <option value="">${esc(tx("pb.previewAutoModel", null, "使用提供方默认模型"))}</option>
                 ${modelOptions.map((m) => `<option value="${esc(m)}"${m === selectedModel ? " selected" : ""}>${esc(m)}</option>`).join("")}
-              </select>
+              </select></span>
             </label>` : ""}
             ${savedModelStale && effectiveModel
               ? `<p class="pb-pref-note full">${esc(tx("pb.previewModelStaleFallback", { saved: savedModel, effective: effectiveModel }, `原选模型「${savedModel}」已不在提供方列表中，当前将回退使用 ${effectiveModel}。`))}</p>`
@@ -339,27 +339,27 @@
         <div class="card-h">
           <span class="pb-h-title">${esc(tx("pb.prefsTitle", null, "预览与入口"))}</span>
         </div>
-        <div class="pb-pref-row">
-          <div class="pb-pref-label">
-            <b>${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}</b>
-            <small>${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容，按所选模式路由；仅在明确选择「自动优选」或「小模型扩展」时使用小模型，不可用时安全回退调度模型。"))}</small>
-          </div>
-          <div class="pb-pref-ctrl">
-            <div class="seg" role="group" aria-label="${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}">
-              <button type="button" class="${previewEngine === "" ? "on" : ""}" data-pb-engine="">${esc(tx("pb.previewEngineRouter", null, "跟随调度模型"))}</button>
-              <button type="button" class="${previewEngine === "auto" ? "on" : ""}" data-pb-engine="auto">${esc(tx("pb.previewEngineAuto", null, "自动优选"))}</button>
-              <button type="button" class="${previewEngine === "small-model" ? "on" : ""}" data-pb-engine="small-model">${esc(tx("pb.previewEngineSmall", null, "小模型扩展"))}</button>
+        <div class="pb-pref-row srow srow-has-seg">
+          <div class="srow-main">
+            <b class="srow-title">${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}</b>
+            <div class="srow-ctrl">
+              <div class="seg" role="group" aria-label="${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}">
+                <button type="button" class="${previewEngine === "" ? "on" : ""}" data-pb-engine="">${esc(tx("pb.previewEngineRouter", null, "跟随调度模型"))}</button>
+                <button type="button" class="${previewEngine === "auto" ? "on" : ""}" data-pb-engine="auto">${esc(tx("pb.previewEngineAuto", null, "自动优选"))}</button>
+                <button type="button" class="${previewEngine === "small-model" ? "on" : ""}" data-pb-engine="small-model">${esc(tx("pb.previewEngineSmall", null, "小模型扩展"))}</button>
+              </div>
             </div>
           </div>
+          <small class="srow-desc">${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容，按所选模式路由；仅在明确选择「自动优选」或「小模型扩展」时使用小模型，不可用时安全回退调度模型。"))}</small>
         </div>
         ${smallModelDetail}
-        <div class="pb-pref-row">
-          <div class="pb-pref-label">
-            <b>${esc(tx("pb.quickEntriesLabel", null, "快捷入口"))}</b>
-          </div>
-          <div class="pb-pref-ctrl">
-            <button type="button" class="btn ghost small" data-pb-open-finder>${esc(tx("pb.openFinderBtn", null, "快捷按钮面板"))}<kbd class="pb-kbd">Ctrl+.</kbd></button>
-            <button type="button" class="btn ghost small" data-pb-open-library>${esc(tx("pb.openLibraryBtn", null, "常用提示词库"))}<kbd class="pb-kbd">:</kbd></button>
+        <div class="pb-pref-row srow srow-wrap">
+          <div class="srow-main">
+            <b class="srow-title">${esc(tx("pb.quickEntriesLabel", null, "快捷入口"))}</b>
+            <div class="srow-ctrl">
+              <button type="button" class="btn ghost small" data-pb-open-finder>${esc(tx("pb.openFinderBtn", null, "快捷按钮面板"))}<kbd class="pb-kbd">Ctrl+.</kbd></button>
+              <button type="button" class="btn ghost small" data-pb-open-library>${esc(tx("pb.openLibraryBtn", null, "常用提示词库"))}<kbd class="pb-kbd">:</kbd></button>
+            </div>
           </div>
         </div>
       </section>

@@ -251,7 +251,7 @@ test("graceful silent degradation when Badging API is unsupported", async (t) =>
   const page = await open(t, { supported: false, lang: "zh" }, "#/settings/general");
   const row = page.locator('#prefs-body .pref:has(.seg[data-pref="dockBadge"])');
   await row.waitFor({ state: "visible" });
-  const descZh = (await row.locator(".pl small").innerText()).trim();
+  const descZh = (await row.locator(".srow-desc").innerText()).trim();
   assert.equal(descZh, "当前浏览器不支持应用图标角标");
 
   // Switching all 3 modes throws zero errors and persists choice
@@ -514,9 +514,17 @@ test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and
     const metrics = await row.evaluate((el) => {
       const seg = el.querySelector('.seg[data-pref="dockBadge"]');
       const btns = [...seg.querySelectorAll("button")];
-      const title = el.querySelector(".pl b");
-      const desc = el.querySelector(".pl small");
+      const title = el.querySelector(".srow-title");
+      const desc = el.querySelector(".srow-desc");
       const langSeg = document.querySelector('#prefs-body .seg[data-pref="lang"]');
+      const btnHitHeights = btns.map((b) => {
+        const r = b.getBoundingClientRect();
+        const af = getComputedStyle(b, "::after");
+        if (af.content && af.content !== "none" && af.position === "absolute") {
+          return Math.round(r.height - (parseFloat(af.top) || 0) - (parseFloat(af.bottom) || 0));
+        }
+        return Math.round(r.height);
+      });
       return {
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         segHeight: Math.round(seg.getBoundingClientRect().height),
@@ -551,8 +559,8 @@ test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and
         assert.equal(metrics.langSegHeight, 30, `${vp.name}: untouched Linear lang seg stays 30px`);
       }
     } else {
-      assert.ok(metrics.btnHeights.every((h) => h >= 26 && h <= 30), `${vp.name}: mobile segmented buttons stay compact 28px (${metrics.btnHeights})`);
-      assert.ok(metrics.btnHitHeights.every((h) => h >= 34), `${vp.name}: mobile segmented buttons expand touch hit without row overlap (${metrics.btnHitHeights})`);
+      assert.ok(metrics.btnHeights.every((h) => h >= 26 && h <= 30), `${vp.name}: mobile buttons keep ~28px visible box (${metrics.btnHeights})`);
+      assert.ok(metrics.btnHitHeights.every((h) => h >= 44), `${vp.name}: mobile touch hit height >= 44px (${metrics.btnHitHeights})`);
     }
     if (vp.lang === "en") {
       assert.equal(/[\u4e00-\u9fff]/.test(metrics.rowText), false, `${vp.name}: zero CJK in EN row`);

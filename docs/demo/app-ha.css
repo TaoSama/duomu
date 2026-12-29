@@ -675,11 +675,6 @@ html[lang="zh-CN"] .ha-pop-sec-head {
 
 /* ─── Mobile & foldable single-column breakpoint (DESIGN_SYSTEM.md) ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  #ha-connect-card .pick, #ha-connect-card .pick.compact { width: 100%; }
-  .ha-pick-wrap { width: 100%; justify-content: flex-start; }
-  .ha-pref-val { width: 100%; justify-content: flex-start; }
-  #ha-connect-card .pref .seg { width: 100%; max-width: 100%; flex-wrap: wrap; height: auto; min-height: var(--seg-h); }
-  #ha-connect-card .pref .seg button { flex: 1 0 auto; padding: 0 10px; justify-content: center; text-align: center; }
   .ha-form-grid { grid-template-columns: 1fr; }
   .ha-form input { font-size: var(--fs-lead); }
   .ha-pop-scrim { background: var(--scrim); backdrop-filter: blur(2px); }

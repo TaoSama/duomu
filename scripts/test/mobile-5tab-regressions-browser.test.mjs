@@ -140,11 +140,9 @@ test("R1 P1-3: Mobile 390px Inbox detail & Timers interactive controls meet >=44
     assert.equal(tmMetrics.overflowX, false, "Timers page 0 horizontal overflow on 390px");
     assert.equal(tmMetrics.modes.length, 6);
     for (const m of tmMetrics.modes) {
-      assert.ok(m.w >= 44 && m.h >= 26 && m.h <= 30 && m.hitH >= 34,
-        `mobile timer mode '${m.text}' compact 28px + row-safe hit (got ${m.w}x${m.h}, hitH=${m.hitH})`);
+      assert.ok(m.h >= 26 && m.h <= 30 && m.hitH >= 44, `mobile timer mode '${m.text}' keeps ~28px visible box with >=44px hit (got ${m.w}x${m.h}, hitH=${m.hitH})`);
     }
-    assert.ok(tmMetrics.submit && tmMetrics.submit.h <= 36 && tmMetrics.submit.hitH >= 44 && tmMetrics.submit.w >= 44,
-      `mobile timer submit compact + >=44px hit (got ${JSON.stringify(tmMetrics.submit)})`);
+    assert.ok(tmMetrics.submit && tmMetrics.submit.h >= 30 && tmMetrics.submit.h <= 34 && tmMetrics.submit.hitH >= 44, `mobile timer submit keeps ~32px visible box with >=44px hit (got ${JSON.stringify(tmMetrics.submit)})`);
   }
   {
     const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false }, "#/auto/timers");

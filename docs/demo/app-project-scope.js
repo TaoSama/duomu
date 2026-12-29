@@ -324,23 +324,27 @@ duomuApp.register(function* (shared) {
     }
 
     const strictControlHTML = isTopic
-      ? `<div class="scopes-pref-row scopes-pref-tri">
-        <div class="scopes-pref-copy">
-          <label for="scope-strict-${compact ? "sheet" : "page"}"><strong>${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</strong></label>
-          <span data-scope-strict-desc>${esc(strictDescText())}</span>
+      ? `<div class="scopes-pref-row scopes-pref-tri srow">
+        <div class="srow-main">
+          <label class="srow-title" for="scope-strict-${compact ? "sheet" : "page"}">${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</label>
+          <div class="srow-ctrl">
+            <select id="scope-strict-${compact ? "sheet" : "page"}" name="strict_project_scope_mode" aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
+              <option value=""${topicStrictMode === "" ? " selected" : ""}>${esc(strictInheritOptionLabel(linkedProj))}</option>
+              <option value="on"${topicStrictMode === "on" ? " selected" : ""}>${esc(t("scopes.strictModeOn", undefined, "开启（覆盖项目）"))}</option>
+              <option value="off"${topicStrictMode === "off" ? " selected" : ""}>${esc(t("scopes.strictModeOff", undefined, "关闭（覆盖项目）"))}</option>
+            </select>
+          </div>
         </div>
-        <select id="scope-strict-${compact ? "sheet" : "page"}" name="strict_project_scope_mode" aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
-          <option value=""${topicStrictMode === "" ? " selected" : ""}>${esc(strictInheritOptionLabel(linkedProj))}</option>
-          <option value="on"${topicStrictMode === "on" ? " selected" : ""}>${esc(t("scopes.strictModeOn", undefined, "开启（覆盖项目）"))}</option>
-          <option value="off"${topicStrictMode === "off" ? " selected" : ""}>${esc(t("scopes.strictModeOff", undefined, "关闭（覆盖项目）"))}</option>
-        </select>
+        <small class="srow-desc" data-scope-strict-desc>${esc(strictDescText())}</small>
       </div>`
-      : `<div class="scopes-pref-row">
-        <div class="scopes-pref-copy">
-          <strong>${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</strong>
-          <span data-scope-strict-desc>${esc(strictDescText())}</span>
+      : `<div class="scopes-pref-row srow">
+        <div class="srow-main">
+          <span class="srow-title">${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</span>
+          <div class="srow-ctrl">
+            <input type="checkbox" class="switch" role="switch" name="strict_project_scope"${strictVal ? " checked" : ""} aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
+          </div>
         </div>
-        <input type="checkbox" class="switch" role="switch" name="strict_project_scope"${strictVal ? " checked" : ""} aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
+        <small class="srow-desc" data-scope-strict-desc>${esc(strictDescText())}</small>
       </div>`;
 
     return `<form class="scopes-form" data-scope-form data-scope-key="${esc(item.key)}" data-scope-kind="${esc(item.kind)}" data-scope-name="${esc(item.name)}">
@@ -353,9 +357,9 @@ duomuApp.register(function* (shared) {
           ${inheritHint}
         </div>
       </div>` : inheritHint}
-      ${isTopic ? `<div class="scopes-field">
-        <label class="scopes-field-label" for="scope-parent-${compact ? "sheet" : "page"}">${esc(t("scopes.parentProject", undefined, "所属项目"))}</label>
-        <select id="scope-parent-${compact ? "sheet" : "page"}" name="project">${projOpts}</select>
+      ${isTopic ? `<div class="scopes-field srow-field">
+        <label class="scopes-field-label srow-key" for="scope-parent-${compact ? "sheet" : "page"}">${esc(t("scopes.parentProject", undefined, "所属项目"))}</label>
+        <div class="srow-val"><select id="scope-parent-${compact ? "sheet" : "page"}" name="project">${projOpts}</select></div>
       </div>` : ""}
       <div class="scopes-field">
         <label class="scopes-field-label" for="scope-cwd-${compact ? "sheet" : "page"}">${esc(t("scopes.defaultCwd", undefined, "默认工作目录"))}</label>

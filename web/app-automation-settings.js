@@ -289,6 +289,7 @@ duomuApp.register(function* (shared) {
   }
 
   const kindOpts = (v) => [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`).join("");
+  // Keep shared exported helpers unchanged for out-of-scope callers (switch-agent modal, Feishu bot form).
   const modelPick = (who, model, effort, alias) => `
         <label>Alias<select name="${who}_alias" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.aliasPickTitle") ?? "用哪个 alias 启动")}" data-value="${(0, shared.esc)(alias || "")}"><option value="${(0, shared.esc)(alias || "")}" selected>${(0, shared.esc)(alias || "-")}</option></select></label>
         <label>${globalThis.DuomuI18n?.t("set.model") ?? "模型"}<select name="${who}_model" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.model") ?? "模型")}" data-value="${(0, shared.esc)(model || "")}"><option value="${(0, shared.esc)(model || "")}" selected>${(0, shared.esc)(model || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></label>
@@ -319,18 +320,36 @@ duomuApp.register(function* (shared) {
 
   const routerMachineField = (machine, hint) => `<label>${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.DuomuI18n?.t("set.routerMachineTitle") ?? "Duomu 自己在哪台电脑上运行")}<small>${(0, shared.esc)(hint || (globalThis.DuomuI18n?.t("set.routerMachineHint") ?? "连不上模型时可换电脑，记忆会自动同步。"))}</small></label>`;
 
+  // Settings-page-only row helpers (used exclusively in Settings -> Duomu).
+  // Keep desktop .set-grid classes on the same DOM so desktop renders multi-column while mobile switches to 1-item-per-row via CSS.
+  const settingsMachinePick = (name, cur, title) => `<select name="${name}" data-title="${title}">${(0, shared.machineOptions)((0, shared.machineChoices)(cur || ""), cur || "")}</select>`;
+  const settingsAgentKindHTML = (who, kind, title) => `<label class="srow-field"><span class="srow-key">Agent</span><span class="srow-val"><select name="${who}_kind" data-title="${title}">${kindOpts(kind)}</select></span></label>`;
+  const settingsModelPick = (who, model, effort, alias) => `
+        <label class="srow-field"><span class="srow-key">Alias</span><span class="srow-val"><select name="${who}_alias" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.aliasPickTitle") ?? "用哪个 alias 启动")}" data-value="${(0, shared.esc)(alias || "")}"><option value="${(0, shared.esc)(alias || "")}" selected>${(0, shared.esc)(alias || "-")}</option></select></span></label>
+        <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.model") ?? "模型"}</span><span class="srow-val"><select name="${who}_model" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.model") ?? "模型")}" data-value="${(0, shared.esc)(model || "")}"><option value="${(0, shared.esc)(model || "")}" selected>${(0, shared.esc)(model || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></span></label>
+        <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.effort") ?? "思考强度"}</span><span class="srow-val"><select name="${who}_effort" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.effort") ?? "思考强度")}" data-value="${(0, shared.esc)(effort || "")}"><option value="${(0, shared.esc)(effort || "")}" selected>${(0, shared.esc)(shared.EFFORT_LABEL[effort] || effort || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></span></label>`;
+  const settingsRouterMachineField = (machine, hint) => `<div class="srow-field-wrap"><label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}</span><span class="srow-val">${settingsMachinePick("router_machine", machine, globalThis.DuomuI18n?.t("set.routerMachineTitle") ?? "Duomu 自己在哪台电脑上运行")}</span></label><small class="srow-desc">${(0, shared.esc)(hint || (globalThis.DuomuI18n?.t("set.routerMachineHint") ?? "连不上模型时可换电脑，记忆会自动同步。"))}</small></div>`;
+  const settingsWorkerAgentFields = (s, { showMachine = many(s.worker_machine), machineTitle = globalThis.DuomuI18n?.t("set.workerMachineTitle") ?? "派活默认在哪台电脑" } = {}) => `<div class="set-grid four srow-fields srow-divided">
+        ${settingsAgentKindHTML("worker", s.worker_kind, "Agent")}
+        ${settingsModelPick("worker", s.worker_model, s.worker_effort, s.worker_alias)}
+      </div>
+      <div class="set-grid three srow-fields srow-divided">
+        ${showMachine ? `<label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}</span><span class="srow-val">${settingsMachinePick("worker_machine", s.worker_machine, machineTitle)}</span></label>` : ""}
+        <label class="${showMachine ? "span2" : "span3"} srow-stack"><span class="srow-key">${globalThis.DuomuI18n?.t("set.dir") ?? "目录"}</span><input name="worker_cwd" class="mono" value="${(0, shared.esc)((0, shared.tilde)(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+      </div>`;
+
   function settingsHTML(r) {
     const s = r.settings, autoCmd = s.auto_approve_command !== false, autoHint = autoApproveHint(autoCmd, !!s.paused);
     const hasRouterMachine = many(s.router_machine);
     return `<div class="settings"><form class="settings" id="settings-form">
       <section class="card set-sec router-settings">
         <header><h4>${(0, shared.ico)("bot")}${globalThis.DuomuI18n?.t("set.routerTitle") ?? "Duomu 自己"}</h4></header>
-        <div class="set-grid four">
-          ${agentKindHTML("router", s.router_kind, globalThis.DuomuI18n?.t("set.routerKindTitle") ?? "Duomu 自己用的 agent")}
-          ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
+        <div class="set-grid four srow-fields srow-divided">
+          ${settingsAgentKindHTML("router", s.router_kind, globalThis.DuomuI18n?.t("set.routerKindTitle") ?? "Duomu 自己用的 agent")}
+          ${settingsModelPick("router", s.router_model, s.router_effort, s.router_alias)}
         </div>
-        <div class="set-grid${hasRouterMachine ? " three" : ""} fb-primary">
-          ${hasRouterMachine ? routerMachineField(s.router_machine) : ""}
+        <div class="set-grid${hasRouterMachine ? " three" : ""} fb-primary srow-fields srow-divided">
+          ${hasRouterMachine ? settingsRouterMachineField(s.router_machine) : ""}
           ${shared.routerFailoverPrimaryHTML?.(s.router_failover) || ""}
         </div>
         <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>${globalThis.DuomuI18n?.t("set.moreArgs") ?? "更多启动参数"}</summary>
@@ -342,40 +361,58 @@ duomuApp.register(function* (shared) {
 
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("send")}${globalThis.DuomuI18n?.t("set.workerTitle") ?? "派活默认"}</h4><p>${globalThis.DuomuI18n?.t("set.workerDesc") ?? "Duomu 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。"}</p></header>
-        ${workerAgentFields(s)}
+        ${settingsWorkerAgentFields(s)}
       </section>
 
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("brain")}${globalThis.DuomuI18n?.t("set.memTitle") ?? "记忆与会话"}</h4><p>${globalThis.DuomuI18n?.t("set.memDesc") ?? "Duomu 换新会话时会带上已有记忆，并在晚上回顾当天的对话。"}</p></header>
-        <div class="set-grid">
-          <label>${globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话"}<select name="rotate_pct" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话")}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? (globalThis.DuomuI18n?.t("set.never") ?? "从不") : p + "%"}</option>`).join("")}</select><small>${globalThis.DuomuI18n?.t("set.rotateHint") ?? "窗口大小按 agent 自己的设置算"}</small></label>
-          <label>${globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦"}<select name="dream_at" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦")}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? (globalThis.DuomuI18n?.t("set.dreamOff") ?? "不做") : t}</option>`).join("")}</select><small>${globalThis.DuomuI18n?.t("set.dreamHint") ?? "当天没有新对话就跳过"}</small></label>
+        <div class="set-grid srow-fields srow-divided">
+          <div class="srow-field-wrap">
+            <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话"}</span><span class="srow-val"><select name="rotate_pct" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话")}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? (globalThis.DuomuI18n?.t("set.never") ?? "从不") : p + "%"}</option>`).join("")}</select></span></label>
+            <small class="srow-desc">${globalThis.DuomuI18n?.t("set.rotateHint") ?? "窗口大小按 agent 自己的设置算"}</small>
+          </div>
+          <div class="srow-field-wrap">
+            <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦"}</span><span class="srow-val"><select name="dream_at" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦")}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? (globalThis.DuomuI18n?.t("set.dreamOff") ?? "不做") : t}</option>`).join("")}</select></span></label>
+            <small class="srow-desc">${globalThis.DuomuI18n?.t("set.dreamHint") ?? "当天没有新对话就跳过"}</small>
+          </div>
         </div>
         <label class="check"><input type="checkbox" class="switch" role="switch" name="auto_memory_recall" ${s.auto_memory_recall ? "checked" : ""}> ${setT("set.autoMemoryRecall", "自动召回记忆（默认关闭）：随消息附带项目小档案和关键词匹配的记忆")}</label>
       </section>
 
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("bell")}${globalThis.DuomuI18n?.t("set.notifyTitle") ?? "通知"}</h4></header>
-        <div class="set-grid">
+        <div class="set-grid srow-fields srow-divided">
           <label class="check span3"><input type="checkbox" name="notify_lark" ${s.notify_lark ? "checked" : ""}><span>${globalThis.DuomuI18n?.t("set.notifyLark") ?? "通过飞书机器人通知我"}<small id="lark-who" class="muted">${globalThis.DuomuI18n?.t("set.notifyLarkChecking") ?? "· 正在检查通知状态…"}</small></span></label>
-          <label>Webhook<input name="notify_webhook" value="${(0, shared.esc)(s.notify_webhook || "")}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${globalThis.DuomuI18n?.t("set.webhookHint") ?? "飞书 / Lark 机器人或 Slack"}</small></label>
-          <label>${globalThis.DuomuI18n?.t("set.notifyWhen") ?? "什么时候推送"}<select name="notify_level" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyWhen") ?? "什么时候推送")}"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyQuietSub") ?? "卡住、要你确认、出错")}">${globalThis.DuomuI18n?.t("set.notifyQuiet") ?? "只在需要你时"}</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyNormalSub") ?? "外加 Duomu 的回复，比如做完事的汇报")}">${globalThis.DuomuI18n?.t("set.notifyNormal") ?? "也推送 Duomu 的回复"}</option></select><small>${globalThis.DuomuI18n?.t("set.notifyActiveHint") ?? "你正开着 Duomu 的网页时不推"}</small></label>
+          <div class="srow-field-wrap">
+            <label class="srow-stack"><span class="srow-key">Webhook</span><input name="notify_webhook" value="${(0, shared.esc)(s.notify_webhook || "")}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+            <small class="srow-desc">${globalThis.DuomuI18n?.t("set.webhookHint") ?? "飞书 / Lark 机器人或 Slack"}</small>
+          </div>
+          <div class="srow-field-wrap">
+            <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.notifyWhen") ?? "什么时候推送"}</span><span class="srow-val"><select name="notify_level" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyWhen") ?? "什么时候推送")}"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyQuietSub") ?? "卡住、要你确认、出错")}">${globalThis.DuomuI18n?.t("set.notifyQuiet") ?? "只在需要你时"}</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyNormalSub") ?? "外加 Duomu 的回复，比如做完事的汇报")}">${globalThis.DuomuI18n?.t("set.notifyNormal") ?? "也推送 Duomu 的回复"}</option></select></span></label>
+            <small class="srow-desc">${globalThis.DuomuI18n?.t("set.notifyActiveHint") ?? "你正开着 Duomu 的网页时不推"}</small>
+          </div>
         </div>
       </section>
 
       <section class="card set-sec">
         <header><h4>${globalThis.DuomuI18n?.t("set.otherTitle") ?? "其他"}</h4></header>
-        <div class="set-grid">
-          <label>${globalThis.DuomuI18n?.t("set.replyChars") ?? "聊天回复长度"}<input name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"><small>${globalThis.DuomuI18n?.t("set.replyCharsHint") ?? "Duomu 平时每条回复大约多少字（英文按词算）；你要详细时它会写长"}</small></label>
-          <label>${globalThis.DuomuI18n?.t("set.stallMin") ?? "多久没进展算卡住"}<input name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"><small>${globalThis.DuomuI18n?.t("set.stallMinHint") ?? "分钟；0 表示不检查"}</small></label>
-          <label>${globalThis.DuomuI18n?.t("set.workerDisplay") ?? "Duomu 派出的会话显示"}<select name="worker_title" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerDisplay") ?? "Duomu 派出的会话显示")}"><option value="topic" ${s.worker_title !== "name" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerTopicSub") ?? "agent 给会话起的标题，还没有时显示名字")}">${globalThis.DuomuI18n?.t("set.workerTopic") ?? "标题"}</option><option value="name" ${s.worker_title === "name" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerNameSub") ?? "Duomu 派活时起的名字")}">${globalThis.DuomuI18n?.t("set.workerName") ?? "名字"}</option></select></label>
-          <label>${globalThis.DuomuI18n?.t("set.autoArchiveHours") ?? "自动归档时长"}<select name="auto_archive_hours" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.autoArchiveHours") ?? "自动归档时长")}" ${s.auto_archive ? "" : "disabled"}>${[1, 6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === (s.auto_archive_hours || 24) ? "selected" : ""}>${hours === 168 ? (globalThis.DuomuI18n?.t("set.days7") ?? "7 天") : (globalThis.DuomuI18n?.t("set.hoursN", { n: hours }) ?? (hours + " 小时"))}</option>`).join("")}</select></label>
+        <div class="set-grid srow-fields srow-divided">
+          <div class="srow-field-wrap">
+            <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.replyChars") ?? "聊天回复长度"}</span><span class="srow-val"><input name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"></span></label>
+            <small class="srow-desc">${globalThis.DuomuI18n?.t("set.replyCharsHint") ?? "Duomu 平时每条回复大约多少字（英文按词算）；你要详细时它会写长"}</small>
+          </div>
+          <div class="srow-field-wrap">
+            <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.stallMin") ?? "多久没进展算卡住"}</span><span class="srow-val"><input name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"></span></label>
+            <small class="srow-desc">${globalThis.DuomuI18n?.t("set.stallMinHint") ?? "分钟；0 表示不检查"}</small>
+          </div>
+          <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.workerDisplay") ?? "Duomu 派出的会话显示"}</span><span class="srow-val"><select name="worker_title" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerDisplay") ?? "Duomu 派出的会话显示")}"><option value="topic" ${s.worker_title !== "name" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerTopicSub") ?? "agent 给会话起的标题，还没有时显示名字")}">${globalThis.DuomuI18n?.t("set.workerTopic") ?? "标题"}</option><option value="name" ${s.worker_title === "name" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerNameSub") ?? "Duomu 派活时起的名字")}">${globalThis.DuomuI18n?.t("set.workerName") ?? "名字"}</option></select></span></label>
+          <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.autoArchiveHours") ?? "自动归档时长"}</span><span class="srow-val"><select name="auto_archive_hours" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.autoArchiveHours") ?? "自动归档时长")}" ${s.auto_archive ? "" : "disabled"}>${[1, 6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === (s.auto_archive_hours || 24) ? "selected" : ""}>${hours === 168 ? (globalThis.DuomuI18n?.t("set.days7") ?? "7 天") : (globalThis.DuomuI18n?.t("set.hoursN", { n: hours }) ?? (hours + " 小时"))}</option>`).join("")}</select></span></label>
         </div>
         <label class="check"><input type="checkbox" name="auto_archive" ${s.auto_archive ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.autoArchive") ?? "自动归档已停止的会话"}</label>
-        <label class="auto-pick-setting">${globalThis.DuomuI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选"}
-          <select name="auto_pick_seconds" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选")}">${typeof shared.autoPickSettingsOptions === "function" ? shared.autoPickSettingsOptions(s.auto_pick_seconds) : ""}</select>
-          <small>${globalThis.DuomuI18n?.t("set.autoPickSecondsHint") ?? "只用于 Duomu 明确标为可代选、可撤回的推荐项；手动回答或开始自己写会取消。修改时长只影响新卡片，关闭会取消所有待代选。"}</small>
-        </label>
+        <div class="srow-field-wrap auto-pick-setting">
+          <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选"}</span><span class="srow-val"><select name="auto_pick_seconds" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选")}">${typeof shared.autoPickSettingsOptions === "function" ? shared.autoPickSettingsOptions(s.auto_pick_seconds) : ""}</select></span></label>
+          <small class="srow-desc">${globalThis.DuomuI18n?.t("set.autoPickSecondsHint") ?? "只用于 Duomu 明确标为可代选、可撤回的推荐项；手动回答或开始自己写会取消。修改时长只影响新卡片，关闭会取消所有待代选。"}</small>
+        </div>
         <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}><span>${setT("set.bypass", "跳过权限确认：Duomu 和它派出的 agent 直接跑命令、改文件，不停下来问你（重启 Duomu、新派的 agent 生效）")}</span></label>
         <label class="check"><input type="checkbox" name="auto_approve_command" ${autoCmd ? "checked" : ""}><span>${setT("set.autoApproveCmd", "自动同意权限申请（Yes and always allow）：agent 弹出命令或权限申请时自动选择 Yes and always allow，同时自动跳过升级提示并安静记录到「事件」；普通提问选择题和登录弹窗仍留给你确认（默认开启，保存后立即生效）")}<small class="muted" id="auto-cmd-hint" ${autoHint ? "" : "hidden"}>${autoHint}</small></span></label>
         <label class="check"><input type="checkbox" name="quiet_chat" ${s.quiet_chat ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.quietChat") ?? "安静回执：显示「已记下」，减少聊天里的后台状态和回报"}</label>

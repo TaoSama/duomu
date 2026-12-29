@@ -170,10 +170,13 @@ test("knowledge base uses the shared extension row and detail renderer", () => {
 
 test("44px control sizes remain inside the mobile breakpoint", () => {
   const css = readWeb("app-kb.css");
+  const rowCss = readWeb("app-settings-row.css");
   const mobileAt = css.indexOf("@media (max-width: 760px)");
   assert.doesNotMatch(css.slice(0, mobileAt), /(?:min-)?(?:height|width):\s*44px/);
   const mobile = css.slice(mobileAt);
-  assert.match(mobile, /#kb-auto-fade::before/);
+  const appCss = readWeb("app.css");
+  assert.match(appCss, /--hit-min:\s*44px/);
+  assert.match(rowCss, /\.switch::before/);
   assert.match(mobile, /\.kb-rel-rm::after[\s\S]*inset:/);
   assert.match(mobile, /\.kb-set-actions\s*>\s*div\s*\{[^}]*flex:\s*none[^}]*margin-left:\s*auto/);
 });

@@ -64,16 +64,41 @@
     const seg = (field, current, items) => `<div class="seg">${items.map(([value, label]) =>
       `<button type="button" data-doc-action="ai-toggle" data-doc-setting="${field}" data-doc-value="${value}" aria-pressed="${value === current}" class="${value === current ? "on" : ""}">${label}</button>`).join("")}</div>`;
     return `<div class="form conv-settings">
-      <div class="conv-rule">${docAISwitch("on", escDoc(tx("doc.aiHandleDoc", "处理这个文档")), ai.enabled, state.busy)}<span><b>${tx("doc.aiHandleDoc", "处理这个文档")}</b><small class="muted">${tx("doc.aiHandleDesc", "监控新评论与回复，自动处理并保存文档上下文")}</small></span></div>
+      <div class="conv-rule srow srow-flush">
+        <div class="srow-main">
+          <b class="srow-title">${tx("doc.aiHandleDoc", "处理这个文档")}</b>
+          <div class="srow-ctrl">${docAISwitch("on", escDoc(tx("doc.aiHandleDoc", "处理这个文档")), ai.enabled, state.busy)}</div>
+        </div>
+        <small class="srow-desc">${tx("doc.aiHandleDesc", "监控新评论与回复，自动处理并保存文档上下文")}</small>
+      </div>
       ${ai.enabled ? `
-        <div class="conv-rule">${docAISwitch("all", escDoc(fullLabel), ai.all, state.busy, "doc-ai-all-desc")}<span><b>${fullLabel}</b></span></div>
-        <small class="muted" id="doc-ai-all-desc">${tx("doc.aiFullDesc", "打开后，符合「谁能唤起」的新评论和回复会直接交办。仍可用 {trigger} &lt;alias&gt; 指定专属 agent，AI 自己的回复会被过滤。", { trigger })}</small>
-        <div class="conv-rule"><span class="tm-lab">${tx("inbox.whoTriggers", "谁能唤起")}</span>${seg("anyone", !!ai.anyone, [[false, tx("inbox.onlyMe", "只有我")], [true, tx("inbox.anyone", "任何人")]])}</div>
-        ${ai.anyone ? `<div class="conv-rule"><span class="tm-lab conv-danger-label">${tx("inbox.allowDanger", "允许危险操作")}</span>
-            ${docAISwitch("allow_dangerous", escDoc(tx("inbox.allowDanger", "允许危险操作")), ai.allow_dangerous, state.busy, "doc-ai-danger-desc")}</div>
-          <p class="ext-warn" id="doc-ai-danger-desc">${tx("inbox.dangerDesc", "关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。")}</p>` : ""}
-        <div class="conv-rule"><span class="tm-lab">${tx("inbox.routeTo", "交给")}</span>${seg("handler", ai.handler || "agent", [["collie", "Duomu"], ["agent", tx("inbox.dedicatedAgent", "专属 agent")]])}
-          <span class="muted">${ai.handler === "collie" ? tx("doc.aiDuomuDesc", "由 Duomu 处理并回复原评论串") : escDoc(ai.worker || tx("inbox.startOnFirst", "第一次唤起时启动"))}</span></div>` : ""}
+        <div class="conv-rule srow srow-flush">
+          <div class="srow-main">
+            <b class="srow-title">${fullLabel}</b>
+            <div class="srow-ctrl">${docAISwitch("all", escDoc(fullLabel), ai.all, state.busy, "doc-ai-all-desc")}</div>
+          </div>
+          <small class="srow-desc" id="doc-ai-all-desc">${tx("doc.aiFullDesc", "打开后，符合「谁能唤起」的新评论和回复会直接交办。仍可用 {trigger} &lt;alias&gt; 指定专属 agent，AI 自己的回复会被过滤。", { trigger })}</small>
+        </div>
+        <div class="conv-rule srow srow-flush srow-has-seg">
+          <div class="srow-main">
+            <span class="srow-title">${tx("inbox.whoTriggers", "谁能唤起")}</span>
+            <div class="srow-ctrl">${seg("anyone", !!ai.anyone, [[false, tx("inbox.onlyMe", "只有我")], [true, tx("inbox.anyone", "任何人")]])}</div>
+          </div>
+        </div>
+        ${ai.anyone ? `<div class="conv-rule srow srow-flush">
+            <div class="srow-main">
+              <span class="srow-title conv-danger-label">${tx("inbox.allowDanger", "允许危险操作")}</span>
+              <div class="srow-ctrl">${docAISwitch("allow_dangerous", escDoc(tx("inbox.allowDanger", "允许危险操作")), ai.allow_dangerous, state.busy, "doc-ai-danger-desc")}</div>
+            </div>
+            <p class="ext-warn" id="doc-ai-danger-desc">${tx("inbox.dangerDesc", "关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。")}</p>
+          </div>` : ""}
+        <div class="conv-rule srow srow-flush srow-has-seg">
+          <div class="srow-main">
+            <span class="srow-title">${tx("inbox.routeTo", "交给")}</span>
+            <div class="srow-ctrl">${seg("handler", ai.handler || "agent", [["collie", "Duomu"], ["agent", tx("inbox.dedicatedAgent", "专属 agent")]])}</div>
+          </div>
+          <small class="srow-desc">${ai.handler === "collie" ? tx("doc.aiDuomuDesc", "由 Duomu 处理并回复原评论串") : escDoc(ai.worker || tx("inbox.startOnFirst", "第一次唤起时启动"))}</small>
+        </div>` : ""}
       ${state.error ? `<p class="ext-warn" role="status">${escDoc(state.error)}</p>` : ""}
     </div>`;
   }

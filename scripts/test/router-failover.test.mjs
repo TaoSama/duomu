@@ -375,9 +375,11 @@ test("failover CSS enforces design-system type scale, half-screen 2-col layout, 
   assert.match(settingsCss, /--fb-columns:\s*minmax\(\d+px,\s*auto\)\s+minmax\(13[4-9]px,/, "desktop Agent column must reserve >=134px so Antigravity does not truncate at 1440px");
   assert.match(settingsCss, /@container\s+settings\s*\(max-width:\s*78[0-9]px\)\s*\{[\s\S]*?\.fb-list-head\s*\{\s*display:\s*none;/, "wide-table breakpoint must switch before minimum tracks squeeze right padding");
   assert.match(settingsCss, /@container\s+settings\s*\(max-width:\s*680px\)\s*\{[\s\S]*?\.fb-row\s*\{\s*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/, "half-screen container must switch backup rows to 2 columns");
-  assert.doesNotMatch(settingsCss, /#settings-form\s+\.set-sec\s+:is\(select,\s*\.pick,\s*input:not\(\[type=checkbox\]\)\)[^}]*min-height:\s*44px/, "mobile settings cards inherit desktop --input-h instead of 44px bloat");
-  assert.match(settingsCss, /#settings-form\s+\.set-sec\s+\.pick:not\(\.compact\),\s*#settings-form\s+\.set-sec\s+\.pick\.compact\s*\{[^}]*width:\s*100%/, "mobile settings pickers must align full-width across adjacent sections");
-  assert.match(settingsCss, /#settings-form\s+\.set-sec\s+\.pick\.compact\s+\.pv\s*\{\s*flex:\s*1;\s*\}/, "mobile compact pickers must stretch label area so chevron aligns right");
+  const appCss = readWeb("app.css");
+  const rowCss = readWeb("app-settings-row.css");
+  assert.match(appCss, /--ctl-h:\s*32px/, "shared app.css keeps 32px visible control height");
+  assert.match(appCss, /--hit-min:\s*44px/, "shared app.css expands mobile touch hit area transparently to >=44px");
+  assert.match(rowCss, /var\(--ctl-h\)/, "unified settings rows consume shared --ctl-h token");
   assert.match(pickersCss, /\.pick-pop\s+\.ph\s*\{[^}]*font-size:\s*var\(--fs-small\)/, "picker menu header must be >= 12px (--fs-small)");
   assert.match(pickersCss, /\.po\s+small\s*\{[^}]*font-size:\s*var\(--fs-small\)/, "picker menu subtitle must be >= 12px (--fs-small)");
   assert.match(routerCss, /\.router-failover-bar\s*\{[^}]*padding:\s*6px\s+16px/);
@@ -385,7 +387,7 @@ test("failover CSS enforces design-system type scale, half-screen 2-col layout, 
   assert.match(routerCss, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.router-failover-bar\s*\{[^}]*padding:\s*8px\s+12px/);
   assert.match(i18nSettings, /"fallback\.onBackup":\s*\["当前由\{backup\}运行"/);
   assert.match(i18nSettings, /"fallback\.slotField":\s*\["备用 #\{n\} \{field\}",\s*"Backup #\{n\} \{field\}"\]/);
-  assert.match(autoSettings, /set-grid\$\{hasRouterMachine \? " three" : ""\} fb-primary/);
+  assert.match(autoSettings, /routerFailoverPrimaryHTML/);
 });
 
 test("failover and sibling status banners keep compact content-width buttons without full-width slabs", () => {

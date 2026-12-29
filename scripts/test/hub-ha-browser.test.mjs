@@ -240,7 +240,7 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   assert.ok(m1440.pickH >= 32 && m1440.pickH <= 34, `1440 desktop picker height 32-34px (got ${m1440.pickH})`);
   assert.ok(m1440.btnH >= 32 && m1440.btnH <= 34, `1440 desktop button height 32-34px (got ${m1440.btnH})`);
 
-  // 2. 1024 coarse pointer (iPad): touch targets >=44px & input font-size >=16px
+  // 2. 1024 coarse pointer (iPad): settings-row picker keeps ~32px visible height with >=44px transparent hit area; form inputs >=44px & 16px
   const p1024 = await open(t, { width: 1024, height: 900, coarse: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
   await p1024.locator("#ha-connect-card").waitFor({ state: "visible" });
   await p1024.locator("#ha-add-warm-btn").click();
@@ -271,7 +271,7 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await p720.locator("#ha-connect-card").waitFor({ state: "visible" });
   assert.equal(await p720.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "720 foldable zero horizontal overflow");
 
-  // 4. 390 mobile: bottom drawer + warm form >=44px & 16px input & zero overflow
+  // 4. 390 mobile: settings-row picker ~32px visible + >=44px transparent hit area; warm form >=44px & 16px input & zero overflow
   const p390 = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
   await p390.locator("#ha-connect-card").waitFor({ state: "visible" });
   await p390.locator("#ha-add-warm-btn").click();

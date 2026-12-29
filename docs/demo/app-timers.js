@@ -88,7 +88,7 @@ duomuApp.register(function* (shared) {
     return `${localStamp(d)}:00${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
   };
   const defaultSoon = () => { const d = new Date(Date.now() + 60 * 60 * 1000); d.setMinutes(0); return d; };
-  const clockItemHTML = (val, idx, removable) => `<span class="tm-clock-item input-group"><input type="time" data-custom-clock value="${(0, shared.esc)(val)}" aria-label="${globalThis.DuomuI18n?.t("tm.clockAria", { n: idx + 1 }) ?? `触发时间 ${idx + 1}`}"><button type="button" class="tm-clock-rm" data-rm-clock aria-label="${globalThis.DuomuI18n?.t("tm.rmClockAria") ?? "移除时间"}"${removable ? "" : " hidden"}>${(0, shared.ico)("x")}</button></span>`;
+  const clockItemHTML = (val, idx, removable) => `<span class="tm-clock-item input-group"><label class="tm-input-hit"><input type="time" data-custom-clock value="${(0, shared.esc)(val)}" aria-label="${globalThis.DuomuI18n?.t("tm.clockAria", { n: idx + 1 }) ?? `触发时间 ${idx + 1}`}"></label><button type="button" class="tm-clock-rm touch-hit" data-rm-clock aria-label="${globalThis.DuomuI18n?.t("tm.rmClockAria") ?? "移除时间"}"${removable ? "" : " hidden"}>${(0, shared.ico)("x")}</button></span>`;
   function renderCustomClocks(f, clocks) {
     const box = f.querySelector(".tm-clocks"), add = f.querySelector("[data-add-clock]");
     if (!box || !add) return;
@@ -634,31 +634,35 @@ duomuApp.register(function* (shared) {
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("tm.intro") ?? "到点会给 Duomu（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Duomu 自己也会设定时来跟进。"}</p>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.newTitle") ?? "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
-          <div class="tm-field">
-            <span class="tm-lab">${globalThis.DuomuI18n?.t("tm.when") ?? "什么时候"}</span>
+          <div class="tm-field srow srow-flush srow-has-seg">
+            <div class="srow-main">
+              <span class="srow-title">${globalThis.DuomuI18n?.t("tm.when") ?? "什么时候"}</span>
+              <div class="srow-ctrl">
+                <div class="seg tm-mode">${[["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["every", "每隔"], ["once", "一次"], ["custom", "自定义"]].map(([m, l]) => `<button type="button" data-mode="${m}">${globalThis.DuomuI18n?.t("tm.mode." + m) ?? l}</button>`).join("")}</div>
+              </div>
+            </div>
             <div class="tm-when">
-              <div class="seg tm-mode">${[["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["every", "每隔"], ["once", "一次"], ["custom", "自定义"]].map(([m, l]) => `<button type="button" data-mode="${m}">${globalThis.DuomuI18n?.t("tm.mode." + m) ?? l}</button>`).join("")}</div>
-              <div class="tm-days" data-days="weekly" data-show="weekly">${WEEK.map(([d, l], i) => `<button type="button" data-day="${d}" class="${i === 0 ? "on" : ""}">${dayLabel(d, l)}</button>`).join("")}</div>
+              <div class="tm-days" data-days="weekly" data-show="weekly">${WEEK.map(([d, l], i) => `<button type="button" data-day="${d}" class="touch-hit${i === 0 ? " on" : ""}">${dayLabel(d, l)}</button>`).join("")}</div>
               <div class="tm-days-wrap" data-show="custom">
-                <div class="tm-days" data-days="custom">${WEEK.map(([d, l], i) => `<button type="button" data-day="${d}" class="${i === 0 ? "on" : ""}">${dayLabel(d, l)}</button>`).join("")}</div>
+                <div class="tm-days" data-days="custom">${WEEK.map(([d, l], i) => `<button type="button" data-day="${d}" class="touch-hit${i === 0 ? " on" : ""}">${dayLabel(d, l)}</button>`).join("")}</div>
                 <button type="button" class="chip-btn" data-all-days aria-pressed="false">${globalThis.DuomuI18n?.t("tm.allDays") ?? "每天"}</button>
               </div>
-              <input type="time" name="clock" value="09:00" data-show="daily weekdays weekly">
+              <label class="tm-input-hit" data-show="daily weekdays weekly"><input type="time" name="clock" value="09:00"></label>
               <div class="tm-clocks" data-show="custom">
                 ${clockItemHTML("09:00", 0, false)}
                 <button type="button" class="btn small tm-add-clock" data-add-clock>${(0, shared.ico)("plus")}${globalThis.DuomuI18n?.t("tm.addClock") ?? "添加时间"}</button>
               </div>
-              <span class="tm-every" data-show="every"><input type="number" name="every_n" min="1" value="2"><select name="every_u" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.unitTitle") ?? "单位")}"><option value="m">${globalThis.DuomuI18n?.t("tm.unitMin") ?? "分钟"}</option><option value="h" selected>${globalThis.DuomuI18n?.t("tm.unitHour") ?? "小时"}</option><option value="d">${globalThis.DuomuI18n?.t("tm.unitDay") ?? "天"}</option></select></span>
-              <span class="tm-once" data-show="once"><input type="datetime-local" name="at" value="${localStamp(soon)}"><span class="tm-chips">${[[globalThis.DuomuI18n?.t("tm.chip30m") ?? "30 分钟后", 30], [globalThis.DuomuI18n?.t("tm.chip1h") ?? "1 小时后", 60], [globalThis.DuomuI18n?.t("tm.chip9am") ?? "明早 9 点", "am"]].map(([l, v]) => `<button type="button" class="chip-btn" data-at="${v}">${l}</button>`).join("")}</span></span>
+              <span class="tm-every" data-show="every"><label class="tm-input-hit"><input type="number" name="every_n" min="1" value="2"></label><select name="every_u" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.unitTitle") ?? "单位")}"><option value="m">${globalThis.DuomuI18n?.t("tm.unitMin") ?? "分钟"}</option><option value="h" selected>${globalThis.DuomuI18n?.t("tm.unitHour") ?? "小时"}</option><option value="d">${globalThis.DuomuI18n?.t("tm.unitDay") ?? "天"}</option></select></span>
+              <span class="tm-once" data-show="once"><label class="tm-input-hit"><input type="datetime-local" name="at" value="${localStamp(soon)}"></label><span class="tm-chips">${[[globalThis.DuomuI18n?.t("tm.chip30m") ?? "30 分钟后", 30], [globalThis.DuomuI18n?.t("tm.chip1h") ?? "1 小时后", 60], [globalThis.DuomuI18n?.t("tm.chip9am") ?? "明早 9 点", "am"]].map(([l, v]) => `<button type="button" class="chip-btn" data-at="${v}">${l}</button>`).join("")}</span></span>
             </div>
           </div>
           <label class="tm-text tm-title-field"><span class="tm-lab">${globalThis.DuomuI18n?.t("tm.titleLabel") ?? "标题"}</span><input name="title_text" maxlength="40" autocomplete="off" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.titlePh") ?? "不填就按内容自动生成")}"></label>
           <label class="tm-text"><span class="tm-lab">${globalThis.DuomuI18n?.t("tm.sayLabel") ?? "说什么"}</span><textarea name="text" rows="2" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.sayPh") ?? "例如：检查各个任务的进展，有卡住的告诉我")}" required></textarea></label>
           <div class="tm-foot">
-            <label class="tm-target"${duomuExt.timerChannels(shared.autoData.inbox) ? "" : " hidden"}><span class="tm-lab">${globalThis.DuomuI18n?.t("tm.channelLabel") ?? "发到"}</span><select name="channel" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.channelTitle") ?? "结果发到哪里")}"><option value="" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.duomuChatSub") ?? "Duomu 的对话")}">Duomu</option>${duomuExt.timerChannels(shared.autoData.inbox)}</select></label>
-            <label class="tm-target"><span class="tm-lab">${globalThis.DuomuI18n?.t("tm.targetLabel") ?? "交给"}</span><select name="target" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.targetTitle") ?? "到点交给谁")}"><option value="" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.targetDuomuSub") ?? "由它决定怎么处理")}">Duomu</option>${shared.sup.workers.filter((w) => !w.ended).map((w) => `<option value="${(0, shared.esc)(w.name)}" data-sub="${(0, shared.esc)(shared.KIND_LABEL[w.kind] || w.kind)}">${(0, shared.esc)(w.name)}</option>`).join("")}</select></label>
+            <label class="tm-target srow-field"${duomuExt.timerChannels(shared.autoData.inbox) ? "" : " hidden"}><span class="srow-key">${globalThis.DuomuI18n?.t("tm.channelLabel") ?? "发到"}</span><span class="srow-val"><select name="channel" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.channelTitle") ?? "结果发到哪里")}"><option value="" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.duomuChatSub") ?? "Duomu 的对话")}">Duomu</option>${duomuExt.timerChannels(shared.autoData.inbox)}</select></span></label>
+            <label class="tm-target srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("tm.targetLabel") ?? "交给"}</span><span class="srow-val"><select name="target" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.targetTitle") ?? "到点交给谁")}"><option value="" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.targetDuomuSub") ?? "由它决定怎么处理")}">Duomu</option>${shared.sup.workers.filter((w) => !w.ended).map((w) => `<option value="${(0, shared.esc)(w.name)}" data-sub="${(0, shared.esc)(shared.KIND_LABEL[w.kind] || w.kind)}">${(0, shared.esc)(w.name)}</option>`).join("")}</select></span></label>
             <span class="tm-sum muted"></span>
-            <span class="tm-submit-group">
+            <span class="tm-submit-group srow-acts">
               <button type="button" class="btn small" data-cancel-edit hidden>${globalThis.DuomuI18n?.t("common.cancel") ?? "取消"}</button>
               <button type="submit" class="btn primary small">${globalThis.DuomuI18n?.t("dev.add") ?? "添加"}</button>
             </span>
