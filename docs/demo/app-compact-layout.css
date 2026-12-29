@@ -189,6 +189,11 @@
 }
 
 @media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
+  /* Keep classic foldable header geometry (102px session / 57px non-session baseline)
+     while preserving 32px visible buttons and 44px transparent touch targets. */
+  .view > .d-head { min-height: 56px; }
+  .view > .d-head > .d-title { min-height: 44px; display: flex; flex-direction: column; justify-content: center; }
+  .view .hs-wrap { min-height: 36px; display: flex; align-items: center; }
   .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
   }
