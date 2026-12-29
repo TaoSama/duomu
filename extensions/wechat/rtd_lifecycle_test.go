@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -165,40 +166,44 @@ func TestRtdLifecycleStopDuringPoll(t *testing.T) {
 
 // from: gateway/tests/runtime/lifecycle.test.ts: multipart sending has a finite 60s budget and persists only completed chunks
 func TestRtdLifecycleMultipartBudget(t *testing.T) {
-	// The 60 s budget and 14 s requests are scaled down to 900 ms and 200 ms.
-	s := newTestState(t, t.TempDir(), PolicyOptions{})
-	s.SetContextToken("user", testContext)
-	_, err := s.RecordInboundContext("new-inbound", "user", i64(nowMs()-1000), true, "")
-	mustNoErr(t, err)
-	var mu sync.Mutex
-	requests := 0
-	c := newTestClient(t, s, &loop{}, fakeHTTP(func(req *http.Request, _ []byte) (*http.Response, error) {
-		switch endpoint(req) {
-		case "getconfig":
-			return jsonResponse(200, map[string]any{"ret": 0, "typing_ticket": "ticket"}), nil
-		case "sendtyping":
-			return jsonResponse(200, map[string]any{"ret": 0}), nil
+	// The bubble's clock only moves while every goroutine waits, so the budget
+	// covers the same four 14 s sends on any machine and cuts the fifth.
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestState(t, t.TempDir(), PolicyOptions{})
+		s.SetContextToken("user", testContext)
+		_, err := s.RecordInboundContext("new-inbound", "user", i64(nowMs()-1000), true, "")
+		mustNoErr(t, err)
+		var mu sync.Mutex
+		requests := 0
+		c := newTestClient(t, s, &loop{}, fakeHTTP(func(req *http.Request, _ []byte) (*http.Response, error) {
+			switch endpoint(req) {
+			case "getconfig":
+				return jsonResponse(200, map[string]any{"ret": 0, "typing_ticket": "ticket"}), nil
+			case "sendtyping":
+				return jsonResponse(200, map[string]any{"ret": 0}), nil
+			}
+			mu.Lock()
+			requests++
+			mu.Unlock()
+			select {
+			case <-time.After(14 * time.Second):
+				return jsonResponse(200, map[string]any{"ret": 0}), nil
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+		}))
+		started := time.Now()
+		_, err = c.SendMarkdownReply(context.Background(), "user", "abcdefghij", ReplyOptions{MaxCharsPerChunk: 1, DeliveryKey: "delivery", TimeoutMs: ReplyTimeoutMs})
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("error = %v", err)
+		}
+		if spent := time.Since(started); spent != ReplyTimeoutMs*time.Millisecond {
+			t.Fatalf("reply took %v, want the whole %d ms budget", spent, ReplyTimeoutMs)
 		}
 		mu.Lock()
-		requests++
-		mu.Unlock()
-		select {
-		case <-time.After(200 * time.Millisecond):
-			return jsonResponse(200, map[string]any{"ret": 0}), nil
-		case <-req.Context().Done():
-			return nil, req.Context().Err()
+		defer mu.Unlock()
+		if chunks := s.ReplySentChunks("delivery"); requests != 5 || chunks != 4 || s.IsMessageProcessed("delivery") {
+			t.Fatalf("requests %d, chunks %d", requests, chunks)
 		}
-	}))
-	_, err = c.SendMarkdownReply(context.Background(), "user", "abcdefghij", ReplyOptions{MaxCharsPerChunk: 1, DeliveryKey: "delivery", TimeoutMs: 900})
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("error = %v", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	// 900 ms fits four 200 ms sends and cuts the fifth (five requests, four
-	// chunks); slow machines (-race under load) fit fewer. What must hold:
-	// the budget ends the reply early, and only the finished sends count.
-	if chunks := s.ReplySentChunks("delivery"); requests < 2 || requests > 5 || chunks != requests-1 || s.IsMessageProcessed("delivery") {
-		t.Fatalf("requests %d, chunks %d", requests, chunks)
-	}
+	})
 }
