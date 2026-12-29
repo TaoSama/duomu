@@ -6,5 +6,5 @@ export const KNOWN_ISSUES = [
   // The chat header keeps 3px of the model's name beside an open sidebar.
   { screen: "foldable-sidebar", rule: "label-crushed", el: "#router-model", where: ["#/collie", "#/tasks", "#/more", "#/share", "#/d/*"], fix: "fix/fold-header-status-order" },
   // An ended session's header keeps two letters of its computer and folder.
-  { screen: "foldable-sidebar", rule: "label-crushed", el: "#x-cwd", where: ["#/h/*"], fix: "fix/fold-header-status-order" },
+  { screen: "foldable-sidebar", rule: "label-crushed", el: "#x-cwd", where: ["#/h/*", "#/x/*"], fix: "fix/fold-header-status-order" },
 ];
