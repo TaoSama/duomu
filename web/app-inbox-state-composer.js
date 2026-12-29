@@ -137,6 +137,7 @@ duomuApp.register(function* (shared) {
   const inboxTopicDrafts = new Map();
   function switchInboxTopic(threadID) {
     if (threadID === inboxTopicContext) return;
+    if (typeof shared.clearEmptyInboxDraft === "function") (0, shared.clearEmptyInboxDraft)(inboxCur);
     const draft = inboxDraft?.loading ? (inboxDraft.text ? { ...inboxDraft, loading: false } : null) : inboxDraft;
     const mentions = inboxCur ? globalThis.duomuInboxMention?.snapshot?.(inboxCur) || null : null;
     if (mentions) {

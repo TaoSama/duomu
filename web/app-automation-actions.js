@@ -186,6 +186,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (b.dataset.convMode) {
+      if (typeof shared.clearEmptyInboxDraft === "function") (0, shared.clearEmptyInboxDraft)();
       shared.inboxModePicked = true;
       shared.inboxMode = b.dataset.convMode;
       (0, shared.drawAuto)(shared.autoData.inbox);
