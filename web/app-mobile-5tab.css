@@ -274,11 +274,15 @@
     background: var(--scrim);
   }
 
-  body.mob-5tab.show-main.mob-drawer-open .side {
+  /* Closed, it has no box and cannot be seen, tapped, focused or read out. The
+     parts inside keep the size they have when open, so opening only has to
+     paint: do not give anything in the drawer another size while it is open. */
+  body.mob-5tab.show-main .side {
+    --drawer-w: min(86vw, 312px);
     display: flex;
     position: fixed;
     inset: var(--update-bar-h, 0px) auto 0 0;
-    width: min(86vw, 312px);
+    width: var(--drawer-w);
     max-width: 100vw;
     height: calc(var(--vh, 100dvh) - var(--update-bar-h, 0px));
     z-index: 60;
@@ -290,60 +294,73 @@
     background: var(--bg-2);
   }
 
-  body.mob-5tab.has-update.show-main.mob-drawer-open .side {
+  body.mob-5tab.show-main .side > :is(.side-head, .side-nav, .side-scroll) {
+    width: calc(var(--drawer-w) - var(--bw) - env(safe-area-inset-left));
+  }
+  body.mob-5tab.show-main:not(.mob-drawer-open) .side {
+    width: 0;
+    padding-inline: 0;
+    border-width: 0;
+    overflow: hidden;
+    z-index: -1;
+    opacity: 0;
+    content-visibility: hidden;
+  }
+
+  body.mob-5tab.has-update.show-main .side {
     padding-top: 0;
   }
 
-  body.mob-5tab.show-main.mob-drawer-open #mob-drawer-close {
+  body.mob-5tab.show-main #mob-drawer-close {
     display: inline-grid;
   }
 
   /* Inside the Chat session drawer, keep focus on sessions + Duomu + quickview + launcher;
      Automation & footer live in Tabs 4 & 5. Full #/ route keeps full sidebar intact. */
-  body.mob-5tab.show-main.mob-drawer-open .side #nav-auto,
-  body.mob-5tab.show-main.mob-drawer-open .side .side-foot {
+  body.mob-5tab.show-main .side #nav-auto,
+  body.mob-5tab.show-main .side .side-foot {
     display: none;
   }
 
-  body.mob-5tab.show-main.mob-drawer-open .side .side-scroll {
+  body.mob-5tab.show-main .side .side-scroll {
     padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
 
   /* Compact spacing and 32px visible buttons with outer transparent 44px touch
      hit areas inside the phone drawer only (standalone #/ list stays untouched). */
-  body.mob-5tab.show-main.mob-drawer-open .side-head {
+  body.mob-5tab.show-main .side-head {
     padding-inline: 14px 12px;
   }
-  body.mob-5tab.show-main.mob-drawer-open .side-head-actions {
+  body.mob-5tab.show-main .side-head-actions {
     gap: 4px;
   }
-  body.mob-5tab.show-main.mob-drawer-open .side-head .icon-btn,
-  body.mob-5tab.show-main.mob-drawer-open .side-search-row > .icon-btn {
+  body.mob-5tab.show-main .side-head .icon-btn,
+  body.mob-5tab.show-main .side-search-row > .icon-btn {
     position: relative;
     width: 32px;
     height: 32px;
     border-radius: calc(8px * var(--round));
   }
-  body.mob-5tab.show-main.mob-drawer-open .side-head .icon-btn::after,
-  body.mob-5tab.show-main.mob-drawer-open .side-search-row > .icon-btn::after {
+  body.mob-5tab.show-main .side-head .icon-btn::after,
+  body.mob-5tab.show-main .side-search-row > .icon-btn::after {
     content: "";
     position: absolute;
     inset: -6px -1px;
   }
-  body.mob-5tab.show-main.mob-drawer-open .side-search-row {
+  body.mob-5tab.show-main .side-search-row {
     gap: 4px;
   }
-  body.mob-5tab.show-main.mob-drawer-open .side-search-clear {
+  body.mob-5tab.show-main .side-search-clear {
     position: relative;
     width: 28px;
     height: 28px;
   }
-  body.mob-5tab.show-main.mob-drawer-open .side-search-clear::after {
+  body.mob-5tab.show-main .side-search-clear::after {
     content: "";
     position: absolute;
     inset: -8px -4px;
   }
-  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) {
+  body.mob-5tab.show-main :is(.side-views, .side-chips) {
     position: relative;
     height: 44px;
     padding: 8px 2px;
@@ -351,45 +368,45 @@
     border-radius: calc(14px * var(--round));
     background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
   }
-  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips)::before,
-  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips)::after {
+  body.mob-5tab.show-main :is(.side-views, .side-chips)::before,
+  body.mob-5tab.show-main :is(.side-views, .side-chips)::after {
     margin-block: -2px;
   }
-  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) button {
+  body.mob-5tab.show-main :is(.side-views, .side-chips) button {
     position: relative;
   }
-  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) button::after {
+  body.mob-5tab.show-main :is(.side-views, .side-chips) button::after {
     content: "";
     position: absolute;
     inset: -8px 0;
   }
-  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group {
+  body.mob-5tab.show-main #side-groups > .group {
     margin-top: 0;
   }
-  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group:first-child {
+  body.mob-5tab.show-main #side-groups > .group:first-child {
     margin-top: 2px;
   }
-  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group[open] + .group {
+  body.mob-5tab.show-main #side-groups > .group[open] + .group {
     margin-top: 6px;
   }
-  body.mob-5tab.show-main.mob-drawer-open .group.has-projects > .group.proj {
+  body.mob-5tab.show-main .group.has-projects > .group.proj {
     margin-top: 0;
   }
-  body.mob-5tab.show-main.mob-drawer-open .group.proj > summary {
+  body.mob-5tab.show-main .group.proj > summary {
     min-height: 44px;
   }
-  body.mob-5tab.show-main.mob-drawer-open .proj-acts {
+  body.mob-5tab.show-main .proj-acts {
     gap: 2px;
     --pa-slot: 32px;
     --pa-btn: 32px;
   }
-  body.mob-5tab.show-main.mob-drawer-open .proj-act-btn {
+  body.mob-5tab.show-main .proj-act-btn {
     position: relative;
     width: 32px;
     height: 32px;
     border-radius: calc(8px * var(--round));
   }
-  body.mob-5tab.show-main.mob-drawer-open .proj-act-btn::after {
+  body.mob-5tab.show-main .proj-act-btn::after {
     content: "";
     position: absolute;
     inset: -6px -6px;

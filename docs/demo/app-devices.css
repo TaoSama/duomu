@@ -135,10 +135,10 @@
   .side-foot .icon-btn::after { content: ""; position: absolute; inset: -6px -4px; }
 }
 @media (max-width: 599.98px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse), (min-width: 1000.02px) and (pointer: coarse) {
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) { height: 44px; }
+  :where(body:not(.mob-5tab.show-main)) :is(.side-views, .side-chips) { height: 44px; }
   /* the strip buttons sit inside the strip's 2px inset; their touch area reaches its full height */
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { position: relative; }
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button::before { content: ""; position: absolute; inset: -2px 0; }
+  :where(body:not(.mob-5tab.show-main)) :is(.side-views, .side-chips) button { position: relative; }
+  :where(body:not(.mob-5tab.show-main)) :is(.side-views, .side-chips) button::before { content: ""; position: absolute; inset: -2px 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   /* Snackbars sit at the bottom, inset 16px from the edges, clear of safe area and composer. */

@@ -162,7 +162,7 @@ test("conversation rails work on desktop, mobile, dark mode, and both session vi
     await page.evaluate(() => {
       window.__railStableDots = [...document.querySelectorAll("#pane-rail .tr-dot")];
       const users = [...document.querySelectorAll("#thread .msg.user")], user = users.at(-1);
-      let sib = user?.nextElementSibling, assistant = null;
+      let sib = (user?.closest(".ext-msg-wrap") || user)?.nextElementSibling, assistant = null;
       while (sib) {
         if ((sib.classList.contains("msg") && sib.classList.contains("user")) || sib.querySelector(".msg.user")) break;
         assistant = (sib.classList.contains("assistant") ? sib : sib.querySelector(".msg.assistant")) || assistant;

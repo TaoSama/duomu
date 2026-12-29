@@ -180,11 +180,16 @@ func TestWxbImageCancellationBounded(t *testing.T) {
 	for _, phase := range []string{"download", "send"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newWxbImageFixture(t)
-			ctx, cancel := context.WithTimeoutCause(context.Background(), 15*time.Millisecond, errors.New("synthetic deadline"))
-			defer cancel()
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
 			o := f.opts
-			// Go dependencies end with their context; the deadline is what bounds them.
-			wait := func(ctx context.Context) error { <-ctx.Done(); return context.Cause(ctx) }
+			// Go dependencies end with their context. End it once the phase under
+			// test is reached, however long the earlier steps took.
+			wait := func(ctx context.Context) error {
+				cancel(errors.New("synthetic deadline"))
+				<-ctx.Done()
+				return context.Cause(ctx)
+			}
 			if phase == "download" {
 				o.getImageBytes = func(ctx context.Context, _ ImageAttachment) ([]byte, error) { return nil, wait(ctx) }
 			} else {

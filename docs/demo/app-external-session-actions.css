@@ -6,7 +6,7 @@
 :is(#thread, #x-thread) .ext-msg-wrap.is-user .msg-acts .t { margin: 0 6px 0 0; }
 :is(#thread, #x-thread) .ext-msg-wrap:is(:hover, :focus-within, .acts-show) .msg-acts,
 :is(#thread, #x-thread) .ext-msg-wrap .msg.show-time ~ .msg-acts,
-:is(#thread, #x-thread) .ext-msg-wrap .msg-acts:has(.re-to-main.done) { opacity: 1; pointer-events: auto; }
+:is(#thread, #x-thread) .ext-msg-wrap .msg-acts:has(.re-to-main.done) { --acts-icon: block; opacity: 1; pointer-events: auto; }
 :is(#thread, #x-thread) .msg-acts button { position: relative; }
 .msg-acts .re-to-main.done { color: var(--ok); }
 .msg-acts .re-dest {
@@ -24,11 +24,11 @@
 }
 @media (hover: none) {
   :is(#thread, #x-thread) .ext-msg-wrap:not(.is-user) .msg-acts {
-    display: flex; opacity: 1; pointer-events: auto;
+    --acts-icon: block; display: flex; opacity: 1; pointer-events: auto;
   }
   :is(#thread, #x-thread) .ext-msg-wrap.is-user .msg.show-time ~ .msg-acts,
   :is(#thread, #x-thread) .ext-msg-wrap.is-user .msg-acts:has(.re-to-main.done) {
-    display: flex; opacity: 1; pointer-events: auto;
+    --acts-icon: block; display: flex; opacity: 1; pointer-events: auto;
   }
   .msg-acts .re-to-main:not(.done) {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
