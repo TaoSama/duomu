@@ -706,6 +706,13 @@ func (in *kbIngest) reingestOneFailed(ctx context.Context, rawID string, req kbR
 	}
 	defer tx.Rollback()
 
+	// A split may have changed the owner since it was checked above.
+	if objectID, err = kbCurrentObjectID(tx, rawObjectID); err != nil {
+		if isKBReingestContextErr(ctx, err) {
+			return kbReingestItemResult{EventID: id, Status: "not_processed", Reason: kbReingestAbortReason(ctx.Err())}
+		}
+		return kbReingestItemResult{EventID: id, Status: "failed", Reason: "检查目标档案归属失败"}
+	}
 	// Nothing is added to an archive that is hidden now. The row stays failed,
 	// so that it can be replayed once the archive is back.
 	if hidden, err := kbArchiveHidden(tx, objectID); err != nil {
