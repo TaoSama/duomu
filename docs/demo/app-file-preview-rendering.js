@@ -384,7 +384,7 @@ duomuApp.register(function* (shared) {
     wrap.append(" · ", inline);
     pathEl.append(wrap);
   }
-  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", copyKey = "", downloadable = false, wideHref = "", wideTitle = globalThis.DuomuI18n?.t("reader.openWide") ?? "宽屏阅读", wrapable = false, diffAvailable = false, diffOn = false, diffDirty = false } = {}) {
+  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", copyKey = "", downloadable = false, wideHref = "", wideTitle = globalThis.DuomuI18n?.t("reader.openWide") ?? "宽屏阅读", wideKey = wideTitle === (globalThis.DuomuI18n?.t("reader.openWide") ?? "宽屏阅读") ? "reader.openWide" : "", wrapable = false, diffAvailable = false, diffOn = false, diffDirty = false } = {}) {
     const lEl = (0, shared.$)("#" + prefix + "-lang"), cWrap = (0, shared.$)("#" + prefix + "-copy-wrap"), cBtn = (0, shared.$)("#" + prefix + "-copy");
     const dlBtn = (0, shared.$)("#" + prefix + "-dl"), wideBtn = prefix === "fv" ? (0, shared.$)("#fv-wide") : null;
     const diffBtn = (0, shared.$)("#" + prefix + "-diff");
@@ -422,8 +422,25 @@ duomuApp.register(function* (shared) {
       wideBtn.hidden = !wideHref;
       if (wideHref) {
         wideBtn.href = wideHref;
-        if (wideBtn.dataset) wideBtn.dataset.tip = wideTitle;
-        else wideBtn.setAttribute?.("data-tip", wideTitle);
+        if (wideBtn.dataset) {
+          wideBtn.dataset.tip = wideTitle;
+          if (wideKey) {
+            wideBtn.dataset.i18nTip = wideKey;
+            wideBtn.dataset.i18nAria = wideKey;
+          } else {
+            delete wideBtn.dataset.i18nTip;
+            delete wideBtn.dataset.i18nAria;
+          }
+        } else {
+          wideBtn.setAttribute?.("data-tip", wideTitle);
+          if (wideKey) {
+            wideBtn.setAttribute?.("data-i18n-tip", wideKey);
+            wideBtn.setAttribute?.("data-i18n-aria", wideKey);
+          } else {
+            wideBtn.removeAttribute?.("data-i18n-tip");
+            wideBtn.removeAttribute?.("data-i18n-aria");
+          }
+        }
         wideBtn.removeAttribute?.("title");
         wideBtn.setAttribute("aria-label", wideTitle);
       }
@@ -1038,7 +1055,7 @@ duomuApp.register(function* (shared) {
       const src = blob
         ? (fileUrl = URL.createObjectURL(media === "pdf" ? new Blob([blob], { type: "application/pdf" }) : blob))
         : inlineURL;
-      syncFileBar("fv", { langLabel: media.toUpperCase(), downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle });
+      syncFileBar("fv", { langLabel: media.toUpperCase(), downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle, wideKey: "reader.openInBrowser" });
       if (media === "video") renderVideoFile(body, src, { name: displayName, poster, ...(blob ? { fallbackURL: inlineURL } : {}) });
       else if (media === "audio") renderAudioFile(body, src, { name: displayName, duration, transcript });
       else renderPDFFile(body, src, { name: displayName, openURL: inlineURL });
@@ -1132,7 +1149,7 @@ duomuApp.register(function* (shared) {
     if (renderInboxMedia(category, ct, blob)) return;
     if (category === "image" || ct.startsWith("image/")) {
       fileUrl = URL.createObjectURL(blob);
-      syncFileBar("fv", { downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle });
+      syncFileBar("fv", { downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle, wideKey: "reader.openInBrowser" });
       (0, shared.showFileImage)(fileUrl, displayName, ct === "image/svg+xml");
       return;
     }
@@ -1177,7 +1194,7 @@ duomuApp.register(function* (shared) {
       if (!pr) throw new Error(globalThis.DuomuI18n?.t("reader.prCantRead") ?? "暂时无法读取此 PR");
       (0, shared.$)("#fv-name").textContent = pr.title || "GitHub PR";
       (0, shared.$)("#fv-path").textContent = `${pr.repository} #${pr.number}`;
-      syncFileBar("fv", { langLabel: "PR", wideHref: pr.url, wideTitle: globalThis.DuomuI18n?.t("reader.openOnGitHub") ?? "在 GitHub 上打开" });
+      syncFileBar("fv", { langLabel: "PR", wideHref: pr.url, wideTitle: globalThis.DuomuI18n?.t("reader.openOnGitHub") ?? "在 GitHub 上打开", wideKey: "reader.openOnGitHub" });
       if (pr.status === "unavailable") {
         body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.prUnavailable") ?? "暂时无法读取此 PR。可在 GitHub 上打开，或返回交付重新绑定。"}</p>`;
         return;
@@ -1406,7 +1423,7 @@ duomuApp.register(function* (shared) {
       const cur = fvCur, { text, version } = await (0, shared.readQuoteFile)(f);
       if (seq !== fileSeq) return;
       (0, shared.initQuoteFile)(cur, f, body, text, version, "fv");
-      syncFileBar("fv", { langLabel: "HTML", downloadable: canDl, wideHref: wHref, wideTitle: globalThis.DuomuI18n?.t("reader.openInBrowser") ?? "在浏览器中打开" });
+      syncFileBar("fv", { langLabel: "HTML", downloadable: canDl, wideHref: wHref, wideTitle: globalThis.DuomuI18n?.t("reader.openInBrowser") ?? "在浏览器中打开", wideKey: "reader.openInBrowser" });
       renderHTMLFile(body, text, cur, f.previewURL);
       (0, shared.drawFeedback)();
       return;
@@ -1428,7 +1445,7 @@ duomuApp.register(function* (shared) {
         f.kind === "pdf" ? new Blob([f.blob], { type: "application/pdf" }) : f.blob,
       ));
       const langLabel = f.kind === "video" ? "VIDEO" : f.kind === "audio" ? "AUDIO" : "PDF";
-      syncFileBar("fv", { langLabel, downloadable: canDl, wideHref: f.mediaURL || "", wideTitle: openBrowserTitle });
+      syncFileBar("fv", { langLabel, downloadable: canDl, wideHref: f.mediaURL || "", wideTitle: openBrowserTitle, wideKey: "reader.openInBrowser" });
       if (f.kind === "video") renderVideoFile(body, src, { name: baseFileName(path), fallbackURL: f.mediaURL || "" });
       else if (f.kind === "audio") renderAudioFile(body, src, { name: baseFileName(path) });
       else renderPDFFile(body, src, { name: baseFileName(path), openURL: f.mediaURL || "" });

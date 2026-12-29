@@ -69,7 +69,7 @@ duomuApp.register(function* (shared) {
       (0, shared.$)("#fv-path").textContent = subtitle;
       // The browser link sits in the header, as for HTML files and PRs.
       const urls = (tab || shareMeta) && window.duomuLarkCore.resolveShareURLs(tab?.response, tab?.shareMeta || shareMeta);
-      (0, shared.syncFileBar)("fv", { wideHref: urls?.browser || "", wideTitle: shared.tx("reader.openInBrowser", "在浏览器中打开") });
+      (0, shared.syncFileBar)("fv", { wideHref: urls?.browser || "", wideTitle: shared.tx("reader.openInBrowser", "在浏览器中打开"), wideKey: "reader.openInBrowser" });
       shared.quoteSelection.clear();
       shared.fvCur = tab?.response && quoteSource(tab, body, title);
       (0, shared.drawFeedback)();

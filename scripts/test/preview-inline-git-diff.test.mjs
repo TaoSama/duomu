@@ -652,6 +652,30 @@ test("C27-15: viewing Diff then switching to inbox file or syncFileBar without c
   assert.match(src, /langLabel:\s*"Diff",\s*copyable:\s*!!patch,[^\n]*copyKey:\s*"reader\.copyDiff"/);
 });
 
+test("syncFileBar updates #fv-wide i18n keys for Feishu/browser, GitHub PR, default wide reader, and custom labels", () => {
+  const { bindings, elements } = loadRendering({ i18n: loadI18n("zh") });
+  const wideBtn = elements.get("#fv-wide");
+
+  bindings.syncFileBar("fv", { wideHref: "https://team.feishu.cn/docx/D1", wideTitle: "在浏览器中打开", wideKey: "reader.openInBrowser" });
+  assert.equal(wideBtn.dataset.tip, "在浏览器中打开");
+  assert.equal(wideBtn.dataset.i18nTip, "reader.openInBrowser");
+  assert.equal(wideBtn.dataset.i18nAria, "reader.openInBrowser");
+
+  bindings.syncFileBar("fv", { wideHref: "https://github.com/org/repo/pull/1", wideTitle: "在 GitHub 上打开", wideKey: "reader.openOnGitHub" });
+  assert.equal(wideBtn.dataset.i18nTip, "reader.openOnGitHub");
+  assert.equal(wideBtn.dataset.i18nAria, "reader.openOnGitHub");
+
+  bindings.syncFileBar("fv", { wideHref: "#/file?path=README.md" });
+  assert.equal(wideBtn.dataset.tip, "宽屏阅读");
+  assert.equal(wideBtn.dataset.i18nTip, "reader.openWide");
+  assert.equal(wideBtn.dataset.i18nAria, "reader.openWide");
+
+  bindings.syncFileBar("fv", { wideHref: "https://example.com", wideTitle: "自定义打开" });
+  assert.equal(wideBtn.dataset.tip, "自定义打开");
+  assert.equal(wideBtn.dataset.i18nTip, undefined);
+  assert.equal(wideBtn.dataset.i18nAria, undefined);
+});
+
 test("C27-16: language switch skips hidden preview surface (preserving quote selection) and wide &diff=1 restores scroll", async () => {
   const i18n = loadI18n("zh");
   const restored = [];

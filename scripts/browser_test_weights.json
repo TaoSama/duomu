@@ -31,6 +31,7 @@
 "preview-inline-git-diff-browser.test.mjs": 20,
 "project-menu-launch-browser.test.mjs": 5,
 "project-scope-browser.test.mjs": 29,
+"query-rail-tooltip-browser.test.mjs": 6,
 "router-failover-banner-browser.test.mjs": 50,
 "side-message-toolbar-browser.test.mjs": 45,
 "top-status-alert-banner-browser.test.mjs": 19,
