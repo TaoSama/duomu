@@ -48,8 +48,8 @@
 }
 
 /* Single-column touch targets, outer spacing, and wrapping-safe metadata defaults
-   for foldable unfolded / portrait tablet / wide mobile (560px–760px). */
-@media (max-width: 599.98px), (max-width: 760px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
+   for narrow / portrait phones (<= 599.98px) and short coarse landscape. */
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .d-head {
     min-height: 56px;
     padding-block: 6px;
