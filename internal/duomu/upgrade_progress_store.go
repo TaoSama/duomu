@@ -167,8 +167,9 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 	if loaded == nil {
 		return false, nil
 	}
-	// P2-1: Discard stale persisted waves (e.g. replicated to a standby days ago).
-	if !loaded.UpdatedAt.IsZero() && now.Sub(loaded.UpdatedAt) >= upgradeWaveGapTTL {
+	// P2-1: Discard stale persisted waves exceeding the hard max duration
+	// (e.g. replicated to a standby days ago).
+	if !loaded.StartedAt.IsZero() && !now.Before(loaded.StartedAt.Add(upgradeWaveMaxTTL)) {
 		savePersistedUpgradeState(db, nil)
 		return false, nil
 	}
@@ -222,6 +223,9 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 		}
 	}
 
+	if changed {
+		loaded.UpdatedAt = now
+	}
 	// Delegate restarting/timeout/TTL reconciliation to the single shared pass.
 	recChanged, clearWave, recTimers := reconcileWaveLocked(loaded, live, now)
 	if clearWave {
@@ -230,7 +234,6 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 	}
 	s.upgrade.wave = loaded
 	if changed || recChanged {
-		loaded.UpdatedAt = now
 		savePersistedUpgradeState(db, loaded)
 		return true, recTimers
 	}

@@ -56,13 +56,43 @@ func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
 	if needNewWave {
 		s.upgrade.wave = initWaveLocked(live, targetTag, machineID, now)
 	} else {
-		// P2-2: If targetTag changes mid-wave, keep existing in-flight/done items'
-		// own TargetVersion while updating wave.TargetVersion and newly queued items.
+		// P2-1 / P2-2: If targetTag bumps higher mid-wave, reset done/up_to_date
+		// online working machines below the new target back to waiting so Done
+		// never regresses; keep in-flight downloading/restarting items' own target.
 		if targetTag != "" && s.upgrade.wave.TargetVersion != targetTag {
 			prevTarget := s.upgrade.wave.TargetVersion
+			bumpingUp := prevTarget != "" && outdated(prevTarget, targetTag)
+			byID := make(map[string]upgradeLiveMachine, len(live))
+			for _, m := range live {
+				byID[m.id] = m
+			}
 			s.upgrade.wave.TargetVersion = targetTag
 			for i := range s.upgrade.wave.Items {
 				it := &s.upgrade.wave.Items[i]
+				m, ok := byID[it.ID]
+				if !it.Standby && (bumpingUp || prevTarget == "") {
+					ver := it.Version
+					if ok && m.version != "" {
+						ver = m.version
+					}
+					if ok && m.online && ver != "" && outdated(ver, targetTag) {
+						switch it.Status {
+						case upgradeStatusDone, upgradeStatusUpToDate, upgradeStatusUnknown:
+							it.Status = upgradeStatusWaiting
+							it.FromVersion = ver
+							it.Version = ver
+							it.TargetVersion = targetTag
+							it.Error = ""
+							it.ErrorCode = ""
+							it.Deadline = time.Time{}
+							it.UpdatedAt = now
+							continue
+						case upgradeStatusWaiting:
+							it.TargetVersion = targetTag
+							continue
+						}
+					}
+				}
 				if (it.Status == upgradeStatusDownloading || it.Status == upgradeStatusRestarting || it.Status == upgradeStatusDone) &&
 					it.TargetVersion == "" && prevTarget != "" {
 					it.TargetVersion = prevTarget
@@ -109,12 +139,17 @@ func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
 		it.UpdatedAt = now
 	}
 	s.upgrade.wave.UpdatedAt = now
+	maxDeadline := s.upgrade.wave.StartedAt.Add(upgradeWaveMaxTTL)
 	savePersistedUpgradeState(db, s.upgrade.wave)
 	s.upgrade.mu.Unlock()
 
 	s.cancelUpgradeTimer(machineID)
 	s.cancelUpgradeTimer("__wave_gap__")
-	s.scheduleUpgradeTimers(now, append(loadTimers, recTimers...))
+	timers := append(loadTimers, recTimers...)
+	if !maxDeadline.IsZero() {
+		timers = append(timers, upgradeTimerReq{key: "__wave_max__", deadline: maxDeadline})
+	}
+	s.scheduleUpgradeTimers(now, timers)
 	s.notifyUpgradeChanged()
 }
 
@@ -314,6 +349,10 @@ func (s *Server) onMachineUpgradeReconcile(machineID string) {
 	}
 	s.upgrade.mu.Unlock()
 
+	if clear {
+		s.cancelUpgradeTimer("__wave_gap__")
+		s.cancelUpgradeTimer("__wave_max__")
+	}
 	if cancelDone {
 		s.cancelUpgradeTimer(machineID)
 	}
@@ -371,6 +410,7 @@ func (s *Server) dismissUpgradeProgress(w http.ResponseWriter, r *http.Request) 
 	s.upgrade.mu.Unlock()
 
 	s.cancelUpgradeTimer("__wave_gap__")
+	s.cancelUpgradeTimer("__wave_max__")
 	s.notifyUpgradeChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

@@ -26,7 +26,7 @@ duomuApp.register(function* (shared) {
   const POLL_INTERVAL_MS = 1500;
   const RECENT_DONE_PILL_MS = 30 * 1000;
   const DISPATCH_OWNER_KEY = "duomu.upgradeDispatch.v1";
-  const DISPATCH_OWNER_TTL_MS = 20 * 60 * 1000;
+  const DISPATCH_OWNER_TTL_MS = 30 * 60 * 1000;
   const MODEL = () => globalThis.duomuConnState;
   const t = (key, vars, fb) => globalThis.DuomuI18n?.t(key, vars, fb) ?? fb ?? key;
   const esc = (v) => (0, shared.esc)(v);

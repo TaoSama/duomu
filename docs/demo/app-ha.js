@@ -651,7 +651,7 @@ duomuApp.register(function* (shared) {
       let warmRow = "";
       if (warm) {
         const wRi = shared.isFleetRolloutActive?.() ? shared.getActiveRolloutItem?.(warm.id) : null;
-        const wUpd = Boolean(wRi && wRi.status !== "up_to_date");
+        const wUpd = Boolean(wRi && wRi.status !== "up_to_date" && wRi.status !== "skipped");
         const wDot = wUpd
           ? (wRi.status === "failed" ? "bad" : wRi.status === "done" ? "online" : (shared.connDotClass?.(wRi.status, "online") || "online"))
           : (isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online");

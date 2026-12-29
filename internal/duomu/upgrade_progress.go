@@ -23,9 +23,20 @@ const (
 	upgradeErrHubRestarted     = "hub_restarted"
 	upgradeErrOffline          = "offline"
 
-	// Open-wave gap TTL exceeds deploy scripts' 10-minute Router-idle wait so
-	// sequential per-machine upgrades stay continuously in "upgrading n/total".
-	upgradeWaveGapTTL      = 20 * time.Minute
+	// Wave lifecycle bounds (single unified termination rule):
+	// 1. upgradeWaveMaxTTL: fixed hard cap from wave.StartedAt (immutable; no
+	//    event ever refreshes StartedAt). Tonight's real 7-node sequential wave
+	//    took ~8m, so 30m gives >3x headroom while guaranteeing even unreachable
+	//    standbys or repeated events eventually terminate.
+	// 2. upgradeWaveGapTTL: idle-gap timeout between sequential machines when no
+	//    working machine is downloading or restarting (hasActive=false). Slow
+	//    downloads (6m cap) and restarts (90s cap) keep hasActive=true so this
+	//    clock does not tick during active work. Tonight's real rhythm had ~1m
+	//    inter-machine gaps and ~1.5m max Router queue-drain wait, so 3m gives
+	//    2-3x headroom while returning abandoned waves to normal "Update all".
+	// 3. upgradeWaveIdleTTL: settled (all-done / failed) display TTL.
+	upgradeWaveMaxTTL      = 30 * time.Minute
+	upgradeWaveGapTTL      = 3 * time.Minute
 	upgradeWaveIdleTTL     = 15 * time.Minute
 	upgradeDownloadTimeout = 6 * time.Minute
 	upgradeProgressKVKey   = "fleet_upgrade_progress"
@@ -76,6 +87,7 @@ type persistedUpgradeState struct {
 	TargetVersion string               `json:"target_version,omitempty"`
 	StartedAt     time.Time            `json:"started_at,omitempty"`
 	UpdatedAt     time.Time            `json:"updated_at,omitempty"`
+	CompletedAt   time.Time            `json:"completed_at,omitempty"`
 	Items         []MachineUpgradeItem `json:"items,omitempty"`
 }
 
@@ -208,12 +220,24 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 	if wave == nil || len(wave.Items) == 0 {
 		return false, false, nil
 	}
+	// Rule 1: Fixed hard max duration from StartedAt (immutable; nothing refreshes it).
+	if !wave.StartedAt.IsZero() {
+		maxExp := wave.StartedAt.Add(upgradeWaveMaxTTL)
+		if !now.Before(maxExp) {
+			return true, true, nil
+		}
+		timers = append(timers, upgradeTimerReq{key: "__wave_max__", deadline: maxExp})
+	}
+
 	byID := make(map[string]upgradeLiveMachine, len(live))
 	for _, m := range live {
 		byID[m.id] = m
 	}
 	waveTarget := strings.TrimSpace(wave.TargetVersion)
+	waveCompleted := !wave.CompletedAt.IsZero()
+	var workChanged bool
 	var hasActive, hasWaiting, hasFailed bool
+	var doneCount int
 
 	for i := range wave.Items {
 		it := &wave.Items[i]
@@ -231,22 +255,35 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 		}
 		target := itemTargetVersion(it, waveTarget)
 
-		// P2-4: A machine that was temporarily reconnecting at wave start and
-		// comes back online on an outdated version joins as waiting.
+		// Previously offline (skipped) machine reconnecting on an outdated version:
+		// - While the wave is still open, promote to waiting (R1 P2-4).
+		// - Once the wave is completed (Rule 2), NEVER reopen into "upgrading":
+		//   clear the finished wave so UI returns to normal "update available".
 		if it.Status == upgradeStatusSkipped && ok && m.online && target != "" && m.version != "" && outdated(m.version, target) {
-			it.Status = upgradeStatusWaiting
-			if it.FromVersion == "" {
-				it.FromVersion = m.version
+			if waveCompleted {
+				if !it.Standby {
+					return true, true, nil
+				}
+			} else {
+				it.Status = upgradeStatusWaiting
+				if it.FromVersion == "" {
+					it.FromVersion = m.version
+				}
+				if it.TargetVersion == "" {
+					it.TargetVersion = target
+				}
+				it.UpdatedAt = now
+				changed = true
+				if !it.Standby {
+					workChanged = true
+				}
 			}
-			if it.TargetVersion == "" {
-				it.TargetVersion = target
-			}
-			it.UpdatedAt = now
-			changed = true
 		}
 
-		// Warm standby goes briefly unreachable during its upgrade -> show restarting.
-		if it.Standby && it.Status == upgradeStatusWaiting && ok && !m.online {
+		// Warm standby goes briefly unreachable during an open wave -> show restarting
+		// ONCE (never refreshes wave.UpdatedAt; on timeout settles to skipped so it
+		// cannot loop back to waiting -> restarting).
+		if !waveCompleted && it.Standby && it.Status == upgradeStatusWaiting && ok && !m.online {
 			it.Status = upgradeStatusRestarting
 			it.Deadline = now.Add(nodeUpgradeGrace)
 			it.UpdatedAt = now
@@ -260,12 +297,24 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 		if canConfirm {
 			switch it.Status {
 			case upgradeStatusWaiting, upgradeStatusDownloading, upgradeStatusRestarting, upgradeStatusFailed:
-				it.Status = upgradeStatusDone
+				// P2-1: If an in-flight machine finished an older target while the wave
+				// already moved to a higher target, re-queue it to waiting without
+				// counting it as done toward the newer target.
+				if !it.Standby && waveTarget != "" && outdated(m.version, waveTarget) {
+					it.Status = upgradeStatusWaiting
+					it.FromVersion = m.version
+					it.TargetVersion = waveTarget
+				} else {
+					it.Status = upgradeStatusDone
+				}
 				it.Error = ""
 				it.ErrorCode = ""
 				it.Deadline = time.Time{}
 				it.UpdatedAt = now
 				changed = true
+				if !it.Standby {
+					workChanged = true
+				}
 			case upgradeStatusSkipped, upgradeStatusUnknown:
 				it.Status = upgradeStatusUpToDate
 				it.UpdatedAt = now
@@ -283,17 +332,20 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 			it.Deadline = time.Time{}
 			it.UpdatedAt = now
 			changed = true
+			workChanged = true
 		}
 
 		// Deadline expiry for restarting items (45s Hub / 90s Node/Standby).
 		if it.Status == upgradeStatusRestarting && !it.Deadline.IsZero() {
 			if !now.Before(it.Deadline) {
 				if it.Standby {
-					it.Status = upgradeStatusWaiting
+					// Settle standby to skipped (offline) so it never loops waiting <-> restarting.
+					it.Status = upgradeStatusSkipped
 				} else {
 					it.Status = upgradeStatusFailed
 					it.ErrorCode = upgradeErrTimeout
 					it.Error = "等待重启超时"
+					workChanged = true
 				}
 				it.Deadline = time.Time{}
 				it.UpdatedAt = now
@@ -313,6 +365,9 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 				it.Deadline = time.Time{}
 				it.UpdatedAt = now
 				changed = true
+				if !it.Standby {
+					workChanged = true
+				}
 			} else {
 				timers = append(timers, upgradeTimerReq{key: it.ID, deadline: dl})
 			}
@@ -326,15 +381,40 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 				hasWaiting = true
 			case upgradeStatusFailed:
 				hasFailed = true
+			case upgradeStatusDone:
+				doneCount++
 			}
 		}
 	}
 
-	if changed {
+	if workChanged {
 		wave.UpdatedAt = now
 	}
+
+	// Rule 2: All online working machines + primary Hub reached target -> seal wave
+	// immediately and clear any idle "waiting" label on warm standbys (P2-2).
+	if wave.CompletedAt.IsZero() && !hasActive && !hasWaiting && !hasFailed && doneCount > 0 {
+		wave.CompletedAt = now
+		wave.UpdatedAt = now
+		changed = true
+		for i := range wave.Items {
+			it := &wave.Items[i]
+			if !it.Standby || it.Status != upgradeStatusWaiting {
+				continue
+			}
+			if m, ok := byID[it.ID]; ok && !m.online {
+				it.Status = upgradeStatusSkipped
+			} else {
+				it.Status = upgradeStatusUpToDate
+			}
+			it.UpdatedAt = now
+		}
+	}
+
+	// Rule 3: When no working machine is downloading or restarting, auto-clear
+	// after 3m of no progress during an open gap (or 15m idle once settled).
 	if !hasActive {
-		gapOpen := hasWaiting && !hasFailed
+		gapOpen := wave.CompletedAt.IsZero() && hasWaiting && !hasFailed
 		ttl := upgradeWaveIdleTTL
 		if gapOpen {
 			ttl = upgradeWaveGapTTL
@@ -344,9 +424,7 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 			if !now.Before(exp) {
 				return true, true, nil
 			}
-			if gapOpen {
-				timers = append(timers, upgradeTimerReq{key: "__wave_gap__", deadline: exp})
-			}
+			timers = append(timers, upgradeTimerReq{key: "__wave_gap__", deadline: exp})
 		}
 	}
 	return changed, false, timers
@@ -354,6 +432,9 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 
 func buildUpgradeSnapshotLocked(wave *persistedUpgradeState, now time.Time) *FleetUpgradeSnapshot {
 	if wave == nil || len(wave.Items) == 0 {
+		return nil
+	}
+	if !wave.StartedAt.IsZero() && !now.Before(wave.StartedAt.Add(upgradeWaveMaxTTL)) {
 		return nil
 	}
 	snap := &FleetUpgradeSnapshot{
@@ -398,7 +479,10 @@ func buildUpgradeSnapshotLocked(wave *persistedUpgradeState, now time.Time) *Fle
 	if snap.Total == 0 {
 		return nil
 	}
-	gapOpen := waiting > 0 && snap.Failed == 0 && (wave.UpdatedAt.IsZero() || now.Sub(wave.UpdatedAt) < upgradeWaveGapTTL)
+	gapOpen := wave.CompletedAt.IsZero() && waiting > 0 && snap.Failed == 0 && (wave.UpdatedAt.IsZero() || now.Sub(wave.UpdatedAt) < upgradeWaveGapTTL)
+	if downloading == 0 && restarting == 0 && waiting > 0 && snap.Failed == 0 && !gapOpen {
+		return nil
+	}
 	snap.Running = downloading > 0 || restarting > 0 || gapOpen
 	snap.BetweenSteps = gapOpen && downloading == 0 && restarting == 0
 	snap.AllDone = !snap.Running && snap.Failed == 0 && snap.Done == snap.Total && waiting == 0
