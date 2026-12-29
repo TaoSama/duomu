@@ -541,7 +541,7 @@ async function openFixtureInbox(t, engine, { width, height, theme, lang, touch }
   });
   await page.goto("http://collie-test.local/#/auto/inbox");
   await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
-  await page.locator('[data-msg-id="msg-post-at-card"] .lk-read-card-button').waitFor();
+  await page.locator('[data-msg-id="msg-post-at-card"] a.im-link-card').waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   return { page, errors };
@@ -549,9 +549,8 @@ async function openFixtureInbox(t, engine, { width, height, theme, lang, touch }
 
 for (const engine of ENGINES) {
   for (const cfg of CASES) {
-    test(`[${engine}] ${cfg.name}: zero inline 阅读正文 pills, clicking doc links opens reader with Feishu entry, card buttons & modifiers stay native`, async (t) => {
+    test(`[${engine}] ${cfg.name}: zero read-body pills or card book buttons, clicking doc links & cards opens reader, ext icon & buttons stay native`, async (t) => {
       const { page, errors } = await openFixtureInbox(t, engine, cfg);
-      const expectedLabel = cfg.lang === "en" ? "Read" : "阅读正文";
 
       if (evidence && engine === "chromium") {
         await mkdir(evidence, { recursive: true });
@@ -560,15 +559,6 @@ for (const engine of ENGINES) {
       }
 
       const inspect = await page.evaluate(() => {
-        const readMsg = (id) => {
-          const el = document.querySelector(`[data-msg-id="${id}"]`);
-          const inlineBtns = [...el.querySelectorAll(".lk-read-inline")].length;
-          const cardBtns = [...el.querySelectorAll(".lk-read-card-button")].map((b) => ({
-            aria: b.getAttribute("aria-label"),
-            url: b.dataset.larkUrl,
-          }));
-          return { inlineBtns, cardBtns };
-        };
         const botActions = [...document.querySelectorAll('[data-msg-id="msg-bot-card"] .im-actions > *')];
         const botActionRects = botActions.map((el) => {
           const r = el.getBoundingClientRect();
@@ -577,18 +567,9 @@ for (const engine of ENGINES) {
         const scroller = document.querySelector("#inbox-detail .conv-msgs");
         return {
           totalInlinePills: document.querySelectorAll(".lk-read-inline").length,
-          postAtCard: readMsg("msg-post-at-card"),
-          mixedDocs: readMsg("msg-mixed-docs"),
-          cardlessMulti: readMsg("msg-cardless-multi"),
-          quoteBlock: readMsg("msg-quote-block"),
-          plainUrl: readMsg("msg-plain-url"),
-          sublocationDiff: readMsg("msg-sublocation-diff"),
-          wikiTableView: readMsg("msg-wiki-table-view"),
-          portUnreadableCard: readMsg("msg-port-unreadable-card"),
-          r3ParamOrder: readMsg("msg-r3-param-order"),
-          r3BadQueryCards: readMsg("msg-r3-bad-query-cards"),
-          r3EncodedFrag: readMsg("msg-r3-encoded-frag"),
-          botCard: readMsg("msg-bot-card"),
+          totalCardButtons: document.querySelectorAll(".lk-read-card, .lk-read-card-button").length,
+          staleReadAria: document.querySelectorAll('#inbox-detail [aria-label="阅读正文"], #inbox-detail [aria-label="Read"]').length,
+          cardCount: document.querySelectorAll('#inbox-detail a.im-link-card').length,
           botActionRects,
           overflow: Math.max(
             (scroller?.scrollWidth || 0) - (scroller?.clientWidth || 0),
@@ -601,8 +582,11 @@ for (const engine of ENGINES) {
         await writeFile(join(evidence, `${cfg.name}-${evidenceTag}.json`), JSON.stringify({ ...inspect, errors }, null, 2) + "\n");
       }
 
-      // 1. ZERO inline "阅读正文" / "Read" pills anywhere across all message types
+      // 1. ZERO inline pills, ZERO card book buttons, ZERO stale "阅读正文"/"Read" aria labels anywhere
       assert.equal(inspect.totalInlinePills, 0, `no .lk-read-inline pills may render anywhere: ${JSON.stringify(inspect)}`);
+      assert.equal(inspect.totalCardButtons, 0, `no .lk-read-card/.lk-read-card-button may render anywhere: ${JSON.stringify(inspect)}`);
+      assert.equal(inspect.staleReadAria, 0, `no stale 阅读正文/Read aria-label may remain in inbox: ${JSON.stringify(inspect)}`);
+      assert.ok(inspect.cardCount >= 1);
 
       // 2. Bot card action row keeps only the 2 original buttons side by side with no gap or injected pill
       assert.equal(inspect.botActionRects.length, 2);
@@ -611,19 +595,14 @@ for (const engine of ENGINES) {
       assert.ok(Math.abs(inspect.botActionRects[0].top - inspect.botActionRects[1].top) <= 2,
         `bot card buttons should stay on one row: ${JSON.stringify(inspect.botActionRects)}`);
 
-      // 3. Standalone readable link-cards keep their compact book-open button; unreadable cards do not
-      assert.equal(inspect.postAtCard.cardBtns.length, 1);
-      assert.equal(inspect.postAtCard.cardBtns[0].aria, expectedLabel);
-      assert.equal(inspect.portUnreadableCard.cardBtns.length, 0);
-      assert.equal(inspect.r3BadQueryCards.cardBtns.length, 0);
-
-      // 4. Clicking inline doc links across bot card, rich post, and plain-text URL opens the Duomu reader
+      // 3. Clicking readable inline links AND standalone document cards opens the Duomu reader directly,
       //    and the reader exposes an entry to open the original Feishu document.
       const clickTargets = [
         ['[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]', "https://example.feishu.cn/docx/BotDocInline01"],
         ['[data-msg-id="msg-mixed-docs"] a.im-rich-link[href*="WikiMixedOnly03"]', "https://example.feishu.cn/wiki/WikiMixedOnly03"],
         ['[data-msg-id="msg-plain-url"] a.url[href*="DocTimeout01"]', "https://example.feishu.cn/docx/DocTimeout01"],
         ['[data-msg-id="msg-sublocation-diff"] a.im-rich-link[href*="sheet=B"]', "https://example.feishu.cn/sheets/ReviewSheetA?sheet=B"],
+        ['[data-msg-id="msg-post-at-card"] a.im-link-card .im-link-title', "https://example.feishu.cn/docx/DocTimeout01"],
       ];
       for (const [sel, expectedUrl] of clickTargets) {
         const prevCount = await page.evaluate(() => (window.__larkReadRequests || []).length);
@@ -651,54 +630,56 @@ for (const engine of ENGINES) {
         await page.waitForFunction(() => !document.getElementById("app").classList.contains("has-file"));
       }
 
-      // 5. Native fallback checks (without navigating away): bot card "查看变更详情" button, unreadable bitable link,
-      //    Ctrl/Meta/middle-click on readable link, and disabled larkx must NOT be prevented by the reader handler.
+      // 4. Native fallback checks (without navigating away): card external-link icon, unreadable cards (:8443/bad query),
+      //    bot card "查看变更详情" button, unreadable bitable link, Ctrl/Meta/middle-click, and disabled larkx must NOT be hijacked.
       const nativeCheck = await page.evaluate(() => {
         const probe = (selector, init = {}) => {
           const el = document.querySelector(selector);
           const ev = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init });
           let preventedBeforeBubble = false;
-          // Stop native navigation only in bubble phase so we measure whether the capture-phase reader hijacked it.
-          // Always remove the listener in finally in case app-link-new-tab.js stopped propagation on window capture.
           const stopNav = (e) => { preventedBeforeBubble = e.defaultPrevented; e.preventDefault(); };
-          el.addEventListener("click", stopNav);
+          const anchor = el.closest("a[href]") || el;
+          anchor.addEventListener("click", stopNav);
           try {
             el.dispatchEvent(ev);
             return preventedBeforeBubble;
           } finally {
-            el.removeEventListener("click", stopNav);
+            anchor.removeEventListener("click", stopNav);
           }
         };
         const beforeReads = (window.__larkReadRequests || []).length;
+        const cardExtHijacked = probe('[data-msg-id="msg-post-at-card"] a.im-link-card .im-link-ext');
+        const badPortCardHijacked = probe('[data-msg-id="msg-port-unreadable-card"] a.im-link-card .im-link-title');
+        const badQueryCardHijacked = probe('[data-msg-id="msg-r3-bad-query-cards"] a.im-link-card .im-link-title');
         const actionBtnHijacked = probe('[data-msg-id="msg-bot-card"] a.im-action');
         const bitableHijacked = probe('[data-msg-id="msg-bot-card"] a[href*="BitableExternal01"]');
         const ctrlHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]', { ctrlKey: true });
         const metaHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]', { metaKey: true });
         const middleHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]', { button: 1 });
         window.duomuLarkReader.setInlineEnabled(false);
-        const disabledHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]');
+        const disabledLinkHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]');
+        const disabledCardHijacked = probe('[data-msg-id="msg-post-at-card"] a.im-link-card .im-link-title');
         window.duomuLarkReader.setInlineEnabled(true);
         const afterReads = (window.__larkReadRequests || []).length;
-        return { actionBtnHijacked, bitableHijacked, ctrlHijacked, metaHijacked, middleHijacked, disabledHijacked, addedReads: afterReads - beforeReads };
+        return {
+          cardExtHijacked, badPortCardHijacked, badQueryCardHijacked,
+          actionBtnHijacked, bitableHijacked, ctrlHijacked, metaHijacked, middleHijacked,
+          disabledLinkHijacked, disabledCardHijacked, addedReads: afterReads - beforeReads,
+        };
       });
       assert.deepEqual(nativeCheck, {
+        cardExtHijacked: false,
+        badPortCardHijacked: false,
+        badQueryCardHijacked: false,
         actionBtnHijacked: false,
         bitableHijacked: false,
         ctrlHijacked: false,
         metaHijacked: false,
         middleHijacked: false,
-        disabledHijacked: false,
+        disabledLinkHijacked: false,
+        disabledCardHijacked: false,
         addedReads: 0,
       });
-
-      // 6. Standalone card's book-open button still opens the Feishu reader cleanly
-      const beforeCardClick = await page.evaluate(() => (window.__larkReadRequests || []).length);
-      await page.locator('[data-msg-id="msg-post-at-card"] .lk-read-card-button').scrollIntoViewIfNeeded();
-      await page.locator('[data-msg-id="msg-post-at-card"] .lk-read-card-button').click();
-      await page.waitForFunction((n) => (window.__larkReadRequests || []).length > n, beforeCardClick);
-      await page.locator("#lark-artifact-reader .lk-doc").waitFor();
-      const cardUrl = await page.evaluate(() => (window.__larkReadRequests || []).at(-1)?.url || "");
-      assert.equal(cardUrl, "https://example.feishu.cn/docx/DocTimeout01");
 
       assert.equal(inspect.overflow, 0, `horizontal overflow detected: ${inspect.overflow}`);
       assert.deepEqual(errors, []);

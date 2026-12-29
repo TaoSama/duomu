@@ -312,83 +312,33 @@ test("a stale non-empty task response cannot override live extension disable", a
   assert.equal(reader.state().visible, false);
 });
 
-test("card enhancement can be recreated after disable and re-enable without injecting inline pills", () => {
+test("setInlineEnabled toggles delivery visibility and direct link interception without mutating DOM", async () => {
   const h = loadReaderHarness();
   const reader = h.context.duomuLarkReader;
-  const anchor = inboxAnchor("https://team.feishu.cn/docx/doc1", "larkx:chat");
-  anchor.matches = (sel) => sel === ".im-link-card";
-  const row = new FakeNode();
-  row.children = [anchor];
-  anchor.replaceWith = (card) => {
-    row.children = [card];
-    card.append = (...children) => card.children.push(...children);
-    card.querySelector = () => anchor;
-    card.replaceWith = (link) => { row.children = [link]; };
-  };
+  const reads = [];
+  reader.configure({ api: async (body) => { reads.push(body); return sheetResponse(); } });
+  const m = buildMessageFixture("larkx:chat", "om_toggle", [
+    { cls: "im-link-card", href: "https://team.feishu.cn/docx/doc1" },
+  ]);
+  const [card] = m.anchors;
   const delivery = new FakeNode("section");
-  h.context.document.querySelectorAll = (selector) => {
-    if (selector === '[data-lark-enhanced="1"]') return anchor.dataset.larkEnhanced ? [anchor] : [];
-    if (selector === ".lk-delivery") return [delivery];
-    if (selector === ".lk-read-card") return row.children.filter((n) => n.className === "lk-read-card");
-    if (selector === "a.im-link-card[href]") return [anchor];
-    return [];
-  };
+  h.context.document.querySelectorAll = (selector) => selector === ".lk-delivery" ? [delivery] : [];
+
   reader.setInlineEnabled(true);
   reader.enhanceInline(h.context.document);
-  assert.equal(anchor.inserted.length, 0, "no inline pill inserted");
-  assert.equal(row.children[0].className, "lk-read-card");
+  assert.equal(card.inserted.length, 0, "no inline pill inserted");
+  assert.equal(card.card, null, "no book-open wrapper injected on link-card");
+  assert.equal(dispatchAnchorClick(h, card).defaultPrevented, true);
+
   reader.setInlineEnabled(false);
-  assert.equal(anchor.dataset.larkEnhanced, undefined);
-  assert.deepEqual(row.children, [anchor]);
   assert.equal(delivery.hidden, true);
+  assert.equal(dispatchAnchorClick(h, card).defaultPrevented, false);
+
   reader.setInlineEnabled(true);
-  reader.enhanceInline(h.context.document);
-  assert.equal(row.children[0].className, "lk-read-card");
   assert.equal(delivery.hidden, false);
-});
-
-test("a Feishu document preview keeps its external link and reader action on one row", () => {
-  const h = loadReaderHarness();
-  const reader = h.context.duomuLarkReader;
-  const anchor = inboxAnchor("https://team.feishu.cn/docx/example", "larkx:bot");
-  anchor.matches = (selector) => selector === ".im-link-card";
-  const row = new FakeNode();
-  row.children = [anchor];
-  anchor.insertAdjacentElement = (_, button) => row.children.push(button);
-  anchor.replaceWith = (card) => {
-    row.children = [card];
-    card.append = (...children) => card.children.push(...children);
-    card.querySelector = () => anchor;
-    card.replaceWith = (link) => { row.children = [link]; };
-  };
-  h.context.document.querySelectorAll = (selector) => {
-    if (selector === ".lk-read-card") return row.children.filter((node) => node.className === "lk-read-card");
-    if (selector === '[data-lark-enhanced="1"]') return anchor.dataset.larkEnhanced ? [anchor] : [];
-    return [];
-  };
-  const scope = { querySelectorAll: () => [anchor] };
-
-  reader.setInlineEnabled(true);
-  reader.enhanceInline(scope);
-  assert.equal(row.children.length, 1, "no full-width reader button after the preview");
-  const [card] = row.children;
-  const [link, button] = card.children;
-  assert.equal(card.className, "lk-read-card");
-  assert.equal(link, anchor);
-  assert.equal(button.tagName, "BUTTON");
-  assert.equal(button.className, "lk-read-card-button");
-  assert.equal(button.dataset.larkUrl, anchor.href);
-  assert.equal(button.getAttribute("aria-label"), "阅读正文");
-  assert.equal(button.textContent, "", "card reader action uses an icon");
-  reader.enhanceInline(scope);
-  assert.equal(card.children.length, 2, "enhancement is idempotent");
-
-  reader.setInlineEnabled(false);
-  assert.deepEqual(row.children, [anchor], "remove the action and its layout when disabled");
-  assert.equal(anchor.dataset.larkEnhanced, undefined);
-  reader.setInlineEnabled(true);
-  reader.enhanceInline(scope);
-  assert.equal(row.children[0].children.length, 2);
+  assert.equal(dispatchAnchorClick(h, card).defaultPrevented, true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(reads.length, 2);
 });
 
 function buildMessageFixture(convId, msgId, entries) {
@@ -407,8 +357,8 @@ function buildMessageFixture(convId, msgId, entries) {
       return false;
     });
     a.closest = (sel) => {
+      if (sel === ".im-link-ext") return spec.extTarget ? a : null;
       if (sel === "a[href]") return a;
-      if (sel === "[data-lark-read]") return null;
       if (sel === ".conv-card" || sel === "[data-conv-id]") return conv;
       if (sel === "[data-msg-id]") return msg;
       if (sel === ".im-forward-entry") return spec.forwardEntry || null;
@@ -453,7 +403,7 @@ function dispatchAnchorClick(h, anchor, extra = {}) {
   return event;
 }
 
-test("inline links never inject 阅读正文 pills while standalone cards keep compact book-open button", () => {
+test("neither inline links nor link-cards inject extra reader buttons", () => {
   const h = loadReaderHarness();
   const reader = h.context.duomuLarkReader;
   const m = buildMessageFixture("larkx:group1", "om_post_1", [
@@ -462,28 +412,21 @@ test("inline links never inject 阅读正文 pills while standalone cards keep c
     { cls: "", href: "https://example.feishu.cn/docx/BotCardDoc01" },
     { cls: "btn small im-action primary", href: "https://example.feishu.cn/docx/BotCardDoc01?diff=1" },
     { cls: "im-link-card", href: "https://example.feishu.cn/docx/DocSame123" },
-    { cls: "im-link-card", href: "https://example.feishu.cn:8443/docx/BadPort" },
-    { cls: "im-link-card", href: "https://example.feishu.cn/docx/BadPct?utm_source=%ZZ" },
-    { cls: "im-link-card", href: "https://example.feishu.cn/docx/BadSemi?utm_source=a;b" },
-    { cls: "im-link-card", href: "https://example.feishu.cn/docx/BadFrag#%ZZ" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/base/BitableCard01" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/slides/SlidesCard01" },
   ]);
-  const scope = { querySelectorAll: (sel) => sel === "a.im-link-card[href]" ? m.anchors.filter((a) => a.matches(".im-link-card")) : m.anchors };
+  const scope = { querySelectorAll: () => m.anchors };
 
   reader.setInlineEnabled(true);
   reader.enhanceInline(scope);
 
-  const [richLink, plainUrl, botCardLink, botActionBtn, goodCard, badPort, badPct, badSemi, badFrag] = m.anchors;
-  for (const a of [richLink, plainUrl, botCardLink, botActionBtn]) {
-    assert.equal(a.inserted.length, 0, "inline links and card buttons must never inject 阅读正文 pills");
-  }
-  assert.ok(goodCard.card, "readable standalone link-card keeps its compact book-open reader button");
-  assert.equal(goodCard.card.children[1].className, "lk-read-card-button");
-  for (const bad of [badPort, badPct, badSemi, badFrag]) {
-    assert.equal(bad.card, null, `unreadable card ${bad.href} must not receive a reader button`);
+  for (const a of m.anchors) {
+    assert.equal(a.inserted.length, 0, "no inline pill may be injected");
+    assert.equal(a.card, null, "no book-open wrapper may be injected on cards");
   }
 });
 
-test("clicking readable inline doc hyperlinks opens the reader directly, preserving card buttons and modifier clicks", async () => {
+test("clicking readable inline links and doc cards opens reader; external icon, unreadable cards, card buttons & modifiers stay native", async () => {
   const h = loadReaderHarness();
   const reader = h.context.duomuLarkReader;
   const reads = [];
@@ -498,8 +441,13 @@ test("clicking readable inline doc hyperlinks opens the reader directly, preserv
     { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetSub?sheet=B&range=B2" },
     { cls: "url", href: "https://example.feishu.cn/wiki/WikiPlain#heading1" },
     { cls: "im-rich-link", href: "https://example.feishu.cn/docx/DocInForward", forwardDialog },
-    { cls: "btn small im-action primary", href: "https://example.feishu.cn/docx/DocBot01?diff=42" },
     { cls: "im-link-card", href: "https://example.feishu.cn/docx/DocCard01" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/wiki/WikiCard02" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/sheets/SheetCard03" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/docx/DocCardExt", extTarget: true },
+    { cls: "im-link-card", href: "https://example.feishu.cn/base/BitableCard" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/slides/SlidesCard" },
+    { cls: "btn small im-action primary", href: "https://example.feishu.cn/docx/DocBot01?diff=42" },
     { cls: "im-rich-link", href: "https://example.feishu.cn/base/BitableUnreadable" },
     { cls: "im-rich-link", href: "https://example.feishu.cn:8443/docx/BadPort" },
     { cls: "im-rich-link", href: "https://example.feishu.cn/docx/BadPct?utm_source=%ZZ" },
@@ -507,17 +455,21 @@ test("clicking readable inline doc hyperlinks opens the reader directly, preserv
     { cls: "im-rich-link", href: "https://example.feishu.cn/docx/BadFrag#%ZZ" },
     { cls: "url", href: "https://example.feishu.cn/docx/InsideBtn", insideButton: true },
   ]);
-  const [botLink, richSheet, plainWiki, fwdDoc, cardActionBtn, standaloneCard, bitable, badPort, badPct, badSemi, badFrag, inBtn] = m.anchors;
+  const [
+    botLink, richSheet, plainWiki, fwdDoc,
+    docCard, wikiCard, sheetCard, docCardExt, bitableCard, slidesCard,
+    cardActionBtn, bitable, badPort, badPct, badSemi, badFrag, inBtn,
+  ] = m.anchors;
 
-  // When larkx is disabled, readable links fall through to browser default.
+  // When larkx is disabled, readable links and cards fall through to browser default.
   reader.setInlineEnabled(false);
-  const disabledEv = dispatchAnchorClick(h, botLink);
-  assert.equal(disabledEv.defaultPrevented, false);
+  assert.equal(dispatchAnchorClick(h, botLink).defaultPrevented, false);
+  assert.equal(dispatchAnchorClick(h, docCard).defaultPrevented, false);
   assert.equal(reads.length, 0);
 
-  // Enable larkx: readable inline links open the reader on unmodified primary click.
+  // Enable larkx: readable inline links AND readable doc/wiki/sheet cards open the reader directly.
   reader.setInlineEnabled(true);
-  for (const a of [botLink, richSheet, plainWiki, fwdDoc]) {
+  for (const a of [botLink, richSheet, plainWiki, fwdDoc, docCard, wikiCard, sheetCard]) {
     const ev = dispatchAnchorClick(h, a);
     assert.equal(ev.defaultPrevented, true, `expected click on ${a.href} to open reader`);
   }
@@ -527,21 +479,26 @@ test("clicking readable inline doc hyperlinks opens the reader directly, preserv
     "https://example.feishu.cn/sheets/SheetSub?sheet=B&range=B2",
     "https://example.feishu.cn/wiki/WikiPlain#heading1",
     "https://example.feishu.cn/docx/DocInForward",
+    "https://example.feishu.cn/docx/DocCard01",
+    "https://example.feishu.cn/wiki/WikiCard02",
+    "https://example.feishu.cn/sheets/SheetCard03",
   ]);
   assert.equal(closedForward, 1, "opening an inline link from a forward dialog closes the dialog");
 
-  // Card action button, standalone link-card, unreadable URLs, and link inside <button> keep browser default.
-  for (const a of [cardActionBtn, standaloneCard, bitable, badPort, badPct, badSemi, badFrag, inBtn]) {
+  // External-link icon on a card, unreadable cards (bitable/slides), card action button, unreadable URLs, and link inside <button> keep browser default.
+  for (const a of [docCardExt, bitableCard, slidesCard, cardActionBtn, bitable, badPort, badPct, badSemi, badFrag, inBtn]) {
     const ev = dispatchAnchorClick(h, a);
     assert.equal(ev.defaultPrevented, false, `click on ${a.className || a.href} must not be hijacked`);
   }
 
-  // Ctrl / Meta / Shift / Alt / middle-click on readable inline links keep browser default.
-  for (const mods of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
-    const ev = dispatchAnchorClick(h, botLink, mods);
-    assert.equal(ev.defaultPrevented, false, `modified click ${JSON.stringify(mods)} must keep browser default`);
+  // Ctrl / Meta / Shift / Alt / middle-click on readable links & cards keep browser default.
+  for (const target of [botLink, docCard]) {
+    for (const mods of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+      const ev = dispatchAnchorClick(h, target, mods);
+      assert.equal(ev.defaultPrevented, false, `modified click ${JSON.stringify(mods)} must keep browser default`);
+    }
   }
-  assert.equal(reads.length, 4);
+  assert.equal(reads.length, 7);
 });
 
 test("desktop web-only APP button requests the URL then asks browser choice", async () => {
@@ -622,21 +579,10 @@ function inboxAnchor(href, conv) {
   return anchor;
 }
 
-test("C14-05: inline enhancement watches only the inbox host", () => {
+test("C14-05: reader does not attach a document-wide MutationObserver", () => {
   const autoBody = new FakeNode("div");
-  const anchor = inboxAnchor("https://team.feishu.cn/docx/doc1", "larkx:chat");
-  anchor.matches = (sel) => sel === ".im-link-card";
-  let wrapped = null;
-  anchor.replaceWith = (card) => { wrapped = card; card.append = (...c) => card.children.push(...c); };
-  const detail = new FakeNode("div");
-  detail.querySelectorAll = () => [anchor];
-  const h = loadReaderHarness({ nodes: { "#auto-body": autoBody, "#inbox-detail": detail }, rafNow: true });
-  assert.equal(h.observed.length, 1);
-  assert.equal(h.observed[0].target, autoBody, "the observer must not watch the whole document body");
-  h.context.duomuLarkReader.setInlineEnabled(true);
-  h.observed[0].fn();
-  assert.equal(anchor.inserted.length, 0);
-  assert.equal(wrapped?.className, "lk-read-card");
+  const h = loadReaderHarness({ nodes: { "#auto-body": autoBody }, rafNow: true });
+  assert.equal(h.observed.length, 0, "direct click delegation needs no MutationObserver");
 });
 
 test("C14-05: only readable links in Feishu conversations open the reader on direct click", () => {

@@ -504,12 +504,14 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
+  overflow: hidden;
   font-size: var(--fs-small);
   color: var(--t-secondary);
   line-height: 1.35;
 }
 .im-link-meta.has-tags {
   flex-wrap: wrap;
+  overflow: visible;
   row-gap: 4px;
 }
 .im-link-info {
@@ -519,6 +521,7 @@
   gap: 4px;
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
 }
 .im-link-seg { white-space: nowrap; }
 .im-link-type {

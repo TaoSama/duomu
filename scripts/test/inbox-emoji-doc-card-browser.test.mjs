@@ -131,8 +131,8 @@ function buildMessages(conv, lang) {
           text: en ? "Q4 Performance Benchmark Summary" : "Q4 性能基准测试汇总表",
           name: en ? "Spreadsheet" : "电子表格",
           meta: en
-            ? "Alexander Bartholomew Montgomery III"
-            : "欧阳长风（基础架构性能优化负责人）",
+            ? "Alexander Bartholomew Montgomery III — Platform Performance Engineering Lead"
+            : "欧阳长风（基础架构与平台工程性能优化核心方向负责人测试超长署名）",
           updated_at: "2026-12-29T06:20:00Z",
         }],
       },
@@ -202,6 +202,22 @@ async function installFixture(context, lang) {
       try { window.__larkActions.push(JSON.parse(init?.body || "{}")); } catch {}
       return Response.json({});
     }
+    if (url.pathname === "/api/super/lark-artifact/read") {
+      window.__larkReads = (window.__larkReads || []);
+      let body = {};
+      try { body = JSON.parse(init?.body || "{}"); window.__larkReads.push(body); } catch {}
+      const reqUrl = body.url || "https://example.feishu.cn/docx/DocProxy02";
+      const isSheet = reqUrl.includes("/sheets/");
+      return Response.json({
+        kind: isSheet ? "sheet" : reqUrl.includes("/wiki/") ? "wiki" : "docx",
+        format: isSheet ? "csv" : "xml",
+        url: reqUrl,
+        browser_url: reqUrl + (reqUrl.includes("?") ? "&" : "?") + "lk_jump_to_browser=true",
+        document_id: "DocPreview02",
+        title: "Preview",
+        content: isSheet ? "[row=1] A,B\\n[row=2] 1,2" : '<title id="t1">Preview</title><p id="p1">ok</p>',
+      });
+    }
     const response = await fetchDemo(input, init);
     if (url.pathname !== "/api/inbox/conv" || url.searchParams.get("id") !== "larkx:oc_5" ||
         url.searchParams.has("preview") || init?.method === "POST") return response;
@@ -252,7 +268,7 @@ async function openInbox(t, engineName, { width, height, theme, lang, touch }) {
   });
   await page.goto("http://collie-test.local/#/auto/inbox");
   await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
-  await page.locator('[data-msg-id="m_docx"] .lk-read-card-button').waitFor();
+  await page.locator('[data-msg-id="m_docx"] a.im-link-card').waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   return { page, errors };
@@ -264,7 +280,7 @@ async function assertDocCards(page, { lang, touch, width }) {
     const ids = ["m_wiki", "m_docx", "m_sheet_long_author", "m_bitable_no_author", "m_slides_no_time"];
     const cards = ids.map((id) => {
       const row = document.querySelector(`[data-msg-id="${id}"]`);
-      const card = row.querySelector(".lk-read-card") || row.querySelector(".im-link-card");
+      const card = row.querySelector("a.im-link-card");
       const title = row.querySelector(".im-link-title");
       const meta = row.querySelector(".im-link-meta");
       const type = meta.querySelector(".im-link-type");
@@ -275,7 +291,7 @@ async function assertDocCards(page, { lang, touch, width }) {
       const seps = [...meta.querySelectorAll(".im-link-sep")];
       const children = [...meta.children];
       const ext = row.querySelector(".im-link-ext");
-      const readBtn = row.querySelector(".lk-read-card-button");
+      const readBtn = row.querySelector(".lk-read-card-button, .lk-read-inline");
       const box = (el) => {
         if (!el) return null;
         const r = el.getBoundingClientRect();
@@ -343,15 +359,11 @@ async function assertDocCards(page, { lang, touch, width }) {
     if (c.author) {
       assert.ok(Math.abs(c.author.box.y - c.type.box.y) <= 3, `${c.id}: author not on same line`);
     }
-    // 5. Right-side icons aligned on the same horizontal centerline with zero overlap and no enlarged buttons.
-    if (c.ext && c.readBtn) {
-      assert.ok(Math.abs(c.ext.cy - c.readBtn.cy) <= 2, `${c.id}: ext (${c.ext.cy}) and readBtn (${c.readBtn.cy}) misaligned`);
-      assert.ok(c.ext.right <= c.readBtn.x + 1, `${c.id}: ext overlaps readBtn`);
-      if (!touch && width >= 600) {
-        assert.ok(c.readBtn.w <= 34 && c.readBtn.h <= 34, `${c.id}: desktop readBtn enlarged (${c.readBtn.w}x${c.readBtn.h})`);
-      } else {
-        assert.ok(c.readBtn.w <= 44 && c.readBtn.h <= 44, `${c.id}: mobile readBtn enlarged (${c.readBtn.w}x${c.readBtn.h})`);
-      }
+    // 5. Book-open / inline read button removed; only the vertically centered external-link icon remains, with zero overlap.
+    assert.equal(c.readBtn, null, `${c.id}: no extra read button should be rendered`);
+    if (c.ext) {
+      assert.ok(Math.abs(c.ext.cy - c.card.cy) <= 3, `${c.id}: ext icon not vertically centered in card`);
+      assert.ok(c.meta.right <= c.ext.x + 1, `${c.id}: meta (${c.meta.right}) overlaps ext (${c.ext.x})`);
     }
   }
   // Long author card on narrow phones must truncate the author while keeping type + time intact.
@@ -359,6 +371,42 @@ async function assertDocCards(page, { lang, touch, width }) {
   if (width <= 430) {
     assert.ok(sheet.author.sw > sheet.author.cw, `m_sheet_long_author: expected author ellipsis at width ${width}`);
   }
+  // All 5 Feishu card types: readable cards (wiki/docx/sheet) open reader on card body click and stay external on .im-link-ext;
+  // unreadable cards (bitable/slides) stay external on card body click.
+  const cardRouting = await page.evaluate(() => {
+    const probe = (sel) => {
+      const el = document.querySelector(sel);
+      const anchor = el.closest("a[href]") || el;
+      let reachedBubble = false;
+      const stopNav = (e) => { reachedBubble = true; e.preventDefault(); };
+      anchor.addEventListener("click", stopNav);
+      const ev = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      try {
+        el.dispatchEvent(ev);
+        return !reachedBubble && ev.defaultPrevented;
+      } finally {
+        anchor.removeEventListener("click", stopNav);
+      }
+    };
+    const res = {
+      wikiBody: probe('[data-msg-id="m_wiki"] a.im-link-card .im-link-title'),
+      docxBody: probe('[data-msg-id="m_docx"] a.im-link-card .im-link-title'),
+      sheetBody: probe('[data-msg-id="m_sheet_long_author"] a.im-link-card .im-link-title'),
+      docxExt: probe('[data-msg-id="m_docx"] a.im-link-card .im-link-ext'),
+      bitableBody: probe('[data-msg-id="m_bitable_no_author"] a.im-link-card .im-link-title'),
+      slidesBody: probe('[data-msg-id="m_slides_no_time"] a.im-link-card .im-link-title'),
+    };
+    window.duomuLarkReader?.close?.(false);
+    return res;
+  });
+  assert.deepEqual(cardRouting, {
+    wikiBody: true,
+    docxBody: true,
+    sheetBody: true,
+    docxExt: false,
+    bitableBody: false,
+    slidesBody: false,
+  });
 }
 
 async function assertComposerEmoji(page, { expectFiveRows, vhLimit }) {
