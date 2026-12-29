@@ -705,7 +705,7 @@ duomuApp.register(function* (shared) {
           <input type="text" id="kb-promote-title" value="${esc(source.title || "")}"></div>
       </div>
       <div class="sheet-foot"><button type="button" class="btn small ghost" data-kb-sheet-close>${esc(t("kb.close", "关闭"))}</button>
-        <button type="button" class="btn small primary" id="kb-promote-go">${esc(t("kb.promoteGo", "生成档案"))}</button></div>`);
+        <button type="button" class="btn small primary" id="kb-promote-go" data-sheet-save>${esc(t("kb.promoteGo", "生成档案"))}</button></div>`);
     dlg.querySelectorAll("[data-promote-kind]").forEach((b) => b.addEventListener("click", () => {
       targetKind = b.dataset.promoteKind;
       dlg.querySelectorAll("[data-promote-kind]").forEach((x) => x.classList.toggle("on", x === b));

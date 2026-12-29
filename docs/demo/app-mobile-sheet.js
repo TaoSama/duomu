@@ -1,6 +1,8 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
+    get dismissDialog() { return dismissDialog; },
+    get sheetKeepsEdits() { return SHEET_KEEPS_EDITS; },
     get captureSheetSnapshot() { return captureSheetSnapshot; },
     get hasUnsavedSheetEdits() { return hasUnsavedSheetEdits; },
     get isSheetSubmitting() { return isSheetSubmitting; },
@@ -154,11 +156,42 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  const FORM_SAVE_SELECTOR = 'button[type="submit"], [data-save], [data-scope-save], [data-mt-save]';
+  // Dialogs that persist drafts across close or run their own discard confirmation.
+  // Shared with app-overlay-navigation.js (Back dismissal).
+  const SHEET_KEEPS_EDITS = "#ask, #feedback-dialog, .aside-sheet, .global-search, .wb-command-palette, .mt-sheet";
   const FORM_FIELD_SELECTOR = 'input:not([type="hidden"]):not([type="search"]):not([role="combobox"]), textarea, select';
+  const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset", "image", "range", "color", "file"]);
   const sheetSnapshots = new WeakMap();
   let lastTrustedActionAt = 0;
   let lastTrustedActionDialog = null;
+
+  function isCancelActionButton(btn) {
+    if (!btn) return true;
+    const v = (btn.getAttribute?.("value") || "").toLowerCase();
+    if (v === "cancel" || v === "close") return true;
+    if (btn.hasAttribute?.("formnovalidate")) return true;
+    if (btn.classList?.contains("icon-btn") && !btn.matches?.("[data-sheet-save], #wb-assistant-send, .send")) return true;
+    return false;
+  }
+
+  // Unified save-action detection: recognizes explicit [data-sheet-save], any
+  // non-cancel submit button (including implicit type="submit" inside <form>),
+  // and primary action buttons in sheets without per-dialog selector lists.
+  function hasSaveAction(el) {
+    if (!el || typeof el.querySelectorAll !== "function") return false;
+    for (const btn of el.querySelectorAll("button")) {
+      if (btn.hasAttribute?.("data-sheet-save")) return true;
+      if (isCancelActionButton(btn)) continue;
+      if (btn.type === "submit") return true;
+      if (btn.classList?.contains("primary")) return true;
+    }
+    return false;
+  }
+
+  function dialogKeepsEdits(el) {
+    if (!el || typeof el.matches !== "function") return false;
+    return el.matches(SHEET_KEEPS_EDITS) || el.hasAttribute?.("data-sheet-keeps-edits");
+  }
 
   function readFieldValue(field) {
     if (field.tagName === "SELECT") {
@@ -167,6 +200,13 @@ duomuApp.register(function* (shared) {
     }
     if (field.type === "checkbox" || field.type === "radio") return Boolean(field.checked);
     return field.value ?? "";
+  }
+
+  function isTextEntryField(field) {
+    if (!field) return false;
+    if (field.tagName === "TEXTAREA") return true;
+    if (field.tagName === "INPUT") return !NON_TEXT_INPUT_TYPES.has((field.type || "text").toLowerCase());
+    return false;
   }
 
   function listEditableFields(el) {
@@ -179,28 +219,153 @@ duomuApp.register(function* (shared) {
     return out;
   }
 
+  function firstDataKey(node) {
+    if (!node?.attributes) return "";
+    for (const attr of node.attributes) {
+      if (attr.name.startsWith("data-") && attr.name !== "data-i18n" && attr.name !== "data-tip") {
+        return `${attr.name}=${attr.value}`;
+      }
+    }
+    return "";
+  }
+
+  function stableFieldKey(field, counts) {
+    let base;
+    if (field.type === "radio" && field.name) {
+      return `radio:${field.name}`;
+    } else if (field.id) {
+      base = `id:${field.id}`;
+    } else if (field.name) {
+      base = `name:${field.tagName}:${field.name}:${field.type || ""}`;
+    } else {
+      const dk = firstDataKey(field);
+      base = dk ? `data:${field.tagName}:${dk}` : `pos:${field.tagName}:${field.type || ""}`;
+    }
+    const n = (counts.get(base) || 0) + 1;
+    counts.set(base, n);
+    return n === 1 ? base : `${base}#${n}`;
+  }
+
+  function buttonSignature(btn) {
+    if (btn.dataset?.v) return btn.dataset.v;
+    if (btn.value) return btn.value;
+    const dk = firstDataKey(btn);
+    if (dk) return dk;
+    return (btn.textContent || "").trim();
+  }
+
+  function readDialogState(el) {
+    const values = new Map();
+    const textKeys = new Set();
+    if (!el || typeof el.querySelectorAll !== "function") return { values, textKeys };
+    const counts = new Map();
+    const radioGroups = new Map();
+    for (const field of listEditableFields(el)) {
+      if (field.type === "radio" && field.name) {
+        const key = `radio:${field.name}`;
+        if (!radioGroups.has(key)) radioGroups.set(key, "");
+        if (field.checked) radioGroups.set(key, field.value ?? "");
+        continue;
+      }
+      const key = stableFieldKey(field, counts);
+      values.set(key, readFieldValue(field));
+      if (isTextEntryField(field)) textKeys.add(key);
+    }
+    for (const [key, val] of radioGroups) values.set(key, val);
+
+    if (hasSaveAction(el)) {
+      const groups = new Set();
+      for (const g of el.querySelectorAll('.seg, [data-seg], [role="radiogroup"], [role="tablist"]')) {
+        if (!g.closest?.("#recent")) groups.add(g);
+      }
+      for (const btn of el.querySelectorAll("button.on, button[aria-pressed], button[aria-checked]")) {
+        const p = btn.parentElement;
+        if (!p || p === el || p.id === "recent" || p.getAttribute?.("role") === "listbox") continue;
+        if (btn.hasAttribute?.("aria-expanded")) continue;
+        groups.add(p);
+      }
+      const grpCounts = new Map();
+      for (const g of groups) {
+        const base = `grp:${g.dataset?.seg || g.id || firstDataKey(g) || g.className || g.getAttribute?.("role") || "group"}`;
+        const n = (grpCounts.get(base) || 0) + 1;
+        grpCounts.set(base, n);
+        const key = n === 1 ? base : `${base}#${n}`;
+        const active = [];
+        for (const child of g.children || []) {
+          if (child.tagName !== "BUTTON") continue;
+          if (
+            child.classList?.contains("on") ||
+            child.getAttribute?.("aria-pressed") === "true" ||
+            child.getAttribute?.("aria-checked") === "true" ||
+            child.getAttribute?.("aria-selected") === "true"
+          ) {
+            active.push(buttonSignature(child));
+          }
+        }
+        values.set(key, active.join("\0"));
+      }
+
+      const chipContainers = new Set();
+      for (const c of el.querySelectorAll("[data-gh-repositories], [data-sheet-chips]")) chipContainers.add(c);
+      for (const b of el.querySelectorAll("button[data-remove]")) {
+        if (b.parentElement && b.parentElement !== el) chipContainers.add(b.parentElement);
+      }
+      const chipCounts = new Map();
+      for (const c of chipContainers) {
+        const base = `chips:${c.id || firstDataKey(c) || c.className || "list"}`;
+        const n = (chipCounts.get(base) || 0) + 1;
+        chipCounts.set(base, n);
+        const key = n === 1 ? base : `${base}#${n}`;
+        const items = [...c.querySelectorAll("button[data-remove]")].map((b) => (b.textContent || "").trim());
+        values.set(key, items.join("\0"));
+      }
+    }
+    return { values, textKeys };
+  }
+
+  function findFieldKey(dlg, target) {
+    if (!dlg || !target) return "";
+    if (target.type === "radio" && target.name) return `radio:${target.name}`;
+    const counts = new Map();
+    for (const field of listEditableFields(dlg)) {
+      if (field.type === "radio" && field.name) continue;
+      const key = stableFieldKey(field, counts);
+      if (field === target) return key;
+    }
+    return "";
+  }
+
   function captureSheetSnapshot(el) {
     if (!el || el.tagName !== "DIALOG") return null;
-    const values = new Map();
-    for (const field of listEditableFields(el)) {
-      values.set(field, readFieldValue(field));
-    }
-    const rec = { values, touched: new WeakSet() };
+    const { values } = readDialogState(el);
+    const rec = { values, touched: new Set(), pendingClick: null };
     sheetSnapshots.set(el, rec);
     return rec;
   }
 
-  function syncUntouchedFields(el, rec) {
-    if (!el || !rec) return;
-    for (const field of listEditableFields(el)) {
-      if (!rec.touched.has(field)) {
-        rec.values.set(field, readFieldValue(field));
-      }
-    }
-  }
-
   function ensureSnapshot(el) {
     return sheetSnapshots.get(el) || captureSheetSnapshot(el);
+  }
+
+  function flushPendingClick(dlg) {
+    const rec = sheetSnapshots.get(dlg);
+    if (!rec?.pendingClick || !dlg?.open) return;
+    const { pre } = rec.pendingClick;
+    rec.pendingClick = null;
+    const { values: post } = readDialogState(dlg);
+    for (const [key, postVal] of post) {
+      if (pre.has(key)) {
+        if (postVal !== pre.get(key)) {
+          if (!rec.values.has(key)) rec.values.set(key, pre.get(key));
+          rec.touched.add(key);
+        }
+      } else {
+        // Newly mounted control (e.g. switching from list view to editor view
+        // inside the same open dialog): establish its fresh initial baseline.
+        rec.values.set(key, postVal);
+        rec.touched.delete(key);
+      }
+    }
   }
 
   function topOpenDialog() {
@@ -209,22 +374,35 @@ duomuApp.register(function* (shared) {
     return list.length ? list[list.length - 1] : null;
   }
 
+  function baselineSingleFieldIfUntouched(dlg, field) {
+    if (!dlg || dlg.tagName !== "DIALOG" || !dlg.open || !field) return;
+    flushPendingClick(dlg);
+    const rec = ensureSnapshot(dlg);
+    const key = findFieldKey(dlg, field);
+    if (!key || rec.touched.has(key)) return;
+    const curVal = field.type === "radio" && field.name
+      ? (dlg.querySelector(`input[type="radio"][name="${field.name}"]:checked`)?.value ?? "")
+      : readFieldValue(field);
+    // Never clobber an already-snapshotted baseline; only backfill missing keys
+    // or an empty <select> baseline whose options arrived asynchronously after showModal().
+    if (!rec.values.has(key) || (field.tagName === "SELECT" && rec.values.get(key) === "")) {
+      rec.values.set(key, curVal);
+    }
+  }
+
   function markFieldTouched(dlg, field) {
     if (!dlg || dlg.tagName !== "DIALOG" || !dlg.open || !field) return;
     const rec = ensureSnapshot(dlg);
     if (!rec) return;
-    if (!rec.values.has(field)) {
-      const fallback = (field.type === "checkbox" || field.type === "radio")
-        ? Boolean(field.defaultChecked)
-        : (field.defaultValue ?? "");
-      rec.values.set(field, fallback);
+    const key = findFieldKey(dlg, field);
+    if (!key) return;
+    if (!rec.values.has(key)) {
+      const fallback = field.type === "radio"
+        ? (dlg.querySelector(`input[type="radio"][name="${field.name}"][checked]`)?.value ?? "")
+        : (field.type === "checkbox" ? Boolean(field.defaultChecked) : (field.defaultValue ?? ""));
+      rec.values.set(key, fallback);
     }
-    rec.touched.add(field);
-    if (field.type === "radio" && field.name) {
-      for (const peer of listEditableFields(dlg)) {
-        if (peer.type === "radio" && peer.name === field.name) rec.touched.add(peer);
-      }
-    }
+    rec.touched.add(key);
   }
 
   if (typeof MutationObserver === "function" && typeof document !== "undefined" && document.documentElement) {
@@ -239,6 +417,18 @@ duomuApp.register(function* (shared) {
     dialogObserver.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open"] });
   }
 
+  function schedulePostActionDiff(dlg) {
+    if (!dlg || dlg.tagName !== "DIALOG" || !dlg.open) return;
+    flushPendingClick(dlg);
+    const rec = ensureSnapshot(dlg);
+    const { values: pre } = readDialogState(dlg);
+    for (const [key, val] of pre) {
+      if (!rec.values.has(key)) rec.values.set(key, val);
+    }
+    rec.pendingClick = { pre };
+    setTimeout(() => flushPendingClick(dlg), 0);
+  }
+
   function noteUserDialogAction(e) {
     if (!e.isTrusted) return;
     const target = e.target;
@@ -247,10 +437,21 @@ duomuApp.register(function* (shared) {
     if (!dlg) return;
     lastTrustedActionAt = Date.now();
     lastTrustedActionDialog = dlg;
-    const rec = ensureSnapshot(dlg);
-    // Refresh baseline for untouched fields right before a user interaction so
-    // any async program fills that landed after showModal() are never flagged dirty.
-    syncUntouchedFields(dlg, rec);
+    flushPendingClick(dlg);
+    // Only refresh an untouched field's own baseline right as the user interacts
+    // with that specific control (never clobbering other fields on swipe pointerdown).
+    if (target.matches?.(FORM_FIELD_SELECTOR)) {
+      baselineSingleFieldIfUntouched(dlg, target);
+    } else {
+      const pickBtn = target.closest?.("button.pick");
+      const linkedSel = pickBtn?.previousElementSibling;
+      if (linkedSel?.tagName === "SELECT") baselineSingleFieldIfUntouched(dlg, linkedSel);
+    }
+    if (e.type === "keydown" && (e.key === "Enter" || e.key === " ")) {
+      if (target.closest?.("button, [role='button'], [data-d], [data-pick-tag]")) {
+        schedulePostActionDiff(dlg);
+      }
+    }
   }
 
   document.addEventListener("pointerdown", noteUserDialogAction, true);
@@ -260,31 +461,34 @@ duomuApp.register(function* (shared) {
     if (!target || typeof target.closest !== "function") return;
     const dlg = target.closest("dialog[open]");
     if (!dlg) return;
+    flushPendingClick(dlg);
     const rec = ensureSnapshot(dlg);
     // Snapshot any fields rendered dynamically after showModal(), without clobbering existing baselines.
-    for (const field of listEditableFields(dlg)) {
-      if (!rec.values.has(field)) rec.values.set(field, readFieldValue(field));
+    const { values } = readDialogState(dlg);
+    for (const [key, val] of values) {
+      if (!rec.values.has(key)) rec.values.set(key, val);
     }
+    if (target.matches?.(FORM_FIELD_SELECTOR)) baselineSingleFieldIfUntouched(dlg, target);
   }, true);
   document.addEventListener("click", (e) => {
-    if (!e.isTrusted) return;
     const target = e.target;
     if (!target || typeof target.closest !== "function") return;
     const dlg = target.closest("dialog[open]");
     if (!dlg) return;
-    lastTrustedActionAt = Date.now();
-    lastTrustedActionDialog = dlg;
-    const rec = ensureSnapshot(dlg);
-    // Catch in-dialog button clicks that mutate fields without firing input (e.g. bookmark tag chips).
-    queueMicrotask(() => {
-      if (!dlg.open) return;
-      for (const field of listEditableFields(dlg)) {
-        if (rec.values.has(field) && readFieldValue(field) !== rec.values.get(field)) {
-          rec.touched.add(field);
-        }
-      }
-    });
+    if (!e.isTrusted && !sheetSnapshots.has(dlg)) return;
+    if (e.isTrusted) {
+      lastTrustedActionAt = Date.now();
+      lastTrustedActionDialog = dlg;
+    }
+    schedulePostActionDiff(dlg);
   }, true);
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("click", (e) => {
+      const target = e.target;
+      const dlg = target?.closest?.("dialog[open]") || lastTrustedActionDialog;
+      if (dlg?.open) flushPendingClick(dlg);
+    }, false);
+  }
 
   function onFieldEdit(e) {
     const target = e.target;
@@ -299,7 +503,7 @@ duomuApp.register(function* (shared) {
   document.addEventListener("input", onFieldEdit, true);
   document.addEventListener("change", onFieldEdit, true);
   document.addEventListener("close", (e) => {
-    if (e.target?.tagName === "DIALOG") sheetSnapshots.delete(e.target);
+    if (e.target?.tagName === "DIALOG" && !e.target.open) sheetSnapshots.delete(e.target);
   }, true);
 
   function isSheetSubmitting(el) {
@@ -314,13 +518,19 @@ duomuApp.register(function* (shared) {
 
   function hasUnsavedSheetEdits(el) {
     if (!el || el.tagName !== "DIALOG" || !el.open) return false;
-    if (!el.querySelector(FORM_SAVE_SELECTOR)) return false;
+    if (dialogKeepsEdits(el)) return false;
+    flushPendingClick(el);
     const rec = sheetSnapshots.get(el);
     if (!rec) return false;
-    for (const field of listEditableFields(el)) {
-      if (!rec.touched.has(field)) continue;
-      if (!rec.values.has(field)) continue;
-      if (readFieldValue(field) !== rec.values.get(field)) return true;
+    const saveable = hasSaveAction(el);
+    const { values, textKeys } = readDialogState(el);
+    for (const [key, curVal] of values) {
+      if (!rec.touched.has(key)) continue;
+      if (!rec.values.has(key)) continue;
+      if (curVal === rec.values.get(key)) continue;
+      // When save-button detection is uncertain on a future dialog, still err
+      // on the side of preserving user-typed text rather than dropping it.
+      if (saveable || textKeys.has(key)) return true;
     }
     return false;
   }
@@ -330,6 +540,8 @@ duomuApp.register(function* (shared) {
   }
 
   globalThis.duomuSheetGuard = {
+    dismissDialog,
+    sheetKeepsEdits: SHEET_KEEPS_EDITS,
     captureSheetSnapshot,
     hasUnsavedSheetEdits,
     isSheetSubmitting,
@@ -356,6 +568,7 @@ duomuApp.register(function* (shared) {
     if (!target || typeof target.closest !== "function") return;
     if (target.closest(EXCLUDE_TARGET)) return;
     const dialog = target.closest("dialog[open]");
+    if (dialog) flushPendingClick(dialog);
     for (const spec of sheets) {
       const el = target.closest(spec.selector);
       if (!el) continue;

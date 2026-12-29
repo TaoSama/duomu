@@ -831,6 +831,7 @@ duomuApp.register(function* (shared) {
     if (e.target.matches?.("[data-scope-sheet-select]")) {
       sheetCurrentKey = e.target.value;
       renderScopeSheet();
+      if (sheetDialog.open) shared.captureSheetSnapshot?.(sheetDialog);
       return;
     }
     if (e.target.matches?.("[data-scope-form] select[name='project'], [data-scope-form] select[name='strict_project_scope_mode']")) {

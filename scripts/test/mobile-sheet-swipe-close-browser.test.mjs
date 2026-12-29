@@ -1102,3 +1102,317 @@ test("Scroll-first vs top-pull, non-misfire exclusions, submitting/dirty guard, 
   assert.equal(deskMetrics.headHidden, true, "desktop #ha-pop hides mobile head");
   assert.ok(deskMetrics.btns.every((h) => h >= 30 && h <= 32), `desktop #ha-pop buttons 30-32px, got ${deskMetrics.btns}`);
 });
+
+test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping sheets & dismissDialog export", async (t) => {
+  // 0. Source export contract for fix/mobile-back-dismiss
+  const mobileSheetSrc = fs.readFileSync(new URL("../../web/app-mobile-sheet.js", import.meta.url), "utf8");
+  assert.match(mobileSheetSrc, /get\s+dismissDialog\s*\(\)/, "web/app-mobile-sheet.js must yield dismissDialog on shared");
+  assert.match(mobileSheetSrc, /get\s+sheetKeepsEdits\s*\(\)/, "web/app-mobile-sheet.js must yield sheetKeepsEdits on shared");
+  assert.match(mobileSheetSrc, /get\s+hasUnsavedSheetEdits\s*\(\)/, "web/app-mobile-sheet.js must yield hasUnsavedSheetEdits on shared");
+
+  const swipeDialogDown = async (page, cdp, selector) => {
+    const box = await page.locator(selector).boundingBox();
+    assert.ok(box && box.height > 20, `missing bounding box for ${selector}`);
+    await touchSwipe(page, cdp, {
+      x: box.x + box.width / 2,
+      fromY: box.y + Math.min(20, box.height / 4),
+      toY: Math.min(838, box.y + 230),
+      steps: 10,
+      pause: 14,
+    });
+  };
+  const waitSettle = (page, selector) =>
+    page.waitForFunction((sel) => !document.querySelector(sel)?.classList.contains("sheet-pulling"), selector, { timeout: 3000 });
+
+  // 1. R3 P1-A: #bm-edit-sheet real .tap() on tag chip -> springs back; tap same chip again -> closes!
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/collie");
+    await page.locator("#task-btn").tap();
+    await page.locator("#task-panel:not([hidden])").waitFor({ state: "visible" });
+    await page.locator("#task-panel [data-tp-tab='bookmarks'], #task-panel button").filter({ hasText: /书签|Bookmarks/ }).first().tap();
+    await page.locator("#task-panel [data-bm-more]").first().tap();
+    await page.locator("button[data-row-pop='edit']").first().tap();
+    await page.locator("#bm-edit-sheet[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+
+    const origTags = await page.locator("#bm-ed-tags").inputValue();
+    const unselectedChip = page.locator('#bm-edit-sheet [data-pick-tag][aria-pressed="false"]').first();
+    await unselectedChip.waitFor({ state: "visible" });
+    const pickedTag = await unselectedChip.getAttribute("data-pick-tag");
+    await unselectedChip.tap();
+    const changedTags = await page.locator("#bm-ed-tags").inputValue();
+    assert.notEqual(changedTags, origTags, "tapping bookmark tag chip must change #bm-ed-tags value");
+
+    // Swipe down immediately after real .tap() -> MUST spring back and keep the newly picked tag!
+    await swipeDialogDown(page, cdp, "#bm-edit-sheet[open]");
+    await waitSettle(page, "#bm-edit-sheet");
+    assert.equal(await page.evaluate(() => document.getElementById("bm-edit-sheet")?.open), true,
+      "R3 P1: #bm-edit-sheet after tapping tag chip must spring back on swipe-down");
+    assert.equal(await page.locator("#bm-ed-tags").inputValue(), changedTags,
+      "R3 P1: #bm-edit-sheet must preserve tag chip edit after spring-back");
+
+    // Tap the same tag chip again to revert -> swipe-down MUST close cleanly!
+    await page.locator(`#bm-edit-sheet [data-pick-tag="${pickedTag}"]`).tap();
+    assert.equal(await page.locator("#bm-ed-tags").inputValue(), origTags, "tapping tag chip again reverts #bm-ed-tags");
+    await swipeDialogDown(page, cdp, "#bm-edit-sheet[open]");
+    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"), { timeout: 3000 });
+  }
+
+  // 2. R3 P1-B: #launch real .tap() on directory item -> springs back; tap #dir-up back to initial -> closes!
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/");
+    await page.locator("#new-btn").tap();
+    await page.locator("#launch[open]").waitFor({ state: "visible" });
+    const firstDir = page.locator("#dirs li[data-d]").first();
+    await firstDir.waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+
+    const origCwd = await page.locator("#l-cwd").inputValue();
+    await firstDir.tap();
+    const changedCwd = await page.locator("#l-cwd").inputValue();
+    assert.notEqual(changedCwd, origCwd, "tapping #dirs item must change #l-cwd");
+
+    // Swipe down -> MUST spring back and keep the selected directory!
+    await swipeDialogDown(page, cdp, "#launch[open]");
+    await waitSettle(page, "#launch");
+    assert.equal(await page.evaluate(() => document.getElementById("launch")?.open), true,
+      "R3 P1: #launch after tapping directory must spring back on swipe-down");
+    assert.equal(await page.locator("#l-cwd").inputValue(), changedCwd,
+      "R3 P1: #launch must preserve directory selection after spring-back");
+
+    // Tap #dir-up to return to original cwd -> swipe-down MUST close cleanly!
+    await page.locator("#dir-up").tap();
+    assert.equal(await page.locator("#l-cwd").inputValue(), origCwd, "#dir-up reverts #l-cwd back to initial");
+    await swipeDialogDown(page, cdp, "#launch[open]");
+    await page.waitForFunction(() => !document.getElementById("launch").open, { timeout: 3000 });
+  }
+
+  // 3. R3 P1-C: Prompt button editor (dialog.pb-editor-sheet, non-submit save button + innerHTML re-render)
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/auto/hooks/ext/prompt-buttons");
+    const editBtn = page.locator("[data-pb-edit]").first();
+    await editBtn.waitFor({ state: "visible" });
+    // 3a. Untouched -> closes
+    await editBtn.tap();
+    await page.locator("dialog.pb-editor-sheet[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(180);
+    await swipeDialogDown(page, cdp, "dialog.pb-editor-sheet[open]");
+    await page.waitForFunction(() => !document.querySelector("dialog.pb-editor-sheet[open]"), { timeout: 3000 });
+
+    // 3b. Typed text in #pb-ed-label -> springs back; reverted -> closes!
+    await editBtn.tap();
+    await page.locator("dialog.pb-editor-sheet[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+    const labelInput = page.locator("#pb-ed-label");
+    const origLabel = await labelInput.inputValue();
+    await labelInput.fill(origLabel + " X");
+    await swipeDialogDown(page, cdp, "dialog.pb-editor-sheet[open]");
+    await waitSettle(page, "dialog.pb-editor-sheet");
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector("dialog.pb-editor-sheet[open]"))), true,
+      "R3 P1: pb-editor-sheet with typed label must spring back on swipe-down");
+    assert.equal(await labelInput.inputValue(), origLabel + " X");
+
+    await labelInput.fill(origLabel);
+    await swipeDialogDown(page, cdp, "dialog.pb-editor-sheet[open]");
+    await page.waitForFunction(() => !document.querySelector("dialog.pb-editor-sheet[open]"), { timeout: 3000 });
+
+    // 3c. Tapping a different mode button (re-renders editorDlg.innerHTML!) -> springs back; tapping original mode -> closes!
+    await editBtn.tap();
+    await page.locator("dialog.pb-editor-sheet[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+    const origMode = await page.locator("dialog.pb-editor-sheet [data-pb-ed-mode].on").getAttribute("data-pb-ed-mode");
+    const altModeBtn = page.locator(`dialog.pb-editor-sheet [data-pb-ed-mode]:not(.on):not([disabled])`).first();
+    await altModeBtn.tap();
+    await swipeDialogDown(page, cdp, "dialog.pb-editor-sheet[open]");
+    await waitSettle(page, "dialog.pb-editor-sheet");
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector("dialog.pb-editor-sheet[open]"))), true,
+      "R3 P1: pb-editor-sheet after mode toggle (full innerHTML re-render) must spring back");
+    await page.locator(`dialog.pb-editor-sheet [data-pb-ed-mode="${origMode}"]`).tap();
+    await swipeDialogDown(page, cdp, "dialog.pb-editor-sheet[open]");
+    await page.waitForFunction(() => !document.querySelector("dialog.pb-editor-sheet[open]"), { timeout: 3000 });
+  }
+
+  // 4. R3 P1-D: #wb-edit segmented button toggle, #prompt-library list->editor, #scope-sheet, #github-settings & uncertain fallback
+  {
+    // 4a. #wb-edit [data-seg="share"] toggle -> springs back; revert -> closes
+    const wb = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/wb/_/modules");
+    await wb.page.locator("#wb-acts [data-wb-add-module]").first().tap();
+    await wb.page.locator("#wb-edit[open]").waitFor({ state: "visible" });
+    await wb.page.waitForTimeout(160);
+    await wb.page.locator('#wb-edit [data-seg="share"] button[data-v="read"]').tap();
+    await swipeDialogDown(wb.page, wb.cdp, "#wb-edit[open]");
+    await waitSettle(wb.page, "#wb-edit");
+    assert.equal(await wb.page.evaluate(() => document.getElementById("wb-edit")?.open), true,
+      "#wb-edit after tapping share segmented button must spring back");
+    await wb.page.locator('#wb-edit [data-seg="share"] button[data-v="off"]').tap();
+    await swipeDialogDown(wb.page, wb.cdp, "#wb-edit[open]");
+    await wb.page.waitForFunction(() => !document.getElementById("wb-edit").open, { timeout: 3000 });
+
+    // 4b. #prompt-library (list -> editor): untouched closes, typed springs back, cleared closes
+    const pl = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/collie");
+    await pl.page.locator("#super-composer .attach").tap();
+    const promptMenuBtn = pl.page.locator("[data-act='prompts'], button").filter({ hasText: /常用提示词|Prompt/ }).first();
+    await promptMenuBtn.waitFor({ state: "visible" });
+    await promptMenuBtn.tap();
+    await pl.page.locator("#prompt-library[open]").waitFor({ state: "visible" });
+    await pl.page.locator('#prompt-library [data-action="new"]').waitFor({ state: "visible" });
+    await pl.page.locator('#prompt-library [data-action="new"]').tap();
+    await pl.page.locator("#prompt-text").waitFor({ state: "visible" });
+    await pl.page.waitForTimeout(140);
+    // Untouched new-template editor closes
+    await swipeDialogDown(pl.page, pl.cdp, "#prompt-library[open]");
+    await pl.page.waitForFunction(() => !document.getElementById("prompt-library").open, { timeout: 3000 });
+
+    // Reopen, enter editor, type -> springs back; clear -> closes
+    await pl.page.locator("#super-composer .attach").tap();
+    await promptMenuBtn.tap();
+    await pl.page.locator("#prompt-library[open]").waitFor({ state: "visible" });
+    await pl.page.locator('#prompt-library [data-action="new"]').tap();
+    await pl.page.locator("#prompt-text").waitFor({ state: "visible" });
+    await pl.page.locator("#prompt-text").fill("Review this PR carefully");
+    await swipeDialogDown(pl.page, pl.cdp, "#prompt-library[open]");
+    await waitSettle(pl.page, "#prompt-library");
+    assert.equal(await pl.page.evaluate(() => document.getElementById("prompt-library")?.open), true,
+      "#prompt-library editor with typed text must spring back");
+    await pl.page.locator("#prompt-text").fill("");
+    await swipeDialogDown(pl.page, pl.cdp, "#prompt-library[open]");
+    await pl.page.waitForFunction(() => !document.getElementById("prompt-library").open, { timeout: 3000 });
+
+    // 4c. #scope-sheet: untouched closes; edited instructions springs back; reverted closes
+    await pl.page.locator('[data-menu="duomu-menu"]').tap();
+    const scopeMenuBtn = pl.page.locator("#duomu-menu [data-act='scopes'], #duomu-menu button").filter({ hasText: /项目与话题|项目配置|Scopes|Project/ }).first();
+    await scopeMenuBtn.waitFor({ state: "visible" });
+    await scopeMenuBtn.tap();
+    await pl.page.locator("#scope-sheet[open]").waitFor({ state: "visible" });
+    await pl.page.locator('#scope-sheet textarea[name="instructions"]').waitFor({ state: "visible" });
+    await pl.page.waitForTimeout(180);
+    const origInst = await pl.page.locator('#scope-sheet textarea[name="instructions"]').inputValue();
+    await swipeDialogDown(pl.page, pl.cdp, "#scope-sheet[open]");
+    await pl.page.waitForFunction(() => !document.getElementById("scope-sheet").open, { timeout: 3000 });
+
+    await pl.page.locator('[data-menu="duomu-menu"]').tap();
+    await scopeMenuBtn.tap();
+    await pl.page.locator('#scope-sheet textarea[name="instructions"]').waitFor({ state: "visible" });
+    await pl.page.waitForTimeout(160);
+    await pl.page.locator('#scope-sheet textarea[name="instructions"]').fill(origInst + "\nkeep draft");
+    await swipeDialogDown(pl.page, pl.cdp, "#scope-sheet[open]");
+    await waitSettle(pl.page, "#scope-sheet");
+    assert.equal(await pl.page.evaluate(() => document.getElementById("scope-sheet")?.open), true,
+      "#scope-sheet with edited instructions must spring back");
+    await pl.page.locator('#scope-sheet textarea[name="instructions"]').fill(origInst);
+    await swipeDialogDown(pl.page, pl.cdp, "#scope-sheet[open]");
+    await pl.page.waitForFunction(() => !document.getElementById("scope-sheet").open, { timeout: 3000 });
+
+    // 4d. #github-settings: repo chip add/remove springs back; revert closes
+    const gh = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/auto/inbox");
+    const ghTab = gh.page.locator('button[data-inbox-channel="github"]').first();
+    await ghTab.waitFor({ state: "visible" });
+    await ghTab.tap();
+    const ghSetBtn = gh.page.locator('button[data-gh="settings"]').first();
+    await ghSetBtn.waitFor({ state: "visible" });
+    await ghSetBtn.tap();
+    await gh.page.locator("#github-settings[open]").waitFor({ state: "visible" });
+    await gh.page.waitForTimeout(180);
+    await swipeDialogDown(gh.page, gh.cdp, "#github-settings[open]");
+    await gh.page.waitForFunction(() => !document.getElementById("github-settings").open, { timeout: 3000 });
+
+    await ghSetBtn.tap();
+    await gh.page.locator("#github-settings[open]").waitFor({ state: "visible" });
+    await gh.page.waitForTimeout(160);
+    await gh.page.locator('#github-settings input[name="repo"]').fill("acme/demo-repo");
+    await gh.page.locator("#github-settings [data-gh-add]").tap();
+    assert.equal(await gh.page.locator('#github-settings input[name="repo"]').inputValue(), "",
+      "adding repo clears text input into chip list");
+    await swipeDialogDown(gh.page, gh.cdp, "#github-settings[open]");
+    await waitSettle(gh.page, "#github-settings");
+    assert.equal(await gh.page.evaluate(() => document.getElementById("github-settings")?.open), true,
+      "#github-settings after adding repo chip must spring back");
+    await gh.page.locator('#github-settings [data-gh-repositories] button[data-remove]').last().tap();
+    await swipeDialogDown(gh.page, gh.cdp, "#github-settings[open]");
+    await gh.page.waitForFunction(() => !document.getElementById("github-settings").open, { timeout: 3000 });
+
+    // 4e. Uncertain save-button fallback: future custom dialog with plain non-primary type="button" + textarea
+    //     untouched closes; typed text springs back (never silently drops text!)
+    await pl.page.evaluate(() => {
+      const dlg = document.createElement("dialog");
+      dlg.id = "future-custom-editor";
+      dlg.className = "sheet";
+      dlg.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
+        <header class="sheet-head"><h3>Custom Editor</h3></header>
+        <div class="sheet-body" style="padding:16px"><textarea id="future-ta" rows="3"></textarea></div>
+        <footer class="sheet-foot"><button type="button" class="btn">完成</button></footer>`;
+      document.body.append(dlg);
+      dlg.showModal();
+    });
+    await pl.page.waitForTimeout(140);
+    await swipeDialogDown(pl.page, pl.cdp, "#future-custom-editor[open]");
+    await pl.page.waitForFunction(() => !document.getElementById("future-custom-editor").open, { timeout: 3000 });
+    await pl.page.evaluate(() => document.getElementById("future-custom-editor").showModal());
+    await pl.page.waitForTimeout(140);
+    await pl.page.locator("#future-ta").fill("important custom text");
+    await swipeDialogDown(pl.page, pl.cdp, "#future-custom-editor[open]");
+    await waitSettle(pl.page, "#future-custom-editor");
+    assert.equal(await pl.page.evaluate(() => document.getElementById("future-custom-editor").open), true,
+      "future custom dialog with typed textarea must spring back even without standard save button");
+    await pl.page.evaluate(() => document.getElementById("future-custom-editor").remove());
+  }
+
+  // 5. R3 P2-1 & P2-2: #feedback-dialog keeps draft on swipe-down (closes cleanly), blocks while submitting,
+  //    and exported duomuSheetGuard.dismissDialog + sheetKeepsEdits work cleanly.
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/");
+    const openFeedbackReal = async () => {
+      await page.locator("#foot-more").tap();
+      const fbBtn = page.locator("#feedback-side");
+      await fbBtn.waitFor({ state: "visible" });
+      await fbBtn.tap();
+      await page.locator("#feedback-dialog[open]").waitFor({ state: "visible" });
+    };
+    await openFeedbackReal();
+    await page.locator("#feedback-description").fill("feedback draft survives swipe");
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("feedback-dialog"))), false,
+      "#feedback-dialog matches sheetKeepsEdits so hasUnsavedSheetEdits is false");
+
+    await swipeDialogDown(page, cdp, "#feedback-dialog[open]");
+    await page.waitForFunction(() => !document.getElementById("feedback-dialog").open, { timeout: 3000 });
+
+    // Reopen #feedback-dialog -> draft is preserved!
+    await openFeedbackReal();
+    assert.equal(await page.locator("#feedback-description").inputValue(), "feedback draft survives swipe",
+      "#feedback-dialog preserves typed draft after swipe-down close");
+
+    // Submitting state still guards #feedback-dialog on swipe-down
+    await page.evaluate(() => document.getElementById("feedback-submit").setAttribute("aria-busy", "true"));
+    await swipeDialogDown(page, cdp, "#feedback-dialog[open]");
+    await waitSettle(page, "#feedback-dialog");
+    assert.equal(await page.evaluate(() => document.getElementById("feedback-dialog").open), true,
+      "#feedback-dialog must spring back while submitting");
+    await page.evaluate(() => document.getElementById("feedback-submit").removeAttribute("aria-busy"));
+
+    // Verify exported dismissDialog & sheetKeepsEdits contract
+    const apiCheck = await page.evaluate(() => {
+      const g = globalThis.duomuSheetGuard;
+      const dlg = document.getElementById("feedback-dialog");
+      let canceled = false;
+      const onCancel = () => { canceled = true; };
+      dlg.addEventListener("cancel", onCancel, { once: true });
+      const closed = g.dismissDialog(dlg);
+      return {
+        hasDismissDialog: typeof g.dismissDialog === "function",
+        keepsEdits: g.sheetKeepsEdits,
+        matchesFeedback: dlg.matches(g.sheetKeepsEdits),
+        closed,
+        stillOpen: dlg.open,
+        canceled,
+      };
+    });
+    assert.equal(apiCheck.hasDismissDialog, true, "duomuSheetGuard exports dismissDialog");
+    assert.match(apiCheck.keepsEdits, /#feedback-dialog/, "sheetKeepsEdits includes #feedback-dialog");
+    assert.match(apiCheck.keepsEdits, /\.aside-sheet/, "sheetKeepsEdits includes .aside-sheet");
+    assert.match(apiCheck.keepsEdits, /\.mt-sheet/, "sheetKeepsEdits includes .mt-sheet");
+    assert.equal(apiCheck.matchesFeedback, true);
+    assert.equal(apiCheck.closed, true, "dismissDialog returns true when closed");
+    assert.equal(apiCheck.stillOpen, false, "dismissDialog closes the open dialog");
+    assert.equal(apiCheck.canceled, true, "dismissDialog dispatches cancel event");
+  }
+});

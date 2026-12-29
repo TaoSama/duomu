@@ -687,7 +687,7 @@
         </div>
         <div class="pb-sheet-foot-r">
           <button type="button" class="btn small ghost" data-pb-ed-close>${esc(tx("common.cancel", null, "取消"))}</button>
-          <button type="button" class="btn small primary" data-pb-ed-save${liveWarn ? " disabled" : ""}>${esc(tx("common.save", null, "保存"))}</button>
+          <button type="button" class="btn small primary" data-pb-ed-save data-sheet-save${liveWarn ? " disabled" : ""}>${esc(tx("common.save", null, "保存"))}</button>
         </div>
       </footer>`;
   }
@@ -1150,7 +1150,7 @@
           <button type="button" class="btn small ghost" data-pb-desc-close>${esc(tx("common.cancel", null, "取消"))}</button>
           <span class="pb-h-acts" data-pb-desc-apply-row hidden>
             <button type="button" class="btn small ghost" data-pb-desc-edit>${esc(tx("pb.describeEdit", null, "打开编辑"))}</button>
-            <button type="button" class="btn small primary" data-pb-desc-apply>${esc(tx("pb.describeApply", null, "直接添加"))}</button>
+            <button type="button" class="btn small primary" data-pb-desc-apply data-sheet-save>${esc(tx("pb.describeApply", null, "直接添加"))}</button>
           </span>
         </footer>`;
       if (!dlg.open) {
@@ -1251,7 +1251,7 @@
         </div>
         <footer class="sheet-foot">
           <button type="button" class="btn small ghost" data-pb-import-close>${esc(tx("common.cancel", null, "取消"))}</button>
-          <button type="button" class="btn small primary" data-pb-import-submit>${esc(tx("pb.importSubmit", null, "确认导入"))}</button>
+          <button type="button" class="btn small primary" data-pb-import-submit data-sheet-save>${esc(tx("pb.importSubmit", null, "确认导入"))}</button>
         </footer>`;
       if (!dlg.open) {
         dlg.showModal();
