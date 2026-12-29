@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -607,5 +608,147 @@ func TestDeliveryDirectPromptUnknownDeadlinePreservesLegacyBehavior(t *testing.T
 	p.onPrompt = func(string) {}
 	if err := sp.s.herdr.Prompt(ctx, "wA:p1", "hello direct caller"); err != nil {
 		t.Fatalf("direct Herdr.Prompt returned %v on read-back deadline without tracker, want nil", err)
+	}
+}
+
+func TestDeliveryTimeoutQueuedWhileBusyConfirmsWithoutLogEntry(t *testing.T) {
+	for _, kind := range []string{"codex", "agy"} {
+		t.Run(kind, func(t *testing.T) {
+			_, sp, _ := simAgent(t)
+			rf := newFakeHerdr(t)
+			rf.add("wR", "remote", "worker-remote", kind, "/")
+			p := rf.panes["wR:p1"]
+			p.sim = true
+			advance := newTestFakeClock(sp)
+
+			var once, down atomic.Bool
+			sp.s.herdr.attach(&Machine{
+				ID:     "node-q",
+				Name:   "node-q",
+				Online: true,
+				conn: &herdrConn{dial: func(ctx context.Context) (net.Conn, error) {
+					c, err := rf.dial(ctx)
+					if err != nil {
+						return nil, err
+					}
+					return &writeHookConn{Conn: c, onWrite: func(q []byte, _ net.Conn) (int, error, bool) {
+						if bytes.Contains(q, []byte(`"agent.prompt"`)) && !once.Swap(true) {
+							down.Store(true)
+							return len(q), nil, true
+						}
+						if down.Load() {
+							return 0, os.ErrDeadlineExceeded, true
+						}
+						return 0, nil, false
+					}}, nil
+				}},
+				client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"size":1,"found":false,"event_probe":true}`)),
+						Request:    r,
+					}, nil
+				})},
+			})
+
+			const target, pane = "worker-remote", "wR:p1@node-q"
+			sp.st.Workers[target] = &Worker{Name: target, Kind: kind, Machine: "node-q", Thread: mainThread, Status: "idle", PaneID: pane}
+
+			tr := sp.Ingest("timer", mainThread, "timer", "queued while busy", "", target, "")
+			sp.deliverWithoutCompact(t.Context(), target, []*Trigger{tr})
+			down.Store(false)
+
+			if _, found, ok := sp.s.promptLogged(t.Context(), pane, "\n"+receiptProbe(tr.ID), -promptLogTail); !ok || found {
+				t.Fatalf("precondition: promptLogged = (found=%v, ok=%v), want (false, true)", found, ok)
+			}
+
+			// Agent accepted the prompt into its input queue while working;
+			// the structured log does not contain it yet, but the screen shows
+			// the attributed queued item for this trigger ID.
+			rf.mu.Lock()
+			p.sim = false
+			p.status = "working"
+			if kind == "codex" {
+				p.screen = strings.Join([]string{
+					"• Working (4s • esc to interrupt)",
+					"",
+					"Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+					"↳ [collie] " + receiptProbe(tr.ID) + "chat:main",
+					"",
+					"› ",
+					"",
+					"  gpt-5 · 90% left",
+				}, "\n")
+			} else {
+				p.screen = "⠋ Running... (4s · esc to cancel)\n────────\n>\n────────\n▸ [collie] " + receiptProbe(tr.ID) + "chat:main (alt+m to send immediately)\n  Press up to edit queued messages   auto"
+			}
+			rf.mu.Unlock()
+
+			sp.tick(t.Context())
+			if tr.Status != "delivered" {
+				t.Fatalf("first tick status = %q, want delivered from attributable queued screen item", tr.Status)
+			}
+			advance(16 * time.Second)
+			sp.tick(t.Context())
+			if tr.Status != "delivered" {
+				t.Fatalf("after 16s status = %q, want delivered", tr.Status)
+			}
+		})
+	}
+}
+
+func TestDeliveryTimeoutSlowLogBudgetCapsRecoveryTick(t *testing.T) {
+	f, sp, p := simAgent(t)
+	rf := newFakeHerdr(t)
+	rf.add("wR", "remote", "worker-slow", "claude", "/")
+	rf.panes["wR:p1"].sim = true
+
+	var logHits atomic.Int32
+	sp.s.herdr.attach(&Machine{
+		ID:     "node-slow",
+		Name:   "node-slow",
+		Online: true,
+		conn:   &herdrConn{dial: rf.dial},
+		client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			logHits.Add(1)
+			select {
+			case <-time.After(1500 * time.Millisecond):
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"size":1,"found":false,"event_probe":true}`)),
+				Request:    r,
+			}, nil
+		})},
+	})
+
+	sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: "wA:p1"}
+	sp.st.Workers["worker-slow"] = &Worker{Name: "worker-slow", Kind: "claude", Machine: "node-slow", Thread: mainThread, Status: "idle", PaneID: "wR:p1@node-slow"}
+
+	now := sp.now()
+	for range 5 {
+		tr := sp.Ingest("timer", mainThread, "timer", "slow pending", "", "worker-slow", "")
+		tr.Deliveries = map[string]deliveryAttempt{
+			"worker-slow": {Pane: "wR:p1@node-slow", At: now, Outcome: deliveryOutcomeAmbiguous, OutcomeAt: now},
+		}
+	}
+
+	healthy := sp.Ingest("timer", mainThread, "timer", "healthy task", "", "worker-1", "")
+	start := time.Now()
+	sp.tick(t.Context())
+	elapsed := time.Since(start)
+	if healthy.Status != "delivered" || countFakePaneProbe(f, p, healthy.ID) != 1 {
+		t.Fatalf("healthy worker status=%q said=%d, want delivered once", healthy.Status, countFakePaneProbe(f, p, healthy.ID))
+	}
+	// Shared promptLogWait (2s) caps the 5 pending slow-log probes instead of 5 * 1.5s = 7.5s.
+	if elapsed >= 4500*time.Millisecond {
+		t.Fatalf("tick took %v (logHits=%d), expected shared promptLogWait cap well under serial 7.5s", elapsed, logHits.Load())
+	}
+	if logHits.Load() > 2 {
+		t.Fatalf("logHits = %d, expected shared 2s budget to stop after <= 2 slow probes", logHits.Load())
 	}
 }
