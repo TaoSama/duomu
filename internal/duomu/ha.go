@@ -415,6 +415,10 @@ func (m *haManager) AcceptsBusinessWrites() bool {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.acceptsBusinessWritesLocked()
+}
+
+func (m *haManager) acceptsBusinessWritesLocked() bool {
 	if m.role != "primary" || m.cfg.Lease.Fenced || m.needsBootArbitration {
 		return false
 	}

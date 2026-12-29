@@ -198,7 +198,7 @@ func (sp *Super) BuildAutoRecallBlock(scope, project, query string) (string, *Au
 }
 
 func (sp *Super) buildAutoRecallBlockResolved(resolved ResolvedProjectScopeConfig, query string, conflicted bool) (string, *AutoRecallMeta) {
-	if sp == nil || conflicted {
+	if sp == nil || conflicted || (resolved.StrictProjectScope && resolved.Project == "") {
 		return "", nil
 	}
 	effProject := resolved.Project
@@ -363,7 +363,7 @@ func (sp *Super) readDirectProjectNote(rel string) (string, int64, bool) {
 }
 
 func (sp *Super) recallMemoryByKeywords(keywords []string, project string, strict bool, skipRel string, budget int) []AutoRecallHit {
-	if sp == nil || sp.db == nil || len(keywords) == 0 || budget <= 0 {
+	if sp == nil || sp.db == nil || len(keywords) == 0 || budget <= 0 || (strict && project == "") {
 		return nil
 	}
 	// Build a broad FTS5 OR query across extracted terms, then verify strict
@@ -381,7 +381,7 @@ func (sp *Super) recallMemoryByKeywords(keywords []string, project string, stric
 	matchExpr := strings.Join(clauses, " OR ")
 	where := `d.kind IN ('memory','dream')`
 	args := []any{matchExpr}
-	if strict && project != "" {
+	if strict {
 		where += ` AND LOWER(d.project) = LOWER(?)`
 		args = append(args, project)
 	}
@@ -419,7 +419,7 @@ func (sp *Super) recallMemoryByKeywords(keywords []string, project string, stric
 			continue
 		}
 		candProject := projectFromMemoryRoutePath(relPath)
-		if strict && project != "" && !strings.EqualFold(candProject, project) {
+		if strict && !strings.EqualFold(candProject, project) {
 			continue
 		}
 		matchedTerm, ok := wholeWordMatchAny(title+"\n"+body, keywords)

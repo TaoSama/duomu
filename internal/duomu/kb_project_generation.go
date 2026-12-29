@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -430,7 +431,7 @@ func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObj
 			continue
 		}
 		if candidate.Summary == "" {
-			return errors.New("project changed before generation commit")
+			return fmt.Errorf("project changed before generation commit: %w", errKBCommitConflict)
 		}
 		title := kbShownProjectName(candidate.Name)
 		existingID := ""

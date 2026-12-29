@@ -587,9 +587,10 @@ func formatProjectInstructionsBlockResolved(res ResolvedProjectScopeConfig) stri
 	if res.Cwd != "" {
 		fmt.Fprintf(&b, "默认目录: %s\n", res.Cwd)
 	}
-	if res.StrictProjectScope {
-		scopeName := cmp.Or(res.Project, res.Name)
-		fmt.Fprintf(&b, "严格项目隔离: 仅在项目「%s」范围内检索与引用历史对话、任务、记忆与指令，不得混入其他项目内容。\n", scopeName)
+	if res.StrictProjectScope && res.Project == "" {
+		b.WriteString("严格项目隔离: 当前话题未绑定项目，不得检索或引用其他项目的历史对话、任务、记忆与指令。\n")
+	} else if res.StrictProjectScope {
+		fmt.Fprintf(&b, "严格项目隔离: 仅在项目「%s」范围内检索与引用历史对话、任务、记忆与指令，不得混入其他项目内容。\n", res.Project)
 	}
 	if inst != "" {
 		b.WriteString(inst)

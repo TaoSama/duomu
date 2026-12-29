@@ -94,6 +94,9 @@ func openKBRuntimeDB(path string) (*sql.DB, error) {
 		CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 	` + searchDocumentSchema)
 	if err == nil {
+		err = migrateSearchDocsProject(db)
+	}
+	if err == nil {
 		err = ensureKBSchema(db, newKBStore(filepath.Dir(path)))
 	}
 	if err != nil {

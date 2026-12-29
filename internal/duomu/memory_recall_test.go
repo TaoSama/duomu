@@ -373,3 +373,23 @@ func TestRouterBatchSplitsConflictingProjectsAndPreservesTopiclessProjectContext
 		t.Fatalf("mixed-project batch must fail closed without bleeding archives: meta=%+v\n%s", mixedMeta, mixedPrompt)
 	}
 }
+
+func TestStrictUnboundTopicSkipsMemoryRecall(t *testing.T) {
+	sp, _, _ := newProjectScopeTestEnv(t)
+	writeTestMemNote(t, sp, "notes/alpha.md", "bluegreen rollout")
+	const scope = "topic:deploy"
+	if block, _ := sp.BuildAutoRecallBlock(scope, "", "bluegreen"); !strings.Contains(block, "rollout") {
+		t.Fatalf("unrestricted control missed note: %q", block)
+	}
+	if _, err := sp.SetProjectScopeConfig(ProjectScopeConfig{
+		Kind: "topic", Name: "deploy", StrictProjectScope: boolPtr(true),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if block, meta := sp.BuildAutoRecallBlock(scope, "", "bluegreen"); block != "" || meta != nil {
+		t.Errorf("unbound strict recall = %q, %+v", block, meta)
+	}
+	if got := sp.FormatProjectInstructionsBlock(scope, ""); !strings.Contains(got, "未绑定项目") || strings.Contains(got, "项目「deploy」") {
+		t.Errorf("incorrect topic scope: %q", got)
+	}
+}

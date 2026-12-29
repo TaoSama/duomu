@@ -127,7 +127,7 @@ func serve() {
 	if err != nil {
 		log.Fatalf("open %s: %v", dir, err)
 	}
-	defer sup.releaseHubLiveLock()
+	defer func() { srv.currentSuper().releaseHubLiveLock() }()
 	srv.setSuper(sup)
 	srv.startSessionSearchIndexer()
 	srv.ext = newExtHost(srv, sup, dir)
@@ -170,7 +170,7 @@ func serve() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go maintainCodexCache(ctx)
-	go runReportOutboxWith(ctx, sup.isolatedWorkerLiveness)
+	go runReportOutboxWith(ctx, srv.isolatedWorkerLiveness)
 	go srv.ha.Run(ctx)
 	srv.setHARuntimeFactory(ctx, func(rctx context.Context) {
 		var wg sync.WaitGroup
@@ -181,7 +181,7 @@ func serve() {
 				fn()
 			}()
 		}
-		if sp := srv.sup; sp != nil {
+		if sp := srv.currentSuper(); sp != nil {
 			launch(func() { sp.Run(rctx) })
 		}
 		if srv.kbPlacement != nil {
@@ -229,7 +229,16 @@ func serve() {
 		log.Fatal(err)
 	}
 	clearServiceReady(dir, "hub")
-	if *ephemeral {
+	srv.shutdownSuper(*ephemeral)
+	os.Remove(filepath.Join(dir, "addr"))
+}
+
+func (srv *Server) shutdownSuper(ephemeral bool) {
+	// Keep the database installed until the last write has completed.
+	srv.haWriteMu.RLock()
+	defer srv.haWriteMu.RUnlock()
+	sup := srv.sup
+	if ephemeral {
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		log.Printf("ephemeral hub: closed %d workspace(s) it started", sup.closeOwnAgents(cctx))
 		cancel()
@@ -240,11 +249,27 @@ func serve() {
 	}
 	cancelRecalls()
 	sup.FlushForShutdown()
-	os.Remove(filepath.Join(dir, "addr"))
+}
+
+func (s *Server) isolatedWorkerLiveness(instanceID string) (isolatedWorkerLiveness, time.Time) {
+	return s.currentSuper().isolatedWorkerLiveness(instanceID)
+}
+
+// Publish the replacement together with its shutdown state. beginRestart may
+// also run inside a business request that already holds haWriteMu for reading.
+func (s *Server) currentSuper() *Super {
+	s.restart.mu.Lock()
+	defer s.restart.mu.Unlock()
+	return s.sup
 }
 
 func (s *Server) setSuper(sup *Super) {
+	s.restart.mu.Lock()
+	if s.restart.closed {
+		sup.beginShutdown()
+	}
 	s.sup = sup
+	s.restart.mu.Unlock()
 	if sup != nil {
 		s.seen.attachDB(sup.db)
 		if sup.apns != nil {

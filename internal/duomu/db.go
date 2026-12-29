@@ -389,17 +389,43 @@ func migrateSearchSessionState(db *sql.DB) error {
 }
 
 func migrateSearchDocsProject(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		}
+	}()
+
 	var has int
-	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('search_docs') WHERE name='project'`).Scan(&has); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('search_docs') WHERE name='project'`).Scan(&has); err != nil {
 		return err
 	}
 	if has == 0 {
-		if _, err := db.Exec(`ALTER TABLE search_docs ADD COLUMN project TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE search_docs ADD COLUMN project TEXT NOT NULL DEFAULT ''`); err != nil {
+			var existsNow int
+			if checkErr := conn.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('search_docs') WHERE name='project'`).Scan(&existsNow); checkErr != nil || existsNow == 0 {
+				return err
+			}
 		}
 	}
-	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS search_docs_project ON search_docs(project) WHERE project != ''`)
-	return err
+	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS search_docs_project ON search_docs(project) WHERE project != ''`); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 const topicKeyMigratedKVKey = "topic_key_migrated_v1"
@@ -1715,6 +1741,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 				addTopic(w.Topic)
 			}
 		}
+		sources := searchEntryFiles{}
 		for _, e := range st.Entries {
 			if e == nil || e.ID == "" {
 				continue
@@ -1734,6 +1761,9 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			entryUncached := searchHashes["entry:"+e.ID] == ""
 			fileUncached := false
 			files := delta.entryFiles(e)
+			if len(files) > 0 {
+				sources[e] = files
+			}
 			for _, fd := range files {
 				if searchHashes[fd.DocID] == "" {
 					fileUncached = true
@@ -1747,45 +1777,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 				}
 			}
 		}
-		if len(neededTopics) > 0 || len(touchedFiles) > 0 {
-			// Any entry participating in latestFiles (whether directly changed
-			// or pulled in via neededTopics) must pull in every other in-memory
-			// entry sharing the same file path so an older source never shadows
-			// a newer one from another topic.
-			for {
-				prevTopics, prevFiles := len(neededTopics), len(touchedFiles)
-				for _, e := range st.Entries {
-					if !searchEntryIndexable(e) {
-						continue
-					}
-					files := delta.entryFiles(e)
-					if len(files) == 0 {
-						continue
-					}
-					k := topicKey(e.Topic)
-					inTopic := k != "" && neededTopics[k]
-					sharesFile := false
-					for _, fd := range files {
-						if touchedFiles[fd.DocID] {
-							sharesFile = true
-							break
-						}
-					}
-					if !inTopic && !sharesFile {
-						continue
-					}
-					if k != "" {
-						neededTopics[k] = true
-					}
-					for _, fd := range files {
-						touchedFiles[fd.DocID] = true
-					}
-				}
-				if len(neededTopics) == prevTopics && len(touchedFiles) == prevFiles {
-					break
-				}
-			}
-		}
+		sources.expand(neededTopics, touchedFiles)
 	}
 
 	var projResolver searchProjectResolver
@@ -1834,14 +1826,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			files := delta.entryFiles(e)
 			if !fullIndex {
 				k := topicKey(e.Topic)
-				sharesFile := false
-				for _, fd := range files {
-					if touchedFiles[fd.DocID] {
-						sharesFile = true
-						break
-					}
-				}
-				if !sharesFile && !(k != "" && neededTopics[k]) && !delta.writes("entries", e.ID) && delta.previous.pinned[e.ID] == delta.next.pinned[e.ID] && searchHashes["entry:"+e.ID] != "" {
+				if !sharesSearchFile(files, touchedFiles) && !(k != "" && neededTopics[k]) && !delta.writes("entries", e.ID) && delta.previous.pinned[e.ID] == delta.next.pinned[e.ID] && searchHashes["entry:"+e.ID] != "" {
 					continue
 				}
 			}

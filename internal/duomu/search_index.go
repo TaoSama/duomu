@@ -827,6 +827,7 @@ func (sp *Super) pruneSearchHashesLocked() {
 // cleaning, hashing, and SQLite writes never hold sp.mu.
 type searchStateSnapshot struct {
 	entries  []Entry
+	files    searchEntryFiles
 	workers  []Worker
 	threads  []Thread
 	pinned   map[string]bool
@@ -869,9 +870,9 @@ func snapshotSearchStateLocked(sp *Super) searchStateSnapshot {
 // An incremental writer must use the same inference as the historical
 // reindex. A topic can look unambiguous in the working window after unbinding.
 func (snap searchStateSnapshot) needsProjectHistory(existing map[string]string) bool {
-	needs := func(topic, docID string) bool {
+	needs := func(topic, docID string, pendingFile bool) bool {
 		key := topicDocID(topic)
-		if key == "" || (!snap.dirty && existing[docID] != "" && existing[key] != "") {
+		if key == "" || (!snap.dirty && !pendingFile && existing[docID] != "" && existing[key] != "") {
 			return false
 		}
 		cfg := snap.configs[key]
@@ -893,13 +894,13 @@ func (snap searchStateSnapshot) needsProjectHistory(existing map[string]string) 
 			}
 			continue
 		}
-		if needs(e.Topic, docID) {
+		if needs(e.Topic, docID, len(snap.files[e]) > 0) {
 			return true
 		}
 	}
 	for i := range snap.workers {
 		w := &snap.workers[i]
-		if needs(w.Topic, "worker:"+w.Name) {
+		if needs(w.Topic, "worker:"+w.Name, false) {
 			return true
 		}
 	}
@@ -918,6 +919,9 @@ func (snap searchStateSnapshot) candidateDocIDs() []string {
 	for i := range snap.entries {
 		e := &snap.entries[i]
 		add("entry:" + e.ID)
+		for _, d := range snap.files[e] {
+			add(d.DocID)
+		}
 		add(topicDocID(e.Topic))
 	}
 	for i := range snap.workers {
@@ -987,18 +991,14 @@ func (sp *Super) syncPendingSearchDocs() {
 		ensureMap(&sp.searchHashes)
 		gen := sp.searchDeleteGen
 		snap := snapshotSearchStateLocked(sp)
-		ids := snap.candidateDocIDs()
-		existing := make(map[string]string, len(ids))
-		for _, id := range ids {
-			if h := sp.searchHashes[id]; h != "" {
-				existing[id] = h
-			}
-		}
+		saved := sp.stateSaveVersions
+		existing := maps.Clone(sp.searchHashes)
 		needHashes := !sp.searchHashesInit
 		sp.mu.Unlock()
 
+		snap.collectEntryFiles(saved)
 		if needHashes {
-			loaded, err := loadSearchDocHashes(sp.db, ids)
+			loaded, err := loadSearchDocHashes(sp.db, snap.candidateDocIDs())
 			sp.mu.Lock()
 			if err == nil && sp.searchDeleteGen == gen {
 				ensureMap(&sp.searchHashes)
@@ -1011,6 +1011,9 @@ func (sp *Super) syncPendingSearchDocs() {
 			sp.mu.Unlock()
 		}
 
+		if !snap.dirty {
+			snap.files.retainPending(existing)
+		}
 		if snap.needsProjectHistory(existing) {
 			projects, err := sp.completeSearchProjectResolver(sp.db, snap.configs, snap.projects)
 			if err != nil {
@@ -1051,7 +1054,7 @@ func (sp *Super) syncPendingSearchDocs() {
 				}
 				continue
 			}
-			if !snap.dirty && existing[docID] != "" {
+			if !snap.dirty && existing[docID] != "" && len(snap.files[e]) == 0 {
 				continue
 			}
 			proj := snap.projects.forEntry(e)
@@ -1061,7 +1064,7 @@ func (sp *Super) syncPendingSearchDocs() {
 				ed = ed.withHash()
 			}
 			add(ed)
-			for _, fd := range searchDocsForEntryFiles(e) {
+			for _, fd := range snap.files[e] {
 				if fd.Project != proj {
 					fd.Project = proj
 					fd = fd.withHash()
