@@ -114,7 +114,7 @@ duomuApp.register(function* (shared) {
       body.innerHTML = `<label>${shared.esc(tx("handover.previewGoal", "首轮目标"))}<textarea name="handover_goal" rows="3" maxlength="4000"></textarea></label>
         <div class="handover-brief-tools"><span data-turn-count></span>
           <button type="button" class="btn small ghost" data-turn-all></button></div>
-        <div class="handover-turns">${turns.length ? turns.map((t, i) => `<label><input type="checkbox"${i >= first ? " checked" : ""} value="${i}"><span><b>${shared.esc(t.role === "user" ? tx("chat.you", "你") : agentName)}</b>${shared.esc(t.text)}</span></label>`).join("")
+        <div class="handover-turns">${turns.length ? turns.map((t, i) => `<label><input type="checkbox"${i >= first ? " checked" : ""} value="${i}"><span class="turn-text"><b>${shared.esc(t.role === "user" ? tx("chat.you", "你") : agentName)}</b>${shared.esc(t.text)}</span></label>`).join("")
           : `<p class="muted">${shared.esc(tx("handover.previewEmpty", "没有可用的近期对话，可以只填首轮目标或补充说明"))}</p>`}</div>
         <p class="handover-brief-foot" data-chars></p>`;
       goal().value = brief.goal || "";

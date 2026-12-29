@@ -163,7 +163,7 @@
 
 .im-content :is(p, ul, ol, blockquote, h4, hr) { margin-block: 0; }
 .im-content :is(ul, ol) { margin-inline: 0; padding-inline-start: 1.25em; }
-.im-content .im-markdown > * + * { margin-top: 6px; }
+.im-content .im-markdown > :where(:not(:first-child)) { margin-top: 6px; }
 .im-content blockquote { padding-inline-start: 10px; border-inline-start: 2px solid var(--line-2); color: var(--t-secondary); }
 .conv-msg .im-post blockquote { margin-inline: 0; }
 .im-forward {
@@ -561,7 +561,8 @@
 }
 .lark-inbox-emoji { display: inline-flex; align-items: center; justify-content: center; min-width: 1em; font-size: var(--fs-lead); line-height: 1.15; }
 .lark-inbox-emoji > img { width: 1em; height: 1em; object-fit: contain; }
-.lark-inbox-emoji > img:not(.failed) + span, .lark-inbox-emoji > img.failed { display: none; }
+.lark-inbox-emoji > span:not(:first-child), .lark-inbox-emoji > img.failed { display: none; }
+.lark-inbox-emoji > img.failed + span { display: inline; }
 .lark-inbox-menu {
   position: fixed; inset: var(--lark-menu-y, 8px) auto auto var(--lark-menu-x, 8px); margin: 0;
   width: min(358px, calc(100vw - 16px)); max-height: min(66dvh, calc(100dvh - 16px)); padding: 12px;
