@@ -195,8 +195,8 @@
         </details>` : ""}`;
     }
 
-    function sectionHead(title, destination) {
-      return `<div class="card-h"><h2 tabindex="-1">${title}</h2>${destination || ""}</div>`;
+    function sectionHead(title) {
+      return `<div class="card-h"><h2 tabindex="-1">${title}</h2></div>`;
     }
 
     function outcomeHTML() {
@@ -217,7 +217,7 @@
         title: compact(item.title, 180), detail: compact(item.detail, 280),
       }));
       return `<section class="wb-today-activity card" id="wb-today-activity">
-        ${sectionHead(tx("wb.secActivity", "我正在做的"), `<a class="btn small" href="#/collie">${tx("wb.sessionsLink", "会话")}</a>`)}
+        ${sectionHead(tx("wb.secActivity", "我正在做的"))}
         ${itemList(activity, "activity", 4) || `<p class="empty-row">${tx("wb.activityEmpty", "当前没有运行中的任务或会话")}</p>`}
       </section>`;
     }
@@ -225,7 +225,7 @@
     function attentionHTML(groups) {
       const count = groups.reduce((sum, group) => sum + group.items.length, 0);
       return `<section class="wb-today-attention card" id="wb-today-attention">
-        ${sectionHead(tx("wb.secAttention", "需要我处理或关注"), `<a class="btn small" href="${messagesPath}">${tx("wb.pageMessages", "消息")}</a>`)}
+        ${sectionHead(tx("wb.secAttention", "需要我处理或关注"))}
         ${!count && !["loading", "error"].includes(state.inboxState)
           ? `<p class="empty-row">${tx("wb.attentionEmpty", "当前没有需要处理的事项")}</p>` : ""}
         ${state.inboxState === "loading" ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
