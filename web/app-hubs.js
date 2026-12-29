@@ -110,6 +110,8 @@ duomuApp.register(function* (shared) {
         { status: res.status, code: data.code || data.error_code, data });
     }
     if (badJSON) throw Object.assign(new Error("invalid JSON response"), { status: res.status });
+    // What was read before a sign-out must not reach the next account's page.
+    if (method === "GET" && authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0)) throw new Error("signed out meanwhile");
     return r.hub ? tagIds(data, r.hub.key) : data;
   }
   async function readProgressFrames(body, progress, incomplete = globalThis.DuomuI18n?.t("hub.incompleteHistory") ?? "会话记录没有读完，请重试") {
