@@ -237,6 +237,7 @@ duomuApp.register(function* (shared) {
     if (shared.view === "collie") renderSuper(opts); else shared.tabShell?.parkedStale("chat");
   }
   function renderSuper(opts) {
+    if (opts?.first) { renderSuperMain(opts); return; } // the rest comes with the last slice
     typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
     (0, shared.discardCoveredDraw)(drawLiveChat);
     shared.renderRouterFailover?.();

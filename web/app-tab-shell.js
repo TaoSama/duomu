@@ -111,15 +111,23 @@ duomuApp.register(function* (shared) {
     nodes.get(id)?.querySelector(":scope > .d-head ~ *, :scope > *")?.getBoundingClientRect();
   }
 
-  function park(id, node) {
+  // leaving: still on screen up to the next frame; the rest of hiding it waits.
+  function park(id, node, leaving = false) {
     if (!canPark || !node) return;
-    node.dataset.parked = "";
+    node.dataset.parked = leaving ? "" : "rest";
     nodes.set(id, node);
+    if (leaving) afterPaint(() => { if (nodes.get(id) === node) node.dataset.parked = "rest"; });
   }
   function unpark(id) {
     const node = nodes.get(id);
     if (node) delete node.dataset.parked;
     nodes.delete(id);
+  }
+
+  // A finger is down on the tab's button: draw what changed now, still out of
+  // sight, instead of in the frame of the switch. Sliding off costs nothing more.
+  function catchUp(id) {
+    if (nodes.has(id) && stale.has(id) && tabs.get(id).show?.({ stale: true }) !== false) stale.delete(id);
   }
 
   // Called by the router before the old view is hidden. True: the tab keeps
@@ -129,7 +137,7 @@ duomuApp.register(function* (shared) {
     active = "";
     if (!methods || !canPark || !shared.taskAuthenticated) return false;
     if (methods.hide?.() === false) return false;
-    park(tab, viewNode(view));
+    park(tab, viewNode(view), true);
     return true;
   }
   // Called once the new view is visible. True: the parked DOM is on screen and
@@ -230,6 +238,7 @@ duomuApp.register(function* (shared) {
       const link = bar.contains(e.target) && e.target.closest("[data-mob-tab]"), at = e.touches[0];
       tapped = null;
       touch = link && e.touches.length === 1 ? { link, x: at.clientX, y: at.clientY, time: e.timeStamp } : null;
+      if (touch && !blocked()) catchUp(link.dataset.mobTab);
     }, { capture: true, passive: true });
     // Sliding away and back is not a tap either.
     bar?.addEventListener("touchmove", (e) => { if (touch && moved(e.changedTouches[0])) touch = null; }, { passive: true });

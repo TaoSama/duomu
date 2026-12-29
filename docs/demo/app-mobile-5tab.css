@@ -304,17 +304,34 @@
     padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
 
+  /* Root tabs are positioned the same way on screen and parked: taking a long
+     one out of the flow lays all of it out again in Safari. */
+  body.mob-5tab .main > :is(#v-duomu, #v-wb, #v-today, #v-tasks, #v-auto, #v-more) {
+    position: absolute;
+    inset: 0;
+  }
+
   /* A root tab that was left keeps its layout and scroll position under the
      current one (app-tab-shell.js). It keeps [hidden], so everything that asks
      for the visible view still skips it. No inherited property here: that would
      restyle the whole subtree on every switch. */
   body.mob-5tab .main > .view[hidden][data-parked] {
     display: flex !important;
-    position: absolute !important; /* some views set their own by id */
-    inset: 0;
     z-index: -1;
     opacity: 0;
     content-visibility: hidden;
+  }
+  /* Safari drops the layout of skipped contents. There the frame of the tap
+     only clips the old tab away; it is hidden once the new one is on screen. */
+  @supports (-webkit-nbsp-mode: space) {
+    body.mob-5tab .main > .view[hidden][data-parked] {
+      opacity: 1;
+      content-visibility: visible;
+      clip-path: inset(50%);
+    }
+    body.mob-5tab .main > .view[hidden][data-parked="rest"] {
+      visibility: hidden;
+    }
   }
 
   /* ── Tab 2: Full-screen Tasks view hosting real #task-panel ── */

@@ -248,6 +248,29 @@ test("a finger on the page holds the next slice back, and the chat is whole when
   assert.ok(end < 40, `opened ${end}px above the newest message`);
 });
 
+test("a finger on the button draws what changed out of sight; sliding off does not switch", async (t) => {
+  const { context, page } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => window.__testEventsES?.readyState === 1 && document.querySelectorAll("[data-parked]").length >= 4);
+  await tap(page, "more", 1500);
+  await page.evaluate(() => { const busy = () => dispatchEvent(new Event("scroll")); busy(); setInterval(busy, 100); }); // no quiet moment
+  await receive(page, ["came while parked"]);
+  await page.waitForTimeout(300);
+  const has = () => page.evaluate(() => document.querySelector("#super-thread").textContent.includes("came while parked"));
+  assert.equal(await has(), false);
+  const cdp = await context.newCDPSession(page), at = await page.locator('[data-mob-tab="chat"]').boundingBox();
+  const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at.x + at.width / 2, y }] });
+  const y = at.y + at.height / 2;
+  await touch("touchStart", y);
+  await page.waitForTimeout(80);
+  assert.deepEqual([await has(), await visible(page)], [true, ["v-more"]]);
+  for (let up = 20; up <= 120; up += 20) await touch("touchMove", y - up);
+  await touch("touchEnd");
+  await page.waitForTimeout(400);
+  assert.deepEqual(await visible(page), ["v-more"]);
+  await tap(page, "chat");
+  assert.deepEqual([await has(), await visible(page)], [true, ["v-duomu"]]);
+});
+
 test("an unchanged session state does not redraw the parked chat", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);
   await page.waitForFunction(() => window.__testEventsES?.readyState === 1);

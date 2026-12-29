@@ -366,7 +366,7 @@ duomuApp.register(function* (shared) {
     // Also when a redraw was put off and never came: old cards must not be answered.
     show({ stale }) {
       if (!chatDrawn) return false; // opened before it was all there
-      placing = stale || shared.drawnSup !== shared.sup ? redrawChat() : null;
+      if (stale || shared.drawnSup !== shared.sup) placing = redrawChat();
     },
     async refresh({ parked, entered }) {
       if (parked) return chatDrawn ? redrawChat() : undefined;
