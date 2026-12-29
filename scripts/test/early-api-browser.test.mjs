@@ -462,6 +462,35 @@ for (const [name, account, flags] of [
   });
 }
 
+test("an older build's draft stays with the signed-in account and is cleared for the next one", async (t) => {
+  const now = { account: "first", body: chat("the first account's chat") };
+  const { page, errors } = await open(t, { hash: "#/collie", superBody: () => now.body, account: () => now.account });
+  await page.locator("#super-thread", { hasText: now.body.entries[0].text }).waitFor();
+  await page.waitForTimeout(300);
+  await page.locator("#super-input").fill("from the older build");
+  await page.waitForTimeout(600); // past the draft's save delay
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    for (const key of ["duomu.account", "duomu.drafts-adopter"]) localStorage.removeItem(key);
+    const request = indexedDB.open("collie-compose");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const tx = request.result.transaction("composeSession", "readwrite");
+      tx.objectStore("composeSession").delete("owner");
+      tx.oncomplete = () => { request.result.close(); resolve(); };
+    };
+  }));
+  for (let load = 0; load < 2; load++) {
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#super-input")?.value === "from the older build");
+  }
+  Object.assign(now, { account: "second", body: chat("the second account") });
+  await page.goto(`${origin}/?t=token#/collie`);
+  await page.locator("#super-thread", { hasText: "the second account" }).waitFor();
+  await page.waitForTimeout(700);
+  assert.equal(await page.locator("#super-input").inputValue(), "");
+  assert.deepEqual(errors, []);
+});
+
 test("the account changing twice during a start shows only the last one", async (t) => {
   const run = await typeWhileStarting(t);
   const bare = await run.context.newPage();
