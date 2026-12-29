@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +29,11 @@ class FakeFleet:
         self.queued = 0
         self.standby_role = "standby"
         self.public_body = b"page"
+        self.kb = {"machine": "", "epoch": 2, "status": "on", "pending": 0, "failed": 1}
+        self.since = {}
+        self.syncs = 0
+        self.kb_reads = 0
+        self.on_kb_read = lambda count: None
 
     def get(self, side, path):
         if path == "/api/version":
@@ -36,10 +42,20 @@ class FakeFleet:
             return {"version": self.versions["local"], "machines": [
                 {"id": name, "name": name, "local": name == "local", "online": name not in self.offline,
                  "version": self.versions[name]} for name in ("local", "a", "b", "r")]}
+        if path == "/api/super/kb/settings" and self.versions["a"] == NEW:
+            self.kb_reads += 1
+            self.on_kb_read(self.kb_reads)
         if path == "/api/super":
             return {"queued_router": self.queued, "router": self.router}
-        return {"/api/ha/probe": {"role": self.standby_role}, "/api/ha/status": {"cold": {"machine_id": "a"}},
-                "/api/state": {"ok": True}}.get(path)
+        return {"/api/ha/probe": {"role": self.standby_role}, 
+                "/api/ha/status": {"cold": {"machine_id": "a"}, "warm_standbys": [{"id": "s", "last_sync_at": self.syncs}]},
+                "/api/state": {"ok": True, "machines": [
+                    {"id": name, "online": name not in self.offline, "version": version, "since": self.since.get(name, "t0")}
+                    for name, version in self.versions.items()]},
+                "/api/super/kb/settings": {
+                    "settings": {"enabled": bool(self.kb["machine"])}, "status": self.kb["status"],
+                    "placement": {"machine": self.kb["machine"], "epoch": self.kb["epoch"]},
+                    "ingestion": {"pending": self.kb["pending"], "failed": self.kb["failed"]}}}.get(path)
 
     def post(self, side, path, query):
         target = query.get("machine", ["standby" if side == "standby" else "local"])[0]
@@ -98,9 +114,10 @@ class DeployFleetTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.token = Path(directory.name, "token")
         self.token.write_text("secret\n", encoding="utf-8")
-        patch = mock.patch.object(deploy_fleet, "POLL_SECONDS", 0.01)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for name, value in (("POLL_SECONDS", 0.01), ("KB_POLL_SECONDS", 0.02), ("KB_STEADY_SECONDS", 0.3), ("KB_TIMEOUT", 1.5)):
+            patch = mock.patch.object(deploy_fleet, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def deploy(self, *extra):
         output = io.StringIO()
@@ -175,6 +192,53 @@ class DeployFleetTests(unittest.TestCase):
                     code, output = self.deploy()
                 self.assertEqual(code, 10, output)
                 self.assertEqual(sorted(self.switched()), ["a", "b"])
+
+    def kb_window(self, on_read):
+        """Deploys with the knowledge base on node a, and returns the exit code
+        and how long the primary waited after a switched."""
+        self.fleet.__init__()
+        self.fleet.kb["machine"] = "a"
+        self.fleet.on_kb_read = on_read
+        times = {}
+        post = self.fleet.post
+
+        def timed(side, path, query):
+            if path == "/api/update":
+                times[query.get("machine", [side])[0]] = time.monotonic()
+            return post(side, path, query)
+        self.fleet.post = timed
+        code, output = self.deploy()
+        return code, times.get("primary", 0) - times["a"], output
+
+    def test_the_primary_waits_for_a_steady_knowledge_base(self):
+        def healthy(count):
+            self.fleet.syncs = count
+        code, waited, output = self.kb_window(healthy)
+        self.assertEqual(code, 0, output)
+        self.assertGreaterEqual(waited, 0.3)
+        self.assertEqual(self.switched()[-3:], ["r", "standby", "local"])
+
+        def reconnects(count):
+            self.fleet.syncs = count
+            if count == 8:
+                self.fleet.since["a"] = "t1"
+        code, waited_again, output = self.kb_window(reconnects)
+        self.assertEqual(code, 0, output)
+        self.assertGreaterEqual(waited_again, 0.3 + 7 * 0.02)
+
+    def test_an_unsteady_knowledge_base_keeps_the_primary_running(self):
+        for name, change in (
+            ("no standby sync", {}), ("moved", {"epoch": 3}), ("offline", {"status": "offline"}),
+            ("backlog", {"pending": 1}), ("new failures", {"failed": 2}), ("unknown queue", {"failed": None}),
+        ):
+            with self.subTest(name):
+                def read(count):
+                    self.fleet.syncs = count if change else 0
+                    self.fleet.kb.update(change)
+                code, _, output = self.kb_window(read)
+                self.assertEqual(code, 20, output)
+                self.assertIn("the primary hub was not restarted", output)
+                self.assertNotIn("local", self.switched())
 
     def test_a_different_public_page_fails_the_deployment(self):
         self.fleet.public_body = b"old page"

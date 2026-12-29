@@ -5,7 +5,8 @@ Everything goes through the hubs' HTTP API, and every program restarts itself in
 place. All computers download and verify the release at the same time as an
 online backup runs. Nothing restarts until every download and the backup are
 done. Then nodes switch together, the Router's node after them, then the
-standby, then the primary.
+standby, then the primary. The primary also waits until the computer that holds
+the knowledge base has stayed healthy for a while.
 
 Exit codes: 0 done, 10 the Router is busy, 20 a computer or the network did not
 answer, 30 the release, backup or final state is not acceptable.
@@ -31,6 +32,12 @@ BACKUP_RUNNING = "cold snapshot already running"  # ha_sync.go
 STAGE_TIMEOUT = 300
 SWITCH_TIMEOUT = 330  # a node that lost its hub retries for up to five minutes
 HUB_TIMEOUT = 90
+# The computer with the knowledge base may drop again right after it reconnects.
+# The window covers its longest cold start (45 s), three ownership leases (20 s
+# each) and two standby syncs (30 s apart).
+KB_STEADY_SECONDS = 60
+KB_POLL_SECONDS = 5
+KB_TIMEOUT = 180
 
 
 class DeployError(RuntimeError):
@@ -102,6 +109,7 @@ class Deployment:
         self.nodes = []
         self.names = {}
         self.router_machine = self.router_pane = ""
+        self.kb = None
 
     def router(self):
         state = self.hub.json("/api/super?workers=summary&startup=1")
@@ -138,7 +146,65 @@ class Deployment:
         self.nodes = [row["id"] for row in machines if not row["local"] and row["version"] != self.version]
         _, router = self.router()
         self.router_pane, self.router_machine = router["pane_id"], router.get("machine", "")
+        self.kb = self.knowledge_base()
+        if self.kb and self.kb["status"] != "on":
+            raise DeployError(30, f"the knowledge base is {self.kb['status']}")
         print(f"{len(machines) - 1} node(s), {len(self.nodes)} to update, Router {router['status']}", flush=True)
+
+    def knowledge_base(self):
+        """The knowledge base's owner and state, or None when no node holds it."""
+        state = self.hub.json("/api/super/kb/settings")
+        machine = state["placement"]["machine"] if state["settings"]["enabled"] else ""
+        if not machine:
+            return None
+        row = next(row for row in self.hub.json("/api/state")["machines"] if row["id"] == machine)
+        ingestion = state["ingestion"] or {}
+        return {"machine": machine, "epoch": state["placement"]["epoch"], "status": state["status"],
+                "pending": ingestion.get("pending"), "failed": ingestion.get("failed"),
+                "online": row["online"], "since": row["since"], "version": row["version"]}
+
+    def standby_syncs(self):
+        """When each warm standby last finished a sync."""
+        return {row["id"]: row.get("last_sync_at") for row in self.hub.json("/api/ha/status")["warm_standbys"] or []}
+
+    def kb_problem(self, now):
+        before = self.kb
+        if not now or (now["machine"], now["epoch"]) != (before["machine"], before["epoch"]):
+            return "its owner changed"
+        if not now["online"] or now["version"] != self.version:
+            return "its computer is not back on the new version"
+        if now["status"] != "on":
+            return f"it is {now['status']}"
+        if now["pending"] != 0:
+            return f"{now['pending']} item(s) wait to be stored"
+        if now["failed"] is None or now["failed"] > (before["failed"] or 0):
+            return "new items failed"
+        return ""
+
+    def kb_steady(self):
+        """Passes once every check succeeded for the whole window. Any failure or
+        reconnection starts the window again."""
+        deadline = time.monotonic() + KB_TIMEOUT
+        started = since = None
+        problem = "not checked yet"
+        while time.monotonic() < deadline:
+            try:
+                now = self.knowledge_base()
+                problem = self.kb_problem(now)
+                if not problem:
+                    syncs = self.standby_syncs()
+                    if started is None or now["since"] != since:
+                        started, since, first_syncs = time.monotonic(), now["since"], syncs
+                    unsynced = [name for name, at in syncs.items() if at == first_syncs.get(name)]
+                    if time.monotonic() - started >= KB_STEADY_SECONDS and not unsynced:
+                        return
+                    problem = "the standby has not synced since" if unsynced else "the window is not over"
+                else:
+                    started = None
+            except (OSError, KeyError, StopIteration, ValueError) as error:
+                started, problem = None, explain(error)
+            time.sleep(KB_POLL_SECONDS)
+        raise DeployError(20, f"the knowledge base did not settle, the primary hub was not restarted: {problem}")
 
     def label(self, hub, machine):
         return self.names.get(machine, machine) if machine else ("primary hub" if hub is self.hub else "standby hub")
@@ -272,10 +338,19 @@ class Deployment:
             return
         timer.step("download and backup", self.prepare)
         timer.step("nodes", self.switch_nodes, [node for node in self.nodes if node != self.router_machine])
-        if self.router_machine in self.nodes:
-            timer.step("Router node", self.switch_router_node)
-        if self.standby:
-            timer.step("standby hub", self.switch_standby)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            # The window overlaps the next two steps, unless the Router's own
+            # node holds the knowledge base and has yet to restart.
+            watch = lambda: executor.submit(self.kb_steady) if self.kb and self.kb["machine"] in self.nodes else None
+            on_router_node = self.kb and self.kb["machine"] == self.router_machine
+            steady = None if on_router_node else watch()
+            if self.router_machine in self.nodes:
+                timer.step("Router node", self.switch_router_node)
+            steady = steady or watch()
+            if self.standby:
+                timer.step("standby hub", self.switch_standby)
+            if steady:
+                timer.step("knowledge base settling", steady.result)
         timer.step("primary hub", self.switch_primary)
         timer.step("verification", self.verify, public_url)
 
