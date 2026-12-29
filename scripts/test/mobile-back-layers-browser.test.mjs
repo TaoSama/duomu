@@ -250,6 +250,31 @@ test("a new prompt template is not dropped without asking", async () => {
   });
 });
 
+for (const shape of [PHONE, FOLDABLE]) {
+  test(`${shape.name}: a dialog opened from the task panel stays, and Back returns to the panel`, async () => {
+    await withPage(shape, CHAT, async (page) => {
+      await click(page, "#task-btn");
+      await shown(page, "#task-panel:not([hidden])");
+      await page.locator("#task-panel button").filter({ hasText: "书签" }).first().click();
+      await click(page, "#task-panel [data-bm-more]");
+      await click(page, 'button[data-row-pop="edit"]');
+      await shown(page, "#bm-edit-sheet[open]");
+      await page.waitForTimeout(300);
+      await click(page, "#bm-edit-sheet h3");
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator("#bm-edit-sheet[open]").count(), 1);
+      await back(page);
+      await gone(page, "#bm-edit-sheet");
+      await shown(page, "#task-panel:not([hidden])");
+      await back(page);
+      await gone(page, "#task-panel");
+      await atHash(page, CHAT);
+      await back(page);
+      await atHash(page, "#/changelog");
+    });
+  });
+}
+
 test("a prompt button being edited is not dropped without asking", async () => {
   const hash = "#/auto/hooks/ext/prompt-buttons";
   await withPage(PHONE, hash, async (page) => {
@@ -274,6 +299,20 @@ test("an untouched prompt button editor closes on one Back", async () => {
     await gone(page, ".pb-editor-sheet[open]");
     assert.equal(await page.locator("#ask[open]").count(), 0);
     await atHash(page, hash);
+  });
+});
+
+test("a page opened just as a dialog closes is not taken back", async () => {
+  await withPage(PHONE, CHAT, async (page) => {
+    await openLayer(page, SEARCH);
+    await page.evaluate(() => new Promise((done) => {
+      const back = history.back.bind(history);
+      history.back = () => { back(); location.hash = "#/devices/machines"; setTimeout(done, 400); };
+      document.querySelector("#super-search-close").click();
+    }));
+    await atHash(page, "#/devices/machines");
+    await back(page);
+    await page.waitForFunction((hash) => location.hash === hash, CHAT);
   });
 });
 

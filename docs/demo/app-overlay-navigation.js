@@ -4,6 +4,7 @@ duomuApp.register(function* (shared) {
     get trackOverlay() { return trackOverlay; },
     get untrackOverlay() { return untrackOverlay; },
     get syncBackLayer() { return syncBackLayer; },
+    get inSteppedDialog() { return inSteppedDialog; },
     get closeRouteOverlays() { return closeRouteOverlays; },
     get restoreRouteOverlays() { return restoreRouteOverlays; },
     get overlayHistory() { return overlayHistory; },
@@ -31,9 +32,10 @@ duomuApp.register(function* (shared) {
   // history.back() lands later. Until it does, a new layer would be pushed onto
   // the entry being left, so changes wait and run in order once it has.
   const waiting = [];
-  let returning = 0;
+  let returning = 0, leaving;
   function stepBack() {
     if (returning) clearTimeout(returning);
+    leaving = shared.navCur;
     if (typeof addEventListener === "function") returning = setTimeout(settle, BACK_TIMEOUT_MS);
     history.back();
   }
@@ -130,6 +132,12 @@ duomuApp.register(function* (shared) {
   }
 
   function restoreRouteOverlays(ids = [], previous) {
+    // A page opened before the step back landed was left again with it: reopen it.
+    const opened = shared.navTrail.get(previous);
+    if (returning && previous > leaving && shared.navCur <= leaving && opened && opened !== shared.navHash) {
+      location.hash = opened;
+      return;
+    }
     if (history.state?.leaderChat) {
       // Replaced one-shot dialogs own no step that Back or Forward could consume.
       const restorable = ids.filter((id) => { const layer = layers.get(id); return layer && (active.includes(layer) || layer.show); });
@@ -208,6 +216,9 @@ duomuApp.register(function* (shared) {
       title: DuomuI18n.t("mt.discardTitle"), ok: DuomuI18n.t("mt.discardOk"), warn: true,
     }).then((ok) => { if (ok) closeDialog(dialog); });
   }
+
+  // Whether a click landed in a dialog that Back closes, or opened one.
+  const inSteppedDialog = (target) => backCloses() && (steppedDialogs.size > 0 || !!target.closest("dialog"));
 
   // The native close event is asynchronous. Observe state changes together so
   // a dialog replaced by another can reuse the current entry.

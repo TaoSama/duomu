@@ -827,6 +827,8 @@ duomuApp.register(function* (shared) {
     if (shared.view === "tasks" || taskPanel.hidden || shared.taskDock.pinned || e.target.closest("#task-delivery")) return;
     const link = e.target.closest("#task-panel a[href]");
     if (e.target.closest(".task-wrap") && !link) return;
+    // That dialog has its own step above the panel's; stepping back here would take both.
+    if (shared.inSteppedDialog?.(e.target)) return;
     if (!taskPanelLayer) { toggleTaskPanel(false); return; }
     // A link leaves this task step available to Back.
     if (link) return;
