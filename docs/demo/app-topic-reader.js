@@ -314,7 +314,7 @@ duomuApp.register(function* (shared) {
       receiptHTML: typeof globalThis.duomuDeliveryReceipts !== "undefined" && typeof shared.receiptHTML === "function" ? shared.receiptHTML : null,
       allEntries: drawn.allEntries, showDates: t.scheduled,
     }) + (t.scheduled ? older : "");
-    if (shared.selectionWithin?.(runBox)) {
+    if (shared.selectionWithin?.(runBox) || readerSig && shared.pressedOn?.(runBox)) {
       runBox._deferredThreadDraw = true;
       runBox._redraw = () => renderTopicReader({ scrollBottom: false });
       return;
