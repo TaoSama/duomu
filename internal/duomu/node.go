@@ -344,6 +344,7 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("Connection", "Upgrade")
 	setDualHeader(req.Header, routerSyncHeader, "2")
+	setDualHeader(req.Header, xferUploadsHeader, "1")
 	setDualHeader(req.Header, "X-Duomu-Name", name)
 	setDualHeader(req.Header, "X-Duomu-Home", home)
 	if hub := strings.TrimRight(strings.TrimSpace(cfg.Hub), "/"); hub != "" {

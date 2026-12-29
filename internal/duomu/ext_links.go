@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -116,6 +115,10 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request) {
 
 func (h *extHost) stagedDir() string { return filepath.Join(h.home, "ext-outbox", "staged") }
 
+func (h *extHost) replyFilesStageDir() (string, error) {
+	return filepath.Abs(filepath.Join(h.home, ".xfer", "reply-files"))
+}
+
 // stageReplyFile is POST /api/super/reply-files: `duomu reply --file`
 // uploads each file here first, streamed, and names it in the reply by the
 // id it gets back.
@@ -128,6 +131,11 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 413, map[string]any{"error": fmt.Sprintf("文件太大了（最多 %d MB）", replyFileMost>>20)})
 		return
 	}
+	stageDir, err := s.ext.replyFilesStageDir()
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	dir := s.ext.stagedDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fail(w, err)
@@ -135,19 +143,8 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 	}
 	id := randomToken()[:32]
 	p := filepath.Join(dir, id)
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	n, err := writeAtomicFromReader(w, stageDir, p, r.Body, replyFileMost)
 	if err != nil {
-		fail(w, err)
-		return
-	}
-	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, replyFileMost))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		if rerr := os.Remove(p); rerr != nil {
-			log.Printf("ext: drop a half upload: %v", rerr)
-		}
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSON(w, 413, map[string]any{"error": fmt.Sprintf("文件太大了（最多 %d MB）", replyFileMost>>20)})
@@ -157,6 +154,31 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"id": id, "size": n})
+}
+
+func (s *Server) stageReplyFileXfer(w http.ResponseWriter, r *http.Request) {
+	if s.ext == nil {
+		writeJSON(w, 404, map[string]any{"error": "extensions run on the hub"})
+		return
+	}
+	s.serveXferUpload(w, r, replyFilesXferPath, xferUploadConfig{
+		scope:    "reply-files",
+		stageDir: s.ext.replyFilesStageDir,
+		limit:    func() int64 { return replyFileMost },
+		publish: func(partPath string, meta xferSessionMeta, finalSHA string) (map[string]any, error) {
+			dir := s.ext.stagedDir()
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, err
+			}
+			id := randomToken()[:32]
+			dst := filepath.Join(dir, id)
+			if err := os.Rename(partPath, dst); err != nil {
+				return nil, err
+			}
+			syncDir(dir)
+			return map[string]any{"id": id, "size": meta.Size, "sha256": finalSHA}, nil
+		},
+	})
 }
 
 // stagedPath is where an uploaded file waits; false for an id that isn't one.

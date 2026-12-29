@@ -69,7 +69,7 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		case r.URL.Path == "/api/file" && r.Header.Get("Sec-Fetch-Dest") == "document" && isHTMLFileRequest(r.URL.Query()):
 			h(w, r)
 			return
-		case r.URL.Path == fileDirectoryPath, r.URL.Path == fileDiffPath, r.URL.Path == "/api/dirs", r.URL.Path == fsCompletePath, r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", r.URL.Path == "/api/transcript", r.URL.Path == "/api/transcript/search", r.URL.Path == "/api/models", r.URL.Path == "/api/commands", r.URL.Path == "/api/trust", r.URL.Path == "/api/update", r.URL.Path == "/api/sysmon", r.URL.Path == tokenBucketsPath, r.URL.Path == "/api/sub-usage", r.URL.Path == "/api/sub-usage/inventory", r.URL.Path == "/api/sub-usage/probe":
+		case r.URL.Path == fileDirectoryPath, r.URL.Path == fileDiffPath, r.URL.Path == "/api/dirs", r.URL.Path == fsCompletePath, r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", strings.HasPrefix(r.URL.Path, uploadXferPath), r.URL.Path == "/api/transcript", r.URL.Path == "/api/transcript/search", r.URL.Path == "/api/models", r.URL.Path == "/api/commands", r.URL.Path == "/api/trust", r.URL.Path == "/api/update", r.URL.Path == "/api/sysmon", r.URL.Path == tokenBucketsPath, r.URL.Path == "/api/sub-usage", r.URL.Path == "/api/sub-usage/inventory", r.URL.Path == "/api/sub-usage/probe":
 			machine = r.URL.Query().Get("machine")
 			if r.URL.Path == "/api/update" {
 				// The hub already knows the latest release; a node that reaches
@@ -251,10 +251,14 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			if !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 				return nil
 			}
-			b, err := io.ReadAll(resp.Body)
+			const proxyJSONLimit = 128 << 20
+			b, err := io.ReadAll(io.LimitReader(resp.Body, proxyJSONLimit+1))
 			resp.Body.Close()
 			if err != nil {
 				return err
+			}
+			if int64(len(b)) > proxyJSONLimit {
+				return fmt.Errorf("node JSON response exceeds %d bytes", proxyJSONLimit)
 			}
 			// Confirm the node restart grace only once the node returns 200 OK
 			// with a real upgrade (about to exec in 800ms): slow downloads do

@@ -2,7 +2,6 @@ package duomu
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,18 +44,47 @@ func newUpload(name string) (*os.File, error) {
 	return os.OpenFile(filepath.Join(dir, randomToken()[:6]+"-"+uploadName(name)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
+func uploadStageDir() (string, error) {
+	return filepath.Abs(filepath.Join(collieDir(), ".xfer", "uploads"))
+}
+
+func newUploadDest(name string) (string, error) {
+	dir, err := filepath.Abs(filepath.Join(collieDir(), "uploads", time.Now().Format("20060102")))
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, randomToken()[:6]+"-"+uploadName(name)), nil
+}
+
+func publishStagedUpload(partPath, name string) (string, error) {
+	dst, err := newUploadDest(name)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(partPath, dst); err != nil {
+		return "", err
+	}
+	syncDir(filepath.Dir(dst))
+	return dst, nil
+}
+
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	name := uploadName(r.URL.Query().Get("name"))
-	f, err := newUpload(name)
+	stageDir, err := uploadStageDir()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	path := f.Name()
-	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, maxUpload))
-	f.Close()
+	dst, err := newUploadDest(name)
 	if err != nil {
-		os.Remove(path)
+		fail(w, err)
+		return
+	}
+	n, err := writeAtomicFromReader(w, stageDir, dst, r.Body, maxUpload)
+	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSON(w, 413, map[string]any{"error": "文件太大了（最多 25 MB）"})
@@ -65,5 +93,25 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"path": path, "name": name, "size": n})
+	writeJSON(w, 200, map[string]any{"path": dst, "name": name, "size": n})
+}
+
+func (s *Server) uploadXfer(w http.ResponseWriter, r *http.Request) {
+	s.serveXferUpload(w, r, uploadXferPath, xferUploadConfig{
+		scope:    "uploads",
+		stageDir: uploadStageDir,
+		limit:    func() int64 { return xferUploadMax },
+		publish: func(partPath string, meta xferSessionMeta, finalSHA string) (map[string]any, error) {
+			dst, err := publishStagedUpload(partPath, meta.Name)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"path":   dst,
+				"name":   meta.Name,
+				"size":   meta.Size,
+				"sha256": finalSHA,
+			}, nil
+		},
+	})
 }

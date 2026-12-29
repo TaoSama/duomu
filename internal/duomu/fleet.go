@@ -27,6 +27,7 @@ type Machine struct {
 	Version          string `json:"version,omitempty"`
 	diagnostics      bool
 	routerV2         bool
+	xferUploads      bool
 	diskScan         bool
 	nativeArchives   bool
 	autoArchiveCheck bool

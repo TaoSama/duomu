@@ -408,6 +408,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		snap:             &listSnap{},
 		diagnostics:      getDualHeader(r.Header, nodeDiagnosticsHeader) == "1",
 		routerV2:         getDualHeader(r.Header, routerSyncHeader) == "2",
+		xferUploads:      getDualHeader(r.Header, xferUploadsHeader) == "1",
 		diskScan:         getDualHeader(r.Header, nodeDiskScanHeader) == "1",
 		wbPrivate:        getDualHeader(r.Header, nodeWBPrivateHeader) == "1",
 		nativeArchives:   getDualHeader(r.Header, nodeNativeArchivesHeader) == "1",

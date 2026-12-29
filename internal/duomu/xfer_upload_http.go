@@ -1,0 +1,422 @@
+package duomu
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (s *Server) serveXferUpload(w http.ResponseWriter, r *http.Request, prefix string, cfg xferUploadConfig) {
+	stageDir, err := cfg.stageDir()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		fail(w, err)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, prefix)
+	switch {
+	case r.Method == http.MethodPost && rel == "sessions":
+		s.xferCreateSession(w, r, stageDir, cfg)
+	case strings.HasPrefix(rel, "sessions/"):
+		rest := strings.TrimPrefix(rel, "sessions/")
+		id, tail, hasTail := strings.Cut(rest, "/")
+		if !xferSessionIDRe.MatchString(id) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid upload session id"})
+			return
+		}
+		switch {
+		case !hasTail && r.Method == http.MethodGet:
+			s.xferGetSession(w, r, stageDir, id, cfg)
+		case !hasTail && r.Method == http.MethodPut:
+			s.xferPutChunk(w, r, stageDir, id, cfg)
+		case !hasTail && r.Method == http.MethodDelete:
+			s.xferDeleteSession(w, r, stageDir, id, cfg)
+		case tail == "commit" && r.Method == http.MethodPost:
+			s.xferCommitSession(w, r, stageDir, id, cfg)
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		}
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stageDir string, cfg xferUploadConfig) {
+	var body struct {
+		Key    string `json:"key"`
+		Name   string `json:"name"`
+		Size   int64  `json:"size"`
+		SHA256 string `json:"sha256"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	limit := cfg.limit()
+	if body.Size < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid file size"})
+		return
+	}
+	if body.Size > limit {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+			"error": fmt.Sprintf("文件太大了（最多 %d MB）", limit>>20),
+		})
+		return
+	}
+	if body.SHA256 != "" && !xferHashValid(body.SHA256) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid sha256"})
+		return
+	}
+	name := uploadName(body.Name)
+	id := xferSessionID(cfg.scope, body.Key, name, body.Size, body.SHA256)
+
+	s.xferUploads.maybeClean(stageDir, false)
+	release, err := s.xferUploads.acquire(r.Context(), stageDir+"\x00"+id)
+	if err != nil {
+		return
+	}
+	defer release()
+
+	if prev, err := readXferMeta(stageDir, id); err == nil &&
+		prev.Scope == cfg.scope && prev.Name == name && prev.Size == body.Size && prev.SHA256 == body.SHA256 {
+		if prev.Committed {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":         prev.ID,
+				"offset":     prev.Size,
+				"size":       prev.Size,
+				"chunk_size": prev.ChunkSize,
+				"resumed":    true,
+				"committed":  true,
+				"result":     prev.Result,
+			})
+			return
+		}
+		part, err := xferSessionPart(stageDir, prev, limit)
+		if err == nil {
+			off, err := part.offset()
+			if err == nil {
+				// Trim recorded chunk hashes to match actual on-disk offset after any crash truncation.
+				chunks := int(off / xferChunk)
+				if off == prev.Size && prev.Size%xferChunk != 0 {
+					chunks++
+				}
+				if len(prev.ChunkHashes) > chunks {
+					prev.ChunkHashes = prev.ChunkHashes[:chunks]
+				}
+				// If a previous run wrote a chunk but crashed before saving its hash,
+				// roll back to the last hashed chunk boundary so commit verification stays exact.
+				if !xferHashValid(prev.SHA256) && len(prev.ChunkHashes) < chunks {
+					off = int64(len(prev.ChunkHashes)) * xferChunk
+					if f, oerr := part.openPart(false); oerr == nil {
+						_ = f.Truncate(off)
+						_ = f.Close()
+					}
+				}
+				prev.UpdatedAt = time.Now()
+				_ = writeXferMeta(stageDir, prev)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"id":         prev.ID,
+					"offset":     off,
+					"size":       prev.Size,
+					"chunk_size": prev.ChunkSize,
+					"resumed":    off > 0,
+				})
+				return
+			}
+		}
+	}
+
+	meta := xferSessionMeta{
+		ID:        id,
+		Scope:     cfg.scope,
+		Key:       body.Key,
+		Name:      name,
+		Size:      body.Size,
+		SHA256:    body.SHA256,
+		ChunkSize: xferChunk,
+		UpdatedAt: time.Now(),
+	}
+	if _, err := xferSessionPart(stageDir, meta, limit); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := writeXferMeta(stageDir, meta); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":         meta.ID,
+		"offset":     int64(0),
+		"size":       meta.Size,
+		"chunk_size": meta.ChunkSize,
+		"resumed":    false,
+	})
+}
+
+func (s *Server) xferGetSession(w http.ResponseWriter, r *http.Request, stageDir, id string, cfg xferUploadConfig) {
+	release, err := s.xferUploads.acquire(r.Context(), stageDir+"\x00"+id)
+	if err != nil {
+		return
+	}
+	defer release()
+
+	meta, err := readXferMeta(stageDir, id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
+			return
+		}
+		fail(w, err)
+		return
+	}
+	if meta.Committed {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":         meta.ID,
+			"offset":     meta.Size,
+			"size":       meta.Size,
+			"chunk_size": meta.ChunkSize,
+			"committed":  true,
+			"result":     meta.Result,
+		})
+		return
+	}
+	part, err := xferSessionPart(stageDir, meta, cfg.limit())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	off, err := part.offset()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":         meta.ID,
+		"offset":     off,
+		"size":       meta.Size,
+		"chunk_size": meta.ChunkSize,
+		"committed":  false,
+	})
+}
+
+func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, id string, cfg xferUploadConfig) {
+	off, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+	if err != nil || off < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid offset"})
+		return
+	}
+	sum := strings.ToLower(strings.TrimSpace(r.Header.Get(xferHashHeader)))
+	if !xferHashValid(sum) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing or invalid chunk checksum"})
+		return
+	}
+
+	release, err := s.xferUploads.acquire(r.Context(), stageDir+"\x00"+id)
+	if err != nil {
+		return
+	}
+	defer release()
+
+	meta, err := readXferMeta(stageDir, id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
+			return
+		}
+		fail(w, err)
+		return
+	}
+	if meta.Committed {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":           "upload session already committed",
+			"committed":       true,
+			"expected_offset": meta.Size,
+			"result":          meta.Result,
+		})
+		return
+	}
+	part, err := xferSessionPart(stageDir, meta, cfg.limit())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	n, err := part.chunkSize(off)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	curOff, err := part.offset()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	idx := int(off / xferChunk)
+
+	// Duplicate replay of an already-persisted chunk: stream-verify against the
+	// recorded hash and return current offset idempotently.
+	if off+n <= curOff {
+		gotSum, err := xferDigest(r.Context(), io.LimitReader(r.Body, n+1))
+		if err != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "expected_offset": curOff})
+			return
+		}
+		if gotSum != sum {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "chunk checksum mismatch", "expected_offset": curOff})
+			return
+		}
+		if idx < len(meta.ChunkHashes) && meta.ChunkHashes[idx] != "" && meta.ChunkHashes[idx] != sum {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "conflicting duplicate chunk", "expected_offset": curOff})
+			return
+		}
+		if idx >= len(meta.ChunkHashes) || meta.ChunkHashes[idx] == "" {
+			f, oerr := part.openPart(false)
+			if oerr != nil {
+				fail(w, oerr)
+				return
+			}
+			prevSum, derr := xferDigest(r.Context(), io.NewSectionReader(f, off, n))
+			_ = f.Close()
+			if derr != nil {
+				fail(w, derr)
+				return
+			}
+			if prevSum != sum {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "conflicting duplicate chunk", "expected_offset": curOff})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"offset": curOff, "size": meta.Size})
+		return
+	}
+
+	if off != curOff {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":           fmt.Sprintf("offset %d, expected %d", off, curOff),
+			"expected_offset": curOff,
+		})
+		return
+	}
+
+	if err := part.appendChunk(r.Context(), off, sum, http.MaxBytesReader(w, r.Body, n+1)); err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":           err.Error(),
+			"expected_offset": curOff,
+		})
+		return
+	}
+
+	if len(meta.ChunkHashes) <= idx {
+		grown := make([]string, idx+1)
+		copy(grown, meta.ChunkHashes)
+		meta.ChunkHashes = grown
+	}
+	meta.ChunkHashes[idx] = sum
+	meta.UpdatedAt = time.Now()
+	if err := writeXferMeta(stageDir, meta); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"offset": off + n,
+		"size":   meta.Size,
+	})
+}
+
+func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stageDir, id string, cfg xferUploadConfig) {
+	var body struct {
+		SHA256 string `json:"sha256"`
+	}
+	if !decodeOptional(w, r, &body) {
+		return
+	}
+	if body.SHA256 != "" && !xferHashValid(body.SHA256) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid sha256"})
+		return
+	}
+
+	release, err := s.xferUploads.acquire(r.Context(), stageDir+"\x00"+id)
+	if err != nil {
+		return
+	}
+	defer release()
+
+	meta, err := readXferMeta(stageDir, id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
+			return
+		}
+		fail(w, err)
+		return
+	}
+	if meta.Committed {
+		writeJSON(w, http.StatusOK, meta.Result)
+		return
+	}
+
+	expectedSHA := meta.SHA256
+	if body.SHA256 != "" {
+		if expectedSHA != "" && expectedSHA != body.SHA256 {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "file checksum mismatch"})
+			return
+		}
+		expectedSHA = body.SHA256
+	}
+
+	part, err := xferSessionPart(stageDir, meta, cfg.limit())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	finalSHA, err := verifyAndSyncXferPart(r.Context(), part, expectedSHA, meta.ChunkHashes)
+	if err != nil {
+		var inc *xferIncompleteError
+		if errors.As(err, &inc) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":           inc.Error(),
+				"expected_offset": inc.offset,
+			})
+			return
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+		return
+	}
+
+	res, err := cfg.publish(part.path, meta, finalSHA)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	meta.Committed = true
+	meta.SHA256 = finalSHA
+	meta.Result = res
+	meta.UpdatedAt = time.Now()
+	_ = writeXferMeta(stageDir, meta)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) xferDeleteSession(w http.ResponseWriter, r *http.Request, stageDir, id string, cfg xferUploadConfig) {
+	release, err := s.xferUploads.acquire(r.Context(), stageDir+"\x00"+id)
+	if err != nil {
+		return
+	}
+	defer release()
+
+	if meta, err := readXferMeta(stageDir, id); err == nil && !meta.Committed {
+		if part, err := xferSessionPart(stageDir, meta, cfg.limit()); err == nil {
+			_ = os.Remove(part.path)
+		}
+	}
+	_ = os.Remove(xferMetaPath(stageDir, id))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
