@@ -822,7 +822,7 @@ duomuApp.register(function* (shared) {
       <p class="fv-note" hidden></p>
     </div>`;
     const video = body.querySelector("video"), note = body.querySelector(".fv-note");
-    if (poster && poster.startsWith("/api/inbox/media?")) video.poster = poster;
+    if (poster && poster.startsWith("/api/inbox/media?") && !window.duomuInboxMessage?.isPosterFailed?.(poster)) video.poster = poster;
     let triedFallback = false;
     video.addEventListener("error", () => {
       if (!triedFallback && fallbackURL && fallbackURL !== video.getAttribute("src")) {

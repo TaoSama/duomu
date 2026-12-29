@@ -4,6 +4,20 @@
   const loc = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
   const markdown = createRenderer({ externalContent: true, detectCodeLang: () => null });
   const marks = { bold: "strong", italic: "em", underline: "u", strike: "s" };
+  const FAILED_POSTER_MAX = 256;
+  const failedPosters = new Set();
+
+  function isPosterFailed(url) {
+    return typeof url === "string" && failedPosters.has(url);
+  }
+
+  function markPosterFailed(url) {
+    if (typeof url !== "string" || !url.startsWith("/api/inbox/media?")) return;
+    if (failedPosters.size >= FAILED_POSTER_MAX && !failedPosters.has(url)) {
+      failedPosters.delete(failedPosters.values().next().value);
+    }
+    failedPosters.add(url);
+  }
 
   function httpURL(value) {
     if (typeof value !== "string" || !/^https?:\/\//i.test(value) || /[\x00-\x20\x7f]/.test(value)) return "";
@@ -90,7 +104,8 @@
       const rawName = n.text || tx("im.videoAlt", "飞书视频");
       const name = esc(rawName);
       const posterNode = Array.isArray(n.children) ? n.children.find((c) => c?.kind === "image" && typeof c.url === "string" && c.url.startsWith("/api/inbox/media?")) : null;
-      const poster = posterNode ? posterNode.url : "";
+      const rawPoster = posterNode ? posterNode.url : "";
+      const poster = rawPoster && !isPosterFailed(rawPoster) ? rawPoster : "";
       const meta = [dur, size].filter(Boolean).join(" · ");
       if (!rawURL) {
         return `<span class="im-file">${window.duomuIcons.svg("video")}<span><strong>${name}</strong><small>${esc(meta || tx("im.videoUnavail", "视频暂不可用"))}</small></span></span>`;
@@ -546,5 +561,5 @@
   const legacyPreview = (text) => String(text || "").replace(
     /^(.*?\[(?:日历|分享日程|卡片|飞书消息)\])\s+[\[{].*$/s, "$1",
   );
-  window.duomuInboxMessage = { render, plainText, legacyPreview, forwardView, mention, linkCardBody };
+  window.duomuInboxMessage = { render, plainText, legacyPreview, forwardView, mention, linkCardBody, isPosterFailed, markPosterFailed };
 })();

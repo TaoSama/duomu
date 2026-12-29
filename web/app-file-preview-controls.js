@@ -204,9 +204,15 @@ duomuApp.register(function* (shared) {
   });
   document.addEventListener("error", (e) => {
     if (!e.target.matches?.(".im-video-poster")) return;
-    e.target.hidden = true;
-    const btn = e.target.closest(".im-video-btn");
+    const img = e.target;
+    const btn = img.closest(".im-video-btn");
+    const posterURL = img.getAttribute("src") || btn?.dataset?.previewPoster || "";
+    if (posterURL) window.duomuInboxMessage?.markPosterFailed?.(posterURL);
+    img.hidden = true;
+    img.removeAttribute("src");
     btn?.classList.add("no-poster");
+    img.closest(".im-video-stage")?.classList.add("no-poster");
+    if (btn?.dataset?.previewPoster) delete btn.dataset.previewPoster;
     console.warn("inbox video poster failed to load", { kind: btn?.dataset?.previewKind || "video" });
   }, true);
   // Wide screens: a panel to the right of the conversation, which stays
