@@ -749,17 +749,27 @@ func newTestFleetHub(t *testing.T, nodes map[string]*httptest.Server) *Server {
 // ------------------------------------------------ R1 P1 targeted regressions
 
 func TestFileDiffR1P1GitCapabilityAndPackReadDirFailClosed(t *testing.T) {
-	if parseGitVersionAtLeast("git version 2.27.0", 2, 37) {
-		t.Fatal("Git 2.27 must be rejected (boolean core.fsmonitor=false requires >= 2.37)")
-	}
-	if parseGitVersionAtLeast("git version 2.36.9", 2, 37) {
-		t.Fatal("Git 2.36.9 must be rejected")
-	}
-	if !parseGitVersionAtLeast("git version 2.37.0", 2, 37) {
-		t.Fatal("Git 2.37.0 must satisfy minimum version")
-	}
-	if !parseGitVersionAtLeast("git version 2.45.0", 2, 37) {
-		t.Fatal("Git 2.45.0 must satisfy minimum version")
+	for _, tc := range []struct {
+		out       string
+		wantMaj   int
+		wantMin   int
+		wantOK    bool
+		supported bool
+	}{
+		{"git version 2.27.0", 2, 27, true, false},
+		{"git version 2.36.9", 2, 36, true, false},
+		{"git version 2.37.0", 2, 37, true, true},
+		{"git version 2.45.0", 2, 45, true, true},
+		{"invalid", 0, 0, false, false},
+	} {
+		maj, min, ok := parseGitVersion(tc.out)
+		if ok != tc.wantOK || maj != tc.wantMaj || min != tc.wantMin {
+			t.Fatalf("parseGitVersion(%q) = (%d, %d, %v), want (%d, %d, %v)", tc.out, maj, min, ok, tc.wantMaj, tc.wantMin, tc.wantOK)
+		}
+		gotSupported := ok && (maj > 2 || (maj == 2 && min >= 37))
+		if gotSupported != tc.supported {
+			t.Fatalf("git version %q supported=%v, want %v", tc.out, gotSupported, tc.supported)
+		}
 	}
 
 	// Host git must pass empirical capability probe.
@@ -2892,5 +2902,65 @@ func TestFileDiffDeepDirectorySubprocessBudgetAndBoundaries(t *testing.T) {
 	runDiffTestGit(t, unborn, "update-index", "--add", "--cacheinfo", "160000,"+headOID+",l1/l2")
 	if res := callFileDiff(t, s, filepath.Join(linkHome, "unborn-deep", deepRelDir, "init.go")); res.Status != "not_repo" {
 		t.Fatalf("unborn staged ancestor gitlink must return not_repo, got %+v", res)
+	}
+}
+
+func TestBuildUnifiedDiffFirstHunkTruncatedPurePrefixLineNumbers(t *testing.T) {
+	ctx := context.Background()
+
+	// Case 1: Pure insertions at the start of the file followed by trailing context
+	// lines, truncated so kept prefix contains only insertions (oc == 0, h.oldCount > 0).
+	// Unified diff header must use -0,0 rather than -1,0.
+	oldText := []byte("keep1\nkeep2\nkeep3\n")
+	var newBuf strings.Builder
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&newBuf, "inserted-line-%02d-padding-padding\n", i)
+	}
+	newBuf.Write(oldText)
+	patch, added, removed, truncated, err := buildUnifiedDiff(ctx, "--- a/f.txt", "+++ b/f.txt", oldText, []byte(newBuf.String()), 260)
+	if err != nil {
+		t.Fatalf("buildUnifiedDiff insert prefix: %v", err)
+	}
+	if !truncated || added != 40 || removed != 0 {
+		t.Fatalf("insert prefix stats: added=%d removed=%d truncated=%v", added, removed, truncated)
+	}
+	if !strings.Contains(patch, "@@ -0,0 +1,") {
+		t.Fatalf("expected -0,0 hunk header for pure-insert truncated prefix, got:\n%s", patch)
+	}
+
+	// Case 2: Pure deletions at the start of the file followed by trailing context
+	// lines, truncated so kept prefix contains only deletions (nc == 0, h.newCount > 0).
+	// Unified diff header must use +0,0 rather than +1,0.
+	var oldBuf strings.Builder
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&oldBuf, "deleted-line-%02d-padding-padding\n", i)
+	}
+	oldBuf.Write(oldText)
+	patch, added, removed, truncated, err = buildUnifiedDiff(ctx, "--- a/f.txt", "+++ b/f.txt", []byte(oldBuf.String()), oldText, 260)
+	if err != nil {
+		t.Fatalf("buildUnifiedDiff delete prefix: %v", err)
+	}
+	if !truncated || added != 0 || removed != 40 {
+		t.Fatalf("delete prefix stats: added=%d removed=%d truncated=%v", added, removed, truncated)
+	}
+	if !strings.Contains(patch, "+0,0 @@") {
+		t.Fatalf("expected +0,0 hunk header for pure-delete truncated prefix, got:\n%s", patch)
+	}
+
+	// Case 3: Pure-insert file (old empty, h.oldCount == 0 already) truncated on
+	// first hunk must keep -0,0 and never double-decrement to -1,0.
+	var pureIns strings.Builder
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&pureIns, "brand-new-line-%02d-padding-padding\n", i)
+	}
+	patch, added, removed, truncated, err = buildUnifiedDiff(ctx, "--- /dev/null", "+++ b/new.txt", nil, []byte(pureIns.String()), 260)
+	if err != nil {
+		t.Fatalf("buildUnifiedDiff pure insert: %v", err)
+	}
+	if !truncated || added != 40 || removed != 0 {
+		t.Fatalf("pure insert stats: added=%d removed=%d truncated=%v", added, removed, truncated)
+	}
+	if !strings.Contains(patch, "@@ -0,0 +1,") {
+		t.Fatalf("expected -0,0 without double-decrement, got:\n%s", patch)
 	}
 }

@@ -511,38 +511,41 @@ func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, ba
 				log.Printf("report outbox (%s): %v", instanceID, openErr)
 				continue
 			}
-			if ready {
-				hasRows, rowErr := wStore.hasAnyRows()
-				if rowErr != nil {
-					_ = wStore.close()
-					workerRoot.Close()
-					log.Printf("report outbox (%s): %v", instanceID, rowErr)
-					continue
-				}
-				if hasRows {
-					wSender, serr := newReportOutboxSender(wStore, base, token)
-					if serr == nil {
-						wSender.scope = reportOutboxBoundScope
-						wSender.targetCurrent = s.target
-						if _, derr := wSender.drainSingleInstance(ctx, instanceID, force); derr != nil && ctx.Err() == nil {
-							log.Printf("report outbox (%s): %v", instanceID, derr)
-						}
+			if !ready {
+				workerRoot.Close()
+				s.deleteCleanEmpty(instanceID)
+				continue
+			}
+			hasRows, rowErr := wStore.hasAnyRows()
+			if rowErr != nil {
+				_ = wStore.close()
+				workerRoot.Close()
+				log.Printf("report outbox (%s): %v", instanceID, rowErr)
+				continue
+			}
+			if hasRows {
+				wSender, serr := newReportOutboxSender(wStore, base, token)
+				if serr == nil {
+					wSender.scope = reportOutboxBoundScope
+					wSender.targetCurrent = s.target
+					if _, derr := wSender.drainSingleInstance(ctx, instanceID, force); derr != nil && ctx.Err() == nil {
+						log.Printf("report outbox (%s): %v", instanceID, derr)
 					}
-					if err := wStore.close(); err != nil {
-						log.Printf("report outbox (%s) close: %v", instanceID, err)
-					}
-					workerRoot.Close()
-					s.deleteCleanEmpty(instanceID)
-					continue
-				}
-				if uv, uerr := wStore.userVersion(); uerr != nil || uv < reportOutboxLockProtocolVersion {
-					reclaimableDB = false
 				}
 				if err := wStore.close(); err != nil {
-					workerRoot.Close()
 					log.Printf("report outbox (%s) close: %v", instanceID, err)
-					continue
 				}
+				workerRoot.Close()
+				s.deleteCleanEmpty(instanceID)
+				continue
+			}
+			if uv, uerr := wStore.userVersion(); uerr != nil || uv < reportOutboxLockProtocolVersion {
+				reclaimableDB = false
+			}
+			if err := wStore.close(); err != nil {
+				workerRoot.Close()
+				log.Printf("report outbox (%s) close: %v", instanceID, err)
+				continue
 			}
 		} else {
 			probeState, userVersion, probeErr := probeReportOutboxDB(dbPath, true)

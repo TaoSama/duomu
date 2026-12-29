@@ -151,7 +151,7 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .fv-diff-sign {
   position: sticky;
   z-index: 1;
-  color: var(--fg-3);
+  color: var(--code-ln);
   background: var(--code-bg);
   user-select: none;
   -webkit-user-select: none;
@@ -219,8 +219,12 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .fv-diff-row.is-meta {
   grid-template-columns: minmax(0, 1fr);
   color: var(--t-meta);
-  font-style: italic;
+  font-style: var(--em-style);
 }
+.fv-diff-large .fv-diff-meta { color: var(--t-meta); }
+.fv-diff-large .fv-diff-add { color: var(--hl-add); }
+.fv-diff-large .fv-diff-remove { color: var(--hl-del); }
+.fv-diff-large .fv-diff-no-nl { color: var(--t-meta); font-style: var(--em-style); }
 .fv-diff-empty {
   margin: 76px auto 0;
   max-width: 320px;
