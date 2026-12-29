@@ -134,6 +134,8 @@ async function openPage({
   };
 }
 
+const SIZES = [390, 710, 960, 1440].map((width) => ({ width, height: width === 390 ? 844 : 900 }));
+
 test("Devices Machines (#/devices/machines) keeps second card steady on normal metrics and clears skeleton cleanly on fail/empty", async () => {
   // Initial /api/devices loading card skeleton bars must have visible non-zero width & height
   {
@@ -161,7 +163,7 @@ test("Devices Machines (#/devices/machines) keeps second card steady on normal m
     }
   }
 
-  for (const vp of [{ width: 390, height: 844 }, { width: 710, height: 900 }, { width: 1440, height: 900 }]) {
+  for (const vp of SIZES) {
     const { page, close } = await openPage({
       ...vp,
       hash: "#/devices/machines",
@@ -198,8 +200,7 @@ test("Devices Machines (#/devices/machines) keeps second card steady on normal m
         const idx = cards.length >= 2 ? 1 : 0;
         return Math.round(cards[idx].getBoundingClientRect().top * 10) / 10;
       });
-      const maxShift = vp.width <= 760 ? 55 : 16;
-      assert.ok(Math.abs(after - before) <= maxShift,
+      assert.ok(Math.abs(after - before) <= 2,
         `Machines normal/${vp.width}px card shifted ${after - before}px (before=${before}, after=${after})`);
     } finally {
       await close();
@@ -231,41 +232,38 @@ test("Devices Machines (#/devices/machines) keeps second card steady on normal m
   }
 });
 
-test("Usage Stats (#/devices/stats) skeleton does not overshoot normal height, clears fail/empty naturally, and writes zero statsCache", async () => {
-  for (const vp of [{ width: 390, height: 844 }, { width: 710, height: 900 }, { width: 1440, height: 900 }]) {
+test("Usage Stats (#/devices/stats) skeleton holds the place of the real card, clears fail/empty naturally, and writes zero statsCache", async () => {
+  for (const vp of SIZES) {
     const { page, close } = await openPage({
       ...vp,
       hash: "#/devices/stats",
       holdPatterns: ["/api/usage/today", "/api/usage/summary", "/api/super/attention-summary"],
     });
     try {
-      await page.waitForSelector("#sec-token .st-skel-card", { timeout: 10000 });
+      await page.waitForSelector("#sec-token.st-loading", { timeout: 10000 });
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-      const skelBars = await page.evaluate(() => [...document.querySelectorAll("#sec-token .st-skel-card .skel-line, #sec-token .st-skel-chart, #sec-attention .st-skel-att .skel-line")].map((el) => {
-        const r = el.getBoundingClientRect();
-        return { cls: el.className, w: Math.round(r.width), h: Math.round(r.height) };
+      const skelBars = await page.evaluate(() => [...document.querySelectorAll("#sec-token :is(.tu-stat-big, .tu-stat-proj, .tu-chart-box, .tu-rt-val, .tu-sub-totals b, .tu-sub-agents > span, .tu-row-val), #sec-attention .st-skel-att .skel-line")].map((el) => {
+        const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+        return { cls: el.className || el.tagName, w: Math.round(r.width), h: Math.round(r.height), bg: style.backgroundColor, color: style.color,
+          hidden: el.matches(".skel-line") || style.color === "rgba(0, 0, 0, 0)" || [...el.children].every((child) => getComputedStyle(child).visibility === "hidden") };
       }));
-      assert.ok(skelBars.length >= 12, `Stats ${vp.width}px expected skeleton bars, got ${skelBars.length}`);
+      assert.ok(skelBars.length >= 16, `Stats ${vp.width}px expected skeleton bars, got ${skelBars.length}`);
       for (const bar of skelBars) {
-        assert.ok(bar.w >= 20 && bar.h >= 8, `Stats ${vp.width}px skeleton bar collapsed: ${JSON.stringify(bar)}`);
+        assert.ok(bar.w >= 20 && bar.h >= 8 && bar.bg !== "rgba(0, 0, 0, 0)", `Stats ${vp.width}px skeleton bar not drawn: ${JSON.stringify(bar)}`);
+        assert.ok(bar.hidden, `Stats ${vp.width}px placeholder figure is readable: ${JSON.stringify(bar)}`);
       }
-      const bigBar = skelBars.find((b) => b.cls.includes("st-skel-big"));
-      assert.ok(bigBar && bigBar.w >= 100 && bigBar.h >= 24, `Stats ${vp.width}px .st-skel-big must not be overridden by .skel-line: ${JSON.stringify(bigBar)}`);
+      assert.equal(await page.locator("#sec-token .st-card[inert]").count(), 1, "placeholder figures are out of reach");
       const before = await page.evaluate(() => ({
-        skelH: Math.round(document.querySelector("#sec-token .st-skel-card").getBoundingClientRect().height * 10) / 10,
         attTop: Math.round(document.querySelector("#sec-attention").getBoundingClientRect().top * 10) / 10,
       }));
       await page.evaluate(() => window.__lsRelease());
-      await page.waitForFunction(() => window.__lsSettledCount >= 3 && !document.querySelector("#sec-token .st-skel-card"), { timeout: 10000 });
+      await page.waitForFunction(() => window.__lsSettledCount >= 3 && !document.querySelector("#sec-token.st-loading"), { timeout: 10000 });
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       const after = await page.evaluate(() => ({
-        realH: Math.round(document.querySelector("#sec-token .st-card").getBoundingClientRect().height * 10) / 10,
         attTop: Math.round(document.querySelector("#sec-attention").getBoundingClientRect().top * 10) / 10,
       }));
       const dy = Math.round((after.attTop - before.attTop) * 10) / 10;
-      assert.ok(before.skelH <= after.realH + 4,
-        `Stats ${vp.width}px skeleton (${before.skelH}px) must not exceed normal card height (${after.realH}px)`);
-      assert.ok(Math.abs(dy) <= 95,
+      assert.ok(Math.abs(dy) <= 2,
         `Stats normal/${vp.width}px #sec-attention shifted ${dy}px (before=${before.attTop}, after=${after.attTop})`);
       const statsKeys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("statsCache")));
       assert.deepEqual(statsKeys, [], `Stats must not persist statsCache in localStorage (found ${JSON.stringify(statsKeys)})`);
@@ -284,9 +282,9 @@ test("Usage Stats (#/devices/stats) skeleton does not overshoot normal height, c
       emptyPatterns: mode === "empty" ? ["/api/usage/today", "/api/usage/summary", "/api/super/attention-summary"] : [],
     });
     try {
-      await page.waitForSelector("#sec-token .st-skel-card", { timeout: 10000 });
+      await page.waitForSelector("#sec-token.st-loading", { timeout: 10000 });
       await page.evaluate(() => window.__lsRelease());
-      await page.waitForFunction(() => window.__lsSettledCount >= 3 && !document.querySelector("#sec-token .st-skel-card"), { timeout: 10000 });
+      await page.waitForFunction(() => window.__lsSettledCount >= 3 && !document.querySelector("#sec-token.st-loading"), { timeout: 10000 });
       const card = await page.evaluate(() => {
         const el = document.querySelector("#sec-token .st-card");
         return {
@@ -338,6 +336,9 @@ test("Devices Connect (#/devices/connect) reserves QR height only while loading 
       await page.waitForSelector('.qr-wrap [role="status"]', { timeout: 10000 });
       const loadingH = await page.evaluate(() => Math.round(document.querySelector(".qr-wrap").getBoundingClientRect().height));
       assert.ok(loadingH >= 200, `Connect ${mode}: loading .qr-wrap height ${loadingH}px must reserve >= 200px`);
+      const box = await page.locator('.qr-wrap [role="status"]').evaluate((el) => [el.offsetWidth, el.offsetHeight, getComputedStyle(el).backgroundColor]);
+      assert.deepEqual(box.slice(0, 2), [196, 196], `Connect ${mode}: placeholder takes the size of the code`);
+      assert.notEqual(box[2], "rgba(0, 0, 0, 0)", `Connect ${mode}: placeholder is drawn`);
       await page.evaluate(() => window.__lsRelease());
       await page.waitForFunction(() => window.__lsSettledCount >= 1 && !document.querySelector('.qr-wrap [role="status"]'), { timeout: 10000 });
       const settled = await page.evaluate(() => {

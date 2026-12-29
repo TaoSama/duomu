@@ -375,29 +375,26 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   padding: 20px 18px; text-align: left; font-size: var(--fs-meta); color: var(--t-meta); line-height: 1.6;
 }
 .st-empty-box b { color: var(--fg); display: block; margin-bottom: 2px; }
-.st-skel-card { pointer-events: none; }
-.st-skel-card .st-skel-big.skel-line { width: 112px; height: 28px; margin-top: 6px; }
-.st-skel-card .st-skel-proj.skel-line { width: 92px; height: 22px; margin-top: 8px; }
-.st-skel-chart {
-  height: 176px; margin: 12px 0 8px; border-radius: calc(10px * var(--round));
-  background: var(--bg-2); animation: skel-pulse 1.5s ease-in-out infinite;
+/* The real token card around placeholder figures (placeholderUsage in stats.js). */
+.st-loading .st-sec-right, .st-loading .tu-chart-box > *,
+.st-loading :is(.tu-cat-bar > span, .tu-row-bar i, .g-dot, .tu-live-dot, .tu-row-name svg) { visibility: hidden; }
+.st-loading .tu-rt-val { width: fit-content; }
+.st-loading .tu-hm-select { color: transparent; }
+.st-loading :is(.tu-stat-big, .tu-stat-proj, .tu-pace-pill, .tu-chart-foot > span, .tu-rt-val, .tu-sub-totals b, .tu-sub-agents > span, .g-l, .g-r > span, .tu-row-name > span, .tu-row-val, .tu-row-pct) {
+  color: transparent; background: var(--bg-3); border-radius: calc(6px * var(--round));
+  animation: skel-pulse 1.5s ease-in-out infinite;
 }
-.st-skel-card .st-skel-rt.skel-line { width: 64px; height: 18px; margin-bottom: 6px; }
-.st-skel-split {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px;
-  padding: 16px 18px; border-top: var(--bw) solid var(--line); min-height: 338px;
-}
-.st-skel-pane { display: grid; gap: 12px; align-content: start; }
+.st-loading .tu-sub-agents b { color: transparent; }
+.st-loading .tu-chart-box { background: var(--bg-2); border-radius: calc(10px * var(--round)); }
 .st-skel-att { padding: 18px; display: grid; gap: 16px; min-height: 156px; pointer-events: none; }
 .st-skel-att-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .st-skel-att-kpis .skel-line { width: 70%; height: 26px; }
 .st-skel-att-rows { display: grid; gap: 10px; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .st-skel-split { grid-template-columns: minmax(0, 1fr); min-height: 678px; }
   .st-skel-att-kpis { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .st-skel-chart { animation: none; opacity: .7; }
+  .st-loading * { animation: none !important; }
 }
 
 /* ─── Mobile breakpoint (matches Duomu: docs/pitfall/mobile.md) ─── */

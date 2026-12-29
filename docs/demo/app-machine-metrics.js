@@ -227,12 +227,13 @@ duomuApp.register(function* (shared) {
   }
 
   // Drawn again only when a new sample or minute of tokens came.
+  function metricsLoading(m) {
+    const st = sysm.get(m.id);
+    return m.online && !st?.settled && !summarySettled && !(st?.r && st.samples.length);
+  }
   function metricsHTML(m) {
     const st = sysm.get(m.id), r = st?.r;
-    if (!r || !st.samples.length) {
-      if (!m.online || st?.settled || summarySettled) return "";
-      return metricsSkeletonHTML();
-    }
+    if (!r || !st.samples.length) return metricsLoading(m) ? metricsSkeletonHTML() : "";
     const key = `${globalThis.DuomuI18n?.getLang?.() || "zh"}:${m.online ? 1 : 0}:${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
     if (st.key !== key) st.key = key, st.html = drawMetrics(m, st, r);
     return st.html;
@@ -309,10 +310,10 @@ duomuApp.register(function* (shared) {
     return `<section class="mc ${m.online || isTransit ? "" : "off"}">
       <header class="mc-h"><span class="mc-ic">${MACHINE_ICON}</span><div class="mc-t">
         <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on${badge.cls ? " " + badge.cls : ""}"><i></i>${(0, shared.esc)(badge.text)}</span>${guardTag}${bbTag}${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.DuomuI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
-        <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub)}</p></div></header>
+        <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub) || (metricsLoading(m) ? "&nbsp;" : "")}</p></div></header>
       ${metricsHTML(m)}
       ${open ? detailsHTML(m, latest) : ""}
-      <footer class="mc-f"><span class="mc-stat"><span>${said}</span>${quota ? `<span class="mc-quota">${quota}</span>` : ""}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("")}</span>
+      <footer class="mc-f"><span class="mc-stat"><span>${said}</span>${quota ? `<span class="mc-quota">${quota}</span>` : ""}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("") || (metricsLoading(m) ? '<i class="skel-line"></i>' : "")}</span>
         <button type="button" class="mc-open-mon" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="monitor">${(0, shared.ico)("cpu")}${globalThis.DuomuI18n?.t("mc.monitor") ?? "监控"}</button>
         <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="diag">${(0, shared.ico)("list-checks")}${globalThis.DuomuI18n?.t("mc.diag") ?? "自检"}</button>
         <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? (globalThis.DuomuI18n?.t("mc.collapse") ?? "收起") : (globalThis.DuomuI18n?.t("mc.details") ?? "详情")}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
