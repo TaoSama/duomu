@@ -249,7 +249,7 @@ test("a finger on the page holds the next slice back, and the chat is whole when
 });
 
 for (const unread of [false, true]) {
-  test(`a finger on the button draws ${unread ? "unread messages" : "what changed"} out of sight; sliding off switches, sends, reads and loses nothing`, async (t) => {
+  test(`a finger on the button draws no ${unread ? "unread messages" : "changes"} yet; sliding off switches, sends, reads and loses nothing`, async (t) => {
     const { context, page } = await openMobile5TabDemo(browser, t);
     await page.waitForFunction(() => window.__testEventsES?.readyState === 1 && document.querySelectorAll("[data-parked]").length >= 4);
     await page.locator("#super-input").fill("half-written note");
@@ -269,7 +269,7 @@ for (const unread of [false, true]) {
     const y = at.y + at.height / 2, steps = await page.evaluate(() => history.length);
     await touch("touchStart", y);
     await page.waitForTimeout(80);
-    assert.deepEqual([await has(), await visible(page)], [true, ["v-more"]]);
+    assert.deepEqual([await has(), await visible(page)], [false, ["v-more"]]);
     for (let up = 20; up <= 120; up += 20) await touch("touchMove", y - up);
     await touch("touchEnd");
     await page.waitForTimeout(400);

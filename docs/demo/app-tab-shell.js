@@ -124,12 +124,6 @@ duomuApp.register(function* (shared) {
     nodes.delete(id);
   }
 
-  // A finger is down on the tab's button: draw what changed now, still out of
-  // sight, instead of in the frame of the switch. Sliding off costs nothing more.
-  function catchUp(id) {
-    if (nodes.has(id) && stale.has(id) && tabs.get(id).show?.({ stale: true }) !== false) stale.delete(id);
-  }
-
   // Called by the router before the old view is hidden. True: the tab keeps
   // its DOM, and the router must not tear it down.
   function leave(view, id) {
@@ -239,7 +233,6 @@ duomuApp.register(function* (shared) {
       const link = bar.contains(e.target) && e.target.closest("[data-mob-tab]"), at = e.touches[0];
       tapped = null;
       touch = link && e.touches.length === 1 && !blocked() ? { link, x: at.clientX, y: at.clientY, time: e.timeStamp } : null;
-      if (touch) catchUp(link.dataset.mobTab);
     }, { capture: true, passive: true });
     // Sliding away and back is not a tap either.
     bar?.addEventListener("touchmove", (e) => { if (touch && moved(e.changedTouches[0])) touch = null; }, { passive: true });

@@ -74,7 +74,7 @@ shared.tabShell.isParked("inbox");    // 当前是否停放着
 shared.tabShell.afterPaint(fn);       // 不影响首帧内容的活，放到首帧之后
 ```
 
-底部 tab 在手指抬起时就切换（`tapOnLift`），不等随后的 `click`：点按若同时停住了惯性滑动，浏览器不会再发 `click`。只认停放着的 tab 上单指、短促、没有滑动的点按，其余情况和鼠标、键盘、读屏仍走 `click`。
+底部 tab 在手指抬起时就切换（`tapOnLift`），不等随后的 `click`：点按若同时停住了惯性滑动，浏览器不会再发 `click`。只认停放着的 tab 上单指、短促、没有滑动的点按，其余情况和鼠标、键盘、读屏仍走 `click`。手指按下时什么都不做：`show()` 会改可见状态、清「变旧」标记、发请求，提前调用而手指又滑走，就会留下错误状态。
 
 `id` 是 `today`、`tasks`、`chat`、`inbox`、`more`。五个方法都可省略。
 

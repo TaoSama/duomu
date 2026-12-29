@@ -62,7 +62,7 @@ test("returning to the inbox stops at the same row, again and again", async (t) 
 
 test("a notification opens its conversation from a parked inbox, and the list is where it was", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t, {}, "#/auto/inbox");
-  const id = await page.locator('#inbox-rows .inbox-row[data-conv^="larkx:"]').first().getAttribute("data-conv");
+  const id = await page.locator('#inbox-rows .inbox-row[data-conv^="larkx:"]:not([data-conv^="larkx:doc:"])').first().getAttribute("data-conv");
   await tab(page, "chat");
   await settled(page);
   await page.evaluate((conv) => { location.hash = "#/inbox/larkx/" + encodeURIComponent(conv.slice("larkx:".length)); }, id);
