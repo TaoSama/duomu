@@ -22,8 +22,12 @@ duomuApp.register(function* (shared) {
   let haStatus = null;
   let haFetchInFlight = null;
   let popOpen = false;
+  let popSwitchingMode = false;
   let lastPopTrigger = null;
   let popRestoreBodyAction = false;
+  const haSheetMQ = typeof matchMedia === "function"
+    ? matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)")
+    : { matches: false };
   let probingHealth = false;
   let coldSnapping = false;
   let bannerDismissed = false;
@@ -556,14 +560,47 @@ duomuApp.register(function* (shared) {
       </div>`;
   }
 
+  function syncHaPopDialogMode(pop, scrim) {
+    if (!pop) return;
+    if (!popOpen) {
+      if (pop.open && typeof pop.close === "function") pop.close();
+      pop.hidden = true;
+      if (scrim) scrim.hidden = true;
+      return;
+    }
+    pop.hidden = false;
+    const wantModal = Boolean(haSheetMQ.matches);
+    const isDialog = pop.tagName === "DIALOG" && typeof pop.showModal === "function";
+    if (!isDialog) {
+      if (scrim) scrim.hidden = false;
+      return;
+    }
+    let isModal = false;
+    try { isModal = pop.open && pop.matches(":modal"); } catch {}
+    if (wantModal) {
+      if (scrim) scrim.hidden = true;
+      if (pop.open && !isModal) {
+        popSwitchingMode = true;
+        try { pop.close(); } finally { popSwitchingMode = false; }
+      }
+      if (!pop.open) pop.showModal();
+    } else {
+      if (scrim) scrim.hidden = false;
+      if (pop.open && isModal) {
+        popSwitchingMode = true;
+        try { pop.close(); } finally { popSwitchingMode = false; }
+      }
+      if (!pop.open && typeof pop.show === "function") pop.show();
+    }
+  }
+
   // ───────────────────────────── Bottom-Left 3-Section Connection Popover
   function renderHaPopover() {
     const pop = (0, shared.$)("#ha-pop");
     const scrim = (0, shared.$)("#ha-pop-scrim");
     if (!pop || !scrim) return;
     if (!popOpen) {
-      pop.hidden = true;
-      scrim.hidden = true;
+      syncHaPopDialogMode(pop, scrim);
       return;
     }
 
@@ -572,8 +609,7 @@ duomuApp.register(function* (shared) {
     const prevAct = wasInPop ? prevFocus.dataset?.haAct : null;
     const prevId = wasInPop ? prevFocus.id : null;
 
-    pop.hidden = false;
-    scrim.hidden = false;
+    syncHaPopDialogMode(pop, scrim);
 
     const st = effectiveStatus();
     const warm = activeWarmOf(st);
@@ -823,14 +859,31 @@ duomuApp.register(function* (shared) {
     popRestoreBodyAction = false;
     const pop = (0, shared.$)("#ha-pop");
     const scrim = (0, shared.$)("#ha-pop-scrim");
-    if (pop) pop.hidden = true;
-    if (scrim) scrim.hidden = true;
+    syncHaPopDialogMode(pop, scrim);
     if (typeof shared.untrackOverlay === "function" && pop) shared.untrackOverlay(pop);
     syncHaFooterStatus();
     if (restoreFocus && lastPopTrigger) {
       try { lastPopTrigger.focus({ preventScroll: true }); } catch {}
     }
   }
+
+  const haPopEl = (0, shared.$)("#ha-pop");
+  if (haPopEl) {
+    haPopEl.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      closeHaPopover(true);
+    });
+    haPopEl.addEventListener("click", (e) => {
+      if (e.target === haPopEl) closeHaPopover(true);
+    });
+    haPopEl.addEventListener("close", () => {
+      if (popOpen && !popSwitchingMode) closeHaPopover(true);
+    });
+  }
+  haSheetMQ.addEventListener?.("change", () => {
+    if (!popOpen) return;
+    syncHaPopDialogMode((0, shared.$)("#ha-pop"), (0, shared.$)("#ha-pop-scrim"));
+  });
 
   // ───────────────────────────── Footer Status & Top Alert Bar
   function syncHaFooterStatus() {

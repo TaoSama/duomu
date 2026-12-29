@@ -1,6 +1,44 @@
+/* Shared mobile bottom-sheet pull-to-dismiss styles and grab handle. */
+.sheet-pulling {
+  animation: none !important;
+  transition: none !important;
+}
+
+.sheet > .sheet-handle {
+  display: none;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-2);
+  margin: 8px auto 0;
+  flex: none;
+}
+
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
-  .sheet-pulling {
-    animation: none !important;
-    transition: none !important;
+  .sheet > .sheet-handle {
+    display: block;
+  }
+}
+
+@media (max-height: 500px) and (pointer: coarse) {
+  html.kb-open .sheet > .sheet-handle {
+    display: none;
+  }
+}
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  dialog:is(.sheet, .worker-diff, .wb-assistant, .lark-inbox-menu):modal,
+  dialog:is(.sheet, .worker-diff, .wb-assistant, .lark-inbox-menu):modal .sheet-body,
+  .pick-pop.sheet,
+  .proj-more-pop.sheet,
+  .kb-map-inspector.mobile-open {
+    overscroll-behavior-y: contain;
+  }
+
+  .sheet-handle,
+  .sh-grab,
+  .ha-pop-handle,
+  .pop-handle {
+    touch-action: none;
   }
 }

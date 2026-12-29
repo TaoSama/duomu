@@ -231,8 +231,9 @@ button.update-note:focus-visible {
 }
 .ha-pop {
   position: fixed;
-  left: 10px;
-  bottom: 52px;
+  inset: auto auto 52px 10px;
+  margin: 0;
+  padding: 0;
   z-index: 55;
   width: 324px;
   max-width: calc(100vw - 20px);
@@ -246,7 +247,7 @@ button.update-note:focus-visible {
   overflow: hidden;
 }
 .ha-pop[hidden], .ha-pop-scrim[hidden] { display: none !important; }
-.ha-pop-handle {
+.ha-pop > .ha-pop-handle {
   display: none;
   width: 36px;
   height: 4px;
@@ -255,7 +256,7 @@ button.update-note:focus-visible {
   margin: 8px auto 0;
   flex: none;
 }
-.ha-pop-mobile-head {
+.ha-pop > .ha-pop-mobile-head {
   display: none;
   align-items: center;
   justify-content: space-between;
@@ -263,8 +264,12 @@ button.update-note:focus-visible {
   padding: 8px 10px 6px 14px;
   border-bottom: var(--bw) solid var(--line);
   flex: none;
+}
+.ha-pop > .ha-pop-mobile-head h3 {
+  margin: 0;
   font-size: var(--fs-meta);
   font-weight: var(--fw-strong);
+  letter-spacing: 0;
 }
 .ha-pop-body {
   flex: 1;
@@ -678,8 +683,9 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   #ha-connect-card .pref .seg button { min-width: 44px; min-height: 44px; height: 44px; padding: 0 10px; }
   .ha-form input { min-height: 44px; height: 44px; font-size: 16px; }
   .ha-form .code .icon-btn,
-  .ha-pop-mobile-head .icon-btn,
   .ha-ta-acts .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .ha-pop-mobile-head .icon-btn { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
+  .ha-pop-mobile-head .icon-btn::after { content: ""; position: absolute; inset: -6px; }
   .ha-pop-link, .ha-pop-ver-new { min-height: 44px; height: 44px; min-width: 44px; }
   .ha-rec-manual summary { min-height: 44px; padding: 4px 0; }
   .ha-oob-check { min-height: 44px; }
@@ -701,24 +707,29 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-form-grid { grid-template-columns: 1fr; }
   .ha-form input { min-height: 44px; height: 44px; font-size: 16px; }
   .ha-form .code .icon-btn,
-  .ha-pop-mobile-head .icon-btn,
   .ha-ta-acts .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .ha-pop-mobile-head .icon-btn { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
+  .ha-pop-mobile-head .icon-btn::after { content: ""; position: absolute; inset: -6px; }
   .ha-pop-scrim { background: var(--scrim); backdrop-filter: blur(2px); }
   .ha-pop {
-    left: 0;
-    right: 0;
-    bottom: 0;
-    top: auto;
+    position: fixed;
+    inset: auto 0 0 0;
+    margin: 0 0 max(0px, calc(100dvh - var(--vh, 100dvh) - var(--vtop, 0px)));
     width: 100%;
     max-width: 100%;
-    max-height: min(86dvh, 640px);
+    max-height: min(86dvh, calc(var(--vh, 100dvh) - 16px), 640px);
     border-radius: calc(18px * var(--round)) calc(18px * var(--round)) 0 0;
     border-left: 0;
     border-right: 0;
     border-bottom: 0;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    box-shadow: var(--shadow-lg);
   }
-  .ha-pop-handle { display: block; }
-  .ha-pop-mobile-head { display: flex; }
+  .ha-pop::backdrop { background: var(--scrim); backdrop-filter: blur(2px); }
+  .ha-pop[open] { animation: ha-sheet-up .18s cubic-bezier(.22, 1, .36, 1); }
+  .ha-pop > .ha-pop-handle { display: block; }
+  .ha-pop > .ha-pop-mobile-head { display: flex; }
   .ha-pop-m-row { padding: 2px 0; }
   .ha-pop-foot { padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }
   .ha-pop-link, .ha-pop-ver-new { min-height: 44px; height: 44px; min-width: 44px; }
@@ -733,6 +744,8 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-oob-foot .btn { flex: 1 1 auto; min-height: 44px; height: auto; padding: 0 14px; }
 }
 
+@keyframes ha-sheet-up { from { transform: translateY(24px); opacity: .7; } }
+
 @media (prefers-reduced-motion: reduce) {
-  .ha-ta-row.info .ha-ta-ico, .ha-step.active svg, .conn.info { animation: none; }
+  .ha-ta-row.info .ha-ta-ico, .ha-step.active svg, .conn.info, .ha-pop[open] { animation: none; }
 }
