@@ -46,8 +46,7 @@
      or in full-screen detail/reader flows that own the bottom edge. */
   html.kb-open body.mob-5tab #mob-tabbar,
   body.mob-5tab.reading-file #mob-tabbar,
-  body.mob-5tab:has(#v-auto.inbox-detail-open) #mob-tabbar,
-  body.mob-5tab:has(#v-wb.inbox-detail-open) #mob-tabbar,
+  body.mob-5tab.conv-detail-open #mob-tabbar,
   body.mob-5tab #mob-tabbar[hidden] {
     display: none;
   }
@@ -180,8 +179,10 @@
     .mob-tab-lbl { font-size: 10.5px; }
   }
 
-  /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ── */
-  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(:has(#v-auto.inbox-detail-open)):not(:has(#v-wb.inbox-detail-open)) .composer {
+  /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ──
+     The second :is() branch only adds weight, to win over the session
+     composers' own padding rules. */
+  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(.conv-detail-open) :is(.composer, #app #v-ext .composer) {
     padding-bottom: 8px;
   }
 

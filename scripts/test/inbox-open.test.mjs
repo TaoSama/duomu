@@ -25,6 +25,7 @@ function fixture(ids = ["one", "two"]) {
   let hasMention = false, holdScroll = false, finishScroll;
   const context = {
     window: {}, AbortSignal, history: {},
+    document: { body: { classList: { toggle() {} } } },
     onMerge: (...args) => merges.push(args),
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
@@ -52,7 +53,7 @@ function fixture(ids = ["one", "two"]) {
       if (selector === "#inbox-detail [data-conv-jump-bottom]") return bottomButton;
       if (selector === "#inbox-detail [data-conv-jump-mention]") return hasMention ? mentionButton : null;
       if (selector === "#auto-body") return { addEventListener() {}, replaceChildren() {} };
-      if (selector === "#v-auto") return { append() {} };
+      if (selector === "#v-auto") return { append() {}, classList: { contains: () => false } };
       if (selector === "#v-wb") return { classList: { remove() {} } };
       if (selector === "#wb-messages" || selector === "#wb-main") return {};
       return null;

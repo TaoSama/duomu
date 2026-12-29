@@ -24,7 +24,10 @@ duomuApp.register(function* (shared) {
       drawnLanguage = language();
       return isList();
     },
-    show: () => isList() && drawnLanguage === language(),
+    show({ stale }) {
+      if (!isList() || drawnLanguage !== language()) return false;
+      if (stale) draw();
+    },
     refresh({ parked, entered }) {
       if (parked) draw();
       return entered ? (0, shared.resumeInbox)() : undefined;
