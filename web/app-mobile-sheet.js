@@ -24,7 +24,7 @@ duomuApp.register(function* (shared) {
     ".sheet-handle", ".sh-grab", ".ha-pop-handle", ".pop-handle",
     ".sheet-head", ".scope-sheet-head", ".mt-sheet-head", ".wb-command-search",
     ".search-head", ".worker-diff-title", ".wb-assistant-head",
-    ".im-forward-head", ".lark-receipt-head", ".lark-urgent-head",
+    ".im-forward-head", ".lark-menu-head", ".lark-receipt-head", ".lark-urgent-head",
     "[data-sheet-head]",
   ].join(", ");
 
@@ -148,9 +148,33 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  function mayBlockClose(el, spec) {
+  function isSubmittingDialog(el, spec) {
     if (!spec.isDialog) return false;
-    return Boolean(el.querySelector('button[aria-busy="true"], [data-mt-dirty-note]:not([hidden]), [data-sheet-guard]'));
+    return Boolean(el.querySelector('button[aria-busy="true"]'));
+  }
+
+  function hasCustomCloseGuard(el, spec) {
+    if (!spec.isDialog) return false;
+    return Boolean(el.querySelector('[data-mt-dirty-note]:not([hidden]), [data-sheet-guard]'));
+  }
+
+  function hasUnsavedFormEdits(el, spec) {
+    if (!spec.isDialog || el.tagName !== "DIALOG") return false;
+    if (!el.querySelector('button[type="submit"], [data-save], [data-scope-save], [data-mt-save]')) return false;
+    const fields = el.querySelectorAll('input:not([type="hidden"]):not([type="search"]):not([role="combobox"]), textarea, select');
+    for (const field of fields) {
+      if (field.disabled || field.readOnly) continue;
+      if (field.tagName === "SELECT") {
+        for (const opt of field.options || []) {
+          if (opt.selected !== opt.defaultSelected) return true;
+        }
+      } else if (field.type === "checkbox" || field.type === "radio") {
+        if (field.checked !== field.defaultChecked) return true;
+      } else if (field.value !== field.defaultValue) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function begin(e) {
@@ -268,22 +292,7 @@ duomuApp.register(function* (shared) {
       settling = null;
     };
 
-    // Reduced motion: close or reset immediately with zero slide animation.
-    if (isReducedMotion()) {
-      finishClean();
-      if (dismiss && current()) spec.close(el);
-      return;
-    }
-
-    // If a dialog has active busy/unsaved state, invoke its existing close rule
-    // first so a blocked close springs cleanly back instead of vanishing off-screen.
-    if (dismiss && mayBlockClose(el, spec) && current()) {
-      spec.close(el);
-      if (!current()) {
-        finishClean();
-        return;
-      }
-      // Close was prevented (e.g. unsaved confirm opened or submitting in progress): spring back.
+    const springBack = () => {
       const timing = { duration: 220, easing: EASE, fill: "forwards" };
       el.style.translate = "";
       const motion = el.animate([{ translate: `0 ${offset}px` }, { translate: "0 0px" }], timing);
@@ -291,6 +300,34 @@ duomuApp.register(function* (shared) {
       if (backdrop) backdrop.style.opacity = "";
       settling = motion;
       motion.onfinish = () => { motion.cancel(); shade?.cancel(); finishClean(); };
+    };
+
+    const submitting = dismiss && isSubmittingDialog(el, spec);
+    const customGuard = dismiss && hasCustomCloseGuard(el, spec);
+    const unsavedForm = dismiss && !customGuard && hasUnsavedFormEdits(el, spec);
+
+    // Reduced motion: close or reset immediately with zero slide animation.
+    if (isReducedMotion()) {
+      finishClean();
+      if (dismiss && current() && !submitting && !unsavedForm) spec.close(el);
+      return;
+    }
+
+    // Never drop active submission or unsaved form edits on swipe-down.
+    if ((submitting || unsavedForm) && current()) {
+      springBack();
+      return;
+    }
+
+    // If a dialog has an explicit dirty/close guard (e.g. unsaved discard confirm),
+    // invoke its existing close rule first so a blocked close springs cleanly back.
+    if (customGuard && current()) {
+      spec.close(el);
+      if (!current()) {
+        finishClean();
+        return;
+      }
+      springBack();
       return;
     }
 
@@ -321,21 +358,6 @@ duomuApp.register(function* (shared) {
       requestAnimationFrame(afterClose);
     };
   }
-
-  // Fallback backdrop click dismissal for any <dialog class="sheet"> that did not
-  // already close itself on backdrop click (respects submitting/unsaved cancel guards).
-  document.addEventListener("click", (e) => {
-    const el = e.target;
-    if (e.defaultPrevented || !el || el.tagName !== "DIALOG" || !el.open) return;
-    if (!el.matches("dialog:is(.sheet, .worker-diff, .wb-assistant, .lark-inbox-menu)")) return;
-    const openDialogs = document.querySelectorAll("dialog[open]");
-    if (openDialogs[openDialogs.length - 1] !== el) return;
-    if (el.hasAttribute("data-sheet-no-backdrop-close")) return;
-    const r = el.getBoundingClientRect();
-    if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return;
-    if (el.querySelector('[data-mt-dirty-note]:not([hidden])')) return;
-    dismissDialog(el);
-  });
 
   document.addEventListener("touchstart", begin, { capture: true, passive: true });
   document.addEventListener("touchmove", move, { capture: true, passive: false });

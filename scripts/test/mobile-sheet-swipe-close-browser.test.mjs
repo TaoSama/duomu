@@ -1,13 +1,15 @@
 // Automated mobile bottom-sheet gate:
-// 1. Scans web/ source to enumerate every <dialog> and mobile bottom-sheet container;
-//    fails if any bottom sheet is added without using <dialog class="sheet"> or wiring
-//    into web/app-mobile-sheet.js.
-// 2. Opens every enumerated mobile bottom panel in real headless Chromium (390px & 710px),
-//    performs real CDP touch swipe-down, backdrop tap, and Escape/Back dismissal, and
-//    asserts dismissal, focus hygiene, scroll preservation, scroll-first behavior,
-//    non-misfire exclusions (horizontal swipe, input selection, drag-to-reorder, range
-//    slider), submitting/unsaved close guards, reduced-motion direct close, and desktop
-//    connection popover invariance.
+// 1. Strictly audits ALL web/ source files for <dialog>, createElement("dialog"),
+//    non-dialog .sheet containers, and grab handles (.sheet-handle/.pop-handle/
+//    .ha-pop-handle/.sh-grab), failing immediately if any new bottom panel is
+//    unwired, lacks a class, or uses classList.add("orphan") without wiring.
+//    Includes self-tests asserting all 4 unwired mutation shapes fail the audit.
+// 2. Opens #ha-pop + EVERY real mobile bottom panel (390px & 710px) via real UI
+//    entries and real CDP touch swipes, verifying dismissal, focus, scroll,
+//    breakpoint crossing (710->840 & 1440->710), desktop keyboard Enter toggle,
+//    unclipped 44x44 close-button hit target (32x32 visible), zero backdrop-click
+//    regression on desktop/mobile, unsaved bookmark/form protection on swipe-down,
+//    scroll-first vs top-pull, non-misfire exclusions, and reduced-motion.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -34,6 +36,183 @@ const NON_BOTTOM_DIALOG_CLASSES = new Set([
   "lk-launch",
   "doc-review",
 ]);
+
+function stripJsComments(src) {
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "/" && next === "/") {
+      while (i < n && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < n) {
+        const c = src[i];
+        out += c;
+        i++;
+        if (c === "\\") {
+          if (i < n) { out += src[i]; i++; }
+          continue;
+        }
+        if (c === quote) break;
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function extractRegisteredSheetSelectors(sheetJs) {
+  const m = sheetJs.match(/const\s+sheets\s*=\s*\[([\s\S]*?)\n\s*\];/);
+  if (!m) return [];
+  return [...m[1].matchAll(/selector\s*:\s*["']([^"']+)["']/g)].map((x) => x[1]);
+}
+
+function extractDialogClassesFromWindow(windowSrc) {
+  const tokens = new Set();
+  for (const m of windowSrc.matchAll(/\.className\s*=\s*["']([^"']+)["']/g)) {
+    for (const c of m[1].split(/\s+/)) if (c) tokens.add(c);
+  }
+  for (const m of windowSrc.matchAll(/className\s*:\s*["']([^"']+)["']/g)) {
+    for (const c of m[1].split(/\s+/)) if (c) tokens.add(c);
+  }
+  for (const m of windowSrc.matchAll(/\.classList\.(?:add|toggle)\(([^)]+)\)/g)) {
+    for (const s of m[1].matchAll(/["']([^"']+)["']/g)) {
+      for (const c of s[1].split(/\s+/)) if (c) tokens.add(c);
+    }
+  }
+  for (const m of windowSrc.matchAll(/\.setAttribute\(\s*["']class["']\s*,\s*["']([^"']+)["']\s*\)/g)) {
+    for (const c of m[1].split(/\s+/)) if (c) tokens.add(c);
+  }
+  return [...tokens];
+}
+
+function isDialogClassListCovered(classes, sheetSelectors) {
+  if (!classes.length) return false;
+  if (classes.includes("sheet")) return true;
+  if (classes.some((c) => NON_BOTTOM_DIALOG_CLASSES.has(c))) return true;
+  return sheetSelectors.some((sel) => sel.includes("dialog") && classes.some((c) => sel.includes(`.${c}`)));
+}
+
+function isNonDialogContainerCovered(classes, id, sheetSelectors) {
+  return sheetSelectors.some((sel) => {
+    if (sel.startsWith("dialog")) return false;
+    if (id && sel.includes(`#${id}`)) return true;
+    return classes.some((c) => c !== "sheet" && c !== "pick-pop" && sel.includes(`.${c}`));
+  });
+}
+
+function auditSheetWiring(fileMap, sheetJs) {
+  const sheetSelectors = extractRegisteredSheetSelectors(sheetJs);
+  const unwired = [];
+  const discoveredDialogs = [];
+  const discoveredNonDialogSheets = [];
+  const handleRe = /\b(sheet-handle|pop-handle|ha-pop-handle|sh-grab)\b/;
+  const sheetTokRe = /(?:^|\s)sheet(?:\s|$)/;
+
+  for (const [name, rawSrc] of Object.entries(fileMap)) {
+    if (!name.endsWith(".html") && !name.endsWith(".js")) continue;
+    const src = name.endsWith(".js") ? stripJsComments(rawSrc) : rawSrc;
+    if (name === "app-mobile-sheet.js") continue;
+
+    // 1. Every <dialog> in HTML / JS template strings MUST have resolvable classes and be wired.
+    for (const m of src.matchAll(/<dialog\b([^>]*)>/g)) {
+      const attrs = m[1];
+      const clsMatch = attrs.match(/\bclass\s*=\s*["']([^"']+)["']/);
+      const id = attrs.match(/\bid\s*=\s*["']([^"']+)["']/)?.[1] || "";
+      if (!clsMatch) {
+        unwired.push(`${name}: <dialog${id ? ` id="${id}"` : ""}> missing class attribute`);
+        continue;
+      }
+      const classes = clsMatch[1].replace(/\$\{[^}]*\}/g, " ").split(/\s+/).filter(Boolean);
+      discoveredDialogs.push({ file: name, id, classes });
+      if (!isDialogClassListCovered(classes, sheetSelectors)) {
+        unwired.push(`${name}: <dialog class="${classes.join(" ")}"${id ? ` id="${id}"` : ""}>`);
+      }
+    }
+
+    // 2. Every createElement("dialog") MUST declare resolvable classes (className / classList.add / setAttribute) and be wired.
+    for (const m of src.matchAll(/createElement\(\s*["']dialog["']\s*\)/g)) {
+      const win = src.slice(m.index, m.index + 380);
+      const classes = extractDialogClassesFromWindow(win);
+      if (!classes.length) {
+        unwired.push(`${name}: createElement("dialog") has no resolvable class`);
+        continue;
+      }
+      discoveredDialogs.push({ file: name, id: "", classes });
+      if (!isDialogClassListCovered(classes, sheetSelectors)) {
+        unwired.push(`${name}: createElement("dialog") class="${classes.join(" ")}"`);
+      }
+    }
+
+    // 3. Non-<dialog> HTML tags with standalone class "sheet" (e.g. <div class="foo-pop sheet">)
+    //    MUST match an explicit selector in app-mobile-sheet.js sheets[].
+    for (const m of src.matchAll(/<(?!dialog\b)([a-z][a-z0-9-]*)\b([^>]*)>/gi)) {
+      const tag = m[1].toLowerCase();
+      const attrs = m[2];
+      const clsMatch = attrs.match(/\bclass\s*=\s*["']([^"']+)["']/);
+      if (!clsMatch) continue;
+      const clsRaw = clsMatch[1].replace(/\$\{[^}]*\}/g, " ");
+      if (!sheetTokRe.test(clsRaw)) continue;
+      const classes = clsRaw.split(/\s+/).filter(Boolean);
+      const id = attrs.match(/\bid\s*=\s*["']([^"']+)["']/)?.[1] || "";
+      discoveredNonDialogSheets.push({ file: name, tag, id, classes });
+      if (!isNonDialogContainerCovered(classes, id, sheetSelectors)) {
+        unwired.push(`${name}: non-dialog <${tag} class="${classes.join(" ")}"${id ? ` id="${id}"` : ""}> not in app-mobile-sheet.js`);
+      }
+    }
+
+    // 4. Non-dialog JS classList.toggle/add("sheet", ...) MUST belong to an element covered in sheets[].
+    for (const m of src.matchAll(/(\w+)\.classList\.(?:add|toggle)\(\s*["']sheet["']/g)) {
+      const varName = m[1];
+      // Skip if this variable is created as a <dialog>
+      if (new RegExp(`\\b${varName}\\s*=\\s*[^;]*createElement\\(\\s*["']dialog["']`).test(src)) continue;
+      // Extract id or className assigned/queried for varName anywhere in the file
+      const idMatch = src.match(new RegExp(`\\b${varName}\\.id\\s*=\\s*["']([^"']+)["']`))
+        || src.match(new RegExp(`\\b${varName}\\s*=\\s*[^;]*#([\\w-]+)`));
+      const clsMatches = [...src.matchAll(new RegExp(`\\b${varName}\\.className\\s*=\\s*["']([^"']+)["']`, "g"))]
+        .flatMap((x) => x[1].split(/\s+/))
+        .concat([...src.matchAll(new RegExp(`\\b${varName}\\s*=\\s*[^;]*querySelector[^;]*\\.([\\w-]+)`, "g"))].map((x) => x[1]));
+      const id = idMatch?.[1] || "";
+      discoveredNonDialogSheets.push({ file: name, tag: "js", id, classes: clsMatches });
+      if (!isNonDialogContainerCovered(clsMatches, id, sheetSelectors)) {
+        unwired.push(`${name}: ${varName}.classList.add/toggle("sheet") not matched in app-mobile-sheet.js`);
+      }
+    }
+
+    // 5. Every grab handle (.sheet-handle, .pop-handle, .ha-pop-handle, .sh-grab)
+    //    must appear inside a file that renders a wired <dialog> or wired non-dialog sheet container.
+    for (const m of src.matchAll(/class\s*=\s*["']([^"']+)["']/g)) {
+      if (!handleRe.test(m[1])) continue;
+      const hasWiredDialog = /<dialog\b[^>]*class\s*=\s*["'][^"']*\bsheet\b/.test(src)
+        || /createElement\(\s*["']dialog["']\s*\)/.test(src);
+      const hasWiredNonDialog = sheetSelectors.some((sel) => {
+        if (sel.startsWith("dialog")) return false;
+        const tok = sel.match(/([#.][\w-]+)/)?.[1];
+        return tok && src.includes(tok.slice(1));
+      });
+      if (!hasWiredDialog && !hasWiredNonDialog) {
+        unwired.push(`${name}: grab handle "${m[1]}" without wired sheet container`);
+      }
+    }
+  }
+
+  return { unwired, discoveredDialogs, discoveredNonDialogSheets, sheetSelectors };
+}
 
 let browser;
 before(async () => {
@@ -95,61 +274,38 @@ async function touchSwipe(page, cdp, { x, fromY, toY, fromX = x, toX = x, steps 
   await send("touchEnd", toX, toY);
 }
 
-test("Source audit: every <dialog> and mobile bottom-sheet handle/container is wired into shared swipe gesture", () => {
+test("Source audit: every <dialog>, non-dialog .sheet, and grab handle is wired (plus 4 mutation self-checks)", () => {
   const sheetJs = fs.readFileSync(path.join(WEB_DIR, "app-mobile-sheet.js"), "utf8");
-  const webFiles = fs.readdirSync(WEB_DIR).sort();
-  const unwired = [];
-  const discoveredDialogs = [];
-
-  // 1. Every <dialog> in web/*.html and web/*.js must use class="sheet" or be
-  //    explicitly matched in app-mobile-sheet.js (or be in NON_BOTTOM_DIALOG_CLASSES).
-  for (const name of webFiles) {
-    if (!name.endsWith(".html") && !name.endsWith(".js")) continue;
-    const src = fs.readFileSync(path.join(WEB_DIR, name), "utf8");
-
-    for (const m of src.matchAll(/<dialog\b([^>]*)>/g)) {
-      const attrs = m[1];
-      const clsMatch = attrs.match(/class="([^"]+)"/);
-      if (!clsMatch) continue;
-      const classes = clsMatch[1].split(/\s+/).filter(Boolean);
-      const id = attrs.match(/id="([^"]+)"/)?.[1] || "";
-      discoveredDialogs.push({ file: name, id, classes });
-      const covered = classes.includes("sheet")
-        || classes.some((c) => NON_BOTTOM_DIALOG_CLASSES.has(c))
-        || classes.some((c) => sheetJs.includes(`.${c}`));
-      if (!covered) unwired.push(`${name}: <dialog class="${classes.join(" ")}"${id ? ` id="${id}"` : ""}>`);
-    }
-
-    for (const m of src.matchAll(/createElement\(["']dialog["']\)/g)) {
-      const windowSrc = src.slice(m.index, m.index + 320);
-      const clsMatch = windowSrc.match(/\.className\s*=\s*["']([^"']+)["']/)
-        || windowSrc.match(/className:\s*["']([^"']+)["']/);
-      if (!clsMatch) continue;
-      const classes = clsMatch[1].split(/\s+/).filter(Boolean);
-      discoveredDialogs.push({ file: name, id: "", classes });
-      const covered = classes.includes("sheet")
-        || classes.some((c) => NON_BOTTOM_DIALOG_CLASSES.has(c))
-        || classes.some((c) => sheetJs.includes(`.${c}`));
-      if (!covered) unwired.push(`${name}: createElement("dialog") class="${classes.join(" ")}"`);
+  const fileMap = {};
+  for (const name of fs.readdirSync(WEB_DIR).sort()) {
+    if (name.endsWith(".html") || name.endsWith(".js")) {
+      fileMap[name] = fs.readFileSync(path.join(WEB_DIR, name), "utf8");
     }
   }
 
-  // 2. Every container rendering a grab handle (.sheet-handle, .ha-pop-handle, .pop-handle, .sh-grab)
-  //    or bottom-sheet selector must be a <dialog class="sheet"> or matched in app-mobile-sheet.js.
-  const shellViews = fs.readFileSync(path.join(WEB_DIR, "shell-views.js"), "utf8");
-  assert.match(shellViews, /<dialog\b[^>]*class="[^"]*\bsheet\b[^"]*\bha-pop\b[^"]*"[^>]*id="ha-pop"/,
+  const res = auditSheetWiring(fileMap, sheetJs);
+  assert.match(fileMap["shell-views.js"], /<dialog\b[^>]*class="[^"]*\bsheet\b[^"]*\bha-pop\b[^"]*"[^>]*id="ha-pop"/,
     "#ha-pop must reuse <dialog class=\"sheet ha-pop\">");
+  assert.ok(sheetJs.includes("max-width: 760px"), "app-mobile-sheet.js must cover foldable widths up to 760px");
+  assert.ok(res.discoveredDialogs.length >= 25, `expected >= 25 discovered dialogs, got ${res.discoveredDialogs.length}`);
+  assert.ok(res.discoveredNonDialogSheets.length >= 3, `expected >= 3 non-dialog sheets, got ${res.discoveredNonDialogSheets.length}`);
+  assert.deepEqual(res.unwired, [], `unwired mobile bottom-sheet panels found:\n${res.unwired.join("\n")}`);
 
-  for (const required of [".ta-pop.sheet", "#pick-pop.sheet", ".proj-more-pop.sheet", ".lark-inbox-menu", ".kb-map-inspector.mobile-open"]) {
-    assert.ok(sheetJs.includes(required), `app-mobile-sheet.js must cover ${required}`);
+  // Mutation self-checks: adding ANY unwired bottom panel MUST fail auditSheetWiring
+  const mutations = [
+    ["non-dialog .sheet + .pop-handle", { "fake-pop.js": `el.innerHTML = '<div class="foo-pop sheet"><div class="pop-handle"></div></div>';` }],
+    ["bare <dialog> without class", { "bare-dlg.js": `el.innerHTML = '<dialog id="bare">bare</dialog>';` }],
+    ["createElement(dialog) + classList.add", { "cl-dlg.js": `const d = document.createElement("dialog"); d.classList.add("orphan-panel");` }],
+    ["createElement(dialog) without class", { "nocls-dlg.js": `const d = document.createElement("dialog"); document.body.append(d);` }],
+  ];
+  for (const [label, extra] of mutations) {
+    const mutated = auditSheetWiring({ ...fileMap, ...extra }, sheetJs);
+    assert.ok(mutated.unwired.length > 0, `source audit MUST reject mutation: ${label}`);
   }
-  assert.ok(sheetJs.includes("max-width: 760px"), "app-mobile-sheet.js must cover foldable widths up to 760px (e.g. 710px)");
-  assert.ok(discoveredDialogs.length >= 25, `expected >= 25 discovered dialogs, got ${discoveredDialogs.length}`);
-  assert.deepEqual(unwired, [], `unwired mobile bottom-sheet dialogs found:\n${unwired.join("\n")}`);
 });
 
-test("All enumerated mobile bottom panels close via real touch swipe, backdrop tap, and Escape with focus & scroll intact (390px + 710px)", async (t) => {
-  // Part A: Connection popover (#ha-pop) at BOTH 390px and 710px (zh & en)
+test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint crossing (710<->840/1440), and desktop Enter focus", async (t) => {
+  // Part A: 390px and 710px (ZH & EN) swipe, backdrop, Escape, close btn, Back, and P2 unclipped 44x44 hit area
   for (const cfg of [
     { width: 390, height: 844, lang: "zh", route: "?ha=update&clean#/" },
     { width: 710, height: 844, lang: "zh", route: "?ha=update&clean#/collie" },
@@ -158,34 +314,38 @@ test("All enumerated mobile bottom panels close via real touch swipe, backdrop t
   ]) {
     const { page, cdp } = await openDemo(t, cfg, cfg.route);
     await page.locator("#nav-devices").waitFor({ state: "visible" });
-
-    // Record underlying page scroll position
     const scrollBefore = await page.evaluate(() => {
       const s = document.querySelector(".side-scroll");
       if (s && s.scrollHeight > s.clientHeight) s.scrollTop = 24;
       return Math.round(s?.scrollTop || 0);
     });
 
-    // Open #ha-pop via real tap on online computers trigger
     await page.locator("#nav-devices").tap();
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
     await page.waitForTimeout(220);
 
-    // Assert modal <dialog class="sheet ha-pop">, visible 32px close button with 44px touch hit target, zero CJK in EN
     const openAudit = await page.evaluate(({ lang }) => {
       const pop = document.getElementById("ha-pop");
       const closeBtn = document.getElementById("ha-pop-close");
-      const closeRect = closeBtn.getBoundingClientRect();
-      const afterStyle = getComputedStyle(closeBtn, "::after");
+      const cr = closeBtn.getBoundingClientRect();
+      const cs = getComputedStyle(closeBtn);
+      const after = getComputedStyle(closeBtn, "::after");
+      const inset = parseFloat(after.top) || 0;
+      const hitLeft = Math.max(0, cr.left + inset);
+      const hitRight = Math.min(window.innerWidth, cr.right - inset);
+      const hitTop = Math.max(0, cr.top + inset);
+      const hitBottom = Math.min(window.innerHeight, cr.bottom - inset);
       const box = pop.getBoundingClientRect();
       return {
         tag: pop.tagName,
         isSheet: pop.classList.contains("sheet"),
         isModal: pop.matches(":modal"),
         handleVisible: pop.querySelector(".sheet-handle")?.offsetHeight > 0,
-        closeW: Math.round(closeRect.width),
-        closeH: Math.round(closeRect.height),
-        closeAfterInset: afterStyle.inset || afterStyle.top,
+        closeW: Math.round(cr.width),
+        closeH: Math.round(cr.height),
+        marginRight: cs.marginRight,
+        hitW: Math.round(hitRight - hitLeft),
+        hitH: Math.round(hitBottom - hitTop),
         bottomAnchored: Math.abs(window.innerHeight - box.bottom) <= 2,
         cjk: lang === "en" ? /[\u4e00-\u9fff]/.test(pop.textContent || "") : false,
       };
@@ -197,186 +357,405 @@ test("All enumerated mobile bottom panels close via real touch swipe, backdrop t
     assert.equal(openAudit.bottomAnchored, true, `#ha-pop anchored to bottom at ${cfg.width}px`);
     assert.equal(openAudit.closeW, 32, `#ha-pop-close visible width stays 32px at ${cfg.width}px`);
     assert.equal(openAudit.closeH, 32, `#ha-pop-close visible height stays 32px at ${cfg.width}px`);
-    assert.match(openAudit.closeAfterInset, /-6px/, `#ha-pop-close ::after expands hit target to 44px at ${cfg.width}px`);
+    assert.equal(openAudit.marginRight, "0px", `#ha-pop-close must zero .sheet-head negative margin-right at ${cfg.width}px`);
+    assert.ok(openAudit.hitW >= 44 && openAudit.hitH >= 44, `#ha-pop-close unclipped hit target must be >=44x44, got ${openAudit.hitW}x${openAudit.hitH}`);
     assert.equal(openAudit.cjk, false, `zero CJK in EN #ha-pop at ${cfg.width}px`);
 
-    // 1a. Short pull (< threshold) snaps back and stays open
     const box = await page.locator("#ha-pop").boundingBox();
+    // Short pull snaps back
     await touchSwipe(page, cdp, { x: box.x + box.width / 2, fromY: box.y + 18, toY: box.y + 42, steps: 6, pause: 25 });
     await page.waitForTimeout(300);
-    assert.equal(await page.evaluate(() => document.getElementById("ha-pop").open), true, `short pull must snap back (${cfg.width}px)`);
+    assert.equal(await page.evaluate(() => document.getElementById("ha-pop").open), true, `short pull snaps back (${cfg.width}px)`);
 
-    // 1b. Full pull down from handle/header closes #ha-pop, restores focus & keeps page scroll intact
+    // Full pull closes + restores focus & scroll
     await touchSwipe(page, cdp, { x: box.x + box.width / 2, fromY: box.y + 18, toY: box.y + 210, steps: 10, pause: 14 });
     await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
     const afterSwipe = await page.evaluate(() => ({
       activeId: document.activeElement?.id || "",
       scrollTop: Math.round(document.querySelector(".side-scroll")?.scrollTop || 0),
     }));
-    assert.equal(afterSwipe.activeId, "nav-devices", `focus must return to trigger after swipe (${cfg.width}px)`);
-    assert.equal(afterSwipe.scrollTop, scrollBefore, `background scroll must stay unchanged (${cfg.width}px)`);
+    assert.equal(afterSwipe.activeId, "nav-devices", `focus returns to trigger after swipe (${cfg.width}px)`);
+    assert.equal(afterSwipe.scrollTop, scrollBefore, `background scroll unchanged (${cfg.width}px)`);
 
-    // 2. Backdrop tap closes #ha-pop
+    // Backdrop tap, Escape, Close button, History Back
     await page.locator("#nav-devices").tap();
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(180);
     await page.mouse.click(box.x + box.width / 2, 24);
     await page.waitForFunction(() => !document.getElementById("ha-pop").open);
 
-    // 3. Escape key closes #ha-pop
     await page.locator("#nav-devices").tap();
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
-    await page.waitForTimeout(120);
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.getElementById("ha-pop").open);
 
-    // 4. Close button closes #ha-pop
     await page.locator("#nav-devices").tap();
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
     await page.locator("#ha-pop-close").tap();
     await page.waitForFunction(() => !document.getElementById("ha-pop").open);
 
-    // 5. History Back closes #ha-pop cleanly
     await page.locator("#nav-devices").tap();
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
-    await page.waitForTimeout(120);
     await page.goBack();
     await page.waitForFunction(() => !document.getElementById("ha-pop").open);
   }
 
-  // Part B: Automatically enumerate EVERY <dialog class="sheet"> mounted in the DOM
-  // + dynamic brand-new <dialog class="sheet"> + non-dialog sheets (#pick-pop.sheet,
-  // .proj-more-pop.sheet, .hs-panel, .ta-pop.sheet, .kb-map-inspector.mobile-open)
-  const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?ha=update&clean#/collie");
+  // Part B (P1-2): Crossing 760px breakpoint (710->840 foldable unfold & 1440->710 narrow) keeps #ha-pop open!
+  {
+    const { page } = await openDemo(t, { width: 710, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/collie");
+    await page.locator("#nav-devices").tap();
+    await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+    assert.equal(await page.evaluate(() => document.getElementById("ha-pop").matches(":modal")), true, "starts modal at 710px");
 
-  // Enumerate all static <dialog class="sheet"> in the live document
-  const sheetIds = await page.evaluate(() =>
-    [...document.querySelectorAll("dialog.sheet")].map((d) => d.id).filter(Boolean));
-  assert.ok(sheetIds.length >= 12, `expected >= 12 mounted dialog.sheet elements, got ${sheetIds.length}: ${sheetIds}`);
-
-  // Also append a brand-new synthetic <dialog class="sheet"> with ZERO custom JS
-  await page.evaluate(() => {
-    const dlg = document.createElement("dialog");
-    dlg.id = "synthetic-future-sheet";
-    dlg.className = "sheet";
-    dlg.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
-      <header class="sheet-head"><h3>Future Sheet</h3></header>
-      <div class="sheet-body" style="padding:16px">Auto swipe works without extra code</div>`;
-    document.body.append(dlg);
-  });
-  sheetIds.push("synthetic-future-sheet");
-
-  // Scroll the chat viewer so we can verify background scroll stays unchanged
-  await page.evaluate(() => {
-    const v = document.querySelector("#v-duomu > .viewer");
-    if (v) v.scrollTop = Math.min(80, Math.max(0, v.scrollHeight - v.clientHeight));
-  });
-
-  // Test EVERY enumerated <dialog class="sheet"> for swipe-down, backdrop tap, and Escape
-  for (const id of sheetIds) {
-    if (id === "ha-pop") continue; // already tested thoroughly above with real trigger
-    const scrollBeforeEach = await page.evaluate(() => Math.round(document.querySelector("#v-duomu > .viewer")?.scrollTop || 0));
-    // Open via showModal(), ensure non-empty visible height
-    const opened = await page.evaluate((dlgId) => {
-      const d = document.getElementById(dlgId);
-      if (!d) return false;
-      d.hidden = false;
-      if (!d.open) d.showModal();
-      const body = d.querySelector(".sheet-body, .wb-command-results, .sh-list, .scope-sheet-body");
-      if (body && body.offsetHeight < 40) body.style.minHeight = "120px";
-      if (d.getBoundingClientRect().height < 60) d.style.minHeight = "160px";
-      return d.open && d.getBoundingClientRect().height >= 40;
-    }, id);
-    assert.equal(opened, true, `could not open dialog.sheet#${id}`);
-    await page.waitForTimeout(180);
-
-    // Real touch swipe down from top handle/header (avoiding <input> in search-bar sheets like #wb-switcher)
-    const swipeStart = await page.evaluate((dlgId) => {
-      const d = document.getElementById(dlgId);
-      const r = d.getBoundingClientRect();
-      const handle = d.querySelector(".sheet-handle, .sh-grab, .sheet-head h3, .sheet-head");
-      const hr = handle?.getBoundingClientRect();
-      if (hr && hr.width > 0 && hr.height > 0 && !handle.matches("input, textarea, select")) {
-        const cx = Math.min(r.right - 12, Math.max(r.left + 12, hr.left + Math.min(40, hr.width / 2)));
-        const cy = Math.min(r.bottom - 8, Math.max(r.top + 8, hr.top + hr.height / 2));
-        return { x: cx, y: cy, box: { x: r.x, y: r.y, width: r.width, height: r.height } };
-      }
-      // Fallback: pick a non-input area near the top of the sheet (e.g. results container or right/left edge)
-      const nonInput = d.querySelector(".wb-command-results, .sheet-body");
-      if (nonInput && nonInput.getBoundingClientRect().height >= 24) {
-        const nr = nonInput.getBoundingClientRect();
-        return { x: nr.left + nr.width / 2, y: nr.top + 14, box: { x: r.x, y: r.y, width: r.width, height: r.height } };
-      }
-      return { x: r.left + 10, y: r.top + 10, box: { x: r.x, y: r.y, width: r.width, height: r.height } };
-    }, id);
-    await touchSwipe(page, cdp, {
-      x: swipeStart.x,
-      fromY: swipeStart.y,
-      toY: Math.min(840, swipeStart.y + 220),
-      steps: 8,
-      pause: 12,
+    await page.setViewportSize({ width: 840, height: 844 });
+    await page.waitForTimeout(250);
+    const unfolded = await page.evaluate(() => {
+      const pop = document.getElementById("ha-pop");
+      const scrim = document.getElementById("ha-pop-scrim");
+      return { open: pop.open, hidden: pop.hidden, isModal: pop.matches(":modal"), scrimHidden: scrim.hidden };
     });
-    const closedBySwipe = await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 })
-      .then(() => true).catch(() => false);
-    assert.equal(closedBySwipe, true, `dialog.sheet#${id} failed to close via swipe-down (start=${JSON.stringify(swipeStart)})`);
-    if (id !== "share-sheet") {
-      const scrollAfterSwipe = await page.evaluate(() => Math.round(document.querySelector("#v-duomu > .viewer")?.scrollTop || 0));
-      assert.equal(scrollAfterSwipe, scrollBeforeEach, `scroll position must stay intact after swiping #${id}`);
-    }
+    assert.deepEqual(unfolded, { open: true, hidden: false, isModal: false, scrimHidden: false },
+      "unfolding 710->840 must keep #ha-pop open as non-modal popover");
 
-    // Reopen and verify backdrop click closes it
-    await page.evaluate((dlgId) => {
-      const d = document.getElementById(dlgId);
-      if (d && !d.open) d.showModal();
-    }, id);
-    await page.waitForTimeout(80);
-    const box2 = await page.locator(`#${id}`).boundingBox();
-    if (box2 && box2.y > 16) {
-      await page.mouse.click(box2.x + box2.width / 2, Math.max(4, box2.y / 2));
-      await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 });
+    await page.setViewportSize({ width: 710, height: 844 });
+    await page.waitForTimeout(250);
+    const folded = await page.evaluate(() => {
+      const pop = document.getElementById("ha-pop");
+      const scrim = document.getElementById("ha-pop-scrim");
+      return { open: pop.open, hidden: pop.hidden, isModal: pop.matches(":modal"), scrimHidden: scrim.hidden };
+    });
+    assert.deepEqual(folded, { open: true, hidden: false, isModal: true, scrimHidden: true },
+      "folding 840->710 must keep #ha-pop open as modal drawer");
+  }
+
+  // Part C (P1-4 & P1-2): Desktop 1440 keyboard Enter on #nav-devices preserves focus & toggles closed,
+  // and shrinking 1440->710 keeps #ha-pop open.
+  {
+    const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?ha=update&clean#/collie");
+    await page.locator("#nav-devices").focus();
+    await page.keyboard.press("Enter");
+    await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+    await page.waitForTimeout(120);
+    const afterOpen = await page.evaluate(() => ({
+      open: document.getElementById("ha-pop").open,
+      isModal: document.getElementById("ha-pop").matches(":modal"),
+      activeId: document.activeElement?.id || "",
+    }));
+    assert.deepEqual(afterOpen, { open: true, isModal: false, activeId: "nav-devices" },
+      "desktop Enter open must keep focus on #nav-devices (matching main)");
+
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
+
+    // Reopen at 1440 and shrink to 710 -> stays open
+    await page.keyboard.press("Enter");
+    await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+    await page.setViewportSize({ width: 710, height: 844 });
+    await page.waitForTimeout(250);
+    const shrunk = await page.evaluate(() => ({
+      open: document.getElementById("ha-pop").open,
+      hidden: document.getElementById("ha-pop").hidden,
+      isModal: document.getElementById("ha-pop").matches(":modal"),
+    }));
+    assert.deepEqual(shrunk, { open: true, hidden: false, isModal: true },
+      "shrinking desktop 1440->710 must keep #ha-pop open as modal drawer");
+  }
+});
+
+test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved bookmark edits protected on swipe", async (t) => {
+  // Helper to open real #bm-edit-sheet from the bookmark panel in #/collie
+  async function openRealBookmarkEdit(page, mobile = false) {
+    if (await page.locator("#task-panel:not([hidden])").count() === 0) {
+      await page.locator("#task-btn").click();
+      await page.locator("#task-panel:not([hidden])").waitFor({ state: "visible" });
+    }
+    const bmTab = page.locator("#task-panel [data-tp-tab='bookmarks'], #task-panel button").filter({ hasText: /书签|Bookmarks/ }).first();
+    await bmTab.waitFor({ state: "visible" });
+    await bmTab.click();
+    if (mobile) {
+      const moreBtn = page.locator("#task-panel [data-bm-more]").first();
+      await moreBtn.waitFor({ state: "visible" });
+      await moreBtn.tap();
+      const editOpt = page.locator("button[data-row-pop='edit']").first();
+      await editOpt.waitFor({ state: "visible" });
+      await editOpt.tap();
     } else {
+      const bmRow = page.locator("#task-panel [data-bm-open]").first();
+      await bmRow.waitFor({ state: "visible" });
+      await bmRow.click();
+      const editBtn = page.locator("[data-bm-r-edit]").first();
+      await editBtn.waitFor({ state: "visible" });
+      await editBtn.click();
+    }
+    await page.locator("#bm-edit-sheet[open]").waitFor({ state: "visible" });
+  }
+
+  // 1. Desktop 1440: unsaved bookmark note survives outside click AND drag-select release outside;
+  //    5 desktop dialogs (#task-reminder, #wb-confirm, #wb-snooze, #router-picker, #github-settings)
+  //    do NOT close on outside click (matching main).
+  {
+    const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?ha=update&clean#/collie");
+    await openRealBookmarkEdit(page);
+    await page.locator("#bm-ed-note").fill("unsaved desktop note");
+    const box = await page.locator("#bm-edit-sheet").boundingBox();
+    // Click outside
+    await page.mouse.click(Math.max(10, box.x - 40), Math.max(10, box.y - 20));
+    await page.waitForTimeout(120);
+    assert.equal(await page.evaluate(() => document.getElementById("bm-edit-sheet")?.open), true, "1440 outside click must not close #bm-edit-sheet");
+    assert.equal(await page.locator("#bm-ed-note").inputValue(), "unsaved desktop note");
+
+    // Drag-select inside #bm-ed-note and release outside dialog
+    const noteBox = await page.locator("#bm-ed-note").boundingBox();
+    await page.mouse.move(noteBox.x + 12, noteBox.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(Math.max(8, box.x - 60), Math.max(8, box.y - 20), { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(120);
+    assert.equal(await page.evaluate(() => document.getElementById("bm-edit-sheet")?.open), true, "1440 drag-select releasing outside must not close #bm-edit-sheet");
+    assert.equal(await page.locator("#bm-ed-note").inputValue(), "unsaved desktop note");
+    await page.locator("#bm-edit-sheet [data-bm-edit-cancel]").first().click();
+    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"));
+
+    // 5 desktop dialogs must NOT close on backdrop click (matching main)
+    for (const id of ["task-reminder", "wb-confirm", "wb-snooze", "router-picker", "github-settings"]) {
+      await page.evaluate((dlgId) => {
+        const d = document.getElementById(dlgId);
+        d.hidden = false;
+        if (!d.open) d.showModal();
+      }, id);
+      await page.waitForTimeout(60);
+      await page.mouse.click(12, 12);
+      await page.waitForTimeout(100);
+      assert.equal(await page.evaluate((dlgId) => document.getElementById(dlgId).open, id), true,
+        `desktop #${id} must NOT close on backdrop click (matching main)`);
+      await page.evaluate((dlgId) => document.getElementById(dlgId).close(), id);
+      await page.waitForTimeout(150);
+    }
+  }
+
+  // 2. Mobile 390px: #bm-edit-sheet with unsaved note stays open on outside tap AND springs back on swipe-down;
+  //    clean #bm-edit-sheet (unedited) closes on swipe-down!
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/collie");
+    await openRealBookmarkEdit(page, true);
+    await page.locator("#bm-ed-note").fill("unsaved mobile note");
+    await page.waitForTimeout(120);
+    const box = await page.locator("#bm-edit-sheet").boundingBox();
+    // Outside tap must NOT close (matching main)
+    await page.mouse.click(box.x + box.width / 2, Math.max(8, box.y / 2));
+    await page.waitForTimeout(120);
+    assert.equal(await page.evaluate(() => document.getElementById("bm-edit-sheet")?.open), true, "390 outside tap must not close #bm-edit-sheet");
+    assert.equal(await page.locator("#bm-ed-note").inputValue(), "unsaved mobile note");
+
+    // Swipe-down with unsaved edits must spring back and keep content!
+    await touchSwipe(page, cdp, { x: box.x + box.width / 2, fromY: box.y + 18, toY: box.y + 220, steps: 10, pause: 14 });
+    await page.waitForTimeout(320);
+    assert.equal(await page.evaluate(() => document.getElementById("bm-edit-sheet")?.open), true, "390 swipe-down with unsaved note must not drop content");
+    assert.equal(await page.locator("#bm-ed-note").inputValue(), "unsaved mobile note");
+
+    // Close dirty sheet via Cancel, reopen clean sheet, and verify clean swipe-down DOES close it
+    await page.locator("#bm-edit-sheet [data-bm-edit-cancel]").first().click();
+    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"));
+    await openRealBookmarkEdit(page, true);
+    await page.waitForTimeout(180);
+    const cleanBox = await page.locator("#bm-edit-sheet").boundingBox();
+    await touchSwipe(page, cdp, { x: cleanBox.x + cleanBox.width / 2, fromY: cleanBox.y + 18, toY: cleanBox.y + 220, steps: 10, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"), { timeout: 3000 });
+  }
+});
+
+test("Real-entry E2E: EVERY mobile bottom panel opens and closes via real touch swipe (390px + 710px)", async (t) => {
+  // 1. All static mounted <dialog class="sheet"> + brand-new synthetic <dialog class="sheet"> at 390px
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?ha=update&clean#/collie");
+    const sheetIds = await page.evaluate(() =>
+      [...document.querySelectorAll("dialog.sheet")].map((d) => d.id).filter(Boolean));
+    assert.ok(sheetIds.length >= 12, `expected >= 12 mounted dialog.sheet elements, got ${sheetIds.length}`);
+
+    await page.evaluate(() => {
+      const dlg = document.createElement("dialog");
+      dlg.id = "synthetic-future-sheet";
+      dlg.className = "sheet";
+      dlg.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
+        <header class="sheet-head"><h3>Future Sheet</h3></header>
+        <div class="sheet-body" style="padding:16px">Auto swipe works without extra code</div>`;
+      document.body.append(dlg);
+    });
+    sheetIds.push("synthetic-future-sheet");
+
+    await page.evaluate(() => {
+      const v = document.querySelector("#v-duomu > .viewer");
+      if (v) v.scrollTop = Math.min(80, Math.max(0, v.scrollHeight - v.clientHeight));
+    });
+
+    for (const id of sheetIds) {
+      if (id === "ha-pop") continue;
+      const scrollBefore = await page.evaluate(() => Math.round(document.querySelector("#v-duomu > .viewer")?.scrollTop || 0));
+      const opened = await page.evaluate((dlgId) => {
+        const d = document.getElementById(dlgId);
+        if (!d) return false;
+        d.hidden = false;
+        if (!d.open) d.showModal();
+        const body = d.querySelector(".sheet-body, .wb-command-results, .sh-list, .scope-sheet-body");
+        if (body && body.offsetHeight < 40) body.style.minHeight = "120px";
+        if (d.getBoundingClientRect().height < 60) d.style.minHeight = "160px";
+        return d.open && d.getBoundingClientRect().height >= 40;
+      }, id);
+      assert.equal(opened, true, `could not open dialog.sheet#${id}`);
+      await page.waitForTimeout(160);
+
+      const start = await page.evaluate((dlgId) => {
+        const d = document.getElementById(dlgId);
+        const r = d.getBoundingClientRect();
+        const handle = d.querySelector(".sheet-handle, .sh-grab, .sheet-head h3, .sheet-head");
+        const hr = handle?.getBoundingClientRect();
+        if (hr && hr.width > 0 && hr.height > 0 && !handle.matches("input, textarea, select")) {
+          return {
+            x: Math.min(r.right - 12, Math.max(r.left + 12, hr.left + Math.min(40, hr.width / 2))),
+            y: Math.min(r.bottom - 8, Math.max(r.top + 8, hr.top + hr.height / 2)),
+          };
+        }
+        const nonInput = d.querySelector(".wb-command-results, .sheet-body");
+        if (nonInput && nonInput.getBoundingClientRect().height >= 24) {
+          const nr = nonInput.getBoundingClientRect();
+          return { x: nr.left + nr.width / 2, y: nr.top + 14 };
+        }
+        return { x: r.left + 10, y: r.top + 10 };
+      }, id);
+      await touchSwipe(page, cdp, { x: start.x, fromY: start.y, toY: Math.min(840, start.y + 220), steps: 8, pause: 12 });
+      const closed = await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 })
+        .then(() => true).catch(() => false);
+      assert.equal(closed, true, `dialog.sheet#${id} failed to close via swipe-down`);
+      if (id !== "share-sheet") {
+        const scrollAfter = await page.evaluate(() => Math.round(document.querySelector("#v-duomu > .viewer")?.scrollTop || 0));
+        assert.equal(scrollAfter, scrollBefore, `scroll preserved after swiping #${id}`);
+      }
+
+      // Escape still closes it
+      await page.evaluate((dlgId) => { const d = document.getElementById(dlgId); if (d && !d.open) d.showModal(); }, id);
+      await page.waitForTimeout(50);
       await page.keyboard.press("Escape");
       await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 });
     }
 
-    // Reopen and verify Escape closes it
-    await page.evaluate((dlgId) => {
-      const d = document.getElementById(dlgId);
-      if (d && !d.open) d.showModal();
-    }, id);
-    await page.waitForTimeout(60);
-    await page.keyboard.press("Escape");
-    await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 });
-  }
+    // 2. Real #pick-pop.sheet (390px)
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    const pickBtn = page.locator("#v-duomu .composer #t-machine + button.pick");
+    await pickBtn.waitFor({ state: "visible" });
+    await pickBtn.tap();
+    await page.locator("#pick-pop.sheet:not([hidden])").waitFor({ state: "visible" });
+    await page.waitForTimeout(180);
+    const pbox = await page.locator("#pick-pop.sheet").boundingBox();
+    await touchSwipe(page, cdp, { x: pbox.x + pbox.width / 2, fromY: pbox.y + 18, toY: pbox.y + 200, steps: 8, pause: 14 });
+    await page.waitForFunction(() => document.getElementById("pick-pop").hidden, { timeout: 3000 });
 
-  // Real interactive non-dialog bottom sheets: #pick-pop.sheet and .proj-more-pop.sheet
-  // 1) Picker sheet (#pick-pop.sheet) from composer machine select chip on #/collie
-  await page.evaluate(() => { location.hash = "#/collie"; });
-  const machinePickBtn = page.locator("#v-duomu .composer #t-machine + button.pick");
-  await machinePickBtn.waitFor({ state: "visible" });
-  await machinePickBtn.tap();
-  await page.locator("#pick-pop.sheet:not([hidden])").waitFor({ state: "visible" });
-  await page.waitForTimeout(200);
-  const pbox = await page.locator("#pick-pop.sheet").boundingBox();
-  await touchSwipe(page, cdp, { x: pbox.x + pbox.width / 2, fromY: pbox.y + 18, toY: pbox.y + 200, steps: 8, pause: 14 });
-  await page.waitForFunction(() => document.getElementById("pick-pop").hidden, { timeout: 3000 });
-
-  // 2) Project More bottom sheet (.proj-more-pop.sheet) from sidebar drawer
-  await page.locator("#v-duomu > .d-head > .back").tap();
-  await page.locator("body.mob-drawer-open").waitFor({ state: "attached" });
-  const moreBtn = page.locator("[data-proj-more]").first();
-  if (await moreBtn.isVisible()) {
+    // 3. Real .proj-more-pop.sheet (390px — MUST open, never skip!)
+    await page.locator("#v-duomu > .d-head > .back").tap();
+    await page.locator("body.mob-drawer-open").waitFor({ state: "attached" });
+    const moreBtn = page.locator("[data-proj-more]").first();
+    await moreBtn.waitFor({ state: "visible" });
     await moreBtn.tap();
     await page.locator(".proj-more-pop.sheet:not([hidden])").waitFor({ state: "visible" });
-    await page.waitForTimeout(220);
+    await page.waitForTimeout(200);
     const mbox = await page.locator(".proj-more-pop.sheet").boundingBox();
     await touchSwipe(page, cdp, { x: mbox.x + mbox.width / 2, fromY: mbox.y + 16, toY: mbox.y + 200, steps: 8, pause: 14 });
     await page.waitForFunction(() => document.querySelector(".proj-more-pop")?.hidden, { timeout: 3000 });
   }
+
+  // 4. Real .kb-map-inspector.mobile-open at BOTH 390px AND 710px!
+  for (const width of [390, 710]) {
+    const { page, cdp } = await openDemo(t, { width, height: 844, lang: "zh" }, "?clean#/auto/kb/map");
+    const treeTab = page.locator(".kb-map-bar [data-kb-map-mode='tree']");
+    await treeTab.waitFor({ state: "visible" });
+    await treeTab.tap();
+    const node = page.locator("#kb-map-canvas [data-kb-map-select]").first();
+    await node.waitFor({ state: "visible" });
+    await node.tap();
+    await page.locator(".kb-map-inspector.mobile-open:not([hidden])").waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    const kbox = await page.locator(".kb-map-inspector.mobile-open").boundingBox();
+    await touchSwipe(page, cdp, { x: kbox.x + kbox.width / 2, fromY: kbox.y + 18, toY: Math.min(836, kbox.y + 220), steps: 8, pause: 14 });
+    await page.waitForFunction(() => !document.querySelector(".kb-map-inspector.mobile-open"), { timeout: 3000 });
+  }
+
+  // 5. Real dialog.sheet.mt-sheet at BOTH 390px AND 710px (clean swipe closes; dirty swipe triggers discard guard!)
+  for (const width of [390, 710]) {
+    const { page, cdp } = await openDemo(t, { width, height: 844, lang: "zh" }, "?clean#/auto/hooks/ext/larkx");
+    const editTriggerBtn = page.locator("[data-mt-open], [data-mt-add]").first();
+    await editTriggerBtn.waitFor({ state: "visible" });
+    await editTriggerBtn.tap();
+    await page.locator("dialog.mt-sheet[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(220);
+    const mtBox = await page.locator("dialog.mt-sheet[open]").boundingBox();
+    await touchSwipe(page, cdp, { x: mtBox.x + mtBox.width / 2, fromY: mtBox.y + 18, toY: Math.min(836, mtBox.y + 220), steps: 8, pause: 14 });
+    await page.waitForFunction(() => !document.querySelector("dialog.mt-sheet[open]"), { timeout: 3000 });
+
+    if (width === 390) {
+      // Dirty .mt-sheet swipe must trigger its existing discard confirm rather than dropping edits
+      await editTriggerBtn.tap();
+      await page.locator("dialog.mt-sheet[open]").waitFor({ state: "visible" });
+      const nameInput = page.locator("dialog.mt-sheet [data-mt-field='name']").first();
+      await nameInput.waitFor({ state: "visible" });
+      await nameInput.fill("dirty trigger title");
+      await page.locator("dialog.mt-sheet [data-mt-dirty-note]:not([hidden])").waitFor({ state: "visible" });
+      const dirtyBox = await page.locator("dialog.mt-sheet[open]").boundingBox();
+      await touchSwipe(page, cdp, { x: dirtyBox.x + dirtyBox.width / 2, fromY: dirtyBox.y + 18, toY: Math.min(836, dirtyBox.y + 220), steps: 8, pause: 14 });
+      await page.waitForTimeout(300);
+      assert.equal(await page.evaluate(() => Boolean(document.querySelector("dialog.mt-sheet[open]"))), true,
+        "dirty .mt-sheet must stay open / prompt discard on swipe-down");
+    }
+  }
+
+  // 6. Real .ta-pop.sheet (top alert snooze recall sheet) at 390px
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?resource-alert=all&clean#/collie");
+    const snoozeBtn = page.locator("#resource-alert-bar [data-ta-snooze-open]").first();
+    await snoozeBtn.waitFor({ state: "visible" });
+    await snoozeBtn.tap();
+    const pickDur = page.locator("#resource-alert-bar [data-ta-pick]").first();
+    await pickDur.waitFor({ state: "visible" });
+    await pickDur.tap();
+    const recallBtn = page.locator("#top-alert-recall-btn");
+    await recallBtn.waitFor({ state: "visible" });
+    await recallBtn.tap();
+    await page.locator(".ta-pop.sheet:not([hidden])").waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    const tbox = await page.locator(".ta-pop.sheet:not([hidden])").boundingBox();
+    await touchSwipe(page, cdp, { x: tbox.x + tbox.width / 2, fromY: tbox.y + 16, toY: Math.min(836, tbox.y + 200), steps: 8, pause: 14 });
+    await page.waitForFunction(() => !document.querySelector(".ta-pop.sheet:not([hidden])"), { timeout: 3000 });
+  }
+
+  // 7. Real dialog.lark-inbox-menu (Feishu group receipt sheet) at 390px
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?clean#/auto/inbox");
+    const groupRow = page.locator("button, a, .conv-row, .inbox-conv").filter({ hasText: /发布值班群/ }).first();
+    await groupRow.waitFor({ state: "visible" });
+    await groupRow.tap();
+    const receiptBtn = page.locator("[data-lark-readers]").first();
+    await receiptBtn.waitFor({ state: "visible" });
+    await receiptBtn.tap();
+    await page.locator("dialog.lark-inbox-menu[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(220);
+    const lbox = await page.locator("dialog.lark-inbox-menu[open]").boundingBox();
+    await touchSwipe(page, cdp, { x: lbox.x + lbox.width / 2, fromY: lbox.y + 16, toY: Math.min(836, lbox.y + 220), steps: 8, pause: 14 });
+    await page.waitForFunction(() => !document.querySelector("dialog.lark-inbox-menu[open]"), { timeout: 3000 });
+  }
+
+  // 8. Real dialog.sheet.mem-cite-sheet at 390px (at 710px app-memory-cite uses floating #mem-cite-pop)
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?clean#/collie");
+    const citeBtn = page.locator(".mem-cite").first();
+    await citeBtn.waitFor({ state: "visible" });
+    await citeBtn.tap();
+    await page.locator("#mem-cite-sheet[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    const cbox = await page.locator("#mem-cite-sheet[open]").boundingBox();
+    await touchSwipe(page, cdp, { x: cbox.x + cbox.width / 2, fromY: cbox.y + 16, toY: Math.min(836, cbox.y + 220), steps: 8, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("mem-cite-sheet")?.open, { timeout: 3000 });
+  }
 });
 
-test("Scroll-first vs top-pull, non-misfire exclusions, close guard, reduced-motion, and desktop invariance", async (t) => {
-  // 1. Scroll-first when body scrollTop > 0, dismiss when at top, and non-misfire exclusions
+test("Scroll-first vs top-pull, non-misfire exclusions, submitting/dirty guard, reduced-motion, and desktop invariance", async (t) => {
   const { page, cdp } = await openDemo(t, { width: 390, height: 844, lang: "zh" }, "?ha=update&clean#/");
   await page.evaluate(() => {
     const dlg = document.createElement("dialog");
@@ -399,47 +778,41 @@ test("Scroll-first vs top-pull, non-misfire exclusions, close guard, reduced-mot
   });
   await page.waitForTimeout(160);
 
-  // 1a. Horizontal swipe does NOT dismiss
+  // Horizontal swipe, text input, range slider, drag-to-reorder do NOT misfire
   const hbox = await page.locator("#sb-hscroll").boundingBox();
   await touchSwipe(page, cdp, { fromX: hbox.x + 240, toX: hbox.x + 40, fromY: hbox.y + 12, toY: hbox.y + 28, steps: 8, pause: 14 });
-  await page.waitForTimeout(260);
+  await page.waitForTimeout(240);
   assert.equal(await page.evaluate(() => document.getElementById("swipe-behavior-sheet").open), true, "horizontal swipe must not dismiss");
 
-  // 1b. Dragging on <input type="text"> does NOT dismiss
   const ibox = await page.locator("#sb-input").boundingBox();
   await touchSwipe(page, cdp, { x: ibox.x + 60, fromY: ibox.y + ibox.height / 2, toY: ibox.y + 200, steps: 8, pause: 14 });
-  await page.waitForTimeout(260);
+  await page.waitForTimeout(240);
   assert.equal(await page.evaluate(() => document.getElementById("swipe-behavior-sheet").open), true, "input drag must not dismiss");
 
-  // 1c. Dragging on <input type="range"> slider does NOT dismiss
   const rbox = await page.locator("#sb-range").boundingBox();
   await touchSwipe(page, cdp, { x: rbox.x + rbox.width / 2, fromY: rbox.y + rbox.height / 2, toY: rbox.y + 200, steps: 8, pause: 14 });
-  await page.waitForTimeout(260);
+  await page.waitForTimeout(240);
   assert.equal(await page.evaluate(() => document.getElementById("swipe-behavior-sheet").open), true, "range slider must not dismiss");
 
-  // 1d. Dragging on [draggable="true"] reorderable row does NOT dismiss
   const dbox = await page.locator("#sb-drag").boundingBox();
   await touchSwipe(page, cdp, { x: dbox.x + 60, fromY: dbox.y + dbox.height / 2, toY: dbox.y + 220, steps: 8, pause: 14 });
-  await page.waitForTimeout(260);
-  assert.equal(await page.evaluate(() => document.getElementById("swipe-behavior-sheet").open), true, "drag-to-reorder item must not dismiss");
+  await page.waitForTimeout(240);
+  assert.equal(await page.evaluate(() => document.getElementById("swipe-behavior-sheet").open), true, "drag-to-reorder must not dismiss");
 
-  // 1e. When body is scrolled down (scrollTop > 0), pulling inside body scrolls first and does NOT dismiss
+  // Scroll-first when scrollTop > 0; handle still closes; top-of-body closes when scrollTop === 0
   await page.evaluate(() => { document.getElementById("sb-body").scrollTop = 180; });
   const bbox = await page.locator("#sb-body").boundingBox();
   await touchSwipe(page, cdp, { x: bbox.x + 180, fromY: bbox.y + 150, toY: bbox.y + 320, steps: 10, pause: 14 });
-  await page.waitForTimeout(260);
+  await page.waitForTimeout(240);
   assert.equal(await page.evaluate(() => document.getElementById("swipe-behavior-sheet").open), true, "scrolled body pull must scroll, not dismiss");
 
-  // 1f. Even when body is scrolled down, pulling on the top handle/header DOES dismiss
   await page.evaluate(() => { document.getElementById("sb-body").scrollTop = 180; });
   const sbox = await page.locator("#swipe-behavior-sheet").boundingBox();
   await touchSwipe(page, cdp, { x: sbox.x + sbox.width / 2, fromY: sbox.y + 16, toY: sbox.y + 210, steps: 8, pause: 14 });
   await page.waitForFunction(() => !document.getElementById("swipe-behavior-sheet").open, { timeout: 3000 });
 
-  // 1g. When body IS scrolled to top (scrollTop === 0), pulling inside body (below excluded controls) DOES dismiss
   await page.evaluate(() => {
-    const d = document.getElementById("swipe-behavior-sheet");
-    d.showModal();
+    document.getElementById("swipe-behavior-sheet").showModal();
     document.getElementById("sb-body").scrollTop = 0;
   });
   await page.waitForTimeout(100);
@@ -447,43 +820,33 @@ test("Scroll-first vs top-pull, non-misfire exclusions, close guard, reduced-mot
   await touchSwipe(page, cdp, { x: contentBox.x + 180, fromY: contentBox.y + 16, toY: Math.min(820, contentBox.y + 220), steps: 8, pause: 14 });
   await page.waitForFunction(() => !document.getElementById("swipe-behavior-sheet").open, { timeout: 3000 });
 
-  // 2. Submitting / unsaved close guard: cancel prevented -> sheet stays open and keeps unsaved text
+  // Submitting guard (aria-busy="true") must spring back even without a custom cancel listener
   await page.evaluate(() => {
     const dlg = document.createElement("dialog");
-    dlg.id = "guarded-sheet";
+    dlg.id = "busy-sheet";
     dlg.className = "sheet";
     dlg.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
-      <header class="sheet-head"><h3>Guarded</h3></header>
-      <div class="sheet-body" style="padding:16px">
-        <span data-mt-dirty-note>未保存</span>
-        <textarea id="guarded-draft">important draft</textarea>
-      </div>`;
-    window.__guardFired = 0;
-    dlg.addEventListener("cancel", (e) => { window.__guardFired++; e.preventDefault(); });
+      <header class="sheet-head"><h3>Submitting</h3></header>
+      <div class="sheet-body" style="padding:16px"><button type="submit" aria-busy="true" disabled>保存中</button></div>`;
     document.body.append(dlg);
     dlg.showModal();
   });
-  await page.waitForTimeout(120);
-  const gbox = await page.locator("#guarded-sheet").boundingBox();
-  await touchSwipe(page, cdp, { x: gbox.x + gbox.width / 2, fromY: gbox.y + 16, toY: gbox.y + 210, steps: 8, pause: 14 });
-  await page.waitForTimeout(300);
-  const guardState = await page.evaluate(() => ({
-    open: document.getElementById("guarded-sheet").open,
-    fired: window.__guardFired,
-    draft: document.getElementById("guarded-draft").value,
-  }));
-  assert.deepEqual(guardState, { open: true, fired: 1, draft: "important draft" }, "guarded sheet must invoke cancel rule and keep unsaved content");
+  await page.waitForTimeout(100);
+  const busyBox = await page.locator("#busy-sheet").boundingBox();
+  await touchSwipe(page, cdp, { x: busyBox.x + busyBox.width / 2, fromY: busyBox.y + 16, toY: busyBox.y + 210, steps: 8, pause: 14 });
+  await page.waitForTimeout(280);
+  assert.equal(await page.evaluate(() => document.getElementById("busy-sheet").open), true, "submitting dialog must stay open on swipe");
+  await page.evaluate(() => document.getElementById("busy-sheet").close());
 
-  // 3. prefers-reduced-motion: reduce -> direct close without animation
+  // prefers-reduced-motion: reduce -> direct close without animation
   const rm = await openDemo(t, { width: 390, height: 844, reducedMotion: "reduce" }, "?ha=update&clean#/");
   await rm.page.locator("#nav-devices").tap();
   await rm.page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
   const rmBox = await rm.page.locator("#ha-pop").boundingBox();
   await touchSwipe(rm.page, rm.cdp, { x: rmBox.x + rmBox.width / 2, fromY: rmBox.y + 16, toY: rmBox.y + 200, steps: 6, pause: 12 });
-  // Must close immediately (no 160ms animation wait required)
   await rm.page.waitForFunction(() => !document.getElementById("ha-pop").open, { timeout: 600 });
 
-  // 4. Desktop (1440x900) connection popover stays the exact same non-modal bottom-left popover
+  // Desktop 1440 #ha-pop geometry & buttons invariant
   const desk = await openDemo(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "?ha=update&clean#/collie");
   await desk.page.locator("#nav-devices").click();
   await desk.page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
@@ -500,9 +863,9 @@ test("Scroll-first vs top-pull, non-misfire exclusions, close guard, reduced-mot
       btns,
     };
   });
-  assert.equal(deskMetrics.isModal, false, "desktop #ha-pop must remain non-modal popover");
+  assert.equal(deskMetrics.isModal, false, "desktop #ha-pop stays non-modal");
   assert.ok(deskMetrics.width >= 300 && deskMetrics.width <= 340, `desktop #ha-pop width ~324px, got ${deskMetrics.width}`);
-  assert.ok(deskMetrics.left <= 20, `desktop #ha-pop anchored bottom-left, got left=${deskMetrics.left}`);
+  assert.ok(deskMetrics.left <= 20, `desktop #ha-pop anchored bottom-left, got ${deskMetrics.left}`);
   assert.equal(deskMetrics.handleHidden, true, "desktop #ha-pop hides mobile handle");
   assert.equal(deskMetrics.headHidden, true, "desktop #ha-pop hides mobile head");
   assert.ok(deskMetrics.btns.every((h) => h >= 30 && h <= 32), `desktop #ha-pop buttons 30-32px, got ${deskMetrics.btns}`);
