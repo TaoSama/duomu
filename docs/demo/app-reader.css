@@ -1,8 +1,15 @@
+/* Column widths are set on the elements that use them, .app and one panel.
+   Inherited, a drag or an opening panel would restyle the whole page. */
+@property --side-set { syntax: "*"; inherits: false; }
+@property --file-w { syntax: "*"; inherits: false; }
+@property --run-w { syntax: "*"; inherits: false; }
+@property --file-col { syntax: "*"; inherits: false; }
+@property --run-col { syntax: "*"; inherits: false; }
 /* file viewer: a third column on wide screens that grows open, full screen
    on narrow ones, sliding in from the right */
 .app { transition: grid-template-columns .36s cubic-bezier(.32, .72, 0, 1); }
 @media (min-width: 1001px) {
-  .app { grid-template-columns: var(--side-w) minmax(0, 1fr) var(--run-col, 0px) var(--file-col, 0px); }
+  .app { grid-template-columns: var(--side-set, var(--side-w)) minmax(0, 1fr) var(--run-col, 0px) var(--file-col, 0px); }
   .app.has-run { --run-col: var(--run-w, 420px); }
   .app.has-file { --file-col: var(--file-w, 600px); }
   .runpane { grid-area: 1 / 3; }
@@ -324,7 +331,7 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
   .fv-pdf-mobile-hint { display: block; }
 }
 @media (max-width: 1000px) {
-  .app.has-file, .app.has-run { grid-template-columns: var(--side-w) 1fr; }
+  .app.has-file, .app.has-run { grid-template-columns: var(--side-set, var(--side-w)) 1fr; }
   .filepane, .runpane { position: fixed; inset: 0; bottom: auto; height: var(--vh); z-index: 50; border-left: 0; transform: translateX(100%);
     transition: transform .36s cubic-bezier(.32, .72, 0, 1); box-shadow: -12px 0 32px rgba(0,0,0,.08); }
   .runpane { z-index: 49; } /* a file opened from a run comes over it */

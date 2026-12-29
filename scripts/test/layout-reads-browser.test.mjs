@@ -64,3 +64,42 @@ for (const viewport of [{ width: 390, height: 844, mobile: true }, { width: 1440
     }
   });
 }
+
+test("column widths reach the columns without being inherited by the page", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t, { width: 1440, height: 900, mobile: false });
+  await page.locator("#super-thread .msg").first().waitFor();
+  const inherited = () => page.evaluate(() => {
+    const style = getComputedStyle(document.querySelector("#super-thread"));
+    return ["--side-set", "--file-w", "--run-w", "--file-col", "--run-col"].filter((name) => style.getPropertyValue(name));
+  });
+  const width = (selector) => page.locator(selector).evaluate((el) => Math.round(el.getBoundingClientRect().width));
+
+  const drag = async (selector, dx) => {
+    const box = await page.locator(selector).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, 400);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + dx, 400);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.mouse.up();
+  };
+  const side = await width(".side");
+  await drag("#side-grip", 80);
+  const wide = await width(".side");
+  assert.ok(Math.abs(wide - side - 80) <= 4, `the sidebar follows the pointer: ${side} -> ${wide}`);
+
+  await page.locator("#super-thread .fpath").first().click();
+  await page.waitForFunction(() => { // the column has grown open
+    const pane = document.querySelector("#file-view");
+    return pane.offsetWidth > 1 && Math.abs(pane.offsetWidth - pane.querySelector(".fv-inner").offsetWidth) <= 1;
+  });
+  const file = await width("#file-view .fv-inner");
+  await drag("#fv-grip", 60);
+  assert.ok(Math.abs(file - await width("#file-view .fv-inner") - 60) <= 4, "the file column follows the pointer");
+  assert.deepEqual(await inherited(), []);
+
+  // Collapsing overrides a dragged width, and expanding brings it back.
+  await page.locator(".sidebar-toggle:visible").first().click();
+  assert.equal(await page.locator(".side").isVisible(), false);
+  await page.locator(".sidebar-toggle:visible").first().click();
+  await page.waitForFunction((w) => Math.abs(document.querySelector(".side").offsetWidth - w) <= 1, wide);
+});

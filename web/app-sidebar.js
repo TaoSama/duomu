@@ -820,7 +820,7 @@ duomuApp.register(function* (shared) {
   const roomFor = (k) => !shared.wideMQ.matches || besideMax(k) >= BESIDE_MIN;
   function setBesideW(k, w, max = besideMax(k)) {
     const width = Math.round(Math.max(BESIDE_MIN, Math.min(w, max)));
-    document.documentElement.style.setProperty("--" + k + "-w", width + "px");
+    for (const el of [appLayout, (0, shared.$)(BESIDE[k])]) el?.style.setProperty("--" + k + "-w", width + "px");
     return width;
   }
   // The sidebar's edge drags wider or narrower (not on a phone, where the
@@ -830,9 +830,8 @@ duomuApp.register(function* (shared) {
     return Math.max(SIDE_MIN, Math.min(SIDE_MAX, innerWidth - MAIN_MIN - besideW()));
   };
   function setSideW(w, max = sideMax()) {
-    const root = document.documentElement.style;
-    if (!w) return root.removeProperty("--side-w");
-    root.setProperty("--side-w", Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px");
+    if (!w) return appLayout.style.removeProperty("--side-set");
+    appLayout.style.setProperty("--side-set", Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px");
   }
   const appLayout = (0, shared.$)("#app"), side = (0, shared.$)(".side");
   setSideW(shared.store.get("sideW", 0));

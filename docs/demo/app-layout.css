@@ -1,6 +1,6 @@
 
 /* ─── layout ─── */
-.app { display: grid; grid-template-columns: var(--side-w) 1fr; height: var(--vh); }
+.app { display: grid; grid-template-columns: var(--side-set, var(--side-w)) 1fr; height: var(--vh); }
 /* Phones: when the keyboard opens, the browser scrolls the page under the
    visible area. Pin the app to that area so the input stays in view. */
 @media (pointer: coarse) {
@@ -212,7 +212,7 @@
 .sidebar-toggle { display: none; }
 @media (min-width: 761px) and (not (pointer: coarse)) {
   body:not(.reading-file, .workbench-active) .sidebar-toggle { display: inline-grid; }
-  body:not(.reading-file, .workbench-active) .app.sidebar-collapsed { --side-w: 0px; }
+  body:not(.reading-file, .workbench-active) .app.sidebar-collapsed { --side-set: 0px !important; }
   .app.sidebar-collapsed > .side { display: none; }
   body:not(.reading-file, .workbench-active) .app.sidebar-collapsed > .main { grid-column: 2; }
 }
