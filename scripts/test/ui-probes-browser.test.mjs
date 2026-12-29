@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { PROBES, SCREENS, launch, openApp, visit } from "./ui-invariants/crawl.mjs";
-import { KNOWN_ISSUES } from "./ui-invariants/known-issues.mjs";
+import { EVERY_PAGE, KNOWN_ISSUES } from "./ui-invariants/known-issues.mjs";
 import { inspect, judge } from "./ui-invariants/pages.mjs";
 
 const PROSE = "订单接口的分页测试偶尔会挂，帮我查一下原因，顺便把发布说明写了。";
@@ -15,6 +15,9 @@ const filters = (style, wrap = (b) => b) => `<div style="display:flex;flex-wrap:
 const over = (style, inner = "×", text = PROSE) => `<ul><li style="position:relative;width:340px;font-size:15px"><span>${text}</span><button style="position:absolute;padding:0;${style}">${inner}</button></li></ul>`;
 const ICON = '<svg width="20" height="20"><rect width="20" height="20"/></svg>';
 const segments = (width, n) => `<div style="display:flex;flex-wrap:wrap;width:${width}px">${repeat(n, (i) => `<button class="${i === 1 ? "on" : ""}" style="width:${60 + i * 6}px;height:32px">第${i}项</button>`)}</div>`;
+
+const GROWN = (id, inset, more = "") => `<style>#${id}{position:relative;flex:none;width:32px;height:32px}#${id}::after{content:"";position:absolute;inset:${inset};${more}}</style>`;
+const pins = (more) => `<ul style="padding:0">${repeat(2, (i) => `<li style="display:flex;align-items:center;height:44px"><button style="flex:1;height:44px">钉住的消息 ${i}</button>${GROWN(`pin-${i}`, "-6px 0", more)}<button id="pin-${i}" aria-label="恢复提醒 ${i}"></button></li>`)}</ul>`;
 
 const BROKEN = {
   "the end of a long list stays under the bottom bar": ["occlusion", list(40, 0)],
@@ -32,6 +35,8 @@ const BROKEN = {
   "a button is squeezed into a column of letters": ["label-wrapped", '<button style="width:36px;font-size:15px">重新连接</button>'],
   "a name is squeezed to nothing": ["label-crushed", `<p style="width:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${PROSE}</p>`],
   "a selector breaks into uneven rows": ["row-wrapped", segments(230, 5)],
+  "the touch area of a button reaches down into the field below it": ["tap-stolen", `${GROWN("send", "-7px 0")}<button id="send" aria-label="继续" style="display:block"></button><textarea style="display:block;width:300px;height:44px"></textarea>`],
+  "the touch area of each row's button sits too high": ["tap-stolen", pins("transform:translateY(-22px)")],
   "a selector breaks into even rows": ["row-wrapped", segments(160, 4)],
 };
 
@@ -44,6 +49,10 @@ const FINE = {
   "a grid of equal cells has even rows": `<div style="display:grid;grid-template-columns:repeat(2,120px)">${repeat(4, (i) => `<button class="${i === 1 ? "on" : ""}" style="height:32px">第${i}项</button>`)}</div>`,
   "a dialog covers the page": `<p>${PROSE}</p><div role="dialog" style="position:fixed;inset:0;background:#fff"><button>关闭</button></div>`,
   "a round button floats over a long text that scrolls": `<div style="position:relative;width:340px;height:300px;overflow-y:auto"><a href="#a">${PROSE.repeat(30)}</a></div><button aria-label="跳到最新" style="position:absolute;left:100px;top:100px;width:44px;height:44px;border-radius:50%;background:#fff"></button>`,
+  "the touch areas of rows meet without overlapping": pins(""),
+  "a button inside a row takes taps around it": `<div style="position:relative;width:340px"><button style="display:block;width:340px;height:60px;text-align:left">会话一</button>${GROWN("more", "-6px")}<button id="more" aria-label="更多" style="position:absolute;right:14px;top:14px"></button></div>`,
+  "a touch area reaches over a field that an opened panel hides": `<textarea style="position:absolute;left:20px;top:40px;width:300px;height:44px"></textarea><div role="dialog" style="position:fixed;left:0;top:0;width:100%;height:200px;background:#fff">${GROWN("shut", "-7px 0")}<button id="shut" aria-label="关闭" style="margin:20px"></button></div>`,
+  "a row that scrolls passes under a pinned bar": `<div id="list" style="width:340px;height:300px;overflow-y:auto"><div style="position:sticky;top:0;height:40px;margin-bottom:10px;z-index:1">${GROWN("all", "-8px 0")}<button id="all" aria-label="全部" style="margin:4px"></button></div>${repeat(20, (i) => `<button style="display:block;width:300px;height:44px">会话 ${i}</button>`)}</div><script>document.getElementById("list").scrollTop = 20</script>`,
   "the touch area of a button reaches into the field beside it": '<div style="position:relative;display:flex"><textarea style="width:200px;height:44px;resize:none"></textarea><button style="position:relative;width:32px;height:32px"><i style="position:absolute;inset:-6px"></i></button></div>',
 };
 
@@ -105,6 +114,16 @@ test("found: a page only logs its error", async (t) => {
   assert.deepEqual(errors, ["render failed"]);
 });
 
+test("Latin text is drawn with the fonts that come with the checks", async (t) => {
+  const { context, page } = await openApp(app, SCREENS.phone);
+  t.after(() => context.close());
+  const loaded = await page.evaluate(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replaceAll('"', "")));
+  for (const family of ["Inter", "JetBrains Mono"]) assert.ok(loaded.includes(family), `${family} is loaded`);
+  const installed = await page.evaluate(() => ["--sans", "--mono"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name)));
+  assert.match(installed[0], /"Inter"/);
+  assert.match(installed[1], /^\s*"JetBrains Mono"/);
+});
+
 test("an exemption covers one element on one page and expires with its defect", () => {
   const known = [{ screen: "phone", rule: "blank", el: "#v-a", where: ["#/a"], fix: "fix/a" }];
   const defect = { rule: "blank", el: "#v-a", detail: "", where: "#/a" };
@@ -112,6 +131,7 @@ test("an exemption covers one element on one page and expires with its defect", 
   assert.throws(() => judge("phone", [defect, { ...defect, where: "#/b" }], "pages", known), /on #\/b/);
   assert.throws(() => judge("phone", [], "pages", known), /delete these lines/);
   judge("desktop", [], "pages", known);
+  judge("phone", [defect, { ...defect, where: "#/b" }], "pages", [{ ...known[0], where: EVERY_PAGE }]);
   for (const k of KNOWN_ISSUES) assert.ok(k.where?.length && k.fix, `${k.el} names its pages and the branch that repairs it`);
 });
 

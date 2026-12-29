@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { SCREENS, eachPage, kind, launch, openApp, settle } from "./ui-invariants/crawl.mjs";
 import { COMPUTERS, crowd, scaleText } from "./ui-invariants/crowded.mjs";
-import { judge, report } from "./ui-invariants/pages.mjs";
+import { finish, reached, report } from "./ui-invariants/pages.mjs";
 
 const TEXT_SCALES = [1, 1.3];
 
@@ -37,7 +37,7 @@ for (const name of ["phone", "foldable", "desktop"]) {
     t.after(() => Promise.all(opened.map((o) => o.context.close())));
     await Promise.all(opened.map((o) => scaleText(o.page, TEXT_SCALES.at(-1))));
     const found = [];
-    await eachPage(opened.map((o) => o.page), async (route, page) => { found.push(...await hidden(page, kind(route))); });
-    judge(name, found, "options");
+    const pages = await eachPage(opened.map((o) => o.page), async (route, page) => { found.push(...await hidden(page, kind(route)), ...(await reached(page, route, name)).found); });
+    finish(name, pages, opened, found, "options");
   });
 }

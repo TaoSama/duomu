@@ -7,6 +7,12 @@ window.__ui = (() => {
   const TOL = 1.5;
   const END_ITEMS = 6;
   const DOT_MAX = 16;
+  // Neighbours may share this much along an edge: a few pixels at the end of a wide
+  // row or field cost nothing, the same few off its height do.
+  const TAP_EDGE = 3;
+  const TAP_SIDE = 8;
+  const TAP_STEP_X = 8;
+  const TAP_STEP_Y = 4;
   const round = (n) => Math.round(n * 10) / 10;
   const area = (r) => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top);
   const cut = (a, b) => ({
@@ -310,10 +316,60 @@ window.__ui = (() => {
     return { el: name(main), chars };
   }
 
+  // 6. A tap on what a control shows goes to that control, not to the enlarged touch
+  // area of its neighbour. A control drawn inside a row may take taps from that row.
+  function tapStolen(el) {
+    const rect = el.getBoundingClientRect(), r = seen(el, rect);
+    const along = (from, to, edge, step) => {
+      const a = from + edge, b = to - edge, n = Math.max(1, Math.ceil((b - a) / step));
+      return b < a ? [] : Array.from({ length: n + 1 }, (_, i) => a + (b - a) * i / n);
+    };
+    const ys = along(r.top, r.bottom, TAP_EDGE, TAP_STEP_Y), side = Math.max(TAP_EDGE, Math.min(TAP_SIDE, rect.width / 8)), stolen = new Set();
+    for (const x of along(r.left, r.right, side, TAP_STEP_X)) for (const y of ys) {
+      const hits = document.elementsFromPoint(x, y), by = hits[0]?.closest(CONTROL);
+      if (!by || related(hits[0], el) || related(by, el)) continue;
+      // Under a panel or a bar the control is not on show here, so nobody aims at it.
+      const shown = hits.find((hit) => !by.contains(hit) && (el.contains(hit) || visible(hit) && alpha(getComputedStyle(hit).backgroundColor) > 0.3));
+      if (!shown || !el.contains(shown)) continue;
+      const own = by.getBoundingClientRect();
+      if (near(own, x, y) || near(rect, (own.left + own.right) / 2, (own.top + own.bottom) / 2)) continue;
+      stolen.add(by);
+    }
+    return stolen;
+  }
+  function taps() {
+    const out = [];
+    for (const el of controls(layer())) {
+      if (getComputedStyle(el).pointerEvents === "none") continue;
+      let stolen = tapStolen(el);
+      // A row that can scroll clear of a bar is only passing under it.
+      const boxes = scrollers(el);
+      if (stolen.size && boxes.length) {
+        const saved = boxes.map((box) => [box, box.scrollTop, box.scrollLeft]);
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        stolen = tapStolen(el);
+        for (const [box, top, left] of saved) box.scrollTo({ top, left, behavior: "instant" });
+      }
+      for (const by of stolen) out.push({ rule: "tap-stolen", el: name(el), detail: `a tap on "${label(el)}" lands on ${name(by)} "${label(by)}"` });
+    }
+    return out;
+  }
+
+  // Buttons that open something in place: menus, trays, folded sections.
+  const CLOSED = "[aria-expanded=false], [aria-haspopup]:not([aria-expanded=true]), summary";
+  const closed = () => [...document.querySelectorAll(CLOSED)].filter((el) => visible(el) && !el.closest("svg, [aria-hidden=true], [inert]"));
+  const openers = () => [...new Set(closed().map(name))];
+  function open(which) {
+    const el = closed().find((e) => name(e) === which);
+    el?.scrollIntoView({ block: "center", behavior: "instant" });
+    el?.click();
+    return Boolean(el);
+  }
+
   const routes = () => [...new Set([...document.querySelectorAll('a[href^="#/"]')].map((a) => a.getAttribute("href")))];
   const audit = () => {
-    const all = [...occlusion(), ...clipping(), ...options(), ...squeezed()];
+    const all = [...occlusion(), ...clipping(), ...options(), ...squeezed(), ...taps()];
     return [...new Map(all.map((v) => [`${v.rule}|${v.el}|${v.detail}`, v])).values()];
   };
-  return { name, options, ink, routes, audit };
+  return { name, options, taps, openers, open, ink, routes, audit };
 })();

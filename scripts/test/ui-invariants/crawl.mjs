@@ -11,6 +11,12 @@ const MIME = {
   ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json",
 };
 export const PROBES = readFileSync(new URL("./probes.js", import.meta.url), "utf8");
+// Latin text is drawn with the same two files everywhere, whatever a computer has
+// installed. Both names come first among the app's own fonts that Linux can have.
+const LATIN_FONTS = [
+  ["Inter", "../../../web/fonts/InterVariable-latin.woff2"],
+  ["JetBrains Mono", "./fonts/JetBrainsMono-latin.woff2"],
+].map(([family, file]) => [family, readFileSync(new URL(file, import.meta.url)).toString("base64")]);
 const QUIET_MS = 120;
 const SETTLE_MAX_MS = 2500;
 // Every fixed route written anywhere in the web source; links found on the way add the rest.
@@ -61,6 +67,9 @@ export async function openApp({ browser, origin }, { width, height, touch, lang 
   // Nothing leaves this computer: other sites answer with nothing.
   await context.route((url) => /^https?:$/.test(url.protocol) && url.origin !== origin, (route) => route.fulfill({ status: 204 }));
   await context.addInitScript(PROBES);
+  await context.addInitScript((fonts) => {
+    for (const [family, data] of fonts) document.fonts.add(new FontFace(family, Uint8Array.from(atob(data), (c) => c.charCodeAt(0)), { weight: "100 900" }));
+  }, LATIN_FONTS);
   await context.addInitScript((saved) => {
     if (location.origin === "null" || localStorage.getItem("duomu.lang")) return;
     for (const [key, value] of Object.entries(saved)) localStorage.setItem(key, JSON.stringify(value));

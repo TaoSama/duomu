@@ -1273,25 +1273,97 @@ class MessageViewTest(unittest.TestCase):
         self.assertNotIn("secret_chat_name", joined)
         self.assertNotIn("secret_token_xyz", joined)
 
-    def test_video_cover_prefers_plain_keys_over_secure_handles_malformed_urls_and_logs_empty_rate_limited(self):
-        # P2-1: plain keys across all variants take priority over urls and secureKey on earlier variants.
+    def test_video_cover_prefers_secure_keys_over_legacy_plain_keys_and_handles_edge_cases(self):
+        legacy_hex = "0123456789abcdef0123"
+        v3_origin = "img_v3_0218a_11111111-2222-3333-4444-555555555555"
+        v3_thumb = "img_v3_0218a_66666666-7777-8888-9999-aaaaaaaaaaaa"
+
+        # 1) Both legacy plain keys and secureKey present (standalone MediaContent shape):
+        #    secureKey takes priority over top-level/variant plain keys and legacy URLs.
         self.assertEqual(message_view._image_set_key({
+            "key": legacy_hex,
             "origin": {
-                "secureKey": "img_v3_origin_sec",
+                "key": f"origin:{legacy_hex}",
+                "urls": ["https://legacy.example/origin/placeholder"],
+                "secureKey": f"origin:{v3_origin}",
+                "secureUrls": [f"https://cdn.example/static-resource/v1/{v3_origin}~"],
+            },
+            "thumbnail": {
+                "key": f"thumb:{legacy_hex}",
+                "secureKey": f"thumb:{v3_thumb}",
+            },
+        }), v3_origin)
+        # Later variant's secureKey still wins over an earlier variant's plain key/urls.
+        self.assertEqual(message_view._image_set_key({
+            "key": legacy_hex,
+            "origin": {
+                "key": f"origin:{legacy_hex}",
                 "urls": ["https://internal-api-lark-file.feishu.cn/static-resource/v1/img_v3_origin_url"],
             },
-            "cover": {"key": "img_v3_cover_plain"},
-        }), "img_v3_cover_plain")
-        self.assertEqual(message_view._image_set_key({
-            "origin": {"secureKey": "img_v3_origin_sec"},
-            "middle": {"urls": ["https://internal-api-lark-file.feishu.cn/static-resource/v1/img_v3_mid_url"]},
-        }), "img_v3_mid_url")
+            "thumbnailWebp": {"secureKey": v3_thumb},
+        }), v3_thumb)
+        # secureKey across all variants wins over secureUrls; secureUrls still wins over plain key.
         self.assertEqual(message_view._image_set_key({
             "origin": {"secureUrls": ["https://internal-api-lark-file.feishu.cn/keys/img_v3_sec_url"]},
             "intact": {"secureKey": "img_v3_intact_sec"},
         }), "img_v3_intact_sec")
+        self.assertEqual(message_view._image_set_key({
+            "key": legacy_hex,
+            "origin": {
+                "key": f"origin:{legacy_hex}",
+                "secureUrls": [f"https://cdn.example/static-resource/v1/{v3_origin}"],
+            },
+        }), v3_origin)
 
-        # P2-2: malformed IPv6 URL never raises ValueError and falls through to valid fallback or empty.
+        # Standalone MediaContent protobuf carrying both legacy 20-hex key and img_v3_* secureKey.
+        media_both = U.L.entities.MediaContent(
+            key="file_v3_standalone_both", name="demo.mp4", size=8192, mime="video/mp4", duration=7000,
+        )
+        media_both.image.key = legacy_hex
+        media_both.image.origin.key = f"origin:{legacy_hex}"
+        media_both.image.origin.urls.append("https://legacy.example/origin/placeholder")
+        media_both.image.origin.secureKey = f"origin:{v3_origin}"
+        media_both.image.thumbnail.key = f"thumb:{legacy_hex}"
+        media_both.image.thumbnail.secureKey = f"thumb:{v3_thumb}"
+        view_both, _ = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.MEDIA, "content": media_both.SerializeToString()}),
+        )
+        self.assertEqual(view_both["nodes"][0]["children"][0]["key"], v3_origin)
+
+        # 2) Only old/plain keys present (no secureKey/secureUrls): falls back to top-level, then variant key, then urls.
+        self.assertEqual(message_view._image_set_key({
+            "key": legacy_hex,
+            "origin": {"key": f"origin:{legacy_hex}"},
+        }), legacy_hex)
+        self.assertEqual(message_view._image_set_key({
+            "origin": {"urls": ["https://internal-api-lark-file.feishu.cn/static-resource/v1/img_v3_origin_url"]},
+            "cover": {"key": "img_v3_cover_plain"},
+        }), "img_v3_cover_plain")
+        media_old_only = U.L.entities.MediaContent(
+            key="file_v3_old_only", name="legacy.mp4", size=2048, mime="video/mp4", duration=4000,
+        )
+        media_old_only.image.key = legacy_hex
+        media_old_only.image.origin.key = f"origin:{legacy_hex}"
+        view_old, _ = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.MEDIA, "content": media_old_only.SerializeToString()}),
+        )
+        self.assertEqual(view_old["nodes"][0]["children"][0]["key"], legacy_hex)
+
+        # 3) Only new secureKey present (post MediaProperty / modern standalone video): resolves cleanly.
+        self.assertEqual(message_view._image_set_key({
+            "origin": {"secureKey": f"origin:{v3_origin}"},
+            "thumbnailWebp": {"secureKey": v3_thumb},
+        }), v3_origin)
+        media_new_only = U.L.entities.MediaContent(
+            key="file_v3_new_only", name="modern.mp4", size=4096, mime="video/mp4", duration=5000,
+        )
+        media_new_only.image.origin.secureKey = f"origin:{v3_origin}"
+        view_new, _ = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.MEDIA, "content": media_new_only.SerializeToString()}),
+        )
+        self.assertEqual(view_new["nodes"][0]["children"][0]["key"], v3_origin)
+
+        # 4) Malformed IPv6 URL never raises ValueError and falls through to valid fallback or empty.
         self.assertEqual(message_view._image_set_key({
             "origin": {"urls": ["https://[bad/download/messages/1/keys/img_v3_broken"]},
             "cover": {"key": "img_v3_after_bad_url"},
@@ -1306,7 +1378,7 @@ class MessageViewTest(unittest.TestCase):
         self.assertEqual(view_bad["nodes"][0]["kind"], "video")
         self.assertNotIn("children", view_bad["nodes"][0])
 
-        # P2-3: empty image object (or unknown protobuf fields) still logs a rate-limited sanitized warning.
+        # 5) Empty image object (or unknown protobuf fields) still logs a rate-limited sanitized warning.
         message_view._reset_cover_log_limit()
         media_empty = U.L.entities.MediaContent(
             key="file_v3_empty_img", name="private_video_title.mp4", size=2048, mime="video/mp4", duration=5000,
