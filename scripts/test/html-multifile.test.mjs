@@ -82,8 +82,16 @@ async function setup(t) {
   await promisify(execFile)("go", ["build", "-o", binary, "."], { cwd: new URL("../../", import.meta.url) });
   const token = randomBytes(24).toString("hex");
   const host = process.env.COLLIE_TEST_PREVIEW_HOST || "127.0.0.1";
+  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+    !k.startsWith("DUOMU_") && !k.startsWith("COLLIE_") && !k.startsWith("HERDR_") &&
+    !k.startsWith("APNS_") && !k.startsWith("CLAUDE_CODE_") && !k.startsWith("ANTIGRAVITY_") &&
+    !["ZDOTDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "LARK_PROFILE",
+      "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "OPENAI_BASE_URL", "OPENAI_API_KEY",
+      "GH_TOKEN", "GITHUB_TOKEN", "XPC_SERVICE_NAME"].includes(k)
+  ));
   const child = spawn(binary, ["--addr", host + ":0", "--socket", join(temp, "missing.sock"), "--token", token], {
-    env: { ...process.env, COLLIE_HOME: data, COLLIE_NO_AUTO_HERDR: "1" }, stdio: ["ignore", "ignore", "pipe"],
+    env: { ...childEnv, DUOMU_HOME: data, COLLIE_HOME: data, DUOMU_NO_AUTO_HERDR: "1", COLLIE_NO_AUTO_HERDR: "1" },
+    stdio: ["ignore", "ignore", "pipe"],
   });
   const exited = once(child, "exit");
   let stderr = "";

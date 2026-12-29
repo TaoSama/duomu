@@ -35,12 +35,13 @@
   border-bottom: var(--bw) solid var(--line);
   --wb-item-ink: var(--wb-triage-accent-ink);
 }
+.wb-today-item[data-wb-alert="1"] { flex-direction: column; }
 .wb-today-item[data-tone="attention"] { --wb-item-ink: var(--attn); }
 .wb-today-item[data-tone="inbox"], .wb-today-item[data-tone="activity"] { --wb-item-ink: var(--wb-accent-ink); }
 .wb-today-item[data-tone="error"] { --wb-item-ink: var(--danger); }
 .rows .wb-today-item > a.row {
   display: flex;
-  align-items: start;
+  align-items: flex-start;
   gap: 9px;
   flex: 1;
   min-width: 0;
@@ -49,6 +50,7 @@
   color: inherit;
   text-decoration: none;
 }
+.rows .wb-today-item[data-wb-alert="1"] > a.row { padding-bottom: 6px; }
 .wb-today-item:has(a.row:hover) { background: color-mix(in srgb, var(--wb-item-ink) 7%, transparent); }
 .wb-today-item-icon {
   display: grid;
@@ -61,29 +63,94 @@
   color: var(--wb-item-ink);
 }
 .wb-today-item-icon svg { width: 15px; height: 15px; }
-.wb-today-item-copy { display: grid; gap: 3px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.wb-today-item-copy strong {
-  font-size: var(--fs-body);
-  line-height: 1.3;
-  font-weight: var(--fw-strong);
+.wb-today-item-copy {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
 }
-.wb-today-item-copy > span { color: var(--t-secondary); font-size: var(--fs-small); line-height: 1.4; }
-.wb-today-attention .wb-today-item-copy > * {
+.wb-today-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.wb-today-item-head > strong.tm-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-body);
+  line-height: 1.35;
+  font-weight: var(--fw-medium);
+}
+.wb-today-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+}
+.wb-today-item-meta > svg { flex: none; width: 13px; height: 13px; color: var(--t-icon); }
+.wb-today-item-meta time, .wb-today-item-foot > time {
+  flex: none;
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.wb-today-item-foot {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.wb-today-item-foot > .meta {
+  flex: 1;
+  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--t-secondary);
+  font-size: var(--fs-small);
+  line-height: 1.4;
 }
-.wb-today-item-meta { display: grid; gap: 2px; flex: none; justify-items: end; color: var(--t-meta); font-size: var(--fs-small); }
-.wb-today-item-meta time { font-variant-numeric: tabular-nums; }
 .wb-today-item:last-child { border-bottom: 0; }
-.wb-today-item .pill { white-space: nowrap; }
-.wb-today-item > a > svg { flex: none; width: 13px; height: 13px; color: var(--t-icon); }
+.wb-today-item .pill {
+  white-space: nowrap;
+  flex: none;
+  max-width: 11.5em;
+  min-width: 0;
+}
+.wb-today-pill-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
 .wb-today-item .wb-today-original {
   flex: none;
   align-self: flex-start;
   margin: 8px 8px 0 0;
 }
+
+.wb-today-alert-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 var(--card-px) 8px calc(var(--card-px) + 37px);
+  --ta-color: var(--danger);
+}
+.wb-today-alert-acts[data-sev="warn"] { --ta-color: var(--attn); }
+.wb-today-alert-acts[data-sev="info"] { --ta-color: var(--info); }
 
 .wb-today-more > summary {
   display: flex;
@@ -107,6 +174,7 @@
   column-gap: 22px;
 }
 .wb-today-page.is-queue .wb-today-attention > :is(.card-h, p) { grid-column: 1 / -1; }
+.wb-today-attention-group { min-width: 0; }
 .wb-today-attention-group > h3 {
   margin: 6px 0 0;
   padding-inline: var(--card-px);
@@ -130,4 +198,5 @@
   .wb-today-grid .card-h > .btn, .wb-today-item .wb-today-original { min-height: 44px; }
   .wb-today-item .wb-today-original { min-width: 44px; }
   .wb-today-more > summary { min-height: 44px; }
+  .wb-today-alert-acts { gap: 8px; padding-bottom: 10px; }
 }

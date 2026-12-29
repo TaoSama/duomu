@@ -153,6 +153,9 @@ func serve() {
 		log.Fatalf("knowledge-base placement: %v", err)
 	}
 	srv.kbResourceHop = srv.kbPlacement.serveResource
+	if err := srv.ha.restoreKBSnapshotOwner(); err != nil {
+		log.Printf("ha: read standby knowledge-base placement: %v", err)
+	}
 	srv.wbDomain, srv.wbGate = strings.ToLower(strings.Trim(*wbDomain, ". ")), newWBGate()
 	loadAgentNames(sup.db, srv.herdr)
 	loadAgentRuns(sup.db, srv.herdr)

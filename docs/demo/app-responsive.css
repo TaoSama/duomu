@@ -4,7 +4,7 @@
   :root { --side-w: 268px; }
   .d-meta > .mono { min-width: 0; }
 }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .app { grid-template-columns: minmax(0, 1fr); }
   .side { min-width: 0; border-right: 0; padding-right: env(safe-area-inset-right); }
   .side-foot { padding: 6px 8px max(6px, env(safe-area-inset-bottom)) 14px; }

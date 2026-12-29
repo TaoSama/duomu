@@ -165,7 +165,7 @@
       <div class="auto-body" id="devices-body"></div>
     </section>
 
-    <!-- ── mobile 5-tab root views (<720px only) ── -->
+    <!-- ── mobile 5-tab root views (<600px only) ── -->
     <section class="view" id="v-tasks" hidden>
       <div class="v-tasks-host" id="v-tasks-host"></div>
     </section>

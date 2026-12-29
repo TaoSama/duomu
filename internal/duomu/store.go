@@ -274,6 +274,8 @@ type Settings struct {
 	// How long a chat reply should usually be, in characters (an English word counts as one).
 	ReplyChars int  `json:"reply_chars"`
 	QuietChat  bool `json:"quiet_chat,omitempty"`
+	// AutoMemoryRecall opts Router deliveries into project notes and keyword recall.
+	AutoMemoryRecall bool `json:"auto_memory_recall"`
 	// PromiseCheck checks main-chat replies for unrecorded follow-up promises; nil is on.
 	PromiseCheck *bool `json:"promise_check,omitempty"`
 	// NotifyStash holds ordinary background progress until the next human message (default off).

@@ -41,6 +41,7 @@ type Server struct {
 	ext             *extHost   // hub only: extensions and their conversations
 	auths           *Auth      // hub only: paired devices and computers
 	node            bool       // serving the node API inside a tunnel (no auth, no super)
+	routerTransfer  routerTransfer
 	routerFilesMu   sync.Mutex // node only: serializes /api/router/files snapshots and updates
 
 	port       int      // hub only: listening port, for addresses
@@ -276,6 +277,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodePreviewPath, s.nodeMintPreview)
 	mux.Handle("GET "+nodePreviewPath+"/{ticket}", compress(http.HandlerFunc(s.nodePreviewBytes)))
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)
+	mux.HandleFunc(routerV2Path, s.routerTransferRequest)
 	mux.HandleFunc("GET /api/watch", s.watchLists)
 	mux.HandleFunc("GET "+nodeListsPath, s.nodeLists)
 	mux.HandleFunc("GET "+nodeCodexSessionsPath, s.nodeCodexSessions)
@@ -436,11 +438,11 @@ func isRouterControlPlaneRoute(r *http.Request) bool {
 // authorizeRequest enforces authentication, active generation / paired machine
 // checks, and capability-tier route boundaries across the Super API.
 // Returns 0 when allowed, 401 when unauthenticated/revoked, or 403 when
-// authenticated but lacking route capability.
+// authenticated but lacking route capability. A pending remote Router check returns 503.
 func (s *Server) authorizeRequest(r *http.Request) int {
-	if bc, isBound, valid := s.boundCaller(r); isBound {
-		if !valid {
-			return http.StatusUnauthorized
+	if bc, isBound, status := s.boundCallerStatus(r); isBound {
+		if status != 0 {
+			return status
 		}
 		if !isSuperOrExtActionRoute(r) {
 			return http.StatusForbidden
@@ -515,10 +517,19 @@ func (s *Server) authed(r *http.Request) bool {
 	return s.authorizeRequest(r) == 0
 }
 
+func writeRouterAuthUnavailable(w http.ResponseWriter) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"code":  "router_node_unavailable",
+		"error": "Router 节点暂时离线或探活未完成，请稍后重试",
+	})
+}
+
 func (s *Server) auth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if status := s.authorizeRequest(r); status != 0 {
-			if status == http.StatusForbidden {
+			if status == http.StatusServiceUnavailable {
+				writeRouterAuthUnavailable(w)
+			} else if status == http.StatusForbidden {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden"})
 			} else {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})

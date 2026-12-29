@@ -55,11 +55,11 @@
 .wb-conv-recent span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-conv-recent b { flex: none; }
 
-@media (min-width: 761px) and (max-width: 960px) {
+@media (min-width: 600px) and (max-width: 960px) {
   .wb-messages-page { --message-gutter: 20px; }
 }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .wb-messages-page { --message-gutter: 12px; }
   #v-wb.wb-messages-open .wb-head { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; }
   #v-wb.wb-messages-open .wb-path { grid-column: 2; justify-content: center; }

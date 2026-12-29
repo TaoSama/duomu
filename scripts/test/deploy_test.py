@@ -126,7 +126,13 @@ class DeployTest(unittest.TestCase):
 
     def deploy(self, dry_run=False):
         self.statefile.write_text(json.dumps(self.state))
-        env = dict(os.environ, HOME=str(self.path / "home"), DUOMU_HOME=str(self.path / "home"),
+        clean = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith(("DUOMU_", "COLLIE_", "HERDR_", "APNS_", "CLAUDE_CODE_", "ANTIGRAVITY_"))
+            and k not in ("ZDOTDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "LARK_PROFILE")
+        }
+        env = dict(clean, HOME=str(self.path / "home"), DUOMU_HOME=str(self.path / "home"),
+                   COLLIE_HOME=str(self.path / "home"),
                    PATH=str(self.path / "fake") + os.pathsep + os.environ["PATH"])
         result = subprocess.run(
             ["bash", str(ROOT / "scripts/deploy-hub.sh"), NEW, "127.0.0.1:17789",

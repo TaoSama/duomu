@@ -6,9 +6,9 @@
    Scoped strictly to mobile breakpoints; desktop & unfolded foldable screens stay untouched.
    Compatible with both Workbench #wb-tabs and feat/web-mobile-5tab #mob-tabbar. */
 
-/* Strictly scoped to < 720px mobile viewports (#t88494: >= 720px unfolded
+/* Strictly scoped to < 600px mobile viewports (#t88494: >= 600px unfolded
    foldables stay on baseline styling in both portrait and short landscape). */
-@media (max-width: 719.98px) {
+@media (max-width: 599.98px) {
   /* ── Android Material Design 3 Navigation Bar (default mobile & explicit Android) ── */
   :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs {
     margin: 0;
@@ -175,10 +175,10 @@
   }
 }
 
-/* ── Compatibility layer for origin/feat/web-mobile-5tab (#mob-tabbar, < 720px) ──
+/* ── Compatibility layer for origin/feat/web-mobile-5tab (#mob-tabbar, < 600px) ──
    Zero conflict with app-mobile-5tab.css; enhances #mob-tabbar with the same
    iOS frosted capsule vs Android Material 3 pill distinction upon branch merge. */
-@media (max-width: 719.98px) {
+@media (max-width: 599.98px) {
   /* Android Material Design 3 for 5-Tab #mob-tabbar */
   :root:not([data-mobile-platform="ios"]) body.mob-5tab.show-main #mob-tabbar.mob-tabbar {
     margin: 0;

@@ -4,7 +4,10 @@ duomuApp.register(function* (shared) {
     get renderResourceAlerts() { return renderResourceAlerts; },
     get allAlertItems() { return lastItems; },
     get activeAlertItems() { return lastVisibleItems; },
+    get snoozedAlertItems() { return lastSnoozed; },
     get hasComputedAlerts() { return hasComputedAlerts; },
+    get topAlertInlineSnoozeId() { return inlineSnoozeId; },
+    get handleTopAlertClick() { return handleTopAlertClick; },
   };
 
   const tx = (key, zh, vars) => (0, shared.tx)(key, zh, vars);
@@ -76,7 +79,8 @@ duomuApp.register(function* (shared) {
         lastSignature = "";
         renderResourceAlerts();
         const safeId = globalThis.CSS?.escape ? globalThis.CSS.escape(prevId) : prevId;
-        (0, shared.$)(`#resource-alert-bar [data-ta-snooze-open="${safeId}"]`)?.focus?.({ preventScroll: true });
+        ((0, shared.$)(`#resource-alert-bar [data-ta-snooze-open="${safeId}"]`)
+          || (0, shared.$)(`#v-wb [data-ta-snooze-open="${safeId}"]`))?.focus?.({ preventScroll: true });
       }
     });
     globalThis.addEventListener?.("resize", () => {
@@ -418,20 +422,22 @@ duomuApp.register(function* (shared) {
       bar.hidden = true;
       bar.replaceChildren();
       shared.taskDock?.syncPanel?.();
+      if (shared.view === "wb") shared.workbench?.refreshAgenda?.();
       return;
     }
 
     bar.innerHTML = reconciled.visible.map(renderRow).join("");
     bar.hidden = false;
     shared.taskDock?.syncPanel?.();
+    if (shared.view === "wb") shared.workbench?.refreshAgenda?.();
   }
 
-  const barEl = (0, shared.$)("#resource-alert-bar");
-  barEl?.addEventListener("click", async (event) => {
+  async function handleTopAlertClick(event) {
+    const scope = event.currentTarget || event.target?.closest?.("#resource-alert-bar, #v-wb") || barEl;
     const restartBtn = event.target.closest("[data-ta-router-restart]");
     if (restartBtn) {
       event.stopPropagation();
-      if (restartBtn.disabled || restartBtn.getAttribute("aria-busy") === "true") return;
+      if (restartBtn.disabled || restartBtn.getAttribute("aria-busy") === "true") return true;
       (0, shared.busy)(restartBtn, true);
       try {
         await (0, shared.api)("/api/super/router/restart", { method: "POST", body: {} });
@@ -441,13 +447,13 @@ duomuApp.register(function* (shared) {
       } finally {
         (0, shared.busy)(restartBtn, false);
       }
-      return;
+      return true;
     }
     const reconnectBtn = event.target.closest("[data-ta-reconnect]");
     if (reconnectBtn) {
       event.stopPropagation();
       shared.connect?.();
-      return;
+      return true;
     }
     const openBtn = event.target.closest("[data-ta-snooze-open]");
     if (openBtn) {
@@ -456,10 +462,10 @@ duomuApp.register(function* (shared) {
       inlineSnoozeId = openBtn.dataset.taSnoozeOpen;
       lastSignature = "";
       renderResourceAlerts();
-      const capsule = barEl?.querySelector?.(".ta-inline-snooze");
+      const capsule = scope?.querySelector?.(".ta-inline-snooze") || barEl?.querySelector?.(".ta-inline-snooze");
       capsule?.scrollIntoView?.({ block: "nearest" });
       capsule?.querySelector?.(".ta-dur-btn")?.focus?.({ preventScroll: true });
-      return;
+      return true;
     }
     const cancelBtn = event.target.closest("[data-ta-snooze-cancel]");
     if (cancelBtn) {
@@ -467,7 +473,7 @@ duomuApp.register(function* (shared) {
       inlineSnoozeId = null;
       lastSignature = "";
       renderResourceAlerts();
-      return;
+      return true;
     }
     const pickBtn = event.target.closest("[data-ta-pick]");
     if (pickBtn) {
@@ -476,28 +482,35 @@ duomuApp.register(function* (shared) {
       const item = lastItems.find((entry) => entry.id === pickBtn.dataset.itemId);
       const dur = pickBtn.dataset.taPick;
       inlineSnoozeId = null;
-      if (!M || !item) return;
+      if (!M || !item) return true;
       const next = M.snoozeItem(M.readSnoozed(), item, dur, Date.now());
       M.writeSnoozed(next);
       lastSignature = "";
       renderResourceAlerts();
-      return;
+      return true;
     }
     const muteBtn = event.target.closest("[data-resource-mute]");
     if (muteBtn) {
-      if (muteBtn.disabled) return;
+      event.stopPropagation?.();
+      if (muteBtn.disabled) return true;
       const id = muteBtn.dataset.resourceMute;
       const item = lastItems.find((entry) => entry.id === id);
       if (item) await muteAlertItem(item, muteBtn);
-      return;
+      return true;
     }
     const dismissBtn = event.target.closest("[data-ta-dismiss], [data-resource-dismiss]");
     if (dismissBtn) {
+      event.stopPropagation?.();
       const id = dismissBtn.dataset.taDismiss || dismissBtn.dataset.resourceDismiss;
       const item = lastItems.find((entry) => entry.id === id || entry.dismissId === id);
       if (item) await dismissAlertItem(item, dismissBtn);
+      return true;
     }
-  });
+    return false;
+  }
+
+  const barEl = (0, shared.$)("#resource-alert-bar");
+  barEl?.addEventListener("click", handleTopAlertClick);
 
   const headRecallBtn = (0, shared.$)("#top-alert-recall-btn");
   headRecallBtn?.addEventListener?.("click", (event) => {

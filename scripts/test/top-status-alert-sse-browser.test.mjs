@@ -144,14 +144,10 @@ async function startSSEServer(t) {
     },
     dropAllSSE(retryMs = 0) {
       for (const c of [...sseClients]) {
+        // Flush the retry directive before EOF. Destroying immediately can discard it.
+        if (retryMs > 0) c.end(`retry: ${retryMs}\n\n`);
+        else c.socket?.destroy();
         sseClients.delete(c);
-        if (retryMs > 0) {
-          // Destroyed at once, the page may never read this and waits 3 s instead.
-          c.write(`retry: ${retryMs}\n\n`);
-          setTimeout(() => c.socket?.destroy(), 100);
-        } else {
-          c.socket?.destroy();
-        }
       }
     },
   };
