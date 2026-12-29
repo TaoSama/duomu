@@ -75,13 +75,22 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 				// The hub already knows the latest release; a node that reaches
 				// GitHub badly then only has to download it. Keep an explicit
 				// caller-provided tag instead of overwriting it with cached state.
+				// The tag may be up to an hour old: a computer already there
+				// gets none and asks GitHub itself.
 				q := r.URL.Query()
 				if strings.TrimSpace(q.Get("tag")) == "" {
-					if tag := latestVersion(false); tag != "" {
+					if tag := latestVersion(false); tag != "" && !reachedTargetVersion(s.machineVersion(machine), tag) {
 						q.Set("tag", tag)
 						r.URL.RawQuery = q.Encode()
 					}
 				}
+			}
+			if r.URL.Path == "/api/update" || r.URL.Path == stageUpdatePath {
+				leave, ok := s.enterUpgradeRun(w, r)
+				if !ok {
+					return
+				}
+				defer leave()
 			}
 		case (r.URL.Path == "/api/agents" || r.URL.Path == nodeLaunchAgentPath) && r.Method == "POST":
 			body, _ = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -129,6 +138,21 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		}
 		s.forward(w, r, machine, path, body, legacy)
 	}
+}
+
+// machineVersion is the Duomu version on a computer, "" when unknown.
+func (s *Server) machineVersion(machine string) string {
+	if machine == "" {
+		return version
+	}
+	if s.herdr != nil {
+		for _, m := range s.herdr.Machines() {
+			if m.ID == machine {
+				return m.Version
+			}
+		}
+	}
+	return ""
 }
 
 var errMissingNodeRoute = errors.New("node does not serve this route")

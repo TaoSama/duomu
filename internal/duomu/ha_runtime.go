@@ -21,8 +21,8 @@ const nodeHAHubsPath = "/api/node/ha/hubs"
 
 // haLeaseGate enforces split-brain write fencing on every mutating business HTTP
 // request. When the Hub is fenced or running as standby, only read-only routes,
-// login/logout/session, /api/ha/* control-plane endpoints, and updating this
-// hub's own program are permitted.
+// login/logout/session, and /api/ha/* control-plane endpoints are permitted. A
+// standby may also update its own program.
 // In-flight mutating requests hold s.haWriteMu.RLock so fencing drains active
 // business writes before taking the final handoff snapshot.
 func (s *Server) haLeaseGate(next http.Handler) http.Handler {
@@ -37,11 +37,6 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// A standby replaces its own program without touching replicated data.
-		if (p == "/api/update" || p == stageUpdatePath) && r.URL.Query().Get("machine") == "" {
-			next.ServeHTTP(w, r)
-			return
-		}
 		if s.ha == nil {
 			next.ServeHTTP(w, r)
 			return
@@ -49,6 +44,11 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 		s.haWriteMu.RLock()
 		if !s.ha.AcceptsBusinessWrites() {
 			s.haWriteMu.RUnlock()
+			// A standby replaces its own program without touching replicated data.
+			if (p == "/api/update" || p == stageUpdatePath) && r.URL.Query().Get("machine") == "" && s.isStandbyHubRole() {
+				next.ServeHTTP(w, r)
+				return
+			}
 			s.ha.fenceIfLeaseExpired()
 			st := s.ha.Status()
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{

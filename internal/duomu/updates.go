@@ -339,7 +339,11 @@ func fileSHA256(path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// selfUpdate replaces this computer's collie with the latest release and
+// updateFailedCode tells a caller that this computer kept its version, unlike a
+// 502 from the hub, which may only mean that the answer was lost.
+const updateFailedCode = "update_failed"
+
+// selfUpdate replaces this computer's duomu with ?tag=, or the latest release, and
 // restarts it in place (same process id, so launchd, systemd or nohup keep
 // tracking it). herdr and the agents in it keep running meanwhile.
 func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
@@ -357,10 +361,13 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "这台的 duomu 是从源码编译的（" + version + "），在源码里 git pull 后重新编译来更新"})
 		return
 	}
-	// The hub's tag may be up to an hour old: only take it when it is news here.
+	// A named version is never replaced by another one.
 	latest := strings.TrimSpace(r.URL.Query().Get("tag"))
-	if parseVersion(latest) == nil || !outdated(version, latest) {
+	if latest == "" {
 		latest = fetchLatestTag()
+	} else if parseVersion(latest) == nil {
+		writeJSON(w, 400, map[string]any{"error": "目标版本的写法不对：" + latest})
+		return
 	}
 	if latest == "" {
 		writeJSON(w, 502, map[string]any{"error": "查不到最新版本：这台电脑连不上 github.com？"})
@@ -383,7 +390,7 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		if err := downloadRelease(r.Context(), latest, exe); err != nil {
 			msg := "更新失败：" + err.Error()
 			s.failMachineUpgrade("", "", msg)
-			writeJSON(w, 502, map[string]any{"error": msg})
+			writeJSON(w, 502, map[string]any{"error": msg, "code": updateFailedCode})
 			return
 		}
 	}

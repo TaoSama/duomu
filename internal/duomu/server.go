@@ -57,6 +57,7 @@ type Server struct {
 	restart            serverRestartSignal
 	connExpiry         connExpiryManager
 	upgrade            upgradeTracker
+	upgradeRun         upgradeRunLock
 	bootAt             time.Time
 	bootGraceScheduled atomic.Bool
 

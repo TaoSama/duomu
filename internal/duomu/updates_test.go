@@ -441,7 +441,6 @@ func TestRoutedUpdateTagInjection(t *testing.T) {
 		latestRel.Unlock()
 	})
 
-	s := &Server{}
 	for _, tc := range []struct {
 		name  string
 		query string
@@ -453,7 +452,7 @@ func TestRoutedUpdateTagInjection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got string
-			h := s.routed(func(w http.ResponseWriter, r *http.Request) {
+			h := (&Server{}).routed(func(w http.ResponseWriter, r *http.Request) {
 				got = r.URL.Query().Get("tag")
 				w.WriteHeader(http.StatusOK)
 			})
