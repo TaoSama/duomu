@@ -120,3 +120,39 @@ test("drawing tabs ahead of time loads no message pictures until the tab is open
   await tap(page, "chat");
   assert.ok(await loaded() > 0);
 });
+
+test("leaving the chat drops its selection and quote bar; text picked on the new page stays", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
+  const pick = (sel) => page.evaluate((s) => {
+    const nodes = [...document.querySelectorAll(s)].filter((el) => el.textContent.trim() && el.getBoundingClientRect().height);
+    getSelection().selectAllChildren(nodes.at(-1));
+  }, sel);
+  const picked = () => page.evaluate(() => getSelection().toString().trim().length);
+  const bar = () => page.evaluate(() => [...document.querySelectorAll(".chat-quote-bar")].some((el) => !el.hidden));
+  const body = "#super-thread .msg.assistant .chat-quote-body p";
+  // Before the quote bar has reacted, and after.
+  for (const wait of [0, 300]) {
+    await pick(body);
+    await page.waitForTimeout(wait);
+    assert.ok(await picked() > 0);
+    await tap(page, "more");
+    assert.equal(await picked(), 0);
+    assert.equal(await bar(), false);
+    await tap(page, "chat");
+    assert.equal(await picked(), 0);
+    assert.equal(await bar(), false);
+  }
+  // There and back before the check has run: the old selection still goes.
+  await pick(body);
+  await page.evaluate(async () => { location.hash = "#/more"; await null; location.hash = "#/collie"; });
+  await page.waitForTimeout(400);
+  assert.equal(await picked(), 0);
+  // Picked on the new page before the check has run.
+  await page.evaluate(() => {
+    addEventListener("hashchange", () => getSelection().selectAllChildren(document.querySelector("#v-more .mob-row-title")), { once: true });
+    location.hash = "#/more";
+  });
+  await page.waitForTimeout(400);
+  assert.ok(await picked() > 0);
+});

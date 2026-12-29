@@ -192,6 +192,22 @@ duomuApp.register(function* (shared) {
     flushRender();
   }
 
+  // Reading the selection lays out the whole page. With no quote bar up and no
+  // finger down, a phone tab switch checks it once the new page is on screen.
+  let selectionSeq = 0, leftWith = -1;
+  function abandonOnRoute() {
+    if (pending || press || touch || !shared.isMobile5Tab?.()) { abandonSelection(); return; }
+    const queued = leftWith >= 0;
+    leftWith = selectionSeq;
+    if (queued) return;
+    shared.tabShell.afterPaint(() => {
+      const unchanged = leftWith === selectionSeq;
+      leftWith = -1;
+      // Text picked on the new page meanwhile stays; the old page's does not.
+      if (unchanged || element(getSelection()?.anchorNode)?.closest(".view[hidden]")) abandonSelection();
+    });
+  }
+
   function showMode(mode) {
     bar.hidden = !mode;
     // clear() nulls pending first; lastSurface keeps the reset reachable so the
@@ -446,6 +462,7 @@ duomuApp.register(function* (shared) {
   }
 
   document.addEventListener("selectionchange", () => {
+    selectionSeq++;
     clearTimeout(timer);
     timer = setTimeout(read, 90);
     for (const item of SURFACES) {
@@ -562,7 +579,7 @@ duomuApp.register(function* (shared) {
   new MutationObserver(position).observe(app, { attributeFilter: ["class"] });
 
   addEventListener("blur", abandonSelection);
-  addEventListener("hashchange", abandonSelection);
+  addEventListener("hashchange", abandonOnRoute);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) abandonSelection();
   });
