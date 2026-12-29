@@ -93,7 +93,7 @@ for (const width of [1440, 960, 390]) {
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", err => errors.push(err.message));
-        await page.goto("http://collie-test.local/#/collie", { waitUntil: "domcontentloaded" });
+        await page.goto("http://collie-test.local/?clean#/collie", { waitUntil: "domcontentloaded" });
         await page.locator('[data-hs-toggle="usage"]:visible').click();
         const panel = page.locator(".hs-panel:visible");
         const fold = panel.locator(".hs-row.has-fold .hs-card-fold [data-hs-fold-row]");
