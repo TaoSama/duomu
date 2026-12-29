@@ -118,8 +118,8 @@ duomuApp.register(function* (shared) {
     shared.forgetAllThreads?.();
     (0, shared.resetHeaderStatus)?.();
     if (switched) (0, shared.changeAuthGen)(); // other tabs still open store no snapshot
-    clearLocalText();
     if (switched) clearKept();
+    clearLocalText();
     clearTabText();
     shared.sessionPrincipal = "";
     await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});

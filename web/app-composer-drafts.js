@@ -293,10 +293,19 @@ duomuApp.register(function* (shared) {
     const drafts = new Map();
     const keyOf = (id, node) => draftStorage.draftKey(form.id, id, node);
     let active;
+    // Android keyboards compose every word, so composed text is saved on the usual timers. It is only
+    // not staged: that would bring half-typed pinyin back sooner. Nothing else writes to the box meanwhile.
+    let composing = false, onComposed = [];
+    const endComposing = () => {
+      composing = false;
+      for (const done of onComposed.splice(0)) done();
+    };
+    // Browsers drop the composition then, without a compositionend.
+    const setInput = (text) => { input.value = text; endComposing(); };
     const draw = (draft) => {
       if (draft !== active || form._isOptLinked?.()) return;
       const textChanged = input.value !== draft.text;
-      if (textChanged) input.value = draft.text;
+      if (textChanged) setInput(draft.text);
       (0, shared.grow)(input);
       if (textChanged) form._resetPromptColon?.();
       fileBox?.draw();
@@ -338,15 +347,13 @@ duomuApp.register(function* (shared) {
       letGo(draft);
       shared.store.del(stagedTab + draft.key);
     };
-    // Half-typed input method text is not a draft yet: until it is confirmed, the text before it is.
-    let composing = false;
     const busy = (draft) => draft.pending > 0 || (composing && draft === active);
     const readInput = (draft) => {
-      if (active === draft && !composing && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
+      if (active === draft && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
     };
     // Returns false when there is nothing to stage or no way to: then the ordinary save has to do.
     const stage = (draft) => {
-      if (draftsSignedOut || draft.revoked) return false;
+      if (draftsSignedOut || draft.revoked || (composing && draft === active)) return false;
       readInput(draft);
       const { baseline } = draft, now = storedDraft(draft), { text } = now;
       const pastes = now.pastes.filter((p) => !baseline.pastes.some((q) => q.id === p.id && q.text === p.text));
@@ -397,7 +404,7 @@ duomuApp.register(function* (shared) {
         draft.baseline = next;
         if (draft.staged?.version <= version) unstage(draft);
         if (updateDraftIndex(draft.key, record.meta)) shared.sharePicker?.refresh();
-        if (busy(draft)) draft.needsSync = true;
+        if (busy(draft)) draft.needsSync ||= draft.pending > 0 || draftDiffers(record, next);
         else if (draft.version === version) apply(draft, record, false);
         (0, shared.notifyDraftChange)(draft.key, false, record.meta);
         if (filesChanged && next.files.length || !draftStorage.hasDraft(before)) scheduleDraftPrune(draft.key);
@@ -640,19 +647,20 @@ duomuApp.register(function* (shared) {
     form._activeFiles = () => [...(active?.files || []), ...(form._optDraft?.()?.files || []), ...inflightFiles];
     if (slashOf) input._slashPrefetch = (0, shared.bindSlash)(input, slashOf);
     if (typeof shared.bindPromptColon === "function") (0, shared.bindPromptColon)(form, input, selectDraft);
-    const typed = () => {
+    input.addEventListener("input", (e) => {
+      if (e.isComposing === false) endComposing();
       if (!form._isOptLinked?.()) {
         const draft = selectDraft();
-        if (!composing) {
-          draft.text = input.value;
-          scheduleSave(draft);
-        }
+        draft.text = input.value;
+        scheduleSave(draft);
       }
       (0, shared.grow)(input);
-    };
+    });
     input.addEventListener("compositionstart", () => { composing = true; });
-    input.addEventListener("compositionend", () => { composing = false; typed(); });
-    input.addEventListener("input", typed);
+    input.addEventListener("compositionend", () => {
+      endComposing();
+      if (active && !hasDeferredSave(active)) syncLater(active); // else the save does it
+    });
     input.addEventListener("blur", () => flushDeferred(active));
     // A staged draft keeps its timer: a page that lives on saves it as usual.
     const leave = () => { for (const draft of drafts.values()) if (!stage(draft)) flushDeferred(draft); };
@@ -663,11 +671,20 @@ duomuApp.register(function* (shared) {
     input.addEventListener("keydown", (e) => {
       if ((0, shared.isSendKey)(e)) { e.preventDefault(); form.requestSubmit(); }
     });
+    const release = (owner, held) => { owner.sending = owner.sending.filter((d) => d !== held); };
     // Show the message at once, then wait for earlier sends to this destination
     // and for these files. Only the same draft can take a failed message back.
-    const restoreDraft = async (owner, text, files, quotes, pastes) => {
-      // Writing into the box would break off the word being composed.
-      if (composing && owner === active) await new Promise((resolve) => input.addEventListener("compositionend", resolve, { once: true }));
+    const restoreDraft = async (owner, text, files, quotes, pastes, held) => {
+      // Writing into the box would break off the word being composed. Until then the message is stored as unsent.
+      if (composing && owner === active) {
+        if (!held) {
+          held = { text, reply: null, files, quotes, pastes };
+          owner.sending = [...owner.sending, held];
+          save(owner);
+        }
+        await new Promise((resolve) => onComposed.push(resolve));
+      }
+      release(owner, held);
       if (owner.revoked) return;
       const value = owner === active ? input.value : owner.text;
       const head = value.startsWith(owner.restored) ? owner.restored : "";
@@ -678,7 +695,7 @@ duomuApp.register(function* (shared) {
       owner.quotes = quotes.concat(owner.quotes);
       owner.pastes = pastes.concat(owner.pastes || []);
       if (owner === active) {
-        input.value = owner.text;
+        setInput(owner.text);
         (0, shared.grow)(input);
         form._resetPromptColon?.();
         fileBox?.draw();
@@ -703,21 +720,19 @@ duomuApp.register(function* (shared) {
         save(owner);
         return sent;
       };
-      const release = () => { owner.sending = owner.sending.filter((d) => d !== held); };
       owner.pending++;
       owner.last = Promise.all([ready, deliver()]).then(async ([, sent]) => {
         // A reload cuts the request off, which looks the same: let the page go first, with the draft.
         if (held && sent?.receipt?.state === "unknown") await (0, shared.sleep)(SEND_CUT_OFF_WAIT);
-        release();
         if (restore && hasPastes && sent?.receipt?.state === "failed") {
-          restoreDraft(owner, text, files, quotes, pastes).catch((err) => console.warn("restoring unsent draft:", err));
+          restoreDraft(owner, text, files, quotes, pastes, held).catch((err) => console.warn("restoring unsent draft:", err));
           return;
         }
+        release(owner, held);
         if (held) save(owner);
         if (files.length) files.forEach(fileBox.release);
       }, (err) => {
-        release();
-        if (restore) restoreDraft(owner, text, files, quotes, pastes).catch((restoreErr) => console.warn("restoring unsent draft:", restoreErr));
+        if (restore) restoreDraft(owner, text, files, quotes, pastes, held).catch((restoreErr) => console.warn("restoring unsent draft:", restoreErr));
         (0, shared.toast)(err.message, "attn", err.toastOpts);
       }).finally(() => {
         for (const f of files) inflightFiles.delete(f);
@@ -765,7 +780,8 @@ duomuApp.register(function* (shared) {
       if (held) owner.sending = [...owner.sending, held];
       unstage(owner);
       owner.submits++;
-      input.value = owner.text = owner.restored = "";
+      owner.text = owner.restored = "";
+      setInput("");
       owner.files = [];
       owner.quotes = [];
       owner.pastes = [];

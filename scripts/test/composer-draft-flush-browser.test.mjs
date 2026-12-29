@@ -280,14 +280,21 @@ test("a page still waiting for its account does not hand its text to one who sig
   const page = await openPage(context, server);
   await saveSnapshot(page);
   server.sessionStatus = 503;
-  // As a tab the browser has frozen: it hears nothing from the other one.
-  await page.addInitScript(() => addEventListener("storage", (e) => e.stopImmediatePropagation(), true));
+  // As a tab the browser has frozen: it hears nothing from the other one, and no
+  // timer looks, which would hide the page and start over. Stopped here because
+  // headless, "frozen" from Page.setWebLifecycleState stops neither.
+  await page.addInitScript(() => {
+    addEventListener("storage", (e) => e.stopImmediatePropagation(), true);
+    window.setInterval = () => 0;
+  });
   await reload(page, server);
   await page.route("**/__test/session", (route) => route.abort());
   server.sessionStatus = 200;
   server.principal = "bob";
   const other = await openPage(context, server);
-  await other.waitForTimeout(500); // clears up after alice and loads again
+  // It clears up after alice and loads again.
+  await other.waitForFunction(() => localStorage.getItem("duomu.kept-account") === '"bob"');
+  await other.locator(MAIN).waitFor({ state: "visible" });
   await page.locator(MAIN).fill("alice only");
   await page.close({ runBeforeUnload: true });
   await reload(other, server);
@@ -447,53 +454,106 @@ test("files added and messages sent while one uploads do not replace it", async 
   }
 });
 
-test("half-typed input method text is not stored, the confirmed text is", async (t) => {
+const composer = async (context, page) => {
+  const cdp = await context.newCDPSession(page);
+  await page.locator(MAIN).press("End");
+  return {
+    async compose(word) {
+      for (let i = 1; i <= word.length; i++) await cdp.send("Input.imeSetComposition", { text: word.slice(0, i), selectionStart: i, selectionEnd: i });
+    },
+    confirm: (text) => cdp.send("Input.insertText", { text }),
+    crash: async () => {
+      cdp.send("Page.crash").catch(() => {}); // never answers
+      await page.waitForEvent("crash");
+      await page.close();
+    },
+  };
+};
+
+// Android keyboards compose every word until the space after it.
+test("a word still being composed is there after a reload and after the hidden page is killed", async (t) => {
+  for (const [before, word] of [["", "tomorrow"], ["hello ", "world"]]) {
+    for (const killed of [false, true]) {
+      const { context, server } = await openContext(t);
+      let page = await openPage(context, server);
+      const ime = await composer(context, page);
+      if (before) {
+        await ime.compose(before.trim());
+        await ime.confirm(before);
+      }
+      await ime.compose(word);
+      await page.waitForTimeout(500);
+      if (killed) {
+        await hide(page);
+        await ime.crash();
+        page = await openPage(context, server);
+      } else await reload(page, server);
+      await shows(page, before + word);
+    }
+  }
+});
+
+test("a page left in the middle of a word does not stage it, the confirmed text it does", async (t) => {
   const { context, server } = await openContext(t);
   const page = await openPage(context, server);
-  const stores = (text) => page.evaluate(async (text) => {
-    const drafts = await new Promise((resolve) => {
-      indexedDB.databases().then(async (list) => {
-        const all = [];
-        for (const { name } of list) {
-          const db = await new Promise((done) => { const r = indexedDB.open(name); r.onsuccess = () => done(r.result); });
-          for (const store of db.objectStoreNames) all.push(await new Promise((done) => { const r = db.transaction(store).objectStore(store).getAll(); r.onsuccess = () => done(r.result); }));
-          db.close();
-        }
-        resolve(all);
-      });
-    });
-    return JSON.stringify([drafts, { ...localStorage }]).includes(text);
-  }, text);
   await page.locator(MAIN).fill("before ");
-  await page.locator(MAIN).press("End");
-  const cdp = await context.newCDPSession(page);
-  await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
   await page.waitForTimeout(500);
+  const ime = await composer(context, page);
+  await ime.compose("nihao");
   await hide(page);
-  assert.equal(await stores("nihao"), false);
-  assert.equal(await stores("before "), true);
-  await cdp.send("Input.insertText", { text: "你好" });
+  assert.equal(await staged(page), 0);
+  await ime.confirm("你好");
+  await hide(page);
+  assert.equal(await staged(page), 1);
   await reload(page, server);
   await shows(page, "before 你好");
 });
 
-test("a failed upload gives its message back only after the word being composed", async (t) => {
+test("sending in the middle of a word does not leave the page waiting for the word to end", async (t) => {
   const { context, server } = await openContext(t);
-  server.uploadMode = "hang";
+  server.uploadMode = "fail";
   const page = await openPage(context, server);
-  await page.route("**/__test/upload", async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ mode: "fail" }) });
-  });
   await attachFile(page, MAIN, "a.txt");
-  await page.locator(MAIN).fill("sent");
+  const ime = await composer(context, page);
+  await ime.compose("sent");
   await submit(page);
-  await page.locator(MAIN).focus();
-  const cdp = await context.newCDPSession(page);
-  await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
-  await page.waitForTimeout(2500);
-  assert.equal(await page.locator(MAIN).inputValue(), "nihao");
-  await cdp.send("Input.insertText", { text: "你好" });
-  await shows(page, "sent\n你好");
-  assert.equal(await page.locator(FILES).count(), 1);
+  await shows(page, "sent");
+  await page.locator(MAIN).fill("");
+  await page.locator(MAIN).pressSequentially("next");
+  await hide(page);
+  assert.equal(await staged(page), 1);
+  await reload(page, server);
+  await shows(page, "next");
 });
+
+for (const reloaded of [false, true]) {
+  test(`a failed upload gives its message back only after the word being composed${reloaded ? ", or after a reload" : ""}`, async (t) => {
+    const { context, server } = await openContext(t);
+    server.uploadMode = "hang";
+    const page = await openPage(context, server);
+    let fail;
+    const composed = new Promise((resolve) => { fail = resolve; });
+    await page.route("**/__test/upload", async (route) => {
+      await composed;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ mode: "fail" }) });
+    });
+    await attachFile(page, MAIN, "a.txt");
+    await page.locator(MAIN).fill("sent");
+    await submit(page);
+    await page.locator(MAIN).focus();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+    fail();
+    await page.locator(".toast").first().waitFor();
+    await page.waitForTimeout(600);
+    assert.equal(await page.locator(MAIN).inputValue(), "nihao");
+    if (reloaded) {
+      await reload(page, server);
+      await shows(page, "sent\n\nnihao");
+    } else {
+      await cdp.send("Input.insertText", { text: "你好" });
+      await shows(page, "sent\n你好");
+    }
+    assert.equal(await page.locator(FILES).count(), 1);
+  });
+}
