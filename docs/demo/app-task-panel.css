@@ -9,7 +9,7 @@
 .tp-header { position: sticky; top: 0; z-index: 1; padding: 4px 0 6px; background: var(--bg); border-bottom: var(--bw) solid var(--line); }
 /* Split view: the panel stays off the sidebar. */
 @media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
-  .app:not(.sidebar-collapsed) .task-panel:not([data-pinned]) { width: clamp(320px, calc(100vw - var(--side-w) - 56px), 400px); }
+  .app:not(.sidebar-collapsed) .task-panel:not([data-pinned]) { width: clamp(320px, calc(100vw - var(--side-set, var(--side-w)) - 56px), 400px); }
 }
 @media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
   .app:not(.sidebar-collapsed) .task-panel:not([data-pinned]) {
