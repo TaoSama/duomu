@@ -134,12 +134,13 @@ duomuApp.register(function* (shared) {
     shared.store.del("snap");
     holdAuthGen();
   }
-  // Load the page again rather than only what is still missing: answers, streams
-  // and timers of the other sign-in all go with it.
+  // Boot again rather than ask only for what is still missing: all the earlier
+  // run has or still gets is void. Nothing shows until claimAccount knows whose
+  // sign-in this is; the same account finds its unsent text where it was.
   function startOver() {
     if (!authChanged()) return false;
     (0, shared.$)("#app").hidden = true;
-    location.reload();
+    (0, shared.boot)();
     return true;
   }
   async function login(token) {
@@ -211,17 +212,7 @@ duomuApp.register(function* (shared) {
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
-    shared.workbench.clearAnswers();
-    shared.draftsSignedOut = true;
-    shared.signOutVersion++;
-    (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
-    await (0, shared.dropSnap)(true);
-    try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
-    } catch (err) { console.warn("clearing draft text:", err); }
-    shared.store.del("share-targets");
-    shared.store.del("share-recent");
-    await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
+    await (0, shared.clearLocalData)();
     (0, shared.notifyDraftChange)(null);
     location.reload();
   });

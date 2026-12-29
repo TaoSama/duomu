@@ -29,13 +29,16 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
+const STORAGE_FULL = "the test's storage is full";
 // answer(path, nth) returns "abort", a status, undefined for a normal answer,
 // or a promise: the answer is what it was when asked, sent once that resolves
 // (to a status, if not 200).
-async function open(t, { hash = "", query = "", snap = null, answer = () => undefined, scriptGate = null, superBody = SUPER, noChannel = false, prepare } = {}) {
+async function open(t, { hash = "", query = "", snap = null, answer = () => undefined, scriptGate = null, superBody = SUPER, noChannel = false, prepare, account = () => "first" } = {}) {
   const context = await browser.newContext({ serviceWorkers: "block" });
   t.after(() => context.close());
   const calls = [], errors = [];
+  const bodyOf = (path) => path === "/api/super" ? (typeof superBody === "function" ? superBody() : superBody)
+    : path === "/api/session" ? { ok: true, account: account() } : BODIES[path];
   await context.route("**/*", async (route) => {
     const req = route.request(), url = new URL(req.url());
     if (url.origin !== origin) return route.abort();
@@ -47,11 +50,11 @@ async function open(t, { hash = "", query = "", snap = null, answer = () => unde
       if (verdict === "abort") return route.abort("connectionreset").catch(() => {});
       if (verdict === "hang") return;
       if (verdict?.then) {
-        const body = JSON.stringify(url.pathname === "/api/super" ? (typeof superBody === "function" ? superBody() : superBody) : BODIES[url.pathname]);
+        const body = JSON.stringify(bodyOf(url.pathname));
         return route.fulfill({ status: await verdict || 200, contentType: "application/json", body }).catch(() => {});
       }
       const status = verdict || 200;
-      const body = status === 401 ? { error: "unauthorized" } : status !== 200 ? { error: "busy" } : url.pathname === "/api/super" ? (typeof superBody === "function" ? superBody() : superBody) : BODIES[url.pathname] ?? { items: [], sessions: [], kinds: [], models: [], aliases: [] };
+      const body = status === 401 ? { error: "unauthorized" } : status !== 200 ? { error: "busy" } : bodyOf(url.pathname) ?? { items: [], sessions: [], kinds: [], models: [], aliases: [], machines: [] };
       return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) }).catch(() => {});
     }
     const file = normalize(join(webRoot, decodeURIComponent(url.pathname.slice(1)) || "index.html"));
@@ -67,7 +70,7 @@ async function open(t, { hash = "", query = "", snap = null, answer = () => unde
   await prepare?.(context);
   const page = await context.newPage();
   if (noChannel) await page.addInitScript(() => { delete window.BroadcastChannel; });
-  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("pageerror", (err) => { if (err.message !== STORAGE_FULL) errors.push(err.message); });
   await page.goto(`${origin}/${query}${hash}`, { waitUntil: "commit" });
   const count = (path) => calls.filter((c) => c.path === path).length;
   return { context, page, calls, errors, count };
@@ -275,7 +278,7 @@ for (const status of [401, 200]) {
     let settle, body = chat(OLD_TEXT), first = true;
     const session = new Promise((resolve) => { settle = resolve; }), seen = [];
     const run = await open(t, {
-      hash: "#/collie", superBody: () => body, prepare: (context) => watchForOld(context, seen),
+      hash: "#/collie", superBody: () => body, prepare: (context) => watchForOld(context, seen), account: () => (body.entries[0].text === OLD_TEXT ? "first" : "second"),
       answer: (path) => { if (path === "/api/session" && first) { first = false; return session; } },
     });
     await run.page.waitForFunction(() => globalThis.duomuEarlyAPI === null); // boot has the chat and waits for the session
@@ -294,11 +297,12 @@ for (const status of [401, 200]) {
 test("a chat whose body ends after another tab signed in is not shown", async (t) => {
   let body = chat(OLD_TEXT);
   const seen = [];
-  const run = await open(t, { hash: "#/collie", superBody: () => body, prepare: async (context) => {
+  const run = await open(t, { hash: "#/collie", superBody: () => body, account: () => (body.entries[0].text === OLD_TEXT ? "first" : "second"), prepare: async (context) => {
     await watchForOld(context, seen);
     // The first tab's first chat: headers at once, the body when let go.
     await context.addInitScript(() => {
-      if (sessionStorage.getItem("held") || location.search) return;
+      if (location.search) sessionStorage.setItem("held", "1"); // the other tab
+      if (sessionStorage.getItem("held")) return;
       const json = Response.prototype.json;
       Response.prototype.json = async function () {
         const value = await json.call(this);
@@ -342,4 +346,91 @@ test("a page still showing the previous account leaves no snapshot for the next 
   await signInElsewhere(run);
   await run.page.evaluate(() => dispatchEvent(new Event("pagehide")));
   assert.equal(await run.page.evaluate((text) => !!localStorage.getItem("duomu.snap")?.includes(text), OLD_TEXT), false);
+});
+
+// Where drafts cannot be stored, the page holds the only copy.
+const storages = {
+  "drafts stored": undefined,
+  "no IndexedDB": (context) => context.addInitScript(() => Object.defineProperty(window, "indexedDB", { value: undefined })),
+  "storage full": (context) => context.addInitScript((message) => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name.startsWith("draft")) throw new DOMException(message, "QuotaExceededError");
+      return put.apply(this, args);
+    };
+  }, STORAGE_FULL),
+};
+// A page drawn from its snapshot takes text while its session is still on the way.
+async function typeWhileStarting(t, prepare) {
+  const now = { account: "first", body: chat("the first account's chat"), hold: null };
+  const run = await open(t, { hash: "#/collie", prepare, superBody: () => now.body, account: () => now.account, answer: (path) => (path === "/api/session" && now.hold) || undefined });
+  await run.page.locator("#super-thread", { hasText: "the first account's chat" }).waitFor();
+  await run.page.waitForTimeout(300);
+  await run.page.evaluate(() => dispatchEvent(new Event("pagehide")));
+  let settle;
+  now.hold = new Promise((resolve) => { settle = resolve; });
+  await run.page.reload({ waitUntil: "commit" });
+  await run.page.locator("#super-thread", { hasText: "the first account's chat" }).waitFor();
+  await run.page.evaluate(() => { globalThis.samePage = true; });
+  await run.page.locator("#super-input").fill("not sent yet");
+  await run.page.waitForTimeout(600); // past the draft's save delay
+  now.hold = null;
+  return { ...run, now, settle };
+}
+const signInWithLink = async (run, text) => {
+  const other = await run.context.newPage();
+  await other.goto(`${origin}/?t=token#/collie`);
+  await other.locator("#super-thread", { hasText: text }).waitFor();
+  return other;
+};
+for (const [storage, prepare] of Object.entries(storages)) {
+  test(`the same account signing in elsewhere during a start keeps the page and its unsent text (${storage})`, async (t) => {
+    const run = await typeWhileStarting(t, prepare);
+    run.now.body = chat("new since");
+    await signInWithLink(run, "new since");
+    run.settle();
+    await run.page.locator("#super-thread", { hasText: "new since" }).waitFor();
+    await run.page.waitForTimeout(500);
+    assert.equal(await run.page.evaluate(() => globalThis.samePage), true);
+    assert.equal(await run.page.locator("#super-input").inputValue(), "not sent yet");
+    assert.deepEqual(run.errors, []);
+  });
+
+  test(`another account signing in elsewhere during a start does not get the unsent text (${storage})`, async (t) => {
+    const run = await typeWhileStarting(t, prepare);
+    run.now.account = "second";
+    run.now.body = chat("the second account");
+    const other = await signInWithLink(run, "the second account");
+    run.settle();
+    await run.page.locator("#super-thread", { hasText: "the second account" }).waitFor();
+    await run.page.waitForTimeout(500);
+    assert.equal(await run.page.evaluate(() => globalThis.samePage), undefined);
+    for (const page of [run.page, other]) {
+      await page.reload();
+      await page.locator("#super-thread", { hasText: "the second account" }).waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator("#super-input").inputValue(), "");
+      assert.equal((await page.evaluate(() => document.body.textContent + JSON.stringify({ ...localStorage }))).includes("the first account"), false);
+    }
+  });
+}
+
+test("the account changing twice during a start shows only the last one", async (t) => {
+  const run = await typeWhileStarting(t);
+  const bare = await run.context.newPage();
+  await bare.goto(`${origin}/icon.svg`);
+  const settles = [run.settle];
+  for (const name of ["second", "third"]) {
+    run.now.account = name;
+    run.now.body = chat(`the ${name} account`);
+    run.now.hold = name === "second" ? new Promise((resolve) => { settles.push(resolve); }) : null;
+    const asked = run.count("/api/session");
+    await bare.evaluate((gen) => localStorage.setItem("duomu.auth-gen", JSON.stringify(gen)), name); // as signing in does
+    await askedAgain(run, "/api/session", asked + 1);
+  }
+  for (const settle of settles) settle();
+  await run.page.locator("#super-thread", { hasText: "the third account" }).waitFor();
+  await run.page.waitForTimeout(500);
+  assert.equal((await run.page.evaluate(() => document.body.textContent)).match(/the (first|second) account/), null);
+  assert.equal(await run.page.locator("#super-input").inputValue(), "");
 });

@@ -134,12 +134,13 @@ duomuApp.register(function* (shared) {
     shared.store.del("snap");
     holdAuthGen();
   }
-  // Load the page again rather than only what is still missing: answers, streams
-  // and timers of the other sign-in all go with it.
+  // Boot again rather than ask only for what is still missing: all the earlier
+  // run has or still gets is void. Nothing shows until claimAccount knows whose
+  // sign-in this is; the same account finds its unsent text where it was.
   function startOver() {
     if (!authChanged()) return false;
     (0, shared.$)("#app").hidden = true;
-    location.reload();
+    (0, shared.boot)();
     return true;
   }
   async function login(token) {
