@@ -238,6 +238,31 @@ test("messages that arrived while the chat was parked open at the first unread o
   assert.equal(await page.evaluate(() => document.querySelector("#super-input").value), "half-written note");
 });
 
+test("a tap that closes an open menu does not also switch tabs", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
+  // The menu closes between the touch and the lift, before any click.
+  const tap = (tracked) => page.evaluate((own) => {
+    const menu = own ? document.querySelector("#duomu-menu") : Object.assign(document.createElement("div"), { className: "menu" });
+    if (own) document.querySelector('[data-menu="duomu-menu"]').click();
+    else document.body.append(menu);
+    const open = !menu.hidden;
+    const link = document.querySelector('[data-mob-tab="more"]'), r = link.getBoundingClientRect();
+    const at = new Touch({ identifier: 1, target: link, clientX: r.left + 20, clientY: r.top + 20 });
+    const fire = (type, touches) => link.dispatchEvent(new TouchEvent(type, { bubbles: true, touches, changedTouches: [at] }));
+    fire("touchstart", [at]);
+    if (own) document.querySelector('[data-menu="duomu-menu"]').click();
+    else menu.remove();
+    const closed = own ? menu.hidden : !menu.isConnected;
+    fire("touchend", []);
+    return { open, closed, hash: location.hash };
+  }, tracked);
+  for (const tracked of [true, false]) {
+    assert.deepEqual(await tap(tracked), { open: true, closed: true, hash: "#/collie" }, tracked ? "menu with a history step" : "menu without one");
+    await page.waitForFunction(() => !history.state?.overlays?.length);
+  }
+});
+
 test("a tab switches once as the finger lifts, but not for a slide, a long press or two fingers", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);
   await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));

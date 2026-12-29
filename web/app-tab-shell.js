@@ -208,6 +208,7 @@ duomuApp.register(function* (shared) {
   // later, and not at all when the tap also stopped a list that was gliding.
   // Only a short, still, one-finger tap on a parked tab counts; anything else,
   // and every mouse, keyboard or screen reader press, is left to the click.
+  // What blocks a tap is read as it starts: a menu it closes is gone by the lift.
   // Returns whether a click belongs to a tap that has already switched.
   const TAP_MAX_MS = 500, TAP_SLOP_PX = 10, TAP_CLICK_MS = 700;
   function tapOnLift(bar, open, blocked) {
@@ -215,7 +216,7 @@ duomuApp.register(function* (shared) {
     bar?.addEventListener("touchstart", (e) => {
       const link = e.target.closest("[data-mob-tab]"), at = e.touches[0];
       tapped = null;
-      touch = link && e.touches.length === 1 ? { link, x: at.clientX, y: at.clientY, time: e.timeStamp } : null;
+      touch = link && e.touches.length === 1 && !blocked() ? { link, x: at.clientX, y: at.clientY, time: e.timeStamp } : null;
     }, { passive: true });
     bar?.addEventListener("touchcancel", () => { touch = null; }, { passive: true });
     bar?.addEventListener("touchend", (e) => {
@@ -223,7 +224,7 @@ duomuApp.register(function* (shared) {
       touch = null;
       if (!start || e.touches.length || e.timeStamp - start.time > TAP_MAX_MS ||
           Math.hypot(at.clientX - start.x, at.clientY - start.y) > TAP_SLOP_PX) return;
-      if (!nodes.has(start.link.dataset.mobTab) || blocked()) return;
+      if (!nodes.has(start.link.dataset.mobTab)) return;
       tapped = { link: start.link, time: e.timeStamp };
       open(start.link);
     }, { passive: true });

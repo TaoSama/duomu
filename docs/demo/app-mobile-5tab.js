@@ -270,9 +270,10 @@ duomuApp.register(function* (shared) {
     closeMobileDrawer();
   });
 
-  // An open drawer, dialog or menu owns a history step and has to close first.
+  // An open drawer, dialog or menu has to close first. Not every menu owns a
+  // history step.
   const lifted = shared.tabShell.tapOnLift(tabbar, openTab, () => drawerOpen ||
-    !!shared.overlayHistory?.().length || !!document.querySelector("dialog[open]"));
+    !!shared.overlayHistory?.().length || !!document.querySelector("dialog[open], .menu:not([hidden])"));
   tabbar?.addEventListener("contextmenu", (e) => e.preventDefault());
   tabbar?.addEventListener("click", (e) => {
     const link = e.target.closest("[data-mob-tab]");
