@@ -58,9 +58,9 @@ test("only the chat menu shows the force restart label and warning", async () =>
   const start = app.indexOf('      if (act === "router-restart" ||');
   const restart = vm.runInNewContext(`(async (act, e, ask, api, toast) => {${app.slice(start, app.indexOf('      if (act === "pause")', start))}})`);
   const cases = [
-    { act: "router-restart", menu: true, title: "强制重启 Duomu？", ok: "强制重启", text: /不会让当前会话交接记忆.*排队消息不会丢/, path: "restart" },
-    { act: "router-restart", menu: false, title: "重启 Duomu？", ok: "重启", text: /读自己的记忆/, path: "restart" },
-    { act: "router-restart-with-handover", menu: false, title: "重启 Duomu？", ok: "重启", text: /先整理记忆/, path: "restart-with-handover" },
+    { act: "router-restart", menu: true, title: "强制重启 Duomu？", ok: "强制重启", warn: true, text: /不会让当前会话交接记忆.*排队消息不会丢/, path: "restart" },
+    { act: "router-restart", menu: false, title: "重启 Duomu？", ok: "重启", warn: false, text: /读自己的记忆/, path: "restart" },
+    { act: "router-restart-with-handover", menu: false, title: "重启 Duomu？", ok: "重启", warn: false, text: /先整理记忆/, path: "restart-with-handover" },
   ];
   for (const tc of cases) {
     const e = { target: { closest: (selector) => tc.menu && selector === "#duomu-menu" } };
@@ -70,6 +70,7 @@ test("only the chat menu shows the force restart label and warning", async () =>
         (path, opts) => { calls.push([path, opts.method]); return {}; }, () => {});
       assert.equal(prompts.at(-1)?.title, tc.title);
       assert.equal(prompts.at(-1)?.ok, tc.ok);
+      assert.equal(prompts.at(-1)?.warn, tc.warn);
       assert.match(prompts.at(-1)?.text, tc.text);
       assert.deepEqual(calls, confirm ? [["/api/super/router/" + tc.path, "POST"]] : []);
     }
