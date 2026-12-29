@@ -5,6 +5,7 @@ duomuApp.register(function* (shared) {
     get isMobile5Tab() { return isMobile5Tab; },
     get syncMobile5Tab() { return syncMobile5Tab; },
     get syncMobileDrawerForRoute() { return syncMobileDrawerForRoute; },
+    get renderMobileChatBadge() { return renderMobileChatBadge; },
     get updateMobileBadges() { return updateMobileBadges; },
     get openMobileDrawer() { return openMobileDrawer; },
     get closeMobileDrawer() { return closeMobileDrawer; },
@@ -19,7 +20,6 @@ duomuApp.register(function* (shared) {
   };
 
   const t = (key, fallback, vars) => shared.tx(key, fallback, vars);
-  const esc = (v) => shared.esc(String(v ?? ""));
   const mobile5TabMQ = typeof matchMedia === "function"
     ? matchMedia("(max-width: 599.98px)")
     : { matches: false };
@@ -61,7 +61,6 @@ duomuApp.register(function* (shared) {
     tabbar.innerHTML = TAB_DEFS.map((tab) => `
       <a class="mob-tab" href="#/collie" data-mob-tab="${tab.id}">
         <span class="mob-tab-ico">${tab.icon ? shared.ico(tab.icon) : ""}<span class="mob-tab-badge" id="mob-badge-${tab.id}" hidden></span></span>
-        <span class="mob-tab-lbl">${esc(t(tab.key, tab.zh))}</span>
       </a>`).join("");
     // Reuse the inline brand artwork so theme changes need no image reload.
     const mark = document.querySelector("#boot-logo svg");
@@ -140,8 +139,7 @@ duomuApp.register(function* (shared) {
       // Writing the same value again still costs a style pass.
       const href = tabHref(def.id), text = t(def.key, def.zh);
       if (link.getAttribute("href") !== href) link.setAttribute("href", href);
-      const lbl = link.querySelector(".mob-tab-lbl");
-      if (lbl && lbl.textContent !== text) lbl.textContent = text;
+      if (link.getAttribute("aria-label") !== text) link.setAttribute("aria-label", text);
       if (def.id !== active) link.removeAttribute("aria-current");
       else if (!link.hasAttribute("aria-current")) link.setAttribute("aria-current", "page");
     }
@@ -277,6 +275,7 @@ duomuApp.register(function* (shared) {
   // An open drawer, dialog or menu owns a history step and has to close first.
   const lifted = shared.tabShell.tapOnLift(tabbar, openTab, () => drawerOpen ||
     !!shared.overlayHistory?.().length || !!document.querySelector("dialog[open]"));
+  tabbar?.addEventListener("contextmenu", (e) => e.preventDefault());
   tabbar?.addEventListener("click", (e) => {
     const link = e.target.closest("[data-mob-tab]");
     if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -373,23 +372,21 @@ duomuApp.register(function* (shared) {
     return inboxBadge().total;
   }
 
-  function pendingAttentionCount() {
-    let n = 0;
-    if (typeof shared.activePending === "function") n += shared.activePending().length;
-    if (typeof shared.panePrompts === "function") n += shared.panePrompts().length;
-    return n;
+  function renderMobileChatBadge(pending, queued = Number(shared.sup?.queued || 0)) {
+    if (!isMobile5Tab()) return;
+    const chat = tabbar?.querySelector('[data-mob-tab="chat"]');
+    if (!chat) return;
+    // A busy Router without queued events contributes no numeric badge.
+    const n = pending || queued;
+    setBadge("chat", n, { info: !pending && queued > 0 });
+    if (!n) chat.removeAttribute("aria-description");
+    else chat.setAttribute("aria-description", pending
+      ? t("mob.chatPending", "待确认 {n}", { n })
+      : t("mob.chatRunning", "进行中 {n}", { n }));
   }
 
   function updateMobileBadges() {
-    setBadge("tasks", pendingAttentionCount());
-
-    const router = shared.sup?.router;
-    const chatBusy = !!router && ["working", "compacting", "starting", "dreaming"].includes(router.status)
-      && !shared.quietRouterBackground?.(router);
-    const chatQueued = Number(shared.sup?.queued || 0);
-    if (chatQueued > 0) setBadge("chat", chatQueued, { info: true });
-    else if (chatBusy) setBadge("chat", 1, { dot: true, info: true });
-    else setBadge("chat", 0);
+    if (isMobile5Tab()) renderMobileChatBadge(shared.computePendingCount());
 
     const { total, mentioned } = inboxBadge();
     setBadge("inbox", total, { info: !mentioned });

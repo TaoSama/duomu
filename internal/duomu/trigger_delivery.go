@@ -197,9 +197,11 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 			staged = append(staged, t)
 		}
 	}
+	deliveryFailureNotice := false
 	if failure != "" {
 		if isRouterWorkerDelivery(list[0], target) {
 			summaryID, notice, summaryUpdate, commitSummary = sp.routerSendFailSummaryLocked(target, list, failure)
+			deliveryFailureNotice = notice != nil
 		} else {
 			var ids []string
 			for _, t := range list {
@@ -217,6 +219,8 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 				text := fmt.Sprintf("没能把消息送进 %s 的终端（%s）：%s", who, strings.Join(ids, " "), failure)
 				if target == routerName && isRouterHandoff(list[0]) {
 					text = "无法确认新会话收到了交接清单。未结算事件已保留，可以点「换 Agent 重试」。"
+				} else {
+					deliveryFailureNotice = true
 				}
 				notice = &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: list[0].Thread, At: time.Now(), Ref: target, Tone: "error", Text: text}
 			}
@@ -410,7 +414,11 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	}
 	sp.syncRouterProblemLocked(progress, clearRegion)
 	if notice != nil {
-		sp.appendEntryLocked(notice)
+		if deliveryFailureNotice {
+			sp.appendEntrySilentLocked(notice)
+		} else {
+			sp.appendEntryLocked(notice)
+		}
 	} else {
 		sp.changed()
 	}

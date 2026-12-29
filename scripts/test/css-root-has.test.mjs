@@ -6,12 +6,13 @@ import { test } from "node:test";
 //
 // The browser keeps one invalidation set for every :has() rule in the page and
 // applies it to each ancestor that carries a :has(). On a page shell (html,
-// body, .main, #app, #v-duomu) that means any small change, such as one new
-// message, restyles the whole page. Page-wide states therefore live in a class
-// that the code changing the state sets, and :has() stays on a component.
+// body, .main, #app, a chat view, its thread, the sidebar) that means any small
+// change, such as one new message, restyles everything inside. Such states
+// therefore live in a class that the code changing the state sets, and :has()
+// stays on a component.
 
 const webDir = new URL("../../web/", import.meta.url);
-const SHELL = /(?:^|[^\w.#-])(?:html|body)(?![\w-])|:root(?![\w-])|\.main(?![\w-])|#(?:app|v-duomu)(?![\w-])/;
+const SHELL = /(?:^|[^\w.#-])(?:html|body)(?![\w-])|:root(?![\w-])|\.(?:app|main|viewer|side-scroll|thread)(?![\w-])|#(?:app|v-duomu|v-ext|detail|super-thread|run-thread|thread|x-thread)(?![\w-])/;
 
 function normalizeSelector(s) {
   return s.replace(/\s+/g, " ").trim();
@@ -73,11 +74,12 @@ function carriesHas(compound) {
     (["is", "where", "not"].includes(name) && selectorList(args).some((s) => carriesHas(compounds(s).at(-1)))));
 }
 
-// Does every element this compound can match have a known class, id, attribute
-// or tag? One unnamed :is() branch is enough to make the target "anything".
+// Does every element this compound can match have a known class, id or
+// attribute? One unnamed :is() branch is enough to make the target "anything",
+// and a bare tag such as span is nearly as wide.
 function namesTarget(compound) {
   const { own, calls } = parseCompound(compound);
-  return /[.#[\w]/.test(own.replace(/::?[\w-]+/g, "")) || calls.filter(isMatchesAny)
+  return /[.#[]/.test(own) || calls.filter(isMatchesAny)
     .some(({ args }) => selectorList(args).every((s) => namesTarget(compounds(s).at(-1))));
 }
 
@@ -87,12 +89,22 @@ function hasReachesAnything(selector) {
   return parts.slice(0, -1).some((c) => c.includes(":has(")) && !namesTarget(parts.at(-1));
 }
 
+// Does a :has() anywhere in this selector look at a dispatch row's state?
+function hasLooksAtState(selector) {
+  return compounds(selector).some((compound) => parseCompound(compound).calls.some(({ name, args }) =>
+    (name === "has" && /\.wstate(?![\w-])/.test(args)) || selectorList(args).some(hasLooksAtState)));
+}
+
 function selectorsIn(css) {
-  // Each `[^{};]+{` match is one rule or at-rule prelude. Comments go first so
-  // prose examples cannot be counted as rules.
-  return [...css.replace(/\/\*[\s\S]*?\*\//g, " ").matchAll(/([^{};]+)\{/g)]
+  // Comments and attribute values can hold any text, so they go first. What is
+  // left has no braces inside a prelude: each match is one rule or at-rule.
+  const bare = css.replace(/\/\*[\s\S]*?\*\/|("|')(?:\\[\s\S]|(?!\1)[^\\])*\1/g, (text, quote) => quote ? '""' : " ")
+    .replace(/\[\s*([\w|-]+)[^\]]*\]/g, "[$1]")
+    .replace(/:has\(/gi, ":has(");
+  return [...bare.matchAll(/([^{};]+)\{/g)]
     .flatMap((m) => m[1].trim().startsWith("@") ? [] : selectorList(m[1]));
 }
+const parsed = (selector) => selectorsIn(`${selector} {}`)[0];
 
 function offenders(predicate) {
   return readdirSync(webDir).filter((name) => name.endsWith(".css")).sort().flatMap((name) =>
@@ -119,20 +131,36 @@ test("the shell guard sees every way to put :has() on a shell element", () => {
     ".main:has(> .x) > .y",
     "body.a .main:has(> .x) > .y",
     "#app.has-file:has(.x) ~ .y",
+    ".app:has(.x) .y",
+    "body:HAS(.x) .y",
+    'body[data-a="]"]:has(.x) .y',
     "#v-duomu:has(.x) .y",
+    "#v-duomu > .viewer:has(~ .x) #super-thread",
+    "#thread:has(> .x)",
+    ".side-scroll:has(.x) > .y",
+    ".thread:has(> .x) + .y",
+    ".viewer > .thread:not(:has(.x))",
     ":is(body, .z):has(.x) .y",
     ".y:not(body:has(.x) *)",
-  ]) assert.equal(hasOnShell(selector), true, selector);
+  ]) assert.equal(hasOnShell(parsed(selector)), true, selector);
   for (const selector of [
     "body.mob-5tab .card:has(.x)",
     "#v-duomu > .d-head:has(~ .x)",
     "#app.has-file ~ .toasts:has(.for-file)",
     ".main-row:has(.x)",
+    "#super-thread .event:has(> .x)",
     ".card:has(.main)",
     ".tbody:has(.x)",
     "#app-menu:has(.x)",
+    ".app-menu:has(.x)",
+    ".thread-empty:has(.x)",
+    ".thread > .msg:has(.x)",
+    'body[title=":has(.x)"] .y',
+    '.card[href="#app"]:has(.x)',
+    ".card[data-view=body]:has(.x)",
+    '.card[title="a, body:has(.x) {"] .y',
     ":is(.main .card):has(.x)",
-  ]) assert.equal(hasOnShell(selector), false, selector);
+  ]) assert.equal(hasOnShell(parsed(selector)), false, selector);
 });
 
 test("the target guard tells named targets from ones that match anything", () => {
@@ -144,18 +172,40 @@ test("the target guard tells named targets from ones that match anything", () =>
     ".a:has(.b) > :is(.ok, :last-child)",
     ".a:has(.b) > :lang(en)",
     ".a:has(.b) > ::before",
-  ]) assert.equal(hasReachesAnything(selector), true, selector);
+    ".a:HAS(.b) > *",
+    ".a:has(.b) > span:nth-child(3)",
+    ".a:has(.b) > :is(p, .c)",
+  ]) assert.equal(hasReachesAnything(parsed(selector)), true, selector);
   for (const selector of [
     ".a:has(.b)",
     ".a > :not(:has(.b))",
-    ".a:has(.b) > button",
     ".a:has(.b) > [hidden]",
+    '.a[title=":has(.b)"] > *',
     ".a:has(.b) > .c:not(.d)",
     ".a:has(.b) > .c:lang(en)",
-    ".a:has(.b) > :is(.ok, button:last-child)",
-    ".a:has(.b) > :where( button, input)",
-    ".a:has(.b) > :is(.ok, :last-child):is(p, li)",
-  ]) assert.equal(hasReachesAnything(selector), false, selector);
+    ".a:has(.b) > button.c",
+    ".a:has(.b) > :is(.ok, button[hidden])",
+    ".a:has(.b) > :where( .c, #d)",
+    ".a:has(.b) > :is(.ok, :last-child):is(.c, .d)",
+  ]) assert.equal(hasReachesAnything(parsed(selector)), false, selector);
+});
+
+test("dispatch rows carry their state as a class", () => {
+  assert.deepEqual(offenders(hasLooksAtState), [], "use .event.has-state");
+  for (const selector of [
+    ".event:has(> .wstate)",
+    ".event:has(> :is(.x) .wstate)",
+    ".event:has(> :is(.x, .wstate))",
+    ".event:not(:has(> .wstate)) .y",
+    ":is(.z, .event:has(.x:not(.y) ~ .wstate)) .y",
+  ]) assert.equal(hasLooksAtState(parsed(selector)), true, selector);
+  for (const selector of [
+    ".event.has-state > .wstate",
+    ".event:has(> .wstate-note)",
+    ".event:has(.x) .wstate",
+    ".event:has(.x):not(.wstate)",
+    '.event:has([title=".wstate"])',
+  ]) assert.equal(hasLooksAtState(parsed(selector)), false, selector);
 });
 
 test("quote-note focus hides the header through the sibling-scoped selector", () => {

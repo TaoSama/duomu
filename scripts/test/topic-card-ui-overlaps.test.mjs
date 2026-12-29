@@ -26,7 +26,7 @@ test("#1 & #2: topic wash CSS clears #super-working, aligns narrow avatar, and s
   const compactCSS = readWeb("app-compact-layout.css");
   assert.match(
     topicsCSS,
-    /\.topics-on:not\(\.ptx-nowash\)\s+#super-thread:has\(>\s*:nth-last-child\(1 of :not\(\.pt-hide\)\)\[data-pt-end\]\)\s*\+\s*#super-working\s*\{[^}]*margin-top:\s*4px/,
+    /\.topics-on:not\(\.ptx-nowash\)\s+#super-working\[data-after-topic\]\s*\{[^}]*margin-top:\s*4px/,
   );
   assert.match(
     topicsCSS,
@@ -41,7 +41,7 @@ test("#3: settings sticky .set-actions keeps #auto-body bottom padding at 0 whil
   assert.doesNotMatch(taskPanelCSS, /#auto-body:has\(#leader-mode-settings\)\s*\{/);
   assert.match(taskPanelCSS, /#auto-body:has\(#leader-mode-settings\):not\(:has\(\.set-actions\)\)\s*\{/);
   assert.match(settingsCSS, /\.auto-body:has\(\.set-actions\)\s*\{\s*padding-bottom:\s*0;\s*\}/);
-  assert.match(settingsCSS, /\.auto-body:has\(\.set-actions\)\s*>\s*\.settings\s*\{[^}]*padding-bottom:\s*max\(14px,\s*env\(safe-area-inset-bottom\)\)/);
+  assert.match(settingsCSS, /\.auto-body\s*>\s*\.settings:has\(\.set-actions\)\s*\{[^}]*padding-bottom:\s*max\(14px,\s*env\(safe-area-inset-bottom\)\)/);
 });
 
 test("#4, #5, #6, #9: task dock computes popover bounds, --duomu-head-h, --update-bar-h, and landscape overlay caps", () => {

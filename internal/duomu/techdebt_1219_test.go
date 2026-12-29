@@ -208,6 +208,8 @@ func TestC17_04_DedupeReadsProjectSummaryFile(t *testing.T) {
 	// Write summary.md (the real generated path) while profile.md does not exist.
 	projA := kbDedupeProject{ID: "auto-project-alpha", Title: "Alpha", Path: "projects/auto-project-alpha/profile.md"}
 	projB := kbDedupeProject{ID: "auto-project-beta", Title: "Beta", Path: "projects/auto-project-beta/profile.md"}
+	seedKBNode(t, sp, projA.ID, kbKindProject, projA.Title)
+	seedKBNode(t, sp, projB.ID, kbKindProject, projB.Title)
 	if err := sp.kb.store.writeText(summaryPathFor(&kbObject{ID: projA.ID, Kind: kbKindProject, Path: projA.Path}), "Alpha 真实摘要内容"); err != nil {
 		t.Fatal(err)
 	}

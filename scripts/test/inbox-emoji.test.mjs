@@ -91,3 +91,45 @@ test("emoji picker toggles from its trigger and maintains state across dismissal
   assert.equal(trigger.popoverTargetElement, null);
   assert.ok(picker.removed);
 });
+
+test("emoji picker separates fixed recent section from scrollable all-emoji section and clamps within short viewport", () => {
+  let created;
+  class Picker extends EventTarget {
+    style = {};
+    offsetWidth = 294;
+    offsetHeight = 200;
+    setAttribute() {}
+    querySelector() { return null; }
+    showPopover() { this.open = true; }
+    hidePopover() { this.open = false; }
+    matches() { return this.open; }
+    remove() {}
+  }
+  const trigger = {
+    hasAttribute: (n) => n === "data-inline-emoji",
+    setAttribute() {},
+    after() {},
+    getBoundingClientRect: () => ({ left: 260, top: 280, bottom: 312 }),
+  };
+  const input = { getBoundingClientRect: () => ({ top: 250 }) };
+  const window = { duomuMarkdown: { esc: String }, addEventListener() {}, innerWidth: 390, innerHeight: 844 };
+  const document = {
+    documentElement: { style: { getPropertyValue: (k) => k === "--vh" ? "340px" : "0px" } },
+    createElement: () => (created = new Picker()),
+    addEventListener() {},
+  };
+  const ctx = vm.createContext({ window, Event, document });
+  vm.runInContext(readFileSync(new URL("../../web/inbox-emoji.js", import.meta.url), "utf8"), ctx);
+  const lark = {
+    emoji: Array.from({ length: 40 }, (_, i) => ({ key: `E${i}`, label: `表情${i}` })),
+    recent_emoji: ["E0", "E1"],
+  };
+  window.duomuInboxEmoji.click(trigger, lark, input, new Event("click", { cancelable: true }));
+  assert.match(created.innerHTML, /class="inline-emoji-grid inline-emoji-recent"/);
+  assert.match(created.innerHTML, /class="inline-emoji-all-wrap"><div class="inline-emoji-all"><div class="inline-emoji-grid">/);
+  const top = Number.parseFloat(created.style.top);
+  const maxH = Number.parseFloat(created.style.maxHeight);
+  assert.ok(top >= 8, `picker top ${top} must stay inside viewport`);
+  assert.ok(top + created.offsetHeight <= 340 - 8, `picker bottom must stay within --vh (340px)`);
+  assert.ok(maxH <= 340 - 16, `picker maxHeight ${maxH} must stay within --vh`);
+});

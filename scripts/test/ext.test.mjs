@@ -403,3 +403,36 @@ test("composer distinguishes reminder drafts and reveals AI direct send only wit
   assert.match(workbench, /data-conv-send-reply data-conv-ai-direct/);
   assert.match(workbench, /data-conv-draft-footer checked/);
 });
+
+test("an active extension alert replaces raw diagnostics even during startup without hiding login actions", () => {
+  const v = {
+    manifest: { id: "sample", name: "Sample", runtime: { command: "sample" }, contributes: { connector: { login: "qr" } } },
+    setting: { enabled: true }, proc: { state: "running", since: new Date().toISOString() },
+    status: { state: "error", error: "raw diagnostic" },
+  };
+  const page = () => ext.extPage(v, { machines: [] }, null, null, { alertReason: "连接被拒绝" });
+  assert.match(page(), /连接被拒绝/);
+  assert.doesNotMatch(page(), /raw diagnostic/);
+  v.status = { state: "ok", sync_state: "disconnected" };
+  assert.match(page(), /连接被拒绝/);
+  v.status = { state: "ok" };
+  assert.doesNotMatch(page(), /连接被拒绝/);
+  v.status = { state: "not_signed_in" };
+  assert.match(page(), /data-ext-login/);
+});
+
+test("bot runtime drops the old alert reason as soon as the bot recovers", () => {
+  vm.runInNewContext(readFileSync(new URL("../../web/lark-bot-settings.js", import.meta.url), "utf8"), ctx);
+  ctx.duomuLarkBotSettings = ctx.window.duomuLarkBotSettings;
+  const v = {
+    manifest: { id: "lark-bot", name: "Bot", contributes: { connector: { capabilities: ["multi_bot"] } } },
+    setting: { enabled: true }, proc: { state: "running" }, status: { state: "error", error: "raw diagnostic" },
+  };
+  const page = () => ext.extPage(v, { machines: [] }, null, { convs: [] }, { alertReason: "连接被拒绝" });
+  assert.match(page(), /连接被拒绝/);
+  assert.doesNotMatch(page(), /raw diagnostic/);
+  v.status = { state: "ok" };
+  assert.doesNotMatch(page(), /连接被拒绝/);
+  v.setting.enabled = false;
+  assert.doesNotMatch(page(), /连接被拒绝/);
+});

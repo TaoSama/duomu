@@ -36,6 +36,8 @@ type kbEngine struct {
 	lastErr     string
 	rev         uint64
 
+	generationFailures kbGenerationFailures
+
 	// lifeMu serializes enable/disable/retry transitions. A generation
 	// counter identifies each transition so a slow bring-up cannot publish
 	// an "on" state after a newer disable, and a draining stop cannot clear
@@ -163,7 +165,11 @@ func (sp *Super) kbStateView() (enabled bool, status, lastErr string, rev uint64
 func (sp *Super) kbViewLocked() (bool, uint64, string) {
 	if sp.s != nil && sp.s.kbPlacement != nil {
 		view := sp.s.kbPlacement.view.Load()
-		return sp.kb.currentSettings().Enabled && view.Status == kbStatusOn, view.Rev, view.Status
+		status := view.Status
+		if view.Owner.Generation.WarningSince != 0 && status == kbStatusOn {
+			status = "degraded"
+		}
+		return sp.kb.currentSettings().Enabled && view.Status == kbStatusOn, view.Rev, status
 	}
 	kb := sp.kb
 	if kb == nil {
@@ -286,6 +292,9 @@ func (e *kbEngine) bringUp(ctx context.Context) error {
 	}
 	if err := e.backfillB4B5Once(); err != nil {
 		log.Printf("knowledge-base: b4b5 backfill: %v", err)
+	}
+	if err := e.ingest.initTopicRepairBaseline(); err != nil {
+		return err
 	}
 	if err := e.repairAuditV1Once(); err != nil {
 		log.Printf("knowledge-base: audit v1 repair: %v", err)

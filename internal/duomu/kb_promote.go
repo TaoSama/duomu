@@ -43,7 +43,7 @@ func (c *kbCorrect) promoteObject(rawID, derivedKind, title string) (*kbObject, 
 		return nil, errors.New("derived kind must be one of project, topic, person")
 	}
 	store := &kbObjectStore{db: c.db}
-	raw, err := store.get(rawID)
+	raw, err := store.getVisible(rawID)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func (c *kbCorrect) promoteObject(rawID, derivedKind, title string) (*kbObject, 
 	if title == "" {
 		return nil, errors.New("promoted object requires a title")
 	}
-	id := kbSafeID(derivedKind + "-" + rawID + "-" + randomToken()[:10])
+	id := kbSafeID(derivedKind + "-" + randomToken()[:20])
 	path, err := kbDerivedObjectPath(derivedKind, id)
 	if err != nil {
 		return nil, err
@@ -74,6 +74,13 @@ func (c *kbCorrect) promoteObject(rawID, derivedKind, title string) (*kbObject, 
 		return nil, err
 	}
 	defer tx.Rollback()
+	current, err := kbVisibleObject(tx, rawID)
+	if err != nil {
+		return nil, err
+	}
+	if current.Kind != raw.Kind || current.InputHash != raw.InputHash || current.Title != raw.Title {
+		return nil, errKBGenerationIneligible
+	}
 	if err := store.upsertTx(tx, derived); err != nil {
 		return nil, err
 	}

@@ -504,6 +504,8 @@ duomuApp.register(function* (shared) {
       || (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
       || (next === "collie" || next === "auto" || next === "devices" || next === "settings" || next === "changelog" || next === "file" ? shared.scrollByRoute?.get(nextKey) : null);
     document.body.classList.toggle("view-duomu", next === "collie");
+    // An open conversation hides the tab bar only while its page is on screen.
+    shared.syncInboxChrome?.();
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
     document.body.classList.toggle("workbench-active", next === "wb");
