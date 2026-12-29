@@ -2,7 +2,10 @@ package duomu
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -35,6 +38,8 @@ func (s *Server) getRouterFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, routerFiles{Dir: dir, Files: files})
 }
 
+const maxRouterSyncBody = 100 << 20
+
 // putRouterFiles applies the hub's side of a sync here.
 func (s *Server) putRouterFiles(w http.ResponseWriter, r *http.Request) {
 	if !s.node {
@@ -42,11 +47,28 @@ func (s *Server) putRouterFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c routerChanges
-	if !decode(w, r, &c) {
+	body := http.MaxBytesReader(w, r.Body, maxRouterSyncBody)
+	var tooLarge *http.MaxBytesError
+	var err error
+	if r.ContentLength <= maxRouterSyncBody {
+		err = json.NewDecoder(body).Decode(&c)
+		if err == nil {
+			// Decode stops after one value. Count any remaining bytes before applying changes.
+			_, err = io.Copy(io.Discard, body)
+		}
+	}
+	if r.ContentLength > maxRouterSyncBody || errors.As(err, &tooLarge) {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+			"error": fmt.Sprintf("router sync request body exceeds %d MiB limit", maxRouterSyncBody>>20),
+		})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
 	s.routerFilesMu.Lock()
-	err := applyRouterChanges(nodeRouterDir(), c)
+	err = applyRouterChanges(nodeRouterDir(), c)
 	s.routerFilesMu.Unlock()
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
