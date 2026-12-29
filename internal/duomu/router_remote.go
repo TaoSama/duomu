@@ -36,20 +36,27 @@ const routerSyncEvery = 10 * time.Second
 // instead of looping back-to-back over the tunnel.
 const routerSyncMinGap = 2 * time.Second
 
-// maxRouterFile: bigger files stay where they are; the folder holds notes, not data.
+// maxRouterFile bounds inline data and generated agent instructions. Larger notes travel separately.
 const maxRouterFile = 1 << 20
 
 // routerFile is one file of the router folder, as it travels between hub and node.
 type routerFile struct {
 	Data    []byte    `json:"data,omitempty"`
+	Size    int64     `json:"size,omitempty"`
+	SHA     string    `json:"sha,omitempty"` // deferred content, verified before publication
 	Mod     time.Time `json:"mod"`
 	Replace string    `json:"replace,omitempty"` // expected old task index hash
-	Big     bool      `json:"big,omitempty"`     // over maxRouterFile: listed, not sent
+	Big     bool      `json:"big,omitempty"`     // oversized generated instructions: preserve without replacing
 }
 
 type routerFiles struct {
-	Dir   string                `json:"dir"` // the folder's absolute path on that computer
-	Files map[string]routerFile `json:"files"`
+	Protocol    int                   `json:"protocol"`
+	Receipt     string                `json:"receipt,omitempty"`
+	Applying    string                `json:"applying,omitempty"`
+	RetryDelete map[string]bool       `json:"retry_delete,omitempty"`
+	Deleted     map[string]string     `json:"deleted,omitempty"`
+	Dir         string                `json:"dir"` // the folder's absolute path on that computer
+	Files       map[string]routerFile `json:"files"`
 }
 
 type routerChanges struct {
@@ -339,10 +346,12 @@ func (sp *Super) syncRouterNow() {
 	sp.rsync.mu.Unlock()
 }
 
-// syncRouterWith does one sync; the caller holds rsync.run. A hub write that
-// lands while it runs can lose to the node's copy of the same file, which
-// only matters for a file both sides write, and none do.
+// syncRouterWith does one sync while its caller holds rsync.run. Publication
+// is conditional on the snapshots and durable receipts fence stale retries.
 func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error) {
+	if err := sp.checkRouterWritable(); err != nil {
+		return err
+	}
 	rs := &sp.rsync
 	rs.mu.Lock()
 	if rs.machine != machine {
@@ -383,7 +392,20 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 		return cerr
 	}
 	var remote routerFiles
-	if err := nodeJSON(ctx, client, "GET", "/api/router/files", nil, &remote); err != nil {
+	if err := nodeJSON(ctx, client, "GET", routerPeerURL, nil, &remote); err != nil {
+		return err
+	}
+	if err := sp.checkRouterWritable(); err != nil {
+		return err
+	}
+	if remote.Protocol != routerPeerProtocol {
+		return errRouterPeerUpgrade
+	}
+	if err := validateRouterManifest(remote.Files, remote.Deleted); err != nil {
+		return err
+	}
+	base, stalePeer, err := sp.recoverRouterPush(machine, base, remote)
+	if err != nil {
 		return err
 	}
 	rs.write.Lock()
@@ -393,60 +415,40 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	if err != nil {
 		return err
 	}
-	push, pull, planned, geminiConflictErr, geminiBigErr := planRouterSyncDetailed(local, remote.Files, base)
+	deleted, err := routerDeletionSnapshot(sp.routerDir(), local)
+	if err != nil {
+		return err
+	}
+	push, pull, planned, geminiConflictErr, geminiBigErr := planRouterSyncDetailed(local, remote.Files, base, deleted, remote.Deleted, stalePeer)
 	if geminiConflictErr != nil {
 		return geminiConflictErr
 	}
 	if geminiBigErr != nil && sp.routerNeedsGeminiRules() {
 		return geminiBigErr
 	}
+	if err := sp.preserveRouterConflicts(ctx, client, local, remote.Files, base, deleted, remote.Deleted, planned, push, pull); err != nil {
+		return err
+	}
 	if !push.empty() {
-		if err := nodeJSON(ctx, client, "POST", "/api/router/files", push, nil); err != nil {
+		if err := sp.publishRouterPush(ctx, machine, client, base, &remote, push, deleted, stalePeer); err != nil {
 			return err
 		}
 	}
-	var effectivePull routerChanges
-	var skippedAny, genChanged bool
-	if pull.empty() {
-		rs.write.Lock()
-		genChanged = rs.writeGen != snapGen
-		rs.write.Unlock()
-	} else {
-		rs.write.Lock()
-		localNow, blocked, rerr := readRouterFilePaths(sp.routerDir(), pull)
-		if rerr != nil {
-			rs.write.Unlock()
-			return rerr
-		}
-		genChanged = rs.writeGen != snapGen
-		effectivePull, skippedAny = filterStalePull(pull, local, localNow, blocked, base, planned)
-		_, pullsIndex := effectivePull.Put[routerTaskIndexPath]
-		serializeIndex := pullsIndex || taskIndexNameConflict(effectivePull.Put)
-		if serializeIndex {
-			sp.mu.Lock()
-		}
-		err = applyRouterChanges(sp.routerDir(), effectivePull)
-		if serializeIndex {
-			sp.mu.Unlock()
-		}
-		rs.write.Unlock()
-		if err != nil {
-			return err
-		}
+	if err := sp.applyRouterPull(ctx, client, pull, local, base, planned, snapGen); err != nil {
+		return err
 	}
-	if skippedAny || genChanged {
-		sp.syncRouterNow()
-	}
-	if routerChangesTouchTasks(effectivePull) {
-		sp.bumpTasksVersion()
+	if err := sp.checkRouterWritable(); err != nil {
+		return err
 	}
 	next = planned
+	if stalePeer || base == nil || !maps.Equal(base, next) || !push.empty() {
+		if err := sp.finishRouterPush(machine, next, remote.Receipt); err != nil {
+			return err
+		}
+	}
 	rs.mu.Lock()
 	rs.dir, rs.base = remote.Dir, next
 	rs.mu.Unlock()
-	if base == nil || !maps.Equal(base, next) {
-		sp.saveSyncBase(machine, next)
-	}
 	return nil
 }
 
@@ -500,17 +502,21 @@ func (sp *Super) routerNeedsGeminiRules() bool {
 	return kinds[kind] == "agy"
 }
 
-// planRouterSync is the three-way merge of the two copies against base. With
-// no base (a computer never synced with) the hub's copy is the truth: the
-// other side may hold files Duomu long since moved or removed.
+// A first contact or a missing baseline has no deletion authority.
+// Without an explicit matching tombstone, missing files are repaired.
 // It returns what to send to the node, what to apply here, and the new base.
 func planRouterSync(local, remote map[string]routerFile, base map[string]string) (push, pull routerChanges, next map[string]string) {
-	push, pull, next, _, _ = planRouterSyncDetailed(local, remote, base)
+	push, pull, next, _, _ = planRouterSyncDetailed(local, remote, base, nil, nil, false)
 	return push, pull, next
 }
 
-func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string]string) (push, pull routerChanges, next map[string]string, geminiConflictErr, geminiBigErr error) {
+func planRouterSyncDetailed(local, remote map[string]routerFile, base, localDeleted, remoteDeleted map[string]string, stalePeer bool) (push, pull routerChanges, next map[string]string, geminiConflictErr, geminiBigErr error) {
 	push.Put, pull.Put, next = map[string]routerFile{}, map[string]routerFile{}, map[string]string{}
+	if stalePeer {
+		// A different receipt can mean an offline revert, even if the node
+		// currently holds the exact bytes in our older snapshot.
+		localDeleted = nil
+	}
 	seen := map[string]bool{}
 	for _, m := range []map[string]routerFile{local, remote} {
 		for p := range m {
@@ -528,7 +534,7 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string
 	}
 	sort.Strings(geminiGroup)
 	if len(geminiGroup) > 0 {
-		geminiConflictErr, geminiBigErr = planGeminiGroupSync(geminiGroup, local, remote, base, &push, next)
+		geminiConflictErr, geminiBigErr = planGeminiGroupSync(geminiGroup, local, remote, base, localDeleted, &push, next)
 	}
 	geminiSet := make(map[string]struct{}, len(geminiGroup))
 	for _, p := range geminiGroup {
@@ -580,14 +586,16 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string
 		}
 		lh, rh := hashOf(l, lok), hashOf(r, rok)
 		b, known := base[p]
+		canDeleteLocal := known && b != "" && remoteDeleted[p] != ""
+		canDeleteRemote := known && b != "" && localDeleted[p] != ""
 		switch {
 		case lh == rh:
 		case !lok && rok && p != routerTaskIndexPath && strings.EqualFold(p, routerTaskIndexPath) &&
-			generatedTaskIndex(local[routerTaskIndexPath].Data) && (!known || rh != b):
+			generatedTaskIndex(local[routerTaskIndexPath].Data) && (stalePeer || !known || rh != b):
 			// Preserve a remote legacy spelling of the generated path.
 			pull.take(p, r, true)
 			lh = rh
-		case p == routerTaskIndexPath && generatedTaskIndex(l.Data) && rok && !generatedTaskIndex(r.Data) && (!known || rh != b):
+		case p == routerTaskIndexPath && generatedTaskIndex(l.Data) && rok && !generatedTaskIndex(r.Data) && (stalePeer || !known || rh != b):
 			// A task file from before the index was introduced takes priority.
 			pull.take(p, r, true)
 			lh = rh
@@ -606,16 +614,23 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string
 			if lok {
 				push.take(p, l, true)
 			}
-		case base == nil, known && rh == b: // only the hub changed it
-			push.take(p, l, lok)
-		case known && lh == b: // only the node changed it
-			pull.take(p, r, rok)
+		case !lok && canDeleteRemote && rh == b:
+			push.take(p, l, false)
+		case !rok && canDeleteLocal && lh == b:
+			pull.take(p, r, false)
+			lh = ""
+		case !lok:
+			pull.take(p, r, true)
 			lh = rh
-		case !rok || (lok && !l.Mod.Before(r.Mod)): // both did, or new on both: the newer (or only) copy
-			push.take(p, l, lok)
+		case !rok || !stalePeer && known && rh == b:
+			push.take(p, l, true)
+		case known && (lh == b || stalePeer && rh == b) || p == "ROUTER.md":
+			pull.take(p, r, true)
+			lh = rh
 		default:
-			pull.take(p, r, rok)
-			lh = rh
+			// Concurrent edits have no reliable clock ordering. The displaced
+			// version is persisted under its digest before publishing either side.
+			push.take(p, l, true)
 		}
 		if lh != "" {
 			next[p] = lh
@@ -650,7 +665,7 @@ func isManagedGeminiSyncPath(p string, local, remote map[string]routerFile, base
 // skew never pulls stale Gemini rules back onto the Hub. If any managed member
 // cannot be mirrored (>maxRouterFile) or a remote managed slot is occupied by
 // an unmanaged file, the entire group is refused with no partial transfer.
-func planGeminiGroupSync(paths []string, local, remote map[string]routerFile, base map[string]string, push *routerChanges, next map[string]string) (conflictErr, bigErr error) {
+func planGeminiGroupSync(paths []string, local, remote map[string]routerFile, base, deleted map[string]string, push *routerChanges, next map[string]string) (conflictErr, bigErr error) {
 	preserveBase := func() {
 		for _, p := range paths {
 			if b, ok := base[p]; ok {
@@ -674,6 +689,13 @@ func planGeminiGroupSync(paths []string, local, remote map[string]routerFile, ba
 		l, lok := local[p]
 		r, rok := remote[p]
 		lh, rh := hashOf(l, lok), hashOf(r, rok)
+		if !lok && rok && (deleted[p] == "" || base[p] != rh) {
+			// Missing managed rules alone do not authorize a deletion.
+			if b, ok := base[p]; ok {
+				next[p] = b
+			}
+			continue
+		}
 		if lh != rh {
 			push.take(p, l, lok)
 		}
@@ -764,6 +786,9 @@ func hashOf(f routerFile, ok bool) string {
 	if !ok {
 		return ""
 	}
+	if f.SHA != "" {
+		return f.SHA
+	}
 	h := sha256.Sum256(f.Data)
 	return hex.EncodeToString(h[:])
 }
@@ -853,18 +878,14 @@ func readRouterFilePaths(dir string, pull routerChanges) (map[string]routerFile,
 		if !fi.Mode().IsRegular() || strings.HasPrefix(fi.Name(), ".duomu-archive-") || strings.HasPrefix(fi.Name(), ".collie-archive-") {
 			return nil
 		}
-		if fi.Size() > maxRouterFile {
-			out[p] = routerFile{Mod: fi.ModTime(), Big: true}
-			return nil
-		}
-		b, err := os.ReadFile(full)
+		f, err := readRouterEntry(full, p, fi)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			return err
 		}
-		out[p] = routerFile{Data: b, Mod: fi.ModTime()}
+		out[p] = f
 		return nil
 	}
 	for p := range pull.Put {
@@ -901,15 +922,12 @@ func readRouterFiles(dir string) (map[string]routerFile, error) {
 		if err != nil {
 			return err
 		}
-		if fi.Size() > maxRouterFile {
-			out[filepath.ToSlash(rel)] = routerFile{Mod: fi.ModTime(), Big: true}
-			return nil
-		}
-		b, err := os.ReadFile(p)
+		key := filepath.ToSlash(rel)
+		f, err := readRouterEntry(p, key, fi)
 		if err != nil {
 			return err
 		}
-		out[filepath.ToSlash(rel)] = routerFile{Data: b, Mod: fi.ModTime()}
+		out[key] = f
 		return nil
 	})
 	return out, err
@@ -944,6 +962,10 @@ func routerChangesTouchTasks(c routerChanges) bool {
 // Gemini rule files (GEMINI.md and .agents/rules/router-part<N>.md) are staged
 // and committed as one group so a mid-update failure never leaves partial rules.
 func applyRouterChanges(dir string, c routerChanges) error {
+	return applyCheckedRouterChanges(dir, c, nil, nil)
+}
+
+func applyCheckedRouterChanges(dir string, c routerChanges, expect, stamps map[string]string) error {
 	var geminiPut []string
 	var otherPut []string
 	for p := range c.Put {
@@ -975,35 +997,12 @@ func applyRouterChanges(dir string, c routerChanges) error {
 	}
 
 	for _, p := range otherPut {
-		f := c.Put[p]
-		full, err := routerPath(dir, p)
-		if err != nil {
+		if err := publishRouterFile(dir, p, c.Put[p], expect); err != nil {
 			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			return err
-		}
-		if p == routerTaskIndexPath && generatedTaskIndex(f.Data) {
-			if err := writeGeneratedTaskIndex(full, f.Data, f.Replace); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := os.WriteFile(full, f.Data, 0o600); err != nil {
-			return err
-		}
-		if !f.Mod.IsZero() {
-			if err := os.Chtimes(full, f.Mod, f.Mod); err != nil {
-				return err
-			}
 		}
 	}
 	for _, p := range otherDel {
-		full, err := routerPath(dir, p)
-		if err != nil {
-			return err
-		}
-		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeRouterFile(dir, p, expect, stamps[p]); err != nil {
 			return err
 		}
 	}
@@ -1031,13 +1030,8 @@ func applyRouterChanges(dir string, c routerChanges) error {
 		if !ok {
 			continue
 		}
-		if err := os.WriteFile(full, f.Data, 0o600); err != nil {
+		if err := publishRouterFile(dir, p, f, map[string]string{p: f.Replace}); err != nil {
 			return err
-		}
-		if !f.Mod.IsZero() {
-			if err := os.Chtimes(full, f.Mod, f.Mod); err != nil {
-				return err
-			}
 		}
 	}
 
@@ -1064,15 +1058,15 @@ func applyRouterChanges(dir string, c routerChanges) error {
 		if !ok {
 			continue
 		}
-		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeRouterFile(dir, p, map[string]string{p: expected}, ""); err != nil {
 			return err
 		}
 	}
-	return nil
+	return flushRouterChangeDirs(dir, expect)
 }
 
 // routerFileMatchesHash reports whether full currently holds a regular file
-// within maxRouterFile whose SHA-256 equals expected.
+// whose SHA-256 equals expected.
 func routerFileMatchesHash(full, expected string) (bool, error) {
 	fi, err := os.Lstat(full)
 	if err != nil {
@@ -1081,7 +1075,7 @@ func routerFileMatchesHash(full, expected string) (bool, error) {
 		}
 		return false, err
 	}
-	if !fi.Mode().IsRegular() || fi.Size() > maxRouterFile {
+	if !fi.Mode().IsRegular() {
 		return false, nil
 	}
 	b, err := os.ReadFile(full)

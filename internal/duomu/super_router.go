@@ -515,6 +515,9 @@ func (sp *Super) writeRouterFiles() error {
 }
 
 func (sp *Super) writeRouterFilesFor(targetMachine *string) error {
+	if err := sp.checkRouterWritable(); err != nil {
+		return err
+	}
 	sp.rsync.write.Lock()
 	defer sp.rsync.write.Unlock()
 	dir := sp.routerDir()

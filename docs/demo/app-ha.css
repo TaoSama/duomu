@@ -125,6 +125,7 @@ button.update-note:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 .ha-subline .mono { overflow-wrap: anywhere; }
+.ha-router-status { white-space: normal; overflow-wrap: anywhere; }
 
 /* Inline Warm Standby Add/Edit Form */
 .ha-form {

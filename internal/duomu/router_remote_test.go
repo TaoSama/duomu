@@ -25,19 +25,18 @@ func TestPlanRouterSync(t *testing.T) {
 	t1 := t0.Add(time.Minute)
 	h := func(s string) string { return hashOf(rf(s, t0), true) }
 
-	// A computer never synced with: the hub's copy is the truth, even over a
-	// newer leftover there, and what only that computer has goes.
+	// First contact retains unique files on both sides and archives conflicts.
 	push, pull, base := planRouterSync(
 		map[string]routerFile{"ROUTER.md": rf("doc", t0), "memory/a.md": rf("hub", t0)},
 		map[string]routerFile{"memory/a.md": rf("stale", t1), "memory/tasks/x.md": rf("x", t0)},
 		nil)
-	if string(push.Put["ROUTER.md"].Data) != "doc" || string(push.Put["memory/a.md"].Data) != "hub" || len(push.Del) != 1 || push.Del[0] != "memory/tasks/x.md" {
+	if string(push.Put["ROUTER.md"].Data) != "doc" || string(push.Put["memory/a.md"].Data) != "hub" || len(push.Del) != 0 {
 		t.Fatalf("push: %+v", push)
 	}
-	if len(pull.Put) != 0 || len(pull.Del) != 0 {
+	if len(pull.Put) != 1 || string(pull.Put["memory/tasks/x.md"].Data) != "x" || len(pull.Del) != 0 {
 		t.Fatalf("pull: %+v", pull)
 	}
-	if base["memory/a.md"] != h("hub") || len(base) != 2 {
+	if base["memory/a.md"] != h("hub") || len(base) != 3 {
 		t.Fatalf("base: %v", base)
 	}
 
@@ -53,10 +52,10 @@ func TestPlanRouterSync(t *testing.T) {
 	// Collie moved a task to done/ on its computer: the hub follows, and its
 	// stale copy must not come back.
 	prev := map[string]string{"memory/tasks/x.md": h("x"), "memory/messages.md": h("m1")}
-	push, pull, base = planRouterSync(
+	push, pull, base, _, _ = planRouterSyncDetailed(
 		map[string]routerFile{"memory/tasks/x.md": rf("x", t0), "memory/messages.md": rf("m2", t1)},
 		map[string]routerFile{"memory/tasks/done/x.md": rf("x", t1), "memory/messages.md": rf("m1", t0)},
-		prev)
+		prev, nil, map[string]string{"memory/tasks/x.md": h("x")}, false)
 	if len(pull.Del) != 1 || pull.Del[0] != "memory/tasks/x.md" || string(pull.Put["memory/tasks/done/x.md"].Data) != "x" {
 		t.Fatalf("pull: %+v", pull)
 	}
@@ -67,13 +66,13 @@ func TestPlanRouterSync(t *testing.T) {
 		t.Fatalf("base: %v", base)
 	}
 
-	// Changed on both sides since the last sync: the newer one wins.
+	// Changed on both sides since the last sync: clock skew cannot determine which version to keep.
 	push, pull, _ = planRouterSync(
 		map[string]routerFile{"n.md": rf("hub", t0)},
 		map[string]routerFile{"n.md": rf("node", t1)},
 		map[string]string{"n.md": h("orig")})
-	if string(pull.Put["n.md"].Data) != "node" || len(push.Put) != 0 {
-		t.Fatalf("newer should win: push %+v pull %+v", push, pull)
+	if string(push.Put["n.md"].Data) != "hub" || len(pull.Put) != 0 {
+		t.Fatalf("unexpected choice: push %+v pull %+v", push, pull)
 	}
 }
 
@@ -124,7 +123,25 @@ func remoteRigWith(t *testing.T, wrap func(http.Handler) http.Handler) (sp *Supe
 	st := &State{Settings: Settings{RouterMachine: "mac"}}
 	sp = &Super{s: &Server{herdr: h}, db: db, dir: hub, st: st}
 	sp.setRouterOn("mac", "")
+	cleanupRouterTestSync(t, sp, ts, filepath.Join(nodeHome, "router"))
 	return sp, filepath.Join(hub, "router"), filepath.Join(nodeHome, "router")
+}
+
+// Drain the loop before cancelling its timer: a running sync can re-arm
+// the timer and create fresh watchers while the temporary home is removed.
+func cleanupRouterTestSync(t *testing.T, sp *Super, ts *httptest.Server, nodeDir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		sp.rsync.run.Lock()
+		defer sp.rsync.run.Unlock()
+		sp.rsync.mu.Lock()
+		sp.rsync.again = false
+		sp.rsync.stopTimerLocked()
+		sp.rsync.mu.Unlock()
+		ts.Close()
+		stopRouterDeletionWatch(sp.routerDir())
+		stopRouterDeletionWatch(nodeDir)
+	})
 }
 
 type rewriteHost struct{ host string }
@@ -374,13 +391,7 @@ func TestTriggerRouterSyncAgainAndConcurrency(t *testing.T) {
 	sp.rsync.machine = "mac"
 	sp.rsync.minGap = 40 * time.Millisecond
 	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
-	t.Cleanup(func() {
-		sp.rsync.mu.Lock()
-		sp.rsync.stopTimerLocked()
-		sp.rsync.mu.Unlock()
-		sp.rsync.run.Lock()
-		sp.rsync.run.Unlock()
-	})
+	cleanupRouterTestSync(t, sp, ts, nodeDir)
 	writeFile(nodeDir, "ROUTER.md", "doc")
 	writeFile(nodeDir, "memory/tasks/a.md", "# task a\n")
 
@@ -471,13 +482,7 @@ func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 	sp.rsync.machine = "mac"
 	sp.rsync.minGap = minGap
 	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
-	t.Cleanup(func() {
-		sp.rsync.mu.Lock()
-		sp.rsync.stopTimerLocked()
-		sp.rsync.mu.Unlock()
-		sp.rsync.run.Lock()
-		sp.rsync.run.Unlock()
-	})
+	cleanupRouterTestSync(t, sp, ts, nodeDir)
 
 	writeFile := func(dir, rel, body string) {
 		p := filepath.Join(dir, rel)
@@ -1233,7 +1238,6 @@ func TestRemoteSyncLegacyHelpRollingUpgradeAndConditionalFields(t *testing.T) {
 		lastBody    []byte
 		onPost      func()
 	)
-	oldNodeMode.Store(true)
 
 	var nodeDir string
 	sp, hubDir, gotNodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
@@ -1291,6 +1295,7 @@ func TestRemoteSyncLegacyHelpRollingUpgradeAndConditionalFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	oldNodeMode.Store(true)
 	// Place legacy help/cli.md on old node and replace it between GET and POST:
 	// old node must NOT delete it because Del is empty (only DelIfHash is sent).
 	write(nodeDir, "help/cli.md", legacyCLI)
@@ -1299,8 +1304,8 @@ func TestRemoteSyncLegacyHelpRollingUpgradeAndConditionalFields(t *testing.T) {
 		write(nodeDir, "help/cli.md", racedOnOldNode)
 	}
 	postCount.Store(0)
-	if err := sp.syncRouter(ctx); err != nil {
-		t.Fatal(err)
+	if err := sp.syncRouter(ctx); err != errRouterPeerUpgrade {
+		t.Fatalf("old node acknowledgement accepted: %v", err)
 	}
 	if postCount.Load() != 1 {
 		t.Fatalf("expected POST for DelIfHash-only push, got postCount=%d", postCount.Load())
@@ -1329,10 +1334,11 @@ func TestRemoteSyncLegacyHelpRollingUpgradeAndConditionalFields(t *testing.T) {
 	if postCount.Load() != 1 {
 		t.Fatalf("DelIfHash-only sync skipped POST: postCount=%d", postCount.Load())
 	}
-	var sentDelOnly routerChanges
-	if err := json.Unmarshal(lastBody, &sentDelOnly); err != nil {
+	var sentDelOnlyEnvelope routerCommit
+	if err := json.Unmarshal(lastBody, &sentDelOnlyEnvelope); err != nil {
 		t.Fatalf("unmarshal DelIfHash-only POST: %v", err)
 	}
+	sentDelOnly := sentDelOnlyEnvelope.Commit
 	if len(sentDelOnly.Put) != 0 || len(sentDelOnly.Del) != 0 || len(sentDelOnly.Replace) != 0 || len(sentDelOnly.DelIfHash) != 1 {
 		t.Fatalf("unexpected DelIfHash-only payload: %s", lastBody)
 	}
@@ -1346,8 +1352,8 @@ func TestRemoteSyncLegacyHelpRollingUpgradeAndConditionalFields(t *testing.T) {
 	write(nodeDir, "help/workers.md", legacyWorkers)
 	oldNodeMode.Store(true)
 	postCount.Store(0)
-	if err := sp.syncRouter(ctx); err != nil {
-		t.Fatal(err)
+	if err := sp.syncRouter(ctx); err != errRouterPeerUpgrade {
+		t.Fatalf("old node acknowledgement accepted: %v", err)
 	}
 	if postCount.Load() != 1 {
 		t.Fatalf("Replace-only sync against old node skipped POST: postCount=%d", postCount.Load())
@@ -1365,10 +1371,11 @@ func TestRemoteSyncLegacyHelpRollingUpgradeAndConditionalFields(t *testing.T) {
 	if postCount.Load() != 1 {
 		t.Fatalf("Replace-only sync against upgraded node skipped POST: postCount=%d", postCount.Load())
 	}
-	var sentReplaceOnly routerChanges
-	if err := json.Unmarshal(lastBody, &sentReplaceOnly); err != nil {
+	var sentReplaceOnlyEnvelope routerCommit
+	if err := json.Unmarshal(lastBody, &sentReplaceOnlyEnvelope); err != nil {
 		t.Fatalf("unmarshal Replace-only POST: %v", err)
 	}
+	sentReplaceOnly := sentReplaceOnlyEnvelope.Commit
 	if len(sentReplaceOnly.Put) != 0 || len(sentReplaceOnly.Del) != 0 || len(sentReplaceOnly.DelIfHash) != 0 || len(sentReplaceOnly.Replace) != 1 {
 		t.Fatalf("unexpected Replace-only payload: %s", lastBody)
 	}

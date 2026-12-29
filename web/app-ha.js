@@ -400,6 +400,27 @@ duomuApp.register(function* (shared) {
     return `<select id="ha-cold-select" data-pick="compact" data-title="${esc(t("ha.coldPickTitle"))}" aria-label="${esc(t("ha.coldRowTitle"))}" ${isSwitching ? "disabled" : ""}>${opts}</select>`;
   }
 
+  function renderRouterStatus(router) {
+    if (!router || typeof router.supported !== "boolean") return "";
+    const parts = ["Router"];
+    if (router.read_only) parts.push(t("ha.routerReadOnly"));
+    if (!router.supported) {
+      parts.push(t("ha.routerUnsupported"));
+    } else {
+      parts.push(router.verified ? t("ha.routerVerified") : t("ha.routerUnverified"));
+      if (router.epoch > 0 && router.seq > 0) {
+        parts.push(t("ha.routerGeneration", { epoch: router.epoch, seq: router.seq }));
+      }
+      if (Number.isInteger(router.files) && router.files >= 0) parts.push(t("ha.routerFiles", { n: router.files }));
+      parts.push(Number.isFinite(router.lag_sec) && router.lag_sec >= 0
+        ? t("ha.routerLag", { sec: router.lag_sec })
+        : t("ha.routerLagUnknown"));
+    }
+    if (router.error) parts.push(router.error);
+    const warn = router.read_only || !router.supported || !router.verified || router.error;
+    return `<div class="ha-subline ha-kv ha-router-status${warn ? " attn" : ""}">${esc(parts.join(" · "))}</div>`;
+  }
+
   function renderHaCardHTML(devResp) {
     const st = effectiveStatus(devResp);
     const warm = activeWarmOf(st);
@@ -485,6 +506,7 @@ duomuApp.register(function* (shared) {
             <div>
               <div class="meta"><b>${esc(pName)}</b><span class="tag">${esc(primaryRole)}</span></div>
               <div class="text mono">${esc(pHost)}</div>
+              ${st.mode !== "single" || warm ? renderRouterStatus(st.router) : ""}
             </div>
             <div class="ha-node-end">${primaryRight}</div>
           </li>
@@ -495,6 +517,7 @@ duomuApp.register(function* (shared) {
           <div class="pl">
             <b>${esc(t("ha.warmTitle"))}</b>
             ${warmSubline}
+            ${renderRouterStatus(warm?.router)}
           </div>
           <div class="ha-pref-val">
             <div class="ha-pick-wrap">

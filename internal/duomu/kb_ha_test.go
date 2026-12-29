@@ -18,6 +18,23 @@ func kbHASnapshot(t *testing.T, s *Server) string {
 	return path
 }
 
+func kbHAVersionedSnapshot(t *testing.T, s *Server, dir string, epoch, seq uint64) string {
+	t.Helper()
+	path := filepath.Join(dir, "kb-"+randomToken()+".snap")
+	if _, err := s.sup.db.Exec("VACUUM INTO ?", path); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := encodeHARouterTree(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := haRouterSnapshot{status: HARouterStatus{Supported: true, Verified: true, Epoch: epoch, Seq: seq, Digest: uploadDigest(tree)}, data: tree}
+	if err := snap.seal(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func kbHAInstall(t *testing.T, s *Server, src string) {
 	t.Helper()
 	if err := s.reloadFromHASnapshot(src); err != nil {
@@ -200,7 +217,7 @@ func TestKBHAStandbyRestoresSnapshotOwner(t *testing.T) {
 		if err := kbPutKV(source.db, kbPlacementKey, r); err != nil {
 			t.Fatal(err)
 		}
-		return m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, source.s), 1, seq, "verified", 1)
+		return m.commitStagedSyncSnapshot(t.Context(), dir, kbHAVersionedSnapshot(t, source.s, dir, 1, seq), 1, seq, "verified", 1)
 	}
 	if err := commit(1, pending); err != nil {
 		t.Fatal(err)
@@ -250,7 +267,7 @@ func TestKBHARejectsMissingOwnerOnFirstSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	incoming, _ := newKBTestEnv(t)
-	if err = m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, incoming.s), 1, 1, "verified", 1); err != nil || m.kbSnapshotOwner != nil {
+	if err = m.commitStagedSyncSnapshot(t.Context(), dir, kbHAVersionedSnapshot(t, incoming.s, dir, 1, 1), 1, 1, "verified", 1); err != nil || m.kbSnapshotOwner != nil {
 		t.Fatalf("disabled first snapshot: %v", err)
 	}
 	if err = m.restoreKBSnapshotOwner(); err != nil || m.kbSnapshotOwner != nil {
@@ -259,7 +276,7 @@ func TestKBHARejectsMissingOwnerOnFirstSync(t *testing.T) {
 	if err = kbPutKV(incoming.db, kbSettingsKey, kbSettings{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, incoming.s), 1, 2, "verified2", 1); err == nil || m.kbSnapshotOwner != nil {
+	if err = m.commitStagedSyncSnapshot(t.Context(), dir, kbHAVersionedSnapshot(t, incoming.s, dir, 1, 2), 1, 2, "verified2", 1); err == nil || m.kbSnapshotOwner != nil {
 		t.Fatal("accepted a snapshot without placement")
 	}
 }

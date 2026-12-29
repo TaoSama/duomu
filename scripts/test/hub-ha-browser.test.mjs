@@ -471,3 +471,28 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
   assert.match(unreachEnAfter.subline, /Synced 1s ago/, `EN unreachable subline must show synced after catchup: ${unreachEnAfter.subline}`);
   assert.equal(/Unreachable|Not synced yet/i.test(unreachEnAfter.subline), false, `EN unreachable subline must clear after catchup: ${unreachEnAfter.subline}`);
 });
+
+test("Router standby verification, lag, read-only reason, and legacy status on mobile", async (t) => {
+  const page = await open(t, { width: 390, height: 844, mobile: true }, "?ha=healthy&clean#/devices/connect");
+  const status = page.locator("#ha-warm-row .ha-router-status");
+  await page.locator("#ha-health-btn").waitFor();
+  assert.equal(await status.count(), 0);
+  const refresh = async (router) => {
+    await page.evaluate((r) => { window.__duomuDemoHA.warm_standbys[0].router = r; }, router);
+    await page.locator("#ha-health-btn").click();
+    await page.locator("#ha-health-btn:not([disabled])").waitFor();
+  };
+  await refresh({ supported: true, verified: true, epoch: 3, seq: 17, files: 2022, lag_sec: 8 });
+  assert.match(await status.textContent(), /Router.*已校验.*3\.17.*2022.*落后 8 秒/);
+  const error = "<img src=x>" + "x".repeat(120);
+  await refresh({ supported: true, verified: false, read_only: true, error, lag_sec: -1 });
+  assert.match(await status.textContent(), /只读.*未校验.*延迟未知/);
+  assert.ok((await status.textContent()).includes(error));
+  assert.equal(await status.locator("img").count(), 0);
+  assert.ok(await status.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await refresh({ supported: false });
+  assert.match(await status.textContent(), /不支持/);
+  await page.evaluate(() => globalThis.DuomuI18n.setLang("en", { persist: false }));
+  await refresh({ supported: true, verified: true, epoch: 3, seq: 18, files: 0, lag_sec: 0 });
+  assert.match(await status.textContent(), /Verified.*3\.18.*Files: 0.*Lag: 0s/);
+});

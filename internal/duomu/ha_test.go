@@ -91,6 +91,7 @@ func newTestHAHub(t *testing.T, name, masterToken string, opts HAOptions) *testH
 		curDB := ha.db
 		ha.mu.Unlock()
 		srv.stopActiveRuntime()
+		stopRouterDeletionWatch(filepath.Join(dir, "router"))
 		if curDB != nil && curDB != db {
 			_ = curDB.Close()
 		}
@@ -771,22 +772,35 @@ func TestHAConcurrentSnapshotAtomicityAndSymlinkRejection(t *testing.T) {
 	sum := sha256.Sum256(snapBytes)
 	snapSHA := hex.EncodeToString(sum[:])
 
+	if _, err := standby.ha.ReceiveSyncSnapshot(t.Context(), 1, 1, snapSHA, snapBytes); err == nil {
+		t.Fatal("accepted a database-only snapshot without a Router generation")
+	}
+
 	// 1. Concurrent ReceiveSyncSnapshot under -race: strict monotonic seq, no shared temp collisions, no leftover .tmp-* files
 	const workers = 8
 	var wg sync.WaitGroup
 	var okCount atomic.Int32
 	errCh := make(chan error, workers)
 	for i := 0; i < workers; i++ {
+		snap, _, err := primary.ha.buildVersionedDBSnapshotFile(t.Context(), "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(snap.path)
+		snap.cleanup()
+		if err != nil {
+			t.Fatal(err)
+		}
 		wg.Add(1)
-		go func(seq uint64) {
+		go func() {
 			defer wg.Done()
-			_, err := standby.ha.ReceiveSyncSnapshot(context.Background(), 1, seq, snapSHA, snapBytes)
+			_, err := standby.ha.ReceiveSyncSnapshot(context.Background(), snap.epoch, snap.seq, snap.sha256, body)
 			if err == nil {
 				okCount.Add(1)
 			} else if !strings.Contains(err.Error(), "stale snapshot sequence") {
 				errCh <- err
 			}
-		}(uint64(i + 1))
+		}()
 	}
 	wg.Wait()
 	close(errCh)
@@ -1272,7 +1286,7 @@ func TestHAConcurrentPollEditCAS(t *testing.T) {
 				http.Error(w, "stale-A-error", http.StatusServiceUnavailable)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "standby", "synced": true, "sync_lag_sec": 0})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "standby", "synced": true, "sync_lag_sec": 0, "router": HARouterStatus{Supported: true, Verified: true}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -1715,7 +1729,7 @@ func TestHAR2FailbackCrashAfterReverseInstallResumesCleanly(t *testing.T) {
 	// Simulate failback Steps 1 & 2 right up to reverse DB install, then crash BEFORE Step 3 commits "primary"!
 	ws := primary.ha.Status().WarmStandbys[0]
 	nextEpoch := primary.ha.Status().Lease.Epoch + 1
-	if err := primary.ha.callPeerJSON(context.Background(), ws, ws.URL+"/api/ha/demote", map[string]any{
+	if err := primary.ha.callPeerJSONWithClient(context.Background(), primary.ha.httpClient, ws, http.MethodPut, ws.URL+"/api/ha/demote", map[string]any{
 		"epoch":  nextEpoch,
 		"action": "failback",
 		"holder": "hub-primary",
@@ -1749,8 +1763,15 @@ func TestHAR2FailbackCrashAfterReverseInstallResumesCleanly(t *testing.T) {
 	}
 	primary.ha.mu.Unlock()
 
-	if err := primary.srv.reloadFromHASnapshot(revPath); err != nil {
-		t.Fatalf("reloadFromHASnapshot: %v", err)
+	router, err := readHARouterSnapshot(t.Context(), revPath, pulled.Epoch, pulled.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := router.loadOrigin(t.Context(), revPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := primary.srv.reloadWithRouterSnapshot(revPath, pulled.SHA256, router); err != nil {
+		t.Fatalf("reloadWithRouterSnapshot: %v", err)
 	}
 	primary.ha.mu.Lock()
 	primary.ha.cfg.Pending.Stage = "failback_installed"
@@ -1784,6 +1805,9 @@ func TestHAR2FailbackCrashAfterReverseInstallResumesCleanly(t *testing.T) {
 	// Resuming failback completes cleanly from failback_installed -> primary, preserving standby_tx!
 	if code, res := primary.doJSON(t, http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"}); code != http.StatusOK {
 		t.Fatalf("resume failback after crash = %d (%v), want 200", code, res)
+	}
+	if st := restarted.Status().Router; !st.Verified || st.ReadOnly || st.Digest != router.status.Digest {
+		t.Fatalf("restored Router generation: %+v", st)
 	}
 	if restarted.Role() != "primary" || !restarted.AcceptsBusinessWrites() {
 		t.Fatalf("resumed primary not active: role=%s accepts=%v", restarted.Role(), restarted.AcceptsBusinessWrites())
@@ -2603,6 +2627,10 @@ func TestHAR3FailbackAfterOutageAutoFailover(t *testing.T) {
 		LeaseURL:   arbiterTS.URL,
 	})
 	standby.ha.nowFn = getNow
+	const note = "router/memory/note.md"
+	const conflict = "router/memory/conflict.md"
+	writeTestFile(t, primary.dir, note, []byte("initial"))
+	writeTestFile(t, primary.dir, conflict, []byte("shared"))
 
 	if code, res := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
 		"name":   "standby-fb",
@@ -2628,6 +2656,13 @@ func TestHAR3FailbackAfterOutageAutoFailover(t *testing.T) {
 		t.Fatalf("expected standby auto-promoted to primary, got %s", standby.ha.Role())
 	}
 
+	// There was no orderly checkpoint on the old primary. Failback must
+	// use the exact manifest that the standby actually installed.
+	if err := os.Remove(filepath.Join(standby.dir, note)); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, primary.dir, conflict, []byte("offline-primary"))
+	writeTestFile(t, standby.dir, conflict, []byte("standby-edit"))
 	// Standby accepts business writes during outage takeover.
 	if code, _ := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{
 		"key": "outage_write",
@@ -2665,6 +2700,11 @@ func TestHAR3FailbackAfterOutageAutoFailover(t *testing.T) {
 	if pEpoch < 3 {
 		t.Fatalf("expected failback epoch >= 3, got %d", pEpoch)
 	}
+	if _, err := os.Stat(filepath.Join(primary.dir, note)); !os.IsNotExist(err) {
+		t.Fatalf("resurrected a deletion on failback: %v", err)
+	}
+	checkHandoverFile(t, primary.dir, conflict, []byte("standby-edit"))
+	checkHandoverFile(t, primary.dir, "router/"+routerConflictPath("memory/conflict.md", uploadDigest([]byte("offline-primary"))), []byte("offline-primary"))
 	if got := testKVGet(pDB, "outage_write"); got != "from_standby_epoch2" {
 		t.Fatalf("failback lost standby-era write: got %q, want from_standby_epoch2", got)
 	}

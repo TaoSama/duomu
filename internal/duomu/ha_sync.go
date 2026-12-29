@@ -35,9 +35,15 @@ var (
 	errHAUncertainState = errors.New("failover outcome uncertain; primary remains fenced until peer state is confirmed")
 	errHANotStandby     = errors.New("only a standby can be promoted")
 	errHANoVerifiedSnap = errors.New("standby has no verified snapshot on disk")
+	errHARouterUpgrade  = errors.New("HA peer lacks Router snapshot support; upgrade both hubs before failover")
 )
 
 const haPeerTokenHeader = "X-Duomu-HA-Token"
+
+const (
+	haRouterCapabilityHeader = "X-Duomu-HA-Router"
+	haRouterCapability       = "1"
+)
 
 func (m *haManager) peerTokenFor(ws WarmStandby) string {
 	if strings.TrimSpace(ws.PeerToken) != "" {
@@ -97,6 +103,7 @@ func (m *haManager) ProbeStandby(ctx context.Context, rawURL string) (HAProbeRes
 }
 
 type peerHealthPayload struct {
+	Router         HARouterStatus `json:"router"`
 	KB             *kbHAOwner     `json:"kb_owner,omitempty"`
 	Uploads        HAUploadStatus `json:"uploads"`
 	OK             bool           `json:"ok"`
@@ -249,6 +256,10 @@ type versionedSnapshotFile struct {
 // buildConsistentDBSnapshotFile creates an integrity-checked SQLite snapshot of
 // herd.db on disk and computes its uncompressed SHA-256 via streaming I/O.
 func (m *haManager) buildConsistentDBSnapshotFile(ctx context.Context) (string, int64, string, func(), error) {
+	return m.buildDBSnapshotFile(ctx, nil)
+}
+
+func (m *haManager) buildDBSnapshotFile(ctx context.Context, router *haRouterSnapshot) (string, int64, string, func(), error) {
 	m.mu.RLock()
 	db := m.db
 	m.mu.RUnlock()
@@ -266,6 +277,12 @@ func (m *haManager) buildConsistentDBSnapshotFile(ctx context.Context) (string, 
 	if _, err := db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); err != nil {
 		cleanup()
 		return "", 0, "", nil, fmt.Errorf("snapshot herd.db: %w", err)
+	}
+	if router != nil {
+		if err := router.seal(ctx, snapPath); err != nil {
+			cleanup()
+			return "", 0, "", nil, fmt.Errorf("seal router snapshot: %w", err)
+		}
 	}
 	if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
 		cleanup()
@@ -316,14 +333,41 @@ func verifySQLiteQuickCheck(ctx context.Context, path string) error {
 // assignment so push and pull replication share one strictly monotonic source
 // sequence per epoch. When ifNoneMatch matches an unchanged DB fingerprint for
 // the same epoch, it returns notModified=true without running VACUUM INTO.
-func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatch string, clientEpoch uint64) (versionedSnapshotFile, bool, error) {
+func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatch string, clientEpoch uint64) (_ versionedSnapshotFile, _ bool, resultErr error) {
 	m.snapshotGenMu.Lock()
 	defer m.snapshotGenMu.Unlock()
+	defer func() {
+		if resultErr != nil && ctx.Err() == nil {
+			m.mu.Lock()
+			if m.role == "primary" {
+				m.routerStatus.Verified = false
+				m.routerStatus.Error = resultErr.Error()
+			}
+			m.mu.Unlock()
+		}
+	}()
 
+	unlock := m.lockRouterSnapshot()
+	defer unlock()
+	m.mu.RLock()
+	blocked := m.role == "primary" && m.routerStatus.ReadOnly
+	m.mu.RUnlock()
+	if blocked {
+		return versionedSnapshotFile{}, false, errors.New("unverified Router installation is read-only")
+	}
+	tree, err := captureHARouterTree(ctx, m.dataDir)
+	if err != nil {
+		return versionedSnapshotFile{}, false, fmt.Errorf("capture router: %w", err)
+	}
+	digest := uploadDigest(tree)
 	fpBefore, curEpoch := m.dbChangeFingerprint()
-	if ifNoneMatch != "" && fpBefore != "" {
+	m.mu.RLock()
+	nextSeq := m.primarySyncSeq + 1
+	handoff := m.role == "fenced" && m.failover.State == "switching" || m.role == "standby" && m.cfg.LastTransition != nil && m.cfg.LastTransition.Action == "failback"
+	m.mu.RUnlock()
+	if !handoff && ifNoneMatch != "" && fpBefore != "" {
 		m.mu.RLock()
-		sameFP := m.lastSnapFP != "" && m.lastSnapFP == fpBefore
+		sameFP := m.lastSnapFP != "" && m.lastSnapFP == fpBefore && m.routerStatus.Verified && m.routerStatus.Digest == digest
 		sameEpoch := m.lastSnapEpoch == curEpoch && (clientEpoch == 0 || clientEpoch == curEpoch)
 		lastSHA := m.lastSnapSHA
 		lastSeq := m.lastSnapSeq
@@ -337,14 +381,27 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		}
 	}
 
-	snapPath, size, shaHex, cleanup, err := m.buildConsistentDBSnapshotFile(ctx)
+	router := haRouterSnapshot{data: tree, status: HARouterStatus{Supported: true, Verified: true, Epoch: curEpoch, Seq: nextSeq, Digest: digest, Files: haRouterTreeCount(tree)}}
+	snapPath, size, shaHex, cleanup, err := m.buildDBSnapshotFile(ctx, &router)
 	if err != nil {
 		return versionedSnapshotFile{}, false, err
+	}
+	if err := recordHARouterPublication(m.dataDir, tree); err != nil {
+		cleanup()
+		return versionedSnapshotFile{}, false, fmt.Errorf("record Router publication: %w", err)
 	}
 	fpAfter, epochAfter := m.dbChangeFingerprint()
 
 	m.mu.Lock()
-	m.primarySyncSeq++
+	if curEpoch != m.cfg.Lease.Epoch || nextSeq != m.primarySyncSeq+1 {
+		m.mu.Unlock()
+		cleanup()
+		return versionedSnapshotFile{}, false, errors.New("HA generation changed during router capture")
+	}
+	m.primarySyncSeq = nextSeq
+	if m.role != "standby" {
+		m.routerStatus = router.status
+	}
 	seq := m.primarySyncSeq
 	epoch := m.cfg.Lease.Epoch
 	if fpBefore != "" && fpBefore == fpAfter && epoch == curEpoch && epochAfter == curEpoch {
@@ -358,8 +415,18 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		m.lastSnapEpoch = 0
 		m.lastSnapSeq = 0
 	}
-	_ = m.saveLocalStateLocked()
+	saveErr := m.saveLocalStateLocked()
 	m.mu.Unlock()
+	if saveErr != nil {
+		cleanup()
+		return versionedSnapshotFile{}, false, saveErr
+	}
+	if handoff {
+		if err := checkpointHARouterTree(m.dataDir, tree); err != nil {
+			cleanup()
+			return versionedSnapshotFile{}, false, fmt.Errorf("checkpoint router: %w", err)
+		}
+	}
 	return versionedSnapshotFile{
 		path:    snapPath,
 		size:    size,
@@ -371,7 +438,7 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 }
 
 func (m *haManager) standbyPolicyForLocked(ws WarmStandby) (uint64, bool, int) {
-	eligible := m.cfg.ActiveWarmID != "" && m.cfg.ActiveWarmID == ws.ID && m.cfg.GraceMin > 0
+	eligible := ws.Router.Supported && m.cfg.ActiveWarmID != "" && m.cfg.ActiveWarmID == ws.ID && m.cfg.GraceMin > 0
 	grace := 0
 	if eligible {
 		grace = m.cfg.GraceMin
@@ -383,7 +450,7 @@ func (m *haManager) standbyPolicyForRequest(standbyURL, standbyName string) (uin
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	active := m.activeWarmLocked()
-	if active == nil || m.cfg.GraceMin <= 0 {
+	if active == nil || !active.Router.Supported || m.cfg.GraceMin <= 0 {
 		return m.policyVersion, false, 0
 	}
 	matched := false
@@ -468,11 +535,7 @@ func (m *haManager) pushPolicyToStandbys(ctx context.Context) error {
 
 	for _, t := range targets {
 		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		pushErr := m.callPeerJSON(pctx, t.ws, t.ws.URL+"/api/ha/policy", map[string]any{
-			"policy_version": t.ver,
-			"auto_eligible":  t.eligible,
-			"grace_min":      t.grace,
-		})
+		pushErr := m.sendStandbyPolicy(pctx, t.ws, t.ver, t.eligible, t.grace)
 		cancel()
 
 		m.mu.Lock()
@@ -555,7 +618,7 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 			body = rawFile
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, standby.URL+"/api/ha/sync/push", body)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, standby.URL+"/api/ha/sync/push", body)
 		if err != nil {
 			if pr != nil {
 				_ = pr.Close()
@@ -597,6 +660,9 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 		defer resp.Body.Close()
 		acceptEnc = resp.Header.Get("Accept-Encoding")
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode == http.StatusMethodNotAllowed {
+			return elapsed, resp.StatusCode, acceptEnc, "", errHARouterUpgrade
+		}
 		if resp.StatusCode != http.StatusOK {
 			var eb struct{ Error string }
 			_ = json.Unmarshal(respBody, &eb)
@@ -660,6 +726,7 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 		return pulledSnapshotFile{}, err
 	}
 	req.Header.Set(haPeerTokenHeader, peerTok)
+	req.Header.Set(haRouterCapabilityHeader, haRouterCapability)
 	req.Header.Set("Accept-Encoding", "gzip")
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", `"`+ifNoneMatch+`"`)
@@ -679,6 +746,9 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 	}
 	defer resp.Body.Close()
 
+	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotModified) && resp.Header.Get(haRouterCapabilityHeader) != haRouterCapability {
+		return pulledSnapshotFile{}, errHARouterUpgrade
+	}
 	ep, _ := strconv.ParseUint(resp.Header.Get("X-Duomu-HA-Epoch"), 10, 64)
 	seq, _ := strconv.ParseUint(resp.Header.Get("X-Duomu-HA-Seq"), 10, 64)
 	wantSHA := strings.TrimSpace(resp.Header.Get("X-Duomu-HA-SHA256"))
@@ -1011,11 +1081,24 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	m.syncCommitMu.Lock()
 	defer m.syncCommitMu.Unlock()
 
+	router, err := m.stageRouterSnapshot(ctx, tmpPath, epoch, seq)
+	if err != nil {
+		return fmt.Errorf("stage Router generation: %w", err)
+	}
 	finalPath := filepath.Join(standbyDir, "herd.db.snap")
 	if fi, err := os.Lstat(finalPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return errors.New("refusing symlink snapshot destination")
 	}
 
+	// Keep commit serialization but release the HA state lock before disk cleanup.
+	var prune bool
+	defer func() {
+		if prune {
+			if err := pruneHARouterReplicas(standbyDir, router.Digest); err != nil {
+				log.Printf("ha: prune router replicas: %v", err)
+			}
+		}
+	}()
 	// Re-verify lease role, epoch, and strict monotonic sequence right at commit time.
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1041,6 +1124,7 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 
 	m.standbySyncAt = m.now()
 	m.standbySyncBytes = sizeBytes
+	m.routerStatus = router
 	m.kbSnapshotOwner = snapshotOwner
 	m.standbySnapPath = finalPath
 	m.standbySnapSHA = gotHex
@@ -1062,6 +1146,7 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	if err := m.saveConfigLocked(); err != nil {
 		return fmt.Errorf("persist standby snapshot metadata: %w", err)
 	}
+	prune = router.Verified
 	return nil
 }
 
@@ -1145,11 +1230,16 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	if expectedSnapSHA != "" && !strings.EqualFold(snapSHA, strings.TrimSpace(expectedSnapSHA)) {
 		return HALease{}, fmt.Errorf("%w: have %s want %s", errHASnapMismatch, snapSHA, expectedSnapSHA)
 	}
-	if expectedSnapSeq > 0 && snapSeq < expectedSnapSeq {
-		return HALease{}, fmt.Errorf("%w: have seq %d want >= %d", errHASnapMismatch, snapSeq, expectedSnapSeq)
+	if expectedSnapSeq > 0 && snapSeq != expectedSnapSeq {
+		return HALease{}, fmt.Errorf("%w: have seq %d want %d", errHASnapMismatch, snapSeq, expectedSnapSeq)
 	}
 	if _, ok := m.verifyLocalStandbySnapshot(context.Background(), snapPath, snapSHA, true); !ok {
 		return HALease{}, fmt.Errorf("%w: local standby snapshot failed on-disk digest check", errHASnapMismatch)
+	}
+	router, err := m.checkedRouterSnapshot(context.Background(), snapPath, snapEpoch, snapSeq)
+	if err != nil {
+		m.rejectRouterSnapshot(err)
+		return HALease{}, err
 	}
 	if strings.TrimSpace(m.opts.LeaseURL) != "" {
 		if err := m.lockLeaseOp(context.Background()); err != nil {
@@ -1188,7 +1278,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 		return HALease{}, errHANoVerifiedSnap
 	}
 	if m.srv != nil {
-		if err := m.srv.reloadFromHASnapshotWithSHA(snapPath, snapSHA); err != nil {
+		if err := m.srv.reloadWithRouterSnapshot(snapPath, snapSHA, router); err != nil {
 			if !promotedDeadline.IsZero() {
 				_ = m.releaseArbiterLease(context.Background(), epoch)
 			}
@@ -1205,6 +1295,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	m.cancelActiveStandbyPullLocked()
 	m.primaryDownSince = time.Time{}
 	m.role = "primary"
+	m.routerStatus = router.status
 	m.kbSnapshotOwner, m.kbPeerOwner, m.kbPeerID = nil, nil, ""
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
@@ -1279,6 +1370,9 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	prevEpoch := m.cfg.Lease.Epoch
 	m.mu.Unlock()
 
+	if err := m.syncRouterBeforeFence(context.Background()); err != nil {
+		return HALease{}, err
+	}
 	// Drain in-flight HTTP writes & node attachments, flip role to standby, and
 	// disconnect all remote tunnels INSIDE haWriteMu.Lock() so no concurrent
 	// nodeConnect can attach after DisconnectAllRemotes().
@@ -1310,6 +1404,7 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	m.standbySnapSHA = ""
 	m.standbySnapEpoch = 0
 	m.standbySyncSeq = 0
+	m.routerStatus = HARouterStatus{Supported: true, LagSec: -1}
 	m.verifiedSnap = verifiedSnapStamp{}
 	m.cfg.Lease = HALease{
 		Epoch:     epoch,
@@ -1395,22 +1490,30 @@ func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok st
 
 	// After the user confirms saving/enabling, verify peer HA auth & push an initial snapshot.
 	if enable && ws.Reachable {
-		if pushMS, _, _, _, pushErr := m.pushSnapshotToStandby(ctx, ws, epoch); pushErr == nil {
+		pushMS, _, _, _, pushErr := m.pushSnapshotToStandby(ctx, ws, epoch)
+		if errors.Is(pushErr, errHARouterUpgrade) {
+			return WarmStandby{}, pushErr
+		}
+		ph, lat, herr := m.queryConfirmedPeerHealth(ctx, ws)
+		if herr != nil {
+			return WarmStandby{}, fmt.Errorf("standby peer authentication/sync failed: %w", errors.Join(pushErr, herr))
+		}
+		if !ph.Router.Supported {
+			return WarmStandby{}, errHARouterUpgrade
+		}
+		ws.Router = ph.Router
+		if pushErr == nil {
 			ws.Synced = true
 			ws.LatencyMS = pushMS
 			ws.SyncLagSec = 0
 			ws.LastSyncAt = now
 			ws.LastError = ""
 		} else {
-			// If peer HA token matches health, record real lag; otherwise surface auth/sync error.
-			if ph, lat, herr := m.queryConfirmedPeerHealth(ctx, ws); herr == nil {
-				ws.LatencyMS = lat
-				ws.Synced = ph.Synced
-				ws.SyncLagSec = ph.SyncLagSec
-				ws.LastSyncAt = ph.LastSyncAt
-			} else {
-				return WarmStandby{}, fmt.Errorf("standby peer authentication/sync failed: %w", pushErr)
-			}
+			ws.LatencyMS = lat
+			ws.Synced = ph.Synced
+			ws.SyncLagSec = ph.SyncLagSec
+			ws.LastSyncAt = ph.LastSyncAt
+			ws.LastError = pushErr.Error()
 		}
 	}
 
@@ -1499,7 +1602,9 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 		updated.LastSyncAt = time.Time{}
 		updated.LastProbeAt = m.now()
 		updated.LastError = ""
+		updated.Router = HARouterStatus{}
 		if ph, lat, herr := m.queryConfirmedPeerHealth(ctx, updated); herr == nil {
+			updated.Router = ph.Router
 			updated.LatencyMS = lat
 			updated.Synced = ph.Synced
 			updated.SyncLagSec = ph.SyncLagSec
@@ -1522,6 +1627,10 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 	if m.isLeaseHeldByStandbyLocked() && m.cfg.ActiveWarmID == id {
 		m.mu.Unlock()
 		return WarmStandby{}, errHALeaseLocked
+	}
+	if m.cfg.ActiveWarmID == id && urlChanged && !updated.Router.Supported {
+		m.mu.Unlock()
+		return WarmStandby{}, errHARouterUpgrade
 	}
 	m.cfg.WarmStandbys[idx] = updated
 	m.configVersion++
@@ -1571,11 +1680,7 @@ func (m *haManager) DeleteWarmStandby(id string) error {
 		err = m.confirmArbiterPolicy(context.Background(), pVer)
 		// Explicitly revoke auto-failover eligibility on the removed standby.
 		pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		peerErr := m.callPeerJSON(pctx, removed, removed.URL+"/api/ha/policy", map[string]any{
-			"policy_version": pVer,
-			"auto_eligible":  false,
-			"grace_min":      0,
-		})
+		peerErr := m.sendStandbyPolicy(pctx, removed, pVer, false, 0)
 		cancel()
 		if peerErr != nil {
 			log.Printf("ha: removed standby policy push failed: %v", peerErr)
@@ -1625,6 +1730,13 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string) error {
 	if pushErr != nil {
 		return fmt.Errorf("standby sync failed: %w", pushErr)
 	}
+	ph, _, err := m.queryConfirmedPeerHealth(ctx, target)
+	if err != nil {
+		return err
+	}
+	if !ph.Router.Supported {
+		return errHARouterUpgrade
+	}
 
 	m.mu.Lock()
 	if m.isLeaseHeldByStandbyLocked() {
@@ -1644,6 +1756,7 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string) error {
 	m.cfg.WarmStandbys[idx].Reachable = true
 	m.cfg.WarmStandbys[idx].Synced = true
 	m.cfg.WarmStandbys[idx].LatencyMS = pushMS
+	m.cfg.WarmStandbys[idx].Router = ph.Router
 	m.cfg.WarmStandbys[idx].SyncLagSec = 0
 	m.cfg.WarmStandbys[idx].LastProbeAt = now
 	m.cfg.WarmStandbys[idx].LastSyncAt = now
@@ -1713,11 +1826,15 @@ func (m *haManager) HealthCheck(ctx context.Context) (HAStatusResponse, error) {
 	synced := ph.Synced
 	lagSec := ph.SyncLagSec
 	syncAt := ph.LastSyncAt
-	needCatchup := !onStandby && (!synced || !standby.Synced || standby.SyncLagSec > haLagThresholdSec || lagSec < 0 || lagSec > haLagThresholdSec || !standby.Reachable)
+	needCatchup := !onStandby && ph.Router.Supported && (!ph.Router.Verified || !synced || !standby.Synced || standby.SyncLagSec > haLagThresholdSec || lagSec < 0 || lagSec > haLagThresholdSec || !standby.Reachable)
 	if needCatchup {
 		pushMS, _, _, _, pushErr := m.pushSnapshotToStandby(ctx, standby, epoch)
 		if pushErr != nil {
 			return m.Status(), fmt.Errorf("catchup sync failed: %w", pushErr)
+		}
+		ph, _, probeErr = m.queryConfirmedPeerHealth(ctx, standby)
+		if probeErr != nil {
+			return m.Status(), probeErr
 		}
 		latMS = pushMS
 		synced = true
@@ -1730,6 +1847,7 @@ func (m *haManager) HealthCheck(ctx context.Context) (HAStatusResponse, error) {
 		if idx := m.findWarmLocked(standby.ID); idx >= 0 && m.cfg.WarmStandbys[idx].URL == standby.URL {
 			m.cfg.WarmStandbys[idx].Reachable = true
 			m.cfg.WarmStandbys[idx].Synced = synced
+			m.recordRouterHealthLocked(&m.cfg.WarmStandbys[idx], ph.Router)
 			if needCatchup {
 				m.kbPeerOwner = nil
 			} else {
@@ -1740,14 +1858,34 @@ func (m *haManager) HealthCheck(ctx context.Context) (HAStatusResponse, error) {
 			m.cfg.WarmStandbys[idx].LastSyncAt = syncAt
 			m.cfg.WarmStandbys[idx].LastProbeAt = now
 			m.cfg.WarmStandbys[idx].LastError = ""
-			_ = m.saveConfigLocked()
+			if err := m.saveConfigLocked(); err != nil {
+				m.mu.Unlock()
+				return m.Status(), err
+			}
 		}
 		if !onStandby && m.failover.State == "lagging" && synced && lagSec >= 0 && lagSec <= haLagThresholdSec {
 			m.failover.State = "idle"
 		}
 	}
 	m.mu.Unlock()
+	if !ph.Router.Supported {
+		return m.Status(), errHARouterUpgrade
+	}
 	return m.Status(), nil
+}
+
+// A capability change affects the arbiter policy as well as the standby.
+// Queue both through the existing policy retry loop.
+func (m *haManager) recordRouterHealthLocked(ws *WarmStandby, status HARouterStatus) bool {
+	changed := ws.Router.Supported != status.Supported
+	ws.Router = status
+	if changed && m.cfg.ActiveWarmID == ws.ID {
+		m.configVersion++
+		m.bumpPolicyLocked()
+		ws.PolicySyncPending = true
+		return true
+	}
+	return false
 }
 
 // TriggerFailover executes a persistent, idempotent, split-brain-safe failover:
@@ -1807,6 +1945,9 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			pctx, pcancel := context.WithTimeout(ctx, 4*time.Second)
 			ph, _, phErr := m.queryConfirmedPeerHealth(pctx, standbyPre)
 			pcancel()
+			if phErr == nil && !ph.Router.Supported {
+				return m.Status(), errHARouterUpgrade
+			}
 			if phErr == nil && ph.Epoch > authoritativeEpoch {
 				authoritativeEpoch = ph.Epoch
 			}
@@ -1866,6 +2007,10 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 
 	var nextEpoch uint64
 	if action == "drill" || action == "promote" {
+		if !standby.Router.Supported {
+			m.mu.Unlock()
+			return m.Status(), errHARouterUpgrade
+		}
 		if onStandby && (pending == nil || pending.Action != action) {
 			m.mu.Unlock()
 			return m.Status(), errors.New("already running on standby")
@@ -1946,6 +2091,9 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 
 	// ───────────────────────────── DRILL / PROMOTE (primary -> standby)
 	if action == "drill" || action == "promote" {
+		if err := m.syncRouterBeforeFence(ctx); err != nil {
+			return m.Status(), err
+		}
 		// Step 1: Acquire haWriteMu.Lock(), flip role to fenced + persist local
 		// journal, and disconnect remote node tunnels INSIDE haWriteMu.Lock() so
 		// no concurrent nodeConnect can attach after DisconnectAllRemotes().
@@ -2081,7 +2229,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			promotePayload["expected_snap_sha"] = finalSHA
 			promotePayload["expected_snap_seq"] = finalSeq
 		}
-		promoteErr := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, standby.URL+"/api/ha/promote", promotePayload)
+		promoteErr := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/promote", promotePayload)
 		if promoteErr != nil {
 			// Response lost or error: reconcile by checking standby health. NEVER un-fence primary blindly!
 			ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
@@ -2114,6 +2262,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		waitStep()
 		reconnected, total := 0, 0
 		if ph, lat, herr := m.queryConfirmedPeerHealth(ctx, standby); herr == nil {
+			standby.Router = ph.Router
 			reconnected = ph.ConnectedNodes
 			total = ph.TotalNodes
 			if pushMS == 0 {
@@ -2145,6 +2294,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			CommittedAt: doneAt,
 		}
 		if idx := m.findWarmLocked(standby.ID); idx >= 0 {
+			m.cfg.WarmStandbys[idx].Router = standby.Router
 			m.cfg.WarmStandbys[idx].Reachable = true
 			m.cfg.WarmStandbys[idx].Synced = true
 			if pushMS > 0 {
@@ -2179,6 +2329,19 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 	}
 	needDemote := resumeStage != "failback_sync_pending" && resumeStage != "failback_installing" && resumeStage != "failback_installed"
 	needReverseSync := resumeStage != "failback_installed"
+	if !needReverseSync {
+		// The process may have stopped after installing both trees, before
+		// reclaiming the lease. Do not trust the journal alone on resume.
+		var installed HARouterStatus
+		if err := m.restoreActiveRouter(&installed, true); err != nil {
+			m.rejectRouterSnapshot(err)
+			needReverseSync = true
+		} else {
+			m.mu.Lock()
+			m.routerStatus = installed
+			m.mu.Unlock()
+		}
+	}
 
 	if needDemote {
 		m.mu.Lock()
@@ -2198,7 +2361,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		m.mu.Unlock()
 
 		// Step 1: Demote & freeze standby so standby stops accepting writes and drains in-flight requests.
-		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, standby.URL+"/api/ha/demote", map[string]any{
+		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/demote", map[string]any{
 			"epoch":  nextEpoch,
 			"action": "failback",
 			"holder": pName,
@@ -2265,6 +2428,17 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		}
 		revPath := pulled.FilePath
 		defer os.Remove(revPath)
+		router, routerErr := readHARouterSnapshot(ctx, revPath, pulled.Epoch, pulled.Seq)
+		if routerErr == nil {
+			routerErr = router.loadOrigin(ctx, revPath)
+		}
+		if routerErr != nil || pulled.Epoch != nextEpoch {
+			if routerErr == nil {
+				routerErr = fmt.Errorf("reverse router epoch %d, want %d", pulled.Epoch, nextEpoch)
+			}
+			m.rejectRouterSnapshot(routerErr)
+			return m.Status(), routerErr
+		}
 
 		if err := m.pullUploads(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
 			m.mu.Lock()
@@ -2284,7 +2458,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		m.mu.Unlock()
 
 		if m.srv != nil {
-			if err := m.srv.reloadFromHASnapshotWithSHA(revPath, pulled.SHA256); err != nil {
+			if err := m.srv.reloadWithRouterSnapshot(revPath, pulled.SHA256, router); err != nil {
 				m.mu.Lock()
 				m.role = "fenced"
 				m.cfg.PersistedRole = "fenced"
@@ -2302,6 +2476,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		// Immediately persist failback_installed into local HA journal so a crash
 		// before Step 3 resumes cleanly without reverting to standby!
 		m.mu.Lock()
+		m.routerStatus = router.status
 		m.cfg.Pending.Stage = "failback_installed"
 		if err := m.saveLocalStateLocked(); err != nil {
 			m.mu.Unlock()
@@ -2407,16 +2582,25 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 	return m.Status(), nil
 }
 
-func (m *haManager) callPeerJSON(ctx context.Context, ws WarmStandby, endpoint string, payload any) error {
-	return m.callPeerJSONWithClient(ctx, m.httpClient, ws, endpoint, payload)
+func (m *haManager) sendStandbyPolicy(ctx context.Context, ws WarmStandby, version uint64, eligible bool, grace int) error {
+	method := http.MethodPut
+	if !eligible {
+		// A legacy standby must still receive revocations during a rolling upgrade.
+		method = http.MethodPost
+	}
+	return m.callPeerJSONWithClient(ctx, m.httpClient, ws, method, ws.URL+"/api/ha/policy", map[string]any{
+		"policy_version": version,
+		"auto_eligible":  eligible,
+		"grace_min":      grace,
+	})
 }
 
-func (m *haManager) callPeerJSONWithClient(ctx context.Context, client *http.Client, ws WarmStandby, endpoint string, payload any) error {
+func (m *haManager) callPeerJSONWithClient(ctx context.Context, client *http.Client, ws WarmStandby, method, endpoint string, payload any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
@@ -2741,6 +2925,11 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 	if err == nil && ph.OK {
 		m.kbPeerOwner, m.kbPeerID = ph.KB, target.ID
 		m.cfg.WarmStandbys[idx].Uploads = ph.Uploads
+		if m.recordRouterHealthLocked(&m.cfg.WarmStandbys[idx], ph.Router) {
+			if err := m.saveLocalStateLocked(); err != nil {
+				log.Printf("ha: persist peer capability change: %v", err)
+			}
+		}
 		m.cfg.WarmStandbys[idx].Synced = ph.Synced
 		m.cfg.WarmStandbys[idx].SyncLagSec = ph.SyncLagSec
 		if !ph.LastSyncAt.IsZero() {
@@ -3186,6 +3375,7 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	snapSHA := m.standbySnapSHA
 	snapPath := m.standbySnapPath
 	snapEpoch := m.standbySnapEpoch
+	snapSeq := m.standbySyncSeq
 	m.mu.RUnlock()
 
 	if role != "standby" {
@@ -3205,16 +3395,25 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	)
 	if snapSHA != "" && snapPath != "" && snapEpoch == curEpoch {
 		if st, ok := m.verifyLocalStandbySnapshot(ctx, snapPath, snapSHA, false); ok {
-			ifNoneMatch = snapSHA
-			haveEpoch = snapEpoch
-			preStamp = st
+			if _, err := m.checkedRouterSnapshot(ctx, snapPath, snapEpoch, snapSeq); err == nil {
+				ifNoneMatch = snapSHA
+				haveEpoch = snapEpoch
+				preStamp = st
+			} else {
+				m.mu.Lock()
+				if m.role == "standby" && m.standbySnapSHA == snapSHA && ctx.Err() == nil {
+					m.routerStatus = HARouterStatus{Supported: true, ReadOnly: true, Error: err.Error()}
+				}
+				m.mu.Unlock()
+			}
 		} else {
 			// Local snapshot missing, tampered, or symlinked: drop verified
 			// state so /api/ha/health does not claim synced while repair runs.
 			m.mu.Lock()
-			if m.standbySnapPath == snapPath && m.standbySnapSHA == snapSHA {
+			if m.role == "standby" && m.standbySnapPath == snapPath && m.standbySnapSHA == snapSHA && ctx.Err() == nil {
 				m.verifiedSnap = verifiedSnapStamp{}
 				m.standbySnapSHA = ""
+				m.routerStatus = HARouterStatus{Supported: true, ReadOnly: true, Error: "standby snapshot failed verification"}
 				m.standbySyncAt = time.Time{}
 				_ = m.saveLocalStateLocked()
 			}
@@ -3244,22 +3443,27 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	}
 
 	if pulled.HasPolicy {
-		_ = m.ApplyStandbyPolicy(pulled.PolicyVer, pulled.AutoEligible, pulled.GraceMin)
+		if err := m.ApplyStandbyPolicy(pulled.PolicyVer, pulled.AutoEligible, pulled.GraceMin); err != nil {
+			log.Printf("ha standby: persist pulled policy: %v", err)
+		}
 	}
 	if pulled.NotModified {
 		if !pulled.Fenced {
 			// Re-verify the exact same on-disk snapshot generation before refreshing lastSync.
 			curStamp, statErr := statLocalRegularFile(snapPath)
+			replica, replicaErr := m.checkedRouterSnapshot(ctx, snapPath, haveEpoch, snapSeq)
 			m.mu.Lock()
-			if statErr == nil && curStamp == preStamp &&
+			if replicaErr == nil && statErr == nil && curStamp == preStamp &&
 				m.role == "standby" && m.standbySnapPath == snapPath &&
 				m.standbySnapSHA == ifNoneMatch && m.standbySnapEpoch == haveEpoch &&
 				ifNoneMatch != "" &&
 				(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
+				m.routerStatus = replica.status
 				m.standbySyncAt = m.now()
 				_ = m.saveLocalStateLocked()
-			} else if m.standbySnapPath == snapPath {
+			} else if m.role == "standby" && m.standbySnapSHA == ifNoneMatch && ctx.Err() == nil {
 				m.verifiedSnap = verifiedSnapStamp{}
+				m.routerStatus = HARouterStatus{Supported: true, ReadOnly: true, Error: "standby generation changed during verification"}
 			}
 			m.mu.Unlock()
 		}
