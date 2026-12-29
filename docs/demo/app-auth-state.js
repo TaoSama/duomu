@@ -202,11 +202,15 @@ duomuApp.register(function* (shared) {
     shared.forgetAllThreads?.();
     await (0, shared.dropSnap)(true);
     try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
+      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.draft-pending.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
     } catch (err) { console.warn("clearing draft text:", err); }
     shared.store.del("share-targets");
     shared.store.del("share-recent");
-    await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
+    const nextEpoch = await shared.draftStorage.clear().catch((err) => { console.warn("clearing local shares and drafts:", err); return null; });
+    try {
+      if (typeof nextEpoch === "number") localStorage.setItem("duomu.draft-epoch", String(nextEpoch));
+      else localStorage.removeItem("duomu.draft-epoch");
+    } catch {}
     (0, shared.notifyDraftChange)(null);
     location.reload();
   });

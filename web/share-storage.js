@@ -275,11 +275,19 @@
       pastes: [...pastes.values()],
     };
   }
-  function writeDraft(key, session, before, next, filesChanged, legacy = false) {
+  function writeDraft(key, session, before, next, filesChanged, legacy = false, patchId = "") {
     return inSession(DRAFT_STORES, session, (store, finish) => {
       const drafts = store("draftFiles"), index = store("draftIndex"), parts = store("draftParts");
       readDraft(store, key, (previous) => {
         const current = previous || emptyDraft();
+        const applied = Array.isArray(current.patches) ? current.patches : [];
+        if (patchId && applied.includes(patchId)) {
+          const { files = [], pastes = [], ...body } = current;
+          const has = hasDraft(current);
+          const meta = has ? draftMeta({ ...current, files, pastes, key, at: current.at || Date.now() }) : null;
+          finish({ ...body, files, pastes, meta });
+          return;
+        }
         const draft = legacy && current.text ? current : patchDraft(current, before, next, filesChanged);
         const has = hasDraft(draft);
         const { files, pastes = [], ...body } = draft;
@@ -293,8 +301,9 @@
         }
         const at = Date.now();
         const meta = has ? draftMeta({ ...draft, key, at }) : null;
+        const nextPatches = patchId ? [...applied, patchId].slice(-16) : applied;
         if (has) {
-          drafts.put({ ...body, key, at, files: [], pastes: [], parts: storedParts }, key);
+          drafts.put({ ...body, key, at, files: [], pastes: [], parts: storedParts, ...(nextPatches.length ? { patches: nextPatches } : {}) }, key);
           index.put(meta, key);
         } else {
           drafts.delete(key);
@@ -304,11 +313,13 @@
       });
     });
   }
-  const clear = () => transaction(["shares", ...DRAFT_STORES, "composeSession"], "readwrite", (store) => {
+  const clear = () => transaction(["shares", ...DRAFT_STORES, "composeSession"], "readwrite", (store, finish) => {
     const session = store("composeSession");
     onResult(session.get("epoch"), (value) => {
+      const next = (value || 0) + 1;
       for (const name of ["shares", ...DRAFT_STORES]) store(name).clear();
-      session.put((value || 0) + 1, "epoch");
+      session.put(next, "epoch");
+      finish(next);
     });
   });
 

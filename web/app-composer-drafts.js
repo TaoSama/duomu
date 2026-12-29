@@ -99,7 +99,23 @@ duomuApp.register(function* (shared) {
   const draftStorage = duomuShareStorage;
   // Only the submit's restore wait is bounded; logout cleanup and draft writes keep their own lifetime.
   const DRAFT_RESTORE_WAIT = 5000, DRAFT_SAVE_DELAY = 250, DRAFT_SAVE_MAX_DELAY = 1000;
-  const openDraftSession = () => draftStorage.epoch().catch((err) => { console.warn("opening local drafts:", err); return null; });
+  const DRAFT_PENDING_PREFIX = "duomu.draft-pending.", DRAFT_EPOCH_KEY = "duomu.draft-epoch";
+  const draftTabID = draftStorage.newID();
+  const hasWebStorage = () => typeof localStorage === "object" && localStorage !== null &&
+    typeof localStorage.getItem === "function" && typeof localStorage.setItem === "function" && typeof localStorage.removeItem === "function";
+  const currentPrincipal = () => (typeof shared.sessionPrincipal === "string" ? shared.sessionPrincipal : "");
+  let draftEpoch = null, draftEpochSeq = 0;
+  const openDraftSession = () => {
+    const seq = ++draftEpochSeq;
+    draftEpoch = null;
+    return draftStorage.epoch().then((value) => {
+      if (seq === draftEpochSeq && !draftsSignedOut) {
+        draftEpoch = value;
+        if (hasWebStorage()) { try { localStorage.setItem(DRAFT_EPOCH_KEY, String(value)); } catch {} }
+      }
+      return value;
+    }).catch((err) => { console.warn("opening local drafts:", err); return null; });
+  };
   let draftSession = openDraftSession(), draftsSignedOut = false, signOutVersion = 0;
   const retryDraftSession = async (sessionPromise) => {
     const session = await sessionPromise;
@@ -107,6 +123,111 @@ duomuApp.register(function* (shared) {
     if (draftSession === sessionPromise) draftSession = openDraftSession();
     return draftSession;
   };
+  const currentDraftEpoch = () => {
+    if (draftEpoch != null) return draftEpoch;
+    if (hasWebStorage()) {
+      try {
+        const raw = localStorage.getItem(DRAFT_EPOCH_KEY);
+        if (raw != null && /^\d+$/.test(raw)) return Number(raw);
+      } catch {}
+    }
+    return 0;
+  };
+  const stagedDraftKey = (key) => `${DRAFT_PENDING_PREFIX}${draftTabID}:${key}`;
+  const clearStagedDraft = (key) => {
+    if (!hasWebStorage()) return;
+    try { localStorage.removeItem(stagedDraftKey(key)); } catch {}
+  };
+  const clearOwnStagedDrafts = () => {
+    if (!hasWebStorage()) return;
+    const prefix = `${DRAFT_PENDING_PREFIX}${draftTabID}:`;
+    try {
+      for (const name of Object.keys(localStorage)) {
+        if (name.startsWith(prefix)) localStorage.removeItem(name);
+      }
+    } catch {}
+  };
+  const writeStagedDraft = (key, payload) => {
+    if (!hasWebStorage()) return;
+    try { localStorage.setItem(stagedDraftKey(key), JSON.stringify(payload)); } catch (err) { console.warn("staging draft:", err); }
+  };
+  let pendingDrain = Promise.resolve();
+  function drainPendingDrafts(onlyKey = null) {
+    if (!hasWebStorage() || draftsSignedOut) return Promise.resolve();
+    const run = pendingDrain.then(async () => {
+      if (draftsSignedOut) return;
+      const items = [];
+      try {
+        for (const name of Object.keys(localStorage)) {
+          if (!name.startsWith(DRAFT_PENDING_PREFIX)) continue;
+          const raw = localStorage.getItem(name);
+          if (!raw) { localStorage.removeItem(name); continue; }
+          let entry;
+          try { entry = JSON.parse(raw); } catch { localStorage.removeItem(name); continue; }
+          if (!entry || typeof entry.key !== "string" || !Array.isArray(entry.patches)) {
+            localStorage.removeItem(name);
+            continue;
+          }
+          if (entry.tab === draftTabID) continue;
+          if (onlyKey && entry.key !== onlyKey) continue;
+          items.push({ name, entry });
+        }
+      } catch (err) {
+        console.warn("reading staged drafts:", err);
+        return;
+      }
+      if (!items.length) return;
+      items.sort((a, b) => (a.entry.at || 0) - (b.entry.at || 0));
+      const sessionPromise = draftSession;
+      let session = await sessionPromise;
+      if (session == null && !draftsSignedOut) session = await retryDraftSession(sessionPromise);
+      if (session == null || draftsSignedOut) return;
+      const empty = draftStorage.emptyDraft();
+      const principal = currentPrincipal();
+      let changed = false;
+      for (const { name, entry } of items) {
+        if (draftsSignedOut) return;
+        if (entry.principal && principal && entry.principal !== principal) {
+          try { localStorage.removeItem(name); } catch {}
+          continue;
+        }
+        if (entry.epoch !== session) {
+          try { localStorage.removeItem(name); } catch {}
+          continue;
+        }
+        let committed = true, lastMeta;
+        for (const patch of entry.patches) {
+          if (!patch || !patch.before || !patch.next) continue;
+          const removedFiles = Array.isArray(patch.removedFileIds) && patch.removedFileIds.length
+            ? patch.removedFileIds.map((id) => ({ id }))
+            : [];
+          const record = await draftStorage.writeDraft(
+            entry.key,
+            entry.epoch,
+            { ...empty, ...patch.before, files: removedFiles },
+            { ...empty, ...patch.next, files: [] },
+            removedFiles.length > 0,
+            false,
+            patch.patchId || "",
+          );
+          if (!record) { committed = false; break; }
+          lastMeta = record.meta;
+        }
+        if (!committed) {
+          try { localStorage.removeItem(name); } catch {}
+          continue;
+        }
+        try { localStorage.removeItem(name); } catch {}
+        if (lastMeta !== undefined) {
+          changed = updateDraftIndex(entry.key, lastMeta) || changed;
+          (0, shared.notifyDraftChange)(entry.key, false, lastMeta);
+        }
+      }
+      if (changed) shared.sharePicker?.refresh();
+    }).catch((err) => console.warn("recovering staged drafts:", err));
+    pendingDrain = run;
+    return run;
+  }
   // Keep text from preview builds through the first persisted-drafts release.
   async function migrateDraftText() {
     const session = await draftSession;
@@ -181,6 +302,7 @@ duomuApp.register(function* (shared) {
   async function syncDraftIndex() {
     const notice = ++draftNotice, changes = indexChanges = new Map();
     try {
+      await drainPendingDrafts();
       const entries = await draftStorage.draftIndex();
       if (notice !== draftNotice) return;
       draftIndex = new Map(entries.map((record) => [record.key, record]));
@@ -213,6 +335,21 @@ duomuApp.register(function* (shared) {
 
   const { draftFilesDiffer } = draftStorage;
   const sameDraftReply = (a, b) => a?.entry === b?.entry && a?.who === b?.who && a?.label === b?.label && a?.text === b?.text;
+
+  const pendingPayload = (draft) => ({
+    text: draft.text,
+    reply: draft.reply,
+    quotes: draft.quotes.map((q) => ({ ...q })),
+    pastes: (draft.pastes || []).map((p) => ({ id: p.id, text: p.text })),
+  });
+  const removedFileIDs = (before, next) => {
+    if (!before?.files?.length) return [];
+    const kept = new Set((next?.files || []).map((f) => f.id));
+    return before.files.filter((f) => f?.id && !kept.has(f.id)).map((f) => f.id);
+  };
+  const pendingDiffers = (a, b) => a.text !== b.text || !sameDraftReply(a.reply, b.reply) ||
+    draftStorage.draftQuotesDiffer(a.quotes, b.quotes) || draftStorage.draftPastesDiffer(a.pastes || [], b.pastes || []);
+  const patchHasChange = (p) => pendingDiffers(p.before, p.next) || (p.removedFileIds?.length > 0);
 
   function bindComposer(form, input, send, machine, onEmpty, slashOf, scope = () => "", onSelect) {
     const drafts = new Map();
@@ -258,10 +395,28 @@ duomuApp.register(function* (shared) {
       if (active === draft && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
       const compare = draft.inFlight ? draft.queued : draft.baseline;
       const next = snapshotDraft(draft);
-      if (draftsSignedOut || draft.revoked || !draftDiffers(compare, next)) return draft.writing;
+      if (draftsSignedOut || draft.revoked || !draftDiffers(compare, next)) {
+        if (!draft.inFlight && !draft.revoked && !draftsSignedOut && !pendingDiffers(draft.baseline, next)) {
+          draft.deferredPatchId = null;
+          draft.deferredNext = null;
+          clearStagedDraft(draft.key);
+        }
+        return draft.writing;
+      }
       const version = ++draft.version, sessionPromise = draftSession;
+      const nextPending = pendingPayload(next);
+      const removedIds = removedFileIDs(compare, next);
+      const patchId = draft.deferredPatchId && !pendingDiffers(draft.deferredNext, nextPending) &&
+          JSON.stringify(draft.deferredRemovedIds || []) === JSON.stringify(removedIds)
+        ? draft.deferredPatchId
+        : draftStorage.newID();
+      draft.deferredPatchId = null;
+      draft.deferredNext = null;
+      draft.deferredRemovedIds = null;
+      const patchEntry = { patchId, before: pendingPayload(compare), next: nextPending, ...(removedIds.length ? { removedFileIds: removedIds } : {}) };
       draft.queued = next;
       draft.inFlight++;
+      draft.inflightPatches.push(patchEntry);
       draft.writing = draft.writing.then(async () => {
         let session = await sessionPromise;
         if (session == null && !draft.revoked) session = await retryDraftSession(sessionPromise);
@@ -270,7 +425,7 @@ duomuApp.register(function* (shared) {
         if (session == null) { draft.saveFailed = true; return; }
         const before = draft.baseline;
         const filesChanged = draftFilesDiffer(before.files, next.files);
-        const record = await draftStorage.writeDraft(draft.key, session, before, next, filesChanged);
+        const record = await draftStorage.writeDraft(draft.key, session, before, next, filesChanged, false, patchId);
         if (!record || draftsSignedOut || draft.revoked) return;
         draft.saveFailed = false;
         draft.baseline = next;
@@ -284,9 +439,62 @@ duomuApp.register(function* (shared) {
         console.warn("saving draft:", err);
       }).finally(() => {
         draft.inFlight--;
+        const idx = draft.inflightPatches.indexOf(patchEntry);
+        if (idx >= 0) draft.inflightPatches.splice(idx, 1);
         if (!draft.inFlight && draft.saveWhenReady) save(draft);
+        else if (!draft.inFlight && !hasDeferredSave(draft) && !draft.saveFailed && !draft.revoked && !draftsSignedOut) {
+          const cur = snapshotDraft(draft);
+          if (!pendingDiffers(draft.baseline, cur) && !removedFileIDs(draft.baseline, cur).length) {
+            clearStagedDraft(draft.key);
+          }
+        }
       });
       return draft.writing;
+    };
+    const stagePendingDraft = (draft, unloaded) => {
+      if (!draft || draftsSignedOut || draft.revoked) return;
+      if (active === draft && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
+      const patches = draft.inflightPatches.filter(patchHasChange);
+      const tailCompare = draft.inFlight ? draft.queued : draft.baseline;
+      const tailSnap = snapshotDraft(draft);
+      const tailBefore = pendingPayload(tailCompare);
+      const tailNext = pendingPayload(tailSnap);
+      const tailRemovedIds = removedFileIDs(tailCompare, tailSnap);
+      if (pendingDiffers(tailBefore, tailNext) || tailRemovedIds.length) {
+        if (!draft.deferredPatchId || !draft.deferredNext || pendingDiffers(draft.deferredNext, tailNext) ||
+            JSON.stringify(draft.deferredRemovedIds || []) !== JSON.stringify(tailRemovedIds)) {
+          draft.deferredPatchId = draftStorage.newID();
+          draft.deferredNext = tailNext;
+          draft.deferredRemovedIds = tailRemovedIds;
+        }
+        patches.push({
+          patchId: draft.deferredPatchId,
+          before: tailBefore,
+          next: tailNext,
+          ...(tailRemovedIds.length ? { removedFileIds: tailRemovedIds } : {}),
+        });
+      }
+      if (!patches.length) {
+        clearStagedDraft(draft.key);
+        return;
+      }
+      writeStagedDraft(draft.key, {
+        key: draft.key,
+        tab: draftTabID,
+        epoch: currentDraftEpoch(),
+        principal: currentPrincipal(),
+        at: Date.now(),
+        unloaded: !!unloaded,
+        patches,
+      });
+    };
+    const flushOnLeave = (unloaded) => {
+      if (draftsSignedOut) return;
+      for (const draft of drafts.values()) {
+        if (draft.revoked) continue;
+        stagePendingDraft(draft, unloaded);
+        if (hasDeferredSave(draft)) save(draft);
+      }
     };
     const scheduleSave = (draft) => {
       if (draftsSignedOut || draft.revoked) return;
@@ -309,6 +517,7 @@ duomuApp.register(function* (shared) {
       const version = draft.version, submits = draft.submits;
       const ready = draft.writing.then(async () => {
         await legacyDrafts;
+        await drainPendingDrafts(draft.key);
         if (draft.saveFailed && !draft.revoked && draftDiffers(draft.baseline, snapshotDraft(draft))) {
           await save(draft);
           return;
@@ -328,7 +537,7 @@ duomuApp.register(function* (shared) {
         const draft = {
           key, machine: node, hub: (0, shared.hubOf)(node), text: active ? "" : input.value, reply: null, files: [], quotes: [], pastes: [],
           restored: "", pending: 0, last: Promise.resolve(), writing: Promise.resolve(), submits: 0, version: 0,
-          inFlight: 0, queued: null, saveFailed: false,
+          inFlight: 0, queued: null, saveFailed: false, inflightPatches: [], deferredPatchId: null, deferredNext: null,
         };
         draft.baseline = snapshotDraft(draft);
         drafts.set(key, draft);
@@ -369,9 +578,16 @@ duomuApp.register(function* (shared) {
     (0, shared.onDraftChange)(({ key, indexOnly }) => {
       if (indexOnly) return;
       if (key == null) {
+        draftEpoch = null;
+        draftEpochSeq++;
+        clearOwnStagedDrafts();
         for (const draft of drafts.values()) {
           draft.revoked = true;
           cancelDeferredSave(draft);
+          draft.inflightPatches.length = 0;
+          draft.deferredPatchId = null;
+          draft.deferredNext = null;
+          draft.deferredRemovedIds = null;
           apply(draft, draftStorage.emptyDraft(), false);
         }
         drafts.clear();
@@ -510,8 +726,9 @@ duomuApp.register(function* (shared) {
       (0, shared.grow)(input);
     });
     input.addEventListener("blur", () => flushDeferred(active));
-    document.addEventListener("visibilitychange", () => { if (document.hidden) flushDeferred(active); });
-    globalThis.addEventListener?.("pagehide", () => flushDeferred(active));
+    document.addEventListener("visibilitychange", () => { if (document.hidden) flushOnLeave(false); });
+    globalThis.addEventListener?.("pagehide", () => flushOnLeave(true));
+    globalThis.addEventListener?.("beforeunload", () => flushOnLeave(true));
     const hint = () => { input.enterKeyHint = shared.touchMQ.matches ? "enter" : "send"; };
     hint(); shared.touchMQ.addEventListener("change", hint);
     input.addEventListener("keydown", (e) => {
@@ -609,7 +826,10 @@ duomuApp.register(function* (shared) {
       const text = input.value, files = owner.files, quotes = owner.quotes, pastes = owner.pastes || [];
       const hasPasteText = pastes.some((p) => p.text.trim());
       if (!text.trim() && !hasPasteText && !files.length && !quotes.length) { onEmpty?.(); return; }
-      flushDeferred(owner);
+      cancelDeferredSave(owner);
+      owner.deferredPatchId = null;
+      owner.deferredNext = null;
+      owner.deferredRemovedIds = null;
       owner.submits++;
       input.value = owner.text = owner.restored = "";
       owner.files = [];
@@ -617,6 +837,7 @@ duomuApp.register(function* (shared) {
       owner.pastes = [];
       pasteBox?.resetExpanded?.();
       if (!pastes.length) save(owner);
+      else if (!owner.inFlight) clearStagedDraft(owner.key);
       (0, shared.grow)(input);
       fileBox?.draw();
       quoteBox.draw(owner);

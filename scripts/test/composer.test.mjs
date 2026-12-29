@@ -77,14 +77,28 @@ const sendSettled = (promise) => {
 const file = (name) => ({ name, type: "text/plain", size: 2 });
 const uploaded = (name) => ({ ok: true, json: async () => ({ path: "/uploads/" + name }) });
 
+function makeWebStorage(backing = new Map()) {
+  return new Proxy({
+    getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+    setItem: (k, v) => { backing.set(String(k), String(v)); },
+    removeItem: (k) => { backing.delete(String(k)); },
+  }, {
+    ownKeys: () => [...backing.keys()],
+    getOwnPropertyDescriptor: (_target, prop) => (backing.has(prop)
+      ? { enumerable: true, configurable: true, value: backing.get(prop) }
+      : undefined),
+  });
+}
+
 function composer({
   send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name), records = new Map(), hubReady = null, readDraft = (records, key) => records.get(key), onEmpty = null,
-  epoch = async () => 0,
+  epoch = async () => 0, storage = null, sessionPrincipal = "",
 } = {}) {
   const form = element(), input = element(), box = element(), picker = element(), attach = element();
   form.id = "composer";
   const document = {
     ...element(),
+    hidden: false,
     createElement: () => ({ ...element(), contains: () => false }),
     getElementById: () => null,
     body: { append() {}, classList: { add() {} } },
@@ -98,15 +112,17 @@ function composer({
   const hubs = hubReady ? [] : [configuredHub];
   let pane = "A", machine = "node-a", reloads = 0, menu;
   const photo = defer(), windowEvents = element(), messages = [], toastActions = [];
+  const webStorage = storage ? makeWebStorage(storage) : {};
   const context = vm.createContext({
     form, input, document,
+    sessionPrincipal,
     drawFeedback() {},
     describeFeedback: () => null, feedbackContext: () => "",
     send, console, onEmpty,
     localShareStateReady: false,
     sharePicker: { refresh() {} },
     store: { get() {}, set() {}, del() {} },
-    localStorage: {},
+    localStorage: webStorage,
     crypto,
     addEventListener: windowEvents.addEventListener.bind(windowEvents),
     hubsLoaded: hubReady?.then(() => { hubs.push(configuredHub); }) || Promise.resolve(),
@@ -144,21 +160,36 @@ function composer({
   vm.runInContext(shareStorage + share, context);
   const disk = context.duomuShareStorage;
   const writes = [];
-  disk.epoch = epoch;
+  let latestEpoch = null;
+  disk.epoch = async () => {
+    const value = await epoch();
+    latestEpoch = value;
+    return value;
+  };
   disk.getDraft = async (key) => readDraft(records, key);
-  disk.writeDraft = async (key, writeEpoch, before, next, filesChanged) => {
+  disk.writeDraft = async (key, writeEpoch, before, next, filesChanged, _legacy = false, patchId = "") => {
+    if (latestEpoch != null && writeEpoch !== latestEpoch) return undefined;
     writes.push(writeEpoch);
-    const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
-    if (disk.hasDraft(record)) records.set(key, structuredClone(record));
+    const current = records.get(key) || disk.emptyDraft();
+    const applied = Array.isArray(current.patches) ? current.patches : [];
+    if (patchId && applied.includes(patchId)) {
+      return { ...current, meta: disk.hasDraft(current) ? disk.draftMeta({ ...current, key, at: Date.now() }) : null };
+    }
+    const record = disk.patchDraft(current, before, next, filesChanged);
+    const nextPatches = patchId ? [...applied, patchId].slice(-16) : applied;
+    if (disk.hasDraft(record)) records.set(key, structuredClone({ ...record, ...(nextPatches.length ? { patches: nextPatches } : {}) }));
     else records.delete(key);
     return { ...record, meta: disk.hasDraft(record) ? disk.draftMeta({ ...record, key, at: Date.now() }) : null };
   };
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
   form._selectDraft?.();
   return {
-    input, box, form, quoteUI, messages, toastActions, writes, disk,
+    input, box, form, quoteUI, messages, toastActions, writes, disk, document, windowEvents, context,
     loaded: form._selectDraft().loading,
     change(key) { windowEvents.emit("storage", { key: "duomu.compose-change", newValue: JSON.stringify({ key }) }); },
+    hide() { document.hidden = true; document.emit("visibilitychange"); },
+    show() { document.hidden = false; document.emit("visibilitychange"); },
+    leave() { windowEvents.emit("pagehide"); },
     open(id, node) { pane = id; machine = node; return form._selectDraft().loading; },
     add(f) { input.emit("paste", { clipboardData: { files: [f] } }); },
     camera() { attach.emit("click"); menu.camera(); return photo; },
@@ -691,4 +722,165 @@ test("draft typing keeps just the latest edit waiting while IndexedDB is busy", 
   await owner.writing;
   assert.deepEqual(started, ["first", "first again and final"]);
   assert.equal(input.value, "first again and final");
+});
+
+test("pagehide and visibilitychange synchronously stage deferred edits without writing on every keystroke", async () => {
+  const records = new Map(), storage = new Map();
+  const first = composer({ records, storage });
+  await first.loaded;
+  // Simulate IndexedDB transaction aborted during page unload.
+  first.disk.writeDraft = () => new Promise(() => {});
+
+  first.input.value = "a";
+  first.input.emit("input");
+  first.input.value = "ab";
+  first.input.emit("input");
+  const stagedDuringTyping = [...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending."));
+  assert.deepEqual(stagedDuringTyping, [], "typing must not synchronously write localStorage");
+
+  first.leave();
+  const stagedOnLeave = [...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending."));
+  assert.equal(stagedOnLeave.length, 1, "pagehide must synchronously stage pending draft");
+
+  const next = composer({ records, storage });
+  await next.loaded;
+  assert.equal(next.input.value, "ab");
+  assert.deepEqual([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")), []);
+});
+
+test("in-flight write plus trailing edit on pagehide never duplicates text whether or not IDB commits", async () => {
+  for (const commitFirst of [false, true]) {
+    const records = new Map(), storage = new Map();
+    const first = composer({ records, storage });
+    await first.loaded;
+    const blocked = defer();
+    const realWrite = first.disk.writeDraft;
+    let calls = 0;
+    first.disk.writeDraft = async (...args) => {
+      calls++;
+      if (calls === 1) {
+        if (!commitFirst) return new Promise(() => {});
+        await blocked.promise;
+      }
+      return realWrite(...args);
+    };
+
+    first.input.value = "abc";
+    first.input.emit("input");
+    first.form._saveDraft();
+    await flush();
+    first.input.value = "abcd";
+    first.input.emit("input");
+    first.leave();
+    if (commitFirst) {
+      blocked.resolve();
+      await flush();
+      await first.form._selectDraft().writing;
+    }
+
+    const restored = composer({ records, storage });
+    await restored.loaded;
+    assert.equal(restored.input.value, "abcd", `commitFirst=${commitFirst}`);
+  }
+});
+
+test("staged draft is rejected after logout epoch bump or principal switch", async () => {
+  const records = new Map(), storage = new Map();
+  let currentEpoch = 2;
+  const alice = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "alice" });
+  await alice.loaded;
+  alice.disk.writeDraft = () => new Promise(() => {});
+  alice.input.value = "alice secret";
+  alice.input.emit("input");
+  alice.hide();
+  assert.equal([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")).length, 1);
+
+  // Epoch bumped (e.g. another tab logged out) -> bob must not see alice's draft.
+  currentEpoch = 3;
+  const bobEpoch = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "bob" });
+  await bobEpoch.loaded;
+  assert.equal(bobEpoch.input.value, "");
+  assert.deepEqual([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")), []);
+
+  // Same epoch but different principal -> also discarded.
+  const alice2 = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "alice" });
+  await alice2.loaded;
+  alice2.disk.writeDraft = () => new Promise(() => {});
+  alice2.input.value = "alice secret 2";
+  alice2.input.emit("input");
+  alice2.leave();
+  const bobPrincipal = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "bob" });
+  await bobPrincipal.loaded;
+  assert.equal(bobPrincipal.input.value, "");
+  assert.deepEqual([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")), []);
+});
+
+test("sent message never resurrects after background stage or immediate pagehide", async () => {
+  const records = new Map(), storage = new Map(), sent = [];
+  const first = composer({
+    records, storage,
+    send: async (_shown, ready) => { sent.push(await ready); return { receipt: { state: "queued" } }; },
+  });
+  await first.loaded;
+
+  // Case 1: typed -> committed to IDB -> sent -> IDB clear aborted on immediate pagehide.
+  first.input.value = "already committed";
+  first.input.emit("input");
+  first.form._saveDraft();
+  await first.form._selectDraft().writing;
+  first.disk.writeDraft = () => new Promise(() => {});
+  first.form.requestSubmit();
+  await flush();
+  assert.deepEqual(sent, ["already committed"]);
+  first.leave();
+
+  const second = composer({ records, storage });
+  await second.loaded;
+  assert.equal(second.input.value, "");
+
+  // Case 2: typed -> hidden (staged) -> returned -> sent -> immediate pagehide before IDB finishes.
+  const third = composer({
+    records, storage,
+    send: async (_shown, ready) => { sent.push(await ready); return { receipt: { state: "queued" } }; },
+  });
+  await third.loaded;
+  third.disk.writeDraft = () => new Promise(() => {});
+  third.input.value = "staged then sent";
+  third.input.emit("input");
+  third.hide();
+  third.show();
+  third.form.requestSubmit();
+  await flush();
+  third.leave();
+
+  const fourth = composer({ records, storage });
+  await fourth.loaded;
+  assert.equal(fourth.input.value, "");
+});
+
+test("multi-tab staged drafts merge without overwriting each other and preserve IDB attachments", async () => {
+  const records = new Map(), storage = new Map();
+  const key = draftKey("composer", "A", "node-a");
+  records.set(key, { text: "base", reply: null, quotes: [], pastes: [], files: [{ id: "f1", stamp: "s1", file: file("spec.pdf"), name: "spec.pdf", size: 2, path: "/uploads/spec.pdf" }] });
+
+  const tab1 = composer({ records, storage }), tab2 = composer({ records, storage });
+  await Promise.all([tab1.loaded, tab2.loaded]);
+  tab1.disk.writeDraft = () => new Promise(() => {});
+  tab2.disk.writeDraft = () => new Promise(() => {});
+
+  tab1.input.value = "base\n\nfrom tab 1";
+  tab1.input.emit("input");
+  tab1.leave();
+
+  tab2.input.value = "base\n\nfrom tab 2";
+  tab2.input.emit("input");
+  tab2.leave();
+
+  assert.equal([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")).length, 2);
+
+  const restored = composer({ records, storage });
+  await restored.loaded;
+  assert.match(restored.input.value, /from tab 1/);
+  assert.match(restored.input.value, /from tab 2/);
+  assert.match(restored.box.innerHTML, /spec\.pdf/);
 });

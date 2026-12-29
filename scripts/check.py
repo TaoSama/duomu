@@ -69,6 +69,7 @@ BROWSER_TESTS = (
     "scripts/test/hub-ha-browser.test.mjs",
     "scripts/test/ui-audit-batch3-browser.test.mjs",
     "scripts/test/ui-audit-batch2-browser.test.mjs",
+    "scripts/test/composer-draft-flush-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
