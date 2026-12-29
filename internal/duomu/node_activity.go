@@ -429,6 +429,9 @@ func (sp *Super) alertTagStillLive(tag string, now time.Time) bool {
 		return true
 	}
 	switch {
+	case strings.HasPrefix(tag, kbGenerationAlertKind+":"):
+		alert, ok := sp.kbGenerationAlert()
+		return ok && alert.ID == tag
 	case strings.HasPrefix(tag, "guard:"):
 		id := strings.TrimPrefix(tag, "guard:")
 		if id == "hub" {

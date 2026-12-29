@@ -257,6 +257,9 @@ func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	status, lastErr, rev, _ := s.kbResourceEngine().snapshot()
+	if _, warning := s.kbResourceEngine().generationWarning(); status == kbStatusOn && warning != "" {
+		lastErr = warning
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": status, "status_error": lastErr, "rev": rev,
