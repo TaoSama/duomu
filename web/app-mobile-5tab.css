@@ -158,7 +158,7 @@
   /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ──
      The second :is() branch only adds weight, to win over the session
      composers' own padding rules. */
-  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(.conv-detail-open) :is(.composer, #app #v-ext .composer) {
+  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(.conv-detail-open) :is(.composer:not(.runpane *), #app #v-ext .composer) {
     padding-bottom: 8px;
   }
 

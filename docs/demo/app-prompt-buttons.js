@@ -267,6 +267,7 @@ duomuApp.register(function* (shared) {
     ctxMenu.hidden = true;
     ctxTargetId = "";
   }
+  ctxMenu._touchClose = closeCtxMenu;
 
   function openCtxMenu(id, x, y, focusFirst = false) {
     const it = model.item(id);

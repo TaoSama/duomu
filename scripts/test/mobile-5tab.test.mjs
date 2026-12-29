@@ -11,6 +11,7 @@ const mobile5TabSrc = readFileSync(new URL("../../web/app-mobile-5tab.js", impor
 const mobile5TabViewsSrc = readFileSync(new URL("../../web/app-mobile-5tab-views.js", import.meta.url), "utf8");
 const mobile5TabCSS = readFileSync(new URL("../../web/app-mobile-5tab.css", import.meta.url), "utf8");
 const mobile5TabViewsCSS = readFileSync(new URL("../../web/app-mobile-5tab-views.css", import.meta.url), "utf8");
+const i18nCoreSrc = readFileSync(new URL("../../web/i18n-core.js", import.meta.url), "utf8");
 const autoViewsSrc = readFileSync(new URL("../../web/app-automation-views.js", import.meta.url), "utf8");
 const browserHarnessSrc = readFileSync(new URL("./mobile-5tab-browser-harness.mjs", import.meta.url), "utf8");
 const browserCoreSrc = readFileSync(new URL("./mobile-5tab-browser.test.mjs", import.meta.url), "utf8");
@@ -267,4 +268,91 @@ test("mobile inbox badge distinguishes mentions from ordinary unread conversatio
   assert.deepEqual({ ...badge() }, { total: 2, mentioned: true });
   shared.inboxList = { present: () => ({ convs: convs.slice(0, 1) }) };
   assert.deepEqual({ ...badge() }, { total: 1, mentioned: false });
+});
+
+test("More Timers row counts only enabled non-paused timers, shares green pill class with Extensions, handles 0, and exposes zh/en aria-label", () => {
+  const dict = {};
+  const i18nSandbox = {
+    DuomuI18n: { add(entries) { Object.assign(dict, entries); } },
+  };
+  i18nSandbox.globalThis = i18nSandbox;
+  vm.runInNewContext(i18nCoreSrc, i18nSandbox);
+  assert.deepEqual(Array.from(dict["mob.moreTimersActiveAria"]), ["定时，{n} 个已开启", "Timers, {n} enabled"]);
+
+  let lang = "zh";
+  const tx = (key, fb, vars) => {
+    const pair = dict[key];
+    const tpl = pair ? pair[lang === "en" ? 1 : 0] : fb;
+    return vars ? String(tpl).replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")) : tpl;
+  };
+  const moreBody = { innerHTML: "", _html: "", addEventListener() {} };
+  const autoData = {
+    timers: {
+      timers: [
+        { id: "t1", enabled: true, paused: false },
+        { id: "t2", enabled: true, paused: false },
+        { id: "t3", enabled: true, paused: true },
+        { id: "t4", enabled: false, paused: false }, // executed one-shot / closed
+      ],
+    },
+    ext: {
+      extensions: [
+        { setting: { enabled: true } },
+        { setting: { enabled: false } },
+      ],
+    },
+  };
+  const shared = {
+    $: (sel) => (sel === "#more-body" ? moreBody : null),
+    tx,
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    taskAuthenticated: true,
+    signOutVersion: 0,
+    view: "more",
+    state: { machines: [] },
+    autoData,
+    autoInflight: { _ver: {} },
+  };
+  let viewsExport = null;
+  const ctx = vm.createContext({
+    duomuApp: { register(gen) { const it = gen(shared); viewsExport = it.next().value; it.next(); } },
+    document: { addEventListener() {} },
+    window: { addEventListener() {} },
+    Intl, Date, Promise, Object, Array, Set, Map, Math, JSON, console,
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(mobile5TabViewsSrc, ctx);
+
+  // 1. Mixed timers (2 active + 1 paused + 1 closed): pill shows 2, shares exact class with Extensions, and sets zh aria-label.
+  viewsExport.renderMoreView();
+  const timersRowZh = moreBody.innerHTML.match(/<a[^>]*data-entry="timers"[\s\S]*?<\/a>/)?.[0] || "";
+  const hooksRowZh = moreBody.innerHTML.match(/<a[^>]*data-entry="hooks"[\s\S]*?<\/a>/)?.[0] || "";
+  const pillClass = (row) => row.match(/class="(mob-row-pill[^"]*)"/)?.[1] || "";
+  assert.equal(pillClass(timersRowZh), "mob-row-pill is-ok");
+  assert.equal(pillClass(timersRowZh), pillClass(hooksRowZh), "Timers pill reuses the exact same style class as Extensions pill");
+  assert.match(timersRowZh, /<span class="mob-row-pill is-ok">2<\/span>/);
+  assert.match(timersRowZh, /aria-label="定时，2 个已开启"/);
+  assert.match(mobile5TabViewsCSS, /\.mob-more-body\s+\.mob-row-pill\.is-ok\b[\s\S]*?color:\s*var\(--ok\)/);
+
+  // 2. English switch updates screen-reader name cleanly with zero Han characters.
+  lang = "en";
+  viewsExport.renderMoreView();
+  const timersRowEn = moreBody.innerHTML.match(/<a[^>]*data-entry="timers"[\s\S]*?<\/a>/)?.[0] || "";
+  assert.match(timersRowEn, /aria-label="Timers, 2 enabled"/);
+  assert.doesNotMatch(timersRowEn, /[\u4e00-\u9fff]/);
+
+  // 3. When 0 enabled timers (only paused & closed remain), pill and aria-label disappear, matching 0 enabled extensions.
+  lang = "zh";
+  autoData.timers.timers = [
+    { id: "t3", enabled: true, paused: true },
+    { id: "t4", enabled: false, paused: false },
+  ];
+  autoData.ext.extensions = [{ setting: { enabled: false } }];
+  viewsExport.renderMoreView();
+  const timersRowZero = moreBody.innerHTML.match(/<a[^>]*data-entry="timers"[\s\S]*?<\/a>/)?.[0] || "";
+  const hooksRowZero = moreBody.innerHTML.match(/<a[^>]*data-entry="hooks"[\s\S]*?<\/a>/)?.[0] || "";
+  assert.doesNotMatch(timersRowZero, /mob-row-pill/);
+  assert.doesNotMatch(hooksRowZero, /mob-row-pill/);
+  assert.doesNotMatch(timersRowZero, /aria-label=/);
 });

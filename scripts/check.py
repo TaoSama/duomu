@@ -43,6 +43,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/mobile-tab-shell-browser.test.mjs",
     "scripts/test/chat-rendering-browser.test.mjs",
+    "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
@@ -55,12 +56,15 @@ BROWSER_TESTS = (
     "scripts/test/boot-logo-loader-browser.test.mjs",
     "scripts/test/dir-quick-create-browser.test.mjs",
     "scripts/test/project-scope-browser.test.mjs",
+    "scripts/test/overlay-dismiss-batch1-browser.test.mjs",
     "scripts/test/mobile-tasks-pull-browser.test.mjs",
     "scripts/test/project-menu-launch-browser.test.mjs",
     "scripts/test/workbench-fused-v3-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",
+    "scripts/test/ui-audit-batch3-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
+    "scripts/test/ui-audit-batch6-browser.test.mjs",
 )
 
 

@@ -309,6 +309,7 @@ duomuApp.register(function* (shared) {
     attachOpen = { btn, pickers };
     (0, shared.$)('[data-attach="prompts"]', attachPop).hidden = !pickers.prompts;
     attachPop.hidden = false;
+    shared.trackOverlay(attachPop, null, () => closeAttach(true));
     btn.setAttribute("aria-expanded", "true");
     positionAttach();
     (0, shared.$)(".po:not([disabled]):not([hidden])", attachPop)?.focus({ preventScroll: true });
@@ -318,6 +319,7 @@ duomuApp.register(function* (shared) {
     const { btn } = attachOpen;
     attachOpen = null;
     attachPop.hidden = true;
+    shared.untrackOverlay(attachPop);
     btn.setAttribute("aria-expanded", "false");
     if (refocus) btn.focus({ preventScroll: true });
   }

@@ -657,7 +657,7 @@ duomuApp.register(function* (shared) {
       pendingOpen = false;
       wrap.hidden = true;
       wrap.classList.remove("open");
-      if (listEl) listEl.hidden = true;
+      if (listEl) { listEl.hidden = true; shared.untrackOverlay(listEl); }
       if (jump) updateSuperJump();
       return;
     }
@@ -675,6 +675,7 @@ duomuApp.register(function* (shared) {
       wrap.hidden = true;
       wrap.classList.remove("open", "pin-only", "multi-bucket");
       listEl.hidden = true;
+      shared.untrackOverlay(listEl);
       pendingBarSig = pendingListSig = "";
       if (typeof syncClearPendingSheet === "function") syncClearPendingSheet();
       if (jump) updateSuperJump();
@@ -682,6 +683,13 @@ duomuApp.register(function* (shared) {
     }
     wrap.hidden = false;
     wrap.classList.toggle("open", pendingOpen);
+    if (pendingOpen) {
+      shared.trackOverlay(listEl, null, () => {
+        pendingOpen = false;
+        renderPendingBar();
+        bar.querySelector?.("[data-toggle-pending]")?.focus?.({ preventScroll: true });
+      });
+    } else shared.untrackOverlay(listEl);
     wrap.classList.toggle("pin-only", !pend.length && !replies.length);
     const lastPend = pend.at(-1), firstReply = replies[0], lastPin = pinsAll.at(-1);
     const sum = lastPend?.summary ?? firstReply?.summary ?? pinDisplaySummary(lastPin);

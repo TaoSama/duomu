@@ -117,6 +117,8 @@
 .pt-row-wrap:hover .pt-row-act, .pt-row-wrap:focus-within .pt-row-act, .pt-row-act.always-show { opacity: 1; }
 .pt-row-act:hover { background: var(--bg-3); color: var(--fg); }
 .pt-row-act .ico { width: 16px; height: 16px; }
+/* Waiting time stacks below the status pill so active topic titles keep room. */
+.pt-row-tail .tm-b-group { flex-direction: column-reverse; align-items: flex-end; gap: 2px; }
 /* Three-class specificity beats the later .ptx-bar-note .pt-link 44px rule on
    desktop: this bordered pill stays a strict 32px visual control. */
 .ptx-bar-note-acts { gap: 6px; }

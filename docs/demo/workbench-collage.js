@@ -413,7 +413,7 @@
       : `<div class="wb-empty-box">
           ${ico("layout-dashboard")}
           <strong>${esc(tx("wb.emptyModules", "还没有模块"))}</strong>
-          <button type="button" class="btn primary" data-wb-add-module>${ico("plus")}<span>${esc(tx("wb.addModule", "添加模块"))}</span></button>
+          <button type="button" class="btn wb-add" data-wb-add-module>${ico("plus")}<span>${esc(tx("wb.addModule", "添加模块"))}</span></button>
         </div>`;
 
     return `<div class="wb-page wb-collage-page">
@@ -424,7 +424,7 @@
         </div>
         <div class="wb-hero-tools">
           <button type="button" class="btn small" data-wb-refresh-overview>${ico("refresh-cw")}<span>${esc(tx("common.refresh", "刷新"))}</span></button>
-          <button type="button" class="btn small primary" data-wb-add-module>${ico("plus")}<span>${esc(tx("wb.addModule", "添加模块"))}</span></button>
+          <button type="button" class="btn small wb-add" data-wb-add-module>${ico("plus")}<span>${esc(tx("wb.addModule", "添加模块"))}</span></button>
         </div>
       </div>
       ${filterChipsHTML}

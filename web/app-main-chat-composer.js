@@ -334,7 +334,12 @@ duomuApp.register(function* (shared) {
     if (shared.pendingOpen && !ev.composedPath().includes((0, shared.$)("#pending-wrap"))) { shared.pendingOpen = false; (0, shared.renderPendingBar)(); }
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && shared.pendingOpen && !document.querySelector("dialog[open]")) { shared.pendingOpen = false; (0, shared.renderPendingBar)(); }
+    if (ev.key === "Escape" && !ev.defaultPrevented && shared.pendingOpen && !document.querySelector("dialog[open]")) {
+      ev.preventDefault();
+      shared.pendingOpen = false;
+      (0, shared.renderPendingBar)();
+      (0, shared.$)("#pending-bar")?.querySelector?.("[data-toggle-pending]")?.focus?.({ preventScroll: true });
+    }
   });
 
   const clearSheet = (0, shared.$)("#clear-pending-sheet");
