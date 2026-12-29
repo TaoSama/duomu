@@ -35,6 +35,7 @@
 "router-failover-banner-browser.test.mjs": 50,
 "side-message-toolbar-browser.test.mjs": 45,
 "state-patch-browser.test.mjs": 123,
+"today-summary-shift-browser.test.mjs": 28,
 "top-status-alert-banner-browser.test.mjs": 19,
 "top-status-alert-sse-browser.test.mjs": 8,
 "workbench-fused-v3-browser.test.mjs": 59

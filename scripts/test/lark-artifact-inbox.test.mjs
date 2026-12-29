@@ -226,7 +226,9 @@ test("Feishu content opens in the file reader and closes with it", () => {
       tx: (key, zh) => zh, toast() {}, feedbackContext: () => "collie", loadTargetDefault() {},
       drawFeedback() { feedback.push(h.shared.fvCur); },
       showFilePane(path, fromHistory, options) { panes.push([path, fromHistory, options]); app.classList.add("has-file"); },
-      dismissFile() { dismissed.push(true); app.classList.remove("has-file"); },
+      // The real close steps history back first, then releases the tabs.
+      dismissFile() { dismissed.push(true); },
+      closeFilePane() { app.classList.remove("has-file"); h.shared.releaseLarkPane(true); },
     },
   });
   const root = el("lark-artifact-reader");
@@ -265,7 +267,13 @@ test("Feishu content opens in the file reader and closes with it", () => {
   // Closing the last tab closes the file reader.
   h.visibility(false, root);
   assert.equal(dismissed.length, 1);
+  // Until then both classes stay, so no frame shows one without the other.
+  assert.equal(app.classList.contains("has-file"), true);
+  assert.equal(app.classList.contains("has-lark-file"), true);
+  h.shared.closeFilePane();
+  assert.equal(app.classList.contains("has-file"), false);
   assert.equal(app.classList.contains("has-lark-file"), false);
+  assert.equal(h.reader.closeCalls, undefined); // it had closed by itself
 
   // Closing the file reader, or showing a file in it, closes the tabs.
   h.visibility(true, root);

@@ -239,6 +239,7 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 			return fmt.Errorf("reload super from snapshot: %w", err)
 		}
 		s.setSuper(newSup)
+		s.resetUpgradeTracker()
 		oldSup.releaseHubLiveLock()
 		if p := s.kbPlacement; p != nil {
 			if err := p.reloadHAPlacement(newSup); err != nil {
