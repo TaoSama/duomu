@@ -223,12 +223,13 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 		return fmt.Errorf("install restored herd.db: %w", err)
 	}
 
-	if s.sup != nil {
+	if oldSup := s.sup; oldSup != nil {
 		newSup, err := newSuper(s, realDir)
 		if err != nil {
 			return fmt.Errorf("reload super from snapshot: %w", err)
 		}
 		s.setSuper(newSup)
+		oldSup.releaseHubLiveLock()
 		if s.ext != nil {
 			s.ext.reloadFromDB(newSup)
 			newSup.wb.ext = s.ext
