@@ -69,6 +69,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     inboxLink: () => null,
     wbOn: () => false,
     narrow: () => narrow,
+    touchMQ: { matches: false },
     hideSessionCwdTips() {},
     hideDecided() {},
     closeBotWizard() {},

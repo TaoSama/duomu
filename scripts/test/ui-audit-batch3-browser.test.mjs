@@ -173,15 +173,20 @@ test("item 16: landscape safe areas for timer history, wb assistant, markdown fi
   await withDemo({ width: 844, height: 390, os: "ios", safe: landSafe, hash: "#/auto/timers" }, async (page) => {
     await page.locator("button", { hasText: "历史" }).first().click();
     await page.locator(".th-drawer .th-title").waitFor({ state: "visible" });
-    await page.waitForFunction(() => Math.abs(document.querySelector(".th-drawer")?.getBoundingClientRect().left ?? 999) < 1);
+    await page.waitForFunction(() => {
+      const dr = document.querySelector(".th-drawer")?.getBoundingClientRect();
+      const rail = document.getElementById("mob-tabbar")?.getBoundingClientRect();
+      return dr && rail && Math.abs(dr.left - rail.right) <= 1;
+    });
     const m = await page.evaluate(() => {
       const dr = document.querySelector(".th-drawer").getBoundingClientRect();
+      const rail = document.getElementById("mob-tabbar").getBoundingClientRect();
       const tr = document.querySelector(".th-title").getBoundingClientRect();
       const cr = document.querySelector(".th-head .icon-btn").getBoundingClientRect();
-      return { drL: dr.left, drR: dr.right, titleL: tr.left, closeR: cr.right };
+      return { drL: dr.left, drR: dr.right, railR: rail.right, titleL: tr.left, closeR: cr.right };
     });
-    assert.ok(m.drL <= 1 && m.drR >= 843, `timer history drawer covers viewport: ${JSON.stringify(m)}`);
-    assert.ok(m.titleL >= 47, `timer history title clears left notch (${m.titleL})`);
+    assert.ok(Math.abs(m.drL - m.railR) <= 1 && m.drR >= 843, `timer history drawer clears landscape rail and spans viewport: ${JSON.stringify(m)}`);
+    assert.ok(m.titleL >= m.railR && m.titleL <= m.railR + 24, `timer history title clears rail without double left notch (${JSON.stringify(m)})`);
     assert.ok(m.closeR <= 797, `timer history close button clears right notch (${m.closeR})`);
   });
 

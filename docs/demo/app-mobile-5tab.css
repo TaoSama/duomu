@@ -8,7 +8,7 @@
   display: none;
 }
 
-@media (max-width: 599.98px) {
+@media (max-width: 599.98px), (max-width: 1000px) and (max-height: 500px) and (pointer: coarse) {
   body.mob-5tab .app {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
@@ -46,12 +46,17 @@
   }
 
   /* Hide bottom bar while soft keyboard is open in an editable input,
-     or in full-screen detail/reader flows that own the bottom edge. */
-  html.kb-open body.mob-5tab #mob-tabbar,
-  body.mob-5tab.reading-file #mob-tabbar,
-  body.mob-5tab.conv-detail-open #mob-tabbar,
+     or in full-screen detail/reader flows that own the bottom edge.
+     The landscape rail takes no height, so it stays. */
   body.mob-5tab #mob-tabbar[hidden] {
     display: none;
+  }
+  @media (max-width: 559.98px), (min-height: 500.02px), (not (pointer: coarse)) {
+    html.kb-open body.mob-5tab #mob-tabbar,
+    body.mob-5tab.reading-file #mob-tabbar,
+    body.mob-5tab.conv-detail-open #mob-tabbar {
+      display: none;
+    }
   }
 
   .mob-tab {
@@ -158,12 +163,14 @@
   /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ──
      The second :is() branch only adds weight, to win over the session
      composers' own padding rules. */
-  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(.conv-detail-open) :is(.composer:not(.runpane *), #app #v-ext .composer) {
-    padding-bottom: 8px;
-  }
+  @media (max-width: 559.98px), (min-height: 500.02px), (not (pointer: coarse)) {
+    html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(.conv-detail-open) :is(.composer:not(.runpane *), #app #v-ext .composer) {
+      padding-bottom: 8px;
+    }
 
-  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file) .ext-bar {
-    padding-bottom: 10px;
+    html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file) .ext-bar {
+      padding-bottom: 10px;
+    }
   }
 
   /* Top update bar across all 5 tabs: occupies the top strip reserved via
@@ -208,7 +215,7 @@
   /* Short narrow-landscape (e.g. 568x390 sideways): portrait (> 480px) stays untouched.
      Reflow .hdr-slots inline in .d-head and .prompt-buttons-dock inline beside #super-input
      instead of hiding entries, keeping all touch targets >= 44px vertical hit height. */
-  @media (max-height: 480px) {
+  @media (max-height: 480px) and (not (pointer: coarse)) {
     body.mob-5tab #v-duomu > .d-head { flex-wrap: nowrap; min-height: 48px; padding-block: 2px; gap: 4px; }
     body.mob-5tab #v-duomu > .d-head > .d-title { flex: 1 1 auto; min-width: 140px; }
     body.mob-5tab #v-duomu .d-meta { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 6px; margin-top: 1px; }

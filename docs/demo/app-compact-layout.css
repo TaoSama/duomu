@@ -177,3 +177,11 @@
     order: 0; flex: 1 1 0; min-width: 0; border: 0; padding: 0;
   }
 }
+
+/* Typing on an unfolded phone or touch tablet: both columns stay, the rows above
+   the messages give way, and the keyboard covers the foot of the sidebar. */
+@media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
+  .split-typing #v-duomu :is(.crew, .thread-rail, #duomu-hdr-slots, .ptx-bar),
+  .split-typing :is(#detail, #v-ext) > .d-head > .hdr-slots { display: none; }
+  .split-typing .app > .side { align-self: start; height: 100lvh; margin-bottom: calc(var(--vh) - 100lvh); }
+}

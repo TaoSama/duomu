@@ -19,7 +19,7 @@ duomuApp.register(function* (shared) {
 
   const t = (key, fallback, vars) => shared.tx(key, fallback, vars);
   const mobile5TabMQ = typeof matchMedia === "function"
-    ? matchMedia("(max-width: 599.98px)")
+    ? matchMedia("(max-width: 599.98px), (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)")
     : { matches: false };
 
   const app = (0, shared.$)("#app");
