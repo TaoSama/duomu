@@ -152,7 +152,7 @@ duomuApp.register(function* (shared) {
     const id = shared.inboxCur;
     requestAnimationFrame(() => {
       if (id && id === shared.inboxCur && (0, shared.inboxOpen)()) {
-        if (!document.activeElement?.closest?.(".conv-dock")) clearEmptyInboxDraft(id);
+        if (typeof document === "undefined" || !document.activeElement?.closest?.(".conv-dock")) clearEmptyInboxDraft(id);
         (0, shared.drawAuto)(autoData.inbox, null, true);
       }
     });
