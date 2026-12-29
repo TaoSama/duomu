@@ -267,6 +267,40 @@ test("a tab switches once as the finger lifts, but not for a slide, a long press
   await page.waitForFunction(() => location.hash === "#/more");
 });
 
+test("real touches: sliding off and back, or a second finger anywhere, does not switch; a plain tap does", async (t) => {
+  const { page, context } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
+  const cdp = await context.newCDPSession(page);
+  const box = await page.locator('[data-mob-tab="more"]').boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  const send = (type, ...points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([px, py, id = 1]) => ({ x: px, y: py, id })) });
+  const hash = async () => { await page.waitForTimeout(350); return page.evaluate(() => location.hash); };
+
+  await send("touchStart", [x, y]);
+  for (const d of [30, 70, 110, 70, 30, 0]) await send("touchMove", [x - d, y]);
+  await send("touchEnd");
+  assert.equal(await hash(), "#/collie", "slid 110px along the bar and back");
+
+  await send("touchStart", [x, y]);
+  for (const d of [30, 70, 110, 70, 30, 0]) await send("touchMove", [x, y - d]);
+  await send("touchEnd");
+  assert.equal(await hash(), "#/collie", "slid 110px off the bar and back");
+
+  for (const first of ["bar", "page"]) {
+    const tab = [x, y, 1], other = [150, 300, 2];
+    await send("touchStart", first === "bar" ? tab : other);
+    await send("touchStart", tab, other);
+    await send("touchEnd", tab); // the finger on the page lifts first
+    await send("touchEnd");
+    assert.equal(await hash(), "#/collie", `second finger outside the bar, ${first} touched first`);
+  }
+
+  await send("touchStart", [x, y]);
+  await send("touchMove", [x + 3, y - 2]);
+  await send("touchEnd");
+  assert.equal(await hash(), "#/more", "a plain tap");
+});
+
 test("a tab tapped while the page is still gliding opens at the first tap", async (t) => {
   const { page, context } = await openMobile5TabDemo(browser, t);
   await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
@@ -283,4 +317,22 @@ test("a tab tapped while the page is still gliding opens at the first tap", asyn
   await page.locator('[data-mob-tab="more"]').tap({ noWaitAfter: true });
   await page.waitForTimeout(300);
   assert.deepEqual(await visible(page), ["v-more"]);
+});
+
+test("a message that came in the same frame as leaving the chat is there on return", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => window.__testEventsES?.readyState === 1);
+  await page.waitForTimeout(500);
+  await page.evaluate(async () => {
+    const sup = await (await fetch("/api/super")).json();
+    const entry = { id: "e99901", role: "collie", thread: "chat:main", text: "came while leaving", at: new Date().toISOString() };
+    await new Promise(requestAnimationFrame);
+    // Leaves before the frame that would have drawn it.
+    window.__testEventsES.emit("super", { ...sup, entries: [...sup.entries, entry] });
+    await new Promise((done) => { addEventListener("hashchange", done, { once: true }); location.hash = "#/more"; });
+  });
+  assert.deepEqual(await visible(page), ["v-more"]);
+  await page.waitForTimeout(300);
+  await tap(page, "chat");
+  assert.equal(await page.evaluate(() => document.querySelector("#super-thread").textContent.includes("came while leaving")), true);
 });
