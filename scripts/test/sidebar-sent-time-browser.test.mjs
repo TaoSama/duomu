@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
 
-const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const executablePath = process.env.COLLIE_TEST_CHROMIUM || undefined;
 const require = createRequire(import.meta.url);
 
 const measure = (page) => page.evaluate(() => [...document.querySelectorAll("#side-groups .item")]
@@ -21,7 +21,7 @@ const measure = (page) => page.evaluate(() => [...document.querySelectorAll("#si
     };
   }));
 
-test("a Duomu-sent row keeps its sent time visible when the subtitle is too long", { skip: !executablePath }, async () => {
+test("a Duomu-sent row keeps its sent time visible when the subtitle is too long", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {

@@ -6,6 +6,7 @@ import concurrent.futures
 import glob
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -85,7 +86,92 @@ BROWSER_TESTS = (
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
+    "scripts/test/aside-handover-browser.test.mjs",
+    "scripts/test/clipboard-rich-browser.test.mjs",
+    "scripts/test/composer-shortcuts-browser.test.mjs",
+    "scripts/test/crew-strip-external.test.mjs",
+    "scripts/test/crew-strip-layout.test.mjs",
+    "scripts/test/ext-other-trigger-ui.test.mjs",
+    "scripts/test/ext-working-reaction-ui.test.mjs",
+    "scripts/test/handover-switch-browser.test.mjs",
+    "scripts/test/header-status-recovery-browser.test.mjs",
+    "scripts/test/html-multifile.test.mjs",
+    "scripts/test/html-multifile-phone-browser.test.mjs",
+    "scripts/test/input-groups.test.mjs",
+    "scripts/test/input-groups-phone-browser.test.mjs",
+    "scripts/test/kb-map-topics-browser.test.mjs",
+    "scripts/test/kb-placement-browser.test.mjs",
+    "scripts/test/leader-chat-navigation-browser.test.mjs",
+    "scripts/test/leader-pin-hit-area.test.mjs",
+    "scripts/test/mobile-chat-overflow.test.mjs",
+    "scripts/test/mobile-msg-acts-persist-browser.test.mjs",
+    "scripts/test/msg-trigger-chat-picker.test.mjs",
+    "scripts/test/page-refresh-browser.test.mjs",
+    "scripts/test/pending-pin-browser.test.mjs",
+    "scripts/test/prompt-buttons-browser.test.mjs",
+    "scripts/test/resource-alerts-browser.test.mjs",
+    "scripts/test/run-pane-readers-browser.test.mjs",
+    "scripts/test/share-card-appearance-browser.test.mjs",
+    "scripts/test/share-external-browser.test.mjs",
+    "scripts/test/sidebar-filter-row-browser.test.mjs",
+    "scripts/test/sidebar-fresh-pin-browser.test.mjs",
+    "scripts/test/sidebar-offline-browser.test.mjs",
+    "scripts/test/sidebar-search-browser.test.mjs",
+    "scripts/test/sidebar-sent-time-browser.test.mjs",
+    "scripts/test/task-panel-header-layout.test.mjs",
+    "scripts/test/topic-card-message-actions-browser.test.mjs",
+    "scripts/test/xfer-worker-fallback-browser.test.mjs",
+    "scripts/test/scroll-e2e/scroll-e2e.test.mjs",
 )
+# These connect to a running Chromium instead of starting one.
+CDP_BROWSER_TESTS = {
+    "scripts/test/aside-handover-browser.test.mjs",
+    "scripts/test/foldable-layout.test.mjs",
+    "scripts/test/handover-switch-browser.test.mjs",
+    "scripts/test/html-multifile.test.mjs",
+    "scripts/test/html-multifile-phone-browser.test.mjs",
+    "scripts/test/leader-pin-hit-area.test.mjs",
+    "scripts/test/mobile-chat-overflow.test.mjs",
+    "scripts/test/mobile-msg-acts-persist-browser.test.mjs",
+    "scripts/test/page-refresh-browser.test.mjs",
+    "scripts/test/resource-alerts-browser.test.mjs",
+    "scripts/test/share-external-browser.test.mjs",
+    "scripts/test/task-panel-header-layout.test.mjs",
+}
+# Browser suites the gate leaves out on purpose, each with its reason.
+WEB_REPLAY = ".github/workflows/web-e2e.yml runs it"
+FAILS_ON_MAIN = "fails on main; the repair registers it"
+UNREGISTERED_BROWSER_TESTS = {
+    "scripts/test/update-toast-browser.test.mjs": WEB_REPLAY,
+    "scripts/test/sidebar-git-browser.test.mjs": WEB_REPLAY,
+    "scripts/test/lark-artifact-reader-browser.test.mjs": WEB_REPLAY,
+    "scripts/test/activity-logs-browser.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/cite-jump-e2e/cite-jump-e2e.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/cite-jump-e2e/lark-reader.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/cite-jump-e2e/new-tab.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/foldable-layout.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/feedback-browser.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/header-status-cache-browser.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/header-status-cache-r4-browser.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/html-preview.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/inbox-filters.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/inbox-topic-feed.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/p0-headless-e2e.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/paste-cards.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/rich-text.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/thread-rail-browser.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/topic-card-ui-overlaps.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/unified-settings-browser.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/worker-search-ui.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/worker-startup-ui.test.mjs": FAILS_ON_MAIN,
+}
+# Suites that may skip a case here, each with its reason. Any other skip fails the gate.
+ALLOWED_BROWSER_SKIPS = {
+    "scripts/test/xfer-worker-fallback-browser.test.mjs": "WebKit is not installed for the gate",
+}
+BROWSER_MARKER = re.compile(r"COLLIE_TEST_(?:PLAYWRIGHT|CDP|CHROMIUM)\b")
+RELATIVE_IMPORT = re.compile(r"""(?:from|import)\s*\(?\s*["'](\.[^"']+\.mjs)["']""")
 
 
 class CheckError(RuntimeError):
@@ -249,7 +335,33 @@ def demo_i18n_drift():
     )
 
 
+def uses_browser(path, seen=None):
+    """Whether a test, or a helper it imports, asks for the gate's browser."""
+    seen = set() if seen is None else seen
+    seen.add(path)
+    source = path.read_text(encoding="utf-8")
+    if BROWSER_MARKER.search(source):
+        return True
+    helpers = ((path.parent / name).resolve() for name in RELATIVE_IMPORT.findall(source))
+    return any(uses_browser(helper, seen) for helper in helpers if helper not in seen and helper.is_file())
+
+
+def check_browser_registration():
+    found = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "scripts" / "test").rglob("*.test.mjs")
+        if path.name.endswith("-browser.test.mjs") or uses_browser(path)
+    }
+    missing = sorted(found - set(BROWSER_TESTS) - set(UNREGISTERED_BROWSER_TESTS))
+    if missing:
+        raise CheckError(
+            "browser suites CI would never run. Add each to BROWSER_TESTS in scripts/check.py, "
+            "or to UNREGISTERED_BROWSER_TESTS with a reason: " + ", ".join(missing)
+        )
+
+
 def run_frontend_unit(*, env=None):
+    check_browser_registration()
     drift = demo_i18n_drift()
     if drift:
         raise CheckError("docs/demo i18n differs from web/, run sh scripts/demo.sh: " + ", ".join(drift))
@@ -289,11 +401,25 @@ def browser_shard(index, count):
     return sorted(assign(BROWSER_TESTS, count, weights)[index], key=lambda name: (-weights[name], name))
 
 
+def browser_command(suite):
+    return ["node", *(["scripts/test/with-cdp-browser.mjs"] if suite in CDP_BROWSER_TESTS else ["--test"]), suite]
+
+
+def idle_browser_suite(suite, output):
+    """A suite that skipped itself proves nothing, even though node exits with 0."""
+    counts = {name: int(count) for name, count in re.findall(r"^(?:#|ℹ) (pass|skipped) (\d+)$", output, re.M)}
+    if not counts.get("pass"):
+        return "ran no test"
+    if counts.get("skipped") and suite not in ALLOWED_BROWSER_SKIPS:
+        return f"skipped {counts['skipped']} test(s)"
+    return ""
+
+
 def run_browser_suites(suites, *, env):
     def run_suite(suite):
         started = time.monotonic()
         result = subprocess.run(
-            ["node", "--test", suite], cwd=ROOT, env=env, text=True,
+            browser_command(suite), cwd=ROOT, env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         return suite, result, time.monotonic() - started
@@ -304,8 +430,11 @@ def run_browser_suites(suites, *, env):
             suite, result, seconds = future.result()
             print(f"--- {suite} ({seconds:.1f}s) ---")
             print(result.stdout, end="", flush=True)
+            idle = idle_browser_suite(suite, result.stdout)
             if result.returncode:
                 failures.append(suite)
+            elif idle:
+                failures.append(f"{suite} {idle}")
     if failures:
         raise CheckError(f"browser suite(s) failed: {', '.join(sorted(failures))}")
 

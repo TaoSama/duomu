@@ -306,7 +306,7 @@ class ParallelTests(unittest.TestCase):
 
     def test_failed_browser_suite_fails_the_gate_after_the_others_ran(self):
         def run(command, **kwargs):
-            return subprocess.CompletedProcess(command, int(command[-1] == "bad.mjs"), stdout="")
+            return subprocess.CompletedProcess(command, int(command[-1] == "bad.mjs"), stdout="# pass 1\n# skipped 0\n")
 
         with (
             mock.patch.object(check.subprocess, "run", side_effect=run) as started,
@@ -315,6 +315,42 @@ class ParallelTests(unittest.TestCase):
         ):
             check.run_browser_suites(["bad.mjs", "good.mjs"], env={})
         self.assertEqual(started.call_count, 2)
+
+    def test_a_suite_that_skipped_itself_fails_the_gate(self):
+        for output, reason in (("", "ran no test"), ("# pass 0\n# skipped 3\n", "ran no test"), ("ℹ pass 1\nℹ skipped 2\n", "skipped 2")):
+            with (
+                self.subTest(output),
+                mock.patch.object(check.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=output)),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(check.CheckError, f"idle.mjs {reason}"),
+            ):
+                check.run_browser_suites(["idle.mjs"], env={})
+        allowed = next(iter(check.ALLOWED_BROWSER_SKIPS))
+        self.assertEqual(check.idle_browser_suite(allowed, "# pass 1\n# skipped 1\n"), "")
+
+    def test_an_unregistered_browser_suite_fails_the_gate(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = Path(root) / "scripts" / "test" / "nested"
+            tests.mkdir(parents=True)
+            (tests / "helper.mjs").write_text("process.env.COLLIE_TEST_PLAYWRIGHT;\n")
+            (tests / "plain.test.mjs").write_text('import "node:test";\n')
+            with mock.patch.object(check, "ROOT", Path(root)):
+                check.check_browser_registration()
+                (tests / "panel.test.mjs").write_text('import { open } from "./helper.mjs";\n')
+                with self.assertRaisesRegex(check.CheckError, "scripts/test/nested/panel.test.mjs"):
+                    check.check_browser_registration()
+                with mock.patch.dict(check.UNREGISTERED_BROWSER_TESTS, {"scripts/test/nested/panel.test.mjs": "reason"}):
+                    check.check_browser_registration()
+
+    def test_every_browser_suite_is_registered_once_and_exists(self):
+        check.check_browser_registration()
+        self.assertEqual(len(set(check.BROWSER_TESTS)), len(check.BROWSER_TESTS))
+        for name in check.BROWSER_TESTS:
+            self.assertTrue((check.ROOT / name).is_file(), name)
+        self.assertLessEqual(check.CDP_BROWSER_TESTS | set(check.ALLOWED_BROWSER_SKIPS), set(check.BROWSER_TESTS) | set(check.UNREGISTERED_BROWSER_TESTS))
+        self.assertFalse(set(check.BROWSER_TESTS) & set(check.UNREGISTERED_BROWSER_TESTS))
+        self.assertTrue(all(check.UNREGISTERED_BROWSER_TESTS.values()))
+
 
 class ReuseTests(unittest.TestCase):
     TREE = "a" * 40
