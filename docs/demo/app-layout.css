@@ -193,6 +193,12 @@
     content: ""; position: absolute; inset: -4px; border-radius: 50%;
     border: 1.5px solid transparent; border-top-color: var(--fg); animation: spin .9s linear infinite;
   }
+  /* A ring scrolled out of sight stops: each running one is a compositor layer
+     that makes every frame of the page dearer. The margin keeps a visible ring
+     from being cut off, so browsers without it keep them all running. */
+  @supports (overflow-clip-margin: 6px) {
+    .dot:is(.working, .compacting, .starting) { content-visibility: auto; overflow-clip-margin: 6px; }
+  }
 }
 /* waiting: a dashed ring turning slowly, like a timer: nothing to do
    right now, something still running. */

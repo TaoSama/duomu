@@ -50,6 +50,13 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 - **长文件先画前几屏**（`app-file-rows.js`）。剩下的行在下一帧之后分段补上；要定位到某一行、恢复滚动位置时传 `allRows`，一次画完。
 - **拖动时会变的尺寸不要继承**。`--side-set`、`--file-w`、`--run-w` 用 `@property` 声明成不继承，值直接写在用到它的元素上。WebKit 不会把显式 `inherit` 的变化传到布局，不能靠它往下传。
 
+## 看不见的东西也在花时间
+
+页面随便动一下，这一帧都要付一份固定开销，它随元素数量和合成层数量增长，与改了什么无关。大量会话时，桌面页一度有一半元素是悬停才出现的图标，65 个「运行中」圆点各占一个合成层。
+
+- **持续动画只在看得见时跑**。每个在跑的 `transform` 动画都是一个合成层，屏外的也算。`.dot` 的转圈用 `content-visibility: auto` 让滚出视野的停下；它会按边框裁剪，伸到外面的部分靠 `overflow-clip-margin` 露出来，不支持的浏览器（Safari）保持原样。
+- **悬停才出现的操作栏，隐藏时不给图标生成盒子**。按钮本身留着，键盘和读屏照常可用。显示操作栏的规则在 `opacity: 1` 旁边一并写 `--acts-icon: block`，漏写时 `hidden-parts-browser.test.mjs` 会失败。
+
 ## 打字时别让整页重新排版
 
 - `toLocaleTimeString` / `toLocaleString` 带 options 时，每次调用都会新建一个格式器。Duomu 对话重绘时每条消息都要调几次，曾经占了重绘耗时的一半。格式器用模块级的 `Intl.DateTimeFormat`，只建一次。

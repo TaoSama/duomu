@@ -151,12 +151,12 @@
   .srow:hover > .item { background: var(--bg-3); padding-right: var(--row-acts-w); }
   .srow:hover > .item.active { background: var(--sel-bg); }
   .attn .srow:hover > .item { background: var(--attn-soft); }
-  .srow:hover > .row-acts { opacity: 1; pointer-events: auto; }
+  .srow:hover > .row-acts { --acts-icon: block; opacity: 1; pointer-events: auto; }
 }
 .srow:has(> .item.active) > .item,
 .srow:focus-within > .item { padding-right: var(--row-acts-w); }
 .srow:has(> .item.active) > .row-acts,
-.srow:focus-within > .row-acts { opacity: 1; pointer-events: auto; }
+.srow:focus-within > .row-acts { --acts-icon: block; opacity: 1; pointer-events: auto; }
 /* status view merged unread & running stream: unread reads from a faint
    tint and the bold name, with no rail at the edge */
 .item.status-unread { background: color-mix(in srgb, var(--fg) 3%, transparent); }

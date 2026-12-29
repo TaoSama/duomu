@@ -50,6 +50,7 @@ BROWSER_TESTS = (
     "scripts/test/file-rows-browser.test.mjs",
     "scripts/test/mobile-inbox-skipped-rows-browser.test.mjs",
     "scripts/test/offscreen-rows-browser.test.mjs",
+    "scripts/test/hidden-parts-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",
