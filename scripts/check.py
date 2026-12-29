@@ -92,6 +92,7 @@ BROWSER_TESTS = (
     "scripts/test/fold-header-restore-browser.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
     "scripts/test/layout-shift-hooks-browser.test.mjs",
+    "scripts/test/layout-shift-devices-browser.test.mjs",
 )
 
 

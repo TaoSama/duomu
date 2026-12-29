@@ -614,10 +614,32 @@
     </div>`;
   }
 
+  // Figures to draw the token card with while the real ones are read. The real
+  // template lays them out, so every line keeps its place; .st-loading in
+  // stats.css shows them as bars.
+  function placeholderUsage() {
+    const n = 188e6, hours = new Array(24).fill(0), now = new Date();
+    const heatmap = hours.slice(0, 7).map((_, i) => {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6 + i);
+      return { date: [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((v) => String(v).padStart(2, "0")).join("-"), total: 0, recorded: true, hours };
+    });
+    const range = {
+      total: 3 * n,
+      projects: ["dev", "dev", "other"].map((place, i) => ({ key: "p" + i, name: "project", place, total: n })),
+      models: [0, 1, 2].map((i) => ({ model: "model-" + i, total: n, by_slot: {} })),
+      agents: { claude: n, codex: n },
+    };
+    return {
+      today: { now: 1, now_hour: 0, requests: 188, per_minute: 188e3, cache_hit: 88.8,
+        pace: { today: n, projected: n, usual_by_now: n, ahead_pct: 18, has_baseline: true, baseline_days: 7 } },
+      summary: { total_7d: n, total_30d: n, heatmap_7d: heatmap, ranges: { "1d": range, "3d": range, "7d": range } },
+    };
+  }
+
   function renderTokenSection(data, ui, opts) {
     const icoFn = opts.ico;
-    const todayData = data?.today;
-    const summaryData = data?.summary;
+    let todayData = data?.today;
+    let summaryData = data?.summary;
     const tokTitle = esc(tx("stats.tok.title", "Token 用量"));
     const tokDesc = esc(tx("stats.tok.desc", "今日消耗节奏与全天预计、近 7 天每小时分布，以及按项目与按模型归因"));
 
@@ -633,16 +655,10 @@
       </section>`;
     }
 
-    if (!todayData || !summaryData) {
-      return `<section class="st-section" id="sec-token" aria-labelledby="sec-token-h">
-        <div class="st-sec-head">
-          <div class="st-sec-title-wrap">
-            <h2 class="st-sec-title" id="sec-token-h">${icon("zap", icoFn)}<span>${tokTitle}</span></h2>
-            <span class="st-sec-desc">${tokDesc}</span>
-          </div>
-        </div>
-        <div class="st-card"><div class="st-empty-box" role="status">${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}</div></div>
-      </section>`;
+    const loading = !todayData || !summaryData;
+    if (loading) {
+      ({ today: todayData, summary: summaryData } = placeholderUsage());
+      ui = { ...ui, selectedRow: null, selectedCell: null, hmFocus: null, chartTipOpen: false };
     }
 
     const pace = todayData.pace || {};
@@ -670,7 +686,7 @@
     const perMin = Number(todayData.per_minute) || 0;
     const cacheHitText = requests > 0 ? `${(Number(todayData.cache_hit) || 0).toFixed(1)}%` : "—";
 
-    return `<section class="st-section" id="sec-token" aria-labelledby="sec-token-h">
+    return `<section class="st-section${loading ? " st-loading" : ""}" id="sec-token" aria-labelledby="sec-token-h"${loading ? ' aria-busy="true"' : ""}>
       <div class="st-sec-head">
         <div class="st-sec-title-wrap">
           <h2 class="st-sec-title" id="sec-token-h">
@@ -692,7 +708,7 @@
         ${tx("stats.tok.methodProjected", "<b>预计全天</b>：今日已用 + 基线剩余时段均值。跨机若存在离线节点致今日与历史覆盖电脑范围不一致，则隐藏偏差与全量预计，待上线补齐后恢复。")}
       </div>
 
-      <div class="st-card">
+      ${loading ? `<span class="visually-hidden" role="status">${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}</span>` : ""}<div class="st-card"${loading ? " inert" : ""}>
         <div class="tu-hero">
           ${pm.partial ? `<div class="tu-coverage-warn" role="status">${icon("triangle-alert", icoFn)}<span>${tx("stats.tok.warnPartial", "当前仅 <b>{on}/{total}</b> 台在线（{note}）。因覆盖范围与全量历史不一致，已隐藏同刻偏差与全量预计。", { on: pm.online, total: pm.total, note: esc(offlineNote) })}</span></div>` : ""}
 
@@ -774,7 +790,7 @@
     if (attErr && !a) {
       bodyHtml = `<div class="skel-err"><p class="ext-warn bad"><b>${esc(tx("stats.att.failed", "暂时无法读取注意力汇总"))}</b>${esc(locServer(attErr))}</p><button type="button" class="btn small" data-stats-retry>${esc(tx("auto.retry", "重试"))}</button></div>`;
     } else if (!a) {
-      bodyHtml = `<div class="st-empty-box" role="status">${esc(tx("stats.att.loading", "正在读取近 {n} 天注意力统计…", { n: days }))}</div>`;
+      bodyHtml = `<div class="st-skel-att" role="status" aria-label="${esc(tx("stats.att.loading", "正在读取近 {n} 天注意力统计…", { n: days }))}"><div class="st-skel-att-kpis" aria-hidden="true"><span class="skel-line"></span><span class="skel-line"></span><span class="skel-line"></span></div><div class="st-skel-att-rows" aria-hidden="true"><span class="skel-line"></span><span class="skel-line short"></span></div></div>`;
     } else {
       const handled = Number(a.collie_handled) || 0;
       const dialogs = Number(a.collie_dialogs) || 0;
