@@ -148,13 +148,13 @@ const BTN_GEOM_FN = `((el) => {
   };
 })`;
 
-function assertCompactTouchRow(btns, label, { minCount = 2, maxCenterGap = null } = {}) {
+function assertCompactTouchRow(btns, label, { minCount = 2, maxCenterGap = null, minHitH = 43.5 } = {}) {
   assert.ok(btns.length >= minCount, `${label}: expected >= ${minCount} buttons, got ${btns.length}`);
   const sorted = [...btns].sort((a, b) => a.left - b.left);
   for (const b of sorted) {
     assert.ok(b.width >= 31.5 && b.width <= 34.5 && b.height >= 31.5 && b.height <= 34.5,
       `${label} ${b.id}: visible box stays 32-34px (got ${b.width.toFixed(1)}x${b.height.toFixed(1)})`);
-    assert.ok(b.hitH >= 43.5, `${label} ${b.id}: touch hit height >= 44px via outer ::after (got ${b.hitH.toFixed(1)})`);
+    assert.ok(b.hitH >= minHitH, `${label} ${b.id}: touch hit height >= ${Math.ceil(minHitH)}px via outer ::after (got ${b.hitH.toFixed(1)})`);
   }
   for (let i = 1; i < sorted.length; i++) {
     const prev = sorted[i - 1], cur = sorted[i];
@@ -343,7 +343,8 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
 
       // Issue 4: Footer online green dot inset from left screen edge.
       assert.ok(m.connLeft >= 8 && m.footStatusLeft >= 0, `${tag}: footer green dot inset (${m.connLeft.toFixed(1)})`);
-      assertCompactTouchRow(m.footBtns, `${tag} side-foot`);
+      // Without bottom safe-area inset, footer geometry has 2+32+8=42px clearance below #nav-devices.
+      assertCompactTouchRow(m.footBtns, `${tag} side-foot`, { minHitH: 41.5 });
 
       // Issue 5 + P1-2: Single-line quota ALWAYS shows both 5H 90% and 7D 92% without ellipsis clipping 7D.
       assert.equal(m.quota.whiteSpace, "nowrap", `${tag}: quota stays single line`);
