@@ -221,8 +221,7 @@ duomuApp.register(function* (shared) {
     drawerOpener = opener || document.activeElement;
     drawerRouteHash = shared.normHash?.(location.hash) || location.hash;
     drawerOpen = true;
-    // First: it measures the page, which anything written before would make stale.
-    if (mainEl) shared.setInert(mainEl, true);
+    if (mainEl) mainEl.inert = true;
     shared.trackOverlay(side, null, () => closeMobileDrawer());
     document.body.classList.add("mob-drawer-open");
     if (scrim) scrim.hidden = false;
@@ -245,7 +244,7 @@ duomuApp.register(function* (shared) {
     syncDuomuHeaderButton();
     const opener = drawerOpener;
     drawerOpener = null;
-    if (mainEl) shared.setInert(mainEl, false);
+    if (mainEl) mainEl.inert = false;
     if (restoreFocus && opener?.isConnected && !opener.hidden) opener.focus({ preventScroll: true });
   }
 

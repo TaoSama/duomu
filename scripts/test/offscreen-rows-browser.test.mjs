@@ -1,6 +1,4 @@
-// Off-screen rows skip rendering only while a dialog or the phone drawer covers
-// the page, never while a column moves, and the phone drawer opens without
-// laying out its list.
+// Accessibility and closed phone drawer invariants (off-screen row skipping reverted).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
@@ -28,136 +26,6 @@ async function openPage(t, viewport, touch, { motion = false } = {}) {
   return page;
 }
 
-const LISTS = "#super-thread, #side-groups";
-// Where every row of the long lists is, and which ones are skipped.
-const look = (page) => page.evaluate((lists) => [...document.querySelectorAll(lists)].map((list) => {
-  const view = list.closest(".viewer, .side-scroll"), rows = [...list.children];
-  return {
-    height: view.scrollHeight, top: view.scrollTop,
-    rows: rows.map((row) => { const box = row.getBoundingClientRect(); return [Math.round(box.top), Math.round(box.height)]; }),
-    behind: rows.filter((row) => row.hasAttribute("data-offscreen")).length,
-    onScreen: rows.filter((row) => { const box = row.getBoundingClientRect(); return row.hasAttribute("data-offscreen") && box.bottom > 0 && box.top < innerHeight; }).length,
-  };
-}), LISTS);
-const places = (seen) => seen.map(({ height, top, rows }) => ({ height, top, rows }));
-const chatWidth = (page) => page.evaluate(() => document.querySelector("#super-thread").parentElement.clientWidth);
-// Opens or closes the file column, and waits until it stands still.
-async function slide(page, act) {
-  const from = await chatWidth(page);
-  await act();
-  await page.waitForFunction((from) => Math.abs(document.querySelector("#super-thread").parentElement.clientWidth - from) > 20 && !document.getElementById("app").getAnimations().length, from);
-  await page.waitForTimeout(100);
-}
-const restored = (page) => page.waitForFunction(() => !document.querySelector("[data-offscreen]"));
-
-test("off-screen rows are skipped only while a dialog blocks the page, and nothing moves", async (t) => {
-  const page = await openPage(t, { width: 1440, height: 420 }, false);
-  await page.waitForTimeout(500);
-  const before = await look(page);
-  assert.deepEqual(before.map((list) => list.behind), [0, 0]);
-
-  await page.locator("#new-btn").click();
-  await page.locator("#launch[open]").waitFor();
-  const open = await look(page);
-  for (const list of open) {
-    assert.ok(list.behind > 0, "rows are skipped");
-    assert.equal(list.onScreen, 0, "a visible row never is");
-  }
-  assert.deepEqual(places(open), places(before));
-  await page.waitForTimeout(1500);
-  assert.ok((await look(page))[0].behind > 0, "they stay skipped while the dialog is open");
-  await page.keyboard.press("Escape");
-  await restored(page);
-  assert.deepEqual(await look(page), before);
-
-  // The browser draws a marked row again once it comes near the screen.
-  await page.evaluate((lists) => {
-    const style = document.createElement("style");
-    style.id = "zz-near";
-    style.textContent = "[data-offscreen] { content-visibility: visible !important; contain: layout style paint; }";
-    document.head.append(style);
-    for (const list of document.querySelectorAll(lists)) for (const row of list.children) row.setAttribute("data-offscreen", "");
-  }, LISTS);
-  assert.deepEqual(places(await look(page)), places(before), "nor does a row drawn while still marked");
-  await page.evaluate(() => { document.querySelector("#zz-near").remove(); document.querySelectorAll("[data-offscreen]").forEach((row) => row.removeAttribute("data-offscreen")); });
-
-  // Taken out of the page while open: no event says so.
-  await page.evaluate(() => { const dialog = document.createElement("dialog"); document.body.append(dialog); dialog.showModal(); });
-  assert.ok((await look(page))[0].behind > 0);
-  await page.evaluate(() => document.querySelector("body > dialog[open]:not([id])").remove());
-  await restored(page);
-
-  // A dialog that leaves the page usable.
-  await page.evaluate(() => { const dialog = document.createElement("dialog"); dialog.id = "zz"; document.body.append(dialog); dialog.show(); });
-  await restored(page);
-});
-
-test("a column that slides or is dragged skips no rows, and the message being read stays in place", async (t) => {
-  const page = await openPage(t, { width: 1440, height: 420 }, false, { motion: true });
-  await page.evaluate(() => {
-    const view = document.querySelector("#super-thread").parentElement;
-    view.dispatchEvent(new WheelEvent("wheel"));
-    view.scrollTop = view.scrollHeight / 2;
-  });
-  await page.waitForTimeout(600);
-  const reading = () => page.evaluate(() => {
-    const view = document.querySelector("#super-thread").parentElement.getBoundingClientRect();
-    window.__row ||= [...document.querySelectorAll("#super-thread > *")].find((row) => row.getBoundingClientRect().bottom > view.top + 40);
-    return { top: Math.round(window.__row.getBoundingClientRect().top), width: Math.round(view.width) };
-  });
-  await page.evaluate(() => {
-    window.__skipped = 0;
-    new MutationObserver((changes) => { window.__skipped += changes.length; }).observe(document.body, { subtree: true, attributeFilter: ["data-offscreen"] });
-  });
-  const before = await reading();
-  const path = page.locator("#super-thread .fpath").first();
-  await slide(page, () => path.evaluate((link) => link.click()));
-  const beside = await reading();
-  assert.ok(beside.width < before.width - 100, "the file column takes its room");
-  assert.ok(Math.abs(beside.top - before.top) <= 1, `${before.top} -> ${beside.top}`);
-
-  const grip = await page.locator("#fv-grip").boundingBox();
-  await page.mouse.move(grip.x + grip.width / 2, 200);
-  await page.mouse.down();
-  await page.mouse.move(grip.x + 60, 200, { steps: 4 });
-  await page.waitForFunction((width) => document.querySelector("#super-thread").parentElement.getBoundingClientRect().width > width + 20, beside.width);
-  assert.ok(Math.abs((await reading()).top - before.top) <= 1);
-  await page.mouse.up();
-  await page.waitForTimeout(100);
-  assert.ok(Math.abs((await reading()).top - before.top) <= 1);
-
-  await slide(page, () => page.locator("#file-view [data-fv-close]:visible").click());
-  assert.deepEqual(await reading(), before);
-  assert.equal(await page.evaluate(() => window.__skipped), 0);
-});
-
-test("opening and closing a file again and again leaves the message being read where it was", async (t) => {
-  const page = await openPage(t, { width: 1440, height: 420 }, false, { motion: true });
-  // Rows have fractional heights and the page scrolls by whole pixels, so what
-  // rounding leaves over depends on where the reader is.
-  for (const place of [0.36, 0.42, 0.48, 0.54, 0.6]) {
-    await page.evaluate((place) => {
-      const view = document.querySelector("#super-thread").parentElement;
-      view.dispatchEvent(new WheelEvent("wheel"));
-      view.scrollTop = view.scrollHeight * place;
-    }, place);
-    await page.waitForTimeout(600);
-    const top = () => page.evaluate(() => {
-      const edge = document.querySelector("#super-thread").parentElement.getBoundingClientRect().top + 40;
-      window.__row = window.__row?.isConnected && window.__row || [...document.querySelectorAll("#super-thread > *")].find((row) => row.getBoundingClientRect().bottom > edge);
-      return Math.round(window.__row.getBoundingClientRect().top * 4) / 4;
-    });
-    await page.evaluate(() => { window.__row = null; });
-    const tops = [await top()];
-    for (let round = 0; round < 2; round++) {
-      await slide(page, () => page.locator("#super-thread .fpath").first().evaluate((link) => link.click()));
-      await slide(page, () => page.locator("#file-view [data-fv-close]:visible").click());
-      tops.push(await top());
-    }
-    assert.deepEqual(tops, [tops[0], tops[0], tops[0]], `at ${place} of the chat`);
-  }
-});
-
 test("a screen reader reaches every session and message of a page in use", async (t) => {
   const page = await openPage(t, { width: 1440, height: 420 }, false);
   const cdp = await page.context().newCDPSession(page);
@@ -178,8 +46,8 @@ test("a screen reader reaches every session and message of a page in use", async
   const before = await missing();
   await page.locator("#new-btn").click();
   await page.locator("#launch[open]").waitFor();
+  assert.equal(await page.locator("[data-offscreen]").count(), 0);
   await page.keyboard.press("Escape");
-  await restored(page);
   assert.equal(before, 0);
   assert.equal(await missing(), 0);
 });

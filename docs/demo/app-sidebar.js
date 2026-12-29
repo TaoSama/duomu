@@ -794,7 +794,6 @@ duomuApp.register(function* (shared) {
     (0, shared.renderSessions)();
     if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
     if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
-    if (typeof shared.layOutClosedDrawer === "function") shared.layOutClosedDrawer();
   }
 
   // A column edge dragged with mouse, finger or pen. On unfolded screens,
@@ -860,7 +859,6 @@ duomuApp.register(function* (shared) {
         } finally {
           document.body.classList.remove("dragging"); grip.classList.remove("on");
           if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId);
-          if (moved) shared.restoreOffscreen();
         }
       }
       grip.addEventListener("pointermove", move, { signal });
