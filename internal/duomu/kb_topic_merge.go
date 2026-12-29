@@ -858,26 +858,18 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 			return "", err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT to_id FROM kb_links
-		WHERE from_id=? AND relation=? AND holder=? AND state=?`,
-		topic.ID, kbDerivedLinkRelation, kbWriterPipeline, kbLinkActive)
-	if err != nil {
-		return "", err
-	}
+	// A hidden source keeps its link, and a topic without points keeps them all:
+	// they are the only record that its title came from an archive.
 	var dropLinks []string
-	for rows.Next() {
-		var toID string
-		if err := rows.Scan(&toID); err != nil {
-			rows.Close()
+	if len(points) > 0 {
+		linked, err := kbStringColumn(tx.QueryContext(ctx, `SELECT l.to_id FROM kb_links l LEFT JOIN kb_objects o ON o.object_id=l.to_id
+			WHERE l.from_id=? AND l.relation=? AND l.holder=? AND l.state=?
+				AND (o.object_id IS NULL OR `+kbLiveLinkTarget+` AND `+kbVisibleEvidence+`)`,
+			topic.ID, kbDerivedLinkRelation, kbWriterPipeline, kbLinkActive))
+		if err != nil {
 			return "", err
 		}
-		if !activeSources[toID] {
-			dropLinks = append(dropLinks, toID)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return "", err
+		dropLinks = slices.DeleteFunc(linked, func(id string) bool { return activeSources[id] })
 	}
 	for _, toID := range dropLinks {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM kb_links
@@ -1036,9 +1028,9 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 // from point-level topic storage (kb_topic_points, kb_topic_pending) and
 // project timelines (kb_project_log), pruning auto-nodes that lose all support
 // and returning pruned objects so the caller removes their files on disk.
-func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, affectedProjects ...string) (rerenderTopics map[string]string, rerenderProjects []string, prunedObjs []*kbObject, err error) {
+func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, lost kbForgottenProfiles) (rerenderTopics map[string]string, rerenderProjects []string, prunedObjs []*kbObject, err error) {
 	rerenderTopics = map[string]string{}
-	if len(removedSourceIDs) == 0 && len(affectedProjects) == 0 {
+	if len(removedSourceIDs) == 0 && len(lost.projects) == 0 {
 		return rerenderTopics, nil, nil, nil
 	}
 	removed := make(map[string]bool, len(removedSourceIDs))
@@ -1050,17 +1042,22 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, a
 
 	// A project can stand for several chat logs. Old extractions cannot be
 	// attributed to just the surviving logs, even once the profile refreshes.
-	for _, pid := range affectedProjects {
+	citing := slices.Clone(lost.topics)
+	for _, pid := range lost.projects {
 		removed[pid] = true
-		if _, err := tx.Exec("DELETE FROM kb_generated WHERE source_id=?", pid); err != nil {
+		ids, err := kbStringColumn(tx.Query("DELETE FROM kb_generated WHERE source_id=? RETURNING node_id", pid))
+		if err != nil {
 			return nil, nil, nil, err
 		}
+		citing = append(citing, ids...)
 	}
 	// 1. Delete pending topic candidates from forgotten sources.
 	for srcID := range removed {
-		if _, err := tx.Exec(`DELETE FROM kb_topic_pending WHERE source_id=?`, srcID); err != nil {
+		ids, err := kbStringColumn(tx.Query(`DELETE FROM kb_topic_pending WHERE source_id=? RETURNING topic_id`, srcID))
+		if err != nil {
 			return nil, nil, nil, err
 		}
+		citing = append(citing, ids...)
 	}
 
 	// 2. Drop the merged wording. Preserve independent candidates and request
@@ -1139,26 +1136,15 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, a
 				return nil, nil, nil, err
 			}
 			if genCnt == 0 && canPrune {
-				if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\')`, kbSuffixPattern(topicID)); err != nil {
-					return nil, nil, nil, err
-				}
-				if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? ESCAPE '\'`, kbSuffixPattern(topicID)); err != nil {
-					return nil, nil, nil, err
-				}
-				if _, err := tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, topicID); err != nil {
+				if err := kbDeleteNodeTx(tx, topicID); err != nil {
 					return nil, nil, nil, err
 				}
 				prunedObjs = append(prunedObjs, topicObj)
 				continue
 			}
 		}
-		meta, err := loadKBEntityMeta(tx, topicID)
+		meta, err := kbSanitizeStoredMetaTx(tx, topicID, now)
 		if err != nil {
-			return nil, nil, nil, err
-		}
-		kbSanitizeDerivedMeta(&meta)
-		meta.UpdatedAt = now
-		if err := saveKBEntityMetaTx(tx, meta); err != nil {
 			return nil, nil, nil, err
 		}
 		rendered, err := saveKBTopicPointsTx(context.Background(), tx, topicObj, surviving, meta.Note, now)
@@ -1166,6 +1152,39 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, a
 			return nil, nil, nil, err
 		}
 		rerenderTopics[topicID] = rendered
+		citing = append(citing, topicID)
+	}
+	slices.Sort(citing)
+	for _, topicID := range slices.Compact(citing) {
+		topicObj, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=? AND kind='topic'`, topicID))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		orphan, err := kbTopicOrphaned(tx, topicID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if !orphan {
+			continue
+		}
+		canPrune, err := kbCanAutoPruneNode(tx, topicObj)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if canPrune {
+			if err := kbDeleteNodeTx(tx, topicID); err != nil {
+				return nil, nil, nil, err
+			}
+			delete(rerenderTopics, topicID)
+			prunedObjs = append(prunedObjs, topicObj)
+			continue
+		}
+		if rerenderTopics[topicID], err = kbForgetTopicTitleTx(tx, topicObj, now); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	for sibID := range reextractSiblings {
 		if err := kbResetSourceTopicDistillTx(tx, sibID, now); err != nil {
@@ -1217,13 +1236,7 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, a
 			return nil, nil, nil, err
 		}
 		if genCnt == 0 && linkCnt == 0 && canPrune {
-			if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\')`, kbSuffixPattern(pid)); err != nil {
-				return nil, nil, nil, err
-			}
-			if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? ESCAPE '\'`, kbSuffixPattern(pid)); err != nil {
-				return nil, nil, nil, err
-			}
-			if _, err := tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, pid); err != nil {
+			if err := kbDeleteNodeTx(tx, pid); err != nil {
 				return nil, nil, nil, err
 			}
 			prunedObjs = append(prunedObjs, projObj)
@@ -1262,12 +1275,7 @@ func (e *kbEngine) finalizeForgetDerivedFiles(rerenderTopics map[string]string, 
 			fileErrs = append(fileErrs, obj.ID+": "+err.Error())
 		}
 	}
-	for topicID, rendered := range rerenderTopics {
-		if err := e.store.writeText(kbTopicSummaryPath(topicID), rendered); err != nil {
-			log.Printf("knowledge-base: rerender topic summary %s: %v", topicID, err)
-			fileErrs = append(fileErrs, topicID+": "+err.Error())
-		}
-	}
+	fileErrs = append(fileErrs, e.writeTopicSummaries(rerenderTopics)...)
 	for _, pid := range rerenderProjects {
 		if err := e.ingest.materializeProjectLog(pid); err != nil {
 			log.Printf("knowledge-base: rerender project log %s: %v", pid, err)

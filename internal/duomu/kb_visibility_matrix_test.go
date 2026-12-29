@@ -1,15 +1,15 @@
 package duomu
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"go/scanner"
+	"fmt"
+	"go/ast"
+	"go/parser"
 	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -28,65 +28,202 @@ var kbMatrixReads = []string{
 	"/api/super/kb/history/status", "/api/super/kb/settings", "/api/super/kb/rules",
 }
 
-// Writes have their own mutation tests. No new write returning archive data
-// should silently bypass this review boundary.
-var kbMatrixWrites = []string{
-	"/api/kb/entries/private", "/api/kb/entries/promote", "/api/kb/entries/{id}/sources/recover",
-	"/api/kb/links/exclude", "/api/kb/links/reallow", "/api/kb/merge", "/api/kb/merges/unmerge",
-	"/api/kb/projects/parent", "/api/kb/sources/forget", "/api/kb/trash", "/api/kb/trash/restore",
-	"/api/super/kb/history/plan", "/api/super/kb/history/resume", "/api/super/kb/history/stop",
-	"/api/super/kb/machine", "/api/super/kb/model", "/api/super/kb/model/retry",
-	"/api/super/kb/note", "/api/super/kb/recovery", "/api/super/kb/retry",
-	"/api/super/kb/rules", "/api/super/kb/settings",
+// kbRoutePatterns finds every route registration in the parsed files, through
+// Handle, HandleFunc and local wrappers around them, and folds string constants.
+// A pattern it cannot read is reported: it might be an unregistered KB route.
+func kbRoutePatterns(fs *token.FileSet, files []*ast.File) (patterns map[string]token.Position, problems []string) {
+	consts := map[string]ast.Expr{}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			if g, ok := decl.(*ast.GenDecl); ok && g.Tok == token.CONST {
+				for _, spec := range g.Specs {
+					v := spec.(*ast.ValueSpec)
+					for i, name := range v.Names {
+						if i < len(v.Values) {
+							consts[name.Name] = v.Values[i]
+						}
+					}
+				}
+			}
+		}
+	}
+	var fold func(ast.Expr) (string, bool)
+	fold = func(e ast.Expr) (string, bool) {
+		switch x := e.(type) {
+		case *ast.BasicLit:
+			s, err := strconv.Unquote(x.Value)
+			return s, err == nil && x.Kind == token.STRING
+		case *ast.ParenExpr:
+			return fold(x.X)
+		case *ast.Ident:
+			if v, ok := consts[x.Name]; ok {
+				return fold(v)
+			}
+		case *ast.BinaryExpr:
+			l, okL := fold(x.X)
+			r, okR := fold(x.Y)
+			return l + r, okL && okR && x.Op == token.ADD
+		}
+		return "", false
+	}
+	callee := func(c *ast.CallExpr) string {
+		switch x := c.Fun.(type) {
+		case *ast.Ident:
+			return x.Name
+		case *ast.SelectorExpr:
+			return x.Sel.Name
+		}
+		return ""
+	}
+	patterns = map[string]token.Position{}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			registers := map[string]bool{"Handle": true, "HandleFunc": true}
+			forwarded := map[ast.Expr]bool{}
+			// A wrapper names its first parameter and passes it on unchanged.
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				as, ok := n.(*ast.AssignStmt)
+				if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+					return true
+				}
+				lit, ok := as.Rhs[0].(*ast.FuncLit)
+				name, named := as.Lhs[0].(*ast.Ident)
+				if !ok || !named || len(lit.Type.Params.List) == 0 || len(lit.Type.Params.List[0].Names) == 0 {
+					return true
+				}
+				param := lit.Type.Params.List[0].Names[0].Name
+				ast.Inspect(lit.Body, func(n ast.Node) bool {
+					if c, ok := n.(*ast.CallExpr); ok && registers[callee(c)] && len(c.Args) > 0 {
+						if arg, ok := c.Args[0].(*ast.Ident); ok && arg.Name == param {
+							registers[name.Name], forwarded[c.Args[0]] = true, true
+						}
+					}
+					return true
+				})
+				return true
+			})
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok || !registers[callee(c)] || len(c.Args) < 2 || forwarded[c.Args[0]] {
+					return true
+				}
+				pos := fs.Position(c.Pos())
+				if pattern, ok := fold(c.Args[0]); ok {
+					patterns[pattern] = pos
+				} else {
+					problems = append(problems, fmt.Sprintf("%s: %s: route pattern must be a constant string", pos, fn.Name.Name))
+				}
+				return true
+			})
+		}
+	}
+	return patterns, problems
 }
 
-func TestKBVisibilityRouteInventory(t *testing.T) {
-	files, err := filepath.Glob("*.go")
+// kbRouteProblems lists routes that expose the archive without a visibility
+// check: unknown ones, and any without an explicit method.
+func kbRouteProblems(fs *token.FileSet, files []*ast.File) (seen map[string]bool, problems []string) {
+	patterns, problems := kbRoutePatterns(fs, files)
+	seen = map[string]bool{}
+	for pattern, pos := range patterns {
+		method, path, found := strings.Cut(pattern, " ")
+		if !found {
+			method, path = "", pattern
+		}
+		path = strings.TrimSpace(path)
+		if i := strings.Index(path, "/"); i > 0 {
+			path = path[i:] // A pattern may name a host.
+		}
+		kb := false
+		for _, root := range []string{"/api/kb", "/api/super/kb"} {
+			kb = kb || path == root || strings.HasPrefix(path, root+"/")
+		}
+		if !kb {
+			continue
+		}
+		_, write := kbWriteChecks[path]
+		if (method != "GET" || !slices.Contains(kbMatrixReads, path)) && (method != "POST" || !write) {
+			problems = append(problems, fmt.Sprintf("%s: register and exercise new KB route %q", pos, pattern))
+		}
+		seen[method+" "+path] = true
+	}
+	return seen, problems
+}
+
+func kbParseSources(t *testing.T) (*token.FileSet, []*ast.File) {
+	t.Helper()
+	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
-	for _, name := range files {
+	fs := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		b, err := os.ReadFile(name)
+		f, err := parser.ParseFile(fs, name, nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Contains(b, []byte("/kb/")) {
-			continue
+		files = append(files, f)
+	}
+	return fs, files
+}
+
+func TestKBVisibilityRouteInventory(t *testing.T) {
+	seen, problems := kbRouteProblems(kbParseSources(t))
+	for _, p := range problems {
+		t.Error(p)
+	}
+	if len(kbWriteChecks) != 22 {
+		t.Errorf("KB has %d write routes, update the reviewed count", len(kbWriteChecks))
+	}
+	for _, path := range kbMatrixReads {
+		if !seen["GET "+path] {
+			t.Errorf("stale KB route GET %s", path)
 		}
-		var scan scanner.Scanner
-		scan.Init(token.NewFileSet().AddFile(name, -1, len(b)), b, nil, 0)
-		for {
-			_, tok, lit := scan.Scan()
-			if tok == token.EOF {
-				break
-			}
-			if tok != token.STRING {
-				continue
-			}
-			s, err := strconv.Unquote(lit)
+	}
+	for path := range kbWriteChecks {
+		if !seen["POST "+path] {
+			t.Errorf("stale KB route POST %s", path)
+		}
+	}
+}
+
+func TestKBVisibilityRouteInventoryRejectsHiddenRoutes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want int
+	}{
+		"unregistered write": {`mux.Handle("POST /api/kb/new", h)`, 1},
+		"unregistered read":  {`mux.HandleFunc("GET /api/super/kb/new", h)`, 1},
+		"without method":     {`mux.Handle("/api/kb/entries", h)`, 1},
+		"whole subtree":      {`mux.Handle("/api/super/kb/", h)`, 1},
+		"other method":       {`mux.Handle("DELETE /api/kb/trash", h)`, 1},
+		"named host":         {`mux.Handle("GET example.com/api/kb/new", h)`, 1},
+		"joined constants":   {`mux.Handle("POST "+root+"/new", h)`, 1},
+		"runtime value":      {`mux.Handle("GET "+p, h)`, 1},
+		"range over routes":  {`for _, r := range routes { mux.Handle(r, h) }`, 1},
+		"wrapper":            {`api := func(p string, h any) { mux.Handle(p, h) }; api("POST /api/kb/new", h)`, 1},
+		"wrapper runtime":    {`api := func(p string, h any) { mux.Handle(p, h) }; api("POST "+p, h)`, 1},
+		"registered":         {`api := func(p string, h any) { mux.Handle(p, h) }; api("POST /api/kb/trash", h)`, 0},
+		"unrelated":          {`mux.Handle("/direct/", h)`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := token.NewFileSet()
+			f, err := parser.ParseFile(fs, "probe.go", "package p\nconst root = \"/api/kb\"\nfunc probe() { "+tc.body+" }", 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			method, path, found := strings.Cut(s, " ")
-			if !found || (!strings.HasPrefix(path, "/api/kb/") && !strings.HasPrefix(path, "/api/super/kb/")) {
-				continue
+			if _, problems := kbRouteProblems(fs, []*ast.File{f}); len(problems) != tc.want {
+				t.Errorf("got %v, want %d problem(s)", problems, tc.want)
 			}
-			if (method != "GET" || !slices.Contains(kbMatrixReads, path)) && (method != "POST" || !slices.Contains(kbMatrixWrites, path)) {
-				t.Errorf("%s: register and exercise new KB route %q", name, s)
-			}
-			seen[s] = true
-		}
-	}
-	for method, routes := range map[string][]string{"GET": kbMatrixReads, "POST": kbMatrixWrites} {
-		for _, path := range routes {
-			if !seen[method+" "+path] {
-				t.Errorf("stale KB route %s %s", method, path)
-			}
-		}
+		})
 	}
 }
 
@@ -134,6 +271,7 @@ func newKBMatrix(t *testing.T, all bool) kbMatrix {
 	// object ID and its path. No response may expose that empty shell.
 	seedKBNode(t, sp, "topic-"+raw+"-old", kbKindTopic, "历史晋升")
 	seedKBLink(t, sp, "topic-"+raw+"-old", raw, kbDerivedLinkRelation)
+	f.check(store.addProvenance("topic-"+raw+"-old", ev.Source, ev.Ref, ev.MsgID, 1))
 	seedKBNode(t, sp, "open", kbKindChat, "正常会话")
 	seedKBNode(t, sp, "profile", kbKindPerson, "正常人物")
 	seedKBNode(t, sp, "proj", kbKindProject, "正常项目")
@@ -227,7 +365,7 @@ func TestKBVisibilityHTTPMatrix(t *testing.T) {
 			for _, route := range kbMatrixReads {
 				ids := []string{""}
 				if strings.Contains(route, "{id}") {
-					ids = []string{"open", m.raw, m.promoted, "topic-" + m.raw + "-old", "edition", "profile", "proj"}
+					ids = []string{"open", m.raw, m.promoted, m.oldPromotion(), "edition", "profile", "proj"}
 				}
 				panes := []string{""}
 				if strings.HasPrefix(route, "/api/super/kb/") && !strings.HasSuffix(route, "/settings") && !strings.HasSuffix(route, "/rules") {

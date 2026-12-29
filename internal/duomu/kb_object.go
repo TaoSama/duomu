@@ -412,6 +412,34 @@ func kbInferSourceFromPath(p string) string {
 	return ""
 }
 
+// The page query drops a whole metadata row when any of its generated fields
+// may quote a hidden source. A human-locked note is not one of them.
+func (store *kbObjectStore) restoreLockedNotes(byID map[string]*kbEntryView) error {
+	var ids []string
+	for id, e := range byID {
+		if e.Note == "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := store.db.Query(`SELECT m.object_id,m.note FROM kb_entity_meta m WHERE m.object_id IN (`+placeholders(len(ids))+`)
+		AND m.note<>'' AND EXISTS (SELECT 1 FROM json_each(m.locked_fields_json) WHERE value='note')`, idsToAny(ids)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, note string
+		if err := rows.Scan(&id, &note); err != nil {
+			return err
+		}
+		byID[id].Note = note
+	}
+	return rows.Err()
+}
+
 // enrichEntryViews fills per-kind summary stats (person project/chat counts,
 // topic point counts, chat kind hints) in bounded grouped queries.
 func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
@@ -463,6 +491,9 @@ func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 		if err := rows.Err(); err != nil {
 			return err
 		}
+	}
+	if err := store.restoreLockedNotes(byID); err != nil {
+		return err
 	}
 	if len(topicIDs) > 0 {
 		views, viewErr := kbLoadTopicViews(store.db, topicIDs, time.Now().Unix())

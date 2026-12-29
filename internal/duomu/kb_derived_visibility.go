@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -78,9 +79,34 @@ func kbSanitizeDerivedMeta(m *kbEntityMeta) {
 	}
 }
 
+func kbSanitizeStoredMetaTx(tx *sql.Tx, id string, now int64) (kbEntityMeta, error) {
+	meta, err := loadKBEntityMeta(tx, id)
+	if err != nil {
+		return meta, err
+	}
+	kbSanitizeDerivedMeta(&meta)
+	meta.UpdatedAt = now
+	return meta, saveKBEntityMetaTx(tx, meta)
+}
+
 // Record the loss of lineage before DELETE triggers remove links. Once the
 // last hidden input is gone a read-time join alone would trust the old file.
-type kbForgottenProfiles struct{ projects, people []string }
+type kbForgottenProfiles struct {
+	projects, people []string
+	topics           []string // cited a lost source other than through a stored point
+}
+
+// kbProfilesCiting lists people and projects generated from any of the archives
+// in idsJSON.
+func kbProfilesCiting(q kbQuerier, idsJSON string) ([]string, error) {
+	return kbStringColumn(q.Query(`WITH input AS (SELECT value FROM json_each(?))
+ SELECT object_id FROM kb_objects WHERE kind IN ('person','project') AND object_id IN (
+ SELECT from_id FROM kb_links JOIN kb_objects src ON src.object_id=to_id WHERE to_id IN input AND relation='derived_from' AND src.kind IN ('chat','doc')
+ UNION SELECT from_id FROM kb_links JOIN kb_objects o ON o.object_id=from_id WHERE to_id IN input AND relation='member' AND o.kind='person'
+ UNION SELECT to_id FROM kb_links JOIN kb_objects o ON o.object_id=to_id WHERE from_id IN input AND relation IN ('participates','member') AND o.kind='person'
+ UNION SELECT project_id FROM kb_project_log WHERE source_id IN input
+ UNION SELECT node_id FROM kb_generated WHERE source_id IN input)`, idsJSON))
+}
 
 func kbForgetProfilesTx(tx *sql.Tx, ids []string, now int64) (profiles kbForgottenProfiles, err error) {
 	if len(ids) == 0 {
@@ -90,29 +116,23 @@ func kbForgetProfilesTx(tx *sql.Tx, ids []string, now int64) (profiles kbForgott
 	if err != nil {
 		return profiles, err
 	}
-	affected, err := kbStringColumn(tx.Query(`WITH gone AS (SELECT value FROM json_each(?))
- SELECT object_id FROM kb_objects WHERE kind IN ('person','project') AND object_id IN (
- SELECT from_id FROM kb_links JOIN kb_objects src ON src.object_id=to_id WHERE to_id IN gone AND relation='derived_from' AND src.kind IN ('chat','doc')
- UNION SELECT from_id FROM kb_links JOIN kb_objects o ON o.object_id=from_id WHERE to_id IN gone AND relation='member' AND o.kind='person'
- UNION SELECT to_id FROM kb_links JOIN kb_objects o ON o.object_id=to_id WHERE from_id IN gone AND relation IN ('participates','member') AND o.kind='person'
- UNION SELECT project_id FROM kb_project_log WHERE source_id IN gone
- UNION SELECT node_id FROM kb_generated WHERE source_id IN gone)`, string(data)))
+	affected, err := kbProfilesCiting(tx, string(data))
+	if err != nil {
+		return profiles, err
+	}
+	profiles.topics, err = kbStringColumn(tx.Query(`WITH gone AS (SELECT value FROM json_each(?))
+ SELECT from_id FROM kb_links WHERE to_id IN gone AND relation='derived_from'
+ UNION SELECT node_id FROM kb_generated WHERE source_id IN gone
+ UNION SELECT topic_id FROM kb_topic_pending WHERE source_id IN gone`, string(data)))
 	if err != nil {
 		return profiles, err
 	}
 	for _, id := range affected {
-		var kind string
-		if err := tx.QueryRow(`UPDATE kb_objects SET output_hash=?,revision=revision+1 WHERE object_id=? RETURNING kind`, kbSummaryInvalidated, id).Scan(&kind); err != nil {
-			return profiles, err
-		}
-		meta, err := loadKBEntityMeta(tx, id)
+		kind, meta, err := profiles.invalidateTx(tx, id, nil, now)
 		if err != nil {
 			return profiles, err
 		}
-		kbSanitizeDerivedMeta(&meta)
 		if kind == kbKindProject {
-			profiles.projects = append(profiles.projects, id)
-			meta.Dirty = true
 			// Deleting a line before the cursor moves it left. Starting over
 			// would turn a retention purge into an unbudgeted historical replay.
 			prefix := ""
@@ -132,20 +152,45 @@ func kbForgetProfilesTx(tx *sql.Tx, ids []string, now int64) (profiles kbForgott
 					return profiles, err
 				}
 				meta.DistillMark = prefix + strconv.Itoa(remaining)
+				if err := saveKBEntityMetaTx(tx, meta); err != nil {
+					return profiles, err
+				}
 			}
-		} else {
-			profiles.people = append(profiles.people, id)
-		}
-		meta.UpdatedAt = now
-		if err := saveKBEntityMetaTx(tx, meta); err != nil {
-			return profiles, err
-		}
-		doc := "kb:" + kind + ":" + id
-		if _, err := deleteSearchDoc(tx, doc); err != nil {
-			return profiles, err
 		}
 	}
 	return profiles, nil
+}
+
+// invalidateTx is the only way to retire a cached person or project profile:
+// it drops the stored summary's authority, the unlocked model text and the
+// search row together. keepAliases are known to predate the lost input.
+// Call purgeForgottenProfiles after commit to remove the summary files.
+func (p *kbForgottenProfiles) invalidateTx(tx *sql.Tx, id string, keepAliases []string, now int64) (string, kbEntityMeta, error) {
+	var kind string
+	if err := tx.QueryRow(`UPDATE kb_objects SET output_hash=?,revision=revision+1 WHERE object_id=? RETURNING kind`, kbSummaryInvalidated, id).Scan(&kind); err != nil {
+		return "", kbEntityMeta{}, err
+	}
+	meta, err := loadKBEntityMeta(tx, id)
+	if err != nil {
+		return "", kbEntityMeta{}, err
+	}
+	aliases := slices.DeleteFunc(slices.Clone(meta.Aliases), func(a string) bool { return !slices.Contains(keepAliases, a) })
+	kbSanitizeDerivedMeta(&meta)
+	if !meta.isLocked("aliases") {
+		meta.Aliases = aliases
+	}
+	if kind == kbKindProject {
+		p.projects = append(p.projects, id)
+		meta.Dirty = true
+	} else {
+		p.people = append(p.people, id)
+	}
+	meta.UpdatedAt = now
+	if err := saveKBEntityMetaTx(tx, meta); err != nil {
+		return "", kbEntityMeta{}, err
+	}
+	_, err = deleteSearchDoc(tx, "kb:"+kind+":"+id)
+	return kind, meta, err
 }
 
 // The stale bit is authoritative even if a process exits before file cleanup.

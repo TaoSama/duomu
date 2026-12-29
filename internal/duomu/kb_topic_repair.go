@@ -80,7 +80,7 @@ func (in *kbIngest) reconcileTopicRepairs(now int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := kbTrackTopicRepairsTx(tx, "", now, backfill); err != nil {
+	if err := kbTrackTopicRepairsTx(tx, nil, now, backfill); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -88,7 +88,8 @@ func (in *kbIngest) reconcileTopicRepairs(now int64) error {
 
 // The baseline records hidden edges, not jobs. True means present on upgrade
 // and awaiting opt-in. Restoring an edge removes it from the baseline.
-func kbTrackTopicRepairsTx(tx *sql.Tx, topicID string, now int64, backfill bool) error {
+// Without topicIDs every topic is checked.
+func kbTrackTopicRepairsTx(tx *sql.Tx, topicIDs []string, now int64, backfill bool) error {
 	var raw string
 	err := tx.QueryRow("SELECT v FROM kv WHERE k=?", kbTopicRepairBaseline).Scan(&raw)
 	first := errors.Is(err, sql.ErrNoRows)
@@ -102,15 +103,19 @@ func kbTrackTopicRepairsTx(tx *sql.Tx, topicID string, now int64, backfill bool)
 		}
 	}
 	next := map[string]bool{}
-	if topicID != "" {
+	if topicIDs != nil {
 		maps.Copy(next, old)
 	}
 	q := `SELECT DISTINCT p.topic_id FROM kb_topic_points p JOIN kb_objects o ON o.object_id=p.topic_id
   WHERE json_array_length(p.sources_json)>1 AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?)`
 	args := []any{now}
-	if topicID != "" {
-		q += " AND p.topic_id=?"
-		args = append(args, topicID)
+	if topicIDs != nil {
+		data, err := json.Marshal(topicIDs)
+		if err != nil {
+			return err
+		}
+		q += " AND p.topic_id IN (SELECT value FROM json_each(?))"
+		args = append(args, string(data))
 	}
 	ids, err := kbStringColumn(tx.Query(q, args...))
 	if err != nil {

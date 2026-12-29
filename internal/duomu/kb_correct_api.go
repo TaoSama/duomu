@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 )
@@ -89,6 +90,10 @@ func (s *Server) kbTrashRestore(w http.ResponseWriter, r *http.Request) {
 	if err := s.kbCorrect().restore(b.ObjectID); err != nil {
 		if errors.Is(err, errKBMergedRestore) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有这个档案"})
 			return
 		}
 		fail(w, err)

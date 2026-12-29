@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"database/sql"
 	"encoding/json"
 	"slices"
 )
@@ -66,10 +67,36 @@ func kbLoadTopicViews(q kbDBQuerier, ids []string, now int64) (map[string]kbTopi
 	return views, nil
 }
 
+// kbExcludedEdges looks both directions up by primary key when the sources are
+// known. Only from_id leads that key, so matching to_id alone scans the table.
+func kbExcludedEdges(q kbQuerier, ids, refs []string) (*sql.Rows, error) {
+	idsJSON, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	if refs == nil {
+		return q.Query(`WITH topic AS MATERIALIZED (SELECT value FROM json_each(?))
+			SELECT from_id,to_id FROM kb_links WHERE state='excluded' AND (from_id IN topic OR to_id IN topic)`, string(idsJSON))
+	}
+	refsJSON, err := json.Marshal(refs)
+	if err != nil {
+		return nil, err
+	}
+	return q.Query(`WITH topic AS MATERIALIZED (SELECT value FROM json_each(?)), src AS MATERIALIZED (SELECT value FROM json_each(?))
+		SELECT from_id,to_id FROM kb_links WHERE state='excluded' AND from_id IN topic AND to_id IN src
+		UNION ALL SELECT from_id,to_id FROM kb_links WHERE state='excluded' AND from_id IN src AND to_id IN topic`,
+		string(idsJSON), string(refsJSON))
+}
+
+// kbSourceSets reports which refs are readable and which edges are excluded.
+// With nil refs it returns every exclusion of ids.
 func kbSourceSets(q kbQuerier, ids []string, refs map[string]bool, now int64) (map[string]bool, map[string]map[string]bool, error) {
 	live := make(map[string]bool, len(refs))
 	blocked := make(map[string]map[string]bool)
-	keys := make([]string, 0, len(refs))
+	var keys []string
+	if refs != nil {
+		keys = make([]string, 0, len(refs))
+	}
 	for id := range refs {
 		keys = append(keys, id)
 	}
@@ -91,9 +118,7 @@ func kbSourceSets(q kbQuerier, ids []string, refs map[string]bool, now int64) (m
 			return nil, nil, err
 		}
 	}
-	in := placeholders(len(ids))
-	rows, err := q.Query(`SELECT from_id,to_id FROM kb_links WHERE state='excluded'
- AND (from_id IN (`+in+`) OR to_id IN (`+in+`))`, append(idsToAny(ids), idsToAny(ids)...)...)
+	rows, err := kbExcludedEdges(q, ids, keys)
 	if err != nil {
 		return nil, nil, err
 	}

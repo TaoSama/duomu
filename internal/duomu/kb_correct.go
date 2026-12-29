@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -39,6 +41,8 @@ func (c *kbCorrect) excludeLink(fromID, toID, relation, holder, evidence string)
 	return c.setLinkState(fromID, toID, relation, kbLinkExcluded, holder, evidence)
 }
 
+// reallowLink only undoes an exclusion. Creating a link here would let an
+// unrelated visible archive vouch for a topic whose own sources are hidden.
 func (c *kbCorrect) reallowLink(fromID, toID, relation string) error {
 	return c.setLinkState(fromID, toID, relation, kbLinkActive, kbWriterPipeline, "")
 }
@@ -56,6 +60,21 @@ func (c *kbCorrect) setLinkState(fromID, toID, relation, state, holder, evidence
 	if c.engine != nil && c.engine.clock != nil {
 		now = c.engine.clock().Unix()
 	}
+	if state == kbLinkActive {
+		var excluded bool
+		if kbIsCoupledRelation(relation) {
+			excluded, err = kbLinkPairExcluded(tx, fromID, toID)
+		} else {
+			err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM kb_links WHERE from_id=? AND to_id=? AND relation=? AND state=?)`,
+				fromID, toID, relation, kbLinkExcluded).Scan(&excluded)
+		}
+		if err != nil {
+			return err
+		}
+		if !excluded {
+			return errKBLinkNotExcluded
+		}
+	}
 	if err := kbUpsertLink(tx, fromID, toID, relation, state, holder, evidence, now); err != nil {
 		return err
 	}
@@ -66,10 +85,15 @@ func (c *kbCorrect) setLinkState(fromID, toID, relation, state, holder, evidence
 			return err
 		}
 	}
-	if err := kbInvalidateTopicPairTx(tx, fromID, toID, now); err != nil {
+	summaries, err := kbRefreshTopicsForPairTx(tx, fromID, toID, now)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	c.engine.writeTopicSummaries(summaries)
+	return nil
 }
 
 func (c *kbCorrect) upsertLink(fromID, toID, relation, state, holder, evidence string) error {
@@ -327,20 +351,30 @@ func (c *kbCorrect) moveToTrash(objectID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE kb_objects SET status=?, deleted_at=?, updated_at=? WHERE object_id=? AND status<>?`,
-		kbObjectTrashed, now, now, objectID, kbObjectTrashed)
+	if _, err := kbVisibleObject(tx, objectID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, deleted_at=?, updated_at=? WHERE object_id=?`,
+		kbObjectTrashed, now, now, objectID); err != nil {
+		return err
+	}
+	summaries, err := kbRefreshTopicsForSourceTx(tx, objectID, now)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return sql.ErrNoRows
-	}
-	if _, err := kbInvalidateTopicsForSourceTx(tx, []string{objectID}, now); err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return tx.Commit()
+	c.engine.writeTopicSummaries(summaries)
+	return nil
 }
 
+// kbRecoverableSQL is kbVisibleObjectSQL for the recycle bin (kb_objects AS o):
+// sensitive, expired and hidden-source archives stay out of it as well.
+var kbRecoverableSQL = `o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>unixepoch())
+ AND ` + kbDocumentOriginVisible + ` AND (` + kbTopicTitleVisible + `)`
+
+var errKBLinkNotExcluded = errors.New("这条关联没有被移除，无需恢复")
 var errKBMergedRestore = errors.New("该档案已合并到其他档案，请通过撤销合并恢复")
 
 func (c *kbCorrect) restore(objectID string) error {
@@ -360,7 +394,7 @@ func (c *kbCorrect) restore(objectID string) error {
 		return err
 	}
 	var objKind, objTitle string
-	if err := tx.QueryRow(`SELECT kind, title FROM kb_objects WHERE object_id=?`, objectID).Scan(&objKind, &objTitle); err != nil {
+	if err := tx.QueryRow(`SELECT o.kind, o.title FROM kb_objects o WHERE o.object_id=? AND `+kbRecoverableSQL, objectID).Scan(&objKind, &objTitle); err != nil {
 		return err
 	}
 	res, err := tx.Exec(`UPDATE kb_objects SET status=?, deleted_at=0, updated_at=? WHERE object_id=?`,
@@ -377,7 +411,8 @@ func (c *kbCorrect) restore(objectID string) error {
 		now, objectID); err != nil {
 		return err
 	}
-	if _, err := kbInvalidateTopicsForSourceTx(tx, []string{objectID}, now); err != nil {
+	summaries, err := kbRefreshTopicsForSourceTx(tx, objectID, now)
+	if err != nil {
 		return err
 	}
 	if objKind == kbKindPerson && (c.engine == nil || c.engine.ingest == nil) {
@@ -402,6 +437,7 @@ func (c *kbCorrect) restore(objectID string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	c.engine.writeTopicSummaries(summaries)
 	if objKind == kbKindPerson && c.engine != nil && c.engine.ingest != nil {
 		if err := c.engine.ingest.writePersonSummary(objectID); err != nil {
 			return err
@@ -413,11 +449,11 @@ func (c *kbCorrect) restore(objectID string) error {
 // trash lists soft-deleted objects, excluding live merged shells (which can
 // only be restored by unmerging).
 func (c *kbCorrect) trash() ([]kbObject, error) {
-	rows, err := c.db.Query(`SELECT `+kbObjectColumns+`
-		FROM kb_objects
-		WHERE status=?
-		  AND NOT EXISTS (SELECT 1 FROM kb_merges m WHERE m.merged_id=kb_objects.object_id AND m.split=0)
-		ORDER BY deleted_at DESC LIMIT 100`, kbObjectTrashed)
+	rows, err := c.db.Query(`SELECT `+kbObjectColumnsO+`
+		FROM kb_objects o
+		WHERE o.status=? AND `+kbRecoverableSQL+`
+		  AND NOT EXISTS (SELECT 1 FROM kb_merges m WHERE m.merged_id=o.object_id AND m.split=0)
+		ORDER BY o.deleted_at DESC LIMIT 100`, kbObjectTrashed)
 	if err != nil {
 		return nil, err
 	}
@@ -610,7 +646,7 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 			return err
 		}
 	}
-	rerenderTopics, rerenderProjects, prunedObjs, err := kbForgetSourceDerivedTx(tx, expiredIDs, now.Unix(), profiles.projects...)
+	rerenderTopics, rerenderProjects, prunedObjs, err := kbForgetSourceDerivedTx(tx, expiredIDs, now.Unix(), profiles)
 	if err != nil {
 		return err
 	}
@@ -627,7 +663,7 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 	for _, p := range prunedObjs {
 		allRemoved = append(allRemoved, p.ID)
 	}
-	e.scrubOpsForForgottenSource(allRemoved)
+	e.scrubOpsForForgottenSource(allRemoved, slices.Collect(maps.Keys(rerenderTopics))...)
 	for _, t := range due {
 		if _, err := e.store.removeObjectProducts(t.obj); err != nil {
 			log.Printf("knowledge-base: remove expired products for %s: %v", t.id, err)

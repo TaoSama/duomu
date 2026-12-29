@@ -26,9 +26,31 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 	if _, err := tx.Exec(`DELETE FROM kb_generated WHERE source_id=?`, obj.ID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM kb_links WHERE to_id=? AND relation=? AND holder=?`,
-		obj.ID, kbDerivedLinkRelation, kbWriterPipeline); err != nil {
+	// Text generated from this archive outlives the reset, so the record of where
+	// it came from has to as well: a person's cached profile and the title of a
+	// topic without points are only hidden along with a source they still link to.
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+		SELECT DISTINCT p.topic_id,p.source_id,?,?,?,'',p.created_at FROM kb_topic_pending p WHERE p.source_id=?
+			AND NOT EXISTS (SELECT 1 FROM kb_topic_points WHERE topic_id=p.topic_id)`,
+		kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, obj.ID); err != nil {
 		return err
+	}
+	// A project is tied to it by its timeline. Retire older ones that have none.
+	if _, err := tx.Exec(`UPDATE kb_objects SET output_hash=? WHERE kind='project' AND object_id IN (
+		SELECT from_id FROM kb_links WHERE to_id=? AND relation=? AND holder=?)
+		AND NOT EXISTS (SELECT 1 FROM kb_project_log WHERE project_id=kb_objects.object_id AND source_id=?)`,
+		kbSummaryInvalidated, obj.ID, kbDerivedLinkRelation, kbWriterPipeline, obj.ID); err != nil {
+		return err
+	}
+	const keepsLineage = `EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=kb_links.from_id AND (o.kind='person'
+		OR (o.kind='topic' AND NOT EXISTS (SELECT 1 FROM kb_topic_points WHERE topic_id=o.object_id))))`
+	for _, q := range []string{
+		`UPDATE kb_links SET evidence='' WHERE to_id=? AND relation=? AND holder=? AND evidence<>'' AND ` + keepsLineage,
+		`DELETE FROM kb_links WHERE to_id=? AND relation=? AND holder=? AND NOT ` + keepsLineage,
+	} {
+		if _, err := tx.Exec(q, obj.ID, kbDerivedLinkRelation, kbWriterPipeline); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(`UPDATE kb_entity_meta SET covered_ts=0, covered_event_id='', distill_mark='', distill_at=0 WHERE object_id=?`, obj.ID); err != nil {
 		return err

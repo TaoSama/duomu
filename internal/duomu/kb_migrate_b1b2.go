@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -513,7 +514,9 @@ func (e *kbEngine) rollbackLegacyContributionsB1B2(opPath string) error {
 			return err
 		}
 		meta.NextPointSeq = max(snap.NextPointSeq, 1)
-		meta.Note = snap.Note
+		if !meta.isLocked("note") {
+			meta.Note = snap.Note
+		}
 		meta.DistillMark = snap.DistillMark
 		meta.DistillAt = snap.DistillAt
 		meta.Dirty = snap.Dirty
@@ -618,7 +621,9 @@ func (e *kbEngine) migrateB1B2Once() error {
 // scrubOpsForForgottenSource strips entries referencing forgotten source IDs
 // from .ops/prune-stale-*.json and .ops/migrate-b1b2-*.json so forgotten
 // content never lingers in backup manifests or gets restored by a rollback.
-func (e *kbEngine) scrubOpsForForgottenSource(removedObjectIDs []string) {
+// rewrittenTopics survive but quoted a forgotten source, so their pre-migration
+// text cannot be split by source and is dropped as a whole.
+func (e *kbEngine) scrubOpsForForgottenSource(removedObjectIDs []string, rewrittenTopics ...string) {
 	if e == nil || e.store == nil || len(removedObjectIDs) == 0 {
 		return
 	}
@@ -686,7 +691,7 @@ func (e *kbEngine) scrubOpsForForgottenSource(removedObjectIDs []string) {
 			for i := range op.TopicSnapshots {
 				snap := &op.TopicSnapshots[i]
 				if removed[snap.TopicID] {
-					snap.OldSearchDoc = nil
+					snap.OldSearchDoc, snap.Note = nil, ""
 					snap.RemovedLinks = nil
 					changed = true
 					continue
@@ -700,6 +705,10 @@ func (e *kbEngine) scrubOpsForForgottenSource(removedObjectIDs []string) {
 					keptLinks = append(keptLinks, lk)
 				}
 				snap.RemovedLinks = keptLinks
+				if slices.Contains(rewrittenTopics, snap.TopicID) && (snap.OldSearchDoc != nil || snap.Note != "") {
+					snap.OldSearchDoc, snap.Note = nil, ""
+					changed = true
+				}
 				if snap.OldSearchDoc != nil {
 					// If any removed link came from this snapshot, avoid retaining stale body text.
 					for id := range removed {

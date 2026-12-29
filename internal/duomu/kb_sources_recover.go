@@ -158,7 +158,8 @@ func (s *Server) kbRecoverLine(ctx context.Context, object *kbObject, v kbSource
 		WHERE o.object_id=? AND o.revision=? AND o.input_hash=? AND o.private=? AND o.sensitive=?
 		AND o.status<>? AND (o.expire_at=0 OR o.expire_at>unixepoch())
 		AND r.source=? AND r.ref=? AND r.line_hash=?
-		AND (o.object_id=? OR EXISTS (SELECT 1 FROM kb_links WHERE from_id=? AND to_id=o.object_id AND relation=? AND state=?)))`,
+		AND (o.object_id=? OR EXISTS (SELECT 1 FROM kb_links l WHERE l.from_id=? AND l.to_id=o.object_id AND l.relation=? AND l.state=?
+			AND `+kbUnblockedLink+`)))`,
 		string(payload), eventID, kbOutboxStored, kbOutboxLegacyDone, v.line.Text,
 		object.ID, object.Revision, object.InputHash, object.Private, object.Sensitive, kbObjectTrashed,
 		v.owner.ID, v.owner.Revision, v.owner.InputHash, v.owner.Private, v.owner.Sensitive, kbObjectTrashed,

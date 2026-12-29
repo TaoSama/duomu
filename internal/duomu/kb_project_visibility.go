@@ -2,10 +2,17 @@ package duomu
 
 import "fmt"
 
+// While two conversations were merged, lines written for the primary may quote
+// either of them. After the split such a line needs both to be readable.
+const kbUncombinedLog = `NOT EXISTS (SELECT 1 FROM kb_merges past WHERE past.split=1 AND past.primary_id=l.source_id
+ AND l.created_at BETWEEN past.created_at AND past.undone_at
+ AND NOT EXISTS (SELECT 1 FROM kb_objects other WHERE other.object_id=past.merged_id AND other.status IN ('active','fading')
+  AND other.sensitive=0 AND (other.expire_at=0 OR other.expire_at>unixepoch())))`
+
 // l is a timeline row. Merge receipts are the only non-archive sources: verify
 // their ownership and active manifest instead of trusting an ID prefix.
 const kbVisibleProjectLog = `(
- EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.source_id AND o.kind IN ('chat','doc') AND ` + kbLiveLinkTarget + ` AND ` + kbDocumentOriginVisible + `
+ EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.source_id AND o.kind IN ('chat','doc') AND ` + kbUncombinedLog + ` AND ` + kbLiveLinkTarget + ` AND ` + kbDocumentOriginVisible + `
    AND NOT EXISTS (SELECT 1 FROM kb_links x WHERE x.state='excluded'
     AND ((x.from_id=l.project_id AND x.to_id=l.source_id)
       OR (x.from_id=l.source_id AND x.to_id=l.project_id))))

@@ -91,7 +91,7 @@ func TestKBTopicEvidenceSurvivesVisibilityChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, _, _, err := kbForgetSourceDerivedTx(tx, []string{"a"}, now); err != nil {
+	if _, _, _, err := kbForgetSourceDerivedTx(tx, []string{"a"}, now, kbForgottenProfiles{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

@@ -5,19 +5,28 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+// Statements that change searchable text or make a title human-owned without
+// going through a tracked helper.
+const kbSQLOutput = "sql"
+
+var kbSQLOutputs = regexp.MustCompile(`(?i)(UPDATE|INTO)\s+(search_docs|kb_note_owners)\b`)
 
 // Routes are checked by TestKBVisibilityRouteInventory. Also catch new
 // background model calls and persistent outputs, including new call sites in
 // registered functions. An extra sink needs an explicit visibility review.
 func TestKBBackgroundOutputRegistry(t *testing.T) {
 	registry := map[string]string{
+		"appendText":      "appendNote",
 		"CompleteJSON":    "processJob generate judgeDuplicateProject tagDueItems projectCandidates rewriteProject generateProjectRefresh generateTopicMerge",
 		"upsertSearchDoc": "restore setPrivate storeGeneratedWithID indexObjectTx indexObjectTx rebuildKBAggregateTx upsertFeishuItemsTx writeItemSummary rollbackLegacyContributionsB1B2 writePersonSummary applyKBCompressPeopleTx applyProjectRefresh rollbackPruneStaleNodes importLegacyKBIndex kbIndexTopicBodyTx",
-		"writeText":       "mergeObjects unmerge writeItemSummary applyCompressBatch rebuildObjectFileForObject ensureObjectFileCurrent migrateLegacyContributionsToB1B2 migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2 writePersonSummary materializeProjectLog applyProjectRefresh writeJSON ensureRoot handlesKey applyTopicMerge applyTopicMerge finalizeForgetDerivedFiles reconcileDerivedTopics",
+		"writeText":       "mergeObjects writeItemSummary applyCompressBatch rebuildObjectFileForObject ensureObjectFileCurrent migrateLegacyContributionsToB1B2 migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2 writePersonSummary materializeProjectLog applyProjectRefresh writeJSON ensureRoot handlesKey applyTopicMerge applyTopicMerge writeTopicSummaries reconcileDerivedTopics",
 	}
+	registry[kbSQLOutput] = "appendNote migrateKBNoteRetention mergeObjects mergeObjects unmerge"
 	remaining := map[string]int{}
 	for sink, names := range registry {
 		for _, name := range strings.Fields(names) {
@@ -43,6 +52,13 @@ func TestKBBackgroundOutputRegistry(t *testing.T) {
 				continue
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && kbSQLOutputs.MatchString(lit.Value) {
+					k := fn.Name.Name + "." + kbSQLOutput
+					remaining[k]--
+					if remaining[k] < 0 {
+						t.Errorf("%s: unregistered KB output %s", fs.Position(lit.Pos()), k)
+					}
+				}
 				c, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
