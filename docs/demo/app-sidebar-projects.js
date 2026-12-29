@@ -312,6 +312,14 @@ duomuApp.register(function* (shared) {
     return `<span class="proj-machine${up ? "" : " offline"}"${color ? ` style="--mc: ${color}"` : ""} title="${(0, shared.esc)(tip)}"><span class="dot ${up ? "online" : "offline"}"></span><span class="pm-name">${(0, shared.esc)(name)}</span></span>`;
   }
 
+  function projAddCollapsed(key) {
+    if (shared.narrow?.()) return true;
+    const btn = typeof document === "object"
+      ? document.querySelector?.(`.proj-act-btn[data-proj-add="${escAttrSel(key)}"]`)
+      : null;
+    return Boolean(btn && typeof getComputedStyle === "function" && getComputedStyle(btn).display === "none");
+  }
+
   // Shared menu HTML for Entry A (··· popover/sheet) and Entry B (project context menu).
   function buildProjectMenuHTML(meta, { prefix = "more", showHandle = false } = {}) {
     if (!meta) return "";
@@ -330,7 +338,7 @@ duomuApp.register(function* (shared) {
         <div class="dir-pop-head-row">${shared.ico("folder")}<span class="dir-pop-name" title="${esc(meta.label)}">${esc(meta.label)}</span>${machineChip}</div>
         ${pathText ? `<div class="dir-pop-path" title="${esc(pathText)}">${esc(pathText)}</div>` : ""}
       </div>
-      ${prefix === "more" && meta.hasRealDir && shared.narrow?.() && shared.sideView !== "status"
+      ${prefix === "more" && meta.hasRealDir && projAddCollapsed(meta.key) && shared.sideView !== "status"
         ? `<button type="button" class="po" role="menuitem" data-more-proj="add" aria-haspopup="dialog"><span class="pi">${shared.ico("plus")}</span><span class="pl"><span>${esc(tSide("side.newInProject", `在 ${meta.label} 新建`, { name: meta.label }))}</span></span></button>` : ""}
       ${meta.hasRealDir ? `<button type="button" class="po" role="menuitem" data-${prefix}-proj="config" data-proj-key="${esc(meta.key)}"><span class="pi">${shared.ico("sliders-horizontal")}</span><span class="pl"><span>${esc(cfgLabel)}</span></span></button>` : ""}
       <button type="button" class="po${pinned ? " on" : ""}" role="menuitem" data-${prefix}-proj="pin" data-proj-key="${esc(meta.key)}"${morePinAttr} aria-pressed="${pinned ? "true" : "false"}"><span class="pi">${shared.ico("pin")}</span><span class="pl"><span>${esc(pinLabel)}</span></span></button>

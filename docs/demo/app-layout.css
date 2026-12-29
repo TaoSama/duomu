@@ -105,7 +105,8 @@
 /* On a phone the strips are mostly slid by finger: the fade is wider and the
    left edge fades too once the strip has moved, so either side that hides
    more says so; at an end its fade goes. */
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
+       (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   .side-views::before, .side-chips::before { content: ""; position: sticky; left: 0; z-index: 1; flex: none; align-self: stretch; width: 28px; margin-left: -2px; margin-right: -28px; border-radius: calc(7px * var(--round)) 0 0 calc(7px * var(--round)); background: linear-gradient(to left, transparent, var(--bg-3)); pointer-events: none; opacity: 0; transition: opacity .12s; }
   .side-views.more-left::before, .side-chips.more-left::before { opacity: 1; }
   .side-views::after, .side-chips::after { width: 28px; margin-left: -28px; }

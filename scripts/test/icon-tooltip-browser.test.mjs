@@ -288,6 +288,9 @@ for (const cfg of [
     await page.evaluate(() => { location.hash = "#/x/x1"; });
     const sideRow = page.locator("#x-thread .ext-msg-wrap").first();
     await sideRow.waitFor();
+    // Reaching the top brings in the earlier page, which puts a new first row in.
+    await sideRow.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => document.querySelectorAll("#x-thread .ext-msg-wrap").length > 20);
     await sideRow.hover();
     const reToMain = sideRow.locator(".re-to-main");
     assert.equal(await reToMain.locator(".re-dest-tip").count(), 0);
