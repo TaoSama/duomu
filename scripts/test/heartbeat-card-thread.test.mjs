@@ -45,6 +45,7 @@ function render(messages, { managed = false } = {}) {
     find: () => ({ status: "idle" }),
     drawWorkerPlan: () => {},
     syncWorkerStep: () => {},
+    rememberRow: () => {},
     $: () => ({}),
     retryNoticeKind: (m) => workerTurns.retryKind(m),
     isRealUserTurn: (m) => workerTurns.isRealUserTurn(m),

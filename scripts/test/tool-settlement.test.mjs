@@ -24,6 +24,7 @@ function render(messages) {
     esc: (value) => value ?? "", prefs: { fold: () => true },
     userText: (text) => text, md: (text) => text, took: () => "7m 0s",
     ICON_STEPS: "", ICON_MORE: "",
+    rememberRow: null,
     nonMainShare: { virtualId, shareActHTML: () => "" },
     retryNoticeKind: (m) => m.kind === "retry" ? "model" : "",
     isRealUserTurn: (m) => m.kind === "user",

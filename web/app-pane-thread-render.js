@@ -125,6 +125,7 @@ duomuApp.register(function* (shared) {
     const w = el.id === "thread" && (0, shared.workerAtPane)(shared.current);
     const worker = (w || el._historyWorker) && window.duomuWorkerTurns;
     const shift = el._renderedMsgs ? messageShift(el._renderedMsgs, msgs) : 0;
+    if (el._renderedMsgs) shared.nonMainShare?.carryIds?.(el._renderedMsgs, msgs, shift);
     const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) =>
       shift ? d.dataset.i.replace(/\d+$/, (i) => +i + shift) : d.dataset.i));
     const isHistory = el.id === "x-thread" && (el._historyWorker || (typeof shared.extCur === "string" && shared.extCur.startsWith("h:")));
@@ -409,6 +410,7 @@ duomuApp.register(function* (shared) {
       patchBlocks(el, old, blocks, shift);
     } else {
       el.innerHTML = sig;
+      if (shared.rememberRow) for (const row of el.children) (0, shared.rememberRow)(row);
     }
     el._blocks = blocks; el._last = el.lastElementChild;
     if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(el, { msgs, shift });
@@ -437,10 +439,13 @@ duomuApp.register(function* (shared) {
     while (head < both && old[head] === blocks[head]) head++;
     while (tail < both - head && moved[old.length - 1 - tail] === blocks[blocks.length - 1 - tail]) tail++;
     const rows = [...el.children], kept = rows.slice(old.length - tail);
+    // A block that goes on, such as a reply being written, is updated in place.
+    while (head < both - tail && shared.patchRow?.(rows[head], moved[head], blocks[head])) head++;
     for (const row of rows.slice(head, old.length - tail)) row.remove();
     const html = blocks.slice(head, blocks.length - tail).join("");
     if (kept.length) kept[0].insertAdjacentHTML("beforebegin", html);
     else el.insertAdjacentHTML("beforeend", html);
+    if (shared.rememberRow) for (const row of [...el.children].slice(head, blocks.length - tail)) (0, shared.rememberRow)(row);
     if (!shift) return;
     kept.forEach((row, i) => {
       if (old[old.length - tail + i] === moved[old.length - tail + i]) return;

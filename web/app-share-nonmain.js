@@ -16,6 +16,18 @@ duomuApp.register(function* (shared) {
     if (!id) { id = `${VIRTUAL_PREFIX}${++seq}`; idByMsg.set(msg, id); }
     return id;
   };
+  // An update brings a new object for a message that goes on. It keeps the id,
+  // and with it its buttons, only if it is certainly the same message: a press
+  // must never end up on another one that took its place.
+  const continues = (prev, next) => prev.kind === next.kind && prev.at === next.at &&
+    prev.loc?.at === next.loc?.at && prev.loc?.part === next.loc?.part &&
+    !!prev.text && String(next.text || "").startsWith(prev.text);
+  const carryIds = (previous, msgs, shift = 0) => {
+    previous.forEach((prev, i) => {
+      const next = msgs[i + shift];
+      if (next && next !== prev && idByMsg.has(prev) && !idByMsg.has(next) && continues(prev, next)) idByMsg.set(next, idByMsg.get(prev));
+    });
+  };
   const shareable = (msg) => !!msg && !msg.sending && (msg.kind === "user" || msg.kind === "assistant");
   const toEntry = (msg) => ({
     id: virtualId(msg),
@@ -146,5 +158,5 @@ duomuApp.register(function* (shared) {
     };
   }
 
-  const nonMainShare = { virtualId, isVirtualId, virtualEntries, contextFor, shareActHTML, sessionInfoFor, messageFor, sessionSourceLabels };
+  const nonMainShare = { virtualId, carryIds, isVirtualId, virtualEntries, contextFor, shareActHTML, sessionInfoFor, messageFor, sessionSourceLabels };
 });
