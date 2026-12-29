@@ -182,19 +182,54 @@ duomuApp.register(function* (shared) {
         const end = r.samples.at(-1)?.t || cur.samples.at(-1)?.t || 0;
         cur.samples = [...cur.samples, ...r.samples].filter((p) => p.t > end - SYS_SPAN);
         cur.r = r;
+        cur.settled = true;
       } catch (err) {
+        cur.settled = true;
         if (err.name !== "TimeoutError") cur.r = null;
       }
     }));
+    // Persist latest sysmon snapshot so reopen/tab-switch paints metrics immediately without shift.
+    try {
+      const machines = [];
+      for (const [id, st] of sysm.entries()) {
+        if (!st?.r || !st.samples?.length) continue;
+        machines.push({
+          id, online: true, last_sample_at: st.samples.at(-1)?.t || 0, blackbox_count_24h: st.blackboxCount || 0,
+          system: st.r.system || {}, latest: st.samples.at(-1) || null, disks: st.r.disks || [],
+          versions: st.r.versions || {}, tokens: st.r.tokens || null, spark: st.samples.slice(-60),
+        });
+      }
+      if (machines.length) persistSummaryCache({ at: Math.floor(Date.now() / 1000), machines });
+    } catch {}
     const box = (0, shared.$)("#dev-machines");
     if (box && lastDevices && shared.view === "devices") box.innerHTML = machineCards(lastDevices);
     else if (machineDetail?.tab === "disk") (0, shared.drawFleetUp)();
   }
 
+  function metricsSkeletonHTML() {
+    const skelCell = (label) => `<div class="mc-cell"><div class="mc-l"><span>${label}</span></div>
+      <div class="mc-v"><span class="skel-line mc-skel-v"></span></div>
+      <div class="mc-d"><span class="skel-line short mc-skel-d"></span></div>
+      <div class="mc-spark mc-spark-skel"></div></div>`;
+    return `<div class="mc-grid mc-grid-skel" aria-hidden="true">
+      ${skelCell("CPU")}
+      ${skelCell(globalThis.DuomuI18n?.t("mc.mem") ?? "内存")}
+      ${skelCell(globalThis.DuomuI18n?.t("mc.net") ?? "网络")}
+      ${skelCell("Token")}
+    </div>
+    <div class="mc-disk mc-disk-skel" aria-hidden="true">
+      <span class="mc-l">${globalThis.DuomuI18n?.t("mc.disk") ?? "磁盘"}</span>
+      <span class="mc-bar"></span>
+      <span class="skel-line short mc-skel-dv"></span>
+    </div>`;
+  }
+
   // Drawn again only when a new sample or minute of tokens came.
   function metricsHTML(m) {
     const st = sysm.get(m.id), r = st?.r;
-    if (!r || !st.samples.length) return "";
+    if (!r || !st.samples.length) {
+      return m.online && !st?.settled ? metricsSkeletonHTML() : "";
+    }
     const key = `${globalThis.DuomuI18n?.getLang?.() || "zh"}:${m.online ? 1 : 0}:${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
     if (st.key !== key) st.key = key, st.html = drawMetrics(m, st, r);
     return st.html;

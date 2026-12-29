@@ -122,7 +122,7 @@ a.foot-status:hover, a.foot-status.active { background: var(--bg-3); }
 .pair-card .card-h { margin-bottom: 0; }
 .pair-card > *:not(.card-h) { margin-left: 18px; margin-right: 18px; }
 .pair-card > .btn { align-self: flex-start; }
-.qr-wrap { display: grid; place-items: center; padding: 6px 0; }
+.qr-wrap { display: grid; place-items: center; padding: 6px 0; min-height: 208px; }
 .qr { width: 196px; height: 196px; image-rendering: pixelated; border-radius: calc(12px * var(--round)); border: var(--bw) solid var(--line); background: #fff; padding: 8px; }
 .pair-hint { margin: 0; font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.1); color: var(--t-secondary); }
 .pair-hint b { color: var(--fg); font-variant-numeric: tabular-nums; }

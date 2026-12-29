@@ -36,7 +36,9 @@ duomuApp.register(function* (shared) {
     } else if (shared.lastDevices && Date.now() - shared.lastDevicesAt < shared.DEVICE_PREVIEW_MS) {
       (0, shared.drawDevicesBody)(body, shared.DEV_VIEW[shared.devTab](shared.lastDevices), shared.lastDevices);
     } else {
-      (0, shared.drawDevicesBody)(body, `<div class="card"><p class="fv-note" role="status">${globalThis.DuomuI18n?.t("dev.loading") ?? "正在读取设备…"}</p></div>`);
+      const skelRow = '<div class="row skel-row" aria-hidden="true"><span class="skel-box sm"></span><div class="skel-lines"><span class="skel-line"></span><span class="skel-line short"></span></div><span class="right"><span class="skel-pill"></span></span></div>';
+      const label = globalThis.DuomuI18n?.t("dev.loading") ?? "正在读取设备…";
+      (0, shared.drawDevicesBody)(body, `<div class="card" aria-busy="true"><div class="card-h"><span>${label}</span><span class="spinner small" role="status" aria-label="${label}"></span></div><div class="rows">${skelRow.repeat(4)}</div></div>`);
     }
     if (restore) (0, shared.restoreSimpleScroll)(body, restore);
     (0, shared.loadDevices)(restore);

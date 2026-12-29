@@ -373,6 +373,30 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   padding: 20px 18px; text-align: left; font-size: var(--fs-meta); color: var(--t-meta); line-height: 1.6;
 }
 .st-empty-box b { color: var(--fg); display: block; margin-bottom: 2px; }
+.st-skel-card { pointer-events: none; }
+.st-skel-big { width: 112px; height: 28px; margin-top: 6px; }
+.st-skel-proj { width: 92px; height: 22px; margin-top: 8px; }
+.st-skel-chart {
+  height: 176px; margin: 12px 0 8px; border-radius: calc(10px * var(--round));
+  background: var(--bg-2); animation: skel-pulse 1.5s ease-in-out infinite;
+}
+.st-skel-rt { width: 64px; height: 18px; margin-bottom: 6px; }
+.st-skel-split {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px;
+  padding: 16px 18px; border-top: var(--bw) solid var(--line); min-height: 360px;
+}
+.st-skel-pane { display: grid; gap: 12px; align-content: start; }
+.st-skel-att { padding: 18px; display: grid; gap: 16px; min-height: 156px; pointer-events: none; }
+.st-skel-att-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.st-skel-att-kpis .skel-line { width: 70%; height: 26px; }
+.st-skel-att-rows { display: grid; gap: 10px; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .st-skel-split { grid-template-columns: minmax(0, 1fr); min-height: 160px; }
+  .st-skel-att-kpis { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-skel-chart { animation: none; opacity: .7; }
+}
 
 /* ─── Mobile breakpoint (matches Duomu: docs/pitfall/mobile.md) ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
