@@ -235,6 +235,16 @@
     // Summaries
     s = s.replace(/^(.+?)\s*资源危险（已暂停新派活）$/, "$1 resource critical (new dispatches paused)");
     s = s.replace(/^(.+?)\s*离线（有正在运行的任务）$/, "$1 offline (running tasks)");
+    s = s.replace(/^Duomu 连着\s*(\d+)\s*次没能启动，还在自动重试$/, "Duomu failed to start $1 times in a row, retrying");
+    s = s.replace(/^Duomu 启动失败，请检查运行它的电脑和 Agent。$/, "Duomu failed to start—check its computer and agent.");
+    s = s.replace(/^Duomu 启动失败$/, "Duomu failed to start");
+    s = s.replace(/^Duomu 起不来$/, "Duomu cannot start");
+    s = s.replace(/^Duomu 所在的电脑\s+(.+?)\s+一直没连上 hub，Duomu 起不来；连上后会自动启动$/, "Duomu's computer $1 is offline; it will start automatically once reconnected");
+    s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（(.+)）$/, "Couldn't deliver message to $1's terminal ($2)");
+    s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端$/, "Couldn't deliver message to $1's terminal");
+    s = s.replace(/^无法确认新会话收到了交接清单。未结算事件已保留，可以点「换 Agent 重试」。$/, "Couldn't confirm the new session received the handoff. Pending events are kept—use Switch Agent & retry.");
+    s = s.replace(/^Hub 重启或写入中断后无法确认终端是否收到，请核对后再决定是否重发$/, "Hub restarted or write interrupted before delivery could be confirmed; check before resending");
+    s = s.replace(/^终端写入超时，未确认收到$/, "Terminal write timed out without confirmation");
     s = s.replace(/^小模型调用失败：(.+)$/, "Small model failed: $1");
     s = s.replace(/^小模型调用失败$/, "Small model failed");
     s = s.replace(/^节点隧道异常（小模型调用受影响）：(.+?)（(.+)）$/, "Node tunnel issue (small model affected): $1 ($2)");

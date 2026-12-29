@@ -397,6 +397,12 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		// published view. Only a timeout can fall back to a last observation.
 		routerLive, routerAlive = sp.routerFromProbeLocked(*res, now)
 	}
+	if routerAlive {
+		sp.clearRouterLaunchAlert()
+		resourceAlerts = slices.DeleteFunc(resourceAlerts, func(a resourceAlertView) bool {
+			return a.Kind == routerLaunchAlertKind
+		})
+	}
 	effective := sp.effectiveRouterSettingsLocked()
 	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, PromptButtons: promptButtons, PromptButtonsRev: promptButtonsRev, ResourceAlerts: resourceAlerts, StrictProjects: sp.strictProjectsLocked()}
 	if routerAlive {

@@ -434,6 +434,7 @@ func (sp *Super) failPendingLarkMediaLocked(target string, t *Trigger) bool {
 	}) {
 		return false
 	}
+	sp.setDeliveryAlert(ref, "", notice.Text, notice.ID, sp.now())
 	sp.appendEntryLocked(notice)
 	return true
 }

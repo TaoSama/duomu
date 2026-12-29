@@ -154,6 +154,7 @@ func (sp *Super) routerSendFailSummaryLocked(target string, list []*Trigger, fai
 
 func (sp *Super) clearRouterSendFailSummaryLocked(target string) {
 	delete(sp.routerSendFails.byTarget, target)
+	sp.clearDeliveryAlert(target)
 }
 
 func (sp *Super) clearRouterSendFailSummaryForLocked(target, summaryID string) {
@@ -416,6 +417,9 @@ func (sp *Super) prepareSummaryRemoveItemLocked(summaryID, removedTriggerID, fal
 		if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.entryID == summaryID {
 			if len(remaining) == 0 {
 				delete(sp.routerSendFails.byTarget, target)
+				if lateConfirm {
+					sp.clearDeliveryAlert(target)
+				}
 			} else {
 				cur.items = slices.Clone(remaining)
 			}

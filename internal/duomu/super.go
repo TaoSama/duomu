@@ -240,6 +240,7 @@ type Super struct {
 	watchPruneAt            time.Time
 	semanticHook            IngressSemanticHook // optional Layer-1 small-model classifier hook
 	superGuard
+	runtimeAlerts         runtimeAlertTracker
 
 	snapshotSeq           atomic.Uint64
 	resourceDismissMu     sync.Mutex

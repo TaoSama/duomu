@@ -40,6 +40,8 @@ func (sp *Super) routerLaunchFailedLocked(machine string, err error) string {
 // routerLaunchOKLocked ends a run of failed launches: a Router runs.
 func (sp *Super) routerLaunchOKLocked() {
 	sp.routerFails, sp.routerFailTold, sp.routerProblem = 0, false, ""
+	sp.clearRouterLaunchAlert()
+	sp.clearDeliveryAlert(routerName)
 }
 
 func machineOffline(err error) bool {

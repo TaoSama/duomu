@@ -377,6 +377,23 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	}
 	if failure == "" {
 		sp.clearRouterSendFailSummaryLocked(target)
+		sp.clearDeliveryAlert(target)
+	} else if !retry {
+		alertEntry := notice
+		if alertEntry == nil {
+			alertEntry = summaryUpdate
+		}
+		if alertEntry != nil {
+			alertMachine := ""
+			if alertEntry.PaneID != "" {
+				alertMachine = machineOf(alertEntry.PaneID)
+			} else if w := sp.st.Workers[target]; w != nil {
+				alertMachine = w.Machine
+			} else if target == routerName {
+				alertMachine = sp.routerMachineLocked()
+			}
+			sp.setDeliveryAlert(target, alertMachine, alertEntry.Text, alertEntry.ID, sp.now())
+		}
 	}
 	for _, t := range staged {
 		sp.rememberReceiptLocked(t)

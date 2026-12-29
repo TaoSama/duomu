@@ -22,6 +22,7 @@ type resourceAlertView struct {
 	MutedUntil time.Time `json:"muted_until,omitzero"`
 	DismissID  string    `json:"dismiss_id"`
 	Dismissed  bool      `json:"dismissed,omitempty"`
+	EntryID    string    `json:"entry_id,omitempty"`
 }
 
 func (st *machineResourceState) criticalVisibleAt(now time.Time, staleTTL time.Duration) bool {
@@ -65,6 +66,7 @@ func (sp *Super) resourceAlertViewsCtx(ctx context.Context, now time.Time) []res
 	items = append(items, sp.nodeAlertViews(now)...)
 	items = append(items, sp.cacheAlertViews(now)...)
 	items = append(items, sp.smallModelAlertViews(now)...)
+	items = append(items, sp.runtimeAlertViews(now)...)
 	sortResourceAlerts(items)
 	sp.applyResourceAlertDismissalsCtx(ctx, items)
 	return items
