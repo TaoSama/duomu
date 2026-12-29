@@ -14,12 +14,16 @@ duomuApp.register(function* (shared) {
   // stored under is there and is this one. Anything else is cleared first. The
   // draft database keeps that id itself (claim in share-storage.js); "account"
   // in localStorage speaks for the text kept there.
+  // Text from builds that kept no id is taken over once, by the first account
+  // the hub names. "drafts-adopter" records which one before it tries: when that
+  // fails, the next account must not get the text instead.
+  const NO_ADOPTER = "-"; // the hub named nobody: what is kept from now on is not old
   let account = "", known;
   const accountKnown = new Promise((resolve) => { known = resolve; });
 
   // The drafts stay closed until it is known whose they may be, and when
   // clearing somebody else's did not go through.
-  const openDrafts = () => accountKnown.then(() => shared.draftStorage.claim(account));
+  const openDrafts = () => accountKnown.then(() => shared.draftStorage.claim(account, !!account && shared.store.get("drafts-adopter", "") === account));
 
   // The snapshot is on the screen, before the hub has answered: its account's
   // drafts may be too. Signing in removes the snapshot.
@@ -56,19 +60,22 @@ duomuApp.register(function* (shared) {
   function claimAccount(session, again) {
     const next = session?.account || "", stored = shared.store.get("account", "");
     const before = account || (again ? "" : stored);
+    const unowned = !!next && !before && !stored && !shared.store.get("drafts-adopter", "");
     if (again ? !next || next !== before : before && next !== before) {
       (0, shared.$)("#app").hidden = true;
       shared.draftsSignedOut = true; // this page saves no more of them
       (0, shared.setBootScreen)("loading");
       // Another tab may have cleared up already: what is stored is the new account's.
-      const cleared = next && next === stored ? Promise.resolve() : clearLocalData();
+      // Text without an owner is left to the page that loads, which adopts it.
+      const cleared = unowned || (next && next === stored) ? Promise.resolve() : clearLocalData();
       // The page that loads claims what is left, so a failed clearing stays closed.
       void cleared.then(() => location.reload());
       return false;
     }
     if (!next || next !== stored) {
-      clearLocalText();
+      if (!unowned || !shared.store.set("drafts-adopter", next)) clearLocalText();
       if (next) shared.store.set("account", next);
+      else shared.store.set("drafts-adopter", NO_ADOPTER);
     }
     account = next;
     known();
