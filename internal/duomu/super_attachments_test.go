@@ -173,6 +173,9 @@ func TestLocalizeUploadsCopiesBetweenRouterAndWorkerComputers(t *testing.T) {
 
 func TestLocalizeUploadsKeepsPathsItCannotCopyWhole(t *testing.T) {
 	t.Setenv("COLLIE_HOME", t.TempDir())
+	prevMax := xferUploadMax
+	xferUploadMax = maxUpload
+	t.Cleanup(func() { xferUploadMax = prevMax })
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	node1 := attachTestNode(t, sp)
 	hubDay := filepath.Dir(writeTestUpload(t, "a.png", "x"))

@@ -153,6 +153,7 @@ func runNode(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	srv.startXferHousekeep(ctx, dir)
 	srv.startNodeSessionSearchIndexer(ctx)
 	var reportService *reportOutboxService
 	if service, err := newReportOutboxService(); err != nil {
@@ -343,6 +344,7 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("Connection", "Upgrade")
+	setDualHeader(req.Header, xferUploadsHeader, "1")
 	setDualHeader(req.Header, "X-Duomu-Name", name)
 	setDualHeader(req.Header, "X-Duomu-Home", home)
 	if hub := strings.TrimRight(strings.TrimSpace(cfg.Hub), "/"); hub != "" {
