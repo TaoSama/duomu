@@ -22,6 +22,18 @@
   margin: 0;
   color: var(--t-meta);
   font-size: var(--fs-meta);
+  line-height: 1.5;
+  min-height: 21px;
+}
+.wb-ext-refreshing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  vertical-align: top;
+}
+.wb-ext-refreshing .spinner.small {
+  width: 11px;
+  height: 11px;
 }
 .wb-ext-summary {
   max-width: 620px;

@@ -154,7 +154,7 @@
 .wb-tile.is-hero {
   grid-column: span 4;
   order: 0;
-  min-height: 168px;
+  min-height: 204px;
   padding: 18px 20px;
 }
 .wb-tile.is-row1 {
@@ -618,7 +618,7 @@
   .wb-filter-row { padding-inline-end: 8px; }
   .wb-bento { gap: 10px; }
   .wb-tile { grid-column: span 3; min-height: 136px; padding: 13px; border-radius: calc(18px * var(--round)); }
-  .wb-tile.is-hero { grid-column: span 6; min-height: 160px; padding: 16px; }
+  .wb-tile.is-hero { grid-column: span 6; min-height: 196px; padding: 16px; }
   .wb-tile.is-row1 { order: 2; }
   .wb-peek-panel { order: 1; }
   .wb-tile.is-tall { grid-column: span 3; grid-row: span 2; }

@@ -70,7 +70,10 @@ duomuApp.register(function* (shared) {
   async function loadDuomuSettings(restore) {
     if (shared.view !== "settings") return;
     const version = ++loadVersion;
-    if (!data) body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${t("auto.loading")}</span></div></div>`;
+    if (!data) {
+      const skelRow = '<div class="row skel-row" aria-hidden="true"><div class="skel-lines"><span class="skel-line"></span><span class="skel-line short"></span></div><span class="right"><span class="skel-pill"></span></span></div>';
+      body.innerHTML = `<div class="card" aria-busy="true"><div class="card-h"><span>${t("auto.loading")}</span><span class="spinner small" role="status" aria-label="${t("auto.loading")}"></span></div><div class="rows">${skelRow.repeat(5)}</div></div>`;
+    }
     try {
       const result = await shared.fetchAuto("settings");
       if (version !== loadVersion) return;
