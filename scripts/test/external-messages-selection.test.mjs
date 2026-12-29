@@ -29,7 +29,7 @@ async function fixture() {
     view: "ext", ext: [{ id: "cc-test", machine: "node" }],
     resetEarlier: (el) => { el._older = null; el._earlier = {}; return el._earlier; },
     primeThread() {}, renderExtHead() {}, loadExternal() {},
-    openES: () => stream, keepThread() {}, withSending: (_, msgs) => msgs, extWorking() {},
+    openES: () => stream, keepThread() {}, sameMessages: (_, msgs) => msgs, withSending: (_, msgs) => msgs, extWorking() {},
     threadMsgs,
     // Simulate the drawThread selection gate: while selecting, skip the DOM write.
     drawThread: (msgs) => {

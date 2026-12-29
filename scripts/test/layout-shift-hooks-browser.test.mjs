@@ -1,5 +1,7 @@
-// Headless Chromium regression test preventing layout shifts on Integrations
-// (#/auto/hooks) when /api/ext arrives late across 390/680/1440px.
+// Headless Chromium regression tests for Integrations (#/auto/hooks):
+// - Zero layout shifts for normal (8 exts), failed, empty, and few (2 exts) across 390/710/1440px
+// - Zero localStorage persistence (no duomu.extCount.v1)
+// - Scoped skeleton row height (global .skel-row not forced to 69px) and secondary loading status styling
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -23,12 +25,16 @@ const MIME = {
   ".json": "application/json",
 };
 
-function makeDelayPatch(delayMatches, delayMs) {
+function makePatch({ delayMatches = ["/api/ext"], delayMs = DELAY_MS, extMode = "normal" } = {}) {
   return `
 ;(function(){
   const _origFetch = window.fetch;
+  const _json = (obj, status = 200) => Promise.resolve(new Response(JSON.stringify(obj), {
+    status, headers: { "Content-Type": "application/json" }
+  }));
   const matches = ${JSON.stringify(delayMatches)};
   const ms = ${Number(delayMs)};
+  const extMode = ${JSON.stringify(extMode)};
   window.__lsCalls = [];
   window.fetch = async function(input, init) {
     const urlStr = typeof input === "string" ? input : (input && input.url) || "";
@@ -37,6 +43,15 @@ function makeDelayPatch(delayMatches, delayMs) {
     const delayed = ms > 0 && matches.some((m) => key.includes(m));
     window.__lsCalls.push({ key, delayed });
     if (delayed) await new Promise((r) => setTimeout(r, ms));
+    if (u.pathname.endsWith("/api/ext")) {
+      if (extMode === "fail") return _json({ error: "ext unavailable" }, 500);
+      if (extMode === "empty") return _json({ extensions: [], machines: [] });
+      if (extMode === "few") {
+        const res = await _origFetch.call(this, input, init);
+        const data = await res.json();
+        return _json({ ...data, extensions: (data.extensions || []).slice(0, 2) });
+      }
+    }
     return await _origFetch.call(this, input, init);
   };
 })();
@@ -60,7 +75,7 @@ async function openDelayedPage(t, {
   hash = "#/auto/hooks",
   delayMatches = ["/api/ext"],
   delayMs = DELAY_MS,
-  storage = null,
+  extMode = "normal",
 } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -82,8 +97,8 @@ async function openDelayedPage(t, {
       return route.fulfill({ status: 404, body: "not found" });
     }
     let body = readFileSync(full);
-    if (rel === "/demo.js") {
-      body = Buffer.concat([body, Buffer.from(makeDelayPatch(delayMatches, delayMs), "utf8")]);
+    if (rel === "/machine-monitor-demo.js") {
+      body = Buffer.concat([body, Buffer.from(makePatch({ delayMatches, delayMs, extMode }), "utf8")]);
     }
     return route.fulfill({
       status: 200,
@@ -91,13 +106,6 @@ async function openDelayedPage(t, {
       body,
     });
   });
-  if (storage) {
-    await context.addInitScript((entries) => {
-      for (const [k, v] of entries) {
-        try { localStorage.setItem(k, v); } catch {}
-      }
-    }, storage);
-  }
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on("pageerror", (err) => errors.push(err.message));
@@ -115,29 +123,42 @@ async function measureTop(page, selector) {
   }, selector);
 }
 
-test("Integrations (#/auto/hooks) keeps Webhook card steady when /api/ext arrives late across 390/680/1440px", async (t) => {
-  for (const vp of [
-    { width: 390, height: 844 },
-    { width: 680, height: 900 },
-    { width: 1440, height: 900 },
-  ]) {
-    const p1 = await openDelayedPage(t, { ...vp, hash: "#/auto/hooks", delayMatches: ["/api/ext"] });
-    await p1.waitForSelector("#hooks-wh", { timeout: 6000 });
-    await p1.waitForTimeout(140);
-    const b1 = await measureTop(p1, "#hooks-wh");
-    await p1.waitForTimeout(DELAY_MS + 300);
-    const a1 = await measureTop(p1, "#hooks-wh");
-    const calls = await p1.evaluate(() => window.__lsCalls.filter((c) => c.delayed).length);
-    assert.ok(calls >= 1, `${vp.width}px delayed /api/ext must have fired`);
-    assert.ok(Math.abs(a1 - b1) <= 24, `Hooks ${vp.width}px first-open shift ${a1 - b1}px must be <= 24px (was 333px)`);
-
-    const storage = await p1.evaluate(() => Object.entries(localStorage));
-    const p2 = await openDelayedPage(t, { ...vp, hash: "#/auto/hooks", delayMatches: ["/api/ext"], storage });
-    await p2.waitForSelector("#hooks-wh", { timeout: 6000 });
-    await p2.waitForTimeout(140);
-    const b2 = await measureTop(p2, "#hooks-wh");
-    await p2.waitForTimeout(DELAY_MS + 250);
-    const a2 = await measureTop(p2, "#hooks-wh");
-    assert.ok(Math.abs(a2 - b2) <= 24, `Hooks ${vp.width}px reopen shift ${a2 - b2}px must be <= 24px`);
+test("Integrations (#/auto/hooks) keeps Webhook card steady for normal, fail, empty, and few extensions across 390/710/1440px", async (t) => {
+  for (const extMode of ["normal", "fail", "empty", "few"]) {
+    for (const vp of [{ width: 390, height: 844 }, { width: 710, height: 900 }, { width: 1440, height: 900 }]) {
+      const page = await openDelayedPage(t, { ...vp, hash: "#/auto/hooks", delayMatches: ["/api/ext"], extMode });
+      await page.waitForSelector("#hooks-wh", { timeout: 6000 });
+      await page.waitForTimeout(140);
+      const before = await measureTop(page, "#hooks-wh");
+      await page.waitForTimeout(DELAY_MS + 300);
+      const after = await measureTop(page, "#hooks-wh");
+      const calls = await page.evaluate(() => window.__lsCalls.filter((c) => c.delayed).length);
+      assert.ok(calls >= 1, `${extMode}/${vp.width}px delayed /api/ext must have fired`);
+      assert.ok(Math.abs(after - before) <= 12,
+        `Hooks ${extMode}/${vp.width}px Webhook shifted ${after - before}px (before=${before}, after=${after})`);
+    }
   }
+});
+
+test("Integrations writes zero localStorage count cache, scopes .skel-row height, and styles loading status as secondary text", async (t) => {
+  const page = await openDelayedPage(t, { width: 390, height: 844, hash: "#/auto/hooks", delayMatches: ["/api/ext"] });
+  await page.waitForSelector(".ext-list-rows", { timeout: 6000 });
+  await page.waitForTimeout(120);
+  const loadingCheck = await page.evaluate(() => {
+    const status = document.querySelector(".card-h .ext-detail");
+    const statusWeight = status ? Number(getComputedStyle(status).fontWeight) : null;
+    const probe = document.createElement("div");
+    probe.className = "row skel-row";
+    document.body.appendChild(probe);
+    const globalMinH = getComputedStyle(probe).minHeight;
+    probe.remove();
+    return { hasStatus: !!status, statusWeight, globalMinH };
+  });
+  assert.ok(loadingCheck.hasStatus, "loading status must use styled .ext-detail element");
+  assert.ok(loadingCheck.statusWeight <= 450, `loading status must be normal weight, got ${loadingCheck.statusWeight}`);
+  assert.notEqual(loadingCheck.globalMinH, "69px", "global .skel-row must not be forced to 69px");
+
+  await page.waitForTimeout(DELAY_MS + 300);
+  const extCountKeys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("extCount")));
+  assert.deepEqual(extCountKeys, [], `Integrations must not persist extCount in localStorage (found ${JSON.stringify(extCountKeys)})`);
 });

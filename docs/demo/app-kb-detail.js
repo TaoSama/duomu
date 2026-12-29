@@ -661,20 +661,30 @@ duomuApp.register(function* (shared) {
       <button type="button" data-kb-menu-map>${ico("network")}<span>${esc(h().tt("kb.openInMap", "在知识导图中查看"))}</span></button>
       <button type="button" class="danger" data-kb-menu-delete>${ico("trash-2")}<span>${esc(h().tt("kb.moveToTrash", "移入回收站…"))}</span></button>`;
     document.body.append(menu);
-    const close = () => menu.remove();
-    setTimeout(() => {
-      document.addEventListener("click", function away(ev) {
-        if (!menu.contains(ev.target)) { close(); document.removeEventListener("click", away); }
-      });
-    }, 0);
-    menu.addEventListener("keydown", (ev) => { if (ev.key === "Escape") close(); });
+    const away = (ev) => { if (!menu.contains(ev.target)) close(); };
+    const onKey = (ev) => {
+      if (ev.key !== "Escape" || ev.defaultPrevented || document.querySelector("dialog[open]")) return;
+      ev.preventDefault();
+      close(true);
+    };
+    const close = (refocus = false) => {
+      if (!menu.isConnected) return;
+      menu.remove();
+      shared.untrackOverlay?.(menu);
+      document.removeEventListener("click", away);
+      document.removeEventListener("keydown", onKey);
+      if (refocus && anchor.isConnected) anchor.focus({ preventScroll: true });
+    };
+    shared.trackOverlay?.(menu, null, () => close(true));
+    document.addEventListener("keydown", onKey);
+    setTimeout(() => { if (menu.isConnected) document.addEventListener("click", away); }, 0);
     menu.querySelector("[data-kb-menu-map]").addEventListener("click", () => {
       close();
       h().state.map.mode = entry.kind === "topic" ? "topics" : "tree";
       h().state.map.selected = entry.object_id;
       void shared.kbNavigate?.("#/auto/kb/map");
     });
-    menu.querySelector("[data-kb-menu-delete]").addEventListener("click", () => { close(); void confirmDelete(entry); });
+    menu.querySelector("[data-kb-menu-delete]").addEventListener("click", () => { close(true); void confirmDelete(entry); });
   }
 
   function openPromote(source) {
