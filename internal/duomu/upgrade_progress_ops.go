@@ -67,6 +67,9 @@ func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
 				byID[m.id] = m
 			}
 			s.upgrade.wave.TargetVersion = targetTag
+			if bumpingUp {
+				s.upgrade.wave.StartedAt = now
+			}
 			for i := range s.upgrade.wave.Items {
 				it := &s.upgrade.wave.Items[i]
 				m, ok := byID[it.ID]
