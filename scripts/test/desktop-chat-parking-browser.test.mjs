@@ -46,27 +46,33 @@ test("the chat is kept while another page is open, and takes no room, clicks or 
   assert.equal(await page.evaluate(() => window.__added), 0, "no message was drawn again");
 });
 
-test("off-screen messages wait until after the first frame, at their exact size, and none stay skipped", async (t) => {
+test("off-screen messages wait until after the first frame, what is on screen stays put, and none stay skipped", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t, { ...DESKTOP, height: 420 });
   await page.evaluate(() => { document.querySelector("#super-thread").parentElement.scrollTop -= 400; });
   await page.waitForTimeout(300);
   const back = () => page.evaluate(() => new Promise((done) => {
-    const rows = () => [...document.querySelector("#super-thread").children].map((row) => Math.round(row.getBoundingClientRect().top));
+    const thread = document.querySelector("#super-thread"), rows = [...thread.children], skipped = () => document.querySelectorAll("[data-offscreen]").length;
+    const tops = () => rows.map((row) => Math.round(row.getBoundingClientRect().top));
     addEventListener("hashchange", () => requestAnimationFrame(async () => {
-      const first = rows(), skipped = document.querySelectorAll("#super-thread > [data-behind]").length;
-      while (document.querySelector("[data-behind]")) await new Promise(requestAnimationFrame);
-      done({ skipped, moved: rows().some((top, i) => Math.abs(top - first[i]) > 1) });
+      const box = thread.parentElement.getBoundingClientRect(), first = tops(), waiting = skipped();
+      const seen = rows.flatMap((row, i) => (first[i] < box.bottom && row.getBoundingClientRect().bottom > box.top ? [i] : []));
+      const drift = (all) => { const now = tops(); return Math.max(...all.map((i) => Math.abs(now[i] - first[i]))); };
+      let shown = 0;
+      while (skipped()) { await new Promise(requestAnimationFrame); shown = Math.max(shown, drift(seen)); }
+      done({ waiting, shown, all: drift(rows.map((_, i) => i)) });
     }), { once: true });
     location.hash = "#/collie";
   }));
   await go(page, "#/settings/general");
   const same = await back();
-  assert.ok(same.skipped > 0);
-  assert.equal(same.moved, false);
+  assert.ok(same.waiting > 0);
+  assert.ok(same.all <= 1, `sizes are remembered: ${same.all}px off`);
   // Larger text makes every message another height.
   await go(page, "#/settings/general");
-  await page.evaluate(() => { document.documentElement.dataset.text = "xl"; });
-  assert.deepEqual(await back(), { skipped: 0, moved: false });
+  await page.evaluate(() => { document.documentElement.dataset.text = "large"; });
+  const larger = await back();
+  assert.ok(larger.waiting > 0 && larger.all > 1);
+  assert.ok(larger.shown <= 1, `the messages on screen moved ${larger.shown}px`);
 });
 
 test("a page opened first gets the chat ready while idle", async (t) => {

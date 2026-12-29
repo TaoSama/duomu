@@ -125,7 +125,7 @@ duomuApp.register(function* (shared) {
     nodes.delete(id);
     if (!node) return;
     delete node.dataset.parked;
-    shared.showParked?.(node);
+    shared.restoreOffscreen?.();
   }
 
   // Called by the router before the old view is hidden. True: the tab keeps

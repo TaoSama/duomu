@@ -8,8 +8,8 @@ duomuApp.register(function* () {
     get drawDocument() { return drawDocument; },
   };
 
-  const FIRST_ROWS = 160, ROWS_PER_SLICE = 500;
-  const LONG_DOCUMENT = 60000, FIRST_BLOCKS = 100, BLOCKS_PER_SLICE = 150;
+  const FIRST_ROWS = 160, ROWS_PER_SLICE = 150;
+  const LONG_DOCUMENT = 60000, FIRST_BLOCKS = 100, BLOCKS_PER_SLICE = 60;
   const filling = new WeakMap(); // preview body → AbortController
 
   // `allRows` is for a view that must land on a far row in the same frame.
