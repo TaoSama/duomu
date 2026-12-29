@@ -24,12 +24,43 @@
   .side-grip.on::after { color: var(--pin); }
   .side-head { padding-inline: 8px; }
   .side-head .brand { gap: 4px; }
-  .side-search-row { grid-template-columns: repeat(3, 1fr); gap: 2px; justify-items: center; }
-  .side-search-row > .side-search-field { grid-column: 1 / -1; width: 100%; }
-  .side-search-row > .icon-btn { grid-row: 2; }
-  .group.proj > summary h2 { position: relative; flex-wrap: wrap; row-gap: 4px; padding-right: 10px; }
-  .group.proj > summary h2::after { position: absolute; right: 2px; top: .55em; }
-  .group.proj > summary h2 .gname { flex: 1 1 60%; max-width: none; }
+  .side-search-row { gap: 2px; }
+  .side-search-row > .icon-btn::after { inset: -6px 0; }
+  .side-search-field { gap: 4px; padding-inline: 8px; }
+  :is(.side-views, .side-chips) {
+    position: relative;
+    height: 44px;
+    padding: 8px 2px;
+    margin-block: -6px;
+    border-radius: calc(14px * var(--round));
+    background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
+  }
+  :is(.side-views, .side-chips)::before,
+  :is(.side-views, .side-chips)::after { margin-block: -2px; }
+  :is(.side-views, .side-chips) button { position: relative; }
+  :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -8px 0; }
+  #side-groups { container-type: inline-size; container-name: compact-groups; }
+  .proj-act-btn[data-proj-add] { display: none; }
+  .proj-act-btn::after { inset: -6px -6px; }
+  .group.proj > summary h2 { flex-wrap: nowrap; }
+  .group.proj > summary h2::after { display: none; }
+  .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: 0; max-width: 44%; }
+  .group.proj > summary .proj-machine {
+    flex: 0 6 auto; min-width: 46px; max-width: 96px;
+    padding: 0 4px; gap: 3px; margin-left: 4px;
+  }
+  .group.proj > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
+  .group.proj > summary .proj-agents .pa-marks { display: none; }
+  @container compact-groups (max-width: 220px) {
+    #side-groups .group.proj > summary h2 > .gico { width: 16px; margin-right: 4px; }
+    .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: 0; max-width: none; }
+    .group.proj > summary .proj-machine { flex: 0 0 auto; min-width: 0; max-width: 72px; font-size: var(--fs-tiny); }
+  }
+  @container compact-groups (min-width: 280px) {
+    .group.proj > summary .proj-agents { padding: 0 5px 0 3px; }
+    .group.proj > summary .proj-agents .pa-marks { display: inline-flex; }
+  }
+  .group.proj > summary .proj-acts { gap: 0; margin-right: -6px; }
   :is(.side, .sh-list) .item {
     grid-template-columns: 20px minmax(0, 1fr); align-items: start;
     column-gap: 6px; row-gap: 0; padding-left: 6px;
@@ -62,7 +93,7 @@
   :is(.side, .sh-list) .item .nm { grid-column: 1 / -1; margin-right: 0; }
   :is(.side, .sh-list) .item .body:has(.by-duomu) > .sub { grid-area: 2 / 1; }
   :is(.side, .sh-list) .item .name .by-duomu { grid-area: 2 / 2; margin-left: 0; font-size: var(--fs-tiny); }
-  .side-foot { flex-wrap: wrap; gap: 2px; padding-inline: 0; }
+  .side-foot { flex-wrap: wrap; gap: 2px; padding-inline: 12px; }
   .foot-devices, .foot-actions { flex: 1 0 100%; }
   .foot-actions { justify-content: space-between; }
 
@@ -171,9 +202,19 @@
   }
   .app:not(.sidebar-collapsed) #v-duomu .d-title { order: -1; flex: 1 0 100%; margin: 0; }
   .app:not(.sidebar-collapsed) #v-duomu .sidebar-toggle { margin-right: auto; }
-  .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
   .app:not(.sidebar-collapsed) :is(#v-ext, #detail) .d-title { flex-basis: calc(100% - 104px); }
   .app:not(.sidebar-collapsed) #duomu-hdr-slots {
     order: 0; flex: 1 1 0; min-width: 0; border: 0; padding: 0;
   }
+}
+@media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
+  .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
+}
+
+/* Typing on an unfolded phone or touch tablet: both columns stay, the rows above
+   the messages give way, and the keyboard covers the foot of the sidebar. */
+@media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
+  .split-typing #v-duomu :is(.crew, .thread-rail, #duomu-hdr-slots, .ptx-bar),
+  .split-typing :is(#detail, #v-ext) > .d-head > .hdr-slots { display: none; }
+  .split-typing .app > .side { align-self: start; height: 100lvh; margin-bottom: calc(var(--vh) - 100lvh); }
 }

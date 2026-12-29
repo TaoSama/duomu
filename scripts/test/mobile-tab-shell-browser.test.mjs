@@ -263,6 +263,20 @@ test("a tap that closes an open menu does not also switch tabs", async (t) => {
   }
 });
 
+test("real taps: the first closes the menu and stays, the second switches", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
+  const state = () => page.evaluate(() => ({ menu: !document.querySelector("#duomu-menu").hidden, hash: location.hash }));
+  await page.locator('[data-menu="duomu-menu"]').tap();
+  assert.deepEqual(await state(), { menu: true, hash: "#/collie" });
+  await tap(page, "more", 800); // past the click that follows and the step back
+  assert.deepEqual(await state(), { menu: false, hash: "#/collie" });
+  assert.deepEqual(await visible(page), ["v-duomu"]);
+  await tap(page, "more");
+  assert.deepEqual(await state(), { menu: false, hash: "#/more" });
+  assert.deepEqual(await visible(page), ["v-more"]);
+});
+
 test("a tab switches once as the finger lifts, but not for a slide, a long press or two fingers", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);
   await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));

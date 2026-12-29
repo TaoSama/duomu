@@ -548,7 +548,7 @@ duomuApp.register(function* (shared) {
       (0, shared.syncRun)();
       if (id) (0, shared.jumpToEntry)(id);
       (0, shared.renderTarget)(true);
-      if (!(0, shared.narrow)() && !(0, shared.$)("#super-search")?.open) (0, shared.$)("#super-input").focus({ preventScroll: true });
+      if (!(0, shared.narrow)() && !shared.touchMQ.matches && !(0, shared.$)("#super-search")?.open) (0, shared.$)("#super-input").focus({ preventScroll: true });
     }
     if (next === "auto" && !kept) (0, shared.openAuto)(shared.memReveal ? null : saved, true);
     if (next === "devices") (0, shared.openDevices)(saved);
@@ -576,7 +576,7 @@ duomuApp.register(function* (shared) {
       (0, shared.renderHead)();
       (0, shared.$)("#composer")._selectDraft();
       (0, shared.openStream)(saved);
-      if (!(0, shared.narrow)()) (0, shared.$)("#input").focus({ preventScroll: true });
+      if (!(0, shared.narrow)() && !shared.touchMQ.matches) (0, shared.$)("#input").focus({ preventScroll: true });
     }
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });

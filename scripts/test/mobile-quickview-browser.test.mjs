@@ -255,6 +255,8 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
   await t.test("Forward-reopened drawer captures source changes made after the first Back", async () => {
     const { context, page, errors } = await openPage(834, "#/collie");
     try {
+      await page.locator("#v-duomu .sidebar-toggle").tap();
+      await page.locator(".side").waitFor({ state: "visible" });
       await page.locator("#side-search-input").fill("shop-web");
       await openDrawer(page);
       await back(page);
