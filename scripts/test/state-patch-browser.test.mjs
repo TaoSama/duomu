@@ -56,10 +56,11 @@ async function otherHub(t, agent, { down = false } = {}) {
 }
 
 // account.hold(path) keeps answers back until the function it returns is called.
-async function open(t, { hash = "#/collie", hubs = [], external = [], history = [], tasks = { files: [] }, completed = { tasks: [] }, hold = [] } = {}) {
+const STORAGE_FULL = "the test's storage is full";
+async function open(t, { hash = "#/collie", hubs = [], external = [], history = [], tasks = { files: [] }, completed = { tasks: [] }, hold = [], prepare } = {}) {
   const held = new Map(), asked = [];
   const streams = [], account = {
-    signedIn: true, hubs, external, asked, history, tasks, completed, failing: [], thread: [], sessionStreams: 0,
+    signedIn: true, id: "first", hubs, external, asked, history, tasks, completed, failing: [], thread: [], sessionStreams: 0,
     set(value) { current = value; },
     hold(path) { let release; held.set(path, new Promise((ok) => { release = ok; })); return () => { held.delete(path); release(); }; },
   };
@@ -94,7 +95,7 @@ async function open(t, { hash = "#/collie", hubs = [], external = [], history = 
       streams.push(stream);
       return;
     }
-    const json = { "/api/session": { ok: true }, "/api/state": state, "/api/super": current, "/api/super/settings": { policies: [], settings: {} }, "/api/hubs": { hubs: account.hubs }, "/api/external": { sessions: account.external }, "/api/history": { sessions: account.history }, "/api/super/memory": account.tasks, "/api/super/tasks/completed": account.completed, "/api/ext": { extensions: [] }, "/api/super/aliases": { machines: [] }, "/api/models": { models: [], efforts: [] } };
+    const json = { "/api/session": { ok: true, account: account.id }, "/api/state": state, "/api/super": current, "/api/super/settings": { policies: [], settings: {} }, "/api/hubs": { hubs: account.hubs }, "/api/external": { sessions: account.external }, "/api/history": { sessions: account.history }, "/api/super/memory": account.tasks, "/api/super/tasks/completed": account.completed, "/api/ext": { extensions: [] }, "/api/super/aliases": { machines: [] }, "/api/models": { models: [], efforts: [] } };
     if (!account.signedIn && url.pathname.startsWith("/api/") && url.pathname !== "/api/logout") {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end('{"error":"unauthorized"}');
@@ -129,9 +130,10 @@ async function open(t, { hash = "#/collie", hubs = [], external = [], history = 
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
   });
+  await prepare?.(context);
   const page = await context.newPage();
   const errors = [];
-  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("pageerror", (err) => { if (err.message !== STORAGE_FULL) errors.push(err.message); });
   t.after(() => assert.deepEqual(errors, []));
   await page.goto(`http://127.0.0.1:${server.address().port}/${hash}`, { waitUntil: "domcontentloaded" });
   const until = async (ok, what) => {
@@ -150,8 +152,9 @@ async function signOutElsewhere(page, account) {
   await page.waitForFunction(() => !document.querySelector("#login").hidden && document.querySelector("#app").hidden);
   await other.close();
 }
-async function signIn(page, account) {
+async function signIn(page, account, id = "second") {
   account.signedIn = true;
+  account.id = id;
   await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
   await page.waitForFunction(() => document.querySelector("#app")?.hidden === false && document.querySelector("#login")?.hidden === true);
 }
@@ -217,6 +220,7 @@ for (const how of ["here", "in another tab"]) {
     await page.waitForFunction(() => !document.querySelector("#login").hidden && document.querySelector("#app").hidden);
     await until(() => streams[0].closed, "the first account's stream closed");
     account.signedIn = true;
+    account.id = "second";
     account.set(superOf("second account"));
     await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
     await until(() => streams.length === 2, "the second account has its own stream");
@@ -236,6 +240,7 @@ test("a new account whose chat fails to load does not get the previous one's", a
   streams[0].drop(); // the page checks its session and is turned away
   await page.waitForFunction(() => !document.querySelector("#login").hidden);
   account.signedIn = account.quiet = true;
+  account.id = "second";
   account.failing = ["/api/super"];
   await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
   await page.waitForFunction(() => document.querySelector("#app")?.hidden === false && document.querySelector("#login")?.hidden === true);
@@ -327,6 +332,89 @@ for (const failing of [false, true]) {
     assert.equal((await page.evaluate(() => JSON.stringify({ ...localStorage }))).includes("first account"), false);
   });
 }
+
+// Where drafts cannot be stored, the page holds the only copy.
+const storages = {
+  "drafts stored": undefined,
+  "no IndexedDB": (context) => context.addInitScript(() => Object.defineProperty(window, "indexedDB", { value: undefined })),
+  "storage full": (context) => context.addInitScript((message) => {
+    const full = () => { throw new DOMException(message, "QuotaExceededError"); };
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) { return this.name.startsWith("draft") ? full() : put.apply(this, args); };
+    Storage.prototype.setItem = full;
+  }, STORAGE_FULL),
+};
+async function typeThenExpire(page, streams, account) {
+  await page.evaluate(() => { globalThis.samePage = true; });
+  await page.locator("#super-input").fill("not sent yet");
+  await page.waitForTimeout(600); // past the draft's save delay
+  account.signedIn = false;
+  streams.at(-1).drop();
+  await page.waitForFunction(() => !document.querySelector("#login").hidden && document.querySelector("#app").hidden);
+}
+for (const [storage, prepare] of Object.entries(storages)) {
+  test(`signing in again as the same account keeps the page and its unsent text (${storage})`, async (t) => {
+    const { page, streams, until, shown, account } = await open(t, { prepare });
+    for (const round of [1, 2]) {
+      await typeThenExpire(page, streams, account);
+      account.set(superOf(`new since, ${round}`));
+      await signIn(page, account, "first");
+      await until(() => streams.length === 1 + round, "the page follows the hub again");
+      await shown(`new since, ${round}`);
+      assert.equal(await page.evaluate(() => globalThis.samePage), true);
+      assert.equal(await page.locator("#super-input").inputValue(), "not sent yet");
+    }
+    streams.at(-1).patch(superOf("new since, 2", "patched"));
+    await shown("patched");
+  });
+
+  test(`another account does not get the unsent text (${storage})`, async (t) => {
+    const { page, streams, shown, account } = await open(t, { prepare });
+    await typeThenExpire(page, streams, account);
+    account.set(superOf("second account chat"));
+    await page.evaluate(() => {
+      new MutationObserver(() => { if (!document.querySelector("#app").hidden) document.title = "leaked"; }).observe(document.querySelector("#app"), { attributes: true });
+    });
+    await signIn(page, account);
+    await shown("second account chat");
+    assert.equal(await page.evaluate(() => globalThis.samePage), undefined);
+    for (let i = 0; i < 2; i++) {
+      await page.waitForTimeout(500);
+      assert.equal(await page.locator("#super-input").inputValue(), "");
+      assert.notEqual(await page.title(), "leaked");
+      await page.reload();
+      await shown("second account chat");
+    }
+  });
+}
+
+test("a hub that does not say who signed in counts as another account", async (t) => {
+  const { page, streams, shown, account } = await open(t);
+  await typeThenExpire(page, streams, account);
+  account.set(superOf("some account"));
+  await signIn(page, account, null);
+  await shown("some account");
+  assert.equal(await page.evaluate(() => globalThis.samePage), undefined);
+  assert.equal(await page.locator("#super-input").inputValue(), "");
+});
+
+test("the account changing again during a sign-in shows only the last one", async (t) => {
+  const { page, streams, shown, account } = await open(t);
+  await typeThenExpire(page, streams, account);
+  account.set(superOf("first account, later"));
+  const release = account.hold("/api/session");
+  account.signedIn = true;
+  await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
+  await page.waitForTimeout(300); // boot waits for the session, its chat is here
+  await signOutElsewhere(page, account);
+  account.set(superOf("second account chat"));
+  release();
+  await signIn(page, account);
+  await shown("second account chat");
+  await page.waitForTimeout(500);
+  assert.equal((await page.evaluate(() => document.body.textContent)).includes("first account"), false);
+  assert.equal(await page.locator("#super-input").inputValue(), "");
+});
 
 test("the sign-in form leaves no stream or list refresh running", async (t) => {
   const external = [{ id: "s1", session: "s1", title: "a session", kind: "claude", cwd: "/srv/demo", status: "idle" }];

@@ -188,10 +188,7 @@ duomuApp.register(function* (shared) {
     const v = (0, shared.$)("#login-token").value.trim();
     try {
       if (/^[A-Z2-7]{8}$/i.test(v)) await pair(v); else await login(v);
-      // Every view keeps what it loaded, and this may be another account: once
-      // the page has shown one, start from an empty page as signing out does.
-      if (shared.booted) { setBootScreen("loading"); location.reload(); }
-      else (0, shared.boot)();
+      (0, shared.boot)();
     } catch (err) {
       setLoginError(/^[A-Z2-7]{8}$/i.test(v) ? { kind: "pair", raw: err.message } : { kind: "token" });
     }
@@ -206,17 +203,7 @@ duomuApp.register(function* (shared) {
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
-    shared.workbench.clearAnswers();
-    shared.draftsSignedOut = true;
-    shared.signOutVersion++;
-    (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
-    await (0, shared.dropSnap)(true);
-    try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
-    } catch (err) { console.warn("clearing draft text:", err); }
-    shared.store.del("share-targets");
-    shared.store.del("share-recent");
-    await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
+    await (0, shared.clearLocalData)();
     (0, shared.notifyDraftChange)(null);
     location.reload();
   });

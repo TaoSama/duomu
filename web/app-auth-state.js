@@ -188,10 +188,7 @@ duomuApp.register(function* (shared) {
     const v = (0, shared.$)("#login-token").value.trim();
     try {
       if (/^[A-Z2-7]{8}$/i.test(v)) await pair(v); else await login(v);
-      // Every view keeps what it loaded, and this may be another account: once
-      // the page has shown one, start from an empty page as signing out does.
-      if (shared.booted) { setBootScreen("loading"); location.reload(); }
-      else (0, shared.boot)();
+      (0, shared.boot)();
     } catch (err) {
       setLoginError(/^[A-Z2-7]{8}$/i.test(v) ? { kind: "pair", raw: err.message } : { kind: "token" });
     }
