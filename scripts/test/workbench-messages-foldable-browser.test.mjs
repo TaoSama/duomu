@@ -1,0 +1,52 @@
+// Workbench messages where the list and a conversation cannot sit side by side (up to 960px):
+// the list fills the page, a conversation covers it with a readable title, Back returns to the list.
+// Wider, both columns stay and the first conversation is previewed.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { openDemoPage } from "./activity-log-browser-harness.mjs";
+
+let browser;
+
+before(async () => {
+  const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+  assert.ok(playwright, "Run scripts/check.sh to provision Playwright");
+  const { chromium } = createRequire(import.meta.url)(playwright);
+  browser = await chromium.launch({ executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
+});
+after(async () => { await browser?.close(); });
+
+async function openMessages(shape) {
+  const { context, page } = await openDemoPage(browser, { ...shape, hash: "#/wb/_/messages" });
+  page.setDefaultTimeout(8000);
+  await page.locator("#wb-messages .inbox-item").first().waitFor({ state: "visible" });
+  const width = (selector) => page.locator(selector).first().evaluate((el) => el.getBoundingClientRect().width);
+  return { context, page, width };
+}
+
+for (const shape of [{ width: 710, height: 790, mobile: true }, { width: 884, height: 780, mobile: true }]) {
+  test(`${shape.width}px foldable: one column, and Back returns to the list`, async () => {
+    const { context, page, width } = await openMessages(shape);
+    try {
+      const split = await width("#wb-messages .inbox-split");
+      assert.ok(await width("#wb-messages .inbox-col") >= split - 1, "the list fills the page");
+      await page.locator("#wb-messages .inbox-item").first().click();
+      await page.locator("#inbox-detail .conv-title-name").waitFor({ state: "visible" });
+      assert.ok(await width("#inbox-detail") >= split - 1, "the conversation fills the page");
+      const title = await page.locator("#inbox-detail .conv-title-name").evaluate((el) => ({ width: el.clientWidth, text: el.scrollWidth }));
+      assert.ok(title.width > 0 && title.width >= title.text, `the title is not cut: ${JSON.stringify(title)}`);
+      await page.evaluate(() => history.back());
+      await page.locator("#wb-messages .inbox-item").first().waitFor({ state: "visible" });
+      assert.equal(await page.evaluate(() => location.hash), "#/wb/_/messages");
+    } finally { await context.close(); }
+  });
+}
+
+test("desktop keeps both columns and previews the first conversation", async () => {
+  const { context, page, width } = await openMessages({ width: 1440, height: 900 });
+  try {
+    await page.locator("#inbox-detail .conv-title-name").waitFor({ state: "visible" });
+    assert.equal(await width("#wb-messages .inbox-col"), 372);
+    assert.ok(await width("#inbox-detail") > 372);
+  } finally { await context.close(); }
+});
