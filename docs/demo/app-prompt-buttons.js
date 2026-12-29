@@ -361,6 +361,7 @@ duomuApp.register(function* (shared) {
     cbox?.querySelectorAll(".pb-drop-over").forEach((z) => z.classList.remove("pb-drop-over"));
     unwrapTempSideWrap(cbox);
     composerDrag = null;
+    flushHeldSync();
   }
 
   function showComposerDropZones(cbox, sourceDock) {
@@ -677,6 +678,55 @@ duomuApp.register(function* (shared) {
     return width;
   }
 
+  // Replacing a button between its press and its click loses the click, so bars
+  // stay as they are until the press or drag on one of their buttons ends.
+  const PRESSABLE = "[data-prompt-button], [data-pb-overflow-finder], .conv-quick-row button";
+  const TOUCH_CLICK_MS = 300; // a touch click is its own event, shortly after pointerup
+  let pressed = false;
+  let pressTimer = 0;
+  let heldSync = null;
+  function holdSync(configChanged) {
+    if (!pressed && !composerDrag) return false;
+    heldSync = { configChanged: configChanged || !!heldSync?.configChanged };
+    return true;
+  }
+  function flushHeldSync() {
+    if (!heldSync || pressed || composerDrag) return;
+    const { configChanged } = heldSync;
+    heldSync = null;
+    sync(configChanged);
+  }
+  function beginPress(event) {
+    if (!event.target.closest?.(PRESSABLE)) return;
+    clearTimeout(pressTimer);
+    pressed = true;
+  }
+  function endPress(delay = 0) {
+    if (!pressed) return;
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => { pressed = false; flushHeldSync(); }, delay);
+  }
+  document.addEventListener("pointerdown", beginPress, true);
+  document.addEventListener("pointerup", (event) => endPress(event.pointerType === "mouse" ? 0 : TOUCH_CLICK_MS), true);
+  document.addEventListener("pointercancel", () => endPress(), true);
+  document.addEventListener("click", () => endPress(), true);
+  document.addEventListener("keydown", (event) => { if (event.key === " ") beginPress(event); }, true);
+  document.addEventListener("keyup", (event) => { if (event.key === " ") endPress(); }, true);
+  window.addEventListener?.("blur", () => endPress());
+
+  // Redraws part of scope, then puts focus back where the reader had it: on the
+  // same field, or on the button that took the focused one's place.
+  function redrawKeepingFocus(scope, redraw) {
+    const focused = document.activeElement;
+    if (!focused || !scope.contains?.(focused)) return redraw();
+    const id = focused.dataset?.promptButton;
+    redraw();
+    if (document.activeElement === focused) return;
+    const next = focused.isConnected ? focused
+      : id && [...scope.querySelectorAll("[data-prompt-button]")].find((el) => el.dataset.promptButton === id);
+    next?.focus({ preventScroll: true });
+  }
+
   function estimateDockBtnWidth(id, narrow) {
     const it = model.item(id);
     if (!it?.show_label) return narrow ? 46 : 34;
@@ -684,22 +734,25 @@ duomuApp.register(function* (shared) {
     return Math.min(narrow ? 128 : 152, (narrow ? 38 : 34) + chars * (narrow ? 12 : 11)) + 4;
   }
 
-  function renderDockSlots(form, actionsByDock, configChanged) {
+  function renderDockSlots(form, actionsByDock) {
     if (!form) return;
     const cbox = form.querySelector(".cbox");
     if (!cbox) return;
     const cboxWidth = Math.round(cboxWidthOf(cbox) || Math.max(320, windowWidth() - 32));
     const narrow = windowWidth() <= 760 || cboxWidth < 500;
     const widthBucket = narrow ? "narrow" : String(Math.floor(cboxWidth / 40));
-    const sig = widthBucket + "|" + ["top", "tools", "left", "right"].map((d) =>
+    const sig = widthBucket + "|" + (window.DuomuI18n?.isEn?.() ? "en" : "zh") + "|" + ["top", "tools", "left", "right"].map((d) =>
       `${d}:${(actionsByDock[d] || []).map((id) => {
         const it = model.item(id);
         return `${id}:${model.label(id)}:${it?.icon || ""}:${it?.tone || ""}:${it?.show_label ? 1 : 0}`;
       }).join(",")}`
     ).join("|");
-    if (!configChanged && form.dataset.promptButtons === sig) return;
+    if (form.dataset.promptButtons === sig) return;
     form.dataset.promptButtons = sig;
+    redrawKeepingFocus(cbox, () => drawDockSlots(form, cbox, actionsByDock, cboxWidth, narrow));
+  }
 
+  function drawDockSlots(form, cbox, actionsByDock, cboxWidth, narrow) {
     form.querySelector(".prompt-buttons-dock")?.remove();
     form.querySelector(".prompt-buttons-tools")?.remove();
     form.querySelector(".prompt-buttons-left")?.remove();
@@ -810,11 +863,11 @@ duomuApp.register(function* (shared) {
   function syncAside(form, hasError) {
     activeAsideForm = form || null;
     activeAsideError = Boolean(hasError);
-    if (!form || !form.isConnected) return;
+    if (!form || !form.isConnected || holdSync(false)) return;
     const on = enabled();
     const isErr = model.failed("aside", { error: activeAsideError });
     const byDock = mapDocks((dock) => (on ? model.composerActions("aside", isErr, false, { dock }) : []));
-    renderDockSlots(form, byDock, false);
+    renderDockSlots(form, byDock);
   }
 
   function composerState(kind) {
@@ -866,24 +919,38 @@ duomuApp.register(function* (shared) {
       : `<button type="button" class="conv-chip-btn" ${chip.attr}="${esc(chip.value)}">${esc(chip.label)}</button>`).join("");
   }
 
+  // The markup as the browser would report it back, to compare with a mounted bar.
+  const template = document.createElement("template");
+  function normalizedHTML(html) {
+    template.innerHTML = html;
+    return template.innerHTML;
+  }
+
   function resyncMountedBars() {
     shared.syncChatQuoteBar?.();
+    const fill = (box, html) => {
+      if (box.innerHTML !== normalizedHTML(html)) redrawKeepingFocus(box, () => { box.innerHTML = html; });
+    };
     const codeHtml = enabled() ? model.buttons(model.codeActions(), "code") : "";
     for (const bar of document.querySelectorAll(".md-code-acts")) {
-      bar.querySelector(".prompt-buttons-code")?.remove();
-      if (codeHtml) bar.insertAdjacentHTML("beforeend", codeHtml);
+      const holder = bar.querySelector(".prompt-buttons-code");
+      if ((holder?.outerHTML || "") === normalizedHTML(codeHtml)) continue;
+      redrawKeepingFocus(bar, () => {
+        holder?.remove();
+        if (codeHtml) bar.insertAdjacentHTML("beforeend", codeHtml);
+      });
     }
     for (const row of document.querySelectorAll(".conv-quick-row[data-conv-quick-mode]")) {
       const mode = row.dataset.convQuickMode;
       if (mode === "ai" || mode === "duomu") {
-        row.innerHTML = renderInboxQuickRowHTML(mode);
+        fill(row, renderInboxQuickRowHTML(mode));
       }
     }
     // P1-6: hot-sync mounted GitHub issue/PR prompt dock in place without touching
     // the textarea draft, focus, selected issue, or read state.
     const ghHtml = enabled() ? model.buttons(model.inboxActions("github"), "dock", { surface: "github" }) : "";
     for (const slot of document.querySelectorAll(".pb-gh-dock-slot[data-gh-prompt-slot]")) {
-      slot.innerHTML = ghHtml;
+      fill(slot, ghHtml);
     }
     for (const threadId of ["super-thread", "run-thread", "thread", "x-thread"]) {
       const thread = document.getElementById(threadId);
@@ -899,9 +966,12 @@ duomuApp.register(function* (shared) {
         // trailing markers like <!-- duomu:plan.ready --> survive hot re-renders!
         const raw = messageRawSource(acts, thread, kind);
         const nextHtml = enabled() && raw.trim() ? model.buttons(model.messageActions(raw), "message") : "";
+        if ((holder?.outerHTML || "") === normalizedHTML(nextHtml)) continue;
         if (holder) {
-          if (nextHtml) holder.outerHTML = nextHtml;
-          else holder.remove();
+          redrawKeepingFocus(acts, () => {
+            if (nextHtml) holder.outerHTML = nextHtml;
+            else holder.remove();
+          });
         } else if (nextHtml) {
           const time = acts.querySelector(".t");
           if (time) time.insertAdjacentHTML("beforebegin", nextHtml);
@@ -915,12 +985,13 @@ duomuApp.register(function* (shared) {
     const on = enabled();
     document.documentElement.classList.toggle("prompt-buttons-off", !on);
     if (preview && (!on || !isCurrent(preview.context))) close();
+    if (holdSync(configChanged)) return;
     const kinds = [on && viewKind[shared.view], "topic"].filter(Boolean);
     for (const kind of kinds) {
       const form = formOf(kind);
       if (!form) continue;
       const byDock = on ? dockActionsBySlot(kind) : mapDocks(() => []);
-      renderDockSlots(form, byDock, configChanged);
+      renderDockSlots(form, byDock);
     }
     if (activeAsideForm?.isConnected) syncAside(activeAsideForm, activeAsideError);
     if (configChanged) {
