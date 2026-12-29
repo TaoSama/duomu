@@ -422,7 +422,7 @@
   .side-head-actions { position: relative; }
   .side-head .brand { gap: 4px; min-width: 0; }
   .side-head .brand span { overflow: hidden; text-overflow: ellipsis; }
-  .group.proj:not(.lark-task-fold) > summary .gname { flex: 1 1 50px; min-width: 0; max-width: max-content; }
+  .group.proj:not(.lark-task-fold) > summary .gname { flex: 1 1 5em; min-width: 0; max-width: max-content; }
   .group.proj > summary .proj-machine { flex: 9999 1 0px; min-width: 0; max-width: max-content; padding: 0 4px; gap: 3px; margin-left: 4px; }
 }
 @media (min-width: 600px) and (max-width: 760px) and (pointer: fine) {

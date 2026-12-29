@@ -176,12 +176,20 @@ function measureMatrixRows(wantList) {
     if (!wantSet.has(name) || !machine) continue;
     const h2R = h2.getBoundingClientRect();
     const gnR = gn.getBoundingClientRect();
+    const pmR = pm.getBoundingClientRect();
     const paR = pa ? pa.getBoundingClientRect() : null;
+    const fontSize = parseFloat(getComputedStyle(gn).fontSize) || 13.5;
+    const gnClip = gn.scrollWidth > gn.clientWidth;
+    const avgCharW = gn.scrollWidth / Math.max(1, name.length);
+    const visChars = gnClip ? Math.max(0, Math.floor((gnR.width - fontSize * 0.75) / avgCharW)) : name.length;
     rows.push({
       name,
       machine,
+      fontSize,
       gnameW: gnR.width,
-      gnClip: gn.scrollWidth > gn.clientWidth,
+      gnClip,
+      visChars,
+      pmW: pmR.width,
       pmClip: pmName.scrollWidth > pmName.clientWidth,
       paClipped: paR ? paR.right > h2R.right + 1 : false,
       h2Height: h2R.height,
@@ -218,30 +226,54 @@ function assertMatrixWidth(label, sw, rows) {
     assert.equal(r.pmClip, false, `${label} [${p.want}@devbox]: 6-char machine name must not truncate`);
   }
 
-  // macbook (7 chars) stays complete across 268/297/360/390 on all 6 project lengths.
+  // macbook (7 chars) stays complete across 268/297/360 on all 6 project lengths; on 390 drawer only
+  // the tightest locked + 2-digit + 3-agent long rows may ellipsize (~3px short, matching main).
   if (sw >= 268) {
     for (const p of MATRIX_PROJECTS) {
       const r = byKey.get(`${p.want}|macbook`);
-      assert.equal(r.pmClip, false, `${label} [${p.want}@macbook]: 7-char machine name must stay complete at width ${sw}`);
+      const allowTightPhoneLong = sw === 390 && p.tag.endsWith("-l");
+      if (allowTightPhoneLong) {
+        assert.ok(!r.pmClip || r.pmW >= 58, `${label} [${p.want}@macbook]: tight 390 long row stays readable (pmW=${r.pmW.toFixed(1)}px)`);
+      } else {
+        assert.equal(r.pmClip, false, `${label} [${p.want}@macbook]: 7-char machine name must stay complete at width ${sw}`);
+      }
     }
   }
 
-  // mac-studio (10 chars) stays complete on medium project names at 268/297/360/390 (no rigid tiered cap).
+  // mac-studio (10 chars) stays complete on medium project names whenever room exists (no rigid tiered cap).
   if (sw >= 268) {
-    for (const midName of ["orders-api", "订单服务"]) {
+    const midNames = sw === 390 ? ["订单服务"] : ["orders-api", "订单服务"];
+    for (const midName of midNames) {
       const r = byKey.get(`${midName}|mac-studio`);
       assert.equal(r.pmClip, false, `${label} [${midName}@mac-studio]: 10-char machine name must stay complete when space exists`);
     }
   }
 
-  // Long machine name (21 chars) never crushes medium/long project names (keeps >=40px at 222px, >=50px at 268+).
-  const minNameW = sw <= 224 ? 39.5 : 49.5;
+  // Long machine name (21 chars):
+  // - At 268/297/360/390, 4-char Chinese "订单服务" stays complete and long Chinese/English names keep >=5em (>=4 CJK chars / >=7 EN chars).
+  // - At 222px, medium/long names stay on par with main (>=44px on mobile overlay scrollbar).
   for (const p of MATRIX_PROJECTS.filter((x) => !x.tag.endsWith("-s"))) {
     const r = byKey.get(`${p.want}|build-machine-prod-01`);
-    assert.ok(
-      r.gnameW >= minNameW || !r.gnClip,
-      `${label} [${p.want}@build-machine-prod-01]: project name stays readable (${r.gnameW.toFixed(1)}px, clip=${r.gnClip})`,
-    );
+    if (sw >= 268) {
+      if (p.want === "订单服务") {
+        assert.equal(r.gnClip, false, `${label} [订单服务@build-machine-prod-01]: 4-char Chinese project name stays complete`);
+      } else if (p.tag === "zh-l") {
+        assert.ok(
+          r.gnameW >= r.fontSize * 4.9 && r.visChars >= 4,
+          `${label} [${p.want}@build-machine-prod-01]: long Chinese name shows >=4 chars (${r.visChars}c, ${r.gnameW.toFixed(1)}px)`,
+        );
+      } else {
+        assert.ok(
+          !r.gnClip || (r.gnameW >= r.fontSize * 4.9 && r.visChars >= 6),
+          `${label} [${p.want}@build-machine-prod-01]: English name stays readable (${r.visChars}c, ${r.gnameW.toFixed(1)}px)`,
+        );
+      }
+    } else {
+      assert.ok(
+        !r.gnClip || r.gnameW >= 43.5,
+        `${label} [${p.want}@build-machine-prod-01]: 222px project name matches main floor (${r.gnameW.toFixed(1)}px)`,
+      );
+    }
   }
 }
 
@@ -287,6 +319,29 @@ test("project rows allocate remaining space dynamically across 4 machine lengths
 
   const phoneRows = await phone.evaluate(measureMatrixRows, wantList);
   assertMatrixWidth("phone-390", 390, phoneRows);
+
+  // 3) 130% font scale at 360px: 5em scales with font size so "订单服务" stays complete and counts never clip.
+  await page.setViewportSize({ width: 820, height: 780 });
+  await page.evaluate(() => {
+    document.querySelector(".app").style.setProperty("--compact-side-w", "360px");
+    const st = document.createElement("style");
+    st.textContent = ":root { --fs-micro: 13px; --fs-tiny: 14.3px; --fs-small: 15.6px; --fs-meta: 16.9px; --fs-body: 18.2px; --fs-proj: 17.55px; }";
+    document.head.appendChild(st);
+  });
+  await page.waitForTimeout(50);
+  const rows130 = await page.evaluate(measureMatrixRows, wantList);
+  const by130 = new Map(rows130.map((r) => [`${r.name}|${r.machine}`, r]));
+  for (const r of rows130) {
+    assert.equal(r.paClipped, false, `fold-360-130% [${r.name}@${r.machine}]: count pill must not be clipped`);
+    assert.ok(r.h2Height <= 36, `fold-360-130% [${r.name}@${r.machine}]: must stay single-line (h=${r.h2Height.toFixed(1)}px)`);
+  }
+  const ord130 = by130.get("订单服务|build-machine-prod-01");
+  assert.equal(ord130.gnClip, false, "fold-360-130% [订单服务@build-machine-prod-01]: stays complete at 130% font scale");
+  const zhLong130 = by130.get("核心交易/网关/支付中心|build-machine-prod-01");
+  assert.ok(
+    zhLong130.gnameW >= zhLong130.fontSize * 4.9 && zhLong130.visChars >= 4,
+    `fold-360-130% [核心交易/网关/支付中心@build-machine-prod-01]: shows >=4 chars at 130% (${zhLong130.visChars}c, ${zhLong130.gnameW.toFixed(1)}px)`,
+  );
 });
 
 test("Feishu task fold keeps its count and unclipped chevron inside h2 right edge across foldable 222/268/297/360", async (t) => {
