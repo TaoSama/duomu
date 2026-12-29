@@ -193,10 +193,37 @@
   .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
   }
+  /* Expanded split session headers only: keep badges and meta items whole so overflow drops low-priority items cleanly without mid-word clipping. */
+  .app:not(.sidebar-collapsed) :is(#v-duomu, #v-ext, #detail) > .d-head .d-name > .kind,
+  .app:not(.sidebar-collapsed) :is(#v-ext, #detail) > .d-head .d-name > .tag {
+    flex: none; overflow: visible; text-overflow: clip; max-width: none;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-name > .router-where {
+    flex: none; overflow: visible;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .router-where > .kind {
+    flex: none; min-width: 0; overflow: visible; text-overflow: clip;
+  }
+  .app:not(.sidebar-collapsed) :is(#v-duomu, #v-ext, #detail) > .d-head [data-hdr-fit-hide] {
+    display: none;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta {
+    flex-wrap: nowrap; gap: 0 8px;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta > * {
+    flex: none; overflow: visible; text-overflow: clip;
+  }
+  .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] {
+    row-gap: 4px;
+  }
+  .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] > .d-title {
+    flex: 1 0 110px;
+  }
+  .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] > .seg {
+    order: 5; margin-right: auto;
+  }
 }
 
-/* In a split view, keep metadata on the title line's full track. The
-   header actions share the next line with the optional quota summary. */
 @media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
   .view > .d-head:has(.hs-wrap) { position: relative; }
   .view > .d-head .hdr-slots, .view > .d-head .hs-wrap { position: static; }
@@ -204,6 +231,9 @@
   .ta-row[data-alert-source="failover"] .ta-main { flex-basis: 150px; }
   .ta-row[data-alert-source="failover"] .ta-title { font-size: var(--fs-small); line-height: 1.3; }
   .ta-row[data-alert-source="failover"] .ta-acts .btn.small { padding-inline: 6px; }
+}
+/* Narrow desktop split windows keep the stacked title row. */
+@media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
   .app:not(.sidebar-collapsed) :is(#v-duomu, #v-ext, #detail) > .d-head {
     flex-wrap: wrap; justify-content: flex-end; gap: 2px 4px;
   }
@@ -213,14 +243,12 @@
   .app:not(.sidebar-collapsed) #duomu-hdr-slots {
     order: 0; flex: 1 1 0; min-width: 0; border: 0; padding: 0;
   }
+  .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
 }
 /* Beside an open sidebar the pending bar is as narrow as on a phone (app-composer.css). */
 @media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
   .app:not(.sidebar-collapsed) .pending-wrap.multi-bucket .pending-main :is(.pending-sep, .pending-sum) { display: none; }
   .app:not(.sidebar-collapsed) .pending-wrap.multi-bucket .pending-label { flex: 1 1 auto; }
-}
-@media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
-  .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
 }
 
 /* Typing on an unfolded phone or touch tablet: both columns stay, the rows above
