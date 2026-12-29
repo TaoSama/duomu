@@ -165,7 +165,7 @@
 .foot-status .status-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .foot-status .status-text-short { display: none; }
 .foot-actions { display: inline-flex; align-items: center; gap: 0; flex: none; }
-.side-foot .icon-btn { width: 32px; height: 32px; }
+.side-foot .icon-btn { width: var(--icon-btn-h); height: var(--icon-btn-h); }
 .side-foot .icon-btn svg { width: 17px; height: 17px; }
 #foot-more[aria-expanded="true"] { background: var(--bg-3); color: var(--fg); }
 .conn { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); flex: none; }
@@ -256,14 +256,12 @@
 #worker-error-copy[data-copied] + .fv-copy-tip, #worker-error-copy[data-failed] + .fv-copy-tip { opacity: 1; }
 .worker-error pre { max-height: 160px; margin: 8px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--t-secondary); font: var(--fs-small)/var(--lh-code) var(--mono); }
 @media (max-width: 760px), (pointer: coarse) {
-  #worker-error-retry,
-  .conv-retry-actions .btn.small { min-height: 44px; height: auto; }
   .menu.conv-retry-pop button { min-height: 44px; }
 }
 @media (forced-colors: active) { .worker-error { border-color: CanvasText; background: Canvas; } .worker-error-head { color: CanvasText; } }
 
 .seg { display: inline-flex; align-items: center; height: var(--seg-h); padding: 2px; border-radius: var(--seg-radius); background: var(--bg-3); flex: none; }
-.seg button { display: inline-flex; align-items: center; height: calc(var(--seg-h) - 4px); border: 0; background: transparent; padding: 0 var(--seg-px); border-radius: calc(var(--seg-radius) - 2px); font-size: var(--btn-fs); color: var(--t-secondary); white-space: nowrap; transition: background .12s, color .12s; }
+.seg button { display: inline-flex; align-items: center; height: var(--seg-item-h); border: 0; background: transparent; padding: 0 var(--seg-px); border-radius: calc(var(--seg-radius) - 2px); font-size: var(--btn-fs); color: var(--t-secondary); white-space: nowrap; transition: background .12s, color .12s; }
 .seg button:hover { color: var(--fg); }
 .seg button.on { background: var(--bg); color: var(--fg); font-weight: var(--fw-medium); box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--line-2); }
 

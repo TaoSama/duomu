@@ -245,15 +245,25 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await p1024.locator("#ha-connect-card").waitFor({ state: "visible" });
   await p1024.locator("#ha-add-warm-btn").click();
   await p1024.locator("#ha-warm-form").waitFor({ state: "visible" });
-  const m1024 = await p1024.evaluate(() => ({
-    pickH: Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height),
-    inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
-    inputH: Math.round(document.querySelector("#warm-form-url").getBoundingClientRect().height),
-    overflowX: document.documentElement.scrollWidth > window.innerWidth,
-  }));
+  const m1024 = await p1024.evaluate(() => {
+    const hitH = (el) => {
+      const r = el.getBoundingClientRect();
+      const af = getComputedStyle(el, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return { vis: Math.round(r.height), hit: Math.round(Math.max(r.height, ah)) };
+    };
+    const pick = hitH(document.querySelector("#ha-warm-row .pick"));
+    return {
+      pickH: pick.vis,
+      pickHitH: pick.hit,
+      inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
+      inputH: Math.round(document.querySelector("#warm-form-url").getBoundingClientRect().height),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
   assert.equal(m1024.overflowX, false);
-  assert.ok(m1024.pickH >= 44, `1024 coarse picker height >=44px (got ${m1024.pickH})`);
-  assert.ok(m1024.inputH >= 44, `1024 coarse input height >=44px (got ${m1024.inputH})`);
+  assert.ok(m1024.pickH <= 34 && m1024.pickHitH >= 44, `1024 coarse picker compact + >=44px hit (got ${m1024.pickH}/${m1024.pickHitH})`);
+  assert.ok(m1024.inputH >= 31 && m1024.inputH <= 34, `1024 coarse input height stays compact 32px (got ${m1024.inputH})`);
   assert.ok(m1024.inputFS >= 16, `1024 coarse input font-size >=16px (got ${m1024.inputFS})`);
 
   // 3. 720 foldable: zero horizontal overflow
@@ -266,15 +276,27 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await p390.locator("#ha-connect-card").waitFor({ state: "visible" });
   await p390.locator("#ha-add-warm-btn").click();
   await p390.locator("#ha-warm-form").waitFor({ state: "visible" });
-  const m390 = await p390.evaluate(() => ({
-    pickH: Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height),
-    inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
-    saveH: Math.round(document.querySelector("#warm-save-btn").getBoundingClientRect().height),
-    overflowX: document.documentElement.scrollWidth > window.innerWidth,
-  }));
+  const m390 = await p390.evaluate(() => {
+    const hitH = (el) => {
+      const r = el.getBoundingClientRect();
+      const af = getComputedStyle(el, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return { vis: Math.round(r.height), hit: Math.round(Math.max(r.height, ah)) };
+    };
+    const pick = hitH(document.querySelector("#ha-warm-row .pick"));
+    const save = hitH(document.querySelector("#warm-save-btn"));
+    return {
+      pickH: pick.vis,
+      pickHitH: pick.hit,
+      inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
+      saveH: save.vis,
+      saveHitH: save.hit,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
   assert.equal(m390.overflowX, false, "390 mobile zero horizontal overflow");
-  assert.ok(m390.pickH >= 44, `390 mobile picker >=44px (got ${m390.pickH})`);
-  assert.ok(m390.saveH >= 44, `390 mobile save button >=44px (got ${m390.saveH})`);
+  assert.ok(m390.pickH <= 34 && m390.pickHitH >= 44, `390 mobile picker compact + >=44px hit (got ${m390.pickH}/${m390.pickHitH})`);
+  assert.ok(m390.saveH <= 36 && m390.saveHitH >= 44, `390 mobile save button compact + >=44px hit (got ${m390.saveH}/${m390.saveHitH})`);
   assert.ok(m390.inputFS >= 16, `390 mobile input font-size >=16px (got ${m390.inputFS})`);
 
   // 5. Outage recovery shell (4-step out-of-band cold start guide + direct standby outage-promote)
@@ -349,13 +371,20 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await pOutage390.locator("#ha-recovery-shell:not([hidden])").waitFor({ state: "visible" });
   await pOutage390.locator('[data-ha-act="rec-promote"]').click();
   await pOutage390.locator("#ha-oob-dlg[open]").waitFor({ state: "visible" });
-  const oob390 = await pOutage390.evaluate(() => ({
-    okH: Math.round(document.querySelector("#ha-oob-ok").getBoundingClientRect().height),
-    chkRowH: Math.round(document.querySelector(".ha-oob-check").getBoundingClientRect().height),
-    overflowX: document.documentElement.scrollWidth > window.innerWidth,
-  }));
+  const oob390 = await pOutage390.evaluate(() => {
+    const ok = document.querySelector("#ha-oob-ok");
+    const r = ok.getBoundingClientRect();
+    const af = getComputedStyle(ok, "::after");
+    const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+    return {
+      okH: Math.round(r.height),
+      okHitH: Math.round(Math.max(r.height, ah)),
+      chkRowH: Math.round(document.querySelector(".ha-oob-check").getBoundingClientRect().height),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
   assert.equal(oob390.overflowX, false, "390 mobile outage isolation dialog zero horizontal overflow");
-  assert.ok(oob390.okH >= 44, `390 mobile outage isolation confirm button >=44px (got ${oob390.okH})`);
+  assert.ok(oob390.okH <= 36 && oob390.okHitH >= 44, `390 mobile outage isolation confirm button compact + >=44px hit (got ${oob390.okH}/${oob390.okHitH})`);
   assert.ok(oob390.chkRowH >= 44, `390 mobile outage isolation checkbox label >=44px (got ${oob390.chkRowH})`);
 });
 

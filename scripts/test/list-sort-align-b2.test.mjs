@@ -313,8 +313,8 @@ test("Plan B2 CSS tokens cover sidebar status-sublabel, crew-scoped 3-tier hover
   assert.match(decisionsCss, /\.crew \.chip\.tier-error,\s*\.crew \.chip\.tier-error:hover\s*\{[^}]*48%[^}]*font-weight:\s*var\(--fw-medium\)/);
   assert.match(decisionsCss, /\.crew \.chip\.tier-rest,\s*\.crew \.chip\.tier-rest:not\(\[href\]\):hover\s*\{[^}]*border-style:\s*dashed/);
   assert.match(decisionsCss, /\.crew \.chip\.tier-rest\[href\]:hover\s*\{[^}]*border-color:\s*var\(--fg-4\)/);
-  assert.match(decisionsCss, /@media \(pointer: coarse\)[\s\S]*\.crew \.chip\s*\{[^}]*min-height:\s*44px/);
-  assert.match(devicesCss, /\.crew \.chip\s*\{\s*min-height:\s*44px;\s*\}/);
+  assert.match(devicesCss, /\.crew \.chip\s*\{[^}]*min-height:\s*var\(--chip-h\)/);
+  assert.match(devicesCss, /\.crew \.chip::after\s*\{[^}]*--hit-min/);
 });
 
 test("crew strip chips expose full 'label · status' title tooltip on the anchor as well as dot", () => {

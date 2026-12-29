@@ -1,7 +1,7 @@
 
 .inbox-chips { display: grid; grid-template-columns: repeat(3, max-content); justify-content: start; gap: 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .inbox-chips::-webkit-scrollbar { display: none; }
-.inbox-chip { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 6px 0 8px; flex: none; border: var(--bw) solid var(--line-2); border-radius: 999px; background: var(--bg); color: var(--t-secondary); font-size: var(--btn-fs); white-space: nowrap; transition: background .12s, border-color .12s, color .12s; }
+.inbox-chip { display: inline-flex; align-items: center; gap: 4px; height: var(--chip-h); padding: 0 6px 0 8px; flex: none; border: var(--bw) solid var(--line-2); border-radius: 999px; background: var(--bg); color: var(--t-secondary); font-size: var(--btn-fs); white-space: nowrap; transition: background .12s, border-color .12s, color .12s; }
 .inbox-chip > svg { width: 15px; height: 15px; color: var(--t-icon); }
 .inbox-chip:hover { border-color: var(--fg-4); color: var(--fg); }
 .inbox-chip.on { border-color: color-mix(in srgb, var(--info) 35%, var(--bg)); }
@@ -32,9 +32,10 @@
 .inbox-filter-rail::before { left: var(--filter-arrow-slot); background: linear-gradient(to right, var(--bg), transparent); }
 .inbox-filter-rail::after { right: var(--filter-arrow-slot); background: linear-gradient(to left, var(--bg), transparent); }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
-  .inbox-search-actions .inbox-read-all { height: 44px; }
   .inbox-filter-rail { --filter-arrow-slot: 0px; }
   .inbox-filter-rail[data-overflow] { grid-template-columns: minmax(0, 1fr); }
   .inbox-filter-rail[data-overflow] > .inbox-filter-arrow { display: none; }
-  .inbox-filter-rail .inbox-chip { height: 44px; gap: 4px; padding: 0 9px; font-size: var(--btn-fs); }
+  .inbox-filter-rail > .inbox-chips { padding-block: 6px; margin-block: -4px; }
+  .inbox-filter-rail .inbox-chip { height: var(--chip-h); gap: 4px; padding: 0 9px; font-size: var(--btn-fs); position: relative; }
+  .inbox-filter-rail .inbox-chip::after { content: ""; position: absolute; inset: -6px -2px; }
 }

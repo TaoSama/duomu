@@ -420,7 +420,8 @@
   overflow-wrap: anywhere;
 }
 @media (pointer: coarse) {
-  .im-file-dl { width: 44px; min-height: 44px; }
+  .im-file-dl { position: relative; }
+  .im-file-dl::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2) 0; }
 }
 
 /* Link preview cards & inline rich links (Feishu cloud docs & Meego). */
@@ -856,23 +857,29 @@ button.lark-message-quote:hover { text-decoration: underline; }
 @media (pointer: coarse) {
   [data-lark-message] { -webkit-touch-callout: none; }
   .im-panel:has(.im-panel-target) { min-height: 44px; align-content: center; }
-  .im-content .im-action { min-height: 44px; }
-  .im-panel-link { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
-  button.lark-message-quote, .im-rsvp-select, .im-cal-foot > .pick { min-width: 44px; min-height: 44px; }
-  .lark-inbox-reaction, .lark-topic-acts button, .lark-topic-tabs button { min-height: 44px; }
-  .lark-inbox-reaction::before { inset-block: 6px; }
-  .im-forward-head .icon-btn { min-width: 44px; min-height: 44px; }
-  .lark-urgent-type { height: auto; min-height: 44px; }
-  .lark-urgent-type button { height: auto; min-height: 44px; }
-  .lark-urgent-search, .lark-urgent-search input,
-  .lark-urgent-quick button, .lark-urgent-dialog label.urgent-row,
-  .lark-urgent-read-summary, .lark-urgent-foot .btn, .lark-mention-item { min-height: 44px; }
-  .lark-urgent-search input { height: 44px; }
-  .conv-mention-pill { min-height: 44px; padding: 0 0 0 12px; }
-  .conv-mention-pill > button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-  .lark-inbox-quote .icon-btn,
-  .lark-urgent-dialog > .lark-menu-head .icon-btn,
-  .lark-urgent-search .icon-btn { min-width: 44px; min-height: 44px; }
+  .im-content .im-action,
+  .im-panel-link,
+  button.lark-message-quote,
+  .lark-inbox-reaction,
+  .lark-topic-acts button,
+  .lark-topic-tabs button,
+  .lark-urgent-type button,
+  .lark-urgent-quick button,
+  .lark-urgent-read-summary,
+  .conv-mention-pill > button { position: relative; }
+  .im-content .im-action::after,
+  .im-panel-link::after,
+  .lark-topic-acts button::after,
+  .lark-topic-tabs button::after,
+  .lark-urgent-quick button::after,
+  .lark-urgent-read-summary::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
+  .lark-urgent-type button::after { content: ""; position: absolute; inset: calc((var(--seg-item-h) - var(--hit-min)) / 2) 0; }
+  .lark-inbox-reaction::after { content: ""; position: absolute; inset: -9px 0; }
+  button.lark-message-quote::after { content: ""; position: absolute; inset: -9px 0; }
+  .conv-mention-pill > button::after { content: ""; position: absolute; inset: -13px; }
+  .lark-urgent-search input { font-size: var(--fs-lead); }
+  .lark-urgent-dialog label.urgent-row,
+  .lark-mention-item { min-height: 44px; }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .lark-inbox-menu {
@@ -901,17 +908,8 @@ button.lark-message-quote:hover { text-decoration: underline; }
   }
   .lark-urgent-dialog::before { display: none; }
   .lark-urgent-foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-  .lark-urgent-type { height: auto; min-height: 44px; }
-  .lark-urgent-type button { height: auto; min-height: 44px; }
-  .lark-urgent-search, .lark-urgent-search input,
-  .lark-urgent-quick button, .lark-urgent-dialog label.urgent-row,
-  .lark-urgent-read-summary, .lark-urgent-foot .btn, .lark-mention-item { min-height: 44px; }
-  .lark-urgent-search input { height: 44px; }
-  .conv-mention-pill { min-height: 44px; padding: 0 0 0 12px; }
-  .conv-mention-pill > button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-  .lark-inbox-quote .icon-btn,
-  .lark-urgent-dialog > .lark-menu-head .icon-btn,
-  .lark-urgent-search .icon-btn { min-width: 44px; min-height: 44px; }
+  .lark-urgent-dialog label.urgent-row,
+  .lark-mention-item { min-height: 44px; }
   .lark-inbox-menu::backdrop { background: var(--scrim); }
   .lark-menu-quick button, .lark-menu-grid button { min-height: 44px; }
   .lark-topic-acts button { gap: 4px; }

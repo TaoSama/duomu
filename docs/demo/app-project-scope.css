@@ -428,11 +428,11 @@ dialog.scope-sheet .scopes-form textarea {
   min-height: 112px;
 }
 
-/* ── Task panel topic row Config button (R2 P2-3: 32px desktop baseline) ── */
+/* ── Task panel topic row Config button (32px across desktop and touch) ── */
 .pt-row-cfg {
   flex: none;
-  margin-right: 4px;
-  height: var(--input-h);
+  margin-right: 6px;
+  height: var(--ctl-h);
   padding: 0 10px;
   font-size: var(--btn-fs);
   white-space: nowrap;
@@ -573,33 +573,15 @@ dialog.scope-sheet .scopes-form textarea {
   color: var(--attn);
 }
 
-/* ── Touch & mobile viewport rules (touch targets strictly scoped here) ── */
+/* ── Touch & mobile viewport rules (visible boxes stay 32px; hit expands via ::after) ── */
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .scopes-editor-card {
     padding: 14px;
   }
 
-  #settings-tabs a,
   .scopes-item,
-  .scopes-add-row input,
-  .scopes-add-row .btn,
-  .scopes-form input[type="text"],
-  .scopes-form .pick,
-  .scopes-form .btn,
-  .scopes-note-acts .btn,
-  dialog.scope-sheet .pick,
-  dialog.scope-sheet .btn,
-  .pt-row-cfg,
-  .tp-more[data-scope-manage-all],
-  .search-strict-btn {
+  .tp-more[data-scope-manage-all] {
     height: auto;
-    min-height: 44px;
-  }
-
-  dialog.scope-sheet .icon-btn {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
     min-height: 44px;
   }
 
@@ -613,10 +595,6 @@ dialog.scope-sheet .scopes-form textarea {
     min-width: 0;
   }
 
-  .pt-row-cfg {
-    padding: 0 12px;
-  }
-
   dialog.scope-sheet {
     width: 100vw;
     max-width: 100vw;
@@ -627,27 +605,30 @@ dialog.scope-sheet .scopes-form textarea {
 }
 
 @media (pointer: coarse) {
-  #settings-tabs a,
   .scopes-item,
-  .scopes-add-row input,
-  .scopes-add-row .btn,
-  .scopes-form input[type="text"],
-  .scopes-form .pick,
-  .scopes-form .btn,
-  .scopes-note-acts .btn,
-  dialog.scope-sheet .pick,
-  dialog.scope-sheet .btn,
-  .pt-row-cfg,
-  .tp-more[data-scope-manage-all],
-  .search-strict-btn {
+  .tp-more[data-scope-manage-all] {
     height: auto;
     min-height: 44px;
   }
 
-  dialog.scope-sheet .icon-btn {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    min-height: 44px;
+  .scopes-add-row input,
+  .scopes-form input[type="text"],
+  .scopes-form textarea {
+    font-size: var(--fs-lead);
+  }
+
+  #settings-tabs a,
+  .search-strict-btn {
+    position: relative;
+  }
+  #settings-tabs a::after,
+  .search-strict-btn::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0;
+  }
+  .pt-row-cfg {
+    --hit-inset-x: -2px;
+    z-index: 1;
   }
 }

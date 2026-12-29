@@ -266,6 +266,9 @@ duomuApp.register(function* (shared) {
     if (!bar) return;
     bar.hidden = topics.size === 0;
     bar.classList.toggle("has-filter", !!filter);
+    if (typeof document !== "undefined") {
+      document.getElementById?.("v-duomu")?.classList?.toggle("ptx-panel-open", !!(barOpen && topics.size > 0));
+    }
     const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0, formatTime: shared.sepTime }, esc);
     if (bar._html === html) {
       if (typeof window !== "undefined") window.duomuTime?.syncTimers?.();

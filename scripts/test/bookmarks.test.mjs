@@ -208,7 +208,7 @@ test("bookmarks keep the mobile short label and scope 44px to touch breakpoints"
   const mobileBlock = css.slice(css.indexOf("@media (max-width: 760px)"));
   assert.match(mobileBlock, /button\[data-bm-selection\] \.bm-sel-long \{ display: none; \}/);
   assert.match(mobileBlock, /button\[data-bm-selection\] \.bm-sel-short \{ display: inline; \}/);
-  assert.match(mobileBlock, /button\.ptx-pill\.bm-topic-btn \{ max-width: 148px; height: 28px; position: relative; \}/);
+  assert.match(mobileBlock, /button\.ptx-pill\.bm-topic-btn \{ max-width: 148px; height: var\(--chip-compact-h\); position: relative; \}/);
   assert.doesNotMatch(mobileBlock, /height:\s*24px/);
 });
 

@@ -55,7 +55,7 @@
 
   body.show-main .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); --view-safe-left: env(safe-area-inset-left); }
   body.show-main .app.sidebar-collapsed > .side { display: none; }
-  .sidebar-toggle { display: inline-grid; width: 44px; height: 44px; }
+  .sidebar-toggle { display: inline-grid; }
   body.reading-file .app:not(.sidebar-collapsed) { --reader-columns: var(--compact-columns); --reader-side: flex; }
 
   /* Keep the surfaces full width and inset their controls and content. */
@@ -104,7 +104,7 @@
   }
   .view .hs-wrap { position: static; flex: 1; }
   .view .hs-desktop { display: none; }
-  .view .hs-trigger { width: 100%; min-height: 36px; padding: 0 4px; }
+  .view .hs-trigger { position: relative; width: 100%; min-height: var(--ctl-h); padding: 0 4px; }
   .view .hs-mobile {
     display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
     font-size: var(--fs-small); text-align: left;
@@ -113,7 +113,6 @@
   .view .hs-mobile-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .view .hs-chev { width: 14px; height: 14px; }
   .view .hs-panel { max-width: 100%; }
-  .d-head .icon-btn { width: 44px; height: 44px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
        (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {

@@ -1497,10 +1497,12 @@ test("R1 P1#7 (#21): keyboard load-more preserves focus (in-place button or firs
   assert.equal(ul.querySelector("[data-wb-messages-more]"), null);
   assert.ok(doc.activeElement !== doc.body, "when load-more finishes, focus must move to first new row instead of BODY");
 
-  // 3) Mobile media query ensures >= 44px touch target for load-more button
+  // 3) Mobile load-more button inherits unified .btn visual height + shared coarse ::after 44px hit target
   const css = readWeb("workbench-messages.css");
+  const appCss = readWeb("app.css");
   const mobileBlock = css.slice(css.indexOf("@media (max-width: 599.98px)"));
-  assert.match(mobileBlock, /\.wb-messages-more\s+\.btn[^{]*\{[^}]*min-height\s*:\s*44px/i, "mobile load-more button must have >= 44px touch target");
+  assert.doesNotMatch(mobileBlock, /\.wb-messages-more\s+\.btn[^{]*\{[^}]*min-height\s*:\s*44px/i, "load-more button must not bloat visible box to 44px");
+  assert.match(appCss, /@media\s*\(pointer:\s*coarse\)[\s\S]*?\.btn[\s\S]*?::after/, "load-more .btn inherits shared coarse ::after 44px hit target");
 });
 
 // ═══════════════════════════════════════════════════════════════════════

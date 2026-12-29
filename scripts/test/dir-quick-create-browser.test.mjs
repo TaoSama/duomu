@@ -95,6 +95,8 @@ async function auditFlatIconButtons(page, label) {
         const cs = getComputedStyle(el);
         const before = getComputedStyle(el, "::before");
         const r = el.getBoundingClientRect();
+        const after = getComputedStyle(el, "::after");
+        const hasAfter = after.content && after.content !== "none" && after.position === "absolute";
         items.push({
           sel,
           cls: el.className,
@@ -107,6 +109,8 @@ async function auditFlatIconButtons(page, label) {
           beforeBg: before.backgroundColor,
           w: Math.round(r.width),
           h: Math.round(r.height),
+          hitW: Math.round(Math.max(r.width, hasAfter ? (parseFloat(after.width) || 0) : 0)),
+          hitH: Math.round(Math.max(r.height, hasAfter ? (parseFloat(after.height) || 0) : 0)),
         });
       }
     }
@@ -303,7 +307,7 @@ test("foldable 720 and phone 390: >=44px flat touch targets, anchored or sheet M
     const projBtns = audited.filter((b) => b.sel === "#side-groups .proj-act-btn");
     assert.ok(projBtns.length >= 4, `${vp.name}: project rows expose actions`);
     for (const b of projBtns) {
-      assert.ok(b.w >= 44 && b.h >= 44, `${vp.name}: touch target >=44px (${b.w}x${b.h})`);
+      assert.ok(b.w <= 34 && b.h <= 34 && b.hitW >= 44 && b.hitH >= 44, `${vp.name}: compact visible + >=44px hit (${b.w}x${b.h}, hit ${b.hitW}x${b.hitH})`);
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${vp.name}: 0 horizontal overflow`);
 
@@ -348,14 +352,21 @@ test("foldable 720 and phone 390: >=44px flat touch targets, anchored or sheet M
       const r = d.getBoundingClientRect();
       const cards = [...d.querySelectorAll(".kind-card")].map((c) => c.getBoundingClientRect());
       const rows = new Set(cards.map((c) => Math.round(c.top))).size;
-      const editH = Math.round(d.querySelector("#l-locked-dir-edit").getBoundingClientRect().height);
-      const goH = Math.round(d.querySelector("#launch-go").getBoundingClientRect().height);
-      return { width: Math.round(r.width), vw: window.innerWidth, rows, editH, goH, overflow: document.documentElement.scrollWidth > window.innerWidth };
+      const hitH = (el) => {
+        const rr = el.getBoundingClientRect();
+        const af = getComputedStyle(el, "::after");
+        const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+        return { vis: Math.round(rr.height), hit: Math.round(Math.max(rr.height, ah)) };
+      };
+      const edit = hitH(d.querySelector("#l-locked-dir-edit"));
+      const go = hitH(d.querySelector("#launch-go"));
+      return { width: Math.round(r.width), vw: window.innerWidth, rows, editH: edit.vis, editHitH: edit.hit, goH: go.vis, goHitH: go.hit, overflow: document.documentElement.scrollWidth > window.innerWidth };
     });
     if (vp.width >= 600) assert.ok(dialogMetrics.width <= dialogMetrics.vw, "launcher fits split view");
     else assert.equal(dialogMetrics.width, dialogMetrics.vw, `${vp.name}: #launch bottom sheet spans 100vw`);
     if (vp.width <= 440) assert.equal(dialogMetrics.rows, 2, `${vp.name}: .kinds uses 2x2 grid on narrow phone`);
-    assert.ok(dialogMetrics.editH >= 44 && dialogMetrics.goH >= 44, `${vp.name}: launcher controls >=44px (edit=${dialogMetrics.editH}, go=${dialogMetrics.goH})`);
+    assert.ok(dialogMetrics.editH <= 34 && dialogMetrics.editHitH >= 44 && dialogMetrics.goH <= 36 && dialogMetrics.goHitH >= 44,
+      `${vp.name}: launcher controls compact + >=44px hit (edit=${dialogMetrics.editH}/${dialogMetrics.editHitH}, go=${dialogMetrics.goH}/${dialogMetrics.goHitH})`);
     assert.equal(dialogMetrics.overflow, false, `${vp.name}: 0 overflow with #launch open`);
   }
 });

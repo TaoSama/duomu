@@ -223,10 +223,16 @@ async function assertRichBlocksAndLayout(page, containerSelector, { lang, theme,
       ...root.querySelectorAll(".rich-table .md-table-copy, .rich-card .rich-actions button"),
     ].filter((el) => el.getClientRects().length > 0).map((el) => {
       const r = el.getBoundingClientRect();
+      const af = getComputedStyle(el, "::after");
+      const hasAf = af.content && af.content !== "none" && af.position === "absolute";
+      const hitW = Math.max(r.width, hasAf ? (parseFloat(af.width) || 0) : 0);
+      const hitH = Math.max(r.height, hasAf ? (parseFloat(af.height) || 0) : 0);
       return {
         label: el.getAttribute("aria-label") || el.textContent.trim(),
         width: Math.round(r.width * 10) / 10,
         height: Math.round(r.height * 10) / 10,
+        hitW: Math.round(hitW * 10) / 10,
+        hitH: Math.round(hitH * 10) / 10,
       };
     });
     return {
@@ -259,9 +265,10 @@ async function assertRichBlocksAndLayout(page, containerSelector, { lang, theme,
   const minHit = touch ? 44 : 32;
   assert.ok(stats.toolbarBoxes.length >= 5, `expected >=5 table/card toolbar buttons, got ${stats.toolbarBoxes.length}`);
   for (const box of stats.toolbarBoxes) {
+    assert.ok(box.height >= 31 && box.height <= 34, `${containerSelector} toolbar button "${box.label}" visible height ${box.height}px stays compact 32px`);
     assert.ok(
-      box.width >= minHit && box.height >= minHit,
-      `${containerSelector} toolbar button "${box.label}" hit target ${box.width}x${box.height}px < ${minHit}px`,
+      box.hitH >= minHit && box.hitW >= 31,
+      `${containerSelector} toolbar button "${box.label}" hit target ${box.hitW}x${box.hitH}px < ${minHit}px`,
     );
   }
   assert.ok(stats.docOverflow <= 1, `no document horizontal overflow (got ${stats.docOverflow})`);

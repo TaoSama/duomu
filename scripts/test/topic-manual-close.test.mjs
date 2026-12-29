@@ -311,8 +311,8 @@ test("mobile close-link touch areas use vertical-only inset", () => {
   const closeHitAreas = css.match(/\.ptx-bar-note \.pt-link\.pt-close-link::before\s*\{[^}]*\}/g) || [];
   assert.equal(closeHitAreas.length, 2, "one rule per responsive block");
   for (const rule of closeHitAreas) {
-    assert.match(rule, /inset:\s*-7px 0/);
-    assert.doesNotMatch(rule, /inset:\s*-7px;/);
+    assert.match(rule, /inset:\s*-6px 0/);
+    assert.doesNotMatch(rule, /inset:\s*-6px;/);
   }
   const readerHitAreas = css.match(/#run-view \.fv-actions \.pt-topic-state::before\s*\{[^}]*\}/g) || [];
   assert.equal(readerHitAreas.length, 2, "one rule per responsive block");

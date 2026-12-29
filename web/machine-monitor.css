@@ -284,31 +284,31 @@
   .mon-bb-marker-dot, .mon-gap-marker-dot { transition: none; }
 }
 
-/* Mobile single-column layout (matches docs/pitfall/mobile.md; all primary targets >= 44x44 CSS px) */
+/* Mobile single-column layout (visible boxes stay 32px; hit expands via ::after) */
 @media (pointer: coarse) {
-  .mon-banner-acts .btn { position: relative; height: 32px; min-height: 32px; }
-  .mon-banner-acts .btn::after { content: ""; position: absolute; inset: calc(-7px - var(--bw)) 0; }
+  .mon-banner-acts .btn { position: relative; height: var(--ctl-h); }
+  .mon-banner-acts .btn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .mc-open-mon, .mc-diag { min-height: 44px; min-width: 44px; justify-content: center; }
-  .mx-back { min-height: 44px; min-width: 44px; }
-  .mx-seg { height: 48px; padding: 2px; }
-  .mx-seg button { height: 44px; min-width: 44px; justify-content: center; }
+  .mc-open-mon, .mc-diag { justify-content: center; }
+  .mx-seg { height: var(--seg-h); padding: 2px; }
+  .mx-seg button { height: var(--seg-item-h); justify-content: center; }
 
   .mon { gap: 10px; }
   .mon-banner { flex-wrap: wrap; padding: 8px 12px; gap: 6px 10px; }
   .mon-banner-t { flex: 1 1 200px; }
   .mon-banner-acts { margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
   .mon-banner-acts .btn {
-    flex: 0 0 auto; position: relative; height: 30px; min-height: 30px; padding: 0 10px; font-size: var(--fs-small);
+    flex: 0 0 auto; position: relative; height: var(--ctl-h); padding: 0 10px; font-size: var(--fs-small);
   }
-  .mon-banner-acts .btn::after { content: ""; position: absolute; inset: calc(-8px - var(--bw)) 0; }
+  .mon-banner-acts .btn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
   .mon-bar { padding: 10px 12px; gap: 8px; }
   .mon-bar-right { width: 100%; flex-direction: column; align-items: stretch; }
-  .mon-bar .seg { width: 100%; height: 48px; padding: 2px; }
-  .mon-bar .seg button { flex: 1; height: 44px; min-width: 44px; padding: 0 4px; font-size: var(--fs-small); justify-content: center; }
-  .mon-scrub-pill { max-width: calc(100% - 16px); min-height: 44px; padding: 0 4px 0 12px; }
-  .mon-scrub-clear { min-width: 44px; min-height: 44px; }
+  .mon-bar .seg { width: 100%; height: var(--seg-h); padding: 2px; }
+  .mon-bar .seg button { flex: 1; height: var(--seg-item-h); padding: 0 4px; font-size: var(--fs-small); justify-content: center; }
+  .mon-scrub-pill { max-width: calc(100% - 16px); height: var(--chip-h); padding: 0 4px 0 12px; position: relative; }
+  .mon-scrub-clear { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
+  .mon-scrub-clear::after { content: ""; position: absolute; inset: -6px; }
   .mon-kpis { display: none; }
   .mon-charts { grid-template-columns: 1fr; }
   .mon-chart { border-right: 0; padding: 10px 12px; }
@@ -316,12 +316,14 @@
   .mon-svg { height: 126px; }
   .mon-bb-marker, .mon-gap-marker { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .mon-cluster-item { min-height: 44px; }
-  .mon-cluster-close { min-width: 44px; min-height: 44px; }
-  .mon-empty-acts .btn { min-height: 44px; min-width: 112px; }
-  .mon-bb-empty .btn { min-height: 44px; min-width: 44px; padding: 0 14px; width: 100%; }
+  .mon-cluster-close { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
+  .mon-cluster-close::after { content: ""; position: absolute; inset: -6px; }
+  .mon-empty-acts .btn { min-width: 112px; }
+  .mon-bb-empty .btn { padding: 0 14px; width: 100%; }
   .mon-bb-head { padding: 12px; }
   .mon-bb-picks { width: 100%; }
-  .mon-bb-pick { min-height: 44px; padding: 0 14px; }
+  .mon-bb-pick { height: var(--chip-h); padding: 0 12px; position: relative; }
+  .mon-bb-pick::after { content: ""; position: absolute; inset: -6px -2px; }
   .mon-bb-meta { padding: 8px 12px; gap: 4px 12px; }
   .mon-proc-row {
     grid-template-columns: 22px minmax(0, 1fr) auto;

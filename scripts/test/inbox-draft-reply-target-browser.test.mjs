@@ -1,3 +1,4 @@
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -301,8 +302,8 @@ test("mobile 390: normal-group draft has >=44x44 cancel-quote hit area and DM 3-
   await page.locator("#inbox-detail .lark-inbox-quote").waitFor({ state: "visible" });
   assert.equal(await page.locator("#inbox-detail .conv-banner", { hasText: "不属于当前会话" }).count(), 0);
   const cancelBtn = page.locator("#inbox-detail [data-lark-cancel-reply]");
-  const box = await cancelBtn.boundingBox();
-  assert.ok(box && box.width >= 44 && box.height >= 44, `mobile cancel-quote touch target must be >=44x44, got ${JSON.stringify(box)}`);
+  const box = await cancelBtn.evaluate(measureTouchHit);
+  assert.ok(box && box.w <= 34 && box.h <= 34 && box.hitH >= 44, `mobile cancel-quote stays compact with >=44px hit, got ${JSON.stringify(box)}`);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   assert.equal(overflow, false, "mobile draft quote bar must not cause horizontal overflow");
   await cancelBtn.click();

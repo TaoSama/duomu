@@ -132,13 +132,13 @@
 .rich-actions :is(button:not(:disabled), a[href]):hover, .rich-dialog-head > button:hover { background: var(--bg-3); color: var(--fg); }
 .rich-actions :is(button, a):focus-visible, .rich-dialog-head > button:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; }
 .rich-actions :is(button:disabled, a:not([href])) { opacity: .5; }
-:is(.fv-md, .rv-md) .rich-actions :is(button, a) { width: 32px; height: 32px; }
+:is(.fv-md, .rv-md) .rich-actions :is(button, a) { width: var(--icon-btn-h); height: var(--icon-btn-h); }
 :is(.fv-md, .rv-md) .md-table-tools :is(.md-table-copy, .md-table-share) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 32px;
-  height: 32px;
+  min-width: var(--icon-btn-h);
+  height: var(--ctl-h);
   padding-inline: 8px;
 }
 .rich-canvas > svg { display: block; width: 100%; height: auto; max-height: min(48dvh, 360px); fill: initial; stroke: none; stroke-width: initial; stroke-linecap: initial; stroke-linejoin: initial; }
@@ -211,14 +211,17 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .msg .rich-kpi { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rich-kpi > div:nth-child(odd) { padding-inline-start: 0; border: 0; }
-  .rich-dialog-head > button { width: 44px; height: 44px; }
   .rich-viewer .rich-dialog-head { padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right)); }
 }
 @media (pointer: coarse) {
-  .rich-actions { gap: 0; }
+  .rich-dialog-head > button,
   .rich-actions :is(button, a),
-  :is(.fv-md, .rv-md) .rich-actions :is(button, a) { width: 44px; height: 44px; }
-  :is(.fv-md, .rv-md) .md-table-tools :is(.md-table-copy, .md-table-share) { min-width: 44px; height: 44px; }
+  :is(.fv-md, .rv-md) .md-table-tools :is(.md-table-copy, .md-table-share) { position: relative; }
+  .rich-dialog-head > button::after,
+  .rich-actions :is(button, a)::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2); }
+  :is(.fv-md, .rv-md) .md-table-tools :is(.md-table-copy, .md-table-share)::after {
+    content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0;
+  }
   .rich-viewer output { min-width: 44px; }
 }
 

@@ -51,37 +51,34 @@
    for foldable unfolded / portrait tablet / wide mobile (560px–760px). */
 @media (max-width: 599.98px), (max-width: 760px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
   .d-head {
-    min-height: 56px;
+    min-height: 52px;
     padding-block: 6px;
-    gap: 0;
+    gap: 6px;
   }
   .d-head > .back {
-    width: 44px;
-    height: 44px;
-    margin-left: -12px;
+    margin-left: -4px;
   }
   #v-duomu > .d-head > .back {
-    margin-left: -14px;
+    margin-left: -6px;
   }
   .d-head > .d-title {
     margin-right: 4px;
   }
   .d-head .icon-btn {
-    width: 44px;
-    height: 44px;
+    --hit-inset-x: -2px;
   }
   .d-head > .menu-wrap:not(.task-wrap) {
-    margin-right: -10px;
+    margin-right: -4px;
   }
   #v-duomu > .d-head > .menu-wrap:not(.task-wrap) {
-    margin-right: -14px;
+    margin-right: -6px;
   }
   .d-head > .seg {
     margin-inline: 2px;
   }
   .d-head .ta-recall-badge {
-    top: 6px;
-    right: 4px;
+    top: 2px;
+    right: 0;
     box-shadow: 0 0 0 1.5px var(--bg);
   }
 

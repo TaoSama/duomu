@@ -145,7 +145,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 .tp-controls { display: flex; align-items: center; flex: none; gap: 0; margin-inline-start: auto; }
 .tp-title { white-space: nowrap; font-weight: var(--fw-medium); }
 .tp-tally + .tp-controls { margin-inline-start: 0; }
-.tp-controls > .icon-btn { position: relative; width: 32px; height: 32px; }
+.tp-controls > .icon-btn { position: relative; width: var(--icon-btn-h); height: var(--icon-btn-h); }
 .tp-controls > .icon-btn:hover, .tp-controls > .icon-btn.on { background: transparent; }
 .tp-controls > .icon-btn::before {
   content: ""; position: absolute; width: 28px; height: 28px; border-radius: calc(8px * var(--round));
@@ -262,20 +262,19 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   .tp-item:not([data-task]):hover { background: none; }
   .tp-sum { font-size: var(--fs-meta); }
   /* Leave room for the action chips’ touch targets. */
-  .tp-actions { min-height: 44px; }
-  .tp-chip { min-height: 32px; padding: 0 12px 0 10px; font-size: var(--fs-meta); }
+  .tp-actions { min-height: var(--ctl-h); }
+  .tp-chip { min-height: var(--chip-h); padding: 0 12px 0 10px; font-size: var(--fs-meta); }
   .tp-actions .tp-chip { position: relative; }
-  .tp-actions .tp-chip::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
+  .tp-actions .tp-chip::after { content: ""; position: absolute; inset: 50% 0 auto; height: var(--hit-min); transform: translateY(-50%); }
   .tp-mem {
-    min-width: 44px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 0;
-    background: transparent; isolation: isolate; font-size: var(--fs-meta);
+    position: relative;
+    min-height: var(--chip-h);
+    padding: 0 12px;
+    font-size: var(--fs-meta);
   }
   .tp-mem::after {
-    content: ""; position: absolute; inset: 6px 0; border-radius: 999px;
-    background: var(--bg-2); border: var(--bw) solid var(--line); z-index: -1; pointer-events: none;
+    content: ""; position: absolute; inset: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw)) 0;
   }
-  .tp-mem:hover { background: transparent; border-color: transparent; }
-  .tp-mem:hover::after { background: var(--bg-3); border-color: var(--line-2); }
   .tp-more { padding: 12px 8px; font-size: var(--fs-meta); }
   .tm-b-group { flex-direction: column-reverse; align-items: flex-end; gap: 2px; }
   .tm-b-readout { font-size: var(--fs-tiny); min-width: 0; }
@@ -593,31 +592,21 @@ a.leader-step:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-m
 .leader-tree-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
 li > .leader-tree { margin-inline-start: 16px; padding-inline-start: 5px; border-inline-start: var(--bw) solid var(--line); }
 @media (max-width: 599.98px), (pointer: coarse) {
-  .tp-controls > .icon-btn { width: 44px; height: 44px; }
-  .btn.tp-pin::after { content: ""; position: absolute; inset: 50% 0 auto; min-width: 44px; height: 44px; transform: translateY(-50%); }
+  .btn.tp-pin::after { content: ""; position: absolute; inset: 50% 0 auto; min-width: var(--hit-min); height: var(--hit-min); transform: translateY(-50%); }
   .leader-detail-head { gap: 6px; padding: 4px 8px 10px; }
   .leader-detail-heading { padding-inline: 4px; }
-  .leader-detail-head .icon-btn[data-leader-back] { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .leader-progress > summary { min-height: 44px; padding: 12px 14px; }
   .leader-progress-body { padding: 12px 14px 14px; }
-  .leader-progress-body .tp-actions .btn,
-  .leader-off .tp-actions .btn,
-  .leader-detail-body .tp-actions .btn { min-height: 44px; height: auto; padding: 8px 14px; }
   .leader-step { min-height: 44px; padding: 9px 4px; }
-  .leader-pin { width: 34px; height: 34px; opacity: 1; }
-  .leader-pin::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+  .leader-pin { width: var(--icon-btn-h); height: var(--icon-btn-h); opacity: 1; position: relative; }
+  .leader-pin::after { content: ""; position: absolute; inset: -6px; }
 }
 @media (pointer: coarse) {
-  .tp-controls > .icon-btn { width: 44px; height: 44px; }
-  .btn.tp-pin::after { content: ""; position: absolute; inset: 50% 0 auto; min-width: 44px; height: 44px; transform: translateY(-50%); }
-  .leader-detail-head .icon-btn[data-leader-back] { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .btn.tp-pin::after { content: ""; position: absolute; inset: 50% 0 auto; min-width: var(--hit-min); height: var(--hit-min); transform: translateY(-50%); }
   .leader-progress > summary { min-height: 44px; }
-  .leader-progress-body .tp-actions .btn,
-  .leader-off .tp-actions .btn,
-  .leader-detail-body .tp-actions .btn { min-height: 44px; height: auto; padding: 8px 14px; }
   .leader-step { min-height: 44px; }
-  .leader-pin { width: 34px; height: 34px; opacity: 1; }
-  .leader-pin::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+  .leader-pin { width: var(--icon-btn-h); height: var(--icon-btn-h); opacity: 1; position: relative; }
+  .leader-pin::after { content: ""; position: absolute; inset: -6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .leader-progress, .leader-progress > summary, .leader-chev, .leader-chev > svg, .leader-step, .leader-pin { transition: none; }

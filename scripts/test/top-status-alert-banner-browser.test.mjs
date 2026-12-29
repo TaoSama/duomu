@@ -83,7 +83,7 @@ test("4-tier ordering, visuals without text pills, light/dark themes, and 3 view
     if (!vp.mobile) {
       assert.ok(info.btnHeights.every((h) => h === 32), `${vp.name}: desktop small buttons are 32px (${info.btnHeights})`);
     } else {
-      assert.ok(info.btnHeights.every((h) => h === 30), `${vp.name}: mobile small buttons are compact 30px (${info.btnHeights})`);
+      assert.ok(info.btnHeights.every((h) => h === 32), `${vp.name}: mobile small buttons match unified 32px (${info.btnHeights})`);
       assert.ok(info.mobileAfterHeights.every((h) => h >= 43.9), `${vp.name}: mobile ::after hit height >=44px (${info.mobileAfterHeights})`);
     }
   }
@@ -199,7 +199,9 @@ test("English mode shows zero Chinese leakage in real-format small-model reasons
     const box = document.querySelector(".ta-inline-snooze");
     const btns = [...box.querySelectorAll(".ta-dur-btn")].map((b) => {
       const r = b.getBoundingClientRect();
-      return { text: b.innerText.trim() || "x", w: r.width, h: r.height };
+      const af = getComputedStyle(b, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return { text: b.innerText.trim() || "x", w: r.width, h: r.height, hitH: Math.max(r.height, ah) };
     });
     return {
       text: box.innerText,
@@ -211,7 +213,7 @@ test("English mode shows zero Chinese leakage in real-format small-model reasons
   assert.match(pillAudit.text, /15m[\s\S]*1h[\s\S]*Today[\s\S]*Change/);
   assert.equal(pillAudit.overflowX, false, "mobile English inline snooze zero horizontal overflow");
   for (const b of pillAudit.btns) {
-    assert.ok(b.w >= 43.9 && b.h >= 43.9, `mobile inline snooze button "${b.text}" hit target must be >=44x44, got ${b.w}x${b.h}`);
+    assert.ok(b.h <= 32 && b.hitH >= 43.9, `mobile inline snooze button "${b.text}" compact + >=44px vertical hit, got ${b.w}x${b.h} (hitH=${b.hitH})`);
   }
 
   await page.locator('[data-ta-pick="today"]').click();
@@ -386,16 +388,18 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
   assert.ok(floodMetrics.composerTop < floodMetrics.vh && floodMetrics.composerBottom <= floodMetrics.vh + 1,
     `mobile composer must stay in viewport (top=${floodMetrics.composerTop}, bottom=${floodMetrics.composerBottom}, vh=${floodMetrics.vh})`);
 
-  // 390px Chinese inline snooze capsule buttons (including 1h and cancel x) are all >=44x44
+  // 390px Chinese inline snooze capsule buttons stay compact with >=44px vertical ::after hit
   await mobile.locator('#resource-alert-bar [data-ta-snooze-open]').first().click();
   const zhCapsules = await mobile.locator(".ta-inline-snooze .ta-dur-btn").evaluateAll((els) =>
     els.map((e) => {
       const r = e.getBoundingClientRect();
-      return { text: e.innerText.trim() || "x", w: r.width, h: r.height };
+      const af = getComputedStyle(e, "::after");
+      const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+      return { text: e.innerText.trim() || "x", w: r.width, h: r.height, hitH: Math.max(r.height, ah) };
     })
   );
   assert.equal(zhCapsules.length, 5);
   for (const b of zhCapsules) {
-    assert.ok(b.w >= 43.9 && b.h >= 43.9, `mobile zh inline snooze "${b.text}" must be >=44x44, got ${b.w}x${b.h}`);
+    assert.ok(b.h <= 32 && b.hitH >= 43.9, `mobile zh inline snooze "${b.text}" compact + >=44px vertical hit, got ${b.w}x${b.h} (hitH=${b.hitH})`);
   }
 });

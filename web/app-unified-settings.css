@@ -1,8 +1,8 @@
 #nav-prefs.active { background: var(--bg-3); color: var(--fg); }
 
 #settings-tabs a {
-  display: inline-flex; align-items: center; min-height: var(--seg-h); padding-inline: 12px;
-  border-radius: var(--seg-radius); color: var(--t-secondary); font-size: var(--fs-meta); text-decoration: none;
+  display: inline-flex; align-items: center; height: var(--seg-h); padding-inline: 12px;
+  border-radius: var(--seg-radius); color: var(--t-secondary); font-size: var(--fs-meta); text-decoration: none; white-space: nowrap;
 }
 #settings-tabs a[aria-current="page"] { background: var(--bg-3); color: var(--fg); font-weight: var(--fw-medium); }
 
@@ -40,14 +40,13 @@
   }
 }
 @media (max-width: 599.98px), (pointer: coarse) {
-  #settings-tabs a, .shortcut-platform button, #shortcuts-dialog .sheet-head .icon-btn {
-    min-height: 44px; min-width: 44px;
-  }
-  #prefs-body .pref .seg { align-self: stretch; height: auto; }
-  #prefs-body .pref .seg[data-pref="dockBadge"] { height: auto; }
-  #prefs-body .pref .seg button { flex: 1; min-height: 44px; }
-  #prefs-body .pref .seg[data-pref="dockBadge"] button { flex: 1 1 auto; height: auto; min-height: 44px; }
-  .shortcut-platform { height: auto; }
+  .shortcut-platform button { position: relative; }
+  .shortcut-platform button::after { content: ""; position: absolute; inset: -6px 0; }
+  #prefs-body .pref .seg { align-self: stretch; height: var(--seg-h); }
+  #prefs-body .pref .seg[data-pref="dockBadge"] { height: auto; min-height: var(--seg-h); row-gap: 6px; }
+  #prefs-body .pref .seg button { flex: 1; }
+  #prefs-body .pref .seg[data-pref="dockBadge"] button { flex: 1 1 auto; --hit-inset-y: -3px; }
+  .shortcut-platform { height: var(--seg-h); }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   #shortcuts-dialog { width: 100vw; }

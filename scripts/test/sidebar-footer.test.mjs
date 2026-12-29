@@ -58,11 +58,10 @@ test("More contains iconed Connect and Stats before hard reload, then a separate
 test("footer layout stays compact on desktop, shortens status in a narrow container, and grows only for touch", () => {
   assert.match(layout, /\.foot-actions\s*\{[^}]*flex:\s*none/);
   assert.match(layout, /\.foot-devices\s*\{[^}]*container-type:\s*inline-size/);
-  assert.match(layout, /\.side-foot \.icon-btn\s*\{\s*width:\s*32px;\s*height:\s*32px;/);
+  assert.match(layout, /\.side-foot \.icon-btn\s*\{\s*width:\s*(?:32px|var\(--icon-btn-h\));\s*height:\s*(?:32px|var\(--icon-btn-h\));/);
   assert.match(layout, /\.foot-menu\s*\{[^}]*top:\s*auto;[^}]*bottom:\s*calc\(100% \+ 10px\)/);
   assert.match(layout, /\.foot-menu-item\.danger\s*\{[^}]*color:\s*var\(--danger\)/);
   assert.match(responsive, /@container \(max-width:\s*118px\)\s*\{[\s\S]*?\.status-text-full\s*\{\s*display:\s*none;[\s\S]*?\.status-text-short\s*\{\s*display:\s*inline;/);
-  assert.match(devices, /@media \(pointer: coarse\)\s*\{[\s\S]*?\.side-foot \.icon-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px;/);
   assert.match(devices, /@media \(pointer: coarse\)\s*\{[\s\S]*?\.menu \.foot-menu-item\s*\{[^}]*min-height:\s*44px;/);
   assert.match(compact, /\.side-foot\s*\{[^}]*flex-wrap:\s*wrap;[^}]*padding-inline:\s*0/);
   assert.match(compact, /\.foot-devices, \.foot-actions\s*\{\s*flex:\s*1 0 100%;/);

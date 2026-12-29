@@ -103,7 +103,7 @@
   align-items: center;
   gap: 4px;
   flex: none;
-  min-height: 34px;
+  min-height: var(--btn-h);
   padding: 0 8px;
   border: 0;
   border-radius: calc(6px * var(--round));
@@ -117,7 +117,10 @@
 .md-code-copy[data-copied] { color: var(--ok); }
 :is(.md-code-copy, .md-code-share) svg { width: 13px; height: 13px; }
 .msg .md-code pre { margin: 0; padding: 10px 12px; border: 0; border-radius: 0; }
-@media (pointer: coarse) { :is(.md-code-copy, .md-code-share) { min-width: 44px; min-height: 44px; } }
+@media (pointer: coarse) {
+  :is(.md-code-copy, .md-code-share) { position: relative; }
+  :is(.md-code-copy, .md-code-share)::after { content: ""; position: absolute; inset: -5px 0; }
+}
 
 .md-diff-counts {
   display: flex;
@@ -150,7 +153,10 @@
 }
 .md-code-fold:hover { background: var(--bg-3); color: var(--fg); }
 .md-code-fold:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; }
-@media (pointer: coarse) { .md-code-fold { min-height: 44px; } }
+@media (pointer: coarse) {
+  .md-code-fold { position: relative; }
+  .md-code-fold::after { content: ""; position: absolute; inset: -9px 0; }
+}
 
 /* math (offline KaTeX): inherits light/dark fg, scrolls sideways on narrow screens */
 .msg .katex { font-size: 1.06em; overflow-wrap: normal; word-break: normal; }
@@ -223,7 +229,9 @@
   :is(#super-thread, #run-thread) > :is(.mine, .say) + :is(.mine, .say:not(.cont)) { margin-block-start: 12px; }
 }
 @media (pointer: coarse), (max-width: 760px) {
-  .msg-acts button { width: 44px; height: 44px; }
+  .msg-acts { row-gap: 12px; }
+  .msg-acts button { position: relative; }
+  .msg-acts button::after { content: ""; position: absolute; inset: calc((var(--input-h) - var(--hit-min)) / 2) -1px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .msg-acts { transition: none; }
@@ -286,7 +294,8 @@
 .re-draft button:hover { background: var(--bg-3); color: var(--fg); }
 @media (pointer: coarse) {
   .re-draft { margin: 10px 10px 0; padding: 6px 4px 6px 10px; font-size: var(--fs-meta); line-height: 20px; }
-  .re-draft button { width: 32px; height: 32px; font-size: var(--fs-lead); }
+  .re-draft button { position: relative; font-size: var(--fs-lead); }
+  .re-draft button::after { content: ""; position: absolute; inset: -10px; }
 }
 :is(#v-duomu, #run-view) a.re[href]:hover { color: var(--t-secondary); border-left-color: var(--fg-3); }
 :is(#v-duomu, #run-view) .msg.user a.re[href]:hover { color: var(--user-fg); border-left-color: var(--user-fg); }
@@ -482,7 +491,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-block-size: 32px;
+  min-block-size: var(--ctl-h);
   max-inline-size: 100%;
   padding: 5px 13px 5px 11px;
   border: var(--bw) solid var(--accent);
@@ -498,7 +507,7 @@
 }
 /* Check pill — 1px border + 4px pad + 18px line-height + 4px pad + 1px border = 28px exact */
 .settled-pill.is-check {
-  min-block-size: 28px;
+  min-block-size: var(--chip-compact-h);
   padding: 4px 11px 4px 9px;
   border-radius: 999px;
   font-size: var(--fs-small);
@@ -696,28 +705,8 @@
 }
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .settled-line { gap: 2px 10px; }
-  .settled-pill {
-    min-block-size: 36px;
-    padding: 7px 14px 7px 12px;
-    border-radius: calc(18px * var(--round));
-  }
-  .settled-pill.is-check {
-    min-block-size: 32px;
-    padding: 6px 12px 6px 10px;
-  }
-  .settled-pill .settled-paw-ico {
-    width: 16px;
-    height: 16px;
-  }
-  .settled-opts-toggle {
-    min-block-size: 44px;
-    min-inline-size: 44px;
-    margin-left: -6px;
-    padding: 0 8px;
-  }
-  .settled-opts-toggle:first-child {
-    margin-left: -8px;
-  }
+  .settled-opts-toggle { position: relative; padding: 0 8px; }
+  .settled-opts-toggle::after { content: ""; position: absolute; inset: -8px -4px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .settled-pill, .settled-tray-wrap, .settled-chev, .settled-opts-toggle, .ro-opt {

@@ -104,8 +104,13 @@ for (const { name, width, height, theme, touch = false, workbench = false } of c
       const bubbleRect = row.querySelector(".conv-bubble").getBoundingClientRect();
       const owns = (x, y) => receipt.contains(document.elementFromPoint(x, y));
       const x = rect.left + rect.width / 2;
+      const af = getComputedStyle(receipt, "::after");
+      const hasAf = af.content && af.content !== "none" && af.position === "absolute";
+      const hitW = Math.max(rect.width, hasAf ? (parseFloat(af.width) || 0) : 0);
+      const hitH = Math.max(rect.height, hasAf ? (parseFloat(af.height) || 0) : 0);
       return {
         size: [rect.width, rect.height],
+        hitSize: [hitW, hitH],
         gap: nextRect.top - rowRect.bottom,
         bubbleGap: rect.left - bubbleRect.right,
         ownsNextRow: owns(x, nextRect.top + 1),
@@ -140,8 +145,8 @@ for (const { name, width, height, theme, touch = false, workbench = false } of c
       await writeFile(join(evidence, name + ".json"), JSON.stringify({ ...geometry, labels, errors }, null, 2) + "\n");
     }
 
-    const size = touch ? 44 : 32;
-    assert.deepEqual(geometry.size, [size, size]);
+    assert.deepEqual(geometry.size, [32, 32]);
+    if (touch) assert.ok(geometry.hitSize[1] >= 38, `touch receipt row-safe hitH >= 38: ${JSON.stringify(geometry)}`);
     assert.ok(geometry.gap >= 0 && geometry.bubbleGap >= 4, JSON.stringify(geometry));
     assert.ok(!geometry.ownsNextRow && !geometry.ownsPreviousRow, JSON.stringify(geometry));
     assert.ok(geometry.edgeHits.every(Boolean), JSON.stringify(geometry));
@@ -167,7 +172,15 @@ for (const { name, width, height, theme, touch = false, workbench = false } of c
         const rect = node.getBoundingClientRect();
         const owns = (x, y) => node.contains(document.elementFromPoint(x, y));
         const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-        return { label: node.textContent.trim() || node.getAttribute("aria-label"), size: [rect.width, rect.height],
+        let hitW = rect.width, hitH = rect.height;
+        for (const p of ["::after", "::before"]) {
+          const ps = getComputedStyle(node, p);
+          if (ps.content && ps.content !== "none" && ps.position === "absolute" && ps.pointerEvents !== "none") {
+            hitW = Math.max(hitW, parseFloat(ps.width) || 0);
+            hitH = Math.max(hitH, parseFloat(ps.height) || 0);
+          }
+        }
+        return { label: node.textContent.trim() || node.getAttribute("aria-label"), size: [rect.width, rect.height], hitSize: [hitW, hitH],
           hits: [owns(x, y), owns(x, rect.top + 2), owns(rect.right - 2, y), owns(x, rect.bottom - 2), owns(rect.left + 2, y)],
         };
       }));
@@ -190,9 +203,13 @@ for (const { name, width, height, theme, touch = false, workbench = false } of c
       assert.equal(await row.locator("[data-lark-message], button, a").count(), 0);
     }
     assert.ok(geometry.length >= 12);
-    const size = touch ? 44 : 32;
     for (const control of geometry) {
-      assert.ok(control.size.every(dimension => dimension >= size) && control.hits.every(Boolean), JSON.stringify(control));
+      assert.ok(control.size[0] >= 31 && control.size[1] >= 25 && control.hits.every(Boolean), JSON.stringify(control));
+      if (touch) {
+        assert.ok(control.hitSize[1] >= 43.9, `touch action vertical hit >= 44px: ${JSON.stringify(control)}`);
+      } else {
+        assert.ok(control.size.every(dimension => dimension >= 32), JSON.stringify(control));
+      }
     }
     assert.deepEqual(errors, []);
   });

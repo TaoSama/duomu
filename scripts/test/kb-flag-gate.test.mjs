@@ -174,6 +174,6 @@ test("44px control sizes remain inside the mobile breakpoint", () => {
   assert.doesNotMatch(css.slice(0, mobileAt), /(?:min-)?(?:height|width):\s*44px/);
   const mobile = css.slice(mobileAt);
   assert.match(mobile, /#kb-auto-fade::before/);
-  assert.match(mobile, /width:\s*44px;\s*height:\s*44px/);
+  assert.match(mobile, /\.kb-rel-rm::after[\s\S]*inset:/);
   assert.match(mobile, /\.kb-set-actions\s*>\s*div\s*\{[^}]*flex:\s*none[^}]*margin-left:\s*auto/);
 });

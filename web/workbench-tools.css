@@ -174,6 +174,6 @@
 }
 @media (max-width: 599.98px), (pointer: coarse) {
   .wb-snooze .wb-item { min-height: 44px; }
-  .wb-assistant :is(.icon-btn, .wb-assistant-suggestions button, .btn.small) { min-height: 44px; }
-  .wb-assistant .icon-btn { min-width: 44px; }
+  .wb-assistant-suggestions button { position: relative; }
+  .wb-assistant-suggestions button::after { content: ""; position: absolute; inset: -6px 0; }
 }

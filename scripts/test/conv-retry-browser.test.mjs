@@ -1,3 +1,4 @@
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
@@ -257,12 +258,12 @@ for (const vp of viewports) {
         assert.equal(hasChinese(await eventRetry.textContent()), false);
       }
       if (vp.mobile) {
-        const crewH = (await crewRetryBtn.boundingBox()).height;
-        const collieH = (await collieRetry.boundingBox()).height;
-        const eventH = (await eventRetry.boundingBox()).height;
-        assert.ok(crewH >= 43.5, `mobile crew retry height ${crewH} >= 44`);
-        assert.ok(collieH >= 43.5, `mobile collie-row retry height ${collieH} >= 44`);
-        assert.ok(eventH >= 43.5, `mobile event-row retry height ${eventH} >= 44`);
+        const crewHit = await crewRetryBtn.evaluate(measureTouchHit);
+        const collieHit = await collieRetry.evaluate(measureTouchHit);
+        const eventHit = await eventRetry.evaluate(measureTouchHit);
+        assert.ok(crewHit.h <= 34 && crewHit.hitH >= 43.5, `mobile crew retry compact + >=44px hit: ${JSON.stringify(crewHit)}`);
+        assert.ok(collieHit.h <= 34 && collieHit.hitH >= 43.5, `mobile collie-row retry compact + >=44px hit: ${JSON.stringify(collieHit)}`);
+        assert.ok(eventHit.h <= 34 && eventHit.hitH >= 43.5, `mobile event-row retry compact + >=44px hit: ${JSON.stringify(eventHit)}`);
       }
 
       // P1-8: Trigger 409 server error and verify English toast has zero Chinese leakage!
@@ -288,8 +289,8 @@ for (const vp of viewports) {
       await endedBanner.waitFor({ state: "visible" });
       await paneRetry.waitFor({ state: "visible" });
       if (vp.mobile) {
-        const bannerBtnH = (await paneRetry.boundingBox()).height;
-        assert.ok(bannerBtnH >= 43.5, `mobile #worker-error-retry height ${bannerBtnH} >= 44`);
+        const bannerHit = await paneRetry.evaluate(measureTouchHit);
+        assert.ok(bannerHit.h <= 34 && bannerHit.hitH >= 43.5, `mobile #worker-error-retry compact + >=44px hit: ${JSON.stringify(bannerHit)}`);
       }
 
       // 3. Navigate to active failed pane, verify mobile 44px + zero overflow, click retry,
@@ -302,8 +303,8 @@ for (const vp of viewports) {
         assert.equal(hasChinese(paneRetryText), false, `EN pane retry leaked Chinese: ${paneRetryText}`);
       }
       if (vp.mobile) {
-        const bannerBtnH = (await paneRetry.boundingBox()).height;
-        assert.ok(bannerBtnH >= 43.5, `mobile pane #worker-error-retry height ${bannerBtnH} >= 44`);
+        const bannerHit = await paneRetry.evaluate(measureTouchHit);
+        assert.ok(bannerHit.h <= 34 && bannerHit.hitH >= 43.5, `mobile pane #worker-error-retry compact + >=44px hit: ${JSON.stringify(bannerHit)}`);
       }
       const paneOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       assert.equal(paneOverflow, false, `${vp.name}/${lang}: pane view has no horizontal overflow`);

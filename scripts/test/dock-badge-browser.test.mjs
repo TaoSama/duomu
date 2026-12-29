@@ -522,6 +522,12 @@ test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and
         segHeight: Math.round(seg.getBoundingClientRect().height),
         segOverflow: seg.scrollWidth > seg.clientWidth + 1,
         btnHeights: btns.map((b) => Math.round(b.getBoundingClientRect().height)),
+        btnHitHeights: btns.map((b) => {
+          const r = b.getBoundingClientRect();
+          const af = getComputedStyle(b, "::after");
+          const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+          return Math.round(Math.max(r.height, ah));
+        }),
         btnClipped: btns.some((b) => b.scrollWidth > b.clientWidth + 1),
         langSegHeight: langSeg ? Math.round(langSeg.getBoundingClientRect().height) : null,
         titleText: title.textContent.trim(),
@@ -545,7 +551,8 @@ test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and
         assert.equal(metrics.langSegHeight, 30, `${vp.name}: untouched Linear lang seg stays 30px`);
       }
     } else {
-      assert.ok(metrics.btnHeights.every((h) => h >= 44), `${vp.name}: mobile touch buttons >= 44px (${metrics.btnHeights})`);
+      assert.ok(metrics.btnHeights.every((h) => h >= 26 && h <= 30), `${vp.name}: mobile segmented buttons stay compact 28px (${metrics.btnHeights})`);
+      assert.ok(metrics.btnHitHeights.every((h) => h >= 34), `${vp.name}: mobile segmented buttons expand touch hit without row overlap (${metrics.btnHitHeights})`);
     }
     if (vp.lang === "en") {
       assert.equal(/[\u4e00-\u9fff]/.test(metrics.rowText), false, `${vp.name}: zero CJK in EN row`);

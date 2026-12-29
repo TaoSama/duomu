@@ -335,23 +335,22 @@
     padding-left: max(10px, env(safe-area-inset-left));
     padding-right: max(10px, env(safe-area-inset-right));
   }
-  .lk-tab-name, .lk-tab-x, .lk-source-btn, .lk-embed-open { min-height: 44px; }
-  .lk-tab-name { height: 44px; }
-  .lk-tab-x { width: 44px; }
-  /* 12px top padding + 44px button + 13px bottom padding + 1px rule */
-  :root { --lk-actions-h: calc(57px + max(13px, env(safe-area-inset-bottom)) + var(--bw)); }
+  .lk-tab-name, .lk-tab-x, .lk-source-btn, .lk-embed-open, .lk-sheet-tab { position: relative; }
+  .lk-tab-name::after, .lk-source-btn::after, .lk-embed-open::after, .lk-sheet-tab::after {
+    content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0;
+  }
+  .lk-tab-x::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2); }
+  /* 12px top padding + 32px button + 13px bottom padding + 1px rule */
+  :root { --lk-actions-h: calc(45px + max(13px, env(safe-area-inset-bottom)) + var(--bw)); }
   .lk-actions {
     display: grid;
     padding-left: max(14px, env(safe-area-inset-left));
     padding-right: max(14px, env(safe-area-inset-right));
   }
   .lk-actions[hidden] { display: none; }
-  .lk-actions .btn { min-height: 44px; }
-  .lk-error-actions .btn { min-height: 44px; }
   .lk-scroll:has(.lk-perm) { scrollbar-gutter: auto; }
   .lk-perm { padding: 32px 0 20px; }
-  .lk-perm-select, .lk-perm-remark { height: 44px; min-height: 44px; }
-  .lk-perm-card .btn, .lk-perm-foot .btn { min-height: 44px; }
+  .lk-perm-select, .lk-perm-remark { height: var(--input-h); min-height: var(--input-h); font-size: var(--fs-lead); }
   /* The quote bar and its toast sit above the app button, as they sit above
      the reader's send-to row for files. */
   #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .qbar:not(.chat-quote-bar),
@@ -360,7 +359,6 @@
      scale Feishu uses for sheets on phones. */
   .lk-sheet-styled .lk-grid { zoom: .75; }
   .lk-sheet:not(.lk-sheet-styled) .lk-grid .lk-cell { min-height: 44px; }
-  .lk-sheet-tab { min-height: 44px; }
   .lk-grid-scroll { max-height: none; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -380,8 +378,9 @@
 .lk-delivery-share span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lk-delivery-share svg:first-child { width: 15px; height: 15px; }
 .lk-delivery-share svg:last-child { width: 14px; height: 14px; margin-left: 2px; }
-@media (max-width: 599.98px), (pointer: coarse) {
-  .lk-delivery-share { min-height: 44px; }
+@media (pointer: coarse) {
+  .lk-delivery-share { position: relative; }
+  .lk-delivery-share::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
 }
 
 /* Inline "read" affordance injected next to Feishu links in messages. */
@@ -439,7 +438,8 @@
 .lk-read-card-button:hover { background: var(--bg-2); color: var(--fg); }
 .lk-read-card-button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 [data-lk-source-highlight="true"] { outline: 2px solid var(--info); outline-offset: 3px; border-radius: var(--btn-radius); }
-@media (max-width: 599.98px), (pointer: coarse) {
-  .lk-read-inline { min-height: 44px; padding: 6px 14px; font-size: var(--fs-small); }
-  .lk-read-card-button { width: 44px; min-height: 44px; }
+@media (pointer: coarse) {
+  .lk-read-inline, .lk-read-card-button { position: relative; }
+  .lk-read-inline::after { content: ""; position: absolute; inset: calc((var(--input-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
+  .lk-read-card-button::after { content: ""; position: absolute; inset: calc((var(--input-h) - var(--hit-min)) / 2); }
 }

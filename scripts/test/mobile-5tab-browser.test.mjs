@@ -355,11 +355,19 @@ for (const mobile of [false, true]) {
       await page.fill("#side-search-input", "a");
       const [clear, field, icon] = await page.evaluate(() =>
         ["#side-search-clear", ".side-search-field", "#v-duomu .d-head .icon-btn:not([hidden])"]
-          .map(selector => [...document.querySelectorAll(selector)].find(el => el.offsetHeight)?.offsetHeight));
-      assert.ok(clear <= field, `${width}: clear control fits the input`);
-      for (const size of [field, icon]) {
-        assert.ok(phone || mobile ? size >= 44 : size >= 32 && size <= 34, `${width}: control height ${size}`);
-      }
+          .map(selector => {
+            const el = [...document.querySelectorAll(selector)].find(n => n.offsetHeight);
+            if (!el) return null;
+            const af = getComputedStyle(el, "::after");
+            const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+            return { h: el.offsetHeight, hitH: Math.max(el.offsetHeight, ah) };
+          }));
+      assert.ok(clear.h <= field.h, `${width}: clear control fits the input`);
+      // Foldable unfolded sidebar search (600-1000px coarse) stays frozen at 44px; phone & desktop stay 32px.
+      const foldableCoarse = mobile && width >= 600 && width <= 1000;
+      assert.ok(foldableCoarse ? field.h >= 44 : field.h >= 32 && field.h <= 34, `${width}: search field height ${field.h}`);
+      assert.ok(icon.h >= 32 && icon.h <= 34, `${width}: icon visible height ${icon.h}`);
+      if (mobile) assert.ok(icon.hitH >= 43.9, `${width}: icon touch hit height ${icon.hitH}`);
       await page.click("#side-search-clear");
       if (width === 680) {
         const more = page.locator("#side-groups [data-proj-more]").first();

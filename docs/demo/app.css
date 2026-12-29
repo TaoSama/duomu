@@ -487,8 +487,14 @@ input[type=number] { font-variant-numeric: tabular-nums; padding: 0 8px 0 10px; 
 .input-group > input:not(.native-search-clear)::-webkit-search-cancel-button { display: none; }
 .input-group > svg { flex: none; width: 15px; height: 15px; color: var(--t-icon); pointer-events: none; }
 @media (max-width: 599.98px), (pointer: coarse) {
-  .input-group { height: 44px; }
+  input:where(:not([type=checkbox], [type=radio], [type=range])),
+  select,
+  textarea,
   .input-group > input { font-size: var(--fs-lead); }
+}
+/* Frozen foldable unfolded sidebar search height (user constraint: keep unchanged). */
+@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  .side-search-field { height: 44px; }
 }
 @media (forced-colors: active) {
   .input-group:focus-within { border-color: Highlight; }
@@ -568,8 +574,8 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .boot-detail { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--t-desc); }
 .boot-actions { display: flex; align-items: center; justify-content: center; padding-top: 4px; }
 .boot-actions .btn { height: clamp(32px, var(--btn-h), 34px); }
-@media (max-width: 599.98px), (pointer: coarse) {
-  .boot-actions .btn { height: auto; min-height: 44px; min-width: 120px; }
+@media (pointer: coarse) {
+  .boot-actions .btn { min-width: 120px; }
 }
 @media (max-height: 500px) and (pointer: coarse) {
   .boot-logo { width: 52px; height: 52px; border-radius: calc(13px * var(--round)); }

@@ -375,7 +375,7 @@ test("failover CSS enforces design-system type scale, half-screen 2-col layout, 
   assert.match(settingsCss, /--fb-columns:\s*minmax\(\d+px,\s*auto\)\s+minmax\(13[4-9]px,/, "desktop Agent column must reserve >=134px so Antigravity does not truncate at 1440px");
   assert.match(settingsCss, /@container\s+settings\s*\(max-width:\s*78[0-9]px\)\s*\{[\s\S]*?\.fb-list-head\s*\{\s*display:\s*none;/, "wide-table breakpoint must switch before minimum tracks squeeze right padding");
   assert.match(settingsCss, /@container\s+settings\s*\(max-width:\s*680px\)\s*\{[\s\S]*?\.fb-row\s*\{\s*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/, "half-screen container must switch backup rows to 2 columns");
-  assert.match(settingsCss, /#settings-form\s+\.set-sec\s+:is\(select,\s*\.pick,\s*input:not\(\[type=checkbox\]\)\)[^}]*min-height:\s*44px/, "mobile settings cards must share 44px touch height across adjacent sections");
+  assert.doesNotMatch(settingsCss, /#settings-form\s+\.set-sec\s+:is\(select,\s*\.pick,\s*input:not\(\[type=checkbox\]\)\)[^}]*min-height:\s*44px/, "mobile settings cards inherit desktop --input-h instead of 44px bloat");
   assert.match(settingsCss, /#settings-form\s+\.set-sec\s+\.pick:not\(\.compact\),\s*#settings-form\s+\.set-sec\s+\.pick\.compact\s*\{[^}]*width:\s*100%/, "mobile settings pickers must align full-width across adjacent sections");
   assert.match(settingsCss, /#settings-form\s+\.set-sec\s+\.pick\.compact\s+\.pv\s*\{\s*flex:\s*1;\s*\}/, "mobile compact pickers must stretch label area so chevron aligns right");
   assert.match(pickersCss, /\.pick-pop\s+\.ph\s*\{[^}]*font-size:\s*var\(--fs-small\)/, "picker menu header must be >= 12px (--fs-small)");
@@ -401,26 +401,21 @@ test("failover and sibling status banners keep compact content-width buttons wit
   // Failover & cooldown banners: never stretch buttons to full width; keep compact visual height with ::after hit extension.
   assert.doesNotMatch(routerCss, /\.fb-bar-actions\s+\.btn\s*\{[^}]*flex:\s*1/, "failover actions must not stretch to 50%/100% width");
   assert.doesNotMatch(routerCss, /\.router-failover-bar\s*\{[^}]*flex-direction:\s*column/, "failover bar should flex-wrap so foldable/half-screen stays single-row");
-  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
-  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-7px\s*-\s*var\(--bw\)\)\s+0/);
-  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-8px\s*-\s*var\(--bw\)\)\s+0/);
-  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.icon-btn::after\s*\{[^}]*inset:\s*-8px/);
+  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto/);
 
   // Settings cooldown banner inherits compact wrapping without 100% stretched action bar.
   assert.doesNotMatch(settingsCss, /\.fb-cooldown\s+\.fb-bar-actions\s*\{[^}]*width:\s*100%/);
-  assert.match(settingsCss, /#router-failover-settings\s+\.fb-cooldown\s+\.fb-bar-actions\s+\.btn\.small\s*\{\s*height:\s*30px;\s*min-height:\s*30px;\s*\}/);
+  assert.match(settingsCss, /#router-failover-settings\s+\.fb-cooldown\s+\.fb-bar-actions\s+\.btn\.small\s*\{\s*height:\s*var\(--ctl-h\);\s*\}/);
 
   // Sibling top status banners (.ext-update-bar, .market-bar, .mon-banner) follow the same compact pattern on coarse and mobile.
   assert.doesNotMatch(inboxDetailCss, /\.market-bar-acts\s+\.btn\s*\{[^}]*flex:\s*1/);
   assert.doesNotMatch(inboxDetailCss, /\.ext-update-bar\s*\{[^}]*flex-direction:\s*column/);
-  assert.match(inboxDetailCss, /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.market-bar-acts\s+\.btn::after,\s*\.ext-update-bar\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-7px\s*-\s*var\(--bw\)\)\s+0/);
-  assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn,\s*\.ext-update-bar\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
-  assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn::after,\s*\.ext-update-bar\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-8px\s*-\s*var\(--bw\)\)\s+0/);
+  assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn,\s*\.ext-update-bar\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*var\(--ctl-h\)/);
+  assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn::after,\s*\.ext-update-bar\s+\.btn::after\s*\{[^}]*--hit-min/);
 
   assert.doesNotMatch(monitorCss, /\.mon-banner-acts\s+\.btn\s*\{[^}]*flex:\s*1\b/);
-  assert.match(monitorCss, /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.mon-banner-acts\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-7px\s*-\s*var\(--bw\)\)\s+0/);
-  assert.match(monitorCss, /\.mon-banner-acts\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
-  assert.match(monitorCss, /\.mon-banner-acts\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-8px\s*-\s*var\(--bw\)\)\s+0/);
+  assert.match(monitorCss, /\.mon-banner-acts\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*var\(--ctl-h\)/);
+  assert.match(monitorCss, /\.mon-banner-acts\s+\.btn::after\s*\{[^}]*--hit-min/);
 });
 
 function makePickerHarness({ isEn = false } = {}) {

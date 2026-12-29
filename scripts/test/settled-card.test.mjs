@@ -144,9 +144,8 @@ test("brand paw styles use the coral token and degrade the toe in forced-colors"
   assert.match(msgCss, /\.settled-paw-ico\s*\{[\s\S]*?fill:\s*currentColor;[\s\S]*?stroke:\s*none;/);
   assert.match(msgCss, /\.settled-paw-coral\s*\{\s*fill:\s*var\(--brand-coral\);\s*\}/);
   assert.match(msgCss, /@media \(forced-colors: active\) \{[\s\S]*?\.settled-paw-coral\s*\{\s*fill:\s*ButtonText;\s*\}/);
-  // Compact display geometry and the real 44px touch target are untouched.
-  assert.match(msgCss, /\.settled-pill\s*\{[\s\S]*?min-block-size:\s*32px;/);
-  assert.match(msgCss, /min-block-size:\s*36px;[\s\S]*?\.settled-pill \.settled-paw-ico\s*\{\s*width:\s*16px;/);
+  // Compact display geometry stays unified across desktop and touch; touch hit area expands via ::after.
+  assert.match(msgCss, /\.settled-pill\s*\{[\s\S]*?min-block-size:\s*(?:32px|var\(--ctl-h\));/);
 });
 
 test("settled free-text reply renders pencil icon + text directly with zero '自定义'/'Custom' prefix and truncates long replies with full title", () => {
@@ -334,7 +333,7 @@ test("CSS and interaction exclusions match v4 solid button-black spec without ou
   assert.match(msgCss, /\.settled-pill\s*\{[\s\S]*background:\s*var\(--accent\);[\s\S]*color:\s*var\(--on-accent\);/);
   assert.match(msgCss, /\.settled-pill\s*\{[\s\S]*line-height:\s*20px;/);
   assert.match(msgCss, /\.settled-pill\.is-check\s*\{[\s\S]*line-height:\s*18px;/);
-  assert.match(msgCss, /\.settled-opts-toggle\s*\{[\s\S]*min-block-size:\s*44px;[\s\S]*min-inline-size:\s*44px;/);
+  assert.match(msgCss, /\.settled-opts-toggle::after\s*\{[\s\S]*inset:/);
   assert.match(msgCss, /\.ro-opt\.is-picked\s*\{[\s\S]*background:\s*var\(--accent\);[\s\S]*color:\s*var\(--on-accent\);/);
   assert.doesNotMatch(msgCss, /data-settled-style/);
 

@@ -195,8 +195,8 @@
   .wb-today-page.is-queue .wb-today-attention { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .wb-today-grid .card-h > .btn, .wb-today-item .wb-today-original { min-height: 44px; }
-  .wb-today-item .wb-today-original { min-width: 44px; }
+  .wb-today-item .wb-today-original { position: relative; }
+  .wb-today-item .wb-today-original::after { content: ""; position: absolute; inset: -6px; }
   .wb-today-more > summary { min-height: 44px; }
   .wb-today-alert-acts { gap: 8px; padding-bottom: 10px; }
 }

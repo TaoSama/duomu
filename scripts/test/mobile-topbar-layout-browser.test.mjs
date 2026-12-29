@@ -106,7 +106,15 @@ async function inspectHeader(page, headerSelector, fixture = null) {
     const box = (el) => {
       if (!vis(el)) return null;
       const r = el.getBoundingClientRect();
-      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+      let hitW = r.width, hitH = r.height;
+      for (const p of ["::after", "::before"]) {
+        const ps = getComputedStyle(el, p);
+        if (ps.content && ps.content !== "none" && ps.position === "absolute" && ps.pointerEvents !== "none") {
+          hitW = Math.max(hitW, parseFloat(ps.width) || 0);
+          hitH = Math.max(hitH, parseFloat(ps.height) || 0);
+        }
+      }
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, hitW, hitH };
     };
     const title = head.querySelector(".d-title");
     const name = head.querySelector(".d-name");
@@ -228,7 +236,8 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
       assert.ok(m.badge.top >= m.recall.top && m.badge.bottom <= m.recall.bottom, `${c.name}: badge vertically inside recall button`);
     }
     for (const btn of m.allIconBtns) {
-      assert.ok(btn.box.width >= 43.9 && btn.box.height >= 43.9, `${c.name}: mobile icon button ${btn.id} >= 44x44 (got ${btn.box.width}x${btn.box.height})`);
+      assert.ok(btn.box.width >= 31 && btn.box.width <= 34 && btn.box.height >= 31 && btn.box.height <= 34 && btn.box.hitH >= 43.9,
+        `${c.name}: mobile icon button ${btn.id} compact 32px + >=44px vertical hit (got ${btn.box.width}x${btn.box.height}, hitH=${btn.box.hitH})`);
     }
     for (let i = 0; i < m.rightControls.length - 1; i++) {
       assert.equal(
@@ -267,7 +276,8 @@ test("mobile 360px/390px sub-session (#detail), external session (#v-ext), and t
       if (m.tag) assert.equal(rectsOverlap(m.tag, ctrl.box), false, `${vp.name}: read-only tag must not overlap ${ctrl.id}`);
     }
     for (const btn of m.allIconBtns) {
-      assert.ok(btn.box.width >= 43.9 && btn.box.height >= 43.9, `${vp.name}: icon button ${btn.id} >= 44x44`);
+      assert.ok(btn.box.width >= 31 && btn.box.width <= 34 && btn.box.height >= 31 && btn.box.height <= 34 && btn.box.hitH >= 43.9,
+        `${vp.name}: icon button ${btn.id} compact 32px + >=44px vertical hit (got ${btn.box.width}x${btn.box.height}, hitH=${btn.box.hitH})`);
     }
   }
 

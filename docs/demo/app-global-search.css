@@ -137,10 +137,6 @@ dialog.sheet.global-search {
   .search-preview .tr-head, .search-preview .tr-subbar, .search-preview .tr-foot { padding-inline: 8px; flex-wrap: wrap; }
   .search-preview .tr-foot-acts { flex-wrap: wrap; }
 }
-@media (pointer: coarse) {
-  .search-scopes.seg button, .search-preview .icon-btn, .search-preview .btn { min-height: 44px; }
-  .search-preview .icon-btn { min-width: 44px; }
-}
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   dialog.sheet.global-search {
     width: calc(100vw - 16px);
@@ -151,12 +147,10 @@ dialog.sheet.global-search {
     border-radius: calc(18px * var(--round));
   }
   .search-head { gap: 6px; padding: 8px; }
-  .search-field, .search-field input { min-height: 44px; }
-  .search-bar :is(.ts-clear, .ts-case-btn, .ts-close),
-  .search-preview :is(#tr-back, .tr-step .icon-btn) { min-width: 44px; min-height: 44px; }
+  .search-field { height: var(--input-h); }
+  .search-field input { height: 100%; min-height: 0; font-size: var(--fs-lead); }
   .search-preview .tr-tool-box > summary,
-  .search-scopes.seg button,
-  .global-search :is(.ts-chip, .pick, .ss-item, .ts-hit, .btn) { min-height: 44px; }
+  .global-search :is(.ss-item, .ts-hit) { min-height: 44px; }
   .search-scopes.seg button { padding-inline: 9px; }
   .global-search .search-filters, .search-filters .ts-role-chips { flex-wrap: wrap; max-width: 100%; }
   .search-filters .pick { max-width: 132px; }

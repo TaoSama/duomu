@@ -178,8 +178,8 @@ test("task panel CSS keeps rows selectable, omits extra action divider, aligns d
   assert.doesNotMatch(css, /\.tp-actions\s*\{[^}]*border-top:/);
   assert.match(css, /\.tp-item\[data-task\]\s+\.tp-actions\s+:is\(\.tp-mem,\s*\.tp-chip\)\s*\{[^}]*line-height:\s*1\.45/);
   assert.match(css, /\.tp-mem\s*\{[^}]*border-radius:\s*999px[^}]*background:\s*var\(--bg-2\)/);
-  assert.match(css, /@media\s*\(max-width:\s*599\.98px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)[\s\S]*?\.tp-mem\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/);
-  assert.match(css, /\.tp-mem::after\s*\{[^}]*inset:\s*6px 0[^}]*border-radius:\s*999px/);
+  assert.match(css, /@media\s*\(max-width:\s*599\.98px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)[\s\S]*?\.tp-mem\s*\{[^}]*min-height:\s*var\(--chip-h\)/);
+  assert.match(css, /\.tp-mem::after\s*\{[^}]*inset:\s*calc\(\(var\(--chip-h\) - var\(--hit-min\)\) \/ 2 - var\(--bw\)\) 0/);
 });
 
 test("revealMem with an empty pending path is a no-op instead of throwing", () => {

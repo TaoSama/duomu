@@ -190,14 +190,14 @@ button.disk-tile:hover { filter: brightness(1.07) saturate(1.05); }
 .disk-folder-row > :last-child { min-width: 64px; text-align: right; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .mc-disk[data-machine-open-tab="disk"], .mc-more .mc-disk-link,
-  .disk-card .btn, .disk-meta button, .disk-crumb button { min-height: 44px; }
+  .mc-disk[data-machine-open-tab="disk"], .mc-more .mc-disk-link { min-height: 44px; }
+  .disk-meta button, .disk-crumb button { position: relative; }
+  .disk-meta button::after, .disk-crumb button::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
   .mc-disk[data-machine-open-tab="disk"] { gap: 6px; }
   .disk-card { --disk-inset: 14px; padding-top: 14px; }
   .disk-lead { margin-top: 8px; font-size: var(--fs-lead); }
   .disk-heading .disk-colors { display: none; }
   .disk-crumb { flex-wrap: nowrap; margin: 14px -4px 6px; overflow: auto; white-space: nowrap; scrollbar-width: none; }
-  .disk-crumb button { min-width: 44px; }
   .disk-map { height: 340px; }
   .disk-selection { flex-wrap: wrap; }
   .disk-selected { flex-basis: 100%; flex-wrap: wrap; }

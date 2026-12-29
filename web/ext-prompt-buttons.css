@@ -191,5 +191,6 @@
   }
   .pb-grid-2 { grid-template-columns: minmax(0, 1fr); }
   .pb-param-row, .pb-param-row.has-def-select { grid-template-columns: minmax(0, 1fr); }
-  .pb-icon-opt { height: 44px; }
+  .pb-icon-opt { position: relative; height: var(--icon-btn-h); }
+  .pb-icon-opt::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2) 0; }
 }

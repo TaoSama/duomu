@@ -54,7 +54,7 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .fv-copy-btn[data-copied] + .fv-copy-tip, .fv-copy-btn[data-failed] + .fv-copy-tip { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .fv-copy-tip { transition: none; } }
 @media (pointer: coarse) {
-  .fv-act-btn, .fv-copy-btn { min-inline-size: 34px; min-block-size: 34px; width: 34px; height: 34px; }
+  .fv-act-btn::before, .fv-copy-btn::before { content: ""; position: absolute; inset: -7px -1px; }
 }
 .fv-back { position: relative; display: none; }
 .fv-back svg { position: relative; z-index: 1; }
@@ -406,7 +406,7 @@ button.fv-crumb-more { flex: none; text-decoration: none; }
 .fv-directory-state p, .fv-directory-pagination { color: var(--t-secondary); font-size: var(--fs-meta); }
 .fv-directory-state p { margin: 0 0 15px; }
 .fv-directory-pagination { min-height: 52px; padding: 12px 4px 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.fv-directory-pagination .btn { flex: none; min-height: 44px; }
+.fv-directory-pagination .btn { flex: none; }
 
 @media (max-width: 1000px) {
   #file-view.has-directory-history:not(.has-file-back) .fv-head { padding-inline-start: max(16px, env(safe-area-inset-left)); }
@@ -416,7 +416,8 @@ button.fv-crumb-more { flex: none; text-decoration: none; }
   #fv-path.fv-deep-path { flex-wrap: wrap; row-gap: 0; }
   .fv-deep-path .fv-location::after { content: none; }
   .fv-deep-path .fv-crumbs { order: 1; flex-basis: 100%; }
-  button.fv-crumb, .fv-ancestor { min-width: 44px; min-height: 44px; }
+  button.fv-crumb, .fv-ancestor { position: relative; }
+  button.fv-crumb::after, .fv-ancestor::after { content: ""; position: absolute; inset: -6px 0; }
   .fv-path-prefix, .fv-directory-columns, .fv-directory-row .fv-directory-size { display: none; }
   .fv-directory-row { grid-template-columns: minmax(0, 1fr) 16px; min-height: 48px; padding-inline: 6px; }
 }
@@ -442,49 +443,16 @@ button.fv-crumb-more { flex: none; text-decoration: none; }
 }
 @media (max-width: 599.98px), (max-width: 1000px) and (pointer: coarse) {
   #file-view .fv-head {
-    padding: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) 2px max(4px, env(safe-area-inset-left));
-    gap: 0;
+    padding: max(4px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 2px max(8px, env(safe-area-inset-left));
+    gap: 6px;
   }
   #file-view .fv-head h3 { padding-inline: 2px 4px; }
-  #file-view .fv-actions { gap: 0; }
+  #file-view .fv-actions { gap: 6px; }
   #file-view :is(.fv-back, .fv-act-btn, .fv-copy-btn),
   #v-file .rv-actions :is(.fv-act-btn, .fv-copy-btn) {
-    min-block-size: 44px;
-    height: 44px;
-    min-inline-size: 44px;
-    width: 44px;
-  }
-  #file-view :is(.fv-back, .fv-act-btn, .fv-copy-btn):hover,
-  #file-view :is(#fv-wrap, .fv-diff-btn)[aria-pressed="true"],
-  #v-file .rv-actions :is(.fv-act-btn, .fv-copy-btn):hover,
-  #v-file :is(#rv-wrap, .fv-diff-btn)[aria-pressed="true"] {
-    background: transparent;
-  }
-  #file-view :is(.fv-back, .fv-act-btn, .fv-copy-btn)::before,
-  #v-file .rv-actions :is(.fv-act-btn, .fv-copy-btn)::before {
-    content: "";
-    position: absolute;
-    width: 32px;
-    height: 32px;
-    border-radius: calc(8px * var(--round));
-    background: transparent;
-    transition: background .12s;
-    pointer-events: none;
-  }
-  #file-view :is(.fv-back, .fv-act-btn, .fv-copy-btn):hover::before,
-  #file-view :is(#fv-wrap, .fv-diff-btn)[aria-pressed="true"]::before,
-  #v-file .rv-actions :is(.fv-act-btn, .fv-copy-btn):hover::before,
-  #v-file :is(#rv-wrap, .fv-diff-btn)[aria-pressed="true"]::before {
-    background: var(--bg-3);
-  }
-  #file-view .fv-diff-btn[data-dirty="true"][aria-pressed="false"]::after,
-  #v-file .fv-diff-btn[data-dirty="true"][aria-pressed="false"]::after {
-    top: 8px;
-    right: 7px;
+    --hit-inset-x: -2px;
   }
   .fv-diff-empty .btn {
-    min-height: 44px;
-    height: 44px;
     padding-inline: 18px;
   }
 }
@@ -561,10 +529,7 @@ a.url:hover { text-decoration-color: currentColor; }
   font-family: var(--mono); font-size: var(--fs-tiny); color: var(--t-meta);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.locked-dir-edit { flex: none; height: 28px; padding: 0 9px; font-size: var(--fs-small); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
-  #launch .locked-dir-edit { min-height: 44px; height: auto; padding: 0 12px; }
-}
+.locked-dir-edit { flex: none; height: var(--ctl-h); padding: 0 9px; font-size: var(--fs-small); }
 .dir { display: flex; align-items: center; gap: 6px; }
 .dir .icon-btn { border: var(--bw) solid var(--line-2); background: var(--bg); box-shadow: none; }
 .dir .icon-btn:hover { border-color: var(--fg-4); background: var(--bg-2); }
@@ -573,11 +538,10 @@ a.url:hover { text-decoration-color: currentColor; }
 .recent button:hover { border-color: var(--line-2); color: var(--fg); }
 .recent button.on { border-color: var(--fg-3); color: var(--fg); background: var(--bg-3); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
-  #launch .locked-dir-edit { min-height: 44px; height: auto; padding: 0 12px; }
-  #launch .dir .icon-btn { width: 44px; height: 44px; }
-  #launch .recent button { min-height: 44px; padding: 8px 12px; }
+  #launch .recent button { height: var(--chip-h); padding: 0 12px; position: relative; }
+  #launch .recent button::after { content: ""; position: absolute; inset: -6px -2px; }
   #launch .dirs li { min-height: 44px; display: flex; align-items: center; }
-  #launch .sheet-foot .btn { flex: 1; height: 44px; min-height: 44px; }
+  #launch .sheet-foot .btn { flex: 1; }
 }
 .dirs { list-style: none; margin: 8px 0 0; padding: 4px; max-height: 172px; overflow: auto; border: var(--bw) solid var(--line); border-radius: calc(8px * var(--round)); }
 .dirs:empty { display: none; }
@@ -604,7 +568,7 @@ a.url:hover { text-decoration-color: currentColor; }
 .ask.ask-compact .sheet-foot .btn { width: auto; min-width: 76px; height: var(--btn-h); padding: 0 14px; border-radius: var(--btn-radius); font-size: var(--fs-body); font-weight: var(--fw-medium); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .ask.ask-compact .sheet-foot { flex-direction: column; gap: 10px; padding: 18px; }
-  .ask.ask-compact .sheet-foot .btn { width: 100%; height: 44px; padding: 0 20px; border-radius: 999px; font-size: var(--fs-lead); }
+  .ask.ask-compact .sheet-foot .btn { width: 100%; height: var(--btn-h); padding: 0 20px; border-radius: 999px; font-size: var(--fs-body); }
 }
 
 /* ─── toasts ─── */
@@ -660,14 +624,15 @@ a.url:hover { text-decoration-color: currentColor; }
 .open-current:hover { color: color-mix(in srgb, var(--info) 80%, var(--fg)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .fv-body.plain { padding: 22px 18px; }
-  .open-current { width: 100%; min-height: 44px; justify-content: center; align-self: stretch;
+  .open-current { width: 100%; height: var(--ctl-h); justify-content: center; align-self: stretch; position: relative;
     border: var(--bw) solid var(--line-2); border-radius: var(--btn-radius); background: var(--bg);
     text-decoration: none; color: var(--fg-2); font-weight: var(--fw-medium); }
+  .open-current::after { content: ""; position: absolute; inset: -6px 0; }
   .open-current:hover { color: var(--fg-2); background: var(--bg-3); }
 }
 
 .pending-defer-toast { position: relative; }
-.pending-defer-toast .toast-act { min-width: var(--seg-h); min-height: var(--seg-h); }
+.pending-defer-toast .toast-act { min-width: var(--seg-h); min-height: var(--seg-h); position: relative; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .pending-defer-toast .toast-act { min-width: 44px; min-height: 44px; }
+  .pending-defer-toast .toast-act::after { content: ""; position: absolute; inset: -6px; }
 }

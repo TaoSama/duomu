@@ -2,6 +2,10 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import {
+  applyControlExemptions,
+  scanWebControlSizes,
+} from "./check-design-system-controls.mjs";
 
 const SIZE_PROPERTIES = new Set([
   "height",
@@ -325,12 +329,33 @@ async function main() {
   const baseline = JSON.parse(await readFile(path.join(root, "scripts/design-system-44px-baseline.json"), "utf8"));
   const additions = withoutBaseline(violations, baseline);
   const { paddingViolations, nativeSelectViolations } = await scanWebSelectGuards(root);
+  const { cssViolations, segViolations, inlineViolations } = await scanWebControlSizes(root);
+  const exemptions = JSON.parse(await readFile(path.join(root, "scripts/design-system-control-size-exemptions.json"), "utf8"));
+  const controlSizeAdditions = applyControlExemptions(cssViolations, exemptions);
   const errors = [];
   if (additions.length > 0) {
     for (const item of additions) {
       process.stderr.write(`${item.file}:${item.line}: ${item.property}: ${item.value} must be inside a mobile/coarse @media block (${item.context})\n`);
     }
     errors.push(`${additions.length} new desktop 44px size declaration(s)`);
+  }
+  if (controlSizeAdditions.length > 0) {
+    for (const item of controlSizeAdditions) {
+      process.stderr.write(`${item.message}\n`);
+    }
+    errors.push(`${controlSizeAdditions.length} control size violation(s)`);
+  }
+  if (segViolations.length > 0) {
+    for (const item of segViolations) {
+      process.stderr.write(`${item.message}\n`);
+    }
+    errors.push(`${segViolations.length} unsafe .seg horizontal hit-inset violation(s)`);
+  }
+  if (inlineViolations.length > 0) {
+    for (const item of inlineViolations) {
+      process.stderr.write(`${item.message}\n`);
+    }
+    errors.push(`${inlineViolations.length} inline control height violation(s) in JS/HTML`);
   }
   if (paddingViolations.length > 0) {
     for (const item of paddingViolations) {
@@ -347,7 +372,7 @@ async function main() {
   if (errors.length > 0) {
     throw new Error(`design-system: ${errors.join("; ")}`);
   }
-  process.stdout.write(`design-system: no new desktop 44px sizes (${violations.length} existing declarations checked against baseline) and no select[data-native] regressions\n`);
+  process.stdout.write(`design-system: ok (${violations.length} desktop 44px baseline, ${exemptions.length} itemized control-size exemptions, 0 violations across CSS/JS/HTML)\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

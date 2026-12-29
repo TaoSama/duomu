@@ -112,7 +112,7 @@
 .wb-triage-options { margin: 0; padding-inline-start: 1em; }
 .wb-triage-actions { display: flex; align-items: center; gap: 4px; margin-top: 28px; }
 .wb-triage-actions-spacer { flex: 1; }
-.wb-triage-actions .btn { min-width: 0; height: 32px; padding-inline: 12px; }
+.wb-triage-actions .btn { min-width: 0; height: var(--ctl-h); padding-inline: 12px; }
 .wb-triage-actions .btn.primary {
   border: 0;
   border-radius: calc(7px * var(--round));
@@ -160,15 +160,21 @@
     padding: calc(12px + env(safe-area-inset-top)) var(--wb-triage-right) 0 var(--wb-triage-left);
   }
   .wb-triage-back {
+    position: relative;
     display: inline-flex;
     align-self: flex-start;
-    min-height: 44px;
+    min-height: var(--ctl-h);
     align-items: center;
     gap: 4px;
-    margin: -8px 0 12px -4px;
+    margin: 0 0 12px -4px;
     color: var(--t-secondary);
     font-size: var(--fs-meta);
     text-decoration: none;
+  }
+  .wb-triage-back::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--ctl-h) - var(--hit-min)) / 2) -4px;
   }
   .wb-triage-original { display: none; }
   .wb-triage-quote summary { min-height: 44px; padding-block: 12px; }

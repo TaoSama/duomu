@@ -8,7 +8,7 @@
 .gh-set input[name="repo"] { min-width: 0; }
 .gh-empty .empty-big .ei { position: relative; }
 .gh-empty .empty-big .ei .src-logo { position: static; }
-.gh-sync .btn { height: 28px; padding-inline: 5px; }
+.gh-sync .btn { height: var(--chip-compact-h); padding-inline: 5px; }
 .gh-why span:last-child, .gh-meta .mono, .gh-tl-body { overflow-wrap: anywhere; }
 .gh-ava > b { font-size: var(--fs-meta); font-weight: var(--fw-strong); color: var(--t-secondary); }
 .gh-kind { flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: calc(5px * var(--round)); font-size: var(--fs-tiny); font-weight: var(--fw-medium); white-space: nowrap; background: var(--bg-3); color: var(--t-secondary); }
@@ -81,7 +81,7 @@
 .gh-set-row { display: flex; align-items: center; gap: 10px; font-size: var(--fs-meta); }
 .gh-set-row .btn { margin-left: auto; }
 .gh-chips { display: flex; gap: 6px; flex-wrap: wrap; }
-.gh-chip { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--bg-3); font: var(--fs-small) var(--mono); }
+.gh-chip { display: inline-flex; align-items: center; gap: 4px; height: var(--chip-compact-h); padding: 0 10px; border: 0; border-radius: 999px; background: var(--bg-3); font: var(--fs-small) var(--mono); }
 .gh-chip svg { width: 12px; height: 12px; color: var(--t-icon); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .conv-stage.gh-stage { padding: 12px 14px 16px; }

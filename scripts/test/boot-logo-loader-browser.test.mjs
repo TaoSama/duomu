@@ -229,7 +229,7 @@ test("retrying recovery keeps Duomu Logo, enforces desktop/mobile button heights
   for (const cfg of [
     { name: "desktop-default", width: 1440, height: 900, mobile: false, skin: "default", theme: "light", lang: "zh", expectedBtn: [34, 34] },
     { name: "desktop-linear-dark", width: 1440, height: 900, mobile: false, skin: "linear", theme: "dark", lang: "en", expectedBtn: [32, 32] },
-    { name: "mobile-kami", width: 390, height: 844, mobile: true, skin: "kami", theme: "light", lang: "zh", expectedBtn: [44, 48] },
+    { name: "mobile-kami", width: 390, height: 844, mobile: true, skin: "kami", theme: "light", lang: "zh", expectedBtn: [32, 34], expectHitH: 44 },
   ]) {
     let holdFirstSession = true;
     let failSession = true;
@@ -268,6 +268,12 @@ test("retrying recovery keeps Duomu Logo, enforces desktop/mobile button heights
         titleVisible: !title.classList.contains("visually-hidden") && title.getBoundingClientRect().height > 0,
         detailVisible: !detail.hidden && detail.textContent.length > 0,
         retryHeight: Math.round(retry.getBoundingClientRect().height),
+        retryHitHeight: (() => {
+          const r = retry.getBoundingClientRect();
+          const af = getComputedStyle(retry, "::after");
+          const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+          return Math.round(Math.max(r.height, ah));
+        })(),
       };
     });
     assert.equal(rec.state, "retrying", `${cfg.name}: enters retrying state`);
@@ -278,6 +284,9 @@ test("retrying recovery keeps Duomu Logo, enforces desktop/mobile button heights
     assert.equal(rec.titleVisible, true, `${cfg.name}: recovery title visible`);
     assert.equal(rec.detailVisible, true, `${cfg.name}: recovery detail visible`);
     assert.ok(rec.retryHeight >= cfg.expectedBtn[0] && rec.retryHeight <= cfg.expectedBtn[1], `${cfg.name}: retry button height ${rec.retryHeight}px in [${cfg.expectedBtn[0]}, ${cfg.expectedBtn[1]}]`);
+    if (cfg.expectHitH) {
+      assert.ok(rec.retryHitHeight >= cfg.expectHitH, `${cfg.name}: retry button touch hit height ${rec.retryHitHeight}px >= ${cfg.expectHitH}`);
+    }
 
     failSession = false;
     await page.locator("#boot-retry").click();
