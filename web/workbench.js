@@ -702,6 +702,7 @@
       const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open],[data-wb-fit],[data-wb-full],[data-wb-frame-help]");
       if (!t || (t.hasAttribute("data-wb-exit") && (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey))) return;
       e.preventDefault();
+      if (t.getAttribute("aria-disabled") === "true") return;
       if (t.dataset.wbLink) openLink(LINKS[t.dataset.wbLink]);
       else if (t.hasAttribute("data-wb-exit")) app.exit();
       else if (t.dataset.wbEdit) editor.editModule(mod(t.dataset.wbEdit));
