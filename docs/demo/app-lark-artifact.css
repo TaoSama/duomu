@@ -354,8 +354,8 @@
   .lk-perm-card .btn, .lk-perm-foot .btn { min-height: 44px; }
   /* The quote bar and its toast sit above the app button, as they sit above
      the reader's send-to row for files. */
-  #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .qbar:not(.chat-quote-bar),
-  #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .toasts:has(.for-file) { bottom: calc(var(--qt-row-clear) + var(--lk-actions-h)); }
+  #app.has-file.has-lark-file.has-qt-row ~ .qbar:not(.chat-quote-bar),
+  #app.has-file.has-lark-file.has-qt-row ~ .toasts:has(.for-file) { bottom: calc(var(--qt-row-clear) + var(--lk-actions-h)); }
   /* Styled sheets keep Feishu's own row heights, drawn at the reduced
      scale Feishu uses for sheets on phones. */
   .lk-sheet-styled .lk-grid { zoom: .75; }

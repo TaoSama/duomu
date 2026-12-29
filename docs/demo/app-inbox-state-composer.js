@@ -395,5 +395,6 @@ duomuApp.register(function* (shared) {
     const opened = inboxOpen() && !!(showGitHubInbox() ? githubInbox.current() : inboxCur);
     (0, shared.$)("#v-auto")?.classList.toggle("inbox-detail-open", !workbenchInbox() && opened);
     (0, shared.$)("#v-wb")?.classList.toggle("inbox-detail-open", workbenchInbox() && opened);
+    document.body.classList.toggle("conv-detail-open", opened);
   }
 });

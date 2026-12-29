@@ -175,9 +175,9 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
 
   // #5 foldable 761-1000px #update-bar + dual-banner stagger + header margin reservation above .crew-strip.
   const foldableBlock = devCSS.slice(devCSS.indexOf("@media (min-width: 761px) and (max-width: 1000px)"));
-  assert.match(foldableBlock, /body:has\(#v-duomu:not\(\[hidden\]\)\)\s+#update-bar\s*\{[^}]*var\(--duomu-head-h,\s*64px\)\s*\+\s*8px/);
-  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#v-duomu:not\(\[hidden\]\)\)\s*>\s*\.decided\s*\{[^}]*var\(--update-bar-h,\s*48px\)\s*\+\s*16px/);
-  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+#v-duomu:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*16px\)/);
+  assert.match(foldableBlock, /body\.view-duomu\s*>\s*#update-bar\s*\{[^}]*var\(--duomu-head-h,\s*64px\)\s*\+\s*8px/);
+  assert.match(decCSS, /body\.has-update\.view-duomu\s+\.main\s*>\s*\.decided\s*\{[^}]*var\(--update-bar-h,\s*48px\)\s*\+\s*16px/);
+  assert.match(decCSS, /body\.has-update\s+#v-duomu\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*16px\)/);
   // The decided banner floats (position: absolute): showing/hiding it must
   // never reserve .d-head flow space and shift the conversation.
   assert.doesNotMatch(decCSS, /#decided:not\(\[hidden\]\)[^]*?\.d-head\s*\{[^}]*--decided-h/);
@@ -322,6 +322,7 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
         const ub = document.createElement("button");
         ub.id = "update-bar"; ub.type = "button"; ub.textContent = "A new version of Duomu is available. Click to reload";
         document.body.append(ub);
+        document.body.classList.add("has-update");
       });
       await settle();
       const rUb = await checkBanners();
@@ -334,7 +335,7 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
       await settle();
       const rBoth = await checkBanners();
       assert.ok(rBoth.ubGap >= 6 && rBoth.dcUbGap >= 6 && rBoth.crewGap >= 4 && rBoth.allCrewLinksHit, `${w}x${h} dual: ${JSON.stringify(rBoth)}`);
-      await page.evaluate(() => document.querySelector("#update-bar")?.remove());
+      await page.evaluate(() => { document.querySelector("#update-bar")?.remove(); document.body.classList.remove("has-update"); });
       await settle();
       const rDc = await checkBanners();
       assert.ok(rDc.dcHeadGap >= 6 && rDc.crewGap >= 4 && rDc.allCrewLinksHit, `${w}x${h} decided-only: ${JSON.stringify(rDc)}`);

@@ -496,6 +496,7 @@ duomuApp.register(function* (shared) {
     const saved = quickSaved
       || (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
       || (next === "collie" || next === "auto" || next === "devices" || next === "settings" || next === "changelog" || next === "file" ? shared.scrollByRoute?.get(nextKey) : null);
+    document.body.classList.toggle("view-duomu", next === "collie");
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
     document.body.classList.toggle("workbench-active", next === "wb");

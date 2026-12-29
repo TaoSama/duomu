@@ -22,30 +22,24 @@
 .decided button:hover { color: var(--fg); }
 @media (pointer: coarse) { .decided button { min-width: 44px; min-height: 44px; margin: -8px -4px -8px 0; } }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  body:has(> #update-bar:not([hidden])) .decided {
+  body.has-update .decided {
     top: calc(env(safe-area-inset-top) + 64px + var(--update-bar-h, 48px) + 8px);
   }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
        (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .main:has(> #v-duomu:not([hidden])) > .decided {
+  body.view-duomu .main > .decided {
     top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 64px) + 8px);
   }
-  .main:has(> #v-duomu:not([hidden]) > .d-head .hdr-slots:not([hidden])) > .decided {
-    top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 114px) + 8px);
-  }
-  body:has(> #update-bar:not([hidden])) .main:has(> #v-duomu:not([hidden])) > .decided {
+  body.has-update.view-duomu .main > .decided {
     top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 64px) + var(--update-bar-h, 48px) + 16px);
-  }
-  body:has(> #update-bar:not([hidden])) .main:has(> #v-duomu:not([hidden]) > .d-head .hdr-slots:not([hidden])) > .decided {
-    top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 114px) + var(--update-bar-h, 48px) + 16px);
   }
 }
 /* The decided banner floats above the chat (position: absolute on .decided):
    showing or hiding it must never change .d-head layout and shift content. */
 @media (max-width: 760px) and (min-height: 501px),
        (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  body:has(> #update-bar:not([hidden])) #v-duomu:not([hidden]) > .d-head {
+  body.has-update #v-duomu > .d-head {
     margin-bottom: calc(var(--update-bar-h, 48px) + 16px);
   }
 }
