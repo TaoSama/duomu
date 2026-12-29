@@ -103,6 +103,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # A cache of its own, saved with the compiled packages. The shared one
+          # is saved by the first job to finish, which compiles nothing.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/go.yml
       - name: Build, vet, and test the gate scripts
         shell: bash
         env:
@@ -189,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -199,6 +204,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # Two suites compile the hub: take what the build job saved.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/go.yml
       - uses: ./.github/actions/setup-browser
       - name: Test browser shard ${{ matrix.shard }}
         shell: bash
@@ -207,7 +216,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/check.py --base "$CHECK_BASE" --component browser \
-            --shard-index ${{ matrix.shard }} --shard-count 5
+            --shard-index ${{ matrix.shard }} --shard-count 6
 
   verify:
     needs: [plan, build, internal-duomu, other-go-packages, frontend, browser]
