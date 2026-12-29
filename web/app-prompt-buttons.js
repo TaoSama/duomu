@@ -11,6 +11,7 @@ duomuApp.register(function* (shared) {
     get applyPromptButtonsConfig() { return applyRemoteConfig; },
     get subscribePromptButtons() { return subscribeConfig; },
     get promptButtonsRevSeen() { return revSeen; },
+    get flushHeldPromptButtons() { return flushHeldSync; },
     get openPromptButtonFinder() { return openFinder; },
   };
 
@@ -28,6 +29,8 @@ duomuApp.register(function* (shared) {
   let appliedRev = -1;
   let requestSeq = 0;
   let configInFlight = null;
+  let inFlightAuth = -1;
+  let wantedRev = 0; // newest revision heard of while a request is under way
   let lastConfigError = "";
   let pendingRefresh = false;
   const subscribers = new Set();
@@ -361,7 +364,6 @@ duomuApp.register(function* (shared) {
     cbox?.querySelectorAll(".pb-drop-over").forEach((z) => z.classList.remove("pb-drop-over"));
     unwrapTempSideWrap(cbox);
     composerDrag = null;
-    flushHeldSync();
   }
 
   function showComposerDropZones(cbox, sourceDock) {
@@ -603,19 +605,26 @@ duomuApp.register(function* (shared) {
       .finally(() => {
         if (configInFlight === req) {
           configInFlight = null;
-          if (pendingRefresh) {
+          const behind = wantedRev > Math.max(appliedRev, 0);
+          wantedRev = 0;
+          if (pendingRefresh || behind) {
             pendingRefresh = false;
             void refreshConfig(true).catch(() => {});
           }
         }
       });
     configInFlight = req;
+    inFlightAuth = auth;
     return req;
   }
 
   function revSeen(rev) {
     const next = Number(rev) || 0;
     const auth = shared.signOutVersion ?? 0;
+    if (configInFlight && inFlightAuth === auth) {
+      wantedRev = Math.max(wantedRev, next); // its answer may already be this one
+      return;
+    }
     if (loadedAuth !== auth || appliedRev < 0 || next > appliedRev) {
       void refreshConfig(true).catch(() => {});
     }
@@ -679,40 +688,20 @@ duomuApp.register(function* (shared) {
   }
 
   // Replacing a button between its press and its click loses the click, so bars
-  // stay as they are until the press or drag on one of their buttons ends.
-  const PRESSABLE = "[data-prompt-button], [data-pb-overflow-finder], .conv-quick-row button";
-  const TOUCH_CLICK_MS = 300; // a touch click is its own event, shortly after pointerup
-  let pressed = false;
-  let pressTimer = 0;
+  // stay as they are until the press or drag on one of their buttons is over.
   let heldSync = null;
   function holdSync(configChanged) {
-    if (!pressed && !composerDrag) return false;
+    if (!shared.pressedPromptButton?.()) return false;
     heldSync = { configChanged: configChanged || !!heldSync?.configChanged };
     return true;
   }
   function flushHeldSync() {
-    if (!heldSync || pressed || composerDrag) return;
+    clearComposerDropZones();
+    if (!heldSync) return;
     const { configChanged } = heldSync;
     heldSync = null;
     sync(configChanged);
   }
-  function beginPress(event) {
-    if (!event.target.closest?.(PRESSABLE)) return;
-    clearTimeout(pressTimer);
-    pressed = true;
-  }
-  function endPress(delay = 0) {
-    if (!pressed) return;
-    clearTimeout(pressTimer);
-    pressTimer = setTimeout(() => { pressed = false; flushHeldSync(); }, delay);
-  }
-  document.addEventListener("pointerdown", beginPress, true);
-  document.addEventListener("pointerup", (event) => endPress(event.pointerType === "mouse" ? 0 : TOUCH_CLICK_MS), true);
-  document.addEventListener("pointercancel", () => endPress(), true);
-  document.addEventListener("click", () => endPress(), true);
-  document.addEventListener("keydown", (event) => { if (event.key === " ") beginPress(event); }, true);
-  document.addEventListener("keyup", (event) => { if (event.key === " ") endPress(); }, true);
-  window.addEventListener?.("blur", () => endPress());
 
   // Redraws part of scope, then puts focus back where the reader had it: on the
   // same field, or on the button that took the focused one's place.

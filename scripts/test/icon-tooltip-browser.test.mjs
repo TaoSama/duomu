@@ -40,9 +40,11 @@ async function installFixture(context) {
   });
   const fetchDemo = window.fetch.bind(window);
   window.fetch = async (input, init) => {
-    const res = await fetchDemo(input, init);
     const path = new URL(input, location.href).pathname;
+    if (path === "/api/prompt-buttons") window.buttonConfigLoads = (window.buttonConfigLoads || 0) + 1;
+    const res = await fetchDemo(input, init);
     if (path === "/api/prompt-buttons") {
+      await window.buttonConfigGate;
       const json = res.json.bind(res);
       res.json = async () => {
         const cfg = await json();
@@ -60,11 +62,11 @@ async function installFixture(context) {
   };
   let appliedRevision = 0;
   addEventListener("buttonsapplied", (ev) => { appliedRevision = ev.detail; });
-  window.saveButtonsElsewhere = async (body) => {
+  window.saveButtonsElsewhere = async (body, notify = (send) => send()) => {
     await fetchDemo("/api/prompt-buttons", { method: "POST", body: JSON.stringify(body) });
     const { revision } = await (await fetchDemo("/api/prompt-buttons")).json();
     const snapshot = await (await fetchDemo("/api/super")).json();
-    streams.find((s) => s.path === "/api/events" && s.readyState === 1).emit("super", snapshot);
+    notify(() => streams.find((s) => s.path === "/api/events" && s.readyState === 1).emit("super", snapshot));
     while (appliedRevision < revision) {
       await new Promise((resolve) => addEventListener("buttonsapplied", resolve, { once: true }));
     }
@@ -923,6 +925,113 @@ for (const touch of [false, true]) {
     assert.deepEqual(errors, []);
   });
 }
+
+const pauseSummary = (page) => saveElsewhere(page, { action: "toggle", id: "summary", enabled: false });
+async function openDock(t) {
+  const { page, errors } = await openPage(t);
+  const plan = dockButton(page, "plan"), summary = dockButton(page, "summary");
+  await plan.waitFor();
+  await saveElsewhere(page, { action: "set_prefs" });
+  const at = await centerOf(plan);
+  await page.mouse.move(at.x, at.y);
+  return { page, errors, summary };
+}
+// A drag as the page sees one; the browser's own may end without a pointercancel.
+const dragPlan = (page, type) => page.evaluate((type) => {
+  const button = document.querySelector('#super-composer [data-prompt-button="plan"]');
+  button.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+}, type);
+const dropZones = (page) => page.locator("#super-composer .pb-drop-zone").count();
+
+for (const [away, leave] of [
+  ["in the background", () => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }],
+  ["without focus", () => window.dispatchEvent(new Event("blur"))],
+]) {
+  test(`a page put ${away} during a press or a drag draws the config that arrived`, async (t) => {
+    const { page, errors, summary } = await openDock(t);
+    await page.mouse.down();
+    await pauseSummary(page);
+    assert.equal(await summary.count(), 1, "held by the press");
+    await page.evaluate(leave);
+    await summary.waitFor({ state: "detached" });
+
+    await page.evaluate(() => { delete document.hidden; });
+    await dragPlan(page, "dragstart");
+    assert.ok(await dropZones(page) > 0);
+    await saveElsewhere(page, { action: "toggle", id: "summary", enabled: true });
+    assert.equal(await summary.count(), 0, "held by the drag");
+    await page.evaluate(leave);
+    await summary.waitFor();
+    assert.equal(await dropZones(page), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("a right button press on a prompt button holds nothing", async (t) => {
+  const { page, errors, summary } = await openDock(t);
+  await page.mouse.down({ button: "right" }); // a native menu takes the release
+  await pauseSummary(page);
+  assert.equal(await summary.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("a press whose release never reaches the page ends by itself", async (t) => {
+  const { page, errors, summary } = await openDock(t);
+  await page.mouse.down();
+  await pauseSummary(page);
+  assert.equal(await summary.count(), 1, "held by the press");
+  await summary.waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("a drag that ends without a pointercancel draws the config that arrived", async (t) => {
+  const { page, errors, summary } = await openDock(t);
+  await page.mouse.down();
+  await dragPlan(page, "dragstart");
+  await pauseSummary(page);
+  assert.equal(await summary.count(), 1, "held by the drag");
+  await dragPlan(page, "dragend");
+  await summary.waitFor({ state: "detached" });
+  assert.equal(await dropZones(page), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("dragging a prompt button to another dock survives a config that arrives meanwhile", async (t) => {
+  const { page, errors, summary } = await openDock(t);
+  const at = await centerOf(dockButton(page, "plan"));
+  await page.mouse.down();
+  await page.mouse.move(at.x + 5, at.y + 5, { steps: 3 });
+  const zone = page.locator("#super-composer .pb-drop-zone.pb-drop-tools");
+  await zone.waitFor();
+  await pauseSummary(page);
+  assert.equal(await summary.count(), 1, "held by the drag");
+  const to = await centerOf(zone);
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+  await page.locator('#super-composer .prompt-buttons-tools [data-prompt-button="plan"]').waitFor();
+  await summary.waitFor({ state: "detached" });
+  assert.equal(await dropZones(page), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("snapshots of one revision ask for the prompt button config once", async (t) => {
+  const { page, errors } = await openPage(t);
+  await dockButton(page, "plan").waitFor();
+  await saveElsewhere(page, { action: "set_prefs" });
+  const loads = await page.evaluate(async () => {
+    const before = window.buttonConfigLoads;
+    let answer;
+    window.buttonConfigGate = new Promise((resolve) => { answer = resolve; });
+    // The second snapshot comes while the first one's request is under way.
+    await window.saveButtonsElsewhere({ action: "set_prefs" }, (send) => { send(); send(); answer(); });
+    return window.buttonConfigLoads - before;
+  });
+  assert.equal(loads, 1);
+  assert.deepEqual(errors, []);
+});
 
 test("a config change keeps the focus on the same button or field", async (t) => {
   const { page, errors } = await openPage(t);

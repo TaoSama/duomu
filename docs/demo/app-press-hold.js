@@ -1,37 +1,50 @@
-// A press on a conversation holds its redraws until the press is over.
+// A press on a conversation holds its redraws until the press is over. So does
+// a press on a prompt button, or dragging one, for the bars those buttons are in.
 //
 // A press is only a click if the button is still there when the finger lifts.
 // What arrives meanwhile is drawn right after the click, or as soon as the
 // press turns into a scroll or a drag, and in any case after HOLD_MAX_MS.
 duomuApp.register(function* (shared) {
   "use strict";
+  // Set before the yield: other modules may ask as soon as they start.
+  let press = null, timer = 0;
   yield {
     get pressedOn() { return pressedOn; },
+    get pressedPromptButton() { return pressedPromptButton; },
   };
 
   const THREADS = "#super-thread, #run-thread, #x-thread, #thread";
+  const PROMPT_BUTTONS = "[data-prompt-button], [data-pb-overflow-finder], .conv-quick-row button";
   const HOLD_MAX_MS = 1000;
   const CLICK_WAIT_MS = 100; // a touch sends its click a little after the lift
   const SLOP_PX = 10;
-  let press = null, timer = 0;
 
   const pressedOn = (thread) => !!press && press.thread === thread;
 
+  function pressedPromptButton() { return !!press?.promptButton; }
+
   function begin(event, id) {
-    const thread = event.target.closest?.(THREADS);
-    if (!thread) { release(); return; }
-    const before = press?.thread;
-    press = { thread, id, x: event.clientX, y: event.clientY };
+    const thread = event.target.closest?.(THREADS) || null;
+    const promptButton = !!event.target.closest?.(PROMPT_BUTTONS);
+    if (!thread && !promptButton) { release(); return; }
+    const before = press;
+    press = { thread, promptButton, id, x: event.clientX, y: event.clientY };
     clearTimeout(timer);
-    timer = setTimeout(release, HOLD_MAX_MS);
-    if (before && before !== thread) shared.flushHeldDraw(before);
+    // The browser sends no pointer events during a drag, and says when it ends.
+    if (id !== "drag") timer = setTimeout(release, HOLD_MAX_MS);
+    if (before) flush(before);
+  }
+  // Draws what a press held, unless the press under way holds it too.
+  function flush({ thread, promptButton }) {
+    if (thread && !pressedOn(thread)) shared.flushHeldDraw(thread);
+    if (promptButton && !pressedPromptButton()) shared.flushHeldPromptButtons?.();
   }
   function release() {
     if (!press) return;
-    const { thread } = press;
+    const over = press;
     press = null;
     clearTimeout(timer);
-    shared.flushHeldDraw(thread);
+    flush(over);
   }
   function lifted(wait) {
     clearTimeout(timer);
@@ -44,20 +57,23 @@ duomuApp.register(function* (shared) {
     else if (e.button === 0) begin(e, e.pointerId);
   });
   on("pointermove", (e) => {
-    if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP_PX) release();
+    if (press?.id === "drag") release(); // pointer events again: the drag is over
+    else if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP_PX) release();
   });
   on("pointerup", (e) => { if (press?.id === e.pointerId) lifted(e.pointerType === "mouse" ? 0 : CLICK_WAIT_MS); });
   on("pointercancel", (e) => { if (press?.id === e.pointerId) release(); });
   // Space presses a button like a finger does: the click comes with the lift.
   on("keydown", (e) => { if (e.key === " " && !e.repeat && e.target.closest?.("button, summary")) begin(e, "key"); });
   on("keyup", () => { if (press?.id === "key") lifted(0); });
+  on("dragstart", (e) => { if (e.target.closest?.('[data-prompt-button][draggable="true"]')) begin(e, "drag"); });
+  for (const type of ["drop", "dragend"]) on(type, () => { if (press?.id === "drag") lifted(0); });
   // What the click itself draws is shown at once, what was held right after.
   on("click", () => {
     if (!press) return;
-    const { thread } = press;
+    const over = press;
     press = null;
     clearTimeout(timer);
-    setTimeout(() => shared.flushHeldDraw(thread));
+    setTimeout(() => flush(over));
   });
   for (const type of ["wheel", "blur", "hashchange", "popstate"]) on(type, (e) => { if (type !== "blur" || e.target === window) release(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
