@@ -1409,10 +1409,337 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
     assert.equal(apiCheck.hasDismissDialog, true, "duomuSheetGuard exports dismissDialog");
     assert.match(apiCheck.keepsEdits, /#feedback-dialog/, "sheetKeepsEdits includes #feedback-dialog");
     assert.match(apiCheck.keepsEdits, /\.aside-sheet/, "sheetKeepsEdits includes .aside-sheet");
-    assert.match(apiCheck.keepsEdits, /\.mt-sheet/, "sheetKeepsEdits includes .mt-sheet");
+    assert.match(apiCheck.keepsEdits, /\.global-search/, "sheetKeepsEdits includes .global-search");
+    assert.doesNotMatch(apiCheck.keepsEdits, /#ask\b/, "sheetKeepsEdits must NOT include #ask");
     assert.equal(apiCheck.matchesFeedback, true);
     assert.equal(apiCheck.closed, true, "dismissDialog returns true when closed");
     assert.equal(apiCheck.stillOpen, false, "dismissDialog closes the open dialog");
     assert.equal(apiCheck.canceled, true, "dismissDialog dispatches cancel event");
+  }
+});
+
+test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real draft proof & universal redraw sweep", async (t) => {
+  const swipeDialogDown = async (page, cdp, selector) => {
+    const box = await page.locator(selector).boundingBox();
+    assert.ok(box && box.height > 20, `missing bounding box for ${selector}`);
+    await touchSwipe(page, cdp, {
+      x: box.x + box.width / 2,
+      fromY: box.y + Math.min(20, box.height / 4),
+      toY: Math.min(838, box.y + 230),
+      steps: 10,
+      pause: 14,
+    });
+  };
+  const waitSettle = (page, selector) =>
+    page.waitForFunction((sel) => !document.querySelector(sel)?.classList.contains("sheet-pulling"), selector, { timeout: 3000 });
+
+  // 1. R4 P1-1: Real Lark Bot Wizard (#/auto/hooks/ext/lark-bot -> 新增机器人):
+  //    - untouched closes
+  //    - typed -> blur -> real parent redraw replacing <dialog> -> swipe springs back & keeps text
+  //    - switch login method (replaces <dialog> & hides signup_name) -> swipe springs back
+  //    - switch back to create -> still keeps text & springs back -> clear to "" -> closes
+  //    - untouched switch method & switch back -> closes
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/auto/hooks/ext/lark-bot");
+    const addBotBtn = page.locator("[data-bot-add]").first();
+    await addBotBtn.waitFor({ state: "visible" });
+
+    // 1a. Untouched wizard closes on swipe-down
+    await addBotBtn.tap();
+    await page.locator("dialog.lark-bot-wizard[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+    await swipeDialogDown(page, cdp, "dialog.lark-bot-wizard[open]");
+    await page.waitForFunction(() => !document.querySelector("dialog.lark-bot-wizard[open]"), null, { timeout: 3000 });
+
+    // 1b. Typed -> blur -> real background redraw (replaces dialog DOM node!) -> swipe springs back & preserves text
+    await addBotBtn.tap();
+    await page.locator("dialog.lark-bot-wizard[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+    const nameInput = page.locator('dialog.lark-bot-wizard input[name="signup_name"]');
+    await nameInput.waitFor({ state: "visible" });
+    await nameInput.fill("MyLarkBot");
+    await nameInput.evaluate((el) => el.blur());
+    // Tag old dialog node and trigger a real parent innerHTML redraw (same path as 7s background poll)
+    await page.evaluate(() => {
+      const oldDlg = document.querySelector("dialog.lark-bot-wizard[open]");
+      if (oldDlg) oldDlg.dataset.r4Old = "1";
+      const body = document.getElementById("auto-body");
+      if (body) body._sig = "";
+      window.dispatchEvent(new Event("duomu:lang"));
+    });
+    await page.waitForFunction(() => {
+      const d = document.querySelector("dialog.lark-bot-wizard[open]");
+      return Boolean(d && d.dataset.r4Old !== "1");
+    }, null, { timeout: 3000 });
+    assert.equal(await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').inputValue(), "MyLarkBot",
+      "wizard input value survives real parent redraw");
+    await swipeDialogDown(page, cdp, "dialog.lark-bot-wizard[open]");
+    await waitSettle(page, "dialog.lark-bot-wizard");
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector("dialog.lark-bot-wizard[open]"))), true,
+      "R4 P1-1: lark-bot-wizard after typing + parent redraw must spring back on swipe-down");
+    assert.equal(await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').inputValue(), "MyLarkBot");
+
+    // 1c. Switch login method (create -> manual replaces <dialog> & hides signup_name) -> MUST still spring back!
+    await page.evaluate(() => {
+      const d = document.querySelector("dialog.lark-bot-wizard[open]");
+      if (d) d.dataset.r4BeforeSwitch = "1";
+    });
+    await page.locator('dialog.lark-bot-wizard [data-bot-method="manual"]').tap();
+    await page.waitForFunction(() => {
+      const d = document.querySelector("dialog.lark-bot-wizard[open]");
+      return Boolean(d && d.dataset.r4BeforeSwitch !== "1" && d.querySelector('input[name="app_id"]'));
+    }, null, { timeout: 3000 });
+    await swipeDialogDown(page, cdp, "dialog.lark-bot-wizard[open]");
+    await waitSettle(page, "dialog.lark-bot-wizard");
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector("dialog.lark-bot-wizard[open]"))), true,
+      "R4 P1-1: lark-bot-wizard after typing + switching login method must spring back on swipe-down");
+
+    // 1d. Switch back to create -> signup_name still MyLarkBot -> springs back; clear back to "" -> closes cleanly!
+    await page.locator('dialog.lark-bot-wizard [data-bot-method="create"]').tap();
+    await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').waitFor({ state: "visible" });
+    assert.equal(await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').inputValue(), "MyLarkBot");
+    await swipeDialogDown(page, cdp, "dialog.lark-bot-wizard[open]");
+    await waitSettle(page, "dialog.lark-bot-wizard");
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector("dialog.lark-bot-wizard[open]"))), true,
+      "R4 P1-1: switching back to create still protects non-empty signup_name");
+
+    await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').fill("");
+    await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').evaluate((el) => el.blur());
+    await swipeDialogDown(page, cdp, "dialog.lark-bot-wizard[open]");
+    await page.waitForFunction(() => !document.querySelector("dialog.lark-bot-wizard[open]"), null, { timeout: 3000 });
+
+    // 1e. Untouched switch method -> switch back -> closes cleanly!
+    await addBotBtn.tap();
+    await page.locator("dialog.lark-bot-wizard[open]").waitFor({ state: "visible" });
+    await page.locator('dialog.lark-bot-wizard [data-bot-method="manual"]').tap();
+    await page.locator('dialog.lark-bot-wizard input[name="app_id"]').waitFor({ state: "visible" });
+    await page.locator('dialog.lark-bot-wizard [data-bot-method="create"]').tap();
+    await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').waitFor({ state: "visible" });
+    await swipeDialogDown(page, cdp, "dialog.lark-bot-wizard[open]");
+    await page.waitForFunction(() => !document.querySelector("dialog.lark-bot-wizard[open]"), null, { timeout: 3000 });
+  }
+
+  // 2. R4 P1-2: Real #ask with visible input (Workbench Settings -> 新建分组) & confirm-only #ask
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/wb/_/settings");
+    const newGroupBtn = page.locator("[data-wb-newgroup]").first();
+    await newGroupBtn.waitFor({ state: "visible" });
+
+    // Untouched #ask prompt closes
+    await newGroupBtn.tap();
+    await page.locator("#ask[open]").waitFor({ state: "visible" });
+    await page.locator("#ask-input").waitFor({ state: "visible" });
+    await page.waitForTimeout(140);
+    await swipeDialogDown(page, cdp, "#ask[open]");
+    await page.waitForFunction(() => !document.getElementById("ask").open, null, { timeout: 3000 });
+
+    // Edited #ask prompt springs back & keeps text; cleared closes!
+    await newGroupBtn.tap();
+    await page.locator("#ask[open]").waitFor({ state: "visible" });
+    await page.locator("#ask-input").fill("待办看板分组");
+    await swipeDialogDown(page, cdp, "#ask[open]");
+    await waitSettle(page, "#ask");
+    assert.equal(await page.evaluate(() => document.getElementById("ask")?.open), true,
+      "R4 P1-2: #ask with typed group name must spring back on swipe-down");
+    assert.equal(await page.locator("#ask-input").inputValue(), "待办看板分组");
+
+    await page.locator("#ask-input").fill("");
+    await swipeDialogDown(page, cdp, "#ask[open]");
+    await page.waitForFunction(() => !document.getElementById("ask").open, null, { timeout: 3000 });
+    await page.waitForTimeout(120);
+
+    // Confirm-only #ask (#ask-field hidden) still swipes closed cleanly
+    await page.evaluate(() => {
+      document.getElementById("ask-field").hidden = true;
+      document.getElementById("ask-input").value = "stale-hidden-value";
+      document.getElementById("ask-title").textContent = "确认操作？";
+      document.getElementById("ask").showModal();
+    });
+    await page.waitForTimeout(140);
+    await swipeDialogDown(page, cdp, "#ask[open]");
+    await page.waitForFunction(() => !document.getElementById("ask").open, null, { timeout: 3000 });
+  }
+
+  // 3. Dynamic proof gate: EVERY entry in duomuSheetGuard.sheetKeepsEdits MUST prove close -> reopen preserves typed draft!
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?clean#/collie");
+    const entries = await page.evaluate(() =>
+      String(globalThis.duomuSheetGuard?.sheetKeepsEdits || "")
+        .split(",").map((s) => s.trim()).filter(Boolean));
+    assert.ok(entries.length > 0, "sheetKeepsEdits must be non-empty");
+
+    const proofs = {
+      "#feedback-dialog": async () => {
+        const openFb = async () => {
+          await page.evaluate(() => { location.hash = "#/"; });
+          await page.locator("#foot-more").waitFor({ state: "visible" });
+          await page.locator("#foot-more").tap();
+          await page.locator("#feedback-side").waitFor({ state: "visible" });
+          await page.locator("#feedback-side").tap();
+          await page.locator("#feedback-dialog[open]").waitFor({ state: "visible" });
+        };
+        await openFb();
+        await page.locator("#feedback-description").fill("r4 feedback proof");
+        await swipeDialogDown(page, cdp, "#feedback-dialog[open]");
+        await page.waitForFunction(() => !document.getElementById("feedback-dialog").open, null, { timeout: 3000 });
+        await openFb();
+        assert.equal(await page.locator("#feedback-description").inputValue(), "r4 feedback proof",
+          "sheetKeepsEdits proof: #feedback-dialog preserves draft across swipe close & reopen");
+        await page.locator("#feedback-close").tap();
+        await page.waitForFunction(() => !document.getElementById("feedback-dialog").open, null, { timeout: 3000 });
+      },
+      ".aside-sheet": async () => {
+        await page.evaluate(() => { location.hash = "#/collie"; });
+        await page.locator("#super-thread .msg.assistant .chat-quote-body").last().waitFor({ state: "visible" });
+        // Select a text node inside the visible bottom assistant message's .chat-quote-body
+        await page.evaluate(() => {
+          const bodies = [...document.querySelectorAll("#super-thread .msg.assistant .chat-quote-body")];
+          const body = bodies.at(-1);
+          body.scrollIntoView({ block: "center" });
+          const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+          let textNode = null;
+          while ((textNode = walker.nextNode())) {
+            if (textNode.nodeValue && textNode.nodeValue.trim().length >= 3) break;
+          }
+          const range = document.createRange();
+          if (textNode) range.setStart(textNode, 0), range.setEnd(textNode, Math.min(textNode.nodeValue.length, 8));
+          else range.selectNodeContents(body);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          document.dispatchEvent(new Event("selectionchange"));
+        });
+        const asideBtn = page.locator("[data-aside]").first();
+        await asideBtn.waitFor({ state: "visible" });
+        await asideBtn.tap();
+        await page.locator("dialog.aside-sheet[open]").waitFor({ state: "visible" });
+        await page.locator("dialog.aside-sheet textarea").fill("r4 aside proof");
+        await swipeDialogDown(page, cdp, "dialog.aside-sheet[open]");
+        await page.waitForFunction(() => !document.querySelector("dialog.aside-sheet[open]"), null, { timeout: 3000 });
+        await page.waitForTimeout(120);
+        // Reopen via real conversation header [data-aside-resume] button
+        const resumeBtn = page.locator("#v-duomu [data-aside-resume]").first();
+        await resumeBtn.waitFor({ state: "visible" });
+        await resumeBtn.tap();
+        await page.locator("dialog.aside-sheet[open]").waitFor({ state: "visible" });
+        assert.equal(await page.locator("dialog.aside-sheet textarea").inputValue(), "r4 aside proof",
+          "sheetKeepsEdits proof: .aside-sheet preserves draft across swipe close & reopen");
+        await page.locator("dialog.aside-sheet [data-aside-close]").tap();
+        await page.waitForFunction(() => !document.querySelector("dialog.aside-sheet[open]"), null, { timeout: 3000 });
+      },
+      ".global-search": async () => {
+        await page.evaluate(() => { location.hash = "#/collie"; });
+        await page.locator("#v-duomu:not([hidden])").waitFor({ state: "visible" });
+        const openSearch = async () => {
+          const btn = page.locator('#v-duomu [aria-controls="super-search"], #super-search-btn').first();
+          if (await btn.isVisible().catch(() => false)) await btn.tap();
+          else await page.keyboard.press("Control+k");
+          await page.locator("#super-search[open]").waitFor({ state: "visible" });
+        };
+        await openSearch();
+        await page.locator("#super-search-input").fill("r4 search proof");
+        // Drag down from the results area at scrollTop=0 (top of #super-search is occupied by the search input)
+        await swipeDialogDown(page, cdp, "#super-search[open] .search-results");
+        await page.waitForFunction(() => !document.getElementById("super-search").open, null, { timeout: 3000 });
+        await page.waitForTimeout(120);
+        await openSearch();
+        assert.equal(await page.locator("#super-search-input").inputValue(), "r4 search proof",
+          "sheetKeepsEdits proof: .global-search preserves query across swipe close & reopen");
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(() => !document.getElementById("super-search").open, null, { timeout: 3000 });
+      },
+    };
+
+    for (const sel of entries) {
+      assert.ok(Object.hasOwn(proofs, sel),
+        `sheetKeepsEdits entry "${sel}" has no real close-and-reopen draft proof — prove it or remove it!`);
+      await proofs[sel]();
+    }
+  }
+
+  // 4. Universal gate: EVERY input-bearing <dialog class="sheet"> outside sheetKeepsEdits must stay open on swipe
+  //    after typing + parent DOM redraw replacing the <dialog> node, and close cleanly once reverted!
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?clean#/collie");
+    // Ensure #ask prompt field is unhidden so #ask is included in the universal input-bearing sweep!
+    const inputDialogs = await page.evaluate(() => {
+      const askField = document.getElementById("ask-field");
+      if (askField) askField.hidden = false;
+      const keeps = globalThis.duomuSheetGuard?.sheetKeepsEdits || "";
+      const out = [];
+      for (const dlg of document.querySelectorAll("dialog.sheet[id]")) {
+        if (keeps && dlg.matches(keeps)) continue;
+        const field = [...dlg.querySelectorAll('input:not([type="hidden"]):not([type="search"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([role="combobox"]), textarea')]
+          .find((f) => !f.disabled && !f.readOnly && !f.closest("[hidden]"));
+        if (!field) continue;
+        out.push({ id: dlg.id, fieldType: field.type || field.tagName.toLowerCase() });
+      }
+      return out;
+    });
+    assert.ok(inputDialogs.length >= 5, `expected >= 5 mounted input-bearing dialog.sheet elements, got ${inputDialogs.length}: ${inputDialogs.map((d) => d.id).join(", ")}`);
+
+    for (const { id, fieldType } of inputDialogs) {
+      const sentinel = fieldType === "datetime-local" ? "2026-12-31T16:45"
+        : fieldType === "url" ? "https://redraw-guard.example.com"
+        : fieldType === "number" ? "42"
+        : "r4-redraw-guard";
+      const origVal = await page.evaluate((dlgId) => {
+        const dlg = document.getElementById(dlgId);
+        dlg.hidden = false;
+        if (dlgId === "ask") document.getElementById("ask-field").hidden = false;
+        if (!dlg.open) dlg.showModal();
+        const field = [...dlg.querySelectorAll('input:not([type="hidden"]):not([type="search"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([role="combobox"]), textarea')]
+          .find((f) => !f.disabled && !f.readOnly && !f.closest("[hidden]"));
+        field.dataset.r4SweepTarget = "1";
+        return field.value;
+      }, id);
+      await page.waitForTimeout(120);
+
+      // Type/fill into the field
+      await page.locator(`#${id} [data-r4-sweep-target="1"]`).fill(sentinel);
+
+      // Simulate parent redraw replacing the <dialog> DOM node while open and calling showModal()!
+      await page.evaluate(({ dlgId, val }) => {
+        const oldDlg = document.getElementById(dlgId);
+        const clone = oldDlg.cloneNode(true);
+        clone.removeAttribute("open");
+        const cloneField = clone.querySelector('[data-r4-sweep-target="1"]');
+        if (cloneField) cloneField.value = val;
+        oldDlg._r4BackupParent = oldDlg.parentNode;
+        oldDlg.replaceWith(clone);
+        window.__r4OrigDlg = oldDlg;
+        clone.showModal();
+      }, { dlgId: id, val: sentinel });
+      await page.waitForTimeout(120);
+
+      // Swipe down -> MUST spring back and preserve typed text!
+      await swipeDialogDown(page, cdp, `#${id}[open]`);
+      await waitSettle(page, `#${id}`);
+      const afterSwipe = await page.evaluate((dlgId) => {
+        const d = document.getElementById(dlgId);
+        const f = d?.querySelector('[data-r4-sweep-target="1"]');
+        return { open: Boolean(d?.open), val: f?.value ?? "" };
+      }, id);
+      assert.equal(afterSwipe.open, true, `universal redraw sweep: #${id} must spring back after edit + DOM replacement`);
+      assert.equal(afterSwipe.val, sentinel, `universal redraw sweep: #${id} must keep typed value after spring-back`);
+
+      // Revert value -> swipe down MUST close cleanly!
+      await page.locator(`#${id} [data-r4-sweep-target="1"]`).fill(origVal);
+      await swipeDialogDown(page, cdp, `#${id}[open]`);
+      await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 });
+
+      // Restore original DOM node
+      await page.evaluate((dlgId) => {
+        const clone = document.getElementById(dlgId);
+        const orig = window.__r4OrigDlg;
+        if (clone && orig) {
+          orig.removeAttribute("open");
+          orig.querySelector('[data-r4-sweep-target="1"]')?.removeAttribute("data-r4-sweep-target");
+          clone.replaceWith(orig);
+        }
+        window.__r4OrigDlg = null;
+      }, id);
+      await page.waitForTimeout(150);
+    }
   }
 });
