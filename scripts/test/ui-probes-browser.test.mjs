@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { PROBES, SCREENS, launch, openApp, visit } from "./ui-invariants/crawl.mjs";
+import { KNOWN_ISSUES } from "./ui-invariants/known-issues.mjs";
 import { inspect, judge } from "./ui-invariants/pages.mjs";
 
 const PROSE = "订单接口的分页测试偶尔会挂，帮我查一下原因，顺便把发布说明写了。";
@@ -105,12 +106,13 @@ test("found: a page only logs its error", async (t) => {
 });
 
 test("an exemption covers one element on one page and expires with its defect", () => {
-  const known = [{ screen: "phone", rule: "blank", el: "#v-a", where: "#/a" }];
+  const known = [{ screen: "phone", rule: "blank", el: "#v-a", where: ["#/a"], fix: "fix/a" }];
   const defect = { rule: "blank", el: "#v-a", detail: "", where: "#/a" };
   judge("phone", [defect], "pages", known);
   assert.throws(() => judge("phone", [defect, { ...defect, where: "#/b" }], "pages", known), /on #\/b/);
   assert.throws(() => judge("phone", [], "pages", known), /delete these lines/);
   judge("desktop", [], "pages", known);
+  for (const k of KNOWN_ISSUES) assert.ok(k.where?.length && k.fix, `${k.el} names its pages and the branch that repairs it`);
 });
 
 test("a browser that cannot start fails at once and leaves nothing running", async () => {

@@ -12,6 +12,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 version=$(cat "$repo/scripts/test/playwright-version")
 module=$dir/npm/node_modules/playwright
 export PLAYWRIGHT_BROWSERS_PATH=$dir/browsers
+cjk_font=fonts-noto-cjk
 attempts=3
 attempt_seconds=60
 
@@ -36,7 +37,8 @@ install_chromium() {
 
 install_packages() {
   # Runs as root so that timeout can stop apt itself.
-  sudo env "PATH=$PATH" timeout -k 5 "$attempt_seconds" node "$module/cli.js" install-deps chromium && return 0
+  sudo env "PATH=$PATH" timeout -k 5 "$attempt_seconds" node "$module/cli.js" install-deps chromium &&
+    sudo timeout -k 5 "$attempt_seconds" apt-get install --yes --no-install-recommends "$cjk_font" && return 0
   sudo dpkg --configure -a
   # The image prefers one regional mirror. Fall back to the next mirrors in its list.
   sudo sed -i '/azure\./d' /etc/apt/apt-mirrors.txt

@@ -20,6 +20,8 @@ sh scripts/check.sh --component browser --shard-index 0 --shard-count 6
 
 已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。CI 用 `scripts/setup-browser.sh` 准备浏览器，见下文。
 
+浏览器用例统一用 Noto Sans CJK 量中文，CI 会装 `fonts-noto-cjk`。运行前先打印浏览器实际用的中文字体：CI 上不是这套字体就失败；本机不是这套字体时给出警告并继续，失败时再提示一次，因为文字宽度不同，本机的结果可能和 CI 不一致。Debian 和 Ubuntu 用 `sudo apt install fonts-noto-cjk` 安装。用例在临时 HOME 下运行，只装在用户目录里的字体不会生效。
+
 `--base` 先取与 `HEAD` 的 merge-base，再比较工作区，因此包含已提交、暂存、未暂存和未跟踪文件。基线无效时直接失败，不自动降级为空计划。无参数始终全量；没有受影响检查时要确认基线是否符合预期。
 
 单独调试一个分片（编号从 0 开始）：
