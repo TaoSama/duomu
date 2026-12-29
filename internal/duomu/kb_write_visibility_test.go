@@ -136,6 +136,7 @@ var kbWriteChecks = map[string]func(kbMatrix){
 			Text: "matrixneedle reingest hidden check",
 		}
 		id := insertLegacyFailedOutboxForTest(m.T, m.db, ev, m.kb.clock().Unix()-60)
+		m.kb.ingest.recordOutboxFailReason(id, kbOutboxReasonMissingSearchProject)
 		raw, err := json.Marshal(kbBody{"event_ids": []string{id}})
 		m.check(err)
 		code, result := m.request("POST", "/api/super/kb/outbox/reingest", "", string(raw))

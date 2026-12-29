@@ -42,9 +42,10 @@ type kbEngine struct {
 	// counter identifies each transition so a slow bring-up cannot publish
 	// an "on" state after a newer disable, and a draining stop cannot clear
 	// a newer generation's cancel.
-	lifeMu     sync.Mutex
-	reingestMu sync.Mutex
-	gen        uint64
+	lifeMu                sync.Mutex
+	reingestMu            sync.Mutex
+	reingestAfterItemHook func(index int)
+	gen                   uint64
 
 	// Worker lifecycle; cancel is nil while the engine is off.
 	cancel context.CancelFunc
