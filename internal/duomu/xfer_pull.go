@@ -307,11 +307,14 @@ func parseContentRange(header string) (start, end, total int64, isUnsatisfied bo
 }
 
 type xferPullMeta struct {
-	ETag        string    `json:"etag,omitempty"`
-	SHA256      string    `json:"sha256,omitempty"`
-	Size        int64     `json:"size"`
-	ChunkHashes []string  `json:"chunk_hashes,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ETag          string    `json:"etag,omitempty"`
+	SHA256        string    `json:"sha256,omitempty"`
+	Size          int64     `json:"size"`
+	ChunkHashes   []string  `json:"chunk_hashes,omitempty"`
+	Modern        bool      `json:"modern,omitempty"`
+	UsedRange     bool      `json:"used_range,omitempty"`
+	PendingVerify bool      `json:"pending_verify,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func xferPullKeys(stageDir, owner, rawURL string) (partPath, metaPath string) {
@@ -519,6 +522,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 	if offset == 0 {
 		meta = xferPullMeta{}
 	}
+	resumedFull := offset > 0 && meta.Size > 0 && offset == meta.Size
 
 	saveMeta := func() {
 		meta.UpdatedAt = time.Now()
@@ -527,8 +531,8 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 		}
 	}
 
-	usedRange := false
-	sourceModern := false
+	usedRange := meta.UsedRange
+	sourceModern := meta.Modern || meta.SHA256 != ""
 	totalKnown := offset > 0 && meta.Size > 0
 	for !totalKnown || offset < meta.Size {
 		var reqEnd int64
@@ -625,6 +629,9 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				}
 				meta.ChunkHashes[idx] = hex.EncodeToString(chunkHash.Sum(nil))
 				offset += want
+				meta.Modern = sourceModern
+				meta.UsedRange = usedRange
+				meta.PendingVerify = meta.SHA256 == "" && (sourceModern || (usedRange && meta.ETag != ""))
 				saveMeta()
 				return nil
 
@@ -658,6 +665,9 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				meta.Size = n
 				meta.ETag = resp.Header.Get("ETag")
 				meta.ChunkHashes = nil
+				meta.Modern = sourceModern
+				meta.UsedRange = usedRange
+				meta.PendingVerify = meta.SHA256 == "" && sourceModern
 				offset = n
 				totalKnown = true
 				doneFull = true
@@ -725,16 +735,26 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 		return 0, "", err
 	}
 	// Always verify final full-file SHA-256 against the same version on modern
-	// sources. Distinguish: (a) version drift -> discard and re-pull; (b)
-	// transient verification failure -> keep staging and return error; (c)
-	// legacy server without HEAD/X-Duomu-Xfer support -> allow compatibility.
-	if meta.SHA256 == "" && (sourceModern || (usedRange && meta.ETag != "")) {
+	// sources, and always re-verify when resuming a full-length or pending
+	// staging file so transient verification outages or process restarts never
+	// deliver unverified or spliced bytes.
+	needVerify := meta.PendingVerify || resumedFull || (meta.SHA256 == "" && (sourceModern || (usedRange && meta.ETag != "")))
+	if needVerify {
+		meta.Modern = sourceModern
+		meta.UsedRange = usedRange
+		meta.PendingVerify = true
+		saveMeta()
 		probe, perr := fetchRemoteFileSHA(ctx, client, rawURL)
 		if perr != nil {
-			// Keep part + meta on disk so caller can retry without re-pulling.
+			// Keep part + meta (with pending_verify persisted) on disk so caller
+			// can retry without re-pulling, and fail loudly instead of delivering.
 			return 0, "", perr
 		}
 		if probe.supported {
+			if probe.modern {
+				sourceModern = true
+				meta.Modern = true
+			}
 			if probe.etag != "" && meta.ETag != "" && probe.etag != meta.ETag {
 				return 0, "", errXferPullVerifyRetry
 			}
@@ -745,6 +765,10 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 			}
 		} else if sourceModern {
 			return 0, "", errors.New("remote source checksum verification unsupported")
+		} else if resumedFull {
+			// Full staging resumed against a legacy server without HEAD support:
+			// cannot confirm source freshness, so discard and re-pull once.
+			return 0, "", errXferPullVerifyRetry
 		}
 	}
 	if xferHashValid(meta.SHA256) && sha != meta.SHA256 {

@@ -1064,3 +1064,99 @@ test("R2 P1-6: HTTP 507 quota exceeded fails immediately without retry storm", a
   }));
   assert.equal(putCalls, 1, "507 Insufficient Storage must fail fast without retrying 7 times");
 });
+
+test("R3 Web Download: equal-length mutation + final HEAD 503 + retry/reload never delivers spliced bytes", async () => {
+  const xfer = loadXfer();
+  const chunkSize = 8192;
+  const size = chunkSize * 2;
+  const v1 = Buffer.alloc(size, 1);
+  const v2 = Buffer.alloc(size, 1);
+  v2[500] = 2;
+  v2[chunkSize + 500] = 3;
+  const shaV2 = sha256Hex(v2);
+
+  let current = Buffer.from(v1);
+  let head503 = true;
+  let mutated = false;
+  let headCalls = 0;
+  let delivered = null;
+  const backend = makeMemoryBackend();
+
+  const mockFetch = async (url, opts = {}) => {
+    const method = (opts.method || "GET").toUpperCase();
+    if (method === "HEAD") {
+      headCalls++;
+      if (head503) return new Response("unavailable", { status: 503 });
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Length": String(current.length),
+          "ETag": '"same-etag"',
+          "X-Duomu-Xfer": "1",
+          "X-Duomu-SHA256": sha256Hex(current),
+        },
+      });
+    }
+    const m = /^bytes=(\d+)-(\d+)$/.exec(opts.headers?.Range || "");
+    const start = Number(m[1]), end = Math.min(Number(m[2]), current.length - 1);
+    if (start === chunkSize && !mutated) {
+      mutated = true;
+      current = Buffer.from(v2);
+    }
+    const slice = current.subarray(start, end + 1);
+    return new Response(slice, {
+      status: 206,
+      headers: {
+        "Content-Range": `bytes ${start}-${end}/${current.length}`,
+        "ETag": '"same-etag"',
+        "X-Duomu-Xfer": "1",
+      },
+    });
+  };
+
+  // Round 1: chunk 0 gets [1], chunk 1 mutates to [2,3] and reads [3], final HEAD 503 -> must fail.
+  await assert.rejects(() => xfer.downloadFile("https://hub.test/api/file?path=~/r3.bin&download=1", "r3.bin", {
+    size,
+    chunkSize,
+    principal: "u1",
+    scope: "local",
+    backend,
+    retryDelays: [1],
+    cleanupDelayMs: 0,
+    fetch: mockFetch,
+    triggerBlob: (b) => { delivered = b; },
+  }));
+  assert.equal(delivered, null, "round 1 must not deliver spliced file");
+
+  // Round 2 (HEAD still 503, simulating reload/fresh call against same OPFS): must still probe and fail!
+  const headsBefore = headCalls;
+  await assert.rejects(() => xfer.downloadFile("https://hub.test/api/file?path=~/r3.bin&download=1", "r3.bin", {
+    size,
+    chunkSize,
+    principal: "u1",
+    scope: "local",
+    backend,
+    retryDelays: [1],
+    cleanupDelayMs: 0,
+    fetch: mockFetch,
+    triggerBlob: (b) => { delivered = b; },
+  }));
+  assert.ok(headCalls > headsBefore, "round 2 must re-verify source with HEAD");
+  assert.equal(delivered, null, "round 2 must never deliver spliced file while HEAD is 503");
+
+  // Round 3: HEAD recovers -> detects SHA mismatch, wipes OPFS, re-pulls clean [2,3].
+  head503 = false;
+  await xfer.downloadFile("https://hub.test/api/file?path=~/r3.bin&download=1", "r3.bin", {
+    size,
+    chunkSize,
+    principal: "u1",
+    scope: "local",
+    backend,
+    retryDelays: [1],
+    cleanupDelayMs: 0,
+    fetch: mockFetch,
+    triggerBlob: (b) => { delivered = b; },
+  });
+  assert.ok(delivered, "round 3 must deliver clean file after HEAD recovers");
+  assert.equal(sha256Hex(Buffer.from(await delivered.arrayBuffer())), shaV2);
+});
