@@ -439,3 +439,120 @@ func TestRuntimeAlertRouterProblemDismissalPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("new failed turn should resurface undismissed: %+v", nextAlerts)
 	}
 }
+
+func TestRuntimeAlertReplyClearsOnlyConfirmedTrigger(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+
+	failMainChat := func(text string) (*Entry, *Trigger) {
+		t.Helper()
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		e, tr, err := sp.sayLocked(text, "", "", "")
+		if err != nil {
+			t.Fatalf("sayLocked(%q): %v", text, err)
+		}
+		if !sp.beginDeliveryLocked(routerName, "pane-router", []*Trigger{tr}, false) {
+			t.Fatalf("beginDeliveryLocked(%s) returned false", tr.ID)
+		}
+		sp.finishDeliveryLocked(routerName, []*Trigger{tr}, false, promptUnknown.why())
+		return e, tr
+	}
+
+	replyTo := func(reID, text string) {
+		t.Helper()
+		rec := call(http.MethodPost, "/api/super/reply", map[string]any{
+			"thread": mainThread,
+			"re":     reID,
+			"text":   text,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/super/reply(re=%s) = %d: %s", reID, rec.Code, rec.Body.String())
+		}
+	}
+
+	snapshot := func() []resourceAlertView {
+		t.Helper()
+		rec := call(http.MethodGet, "/api/super?entries=0", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/super?entries=0 = %d: %s", rec.Code, rec.Body.String())
+		}
+		var view superCompactView
+		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode compact view: %v", err)
+		}
+		return view.ResourceAlerts
+	}
+
+	receiptState := func(tr *Trigger) string {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if tr.Receipt == nil {
+			return ""
+		}
+		return tr.Receipt.State
+	}
+
+	// 1) Single unconfirmed A clears immediately when replied to via POST /api/super/reply.
+	entrySolo, trSolo := failMainChat("solo msg")
+	if alerts := snapshot(); len(alerts) != 1 || alerts[0].EntryID != entrySolo.ID {
+		t.Fatalf("solo alert = %+v, want entry %s", alerts, entrySolo.ID)
+	}
+	replyTo(trSolo.ID, "handled solo")
+	if got := receiptState(trSolo); got != "delivered" {
+		t.Fatalf("solo receipt state = %q, want delivered", got)
+	}
+	if alerts := snapshot(); len(alerts) != 0 {
+		t.Fatalf("solo alert did not clear on reply: %+v", alerts)
+	}
+
+	// 2) In-order: A and B fail; replying to A keeps B alerted; duplicate reply to A keeps B alerted; replying to B clears.
+	_, trA := failMainChat("msg A")
+	entryB, trB := failMainChat("msg B")
+
+	replyTo(trA.ID, "reply A")
+	if receiptState(trA) != "delivered" || receiptState(trB) != "unknown" {
+		t.Fatalf("after reply A: A=%q B=%q, want delivered/unknown", receiptState(trA), receiptState(trB))
+	}
+	if alerts := snapshot(); len(alerts) != 1 || alerts[0].EntryID != entryB.ID {
+		t.Fatalf("after reply A: alerts = %+v, want B (%s) still active", alerts, entryB.ID)
+	}
+
+	// Duplicate reply to A must not clear B's alert.
+	replyTo(trA.ID, "reply A again")
+	if alerts := snapshot(); len(alerts) != 1 || alerts[0].EntryID != entryB.ID {
+		t.Fatalf("after duplicate reply A: alerts = %+v, want B (%s) still active", alerts, entryB.ID)
+	}
+
+	// Replying to B clears the remaining alert; duplicate reply to B stays clean.
+	replyTo(trB.ID, "reply B")
+	if receiptState(trB) != "delivered" {
+		t.Fatalf("after reply B: B=%q, want delivered", receiptState(trB))
+	}
+	if alerts := snapshot(); len(alerts) != 0 {
+		t.Fatalf("after reply B: alerts = %+v, want empty", alerts)
+	}
+	replyTo(trB.ID, "reply B again")
+	if alerts := snapshot(); len(alerts) != 0 {
+		t.Fatalf("after duplicate reply B: alerts = %+v, want empty", alerts)
+	}
+
+	// 3) Out-of-order: A2 and B2 fail; replying to B2 first preserves A2's alert; replying to A2 clears.
+	entryA2, trA2 := failMainChat("msg A2")
+	_, trB2 := failMainChat("msg B2")
+
+	replyTo(trB2.ID, "reply B2 first")
+	if receiptState(trB2) != "delivered" || receiptState(trA2) != "unknown" {
+		t.Fatalf("out-of-order after reply B2: A2=%q B2=%q, want unknown/delivered", receiptState(trA2), receiptState(trB2))
+	}
+	if alerts := snapshot(); len(alerts) != 1 || alerts[0].EntryID != entryA2.ID {
+		t.Fatalf("out-of-order after reply B2: alerts = %+v, want A2 (%s) still active", alerts, entryA2.ID)
+	}
+
+	replyTo(trA2.ID, "reply A2 second")
+	if receiptState(trA2) != "delivered" {
+		t.Fatalf("out-of-order after reply A2: A2=%q, want delivered", receiptState(trA2))
+	}
+	if alerts := snapshot(); len(alerts) != 0 {
+		t.Fatalf("out-of-order after reply A2: alerts = %+v, want empty", alerts)
+	}
+}

@@ -514,9 +514,6 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusOK, body.Text, "")
-	if isMainThread(body.Thread) && s.sup.clearDeliveryAlert(routerName) {
-		s.sup.resourceAlertChanged()
-	}
 	if len(e.Options) > 0 || e.Check {
 		s.sup.recordPromiseAction(actionScope, promiseActionAsk)
 	}

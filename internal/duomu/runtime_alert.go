@@ -28,7 +28,7 @@ type runtimeAlertRecord struct {
 type runtimeAlertTracker struct {
 	mu                 sync.Mutex
 	routerLaunch       *runtimeAlertRecord
-	delivery           map[string]*runtimeAlertRecord
+	delivery           map[string][]*runtimeAlertRecord
 	routerProblemText  string
 	routerProblemSince time.Time
 }
@@ -161,9 +161,8 @@ func (sp *Super) setDeliveryAlert(target, machine, text, entryID string, now tim
 		now = sp.now()
 	}
 	machineID, label := runtimeAlertMachine(sp, machine)
-	sp.runtimeAlerts.mu.Lock()
-	ensureMap(&sp.runtimeAlerts.delivery)
-	sp.runtimeAlerts.delivery[target] = &runtimeAlertRecord{
+	ids := normalizeAlertTriggerIDs(triggerIDs)
+	rec := &runtimeAlertRecord{
 		id:         "delivery:" + target,
 		machineID:  machineID,
 		machine:    label,
@@ -172,8 +171,41 @@ func (sp *Super) setDeliveryAlert(target, machine, text, entryID string, now tim
 		reason:     reason,
 		since:      now,
 		entryID:    entryID,
-		triggerIDs: normalizeAlertTriggerIDs(triggerIDs),
+		triggerIDs: ids,
 	}
+	sp.runtimeAlerts.mu.Lock()
+	ensureMap(&sp.runtimeAlerts.delivery)
+	existing := sp.runtimeAlerts.delivery[target]
+	kept := make([]*runtimeAlertRecord, 0, len(existing)+1)
+	for _, cur := range existing {
+		if cur == nil {
+			continue
+		}
+		if len(ids) == 0 {
+			if len(cur.triggerIDs) == 0 {
+				continue
+			}
+			kept = append(kept, cur)
+			continue
+		}
+		if entryID != "" && cur.entryID == entryID {
+			continue
+		}
+		if len(cur.triggerIDs) > 0 {
+			remaining := make([]string, 0, len(cur.triggerIDs))
+			for _, id := range cur.triggerIDs {
+				if !slices.Contains(ids, id) {
+					remaining = append(remaining, id)
+				}
+			}
+			if len(remaining) == 0 {
+				continue
+			}
+			cur.triggerIDs = remaining
+		}
+		kept = append(kept, cur)
+	}
+	sp.runtimeAlerts.delivery[target] = append(kept, rec)
 	sp.runtimeAlerts.mu.Unlock()
 }
 
@@ -182,7 +214,8 @@ func (sp *Super) clearDeliveryAlert(target string) bool {
 		return false
 	}
 	sp.runtimeAlerts.mu.Lock()
-	_, existed := sp.runtimeAlerts.delivery[target]
+	recs := sp.runtimeAlerts.delivery[target]
+	existed := len(recs) > 0
 	if existed {
 		delete(sp.runtimeAlerts.delivery, target)
 	}
@@ -197,20 +230,40 @@ func (sp *Super) clearDeliveryAlertForTrigger(target, triggerID string) bool {
 	}
 	sp.runtimeAlerts.mu.Lock()
 	defer sp.runtimeAlerts.mu.Unlock()
-	rec := sp.runtimeAlerts.delivery[target]
-	if rec == nil || len(rec.triggerIDs) == 0 {
+	recs := sp.runtimeAlerts.delivery[target]
+	if len(recs) == 0 {
 		return false
 	}
-	idx := slices.Index(rec.triggerIDs, triggerID)
-	if idx < 0 {
+	changed := false
+	kept := make([]*runtimeAlertRecord, 0, len(recs))
+	for _, rec := range recs {
+		if rec == nil {
+			continue
+		}
+		if len(rec.triggerIDs) == 0 {
+			kept = append(kept, rec)
+			continue
+		}
+		idx := slices.Index(rec.triggerIDs, triggerID)
+		if idx < 0 {
+			kept = append(kept, rec)
+			continue
+		}
+		changed = true
+		rec.triggerIDs = slices.Delete(rec.triggerIDs, idx, idx+1)
+		if len(rec.triggerIDs) > 0 {
+			kept = append(kept, rec)
+		}
+	}
+	if !changed {
 		return false
 	}
-	rec.triggerIDs = slices.Delete(rec.triggerIDs, idx, idx+1)
-	if len(rec.triggerIDs) == 0 {
+	if len(kept) == 0 {
 		delete(sp.runtimeAlerts.delivery, target)
-		return true
+	} else {
+		sp.runtimeAlerts.delivery[target] = kept
 	}
-	return false
+	return true
 }
 
 func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
@@ -301,7 +354,11 @@ func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
 		sp.runtimeAlerts.routerProblemSince = time.Time{}
 	}
 
-	for _, rec := range sp.runtimeAlerts.delivery {
+	for _, recs := range sp.runtimeAlerts.delivery {
+		if len(recs) == 0 {
+			continue
+		}
+		rec := recs[len(recs)-1]
 		if rec == nil {
 			continue
 		}

@@ -130,100 +130,360 @@ test("Workbench Today alerts sync dismiss and snooze bidirectionally with top al
   assert.doesNotMatch(renderWb(), /#t91088/);
 });
 
-test("Workbench Today alerts localize runtime failure copy cleanly in EN without Han leakage", () => {
-  const ctx = loadWorkbenchStatus();
-  ctx.DuomuI18n.setLang("en");
+test("All backend alert templates localize cleanly across zh -> en -> zh switch with zero Han leakage in EN", () => {
   const now = new Date("2026-12-29T12:05:00Z");
-  const html = ctx.window.duomuWorkbenchTodayStatus.render({
+  const backendAlertTemplates = [
+    // 1. resource_critical (resource_alert.go:54, resource_state.go:336-349)
+    {
+      id: "resource:inc-1",
+      kind: "resource_critical",
+      severity: "danger",
+      summary: "hub 资源危险（已暂停新派活）",
+      reason: "可用内存 1.2 GiB / 32.0 GiB (3.8%)，PSI full=12.4；1m 负载 14.50 / 8 核",
+    },
+    // 2. node_offline (node_activity.go:384-385)
+    {
+      id: "node:inc-2",
+      kind: "node_offline",
+      severity: "danger",
+      summary: "gpu-01 离线（有正在运行的任务）",
+      reason: "已离线 12m0s",
+    },
+    // 3. cache_low (cache_guard.go:19,382,452-456)
+    {
+      id: "cache:hub:abcd1234",
+      kind: "cache_low",
+      severity: "warn",
+      summary: "Router 会话 abcd1234 提示词缓存命中率 12%，连续 20 次低于 80%",
+      reason: "hub；建议手动检查网关或账号",
+    },
+    // 4. small_model_fail & small_model_tunnel (small_model_alert.go)
+    {
+      id: "small-model:gw:mini",
+      kind: "small_model_fail",
+      severity: "danger",
+      summary: "小模型调用失败：未命名提供方 / gpt-4o-mini",
+      reason: "近 10 分钟失败 4/5 次（80%，15:18–15:21）；使用方：飞书规则「Alerts」、微信规则「Tickets」、知识库整理等 4 项；最近报错：上游返回 HTTP 429（请求限流或额度不足）；建议：到「自动化 → 接入 → 小模型」、对应消息回复规则或「自动化 → 知识库 → 设置」切换模型",
+    },
+    {
+      id: "small-model-tunnel:node-a",
+      kind: "small_model_tunnel",
+      severity: "warn",
+      summary: "节点隧道异常（小模型调用受影响）：node-a",
+      reason: "连续失败 3 次（15:18–15:21）；使用方：飞书规则「Alerts」；最近报错：节点隧道超时；建议：检查节点 node-a 的网络连接与运行状态，无需更换模型",
+    },
+    // 5. router_launch_fail (self_heal.go, super_router.go, router_fallback_cold/launch/recovery.go, agents.go)
+    {
+      id: "router:launch:retry",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 连着 3 次没能启动，还在自动重试",
+      reason: "agent_not_ready",
+    },
+    {
+      id: "router:launch:missing-local",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 起不来",
+      reason: "这台电脑上没装 Codex（找不到 codex 命令）。装上它，或在 自动化 → 设置 → Duomu 自己 里换一个 agent",
+    },
+    {
+      id: "router:launch:missing-remote",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 起不来",
+      reason: "mac-studio 上没装 Claude（找不到 claude 命令）。装上它，或在 自动化 → 设置 → Duomu 自己 里换一个 agent",
+    },
+    {
+      id: "router:launch:offline",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 所在的电脑 mac-studio 一直没连上 hub，Duomu 起不来；连上后会自动启动",
+      reason: "",
+    },
+    {
+      id: "router:launch:sync",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "没能把 Duomu 的目录同步到 node-a：ssh timeout",
+    },
+    {
+      id: "router:launch:cold-local",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "目标电脑 本机 未响应，请检查设备连接",
+    },
+    {
+      id: "router:launch:cold-remote",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "目标电脑 node-b 未响应，请检查设备连接",
+    },
+    {
+      id: "router:launch:cold-generic",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "目标电脑未响应，请检查设备连接",
+    },
+    {
+      id: "router:launch:cold-state",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "主会话切换状态已变更",
+    },
+    {
+      id: "router:launch:cold-mem",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "同步原会话记忆：i/o timeout",
+    },
+    {
+      id: "router:launch:cold-cwd",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "无法确认主会话的启动目录",
+    },
+    {
+      id: "router:launch:cold-dir",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "同步主会话目录：connection reset",
+    },
+    {
+      id: "router:launch:cold-files",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "同步主会话启动文件：permission denied",
+    },
+    {
+      id: "router:launch:cold-pane-name",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "无法确认新主会话的名称和窗格",
+    },
+    {
+      id: "router:launch:cold-pane-changed",
+      kind: "router_launch_fail",
+      severity: "danger",
+      summary: "Duomu 启动失败",
+      reason: "新主会话的窗格已变更",
+    },
+    // 6. router_problem (super_watchdog.go:83, router_turn.go:266,306-323, self_heal.go:20)
+    {
+      id: "router:problem:stall",
+      kind: "router_problem",
+      severity: "danger",
+      summary: "Duomu 再次卡住，可以查看终端或点「换 Agent 重试」。",
+      reason: "",
+    },
+    {
+      id: "router:problem:handoff",
+      kind: "router_problem",
+      severity: "danger",
+      summary: "无法确认新会话收到了交接清单。可以换 Agent 重试。",
+      reason: "",
+    },
+    {
+      id: "router:problem:payload",
+      kind: "router_problem",
+      severity: "danger",
+      summary: "请求体超限（413）。继续重试会增大请求体。请停掉旧会话，新开会话带上摘要继续。如需看图，先缩小图片体积。可点「换 Agent 重试」开启新会话。",
+      reason: "",
+    },
+    {
+      id: "router:problem:region",
+      kind: "router_problem",
+      severity: "danger",
+      summary: "当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。",
+      reason: "",
+    },
+    {
+      id: "router:problem:err",
+      kind: "router_problem",
+      severity: "danger",
+      summary: "Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。",
+      reason: "",
+    },
+    {
+      id: "router:problem:launch",
+      kind: "router_problem",
+      severity: "danger",
+      summary: "Duomu 启动失败，请检查运行它的电脑和 Agent。",
+      reason: "",
+    },
+    // 7. delivery_fail (trigger_delivery.go, worker_send_summary.go, delivery_timeout.go:158, worker_send_retry.go:206,215,221,261,280, super_delivery.go, prompt.go, lark_media_fetch.go)
+    {
+      id: "delivery:baseline",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 wk-1 的终端（已自动重试 2 次，#t91100）「check build」",
+      reason: "重试前无法读取终端屏幕和会话日志基线，未自动重发，请核对会话",
+    },
+    {
+      id: "delivery:retry-status",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 wk-2 的终端（#t91101）「deploy」",
+      reason: "重试前无法读取终端状态，未自动重发，请核对会话",
+    },
+    {
+      id: "delivery:retry-screen",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 wk-3 的终端（共 2 条，已自动重试，涵盖 #t91102、#t91103）",
+      reason: "重试前无法读取终端屏幕，未自动重发，请核对会话",
+    },
+    {
+      id: "delivery:retry-dialog",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 wk-4 的终端（共 2 条，涵盖 #t91104、#t91105）",
+      reason: "等待会话对话框确认超时，未自动重发，请核对会话",
+    },
+    {
+      id: "delivery:retry-unconfirmed-input",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 wk-5 的终端（#t91106）",
+      reason: "输入框或待发队列已有未确认内容，未自动重发，请核对会话",
+    },
+    {
+      id: "delivery:retry-log",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 wk-6 的终端",
+      reason: "无法读取会话日志确认前次投递，未自动重发，请核对会话",
+    },
+    {
+      id: "delivery:typed",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 Duomu 的终端（#t91107）",
+      reason: "消息停在输入框里，没有提交",
+    },
+    {
+      id: "delivery:missing",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 Duomu 的终端（#t91108）",
+      reason: "终端里没看到这条消息",
+    },
+    {
+      id: "delivery:unknown",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 Duomu 的终端（#t91109）",
+      reason: "没能确认终端收到了这条消息",
+    },
+    {
+      id: "delivery:interrupted",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 Duomu 的终端（#t91110）",
+      reason: "Hub 重启或写入中断后无法确认终端是否收到，请核对后再决定是否重发",
+    },
+    {
+      id: "delivery:rejected",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 Duomu 的终端（#t91111）",
+      reason: "Duomu 拒绝了问题",
+    },
+    {
+      id: "delivery:private-unconfirmed",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 Duomu 的终端（#t91112）",
+      reason: "未能确认 Duomu 收到了问题",
+    },
+    {
+      id: "delivery:draft",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 Duomu 的终端（#t91113）",
+      reason: "无法确认终端是否收到草稿请求",
+    },
+    {
+      id: "delivery:handoff",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "无法确认新会话收到了交接清单。未结算事件已保留，可以点「换 Agent 重试」。",
+      reason: "无法确认交接清单已送达",
+    },
+    {
+      id: "delivery:lark-media",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "没能把消息送进 Duomu 的终端（#t91114）",
+      reason: "飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽",
+    },
+  ].map((item, idx) => ({
+    machine_id: "hub",
+    machine: "hub",
+    since: new Date(now.getTime() - idx * 1000).toISOString(),
+    dismiss_id: `d-${idx}`,
+    ...item,
+  }));
+
+  // 1) Verify Top Alert Bar across zh -> en -> zh live language switch.
+  const h = loadAlerts({ lang: "zh", realI18n: true, alerts: backendAlertTemplates });
+  h.exported.renderResourceAlerts();
+  assert.match(h.bar.innerHTML, /重试前无法读取终端屏幕和会话日志基线/);
+  assert.match(h.bar.innerHTML, /重试前无法读取终端状态/);
+  assert.match(h.bar.innerHTML, /重试前无法读取终端屏幕，未自动重发/);
+
+  h.i18n.setLang("en");
+  assert.doesNotMatch(h.bar.innerHTML, /[\u4e00-\u9fff]/, `Top alert bar EN leaked Chinese: ${h.bar.innerHTML}`);
+  assert.match(h.bar.innerHTML, /Could not read terminal screen and session log baseline before retry/);
+  assert.match(h.bar.innerHTML, /Could not read terminal status before retry/);
+  assert.match(h.bar.innerHTML, /Could not read terminal screen before retry/);
+
+  h.i18n.setLang("zh");
+  assert.match(h.bar.innerHTML, /重试前无法读取终端屏幕和会话日志基线/);
+  assert.match(h.bar.innerHTML, /Duomu 再次卡住/);
+
+  // 2) Verify Workbench Today across zh -> en -> zh switch on the exact same full matrix.
+  const ctx = loadWorkbenchStatus();
+  const renderWb = () => ctx.window.duomuWorkbenchTodayStatus.render({
     esc: (v) => String(v ?? ""),
     ico: () => "",
     rows: [],
     pending: new Map(),
     state: {
-      resource_alerts: [
-        {
-          id: "router:launch",
-          machine_id: "hub",
-          machine: "hub",
-          kind: "router_launch_fail",
-          severity: "danger",
-          summary: "Duomu 连着 3 次没能启动，还在自动重试",
-          reason: "agent_not_ready",
-          since: now.toISOString(),
-          dismiss_id: "d-launch",
-        },
-        {
-          id: "delivery:collie",
-          machine_id: "hub",
-          machine: "hub",
-          kind: "delivery_fail",
-          severity: "danger",
-          summary: "没能把消息送进 Duomu 的终端（#t91088）",
-          reason: "终端写入超时，未确认收到",
-          since: now.toISOString(),
-          dismiss_id: "d-deliv",
-        },
-        {
-          id: "router:problem",
-          machine_id: "hub",
-          machine: "hub",
-          kind: "router_problem",
-          severity: "danger",
-          summary: "Duomu 再次卡住，可以查看终端或点「换 Agent 重试」。",
-          reason: "",
-          since: now.toISOString(),
-          dismiss_id: "d-stall",
-        },
-        {
-          id: "router:problem:pane-1:region:t501",
-          machine_id: "hub",
-          machine: "hub",
-          kind: "router_problem",
-          severity: "danger",
-          summary: "当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。",
-          reason: "",
-          since: now.toISOString(),
-          dismiss_id: "d-region",
-        },
-        {
-          id: "delivery:wk-preview",
-          machine_id: "hub",
-          machine: "hub",
-          kind: "delivery_fail",
-          severity: "danger",
-          summary: "没能把消息送进 wk-preview 的终端（已自动重试 2 次，#t91100）「check build」",
-          reason: "消息停在输入框里，没有提交",
-          since: now.toISOString(),
-          dismiss_id: "d-wk-retry",
-        },
-        {
-          id: "delivery:wk-batch",
-          machine_id: "hub",
-          machine: "hub",
-          kind: "delivery_fail",
-          severity: "danger",
-          summary: "没能把消息送进 wk-batch 的终端（共 2 条，已自动重试，涵盖 #t91101、#t91102）",
-          reason: "没能确认终端收到了这条消息",
-          since: now.toISOString(),
-          dismiss_id: "d-wk-batch",
-        },
-      ],
+      resource_alerts: backendAlertTemplates,
       activity: [{ title: "Long task", detail: "Detailed status", statusLabel: "Working", at: now.toISOString(), href: "#/p/1" }],
       inboxAttention: [],
     },
     now,
     outcomes: [],
   });
-  assert.match(html, /Duomu failed to start 3 times in a row, retrying/);
-  assert.match(html, /Couldn't deliver message to Duomu's terminal \(#t91088\)/);
-  assert.match(html, /Terminal write timed out without confirmation/);
-  assert.match(html, /Duomu stalled again\. Check the terminal or click Switch Agent &amp; retry\.|Duomu stalled again\. Check the terminal or click Switch Agent & retry\./);
-  assert.match(html, /Current network exit region is unsupported/);
-  assert.match(html, /Couldn't deliver message to wk-preview's terminal \(retried 2x, #t91100\) &quot;check build&quot;|Couldn't deliver message to wk-preview's terminal \(retried 2x, #t91100\) "check build"/);
-  assert.match(html, /Message remained in the input box without submitting/);
-  assert.match(html, /Couldn't deliver 2 messages to wk-batch's terminal \(retried, covering #t91101, #t91102\)/);
-  assert.match(html, /Couldn't confirm the terminal received this message/);
-  assert.doesNotMatch(html, /[\u4e00-\u9fff]/, "EN workbench today status must have zero Han leakage");
+
+  ctx.DuomuI18n.setLang("zh");
+  const zhHtml = renderWb();
+  assert.match(zhHtml, /重试前无法读取终端屏幕和会话日志基线/);
+
+  ctx.DuomuI18n.setLang("en");
+  const enHtml = renderWb();
+  assert.doesNotMatch(enHtml, /[\u4e00-\u9fff]/, `Workbench Today EN leaked Chinese: ${enHtml}`);
+  assert.match(enHtml, /Could not read terminal screen and session log baseline before retry/);
+  assert.match(enHtml, /Could not read terminal status before retry/);
+  assert.match(enHtml, /Could not read terminal screen before retry/);
+  assert.match(enHtml, /Duomu stalled again/);
+
+  ctx.DuomuI18n.setLang("zh");
+  const zhAgainHtml = renderWb();
+  assert.match(zhAgainHtml, /重试前无法读取终端屏幕和会话日志基线/);
+  assert.match(zhAgainHtml, /Duomu 再次卡住/);
 });
 
 test("Workbench Today CSS clamps titles to 1 line and details to 2 lines across all status cards", () => {
