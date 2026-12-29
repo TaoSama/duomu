@@ -11,6 +11,7 @@ duomuApp.register(function* (shared) {
     get routeReq() { return routeReq; },
     get tagIds() { return tagIds; },
     get api() { return api; },
+    get dropEarly() { return dropEarly; },
     get openES() { return openES; },
     get paneURL() { return paneURL; },
   };
@@ -45,18 +46,39 @@ duomuApp.register(function* (shared) {
     for (const [f, x] of Object.entries(out)) if (x && typeof x === "object") out[f] = tagIds(x, k, depth + 1);
     return out;
   }
+  // The page's head asks for boot's data before the scripts load (index.html).
+  // Each answer serves one call; an old or failed one is asked for again.
+  const EARLY_MAX_AGE_MS = 30000;
+  function takeEarly(path, signal) {
+    const early = globalThis.duomuEarlyAPI, hit = early.get(path);
+    if (!hit) return null;
+    early.delete(path);
+    if (signal?.aborted || globalThis.performance.now() - hit.at > EARLY_MAX_AGE_MS) { hit.ctrl.abort(); return null; }
+    signal?.addEventListener("abort", () => hit.ctrl.abort(), { once: true });
+    return hit.res;
+  }
+  // Boot has asked for all it needs: what is left must not answer a later call.
+  function dropEarly() {
+    const early = globalThis.duomuEarlyAPI;
+    if (!early) return;
+    for (const { ctrl } of early.values()) ctrl.abort();
+    early.close();
+    globalThis.duomuEarlyAPI = null;
+  }
   async function api(path, opts = {}) {
     const authVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
     const r = routeReq(path, opts.body, opts.hub);
     const headers = opts.body ? { "Content-Type": "application/json" } : {};
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
     const method = opts.method || (opts.body ? "POST" : "GET"), now = () => globalThis.performance?.now?.() ?? Date.now(), started = now();
+    const send = () => fetch(r.url, {
+      method, headers, body: opts.upload ?? r.body, signal: opts.signal, keepalive: !!opts.keepalive,
+      credentials: r.hub ? "omit" : "same-origin",
+    });
     let res;
     try {
-      res = await fetch(r.url, {
-        method, headers, body: opts.upload ?? r.body, signal: opts.signal, keepalive: !!opts.keepalive,
-        credentials: r.hub ? "omit" : "same-origin",
-      });
+      const early = globalThis.duomuEarlyAPI && method === "GET" && !r.hub ? takeEarly(r.url, opts.signal) : null;
+      res = await (early ? early.catch(send) : send());
     } catch (err) {
       if (err?.name === "AbortError") throw err;
       globalThis.duomuFeedbackDiagnostics?.recordAPI(path, method, 0, now() - started);
@@ -71,6 +93,7 @@ duomuApp.register(function* (shared) {
     } else if (res.status !== 204) {
       try { data = await res.json(); } catch { badJSON = true; }
     }
+    if (typeof opts.bootGen === "number" && typeof shared.authChanged === "function" && shared.authChanged()) throw new Error("the sign-in changed meanwhile"); // boot starts over
     if (res.status === 401) {
       const currentAuthVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
       const staleBoot = !!opts.signal?.aborted ||

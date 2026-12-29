@@ -186,6 +186,7 @@ func (s *Server) webBuild() string {
 			return
 		}
 		s.webBuildCache.page, s.webBuildCache.bundles = bundleWebShell(s.web, page)
+		s.webBuildCache.page = prioritizeScripts(s.webBuildCache.page)
 		h := sha256.New()
 		h.Write(s.webBuildCache.page)
 		files := append([]string{"/sw.js", "/html-viewer.html", xtermScript}, shellFiles(page)...)

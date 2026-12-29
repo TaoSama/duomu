@@ -4,6 +4,9 @@ duomuApp.register(function* (shared) {
     get showLogin() { return showLogin; },
     get setLoginError() { return setLoginError; },
     get setBootScreen() { return setBootScreen; },
+    get holdAuthGen() { return holdAuthGen; },
+    get authChanged() { return authChanged; },
+    get startOver() { return startOver; },
     get login() { return login; },
     get pair() { return pair; },
     get initialPaneState() { return initialPaneState; },
@@ -126,11 +129,32 @@ duomuApp.register(function* (shared) {
     shared.sharePicker.auth(false);
     setTimeout(() => (0, shared.$)("#login-token").focus(), 50);
   }
+  // "auth-gen" changes with every sign-in and sign-out, in any tab. What a page
+  // loaded under another one is void: boot starts over, no snapshot is kept.
+  const readAuthGen = () => shared.store.get("auth-gen", null);
+  let authGen = null; // the one this page's data belongs to
+  function holdAuthGen() { authGen = readAuthGen(); }
+  const authChanged = () => readAuthGen() !== authGen;
+  function changeAuthGen() {
+    shared.store.set("auth-gen", shared.draftStorage.newID());
+    shared.store.del("snap");
+    holdAuthGen();
+  }
+  // Boot again rather than ask only for what is still missing: all the earlier
+  // run has or still gets is void. Nothing shows until claimAccount knows whose
+  // sign-in this is; the same account finds its unsent text where it was.
+  function startOver() {
+    if (!authChanged()) return false;
+    (0, shared.$)("#app").hidden = true;
+    (0, shared.boot)();
+    return true;
+  }
   async function login(token) {
     const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
     try {
       const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
       if (!res.ok) throw new Error("bad token");
+      changeAuthGen();
       globalThis.duomuFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
@@ -150,6 +174,7 @@ duomuApp.register(function* (shared) {
       const res = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
+      changeAuthGen();
       globalThis.duomuFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
@@ -190,23 +215,11 @@ duomuApp.register(function* (shared) {
       if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();
       await (0, shared.dropPush)();
       await fetch("/api/logout", { method: "POST" });
+      changeAuthGen();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
-    shared.workbench.clearAnswers();
-    shared.sessionPrincipal = "";
-    await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
-    shared.draftsSignedOut = true;
-    shared.signOutVersion++;
-    (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
-    shared.forgetAllThreads?.();
-    await (0, shared.dropSnap)(true);
-    try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
-    } catch (err) { console.warn("clearing draft text:", err); }
-    shared.store.del("share-targets");
-    shared.store.del("share-recent");
-    await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
+    await (0, shared.clearLocalData)();
     (0, shared.notifyDraftChange)(null);
     location.reload();
   });

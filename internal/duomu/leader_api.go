@@ -89,7 +89,7 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 	defer sp.mu.Unlock()
 	if clientID != "" {
 		var prior, priorTopic string
-		if err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'topic', '') FROM entries WHERE data->>'client_id'=? AND thread=? AND data->>'role'='user' ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&prior, &priorTopic); err == nil {
+		if err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'topic', '') FROM entries WHERE `+clientMessageWhere, clientID, mainThread).Scan(&prior, &priorTopic); err == nil {
 			resp := map[string]string{"entry": prior}
 			if priorTopic != "" {
 				resp["topic"] = priorTopic

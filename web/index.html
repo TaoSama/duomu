@@ -10,6 +10,36 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Duomu">
   <title>Duomu</title>
+  <script id="early-api">
+    // Ask for what boot() needs while the page's scripts load. api() takes each
+    // answer once (app-hubs.js), so the paths must match the ones boot() uses.
+    // A sign-out or another sign-in, in any tab, makes them stale: "auth-gen"
+    // changes at once; the message also comes from tabs of an older version.
+    {
+      const q = new URLSearchParams(location.search);
+      if (!q.has("t") && !q.has("pair")) {
+        let snap = false;
+        try { snap = ["duomu.snap", "collie.snap"].some((k) => localStorage.getItem(k)); } catch { /* storage blocked: no snapshot */ }
+        const startup = !snap && ["", "#/", "#/collie"].includes(location.hash);
+        const early = globalThis.duomuEarlyAPI = new Map();
+        const authGen = () => { try { return localStorage.getItem("duomu.auth-gen"); } catch { return null; } };
+        const gen = authGen(), channel = window.BroadcastChannel && new BroadcastChannel("duomu-drafts");
+        let signedOut = false;
+        const onChange = (change) => { if (change && change.key == null) signedOut = true; };
+        const onStorage = (e) => { if (e.key === "duomu.compose-change" && e.newValue) onChange(JSON.parse(e.newValue)); };
+        if (channel) channel.onmessage = (e) => onChange(e.data);
+        else addEventListener("storage", onStorage);
+        early.stale = () => signedOut || authGen() !== gen;
+        early.close = () => { channel?.close(); removeEventListener("storage", onStorage); };
+        for (const path of ["/api/session", "/api/super?workers=summary" + (startup ? "&startup=1" : ""), "/api/state", "/api/hubs"]) {
+          const ctrl = new AbortController();
+          const res = fetch(path, { credentials: "same-origin", signal: ctrl.signal });
+          res.catch(() => {}); // api() asks again
+          early.set(path, { res, ctrl, at: performance.now() });
+        }
+      }
+    }
+  </script>
   <link rel="icon" href="/icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
   <link rel="icon" href="/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="/icon-512.png">
@@ -608,6 +638,7 @@
 <script src="/app-hubs.js"></script>
 <script src="/app-pickers.js"></script>
 <script src="/app-auth-state.js"></script>
+<script src="/app-account.js"></script>
 <script src="/app-notifications-presence.js"></script>
 <script src="/app-sidebar-git.js"></script>
 <script src="/app-sidebar.js"></script>

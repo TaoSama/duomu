@@ -133,14 +133,18 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
+// clientMessageWhere finds the message a client ID already sent. The unary plus
+// keeps SQLite on entries_client_id: with the thread index it reads the whole
+// main chat, under sp.mu, for every new message.
+const clientMessageWhere = `data->>'client_id' = ? AND +thread = ? AND data->>'role' = 'user' ORDER BY n LIMIT 1`
+
 func (sp *Super) clientAckLocked(clientID string) (map[string]any, error) {
 	if clientID == "" {
 		return nil, nil
 	}
 	var entry, trigger, topic, storedText string
 	err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', ''), COALESCE(data->>'topic', ''), COALESCE(data->>'text', '') FROM entries
-		WHERE data->>'client_id' = ? AND thread = ? AND data->>'role' = 'user'
-		ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger, &topic, &storedText)
+		WHERE `+clientMessageWhere, clientID, mainThread).Scan(&entry, &trigger, &topic, &storedText)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
