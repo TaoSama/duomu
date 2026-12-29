@@ -7,6 +7,7 @@ duomuApp.register(function* (shared) {
     get forgetAccount() { return forgetAccount; },
     get holdAuthGen() { return holdAuthGen; },
     get authChanged() { return authChanged; },
+    get changeAuthGen() { return changeAuthGen; },
     get startOver() { return startOver; },
     get login() { return login; },
     get pair() { return pair; },

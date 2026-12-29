@@ -810,9 +810,9 @@ describe("the sidebar's arrangement", { concurrency: 4 }, () => {
 describe("unsent text and signing out", { concurrency: 3 }, () => {
   const input = (page) => page.locator("#super-input");
   const holds = (page, text) => page.waitForFunction((text) => document.querySelector("#app")?.hidden === false && document.querySelector("#super-input").value === text, text, { timeout: 8000 });
-  const tabOf = async (page, account) => {
+  const tabOf = async (page, account, link = "/?t=token#") => {
     const other = await page.context().newPage();
-    await other.goto(account.url.replace("/#", "/?t=token#"));
+    await other.goto(account.url.replace("/#", link));
     await other.waitForFunction(() => document.querySelector("#app")?.hidden === false && localStorage.getItem("duomu.account"), null, { timeout: 8000 });
     return other;
   };
@@ -893,6 +893,73 @@ describe("unsent text and signing out", { concurrency: 3 }, () => {
       assert.deepEqual(await kept(tab), []);
     }
     assert.equal((await snapshot(page)).includes("第一条"), false);
+  });
+
+  // The hub names another account in one tab: no sign-out, no ?t= link. The other
+  // tab leaves right as that one has cleared up, before the new account is stored.
+  for (const way of ["is hidden", "is closed"]) {
+    test(`a tab that ${way} while another one clears up leaves nothing for the new account to see`, async (t) => {
+      const { page, shown, account } = await open(t, { prepare: (context) => context.addInitScript(() => {
+        const { keys } = CacheStorage.prototype;
+        CacheStorage.prototype.keys = function () { return globalThis.holdClearing ? new Promise(() => {}) : keys.call(this); };
+        addEventListener("storage", (e) => {
+          if (e.key !== "duomu.account" || e.newValue || !globalThis.leaveBy) return;
+          if (globalThis.leaveBy === "is hidden") Object.defineProperty(document, "hidden", { configurable: true, value: true });
+          (globalThis.leaveBy === "is hidden" ? document : globalThis).dispatchEvent(new Event(globalThis.leaveBy === "is hidden" ? "visibilitychange" : "pagehide"));
+          localStorage.setItem("test.left", localStorage.getItem("duomu.snap") ? "stored a snapshot" : "stored none");
+        });
+        const look = () => { if (document.querySelector("#app")?.hidden === false && document.body.textContent.includes("第一条")) globalThis.sawFirst = true; };
+        new MutationObserver(look).observe(document, { childList: true, subtree: true, attributes: true });
+      }) });
+      await input(page).fill("first account's text");
+      await page.waitForTimeout(600);
+      const other = await tabOf(page, account, "/#");
+      await page.evaluate((way) => { globalThis.leaveBy = way; }, way);
+      const release = account.hold("/api/session");
+      account.id = "second";
+      account.set(superOf("second account chat"));
+      await other.reload({ waitUntil: "domcontentloaded" });
+      await other.waitForFunction(() => document.querySelector("#app")?.hidden === false);
+      await other.evaluate(() => { globalThis.holdClearing = true; });
+      release();
+      await other.waitForFunction(() => localStorage.getItem("test.left"), null, { timeout: 8000 });
+      assert.equal(await other.evaluate(() => localStorage.getItem("test.left")), "stored none");
+      if (way === "is closed") await page.close();
+      else await shown("second account chat"); // by itself, though the other tab is still clearing up
+      const slow = account.hold("/api/session"); // what a stored snapshot shows, stays
+      await other.reload({ waitUntil: "domcontentloaded" });
+      await other.waitForTimeout(700);
+      assert.equal(await other.evaluate(() => !!globalThis.sawFirst), false, "before the hub answers");
+      slow();
+      await other.locator("#super-thread", { hasText: "second account chat" }).first().waitFor({ timeout: 8000 });
+      await other.waitForTimeout(500);
+      for (const tab of way === "is hidden" ? [other, page] : [other]) {
+        assert.equal(await tab.evaluate(() => !!globalThis.sawFirst), false);
+        assert.equal(await input(tab).inputValue(), "");
+      }
+      // The new account's own text is stored: the clearing did not outlive it.
+      await input(other).fill("second account's text");
+      await other.waitForTimeout(600);
+      await other.reload();
+      await holds(other, "second account's text");
+    });
+  }
+
+  test("a snapshot nobody is named for is not shown once accounts are", async (t) => {
+    const { page, shown, account } = await open(t);
+    await page.waitForTimeout(500);
+    assert.ok((await snapshot(page)).includes("第一条"));
+    const snap = await page.evaluate(() => localStorage.getItem("duomu.snap"));
+    await page.goto(new URL("/icon.svg", account.url).href);
+    await page.evaluate((snap) => { localStorage.removeItem("duomu.account"); localStorage.setItem("duomu.snap", snap); }, snap);
+    account.set(superOf("second account chat"));
+    account.id = "second";
+    const release = account.hold("/api/session");
+    await page.goto(account.url, { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(700);
+    assert.equal((await page.evaluate(() => document.querySelector("#app").textContent)).includes("第一条"), false);
+    release();
+    await shown("second account chat");
   });
 
   test("signing out drops received shares, and one received since waits for the next sign-in only", async (t) => {

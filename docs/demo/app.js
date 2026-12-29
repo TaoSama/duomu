@@ -217,7 +217,9 @@ duomuApp.register(function* (shared) {
   }
   function loadSnap() {
     const v = shared.store.get(SNAP_KEY, null);
-    if (v?.v !== SNAP_VERSION || !validPaneState(v.local)) {
+    // Once accounts have ids, a snapshot without one may be somebody else's.
+    const ownerless = !shared.store.get("account", "") && !!shared.store.get("drafts-adopter", "");
+    if (v?.v !== SNAP_VERSION || !validPaneState(v.local) || ownerless) {
       if (v != null) shared.store.del(SNAP_KEY);
       return false;
     }

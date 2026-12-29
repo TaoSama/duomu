@@ -102,14 +102,17 @@ duomuApp.register(function* (shared) {
   // What this browser keeps of an account. Signing out leaves isKept and the
   // stored drafts, which claimAccount and the draft database judge at the next
   // sign-in; another account leaves nothing. This is the one place for it,
-  // whoever finds that the account is over.
-  async function clearLocalData({ switched = false } = {}) {
+  // whoever finds that the account is over. next: whose sign-in it is now ("" if
+  // the hub does not say); left out when signing out.
+  async function clearLocalData(next) {
+    const switched = next !== undefined;
     const saved = switched ? null : (0, shared.saveDrafts)?.(); // while they still can be
     closePage();
     shared.workbench.clearAnswers();
     shared.signOutVersion++;
     shared.forgetAllThreads?.();
     (0, shared.resetHeaderStatus)?.();
+    if (switched) (0, shared.changeAuthGen)(); // other tabs still open store no snapshot
     clearLocalText();
     if (switched) clearKept();
     clearTabText();
@@ -117,7 +120,8 @@ duomuApp.register(function* (shared) {
     await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
     await (0, shared.dropSnap)(true);
     await saved;
-    await (switched ? shared.draftStorage.clear() : shared.draftStorage.signOut()).catch((err) => console.warn("clearing local shares and drafts:", err));
+    // Another tab may be through already: claim leaves what the new account has.
+    await (switched ? shared.draftStorage.claim(next) : shared.draftStorage.signOut()).catch((err) => console.warn("clearing local shares and drafts:", err));
   }
 
   // boot asks this before it shows anything the new sign-in loaded; false means
@@ -136,7 +140,7 @@ duomuApp.register(function* (shared) {
       (0, shared.setBootScreen)("loading");
       // Another tab may have cleared up already: what is stored is the new account's.
       // Text without an owner is left to the page that loads, which adopts it.
-      const cleared = unowned || (next && next === stored) ? Promise.resolve() : clearLocalData({ switched: true });
+      const cleared = unowned || (next && next === stored) ? Promise.resolve() : clearLocalData(next);
       // The page that loads claims what is left, so a failed clearing stays closed.
       void cleared.then(() => location.reload());
       return false;
@@ -156,12 +160,10 @@ duomuApp.register(function* (shared) {
     return true;
   }
 
-  // Another account signed in from another tab and cleared up. Left open, this
-  // page would store its own account's data again, now as the new one's.
+  // Another tab signed this account out, or found another one signed in, and
+  // cleared up. Left open, this page would store its account's data again.
   globalThis.addEventListener?.("storage", (e) => {
-    if (e.key !== "duomu.account" || !account) return;
-    const stored = shared.store.get("account", "");
-    if (!stored || stored === account) return;
+    if (e.key !== "duomu.account" || !account || shared.store.get("account", "") === account) return;
     closePage();
     clearTabText();
     location.reload();
