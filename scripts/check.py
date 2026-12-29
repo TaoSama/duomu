@@ -148,30 +148,31 @@ CDP_BROWSER_TESTS = {
 }
 # Browser suites the gate leaves out on purpose, each with its reason.
 WEB_REPLAY = ".github/workflows/web-e2e.yml runs it"
-FAILS_ON_MAIN = "fails on main; the repair registers it"
+OUTDATED = "expects how the app used to look or work; test/repair-stale-browser-suites updates and registers it"
+UNSUITED = "not written for the gate's browser; test/repair-stale-browser-suites adapts and registers it"
 UNREGISTERED_BROWSER_TESTS = {
     "scripts/test/update-toast-browser.test.mjs": WEB_REPLAY,
     "scripts/test/sidebar-git-browser.test.mjs": WEB_REPLAY,
     "scripts/test/lark-artifact-reader-browser.test.mjs": WEB_REPLAY,
-    "scripts/test/activity-logs-browser.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/cite-jump-e2e/cite-jump-e2e.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/cite-jump-e2e/lark-reader.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/cite-jump-e2e/new-tab.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/feedback-browser.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/header-status-cache-browser.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/header-status-cache-r4-browser.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/html-preview.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/inbox-filters.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/inbox-topic-feed.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/p0-headless-e2e.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/paste-cards.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/rich-text.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/thread-rail-browser.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/topic-card-ui-overlaps.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/unified-settings-browser.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/worker-search-ui.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/worker-startup-ui.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/activity-logs-browser.test.mjs": OUTDATED,
+    "scripts/test/cite-jump-e2e/cite-jump-e2e.test.mjs": OUTDATED,
+    "scripts/test/cite-jump-e2e/lark-reader.test.mjs": OUTDATED,
+    "scripts/test/cite-jump-e2e/new-tab.test.mjs": UNSUITED,
+    "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs": OUTDATED,
+    "scripts/test/feedback-browser.test.mjs": OUTDATED,
+    "scripts/test/header-status-cache-browser.test.mjs": UNSUITED,
+    "scripts/test/header-status-cache-r4-browser.test.mjs": UNSUITED,
+    "scripts/test/html-preview.test.mjs": OUTDATED,
+    "scripts/test/inbox-filters.test.mjs": OUTDATED,
+    "scripts/test/inbox-topic-feed.test.mjs": OUTDATED,
+    "scripts/test/p0-headless-e2e.test.mjs": OUTDATED,
+    "scripts/test/paste-cards.test.mjs": "the app loses text typed just before a reload; fix/composer-draft-flush repairs it",
+    "scripts/test/rich-text.test.mjs": UNSUITED,
+    "scripts/test/thread-rail-browser.test.mjs": "a question's dot does not preview its reply; fix/query-rail-tooltip repairs it",
+    "scripts/test/topic-card-ui-overlaps.test.mjs": "the decided bar covers the task strip; fix/decided-crew-overlap repairs it. The sideways part is outdated",
+    "scripts/test/unified-settings-browser.test.mjs": OUTDATED,
+    "scripts/test/worker-search-ui.test.mjs": OUTDATED,
+    "scripts/test/worker-startup-ui.test.mjs": OUTDATED,
 }
 # Suites that may skip a case here, each with its reason. Any other skip fails the gate.
 ALLOWED_BROWSER_SKIPS = {
