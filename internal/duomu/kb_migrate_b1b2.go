@@ -241,7 +241,7 @@ func (e *kbEngine) migrateLegacyContributionsToB1B2() (kbMigrateB1B2Report, erro
 			}
 			for _, p := range contrib.points {
 				key := strings.Join(p.Path, "/") + "\x00" + kbNormName(p.Text)
-				ref := kbMapSourceRef{Kind: r.sourceKind, ID: r.sourceID, Day: p.When}
+				ref := kbMapSourceRef{Kind: r.sourceKind, ID: r.sourceID, Day: p.When, Evidence: &p}
 				keptSources[r.sourceID] = true
 				if idx, ok := byKey[key]; ok {
 					pts[idx].Sources = kbMergeSourceRefs(pts[idx].Sources, ref)

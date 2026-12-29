@@ -113,7 +113,16 @@ func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	meta, err := loadKBEntityMeta(kb.db, obj.ID)
+	var meta kbEntityMeta
+	var summary, notes string
+	if obj.Kind == kbKindTopic {
+		summary, meta, err = kbTopicSummary(kb.db, obj, kb.clock().Unix())
+	} else {
+		meta, err = loadKBEntityMeta(kb.db, obj.ID)
+		if err == nil && obj.readable() {
+			summary, err = s.kbReadSummary(obj)
+		}
+	}
 	if err != nil {
 		fail(w, err)
 		return
@@ -128,13 +137,7 @@ func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	summary, notes := "", ""
 	if obj.readable() {
-		summary, err = s.kbReadSummary(obj)
-		if err != nil {
-			fail(w, err)
-			return
-		}
 		notes, err = kb.store.readNote(obj.ID)
 		if err != nil {
 			fail(w, err)

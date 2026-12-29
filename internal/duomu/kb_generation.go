@@ -143,6 +143,10 @@ func (in *kbIngest) generationEligible(obj *kbObject, rules kbRules) error {
 }
 
 func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
+	return in.renderTopicInput(obj, false)
+}
+
+func (in *kbIngest) renderTopicInput(obj *kbObject, repair bool) (string, string, int, error) {
 	system, err := RenderKBTopicDistillSystem(kbLangChinese, kbTopicPointLimit)
 	if err != nil {
 		return "", "", 0, err
@@ -161,7 +165,9 @@ func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
 			return "", "", 0, err
 		}
 		start := 0
-		_, _ = fmt.Sscanf(meta.DistillMark, "%d", &start)
+		if !repair {
+			_, _ = fmt.Sscanf(meta.DistillMark, "%d", &start)
+		}
 		if start < 0 || start > len(logRows) {
 			start = 0
 		}

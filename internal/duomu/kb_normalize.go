@@ -448,14 +448,14 @@ func kbKnownProjects(q kbQuerier, store *kbStore) ([]KBKnownProject, error) {
 
 // kbKnownTopics returns the top visible topics across the entire KB ordered by
 // contribution count (or point count once B2 is active), recency and id.
-func kbKnownTopics(q kbQuerier, limit int) ([]KBTopicRef, error) {
+func kbKnownTopics(db *sql.DB, limit int) ([]KBTopicRef, error) {
 	if limit <= 0 {
 		limit = kbTopicKnownLimit
 	}
-	rows, err := q.Query(`SELECT o.title, COALESCE(m.aliases_json,'[]'), COALESCE(m.note,'')
+	rows, err := db.Query(`SELECT o.object_id,o.output_hash,o.title, COALESCE(m.aliases_json,'[]'), COALESCE(m.note,'')
 		FROM kb_objects o
 		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
+		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>unixepoch())
 		ORDER BY ((SELECT count(*) FROM kb_topic_points p WHERE p.topic_id=o.object_id) +
 			(SELECT count(*) FROM kb_generated g WHERE g.node_id=o.object_id)) DESC,
 			o.updated_at DESC, o.object_id
@@ -465,14 +465,31 @@ func kbKnownTopics(q kbQuerier, limit int) ([]KBTopicRef, error) {
 	}
 	defer rows.Close()
 	var out []KBTopicRef
+	var topics []kbEntryView
 	for rows.Next() {
-		var name, aliasesJSON, note string
-		if err := rows.Scan(&name, &aliasesJSON, &note); err != nil {
+		var aliasesJSON string
+		var entry kbEntryView
+		entry.Kind = kbKindTopic
+		if err := rows.Scan(&entry.ID, &entry.OutputHash, &entry.Title, &aliasesJSON, &entry.Note); err != nil {
 			return nil, err
 		}
 		var aliases []string
-		_ = json.Unmarshal([]byte(aliasesJSON), &aliases)
-		out = append(out, KBTopicRef{Name: name, Aliases: aliases, Note: note})
+		if err := json.Unmarshal([]byte(aliasesJSON), &aliases); err != nil {
+			return nil, err
+		}
+		topics = append(topics, entry)
+		out = append(out, KBTopicRef{Name: entry.Title, Aliases: aliases})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The topic picker in the distillation prompt must see exactly the same
+	// notes as the browser, including while the archive awaits reconciliation.
+	if err := (&kbObjectStore{db: db}).enrichEntryViews(topics); err != nil {
+		return nil, err
+	}
+	for i := range topics {
+		out[i].Note = topics[i].Note
+	}
+	return out, nil
 }

@@ -72,8 +72,8 @@ func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
 		return []string{obj.ID}, nil
 	}
 	rows, err := s.kbResourceEngine().db.Query(`SELECT o.object_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
-		WHERE l.from_id=? AND l.relation=? AND l.state=? AND o.status<>? AND (o.expire_at=0 OR o.expire_at>unixepoch())`,
-		obj.ID, kbDerivedLinkRelation, kbLinkActive, kbObjectTrashed)
+		WHERE l.from_id=? AND l.relation=? AND l.state=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink,
+		obj.ID, kbDerivedLinkRelation, kbLinkActive)
 	if err != nil {
 		return nil, err
 	}

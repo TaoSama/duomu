@@ -103,8 +103,13 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbReadSummary(obj *kbObject) (string, error) {
-	store := s.kbResourceEngine().store
-	if obj.OutputHash != kbSummaryInvalidated && (obj.Kind == kbKindProject || obj.Kind == kbKindTopic || obj.Kind == kbKindPerson) {
+	eng := s.kbResourceEngine()
+	store := eng.store
+	if obj.Kind == kbKindTopic {
+		summary, _, err := kbTopicSummary(eng.db, obj, eng.clock().Unix())
+		return summary, err
+	}
+	if obj.OutputHash != kbSummaryInvalidated && (obj.Kind == kbKindProject || obj.Kind == kbKindPerson) {
 		if b, err := store.readText(summaryPathFor(obj)); err == nil && strings.TrimSpace(string(b)) != "" {
 			return string(b), nil
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -190,8 +195,7 @@ func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
 		JOIN kb_objects o ON o.object_id=l.to_id
 		JOIN kb_objects node ON node.object_id=l.from_id
 		WHERE l.from_id=? AND l.relation=? AND l.state=? AND node.status<>'trashed'
-			AND o.kind IN ('chat','doc') AND o.status<>'trashed'
-			AND (o.expire_at=0 OR o.expire_at>unixepoch())
+			AND o.kind IN ('chat','doc') AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink+`
 		ORDER BY o.updated_at DESC, o.object_id LIMIT ?`,
 		r.PathValue("id"), kbDerivedLinkRelation, kbLinkActive, kbSearchDefaultLimit)
 	if err != nil {
@@ -240,8 +244,12 @@ func (s *Server) kbArchivedMaterial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbGeneratedSummary(id string) (string, error) {
+	return kbGeneratedSummaryWith(s.kbResourceEngine().db, id)
+}
+
+func kbGeneratedSummaryWith(q kbQuerier, id string) (string, error) {
 	window, args := kbContributionWindow("?", id)
-	rows, err := s.kbResourceEngine().db.Query(window+`SELECT body FROM windowed GROUP BY rn ORDER BY rn`, args...)
+	rows, err := q.Query(window+`SELECT body FROM windowed GROUP BY rn ORDER BY rn`, args...)
 	if err != nil {
 		return "", err
 	}

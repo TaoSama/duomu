@@ -53,6 +53,9 @@ func (c *kbCorrect) setLinkState(fromID, toID, relation, state, holder, evidence
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
+	if c.engine != nil && c.engine.clock != nil {
+		now = c.engine.clock().Unix()
+	}
 	if err := kbUpsertLink(tx, fromID, toID, relation, state, holder, evidence, now); err != nil {
 		return err
 	}
@@ -62,6 +65,9 @@ func (c *kbCorrect) setLinkState(fromID, toID, relation, state, holder, evidence
 			state, holder, evidence, now, state, fromID, toID, toID, fromID); err != nil {
 			return err
 		}
+	}
+	if err := kbInvalidateTopicPairTx(tx, fromID, toID, now); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -154,7 +160,7 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 		FROM kb_links l
 		JOIN kb_objects o ON o.object_id = l.to_id
 		LEFT JOIN kb_entity_meta m ON m.object_id = o.object_id
-		WHERE l.from_id = ? AND o.status <> 'trashed' AND (o.expire_at = 0 OR o.expire_at > unixepoch())
+		WHERE l.from_id = ? AND ` + kbLiveLinkTarget + ` AND (l.state='excluded' OR ` + kbUnblockedLink + `)
 		UNION ALL
 		SELECT l.from_id, l.to_id, 'in' AS dir, l.relation, l.state, l.holder, l.evidence,
 			o.object_id AS target_id, o.kind, o.title, o.path,
@@ -163,7 +169,7 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 		FROM kb_links l
 		JOIN kb_objects o ON o.object_id = l.from_id
 		LEFT JOIN kb_entity_meta m ON m.object_id = o.object_id
-		WHERE l.to_id = ? AND o.status <> 'trashed' AND (o.expire_at = 0 OR o.expire_at > unixepoch())
+		WHERE l.to_id = ? AND ` + kbLiveLinkTarget + ` AND (l.state='excluded' OR ` + kbUnblockedLink + `)
 		ORDER BY dir DESC, updated_at DESC, target_id ASC, relation ASC`
 	rows, err := c.db.Query(q, objectID, objectID)
 	if err != nil {
@@ -182,6 +188,10 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 		if err := rows.Scan(&lv.From, &lv.To, &lv.Direction, &lv.Relation, &lv.State, &lv.Holder, &lv.Evidence,
 			&lv.TargetID, &lv.Kind, &lv.Title, &path, &lv.OneLine, &lv.ProjectStatus, &lv.Importance, &updatedAt); err != nil {
 			return nil, err
+		}
+		if lv.State == kbLinkExcluded {
+			// Keep the correction handle, never its hidden display fields.
+			lv.Title, lv.OneLine, lv.ProjectStatus, lv.Importance, lv.Evidence, path = "", "", "", "", "", ""
 		}
 		lv.Source = kbInferSourceFromPath(path)
 		key := linkKey{lv.TargetID, lv.Relation, lv.State}
@@ -301,7 +311,27 @@ func (c *kbCorrect) treeSnapshot() (map[string][]string, []kbTreeNode, error) {
 
 // moveToTrash soft-deletes; restore reverses it.
 func (c *kbCorrect) moveToTrash(objectID string) error {
-	return (&kbObjectStore{db: c.db}).softDelete(objectID, time.Now().Unix())
+	now := time.Now().Unix()
+	if c.engine != nil && c.engine.clock != nil {
+		now = c.engine.clock().Unix()
+	}
+	tx, err := c.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE kb_objects SET status=?, deleted_at=?, updated_at=? WHERE object_id=? AND status<>?`,
+		kbObjectTrashed, now, now, objectID, kbObjectTrashed)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	if _, err := kbInvalidateTopicsForSourceTx(tx, []string{objectID}, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 var errKBMergedRestore = errors.New("该档案已合并到其他档案，请通过撤销合并恢复")
@@ -338,6 +368,9 @@ func (c *kbCorrect) restore(objectID string) error {
 	}
 	if _, err := tx.Exec(`UPDATE kb_entity_meta SET note='', updated_at=? WHERE object_id=? AND trim(note)='非人物'`,
 		now, objectID); err != nil {
+		return err
+	}
+	if _, err := kbInvalidateTopicsForSourceTx(tx, []string{objectID}, now); err != nil {
 		return err
 	}
 	if objKind == kbKindPerson && (c.engine == nil || c.engine.ingest == nil) {

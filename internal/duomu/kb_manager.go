@@ -287,6 +287,9 @@ func (e *kbEngine) bringUp(ctx context.Context) error {
 	if err := e.backfillB4B5Once(); err != nil {
 		log.Printf("knowledge-base: b4b5 backfill: %v", err)
 	}
+	if err := e.ingest.initTopicRepairBaseline(); err != nil {
+		return err
+	}
 	if err := e.repairAuditV1Once(); err != nil {
 		log.Printf("knowledge-base: audit v1 repair: %v", err)
 	}

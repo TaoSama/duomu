@@ -397,7 +397,8 @@ func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	var personIDs, topicIDs, chatIDs []any
+	var personIDs, chatIDs []any
+	var topicIDs []string
 	byID := make(map[string]*kbEntryView, len(entries))
 	for i := range entries {
 		e := &entries[i]
@@ -443,25 +444,26 @@ func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 		}
 	}
 	if len(topicIDs) > 0 {
-		q := `SELECT topic_id, count(*) FROM kb_topic_points WHERE topic_id IN (` + placeholders(len(topicIDs)) + `) GROUP BY topic_id`
-		rows, err := store.db.Query(q, topicIDs...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var tid string
-			var n int
-			if err := rows.Scan(&tid, &n); err != nil {
-				rows.Close()
-				return err
+		views, viewErr := kbLoadTopicViews(store.db, topicIDs, time.Now().Unix())
+		for _, id := range topicIDs {
+			e, v := byID[id], views[id]
+			e.PointCount = len(v.Visible)
+			if e.Note == "" {
+				continue
 			}
-			if e := byID[tid]; e != nil {
-				e.PointCount = n
+			stale := viewErr != nil
+			if !stale {
+				var err error
+				stale, err = kbTopicDerivedStaleWith(store.db, &e.kbObject, kbEntityMeta{Note: e.Note}, v.All, v.Visible)
+				stale = stale || err != nil
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
+			// A broken point table still allows a partial detail response. Only an
+			// explicit human lock permits returning an unverifiable note.
+			if stale {
+				if m, err := loadKBEntityMeta(store.db, id); err != nil || !m.isLocked("note") {
+					e.Note = ""
+				}
+			}
 		}
 	}
 	if len(chatIDs) > 0 {
@@ -556,6 +558,7 @@ func (store *kbObjectStore) getEntryView(id string) (*kbEntryView, kbEntityMeta,
 	if err := store.enrichEntryViews(slice); err != nil {
 		return nil, kbEntityMeta{}, nil, err
 	}
+	meta.Note = slice[0].Note
 	return &slice[0], meta, item, nil
 }
 
