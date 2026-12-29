@@ -141,7 +141,9 @@
     return ({ name, context }) => names.get(name)?.size > 1 && context ? name + " · " + context : name;
   }
 
-  function groupsHTML(tasks, tab, folded, row, esc, opts) {
+  // One entry per project group: its heading and its rows as separate strings,
+  // so a redraw can replace only what changed.
+  function groupParts(tasks, tab, folded, row, esc, opts) {
     const lazyFold = !!opts?.lazyFold;
     const projectLabel = projectLabels(tasks);
     const groups = new Map();
@@ -156,13 +158,115 @@
     return [...groups].sort(([a, x], [b, y]) => order(a) - order(b) || x.name.localeCompare(y.name) || a.localeCompare(b))
       .map(([key, group], index) => {
         const fold = tab + ":" + key, open = !folded.has(fold), id = "tp-group-" + tab + "-" + index;
-        const body = lazyFold && !open ? ""
-          : group.tasks.map((task) => row(task, key === "multi" ? task.projects.map(projectLabel).sort((a, b) => a.localeCompare(b)) : [])).join("");
-        return `<section class="tp-group">
-          <div class="tp-group-head"><button type="button" data-task-group="${esc(fold)}" aria-expanded="${open}" aria-controls="${id}"><span aria-hidden="true">${open ? "▾" : "▸"}</span> ${esc(group.name)} <small>${group.tasks.length}</small></button></div>
-          <div id="${id}"${open ? "" : " hidden"}>${body}</div>
+        const head = `<div class="tp-group-head"><button type="button" data-task-group="${esc(fold)}" aria-expanded="${open}" aria-controls="${id}"><span aria-hidden="true">${open ? "▾" : "▸"}</span> ${esc(group.name)} <small>${group.tasks.length}</small></button></div>`;
+        const rows = lazyFold && !open ? [] : group.tasks.map((task) => ({
+          key: String(task.f?.name ?? task.path ?? ""),
+          html: row(task, key === "multi" ? task.projects.map(projectLabel).sort((a, b) => a.localeCompare(b)) : []),
+        }));
+        return { key: fold, id, open, head, rows };
+      });
+  }
+  const groupHTML = ({ id, open, head, rows }) => `<section class="tp-group">
+          ${head}
+          <div id="${id}"${open ? "" : " hidden"}>${rows.map((row) => row.html).join("")}</div>
         </section>`;
-      }).join("");
+  function groupsHTML(tasks, tab, folded, row, esc, opts) {
+    return groupParts(tasks, tab, folded, row, esc, opts).map(groupHTML).join("");
+  }
+
+  // A task list is { tab, before, groups, after }: grouped rows between two
+  // plain pieces of markup. limit caps the rows drawn, from the top.
+  const listRows = (list) => list.groups.reduce((n, group) => n + group.rows.length, 0);
+  function limitGroups(groups, limit) {
+    const out = [];
+    let left = limit;
+    for (const group of groups) {
+      if (left <= 0) break;
+      out.push(group.rows.length > left ? { ...group, rows: group.rows.slice(0, left) } : group);
+      left -= group.rows.length || 1;
+    }
+    return out;
+  }
+  function listHTML({ before, groups, after }, limit = Infinity) {
+    return before + limitGroups(groups, limit).map(groupHTML).join("") + after;
+  }
+  const fragment = (html) => {
+    const t = document.createElement("template");
+    t.innerHTML = html;
+    return t.content;
+  };
+  const drawnGroup = (group, el) => {
+    const rows = el.lastElementChild.children;
+    return { ...group, el, rows: group.rows.map((row, i) => ({ ...row, el: rows[i] })) };
+  };
+  // Remember which element shows which row after box was filled from listHTML.
+  function bindList(box, list, limit = Infinity) {
+    const groups = limitGroups(list.groups, limit);
+    const els = [...(box?.children || [])].filter((el) => el.matches?.(".tp-group:not(.leader-task-list)"));
+    const whole = groups.length > 0 && els.length === groups.length &&
+      groups.every((group, i) => els[i].lastElementChild.children.length === group.rows.length);
+    if (box) box._list = whole ? { ...list, groups: groups.map((group, i) => drawnGroup(group, els[i])) } : null;
+  }
+  // Keyed reconciliation of consecutive siblings, from the last to the first,
+  // so rows added or removed above leave the others in place.
+  function syncNodes(parent, end, old, next, update) {
+    const have = new Map(old.map((item) => [item.key, item]));
+    const wanted = new Set(next.map((item) => item.key));
+    for (const item of old) if (!wanted.has(item.key)) item.el.remove();
+    let ref = end;
+    const out = new Array(next.length);
+    for (let i = next.length - 1; i >= 0; i--) {
+      const drawn = out[i] = update(have.get(next[i].key), next[i]);
+      if (drawn.el.parentNode !== parent || drawn.el.nextSibling !== ref) parent.insertBefore(drawn.el, ref);
+      ref = drawn.el;
+    }
+    return out;
+  }
+  const uniqueKeys = (items) => new Set(items.map((item) => item.key)).size === items.length;
+  // Bring a bound box up to date by touching only what differs. Returns null
+  // when the box shows something else and has to be drawn whole, otherwise
+  // whether anything changed.
+  function patchList(box, list, limit = Infinity) {
+    const drawn = box?._list, groups = limitGroups(list.groups, limit);
+    if (!drawn || drawn.tab !== list.tab || !groups.length || drawn.groups[0].el.parentNode !== box) return null;
+    if (!uniqueKeys(groups) || !groups.every((group) => uniqueKeys(group.rows))) return null;
+    let changed = false;
+    if (drawn.before !== list.before) {
+      changed = true;
+      while (box.firstChild !== drawn.groups[0].el) box.firstChild.remove();
+      box.prepend(fragment(list.before));
+    }
+    const last = drawn.groups.at(-1).el;
+    if (drawn.after !== list.after) {
+      changed = true;
+      while (last.nextSibling) last.nextSibling.remove();
+      box.append(fragment(list.after));
+    }
+    const updateRow = (old, row) => {
+      if (old?.html === row.html) return old;
+      changed = true;
+      const el = fragment(row.html).firstElementChild;
+      old?.el.replaceWith(el);
+      return { ...row, el };
+    };
+    const updateGroup = (old, group) => {
+      if (!old) {
+        changed = true;
+        return drawnGroup(group, fragment(groupHTML(group)).firstElementChild);
+      }
+      const body = old.el.lastElementChild;
+      if (old.head !== group.head) {
+        changed = true;
+        old.el.firstElementChild.replaceWith(fragment(group.head));
+        body.id = group.id;
+        body.hidden = !group.open;
+      }
+      if (old.rows.length !== group.rows.length) changed = true;
+      return { ...group, el: old.el, rows: syncNodes(body, null, old.rows, group.rows, updateRow) };
+    };
+    if (drawn.groups.length !== groups.length) changed = true;
+    box._list = { ...list, groups: syncNodes(box, last.nextSibling, drawn.groups, groups, updateGroup) };
+    return changed;
   }
 
   // goals: the 目标 tab's count, always shown first.
@@ -286,5 +390,5 @@
     return { clear, invalidate, refresh, snapshot: () => localDayBounds(new Date()).start.toISOString() === day ? snapshot : null };
   }
 
-  window.duomuTasks = { parse, parseCache, donePath, activeTaskDecision, indexWorkers, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, localDayBounds, inLocalDay, completionSource };
+  window.duomuTasks = { parse, parseCache, donePath, activeTaskDecision, indexWorkers, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupParts, groupsHTML, listRows, listHTML, bindList, patchList, tabsHTML, memoryAction, doneRow, localDayBounds, inLocalDay, completionSource };
 })();

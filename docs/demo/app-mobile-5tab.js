@@ -11,6 +11,8 @@ duomuApp.register(function* (shared) {
     get isMobileDrawerOpen() { return isMobileDrawerOpen; },
     get mountTasksView() { return mountTasksView; },
     get unmountTasksView() { return unmountTasksView; },
+    get hostTaskPanel() { return hostTaskPanel; },
+    get homeTaskPanel() { return homeTaskPanel; },
     get mobile5TabFallbackHash() { return mobile5TabFallbackHash; },
     get refreshMobile5TabForLang() { return refreshMobile5TabForLang; },
     get unreadInboxCount() { return unreadInboxCount; },
@@ -300,21 +302,27 @@ duomuApp.register(function* (shared) {
   // ── Tab 2: Mount / Unmount real #task-panel into #v-tasks ──
   function mountTasksView() {
     if (!taskPanel || !tasksHost) return;
-    if (taskPanel.parentElement !== tasksHost) tasksHost.append(taskPanel);
+    hostTaskPanel();
+    // Opening draws the panel once and reads the tasks again if they are stale.
     shared.toggleTaskPanel?.(true);
-    shared.prefetchTasks?.();
-    shared.renderTaskPanel?.();
   }
 
+  // The panel stays in #v-tasks with its rows while the page is parked. The
+  // chat takes it back when it opens the panel itself.
   function unmountTasksView() {
-    if (!taskPanel || !taskWrap) return;
-    if (taskPanel.parentElement !== taskWrap) {
-      taskWrap.append(taskPanel);
-      if (shared.view !== "collie" || !shared.taskDock?.pinned) {
-        shared.toggleTaskPanel?.(false);
-      }
-    }
+    if (!taskPanel || !taskWrap || taskPanel.parentElement === taskWrap) return;
+    if (shared.view !== "collie" || !shared.taskDock?.pinned) shared.toggleTaskPanel?.(false);
+    if (!isMobile5Tab()) homeTaskPanel();
   }
+  function hostTaskPanel() {
+    if (taskPanel.parentElement !== tasksHost) tasksHost.append(taskPanel);
+  }
+  function homeTaskPanel() {
+    if (!taskPanel || !taskWrap || taskPanel.parentElement === taskWrap) return;
+    shared.tabShell?.drop("tasks");
+    taskWrap.append(taskPanel);
+  }
+  if (taskPanel && tasksHost) shared.tabShell.register("tasks", shared.tasksPage);
 
   // ── Live Badges on 5-Tab Bar ──
   function setBadge(id, count, { dot = false, info = false } = {}) {

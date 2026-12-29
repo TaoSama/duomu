@@ -71,6 +71,14 @@ duomuApp.register(function* (shared) {
   }
 
   function updateLayout() {
+    // #/tasks shows the panel as a page: there is nothing to dock or measure.
+    if (shared.view === "tasks") {
+      pinned = collapsed = false;
+      panel.inert = false;
+      for (const attr of ["data-pinned", "data-two-columns", "data-collapsed"]) panel.removeAttribute(attr);
+      syncControls();
+      return;
+    }
     syncLayoutMetrics();
     const open = !panel.hidden;
     const wasCollapsed = collapsed;
