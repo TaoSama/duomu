@@ -194,17 +194,18 @@ duomuApp.register(function* (shared) {
   }
   // A phone drawer owns a history entry. Dismiss it before switching to an anchored panel.
   shared.narrowMQ?.addEventListener?.("change", () => closeHeaderStatus());
-  const coarsePointerMQ = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : { matches: false };
+  const compactQuotaMQ = typeof matchMedia === "function" ? matchMedia("(max-width: 1000px) and (pointer: coarse)") : { matches: false };
+  compactQuotaMQ.addEventListener?.("change", () => fitHeaderStatus());
   function fitCompactText(active) {
     const candidatesOf = window.duomuHeaderStatus?.compactCandidates;
     if (typeof candidatesOf !== "function") return;
-    const coarse = coarsePointerMQ.matches;
+    const compact = compactQuotaMQ.matches;
     for (const mob of active.querySelectorAll(":scope > .hs-wrap .hs-mobile")) {
       const textEl = mob.querySelector(".hs-mobile-t");
       if (!textEl) continue;
       const full = mob.getAttribute("data-hs-full") ?? textEl.textContent ?? "";
       if (!full) continue;
-      if (!coarse || textEl.clientWidth <= 0 || getComputedStyle(textEl).whiteSpace !== "nowrap") {
+      if (!compact || textEl.clientWidth <= 0 || getComputedStyle(textEl).whiteSpace !== "nowrap") {
         if (textEl.textContent !== full) textEl.textContent = full;
         continue;
       }
