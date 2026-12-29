@@ -92,6 +92,7 @@ test("an empty inbox and a failed one leave nothing of the placeholder behind", 
     await page.evaluate(() => window.answerInbox());
     const shown = page.locator(`#auto-body ${selector}`);
     await shown.waitFor({ state: "visible" });
+    await settle(page);
     assert.equal(await page.locator("#auto-body :is(.skel-row, [aria-busy=true])").count(), 0);
     const { width, height } = await shown.boundingBox();
     assert.ok(height < 160 && width > height, `${selector} is ${width}x${height}`);

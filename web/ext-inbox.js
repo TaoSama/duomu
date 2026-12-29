@@ -261,7 +261,7 @@
       const head = channel === AI_ON ? '<div class="inbox-head"></div>'
         : `<div class="inbox-filter-rail"><div class="inbox-chips">${'<span class="inbox-chip"></span>'.repeat(INBOX_SKELETON_CHIPS)}</div></div>`;
       return `<div class="inbox-split" role="status" aria-busy="true" aria-label="${label}">
-        <div class="inbox-chs" aria-hidden="true">${'<span class="inbox-ch"></span>'.repeat(INBOX_SKELETON_CHANNELS)}</div>
+        <div class="inbox-chs" aria-hidden="true">${'<span class="inbox-ch"></span>'.repeat(INBOX_SKELETON_CHANNELS)}<span class="inbox-help-btn"></span></div>
         <div class="inbox-col" aria-hidden="true">
           <div class="inbox-search-actions"><div class="inbox-search input-group"></div><span class="btn small ghost inbox-read-all"></span></div>
           ${head}
