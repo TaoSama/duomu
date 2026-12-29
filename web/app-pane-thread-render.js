@@ -111,8 +111,9 @@ duomuApp.register(function* (shared) {
 
   function drawThread(msgs, el = (0, shared.$)("#thread"), empty = globalThis.DuomuI18n?.t("pane.emptyThread") ?? "还没有对话。发一条消息开始吧。") {
     // Keep a live transcript redraw from replacing the DOM under an active
-    // selection; the quote module flushes it once the selection ends.
-    if (typeof shared.selectionWithin === "function" && (0, shared.selectionWithin)(el)) {
+    // selection or a press; the quote module flushes it once that ends.
+    if (typeof shared.selectionWithin === "function" && (0, shared.selectionWithin)(el) ||
+        el._renderedMsgs && typeof shared.pressedOn === "function" && (0, shared.pressedOn)(el)) {
       el._deferredThreadDraw = true;
       return;
     }
