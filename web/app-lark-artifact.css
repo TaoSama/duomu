@@ -384,26 +384,7 @@
   .lk-delivery-share { min-height: 44px; }
 }
 
-/* Inline "read" affordance injected next to Feishu links in messages. */
-.lk-read-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin: 2px 0 2px 6px;
-  padding: 2px 9px;
-  min-height: var(--input-h);
-  border: var(--bw) solid var(--line-2);
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--t-secondary);
-  font-size: var(--fs-tiny);
-  font-weight: var(--fw-medium);
-  line-height: 1.5;
-  cursor: pointer;
-  vertical-align: baseline;
-}
-.lk-read-inline:hover { background: var(--bg-2); color: var(--fg); border-color: var(--fg-4); }
-.lk-read-inline:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+/* Compact book-open reader action paired with standalone Feishu link cards. */
 .lk-read-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -441,7 +422,6 @@
 .lk-read-card-button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 [data-lk-source-highlight="true"] { outline: 2px solid var(--info); outline-offset: 3px; border-radius: var(--btn-radius); }
 @media (max-width: 599.98px), (pointer: coarse) {
-  .lk-read-inline { min-height: 44px; padding: 6px 14px; font-size: var(--fs-small); }
   .lk-read-card > .im-link-card { padding-inline-end: 0; }
   .lk-read-card-button { width: 44px; min-height: 44px; margin-inline: 0; }
 }

@@ -122,6 +122,10 @@
       dialog.classList.toggle("lark-urgent-dialog", false);
       dialog.classList.toggle("lark-emoji-dialog", false);
       dialog.classList.toggle("dm", false);
+      if (dialog.dataset) {
+        delete dialog.dataset.convId;
+        delete dialog.dataset.msgId;
+      }
       if (dialog.open) dialog.close();
       groupReceipts?.close();
     };
@@ -383,9 +387,18 @@
         dialog.classList.toggle("lark-urgent-dialog", false);
         dialog.classList.toggle("lark-emoji-dialog", false);
         dialog.classList.toggle("dm", false);
+        if (dialog.dataset) {
+          dialog.dataset.convId = convID;
+          dialog.dataset.msgId = target.id;
+        }
         openForwardDialog(dialog, target.view, getDetail().lark);
+        window.duomuLarkReader?.enhanceInline?.(dialog);
         trigger = el;
         return;
+      }
+      if (dialog.dataset) {
+        delete dialog.dataset.convId;
+        delete dialog.dataset.msgId;
       }
       const d = getDetail();
       if (kind === "urgent") {
