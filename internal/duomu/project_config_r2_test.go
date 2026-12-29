@@ -16,6 +16,7 @@ import (
 // unrelated batches.
 func TestR2P0ConflictingTopicDeliveryNoProjectLeak(t *testing.T) {
 	sp, _, _ := newProjectScopeTestEnv(t)
+	sp.st.Settings.AutoMemoryRecall = true
 
 	if _, err := sp.SetProjectScopeConfig(ProjectScopeConfig{
 		Kind:               "project",
@@ -302,6 +303,7 @@ func TestR2P0RemovedSourceBookmarkExcludesProjectAttribution(t *testing.T) {
 // (d) generation-rejected superseded attempt never leaks recall.
 func TestR2P1LateReadbackConfirmationPreservesAutoRecall(t *testing.T) {
 	sp, _, _ := newProjectScopeTestEnv(t)
+	sp.st.Settings.AutoMemoryRecall = true
 
 	if _, err := sp.SetProjectScopeConfig(ProjectScopeConfig{Kind: "topic", Name: "alpha-topic", Project: "alpha"}); err != nil {
 		t.Fatal(err)

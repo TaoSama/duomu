@@ -668,7 +668,7 @@ duomuApp.register(function* (shared) {
       if (!slug) return "";
       const over2k = Number(f.size || 0) > 2048;
       const lbl = over2k
-        ? (globalThis.DuomuI18n?.t("scopes.noteFtsTag") ?? "超出 2 KB · 走关键词召回")
+        ? (globalThis.DuomuI18n?.t("scopes.noteFtsTag") ?? "超出 2 KB · 可按关键词召回")
         : (globalThis.DuomuI18n?.t("scopes.noteDirectTag") ?? "可直接使用");
       return `<span class="mem-note-tag${over2k ? " is-fts" : ""}">${(0, shared.esc)(lbl)}</span>`;
     };

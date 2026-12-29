@@ -46,6 +46,7 @@ func TestWholeWordContainsPreventsFalseTriggers(t *testing.T) {
 
 func TestBuildAutoRecallDirectNoteBudgetAndLargeNoteFallback(t *testing.T) {
 	sp, _, _ := newProjectScopeTestEnv(t)
+	sp.st.Settings.AutoMemoryRecall = true
 
 	// 1. Small project note (<= 2048 B) is directly injected.
 	writeTestMemNote(t, sp, "notes/alpha.md", "# alpha\n- Always verify WAL checkpoint before release.\n")
@@ -103,6 +104,7 @@ func TestBuildAutoRecallDirectNoteBudgetAndLargeNoteFallback(t *testing.T) {
 
 func TestAutoRecallStrictProjectIsolationAndWholeWordGuard(t *testing.T) {
 	sp, _, _ := newProjectScopeTestEnv(t)
+	sp.st.Settings.AutoMemoryRecall = true
 
 	// Seed project beta's note with a unique keyword "quorum" and a false-trigger word "sqliteish".
 	writeTestMemNote(t, sp, "notes/beta.md", "# beta\n- Quorum threshold is 3 nodes.\n- Legacy sqliteish adapter.\n")
@@ -146,6 +148,7 @@ func TestAutoRecallStrictProjectIsolationAndWholeWordGuard(t *testing.T) {
 
 func TestDeliveryInjectionAndReplyAutoRecallMetadata(t *testing.T) {
 	sp, _, _ := newProjectScopeTestEnv(t)
+	sp.st.Settings.AutoMemoryRecall = true
 
 	// Configure project alpha + topic release + small project note.
 	if _, err := sp.SetProjectScopeConfig(ProjectScopeConfig{
@@ -278,6 +281,7 @@ func TestDeliveryInjectionAndReplyAutoRecallMetadata(t *testing.T) {
 
 func TestRouterBatchSplitsConflictingProjectsAndPreservesTopiclessProjectContext(t *testing.T) {
 	sp, _, _ := newProjectScopeTestEnv(t)
+	sp.st.Settings.AutoMemoryRecall = true
 
 	if _, err := sp.SetProjectScopeConfig(ProjectScopeConfig{
 		Kind:               "project",
@@ -376,6 +380,7 @@ func TestRouterBatchSplitsConflictingProjectsAndPreservesTopiclessProjectContext
 
 func TestStrictUnboundTopicSkipsMemoryRecall(t *testing.T) {
 	sp, _, _ := newProjectScopeTestEnv(t)
+	sp.st.Settings.AutoMemoryRecall = true
 	writeTestMemNote(t, sp, "notes/alpha.md", "bluegreen rollout")
 	const scope = "topic:deploy"
 	if block, _ := sp.BuildAutoRecallBlock(scope, "", "bluegreen"); !strings.Contains(block, "rollout") {
