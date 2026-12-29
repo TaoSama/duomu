@@ -103,6 +103,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # A cache of its own, saved with the compiled packages. The shared one
+          # is saved by the first job to finish, which compiles nothing.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/go.yml
       - name: Build, vet, and test the gate scripts
         shell: bash
         env:
@@ -199,6 +204,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # Two suites compile the hub: take what the build job saved.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/go.yml
       - uses: ./.github/actions/setup-browser
       - name: Test browser shard ${{ matrix.shard }}
         shell: bash

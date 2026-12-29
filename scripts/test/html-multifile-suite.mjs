@@ -7,12 +7,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { promisify } from "node:util";
 
 // For a devbox Chrome container, set COLLIE_TEST_PREVIEW_HOST to its host gateway.
 // COLLIE_TEST_CDP=http://127.0.0.1:9222 node --test scripts/test/html-multifile.test.mjs
-// The 20 MB report takes a while to open, so each screen size has its own test file.
+// The 20 MB report takes a while to open, so each screen size has its own test file
+// and every part opens its own page beside the others, on one hub built once.
 const endpoint = process.env.COLLIE_TEST_CDP;
 const fixtureStart = `<!doctype html>
 <link rel="stylesheet" href="style.css">
@@ -54,13 +55,18 @@ document.querySelector("#probe").onclick = async () => {
 const fixture = fixtureStart + " ".repeat((20 << 20) - Buffer.byteLength(fixtureStart) - 3) + "-->";
 assert.equal(Buffer.byteLength(fixture), 20 << 20);
 
-async function setup(t) {
+async function setup() {
   const temp = await mkdtemp(join(tmpdir(), "collie-preview-"));
   let stop = async () => {};
-  t.after(async () => {
+  const close = async () => {
     try { await stop(); }
     finally { await rm(temp, { recursive: true }); }
-  });
+  };
+  try { return { ...await startHub(temp, (fn) => { stop = fn; }), close }; }
+  catch (err) { await close(); throw err; }
+}
+
+async function startHub(temp, onStop) {
   const prototype = join(temp, "prototype"), assets = join(prototype, "assets");
   await mkdir(assets, { recursive: true });
   const files = {
@@ -97,10 +103,10 @@ async function setup(t) {
   const exited = once(child, "exit");
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", text => { stderr = (stderr + text).slice(-3000); });
-  stop = async () => {
+  onStop(async () => {
     child.kill("SIGTERM");
     await exited;
-  };
+  });
   let port;
   for (let attempt = 0; attempt < 100 && !port; attempt++) {
     if (child.exitCode !== null) throw new Error("Duomu exited: " + stderr);
@@ -156,121 +162,148 @@ async function assertIsolation(page, frame) {
   await navBlocked;
 }
 
-export const htmlMultifileSuite = (mobile) => test(`the live Duomu HTML reader loads a scoped multi-file prototype (${mobile ? "phone" : "desktop"})`, { skip: !endpoint, timeout: 120_000 }, async t => {
-  const { origin, report, token } = await setup(t);
-  const require = createRequire(import.meta.url);
-  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
-  const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
-  try {
+const sandboxed = "iframe[sandbox='allow-scripts']";
+const reportFrame = (reader) => reader.frameLocator(sandboxed);
+const horizontalWheelClaimed = (locator, deltaX) => locator.evaluate((el, dx) =>
+  !el.dispatchEvent(new WheelEvent("wheel", { deltaX: dx, bubbles: true, cancelable: true })), deltaX);
+
+export const htmlMultifileSuite = (mobile) => describe(`the live Duomu HTML reader loads a scoped multi-file prototype (${mobile ? "phone" : "desktop"})`, { skip: !endpoint, concurrency: true }, () => {
+  let hub, browser;
+  before(async () => {
+    hub = await setup();
+    const { chromium } = createRequire(import.meta.url)(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+    browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+    const context = await signedIn();
+    const review = join(hub.report, "..", "review.md");
+    assert.equal((await api(context, "/api/super/say", { text: hub.report + "\n" + review })).status(), 200);
+    hub.review = review;
+    await context.close();
+  });
+  after(async () => {
+    try { await browser?.close(); }
+    finally { await hub?.close(); }
+  });
+
+  const api = (context, route, data) => context.request.post(hub.origin + route, { data, headers: { Origin: hub.origin } });
+  async function signedIn() {
     const context = await browser.newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1360, height: 870 },
       isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce", locale: "zh-CN",
     });
-    try {
-      const outside = [];
-      await context.route("https://outside.invalid/**", route => {
-        outside.push("external");
-        return route.abort();
-      });
-      const api = (route, data) => context.request.post(origin + route, { data, headers: { Origin: origin } });
-      assert.equal((await api("/api/login", { token })).status(), 200);
-      const review = join(report, "..", "review.md");
-      assert.equal((await api("/api/super/say", { text: report + "\n" + review })).status(), 200);
-      const another = await api("/api/file/preview", { path: report });
-      assert.equal(another.status(), 200);
-      const { url: other } = await another.json();
-
-      const page = await context.newPage();
-      const modalErrors = watchPreview(page);
-      await page.addInitScript(() => {
-        addEventListener("message", ({ data }) => {
-          if (data?.type === "collie-file-swipe-state") {
-            document.documentElement.dataset.swipes = data.back + ":" + data.forward;
-          }
-        });
-      });
-      const horizontalWheelClaimed = (locator, deltaX) => locator.evaluate((el, dx) =>
-        !el.dispatchEvent(new WheelEvent("wheel", { deltaX: dx, bubbles: true, cancelable: true })), deltaX);
-      await page.goto(origin + "/#/collie");
-      await page.locator("a.fpath").filter({ hasText: report }).last().click();
-      const modal = page.frameLocator("#fv-body > iframe[sandbox='allow-scripts']");
-      const reportFrame = reader => reader.frameLocator("iframe[sandbox='allow-scripts']");
-      await assertPrototype(reportFrame(modal));
-      const heading = reportFrame(modal).locator("h1");
-      await reportFrame(modal).locator('html[data-swipes="false:false"]').waitFor({ state: "attached" });
-      assert.equal(await horizontalWheelClaimed(heading, -100), false, "a standalone report has no reader back gesture");
-      await heading.evaluate((el) => {
-        const range = el.ownerDocument.createRange();
-        range.selectNodeContents(el);
-        const selection = el.ownerDocument.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
-      });
-      const version = createHash("sha256").update(fixture).digest("hex").slice(0, 7);
-      const versionLabel = page.locator("#fv-path .fv-ver");
-      await versionLabel.waitFor();
-      assert.equal(await versionLabel.textContent(), version);
-      const selected = page.locator(".q-where");
-      await selected.waitFor();
-      assert.equal(await selected.textContent(), "第 5 行（按原文匹配）");
-      await page.getByRole("button", { name: "引用到输入框" }).click();
-      const quote = page.locator("#super-composer .qd-q");
-      await quote.waitFor({ state: "attached" });
-      assert.equal(await quote.textContent(), "Prototype");
-      assert.equal(await page.locator("#fv-dl").isVisible(), true);
-      assert.deepEqual(modalErrors, [], "no modal resource or script errors");
-
-      const popupPromise = page.waitForEvent("popup");
-      await page.getByRole("link", { name: "在浏览器中打开" }).click();
-      const popup = await popupPromise, popupErrors = watchPreview(popup);
-      await assertPrototype(reportFrame(popup.frameLocator("#rv-body > iframe[sandbox='allow-scripts']")));
-      assert.equal(await popup.evaluate(() => window.opener), null);
-      assert.deepEqual(popupErrors, [], "no new-tab resource or script errors");
-      await popup.close();
-
-      const browserDownload = page.waitForEvent("download");
-      await page.locator("#fv-dl").click();
-      const download = await browserDownload;
-      assert.equal(download.suggestedFilename(), "report.html");
-      assert.equal(await download.failure(), null);
-      const attachment = await context.request.get(origin + "/api/file?" + new URLSearchParams({ path: report, download: "1" }));
-      assert.equal(await attachment.text(), fixture);
-
-      const cap = await page.locator("#fv-body > iframe").getAttribute("src");
-      const direct = await context.newPage();
-      const directErrors = watchPreview(direct);
-      const securityRequests = [];
-      direct.on("request", request => {
-        const path = new URL(request.url()).pathname;
-        if (path === "/api/state" || path === "/preview/secret.txt" || path === other) securityRequests.push(path);
-      });
-      const response = await direct.goto(cap + "?other=" + encodeURIComponent(other));
-      assert.match(response.headers()["content-security-policy"], /^sandbox allow-scripts;/);
-      await assertPrototype(reportFrame(direct));
-      assert.deepEqual(directErrors, [], "no direct reader resource or script errors");
-      await assertIsolation(direct, reportFrame(direct));
-      assert.deepEqual(securityRequests, [], "CSP blocks out-of-scope requests before dispatch");
-      assert.deepEqual(outside, [], "no external subresource or frame navigation left the reader");
-      assert.equal((await context.request.get(origin + "/preview/secret.txt")).status(), 404);
-      await direct.close();
-
-      await page.locator("#file-view [data-fv-close]:visible").first().click();
-      await page.locator("#file-view").waitFor({ state: "hidden" });
-      assert.equal(await page.locator("#fv-body iframe").count(), 0);
-
-      await page.locator("a.fpath").filter({ hasText: review }).last().click();
-      await page.locator("#fv-body").getByRole("link", { name: "Open report" }).click();
-      await reportFrame(modal).locator('html[data-swipes="true:false"]').waitFor({ state: "attached" });
-      const slider = reportFrame(modal).getByRole("slider");
-      assert.equal(await horizontalWheelClaimed(slider, -100), false, "the report slider keeps its own input");
-      assert.equal(await horizontalWheelClaimed(heading, -100), true, "the linked report can go back");
-      await page.locator("#fv-body").getByText("Reader history").waitFor();
-      assert.deepEqual(modalErrors, []);
-      t.diagnostic((mobile ? "Mobile" : "Desktop") + ": modal, new tab, direct capability, download and scope checks passed");
-    } finally {
-      await context.close();
-    }
-  } finally {
-    await browser.close();
+    assert.equal((await api(context, "/api/login", { token: hub.token })).status(), 200);
+    return context;
   }
+  // The chat with links to both files, in a session of its own.
+  async function openChat(t) {
+    const context = await signedIn();
+    t.after(() => context.close());
+    const outside = [];
+    await context.route("https://outside.invalid/**", (route) => {
+      outside.push("external");
+      return route.abort();
+    });
+    const page = await context.newPage();
+    const errors = watchPreview(page);
+    await page.addInitScript(() => {
+      addEventListener("message", ({ data }) => {
+        if (data?.type === "collie-file-swipe-state") {
+          document.documentElement.dataset.swipes = data.back + ":" + data.forward;
+        }
+      });
+    });
+    await page.goto(hub.origin + "/#/collie");
+    const openFile = (path) => page.locator("a.fpath").filter({ hasText: path }).last().click();
+    return { context, page, errors, outside, openFile, modal: page.frameLocator(`#fv-body > ${sandboxed}`) };
+  }
+  const part = (name, run) => test(name, { timeout: 120_000 }, run);
+
+  part("the reader shows the report and quotes from it", async (t) => {
+    const { page, errors, openFile, modal } = await openChat(t);
+    await openFile(hub.report);
+    await assertPrototype(reportFrame(modal));
+    const heading = reportFrame(modal).locator("h1");
+    await reportFrame(modal).locator('html[data-swipes="false:false"]').waitFor({ state: "attached" });
+    assert.equal(await horizontalWheelClaimed(heading, -100), false, "a standalone report has no reader back gesture");
+    await heading.evaluate((el) => {
+      const range = el.ownerDocument.createRange();
+      range.selectNodeContents(el);
+      const selection = el.ownerDocument.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    const version = createHash("sha256").update(fixture).digest("hex").slice(0, 7);
+    const versionLabel = page.locator("#fv-path .fv-ver");
+    await versionLabel.waitFor();
+    assert.equal(await versionLabel.textContent(), version);
+    const selected = page.locator(".q-where");
+    await selected.waitFor();
+    assert.equal(await selected.textContent(), "第 5 行（按原文匹配）");
+    await page.getByRole("button", { name: "引用到输入框" }).click();
+    const quote = page.locator("#super-composer .qd-q");
+    await quote.waitFor({ state: "attached" });
+    assert.equal(await quote.textContent(), "Prototype");
+    assert.deepEqual(errors, [], "no modal resource or script errors");
+
+    await page.locator("#file-view [data-fv-close]:visible").first().click();
+    await page.locator("#file-view").waitFor({ state: "hidden" });
+    assert.equal(await page.locator("#fv-body iframe").count(), 0);
+  });
+
+  part("a new tab shows the report and the download is the original file", async (t) => {
+    const { context, page, openFile } = await openChat(t);
+    await openFile(hub.report);
+    const popupPromise = page.waitForEvent("popup");
+    await page.getByRole("link", { name: "在浏览器中打开" }).click();
+    const popup = await popupPromise, popupErrors = watchPreview(popup);
+    await assertPrototype(reportFrame(popup.frameLocator(`#rv-body > ${sandboxed}`)));
+    assert.equal(await popup.evaluate(() => window.opener), null);
+    assert.deepEqual(popupErrors, [], "no new-tab resource or script errors");
+    await popup.close();
+
+    assert.equal(await page.locator("#fv-dl").isVisible(), true);
+    const browserDownload = page.waitForEvent("download");
+    await page.locator("#fv-dl").click();
+    const download = await browserDownload;
+    assert.equal(download.suggestedFilename(), "report.html");
+    assert.equal(await download.failure(), null);
+    const attachment = await context.request.get(hub.origin + "/api/file?" + new URLSearchParams({ path: hub.report, download: "1" }));
+    assert.equal(await attachment.text(), fixture);
+  });
+
+  part("the report's own address reaches nothing outside its folder", async (t) => {
+    const { context, page, outside, openFile } = await openChat(t);
+    const another = await api(context, "/api/file/preview", { path: hub.report });
+    assert.equal(another.status(), 200);
+    const { url: other } = await another.json();
+    await openFile(hub.report);
+    const cap = await page.locator("#fv-body > iframe").getAttribute("src");
+    const direct = await context.newPage();
+    const directErrors = watchPreview(direct);
+    const securityRequests = [];
+    direct.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/api/state" || path === "/preview/secret.txt" || path === other) securityRequests.push(path);
+    });
+    const response = await direct.goto(cap + "?other=" + encodeURIComponent(other));
+    assert.match(response.headers()["content-security-policy"], /^sandbox allow-scripts;/);
+    await assertPrototype(reportFrame(direct));
+    assert.deepEqual(directErrors, [], "no direct reader resource or script errors");
+    await assertIsolation(direct, reportFrame(direct));
+    assert.deepEqual(securityRequests, [], "CSP blocks out-of-scope requests before dispatch");
+    assert.deepEqual(outside, [], "no external subresource or frame navigation left the reader");
+    assert.equal((await context.request.get(hub.origin + "/preview/secret.txt")).status(), 404);
+  });
+
+  part("a report opened from another file can go back to it", async (t) => {
+    const { page, errors, openFile, modal } = await openChat(t);
+    await openFile(hub.review);
+    await page.locator("#fv-body").getByRole("link", { name: "Open report" }).click();
+    await reportFrame(modal).locator('html[data-swipes="true:false"]').waitFor({ state: "attached" });
+    const heading = reportFrame(modal).locator("h1");
+    const slider = reportFrame(modal).getByRole("slider");
+    assert.equal(await horizontalWheelClaimed(slider, -100), false, "the report slider keeps its own input");
+    assert.equal(await horizontalWheelClaimed(heading, -100), true, "the linked report can go back");
+    await page.locator("#fv-body").getByText("Reader history").waitFor();
+    assert.deepEqual(errors, []);
+  });
 });

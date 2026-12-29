@@ -75,8 +75,8 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --duomu-head-h, --updat
     "#super-composer": { ...element(), getBoundingClientRect: () => ({ top: composerTop }) },
     ".cbox": { getBoundingClientRect: () => ({ top: inputBoxTop }) },
   };
-  const layout = nodes["#v-duomu"].style;
-  layout.setProperty = (k, v) => layout.set(k, v);
+  const layout = nodes["#v-duomu"].style, form = nodes["#super-composer"].style;
+  for (const style of [layout, form]) style.setProperty = (k, v) => style.set(k, v);
   const shared = {
     ...withMainChatStubs(),
     $: (s) => s === "#ptx-bar" ? ptxBar : s === "#pending-wrap" ? pendingWrap : nodes[s],
@@ -117,29 +117,29 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --duomu-head-h, --updat
   pendingWrap = { hidden: false, getBoundingClientRect: () => ({ top: 244, height: 36 }) };
   resizeCb();
   assert.equal(rootProps.get("--duomu-head-h"), "105px");
-  assert.equal(layout.get("--composer-overlay-max"), "91px");
-  assert.equal(layout.get("--pending-list-lift"), "36px");
+  assert.equal(form.get("--composer-overlay-max"), "91px");
+  assert.equal(form.get("--pending-list-lift"), "36px");
   assert.ok((208 - 6) - 91 >= headRect.bottom + 6);
 
   // In-flow .ptx-bar-panel expands #ptx-bar upward, but metrics stay anchored to .ptx-bar-row (no collapse loop).
   const anchorRow = { getBoundingClientRect: () => ({ top: 208, height: 28 }) };
   ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 109, height: 127 }), querySelector: (s) => s.includes(".ptx-bar-row") ? anchorRow : null };
   resizeCb();
-  assert.equal(layout.get("--composer-overlay-max"), "91px");
-  assert.equal(layout.get("--pending-list-lift"), "36px");
+  assert.equal(form.get("--composer-overlay-max"), "91px");
+  assert.equal(form.get("--pending-list-lift"), "36px");
 
   // Landscape 844x390 filtered (.ptx-bar-note adds 24px): ptxTop=184 -> avail 67px, lift 60px.
   ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 184, height: 52 }) };
   resizeCb();
-  assert.equal(layout.get("--composer-overlay-max"), "67px");
-  assert.equal(layout.get("--pending-list-lift"), "60px");
+  assert.equal(form.get("--composer-overlay-max"), "67px");
+  assert.equal(form.get("--pending-list-lift"), "60px");
   assert.ok((184 - 6) - 67 >= headRect.bottom + 6);
 
   // Hidden #ptx-bar resets pending-list lift to 0px and anchors overlay cap to #pending-wrap.
   ptxBar.hidden = true;
   resizeCb();
-  assert.equal(layout.get("--pending-list-lift"), "0px");
-  assert.equal(layout.get("--composer-overlay-max"), "127px");
+  assert.equal(form.get("--pending-list-lift"), "0px");
+  assert.equal(form.get("--composer-overlay-max"), "127px");
 
   // Dynamic #update-bar insertion, wrap growth, removal, and #decided visibility sync.
   let ubH = 36;
