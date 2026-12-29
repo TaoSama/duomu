@@ -307,12 +307,27 @@ test("touch tap uses pointerdown coordinates and rejects drag, pinch, second fin
   dispatch("click", visibleRect, { pointerType: "touch", clientX: 194, clientY: 392, detail: 1, timeStamp: 2540 });
   assert.equal(isExpanded(), true, "cancelled touch does not toggle");
 
-  // 7) Clean single tap afterwards collapses it, and mouse click continues to work as before.
+  // 7) Sliding animation: elementsFromPoint shifts to another toggle B before click arrives -> must still toggle A.
+  const otherId = inner.innerHTML.match(/data-kbm-node="(m\d+)"[^>]*aria-label="Owners · 2"/)[1];
+  const isOtherExpanded = () => new RegExp(`data-kbm-node="${otherId}"[^>]*aria-expanded="true"`).test(inner.innerHTML);
+  const otherToggleGroup = {
+    dataset: { kbmToggle: otherId },
+    closest: (sel) => (sel.includes("data-kbm-toggle") ? otherToggleGroup : sel.includes("kb-map-canvas") ? canvas : null),
+    querySelector: () => ({ getBoundingClientRect: () => ({ left: 186, top: 386, width: 17, height: 12 }) }),
+  };
+  const otherVisibleRect = { classList: { contains: () => false }, closest: (sel) => (sel.includes("data-kbm-toggle") ? otherToggleGroup : sel.includes("kb-map-canvas") ? canvas : null) };
+  assert.equal(isOtherExpanded(), false);
+  document.elementsFromPoint = () => [visibleRect, hitRect, nodeRect];
   dispatch("pointerdown", hitRect, { pointerType: "touch", pointerId: 8, clientX: 194, clientY: 392, timeStamp: 3000 });
-  dispatch("pointerup", hitRect, { pointerType: "touch", pointerId: 8, clientX: 194, clientY: 392, timeStamp: 3030 });
-  dispatch("click", hitRect, { pointerType: "touch", clientX: 186, clientY: 392, detail: 1, timeStamp: 3040 });
-  assert.equal(isExpanded(), false, "clean tap after rejected gestures toggles cleanly");
+  // Simulate the 0.32s CSS transition sliding node B under the same coordinates before pointerup/click.
+  document.elementsFromPoint = () => [otherVisibleRect];
+  dispatch("pointerup", otherVisibleRect, { pointerType: "touch", pointerId: 8, clientX: 194, clientY: 392, timeStamp: 3090 });
+  dispatch("click", otherVisibleRect, { pointerType: "touch", clientX: 194, clientY: 392, detail: 1, timeStamp: 3100 });
+  assert.equal(isExpanded(), false, "tap resolves target at pointerdown so A toggles even after sliding away");
+  assert.equal(isOtherExpanded(), false, "node B sliding under the old point is never toggled");
 
+  // 8) Mouse click continues to work as before.
+  document.elementsFromPoint = (x) => (x >= 190 ? [visibleRect, hitRect, nodeRect] : [hitRect, nodeRect]);
   dispatch("pointerdown", visibleRect, { pointerType: "mouse", pointerId: 9, button: 0, clientX: 194, clientY: 392, timeStamp: 3500 });
   dispatch("pointerup", visibleRect, { pointerType: "mouse", pointerId: 9, button: 0, clientX: 194, clientY: 392, timeStamp: 3520 });
   dispatch("click", visibleRect, { pointerType: "mouse", clientX: 194, clientY: 392, detail: 1, timeStamp: 3530 });

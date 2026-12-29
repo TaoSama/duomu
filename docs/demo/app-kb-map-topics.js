@@ -19,7 +19,7 @@ duomuApp.register(function* (shared) {
   // Branch tones on Duomu tokens: the three rotating branch colors, and a tint toward the surface.
   const TONE = { accent: "var(--info)", green: "var(--ok)", orange: "var(--attn)" };
   const tint = (c, p) => `color-mix(in srgb, ${c} ${p}%, var(--bg))`;
-  const ZMIN = 0.3, ZMAX = 2.5, ZFLOOR = 0.05, STEP = 1.25, WHEEL_MAX = 25, DRAG = 4, TAP_SLOP = 10, TAP_LONG = 500, TAP_WINDOW = 1000, FIRST_MIN = 0.65, EDGE = 12;
+  const ZMIN = 0.3, ZMAX = 2.5, ZFLOOR = 0.05, STEP = 1.25, WHEEL_MAX = 25, DRAG = 4, TAP_SLOP = 10, TAP_LONG = 500, FIRST_MIN = 0.65, EDGE = 12;
 
   // One view at a time: the tree it draws (folding lives on its nodes), the layout, the shift that keeps a toggled
   // node in place, the zoom, the selected node.
@@ -336,8 +336,8 @@ duomuApp.register(function* (shared) {
 
   /** What a click hit. On a phone the toggles' transparent targets outgrow their buttons (app-kb-map.css): a tap on a
    *  toggle's button toggles it, a tap on a node's shape picks the node, and elsewhere where targets overlap the
-   *  toggle whose button is nearest wins. Touch taps pass the pointerdown coordinates so browser touch-adjustment
-   *  cannot shift a tap on a toggle onto its node. */
+   *  toggle whose button is nearest wins. Touch taps resolve this at pointerdown so browser touch-adjustment and
+   *  mid-animation slides cannot shift the click onto another node. */
   function target(ev, point) {
     if (point && document.elementsFromPoint) {
       const under = document.elementsFromPoint(point.x, point.y);
@@ -363,29 +363,27 @@ duomuApp.register(function* (shared) {
     if (bound) return;
     bound = true;
     const live = () => h().hashWantsMap() && h().state.map.mode === "topics" && view.root && shared.$("#kb-map-canvas");
-    const clock = (ev) => (typeof ev?.timeStamp === "number" && ev.timeStamp > 0 ? ev.timeStamp : Date.now());
     let drag = null, swallow = false;
     const touches = new Map();
     let pinch = null, tap = null, tapClick = null, multiTouch = false;
     const spread = () => { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; };
+    const shifted = (ev, el) => Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) >= TAP_SLOP
+      || (el && Math.hypot(el.scrollLeft - tap.sx, el.scrollTop - tap.sy) >= DRAG);
     const inHost = (ev) => live() && ev.target?.closest?.("#kb-map-canvas");
     document.addEventListener("click", (ev) => {
       if (!live()) return;
       const onCanvas = !!ev.target?.closest?.("#kb-map-canvas");
       if (swallow && onCanvas) { swallow = false; ev.stopPropagation(); ev.preventDefault(); return; }
-      let tapPoint = null;
+      let hit = null;
       if (onCanvas && (!ev.pointerType || ev.pointerType === "touch") && ev.detail !== 0) {
         if (multiTouch || touches.size > 0) { ev.stopPropagation(); ev.preventDefault(); return; }
-        if (tapClick) {
-          const tc = tapClick;
+        if (tapClick !== null) {
+          hit = tapClick;
           tapClick = null;
-          if (clock(ev) - tc.at < TAP_WINDOW) {
-            if (tc.reject) { ev.stopPropagation(); ev.preventDefault(); return; }
-            tapPoint = tc;
-          }
+          if (!hit) { ev.stopPropagation(); ev.preventDefault(); return; }
         }
       }
-      const { tg, nd } = target(ev, tapPoint);
+      const { tg, nd } = hit || target(ev);
       if (tg) { ev.stopPropagation(); toggle(tg.dataset.kbmToggle); return; }
       if (nd) { ev.stopPropagation(); select(nd.dataset.kbmNode); return; }
       const open = ev.target?.closest?.("#kb-map-inspector [data-kbm-reveal]");
@@ -422,15 +420,14 @@ duomuApp.register(function* (shared) {
     // A mouse press that moves past DRAG pans the map and swallows its click; touch pans by itself (touch-action),
     // two fingers pinch.
     document.addEventListener("pointerdown", (ev) => {
-      if (ev.pointerType === "mouse") {
+      if (ev.pointerType !== "touch") {
         tap = null; tapClick = null; multiTouch = false;
-        const el = inHost(ev) && host();
+        const el = ev.pointerType === "mouse" && inHost(ev) && host();
         if (!el) return;
         const r = el.getBoundingClientRect();
         if (ev.button === 0 && ev.clientX - r.left < el.clientWidth && ev.clientY - r.top < el.clientHeight) drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sx: el.scrollLeft, sy: el.scrollTop, moved: false };
         return;
       }
-      if (ev.pointerType !== "touch") return;
       const el = inHost(ev) && host();
       if (!el) {
         if (touches.size > 0) { multiTouch = true; tap = null; }
@@ -440,7 +437,7 @@ duomuApp.register(function* (shared) {
       if (touches.size === 0) { multiTouch = false; tapClick = null; }
       touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
       if (touches.size === 1 && !multiTouch) {
-        tap = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sx: el.scrollLeft, sy: el.scrollTop, at: clock(ev), moved: false };
+        tap = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sx: el.scrollLeft, sy: el.scrollTop, at: ev.timeStamp || Date.now(), moved: false, hit: target(ev, { x: ev.clientX, y: ev.clientY }) };
       } else {
         multiTouch = true;
         tap = null;
@@ -460,12 +457,7 @@ duomuApp.register(function* (shared) {
       }
       if (!touches.has(ev.pointerId)) return;
       touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (tap && ev.pointerId === tap.id && !tap.moved) {
-        if (Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) >= TAP_SLOP
-          || (el && Math.hypot(el.scrollLeft - tap.sx, el.scrollTop - tap.sy) >= DRAG)) {
-          tap.moved = true;
-        }
-      }
+      if (tap && ev.pointerId === tap.id && !tap.moved && shifted(ev, el)) tap.moved = true;
       if (pinch && touches.size === 2) { const s = spread(); zoomAt(pinch.z * (s.d / pinch.d), s.mx, s.my); }
     });
     const up = (ev) => {
@@ -479,17 +471,12 @@ duomuApp.register(function* (shared) {
       touches.delete(ev.pointerId);
       if (touches.size < 2) pinch = null;
       if (tap && ev.pointerId === tap.id) {
-        const el = host(), now = clock(ev);
-        const moved = tap.moved
-          || Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) >= TAP_SLOP
-          || (el && Math.hypot(el.scrollLeft - tap.sx, el.scrollTop - tap.sy) >= DRAG);
-        const longPress = now - tap.at >= TAP_LONG;
-        tapClick = ev.type === "pointerup" && !multiTouch && !moved && !longPress
-          ? { x: tap.x, y: tap.y, at: now }
-          : { reject: true, at: now };
+        const moved = tap.moved || shifted(ev, host());
+        const longPress = (ev.timeStamp || Date.now()) - tap.at >= TAP_LONG;
+        tapClick = ev.type === "pointerup" && !multiTouch && !moved && !longPress ? tap.hit : false;
         tap = null;
       } else if (touches.size === 0 && multiTouch) {
-        tapClick = { reject: true, at: clock(ev) };
+        tapClick = false;
       }
       if (touches.size === 0) multiTouch = false;
     };

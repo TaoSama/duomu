@@ -7,12 +7,17 @@ import { test } from "node:test";
 import { openDemoPage } from "./activity-log-browser-harness.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
+const cpuThrottle = Number(process.env.COLLIE_TEST_CPU_THROTTLE || 0);
 
 async function withPage(browser, options, fn) {
   const { context, page } = await openDemoPage(browser, { hash: "#/auto/kb/map", ...options });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   try {
+    if (cpuThrottle > 1) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
+    }
     await page.waitForSelector("svg[data-map] [data-kbm-node]");
     await fn(page);
     assert.deepEqual(errors, []);
@@ -23,6 +28,88 @@ async function withPage(browser, options, fn) {
 
 const expanded = (page, id) => page.getAttribute(`[data-kbm-node="${id}"]`, "aria-expanded");
 const focusedId = (page) => page.evaluate(() => document.activeElement?.getAttribute("data-kbm-node") || document.activeElement?.tagName);
+
+async function closedBySide(page) {
+  return page.$$eval('[data-kbm-toggle][aria-label^="展开"]', (els) => {
+    const right = [], left = [];
+    for (const el of els) {
+      const tid = el.dataset.kbmToggle;
+      const nd = document.querySelector(`[data-kbm-node="${tid}"] rect`);
+      const br = el.querySelector("rect:not(.kbm-toggle-hit)");
+      (br.getBoundingClientRect().left > nd.getBoundingClientRect().left ? right : left).push(tid);
+    }
+    return { right, left };
+  });
+}
+
+async function tapButtonAt(page, tid, frac) {
+  const rect = page.locator(`[data-kbm-toggle="${tid}"] rect:not(.kbm-toggle-hit)`);
+  await rect.scrollIntoViewIfNeeded();
+  const b = await rect.boundingBox();
+  const before = await expanded(page, tid);
+  await page.touchscreen.tap(b.x + b.width * frac, b.y + b.height / 2);
+  const after = await expanded(page, tid);
+  assert.notEqual(after, before, `toggle ${tid} at ${Math.round(frac * 100)}% width should flip from ${before}`);
+}
+
+async function assertFastDoubleTap(page, tid, frac, label) {
+  const rect = page.locator(`[data-kbm-toggle="${tid}"] rect:not(.kbm-toggle-hit)`);
+  await rect.scrollIntoViewIfNeeded();
+  const b = await rect.boundingBox();
+  const start = await expanded(page, tid);
+  await page.evaluate(({ targetId, initial }) => {
+    window.__kbmSeq = [initial];
+    const host = document.querySelector("#kb-map-inner");
+    window.__kbmObs?.disconnect();
+    window.__kbmObs = new MutationObserver(() => {
+      const cur = document.querySelector(`[data-kbm-node="${targetId}"]`)?.getAttribute("aria-expanded");
+      if (cur && cur !== window.__kbmSeq[window.__kbmSeq.length - 1]) window.__kbmSeq.push(cur);
+    });
+    window.__kbmObs.observe(host, { childList: true });
+  }, { targetId: tid, initial: start });
+  const x = b.x + b.width * frac, y = b.y + b.height / 2;
+  await page.touchscreen.tap(x, y);
+  await page.touchscreen.tap(x, y);
+  const seq = await page.evaluate(() => { window.__kbmObs?.disconnect(); return window.__kbmSeq; });
+  const flipped = start === "true" ? "false" : "true";
+  assert.deepEqual(seq, [start, flipped, start], `${label} (${tid} at ${Math.round(frac * 100)}%) should toggle twice`);
+}
+
+async function assertMidSlideTap(page, cdp, label) {
+  const ids = await page.evaluate(() => {
+    const idOf = (name) => document.querySelector(`[data-kbm-node][aria-label="${name}"]`)?.dataset.kbmNode;
+    return {
+      child1: idOf("状态保存 · 2"),
+      child2: idOf("手机 · 2"),
+      trigger: idOf("导航折叠 · 4"),
+      target: idOf("口径 · 2"),
+      neighbor: idOf("刷新 · 1"),
+    };
+  });
+  assert.ok(ids.child1 && ids.child2 && ids.trigger && ids.target && ids.neighbor, `${label}: slide fixtures exist`);
+  // Expand children under trigger while reduced-motion is still on so collapsing trigger causes a large slide.
+  if (await expanded(page, ids.child1) !== "true") await page.locator(`[data-kbm-node="${ids.child1}"]`).press("ArrowRight");
+  if (await expanded(page, ids.child2) !== "true") await page.locator(`[data-kbm-node="${ids.child2}"]`).press("ArrowRight");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.locator(`[data-kbm-toggle="${ids.target}"] rect:not(.kbm-toggle-hit)`).scrollIntoViewIfNeeded();
+  // Trigger the 0.32s collapse transition and read target's starting position in the same turn.
+  const pt = await page.evaluate(({ trigger, target }) => {
+    const tg = document.querySelector(`[data-kbm-toggle="${trigger}"] rect:not(.kbm-toggle-hit)`);
+    tg.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
+    const b = document.querySelector(`[data-kbm-toggle="${target}"] rect:not(.kbm-toggle-hit)`).getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+  }, ids);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: pt.x, y: pt.y, id: 1 }] });
+  await page.waitForTimeout(200);
+  const underAtRelease = await page.evaluate(([x, y]) => document.elementsFromPoint(x, y)
+    .map((e) => e.closest?.("[data-kbm-toggle]")?.dataset.kbmToggle)
+    .find(Boolean) || "", [pt.x, pt.y]);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(60);
+  assert.equal(underAtRelease, ids.neighbor, `${label}: neighbor should slide under the pressed point before release`);
+  assert.equal(await expanded(page, ids.target), "true", `${label}: mid-slide tap toggles the node pressed at pointerdown`);
+  assert.equal(await expanded(page, ids.neighbor), "false", `${label}: neighbor sliding under the old point is never toggled`);
+}
 
 test("topics map keeps nodes, focus and the view across clicks, keys and the view switch", { skip: !playwrightPath, timeout: 120000 }, async () => {
   const { chromium } = createRequire(import.meta.url)(playwrightPath);
@@ -90,36 +177,24 @@ test("topics map keeps nodes, focus and the view across clicks, keys and the vie
       assert.equal(await expanded(page, id), "true");
       assert.equal(await page.getAttribute(`[data-kbm-node="${id}"]`, "aria-pressed"), "true");
 
-      // Tapping the left, center and right of +N expand buttons (and a collapse toggle) must always toggle rather
-      // than getting shifted onto the adjacent node by browser touch adjustment.
-      const tapButtonAt = async (tid, frac) => {
-        const rect = page.locator(`[data-kbm-toggle="${tid}"] rect:not(.kbm-toggle-hit)`);
-        await rect.scrollIntoViewIfNeeded();
-        const b = await rect.boundingBox();
-        const before = await expanded(page, tid);
-        await page.touchscreen.tap(b.x + b.width * frac, b.y + b.height / 2);
-        const after = await expanded(page, tid);
-        assert.notEqual(after, before, `toggle ${tid} at ${Math.round(frac * 100)}% width should flip from ${before}`);
-      };
-      // Reset the first toggle to closed, then test left (10%), middle (50%) and right (90%) on expand toggles.
+      // Reset the first toggle to closed, then test left (10%), middle (50%) and right (90%) on right & left branches.
       await page.locator(`[data-kbm-node="${id}"]`).press("ArrowLeft");
       assert.equal(await expanded(page, id), "false");
-      for (const frac of [0.1, 0.5, 0.9]) {
-        await tapButtonAt(id, frac);
-        assert.equal(await expanded(page, id), "true", `expand ${id} at ${Math.round(frac * 100)}%`);
-        await tapButtonAt(id, frac);
-        assert.equal(await expanded(page, id), "false", `collapse ${id} at ${Math.round(frac * 100)}%`);
-      }
-      // Second closed expand toggle (e.g. 「恢复」 +2) and a left-side expand toggle if present.
-      const otherIds = await page.$$eval('[data-kbm-toggle][aria-label^="展开"]', (els) => els.map((e) => e.dataset.kbmToggle));
-      const secondId = otherIds.find((x) => x !== id);
-      if (secondId) {
+      const { right, left } = await closedBySide(page);
+      assert.ok(right.length >= 2 && left.length >= 1, `expected closed toggles on both sides, got R=${right.length} L=${left.length}`);
+      const secondRight = right.find((x) => x !== id);
+      assert.ok(secondRight, "expected a second closed toggle on the right side");
+      const firstLeft = left[0];
+      for (const tid of [id, secondRight, firstLeft]) {
         for (const frac of [0.1, 0.5, 0.9]) {
-          await tapButtonAt(secondId, frac);
-          assert.equal(await expanded(page, secondId), "true", `expand ${secondId} at ${Math.round(frac * 100)}%`);
-          await page.locator(`[data-kbm-node="${secondId}"]`).press("ArrowLeft");
+          await tapButtonAt(page, tid, frac);
+          assert.equal(await expanded(page, tid), "true", `expand ${tid} at ${Math.round(frac * 100)}%`);
+          await tapButtonAt(page, tid, frac);
+          assert.equal(await expanded(page, tid), "false", `collapse ${tid} at ${Math.round(frac * 100)}%`);
         }
       }
+      await assertFastDoubleTap(page, id, 0.1, "portrait right fast double tap");
+      await assertFastDoubleTap(page, firstLeft, 0.9, "portrait left fast double tap");
 
       // Drag, pinch zoom, second finger and long press starting on a +N toggle must never toggle it.
       const cdp = await page.context().newCDPSession(page);
@@ -172,8 +247,28 @@ test("topics map keeps nodes, focus and the view across clicks, keys and the vie
       assert.equal(await expanded(page, id), "false", "long press on toggle must not expand");
 
       // A normal tap right after those gestures still expands cleanly.
-      await tapButtonAt(id, 0.1);
+      await tapButtonAt(page, id, 0.1);
       assert.equal(await expanded(page, id), "true", "normal tap after rejected gestures still expands");
+
+      // 5) Mid-slide animation press (reducedMotion off): pressing a sliding node must never flip its neighbor.
+      await assertMidSlideTap(page, cdp, "portrait 390x844");
+    });
+
+    await withPage(browser, { width: 844, height: 390, mobile: true }, async (page) => {
+      const { right, left } = await closedBySide(page);
+      assert.ok(right.length >= 1 && left.length >= 1, `landscape expected toggles on both sides, got R=${right.length} L=${left.length}`);
+      for (const tid of [right[0], left[0]]) {
+        for (const frac of [0.1, 0.5, 0.9]) {
+          await tapButtonAt(page, tid, frac);
+          assert.equal(await expanded(page, tid), "true", `landscape expand ${tid} at ${Math.round(frac * 100)}%`);
+          await tapButtonAt(page, tid, frac);
+          assert.equal(await expanded(page, tid), "false", `landscape collapse ${tid} at ${Math.round(frac * 100)}%`);
+        }
+      }
+      await assertFastDoubleTap(page, right[0], 0.9, "landscape right fast double tap");
+      await assertFastDoubleTap(page, left[0], 0.1, "landscape left fast double tap");
+      const cdp = await page.context().newCDPSession(page);
+      await assertMidSlideTap(page, cdp, "landscape 844x390");
     });
   } finally {
     await browser.close();
