@@ -567,7 +567,7 @@ duomuApp.register(function* (shared) {
     if (next === "pane") {
       (0, shared.$)("#gone").hidden = true;
       (0, shared.$)("#log").textContent = "";
-      (0, shared.resetChat)();
+      (0, shared.resetChat)({ park: true });
       (0, shared.resetScreen)();
       (0, shared.renderHead)();
       (0, shared.$)("#composer")._selectDraft();

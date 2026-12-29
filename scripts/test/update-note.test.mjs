@@ -35,7 +35,7 @@ function fixture() {
       constructor() { stream = this; }
       addEventListener(type, fn) { listeners.set(type, fn); }
     },
-    lifecycleChanged() {}, normPaneState: (s) => s, mergedState: () => ({}),
+    lifecycleChanged() {}, normPaneState: (s) => s, mergedState: () => ({}), forgetClosedThreads() {},
     taskAuthenticated: true, tabShell: tabShellStub(), refreshMobileQuickview() {},
     notifyTransitions() {}, renderSide() {}, drawBehindFile: (draw) => draw(), view: null, console,
   };

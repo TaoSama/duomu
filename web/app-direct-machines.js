@@ -29,6 +29,9 @@ duomuApp.register(function* (shared) {
     get setThreadProgress() { return setThreadProgress; },
     get threadLoadError() { return threadLoadError; },
     get keepThread() { return keepThread; },
+    get sameMessages() { return sameMessages; },
+    get forgetThreads() { return forgetThreads; },
+    get forgetClosedThreads() { return forgetClosedThreads; },
     get took() { return took; },
   };
 
@@ -98,10 +101,12 @@ duomuApp.register(function* (shared) {
 
   // ───────────────────────────── one agent: conversation
   let showRaw = false;
-  function resetChat() {
+  function resetChat({ park = false } = {}) {
     const th = (0, shared.$)("#thread");
     window.duomuPaneStartup?.reset(th);
     resetEarlier(th, th._earlier?.url);
+    if (park) shared.parkThread?.(th);
+    th._threadKey = "";
     th.innerHTML = "";
     th.classList.remove("asking");
     const live = (0, shared.$)("#live");
@@ -161,7 +166,7 @@ duomuApp.register(function* (shared) {
       listen("messages", (e) => { // an older computer
         resetEarlier(th, th._earlier?.url);
         th._msgs = null; th._plan = null;
-        showPane(JSON.parse(e.data));
+        showPane(sameMessages(th._renderedMsgs || [], JSON.parse(e.data)));
         drawn();
       });
       const fallback = (text) => {
@@ -214,6 +219,7 @@ duomuApp.register(function* (shared) {
   // messages from position `from` on, and `base` moves when old ones fall off.
   function applyPatch(el, p, reconnecting = false) {
     let list = el._msgs, base = el._base;
+    let drawn = list || el._renderedMsgs || [];
     const sameGeneration = p.generation && p.generation === el._generation;
     if (!list || el._generation !== p.generation || p.from === p.base || p.from < base || p.from > base + list.length) {
       const hasHistory = el._older || el._earlier?.loading;
@@ -222,16 +228,17 @@ duomuApp.register(function* (shared) {
       if (join > 0) {
         if (!el._older) el._olderEarlier = el._liveEarlier; // keep an in-flight page's cursor
         el._older = (el._older || []).concat(list.slice(0, join));
+        drawn = list.slice(join);
       }
       list = []; base = p.from;
-    }
+    } else drawn = list.slice(p.from - base);
     list = list.slice(0, p.from - base);
     let appended;
     if (p.append_text && list.length) {
       const tail = list.at(-1);
       list[list.length - 1] = appended = { ...tail, text: (tail.text || "") + p.append_text };
     }
-    list = list.concat(p.msgs);
+    list = list.concat(sameMessages(drawn, p.msgs));
     if (p.base > base) {
       if (el._older) el._older = el._older.concat(list.slice(0, p.base - base));
       list = list.slice(p.base - base); base = p.base;
@@ -244,6 +251,27 @@ duomuApp.register(function* (shared) {
       ? { message: live, id: JSON.stringify([p.generation, appended ? p.from - 1 : base + list.length - 1]) }
       : null;
     return threadMsgs(el);
+  }
+  // A snapshot repeats messages already on screen as new objects. Rows are
+  // identified by their message object, so hand back the ones drawn before
+  // for those that read the same, matching from the newest and in order.
+  function sameMessages(drawn, msgs) {
+    if (!drawn.length || !msgs.length) return msgs;
+    const places = new Map();
+    drawn.forEach((m, i) => {
+      const key = JSON.stringify(m), at = places.get(key);
+      if (at) at.push(i); else places.set(key, [i]);
+    });
+    const next = [...msgs];
+    let limit = drawn.length;
+    for (let i = next.length - 1; i >= 0; i--) {
+      const at = places.get(JSON.stringify(next[i]));
+      while (at?.length && at.at(-1) >= limit) at.pop();
+      if (!at?.length) continue;
+      limit = at.pop();
+      next[i] = drawn[limit];
+    }
+    return next;
   }
   // Absolute positions can change when the server reopens the log from its tail.
   // Join at the byte cursor and matching messages, keeping the loaded prefix.
@@ -416,11 +444,13 @@ duomuApp.register(function* (shared) {
   const SKELETON_PARTS = ["user", "a", "a short", "tools", "user short", "a", "a short"].map((c) => `<div class="sk ${c}"></div>`).join("");
   const skeletonHTML = () => `<div class="thread-skel" aria-label="${globalThis.DuomuI18n?.t("pane.readingAria") ?? "读取中"}">${SKELETON_PARTS}</div>`;
   function primeThread(el, key, machine) {
+    shared.parkThread?.(el);
+    el._threadKey = key;
     el._sig = ""; el._blocks = null; el._renderedMsgs = null; el._fresh = true;
     const got = key && threadCache.get(key);
     el._plan = got?.plan;
     (0, shared.drawWorkerPlan)(el, true);
-    if (got) { (0, shared.drawThread)(got.msgs, el); el._fresh = true; return; }
+    if (got) { shared.unparkThread?.(el, key); (0, shared.drawThread)(got.msgs, el); el._fresh = true; return; }
     el.innerHTML = skeletonHTML();
     const skeleton = el.firstElementChild;
     const loading = el._loading = {
@@ -465,6 +495,22 @@ duomuApp.register(function* (shared) {
     threadCache.delete(key);
     threadCache.set(key, { msgs: msgs.slice(-120), plan });
     while (threadCache.size > 20) threadCache.delete(threadCache.keys().next().value);
+  }
+
+  // Without a filter, everything kept from the sessions seen so far goes.
+  function forgetThreads(match = () => true) {
+    for (const key of [...threadCache.keys()]) if (match(key)) threadCache.delete(key);
+    shared.dropParkedThreads?.(match);
+  }
+  // A closed session is forgotten once its computer, being online, no longer lists it.
+  function forgetClosedThreads({ ok, agents = [], shells = [], machines = [] }) {
+    if (!ok) return;
+    const listed = new Set([...agents, ...shells].map((p) => p.pane_id));
+    const online = new Set(machines.filter((m) => m.online).map((m) => m.id));
+    forgetThreads((key) => {
+      const id = key.startsWith("p:") && key.slice(2);
+      return !!id && id !== shared.current && !listed.has(id) && !(0, shared.hubOf)(id) && online.has(paneMachine(id));
+    });
   }
 
   document.addEventListener("click", async (ev) => {

@@ -109,6 +109,7 @@ duomuApp.register(function* (shared) {
     (0, shared.resetHeaderStatus)?.();
     if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();
     (0, shared.dropSnap)();
+    shared.forgetThreads?.();
     shared.resetLeaderPins?.();
     (0, shared.cancelBootRetry)?.();
     setBootScreen("hidden");
@@ -694,6 +695,7 @@ duomuApp.register(function* (shared) {
       if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(next.agents);
       notifyTransitions(next);
       state = next;
+      shared.forgetClosedThreads?.(next);
       if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
       queueBgSide();
       shared.tabShell?.parkedStale("chat", "today");
