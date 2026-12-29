@@ -1,6 +1,7 @@
 // What a phone list or an unfolded phone's narrow columns used to hide:
 // - the phone session list slides its filters in one row, as the phone drawer does
 // - beside an open sidebar, the open session's branch uses the whole line and its actions stay clear of it
+// - on a phone held sideways, the usage panel and the map's project sheet stay clear of the navigation rail
 // - beside an open sidebar, the pending bar shows its counts in full with no stray separator
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -73,3 +74,21 @@ test("the pending bar shows its counts in full beside the sidebar", () => withPa
   });
   assert.deepEqual(look, { full: true, stray: false });
 }));
+
+test("sheets on a phone held sideways stay clear of the navigation rail", async () => {
+  const clear = (page, selector) => page.locator(selector).evaluate((el) =>
+    el.getBoundingClientRect().left >= document.querySelector("#mob-tabbar").getBoundingClientRect().right);
+  await withPage({ width: 800, height: 360, mobile: true, hash: "#/collie" }, async (page) => {
+    await page.locator("#duomu-hdr-slots .hs-trigger").click();
+    await page.locator("#duomu-hdr-slots .hs-panel").waitFor({ state: "visible" });
+    await page.waitForTimeout(250);
+    assert.ok(await clear(page, "#duomu-hdr-slots .hs-panel"), "usage panel");
+  });
+  await withPage({ width: 800, height: 360, mobile: true, hash: "#/auto/kb/map" }, async (page) => {
+    await page.getByText("项目树", { exact: true }).first().click();
+    await page.locator('#kb-map-inner [data-kb-map-select="proj-atlas"]').dispatchEvent("click");
+    await page.locator("#kb-map-inspector.mobile-open").waitFor({ state: "visible" });
+    await page.waitForTimeout(250);
+    assert.ok(await clear(page, "#kb-map-inspector"), "project sheet");
+  });
+});
