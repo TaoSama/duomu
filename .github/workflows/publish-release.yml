@@ -4,7 +4,8 @@ on:
   workflow_run:
     workflows: [Go]
     types: [completed]
-    branches: [main]
+    # Merging to main only runs checks. Fast-forwarding release publishes.
+    branches: [release]
   workflow_dispatch:
     inputs:
       backfill_versions:
@@ -31,6 +32,7 @@ jobs:
     timeout-minutes: 25
     environment: desktop-release
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,18 +40,23 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Select next version for the current main tip
-        id: version
+      - name: Require a release tip that passed every check on main
+        id: gate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main
-          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
-            echo 'A newer main commit superseded this run'
-            exit 0
-          fi
+          state=$(python3 scripts/release_gate.py --repo "$GITHUB_REPOSITORY" --revision "$(git rev-parse HEAD)")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: Select next version for the release tip
+        id: version
+        if: steps.gate.outputs.state == 'ready'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
           version=$(node scripts/release-ci.mjs --revision "$(git rev-parse HEAD)")
           echo "value=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -104,9 +111,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DUOMU_RELEASE_REPO: ${{ github.repository }}
         run: |
-          git fetch --no-tags origin main
+          git fetch --no-tags origin release
           if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
-            echo 'A newer main commit superseded this candidate'
+            echo 'A newer release tip superseded this candidate'
             exit 0
           fi
           git config user.name 'github-actions[bot]'

@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: go-${{ github.workflow }}-${{ github.ref }}
+  # Any main commit may be chosen for release, so none may lose its run to a newer push.
+  group: go-${{ github.workflow }}-${{ github.ref_name == github.event.repository.default_branch && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 
 jobs:
@@ -57,6 +58,8 @@ jobs:
               base="origin/$DEFAULT_BRANCH"
             fi
           fi
+          # A release push selects nothing here: its commit is on main already, and
+          # scripts/release_gate.py requires the results from main before publishing.
           python3 scripts/check.py --plan --base "$base" > "$RUNNER_TEMP/plan.json"
           jq . "$RUNNER_TEMP/plan.json"
           tree=$(git rev-parse 'HEAD^{tree}')
@@ -81,7 +84,7 @@ jobs:
             printf 'go_other=%s\n' "$(jq -r '.go_packages | length > 0' "$RUNNER_TEMP/selected.json")"
             printf 'frontend=%s\n' "$(jq -r .frontend "$RUNNER_TEMP/selected.json")"
           } >> "$GITHUB_OUTPUT"
-      - if: github.event_name == 'push' && steps.select.outputs.reused == ''
+      - if: github.event_name == 'push' && github.ref_name != 'release' && steps.select.outputs.reused == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-plan
@@ -232,11 +235,11 @@ jobs:
           done
           printf 'All selected Go workflow checks passed.\n'
       # The tree-named record is what scripts/ci_reuse.py accepts as proof.
-      - if: github.event_name == 'push' && needs.plan.outputs.reused == ''
+      - if: github.event_name == 'push' && github.ref_name != 'release' && needs.plan.outputs.reused == ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: go-plan
-      - if: github.event_name == 'push' && needs.plan.outputs.reused == ''
+      - if: github.event_name == 'push' && github.ref_name != 'release' && needs.plan.outputs.reused == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-green-${{ needs.plan.outputs.tree }}

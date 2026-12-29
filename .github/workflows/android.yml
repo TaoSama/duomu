@@ -2,7 +2,7 @@ name: Android
 
 on:
   push:
-    branches: ['**']
+    branches: ['**', '!release']
     paths: ['android/**', 'scripts/android/**', 'internal/duomu/fixture_hub_test.go', '.github/workflows/android.yml']
     tags: ['android-v*']
   pull_request:

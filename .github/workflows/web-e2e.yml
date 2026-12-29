@@ -2,7 +2,7 @@ name: Web replay
 
 on:
   push:
-    branches: ['**']
+    branches: ['**', '!release']
     paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', 'scripts/setup-browser.sh', '.github/actions/setup-browser/**', '.github/workflows/web-e2e.yml']
   pull_request:
     paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', 'scripts/setup-browser.sh', '.github/actions/setup-browser/**', '.github/workflows/web-e2e.yml']
@@ -12,8 +12,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: web-replay-${{ github.ref }}
-  cancel-in-progress: true
+  # Any main commit may be chosen for release, so none may lose its run to a newer push.
+  group: web-replay-${{ github.ref_name == github.event.repository.default_branch && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 
 jobs:
   web-replay:

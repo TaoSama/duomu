@@ -36,7 +36,8 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 - 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
 - PR：与目标分支 SHA 的 merge-base 比较。
 - 手动触发：不使用增量，始终全量。
-- 主分支不取消进行中的运行；功能分支和 PR 的新运行会取消同一 ref 的旧运行。
+- 主分支每个提交各跑各的，互不排队、互不取消，因为任何一个都可能被选去发版；功能分支和 PR 的新运行会取消同一 ref 的旧运行。
+- `release` 分支 push 不重复检查，只用来触发发布，见 `docs/runbook/release-branch.md`。
 
 `actions/setup-go` 按 `go.mod` 选择 Go 版本，并缓存模块与构建缓存。所有 CI 组件和本地入口调用同一组 Python 脚本。
 

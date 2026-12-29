@@ -14,6 +14,7 @@ from unittest import mock
 import check
 import ci_reuse
 import go_test_shards as shards
+import release_gate
 
 
 def package(import_path, *imports):
@@ -380,6 +381,106 @@ class ReuseTests(unittest.TestCase):
                 self.assertEqual(ci_reuse.main(["--repo", self.REPO, "--tree", self.TREE, "--plan", str(plan)]), 0)
         self.assertEqual(output.getvalue(), "")
         self.assertIn("running the checks", errors.getvalue())
+
+
+class ReleaseGateTests(unittest.TestCase):
+    """Real repositories; only the GitHub answers are simulated."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="release-gate-test-")
+        self.addCleanup(scratch.cleanup)
+        self.origin, self.work = Path(scratch.name, "origin"), Path(scratch.name, "work")
+        self.git("init", "--quiet", "--bare", "--initial-branch=main", str(self.origin), cwd=scratch.name)
+        self.git("clone", "--quiet", str(self.origin), str(self.work), cwd=scratch.name)
+        self.commits = [self.commit(f"change {index}") for index in range(4)]
+        self.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
+        self.states = {"go.yml": ["success"], "web-e2e.yml": ["success"]}
+        self.asked = []
+
+    def git(self, *args, cwd=None):
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                    "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null")
+        return subprocess.run(["git", *identity, *args], cwd=cwd or self.work, check=True, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.strip()
+
+    def commit(self, message):
+        self.git("commit", "--quiet", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def release(self, revision):
+        self.git("push", "--quiet", "origin", f"{revision}:refs/heads/release")
+
+    def tag(self, name, revision):
+        self.git("tag", "-a", name, revision, "-m", name)
+        self.git("push", "--quiet", "origin", f"refs/tags/{name}")
+
+    def decide(self, revision, wait_seconds=0):
+        def state(repo, workflow, asked):
+            self.assertEqual(asked, revision)
+            self.asked.append(workflow)
+            states = self.states[workflow]
+            return (states.pop(0) if len(states) > 1 else states[0]), "https://example.com/run"
+
+        previous = os.getcwd()
+        os.chdir(self.work)
+        try:
+            with (
+                mock.patch.object(release_gate, "check_state", side_effect=state),
+                mock.patch.object(release_gate.time, "sleep"),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                return release_gate.decide("example/project", revision, wait_seconds)
+        finally:
+            os.chdir(previous)
+
+    def test_an_older_green_main_commit_can_be_released_while_main_moves_on(self):
+        self.tag("v2026.0101.9", self.commits[0])
+        self.tag("v2026.0101.10", self.commits[1])
+        self.release(self.commits[2])
+        self.assertTrue(self.decide(self.commits[2]))
+        self.assertEqual(self.asked, ["go.yml", "web-e2e.yml"])
+
+    def test_a_replaced_tip_is_left_to_the_newer_run(self):
+        self.release(self.commits[2])
+        self.release(self.commits[3])
+        self.assertFalse(self.decide(self.commits[2]))
+        self.assertEqual(self.asked, [])
+
+    def test_commits_outside_main_are_refused(self):
+        outside = self.commit("never merged")
+        self.release(outside)
+        with self.assertRaisesRegex(release_gate.Refused, "not on main"):
+            self.decide(outside)
+
+    def test_going_back_behind_the_last_release_is_refused(self):
+        self.tag("v2026.0101.9", self.commits[0])
+        self.tag("v2026.0101.10", self.commits[2])
+        self.release(self.commits[1])
+        with self.assertRaisesRegex(release_gate.Refused, "v2026.0101.10"):
+            self.decide(self.commits[1])
+
+    def test_an_interrupted_release_of_the_same_commit_can_resume(self):
+        self.tag("v2026.0101.1", self.commits[2])
+        self.release(self.commits[2])
+        self.assertTrue(self.decide(self.commits[2]))
+
+    def test_every_check_must_be_green_on_main(self):
+        self.release(self.commits[2])
+        for workflow, state in (
+            ("go.yml", "failure"), ("go.yml", "cancelled"), ("go.yml", "none"), ("go.yml", "running"),
+            ("web-e2e.yml", "failure"), ("web-e2e.yml", "cancelled"), ("web-e2e.yml", "running"),
+        ):
+            with self.subTest(workflow=workflow, state=state):
+                self.states = {"go.yml": ["success"], "web-e2e.yml": ["success"], workflow: [state]}
+                with self.assertRaisesRegex(release_gate.Refused, workflow):
+                    self.decide(self.commits[2], wait_seconds=-1)
+        self.states = {"go.yml": ["success"], "web-e2e.yml": ["none"]}
+        self.assertTrue(self.decide(self.commits[2]))
+
+    def test_running_checks_are_awaited(self):
+        self.release(self.commits[2])
+        self.states = {"go.yml": ["running", "running", "success"], "web-e2e.yml": ["running", "success"]}
+        self.assertTrue(self.decide(self.commits[2], wait_seconds=60))
 
 
 class RetryIntegrationTests(unittest.TestCase):
