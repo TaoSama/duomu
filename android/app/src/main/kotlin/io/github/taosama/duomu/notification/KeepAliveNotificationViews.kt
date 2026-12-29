@@ -112,7 +112,8 @@ internal object KeepAliveNotificationViews {
                 .setSummaryText(context.getString(R.string.live_summary_sync))
             val anomaly = context.getString(R.string.ka_capsule_anomaly, compactCount(anomalyCount))
             val countsLine = listOfNotNull(
-                counts.join(context, listOf(CountField.PENDING, CountField.REPLY)),
+                selectAttention(counts.values, counts.available)?.text(context, anomalyCount)
+                    ?: counts.join(context, listOf(CountField.PENDING, CountField.REPLY)),
                 anomaly.takeIf { anomalyCount > 0 },
                 counts.join(context, listOf(CountField.IN_PROGRESS, CountField.COMPLETED)),
             ).filter(String::isNotEmpty).joinToString(COUNT_SEPARATOR)
@@ -159,14 +160,14 @@ internal object KeepAliveNotificationViews {
         val headline = groupSummary.formatHeadline(
             restLabel = { context.getString(R.string.ka_group_rest, it) },
         )
+        val attention = selectAttention(values, counts.available)
         val line = when {
             offline -> context.getString(R.string.ka_body_offline)
             isIdle -> listOf(
                 context.getString(R.string.ka_public_idle),
                 counts.join(context, listOf(CountField.ONLINE, CountField.COMPLETED)),
             ).joinToString(COUNT_SEPARATOR)
-            counts.has(CountField.PENDING) && values.pendingConfirm > 0 -> lead(counts.text(context, CountField.PENDING))
-            counts.has(CountField.REPLY) && values.awaitingReply > 0 -> lead(counts.text(context, CountField.REPLY))
+            attention != null -> lead(attention.text(context, anomalyCount))
             exclusiveAnomalyCount > 0 -> lead(
                 context.getString(R.string.ka_capsule_anomaly, compactCount(exclusiveAnomalyCount)),
             )

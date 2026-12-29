@@ -66,6 +66,23 @@ class SnapshotPartsTest {
     }
 
     @Test
+    fun attentionIncludesOnlyMainPendingAndUnmutedPromptsAcrossMachines() {
+        val snapshot = SnapshotParts(
+            superView = json("""{"pending":[{"id":"main"}],"other_pending":[{"id":"other"}]}"""),
+            state = json("""
+                {"ok":true,"agents":[
+                  {"pane_id":"p","status":"blocked"},
+                  {"pane_id":"p@remote","machine":"remote","status":"blocked","archived":true},
+                  {"pane_id":"quiet","status":"blocked","quiet_ask":true},
+                  {"pane_id":"muted","status":"blocked","ask_muted":true}
+                ]}
+            """),
+        ).project(now)
+        assertEquals(listOf("p", "p@remote"), snapshot.blocked.map { it.id })
+        assertEquals(3, snapshot.statusCounts().attentionTotal)
+    }
+
+    @Test
     fun failedStateKeepsPanesButUpdatesNodeOnlineStatus() {
         val lastGood = json("""
             {

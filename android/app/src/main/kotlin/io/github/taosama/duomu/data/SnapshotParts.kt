@@ -127,7 +127,7 @@ private fun blockedPanes(
 ): List<BlockedPane> = panes.filter { pane ->
     // Mirrors web panePrompts(): blocked agents that are not quiet asks; archived panes still count.
     // Reuse the matched worker's unified projection so a newer super frame overrides a stale pane status.
-    isPaneBlocking(pane, workerByPane)
+    !pane.optBoolean("ask_muted") && isPaneBlocking(pane, workerByPane)
 }.map { pane ->
     val id = pane.string("pane_id")
     val matched = workerByPane[id]

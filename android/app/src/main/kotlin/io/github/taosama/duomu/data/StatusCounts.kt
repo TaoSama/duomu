@@ -4,7 +4,7 @@ package io.github.taosama.duomu.data
  * The four counters shared by the home cards, the keep-alive notification bar and the SuperX
  * capsule. Each field uses the exact predicate the web UI uses:
  * - [pendingConfirm]: super `pending` entries — web "待你确认";
- * - [awaitingReply]: blocked, non-quiet-ask panes — web "待你回复" (archived panes included);
+ * - [awaitingReply]: blocked panes without quiet_ask or ask_muted — web "待你回复" (archived panes included);
  * - [inProgress]: root task files matching `tasks/[^/]+\.md` — web task panel "进行中";
  * - [completedToday]: archived task files completed inside the local midnight window — web "今日完成".
  */
