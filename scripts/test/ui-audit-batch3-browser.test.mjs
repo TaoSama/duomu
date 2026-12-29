@@ -260,49 +260,256 @@ test("item 16: landscape safe areas for timer history, wb assistant, markdown fi
   });
 });
 
-test("item 16 / P1-1: landscape code horizontal scroll covers left safe area behind sticky line numbers without leaking code", async () => {
-  const landSafe = { left: 47, right: 47, bottom: 21 };
-  await withDemo({ width: 844, height: 390, os: "ios", safe: landSafe, hash: "#/collie" }, async (page) => {
-    await page.locator("#super-thread a.fpath:not(.img-link)").first().waitFor({ state: "visible" });
-    await page.evaluate(() => {
-      const a = [...document.querySelectorAll("#super-thread a.fpath:not(.img-link)")].find((el) =>
-        /list\.go/.test(el.dataset.path || el.textContent)
-      );
-      a?.click();
-    });
-    await page.locator(".app.has-file #fv-body.is-code .fv-ln").first().waitFor({ state: "visible" });
+const FV_LAND_SAFE = { left: 47, right: 47, bottom: 21 };
+const FV_PORT_SAFE = { top: 59, bottom: 34 };
+const fvDiffMarkup = () => {
+  const longX = "x".repeat(160);
+  const longY = "y".repeat(160);
+  const longZ = "z".repeat(160);
+  return (
+    `<div class="fv-code fv-diff fv-ln-d3"><pre class="fv-pre"><code>` +
+    `<span class="fv-diff-row is-ctx"><span class="fv-diff-ln old">118</span><span class="fv-diff-ln new">118</span><span class="fv-diff-sign"> </span><span class="fv-diff-text">${longX}</span></span>` +
+    `<span class="fv-diff-row is-del"><span class="fv-diff-ln old">119</span><span class="fv-diff-ln new" data-del-ln="119"></span><span class="fv-diff-sign">-</span><span class="fv-diff-text">${longY}</span></span>` +
+    `<span class="fv-diff-row is-add"><span class="fv-diff-ln old"></span><span class="fv-diff-ln new">119</span><span class="fv-diff-sign">+</span><span class="fv-diff-text">${longZ}</span></span>` +
+    `</code></pre></div>`
+  );
+};
+const FV_LARGE_MARKUP =
+  `<pre class="fv-pre fv-large">${"const sampleLine = 'large-file-payload-for-safe-area-check';\n".repeat(4)}</pre>` +
+  `<p class="fv-note">只显示前 1 MB</p>`;
+const FV_SVG_URI = `data:image/svg+xml,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='1200' height='600'><rect width='1200' height='600' fill='#444'/></svg>")}`;
+const FV_IMG_MARKUP =
+  `<div class="fv-img"><div class="fv-img-stage" tabindex="0"><img alt="preview" src="${FV_SVG_URI}"></div>` +
+  `<button type="button" class="btn small fv-zoom" aria-pressed="false"><span>1x</span></button></div>`;
 
-    // Ensure soft-wrap is off, force a long code line, and scroll horizontally.
-    const m = await page.evaluate(() => {
+async function openDrawerCodeFile(page, pattern = /list\.go/) {
+  await page.locator("#super-thread a.fpath:not(.img-link)").first().waitFor({ state: "visible" });
+  await page.evaluate((src) => {
+    const re = new RegExp(src);
+    const a = [...document.querySelectorAll("#super-thread a.fpath:not(.img-link)")].find((el) =>
+      re.test(el.dataset.path || el.textContent)
+    );
+    a?.click();
+  }, pattern.source);
+  await page.locator(".app.has-file #fv-body.is-code .fv-ln").first().waitFor({ state: "visible" });
+}
+
+test("item 16 / file viewer code: drawer (landscape/portrait, wrap on/off, scroll) and standalone page gutter width", async () => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/collie" }, async (page) => {
+    await openDrawerCodeFile(page);
+    const code = await page.evaluate(() => {
+      const textLeft = (el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect().left;
+      };
       const body = document.querySelector("#fv-body.is-code");
       body.classList.remove("wrap-on");
-      const code = body.querySelector(".fv-code");
-      if (code) code.style.minWidth = "1600px";
+      const codeEl = body.querySelector(".fv-code");
+      if (codeEl) codeEl.style.minWidth = "1600px";
       body.scrollLeft = 300;
-      const bodyCS = getComputedStyle(body);
+      const bodyRect = body.getBoundingClientRect();
+      const scrollportLeft = bodyRect.left + body.clientLeft;
       const ln = body.querySelector(".fv-ln");
       const lnRect = ln.getBoundingClientRect();
-      const lnCS = getComputedStyle(ln);
-      const lineText = body.querySelector(".fv-code-text");
-      const textRect = lineText.getBoundingClientRect();
-      return {
+      const bodyCS = getComputedStyle(body);
+      const unwrapped = {
         scrollLeft: body.scrollLeft,
-        bodyPadL: parseFloat(bodyCS.paddingLeft),
-        bodyPadR: parseFloat(bodyCS.paddingRight),
+        scrollportLeft,
         lnLeft: lnRect.left,
-        lnRight: lnRect.right,
-        lnPadL: parseFloat(lnCS.paddingLeft),
-        lnBg: lnCS.backgroundColor,
-        textLeft: textRect.left,
+        lnTextLeft: textLeft(ln),
+        bodyPadR: parseFloat(bodyCS.paddingRight),
+      };
+      if (codeEl) codeEl.style.minWidth = "";
+      body.scrollLeft = 0;
+      body.classList.add("wrap-on");
+      const wrappedRect = codeEl.getBoundingClientRect();
+      body.classList.remove("wrap-on");
+      return { unwrapped, wrappedL: wrappedRect.left, wrappedR: wrappedRect.right };
+    });
+    assert.ok(code.unwrapped.scrollLeft >= 200, `code scrolled horizontally (${code.unwrapped.scrollLeft})`);
+    assert.ok(code.unwrapped.lnTextLeft >= 47, `landscape code line number clears 47px left notch (${code.unwrapped.lnTextLeft})`);
+    assert.ok(
+      code.unwrapped.lnLeft <= code.unwrapped.scrollportLeft + 0.5,
+      `no scrollport gap left of sticky .fv-ln where scrolled code could peek (${JSON.stringify(code.unwrapped)})`
+    );
+    assert.ok(code.unwrapped.bodyPadR >= 47, `landscape code clears right notch (${code.unwrapped.bodyPadR})`);
+    assert.ok(code.wrappedL >= 47 && code.wrappedR <= 797.5, `landscape wrap-on code inside [47, 797]: ${JSON.stringify(code)}`);
+  });
+
+  await withDemo({ width: 390, height: 844, os: "ios", safe: FV_PORT_SAFE, hash: "#/collie" }, async (page) => {
+    await openDrawerCodeFile(page);
+    const port = await page.evaluate(() => {
+      const body = document.querySelector("#fv-body.is-code");
+      const codeEl = body.querySelector(".fv-code");
+      if (codeEl) codeEl.style.minWidth = "1200px";
+      body.scrollLeft = 200;
+      const ln = body.querySelector(".fv-ln").getBoundingClientRect();
+      const headPadT = parseFloat(getComputedStyle(document.querySelector(".fv-head")).paddingTop);
+      return { clientLeft: body.clientLeft, lnLeft: ln.left, lnWidth: ln.width, headPadT };
+    });
+    assert.equal(port.clientLeft, 0, `portrait code viewer adds no left border (${port.clientLeft})`);
+    assert.ok(port.lnLeft <= 0.5 && port.lnWidth <= 45, `portrait code gutter stays compact: ${JSON.stringify(port)}`);
+    assert.ok(port.headPadT >= 59, `portrait file viewer header clears top safe area (${port.headPadT})`);
+  });
+
+  // Standalone file page (#/file?path=list.go) in iPhone landscape: .fv-ln must stay ~34px (not 81px).
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/file?path=list.go" }, async (page) => {
+    await page.locator("#rv-body .rv-code-card .fv-ln").first().waitFor({ state: "visible" });
+    const standalone = await page.evaluate(() => {
+      const card = document.querySelector("#rv-body .rv-code-card");
+      const codeEl = card.querySelector(".fv-code");
+      if (codeEl) codeEl.style.minWidth = "1600px";
+      card.scrollLeft = 300;
+      const cardRect = card.getBoundingClientRect();
+      const lnRect = card.querySelector(".fv-ln").getBoundingClientRect();
+      return {
+        cardL: cardRect.left,
+        cardR: cardRect.right,
+        lnW: lnRect.width,
+        lnLeft: lnRect.left,
+        scrollportLeft: cardRect.left + card.clientLeft,
       };
     });
+    assert.ok(standalone.cardL >= 47 && standalone.cardR <= 797.5, `standalone code card clears notches: ${JSON.stringify(standalone)}`);
+    assert.ok(standalone.lnW <= 45, `standalone code .fv-ln does not double-add 47px left safe-area (width=${standalone.lnW})`);
+    assert.ok(standalone.lnLeft <= standalone.scrollportLeft + 0.5, `standalone code .fv-ln stays flush with card scrollport`);
+  });
+});
 
-    assert.ok(m.scrollLeft >= 200, `code body scrolled horizontally (scrollLeft=${m.scrollLeft})`);
-    assert.equal(m.bodyPadL, 0, `.fv-body.is-code left padding must be 0 so scrolled code cannot show left of sticky .fv-ln (got ${m.bodyPadL})`);
-    assert.ok(m.bodyPadR >= 47, `.fv-body.is-code right padding clears right safe area (got ${m.bodyPadR})`);
-    assert.ok(m.lnLeft <= 0.5, `sticky .fv-ln covers x=0..47 so no code peeks left of gutter (lnLeft=${m.lnLeft})`);
-    assert.ok(m.lnPadL >= 55, `.fv-ln left padding shifts line numbers past 47px left safe area (lnPadL=${m.lnPadL})`);
-    assert.ok(m.textLeft < m.lnRight, `scrolled code slides underneath sticky .fv-ln (${JSON.stringify(m)})`);
+test("item 16 / file viewer diff: drawer & standalone page clear left notch without scroll leak (wrap on/off)", async () => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/collie" }, async (page) => {
+    await openDrawerCodeFile(page);
+    const diff = await page.evaluate((html) => {
+      const textLeft = (el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect().left;
+      };
+      const body = document.querySelector("#fv-body");
+      body.className = "fv-body is-code";
+      body.innerHTML = html;
+      body.scrollLeft = 300;
+      const bodyRect = body.getBoundingClientRect();
+      const scrollportLeft = bodyRect.left + body.clientLeft;
+      const oldLn = body.querySelector(".fv-diff-ln.old");
+      const oldRect = oldLn.getBoundingClientRect();
+      const unwrapped = {
+        scrollLeft: body.scrollLeft,
+        scrollportLeft,
+        oldLeft: oldRect.left,
+        oldTextLeft: textLeft(oldLn),
+      };
+      body.scrollLeft = 0;
+      body.classList.add("wrap-on");
+      const rowRect = body.querySelector(".fv-diff-row").getBoundingClientRect();
+      body.classList.remove("wrap-on");
+      return { unwrapped, wrappedL: rowRect.left, wrappedR: rowRect.right };
+    }, fvDiffMarkup());
+    assert.ok(diff.unwrapped.scrollLeft >= 200, `diff scrolled horizontally (${diff.unwrapped.scrollLeft})`);
+    assert.ok(diff.unwrapped.oldTextLeft >= 47, `landscape diff old line number clears 47px left notch (${diff.unwrapped.oldTextLeft})`);
+    assert.ok(
+      diff.unwrapped.oldLeft <= diff.unwrapped.scrollportLeft + 0.5,
+      `no scrollport gap left of sticky diff gutter (${JSON.stringify(diff.unwrapped)})`
+    );
+    assert.ok(diff.wrappedL >= 47 && diff.wrappedR <= 797.5, `landscape wrap-on diff inside [47, 797]: ${JSON.stringify(diff)}`);
+  });
+
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/file?path=list.go" }, async (page) => {
+    await page.locator("#rv-body .rv-code-card").waitFor({ state: "visible" });
+    const diffOldTextL = await page.evaluate((html) => {
+      const card = document.querySelector("#rv-body .rv-code-card");
+      card.innerHTML = html;
+      card.scrollLeft = 300;
+      const oldLn = card.querySelector(".fv-diff-ln.old");
+      const range = document.createRange();
+      range.selectNodeContents(oldLn);
+      return range.getBoundingClientRect().left;
+    }, fvDiffMarkup());
+    assert.ok(diffOldTextL >= 47, `standalone diff old line number clears left notch (${diffOldTextL})`);
+  });
+});
+
+test("item 16 / file viewer large file & notice: drawer & standalone page clear left notch (wrap on/off)", async () => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/collie" }, async (page) => {
+    await openDrawerCodeFile(page);
+    const large = await page.evaluate((html) => {
+      const textLeft = (el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect().left;
+      };
+      const body = document.querySelector("#fv-body");
+      body.className = "fv-body is-code";
+      body.innerHTML = html;
+      body.scrollLeft = 0;
+      const pre = body.querySelector(".fv-pre.fv-large");
+      const note = body.querySelector(".fv-note");
+      const unwrappedPreL = textLeft(pre);
+      const noteL = textLeft(note);
+      body.classList.add("wrap-on");
+      const wrappedPre = pre.getBoundingClientRect();
+      body.classList.remove("wrap-on");
+      return { unwrappedPreL, noteL, wrappedL: wrappedPre.left, wrappedR: wrappedPre.right };
+    }, FV_LARGE_MARKUP);
+    assert.ok(large.unwrappedPreL >= 47, `landscape large-file text clears 47px left notch (${large.unwrappedPreL})`);
+    assert.ok(large.noteL >= 47, `landscape large-file truncation notice clears 47px left notch (${large.noteL})`);
+    assert.ok(large.wrappedL >= 47 && large.wrappedR <= 797.5, `landscape wrap-on large file inside [47, 797]: ${JSON.stringify(large)}`);
+  });
+
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/file?path=list.go" }, async (page) => {
+    await page.locator("#rv-body .rv-code-card").waitFor({ state: "visible" });
+    const largeTextL = await page.evaluate((html) => {
+      const card = document.querySelector("#rv-body .rv-code-card");
+      card.innerHTML = html;
+      const range = document.createRange();
+      range.selectNodeContents(card.querySelector(".fv-pre.fv-large"));
+      return range.getBoundingClientRect().left;
+    }, FV_LARGE_MARKUP);
+    assert.ok(largeTextL >= 47, `standalone large file clears left notch (${largeTextL})`);
+  });
+});
+
+test("item 16 / file viewer markdown & image: drawer & standalone page clear notches and home bar (landscape/portrait)", async () => {
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/file?path=perf-audit-v1.4.md" }, async (page) => {
+    await page.locator("#rv-body .rv-md").waitFor({ state: "visible" });
+    const md = await page.evaluate((svgUri) => {
+      const h1 = document.querySelector("#v-file .rv-name-row h1").getBoundingClientRect();
+      const acts = document.querySelector("#v-file .rv-actions").getBoundingClientRect();
+      const body = document.querySelector("#rv-body .rv-md").getBoundingClientRect();
+      const rvBody = document.querySelector("#rv-body");
+      rvBody.innerHTML = `<div class="rv-img"><img alt="preview" src="${svgUri}"></div>`;
+      const img = rvBody.querySelector(".rv-img img").getBoundingClientRect();
+      return { h1L: h1.left, actsR: acts.right, bodyL: body.left, bodyR: body.right, imgL: img.left, imgR: img.right };
+    }, FV_SVG_URI);
+    assert.ok(md.h1L >= 47 && md.actsR <= 797.5, `standalone markdown header clears notches: ${JSON.stringify(md)}`);
+    assert.ok(md.bodyL >= 47 && md.bodyR <= 797.5, `standalone markdown content clears notches: ${JSON.stringify(md)}`);
+    assert.ok(md.imgL >= 47 && md.imgR <= 797.5, `standalone image clears notches: ${JSON.stringify(md)}`);
+  });
+
+  await withDemo({ width: 844, height: 390, os: "ios", safe: FV_LAND_SAFE, hash: "#/collie" }, async (page) => {
+    await openDrawerCodeFile(page);
+    const img = await page.evaluate((html) => {
+      const body = document.querySelector("#fv-body");
+      body.className = "fv-body";
+      body.innerHTML = html;
+      const pic = body.querySelector(".fv-img-stage img").getBoundingClientRect();
+      const zoom = body.querySelector(".fv-zoom").getBoundingClientRect();
+      return { picL: pic.left, picR: pic.right, zoomR: zoom.right, zoomB: zoom.bottom };
+    }, FV_IMG_MARKUP);
+    assert.ok(img.picL >= 47 && img.picR <= 797.5, `landscape drawer image clears notches: ${JSON.stringify(img)}`);
+    assert.ok(img.zoomR <= 797.5 && img.zoomB <= 390 - 21 + 0.5, `landscape drawer zoom pill clears notches & home bar: ${JSON.stringify(img)}`);
+  });
+
+  await withDemo({ width: 390, height: 844, os: "ios", safe: FV_PORT_SAFE, hash: "#/collie" }, async (page) => {
+    await openDrawerCodeFile(page);
+    const zoomB = await page.evaluate((html) => {
+      const body = document.querySelector("#fv-body");
+      body.className = "fv-body";
+      body.innerHTML = html;
+      return body.querySelector(".fv-zoom").getBoundingClientRect().bottom;
+    }, FV_IMG_MARKUP);
+    assert.ok(zoomB <= 844 - 34 + 0.5, `portrait drawer image zoom pill clears 34px home bar (${zoomB})`);
   });
 });
 

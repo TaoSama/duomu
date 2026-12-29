@@ -346,8 +346,8 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
   #fv-path { padding: 0 max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left)); }
   .fv-body { padding: 4px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .fv-body:has(> .fv-html-sandbox) { padding-bottom: env(safe-area-inset-bottom); }
-  .fv-body.is-code { padding: 0 env(safe-area-inset-right) 0 0; }
-  .fv-ln { padding: 0 9px 0 calc(10px + env(safe-area-inset-left)); font-size: var(--fs-small); width: calc(var(--fv-ln-digits) * 1ch + 10px + env(safe-area-inset-left) + 9px + var(--bw)); }
+  .fv-body.is-code { padding: 0 env(safe-area-inset-right) 0 0; border-left: env(safe-area-inset-left) solid var(--code-bg); }
+  .fv-ln { padding: 0 9px 0 10px; font-size: var(--fs-small); width: calc(var(--fv-ln-digits) * 1ch + 10px + 9px + var(--bw)); }
   .fv-code .fv-pre { padding: 12px 0 28px; font-size: var(--fs-small); }
   .fv-code-text { padding-left: 12px; padding-right: 16px; }
   .fv-pre.fv-large { padding: 12px 16px 28px; font-size: var(--fs-small); }
