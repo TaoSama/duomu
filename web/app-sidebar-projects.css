@@ -412,8 +412,11 @@
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .proj-act-btn[data-proj-add] { display: none; }
 }
-@media (max-width: 599.98px) {
+/* With the phone tab bar the full-text button sits in the header, leaving two here. */
+@media (max-width: 599.98px), (max-width: 1000px) and (max-height: 500px) and (pointer: coarse) {
   .side-search-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+}
+@media (max-width: 599.98px) {
   body:not(.mob-drawer-open) .side-filter-row { padding-inline: var(--row-px); }
   .side-head { padding-inline: 10px 6px; }
   .side-head-actions { position: relative; }
