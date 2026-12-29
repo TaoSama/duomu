@@ -23,7 +23,9 @@
 }
 .wb-today-grid > section { scroll-margin-block-start: 14px; }
 .wb-today-grid > .card { margin: 0; }
+.wb-today-grid .card-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .wb-today-grid .card-h h2 { margin: 0; font: inherit; }
+.wb-card-status { color: var(--t-meta); font-size: var(--fs-tiny); font-weight: var(--fw-normal); white-space: nowrap; }
 .wb-today-inbox-link { padding: var(--card-py) var(--card-px); margin: 0; color: var(--t-meta); font-size: var(--fs-meta); }
 .wb-today-inbox-link a { color: var(--wb-accent-ink); text-underline-offset: 3px; }
 

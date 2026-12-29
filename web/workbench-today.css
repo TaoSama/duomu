@@ -219,6 +219,26 @@
 .wb-agenda-glance .wb-agenda-reading > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .wb-agenda-glance .wb-agenda-reading > :last-child { min-width: 0; text-align: end; overflow-wrap: anywhere; color: var(--t-meta); }
 .wb-agenda-reading.is-module-summary > :first-child { flex: none; max-width: 40%; overflow-wrap: anywhere; }
+.wb-agenda-glance .wb-agenda-reading.is-module-summary > :first-child,
+.wb-agenda-glance .wb-agenda-reading.is-module-summary > :last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-agenda-reading.is-loading { pointer-events: none; }
+.wb-skel-val {
+  display: inline-block;
+  width: 68px;
+  max-width: 45%;
+  height: 12px;
+  border-radius: calc(6px * var(--round));
+  background: var(--bg-3);
+  vertical-align: middle;
+  animation: skel-pulse 1.5s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wb-skel-val { animation: none; opacity: .7; }
+}
 .wb-agenda-mobile-days, .wb-agenda-mobile-glance { display: none; }
 
 @media (min-width: 761px) and (max-width: 1100px) {

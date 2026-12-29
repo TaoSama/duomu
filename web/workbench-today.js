@@ -40,6 +40,46 @@
   const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
   const rowAnchorKey = (row) => row.key || (row.id ? `id:${row.id}` : `${row.kind}:${row.date.getTime()}:${row.title}`);
+  const TODAY_CACHE_KEY = "duomu.wbTodayCache.v1";
+  const TODAY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+  const AUTH_GEN_KEY = "duomu.hsAuthGen";
+
+  function readAuthGen() {
+    try { return globalThis.localStorage?.getItem(AUTH_GEN_KEY) || "0"; } catch { return "0"; }
+  }
+  function loadTodayCache() {
+    try {
+      const raw = globalThis.localStorage?.getItem(TODAY_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || parsed.authGen !== readAuthGen()) return null;
+      if (!Number.isFinite(parsed.savedAt) || Date.now() - parsed.savedAt > TODAY_CACHE_TTL_MS) return null;
+      return parsed;
+    } catch { return null; }
+  }
+  function saveTodayCache(payload) {
+    try {
+      globalThis.localStorage?.setItem(TODAY_CACHE_KEY, JSON.stringify({ ...payload, authGen: readAuthGen(), savedAt: Date.now() }));
+    } catch { /* ignore storage errors */ }
+  }
+
+  function expectedSummarySource(module, cfg) {
+    if (!module) return "";
+    if (module.kind === "extension" && module.ext_view?.state === "ready" && module.ext_view.capabilities?.includes("render")) {
+      return "extension";
+    }
+    if (module.kind === "web" && module.open_web_id) return "extension";
+    if (module.kind === "web" && Array.isArray(cfg?.extensions)) {
+      const titleLower = String(module.title || "").trim().toLowerCase();
+      const matches = cfg.extensions.filter((ext) =>
+        ext?.capabilities?.includes("render") && String(ext.extension || ext.name || "").trim().toLowerCase() === titleLower);
+      if (matches.length === 1) return "extension";
+    }
+    if (module.kind === "web" && module.feed && (module.share === "read" || module.share === "keep")) {
+      return "feed";
+    }
+    return "";
+  }
 
   function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
     const { messagesPath } = window.duomuWorkbenchShell;
@@ -47,6 +87,23 @@
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
     let dateRequest = null, dateAgenda = null;
     let files = [], filesRequest = null, filesState = "loading";
+    let cacheAuthGen = readAuthGen();
+    function hydrateTodayCache() {
+      cacheAuthGen = readAuthGen();
+      const cached = loadTodayCache();
+      if (!cached) return;
+      if (Array.isArray(cached.timers)) { timers = cached.timers; timerState = "ready"; }
+      if (Array.isArray(cached.files)) { files = cached.files; filesState = "ready"; }
+    }
+    function syncTodayAuth() {
+      const gen = readAuthGen();
+      if (gen === cacheAuthGen) return;
+      cacheAuthGen = gen;
+      timers = []; timerState = "loading";
+      files = []; filesState = "loading";
+      hydrateTodayCache();
+    }
+    hydrateTodayCache();
     let completionsFirst = false;
     let openPanels = new Set();
     let lastDisplaySig = "", lastMinuteKey = -1;
@@ -117,23 +174,48 @@
 
     function glanceData(state, pending) {
       const summaries = day === 0 && !detail ? state.moduleSummaries : null;
-      const domain = arrange(cfg).map((group) => ({
-        id: group.id, title: globalThis.DuomuI18n?.localizeWbGroupTitle?.(group) || group.title,
-        rows: (Array.isArray(state.metrics?.[group.id]) ? state.metrics[group.id] : [])
-          .filter((reading) => typeof reading?.label === "string" && (typeof reading.value === "string" || Number.isFinite(reading.value)))
+      const summaryState = day === 0 && !detail ? state.summaryState : null;
+      const domain = arrange(cfg).map((group) => {
+        const rows = (Array.isArray(state.metrics?.[group.id]) ? state.metrics[group.id] : [])
+          .filter((reading) => typeof reading?.label === "string" && (reading.loading || typeof reading.value === "string" || Number.isFinite(reading.value)))
           .map((reading) => ({
-            title: compact(reading.label, 26), value: compact(String(reading.value), 30),
-            href: /^#\//.test(reading.href || "") ? reading.href : "",
-            linkKey: Object.hasOwn(window.duomuWorkbench.LINKS, reading.linkKey) ? reading.linkKey : "",
+            title: compact(reading.label, 26),
+            value: reading.loading ? "" : compact(String(reading.value), 30),
+            href: reading.loading ? "" : (/^#\//.test(reading.href || "") ? reading.href : ""),
+            linkKey: reading.loading ? "" : (Object.hasOwn(window.duomuWorkbench.LINKS, reading.linkKey) ? reading.linkKey : ""),
             tone: reading.tone,
+            loading: !!reading.loading,
           }))
-          .filter((reading) => reading.title && reading.value),
-        summaries: summaries ? group.modules.flatMap((module) => {
+          .filter((reading) => reading.title && (reading.loading || reading.value));
+
+        const modSummaries = summaries ? group.modules.flatMap((module) => {
           const summary = summaries[module.id];
           const wash = window.duomuWorkbenchCollage?.washName?.(module) || "";
-          return summary?.text ? [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary.text, empty: summary.empty, summary: true, wash }] : [];
-        }) : [],
-      })).filter((group) => group.rows.length || group.summaries.length);
+          const title = globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title;
+          if (summary?.text) {
+            return [{ title, value: summary.text, empty: summary.empty, summary: true, wash }];
+          }
+          if (!summaryState) return [];
+          const src = expectedSummarySource(module, cfg);
+          if (!src) return [];
+          const st = summaryState[src];
+          if (st === "loading") {
+            return [{ title, value: "", summary: true, loading: true, wash }];
+          }
+          if (st === "ready" || st === "error") {
+            // Settle cleanly with muted empty copy so missing/failed module summaries
+            // never spin forever and never collapse upward with a negative layout shift.
+            return [{ title, value: tx("wb.summaryEmpty", "暂无记录"), empty: true, summary: true, wash }];
+          }
+          return [];
+        }) : [];
+        return {
+          id: group.id,
+          title: globalThis.DuomuI18n?.localizeWbGroupTitle?.(group) || group.title,
+          rows,
+          summaries: modSummaries,
+        };
+      }).filter((group) => group.rows.length || group.summaries.length);
       const counts = [
         { duomuKey: "pending", title: tx("wb.glancePending", "待你确认"), value: tx("wb.glanceItems", "{n} 项", { n: pending }), href: "#/collie" },
         { duomuKey: "running", title: tx("wb.glanceRunning", "正在运行"), value: tx("wb.glanceItems", "{n} 项", { n: activeCount(state) }), href: "#/collie" },
@@ -148,12 +230,17 @@
     }
 
     function readingHTML(row) {
-      const tag = row.href ? "a" : "span";
       const swatch = row.wash && window.duomuWorkbenchCollage?.washStyle
         ? `<span class="wb-glance-swatch" style="${window.duomuWorkbenchCollage.washStyle(row.wash)}" aria-hidden="true"></span>`
         : "";
+      if (row.loading) {
+        return `<span class="wb-agenda-reading${row.summary ? " is-module-summary" : ""} is-loading" aria-busy="true">
+        <span>${swatch}${esc(row.title)}</span><span class="wb-skel-val" aria-hidden="true"></span>
+      </span>`;
+      }
+      const tag = row.href ? "a" : "span";
       return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
-        <span>${swatch}${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
+        <span>${swatch}${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}${row.summary ? ` title="${esc(row.value)}"` : ""}>${esc(row.value)}</span>
       </${tag}>`;
     }
 
@@ -276,6 +363,9 @@
         cfg?.modules?.map((m) => [m.id, m.title, m.group]),
         state.metrics || null,
         day === 0 && !detail ? (state.moduleSummaries || null) : null,
+        day === 0 && !detail ? (state.summaryState || null) : null,
+        state.nativePending || null,
+        state.sourcePending || null,
         listSig(state.activity, (a) => `${a?.title || ""}|${a?.detail || ""}|${a?.statusLabel || ""}|${a?.at || ""}|${a?.href || ""}`),
         listSig(state.alerts, (a) => `${a?.id || ""}|${a?.sev || ""}|${a?.title || ""}|${a?.reason || ""}|${a?.muted ? 1 : 0}|${a?.canMute ? 1 : 0}|${a?.canDismiss ? 1 : 0}|${a?.since || ""}|${a?.entryId || ""}`),
         state.alertInlineSnoozeId || "",
@@ -636,10 +726,11 @@
         if (request !== controller) return;
         timers = data.timers || [];
         timerState = "ready";
+        saveTodayCache({ timers, files: filesState === "ready" ? files : undefined });
       } catch (err) {
         if (request !== controller || controller.signal.aborted) return;
         console.warn("reading workbench timers:", err);
-        timerState = "error";
+        if (timerState !== "ready") timerState = "error";
       } finally {
         if (request === controller) request = null;
       }
@@ -685,10 +776,11 @@
         if (filesRequest !== controller) return;
         files = data.files || [];
         filesState = "ready";
+        saveTodayCache({ timers: timerState === "ready" ? timers : undefined, files });
       } catch (err) {
         if (filesRequest !== controller || controller.signal.aborted) return;
         console.warn("reading closed workbench tasks:", err);
-        filesState = "error";
+        if (filesState !== "ready") filesState = "error";
       } finally {
         if (filesRequest === controller) filesRequest = null;
       }
@@ -724,6 +816,7 @@
     }
 
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
+      syncTodayAuth();
       if (target && target !== main) hide();
       const newTarget = !target;
       let restoredSameShell = false;
@@ -773,8 +866,6 @@
       dateRequest = dateAgenda = null;
       filesRequest?.abort();
       filesRequest = null;
-      files = [];
-      filesState = "loading";
       target?.removeEventListener("click", handleClick);
       target?.removeEventListener("toggle", handleToggle, true);
       target?.removeEventListener("scroll", handleScroll, { capture: true, passive: true });
@@ -796,8 +887,6 @@
       hideDone = true;
       futureOpen = false;
       openPanels = new Set();
-      timerState = "loading";
-      timers = [];
     }
 
     return {

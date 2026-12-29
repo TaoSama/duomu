@@ -123,7 +123,26 @@
     const busy = app.busy || (() => {});
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
-    let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false, loadErr = null;
+    const CFG_CACHE_KEY = "duomu.wbConfig.v1";
+    const AUTH_GEN_KEY = "duomu.hsAuthGen";
+    const readAuthGen = () => { try { return localStorage.getItem(AUTH_GEN_KEY) || "0"; } catch { return "0"; } };
+    const loadCachedCfg = () => {
+      try {
+        const raw = localStorage.getItem(CFG_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || parsed.authGen !== readAuthGen() || !parsed.cfg || !Array.isArray(parsed.cfg.modules)) return null;
+        return parsed.cfg;
+      } catch { return null; }
+    };
+    const saveCachedCfg = (next) => {
+      try {
+        if (next && Array.isArray(next.modules)) {
+          localStorage.setItem(CFG_CACHE_KEY, JSON.stringify({ authGen: readAuthGen(), cfg: next }));
+        }
+      } catch { /* ignore storage errors */ }
+    };
+    let cfg = loadCachedCfg(), cur = "", seq = 0, frame = null, coldView, saving = false, loadErr = null;
     function renderLoadError(focusRetry = false) {
       const main = $("#wb-main");
       if (!main) return;
@@ -403,8 +422,10 @@
       coldView = null;
       let prefetched;
       const renderedConfig = cfg && (onAgenda() || pages[cur] || mod(cur)) ? JSON.stringify(cfg) : null;
-      if (renderedConfig !== null) render();
-      else {
+      if (renderedConfig !== null) {
+        if (onAgenda() || isOverview()) readouts.open(isOverview() ? cfg : navigationConfig(cfg), overviewSummaries());
+        render();
+      } else {
         viewReady = false;
         unmountView();
         updateShell(null, agenda.prepare(agendaInputs(), false).items.active, inboxUnread());
@@ -419,6 +440,7 @@
         if (mine === seq) {
           loadErr = null;
           cfg = next;
+          saveCachedCfg(next);
           if (onAgenda() || isOverview()) readouts.open(isOverview() ? cfg : navigationConfig(cfg), overviewSummaries());
           else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
@@ -465,6 +487,7 @@
       saving = true;
       try {
         cfg = await api("/api/wb", { body: { groups: next.groups, modules: next.modules, purge } });
+        saveCachedCfg(cfg);
         $("#wb-main")._key = "";
         if (redraw) render();
       } finally { saving = false; }
