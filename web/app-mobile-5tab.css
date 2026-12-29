@@ -189,10 +189,8 @@
     padding-bottom: 10px;
   }
 
-  /* Lift update bar above 5-Tab bar */
-  html:not(.kb-open) body.mob-5tab.show-main > #update-bar {
-    bottom: calc(64px + env(safe-area-inset-bottom));
-  }
+  /* #update-bar stays top-anchored below .d-head (web/app-devices.css) so it never
+     stretches across the viewport or covers chat messages / the bottom composer. */
 
   /* ── Hide duplicate workbench bottom bar & automation 7-tab strip under 5-Tab ── */
   body.mob-5tab #wb-tabs {
