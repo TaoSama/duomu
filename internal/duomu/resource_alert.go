@@ -68,6 +68,9 @@ func (sp *Super) resourceAlertViewsCtx(ctx context.Context, now time.Time) []res
 	items = append(items, sp.nodeAlertViews(now)...)
 	items = append(items, sp.cacheAlertViews(now)...)
 	items = append(items, sp.smallModelAlertViews(now)...)
+	if a, ok := sp.kbGenerationAlert(); ok {
+		items = append(items, a)
+	}
 	items = append(items, sp.runtimeAlertViewsCtx(ctx, now)...)
 	sortResourceAlerts(items)
 	sp.applyResourceAlertDismissalsCtx(ctx, items)
