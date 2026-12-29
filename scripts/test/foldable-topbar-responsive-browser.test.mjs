@@ -21,7 +21,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t, { width, height, mobile = true, lang = "zh", theme = "light" }, path = "#/collie") {
+async function open(t, { width, height, mobile = true, lang = "zh", theme = "light", waitUntil = "networkidle" }, path = "#/collie") {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -75,7 +75,7 @@ async function open(t, { width, height, mobile = true, lang = "zh", theme = "lig
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(demo + path, { waitUntil: "networkidle" });
+  await page.goto(demo + path, { waitUntil });
   t.after(() => assert.deepEqual(errors, [], "page errors"));
   return page;
 }
@@ -110,44 +110,49 @@ async function seedDuomuHeader(page, {
     for (const es of window.__duomuTestES || []) {
       try { es.close(); } catch {}
     }
-    const rk = document.querySelector("#router-kind");
-    if (rk) rk.textContent = kind;
-    const rw = document.querySelector("#router-where");
-    if (rw) {
-      rw.hidden = !where;
-      rw.innerHTML = where ? `<span class="kind">${where}</span>` : "";
-    }
-    const rm = document.querySelector("#router-model");
-    if (rm) rm.textContent = model;
-    const rs = document.querySelector("#router-status");
-    if (rs) {
-      rs.hidden = !statusText;
-      if (statusText) rs.innerHTML = `<span class="dot idle"></span>${statusText}`;
-    }
-    const ra = document.querySelector("#router-apply");
-    if (ra) ra.hidden = !apply;
-    const rq = document.querySelector("#router-queue");
-    if (rq) rq.textContent = queue;
-    const rc = document.querySelector("#router-ctx");
-    if (rc) {
-      const label = lang === "en" ? "Context " : "上下文 ";
-      rc.innerHTML = `<span class="ctx-l">${label}</span>${pct}%<span class="ctx-n"> · 46k / 200k</span>`;
-    }
-    const recall = document.querySelector("#top-alert-recall-btn");
-    if (recall) {
-      if (badgeCount > 0) {
-        recall.hidden = false;
-        recall.innerHTML = `${window.duomuIcons.svg("bell-off")}<span class="ta-recall-badge">${badgeCount}</span>`;
-      } else {
-        recall.hidden = true;
-        recall.replaceChildren();
+    // A redraw the page started earlier can still land after this. The
+    // measurement applies the seed again in its own turn.
+    (window.__seedHeader = () => {
+      const rk = document.querySelector("#router-kind");
+      if (rk) rk.textContent = kind;
+      const rw = document.querySelector("#router-where");
+      if (rw) {
+        rw.hidden = !where;
+        rw.innerHTML = where ? `<span class="kind">${where}</span>` : "";
       }
-    }
+      const rm = document.querySelector("#router-model");
+      if (rm) rm.textContent = model;
+      const rs = document.querySelector("#router-status");
+      if (rs) {
+        rs.hidden = !statusText;
+        if (statusText) rs.innerHTML = `<span class="dot idle"></span>${statusText}`;
+      }
+      const ra = document.querySelector("#router-apply");
+      if (ra) ra.hidden = !apply;
+      const rq = document.querySelector("#router-queue");
+      if (rq) rq.textContent = queue;
+      const rc = document.querySelector("#router-ctx");
+      if (rc) {
+        const label = lang === "en" ? "Context " : "上下文 ";
+        rc.innerHTML = `<span class="ctx-l">${label}</span>${pct}%<span class="ctx-n"> · 46k / 200k</span>`;
+      }
+      const recall = document.querySelector("#top-alert-recall-btn");
+      if (recall) {
+        if (badgeCount > 0) {
+          recall.hidden = false;
+          recall.innerHTML = `${window.duomuIcons.svg("bell-off")}<span class="ta-recall-badge">${badgeCount}</span>`;
+        } else {
+          recall.hidden = true;
+          recall.replaceChildren();
+        }
+      }
+    })();
   }, { lang, kind, where, model: resolvedModel, queue, statusText: resolvedStatus, apply, pct, badgeCount });
 }
 
 async function inspectHeader(page, sel) {
   return page.evaluate((headerSel) => {
+    window.__seedHeader?.();
     const head = document.querySelector(headerSel);
     const vis = (el) => {
       if (!el || el.hidden) return false;
@@ -390,11 +395,24 @@ test("narrow phone 390px solo context preserves label when status and queue are 
 
 test("foldable grip distinguishes scrolling, dragging and interrupted touches", async (t) => {
   const size = { width: 709, height: 735 };
-  const page = await open(t, size);
+  const page = await open(t, { ...size, waitUntil: "domcontentloaded" });
   const cdp = await page.context().newCDPSession(page);
-  const touch = (type, x, y = 400) => cdp.send("Input.dispatchTouchEvent", {
-    type, touchPoints: x === undefined ? [] : [{ x, y }],
+  await page.waitForFunction(() => window.__duomuTestPrimed);
+  const touch = (type, x, y = 400, timestamp) => cdp.send("Input.dispatchTouchEvent", {
+    type, touchPoints: x === undefined ? [] : [{ x, y }], timestamp,
   });
+  // The command can return before the page has handled the touch.
+  const release = async (type, timestamp) => {
+    await page.evaluate(() => {
+      window.__released = new Promise((resolve) => {
+        for (const name of ["pointerup", "pointercancel"]) {
+          window.addEventListener(name, () => setTimeout(resolve), { once: true, capture: true });
+        }
+      });
+    });
+    await touch(type, undefined, undefined, timestamp);
+    await page.evaluate(() => window.__released);
+  };
   const check = async (width, saved) => {
     assert.deepEqual(await page.evaluate(() => [
       document.querySelector(".side").offsetWidth, localStorage.getItem("duomu.compactSideW"),
@@ -407,7 +425,12 @@ test("foldable grip distinguishes scrolling, dragging and interrupted touches", 
   };
   assert.equal(await page.locator(".side").evaluate(el => el.offsetWidth), 0, "foldable starts with sidebar hidden");
   await page.locator("#v-duomu .sidebar-toggle").tap();
-  await page.locator(".side").waitFor({ state: "visible" });
+  // Loading is no sign that the page has drawn: wait for the panes the touches act on.
+  await page.waitForFunction(() => document.querySelector("#side-grip").offsetWidth > 0
+    && [".side-scroll", "#v-duomu .viewer"].every((selector) => {
+      const el = document.querySelector(selector);
+      return el.scrollHeight > el.clientHeight;
+    }));
   await check(268, null);
   for (const [x, selector] of [[266, ".side-scroll"], [272, "#v-duomu .viewer"]]) {
     const pane = page.locator(selector);
@@ -415,13 +438,13 @@ test("foldable grip distinguishes scrolling, dragging and interrupted touches", 
     await touch("touchStart", x);
     await touch("touchMove", x + 1, 340);
     await touch("touchMove", x + 2, 240);
-    await touch("touchEnd");
+    await release("touchEnd");
     assert.ok(await pane.evaluate(el => el.scrollTop > 0), selector + " scrolls from divider");
     await check(268, null);
   }
   await touch("touchStart", 274);
   await touch("touchMove", 275);
-  await touch("touchEnd");
+  await release("touchEnd");
   await check(268, null);
   const grip = page.locator("#side-grip");
   const ink = () => grip.evaluate(el => getComputedStyle(el, "::after").backgroundColor);
@@ -431,26 +454,30 @@ test("foldable grip distinguishes scrolling, dragging and interrupted touches", 
   await touch("touchMove", 306);
   await page.waitForFunction(() => document.querySelector(".side").offsetWidth === 300);
   assert.notEqual(await ink(), idle);
-  await touch("touchCancel");
+  await release("touchCancel");
   await check(268, null);
   await touch("touchStart", 264);
   await touch("touchMove", 296);
-  await touch("touchEnd");
+  await release("touchEnd");
   await check(300, "300");
   await touch("touchStart", 300);
   await touch("touchMove", 320);
   await page.waitForFunction(() => document.querySelector(".side").offsetWidth === 320);
   await page.setViewportSize({ ...size, width: 390 });
   await grip.waitFor({ state: "hidden" });
-  await touch("touchEnd");
+  await release("touchEnd");
   await page.setViewportSize(size);
   await grip.waitFor();
   await check(300, "300");
   await touch("touchStart", 300);
   await touch("touchMove", 120);
-  await touch("touchEnd");
+  await release("touchEnd");
   await check(222, "222");
-  await grip.tap();
-  await grip.tap();
+  // Explicit input times keep the two taps inside the double-tap window.
+  const tapAt = Date.now() / 1000;
+  for (const at of [tapAt, tapAt + 0.1]) {
+    await touch("touchStart", 222, 400, at);
+    await release("touchEnd", at + 0.02);
+  }
   await check(268, "0");
 });
