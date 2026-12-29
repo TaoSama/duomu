@@ -148,7 +148,7 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .wb-assistant::backdrop { background: var(--scrim); backdrop-filter: none; }
 }
-@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) {
+@media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
   .wb-assistant[open] {
     position: fixed; inset: 0 0 0 auto; margin: 0;
     width: min(380px, 60vw); height: var(--vh); max-height: none;

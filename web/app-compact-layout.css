@@ -140,7 +140,7 @@
 
 /* In a split view, keep metadata on the title line's full track. The
    header actions share the next line with the optional quota summary. */
-@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) {
+@media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
   .view > .d-head:has(.hs-wrap) { position: relative; }
   .view > .d-head .hdr-slots, .view > .d-head .hs-wrap { position: static; }
   .view > .d-head .hs-panel { max-width: 100%; }

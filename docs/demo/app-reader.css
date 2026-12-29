@@ -435,6 +435,8 @@ button.fv-crumb-more { flex: none; text-decoration: none; }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .app.has-file, .app.has-run { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 599.98px), (max-width: 1000px) and (pointer: coarse) {
   #file-view .fv-head {
     padding: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) 2px max(4px, env(safe-area-inset-left));
     gap: 0;
