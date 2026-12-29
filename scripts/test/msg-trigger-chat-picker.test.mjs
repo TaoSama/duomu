@@ -5,7 +5,6 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
-import { assertTappable } from "./touch-hit-assert.mjs";
 
 const readWeb = (name) => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8");
 
@@ -104,10 +103,7 @@ test("watched-group picker searches, toggles, adds and closes without closing th
         });
         if (mobile) assert.ok(hit >= 44, `mobile chip × keeps a 44px hit area (${hit})`);
         const qh = (await q.boundingBox()).height;
-        // An input cannot reach past its own box, so on a phone its label may do it.
-        const hitLabel = page.locator("label", { has: q });
-        if (mobile) await assertTappable(await hitLabel.count() ? hitLabel : q, "search box");
-        else assert.ok(qh >= 32 && qh <= 34, `${name}: search box height ${qh}`);
+        assert.ok(mobile ? qh >= 44 : qh >= 32 && qh <= 34, `${name}: search box height ${qh}`);
 
         await q.click();
         await pop.waitFor({ state: "visible" });
