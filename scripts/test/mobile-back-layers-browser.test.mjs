@@ -2,7 +2,7 @@
 // - every opener below: one Back closes it, the page underneath stays
 // - closing with the layer's own control leaves no extra step behind
 // - a dialog that refuses to close keeps its step, so the next Back asks again
-// - a dialog dropped by a redraw gives its step back
+// - a dialog dropped by a redraw takes no extra Back, and a Back racing the redraw stays on the page
 // - a page opened while a step back is on its way stays open, with a finger or a mouse
 // - with a mouse, dialogs add no history
 // - a reload with a layer open leaves no dead step, and later layers still close on one Back
@@ -122,22 +122,88 @@ test("a dialog that refuses to close keeps its step", async () => {
   });
 });
 
-test("an open dialog dropped by a redraw gives its step back", async () => {
+const showDialog = (page, id) => page.evaluate(async (name) => {
+  const idx = history.state.duomuIdx;
+  const dialog = document.createElement("dialog");
+  dialog.id = name;
+  document.body.append(dialog);
+  dialog.showModal();
+  while (history.state.duomuIdx === idx) await new Promise((done) => setTimeout(done, 5));
+}, id);
+const SEEN_MS = 600; // Past the time in which Back still counts as meant for the dropped dialog.
+
+test("dialogs dropped by a redraw take no extra Back", async () => {
+  for (const ids of [["one"], ["one", "two"]]) {
+    await withPage(PHONE, CHAT, async (page) => {
+      for (const id of ids) await showDialog(page, id);
+      await page.evaluate((all) => { for (const id of all) document.getElementById(id).remove(); }, ids);
+      await page.waitForTimeout(SEEN_MS);
+      await atHash(page, CHAT);
+      await page.evaluate(() => history.back());
+      await page.waitForFunction(() => location.hash === "#/changelog", null, { polling: 20 });
+      await page.waitForTimeout(300);
+      await atHash(page, "#/changelog");
+    });
+  }
+});
+
+test("a step left by a dropped dialog is used again, and skipped from the next page", async () => {
   await withPage(PHONE, CHAT, async (page) => {
     const before = await step(page);
-    await page.evaluate(() => {
-      const dialog = document.createElement("dialog");
-      dialog.id = "dropped";
-      document.body.append(dialog);
-      dialog.showModal();
-    });
-    await page.waitForFunction((idx) => history.state.duomuIdx === idx + 1, before);
-    await page.evaluate(() => document.querySelector("#dropped").remove());
+    await showDialog(page, "one");
+    await page.evaluate(() => document.getElementById("one").remove());
+    await openLayer(page, SEARCH);
+    assert.equal(await step(page), before + 1);
+    await back(page);
+    await gone(page, SEARCH.layer);
+    await atHash(page, CHAT);
+    await showDialog(page, "two");
+    await page.evaluate(() => { document.getElementById("two").remove(); location.hash = "#/devices/machines"; });
+    await page.waitForTimeout(SEEN_MS);
+    await page.evaluate(() => history.back());
     await page.waitForFunction((idx) => history.state.duomuIdx === idx, before);
+    await page.waitForTimeout(300);
+    await atHash(page, CHAT);
     await back(page);
     await atHash(page, "#/changelog");
   });
 });
+
+// Back lands some time after it is pressed. A redraw may drop the dialog in between, or just before.
+for (const navigationApi of [true, false]) {
+  for (const order of ["Back first", "redraw first"]) {
+    test(`${order}, ${navigationApi ? "with" : "without"} the Navigation API: Back and a redraw closing one dialog stay on the page`, async () => {
+      for (const delay of [5, 25, 100]) {
+        for (const close of ["remove", "close"]) {
+          await withPage(PHONE, CHAT, async (page) => {
+            const before = await step(page);
+            await showDialog(page, "dropped");
+            const seen = await page.evaluate(async ([ms, userFirst, how, api]) => {
+              if (!api) Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
+              const wait = (time) => new Promise((done) => setTimeout(done, time));
+              const now = history.back.bind(history), hashes = [];
+              history.back = () => { setTimeout(now, ms); };
+              addEventListener("popstate", () => hashes.push(location.hash));
+              const dialog = document.getElementById("dropped");
+              if (userFirst) history.back();
+              dialog[how]();
+              if (!userFirst) { await wait(4); history.back(); }
+              await wait(ms * 2 + 400);
+              delete history.back;
+              return hashes;
+            }, [delay, order === "Back first", close, navigationApi]);
+            const label = `${close}, ${delay} ms`;
+            assert.deepEqual([...new Set(seen)], [CHAT], `${label}: no other page may show`);
+            await atHash(page, CHAT, label);
+            assert.equal(await step(page), before, label);
+            await back(page);
+            await atHash(page, "#/changelog", `${label}: the next Back leaves the page`);
+          });
+        }
+      }
+    });
+  }
+}
 
 test("typed content is not dropped without asking", async () => {
   await withPage(PHONE, CHAT, async (page) => {

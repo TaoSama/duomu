@@ -65,6 +65,8 @@ export async function openDemoPage(browser, options = {}) {
   const page = await context.newPage();
   const suffix = query ? `?${query}` : "";
   await page.goto(`http://collie-test.local/${suffix}${hash}`, { waitUntil: "networkidle" });
+  // The demo answers /api without the network, so an idle network does not mean the app has started.
+  await page.waitForFunction(() => !document.querySelector("#app").hidden);
   return { context, page };
 }
 

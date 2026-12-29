@@ -379,3 +379,22 @@ test("device detail history restores its tab and the list scroll", () => {
   assert.equal(env.machineDetail.tab, "disk");
   assert.equal(index, 1);
 });
+
+test("a click counts as inside a dialog while any dialog is open", () => {
+  let open = null;
+  const context = {
+    duomuApp: { register(generator) {
+      const module = generator({ narrow: () => true });
+      context.api = module.next().value;
+      module.next();
+    } },
+    location: { hash: "#/collie" }, history: { state: null }, window: {},
+    document: { documentElement: {}, querySelector: (selector) => (selector === "dialog[open]" ? open : null) },
+    MutationObserver: class { observe() {} },
+  };
+  vm.runInNewContext(source, context);
+  const outside = { closest: () => null };
+  assert.equal(context.api.inSteppedDialog(outside), false);
+  open = {};
+  assert.equal(context.api.inSteppedDialog(outside), true);
+});

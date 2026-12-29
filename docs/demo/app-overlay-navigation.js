@@ -21,7 +21,11 @@ duomuApp.register(function* (shared) {
   const layers = new Map();
   const active = [];
   const BACK_TIMEOUT_MS = 1000;
+  const ACTION_MS = 300;
+  const SEEN_MS = 500;
   let serial = 0, pendingBack;
+  // The step of a layer that went away without the user closing it.
+  let spent = null;
   const overlayHistory = () => active.map((layer) => layer.id);
   const ownsEntry = ({ layer: { step, id }, hash }) => location.hash === hash &&
     history.state?.duomuIdx === step && history.state.overlays?.at(-1) === id;
@@ -50,24 +54,35 @@ duomuApp.register(function* (shared) {
     returning = setTimeout(settle, 0);
   });
 
+  // A step back of our own is safe only while the user is busy on the page. When
+  // a redraw drops a layer, their Back may already be on its way, unseen until it
+  // lands, and a second one would leave the page. Such a step stays until then.
+  let acting = 0;
+  const endAction = () => { clearTimeout(acting); acting = 0; };
+  if (typeof addEventListener === "function") for (const type of ["click", "keydown", "touchend"]) {
+    addEventListener(type, () => { endAction(); acting = setTimeout(endAction, ACTION_MS); }, true);
+  }
+
   function trackOverlay(key, show, hide) {
     if (returning) { waiting.push(() => trackOverlay(key, show, hide)); return; }
     if (active.some((layer) => layer.key === key)) return;
-    const replace = pendingBack && ownsEntry(pendingBack);
-    const inherits = !replace && key.id === "super-search" && history.state?.quickSearch === shared.navCur;
+    if (acting) endAction(); // It opened this layer.
+    const reuse = [pendingBack, spent].find((step) => step && ownsEntry(step));
+    const inherits = !reuse && key.id === "super-search" && history.state?.quickSearch === shared.navCur;
     // Whoever registers a dialog, Back on a phone goes through its close checks.
     if (!show && key.localName === "dialog" && backCloses()) hide = () => backDialog(key);
     forgetForward();
-    const step = shared.navCur + (replace || inherits ? 0 : 1);
+    const step = shared.navCur + (reuse || inherits ? 0 : 1);
     // The step search inherits may have changed page too; closing search then stays on it.
     const changedPage = inherits && history.state.duomuPrev !== shared.navHash;
     const layer = { id: layerId(changedPage ? null : step), key, show, hide, step, keepsEntry: changedPage };
     layers.set(layer.id, layer);
     active.push(layer);
     const overlays = overlayHistory();
-    if (replace) {
-      layers.delete(pendingBack.layer.id);
-      pendingBack = null;
+    if (reuse) {
+      layers.delete(reuse.layer.id);
+      if (reuse === pendingBack) pendingBack = null;
+      else spent = null;
       history.replaceState({ ...history.state, overlays }, "");
     } else if (inherits) {
       history.replaceState({ ...history.state, quickSearch: undefined, overlays }, "");
@@ -90,11 +105,16 @@ duomuApp.register(function* (shared) {
     const [layer] = active.splice(index, 1);
     const state = history.state;
     if (!state?.overlays?.includes(layer.id)) return;
+    const dropped = backCloses() && !acting;
+    if (dropped) layer.show = null;
     // A replaced Leader layer intentionally has step one greater than duomuIdx.
     if (layer.keepsEntry || state.duomuIdx !== layer.step || state.overlays.at(-1) !== layer.id) {
-      history.replaceState({ ...state, overlays: overlayHistory() }, "");
+      const above = spent && ownsEntry(spent) ? [spent.layer.id] : [];
+      if (dropped && above.length) spent.at = Date.now();
+      history.replaceState({ ...state, overlays: [...overlayHistory(), ...above] }, "");
       return;
     }
+    if (dropped) { spent = { layer, hash: location.hash, step: layer.step, at: Date.now() }; return; }
     // Picking an action can synchronously replace the menu with a dialog.
     const pending = pendingBack = { layer, hash: location.hash };
     setTimeout(() => {
@@ -115,6 +135,7 @@ duomuApp.register(function* (shared) {
 
   function closeRouteOverlays(ids = []) {
     if (pendingBack && !ownsEntry(pendingBack)) cancelOverlayBack();
+    if (spent && shared.navCur > spent.step) spent = null;
     for (let i = active.length - 1; i >= 0; i--) {
       if (ids.includes(active[i].id)) continue;
       const [layer] = active.splice(i, 1);
@@ -132,6 +153,8 @@ duomuApp.register(function* (shared) {
   }
 
   function restoreRouteOverlays(ids = [], previous) {
+    const left = spent && previous === spent.step && shared.navCur === previous - 1 ? spent : null;
+    if (shared.navCur !== previous) spent = null;
     // A page opened before the step back landed was left again with it: reopen it.
     const opened = shared.navTrail.get(previous);
     if (returning && previous > leaving && shared.navCur <= leaving && opened && opened !== shared.navHash) {
@@ -158,7 +181,12 @@ duomuApp.register(function* (shared) {
       ids = ids.filter((known) => layers.has(known) && !layers.get(known).keepsEntry);
       history.replaceState({ ...history.state, overlays: ids }, "");
     }
-    if (top && !top.keepsEntry && !top.show && !active.includes(top) && skipConsumedStep(previous)) return;
+    if (top && !top.keepsEntry && !top.show && !active.includes(top) && skipConsumedStep(previous)) {
+      if (left) spent = { ...left, step: shared.navCur };
+      return;
+    }
+    // Back while the layer was still in sight was meant for it. Later, it was meant for this page.
+    if (left && Date.now() - left.at > SEEN_MS) { stepBack(); return; }
     for (const id of ids) {
       const layer = layers.get(id);
       if (!layer?.show || active.includes(layer)) continue;
