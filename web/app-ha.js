@@ -239,6 +239,7 @@ duomuApp.register(function* (shared) {
       }
       haStatus = data;
       writeCachedHA(data);
+      if (typeof shared.onHubUpgradeSnapshot === "function") shared.onHubUpgradeSnapshot(data.upgrade || null);
       syncHaUI();
       return data;
     }).catch((err) => {
@@ -608,6 +609,7 @@ duomuApp.register(function* (shared) {
     let pDot = isSwitching ? (st.failover?.action === "failback" ? "working" : "offline") : "online";
     if (!isSwitching && !isStandby) {
       if (pRollout?.status === "failed") pDot = "bad";
+      else if (pRollout?.status === "done") pDot = "online";
       else pDot = shared.connDotClass ? shared.connDotClass(pConnState, "online") : "online";
     }
     const pRole = !showStandbySec ? t("ha.singleMode") : isStandby ? t("ha.roleRecovered") : t("ha.rolePrimary");
@@ -619,6 +621,9 @@ duomuApp.register(function* (shared) {
           ? shared.renderConnRightHTML("", pConnState, pMs, true)
           : esc(`${pMs}ms`);
     const pRightCls = isSwitching ? (st.failover?.action === "failback" ? "info" : "") : "";
+    const pErrHTML = !isSwitching && !isStandby && typeof shared.renderConnSubErrorHTML === "function"
+      ? shared.renderConnSubErrorHTML("", true)
+      : "";
 
     const primarySec = `
       <div class="ha-pop-sec" id="ha-pop-sec-primary">
@@ -632,6 +637,7 @@ duomuApp.register(function* (shared) {
             <div class="ha-pop-hub-text">
               <div class="ha-pop-hub-title"><b>${esc(pName)}</b><span class="tag">${esc(pRole)}</span></div>
               <small class="mono">${esc(pHost)}</small>
+              ${pErrHTML}
             </div>
           </div>
           <span class="ha-pop-hub-r${pRightCls ? " " + pRightCls : ""}">${pRightHTML}</span>
@@ -736,11 +742,15 @@ duomuApp.register(function* (shared) {
           const mRight = typeof shared.renderConnRightHTML === "function"
             ? shared.renderConnRightHTML(m.id, mConn, m.latency_ms, false)
             : esc(m.online ? (m.latency_ms > 0 ? `${m.latency_ms}ms` : t("dev.online")) : t("dev.offline"));
+          const mErrHTML = typeof shared.renderConnSubErrorHTML === "function"
+            ? shared.renderConnSubErrorHTML(m.id, false)
+            : "";
           const routerTag = m.is_router ? `<span class="ha-pop-m-name-tag">${esc(t("ha.roleRouter"))}</span>` : "";
           return `
-          <li class="ha-pop-m-row${mOff ? " off" : ""}" data-pop-machine="${esc(m.id)}" data-conn-state="${esc(mConn)}">
+          <li class="ha-pop-m-row${mOff ? " off" : ""}${mErrHTML ? " has-err" : ""}" data-pop-machine="${esc(m.id)}" data-conn-state="${esc(mConn)}">
             <span class="ha-pop-m-l"><span class="dot ${mDot}"></span><span class="ha-pop-m-name">${esc(m.name)}</span>${routerTag}</span>
             <span class="ha-pop-m-ms">${mRight}</span>
+            ${mErrHTML}
           </li>`;
         }).join("")}</ul>`
       : `<div class="ha-pop-empty">${esc(t("haPop.noMachines"))}</div>`;

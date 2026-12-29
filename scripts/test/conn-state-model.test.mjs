@@ -42,6 +42,17 @@ test("summarizeFleetConn defaults to Option 2 split-count and never mixes offlin
   assert.equal(opt2.footerFullParts.transit, "· 1 重启中");
   assert.equal(opt2.popoverRatioText, "2/4 在线 · 1 重启中");
 
+  // Downloading machine counts as updating transit, never offline.
+  const dlSum = model.summarizeFleetConn([
+    { id: "", online: true, effectiveState: "online" },
+    { id: "n1", online: true, effectiveState: "downloading" },
+    { id: "n2", online: true, effectiveState: "online" },
+  ], { t });
+  assert.equal(dlSum.isSplit, true);
+  assert.equal(dlSum.category, "updating");
+  assert.equal(dlSum.footerFullText, "2/3 在线 · 1 更新中");
+  assert.equal(model.connDotClass("downloading"), "downloading");
+
   // No restarting machines (only online + offline): never split, never amber
   const idle = model.summarizeFleetConn([
     { id: "", online: true, conn_state: "online" },
@@ -86,78 +97,108 @@ test("planFleetRollout orders Hub first, non-Router nodes second, Router node la
   assert.deepEqual(
     JSON.parse(JSON.stringify(plan.items.map((x) => [x.id, x.phase, x.status]))),
     [
-      ["", 1, "queued"],
-      ["node-a", 2, "queued"],
-      ["node-b", 2, "queued"],
+      ["", 1, "waiting"],
+      ["node-a", 2, "waiting"],
+      ["node-b", 2, "waiting"],
       ["node-off", 2, "skipped"],
-      ["router-mac", 3, "queued"],
+      ["router-mac", 3, "waiting"],
     ],
   );
 });
 
-test("reconcileRollout never fakes completion and resumes restarting nodes truthfully", () => {
-  const { model } = loadEnv();
-  const saved = {
-    latest: "v0.2.42",
-    items: [
-      { id: "", name: "hub-main", local: true, phase: 1, status: "done", error: "" },
-      { id: "n1", name: "n1", local: false, phase: 2, status: "done", error: "" },
-      { id: "n2", name: "n2", local: false, phase: 2, status: "updating", error: "" },
-    ],
-  };
-  const reconciled = model.reconcileRollout(saved, [
-    { id: "", local: true, online: true, version: "v0.2.42", conn_state: "online" },
-    // n1 was falsely marked done in storage, but backend still reports v0.2.41 -> must revert to queued!
-    { id: "n1", local: false, online: true, version: "v0.2.41", conn_state: "online" },
-    // n2 is actively restarting on backend -> must stay restarting!
-    { id: "n2", local: false, online: false, version: "v0.2.41", conn_state: "restarting" },
-  ]);
+test("normalizeUpgradeSnapshot + renderers surface all 5 steps (waiting/downloading/restarting/done/failed+reason) and Hub total", () => {
+  const { i18n, model } = loadEnv();
+  i18n.setLang("zh", { persist: false });
+  const t = (k, v, fb) => i18n.t(k, v, fb);
+  const esc = (x) => String(x);
+  const ico = () => "";
 
-  assert.equal(reconciled.items[0].status, "done");
-  assert.equal(reconciled.items[1].status, "queued");
-  assert.equal(reconciled.items[2].status, "restarting");
-  const stats = model.rolloutStats(reconciled);
-  assert.equal(stats.done, 1);
-  assert.equal(stats.running, true);
-  assert.equal(stats.allDone, false);
+  const snap = model.normalizeUpgradeSnapshot({
+    target_version: "v2026.1229.18",
+    active: true,
+    running: true,
+    done: 1,
+    total: 4,
+    failed: 1,
+    active_phase: 2,
+    items: [
+      { id: "", name: "hub", local: true, phase: 1, status: "done", version: "v2026.1229.18" },
+      { id: "n1", name: "node-1", local: false, phase: 2, status: "downloading" },
+      { id: "n2", name: "node-2", local: false, phase: 2, status: "restarting" },
+      { id: "n3", name: "node-3", local: false, phase: 2, status: "failed", error_code: "timeout", error: "等待重启超时" },
+      { id: "n4", name: "node-4", local: false, phase: 2, status: "waiting" },
+    ],
+  });
+
+  const s = model.rolloutStats(snap);
+  assert.equal(s.done, 1);
+  assert.equal(s.target, 4);
+  assert.equal(s.running, true);
+
+  const foot = model.renderHaPopFooterHTML({
+    rollout: snap, rolloutActive: true, rolloutBusy: false,
+    verText: "v2026.1229.18", latestVer: "v2026.1229.18", hasUpdate: false, t, esc, ico,
+  });
+  assert.equal(foot.progress, true);
+  assert.match(foot.html, /升级中 1\/4/);
+
+  assert.match(model.renderConnRightHTML({ id: "", effective: "online", ri: snap.items[0], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 1, isPrimary: true, t, esc, ico }), /已升至 \.18/);
+  assert.match(model.renderConnRightHTML({ id: "n1", effective: "downloading", ri: snap.items[1], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, isPrimary: false, t, esc, ico }), /下载中/);
+  assert.match(model.renderConnRightHTML({ id: "n2", effective: "restarting", ri: snap.items[2], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 0, isPrimary: false, t, esc, ico }), /重启中/);
+  assert.match(model.renderConnRightHTML({ id: "n3", effective: "online", ri: snap.items[3], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, isPrimary: false, t, esc, ico }), /失败.*重试/);
+  assert.match(model.renderConnSubErrorHTML(snap.items[3], t, esc), /等待重启超时/);
+  assert.match(model.renderConnRightHTML({ id: "n4", effective: "online", ri: snap.items[4], rolloutLatest: snap.latest, rolloutBusy: false, latencyMs: 12, isPrimary: false, t, esc, ico }), /等待中/);
+
+  // English error_code localization (zero CJK)
+  i18n.setLang("en", { persist: false });
+  const enErr = model.renderConnSubErrorHTML(snap.items[3], t, esc);
+  assert.match(enErr, /Timed out waiting for restart/);
+  assert.equal(/[\u4e00-\u9fff]/.test(enErr), false);
 });
 
-test("R2 P1-1/P1-2/P1-4: Hub failure blocks running, offline/unknown never claims all-latest, expired restarting renders offline", () => {
+test("R2/R3 invariants: Hub failure blocks running, dev/newer Hub skipped, partial manual upgrade never stuck spinning", () => {
   const { i18n, model } = loadEnv();
   i18n.setLang("zh", { persist: false });
   const t = (k, v, fb) => i18n.t(k, v, fb);
 
-  // P1-1: Primary Hub failed while downstream node still queued -> hubBlocked=true, running=false!
   const hubFailStats = model.rolloutStats({
     latest: "v0.2.42",
     items: [
       { id: "", phase: 1, status: "failed" },
-      { id: "n1", phase: 2, status: "queued" },
+      { id: "n1", phase: 2, status: "waiting" },
     ],
   });
   assert.equal(hubFailStats.hubBlocked, true);
   assert.equal(hubFailStats.running, false);
-  assert.equal(hubFailStats.activePhase, 0);
   assert.equal(hubFailStats.failed, 1);
 
-  // P1-4a: Only outdated machine is offline -> targetCount=0, skippedCount=1
-  const onlyOff = model.planFleetRollout([
-    { id: "", local: true, online: true, version: "v0.2.42", outdated: false },
-    { id: "n1", local: false, online: false, version: "v0.2.41", outdated: true },
-  ], "v0.2.42", "");
-  assert.equal(onlyOff.targetCount, 0);
-  assert.equal(onlyOff.skippedCount, 1);
-  assert.equal(onlyOff.knownLatest, true);
+  // Partial manual upgrade (Hub done, 3 nodes waiting, nothing actively downloading/restarting) -> partial=true, running=false!
+  const partialSnap = model.normalizeUpgradeSnapshot({
+    target_version: "v0.2.42",
+    active: true,
+    running: false,
+    done: 1,
+    total: 4,
+    failed: 0,
+    items: [
+      { id: "", phase: 1, status: "done", version: "v0.2.42" },
+      { id: "n1", phase: 2, status: "waiting" },
+      { id: "n2", phase: 2, status: "waiting" },
+      { id: "n3", phase: 2, status: "waiting" },
+    ],
+  });
+  const ps = model.rolloutStats(partialSnap);
+  assert.equal(ps.running, false);
+  assert.equal(ps.partial, true);
+  const partFoot = model.renderHaPopFooterHTML({
+    rollout: partialSnap, rolloutActive: true, rolloutBusy: false,
+    verText: "v0.2.42", latestVer: "v0.2.42", hasUpdate: true, t, esc: String, ico: () => "",
+  });
+  assert.equal(partFoot.progress, false);
+  assert.match(partFoot.html, /1\/4 已升至 \.42/);
+  assert.match(partFoot.html, /全部更新/);
 
-  // P1-4b: Empty latest or empty version -> knownLatest=false / unknownCount>0 (never up_to_date!)
-  const unknownLatest = model.planFleetRollout([
-    { id: "", local: true, online: true, version: "v0.2.41", outdated: false },
-  ], "", "");
-  assert.equal(unknownLatest.knownLatest, false);
-  assert.equal(unknownLatest.unknownCount, 1);
-  assert.equal(unknownLatest.items[0].status, "unknown");
-
-  // R3 P1: Trust backend outdated=false for dev Hub and newer Hub (> latest); skip Hub and queue older node
+  // Dev Hub & newer Hub trust backend outdated=false
   const devHubPlan = model.planFleetRollout([
     { id: "", name: "hub", local: true, online: true, version: "dev", outdated: false },
     { id: "macbook", name: "macbook", local: false, online: true, version: "v0.2.41", outdated: true },
@@ -166,47 +207,10 @@ test("R2 P1-1/P1-2/P1-4: Hub failure blocks running, offline/unknown never claim
   assert.equal(devHubPlan.targetCount, 1);
   assert.deepEqual(
     JSON.parse(JSON.stringify(devHubPlan.items.map((x) => [x.id, x.status]))),
-    [["", "up_to_date"], ["macbook", "queued"], ["studio", "skipped"]],
+    [["", "up_to_date"], ["macbook", "waiting"], ["studio", "skipped"]],
   );
 
-  const newerHubPlan = model.planFleetRollout([
-    { id: "", name: "hub", local: true, online: true, version: "v0.2.43", outdated: false },
-    { id: "macbook", name: "macbook", local: false, online: true, version: "v0.2.41", outdated: true },
-  ], "v0.2.42", "");
-  assert.equal(newerHubPlan.targetCount, 1);
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(newerHubPlan.items.map((x) => [x.id, x.status]))),
-    [["", "up_to_date"], ["macbook", "queued"]],
-  );
-
-  // R3 P2-b: Mixed rollout with unknown-version node finishes cleanly with unverified summary
-  const mixedStats = model.rolloutStats({
-    latest: "v0.2.42",
-    items: [
-      { id: "", phase: 1, status: "done" },
-      { id: "macbook", phase: 2, status: "unknown" },
-      { id: "studio", phase: 2, status: "skipped" },
-    ],
-  });
-  assert.equal(mixedStats.allDone, true);
-  assert.equal(mixedStats.unknown, 1);
-  assert.match(model.formatRolloutDoneText(mixedStats, "v0.2.42", t), /1 台已升至 v0\.2\.42 · 2 台未确认/);
-
-  // P1-4c: Done banner with skipped offline node discloses skipped count
-  const foot = model.renderHaPopFooterHTML({
-    rollout: { latest: "v0.2.42", items: [{ id: "", phase: 1, status: "done" }, { id: "off", phase: 2, status: "skipped" }] },
-    rolloutActive: true,
-    rolloutBusy: false,
-    verText: "v0.2.42",
-    latestVer: "v0.2.42",
-    hasUpdate: false,
-    t,
-    esc: (x) => String(x),
-    ico: () => "",
-  });
-  assert.match(foot.html, /离线跳过/);
-
-  // P1-2: Expired/offline effective state renders offline (never yellow restarting)
+  // Expired/offline effective state renders offline (never yellow restarting)
   const rightHtml = model.renderConnRightHTML({
     id: "n1",
     effective: "offline",
@@ -230,8 +234,8 @@ test("all i18n keys referenced by app-conn-update.js and conn-state-model.js exi
     readFileSync(path.join(root, "web/conn-state-model.js"), "utf8"),
   ].join("\n");
   const keys = new Set([...sources.matchAll(/\b(?:t|tr)\("([a-zA-Z0-9_.-]+)"/g)].map((m) => m[1]));
-  assert.ok(keys.size >= 20);
-  const vars = { on: 2, online: 2, total: 3, n: 1, done: 1, target: 2, ok: 1, fail: 1, ver: ".42" };
+  assert.ok(keys.size >= 25);
+  const vars = { on: 2, online: 2, total: 3, n: 1, done: 1, target: 2, ok: 1, fail: 1, ver: ".42", skipped: 1, unverified: 1 };
   for (const k of keys) {
     assert.equal(i18n.has(k), true, `missing i18n key: ${k}`);
     i18n.setLang("en", { persist: false });

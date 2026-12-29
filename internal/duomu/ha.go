@@ -236,7 +236,8 @@ type HAStatusResponse struct {
 	StandbyURL         string              `json:"standby_url,omitempty"`
 	HasArbiter         bool                `json:"has_arbiter"`
 	PolicySyncPending  bool                `json:"policy_sync_pending,omitempty"`
-	LagThresholdSec    int                 `json:"lag_threshold_sec,omitempty"`
+	LagThresholdSec    int                   `json:"lag_threshold_sec,omitempty"`
+	Upgrade            *FleetUpgradeSnapshot `json:"upgrade,omitempty"`
 }
 
 type verifiedSnapStamp struct {
@@ -893,6 +894,10 @@ func resolveSafeSubpath(root, rel string) (string, error) {
 
 // Status returns the full aggregated HA state for the Web UI and CLI.
 func (m *haManager) Status() HAStatusResponse {
+	var upgradeSnap *FleetUpgradeSnapshot
+	if m.srv != nil {
+		upgradeSnap = m.srv.upgradeSnapshot()
+	}
 	machines := m.workingMachinesSnapshot()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1022,6 +1027,7 @@ func (m *haManager) Status() HAStatusResponse {
 		HasArbiter:         strings.TrimSpace(m.opts.LeaseURL) != "",
 		PolicySyncPending:  policySyncPending,
 		LagThresholdSec:    haLagThresholdSec,
+		Upgrade:            upgradeSnap,
 		ColdRecovery: HAColdRecoveryGuide{
 			PrimaryName: pName,
 			PrimaryHost: pHost,
