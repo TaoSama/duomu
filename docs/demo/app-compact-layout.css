@@ -214,10 +214,13 @@
     order: 0; flex: 1 1 0; min-width: 0; border: 0; padding: 0;
   }
 }
-/* Beside an open sidebar the pending bar is as narrow as on a phone (app-composer.css). */
-@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
-  .app:not(.sidebar-collapsed) .pending-wrap.multi-bucket .pending-main :is(.pending-sep, .pending-sum) { display: none; }
-  .app:not(.sidebar-collapsed) .pending-wrap.multi-bucket .pending-label { flex: 1 1 auto; }
+/* Beside a sidebar or a file the pending bar can be as narrow as on a phone (app-composer.css). */
+@media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
+  .pending-wrap.multi-bucket > .pending-bar { container: pending-bar / inline-size; }
+  @container pending-bar (max-width: 480px) {
+    .pending-main :is(.pending-sep, .pending-sum) { display: none; }
+    .pending-label { flex: 1 1 auto; }
+  }
 }
 @media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
   .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
