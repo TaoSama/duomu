@@ -214,8 +214,8 @@
     // Image editor & camera
     "ie.aria": ["编辑图片", "Edit image"],
     "ie.cropAvatar": ["裁剪头像", "Crop avatar"],
-    "ie.undoTitle": ["撤销 (⌘Z)", "Undo (⌘Z)"],
-    "ie.redoTitle": ["重做 (⇧⌘Z)", "Redo (⇧⌘Z)"],
+    "ie.undoTitle": ["撤销 ({key})", "Undo ({key})"],
+    "ie.redoTitle": ["重做 ({key})", "Redo ({key})"],
     "ie.loading": ["读取图片中…", "Loading image…"],
     "ie.width": ["粗细", "Stroke width"],
     "ie.widthThin": ["细", "Thin"],
