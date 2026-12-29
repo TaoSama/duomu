@@ -87,6 +87,7 @@
     "chevron-right": '<path d="m9 18 6-6-6-6"/>',
     "circle": '<circle cx="12" cy="12" r="10"/>',
     "triangle-alert": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4m0 4h.01"/>',
+    "wifi": '<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/>',
     "wifi-off": '<path d="m2 2 20 20M8.5 16.5a5 5 0 0 1 7 0M2 8.82a15 15 0 0 1 2.53-1.72M9.66 5.2A15 15 0 0 1 22 8.82M5 12.86a10 10 0 0 1 5.17-2.69m5.92.85A10 10 0 0 1 19 12.86M12 20h.01"/>',
     "list-checks": '<path d="m3 5 2 2 4-4m-6 9 2 2 4-4m-6 9 2 2 4-4m3-11h9m-9 7h9m-9 7h9"/>',
     "cpu": '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2m6-2v2m-6 16v2m6-2v2M2 9h2m-2 6h2m16-6h2m-2 6h2"/>',

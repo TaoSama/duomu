@@ -52,6 +52,11 @@ type Server struct {
 	headless        headlessManager // exited CLI sessions running a native headless turn
 	sessionLaunches sessionLaunchLocks
 	restart         serverRestartSignal
+	connExpiry      connExpiryManager
+
+	nodeRestartTargetMu sync.RWMutex
+	nodeRestartHubURL   string
+	nodeRestartToken    string
 
 	leaderObservers leaderNodeProgress
 	contextLaunches sync.Map // local pane id → cached contextLaunch
@@ -820,6 +825,14 @@ func (s *Server) beginRestart(reason string) {
 	}
 	sup := s.sup
 	s.restart.mu.Unlock()
+	if isPlannedRestartReason(reason) {
+		s.scheduleConnStateExpiry("", now, now.Add(hubRestartClientGrace))
+		if s.herdr != nil {
+			s.herdr.listsChanged()
+		}
+	} else {
+		s.connExpiry.stopAll()
+	}
 	sup.beginShutdown()
 }
 

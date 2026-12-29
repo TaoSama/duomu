@@ -135,6 +135,7 @@ func runNode(args []string) {
 	bin := agentCLIPath(dir)
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, dataDir: dir, node: true, nodeConfigDir: dir}
 	srv.setNodeHubs(cfg.hubCandidates())
+	srv.setNodeRestartTarget(cfg.Hub, cfg.Token)
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
@@ -196,6 +197,7 @@ func runNode(args []string) {
 		if len(hubs) > 0 {
 			attemptCfg.Hub = hubs[hubIdx%len(hubs)]
 		}
+		srv.setNodeRestartTarget(attemptCfg.Hub, attemptCfg.Token)
 		start := time.Now()
 		err := nodeSessionForServer(ctx, attemptCfg, *name, home, bin, *sock, srv, api, connected)
 		srv.kbRuntimeNode.pause()

@@ -162,13 +162,17 @@ type HAProbeResult struct {
 }
 
 type HAMachineLatency struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	OS        string `json:"os,omitempty"`
-	Online    bool   `json:"online"`
-	LatencyMS int64  `json:"latency_ms"`
-	FreeGB    int64  `json:"free_gb,omitempty"`
-	Version   string `json:"version,omitempty"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	OS         string    `json:"os,omitempty"`
+	Online     bool      `json:"online"`
+	ConnState  string    `json:"conn_state,omitempty"`
+	ConnReason string    `json:"conn_reason,omitempty"`
+	ConnSince  time.Time `json:"conn_since,omitempty"`
+	IsRouter   bool      `json:"is_router,omitempty"`
+	LatencyMS  int64     `json:"latency_ms"`
+	FreeGB     int64     `json:"free_gb,omitempty"`
+	Version    string    `json:"version,omitempty"`
 }
 
 type HAColdStatus struct {
@@ -188,13 +192,17 @@ type HAColdStatus struct {
 }
 
 type HAPrimaryStatus struct {
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	Host      string `json:"host"`
-	Online    bool   `json:"online"`
-	LatencyMS int64  `json:"latency_ms"`
-	Version   string `json:"version"`
-	Latest    string `json:"latest,omitempty"`
+	Name       string    `json:"name"`
+	URL        string    `json:"url"`
+	Host       string    `json:"host"`
+	Online     bool      `json:"online"`
+	ConnState  string    `json:"conn_state,omitempty"`
+	ConnReason string    `json:"conn_reason,omitempty"`
+	ConnSince  time.Time `json:"conn_since,omitempty"`
+	IsRouter   bool      `json:"is_router,omitempty"`
+	LatencyMS  int64     `json:"latency_ms"`
+	Version    string    `json:"version"`
+	Latest     string    `json:"latest,omitempty"`
 }
 
 type HAColdRecoveryGuide struct {
@@ -786,15 +794,21 @@ func (m *haManager) workingMachinesSnapshot() []HAMachineLatency {
 	}
 	m.mu.RUnlock()
 
+	now := m.srv.restartNow()
+	routerMachine := ""
+	if m.srv.sup != nil {
+		routerMachine = m.srv.sup.routerOn()
+	}
 	var out []HAMachineLatency
 	for _, d := range m.srv.auths.list() {
 		if d.Kind != "machine" || warmIDs[d.ID] {
 			continue
 		}
 		item := HAMachineLatency{
-			ID:   d.ID,
-			Name: d.Name,
-			OS:   d.OS,
+			ID:       d.ID,
+			Name:     d.Name,
+			OS:       d.OS,
+			IsRouter: d.ID == routerMachine,
 		}
 		if mc, ok := live[d.ID]; ok {
 			item.Name = mc.Name
@@ -804,6 +818,10 @@ func (m *haManager) workingMachinesSnapshot() []HAMachineLatency {
 			item.Online = mc.Online
 			item.Version = mc.Version
 		}
+		cs := m.srv.machineConnStatus(d.ID, item.Online, now)
+		item.ConnState = cs.State
+		item.ConnReason = cs.Reason
+		item.ConnSince = cs.Since
 		if st, ok := stats[d.ID]; ok && item.Online {
 			item.LatencyMS = st.LatencyMS
 			item.FreeGB = st.FreeGB
@@ -963,19 +981,27 @@ func (m *haManager) Status() HAStatusResponse {
 		lease.HolderID = "primary"
 	}
 
+	primaryOnline := m.role != "fenced"
+	primaryConn := m.srv.machineConnStatus("", primaryOnline, m.srv.restartNow())
+	primaryIsRouter := m.srv == nil || m.srv.sup == nil || m.srv.sup.routerOn() == ""
+
 	return HAStatusResponse{
 		Mode:    mode,
 		Uploads: m.uploadStatus,
 		Sys:     sys,
 		Role:    m.role,
 		Primary: HAPrimaryStatus{
-			Name:      pName,
-			URL:       pURL,
-			Host:      pHost,
-			Online:    m.role != "fenced",
-			LatencyMS: m.primaryLatencyMS,
-			Version:   version,
-			Latest:    latestVersion(true),
+			Name:       pName,
+			URL:        pURL,
+			Host:       pHost,
+			Online:     primaryOnline,
+			ConnState:  primaryConn.State,
+			ConnReason: primaryConn.Reason,
+			ConnSince:  primaryConn.Since,
+			IsRouter:   primaryIsRouter,
+			LatencyMS:  m.primaryLatencyMS,
+			Version:    version,
+			Latest:     latestVersion(true),
 		},
 		WarmStandbys:       warms,
 		ActiveWarmID:       m.cfg.ActiveWarmID,

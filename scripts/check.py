@@ -51,6 +51,7 @@ BROWSER_TESTS = (
     "scripts/test/project-menu-launch-browser.test.mjs",
     "scripts/test/workbench-fused-v3-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",
+    "scripts/test/conn-popover-update-all-browser.test.mjs",
 )
 
 
