@@ -43,10 +43,12 @@ function fixture({ cost = 0 } = {}) {
   shell.enter("collie", "");
   shell.leave("collie", "");
   shell.enter("more", "");
-  const link = { dataset: { mobTab: "chat" }, closest: () => link };
-  shell.tapOnLift({ contains: () => true, addEventListener() {} }, () => {}, () => false);
-  const press = () => listeners.get("touchstart")({ target: link, touches: [{ clientX: 0, clientY: 0 }], timeStamp: now });
-  return { shell, rounds, advance, press, now: () => now };
+  const link = { dataset: { mobTab: "chat" }, closest: () => link }, bar = new Map(), at = { clientX: 0, clientY: 0 };
+  const open = () => { shell.leave("more", ""); shell.enter("collie", ""); };
+  shell.tapOnLift({ contains: () => true, addEventListener: (type, fn) => bar.set(type, fn) }, open, () => false);
+  const press = () => listeners.get("touchstart")({ target: link, touches: [at], timeStamp: now });
+  const lift = () => bar.get("touchend")({ touches: [], changedTouches: [at], timeStamp: now });
+  return { shell, rounds, advance, press, lift, now: () => now };
 }
 
 test("a parked tab catches up after a quiet spell, longer when its last round was slow", async () => {
@@ -91,21 +93,24 @@ test("a change waiting to be drawn is handed to show() when the tab opens", () =
   assert.deepEqual(shown, [true, false]);
 });
 
-test("a finger on the button draws a changed tab once, and nothing after signing out", () => {
+test("a finger on the button draws nothing; the switch at the lift draws what changed, and nothing after signing out", () => {
   const f = fixture(), shown = [];
   f.shell.register("chat", { show: ({ stale }) => { shown.push(stale); } });
-  f.press();
-  assert.deepEqual(shown, [], "nothing changed");
   f.shell.markStale("chat");
   f.press();
   f.press();
-  assert.deepEqual(shown, [true]);
-  f.shell.markStale("chat");
-  f.shell.reset(); // signed out, or in as someone else
-  f.press();
-  f.shell.markStale("chat");
-  f.press();
-  assert.deepEqual(shown, [true]);
+  assert.deepEqual(shown, [], "still on the other tab");
+  f.lift();
+  assert.deepEqual(shown, [true], "the change was not forgotten by the press");
+  assert.equal(f.shell.isActive("chat"), true);
+
+  const out = fixture(), after = [];
+  out.shell.register("chat", { show: ({ stale }) => { after.push(stale); } });
+  out.shell.markStale("chat");
+  out.shell.reset(); // signed out, or in as someone else
+  out.press();
+  out.lift();
+  assert.deepEqual(after, []);
 });
 
 test("a parked chat draws what it missed: in an older part too, and when no redraw was asked for", () => {
