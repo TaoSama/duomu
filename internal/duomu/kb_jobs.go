@@ -320,6 +320,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	if j.LeaseUntil == 0 {
 		in.finishJob(j.ID, kbJobDone, "", time.Now().Unix())
 	}
+	e.observeGeneration(j.ID, "")
 	e.publishArchiveChange()
 }
 
@@ -660,6 +661,10 @@ func (in *kbIngest) backoffJob(j kbJob, cause error) {
 		THEN ? ELSE ? END WHERE job_id=?`,
 		status, attempt, next, failure.At, failure.At, stored, failure.encode(), j.ID); err != nil {
 		log.Printf("knowledge-base: backoff job %s: %v", j.ID, err)
+		return
+	}
+	if !errors.Is(cause, errKBCommitConflict) && !errors.Is(cause, context.Canceled) {
+		in.engine.observeGeneration(j.ID, failure.Code)
 	}
 }
 

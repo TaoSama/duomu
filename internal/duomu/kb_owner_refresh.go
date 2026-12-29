@@ -174,6 +174,9 @@ func (o *kbOwnerRuntime) readViewLocked(ctx context.Context) (kbOwnerView, error
 	if err != nil {
 		return kbOwnerView{}, err
 	}
+	if since, warning := o.engine.generationWarning(); status == kbStatusOn && warning != "" {
+		generation.WarningSince, generation.State, lastErr = since, "error", warning
+	}
 	ingestion, err := o.engine.ingestionStatus(ctx)
 	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation, Ingestion: ingestion}, err
 }

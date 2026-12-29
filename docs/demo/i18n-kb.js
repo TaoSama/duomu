@@ -268,6 +268,7 @@
     "kb.generationReady": ["整理已就绪", "Ready to organize"],
     "kb.generationPending": ["待整理任务 {n} 项", "{n} organization jobs pending"],
     "kb.generationRunning": ["正在整理", "Organizing"],
+    "kb.generationDegraded": ["整理持续失败，仍在接收新消息", "Organization keeps failing. Incoming messages are still accepted."],
     "kb.generationError": ["整理遇到错误，可重试", "Organization ran into an error. You can retry."],
     "kb.generationLast": ["上次完成于 {time}", "Last completed at {time}"],
     "kb.generationRecentFailure": ["最近一次整理失败 · {reason} · {time}", "Most recent organization failure · {reason} · {time}"],
