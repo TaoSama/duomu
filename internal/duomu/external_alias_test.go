@@ -144,6 +144,11 @@ func TestMain(m *testing.M) {
 	// Unit tests close fake panes: never scan this machine's processes for
 	// them (worker_orphans_test.go exercises the real reaper).
 	reapLocalOrphans = func(context.Context, string, string) (int, error) { return 0, nil }
+	// Launch tests use fake terminals and never start these programs. Whether
+	// this machine has them must not decide a result.
+	for _, name := range []string{"claude", "codex", "agy"} {
+		binCache.Store(name, "/usr/bin/true")
+	}
 	cleanupEnv := testenv.Isolate(testenv.Options{KeepUpdated: os.Getenv("COLLIE_REAP_HELPER") != ""})
 	code := m.Run()
 	cleanupEnv()
