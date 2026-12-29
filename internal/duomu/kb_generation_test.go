@@ -152,6 +152,8 @@ func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	if _, err := sp.kb.forgetSource("ext:larkx"); err != nil {
 		t.Fatal(err)
 	}
+	// The surviving source already supplied independent evidence.
+	checkCount("SELECT count(*) FROM kb_jobs WHERE job_id LIKE 'repair:%'", 0)
 	checkCount("SELECT count(*) FROM kb_topic_points", 1)
 	if _, err := sp.kb.forgetSource("ext:wechat"); err != nil {
 		t.Fatal(err)

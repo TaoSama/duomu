@@ -38,7 +38,7 @@ func (o kbObject) forcedPrivate() bool {
 // kbObjectColumns is the single source of truth for the object column order.
 const kbObjectColumns = `object_id,kind,path,title,parent_id,status,revision,hash,input_hash,output_hash,pinned,private,sensitive,last_seen_at,last_confirmed_at,updated_at,deleted_at,expire_at`
 
-const kbObjectColumnsO = `o.object_id,o.kind,o.path,o.title,o.parent_id,o.status,o.revision,o.hash,o.input_hash,o.output_hash,o.pinned,o.private,o.sensitive,o.last_seen_at,o.last_confirmed_at,o.updated_at,o.deleted_at,o.expire_at`
+const kbObjectColumnsO = `o.object_id,o.kind,o.path,o.title,` + kbVisibleParentSQL + `,o.status,o.revision,o.hash,o.input_hash,o.output_hash,o.pinned,o.private,o.sensitive,o.last_seen_at,o.last_confirmed_at,o.updated_at,o.deleted_at,o.expire_at`
 
 // kbEntityMetaView exposes the user-facing metadata fields from kb_entity_meta.
 type kbEntityMetaView struct {
@@ -197,7 +197,7 @@ func (store *kbObjectStore) listWithStatus(kinds []string, limit int, statuses [
 	if limit <= 0 || limit > kbFolderMaxEntries {
 		limit = kbSearchDefaultLimit
 	}
-	q := `SELECT ` + kbObjectColumns + ` FROM kb_objects WHERE status IN (` + placeholders(len(statuses)) + `)`
+	q := `SELECT ` + kbObjectColumnsO + ` FROM kb_objects o WHERE ` + kbVisibleObjectSQL + ` AND status IN (` + placeholders(len(statuses)) + `)`
 	args := idsToAny(statuses)
 	if len(kinds) > 0 {
 		q += ` AND kind IN (` + placeholders(len(kinds)) + `)`
@@ -224,7 +224,7 @@ func (store *kbObjectStore) listWithStatus(kinds []string, limit int, statuses [
 // statusCounts returns the number of objects in every lifecycle state in one
 // SQL pass, so overview statistics do not depend on the bounded list window.
 func (store *kbObjectStore) statusCounts() (map[string]int, error) {
-	rows, err := store.db.Query(`SELECT status, count(*) FROM kb_objects GROUP BY status`)
+	rows, err := store.db.Query(`SELECT status, count(*) FROM kb_objects o WHERE ` + kbVisibleObjectSQL + ` GROUP BY status`)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +252,7 @@ func (store *kbObjectStore) kindCounts(kind string, statuses []string) (int, err
 // kindVisibleCounts returns per-kind and total counts for the given statuses in
 // one SQL pass, so filter chips always display true database totals.
 func (store *kbObjectStore) kindVisibleCounts(statuses []string) (map[string]int, error) {
-	q := `SELECT kind, count(*) FROM kb_objects WHERE status IN (` + placeholders(len(statuses)) + `) GROUP BY kind`
+	q := `SELECT kind, count(*) FROM kb_objects o WHERE ` + kbVisibleObjectSQL + ` AND status IN (` + placeholders(len(statuses)) + `) GROUP BY kind`
 	rows, err := store.db.Query(q, idsToAny(statuses)...)
 	if err != nil {
 		return nil, err
@@ -295,9 +295,26 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 	if offset < 0 {
 		offset = 0
 	}
-	statuses := []string{kbObjectActive, kbObjectFading}
-	where := `WHERE o.status IN (` + placeholders(len(statuses)) + `)`
-	args := idsToAny(statuses)
+	where := "WHERE " + kbVisibleObjectSQL
+	// Specialize only when the kind predicate below proves the unused
+	// branches false. SQLite otherwise compiles every nested evidence query.
+	metaJoin := " LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id "
+	if len(kinds) == 1 && (kinds[0] == kbKindChat || kinds[0] == kbKindTopic || kinds[0] == kbKindDoc) {
+		where = "WHERE " + kbLiveLinkTarget
+		switch kinds[0] {
+		case kbKindTopic:
+			where += " AND " + kbTopicTitleVisible
+		case kbKindDoc:
+			where += " AND " + kbDocumentOriginVisible
+		}
+	} else {
+		metaJoin += " AND (o.kind NOT IN ('person','project') OR (" + kbDerivedVisibleSQL("o.object_id") + ")) "
+	}
+	if len(kinds) != 1 || kinds[0] == kbKindTopic {
+		// A topic note has a separate lock/hash check in enrichEntryViews.
+		metaJoin += " AND (o.kind<>'topic' OR (m.one_line='' AND m.tags_json='[]' AND m.goal='' AND m.keywords_json='[]' AND m.my_role='') OR " + kbTopicMetadataVisibleSQL("m.object_id") + ") "
+	}
+	var args []any
 	if len(kinds) > 0 {
 		where += ` AND o.kind IN (` + placeholders(len(kinds)) + `)`
 		args = append(args, idsToAny(kinds)...)
@@ -308,34 +325,33 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 		args = append(args, like, like, like)
 	}
 
+	// Count and slice the same visible IDs. Join large metadata only for
+	// this page, except when metadata participates in the search itself.
+	from := " FROM kb_objects o "
+	if strings.TrimSpace(query) != "" {
+		from += metaJoin
+	}
+	from += where
 	var total int
-	countSQL := `SELECT count(*) FROM kb_objects o LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id ` + where
-	if err := store.db.QueryRow(countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, false, err
-	}
-	if total == 0 || offset >= total {
-		return []kbEntryView{}, total, false, nil
-	}
-
-	pageSQL := `SELECT ` + kbObjectColumnsO + `,
-		COALESCE(m.one_line,''), COALESCE(m.goal,''), COALESCE(m.my_role,''), COALESCE(m.note,''),
+	pageSQL := `WITH page AS MATERIALIZED (SELECT o.object_id,COUNT(*) OVER() AS total` + from + `
+ ORDER BY o.updated_at DESC,o.object_id LIMIT ? OFFSET ?)
+ SELECT page.total,` + kbObjectColumnsO + `,
+   COALESCE(m.one_line,''), COALESCE(m.goal,''), COALESCE(m.my_role,''), COALESCE(m.note,''),
 		COALESCE(m.project_kind,''), COALESCE(m.project_status,''), COALESCE(m.importance,''), COALESCE(m.relevance,0),
 		COALESCE(m.tags_json,'[]'), COALESCE(m.keywords_json,'[]'),
 		COALESCE(it.source,''), COALESCE(it.where_name,''), COALESCE(it.item_kind,''), COALESCE(it.canonical_url,'')
-		FROM kb_objects o
-		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
-		LEFT JOIN kb_items it ON it.object_id=o.object_id ` + where + `
-		ORDER BY o.updated_at DESC, o.object_id ASC
-		LIMIT ? OFFSET ?`
+		FROM page JOIN kb_objects o ON o.object_id=page.object_id
+ ` + metaJoin + ` LEFT JOIN kb_items it ON it.object_id=o.object_id
+ ORDER BY o.updated_at DESC,o.object_id`
 	pageArgs := append(append([]any(nil), args...), limit, offset)
 	rows, err := store.db.Query(pageSQL, pageArgs...)
 	if err != nil {
 		return nil, 0, false, err
 	}
 	defer rows.Close()
-	out := make([]kbEntryView, 0, min(limit, total-offset))
+	out := make([]kbEntryView, 0, limit)
 	for rows.Next() {
-		v, err := scanKBEntryView(rows)
+		v, err := scanKBEntryView(rows, &total)
 		if err != nil {
 			return nil, 0, false, err
 		}
@@ -344,6 +360,11 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 	if err := rows.Err(); err != nil {
 		return nil, 0, false, err
 	}
+	if len(out) == 0 && offset > 0 {
+		if err := store.db.QueryRow("SELECT COUNT(*)"+from, args...).Scan(&total); err != nil {
+			return nil, 0, false, err
+		}
+	}
 	if err := store.enrichEntryViews(out); err != nil {
 		return nil, 0, false, err
 	}
@@ -351,11 +372,11 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 	return out, total, hasMore, nil
 }
 
-func scanKBEntryView(row kbRowScanner) (kbEntryView, error) {
+func scanKBEntryView(row kbRowScanner, total *int) (kbEntryView, error) {
 	var v kbEntryView
 	var pinned, private, sensitive int
 	var tagsJSON, keywordsJSON string
-	if err := row.Scan(
+	if err := row.Scan(total,
 		&v.ID, &v.Kind, &v.Path, &v.Title, &v.ParentID, &v.Status, &v.Revision, &v.Hash,
 		&v.InputHash, &v.OutputHash, &pinned, &private, &sensitive, &v.LastSeenAt, &v.LastConfirmedAt,
 		&v.UpdatedAt, &v.DeletedAt, &v.ExpireAt,
@@ -391,13 +412,42 @@ func kbInferSourceFromPath(p string) string {
 	return ""
 }
 
+// The page query drops a whole metadata row when any of its generated fields
+// may quote a hidden source. A human-locked note is not one of them.
+func (store *kbObjectStore) restoreLockedNotes(byID map[string]*kbEntryView) error {
+	var ids []string
+	for id, e := range byID {
+		if e.Note == "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := store.db.Query(`SELECT m.object_id,m.note FROM kb_entity_meta m WHERE m.object_id IN (`+placeholders(len(ids))+`)
+		AND m.note<>'' AND EXISTS (SELECT 1 FROM json_each(m.locked_fields_json) WHERE value='note')`, idsToAny(ids)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, note string
+		if err := rows.Scan(&id, &note); err != nil {
+			return err
+		}
+		byID[id].Note = note
+	}
+	return rows.Err()
+}
+
 // enrichEntryViews fills per-kind summary stats (person project/chat counts,
 // topic point counts, chat kind hints) in bounded grouped queries.
 func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	var personIDs, topicIDs, chatIDs []any
+	var personIDs, chatIDs []any
+	var topicIDs []string
 	byID := make(map[string]*kbEntryView, len(entries))
 	for i := range entries {
 		e := &entries[i]
@@ -416,7 +466,7 @@ func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 			FROM kb_links l
 			JOIN kb_objects o ON o.object_id=l.to_id
 			WHERE l.from_id IN (` + placeholders(len(personIDs)) + `) AND l.state='active'
-				AND o.status IN ('active','fading') AND o.kind IN ('project','chat')
+				AND ` + kbLiveLinkTarget + ` AND ` + kbUnblockedLink + ` AND o.kind IN ('project','chat')
 			GROUP BY l.from_id, o.kind`
 		rows, err := store.db.Query(q, personIDs...)
 		if err != nil {
@@ -442,26 +492,30 @@ func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 			return err
 		}
 	}
+	if err := store.restoreLockedNotes(byID); err != nil {
+		return err
+	}
 	if len(topicIDs) > 0 {
-		q := `SELECT topic_id, count(*) FROM kb_topic_points WHERE topic_id IN (` + placeholders(len(topicIDs)) + `) GROUP BY topic_id`
-		rows, err := store.db.Query(q, topicIDs...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var tid string
-			var n int
-			if err := rows.Scan(&tid, &n); err != nil {
-				rows.Close()
-				return err
+		views, viewErr := kbLoadTopicViews(store.db, topicIDs, time.Now().Unix())
+		for _, id := range topicIDs {
+			e, v := byID[id], views[id]
+			e.PointCount = len(v.Visible)
+			if e.Note == "" {
+				continue
 			}
-			if e := byID[tid]; e != nil {
-				e.PointCount = n
+			stale := viewErr != nil
+			if !stale {
+				var err error
+				stale, err = kbTopicDerivedStaleWith(store.db, &e.kbObject, kbEntityMeta{Note: e.Note}, v.All, v.Visible)
+				stale = stale || err != nil
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
+			// A broken point table still allows a partial detail response. Only an
+			// explicit human lock permits returning an unverifiable note.
+			if stale {
+				if m, err := loadKBEntityMeta(store.db, id); err != nil || !m.isLocked("note") {
+					e.Note = ""
+				}
+			}
 		}
 	}
 	if len(chatIDs) > 0 {
@@ -510,11 +564,11 @@ func kbLookupChatKinds(db *sql.DB, chatIDs []any) (map[string]string, error) {
 }
 
 func (store *kbObjectStore) getEntryView(id string) (*kbEntryView, kbEntityMeta, *kbItemView, error) {
-	obj, err := store.get(id)
+	obj, err := store.getVisible(id)
 	if err != nil {
 		return nil, kbEntityMeta{}, nil, err
 	}
-	meta, err := loadKBEntityMeta(store.db, id)
+	meta, err := kbReadMeta(store.db, obj)
 	if err != nil {
 		return nil, kbEntityMeta{}, nil, err
 	}
@@ -556,13 +610,14 @@ func (store *kbObjectStore) getEntryView(id string) (*kbEntryView, kbEntityMeta,
 	if err := store.enrichEntryViews(slice); err != nil {
 		return nil, kbEntityMeta{}, nil, err
 	}
+	meta.Note = slice[0].Note
 	return &slice[0], meta, item, nil
 }
 
 // readable reports whether the archive's material may still be shown: not
 // in the trash and not past its retention deadline.
 func (o *kbObject) readable() bool {
-	return o.Status != kbObjectTrashed && (o.ExpireAt == 0 || o.ExpireAt > time.Now().Unix())
+	return o != nil && !o.Sensitive && (o.Status == kbObjectActive || o.Status == kbObjectFading) && (o.ExpireAt == 0 || o.ExpireAt > time.Now().Unix())
 }
 
 func (store *kbObjectStore) softDelete(id string, at int64) error {
@@ -673,7 +728,7 @@ func (store *kbObjectStore) addProvenanceTx(tx *sql.Tx, objectID, source, ref, l
 }
 
 func (store *kbObjectStore) provenance(objectID string) ([]map[string]string, error) {
-	rows, err := store.db.Query(`SELECT source,ref,locator FROM kb_provenance WHERE object_id=? ORDER BY first_seen_at`, objectID)
+	rows, err := store.db.Query(`SELECT p.source,p.ref,p.locator `+kbVisibleProvenance+` ORDER BY p.first_seen_at`, objectID)
 	if err != nil {
 		return nil, err
 	}

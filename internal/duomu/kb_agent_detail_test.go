@@ -20,10 +20,14 @@ func TestKBAgentShowDetailAndIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	raw := kbSeedObject(t, sp, "raw", kbKindChat)
 	correct := &kbCorrect{db: sp.db}
 	for _, err := range []error{
 		correct.setPrivate(public.ID, false),
-		correct.setLinkState(public.ID, private.ID, "related", kbLinkActive, kbWriterUser, "Private evidence"),
+		correct.upsertLink(public.ID, private.ID, "related", kbLinkActive, kbWriterUser, "Private evidence"),
+		correct.upsertLink(public.ID, raw.ID, kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, ""),
+		store.addProvenance(raw.ID, "ext:larkx", "Private ref", "Private locator", 1),
+		store.addProvenance(public.ID, "ext:larkx", "Unowned ref", "Unowned locator", 2),
 		store.addProvenance(public.ID, "ext:larkx", "Private ref", "Private locator", 1),
 		saveKBEntityMetaTx(sp.db, kbEntityMeta{ObjectID: public.ID, Goal: "Private goal"}),
 		sp.kb.store.writeText(summaryPathFor(public), "# Full private summary\n\nSecond paragraph."),
@@ -65,9 +69,13 @@ func TestKBAgentShowDetailAndIsolation(t *testing.T) {
 	if err := json.Unmarshal(request("GET", show+public.ID, "router-pane", "", http.StatusOK), &detail); err != nil {
 		t.Fatal(err)
 	}
+	targets := map[string]bool{}
+	for _, link := range detail.Links {
+		targets[link.TargetID] = true
+	}
 	if detail.Summary != "# Full private summary\n\nSecond paragraph." ||
 		detail.Notes != "- [extension] First private note\n- [extension] Second private note\n" ||
-		detail.Meta.Goal != "Private goal" || len(detail.Links) != 1 || detail.Links[0].TargetID != private.ID ||
+		detail.Meta.Goal != "Private goal" || len(detail.Links) != 2 || !targets[private.ID] || !targets[raw.ID] ||
 		len(detail.Provenance) != 1 || detail.Provenance[0]["ref"] != "Private ref" || detail.External {
 		t.Fatalf("incomplete archive detail: %+v", detail)
 	}
@@ -96,7 +104,7 @@ func TestKBAgentShowDetailAndIsolation(t *testing.T) {
 	if _, err := sp.db.Exec("UPDATE kb_objects SET sensitive=1 WHERE object_id=?", public.ID); err != nil {
 		t.Fatal(err)
 	}
-	request("GET", show+public.ID, "lark-pane", "", http.StatusForbidden)
+	request("GET", show+public.ID, "lark-pane", "", http.StatusNotFound)
 	for _, path := range []string{"/api/super/kb/list", "/api/super/kb/search?q=public"} {
 		if body := string(request("GET", path, "lark-pane", "", http.StatusOK)); strings.Contains(body, "Public title") {
 			t.Fatalf("stale index exposed a private archive: %s", body)
