@@ -1,3 +1,4 @@
+import { tabShellStub } from "./tab-shell-stub.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -346,6 +347,8 @@ test("Item 9.3: attach popover, pending list, mobile drawer, and KB detail more 
       trackOverlay(key, show, hide) { tracked.push({ key, show, hide }); },
       untrackOverlay(key) { untracked.push(key); },
       renderSide() {},
+      setInert(part, on) { part.inert = on; },
+      tabShell: tabShellStub(),
     };
     const api = vm.runInNewContext(
       `(function(shared, isMobile5Tab, side, scrim, mainEl, duomuBack, drawerCloseBtn, syncDuomuHeaderButton, document, location, requestAnimationFrame) {

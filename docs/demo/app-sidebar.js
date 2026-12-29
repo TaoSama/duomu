@@ -794,6 +794,7 @@ duomuApp.register(function* (shared) {
     (0, shared.renderSessions)();
     if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
     if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
+    if (typeof shared.layOutClosedDrawer === "function") shared.layOutClosedDrawer();
   }
 
   // A column edge dragged with mouse, finger or pen. On unfolded screens,
@@ -807,14 +808,14 @@ duomuApp.register(function* (shared) {
       if (bounds === null) return;
       const touch = bounds.compact && e.pointerType === "touch";
       const controller = new AbortController(), { signal } = controller;
-      let axis = "", scroller, lastY = e.clientY, x, raf = 0;
+      let axis = "", scroller, lastY = e.clientY, x, raf = 0, moved = false;
       function lock() {
         axis = "x";
         grip.setPointerCapture(e.pointerId);
         document.body.classList.add("dragging"); grip.classList.add("on");
       }
       if (!touch) { e.preventDefault(); lock(); }
-      const apply = () => { raf = 0; onMove(x, bounds); };
+      const apply = () => { raf = 0; if (!moved) shared.skipOffscreen(); moved = true; onMove(x, bounds); };
       function move(ev) {
         if (ev.pointerId !== e.pointerId) return;
         const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
@@ -859,6 +860,7 @@ duomuApp.register(function* (shared) {
         } finally {
           document.body.classList.remove("dragging"); grip.classList.remove("on");
           if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId);
+          if (moved) shared.restoreOffscreen();
         }
       }
       grip.addEventListener("pointermove", move, { signal });
@@ -884,7 +886,7 @@ duomuApp.register(function* (shared) {
   const roomFor = (k) => !shared.wideMQ.matches || besideMax(k) >= BESIDE_MIN;
   function setBesideW(k, w, max = besideMax(k)) {
     const width = Math.round(Math.max(BESIDE_MIN, Math.min(w, max)));
-    document.documentElement.style.setProperty("--" + k + "-w", width + "px");
+    for (const el of [appLayout, (0, shared.$)(BESIDE[k])]) el?.style.setProperty("--" + k + "-w", width + "px");
     return width;
   }
   // The sidebar's edge drags wider or narrower (not on a phone, where the
@@ -894,9 +896,8 @@ duomuApp.register(function* (shared) {
     return Math.max(SIDE_MIN, Math.min(SIDE_MAX, innerWidth - MAIN_MIN - besideW()));
   };
   function setSideW(w, max = sideMax()) {
-    const root = document.documentElement.style;
-    if (!w) return root.removeProperty("--side-w");
-    root.setProperty("--side-w", Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px");
+    if (!w) return appLayout.style.removeProperty("--side-set");
+    appLayout.style.setProperty("--side-set", Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px");
   }
   const appLayout = (0, shared.$)("#app"), side = (0, shared.$)(".side");
   setSideW(shared.store.get("sideW", 0));
@@ -904,8 +905,8 @@ duomuApp.register(function* (shared) {
   // Compact columns have their own CSS limits, including the safe area.
   const compactSide = () => !!getComputedStyle(appLayout).getPropertyValue("--compact-side-min");
   function setCompactSideW(w) {
-    if (w) document.documentElement.style.setProperty("--compact-side-w", w + "px");
-    else document.documentElement.style.removeProperty("--compact-side-w");
+    if (w) appLayout.style.setProperty("--compact-side-w", w + "px");
+    else appLayout.style.removeProperty("--compact-side-w");
   }
   setCompactSideW(shared.store.get("compactSideW", 0));
   const sideGrip = (0, shared.$)("#side-grip");

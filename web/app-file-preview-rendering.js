@@ -509,7 +509,7 @@ duomuApp.register(function* (shared) {
     flush();
     return { html: chunks.join("\n"), count: lines.length };
   }
-  function renderInlineDiffBody(body, diff, srcId, wrapCard = false) {
+  function renderInlineDiffBody(body, diff, srcId, wrapCard = false, allRows = false) {
     if (!diff || diff.status === "clean") {
       return renderEmptyDiffState(body, "reader.noUncommitted", "没有未提交的改动");
     }
@@ -540,7 +540,7 @@ duomuApp.register(function* (shared) {
     }
     const addSr = globalThis.DuomuI18n?.t("reader.diffAddedSr") ?? "新增行：";
     const delSr = globalThis.DuomuI18n?.t("reader.diffRemovedSr") ?? "删除行：";
-    const rowsHtml = rows.map((r) => {
+    const rowList = rows.map((r) => {
       if (r.kind === "hunk" || r.kind === "meta") {
         return `<span class="fv-diff-row is-${r.kind}"><span class="fv-diff-hunk-text">${(0, shared.esc)(r.text)}</span></span>`;
       }
@@ -559,10 +559,12 @@ duomuApp.register(function* (shared) {
         + `<span class="fv-diff-sign" aria-hidden="true">${sign}</span>`
         + `<span class="fv-diff-text">${sr}${(0, shared.esc)(r.text)}</span>`
         + `</span>`;
-    }).join("");
+    });
+    const shown = shared.firstFileRows(rowList, allRows);
     body.classList.add("is-code");
-    const inner = `<div class="fv-code fv-diff ${diffDigitClass(maxLine)}"><pre class="fv-pre"><code id="${srcId}" role="region" aria-label="${(0, shared.esc)(regionAria)}">${rowsHtml}</code></pre></div>`;
+    const inner = `<div class="fv-code fv-diff ${diffDigitClass(maxLine)}"><pre class="fv-pre"><code id="${srcId}" role="region" aria-label="${(0, shared.esc)(regionAria)}">${rowList.slice(0, shown).join("")}</code></pre></div>`;
     body.innerHTML = wrapCard ? `<div class="rv-code-card">${inner}</div>${cut}` : `${inner}${cut}`;
+    shared.fillFileRows(body, body.querySelector("#" + srcId), rowList, shown);
     return { empty: false, large: false };
   }
   function diffScroller(prefix) {
@@ -599,6 +601,10 @@ duomuApp.register(function* (shared) {
   function isDiffEligibleStatus(status) {
     return status === "modified" || status === "untracked" || status === "clean";
   }
+  // The quote tools read every row, so bind them again once the last one is in.
+  function rebindQuotes(cur, prefix) {
+    if (cur === (prefix === "rv" ? rvCur : fvCur) && cur.root?.isConnected) (0, shared.bindQuoteRoot)(cur, prefix);
+  }
   function applyFileDiffMode(prefix, cur, { trackScroll = false, preserveScroll = false } = {}) {
     if (!cur) return;
     const body = (0, shared.$)("#" + prefix + "-body");
@@ -625,10 +631,14 @@ duomuApp.register(function* (shared) {
     const syncTextBar = (extra) => syncFileBar(prefix, {
       downloadable: !!cur.canDl, wideHref, diffAvailable: available, diffOn: activeDiff, diffDirty: dirty, ...extra,
     });
+    const target = preserveScroll
+      ? { top: savedTop, left: savedLeft, inner: savedInner }
+      : normalizeDiffScroll(cur.diffScroll?.[nextKey]);
+    const allRows = ((preserveScroll || trackScroll) && (target.top > 0 || target.left > 0)) || (!activeDiff && cur.locatedLine > 0);
     if (activeDiff) {
       shared.quoteSelection?.clear?.();
       cur.root = null;
-      const rendered = renderInlineDiffBody(body, diff, srcId, prefix === "rv");
+      const rendered = renderInlineDiffBody(body, diff, srcId, prefix === "rv", allRows);
       syncTextBar({
         langLabel: cur.langLabel || "",
         copyable: !rendered?.empty && Boolean(diff.patch) && !diff.truncated,
@@ -649,7 +659,8 @@ duomuApp.register(function* (shared) {
         body.classList.remove("is-code");
         const tag = prefix === "rv" ? "article" : "div";
         const cls = prefix === "rv" ? "msg assistant rv-md" : "msg assistant fv-md";
-        body.innerHTML = `<${tag} class="${cls}" id="${srcId}">${renderFileMarkdown(cur.rawText, cur)}</${tag}>${cut}`;
+        shared.drawDocument(body, (html) => `<${tag} class="${cls}" id="${srcId}">${html}</${tag}>${cut}`, renderFileMarkdown(cur.rawText, cur), srcId,
+          { allRows, onFull: () => rebindQuotes(cur, prefix) });
         syncTextBar({
           langLabel: "Markdown",
           copyable: true,
@@ -657,7 +668,7 @@ duomuApp.register(function* (shared) {
           copyKey: "reader.copyMd",
         });
       } else {
-        const lang = renderCodeBody(body, cur.reqPath, cur.rawText, cut, srcId, prefix === "rv");
+        const lang = renderCodeBody(body, cur.reqPath, cur.rawText, cut, srcId, prefix === "rv", { allRows, onFull: () => rebindQuotes(cur, prefix) });
         const canWrap = true;
         syncTextBar({
           langLabel: lang ? lang.label : (cur.langLabel || ""),
@@ -673,9 +684,6 @@ duomuApp.register(function* (shared) {
     cur._lastRenderMode = nextKey;
     if (preserveScroll || trackScroll) {
       const nextHScroller = diffHScroller(prefix, body);
-      const target = preserveScroll
-        ? { top: savedTop, left: savedLeft, inner: savedInner }
-        : normalizeDiffScroll(cur.diffScroll?.[nextKey]);
       if (scroller) scroller.scrollTop = target.top;
       if (nextHScroller) nextHScroller.scrollLeft = target.left;
       restoreInnerScrolls(body, target.inner);
@@ -750,23 +758,24 @@ duomuApp.register(function* (shared) {
   function gutterDigits(lineCount) {
     return String(Math.max(1, lineCount)).length;
   }
-  function renderCodeBody(body, path, text, cut, srcId, wrapCard = false) {
+  function renderCodeBody(body, path, text, cut, srcId, wrapCard = false, { allRows = false, onFull } = {}) {
     const lang = (0, shared.detectCodeLang)(path, true);
     const norm = text.replace(/\r\n/g, "\n").replace(/\n$/, "");
     let lines = 1;
     for (let i = 0; i < norm.length && lines <= shared.HL_MAX_LINES + 1; i++) if (norm.charCodeAt(i) === 10) lines++;
-    let inner = "";
+    let inner = "", rowList = [], shown = 0;
     if (lang && norm.length <= shared.HL_MAX_BYTES && lines <= shared.HL_MAX_LINES) {
       const groupAria = globalThis.DuomuI18n?.t("reader.selectLinesAria") ?? "选择代码行";
-      const lineRows = shared.splitHighlightedLines(shared.highlightCode(norm, lang.id))
+      rowList = shared.splitHighlightedLines(shared.highlightCode(norm, lang.id))
         .map((lineHtml, i) => {
           const n = i + 1;
           const lineLabel = globalThis.DuomuI18n?.t("reader.lineAria", { n }) ?? `第 ${n} 行`;
           const tabIndex = i === 0 ? "0" : "-1";
           return `<span class="fv-line" data-source-line="${n}"><span class="fv-ln"><button type="button" tabindex="${tabIndex}" aria-label="${lineLabel}">${n}</button></span><span class="fv-code-text">${lineHtml}</span></span>`;
-        }).join("");
+        });
+      shown = shared.firstFileRows(rowList, allRows);
       body.classList.add("is-code");
-      inner = `<div class="fv-code" style="--fv-ln-digits:${gutterDigits(lines)}"><pre class="fv-pre"><code id="${srcId}" role="group" aria-label="${groupAria}">${lineRows}</code></pre></div>`;
+      inner = `<div class="fv-code" style="--fv-ln-digits:${gutterDigits(lines)}"><pre class="fv-pre"><code id="${srcId}" role="group" aria-label="${groupAria}">${rowList.slice(0, shown).join("")}</code></pre></div>`;
     } else if (lang || wrapCard) {
       body.classList.add("is-code");
       inner = `<pre class="fv-pre fv-large" id="${srcId}">${(0, shared.esc)(lang ? norm : text)}</pre>`;
@@ -775,6 +784,7 @@ duomuApp.register(function* (shared) {
       inner = `<pre class="fv-pre" id="${srcId}">${(0, shared.esc)(text)}</pre>`;
     }
     body.innerHTML = wrapCard ? `<div class="rv-code-card">${inner}</div>${cut}` : `${inner}${cut}`;
+    shared.fillFileRows(body, body.querySelector("#" + srcId), rowList, shown, onFull);
     return lang;
   }
   function renderHTMLFile(body, text, cur, previewURL) {
@@ -1473,12 +1483,14 @@ duomuApp.register(function* (shared) {
     fvCur.isMarkdown = shared.MD_EXT.test(path);
     const outOfRange = !!cite && truncated && cite.a > 0 && cite.a > text.replace(/\r\n/g, "\n").split("\n").length;
     const cut = truncated ? `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.previewTruncated", { size: (0, shared.fmtSize)(f.size) }) ?? `文件有 ${(0, shared.fmtSize)(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。`}</p>` : "";
+    const allRows = line > 0 || !!cite || scrollTop > 0;
     if (fvCur.isMarkdown) {
       fvCur.langLabel = "Markdown";
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", copyKey: "reader.copyMd", downloadable: canDl, wideHref: wHref });
-      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${renderFileMarkdown(text, cur)}</div>${cut}`;
+      shared.drawDocument(body, (html) => `<div class="msg assistant fv-md" id="fv-code-src">${html}</div>${cut}`, renderFileMarkdown(text, cur), "fv-code-src",
+        { allRows, onFull: () => rebindQuotes(cur, "fv") });
     } else {
-      const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false);
+      const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false, { allRows, onFull: () => rebindQuotes(cur, "fv") });
       fvCur.langLabel = lang ? lang.label : "";
       syncFileBar("fv", { langLabel: fvCur.langLabel, copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", copyKey: "reader.copyAll", downloadable: canDl, wideHref: wHref, wrapable: true });
     }

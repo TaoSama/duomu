@@ -8,6 +8,15 @@ import { webcrypto } from "node:crypto";
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const readWeb = (name) => readFileSync(path.join(ROOT, "web", name), "utf8");
 
+// Bindings of a self-contained page module, for a fixture's `shared`.
+function pageModule(name, globals = {}) {
+  let module;
+  vm.runInNewContext(readWeb(name), { ...globals, duomuApp: { register(fn) { module = fn({}); } } }, { filename: name });
+  const { value } = module.next();
+  module.next();
+  return value;
+}
+
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 
@@ -416,6 +425,7 @@ test("renderCodeBody stamps the shared digit variable only on the row gutter", (
     $: () => null,
     esc,
     ...highlighter,
+    ...pageModule("app-file-rows.js"),
   };
   let generator = null;
   sandbox.duomuApp = { register(fn) { generator = fn(shared); } };

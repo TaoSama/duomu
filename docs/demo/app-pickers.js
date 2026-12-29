@@ -312,7 +312,8 @@ duomuApp.register(function* (shared) {
 
   function syncToastPos() {
     const host = (0, shared.$)("#toasts");
-    if (!host) return;
+    // toast() places the host itself, so an empty one must not force a layout.
+    if (!host?.firstElementChild) return;
     let bottom = 0, centerX = null, maxW = null;
     if ((0, shared.narrow)()) {
       const sel = document.body.classList.contains("show-main")
