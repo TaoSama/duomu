@@ -1,6 +1,6 @@
 // Off-screen rows skip rendering only while a dialog or the phone drawer covers
-// the page or a column moves, and the phone drawer opens without laying out its
-// list.
+// the page, never while a column moves, and the phone drawer opens without
+// laying out its list.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
@@ -40,6 +40,14 @@ const look = (page) => page.evaluate((lists) => [...document.querySelectorAll(li
   };
 }), LISTS);
 const places = (seen) => seen.map(({ height, top, rows }) => ({ height, top, rows }));
+const chatWidth = (page) => page.evaluate(() => document.querySelector("#super-thread").parentElement.clientWidth);
+// Opens or closes the file column, and waits until it stands still.
+async function slide(page, act) {
+  const from = await chatWidth(page);
+  await act();
+  await page.waitForFunction((from) => Math.abs(document.querySelector("#super-thread").parentElement.clientWidth - from) > 20 && !document.getElementById("app").getAnimations().length, from);
+  await page.waitForTimeout(100);
+}
 const restored = (page) => page.waitForFunction(() => !document.querySelector("[data-offscreen]"));
 
 test("off-screen rows are skipped only while a dialog blocks the page, and nothing moves", async (t) => {
@@ -84,7 +92,7 @@ test("off-screen rows are skipped only while a dialog blocks the page, and nothi
   await restored(page);
 });
 
-test("a column that slides or is dragged skips off-screen rows, and the message being read stays in place", async (t) => {
+test("a column that slides or is dragged skips no rows, and the message being read stays in place", async (t) => {
   const page = await openPage(t, { width: 1440, height: 420 }, false, { motion: true });
   await page.evaluate(() => {
     const view = document.querySelector("#super-thread").parentElement;
@@ -97,15 +105,13 @@ test("a column that slides or is dragged skips off-screen rows, and the message 
     window.__row ||= [...document.querySelectorAll("#super-thread > *")].find((row) => row.getBoundingClientRect().bottom > view.top + 40);
     return { top: Math.round(window.__row.getBoundingClientRect().top), width: Math.round(view.width) };
   });
-  const skipsUntilSettled = async () => {
-    await page.waitForFunction(() => document.querySelector("#super-thread > [data-offscreen]"));
-    await restored(page);
-    await page.waitForTimeout(100);
-  };
+  await page.evaluate(() => {
+    window.__skipped = 0;
+    new MutationObserver((changes) => { window.__skipped += changes.length; }).observe(document.body, { subtree: true, attributeFilter: ["data-offscreen"] });
+  });
   const before = await reading();
   const path = page.locator("#super-thread .fpath").first();
-  await path.evaluate((link) => link.click());
-  await skipsUntilSettled();
+  await slide(page, () => path.evaluate((link) => link.click()));
   const beside = await reading();
   assert.ok(beside.width < before.width - 100, "the file column takes its room");
   assert.ok(Math.abs(beside.top - before.top) <= 1, `${before.top} -> ${beside.top}`);
@@ -114,17 +120,15 @@ test("a column that slides or is dragged skips off-screen rows, and the message 
   await page.mouse.move(grip.x + grip.width / 2, 200);
   await page.mouse.down();
   await page.mouse.move(grip.x + 60, 200, { steps: 4 });
-  await page.waitForFunction(() => document.querySelector("#super-thread > [data-offscreen]"));
-  await page.waitForTimeout(1300);
-  assert.ok((await look(page))[0].behind > 0, "they wait for the pointer to let go");
+  await page.waitForFunction((width) => document.querySelector("#super-thread").parentElement.getBoundingClientRect().width > width + 20, beside.width);
+  assert.ok(Math.abs((await reading()).top - before.top) <= 1);
   await page.mouse.up();
-  await restored(page);
   await page.waitForTimeout(100);
   assert.ok(Math.abs((await reading()).top - before.top) <= 1);
 
-  await page.locator("#file-view [data-fv-close]:visible").click();
-  await skipsUntilSettled();
+  await slide(page, () => page.locator("#file-view [data-fv-close]:visible").click());
   assert.deepEqual(await reading(), before);
+  assert.equal(await page.evaluate(() => window.__skipped), 0);
 });
 
 test("opening and closing a file again and again leaves the message being read where it was", async (t) => {
@@ -146,13 +150,8 @@ test("opening and closing a file again and again leaves the message being read w
     await page.evaluate(() => { window.__row = null; });
     const tops = [await top()];
     for (let round = 0; round < 2; round++) {
-      await page.locator("#super-thread .fpath").first().evaluate((link) => link.click());
-      await page.waitForFunction(() => document.querySelector("#super-thread > [data-offscreen]"));
-      await restored(page);
-      await page.locator("#file-view [data-fv-close]:visible").click();
-      await page.waitForFunction(() => document.querySelector("#super-thread > [data-offscreen]"));
-      await restored(page);
-      await page.waitForTimeout(100);
+      await slide(page, () => page.locator("#super-thread .fpath").first().evaluate((link) => link.click()));
+      await slide(page, () => page.locator("#file-view [data-fv-close]:visible").click());
       tops.push(await top());
     }
     assert.deepEqual(tops, [tops[0], tops[0], tops[0]], `at ${place} of the chat`);
