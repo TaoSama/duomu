@@ -527,7 +527,10 @@ duomuApp.register(function* (shared) {
     // A decision entry can scroll the chat before the live history replaces
     // the snapshot, leaving the jump at a stale offset or the read position.
     const hash = location.hash;
-    const canUseSnap = !shared.draftsSignedOut && !t && !code;
+    // Signing in again on a page that has shown an account: nothing goes back on
+    // the screen, not even its drafts, until the hub says who this is.
+    const again = !!shared.booted;
+    const canUseSnap = !again && !shared.draftsSignedOut && !t && !code;
     const fromSnap = canUseSnap && !shared.duomuEntryLink.test(hash) &&
       !/^#\/d\/e\d+$/.test(hash) && !duomuTaskDelivery.deliveryLink.test(hash) && loadSnap();
     if (!fromSnap) {
@@ -575,6 +578,10 @@ duomuApp.register(function* (shared) {
       abortAttempt();
       if (typeof bootState !== "undefined") bootState = "login";
       if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("hidden");
+      return;
+    }
+    if (ses.status === "fulfilled" && typeof shared.claimAccount === "function" && !shared.claimAccount(ses.value, again)) {
+      abortAttempt();
       return;
     }
     const offlineSnap = ses.status === "rejected" && !fromSnap && canUseSnap && loadSnap();

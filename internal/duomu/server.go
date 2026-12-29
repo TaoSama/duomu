@@ -160,7 +160,7 @@ func (s *Server) Routes() http.Handler {
 		if c, _, ok := requestTokenCookie(r); ok {
 			setTokenCookie(w, r, c.Value)
 		}
-		writeJSON(w, 200, map[string]any{"ok": true})
+		writeJSON(w, 200, map[string]any{"ok": true, "account": s.sessionAccount(r)})
 	})
 	api("GET /api/events", s.streamState)
 	api("POST "+previewMintPath, s.mintPreview)
