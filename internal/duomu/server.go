@@ -41,6 +41,7 @@ type Server struct {
 	ext             *extHost   // hub only: extensions and their conversations
 	auths           *Auth      // hub only: paired devices and computers
 	node            bool       // serving the node API inside a tunnel (no auth, no super)
+	routerTransfer  routerTransfer
 	routerFilesMu   sync.Mutex // node only: serializes /api/router/files snapshots and updates
 
 	port       int      // hub only: listening port, for addresses
@@ -276,6 +277,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodePreviewPath, s.nodeMintPreview)
 	mux.Handle("GET "+nodePreviewPath+"/{ticket}", compress(http.HandlerFunc(s.nodePreviewBytes)))
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)
+	mux.HandleFunc(routerV2Path, s.routerTransferRequest)
 	mux.HandleFunc("GET /api/watch", s.watchLists)
 	mux.HandleFunc("GET "+nodeListsPath, s.nodeLists)
 	mux.HandleFunc("GET "+nodeCodexSessionsPath, s.nodeCodexSessions)
