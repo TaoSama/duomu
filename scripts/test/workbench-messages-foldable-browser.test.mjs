@@ -42,6 +42,28 @@ for (const shape of [{ width: 710, height: 790, mobile: true }, { width: 884, he
   });
 }
 
+test("a conversation switched while unfolded leaves one step after folding again", async () => {
+  const folded = { width: 710, height: 790 };
+  const { context, page } = await openMessages({ ...folded, mobile: true });
+  try {
+    const step = () => page.evaluate(() => history.state.duomuIdx);
+    const rows = page.locator("#wb-messages .inbox-row");
+    const title = page.locator("#inbox-detail .conv-title-name");
+    const start = await step();
+    await rows.nth(0).click();
+    await title.waitFor({ state: "visible" });
+    const first = await title.textContent();
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await rows.nth(1).click();
+    await page.waitForFunction((name) => document.querySelector("#inbox-detail .conv-title-name")?.textContent !== name, first);
+    await page.setViewportSize(folded);
+    await page.locator("#inbox-detail .conv-back").click();
+    await rows.first().waitFor({ state: "visible" });
+    await page.waitForFunction((idx) => history.state.duomuIdx === idx, start);
+    assert.equal(await page.locator("#inbox-detail .conv-title-name").filter({ visible: true }).count(), 0);
+  } finally { await context.close(); }
+});
+
 test("desktop keeps both columns and previews the first conversation", async () => {
   const { context, page, width } = await openMessages({ width: 1440, height: 900 });
   try {
