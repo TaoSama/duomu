@@ -4,6 +4,8 @@
 // - a dialog that refuses to close keeps its step, so the next Back asks again
 // - a dialog dropped by a redraw gives its step back
 // - with a mouse, dialogs add no history
+// - a reload with a layer open leaves no dead step, and later layers still close on one Back
+// - prompt editors ask before Back drops what was typed
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -25,6 +27,7 @@ const LAYERS = [
   { name: "archive trash", hash: "#/auto/kb", open: ["#kb-open-trash"], layer: "dialog[open]" },
   { name: "timer history", hash: "#/auto/timers", open: ["#auto-body [data-open-history]"], layer: "#th-drawer:not([hidden])" },
 ];
+const SEARCH = LAYERS.find(({ name }) => name === "search");
 let browser;
 
 before(async () => {
@@ -53,6 +56,10 @@ const back = (page) => page.evaluate(() => new Promise((done) => {
   addEventListener("popstate", () => setTimeout(done, 50), { once: true });
   history.back();
 }));
+const reload = async (page) => {
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForFunction(() => !document.querySelector("#app").hidden);
+};
 const atHash = async (page, hash, message) => assert.equal(await page.evaluate(() => location.hash), hash, message);
 
 async function openLayer(page, { open, layer }) {
@@ -176,6 +183,97 @@ test("a dialog opened right after another closes stays open", async () => {
     });
     assert.deepEqual(open, [true, true, true, true]);
     await atHash(page, CHAT);
+  });
+});
+
+test("a reload leaves no dead step behind", async () => {
+  await withPage(PHONE, CHAT, async (page) => {
+    const before = await step(page);
+    await openLayer(page, SEARCH);
+    assert.equal(await step(page), before + 1);
+    await reload(page);
+    await page.waitForFunction((idx) => history.state.duomuIdx === idx, before);
+    await atHash(page, CHAT);
+    // The next layer is numbered from the start again.
+    await openLayer(page, SEARCH);
+    await back(page);
+    await gone(page, SEARCH.layer);
+    await atHash(page, CHAT);
+    await back(page);
+    await atHash(page, "#/changelog", "one Back leaves the page after a reload");
+  });
+});
+
+test("a reload under stacked layers returns to the page, and Forward finds nothing dead", async () => {
+  await withPage(PHONE, CHAT, async (page) => {
+    const before = await step(page);
+    await openLayer(page, SEARCH);
+    await page.evaluate(() => {
+      const dialog = document.createElement("dialog");
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+    await page.waitForFunction((idx) => history.state.duomuIdx === idx + 2, before);
+    await reload(page);
+    await page.waitForFunction((idx) => history.state.duomuIdx === idx, before);
+    await page.evaluate(() => history.forward());
+    await page.waitForTimeout(400);
+    assert.equal(await step(page), before);
+    await back(page);
+    await atHash(page, "#/changelog");
+  });
+});
+
+// Back asks, Cancel keeps the text and the step, and confirming drops both.
+async function backAsks(page, dialog, field, hash) {
+  await page.locator(field).fill("keep me");
+  await back(page);
+  await shown(page, "#ask[open]");
+  await click(page, "#ask [data-ask-cancel]");
+  await gone(page, "#ask[open]");
+  assert.equal(await page.locator(field).inputValue(), "keep me");
+  await page.waitForFunction(() => history.state.overlays?.length === 1);
+  await back(page);
+  await shown(page, "#ask[open]");
+  await click(page, "#ask-ok");
+  await gone(page, dialog);
+  await atHash(page, hash);
+}
+
+test("a new prompt template is not dropped without asking", async () => {
+  await withPage(PHONE, CHAT, async (page) => {
+    await click(page, "#super-composer .attach");
+    await click(page, '[data-attach="prompts"]');
+    await shown(page, "#prompt-library[open]");
+    await click(page, '#prompt-library [data-action="new"]');
+    await backAsks(page, "#prompt-library[open]", "#prompt-text", CHAT);
+  });
+});
+
+test("a prompt button being edited is not dropped without asking", async () => {
+  const hash = "#/auto/hooks/ext/prompt-buttons";
+  await withPage(PHONE, hash, async (page) => {
+    await click(page, "[data-pb-new]");
+    await shown(page, ".pb-editor-sheet[open]");
+    await backAsks(page, ".pb-editor-sheet[open]", "#pb-ed-label", hash);
+    // Choosing an icon redraws every field, so the draft has to remember the text.
+    await click(page, "[data-pb-new]");
+    await page.locator("#pb-ed-label").fill("keep me");
+    await page.locator("[data-pb-ed-icon]:not(.on)").first().click();
+    await back(page);
+    await shown(page, "#ask[open]");
+  });
+});
+
+test("an untouched prompt button editor closes on one Back", async () => {
+  const hash = "#/auto/hooks/ext/prompt-buttons";
+  await withPage(PHONE, hash, async (page) => {
+    await click(page, "[data-pb-new]");
+    await shown(page, ".pb-editor-sheet[open]");
+    await back(page);
+    await gone(page, ".pb-editor-sheet[open]");
+    assert.equal(await page.locator("#ask[open]").count(), 0);
+    await atHash(page, hash);
   });
 });
 

@@ -12,6 +12,11 @@ duomuApp.register(function* (shared) {
   };
 
   // History carries only IDs. Keep DOM nodes and callbacks in this page.
+  // Entries outlive a reload but layers do not, so an ID names the load it came
+  // from, and the step it owns if it has one to give back.
+  const pageLoad = Date.now().toString(36);
+  const layerId = (step) => `${pageLoad}:${step ?? ""}:${++serial}`;
+  const ownedStep = (id) => Number(String(id).split(":")[1] || NaN);
   const layers = new Map();
   const active = [];
   const BACK_TIMEOUT_MS = 1000;
@@ -28,6 +33,7 @@ duomuApp.register(function* (shared) {
   const waiting = [];
   let returning = 0;
   function stepBack() {
+    if (returning) clearTimeout(returning);
     if (typeof addEventListener === "function") returning = setTimeout(settle, BACK_TIMEOUT_MS);
     history.back();
   }
@@ -46,8 +52,14 @@ duomuApp.register(function* (shared) {
     if (returning) { waiting.push(() => trackOverlay(key, show, hide)); return; }
     if (active.some((layer) => layer.key === key)) return;
     const replace = pendingBack && ownsEntry(pendingBack);
+    const inherits = !replace && key.id === "super-search" && history.state?.quickSearch === shared.navCur;
+    // Whoever registers a dialog, Back on a phone goes through its close checks.
+    if (!show && key.localName === "dialog" && backCloses()) hide = () => backDialog(key);
     forgetForward();
-    const layer = { id: ++serial, key, show, hide, step: shared.navCur + (replace ? 0 : 1) };
+    const step = shared.navCur + (replace || inherits ? 0 : 1);
+    // The step search inherits may have changed page too; closing search then stays on it.
+    const changedPage = inherits && history.state.duomuPrev !== shared.navHash;
+    const layer = { id: layerId(changedPage ? null : step), key, show, hide, step, keepsEntry: changedPage };
     layers.set(layer.id, layer);
     active.push(layer);
     const overlays = overlayHistory();
@@ -55,6 +67,8 @@ duomuApp.register(function* (shared) {
       layers.delete(pendingBack.layer.id);
       pendingBack = null;
       history.replaceState({ ...history.state, overlays }, "");
+    } else if (inherits) {
+      history.replaceState({ ...history.state, quickSearch: undefined, overlays }, "");
     } else {
       const inboxMenu = history.state?.inboxMenu;
       if (inboxMenu?.kind === "forward" && key.closest?.(".lark-inbox-menu")) {
@@ -75,7 +89,7 @@ duomuApp.register(function* (shared) {
     const state = history.state;
     if (!state?.overlays?.includes(layer.id)) return;
     // A replaced Leader layer intentionally has step one greater than duomuIdx.
-    if (state.duomuIdx !== layer.step || state.overlays.at(-1) !== layer.id) {
+    if (layer.keepsEntry || state.duomuIdx !== layer.step || state.overlays.at(-1) !== layer.id) {
       history.replaceState({ ...state, overlays: overlayHistory() }, "");
       return;
     }
@@ -124,8 +138,19 @@ duomuApp.register(function* (shared) {
         history.replaceState({ ...history.state, overlays: ids }, "");
       }
     }
-    const top = layers.get(ids.at(-1));
-    if (top && !top.show && !active.includes(top) && skipConsumedStep(previous)) return;
+    const id = ids.at(-1), top = layers.get(id);
+    if (id && (!top || top.keepsEntry) && !active.includes(top)) {
+      // Nothing can show this layer again. Leave the step it owned, or drop the mark.
+      if (ownedStep(id) === shared.navCur && shared.navCur > 0) {
+        const forward = shared.navCur > previous;
+        if (forward) skipConsumedStep(previous);
+        else if (shared.navCur < previous || !returning) stepBack();
+        return;
+      }
+      ids = ids.filter((known) => layers.has(known) && !layers.get(known).keepsEntry);
+      history.replaceState({ ...history.state, overlays: ids }, "");
+    }
+    if (top && !top.keepsEntry && !top.show && !active.includes(top) && skipConsumedStep(previous)) return;
     for (const id of ids) {
       const layer = layers.get(id);
       if (!layer?.show || active.includes(layer)) continue;
@@ -155,7 +180,6 @@ duomuApp.register(function* (shared) {
   const routedDialogs = "#quickview-dialog, #share-sheet, .lark-inbox-menu:not(.im-forward-dialog)";
   const routed = (dialog) => {
     if (dialog.id === "task-delivery") return !!history.state?.delivery || duomuTaskDelivery.deliveryLink.test(location.hash);
-    if (dialog.id === "super-search") return history.state?.quickSearch === shared.navCur;
     return dialog.matches(routedDialogs);
   };
   const namedDialog = (dialog) => repeatableDialogs.includes(dialog.id) || oneShotDialogs.includes(dialog.id);
@@ -170,29 +194,16 @@ duomuApp.register(function* (shared) {
     trackOverlay(dialog, repeatableDialogs.includes(dialog.id) ? () => dialog.showModal() : null, () => backDialog(dialog));
   }
 
-  // What was typed or switched in each open dialog. These keep it when closed, or ask on their own.
-  const keepsEdits = "#ask, #feedback-dialog, .aside-sheet, .global-search, .wb-command-palette, .mt-sheet";
-  const edits = new WeakMap();
-  function noteEdit(event) {
-    const dialog = event.target.closest?.("dialog[open]");
-    if (!steppedDialogs.has(dialog) || dialog.matches(keepsEdits) || event.target.type === "search") return;
-    if (!edits.has(dialog)) edits.set(dialog, new Set());
-    edits.get(dialog).add(event.target);
-  }
-  function hasEdits(dialog) {
-    return [...(edits.get(dialog) || [])].some((field) => {
-      if (!field.isConnected) return false;
-      if (field.matches("input:not([type=checkbox], [type=radio]), textarea")) return field.value !== field.defaultValue;
-      return true;
-    });
-  }
+  // Closing these keeps what was typed.
+  const keepsDraft = "#feedback-dialog, .aside-sheet";
   const closeDialog = (dialog) => namedDialog(dialog) ? dialog.close() : (0, shared.dismissDialog)(dialog);
   // Back closes like Escape, and on touch asks before dropping something typed.
   // A guard may keep the dialog open, or only step back inside it; it then
   // needs a new entry, below any question it raised.
   function backDialog(dialog) {
     queueMicrotask(() => { if (stepsBack(dialog)) trackDialog(dialog); });
-    if (!backCloses() || !hasEdits(dialog)) { closeDialog(dialog); return; }
+    if (backCloses() && shared.isSheetSubmitting(dialog)) return;
+    if (!backCloses() || dialog.matches(keepsDraft) || !shared.hasUnsavedSheetEdits(dialog)) { closeDialog(dialog); return; }
     void shared.ask({
       title: DuomuI18n.t("mt.discardTitle"), ok: DuomuI18n.t("mt.discardOk"), warn: true,
     }).then((ok) => { if (ok) closeDialog(dialog); });
@@ -206,7 +217,6 @@ duomuApp.register(function* (shared) {
     for (const dialog of steppedDialogs) {
       if (stepsBack(dialog)) continue;
       steppedDialogs.delete(dialog);
-      edits.delete(dialog);
       untrackOverlay(dialog);
     }
     for (const dialog of changed) {
@@ -225,8 +235,5 @@ duomuApp.register(function* (shared) {
     watchingRemoval = childList;
     dialogs.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open"], childList });
   }
-  if (typeof document !== "undefined") {
-    observeDialogs();
-    for (const type of ["input", "change"]) document.addEventListener(type, noteEdit, true);
-  }
+  if (typeof document !== "undefined") observeDialogs();
 });

@@ -299,6 +299,7 @@ duomuApp.register(function* (shared) {
     return (c.desc || "").toLowerCase().includes(q) ? 1000 : 0;
   }
   const slashPop = document.createElement("div");
+  // Like @ suggestions, this list takes no history step (app-mentions.js).
   slashPop.className = "pick-pop slash-pop"; slashPop.hidden = true; slashPop.setAttribute("role", "listbox");
   let slash = null; // { input, key, start, q, items, i }
   function slashClose() {

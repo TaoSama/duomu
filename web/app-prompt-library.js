@@ -233,7 +233,7 @@ duomuApp.register(function* (shared) {
       <textarea id="prompt-text" data-editor="text" rows="7" placeholder="${esc(tx("prompt.bodyPlaceholder"))}">${esc(current.text)}</textarea>
       <p class="prompt-hint">${esc(tx("prompt.editorHint"))}</p></div>`;
     foot.innerHTML = `${current.id ? `<button type="button" class="btn danger" data-action="delete">${esc(tx("prompt.delete"))}</button>` : ""}
-      <button type="button" class="btn ghost" data-action="cancel">${esc(tx("common.cancel"))}</button><button type="button" class="btn primary" data-action="save">${esc(tx("common.save"))}</button>`;
+      <button type="button" class="btn ghost" data-action="cancel">${esc(tx("common.cancel"))}</button><button type="button" class="btn primary" data-action="save" data-save>${esc(tx("common.save"))}</button>`;
   }
 
   function renderUse() {
@@ -256,8 +256,8 @@ duomuApp.register(function* (shared) {
       }).join("")}</div>
         <p class="prompt-preview-cap">${esc(tx("prompt.preview"))}</p><div class="prompt-preview-box" id="prompt-live-preview"></div><p class="prompt-hint" id="prompt-fill-hint"></p>`;
       foot.innerHTML = (context?.replaceAll || context?.builtin)
-        ? `<button type="button" class="btn ghost" data-action="close">${esc(tx("common.cancel"))}</button><button type="button" class="btn primary" data-action="insert"></button>`
-        : `<button type="button" class="btn ghost" data-action="raw">${esc(tx("prompt.useRaw"))}</button><button type="button" class="btn primary" data-action="insert"></button>`;
+        ? `<button type="button" class="btn ghost" data-action="close">${esc(tx("common.cancel"))}</button><button type="button" class="btn primary" data-action="insert" data-save></button>`
+        : `<button type="button" class="btn ghost" data-action="raw">${esc(tx("prompt.useRaw"))}</button><button type="button" class="btn primary" data-action="insert" data-save></button>`;
       renderFillPreview();
       return;
     }

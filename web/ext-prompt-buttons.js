@@ -687,7 +687,7 @@
         </div>
         <div class="pb-sheet-foot-r">
           <button type="button" class="btn small ghost" data-pb-ed-close>${esc(tx("common.cancel", null, "取消"))}</button>
-          <button type="button" class="btn small primary" data-pb-ed-save${liveWarn ? " disabled" : ""}>${esc(tx("common.save", null, "保存"))}</button>
+          <button type="button" class="btn small primary" data-pb-ed-save data-save${liveWarn ? " disabled" : ""}>${esc(tx("common.save", null, "保存"))}</button>
         </div>
       </footer>`;
   }
@@ -704,6 +704,7 @@
     let importDlg = null;
     let describeDlg = null;
     let draft = null;
+    let openedDraft = "";
     let editorErr = "";
     let describedItem = null;
     let draggedId = "";
@@ -1009,6 +1010,8 @@
       const selStart = ta?.selectionStart;
       const selEnd = ta?.selectionEnd;
       editorDlg.innerHTML = renderEditorHTML(draft, editorErr, knownFollowTokens());
+      // A redraw replaces the fields, so the draft itself says whether it changed.
+      editorDlg.toggleAttribute("data-sheet-dirty", JSON.stringify(draft) !== openedDraft);
       if (preservePromptFocus && typeof selStart === "number") {
         const next = editorDlg.querySelector("#pb-ed-prompt");
         if (next) {
@@ -1023,6 +1026,7 @@
       draft = makeDraft(item);
       syncDraftFieldsFromPrompt();
       editorErr = "";
+      openedDraft = JSON.stringify(draft);
       renderEditor();
       if (!dlg.open) {
         dlg.showModal();
@@ -1150,7 +1154,7 @@
           <button type="button" class="btn small ghost" data-pb-desc-close>${esc(tx("common.cancel", null, "取消"))}</button>
           <span class="pb-h-acts" data-pb-desc-apply-row hidden>
             <button type="button" class="btn small ghost" data-pb-desc-edit>${esc(tx("pb.describeEdit", null, "打开编辑"))}</button>
-            <button type="button" class="btn small primary" data-pb-desc-apply>${esc(tx("pb.describeApply", null, "直接添加"))}</button>
+            <button type="button" class="btn small primary" data-pb-desc-apply data-save>${esc(tx("pb.describeApply", null, "直接添加"))}</button>
           </span>
         </footer>`;
       if (!dlg.open) {
@@ -1251,7 +1255,7 @@
         </div>
         <footer class="sheet-foot">
           <button type="button" class="btn small ghost" data-pb-import-close>${esc(tx("common.cancel", null, "取消"))}</button>
-          <button type="button" class="btn small primary" data-pb-import-submit>${esc(tx("pb.importSubmit", null, "确认导入"))}</button>
+          <button type="button" class="btn small primary" data-pb-import-submit data-save>${esc(tx("pb.importSubmit", null, "确认导入"))}</button>
         </footer>`;
       if (!dlg.open) {
         dlg.showModal();
