@@ -21,9 +21,10 @@ export function measureTouchHit(el) {
   const inViewport = r.width > 0 && r.height > 0
     && cx >= 0 && cx < window.innerWidth
     && cy >= 0 && cy < window.innerHeight;
-  let hitW = cssHitW;
-  let hitH = cssHitH;
-  let clipped = false;
+  // Nothing takes taps until a point is seen to land on the control.
+  let hitW = 0;
+  let hitH = 0;
+  let clipped = true;
   if (inViewport) {
     const owns = (x, y) => {
       if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;

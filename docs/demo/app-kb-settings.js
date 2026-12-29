@@ -196,7 +196,7 @@ duomuApp.register(function* (shared) {
         <div class="kb-field"><label for="kb-override-days">${esc(t("kb.overrideDays", "天数"))}</label>${retentionInput(0, 'id="kb-override-days"')}</div>
       </div>
       <div class="sheet-foot"><button type="button" class="btn small ghost" data-kb-sheet-close>${esc(t("kb.close", "关闭"))}</button>
-        <button type="button" class="btn small primary" id="kb-override-go" ${candidates.length ? "" : "disabled"}>${esc(t("kb.addOverride", "添加聊天/文档"))}</button></div>`);
+        <button type="button" class="btn small primary" id="kb-override-go" data-sheet-save ${candidates.length ? "" : "disabled"}>${esc(t("kb.addOverride", "添加聊天/文档"))}</button></div>`);
     dlg.querySelector("#kb-override-go")?.addEventListener("click", () => {
       const pick = dlg.querySelector("#kb-override-pick")?.value;
       if (!pick) return;

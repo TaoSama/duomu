@@ -425,3 +425,64 @@ func TestUpgradeProgress_R2_IdleGapAndTargetBump(t *testing.T) {
 		t.Fatalf("at 3m idle gap expiry: snap=%+v, want nil (auto-ended)", ended)
 	}
 }
+
+// TestUpgradeProgress_R3_FollowupP2 covers the two selected R3 P2 items:
+//  1. Bumping to a higher target mid-wave resets StartedAt so the 30m hard cap
+//     does not cut off an active download started at t=27m30s.
+//  2. A waiting working machine that goes truly offline before its turn settles
+//     to skipped so the remaining online machines complete immediately (without
+//     hanging 3m), while a node in Hub boot-grace reconnecting stays waiting.
+func TestUpgradeProgress_R3_FollowupP2(t *testing.T) {
+	const v17, v18, v19 = "v2026.1229.17", "v2026.1229.18", "v2026.1229.19"
+
+	// P2-1: Bumping to a higher target at 27m30s restarts the 30m hard cap.
+	srv, clock, _, _ := newUpgradeProgressTestServer(t, v17)
+	srv.beginMachineUpgrade("node-a", v18)
+	for i := 0; i < 11; i++ {
+		clock.Advance(2*time.Minute + 30*time.Second)
+		srv.failMachineUpgrade("node-a", "err", "retry")
+		srv.beginMachineUpgrade("node-a", v18)
+	}
+	// Now at t=27m30s; bump to v19 -> StartedAt resets to now.
+	srv.beginMachineUpgrade("node-a", v19)
+	clock.Advance(3 * time.Minute) // t=30m30s (past old 30m cap, only 3m into v19)
+	if snap := srv.upgradeSnapshot(); snap == nil || !snap.Running || snap.TargetVersion != v19 {
+		t.Fatalf("at t=30m30s after v19 bump at 27m30s: snap=%+v, want running v19", snap)
+	}
+	// Advance to 30m past the v19 bump -> hard cap now triggers.
+	clock.Advance(27 * time.Minute)
+	if gone := srv.upgradeSnapshot(); gone != nil {
+		t.Fatalf("30m after v19 bump must clear wave, got %+v", gone)
+	}
+
+	// P2-4: Waiting node goes offline before its turn -> skipped & immediate AllDone.
+	srv2, clock2, _, ms2 := newUpgradeProgressTestServer(t, v17)
+	srv2.beginMachineUpgrade("", v18)
+	srv2.markMachineUpgradeRestarting("", v18)
+	version = v18
+	srv2.onMachineUpgradeReconcile("")
+
+	// During 15s reconnect grace after unexpected drop, node-d is reconnecting -> stays waiting.
+	srv2.herdr.mu.Lock()
+	ms2["node-d"].Online = false
+	srv2.herdr.mu.Unlock()
+	srv2.sup.nodeDisconnected("node-d", 1, clock2.Now())
+	if snap := srv2.upgradeSnapshot(); findSnapItem(snap, "node-d").Status != upgradeStatusWaiting {
+		t.Fatalf("node-d during reconnect grace = %+v, want waiting", findSnapItem(snap, "node-d"))
+	}
+
+	// Past reconnect grace, node-d is truly offline -> demoted to skipped; finishing a & c completes immediately.
+	clock2.Advance(nodeReconnectGrace + time.Second)
+	for _, id := range []string{"node-a", "node-c"} {
+		srv2.beginMachineUpgrade(id, v18)
+		srv2.markMachineUpgradeRestarting(id, v18)
+		srv2.herdr.mu.Lock()
+		ms2[id].Version = v18
+		srv2.herdr.mu.Unlock()
+		srv2.onMachineUpgradeReconcile(id)
+	}
+	done := srv2.upgradeSnapshot()
+	if done == nil || !done.AllDone || done.Running || done.Done != 3 || done.Total != 3 || done.Skipped != 2 {
+		t.Fatalf("after online machines finished with offline node-d: snap=%+v, want allDone 3/3 skipped=2", done)
+	}
+}

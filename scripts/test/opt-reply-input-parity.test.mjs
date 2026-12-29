@@ -360,6 +360,7 @@ function createParityHarness({
   ctx.sessionStorage = sessionStorage;
   vm.runInContext(shareStorageSrc, ctx);
   ctx.duomuShareStorage.epoch = async () => 1;
+  shared.openDrafts = () => ctx.duomuShareStorage.epoch();
   ctx.duomuShareStorage.draftIndex = async () => [];
   ctx.duomuShareStorage.getDraft = async (key) => records.get(key) || null;
   ctx.duomuShareStorage.writeDraft = async (key, _epoch, before, next, filesChanged) => {

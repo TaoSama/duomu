@@ -3,7 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get sysm() { return sysm; },
     get mcOpen() { return mcOpen; },
-    get sysmAt() { return sysmAt; }, set sysmAt(value) { sysmAt = value; },
+    get sysmAt() { return sysmAt; }, set sysmAt(value) { sysmAt = value; if (!value) summarySettled = false; },
     get lastDevices() { return lastDevices; }, set lastDevices(value) { lastDevices = value; },
     get machineDisk() { return machineDisk; },
     get machineMonitor() { return machineMonitor; },
@@ -32,7 +32,7 @@ duomuApp.register(function* (shared) {
   const SUMMARY_CACHE_KEY = "duomu.metricsSummary.v1";
   const sysm = new Map(); // machine id ("" for the hub's own) → { r, samples, key, html, blackboxCount, lastSampleAt }
   const mcOpen = new Set(); // cards with their details open
-  let sysmAt = 0, lastDevices = null, summaryRequest = null, summarySupported = true;
+  let sysmAt = 0, lastDevices = null, summaryRequest = null, summarySupported = true, summarySettled = false;
   const MACHINE_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
   const num = (v, d) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(Math.min(d, 1)) : v.toFixed(d));
   const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -150,9 +150,14 @@ duomuApp.register(function* (shared) {
           applySummaryEntry(m);
         }
         for (const id of [...sysm.keys()]) if (!seen.has(id)) sysm.delete(id);
+        summarySettled = true;
+        const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
+        for (const id of (ids || [])) {
+          if (!sysm.has(id)) sysm.set(id, { samples: [], settled: true, failed: false });
+          else { const cur = sysm.get(id); cur.settled = true; cur.failed = false; }
+        }
         persistSummaryCache(data);
-        const box = (0, shared.$)("#dev-machines");
-        if (box && lastDevices && shared.view === "devices" && !machineDetail) box.innerHTML = machineCards(lastDevices);
+        if (lastDevices && shared.view === "devices" && !machineDetail) redrawMachinesBox();
         else if (machineDetail?.tab === "disk") (0, shared.drawFleetUp)();
       } catch (err) {
         if (err?.status === 404 || err?.status === 503) {
@@ -160,6 +165,15 @@ duomuApp.register(function* (shared) {
           const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
           if (ids?.length) return pollSysmon(ids);
         }
+        summarySettled = true;
+        const ids = typeof fallbackIDs === "function" ? fallbackIDs() : fallbackIDs;
+        for (const id of (ids || [])) {
+          const cur = sysm.get(id) || { samples: [] };
+          cur.settled = true;
+          cur.failed = true;
+          sysm.set(id, cur);
+        }
+        if (lastDevices && shared.view === "devices" && !machineDetail) redrawMachinesBox();
       } finally {
         if (summaryRequest === req) summaryRequest = null;
       }
@@ -182,19 +196,44 @@ duomuApp.register(function* (shared) {
         const end = r.samples.at(-1)?.t || cur.samples.at(-1)?.t || 0;
         cur.samples = [...cur.samples, ...r.samples].filter((p) => p.t > end - SYS_SPAN);
         cur.r = r;
+        cur.failed = false;
+        cur.settled = true;
       } catch (err) {
+        cur.failed = true;
+        cur.settled = true;
         if (err.name !== "TimeoutError") cur.r = null;
       }
     }));
-    const box = (0, shared.$)("#dev-machines");
-    if (box && lastDevices && shared.view === "devices") box.innerHTML = machineCards(lastDevices);
+    if (lastDevices && shared.view === "devices" && !machineDetail) redrawMachinesBox();
     else if (machineDetail?.tab === "disk") (0, shared.drawFleetUp)();
   }
 
+  function metricsSkeletonHTML() {
+    const skelCell = (label) => `<div class="mc-cell"><div class="mc-l"><span>${label}</span></div>
+      <div class="mc-v"><span class="skel-line mc-skel-v"></span></div>
+      <div class="mc-d"><span class="skel-line short mc-skel-d"></span></div>
+      <div class="mc-spark mc-spark-skel"></div></div>`;
+    return `<div class="mc-grid mc-grid-skel" aria-hidden="true">
+      ${skelCell("CPU")}
+      ${skelCell(globalThis.DuomuI18n?.t("mc.mem") ?? "内存")}
+      ${skelCell(globalThis.DuomuI18n?.t("mc.net") ?? "网络")}
+      ${skelCell("Token")}
+    </div>
+    <div class="mc-disk mc-disk-skel" aria-hidden="true">
+      <span class="mc-l">${globalThis.DuomuI18n?.t("mc.disk") ?? "磁盘"}</span>
+      <span class="mc-bar"></span>
+      <span class="skel-line short mc-skel-dv"></span>
+    </div>`;
+  }
+
   // Drawn again only when a new sample or minute of tokens came.
+  function metricsLoading(m) {
+    const st = sysm.get(m.id);
+    return m.online && !st?.settled && !summarySettled && !(st?.r && st.samples.length);
+  }
   function metricsHTML(m) {
     const st = sysm.get(m.id), r = st?.r;
-    if (!r || !st.samples.length) return "";
+    if (!r || !st.samples.length) return metricsLoading(m) ? metricsSkeletonHTML() : "";
     const key = `${globalThis.DuomuI18n?.getLang?.() || "zh"}:${m.online ? 1 : 0}:${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
     if (st.key !== key) st.key = key, st.html = drawMetrics(m, st, r);
     return st.html;
@@ -271,10 +310,10 @@ duomuApp.register(function* (shared) {
     return `<section class="mc ${m.online || isTransit ? "" : "off"}">
       <header class="mc-h"><span class="mc-ic">${MACHINE_ICON}</span><div class="mc-t">
         <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on${badge.cls ? " " + badge.cls : ""}"><i></i>${(0, shared.esc)(badge.text)}</span>${guardTag}${bbTag}${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.DuomuI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
-        <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub)}</p></div></header>
+        <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub) || (metricsLoading(m) ? "&nbsp;" : "")}</p></div></header>
       ${metricsHTML(m)}
       ${open ? detailsHTML(m, latest) : ""}
-      <footer class="mc-f"><span class="mc-stat"><span>${said}</span>${quota ? `<span class="mc-quota">${quota}</span>` : ""}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("")}</span>
+      <footer class="mc-f"><span class="mc-stat"><span>${said}</span>${quota ? `<span class="mc-quota">${quota}</span>` : ""}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("") || (metricsLoading(m) ? '<i class="skel-line" aria-hidden="true"></i>' : "")}</span>
         <button type="button" class="mc-open-mon" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="monitor">${(0, shared.ico)("cpu")}${globalThis.DuomuI18n?.t("mc.monitor") ?? "监控"}</button>
         <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="diag">${(0, shared.ico)("list-checks")}${globalThis.DuomuI18n?.t("mc.diag") ?? "自检"}</button>
         <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? (globalThis.DuomuI18n?.t("mc.collapse") ?? "收起") : (globalThis.DuomuI18n?.t("mc.details") ?? "详情")}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
@@ -317,7 +356,15 @@ duomuApp.register(function* (shared) {
         : duomuDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc:shared.esc, bytesText, updateCmd: shared.INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
   }
 
-  const DEVICES_FOCUS_ATTRS = ["#id", "data-fk", "data-machine-tab", "data-diag-act", "data-diag-check", "data-mc", "data-copy"];
+  const DEVICES_FOCUS_ATTRS = ["#id", "data-fk", "data-machine-tab", "data-machine-detail", "data-diag-act", "data-diag-check", "data-mc", "data-update", "data-copy", "data-devices-retry"];
+
+  function redrawMachinesBox() {
+    const box = (0, shared.$)("#dev-machines");
+    if (!box || !lastDevices || shared.view !== "devices" || machineDetail) return;
+    const restore = globalThis.duomuViewState?.captureViewState(box, { focusAttrs: DEVICES_FOCUS_ATTRS });
+    box.innerHTML = machineCards(lastDevices);
+    restore?.();
+  }
 
   function drawDevicesBody(body, html, r) {
     const changed = body._html !== html;

@@ -224,7 +224,7 @@ function tasksFixture() {
   let detail, panelClick;
   const env = {
     taskPanel: { hidden: true, scrollTop: 0, addEventListener(name, fn) { if (name === "click") panelClick = fn; } },
-    taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true,
+    taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true, inSteppedDialog: () => false,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },
@@ -378,4 +378,23 @@ test("device detail history restores its tab and the list scroll", () => {
   assert.equal(env.machineDetail.id, "node");
   assert.equal(env.machineDetail.tab, "disk");
   assert.equal(index, 1);
+});
+
+test("a click counts as inside a dialog while any dialog is open", () => {
+  let open = null;
+  const context = {
+    duomuApp: { register(generator) {
+      const module = generator({ narrow: () => true });
+      context.api = module.next().value;
+      module.next();
+    } },
+    location: { hash: "#/collie" }, history: { state: null }, window: {},
+    document: { documentElement: {}, querySelector: (selector) => (selector === "dialog[open]" ? open : null) },
+    MutationObserver: class { observe() {} },
+  };
+  vm.runInNewContext(source, context);
+  const outside = { closest: () => null };
+  assert.equal(context.api.inSteppedDialog(outside), false);
+  open = {};
+  assert.equal(context.api.inSteppedDialog(outside), true);
 });

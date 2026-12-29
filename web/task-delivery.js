@@ -410,6 +410,7 @@
         const head = result.pr?.head;
         const artifacts = artifactsForHead(entry.result?.artifacts, head, entry.result?.machine);
         draw({ external_artifacts: entry.result?.external_artifacts, ...result, artifacts, machine: entry.result?.machine, change: entry.result?.change });
+        globalThis.duomuSheetGuard?.resetSheetEdits(sheet);
         contents.querySelector("[data-delivery-pr]")?.focus();
       } catch (err) {
         if (active === entry && sheet.open) {

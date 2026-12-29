@@ -34,6 +34,7 @@ duomuApp.register(function* (shared) {
   function setSelecting(on) {
     selecting = on;
     picked.clear();
+    shared.syncBackLayer?.(bar, on, () => setSelecting(false));
     (0, shared.renderSessions)();
   }
 

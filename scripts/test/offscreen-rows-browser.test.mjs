@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { slowDown, still } from "./column-slide-harness.mjs";
 import { DEMO_URL, launchChromium } from "./mobile-5tab-browser-harness.mjs";
 
 let browser;
@@ -20,6 +21,7 @@ async function openPage(t, viewport, touch, { motion = false } = {}) {
   await context.route("**/app-modules.js*", (route) => route.fulfill({ contentType: "text/javascript", body: modules }));
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
+  await slowDown(page);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(DEMO_URL + "?clean#/collie");
@@ -40,13 +42,13 @@ const look = (page) => page.evaluate((lists) => [...document.querySelectorAll(li
   };
 }), LISTS);
 const places = (seen) => seen.map(({ height, top, rows }) => ({ height, top, rows }));
-const chatWidth = (page) => page.evaluate(() => document.querySelector("#super-thread").parentElement.clientWidth);
+const chatWidth = (page) => page.evaluate(() => window.__view.clientWidth);
 // Opens or closes the file column, and waits until it stands still.
 async function slide(page, act) {
   const from = await chatWidth(page);
   await act();
-  await page.waitForFunction((from) => Math.abs(document.querySelector("#super-thread").parentElement.clientWidth - from) > 20 && !document.getElementById("app").getAnimations().length, from);
-  await page.waitForTimeout(100);
+  await page.waitForFunction((from) => Math.abs(window.__view.clientWidth - from) > 20, from);
+  await still(page);
 }
 const restored = (page) => page.waitForFunction(() => !document.querySelector("[data-offscreen]"));
 
@@ -95,11 +97,11 @@ test("off-screen rows are skipped only while a dialog blocks the page, and nothi
 test("a column that slides or is dragged skips no rows, and the message being read stays in place", async (t) => {
   const page = await openPage(t, { width: 1440, height: 420 }, false, { motion: true });
   await page.evaluate(() => {
-    const view = document.querySelector("#super-thread").parentElement;
+    const view = window.__view = document.querySelector("#super-thread").parentElement;
     view.dispatchEvent(new WheelEvent("wheel"));
     view.scrollTop = view.scrollHeight / 2;
   });
-  await page.waitForTimeout(600);
+  await still(page);
   const reading = () => page.evaluate(() => {
     const view = document.querySelector("#super-thread").parentElement.getBoundingClientRect();
     window.__row ||= [...document.querySelectorAll("#super-thread > *")].find((row) => row.getBoundingClientRect().bottom > view.top + 40);
@@ -120,10 +122,11 @@ test("a column that slides or is dragged skips no rows, and the message being re
   await page.mouse.move(grip.x + grip.width / 2, 200);
   await page.mouse.down();
   await page.mouse.move(grip.x + 60, 200, { steps: 4 });
-  await page.waitForFunction((width) => document.querySelector("#super-thread").parentElement.getBoundingClientRect().width > width + 20, beside.width);
+  await page.waitForFunction((width) => window.__view.clientWidth > width + 20, beside.width);
+  await still(page);
   assert.ok(Math.abs((await reading()).top - before.top) <= 1);
   await page.mouse.up();
-  await page.waitForTimeout(100);
+  await still(page);
   assert.ok(Math.abs((await reading()).top - before.top) <= 1);
 
   await slide(page, () => page.locator("#file-view [data-fv-close]:visible").click());
@@ -137,11 +140,11 @@ test("opening and closing a file again and again leaves the message being read w
   // rounding leaves over depends on where the reader is.
   for (const place of [0.36, 0.42, 0.48, 0.54, 0.6]) {
     await page.evaluate((place) => {
-      const view = document.querySelector("#super-thread").parentElement;
+      const view = window.__view = document.querySelector("#super-thread").parentElement;
       view.dispatchEvent(new WheelEvent("wheel"));
       view.scrollTop = view.scrollHeight * place;
     }, place);
-    await page.waitForTimeout(600);
+    await still(page);
     const top = () => page.evaluate(() => {
       const edge = document.querySelector("#super-thread").parentElement.getBoundingClientRect().top + 40;
       window.__row = window.__row?.isConnected && window.__row || [...document.querySelectorAll("#super-thread > *")].find((row) => row.getBoundingClientRect().bottom > edge);

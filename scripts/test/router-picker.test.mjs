@@ -107,6 +107,7 @@ test("router switch submit shows queued toast, handles errors, and never leaves 
     routerPicker: { close() { closed++; } },
     routerPickerSelection: () => ({ kind: "codex", machine: "", alias: "", model: "", effort: "" }),
     api: (path, opts) => nextApi(path, opts),
+    busy() {},
     toast: (msg) => toasts.push(msg),
     $: (sel) => sel === "#router-picker-error" ? errorEl : null,
   });

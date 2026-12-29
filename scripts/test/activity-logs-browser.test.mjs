@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import {
   cdpEndpoint, connectBrowser, openLogs,
 } from "./activity-log-browser-harness.mjs";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
 const skip = !cdpEndpoint;
 let browser;
@@ -211,17 +212,18 @@ test("390x844 has no horizontal overflow and mobile controls meet the 44px contr
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth,
         chip: rect(".log-chip"),
+        search: rect(".log-search-wrap"),
         input: rect("[data-log-search]"),
         machinePick: rect(".log-machine-wrap .pick"),
         barRight: document.querySelector(".log-bar").getBoundingClientRect().right,
       };
     });
     let m = await measure();
+    for (const sel of [".log-chip", ".log-search-wrap", ".log-machine-wrap .pick"]) await assertTappable(page.locator(sel).first(), `mobile ${sel}`);
     assert.ok(m.scrollWidth <= m.innerWidth, `empty state overflow ${m.scrollWidth} > ${m.innerWidth}`);
     assert.ok(m.barRight <= m.innerWidth + 1);
-    assert.ok(m.chip.h >= 44, `mobile chip ${m.chip.h}px`);
-    assert.ok(m.input.h >= 44, `mobile search input ${m.input.h}px`);
-    assert.equal(m.machinePick.h, 44, `enhanced mobile machine picker ${m.machinePick.h}px`);
+    // The input fills everything inside its field's 1px borders, or reaches over them.
+    assert.ok(m.input.h >= m.search.h - 2, `mobile search input ${m.input.h}px in ${m.search.h}px field`);
 
     await page.fill("[data-log-search]", "hub");
     await page.waitForSelector("[data-log-clear]");

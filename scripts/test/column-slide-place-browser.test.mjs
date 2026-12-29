@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { slowDown, still } from "./column-slide-harness.mjs";
 import { DEMO_URL, launchChromium } from "./mobile-5tab-browser-harness.mjs";
 
 let browser;
@@ -21,9 +22,7 @@ async function openPage(t) {
   await context.route("**/app-modules.js*", (route) => route.fulfill({ contentType: "text/javascript", body: modules }));
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
-  // DUOMU_TEST_CPU_RATE=4 runs it as on a slow computer.
-  const rate = Number(process.env.DUOMU_TEST_CPU_RATE || 1);
-  if (rate > 1) await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate });
+  await slowDown(page);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -68,19 +67,6 @@ async function read(page, parts, nth) {
   return place(page);
 }
 const place = (page) => page.evaluate(() => window.__part.getBoundingClientRect().top - window.__view.getBoundingClientRect().top);
-
-// Resolves once nothing on the page has moved for a while.
-const still = (page) => page.evaluate(() => new Promise((done) => {
-  let last = "", same = 0;
-  const look = () => {
-    const now = [window.__view.clientWidth, window.__view.scrollTop, window.__view.scrollHeight].join();
-    const busy = document.querySelector("body:not(.dragging) [data-offscreen]") || document.getElementById("app").getAnimations().length;
-    same = now === last && !busy ? same + 1 : 0;
-    last = now;
-    if (same >= 12) done(); else requestAnimationFrame(look);
-  };
-  look();
-}));
 const width = (page) => page.evaluate(() => window.__view.clientWidth);
 async function resized(page, from, act) {
   await act();

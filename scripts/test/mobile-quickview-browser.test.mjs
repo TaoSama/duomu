@@ -258,6 +258,47 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
     } finally { await context.close(); }
   });
 
+  await t.test("closing search opened from the drawer leaves no dead step", async () => {
+    const { context, page, errors } = await openPage(834, "#/collie");
+    const at = (idx) => page.waitForFunction((want) => history.state?.duomuIdx === want, idx);
+    const search = page.locator("#super-search");
+    try {
+      await openDrawer(page);
+      await page.locator("#qv-search").click();
+      await search.waitFor({ state: "visible" });
+      await at(1);
+      await page.locator("#super-search-close").click();
+      await search.waitFor({ state: "hidden" });
+      await at(0);
+      await page.locator("#super-search-btn").click();
+      await search.waitFor({ state: "visible" });
+      await at(1);
+      await back(page);
+      await search.waitFor({ state: "hidden" });
+      await at(0);
+
+      // The drawer moved to another page: closing search stays there, Back goes home.
+      await page.evaluate(() => { location.hash = "#/changelog"; });
+      await at(1);
+      await openDrawer(page);
+      await page.locator("#qv-search").click();
+      await search.waitFor({ state: "visible" });
+      await page.locator("#super-search-close").click();
+      await search.waitFor({ state: "hidden" });
+      await page.waitForTimeout(200);
+      assert.equal(await page.evaluate(() => location.hash), "#/collie");
+      await page.locator("#super-search-btn").click();
+      await search.waitFor({ state: "visible" });
+      await at(3);
+      await back(page);
+      await search.waitFor({ state: "hidden" });
+      await at(2);
+      await back(page);
+      await page.waitForFunction(() => location.hash === "#/changelog");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
   await t.test("Forward-reopened drawer captures source changes made after the first Back", async () => {
     const { context, page, errors } = await openPage(834, "#/collie");
     try {
@@ -267,11 +308,8 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator("#quickview-dialog").waitFor({ state: "hidden" });
       await page.locator("#side-search-clear").click();
       await page.locator("#side-search-input").fill("shop-api");
-      await page.locator("#super-search-btn").click();
-      await page.locator("#super-search-input").fill("发布");
-      await page.waitForTimeout(450);
-      const panelWasOpen = await page.locator(".search-results").isVisible();
 
+      // Search takes a step of its own, so opening it here would drop the drawer from Forward.
       await page.evaluate(() => history.forward());
       await page.locator("#quickview-dialog[open]").waitFor();
       await page.locator(".qv-ext").first().click();
@@ -281,9 +319,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.waitForTimeout(500);
 
       assert.equal(await page.locator("#side-search-input").inputValue(), "shop-api");
-      assert.equal(await page.locator("#super-search").isVisible(), true);
-      assert.equal(await page.locator("#super-search-input").inputValue(), "发布");
-      assert.equal(await page.locator(".search-results").isVisible(), panelWasOpen);
+      assert.equal(await page.locator("#super-search").isVisible(), false);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

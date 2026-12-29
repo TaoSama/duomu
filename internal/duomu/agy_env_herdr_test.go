@@ -58,12 +58,13 @@ func TestLaunchHerdrServerHeadlessKeyringEnv(t *testing.T) {
 			t.Setenv("DBUS_SESSION_BUS_ADDRESS", tc.dbus)
 			t.Setenv("SSH_CONNECTION", tc.sshConn)
 			t.Setenv("SSH_CLIENT", "")
-			bin := writeHerdrTestCommand(t, dir, "herdr", "printf '%s' \"$SSH_CONNECTION\" > herdr.ssh\n")
+			bin := writeHerdrTestCommand(t, dir, "herdr", "printf '%s' \"$SSH_CONNECTION\" > herdr.ssh\n: > herdr.done\n")
 			if !launchHerdrServer(bin, dir) {
 				t.Fatal("herdr server did not start")
 			}
 			waitUntil(t, 5*time.Second, func() bool {
-				_, err := os.Stat(filepath.Join(dir, "herdr.ssh"))
+				// The shell creates herdr.ssh before it writes to it.
+				_, err := os.Stat(filepath.Join(dir, "herdr.done"))
 				return err == nil
 			})
 			got, err := os.ReadFile(filepath.Join(dir, "herdr.ssh"))

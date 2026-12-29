@@ -27,6 +27,7 @@ duomuApp.register(function* (shared) {
     summaryAt: 0,
     attentionAt: { 7: 0, 30: 0 },
     loadingToday: false,
+    todayFailed: false,
     tokenError: "",
     tokenErrorKey: "",
     attentionError: "",
@@ -73,7 +74,7 @@ duomuApp.register(function* (shared) {
     const fb = sumSysmonToday();
     return window.duomuStats.renderTodayShortcut(statsData.today, {
       ico: shared.ico,
-      loading: statsData.loadingToday && !statsData.today,
+      loading: statsData.loadingToday && !statsData.today && !statsData.todayFailed,
       fallbackToday: fb.today,
       fallbackPerMin: fb.perMin,
     });
@@ -108,6 +109,9 @@ duomuApp.register(function* (shared) {
     const body = (0, shared.$)("#devices-body");
     if (!body) return;
     const prevFk = restoreFocusKey ?? (document.activeElement?.closest?.("#devices-body [data-fk]")?.dataset?.fk || null);
+    const retrySec = !prevFk && document.activeElement?.matches?.("#devices-body [data-stats-retry]")
+      ? document.activeElement.closest(".st-section")?.id || null
+      : null;
     const keepScroll = body.scrollTop;
     const html = renderStatsPage();
     if (body._html !== html) body.innerHTML = body._html = html;
@@ -117,6 +121,9 @@ duomuApp.register(function* (shared) {
     if (prevFk) {
       const el = body.querySelector(`[data-fk="${CSS.escape(prevFk)}"]`);
       if (el && el.offsetParent !== null) el.focus({ preventScroll: true });
+    } else if (retrySec) {
+      const btn = body.querySelector(`#${CSS.escape(retrySec)} [data-stats-retry]`);
+      if (btn && btn.offsetParent !== null) btn.focus({ preventScroll: true });
     }
   }
 
@@ -143,10 +150,12 @@ duomuApp.register(function* (shared) {
       const r = await (0, shared.api)("/api/usage/today");
       statsData.today = r;
       statsData.todayAt = Date.now();
+      statsData.todayFailed = false;
       statsData.tokenError = "";
       statsData.tokenErrorKey = "";
     } catch (err) {
       if (err.message === "unauthorized") throw err;
+      statsData.todayFailed = true;
       statsData.tokenError = err.message || "";
       statsData.tokenErrorKey = err.message ? "" : "stats.tok.failToday";
     } finally {

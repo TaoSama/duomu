@@ -267,6 +267,7 @@ duomuApp.register(function* (shared) {
   function renderBar({ reveal = false, prevFilter = filter, skipFocus = false } = {}) {
     if (!bar) return;
     bar.hidden = topics.size === 0;
+    shared.syncBackLayer?.(bar, barOpen && !bar.hidden, () => closeBar());
     bar.classList.toggle("has-filter", !!filter);
     if (typeof document !== "undefined") {
       document.getElementById?.("v-duomu")?.classList?.toggle("ptx-panel-open", !!(barOpen && topics.size > 0));
