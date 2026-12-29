@@ -394,3 +394,29 @@ test("R2 P1-2: delayed first restarting(grace_ms=35000) arriving 10s after disco
   assert.equal(h.exports.sseDisconnected, true, "must alert on schedule at 45s");
   assert.equal(h.alertHarness.bar.hidden, false);
 });
+
+test("R2 P1-3: primarySSEConnState reflects planned restart, expires to offline at 45s, clears on reconnect, and treats shutdown as offline", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev = h.instances[0];
+  ev.open();
+  ev.emit("ping", "");
+  assert.equal(h.exports.primarySSEConnState(), "online");
+
+  ev.emit("restarting", { reason: "upgrade", grace_ms: 45000 });
+  assert.equal(h.exports.primarySSEConnState(), "restarting");
+  ev.error(false);
+  assert.equal(h.exports.primarySSEConnState(), "restarting");
+
+  h.advance(44000);
+  assert.equal(h.exports.primarySSEConnState(), "restarting");
+  h.advance(1000);
+  assert.equal(h.exports.primarySSEConnState(), "offline");
+
+  ev.open();
+  ev.emit("ping", "");
+  assert.equal(h.exports.primarySSEConnState(), "online");
+
+  ev.emit("restarting", { reason: "shutdown", grace_ms: 45000 });
+  assert.equal(h.exports.primarySSEConnState(), "offline", "shutdown must never display yellow restarting");
+});

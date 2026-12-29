@@ -135,6 +135,7 @@ func runNode(args []string) {
 	bin := agentCLIPath(dir)
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, dataDir: dir, node: true, nodeConfigDir: dir}
 	srv.setNodeHubs(cfg.hubCandidates())
+	srv.setNodeRestartTarget(cfg.Hub, cfg.Token)
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
@@ -152,6 +153,7 @@ func runNode(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	srv.startXferHousekeep(ctx, dir)
 	srv.startNodeSessionSearchIndexer(ctx)
 	var reportService *reportOutboxService
 	if service, err := newReportOutboxService(); err != nil {
@@ -195,11 +197,7 @@ func runNode(args []string) {
 		},
 		dialPaused: nodeDialPaused,
 		runSession: func(ctx context.Context, hubURL string, onConnect func()) error {
-			attemptCfg := cfg
-			attemptCfg.Hub = hubURL
-			err := nodeSessionForServer(ctx, attemptCfg, *name, home, bin, *sock, srv, api, onConnect)
-			srv.kbRuntimeNode.pause()
-			return err
+			return runNodeSessionAttempt(ctx, cfg, hubURL, *name, home, bin, *sock, srv, api, onConnect)
 		},
 		onConnect: connected,
 		onRevoked: func(hubURL string) {
@@ -209,6 +207,17 @@ func runNode(args []string) {
 			os.Exit(1)
 		},
 	})
+}
+
+func runNodeSessionAttempt(ctx context.Context, cfg nodeConfig, hubURL, name, home, bin, sock string, srv *Server, api http.Handler, onConnect func()) error {
+	attemptCfg := cfg
+	attemptCfg.Hub = hubURL
+	srv.setNodeRestartTarget(attemptCfg.Hub, attemptCfg.Token)
+	err := nodeSessionForServer(ctx, attemptCfg, name, home, bin, sock, srv, api, onConnect)
+	if srv != nil && srv.kbRuntimeNode != nil {
+		srv.kbRuntimeNode.pause()
+	}
+	return err
 }
 
 type nodeReconnectLoopOptions struct {
@@ -401,14 +410,14 @@ func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin
 func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, sock string, srv *Server, api http.Handler, onConnect func()) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.Hub, "/")+nodeConnectPath, nil)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			return fmt.Errorf("invalid hub url: %w", ue.Err)
-		}
-		return fmt.Errorf("invalid hub url: %s", sanitizeNodeErrForLog(err, cfg.Token))
+		// Never surface raw url.Error details here: malformed URLs with passwords
+		// containing '/', '?', or '#' can embed password fragments in ue.Err
+		// (for example `invalid port ":pass" after host`).
+		return errors.New("invalid hub url")
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("Connection", "Upgrade")
+	setDualHeader(req.Header, xferUploadsHeader, "1")
 	setDualHeader(req.Header, "X-Duomu-Name", name)
 	setDualHeader(req.Header, "X-Duomu-Home", home)
 	if hub := strings.TrimRight(strings.TrimSpace(cfg.Hub), "/"); hub != "" {

@@ -29,7 +29,7 @@ const (
 	nodeFastMidDelayMax       = 2600 * time.Millisecond
 	nodeFastFencedDelayMin    = 400 * time.Millisecond
 	nodeFastFencedDelayMax    = 800 * time.Millisecond
-	nodeStandbyFencedCooldown = 8 * time.Second
+	nodeStandbyFencedCooldown = 2 * time.Second
 )
 
 type nodeReconnectBackoff struct {
@@ -249,14 +249,27 @@ func (s *nodeReconnectState) onDisconnect(now time.Time, hubs []string, attempte
 }
 
 // sanitizeHubLogURL strips credentials, query parameters, and fragments from a
-// hub URL before logging so tokens are never written to logs.
+// hub URL before logging. Any unparseable or ambiguous URL (for example a
+// malformed URL whose password contains '/', '?', or '#') is replaced with a
+// fixed placeholder and never printed verbatim.
 func sanitizeHubLogURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "(unknown)"
 	}
+	schemeEnd := strings.Index(s, "://")
+	if schemeEnd <= 0 {
+		return "(invalid hub url)"
+	}
+	rest := s[schemeEnd+3:]
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "(invalid hub url)"
+	}
+	// If '@' appears after "://" but url.Parse did not recognize userinfo,
+	// a '/', '?' or '#' inside a password likely split the authority and left
+	// credentials in u.Host (e.g. https://admin:123/a?s#s@hub.example.com).
+	if u.User == nil && strings.Contains(rest, "@") {
 		return "(invalid hub url)"
 	}
 	clean := url.URL{
@@ -267,9 +280,10 @@ func sanitizeHubLogURL(raw string) string {
 	return clean.String()
 }
 
-// redactURLCredentials scrubs userinfo (user:pass@) from any URL-like substring
-// in s, including malformed URLs rejected by url.Parse.
-func redactURLCredentials(s string) string {
+// sanitizeURLsInText replaces every URL-like token in s using sanitizeHubLogURL
+// so neither valid URLs with credentials/queries nor unparseable URLs (including
+// passwords containing '/', '?', '#', or spaces) are ever printed verbatim.
+func sanitizeURLsInText(s string) string {
 	var b strings.Builder
 	i := 0
 	for i < len(s) {
@@ -281,24 +295,24 @@ func redactURLCredentials(s string) string {
 			b.WriteString(s[i:])
 			return b.String()
 		}
-		authStart := i + rel + 3
-		quote := byte(0)
-		schemeStart := i + rel
+		sep := i + rel
+		schemeStart := sep
 		for schemeStart > i {
 			c := s[schemeStart-1]
 			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' {
 				schemeStart--
 				continue
 			}
-			if c == '"' || c == '\'' {
-				quote = c
-			}
 			break
 		}
-		end := authStart
+		quote := byte(0)
+		if schemeStart > i && (s[schemeStart-1] == '"' || s[schemeStart-1] == '\'') {
+			quote = s[schemeStart-1]
+		}
+		end := sep + 3
 		for end < len(s) {
 			c := s[end]
-			if c == '/' || c == '?' || c == '#' || c == '\n' || c == '\r' {
+			if c == '\n' || c == '\r' {
 				break
 			}
 			if quote != 0 {
@@ -310,16 +324,10 @@ func redactURLCredentials(s string) string {
 			}
 			end++
 		}
-		auth := s[authStart:end]
-		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-			b.WriteString(s[i:authStart])
-			b.WriteString("<redacted>@")
-			b.WriteString(auth[at+1:])
-			i = end
-		} else {
-			b.WriteString(s[i:end])
-			i = end
-		}
+		rawURL := s[schemeStart:end]
+		b.WriteString(s[i:schemeStart])
+		b.WriteString(sanitizeHubLogURL(rawURL))
+		i = end
 	}
 	if b.Len() == 0 {
 		return s
@@ -331,7 +339,21 @@ func sanitizeNodeErrForLog(err error, token string) string {
 	if err == nil {
 		return ""
 	}
-	msg := redactURLCredentials(err.Error())
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		cleanURL := sanitizeHubLogURL(ue.URL)
+		if cleanURL == "(invalid hub url)" || cleanURL == "(unknown)" {
+			// Unparseable URLs can embed password fragments in ue.Err
+			// (e.g. `invalid port ":pass" after host` when password contains '/' or '?').
+			return fmt.Sprintf("%s %s: invalid url", ue.Op, cleanURL)
+		}
+		inner := sanitizeURLsInText(ue.Err.Error())
+		if token != "" {
+			inner = strings.ReplaceAll(inner, token, "<redacted>")
+		}
+		return fmt.Sprintf("%s %q: %s", ue.Op, cleanURL, inner)
+	}
+	msg := sanitizeURLsInText(err.Error())
 	if token != "" {
 		msg = strings.ReplaceAll(msg, token, "<redacted>")
 	}

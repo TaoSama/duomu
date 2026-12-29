@@ -400,6 +400,8 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.equal((today.match(/<span>正在运行<\/span>/g) || []).length, 2);
   assert.match(today, /wb-agenda-head[\s\S]*wb-agenda-sub[\s\S]*wb-agenda-capture[\s\S]*wb-agenda-brief[\s\S]*wb-today-grid[\s\S]*wb-agenda-timeline/);
   assert.match(today, /wb-today-attention[\s\S]*wb-today-activity[\s\S]*wb-today-outcomes/);
+  assert.match(today, /id="wb-today-attention">\s*<div class="card-h"><h2 tabindex="-1">需要我处理或关注<\/h2><\/div>/);
+  assert.match(today, /id="wb-today-activity">\s*<div class="card-h"><h2 tabindex="-1">我正在做的<\/h2><\/div>/);
   assert.doesNotMatch(today, /wb-today-modules/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /快照失败|嵌入网页/);
   assert.match(nodes["#wb-main"].innerHTML, /<a href="#\/wb\/_\/messages">消息<\/a>有 2 个未读会话/);

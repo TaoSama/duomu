@@ -216,6 +216,8 @@
       "目标通道未配置有效的 Agent": "Target channel has no valid agent configured",
       "无法加载待重放请求": "Could not load the request to replay",
       "重放队列保存失败": "Failed to save retry queue",
+      "Token 统计未启用": "Token stats are not enabled",
+      "无法读取注意力汇总": "Could not load the attention summary",
     };
     if (Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
     const offlineMachine = raw.match(/^目标电脑\s+(.+?)\s+当前离线$/);
@@ -227,6 +229,24 @@
     const timeoutPrefix = raw.match(/^timeout:\s*(.+)$/);
     if (timeoutPrefix) return localizeServerText(timeoutPrefix[1]);
     return localizeQuotaText(raw);
+  }
+
+  const extensionProblems = new Map([
+    ["反复崩溃，已被系统停用", "was disabled after repeated crashes"],
+    ["10 分钟内崩溃了 3 次", "crashed 3 times in 10 minutes"],
+    ["启动失败", "failed to start"],
+    ["连接中断", "lost its connection"],
+    ["需要重新登录", "needs you to sign in again"],
+    ["运行出错", "encountered an error"],
+  ]);
+  function extensionSummary(title, id) {
+    if (!I.isEn()) return title;
+    for (const [problem, english] of extensionProblems) {
+      if (!title.endsWith(" " + problem)) continue;
+      const name = title.slice(0, -problem.length - 1);
+      return (I.localizeExtLabel?.(id, name) || name) + " " + english;
+    }
+    return title;
   }
 
   function localizeAlertText(text) {
@@ -462,7 +482,7 @@
     return localizeServerText(msg);
   }
 
-  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeServerError, localizeAlertText });
+  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeServerError, localizeAlertText, extensionSummary });
 
   if (typeof document !== "undefined" && document.body) {
     I.applyDOM(document);

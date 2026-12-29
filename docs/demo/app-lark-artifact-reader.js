@@ -457,16 +457,9 @@
   }
   function setMessageLocator(fn) { messageLocator = fn; }
 
-  /* ── inline entry points next to Feishu links in rendered messages ─── */
-  // The inbox always renders inside #auto-body, also when the workbench hosts it.
-  const inboxHost = document.querySelector("#auto-body");
+  /* ── Feishu link entry points in rendered messages ─────────────────── */
   let inlineEnabled = false;
   const inlineListeners = new Set();
-  let enhanceQueued = false;
-  const enhancedAnchors = new WeakSet();
-  const INLINE_READ_LABEL = "deliv.larkRead";
-  const LARK_DOMAIN_SUFFIX_RE = /\.(feishu\.cn|larkoffice\.com|larksuite\.com)$/i;
-  const LARK_TRACKING_PARAM_RE = /^(?:utm_.*|from|fromscene|from_scene|doc_from|docfrom|lk_jump_to_browser|lk_mobile_jump_to_browser)$/i;
   const INVALID_PERCENT_ESCAPE_RE = /%(?![0-9a-f]{2})/i;
   const INVALID_RAW_URL_CHAR_RE = /[\\\x00-\x1f\x7f]/;
 
@@ -479,7 +472,7 @@
       // Match server-side parseLarkArtifact (url.Parse + url.ParseQuery):
       // reject non-443 ports, double-dot hosts, overlong URLs, backslashes or
       // control chars, semicolons in raw query, and malformed percent escapes
-      // in raw query or fragment before ignoring tracking parameters.
+      // in raw query or fragment.
       if ((u.port && u.port !== "443") || u.hostname.includes("..") || u.href.length > 4096) return "";
       if (INVALID_RAW_URL_CHAR_RE.test(u.href)) return "";
       if (rawQuery.includes(";") || INVALID_PERCENT_ESCAPE_RE.test(rawQuery)) return "";
@@ -488,194 +481,56 @@
     } catch { return ""; }
   }
 
-  function decodeLarkFragment(hash) {
-    const raw = hash ? hash.slice(1) : "";
-    if (!raw) return "";
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw.replace(/%[0-9a-f]{2}/gi, (m) => m.toUpperCase());
-    }
-  }
-
-  // Structured target identity shared by cards and inline links within a
-  // message: preserves host/path identity, all non-tracking query parameters
-  // (sheet, range, table, view, ...), same-key value order (matching Go
-  // url.ParseQuery().Get), and decoded fragment as separate fields while
-  // ignoring tracking params and normalizing parameter order / encoding.
-  function larkTargetKey(href) {
-    const ref = C.larkDocRef(href);
-    if (!ref) return "";
-    try {
-      const u = new URL(href);
-      const canon = new URL(ref.canonical);
-      const docId = canon.hostname.toLowerCase().replace(LARK_DOMAIN_SUFFIX_RE, ".feishu") + canon.pathname;
-      const params = [];
-      for (const [k, v] of u.searchParams) {
-        if (LARK_TRACKING_PARAM_RE.test(k)) continue;
-        params.push([k, v]);
-      }
-      params.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-      const fragment = decodeLarkFragment(u.hash);
-      return JSON.stringify([docId, params, fragment]);
-    } catch { return ref.canonical; }
-  }
-
-  function messageContainer(a) {
-    return a.closest?.(".im-forward-entry")
-      || a.closest?.("[data-msg-id]")
-      || a.closest?.(".kb-document-card")
-      || a.closest?.(".im-content")
-      || null;
-  }
-
-  function removeAdjacentInlineRead(a) {
-    const next = a.nextElementSibling;
-    if (next?.matches?.(".lk-read-inline")) next.remove();
-    if (a.dataset?.larkEnhanced) delete a.dataset.larkEnhanced;
-    enhancedAnchors.delete(a);
-  }
-
-  function enhanceInline(root) {
-    if (!inlineEnabled) return;
-    const scopes = root ? [root] : [
-      document.querySelector("#inbox-detail"),
-      ...document.querySelectorAll(".kb-material-msgs, .kb-document-card"),
-    ];
-    const anchors = scopes.flatMap((scope) =>
-      Array.from(scope?.querySelectorAll("a.im-rich-link[href], a.im-link-card[href], a.url[href], .im-content a[href]") || []));
-    const cardTargets = new Map();
-    const inlineTargets = new Map();
-    const candidates = [];
-
-    for (const a of anchors) {
-      const conv = a.closest?.(".conv-card") || a.closest?.("[data-conv-id]");
-      if (!conv?.getAttribute?.("data-conv-id")?.startsWith("larkx:")) continue;
-      const href = readableLarkHref(a.href || a.getAttribute?.("href"));
-      if (!href) continue;
-      const targetKey = larkTargetKey(href);
-      const isCard = !!a.matches?.(".im-link-card");
-      const container = messageContainer(a);
-      if (isCard && container && targetKey) {
-        let targets = cardTargets.get(container);
-        if (!targets) { targets = new Set(); cardTargets.set(container, targets); }
-        targets.add(targetKey);
-      }
-      candidates.push({ a, href, targetKey, isCard, container });
-    }
-
-    for (const { a, href, targetKey, isCard, container } of candidates) {
-      if (isCard) {
-        if (enhancedAnchors.has(a) || a.dataset.larkEnhanced === "1") continue;
-        enhancedAnchors.add(a);
-        a.dataset.larkEnhanced = "1";
-        const label = tx(INLINE_READ_LABEL, "阅读正文");
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.dataset.larkRead = "1";
-        btn.dataset.larkUrl = href;
-        const card = document.createElement("span");
-        card.className = "lk-read-card";
-        btn.className = "lk-read-card-button";
-        btn.title = label;
-        btn.setAttribute("aria-label", label);
-        btn.setAttribute("data-i18n-title", INLINE_READ_LABEL);
-        btn.setAttribute("data-i18n-aria", INLINE_READ_LABEL);
-        btn.innerHTML = svg("book-open");
-        a.replaceWith(card);
-        card.append(a, btn);
-        continue;
-      }
-
-      if (a.closest?.("button")?.tagName === "BUTTON") {
-        removeAdjacentInlineRead(a);
-        continue;
-      }
-
-      const coveredByCard = !!(container && targetKey && cardTargets.get(container)?.has(targetKey));
-      const seenTargets = container ? inlineTargets.get(container) : null;
-      const alreadyHasInline = !!(seenTargets && targetKey && seenTargets.has(targetKey));
-
-      if (coveredByCard || alreadyHasInline) {
-        removeAdjacentInlineRead(a);
-        continue;
-      }
-
-      if (container && targetKey) {
-        let targets = inlineTargets.get(container);
-        if (!targets) { targets = new Set(); inlineTargets.set(container, targets); }
-        targets.add(targetKey);
-      }
-
-      if (enhancedAnchors.has(a) || a.dataset.larkEnhanced === "1") continue;
-      enhancedAnchors.add(a);
-      a.dataset.larkEnhanced = "1";
-      const label = tx(INLINE_READ_LABEL, "阅读正文");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "lk-read-inline";
-      btn.dataset.larkRead = "1";
-      btn.dataset.larkUrl = href;
-      btn.setAttribute("data-i18n", INLINE_READ_LABEL);
-      btn.textContent = label;
-      a.insertAdjacentElement("afterend", btn);
-    }
-  }
-  function scheduleEnhance() {
-    if (enhanceQueued) return;
-    enhanceQueued = true;
-    const run = () => { enhanceQueued = false; enhanceInline(); };
-    if (globalThis.requestAnimationFrame) requestAnimationFrame(run);
-    else setTimeout(run, 60);
-  }
   function setInlineEnabled(on) {
     const next = !!on;
     if (inlineEnabled === next) return;
     inlineEnabled = next;
     for (const fn of inlineListeners) fn(inlineEnabled);
     document.querySelectorAll(".lk-delivery").forEach((section) => { section.hidden = !inlineEnabled; });
-    if (!inlineEnabled) {
-      document.querySelectorAll(".lk-read-inline").forEach((b) => b.remove());
-      document.querySelectorAll(".lk-read-card").forEach((card) => {
-        const link = card.querySelector("a.im-link-card");
-        if (link) card.replaceWith(link);
-        else card.remove();
-      });
-      document.querySelectorAll('[data-lark-enhanced="1"]').forEach((a) => {
-        delete a.dataset.larkEnhanced;
-        enhancedAnchors.delete(a);
-      });
-    } else scheduleEnhance();
   }
 
-  function resolveMessageSource(btn) {
-    const row = btn.closest("[data-msg-id]");
-    const messageId = row?.getAttribute("data-msg-id") || "";
-    const card = btn.closest(".conv-card") || btn.closest("[data-conv-id]");
-    const conv = card?.getAttribute("data-conv-id")
+  function readableInlineAnchor(target) {
+    // Clicking the card's external-link icon opens Feishu directly.
+    if (target?.closest?.(".im-link-ext")) return null;
+    const a = target?.closest?.("a[href]");
+    if (!a) return null;
+    // Card action buttons (e.g. "查看变更详情") keep their original action.
+    if (a.matches?.(".im-action, .im-file-dl") || a.closest?.("button")) return null;
+    if (!(a.matches?.(".im-link-card, .im-rich-link, .url") || a.closest?.(".im-content, .conv-bubble"))) return null;
+    const conv = a.closest?.(".conv-card") || a.closest?.("[data-conv-id]");
+    if (!conv?.getAttribute?.("data-conv-id")?.startsWith("larkx:")) return null;
+    const href = readableLarkHref(a.href || a.getAttribute?.("href"));
+    if (!href) return null;
+    return { anchor: a, url: href };
+  }
+
+  function resolveMessageSource(el, explicitUrl = "", includeOpener = false) {
+    const row = el.closest?.("[data-msg-id]");
+    const messageId = row?.getAttribute?.("data-msg-id") || "";
+    const card = el.closest?.(".conv-card") || el.closest?.("[data-conv-id]");
+    const conv = card?.getAttribute?.("data-conv-id")
       || document.querySelector("#inbox-rows .inbox-row.sel")?.getAttribute("data-conv")
       || (history.state && history.state.inboxConv) || "";
-    const url = btn.dataset.larkUrl || "";
-    const proofs = row?.dataset.kbReaderLinks;
+    const url = explicitUrl || el.dataset?.larkUrl || el.href || el.getAttribute?.("href") || "";
+    const proofs = row?.dataset?.kbReaderLinks;
     const archiveProof = proofs ? JSON.parse(proofs)[C.larkDocRef(url)?.canonical] : undefined;
-    return { conv: conv || "", messageId: messageId || "", url, archiveProof, lang: globalThis.DuomuI18n?.getLang?.() };
+    const source = { conv: conv || "", messageId: messageId || "", url, archiveProof, lang: globalThis.DuomuI18n?.getLang?.() };
+    if (includeOpener) source.opener = el;
+    return source;
   }
 
   document.addEventListener("click", (event) => {
-    const btn = event.target.closest?.("[data-lark-read]");
-    if (!btn) return;
+    if (!inlineEnabled || event.defaultPrevented || event.button !== 0 ||
+      event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const hit = readableInlineAnchor(event.target);
+    if (!hit) return;
     event.preventDefault();
     event.stopPropagation();
-    const source = resolveMessageSource(btn);
-    btn.closest("dialog.im-forward-dialog[open]")?.close();
+    const forwardDialog = hit.anchor.closest?.("dialog.im-forward-dialog[open]");
+    const source = resolveMessageSource(hit.anchor, hit.url, !forwardDialog);
+    forwardDialog?.close();
     openMessage(source);
   }, true);
-
-  if (inboxHost) {
-    enhanceInline();
-    const observer = new MutationObserver(scheduleEnhance);
-    observer.observe(inboxHost, { childList: true, subtree: true });
-  }
 
   // Best-effort check through the existing inbox conversation API when the
   // row is not mounted. Bounded pagination; absence/unavailability is reported.
@@ -708,7 +563,7 @@
     // Whether Feishu links should open here now (larkx confirmed on).
     readable: () => inlineEnabled,
     onReadableChange: (fn) => { inlineListeners.add(fn); return () => inlineListeners.delete(fn); },
-    applyExternalArtifacts, applyExtensionState, setMessageLocator, enhanceInline, setInlineEnabled,
+    applyExternalArtifacts, applyExtensionState, setMessageLocator, setInlineEnabled,
     state: () => store.snapshot(), _store: store,
   };
 })();

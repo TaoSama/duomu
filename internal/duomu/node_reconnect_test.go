@@ -1,11 +1,14 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -158,24 +161,21 @@ func TestNodeReconnectStateFastWindowAndLongOutageBackoff(t *testing.T) {
 		}
 		now = now.Add(d)
 
-		// Attempt 2 on standby gets 503 ha_fenced -> skip standby for 8s, back to primary (800ms max).
+		// Attempt 2 on standby gets 503 ha_fenced -> skip standby for 2s, back to primary (800ms max).
 		d = st.onDisconnect(now, hubs, standby, errHubFenced, false, 50*time.Millisecond)
 		if d != nodeFastFencedDelayMax || st.target(hubs, primary) != primary {
 			t.Fatalf("after standby fenced: delay=%s target=%s", d, st.target(hubs, primary))
 		}
 		now = now.Add(d)
 
-		// Next retries within 8s cooldown stay on primary at 2s intervals without hitting standby.
-		for i := 0; i < 3; i++ {
-			d = st.onDisconnect(now, hubs, primary, err502, false, 50*time.Millisecond)
-			if d != nodeFastRetryDelayMax || st.target(hubs, primary) != primary {
-				t.Fatalf("cooldown retry %d at +%s: delay=%s target=%s, want 2s primary", i+1, now.Sub(t0), d, st.target(hubs, primary))
-			}
-			now = now.Add(d)
+		// Next retry within 2s cooldown stays on primary without hitting standby immediately.
+		d = st.onDisconnect(now, hubs, primary, err502, false, 50*time.Millisecond)
+		if d != nodeFastRetryDelayMax || st.target(hubs, primary) != primary {
+			t.Fatalf("cooldown retry at +%s: delay=%s target=%s, want 2s primary", now.Sub(t0), d, st.target(hubs, primary))
 		}
+		now = now.Add(d)
 
-		// Once 8s cooldown expires, standby is probed again (allows delayed failover).
-		now = now.Add(3 * time.Second)
+		// Once 2s cooldown expires, standby is probed again promptly (fast 2-6s failover).
 		d = st.onDisconnect(now, hubs, primary, err502, false, 50*time.Millisecond)
 		if d != nodeFastRetryDelayMax || st.target(hubs, primary) != standby {
 			t.Fatalf("after cooldown expired at +%s: delay=%s target=%s, want standby", now.Sub(t0), d, st.target(hubs, primary))
@@ -358,19 +358,43 @@ func TestNodeReconnectLogSanitizesURLAndToken(t *testing.T) {
 		t.Fatalf("unexpected paused disconnect log: %q", line3)
 	}
 
-	// Malformed URLs with embedded credentials in errors must never leak passwords.
+	// Malformed URLs with embedded credentials (including '/', '?', '#', spaces) must never leak passwords or print verbatim.
 	for _, rawErr := range []string{
 		`parse "https://admin:` + urlPass + `@bad host:443/api/node/connect": invalid character " " in host name`,
 		`parse "https://admin:p@ss word@bad host/api": invalid character " " in host name`,
+		`parse "https://admin:p/a?s#s@hub.example.com/api": invalid port`,
+		`parse "https://admin:123/a?s#s@hub.example.com/api": failed`,
 		`proxy setting: invalid proxy URL "http://proxyuser:` + urlPass + `@bad proxy:8118"`,
 		`Get "https://admin:` + urlPass + `@hub.example.com:badport/api": dial error`,
+		`Get "https://admin:pass123@hub.example.com:8443/base?token=` + secret + `": dial error`,
 	} {
 		got := sanitizeNodeErrForLog(errors.New(rawErr), secret)
-		if strings.Contains(got, urlPass) || strings.Contains(got, "p@ss word") || strings.Contains(got, "proxyuser:") || strings.Contains(got, "admin:") {
-			t.Fatalf("sanitizeNodeErrForLog leaked credentials from %q -> %q", rawErr, got)
+		for _, leaked := range []string{urlPass, "p@ss word", "p/a?s#s", "123/a?s#s", "proxyuser:", "admin:", "pass123", secret} {
+			if strings.Contains(got, leaked) {
+				t.Fatalf("sanitizeNodeErrForLog leaked %q from %q -> %q", leaked, rawErr, got)
+			}
 		}
-		if !strings.Contains(got, "<redacted>@") {
-			t.Fatalf("expected <redacted>@ marker in %q", got)
+	}
+
+	// Real *url.Error from url.Parse when password contains '/', '?', '#' can embed
+	// password fragments inside ue.Err (e.g. `invalid port ":p" after host`); must redact completely.
+	for _, rawURL := range []string{
+		"https://admin:p/a?s#s@hub.example.com/api",
+		"https://admin:secret?foo=bar@hub.example.com/api",
+		"https://admin:secret#frag@hub.example.com/api",
+		"https://admin:123/a?s#s@hub.example.com/api",
+	} {
+		if got := sanitizeHubLogURL(rawURL); got != "(invalid hub url)" {
+			t.Fatalf("sanitizeHubLogURL(%q) = %q, want (invalid hub url)", rawURL, got)
+		}
+		_, parseErr := url.Parse(rawURL)
+		if parseErr != nil {
+			got := sanitizeNodeErrForLog(parseErr, secret)
+			for _, leaked := range []string{"admin", "secret", ":p", "p/a", "foo=bar", "frag"} {
+				if strings.Contains(got, leaked) {
+					t.Fatalf("sanitizeNodeErrForLog(url.Parse(%q)) leaked %q -> %q", rawURL, leaked, got)
+				}
+			}
 		}
 	}
 }
@@ -381,19 +405,145 @@ func TestNodeSessionMalformedHubURLRedactsPassword(t *testing.T) {
 		"https://admin:" + pass + "@bad host:443",
 		"https://admin:" + pass + "@hub.example.com:notaport",
 		"http://admin:" + pass + "@hub.example.com/\x7f",
+		"https://admin:p/a?s#s@hub.example.com",
+		"https://admin:" + pass + "/x?y#z@hub.example.com",
+		"https://admin:" + pass + "?q=1@hub.example.com",
+		"https://admin:" + pass + "#frag@hub.example.com",
 	} {
 		cfg := nodeConfig{Hub: badHub, Token: "tok-123"}
 		err := nodeSessionForServer(t.Context(), cfg, "test-node-host", t.TempDir(), "", "", nil, http.NotFoundHandler(), nil)
 		if err == nil {
 			t.Fatalf("expected error for malformed hub %q", badHub)
 		}
-		if strings.Contains(err.Error(), pass) || strings.Contains(err.Error(), "admin:") {
-			t.Fatalf("nodeSessionForServer leaked password for %q: %v", badHub, err)
+		for _, leaked := range []string{pass, "admin", "p/a", ":p", "q=1", "frag"} {
+			if strings.Contains(err.Error(), leaked) {
+				t.Fatalf("nodeSessionForServer leaked %q for %q: %v", leaked, badHub, err)
+			}
 		}
 		logged := formatNodeReconnectLog(badHub, badHub, false, err, cfg.Token, time.Second)
-		if strings.Contains(logged, pass) || strings.Contains(logged, "admin:") {
-			t.Fatalf("formatNodeReconnectLog leaked password for %q: %s", badHub, logged)
+		for _, leaked := range []string{pass, "admin", "p/a", ":p", "q=1", "frag"} {
+			if strings.Contains(logged, leaked) {
+				t.Fatalf("formatNodeReconnectLog leaked %q for %q: %s", leaked, badHub, logged)
+			}
 		}
+	}
+}
+
+func TestStartLocalUIRedactsHubPasswordInLogs(t *testing.T) {
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(origOut)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	const pass1 = "LocalUISecretPass1"
+	const pass2 = "Slash/Query?Hash#Pass2"
+	local := startLocalUI(ctx, "127.0.0.1:0", "https://admin:"+pass1+"@hub.example.com:8443/base?token=tok-secret", nil, http.NotFoundHandler())
+	if local == "" {
+		t.Fatal("expected startLocalUI to bind on 127.0.0.1:0")
+	}
+	_ = startLocalUI(ctx, "127.0.0.1:0", "https://admin:"+pass2+"@bad host:443", nil, http.NotFoundHandler())
+
+	logged := buf.String()
+	for _, leaked := range []string{pass1, pass2, "admin:", "tok-secret", "Slash/Query"} {
+		if strings.Contains(logged, leaked) {
+			t.Fatalf("startLocalUI leaked %q in logs:\n%s", leaked, logged)
+		}
+	}
+	if !strings.Contains(logged, "https://hub.example.com:8443/base") {
+		t.Fatalf("expected sanitized hub URL in startLocalUI log:\n%s", logged)
+	}
+}
+
+func TestNodeReconnectFailoverUpdatesRestartTarget(t *testing.T) {
+	primaryHub := testTunnelHub(t)
+	standbyHub := testTunnelHub(t)
+	var primaryHits, primaryRestartHits, standbyRestartHits atomic.Int32
+
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == nodeRestartNotifyPath {
+			primaryRestartHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if primaryHits.Add(1) == 1 {
+			primaryHub.nodeConnect(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer primarySrv.Close()
+
+	standbySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == nodeRestartNotifyPath {
+			standbyRestartHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		standbyHub.nodeConnect(w, r)
+	}))
+	defer standbySrv.Close()
+
+	nodeSrv := &Server{node: true}
+	cfg := nodeConfig{Hub: primarySrv.URL, Hubs: []string{primarySrv.URL, standbySrv.URL}, Token: tunnelTestToken}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var connectedTo []string
+	var mu sync.Mutex
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runNodeReconnectLoop(ctx, nodeReconnectLoopOptions{
+			hubs:        func() []string { return cfg.hubCandidates() },
+			fallbackHub: cfg.Hub,
+			token:       cfg.Token,
+			jitter:      func(span time.Duration) time.Duration { return span / 2 },
+			runSession: func(ctx context.Context, hubURL string, onConnect func()) error {
+				return runNodeSessionAttempt(ctx, cfg, hubURL, "test-node-host", t.TempDir(), "", "", nodeSrv, http.NotFoundHandler(), func() {
+					mu.Lock()
+					connectedTo = append(connectedTo, hubURL)
+					mu.Unlock()
+					onConnect()
+					if hubURL == primarySrv.URL {
+						go func() {
+							deadline := time.Now().Add(2 * time.Second)
+							for time.Now().Before(deadline) {
+								primaryHub.herdr.mu.Lock()
+								m := primaryHub.herdr.remote["test-node"]
+								primaryHub.herdr.mu.Unlock()
+								if m != nil && m.close != nil {
+									m.close()
+									return
+								}
+								time.Sleep(5 * time.Millisecond)
+							}
+						}()
+					} else {
+						// Verify planned restart notification goes to the active standby hub, not dead primary.
+						nodeSrv.notifyHubPlannedRestart(ctx, "upgrade")
+						cancel()
+					}
+				})
+			},
+			sleep: func(ctx context.Context, _ time.Duration) bool { return ctx.Err() == nil },
+			logf:  func(string, ...any) {},
+		})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("failover restart target test did not finish")
+	}
+
+	if got := standbyRestartHits.Load(); got != 1 {
+		t.Fatalf("standby restart notification hits = %d, want 1", got)
+	}
+	if got := primaryRestartHits.Load(); got != 0 {
+		t.Fatalf("primary restart notification hits = %d, want 0", got)
 	}
 }
 

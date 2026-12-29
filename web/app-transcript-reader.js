@@ -220,9 +220,11 @@ duomuApp.register(function* (shared) {
       } else if (readerState.rawMode) {
         bodyHTML = `<pre class="tr-raw-pre">${model.highlightTermsHTML(item.text || "", readerState.query, readerState.caseSensitive, esc)}</pre>`;
       } else if (item.role === "user") {
-        bodyHTML = `<div class="tr-turn-text is-user">${model.highlightTermsHTML(item.text || "", readerState.query, readerState.caseSensitive, esc)}</div>`;
+        const text = window.duomuMemoryCite?.strip ? window.duomuMemoryCite.strip(item.text) : (item.text || "");
+        bodyHTML = `<div class="tr-turn-text is-user">${model.highlightTermsHTML(text, readerState.query, readerState.caseSensitive, esc)}</div>`;
       } else {
-        const rendered = typeof shared.md === "function" ? (0, shared.md)(item.text || "", { session: true, rich: false }) : esc(item.text || "");
+        const text = window.duomuMemoryCite?.strip ? window.duomuMemoryCite.strip(item.text) : (item.text || "");
+        const rendered = typeof shared.md === "function" ? (0, shared.md)(text, { session: true, rich: false }) : esc(text);
         const safe = model.sanitizeContextMarkdownHTML(rendered, (alt) => tx("tsearch.remoteImageBlocked", "[外部图片已隐藏：{alt}]", { alt }));
         bodyHTML = `<div class="tr-turn-text session-markdown" data-tr-md="1">${safe}</div>`;
       }

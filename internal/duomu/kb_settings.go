@@ -21,14 +21,15 @@ const (
 // kbSettings is the persisted experiment configuration. A missing row, empty
 // JSON or an absent enabled field all mean "off".
 type kbSettings struct {
-	Enabled         bool   `json:"enabled"`
-	Version         int64  `json:"version"`
-	AutoFade        bool   `json:"auto_fade"`
-	ProviderID      string `json:"provider_id"`
-	Model           string `json:"model"`
-	Machine         string `json:"machine,omitempty"`
-	AutoDedupe      bool   `json:"auto_dedupe,omitempty"`
-	BackfillDistill bool   `json:"backfill_distill,omitempty"`
+	Enabled              bool   `json:"enabled"`
+	Version              int64  `json:"version"`
+	AutoFade             bool   `json:"auto_fade"`
+	ProviderID           string `json:"provider_id"`
+	Model                string `json:"model"`
+	Machine              string `json:"machine,omitempty"`
+	AutoDedupe           bool   `json:"auto_dedupe,omitempty"`
+	BackfillHiddenTopics bool   `json:"backfill_hidden_topics,omitempty"`
+	BackfillDistill      bool   `json:"backfill_distill,omitempty"`
 }
 
 func defaultKBSettings() kbSettings {
@@ -208,11 +209,12 @@ func kbPutKV(db kbTxExecer, key string, value any) error {
 // Optional pipeline switches use *bool so saving settings from a UI form that
 // omits them preserves their persisted values instead of resetting them to false.
 type kbSettingsUpdate struct {
-	Enabled         bool  `json:"enabled"`
-	Version         int64 `json:"version"`
-	AutoFade        bool  `json:"auto_fade"`
-	AutoDedupe      *bool `json:"auto_dedupe"`
-	BackfillDistill *bool `json:"backfill_distill"`
+	Enabled              bool  `json:"enabled"`
+	Version              int64 `json:"version"`
+	AutoFade             bool  `json:"auto_fade"`
+	AutoDedupe           *bool `json:"auto_dedupe"`
+	BackfillHiddenTopics *bool `json:"backfill_hidden_topics"`
+	BackfillDistill      *bool `json:"backfill_distill"`
 }
 
 // saveSettingsUpdate validates, merges omitted optional switches from the
@@ -239,6 +241,9 @@ func (e *kbEngine) saveSettingsUpdate(enabled bool, in *kbSettingsUpdate, toggle
 		next.AutoFade = in.AutoFade
 		if in.AutoDedupe != nil {
 			next.AutoDedupe = *in.AutoDedupe
+		}
+		if in.BackfillHiddenTopics != nil {
+			next.BackfillHiddenTopics = *in.BackfillHiddenTopics
 		}
 		if in.BackfillDistill != nil {
 			next.BackfillDistill = *in.BackfillDistill

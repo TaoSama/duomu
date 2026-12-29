@@ -473,6 +473,14 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 }
 
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
+	return sp.appendEntryWithNotifyLocked(e, true)
+}
+
+func (sp *Super) appendEntrySilentLocked(e *Entry) *Entry {
+	return sp.appendEntryWithNotifyLocked(e, false)
+}
+
+func (sp *Super) appendEntryWithNotifyLocked(e *Entry, notify bool) *Entry {
 	sp.tagEntryLocked(e)
 	if e != nil && e.Topic != "" && !e.Removed && isMainThread(e.Thread) {
 		// Any fresh main-thread activity on a manually closed topic reopens it;
@@ -494,11 +502,13 @@ func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 		}
 		sp.mainRead.Unread++
 	}
-	if e.Role == "collie" || e.Tone == "blocked" || e.Tone == "error" || e.Tone == toneRemind {
-		sp.queueNotifyLocked(e)
-	}
-	if e.Tone == "done" || e.Tone == "error" {
-		sp.queueAPNSCompletionLocked(e)
+	if notify {
+		if e.Role == "collie" || e.Tone == "blocked" || e.Tone == "error" || e.Tone == toneRemind {
+			sp.queueNotifyLocked(e)
+		}
+		if e.Tone == "done" || e.Tone == "error" {
+			sp.queueAPNSCompletionLocked(e)
+		}
 	}
 	sp.changed()
 	return e

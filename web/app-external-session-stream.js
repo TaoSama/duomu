@@ -30,12 +30,13 @@ duomuApp.register(function* (shared) {
       blocked: globalThis.DuomuI18n?.t("ext.workingBlocked") ?? "在等你在电脑上确认",
     }[st] || "";
     const prev = box.hidden ? "" : box.textContent;
-    if (!text) { box.hidden = true; return; }
+    if (!text) { box.hidden = true; th?.classList.remove("has-working"); return; }
     if (text === prev) return;
     const was = (0, shared.nearBottom)(th);
     box.className = "working-row " + st;
     box.innerHTML = `<span class="dot ${st}"></span>${(0, shared.esc)(text)}`;
     box.hidden = false;
+    th.classList.add("has-working");
     (0, shared.stick)(th, was);
   }
   function extSendHint(e) {

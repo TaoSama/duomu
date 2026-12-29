@@ -86,7 +86,7 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 	}
 	target, err := url.Parse(hub)
 	if err != nil || target.Host == "" {
-		log.Printf("本机界面：hub 地址不对（%q）", hub)
+		log.Printf("本机界面：hub 地址不对（%s）", sanitizeHubLogURL(hub))
 		return ""
 	}
 	proxy := &httputil.ReverseProxy{
@@ -106,7 +106,7 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set(localProxyErrorHeader, "1")
 			w.WriteHeader(http.StatusBadGateway)
-			w.Write([]byte("连不上 hub（" + hub + "）：" + err.Error() + "\n"))
+			w.Write([]byte("连不上 hub（" + sanitizeHubLogURL(hub) + "）：" + sanitizeNodeErrForLog(err, "") + "\n"))
 		},
 	}
 	ln, err := net.Listen("tcp", addr)
@@ -116,7 +116,7 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	local := fmt.Sprintf("http://127.0.0.1:%d", port)
-	log.Printf("本机界面：%s （转发到 %s；在 Chrome 里可以安装成 app）", local, hub)
+	log.Printf("本机界面：%s （转发到 %s；在 Chrome 里可以安装成 app）", local, sanitizeHubLogURL(hub))
 	mux := http.NewServeMux()
 	mux.Handle("/", proxy)
 	mux.Handle("/direct/", srv.directHandler(hub, local, api))
