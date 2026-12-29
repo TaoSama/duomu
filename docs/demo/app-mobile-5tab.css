@@ -206,10 +206,24 @@
     padding-top: 0;
   }
 
+  /* In 5-tab mode #update-bar sits in the top .app padding strip, so .main
+     already starts below it; do not add --update-bar-h a second time to .decided. */
+  body.mob-5tab.has-update .main > .decided {
+    top: calc(64px + 8px);
+  }
+  body.mob-5tab.has-update.view-duomu .main > .decided {
+    top: calc(var(--duomu-head-h, 64px) + 8px);
+  }
+
   /* Cancel floating-bar top reservation on #v-duomu header when #update-bar
-     occupies the top .app padding strip. */
+     occupies the top .app padding strip; still reserve space for #decided. */
   body.mob-5tab.show-main #app > .main > #v-duomu:not([hidden]) > .d-head {
     margin-bottom: 0;
+  }
+  @media (min-height: 501px) {
+    body.mob-5tab.show-main.has-decided #app > .main > #v-duomu:not([hidden]) > .d-head {
+      margin-bottom: calc(var(--decided-h, 48px) + 16px);
+    }
   }
 
   /* Short narrow-landscape (e.g. 568x390 sideways): portrait (> 480px) stays untouched.

@@ -7,6 +7,7 @@ export function mainChatScrollStub(scroller) {
   return {
     calls,
     start() {},
+    reconcileNow() {},
     get mode() { return mode; },
     get navigating() { return mode === "navigating-to-target"; },
     navTargetId: "",
