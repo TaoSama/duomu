@@ -12,18 +12,19 @@ function fixture({ cost = 0 } = {}) {
   const view = () => ({ hidden: true, dataset: {}, querySelector: () => null });
   const nodes = { "#v-duomu": view(), "#v-more": view() };
   const later = (fn, ms = 0) => { timers.set(++serial, { fn, at: now + ms }); return serial; };
+  const document = { hidden: false, addEventListener: (type, fn) => listeners.set(type, fn) }, reads = [];
   const shared = { $: (selector) => nodes[selector], isMobile5Tab: () => true, taskAuthenticated: true, autoTab: "" };
   vm.runInNewContext(source, {
     duomuApp: { register(init) { const module = init(shared); const api = module.next().value; Object.defineProperty(shared, "tabShell", { get: () => api.tabShell }); module.next(); } },
     CSS: { supports: () => true }, performance: { now: () => now }, console,
-    document: { hidden: false, addEventListener() {} },
+    document,
     addEventListener: (type, fn) => listeners.set(type, fn),
     setTimeout: later, clearTimeout: (id) => timers.delete(id),
     requestAnimationFrame: (fn) => later(fn, 16),
     requestIdleCallback: (fn) => later(fn, 1), cancelIdleCallback: (id) => timers.delete(id),
   });
   const shell = shared.tabShell;
-  shell.register("chat", { refresh({ parked }) { if (parked) { rounds.push(now); now += cost; } } });
+  shell.register("chat", { load() { reads.push(now); }, refresh({ parked }) { if (parked) { rounds.push(now); now += cost; } } });
   shell.register("more", {});
   async function advance(ms, input) {
     for (const end = now + ms; now < end;) {
@@ -43,7 +44,7 @@ function fixture({ cost = 0 } = {}) {
   shell.enter("collie", "");
   shell.leave("collie", "");
   shell.enter("more", "");
-  return { shell, rounds, advance, now: () => now };
+  return { shell, rounds, reads, document, listeners, advance, now: () => now };
 }
 
 test("a parked tab catches up after a quiet spell, longer when its last round was slow", async () => {
@@ -86,4 +87,34 @@ test("a change waiting to be drawn is handed to show() when the tab opens", () =
   f.shell.leave("collie", "");
   assert.equal(f.shell.enter("collie", ""), true);
   assert.deepEqual(shown, [true, false]);
+});
+
+test("changed data is read at once, a burst shares reads, and drawing still waits", async () => {
+  const f = fixture();
+  await f.advance(5000);
+  const start = f.now();
+  f.shell.changed("chat");
+  assert.deepEqual(f.reads, [start]);
+  for (let i = 0; i < 20; i++) { f.shell.changed("chat"); await f.advance(50, true); }
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.rounds.length, 0, "not drawn while reading");
+  await f.advance(5000);
+  assert.deepEqual(f.reads, [start, start + 2000]);
+  assert.ok(f.rounds.length >= 1);
+});
+
+test("nothing is read in the background or for the open tab; coming to the front reads what was missed", async () => {
+  const f = fixture();
+  await f.advance(5000);
+  f.document.hidden = true;
+  f.shell.changed("chat");
+  await f.advance(60_000);
+  assert.equal(f.reads.length, 0);
+  f.document.hidden = false;
+  f.listeners.get("visibilitychange")();
+  assert.equal(f.reads.length, 1);
+  f.shell.enter("collie", "");
+  f.shell.changed("chat");
+  await f.advance(5000);
+  assert.equal(f.reads.length, 1);
 });

@@ -240,14 +240,17 @@ test("R2 P1: timers-version SSE refreshes #/more count both in-place and after l
     window.__testRemotePausedTimers.add(id);
     window.__testEventsES.emit("timers-version", "3");
   }, activeIds[1]);
+  await page.waitForFunction(() => window.__testTimerGets === 3);
   await page.waitForTimeout(100);
-  assert.equal(await page.evaluate(() => window.__testTimerGets), 2, "no wasted timers GET while off #/more");
 
-  // 3. Return to #/more -> invalidated cache refetches and displays updated pill "1" (never disappears)
-  await page.locator('#mob-tabbar [data-mob-tab="more"]').click();
-  await page.locator("#v-more").waitFor({ state: "visible" });
-  await page.waitForFunction(() => document.querySelector('#v-more [data-entry="timers"] .mob-row-pill')?.textContent.trim() === "1");
-  assert.equal(await page.evaluate(() => window.__testTimerGets), 3, "re-entering #/more after invalidation refetches exactly once");
+  // 3. Return to #/more -> the first frame has the updated pill "1", without another GET
+  const pill = await page.evaluate(() => new Promise((done) => {
+    addEventListener("hashchange", () => requestAnimationFrame(() => done(document.querySelector('#v-more [data-entry="timers"] .mob-row-pill')?.textContent.trim())), { once: true });
+    document.querySelector('#mob-tabbar [data-mob-tab="more"]').click();
+  }));
+  assert.equal(pill, "1");
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.__testTimerGets), 3, "read once while away, not again on return");
 });
 
 const tasksPage = (page) => page.evaluate(() => {

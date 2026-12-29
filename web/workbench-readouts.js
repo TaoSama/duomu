@@ -230,6 +230,9 @@
       void source("timers", active);
     }
 
+    // Timers read for a parked page.
+    function learnTimers(list) { loadedTimers = list; }
+
     async function refreshAll(nextCfg = config) {
       if (!nextCfg) return;
       await open(nextCfg, home, { force: true });
@@ -254,7 +257,7 @@
       }
     }
 
-    return { open, pause, close, project, inboxUnread, refreshTimers, refreshAll, refreshModule, workerProgress: () => workerProgress };
+    return { open, pause, close, project, inboxUnread, refreshTimers, learnTimers, refreshAll, refreshModule, workerProgress: () => workerProgress };
   }
 
   window.duomuWorkbenchReadouts = { mount };

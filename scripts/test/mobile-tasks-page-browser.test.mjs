@@ -299,3 +299,23 @@ test("a new count is written into the tab row in place, on every sub-tab", async
     assert.equal((await pageState(page)).tab, tab);
   }
 });
+
+test("task files changed again soon after a read are read before the tap, not after it", async (t) => {
+  const page = await openLargeTasks(t);
+  await openActive(page);
+  const target = await page.locator("#task-panel .tp-item").first().getAttribute("data-task");
+  await tap(page, "more");
+  for (const step of [31, 32]) {
+    await page.evaluate(([name, n]) => {
+      const row = window.__tasks.rows.find((r) => r.file.name === name);
+      row.file = { ...row.file, text: row.file.text.replace(/step \d+/, "step " + n) };
+      window.__tasks.changed();
+    }, [target, step]);
+    await page.waitForTimeout(2300);
+  }
+  const shown = await page.evaluate((name) => new Promise((done) => {
+    addEventListener("hashchange", () => requestAnimationFrame(() => done(document.querySelector(`[data-task="${name}"]`).textContent.includes("step 32"))), { once: true });
+    document.querySelector('[data-mob-tab="tasks"]').click();
+  }), target);
+  assert.equal(shown, true);
+});

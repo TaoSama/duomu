@@ -308,7 +308,13 @@ duomuApp.register(function* (shared) {
   shared.tabShell.register("more", {
     warm() { renderMoreView(); },
     show() { renderMoreView(); },
-    refresh({ entered }) { if (entered) ensureMoreCounts({ retry: true }); },
+    load: () => (0, shared.fetchAuto)("timers"),
+    refresh({ entered }) {
+      if (!entered) return;
+      ensureMoreCounts({ retry: true });
+      // Extensions switched on another device are not announced.
+      return (0, shared.fetchAuto)("ext").then(() => { if (shared.view === "more") renderMoreView(); });
+    },
   });
   shared.tabShell.register("today", {
     async warm() {
@@ -322,6 +328,7 @@ duomuApp.register(function* (shared) {
       if (shared.wbOn?.()) shared.workbench.redraw();
       else renderTodayFallback();
     },
+    load: () => shared.wbOn?.() ? shared.workbench.readParked() : undefined,
     refresh({ parked, entered }) {
       const fallback = !shared.wbOn?.();
       if (entered) (0, shared.prefetchTasks)();

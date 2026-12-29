@@ -629,6 +629,8 @@ duomuApp.register(function* (shared) {
     if (workbenchCompletionsVisible()) taskCompletions.refresh(true, { coalesce: true });
     else taskCompletions.invalidate?.();
     if (tasksParked()) markTasksStale();
+    shared.tabShell?.changed("tasks");
+    shared.tabShell?.changed("today");
   }
   function resetTaskPanel() {
     taskAuthenticated = false;
@@ -695,7 +697,7 @@ duomuApp.register(function* (shared) {
       if (wantTrailing) {
         const panelVisible = typeof taskPanel !== "undefined" && !taskPanel.hidden && !shared.taskDock?.collapsed && !taskPanel.hasAttribute?.("data-collapsed");
         const quickviewOpen = typeof document !== "undefined" && !!document.getElementById?.("quickview-dialog")?.open;
-        if (taskAuthenticated && (panelVisible || quickviewOpen)) {
+        if (taskAuthenticated && (panelVisible || quickviewOpen || tasksParked())) {
           loadTasks(true);
         } else {
           taskAt = 0;
@@ -824,6 +826,7 @@ duomuApp.register(function* (shared) {
       if (tasksPage.stale) renderTaskPanel();
       tasksPage.stale = false;
     },
+    load: () => Promise.all([loadTasks(true, { coalesce: true }), taskCompletions.refresh(true)]),
     async refresh({ parked }) {
       if (!parked) { renderTaskPanel(); return; }
       // Changed task files are read again before the tap, not on every change.

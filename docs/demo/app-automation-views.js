@@ -345,6 +345,8 @@ duomuApp.register(function* (shared) {
     if (shared.view === "more" && typeof shared.ensureMoreCounts === "function") {
       shared.ensureMoreCounts();
     }
+    shared.tabShell?.changed("more");
+    shared.tabShell?.changed("today");
   }
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are

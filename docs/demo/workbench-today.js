@@ -624,7 +624,7 @@
       }
     }
 
-    async function loadTimers(force = false) {
+    async function loadTimers(force = false, draw = true) {
       if (request && !force) return;
       if (force && request) {
         request.abort();
@@ -643,7 +643,7 @@
       } finally {
         if (request === controller) request = null;
       }
-      paint();
+      if (draw) paint();
     }
 
     async function loadDateAgenda(force = false) {
@@ -677,7 +677,7 @@
       }
     }
 
-    async function loadClosed() {
+    async function loadClosed(draw = true) {
       if (filesRequest) return;
       const controller = filesRequest = new AbortController();
       try {
@@ -692,7 +692,7 @@
       } finally {
         if (filesRequest === controller) filesRequest = null;
       }
-      paint();
+      if (draw) paint();
     }
 
     function captureState() {
@@ -747,6 +747,13 @@
       startClock();
       loadTimers();
       loadClosed();
+    }
+
+    // For the parked page: the new data without the drawing. Returns the timers.
+    async function load() {
+      if (!target) return null;
+      await Promise.all([loadTimers(true, false), loadClosed(false)]);
+      return timerState === "ready" ? timers : null;
     }
 
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
@@ -820,7 +827,7 @@
     }
 
     return {
-      show, hide, park, resume, prepare, captureState,
+      show, hide, park, load, resume, prepare, captureState,
       reloadTimers() {
         if (!target) return;
         void loadTimers(true);

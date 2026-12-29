@@ -22,6 +22,8 @@ duomuApp.register(function* (shared) {
   const stale = new Map();     // id → when its data first changed since it was drawn
   const refreshAfter = new Map(); // id → earliest time of the next parked refresh
   const costs = new Map();        // id → how long the last round held the page, ms
+  const unread = new Map();       // id → timer of a read still to come, 0 when due
+  const readAt = new Map();       // id → when its changed data was last read
   let active = "", epoch = 0, painted = true, warming = null;
   let idleHandle = 0, retryTimer = 0, lastInput = -QUIET_MS;
   let afterPaintQueue = [];
@@ -104,6 +106,36 @@ duomuApp.register(function* (shared) {
     if (version !== epoch) return;
     refreshAfter.set(id, performance.now() + Math.max(PARKED_REFRESH_MS, (costs.get(id) || 0) * COST_RATIO));
     if (id !== active) layOut(id);
+  }
+  // The hub says the data behind a parked tab changed. It is read right away,
+  // so that a tap finds it here; only drawing it waits for a quiet moment.
+  // A burst shares reads, and nothing is read while the page is in the background.
+  function changed(id) {
+    if (!nodes.has(id) || !tabs.get(id)?.load || unread.has(id)) return;
+    unread.set(id, 0);
+    readSoon(id);
+  }
+  function readSoon(id) {
+    if (document.hidden) return;
+    const wait = (readAt.get(id) ?? -PARKED_REFRESH_MS) + PARKED_REFRESH_MS - performance.now();
+    clearTimeout(unread.get(id));
+    if (wait > 0) unread.set(id, setTimeout(() => void read(id), wait));
+    else void read(id);
+  }
+  async function read(id) {
+    if (document.hidden) { unread.set(id, 0); return; }
+    const version = epoch;
+    unread.delete(id);
+    // Opened meanwhile: refresh() reads it.
+    if (!nodes.has(id)) return;
+    readAt.set(id, performance.now());
+    try {
+      await tabs.get(id).load();
+    } catch (err) {
+      console.debug("tab read:", id, err?.message);
+      return;
+    }
+    if (version === epoch) tabShell.parkedStale(id);
   }
   // Skipped contents are not laid out by themselves; reading a box inside
   // them does it now, in idle time, instead of in the frame of a tap.
@@ -192,6 +224,9 @@ duomuApp.register(function* (shared) {
     stale.clear();
     refreshAfter.clear();
     costs.clear();
+    for (const timer of unread.values()) clearTimeout(timer);
+    unread.clear();
+    readAt.clear();
     for (const id of [...nodes.keys()]) unpark(id);
     for (const methods of tabs.values()) methods.reset?.();
   }
@@ -200,8 +235,9 @@ duomuApp.register(function* (shared) {
     addEventListener(type, () => { lastInput = performance.now(); }, { capture: true, passive: true });
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) cancelIdle();
-    else schedule();
+    if (document.hidden) { cancelIdle(); return; }
+    for (const id of [...unread.keys()]) readSoon(id);
+    schedule();
   });
 
   // Switch as the finger lifts instead of on the click that follows: it comes
@@ -242,6 +278,7 @@ duomuApp.register(function* (shared) {
     },
     // For live updates whose visible view already redraws itself; no ids: all.
     parkedStale(...ids) { for (const id of ids.length ? ids : [...nodes.keys()]) if (nodes.has(id)) this.markStale(id); },
+    changed,
     isActive: (id) => active === id,
     isParked: (id) => nodes.has(id),
     // Forget a parked tab whose DOM another page is about to reuse.

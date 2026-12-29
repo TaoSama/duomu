@@ -456,6 +456,11 @@
       readouts.pause();
       return true;
     }
+    // Reads what the parked page shows, without drawing it.
+    async function readParked() {
+      const timers = await agenda.load();
+      if (timers) readouts.learnTimers(timers);
+    }
     function resume() {
       agenda.resume();
       return open("");
@@ -761,7 +766,7 @@
       add.refreshLang?.();
       review.refreshLang?.();
     }
-    return { open, close, park, resume, redraw: runRefreshAgenda, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshTimers, refreshInboxCount, refreshForLang };
+    return { open, close, park, readParked, resume, redraw: runRefreshAgenda, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshTimers, refreshInboxCount, refreshForLang };
   }
 
   window.duomuWorkbench = { arrange, navigationConfig, freeId, shift, mount, moduleIcon, moduleHref, LINKS, SHARE };
