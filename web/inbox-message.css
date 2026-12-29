@@ -549,6 +549,9 @@
   user-select: none;
 }
 .im-link-ext {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
   width: 13px;
   height: 13px;
   flex: none;
@@ -556,7 +559,19 @@
   color: var(--t-icon);
   opacity: .7;
 }
+.im-link-ext > svg { width: 13px; height: 13px; display: block; }
 .im-link-card:hover .im-link-ext { opacity: 1; color: var(--fg-2); }
+@media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .im-link-ext::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    inset-inline-end: -12px;
+    width: 44px;
+    height: 44px;
+    transform: translateY(-50%);
+  }
+}
 .im-link-tag {
   display: inline-flex;
   align-items: center;

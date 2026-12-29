@@ -191,7 +191,7 @@
     const spec = Object.hasOwn(LINK_TYPES, n.tone) ? LINK_TYPES[n.tone] : ["globe", "info"];
     const [icoName, accent] = spec;
     const ico = icoName ? window.duomuIcons?.svg(icoName) || "" : window.duomuLarkDocIcons.svg(n.tone);
-    const extIco = window.duomuIcons?.svg ? window.duomuIcons.svg("external-link", "im-link-ext") : "";
+    const extIco = window.duomuIcons?.svg ? `<span class="im-link-ext" aria-hidden="true">${window.duomuIcons.svg("external-link")}</span>` : "";
     const title = esc(n.text || n.name || url || tx("im.link", "链接"));
     const updated = linkUpdated(n.updated_at);
     const metaSegs = [];

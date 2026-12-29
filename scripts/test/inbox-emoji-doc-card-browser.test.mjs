@@ -267,6 +267,7 @@ async function openInbox(t, engineName, { width, height, theme, lang, touch }) {
     errors.push(text);
   });
   await page.goto("http://collie-test.local/#/auto/inbox");
+  await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
   await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
   await page.locator('[data-msg-id="m_docx"] a.im-link-card').waitFor();
   await page.evaluate(() => document.fonts.ready);
@@ -371,6 +372,106 @@ async function assertDocCards(page, { lang, touch, width }) {
   if (width <= 430) {
     assert.ok(sheet.author.sw > sheet.author.cw, `m_sheet_long_author: expected author ellipsis at width ${width}`);
   }
+  async function closeReaderHost() {
+    await page.evaluate(() => {
+      const btn = [...document.querySelectorAll(".fv-head [data-fv-close]")].find((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      if (btn) btn.click();
+      window.duomuLarkReader?.close?.(false);
+    });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  }
+
+  // External-link icon keeps 13×13 visual footprint while expanding hit area to 44×44 on mobile/touch
+  // without squeezing title width or hijacking card-body clicks; empty enhanceInline hook stays removed.
+  const extTarget = await page.evaluate(() => {
+    const card = document.querySelector('[data-msg-id="m_docx"] a.im-link-card');
+    card.scrollIntoView({ block: "center" });
+    const ext = card.querySelector(".im-link-ext");
+    const svg = ext.querySelector("svg");
+    const title = card.querySelector(".im-link-title");
+    const cr = card.getBoundingClientRect();
+    const er = ext.getBoundingClientRect();
+    const sr = svg.getBoundingClientRect();
+    const tr = title.getBoundingClientRect();
+    const after = getComputedStyle(ext, "::after");
+    const cx = er.left + er.width / 2;
+    const cy = er.top + er.height / 2;
+    const hitInfo = (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      return {
+        x, y,
+        hitExt: Boolean(el?.closest?.(".im-link-ext")),
+        tag: el ? `${el.tagName}.${el.className?.baseVal ?? el.className}` : "null",
+      };
+    };
+    return {
+      hasEnhanceInline: "enhanceInline" in (window.duomuLarkReader || {}),
+      cardBox: { x: cr.x, y: cr.y, w: cr.width, h: cr.height, right: cr.right, bottom: cr.bottom },
+      extBox: { x: er.x, y: er.y, w: er.width, h: er.height },
+      svgBox: { w: sr.width, h: sr.height },
+      afterContent: after.content,
+      afterW: parseFloat(after.width) || 0,
+      afterH: parseFloat(after.height) || 0,
+      points: {
+        above: hitInfo(cx, cy - 16),
+        below: hitInfo(cx, cy + 16),
+        left: hitInfo(cx - 16, cy),
+        right: hitInfo(Math.min(cr.right - 2, cx + 11), cy),
+        title: hitInfo(tr.left + tr.width * 0.35, tr.top + tr.height / 2),
+      },
+    };
+  });
+  assert.equal(extTarget.hasEnhanceInline, false, "empty enhanceInline function must be removed");
+  assert.ok(extTarget.extBox.w <= 14 && extTarget.extBox.h <= 14, `ext layout box squeezed title: ${JSON.stringify(extTarget.extBox)}`);
+  assert.ok(extTarget.svgBox.w <= 14 && extTarget.svgBox.h <= 14, `ext icon visual size changed: ${JSON.stringify(extTarget.svgBox)}`);
+  assert.equal(extTarget.points.title.hitExt, false, `card title must not be covered by ext hit area: ${JSON.stringify(extTarget.points.title)}`);
+
+  // Real pointer click probes on the card: prevent native navigation and observe whether reader intercepts.
+  async function clickPointHijacked(pt) {
+    await page.evaluate(() => {
+      window.__cardClickBubble = false;
+      const a = document.querySelector('[data-msg-id="m_docx"] a.im-link-card');
+      window.__cardStopNav = (e) => { window.__cardClickBubble = true; e.preventDefault(); };
+      a.addEventListener("click", window.__cardStopNav);
+    });
+    try {
+      await page.mouse.click(pt.x, pt.y);
+      const state = await page.evaluate(() => {
+        const a = document.querySelector('[data-msg-id="m_docx"] a.im-link-card');
+        if (a && window.__cardStopNav) a.removeEventListener("click", window.__cardStopNav);
+        return { opened: !window.__cardClickBubble, hadAnchor: Boolean(a), hash: location.hash };
+      });
+      await closeReaderHost();
+      assert.equal(state.hadAnchor, true, `click at (${pt.x},${pt.y}) navigated away or removed card (hash=${state.hash})`);
+      return state.opened;
+    } finally {
+      await page.evaluate(() => {
+        const a = document.querySelector('[data-msg-id="m_docx"] a.im-link-card');
+        if (window.__cardStopNav) a?.removeEventListener("click", window.__cardStopNav);
+      });
+      await closeReaderHost();
+    }
+  }
+
+  const expectTouchTarget = width <= 760 || Boolean(touch);
+  if (expectTouchTarget) {
+    assert.notEqual(extTarget.afterContent, "none", `mobile/touch (${width}) must expand .im-link-ext::after`);
+    assert.ok(extTarget.afterW >= 44 && extTarget.afterH >= 44, `mobile/touch (${width}) ext tap area < 44px: ${extTarget.afterW}x${extTarget.afterH}`);
+    for (const side of ["above", "below", "left", "right"]) {
+      assert.equal(extTarget.points[side].hitExt, true, `mobile/touch (${width}) off-center ${side} of ext icon must hit .im-link-ext, got ${JSON.stringify(extTarget.points[side])} (card=${JSON.stringify(extTarget.cardBox)}, ext=${JSON.stringify(extTarget.extBox)})`);
+    }
+    assert.equal(await clickPointHijacked(extTarget.points.above), false, `mobile/touch (${width}) off-center tap above ext icon must stay external`);
+    assert.equal(await clickPointHijacked(extTarget.points.left), false, `mobile/touch (${width}) off-center tap left of ext icon must stay external`);
+    assert.equal(await clickPointHijacked(extTarget.points.title), true, `mobile/touch (${width}) tap on card title must open reader`);
+  } else {
+    assert.equal(extTarget.afterContent, "none", `desktop (${width}) must not add 44px ::after hit box`);
+    assert.equal(extTarget.points.above.hitExt, false, `desktop (${width}) above ext icon should belong to card body, got ${JSON.stringify(extTarget.points.above)}`);
+    assert.equal(await clickPointHijacked(extTarget.points.above), true, `desktop (${width}) click above ext icon opens reader`);
+  }
+
   // All 5 Feishu card types: readable cards (wiki/docx/sheet) open reader on card body click and stay external on .im-link-ext;
   // unreadable cards (bitable/slides) stay external on card body click.
   const cardRouting = await page.evaluate(() => {
@@ -388,7 +489,7 @@ async function assertDocCards(page, { lang, touch, width }) {
         anchor.removeEventListener("click", stopNav);
       }
     };
-    const res = {
+    return {
       wikiBody: probe('[data-msg-id="m_wiki"] a.im-link-card .im-link-title'),
       docxBody: probe('[data-msg-id="m_docx"] a.im-link-card .im-link-title'),
       sheetBody: probe('[data-msg-id="m_sheet_long_author"] a.im-link-card .im-link-title'),
@@ -396,9 +497,8 @@ async function assertDocCards(page, { lang, touch, width }) {
       bitableBody: probe('[data-msg-id="m_bitable_no_author"] a.im-link-card .im-link-title'),
       slidesBody: probe('[data-msg-id="m_slides_no_time"] a.im-link-card .im-link-title'),
     };
-    window.duomuLarkReader?.close?.(false);
-    return res;
   });
+  await closeReaderHost();
   assert.deepEqual(cardRouting, {
     wikiBody: true,
     docxBody: true,

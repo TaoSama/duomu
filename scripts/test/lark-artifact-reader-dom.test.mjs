@@ -325,7 +325,7 @@ test("setInlineEnabled toggles delivery visibility and direct link interception 
   h.context.document.querySelectorAll = (selector) => selector === ".lk-delivery" ? [delivery] : [];
 
   reader.setInlineEnabled(true);
-  reader.enhanceInline(h.context.document);
+  assert.equal(reader.enhanceInline, undefined, "no-op enhanceInline hook removed");
   assert.equal(card.inserted.length, 0, "no inline pill inserted");
   assert.equal(card.card, null, "no book-open wrapper injected on link-card");
   assert.equal(dispatchAnchorClick(h, card).defaultPrevented, true);
@@ -415,10 +415,7 @@ test("neither inline links nor link-cards inject extra reader buttons", () => {
     { cls: "im-link-card", href: "https://example.feishu.cn/base/BitableCard01" },
     { cls: "im-link-card", href: "https://example.feishu.cn/slides/SlidesCard01" },
   ]);
-  const scope = { querySelectorAll: () => m.anchors };
-
   reader.setInlineEnabled(true);
-  reader.enhanceInline(scope);
 
   for (const a of m.anchors) {
     assert.equal(a.inserted.length, 0, "no inline pill may be injected");

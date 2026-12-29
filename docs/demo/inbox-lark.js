@@ -30,7 +30,6 @@
     if (row.dataset.kbReaderLinks) dialog.dataset.kbReaderLinks = row.dataset.kbReaderLinks;
     document.body.append(dialog);
     openForwardDialog(dialog, view);
-    window.duomuLarkReader?.enhanceInline(dialog);
   }
 
   function bind(root, hooks) {
@@ -392,7 +391,6 @@
           dialog.dataset.msgId = target.id;
         }
         openForwardDialog(dialog, target.view, getDetail().lark);
-        window.duomuLarkReader?.enhanceInline?.(dialog);
         trigger = el;
         return;
       }

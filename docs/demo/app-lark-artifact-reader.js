@@ -481,9 +481,6 @@
     } catch { return ""; }
   }
 
-  // Retained as a no-op hook for callers; links and document cards now open
-  // the reader directly on click without injecting extra buttons.
-  function enhanceInline() {}
   function setInlineEnabled(on) {
     const next = !!on;
     if (inlineEnabled === next) return;
@@ -566,7 +563,7 @@
     // Whether Feishu links should open here now (larkx confirmed on).
     readable: () => inlineEnabled,
     onReadableChange: (fn) => { inlineListeners.add(fn); return () => inlineListeners.delete(fn); },
-    applyExternalArtifacts, applyExtensionState, setMessageLocator, enhanceInline, setInlineEnabled,
+    applyExternalArtifacts, applyExtensionState, setMessageLocator, setInlineEnabled,
     state: () => store.snapshot(), _store: store,
   };
 })();
