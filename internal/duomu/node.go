@@ -135,6 +135,7 @@ func runNode(args []string) {
 	bin := agentCLIPath(dir)
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, dataDir: dir, node: true, nodeConfigDir: dir}
 	srv.setNodeHubs(cfg.hubCandidates())
+	srv.setNodeRestartTarget(cfg.Hub, cfg.Token)
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
@@ -152,6 +153,7 @@ func runNode(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	srv.startXferHousekeep(ctx, dir)
 	srv.startNodeSessionSearchIndexer(ctx)
 	var reportService *reportOutboxService
 	if service, err := newReportOutboxService(); err != nil {
@@ -196,6 +198,7 @@ func runNode(args []string) {
 		if len(hubs) > 0 {
 			attemptCfg.Hub = hubs[hubIdx%len(hubs)]
 		}
+		srv.setNodeRestartTarget(attemptCfg.Hub, attemptCfg.Token)
 		start := time.Now()
 		err := nodeSessionForServer(ctx, attemptCfg, *name, home, bin, *sock, srv, api, connected)
 		srv.kbRuntimeNode.pause()
@@ -341,6 +344,7 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("Connection", "Upgrade")
+	setDualHeader(req.Header, xferUploadsHeader, "1")
 	setDualHeader(req.Header, "X-Duomu-Name", name)
 	setDualHeader(req.Header, "X-Duomu-Home", home)
 	if hub := strings.TrimRight(strings.TrimSpace(cfg.Hub), "/"); hub != "" {

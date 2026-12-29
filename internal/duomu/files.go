@@ -18,11 +18,10 @@ import (
 // it wrote, a chart it drew), read-only. Bytes go out as an opaque attachment.
 // The HTML mode raises the text limit for the sandboxed file reader.
 const (
-	fileTextMax     = 1 << 20
-	fileHTMLMax     = 20 << 20
-	fileImageMax    = 20 << 20
-	fileMediaMax    = fileDownloadMax
-	fileDownloadMax = 100 << 20
+	fileTextMax  = 1 << 20
+	fileHTMLMax  = 20 << 20
+	fileImageMax = 20 << 20
+	fileMediaMax = 100 << 20
 )
 
 func isHTMLFileRequest(q url.Values) bool {
@@ -159,10 +158,6 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 413, map[string]any{"error": "HTML 文件超过 20 MB，无法预览"})
 		return
 	}
-	if download && fi.Size() > fileDownloadMax {
-		writeJSON(w, 413, map[string]any{"error": "文件超过 100 MB，无法通过网页直接下载"})
-		return
-	}
 	f, err := os.Open(p)
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
@@ -171,13 +166,12 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	if download {
-		h := w.Header()
-		setFileAttachmentHeaders(h, attachmentDisposition(p))
-		h.Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
-		h.Set("X-File-Kind", "download")
-		h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
-		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
-		io.Copy(w, io.LimitReader(f, fileDownloadMax))
+		openFi, statErr := f.Stat()
+		if statErr != nil {
+			writeJSON(w, 400, map[string]any{"error": statErr.Error()})
+			return
+		}
+		s.serveRangeFile(w, r, f, openFi, p, s.tilde(p))
 		return
 	}
 
@@ -296,6 +290,10 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 // tryRemoteDownloadFile looks across connected online nodes when a direct
 // ?download=1 link hits the hub without a machine parameter and is not on hub.
 func (s *Server) tryRemoteDownloadFile(w http.ResponseWriter, r *http.Request, rawPath string) bool {
+	method := r.Method
+	if method != http.MethodHead {
+		method = http.MethodGet
+	}
 	for _, m := range s.herdr.Machines() {
 		if m.Local || !m.Online {
 			continue
@@ -305,9 +303,17 @@ func (s *Server) tryRemoteDownloadFile(w http.ResponseWriter, r *http.Request, r
 			continue
 		}
 		u := "http://node/api/file?download=1&path=" + url.QueryEscape(rawPath)
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u, nil)
+		if r.URL.Query().Get("sha256") == "1" {
+			u += "&sha256=1"
+		}
+		req, err := http.NewRequestWithContext(r.Context(), method, u, nil)
 		if err != nil {
 			continue
+		}
+		for _, k := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"} {
+			if v := r.Header.Get(k); v != "" {
+				req.Header.Set(k, v)
+			}
 		}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -319,12 +325,16 @@ func (s *Server) tryRemoteDownloadFile(w http.ResponseWriter, r *http.Request, r
 		}
 		defer resp.Body.Close()
 		h := w.Header()
-		for _, k := range []string{"Content-Type", "Content-Disposition", "Content-Security-Policy", "Cache-Control", "Content-Length", "X-File-Kind", "X-File-Size", "X-File-Path"} {
+		for _, k := range []string{
+			"Content-Type", "Content-Disposition", "Content-Security-Policy", "Cache-Control",
+			"Content-Length", "Accept-Ranges", "Content-Range", "ETag", "Last-Modified",
+			xferFileHashHeader, "X-File-Kind", "X-File-Size", "X-File-Path",
+		} {
 			if v := resp.Header.Get(k); v != "" {
 				h.Set(k, v)
 			}
 		}
-		if resp.StatusCode == http.StatusOK {
+		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
 			h.Set("Content-Type", "application/octet-stream")
 			if h.Get("Content-Disposition") == "" {
 				h.Set("Content-Disposition", attachmentDisposition(rawPath))
@@ -332,7 +342,9 @@ func (s *Server) tryRemoteDownloadFile(w http.ResponseWriter, r *http.Request, r
 			h.Set("Content-Security-Policy", "sandbox")
 		}
 		w.WriteHeader(resp.StatusCode)
-		io.Copy(w, io.LimitReader(resp.Body, fileDownloadMax+4096))
+		if method != http.MethodHead && resp.StatusCode != http.StatusNotModified {
+			_, _ = io.Copy(w, resp.Body)
+		}
 		return true
 	}
 	return false

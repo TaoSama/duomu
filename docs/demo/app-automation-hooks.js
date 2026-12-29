@@ -469,7 +469,9 @@ duomuApp.register(function* (shared) {
     const v = (ext?.extensions || []).find((entry) => entry.manifest.id === id);
     const bot = match && (v?.status?.bots?.find((b) => b.id === match[1]) || v?.status?.bots?.[0]);
     const personalView = match && (ext?.extensions || []).find((entry) => entry.manifest.id === "larkx");
+    const alert = id && shared.sup?.resource_alerts?.find((a) => a.kind === "extension" && a.extension_id === id);
     const hState = {
+      alertReason: alert && (globalThis.DuomuI18n?.extensionReason?.(alert.reason) ?? alert.reason),
       botID: match?.[1] || "",
       botWizard: match ? shared.botWizard : null,
       personal: bot ? { [bot.id]: shared.botPersonal.get(bot.id)?.data } : null,
@@ -530,7 +532,7 @@ duomuApp.register(function* (shared) {
       const phaseSig = phaseOverlay && typeof phaseOverlay.forEach === "function"
         ? [...phaseOverlay.entries()].map(([pid, job]) => [pid, job?.phase || "", job?.to || ""])
         : null;
-      const data = id ? [extViewSig, extMachinesSig, extCleanupSig, extInboxSig, extLoginSig, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data, marketsSig, phaseSig]
+      const data = id ? [extViewSig, hState.alertReason, extMachinesSig, extCleanupSig, extInboxSig, extLoginSig, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data, marketsSig, phaseSig]
         : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr, (ext?.extensions || []).find((v) => v.manifest?.id === "larkx")?.setting?.config?.self_mention]
         : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url, v.setting?.auto_update || ""]), hState.marketChecking ? 1 : 0, hState.marketUpdatingAll ? 1 : 0, phaseSig]
         : sub === "webhooks" ? [r || null, hState.settingsErr]

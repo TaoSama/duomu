@@ -9,6 +9,7 @@ import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
 import { DEMO_URL, launchChromium } from "./mobile-5tab-browser-harness.mjs";
 
 const PHONE = { width: 390, height: 844 };
+const COMPACT_FOLD = { width: 680, height: 844 };
 const FOLDABLE = { width: 820, height: 1000 };
 const DESKTOP = { width: 1440, height: 900 };
 const WIDE_FILE = "#/file?path=perf-audit-v1.4.md";
@@ -30,6 +31,8 @@ function watchClasses() {
     ["#super-thread.has-scrub", "#mobile-topic-scrub:not([hidden])"],
     ["#thread.has-rail", "#pane-rail:not([hidden])"],
     ["#x-thread.has-rail", "#ext-rail:not([hidden])"],
+    ["#super-thread.has-working", "#super-thread:has(+ .working-row:not([hidden]))"],
+    ["#x-thread.has-working", "#x-thread:has(+ .working-row:not([hidden]))"],
     ["#super-working[data-after-topic]", "#super-thread:has(> :nth-last-child(1 of :not(.pt-hide))[data-pt-end]) + #super-working"],
   ];
   window.__mismatches = new Set();
@@ -109,11 +112,19 @@ async function offerUpdate(page) {
 const bannerGaps = (page) => page.evaluate(() => {
   const box = (sel) => document.querySelector(sel).getBoundingClientRect();
   const head = box("#v-duomu > .d-head"), bar = box("#update-bar");
-  return { belowHead: Math.round(bar.top - head.bottom), aboveChat: Math.round(box("#v-duomu > .d-head ~ :not([hidden])").top - bar.bottom) };
+  const next = box("#v-duomu > .d-head ~ :not([hidden])");
+  return {
+    mob5Tab: document.body.classList.contains("mob-5tab"),
+    barTop: Math.round(bar.top),
+    headBelowBar: Math.round(head.top - bar.bottom),
+    chatBelowHead: Math.round(next.top - head.bottom),
+    belowHead: Math.round(bar.top - head.bottom),
+    aboveChat: Math.round(next.top - bar.bottom),
+  };
 });
 
 test("the update bar follows the chat header while the view and its status slots change", async (t) => {
-  for (const viewport of [PHONE, FOLDABLE]) {
+  for (const viewport of [PHONE, COMPACT_FOLD, FOLDABLE]) {
     const size = `${viewport.width}px`;
     const page = await open(t, viewport, "#/settings/general");
     await expectStates(page, `${size} settings`, { off: ["view-duomu", "has-update"] });
@@ -124,8 +135,12 @@ test("the update bar follows the chat header while the view and its status slots
     for (const hidden of [false, true, false]) {
       await page.locator("#duomu-hdr-slots").evaluate((el, h) => { el.hidden = h; }, hidden);
       await frames(page);
-      const { belowHead, aboveChat } = await bannerGaps(page);
-      assert.ok(belowHead >= 8 && belowHead <= 9 && aboveChat >= 4, `${size} slots hidden=${hidden}: ${belowHead}px below the header, ${aboveChat}px above the chat`);
+      const g = await bannerGaps(page);
+      if (g.mob5Tab) {
+        assert.ok(g.barTop === 0 && g.headBelowBar >= 0 && g.headBelowBar <= 1 && g.chatBelowHead >= 0, `${size} slots hidden=${hidden}: barTop=${g.barTop}px, head ${g.headBelowBar}px below bar, chat ${g.chatBelowHead}px below header`);
+      } else {
+        assert.ok(g.belowHead >= 8 && g.belowHead <= 9 && g.aboveChat >= 4, `${size} slots hidden=${hidden}: ${g.belowHead}px below the header, ${g.aboveChat}px above the chat`);
+      }
     }
     await page.goBack();
     await expectStates(page, `${size} back`, { on: ["has-update"], off: ["view-duomu"] });
@@ -145,6 +160,20 @@ test("conversation details hide the tab bar and give it back however they close"
   await expectStates(page, "inbox detail", { on: ["conv-detail-open"], tabbar: false });
   await page.goBack();
   await expectStates(page, "inbox after Back", { off: ["conv-detail-open"], tabbar: true });
+
+  // Leaving by a link instead of Back, for example to the chat or a session.
+  const session = await page.evaluate(() => document.querySelector('a[href^="#/p/"]').getAttribute("href"));
+  for (const hash of ["#/collie", session, "#/tasks"]) {
+    await go(page, "#/auto/inbox");
+    await page.locator("#v-auto").locator(row).first().click();
+    await expectStates(page, `inbox detail before ${hash}`, { on: ["conv-detail-open"], tabbar: false });
+    await go(page, hash);
+    await expectStates(page, `${hash} from an inbox detail`, { off: ["conv-detail-open"], tabbar: true });
+    await page.goBack();
+    await expectStates(page, `inbox detail after Back from ${hash}`, { on: ["conv-detail-open"], tabbar: false });
+    await page.goBack();
+    await expectStates(page, `inbox after two Backs from ${hash}`, { off: ["conv-detail-open"], tabbar: true });
+  }
 
   await go(page, "#/wb/_/messages");
   await page.locator("#v-wb").locator(row).first().click();
@@ -252,9 +281,37 @@ test("chat rows, rails and topic spacing follow what is drawn", async (t) => {
     for (const hash of [...sessions, "#/collie"]) {
       await go(page, hash);
       await expectStates(page, `${size} ${hash}`, hash === "#/collie" ? { on: ["view-duomu"] } : { off: ["view-duomu"] });
+      if (!hash.startsWith("#/x/")) continue;
+      for (const status of ["working", "idle", "blocked"]) {
+        await page.evaluate((status) => {
+          const { ext, extCur, extWorking } = window.__app;
+          Object.assign(ext.find((x) => x.id === extCur), { live: true, status });
+          extWorking();
+        }, status);
+        await expectStates(page, `${size} external session ${status}`, { off: ["view-duomu"] });
+      }
+    }
+    for (const status of ["working", "idle"]) {
+      await page.evaluate((status) => {
+        const { sup, renderSuper } = window.__app;
+        Object.assign(sup.router, { status, replied: false });
+        renderSuper();
+      }, status);
+      await expectStates(page, `${size} Duomu ${status}`, { on: ["view-duomu"] });
+    }
+    // The chat may also be redrawn while another page is open.
+    await go(page, "#/settings/general");
+    await expectStates(page, `${size} settings`, { off: ["view-duomu"] });
+    for (const step of ["first", "second"]) {
+      await page.evaluate(() => {
+        const last = [...document.querySelectorAll("#super-thread > :not(.pt-hide)")].at(-1);
+        last.toggleAttribute("data-pt-end");
+        window.__app.syncTopicDecor();
+      });
+      await expectStates(page, `${size} ${step} redraw behind settings`, { off: ["view-duomu"] });
     }
     const markers = await seen(page);
-    for (const marker of [viewport === PHONE ? "#super-thread.has-scrub" : "#super-thread.has-rail", "#super-working[data-after-topic]"]) {
+    for (const marker of [viewport === PHONE ? "#super-thread.has-scrub" : "#super-thread.has-rail", "#super-working[data-after-topic]", "#super-thread.has-working", "#x-thread.has-working"]) {
       assert.ok(markers.includes(marker), `${size}: the walk reached ${marker}, saw ${markers}`);
     }
   }

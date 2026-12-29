@@ -51,6 +51,7 @@
   <link rel="stylesheet" href="app-external-session-actions.css">
   <link rel="stylesheet" href="app-devices.css">
   <link rel="stylesheet" href="app-ha.css">
+  <link rel="stylesheet" href="app-conn-update.css">
   <link rel="stylesheet" href="app-kb.css">
   <link rel="stylesheet" href="app-kb-map.css">
   <link rel="stylesheet" href="stats.css">
@@ -462,7 +463,7 @@
         <button type="button" id="feedback-detach" data-i18n-tip="feedback.detach" data-i18n-aria="feedback.detach" data-tip="取消关联" aria-label="取消关联">×</button>
       </div>
       <div class="feedback-field">
-        <label for="feedback-description"><span data-i18n="feedback.description">问题描述</span><span class="hint" data-i18n="feedback.required">必填 · ⌘/Ctrl + Enter 提交</span></label>
+        <label for="feedback-description"><span data-i18n="feedback.description">问题描述</span><span class="hint"><span data-i18n="feedback.required">必填</span><span class="feedback-key" data-feedback-key></span></span></label>
         <textarea id="feedback-description" maxlength="4000" required data-i18n-placeholder="feedback.placeholder" placeholder="哪里不对劲？你做了什么、实际发生了什么、预期是什么…"></textarea>
       </div>
       <div class="feedback-field">
@@ -508,6 +509,7 @@
 <script src="i18n-ha.js"></script>
 <script src="i18n-shortcuts.js"></script>
 <script src="i18n-automation.js"></script>
+<script src="i18n-stats.js"></script>
 <script src="i18n-reader.js"></script>
 <script src="i18n-ext.js"></script>
 <script src="i18n-triggers.js"></script>
@@ -688,7 +690,9 @@
 <script src="app-devices-upgrades.js"></script>
 <script src="app-machine-metrics.js"></script>
 <script src="app-device-pairing.js"></script>
+<script src="conn-state-model.js"></script>
 <script src="app-ha.js"></script>
+<script src="app-conn-update.js"></script>
 <script src="app-pane-header-stream.js"></script>
 <script src="app-terminal-scroll.js"></script>
 <script src="app-terminal-resize.js"></script>
@@ -699,6 +703,9 @@
 <script src="heartbeat-card.js"></script>
 <script src="app-pane-thread-render.js"></script>
 <script src="app-share-nonmain.js"></script>
+<script src="xfer-sha256.js"></script>
+<script src="xfer-upload.js"></script>
+<script src="xfer-download.js"></script>
 <script src="app-file-fetch.js"></script>
 <script src="app-file-directory.js"></script>
 <script src="app-sheet-grid.js"></script>

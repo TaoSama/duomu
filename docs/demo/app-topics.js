@@ -309,10 +309,13 @@ duomuApp.register(function* (shared) {
       }
       lastAppliedFilter = filter;
     }
+    markAfterTopic(box);
+    placeWashes();
+  }
+  function markAfterTopic(box) {
     let last = box.lastElementChild;
     while (last?.classList.contains("pt-hide")) last = last.previousElementSibling;
     $("#super-working")?.toggleAttribute?.("data-after-topic", !!last?.hasAttribute("data-pt-end"));
-    placeWashes();
   }
   const inWindow = (name) => $$("#super-thread > [data-pt-topic]").some((el) => el.dataset.ptTopic === name);
   const closePending = () => { if (shared.pendingOpen) { shared.pendingOpen = false; shared.renderPendingBar?.(); } };

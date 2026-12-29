@@ -1,6 +1,7 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
+    get computePendingCount() { return computePendingCount; },
     get syncDockBadge() { return syncDockBadge; },
     get clearDockBadge() { return clearDockBadge; },
     get getDockBadgeSnapshot() { return getDockBadgeSnapshot; },
@@ -68,6 +69,7 @@ duomuApp.register(function* (shared) {
   }
 
   function clearDockBadge() {
+    shared.renderMobileChatBadge?.(0, 0);
     return controller?.clear({ force: true }) ?? { supported: false, applied: false, count: 0 };
   }
 
@@ -76,8 +78,12 @@ duomuApp.register(function* (shared) {
   function syncDockBadge({ force = false } = {}) {
     if (!controller) return { supported: false, applied: false, count: 0 };
     if (syncingForeground) return { supported: Boolean(api()?.isSupported?.()), applied: false, count: 0 };
-    if (isSignedOut()) return controller.clear({ force });
+    if (isSignedOut()) {
+      shared.renderMobileChatBadge?.(0, 0);
+      return controller.clear({ force });
+    }
     const snap = getDockBadgeSnapshot();
+    shared.renderMobileChatBadge?.(snap.pendingCount);
     return controller.apply(snap.count, { force });
   }
 

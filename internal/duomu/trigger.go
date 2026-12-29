@@ -247,8 +247,8 @@ type deliveryReadBack struct {
 
 // deliveryFailure persists an unconfirmed delivery outcome for one target of a
 // trigger without a tracked deliveryReceipt (such as ordinary timers or
-// webhook/worker events), allowing unified delivery alerts to derive directly
-// from persisted triggers per target.
+// webhook/worker events) so failure status and late confirmation remain tracked
+// per target.
 type deliveryFailure struct {
 	Target    string     `json:"target"`
 	TriggerID string     `json:"trigger_id,omitempty"`

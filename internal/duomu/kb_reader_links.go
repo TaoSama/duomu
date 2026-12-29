@@ -49,7 +49,29 @@ func (s *Server) validKBReaderLink(req larkArtifactReadRequest, ref larkArtifact
 		}
 		return err == nil && allowed
 	}
-	return true
+	allowed, err := s.kbLocalReaderSource("ext:"+larkxID, req.Conv)
+	if err != nil {
+		log.Printf("knowledge-base: check reader source: %v", err)
+	}
+	return err == nil && allowed
+}
+
+// The signature outlives a source that is hidden or forgotten meanwhile, so
+// the archived conversation has to be readable again on every use.
+func (s *Server) kbLocalReaderSource(source, ref string) (bool, error) {
+	engine := s.sup.kb
+	if p := s.kbPlacement; p != nil {
+		p.local.mu.RLock()
+		defer p.local.mu.RUnlock()
+		engine = p.local.engine
+	}
+	if engine == nil {
+		return false, nil
+	}
+	var visible bool
+	err := engine.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM kb_receipts r JOIN kb_objects o ON o.object_id=r.object_id
+		WHERE r.source=? AND r.ref=? AND `+kbLiveLinkTarget+`)`, source, ref).Scan(&visible)
+	return visible, err
 }
 
 func (s *Server) kbReaderLinks(conv string, msg *InboxMsg) map[string]string {

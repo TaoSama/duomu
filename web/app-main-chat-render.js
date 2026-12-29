@@ -416,6 +416,7 @@ duomuApp.register(function* (shared) {
       if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="${iconSrc}" alt=""></span><span class="wk-t">${(0, shared.esc)(busy)}</span>`;
     }
     wk.hidden = !busy;
+    box.classList.toggle("has-working", !!busy);
     const active = shared.sup.workers.filter((w) => !w.ended);
     (0, shared.$)("#router-queue").textContent = (0, shared.routerQueueSummary)(active);
     const cx = (0, shared.$)("#router-ctx");

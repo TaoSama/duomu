@@ -13,7 +13,7 @@
 .thread > .tools + .msg, .thread > .tools + .say, .turn-body > .tools + .msg { margin-top: 22px; }
 .chatbg .thread { overflow: visible; min-height: 100%; }
 /* "还在跑" follows the last message instead of sitting at the bottom. */
-.chatbg .thread:has(+ .working-row:not([hidden])) { min-height: 0; }
+.chatbg .thread.has-working { min-height: 0; }
 /* Just put back and about to be laid out, a few rows at a time (app-thread-keep.js). */
 .thread > [data-returning] { flex-shrink: 0; content-visibility: auto; }
 .thread-empty { margin: auto; text-align: center; color: var(--t-empty); font-size: var(--fs-meta); }
