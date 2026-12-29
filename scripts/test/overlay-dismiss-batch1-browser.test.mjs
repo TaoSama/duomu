@@ -232,7 +232,7 @@ test("R2 P1-1: clicking a partially visible button or switch activates on the fi
     await page.locator("#duomu-menu [data-scope-sheet-open]").click();
     await page.locator("#scope-sheet[open] [data-scope-open-note]").waitFor();
 
-    const hit = await page.evaluate(() => {
+    const measureNoteBtn = () => page.evaluate(() => {
       const body = document.querySelector("#scope-sheet .scope-sheet-body").getBoundingClientRect();
       const btn = document.querySelector("#scope-sheet [data-scope-open-note]").getBoundingClientRect();
       const visTop = Math.max(btn.top, body.top);
@@ -246,7 +246,14 @@ test("R2 P1-1: clicking a partially visible button or switch activates on the fi
         y: (visTop + visBottom) / 2,
       };
     });
-    assert.ok(hit.visH >= 8 && hit.btnBottom > hit.bodyBottom, `expected half-visible note button at 360x800, got ${JSON.stringify(hit)}`);
+    let hit = await measureNoteBtn();
+    if (hit.btnBottom <= hit.bodyBottom + 6) {
+      const delta = Math.ceil((hit.bodyBottom - (hit.btnTop + 20)) / 0.88);
+      await page.setViewportSize({ width: 360, height: Math.max(480, 800 - delta) });
+      await page.waitForTimeout(80);
+      hit = await measureNoteBtn();
+    }
+    assert.ok(hit.visH >= 8 && hit.btnBottom > hit.bodyBottom, `expected half-visible note button at 360px width, got ${JSON.stringify(hit)}`);
 
     await page.mouse.click(hit.x, hit.y);
     await page.waitForFunction(() => !document.getElementById("scope-sheet")?.open, { timeout: 2000 });
