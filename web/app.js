@@ -259,6 +259,7 @@ duomuApp.register(function* (shared) {
     shared.inboxDetails.clear();
     shared.inboxLoading = null;
     shared.inboxDetail = shared.inboxPreview = null;
+    shared.inboxWindow?.reset();
     if (!("caches" in window)) return;
     try {
       for (const k of await caches.keys()) if (all ? (k.startsWith("duomu-") || k.startsWith("collie-")) : (k === shared.IMG_CACHE || k === "collie-img")) await caches.delete(k);

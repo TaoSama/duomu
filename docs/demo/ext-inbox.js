@@ -208,15 +208,15 @@
       } else row.querySelector(".inbox-l2").insertAdjacentHTML("beforeend", inboxUnreadBadge(n, c.muted));
     }
 
-    const inboxGapHTML = (side, height) => height > 0 ? `<li class="inbox-gap" data-inbox-gap="${side}" aria-hidden="true" style="height:${height}px"></li>` : "";
+    const inboxGapHTML = ({ key, height }) => `<li class="inbox-gap" data-inbox-gap="${key}" aria-hidden="true" style="height:${height}px"></li>`;
 
-    // part: the rows to draw out of a long list and the height left out on either side.
+    // part: the rows to draw out of a long list, and the height of each stretch left out.
     function inboxListRowsHTML(r, cur, channel, sub, query = "", matches, workbench = false, part) {
       const p = inboxPlace(r, channel, sub, workbench);
-      const shown = part?.rows || inboxShown(r, channel, sub, query, matches, workbench);
+      const shown = part ? [] : inboxShown(r, channel, sub, query, matches, workbench);
       const q = String(query || "").trim();
       const markReadText = tx("inbox.markRead", null, "标为已读");
-      const row = (c) => {
+      const row = (c, index) => {
         const n = c.unread > 0 ? c.unread : 0, kind = kindLabel(c);
         const name = c.name || c.chat, chLabel = extLabel(c.ext, c.label || c.ext);
         const line = c.ext === "larkx" ? duomuInboxMessage.legacyPreview(c.preview) : c.preview || "";
@@ -224,7 +224,8 @@
         const pinLabel = c.pinned ? tx("common.unpin", null, "取消置顶") : tx("common.pin", null, "置顶");
         const mention = atMe(c) ? `<span class="inbox-at">${esc(tx("inbox.mentionBadge", null, "[有人@我]"))}</span>` : "";
         const alarm = p.all && window.duomuWorkbenchMessages.alert(c) ? `<span class="pill plain bad wb-messages-alert">${esc(tx("inbox.alertBadge", null, "告警"))}</span>` : "";
-        return `<li class="inbox-item">
+        const place = part ? ` aria-setsize="${part.total}" aria-posinset="${index + 1}"` : "";
+        return `<li class="inbox-item"${place}>
           <div class="inbox-swipe pin" aria-hidden="true">${ico("pin")}<span>${esc(pinLabel)}</span></div>
           ${n ? `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>${esc(markReadText)}</span></div>` : ""}
           <div class="row inbox-row${n ? " unread" : ""}${c.id === cur ? " sel" : ""}" data-conv="${esc(c.id)}">
@@ -240,8 +241,7 @@
           </div>
         </li>`;
       };
-      const html = shown.map(row).join("");
-      if (part?.before || part?.after) return inboxGapHTML("before", part.before) + html + inboxGapHTML("after", part.after);
+      const html = part ? part.items.map((item) => item.conv ? row(item.conv, item.index) : inboxGapHTML(item)).join("") : shown.map(row).join("");
       if (html) return html;
       if (q) return `<li class="empty-row inbox-empty-q"><div>${esc(tx("inbox.emptyQuery", { q }, `没有匹配「${q}」的会话`))}</div><button type="button" class="btn small ghost" data-inbox-search-clear>${esc(tx("inbox.clearSearch", null, "清空搜索"))}</button></li>`;
       if (p.all) return `<li class="empty-row">${esc(window.duomuWorkbenchMessages.emptyText(p.sub))}</li>`;

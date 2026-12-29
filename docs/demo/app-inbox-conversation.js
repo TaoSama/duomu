@@ -308,6 +308,7 @@ duomuApp.register(function* (shared) {
     autoVersion[src] = (autoVersion[src] || 0) + 1;
     delete autoData[src];
     delete autoInflight[src];
+    if (src === "inbox") inboxKnown = { authVersion: -1 };
   }
   function autoSources(tab, sub) {
     if (tab === "events") return ["triggers", "inbox"];

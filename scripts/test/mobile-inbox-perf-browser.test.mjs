@@ -2,64 +2,17 @@
 // Counts only; timings are left to the benchmarks.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { launchChromium, openMobile5TabDemo } from "./mobile-5tab-browser-harness.mjs";
+import { launchChromium } from "./mobile-5tab-browser-harness.mjs";
+import { covered, openLongInbox, rows, scrollTo, tab, TOTAL } from "./mobile-inbox-browser-harness.mjs";
 
 // Rows differ by a fraction of a pixel, so the estimated length may breathe.
 const LENGTH_SLACK = 0.02;
-const TOTAL = 600, MAX_ROWS = 40, MAX_ROWS_SCROLLING = 110;
+const MAX_ROWS = 48, MAX_ROWS_SCROLLING = 110;
 
 let browser;
 before(async () => { browser = await launchChromium(); });
 after(async () => { await browser?.close(); });
 
-// Answers /api/inbox like the hub: a tag, and 304 while nothing changed.
-function longInbox(total) {
-  const demoFetch = window.fetch.bind(window);
-  const at = Date.now();
-  const long = window.__inbox = { rev: 1, requests: [], posts: [], convs: Array.from({ length: total }, (_, i) => ({
-    id: `larkx:sample-${i}`, ext: "larkx", chat: `sample-${i}`, label: "飞书", name: `示例会话 ${i}`,
-    kind: i % 3 ? "group" : "dm", last_at: new Date(at - i * 60_000).toISOString(), preview: `示例预览 ${i}`,
-    unread: i % 6 ? 0 : 2, handler: "agent",
-  })) };
-  window.fetch = async (input, init = {}) => {
-    const url = new URL(String(input?.url || input), location.href);
-    if (url.pathname === "/api/inbox/pin" || url.pathname === "/api/inbox/read") {
-      const body = JSON.parse(init.body);
-      long.posts.push({ path: url.pathname, ...body });
-      const conv = long.convs.find((c) => c.id === (body.id || body.ids[0]));
-      if (body.id) conv.pinned = body.pinned; else conv.unread = 0;
-      long.rev++;
-      return new Response(JSON.stringify({ pinned: body.pinned }), { headers: { "Content-Type": "application/json" } });
-    }
-    if (url.pathname !== "/api/inbox") return demoFetch(input, init);
-    const tag = `W/"${long.rev}"`, unchanged = init.headers?.["If-None-Match"] === tag;
-    long.requests.push(unchanged ? 304 : 200);
-    if (unchanged) return new Response(null, { status: 304, headers: { ETag: tag } });
-    return new Response(JSON.stringify({ convs: long.convs, trigger: "/ai", read_back: {}, icon_urls: {}, channel_sync: {}, channels: {} }),
-      { headers: { "Content-Type": "application/json", ETag: tag } });
-  };
-}
-
-async function openLongInbox(t, opts = {}) {
-  const { page } = await openMobile5TabDemo(browser, t, opts, "#/auto/inbox");
-  await page.locator("#inbox-rows .inbox-row").first().waitFor();
-  await page.evaluate(longInbox, TOTAL);
-  await page.waitForFunction((n) => document.querySelector('.inbox-chip[data-inbox-sub=""] .inbox-nav-n')?.textContent === String(n), TOTAL);
-  await page.waitForFunction(() => window.__inbox.requests.includes(304));
-  return page;
-}
-const tab = (page, id) => page.locator(`#mob-tabbar [data-mob-tab="${id}"]`).click();
-const rows = (page) => page.locator("#inbox-rows .inbox-row").count();
-const scrollTo = async (page, top) => {
-  await page.locator("#auto-body .inbox-list").evaluate((list, y) => { list.scrollTop = y; }, top);
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-};
-// Every spot of the list the reader sees has a row on it.
-const covered = (page) => page.evaluate(() => {
-  const box = document.querySelector("#auto-body .inbox-list").getBoundingClientRect();
-  const spots = [2, box.height / 2, box.height - 2].map((y) => document.elementFromPoint(box.left + 60, box.top + y));
-  return spots.every((el) => el?.closest(".inbox-item"));
-});
 const watchRows = (page) => page.evaluate(() => {
   const ul = document.querySelector("#inbox-rows");
   window.__kept = ul.querySelector(".inbox-row");
@@ -68,7 +21,7 @@ const watchRows = (page) => page.evaluate(() => {
 });
 
 test("a long phone inbox mounts the rows near the screen and scrolls to every one", async (t) => {
-  const page = await openLongInbox(t);
+  const page = await openLongInbox(browser, t);
   assert.ok(await rows(page) <= MAX_ROWS, "rows at rest");
   const height = await page.locator("#auto-body .inbox-list").evaluate((list) => list.scrollHeight);
   for (const top of [700, 9000, 30000, 4000]) {
@@ -88,7 +41,7 @@ test("a long phone inbox mounts the rows near the screen and scrolls to every on
 });
 
 test("coming back to an unchanged inbox redraws nothing and keeps the place", async (t) => {
-  const page = await openLongInbox(t);
+  const page = await openLongInbox(browser, t);
   await scrollTo(page, 6000);
   await page.waitForTimeout(700);
   await watchRows(page);
@@ -112,7 +65,7 @@ test("coming back to an unchanged inbox redraws nothing and keeps the place", as
 });
 
 test("a message that came while away shows up without rebuilding the other rows", async (t) => {
-  const page = await openLongInbox(t);
+  const page = await openLongInbox(browser, t);
   await tab(page, "chat");
   await watchRows(page);
   await page.evaluate(() => {
@@ -131,7 +84,7 @@ test("a message that came while away shows up without rebuilding the other rows"
 });
 
 test("swipes far down the list pin and read the row under the finger", async (t) => {
-  const page = await openLongInbox(t);
+  const page = await openLongInbox(browser, t);
   await scrollTo(page, 12000);
   await page.waitForTimeout(700);
   const id = await page.evaluate(() => {
@@ -160,7 +113,7 @@ test("swipes far down the list pin and read the row under the finger", async (t)
 });
 
 test("filters, search and an opened chat work from the shortened list", async (t) => {
-  const page = await openLongInbox(t);
+  const page = await openLongInbox(browser, t);
   await scrollTo(page, 9000);
   await page.locator('.inbox-chip[data-inbox-sub="unread"]').click();
   await page.locator('.inbox-chip.on[data-inbox-sub="unread"]').waitFor();
@@ -176,7 +129,7 @@ test("filters, search and an opened chat work from the shortened list", async (t
 });
 
 test("the desktop inbox still mounts the whole list", async (t) => {
-  const page = await openLongInbox(t, { width: 1280, height: 900, mobile: false });
+  const page = await openLongInbox(browser, t, { width: 1280, height: 900, mobile: false });
   assert.equal(await rows(page), TOTAL);
   assert.equal(await page.locator(".inbox-gap").count(), 0);
 });

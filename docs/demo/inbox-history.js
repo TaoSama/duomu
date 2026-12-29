@@ -223,6 +223,10 @@
     const existing = new Map(Array.from(current.children, (row) => [conversationKey(row), row]));
     const desired = new Map(Array.from(next.children, (row) => {
       const key = conversationKey(row), old = existing.get(key);
+      // A row pushed down by a new one is still the same row.
+      if (old) for (const name of ["aria-setsize", "aria-posinset"]) {
+        if (row.hasAttribute(name) && old.getAttribute(name) !== row.getAttribute(name)) old.setAttribute(name, row.getAttribute(name));
+      }
       return [key, old?.isEqualNode(row) ? old : row];
     }));
     placeConversationRows(list, current, desired, keepPosition);
@@ -242,14 +246,11 @@
   }
 
   // Move the mounted part of a long list. html has only the rows that were not
-  // mounted yet, and the gaps; ids is every row wanted, in order.
-  function slideConversationRows(current, html, ids) {
-    const rows = new Map(Array.from(current.children, (row) => [conversationKey(row), row]));
-    const gaps = new Map();
-    for (const row of Array.from(parse(html).children)) (row.dataset.inboxGap ? gaps : rows).set(conversationKey(row), row);
-    const order = [...(gaps.has("before") ? ["before"] : []), ...ids, ...(gaps.has("after") ? ["after"] : [])];
-    const desired = new Map(order.map((key) => [key, gaps.get(key) || rows.get(key)]).filter(([, row]) => row));
-    placeConversationRows(current.closest(".inbox-list"), current, desired, true);
+  // mounted yet, and the gaps; keys is every row and gap wanted, in order.
+  function slideConversationRows(list, current, html, keys) {
+    const rows = new Map([...current.children, ...parse(html).children].map((row) => [conversationKey(row), row]));
+    const desired = new Map(keys.filter((key) => rows.has(key)).map((key) => [key, rows.get(key)]));
+    placeConversationRows(list, current, desired, true);
   }
 
   function patchConversationSearchRows(current, html) {
