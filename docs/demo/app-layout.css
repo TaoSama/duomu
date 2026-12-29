@@ -207,6 +207,7 @@
 .main { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .view { display: flex; flex-direction: column; min-height: 0; flex: 1; padding-top: env(safe-area-inset-top); padding-right: env(safe-area-inset-right); }
 .d-head { display: flex; flex: none; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: var(--bw) solid var(--line); min-height: 61px; }
+@media (min-width: 761px) { #v-settings > .d-head { min-height: 68px; } }
 .sidebar-toggle { display: none; }
 @media (min-width: 600px) and (not (pointer: coarse)) {
   body:not(.reading-file, .workbench-active) .sidebar-toggle { display: inline-grid; }
@@ -276,10 +277,14 @@
 .menu button:hover { background: var(--bg-2); }
 .menu button.menu-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .menu button.menu-toggle > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.menu-switch { position: relative; width: 32px; height: 18px; border-radius: 999px; background: var(--line-2); flex: none; transition: background .15s; }
-.menu-switch::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); box-shadow: var(--shadow-sm); transition: transform .15s; }
+.menu-switch { position: relative; width: var(--switch-w, 38px); height: var(--switch-h, 22px); margin-block: -2px; border-radius: 999px; background: var(--line-2); flex: none; transition: background .15s; }
+.menu-switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: calc(var(--switch-h, 22px) - 6px); height: calc(var(--switch-h, 22px) - 6px); border-radius: 50%; background: var(--bg); box-shadow: var(--shadow-sm); transition: transform .15s; }
 .menu button.menu-toggle[aria-checked="true"] .menu-switch { background: var(--accent); }
-.menu button.menu-toggle[aria-checked="true"] .menu-switch::after { transform: translateX(14px); background: var(--on-accent); }
+.menu button.menu-toggle[aria-checked="true"] .menu-switch::after { transform: translateX(calc(var(--switch-w, 38px) - var(--switch-h, 22px))); background: var(--on-accent); }
+.menu > button:not([hidden]):has(> .ico) { display: flex; align-items: center; gap: 10px; }
+.menu > button > .ico { flex: none; width: 16px; height: 16px; color: var(--t-icon); }
+.menu > button.danger > .ico { color: inherit; }
+.menu button.menu-toggle > .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .menu hr { border: 0; border-top: var(--bw) solid var(--line); margin: 6px 4px; }
 
 .foot-menu {

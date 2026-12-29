@@ -256,10 +256,25 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   assert.ok(m1024.inputH >= 44, `1024 coarse input height >=44px (got ${m1024.inputH})`);
   assert.ok(m1024.inputFS >= 16, `1024 coarse input font-size >=16px (got ${m1024.inputFS})`);
 
-  // 3. 720 foldable: zero horizontal overflow
+  // 3. 680 & 720 foldable/split: zero horizontal overflow and no 240px flex-basis height stretch on column .pref > .pl
+  const p680 = await open(t, { width: 680, height: 800, lang: "en", theme: "light" }, "?clean#/devices/connect");
+  await p680.locator("#ha-connect-card").waitFor({ state: "visible" });
+  const m680 = await p680.evaluate(() => ({
+    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > .pl")].map((el) => Math.round(el.getBoundingClientRect().height)),
+  }));
+  assert.equal(m680.overflowX, false, "680 connect view zero horizontal overflow");
+  assert.ok(m680.plHeights.length >= 4, `680 connect view renders HA pref rows (got ${m680.plHeights.length})`);
+  assert.ok(m680.plHeights.every((h) => h > 0 && h < 160), `680 column .pref > .pl heights must stay compact, not stretched to 240px (got ${m680.plHeights})`);
+
   const p720 = await open(t, { width: 720, height: 900, lang: "en", theme: "dark" }, "?clean#/devices/connect");
   await p720.locator("#ha-connect-card").waitFor({ state: "visible" });
-  assert.equal(await p720.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "720 foldable zero horizontal overflow");
+  const m720 = await p720.evaluate(() => ({
+    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > .pl")].map((el) => Math.round(el.getBoundingClientRect().height)),
+  }));
+  assert.equal(m720.overflowX, false, "720 foldable zero horizontal overflow");
+  assert.ok(m720.plHeights.every((h) => h > 0 && h < 160), `720 column .pref > .pl heights must stay compact (got ${m720.plHeights})`);
 
   // 4. 390 mobile: bottom drawer + warm form >=44px & 16px input & zero overflow
   const p390 = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");

@@ -17,19 +17,21 @@ duomuApp.register(function* (shared) {
   const authEpoch = () => (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
   const autoSrcKey = (src) => `${authEpoch()}:${shared.autoInflight?._ver?.[src] || 0}`;
 
-  function rowHTML({ href, action, entry, icon, title, sub, pill, pillAttn, danger, dotClass }) {
+  function rowHTML({ href, action, entry, icon, title, sub, pill, pillAttn, pillOk, ariaLabel, danger, dotClass }) {
     const tag = href ? "a" : "button";
     const attrs = href
       ? ` href="${esc(href)}"`
       : ` type="button" data-more-act="${esc(action)}"`;
     const entryAttr = entry ? ` data-entry="${esc(entry)}"` : "";
+    const ariaAttr = ariaLabel ? ` aria-label="${esc(ariaLabel)}"` : "";
     const cls = `mob-row${danger ? " danger" : ""}`;
     const dot = dotClass ? `<span class="dot ${esc(dotClass)}" aria-hidden="true"></span>` : "";
+    const pillCls = `mob-row-pill${pillAttn ? " is-attn" : pillOk ? " is-ok" : ""}`;
     const trail = (dot || pill)
-      ? `<span class="mob-row-trail">${dot}${pill ? `<span class="mob-row-pill${pillAttn ? " is-attn" : ""}">${esc(pill)}</span>` : ""}</span>`
+      ? `<span class="mob-row-trail">${dot}${pill ? `<span class="${pillCls}">${esc(pill)}</span>` : ""}</span>`
       : "";
     const chev = href ? `<span class="mob-row-chev">${shared.ico("chevron-right")}</span>` : "";
-    return `<${tag} class="${cls}"${attrs}${entryAttr}>
+    return `<${tag} class="${cls}"${attrs}${entryAttr}${ariaAttr}>
       <span class="mob-row-ico">${shared.ico(icon)}</span>
       <span class="mob-row-body"><span class="mob-row-title">${esc(title)}</span>${sub ? `<span class="mob-row-sub">${esc(sub)}</span>` : ""}</span>
       ${trail}${chev}
@@ -98,6 +100,8 @@ duomuApp.register(function* (shared) {
         icon: "alarm-clock",
         title: t("mob.moreTimers", "定时"),
         pill: timers ? String(timers) : "",
+        pillOk: true,
+        ariaLabel: timers ? t("mob.moreTimersActiveAria", "定时，{n} 个已开启", { n: timers }) : "",
       }),
       rowHTML({
         href: "#/auto/hooks",
@@ -105,6 +109,7 @@ duomuApp.register(function* (shared) {
         icon: "package",
         title: t("mob.moreIntegrations", "接入与扩展"),
         pill: exts ? String(exts) : "",
+        pillOk: true,
       }),
     ];
     if (shared.kbTabAvailable?.()) {

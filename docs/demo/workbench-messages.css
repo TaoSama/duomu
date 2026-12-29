@@ -62,6 +62,7 @@
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .wb-messages-page { --message-gutter: 12px; }
   #v-wb.wb-messages-open .wb-head { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; }
+  #v-wb.wb-messages-open:not(.inbox-detail-open) .wb-head { min-height: 48px; align-items: center; }
   #v-wb.wb-messages-open .wb-path { grid-column: 2; justify-content: center; }
   #v-wb.wb-messages-open #wb-name { padding-inline-start: 0; font-size: var(--fs-lead); }
   #v-wb.wb-messages-open.inbox-detail-open { grid-template: "main" minmax(0, 1fr) / minmax(0, 1fr); }
