@@ -300,15 +300,17 @@ async function setupDenseComposerAndUnread(page) {
       ta.value = "第一行示例输入内容\n第二行示例输入内容\n第三行示例输入内容";
       ta.dispatchEvent(new Event("input", { bubbles: true }));
     }
-    const sc = document.querySelector("#v-duomu > .viewer");
-    if (sc) sc.scrollTop = Math.max(0, sc.scrollHeight - sc.clientHeight - 240);
   });
   await page.waitForFunction(() => !!window.__demoSuperReady, { timeout: 5000 });
-  await page.evaluate(() => {
+  // Leave the bottom the way a reader does. The page treats a bare scrollTop write
+  // while the composer grows as its own, returns to the bottom and marks e999 read.
+  const viewer = await page.locator("#v-duomu > .viewer").boundingBox();
+  await page.mouse.move(viewer.x + viewer.width / 2, viewer.y + viewer.height / 2);
+  await page.mouse.wheel(0, -240);
+  await page.waitForFunction(() => {
     const sc = document.querySelector("#v-duomu > .viewer");
-    if (sc) sc.scrollTop = Math.max(0, sc.scrollHeight - sc.clientHeight - 240);
-  });
-  await page.waitForTimeout(120);
+    return sc.scrollHeight - sc.clientHeight - sc.scrollTop >= 150;
+  }, { timeout: 5000 });
   await page.evaluate(() => window.__pushDemoUnread());
   await page.waitForSelector("#super-unread-separator", { state: "visible", timeout: 5000 });
   // Scroll unread separator directly into the vertical band of #super-jump + badge
