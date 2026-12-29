@@ -62,6 +62,10 @@ BROWSER_TESTS = (
     "scripts/test/ui-audit-batch3-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
+    "scripts/test/ui-pages-phone-browser.test.mjs",
+    "scripts/test/ui-pages-landscape-browser.test.mjs",
+    "scripts/test/ui-pages-foldable-browser.test.mjs",
+    "scripts/test/ui-pages-desktop-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
 )
 
