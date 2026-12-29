@@ -225,15 +225,14 @@ test("Short landscape (568x390) with/without #update-bar preserves all header/co
       { name: `568x390-zh-dark-${withBar ? "on" : "off"}`, width: 568, height: 390, mobile: true, lang: "zh", theme: "dark" },
     ]) {
       const page = await openApp(t, { width: 390, height: 844, mobile: cfg.mobile, lang: cfg.lang, theme: cfg.theme }, "?clean#/collie");
+      await page.locator("#duomu-hdr-slots .hs-trigger").waitFor({ state: "visible", timeout: 5000 });
       if (withBar) await showRealUpdateBar(page);
-      await page.evaluate(() => {
-        const apply = document.getElementById("router-apply");
-        if (apply) { apply.hidden = false; apply.disabled = false; }
-      });
       await page.setViewportSize({ width: cfg.width, height: cfg.height });
       await page.waitForTimeout(160);
 
       const pre = await page.evaluate(({ expectBar }) => {
+        const apply = document.getElementById("router-apply");
+        if (apply) { apply.hidden = false; apply.disabled = false; }
         const rect = (el) => {
           if (!el) return null;
           const b = el.getBoundingClientRect();
@@ -319,6 +318,10 @@ test("Short landscape (568x390) with/without #update-bar preserves all header/co
       await page.waitForTimeout(80);
 
       // 2. #router-apply ("Restart to apply") opens confirmation dialog
+      await page.evaluate(() => {
+        const apply = document.getElementById("router-apply");
+        if (apply) { apply.hidden = false; apply.disabled = false; }
+      });
       await page.locator("#router-apply").click({ timeout: 3000 });
       await page.waitForFunction(() => document.getElementById("ask")?.open === true, null, { timeout: 3000 });
       await page.keyboard.press("Escape");
