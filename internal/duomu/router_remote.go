@@ -393,6 +393,16 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	}
 	if peer.routerV2 && peer.client != nil {
 		next, err = sp.syncRouterV2(ctx, machine, peer.client, base)
+		// A changed source needs a fresh manifest, never a replay of the
+		// truncated chunk. Bound this to one replan for a busy writer.
+		if errors.Is(err, errRouterSourceChanged) && ctx.Err() == nil {
+			rs.mu.Lock()
+			if rs.base != nil {
+				base = rs.base
+			}
+			rs.mu.Unlock()
+			next, err = sp.syncRouterV2(ctx, machine, peer.client, base)
+		}
 		return err
 	}
 	client, cerr := sp.s.herdr.Client(machine)
@@ -405,10 +415,6 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	}
 	rs.write.Lock()
 	snapGen := rs.writeGen
-	if err = recoverRouterBatch(sp.routerDir()); err != nil {
-		rs.write.Unlock()
-		return err
-	}
 	local, err := routerSyncReadAll(sp.routerDir())
 	rs.write.Unlock()
 	if err != nil {

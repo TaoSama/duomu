@@ -65,7 +65,15 @@ func newXferPart(dir, owner, name, sha string, size, limit int64) (xferPart, err
 }
 
 func (p xferPart) open() (*os.File, error) {
-	f, err := os.OpenFile(p.path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	return p.openPart(p.size == 0)
+}
+
+func (p xferPart) openPart(create bool) (*os.File, error) {
+	flags := os.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	if create {
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(p.path, flags, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +91,10 @@ func (p xferPart) open() (*os.File, error) {
 // Drop an interrupted write's short tail. Final verification catches
 // torn writes that happen to end exactly at a chunk boundary.
 func (p xferPart) offset() (int64, error) {
-	f, err := p.open()
+	f, err := p.openPart(false)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -113,7 +124,7 @@ func (p xferPart) appendChunk(ctx context.Context, off int64, sum string, r io.R
 	if !xferHashValid(sum) {
 		return errors.New("invalid chunk checksum")
 	}
-	f, err := p.open()
+	f, err := p.openPart(off == 0)
 	if err != nil {
 		return err
 	}
@@ -161,6 +172,10 @@ func (p xferPart) verify(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
+	return p.verifyFile(ctx, f)
+}
+
+func (p xferPart) verifyFile(ctx context.Context, f *os.File) error {
 	st, err := f.Stat()
 	if err != nil {
 		return err

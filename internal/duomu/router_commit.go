@@ -3,7 +3,6 @@ package duomu
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,107 +10,38 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// Keep the agent's working directory inode. A sibling journal holds the staged
-// files, then the displaced originals, until every directory update is durable.
-// Both entry points run under the caller's router sync lock.
+// Preflight is read-only with respect to the live tree. Completed parts stay
+// at their resume paths until their individual names are published.
+type routerBatch struct {
+	dir string
+	ops []routerEdit
+}
+
 type routerEdit struct {
-	Path          string
-	HadOld        bool
-	SHA           string // empty for deletions
-	Mod           time.Time
-	prior, staged fs.FileInfo
+	path, part    string
+	mod           time.Time
+	parent        fs.FileInfo
+	prior, staged uploadStamp
 }
 
-const routerUndo = "undo.json"
-
-func routerTxnDir(dir string) string {
-	return filepath.Clean(dir) + ".sync-transaction"
+func commitRouterBatch(ctx context.Context, dir string, changes routerChanges, before map[string]routerFile, staged map[string]string) error {
+	batch, err := prepareRouterBatch(ctx, dir, changes, before, staged)
+	if err != nil {
+		return err
+	}
+	return batch.publish(ctx, nil, nil, nil)
 }
 
-func commitRouterBatch(ctx context.Context, dir string, changes routerChanges, before map[string]routerFile, staged map[string]string) (err error) {
-	if err = ctx.Err(); err != nil || changes.empty() {
-		return err
-	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	lock, err := lockRouterBatch(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
-	txn := routerTxnDir(dir)
-	if err = os.Mkdir(txn, 0700); err != nil {
-		return fmt.Errorf("start router transaction: %w", err)
-	}
-	defer func() { err = errors.Join(err, recoverRouterBatchLocked(dir)) }()
-	work, err := os.Open(txn)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, work.Close()) }()
-	ops, err := planRouterEdits(ctx, dir, txn, changes, before, staged)
-	if err != nil {
-		return err
-	}
-	body, err := json.Marshal(ops)
-	if err != nil {
-		return err
-	}
-	journal := filepath.Join(txn, routerUndo)
-	if err = replaceArchiveFile(journal, body, 0600); err != nil {
-		return err
-	}
-	if err = work.Sync(); err != nil {
-		return err
-	}
-	if err = lock.Sync(); err != nil {
-		return err
-	}
-	for i, op := range ops {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		if err = op.publish(dir, work, strconv.Itoa(i)); err != nil {
-			return fmt.Errorf("publish %q: %w", op.Path, err)
-		}
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = work.Sync(); err != nil {
-		return err
-	}
-	// Unlinking the undo record is the commit point. A crash during cleanup
-	// can leave garbage, but cannot resurrect a partially removed backup set.
-	if err = os.Remove(journal); err != nil {
-		return err
-	}
-	return work.Sync()
-}
-
-// The parent inode survives transaction creation and cleanup. Use a separate
-// open file description for each attempt so startup recovery cannot mistake
-// a live writer's journal (or preflight directory) for an abandoned one.
-func lockRouterBatch(dir string) (*os.File, error) {
-	f, err := os.Open(filepath.Dir(filepath.Clean(dir)))
-	if err != nil {
+func prepareRouterBatch(ctx context.Context, dir string, c routerChanges, before map[string]routerFile, staged map[string]string) (*routerBatch, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return nil, errors.Join(fmt.Errorf("lock router transaction: %w", err), f.Close())
-	}
-	return f, nil
-}
-
-func planRouterEdits(ctx context.Context, dir, txn string, c routerChanges, before map[string]routerFile, staged map[string]string) ([]routerEdit, error) {
 	names := append([]string(nil), c.Del...)
 	for p := range c.DelIfHash {
 		names = append(names, p)
@@ -132,7 +62,7 @@ func planRouterEdits(ctx context.Context, dir, txn string, c routerChanges, befo
 			return nil, fmt.Errorf("duplicate router edit %q", p)
 		}
 		old, exists := before[p]
-		op := routerEdit{Path: p, HadOld: exists}
+		op := routerEdit{path: p}
 		next, put := c.Put[p]
 		expected, conditional := c.DelIfHash[p]
 		if f, ok := c.Replace[p]; ok {
@@ -141,66 +71,35 @@ func planRouterEdits(ctx context.Context, dir, txn string, c routerChanges, befo
 		if conditional && (expected == "" || !exists || expected != old.SHA || isRemoteGeminiRulePath(p)) {
 			return nil, fmt.Errorf("router condition failed for %q", p)
 		}
-		info, head, err := inspectRouterEdit(ctx, dir, p, old, exists)
+		head, err := op.inspect(ctx, dir, old, exists)
 		if err != nil {
 			return nil, fmt.Errorf("check target %q: %w", p, err)
 		}
-		op.prior = info
 		if exists && isRemoteGeminiRulePath(p) && p != "GEMINI.md" && !bytes.HasPrefix(head, []byte(geminiRuleHeader)) {
 			return nil, fmt.Errorf("unmanaged router rule %q", p)
 		}
 		if put {
-			slot := filepath.Join(txn, strconv.Itoa(len(ops)))
-			if err := os.Rename(staged[p], slot); err != nil {
-				return nil, err
+			if j := sort.SearchStrings(names, p+"/"); j < len(names) && strings.HasPrefix(names[j], p+"/") {
+				return nil, fmt.Errorf("router edit uses %q as both file and directory", p)
 			}
-			fi, err := os.Lstat(slot)
-			if err != nil {
-				return nil, err
-			}
-			if !fi.Mode().IsRegular() || fi.Size() != next.Size || next.SHA == "" {
+			op.part, op.mod = staged[p], next.Mod
+			if op.part == "" || !xferHashValid(next.SHA) || next.Size < 0 || next.Size > routerBlobLimit {
 				return nil, fmt.Errorf("invalid staged router file %q", p)
 			}
-			op.staged = fi
-			// Once moved, the sender's resume path can no longer substitute a
-			// different file between verification and publication.
-			part := xferPart{path: slot, sha: next.SHA, size: next.Size}
-			if err := part.verify(ctx); err != nil {
+			part := xferPart{path: op.part, sha: next.SHA, size: next.Size}
+			prefix, err := op.verify(ctx, part)
+			if err != nil {
 				return nil, fmt.Errorf("verify staged router file %q: %w", p, err)
 			}
-			if p == routerTaskIndexPath {
-				in, err := os.Open(slot)
-				if err != nil {
-					return nil, err
-				}
-				prefix, err := readRouterHeader(in)
-				if err = errors.Join(err, in.Close()); err != nil {
-					return nil, err
-				}
-				if generatedTaskIndex(prefix) && (taskIndexNameConflict(before) || exists && !generatedTaskIndex(head) && next.Replace != old.SHA) {
-					return nil, fmt.Errorf("router task index conflicts with user file %q", p)
-				}
-			}
-			if !next.Mod.IsZero() {
-				if err := os.Chtimes(slot, next.Mod, next.Mod); err != nil {
-					return nil, err
-				}
-				fi, err = os.Stat(slot)
-				if err != nil {
-					return nil, err
-				}
-			}
-			op.Mod, op.SHA = fi.ModTime(), next.SHA
-			// Keep an inode witness so recovery never rolls back another writer's replacement.
-			if err := os.Link(slot, slot+".new"); err != nil {
-				return nil, err
+			if p == routerTaskIndexPath && generatedTaskIndex(prefix) && (taskIndexNameConflict(before) || exists && !generatedTaskIndex(head) && next.Replace != old.SHA) {
+				return nil, fmt.Errorf("router task index conflicts with user file %q", p)
 			}
 		}
 		if put || exists {
 			ops = append(ops, op)
 		}
 	}
-	return ops, nil
+	return &routerBatch{dir: dir, ops: ops}, nil
 }
 
 func readRouterHeader(f *os.File) ([]byte, error) {
@@ -253,40 +152,86 @@ func openRouterLeaf(parent *os.File, p string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), p), nil
 }
 
-func inspectRouterEdit(ctx context.Context, dir, p string, old routerFile, exists bool) (info fs.FileInfo, header []byte, err error) {
-	parent, err := routerEditParent(dir, p, false)
+func (op *routerEdit) inspect(ctx context.Context, dir string, old routerFile, exists bool) (header []byte, err error) {
+	parent, err := routerEditParent(dir, op.path, false)
 	if !exists && errors.Is(err, unix.ENOENT) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer func() { err = errors.Join(err, parent.Close()) }()
-	f, err := openRouterLeaf(parent, p)
+	op.parent, err = parent.Stat()
+	if err != nil {
+		return nil, err
+	}
+	f, err := openRouterLeaf(parent, op.path)
 	if !exists && errors.Is(err, unix.ENOENT) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
-	info, err = f.Stat()
+	info, err := f.Stat()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if !exists || !info.Mode().IsRegular() || info.Size() != old.Size || !old.Mod.IsZero() && !info.ModTime().Equal(old.Mod) {
-		return nil, nil, errors.New("router target changed")
+		return nil, errors.New("router target changed")
+	}
+	op.prior, err = routerStamp(f)
+	if err != nil {
+		return nil, err
 	}
 	header, err = readRouterHeader(f)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	sum, err := xferDigest(ctx, io.MultiReader(bytes.NewReader(header), f))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if sum != old.SHA {
-		return nil, nil, errors.New("router target hash changed")
+	after, err := routerStamp(f)
+	if err != nil {
+		return nil, err
 	}
-	return info, header, nil
+	if sum != old.SHA || after != op.prior {
+		return nil, errors.New("router target changed while hashing")
+	}
+	return header, nil
+}
+
+// Bind verification and metadata to one descriptor, even if the resume name
+// is replaced while hashing. Empty files have no chunks and are created here.
+func (op *routerEdit) verify(ctx context.Context, part xferPart) (prefix []byte, err error) {
+	f, err := part.open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	op.staged, err = routerStamp(f)
+	if err != nil {
+		return nil, err
+	}
+	if err = part.verifyFile(ctx, f); err != nil {
+		return nil, err
+	}
+	if op.path == routerTaskIndexPath {
+		if _, err = f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		prefix, err = readRouterHeader(f)
+		if err != nil {
+			return nil, err
+		}
+	}
+	after, err := routerStamp(f)
+	if err != nil {
+		return nil, err
+	}
+	if after != op.staged {
+		return nil, errors.New("staged router file changed while hashing")
+	}
+	return prefix, nil
 }

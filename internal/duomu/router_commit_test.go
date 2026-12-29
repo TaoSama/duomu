@@ -2,11 +2,9 @@ package duomu
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -65,11 +63,10 @@ func TestRouterCommitBatch(t *testing.T) {
 	routerCommitWant(t, dir+"/a", "new")
 	routerCommitWant(t, dir+"/b", "")
 	routerCommitWant(t, dir+"/sub/c", "created")
-	routerCommitWant(t, routerTxnDir(dir), "")
 }
 
 func TestRouterCommitPreflight(t *testing.T) {
-	for _, tc := range []string{"traversal", "symlink", "leaf", "duplicate", "snapshot", "condition", "missing stage", "swapped stage", "cancel", "gemini", "index"} {
+	for _, tc := range []string{"traversal", "symlink", "leaf", "duplicate", "prefix", "snapshot", "condition", "missing stage", "swapped stage", "cancel", "gemini", "index"} {
 		t.Run(tc, func(t *testing.T) {
 			root := t.TempDir()
 			dir := root + "/router"
@@ -90,6 +87,11 @@ func TestRouterCommitPreflight(t *testing.T) {
 				changes.Del = []string{"b"}
 			case "duplicate":
 				changes.Del = []string{"a"}
+			case "prefix":
+				staged["b"], staged["b/z"] = root+"/stage-b", root+"/stage-z"
+				for _, p := range []string{"b", "b/z"} {
+					changes.Put[p] = routerCommitFile(t, staged[p], p)
+				}
 			case "snapshot":
 				before["b"] = routerCommitFile(t, dir+"/b", "then")
 				routerCommitFile(t, dir+"/b", "edit")
@@ -118,66 +120,9 @@ func TestRouterCommitPreflight(t *testing.T) {
 			}
 			routerCommitWant(t, dir+"/a", "old")
 			routerCommitWant(t, root+"/outside", "safe")
-			routerCommitWant(t, routerTxnDir(dir), "")
-		})
-	}
-}
-
-func TestRouterCommitRecovery(t *testing.T) {
-	for _, scenario := range []string{"interrupted", "newer", "race", "tamper"} {
-		t.Run(scenario, func(t *testing.T) {
-			dir := t.TempDir() + "/router"
-			txn := routerTxnDir(dir)
-			routerCommitOK(t, os.Mkdir(txn, 0700))
-			before := map[string]routerFile{"a": routerCommitFile(t, dir+"/a", "old"), "b": routerCommitFile(t, dir+"/b", "drop")}
-			staged := map[string]string{"a": dir + ".stage", "c": dir + ".create", "d": dir + ".future"}
-			changes := routerChanges{Del: []string{"b"}, Put: map[string]routerFile{}}
-			for p, file := range staged {
-				changes.Put[p] = routerCommitFile(t, file, "new")
+			if tc != "swapped stage" {
+				routerCommitWant(t, staged["a"], "new")
 			}
-			ops, err := planRouterEdits(t.Context(), dir, txn, changes, before, staged)
-			routerCommitOK(t, err)
-			body, err := json.Marshal(ops)
-			routerCommitOK(t, err)
-			routerCommitOK(t, replaceArchiveFile(txn+"/"+routerUndo, body, 0600))
-			work, err := os.Open(txn)
-			routerCommitOK(t, err)
-			if scenario == "tamper" {
-				routerCommitFile(t, dir+".tampered", "bad")
-				routerCommitOK(t, os.Rename(dir+".tampered", txn+"/0"))
-				if err := ops[0].publish(dir, work, "0"); err == nil {
-					t.Fatal("published a substituted file")
-				}
-			} else if scenario == "race" {
-				routerCommitFile(t, dir+".edited", "edit")
-				routerCommitOK(t, os.Rename(dir+".edited", dir+"/a"))
-				if err := ops[0].publish(dir, work, "0"); err == nil {
-					t.Fatal("lost concurrent edit")
-				}
-			} else {
-				for i, op := range ops[:3] {
-					routerCommitOK(t, op.publish(dir, work, strconv.Itoa(i)))
-				}
-			}
-			routerCommitOK(t, work.Close())
-			if scenario == "newer" {
-				routerCommitFile(t, dir+"/a", "edit")
-				routerCommitFile(t, dir+"/b", "edit")
-				routerCommitFile(t, dir+"/c", "edit")
-			}
-			routerCommitOK(t, recoverRouterBatch(dir))
-			routerCommitOK(t, recoverRouterBatch(dir))
-			wants := map[string]string{"a": "old", "b": "drop", "c": "", "d": ""}
-			if scenario == "newer" {
-				wants["a"], wants["b"], wants["c"] = "edit", "edit", "edit"
-			}
-			if scenario == "race" {
-				wants["a"] = "edit"
-			}
-			for p, want := range wants {
-				routerCommitWant(t, dir+"/"+p, want)
-			}
-			routerCommitWant(t, txn, "")
 		})
 	}
 }
@@ -208,49 +153,139 @@ func TestRouterCommitConcurrent(t *testing.T) {
 	}
 }
 
-// Cancel precisely after the first name becomes visible, independent of IO timing.
-type routerCommitCancel struct {
-	context.Context
-	first  string
-	cancel context.CancelFunc
-}
-
-func (c routerCommitCancel) Err() error {
-	if _, err := os.Lstat(c.first); err == nil {
-		c.cancel()
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return c.Context.Err()
-}
-
-func TestRouterCommitCancelAfterPublish(t *testing.T) {
+// Stop at the per-file checkpoint. A later scan must preserve both a published
+// deletion whose parent is gone and a subsequent edit by an older peer.
+func TestRouterCommitInterruptedAfterDelete(t *testing.T) {
 	dir := t.TempDir() + "/router"
-	before := map[string]routerFile{"b": routerCommitFile(t, dir+"/b", "old")}
+	const deleted = "a/old"
+	before := map[string]routerFile{deleted: routerCommitFile(t, dir+"/"+deleted, "old")}
 	stage := dir + ".part"
-	c := routerChanges{Put: map[string]routerFile{"a": routerCommitFile(t, stage, "new")}, Del: []string{"b"}}
+	c := routerChanges{Del: []string{deleted}, Put: map[string]routerFile{"b": routerCommitFile(t, stage, "next")}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err := commitRouterBatch(routerCommitCancel{ctx, dir + "/a", cancel}, dir, c, before, map[string]string{"a": stage})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("mid-commit cancellation: %v", err)
+	b, err := prepareRouterBatch(ctx, dir, c, before, map[string]string{"b": stage})
+	routerCommitOK(t, err)
+	locked := false
+	count := 0
+	err = b.publish(ctx, func() { locked = true }, func() { locked = false }, func(p string) error {
+		if locked || p != deleted {
+			t.Fatalf("checkpoint %s, locked %v", p, locked)
+		}
+		count++
+		routerCommitOK(t, os.Remove(dir+"/a"))
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || count != 1 {
+		t.Fatalf("cancel after %d publications: %v", count, err)
 	}
+	routerCommitWant(t, stage, "next")
+	routerCommitWant(t, dir+"/b", "")
+	routerCommitFile(t, dir+"/b", "later")
+	var cache routerManifestCache
+	_, err = cache.scan(t.Context(), dir)
+	routerCommitOK(t, err)
 	routerCommitWant(t, dir+"/a", "")
-	routerCommitWant(t, dir+"/b", "old")
-	routerCommitWant(t, routerTxnDir(dir), "")
+	routerCommitWant(t, dir+"/b", "later")
 }
 
-func TestRouterCommitRecoveryExcludesActiveWriter(t *testing.T) {
-	dir := t.TempDir() + "/router"
-	lock, err := lockRouterBatch(dir)
-	routerCommitOK(t, err)
-	txn := routerTxnDir(dir)
-	routerCommitFile(t, txn+"/0", "in flight")
-	if err := recoverRouterBatch(dir); err == nil {
-		t.Fatal("recovery did not respect live writer's lock")
+func TestRouterCommitRecheckAtPublish(t *testing.T) {
+	for _, scenario := range []string{"target", "stage", "directory", "delete-directory", "missing-parent", "replaced-parent", "parent-file", "in-place"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir() + "/router"
+			p := "sub/a"
+			leaf := dir + "/" + p
+			staged := dir + ".part"
+			before := map[string]routerFile{p: routerCommitFile(t, leaf, "old")}
+			c := routerChanges{Put: map[string]routerFile{p: routerCommitFile(t, staged, "new")}}
+			if scenario == "delete-directory" {
+				c = routerChanges{Del: []string{p}}
+			}
+			b, err := prepareRouterBatch(t.Context(), dir, c, before, map[string]string{p: staged})
+			routerCommitOK(t, err)
+			locked := false
+			err = b.publish(t.Context(), func() {
+				locked = true
+				switch scenario {
+				case "target", "stage":
+					target := leaf
+					if scenario == "stage" {
+						target = staged
+					}
+					routerCommitFile(t, dir+".replacement", "alt")
+					routerCommitOK(t, os.Rename(dir+".replacement", target))
+				case "in-place":
+					routerCommitFile(t, leaf, "edited")
+				case "directory", "delete-directory":
+					routerCommitOK(t, os.Remove(leaf))
+					routerCommitFile(t, leaf+"/child", "safe")
+				case "missing-parent", "replaced-parent", "parent-file":
+					routerCommitOK(t, os.Rename(dir+"/sub", dir+"/moved"))
+					if scenario == "replaced-parent" {
+						routerCommitFile(t, leaf, "other")
+					}
+					if scenario == "parent-file" {
+						routerCommitFile(t, dir+"/sub", "other")
+					}
+				}
+			}, func() { locked = false }, func(string) error { t.Fatal("recorded a failed publication"); return nil })
+			if err == nil || locked {
+				t.Fatalf("err=%v, locked=%v", err, locked)
+			}
+			if scenario != "stage" {
+				routerCommitWant(t, staged, "new")
+			}
+			switch scenario {
+			case "target":
+				routerCommitWant(t, leaf, "alt")
+			case "stage":
+				routerCommitWant(t, leaf, "old")
+			case "in-place":
+				routerCommitWant(t, leaf, "edited")
+			case "directory", "delete-directory":
+				routerCommitWant(t, leaf+"/child", "safe")
+			default:
+				routerCommitWant(t, dir+"/moved/a", "old")
+				if scenario == "replaced-parent" {
+					routerCommitWant(t, leaf, "other")
+				}
+				if scenario == "parent-file" {
+					routerCommitWant(t, dir+"/sub", "other")
+				}
+			}
+			var cache routerManifestCache
+			_, err = cache.scan(t.Context(), dir)
+			routerCommitOK(t, err)
+		})
 	}
-	routerCommitWant(t, txn+"/0", "in flight")
-	routerCommitOK(t, lock.Close())
-	routerCommitOK(t, recoverRouterBatch(dir))
-	routerCommitWant(t, txn, "")
+}
+
+func TestRouterCommitEmptyAndCheckpointFailure(t *testing.T) {
+	dir := t.TempDir() + "/router"
+	staged := map[string]string{"a": dir + ".zero", "b": dir + ".next"}
+	sum, err := xferDigest(t.Context(), strings.NewReader(""))
+	routerCommitOK(t, err)
+	c := routerChanges{Put: map[string]routerFile{"a": {SHA: sum}, "b": routerCommitFile(t, staged["b"], "next")}}
+	b, err := prepareRouterBatch(t.Context(), dir, c, nil, staged)
+	routerCommitOK(t, err)
+	routerCommitWant(t, dir, "")
+	fail := errors.New("checkpoint unavailable")
+	locked := false
+	locks := 0
+	err = b.publish(t.Context(), func() { locks++; locked = true }, func() { locked = false }, func(p string) error {
+		if p != "a" || locked {
+			t.Fatalf("checkpoint %s, locked %v", p, locked)
+		}
+		return fail
+	})
+	if !errors.Is(err, fail) || locks != 1 || locked {
+		t.Fatalf("checkpoint failure %v, locks=%d, locked=%v", err, locks, locked)
+	}
+	fi, err := os.Stat(dir + "/a")
+	routerCommitOK(t, err)
+	if fi.Size() != 0 {
+		t.Fatal("nonempty file")
+	}
+	routerCommitWant(t, staged["b"], "next")
+	routerCommitWant(t, dir+"/b", "")
 }

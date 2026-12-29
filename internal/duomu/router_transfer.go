@@ -2,30 +2,33 @@ package duomu
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type routerSnapshot struct {
-	ID    string
-	Dir   string
-	Files map[string]routerFile
+	ID       string
+	Dir      string
+	Files    map[string]routerFile
+	Progress routerXferProgress
 }
 
 // A new manifest invalidates any older plan. Only the authenticated node
 // tunnel exposes these routes. A restart discards the plan but keeps parts.
 type routerTransfer struct {
-	cache    routerManifestCache
-	snapshot routerSnapshot
-	stage    string
-	changes  routerChanges
-	parts    routerParts
+	mu        sync.Mutex
+	uploading bool
+	cache     routerManifestCache
+	snapshot  routerSnapshot
+	stage     string
+	changes   routerChanges
+	parts     routerParts
 }
 
 const routerSessionHeader = "X-Duomu-Router-Session"
@@ -41,91 +44,129 @@ func (s *Server) routerTransferRequest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, routerFiles{Dir: dir})
 		return
 	}
-	s.routerFilesMu.Lock()
-	defer s.routerFilesMu.Unlock()
-	if err := s.routerTransfer.handle(w, r, dir, action); err != nil {
+	var plan routerChanges
+	if action == "POST prepare" {
+		if err := decodeRouterMetadata(r.Body, &plan); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	send, err := s.routerTransferStep(w, r, dir, action, plan)
+	if err == nil && send != nil {
+		err = send()
+	}
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 	}
 }
 
-func (t *routerTransfer) handle(w http.ResponseWriter, r *http.Request, dir, action string) error {
+// Serialize changes to the session, never network I/O. The returned closure
+// streams a single chunk or an immutable response after releasing the lock.
+func (s *Server) routerTransferStep(w http.ResponseWriter, r *http.Request, dir, action string, plan routerChanges) (func() error, error) {
+	t := &s.routerTransfer
+	if !t.mu.TryLock() {
+		return nil, errors.New("router transfer busy")
+	}
+	defer t.mu.Unlock()
+	if t.uploading {
+		return nil, errors.New("router chunk in progress")
+	}
 	ctx := r.Context()
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if action == "GET manifest" {
 		stage, err := routerStage(dir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		files, err := t.cache.scan(ctx, dir)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		t.snapshot = routerSnapshot{randomToken(), dir, files}
+		progress, err := readRouterProgress(stage)
+		if err != nil {
+			return nil, err
+		}
+		if err := cleanXferParts(stage, time.Now()); err != nil {
+			return nil, err
+		}
+		t.snapshot = routerSnapshot{ID: randomToken(), Dir: dir, Files: files, Progress: progress}
 		t.parts, t.changes, t.stage = nil, routerChanges{}, stage
-		writeJSON(w, 200, t.snapshot)
-		return nil
+		return routerMetadataResponse(w, t.snapshot)
 	}
 	id := r.Header.Get(routerSessionHeader)
 	if id == "" || id != t.snapshot.ID || dir != t.snapshot.Dir {
-		return errors.New("stale router transfer")
+		return nil, errors.New("stale router transfer")
 	}
 	q := r.URL.Query()
 	switch action {
 	case "POST prepare":
 		if t.parts != nil {
-			return errors.New("router transfer already prepared")
+			return nil, errors.New("router transfer already prepared")
 		}
-		var c routerChanges
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRouterSyncBody))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&c); err != nil {
-			return err
+		if err := validateRouterResult(t.snapshot.Files, plan); err != nil {
+			return nil, err
 		}
-		if err := dec.Decode(new(any)); err != io.EOF {
-			return fmt.Errorf("invalid router plan trailer: %v", err)
-		}
-		parts, offsets, err := prepareRouterParts(ctx, t.stage, "push", c)
+		parts, offsets, err := prepareRouterParts(ctx, t.stage, "push", plan)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		t.parts, t.changes = parts, c
-		writeJSON(w, 200, offsets)
+		t.parts, t.changes = parts, plan
+		return routerMetadataResponse(w, offsets)
 	case "GET chunk", "PUT chunk":
 		p := q.Get("path")
 		off, err := strconv.ParseInt(q.Get("offset"), 10, 64)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if r.Method == "GET" {
 			meta, ok := t.snapshot.Files[p]
 			if !ok {
-				return errors.New("unknown router source")
+				return nil, errors.New("unknown router source")
 			}
-			return sendRouterChunk(ctx, w, dir, p, meta, off)
+			return func() error { return sendRouterChunk(ctx, w, dir, p, meta, off) }, nil
 		}
 		part, ok := t.parts[p]
 		if !ok {
-			return errors.New("unknown router destination")
+			return nil, errors.New("unknown router destination")
 		}
-		if err := part.appendChunk(ctx, off, r.Header.Get(xferHashHeader), http.MaxBytesReader(w, r.Body, xferChunk)); err != nil {
-			return err
-		}
-		w.WriteHeader(http.StatusOK)
+		t.uploading = true
+		return func() error {
+			defer func() {
+				t.mu.Lock()
+				t.uploading = false
+				t.mu.Unlock()
+			}()
+			return part.appendChunk(ctx, off, r.Header.Get(xferHashHeader), http.MaxBytesReader(w, r.Body, xferChunk))
+		}, nil
 	case "POST commit":
 		if t.parts == nil {
-			return errors.New("router transfer not prepared")
+			return nil, errors.New("router transfer not prepared")
 		}
 		t.snapshot.ID = ""
-		if err := commitRouterBatch(ctx, dir, t.changes, t.snapshot.Files, t.parts.paths()); err != nil {
-			return err
+		batch, err := prepareRouterBatch(ctx, dir, t.changes, t.snapshot.Files, t.parts.paths())
+		if err != nil {
+			return nil, err
 		}
-		w.WriteHeader(http.StatusOK)
+		return nil, batch.publishWithProgress(ctx, s.routerFilesMu.Lock, s.routerFilesMu.Unlock, t.stage, id)
 	default:
-		return errors.New("unknown router transfer request")
+		return nil, errors.New("unknown router transfer request")
 	}
-	return nil
+}
+
+func routerMetadataResponse(w http.ResponseWriter, data any) (func() error, error) {
+	body, err := marshalRouterMetadata(data)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write(body); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		return nil
+	}, nil
 }
 
 func routerChunk(ctx context.Context, f *os.File, off, n int64) (string, io.Reader, error) {
