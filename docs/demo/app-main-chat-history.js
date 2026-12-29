@@ -648,7 +648,7 @@ duomuApp.register(function* (shared) {
     });
   }
   const replyHref = (item) => item.inboxId ? item.href : "#/d/pane/" + encodeURIComponent(item.pane);
-  function renderPendingBar() {
+  function renderPendingBar({ jump = true } = {}) {
     if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
     const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
     if ((0, shared.$)(".pending-defer-toast")) requestAnimationFrame(() => (0, shared.syncToastPos)());
@@ -658,7 +658,7 @@ duomuApp.register(function* (shared) {
       wrap.hidden = true;
       wrap.classList.remove("open");
       if (listEl) listEl.hidden = true;
-      updateSuperJump();
+      if (jump) updateSuperJump();
       return;
     }
     const pend = activePending(), pinsAll = activePinned();
@@ -677,7 +677,7 @@ duomuApp.register(function* (shared) {
       listEl.hidden = true;
       pendingBarSig = pendingListSig = "";
       if (typeof syncClearPendingSheet === "function") syncClearPendingSheet();
-      updateSuperJump();
+      if (jump) updateSuperJump();
       return;
     }
     wrap.hidden = false;
@@ -777,7 +777,7 @@ duomuApp.register(function* (shared) {
       pendingListSig = "";
     }
     if (typeof syncClearPendingSheet === "function") syncClearPendingSheet();
-    updateSuperJump();
+    if (jump) updateSuperJump();
   }
   async function dismissPending(id, reply = false) {
     if (!id || dismissedLocal.has(id)) return false;

@@ -567,7 +567,7 @@ duomuApp.register(function* (shared) {
     if (next === "pane") {
       (0, shared.$)("#gone").hidden = true;
       (0, shared.$)("#log").textContent = "";
-      (0, shared.resetChat)();
+      (0, shared.resetChat)({ park: true });
       (0, shared.resetScreen)();
       (0, shared.renderHead)();
       (0, shared.$)("#composer")._selectDraft();
@@ -576,8 +576,8 @@ duomuApp.register(function* (shared) {
     }
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });
-    // Returning to a parked chat whose panel is closed: syncing would only measure the dock.
-    const panelIdle = kept && !history.state?.taskPanel && (0, shared.$)("#task-panel").hidden;
+    // Leaving the chat, or returning to a parked one, with its panel closed: syncing would only measure the dock.
+    const panelIdle = (kept || next !== "collie") && !history.state?.taskPanel && (0, shared.$)("#task-panel").hidden;
     if (!panelIdle && (next === "collie" || (prevView === "collie" && next !== "tasks"))) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
     shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
     (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);

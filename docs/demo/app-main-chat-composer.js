@@ -10,10 +10,12 @@ duomuApp.register(function* (shared) {
 
   async function submitSuperSay(mine, renderOptions) {
     const typing = typeof shared.superTyping !== "undefined" ? shared.superTyping : null;
-    mine.client_id ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    mine.client_id ||= newClientID();
     mine.pending = true;
     mine.receipt = { state: "sending" };
-    (0, shared.renderSuper)(renderOptions);
+    const drawn = mine._drawnText === mine.text;
+    delete mine._drawnText;
+    if (!drawn) (0, shared.renderSuper)(renderOptions);
     try {
       const r = await (0, shared.api)("/api/super/say", {
         body: {
@@ -79,6 +81,10 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  function newClientID() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   async function sendSuper(text, re, ready = text, restore = null, opts = {}) {
     const typing = typeof shared.superTyping !== "undefined" ? shared.superTyping : null;
     const withMentions = opts?.mentions === true;
@@ -130,7 +136,7 @@ duomuApp.register(function* (shared) {
       text = addQuote(text);
       ready = Promise.resolve(ready).then(addQuote);
     }
-    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re: quoteWithoutEntry ? null : re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), ...(crossCleared ? { _flashOnAck: true } : {}), body, receipt: { state: "sending" } };
+    const mine = { id: "", client_id: newClientID(), role: "user", text, at: new Date().toISOString(), pending: true, re: quoteWithoutEntry ? null : re, ...(topic ? { topic } : {}), ...(asAnswer ? { answer: true } : {}), ...(crossCleared ? { _flashOnAck: true } : {}), body, receipt: { state: "sending" } };
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");
       const offBottom = !(0, shared.superAtBottom)(sc);
@@ -148,6 +154,7 @@ duomuApp.register(function* (shared) {
     shared.pendingSays.push(mine);
     (0, shared.renderSide)();
     (0, shared.renderSuper)(restore ? { force: true, restore } : { force: true, scrollBottom: true });
+    mine._drawnText = mine.text; // submitting it unchanged needs no second draw
     if (!restore) (0, shared.markSuperRead)();
     try {
       if (mentionReady) {

@@ -150,11 +150,13 @@ duomuApp.register(function* (shared) {
       jumpButton.hidden = !active() || gap <= 80;
       if (!state.items.length) return;
       const rect = s.getBoundingClientRect(), atBottom = gap <= 24;
-      const shown = model.visibleIndexes(state.items, { top: rect.top, bottom: rect.bottom, threadBottom: thread.getBoundingClientRect().bottom }, atBottom);
+      // A row skipped off screen is measured whole: asking for a message inside lays it out.
+      const boxes = state.items.map((it) => ({ target: it.target?.closest?.("[data-offscreen]") || it.target }));
+      const shown = model.visibleIndexes(boxes, { top: rect.top, bottom: rect.bottom, threadBottom: thread.getBoundingClientRect().bottom }, atBottom);
       if (!preserveSelected && state.selected && !state.items.some((it, i) => shown.has(i) && (it.query === state.selected || it.target === state.selected))) state.selected = null;
       let best = state.items.findIndex((it) => it.target); if (best < 0) best = 0;
       const anchor = rect.top + rect.height * .34;
-      state.items.forEach((it, i) => { const top = it.target?.getBoundingClientRect?.().top; if (top != null && top <= anchor) best = i; });
+      boxes.forEach((it, i) => { const top = it.target?.getBoundingClientRect?.().top; if (top != null && top <= anchor) best = i; });
       if (atBottom) for (let i = state.items.length - 1; i >= 0; i--) if (state.items[i].target) { best = i; break; }
       state.active = best;
       dots.querySelectorAll(".tr-dot").forEach((btn) => {

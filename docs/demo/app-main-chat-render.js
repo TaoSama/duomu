@@ -352,14 +352,14 @@ duomuApp.register(function* (shared) {
     const restore = opts?.restore || null;
     const box = (0, shared.$)("#super-thread"), wk = (0, shared.$)("#super-working"), crew = crewStrip;
     const scroller = box.parentElement;
-    const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= shared.AT_BOTTOM_PX;
     const allEntries = (0, shared.chatEntries)();
     const read = shared.superRead.read;
     const water = shared.superRead.waterline(allEntries);
     const unread = water.unread;
     const controller = shared.mainChatScroll;
     const stickBottom = forceBottom ||
-      !opts?.preserve && !wasReadingHistory && !controller.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX;
+      !opts?.preserve && !wasReadingHistory && !controller.jumpPinned && !unread && nearBottom();
     const jumping = shared.flashEntry.until > Date.now();
     // Only a genuinely new tail Duomu message on an already-live, caught-up
     // view reveals its start. Cold loads (empty drawn set), history-window
@@ -748,7 +748,7 @@ duomuApp.register(function* (shared) {
       push(`<div class="needs">${needItems}${mutedItems}</div>`, KEYS.needs);
     }
     if (typeof shared.renderNotifyStash === "function") (0, shared.renderNotifyStash)();
-    (0, shared.renderPendingBar)();
+    (0, shared.renderPendingBar)({ jump: false }); // the jump button follows once the rows are in
     if (talkRowCache.size > seenTalkKeys.size) {
       for (const k of talkRowCache.keys()) if (!seenTalkKeys.has(k)) talkRowCache.delete(k);
     }
