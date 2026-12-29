@@ -258,6 +258,7 @@ globalThis.DuomuI18n?.add({
     "push.noSW": ["后台脚本没有启动，刷新页面再试", "Service worker is not running. Reload and try again"],
     "push.lastFail": ["。上次推送 {at} 失败：{err}", ". Last push at {at} failed: {err}"],
     "push.lastOk": ["。上次推送 {at}：推送服务已收下（{status}）", ". Last push at {at}: accepted by push service ({status})"],
+    "hub.unreachable": ["连不上 hub，请检查网络后重试", "Can't reach the hub. Check your connection and try again"],
     "hub.unrecognized": ["{name} 不认这个浏览器了，在「设备」里重新添加它", "{name} no longer recognizes this browser. Re-add it in Devices"],
     "hub.incompleteHistory": ["会话记录没有读完，请重试", "Session history transfer was interrupted. Please retry"],
     "pick.retryModels": ["重试加载模型", "Retry loading models"],

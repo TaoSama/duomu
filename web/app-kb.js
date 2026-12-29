@@ -328,6 +328,9 @@ duomuApp.register(function* (shared) {
     if (!kbOn()) return;
     const wantMap = hashWantsMap();
     state.view = wantMap ? "map" : "list";
+    if (!body.querySelector?.(".kb-shell, .kb-map-shell")) {
+      body.innerHTML = `<div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${esc(tt("auto.loading", "正在读取…"))}</span></div>`;
+    }
     if (!window.duomuLarkReader?.extensionKnown?.() && shared.fetchAuto) {
       try {
         const extensions = shared.autoData?.ext?.extensions ?? (await (0, shared.fetchAuto)("ext"))?.extensions;

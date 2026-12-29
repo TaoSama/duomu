@@ -175,6 +175,14 @@
 .policy:last-child { border-bottom: 0; }
 .policy input[data-f=source] { font-size: calc(var(--fs-small) + 0.5px); }
 .policy .pick { min-width: 128px; }
+/* Beside an open sidebar the four fields do not fit on one line. */
+#policies { container: policies / inline-size; }
+@media (min-width: 600px) and (not ((max-height: 500px) and (pointer: coarse))) {
+  @container policies (max-width: 479.98px) {
+    .policy { grid-template-columns: minmax(0, 1fr) auto auto; }
+    .policy [data-f=allow], .policy .pick { grid-column: span 2; }
+  }
+}
 
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
