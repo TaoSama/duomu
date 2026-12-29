@@ -7,6 +7,7 @@ duomuApp.register(function* (shared) {
 
   const FIRST_ROW_HEIGHT = 58; // until a mounted row has been measured
   const HEIGHT_SLACK = 0.1;
+  const SAME_HEIGHT = 1; // px: rows of one kind differ by less, the guess need not follow
   const SAME_PLACE = 2; // px: a correction made while sliding is not the reader scrolling
   const IDLE_MS = 250;
   // In screens beyond the visible one. Any change to the page has a high fixed
@@ -19,7 +20,7 @@ duomuApp.register(function* (shared) {
   let place = "", drawn = null; // what the list was last drawn from, and the rows mounted
   let top = 0, forward = true, idle, frame = 0;
   let list = null, ul = null, width = 0, visible = false, moveBack = false;
-  let heights = new WeakMap(); // of the mounted rows, by element
+  const heights = new WeakMap(); // of the mounted rows, by element
 
   const heightOf = (c) => odd.get(c.id) ?? rowHeight;
   function span(rows, from, to) {
@@ -149,14 +150,11 @@ duomuApp.register(function* (shared) {
   }
 
   const guess = () => ul?.style.setProperty("--inbox-row-height", `${rowHeight - line}px`);
-  // Runs after layout, so reading the rows does not force another one.
-  function measure([{ contentRect }]) {
-    const shown = contentRect.height > 0, appeared = shown && !visible;
-    visible = shown;
-    if (!drawn || !shown) return;
-    if (contentRect.width !== width) { width = contentRect.width; heights = new WeakMap(); }
+  // Learn the heights of the rows; returns how far the ones above the view have
+  // pushed it down since the last time.
+  function compare() {
     const rows = [], seen = new Map(), edge = list.getBoundingClientRect().top, end = edge + list.clientHeight;
-    let grown = 0;
+    let grown = 0, shift = 0; // shift: how far the rows so far have pushed this one
     for (const li of ul.children) {
       if (!li.previousElementSibling) continue; // the first row has no line above it
       const id = li.querySelector("[data-conv]")?.dataset.conv;
@@ -164,7 +162,10 @@ duomuApp.register(function* (shared) {
       const { height, top: from, bottom } = li.getBoundingClientRect(), before = heights.get(li);
       // Drawn for the first time, or an image or a send state came late: what
       // is below the row stays where it is.
-      if (before !== undefined && bottom - (height - before) <= edge) grown += height - before;
+      if (before !== undefined && before !== height) {
+        shift += height - before;
+        if (bottom - shift < edge + SAME_HEIGHT) grown = shift; // a sliver of it in view does not count
+      }
       heights.set(li, height);
       if (bottom <= edge || from >= end) continue; // may be skipped, and then only guessed
       rows.push([li, id, height]);
@@ -173,7 +174,7 @@ duomuApp.register(function* (shared) {
     if (rows.length) {
       line = parseFloat(getComputedStyle(rows[0][0]).borderTopWidth) || line;
       const [usual, count] = [...seen].reduce((a, b) => (b[1] > a[1] ? b : a));
-      if (count > rows.length / 2 && Math.abs(usual - rowHeight) > HEIGHT_SLACK) {
+      if (count > rows.length / 2 && Math.abs(usual - rowHeight) >= SAME_HEIGHT) {
         rowHeight = usual;
         requestAnimationFrame(guess); // resizing the list in its own observer would loop
       }
@@ -182,6 +183,15 @@ duomuApp.register(function* (shared) {
         else odd.delete(id);
       }
     }
+    return grown;
+  }
+  // Runs after layout, so reading the rows does not force another one.
+  function measure([{ contentRect }]) {
+    const shown = contentRect.height > 0, appeared = shown && !visible;
+    visible = shown;
+    if (!drawn || !shown) return;
+    if (contentRect.width !== width) { width = contentRect.width; odd.clear(); }
+    const grown = compare();
     if (!appeared) {
       if (Math.abs(grown) > HEIGHT_SLACK) list.scrollTop += grown;
       return;

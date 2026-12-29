@@ -34,11 +34,25 @@ function longInbox({ total, uneven }) {
   };
 }
 
-export async function openLongInbox(browser, t, { uneven = false, ...opts } = {}) {
+// The page asks every four seconds; tests that wait for that ask more often.
+function pollEvery(ms) {
+  const setInterval = window.setInterval.bind(window);
+  window.setInterval = (fn, delay, ...args) => setInterval(fn, delay === 4000 ? ms : delay, ...args);
+}
+export async function openLongInbox(browser, t, { uneven = false, poll = 300, ...opts } = {}) {
   const { page } = await openMobile5TabDemo(browser, t, opts, "#/auto/inbox");
   await page.locator("#inbox-rows .inbox-row").first().waitFor();
+  await page.evaluate(pollEvery, poll);
   await page.evaluate(longInbox, { total: TOTAL, uneven });
+  // Opening the page again asks at once and starts the new interval.
+  const reopen = () => page.evaluate(async () => {
+    location.hash = "#/more";
+    await new Promise((done) => setTimeout(done, 100));
+    location.hash = "#/auto/inbox";
+  });
+  await reopen();
   await page.waitForFunction((n) => document.querySelector('.inbox-chip[data-inbox-sub=""] .inbox-nav-n')?.textContent === String(n), TOTAL);
+  if (!await page.evaluate(() => window.__inbox.requests.includes(304))) await reopen();
   await page.waitForFunction(() => window.__inbox.requests.includes(304));
   return page;
 }
@@ -65,4 +79,4 @@ export const change = (page, fn, arg) => page.evaluate(([src, value]) => {
   new Function("convs", "value", `(${src})(convs, value)`)(window.__inbox.convs, value);
   window.__inbox.rev++;
 }, [fn.toString(), arg]);
-export const settled = (page) => page.waitForTimeout(700);
+export const settled = (page) => page.waitForTimeout(450); // rows are filled in 250 ms after the last move

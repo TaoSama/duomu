@@ -35,16 +35,17 @@ test("a long phone inbox mounts the rows near the screen and scrolls to every on
   await scrollTo(page, height);
   assert.equal(await page.locator("#inbox-rows .inbox-name").last().textContent(), `示例会话 ${TOTAL - 1}`);
   await page.waitForFunction((n) => document.querySelectorAll("#inbox-rows .inbox-row").length <= n, MAX_ROWS);
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(450);
   await watchRows(page);
   await page.waitForTimeout(1200);
   assert.equal(await page.evaluate(() => window.__rowChanges), 0, "a list at rest is left alone");
 });
 
 test("coming back to an unchanged inbox redraws nothing and keeps the place", async (t) => {
-  const page = await openLongInbox(browser, t);
+  const page = await openLongInbox(browser, t, { poll: 4000 });
   await scrollTo(page, 6000);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(450);
+  const top = await page.locator("#auto-body .inbox-list").evaluate((list) => list.scrollTop);
   await watchRows(page);
   const before = await page.evaluate(() => window.__inbox.requests.length);
   for (const other of ["chat", "more", "chat"]) {
@@ -60,14 +61,14 @@ test("coming back to an unchanged inbox redraws nothing and keeps the place", as
   }), before);
   assert.equal(state.changes, 0);
   assert.equal(state.kept, true);
-  assert.ok(Math.abs(state.top - 6000) <= 3, `top ${state.top}`);
+  assert.ok(Math.abs(state.top - top) <= 1, `top ${state.top}`);
   assert.ok(state.answers.length <= 4, `one request a visit, plus at most one poll: ${state.answers}`);
   assert.ok(state.answers.every((status) => status === 304), `answers ${state.answers}`);
 });
 
 test("a message that came while away shows up without rebuilding the other rows", async (t) => {
   const page = await openLongInbox(browser, t);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(450);
   await tab(page, "chat");
   await watchRows(page);
   await page.evaluate(() => {
@@ -88,7 +89,7 @@ test("a message that came while away shows up without rebuilding the other rows"
 test("swipes far down the list pin and read the row under the finger", async (t) => {
   const page = await openLongInbox(browser, t);
   await scrollTo(page, 12000);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(450);
   const id = await page.evaluate(() => {
     const box = document.querySelector("#auto-body .inbox-list").getBoundingClientRect();
     return [...document.querySelectorAll("#inbox-rows .inbox-row.unread")].find((row) => {
