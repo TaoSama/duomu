@@ -1,4 +1,5 @@
-// Switching between the phone's root tabs. A tab that has been drawn is parked
+// Switching between the phone's root tabs, and to and from the chat on a wide
+// screen. A page that has been drawn is parked
 // when you leave it: its DOM, layout and scroll positions stay, so coming back
 // only has to paint. Each tab registers how it warms up, shows and updates
 // (docs/runbook/web-perf.md); the router calls in here.
@@ -30,8 +31,8 @@ duomuApp.register(function* (shared) {
   const rootView = (id) => id === "chat" ? "collie" : id === "inbox" ? "auto" : id === "today" && shared.wbOn?.() ? "wb" : id;
   // Only the root page of a tab parks; pages opened inside one do not.
   function tabOf(view, id) {
-    if (!shared.isMobile5Tab?.()) return "";
     if (view === "collie") return id ? "" : "chat";
+    if (!shared.isMobile5Tab?.()) return "";
     if (view === "wb") return id ? "" : "today";
     if (view === "auto") return shared.autoTab === "inbox" && (!id || id === "inbox") ? "inbox" : "";
     return view === "today" || view === "tasks" || view === "more" ? view : "";
@@ -108,7 +109,10 @@ duomuApp.register(function* (shared) {
   // Skipped contents are not laid out by themselves; reading a box inside
   // them does it now, in idle time, instead of in the frame of a tap.
   function layOut(id) {
-    nodes.get(id)?.querySelector(":scope > .d-head ~ *, :scope > *")?.getBoundingClientRect();
+    const node = nodes.get(id);
+    if (!node) return;
+    node.querySelector(":scope > .d-head ~ *, :scope > *")?.getBoundingClientRect();
+    shared.skipOffscreen?.(node);
   }
 
   function park(id, node) {
@@ -118,8 +122,10 @@ duomuApp.register(function* (shared) {
   }
   function unpark(id) {
     const node = nodes.get(id);
-    if (node) delete node.dataset.parked;
     nodes.delete(id);
+    if (!node) return;
+    delete node.dataset.parked;
+    shared.showParked?.(node);
   }
 
   // Called by the router before the old view is hidden. True: the tab keeps
@@ -130,6 +136,7 @@ duomuApp.register(function* (shared) {
     if (!methods || !canPark || !shared.taskAuthenticated) return false;
     if (methods.hide?.() === false) return false;
     park(tab, viewNode(view));
+    afterPaint(() => layOut(tab));
     return true;
   }
   // Called once the new view is visible. True: the parked DOM is on screen and
@@ -154,17 +161,17 @@ duomuApp.register(function* (shared) {
   }
 
   async function warm() {
-    if (!canPark || warming || !shared.isMobile5Tab?.() || !shared.taskAuthenticated) return;
-    const version = epoch;
+    if (!canPark || warming || !shared.taskAuthenticated) return;
+    const version = epoch, order = shared.isMobile5Tab?.() ? WARM_ORDER : ["chat"];
     warming = version;
     active = tabOf(shared.view, shared.current);
     const idle = () => new Promise((resolve) => {
       if (typeof requestIdleCallback === "function") requestIdleCallback(resolve, { timeout: IDLE_TIMEOUT_MS });
       else setTimeout(resolve, 50);
     });
-    for (const id of WARM_ORDER) {
+    for (const id of order) {
       await idle();
-      if (version !== epoch || !shared.isMobile5Tab()) break;
+      if (version !== epoch) break;
       const methods = tabs.get(id);
       if (!methods?.warm || id === active || nodes.has(id)) continue;
       try {

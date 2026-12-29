@@ -547,7 +547,10 @@ duomuApp.register(function* (shared) {
       (0, shared.syncRun)();
       if (id) (0, shared.jumpToEntry)(id);
       (0, shared.renderTarget)(true);
-      if (!(0, shared.narrow)() && !(0, shared.$)("#super-search")?.open) (0, shared.$)("#super-input").focus({ preventScroll: true });
+    }
+    if (next === "collie" && !(0, shared.narrow)()) {
+      if (kept) (0, shared.syncRun)(); // its column is part of the first frame
+      if (!(0, shared.$)("#super-search")?.open) (0, shared.$)("#super-input").focus({ preventScroll: true });
     }
     if (next === "auto" && !kept) (0, shared.openAuto)(shared.memReveal ? null : saved, true);
     if (next === "devices") (0, shared.openDevices)(saved);

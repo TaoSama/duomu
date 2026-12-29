@@ -1,7 +1,8 @@
 // Opening or closing a modal dialog, or the phone drawer, makes the browser
 // restyle everything laid out on the page behind it. While that page cannot be
 // used, the parts of its long lists that are off screen skip rendering; they
-// come back a little at a time once it can.
+// come back a little at a time once it can. A parked page (app-tab-shell.js) is
+// treated the same: showing it again walks everything in it that is rendered.
 //
 // Never leave them skipped on a page in use: skipped rows are missing from the
 // accessibility tree.
@@ -9,18 +10,26 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get setInert() { return setInert; },
+    get skipOffscreen() { return skipOffscreen; },
+    get showParked() { return showParked; },
     get layOutClosedDrawer() { return layOutClosedDrawer; },
   };
 
-  const LISTS = ".view:not([hidden]) :is(.thread, .inbox-list), .has-run #run-thread, #side-groups";
+  const LISTS = ".view:is(:not([hidden]), [data-parked]) :is(.thread, .inbox-list), .has-run #run-thread, #side-groups";
   // Kept beyond the visible part: rows this close may show a focus ring or shadow.
   const NEAR = 200;
   const IDLE_ELEMENTS = 400; // restored per idle moment
   const RECHECK_MS = 1000; // a dialog taken out of the page while open sends no event
-  const skipped = [];
+  let skipped = [];
+  const looks = new WeakMap(); // list → what the sizes of its skipped rows depend on
   let waiting = false;
   const idle = globalThis.requestIdleCallback ? (fn) => requestIdleCallback(fn, { timeout: 200 }) : (fn) => setTimeout(fn, 16);
   const pageBlocked = () => !!document.querySelector("dialog:modal, .main[inert]");
+
+  const lookOf = (list) => {
+    const root = document.documentElement;
+    return [list.clientWidth, root.className, root.lang, root.dataset.theme, root.dataset.skin, root.dataset.text].join();
+  };
 
   // Reads first, then writes: the page is laid out when a dialog opens. Skipped
   // rows keep the size the browser remembers for them (app-layout.css).
@@ -28,6 +37,9 @@ duomuApp.register(function* (shared) {
     const far = [];
     for (const list of root.querySelectorAll(LISTS)) {
       if (list.closest("dialog")) continue;
+      const look = lookOf(list);
+      if (looks.has(list) && looks.get(list) !== look) restore(Infinity, (row) => row.parentElement === list);
+      looks.set(list, look);
       for (const row of list.children) {
         if (row.hasAttribute("data-behind")) continue;
         const box = row.getBoundingClientRect();
@@ -38,13 +50,19 @@ duomuApp.register(function* (shared) {
     skipped.push(...far);
   }
 
-  function restore(limit) {
+  // From the newest row up. Returns whether any are left on a page in use.
+  function restore(limit, due = (row) => !row.closest("[data-parked]")) {
     let done = 0;
+    const kept = [];
     while (skipped.length && done < limit) {
       const row = skipped.pop();
+      if (!due(row)) { kept.push(row); continue; }
       row.removeAttribute("data-behind");
       done += 1 + row.getElementsByTagName("*").length;
     }
+    const more = skipped.length > 0;
+    skipped = skipped.concat(kept.reverse());
+    return more;
   }
 
   function restoreOffscreen() {
@@ -53,9 +71,16 @@ duomuApp.register(function* (shared) {
     idle(() => {
       waiting = false;
       if (pageBlocked()) { setTimeout(restoreOffscreen, RECHECK_MS); return; }
-      restore(IDLE_ELEMENTS);
-      if (skipped.length) requestAnimationFrame(restoreOffscreen);
+      if (restore(IDLE_ELEMENTS)) requestAnimationFrame(restoreOffscreen);
     });
+  }
+
+  // Right before a parked page's first frame. Rows whose size may have changed
+  // meanwhile come back at once, so nothing moves later.
+  function showParked(view) {
+    const resized = new Set([...view.querySelectorAll(LISTS)].filter((list) => looks.has(list) && looks.get(list) !== lookOf(list)));
+    if (resized.size) restore(Infinity, (row) => resized.has(row.parentElement));
+    restoreOffscreen();
   }
 
   function setInert(part, on) {
@@ -84,5 +109,5 @@ duomuApp.register(function* (shared) {
     restoreOffscreen(); // closing, or it turned out not to be modal
   }, true);
   // The remembered sizes only hold for the width they were laid out at.
-  addEventListener("resize", () => restore(Infinity));
+  addEventListener("resize", () => restore(Infinity, () => true));
 });
