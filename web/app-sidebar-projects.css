@@ -123,8 +123,13 @@
 /* the name keeps full readability on wide desktop while shrinking cleanly on narrow 268px sidebars (e.g. 960px) so h2 and its chevron never overlap [+] [···] */
 .group.proj > summary .gname { flex: 0 1 auto; min-width: 0; max-width: 52%; }
 @media (min-width: 1101px) {
-  .group.proj > summary .gname { flex: 0 0 auto; max-width: 50%; }
-  .group.proj > summary .proj-machine { flex: 0 4 auto; min-width: 36px; }
+  .group.proj > summary .gname { flex: 0 0 auto; max-width: max(34%, calc(100% - 144px)); }
+  .group.proj > summary .proj-machine { flex: 0 4 auto; min-width: 50px; padding: 0 4px; gap: 3px; margin-left: 4px; }
+  .group.proj > summary .proj-agents { padding: 0 4px 0 2px; gap: 2px; margin-left: 4px; }
+  .group.proj > summary .proj-agents .pa-mark:not(:first-child) { margin-left: -6px; }
+  .group.proj > summary .proj-lock-ico { margin-left: 3px; }
+  .group.proj > summary h2::after { margin-left: 1px; }
+  .group.proj > summary .proj-acts { gap: 0; }
   .group.has-projects > .group.proj > summary .gname { flex: 0 1 auto; min-width: 42px; }
   .group.has-projects > .group.proj > summary .proj-machine { min-width: 46px; }
 }
