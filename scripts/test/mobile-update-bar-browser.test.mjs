@@ -1,6 +1,8 @@
-// Regression test: mobile 5-tab #update-bar must stay a compact top-anchored pill
-// (never stretched ~662px across the viewport by conflicting top + bottom rules)
-// and must not overlap chat messages, composer, or the 5-tab bar across viewports.
+// Regression test: mobile 5-tab #update-bar must participate in normal document
+// flow above #app across all 5 tabs (Today, Tasks, Chat, Inbox, More) in ZH & EN,
+// never stretching or occluding any clickable control (including Today Search and
+// Inbox Read all), keeping list top/bottom reachable, leaving zero whitespace when
+// dismissed, and leaving Foldable (760px) and Desktop (1440px) untouched.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -20,7 +22,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openWithUpdateBar(t, { width, height, mobile = false, lang = "zh", theme = "light" }, route = "#/collie") {
+async function openApp(t, { width, height, mobile = false, lang = "zh", theme = "light" }, route = "?clean#/collie") {
   const ctx = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -44,84 +46,191 @@ async function openWithUpdateBar(t, { width, height, mobile = false, lang = "zh"
   page.on("pageerror", (err) => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, [], `zero pageerrors at ${width}x${height} ${route}`));
   await page.goto(DEMO_ORIGIN + route, { waitUntil: "networkidle" });
-  await page.evaluate((lg) => {
-    const bar = document.createElement("button");
-    bar.id = "update-bar";
-    bar.type = "button";
-    bar.textContent = lg === "en" ? "New version ready — tap to reload" : "发现新版本，点击刷新";
-    document.body.append(bar);
-    document.body.classList.add("has-update");
-  }, lang);
-  await page.waitForTimeout(120);
   return page;
 }
 
-test("390px mobile 5-tab chat #update-bar stays compact and never covers messages, composer, or tab bar", async (t) => {
+async function showRealUpdateBar(page) {
+  await page.evaluate(() => {
+    if (document.getElementById("update-bar")) return;
+    const bar = document.createElement("button");
+    bar.id = "update-bar";
+    bar.type = "button";
+    // Use the exact production i18n text (wraps to 2 lines in EN at 390px).
+    bar.textContent = globalThis.DuomuI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
+    document.body.append(bar);
+    document.body.classList.add("has-update");
+  });
+  await page.waitForTimeout(100);
+}
+
+const FIVE_TABS = [
+  { id: "today", sel: '#mob-tabbar [data-mob-tab="today"]', view: "#v-wb" },
+  { id: "tasks", sel: '#mob-tabbar [data-mob-tab="tasks"]', view: "#v-tasks" },
+  { id: "chat", sel: '#mob-tabbar [data-mob-tab="chat"]', view: "#v-duomu" },
+  { id: "inbox", sel: '#mob-tabbar [data-mob-tab="inbox"]', view: "#v-auto" },
+  { id: "more", sel: '#mob-tabbar [data-mob-tab="more"]', view: "#v-more" },
+];
+
+test("390px 5-tab in-flow #update-bar (ZH & EN): zero control occlusion across all 5 tabs, top/bottom reachable, zero leftover gap on removal", async (t) => {
   for (const cfg of [
     { lang: "zh", theme: "light" },
     { lang: "en", theme: "dark" },
   ]) {
-    const page = await openWithUpdateBar(t, { width: 390, height: 844, mobile: true, ...cfg }, "#/collie");
-    const box = await page.evaluate(() => {
-      const r = (el) => {
-        if (!el) return null;
-        const b = el.getBoundingClientRect();
-        return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), height: Math.round(b.height), width: Math.round(b.width) };
-      };
-      const bar = document.getElementById("update-bar");
-      const cs = bar ? getComputedStyle(bar) : null;
-      const head = document.querySelector("#v-duomu > .d-head");
-      const viewer = document.querySelector("#v-duomu > .viewer");
-      const comp = document.querySelector("#super-composer");
-      const tab = document.querySelector("#mob-tabbar");
-      const barRect = r(bar);
-      const midX = barRect ? Math.round((barRect.left + barRect.right) / 2) : 195;
-      const compRect = r(comp);
-      const compMidY = compRect ? Math.round((compRect.top + compRect.bottom) / 2) : 700;
-      const hitOnComp = document.elementFromPoint(midX, Math.min(compMidY, window.innerHeight - 80));
-      return {
-        bar: barRect,
-        head: r(head),
-        viewer: r(viewer),
-        composer: compRect,
-        tabbar: r(tab),
-        composerBlockedByUpdateBar: Boolean(hitOnComp && hitOnComp.closest("#update-bar")),
-        overflowX: document.documentElement.scrollWidth > window.innerWidth,
-      };
-    });
+    const page = await openApp(t, { width: 390, height: 844, mobile: true, ...cfg }, "?clean#/collie");
+    await showRealUpdateBar(page);
 
-    assert.ok(box.bar, "update-bar must render");
-    assert.ok(box.bar.height >= 28 && box.bar.height <= 56, `390px update-bar height must be compact (28-56px), got ${box.bar.height}px (${cfg.lang})`);
-    assert.ok(box.head && box.bar.top >= box.head.bottom, `update-bar (${box.bar.top}) must sit below .d-head (${box.head?.bottom})`);
-    assert.ok(box.bar.bottom <= box.head.bottom + 80, `update-bar must remain top-anchored under .d-head, got bottom=${box.bar.bottom} (${cfg.lang})`);
-    assert.ok(box.viewer && box.bar.bottom <= box.viewer.top + 1, `update-bar (${box.bar.bottom}) must sit above #v-duomu .viewer (${box.viewer?.top}) without covering messages`);
-    assert.ok(box.composer && box.bar.bottom <= box.composer.top, `update-bar (${box.bar.bottom}) must not overlap #super-composer (${box.composer?.top})`);
-    assert.ok(box.tabbar && box.bar.bottom <= box.tabbar.top, `update-bar (${box.bar.bottom}) must not overlap #mob-tabbar (${box.tabbar?.top})`);
-    assert.equal(box.composerBlockedByUpdateBar, false, "composer hit-test must not be occluded by #update-bar");
-    assert.equal(box.overflowX, false, "zero horizontal overflow on 390px");
+    for (const tab of FIVE_TABS) {
+      await page.locator(tab.sel).click();
+      await page.waitForTimeout(140);
+
+      const audit = await page.evaluate(({ viewSel }) => {
+        const rect = (el) => {
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), height: Math.round(b.height), width: Math.round(b.width) };
+        };
+        const bar = document.getElementById("update-bar");
+        const main = document.querySelector("#app > .main");
+        const tabbar = document.getElementById("mob-tabbar");
+        const view = document.querySelector(viewSel);
+        const barR = rect(bar);
+        const mainR = rect(main);
+        const tabR = rect(tabbar);
+        const occluded = [];
+        const controls = view ? [...view.querySelectorAll("button, a[href], input, textarea, [role='tab'], [role='button']")] : [];
+        for (const el of controls) {
+          const b = el.getBoundingClientRect();
+          if (b.width < 8 || b.height < 8) continue;
+          // Respect ancestor overflow clipping (ignore items scrolled out of their scrollport)
+          let clipTop = 0, clipBottom = window.innerHeight, clipLeft = 0, clipRight = window.innerWidth;
+          for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+            const ov = getComputedStyle(p);
+            if (ov.overflowY !== "visible" || ov.overflowX !== "visible") {
+              const pr = p.getBoundingClientRect();
+              clipTop = Math.max(clipTop, pr.top);
+              clipBottom = Math.min(clipBottom, pr.bottom);
+              clipLeft = Math.max(clipLeft, pr.left);
+              clipRight = Math.min(clipRight, pr.right);
+            }
+          }
+          const visTop = Math.max(b.top, clipTop), visBottom = Math.min(b.bottom, clipBottom);
+          const visLeft = Math.max(b.left, clipLeft), visRight = Math.min(b.right, clipRight);
+          if (visBottom - visTop < 4 || visRight - visLeft < 4) continue;
+          const cx = Math.round((visLeft + visRight) / 2);
+          const cy = Math.round((visTop + visBottom) / 2);
+          const hit = document.elementFromPoint(cx, cy);
+          if (hit && hit.closest("#update-bar")) {
+            occluded.push({ tag: el.tagName, cls: el.className, text: (el.textContent || "").trim().slice(0, 30), top: Math.round(b.top), bottom: Math.round(b.bottom) });
+          }
+        }
+        // Verify primary scrollable area fits between bar.bottom and tabbar.top and can scroll to both top & bottom
+        const scrollers = view ? [...view.querySelectorAll("*")].filter((el) => {
+          const cs = getComputedStyle(el);
+          const b = el.getBoundingClientRect();
+          return (cs.overflowY === "auto" || cs.overflowY === "scroll") && b.height > 100 && b.width > 150;
+        }) : [];
+        const scroller = scrollers[0] || view;
+        let topReachable = true;
+        let bottomReachable = true;
+        if (scroller) {
+          const sr = scroller.getBoundingClientRect();
+          topReachable = sr.top >= (barR?.bottom || 0) - 1;
+          bottomReachable = sr.bottom <= (tabR?.top || window.innerHeight) + 2;
+          if (scroller.scrollHeight > scroller.clientHeight + 4) {
+            scroller.scrollTop = scroller.scrollHeight;
+            const maxReach = Math.abs(scroller.scrollTop + scroller.clientHeight - scroller.scrollHeight) <= 3;
+            scroller.scrollTop = 0;
+            bottomReachable = bottomReachable && maxReach;
+          }
+        }
+        const chatHeadMarginBottom = viewSel === "#v-duomu"
+          ? parseFloat(getComputedStyle(document.querySelector("#v-duomu > .d-head")).marginBottom || "0")
+          : 0;
+        return {
+          bar: barR,
+          main: mainR,
+          tabbar: tabR,
+          occluded,
+          topReachable,
+          bottomReachable,
+          chatHeadMarginBottom,
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }, { viewSel: tab.view });
+
+      assert.ok(audit.bar && audit.bar.height >= 44 && audit.bar.height <= 80, `${cfg.lang}/${tab.id}: update-bar height ${audit.bar?.height}px`);
+      assert.equal(audit.bar.top, 0, `${cfg.lang}/${tab.id}: update-bar starts at y=0`);
+      assert.ok(audit.main && Math.abs(audit.main.top - audit.bar.bottom) <= 1, `${cfg.lang}/${tab.id}: .main (${audit.main?.top}) pushed cleanly below update-bar (${audit.bar.bottom})`);
+      assert.ok(audit.tabbar && audit.tabbar.bottom <= 845, `${cfg.lang}/${tab.id}: #mob-tabbar stays inside 844px viewport (${audit.tabbar?.bottom})`);
+      assert.deepEqual(audit.occluded, [], `${cfg.lang}/${tab.id}: zero clickable controls occluded by #update-bar`);
+      assert.equal(audit.topReachable, true, `${cfg.lang}/${tab.id}: list top clears #update-bar`);
+      assert.equal(audit.bottomReachable, true, `${cfg.lang}/${tab.id}: list bottom clears #mob-tabbar and reaches last item`);
+      assert.equal(audit.overflowX, false, `${cfg.lang}/${tab.id}: zero horizontal overflow`);
+      if (tab.id === "chat") {
+        assert.equal(audit.chatHeadMarginBottom, 0, `${cfg.lang}/chat: no double header margin-bottom under in-flow bar`);
+      }
+
+      // Real Playwright click verification on Today search & Inbox Read-all (previously intercepted!)
+      if (tab.id === "today") {
+        const searchBtn = page.locator("#v-wb button[data-wb-switch]:visible, #v-wb .wb-today-head button:visible").first();
+        assert.equal(await searchBtn.count(), 1, `${cfg.lang}/today: visible search button must exist`);
+        await searchBtn.click({ trial: true });
+      }
+      if (tab.id === "inbox") {
+        const readAll = page.locator('#v-auto [data-inbox-read-all]:visible, #v-auto button:visible:has-text("全部已读"), #v-auto button:visible:has-text("Read all")').first();
+        assert.equal(await readAll.count(), 1, `${cfg.lang}/inbox: Read all button must exist`);
+        await readAll.click({ trial: true });
+        const searchInput = page.locator('#v-auto input[type="search"]:visible, #v-auto .inbox-search input:visible').first();
+        if (await searchInput.count()) {
+          await searchInput.click({ trial: true });
+        }
+      }
+    }
+
+    // Removing #update-bar must immediately eliminate all reserved space (.main snaps back to y=0, paddingTop=0)
+    await page.evaluate(() => {
+      document.getElementById("update-bar")?.remove();
+      document.body.classList.remove("has-update");
+    });
+    await page.waitForTimeout(100);
+    const afterRemove = await page.evaluate(() => {
+      const m = document.querySelector("#app > .main").getBoundingClientRect();
+      const padTop = parseFloat(getComputedStyle(document.getElementById("app")).paddingTop || "0");
+      return { mainTop: Math.round(m.top), padTop: Math.round(padTop) };
+    });
+    assert.deepEqual(afterRemove, { mainTop: 0, padTop: 0 }, `${cfg.lang}: removing #update-bar leaves zero residual whitespace`);
   }
 
-  // Non-chat 5-tab view (#/auto) also stays compact and clears the bottom tab bar
-  const autoPage = await openWithUpdateBar(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "#/auto");
-  const autoBox = await autoPage.evaluate(() => {
-    const b = document.getElementById("update-bar")?.getBoundingClientRect();
-    const tab = document.getElementById("mob-tabbar")?.getBoundingClientRect();
-    return { h: b ? Math.round(b.height) : 0, bottom: b ? Math.round(b.bottom) : 0, tabTop: tab ? Math.round(tab.top) : 0 };
+  // Multi-line wrapped text on 344px cover screen: dynamic --update-bar-h adapts without hardcoded height
+  const narrow = await openApp(t, { width: 344, height: 740, mobile: true, lang: "en", theme: "dark" }, "?clean#/auto/inbox");
+  await showRealUpdateBar(narrow);
+  await narrow.evaluate(() => {
+    const bar = document.getElementById("update-bar");
+    bar.textContent = "A new version of Duomu is available with fixes. Tap here to reload now";
   });
-  assert.ok(autoBox.h >= 28 && autoBox.h <= 56, `390px #/auto update-bar height ${autoBox.h}px`);
-  assert.ok(autoBox.bottom < autoBox.tabTop, "390px #/auto update-bar stays clear of tab bar");
+  await narrow.waitForTimeout(100);
+  const narrowAudit = await narrow.evaluate(() => {
+    const b = document.getElementById("update-bar").getBoundingClientRect();
+    const m = document.querySelector("#app > .main").getBoundingClientRect();
+    return { barH: Math.round(b.height), barBottom: Math.round(b.bottom), mainTop: Math.round(m.top) };
+  });
+  assert.ok(narrowAudit.barH > 44 && narrowAudit.barH <= 96, `344px multi-line bar height adapts dynamically (${narrowAudit.barH}px)`);
+  assert.ok(Math.abs(narrowAudit.mainTop - narrowAudit.barBottom) <= 1, `344px .main (${narrowAudit.mainTop}) clears multi-line bar (${narrowAudit.barBottom})`);
 });
 
-test("Foldable (760x900) and Desktop (1440x900) #update-bar stay compact and unaffected", async (t) => {
+test("Foldable (760x900) and Desktop (1440x900) #update-bar stay floating, compact, and unaffected", async (t) => {
   for (const vp of [
     { name: "foldable-760", width: 760, height: 900, mobile: true, lang: "zh", theme: "light" },
     { name: "desktop-1440", width: 1440, height: 900, mobile: false, lang: "en", theme: "dark" },
   ]) {
-    const page = await openWithUpdateBar(t, vp, "#/collie");
+    const page = await openApp(t, vp, "?clean#/collie");
+    await showRealUpdateBar(page);
     const box = await page.evaluate(() => {
-      const b = document.getElementById("update-bar")?.getBoundingClientRect();
+      const bar = document.getElementById("update-bar");
+      const b = bar?.getBoundingClientRect();
       const comp = document.getElementById("super-composer")?.getBoundingClientRect();
       return {
+        position: bar ? getComputedStyle(bar).position : "",
         top: b ? Math.round(b.top) : -1,
         bottom: b ? Math.round(b.bottom) : -1,
         height: b ? Math.round(b.height) : -1,
@@ -129,7 +238,8 @@ test("Foldable (760x900) and Desktop (1440x900) #update-bar stay compact and una
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
       };
     });
-    assert.ok(box.height >= 28 && box.height <= 56, `${vp.name} update-bar height ${box.height}px`);
+    assert.equal(box.position, "fixed", `${vp.name}: remains floating fixed pill`);
+    assert.ok(box.height >= 28 && box.height <= 64, `${vp.name} update-bar height ${box.height}px`);
     assert.ok(box.top >= 0 && box.top <= 160, `${vp.name} update-bar stays top-anchored (top=${box.top})`);
     assert.ok(box.bottom <= box.compTop, `${vp.name} update-bar (${box.bottom}) must not touch composer (${box.compTop})`);
     assert.equal(box.overflowX, false, `${vp.name} zero horizontal overflow`);
