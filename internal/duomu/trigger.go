@@ -217,6 +217,11 @@ func (t *Trigger) effectiveExtThread() string {
 	return t.Thread
 }
 
+const (
+	deliveryOutcomeUnreached = "unreached"
+	deliveryOutcomeAmbiguous = "ambiguous"
+)
+
 type deliveryAttempt struct {
 	Pane                  string               `json:"pane"`
 	At                    time.Time            `json:"at"`
@@ -226,6 +231,7 @@ type deliveryAttempt struct {
 	ReadBack              *deliveryReadBack    `json:"read_back,omitempty"`
 	Baseline              *deliveryBaseline    `json:"baseline,omitempty"`
 	Recall                *routerRecallAttempt `json:"recall,omitempty"`
+	Outcome               string               `json:"outcome,omitempty"`
 }
 
 // deliveryBaseline records the pre-submit terminal and log state for a retry

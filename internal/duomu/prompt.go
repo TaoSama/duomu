@@ -63,6 +63,11 @@ func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe str
 	if errors.As(err, &he) || (!seen && receipt == nil && !strictEvent) {
 		return err // refused, so nothing was typed; or nothing to read back
 	}
+	if err != nil {
+		if tr := promptTrackerFrom(ctx); tr != nil && !tr.wrote.Load() {
+			return err // failed before any write RPC bytes left this process
+		}
+	}
 	if receipt != nil {
 		return h.awaitReceiptWithLog(ctx, pane, probe, before, mark, seen, receipt, checkLog)
 	}
@@ -83,6 +88,12 @@ func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe str
 			return err // a checked Enter or resend found someone else in the pane
 		}
 		v, now := h.awaitPromptFor(ctx, pane, probe, before, &mark, true, strictEvent)
+		if v == promptUnknown && (err != nil || ctx.Err() != nil) {
+			if err != nil {
+				return err
+			}
+			return ctx.Err()
+		}
 		more := tries < promptTries && ctx.Err() == nil
 		switch {
 		case v == promptRejected:

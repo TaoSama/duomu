@@ -473,7 +473,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	// cannot touch this target while the send is in flight.
 	sp.beginDeliveryInFlightLocked(target)
 	defer sp.endDeliveryInFlight(target)
-	if sp.deliveryAwaitingReadBackLocked(target, "") {
+	if sp.deliveryBlockedLocked(target, "") {
 		sp.mu.Unlock()
 		return
 	}
@@ -648,6 +648,8 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 	var err error
 	promptCtx, cancelPrompt := sp.deliveryPromptContext(ctx)
 	defer cancelPrompt()
+	tracker := &promptAttemptTracker{}
+	promptCtx = withPromptAttemptTracker(promptCtx, tracker)
 	switch {
 	case rejectedRetry:
 		evidence.Baseline = baseline
@@ -698,9 +700,11 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				}
 				sp.finishDeliveryLocked(target, list, false, reason, evidence)
 			}
-		case (ctx.Err() != nil || promptCtx.Err() != nil) && he == nil:
-			// Shutdown or a deadline can interrupt the read-back after submission.
-			// Keep the journal intact so the next tick can check the terminal.
+		case (ctx.Err() != nil || promptCtx.Err() != nil || isTimeoutErr(err) || tracker.wrote.Load()) && he == nil:
+			// Shutdown, deadline, or any transport failure after write RPC
+			// bytes left this process may have reached the terminal. Keep the
+			// journal intact so the next tick can verify or safely retry.
+			sp.recordInterruptedDeliveryLocked(target, list, tracker)
 			logDeliveryError(target, list[0], err)
 		default:
 			if he != nil && (he.Code == "agent_blocked" || he.Code == "agent_not_ready") {

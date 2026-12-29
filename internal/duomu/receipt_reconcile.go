@@ -419,6 +419,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 		trigger  *Trigger
 		readBack *deliveryReadBack
 		baseline *deliveryBaseline
+		outcome  string
 	}
 	pending := map[string]map[batchKey][]item{}
 	sp.mu.Lock()
@@ -439,7 +440,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				}
 				key := batchKey{target, attempt.At}
 				baseline := sp.effectiveDeliveryBaselineLocked(target, t, attempt)
-				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline})
+				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline, attempt.Outcome})
 			}
 		}
 	}
@@ -599,7 +600,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					(evidence.screenOK && screenWorking(kind, evidence.screen)) ||
 					readBack.Until.IsZero() && a.Status != "idle" && a.Status != "done"
 				stillTyped := false
-				if readBack.Submitted != nil && !evidence.found[id] {
+				if (readBack.Submitted != nil || items[0].outcome == deliveryOutcomeAmbiguous) && !evidence.found[id] {
 					look := screenPrompt(evidence.screen, receiptProbe(id), kind)
 					stillTyped = look.probeTyped || (readBack.Reason == promptTyped.why() && (!evidence.screenOK || look.typed > 0))
 					if waiting {
@@ -608,7 +609,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 						waiting = !stillTyped
 					}
 				}
-				canAutoRetry := readBack.Submitted != nil && !readBack.EnterSent && readBack.Reason != promptTyped.why() && !stillTyped
+				canAutoRetry := (readBack.Submitted != nil || items[0].outcome == deliveryOutcomeAmbiguous) && !readBack.EnterSent && readBack.Reason != promptTyped.why() && !stillTyped
 				screenReject := ""
 				if evidence.broken[id] {
 					screenReject = rejectClassLog
