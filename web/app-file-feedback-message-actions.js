@@ -717,9 +717,7 @@ duomuApp.register(function* (shared) {
       || target.closest(":is(#thread, #x-thread) .ext-msg-wrap.is-user")?.querySelector(":scope > .msg")
       || (0, shared.chatRowMessage)(target);
     if (m && target.closest(shared.MSG_ACTION_IGNORE)) return;
-    for (const x of [...document.getElementsByClassName("show-time")]) {
-      if (x !== m && x.matches(":is(#v-duomu, #run-view, #thread, #x-thread) .msg")) x.classList.remove("show-time");
-    }
+    for (const x of document.querySelectorAll(":is(#v-duomu, #run-view, #thread, #x-thread) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
     if (m?.classList.toggle("show-time")) {
       expandedMsg = captureExpandedMsg(m);
       revealMessageActions(m);
