@@ -699,13 +699,14 @@ duomuApp.register(function* (shared) {
       shared.forgetClosedThreads?.(next);
       if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
       queueBgSide();
-      shared.tabShell?.parkedStale("chat", "today");
+      shared.tabShell?.parkedStale("today");
       if (view === "pane") (0, shared.renderHead)();
-      if (view === "collie") {
+      if (view === "collie" || shared.tabShell?.isParked("chat")) {
         const nextStateChatSig = stateChatSig(next, sup);
         if (nextStateChatSig !== lastStateChatSig) {
           lastStateChatSig = nextStateChatSig;
-          queueBgChat();
+          if (view === "collie") queueBgChat();
+          else shared.tabShell.parkedStale("chat");
         }
       }
       if (view === "wb") shared.workbench.refreshAgenda();

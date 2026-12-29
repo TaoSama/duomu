@@ -8,17 +8,22 @@ duomuApp.register(function* (shared) {
     get tabShell() { return tabShell; },
   };
 
-  const PARKED_REFRESH_MS = 2000;
+  // A parked tab catches up only once nobody has touched the page for a while.
+  // Both that wait and the gap between two rounds grow with what the last round
+  // took, so a tap rarely lands on one. Opened earlier, show() draws the changes.
+  // Under constant scrolling or typing it still catches up every MAX_STALE_MS.
+  const PARKED_REFRESH_MS = 2000, QUIET_MS = 1000, COST_RATIO = 20, UNKNOWN_COST_MS = 100, MAX_STALE_MS = 30_000;
   const IDLE_TIMEOUT_MS = 2000;
   const WARM_ORDER = ["inbox", "tasks", "today", "chat", "more"];
   const canPark = typeof CSS !== "undefined" && !!CSS.supports?.("content-visibility", "hidden");
 
   const tabs = new Map();      // id → registered methods
   const nodes = new Map();     // id → the view element that holds its parked DOM
-  const stale = new Set();
-  const refreshedAt = new Map();
+  const stale = new Map();     // id → when its data first changed since it was drawn
+  const refreshAfter = new Map(); // id → earliest time of the next parked refresh
+  const costs = new Map();        // id → how long the last round held the page, ms
   let active = "", epoch = 0, painted = true, warming = null;
-  let idleHandle = 0, retryTimer = 0;
+  let idleHandle = 0, retryTimer = 0, lastInput = -QUIET_MS;
   let afterPaintQueue = [];
 
   const viewNode = (view) => (0, shared.$)(view === "collie" ? "#v-duomu" : "#v-" + view);
@@ -65,15 +70,22 @@ duomuApp.register(function* (shared) {
       retryTimer = setTimeout(schedule, next.wait);
       return;
     }
-    const work = () => { idleHandle = 0; void run(next.id).then(schedule); };
+    const work = () => {
+      idleHandle = 0;
+      const due = nextStale();
+      if (due && !(due.wait > 0)) void run(due.id).then(schedule);
+      else schedule();
+    };
     idleHandle = typeof requestIdleCallback === "function" ? requestIdleCallback(work, { timeout: IDLE_TIMEOUT_MS }) : setTimeout(work, 50);
   }
   function nextStale() {
     let soonest = null;
-    for (const id of stale) {
+    for (const [id, since] of stale) {
       if (!tabs.get(id)?.refresh || (id !== active && !nodes.has(id))) { stale.delete(id); continue; }
       if (id === active) return { id, wait: 0 };
-      const wait = (refreshedAt.get(id) || 0) + PARKED_REFRESH_MS - performance.now();
+      const quiet = Math.max(QUIET_MS, (costs.get(id) ?? UNKNOWN_COST_MS) * COST_RATIO);
+      const due = Math.max(refreshAfter.get(id) || 0, lastInput + quiet);
+      const wait = Math.min(due, since + MAX_STALE_MS) - performance.now();
       if (!soonest || wait < soonest.wait) soonest = { id, wait };
     }
     return soonest;
@@ -81,13 +93,17 @@ duomuApp.register(function* (shared) {
   async function run(id, { entered = false } = {}) {
     const version = epoch;
     stale.delete(id);
-    refreshedAt.set(id, performance.now());
+    const parked = id !== active, start = performance.now();
     try {
-      await tabs.get(id)?.refresh?.({ parked: id !== active, entered });
+      const done = tabs.get(id)?.refresh?.({ parked, entered });
+      if (parked) costs.set(id, performance.now() - start);
+      await done;
     } catch (err) {
       console.debug("tab refresh:", id, err?.message);
     }
-    if (version === epoch && id !== active) layOut(id);
+    if (version !== epoch) return;
+    refreshAfter.set(id, performance.now() + Math.max(PARKED_REFRESH_MS, (costs.get(id) || 0) * COST_RATIO));
+    if (id !== active) layOut(id);
   }
   // Skipped contents are not laid out by themselves; reading a box inside
   // them does it now, in idle time, instead of in the frame of a tap.
@@ -126,7 +142,9 @@ duomuApp.register(function* (shared) {
     active = tab;
     painted = false;
     afterPaint(() => {});
-    if (!kept || methods.show?.() === false) return false;
+    // Changes not drawn yet go in before the first frame, never after it.
+    const changed = stale.delete(tab);
+    if (!kept || methods.show?.({ stale: changed }) === false) return false;
     afterPaint(() => {
       if (active !== tab) return;
       shared.loadThumbs?.();
@@ -172,25 +190,62 @@ duomuApp.register(function* (shared) {
     cancelIdle();
     clearTimeout(retryTimer);
     stale.clear();
-    refreshedAt.clear();
+    refreshAfter.clear();
+    costs.clear();
     for (const id of [...nodes.keys()]) unpark(id);
     for (const methods of tabs.values()) methods.reset?.();
   }
 
+  for (const type of ["pointerdown", "touchmove", "wheel", "keydown", "scroll"]) {
+    addEventListener(type, () => { lastInput = performance.now(); }, { capture: true, passive: true });
+  }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) cancelIdle();
     else schedule();
   });
 
+  // Switch as the finger lifts instead of on the click that follows: it comes
+  // later, and not at all when the tap also stopped a list that was gliding.
+  // Only a short, still, one-finger tap on a parked tab counts; anything else,
+  // and every mouse, keyboard or screen reader press, is left to the click.
+  // Returns whether a click belongs to a tap that has already switched.
+  const TAP_MAX_MS = 500, TAP_SLOP_PX = 10, TAP_CLICK_MS = 700;
+  function tapOnLift(bar, open, blocked) {
+    let touch = null, tapped = null;
+    bar?.addEventListener("touchstart", (e) => {
+      const link = e.target.closest("[data-mob-tab]"), at = e.touches[0];
+      tapped = null;
+      touch = link && e.touches.length === 1 ? { link, x: at.clientX, y: at.clientY, time: e.timeStamp } : null;
+    }, { passive: true });
+    bar?.addEventListener("touchcancel", () => { touch = null; }, { passive: true });
+    bar?.addEventListener("touchend", (e) => {
+      const start = touch, at = e.changedTouches[0];
+      touch = null;
+      if (!start || e.touches.length || e.timeStamp - start.time > TAP_MAX_MS ||
+          Math.hypot(at.clientX - start.x, at.clientY - start.y) > TAP_SLOP_PX) return;
+      if (!nodes.has(start.link.dataset.mobTab) || blocked()) return;
+      tapped = { link: start.link, time: e.timeStamp };
+      open(start.link);
+    }, { passive: true });
+    return (link, e) => {
+      const done = tapped?.link === link && e.timeStamp - tapped.time < TAP_CLICK_MS;
+      tapped = null;
+      return done;
+    };
+  }
+
   const tabShell = {
     register(id, methods) { tabs.set(id, methods); },
-    markStale(id) { stale.add(id); schedule(); },
+    markStale(id) {
+      if (!stale.has(id)) stale.set(id, performance.now());
+      schedule();
+    },
     // For live updates whose visible view already redraws itself; no ids: all.
     parkedStale(...ids) { for (const id of ids.length ? ids : [...nodes.keys()]) if (nodes.has(id)) this.markStale(id); },
     isActive: (id) => active === id,
     isParked: (id) => nodes.has(id),
     // Forget a parked tab whose DOM another page is about to reuse.
     drop(id) { unpark(id); stale.delete(id); },
-    leave, enter, warm, reset, afterPaint,
+    leave, enter, warm, reset, afterPaint, tapOnLift,
   };
 });

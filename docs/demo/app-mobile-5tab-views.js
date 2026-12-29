@@ -317,6 +317,11 @@ duomuApp.register(function* (shared) {
       if (shared.tabShell.isParked("today")) return shared.workbench.park();
     },
     hide: () => shared.view !== "wb" || shared.workbench.park(),
+    show({ stale }) {
+      if (!stale) return;
+      if (shared.wbOn?.()) shared.workbench.redraw();
+      else renderTodayFallback();
+    },
     refresh({ parked, entered }) {
       const fallback = !shared.wbOn?.();
       if (entered) (0, shared.prefetchTasks)();
@@ -326,28 +331,32 @@ duomuApp.register(function* (shared) {
     },
     reset() { if (shared.view !== "wb") shared.workbench.close(); },
   });
-  let chatPlaced = "";
+  let chatPlaced = "", placing = null;
+  // Draws what changed since the chat was left. New unread messages open it at
+  // the first of them, like a fresh visit; otherwise the place is kept.
+  function redrawChat() {
+    if (shared.readingHistory) return;
+    const latest = shared.superRead.read?.latest || "", moved = latest !== chatPlaced;
+    chatPlaced = latest;
+    if (moved && shared.superRead.unread) return (0, shared.openSuperRead)();
+    (0, shared.renderSuper)({ preserve: true });
+  }
   shared.tabShell.register("chat", {
     async warm() {
       chatPlaced = shared.superRead.read?.latest || "";
       await (0, shared.openSuperRead)();
     },
     hide() { chatPlaced = shared.superRead.read?.latest || ""; },
+    show({ stale }) { placing = stale ? redrawChat() : null; },
     async refresh({ parked, entered }) {
-      const latest = shared.superRead.read?.latest || "";
-      if (parked) {
-        if (shared.readingHistory) return;
-        if (latest !== chatPlaced && shared.superRead.unread) await (0, shared.openSuperRead)();
-        else (0, shared.renderSuper)({ preserve: true });
-        chatPlaced = latest;
-        return;
-      }
+      if (parked) return redrawChat();
       if (!entered) return;
       shared.superRead.reopen();
       shared.superJumpBack = null;
       (0, shared.prefetchTasks)();
-      if (latest !== chatPlaced && shared.superRead.unread && !shared.readingHistory) await (0, shared.openSuperRead)();
-      else (0, shared.markSuperRead)();
+      // Not before the first unread message is in place, or it would count as read.
+      await placing;
+      (0, shared.markSuperRead)();
       (0, shared.syncRun)();
       void (0, shared.renderTarget)(true);
     },

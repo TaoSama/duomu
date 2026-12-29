@@ -3,5 +3,5 @@
 export const tabShellStub = () => ({
   register() {}, reset() {}, drop() {}, markStale() {}, parkedStale() {},
   leave: () => false, enter: () => false, isActive: () => false, isParked: () => false,
-  warm: async () => {}, afterPaint(fn) { fn(); },
+  warm: async () => {}, afterPaint(fn) { fn(); }, tapOnLift: () => () => false,
 });
