@@ -104,6 +104,8 @@ async function openBrowser(args = []) {
   const require = createRequire(import.meta.url);
   const { chromium } = require(playwrightPath || "playwright");
   const launchOpts = { headless: true, args };
+  // Chromium takes the shell's http_proxy even with --no-proxy-server, and a proxy cannot reach lan.collie.test.
+  launchOpts.env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/_proxy$/i.test(name)));
   if (process.env.COLLIE_TEST_CHROMIUM) launchOpts.executablePath = process.env.COLLIE_TEST_CHROMIUM;
   const browser = await chromium.launch(launchOpts);
   return { browser, close: () => browser.close() };
