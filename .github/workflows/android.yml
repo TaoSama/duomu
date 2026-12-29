@@ -13,7 +13,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
+  # Only a newer push to an ordinary branch replaces the older run. Every other run has a group of its own.
+  group: android-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != github.event.repository.default_branch && github.ref_name != 'release' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   verify:
