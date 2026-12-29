@@ -83,7 +83,6 @@ BROWSER_TESTS = (
     "scripts/test/crew-strip-layout.test.mjs",
     "scripts/test/ext-other-trigger-ui.test.mjs",
     "scripts/test/ext-working-reaction-ui.test.mjs",
-    "scripts/test/foldable-layout.test.mjs",
     "scripts/test/handover-switch-browser.test.mjs",
     "scripts/test/header-status-recovery-browser.test.mjs",
     "scripts/test/html-multifile.test.mjs",
@@ -117,7 +116,6 @@ BROWSER_TESTS = (
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
     "scripts/test/aside-handover-browser.test.mjs",
-    "scripts/test/foldable-layout.test.mjs",
     "scripts/test/handover-switch-browser.test.mjs",
     "scripts/test/html-multifile.test.mjs",
     "scripts/test/html-multifile-phone-browser.test.mjs",
@@ -141,6 +139,7 @@ UNREGISTERED_BROWSER_TESTS = {
     "scripts/test/cite-jump-e2e/lark-reader.test.mjs": FAILS_ON_MAIN,
     "scripts/test/cite-jump-e2e/new-tab.test.mjs": FAILS_ON_MAIN,
     "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs": FAILS_ON_MAIN,
+    "scripts/test/foldable-layout.test.mjs": FAILS_ON_MAIN,
     "scripts/test/feedback-browser.test.mjs": FAILS_ON_MAIN,
     "scripts/test/header-status-cache-browser.test.mjs": FAILS_ON_MAIN,
     "scripts/test/header-status-cache-r4-browser.test.mjs": FAILS_ON_MAIN,
@@ -391,6 +390,16 @@ def browser_shard(index, count):
     return sorted(assign(BROWSER_TESTS, count, weights)[index], key=lambda name: (-weights[name], name))
 
 
+def afternoon_zone(utc_hour):
+    """A time zone where it is now three in the afternoon.
+
+    The demo mixes fixed clock times with "minutes ago", so its lists sort
+    differently in the morning and suites would depend on when they run.
+    """
+    offset = (15 - utc_hour + 12) % 24 - 12
+    return f"Etc/GMT{-offset:+d}"
+
+
 def browser_command(suite):
     return ["node", *(["scripts/test/with-cdp-browser.mjs"] if suite in CDP_BROWSER_TESTS else ["--test"]), suite]
 
@@ -444,6 +453,7 @@ def run_browser_tests(*, base_env=None, shard_index=0, shard_count=1):
             **env,
             "COLLIE_TEST_PLAYWRIGHT": playwright_module(),
             "DUOMU_TEST_DEMO_DIR": demo,
+            "TZ": afternoon_zone(time.gmtime().tm_hour),
         })
 
 

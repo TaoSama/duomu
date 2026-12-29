@@ -21,6 +21,7 @@ const browser = await chromium.launch({
   executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined,
   args: ["--no-sandbox", `--remote-debugging-port=${port}`],
 });
+await browser.newPage(); // Some suites attach to a page that is already open.
 const run = spawn(process.execPath, ["--test", positionals[0]], {
   stdio: "inherit", env: { ...process.env, COLLIE_TEST_CDP: `http://127.0.0.1:${port}` },
 });
