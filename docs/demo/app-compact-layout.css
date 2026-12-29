@@ -49,20 +49,22 @@
   .proj-act-btn::after { inset: -6px -6px; }
   .group.proj > summary h2 { flex-wrap: nowrap; }
   .group.proj:not(.lark-task-fold) > summary h2::after { display: none; }
+  #side-groups .lark-task-fold > summary h2 .gname { flex: 1 1 auto; }
   .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: 0; max-width: none; }
   .group.proj > summary .proj-machine {
-    flex: 0 0 auto; min-width: 0; max-width: 96px;
+    flex: 0 0 auto; min-width: 0; max-width: 72px;
     padding: 0 4px; gap: 3px; margin-left: 4px;
   }
   .group.proj > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
   .group.proj > summary .proj-agents .pa-marks { display: none; }
   @container compact-groups (max-width: 248px) {
-    .group.proj > summary .proj-machine { max-width: 72px; font-size: var(--fs-tiny); }
+    .group.proj > summary .proj-machine { max-width: 66px; font-size: var(--fs-tiny); }
   }
   @container compact-groups (max-width: 224px) {
     #side-groups .group.proj > summary h2 > .gico { width: 16px; margin-right: 4px; }
   }
   @container compact-groups (min-width: 280px) {
+    .group.proj > summary .proj-machine { max-width: 96px; }
     .group.proj > summary .proj-agents { padding: 0 5px 0 3px; }
     .group.proj > summary .proj-agents .pa-marks { display: inline-flex; }
   }
