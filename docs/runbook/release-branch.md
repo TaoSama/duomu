@@ -38,4 +38,4 @@ git push origin "$TARGET:refs/heads/release"
 
 ## 退回合入即发布
 
-还原 `.github/workflows/publish-release.yml` 的改动并合入 `main`，该提交变绿后会按原规则自动发布。随后删除远端 `release` 分支。已有标签和 Release 不受影响。只想暂停发布时不推 `release` 即可。
+用 `git revert -m 1` 整体回退带来这套规则的合并提交，再合入 `main`。只还原 `publish-release.yml` 会让流程测试失败。该提交变绿后会按原规则自动发布。随后删除远端 `release` 分支。已有标签和 Release 不受影响。只想暂停发布时不推 `release` 即可。
