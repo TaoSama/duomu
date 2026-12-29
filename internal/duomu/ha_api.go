@@ -330,7 +330,9 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 		Action          string `json:"action"`
 		OutOfBandFenced bool   `json:"out_of_band_fenced"`
 	}
-	_ = decodeOptional(w, r, &body)
+	if !decodeOptional(w, r, &body) {
+		return
+	}
 
 	// Read the role and epoch together, before probing. Concurrent retries
 	// that both see standby will request the same transition.
@@ -583,7 +585,9 @@ func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 		ExpectedSnapSHA string `json:"expected_snap_sha"`
 		ExpectedSnapSeq uint64 `json:"expected_snap_seq"`
 	}
-	_ = decode(w, r, &body)
+	if !decode(w, r, &body) {
+		return
+	}
 	ha := s.ensureHA()
 	lease, err := ha.PromoteLocalWithExpect(body.Epoch, body.Action, body.Holder, body.HolderURL, body.ExpectedSnapSHA, body.ExpectedSnapSeq)
 	if err != nil {
@@ -616,7 +620,9 @@ func (s *Server) haPeerDemote(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"`
 		Holder string `json:"holder"`
 	}
-	_ = decode(w, r, &body)
+	if !decode(w, r, &body) {
+		return
+	}
 	ha := s.ensureHA()
 	lease, err := ha.DemoteLocal(body.Epoch, body.Action, body.Holder)
 	if err != nil {

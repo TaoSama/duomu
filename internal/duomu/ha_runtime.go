@@ -440,28 +440,52 @@ func (s *Server) nodeHAHubs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "at least one valid hub URL is required"})
 		return
 	}
-	s.setNodeHubs(clean)
-
 	cfgDir := s.nodeConfigDir
 	if cfgDir == "" {
 		cfgDir = s.dataDir
 	}
 	if cfgDir != "" {
-		if realDir, err := evalExistingOrCreateDir(cfgDir); err == nil {
-			cfgPath := filepath.Join(realDir, "node.json")
-			var cfg nodeConfig
-			if b, err := os.ReadFile(cfgPath); err == nil {
-				_ = json.Unmarshal(b, &cfg)
-			}
-			if cfg.Hub == "" {
-				cfg.Hub = clean[0]
-			}
-			cfg.Hubs = clean
-			if out, err := json.MarshalIndent(cfg, "", "  "); err == nil {
-				_ = writeAtomicVerifiedFile(realDir, "node.json", out, 0o600, nil)
-			}
+		realDir, err := evalExistingOrCreateDir(cfgDir)
+		if err != nil {
+			log.Printf("ha: resolve node config dir %q: %v", cfgDir, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to access node config directory"})
+			return
+		}
+		cfgPath := filepath.Join(realDir, "node.json")
+		b, err := os.ReadFile(cfgPath)
+		if err != nil {
+			log.Printf("ha: read node.json for hub update: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to read node.json"})
+			return
+		}
+		var cfg nodeConfig
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			log.Printf("ha: parse node.json for hub update: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to parse node.json"})
+			return
+		}
+		if strings.TrimSpace(cfg.Token) == "" {
+			log.Printf("ha: refuse to overwrite node.json without pairing token")
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "node.json missing pairing token"})
+			return
+		}
+		if cfg.Hub == "" {
+			cfg.Hub = clean[0]
+		}
+		cfg.Hubs = clean
+		out, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			log.Printf("ha: marshal node.json for hub update: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to encode node.json"})
+			return
+		}
+		if err := writeAtomicVerifiedFile(realDir, "node.json", out, 0o600, nil); err != nil {
+			log.Printf("ha: write node.json for hub update: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to persist node.json"})
+			return
 		}
 	}
+	s.setNodeHubs(clean)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hubs": clean})
 }
 

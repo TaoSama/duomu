@@ -253,6 +253,7 @@ type haManager struct {
 	opts                          HAOptions
 	cfg                           HAConfig
 	configVersion                 uint64
+	failoverOpSeq                 uint64
 	failover                      HAFailoverState
 	role                          string // "primary" | "standby" | "fenced"
 	peerTokenVal                  string
