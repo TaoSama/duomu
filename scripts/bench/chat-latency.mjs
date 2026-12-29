@@ -229,11 +229,10 @@ const scrolling = async (page, sel, n) => {
   for (let i = 0; i < n; i++) {
     out.push(await page.evaluate(async ([sel, up]) => {
       const el = document.querySelector(sel), view = el.closest(".viewer.chatbg") || el;
-      let last = performance.now(), worst = 0;
+      let last = await new Promise((r) => requestAnimationFrame(r)), worst = 0;
       for (let k = 0; k < 40; k++) {
         view.scrollTop += up ? -240 : 240;
-        await window.benchPainted();
-        const now = performance.now(); worst = Math.max(worst, now - last); last = now;
+        const now = await new Promise((r) => requestAnimationFrame(r)); worst = Math.max(worst, now - last); last = now;
       }
       return worst;
     }, [sel, i % 2 === 0]));

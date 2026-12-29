@@ -23,6 +23,14 @@ node scripts/bench/mobile-tabs.mjs --hub-bin /tmp/perfhub.test \
 - 网络延迟加在 hub 上，每个请求多等一个往返，两种浏览器口径相同。不模拟带宽和建连，SSE 只在建立时延迟。
 - 机器上有别的任务时，用 `taskset` 固定核，并用 `flock` 排队，不要并行测。
 
+对话内的操作（切会话、打字、发送、流式、翻页、滚动）用 `scripts/bench/chat-latency.mjs`，它在构建好的 demo 上放入大量虚构消息：
+
+```bash
+sh scripts/demo.sh
+PLAYWRIGHT_MODULE=/path/to/node_modules/playwright node scripts/bench/chat-latency.mjs \
+  --demo main=/path/to/main/docs/demo --demo new=docs/demo --cpu 4 --rtt 20 --samples 20
+```
+
 单独起 hub 手工调试：
 
 ```bash
