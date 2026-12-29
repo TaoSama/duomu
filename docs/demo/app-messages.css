@@ -202,18 +202,22 @@
   border-left-color: color-mix(in srgb, var(--user-fg) 52%, transparent);
 }
 .thread .msg.user .re-who { color: var(--user-fg); opacity: .94; }
-/* Reserve the toolbar inside its message so hover and click stay within the row. */
+/* Reserve the toolbar inside its message so hover and click stay within the row.
+   While a bar is hidden its icons have no boxes: they are over half of all
+   elements on a desktop page. Whatever shows a bar also sets --acts-icon. */
+:is(.msg-acts, .row-acts) { --acts-icon: none; }
+:is(.msg-acts, .row-acts) svg { display: var(--acts-icon); transition: display .12s allow-discrete; }
 .msg-acts {
   display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-block-start: 2px;
   max-width: 100%; color: var(--t-icon); position: relative;
   opacity: 0; pointer-events: none; transition: opacity .12s;
 }
-:is(#v-duomu, #run-view) .say:is(:hover, :focus-within) .msg-acts, :is(#v-duomu, #run-view) .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
+:is(#v-duomu, #run-view) .say:is(:hover, :focus-within) .msg-acts, :is(#v-duomu, #run-view) .msg.show-time .msg-acts { --acts-icon: block; opacity: 1; pointer-events: auto; }
 :is(#v-duomu, #run-view) .mine { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; }
 :is(#v-duomu, #run-view) .mine .msg-acts { justify-content: flex-end; }
 :is(#v-duomu, #run-view) .mine .msg-acts .t { margin: 0 6px 0 0; }
 :is(#v-duomu, #run-view) .mine:is(:hover, :focus-within) .msg-acts,
-:is(#v-duomu, #run-view) .mine > .msg.show-time ~ .msg-acts, :is(#v-duomu, #run-view) .mine > .msg.show-time ~ .mine-footer .msg-acts { opacity: 1; pointer-events: auto; }
+:is(#v-duomu, #run-view) .mine > .msg.show-time ~ .msg-acts, :is(#v-duomu, #run-view) .mine > .msg.show-time ~ .mine-footer .msg-acts { --acts-icon: block; opacity: 1; pointer-events: auto; }
 .msg-acts button {
   display: grid; flex: none; place-items: center; width: var(--input-h); height: var(--input-h);
   padding: 0; border: 0; border-radius: var(--btn-radius); background: none; color: inherit; cursor: pointer;
@@ -261,7 +265,7 @@
 .pin-ind .pin-body { fill: color-mix(in srgb, currentColor 18%, transparent); }
 /* Pane, external and run threads reuse the same hover action row. */
 .thread .msg:is(:hover, :focus-within) .msg-acts,
-.thread .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
+.thread .msg.show-time .msg-acts { --acts-icon: block; opacity: 1; pointer-events: auto; }
 @media (hover: none) {
   .msg-acts { display: none; }
   :is(#v-duomu, #run-view) .msg.show-time .msg-acts, :is(#v-duomu, #run-view) .mine > .msg.show-time ~ .msg-acts, :is(#v-duomu, #run-view) .mine > .msg.show-time ~ .mine-footer .msg-acts { display: flex; }
