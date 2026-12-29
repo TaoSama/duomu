@@ -2,8 +2,10 @@ package duomu
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"maps"
 	"math"
@@ -53,15 +55,22 @@ CREATE VIEW kb_past_merges_live AS WITH RECURSIVE mixed(src,other,since,until) A
 		name := "kb_past_merges_" + strings.ToLower(op)
 		ddl += "DROP TRIGGER IF EXISTS " + name + ";\nCREATE TRIGGER " + name + " AFTER " + op + " ON kb_merges BEGIN" + recompute + "END;\n"
 	}
-	tx, err := db.Begin()
+	// Taking the write lock first makes several processes opening the database at
+	// once wait for each other. A transaction that starts by reading would fail.
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(ddl + recompute + kbOpenMergesDDL()); err != nil {
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if _, err := conn.ExecContext(ctx, ddl+recompute+kbOpenMergesDDL()+"COMMIT;"); err != nil {
+		_, rollbackErr := conn.ExecContext(ctx, "ROLLBACK")
+		return errors.Join(err, rollbackErr)
+	}
+	return nil
 }
 
 // nameFoldedArchives fills in merged_id of merges older than that column.
