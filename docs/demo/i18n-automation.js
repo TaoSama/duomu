@@ -273,6 +273,7 @@
     "alert.dismissNotice": ["关闭提示", "Dismiss notice"],
     "alert.dismissNoticeLabel": ["关闭提示：{summary}", "Dismiss notice: {summary}"],
     "alert.switchModel": ["去换模型", "Switch model"],
+    "alert.extensionTitle": ["{summary}，点击查看设置", "{summary}. View settings"],
     "alert.viewSettings": ["点击查看设置", "View settings"],
     "alert.viewLogs": ["查看日志", "View logs"],
     "alert.mute": ["暂时静音 2h", "Mute for 2h"],
@@ -466,12 +467,17 @@
   });
 
   const extensionReasons = new Map([
-    ["unknown flag: --slurp", "命令行工具不支持 --slurp 参数"],
-    ["permission denied", "权限不足"], ["connection refused", "连接被拒绝"],
-    ["request timed out", "请求超时"], ["authentication failed", "身份验证失败"],
-    ["out of memory", "内存不足"], ["executable not found", "找不到可执行文件"],
-    ["process exited", "进程已退出"], ["sync disconnected", "同步连接已断开"],
-    ["status check failed", "状态检查失败"], ["host unreachable", "无法连接到运行电脑"],
+    ["unknown flag: --slurp", ["当前版本的命令行工具不支持所需参数", "The command-line tool does not support a required option."]],
+    ["permission denied", ["权限不足", "Permission was denied."]],
+    ["connection refused", ["连接被拒绝", "The connection was refused."]],
+    ["request timed out", ["请求超时", "The request timed out."]],
+    ["authentication failed", ["身份验证失败", "Authentication failed."]],
+    ["out of memory", ["内存不足", "The extension ran out of memory."]],
+    ["executable not found", ["找不到可执行文件", "The executable was not found."]],
+    ["process exited", ["进程已退出", "The process exited."]],
+    ["sync disconnected", ["同步连接已断开", "The sync connection was lost."]],
+    ["status check failed", ["状态检查失败", "The status check failed."]],
+    ["host unreachable", ["无法连接到运行电脑", "The host computer is unreachable."]],
   ]);
   const knowledgeBaseReasons = new Map([
     ["未找到知识库运行目录或归属文件", "Knowledge base runtime directory or ownership file not found"],
@@ -487,7 +493,9 @@
   ]);
   I.registerLocalizers({
     extensionReason(reason) {
-      return (I.isEn() ? knowledgeBaseReasons : extensionReasons).get(reason) || reason;
+      const pair = extensionReasons.get(reason);
+      if (pair) return pair[I.isEn() ? 1 : 0];
+      return I.isEn() ? knowledgeBaseReasons.get(reason) || reason : reason;
     },
   });
 })();

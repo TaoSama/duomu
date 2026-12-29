@@ -530,7 +530,7 @@
       ? `<span class="ta-muted-badge">${ico("bell-off")}<span>${esc(tx("alert.mutedTag", "已静音"))}</span></span>`
       : "";
     const titleHTML = item.href
-      ? `<a class="ta-title" href="${esc(item.href)}">${esc(item.title)}</a>`
+      ? `<a class="ta-title" href="${esc(item.href)}">${esc(tx("alert.extensionTitle", "{summary}，点击查看设置", { summary: item.title }))}</a>`
       : `<strong class="ta-title">${esc(item.title)}</strong>`;
     const reasonHTML = item.reason ? `<span class="ta-reason">${esc(item.reason)}</span>` : "";
     const titleAttr = item.titleAttr ? ` title="${esc(item.titleAttr)}"` : "";

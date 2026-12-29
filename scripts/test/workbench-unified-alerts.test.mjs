@@ -505,8 +505,8 @@ test("Workbench Today CSS clamps titles to 1 line and details to 2 lines across 
 
 test("extension alerts link directly to settings, keep details out of summaries and switch language live", () => {
   const alerts = [
-    { extension_id: "github", summary: "GitHub 运行出错，点击查看设置", reason: "unknown flag: --slurp" },
-    { extension_id: "kb", summary: "知识库 启动失败，点击查看设置", reason: "知识库运行代次已失效" },
+    { extension_id: "github", summary: "GitHub 运行出错", reason: "unknown flag: --slurp" },
+    { extension_id: "kb", summary: "知识库 启动失败", reason: "知识库运行代次已失效" },
   ].map((a) => ({ ...a, id: a.extension_id, dismiss_id: a.extension_id, kind: "extension", severity: "danger" }));
   const h = loadAlerts({ alerts, realI18n: true });
   const ctx = loadWorkbenchStatus();
@@ -518,6 +518,8 @@ test("extension alerts link directly to settings, keep details out of summaries 
   for (const lang of ["zh", "en", "zh"]) {
     h.i18n.setLang(lang);
     ctx.DuomuI18n.setLang(lang);
+    assert.match(h.bar.innerHTML, lang === "zh" ? /GitHub 运行出错，点击查看设置/ : /GitHub encountered an error. View settings/);
+    assert.match(h.bar.innerHTML, lang === "zh" ? /命令行工具.*不支持/ : /The command-line tool does not support/);
     assert.match(wb(), lang === "zh" ? /class="meta">点击查看设置</ : /class="meta">View settings</);
     assert.match(wb(), lang === "zh" ? /知识库 启动失败<\/strong>/ : /Knowledge Base failed to start<\/strong>/);
     for (const html of [h.bar.innerHTML, wb()]) {

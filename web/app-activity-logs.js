@@ -230,7 +230,7 @@ duomuApp.register(function* (shared) {
     if (item.kind === "extension") {
       const i18n = globalThis.DuomuI18n;
       return {
-        summary: i18n?.extensionSummary?.(raw.summary, detail.extension_id, false) ?? raw.summary,
+        summary: i18n?.extensionSummary?.(raw.summary, detail.extension_id) ?? raw.summary,
         basis: i18n?.extensionReason?.(detail.reason) ?? detail.reason,
         surfaced: activityLogT("log.webOnly", "仅在网页显示"),
       };

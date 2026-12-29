@@ -136,8 +136,7 @@
       const inbox = (state.inboxAttention || []).map((item) => ({ ...item, icon: "inbox", tone: "inbox" }));
       const alerts = resolveUnifiedAlerts(state).map((item) => ({
         id: item.id,
-        title: item.kind === "extension" && item.raw
-          ? (globalThis.DuomuI18n?.extensionSummary?.(item.raw.summary, item.raw.extension_id, false) ?? item.title) : item.title,
+        title: item.title,
         detail: item.kind === "extension" ? tx("alert.viewSettings", "点击查看设置")
           : item.reason || (item.machineId && item.machineId !== "hub" ? item.machineId : ""),
         at: item.since || item.raw?.since || "",

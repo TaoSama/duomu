@@ -584,7 +584,7 @@ test("R1 P1#6: small_model_tunnel and small_model_tunnel_ok logs localize across
 });
 
 test("extension log details localize the safe reason and omit the banner action", async () => {
-  const item = sampleItem({ kind: "extension", summary: "知识库 启动失败，点击查看设置",
+  const item = sampleItem({ kind: "extension", summary: "知识库 启动失败",
     detail: { extension_id: "kb", reason: "知识库运行代次已失效" }, surfaced: "" });
   const h = makeHarness({ realI18n: true, lang: "en", api: async () => ({ items: [item] }) });
   await h.exported.activityLogsLoad();

@@ -237,14 +237,12 @@
     ["需要重新登录", "needs you to sign in again"],
     ["运行出错", "encountered an error"],
   ]);
-  function extensionSummary(summary, id, showAction = true) {
-    const suffix = "，点击查看设置";
-    const title = summary.endsWith(suffix) ? summary.slice(0, -suffix.length) : summary;
-    if (!I.isEn()) return showAction ? summary : title;
+  function extensionSummary(title, id) {
+    if (!I.isEn()) return title;
     for (const [problem, english] of extensionProblems) {
       if (!title.endsWith(" " + problem)) continue;
       const name = title.slice(0, -problem.length - 1);
-      return (I.localizeExtLabel?.(id, name) || name) + " " + english + (showAction ? ". View settings" : "");
+      return (I.localizeExtLabel?.(id, name) || name) + " " + english;
     }
     return title;
   }

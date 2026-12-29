@@ -56,10 +56,12 @@ func (r *extRun) alertSample() extensionSample {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p, st := r.proc, r.status
-	if p.State == extInstalling {
-		return extensionSample{suppressed: true}
-	}
 	s := extensionSample{name: orStr(r.man.Name, r.man.ID), machine: r.set.Machine}
+	// once checks installation before every retry. Like starting, this is
+	// neither a failure nor a healthy sample. Only update jobs suppress alerts.
+	if p.State == extInstalling {
+		return s
+	}
 	if c := p.LastCrash; c != nil {
 		if at, err := time.Parse(time.RFC3339Nano, c.At); err == nil {
 			s.crash = at
@@ -214,8 +216,6 @@ func (m *extensionMonitor) check(h *extHost, now time.Time) {
 		if i == nil {
 			i = &extensionIncident{}
 		}
-		// Every process retry briefly enters installing, even when the
-		// package already exists. Hide it without losing the crash window.
 		if s.suppressed {
 			i.healthySince = time.Time{}
 			i.confirmed = false
@@ -240,7 +240,7 @@ func (m *extensionMonitor) check(h *extHost, now time.Time) {
 		view := resourceAlertView{
 			ID: "extension:" + id, ExtensionID: id, MachineID: machine, Machine: machine,
 			Kind: "extension", Severity: "error", Since: i.Reported[i.Problem],
-			Summary: s.name + " " + i.Problem + "，点击查看设置", Reason: i.Reason,
+			Summary: s.name + " " + i.Problem, Reason: i.Reason,
 		}
 		views = append(views, view)
 		if fresh {
