@@ -33,6 +33,7 @@ var (
 	errHAColdOffline    = errors.New("selected cold backup machine is offline")
 	errHAStaleConfig    = errors.New("HA configuration changed concurrently; retry")
 	errHAUncertainState = errors.New("failover outcome uncertain; primary remains fenced until peer state is confirmed")
+	errHANotStandby     = errors.New("only a standby can be promoted")
 	errHANoVerifiedSnap = errors.New("standby has no verified snapshot on disk")
 )
 
@@ -1106,13 +1107,18 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 		return cur, fmt.Errorf("conflicting transition for epoch %d", epoch)
 	}
 
+	if m.role != "standby" {
+		cur := m.cfg.Lease
+		m.mu.Unlock()
+		return cur, errHANotStandby
+	}
+
 	snapPath := m.standbySnapPath
 	snapSHA := m.standbySnapSHA
 	snapSeq := m.standbySyncSeq
 	snapEpoch := m.standbySnapEpoch
 	curEpoch := m.cfg.Lease.Epoch
-	wasStandby := m.role == "standby"
-	if action == "auto-promote" && (!wasStandby || !m.autoEligible || m.policyVersion == 0 || m.cfg.GraceMin <= 0 || strings.TrimSpace(m.opts.LeaseURL) == "") {
+	if action == "auto-promote" && (!m.autoEligible || m.policyVersion == 0 || m.cfg.GraceMin <= 0 || strings.TrimSpace(m.opts.LeaseURL) == "") {
 		m.mu.Unlock()
 		return HALease{}, errHAPolicyRevoked
 	}
@@ -1127,67 +1133,65 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 			m.unlockLeaseOp()
 		}
 	}()
-	if wasStandby {
-		if snapPath == "" || snapSHA == "" || snapEpoch == 0 || snapEpoch < curEpoch {
-			return HALease{}, errHANoVerifiedSnap
+	if snapPath == "" || snapSHA == "" || snapEpoch == 0 || snapEpoch < curEpoch {
+		return HALease{}, errHANoVerifiedSnap
+	}
+	if expectedSnapSHA != "" && !strings.EqualFold(snapSHA, strings.TrimSpace(expectedSnapSHA)) {
+		return HALease{}, fmt.Errorf("%w: have %s want %s", errHASnapMismatch, snapSHA, expectedSnapSHA)
+	}
+	if expectedSnapSeq > 0 && snapSeq < expectedSnapSeq {
+		return HALease{}, fmt.Errorf("%w: have seq %d want >= %d", errHASnapMismatch, snapSeq, expectedSnapSeq)
+	}
+	if _, ok := m.verifyLocalStandbySnapshot(context.Background(), snapPath, snapSHA, true); !ok {
+		return HALease{}, fmt.Errorf("%w: local standby snapshot failed on-disk digest check", errHASnapMismatch)
+	}
+	if strings.TrimSpace(m.opts.LeaseURL) != "" {
+		if err := m.lockLeaseOp(context.Background()); err != nil {
+			return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", err)
 		}
-		if expectedSnapSHA != "" && !strings.EqualFold(snapSHA, strings.TrimSpace(expectedSnapSHA)) {
-			return HALease{}, fmt.Errorf("%w: have %s want %s", errHASnapMismatch, snapSHA, expectedSnapSHA)
+		leaseLocked = true
+		ttl := m.effectiveLeaseTTL(graceMin)
+		reason := action
+		if action == "auto-promote" {
+			reason = "auto_failover"
 		}
-		if expectedSnapSeq > 0 && snapSeq < expectedSnapSeq {
-			return HALease{}, fmt.Errorf("%w: have seq %d want >= %d", errHASnapMismatch, snapSeq, expectedSnapSeq)
+		grant, deadline, err := m.acquireArbiterLeaseBounded(context.Background(), epoch, ttl, reason, policyVer)
+		if err != nil {
+			return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", err)
 		}
-		if _, ok := m.verifyLocalStandbySnapshot(context.Background(), snapPath, snapSHA, true); !ok {
-			return HALease{}, fmt.Errorf("%w: local standby snapshot failed on-disk digest check", errHASnapMismatch)
+		if grant.Epoch > epoch {
+			epoch = grant.Epoch
 		}
-		if strings.TrimSpace(m.opts.LeaseURL) != "" {
-			if err := m.lockLeaseOp(context.Background()); err != nil {
-				return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", err)
-			}
-			leaseLocked = true
-			ttl := m.effectiveLeaseTTL(graceMin)
-			reason := action
-			if action == "auto-promote" {
-				reason = "auto_failover"
-			}
-			grant, deadline, err := m.acquireArbiterLeaseBounded(context.Background(), epoch, ttl, reason, policyVer)
-			if err != nil {
-				return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", err)
-			}
-			if grant.Epoch > epoch {
-				epoch = grant.Epoch
-			}
-			promotedDeadline = deadline
+		promotedDeadline = deadline
+	}
+	// Re-verify role, epoch, snapshot freshness, and auto-promote eligibility
+	// under syncCommitMu immediately before swapping herd.db.
+	m.mu.RLock()
+	stillEligible := m.role == "standby" && m.cfg.Lease.Epoch == curEpoch &&
+		m.standbySnapPath == snapPath && m.standbySnapSHA == snapSHA &&
+		m.standbySnapEpoch > 0 && m.standbySnapEpoch >= curEpoch
+	autoStillOK := action != "auto-promote" || (m.autoEligible && m.policyVersion == policyVer && policyVer > 0 && m.cfg.GraceMin > 0)
+	m.mu.RUnlock()
+	if !stillEligible || !autoStillOK {
+		if !promotedDeadline.IsZero() {
+			_ = m.releaseArbiterLease(context.Background(), epoch)
 		}
-		// Re-verify role, epoch, snapshot freshness, and auto-promote eligibility
-		// under syncCommitMu immediately before swapping herd.db.
-		m.mu.RLock()
-		stillEligible := m.role == "standby" && m.cfg.Lease.Epoch == curEpoch &&
-			m.standbySnapPath == snapPath && m.standbySnapSHA == snapSHA &&
-			m.standbySnapEpoch > 0 && m.standbySnapEpoch >= curEpoch
-		autoStillOK := action != "auto-promote" || (m.autoEligible && m.policyVersion == policyVer && policyVer > 0 && m.cfg.GraceMin > 0)
-		m.mu.RUnlock()
-		if !stillEligible || !autoStillOK {
+		if !autoStillOK {
+			return HALease{}, errHAPolicyRevoked
+		}
+		return HALease{}, errHANoVerifiedSnap
+	}
+	if m.srv != nil {
+		if err := m.srv.reloadFromHASnapshotWithSHA(snapPath, snapSHA); err != nil {
 			if !promotedDeadline.IsZero() {
 				_ = m.releaseArbiterLease(context.Background(), epoch)
 			}
-			if !autoStillOK {
-				return HALease{}, errHAPolicyRevoked
-			}
-			return HALease{}, errHANoVerifiedSnap
+			return HALease{}, fmt.Errorf("load standby snapshot for promotion: %w", err)
 		}
-		if m.srv != nil {
-			if err := m.srv.reloadFromHASnapshotWithSHA(snapPath, snapSHA); err != nil {
-				if !promotedDeadline.IsZero() {
-					_ = m.releaseArbiterLease(context.Background(), epoch)
-				}
-				return HALease{}, fmt.Errorf("load standby snapshot for promotion: %w", err)
-			}
-		}
-		if !promotedDeadline.IsZero() && !m.now().Before(promotedDeadline) {
-			_ = m.releaseArbiterLease(context.Background(), epoch)
-			return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", errHALeaseExpired)
-		}
+	}
+	if !promotedDeadline.IsZero() && !m.now().Before(promotedDeadline) {
+		_ = m.releaseArbiterLease(context.Background(), epoch)
+		return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", errHALeaseExpired)
 	}
 
 	m.mu.Lock()

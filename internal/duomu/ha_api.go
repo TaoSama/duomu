@@ -111,7 +111,7 @@ func (s *Server) ensureHA() *haManager {
 
 func writeHAError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
+	case errors.Is(err, errHANotStandby), errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
 		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap),
 		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
@@ -332,31 +332,42 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decodeOptional(w, r, &body)
 
-	// Confirm configured primary is actually unreachable before promoting to prevent split-brain.
-	if primaryURL := strings.TrimSpace(ha.opts.PrimaryURL); primaryURL != "" {
-		if probe, err := ha.ProbeStandby(r.Context(), primaryURL); err == nil && probe.Reachable && probe.Role == "primary" {
+	// Read the role and epoch together, before probing. Concurrent retries
+	// that both see standby will request the same transition.
+	ha.mu.RLock()
+	lease := ha.cfg.Lease
+	adv := ha.opts.AdvertiseURL
+	standby := ha.role == "standby"
+	writable := ha.acceptsBusinessWritesLocked()
+	ha.mu.RUnlock()
+	if !standby && !writable {
+		writeHAError(w, errHANotStandby)
+		return
+	}
+	if standby {
+		// Confirm configured primary is actually unreachable before promoting to prevent split-brain.
+		if primaryURL := strings.TrimSpace(ha.opts.PrimaryURL); primaryURL != "" {
+			if probe, err := ha.ProbeStandby(r.Context(), primaryURL); err == nil && probe.Reachable && probe.Role == "primary" {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error": "primary hub is still reachable as primary; use normal failover from primary",
+					"code":  "primary_still_alive",
+				})
+				return
+			}
+		}
+		if strings.TrimSpace(ha.opts.LeaseURL) == "" && !body.OutOfBandFenced {
 			writeJSON(w, http.StatusConflict, map[string]any{
-				"error": "primary hub is still reachable as primary; use normal failover from primary",
-				"code":  "primary_still_alive",
+				"error": errHAOutOfBandReq.Error(),
+				"code":  "out_of_band_isolation_required",
 			})
 			return
 		}
-	}
-	if strings.TrimSpace(ha.opts.LeaseURL) == "" && !body.OutOfBandFenced {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": errHAOutOfBandReq.Error(),
-			"code":  "out_of_band_isolation_required",
-		})
-		return
-	}
-	ha.mu.RLock()
-	nextEpoch := ha.cfg.Lease.Epoch + 1
-	adv := ha.opts.AdvertiseURL
-	ha.mu.RUnlock()
-	lease, err := ha.PromoteLocalWithExpect(nextEpoch, "outage-promote", ha.primaryName(), adv, "", 0)
-	if err != nil {
-		writeHAError(w, err)
-		return
+		var err error
+		lease, err = ha.PromoteLocalWithExpect(lease.Epoch+1, "outage-promote", ha.primaryName(), adv, "", 0)
+		if err != nil {
+			writeHAError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,

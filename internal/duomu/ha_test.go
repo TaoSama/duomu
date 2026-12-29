@@ -2430,6 +2430,56 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 	if resp3.StatusCode != http.StatusOK {
 		t.Fatalf("arbiter outage-promote after expiry without out_of_band_fenced = %d, want 200", resp3.StatusCode)
 	}
+	// A retry after a lost response must leave the arbiter and local epochs aligned.
+	before := sHA2.Status().Lease
+	retry, err := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry.Header = req3.Header.Clone()
+	retryResp, err := http.DefaultClient.Do(retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retryResp.Body.Close()
+	var result struct {
+		OK    bool    `json:"ok"`
+		Lease HALease `json:"lease"`
+	}
+	if err := json.NewDecoder(retryResp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if retryResp.StatusCode != http.StatusOK || !result.OK || result.Lease != before || sHA2.Status().Lease != before {
+		t.Fatalf("retry status=%d response=%+v lease=%+v want %+v", retryResp.StatusCode, result, sHA2.Status().Lease, before)
+	}
+	if err := sHA2.ArbitrateLeaseOnce(context.Background()); err != nil || !sHA2.AcceptsBusinessWrites() {
+		t.Fatalf("lease renewal after retry: %v, role=%s", err, sHA2.Role())
+	}
+}
+
+func TestHAPromotionRequiresStandby(t *testing.T) {
+	h := newTestHAHub(t, "local", "master", HAOptions{PeerToken: "peer"})
+	for _, role := range []string{"primary", "fenced"} {
+		if role == "fenced" {
+			h.ha.fenceSelf(2, "other", "other", "test")
+		}
+		before := h.ha.Status().Lease
+		if _, err := h.ha.PromoteLocal(before.Epoch+1, "promote", "local", h.ts.URL); err == nil {
+			t.Fatalf("%s accepted higher epoch", role)
+		}
+		if role == "fenced" {
+			req := httptest.NewRequest(http.MethodPost, "/api/ha/outage-promote", strings.NewReader(`{"out_of_band_fenced":true}`))
+			req.Header.Set("X-Duomu-Outage-Token", h.ha.OutagePromoteToken(h.peerToken))
+			w := httptest.NewRecorder()
+			h.srv.haOutagePromote(w, req)
+			if w.Code != http.StatusConflict {
+				t.Fatalf("fenced outage promotion returned %d, want 409", w.Code)
+			}
+		}
+		if h.ha.Role() != role || h.ha.Status().Lease != before {
+			t.Fatalf("promotion changed %s lease: %+v", role, h.ha.Status().Lease)
+		}
+	}
 }
 
 func TestHAR3RevokingUnreachableStandbyBlocksAutoPromote(t *testing.T) {

@@ -818,10 +818,9 @@ func (s *Server) beginRestart(reason string) {
 			close(s.restart.ch)
 		}
 	}
+	sup := s.sup
 	s.restart.mu.Unlock()
-	if s.sup != nil {
-		s.sup.beginShutdown()
-	}
+	sup.beginShutdown()
 }
 
 func (s *sseWriter) sendRestarting(reason string, grace time.Duration) error {

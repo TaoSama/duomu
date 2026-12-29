@@ -1715,6 +1715,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 				addTopic(w.Topic)
 			}
 		}
+		sources := searchEntryFiles{}
 		for _, e := range st.Entries {
 			if e == nil || e.ID == "" {
 				continue
@@ -1734,6 +1735,9 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			entryUncached := searchHashes["entry:"+e.ID] == ""
 			fileUncached := false
 			files := delta.entryFiles(e)
+			if len(files) > 0 {
+				sources[e] = files
+			}
 			for _, fd := range files {
 				if searchHashes[fd.DocID] == "" {
 					fileUncached = true
@@ -1747,45 +1751,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 				}
 			}
 		}
-		if len(neededTopics) > 0 || len(touchedFiles) > 0 {
-			// Any entry participating in latestFiles (whether directly changed
-			// or pulled in via neededTopics) must pull in every other in-memory
-			// entry sharing the same file path so an older source never shadows
-			// a newer one from another topic.
-			for {
-				prevTopics, prevFiles := len(neededTopics), len(touchedFiles)
-				for _, e := range st.Entries {
-					if !searchEntryIndexable(e) {
-						continue
-					}
-					files := delta.entryFiles(e)
-					if len(files) == 0 {
-						continue
-					}
-					k := topicKey(e.Topic)
-					inTopic := k != "" && neededTopics[k]
-					sharesFile := false
-					for _, fd := range files {
-						if touchedFiles[fd.DocID] {
-							sharesFile = true
-							break
-						}
-					}
-					if !inTopic && !sharesFile {
-						continue
-					}
-					if k != "" {
-						neededTopics[k] = true
-					}
-					for _, fd := range files {
-						touchedFiles[fd.DocID] = true
-					}
-				}
-				if len(neededTopics) == prevTopics && len(touchedFiles) == prevFiles {
-					break
-				}
-			}
-		}
+		sources.expand(neededTopics, touchedFiles)
 	}
 
 	var projResolver searchProjectResolver
@@ -1834,14 +1800,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			files := delta.entryFiles(e)
 			if !fullIndex {
 				k := topicKey(e.Topic)
-				sharesFile := false
-				for _, fd := range files {
-					if touchedFiles[fd.DocID] {
-						sharesFile = true
-						break
-					}
-				}
-				if !sharesFile && !(k != "" && neededTopics[k]) && !delta.writes("entries", e.ID) && delta.previous.pinned[e.ID] == delta.next.pinned[e.ID] && searchHashes["entry:"+e.ID] != "" {
+				if !sharesSearchFile(files, touchedFiles) && !(k != "" && neededTopics[k]) && !delta.writes("entries", e.ID) && delta.previous.pinned[e.ID] == delta.next.pinned[e.ID] && searchHashes["entry:"+e.ID] != "" {
 					continue
 				}
 			}
