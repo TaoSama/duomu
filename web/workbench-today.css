@@ -300,7 +300,7 @@
     white-space: nowrap;
   }
   .wb-agenda-mobile-glance .is-module-summary[role="button"] { cursor: pointer; }
-  .wb-agenda-mobile-glance .is-module-summary > :last-child.muted { color: var(--t-meta); font-weight: var(--fw-normal); }
+  .wb-agenda-mobile-glance .wb-agenda-reading > :last-child.muted { color: var(--t-meta); font-weight: var(--fw-normal); }
   .wb-agenda-task-results { scroll-margin-top: 56px; }
   .wb-completed-back { min-height: 44px; }
   .wb-agenda-capture { height: 46px; margin-bottom: 28px; }
