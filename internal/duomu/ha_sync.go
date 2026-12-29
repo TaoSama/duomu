@@ -1736,7 +1736,7 @@ func (m *haManager) HealthCheck(ctx context.Context) (HAStatusResponse, error) {
 //   - "failback": demote & freeze standby -> reverse-pull final snapshot from
 //     standby & atomically install/reload into primary -> un-fence primary &
 //     restart active runtime.
-func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatusResponse, error) {
+func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStatus HAStatusResponse, retErr error) {
 	action = strings.TrimSpace(strings.ToLower(action))
 	if action != "drill" && action != "failback" && action != "promote" {
 		return m.Status(), errors.New("action must be drill, failback, or promote")
@@ -1893,6 +1893,24 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	stepDelay := m.stepDelay
 	m.mu.Unlock()
 
+	defer func() {
+		if retErr == nil {
+			return
+		}
+		updated := false
+		m.mu.Lock()
+		if m.failover.State == "switching" {
+			m.failover.State = "uncertain"
+			m.failover.Error = retErr.Error()
+			m.failover.UpdatedAt = m.now()
+			updated = true
+		}
+		m.mu.Unlock()
+		if updated {
+			retStatus = m.Status()
+		}
+	}()
+
 	waitStep := func() {
 		if stepDelay > 0 {
 			select {
@@ -1977,7 +1995,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 							m.mu.Unlock()
 						} else {
 							m.unlockLeaseOp()
-							return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, err)
+							return m.Status(), fmt.Errorf("%w: %w", errHAUncertainState, aerr)
 						}
 					}
 					m.mu.Lock()

@@ -393,6 +393,9 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 		return err
 	}
 	defer sess.Close()
+	if srv != nil && srv.kbRuntimeNode != nil {
+		srv.kbRuntimeNode.sources.setActiveHub(cfg.Hub)
+	}
 	log.Printf("已连接 hub %s（本机：%s）", cfg.Hub, name)
 	if onConnect != nil {
 		onConnect()

@@ -36,10 +36,29 @@ var errKBSourceNotFound = fmt.Errorf("%w (HTTP %d)", errKBSourceReply, http.Stat
 
 type kbRemoteSources struct {
 	node           nodeConfig
+	activeHub      atomic.Pointer[string]
 	epoch          atomic.Uint64
 	grant          atomic.Pointer[string]
 	workbenchNext  atomic.Int64
 	workbenchFails atomic.Int32
+}
+
+func (s *kbRemoteSources) setActiveHub(hub string) {
+	if s == nil {
+		return
+	}
+	clean := strings.TrimRight(strings.TrimSpace(hub), "/")
+	s.activeHub.Store(&clean)
+}
+
+func (s *kbRemoteSources) hubURL() string {
+	if s == nil {
+		return ""
+	}
+	if active := s.activeHub.Load(); active != nil && *active != "" {
+		return *active
+	}
+	return strings.TrimRight(strings.TrimSpace(s.node.Hub), "/")
 }
 
 func kbRemoteWorkbenchBackoffDelay(failures int32) time.Duration {
@@ -69,7 +88,7 @@ func (s *kbRemoteSources) post(ctx context.Context, action string, in, out any) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.node.Hub, "/")+kbSourcesPath+action, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.hubURL()+kbSourcesPath+action, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
