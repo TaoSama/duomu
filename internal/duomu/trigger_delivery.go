@@ -764,7 +764,6 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 		if agent.Pane == dest.pane {
 			kind = agent.Kind
 		}
-		logCtx, logCancel := context.WithTimeout(ctx, promptLogWait)
 		now := sp.now()
 		var confirmed, retryable, uncertain []recoveryItem
 		for _, item := range candidates {
@@ -790,11 +789,8 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 				confirmed = append(confirmed, item)
 				continue
 			}
-			var logFound, logOK bool
-			if logCtx.Err() == nil {
-				logFound, logOK = sp.checkPromptLog(logCtx, dest.pane, "\n"+probe)
-			}
-			if logFound || (onScreen && !logOK && logCtx.Err() == nil) {
+			logFound, logOK := sp.checkPromptLog(ctx, dest.pane, "\n"+probe)
+			if logFound || (onScreen && !logOK) {
 				confirmed = append(confirmed, item)
 				continue
 			}
@@ -813,7 +809,6 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 			}
 			uncertain = append(uncertain, item)
 		}
-		logCancel()
 		// A missing line could have scrolled off. Keep the uncertainty visible
 		// in the conversation and leave that target out of automatic delivery.
 		sp.mu.Lock()

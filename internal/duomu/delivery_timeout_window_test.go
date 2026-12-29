@@ -698,57 +698,52 @@ func TestDeliveryTimeoutQueuedWhileBusyConfirmsWithoutLogEntry(t *testing.T) {
 	}
 }
 
-func TestDeliveryTimeoutSlowLogBudgetCapsRecoveryTick(t *testing.T) {
-	f, sp, p := simAgent(t)
+func TestDeliveryRecoveryTwentyPendingSlowLogAllConfirm(t *testing.T) {
+	_, sp, _ := simAgent(t)
 	rf := newFakeHerdr(t)
-	rf.add("wR", "remote", "worker-slow", "claude", "/")
+	rf.add("wR", "remote", "worker-remote", "claude", "/")
 	rf.panes["wR:p1"].sim = true
 
-	var logHits atomic.Int32
 	sp.s.herdr.attach(&Machine{
-		ID:     "node-slow",
-		Name:   "node-slow",
+		ID:     "node-r",
+		Name:   "node-r",
 		Online: true,
 		conn:   &herdrConn{dial: rf.dial},
 		client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			logHits.Add(1)
 			select {
-			case <-time.After(1500 * time.Millisecond):
+			case <-time.After(150 * time.Millisecond):
 			case <-r.Context().Done():
 				return nil, r.Context().Err()
 			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"size":1,"found":false,"event_probe":true}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"size":1,"found":true,"event_probe":true}`)),
 				Request:    r,
 			}, nil
 		})},
 	})
 
-	sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", Kind: "claude", Thread: mainThread, Status: "idle", PaneID: "wA:p1"}
-	sp.st.Workers["worker-slow"] = &Worker{Name: "worker-slow", Kind: "claude", Machine: "node-slow", Thread: mainThread, Status: "idle", PaneID: "wR:p1@node-slow"}
+	const target, pane = "worker-remote", "wR:p1@node-r"
+	sp.st.Workers[target] = &Worker{Name: target, Kind: "claude", Machine: "node-r", Thread: mainThread, Status: "idle", PaneID: pane}
 
+	// Simulate 20 persisted pending deliveries left across a Hub restart
+	// (Outcome == ""), scrolled off screen, each taking 150ms to confirm in log
+	// (20 * 150ms = 3s > promptLogWait). All 20 must confirm as delivered.
 	now := sp.now()
-	for range 5 {
-		tr := sp.Ingest("timer", mainThread, "timer", "slow pending", "", "worker-slow", "")
+	list := make([]*Trigger, 0, 20)
+	for range 20 {
+		tr := sp.Ingest("timer", mainThread, "timer", "restart pending", "", target, "")
 		tr.Deliveries = map[string]deliveryAttempt{
-			"worker-slow": {Pane: "wR:p1@node-slow", At: now, Outcome: deliveryOutcomeAmbiguous, OutcomeAt: now},
+			target: {Pane: pane, At: now},
 		}
+		list = append(list, tr)
 	}
 
-	healthy := sp.Ingest("timer", mainThread, "timer", "healthy task", "", "worker-1", "")
-	start := time.Now()
 	sp.tick(t.Context())
-	elapsed := time.Since(start)
-	if healthy.Status != "delivered" || countFakePaneProbe(f, p, healthy.ID) != 1 {
-		t.Fatalf("healthy worker status=%q said=%d, want delivered once", healthy.Status, countFakePaneProbe(f, p, healthy.ID))
-	}
-	// Shared promptLogWait (2s) caps the 5 pending slow-log probes instead of 5 * 1.5s = 7.5s.
-	if elapsed >= 4500*time.Millisecond {
-		t.Fatalf("tick took %v (logHits=%d), expected shared promptLogWait cap well under serial 7.5s", elapsed, logHits.Load())
-	}
-	if logHits.Load() > 2 {
-		t.Fatalf("logHits = %d, expected shared 2s budget to stop after <= 2 slow probes", logHits.Load())
+	for i, tr := range list {
+		if tr.Status != "delivered" {
+			t.Fatalf("trigger[%d] (%s) status = %q, want delivered (failures=%+v)", i, tr.ID, tr.Status, tr.DeliveryFailures)
+		}
 	}
 }
