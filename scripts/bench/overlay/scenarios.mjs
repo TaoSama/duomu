@@ -78,7 +78,7 @@ const files = {
       await page.locator("#fv-diff:visible").waitFor();
       if (await page.locator("#fv-diff[aria-pressed=true]").count()) await page.locator("#fv-diff").click();
     },
-    act: tap("#fv-diff"), ready: shown("#fv-body .fv-diff-row"), feedback: "",
+    act: tap("#fv-diff"), ready: shown("#fv-body :is(.fv-diff-row, .fv-diff-large)"), feedback: "",
   },
 };
 
@@ -92,11 +92,11 @@ const PAGES = [
   ["settings-scopes", "#/settings/scopes", "#v-settings .card"],
   ["settings-shortcuts", "#/settings/shortcuts", "#v-settings :is(.card, kbd)"],
   ["changelog", "#/changelog", "#v-changelog article, #v-changelog .card, #v-changelog h2"],
-  ["machines", "#/devices/machines", "#devices-body .card"],
+  ["machines", "#/devices/machines", "#devices-body .mc"],
   ["connect", "#/devices/connect", "#devices-body .card"],
   ["stats", "#/devices/stats", "#devices-body .tu-card, #devices-body .card, #devices-body [class^=tu-]"],
-  ["workbench", "#/wb", "#v-wb .wb-today *, #wb-body *"],
-  ["wb-overview", "#/wb/_/overview", "#v-wb :is(.wb-mod, .wb-card, .wb-module-row, [data-wb-module])"],
+  ["workbench", "#/wb", "#v-wb :is(.wb-today-item, .wb-agenda-row)"],
+  ["wb-overview", "#/wb/_/overview", "#v-wb .wb-tile"],
   ["wb-messages", "#/wb/_/messages", "#v-wb [data-conv]"],
 ];
 const openPage = (from, hash, ready) => ({
@@ -124,13 +124,16 @@ const pages = {
 const desktop = {
   ...search, ...files, ...pages,
   "side.filter": {
-    reset: async (page) => { await closeSearch(page); await page.locator("#side-search-input").fill(""); await page.locator("#side-search-input").focus(); },
+    reset: async (page) => { await closeSearch(page); await go("#/collie", "#super-thread .msg")(page); await page.locator("#side-search-input").fill(""); await page.locator("#side-search-input").focus(); },
     event: "input", act: key("7"), ready: `document.querySelectorAll("#side-groups mark").length > 0`,
   },
   "side.fold": {
-    reset: async () => {},
-    act: tap("#side-groups details.proj > summary h2"),
-    ready: "true",
+    reset: async (page) => { await page.locator("#side-search-input").fill(""); await page.evaluate(() => { document.querySelector("#side-groups details.proj").scrollIntoView({ block: "center" }); }); },
+    act: async (page) => {
+      await page.evaluate(() => { window.__benchOpen = document.querySelectorAll("#side-groups details[open]").length; });
+      await tap("#side-groups details.proj > summary h2")(page);
+    },
+    ready: `document.querySelectorAll("#side-groups details[open]").length !== window.__benchOpen`,
   },
   "menu.foot": { reset: key("Escape"), act: tap("#foot-more"), ready: shown("#foot-menu") },
   "menu.project": { reset: key("Escape"), act: async (page) => { await page.locator("#side-groups details.proj > summary").first().hover(); await tap("[data-proj-more]")(page); }, ready: shown("#proj-more-pop .po") },
@@ -144,7 +147,7 @@ const desktop = {
 };
 const mobile = {
   ...files, ...pages,
-  "search.open": { ...search["search.open"], reset: closeSearch, event: "click", act: tap("#super-search-btn") },
+  "search.open": { ...search["search.open"], reset: async (page) => { await closeSearch(page); await go("#/collie", "#super-thread .msg")(page); }, event: "click", act: tap("#super-search-btn") },
   "search.type": search["search.type"],
   "search.scope-all": search["search.scope-all"],
   "drawer.open": {
