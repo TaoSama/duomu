@@ -27,6 +27,7 @@ duomuApp.register(function* (shared) {
   view.append(rail, scrub);
   const scrubBar = scrub.querySelector("#mts-bar"), scrubTip = scrub.querySelector("#mts-preview");
   let tipTimer = 0, syncRAF = 0, scrubbing = false, scrubIdx = -1, pendingSelectedKey = "";
+  let dotsTouching = false, dotsManualUntil = 0, lastAutoScrollTop = -1;
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const visible = () => shared.view === "collie" && !view.hidden;
   const colorOf = (name) => {
@@ -64,7 +65,40 @@ duomuApp.register(function* (shared) {
     return reply;
   }
 
-  let lastToolsSig = "", lastDotsHTML = "", lastActiveScrub = -1;
+  let lastToolsSig = "", lastDotsHTML = "", lastActiveScrub = -1, lastBoundSig = "";
+  function syncBounds() {
+    if (!visible()) return;
+    const vr = view.getBoundingClientRect(), cr = viewer.getBoundingClientRect();
+    if (!vr.height) return;
+    const topEdge = cr.top;
+    let bottomEdge = cr.bottom;
+    for (const sel of ["#pending-list:not([hidden])", "#notify-stash-list:not([hidden])"]) {
+      const overlay = view.querySelector(sel);
+      if (!overlay) continue;
+      const or = overlay.getBoundingClientRect();
+      if (or.height > 0 && or.top < bottomEdge) bottomEdge = Math.max(topEdge, or.top);
+    }
+    const avail = Math.max(0, bottomEdge - topEdge);
+    const inset = Math.min(8, Math.floor(avail * 0.08));
+    const maxH = Math.max(0, Math.floor(avail - inset * 2));
+    const mid = Math.round((topEdge - vr.top) + avail / 2);
+    const toolsH = Math.ceil(tools.getBoundingClientRect().height) || 58;
+    const minDotsH = 24;
+    const hideDots = maxH < toolsH + 4 + minDotsH;
+    const tightRail = maxH < toolsH;
+    const tightScrub = maxH < minDotsH;
+    const sig = `${mid}|${maxH}|${hideDots ? 1 : 0}|${tightRail ? 1 : 0}|${tightScrub ? 1 : 0}`;
+    if (sig === lastBoundSig) return;
+    lastBoundSig = sig;
+    for (const el of [rail, scrub]) {
+      el.style.setProperty("--rail-bound-mid", `${mid}px`);
+      el.style.setProperty("--rail-bound-h", `${maxH}px`);
+    }
+    if (dots.hidden !== hideDots) dots.hidden = hideDots;
+    rail.classList.toggle("is-cramped", tightRail);
+    scrub.classList.toggle("is-cramped", tightScrub);
+    if (!hideDots) scheduleSync();
+  }
   function syncTools() {
     const lang = document.documentElement.lang || "";
     const sig = `${state.searchOpen ? 1 : 0}|${shared.topicWashes ? 1 : 0}|${lang}`;
@@ -125,7 +159,7 @@ duomuApp.register(function* (shared) {
       dots.innerHTML = lastDotsHTML = nextDotsHTML;
     }
     patchScrubBar(state.items);
-    syncTools(); scheduleSync(true);
+    syncTools(); syncBounds(); scheduleSync(true);
     if (state.searchOpen) renderSearch(tip.querySelector(".tr-search-in")?.value || "");
   }
 
@@ -151,6 +185,7 @@ duomuApp.register(function* (shared) {
     }
     state.active = best;
     const dotNodes = dots.children;
+    let activeDot = null;
     for (let i = 0; i < dotNodes.length; i++) {
       const btn = dotNodes[i];
       if (!btn.classList.contains("tr-dot")) continue;
@@ -159,12 +194,21 @@ duomuApp.register(function* (shared) {
         const g = state.groups[i];
         wantVis = !!g?.entries.some((e) => shown.has(e.idx));
         wantSel = !!g?.entries.some((e) => e.idx === state.selected);
+        if (!activeDot && g?.entries.some((e) => e.idx === best)) activeDot = btn;
       } else {
         wantVis = shown.has(i);
         wantSel = i === state.selected;
+        if (i === best) activeDot = btn;
       }
       if (btn.classList.contains("is-visible") !== wantVis) btn.classList.toggle("is-visible", wantVis);
       if (btn.classList.contains("is-selected") !== wantSel) btn.classList.toggle("is-selected", wantSel);
+    }
+    if (activeDot && !dots.hidden && dots.scrollHeight > dots.clientHeight && !dotsTouching && Date.now() >= dotsManualUntil && !dots.matches(":hover")) {
+      const dr = dots.getBoundingClientRect(), br = activeDot.getBoundingClientRect();
+      if (dr.height > 0 && (br.top < dr.top + 4 || br.bottom > dr.bottom - 4)) {
+        dots.scrollTop += (br.top + br.height / 2) - (dr.top + dr.height / 2);
+        lastAutoScrollTop = dots.scrollTop;
+      }
     }
     if (lastActiveScrub !== best) {
       if (lastActiveScrub >= 0 && scrubBar.children[lastActiveScrub]) scrubBar.children[lastActiveScrub].classList.remove("is-active");
@@ -270,6 +314,14 @@ duomuApp.register(function* (shared) {
   dots.addEventListener("pointerover", (ev) => { if (ev.pointerType !== "touch") showTip(ev.target.closest("[data-rail-idx]") || {}); });
   dots.addEventListener("focusin", (ev) => showTip(ev.target.closest("[data-rail-idx]") || {}));
   dots.addEventListener("pointerenter", () => clearTimeout(tipTimer));
+  dots.addEventListener("wheel", () => { dotsManualUntil = Date.now() + 1500; }, { passive: true });
+  dots.addEventListener("pointerdown", () => { dotsTouching = true; dotsManualUntil = Date.now() + 1500; }, { passive: true });
+  addEventListener("pointerup", () => { if (dotsTouching) { dotsTouching = false; dotsManualUntil = Date.now() + 1500; } }, { passive: true });
+  addEventListener("pointercancel", () => { if (dotsTouching) { dotsTouching = false; dotsManualUntil = Date.now() + 1500; } }, { passive: true });
+  dots.addEventListener("scroll", () => {
+    if (lastAutoScrollTop >= 0 && Math.abs(dots.scrollTop - lastAutoScrollTop) <= 1) return;
+    dotsManualUntil = Date.now() + 1500;
+  }, { passive: true });
   tip.addEventListener("pointerenter", () => clearTimeout(tipTimer));
   rail.addEventListener("pointerleave", () => { if (!state.searchOpen) tipTimer = setTimeout(() => { tip.hidden = true; }, 140); });
   tools.addEventListener("pointerenter", () => { if (!state.searchOpen) { clearTimeout(tipTimer); tip.hidden = true; } });
@@ -320,6 +372,19 @@ duomuApp.register(function* (shared) {
     if (state.searchOpen && !rail.contains(ev.target)) closeSearch();
   });
   shared.narrowMQ?.addEventListener?.("change", () => { closeSearch(); refresh(); });
-  addEventListener("resize", scheduleSync);
+  if (typeof ResizeObserver === "function") {
+    const boundsRO = new ResizeObserver(syncBounds);
+    for (const el of [view, viewer, view.querySelector(".d-head"), view.querySelector("#super-composer"), view.querySelector("#pending-list"), view.querySelector("#notify-stash-list")]) {
+      if (el) boundsRO.observe(el);
+    }
+  }
+  if (typeof MutationObserver === "function") {
+    const boundsMO = new MutationObserver(syncBounds);
+    for (const el of [view, view.querySelector("#pending-list"), view.querySelector("#notify-stash-list")]) {
+      if (el) boundsMO.observe(el, { attributes: true, attributeFilter: ["hidden"] });
+    }
+  }
+  addEventListener("resize", () => { syncBounds(); scheduleSync(); });
+  window.visualViewport?.addEventListener?.("resize", syncBounds);
   refresh();
 });

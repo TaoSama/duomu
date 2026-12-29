@@ -140,7 +140,6 @@
   border: var(--bw) solid var(--line); border-radius: 999px; background: var(--bg-2);
 }
 .conv-ai-lab { font-size: var(--fs-tiny); font-weight: var(--fw-strong); color: var(--t-secondary); letter-spacing: .02em; }
-.conv-ai-pill .switch { transform: scale(.86); transform-origin: center; }
 .conv-cfg-btn { width: 32px; height: 32px; border-radius: calc(8px * var(--round)); }
 .conv-cfg-btn > svg { width: 16px; height: 16px; }
 .conv-cfg-btn.on { background: var(--bg-3); color: var(--fg); }

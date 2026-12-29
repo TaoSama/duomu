@@ -426,7 +426,7 @@
       const action = t.scheduled || t.state === "done" ? "data-pt-open" : "data-ptx-filter";
       const preview = t.scheduled ? "" : `<span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span>`;
       const cfg = `<button type="button" class="btn small pt-row-cfg" data-scope-sheet-open="topic:${esc(t.name)}" title="${esc(tx("topic.configAria", "配置话题 {name}", { name: t.name }))}" aria-label="${esc(tx("topic.configAria", "配置话题 {name}", { name: t.name }))}">${esc(tx("topic.config", "配置"))}</button>`;
-      return `<div class="pt-row-wrap"><button type="button" class="pt-row${isCur ? " is-active" : ""}" ${action}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span>${preview}</span>${tail}</button>${cfg}${act}</div>`;
+      return `<div class="pt-row-wrap"><button type="button" class="pt-row${isCur ? " is-active" : ""}" ${action}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span>${preview}</span>${tail}</button>${act}${cfg}</div>`;
     };
     const waitCount = act.filter((x) => x.state === "pending").length;
     const workCount = act.filter((x) => x.state === "doing").length;
