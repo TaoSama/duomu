@@ -127,6 +127,8 @@
 .side-chips .k { font-variant-numeric: tabular-nums; }
 .side-chips .on .k { color: inherit; }
 #side-groups > .group:first-child { margin-top: 10px; }
+#side-groups .group[open] { contain-intrinsic-block-size: auto calc(34px + var(--rows, 6) * 66px); }
+#side-groups .group[open][data-far] { content-visibility: auto; }
 .group > :is(summary, .group-label) h2 { display: flex; align-items: baseline; min-width: 0; }
 .gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group > :is(summary, .group-label) .count, .gon { flex: none; }

@@ -212,6 +212,8 @@ duomuApp.register(function* (shared) {
     vWb.dataset.mobTodayRoot = isTodayRoot ? "1" : "0";
   }
 
+  const afterPaint = (fn) => requestAnimationFrame(() => setTimeout(fn));
+
   // ── Session Drawer open / close ──
   function openMobileDrawer(opener = duomuBack) {
     if (!isMobile5Tab() || !side) return;
@@ -220,10 +222,15 @@ duomuApp.register(function* (shared) {
     drawerOpen = true;
     document.body.classList.add("mob-drawer-open");
     if (scrim) scrim.hidden = false;
-    if (mainEl) mainEl.inert = true;
     side.setAttribute("aria-modal", "true");
     syncDuomuHeaderButton();
-    shared.renderSide?.();
+    // Making the page behind inert, or not, restyles all of it, so the drawer
+    // moves first. The scrim takes every tap until then.
+    afterPaint(() => {
+      if (!drawerOpen) return;
+      if (mainEl) mainEl.inert = true;
+      shared.renderSide?.();
+    });
     requestAnimationFrame(() => {
       if (drawerOpen) (drawerCloseBtn || (0, shared.$)("#side-search-input"))?.focus({ preventScroll: true });
     });
@@ -235,13 +242,18 @@ duomuApp.register(function* (shared) {
     drawerRouteHash = "";
     document.body.classList.remove("mob-drawer-open");
     if (scrim) scrim.hidden = true;
-    if (mainEl) mainEl.inert = false;
     side?.removeAttribute("aria-modal");
     syncDuomuHeaderButton();
-    if (restoreFocus && drawerOpener && drawerOpener.isConnected && !drawerOpener.hidden) {
-      drawerOpener.focus({ preventScroll: true });
-    }
+    const opener = drawerOpener;
     drawerOpener = null;
+    const release = () => {
+      if (drawerOpen) return;
+      if (mainEl) mainEl.inert = false;
+      if (restoreFocus && opener?.isConnected && !opener.hidden) opener.focus({ preventScroll: true });
+    };
+    // Without a return to the opener, the caller is about to use the page.
+    if (restoreFocus) afterPaint(release);
+    else release();
   }
 
   // Close drawer and release main.inert on any real route navigation (e.g. browser Back),

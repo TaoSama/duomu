@@ -403,8 +403,11 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  const groupRows = (d) => (d.listItems?.length || 0) + (d.projects || []).reduce((n, p) => n + 1 + (p.open ? groupRows(p) : 0), 0);
+
   function stampGroupNode(el, d) {
     if (!el || !d) return;
+    shared.watchSideGroup?.(el, groupRows(d));
     el._groupSig = d.sig;
     el._summarySig = d.summarySig;
     el._archiveSig = d.archiveActionHTML;
