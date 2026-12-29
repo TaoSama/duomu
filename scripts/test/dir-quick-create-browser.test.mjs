@@ -58,6 +58,7 @@ async function open(t, { width, height, mobile = false, lang = "zh", theme = "li
     consoleErrors.push(msg.text());
   });
   await page.goto(demo + "#/", { waitUntil: "networkidle" });
+  if (mobile && width >= 600 && width <= 1000) await page.locator(".sidebar-toggle").click();
   await page.waitForSelector("#side-groups .group.proj .proj-act-btn[data-proj-more]");
   await page.evaluate(() => {
     document.querySelector(".demo-badge")?.remove();
