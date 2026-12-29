@@ -33,9 +33,9 @@ for (const shape of [{ width: 710, height: 790, mobile: true }, { width: 884, he
       await page.locator("#wb-messages .inbox-item").first().click();
       await page.locator("#inbox-detail .conv-title-name").waitFor({ state: "visible" });
       assert.ok(await width("#inbox-detail") >= split - 1, "the conversation fills the page");
-      // The detail redraws once its messages arrive, so wait for the title that stays.
+      // A preview card comes first; the title has to fit beside the actions of the real one.
       await page.waitForFunction(() => {
-        const title = document.querySelector("#inbox-detail .conv-title-name");
+        const title = document.querySelector("#inbox-detail [data-conv-id] .conv-title-name");
         return title?.clientWidth > 0 && title.clientWidth >= title.scrollWidth;
       });
       await page.evaluate(() => history.back());

@@ -180,7 +180,7 @@ func TestKBVisibilityRouteInventory(t *testing.T) {
 	for _, p := range problems {
 		t.Error(p)
 	}
-	if len(kbWriteChecks) != 22 {
+	if len(kbWriteChecks) != 23 {
 		t.Errorf("KB has %d write routes, update the reviewed count", len(kbWriteChecks))
 	}
 	for _, path := range kbMatrixReads {

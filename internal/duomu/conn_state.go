@@ -173,7 +173,7 @@ func (s *Server) machineConnStatus(machineID string, online bool, now time.Time)
 		if online {
 			return MachineConnStatus{State: connStateOnline}
 		}
-		return MachineConnStatus{State: connStateOffline}
+		return s.unseenNodeConnStatus(machineID, now)
 	}
 	epoch := st.epoch
 	offline := st.offline
@@ -330,6 +330,9 @@ func (s *Server) reportNodePlannedRestart(machineID, reason string, now time.Tim
 
 	if !deduplicated {
 		s.scheduleConnStateExpiry(machineID, now, deadline)
+		if reason == "upgrade" {
+			s.markMachineUpgradeRestarting(machineID, "")
+		}
 		if s.herdr != nil {
 			s.herdr.listsChanged()
 		}

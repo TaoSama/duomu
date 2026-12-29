@@ -246,7 +246,7 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	}
 	var ingestItemIDs []string
 	if kind == kbKindChat {
-		ingestItemIDs, err = in.upsertFeishuItemsTx(tx, ev, objectID, title, now, false)
+		ingestItemIDs, err = in.upsertFeishuItemsTx(tx, ev, objectID, title, now, 0)
 		if err != nil {
 			return kbOutcomeRetry, err
 		}
@@ -462,6 +462,10 @@ func (in *kbIngest) markTerminal(id, status string, cause error) {
 	}
 	if _, err := in.engine.db.Exec(`UPDATE kb_outbox SET status=?, next_at=0 WHERE event_id=?`, status, id); err != nil {
 		log.Printf("knowledge-base: mark %s: %v", status, err)
+		return
+	}
+	if status == kbOutboxFailed {
+		in.recordOutboxFailReason(id, kbClassifyOutboxError(cause))
 	}
 }
 
@@ -477,7 +481,9 @@ func (in *kbIngest) markAttempt(id string, retry bool, cause error) {
 	if !retry || attempt+1 >= kbOutboxMaxAttempts {
 		if _, err := in.engine.db.Exec(`UPDATE kb_outbox SET status=?, attempt=attempt+1, next_at=0 WHERE event_id=?`, kbOutboxFailed, id); err != nil {
 			log.Printf("knowledge-base: dead-letter %s: %v", id, err)
+			return
 		}
+		in.recordOutboxFailReason(id, kbClassifyOutboxError(cause))
 		return
 	}
 	next := time.Now().Add(kbOutboxBackoff).Unix()

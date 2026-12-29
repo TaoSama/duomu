@@ -346,7 +346,7 @@ test("closing or replacing the file preview aborts in-flight lookup requests", a
       mod.next();
     } },
   });
-  for (const name of ["app-file-fetch.js", "app-file-preview-rendering.js", "app-file-preview-controls.js", "app-file-reader-feedback.js"]) {
+  for (const name of ["app-file-fetch.js", "app-file-rows.js", "app-file-preview-rendering.js", "app-file-preview-controls.js", "app-file-reader-feedback.js"]) {
     vm.runInContext(readFileSync(new URL("../../web/" + name, import.meta.url), "utf8"), context);
   }
 

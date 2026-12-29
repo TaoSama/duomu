@@ -48,9 +48,9 @@
     let dateRequest = null, dateAgenda = null;
     let files = [], filesRequest = null, filesState = "loading";
     let completionsFirst = false;
-    let openPanels = new Set();
+    let openPanels = new Set(), openSummaries = new Set();
     let lastDisplaySig = "", lastMinuteKey = -1;
-    let agendaRoot = null, scrollEl = null, glanceEl = null, triageEl = null;
+    let agendaRoot = null, scrollEl = null, glanceEl = null, statusEl = null, triageEl = null;
     let lastScrollHTML = "", lastGlanceHTML = "";
     let pendingRestore = null, programmaticScrollActual = null;
 
@@ -117,21 +117,25 @@
 
     function glanceData(state, pending) {
       const summaries = day === 0 && !detail ? state.moduleSummaries : null;
+      const waitText = (wait) => wait === "error" ? tx("wb.readErr", "暂时无法读取") : wait === "none" ? "—" : "";
       const domain = arrange(cfg).map((group) => ({
         id: group.id, title: globalThis.DuomuI18n?.localizeWbGroupTitle?.(group) || group.title,
-        rows: (Array.isArray(state.metrics?.[group.id]) ? state.metrics[group.id] : [])
-          .filter((reading) => typeof reading?.label === "string" && (typeof reading.value === "string" || Number.isFinite(reading.value)))
-          .map((reading) => ({
+        rows: [state.readings?.[group.id], state.metrics?.[group.id], []].find(Array.isArray)
+          .filter((reading) => typeof reading?.label === "string" && (reading.wait || typeof reading.value === "string" || Number.isFinite(reading.value)))
+          .map((reading) => reading.wait ? { title: compact(reading.label, 26), value: waitText(reading.wait), wait: reading.wait, empty: true } : ({
             title: compact(reading.label, 26), value: compact(String(reading.value), 30),
             href: /^#\//.test(reading.href || "") ? reading.href : "",
             linkKey: Object.hasOwn(window.duomuWorkbench.LINKS, reading.linkKey) ? reading.linkKey : "",
             tone: reading.tone,
           }))
-          .filter((reading) => reading.title && reading.value),
+          .filter((reading) => reading.title && (reading.value || reading.wait)),
         summaries: summaries ? group.modules.flatMap((module) => {
           const summary = summaries[module.id];
           const wash = window.duomuWorkbenchCollage?.washName?.(module) || "";
-          return summary?.text ? [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary.text, empty: summary.empty, summary: true, wash }] : [];
+          const wait = summary?.text ? "" : state.summaryWaits?.[module.id];
+          if (!summary?.text && !wait) return [];
+          return [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary?.text || waitText(wait),
+            empty: !!wait || summary.empty, summary: true, wash, wait, id: module.id }];
         }) : [],
       })).filter((group) => group.rows.length || group.summaries.length);
       const counts = [
@@ -147,20 +151,26 @@
       return domain;
     }
 
-    function readingHTML(row) {
+    // On a phone a long summary keeps to its line until it is tapped, so that it
+    // can arrive late without pushing the page down; updateMore finds those cut short.
+    function readingHTML(row, mobile = false) {
       const tag = row.href ? "a" : "span";
       const swatch = row.wash && window.duomuWorkbenchCollage?.washStyle
         ? `<span class="wb-glance-swatch" style="${window.duomuWorkbenchCollage.washStyle(row.wash)}" aria-hidden="true"></span>`
         : "";
       const wide = !row.summary && String(row.value || "").length > 10;
-      return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}${wide ? " is-wide-reading" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
-        <span>${swatch}${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
+      const fold = mobile && row.summary && !row.wait;
+      const value = row.wait === "loading"
+        ? `<span class="skel-line wb-agenda-wait" role="img" aria-label="${esc(tx("common.loading", "加载中…"))}"></span>`
+        : `<span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>`;
+      return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}${wide ? " is-wide-reading" : ""}${fold && openSummaries.has(row.id) ? " is-open" : ""}"${fold ? ` data-wb-summary="${esc(row.id)}" tabindex="-1"` : ""}${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
+        <span>${swatch}${esc(row.title)}</span>${value}
       </${tag}>`;
     }
 
     function glanceInnerHTML(glance) {
       return glance.map((group) =>
-        `<section><h2>${esc(group.title)}</h2>${[...group.rows, ...group.summaries].map(readingHTML).join("")}</section>`
+        `<section><h2>${esc(group.title)}</h2>${[...group.rows, ...group.summaries].map((row) => readingHTML(row)).join("")}</section>`
       ).join("");
     }
 
@@ -171,13 +181,13 @@
     function mobileGlanceHTML(glance) {
       const collie = glance.find((group) => group.id === "collie");
       const representatives = glance.filter((group) => group !== collie && group.rows.length).map((group) =>
-        group.rows.find((row) => row.tone === "warn" || row.tone === "bad") || group.rows[0]
+        group.rows.find((row) => row.tone === "warn" || row.tone === "bad") || group.rows.find((row) => !row.wait) || group.rows[0]
       ).slice(0, 3);
       const duomuRows = [["pending", tx("wb.glancePending", "待你确认")], ["running", tx("wb.glanceRunning", "正在运行")]].map(([k, title]) =>
         collie.rows.find((row) => row.duomuKey === k || row.title === title)
       ).filter(Boolean);
       const readings = [...representatives, ...duomuRows].slice(0, 4);
-      return `<section class="wb-agenda-mobile-glance" aria-label="${esc(tx("wb.glanceAria", "一眼概览"))}">${[...readings, ...glance.flatMap((group) => group.summaries)].map(readingHTML).join("")}</section>`;
+      return `<section class="wb-agenda-mobile-glance" aria-label="${esc(tx("wb.glanceAria", "一眼概览"))}">${[...readings, ...glance.flatMap((group) => group.summaries)].map((row) => readingHTML(row, true)).join("")}</section>`;
     }
 
     function briefHTML(rows, pending, now, future, state, agendaState, tz) {
@@ -273,10 +283,12 @@
           listSig(date.rows, (r) => `${r?.id || ""}|${r?.key || ""}|${r?.kind || ""}|${r?.at || ""}|${r?.title || ""}|${r?.source || ""}|${r?.sourceKind || ""}|${r?.href || ""}|${r?.link || ""}|${r?.tag || ""}|${r?.suggestion || ""}|${r?.action || ""}|${r?.actionHref || ""}`),
         ] : null,
         [...openPanels].sort(),
+        [...openSummaries].sort(),
         cfg?.groups?.map((g) => [g.id, g.title]),
         cfg?.modules?.map((m) => [m.id, m.title, m.group]),
-        state.metrics || null,
+        state.readings || state.metrics || null,
         day === 0 && !detail ? (state.moduleSummaries || null) : null,
+        day === 0 && !detail ? (state.summaryWaits || null) : null,
         listSig(state.activity, (a) => `${a?.title || ""}|${a?.detail || ""}|${a?.statusLabel || ""}|${a?.at || ""}|${a?.href || ""}`),
         listSig(state.alerts, (a) => `${a?.id || ""}|${a?.sev || ""}|${a?.title || ""}|${a?.reason || ""}|${a?.muted ? 1 : 0}|${a?.canMute ? 1 : 0}|${a?.canDismiss ? 1 : 0}|${a?.since || ""}|${a?.entryId || ""}`),
         state.alertInlineSnoozeId || "",
@@ -328,12 +340,22 @@
         glanceInner: glanceInnerHTML(glance),
         glanceAria: tx("wb.glanceAria", "一眼概览"),
         glanceFull: glanceHTML(glance),
+        glanceWaiting: glance.some((group) => [...group.rows, ...group.summaries].some((row) => row.wait === "loading")),
         triageItem: detail ? pending.get(detail) : null,
       };
     }
 
     function updateMore() {
       if (target) window.duomuWorkbenchTriage.sync(target);
+      for (const row of target?.querySelectorAll("[data-wb-summary]") || []) {
+        const open = openSummaries.has(row.dataset.wbSummary), text = row.lastElementChild;
+        const cut = open || text.scrollWidth > text.clientWidth;
+        row.tabIndex = cut ? 0 : -1;
+        for (const [name, value] of [["role", "button"], ["aria-expanded", String(open)]]) {
+          if (cut) row.setAttribute(name, value);
+          else row.removeAttribute(name);
+        }
+      }
       const button = target?.querySelector("[data-wb-agenda-brief]");
       if (!button) return;
       const text = button.previousElementSibling;
@@ -392,6 +414,7 @@
       if (active.id === "wb-agenda-task-heading") return () => scope.querySelector("#wb-agenda-task-heading");
       if (active.dataset.wbTaskFile) return () => scope.querySelector(`[data-wb-task-file="${CSS.escape(active.dataset.wbTaskFile)}"]`);
       if (active.matches("[data-wb-agenda-done]")) return () => scope.querySelector("[data-wb-agenda-done]");
+      if (active.dataset.wbSummary) return () => scope.querySelector(`[data-wb-summary="${CSS.escape(active.dataset.wbSummary)}"]`);
       if (active.matches("[data-wb-agenda-later]")) return () => scope.querySelector("[data-wb-agenda-later]");
       if (active.matches("[data-wb-agenda-panel] > summary")) {
         const panel = active.parentElement.dataset.wbAgendaPanel;
@@ -433,9 +456,13 @@
       glanceEl = document.createElement("aside");
       glanceEl.className = "wb-agenda-glance";
       glanceEl.setAttribute("aria-label", glanceAria);
+      // One announcement for every line still loading, outside what gets repainted.
+      statusEl = document.createElement("p");
+      statusEl.className = "visually-hidden";
+      statusEl.setAttribute("role", "status");
       triageEl = null;
       lastScrollHTML = lastGlanceHTML = "";
-      agendaRoot.append(scrollEl, glanceEl);
+      agendaRoot.append(scrollEl, glanceEl, statusEl);
       target.replaceChildren(agendaRoot);
     }
 
@@ -502,6 +529,9 @@
           glanceEl.scrollTop = pendingRestore && Number.isFinite(pendingRestore.glanceTop) ? pendingRestore.glanceTop : oldTop;
           if (!focusDetail && !focusTasks) focused?.()?.focus({ preventScroll: true });
         }
+
+        const status = sections.glanceWaiting ? tx("common.loading", "加载中…") : "";
+        if (statusEl.textContent !== status) statusEl.textContent = status;
 
         // 3) Update or patch .wb-triage in-place (preserving #wb-triage-draft node & IME!)
         if (detail) {
@@ -597,6 +627,20 @@
       pendingRestore = null;
     }
 
+    function toggleSummary(row) {
+      const id = row.dataset.wbSummary;
+      if (!openSummaries.delete(id)) openSummaries.add(id);
+      paint();
+    }
+
+    function handleKeydown(event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const row = event.target.closest?.("[data-wb-summary][role=button]");
+      if (!row) return;
+      event.preventDefault();
+      toggleSummary(row);
+    }
+
     function handleClick(event) {
       const task = event.target.closest("[data-wb-task-file]");
       if (task && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
@@ -618,6 +662,8 @@
       } else if (event.target.closest("[data-wb-agenda-later]")) {
         futureOpen = !futureOpen;
         paint();
+      } else if (event.target.closest("[data-wb-summary][role=button]")) {
+        toggleSummary(event.target.closest("[data-wb-summary]"));
       } else if (event.target.closest("[data-wb-agenda-brief]")) {
         briefOpen = true;
         paint();
@@ -757,6 +803,7 @@
       if (newTarget) {
         target = main;
         target.addEventListener("click", handleClick);
+        target.addEventListener("keydown", handleKeydown);
         target.addEventListener("toggle", handleToggle, true);
         target.addEventListener("scroll", handleScroll, { capture: true, passive: true });
         target.addEventListener("wheel", handleUserScrollIntent, { capture: true, passive: true });
@@ -796,6 +843,7 @@
       files = [];
       filesState = "loading";
       target?.removeEventListener("click", handleClick);
+      target?.removeEventListener("keydown", handleKeydown);
       target?.removeEventListener("toggle", handleToggle, true);
       target?.removeEventListener("scroll", handleScroll, { capture: true, passive: true });
       target?.removeEventListener("wheel", handleUserScrollIntent, { capture: true, passive: true });
@@ -805,7 +853,7 @@
       clearInterval(clock);
       clock = null;
       target = cfg = null;
-      agendaRoot = scrollEl = glanceEl = triageEl = null;
+      agendaRoot = scrollEl = glanceEl = statusEl = triageEl = null;
       lastHTML = lastScrollHTML = lastGlanceHTML = lastDisplaySig = detail = "";
       lastMinuteKey = -1;
       pendingRestore = null;
@@ -816,6 +864,7 @@
       hideDone = true;
       futureOpen = false;
       openPanels = new Set();
+      openSummaries = new Set();
       timerState = "loading";
       timers = [];
     }

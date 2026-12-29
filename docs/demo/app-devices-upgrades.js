@@ -12,11 +12,9 @@ duomuApp.register(function* (shared) {
     get verTag() { return verTag; },
     get updateRow() { return updateRow; },
     get versionBar() { return versionBar; },
-    get fleetUp() { return fleetUp; }, set fleetUp(value) { fleetUp = value; },
+    get fleetUp() { return Boolean(shared.isFleetRolloutActive?.()); },
     get fleetUpBar() { return fleetUpBar; },
     get drawFleetUp() { return drawFleetUp; },
-    get startFleetUp() { return startFleetUp; },
-    get runFleetUp() { return runFleetUp; },
   };
 
   function openDevices(restore = null) {
@@ -189,98 +187,16 @@ duomuApp.register(function* (shared) {
     return `<div class="mc-ver-bar"><span>${globalThis.DuomuI18n?.t("dev.curVersion") ?? "当前版本"}<span class="mono">${(0, shared.esc)(have || "—")}</span></span><span>${globalThis.DuomuI18n?.t("dev.latestVersion") ?? "最新版本"}<span class="mono">${(0, shared.esc)(latest || "—")}</span></span>${isOld(have, latest) ? `<span class="pill attn">${globalThis.DuomuI18n?.t("dev.hasNewVer") ?? "有新版本"}</span>` : ""}</div>`;
   };
 
-  // Update all: every computer behind the latest release, one at a time and
-  // the hub last (its restart drops this page for a moment). Each has to come
-  // back on the new release before the next one starts; a failure stops there
-  // and 重试 picks up from it.
-  const FLEET_UP_WAIT_MS = 3 * 60 * 1000, FLEET_UP_POLL_MS = 3000;
-  let fleetUp = null; // { latest, order: [{ id, name, local }], i, error }
-  let fleetUpBusy = false; // checking, asking or updating: one run at a time
+  // Unified with Hub's single upgrade source (web/app-conn-update.js).
   function fleetUpBar(r) {
-    const f = fleetUp;
-    if (fleetUpBusy && !f) return `<div class="fleet-up"><p class="pair-hint">${globalThis.DuomuI18n?.t("dev.checkingLatest") ?? "正在查最新版本…"}</p></div>`;
-    if (f) {
-      const m = f.order[f.i];
-      const text = f.error
-        ? (globalThis.DuomuI18n?.t("dev.fleetFailed", { name: (0, shared.esc)(m.name), err: (0, shared.esc)(f.error) }) ?? `更新 ${(0, shared.esc)(m.name)} 没成功：${(0, shared.esc)(f.error)}`)
-        : (globalThis.DuomuI18n?.t("dev.fleetUpdating", { name: (0, shared.esc)(m.name), i: f.i + 1, total: f.order.length, ver: (0, shared.esc)(f.latest), local: m.local ? (globalThis.DuomuI18n?.t("dev.fleetLocalDisconnect") ?? "页面会断开一会儿") : "" }) ?? `正在更新 ${(0, shared.esc)(m.name)}（${f.i + 1}/${f.order.length}）到 ${(0, shared.esc)(f.latest)}…${m.local ? "页面会断开一会儿" : ""}`);
-      return `<div class="fleet-up${f.error ? " failed" : ""}"><p class="pair-hint">${text}</p>${f.error && !fleetUpBusy
-        ? `<button class="btn small primary" data-fleet-up="retry">${globalThis.DuomuI18n?.t("dev.fleetRetry") ?? "重试"}</button><button class="btn small ghost" data-fleet-up="stop">${globalThis.DuomuI18n?.t("dev.fleetStop") ?? "算了"}</button>` : ""}</div>`;
+    if (typeof shared.renderFleetUpgradeBannerHTML === "function") {
+      return shared.renderFleetUpgradeBannerHTML(r, outdatedMachines(r));
     }
-    const old = outdatedMachines(r);
-    if (!old.length) return "";
-    const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
-    return `<div class="fleet-up"><p class="pair-hint">${globalThis.DuomuI18n?.t("dev.fleetReady", { n: old.length, ver: (0, shared.esc)(r.latest), names: (0, shared.esc)(old.map((m) => m.name).join(sep)) }) ?? `${old.length} 台电脑可以更新到 ${(0, shared.esc)(r.latest)}：${(0, shared.esc)(old.map((m) => m.name).join("、"))}`}</p>
-      <button class="btn small primary" data-fleet-up="start">${globalThis.DuomuI18n?.t("dev.fleetStart") ?? "全部更新"}</button></div>`;
+    return "";
   }
   function drawFleetUp() {
     if (shared.view !== "devices" || shared.devTab !== "machines" || !shared.lastDevices) return;
     (0, shared.drawDevicesBody)((0, shared.$)("#devices-body"), shared.DEV_VIEW.machines(shared.lastDevices), shared.lastDevices);
-  }
-  async function startFleetUp() {
-    if (fleetUpBusy) return;
-    fleetUpBusy = true; drawFleetUp();
-    try {
-      const v = await (0, shared.api)("/api/version?refresh=1");
-      const behind = (v.machines || []).filter((m) => m.outdated);
-      if (!behind.length) { (0, shared.toast)(globalThis.DuomuI18n?.t("dev.fleetAllLatest") ?? "都已经是最新版"); (0, shared.loadDevices)(); checkUpdates(); return; }
-      const order = [...behind.filter((m) => !m.local), ...behind.filter((m) => m.local)];
-      const hub = order.some((m) => m.local);
-      const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
-      const hubNote = hub ? (globalThis.DuomuI18n?.t("dev.fleetAskHubNote") ?? "；hub 放在最后，那时页面会短暂断开") : "";
-      if (!(await (0, shared.ask)({
-        title: globalThis.DuomuI18n?.t("dev.fleetAskTitle", { n: order.length, ver: v.latest }) ?? `把 ${order.length} 台电脑更新到 ${v.latest}？`,
-        ok: globalThis.DuomuI18n?.t("dev.fleetStart") ?? "全部更新",
-        text: globalThis.DuomuI18n?.t("dev.fleetAskText", { names: order.map((m) => m.name).join(sep), hubNote }) ?? `一台一台来：${order.map((m) => m.name).join("、")}。每台下载新版后重启，十几秒连不上，里面的 agent 不受影响${hubNote}。`,
-      }))) return;
-      fleetUp = { latest: v.latest, order, i: 0, error: "" };
-      await updateFleet();
-    } finally {
-      fleetUpBusy = false; drawFleetUp();
-    }
-  }
-  async function runFleetUp() {
-    if (fleetUpBusy || !fleetUp) return;
-    fleetUpBusy = true;
-    try { await updateFleet(); } finally { fleetUpBusy = false; drawFleetUp(); }
-  }
-  async function updateFleet() {
-    const f = fleetUp;
-    f.error = "";
-    for (; f.i < f.order.length; f.i++) {
-      const m = f.order[f.i];
-      drawFleetUp();
-      try {
-        const r = await (0, shared.api)("/api/update?" + new URLSearchParams(m.local ? {} : { machine: m.id }), { body: {} });
-        if (!r.latest) {
-          if (m.local) shared.notePlannedHubRestart?.();
-          await backOnRelease(m, f.latest);
-        }
-      } catch (err) {
-        f.error = err.message;
-        drawFleetUp();
-        (0, shared.toast)(globalThis.DuomuI18n?.t("dev.fleetToastFail", { name: m.name }) ?? `更新 ${m.name} 没成功`, "attn");
-        return;
-      }
-    }
-    fleetUp = null;
-    (0, shared.toast)(globalThis.DuomuI18n?.t("dev.fleetToastDone", { ver: f.latest }) ?? `全部更新到 ${f.latest}`);
-    (0, shared.loadDevices)(); checkUpdates();
-  }
-  // backOnRelease waits for m to answer again, running latest.
-  async function backOnRelease(m, latest) {
-    for (const until = Date.now() + FLEET_UP_WAIT_MS; Date.now() < until;) {
-      await (0, shared.sleep)(FLEET_UP_POLL_MS);
-      try {
-        const v = await (0, shared.api)("/api/version");
-        // A hub on a release from before machines were listed says only its own.
-        const now = v.machines ? v.machines.find((x) => x.id === m.id) : m.local && { online: true, version: v.version };
-        if (now?.online && now.version === latest) return;
-      } catch (err) {
-        if (err.message === "unauthorized") throw err;
-      } // else the hub itself restarting
-    }
-    throw new Error(globalThis.DuomuI18n?.t("dev.fleetTimeout", { mins: FLEET_UP_WAIT_MS / 60000 }) ?? `${FLEET_UP_WAIT_MS / 60000} 分钟内没回到新版本，展开它的卡片看看`);
   }
 
   // Returning to a backgrounded tab refreshes devices immediately instead of

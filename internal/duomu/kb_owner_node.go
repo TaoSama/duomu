@@ -108,6 +108,20 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out, err = o.ingest(epoch, batch)
+	case "reingest-failed":
+		var in kbReingestFailedRequest
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err = o.reingestFailed(ctx, epoch, in)
+		if errors.Is(err, errKBReingestBadRequest) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, errKBReingestConflict) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
 	default:
 		http.NotFound(w, r)
 		return

@@ -219,6 +219,7 @@
 .wb-agenda-glance .wb-agenda-reading > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .wb-agenda-glance .wb-agenda-reading > :last-child { min-width: 0; text-align: end; overflow-wrap: anywhere; color: var(--t-meta); }
 .wb-agenda-reading.is-module-summary > :first-child { flex: none; max-width: 40%; overflow-wrap: anywhere; }
+.wb-agenda-reading > .wb-agenda-wait { flex: none; width: 68px; align-self: center; }
 .wb-agenda-mobile-days, .wb-agenda-mobile-glance { display: none; }
 
 @media (min-width: 761px) and (max-width: 1100px) {
@@ -293,7 +294,13 @@
     white-space: normal;
   }
   .wb-agenda-mobile-glance .is-module-summary > :last-child { text-align: end; }
-  .wb-agenda-mobile-glance .is-module-summary > :last-child.muted { color: var(--t-meta); font-weight: var(--fw-normal); }
+  .wb-agenda-mobile-glance .is-module-summary:not(.is-open) > :last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wb-agenda-mobile-glance .is-module-summary[role="button"] { cursor: pointer; }
+  .wb-agenda-mobile-glance .wb-agenda-reading > :last-child.muted { color: var(--t-meta); font-weight: var(--fw-normal); }
   .wb-agenda-task-results { scroll-margin-top: 56px; }
   .wb-completed-back { min-height: 44px; }
   .wb-agenda-capture { height: 46px; margin-bottom: 28px; }

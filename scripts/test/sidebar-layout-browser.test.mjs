@@ -375,7 +375,7 @@ test("select-all picks only the rows on screen", { skip: !hasBrowser }, async ()
   }
 });
 
-test("phone filters use separate rows without clipping while desktop keeps its one fade", { skip: !hasBrowser }, async () => {
+test("phone filters slide side by side in one row while desktop keeps its one fade", { skip: !hasBrowser }, async () => {
   const browser = await launchBrowser();
   try {
     for (const size of SIZES) {
@@ -386,15 +386,13 @@ test("phone filters use separate rows without clipping while desktop keeps its o
         const chips = document.querySelector(".side-filter-row .side-chips");
         return {
           beforeContent: getComputedStyle(views, "::before").content,
-          separate: views.getBoundingClientRect().bottom <= chips.getBoundingClientRect().top,
-          fits: [views, chips].every((el) => el.scrollWidth <= el.clientWidth),
+          oneRow: views.getBoundingClientRect().top === chips.getBoundingClientRect().top,
+          clipped: [views, chips].some((el) => el.scrollHeight > el.clientHeight),
         };
       });
-      assert.equal(state.beforeContent, "none", `${width}: no left fade`);
-      if (mobile) {
-        assert.ok(state.separate, "phone filters occupy separate rows");
-        assert.ok(state.fits, "phone filters fit horizontally");
-      }
+      assert.equal(state.beforeContent, mobile ? '""' : "none", `${width}: only a phone strip fades on its left`);
+      assert.ok(state.oneRow, `${width}: both strips share one row`);
+      assert.equal(state.clipped, false, `${width}: nothing hides below a strip`);
       await context.close();
     }
   } finally {

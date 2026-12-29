@@ -67,5 +67,5 @@ body:has(#transcript-view[open]) .demo-badge { bottom: calc(64px + env(safe-area
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }
 @media (max-width: 360px) {
-  .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
+  .demo-badge, body:has(.conv-dock) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }
