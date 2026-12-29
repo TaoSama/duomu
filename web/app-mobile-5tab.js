@@ -135,11 +135,13 @@ duomuApp.register(function* (shared) {
     for (const def of TAB_DEFS) {
       const link = tabbar.querySelector(`[data-mob-tab="${def.id}"]`);
       if (!link) continue;
-      link.setAttribute("href", tabHref(def.id));
+      // Writing the same value again still costs a style pass.
+      const href = tabHref(def.id), text = t(def.key, def.zh);
+      if (link.getAttribute("href") !== href) link.setAttribute("href", href);
       const lbl = link.querySelector(".mob-tab-lbl");
-      if (lbl) lbl.textContent = t(def.key, def.zh);
-      if (def.id === active) link.setAttribute("aria-current", "page");
-      else link.removeAttribute("aria-current");
+      if (lbl && lbl.textContent !== text) lbl.textContent = text;
+      if (def.id !== active) link.removeAttribute("aria-current");
+      else if (!link.hasAttribute("aria-current")) link.setAttribute("aria-current", "page");
     }
   }
 
@@ -328,12 +330,14 @@ duomuApp.register(function* (shared) {
     el.classList.remove("is-dot");
     el.classList.toggle("is-info", info);
     if (!count || count <= 0) {
+      if (el.hidden) return;
       el.hidden = true;
       el.textContent = "";
       return;
     }
-    el.hidden = false;
-    el.textContent = count > 99 ? "99+" : String(count);
+    if (el.hidden) el.hidden = false;
+    const text = count > 99 ? "99+" : String(count);
+    if (el.textContent !== text) el.textContent = text;
   }
 
   function inboxBadge() {
@@ -410,7 +414,9 @@ duomuApp.register(function* (shared) {
     }
     if (isMobile5Tab() && shared.view === "more") shared.ensureMoreCounts?.();
     updateMobileBadges();
-    shared.syncToastPos?.();
+    // Measuring forces a layout; without a toast on screen it can wait a frame.
+    if ((0, shared.$)("#toasts")?.childElementCount) shared.syncToastPos?.();
+    else shared.tabShell.afterPaint(() => shared.syncToastPos?.());
   }
 
   function refreshMobile5TabForLang() {
@@ -420,6 +426,7 @@ duomuApp.register(function* (shared) {
       drawerCloseBtn.dataset.tip = label;
     }
     shared.resetMobile5TabViewCache?.();
+    shared.tabShell.parkedStale();
     syncMobile5Tab();
   }
 
@@ -434,6 +441,8 @@ duomuApp.register(function* (shared) {
   function onViewportModeChange() {
     placeGlobalSearch();
     const on = isMobile5Tab();
+    // Pages laid out for the other width are drawn again when opened.
+    shared.tabShell.reset();
     document.body.classList.toggle("mob-5tab", on);
     if (!on) {
       closeMobileDrawer({ restoreFocus: false });
@@ -455,6 +464,7 @@ duomuApp.register(function* (shared) {
       }
     } else {
       syncMobile5Tab();
+      void shared.tabShell.warm();
     }
   }
 

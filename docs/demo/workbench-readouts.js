@@ -205,6 +205,14 @@
       return Promise.allSettled(tasks);
     }
 
+    // Stops the requests but keeps the numbers a parked page shows.
+    function pause() {
+      clearInterval(poll);
+      poll = undefined;
+      active?.controller.abort();
+      active = null;
+    }
+
     function close() {
       clearInterval(poll);
       poll = config = undefined;
@@ -246,7 +254,7 @@
       }
     }
 
-    return { open, close, project, inboxUnread, refreshTimers, refreshAll, refreshModule, workerProgress: () => workerProgress };
+    return { open, pause, close, project, inboxUnread, refreshTimers, refreshAll, refreshModule, workerProgress: () => workerProgress };
   }
 
   window.duomuWorkbenchReadouts = { mount };
