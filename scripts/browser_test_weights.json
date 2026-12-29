@@ -34,6 +34,7 @@
 "header-status-fresh-timeout-browser.test.mjs": 15,
 "header-status-recovery-browser.test.mjs": 13,
 "hidden-parts-browser.test.mjs": 5,
+"history-owned-layers-browser.test.mjs": 90,
 "html-multifile-phone-browser.test.mjs": 160,
 "html-multifile.test.mjs": 158,
 "html-preview.test.mjs": 36,
