@@ -85,6 +85,8 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 		err = o.resumeGeneration(in.Previous, in.Epoch)
 	case "pause":
 		err = o.pauseEpoch(epoch)
+	case "resume-processing":
+		err = o.resumeProcessing(epoch)
 	case "retry":
 		err = o.retryGeneration(epoch)
 	case "retired":

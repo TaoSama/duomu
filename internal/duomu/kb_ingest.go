@@ -108,6 +108,9 @@ func (in *kbIngest) drainDue(ctx context.Context, limit int) error {
 	}
 	rows.Close()
 	for _, item := range items {
+		if in.engine.pauseReason() != "" {
+			break
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -115,12 +118,15 @@ func (in *kbIngest) drainDue(ctx context.Context, limit int) error {
 		switch outcome {
 		case kbOutcomeRetry:
 			in.markAttempt(item.id, true, err)
+			in.engine.recordAttempt(false, kbJobDiagnostic{Code: kbJobErrorStorage, At: now})
 		case kbOutcomeFailed:
 			in.markTerminal(item.id, kbOutboxFailed, err)
+			in.engine.recordAttempt(false, kbJobDiagnostic{Code: kbJobErrorInvalidJSON, At: now})
 		case kbOutcomeSkipped:
 			in.markTerminal(item.id, kbOutboxSkipped, nil)
 		case kbOutcomeStored:
 			in.markTerminal(item.id, kbOutboxStored, nil)
+			in.engine.recordAttempt(false, kbJobDiagnostic{})
 		}
 	}
 	return nil

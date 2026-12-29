@@ -900,7 +900,7 @@ type kbItemsModelResponse struct {
 // tagDueItemsIfDue runs tagDueItems on a bounded cadence so the 2-second ingest
 // ticker does not spin synchronously on every tick.
 func (e *kbEngine) tagDueItemsIfDue(ctx context.Context, now time.Time) (int, error) {
-	if !e.dedupeModelReady() {
+	if !e.dedupeModelReady() || e.pauseReason() != "" {
 		return 0, nil
 	}
 	raw, err := kbKVString(e.db, kbLastItemTagKey)
@@ -982,6 +982,9 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 
 	totalTagged := 0
 	for calls := 0; len(todo) > 0 && calls < maxCalls && ctx.Err() == nil; calls++ {
+		if e.pauseReason() != "" {
+			break
+		}
 		n := min(kbItemsBatchSize, len(todo))
 		batch := todo[:n]
 		todo = todo[n:]
@@ -1042,12 +1045,16 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 			if errors.Is(callErr, errKBModelUnbound) {
 				return totalTagged, nil
 			}
+			if !errors.Is(callErr, context.Canceled) {
+				e.recordAttempt(true, kbJobFailure(callErr, now))
+			}
 			log.Printf("knowledge-base: tag items batch (%d): %v", len(batch), callErr)
 			e.backoffItemsBatch(batch, now)
 			continue
 		}
 		var out kbItemsModelResponse
 		if err := json.Unmarshal(raw, &out); err != nil {
+			e.recordAttempt(true, kbJobFailure(errKBInvalidJSON, now))
 			log.Printf("knowledge-base: tag items decode: %v", err)
 			e.backoffItemsBatch(batch, now)
 			continue
@@ -1136,6 +1143,11 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 		}
 		if err := tx.Commit(); err != nil {
 			return totalTagged, err
+		}
+		if len(handled) == 0 {
+			e.recordAttempt(true, kbJobDiagnostic{Code: kbJobErrorInvalidResult, At: now})
+		} else {
+			e.recordAttempt(true, kbJobDiagnostic{})
 		}
 		for _, id := range updatedIDs {
 			if err := e.ingest.writeItemSummary(id); err != nil {

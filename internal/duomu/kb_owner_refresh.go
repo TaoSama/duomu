@@ -175,7 +175,13 @@ func (o *kbOwnerRuntime) readViewLocked(ctx context.Context) (kbOwnerView, error
 		return kbOwnerView{}, err
 	}
 	ingestion, err := o.engine.ingestionStatus(ctx)
-	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation, Ingestion: ingestion}, err
+	view := kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation, Ingestion: ingestion}
+	if reason := o.engine.pauseReason(); reason != "" && status == kbStatusOn {
+		view.Issue, view.Error = errKBProcessingPaused.code, reason
+		view.Ingestion.Paused = true
+		view.Generation.State = "paused"
+	}
+	return view, err
 }
 
 func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {

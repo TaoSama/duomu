@@ -15,14 +15,15 @@ type kbOwnerIssue struct {
 func (i *kbOwnerIssue) Error() string { return i.message }
 
 var (
-	errKBMarkerMissing  = &kbOwnerIssue{"marker_missing", "未找到知识库运行目录或归属文件"}
-	errKBMarkerInvalid  = &kbOwnerIssue{"marker_invalid", "无法读取知识库归属文件"}
-	errKBMarkerFrozen   = &kbOwnerIssue{"frozen", "知识库已冻结，请核对迁移进度"}
-	errKBCatalogMissing = &kbOwnerIssue{"catalog_missing", "知识库数据库缺失或为空"}
-	errKBCatalogOpen    = &kbOwnerIssue{"catalog_open", "无法打开知识库数据库，请检查存储和数据库版本"}
-	errKBOwnerMismatch  = &kbOwnerIssue{"epoch_mismatch", "知识库归属文件与预期代次不符"}
-	errKBBudgetIssue    = &kbOwnerIssue{"recovery_conflict", errKBRecoveryConflict.Error()}
-	kbOwnerIssues       = []*kbOwnerIssue{errKBBudgetIssue, errKBMarkerMissing, errKBMarkerInvalid, errKBMarkerFrozen, errKBCatalogMissing, errKBCatalogOpen, errKBOwnerMismatch}
+	errKBProcessingPaused = &kbOwnerIssue{"processing_paused", "知识库自动处理已暂停"}
+	errKBMarkerMissing    = &kbOwnerIssue{"marker_missing", "未找到知识库运行目录或归属文件"}
+	errKBMarkerInvalid    = &kbOwnerIssue{"marker_invalid", "无法读取知识库归属文件"}
+	errKBMarkerFrozen     = &kbOwnerIssue{"frozen", "知识库已冻结，请核对迁移进度"}
+	errKBCatalogMissing   = &kbOwnerIssue{"catalog_missing", "知识库数据库缺失或为空"}
+	errKBCatalogOpen      = &kbOwnerIssue{"catalog_open", "无法打开知识库数据库，请检查存储和数据库版本"}
+	errKBOwnerMismatch    = &kbOwnerIssue{"epoch_mismatch", "知识库归属文件与预期代次不符"}
+	errKBBudgetIssue      = &kbOwnerIssue{"recovery_conflict", errKBRecoveryConflict.Error()}
+	kbOwnerIssues         = []*kbOwnerIssue{errKBProcessingPaused, errKBBudgetIssue, errKBMarkerMissing, errKBMarkerInvalid, errKBMarkerFrozen, errKBCatalogMissing, errKBCatalogOpen, errKBOwnerMismatch}
 )
 
 func kbOwnerProblem(err error) (string, string) {
@@ -40,6 +41,7 @@ func kbOwnerProblem(err error) (string, string) {
 }
 
 type kbIngestionStatus struct {
+	Paused   bool  `json:"paused,omitempty"`
 	Known    bool  `json:"known"`
 	Pending  int64 `json:"pending"`
 	Failed   int64 `json:"failed"`

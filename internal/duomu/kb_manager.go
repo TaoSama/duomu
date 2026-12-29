@@ -17,6 +17,7 @@ type kbEngine struct {
 	db       *sql.DB
 	store    *kbStore
 	recovery *kbRecoveryMeter
+	failures kbFailureGuard
 
 	models          func() *smallModelHost
 	modelAvailable  func(kbSettings) bool
@@ -89,6 +90,9 @@ func openKBEngine(db *sql.DB, store *kbStore, clock func() time.Time) (*kbEngine
 	e := &kbEngine{
 		db: db, store: store, settings: settings, rules: rules,
 		status: kbStatusOff, clock: clock, ingest: &kbIngest{},
+	}
+	if err := e.loadFailures(); err != nil {
+		return nil, err
 	}
 	e.ingest.engine = e
 	return e, nil
@@ -360,7 +364,7 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !e.canRun() {
+			if !e.canRun() || e.pauseReason() != "" {
 				continue
 			}
 			now := e.clock()
@@ -382,6 +386,9 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 			}
 			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: ingest drain: %v", err)
+			}
+			if e.pauseReason() != "" {
+				continue
 			}
 			if e.ingest.generationBound() {
 				if err := e.ingest.scheduleGeneration(); err != nil && ctx.Err() == nil {
@@ -414,7 +421,7 @@ func (e *kbEngine) runItemTitleResolver(ctx context.Context, wg *sync.WaitGroup,
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !e.canRun() || e.recovery.active() != nil {
+			if !e.canRun() || e.recovery.active() != nil || e.pauseReason() != "" {
 				continue
 			}
 			batchCtx, cancel := context.WithTimeout(ctx, kbItemsTitleResolveBatchTimeout)

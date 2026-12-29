@@ -143,7 +143,7 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 		}
 	}
 	if recovery := p.record.Recovery; recovery != nil {
-		cfg.Recovery = &kbRecoveryBudget{ID: recovery.ID, Limit: recovery.Limit, Release: recovery.Releasing}
+		cfg.Recovery = &kbRecoveryBudget{ID: recovery.ID, Limit: recovery.Limit, Extended: recovery.Extended, Release: recovery.Releasing}
 	}
 	return cfg
 }
@@ -214,7 +214,7 @@ func (p *kbPlacement) step(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, kbHeartbeatTimeout)
 	defer cancel()
-	if owner.Status == kbStatusOn {
+	if owner.Status == kbStatusOn && !owner.Ingestion.Paused {
 		if err := p.deliverIngress(ctx); err != nil {
 			return err
 		}
