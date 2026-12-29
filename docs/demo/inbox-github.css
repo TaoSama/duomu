@@ -83,6 +83,9 @@
 .gh-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .gh-chip { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--bg-3); font: var(--fs-small) var(--mono); }
 .gh-chip svg { width: 12px; height: 12px; color: var(--t-icon); }
+@media (max-width: 599.98px) {
+  .gh-set-row:has(> [data-gh="connect"]) { flex-wrap: wrap; }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .conv-stage.gh-stage { padding: 12px 14px 16px; }
   .conv-head-acts .gh-open span { display: none; }

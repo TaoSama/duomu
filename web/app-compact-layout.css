@@ -1,3 +1,18 @@
+/* The filter strips slide sideways wherever they are touched: 32px to see, 44px to hit. */
+@media (max-width: 1000px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
+  :is(.side-views, .side-chips) {
+    position: relative;
+    height: 44px;
+    padding: 8px 2px;
+    margin-block: -6px;
+    border-radius: calc(14px * var(--round));
+    background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
+  }
+  :is(.side-views, .side-chips)::before,
+  :is(.side-views, .side-chips)::after { margin-block: -2px; }
+  :is(.side-views, .side-chips) button { position: relative; min-width: 0; }
+  :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -8px 0; }
+}
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   /* Clamp the rendered width only, so folding or rotating preserves the preference. */
   .app {
@@ -27,19 +42,9 @@
   .side-search-row { gap: 2px; }
   .side-search-row > .icon-btn::after { inset: -6px 0; }
   .side-search-field { gap: 4px; padding-inline: 8px; }
-  :is(.side-views, .side-chips) {
-    position: relative;
-    height: 44px;
-    padding: 8px 2px;
-    margin-block: -6px;
-    border-radius: calc(14px * var(--round));
-    background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
-  }
-  :is(.side-views, .side-chips)::before,
-  :is(.side-views, .side-chips)::after { margin-block: -2px; }
-  :is(.side-views, .side-chips) button { position: relative; }
-  :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -8px 0; }
   #side-groups { container-type: inline-size; container-name: compact-groups; }
+  /* The actions of the open session sit above its git line, so the line keeps the full row. */
+  .srow-with-git:has(> .row-acts):has(> .item.active) { --git-right: var(--row-px); }
   .proj-act-btn[data-proj-add] { display: none; }
   .proj-act-btn::after { inset: -6px -6px; }
   .group.proj > summary h2 { flex-wrap: nowrap; }
@@ -188,10 +193,37 @@
   .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
   }
+  /* Expanded split session headers only: keep badges and meta items whole so overflow drops low-priority items cleanly without mid-word clipping. */
+  .app:not(.sidebar-collapsed) :is(#v-duomu, #v-ext, #detail) > .d-head .d-name > .kind,
+  .app:not(.sidebar-collapsed) :is(#v-ext, #detail) > .d-head .d-name > .tag {
+    flex: none; overflow: visible; text-overflow: clip; max-width: none;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-name > .router-where {
+    flex: none; overflow: visible;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .router-where > .kind {
+    flex: none; min-width: 0; overflow: visible; text-overflow: clip;
+  }
+  .app:not(.sidebar-collapsed) :is(#v-duomu, #v-ext, #detail) > .d-head [data-hdr-fit-hide] {
+    display: none;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta {
+    flex-wrap: nowrap; gap: 0 8px;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta > * {
+    flex: none; overflow: visible; text-overflow: clip;
+  }
+  .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] {
+    row-gap: 4px;
+  }
+  .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] > .d-title {
+    flex: 1 0 110px;
+  }
+  .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] > .seg {
+    order: 5; margin-right: auto;
+  }
 }
 
-/* In a split view, keep metadata on the title line's full track. The
-   header actions share the next line with the optional quota summary. */
 @media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
   .view > .d-head:has(.hs-wrap) { position: relative; }
   .view > .d-head .hdr-slots, .view > .d-head .hs-wrap { position: static; }
@@ -199,6 +231,9 @@
   .ta-row[data-alert-source="failover"] .ta-main { flex-basis: 150px; }
   .ta-row[data-alert-source="failover"] .ta-title { font-size: var(--fs-small); line-height: 1.3; }
   .ta-row[data-alert-source="failover"] .ta-acts .btn.small { padding-inline: 6px; }
+}
+/* Narrow desktop split windows keep the stacked title row. */
+@media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
   .app:not(.sidebar-collapsed) :is(#v-duomu, #v-ext, #detail) > .d-head {
     flex-wrap: wrap; justify-content: flex-end; gap: 2px 4px;
   }
@@ -208,9 +243,15 @@
   .app:not(.sidebar-collapsed) #duomu-hdr-slots {
     order: 0; flex: 1 1 0; min-width: 0; border: 0; padding: 0;
   }
-}
-@media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
   .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
+}
+/* Beside a sidebar or a file the pending bar can be as narrow as on a phone (app-composer.css). */
+@media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
+  .pending-wrap.multi-bucket > .pending-bar { container: pending-bar / inline-size; }
+  @container pending-bar (max-width: 480px) {
+    .pending-main :is(.pending-sep, .pending-sum) { display: none; }
+    .pending-label { flex: 1 1 auto; }
+  }
 }
 
 /* Typing on an unfolded phone or touch tablet: both columns stay, the rows above
@@ -221,4 +262,6 @@
   .split-typing #v-auto.inbox-detail-open > :is(.d-head, .tabs) { display: none; }
   .split-typing #v-auto.inbox-detail-open > #auto-body { padding-block: 6px; }
   .split-typing .app > .side { align-self: start; height: 100lvh; margin-bottom: calc(var(--vh) - 100lvh); }
+  /* A dialog centers in what the keyboard leaves, not in the whole page. */
+  .kb-open dialog.sheet { inset-block: var(--vtop, 0px) calc(100dvh - var(--vh) - var(--vtop, 0px)); }
 }

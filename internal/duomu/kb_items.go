@@ -38,6 +38,7 @@ const (
 	kbLastItemTitleResolveKey   = "kb_last_item_title_resolve_at"
 	kbItemTitleRetryKey         = "kb_item_title_retry"
 	kbItemBackfillPending       = -1
+	kbItemNoTag                 = -2
 	kbLinkItem                  = "item"
 )
 
@@ -518,7 +519,10 @@ func (in *kbIngest) applyResolvedItemTitle(objectID, title string, now int64) er
 	if _, err := tx.Exec(`UPDATE kb_objects SET title=?, updated_at=? WHERE object_id=?`, title, now, objectID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE kb_items SET content_hash=?, tagged_at=0, next_tag_at=0 WHERE object_id=?`, contentHash, objectID); err != nil {
+	if _, err := tx.Exec(`UPDATE kb_items SET content_hash=?,
+		tagged_at=CASE WHEN tagged_at=? THEN ? ELSE 0 END,
+		next_tag_at=CASE WHEN tagged_at=? THEN next_tag_at ELSE 0 END
+		WHERE object_id=?`, contentHash, kbItemNoTag, kbItemNoTag, kbItemNoTag, objectID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -677,10 +681,10 @@ func kbItemSummaryPath(objectID string) string {
 
 // upsertFeishuItemsTx extracts Feishu docs and minutes links from ev and
 // persists them as kb_objects(kind='doc') + kb_items rows within tx.
-// When isBackfill is true, newly inserted items start with tagged_at = -1 to
-// distinguish backfilled historical items from live ones; tagDueItems processes
-// both 0 and -1 under its batch and per-tick rate limits.
-func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitle string, now int64, isBackfill bool) ([]string, error) {
+// initialTaggedAt controls tagging eligibility: 0 for live items,
+// kbItemBackfillPending (-1) for historical backfill, and kbItemNoTag (-2)
+// for no-generate re-ingestion that must not trigger model tagging.
+func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitle string, now int64, initialTaggedAt int64) ([]string, error) {
 	items := kbExtractFeishuItems(ev)
 	if len(items) == 0 {
 		return nil, nil
@@ -702,10 +706,6 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 	itemAt := now
 	if !ev.At.IsZero() {
 		itemAt = ev.At.Unix()
-	}
-	initialTaggedAt := int64(0)
-	if isBackfill {
-		initialTaggedAt = kbItemBackfillPending
 	}
 	var touched []string
 	for _, it := range items {
@@ -768,20 +768,24 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 				where_name=CASE WHEN kb_items.where_name='' THEN excluded.where_name ELSE kb_items.where_name END,
 				item_at=CASE WHEN excluded.item_at>kb_items.item_at THEN excluded.item_at ELSE kb_items.item_at END,
 				tagged_at=CASE
+					WHEN excluded.tagged_at=? THEN kb_items.tagged_at
 					WHEN kb_items.tagged_at<0 AND excluded.tagged_at=0 THEN 0
 					WHEN kb_items.tagged_at>=0 AND kb_items.content_hash<>excluded.content_hash THEN 0
 					ELSE kb_items.tagged_at
 				END,
 				tag_attempts=CASE
+					WHEN excluded.tagged_at=? THEN kb_items.tag_attempts
 					WHEN (kb_items.tagged_at<0 AND excluded.tagged_at=0) OR (kb_items.tagged_at>=0 AND kb_items.content_hash<>excluded.content_hash) THEN 0
 					ELSE kb_items.tag_attempts
 				END,
 				next_tag_at=CASE
+					WHEN excluded.tagged_at=? THEN kb_items.next_tag_at
 					WHEN (kb_items.tagged_at<0 AND excluded.tagged_at=0) OR (kb_items.tagged_at>=0 AND kb_items.content_hash<>excluded.content_hash) THEN 0
 					ELSE kb_items.next_tag_at
 				END,
 				content_hash=excluded.content_hash`,
-			objectID, it.ItemKind, it.CanonicalURL, ev.Source, chatID, whereName, itemAt, initialTaggedAt, contentHash); err != nil {
+			objectID, it.ItemKind, it.CanonicalURL, ev.Source, chatID, whereName, itemAt, initialTaggedAt, contentHash,
+			kbItemNoTag, kbItemNoTag, kbItemNoTag); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(`INSERT INTO kb_provenance(object_id,source,ref,locator,first_seen_at,last_seen_at)
@@ -1356,7 +1360,7 @@ func (in *kbIngest) backfillItemsFromStoredOutbox() (int, error) {
 			return 0, err
 		}
 		for _, ev := range larkEvents {
-			ids, err := in.upsertFeishuItemsTx(tx, ev, ch.id, ch.title, now, true)
+			ids, err := in.upsertFeishuItemsTx(tx, ev, ch.id, ch.title, now, kbItemBackfillPending)
 			if err != nil {
 				tx.Rollback()
 				return 0, err

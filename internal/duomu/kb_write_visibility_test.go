@@ -132,6 +132,24 @@ var kbWriteChecks = map[string]func(kbMatrix){
 	"/api/super/kb/retry": func(m kbMatrix) {
 		m.post("/api/super/kb/retry", "", kbBody{}, http.StatusOK, http.StatusConflict)
 	},
+	"/api/super/kb/outbox/reingest": func(m kbMatrix) {
+		ev := kbEvent{
+			Source: "ext:larkx", Ref: matrixRef, ChatName: matrixName,
+			MsgID: "reingest-hidden-1", Sender: "A", ChatKind: "dm",
+			Text: "matrixneedle reingest hidden check",
+		}
+		id := insertLegacyFailedOutboxForTest(m.T, m.db, ev, m.kb.clock().Unix()-60)
+		m.kb.ingest.recordOutboxFailReason(id, kbOutboxReasonMissingSearchProject)
+		raw, err := json.Marshal(kbBody{"event_ids": []string{id}})
+		m.check(err)
+		code, result := m.request("POST", "/api/super/kb/outbox/reingest", "", string(raw))
+		if code != http.StatusOK {
+			m.Errorf("POST /api/super/kb/outbox/reingest: got %d want 200: %s", code, result)
+		}
+		// Only the caller-supplied event_id may be echoed; hidden object_id,
+		// title, and text must never appear in the response.
+		m.noHiddenText("POST /api/super/kb/outbox/reingest", strings.ReplaceAll(result, id, ""))
+	},
 	"/api/super/kb/recovery": func(m kbMatrix) { m.placementWrite("/api/super/kb/recovery", kbBody{"action": "status"}) },
 	"/api/super/kb/machine":  func(m kbMatrix) { m.placementWrite("/api/super/kb/machine", kbBody{"machine": ""}) },
 }

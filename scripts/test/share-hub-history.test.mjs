@@ -1,4 +1,5 @@
 import { readAppSource } from "./app-source.cjs";
+import { tabShellStub } from "./tab-shell-stub.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -85,7 +86,7 @@ test("R2 C12-01: a stale history failure cannot undo a newer ready response", as
   const context = vm.createContext({
     sessionListsVersion: 1, localHistReady: false, hist: [],
     loadMarks() {}, fromHubs: async () => [], renderHist() {}, renderSuper() {}, renderHistHead() {},
-    view: "other", extCur: null,
+    view: "other", extCur: null, tabShell: tabShellStub(),
     api: async () => {
       if (!fail) return { sessions: [] };
       return new Promise((_, reject) => { rejectOld = reject; });

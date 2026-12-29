@@ -90,6 +90,8 @@ duomuApp.register(function* (shared) {
     }
     const updateNote = (0, shared.$)("#update-note");
     const hasUpdate = !!updateNote && !updateNote.hidden;
+    const updatePillText = hasUpdate ? (updateNote.textContent?.trim() || t("side.updateNote", "有新版")) : "";
+    const connSum = typeof shared.getFleetConnSummary === "function" ? shared.getFleetConnSummary() : null;
     const connEl = (0, shared.$)("#conn");
     const connOnline = connEl?.classList.contains("on");
 
@@ -144,9 +146,9 @@ duomuApp.register(function* (shared) {
         href: "#/devices/machines",
         icon: "server",
         title: t("mob.moreMachines", "电脑与设备"),
-        pill: hasUpdate ? t("side.updateNote", "有新版") : machinePill,
+        pill: hasUpdate ? updatePillText : machinePill,
         pillAttn: hasUpdate,
-        dotClass: machines.length ? (online > 0 ? "online" : "offline") : (connOnline ? "online" : "offline"),
+        dotClass: connSum?.hasTransit ? "restarting" : (machines.length ? (online > 0 ? "online" : "offline") : (connOnline ? "online" : "offline")),
       }),
       rowHTML({
         href: "#/devices/connect",
@@ -338,12 +340,12 @@ duomuApp.register(function* (shared) {
   });
   let chatPlaced = "", placing = null;
   // Draws what changed since the chat was left. New unread messages open it at
-  // the first of them, like a fresh visit; otherwise the place is kept.
+  // the first of them, like a fresh visit; otherwise the place is kept, also in
+  // an older part of the chat, where a card may have been settled meanwhile.
   function redrawChat() {
-    if (shared.readingHistory) return;
     const latest = shared.superRead.read?.latest || "", moved = latest !== chatPlaced;
     chatPlaced = latest;
-    if (moved && shared.superRead.unread) return (0, shared.openSuperRead)();
+    if (moved && shared.superRead.unread && !shared.readingHistory) return (0, shared.openSuperRead)();
     (0, shared.renderSuper)({ preserve: true });
   }
   shared.tabShell.register("chat", {
@@ -352,7 +354,8 @@ duomuApp.register(function* (shared) {
       await (0, shared.openSuperRead)();
     },
     hide() { chatPlaced = shared.superRead.read?.latest || ""; },
-    show({ stale }) { placing = stale ? redrawChat() : null; },
+    // Also when a redraw was put off and never came: old cards must not be answered.
+    show({ stale }) { placing = stale || shared.drawnSup !== shared.sup ? redrawChat() : null; },
     async refresh({ parked, entered }) {
       if (parked) return redrawChat();
       if (!entered) return;
