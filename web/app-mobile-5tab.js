@@ -5,6 +5,7 @@ duomuApp.register(function* (shared) {
     get isMobile5Tab() { return isMobile5Tab; },
     get syncMobile5Tab() { return syncMobile5Tab; },
     get syncMobileDrawerForRoute() { return syncMobileDrawerForRoute; },
+    get renderMobileChatBadge() { return renderMobileChatBadge; },
     get updateMobileBadges() { return updateMobileBadges; },
     get openMobileDrawer() { return openMobileDrawer; },
     get closeMobileDrawer() { return closeMobileDrawer; },
@@ -353,23 +354,21 @@ duomuApp.register(function* (shared) {
     return inboxBadge().total;
   }
 
-  function pendingAttentionCount() {
-    let n = 0;
-    if (typeof shared.activePending === "function") n += shared.activePending().length;
-    if (typeof shared.panePrompts === "function") n += shared.panePrompts().length;
-    return n;
+  function renderMobileChatBadge(pending, queued = Number(shared.sup?.queued || 0)) {
+    if (!isMobile5Tab()) return;
+    const chat = tabbar?.querySelector('[data-mob-tab="chat"]');
+    if (!chat) return;
+    // A busy Router without queued events contributes no numeric badge.
+    const n = pending || queued;
+    setBadge("chat", n, { info: !pending && queued > 0 });
+    if (!n) chat.removeAttribute("aria-description");
+    else chat.setAttribute("aria-description", pending
+      ? t("mob.chatPending", "待确认 {n}", { n })
+      : t("mob.chatRunning", "进行中 {n}", { n }));
   }
 
   function updateMobileBadges() {
-    setBadge("tasks", pendingAttentionCount());
-
-    const router = shared.sup?.router;
-    const chatBusy = !!router && ["working", "compacting", "starting", "dreaming"].includes(router.status)
-      && !shared.quietRouterBackground?.(router);
-    const chatQueued = Number(shared.sup?.queued || 0);
-    if (chatQueued > 0) setBadge("chat", chatQueued, { info: true });
-    else if (chatBusy) setBadge("chat", 1, { dot: true, info: true });
-    else setBadge("chat", 0);
+    if (isMobile5Tab()) renderMobileChatBadge(shared.computePendingCount());
 
     const { total, mentioned } = inboxBadge();
     setBadge("inbox", total, { info: !mentioned });
