@@ -13,7 +13,6 @@ duomuApp.register(function* (shared) {
   // cost, so rows come rarely and many at once: when fewer than LOW are left,
   // up to AROUND are mounted, and those further than FAR are dropped with it.
   const FIRST = 1, LOW = 1.5, AROUND = 4, FAR = 5;
-  const USUAL_ROWS = 8; // rows of one height before it counts as the usual one
 
   let rowHeight = FIRST_ROW_HEIGHT, line = 1; // line: the border above every row but the first
   const odd = new Map(); // rows of another height, e.g. with a send state under them
@@ -98,6 +97,24 @@ duomuApp.register(function* (shared) {
       { total: part.total, items: part.items.filter((item) => !item.conv || !here.has(item.key)) });
     Object.assign(drawn, range);
     duomuInboxHistory.slideConversationRows(list, ul, html, part.items.map((item) => item.key));
+    note();
+  }
+  // The height a new row was placed with, to tell when its real one differs.
+  function note() {
+    for (const li of ul.children) if (!heights.has(li)) {
+      const { height } = li.getBoundingClientRect();
+      if (height) heights.set(li, height);
+    }
+  }
+  // Rows on the screen stay drawn while the list is parked: a skipped row
+  // would be missing from the first frame of the return.
+  function hold() {
+    if (!drawn || !ul?.isConnected || !list.clientHeight) return;
+    const box = list.getBoundingClientRect(), rows = [...ul.children].map((li) => [li, li.getBoundingClientRect()]);
+    for (const [li, { top: from, bottom }] of rows) {
+      const held = bottom > box.top && from < box.bottom;
+      if (li.classList.contains("held") !== held) li.classList.toggle("held", held);
+    }
   }
 
   const lacks = (range) => range.start < drawn.start || range.end > drawn.end;
@@ -125,36 +142,41 @@ duomuApp.register(function* (shared) {
   function settle() {
     clearTimeout(idle);
     idle = setTimeout(() => {
-      if (!drawn || !ul?.isConnected || shared.inboxList.tracking() || !lacks(around(drawn.all, LOW, LOW))) return;
-      extend(AROUND, AROUND);
-      ul.getBoundingClientRect(); // a parked list is laid out now, not in the frame of the tap
+      if (!drawn || !ul?.isConnected || shared.inboxList.tracking()) return;
+      if (lacks(around(drawn.all, LOW, LOW))) extend(AROUND, AROUND);
+      hold(); // also lays a parked list out now, not in the frame of the tap
     }, IDLE_MS);
   }
 
+  const guess = () => ul?.style.setProperty("--inbox-row-height", `${rowHeight - line}px`);
   // Runs after layout, so reading the rows does not force another one.
   function measure([{ contentRect }]) {
     const shown = contentRect.height > 0, appeared = shown && !visible;
     visible = shown;
     if (!drawn || !shown) return;
     if (contentRect.width !== width) { width = contentRect.width; heights = new WeakMap(); }
-    const rows = [], seen = new Map(), edge = list.getBoundingClientRect().top;
+    const rows = [], seen = new Map(), edge = list.getBoundingClientRect().top, end = edge + list.clientHeight;
     let grown = 0;
     for (const li of ul.children) {
       if (!li.previousElementSibling) continue; // the first row has no line above it
       const id = li.querySelector("[data-conv]")?.dataset.conv;
       if (!id) continue;
-      const { height, bottom } = li.getBoundingClientRect(), before = heights.get(li);
-      if (before === height) continue;
-      heights.set(li, height);
-      // An image or a send state came late: rows below it stay where they are.
+      const { height, top: from, bottom } = li.getBoundingClientRect(), before = heights.get(li);
+      // Drawn for the first time, or an image or a send state came late: what
+      // is below the row stays where it is.
       if (before !== undefined && bottom - (height - before) <= edge) grown += height - before;
+      heights.set(li, height);
+      if (bottom <= edge || from >= end) continue; // may be skipped, and then only guessed
       rows.push([li, id, height]);
       seen.set(height, (seen.get(height) || 0) + 1);
     }
     if (rows.length) {
       line = parseFloat(getComputedStyle(rows[0][0]).borderTopWidth) || line;
       const [usual, count] = [...seen].reduce((a, b) => (b[1] > a[1] ? b : a));
-      if (count > USUAL_ROWS) rowHeight = usual;
+      if (count > rows.length / 2 && Math.abs(usual - rowHeight) > HEIGHT_SLACK) {
+        rowHeight = usual;
+        requestAnimationFrame(guess); // resizing the list in its own observer would loop
+      }
       for (const [, id, height] of rows) {
         if (Math.abs(height - rowHeight) > HEIGHT_SLACK) odd.set(id, height);
         else odd.delete(id);
@@ -178,7 +200,7 @@ duomuApp.register(function* (shared) {
     next?.closest(".inbox-list").classList.toggle("windowed", !!drawn);
     if (next === ul) {
       // The list has been moved with the row in view, unless it has no layout yet.
-      if (top && list.clientHeight) { top = list.scrollTop; moveBack = false; }
+      if (top && list.clientHeight) { top = list.scrollTop; moveBack = false; note(); }
       return;
     }
     resize?.disconnect();
@@ -186,7 +208,9 @@ duomuApp.register(function* (shared) {
     list = ul?.closest(".inbox-list") || null;
     visible = !!ul; // drawn into an open inbox
     moveBack = false;
-    if (ul) resize?.observe(ul);
+    if (!ul) return;
+    guess();
+    resize?.observe(ul);
   }
 
   // Drop the list: signed out, or drawn for another width.
@@ -208,5 +232,5 @@ duomuApp.register(function* (shared) {
     if (list && e.target === list) scrolled();
   }, { capture: true, passive: true });
 
-  const inboxWindow = { draw, mounted, reset, drawn: () => !!drawn };
+  const inboxWindow = { draw, mounted, hold, reset, drawn: () => !!drawn };
 });

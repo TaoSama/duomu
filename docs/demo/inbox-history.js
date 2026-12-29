@@ -227,6 +227,7 @@
       if (old) for (const name of ["aria-setsize", "aria-posinset"]) {
         if (row.hasAttribute(name) && old.getAttribute(name) !== row.getAttribute(name)) old.setAttribute(name, row.getAttribute(name));
       }
+      if (old?.classList.contains("held")) row.classList.add("held"); // app-inbox-window.js
       return [key, old?.isEqualNode(row) ? old : row];
     }));
     placeConversationRows(list, current, desired, keepPosition);

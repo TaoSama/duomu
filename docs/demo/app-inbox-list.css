@@ -88,9 +88,12 @@
 .inbox-item { position: relative; overflow: hidden; }
 .inbox-item + .inbox-item, .inbox-gap + .inbox-item { border-top: var(--bw) solid var(--line); }
 .inbox-row { position: relative; z-index: 1; cursor: pointer; background: var(--bg); }
-/* Rows are mounted as they come near (app-inbox-window.js): their real height counts. */
+/* Rows are mounted as they come near (app-inbox-window.js). Any change to the
+   list restyles all of its rows, so those off the screen are skipped whole; they
+   stand as high as the rows measured so far. */
 .inbox-list.windowed { overflow-anchor: none; }
-.auto-body .inbox-list.windowed .inbox-row { content-visibility: visible; }
+.inbox-list.windowed .inbox-item { content-visibility: auto; contain-intrinsic-size: auto var(--inbox-row-height, 58px); }
+.inbox-list.windowed .inbox-item.held, .auto-body .inbox-list.windowed .inbox-row { content-visibility: visible; }
 .inbox-item:has(:focus-visible) .inbox-row:not(.sel) { background: var(--bg-2); }
 .inbox-open { border: 0; padding: 0; background: transparent; line-height: inherit; text-align: left; cursor: pointer; }
 .inbox-pin { display: inline-flex; flex: none; color: var(--pin); }
