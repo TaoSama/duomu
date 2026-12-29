@@ -467,6 +467,11 @@
     const m = locManifest(v.manifest), st = stateOf(v);
     const kb = m.id === "kb";
     const kbPhase = kb && v.status?.detail?.phase;
+    const failing = !st.ok || v.status?.sync_state === "disconnected" || v.status?.error;
+    if (state.alertReason && v.setting.enabled && failing && kbPhase !== "moving" && kbPhase !== "stopping") {
+      if (st.busy || st.ok) Object.assign(st, connectionIssue("error"), { busy: false, title: "" });
+      st.text = state.alertReason;
+    }
     const ms = r?.machines || [];
     const stateText = kbPhase === "moving" && v.status.detail.target != null
       ? tx("kb.placementMoving", { name: machineName(ms, v.status.detail.target) }, "正在迁移到 {name}")

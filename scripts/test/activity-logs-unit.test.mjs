@@ -98,6 +98,7 @@ function makeHarness(options = {}) {
     vm.runInContext(readWeb("i18n-core.js"), sandbox);
     vm.runInContext(readWeb("i18n-sessions.js"), sandbox);
     vm.runInContext(readWeb("i18n-automation.js"), sandbox);
+    vm.runInContext(readWeb("i18n-ext.js"), sandbox);
     vm.runInContext(readWeb("i18n-server.js"), sandbox);
     shared.tx = (key, zh, vars) => sandbox.DuomuI18n.t(key, vars) ?? String(zh);
     shared.calendarDate = () => (sandbox.DuomuI18n.getLang() === "en" ? "Dec 9" : "12月9日");
@@ -580,4 +581,15 @@ test("R1 P1#6: small_model_tunnel and small_model_tunnel_ok logs localize across
   h.i18n.setLang("zh");
   assert.match(h.body.innerHTML, /节点隧道异常（小模型调用受影响）：node-a/);
   assert.match(h.body.innerHTML, /节点隧道已恢复正常调用/);
+});
+
+test("extension log details localize the safe reason and omit the banner action", async () => {
+  const item = sampleItem({ kind: "extension", summary: "知识库 启动失败，点击查看设置",
+    detail: { extension_id: "kb", reason: "知识库运行代次已失效" }, surfaced: "" });
+  const h = makeHarness({ realI18n: true, lang: "en", api: async () => ({ items: [item] }) });
+  await h.exported.activityLogsLoad();
+  h.click(h.toggleTarget(item.id));
+  assert.match(h.body.innerHTML, /Knowledge Base failed to start/);
+  assert.match(h.body.innerHTML, /generation has expired/);
+  assert.doesNotMatch(h.body.innerHTML, /点击查看设置|View settings/);
 });

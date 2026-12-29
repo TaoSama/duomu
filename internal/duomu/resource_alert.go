@@ -23,6 +23,7 @@ type resourceAlertView struct {
 	DismissID       string    `json:"dismiss_id"`
 	Dismissed       bool      `json:"dismissed,omitempty"`
 	EntryID         string    `json:"entry_id,omitempty"`
+	ExtensionID     string    `json:"extension_id,omitempty"`
 	deliveryTarget  string
 	coveredTriggers []string
 }
@@ -69,6 +70,11 @@ func (sp *Super) resourceAlertViewsCtx(ctx context.Context, now time.Time) []res
 	items = append(items, sp.cacheAlertViews(now)...)
 	items = append(items, sp.smallModelAlertViews(now)...)
 	items = append(items, sp.runtimeAlertViewsCtx(ctx, now)...)
+	if sp.s != nil && sp.s.ext != nil {
+		if views := sp.s.ext.alertViews.Load(); views != nil {
+			items = append(items, (*views)...)
+		}
+	}
 	sortResourceAlerts(items)
 	sp.applyResourceAlertDismissalsCtx(ctx, items)
 	return items

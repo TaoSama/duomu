@@ -30,7 +30,7 @@
     const rows = bots.map((b) => `<a class="row ext-row lark-bot-row${selected === b ? " selected" : ""}" href="${href(b.id)}"${selected === b ? ' aria-current="location"' : ""}>
       ${avatar(b)}<span><b>${esc(nameOf(b))}</b><small>${modeOf(b) === "create" ? tx("bot.modeCreate", "扫码创建") : tx("bot.modeManual", "已有应用")} · ${tx("ext.convsCount", "{n} 个会话", { n: chatsOf(b, convs).length })}</small></span><span class="right">${pill(b)}<span class="chev" aria-hidden="true">›</span></span></a>`).join("");
     const menu = `<section class="card lark-bot-list"><div class="card-h">${tx("bot.listTitle", "机器人")} <span class="muted">${tx("bot.connectedCount", "{n} 个已连接", { n: connected })}</span></div><div class="rows">${rows || `<div class="empty-row">${on && st.busy ? esc(st.text) : tx("bot.emptyList", "新增机器人后，可在收件箱打开私聊。")}</div>`}</div></section>`;
-    const status = v.problem || v.status?.error;
+    const status = state.alertReason || v.problem || v.status?.error;
     const settings = `<section class="card lark-bot-runtime"><div class="card-h">${ui.cardTitle("settings-2", tx("bot.settingsTitle", "扩展设置"))}</div>
       <details class="lark-bot-settings-section" data-bot-section="runtime"><summary>${tx("bot.runtimeSec", "运行与网络")} <small>${esc(st.label)} · ${esc(machineName(machines, v.setting.machine))}</small></summary>
         <div class="form">${status ? `<p class="ext-warn">${esc(status)}</p>` : ""}${machine}${machineNote}${proxy}
