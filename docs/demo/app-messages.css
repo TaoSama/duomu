@@ -7,16 +7,15 @@
   display: flex; flex-direction: column; gap: 0;
 }
 /* Rhythm: a turn gets real space; quiet rows (tools, events) sit close. */
-.thread > * + *, .turn-body > * + * { margin-top: 28px; }
+.thread > :where(:not(:first-child)), .turn-body > :where(:not(:first-child)) { margin-top: 28px; }
 .thread > .tools + .tools, .thread > .event + .event, .thread > .event + .needs, .turn-body > .tools + .tools { margin-top: 8px; }
 .thread > .tools, .thread > * + .tools, .turn-body > * + .tools { margin-top: 14px; }
 .thread > .tools + .msg, .thread > .tools + .say, .turn-body > .tools + .msg { margin-top: 22px; }
 .chatbg .thread { overflow: visible; min-height: 100%; }
 /* "还在跑" follows the last message instead of sitting at the bottom. */
 .chatbg .thread:has(+ .working-row:not([hidden])) { min-height: 0; }
-/* Far from the viewport and already measured (app-thread-offscreen.js): keeps its size, skips the work inside. */
-.thread > [data-offscreen] { flex-shrink: 0; content-visibility: auto; }
-@media print { .thread > [data-offscreen] { content-visibility: visible; } }
+/* Just put back and about to be laid out, a few rows at a time (app-thread-keep.js). */
+.thread > [data-returning] { flex-shrink: 0; content-visibility: auto; }
 .thread-empty { margin: auto; text-align: center; color: var(--t-empty); font-size: var(--fs-meta); }
 .msg { max-width: 100%; min-width: 0; font-size: var(--msg-fs, var(--fs-msg)); line-height: var(--lh-msg); overflow-wrap: anywhere; }
 .thread > * + .retry-note, .turn-body > * + .retry-note, .thread > .retry-note + *, .turn-body > .retry-note + * { margin-top: 8px; }

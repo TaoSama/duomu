@@ -150,8 +150,8 @@ duomuApp.register(function* (shared) {
       jumpButton.hidden = !active() || gap <= 80;
       if (!state.items.length) return;
       const rect = s.getBoundingClientRect(), atBottom = gap <= 24;
-      // A row skipped off screen is measured whole: asking for a message inside lays it out.
-      const boxes = state.items.map((it) => ({ target: it.target?.closest?.("[data-offscreen]") || it.target }));
+      // A row not laid out yet is measured whole: asking for a message inside lays it out.
+      const boxes = state.items.map((it) => ({ target: it.target?.closest?.("[data-returning]") || it.target }));
       const shown = model.visibleIndexes(boxes, { top: rect.top, bottom: rect.bottom, threadBottom: thread.getBoundingClientRect().bottom }, atBottom);
       if (!preserveSelected && state.selected && !state.items.some((it, i) => shown.has(i) && (it.query === state.selected || it.target === state.selected))) state.selected = null;
       let best = state.items.findIndex((it) => it.target); if (best < 0) best = 0;

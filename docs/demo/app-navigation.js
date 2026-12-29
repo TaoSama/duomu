@@ -506,6 +506,7 @@ duomuApp.register(function* (shared) {
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
     document.body.classList.toggle("workbench-active", next === "wb");
+    if (prevView !== next && (prevView === "pane" || prevView === "ext")) shared.measureThread?.((0, shared.$)(prevView === "pane" ? "#thread" : "#x-thread"));
     for (const [id, v] of VIEW_IDS) {
       const node = (0, shared.$)(id);
       if (node && node.hidden !== (next !== v)) node.hidden = next !== v;
