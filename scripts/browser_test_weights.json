@@ -91,6 +91,7 @@
 "ui-audit-batch2-browser.test.mjs": 48,
 "ui-audit-batch3-browser.test.mjs": 67,
 "ui-audit-batch6-browser.test.mjs": 54,
+"ui-options-browser.test.mjs": 43,
 "ui-pages-desktop-browser.test.mjs": 37,
 "ui-pages-foldable-browser.test.mjs": 38,
 "ui-pages-landscape-browser.test.mjs": 19,
