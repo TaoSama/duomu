@@ -128,6 +128,8 @@ func TestKBPortraitSourcesPreferRecentConversations(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, ref := range []string{"larkx:a", "larkx:b", "larkx:c", "larkx:d", "larkx:z"} {
+		seedKBNode(t, sp, ref, kbKindChat, ref)
+		seedKBLink(t, sp, id, ref, kbDerivedLinkRelation)
 		if _, err := sp.db.Exec(`INSERT INTO kb_provenance (object_id,source,ref,locator,first_seen_at,last_seen_at)
 			VALUES(?,?,?,?,?,?)`, id, "ext:"+larkxID, ref, "sender:person", 1, i+1); err != nil {
 			t.Fatal(err)
@@ -249,8 +251,19 @@ func TestKBExtractedDocumentKeepsIconAndReadsOwnedSource(t *testing.T) {
 	if err := (&kbCorrect{db: sp.db}).excludeLink(docID, chats[0].ID, kbDerivedLinkRelation, "user", ""); err != nil {
 		t.Fatal(err)
 	}
-	if detail(docID).DocumentSource != nil {
-		t.Fatal("excluded source still issued a proof")
+	// A URL-only archive has no independently supported material.
+	hidden := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/kb/entries/"+docID, nil)
+	request.SetPathValue("id", docID)
+	sp.s.kbEntryDetail(hidden, request)
+	if hidden.Code != http.StatusNotFound || strings.Contains(hidden.Body.String(), chat.ID) {
+		t.Fatalf("excluded document: %d %s", hidden.Code, hidden.Body)
+	}
+	if err := sp.kb.correct().reallowLink(docID, chats[0].ID, kbDerivedLinkRelation); err != nil {
+		t.Fatal(err)
+	}
+	if detail(docID).DocumentSource == nil {
+		t.Fatal("reallowed source did not return")
 	}
 }
 

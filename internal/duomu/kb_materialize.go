@@ -115,5 +115,5 @@ func (in *kbIngest) reconcileMaterializedFiles() error {
 			return err
 		}
 	}
-	return nil
+	return in.reconcileDerivedTopics()
 }

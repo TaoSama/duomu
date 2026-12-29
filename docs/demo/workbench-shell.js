@@ -63,7 +63,7 @@
     const currentAttr = (selected) => selected ? ' aria-current="page"' : "";
     const action = (attr, label, name) =>
       `<button type="button" class="icon-btn wb-icon-btn" ${attr} title="${esc(label)}" aria-label="${esc(label)}">${ico(name)}</button>`;
-    const keyboardHint = '<kbd class="wb-key">⌘K</kbd>';
+    const keyboardHint = `<kbd class="wb-key">${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "") ? "⌘K" : "Ctrl K"}</kbd>`;
     const chevron = `<span class="wb-chevron">${ico("chevron-right")}</span>`;
     const openAdd = () => `<button type="button" class="btn wb-add" data-wb-add-module>${ico("plus")}${tx("wb.addModule", "添加模块")}</button>`;
 

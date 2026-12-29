@@ -13,6 +13,7 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
     height: var(--vh, 100dvh);
+    padding-top: var(--update-bar-h, 0px);
   }
 
   body.mob-5tab .main {
@@ -29,6 +30,8 @@
 
   /* ── 5-Tab bottom bar (Today · Tasks · Chat · Inbox · More) ── */
   body.mob-5tab.show-main #mob-tabbar {
+    --mob-tabbar-h: 48px;
+    height: var(--mob-tabbar-h);
     grid-row: 2;
     grid-column: 1;
     display: grid;
@@ -36,7 +39,7 @@
     align-items: stretch;
     background: color-mix(in srgb, var(--bg) 96%, var(--bg-2));
     border-top: var(--bw) solid var(--line);
-    padding: 4px calc(4px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(4px + env(safe-area-inset-left));
+    padding: 1px max(4px, env(safe-area-inset-right)) 1px max(4px, env(safe-area-inset-left));
     z-index: 30;
     user-select: none;
     -webkit-user-select: none;
@@ -46,8 +49,7 @@
      or in full-screen detail/reader flows that own the bottom edge. */
   html.kb-open body.mob-5tab #mob-tabbar,
   body.mob-5tab.reading-file #mob-tabbar,
-  body.mob-5tab:has(#v-auto.inbox-detail-open) #mob-tabbar,
-  body.mob-5tab:has(#v-wb.inbox-detail-open) #mob-tabbar,
+  body.mob-5tab.conv-detail-open #mob-tabbar,
   body.mob-5tab #mob-tabbar[hidden] {
     display: none;
   }
@@ -55,13 +57,11 @@
   .mob-tab {
     position: relative;
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
     min-width: 44px;
-    min-height: 48px;
-    padding: 4px 2px;
+    min-height: 44px;
+    -webkit-touch-callout: none;
     border: 0;
     border-radius: calc(10px * var(--round));
     background: transparent;
@@ -83,16 +83,6 @@
 
   .mob-tab[aria-current="page"] {
     color: var(--fg);
-  }
-
-  .mob-tab[aria-current="page"]::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    inset-inline: 22%;
-    height: 2px;
-    border-radius: 2px;
-    background: var(--fg);
   }
 
   .mob-tab-ico {
@@ -129,27 +119,13 @@
     gap: 6px;
   }
 
-  .mob-tab-lbl {
-    font-size: 11px;
-    line-height: 1.15;
-    font-weight: var(--fw-medium);
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .mob-tab[aria-current="page"] .mob-tab-lbl {
-    font-weight: var(--fw-strong);
-  }
-
   .mob-tab-badge {
     position: absolute;
-    top: -4px;
-    left: calc(50% + 4px);
+    top: calc(50% - 17px);
+    left: calc(50% + 11px);
     min-width: 16px;
     height: 16px;
-    padding: 0 4px;
+    padding: 0 2px;
     border-radius: 999px;
     background: var(--attn);
     color: var(--on-attn);
@@ -161,9 +137,13 @@
     box-shadow: 0 0 0 1.5px var(--bg);
   }
 
+  /* Reserve 40px from the icon center for the offset, 99+ and its outline. */
+  .mob-tab-ico:has(.mob-tab-badge:not([hidden], .is-dot)) {
+    left: min(0px, calc(50% - 40px));
+  }
+
   .mob-tab-badge.is-dot {
-    top: 0;
-    left: calc(50% + 7px);
+    top: calc(50% - 12px);
     min-width: 7px;
     width: 7px;
     height: 7px;
@@ -175,13 +155,10 @@
     color: var(--on-info);
   }
 
-  /* Narrow cover screens (344px): tighter label & badge fit */
-  @media (max-width: 359px) {
-    .mob-tab-lbl { font-size: 10.5px; }
-  }
-
-  /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ── */
-  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(:has(#v-auto.inbox-detail-open)):not(:has(#v-wb.inbox-detail-open)) .composer {
+  /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ──
+     The second :is() branch only adds weight, to win over the session
+     composers' own padding rules. */
+  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(.conv-detail-open) :is(.composer, #app #v-ext .composer) {
     padding-bottom: 8px;
   }
 
@@ -189,9 +166,72 @@
     padding-bottom: 10px;
   }
 
-  /* Lift update bar above 5-Tab bar */
-  html:not(.kb-open) body.mob-5tab.show-main > #update-bar {
-    bottom: calc(64px + env(safe-area-inset-bottom));
+  /* Top update bar across all 5 tabs: occupies the top strip reserved via
+     .app padding-top: var(--update-bar-h, 0px) (measured live by ResizeObserver
+     for 1-line ZH or 2-line EN) so every tab's header, search/Read-all actions,
+     messages, composer, and 5-tab bar shift cleanly without occlusion. */
+  body.mob-5tab > #update-bar {
+    position: fixed;
+    top: 0 !important;
+    bottom: auto;
+    left: 0;
+    right: 0;
+    z-index: 50;
+    transform: translateY(var(--vtop, 0px));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-width: none;
+    min-height: calc(44px + env(safe-area-inset-top));
+    margin: 0;
+    border-radius: 0;
+    padding: calc(env(safe-area-inset-top) + 8px) 14px 8px;
+    line-height: 1.35;
+    text-align: center;
+    white-space: normal;
+    box-shadow: none;
+    animation: none;
+  }
+
+  /* Avoid double safe-area-inset-top when #update-bar already absorbs the top inset. */
+  body.mob-5tab.has-update .view {
+    padding-top: 0;
+  }
+
+  /* Cancel floating-bar top reservation on #v-duomu header when #update-bar
+     occupies the top .app padding strip. */
+  body.mob-5tab.show-main #app > .main > #v-duomu:not([hidden]) > .d-head {
+    margin-bottom: 0;
+  }
+
+  /* Short narrow-landscape (e.g. 568x390 sideways): portrait (> 480px) stays untouched.
+     Reflow .hdr-slots inline in .d-head and .prompt-buttons-dock inline beside #super-input
+     instead of hiding entries, keeping all touch targets >= 44px vertical hit height. */
+  @media (max-height: 480px) {
+    body.mob-5tab #v-duomu > .d-head { flex-wrap: nowrap; min-height: 48px; padding-block: 2px; gap: 4px; }
+    body.mob-5tab #v-duomu > .d-head > .d-title { flex: 1 1 auto; min-width: 140px; }
+    body.mob-5tab #v-duomu .d-meta { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 6px; margin-top: 1px; }
+    body.mob-5tab #v-duomu .d-meta::-webkit-scrollbar,
+    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock::-webkit-scrollbar { display: none; }
+    body.mob-5tab #v-duomu .d-meta > :is(#router-status, #router-apply, #router-queue, #router-ctx) { flex: none; white-space: nowrap; }
+    body.mob-5tab #v-duomu .d-meta > #router-apply { order: 1; }
+    body.mob-5tab #v-duomu > .d-head > .hdr-slots { flex: 0 1 168px; max-width: 32%; min-width: 88px; order: 0; padding-top: 0; border-top: 0; }
+    body.mob-5tab #v-duomu > .d-head > .hdr-slots :is(.hs-wrap, .hs-trigger) { height: 44px; min-height: 44px; margin-left: 0; padding: 0 6px; }
+    body.mob-5tab #v-duomu .crew { padding-block: 2px; }
+    body.mob-5tab #super-composer { padding-top: 1px; padding-bottom: 2px; }
+    body.mob-5tab #super-composer .ptx-bar { margin-bottom: 0; }
+    body.mob-5tab #super-composer .pending-wrap { margin-bottom: 2px; }
+    body.mob-5tab #super-composer .cbox { flex-direction: row; flex-wrap: wrap; align-items: center; }
+    body.mob-5tab #super-composer .cbox > * { flex: 1 0 100%; min-width: 0; max-width: 100%; }
+    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock { flex: 0 1 auto; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 42%; padding: 0 0 0 4px; }
+    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock [data-prompt-button] { min-width: 44px; min-height: 44px; }
+    body.mob-5tab #super-composer .cbox > .composer-editor { flex: 1 1 55%; min-width: 0; }
+    body.mob-5tab #super-composer .cbox > .composer-editor textarea { width: 100%; min-height: 44px; max-height: calc(var(--vh, 100dvh) * .22); padding: 10px 12px 4px; }
+    body.mob-5tab #super-composer .cbox > .cbar { padding: 0 6px 0; }
+    html.kb-open body.mob-5tab #v-duomu > .d-head,
+    html.kb-open body.mob-5tab #v-duomu > .crew-strip,
+    html.kb-open body.mob-5tab #super-composer > #ptx-bar { display: none; }
   }
 
   /* ── Hide duplicate workbench bottom bar & automation 7-tab strip under 5-Tab ── */
@@ -222,7 +262,7 @@
   body.mob-5tab.show-main.mob-drawer-open .mob-drawer-scrim {
     display: block;
     position: fixed;
-    inset: 0;
+    inset: var(--update-bar-h, 0px) 0 0 0;
     z-index: 59;
     background: var(--scrim);
   }
@@ -230,10 +270,10 @@
   body.mob-5tab.show-main.mob-drawer-open .side {
     display: flex;
     position: fixed;
-    inset: 0 auto 0 0;
+    inset: var(--update-bar-h, 0px) auto 0 0;
     width: min(86vw, 312px);
     max-width: 100vw;
-    height: var(--vh, 100dvh);
+    height: calc(var(--vh, 100dvh) - var(--update-bar-h, 0px));
     z-index: 60;
     border-right: var(--bw) solid var(--line-2);
     box-shadow: var(--shadow-lg);
@@ -241,6 +281,10 @@
     padding-left: env(safe-area-inset-left);
     padding-right: 0;
     background: var(--bg-2);
+  }
+
+  body.mob-5tab.has-update.show-main.mob-drawer-open .side {
+    padding-top: 0;
   }
 
   body.mob-5tab.show-main.mob-drawer-open #mob-drawer-close {

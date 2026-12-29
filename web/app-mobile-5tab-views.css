@@ -274,6 +274,7 @@
   #v-auto[data-mob-root="1"]:not(.inbox-detail-open) #auto-body {
     padding: 0 12px 0 calc(12px + env(safe-area-inset-left));
   }
+  #v-auto[data-mob-root="1"] #auto-body > .load-err { margin-top: 12px; }
   #v-auto .inbox-chs {
     gap: 6px;
     padding: 8px 0 6px;

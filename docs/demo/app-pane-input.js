@@ -424,9 +424,16 @@ duomuApp.register(function* (shared) {
         const previewLbl = (0, shared.esc)(globalThis.DuomuI18n?.t("pane.preview") ?? "预览");
         const retryLbl = (0, shared.esc)(globalThis.DuomuI18n?.t("pane.reupload") ?? "重新上传");
         const rmLbl = (0, shared.esc)(globalThis.DuomuI18n?.t("pane.remove") ?? "移除");
+        const statusText = f.err
+          ? (globalThis.DuomuI18n?.t("chat.wstate.failed") ?? "失败")
+          : f.path
+            ? fmtSize(f.size)
+            : f.retrying
+              ? ((globalThis.DuomuI18n?.t("pane.reconnectingShort") ?? "续传中") + (f.progress > 0 ? " " + f.progress + "%" : ""))
+              : (f.progress > 0 && f.progress < 100 ? `${f.progress}%` : (globalThis.DuomuI18n?.t("pane.uploadingShort") ?? "上传中"));
         return `<span class="file ${f.err ? "err" : f.path ? "" : "busy"}" title="${(0, shared.esc)(f.err || f.path || (globalThis.DuomuI18n?.t("pane.uploading") ?? "上传中…"))}">
         ${f.thumb ? `<button type="button" class="fthumb" data-view="${i}" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.previewName", { name: f.name }) ?? ("预览 " + f.name))}" data-tip="${previewLbl}" title=""><img src="${f.thumb}" alt=""></button>` : `<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>`}
-        <span class="fn">${(0, shared.esc)(f.name)}</span><span class="fs">${(0, shared.esc)(f.err ? (globalThis.DuomuI18n?.t("chat.wstate.failed") ?? "失败") : f.path ? fmtSize(f.size) : (globalThis.DuomuI18n?.t("pane.uploadingShort") ?? "上传中"))}</span>
+        <span class="fn">${(0, shared.esc)(f.name)}</span><span class="fs">${(0, shared.esc)(statusText)}</span>
         ${f.err ? `<button type="button" data-retry="${i}" aria-label="${retryLbl}" data-tip="${retryLbl}" title="">${RETRY_SVG}</button>` : ""}<button type="button" data-rm="${i}" aria-label="${rmLbl}" data-tip="${rmLbl}" title="">×</button></span>`;
       }).join("");
       onDraw?.(files);
@@ -441,6 +448,8 @@ duomuApp.register(function* (shared) {
       f.verifyErr = false;
       f.path = "";
       f.verifiedAt = 0;
+      f.progress = 0;
+      f.retrying = false;
       // An edit starts a new upload for the same destination.
       cancelUpload(f);
       const ctl = f.abort = new AbortController(), { file, name, machine } = f;
@@ -450,27 +459,51 @@ duomuApp.register(function* (shared) {
         const hub = (0, shared.hubOf)(machine) || f.hub;
         if (!hub && (0, shared.hubSuffix)(machine)) throw new Error(globalThis.DuomuI18n?.t("pane.hubDisconnected") ?? "该 hub 尚未连接");
         const up = (0, shared.routeReq)("/api/uploads", undefined, hub);
-        const query = new URLSearchParams({ name: body === file ? name : body.name });
+        const uploadName = body === file ? name : body.name;
         const node = hub ? (0, shared.untag)(machine, hub) : machine;
+        const headers = up.hub ? { Authorization: "Bearer " + up.hub.token } : {};
+        const credentials = up.hub ? "omit" : "same-origin";
+        if (globalThis.duomuXfer?.uploadFile) {
+          return globalThis.duomuXfer.uploadFile(body, {
+            baseURL: up.hub ? up.hub.url : "",
+            name: uploadName,
+            machine: node || "",
+            headers,
+            credentials,
+            signal: ctl.signal,
+            onProgress: ({ percent, retrying }) => {
+              if (f.abort !== ctl) return;
+              const p = Number(percent) || 0, r = Boolean(retrying);
+              if (p !== f.progress || r !== f.retrying) {
+                f.progress = p;
+                f.retrying = r;
+                draw();
+              }
+            },
+          });
+        }
+        const query = new URLSearchParams({ name: uploadName });
         if (node) query.set("machine", node);
-        return fetch(up.url + "?" + query, {
-          method: "POST", body, signal: ctl.signal, credentials: up.hub ? "omit" : "same-origin",
-          headers: up.hub ? { Authorization: "Bearer " + up.hub.token } : {},
+        const res = await fetch(up.url + "?" + query, {
+          method: "POST", body, signal: ctl.signal, credentials, headers,
         });
-      }).then(async (res) => {
-        if (!res) return;
         const d = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(d.error || res.statusText);
+        return d;
+      }).then((d) => {
+        if (!d) return;
         if (typeof d.path !== "string" || !d.path) throw new Error(globalThis.DuomuI18n?.t("pane.noAttachPath") ?? "电脑没有返回附件路径");
         if (f.abort === ctl) {
           f.path = d.path;
+          f.progress = 100;
+          f.retrying = false;
           f.uploadedAt = Date.now();
           f.verifiedAt = f.uploadedAt;
           f.restored = false;
           f.verifyErr = false;
           (0, shared.seedImage)(d.path, file, machine);
         }
-      }).catch((err) => { if (f.abort !== ctl) return; f.err = err.message; (0, shared.toast)(`${f.name}：${err.message}`, "attn"); }).finally(() => {
+      }).catch((err) => { if (f.abort !== ctl) return; f.retrying = false; f.err = err.message; (0, shared.toast)(`${f.name}：${err.message}`, "attn"); }).finally(() => {
         if (draft?.files.includes(f)) { f.stamp = duomuShareStorage.newID(); saveFiles(draft); }
         draw();
       });

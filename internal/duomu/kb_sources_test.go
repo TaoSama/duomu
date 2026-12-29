@@ -144,7 +144,7 @@ func TestKBSourceViewsFollowPromotedArchivesBackToTheirLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	views, err := sp.s.kbSourceViews(derived)
-	if err != nil || len(views) != 1 || views[0].Msg != nil {
+	if err != nil || len(views) != 0 {
 		t.Fatalf("a trashed raw archive no longer lends its lines: %+v err=%v", views, err)
 	}
 }
@@ -346,7 +346,7 @@ func TestKBSourcesHideTrashedOrExpiredRawMaterial(t *testing.T) {
 			t.Fatal(err)
 		}
 		views, err := sp.s.kbSourceViews(hidden)
-		if err != nil || len(views) != 1 || views[0].Msg != nil {
+		if err != nil || len(views) != 0 {
 			t.Fatalf("%s raw material must not show its lines: %+v err=%v", name, views, err)
 		}
 		if got := recoverKBSources(t, sp, obj.ID, ""); got.code != http.StatusNotFound {
@@ -379,7 +379,7 @@ func TestKBSourcesWithholdTextFromUnreadableArchives(t *testing.T) {
 			t.Fatal(err)
 		}
 		views, err := sp.s.kbSourceViews(fresh)
-		if err != nil || len(views) != 1 || views[0].Conv == nil || (views[0].Msg != nil) != wantMsg {
+		if err != nil || (!wantMsg && len(views) != 0) || (wantMsg && (len(views) != 1 || views[0].Conv == nil || views[0].Msg == nil)) {
 			t.Fatalf("%s: %+v err=%v", name, views, err)
 		}
 		b, err := json.Marshal(views)

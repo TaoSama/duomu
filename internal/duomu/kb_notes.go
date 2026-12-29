@@ -20,17 +20,25 @@ func (s *kbStore) readNote(id string) (string, error) {
 }
 
 // Claim the node before writing its file, so concurrent contribution cleanup
-// cannot remove the node after the note was written.
+// cannot remove the node after the note was written. A note also makes a topic
+// human-owned, which reveals its title: only a visible object may be claimed.
 func (e *kbEngine) appendNote(id, line string) error {
-	var owner string
-	err := e.db.QueryRow(`INSERT INTO kb_note_owners(object_id)
-		SELECT object_id FROM kb_objects WHERE object_id=?
-		ON CONFLICT(object_id) DO UPDATE SET object_id=excluded.object_id
-		RETURNING object_id`, id).Scan(&owner)
+	tx, err := e.db.Begin()
 	if err != nil {
 		return err
 	}
-	if err := e.store.appendText(kbNotePath(owner), line); err != nil {
+	defer tx.Rollback()
+	obj, err := kbVisibleObject(tx, id)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO kb_note_owners(object_id) VALUES(?) ON CONFLICT DO NOTHING`, obj.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if err := e.store.appendText(kbNotePath(obj.ID), line); err != nil {
 		return err
 	}
 	e.publishArchiveChange()

@@ -121,7 +121,7 @@ func kbPortraitSources(ctx context.Context, db *sql.DB, ids []any) ([]kbPortrait
 			ORDER BY p.last_seen_at DESC, p.ref, p.locator) AS latest
 		FROM kb_provenance p JOIN kb_objects o ON o.object_id=p.object_id
 		WHERE p.object_id IN (`+placeholders(len(ids))+`) AND p.source='ext:larkx'
-			AND o.status IN ('active','fading') AND (o.expire_at=0 OR o.expire_at>unixepoch())
+			AND `+kbProvenanceAllowed+`
 	), recent AS (
 		SELECT object_id, ref, locator, ROW_NUMBER() OVER (PARTITION BY object_id ORDER BY last_seen_at DESC, ref) AS n
 		FROM ranked WHERE latest=1

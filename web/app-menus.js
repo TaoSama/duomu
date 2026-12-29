@@ -42,7 +42,7 @@ duomuApp.register(function* (shared) {
       footMore.focus({ preventScroll: true });
       return;
     }
-    const items = [...footMenu.querySelectorAll('[role="menuitem"]')];
+    const items = [...footMenu.querySelectorAll('[role="menuitem"]')].filter((el) => el.offsetParent !== null);
     if (!items.length) return;
     const current = items.indexOf(document.activeElement);
     let next;

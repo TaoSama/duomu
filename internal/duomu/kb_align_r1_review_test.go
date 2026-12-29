@@ -115,6 +115,7 @@ func TestKBR1P1_1FailedJobsDoNotReenqueueInfinitely(t *testing.T) {
 	in := sp.kb.ingest
 
 	// Seed a dirty project with a timeline entry and a dirty topic with a pending candidate.
+	seedKBNode(t, sp, "chat-x", kbKindChat, "Chat X")
 	seedAutoProject(t, sp, "auto-project-fail", "Fail Project", kbEntityMeta{Dirty: true, ProjectStatus: "active"})
 	if _, err := sp.kb.db.Exec(`INSERT INTO kb_project_log(project_id,source_id,source_name,input_hash,entry_text,created_at)
 		VALUES('auto-project-fail','chat-x','Chat X','h1','entry 1',?)`, now.Add(-time.Hour).Unix()); err != nil {
@@ -408,7 +409,7 @@ func TestKBR1P1_3MigrationAndMapHideExcludedTrashedAndExpiredSources(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(topics) != 1 || len(topics[0].Points) != 0 {
+	if len(topics) != 0 {
 		t.Fatalf("P1-3 regression: post-migration excluded source still visible in map: %+v", topics)
 	}
 }

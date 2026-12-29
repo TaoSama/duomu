@@ -123,7 +123,17 @@
     const busy = app.busy || (() => {});
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
-    let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
+    let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false, loadErr = null;
+    function renderLoadError(focusRetry = false) {
+      const main = $("#wb-main");
+      if (!main) return;
+      const msg = loadErr && globalThis.DuomuI18n?.localizeServerText
+        ? globalThis.DuomuI18n.localizeServerText(loadErr)
+        : (loadErr || "");
+      main._key = "";
+      main.innerHTML = `<div class="card load-err"><div class="skel-err"><p class="ext-warn bad">${esc(msg)}</p><button type="button" class="btn small" data-wb-retry>${tx("auto.retry", "重试")}</button></div></div>`;
+      if (focusRetry) main.querySelector("[data-wb-retry]")?.focus({ preventScroll: true });
+    }
     let agendaRAF = 0, activeIdx = null, pendingScroll = null;
     let viewReady = false, userScrolled = false, programmaticScrollActual = null;
     const HERO_STORAGE_KEY = "duomu.wbHeroId";
@@ -387,6 +397,8 @@
       programmaticScrollActual = null;
       pendingScroll = resolveSavedScroll(cur, saved);
       const mine = ++seq;
+      const restoreRetryFocus = !!document.activeElement?.closest?.("#wb-main [data-wb-retry]");
+      loadErr = null;
       coldView?.controller.abort();
       coldView = null;
       let prefetched;
@@ -405,6 +417,7 @@
       try {
         const next = await api("/api/wb");
         if (mine === seq) {
+          loadErr = null;
           cfg = next;
           if (onAgenda() || isOverview()) readouts.open(isOverview() ? cfg : navigationConfig(cfg), overviewSummaries());
           else readouts.close();
@@ -414,7 +427,12 @@
         }
       } catch (err) {
         prefetched?.controller.abort();
-        if (mine === seq) { review.syncPage(null); unmountView(); $("#wb-main")._key = ""; $("#wb-main").innerHTML = `<p class="panel-intro">${esc(err.message)}</p>`; }
+        if (mine === seq) {
+          loadErr = err?.message || "";
+          review.syncPage(null);
+          unmountView();
+          renderLoadError(restoreRetryFocus);
+        }
       } finally {
         if (coldView === prefetched) coldView = null;
       }
@@ -425,6 +443,7 @@
       saveCurrentScroll();
       seq++;
       cur = "";
+      loadErr = null;
       activeIdx = null;
       pendingScroll = null;
       viewReady = false;
@@ -577,6 +596,7 @@
         app.onAlertAction?.(e);
         return;
       }
+      if (e.target.closest("[data-wb-retry]")) { guard(() => open(cur))(); return; }
       if (e.target.closest("[data-wb-switch]")) { openPalette(); return; }
       const filterBtn = e.target.closest("[data-wb-filter-group]");
       if (filterBtn) {
@@ -736,6 +756,8 @@
             palette.refreshLang?.(layout.pickerHTML(cfg, cur, views.paletteActions()));
           }).catch(() => {});
         }
+      } else if (loadErr !== null && !$("#v-wb")?.hidden) {
+        renderLoadError(!!document.activeElement?.closest?.("#wb-main [data-wb-retry]"));
       }
       editor.refreshLang?.();
       add.refreshLang?.();

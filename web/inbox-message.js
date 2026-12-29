@@ -147,14 +147,19 @@
   };
 
   function linkUpdated(iso) {
-    if (!iso) return "";
+    if (!iso) return null;
     const d = new Date(iso);
-    if (!Number.isFinite(+d)) return "";
+    if (!Number.isFinite(+d)) return null;
     const now = new Date();
-    const opts = d.getFullYear() === now.getFullYear()
+    const shortOpts = d.getFullYear() === now.getFullYear()
       ? { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
       : { year: "numeric", month: "numeric", day: "numeric" };
-    return tx("im.updatedAt", "更新于 {time}", { time: new Intl.DateTimeFormat(loc(), opts).format(d) });
+    const fullOpts = { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+    const locale = loc();
+    const short = new Intl.DateTimeFormat(locale, shortOpts).format(d);
+    const full = new Intl.DateTimeFormat(locale, fullOpts).format(d);
+    const label = tx("im.updatedAt", "更新于 {time}", { time: full });
+    return { short, full, label };
   }
 
   function linkTags(options, inline = false) {
@@ -186,12 +191,19 @@
     const spec = Object.hasOwn(LINK_TYPES, n.tone) ? LINK_TYPES[n.tone] : ["globe", "info"];
     const [icoName, accent] = spec;
     const ico = icoName ? window.duomuIcons?.svg(icoName) || "" : window.duomuLarkDocIcons.svg(n.tone);
-    const extIco = window.duomuIcons?.svg ? window.duomuIcons.svg("external-link", "im-link-ext") : "";
+    const extIco = window.duomuIcons?.svg ? `<span class="im-link-ext" aria-hidden="true">${window.duomuIcons.svg("external-link")}</span>` : "";
     const title = esc(n.text || n.name || url || tx("im.link", "链接"));
-    const metaParts = [n.name, n.meta, linkUpdated(n.updated_at)].filter(Boolean).map((s) => `<span class="im-link-seg">${esc(s)}</span>`);
+    const updated = linkUpdated(n.updated_at);
+    const metaSegs = [];
+    if (n.name) metaSegs.push(`<span class="im-link-seg im-link-type">${esc(n.name)}</span>`);
+    if (n.meta) metaSegs.push(`<span class="im-link-seg im-link-author" title="${esc(n.meta)}">${esc(n.meta)}</span>`);
+    if (updated) {
+      metaSegs.push(`<time class="im-link-seg im-link-time" datetime="${esc(n.updated_at)}" title="${esc(updated.label)}" aria-label="${esc(updated.label)}"><span class="visually-hidden">${esc(updated.label)}</span><span class="im-link-time-text" aria-hidden="true">${esc(updated.short)}</span></time>`);
+    }
+    const infoHTML = metaSegs.join('<span class="im-link-sep" aria-hidden="true">·</span>');
     const tags = linkTags(n.options, false);
-    const meta = metaParts.length || tags
-      ? `<span class="im-link-meta">${metaParts.join("")}${tags}</span>`
+    const meta = infoHTML || tags
+      ? `<span class="im-link-meta${tags ? " has-tags" : ""}">${tags && infoHTML ? `<span class="im-link-info">${infoHTML}</span>` : infoHTML}${tags}</span>`
       : "";
     return `<span class="im-link-ico" data-accent="${accent}">${ico}</span><span class="im-link-body"><strong class="im-link-title">${title}</strong>${meta}</span>${url ? extIco : ""}`;
   }
