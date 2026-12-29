@@ -487,17 +487,19 @@ func TestExtReceiveSurvivesHubRestartWindow(t *testing.T) {
 	// Hub #2 starts from the same database and reconnects to the still-running node extension.
 	sp2, h2, cancel2 := startHub()
 	defer cancel2()
+	closedPreview := func() string {
+		c, _ := h2.store.conv("faker:c_closed")
+		return c.Preview
+	}
 	waitFor(t, "all queued messages delivered to hub 2", func() bool {
 		return h2.store.hasMsg("faker:c_open", "m_open") &&
 			h2.store.hasMsg("faker:c_closed", "m_ai") &&
-			len(extTriggers(sp2, "ext:faker")) == 1
+			len(extTriggers(sp2, "ext:faker")) == 1 &&
+			strings.Contains(closedPreview(), "窗口期预览")
 	})
 	ts := extTriggers(sp2, "ext:faker")
 	if len(ts) != 1 || ts[0].Ref != "m_ai" || ts[0].Thread != "ext:faker:c_closed" || !strings.Contains(ts[0].Text, "窗口期指令") {
 		t.Fatalf("triggers after restart = %+v, want m_ai once", ts)
-	}
-	if c, ok := h2.store.conv("faker:c_closed"); !ok || !strings.Contains(c.Preview, "窗口期预览") {
-		t.Fatalf("closed conv preview after restart = %+v %v", c, ok)
 	}
 
 	// Replaying the same /ai message ID (e.g. lost ACK) must not create a second trigger.

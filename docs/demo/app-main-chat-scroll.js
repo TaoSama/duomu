@@ -427,6 +427,18 @@ duomuApp.register(function* (shared) {
     if (anchor && entryEl(anchor.id)) anchor.viewportY = entryEl(anchor.id).getBoundingClientRect().top;
   }
 
+  // Rows changed size by themselves and moved the page by delta. Unlike
+  // adjustBy, the anchor keeps its place: scrollTop snaps to whole pixels, and
+  // taking over the snapped place each time would let the reader drift.
+  function undoShift(delta) {
+    const el = sc();
+    if (!el || !delta || nav) return;
+    const row = anchor && entryEl(anchor.id);
+    const off = row ? row.getBoundingClientRect().top - anchor.viewportY : NaN;
+    if (Math.abs(off - delta) < 1) writeTop(el.scrollTop + off);
+    else adjustBy(delta);
+  }
+
   function captureSnapshot({ allowBottom = true } = {}) {
     const el = sc();
     if (!el || el.clientHeight <= 0) return null;
@@ -570,6 +582,7 @@ duomuApp.register(function* (shared) {
     settle: settleFromCurrent,
     requestReveal,
     adjustBy,
+    undoShift,
     captureSnapshot,
     restoreSnapshot,
     addFrameListener,
