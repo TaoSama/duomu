@@ -48,6 +48,19 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 
 测量方法：用 Playwright 打开线上页面，用 Event Timing 和 CDP `Performance.getMetrics` 看每次按键的处理时间、排版次数和长任务。
 
+## 长对话的重绘
+
+测量用 `scripts/bench/chat-latency.mjs`（参数见 `--help`），回归测试是 `scripts/test/chat-rendering-browser.test.mjs`。
+
+- **不要让屏外消息长期跳过渲染**。`content-visibility: auto` 跳过的内容，Chromium 的无障碍树里没有，读屏用户读不到历史消息；页内查找和滚动看着都正常，不查无障碍树发现不了。
+- **相邻规则要点名**。`* + *`、`li + li`、`div + div` 这类两边都没有类名的规则，不管写在哪个组件里，浏览器都会用到页面上任何一次节点插入：往对话开头插一行，后面的消息全部重算样式。同类兄弟之间写 `:not(:first-child)`，其他情况给其中一边加类名（`scripts/test/css-sibling-rules.test.mjs`）。
+- **会变的自定义属性写在用它的元素上**。它会继承，写在 `#v-duomu` 或 `<html>` 上，每次变化都让整个对话重算样式。
+- **会话的行**（`app-thread-keep.js`）。离开会话时把行收起来，回来先放回去，再由 `drawThread` 按最新消息改掉不同的行。放回的行先沿用离开前量好的尺寸（`data-returning`），只排版看得见的，其余在空闲时自动补完，一行都不能留下。尺寸要在视图隐藏之前量。新增会影响行高的全局开关时，同步加进 `lookOf()`。数量和元素总数有上限；退出登录、任何 401、事件流断开或重连都清空。
+- **量位置时量整行**。对还没排版的行里面的元素调 `getBoundingClientRect`，浏览器会为它单独排版一次，循环里逐条量就是逐条排版。
+- **消息对象要沿用**。侧边会话的消息没有稳定 id，界面按对象发号。快照里相同的消息用 `sameMessages` 换回旧对象，否则每个快照都会整份重写。
+- **按着的时候不重画**（`app-press-hold.js`）。按下和抬手之间按钮节点被换掉，浏览器不会派发 `click`，点了没反应。按在对话上时重画先攒着，点击处理完、开始滚动或拖动、离开页面时补画，最长攒 1 秒。这期间屏幕上是旧消息、手里是新数据，所以由按钮找消息只能查 `_renderedMsgs`，不能查 `threadMsgs()`，否则会点到另一条上（`chat-press-hold-browser.test.mjs`）。
+- **这些读取会强制排版**：`selection.isCollapsed`；没有选区时 `getSelection()` 的任何属性；`visualViewport.height`；手机布局下的 `innerWidth`。重绘路径上先缓存，等对应事件再重读。
+
 ## 新界面模块也要进轻量测试
 
 `readAppFiles` 和 Go 的 `runAppJS` 只装配 `index.html` 里的 `app-*.js`。纯数据模块若使用其他文件名，真实页面能跑，轻量 harness 却会在初始化时缺依赖。新模块统一用 `app-*.js` 和 `duomuApp.register(function* ...)`，模型经 shared binding 暴露；不要为了让测试通过而跳过新模块。
