@@ -29,9 +29,9 @@ test("app-project-scope.css uses design tokens only and scopes 44px touch height
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/);
   // Desktop topic config button sits on the 32px .btn.small / --input-h baseline.
   assert.match(css, /\.pt-row-cfg\s*\{[^}]*height:\s*(?:32px|var\(--input-h\));/);
-  // Every 44px declaration must live inside @media (max-width: 760px) or @media (pointer: coarse).
+  // Every 44px declaration must live inside @media (max-width: 599.98px) or @media (pointer: coarse).
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  const firstMediaIdx = stripped.indexOf("@media (max-width: 760px)");
+  const firstMediaIdx = stripped.indexOf("@media (max-width: 599.98px)");
   assert.ok(firstMediaIdx > 0);
   const desktopSection = stripped.slice(0, firstMediaIdx);
   assert.doesNotMatch(desktopSection, /\b44px\b/);

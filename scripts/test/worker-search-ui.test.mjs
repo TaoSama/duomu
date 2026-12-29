@@ -49,6 +49,9 @@ test("worker recovery is visible and chat search opens live and historical tasks
             return route.fulfill({ status: 404 });
           }
         });
+        if (mobile) await context.addInitScript(() => {
+          if (window === window.top && location.origin !== "null") localStorage.setItem("duomu.crewStrip.mobile", "true");
+        });
         page = await context.newPage();
         errors = [];
         page.on("pageerror", (err) => errors.push(err.message));

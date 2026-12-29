@@ -235,6 +235,59 @@
     // Summaries
     s = s.replace(/^(.+?)\s*资源危险（已暂停新派活）$/, "$1 resource critical (new dispatches paused)");
     s = s.replace(/^(.+?)\s*离线（有正在运行的任务）$/, "$1 offline (running tasks)");
+    s = s.replace(/^Duomu 连着\s*(\d+)\s*次没能启动，还在自动重试$/, "Duomu failed to start $1 times in a row, retrying");
+    s = s.replace(/^Duomu 启动失败，请检查运行它的电脑和 Agent。$/, "Duomu failed to start—check its computer and agent.");
+    s = s.replace(/^Duomu 再次卡住，可以查看终端或点「换 Agent 重试」。$/, "Duomu stalled again. Check the terminal or click Switch Agent & retry.");
+    s = s.replace(/^Duomu 启动失败$/, "Duomu failed to start");
+    s = s.replace(/^Duomu 起不来$/, "Duomu cannot start");
+    s = s.replace(/^Duomu 所在的电脑\s+(.+?)\s+一直没连上 hub，Duomu 起不来；连上后会自动启动$/, "Duomu's computer $1 is offline; it will start automatically once reconnected");
+    s = s.replace(/^(\d+)\s*条消息未送进\s+(.+?)\s+的终端（([^）]+)）$/, (_, count, target, ids) =>
+      `${count} undelivered to ${target} (${ids.replace(/、/g, ", ")})`);
+    s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（已自动重试\s*(\d+)\s*次，(#[^）]+)）(?:「([^」]*)」)?$/, (_, target, retries, id, preview) =>
+      preview ? `Couldn't deliver message to ${target}'s terminal (retried ${retries}x, ${id}) "${preview}"`
+        : `Couldn't deliver message to ${target}'s terminal (retried ${retries}x, ${id})`);
+    s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（共\s*(\d+)\s*条，已自动重试，涵盖\s*([^）]+)）$/, (_, target, count, ids) =>
+      `${count} undelivered to ${target} (retried, ${ids.replace(/、/g, ", ")})`);
+    s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（共\s*(\d+)\s*条，涵盖\s*([^）]+)）$/, (_, target, count, ids) =>
+      `${count} undelivered to ${target} (${ids.replace(/、/g, ", ")})`);
+    s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（([^）]+)）「([^」]*)」$/, `Couldn't deliver message to $1's terminal ($2) "$3"`);
+    s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（([^）]+)）$/, "Couldn't deliver message to $1's terminal ($2)");
+    s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端$/, "Couldn't deliver message to $1's terminal");
+    s = s.replace(/^无法确认新会话收到了交接清单。未结算事件已保留，可以点「换 Agent 重试」。$/, "Couldn't confirm the new session received the handoff. Pending events are kept—use Switch Agent & retry.");
+    s = s.replace(/^无法确认新会话收到了交接清单。可以换 Agent 重试。$/, "Couldn't confirm the new session received the handoff. Switch agent and retry.");
+    s = s.replace(/^请求体超限（413）。继续重试会增大请求体。请停掉旧会话，新开会话带上摘要继续。如需看图，先缩小图片体积。可点「换 Agent 重试」开启新会话。$/, "Request payload too large (413). Retrying will make it larger. Stop the old session and start a new one with a summary, or click Switch Agent & retry.");
+    s = s.replace(/^当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。$/, "Current network exit region is unsupported (often due to proxy fluctuation). Switch proxy and retry, or switch agent and retry.");
+    s = s.replace(/^Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。$/, "Agent request failed. Check sign-in, quota, and network, or switch agent and retry.");
+    s = s.replace(/^Hub 重启或写入中断后无法确认终端是否收到，请核对后再决定是否重发$/, "Hub restarted or write interrupted before delivery could be confirmed; check before resending");
+    s = s.replace(/^终端写入超时，未确认收到$/, "Terminal write timed out without confirmation");
+    s = s.replace(/^消息停在输入框里，没有提交$/, "Message remained in the input box without submitting");
+    s = s.replace(/^终端里没看到这条消息$/, "Message was not seen in the terminal");
+    s = s.replace(/^没能确认终端收到了这条消息$/, "Couldn't confirm the terminal received this message");
+    s = s.replace(/^Duomu 拒绝了问题$/, "Duomu rejected the request");
+    s = s.replace(/^未能确认 Duomu 收到了问题$/, "Couldn't confirm Duomu received the request");
+    s = s.replace(/^无法确认终端是否收到草稿请求$/, "Couldn't confirm the terminal received the draft request");
+    s = s.replace(/^重试前无法读取终端屏幕和会话日志基线，未自动重发，请核对会话$/, "Could not read terminal screen and session log baseline before retry; not auto-resent, please check the session");
+    s = s.replace(/^重试前无法读取终端状态，未自动重发，请核对会话$/, "Could not read terminal status before retry; not auto-resent, please check the session");
+    s = s.replace(/^重试前无法读取终端屏幕，未自动重发，请核对会话$/, "Could not read terminal screen before retry; not auto-resent, please check the session");
+    s = s.replace(/^等待会话对话框确认超时，未自动重发，请核对会话$/, "Timed out waiting for session dialog confirmation; not auto-resent, please check the session");
+    s = s.replace(/^输入框或待发队列已有未确认内容，未自动重发，请核对会话$/, "Unconfirmed content is already in the input box or pending queue; not auto-resent, please check the session");
+    s = s.replace(/^无法读取会话日志确认前次投递，未自动重发，请核对会话$/, "Could not read session log to confirm previous delivery; not auto-resent, please check the session");
+    s = s.replace(/^无法确认交接清单已送达$/, "Could not confirm handoff checklist delivery");
+    s = s.replace(/^飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽$/, "Feishu attachment download timed out or extension unavailable; retry window exhausted");
+    s = s.replace(/^目标电脑\s+本机\s+未响应，请检查设备连接$/, "Local machine did not respond; check device connection");
+    s = s.replace(/^目标电脑\s+(.+?)\s+未响应，请检查设备连接$/, "Target computer $1 did not respond; check device connection");
+    s = s.replace(/^目标电脑未响应，请检查设备连接$/, "Target computer did not respond; check device connection");
+    s = s.replace(/^主会话切换状态已变更$/, "Main session switch state changed");
+    s = s.replace(/^同步原会话记忆：(.+)$/, "Failed to sync previous session memory: $1");
+    s = s.replace(/^无法确认主会话的启动目录$/, "Could not determine main session launch directory");
+    s = s.replace(/^同步主会话目录：(.+)$/, "Failed to sync main session directory: $1");
+    s = s.replace(/^同步主会话启动文件：(.+)$/, "Failed to sync main session startup files: $1");
+    s = s.replace(/^无法确认新主会话的名称和窗格$/, "Could not verify new main session name and pane");
+    s = s.replace(/^新主会话的窗格已变更$/, "New main session pane changed");
+    s = s.replace(/^没能把 Duomu 的目录同步到\s+(.+?)：(.+)$/, "Failed to sync Duomu directory to $1: $2");
+    s = s.replace(/这台电脑上没装\s+([^（]+)（找不到\s+(\S+)\s+命令）/g, "$1 is not installed on this computer ($2 command not found)");
+    s = s.replace(/([^\s：:]+)\s+上没装\s+([^（]+)（找不到\s+(\S+)\s+命令）/g, "$2 is not installed on $1 ($3 command not found)");
+    s = s.replace(/。装上它，或在\s+自动化\s*→\s*设置\s*→\s*Duomu 自己\s+里换一个\s+agent/g, ". Install it, or switch agents in Automation → Settings → Duomu.");
     s = s.replace(/^小模型调用失败：(.+)$/, "Small model failed: $1");
     s = s.replace(/^小模型调用失败$/, "Small model failed");
     s = s.replace(/^节点隧道异常（小模型调用受影响）：(.+?)（(.+)）$/, "Node tunnel issue (small model affected): $1 ($2)");

@@ -144,6 +144,7 @@ async function startSSEServer(t) {
     },
     dropAllSSE(retryMs = 0) {
       for (const c of [...sseClients]) {
+        // Flush the retry directive before EOF. Destroying immediately can discard it.
         if (retryMs > 0) c.end(`retry: ${retryMs}\n\n`);
         else c.socket?.destroy();
         sseClients.delete(c);

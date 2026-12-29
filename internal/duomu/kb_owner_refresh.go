@@ -88,6 +88,9 @@ func (o *kbOwnerRuntime) refreshLocked(ctx context.Context, cfg kbOwnerConfig, a
 		}
 		o.leaseMu.Unlock()
 	}
+	if cfg.Recovery != nil {
+		view.Recovery = o.model.recovery.current.Load()
+	}
 	view.ModelOutcomeInstance, view.ModelOutcomes = o.model.snapshotOutcomes()
 	return view, nil
 }
@@ -96,6 +99,9 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 	o.configMu.Lock()
 	defer o.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := o.model.recovery.configure(ctx, cfg.Recovery); err != nil {
 		return nil, err
 	}
 	if !cfg.Settings.Enabled {
@@ -146,7 +152,11 @@ func (o *kbOwnerRuntime) queueViewLocked(lease context.Context) {
 		o.engine.applyEnabled()
 		view, err := o.readViewLocked(lease)
 		o.leaseMu.Lock()
-		if err == nil && o.leaseCtx == lease {
+		if o.leaseCtx == lease && lease.Err() == nil {
+			if err != nil {
+				// The last successful counts are no longer safe for recovery decisions.
+				view = kbOwnerView{Status: kbStatusError, Issue: "status_unavailable", Error: "无法读取知识库任务状态，请检查运行电脑上的数据库"}
+			}
 			o.view = view
 		}
 		o.viewPending = false
@@ -161,7 +171,11 @@ func (o *kbOwnerRuntime) readViewLocked(ctx context.Context) (kbOwnerView, error
 	status, lastErr, rev, _ := o.engine.snapshot()
 	settings := o.engine.currentSettings()
 	generation, err := o.engine.generationStatus(ctx, settings, status)
-	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation}, err
+	if err != nil {
+		return kbOwnerView{}, err
+	}
+	ingestion, err := o.engine.ingestionStatus(ctx)
+	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation, Ingestion: ingestion}, err
 }
 
 func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {

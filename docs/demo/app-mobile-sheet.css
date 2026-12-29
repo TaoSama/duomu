@@ -1,4 +1,4 @@
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .sheet-pulling {
     animation: none !important;
     transition: none !important;

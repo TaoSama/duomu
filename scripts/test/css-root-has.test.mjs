@@ -104,6 +104,49 @@ test("root-level :has() selectors equal the closed baseline set", () => {
   );
 });
 
+// Chrome keeps one invalidation set for every :has() in the page. A selector
+// that reaches from a :has() anchor to a target without any class, id,
+// attribute or tag puts "everything" into that set, and then any :has() change
+// on a large container restyles all of its descendants.
+function lastCompound(selector) {
+  let depth = 0, from = 0;
+  for (let i = 0; i < selector.length; i++) {
+    if ("([".includes(selector[i])) depth += 1;
+    else if (")]".includes(selector[i])) depth -= 1;
+    else if (depth === 0 && " >+~".includes(selector[i])) from = i + 1;
+  }
+  return { anchor: selector.slice(0, from), target: selector.slice(from) };
+}
+
+function dropNegations(compound) {
+  let out = "", depth = 0;
+  for (let i = 0; i < compound.length; i++) {
+    if (depth === 0 && /^:(?:not|has|nth-[a-z-]+)\(/.test(compound.slice(i))) {
+      i = compound.indexOf("(", i);
+      depth = 1;
+    } else if (depth > 0) {
+      if (compound[i] === "(") depth += 1;
+      else if (compound[i] === ")") depth -= 1;
+    } else out += compound[i];
+  }
+  return out;
+}
+
+test(":has() rules name their target so one of them cannot restyle the whole page", () => {
+  const wide = [];
+  for (const name of cssFiles()) {
+    const css = readFileSync(new URL(name, webDir), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
+    for (const m of css.matchAll(/[^{};]+\{/g)) {
+      for (const selector of splitSelectorList(m[0].slice(0, -1))) {
+        const { anchor, target } = lastCompound(selector);
+        if (!anchor.includes(":has(")) continue;
+        if (!/[.#[]|^[a-z]|\((?:[a-z])/i.test(dropNegations(target))) wide.push(`${name}: ${selector}`);
+      }
+    }
+  }
+  assert.deepEqual(wide, []);
+});
+
 test("quote-note focus hides the header through the sibling-scoped selector", () => {
   const css = normalizeSelector(readFileSync(new URL("../../web/app-chat-quotes.css", import.meta.url), "utf8"));
   assert.ok(

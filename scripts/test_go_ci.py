@@ -127,6 +127,75 @@ class BrowserGateTests(unittest.TestCase):
         capture.assert_called_once_with(["diff", "-qr", str(check.ROOT / "docs" / "demo"), demo])
         self.assertFalse(Path(demo).parent.exists())
 
+    def test_browser_and_shard_env_strip_live_hub_variables(self):
+        polluted = {
+            "PATH": os.environ.get("PATH", ""),
+            "DUOMU_HUB_URL": "http://127.0.0.1:7788",
+            "DUOMU_CALLER_TOKEN": "live-token",
+            "COLLIE_HUB_URL": "http://127.0.0.1:7788",
+            "COLLIE_CALLER_TOKEN": "live-legacy-token",
+            "DUOMU_LEADER_CAPABILITY": "run1.secret",
+            "COLLIE_LEADER_CAPABILITY": "run1.secret",
+            "DUOMU_WORKER_INSTANCE_ID": "live-instance",
+            "COLLIE_WORKER_INSTANCE_ID": "live-instance",
+            "DUOMU_HOME": "/live/.duomu",
+            "COLLIE_HOME": "/live/.collie",
+            "HERDR_PANE_ID": "w1:p1",
+            "HERDR_SOCKET_PATH": "/tmp/live-herdr.sock",
+            "ZDOTDIR": "/live/zsh",
+            "CODEX_HOME": "/live/.codex",
+            "CLAUDE_CONFIG_DIR": "/live/.claude",
+            "APNS_RELAY_AUTH_TOKEN": "live-apns-token",
+            "COLLIE_TEST_PLAYWRIGHT": "/installed/playwright",
+            "GITHUB_ACTIONS": "true",
+        }
+        cleaned = shards.isolated_test_env(polluted, temp_home="/tmp/isolated-home")
+        for forbidden in (
+            "DUOMU_HUB_URL",
+            "DUOMU_CALLER_TOKEN",
+            "COLLIE_HUB_URL",
+            "COLLIE_CALLER_TOKEN",
+            "DUOMU_LEADER_CAPABILITY",
+            "COLLIE_LEADER_CAPABILITY",
+            "DUOMU_WORKER_INSTANCE_ID",
+            "COLLIE_WORKER_INSTANCE_ID",
+            "DUOMU_HOME",
+            "HERDR_PANE_ID",
+            "HERDR_SOCKET_PATH",
+            "ZDOTDIR",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "APNS_RELAY_AUTH_TOKEN",
+        ):
+            self.assertNotIn(forbidden, cleaned)
+        self.assertEqual(cleaned["COLLIE_HOME"], "/tmp/isolated-home")
+        self.assertEqual(cleaned["COLLIE_TEST_PLAYWRIGHT"], "/installed/playwright")
+        self.assertEqual(cleaned["GITHUB_ACTIONS"], "true")
+
+        with (
+            mock.patch.dict(os.environ, polluted, clear=True),
+            mock.patch.object(check, "run") as run,
+            mock.patch.object(check, "capture"),
+            mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
+        ):
+            check.run_browser_tests()
+        for call in run.call_args_list:
+            env = call.kwargs["env"]
+            self.assertNotIn("DUOMU_HUB_URL", env)
+            self.assertNotIn("DUOMU_CALLER_TOKEN", env)
+            self.assertNotIn("DUOMU_HOME", env)
+            self.assertNotIn("HERDR_PANE_ID", env)
+            self.assertNotIn("APNS_RELAY_AUTH_TOKEN", env)
+            self.assertNotEqual(env.get("COLLIE_HOME"), "/live/.collie")
+
+        with (
+            mock.patch.dict(os.environ, polluted, clear=True),
+            mock.patch.object(check, "run") as run,
+        ):
+            check.execute({"build": True, "internal_duomu": False, "go_packages": [], "frontend": False}, "build")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn(["go", "test", "-count=1", "./internal/testenv"], commands)
+
     def test_stale_demo_fails_without_starting_browser(self):
         with (
             mock.patch.object(check, "run") as run,

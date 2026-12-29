@@ -121,7 +121,7 @@ duomuApp.register(function* (shared) {
     if (restore) (0, shared.restoreSimpleScroll)(sc, restore);
     else { (0, shared.markProgrammaticScroll)(); sc.scrollTop = sc.scrollLeft = 0; }
     if (!f.cached && typeof shared.probeFileDiff === "function") {
-      (0, shared.probeFileDiff)("rv", cur, seq, { autoOpen: wantDiff });
+      (0, shared.probeFileDiff)("rv", cur, seq, { autoOpen: wantDiff, restore: wantDiff ? restore : null });
     }
   }
   // The file panel retains the conversation that opened it. Only quote cards

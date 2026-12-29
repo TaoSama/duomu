@@ -145,13 +145,20 @@ func (sp *Super) queryAllResourceAlertDismissals(ctx context.Context) (map[strin
 	return dismissed, nil
 }
 
-func (sp *Super) rememberResourceAlertDismissed(id string) {
+func (sp *Super) rememberResourceAlertDismissed(ids ...string) {
+	if len(ids) == 0 {
+		return
+	}
 	sp.resourceDismissMu.Lock()
-	next := make(map[string]bool, len(sp.resourceDismissSet)+1)
+	next := make(map[string]bool, len(sp.resourceDismissSet)+len(ids))
 	for k, v := range sp.resourceDismissSet {
 		next[k] = v
 	}
-	next[id] = true
+	for _, id := range ids {
+		if id != "" {
+			next[id] = true
+		}
+	}
 	sp.resourceDismissSet = next
 	sp.resourceDismissMu.Unlock()
 }
@@ -165,18 +172,42 @@ func (s *Server) superDismissResourceAlert(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	sp := s.sup
-	if !slices.ContainsFunc(sp.resourceAlertViews(sp.now()), func(alert resourceAlertView) bool {
+	alerts := sp.resourceAlertViews(sp.now())
+	idx := slices.IndexFunc(alerts, func(alert resourceAlertView) bool {
 		return alert.DismissID == body.ID
-	}) {
+	})
+	if idx < 0 {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 		return
 	}
-	if _, err := sp.db.ExecContext(r.Context(), `INSERT INTO resource_alert_dismissals(id) VALUES (?) ON CONFLICT(id) DO NOTHING`, body.ID); err != nil {
+	keys := []string{body.ID}
+	if matched := alerts[idx]; matched.Kind == deliveryAlertKind && matched.deliveryTarget != "" {
+		for _, tid := range matched.coveredTriggers {
+			if key := deliveryTriggerDismissKey(matched.deliveryTarget, tid); key != "" {
+				keys = append(keys, key)
+			}
+		}
+	}
+	tx, err := sp.db.BeginTx(r.Context(), nil)
+	if err != nil {
 		log.Printf("dismiss resource alert: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not dismiss alert"})
 		return
 	}
-	sp.rememberResourceAlertDismissed(body.ID)
+	defer tx.Rollback()
+	for _, key := range keys {
+		if _, err := tx.ExecContext(r.Context(), `INSERT INTO resource_alert_dismissals(id) VALUES (?) ON CONFLICT(id) DO NOTHING`, key); err != nil {
+			log.Printf("dismiss resource alert: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not dismiss alert"})
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("dismiss resource alert: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not dismiss alert"})
+		return
+	}
+	sp.rememberResourceAlertDismissed(keys...)
 	sp.resourceAlertChanged()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

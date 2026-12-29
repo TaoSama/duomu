@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 )
@@ -46,8 +47,19 @@ func (p *kbPlacement) nodeResponse(ctx context.Context, machine, method, action 
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, &nodeStatusError{Code: resp.StatusCode, msg: "知识库节点 " + action + " " + resp.Status}
+		defer resp.Body.Close()
+		status := &nodeStatusError{Code: resp.StatusCode, msg: "知识库节点 " + action + " " + resp.Status}
+		var failure struct {
+			Issue string `json:"issue"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&failure) == nil {
+			for _, issue := range kbOwnerIssues {
+				if issue.code == failure.Issue {
+					return nil, errors.Join(status, issue)
+				}
+			}
+		}
+		return nil, status
 	}
 	return resp, nil
 }

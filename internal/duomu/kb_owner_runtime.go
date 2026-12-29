@@ -22,6 +22,7 @@ var errKBOwnerOffline = errors.New("知识库所在电脑离线")
 var errKBOwnerMoving = errors.New("知识库正在迁移")
 
 type kbOwnerConfig struct {
+	Recovery             *kbRecoveryBudget   `json:"recovery,omitempty"`
 	Epoch                uint64              `json:"epoch"`
 	Settings             kbSettings          `json:"settings"`
 	Rules                kbRules             `json:"rules"`
@@ -45,8 +46,11 @@ type kbModelOutcomeEvent struct {
 const kbModelOutcomeMaxQueued = 256
 
 type kbOwnerView struct {
-	Status               string `json:"status"`
-	Error                string `json:"error,omitempty"`
+	Issue                string            `json:"issue,omitempty"`
+	Ingestion            kbIngestionStatus `json:"ingestion"`
+	Recovery             *kbRecoveryBudget `json:"recovery,omitempty"`
+	Status               string            `json:"status"`
+	Error                string            `json:"error,omitempty"`
 	leaseUntil           time.Time
 	Rev                  uint64                `json:"rev"`
 	Generation           kbGenerationStatus    `json:"generation"`
@@ -80,6 +84,7 @@ type kbOwnerRuntime struct {
 }
 
 type kbOwnerModel struct {
+	recovery *kbRecoveryMeter
 	mu       sync.RWMutex
 	provider SmallModelProvider
 	key      string
@@ -172,6 +177,13 @@ func (m *kbOwnerModel) providerWithSecret(id string) (SmallModelProvider, string
 }
 
 func (m *kbOwnerModel) callProtocol(ctx context.Context, call smallModelCall) (string, error) {
+	if budget := m.recovery.active(); budget != nil {
+		// The owner must count each upstream attempt itself.
+		if call.machine != "" {
+			return "", errKBModelUnbound
+		}
+		call.beforeSend = func() error { return m.recovery.reserve(ctx, budget.ID) }
+	}
 	if call.machine != "" && m.hub != nil {
 		return m.hub.callProtocol(ctx, call)
 	}
@@ -214,9 +226,17 @@ func (o *kbOwnerRuntime) openLocked(epoch uint64) error {
 	if err := o.checkGeneration(epoch); err != nil {
 		return err
 	}
-	db, err := openKBRuntimeDB(filepath.Join(o.livePath(), kbRuntimeDBFile))
+	path := filepath.Join(o.livePath(), kbRuntimeDBFile)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) || err == nil && info.Size() == 0 {
+		return errors.Join(errKBCatalogMissing, err)
+	}
 	if err != nil {
-		return err
+		return errors.Join(errKBCatalogOpen, err)
+	}
+	db, err := openExistingKBRuntimeDB(path)
+	if err != nil {
+		return errors.Join(errKBCatalogOpen, err)
 	}
 	if _, err := db.Exec(`UPDATE kb_jobs SET status=?, lease_until=0 WHERE status=?`, kbJobPending, kbJobRunning); err != nil {
 		return errors.Join(err, db.Close())
@@ -225,7 +245,12 @@ func (o *kbOwnerRuntime) openLocked(epoch uint64) error {
 	if err != nil {
 		return errors.Join(err, db.Close())
 	}
-	model := &kbOwnerModel{client: &smallModelHost{httpClient: &http.Client{}}}
+	meter, err := openKBRecoveryMeter(db)
+	if err != nil {
+		return errors.Join(err, db.Close())
+	}
+	e.recovery = meter
+	model := &kbOwnerModel{recovery: meter, client: &smallModelHost{httpClient: &http.Client{}}}
 	e.leaseValid = func() bool {
 		expiry := o.expiry.Load()
 		return expiry != nil && time.Now().Before(*expiry)
@@ -408,6 +433,10 @@ func kbRuntimeError(w http.ResponseWriter, err error) {
 		return
 	}
 	code := http.StatusServiceUnavailable
+	if issue, message := kbOwnerProblem(err); issue != "" {
+		writeJSON(w, code, map[string]string{"error": message, "issue": issue})
+		return
+	}
 	if !errors.Is(err, errKBOwnerMoving) && !errors.Is(err, errKBOwnerOffline) && !errors.Is(err, errKBOwnerGeneration) {
 		log.Printf("knowledge-base runtime: %v", err)
 		writeJSON(w, code, map[string]string{"error": "知识库暂不可用，请重试"})

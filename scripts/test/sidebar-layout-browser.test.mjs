@@ -1,7 +1,7 @@
 // Browser regression for the sidebar's layout on the demo at 1440 and 390:
 // group titles, folds and touch sizes line up the same in every view, a
 // leader's parent row keeps the usual right edge, 置顶 reads as one block,
-// select-all picks only what shows, and the phone filter strips say they slide.
+// select-all picks only what shows, and the phone filters fit on separate rows.
 // Opt-in: set COLLIE_TEST_CHROMIUM.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -192,9 +192,9 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
       assert.equal(m.hasPinFlag, true, `${tag}: a pinned project shows its inline pin indicator`);
       assert.equal(m.hasPlainFlag, false, `${tag}: an unpinned project has no inline pin indicator`);
       assert.notEqual(m.pinFlagColor, m.iconColor, `${tag}: the inline pin indicator reads apart from action icons`);
-      assert.equal(m.filterRight, m.projRight, `${tag}: the filter row ends where the group heads do`);
+      assert.equal(m.filterRight, m.projRight, `${tag}: the filter row keeps its right inset`);
       assert.equal(m.searchRight, m.projRight, `${tag}: so does the search row`);
-      assert.deepEqual(m.order, ["add", "more"], `${tag}: [+] sits left of [···] on both desktop and mobile`);
+      assert.deepEqual(m.order, mobile ? ["more"] : ["add", "more"], `${tag}: only desktop shows inline create`);
       assert.equal(m.machineWeight, "500", `${tag}: the project's computer tag is medium weight`);
       assert.equal(m.vmWeight, "400", `${tag}: an unpicked computer in the filter stays regular`);
 
@@ -366,35 +366,27 @@ test("select-all picks only the rows on screen", { skip: !executablePath }, asyn
   }
 });
 
-test("on a phone the filter strips fade at whichever edge hides more; the desktop keeps its one fade", { skip: !executablePath }, async () => {
+test("phone filters use separate rows without clipping while desktop keeps its one fade", { skip: !executablePath }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
     for (const size of SIZES) {
       const [width, , mobile] = size;
       const { context, page } = await openDemo(browser, size);
-      const state = () => page.evaluate(() => {
-        const s = document.querySelector("#side-view");
-        return { left: s.classList.contains("more-left"), right: s.classList.contains("more-right"),
-          before: getComputedStyle(s, "::before").opacity, beforeContent: getComputedStyle(s, "::before").content,
-          after: getComputedStyle(s, "::after").opacity, width: getComputedStyle(s, "::after").width, overflow: s.scrollWidth > s.clientWidth };
+      const state = await page.evaluate(() => {
+        const views = document.querySelector("#side-view");
+        const chips = document.querySelector(".side-filter-row .side-chips");
+        return {
+          beforeContent: getComputedStyle(views, "::before").content,
+          separate: views.getBoundingClientRect().bottom <= chips.getBoundingClientRect().top,
+          fits: [views, chips].every((el) => el.scrollWidth <= el.clientWidth),
+        };
       });
-      const start = await state();
-      if (!mobile) {
-        assert.equal(start.beforeContent, "none", `${width}: no left fade on the desktop`);
-        await context.close();
-        continue;
+      assert.equal(state.beforeContent, "none", `${width}: no left fade`);
+      if (mobile) {
+        assert.ok(state.separate, "phone filters occupy separate rows");
+        assert.ok(state.fits, "phone filters fit horizontally");
       }
-      assert.equal(start.overflow, true, `${width}: the demo's computer strip overflows`);
-      assert.deepEqual([start.left, start.right, start.before, start.after, start.width], [false, true, "0", "1", "28px"], `${width}: at the start only the right edge fades`);
-      await page.evaluate(() => { const s = document.querySelector("#side-view"); s.scrollLeft = (s.scrollWidth - s.clientWidth) / 2; });
-      await page.waitForTimeout(250);
-      const mid = await state();
-      assert.deepEqual([mid.left, mid.right, mid.before, mid.after], [true, true, "1", "1"], `${width}: slid partway, both edges fade`);
-      await page.evaluate(() => { const s = document.querySelector("#side-view"); s.scrollLeft = s.scrollWidth; });
-      await page.waitForTimeout(250);
-      const end = await state();
-      assert.deepEqual([end.left, end.right, end.before, end.after], [true, false, "1", "0"], `${width}: at the end only the left edge fades`);
       await context.close();
     }
   } finally {

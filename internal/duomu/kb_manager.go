@@ -14,8 +14,9 @@ import (
 // It is always constructed (so the settings endpoint has somewhere to write)
 // but its schema, file tree and worker only exist while enabled.
 type kbEngine struct {
-	db    *sql.DB
-	store *kbStore
+	db       *sql.DB
+	store    *kbStore
+	recovery *kbRecoveryMeter
 
 	models          func() *smallModelHost
 	modelAvailable  func(kbSettings) bool
@@ -363,15 +364,21 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 				continue
 			}
 			now := e.clock()
-			if !now.Before(nextMaintenance) {
-				next, err := e.maintainIfDue(ctx, now)
-				if err != nil && ctx.Err() == nil {
-					log.Printf("knowledge-base: maintenance: %v", err)
+			// During controlled recovery, only drain the approved input. Wait
+			// for explicit release before scanning other sources or scheduling
+			// unrelated background model work.
+			recovering := e.recovery.active() != nil
+			if !recovering {
+				if !now.Before(nextMaintenance) {
+					next, err := e.maintainIfDue(ctx, now)
+					if err != nil && ctx.Err() == nil {
+						log.Printf("knowledge-base: maintenance: %v", err)
+					}
+					nextMaintenance = next
 				}
-				nextMaintenance = next
-			}
-			if err := e.ingest.drainWorkbenchDocs(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("knowledge-base: workbench doc scan: %v", err)
+				if err := e.ingest.drainWorkbenchDocs(ctx); err != nil && ctx.Err() == nil {
+					log.Printf("knowledge-base: workbench doc scan: %v", err)
+				}
 			}
 			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: ingest drain: %v", err)
@@ -380,11 +387,13 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 				if err := e.ingest.scheduleGeneration(); err != nil && ctx.Err() == nil {
 					log.Printf("knowledge-base: schedule generation: %v", err)
 				}
-				if _, err := e.dedupeProjectsIfDue(ctx, now); err != nil && ctx.Err() == nil {
-					log.Printf("knowledge-base: project dedupe: %v", err)
-				}
-				if _, err := e.tagDueItemsIfDue(ctx, now); err != nil && ctx.Err() == nil {
-					log.Printf("knowledge-base: item tagging: %v", err)
+				if !recovering {
+					if _, err := e.dedupeProjectsIfDue(ctx, now); err != nil && ctx.Err() == nil {
+						log.Printf("knowledge-base: project dedupe: %v", err)
+					}
+					if _, err := e.tagDueItemsIfDue(ctx, now); err != nil && ctx.Err() == nil {
+						log.Printf("knowledge-base: item tagging: %v", err)
+					}
 				}
 			}
 			if err := e.ingest.runDueJobs(ctx, 10); err != nil && ctx.Err() == nil {
@@ -405,7 +414,7 @@ func (e *kbEngine) runItemTitleResolver(ctx context.Context, wg *sync.WaitGroup,
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !e.canRun() {
+			if !e.canRun() || e.recovery.active() != nil {
 				continue
 			}
 			batchCtx, cancel := context.WithTimeout(ctx, kbItemsTitleResolveBatchTimeout)

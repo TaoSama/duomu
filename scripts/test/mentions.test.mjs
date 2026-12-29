@@ -275,7 +275,7 @@ test("mirror CSS guards both decoration and sigil colors above the shared link r
   const css = readFileSync(new URL("../../web/app-mentions.css", import.meta.url), "utf8");
   assert.match(css, /\.composer-link-preview \.c-pill\s*\{[^}]*text-decoration:\s*none/s);
   assert.match(css, /\.composer-link-preview \.c-pill \.c-sigil-ch\s*\{[^}]*color:\s*transparent/s);
-  const mobile = css.slice(css.indexOf("@media (max-width: 760px)"));
-  assert.ok(!css.slice(0, css.indexOf("@media (max-width: 760px)")).includes("44px"));
+  const mobile = css.slice(css.indexOf("@media (max-width: 599.98px)"));
+  assert.ok(!css.slice(0, css.indexOf("@media (max-width: 599.98px)")).includes("44px"));
   assert.ok(mobile.includes("44px"));
 });

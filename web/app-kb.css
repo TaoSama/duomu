@@ -390,7 +390,9 @@ a.kb-src-row:hover { background: var(--bg-2); }
 }
 .kb-override-item + .kb-override-item { margin-top: 8px; }
 .auto-body:has(.kb-set-actions) { padding-bottom: 0; }
-.auto-body:has(.kb-set-actions) > :last-child { margin-bottom: max(40px, env(safe-area-inset-bottom)); }
+/* Not "> :last-child": Chrome merges the invalidation of every :has() rule, so a
+   target without a class or tag makes each :has() flip on <body> restyle the page. */
+.auto-body:has(.kb-set-actions)::after { content: ""; display: block; margin-top: max(40px, env(safe-area-inset-bottom)); }
 .kb-set-actions {
   position: sticky; bottom: 0; z-index: 4;
   display: flex; align-items: center; justify-content: space-between; gap: 10px;

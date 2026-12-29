@@ -68,7 +68,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
   assert.equal(result.pending.get("snoozed").review.state, "snoozed");
 });
 
-test("Today keeps routine timers on the timeline and surfaces failures and decisions", () => {
+test("Today keeps routine timers on the timeline and surfaces active unified alerts and decisions", () => {
   const wb = loadWorkbench(["text", "today-data", "today-status"]);
   wb.duomuWorkbenchShell = { inboxPath: "#/auto/inbox", messagesPath: "#/wb/_/messages" };
   const now = new Date(2026, 10, 30, 12);
@@ -76,7 +76,35 @@ test("Today keeps routine timers on the timeline and surfaces failures and decis
   const state = {
     workers: [],
     pending: [{ id: "e8", summary: "定时结果待确认", at }],
-    entries: [{ id: "e9", role: "event", tone: "error", text: "定时执行出错", at }],
+    entries: [
+      { id: "e9", role: "event", tone: "error", text: "定时执行出错", at },
+      { id: "e10", role: "event", tone: "error", text: "Duomu 连着 3 次没能启动，还在自动重试", at },
+    ],
+    resource_alerts: [
+      {
+        id: "delivery:collie",
+        machine_id: "hub",
+        machine: "hub",
+        kind: "delivery_fail",
+        severity: "danger",
+        summary: "定时执行出错",
+        reason: "终端写入超时",
+        since: at,
+        dismiss_id: "dismiss-e9",
+        entry_id: "e9",
+      },
+      {
+        id: "router:launch",
+        machine_id: "hub",
+        machine: "hub",
+        kind: "router_launch_fail",
+        severity: "danger",
+        summary: "已关闭的历史告警",
+        since: at,
+        dismiss_id: "dismiss-old",
+        dismissed: true,
+      },
+    ],
   };
   const timers = [
     { enabled: true, next_run: at, text: "正常预定时" },
@@ -93,6 +121,10 @@ test("Today keeps routine timers on the timeline and surfaces failures and decis
   assert.match(html, /定时结果待确认/);
   assert.match(html, /#\/collie\?entry=e9/);
   assert.match(html, /定时执行出错/);
+  assert.match(html, /data-resource-dismiss="dismiss-e9"/);
+  assert.match(html, /data-ta-snooze-open="delivery:collie"/);
+  assert.doesNotMatch(html, /Duomu 连着 3 次没能启动/, "historical recovered error entry must not appear as active alert");
+  assert.doesNotMatch(html, /已关闭的历史告警/, "dismissed unified alert must stay hidden");
 });
 
 function loadWorkbenchActivity(globals) {

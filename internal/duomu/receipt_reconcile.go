@@ -147,8 +147,11 @@ func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now ti
 		log.Printf("look up delivery reference %s: %v", id, err)
 		return false
 	}
-	if t == nil || !tracksDelivery(t, target) {
+	if t == nil {
 		return false
+	}
+	if !tracksDelivery(t, target) {
+		return sp.confirmReferencedFailureLocked(t, target, pane, now)
 	}
 	if !sp.currentReceiptLocked(t) {
 		// The entry's current trigger is a newer attempt, so this referenced
@@ -185,6 +188,47 @@ func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now ti
 		return false
 	}
 	sp.confirmReceiptFromPaneLocked(t, pane, now)
+	return true
+}
+
+func (sp *Super) confirmReferencedFailureLocked(t *Trigger, target, pane string, now time.Time) bool {
+	df, ok := t.DeliveryFailures[target]
+	if !ok || df.Confirmed != nil {
+		return false
+	}
+	intent := sp.routerFallback.Intent
+	if target == routerName && intent != nil && intent.NewPane != pane {
+		return false
+	}
+	if (target != routerName || intent != nil) && df.PaneID != "" && df.PaneID != pane {
+		return false
+	}
+	return sp.confirmDeliveryFailureLocked(t, target, now)
+}
+
+func (sp *Super) confirmDeliveryFailureLocked(t *Trigger, target string, now time.Time) bool {
+	if t == nil {
+		return false
+	}
+	df, ok := t.DeliveryFailures[target]
+	if !ok || df.Confirmed != nil {
+		return false
+	}
+	at := now.UTC()
+	if !sp.updateDeliveryLocked([]*Trigger{t}, nil, func(next *Trigger) {
+		cur, exists := next.DeliveryFailures[target]
+		if !exists {
+			return
+		}
+		cur.Confirmed = &at
+		next.DeliveryFailures[target] = cur
+		if len(next.Targets) == 0 && !next.hasUnconfirmedDeliveryFailure() {
+			next.Status = "delivered"
+		}
+	}) {
+		return false
+	}
+	sp.changed()
 	return true
 }
 

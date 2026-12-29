@@ -296,7 +296,7 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
     { width: 1440, height: 900, mobile: false, lang: "en", theme: "dark" },
   ]) {
     const page = await open(t, vp, "?ha=update&clean#/devices/connect");
-    if (vp.width <= 760) await page.locator("#v-devices .back").click();
+    if (vp.width < 720) await page.locator("#v-devices .back").click();
     await page.locator("#nav-devices").click();
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
     const audit = await page.evaluate(({ lang }) => {

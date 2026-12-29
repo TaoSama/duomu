@@ -71,6 +71,34 @@ test("English localization strips Chinese from real alert templates and all Go f
           summary: "Router 会话 abcd1234 提示词缓存命中率 12%，连续 20 次低于 80%",
           reason: "hub；建议手动检查网关或账号",
         }),
+        alert({
+          id: "router:problem",
+          kind: "router_problem",
+          severity: "danger",
+          summary: "Duomu 再次卡住，可以查看终端或点「换 Agent 重试」。",
+          reason: "",
+        }),
+        alert({
+          id: "delivery:wk-1",
+          kind: "delivery_fail",
+          severity: "danger",
+          summary: "没能把消息送进 wk-1 的终端（已自动重试 2 次，#t91100）「check build」",
+          reason: "消息停在输入框里，没有提交",
+        }),
+        alert({
+          id: "delivery:wk-2",
+          kind: "delivery_fail",
+          severity: "danger",
+          summary: "2 条消息未送进 wk-2 的终端（#t91101、#t91102）",
+          reason: "飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽",
+        }),
+        alert({
+          id: "router:launch",
+          kind: "router_launch_fail",
+          severity: "danger",
+          summary: "Duomu 起不来",
+          reason: "mac 上没装 Codex（找不到 codex 命令）。装上它，或在 自动化 → 设置 → Duomu 自己 里换一个 agent",
+        }),
       ],
       router: {
         fallback: {
@@ -85,6 +113,7 @@ test("English localization strips Chinese from real alert templates and all Go f
     });
     h.exported.renderResourceAlerts();
     assert.doesNotMatch(h.bar.innerHTML, /[\u4e00-\u9fff]/, `English HTML leaked Chinese for hint "${resetHint}": ${h.bar.innerHTML}`);
+    assert.match(h.bar.innerHTML, /2 undelivered to wk-2 \(#t91101, #t91102\)/);
     assert.match(h.bar.innerHTML, /Upstream HTTP 429/);
     assert.match(h.bar.innerHTML, /Primary reset hint:/);
   }

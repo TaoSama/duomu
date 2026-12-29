@@ -72,12 +72,14 @@
 @keyframes sh-ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 55%, transparent); } 100% { box-shadow: 0 0 0 6px transparent; } }
 @keyframes sh-up { from { transform: translateY(24px); opacity: .4; } }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .sheet.share-sheet { height: calc(var(--vh) * .9); animation: sh-up .26s cubic-bezier(.32, .72, 0, 1); }
   .sh-grab { display: block; width: 36px; height: 4px; border-radius: 999px; background: var(--line-2); margin: 8px auto 0; flex: none; }
   .sh-head { padding-top: 8px; }
   .sh-items { padding-inline: 16px; }
   .sh-it { width: 196px; }
+}
+@media (max-width: 599.98px), (pointer: coarse) {
   .sh-it button::after { content: ""; position: absolute; top: 0; right: 0; width: 44px; height: 44px; }
   .sh-go { height: 44px; padding: 0 18px; }
 }
