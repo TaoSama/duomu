@@ -674,7 +674,7 @@ duomuApp.register(function* (shared) {
     sheetReturnFocus = resolvePersistentReturnFocus(openerEl || document.activeElement);
     sheetFallbackCwd = typeof opts?.cwd === "string" ? opts.cwd : "";
     // Close any open dropdown menus so focus & Escape are clean.
-    (0, shared.$$)(".menu").forEach((m) => { m.hidden = true; });
+    shared.closeMenus?.();
     shared.closeProjMore?.(false);
     shared.closeCtx?.(false);
     if (scopeKey) {
@@ -885,7 +885,7 @@ duomuApp.register(function* (shared) {
         sheetReturnFocus = null;
         sheetDialog.close();
       }
-      (0, shared.$$)(".menu").forEach((m) => { m.hidden = true; });
+      shared.closeMenus?.();
       if (fromKey) selectedKey = fromKey;
       const go = () => {
         if (location.hash === "#/settings/scopes") shared.route?.();

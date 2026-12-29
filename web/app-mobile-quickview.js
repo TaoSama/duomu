@@ -226,6 +226,8 @@ duomuApp.register(function* (shared) {
     (0, shared.replaceQuickviewTarget)(hash);
     (0, shared.route)();
     (0, shared.restoreQuickviewReturn)();
+    // Search took the drawer's own step, so Back returns to where the drawer was opened.
+    if (openSearch) history.replaceState({ ...history.state, quickSearch: shared.navCur }, "");
     if (openSearch) requestAnimationFrame(() => {
       const panel = (0, shared.$)("#super-search");
       if (panel && !panel.open) (0, shared.$)("#super-search-btn")?.click();

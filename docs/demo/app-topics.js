@@ -268,6 +268,7 @@ duomuApp.register(function* (shared) {
   function renderBar({ reveal = false, prevFilter = filter, skipFocus = false } = {}) {
     if (!bar) return;
     bar.hidden = topics.size === 0;
+    shared.syncBackLayer?.(bar, barOpen && !bar.hidden, () => closeBar());
     bar.classList.toggle("has-filter", !!filter);
     const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0, formatTime: shared.sepTime }, esc);
     if (bar._html === html) {

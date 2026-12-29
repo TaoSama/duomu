@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openHandoverPicker() { return openHandoverPicker; },
+    get closeMenus() { return closeMenus; },
   };
 
   // ───────────────────────────── menus
@@ -13,6 +14,7 @@ duomuApp.register(function* (shared) {
     if (open) (0, shared.trackOverlay)(menu, () => setMenu(menu, true), () => setMenu(menu, false));
     else (0, shared.untrackOverlay)(menu);
   }
+  const closeMenus = () => (0, shared.$$)(".menu").forEach((menu) => setMenu(menu, false));
   // Give focus back to the opener before the item runs, so a dialog it opens returns there on close.
   document.addEventListener("click", (e) => {
     const menu = e.target?.closest?.(".menu button, .menu a")?.closest(".menu[id]");

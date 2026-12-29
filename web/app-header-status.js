@@ -73,6 +73,7 @@ duomuApp.register(function* (shared) {
     hdrStatus.openId = hdrStatus.pinnedId = hdrStatus.model = "";
     hdrStatus.loading = hdrStatus.hydrated = false;
     hdrStatus.at = 0;
+    shared.syncBackLayer?.(hdrStatus, false);
     renderHeaderStatus();
   }
   function resetHeaderStatus() {
@@ -147,6 +148,7 @@ duomuApp.register(function* (shared) {
     }
     hdrStatus.openId = id;
     hdrStatus.pinnedId = pin || mobile ? id : "";
+    if (!mobile) shared.syncBackLayer?.(hdrStatus, true, () => closeHeaderStatus());
     renderHeaderStatus();
     if (mobile) {
       const panel = (0, shared.$)(`.view:not([hidden]) .hs-wrap[data-hs-id="${CSS.escape(id)}"] > .hs-panel`);
@@ -170,6 +172,7 @@ duomuApp.register(function* (shared) {
     hdrStatus.pendingFocusId = "";
     hdrStatus.openId = "";
     hdrStatus.pinnedId = "";
+    shared.syncBackLayer?.(hdrStatus, false);
     renderHeaderStatus();
     if (focusId) {
       const btn = (0, shared.$)(`.view:not([hidden]) [data-hs-toggle="${CSS.escape(focusId)}"]`);

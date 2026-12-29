@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get trackOverlay() { return trackOverlay; },
     get untrackOverlay() { return untrackOverlay; },
+    get syncBackLayer() { return syncBackLayer; },
     get closeRouteOverlays() { return closeRouteOverlays; },
     get restoreRouteOverlays() { return restoreRouteOverlays; },
     get overlayHistory() { return overlayHistory; },
@@ -13,6 +14,7 @@ duomuApp.register(function* (shared) {
   // History carries only IDs. Keep DOM nodes and callbacks in this page.
   const layers = new Map();
   const active = [];
+  const BACK_TIMEOUT_MS = 1000;
   let serial = 0, pendingBack;
   const overlayHistory = () => active.map((layer) => layer.id);
   const ownsEntry = ({ layer: { step, id }, hash }) => location.hash === hash &&
@@ -21,7 +23,27 @@ duomuApp.register(function* (shared) {
     for (const [id, layer] of layers) if (layer.step > shared.navCur && !active.includes(layer)) layers.delete(id);
   };
 
+  // history.back() lands later. Until it does, a new layer would be pushed onto
+  // the entry being left, so changes wait and run in order once it has.
+  const waiting = [];
+  let returning = 0;
+  function stepBack() {
+    if (typeof addEventListener === "function") returning = setTimeout(settle, BACK_TIMEOUT_MS);
+    history.back();
+  }
+  function settle() {
+    if (returning) clearTimeout(returning);
+    returning = 0;
+    for (const change of waiting.splice(0)) change();
+  }
+  if (typeof addEventListener === "function") addEventListener("popstate", () => {
+    if (!returning) return;
+    clearTimeout(returning);
+    returning = setTimeout(settle, 0);
+  });
+
   function trackOverlay(key, show, hide) {
+    if (returning) { waiting.push(() => trackOverlay(key, show, hide)); return; }
     if (active.some((layer) => layer.key === key)) return;
     const replace = pendingBack && ownsEntry(pendingBack);
     forgetForward();
@@ -42,6 +64,11 @@ duomuApp.register(function* (shared) {
   }
 
   function untrackOverlay(key) {
+    // One step at a time: the layer below goes once this one's entry is gone.
+    if (returning || (pendingBack && pendingBack.layer.key !== key && ownsEntry(pendingBack))) {
+      waiting.push(() => untrackOverlay(key));
+      return;
+    }
     const index = active.findIndex((layer) => layer.key === key);
     if (index < 0) return;
     const [layer] = active.splice(index, 1);
@@ -56,9 +83,9 @@ duomuApp.register(function* (shared) {
     const pending = pendingBack = { layer, hash: location.hash };
     setTimeout(() => {
       if (pendingBack !== pending) return;
-      if (!ownsEntry(pending)) { cancelOverlayBack(); return; }
+      if (!ownsEntry(pending)) { cancelOverlayBack(); settle(); return; }
       pendingBack = null;
-      history.back();
+      stepBack();
     }, 0);
   }
 
@@ -115,19 +142,91 @@ duomuApp.register(function* (shared) {
     return true;
   }
 
+  // Back is how a phone or an unfolded tablet closes things. With a mouse, layers keep their own controls.
+  const backCloses = () => !!(shared.narrow?.() || shared.touchMQ?.matches);
+  function syncBackLayer(key, open, hide) {
+    if (open && backCloses()) trackOverlay(key, null, hide);
+    else untrackOverlay(key);
+  }
+
   const repeatableDialogs = ["router-picker", "launch", "receipt-dialog", "github-settings"];
   const oneShotDialogs = ["ask", "task-reminder", "imgedit", "cam"];
+  // These dialogs already follow a history step or a route of their own.
+  const routedDialogs = "#quickview-dialog, #share-sheet, .lark-inbox-menu:not(.im-forward-dialog)";
+  const routed = (dialog) => {
+    if (dialog.id === "task-delivery") return !!history.state?.delivery || duomuTaskDelivery.deliveryLink.test(location.hash);
+    if (dialog.id === "super-search") return history.state?.quickSearch === shared.navCur;
+    return dialog.matches(routedDialogs);
+  };
+  const namedDialog = (dialog) => repeatableDialogs.includes(dialog.id) || oneShotDialogs.includes(dialog.id);
+  const steppedDialogs = new Set();
+
+  function stepsBack(dialog) {
+    if (!dialog.open || !dialog.isConnected) return false;
+    if (namedDialog(dialog)) return true;
+    return backCloses() && dialog.matches(":modal") && !routed(dialog);
+  }
+  function trackDialog(dialog) {
+    trackOverlay(dialog, repeatableDialogs.includes(dialog.id) ? () => dialog.showModal() : null, () => backDialog(dialog));
+  }
+
+  // What was typed or switched in each open dialog. These keep it when closed, or ask on their own.
+  const keepsEdits = "#ask, #feedback-dialog, .aside-sheet, .global-search, .wb-command-palette, .mt-sheet";
+  const edits = new WeakMap();
+  function noteEdit(event) {
+    const dialog = event.target.closest?.("dialog[open]");
+    if (!steppedDialogs.has(dialog) || dialog.matches(keepsEdits) || event.target.type === "search") return;
+    if (!edits.has(dialog)) edits.set(dialog, new Set());
+    edits.get(dialog).add(event.target);
+  }
+  function hasEdits(dialog) {
+    return [...(edits.get(dialog) || [])].some((field) => {
+      if (!field.isConnected) return false;
+      if (field.matches("input:not([type=checkbox], [type=radio]), textarea")) return field.value !== field.defaultValue;
+      return true;
+    });
+  }
+  const closeDialog = (dialog) => namedDialog(dialog) ? dialog.close() : (0, shared.dismissDialog)(dialog);
+  // Back closes like Escape, and on touch asks before dropping something typed.
+  // A guard may keep the dialog open, or only step back inside it; it then
+  // needs a new entry, below any question it raised.
+  function backDialog(dialog) {
+    queueMicrotask(() => { if (stepsBack(dialog)) trackDialog(dialog); });
+    if (!backCloses() || !hasEdits(dialog)) { closeDialog(dialog); return; }
+    void shared.ask({
+      title: DuomuI18n.t("mt.discardTitle"), ok: DuomuI18n.t("mt.discardOk"), warn: true,
+    }).then((ok) => { if (ok) closeDialog(dialog); });
+  }
+
   // The native close event is asynchronous. Observe state changes together so
   // a dialog replaced by another can reuse the current entry.
   const dialogs = new MutationObserver((records) => {
-    for (const dialog of new Set(records.map((record) => record.target))) {
-      if (dialog.open) {
-        trackOverlay(dialog, repeatableDialogs.includes(dialog.id) ? () => dialog.showModal() : null, () => dialog.close());
-      } else untrackOverlay(dialog);
+    const changed = new Set(records.filter((record) => record.type === "attributes" && record.target.localName === "dialog")
+      .map((record) => record.target));
+    for (const dialog of steppedDialogs) {
+      if (stepsBack(dialog)) continue;
+      steppedDialogs.delete(dialog);
+      edits.delete(dialog);
+      untrackOverlay(dialog);
     }
+    for (const dialog of changed) {
+      if (!stepsBack(dialog)) continue;
+      steppedDialogs.add(dialog);
+      trackDialog(dialog);
+    }
+    observeDialogs();
   });
-  for (const id of [...repeatableDialogs, ...oneShotDialogs]) {
-    const dialog = (0, shared.$)("#" + id);
-    if (dialog) dialogs.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+  // A redraw can drop an open dialog without closing it. Watch for that only
+  // while one is open: the page changes too often to watch all the time.
+  let watchingRemoval = null;
+  function observeDialogs() {
+    const childList = steppedDialogs.size > 0;
+    if (childList === watchingRemoval) return;
+    watchingRemoval = childList;
+    dialogs.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open"], childList });
+  }
+  if (typeof document !== "undefined") {
+    observeDialogs();
+    for (const type of ["input", "change"]) document.addEventListener(type, noteEdit, true);
   }
 });

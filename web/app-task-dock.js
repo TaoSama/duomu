@@ -77,6 +77,7 @@ duomuApp.register(function* (shared) {
     const frame = view.getBoundingClientRect();
     available = availableWidth(frame);
     pinned = preferredPinned && open && available >= MIN_WIDTH;
+    shared.syncTaskPopover?.();
     if (!pinned) collapsed = false;
     if (!pinned && drag && handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id);
     width = Math.min(preferredWidth, Math.max(MIN_WIDTH, available));

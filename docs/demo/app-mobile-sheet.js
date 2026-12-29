@@ -1,6 +1,6 @@
 duomuApp.register(function* (shared) {
   "use strict";
-  yield;
+  yield { get dismissDialog() { return dismissDialog; } };
 
   const SLOP = 8;
   const MAX_PULL = 120;

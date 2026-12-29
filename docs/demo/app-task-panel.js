@@ -15,6 +15,7 @@ duomuApp.register(function* (shared) {
     get tasksVersionChanged() { return tasksVersionChanged; },
     get resetTaskPanel() { return resetTaskPanel; },
     get toggleTaskPanel() { return toggleTaskPanel; },
+    get syncTaskPopover() { return syncTaskPopover; },
     get activeTaskRows() { return activeTaskRows; },
     get taskStateLabel() { return taskStateLabel; },
     get loadTasks() { return loadTasks; },
@@ -686,6 +687,11 @@ duomuApp.register(function* (shared) {
     } else if (typeof window !== "undefined") {
       window.duomuTime?.syncTimers?.();
     }
+  }
+  // One column keeps its own task step; pinned, the panel is part of the page.
+  function syncTaskPopover() {
+    const over = !taskPanel.hidden && shared.view === "collie" && !shared.narrow?.() && !shared.taskDock.pinned;
+    shared.syncBackLayer?.(taskPanel, over, () => toggleTaskPanel(false));
   }
   function openTaskPanel() {
     toggleTaskPanel(true);

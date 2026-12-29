@@ -1043,7 +1043,7 @@ duomuApp.register(function* (shared) {
         const cur = new Set(B.parseTagsInput(tagsInput.value)), name = pick.dataset.pickTag;
         if (cur.has(name)) cur.delete(name); else cur.add(name);
         tagsInput.value = [...cur].join(", ");
-        syncPicks();
+        tagsInput.dispatchEvent(new Event("input", { bubbles: true }));
       }
     });
     tagsInput.addEventListener("input", syncPicks);

@@ -30,6 +30,8 @@ PWA 没有浏览器的返回按钮，靠系统返回手势走 `history`。从通
 
 盖在页面上的面板（回复串抽屉、文件预览）也要在历史里占一步，否则返回手势会把下面那一页也带走。打开时 `layerStep` 用 `pushState` 压一条同 hash 的历史，`history.state` 里的 `run` / `file` 记着这一步开着哪些面板（只记还开着的）。返回时 `route()` 看到 hash 没变，就按 `history.state` 开关面板（`syncRun`、`syncFile`）：回到打开那一步之前就关掉，前进到那一步就重新打开。手动关闭回复串或书签阅读器时立即收起面板。如果当前是阅读器的打开步，而且 Navigation API 能定位同一文档的上一条顶层历史，则跳到该步，浏览器 Forward 仍可重开。没有 Navigation API 时，有上一步就用一次 `history.back()`，让顶层返回恢复前序面板并保留 Forward。若 iframe 吃掉这次回退，360ms 后在原地清除阅读器状态。当前属于其他面板层、处于 Leader 对话，或无法回退时也原地清除，之后回到携带该阅读器的历史项时不会重开。 文件预览在自己的打开步上关闭时收回预览的历史步。若关闭的是较低一层，则原地关闭并通过 `fileShut` 避免返回旧历史项时重开。
 
+新的 `<dialog>` 不用自己记历史。手机和触屏平板上，`app-overlay-navigation.js` 给每个 `showModal()` 打开的弹窗占一步，返回时走 `dismissDialog()`，和 Esc 同一条关闭路径：`cancel` 被拦下（正在提交、有未保存内容）时弹窗留着，并重新占一步。已经有自己历史步或路由的弹窗（任务交付、速览、分享、消息菜单）在 `routed()` 里排除，新增这类弹窗时要一起登记。不是 `<dialog>` 的浮层在打开和关闭处调用 `syncBackLayer(key, open, hide)`。关闭菜单用 `closeMenus()`，直接写 `menu.hidden = true` 会留下一个空步。弹窗占一步后，打开它会清掉前进记录，和打开新页面一样。回归用 `scripts/test/mobile-back-layers-browser.test.mjs`。
+
 从任务面板进入 Leader 对话时，先收回手机任务列表和详情步，再压入不继承来源 `file` / `run` / `reader` / `delivery` / `overlays` 的干净对话项；重复打开当前对话则原地重建该项。来源面板会关闭，但来源历史项不变，Back 仍能恢复。Leader 对话内的文件、回复串、话题、交付和浮层改用 `replaceState` 更新当前项，连续打开后一次 Back 回到进入任务面板之前；宽屏 `#/file` 内的文件链接也复用当前项。任务面板、header-status 和速览自己的 push 步不携带 `leaderChat`，所以从这些步打开的话题关闭时仍按普通历史步返回，不留下空步。一次性弹窗在 Forward 时只清理不可恢复的记录，不跳过 Leader 对话；叠开的可恢复浮层必须全部恢复。回归用 `COLLIE_TEST_PLAYWRIGHT=/path/to/playwright node --test scripts/test/leader-chat-navigation-browser.test.mjs`，覆盖桌面、手机、Back/Forward 和这些状态边界。
 
 从「任务」打开「记忆」时，把当前 Tab、分组折叠和滚动位置写到原聊天历史项。返回该历史项时恢复任务面板，手动关闭面板时清掉这项记录。
