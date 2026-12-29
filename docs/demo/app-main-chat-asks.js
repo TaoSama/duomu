@@ -45,8 +45,8 @@ duomuApp.register(function* (shared) {
     // mid-redraw) keeps the card; it goes once a second read agrees.
     if (!a && !force && prev?.a && !prev.missed) { a = prev.a; sig = prev.sig; missed = true; }
     superAsks.set(pane, { at: Date.now(), a, sig, missed });
-    if (shared.view === "collie" && (force || prev?.a === undefined || sig !== prev?.sig || JSON.stringify(a) !== JSON.stringify(prev?.a ?? null))) {
-      if (force) (0, shared.renderSuper)({ force: true });
+    if ((shared.view === "collie" || shared.tabShell?.isParked("chat")) && (force || prev?.a === undefined || sig !== prev?.sig || JSON.stringify(a) !== JSON.stringify(prev?.a ?? null))) {
+      if (force && shared.view === "collie") (0, shared.renderSuper)({ force: true });
       else (0, shared.renderBackgroundChat)();
     }
   }

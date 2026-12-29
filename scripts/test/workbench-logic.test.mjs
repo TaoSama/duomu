@@ -396,7 +396,48 @@ test("workbench refreshes only when a home summary source changes", async () => 
   assert.deepEqual({ ...project(cfg).moduleSummaries }, { home: { text: "已就绪" } });
   assert.equal(await poll(), 0);
   feed = {};
+  assert.equal(await poll(), 1); // a failed read is no longer reported as one
   assert.equal(await poll(), 0);
+});
+
+test("Today holds a line for each reading and summary the hub is going to answer for", async () => {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+    AbortController, setInterval: () => 1, clearInterval() {}, console: { warn() {} },
+  });
+  const view = (key, name, state = "ready") => ({ key, name, state, capabilities: ["render"] });
+  const cfg = {
+    groups: [{ id: "life" }],
+    extensions: [view("ha:overview", "Home Assistant"), view("off:panel", "Off", "offline")],
+    modules: [
+      { id: "ha-web", group: "life", kind: "web", title: "home assistant" }, // answers for the view of that name
+      { id: "ha", group: "life", kind: "extension", title: "HA", extension: "ha:overview", ext_view: view("ha:overview"), open_web_id: "ha-web" },
+      { id: "off-web", group: "life", kind: "web", title: "Off" },
+      { id: "notes", group: "life", kind: "web", title: "Notes", feed: "https://example.com/feed", share: "read" },
+      { id: "private", group: "life", kind: "web", title: "Private", feed: "https://example.com/feed", share: "off" },
+      { id: "timers", group: "life", kind: "link", title: "Timers", url: "auto:timers" },
+    ],
+  };
+  let fail = true;
+  const { open, project } = duomuWorkbenchReadouts.mount({
+    load: async (name) => { if (fail) throw new Error("down"); return name === "timers" ? { timers: [] } : { convs: [] }; },
+    async api(path) {
+      if (fail) throw new Error("down");
+      if (path.endsWith("/render")) return { state: "ready", view: { sections: [{ rows: [{ kind: "metric", label: "用电", value: "18" }] }] } };
+      return { summaries: path.endsWith("=feed") ? {} : { "ha-web": { text: "18.32 kWh" } } };
+    },
+  });
+  const waits = () => ({ ...project(cfg).summaryWaits });
+  const lines = () => Array.from(project(cfg).readings.life, ({ label, value, wait }) => [label, value ?? wait]);
+  assert.deepEqual(waits(), { "ha-web": "loading", ha: "loading", notes: "loading" });
+  assert.deepEqual(lines(), [["HA", "loading"], ["今日定时", "loading"]]);
+  assert.equal(project(cfg).metrics.life, undefined, "the overview does not see lines without a value");
+  await open(cfg, true);
+  assert.deepEqual(waits(), { "ha-web": "error", ha: "error", notes: "error" });
+  assert.deepEqual(lines(), [["HA", "error"], ["今日定时", "error"]]);
+  fail = false;
+  await open(cfg, true, { force: true });
+  assert.deepEqual(waits(), { notes: "none" });
+  assert.deepEqual(lines(), [["用电", "18"], ["今日定时", "0"]]);
 });
 
 test("triage records prune expired entries, restore prior marks and ignore stale undo", async () => {

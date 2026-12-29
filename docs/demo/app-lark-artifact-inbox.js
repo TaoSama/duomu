@@ -44,9 +44,9 @@ duomuApp.register(function* (shared) {
   }
   // The file reader closed or moved on to other content: close the tabs.
   function releaseLarkPane(restoreFocus) {
-    if (!hosted) return;
+    const wasHosted = !!hosted;
     setHosted(null);
-    reader.close(restoreFocus);
+    if (wasHosted) reader.close(restoreFocus);
   }
   reader.configure({
     narrow: shared.narrow,
@@ -59,7 +59,9 @@ duomuApp.register(function* (shared) {
     onVisibility(visible, root) {
       if (visible) openLarkPane(root);
       else if (showing()) {
-        setHosted(null);
+        // The content stays drawn until history has stepped back. Closing the
+        // file reader then clears has-lark-file together with has-file.
+        hosted = null;
         (0, shared.dismissFile)();
       }
     },
