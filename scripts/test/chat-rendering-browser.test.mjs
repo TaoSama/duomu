@@ -42,7 +42,7 @@ async function open(t, viewport, hash = "#/collie") {
   await settle(page);
   return page;
 }
-// Two observer rounds and an idle moment: rows are measured, then marked.
+// Long enough for snapshots to arrive and returned rows to be laid out.
 const settle = (page) => page.evaluate(async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40)));
   await new Promise((r) => requestIdleCallback(r, { timeout: 1000 }));
@@ -54,101 +54,139 @@ async function goto(page, hash, sel) {
 }
 const pane = (k) => `#/p/${encodeURIComponent(`b${k}:p1`)}`;
 
+// Messages a screen reader finds: those whose own node and text are exposed.
+async function readable(page, sel) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("DOM.enable");
+  await cdp.send("Accessibility.enable");
+  const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+  const exposed = new Map(nodes.filter((n) => !n.ignored).map((n) => [n.backendDOMNodeId, n]));
+  const { root } = await cdp.send("DOM.getDocument");
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: sel + " .msg" });
+  const texts = nodes.filter((n) => !n.ignored && n.role?.value === "StaticText").map((n) => n.name.value).join("\n");
+  const words = await page.evaluate((s) => [...document.querySelectorAll(s + " .msg")].map((m) => (m.querySelector("p") || m).firstChild.textContent.trim().slice(0, 8)), sel);
+  let count = 0;
+  for (const [i, nodeId] of nodeIds.entries()) {
+    const { node } = await cdp.send("DOM.describeNode", { nodeId });
+    if (exposed.has(node.backendNodeId) && texts.includes(words[i])) count++;
+  }
+  await cdp.detach();
+  return { count, all: nodeIds.length };
+}
+
+for (const [name, viewport, hash, sel, least] of [["phone session", PHONE, pane(1), "#thread", 30], ["desktop main chat", DESKTOP, "#/collie", "#super-thread", 100]]) {
+  test(`${name}: a screen reader reaches every loaded message`, { skip, timeout: 60000 }, async (t) => {
+    const page = await open(t, viewport);
+    if (sel === "#thread") await goto(page, hash, sel);
+    const first = await readable(page, sel);
+    assert.ok(first.all >= least, `${first.all} messages loaded`);
+    assert.equal(first.count, first.all);
+    // Leaving and coming back, without scrolling, changes nothing.
+    await goto(page, pane(2), "#thread");
+    await goto(page, hash, sel);
+    assert.deepEqual(await readable(page, sel), first);
+  });
+}
+
 for (const [name, viewport] of [["phone", PHONE], ["desktop", DESKTOP]]) {
-  for (const [sel, hash] of [["#super-thread", "#/collie"], ["#thread", pane(1)]]) {
-    test(`${name} ${sel}: rows skipped off screen keep the exact layout`, { skip, timeout: 60000 }, async (t) => {
+  for (const [via, away] of [["another session", pane(2)], ["the main chat", "#/collie"]]) {
+    test(`${name}: a session reopened from ${via} has its exact layout at once and is laid out in full by itself`, { skip, timeout: 60000 }, async (t) => {
       const page = await open(t, viewport);
-      if (sel === "#thread") await goto(page, hash, sel);
-      const got = await page.evaluate((sel) => {
-        const thread = document.querySelector(sel), view = thread.closest(".viewer.chatbg") || thread;
-        const rows = [...thread.children], box = view.getBoundingClientRect();
-        const marked = rows.filter((r) => r.hasAttribute("data-offscreen"));
-        const measure = () => ({ height: view.scrollHeight, top: view.scrollTop, rows: rows.map((r) => { const b = r.getBoundingClientRect(); return [b.top, b.height]; }) });
-        const skipped = measure();
-        const style = document.createElement("style");
-        style.textContent = ".thread > * { content-visibility: visible !important; }";
-        document.head.append(style);
-        const full = measure();
-        style.remove();
-        return { rows: rows.length, marked: marked.length, skipped, full,
-          onScreen: marked.filter((r) => { const b = r.getBoundingClientRect(); return b.bottom > box.top && b.top < box.bottom; }).length };
-      }, sel);
-      assert.ok(got.marked > got.rows * 0.6, `${got.marked} of ${got.rows} rows skipped`);
-      assert.equal(got.onScreen, 0, "a row on screen is never contained");
-      assert.ok(Math.abs(got.skipped.height - got.full.height) <= 1, `height ${got.skipped.height} vs ${got.full.height}`);
-      assert.equal(got.skipped.top, got.full.top);
-      const off = got.skipped.rows.findIndex(([top, height], i) => Math.abs(top - got.full.rows[i][0]) > 1 || Math.abs(height - got.full.rows[i][1]) > 1);
-      assert.equal(off, -1, `row ${off}: ${got.skipped.rows[off]} vs ${got.full.rows[off]}`);
+      await goto(page, pane(1), "#thread");
+      await goto(page, away, via === "the main chat" ? "#super-thread" : "#thread");
+      const got = await page.evaluate(async (hash) => {
+        const thread = document.querySelector("#thread");
+        const measure = () => ({ height: thread.scrollHeight, top: thread.scrollTop, rows: [...thread.children].map((r) => { const b = r.getBoundingClientRect(); return [b.top, b.height]; }) });
+        const waiting = () => thread.querySelectorAll("[data-returning]").length;
+        location.hash = hash;
+        while (testShared.current !== "b1:p1" || !thread.querySelector(".msg")) await new Promise((r) => setTimeout(r, 0));
+        const out = { rows: thread.children.length, waiting: waiting(), first: measure() };
+        for (let i = 0; i < 300 && waiting(); i++) await new Promise((r) => requestAnimationFrame(r));
+        return { ...out, left: waiting(), styled: thread.querySelectorAll(":scope > [style*=contain]").length, full: measure() };
+      }, pane(1));
+      assert.ok(got.waiting > got.rows * 0.6, `${got.waiting} of ${got.rows} rows wait`);
+      assert.deepEqual([got.left, got.styled], [0, 0], "no row stays behind");
+      assert.ok(Math.abs(got.first.height - got.full.height) <= 1, `height ${got.first.height} vs ${got.full.height}`);
+      assert.ok(Math.abs(got.first.top - got.full.top) <= 1);
+      const off = got.first.rows.findIndex(([top, height], i) => Math.abs(top - got.full.rows[i][0]) > 1 || Math.abs(height - got.full.rows[i][1]) > 1);
+      assert.equal(off, -1, `row ${off}: ${got.first.rows[off]} vs ${got.full.rows[off]}`);
     });
   }
 }
 
-test("scrolling, jumping, finding and copying reach skipped rows", { skip, timeout: 60000 }, async (t) => {
+test("jumping, finding and copying reach rows that are not laid out yet", { skip, timeout: 60000 }, async (t) => {
   const page = await open(t, PHONE);
+  await goto(page, pane(1), "#thread");
   await goto(page, pane(2), "#thread");
-  const got = await page.evaluate(async () => {
-    const thread = document.querySelector("#thread");
-    const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-    const rows = [...thread.children], box = thread.getBoundingClientRect(), out = { jumps: 0 };
-    // A row on screen moves by exactly what was scrolled, all the way up.
-    while (thread.scrollTop > 60) {
-      const row = rows.find((r) => { const b = r.getBoundingClientRect(); return b.bottom > box.top + 200; });
-      const y = row.getBoundingClientRect().top, from = thread.scrollTop;
-      thread.scrollTop -= Math.min(700, from - 50);
-      await frame(); await frame();
-      if (Math.abs(row.getBoundingClientRect().top - y - (from - thread.scrollTop)) > 1) out.jumps++;
-      if (thread.scrollTop <= 51) break;
-    }
-    thread.scrollTop = thread.scrollHeight; await frame(); await frame();
-    out.bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
-    await new Promise((r) => setTimeout(r, 400)); // rows are marked once the scrolling rests
-    const far = rows.filter((r) => r.hasAttribute("data-offscreen"));
+  const got = await page.evaluate(async (hash) => {
+    window.requestIdleCallback = () => 1; // the page never gets idle
+    const thread = document.querySelector("#thread"), out = {};
+    const frames = async (n) => { for (let i = 0; i < n; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))); };
+    location.hash = hash;
+    while (testShared.current !== "b1:p1" || !thread.querySelector(".msg")) await new Promise((r) => setTimeout(r, 0));
+    await frames(4);
+    out.bottom = Math.abs(thread.scrollHeight - thread.scrollTop - thread.clientHeight) <= 1;
+    const box = thread.getBoundingClientRect(), far = [...thread.querySelectorAll(":scope > [data-returning]")];
     const target = far[Math.floor(far.length / 2)];
-    target.scrollIntoView({ block: "center" }); await frame(); await frame();
+    target.scrollIntoView({ block: "center" }); await frames(2);
     const b = target.getBoundingClientRect();
     out.jump = Math.abs((b.top + b.bottom) / 2 - (box.top + box.bottom) / 2) < Math.max(2, b.height / 2);
-    thread.scrollTop = thread.scrollHeight;
-    await new Promise((r) => setTimeout(r, 400));
-    const first = [...thread.querySelectorAll(".msg.user")][1], words = first.textContent.trim().slice(0, 14);
-    out.wasFar = !!first.closest("[data-offscreen]");
+    thread.scrollTop = thread.scrollHeight; await frames(6);
+    const texts = [...thread.querySelectorAll(".msg.user")], first = texts[1];
+    out.waiting = !!first.closest("[data-returning]");
     getSelection().removeAllRanges();
-    out.found = window.find(words, false, true, true);
-    for (let i = 0; i < 6; i++) await frame();
+    out.found = window.find(first.textContent.trim().slice(0, 14), false, true, true);
+    await frames(6);
     out.foundIn = first.contains(getSelection().anchorNode);
-    getSelection().removeAllRanges();
-    thread.scrollTop = thread.scrollHeight;
-    for (let i = 0; i < 6; i++) await frame();
-    const texts = [...thread.querySelectorAll(".msg.user")];
     getSelection().setBaseAndExtent(texts[0], 0, texts.at(-1), texts.at(-1).childNodes.length);
     const copied = getSelection().toString();
     out.missing = texts.slice(0, -1).filter((n) => !copied.includes(n.textContent.trim())).length;
     getSelection().removeAllRanges();
     return out;
-  });
-  assert.deepEqual(got, { jumps: 0, bottom: 0, jump: true, wasFar: true, found: true, foundIn: true, missing: 0 });
+  }, pane(1));
+  assert.deepEqual(got, { bottom: true, jump: true, waiting: true, found: true, foundIn: true, missing: 0 });
 });
 
-test("a skipped row that changes, and a new width, are measured again", { skip, timeout: 60000 }, async (t) => {
+test("sizes from another width or text size are not reused", { skip, timeout: 60000 }, async (t) => {
   const page = await open(t, DESKTOP);
-  await goto(page, pane(3), "#thread");
-  await page.evaluate(() => {
-    const row = document.querySelector("#thread > [data-offscreen] .msg.assistant").closest("#thread > *");
-    row.id = "grown"; window.wasHeight = row.offsetHeight;
-    const img = new Image(); img.src = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="130"/>');
-    row.querySelector(".msg").append(img);
+  for (const change of [() => page.setViewportSize({ width: 1100, height: 900 }), () => page.evaluate(() => { document.documentElement.dataset.text = "large"; })]) {
+    await goto(page, pane(1), "#thread");
+    await goto(page, "#/collie", "#super-thread");
+    await change();
+    const waiting = await page.evaluate(async (hash) => {
+      location.hash = hash;
+      while (testShared.current !== "b1:p1" || !document.querySelector("#thread .msg")) await new Promise((r) => setTimeout(r, 0));
+      return document.querySelectorAll("#thread [data-returning]").length;
+    }, pane(1));
+    assert.equal(waiting, 0);
+  }
+});
+
+// Elements restyled by one change, as counted by the browser.
+async function restyled(page, act) {
+  await page.evaluate(() => { document.body.offsetHeight; });
+  await browser.startTracing(page, { categories: ["devtools.timeline"] });
+  await page.evaluate(act);
+  const trace = JSON.parse((await browser.stopTracing()).toString());
+  return Math.max(0, ...trace.traceEvents.filter((e) => e.name === "UpdateLayoutTree").map((e) => e.args.elementCount || 0));
+}
+test("a new first row, or a taller input, does not restyle the conversation", { skip, timeout: 60000 }, async (t) => {
+  const page = await open(t, PHONE);
+  const all = await page.evaluate(() => document.querySelectorAll("#super-thread *").length);
+  const added = await restyled(page, () => {
+    const row = document.createElement("div");
+    row.className = "earlier-row";
+    document.querySelector("#super-thread").prepend(row);
+    document.body.offsetHeight;
   });
-  await settle(page);
-  assert.ok(await page.evaluate(() => document.querySelector("#grown").offsetHeight - window.wasHeight >= 100), "the late image counts");
-  await page.setViewportSize({ width: 1100, height: 900 });
-  await settle(page);
-  const [skipped, full] = await page.evaluate(() => {
-    const thread = document.querySelector("#thread"), before = thread.scrollHeight;
-    const style = document.createElement("style");
-    style.textContent = ".thread > * { content-visibility: visible !important; }";
-    document.head.append(style);
-    return [before, thread.scrollHeight];
+  assert.ok(added < all / 3, `${added} of ${all} elements for one row`);
+  const taller = await restyled(page, async () => {
+    const input = document.querySelector("#super-input");
+    input.value = "一\n二\n三\n四";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));
   });
-  assert.ok(Math.abs(skipped - full) <= 1, `${skipped} vs ${full}`);
+  assert.ok(taller < all / 3, `${taller} of ${all} elements for a taller input`);
 });
 
 test("reopening a session keeps its rows and shows what arrived meanwhile", { skip, timeout: 60000 }, async (t) => {

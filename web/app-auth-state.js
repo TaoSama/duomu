@@ -180,6 +180,7 @@ duomuApp.register(function* (shared) {
   });
   globalThis.DuomuI18n?.onChange?.(() => { renderLoginError(); renderBootScreen(); });
   (0, shared.$)("#logout").addEventListener("click", async () => {
+    shared.dropParkedThreads?.(); // even if the hub cannot be reached to sign out
     const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
     try {
       if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();

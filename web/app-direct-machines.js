@@ -509,6 +509,7 @@ duomuApp.register(function* (shared) {
     shared.extStream?.close(); shared.extStream = null;
     resetChat();
     const el = (0, shared.$)("#x-thread");
+    (0, shared.$)("#thread")._measured = el._measured = null;
     resetEarlier(el, null);
     el.innerHTML = el._threadKey = el._sig = "";
     el._msgs = el._plan = el._blocks = el._renderedMsgs = el._blockMessages = el._restore = null;
