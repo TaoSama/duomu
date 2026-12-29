@@ -10,6 +10,7 @@ dialog.sheet.global-search {
   display: grid;
   justify-items: start;
   gap: 8px;
+  --hit-gap: 6px;
   padding: 12px 14px;
   border-bottom: var(--bw) solid var(--line);
 }
@@ -146,7 +147,7 @@ dialog.sheet.global-search {
     border: var(--bw) solid var(--line);
     border-radius: calc(18px * var(--round));
   }
-  .search-head { gap: 14px; padding: 8px; }
+  .search-head { gap: 14px; --hit-gap: 14px; padding: 8px; }
   .search-field { height: var(--input-h); }
   .search-field input { font-size: var(--fs-lead); }
   .search-preview .tr-tool-box > summary,

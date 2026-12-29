@@ -291,7 +291,7 @@
   .ptx-bar-note .pt-link:not(.pt-close-link)::after { content: ""; position: absolute; inset: -6px -4px; }
   .pt-row { min-height: 48px; padding: 8px 10px; }
   .pt-row-act { opacity: 1; position: relative; z-index: 1; }
-  .pt-row-act::after { content: ""; position: absolute; inset: -6px -3px; }
+  .pt-row-act::after { content: ""; position: absolute; inset: -6px -3px -6px 0; }
   .ptx-bar-note .pt-link.pt-close-link { height: var(--ctl-h); min-height: var(--ctl-h); min-width: 0; position: relative; }
   .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -6px 0; }
   #run-view .fv-actions .pt-topic-state { height: var(--ctl-h); min-height: 0; position: relative; }
