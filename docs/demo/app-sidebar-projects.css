@@ -422,7 +422,8 @@
   .side-head-actions { position: relative; }
   .side-head .brand { gap: 4px; min-width: 0; }
   .side-head .brand span { overflow: hidden; text-overflow: ellipsis; }
-  .group.proj > summary .proj-machine { min-width: min(30%, 60px); }
+  .group.proj > summary .gname { flex: 0 1 auto; min-width: 0; max-width: none; }
+  .group.proj > summary .proj-machine { flex: 0 0 auto; min-width: 0; max-width: min(96px, 40%); }
 }
 @media (min-width: 600px) and (max-width: 760px) and (pointer: fine) {
   .side-search-clear { width: var(--input-h); height: var(--input-h); }

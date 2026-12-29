@@ -115,10 +115,11 @@
   #v-auto .inbox-split:not(.has-cur) .inbox-search-actions { grid-area: find; }
   #v-auto .inbox-split:not(.has-cur) .inbox-filter-rail { grid-area: rail; min-width: 0; }
   #v-auto .inbox-split:not(.has-cur) .inbox-list { grid-area: list; align-self: start; max-height: 100%; }
-  /* Today: the readings stay plain rows, four across. */
-  #v-wb .wb-agenda-mobile-glance { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 16px; }
-  #v-wb .wb-agenda-mobile-glance .wb-agenda-reading { grid-column: auto; min-height: 28px; padding: 0; border: 0; background: none; }
-  #v-wb .wb-agenda-mobile-glance :is(.is-module-summary, .is-wide-reading) { grid-column: span 2; }
+  /* Today: four readings stay aligned on one row; module summaries pair cleanly below. */
+  #v-wb .wb-agenda-mobile-glance { grid-template-columns: repeat(4, minmax(0, auto)); justify-content: space-between; gap: 2px 16px; }
+  #v-wb .wb-agenda-mobile-glance .wb-agenda-reading { grid-column: auto; justify-content: flex-start; gap: 6px; min-height: 28px; padding: 0; border: 0; background: none; }
+  #v-wb .wb-agenda-mobile-glance .wb-agenda-reading.is-module-summary { grid-column: span 2; justify-content: space-between; gap: 12px; }
+  #v-wb .wb-agenda-mobile-glance .wb-agenda-reading.is-module-summary > :first-child { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Sideways these keep the size they had: height is what is short. */
   #v-auto .inbox-ch { min-height: 34px; }
   #v-tasks .task-panel [data-task-tab] { min-height: 36px; }

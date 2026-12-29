@@ -48,17 +48,16 @@
   .proj-act-btn[data-proj-add] { display: none; }
   .proj-act-btn::after { inset: -6px -6px; }
   .group.proj > summary h2 { flex-wrap: nowrap; }
-  .group.proj > summary h2::after { display: none; }
-  .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: 0; max-width: 44%; }
+  .group.proj:not(.lark-task-fold) > summary h2::after { display: none; }
+  .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: 0; max-width: none; }
   .group.proj > summary .proj-machine {
-    flex: 0 1 auto; min-width: 46px; max-width: 96px;
+    flex: 0 0 auto; min-width: 0; max-width: 96px;
     padding: 0 4px; gap: 3px; margin-left: 4px;
   }
   .group.proj > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
   .group.proj > summary .proj-agents .pa-marks { display: none; }
   @container compact-groups (max-width: 248px) {
-    .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: 0; max-width: none; }
-    .group.proj > summary .proj-machine { flex: 0 0 auto; min-width: 0; max-width: 72px; font-size: var(--fs-tiny); }
+    .group.proj > summary .proj-machine { max-width: 72px; font-size: var(--fs-tiny); }
   }
   @container compact-groups (max-width: 224px) {
     #side-groups .group.proj > summary h2 > .gico { width: 16px; margin-right: 4px; }
@@ -146,6 +145,10 @@
   .view > .composer {
     padding-left: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-left));
     padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-right));
+  }
+  .app:not(.sidebar-collapsed) .cbar .chips {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
   }
 
   .view .d-head:has(.hdr-slots:not([hidden])) { flex-wrap: wrap; padding-bottom: 6px; }
@@ -257,7 +260,7 @@
 /* Typing on an unfolded phone or touch tablet: both columns stay, the rows above
    the messages give way, and the keyboard covers the foot of the sidebar. */
 @media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
-  .split-typing #v-duomu :is(.crew, .thread-rail, #duomu-hdr-slots, .ptx-bar),
+  .split-typing #v-duomu :is(.crew, .thread-rail, #duomu-hdr-slots, .ptx-bar, #pending-wrap),
   .split-typing :is(#detail, #v-ext) > .d-head > .hdr-slots,
   .split-typing #v-auto.inbox-detail-open > :is(.d-head, .tabs) { display: none; }
   .split-typing #v-auto.inbox-detail-open > #auto-body { padding-block: 6px; }

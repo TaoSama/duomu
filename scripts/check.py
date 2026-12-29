@@ -84,6 +84,7 @@ BROWSER_TESTS = (
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
     "scripts/test/today-summary-shift-browser.test.mjs",
     "scripts/test/fold-header-restore-browser.test.mjs",
+    "scripts/test/fold-sidebar-restore-browser.test.mjs",
 )
 
 
