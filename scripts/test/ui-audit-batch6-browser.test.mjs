@@ -227,6 +227,8 @@ async function findAllowButtonPoint(page) {
 test("P1-1 (#30): unfolded foldable long-press dismiss tap on '允许' only closes menu without dimming; second tap submits", async () => {
   await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
     await instrumentActions(page);
+    await page.locator("#v-duomu .sidebar-toggle").tap();
+    await page.locator(".side").waitFor({ state: "visible" });
     const row = page.locator("#side-groups .item[data-row]").first();
     await row.waitFor({ state: "visible" });
     await findAllowButtonPoint(page);
@@ -270,6 +272,8 @@ test("P1-1 (#30): unfolded foldable long-press dismiss tap on '允许' only clos
 
 test("P1-1 (#30): unfolded foldable dismiss tap on another session row or topbar '...' never triggers them", async () => {
   await withDemo({ hash: "#/collie", width: 800, height: 680, mobile: true, lang: "zh" }, async (page) => {
+    await page.locator("#v-duomu .sidebar-toggle").tap();
+    await page.locator(".side").waitFor({ state: "visible" });
     const rows = page.locator("#side-groups .item[data-row]");
     await rows.nth(1).waitFor({ state: "visible" });
     await rows.nth(1).scrollIntoViewIfNeeded();
@@ -448,6 +452,8 @@ test("P1-1 (popup audit): touch tap outside #duomu-menu and #proj-more-pop never
     assert.equal(await page.evaluate(() => window.__decideCalls.length), 0);
 
     // #proj-more-pop on foldable
+    await page.locator("#v-duomu .sidebar-toggle").tap();
+    await page.locator(".side").waitFor({ state: "visible" });
     const projMore = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first();
     await projMore.waitFor({ state: "visible" });
     await projMore.tap();
@@ -536,6 +542,8 @@ test("P1-3 (R2): desktop mouse, right-click switch, wheel scroll, keyboard Enter
 
   // 3) Foldable 884x1104: #proj-more-pop open does NOT block conversation touch scrolling
   await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
+    await page.locator("#v-duomu .sidebar-toggle").tap();
+    await page.locator(".side").waitFor({ state: "visible" });
     const projMore = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first();
     await projMore.waitFor({ state: "visible" });
     await projMore.tap();
