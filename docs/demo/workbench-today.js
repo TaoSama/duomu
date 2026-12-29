@@ -240,7 +240,7 @@
       }
       const tag = row.href ? "a" : "span";
       return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
-        <span>${swatch}${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
+        <span>${swatch}${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}${row.summary ? ` title="${esc(row.value)}"` : ""}>${esc(row.value)}</span>
       </${tag}>`;
     }
 

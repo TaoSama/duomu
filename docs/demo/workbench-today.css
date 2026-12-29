@@ -219,6 +219,12 @@
 .wb-agenda-glance .wb-agenda-reading > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .wb-agenda-glance .wb-agenda-reading > :last-child { min-width: 0; text-align: end; overflow-wrap: anywhere; color: var(--t-meta); }
 .wb-agenda-reading.is-module-summary > :first-child { flex: none; max-width: 40%; overflow-wrap: anywhere; }
+.wb-agenda-glance .wb-agenda-reading.is-module-summary > :first-child,
+.wb-agenda-glance .wb-agenda-reading.is-module-summary > :last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .wb-agenda-reading.is-loading { pointer-events: none; }
 .wb-skel-val {
   display: inline-block;
