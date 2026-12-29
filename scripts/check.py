@@ -73,9 +73,12 @@ BROWSER_TESTS = (
     "scripts/test/mobile-sheet-swipe-close-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
+    "scripts/test/mobile-clipped-text-browser.test.mjs",
     "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
+    "scripts/test/sidebar-compact-followup-browser.test.mjs",
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
+    "scripts/test/workbench-messages-foldable-browser.test.mjs",
 )
 
 

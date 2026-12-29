@@ -49,12 +49,14 @@
   overflow: hidden;
   scrollbar-gutter: auto;
 }
-.wb-messages-page .inbox-split { grid-template-columns: min(372px, 47%) minmax(0, 1fr); }
 .wb-messages-page .inbox-item { content-visibility: auto; contain-intrinsic-size: auto 68px; }
 .wb-messages-more { list-style: none; padding: 10px 14px; text-align: center; }
 .wb-conv-recent span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-conv-recent b { flex: none; }
 
+@media (min-width: 960.02px) {
+  .wb-messages-page .inbox-split { grid-template-columns: min(372px, 47%) minmax(0, 1fr); }
+}
 @media (min-width: 600px) and (max-width: 960px) {
   .wb-messages-page { --message-gutter: 20px; }
 }
