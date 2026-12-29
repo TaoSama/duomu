@@ -471,11 +471,13 @@ for (const [way, enter] of Object.entries(leaving)) {
   });
 }
 
-test("drafts stored without an account are cleared, not adopted", async (t) => {
-  const { page, streams, account } = await open(t);
-  await page.locator("#super-input").fill("whose is this");
-  await page.waitForTimeout(600);
+// What an older build leaves: text, and no word of whose it is.
+async function makeLegacy(page) {
+  await page.locator("#super-input").fill("from the older build");
+  await page.waitForTimeout(600); // past the draft's save delay
   await page.evaluate(() => new Promise((resolve, reject) => {
+    for (const key of ["duomu.account", "duomu.drafts-adopter"]) localStorage.removeItem(key);
+    localStorage.setItem("duomu.aside.v1.collie", '{"quote":"","history":[],"draft":"aside"}');
     const request = indexedDB.open("collie-compose");
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
@@ -484,10 +486,134 @@ test("drafts stored without an account are cleared, not adopted", async (t) => {
       tx.oncomplete = () => { request.result.close(); resolve(); };
     };
   }));
-  await page.reload();
-  await page.locator("#super-input").waitFor();
+}
+const legacyText = (page) => page.evaluate(() => [document.querySelector("#super-input").value, !!localStorage.getItem("duomu.aside.v1.collie")]);
+const hasLegacy = (page) => page.waitForFunction(() => document.querySelector("#super-input")?.value === "from the older build");
+async function loadedAs(page, text) {
+  await page.locator("#super-thread", { hasText: text }).first().waitFor({ timeout: 8000 });
   await page.waitForTimeout(700);
-  assert.equal(await page.locator("#super-input").inputValue(), "");
+}
+// The adoption writes the owner and nothing else.
+const failAdopting = (context) => context.addInitScript((message) => {
+  const { put } = IDBObjectStore.prototype, { setItem } = Storage.prototype;
+  IDBObjectStore.prototype.put = function (value, key) {
+    const request = put.call(this, value, key);
+    if (key === "owner" && localStorage.getItem("test.fail-owner")) request.addEventListener("success", () => this.transaction.abort(), { once: true });
+    return request;
+  };
+  Storage.prototype.setItem = function (key, value) {
+    if (key === "duomu.drafts-adopter" && localStorage.getItem("test.fail-adopter")) throw new DOMException(message, "QuotaExceededError");
+    return setItem.call(this, key, value);
+  };
+}, STORAGE_FULL);
+
+test("text from an older build stays with the account that is signed in, and only with it", async (t) => {
+  const { page, account } = await open(t);
+  await makeLegacy(page);
+  for (let load = 0; load < 3; load++) {
+    await page.reload();
+    await hasLegacy(page);
+    assert.deepEqual(await legacyText(page), ["from the older build", true]);
+  }
+  account.set(superOf("second account chat"));
+  await leaving["by a link"](page, account, "second");
+  for (let load = 0; load < 2; load++) {
+    await loadedAs(page, "second account chat");
+    assert.deepEqual(await legacyText(page), ["", false]);
+    await page.reload();
+  }
+  account.set(superOf("first again"));
+  await leaving["by a link"](page, account, "first");
+  await loadedAs(page, "first again");
+  assert.deepEqual(await legacyText(page), ["", false]);
+});
+
+test("text from an older build survives an expired sign-in", async (t) => {
+  const { page, account } = await open(t);
+  await makeLegacy(page);
+  account.signedIn = false;
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#login")?.hidden === false);
+  await signIn(page, account, "first");
+  await hasLegacy(page);
+});
+
+test("a failed adoption hides the text, and leaves it to the same account only", async (t) => {
+  const { page, account } = await open(t, { prepare: failAdopting });
+  await makeLegacy(page);
+  await page.evaluate(() => localStorage.setItem("test.fail-owner", "1"));
+  await page.reload();
+  await page.waitForTimeout(1500);
+  assert.equal((await legacyText(page))[0], "");
+  await page.evaluate(() => localStorage.removeItem("test.fail-owner"));
+  await page.reload();
+  await hasLegacy(page);
+});
+
+for (const flag of ["test.fail-owner", "test.fail-adopter"]) {
+  test(`after a failed adoption another account does not get the text (${flag})`, async (t) => {
+    const { page, account } = await open(t, { prepare: failAdopting });
+    await makeLegacy(page);
+    await page.evaluate((flag) => localStorage.setItem(flag, "1"), flag);
+    await page.reload();
+    await page.waitForTimeout(1500);
+    assert.equal((await legacyText(page))[0], "");
+    account.set(superOf("second account chat"));
+    await leaving["by a link"](page, account, "second");
+    for (let load = 0; load < 3; load++) {
+      await loadedAs(page, "second account chat");
+      assert.deepEqual(await legacyText(page), ["", false], `load ${load}`);
+      if (load === 1) await page.evaluate((flag) => localStorage.removeItem(flag), flag);
+      await page.reload();
+    }
+  });
+}
+
+test("a cleared or unnamed owner is not adopted", async (t) => {
+  const { page } = await open(t);
+  await makeLegacy(page);
+  for (const owner of [null, ""]) {
+    const opened = await page.evaluate(async (owner) => {
+      const storage = window.duomuShareStorage;
+      const db = await new Promise((resolve) => { const r = indexedDB.open("collie-compose"); r.onsuccess = () => resolve(r.result); });
+      const tx = db.transaction(["composeSession", "draftIndex"], "readwrite");
+      tx.objectStore("composeSession").put(owner, "owner");
+      tx.objectStore("draftIndex").put({ key: "k", at: 1, text: true, bytes: 1 }, "k");
+      await new Promise((resolve) => { tx.oncomplete = resolve; });
+      db.close();
+      return (await storage.draftIndex(await storage.claim("first", true))).length;
+    }, owner);
+    assert.equal(opened, 0);
+  }
+});
+
+test("text kept while the hub named nobody is not taken for an older build's", async (t) => {
+  const { page, account } = await open(t);
+  await makeLegacy(page);
+  account.id = null;
+  await page.reload();
+  await loadedAs(page, "");
+  assert.deepEqual(await legacyText(page), ["", false]);
+  await page.evaluate(() => localStorage.setItem("duomu.aside.v1.collie", '{"quote":"","history":[],"draft":"aside"}'));
+  account.set(superOf("second account chat"));
+  await leaving["by a link"](page, account, "second");
+  await loadedAs(page, "second account chat");
+  assert.deepEqual(await legacyText(page), ["", false]);
+});
+
+test("two pages opening an older build's text at once: one account keeps it, two do not share it", async (t) => {
+  const { page } = await open(t);
+  await makeLegacy(page);
+  const other = await page.context().newPage();
+  await Promise.all([page.reload(), other.goto(page.url())]);
+  await Promise.all([hasLegacy(page), hasLegacy(other)]);
+  await makeLegacy(page);
+  const seen = await page.evaluate(async () => {
+    const { claim, draftIndex } = window.duomuShareStorage;
+    const sessions = await Promise.all([claim("first", true), claim("second", true)]);
+    return Promise.all(sessions.map(async (session) => (await draftIndex(session)).length));
+  });
+  assert.deepEqual(seen, [0, 0], "the second clears it, which also ends the first one's session");
 });
 
 test("the account changing again during a sign-in shows only the last one", async (t) => {
