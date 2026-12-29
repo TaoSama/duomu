@@ -187,6 +187,16 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 		return err
 	}
 
+	// Keep the controller registered with the HTTP mux. Drain ongoing KB
+	// operations before swapping the database it reads and writes.
+	if p := s.kbPlacement; p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if err := p.prepareHASnapshot(ctx, snapPath); err != nil {
+			return fmt.Errorf("verify knowledge-base placement: %w", err)
+		}
+	}
+
 	// Close existing SQLite connections cleanly before swapping herd.db.
 	var closedDBs = map[any]bool{}
 	if s.sup != nil && s.sup.db != nil {
@@ -230,6 +240,11 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 		}
 		s.setSuper(newSup)
 		oldSup.releaseHubLiveLock()
+		if p := s.kbPlacement; p != nil {
+			if err := p.reloadHAPlacement(newSup); err != nil {
+				return fmt.Errorf("reload knowledge-base placement: %w", err)
+			}
+		}
 		if s.ext != nil {
 			s.ext.reloadFromDB(newSup)
 			newSup.wb.ext = s.ext

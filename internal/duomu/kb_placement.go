@@ -3,7 +3,6 @@ package duomu
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -27,14 +26,15 @@ const (
 )
 
 type kbPlacementRecord struct {
-	Machine      string       `json:"machine"`
-	Epoch        uint64       `json:"epoch"`
-	Stage        string       `json:"stage"`
-	Target       *string      `json:"target,omitempty"`
-	LegacyTarget string       `json:"legacy_target,omitempty"`
-	PendingClean []kbOldOwner `json:"pending_clean,omitempty"`
-	Previous     *kbOldOwner  `json:"previous,omitempty"`
-	Error        string       `json:"error,omitempty"`
+	Recovery     *kbRecoveryState `json:"recovery,omitempty"`
+	Machine      string           `json:"machine"`
+	Epoch        uint64           `json:"epoch"`
+	Stage        string           `json:"stage"`
+	Target       *string          `json:"target,omitempty"`
+	LegacyTarget string           `json:"legacy_target,omitempty"`
+	PendingClean []kbOldOwner     `json:"pending_clean,omitempty"`
+	Previous     *kbOldOwner      `json:"previous,omitempty"`
+	Error        string           `json:"error,omitempty"`
 }
 
 type kbOldOwner struct {
@@ -44,6 +44,7 @@ type kbOldOwner struct {
 }
 
 type kbPlacementView struct {
+	HAUnverified bool
 	kbPlacementRecord
 	Owner      kbOwnerView
 	LeaseUntil time.Time
@@ -56,10 +57,11 @@ type kbPlacement struct {
 	local        *kbOwnerRuntime
 	sourceSecret string
 
-	ingressMu sync.Mutex
-	wake      chan struct{}
+	ingressMu       sync.Mutex
+	wake            chan struct{}
 	mu              sync.Mutex
 	record          kbPlacementRecord
+	verifyHAOwner   bool
 	view            atomic.Pointer[kbPlacementView]
 	lastPrune       time.Time
 	outcomeInstance string
@@ -70,23 +72,26 @@ func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
 	if err := ensureKBIngressDeliverySchema(s.sup.db); err != nil {
 		return nil, err
 	}
-	record := kbPlacementRecord{Epoch: 1, Stage: kbPlacementInit, LegacyTarget: s.sup.kb.currentSettings().Machine}
-	raw, err := kbKVString(s.sup.db, kbPlacementKey)
+	record, err := readKBPlacement(s.sup.db)
 	if err != nil {
 		return nil, err
 	}
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), &record); err != nil {
-			return nil, err
+	if record.Epoch == 0 {
+		record = kbPlacementRecord{Epoch: 1, Stage: kbPlacementInit, LegacyTarget: s.sup.kb.currentSettings().Machine}
+		if s.ha == nil || s.ha.Role() != "standby" {
+			if err := kbPutKV(s.sup.db, kbPlacementKey, record); err != nil {
+				return nil, err
+			}
 		}
-	} else if err := kbPutKV(s.sup.db, kbPlacementKey, record); err != nil {
-		return nil, err
 	}
 	p := &kbPlacement{
 		host: s, record: record, sourceSecret: randomToken(), wake: make(chan struct{}, 1),
 		local: &kbOwnerRuntime{root: filepath.Join(dir, "kb-runtime"), host: s, workbench: s.sup.readKBWorkbenchDocs},
 	}
-	p.view.Store(&kbPlacementView{kbPlacementRecord: record, Status: kbStatusStarting})
+	if s.ha != nil {
+		p.verifyHAOwner = s.ha.kbNeedsVerification(record)
+	}
+	p.view.Store(&kbPlacementView{kbPlacementRecord: record, HAUnverified: p.verifyHAOwner, Status: kbStatusStarting})
 	return p, nil
 }
 
@@ -108,9 +113,10 @@ func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 	// and comparing it would publish a change on every heartbeat.
 	owner.Generation.Response = nil
 	owner.ModelOutcomes = nil
-	next := &kbPlacementView{kbPlacementRecord: p.record, Status: status, Owner: owner, LeaseUntil: owner.leaseUntil, Rev: last.Rev}
+	next := &kbPlacementView{kbPlacementRecord: p.record, HAUnverified: p.verifyHAOwner, Status: status, Owner: owner, LeaseUntil: owner.leaseUntil, Rev: last.Rev}
 	if next.Status != last.Status || next.Owner.Rev != last.Owner.Rev || next.Owner.Generation != last.Owner.Generation ||
-		next.Epoch != last.Epoch || next.Stage != last.Stage || next.Error != last.Error {
+		next.Owner.Ingestion != last.Owner.Ingestion || next.Owner.Issue != last.Owner.Issue || next.Owner.Error != last.Owner.Error ||
+		next.Machine != last.Machine || next.Epoch != last.Epoch || next.Stage != last.Stage || next.Error != last.Error {
 		next.Rev++
 		p.view.Store(next)
 		p.host.sup.kb.notifyChanged()
@@ -135,6 +141,9 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 			cfg.Provider = &provider
 			cfg.Key = key
 		}
+	}
+	if recovery := p.record.Recovery; recovery != nil {
+		cfg.Recovery = &kbRecoveryBudget{ID: recovery.ID, Limit: recovery.Limit, Release: recovery.Releasing}
 	}
 	return cfg
 }
@@ -165,7 +174,8 @@ func (p *kbPlacement) step(ctx context.Context) error {
 		return nil
 	}
 	// Expired ingress only matters while the KB runs; a minute of slack is fine.
-	if p.host.sup.kb.currentSettings().Enabled && time.Since(p.lastPrune) >= kbIngressPruneEvery {
+	held := p.record.Recovery != nil && !p.record.Recovery.Started
+	if !held && !p.verifyHAOwner && p.host.sup.kb.currentSettings().Enabled && time.Since(p.lastPrune) >= kbIngressPruneEvery {
 		if err := p.pruneIngress(ctx); err != nil {
 			return err
 		}
@@ -198,6 +208,12 @@ func (p *kbPlacement) step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if recovery := p.record.Recovery; recovery != nil {
+		meter := owner.Recovery
+		if meter == nil || meter.ID != recovery.ID || meter.Release || meter.Limit != recovery.Limit || meter.Limit > 0 && meter.Used >= meter.Limit {
+			return nil
+		}
+	}
 	if owner.Status == kbStatusOn {
 		if err := p.deliverIngress(ctx); err != nil {
 			return err
@@ -207,6 +223,10 @@ func (p *kbPlacement) step(ctx context.Context) error {
 }
 
 func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
+	if recovery := p.record.Recovery; recovery != nil && !recovery.Started {
+		p.publish(kbStatusOff, kbOwnerView{Error: "接管已暂存，等待确认启动"})
+		return kbOwnerView{}, nil
+	}
 	if !p.host.sup.kb.currentSettings().Enabled {
 		last := p.view.Load()
 		p.publish(kbStatusOff, kbOwnerView{Status: kbStatusOff})
@@ -220,6 +240,13 @@ func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
 			}
 		}
 		return kbOwnerView{Status: kbStatusOff}, nil
+	}
+	if p.verifyHAOwner {
+		if err := p.verifyHAReady(ctx); err != nil {
+			p.publish(kbStatusError, kbOwnerView{Issue: "ha_check_failed", Error: err.Error()})
+			return kbOwnerView{}, err
+		}
+		p.verifyHAOwner = false
 	}
 	owner, err := p.activate(ctx, p.record.Machine, kbOwnerActivation{Config: p.configuration(p.record.Epoch), AsyncRefresh: true})
 	if err != nil {
@@ -274,7 +301,11 @@ func (p *kbPlacement) publishUnavailable(machine string, err error, offline kbOw
 		p.publish("offline", offline)
 		return
 	}
-	p.publish(kbStatusError, kbOwnerView{Error: "知识库暂不可用，可重试"})
+	issue, message := kbOwnerProblem(err)
+	if message == "" {
+		message = "知识库暂不可用，可重试"
+	}
+	p.publish(kbStatusError, kbOwnerView{Issue: issue, Error: message})
 }
 
 func (p *kbPlacement) poke() {
@@ -339,6 +370,9 @@ func (p *kbPlacement) forwardResource(w http.ResponseWriter, r *http.Request, ag
 	case !p.host.sup.kb.currentSettings().Enabled:
 		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
 		return
+	case view.HAUnverified:
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": errKBHAUnverified.Error(), "issue": "ha_check_failed"})
+		return
 	case view.Status == "offline":
 		kbRuntimeError(w, errKBOwnerOffline)
 		return
@@ -402,6 +436,13 @@ func (p *kbPlacement) forwardResource(w http.ResponseWriter, r *http.Request, ag
 }
 
 func (p *kbPlacement) initialize(ctx context.Context) error {
+	current, err := readKBPlacement(p.host.sup.db)
+	if err != nil {
+		return err
+	}
+	if current.Stage != kbPlacementInit || current.haOwner() != p.record.haOwner() {
+		return errors.New("知识库归属已变更，停止初始化")
+	}
 	if _, err := readKBOwnerRecord(p.local.livePath()); errors.Is(err, os.ErrNotExist) {
 		if err := discardKBStage(p.local.stagePath()); err != nil {
 			return err

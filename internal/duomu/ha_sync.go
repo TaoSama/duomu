@@ -97,6 +97,7 @@ func (m *haManager) ProbeStandby(ctx context.Context, rawURL string) (HAProbeRes
 }
 
 type peerHealthPayload struct {
+	KB             *kbHAOwner     `json:"kb_owner,omitempty"`
 	Uploads        HAUploadStatus `json:"uploads"`
 	OK             bool           `json:"ok"`
 	Name           string         `json:"name"`
@@ -1030,12 +1031,38 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	if epoch == m.standbySnapEpoch && seq <= m.standbySyncSeq {
 		return fmt.Errorf("stale snapshot sequence %d <= %d for epoch %d", seq, m.standbySyncSeq, epoch)
 	}
+	var snapshotOwner *kbHAOwner
+	if m.srv != nil && m.srv.kbPlacement != nil {
+		incoming, err := readKBPlacementFile(tmpPath)
+		if err != nil {
+			return err
+		}
+		if incoming.Epoch == 0 && (m.kbSnapshotOwner != nil || m.srv.kbPlacement.view.Load().Stage != kbPlacementInit) {
+			return errors.New("已有知识库归属，拒绝缺少归属的快照")
+		}
+		if m.kbSnapshotOwner != nil && m.standbySnapSHA != "" {
+			if err := checkKBHATransition(*m.kbSnapshotOwner, incoming); err != nil {
+				old, readErr := readKBPlacementFile(finalPath)
+				if readErr != nil {
+					return errors.Join(err, readErr)
+				}
+				if old.haOwner() != *m.kbSnapshotOwner || !kbHAConfirmedRollback(old, incoming, tmpPath) {
+					return err
+				}
+			}
+		}
+		if incoming.Epoch != 0 {
+			next := incoming.haOwner()
+			snapshotOwner = &next
+		}
+	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return err
 	}
 
 	m.standbySyncAt = m.now()
 	m.standbySyncBytes = sizeBytes
+	m.kbSnapshotOwner = snapshotOwner
 	m.standbySnapPath = finalPath
 	m.standbySnapSHA = gotHex
 	m.standbySnapEpoch = epoch
@@ -1717,6 +1744,11 @@ func (m *haManager) HealthCheck(ctx context.Context) (HAStatusResponse, error) {
 		if idx := m.findWarmLocked(standby.ID); idx >= 0 && m.cfg.WarmStandbys[idx].URL == standby.URL {
 			m.cfg.WarmStandbys[idx].Reachable = true
 			m.cfg.WarmStandbys[idx].Synced = synced
+			if needCatchup {
+				m.kbPeerOwner = nil
+			} else {
+				m.kbPeerOwner, m.kbPeerID = ph.KB, standby.ID
+			}
 			m.cfg.WarmStandbys[idx].LatencyMS = latMS
 			m.cfg.WarmStandbys[idx].SyncLagSec = lagSec
 			m.cfg.WarmStandbys[idx].LastSyncAt = syncAt
@@ -2721,6 +2753,7 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 	m.cfg.WarmStandbys[idx].LatencyMS = latMS
 	m.cfg.WarmStandbys[idx].LastProbeAt = now
 	if err == nil && ph.OK {
+		m.kbPeerOwner, m.kbPeerID = ph.KB, target.ID
 		m.cfg.WarmStandbys[idx].Uploads = ph.Uploads
 		m.cfg.WarmStandbys[idx].Synced = ph.Synced
 		m.cfg.WarmStandbys[idx].SyncLagSec = ph.SyncLagSec

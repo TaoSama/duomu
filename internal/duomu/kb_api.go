@@ -23,6 +23,7 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/super/kb/retry", s.auth(http.HandlerFunc(s.retryKB)))
 
 	if s.kbPlacement != nil {
+		mux.Handle("POST /api/super/kb/recovery", s.auth(http.HandlerFunc(s.recoverKBPlacement)))
 		mux.Handle("POST /api/super/kb/machine", s.auth(http.HandlerFunc(s.moveKBMachine)))
 	}
 	s.kbResourceRoutes(mux)
@@ -94,22 +95,36 @@ func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings := kb.currentSettings()
-	_, status, lastErr, rev := s.sup.kbStateView()
-	out := map[string]any{"settings": settings, "status": status, "status_error": lastErr, "rev": rev}
-	var placementGeneration *kbGenerationStatus
+	out := map[string]any{}
+	var owner *kbOwnerView
+	var status, lastErr string
+	var rev uint64
 	if p := s.kbPlacement; p != nil {
-		placement := p.uiStatus()
+		view := p.view.Load()
+		placement := p.statusFor(view)
 		settings.Machine = placement.Machine
-		out["settings"], out["placement"] = settings, placement
-		observed := p.view.Load().Owner.Generation
-		if observed.State == "" {
-			observed.State = "paused"
-		}
-		placementGeneration = &observed
+		out["placement"] = placement
+		status, lastErr, rev = view.Status, view.Owner.Error, view.Rev
+		owner = &view.Owner
+	} else {
+		_, status, lastErr, rev = s.sup.kbStateView()
 	}
+	out["settings"], out["status"], out["status_error"], out["rev"] = settings, status, lastErr, rev
 	if master, device := s.identity(r); master || device != nil && device.Kind == "browser" {
-		if placementGeneration != nil {
-			out["generation"] = *placementGeneration
+		if owner != nil {
+			// No owner observation is not evidence of an empty queue.
+			out["ingestion"] = nil
+			if owner.Ingestion.Known {
+				out["ingestion"] = owner.Ingestion
+			}
+			switch {
+			case !settings.Enabled:
+				out["generation"] = kbGenerationStatus{State: "paused"}
+			case status != kbStatusOn || owner.Generation.State == "":
+				out["generation"] = map[string]string{"state": "unknown"}
+			default:
+				out["generation"] = owner.Generation
+			}
 		} else {
 			generation, err := kb.generationStatus(r.Context(), settings, status)
 			if err != nil {
@@ -117,6 +132,16 @@ func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			out["generation"] = generation
+			out["ingestion"] = nil
+			// The local catalog is initialized lazily on first enable.
+			if status == kbStatusOn {
+				ingestion, err := kb.ingestionStatus(r.Context())
+				if err != nil {
+					fail(w, err)
+					return
+				}
+				out["ingestion"] = ingestion
+			}
 		}
 		if s.herdr != nil {
 			out["machines"] = s.extMachineViews()

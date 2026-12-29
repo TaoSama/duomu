@@ -108,7 +108,7 @@ func (in *kbIngest) retryGeneration() error {
 
 func (in *kbIngest) generationBound() bool {
 	cfg := in.engine.currentSettings()
-	return in.engine.hasModel(cfg)
+	return !in.engine.recoveryBudgetSpent() && in.engine.hasModel(cfg)
 }
 
 var errKBGenerationIneligible = errors.New("archive is outside the current collection scope")
