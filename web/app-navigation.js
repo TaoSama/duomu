@@ -511,7 +511,9 @@ duomuApp.register(function* (shared) {
       if (node && node.hidden !== (next !== v)) node.hidden = next !== v;
     }
     const kept = !!shared.tabShell?.enter(next, id);
-    const head = (0, shared.$)(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
+    // Looked up inside the open view: a page-wide search walks every parked tab.
+    const openView = (0, shared.$)(VIEW_IDS.find(([, v]) => v === next)?.[0] || ".main > .view:not([hidden])");
+    const head = openView?.querySelector(":scope > .d-head") || (0, shared.$)(".reader-view:not([hidden]) .rv-head-inner");
     if (next !== "wb" && head && shared.sidebarToggle.parentElement !== head) head.prepend(shared.sidebarToggle);
     if (prevView && typeof shared.scheduleRouteSidebar === "function") {
       (0, shared.scheduleRouteSidebar)(next === "ext" || next === "pane" ? id : "");

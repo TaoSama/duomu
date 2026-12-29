@@ -46,7 +46,8 @@ duomuApp.register(function* (shared) {
       schedule();
     };
     if (document.hidden) setTimeout(run, 0);
-    else requestAnimationFrame(() => setTimeout(run, 0));
+    // One frame draws the tab; the next leaves room for it to reach the screen.
+    else requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(run, 0)));
   }
 
   function cancelIdle() {
