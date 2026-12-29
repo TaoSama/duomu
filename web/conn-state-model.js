@@ -180,8 +180,8 @@
     };
   }
 
-  // Normalizes a Hub-authored FleetUpgradeSnapshot (from SSE state, /api/version,
-  // or /api/ha/status) into a uniform view object.
+  // Normalizes a Hub-authored FleetUpgradeSnapshot (from SSE state or /api/version)
+  // into a uniform view object.
   function normalizeUpgradeSnapshot(raw) {
     if (!raw || typeof raw !== "object" || !Array.isArray(raw.items) || !raw.items.length) return null;
     if (raw.active === false) return null;
@@ -191,15 +191,18 @@
       if (st === "queued") st = "waiting";
       if (st === "updating") st = "downloading";
       const local = Boolean(it.local);
+      const standby = Boolean(it.standby);
       const isRouter = Boolean(it.is_router ?? it.isRouter);
       return {
         id: local ? "" : String(it.id || ""),
         name: String(it.name || (local ? "hub" : it.id || "")),
         local,
+        standby,
         isRouter,
         phase: Number(it.phase) || (local ? 1 : isRouter ? 3 : 2),
         fromVersion: String(it.from_version || it.fromVersion || ""),
         version: String(it.version || ""),
+        targetVersion: String(it.target_version || it.targetVersion || ""),
         status: st || "waiting",
         error: String(it.error || ""),
         errorCode: String(it.error_code || it.errorCode || ""),
@@ -212,12 +215,12 @@
       targetVersion: latest,
       active: raw.active !== false,
       running: typeof raw.running === "boolean" ? raw.running : undefined,
+      betweenSteps: Boolean(raw.between_steps ?? raw.betweenSteps),
       done: typeof raw.done === "number" ? raw.done : undefined,
       total: typeof raw.total === "number" ? raw.total : undefined,
       failed: typeof raw.failed === "number" ? raw.failed : undefined,
       skipped: typeof raw.skipped === "number" ? raw.skipped : undefined,
       unknown: typeof raw.unknown === "number" ? raw.unknown : undefined,
-      activePhase: typeof raw.active_phase === "number" ? raw.active_phase : undefined,
       hubBlocked: typeof raw.hub_blocked === "boolean" ? raw.hub_blocked : undefined,
       allDone: typeof raw.all_done === "boolean" ? raw.all_done : undefined,
       updatedAt: raw.updated_at || "",
@@ -226,7 +229,7 @@
   }
 
   function rolloutStats(plan) {
-    const items = (plan?.items || []).filter((x) => x.status !== "up_to_date");
+    const items = (plan?.items || []).filter((x) => !x.standby && x.status !== "up_to_date");
     const targeted = items.filter((x) => x.status !== "skipped" && x.status !== "unknown");
     const done = typeof plan?.done === "number" ? plan.done : targeted.filter((x) => x.status === "done").length;
     const failed = typeof plan?.failed === "number" ? plan.failed : targeted.filter((x) => x.status === "failed").length;
@@ -240,24 +243,16 @@
     const hubBlocked = typeof plan?.hubBlocked === "boolean"
       ? plan.hubBlocked
       : targeted.some((x) => x.phase === 1 && x.status === "failed");
-    const running = typeof plan?.running === "boolean" ? plan.running : (active > 0);
-    let activePhase = typeof plan?.activePhase === "number" ? plan.activePhase : 0;
-    if (running && !activePhase) {
-      for (const p of [1, 2, 3]) {
-        if (targeted.some((x) => x.phase === p && (x.status === "downloading" || x.status === "updating" || x.status === "restarting" || x.status === "waiting" || x.status === "queued"))) {
-          activePhase = p;
-          break;
-        }
-      }
-    }
+    const gapOpen = waiting > 0 && failed === 0;
+    const running = typeof plan?.running === "boolean" ? plan.running : (active > 0 || gapOpen);
+    const betweenSteps = Boolean(plan?.betweenSteps) || (running && active === 0 && waiting > 0);
     const finished = target > 0 && !running;
     const allDone = typeof plan?.allDone === "boolean"
       ? plan.allDone
       : (finished && failed === 0 && done === target && waiting === 0);
-    const partial = finished && failed === 0 && !allDone && done > 0 && waiting > 0;
     return {
       target, total: target, done, failed, downloading, restarting, active, waiting, queued: waiting,
-      skipped, unknown, hubBlocked, activePhase, running, finished, allDone, partial,
+      skipped, unknown, hubBlocked, running, betweenSteps, finished, allDone,
     };
   }
 
@@ -356,18 +351,17 @@
       const s = rolloutStats(rollout);
       if (s.running) {
         const pct = s.target ? Math.max(8, Math.round(((s.done + s.active * 0.45) / s.target) * 100)) : 0;
-        const phaseCls = (p) => (s.activePhase > p || s.allDone) ? "done" : s.activePhase === p ? "now" : "";
         const progLabel = t("upd.progressCount", { done: s.done, total: s.target }, `升级中 ${s.done}/${s.target}`);
+        const leadIcon = s.betweenSteps ? ico("clock") : ico("loader-circle", "ha-upd-spin");
+        const rightMeta = s.betweenSteps
+          ? t("upd.betweenSteps", null, "等待下一台")
+          : (targetTag || "");
         return {
           progress: true,
           html: `
             <div class="ha-upd-rail-top">
-              <span class="ha-upd-rail-l">${ico("loader-circle", "ha-upd-spin")}<span>${esc(progLabel)}</span></span>
-              <span class="ha-upd-phases">
-                <span class="${phaseCls(1)}">${esc(t("upd.phase1", null, "主服"))}</span><span>›</span>
-                <span class="${phaseCls(2)}">${esc(t("upd.phase2", null, "节点并行"))}</span><span>›</span>
-                <span class="${phaseCls(3)}">${esc(t("upd.phase3", null, "主控最后"))}</span>
-              </span>
+              <span class="ha-upd-rail-l">${leadIcon}<span>${esc(progLabel)}</span></span>
+              ${rightMeta ? `<span class="ha-upd-rail-r">${esc(rightMeta)}</span>` : ""}
             </div>
             <div class="ha-upd-bar"><i style="width:${pct}%"></i></div>`,
         };
@@ -395,19 +389,6 @@
             </span>`,
         };
       }
-      if (s.partial) {
-        const partTag = shortVerTag(rollout.latest || latestVer);
-        const partMsg = t("upd.partialSummary", { done: s.done, total: s.target, ver: partTag }, `${s.done}/${s.target} 已升至 ${partTag}`);
-        return {
-          progress: false,
-          html: `
-            <span class="ha-pop-foot-msg ok">${ico("circle-check")}<span>${esc(partMsg)}</span></span>
-            <span class="ha-pop-foot-r">
-              <button type="button" class="btn compact primary" data-ha-act="update-all"${rolloutBusy ? ' aria-busy="true" disabled' : ""}>${esc(t("upd.allBtn", null, "全部更新"))}</button>
-              ${connectBtn(true)}
-            </span>`,
-        };
-      }
     }
 
     if (hasUpdate) {
@@ -423,6 +404,35 @@
     }
 
     return { progress: false, html: `<span class="ha-pop-ver" id="ha-pop-ver"><span>${esc(verText)}</span></span>${connectBtn(false)}` };
+  }
+
+  function renderFleetUpgradeBannerHTML({ rollout, rolloutActive, rolloutBusy, outdated, latestVer, t, esc }) {
+    const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
+    if (rollout && rolloutActive) {
+      const s = rolloutStats(rollout);
+      if (s.running) {
+        const activeNames = (rollout.items || [])
+          .filter((x) => !x.standby && (x.status === "downloading" || x.status === "restarting"))
+          .map((x) => x.name);
+        const prog = t("upd.progressCount", { done: s.done, total: s.target }, `升级中 ${s.done}/${s.target}`);
+        const detail = activeNames.length
+          ? ` · ${activeNames.join(sep)}`
+          : (s.betweenSteps ? ` · ${t("upd.betweenSteps", null, "等待下一台")}` : "");
+        return `<div class="fleet-up"><p class="pair-hint">${esc(prog + detail)}</p></div>`;
+      }
+      if (s.failed > 0) {
+        const msg = t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`);
+        return `<div class="fleet-up failed"><p class="pair-hint">${esc(msg)}</p><button type="button" class="btn small primary" data-fleet-up="retry"${rolloutBusy ? " disabled" : ""}>${esc(t("upd.retryFailed", null, "重试失败"))}</button><button type="button" class="btn small ghost" data-fleet-up="stop">${esc(t("upd.doneBtn", null, "完成"))}</button></div>`;
+      }
+      if (s.allDone) {
+        const doneMsg = formatRolloutDoneText(s, rollout.latest || latestVer, t);
+        return `<div class="fleet-up"><p class="pair-hint">${esc(doneMsg)}</p><button type="button" class="btn small ghost" data-fleet-up="stop">${esc(t("upd.doneBtn", null, "完成"))}</button></div>`;
+      }
+    }
+    const old = Array.isArray(outdated) ? outdated : [];
+    if (!old.length) return "";
+    const ver = latestVer || "";
+    return `<div class="fleet-up"><p class="pair-hint">${esc(t("dev.fleetReady", { n: old.length, ver, names: old.map((m) => m.name).join(sep) }, `${old.length} 台电脑可以更新到 ${ver}：${old.map((m) => m.name).join("、")}`))}</p><button type="button" class="btn small primary" data-fleet-up="start"${rolloutBusy ? " disabled" : ""}>${esc(t("dev.fleetStart", null, "全部更新"))}</button></div>`;
   }
 
   globalThis.duomuConnState = {
@@ -441,5 +451,6 @@
     renderConnRightHTML,
     renderConnSubErrorHTML,
     renderHaPopFooterHTML,
+    renderFleetUpgradeBannerHTML,
   };
 })();

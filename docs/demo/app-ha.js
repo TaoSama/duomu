@@ -239,7 +239,6 @@ duomuApp.register(function* (shared) {
       }
       haStatus = data;
       writeCachedHA(data);
-      if (typeof shared.onHubUpgradeSnapshot === "function") shared.onHubUpgradeSnapshot(data.upgrade || null);
       syncHaUI();
       return data;
     }).catch((err) => {
@@ -651,7 +650,11 @@ duomuApp.register(function* (shared) {
       const graceMeta = warm ? (graceMin === 0 ? t("ha.graceManual") : t("ha.graceShortAuto", { min: graceMin })) : "";
       let warmRow = "";
       if (warm) {
-        const wDot = isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online";
+        const wRi = shared.isFleetRolloutActive?.() ? shared.getActiveRolloutItem?.(warm.id) : null;
+        const wUpd = Boolean(wRi && wRi.status !== "up_to_date");
+        const wDot = wUpd
+          ? (wRi.status === "failed" ? "bad" : wRi.status === "done" ? "online" : (shared.connDotClass?.(wRi.status, "online") || "online"))
+          : (isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online");
         const wRole = isStandby ? t("ha.roleActive") : t("ha.roleStandby");
         const wUnsynced = warm.synced === false || (warm.sync_lag_sec ?? 0) < 0;
         const wSub = isSwitching
@@ -661,10 +664,12 @@ duomuApp.register(function* (shared) {
           : wUnsynced ? t("ha.statusUnsyncedNoMs")
           : isLagging ? t("ha.statusSyncLagNoMs", { sec: warm.sync_lag_sec || 0 })
           : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 });
-        const wRight = isSwitching ? "" : warm.reachable && warm.latency_ms > 0 ? `${warm.latency_ms}ms` : t("ha.statusUnreachable");
-        const wRightCls = !warm.reachable ? "bad" : isLagging ? "attn" : isStandby ? "ok" : "";
+        const wRightHTML = wUpd && typeof shared.renderConnRightHTML === "function"
+          ? shared.renderConnRightHTML(warm.id, wRi.status === "restarting" ? "restarting" : (warm.reachable ? "online" : "offline"), warm.latency_ms, false)
+          : (isSwitching ? "" : esc(warm.reachable && warm.latency_ms > 0 ? `${warm.latency_ms}ms` : t("ha.statusUnreachable")));
+        const wRightCls = wUpd ? "" : (!warm.reachable ? "bad" : isLagging ? "attn" : isStandby ? "ok" : "");
         warmRow = `
-          <div class="ha-pop-hub-row" id="ha-pop-warm-row">
+          <div class="ha-pop-hub-row" id="ha-pop-warm-row" data-pop-warm="${esc(warm.id)}">
             <div class="ha-pop-hub-l">
               <span class="dot ${wDot}"></span>
               <div class="ha-pop-hub-text">
@@ -672,7 +677,7 @@ duomuApp.register(function* (shared) {
                 <small class="${!warm.reachable ? "bad" : isLagging ? "attn" : ""}">${esc(wSub)}</small>
               </div>
             </div>
-            ${wRight ? `<span class="ha-pop-hub-r ${wRightCls}">${esc(wRight)}</span>` : ""}
+            ${wRightHTML ? `<span class="ha-pop-hub-r ${wRightCls}">${wRightHTML}</span>` : ""}
           </div>`;
       }
 

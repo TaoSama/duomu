@@ -154,7 +154,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 		if s.serveCachedReaderFile(w, reader.key) {
 			return
 		}
-		if nodeUpgrade {
+		if nodeUpgrade && !isNodeConnRestarting(s, machine, s.restartNow()) && !s.isMachineUpgradeRestarting(machine) {
 			s.failMachineUpgrade(machine, upgradeErrOffline, "电脑当前离线")
 		}
 		writeJSON(w, 503, map[string]any{"error": "这台电脑现在不在线（" + machine + "）"})

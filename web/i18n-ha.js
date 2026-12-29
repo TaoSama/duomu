@@ -168,6 +168,7 @@ globalThis.DuomuI18n?.add({
   "upd.stageNow2": ["节点并行", "Nodes"],
   "upd.stageNow3": ["主控最后", "Router"],
   "upd.progressCount": ["升级中 {done}/{total}", "Updating {done}/{total}"],
+  "upd.betweenSteps": ["等待下一台", "Waiting for next"],
   "upd.partialSummary": ["{done}/{total} 已升至 {ver}", "{done}/{total} updated {ver}"],
   "upd.stWaiting": ["等待中", "Waiting"],
   "upd.stDownloading": ["下载中", "Downloading"],

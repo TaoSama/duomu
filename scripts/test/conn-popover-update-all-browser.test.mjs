@@ -593,3 +593,111 @@ test("R3 P1: Trust backend outdated=false for dev Hub and newer Hub (> latest); 
     assert.match(res.footText, /1 台已升至 \.42 · 1 台离线跳过/);
   }
 });
+
+test("R1 P1-1/P1-3/P1-4 + Standby: gap stays updating (hides Update All), no phase rail, Devices banner unified, warm standby shown without inflating Total", async (t) => {
+  const gapInit = () => {
+    window.__duomuDemoUpgrade = {
+      target_version: "v0.2.42",
+      updated_at: new Date().toISOString(),
+      items: [
+        { id: "", name: "hub-primary", local: true, is_router: false, phase: 1, from_version: "v0.2.41", version: "v0.2.41", status: "waiting", error: "", error_code: "" },
+        { id: "macbook", name: "macbook", local: false, is_router: false, phase: 2, from_version: "v0.2.41", version: "v0.2.42", status: "done", error: "", error_code: "" },
+        { id: "studio", name: "studio", local: false, is_router: false, phase: 2, from_version: "v0.2.41", version: "v0.2.41", status: "skipped", error: "", error_code: "" },
+        { id: "ws-east", name: "standby-east", local: false, standby: true, phase: 2, from_version: "v0.2.41", version: "v0.2.41", status: "restarting", error: "", error_code: "" },
+      ],
+    };
+  };
+  const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light", initScript: gapInit }, "?ha=update&clean#/devices/machines");
+  await page.locator("#update-note.is-updating").waitFor({ state: "visible" });
+
+  // P1-4: Devices > Machines top banner shows Hub progress and zero second Update All button
+  const devBanner = await page.evaluate(() => ({
+    text: document.querySelector(".fleet-up")?.textContent.trim() || "",
+    hasStartBtn: Boolean(document.querySelector('[data-fleet-up="start"]')),
+    pillText: document.querySelector("#update-note")?.textContent.trim() || "",
+  }));
+  assert.match(devBanner.text, /升级中 1\/2/, `Devices banner must reflect Hub progress: ${devBanner.text}`);
+  assert.match(devBanner.text, /等待下一台/, `Devices banner shows calm gap status: ${devBanner.text}`);
+  assert.equal(devBanner.hasStartBtn, false, "Devices page must not show second Update All during active wave");
+  assert.match(devBanner.pillText, /升级中 1\/2/, "Footer pill must stay Updating during gap, never revert to 有新版");
+
+  // Open #ha-pop -> P1-1 (hides Update All, shows 等待下一台), P1-3 (no .ha-upd-phases), Standby visible
+  await page.locator("#nav-devices").click();
+  await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+  const pop = await page.evaluate(() => ({
+    footText: document.querySelector("#ha-pop-foot")?.textContent.trim() || "",
+    hasUpdateAll: Boolean(document.querySelector('#ha-pop [data-ha-act="update-all"]')),
+    hasPhaseRail: Boolean(document.querySelector("#ha-pop .ha-upd-phases")),
+    warmRight: document.querySelector("#ha-pop-warm-row .ha-pop-hub-r")?.textContent.trim() || "",
+    warmDot: document.querySelector("#ha-pop-warm-row .dot")?.className || "",
+  }));
+  assert.match(pop.footText, /升级中 1\/2/, `Popover footer must keep 升级中 1/2 in gap: ${pop.footText}`);
+  assert.match(pop.footText, /等待下一台/, `Popover footer shows 等待下一台 in gap: ${pop.footText}`);
+  assert.equal(pop.hasUpdateAll, false, "Gap must never expose Update All");
+  assert.equal(pop.hasPhaseRail, false, "Misleading 3-step phase rail must be removed");
+  assert.match(pop.warmRight, /重启中/, `Warm standby row must show restarting status: ${pop.warmRight}`);
+  assert.match(pop.warmDot, /\brestarting\b/, `Warm standby dot must be yellow restarting: ${pop.warmDot}`);
+});
+
+test("R1 P1-2: Page refresh after clicking Update All auto-resumes remaining waiting nodes (and bystander never double-dispatches)", async (t) => {
+  // Tab A (owner that clicked Update All before Hub restarted & reloaded): has sessionStorage marker
+  const ownerPage = await open(t, {
+    width: 1440,
+    height: 900,
+    lang: "zh",
+    theme: "light",
+    initScript: () => {
+      sessionStorage.setItem("duomu.upgradeDispatch.v1", JSON.stringify({ target: "v0.2.42", startedAt: Date.now() }));
+      window.__duomuDemoUpgrade = {
+        target_version: "v0.2.42",
+        updated_at: new Date().toISOString(),
+        items: [
+          { id: "", name: "hub-primary", local: true, is_router: false, phase: 1, from_version: "v0.2.41", version: "v0.2.42", status: "done", error: "", error_code: "" },
+          { id: "macbook", name: "macbook", local: false, is_router: false, phase: 2, from_version: "v0.2.41", version: "v0.2.41", status: "waiting", error: "", error_code: "" },
+          { id: "studio", name: "studio", local: false, is_router: false, phase: 2, from_version: "v0.2.41", version: "v0.2.41", status: "skipped", error: "", error_code: "" },
+        ],
+      };
+      window.__duomuDemoUpdateDelayMs = 120;
+      window.__duomuDemoDownloadMs = 20;
+    },
+  }, "?ha=update&clean#/devices/connect");
+
+  // Auto-resumed macbook upgrade completes -> 2/2 done and macbook upgraded to v0.2.42!
+  await ownerPage.locator("#nav-devices").click();
+  await ownerPage.locator('#ha-pop [data-ha-act="update-done-dismiss"]').waitFor({ state: "visible", timeout: 7000 });
+  const ownerRes = await ownerPage.evaluate(() => ({
+    macVer: window.__duomuDemoHA.machines.find((x) => x.id === "macbook")?.version || "",
+    ownerFlag: sessionStorage.getItem("duomu.upgradeDispatch.v1"),
+  }));
+  assert.equal(ownerRes.macVer, "v0.2.42", "refreshed owner tab must automatically resume and upgrade waiting macbook");
+  assert.equal(ownerRes.ownerFlag, null, "dispatch owner marker must clear upon completion");
+
+  // Tab B (bystander without sessionStorage marker): watches same gap state and never upgrades macbook
+  const bystander = await open(t, {
+    width: 1440,
+    height: 900,
+    lang: "zh",
+    theme: "light",
+    initScript: () => {
+      sessionStorage.removeItem("duomu.upgradeDispatch.v1");
+      window.__duomuDemoUpgrade = {
+        target_version: "v0.2.42",
+        updated_at: new Date().toISOString(),
+        items: [
+          { id: "", name: "hub-primary", local: true, is_router: false, phase: 1, from_version: "v0.2.41", version: "v0.2.42", status: "done", error: "", error_code: "" },
+          { id: "macbook", name: "macbook", local: false, is_router: false, phase: 2, from_version: "v0.2.41", version: "v0.2.41", status: "waiting", error: "", error_code: "" },
+        ],
+      };
+      window.__duomuDemoUpdateDelayMs = 80;
+      window.__duomuDemoDownloadMs = 20;
+    },
+  }, "?ha=update&clean#/devices/connect");
+  await bystander.locator("#update-note.is-updating").waitFor({ state: "visible" });
+  await bystander.waitForTimeout(600);
+  const byRes = await bystander.evaluate(() => ({
+    macVer: window.__duomuDemoHA.machines.find((x) => x.id === "macbook")?.version || "",
+    macStatus: window.__duomuDemoUpgrade?.items?.find((x) => x.id === "macbook")?.status || "",
+  }));
+  assert.equal(byRes.macVer, "v0.2.41", "bystander tab must never auto-dispatch macbook upgrade");
+  assert.equal(byRes.macStatus, "waiting", "macbook must remain waiting on bystander tab");
+});

@@ -153,20 +153,24 @@
   };
   const demoUpgradeSnapshot = () => {
     const wave = window.__duomuDemoUpgrade;
-    if (!wave || wave.dismissed || !Array.isArray(wave.items) || !wave.items.length) return undefined;
+    if (!wave || !Array.isArray(wave.items) || !wave.items.length) return undefined;
     const ha = window.__duomuDemoHA;
     const items = wave.items.map((it) => {
-      const m = it.local ? ha?.primary : ha?.machines?.find((x) => x.id === it.id);
+      const m = it.local
+        ? ha?.primary
+        : (it.standby ? ha?.warm_standbys?.find((x) => x.id === it.id) : ha?.machines?.find((x) => x.id === it.id));
       const ver = m?.version || it.version || "";
-      const online = it.local ? (m ? m.online !== false : true) : Boolean(m?.online);
+      const online = it.local ? (m ? m.online !== false : true) : Boolean(it.standby ? m?.reachable : m?.online);
       let status = it.status;
-      if (online && wave.target_version && ver === wave.target_version && ["waiting", "downloading", "restarting", "failed"].includes(status)) {
+      const target = it.target_version || wave.target_version;
+      if (online && target && ver === target && ["waiting", "downloading", "restarting", "failed"].includes(status)) {
         status = "done";
       }
       return { ...it, version: ver, status, ...(status === "done" ? { error: "", error_code: "" } : {}) };
     });
     let total = 0, done = 0, failed = 0, downloading = 0, restarting = 0, waiting = 0, skipped = 0, unknown = 0, hubBlocked = false;
     for (const it of items) {
+      if (it.standby) continue;
       if (it.status === "up_to_date") continue;
       if (it.status === "skipped") { skipped++; continue; }
       if (it.status === "unknown") { unknown++; continue; }
@@ -178,13 +182,9 @@
       else if (it.status === "waiting") waiting++;
     }
     if (!total) return undefined;
-    const running = downloading > 0 || restarting > 0;
-    let activePhase = 0;
-    if (running) {
-      for (const p of [1, 2, 3]) {
-        if (items.some((x) => x.phase === p && (x.status === "downloading" || x.status === "restarting"))) { activePhase = p; break; }
-      }
-    }
+    const gapOpen = waiting > 0 && failed === 0;
+    const running = downloading > 0 || restarting > 0 || gapOpen;
+    const betweenSteps = gapOpen && downloading === 0 && restarting === 0;
     const allDone = !running && failed === 0 && done === total && waiting === 0;
     const active = running || failed > 0 || allDone || done > 0;
     if (!active) return undefined;
@@ -192,12 +192,12 @@
       target_version: wave.target_version,
       active,
       running,
+      between_steps: betweenSteps,
       done,
       total,
       failed,
       skipped,
       unknown,
-      active_phase: activePhase,
       hub_blocked: hubBlocked,
       all_done: allDone,
       updated_at: wave.updated_at || new Date().toISOString(),
@@ -4175,7 +4175,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             last_ok_at: rec?.last_ok_at || null,
             overdue,
           },
-          ...(demoUpgradeSnapshot() ? { upgrade: demoUpgradeSnapshot() } : {}),
         };
       };
       if (p === "/api/ha/status") return json(haStatus());

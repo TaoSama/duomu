@@ -210,7 +210,7 @@ html[lang="en"] .ha-pop-hub-r {
 .ha-pop-m-err {
   flex: 1 0 100%;
   padding-left: 15px;
-  font-size: var(--fs-tiny);
+  font-size: var(--fs-small);
   line-height: 1.35;
   color: var(--danger);
   overflow: hidden;
@@ -261,16 +261,12 @@ html[lang="en"] .ha-pop-hub-r {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ha-upd-phases {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.ha-upd-rail-r {
   flex: none;
   font-size: var(--fs-micro);
   color: var(--t-meta);
+  white-space: nowrap;
 }
-.ha-upd-phases .done { color: var(--ok); }
-.ha-upd-phases .now { color: var(--info); font-weight: var(--fw-medium); }
 .ha-upd-bar {
   height: 4px;
   border-radius: 999px;

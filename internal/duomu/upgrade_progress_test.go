@@ -144,9 +144,6 @@ func TestUpgradeProgress_ScriptPerMachineFlowAndDenominator(t *testing.T) {
 	if verBody.Upgrade == nil || verBody.Upgrade.Total != 4 || findSnapItem(verBody.Upgrade, "node-a").Status != upgradeStatusDownloading {
 		t.Fatalf("/api/version upgrade mismatch: %+v", verBody.Upgrade)
 	}
-	if haSnap := srv.ha.Status().Upgrade; haSnap == nil || haSnap.Total != 4 || findSnapItem(haSnap, "node-a").Status != upgradeStatusDownloading {
-		t.Fatalf("ha.Status().Upgrade mismatch: %+v", haSnap)
-	}
 
 	// 2) Release node-a download -> transitions immediately to restarting (yellow, not offline).
 	close(releaseDownloadA)
@@ -282,8 +279,8 @@ func TestUpgradeProgress_HubRestartRecoveryFromSQLite(t *testing.T) {
 		auths: srv.auths,
 	}
 	afterOK := srvNew.upgradeSnapshot()
-	if afterOK == nil || afterOK.Running || afterOK.Done != 1 || afterOK.Total != 4 {
-		t.Fatalf("after Hub booted on newVer: snap=%+v, want done=1/4 running=false", afterOK)
+	if afterOK == nil || !afterOK.Running || !afterOK.BetweenSteps || afterOK.Done != 1 || afterOK.Total != 4 {
+		t.Fatalf("after Hub booted on newVer (3 nodes waiting): snap=%+v, want done=1/4 running=true between_steps=true", afterOK)
 	}
 	if got := findSnapItem(afterOK, "").Status; got != upgradeStatusDone {
 		t.Fatalf("Hub status after reboot on newVer = %q, want done", got)
@@ -407,8 +404,8 @@ func TestHubRestartBootGraceKeepsTotalStable(t *testing.T) {
 	// t+1s after Hub reboot: 0 remote nodes attached yet, but total MUST stay 5!
 	clock.Advance(time.Second)
 	snap := freshSrv.upgradeSnapshot()
-	if snap == nil || snap.Done != 1 || snap.Total != 4 || snap.Running {
-		t.Fatalf("post-boot upgradeSnapshot = %+v, want done=1 total=4 running=false", snap)
+	if snap == nil || snap.Done != 1 || snap.Total != 4 || !snap.Running || !snap.BetweenSteps {
+		t.Fatalf("post-boot upgradeSnapshot = %+v, want done=1 total=4 running=true between_steps=true", snap)
 	}
 	ms := freshSrv.stateMachines(clock.Now())
 	if len(ms) != 5 {
@@ -468,19 +465,21 @@ func TestHubRestartBootGraceKeepsTotalStable(t *testing.T) {
 		}
 	}
 
-	// t+15s: boot grace expires -> remaining unattached nodes flip cleanly to offline.
+	// t+15s: boot grace expires -> remaining unattached nodes flip to offline
+	// in /api/ha/status and stop being padded into stateMachines (P2-5).
 	clock.Advance(nodeReconnectGrace)
 	if len(sched.fires) == 0 {
 		t.Fatal("expected __hub_boot__ expiry timer to be scheduled")
 	}
 	sched.FireLast()
 	ms3 := freshSrv.stateMachines(clock.Now())
-	if len(ms3) != 5 {
-		t.Fatalf("after boot grace expiry, stateMachines = %d, want 5", len(ms3))
+	if len(ms3) != 2 {
+		t.Fatalf("after boot grace expiry, stateMachines = %d, want 2 (hub + reconnected node-a): %+v", len(ms3), ms3)
 	}
-	for _, m := range ms3 {
+	haSt3 := freshSrv.ha.Status()
+	for _, m := range haSt3.Machines {
 		if (m.ID == "node-c" || m.ID == "node-d") && m.ConnState != connStateOffline {
-			t.Fatalf("%s after 15s boot grace = %q, want offline", m.ID, m.ConnState)
+			t.Fatalf("%s after 15s boot grace in ha.Status = %q, want offline", m.ID, m.ConnState)
 		}
 	}
 }

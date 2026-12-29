@@ -3,6 +3,7 @@ package duomu
 import (
 	"database/sql"
 	"encoding/json"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -17,11 +18,13 @@ func (s *Server) collectUpgradeMachines(now time.Time) []upgradeLiveMachine {
 		routerMachine = s.sup.routerOn()
 	}
 	warmIDs := map[string]bool{}
+	var warmList []WarmStandby
 	if s.ha != nil {
 		s.ha.mu.RLock()
 		for _, w := range s.ha.cfg.WarmStandbys {
 			if w.ID != "" {
 				warmIDs[w.ID] = true
+				warmList = append(warmList, w)
 			}
 		}
 		s.ha.mu.RUnlock()
@@ -72,8 +75,6 @@ func (s *Server) collectUpgradeMachines(now time.Time) []upgradeLiveMachine {
 		})
 		seen[""] = true
 	}
-	// Include paired offline working machines known to auths so they appear
-	// as skipped rather than disappearing from the fleet list.
 	if s.auths != nil {
 		for _, d := range s.auths.list() {
 			if d.Kind != "machine" || warmIDs[d.ID] || seen[d.ID] {
@@ -90,6 +91,20 @@ func (s *Server) collectUpgradeMachines(now time.Time) []upgradeLiveMachine {
 			})
 			seen[d.ID] = true
 		}
+	}
+	// Include configured warm standbys for status visibility (excluded from Total).
+	for _, w := range warmList {
+		if seen[w.ID] {
+			continue
+		}
+		out = append(out, upgradeLiveMachine{
+			id:      w.ID,
+			name:    w.Name,
+			standby: true,
+			online:  w.Reachable,
+			version: w.Version,
+		})
+		seen[w.ID] = true
 	}
 	return out
 }
@@ -115,14 +130,29 @@ func savePersistedUpgradeState(db *sql.DB, wave *persistedUpgradeState) {
 		return
 	}
 	if wave == nil || len(wave.Items) == 0 {
-		_, _ = db.Exec(`DELETE FROM kv WHERE k = ?`, upgradeProgressKVKey)
+		if _, err := db.Exec(`DELETE FROM kv WHERE k = ?`, upgradeProgressKVKey); err != nil {
+			log.Printf("clear upgrade progress: %v", err)
+		}
 		return
 	}
 	b, err := json.Marshal(wave)
 	if err != nil {
+		log.Printf("marshal upgrade progress: %v", err)
 		return
 	}
-	_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, upgradeProgressKVKey, string(b))
+	if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, upgradeProgressKVKey, string(b)); err != nil {
+		log.Printf("save upgrade progress: %v", err)
+	}
+}
+
+func (s *Server) resetUpgradeTracker() {
+	if s == nil {
+		return
+	}
+	s.upgrade.mu.Lock()
+	s.upgrade.loaded = false
+	s.upgrade.wave = nil
+	s.upgrade.mu.Unlock()
 }
 
 func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine, now time.Time) (changed bool, timers []upgradeTimerReq) {
@@ -137,18 +167,23 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 	if loaded == nil {
 		return false, nil
 	}
-	s.upgrade.wave = loaded
-	s.upgrade.reconciledDB = true
+	// P2-1: Discard stale persisted waves (e.g. replicated to a standby days ago).
+	if !loaded.UpdatedAt.IsZero() && now.Sub(loaded.UpdatedAt) >= upgradeWaveGapTTL {
+		savePersistedUpgradeState(db, nil)
+		return false, nil
+	}
 
-	// Reconcile state across a Hub process restart (syscall.Exec).
+	// Boot-only reconciliation across Hub process restart (syscall.Exec):
+	// settle local Hub status and any in-flight node downloads interrupted by reboot.
 	byID := make(map[string]upgradeLiveMachine, len(live))
 	for _, m := range live {
 		byID[m.id] = m
 	}
-	target := strings.TrimSpace(loaded.TargetVersion)
+	waveTarget := strings.TrimSpace(loaded.TargetVersion)
 	for i := range loaded.Items {
 		it := &loaded.Items[i]
 		m, ok := byID[it.ID]
+		target := itemTargetVersion(it, waveTarget)
 		if it.Local {
 			it.Version = version
 			if it.Status == upgradeStatusRestarting || it.Status == upgradeStatusDownloading {
@@ -156,25 +191,18 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 					it.Status = upgradeStatusDone
 					it.Error = ""
 					it.ErrorCode = ""
-					it.Deadline = time.Time{}
-					it.UpdatedAt = now
-					changed = true
 				} else {
 					it.Status = upgradeStatusFailed
 					it.ErrorCode = upgradeErrVersionUnchanged
 					it.Error = "重启后仍为旧版本"
-					it.Deadline = time.Time{}
-					it.UpdatedAt = now
-					changed = true
 				}
+				it.Deadline = time.Time{}
+				it.UpdatedAt = now
+				changed = true
 			}
 			continue
 		}
-		if ok && m.version != "" {
-			it.Version = m.version
-		}
 		if it.Status == upgradeStatusDownloading {
-			// The Hub process restarted while proxying this node's download.
 			if ok && m.online && reachedTargetVersion(m.version, target) {
 				it.Status = upgradeStatusDone
 				it.Error = ""
@@ -183,7 +211,6 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 			} else if ok && m.conn == connStateRestarting {
 				it.Status = upgradeStatusRestarting
 				it.Deadline = now.Add(nodeUpgradeGrace)
-				timers = append(timers, upgradeTimerReq{key: it.ID, deadline: it.Deadline})
 			} else {
 				it.Status = upgradeStatusFailed
 				it.ErrorCode = upgradeErrHubRestarted
@@ -192,42 +219,31 @@ func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine
 			}
 			it.UpdatedAt = now
 			changed = true
-		} else if it.Status == upgradeStatusRestarting {
-			if ok && m.online && reachedTargetVersion(m.version, target) {
-				it.Status = upgradeStatusDone
-				it.Error = ""
-				it.ErrorCode = ""
-				it.Deadline = time.Time{}
-				it.UpdatedAt = now
-				changed = true
-			} else if !it.Deadline.IsZero() && !now.Before(it.Deadline) {
-				it.Status = upgradeStatusFailed
-				it.ErrorCode = upgradeErrTimeout
-				it.Error = "等待重启超时"
-				it.Deadline = time.Time{}
-				it.UpdatedAt = now
-				changed = true
-			} else if !it.Deadline.IsZero() {
-				timers = append(timers, upgradeTimerReq{key: it.ID, deadline: it.Deadline})
-			}
 		}
 	}
-	if changed {
-		loaded.UpdatedAt = now
+
+	// Delegate restarting/timeout/TTL reconciliation to the single shared pass.
+	recChanged, clearWave, recTimers := reconcileWaveLocked(loaded, live, now)
+	if clearWave {
+		savePersistedUpgradeState(db, nil)
+		return true, nil
 	}
-	return changed, timers
+	s.upgrade.wave = loaded
+	if changed || recChanged {
+		loaded.UpdatedAt = now
+		savePersistedUpgradeState(db, loaded)
+		return true, recTimers
+	}
+	return false, recTimers
 }
 
-// upgradeMachineBootHint peeks at the already-loaded upgrade wave without
-// re-entering machine collection so machineConnStatus can distinguish
-// previously-skipped offline nodes from nodes reconnecting after Hub boot.
-func (s *Server) upgradeMachineBootHint(machineID string, now time.Time) (status string, since, deadline time.Time) {
+func (s *Server) upgradeMachineBootHint(machineID string) (status string, since, deadline time.Time) {
 	if s == nil || machineID == "" {
 		return "", time.Time{}, time.Time{}
 	}
 	s.upgrade.mu.Lock()
 	defer s.upgrade.mu.Unlock()
-	if s.upgrade.wave == nil || s.upgrade.wave.Dismissed {
+	if s.upgrade.wave == nil {
 		return "", time.Time{}, time.Time{}
 	}
 	it := findUpgradeItem(s.upgrade.wave.Items, machineID)
@@ -237,11 +253,16 @@ func (s *Server) upgradeMachineBootHint(machineID string, now time.Time) (status
 	return it.Status, it.UpdatedAt, it.Deadline
 }
 
+func (s *Server) isMachineUpgradeRestarting(machineID string) bool {
+	st, _, dl := s.upgradeMachineBootHint(machineID)
+	return st == upgradeStatusRestarting && (dl.IsZero() || s.restartNow().Before(dl))
+}
+
 func (s *Server) unseenNodeConnStatus(machineID string, now time.Time) MachineConnStatus {
 	if s == nil || machineID == "" {
 		return MachineConnStatus{State: connStateOffline}
 	}
-	if st, since, deadline := s.upgradeMachineBootHint(machineID, now); st != "" {
+	if st, since, deadline := s.upgradeMachineBootHint(machineID); st != "" {
 		if st == upgradeStatusRestarting && !deadline.IsZero() && now.Before(deadline) {
 			return MachineConnStatus{
 				State:  connStateRestarting,
@@ -271,10 +292,10 @@ func (s *Server) unseenNodeConnStatus(machineID string, now time.Time) MachineCo
 	return MachineConnStatus{State: connStateOffline}
 }
 
-// stateMachines returns the unified machine list (local Hub + connected nodes +
-// paired working nodes awaiting reconnect after Hub startup), enriched with
-// backend conn_state so SSE state, /api/version, and /api/ha/status keep a
-// stable fleet total while nodes trickle back in after a Hub restart.
+// stateMachines returns local Hub + attached remote machines, plus unattached
+// paired working machines during the 15s Hub boot grace window (or while they
+// are in restarting/reconnecting), keeping fleet totals stable across Hub
+// restart (#t96686) without breaking deploy scripts on long-offline machines.
 func (s *Server) stateMachines(now time.Time) []Machine {
 	if s == nil || s.herdr == nil {
 		return nil
@@ -303,10 +324,15 @@ func (s *Server) stateMachines(now time.Time) []Machine {
 			seen[m.ID] = true
 		}
 	}
+	inBootGrace := !s.bootAt.IsZero() && now.Before(s.bootAt.Add(nodeReconnectGrace))
 	if s.auths != nil {
 		var extra []Machine
 		for _, d := range s.auths.list() {
 			if d.Kind != "machine" || d.ID == "" || warmIDs[d.ID] || seen[d.ID] {
+				continue
+			}
+			cs := s.machineConnStatus(d.ID, false, now)
+			if !inBootGrace && cs.State != connStateRestarting && cs.State != connStateReconnecting {
 				continue
 			}
 			extra = append(extra, Machine{
@@ -337,9 +363,7 @@ func (s *Server) scheduleUpgradeTimers(now time.Time, timers []upgradeTimerReq) 
 		if tr.deadline.IsZero() {
 			continue
 		}
-		key := "upgrade:" + tr.key
-		wait := tr.deadline.Sub(now)
-		s.connExpiry.schedule(key, wait, func() {
+		s.connExpiry.schedule("upgrade:"+tr.key, tr.deadline.Sub(now), func() {
 			s.onUpgradeTimerExpired()
 		})
 	}
@@ -363,14 +387,4 @@ func (s *Server) notifyUpgradeChanged() {
 	if s != nil && s.herdr != nil {
 		s.herdr.listsChanged()
 	}
-}
-
-func (s *Server) copyWaveLocked() *persistedUpgradeState {
-	if s.upgrade.wave == nil {
-		return nil
-	}
-	cp := *s.upgrade.wave
-	cp.Items = make([]MachineUpgradeItem, len(s.upgrade.wave.Items))
-	copy(cp.Items, s.upgrade.wave.Items)
-	return &cp
 }

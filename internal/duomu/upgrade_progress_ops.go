@@ -7,42 +7,68 @@ import (
 	"time"
 )
 
+func (s *Server) isStandbyHubRole() bool {
+	return s != nil && s.ha != nil && s.ha.Role() == "standby"
+}
+
 func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
-	if s == nil || s.node {
+	if s == nil || s.node || s.isStandbyHubRole() {
 		return
 	}
 	now := s.restartNow()
+	live := s.collectUpgradeMachines(now)
+	var curVer string
+	for _, m := range live {
+		if m.id == machineID {
+			curVer = strings.TrimSpace(m.version)
+			break
+		}
+	}
+	// P1-5: Only adopt a tag (or cached latest) when it is strictly newer than
+	// this machine's installed version; otherwise keep target unknown until the
+	// node reports the real target version on 200 OK.
 	targetTag = strings.TrimSpace(targetTag)
 	if targetTag == "" {
-		targetTag = latestVersion(false)
+		targetTag = strings.TrimSpace(latestVersion(false))
 	}
-	live := s.collectUpgradeMachines(now)
+	if targetTag != "" && curVer != "" && !outdated(curVer, targetTag) {
+		targetTag = ""
+	}
 	db := s.supDB()
 
 	s.upgrade.mu.Lock()
 	_, loadTimers := s.ensureUpgradeLoadedLocked(db, live, now)
+	var recTimers []upgradeTimerReq
 	if s.upgrade.wave != nil {
-		if _, clear := reconcileWaveLocked(s.upgrade.wave, live, now); clear {
+		var clear bool
+		_, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, now)
+		if clear {
 			s.upgrade.wave = nil
 		}
 	}
 
-	needNewWave := s.upgrade.wave == nil || s.upgrade.wave.Dismissed
-	if !needNewWave && targetTag != "" && s.upgrade.wave.TargetVersion != "" && s.upgrade.wave.TargetVersion != targetTag {
-		needNewWave = true
-	}
+	needNewWave := s.upgrade.wave == nil
 	if !needNewWave {
-		if snap := buildUpgradeSnapshotLocked(s.upgrade.wave); snap == nil || snap.AllDone {
+		if snap := buildUpgradeSnapshotLocked(s.upgrade.wave, now); snap == nil || snap.AllDone {
 			needNewWave = true
 		}
 	}
 	if needNewWave {
 		s.upgrade.wave = initWaveLocked(live, targetTag, machineID, now)
 	} else {
-		if s.upgrade.wave.TargetVersion == "" && targetTag != "" {
+		// P2-2: If targetTag changes mid-wave, keep existing in-flight/done items'
+		// own TargetVersion while updating wave.TargetVersion and newly queued items.
+		if targetTag != "" && s.upgrade.wave.TargetVersion != targetTag {
+			prevTarget := s.upgrade.wave.TargetVersion
 			s.upgrade.wave.TargetVersion = targetTag
+			for i := range s.upgrade.wave.Items {
+				it := &s.upgrade.wave.Items[i]
+				if (it.Status == upgradeStatusDownloading || it.Status == upgradeStatusRestarting || it.Status == upgradeStatusDone) &&
+					it.TargetVersion == "" && prevTarget != "" {
+					it.TargetVersion = prevTarget
+				}
+			}
 		}
-		// Ensure any newly connected outdated machines are represented.
 		for _, m := range live {
 			if findUpgradeItem(s.upgrade.wave.Items, m.id) != nil {
 				continue
@@ -50,21 +76,23 @@ func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
 			st := upgradeStatusUpToDate
 			if !m.online {
 				st = upgradeStatusSkipped
-			} else if m.id == machineID {
+			} else if !m.standby && m.id == machineID {
 				st = upgradeStatusWaiting
-			} else if s.upgrade.wave.TargetVersion != "" && outdated(m.version, s.upgrade.wave.TargetVersion) {
+			} else if s.upgrade.wave.TargetVersion != "" && m.version != "" && outdated(m.version, s.upgrade.wave.TargetVersion) {
 				st = upgradeStatusWaiting
 			}
 			s.upgrade.wave.Items = append(s.upgrade.wave.Items, MachineUpgradeItem{
-				ID:          m.id,
-				Name:        m.name,
-				Local:       m.local,
-				IsRouter:    m.isRouter,
-				Phase:       upgradePhaseOf(m.local, m.isRouter),
-				FromVersion: m.version,
-				Version:     m.version,
-				Status:      st,
-				UpdatedAt:   now,
+				ID:            m.id,
+				Name:          m.name,
+				Local:         m.local,
+				Standby:       m.standby,
+				IsRouter:      m.isRouter,
+				Phase:         upgradePhaseOf(m.local, m.isRouter),
+				FromVersion:   m.version,
+				Version:       m.version,
+				TargetVersion: s.upgrade.wave.TargetVersion,
+				Status:        st,
+				UpdatedAt:     now,
 			})
 		}
 		sortUpgradeItems(s.upgrade.wave.Items)
@@ -73,25 +101,25 @@ func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
 	it := findUpgradeItem(s.upgrade.wave.Items, machineID)
 	if it != nil {
 		it.Status = upgradeStatusDownloading
+		it.TargetVersion = targetTag
 		it.Error = ""
 		it.ErrorCode = ""
 		it.Deadline = time.Time{}
 		it.RestartEpoch = 0
 		it.UpdatedAt = now
 	}
-	s.upgrade.wave.Dismissed = false
 	s.upgrade.wave.UpdatedAt = now
-	toSave := s.copyWaveLocked()
+	savePersistedUpgradeState(db, s.upgrade.wave)
 	s.upgrade.mu.Unlock()
 
 	s.cancelUpgradeTimer(machineID)
-	s.scheduleUpgradeTimers(now, loadTimers)
-	savePersistedUpgradeState(db, toSave)
+	s.cancelUpgradeTimer("__wave_gap__")
+	s.scheduleUpgradeTimers(now, append(loadTimers, recTimers...))
 	s.notifyUpgradeChanged()
 }
 
 func (s *Server) markMachineUpgradeRestarting(machineID, targetTag string) {
-	if s == nil || s.node {
+	if s == nil || s.node || s.isStandbyHubRole() {
 		return
 	}
 	now := s.restartNow()
@@ -100,11 +128,16 @@ func (s *Server) markMachineUpgradeRestarting(machineID, targetTag string) {
 	db := s.supDB()
 
 	var curEpoch uint64
+	var curVer string
 	for _, m := range live {
 		if m.id == machineID {
 			curEpoch = m.epoch
+			curVer = strings.TrimSpace(m.version)
 			break
 		}
+	}
+	if targetTag != "" && curVer != "" && !outdated(curVer, targetTag) {
+		targetTag = ""
 	}
 	grace := nodeUpgradeGrace
 	if machineID == "" {
@@ -124,7 +157,6 @@ func (s *Server) markMachineUpgradeRestarting(machineID, targetTag string) {
 	}
 	if s.upgrade.wave.TargetVersion == "" && targetTag != "" {
 		s.upgrade.wave.TargetVersion = targetTag
-		// Backfill any previously unknown online machines that are outdated for targetTag.
 		byID := make(map[string]upgradeLiveMachine, len(live))
 		for _, m := range live {
 			byID[m.id] = m
@@ -132,27 +164,33 @@ func (s *Server) markMachineUpgradeRestarting(machineID, targetTag string) {
 		for i := range s.upgrade.wave.Items {
 			it := &s.upgrade.wave.Items[i]
 			if it.ID != machineID && it.Status == upgradeStatusUnknown {
-				if m, ok := byID[it.ID]; ok && m.online && outdated(m.version, targetTag) {
+				if m, ok := byID[it.ID]; ok && m.online && m.version != "" && outdated(m.version, targetTag) {
 					it.Status = upgradeStatusWaiting
+					it.TargetVersion = targetTag
 				}
 			}
 		}
 	}
 	it := findUpgradeItem(s.upgrade.wave.Items, machineID)
 	if it != nil {
-		// Don't regress a machine that already reconnected on target version.
 		if it.Status == upgradeStatusDone {
 			s.upgrade.mu.Unlock()
 			s.scheduleUpgradeTimers(now, loadTimers)
 			return
 		}
-		// Deduplicate repeated restarting signals within the same episode.
 		if it.Status == upgradeStatusRestarting && !it.Deadline.IsZero() && now.Before(it.Deadline) {
+			if targetTag != "" && it.TargetVersion == "" {
+				it.TargetVersion = targetTag
+				savePersistedUpgradeState(db, s.upgrade.wave)
+			}
 			s.upgrade.mu.Unlock()
 			s.scheduleUpgradeTimers(now, loadTimers)
 			return
 		}
 		it.Status = upgradeStatusRestarting
+		if targetTag != "" {
+			it.TargetVersion = targetTag
+		}
 		it.Error = ""
 		it.ErrorCode = ""
 		it.Deadline = deadline
@@ -160,17 +198,16 @@ func (s *Server) markMachineUpgradeRestarting(machineID, targetTag string) {
 		it.UpdatedAt = now
 		s.upgrade.wave.UpdatedAt = now
 	}
-	toSave := s.copyWaveLocked()
+	savePersistedUpgradeState(db, s.upgrade.wave)
 	s.upgrade.mu.Unlock()
 
 	timers := append(loadTimers, upgradeTimerReq{key: machineID, deadline: deadline})
 	s.scheduleUpgradeTimers(now, timers)
-	savePersistedUpgradeState(db, toSave)
 	s.notifyUpgradeChanged()
 }
 
 func (s *Server) markMachineUpgradeAlreadyLatest(machineID, curVer string) {
-	if s == nil || s.node {
+	if s == nil || s.node || s.isStandbyHubRole() {
 		return
 	}
 	now := s.restartNow()
@@ -190,7 +227,7 @@ func (s *Server) markMachineUpgradeAlreadyLatest(machineID, curVer string) {
 		if curVer != "" {
 			it.Version = curVer
 		}
-		target := strings.TrimSpace(s.upgrade.wave.TargetVersion)
+		target := itemTargetVersion(it, s.upgrade.wave.TargetVersion)
 		if reachedTargetVersion(it.Version, target) {
 			it.Status = upgradeStatusDone
 		} else {
@@ -202,17 +239,16 @@ func (s *Server) markMachineUpgradeAlreadyLatest(machineID, curVer string) {
 		it.UpdatedAt = now
 		s.upgrade.wave.UpdatedAt = now
 	}
-	toSave := s.copyWaveLocked()
+	savePersistedUpgradeState(db, s.upgrade.wave)
 	s.upgrade.mu.Unlock()
 
 	s.cancelUpgradeTimer(machineID)
 	s.scheduleUpgradeTimers(now, loadTimers)
-	savePersistedUpgradeState(db, toSave)
 	s.notifyUpgradeChanged()
 }
 
 func (s *Server) failMachineUpgrade(machineID, errCode, errMsg string) {
-	if s == nil || s.node {
+	if s == nil || s.node || s.isStandbyHubRole() {
 		return
 	}
 	now := s.restartNow()
@@ -239,17 +275,16 @@ func (s *Server) failMachineUpgrade(machineID, errCode, errMsg string) {
 		it.UpdatedAt = now
 		s.upgrade.wave.UpdatedAt = now
 	}
-	toSave := s.copyWaveLocked()
+	savePersistedUpgradeState(db, s.upgrade.wave)
 	s.upgrade.mu.Unlock()
 
 	s.cancelUpgradeTimer(machineID)
 	s.scheduleUpgradeTimers(now, loadTimers)
-	savePersistedUpgradeState(db, toSave)
 	s.notifyUpgradeChanged()
 }
 
 func (s *Server) onMachineUpgradeReconcile(machineID string) {
-	if s == nil || s.node {
+	if s == nil || s.node || s.isStandbyHubRole() {
 		return
 	}
 	now := s.restartNow()
@@ -263,7 +298,7 @@ func (s *Server) onMachineUpgradeReconcile(machineID string) {
 		s.scheduleUpgradeTimers(now, loadTimers)
 		return
 	}
-	changed, clear := reconcileWaveLocked(s.upgrade.wave, live, now)
+	changed, clear, recTimers := reconcileWaveLocked(s.upgrade.wave, live, now)
 	if clear {
 		s.upgrade.wave = nil
 	}
@@ -274,18 +309,16 @@ func (s *Server) onMachineUpgradeReconcile(machineID string) {
 			cancelDone = true
 		}
 	}
-	var toSave *persistedUpgradeState
 	if loadedChanged || changed {
-		toSave = s.copyWaveLocked()
+		savePersistedUpgradeState(db, s.upgrade.wave)
 	}
 	s.upgrade.mu.Unlock()
 
 	if cancelDone {
 		s.cancelUpgradeTimer(machineID)
 	}
-	s.scheduleUpgradeTimers(now, loadTimers)
+	s.scheduleUpgradeTimers(now, append(loadTimers, recTimers...))
 	if loadedChanged || changed {
-		savePersistedUpgradeState(db, toSave)
 		s.notifyUpgradeChanged()
 	}
 }
@@ -293,7 +326,7 @@ func (s *Server) onMachineUpgradeReconcile(machineID string) {
 // upgradeSnapshot returns the live, reconciled Hub upgrade snapshot (or nil
 // when no upgrade wave is active).
 func (s *Server) upgradeSnapshot() *FleetUpgradeSnapshot {
-	if s == nil || s.node {
+	if s == nil || s.node || s.isStandbyHubRole() {
 		return nil
 	}
 	now := s.restartNow()
@@ -303,52 +336,41 @@ func (s *Server) upgradeSnapshot() *FleetUpgradeSnapshot {
 	s.upgrade.mu.Lock()
 	loadedChanged, loadTimers := s.ensureUpgradeLoadedLocked(db, live, now)
 	var changed, clear bool
+	var recTimers []upgradeTimerReq
 	if s.upgrade.wave != nil {
-		changed, clear = reconcileWaveLocked(s.upgrade.wave, live, now)
+		changed, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, now)
 		if clear {
 			s.upgrade.wave = nil
 		}
 	}
-	snap := buildUpgradeSnapshotLocked(s.upgrade.wave)
-	var toSave *persistedUpgradeState
+	snap := buildUpgradeSnapshotLocked(s.upgrade.wave, now)
 	if loadedChanged || changed {
-		toSave = s.copyWaveLocked()
+		savePersistedUpgradeState(db, s.upgrade.wave)
 	}
 	s.upgrade.mu.Unlock()
 
-	s.scheduleUpgradeTimers(now, loadTimers)
-	if loadedChanged || changed {
-		savePersistedUpgradeState(db, toSave)
-	}
+	s.scheduleUpgradeTimers(now, append(loadTimers, recTimers...))
 	return snap
 }
 
 func (s *Server) dismissUpgradeProgress(w http.ResponseWriter, r *http.Request) {
-	if s.ha != nil && !s.ha.AcceptsBusinessWrites() {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "hub is standby or fenced; connect to the active primary",
-			"code":  "ha_fenced",
-		})
-		return
-	}
 	now := s.restartNow()
 	db := s.supDB()
 
 	s.upgrade.mu.Lock()
 	if s.upgrade.wave != nil {
-		snap := buildUpgradeSnapshotLocked(s.upgrade.wave)
-		if snap != nil && snap.Running {
+		snap := buildUpgradeSnapshotLocked(s.upgrade.wave, now)
+		if snap != nil && snap.Running && !snap.BetweenSteps {
 			s.upgrade.mu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "升级仍在进行中"})
 			return
 		}
-		s.upgrade.wave.Dismissed = true
-		s.upgrade.wave.UpdatedAt = now
 		s.upgrade.wave = nil
+		savePersistedUpgradeState(db, nil)
 	}
 	s.upgrade.mu.Unlock()
 
-	savePersistedUpgradeState(db, nil)
+	s.cancelUpgradeTimer("__wave_gap__")
 	s.notifyUpgradeChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

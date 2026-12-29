@@ -156,7 +156,7 @@ test("normalizeUpgradeSnapshot + renderers surface all 5 steps (waiting/download
   assert.equal(/[\u4e00-\u9fff]/.test(enErr), false);
 });
 
-test("R2/R3 invariants: Hub failure blocks running, dev/newer Hub skipped, partial manual upgrade never stuck spinning", () => {
+test("R1 P1 invariants: inter-machine gap stays running (hides Update All), no phase rail, warm standby excluded from Total, unified Devices banner", () => {
   const { i18n, model } = loadEnv();
   i18n.setLang("zh", { persist: false });
   const t = (k, v, fb) => i18n.t(k, v, fb);
@@ -172,31 +172,46 @@ test("R2/R3 invariants: Hub failure blocks running, dev/newer Hub skipped, parti
   assert.equal(hubFailStats.running, false);
   assert.equal(hubFailStats.failed, 1);
 
-  // Partial manual upgrade (Hub done, 3 nodes waiting, nothing actively downloading/restarting) -> partial=true, running=false!
-  const partialSnap = model.normalizeUpgradeSnapshot({
+  // P1-1 + Standby: gap between sequential machines stays running=true, betweenSteps=true,
+  // hides Update All, omits misleading phase rail (P1-3), and excludes warm standby from Total.
+  const gapSnap = model.normalizeUpgradeSnapshot({
     target_version: "v0.2.42",
     active: true,
-    running: false,
+    running: true,
+    between_steps: true,
     done: 1,
     total: 4,
     failed: 0,
     items: [
-      { id: "", phase: 1, status: "done", version: "v0.2.42" },
-      { id: "n1", phase: 2, status: "waiting" },
+      { id: "", phase: 1, status: "waiting" },
+      { id: "n1", phase: 2, status: "done", version: "v0.2.42" },
       { id: "n2", phase: 2, status: "waiting" },
       { id: "n3", phase: 2, status: "waiting" },
+      { id: "ws-1", name: "standby-vps", standby: true, status: "restarting" },
     ],
   });
-  const ps = model.rolloutStats(partialSnap);
-  assert.equal(ps.running, false);
-  assert.equal(ps.partial, true);
-  const partFoot = model.renderHaPopFooterHTML({
-    rollout: partialSnap, rolloutActive: true, rolloutBusy: false,
-    verText: "v0.2.42", latestVer: "v0.2.42", hasUpdate: true, t, esc: String, ico: () => "",
+  const gs = model.rolloutStats(gapSnap);
+  assert.equal(gs.running, true);
+  assert.equal(gs.betweenSteps, true);
+  assert.equal(gs.target, 4, "warm standby must not inflate Total");
+  const gapFoot = model.renderHaPopFooterHTML({
+    rollout: gapSnap, rolloutActive: true, rolloutBusy: false,
+    verText: "v0.2.41", latestVer: "v0.2.42", hasUpdate: true, t, esc: String, ico: () => "",
   });
-  assert.equal(partFoot.progress, false);
-  assert.match(partFoot.html, /1\/4 已升至 \.42/);
-  assert.match(partFoot.html, /全部更新/);
+  assert.equal(gapFoot.progress, true);
+  assert.match(gapFoot.html, /升级中 1\/4/);
+  assert.match(gapFoot.html, /等待下一台/);
+  assert.doesNotMatch(gapFoot.html, /全部更新/, "gap must never expose Update All");
+  assert.doesNotMatch(gapFoot.html, /ha-upd-phases/, "misleading phase rail must be removed (P1-3)");
+
+  // P1-4: Unified Devices > Machines banner renders Hub progress with zero second Update All
+  const devBanner = model.renderFleetUpgradeBannerHTML({
+    rollout: gapSnap, rolloutActive: true, rolloutBusy: false,
+    outdated: [{ id: "", name: "hub" }], latestVer: "v0.2.42", t, esc: String,
+  });
+  assert.match(devBanner, /升级中 1\/4/);
+  assert.match(devBanner, /等待下一台/);
+  assert.doesNotMatch(devBanner, /data-fleet-up="start"/);
 
   // Dev Hub & newer Hub trust backend outdated=false
   const devHubPlan = model.planFleetRollout([

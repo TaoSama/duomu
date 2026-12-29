@@ -11,12 +11,12 @@ duomuApp.register(function* (shared) {
     get renderConnRightHTML() { return renderConnRightHTML; },
     get renderConnSubErrorHTML() { return renderConnSubErrorHTML; },
     get renderHaPopFooterHTML() { return renderHaPopFooterHTML; },
+    get renderFleetUpgradeBannerHTML() { return renderFleetUpgradeBannerHTML; },
     get syncConnUpdateFooterUI() { return syncConnUpdateFooterUI; },
     get handleConnUpdateAction() { return handleConnUpdateAction; },
     get getActiveRolloutItem() { return getActiveRolloutItem; },
     get isFleetRolloutActive() { return isFleetRolloutActive; },
     get onConnUpdateStateFrame() { return onConnUpdateStateFrame; },
-    get onHubUpgradeSnapshot() { return onHubUpgradeSnapshot; },
     get setFooterConnStyleOverride() { return setFooterConnStyleOverride; },
   };
 
@@ -25,6 +25,8 @@ duomuApp.register(function* (shared) {
   const UPDATE_POST_TIMEOUT_MS = 90 * 1000;
   const POLL_INTERVAL_MS = 1500;
   const RECENT_DONE_PILL_MS = 30 * 1000;
+  const DISPATCH_OWNER_KEY = "duomu.upgradeDispatch.v1";
+  const DISPATCH_OWNER_TTL_MS = 20 * 60 * 1000;
   const MODEL = () => globalThis.duomuConnState;
   const t = (key, vars, fb) => globalThis.DuomuI18n?.t(key, vars, fb) ?? fb ?? key;
   const esc = (v) => (0, shared.esc)(v);
@@ -36,6 +38,17 @@ duomuApp.register(function* (shared) {
   let lastAllDoneKey = "";
   let donePillTimer = 0;
   const liveConnById = new Map();
+
+  function readDispatchOwner() {
+    try {
+      const parsed = JSON.parse(globalThis.sessionStorage?.getItem(DISPATCH_OWNER_KEY) || "null");
+      if (!parsed || typeof parsed !== "object") return null;
+      if (Date.now() - Number(parsed.startedAt || 0) > DISPATCH_OWNER_TTL_MS) { clearDispatchOwner(); return null; }
+      return parsed;
+    } catch { return null; }
+  }
+  const markDispatchOwner = (target) => { try { globalThis.sessionStorage?.setItem(DISPATCH_OWNER_KEY, JSON.stringify({ target: String(target || ""), startedAt: Date.now() })); } catch {} };
+  const clearDispatchOwner = () => { try { globalThis.sessionStorage?.removeItem(DISPATCH_OWNER_KEY); } catch {} };
 
   function setFooterConnStyleOverride(style) {
     footerStyleOverride = style === "split-count" || style === "yellow-total" ? style : "";
@@ -51,7 +64,7 @@ duomuApp.register(function* (shared) {
   const isFleetRolloutActive = () => {
     if (!hubUpgrade) return false;
     const s = MODEL().rolloutStats(hubUpgrade);
-    return s.running || s.failed > 0 || s.allDone || s.partial;
+    return s.running || s.failed > 0 || s.allDone;
   };
   const refreshAllSurfaces = () => {
     syncConnUpdateFooterUI();
@@ -72,6 +85,7 @@ duomuApp.register(function* (shared) {
     const nextStats = hubUpgrade ? MODEL().rolloutStats(hubUpgrade) : null;
 
     if (nextStats?.allDone) {
+      clearDispatchOwner();
       const doneSig = `${hubUpgrade.latest}:${nextStats.done}:${nextStats.skipped}:${nextStats.unknown}`;
       if (doneSig !== lastAllDoneKey) {
         lastAllDoneKey = doneSig;
@@ -82,6 +96,8 @@ duomuApp.register(function* (shared) {
         void shared.loadHAStatus?.({ refresh: true, force: true });
         if (shared.view === "devices") void shared.loadDevices?.();
       }
+    } else if (nextStats && nextStats.failed > 0 && !nextStats.running) {
+      clearDispatchOwner();
     } else if (!next) {
       lastAllDoneKey = "";
     }
@@ -93,10 +109,23 @@ duomuApp.register(function* (shared) {
       shared.updateMobileBadges?.();
       if (!fromSSE) shared.renderSide?.();
     }
+    maybeResumeOwnedDispatch();
   }
 
-  function onHubUpgradeSnapshot(raw) {
-    applyHubUpgrade(raw, { fromSSE: false });
+  function maybeResumeOwnedDispatch() {
+    if (dispatchBusy || !hubUpgrade) return;
+    const owner = readDispatchOwner();
+    if (!owner) return;
+    const s = MODEL().rolloutStats(hubUpgrade);
+    if (s.allDone || s.failed > 0 || s.hubBlocked || s.waiting === 0) {
+      if (s.allDone || s.failed > 0 || s.waiting === 0) clearDispatchOwner();
+      return;
+    }
+    // Wait until any in-flight download/restart finishes before sending the next phase.
+    if (s.downloading > 0 || s.restarting > 0) return;
+    const waitingItems = (hubUpgrade.items || []).filter((x) => !x.standby && x.status === "waiting");
+    if (!waitingItems.length) return;
+    void dispatchPhases(waitingItems, hubUpgrade.latest || owner.target || "");
   }
 
   function recordLiveVersionMachines(machines) {
@@ -195,6 +224,17 @@ duomuApp.register(function* (shared) {
     });
   }
 
+  function renderFleetUpgradeBannerHTML(r, outdated) {
+    return MODEL().renderFleetUpgradeBannerHTML({
+      rollout: hubUpgrade,
+      rolloutActive: isFleetRolloutActive(),
+      rolloutBusy: dispatchBusy,
+      outdated,
+      latestVer: r?.latest || hubUpgrade?.latest || "",
+      t, esc, ico,
+    });
+  }
+
   function syncConnUpdateFooterUI() {
     const updBtn = (0, shared.$)("#update-note");
     const sideFoot = (0, shared.$)(".side-foot");
@@ -234,9 +274,6 @@ duomuApp.register(function* (shared) {
           updBtn.hidden = true;
           updBtn.textContent = t("side.updateNote", null, "有新版");
         }
-      } else if (s.partial) {
-        updBtn.hidden = false;
-        updBtn.textContent = t("side.updateNote", null, "有新版");
       }
     } else {
       updBtn.textContent = t("side.updateNote", null, "有新版");
@@ -253,26 +290,20 @@ duomuApp.register(function* (shared) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     timer?.unref?.();
-    try {
-      return await (0, shared.api)(path, { ...opts, signal: ac.signal });
-    } finally {
-      clearTimeout(timer);
-    }
+    try { return await (0, shared.api)(path, { ...opts, signal: ac.signal }); } finally { clearTimeout(timer); }
   }
 
   function findVersionEntry(v, item) {
-    if (Array.isArray(v?.machines)) {
-      const hit = v.machines.find((x) => (x.local ? "" : String(x.id || "")) === item.id);
-      if (hit) return hit;
-    }
-    if (item.local && v?.version) return { id: "", local: true, online: true, version: v.version, conn_state: "online" };
-    return null;
+    const hit = Array.isArray(v?.machines) ? v.machines.find((x) => (x.local ? "" : String(x.id || "")) === item.id) : null;
+    if (hit) return hit;
+    return (item.local && v?.version) ? { id: "", local: true, online: true, version: v.version, conn_state: "online" } : null;
   }
 
   async function probeVersion(timeoutMs = VERSION_TIMEOUT_MS) {
     const v = await apiWithTimeout("/api/version", {}, timeoutMs);
     recordLiveVersionMachines(v?.machines);
     if (v && "upgrade" in v) applyHubUpgrade(v.upgrade, { fromSSE: false });
+    else if (v) clearDispatchOwner();
     return v;
   }
 
@@ -338,6 +369,7 @@ duomuApp.register(function* (shared) {
   async function dispatchPhases(items, targetVer) {
     if (!items.length || dispatchBusy) return;
     dispatchBusy = true;
+    markDispatchOwner(targetVer);
     refreshAllSurfaces();
     try {
       const p1 = items.filter((x) => x.phase === 1);
@@ -345,6 +377,7 @@ duomuApp.register(function* (shared) {
         const ok = await triggerSingleUpdate(item, targetVer);
         if (!ok) {
           try { await probeVersion(); } catch {}
+          clearDispatchOwner();
           return;
         }
       }
@@ -357,6 +390,7 @@ duomuApp.register(function* (shared) {
       if (s && s.failed > 0) {
         toastIfCollapsed(t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`), "attn");
       }
+      if (!s || s.allDone || s.failed > 0 || s.waiting === 0) clearDispatchOwner();
     } finally {
       dispatchBusy = false;
       refreshAllSurfaces();
@@ -409,24 +443,13 @@ duomuApp.register(function* (shared) {
   }
 
   async function dismissDone() {
-    liveConnById.clear();
-    hubUpgrade = null;
-    lastAllDoneKey = "";
+    clearDispatchOwner(); liveConnById.clear(); hubUpgrade = null; lastAllDoneKey = "";
     if (shared.state && "upgrade" in shared.state) shared.state.upgrade = null;
-    if (shared.haStatus && "upgrade" in shared.haStatus) shared.haStatus.upgrade = null;
-    if (donePillTimer) {
-      clearTimeout(donePillTimer);
-      donePillTimer = 0;
-    }
+    if (donePillTimer) { clearTimeout(donePillTimer); donePillTimer = 0; }
     const updBtn = (0, shared.$)("#update-note");
-    if (updBtn) {
-      updBtn.hidden = true;
-      updBtn.classList.remove("is-done");
-    }
+    if (updBtn) { updBtn.hidden = true; updBtn.classList.remove("is-done"); }
     refreshAllSurfaces();
-    try {
-      await apiWithTimeout("/api/update/dismiss", { method: "POST", body: {} }, VERSION_TIMEOUT_MS);
-    } catch {}
+    try { await apiWithTimeout("/api/update/dismiss", { method: "POST", body: {} }, VERSION_TIMEOUT_MS); } catch {}
     void shared.checkUpdates?.(true);
     refreshAllSurfaces();
   }
@@ -454,4 +477,12 @@ duomuApp.register(function* (shared) {
   }
 
   globalThis.DuomuI18n?.onChange?.(() => { refreshAllSurfaces(); });
+  // P1-2: If this tab initiated Update All and refreshed mid-wave, fetch Hub's
+  // authoritative snapshot so remaining waiting machines resume automatically.
+  if (readDispatchOwner()) {
+    const resumeTimer = setTimeout(() => {
+      if (readDispatchOwner() && !dispatchBusy) void probeVersion().catch(() => {});
+    }, 200);
+    resumeTimer?.unref?.();
+  }
 });
