@@ -38,10 +38,15 @@ function makePatch({ holdPatterns = [], failPatterns = [], emptyPatterns = [] } 
   const empties = ${JSON.stringify(emptyPatterns)};
   window.__lsHeldCount = 0;
   window.__lsSettledCount = 0;
+  window.__lsErrSeq = 0;
   let releaseFn = null;
   let released = false;
-  const gate = new Promise((r) => { releaseFn = () => { released = true; r(); }; });
+  let gate = new Promise((r) => { releaseFn = () => { released = true; r(); }; });
   window.__lsRelease = () => { if (releaseFn) releaseFn(); };
+  window.__lsResetGate = () => {
+    released = false;
+    gate = new Promise((r) => { releaseFn = () => { released = true; r(); }; });
+  };
   window.fetch = async function(input, init) {
     const urlStr = typeof input === "string" ? input : (input && input.url) || "";
     const u = new URL(urlStr, location.href);
@@ -52,7 +57,7 @@ function makePatch({ holdPatterns = [], failPatterns = [], emptyPatterns = [] } 
       if (!released) await gate;
     }
     try {
-      if (fails.some((m) => key.includes(m))) return _json({ error: "unavailable" }, 500);
+      if (fails.some((m) => key.includes(m))) return _json({ error: "unavailable #" + (++window.__lsErrSeq) }, 500);
       if (empties.some((m) => key.includes(m))) {
         if (key.includes("/api/metrics/summary")) return _json({ machines: [] });
         if (key.includes("/api/sysmon")) return _json({ samples: [] });
@@ -130,6 +135,32 @@ async function openPage({
 }
 
 test("Devices Machines (#/devices/machines) keeps second card steady on normal metrics and clears skeleton cleanly on fail/empty", async () => {
+  // Initial /api/devices loading card skeleton bars must have visible non-zero width & height
+  {
+    const { page, close } = await openPage({
+      width: 390,
+      height: 844,
+      hash: "#/devices/machines",
+      holdPatterns: ["/api/devices"],
+    });
+    try {
+      await page.waitForSelector('#devices-body .card[aria-busy="true"] .skel-row', { timeout: 10000 });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const rows = await page.evaluate(() => [...document.querySelectorAll('#devices-body .card[aria-busy="true"] .skel-row .skel-line')].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { cls: el.className, w: Math.round(r.width), h: Math.round(r.height) };
+      }));
+      assert.equal(rows.length, 8, `Devices initial loading expected 8 skeleton lines, got ${rows.length}`);
+      for (const bar of rows) {
+        assert.ok(bar.w >= 40 && bar.h >= 8, `Devices initial loading skeleton bar collapsed: ${JSON.stringify(bar)}`);
+      }
+      await page.evaluate(() => window.__lsRelease());
+      await page.waitForFunction(() => window.__lsSettledCount >= 1 && !!document.querySelector("#dev-machines"), { timeout: 10000 });
+    } finally {
+      await close();
+    }
+  }
+
   for (const vp of [{ width: 390, height: 844 }, { width: 710, height: 900 }, { width: 1440, height: 900 }]) {
     const { page, close } = await openPage({
       ...vp,
@@ -139,6 +170,17 @@ test("Devices Machines (#/devices/machines) keeps second card steady on normal m
     try {
       await page.waitForSelector("#dev-machines .mc-grid-skel", { timeout: 10000 });
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const skelBars = await page.evaluate(() => [...document.querySelectorAll("#dev-machines .mc-grid-skel .skel-line, #dev-machines .mc-disk-skel .skel-line, #dev-machines .mc-spark-skel")].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { cls: el.className, w: Math.round(r.width), h: Math.round(r.height) };
+      }));
+      assert.ok(skelBars.length >= 9, `Machines ${vp.width}px expected skeleton bars, got ${skelBars.length}`);
+      for (const bar of skelBars) {
+        assert.ok(bar.w >= 20 && bar.h >= 8, `Machines ${vp.width}px skeleton bar collapsed: ${JSON.stringify(bar)}`);
+      }
+      if (vp.width === 390) {
+        await page.evaluate(() => document.querySelector("#dev-machines [data-mc]")?.focus());
+      }
       const before = await page.evaluate(() => {
         const cards = [...document.querySelectorAll("#dev-machines > section")];
         const idx = cards.length >= 2 ? 1 : 0;
@@ -147,6 +189,10 @@ test("Devices Machines (#/devices/machines) keeps second card steady on normal m
       await page.evaluate(() => window.__lsRelease());
       await page.waitForFunction(() => window.__lsSettledCount >= 1 && !document.querySelector("#dev-machines .mc-grid-skel"), { timeout: 10000 });
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      if (vp.width === 390) {
+        const focusedAttr = await page.evaluate(() => document.activeElement?.getAttribute?.("data-mc") ?? null);
+        assert.notEqual(focusedAttr, null, "Machines 390px: focus on [data-mc] must survive metrics arrival");
+      }
       const after = await page.evaluate(() => {
         const cards = [...document.querySelectorAll("#dev-machines > section")];
         const idx = cards.length >= 2 ? 1 : 0;
@@ -195,6 +241,16 @@ test("Usage Stats (#/devices/stats) skeleton does not overshoot normal height, c
     try {
       await page.waitForSelector("#sec-token .st-skel-card", { timeout: 10000 });
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const skelBars = await page.evaluate(() => [...document.querySelectorAll("#sec-token .st-skel-card .skel-line, #sec-token .st-skel-chart, #sec-attention .st-skel-att .skel-line")].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { cls: el.className, w: Math.round(r.width), h: Math.round(r.height) };
+      }));
+      assert.ok(skelBars.length >= 12, `Stats ${vp.width}px expected skeleton bars, got ${skelBars.length}`);
+      for (const bar of skelBars) {
+        assert.ok(bar.w >= 20 && bar.h >= 8, `Stats ${vp.width}px skeleton bar collapsed: ${JSON.stringify(bar)}`);
+      }
+      const bigBar = skelBars.find((b) => b.cls.includes("st-skel-big"));
+      assert.ok(bigBar && bigBar.w >= 100 && bigBar.h >= 24, `Stats ${vp.width}px .st-skel-big must not be overridden by .skel-line: ${JSON.stringify(bigBar)}`);
       const before = await page.evaluate(() => ({
         skelH: Math.round(document.querySelector("#sec-token .st-skel-card").getBoundingClientRect().height * 10) / 10,
         attTop: Math.round(document.querySelector("#sec-attention").getBoundingClientRect().top * 10) / 10,
@@ -241,6 +297,27 @@ test("Usage Stats (#/devices/stats) skeleton does not overshoot normal height, c
       assert.ok(["0px", "auto"].includes(card.minH), `Stats ${mode}: settled error/empty card must not force min-height (got ${card.minH})`);
       if (mode === "fail") {
         assert.ok(card.h < 300, `Stats fail: error card must not keep blank 669/997px void (got ${card.h}px)`);
+        await page.evaluate(() => { document.querySelector("#sec-token [data-stats-retry]").focus(); });
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const beforeRetryTop = await page.evaluate(() => Math.round(document.querySelector("#sec-attention").getBoundingClientRect().top * 10) / 10);
+        await page.evaluate(() => {
+          window.__lsResetGate();
+          document.querySelector("#sec-token [data-stats-retry]").click();
+        });
+        await page.waitForFunction(() => window.__lsHeldCount >= 6, { timeout: 10000 });
+        const duringRetryTop = await page.evaluate(() => Math.round(document.querySelector("#sec-attention").getBoundingClientRect().top * 10) / 10);
+        assert.ok(Math.abs(duringRetryTop - beforeRetryTop) <= 1,
+          `Stats retry-fail must not jump while retrying (before=${beforeRetryTop}, during=${duringRetryTop})`);
+        await page.evaluate(() => window.__lsRelease());
+        await page.waitForFunction(() => window.__lsSettledCount >= 6, { timeout: 10000 });
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const afterRetry = await page.evaluate(() => ({
+          top: Math.round(document.querySelector("#sec-attention").getBoundingClientRect().top * 10) / 10,
+          focused: !!document.activeElement?.matches?.("#sec-token [data-stats-retry]"),
+        }));
+        assert.ok(Math.abs(afterRetry.top - beforeRetryTop) <= 1,
+          `Stats retry-fail must not jump after failing again (before=${beforeRetryTop}, after=${afterRetry.top})`);
+        assert.equal(afterRetry.focused, true, "Stats retry-fail must preserve focus on [data-stats-retry]");
       }
     } finally {
       await close();
@@ -270,6 +347,35 @@ test("Devices Connect (#/devices/connect) reserves QR height only while loading 
       assert.ok(["0px", "auto"].includes(settled.minH), `Connect ${mode}: settled .qr-wrap must not keep min-height (got ${settled.minH})`);
       if (mode === "fail") {
         assert.ok(settled.h < 100, `Connect fail: retry button wrap must not keep 208px void (got ${settled.h}px)`);
+        await page.evaluate(() => { document.querySelector("#retry-browser-code").focus(); });
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const beforeRetry = await page.evaluate(() => ({
+          top: Math.round(document.querySelector(".pair-hint").getBoundingClientRect().top * 10) / 10,
+          h: Math.round(document.querySelector(".qr-wrap").getBoundingClientRect().height * 10) / 10,
+        }));
+        await page.evaluate(() => {
+          window.__lsResetGate();
+          document.querySelector("#retry-browser-code").click();
+        });
+        await page.waitForFunction(() => window.__lsHeldCount >= 2, { timeout: 10000 });
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const duringRetry = await page.evaluate(() => ({
+          top: Math.round(document.querySelector(".pair-hint").getBoundingClientRect().top * 10) / 10,
+          h: Math.round(document.querySelector(".qr-wrap").getBoundingClientRect().height * 10) / 10,
+        }));
+        assert.ok(Math.abs(duringRetry.top - beforeRetry.top) <= 1 && Math.abs(duringRetry.h - beforeRetry.h) <= 1,
+          `Connect retry-fail must not bounce .qr-wrap while retrying (before=${JSON.stringify(beforeRetry)}, during=${JSON.stringify(duringRetry)})`);
+        await page.evaluate(() => window.__lsRelease());
+        await page.waitForFunction(() => window.__lsSettledCount >= 2 && !document.querySelector("#retry-browser-code")?.disabled, { timeout: 10000 });
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const afterRetry = await page.evaluate(() => ({
+          top: Math.round(document.querySelector(".pair-hint").getBoundingClientRect().top * 10) / 10,
+          h: Math.round(document.querySelector(".qr-wrap").getBoundingClientRect().height * 10) / 10,
+          focusedId: document.activeElement?.id || null,
+        }));
+        assert.ok(Math.abs(afterRetry.top - beforeRetry.top) <= 1 && Math.abs(afterRetry.h - beforeRetry.h) <= 1,
+          `Connect retry-fail must not jump after failing again (before=${JSON.stringify(beforeRetry)}, after=${JSON.stringify(afterRetry)})`);
+        assert.equal(afterRetry.focusedId, "retry-browser-code", "Connect retry-fail must preserve focus on #retry-browser-code");
       }
     } finally {
       await close();

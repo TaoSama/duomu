@@ -42,9 +42,9 @@
 .mc-grid-skel .mc-v { min-height: 28px; display: flex; align-items: center; }
 .mc-grid-skel .mc-d { min-height: 18px; }
 .mc-disk-skel { min-height: 40px; }
-.mc-skel-v { width: 54%; height: 20px; }
-.mc-skel-d { width: 70%; height: 12px; margin-top: 3px; }
-.mc-skel-dv { width: 72px; height: 12px; }
+.mc-grid-skel .mc-skel-v.skel-line { width: 54%; height: 20px; }
+.mc-grid-skel .mc-skel-d.skel-line { width: 70%; height: 12px; margin-top: 3px; }
+.mc-disk-skel .mc-skel-dv.skel-line { width: 72px; height: 12px; flex: none; }
 @media (prefers-reduced-motion: reduce) {
   .mc-spark-skel { animation: none; opacity: .7; }
 }

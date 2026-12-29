@@ -108,6 +108,9 @@ duomuApp.register(function* (shared) {
     const body = (0, shared.$)("#devices-body");
     if (!body) return;
     const prevFk = restoreFocusKey ?? (document.activeElement?.closest?.("#devices-body [data-fk]")?.dataset?.fk || null);
+    const retrySec = !prevFk && document.activeElement?.matches?.("#devices-body [data-stats-retry]")
+      ? document.activeElement.closest(".st-section")?.id || null
+      : null;
     const keepScroll = body.scrollTop;
     const html = renderStatsPage();
     if (body._html !== html) body.innerHTML = body._html = html;
@@ -117,6 +120,9 @@ duomuApp.register(function* (shared) {
     if (prevFk) {
       const el = body.querySelector(`[data-fk="${CSS.escape(prevFk)}"]`);
       if (el && el.offsetParent !== null) el.focus({ preventScroll: true });
+    } else if (retrySec) {
+      const btn = body.querySelector(`#${CSS.escape(retrySec)} [data-stats-retry]`);
+      if (btn && btn.offsetParent !== null) btn.focus({ preventScroll: true });
     }
   }
 

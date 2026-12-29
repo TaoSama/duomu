@@ -157,8 +157,7 @@ duomuApp.register(function* (shared) {
           else { const cur = sysm.get(id); cur.settled = true; cur.failed = false; }
         }
         persistSummaryCache(data);
-        const box = (0, shared.$)("#dev-machines");
-        if (box && lastDevices && shared.view === "devices" && !machineDetail) box.innerHTML = machineCards(lastDevices);
+        if (lastDevices && shared.view === "devices" && !machineDetail) redrawMachinesBox();
         else if (machineDetail?.tab === "disk") (0, shared.drawFleetUp)();
       } catch (err) {
         if (err?.status === 404 || err?.status === 503) {
@@ -174,8 +173,7 @@ duomuApp.register(function* (shared) {
           cur.failed = true;
           sysm.set(id, cur);
         }
-        const box = (0, shared.$)("#dev-machines");
-        if (box && lastDevices && shared.view === "devices" && !machineDetail) box.innerHTML = machineCards(lastDevices);
+        if (lastDevices && shared.view === "devices" && !machineDetail) redrawMachinesBox();
       } finally {
         if (summaryRequest === req) summaryRequest = null;
       }
@@ -206,8 +204,7 @@ duomuApp.register(function* (shared) {
         if (err.name !== "TimeoutError") cur.r = null;
       }
     }));
-    const box = (0, shared.$)("#dev-machines");
-    if (box && lastDevices && shared.view === "devices") box.innerHTML = machineCards(lastDevices);
+    if (lastDevices && shared.view === "devices" && !machineDetail) redrawMachinesBox();
     else if (machineDetail?.tab === "disk") (0, shared.drawFleetUp)();
   }
 
@@ -358,7 +355,15 @@ duomuApp.register(function* (shared) {
         : duomuDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc:shared.esc, bytesText, updateCmd: shared.INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
   }
 
-  const DEVICES_FOCUS_ATTRS = ["#id", "data-fk", "data-machine-tab", "data-diag-act", "data-diag-check", "data-mc", "data-copy"];
+  const DEVICES_FOCUS_ATTRS = ["#id", "data-fk", "data-machine-tab", "data-machine-detail", "data-diag-act", "data-diag-check", "data-mc", "data-update", "data-copy", "data-devices-retry"];
+
+  function redrawMachinesBox() {
+    const box = (0, shared.$)("#dev-machines");
+    if (!box || !lastDevices || shared.view !== "devices" || machineDetail) return;
+    const restore = globalThis.duomuViewState?.captureViewState(box, { focusAttrs: DEVICES_FOCUS_ATTRS });
+    box.innerHTML = machineCards(lastDevices);
+    restore?.();
+  }
 
   function drawDevicesBody(body, html, r) {
     const changed = body._html !== html;
