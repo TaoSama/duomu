@@ -32,6 +32,7 @@ BROWSER_TESTS = (
     "scripts/test/router-failover-banner-browser.test.mjs",
     "scripts/test/top-status-alert-banner-browser.test.mjs",
     "scripts/test/top-status-alert-sse-browser.test.mjs",
+    "scripts/test/state-patch-browser.test.mjs",
     "scripts/test/dock-badge-browser.test.mjs",
     "scripts/test/conv-retry-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
