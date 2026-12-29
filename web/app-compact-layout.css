@@ -1,3 +1,18 @@
+/* The filter strips slide sideways wherever they are touched: 32px to see, 44px to hit. */
+@media (max-width: 1000px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
+  :is(.side-views, .side-chips) {
+    position: relative;
+    height: 44px;
+    padding: 8px 2px;
+    margin-block: -6px;
+    border-radius: calc(14px * var(--round));
+    background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
+  }
+  :is(.side-views, .side-chips)::before,
+  :is(.side-views, .side-chips)::after { margin-block: -2px; }
+  :is(.side-views, .side-chips) button { position: relative; min-width: 0; }
+  :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -8px 0; }
+}
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   /* Clamp the rendered width only, so folding or rotating preserves the preference. */
   .app {
@@ -27,19 +42,9 @@
   .side-search-row { gap: 2px; }
   .side-search-row > .icon-btn::after { inset: -6px 0; }
   .side-search-field { gap: 4px; padding-inline: 8px; }
-  :is(.side-views, .side-chips) {
-    position: relative;
-    height: 44px;
-    padding: 8px 2px;
-    margin-block: -6px;
-    border-radius: calc(14px * var(--round));
-    background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
-  }
-  :is(.side-views, .side-chips)::before,
-  :is(.side-views, .side-chips)::after { margin-block: -2px; }
-  :is(.side-views, .side-chips) button { position: relative; }
-  :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -8px 0; }
   #side-groups { container-type: inline-size; container-name: compact-groups; }
+  /* The actions of the open session sit above its git line, so the line keeps the full row. */
+  .srow-with-git:has(> .row-acts):has(> .item.active) { --git-right: var(--row-px); }
   .proj-act-btn[data-proj-add] { display: none; }
   .proj-act-btn::after { inset: -6px -6px; }
   .group.proj > summary h2 { flex-wrap: nowrap; }
@@ -208,6 +213,11 @@
   .app:not(.sidebar-collapsed) #duomu-hdr-slots {
     order: 0; flex: 1 1 0; min-width: 0; border: 0; padding: 0;
   }
+}
+/* Beside an open sidebar the pending bar is as narrow as on a phone (app-composer.css). */
+@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
+  .app:not(.sidebar-collapsed) .pending-wrap.multi-bucket .pending-main :is(.pending-sep, .pending-sum) { display: none; }
+  .app:not(.sidebar-collapsed) .pending-wrap.multi-bucket .pending-label { flex: 1 1 auto; }
 }
 @media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
   .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
