@@ -42,6 +42,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-tab-shell-browser.test.mjs",
     "scripts/test/mobile-inbox-perf-browser.test.mjs",
     "scripts/test/mobile-inbox-window-browser.test.mjs",
+    "scripts/test/mobile-inbox-skipped-rows-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",

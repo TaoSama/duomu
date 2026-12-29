@@ -45,6 +45,7 @@ test("coming back to an unchanged inbox redraws nothing and keeps the place", as
   const page = await openLongInbox(browser, t);
   await scrollTo(page, 6000);
   await page.waitForTimeout(700);
+  const top = await page.locator("#auto-body .inbox-list").evaluate((list) => list.scrollTop);
   await watchRows(page);
   const before = await page.evaluate(() => window.__inbox.requests.length);
   for (const other of ["chat", "more", "chat"]) {
@@ -60,7 +61,7 @@ test("coming back to an unchanged inbox redraws nothing and keeps the place", as
   }), before);
   assert.equal(state.changes, 0);
   assert.equal(state.kept, true);
-  assert.ok(Math.abs(state.top - 6000) <= 3, `top ${state.top}`);
+  assert.ok(Math.abs(state.top - top) <= 1, `top ${state.top}`);
   assert.ok(state.answers.length <= 4, `one request a visit, plus at most one poll: ${state.answers}`);
   assert.ok(state.answers.every((status) => status === 304), `answers ${state.answers}`);
 });
