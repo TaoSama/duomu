@@ -896,8 +896,12 @@ duomuApp.register(function* (shared) {
     return Math.max(SIDE_MIN, Math.min(SIDE_MAX, innerWidth - MAIN_MIN - besideW()));
   };
   function setSideW(w, max = sideMax()) {
-    if (!w) return appLayout.style.removeProperty("--side-set");
-    appLayout.style.setProperty("--side-set", Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px");
+    const val = w ? Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px" : "";
+    for (const el of [appLayout, (0, shared.$)("#task-panel")]) {
+      if (!el) continue;
+      if (val) el.style.setProperty("--side-set", val);
+      else el.style.removeProperty("--side-set");
+    }
   }
   const appLayout = (0, shared.$)("#app"), side = (0, shared.$)(".side");
   setSideW(shared.store.get("sideW", 0));
