@@ -31,7 +31,7 @@ class StatusCapsuleTest {
 
     @Test
     fun priorityIsPendingThenReplyThenExclusiveAnomalyThenRunningThenIdle() {
-        assertEquals("待确认 1", statusCapsuleText(context, counts(pending = 1, reply = 2, running = 4), exclusiveAnomalyCount = 1))
+        assertEquals("待确认 3", statusCapsuleText(context, counts(pending = 1, reply = 2, running = 4), exclusiveAnomalyCount = 1))
         assertEquals("待确认 99+", statusCapsuleText(context, counts(pending = 120)))
         assertEquals("待回复 2", statusCapsuleText(context, counts(reply = 2, running = 4), exclusiveAnomalyCount = 1))
         assertEquals("异常 1", statusCapsuleText(context, counts(running = 9), exclusiveAnomalyCount = 1))
@@ -41,6 +41,20 @@ class StatusCapsuleTest {
         )
         assertEquals("进行中 4", statusCapsuleText(context, counts(running = 4, done = 6)))
         assertEquals("运行中", statusCapsuleText(context, counts(done = 6)))
+    }
+
+    @Test
+    fun attentionUsesOnlyFreshCountsAndFallsBackToRunning() {
+        fun label(pending: Int, reply: Int, missing: CountField? = null) = statusCapsuleText(
+            context, counts(pending, reply, running = 4), available = CountField.entries.filterNot { it == missing }.toSet(),
+        )
+        assertEquals("待确认 2", label(2, 0))
+        assertEquals("待回复 3", label(0, 3))
+        assertEquals("待确认 5", label(2, 3))
+        assertEquals("进行中 4", label(0, 0))
+        assertEquals("待确认 2", label(2, 3, CountField.REPLY))
+        assertEquals("待回复 3", label(2, 3, CountField.PENDING))
+        assertEquals("待确认 99+", label(98, 2))
     }
 
     @Test

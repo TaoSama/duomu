@@ -123,6 +123,15 @@ class KeepAliveNotificationViewsTest {
     }
 
     @Test
+    fun compactAndExpandedBarsShareOneAttentionCount() {
+        val counts = known(CompanionStatusCounts(2, 3, 4, 1, 1, 1))
+        val bar = KeepAliveNotificationViews.build(context, counts, expandedFallback = true)
+        val expected = "待确认 5 · 进行中 4 · 今日完成 1"
+        assertEquals(expected, bar.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals(expected, bar.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.first()?.toString())
+    }
+
+    @Test
     fun missingFeedsOmitTheirCountsInsteadOfShowingZero() {
         val values = CompanionStatusCounts(1, 0, 11, 28, 7, 7)
         fun body(counts: NotificationCounts, expanded: Boolean = false) =

@@ -175,19 +175,26 @@ class LiveNotifications internal constructor(
             ?.takeIf { !offline }
             ?.let { primary ->
                 val running = primary.key == "running:groups"
+                val shownPending = if (selected.tone == CapsuleTone.Pending) counts.values.pendingConfirm else 0
+                val shownReply = when (selected.tone) {
+                    CapsuleTone.Pending, CapsuleTone.Reply -> selected.count - shownPending
+                    else -> 0
+                }
                 Publication(
-                    notice = primary,
+                    notice = if (primary.kind.requiresAttention && shownPending + shownReply > 0) {
+                        primary.copy(count = selected.count)
+                    } else primary,
                     live = true,
                     promoted = promoteLive,
                     focusAllowed = focusAllowed,
                     capsule = capsule,
                     runningMeta = counts.join(app, RUNNING_META_FIELDS).takeIf { running },
-                    shownFields = setOfNotNull(selected.field) +
+                    shownFields = setOfNotNull(selected.field, CountField.REPLY.takeIf { shownReply > 0 }) +
                         (if (running) RUNNING_META_FIELDS.filter(counts::has) else emptyList()),
                     capsuleTone = selected.tone,
                     shownAnomalies = selected.tone.shownAnomalies(plan.exclusiveAnomalies.size, plan.totalAnomalyCount),
-                    shownPending = if (selected.tone == CapsuleTone.Pending) counts.values.pendingConfirm else 0,
-                    shownReply = if (selected.tone == CapsuleTone.Reply) counts.values.awaitingReply else 0,
+                    shownPending = shownPending,
+                    shownReply = shownReply,
                     shownInProgress = if (selected.tone == CapsuleTone.Running || running) counts.values.inProgress else 0,
                 )
             }

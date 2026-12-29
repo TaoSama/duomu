@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import io.github.taosama.duomu.data.BlockedPane
 import io.github.taosama.duomu.data.Dashboard
 import io.github.taosama.duomu.data.LeaderItem
 import io.github.taosama.duomu.data.NodeItem
@@ -335,6 +336,22 @@ class LiveNotificationsHostedCardTest {
         assertFalse(throttle.isExpired(scope))
     }
 
+    @Test
+    fun mixedCapsuleEndsWhenItsReplyExpiresDuringThrottle() {
+        val snapshot = running().copy(
+            pending = listOf(decision("e42")),
+            blocked = listOf(BlockedPane("pane", sig = "current", at = start)),
+            stateFetchedAt = start.plusSeconds(2).minus(noticeFreshness),
+        )
+        render(snapshot)
+        assertEquals("待确认 2", lastCapsule())
+        assertEquals("待确认 2", posts.last().extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        now = start.plusSeconds(3)
+        render(snapshot)
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+        assertTrue(inboxLines().orEmpty().first().startsWith("待确认 1"))
+    }
+
     /** P0-4: dismissing a non-top decision (待确认 2→1) ends the stale island capsule inside the 10s window. */
     @Test
     fun dismissingNonPrimaryDecisionEndsStalePendingCountDuringThrottle() {
@@ -409,8 +426,8 @@ class LiveNotificationsHostedCardTest {
         val replyStart = now
         val twoReplies = oneTask.copy(
             blocked = listOf(
-                io.github.taosama.duomu.data.BlockedPane("p1", title = "会话 1", summary = "请回复", at = replyStart),
-                io.github.taosama.duomu.data.BlockedPane("p2", title = "会话 2", summary = "请回复", at = replyStart.plusSeconds(1)),
+                BlockedPane("p1", title = "会话 1", summary = "请回复", at = replyStart),
+                BlockedPane("p2", title = "会话 2", summary = "请回复", at = replyStart.plusSeconds(1)),
             ),
             pendingFetchedAt = replyStart,
             stateFetchedAt = replyStart,
