@@ -265,23 +265,40 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 }
 
 // scheduleTopicMerges enqueues kbLaneTopicMerge for up to kbTopicMergePerTick
-// dirty topics with pending candidates, oldest-updated first. Any existing job
-// (including failed/done) with the exact same fingerprint blocks re-enqueue so
-// failed calls never spin indefinitely without new input or explicit retry.
+// topics that currently have visible pending candidates, oldest-updated first.
+// Filtering visible pending candidates in SQL before LIMIT 20 prevents topics
+// with only hidden pending candidates from starving normal topics, and removes
+// reliance on dirty=1 so restored pending candidates are picked up automatically.
 func (in *kbIngest) scheduleTopicMerges() error {
+	now := in.engine.clock().Unix()
 	ids, err := kbStringColumn(in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
-		JOIN kb_entity_meta m ON m.object_id=o.object_id
 		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
-			AND m.dirty=1
-			AND EXISTS (SELECT 1 FROM kb_topic_pending p WHERE p.topic_id=o.object_id)
+			AND EXISTS (
+				SELECT 1 FROM kb_topic_pending p
+				WHERE p.topic_id=o.object_id
+					AND (p.source_id='' OR (
+						EXISTS (
+							SELECT 1 FROM kb_objects s
+							WHERE s.object_id=p.source_id
+								AND s.status IN ('active','fading')
+								AND s.sensitive=0
+								AND (s.expire_at=0 OR s.expire_at>?)
+						)
+						AND NOT EXISTS (
+							SELECT 1 FROM kb_links xl
+							WHERE xl.state='excluded'
+								AND ((xl.from_id=o.object_id AND xl.to_id=p.source_id)
+									OR (xl.from_id=p.source_id AND xl.to_id=o.object_id))
+						)
+					))
+			)
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
 		ORDER BY o.updated_at ASC, o.object_id
-		LIMIT 20`, kbLaneTopicMerge))
+		LIMIT 20`, now, kbLaneTopicMerge))
 	if err != nil {
 		return err
 	}
-	now := in.engine.clock().Unix()
 	scheduled := 0
 	for _, id := range ids {
 		if scheduled >= kbTopicMergePerTick {
@@ -450,6 +467,14 @@ func (in *kbIngest) generateTopicMerge(ctx context.Context, topic *kbObject) (js
 	if note, nErr := in.engine.store.readNote(topic.ID); nErr == nil {
 		pinned = strings.TrimSpace(note)
 	}
+	stale, err := kbTopicDerivedStaleWith(in.engine.db, topic, meta, allPoints, points)
+	if err != nil {
+		return nil, err
+	}
+	promptNote := meta.Note
+	if !meta.isLocked("note") && stale {
+		promptNote = ""
+	}
 	existingPromptPts := make([]KBPoint, len(points))
 	for i, p := range points {
 		existingPromptPts[i] = KBPoint{ID: p.ID, Path: p.Path, Kind: p.Kind, Text: p.Text, Why: p.Why, When: p.When}
@@ -470,7 +495,7 @@ func (in *kbIngest) generateTopicMerge(ctx context.Context, topic *kbObject) (js
 		Language:   kbLangChinese,
 		Name:       topic.Title,
 		Aliases:    meta.Aliases,
-		Note:       meta.Note,
+		Note:       promptNote,
 		Pinned:     pinned,
 		Points:     existingPromptPts,
 		Candidates: candPromptPts,
@@ -709,10 +734,10 @@ func kbTopicSourceVisibility(q kbQuerier, topicID string, now int64) (live, excl
 }
 
 // kbPartitionTopicPointsByVisibility splits stored points into visible points
-// (at least one live, non-excluded source, or sourceless) and hidden points
-// (all sources are sensitive, expired, inactive, or excluded). Hidden points
-// must never enter topic_merge prompts, accept new visible sources, or surface
-// in rendered summaries or search indexes.
+// (all backing sources are live and non-excluded, or sourceless) and hidden
+// points (any source is sensitive, expired, inactive, or excluded). Hidden and
+// mixed-source points must never enter topic_merge prompts, accept new visible
+// sources, or surface in rendered summaries or search indexes.
 func kbPartitionTopicPointsByVisibility(q kbQuerier, topicID string, points []kbStoredTopicPoint, now int64) (visible, hidden []kbStoredTopicPoint, live, excluded map[string]bool, err error) {
 	live, excluded, err = kbTopicSourceVisibility(q, topicID, now)
 	if err != nil {
@@ -720,18 +745,7 @@ func kbPartitionTopicPointsByVisibility(q kbQuerier, topicID string, points []kb
 	}
 	visible = make([]kbStoredTopicPoint, 0, len(points))
 	for _, p := range points {
-		if len(p.Sources) == 0 {
-			visible = append(visible, p)
-			continue
-		}
-		hasVisible := false
-		for _, s := range p.Sources {
-			if live[s.ID] && !excluded[s.ID] {
-				hasVisible = true
-				break
-			}
-		}
-		if hasVisible {
+		if kbPointSourcesAllVisible(p.Sources, live, excluded) {
 			visible = append(visible, p)
 		} else {
 			hidden = append(hidden, p)
@@ -848,12 +862,22 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 	if err != nil {
 		return "", err
 	}
-	doc := searchDoc{
-		DocID: "kb:" + kbKindTopic + ":" + topic.ID, Kind: searchKindKB,
-		Title: topic.Title, Body: rendered, TS: now,
-		RouteJSON: kbRouteJSON(topic, kbEvent{}),
-	}.withHash()
-	if err := upsertSearchDoc(tx, doc); err != nil {
+	if len(visiblePoints) == 0 && strings.TrimSpace(note) == "" {
+		if err := kbDeleteTopicSearchDocsTx(tx, topic.ID); err != nil {
+			return "", err
+		}
+	} else {
+		doc := searchDoc{
+			DocID: "kb:" + kbKindTopic + ":" + topic.ID, Kind: searchKindKB,
+			Title: topic.Title, Body: rendered, TS: now,
+			RouteJSON: kbRouteJSON(topic, kbEvent{}),
+		}.withHash()
+		if err := upsertSearchDoc(tx, doc); err != nil {
+			return "", err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET output_hash=? WHERE object_id=?`,
+		kbHash(rendered), topic.ID); err != nil {
 		return "", err
 	}
 	return rendered, nil
@@ -895,14 +919,39 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 		if err != nil {
 			return err
 		}
+		stale, err := kbTopicDerivedStaleWith(tx, fresh, meta, curPoints, visiblePts)
+		if err != nil {
+			return err
+		}
+		var rebuiltSummary string
+		wroteSummary := false
+		if stale {
+			if !meta.isLocked("note") {
+				meta.Note = ""
+			}
+			rebuiltSummary, err = saveKBTopicPointsTx(ctx, tx, fresh, curPoints, meta.Note, now)
+			if err != nil {
+				return err
+			}
+			wroteSummary = true
+		}
 		meta.Dirty = len(curBatch) > 0
+		meta.UpdatedAt = now
 		if err := saveKBEntityMetaTx(tx, meta); err != nil {
 			return err
 		}
 		if err := completeKBClaim(tx, job); err != nil {
 			return err
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if wroteSummary {
+			if err := in.engine.store.writeText(kbTopicSummaryPath(topic.ID), rebuiltSummary); err != nil {
+				log.Printf("knowledge-base: write topic summary %s: %v", topic.ID, err)
+			}
+		}
+		return nil
 	}
 	if len(curBatch) < len(env.BatchIDs) || kbTopicFingerprint(visiblePts, curBatch[:len(env.BatchIDs)]) != env.Fingerprint {
 		// Visible points or pending batch changed while model ran; complete claim
@@ -914,6 +963,10 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 	}
 	batch := curBatch[:len(env.BatchIDs)]
 	meta, err := loadKBEntityMeta(tx, topic.ID)
+	if err != nil {
+		return err
+	}
+	stale, err := kbTopicDerivedStaleWith(tx, fresh, meta, curPoints, visiblePts)
 	if err != nil {
 		return err
 	}
@@ -934,8 +987,12 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 		}
 	}
 	remainingVisible := len(curBatch) - len(env.BatchIDs)
-	if note := kbOneLine(env.Result.Note); note != "" && !meta.isLocked("note") {
-		meta.Note = note
+	if !meta.isLocked("note") {
+		if note := kbOneLine(env.Result.Note); note != "" {
+			meta.Note = note
+		} else if stale {
+			meta.Note = ""
+		}
 	}
 	meta.NextPointSeq = nextSeq
 	meta.Dirty = remainingVisible > 0
@@ -986,14 +1043,17 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 		}
 	}
 
-	// 2. Strip forgotten sources from kb_topic_points; delete points whose
-	// sources become empty.
+	// 2. Drop any point backed by a forgotten source (including mixed-source
+	// points, whose phrasing/why cannot be cleanly attributed per source). Reset
+	// surviving visible sibling sources so they can re-extract cleanly from
+	// their untouched raw material.
 	ptRows, err := tx.Query(`SELECT topic_id, point_id, path_json, kind, text, why, when_day, sources_json FROM kb_topic_points`)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	byTopic := map[string][]kbStoredTopicPoint{}
 	touchedTopics := map[string]bool{}
+	reextractSiblings := map[string]bool{}
 	for ptRows.Next() {
 		var topicID string
 		var p kbStoredTopicPoint
@@ -1004,20 +1064,23 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 		}
 		_ = json.Unmarshal([]byte(pathJSON), &p.Path)
 		_ = json.Unmarshal([]byte(sourcesJSON), &p.Sources)
-		origLen := len(p.Sources)
-		kept := p.Sources[:0]
+		hasRemoved := false
 		for _, s := range p.Sources {
-			if !removed[s.ID] {
-				kept = append(kept, s)
+			if removed[s.ID] {
+				hasRemoved = true
+				break
 			}
 		}
-		p.Sources = kept
-		if len(kept) != origLen {
+		if hasRemoved {
 			touchedTopics[topicID] = true
+			for _, s := range p.Sources {
+				if s.ID != "" && !removed[s.ID] {
+					reextractSiblings[s.ID] = true
+				}
+			}
+			continue
 		}
-		if len(kept) > 0 || origLen == 0 {
-			byTopic[topicID] = append(byTopic[topicID], p)
-		}
+		byTopic[topicID] = append(byTopic[topicID], p)
 	}
 	ptRows.Close()
 	if err := ptRows.Err(); err != nil {
@@ -1062,11 +1125,23 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		if !meta.isLocked("note") {
+			meta.Note = ""
+		}
+		meta.UpdatedAt = now
+		if err := saveKBEntityMetaTx(tx, meta); err != nil {
+			return nil, nil, nil, err
+		}
 		rendered, err := saveKBTopicPointsTx(context.Background(), tx, topicObj, surviving, meta.Note, now)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		rerenderTopics[topicID] = rendered
+	}
+	for sibID := range reextractSiblings {
+		if err := kbResetSourceTopicDistillTx(tx, sibID, now); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 
 	// 3. Remove forgotten source lines from kb_project_log.

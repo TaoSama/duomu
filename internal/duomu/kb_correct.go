@@ -53,6 +53,9 @@ func (c *kbCorrect) setLinkState(fromID, toID, relation, state, holder, evidence
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
+	if c.engine != nil && c.engine.clock != nil {
+		now = c.engine.clock().Unix()
+	}
 	if err := kbUpsertLink(tx, fromID, toID, relation, state, holder, evidence, now); err != nil {
 		return err
 	}
@@ -62,6 +65,9 @@ func (c *kbCorrect) setLinkState(fromID, toID, relation, state, holder, evidence
 			state, holder, evidence, now, state, fromID, toID, toID, fromID); err != nil {
 			return err
 		}
+	}
+	if err := kbInvalidateTopicPairTx(tx, fromID, toID, state == kbLinkExcluded, now); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -301,7 +307,27 @@ func (c *kbCorrect) treeSnapshot() (map[string][]string, []kbTreeNode, error) {
 
 // moveToTrash soft-deletes; restore reverses it.
 func (c *kbCorrect) moveToTrash(objectID string) error {
-	return (&kbObjectStore{db: c.db}).softDelete(objectID, time.Now().Unix())
+	now := time.Now().Unix()
+	if c.engine != nil && c.engine.clock != nil {
+		now = c.engine.clock().Unix()
+	}
+	tx, err := c.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE kb_objects SET status=?, deleted_at=?, updated_at=? WHERE object_id=? AND status<>?`,
+		kbObjectTrashed, now, now, objectID, kbObjectTrashed)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	if _, err := kbInvalidateTopicsForSourceTx(tx, []string{objectID}, true, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 var errKBMergedRestore = errors.New("该档案已合并到其他档案，请通过撤销合并恢复")
@@ -338,6 +364,9 @@ func (c *kbCorrect) restore(objectID string) error {
 	}
 	if _, err := tx.Exec(`UPDATE kb_entity_meta SET note='', updated_at=? WHERE object_id=? AND trim(note)='非人物'`,
 		now, objectID); err != nil {
+		return err
+	}
+	if _, err := kbInvalidateTopicsForSourceTx(tx, []string{objectID}, false, now); err != nil {
 		return err
 	}
 	if objKind == kbKindPerson && (c.engine == nil || c.engine.ingest == nil) {

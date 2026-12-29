@@ -103,7 +103,28 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbReadSummary(obj *kbObject) (string, error) {
-	store := s.kbResourceEngine().store
+	eng := s.kbResourceEngine()
+	store := eng.store
+	if obj.Kind == kbKindTopic {
+		stale, _, _, _, err := kbTopicDerivedStale(eng.db, obj, eng.clock().Unix())
+		if err != nil {
+			return "", err
+		}
+		if stale {
+			return "", nil
+		}
+		if obj.OutputHash != "" {
+			if b, err := store.readText(summaryPathFor(obj)); err == nil && strings.TrimSpace(string(b)) != "" {
+				if kbHash(string(b)) != obj.OutputHash {
+					return "", nil
+				}
+				return string(b), nil
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+			return "", nil
+		}
+	}
 	if obj.OutputHash != kbSummaryInvalidated && (obj.Kind == kbKindProject || obj.Kind == kbKindTopic || obj.Kind == kbKindPerson) {
 		if b, err := store.readText(summaryPathFor(obj)); err == nil && strings.TrimSpace(string(b)) != "" {
 			return string(b), nil

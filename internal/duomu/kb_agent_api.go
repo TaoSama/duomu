@@ -118,6 +118,11 @@ func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if obj.Kind == kbKindTopic && !meta.isLocked("note") {
+		if stale, _, _, _, sErr := kbTopicDerivedStale(kb.db, obj, kb.clock().Unix()); sErr == nil && stale {
+			meta.Note = ""
+		}
+	}
 	prov, err := store.provenance(obj.ID)
 	if err != nil {
 		fail(w, err)

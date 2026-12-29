@@ -443,25 +443,27 @@ func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 		}
 	}
 	if len(topicIDs) > 0 {
-		q := `SELECT topic_id, count(*) FROM kb_topic_points WHERE topic_id IN (` + placeholders(len(topicIDs)) + `) GROUP BY topic_id`
-		rows, err := store.db.Query(q, topicIDs...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var tid string
-			var n int
-			if err := rows.Scan(&tid, &n); err != nil {
-				rows.Close()
-				return err
+		now := time.Now().Unix()
+		for _, rawID := range topicIDs {
+			tid := rawID.(string)
+			e := byID[tid]
+			if e == nil {
+				continue
 			}
-			if e := byID[tid]; e != nil {
-				e.PointCount = n
+			stale, visPts, _, meta, err := kbTopicDerivedStale(store.db, &e.kbObject, now)
+			if err != nil {
+				// Degrade gracefully when topic point storage is partially unavailable
+				// (e.g. schema/read fault) while failing closed on unlocked notes.
+				e.PointCount = 0
+				if m, mErr := loadKBEntityMeta(store.db, tid); mErr != nil || !m.isLocked("note") {
+					e.Note = ""
+				}
+				continue
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
+			e.PointCount = len(visPts)
+			if !meta.isLocked("note") && stale {
+				e.Note = ""
+			}
 		}
 	}
 	if len(chatIDs) > 0 {

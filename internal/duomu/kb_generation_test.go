@@ -152,6 +152,12 @@ func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	if _, err := sp.kb.forgetSource("ext:larkx"); err != nil {
 		t.Fatal(err)
 	}
+	// Mixed-source point backed by larkx+wechat is dropped when larkx is
+	// forgotten so forgotten phrasing cannot linger; surviving wechat raw
+	// material stays intact and re-extracts a pure-wechat point cleanly.
+	checkCount("SELECT count(*) FROM kb_topic_points", 0)
+	run()
+	run()
 	checkCount("SELECT count(*) FROM kb_topic_points", 1)
 	if _, err := sp.kb.forgetSource("ext:wechat"); err != nil {
 		t.Fatal(err)

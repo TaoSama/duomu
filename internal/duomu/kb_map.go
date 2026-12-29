@@ -111,7 +111,7 @@ func parseKBTopicContribution(body string) []KBPoint {
 }
 
 // kbMapTopicsWhere picks the topics the map shows, newest first.
-const kbMapTopicsWhere = `kind=? AND status IN (?,?) ORDER BY updated_at DESC, object_id LIMIT ?`
+const kbMapTopicsWhere = `kind=? AND status IN (?,?) AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch()) ORDER BY updated_at DESC, object_id LIMIT ?`
 
 var kbMapTopicsArgs = []any{kbKindTopic, kbObjectActive, kbObjectFading, kbFolderMaxEntries}
 
@@ -127,7 +127,11 @@ func kbContributionWindow(nodes string, nodeArgs ...any) (string, []any) {
 		FROM kb_generated g
 		JOIN kb_objects o ON o.object_id=g.source_id
 		JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation=? AND l.state=?
-		WHERE o.status IN (?,?) AND (o.expire_at=0 OR o.expire_at>unixepoch()) AND g.node_id IN (` + nodes + `)
+		WHERE o.status IN (?,?) AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>unixepoch())
+			AND NOT EXISTS (SELECT 1 FROM kb_links xl WHERE xl.state='excluded'
+				AND ((xl.from_id=g.node_id AND xl.to_id=g.source_id)
+					OR (xl.from_id=g.source_id AND xl.to_id=g.node_id)))
+			AND g.node_id IN (` + nodes + `)
 	), windowed AS (
 		SELECT * FROM (SELECT *, DENSE_RANK() OVER (PARTITION BY node_id ORDER BY body_at DESC, body) AS rn FROM valid)
 		WHERE rn<=?
@@ -264,12 +268,13 @@ func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic,
 	}
 
 	if len(mergedPoints) > 0 {
+		now := s.kbResourceEngine().clock().Unix()
 		liveSources := map[string]kbMapLink{}
 		const chunkSize = 500
 		for chunk := range slices.Chunk(srcIDs, chunkSize) {
-			qArgs := idsToAny(chunk, kbObjectActive, kbObjectFading)
+			qArgs := idsToAny(chunk, kbObjectActive, kbObjectFading, now)
 			srcRows, err := db.Query(`SELECT object_id, kind, title FROM kb_objects
-				WHERE object_id IN (`+placeholders(len(chunk))+`) AND status IN (?,?) AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`, qArgs...)
+				WHERE object_id IN (`+placeholders(len(chunk))+`) AND status IN (?,?) AND sensitive=0 AND (expire_at=0 OR expire_at>?)`, qArgs...)
 			if err != nil {
 				return nil, err
 			}
@@ -314,17 +319,26 @@ func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic,
 		if err := exRows.Err(); err != nil {
 			return nil, err
 		}
+		liveIDs := make(map[string]bool, len(liveSources))
+		for id := range liveSources {
+			liveIDs[id] = true
+		}
 		mergedLinked := map[string]bool{}
 		for _, pt := range mergedPoints {
-			validSources := []kbMapSourceRef{}
+			topicExcluded := map[string]bool{}
 			for _, ref := range pt.rawSources {
 				if excludedLinks[pt.topicID+"\x00"+ref.ID] {
-					continue
+					topicExcluded[ref.ID] = true
 				}
-				srcObj, live := liveSources[ref.ID]
-				if !live {
-					continue
-				}
+			}
+			// Single canonical visibility rule: hide any point whose backing
+			// sources include a sensitive, expired, trashed or excluded source.
+			if !kbPointSourcesAllVisible(pt.rawSources, liveIDs, topicExcluded) {
+				continue
+			}
+			validSources := make([]kbMapSourceRef, 0, len(pt.rawSources))
+			for _, ref := range pt.rawSources {
+				srcObj := liveSources[ref.ID]
 				if ref.Kind == "" {
 					ref.Kind = srcObj.Kind
 				}
@@ -333,10 +347,6 @@ func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic,
 					mergedLinked[pt.topicID+"\x00"+ref.ID] = true
 					topics[pt.topicIdx].Links = append(topics[pt.topicIdx].Links, srcObj)
 				}
-			}
-			// Hide points whose sources are all excluded, trashed, sensitive or expired.
-			if len(pt.rawSources) > 0 && len(validSources) == 0 {
-				continue
 			}
 			topics[pt.topicIdx].Points = append(topics[pt.topicIdx].Points, kbMapPoint{
 				ID: pt.pointID, Path: pt.path, Kind: pt.kind, Text: pt.text, Why: pt.why, When: pt.whenDay, Sources: validSources,
@@ -477,7 +487,7 @@ func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic,
 }
 
 func (s *Server) kbMapTopic(topicID string) (*kbMapTopic, error) {
-	topics, err := s.kbMapTopicsQuery(`object_id=? AND kind=? AND status IN (?,?)`, topicID, kbKindTopic, kbObjectActive, kbObjectFading)
+	topics, err := s.kbMapTopicsQuery(`object_id=? AND kind=? AND status IN (?,?) AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`, topicID, kbKindTopic, kbObjectActive, kbObjectFading)
 	if err != nil || len(topics) == 0 {
 		return nil, err
 	}

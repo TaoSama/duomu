@@ -1,8 +1,11 @@
 package duomu
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -28,10 +31,18 @@ type kbMergeManifest struct {
 	MovedLogIDs           []int64  `json:"moved_log_ids,omitempty"`
 	MergeLogID            int64    `json:"merge_log_id,omitempty"`
 	OriginalProjectStatus string   `json:"original_project_status,omitempty"`
+	// Topic-specific merge deltas recorded for exact reversal.
+	MovedTopicPoints     []kbMovedTopicPoint `json:"moved_topic_points,omitempty"`
+	MovedTopicPendingIDs []int64             `json:"moved_topic_pending_ids,omitempty"`
 	// Exact pre-merge object fields for a precise inverse.
 	OriginalStatus    string `json:"original_status"`
 	OriginalParentID  string `json:"original_parent_id"`
 	OriginalDeletedAt int64  `json:"original_deleted_at"`
+}
+
+type kbMovedTopicPoint struct {
+	OldPointID string `json:"old_point_id"`
+	NewPointID string `json:"new_point_id"`
 }
 
 type kbSearchRoute struct {
@@ -491,6 +502,14 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	if err != nil {
 		return "", err
 	}
+	isTopicMerge := primary.Kind == kbKindTopic || merged.Kind == kbKindTopic
+	if isTopicMerge {
+		// Topic search_docs are derived from visible points and rebuilt from
+		// scratch on merge/unmerge; never record or re-point stale topic docs.
+		manifest.SearchDocs = slices.DeleteFunc(manifest.SearchDocs, func(d kbSearchRoute) bool {
+			return strings.HasPrefix(d.DocID, "kb:"+kbKindTopic+":") || strings.HasPrefix(d.DocID, "kbpub:"+kbKindTopic+":")
+		})
+	}
 
 	manifestPath := "merges/" + mergeID + ".json"
 	now := e.clock().Unix()
@@ -583,6 +602,88 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 			manifest.MergeLogID = id
 		}
 	}
+	var primaryTopicSummary string
+	var primaryTopicWrote bool
+	if isTopicMerge {
+		if primary.Kind == kbKindTopic && merged.Kind == kbKindTopic {
+			primaryMeta, err := loadKBEntityMeta(tx, primaryID)
+			if err != nil {
+				return "", err
+			}
+			primaryPts, err := loadKBTopicPoints(tx, primaryID)
+			if err != nil {
+				return "", err
+			}
+			mergedPts, err := loadKBTopicPoints(tx, mergedID)
+			if err != nil {
+				return "", err
+			}
+			nextSeq := primaryMeta.NextPointSeq
+			for _, p := range primaryPts {
+				var k int
+				if _, err := fmt.Sscanf(p.ID, "p%d", &k); err == nil && k >= nextSeq {
+					nextSeq = k + 1
+				}
+			}
+			for _, mp := range mergedPts {
+				newID := fmt.Sprintf("p%d", nextSeq)
+				nextSeq++
+				manifest.MovedTopicPoints = append(manifest.MovedTopicPoints, kbMovedTopicPoint{
+					OldPointID: mp.ID, NewPointID: newID,
+				})
+				pathJSON, _ := json.Marshal(mp.Path)
+				if len(mp.Path) == 0 {
+					pathJSON = []byte("[]")
+				}
+				sourcesJSON, _ := json.Marshal(mp.Sources)
+				if len(mp.Sources) == 0 {
+					sourcesJSON = []byte("[]")
+				}
+				if _, err := tx.Exec(`INSERT INTO kb_topic_points
+					(topic_id, point_id, path_json, kind, text, why, when_day, sources_json, created_at, updated_at)
+					VALUES(?,?,?,?,?,?,?,?,?,?)`,
+					primaryID, newID, string(pathJSON), mp.Kind, mp.Text, mp.Why, mp.When, string(sourcesJSON), now, now); err != nil {
+					return "", err
+				}
+			}
+			if _, err := tx.Exec(`DELETE FROM kb_topic_points WHERE topic_id=?`, mergedID); err != nil {
+				return "", err
+			}
+			pendRows, err := tx.Query(`SELECT id FROM kb_topic_pending WHERE topic_id=? ORDER BY id`, mergedID)
+			manifest.MovedTopicPendingIDs, err = kbCollectRows(pendRows, err, func(r *sql.Rows) (int64, error) {
+				var id int64
+				return id, r.Scan(&id)
+			})
+			if err != nil {
+				return "", err
+			}
+			if _, err := tx.Exec(`UPDATE kb_topic_pending SET topic_id=? WHERE topic_id=?`, primaryID, mergedID); err != nil {
+				return "", err
+			}
+			primaryMeta.NextPointSeq = nextSeq
+			primaryMeta.Dirty = true
+			if !primaryMeta.isLocked("note") {
+				primaryMeta.Note = ""
+			}
+			primaryMeta.UpdatedAt = now
+			if err := saveKBEntityMetaTx(tx, primaryMeta); err != nil {
+				return "", err
+			}
+		}
+		if err := kbDeleteTopicSearchDocsTx(tx, mergedID); err != nil {
+			return "", err
+		}
+		if primary.Kind == kbKindTopic {
+			if err := kbDeleteTopicSearchDocsTx(tx, primaryID); err != nil {
+				return "", err
+			}
+			if _, err := tx.Exec(`UPDATE kb_objects SET output_hash=?, updated_at=? WHERE object_id=?`,
+				kbSummaryInvalidated, now, primaryID); err != nil {
+				return "", err
+			}
+			primary.OutputHash = kbSummaryInvalidated
+		}
+	}
 	if err := e.store.writeJSON(manifestPath, manifest); err != nil {
 		return "", err
 	}
@@ -590,15 +691,31 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 		mergeID, kind, primaryID, mergedID, manifestPath, now); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`UPDATE search_docs SET route_json=json_set(route_json, '$.id', ?)
-		WHERE json_extract(route_json, '$.id')=?`, primaryID, mergedID); err != nil {
-		return "", err
+	if isTopicMerge {
+		if _, err := tx.Exec(`UPDATE search_docs SET route_json=json_set(route_json, '$.id', ?)
+			WHERE json_extract(route_json, '$.id')=?
+				AND doc_id NOT LIKE 'kb:topic:%' AND doc_id NOT LIKE 'kbpub:topic:%'`, primaryID, mergedID); err != nil {
+			return "", err
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE search_docs SET route_json=json_set(route_json, '$.id', ?)
+			WHERE json_extract(route_json, '$.id')=?`, primaryID, mergedID); err != nil {
+			return "", err
+		}
 	}
 	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, parent_id=?, updated_at=? WHERE object_id=?`,
 		kbObjectTrashed, primaryID, now, mergedID); err != nil {
 		return "", err
 	}
-	if err := e.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
+	if primary.Kind == kbKindTopic {
+		primaryTopicSummary, primaryTopicWrote, err = kbRebuildTopicDerivedTx(context.Background(), tx, primary, now)
+		if err != nil {
+			return "", err
+		}
+		if _, err := bumpSearchDeleteGenTx(tx); err != nil {
+			return "", err
+		}
+	} else if err := e.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -610,6 +727,14 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	// rebuilds the same content from receipts idempotently.
 	if err := e.ingest.rebuildObjectFileForObject(primaryID); err != nil {
 		log.Printf("knowledge-base: rebuild primary %s after merge: %v", primaryID, err)
+	}
+	if primaryTopicWrote {
+		if err := e.store.writeText(kbTopicSummaryPath(primaryID), primaryTopicSummary); err != nil {
+			log.Printf("knowledge-base: write primary topic summary %s after merge: %v", primaryID, err)
+		}
+	}
+	if merged.Kind == kbKindTopic {
+		_ = e.store.remove(kbTopicSummaryPath(mergedID))
 	}
 	if kind == kbKindProject {
 		if err := e.ingest.materializeProjectLog(primaryID); err != nil {
@@ -826,6 +951,19 @@ func (e *kbEngine) unmerge(mergeID string) error {
 			return err
 		}
 	}
+	for _, mp := range manifest.MovedTopicPoints {
+		if _, err := tx.Exec(`UPDATE kb_topic_points SET topic_id=?, point_id=?, updated_at=?
+			WHERE topic_id=? AND point_id=?`,
+			manifest.Merged, mp.OldPointID, now, primaryID, mp.NewPointID); err != nil {
+			return err
+		}
+	}
+	for _, pid := range manifest.MovedTopicPendingIDs {
+		if _, err := tx.Exec(`UPDATE kb_topic_pending SET topic_id=? WHERE id=? AND topic_id=?`,
+			manifest.Merged, pid, primaryID); err != nil {
+			return err
+		}
+	}
 	// Restore the exact pre-merge lifecycle and tree placement.
 	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, parent_id=?, deleted_at=?, updated_at=? WHERE object_id=?`,
 		manifest.OriginalStatus, manifest.OriginalParentID, manifest.OriginalDeletedAt, now, manifest.Merged); err != nil {
@@ -844,8 +982,25 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	if err != nil {
 		return err
 	}
+	topicSummaries := map[string]string{}
 	for _, obj := range []*kbObject{primary, merged} {
+		if obj.Kind == kbKindTopic {
+			obj.OutputHash = kbSummaryInvalidated
+			rendered, wrote, err := kbRebuildTopicDerivedTx(context.Background(), tx, obj, now)
+			if err != nil {
+				return err
+			}
+			if wrote {
+				topicSummaries[obj.ID] = rendered
+			}
+			continue
+		}
 		if err := e.ingest.rebuildKBAggregateTx(tx, obj); err != nil {
+			return err
+		}
+	}
+	if len(topicSummaries) > 0 {
+		if _, err := bumpSearchDeleteGenTx(tx); err != nil {
 			return err
 		}
 	}
@@ -858,6 +1013,11 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	for _, id := range []string{manifest.Primary, manifest.Merged} {
 		if err := e.ingest.rebuildObjectFileForObject(id); err != nil {
 			log.Printf("knowledge-base: rebuild %s after unmerge: %v", id, err)
+		}
+		if rendered, ok := topicSummaries[id]; ok {
+			if err := e.store.writeText(kbTopicSummaryPath(id), rendered); err != nil {
+				log.Printf("knowledge-base: write topic summary %s after unmerge: %v", id, err)
+			}
 		}
 		if manifest.Kind == kbKindProject {
 			if err := e.ingest.materializeProjectLog(id); err != nil {

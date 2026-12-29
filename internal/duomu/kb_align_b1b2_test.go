@@ -202,7 +202,8 @@ func TestKBAlignB2TwoStageTopicMergeAndPointLevelForget(t *testing.T) {
 		{"topic":"SQLite","path":["并发"],"kind":"pitfall","text":"Lark 独有踩坑记录","why":"仅来源一","when":"2026-12-15"}
 	]}`)
 	distill2 := json.RawMessage(`{"points":[
-		{"topic":"sqlite","path":["并发"],"kind":"practice","text":"启用 WAL 模式并配 busy_timeout","why":"避免 SQLITE_BUSY","when":"2026-12-16"}
+		{"topic":"sqlite","path":["并发"],"kind":"practice","text":"启用 WAL 模式并配 busy_timeout","why":"避免 SQLITE_BUSY","when":"2026-12-16"},
+		{"topic":"sqlite","path":["配置"],"kind":"fact","text":"WeChat 独有配置事实","why":"仅来源二","when":"2026-12-16"}
 	]}`)
 	if err := in.applyGenerated(ctx, kbJob{Lane: kbLaneTopic, InputHash: c1.InputHash}, c1, distill1); err != nil {
 		t.Fatal(err)
@@ -213,11 +214,12 @@ func TestKBAlignB2TwoStageTopicMergeAndPointLevelForget(t *testing.T) {
 
 	var pendingCnt int
 	sp.db.QueryRow(`SELECT count(*) FROM kb_topic_pending`).Scan(&pendingCnt)
-	if pendingCnt != 3 {
-		t.Fatalf("expected 3 pending candidates, got %d", pendingCnt)
+	if pendingCnt != 4 {
+		t.Fatalf("expected 4 pending candidates, got %d", pendingCnt)
 	}
 
-	// Stage 2: topic_merge merges c1+c3 into p1 (citing BOTH sources!) and adds c2 as p2 (citing only c1).
+	// Stage 2: topic_merge merges c1+c3 into mixed-source p1 (citing BOTH sources),
+	// adds c2 as pure-larkx p2, and adds c4 as pure-wechat p3.
 	sp.kb.executor = kbTestCompletion(func(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
 		if req.Lane != kbLaneTopicMerge {
 			t.Fatalf("unexpected lane %q", req.Lane)
@@ -226,7 +228,8 @@ func TestKBAlignB2TwoStageTopicMergeAndPointLevelForget(t *testing.T) {
 			"note":"SQLite 工程实践与并发避坑",
 			"ops":[
 				{"op":"add","from":["c1","c3"],"path":["并发"],"kind":"practice","text":"开启 WAL 并设置 busy_timeout 防止写锁阻塞","why":"双来源验证"},
-				{"op":"add","from":["c2"],"path":["并发"],"kind":"pitfall","text":"Lark 独有踩坑记录","why":"仅来源一"}
+				{"op":"add","from":["c2"],"path":["并发"],"kind":"pitfall","text":"Lark 独有踩坑记录","why":"仅来源一"},
+				{"op":"add","from":["c4"],"path":["配置"],"kind":"fact","text":"WeChat 独有配置事实","why":"仅来源二"}
 			]
 		}`), nil
 	})
@@ -248,26 +251,28 @@ func TestKBAlignB2TwoStageTopicMergeAndPointLevelForget(t *testing.T) {
 	if err := json.Unmarshal(mapRes.Body.Bytes(), &mapBody); err != nil {
 		t.Fatal(err)
 	}
-	if len(mapBody.Topics) != 1 || len(mapBody.Topics[0].Points) != 2 {
+	if len(mapBody.Topics) != 1 || len(mapBody.Topics[0].Points) != 3 {
 		t.Fatalf("unexpected map topics: %+v", mapBody.Topics)
 	}
 	if len(mapBody.Topics[0].Points[0].Sources) != 2 {
 		t.Fatalf("merged point should cite 2 sources, got %+v", mapBody.Topics[0].Points[0].Sources)
 	}
 
-	// Forget ext:larkx -> p2 (only from larkx) is DELETED, p1 SURVIVES with only ext:wechat!
+	// Forget ext:larkx -> p2 (only larkx) AND mixed-source p1 (larkx+wechat) are
+	// BOTH dropped so forgotten phrasing cannot linger; pure-wechat p3 and the
+	// topic survive cleanly, and c2 (wechat) is reset for clean re-extraction.
 	if _, err := sp.kb.forgetSource("ext:larkx"); err != nil {
 		t.Fatal(err)
 	}
 	var topicID string
 	if err := sp.db.QueryRow(`SELECT object_id FROM kb_objects WHERE kind='topic'`).Scan(&topicID); err != nil {
-		t.Fatalf("topic should survive with remaining wechat source: %v", err)
+		t.Fatalf("topic should survive with remaining pure-wechat point: %v", err)
 	}
 	pts, err := loadKBTopicPoints(sp.db, topicID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pts) != 1 || len(pts[0].Sources) != 1 || pts[0].Sources[0].ID != c2.ID {
+	if len(pts) != 1 || pts[0].Text != "WeChat 独有配置事实" || len(pts[0].Sources) != 1 || pts[0].Sources[0].ID != c2.ID {
 		t.Fatalf("point-level forget mismatch: %+v", pts)
 	}
 
