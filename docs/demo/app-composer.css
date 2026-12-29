@@ -491,3 +491,6 @@ a.pending-jump { padding-right: 10px; }
   .pending-wrap .pending-defer, .pending-wrap .pending-item .pending-x { width: 44px; height: 44px; }
   .pending-wrap .pending-item .pending-x::after, .pending-wrap .pending-defer::after { content: none; }
 }
+@media (max-width: 760px), (pointer: coarse) {
+  .super-unread-separator::before { display: none; }
+}

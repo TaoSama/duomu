@@ -60,6 +60,7 @@ BROWSER_TESTS = (
     "scripts/test/workbench-fused-v3-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
+    "scripts/test/thread-rail-overlap-browser.test.mjs",
 )
 
 
