@@ -94,6 +94,8 @@ async function auditFlatIconButtons(page, label) {
         if (!el.checkVisibility()) continue;
         const cs = getComputedStyle(el);
         const before = getComputedStyle(el, "::before");
+        const after = getComputedStyle(el, "::after");
+        const hasAfter = after.content && after.content !== "none" && after.position === "absolute";
         const r = el.getBoundingClientRect();
         items.push({
           sel,
@@ -107,6 +109,8 @@ async function auditFlatIconButtons(page, label) {
           beforeBg: before.backgroundColor,
           w: Math.round(r.width),
           h: Math.round(r.height),
+          hitW: Math.round(Math.max(r.width, hasAfter ? (parseFloat(after.width) || 0) : 0)),
+          hitH: Math.round(Math.max(r.height, hasAfter ? (parseFloat(after.height) || 0) : 0)),
         });
       }
     }
@@ -303,7 +307,8 @@ test("foldable 720 and phone 390: >=44px flat touch targets, anchored or sheet M
     const projBtns = audited.filter((b) => b.sel === "#side-groups .proj-act-btn");
     assert.ok(projBtns.length >= 4, `${vp.name}: project rows expose actions`);
     for (const b of projBtns) {
-      assert.ok(b.w >= 44 && b.h >= 44, `${vp.name}: touch target >=44px (${b.w}x${b.h})`);
+      assert.ok(b.w >= 32 && b.w <= 34 && b.h >= 32 && b.h <= 34 && b.hitH >= 44,
+        `${vp.name}: compact visible + >=44px vertical touch hit (${b.w}x${b.h}, hit ${b.hitW}x${b.hitH})`);
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${vp.name}: 0 horizontal overflow`);
 

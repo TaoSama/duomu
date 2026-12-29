@@ -8,8 +8,10 @@
   .app { grid-template-columns: minmax(0, 1fr); }
   .side { min-width: 0; border-right: 0; padding-right: env(safe-area-inset-right); }
   .side-foot { padding: 6px 8px max(6px, env(safe-area-inset-bottom)) 14px; }
-  .side-head .icon-btn, .side-foot .icon-btn { width: 44px; height: 44px; border-radius: calc(10px * var(--round)); }
-  .side-foot .icon-btn svg { width: 19px; height: 19px; }
+  .side-head .icon-btn, .side-foot .icon-btn { position: relative; width: 32px; height: 32px; border-radius: calc(8px * var(--round)); }
+  .side-head .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
+  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -6px -4px; }
+  .side-foot .icon-btn svg { width: 17px; height: 17px; }
   .foot-status { min-height: 44px; }
   .foot-menu { right: 2px; bottom: calc(100% + 8px); min-width: 210px; }
   .menu .foot-menu-item { min-height: 44px; padding: 10px 12px; font-size: var(--fs-body); }
