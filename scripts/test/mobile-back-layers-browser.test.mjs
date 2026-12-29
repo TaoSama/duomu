@@ -4,6 +4,7 @@
 // - a dialog that refuses to close keeps its step, so the next Back asks again
 // - a dialog dropped by a redraw takes no extra Back, and a Back racing the redraw stays on the page
 // - a page opened while a step back is on its way stays open, with a finger or a mouse
+// - after a redraw drops a dialog, the browser's own Back, two quick Backs and a link all go one page at a time
 // - with a mouse, dialogs add no history
 // - a reload with a layer open leaves no dead step, and later layers still close on one Back
 // - prompt editors ask before Back drops what was typed
@@ -204,6 +205,67 @@ for (const navigationApi of [true, false]) {
     });
   }
 }
+
+// page.goBack() is the browser's own Back: like the system gesture, no page script sees it start.
+test("the browser's own Back stays on the page right after a redraw, and leaves it later", async () => {
+  for (const [pause, presses] of [[0, 2], [SEEN_MS, 1]]) {
+    await withPage(PHONE, CHAT, async (page) => {
+      await showDialog(page, "dropped");
+      await page.evaluate(() => document.getElementById("dropped").remove());
+      await page.waitForTimeout(pause);
+      for (let i = 0; i < presses; i++) {
+        await atHash(page, CHAT, `${pause} ms, before press ${i + 1}`);
+        await page.goBack({ waitUntil: "commit" });
+        await page.waitForTimeout(300);
+      }
+      await atHash(page, "#/changelog", `${pause} ms: ${presses} press(es) leave the page`);
+    });
+  }
+});
+
+test("two quick Backs around a redraw close the dialog and leave one page", async () => {
+  for (const at of ["before", "between", "after"]) {
+    await withPage(PHONE, CHAT, async (page) => {
+      await showDialog(page, "dropped");
+      await page.evaluate(async (when) => {
+        const drop = () => document.getElementById("dropped").remove();
+        if (when === "before") drop();
+        history.back();
+        if (when === "between") drop();
+        await new Promise((done) => setTimeout(done, 15));
+        history.back();
+        if (when === "after") document.getElementById("dropped")?.remove();
+      }, at);
+      await page.waitForFunction(() => location.hash === "#/changelog");
+      await page.waitForTimeout(400);
+      await atHash(page, "#/changelog", `dropped ${at}`);
+    });
+  }
+});
+
+test("a link followed after a redraw drops a dialog opens its page, and one Back returns", async () => {
+  for (const pause of [0, SEEN_MS]) {
+    await withPage(PHONE, CHAT, async (page) => {
+      await page.evaluate(() => {
+        const link = Object.assign(document.createElement("a"), { id: "next", href: "#/devices/machines", textContent: "next" });
+        link.style.cssText = "position:fixed;inset:200px 40px auto;z-index:9999;height:60px;background:#fff";
+        document.body.append(link);
+      });
+      await showDialog(page, "dropped");
+      await page.evaluate(() => document.getElementById("dropped").remove());
+      await page.waitForTimeout(pause);
+      await page.locator("#next").tap();
+      await page.waitForTimeout(400);
+      await atHash(page, "#/devices/machines", `${pause} ms: the link opens`);
+      await page.goBack({ waitUntil: "commit" });
+      await page.waitForTimeout(400);
+      await atHash(page, CHAT, `${pause} ms: one Back returns`);
+      await page.goBack({ waitUntil: "commit" });
+      await page.waitForTimeout(400);
+      await atHash(page, "#/changelog", `${pause} ms: the next Back leaves`);
+    });
+  }
+});
 
 test("typed content is not dropped without asking", async () => {
   await withPage(PHONE, CHAT, async (page) => {
