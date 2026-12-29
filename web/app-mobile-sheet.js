@@ -3,11 +3,10 @@ duomuApp.register(function* (shared) {
   yield {
     get dismissDialog() { return dismissDialog; },
     get sheetKeepsEdits() { return SHEET_KEEPS_EDITS; },
-    get captureSheetSnapshot() { return captureSheetSnapshot; },
     get hasUnsavedSheetEdits() { return hasUnsavedSheetEdits; },
+    get holdSheetEdits() { return holdSheetEdits; },
     get isSheetSubmitting() { return isSheetSubmitting; },
     get hasCustomSheetGuard() { return hasCustomSheetGuard; },
-    get isSheetCloseGuarded() { return isSheetCloseGuarded; },
   };
 
   const SLOP = 8;
@@ -156,476 +155,110 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  // Dialogs proven to persist typed drafts across close & reopen.
-  // Shared with app-overlay-navigation.js (Back dismissal).
+  // Dialogs that keep typed drafts across close and reopen.
   const SHEET_KEEPS_EDITS = "#feedback-dialog, .aside-sheet, .global-search";
-  const FORM_FIELD_SELECTOR = 'input:not([type="hidden"]):not([type="search"]):not([role="combobox"]), textarea, select';
-  const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset", "image", "range", "color", "file"]);
-  const DETACH_INHERIT_MS = 2000;
-  const sheetSnapshots = new WeakMap();
-  const openDialogs = new Set();
-  const detachedSnapshots = new Map();
-  let lastTrustedActionAt = 0;
-  let lastTrustedActionDialog = null;
+  const TEXT_FIELD = 'textarea, input:not([type="hidden"], [type="search"], [type="checkbox"], [type="radio"], [type="file"], [role="combobox"])';
+  const FORM_FIELD = `${TEXT_FIELD}, select, input:is([type="checkbox"], [type="radio"], [type="file"])`;
+  const PRESSED = "button.on, button[aria-pressed], button[aria-checked]";
+  const USER_ACTION_MS = 500;
+  // What each dialog held before the user first changed it, until it closes:
+  // { base, touched, carried } (carried: edits a redraw left without a control).
+  const edits = new Map();
+  let lastUserAction = 0;
 
-  function isCancelActionButton(btn) {
-    if (!btn) return true;
-    const v = (btn.getAttribute?.("value") || "").toLowerCase();
-    if (v === "cancel" || v === "close") return true;
-    if (btn.hasAttribute?.("formnovalidate")) return true;
-    if (btn.classList?.contains("icon-btn") && !btn.matches?.("[data-sheet-save], #wb-assistant-send, .send")) return true;
-    return false;
-  }
-
-  // Unified save-action detection: recognizes explicit [data-sheet-save], any
-  // non-cancel submit button (including implicit type="submit" inside <form>),
-  // and primary action buttons in sheets without per-dialog selector lists.
   function hasSaveAction(el) {
-    if (!el || typeof el.querySelectorAll !== "function") return false;
-    for (const btn of el.querySelectorAll("button")) {
-      if (btn.hasAttribute?.("data-sheet-save")) return true;
-      if (isCancelActionButton(btn)) continue;
-      if (btn.type === "submit") return true;
-      if (btn.classList?.contains("primary")) return true;
-    }
-    return false;
+    return [...el.querySelectorAll("button")].some((btn) => btn.hasAttribute("data-sheet-save") ||
+      (!/^(cancel|close)$/i.test(btn.value) && !btn.matches("[formnovalidate], .icon-btn") &&
+        (btn.type === "submit" || btn.classList.contains("primary"))));
   }
 
-  function dialogKeepsEdits(el) {
-    if (!el || typeof el.matches !== "function") return false;
-    return el.matches(SHEET_KEEPS_EDITS) || el.hasAttribute?.("data-sheet-keeps-edits");
-  }
+  const nodeKey = (node) => node.id || node.name ||
+    [...node.attributes].filter((a) => /^data-(?!i18n|tip)/.test(a.name)).map((a) => `${a.name}=${a.value}`)[0] || "";
 
-  function readFieldValue(field) {
-    if (field.tagName === "SELECT") {
-      if (field.multiple) return [...(field.options || [])].filter((o) => o.selected).map((o) => o.value).join("\0");
-      return field.value ?? "";
-    }
-    if (field.type === "checkbox" || field.type === "radio") return Boolean(field.checked);
-    return field.value ?? "";
-  }
-
-  function isTextEntryField(field) {
-    if (!field) return false;
-    if (field.tagName === "TEXTAREA") return true;
-    if (field.tagName === "INPUT") return !NON_TEXT_INPUT_TYPES.has((field.type || "text").toLowerCase());
-    return false;
-  }
-
-  function listEditableFields(el) {
-    if (!el || typeof el.querySelectorAll !== "function") return [];
-    const out = [];
-    for (const field of el.querySelectorAll(FORM_FIELD_SELECTOR)) {
-      if (field.disabled || field.readOnly) continue;
-      if (field.closest?.("[hidden]")) continue;
-      out.push(field);
-    }
-    return out;
-  }
-
-  function firstDataKey(node) {
-    if (!node?.attributes) return "";
-    for (const attr of node.attributes) {
-      if (attr.name.startsWith("data-") && attr.name !== "data-i18n" && attr.name !== "data-tip") {
-        return `${attr.name}=${attr.value}`;
-      }
-    }
-    return "";
-  }
-
-  function stableFieldKey(field, counts) {
-    let base;
-    if (field.type === "radio" && field.name) {
-      return `radio:${field.name}`;
-    } else if (field.id) {
-      base = `id:${field.id}`;
-    } else if (field.name) {
-      base = `name:${field.tagName}:${field.name}:${field.type || ""}`;
-    } else {
-      const dk = firstDataKey(field);
-      base = dk ? `data:${field.tagName}:${dk}` : `pos:${field.tagName}:${field.type || ""}`;
-    }
-    const n = (counts.get(base) || 0) + 1;
-    counts.set(base, n);
-    return n === 1 ? base : `${base}#${n}`;
-  }
-
-  function buttonSignature(btn) {
-    if (btn.dataset?.v) return btn.dataset.v;
-    if (btn.value) return btn.value;
-    const dk = firstDataKey(btn);
-    if (dk) return dk;
-    return (btn.textContent || "").trim();
-  }
-
-  function readDialogState(el) {
-    const values = new Map();
-    const textKeys = new Set();
-    if (!el || typeof el.querySelectorAll !== "function") return { values, textKeys };
-    const counts = new Map();
-    const radioGroups = new Map();
-    for (const field of listEditableFields(el)) {
-      if (field.type === "radio" && field.name) {
-        const key = `radio:${field.name}`;
-        if (!radioGroups.has(key)) radioGroups.set(key, "");
-        if (field.checked) radioGroups.set(key, field.value ?? "");
-        continue;
-      }
-      const key = stableFieldKey(field, counts);
-      values.set(key, readFieldValue(field));
-      if (isTextEntryField(field)) textKeys.add(key);
-    }
-    for (const [key, val] of radioGroups) values.set(key, val);
-
-    if (hasSaveAction(el)) {
-      const groups = new Set();
-      for (const g of el.querySelectorAll('.seg, [data-seg], [role="radiogroup"], [role="tablist"]')) {
-        if (!g.closest?.("#recent")) groups.add(g);
-      }
-      for (const btn of el.querySelectorAll("button.on, button[aria-pressed], button[aria-checked]")) {
-        const p = btn.parentElement;
-        if (!p || p === el || p.id === "recent" || p.getAttribute?.("role") === "listbox") continue;
-        if (btn.hasAttribute?.("aria-expanded")) continue;
-        groups.add(p);
-      }
-      const grpCounts = new Map();
-      for (const g of groups) {
-        const base = `grp:${g.dataset?.seg || g.id || firstDataKey(g) || g.className || g.getAttribute?.("role") || "group"}`;
-        const n = (grpCounts.get(base) || 0) + 1;
-        grpCounts.set(base, n);
-        const key = n === 1 ? base : `${base}#${n}`;
-        const active = [];
-        for (const child of g.children || []) {
-          if (child.tagName !== "BUTTON") continue;
-          if (
-            child.classList?.contains("on") ||
-            child.getAttribute?.("aria-pressed") === "true" ||
-            child.getAttribute?.("aria-checked") === "true" ||
-            child.getAttribute?.("aria-selected") === "true"
-          ) {
-            active.push(buttonSignature(child));
-          }
-        }
-        values.set(key, active.join("\0"));
-      }
-
-      const chipContainers = new Set();
-      for (const c of el.querySelectorAll("[data-gh-repositories], [data-sheet-chips]")) chipContainers.add(c);
-      for (const b of el.querySelectorAll("button[data-remove]")) {
-        if (b.parentElement && b.parentElement !== el) chipContainers.add(b.parentElement);
-      }
-      const chipCounts = new Map();
-      for (const c of chipContainers) {
-        const base = `chips:${c.id || firstDataKey(c) || c.className || "list"}`;
-        const n = (chipCounts.get(base) || 0) + 1;
-        chipCounts.set(base, n);
-        const key = n === 1 ? base : `${base}#${n}`;
-        const items = [...c.querySelectorAll("button[data-remove]")].map((b) => (b.textContent || "").trim());
-        values.set(key, items.join("\0"));
-      }
-    }
-    return { values, textKeys };
-  }
-
-  function findFieldKey(dlg, target) {
-    if (!dlg || !target) return "";
-    if (target.type === "radio" && target.name) return `radio:${target.name}`;
-    const counts = new Map();
-    for (const field of listEditableFields(dlg)) {
-      if (field.type === "radio" && field.name) continue;
-      const key = stableFieldKey(field, counts);
-      if (field === target) return key;
-    }
-    return "";
-  }
-
-  function dialogIdentity(el) {
-    if (!el || el.tagName !== "DIALOG") return "";
-    if (el.id) return "#" + el.id;
-    const cls = typeof el.className === "string" ? el.className.trim().replace(/\s+/g, " ") : "";
-    const lbl = el.getAttribute?.("aria-labelledby") || el.getAttribute?.("aria-label") || "";
-    return `${cls}|${lbl}`;
-  }
-
-  function captureSheetSnapshot(el) {
-    if (!el || el.tagName !== "DIALOG") return null;
-    const { values } = readDialogState(el);
-    const rec = { values, touched: new Set(), hiddenDirty: new Map(), pendingClick: null };
-    sheetSnapshots.set(el, rec);
-    return rec;
-  }
-
-  function inheritDialogSnapshot(newDlg, stashed) {
-    const { rec, oldState, oldDlg } = stashed || {};
-    if (!rec) return captureSheetSnapshot(newDlg);
-    const { values: newState } = readDialogState(newDlg);
-    const recentAction = (Date.now() - lastTrustedActionAt) < 1000;
-    if (!rec.hiddenDirty) rec.hiddenDirty = new Map();
-    for (const [key, oldVal] of oldState) {
-      if (!newState.has(key)) {
-        if (rec.touched.has(key) && rec.values.has(key) && oldVal !== rec.values.get(key)) {
-          rec.hiddenDirty.set(key, oldVal);
-        }
-      }
-    }
-    for (const [key, newVal] of newState) {
-      rec.hiddenDirty.delete(key);
-      if (oldState.has(key)) {
-        if (!rec.values.has(key)) rec.values.set(key, oldState.get(key));
-        if (newVal !== oldState.get(key) && recentAction) {
-          rec.touched.add(key);
-        }
-      } else if (!rec.values.has(key)) {
-        rec.values.set(key, newVal);
-      }
-    }
-    rec.pendingClick = null;
-    if (lastTrustedActionDialog === oldDlg) lastTrustedActionDialog = newDlg;
-    sheetSnapshots.set(newDlg, rec);
-    return rec;
-  }
-
-  function ensureSnapshot(el) {
-    return sheetSnapshots.get(el) || captureSheetSnapshot(el);
-  }
-
-  function flushPendingClick(dlg) {
-    const rec = sheetSnapshots.get(dlg);
-    if (!rec?.pendingClick || !dlg?.open || !dlg.isConnected) return;
-    const { pre } = rec.pendingClick;
-    rec.pendingClick = null;
-    const { values: post } = readDialogState(dlg);
-    for (const [key, postVal] of post) {
-      if (pre.has(key)) {
-        if (postVal !== pre.get(key)) {
-          if (!rec.values.has(key)) rec.values.set(key, pre.get(key));
-          rec.touched.add(key);
-        }
-      } else {
-        // Newly mounted control (e.g. switching from list view to editor view
-        // inside the same open dialog): establish its fresh initial baseline.
-        rec.values.set(key, postVal);
-        rec.touched.delete(key);
-      }
-    }
-  }
-
-  function topOpenDialog() {
-    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return null;
-    const list = document.querySelectorAll("dialog[open]");
-    return list.length ? list[list.length - 1] : null;
-  }
-
-  function baselineSingleFieldIfUntouched(dlg, field) {
-    if (!dlg || dlg.tagName !== "DIALOG" || !dlg.open || !field) return;
-    flushPendingClick(dlg);
-    const rec = ensureSnapshot(dlg);
-    const key = findFieldKey(dlg, field);
-    if (!key || rec.touched.has(key)) return;
-    const curVal = field.type === "radio" && field.name
-      ? (dlg.querySelector(`input[type="radio"][name="${field.name}"]:checked`)?.value ?? "")
-      : readFieldValue(field);
-    // Never clobber an already-snapshotted baseline; only backfill missing keys
-    // or an empty <select> baseline whose options arrived asynchronously after showModal().
-    if (!rec.values.has(key) || (field.tagName === "SELECT" && rec.values.get(key) === "")) {
-      rec.values.set(key, curVal);
-    }
-  }
-
-  function markFieldTouched(dlg, field) {
-    if (!dlg || dlg.tagName !== "DIALOG" || !dlg.open || !field) return;
-    const rec = ensureSnapshot(dlg);
-    if (!rec) return;
-    const key = findFieldKey(dlg, field);
-    if (!key) return;
-    if (!rec.values.has(key)) {
-      const fallback = field.type === "radio"
-        ? (dlg.querySelector(`input[type="radio"][name="${field.name}"][checked]`)?.value ?? "")
-        : (field.type === "checkbox" ? Boolean(field.defaultChecked) : (field.defaultValue ?? ""));
-      rec.values.set(key, fallback);
-    }
-    rec.touched.add(key);
-  }
-
-  if (typeof MutationObserver === "function" && typeof document !== "undefined" && document.documentElement) {
-    let watchingChildList = null;
-    const observeDialogs = () => {
-      const childList = openDialogs.size > 0;
-      if (childList === watchingChildList) return;
-      watchingChildList = childList;
-      dialogObserver.disconnect();
-      dialogObserver.observe(document.documentElement, {
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["open"],
-        childList,
-      });
+  // Everything the user can change, hidden steps included. Without a save
+  // button only text counts: other controls have already taken effect.
+  function readDialog(el) {
+    const values = new Map(), counts = new Map();
+    const put = (key, value) => {
+      const n = counts.get(key) || 0;
+      counts.set(key, n + 1);
+      values.set(`${key}#${n}`, value);
     };
-    const dialogObserver = new MutationObserver((records) => {
-      const now = Date.now();
-      for (const [sig, item] of detachedSnapshots) {
-        if (now - item.at > DETACH_INHERIT_MS || item.hash !== location.hash) detachedSnapshots.delete(sig);
-      }
-      // 1. Detect dialogs closed vs detached while open by a parent innerHTML redraw.
-      for (const oldDlg of [...openDialogs]) {
-        if (!oldDlg.isConnected) {
-          openDialogs.delete(oldDlg);
-          const rec = sheetSnapshots.get(oldDlg);
-          sheetSnapshots.delete(oldDlg);
-          const sig = dialogIdentity(oldDlg);
-          if (oldDlg.open && rec && sig) {
-            detachedSnapshots.set(sig, {
-              rec,
-              oldDlg,
-              oldState: readDialogState(oldDlg).values,
-              hash: location.hash,
-              at: now,
-            });
-          }
-        } else if (!oldDlg.open) {
-          openDialogs.delete(oldDlg);
-          sheetSnapshots.delete(oldDlg);
-          const sig = dialogIdentity(oldDlg);
-          if (sig) detachedSnapshots.delete(sig);
-        }
-      }
-      // 2. Track newly opened dialogs, inheriting baseline+dirty state when replacing a redrawn dialog.
-      const newlyOpened = new Set();
-      for (const rec of records) {
-        if (rec.type === "attributes" && rec.target?.tagName === "DIALOG") {
-          const el = rec.target;
-          if (el.open && el.isConnected) newlyOpened.add(el);
-          else if (!el.open) {
-            openDialogs.delete(el);
-            sheetSnapshots.delete(el);
-            const sig = dialogIdentity(el);
-            if (sig) detachedSnapshots.delete(sig);
-          }
-        } else if (rec.type === "childList") {
-          for (const node of rec.addedNodes || []) {
-            if (!node || node.nodeType !== 1) continue;
-            if (node.tagName === "DIALOG" && node.open && node.isConnected) newlyOpened.add(node);
-            else if (typeof node.querySelectorAll === "function") {
-              for (const d of node.querySelectorAll("dialog[open]")) {
-                if (d.isConnected) newlyOpened.add(d);
-              }
-            }
-          }
-        }
-      }
-      for (const el of newlyOpened) {
-        if (openDialogs.has(el)) continue;
-        openDialogs.add(el);
-        const sig = dialogIdentity(el);
-        const stashed = sig ? detachedSnapshots.get(sig) : null;
-        if (stashed && stashed.hash === location.hash && (now - stashed.at) <= DETACH_INHERIT_MS) {
-          detachedSnapshots.delete(sig);
-          inheritDialogSnapshot(el, stashed);
-        } else {
-          captureSheetSnapshot(el);
-        }
-      }
-      observeDialogs();
-    });
-    observeDialogs();
-    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      window.addEventListener("hashchange", () => detachedSnapshots.clear());
+    const saveable = hasSaveAction(el);
+    for (const field of el.querySelectorAll(saveable ? FORM_FIELD : TEXT_FIELD)) {
+      put(`${field.type}:${nodeKey(field)}`, /^(checkbox|radio)$/.test(field.type) ? field.checked
+        : field.multiple && field.options ? [...field.selectedOptions].map((o) => o.value).join("\0") : field.value);
     }
+    if (!saveable) return values;
+    for (const group of new Set([...el.querySelectorAll(PRESSED)].map((btn) => btn.parentElement))) {
+      if (group.closest('[role="listbox"]')) continue;
+      put(`on:${nodeKey(group) || group.className}`, [...group.children]
+        .filter((btn) => btn.matches('button.on, button[aria-pressed="true"], button[aria-checked="true"]'))
+        .map((btn) => btn.dataset.v || nodeKey(btn) || btn.textContent).join("\0"));
+    }
+    for (const list of el.querySelectorAll("[data-gh-repositories]")) put("chips", list.textContent);
+    for (const node of el.querySelectorAll("[data-sheet-value]")) put("value", node.dataset.sheetValue);
+    return values;
   }
 
-  function schedulePostActionDiff(dlg) {
-    if (!dlg || dlg.tagName !== "DIALOG" || !dlg.open) return;
-    flushPendingClick(dlg);
-    const rec = ensureSnapshot(dlg);
-    const { values: pre } = readDialogState(dlg);
-    for (const [key, val] of pre) {
-      if (!rec.values.has(key)) rec.values.set(key, val);
+  const differs = (base, now) => [...now].some(([key, value]) => base.has(key) && base.get(key) !== value);
+  const dialogName = (el) => el.id || `${el.className.replace(/\s*sheet-pulling/, "")}|${el.getAttribute("aria-labelledby") || ""}`;
+
+  function editsOf(dlg) {
+    let rec = edits.get(dlg);
+    if (rec) return rec;
+    for (const [old, prev] of edits) {
+      if (old.isConnected) continue;
+      edits.delete(old);
+      // A page redraw replaced the dialog while it was open: same edits, new node.
+      if (!old.open || dialogName(old) !== dialogName(dlg)) continue;
+      rec = prev;
+      if (rec.touched) rec.carried = new Map([...rec.carried, ...readDialog(old)]);
     }
-    rec.pendingClick = { pre };
-    setTimeout(() => flushPendingClick(dlg), 0);
+    rec ||= { base: new Map(), touched: false, carried: new Map() };
+    edits.set(dlg, rec);
+    return rec;
   }
 
-  function noteUserDialogAction(e) {
-    if (!e.isTrusted) return;
-    const target = e.target;
-    if (!target || typeof target.closest !== "function") return;
-    const dlg = target.closest("dialog[open]") || (target.closest("#pick-pop") ? topOpenDialog() : null);
-    if (!dlg) return;
-    lastTrustedActionAt = Date.now();
-    lastTrustedActionDialog = dlg;
-    flushPendingClick(dlg);
-    // Only refresh an untouched field's own baseline right as the user interacts
-    // with that specific control (never clobbering other fields on swipe pointerdown).
-    if (target.matches?.(FORM_FIELD_SELECTOR)) {
-      baselineSingleFieldIfUntouched(dlg, target);
-    } else {
-      const pickBtn = target.closest?.("button.pick");
-      const linkedSel = pickBtn?.previousElementSibling;
-      if (linkedSel?.tagName === "SELECT") baselineSingleFieldIfUntouched(dlg, linkedSel);
-    }
-    if (e.type === "keydown" && (e.key === "Enter" || e.key === " ")) {
-      if (target.closest?.("button, [role='button'], [data-d], [data-pick-tag]")) {
-        schedulePostActionDiff(dlg);
-      }
-    }
+  // Called right before the user acts, so values filled in by code are never edits.
+  function noteBefore(dlg) {
+    const rec = editsOf(dlg), now = readDialog(dlg);
+    rec.base = rec.touched ? new Map([...now, ...rec.base]) : now;
+    return now;
   }
 
-  document.addEventListener("pointerdown", noteUserDialogAction, true);
-  document.addEventListener("keydown", noteUserDialogAction, true);
-  document.addEventListener("focusin", (e) => {
-    const target = e.target;
-    if (!target || typeof target.closest !== "function") return;
-    const dlg = target.closest("dialog[open]");
-    if (!dlg) return;
-    flushPendingClick(dlg);
-    const rec = ensureSnapshot(dlg);
-    // Snapshot any fields rendered dynamically after showModal(), without clobbering existing baselines.
-    const { values } = readDialogState(dlg);
-    for (const [key, val] of values) {
-      if (!rec.values.has(key)) rec.values.set(key, val);
-    }
-    if (target.matches?.(FORM_FIELD_SELECTOR)) baselineSingleFieldIfUntouched(dlg, target);
-  }, true);
-  document.addEventListener("click", (e) => {
-    const target = e.target;
-    if (!target || typeof target.closest !== "function") return;
-    const dlg = target.closest("dialog[open]");
-    if (!dlg) return;
-    if (!e.isTrusted && !sheetSnapshots.has(dlg)) return;
-    if (e.isTrusted) {
-      lastTrustedActionAt = Date.now();
-      lastTrustedActionDialog = dlg;
-    }
-    schedulePostActionDiff(dlg);
-  }, true);
-  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("click", (e) => {
-      const target = e.target;
-      const dlg = target?.closest?.("dialog[open]") || lastTrustedActionDialog;
-      if (dlg?.open) flushPendingClick(dlg);
-    }, false);
+  function onUserAction(e) {
+    const dlg = e.target?.closest?.("dialog[open]");
+    if (dlg?.tagName !== "DIALOG" || dlg.matches(SHEET_KEEPS_EDITS)) return;
+    if (e.isTrusted) lastUserAction = Date.now();
+    const before = noteBefore(dlg);
+    if (e.type !== "click") return;
+    setTimeout(() => {
+      if (!dlg.open || !dlg.isConnected) return;
+      const rec = editsOf(dlg), now = readDialog(dlg);
+      if (differs(before, now)) rec.touched = true;
+      // Controls the click brought in (another view of the dialog) start clean.
+      for (const [key, value] of now) if (!before.has(key)) rec.base.set(key, value);
+    }, 0);
   }
+  for (const type of ["pointerdown", "focusin", "click"]) document.addEventListener(type, onUserAction, true);
 
   function onFieldEdit(e) {
-    const target = e.target;
-    if (!target || typeof target.closest !== "function" || !target.matches?.(FORM_FIELD_SELECTOR)) return;
-    const dlg = target.closest("dialog[open]");
-    if (!dlg) return;
-    const recentTrusted = lastTrustedActionDialog === dlg && (Date.now() - lastTrustedActionAt) < 500;
-    const hasSnap = sheetSnapshots.has(dlg);
-    if (!e.isTrusted && !recentTrusted && !(hasSnap && (e.type === "input" || document.activeElement === target))) return;
-    markFieldTouched(dlg, target);
+    const dlg = e.target?.matches?.(FORM_FIELD) && e.target.closest("dialog[open]");
+    if (dlg && (e.isTrusted || e.type === "input" || Date.now() - lastUserAction < USER_ACTION_MS)) editsOf(dlg).touched = true;
   }
   document.addEventListener("input", onFieldEdit, true);
   document.addEventListener("change", onFieldEdit, true);
   document.addEventListener("close", (e) => {
-    if (e.target?.tagName === "DIALOG" && !e.target.open) {
-      openDialogs.delete(e.target);
-      sheetSnapshots.delete(e.target);
-      const sig = dialogIdentity(e.target);
-      if (sig) detachedSnapshots.delete(sig);
-    }
+    edits.delete(e.target);
+    if (e.target.open) noteBefore(e.target); // already open again when the event arrived
   }, true);
+
+  // For a dialog that closes for a confirmation and then comes back as it was.
+  function holdSheetEdits(dlg) {
+    const rec = edits.get(dlg);
+    return () => { if (rec) edits.set(dlg, rec); };
+  }
 
   function isSheetSubmitting(el) {
     if (!el || el.tagName !== "DIALOG") return false;
@@ -638,50 +271,18 @@ duomuApp.register(function* (shared) {
   }
 
   function hasUnsavedSheetEdits(el) {
-    if (!el || el.tagName !== "DIALOG" || !el.open) return false;
-    if (dialogKeepsEdits(el) || hasCustomSheetGuard(el)) return false;
-    flushPendingClick(el);
-    const rec = sheetSnapshots.get(el);
-    if (!rec) return false;
-    if (rec.hiddenDirty?.size > 0) return true;
-    const saveable = hasSaveAction(el);
-    const { values, textKeys } = readDialogState(el);
-    for (const [key, curVal] of values) {
-      if (!rec.touched.has(key)) continue;
-      if (!rec.values.has(key)) continue;
-      if (curVal === rec.values.get(key)) continue;
-      // When save-button detection is uncertain on a future dialog, still err
-      // on the side of preserving user-typed text rather than dropping it.
-      if (saveable || textKeys.has(key)) return true;
-    }
-    return false;
-  }
-
-  function isSheetCloseGuarded(el) {
-    return isSheetSubmitting(el) || hasCustomSheetGuard(el) || hasUnsavedSheetEdits(el);
+    if (!el?.open || el.tagName !== "DIALOG" || el.matches(SHEET_KEEPS_EDITS) || hasCustomSheetGuard(el)) return false;
+    const { base, touched, carried } = editsOf(el);
+    return touched && differs(base, new Map([...carried, ...readDialog(el)]));
   }
 
   globalThis.duomuSheetGuard = {
     dismissDialog,
     sheetKeepsEdits: SHEET_KEEPS_EDITS,
-    captureSheetSnapshot,
     hasUnsavedSheetEdits,
     isSheetSubmitting,
     hasCustomSheetGuard,
-    isSheetCloseGuarded,
   };
-
-  function isSubmittingDialog(el, spec) {
-    return Boolean(spec.isDialog && isSheetSubmitting(el));
-  }
-
-  function hasCustomCloseGuard(el, spec) {
-    return Boolean(spec.isDialog && hasCustomSheetGuard(el));
-  }
-
-  function hasUnsavedFormEdits(el, spec) {
-    return Boolean(spec.isDialog && hasUnsavedSheetEdits(el));
-  }
 
   function begin(e) {
     if (e.touches.length !== 1) { release(e, true); return; }
@@ -693,7 +294,6 @@ duomuApp.register(function* (shared) {
     if (!target || typeof target.closest !== "function") return;
     if (target.closest(EXCLUDE_TARGET)) return;
     const dialog = target.closest("dialog[open]");
-    if (dialog) flushPendingClick(dialog);
     for (const spec of sheets) {
       const el = target.closest(spec.selector);
       if (!el) continue;
@@ -814,9 +414,9 @@ duomuApp.register(function* (shared) {
       motion.onfinish = () => { motion.oncancel = null; motion.cancel(); shade?.cancel(); finishClean(); };
     };
 
-    const submitting = dismiss && isSubmittingDialog(el, spec);
-    const customGuard = dismiss && hasCustomCloseGuard(el, spec);
-    const unsavedForm = dismiss && !customGuard && hasUnsavedFormEdits(el, spec);
+    const submitting = dismiss && isSheetSubmitting(el);
+    const customGuard = dismiss && hasCustomSheetGuard(el);
+    const unsavedForm = dismiss && hasUnsavedSheetEdits(el);
 
     // Reduced motion: close or reset immediately with zero slide animation.
     if (isReducedMotion()) {

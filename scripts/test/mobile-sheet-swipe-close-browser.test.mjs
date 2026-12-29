@@ -372,6 +372,23 @@ async function touchSwipe(page, cdp, { x, fromY, toY, fromX = x, toX = x, steps 
   await send("touchEnd", toX, toY);
 }
 
+const swipeDialogDown = async (page, cdp, selector) => {
+  // Read in one step: a page redraw can replace the dialog between finding and measuring it.
+  const box = await (await page.waitForFunction((sel) => {
+    const r = document.querySelector(sel)?.getBoundingClientRect();
+    return r && r.height > 20 && { x: r.x, y: r.y, width: r.width, height: r.height };
+  }, selector)).jsonValue();
+  await touchSwipe(page, cdp, {
+    x: box.x + box.width / 2,
+    fromY: box.y + Math.min(20, box.height / 4),
+    toY: Math.min(838, box.y + 230),
+    steps: 10,
+    pause: 14,
+  });
+};
+const waitSettle = (page, selector) =>
+  page.waitForFunction((sel) => !document.querySelector(sel)?.classList.contains("sheet-pulling"), selector, { timeout: 3000 });
+
 async function ensureNavDevicesVisible(page) {
   const nav = page.locator("#nav-devices");
   if (await nav.isVisible()) return;
@@ -1110,19 +1127,6 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
   assert.match(mobileSheetSrc, /get\s+sheetKeepsEdits\s*\(\)/, "web/app-mobile-sheet.js must yield sheetKeepsEdits on shared");
   assert.match(mobileSheetSrc, /get\s+hasUnsavedSheetEdits\s*\(\)/, "web/app-mobile-sheet.js must yield hasUnsavedSheetEdits on shared");
 
-  const swipeDialogDown = async (page, cdp, selector) => {
-    const box = await page.locator(selector).boundingBox();
-    assert.ok(box && box.height > 20, `missing bounding box for ${selector}`);
-    await touchSwipe(page, cdp, {
-      x: box.x + box.width / 2,
-      fromY: box.y + Math.min(20, box.height / 4),
-      toY: Math.min(838, box.y + 230),
-      steps: 10,
-      pause: 14,
-    });
-  };
-  const waitSettle = (page, selector) =>
-    page.waitForFunction((sel) => !document.querySelector(sel)?.classList.contains("sheet-pulling"), selector, { timeout: 3000 });
 
   // 1. R3 P1-A: #bm-edit-sheet real .tap() on tag chip -> springs back; tap same chip again -> closes!
   {
@@ -1419,19 +1423,6 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
 });
 
 test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real draft proof & universal redraw sweep", async (t) => {
-  const swipeDialogDown = async (page, cdp, selector) => {
-    const box = await page.locator(selector).boundingBox();
-    assert.ok(box && box.height > 20, `missing bounding box for ${selector}`);
-    await touchSwipe(page, cdp, {
-      x: box.x + box.width / 2,
-      fromY: box.y + Math.min(20, box.height / 4),
-      toY: Math.min(838, box.y + 230),
-      steps: 10,
-      pause: 14,
-    });
-  };
-  const waitSettle = (page, selector) =>
-    page.waitForFunction((sel) => !document.querySelector(sel)?.classList.contains("sheet-pulling"), selector, { timeout: 3000 });
 
   // 1. R4 P1-1: Real Lark Bot Wizard (#/auto/hooks/ext/lark-bot -> 新增机器人):
   //    - untouched closes
@@ -1741,5 +1732,100 @@ test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real dr
       }, id);
       await page.waitForTimeout(150);
     }
+  }
+});
+
+test("Edits survive hidden steps, a cancelled confirmation and a picked avatar", async (t) => {
+  const isOpen = (page, sel) => page.evaluate((q) => Boolean(document.querySelector(q)?.open), sel);
+  const swipeKeeps = async (page, cdp, sel, message) => {
+    await swipeDialogDown(page, cdp, `${sel}[open]`);
+    await waitSettle(page, sel);
+    await page.waitForTimeout(300);
+    assert.equal(await isOpen(page, sel), true, message);
+  };
+  const swipeCloses = async (page, cdp, sel) => {
+    await swipeDialogDown(page, cdp, `${sel}[open]`);
+    await page.waitForFunction((q) => !document.querySelector(q)?.open, sel, { timeout: 3000 });
+  };
+  const toPreview = async (page, pane) => {
+    await page.evaluate((id) => { location.hash = `#/p/${encodeURIComponent(id)}`; }, pane);
+    await page.waitForFunction(() => document.querySelector("#more-menu [data-handover-open]")?.hidden === false);
+    await page.locator('[data-menu="more-menu"]').tap();
+    await page.locator('#more-menu [data-handover-open="pane"]').tap();
+    await page.locator("#router-picker-go:not([disabled])").waitFor();
+    await page.locator("#router-picker-go").tap();
+    await page.locator('#router-picker[data-handover-step="2"] [data-chars]').waitFor();
+    await page.locator("#router-picker-go:not([disabled])").waitFor();
+  };
+  const note = "[name=handover_note]";
+
+  // Back on step 1 the note is hidden, not gone.
+  {
+    const { page, cdp } = await openDemo(t, {}, "?clean#/collie");
+    await toPreview(page, "w8:p1");
+    await page.locator(note).fill("keep this");
+    await page.locator("[data-handover-back]").tap();
+    await swipeKeeps(page, cdp, "#router-picker", "a note on the hidden step must survive");
+    await page.locator("#router-picker-go").tap();
+    assert.equal(await page.locator(note).inputValue(), "keep this");
+    await page.locator(note).fill("");
+    await swipeCloses(page, cdp, "#router-picker");
+  }
+  // The sheet closes for the interrupt question and comes back when it is cancelled.
+  {
+    const { page, cdp } = await openDemo(t, {}, "?clean#/collie");
+    await toPreview(page, "w2:p1@macbook");
+    for (const text of ["", "keep this too"]) {
+      if (!await isOpen(page, "#router-picker")) await toPreview(page, "w2:p1@macbook");
+      await page.locator(note).fill(text);
+      await page.locator("#router-picker-go").tap();
+      await page.locator("#ask[open]").waitFor();
+      await page.locator("[data-ask-cancel]").tap();
+      await page.locator("#router-picker[open]").waitFor();
+      if (text) await swipeKeeps(page, cdp, "#router-picker", "a note must survive a cancelled interrupt");
+      else await swipeCloses(page, cdp, "#router-picker");
+    }
+    assert.equal(await page.locator(note).inputValue(), "keep this too");
+  }
+  // A picked avatar lives outside any field.
+  {
+    const { page, cdp } = await openDemo(t, {}, "?clean#/auto/hooks/ext/lark-bot");
+    const wizard = "dialog.lark-bot-wizard";
+    await page.locator("[data-bot-add]").first().tap();
+    await page.locator(`${wizard}[open]`).waitFor();
+    const png = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 200;
+      return c.toDataURL("image/png").split(",")[1];
+    });
+    await page.locator(`${wizard} [data-signup-avatar-input]`).setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    await page.locator('#imgedit [data-ie="done"]').tap();
+    await page.locator(`${wizard} [data-signup-avatar-clear]`).waitFor({ state: "visible" });
+    await swipeKeeps(page, cdp, wizard, "a picked avatar must survive");
+    await page.locator(`${wizard} [data-signup-avatar-clear]`).tap();
+    await swipeCloses(page, cdp, wizard);
+  }
+  // Text behind another session type; then a dialog whose switch applies at once.
+  {
+    const { page, cdp } = await openDemo(t, {}, "?clean#/");
+    await page.evaluate(() => localStorage.setItem("duomu.kind", '"shell"'));
+    await page.reload({ waitUntil: "networkidle" });
+    await page.locator("#new-btn").tap();
+    await page.locator("#launch[open]").waitFor();
+    await page.locator(".kind-card:has(input[value=claude])").tap();
+    await page.locator("#l-prompt").fill("long prompt");
+    await page.locator(".kind-card:has(input[value=shell])").tap();
+    await swipeKeeps(page, cdp, "#launch", "a prompt hidden by the session type must survive");
+    await page.evaluate(() => {
+      document.getElementById("launch").close();
+      document.body.insertAdjacentHTML("beforeend", `<dialog class="sheet" id="instant-sheet"><header class="sheet-head"><h3>Instant</h3></header>
+        <div class="sheet-body"><label><input type="checkbox"> On</label><button type="button" role="switch" aria-checked="false">Switch</button></div></dialog>`);
+      const dlg = document.getElementById("instant-sheet");
+      dlg.querySelector("button").onclick = (e) => e.target.setAttribute("aria-checked", "true");
+      dlg.showModal();
+    });
+    await page.locator("#instant-sheet input").tap();
+    await page.locator("#instant-sheet [role=switch]").tap();
+    await swipeCloses(page, cdp, "#instant-sheet");
   }
 });

@@ -234,6 +234,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (routerPickerForm._handover === true) {
+      let restoreEdits;
       routerPickerSubmitting = true;
       try {
         await (0, shared.submitHandoverPicker)({
@@ -242,8 +243,8 @@ duomuApp.register(function* (shared) {
           source: pickerHandover,
           errorEl: (0, shared.$)("#router-picker-error"),
           setBusy(busy) { routerPickerGo.disabled = busy; },
-          close() { if (routerPicker.open) routerPicker.close(); },
-          reopen() { if (!routerPicker.open) routerPicker.showModal(); routerPickerGo.focus({ preventScroll: true }); },
+          close() { if (routerPicker.open) { restoreEdits = (0, shared.holdSheetEdits)(routerPicker); routerPicker.close(); } },
+          reopen() { if (!routerPicker.open) { restoreEdits?.(); routerPicker.showModal(); } routerPickerGo.focus({ preventScroll: true }); },
         });
       } finally {
         routerPickerSubmitting = false;
