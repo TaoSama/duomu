@@ -143,15 +143,19 @@
   //   Phase 3: Router remote node (last, when Router is not on Hub)
   function planFleetRollout(machines, latest, routerMachineId = "") {
     const list = Array.isArray(machines) ? machines : [];
+    const target = String(latest || "").trim();
+    const knownLatest = Boolean(target);
     const items = [];
     for (const m of list) {
       const id = m.local ? "" : String(m.id || "");
       const isRouter = typeof m.is_router === "boolean" ? m.is_router : (id === String(routerMachineId || ""));
       const phase = m.local ? 1 : (isRouter ? 3 : 2);
-      const online = m.local ? true : Boolean(m.online);
-      const outdated = Boolean(m.outdated);
+      const online = m.local ? m.online !== false : Boolean(m.online);
+      const ver = String(m.version || "").trim();
+      const outdated = Boolean(m.outdated) || (knownLatest && Boolean(ver) && ver !== target);
       let status = "up_to_date";
       if (!online) status = "skipped";
+      else if (!knownLatest || !ver) status = "unknown";
       else if (outdated) status = "queued";
       items.push({
         id,
@@ -159,16 +163,19 @@
         local: Boolean(m.local),
         isRouter,
         phase,
-        fromVersion: String(m.version || ""),
-        status, // "up_to_date" | "queued" | "updating" | "restarting" | "done" | "failed" | "skipped"
+        fromVersion: ver,
+        status, // "up_to_date" | "queued" | "updating" | "restarting" | "done" | "failed" | "skipped" | "unknown"
         error: "",
       });
     }
     items.sort((a, b) => a.phase - b.phase || a.name.localeCompare(b.name));
     return {
-      latest: String(latest || ""),
+      latest: target,
+      knownLatest,
       items,
       targetCount: items.filter((x) => x.status === "queued").length,
+      skippedCount: items.filter((x) => x.status === "skipped").length,
+      unknownCount: items.filter((x) => x.status === "unknown").length,
     };
   }
 
@@ -188,7 +195,7 @@
       const connState = normalizeConnState(live);
       const online = live.local ? connState === "online" : Boolean(live.online);
       const ver = String(live.version || "");
-      if (item.status === "up_to_date" || item.status === "skipped") {
+      if (item.status === "up_to_date" || item.status === "skipped" || item.status === "unknown") {
         if (online && target && ver === target) return { ...item, status: "up_to_date", error: "" };
         return { ...item };
       }
@@ -210,24 +217,28 @@
 
   function rolloutStats(plan) {
     const items = (plan?.items || []).filter((x) => x.status !== "up_to_date");
-    const targeted = items.filter((x) => x.status !== "skipped");
+    const targeted = items.filter((x) => x.status !== "skipped" && x.status !== "unknown");
     const done = targeted.filter((x) => x.status === "done").length;
     const failed = targeted.filter((x) => x.status === "failed").length;
     const active = targeted.filter((x) => x.status === "updating" || x.status === "restarting").length;
     const queued = targeted.filter((x) => x.status === "queued").length;
     const skipped = items.filter((x) => x.status === "skipped").length;
+    const unknown = items.filter((x) => x.status === "unknown").length;
     const target = targeted.length;
+    const hubBlocked = targeted.some((x) => x.phase === 1 && x.status === "failed");
+    const running = active > 0 || (queued > 0 && !hubBlocked);
     let activePhase = 0;
-    for (const p of [1, 2, 3]) {
-      if (targeted.some((x) => x.phase === p && (x.status === "updating" || x.status === "restarting" || x.status === "queued"))) {
-        activePhase = p;
-        break;
+    if (running) {
+      for (const p of [1, 2, 3]) {
+        if (targeted.some((x) => x.phase === p && (x.status === "updating" || x.status === "restarting" || x.status === "queued"))) {
+          activePhase = p;
+          break;
+        }
       }
     }
-    const running = active > 0 || queued > 0;
     const finished = target > 0 && !running;
-    const allDone = finished && failed === 0 && done === target;
-    return { target, done, failed, active, queued, skipped, activePhase, running, finished, allDone };
+    const allDone = finished && failed === 0 && done === target && unknown === 0;
+    return { target, done, failed, active, queued, skipped, unknown, hubBlocked, activePhase, running, finished, allDone };
   }
 
   function connDotClass(connState, fallback = "online") {
@@ -247,6 +258,102 @@
     return { cls: "", text: tr("dev.online", null, "在线") };
   }
 
+  function renderConnRightHTML({ id, effective, ri, rolloutLatest, rolloutBusy, latencyMs, isPrimary, t, esc, ico }) {
+    if (ri && ri.status !== "up_to_date") {
+      if (ri.status === "done") {
+        const tag = shortVerTag(rolloutLatest);
+        return `<span class="ha-upd-st ok">${ico("check")}<span>${esc(t("upd.stDone", { ver: tag }, `已升至 ${tag}`))}</span></span>`;
+      }
+      if (ri.status === "failed") {
+        const errTitle = ri.error ? ` title="${esc(ri.error)}"` : "";
+        return `<span class="ha-upd-st err"${errTitle}><span>${esc(t("upd.stFail", null, "失败"))}</span><button type="button" class="btn xs" data-ha-act="retry-one" data-machine-id="${esc(id)}"${rolloutBusy ? " disabled" : ""}>${esc(t("upd.retryOne", null, "重试"))}</button></span>`;
+      }
+      if (ri.status === "updating") {
+        return effective === "offline"
+          ? `<span class="ha-upd-st muted">${esc(t("dev.offline", null, "离线"))}</span>`
+          : `<span class="ha-upd-st attn">${ico("refresh-cw", "ha-upd-spin")}<span>${esc(t("upd.stUpdating", null, "更新中"))}</span></span>`;
+      }
+      if (ri.status === "restarting") {
+        if (effective === "offline") return `<span class="ha-upd-st muted">${esc(t("dev.offline", null, "离线"))}</span>`;
+        if (effective === "reconnecting") return `<span class="ha-upd-st attn">${ico("wifi")}<span>${esc(t("upd.stReconnecting", null, "重连中"))}</span></span>`;
+        return `<span class="ha-upd-st attn">${ico("refresh-cw", "ha-upd-spin")}<span>${esc(t("upd.stRestarting", null, "重启中"))}</span></span>`;
+      }
+      if (ri.status === "queued") return `<span class="ha-upd-st muted">${esc(t("upd.stQueued", null, "排队中"))}</span>`;
+      if (ri.status === "skipped") return `<span class="ha-upd-st muted">${esc(t("upd.stSkipped", null, "离线跳过"))}</span>`;
+    }
+    if (effective === "restarting") return `<span class="ha-upd-st attn">${ico("refresh-cw", "ha-upd-spin")}<span>${esc(t("upd.stRestarting", null, "重启中"))}</span></span>`;
+    if (effective === "reconnecting") return `<span class="ha-upd-st attn">${ico("wifi")}<span>${esc(t("upd.stReconnecting", null, "重连中"))}</span></span>`;
+    if (effective === "offline") return `<span class="ha-upd-st muted">${esc(t("dev.offline", null, "离线"))}</span>`;
+    if (latencyMs > 0) return `${latencyMs}ms`;
+    return isPrimary ? "1ms" : esc(t("dev.online", null, "在线"));
+  }
+
+  function renderHaPopFooterHTML({ rollout, rolloutActive, rolloutBusy, verText, latestVer, hasUpdate, t, esc, ico }) {
+    const targetTag = latestVer ? shortVerTag(latestVer) : "";
+    const connectBtn = (short) => `<button type="button" class="ha-pop-link" data-ha-act="pop-goto-connect"><span>${esc(short ? t("haPop.openConnectShort", null, "设置") : t("haPop.openConnect", null, "连接设置"))}</span>${ico("chevron-right")}</button>`;
+
+    if (rollout && rolloutActive) {
+      const s = rolloutStats(rollout);
+      if (s.running) {
+        const pct = s.target ? Math.max(8, Math.round(((s.done + s.active * 0.45) / s.target) * 100)) : 0;
+        const stageKey = s.activePhase === 1 ? "upd.stageNow1" : s.activePhase === 2 ? "upd.stageNow2" : "upd.stageNow3";
+        const phaseCls = (p) => (s.activePhase > p || s.allDone) ? "done" : s.activePhase === p ? "now" : "";
+        return {
+          progress: true,
+          html: `
+            <div class="ha-upd-rail-top">
+              <span class="ha-upd-rail-l">${ico("loader-circle", "ha-upd-spin")}<span>${esc(t(stageKey, null, "升级中"))} · ${s.done}/${s.target}</span></span>
+              <span class="ha-upd-phases">
+                <span class="${phaseCls(1)}">${esc(t("upd.phase1", null, "主服"))}</span><span>›</span>
+                <span class="${phaseCls(2)}">${esc(t("upd.phase2", null, "节点并行"))}</span><span>›</span>
+                <span class="${phaseCls(3)}">${esc(t("upd.phase3", null, "主控最后"))}</span>
+              </span>
+            </div>
+            <div class="ha-upd-bar"><i style="width:${pct}%"></i></div>`,
+        };
+      }
+      if (s.failed > 0) {
+        return {
+          progress: false,
+          html: `
+            <span class="ha-pop-foot-msg err">${ico("circle-alert")}<span>${esc(t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`))}</span></span>
+            <span class="ha-pop-foot-r">
+              <button type="button" class="btn compact primary" data-ha-act="retry-failed"${rolloutBusy ? ' aria-busy="true" disabled' : ""}>${esc(t("upd.retryFailed", null, "重试失败"))}</button>
+              ${connectBtn(true)}
+            </span>`,
+        };
+      }
+      if (s.allDone) {
+        const doneMsg = s.skipped > 0
+          ? t("upd.doneWithSkipped", { n: s.done, ver: rollout.latest, skipped: s.skipped }, `${s.done} 台已升至 ${rollout.latest} · ${s.skipped} 台离线跳过`)
+          : t("upd.allDone", { n: s.done, ver: rollout.latest }, `${s.done} 台已升至 ${rollout.latest}`);
+        return {
+          progress: false,
+          html: `
+            <span class="ha-pop-foot-msg ok">${ico("circle-check")}<span>${esc(doneMsg)}</span></span>
+            <span class="ha-pop-foot-r">
+              <button type="button" class="btn compact" data-ha-act="update-done-dismiss">${esc(t("upd.doneBtn", null, "完成"))}</button>
+              ${connectBtn(true)}
+            </span>`,
+        };
+      }
+    }
+
+    if (hasUpdate) {
+      return {
+        progress: false,
+        html: `
+          <span class="ha-pop-ver" id="ha-pop-ver"><span>${esc(verText)}</span>${targetTag ? `<span class="ha-pop-ver-target">→ ${esc(targetTag)}</span>` : ""}</span>
+          <span class="ha-pop-foot-r">
+            <button type="button" class="btn compact primary" data-ha-act="update-all"${rolloutBusy ? ' aria-busy="true" disabled' : ""}>${esc(t("upd.allBtn", null, "全部更新"))}</button>
+            ${connectBtn(true)}
+          </span>`,
+      };
+    }
+
+    return { progress: false, html: `<span class="ha-pop-ver" id="ha-pop-ver"><span>${esc(verText)}</span></span>${connectBtn(false)}` };
+  }
+
   globalThis.duomuConnState = {
     FOOTER_CONN_STYLE,
     normalizeConnState,
@@ -258,5 +365,7 @@
     planFleetRollout,
     reconcileRollout,
     rolloutStats,
+    renderConnRightHTML,
+    renderHaPopFooterHTML,
   };
 })();

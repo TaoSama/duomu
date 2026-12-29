@@ -1201,10 +1201,10 @@
       if (s.path === "/api/events") s.emit("super", {});
     }
   };
-  window.demoSSERestarting = (graceMs = 45000) => {
+  window.demoSSERestarting = (graceMs = 45000, reason = "upgrade") => {
     for (const s of streams) {
       if (s.path === "/api/events") {
-        s.emit("restarting", { reason: "upgrade", grace_ms: graceMs });
+        s.emit("restarting", { reason, grace_ms: graceMs });
       }
     }
   };

@@ -122,6 +122,72 @@ test("reconcileRollout never fakes completion and resumes restarting nodes truth
   assert.equal(stats.allDone, false);
 });
 
+test("R2 P1-1/P1-2/P1-4: Hub failure blocks running, offline/unknown never claims all-latest, expired restarting renders offline", () => {
+  const { i18n, model } = loadEnv();
+  i18n.setLang("zh", { persist: false });
+  const t = (k, v, fb) => i18n.t(k, v, fb);
+
+  // P1-1: Primary Hub failed while downstream node still queued -> hubBlocked=true, running=false!
+  const hubFailStats = model.rolloutStats({
+    latest: "v0.2.42",
+    items: [
+      { id: "", phase: 1, status: "failed" },
+      { id: "n1", phase: 2, status: "queued" },
+    ],
+  });
+  assert.equal(hubFailStats.hubBlocked, true);
+  assert.equal(hubFailStats.running, false);
+  assert.equal(hubFailStats.activePhase, 0);
+  assert.equal(hubFailStats.failed, 1);
+
+  // P1-4a: Only outdated machine is offline -> targetCount=0, skippedCount=1
+  const onlyOff = model.planFleetRollout([
+    { id: "", local: true, online: true, version: "v0.2.42", outdated: false },
+    { id: "n1", local: false, online: false, version: "v0.2.41", outdated: true },
+  ], "v0.2.42", "");
+  assert.equal(onlyOff.targetCount, 0);
+  assert.equal(onlyOff.skippedCount, 1);
+  assert.equal(onlyOff.knownLatest, true);
+
+  // P1-4b: Empty latest or empty version -> knownLatest=false / unknownCount>0 (never up_to_date!)
+  const unknownLatest = model.planFleetRollout([
+    { id: "", local: true, online: true, version: "v0.2.41", outdated: false },
+  ], "", "");
+  assert.equal(unknownLatest.knownLatest, false);
+  assert.equal(unknownLatest.unknownCount, 1);
+  assert.equal(unknownLatest.items[0].status, "unknown");
+
+  // P1-4c: Done banner with skipped offline node discloses skipped count
+  const foot = model.renderHaPopFooterHTML({
+    rollout: { latest: "v0.2.42", items: [{ id: "", phase: 1, status: "done" }, { id: "off", phase: 2, status: "skipped" }] },
+    rolloutActive: true,
+    rolloutBusy: false,
+    verText: "v0.2.42",
+    latestVer: "v0.2.42",
+    hasUpdate: false,
+    t,
+    esc: (x) => String(x),
+    ico: () => "",
+  });
+  assert.match(foot.html, /离线跳过/);
+
+  // P1-2: Expired/offline effective state renders offline (never yellow restarting)
+  const rightHtml = model.renderConnRightHTML({
+    id: "n1",
+    effective: "offline",
+    ri: { id: "n1", status: "restarting" },
+    rolloutLatest: "v0.2.42",
+    rolloutBusy: true,
+    latencyMs: 0,
+    isPrimary: false,
+    t,
+    esc: (x) => String(x),
+    ico: () => "",
+  });
+  assert.match(rightHtml, /离线/);
+  assert.doesNotMatch(rightHtml, /重启中/);
+});
+
 test("all i18n keys referenced by app-conn-update.js and conn-state-model.js exist in ZH & EN with zero CJK leak", () => {
   const { i18n } = loadEnv();
   const sources = [

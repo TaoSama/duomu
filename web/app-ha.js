@@ -574,17 +574,19 @@ duomuApp.register(function* (shared) {
     const pHost = st.primary?.host || hostOfUrl(st.primary?.url || location.origin);
     const pMs = st.primary?.latency_ms || 1;
     const pLive = sseById.get("");
-    const pConnState = connModel ? connModel.normalizeConnState({
+    const pBaseFallback = {
       online: st.primary?.online !== false && shared.state?.ok !== false,
       conn_state: st.primary?.conn_state || pLive?.conn_state || "",
-    }) : (st.primary?.online !== false ? "online" : "offline");
+    };
+    const pConnState = typeof shared.getMachineConnState === "function"
+      ? shared.getMachineConnState("", pBaseFallback)
+      : (connModel ? connModel.normalizeConnState(pBaseFallback) : (pBaseFallback.online ? "online" : "offline"));
     const pRollout = shared.isFleetRolloutActive?.() ? shared.getActiveRolloutItem?.("") : null;
 
     // Section 1: Primary Hub
     let pDot = isSwitching ? (st.failover?.action === "failback" ? "working" : "offline") : "online";
     if (!isSwitching && !isStandby) {
       if (pRollout?.status === "failed") pDot = "bad";
-      else if (pRollout?.status === "updating" || pRollout?.status === "restarting") pDot = "restarting";
       else pDot = shared.connDotClass ? shared.connDotClass(pConnState, "online") : "online";
     }
     const pRole = !showStandbySec ? t("ha.singleMode") : isStandby ? t("ha.roleRecovered") : t("ha.rolePrimary");
@@ -698,16 +700,18 @@ duomuApp.register(function* (shared) {
     const machineRows = machines.length
       ? `<ul class="ha-pop-machines">${machines.map((m) => {
           const sse = sseById.get(String(m.id || ""));
-          const mConn = connModel ? connModel.normalizeConnState({
+          const mFallback = {
             online: sse ? Boolean(sse.online) : Boolean(m.online),
             conn_state: sse?.conn_state || m.conn_state || "",
-          }) : (m.online ? "online" : "offline");
+          };
+          const mConn = typeof shared.getMachineConnState === "function"
+            ? shared.getMachineConnState(m.id, mFallback)
+            : (connModel ? connModel.normalizeConnState(mFallback) : (m.online ? "online" : "offline"));
           const ri = shared.isFleetRolloutActive?.() ? shared.getActiveRolloutItem?.(m.id) : null;
           let mDot = shared.connDotClass ? shared.connDotClass(mConn, m.online ? "online" : "offline") : (m.online ? "online" : "offline");
           if (ri?.status === "failed") mDot = "bad";
-          else if (ri?.status === "updating" || ri?.status === "restarting") mDot = "restarting";
           else if (ri?.status === "done") mDot = "online";
-          const mOff = mConn === "offline" && ri?.status !== "updating" && ri?.status !== "restarting";
+          const mOff = mConn === "offline";
           const mRight = typeof shared.renderConnRightHTML === "function"
             ? shared.renderConnRightHTML(m.id, mConn, m.latency_ms, false)
             : esc(m.online ? (m.latency_ms > 0 ? `${m.latency_ms}ms` : t("dev.online")) : t("dev.offline"));

@@ -4,6 +4,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get getFleetConnSummary() { return getFleetConnSummary; },
+    get getMachineConnState() { return getMachineConnState; },
     get connDotClass() { return connDotClass; },
     get connBadgeInfo() { return connBadgeInfo; },
     get renderConnRightHTML() { return renderConnRightHTML; },
@@ -19,108 +20,126 @@ duomuApp.register(function* (shared) {
   const STORAGE_KEY = "duomu.fleetRollout.v1";
   const ROLLOUT_TTL_MS = 15 * 60 * 1000;
   const WAIT_TIMEOUT_MS = 3 * 60 * 1000;
+  const VERSION_TIMEOUT_MS = 15 * 1000;
+  const UPDATE_POST_TIMEOUT_MS = 90 * 1000;
+  const HUB_RESTART_GRACE_MS = 45 * 1000;
+  const NODE_RESTART_GRACE_MS = 90 * 1000;
   const POLL_INTERVAL_MS = 1500;
   const MODEL = () => globalThis.duomuConnState;
   const t = (key, vars, fb) => globalThis.DuomuI18n?.t(key, vars, fb) ?? fb ?? key;
   const esc = (v) => (0, shared.esc)(v);
   const ico = (name, cls = "") => globalThis.duomuIcons?.svg?.(name, cls) || "";
 
-  let rollout = null; // { latest, startedAt, updatedAt, items: [...], dismissedDone }
-  let rolloutBusy = false;
-  let resumeAttempted = false;
-  let footerStyleOverride = "";
+  let rollout = null, rolloutBusy = false, resumeAttempted = false, footerStyleOverride = "";
+  const liveConnById = new Map(), graceTimers = new Map();
 
   function setFooterConnStyleOverride(style) {
     footerStyleOverride = style === "split-count" || style === "yellow-total" ? style : "";
-    shared.renderSide?.();
-    shared.renderHaPopover?.();
+    shared.renderSide?.(); shared.renderHaPopover?.();
   }
-
-  function activeFooterStyle() {
-    return footerStyleOverride || MODEL()?.FOOTER_CONN_STYLE || "split-count";
-  }
-
-  function saveRollout() {
-    if (!rollout) {
-      try { localStorage.removeItem(STORAGE_KEY); } catch {}
-      return;
-    }
+  const activeFooterStyle = () => footerStyleOverride || MODEL()?.FOOTER_CONN_STYLE || "split-count";
+  const isHaPopOpen = () => { const pop = (0, shared.$)("#ha-pop"); return Boolean(pop && !pop.hidden); };
+  const toastIfCollapsed = (msg, tone) => { if (!isHaPopOpen()) (0, shared.toast)(msg, tone); };
+  const clearGraceTimer = (id) => { const prev = graceTimers.get(id); if (prev) { clearTimeout(prev); graceTimers.delete(id); } };
+  const armGraceTimer = (id, deadline) => {
+    clearGraceTimer(id);
+    const wait = deadline - Date.now();
+    if (wait <= 0) return;
+    const h = setTimeout(() => { graceTimers.delete(id); refreshAllSurfaces(); }, wait);
+    h?.unref?.(); graceTimers.set(id, h);
+  };
+  const saveRollout = () => {
+    if (!rollout) { try { localStorage.removeItem(STORAGE_KEY); } catch {} return; }
+    try { rollout.updatedAt = Date.now(); localStorage.setItem(STORAGE_KEY, JSON.stringify(rollout)); } catch {}
+  };
+  const loadSavedRollout = () => {
     try {
-      rollout.updatedAt = Date.now();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(rollout));
-    } catch {}
-  }
-
-  function loadSavedRollout() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
       if (!parsed?.latest || !Array.isArray(parsed.items)) return null;
       if (Date.now() - (Number(parsed.updatedAt) || Number(parsed.startedAt) || 0) > ROLLOUT_TTL_MS) {
-        localStorage.removeItem(STORAGE_KEY);
-        return null;
+        localStorage.removeItem(STORAGE_KEY); return null;
       }
       return parsed;
     } catch { return null; }
-  }
-
-  function getActiveRolloutItem(machineId) {
-    if (!rollout || !Array.isArray(rollout.items)) return null;
-    const id = machineId ? String(machineId) : "";
-    return rollout.items.find((x) => x.id === id) || null;
-  }
-
-  function isFleetRolloutActive() {
+  };
+  const getActiveRolloutItem = (machineId) => (rollout?.items?.find((x) => x.id === (machineId ? String(machineId) : "")) || null);
+  const isFleetRolloutActive = () => {
     if (!rollout) return false;
-    const stats = MODEL().rolloutStats(rollout);
-    return stats.running || stats.failed > 0 || (stats.allDone && !rollout.dismissedDone);
-  }
-
-  function refreshAllSurfaces() {
-    syncConnUpdateFooterUI();
-    shared.renderSide?.();
-    shared.renderHaPopover?.();
-    shared.drawFleetUp?.();
-  }
+    const s = MODEL().rolloutStats(rollout);
+    return s.running || s.failed > 0 || (s.allDone && !rollout.dismissedDone);
+  };
+  const refreshAllSurfaces = () => {
+    syncConnUpdateFooterUI(); shared.renderSide?.(); shared.renderHaPopover?.(); shared.drawFleetUp?.();
+  };
 
   function setItemState(itemOrId, status, err = "") {
     const id = typeof itemOrId === "string" ? itemOrId : (itemOrId?.id ?? "");
     const live = getActiveRolloutItem(id);
     if (!live) return;
-    live.status = status;
-    live.error = err;
-    saveRollout();
-    refreshAllSurfaces();
+    live.status = status; live.error = err;
+    if (status === "restarting") {
+      if (!live.restartDeadline) live.restartDeadline = Date.now() + (live.local ? HUB_RESTART_GRACE_MS : NODE_RESTART_GRACE_MS);
+      armGraceTimer(id, live.restartDeadline);
+    } else {
+      delete live.restartDeadline; clearGraceTimer(id);
+    }
+    saveRollout(); refreshAllSurfaces();
   }
 
-  function applyRolloutToConnItem(item) {
-    const baseState = MODEL().normalizeConnState(item);
-    const ri = getActiveRolloutItem(item.id);
-    if (ri && (ri.status === "updating" || ri.status === "restarting")) {
-      return { ...item, effectiveState: ri.status };
+  function recordLiveVersionMachines(machines) {
+    if (!Array.isArray(machines)) return;
+    let changed = false;
+    for (const m of machines) {
+      const id = m.local ? "" : String(m.id || "");
+      const st = MODEL().normalizeConnState(m);
+      const prev = liveConnById.get(id);
+      if (!prev || prev.conn_state !== st || prev.online !== Boolean(m.online)) changed = true;
+      liveConnById.set(id, { online: Boolean(m.online), conn_state: st });
     }
-    return { ...item, effectiveState: baseState };
+    if (changed) refreshAllSurfaces();
+  }
+
+  // Single unified effective connection state: follows backend/SSE truth first,
+  // never holds yellow "restarting" past 45s (Hub) / 90s (Node) or over offline.
+  function getMachineConnState(machineId, fallbackItem) {
+    const id = machineId ? String(machineId) : "";
+    const model = MODEL();
+    let baseState = model.normalizeConnState(fallbackItem || { online: true });
+    if (id === "") {
+      const ssePrimary = shared.primarySSEConnState?.();
+      if (ssePrimary && ssePrimary !== "online") baseState = ssePrimary;
+      else if (liveConnById.has("") && isFleetRolloutActive()) baseState = liveConnById.get("").conn_state;
+    } else if (liveConnById.has(id) && isFleetRolloutActive()) {
+      baseState = liveConnById.get(id).conn_state;
+    }
+
+    const ri = isFleetRolloutActive() ? getActiveRolloutItem(id) : null;
+    if (!ri) return baseState;
+    if (ri.status === "updating") return baseState === "offline" ? "offline" : "updating";
+    if (ri.status === "restarting") {
+      if (baseState === "offline" || baseState === "reconnecting") return baseState;
+      if (ri.restartDeadline && Date.now() >= ri.restartDeadline) return "offline";
+      return "restarting";
+    }
+    return baseState;
   }
 
   function buildFleetItems(st) {
     const sseMachines = Array.isArray(shared.state?.machines) ? shared.state.machines : [];
     const sseById = new Map(sseMachines.map((m) => [m.local ? "" : String(m.id || ""), m]));
     const primaryLive = sseById.get("");
-    const primaryBase = {
+    const primaryFallback = {
       id: "",
       online: (st?.primary ? st.primary.online !== false : true) && shared.state?.ok !== false,
       conn_state: st?.primary?.conn_state || primaryLive?.conn_state || "",
     };
-    const items = [applyRolloutToConnItem(primaryBase)];
+    const items = [{ ...primaryFallback, effectiveState: getMachineConnState("", primaryFallback) }];
     const remotes = Array.isArray(st?.machines) ? st.machines : sseMachines.filter((m) => !m.local);
     for (const m of remotes) {
-      const sse = sseById.get(String(m.id || ""));
-      items.push(applyRolloutToConnItem({
-        id: String(m.id || ""),
-        online: sse ? Boolean(sse.online) : Boolean(m.online),
-        conn_state: sse?.conn_state || m.conn_state || "",
-      }));
+      const id = String(m.id || "");
+      const sse = sseById.get(id);
+      const fb = { id, online: sse ? Boolean(sse.online) : Boolean(m.online), conn_state: sse?.conn_state || m.conn_state || "" };
+      items.push({ ...fb, effectiveState: getMachineConnState(id, fb) });
     }
     return items;
   }
@@ -134,95 +153,17 @@ duomuApp.register(function* (shared) {
 
   function renderConnRightHTML(machineId, connState, latencyMs, isPrimary) {
     const id = isPrimary ? "" : String(machineId || "");
+    const effective = getMachineConnState(id, { conn_state: connState, online: connState === "online" });
     const ri = isFleetRolloutActive() ? getActiveRolloutItem(id) : null;
-    if (ri && ri.status !== "up_to_date") {
-      if (ri.status === "done") {
-        const tag = MODEL().shortVerTag(rollout.latest);
-        return `<span class="ha-upd-st ok">${ico("check")}<span>${esc(t("upd.stDone", { ver: tag }, `已升至 ${tag}`))}</span></span>`;
-      }
-      if (ri.status === "updating") {
-        return `<span class="ha-upd-st attn">${ico("refresh-cw", "ha-upd-spin")}<span>${esc(t("upd.stUpdating", null, "更新中"))}</span></span>`;
-      }
-      if (ri.status === "restarting") {
-        return `<span class="ha-upd-st attn">${ico("refresh-cw", "ha-upd-spin")}<span>${esc(t("upd.stRestarting", null, "重启中"))}</span></span>`;
-      }
-      if (ri.status === "queued") return `<span class="ha-upd-st muted">${esc(t("upd.stQueued", null, "排队中"))}</span>`;
-      if (ri.status === "skipped") return `<span class="ha-upd-st muted">${esc(t("upd.stSkipped", null, "离线跳过"))}</span>`;
-      if (ri.status === "failed") {
-        const errTitle = ri.error ? ` title="${esc(ri.error)}"` : "";
-        return `<span class="ha-upd-st err"${errTitle}><span>${esc(t("upd.stFail", null, "失败"))}</span><button type="button" class="btn xs" data-ha-act="retry-one" data-machine-id="${esc(id)}"${rolloutBusy ? " disabled" : ""}>${esc(t("upd.retryOne", null, "重试"))}</button></span>`;
-      }
-    }
-    if (connState === "restarting") return `<span class="ha-upd-st attn">${ico("refresh-cw", "ha-upd-spin")}<span>${esc(t("upd.stRestarting", null, "重启中"))}</span></span>`;
-    if (connState === "reconnecting") return `<span class="ha-upd-st attn">${ico("wifi")}<span>${esc(t("upd.stReconnecting", null, "重连中"))}</span></span>`;
-    if (connState === "offline") return `<span class="ha-upd-st muted">${esc(t("dev.offline", null, "离线"))}</span>`;
-    if (latencyMs > 0) return `${latencyMs}ms`;
-    return isPrimary ? "1ms" : esc(t("dev.online", null, "在线"));
+    return MODEL().renderConnRightHTML({ id, effective, ri, rolloutLatest: rollout?.latest || "", rolloutBusy, latencyMs, isPrimary, t, esc, ico });
   }
 
   function renderHaPopFooterHTML(st, hasUpdate) {
-    const verText = st?.primary?.version || shared.lastDevices?.hub?.version || "";
-    const latestVer = st?.primary?.latest || shared.lastDevices?.latest || rollout?.latest || "";
-    const targetTag = latestVer ? MODEL().shortVerTag(latestVer) : "";
-    const connectBtn = (short) => `<button type="button" class="ha-pop-link" data-ha-act="pop-goto-connect"><span>${esc(short ? t("haPop.openConnectShort", null, "设置") : t("haPop.openConnect", null, "连接设置"))}</span>${ico("chevron-right")}</button>`;
-
-    if (rollout && isFleetRolloutActive()) {
-      const s = MODEL().rolloutStats(rollout);
-      if (s.running) {
-        const pct = s.target ? Math.max(8, Math.round(((s.done + s.active * 0.45) / s.target) * 100)) : 0;
-        const stageKey = s.activePhase === 1 ? "upd.stageNow1" : s.activePhase === 2 ? "upd.stageNow2" : "upd.stageNow3";
-        const phaseCls = (p) => (s.activePhase > p || s.allDone) ? "done" : s.activePhase === p ? "now" : "";
-        return {
-          progress: true,
-          html: `
-            <div class="ha-upd-rail-top">
-              <span class="ha-upd-rail-l">${ico("loader-circle", "ha-upd-spin")}<span>${esc(t(stageKey, null, "升级中"))} · ${s.done}/${s.target}</span></span>
-              <span class="ha-upd-phases">
-                <span class="${phaseCls(1)}">${esc(t("upd.phase1", null, "主服"))}</span><span>›</span>
-                <span class="${phaseCls(2)}">${esc(t("upd.phase2", null, "节点并行"))}</span><span>›</span>
-                <span class="${phaseCls(3)}">${esc(t("upd.phase3", null, "主控最后"))}</span>
-              </span>
-            </div>
-            <div class="ha-upd-bar"><i style="width:${pct}%"></i></div>`,
-        };
-      }
-      if (s.failed > 0) {
-        return {
-          progress: false,
-          html: `
-            <span class="ha-pop-foot-msg err">${ico("circle-alert")}<span>${esc(t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`))}</span></span>
-            <span class="ha-pop-foot-r">
-              <button type="button" class="btn compact primary" data-ha-act="retry-failed"${rolloutBusy ? ' aria-busy="true" disabled' : ""}>${esc(t("upd.retryFailed", null, "重试失败"))}</button>
-              ${connectBtn(true)}
-            </span>`,
-        };
-      }
-      if (s.allDone) {
-        return {
-          progress: false,
-          html: `
-            <span class="ha-pop-foot-msg ok">${ico("circle-check")}<span>${esc(t("upd.allDone", { n: s.done, ver: rollout.latest }, `${s.done} 台已升至 ${rollout.latest}`))}</span></span>
-            <span class="ha-pop-foot-r">
-              <button type="button" class="btn compact" data-ha-act="update-done-dismiss">${esc(t("upd.doneBtn", null, "完成"))}</button>
-              ${connectBtn(true)}
-            </span>`,
-        };
-      }
-    }
-
-    if (hasUpdate) {
-      return {
-        progress: false,
-        html: `
-          <span class="ha-pop-ver" id="ha-pop-ver"><span>${esc(verText)}</span>${targetTag ? `<span class="ha-pop-ver-target">→ ${esc(targetTag)}</span>` : ""}</span>
-          <span class="ha-pop-foot-r">
-            <button type="button" class="btn compact primary" data-ha-act="update-all"${rolloutBusy ? ' aria-busy="true" disabled' : ""}>${esc(t("upd.allBtn", null, "全部更新"))}</button>
-            ${connectBtn(true)}
-          </span>`,
-      };
-    }
-
-    return { progress: false, html: `<span class="ha-pop-ver" id="ha-pop-ver"><span>${esc(verText)}</span></span>${connectBtn(false)}` };
+    return MODEL().renderHaPopFooterHTML({
+      rollout, rolloutActive: isFleetRolloutActive(), rolloutBusy, hasUpdate, t, esc, ico,
+      verText: st?.primary?.version || shared.lastDevices?.hub?.version || "",
+      latestVer: st?.primary?.latest || shared.lastDevices?.latest || rollout?.latest || "",
+    });
   }
 
   function syncConnUpdateFooterUI() {
@@ -259,22 +200,40 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  async function apiWithTimeout(path, opts, timeoutMs) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    timer?.unref?.();
+    try {
+      return await (0, shared.api)(path, { ...opts, signal: ac.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function findVersionEntry(v, item) {
     if (Array.isArray(v?.machines)) {
       const hit = v.machines.find((x) => (x.local ? "" : String(x.id || "")) === item.id);
       if (hit) return hit;
     }
-    if (item.local && v?.version) return { id: "", local: true, online: true, version: v.version };
+    if (item.local && v?.version) return { id: "", local: true, online: true, version: v.version, conn_state: "online" };
     return null;
+  }
+
+  async function probeMachineVersion(item, timeoutMs = VERSION_TIMEOUT_MS) {
+    const v = await apiWithTimeout("/api/version", {}, timeoutMs);
+    recordLiveVersionMachines(v?.machines);
+    return findVersionEntry(v, item);
   }
 
   async function waitForMachineVersion(item, targetVer) {
     const deadline = Date.now() + WAIT_TIMEOUT_MS;
     while (Date.now() < deadline) {
       await (0, shared.sleep)(POLL_INTERVAL_MS);
+      const rem = deadline - Date.now();
+      if (rem <= 0) break;
       try {
-        const v = await (0, shared.api)("/api/version");
-        const live = findVersionEntry(v, item);
+        const live = await probeMachineVersion(item, Math.min(VERSION_TIMEOUT_MS, Math.max(1000, rem)));
         if (live?.online && live.version === targetVer) return;
       } catch (err) {
         if (err?.status === 401 || err?.message === "unauthorized") throw err;
@@ -283,18 +242,27 @@ duomuApp.register(function* (shared) {
     throw new Error(t("upd.errTimeout", null, "等待重启超时"));
   }
 
+  async function waitAndSettleRestart(itemId, item, targetVer) {
+    if (item.local) shared.notePlannedHubRestart?.();
+    setItemState(itemId, "restarting");
+    try {
+      await waitForMachineVersion(item, targetVer);
+      if (item.local) shared.clearPlannedHubRestart?.();
+      setItemState(itemId, "done");
+    } catch (waitErr) {
+      setItemState(itemId, "failed", waitErr?.message || String(waitErr));
+    }
+  }
+
   async function upgradeSingleItem(itemId, targetVer, checkFirst = false) {
     const item = getActiveRolloutItem(itemId);
     if (!item) return;
     if (checkFirst) {
       try {
-        const v = await (0, shared.api)("/api/version");
-        const live = findVersionEntry(v, item);
+        const live = await probeMachineVersion(item);
         if (live?.online && live.version === targetVer) return setItemState(itemId, "done");
         if (live && MODEL().normalizeConnState(live) === "restarting") {
-          setItemState(itemId, "restarting");
-          await waitForMachineVersion(item, targetVer);
-          return setItemState(itemId, "done");
+          return await waitAndSettleRestart(itemId, item, targetVer);
         }
       } catch (err) {
         if (err?.status === 401 || err?.message === "unauthorized") throw err;
@@ -308,47 +276,44 @@ duomuApp.register(function* (shared) {
     const url = "/api/update" + (qs.toString() ? `?${qs.toString()}` : "");
 
     try {
-      const res = await (0, shared.api)(url, { method: "POST", body: {} });
+      const res = await apiWithTimeout(url, { method: "POST", body: {} }, UPDATE_POST_TIMEOUT_MS);
       if (res?.latest) return setItemState(itemId, "done");
-      if (item.local) shared.notePlannedHubRestart?.();
-      setItemState(itemId, "restarting");
-      await waitForMachineVersion(item, targetVer);
-      setItemState(itemId, "done");
+      await waitAndSettleRestart(itemId, item, targetVer);
     } catch (err) {
-      if (err?.status === 409) {
-        if (item.local) shared.notePlannedHubRestart?.();
-        setItemState(itemId, "restarting");
+      if (err?.status === 409) return await waitAndSettleRestart(itemId, item, targetVer);
+      // Before marking failed on timeout/dropped response, probe live version so we
+      // never blindly re-issue an update that already succeeded or started restarting.
+      if (err?.name === "AbortError" || !err?.status) {
         try {
-          await waitForMachineVersion(item, targetVer);
-          setItemState(itemId, "done");
-        } catch (waitErr) {
-          setItemState(itemId, "failed", waitErr?.message || String(waitErr));
-        }
-        return;
+          const live = await probeMachineVersion(item);
+          if (live?.online && live.version === targetVer) return setItemState(itemId, "done");
+          if ((live && MODEL().normalizeConnState(live) === "restarting")
+            || (item.local && shared.primarySSEConnState?.() === "restarting")) {
+            return await waitAndSettleRestart(itemId, item, targetVer);
+          }
+        } catch {}
       }
-      setItemState(itemId, "failed", err?.message || String(err));
+      const msg = err?.name === "AbortError"
+        ? t("upd.errRequestTimeout", null, "更新请求超时")
+        : (err?.message || String(err));
+      setItemState(itemId, "failed", msg);
     }
   }
 
-  async function executeRolloutPhases(targetIds = null, checkFirst = false) {
+  async function executeRolloutPhases(checkFirst = false) {
     if (!rollout || rolloutBusy) return;
     rolloutBusy = true;
     refreshAllSurfaces();
     try {
-      const shouldRun = (x) => (targetIds ? targetIds.has(x.id) : true)
-        && (x.status === "queued" || x.status === "updating" || x.status === "restarting");
-
-      // Phase 1: Primary Hub first
-      for (const id of rollout.items.filter((x) => x.phase === 1 && shouldRun(x)).map((x) => x.id)) {
+      const pending = (x) => x.status === "queued" || x.status === "updating" || x.status === "restarting";
+      for (const id of rollout.items.filter((x) => x.phase === 1 && pending(x)).map((x) => x.id)) {
         await upgradeSingleItem(id, rollout.latest, checkFirst);
         if (getActiveRolloutItem(id)?.status === "failed") break;
       }
       if (!rollout.items.some((x) => x.phase === 1 && x.status === "failed")) {
-        // Phase 2: Non-Router remote nodes in parallel
-        const p2 = rollout.items.filter((x) => x.phase === 2 && shouldRun(x)).map((x) => x.id);
+        const p2 = rollout.items.filter((x) => x.phase === 2 && pending(x)).map((x) => x.id);
         if (p2.length) await Promise.allSettled(p2.map((id) => upgradeSingleItem(id, rollout.latest, checkFirst)));
-        // Phase 3: Router remote node last
-        for (const id of rollout.items.filter((x) => x.phase === 3 && shouldRun(x)).map((x) => x.id)) {
+        for (const id of rollout.items.filter((x) => x.phase === 3 && pending(x)).map((x) => x.id)) {
           await upgradeSingleItem(id, rollout.latest, checkFirst);
         }
       }
@@ -356,13 +321,16 @@ duomuApp.register(function* (shared) {
       const s = MODEL().rolloutStats(rollout);
       if (s.allDone) {
         try { localStorage.removeItem(STORAGE_KEY); } catch {}
-        (0, shared.toast)(t("upd.allDone", { n: s.done, ver: rollout.latest }, `${s.done} 台已升至 ${rollout.latest}`));
+        const msg = s.skipped > 0
+          ? t("upd.doneWithSkipped", { n: s.done, ver: rollout.latest, skipped: s.skipped }, `${s.done} 台已升至 ${rollout.latest} · ${s.skipped} 台离线跳过`)
+          : t("upd.allDone", { n: s.done, ver: rollout.latest }, `${s.done} 台已升至 ${rollout.latest}`);
+        toastIfCollapsed(msg);
         void shared.checkUpdates?.(true);
         void shared.loadHAStatus?.({ refresh: true, force: true });
         if (shared.view === "devices") void shared.loadDevices?.();
       } else if (s.failed > 0) {
         saveRollout();
-        (0, shared.toast)(t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`), "attn");
+        toastIfCollapsed(t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`), "attn");
       }
     } finally {
       rolloutBusy = false;
@@ -375,12 +343,19 @@ duomuApp.register(function* (shared) {
     rolloutBusy = true;
     refreshAllSurfaces();
     try {
-      const v = await (0, shared.api)("/api/version?refresh=1");
+      const v = await apiWithTimeout("/api/version?refresh=1", {}, VERSION_TIMEOUT_MS);
+      recordLiveVersionMachines(v?.machines);
       const plan = MODEL().planFleetRollout(v.machines || [], v.latest || "", shared.sup?.router?.machine || "");
       if (!plan.targetCount) {
         rollout = null;
         saveRollout();
-        (0, shared.toast)(t("dev.fleetAllLatest", null, "都已经是最新版"));
+        if (!plan.knownLatest || plan.unknownCount > 0) {
+          (0, shared.toast)(t("upd.errVersionUnknown", null, "未能确认最新版本，请稍后重试"), "attn");
+        } else if (plan.skippedCount > 0) {
+          (0, shared.toast)(t("upd.errOnlyOffline", { n: plan.skippedCount }, `${plan.skippedCount} 台机器离线，暂无可更新的在线机器`), "attn");
+        } else {
+          (0, shared.toast)(t("dev.fleetAllLatest", null, "都已经是最新版"));
+        }
         void shared.checkUpdates?.(true);
         void shared.loadHAStatus?.({ refresh: true, force: true });
         return;
@@ -388,9 +363,10 @@ duomuApp.register(function* (shared) {
       rollout = { latest: plan.latest, startedAt: Date.now(), updatedAt: Date.now(), items: plan.items, dismissedDone: false };
       saveRollout();
       rolloutBusy = false;
-      await executeRolloutPhases();
+      await executeRolloutPhases(false);
     } catch (err) {
-      (0, shared.toast)(err?.message || t("side.updateFail", null, "更新失败"), "attn");
+      const msg = err?.name === "AbortError" ? t("upd.errRequestTimeout", null, "更新请求超时") : (err?.message || t("side.updateFail", null, "更新失败"));
+      (0, shared.toast)(msg, "attn");
     } finally {
       rolloutBusy = false;
       refreshAllSurfaces();
@@ -399,17 +375,21 @@ duomuApp.register(function* (shared) {
 
   async function retryFailed(singleId = null) {
     if (!rollout || rolloutBusy) return;
-    const ids = new Set();
+    let changed = false;
     for (const item of rollout.items) {
       if (item.status === "failed" && (singleId === null || item.id === singleId)) {
         item.status = "queued";
         item.error = "";
-        ids.add(item.id);
+        delete item.restartDeadline;
+        clearGraceTimer(item.id);
+        changed = true;
       }
     }
-    if (!ids.size) return;
+    if (!changed) return;
     saveRollout();
-    await executeRolloutPhases(ids);
+    // Run all queued items in phase order: retrying failed Hub auto-continues
+    // into queued nodes, while retrying one failed node leaves other failed nodes untouched.
+    await executeRolloutPhases(true);
   }
 
   async function resumeRolloutIfNeeded() {
@@ -418,13 +398,19 @@ duomuApp.register(function* (shared) {
     if (!saved) return;
     resumeAttempted = true;
     rollout = saved;
+    for (const item of rollout.items) {
+      if (item.status === "restarting" && item.restartDeadline) armGraceTimer(item.id, item.restartDeadline);
+    }
     refreshAllSurfaces();
 
     let v = null;
     const hubDeadline = Date.now() + WAIT_TIMEOUT_MS;
     while (Date.now() < hubDeadline) {
+      const rem = hubDeadline - Date.now();
+      if (rem <= 0) break;
       try {
-        v = await (0, shared.api)("/api/version");
+        v = await apiWithTimeout("/api/version", {}, Math.min(VERSION_TIMEOUT_MS, Math.max(1000, rem)));
+        recordLiveVersionMachines(v?.machines);
         break;
       } catch (err) {
         if (err?.status === 401 || err?.message === "unauthorized") return;
@@ -446,9 +432,8 @@ duomuApp.register(function* (shared) {
     rollout = MODEL().reconcileRollout(rollout, v.machines || []);
     saveRollout();
     const s = MODEL().rolloutStats(rollout);
-    if (s.running) {
-      await executeRolloutPhases(null, true);
-    } else {
+    if (s.running) await executeRolloutPhases(true);
+    else {
       if (s.allDone) {
         try { localStorage.removeItem(STORAGE_KEY); } catch {}
         void shared.checkUpdates?.(true);
@@ -460,22 +445,26 @@ duomuApp.register(function* (shared) {
 
   function onConnUpdateStateFrame() {
     if (!resumeAttempted) void resumeRolloutIfNeeded();
-    if (rollout && !rolloutBusy && Array.isArray(shared.state?.machines)) {
-      const byId = new Map(shared.state.machines.map((m) => [m.local ? "" : String(m.id || ""), m]));
+    const list = Array.isArray(shared.state?.machines) ? shared.state.machines : null;
+    if (!list) { syncConnUpdateFooterUI(); return; }
+    const byId = new Map();
+    for (const m of list) {
+      const id = m.local ? "" : String(m.id || "");
+      byId.set(id, m);
+      liveConnById.set(id, { online: Boolean(m.online), conn_state: MODEL().normalizeConnState(m) });
+    }
+    if (rollout && !rolloutBusy) {
       for (const item of rollout.items) {
         const live = byId.get(item.id);
         if (!live) continue;
-        const st = MODEL().normalizeConnState(live);
         if (live.online && rollout.latest && live.version === rollout.latest && item.status !== "up_to_date") {
-          item.status = "done";
-          item.error = "";
-        } else if (st === "restarting" && item.status === "queued") {
+          if (item.local) shared.clearPlannedHubRestart?.();
+          item.status = "done"; item.error = ""; delete item.restartDeadline; clearGraceTimer(item.id);
+        } else if (MODEL().normalizeConnState(live) === "restarting" && item.status === "queued") {
           item.status = "restarting";
         }
       }
-      if (MODEL().rolloutStats(rollout).allDone) {
-        try { localStorage.removeItem(STORAGE_KEY); } catch {}
-      }
+      if (MODEL().rolloutStats(rollout).allDone) { try { localStorage.removeItem(STORAGE_KEY); } catch {} }
     }
     syncConnUpdateFooterUI();
   }
@@ -485,6 +474,8 @@ duomuApp.register(function* (shared) {
     if (act === "retry-failed") { void retryFailed(null); return true; }
     if (act === "retry-one") { void retryFailed(actEl?.dataset?.machineId ?? ""); return true; }
     if (act === "update-done-dismiss") {
+      for (const id of [...graceTimers.keys()]) clearGraceTimer(id);
+      liveConnById.clear();
       if (rollout) rollout.dismissedDone = true;
       rollout = null;
       saveRollout();

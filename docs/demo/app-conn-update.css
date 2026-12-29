@@ -152,11 +152,10 @@ button.update-note.is-failed {
   border: 1.5px dashed var(--attn);
 }
 
-/* ─── Popover desktop compact buttons (30px per #t91150 & DESIGN_SYSTEM.md) ─── */
-.ha-pop .btn.small,
+/* ─── Popover desktop compact buttons (preserve standard .btn.small 32px desktop / 44px touch) ─── */
 .ha-pop .btn.compact {
-  height: 30px;
-  min-height: 30px;
+  height: 32px;
+  min-height: 32px;
   padding: 0 10px;
   font-size: var(--fs-small);
 }

@@ -168,6 +168,10 @@ globalThis.DuomuI18n?.add({
   "upd.allDone": ["{n} 台已升至 {ver}", "{n} updated to {ver}"],
   "upd.failSummary": ["{ok}/{target} 完成 · {fail} 失败", "{ok}/{target} ok · {fail} failed"],
   "upd.errTimeout": ["等待重启超时", "Timed out waiting for restart"],
+  "upd.errRequestTimeout": ["更新请求超时", "Update request timed out"],
+  "upd.errVersionUnknown": ["未能确认最新版本，请稍后重试", "Could not verify latest version — try again later"],
+  "upd.errOnlyOffline": ["{n} 台机器离线，暂无可更新的在线机器", "{n} offline — no online machines to update"],
+  "upd.doneWithSkipped": ["{n} 台已升至 {ver} · {skipped} 台离线跳过", "{n} updated to {ver} · {skipped} offline skipped"],
 
   "haPhase.1": ["隔离旧主", "Fencing old primary"],
   "haPhase.2": ["恢复最新快照", "Restoring snapshot"],

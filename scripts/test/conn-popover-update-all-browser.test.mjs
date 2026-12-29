@@ -143,11 +143,17 @@ test("Variant A failed node shows inline retry + footer retry-failed and recover
   await page.locator("#update-note").click();
   await page.locator('#ha-pop [data-ha-act="update-all"]').click();
 
-  // macbook fails -> inline retry button (30px) + footer retry-failed appear
+  // macbook fails -> inline retry button (30px) + footer retry-failed appear, and upgraded Hub is back to green online
   await page.locator('#ha-pop [data-ha-act="retry-one"][data-machine-id="macbook"]').waitFor({ state: "visible", timeout: 7000 });
   await page.locator('#ha-pop [data-ha-act="retry-failed"]').waitFor({ state: "visible" });
-  const retryH = await page.evaluate(() => Math.round(document.querySelector('#ha-pop [data-ha-act="retry-one"]').getBoundingClientRect().height));
-  assert.ok(retryH >= 30 && retryH <= 32, `desktop inline retry button height ${retryH}px`);
+  const failCheck = await page.evaluate(() => ({
+    retryH: Math.round(document.querySelector('#ha-pop [data-ha-act="retry-one"]').getBoundingClientRect().height),
+    hubDot: document.querySelector("[data-pop-primary] .dot")?.className || "",
+    ratio: document.querySelector("[data-pop-ratio]")?.textContent.trim() || "",
+  }));
+  assert.ok(failCheck.retryH >= 30 && failCheck.retryH <= 32, `desktop inline retry button height ${failCheck.retryH}px`);
+  assert.match(failCheck.hubDot, /\bonline\b/, `upgraded Hub must return to green online dot: ${failCheck.hubDot}`);
+  assert.equal(failCheck.ratio, "2/3 在线", `upgraded Hub must not remain restarting in ratio: ${failCheck.ratio}`);
 
   // Click inline retry -> macbook succeeds -> all done
   await page.locator('#ha-pop [data-ha-act="retry-one"][data-machine-id="macbook"]').click();
@@ -309,5 +315,191 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
     assert.equal(audit.cjk, false, `zero CJK in EN popover at ${vp.width}x${vp.height}`);
     assert.equal(audit.hasUpdateBtn, true);
     assert.equal(audit.statusClipped, false, `footer status clipped at ${vp.width}x${vp.height}: ${audit.footText}`);
+    if (vp.mobile) {
+      // R2 P1-6: touch/foldable .btn.small ("健康检查"/"演练切主") and .btn.compact ("全部更新") must be >=44px
+      const btnHeights = await page.evaluate(() =>
+        [...document.querySelectorAll("#ha-pop button.btn")].map((b) => Math.round(b.getBoundingClientRect().height)));
+      assert.ok(btnHeights.length >= 3 && btnHeights.every((h) => h >= 44), `mobile/foldable buttons >=44px at ${vp.width}px: ${btnHeights}`);
+    }
   }
+});
+
+test("R2 P1-1 & P2: Primary Hub failure stops queue cleanly, inline Hub retry auto-continues to nodes, and open popover suppresses duplicate toast", async (t) => {
+  const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
+  await page.locator("#v-devices .back").click();
+  await page.locator("#update-note").waitFor({ state: "visible" });
+  await page.evaluate(() => { window.__duomuDemoUpdateFail = new Set([""]); });
+
+  await page.locator("#update-note").click();
+  await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+
+  // R2 P1-6 on 390px: verify Health check / Drill failover / Update all are >=44px
+  const mobileBtnH = await page.evaluate(() =>
+    [...document.querySelectorAll("#ha-pop button.btn")].map((b) => Math.round(b.getBoundingClientRect().height)));
+  assert.ok(mobileBtnH.length >= 3 && mobileBtnH.every((h) => h >= 44), `390px popover buttons >=44px: ${mobileBtnH}`);
+
+  // Start Update All -> Primary Hub fails first
+  await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+  await page.locator('#ha-pop [data-ha-act="retry-one"][data-machine-id=""]').waitFor({ state: "visible", timeout: 7000 });
+  const failState = await page.evaluate(() => ({
+    footText: document.querySelector("#ha-pop-foot")?.textContent.trim() || "",
+    hasRetryFailed: Boolean(document.querySelector('#ha-pop [data-ha-act="retry-failed"]')),
+    toastCount: document.querySelectorAll(".toast").length,
+  }));
+  assert.equal(failState.hasRetryFailed, true, "Primary Hub failure must show failure footer, not frozen phase-2 progress");
+  assert.equal(failState.toastCount, 0, "P2: open popover must suppress overlapping failure toast");
+
+  // Click inline Retry on Primary Hub -> Hub succeeds AND auto-continues to macbook -> both finish!
+  await page.locator('#ha-pop [data-ha-act="retry-one"][data-machine-id=""]').click();
+  await page.locator('#ha-pop [data-ha-act="update-done-dismiss"]').waitFor({ state: "visible", timeout: 8000 });
+  const finalState = await page.evaluate(() => ({
+    hub: window.__duomuDemoHA.primary.version,
+    macbook: window.__duomuDemoHA.machines.find((x) => x.id === "macbook").version,
+    footText: document.querySelector("#ha-pop-foot")?.textContent.trim() || "",
+  }));
+  assert.deepEqual({ hub: finalState.hub, macbook: finalState.macbook }, { hub: "v0.2.42", macbook: "v0.2.42" });
+  assert.match(finalState.footText, /离线跳过/, "done summary must disclose skipped offline studio");
+});
+
+test("R2 P1-3: Bystander tab reflects SSE restarting (upgrade/restart), clears on reconnect, never yellows on shutdown", async (t) => {
+  const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
+  await page.locator("#nav-devices").click();
+  await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+
+  // Emit SSE restarting (upgrade) + disconnect on bystander tab (no local rollout)
+  await page.evaluate(() => {
+    window.demoSSERestarting(45000, "upgrade");
+    window.demoSSEDisconnect();
+  });
+  await page.waitForTimeout(80);
+  const during = await page.evaluate(() => ({
+    ratio: document.querySelector("[data-pop-ratio]")?.textContent.trim() || "",
+    primaryRight: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
+    primaryDot: document.querySelector("[data-pop-primary] .dot")?.className || "",
+    footText: document.querySelector("#herdr-status")?.textContent.trim() || "",
+  }));
+  assert.match(during.ratio, /1\/3 在线 · 1 重启中/);
+  assert.match(during.primaryRight, /重启中/);
+  assert.match(during.primaryDot, /\brestarting\b/);
+  assert.equal(during.footText, during.ratio);
+
+  // Reconnect restores green online + 48ms immediately
+  await page.evaluate(() => { window.demoSSEReconnect(); });
+  await page.waitForTimeout(80);
+  const after = await page.evaluate(() => ({
+    ratio: document.querySelector("[data-pop-ratio]")?.textContent.trim() || "",
+    primaryRight: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
+  }));
+  assert.equal(after.ratio, "2/3 在线");
+  assert.equal(after.primaryRight, "48ms");
+
+  // Shutdown reason must NEVER turn yellow restarting
+  await page.evaluate(() => { window.demoSSERestarting(45000, "shutdown"); });
+  await page.waitForTimeout(80);
+  const shut = await page.evaluate(() => ({
+    primaryDot: document.querySelector("[data-pop-primary] .dot")?.className || "",
+    primaryRight: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
+  }));
+  assert.match(shut.primaryDot, /\boffline\b/);
+  assert.match(shut.primaryRight, /离线/);
+});
+
+test("R2 P1-2, P1-4, P1-5: Grace expiry drops to offline, offline/unknown never claims all-latest, hung POST aborts and retries", async (t) => {
+  // P1-4: Only outdated machine offline OR empty latest -> 0 POSTs and truthful toast (never "都已经是最新版")
+  const p4 = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
+  await p4.locator("#update-note").click();
+  await p4.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+  await p4.evaluate(() => {
+    window.__posts = 0;
+    const orig = window.fetch;
+    window.fetch = (input, init) => {
+      const u = typeof input === "string" ? input : input?.url || "";
+      if (u.includes("/api/update") && (init?.method || "").toUpperCase() === "POST") window.__posts++;
+      if (u.includes("/api/version")) {
+        return Promise.resolve(new Response(JSON.stringify({ version: "v0.2.41", latest: "", outdated: [], machines: [
+          { id: "", name: "hub-primary", local: true, online: true, version: "v0.2.41", outdated: false },
+        ] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return orig(input, init);
+    };
+  });
+  await p4.locator('#ha-pop [data-ha-act="update-all"]').click();
+  await p4.locator(".toast").last().waitFor({ state: "visible" });
+  const toastUnknown = await p4.locator(".toast").last().textContent();
+  assert.equal(await p4.evaluate(() => window.__posts), 0);
+  assert.doesNotMatch(toastUnknown, /已经是最新版/);
+  assert.match(toastUnknown, /未能确认最新版本/);
+
+  // P1-4b: Only outdated machine is offline -> 0 POSTs and truthful offline-skipped toast (never "都已经是最新版")
+  await p4.evaluate(() => {
+    document.querySelectorAll(".toast").forEach((el) => el.remove());
+    window.__posts = 0;
+    const orig = window.fetch;
+    window.fetch = (input, init) => {
+      const u = typeof input === "string" ? input : input?.url || "";
+      if (u.includes("/api/update") && (init?.method || "").toUpperCase() === "POST") window.__posts++;
+      if (u.includes("/api/version")) {
+        return Promise.resolve(new Response(JSON.stringify({ version: "v0.2.42", latest: "v0.2.42", outdated: ["studio"], machines: [
+          { id: "", name: "hub-primary", local: true, online: true, version: "v0.2.42", outdated: false },
+          { id: "studio", name: "studio", online: false, version: "v0.2.40", outdated: true },
+        ] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return orig(input, init);
+    };
+  });
+  await p4.locator('#ha-pop [data-ha-act="update-all"]').click();
+  await p4.locator(".toast").last().waitFor({ state: "visible" });
+  const toastOnlyOff = await p4.locator(".toast").last().textContent();
+  assert.equal(await p4.evaluate(() => window.__posts), 0);
+  assert.doesNotMatch(toastOnlyOff, /已经是最新版/);
+  assert.match(toastOnlyOff, /离线/);
+
+  // P1-2 & P1-5 with Playwright fake clock: hung POST times out at 90s & retries; expired restart exits yellow at 45s/90s
+  const p5 = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
+  await p5.locator("#update-note").click();
+  await p5.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+  await p5.clock.install();
+  await p5.evaluate(() => {
+    const orig = window.fetch;
+    window.__hangFirst = true;
+    window.__hangStarted = false;
+    window.fetch = (input, init) => {
+      const u = typeof input === "string" ? input : input?.url || "";
+      if (u.includes("/api/update") && (init?.method || "").toUpperCase() === "POST" && window.__hangFirst) {
+        window.__hangFirst = false;
+        window.__hangStarted = true;
+        return new Promise((_res, rej) => {
+          init?.signal?.addEventListener("abort", () => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            rej(err);
+          });
+        });
+      }
+      return orig(input, init);
+    };
+  });
+  await p5.locator('#ha-pop [data-ha-act="update-all"]').click();
+  await p5.waitForFunction(() => window.__hangStarted === true, { timeout: 5000 });
+  // Advance 91s -> hung POST aborts cleanly, probes /api/version, surfaces failed + retry button!
+  await p5.clock.runFor(91_000);
+  await p5.locator('#ha-pop [data-ha-act="retry-one"][data-machine-id=""]').waitFor({ state: "visible", timeout: 5000 });
+
+  // Now simulate Primary Hub accepting update and never coming back past 45s grace -> exits yellow restarting to offline!
+  await p5.evaluate(() => {
+    window.__duomuDemoUpdateDelayMs = 600_000;
+  });
+  await p5.locator('#ha-pop [data-ha-act="retry-one"][data-machine-id=""]').click();
+  await p5.locator("[data-pop-primary] .dot.restarting").waitFor({ state: "visible", timeout: 5000 });
+  await p5.evaluate(() => { window.demoSSEDisconnect(); });
+  // Advance 46s -> past Hub 45s grace -> Primary Hub must exit yellow restarting and show offline!
+  await p5.clock.runFor(46_000);
+  const expired = await p5.evaluate(() => ({
+    dot: document.querySelector("[data-pop-primary] .dot")?.className || "",
+    right: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
+    ratio: document.querySelector("[data-pop-ratio]")?.textContent.trim() || "",
+  }));
+  assert.match(expired.dot, /\boffline\b/, `past 45s Hub grace must exit yellow restarting: ${expired.dot}`);
+  assert.match(expired.right, /离线/, `past 45s Hub grace right text must show offline: ${expired.right}`);
+  assert.doesNotMatch(expired.ratio, /重启中/, `past 45s ratio must not count offline Hub as restarting: ${expired.ratio}`);
 });
