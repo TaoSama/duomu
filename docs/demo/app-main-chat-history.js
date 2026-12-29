@@ -565,12 +565,12 @@ duomuApp.register(function* (shared) {
       pinned: next,
       item: next ? { id, at: e?.at || new Date().toISOString(), role: e?.role || "collie", summary: clientPinSummary(e) } : null,
     });
-    if (shared.view === "collie") (0, shared.renderSuper)();
+    if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
     try {
       await (0, shared.api)("/api/super/pin", { body: { id, pinned: next } });
     } catch (err) {
       shared.pinnedLocal.delete(id);
-      if (shared.view === "collie") (0, shared.renderSuper)();
+      if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
       (0, shared.toast)(err.message, "attn");
     }
   }
@@ -793,7 +793,7 @@ duomuApp.register(function* (shared) {
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.unlinkIfEntry?.(id, "dismiss");
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
     (0, shared.renderSide)();
-    if (shared.view === "collie") (0, shared.renderSuper)();
+    if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
     try {
       await (0, shared.api)("/api/super/dismiss", { body: { id } });
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
@@ -811,7 +811,7 @@ duomuApp.register(function* (shared) {
         justSettled.delete(id);
       }
       (0, shared.renderSide)();
-      if (shared.view === "collie") (0, shared.renderSuper)();
+      if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
       (0, shared.toast)(err.message, "attn");
       return false;
     }
@@ -1055,7 +1055,7 @@ duomuApp.register(function* (shared) {
     for (const item of undoData.inbox || []) inboxClearedLocal.delete(item.id);
     pendingBarSig = pendingListSig = "";
     (0, shared.renderSide)();
-    if (shared.view === "collie") (0, shared.renderSuper)({ force: true });
+    if (shared.view === "collie") (0, shared.renderSuper)({ force: true }); else shared.tabShell?.parkedStale("chat");
     if (res?.restored > 0 && res?.skipped > 0) {
       (0, shared.toast)(globalThis.DuomuI18n?.t("chat.clearUndonePartial", { n: res.restored, skipped: res.skipped }) ?? `已恢复 ${res.restored} 项提醒（${res.skipped} 项已同步，无法撤销）`);
     } else if (res?.restored > 0) {
@@ -1107,7 +1107,7 @@ duomuApp.register(function* (shared) {
       closeClearPendingSheet();
       pendingBarSig = pendingListSig = "";
       (0, shared.renderSide)();
-      if (shared.view === "collie") (0, shared.renderSuper)({ force: true });
+      if (shared.view === "collie") (0, shared.renderSuper)({ force: true }); else shared.tabShell?.parkedStale("chat");
 
       const cleared = res.cleared || 0;
       const gone = res.skipped_gone || 0;
@@ -1160,7 +1160,7 @@ duomuApp.register(function* (shared) {
     if (agent) agent.ask_muted = false;
     pendingBarSig = pendingListSig = "";
     (0, shared.renderSide)();
-    if (shared.view === "collie") (0, shared.renderSuper)({ force: true });
+    if (shared.view === "collie") (0, shared.renderSuper)({ force: true }); else shared.tabShell?.parkedStale("chat");
     try {
       await (0, shared.api)("/api/super/unmute-ask", { body: { pane } });
       if (typeof shared.loadSuperAsk === "function") (0, shared.loadSuperAsk)(pane, true);
@@ -1168,7 +1168,7 @@ duomuApp.register(function* (shared) {
       mutedAsksLocal.set(pane, { sig: agent?.ask_sig || "", until: Date.now() + LOCAL_MUTE_TTL_MS });
       if (agent) agent.ask_muted = true;
       (0, shared.renderSide)();
-      if (shared.view === "collie") (0, shared.renderSuper)({ force: true });
+      if (shared.view === "collie") (0, shared.renderSuper)({ force: true }); else shared.tabShell?.parkedStale("chat");
       (0, shared.toast)(err.message, "attn");
     }
   }

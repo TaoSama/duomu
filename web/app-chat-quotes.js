@@ -161,7 +161,7 @@ duomuApp.register(function* (shared) {
     if (!skippedRender || holdingSelection()) return;
     const opts = skippedRender;
     skippedRender = undefined;
-    if (shared.view === "collie") shared.renderSuper(opts);
+    if (shared.view === "collie") shared.renderSuper(opts); else shared.tabShell?.parkedStale("chat");
   }
 
   function resetGesture() {

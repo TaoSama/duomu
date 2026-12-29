@@ -553,7 +553,7 @@ duomuApp.register(function* (shared) {
       if (!startupContentShown || (0, shared.$)("#app").hidden) return;
       (0, shared.renderSide)();
       if (shared.view === "pane") (0, shared.renderHead)();
-      if (shared.view === "collie") (0, shared.renderSuper)();
+      if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
     }).catch((err) => { if (err?.name !== "AbortError") console.warn("loading startup device state:", err); });
     let sesTid = 0;
     if (!fromSnap && attemptCtrl && typeof BOOT_SESSION_TIMEOUT_MS === "number") {
@@ -623,7 +623,7 @@ duomuApp.register(function* (shared) {
         if (!(0, shared.$)("#app").hidden) {
           if (needSuperBeforeShow && location.hash === initialHash) (0, shared.route)();
           (0, shared.renderSide)();
-          if (shared.view === "collie") (0, shared.renderSuper)();
+          if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
         }
       });
     }
