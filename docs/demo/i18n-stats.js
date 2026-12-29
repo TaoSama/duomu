@@ -91,7 +91,7 @@
     "stats.tok.used": ["今日已用", "Used today"],
     "stats.tok.usedPartial": ["今日已用（仅在线 {n} 台）", "Used today ({n} online only)"],
     "stats.tok.projected": ["预计全天", "Projected today"],
-    "stats.tok.perMin": ["每分钟（采样）", "Per minute (sampled)"],
+    "stats.tok.perMin": ["每分钟（采样）", "Per min (est.)"],
     "stats.tok.cacheHit": ["缓存命中", "Cache hit"],
     "stats.tok.requests": ["次请求", "Requests"],
 
@@ -115,6 +115,9 @@
     "stats.by.dev": ["开发", "Development"],
     "stats.by.other": ["非开发", "Other"],
     "stats.by.unknown": ["未归属", "Unassigned"],
+    "stats.by.projHome": ["主目录", "Home"],
+    "stats.by.projTemp": ["临时目录", "Temp"],
+    "stats.by.projUnknown": ["未知", "Unknown"],
     "stats.by.otherModel": ["其他模型", "Other models"],
     "stats.by.modelAria": ["模型用量分布柱图", "Usage by model"],
     "stats.by.hour": ["{h}时", "{h}:00"],

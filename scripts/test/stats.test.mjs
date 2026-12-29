@@ -535,7 +535,7 @@ function createI18nStatsEnv(lang = "en") {
   enCtx.window = enCtx;
   enCtx.globalThis = enCtx;
   vm.createContext(enCtx);
-  for (const file of ["i18n.js", "i18n-automation.js", "i18n-stats.js", "stats.js"]) {
+  for (const file of ["i18n.js", "i18n-automation.js", "i18n-stats.js", "i18n-server.js", "stats.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), enCtx, { filename: file });
   }
   return { ctx: enCtx, I: enCtx.DuomuI18n, stats: enCtx.window.duomuStats };
@@ -543,10 +543,16 @@ function createI18nStatsEnv(lang = "en") {
 
 test("English stats page and Computers shortcut render zero CJK across all states", () => {
   const { stats: enStats } = createI18nStatsEnv("en");
+  const backendDefaultProjects = [
+    { key: "home", name: "主目录", place: "other", total: 18_000_000, in_tok: 2_000_000, out_tok: 1_000_000, cache_read: 14_000_000, cache_write: 1_000_000, req: 18 },
+    { key: "temp", name: "临时目录", place: "other", total: 12_000_000, in_tok: 1_000_000, out_tok: 500_000, cache_read: 10_000_000, cache_write: 500_000, req: 12 },
+    { key: "unknown", name: "未知", place: "unknown", total: 6_000_000, in_tok: 500_000, out_tok: 200_000, cache_read: 5_000_000, cache_write: 300_000, req: 6 },
+  ];
   const manyProjects = [
     ...makeProjects("dev-repo", "dev", 7),
-    ...makeProjects("other-dir", "other", 6),
-    ...makeProjects("unk-dir", "unknown", 2),
+    ...backendDefaultProjects,
+    ...makeProjects("other-dir", "other", 4),
+    ...makeProjects("unk-dir", "unknown", 1),
   ];
   const sumProjects = sampleSummary({
     ranges: {
@@ -580,8 +586,8 @@ test("English stats page and Computers shortcut render zero CJK across all state
     ),
     // Loading state
     enStats.renderPage({ today: null, summary: null, attention: {} }, { dim: "projects", range: "7d", attDays: 7 }),
-    // Error state with retry buttons
-    enStats.renderPage({ today: null, summary: null, attention: {}, tokenError: "hub timeout", attentionError: "hub timeout" }, { dim: "projects", range: "7d", attDays: 7 }),
+    // Error state with real backend Chinese error messages and retry buttons
+    enStats.renderPage({ today: null, summary: null, attention: {}, tokenError: "Token 统计未启用", attentionError: "无法读取注意力汇总" }, { dim: "projects", range: "7d", attDays: 7 }),
     // Shortcut card variants
     enStats.renderTodayShortcut(null, { loading: true }),
     enStats.renderTodayShortcut(null, { fallbackToday: 5_000_000, fallbackPerMin: 12_000 }),
@@ -595,12 +601,27 @@ test("English stats page and Computers shortcut render zero CJK across all state
   for (const [idx, html] of renders.entries()) {
     assert.doesNotMatch(html, /[\u4e00-\u9fff]/, `English render #${idx} leaked CJK characters`);
   }
+  assert.match(renders[0], /title="Home">Home</, "home project key must localize in English label and title");
+  assert.match(renders[0], /title="Temp">Temp</, "temp project key must localize in English label and title");
+  assert.match(renders[0], /title="Unknown">Unknown</, "unknown project key must localize in English label and title");
   assert.match(renders[0], /Est\. 384M/, "chart projected label must use compact Est. form");
   assert.doesNotMatch(renders[0], /Projected 384M/);
   assert.match(renders[0], /Wed, Dec 2/, "heatmap date must use English weekday and month abbreviation");
   assert.match(renders[3], /box-a, box&lt;2&gt;/, "offline machine names must be escaped inside HTML alert");
   assert.doesNotMatch(renders[3], /box<2>/);
+  assert.match(renders[5], /Token stats are not enabled/, "backend token error must localize in English");
+  assert.match(renders[5], /Could not load the attention summary/, "backend attention error must localize in English");
   assert.match(renders[5], /data-stats-retry>Retry<\/button>/, "error cards must render localized Retry buttons");
+
+  // Chinese rendering keeps backend Chinese labels for home/temp/unknown
+  const { stats: zhStats } = createI18nStatsEnv("zh");
+  const zhHtml = zhStats.renderPage(
+    { today: sampleToday(), summary: sumProjects, attention: { 7: sampleAttention() } },
+    { dim: "projects", range: "7d", attDays: 7 },
+  );
+  assert.match(zhHtml, /title="主目录">主目录</);
+  assert.match(zhHtml, /title="临时目录">临时目录</);
+  assert.match(zhHtml, /title="未知">未知</);
 });
 
 test("app-stats redraws stats page and Computers shortcut on duomu:lang and wires retry button", async () => {
@@ -655,7 +676,10 @@ test("app-stats redraws stats page and Computers shortcut on duomu:lang and wire
     machineDetail: null,
     api: async (url) => {
       fetchCount++;
-      if (failCalls) throw new Error("backend down");
+      if (failCalls) {
+        if (url.startsWith("/api/super/attention-summary")) throw new Error("无法读取注意力汇总");
+        throw new Error("Token 统计未启用");
+      }
       if (url === "/api/usage/today") return sampleToday();
       if (url === "/api/usage/summary") return sampleSummary();
       if (url.startsWith("/api/super/attention-summary")) return sampleAttention();
@@ -676,11 +700,15 @@ test("app-stats redraws stats page and Computers shortcut on duomu:lang and wire
 
   await api.loadStats(true);
   assert.match(body.innerHTML, /暂时无法读取 Token 统计/);
+  assert.match(body.innerHTML, /Token 统计未启用/);
+  assert.match(body.innerHTML, /无法读取注意力汇总/);
   assert.equal(retryBtns.length, 1);
 
-  // Switch to English without reloading
+  // Switch to English without reloading: server errors localize too (zero CJK)
   I.setLang("en");
   assert.match(body.innerHTML, /Token stats unavailable/);
+  assert.match(body.innerHTML, /Token stats are not enabled/);
+  assert.match(body.innerHTML, /Could not load the attention summary/);
   assert.match(body.innerHTML, /Retry/);
   assert.doesNotMatch(body.innerHTML, /[\u4e00-\u9fff]/);
 

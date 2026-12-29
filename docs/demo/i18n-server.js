@@ -216,6 +216,8 @@
       "目标通道未配置有效的 Agent": "Target channel has no valid agent configured",
       "无法加载待重放请求": "Could not load the request to replay",
       "重放队列保存失败": "Failed to save retry queue",
+      "Token 统计未启用": "Token stats are not enabled",
+      "无法读取注意力汇总": "Could not load the attention summary",
     };
     if (Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
     const offlineMachine = raw.match(/^目标电脑\s+(.+?)\s+当前离线$/);

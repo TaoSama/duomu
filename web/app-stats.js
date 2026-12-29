@@ -79,12 +79,18 @@ duomuApp.register(function* (shared) {
     });
   }
 
+  const localizeErr = (msg) => (
+    msg && globalThis.DuomuI18n?.localizeServerText
+      ? globalThis.DuomuI18n.localizeServerText(msg)
+      : (msg || "")
+  );
+
   function renderStatsPage() {
     if (!window.duomuStats) return "";
-    const tokenError = statsData.tokenError || (statsData.tokenErrorKey
+    const tokenError = localizeErr(statsData.tokenError) || (statsData.tokenErrorKey
       ? tx(statsData.tokenErrorKey, statsData.tokenErrorKey === "stats.tok.failSummary" ? "无法读取用量明细" : "无法读取今日用量")
       : "");
-    const attentionError = statsData.attentionError || (statsData.attentionErrorKey
+    const attentionError = localizeErr(statsData.attentionError) || (statsData.attentionErrorKey
       ? tx(statsData.attentionErrorKey, "无法读取注意力汇总")
       : "");
     return window.duomuStats.renderPage({ ...statsData, tokenError, attentionError }, statsUI, statsOpts());

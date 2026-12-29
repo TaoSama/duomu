@@ -136,3 +136,11 @@ test("transcript reader strips paired memory citations in rendered view but pres
   assert.match(src.slice(userIdx, asstIdx), /strip/);
   assert.match(src.slice(asstIdx, chunkIdx), /strip/);
 });
+
+test("workbench load error card updates language live and keeps focus on Retry across failures", () => {
+  const wbSrc = readWeb("workbench.js");
+  assert.match(wbSrc, /function renderLoadError\(/);
+  assert.match(wbSrc, /else if \(loadErr !== null && !#\("?#v-wb"\)?\?\.hidden\)|else if \(loadErr !== null && !\$\("#v-wb"\)\?\.hidden\)/);
+  assert.match(wbSrc, /restoreRetryFocus/);
+  assert.match(wbSrc, /\[data-wb-retry\]"\)\?\.focus\(/);
+});

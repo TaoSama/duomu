@@ -16,6 +16,11 @@
       ? globalThis.DuomuI18n.t(key, vars, zh)
       : (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : zh)
   );
+  const locServer = (s) => (
+    s && globalThis.DuomuI18n?.localizeServerText
+      ? globalThis.DuomuI18n.localizeServerText(s)
+      : String(s ?? "")
+  );
   const isEn = () => !!globalThis.DuomuI18n?.isEn?.();
 
   const fmtTok = (n) => {
@@ -341,6 +346,13 @@
       return icon("folder", icoFn);
     };
 
+    const projectName = (p) => {
+      if (p?.key === "home") return tx("stats.by.projHome", "主目录");
+      if (p?.key === "temp") return tx("stats.by.projTemp", "临时目录");
+      if (p?.key === "unknown") return tx("stats.by.projUnknown", "未知");
+      return String(p?.name || p?.key || "");
+    };
+
     const drawGroup = (groupKey, title, color, sum, list) => {
       if (!list.length) return "";
       const expanded = !!(ui.expandedGroups?.[groupKey] ?? (groupKey === "other" && ui.showAllOther));
@@ -352,8 +364,9 @@
         const bw = Math.max(2, (p.total / maxRow) * 100);
         const rk = "p:" + p.key;
         const sel = ui.selectedRow === rk;
+        const pname = projectName(p);
         return `<button type="button" class="tu-row-btn${sel ? " on" : ""}" data-tu-row="${esc(rk)}" data-fk="row:${esc(rk)}" aria-expanded="${sel}">
-          <span class="tu-row-name">${rowIcon(p)}<span title="${esc(p.name)}">${esc(p.name)}</span></span>
+          <span class="tu-row-name">${rowIcon(p)}<span title="${esc(pname)}">${esc(pname)}</span></span>
           <span class="tu-row-bar"><i style="width:${bw.toFixed(1)}%;background:${color}"></i></span>
           <span class="tu-row-val">${fmtTok(p.total)}</span>
           <span class="tu-row-pct">${fmtPct(pct)}</span>
@@ -616,7 +629,7 @@
             <span class="st-sec-desc">${tokDesc}</span>
           </div>
         </div>
-        <div class="st-card"><div class="skel-err"><p class="ext-warn bad"><b>${esc(tx("stats.tok.failed", "暂时无法读取 Token 统计"))}</b>${esc(data.tokenError)}</p><button type="button" class="btn small" data-stats-retry>${esc(tx("auto.retry", "重试"))}</button></div></div>
+        <div class="st-card"><div class="skel-err"><p class="ext-warn bad"><b>${esc(tx("stats.tok.failed", "暂时无法读取 Token 统计"))}</b>${esc(locServer(data.tokenError))}</p><button type="button" class="btn small" data-stats-retry>${esc(tx("auto.retry", "重试"))}</button></div></div>
       </section>`;
     }
 
@@ -759,7 +772,7 @@
 
     let bodyHtml;
     if (attErr && !a) {
-      bodyHtml = `<div class="skel-err"><p class="ext-warn bad"><b>${esc(tx("stats.att.failed", "暂时无法读取注意力汇总"))}</b>${esc(attErr)}</p><button type="button" class="btn small" data-stats-retry>${esc(tx("auto.retry", "重试"))}</button></div>`;
+      bodyHtml = `<div class="skel-err"><p class="ext-warn bad"><b>${esc(tx("stats.att.failed", "暂时无法读取注意力汇总"))}</b>${esc(locServer(attErr))}</p><button type="button" class="btn small" data-stats-retry>${esc(tx("auto.retry", "重试"))}</button></div>`;
     } else if (!a) {
       bodyHtml = `<div class="st-empty-box" role="status">${esc(tx("stats.att.loading", "正在读取近 {n} 天注意力统计…", { n: days }))}</div>`;
     } else {
