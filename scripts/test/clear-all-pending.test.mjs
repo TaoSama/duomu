@@ -77,6 +77,7 @@ function makeSheetHarness({ pending = [], pinned = [], agents = [], inboxPending
     renderSuper: () => { renderSuperCount++; },
     trackOverlay() {},
     untrackOverlay() {},
+    busy() {},
     toast: (msg, kind, opts) => { toasts.push({ msg, kind, opts }); },
     api: async (url, opts) => {
       apiCalls.push({ url, body: opts?.body });

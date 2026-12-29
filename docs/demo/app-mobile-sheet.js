@@ -5,6 +5,7 @@ duomuApp.register(function* (shared) {
     get sheetKeepsEdits() { return SHEET_KEEPS_EDITS; },
     get hasUnsavedSheetEdits() { return hasUnsavedSheetEdits; },
     get holdSheetEdits() { return holdSheetEdits; },
+    get resetSheetEdits() { return resetSheetEdits; },
     get isSheetSubmitting() { return isSheetSubmitting; },
     get hasCustomSheetGuard() { return hasCustomSheetGuard; },
   };
@@ -157,108 +158,88 @@ duomuApp.register(function* (shared) {
 
   // Dialogs that keep typed drafts across close and reopen.
   const SHEET_KEEPS_EDITS = "#feedback-dialog, .aside-sheet, .global-search";
-  const TEXT_FIELD = 'textarea, input:not([type="hidden"], [type="search"], [type="checkbox"], [type="radio"], [type="file"], [role="combobox"])';
-  const FORM_FIELD = `${TEXT_FIELD}, select, input:is([type="checkbox"], [type="radio"], [type="file"])`;
-  const PRESSED = "button.on, button[aria-pressed], button[aria-checked]";
-  const USER_ACTION_MS = 500;
-  // What each dialog held before the user first changed it, until it closes:
-  // { base, touched, carried } (carried: edits a redraw left without a control).
-  const edits = new Map();
-  let lastUserAction = 0;
+  const FILLED = 'textarea, select, input:not([type="hidden"], [type="search"], [type="checkbox"], [type="radio"], [type="file"], [role="combobox"])';
+  const PICKED = 'input:is([type="checkbox"], [type="radio"], [type="file"])';
+  // Dialogs the user has filled in or picked something in. Undoing the change
+  // does not clear it: only closing, submitting or discarding does.
+  const edited = new Set();
 
+  // Without a save button, switches and checkboxes have already taken effect.
   function hasSaveAction(el) {
     return [...el.querySelectorAll("button")].some((btn) => btn.hasAttribute("data-sheet-save") ||
       (!/^(cancel|close)$/i.test(btn.value) && !btn.matches("[formnovalidate], .icon-btn") &&
         (btn.type === "submit" || btn.classList.contains("primary"))));
   }
 
+  document.addEventListener("input", (e) => {
+    const dlg = e.target.closest?.("dialog[open]");
+    if (dlg?.tagName === "DIALOG" && (e.target.matches(FILLED) || (e.target.matches(PICKED) && hasSaveAction(dlg)))) edited.add(dlg);
+  }, true);
+
   const nodeKey = (node) => node.id || node.name ||
     [...node.attributes].filter((a) => /^data-(?!i18n|tip)/.test(a.name)).map((a) => `${a.name}=${a.value}`)[0] || "";
 
-  // Everything the user can change, hidden steps included. Without a save
-  // button only text counts: other controls have already taken effect.
-  function readDialog(el) {
-    const values = new Map(), counts = new Map();
+  // What a tap on a button can change without an input event: fields it fills
+  // in, chips it removes, and which button of its group is on.
+  function readChoices(el, button) {
+    const choices = new Map(), counts = new Map();
     const put = (key, value) => {
       const n = counts.get(key) || 0;
       counts.set(key, n + 1);
-      values.set(`${key}#${n}`, value);
+      choices.set(`${key}#${n}`, value);
     };
     const saveable = hasSaveAction(el);
-    for (const field of el.querySelectorAll(saveable ? FORM_FIELD : TEXT_FIELD)) {
-      put(`${field.type}:${nodeKey(field)}`, /^(checkbox|radio)$/.test(field.type) ? field.checked
-        : field.multiple && field.options ? [...field.selectedOptions].map((o) => o.value).join("\0") : field.value);
+    for (const field of el.querySelectorAll(saveable ? `${FILLED}, ${PICKED}` : FILLED)) {
+      put(`${field.type}:${nodeKey(field)}`, /^(checkbox|radio)$/.test(field.type) ? field.checked : field.value);
     }
-    if (!saveable) return values;
-    for (const group of new Set([...el.querySelectorAll(PRESSED)].map((btn) => btn.parentElement))) {
-      if (group.closest('[role="listbox"]')) continue;
-      put(`on:${nodeKey(group) || group.className}`, [...group.children]
-        .filter((btn) => btn.matches('button.on, button[aria-pressed="true"], button[aria-checked="true"]'))
+    if (!saveable) return choices;
+    const on = 'button.on, button[aria-pressed="true"], button[aria-checked="true"]';
+    const groups = [...el.querySelectorAll(on)].map((btn) => btn.parentElement);
+    for (const group of new Set([...groups, button?.parentElement])) {
+      if (group) put(`on:${nodeKey(group) || group.className}`, [...group.children].filter((btn) => btn.matches(on))
         .map((btn) => btn.dataset.v || nodeKey(btn) || btn.textContent).join("\0"));
     }
     for (const list of el.querySelectorAll("[data-gh-repositories]")) put("chips", list.textContent);
-    for (const node of el.querySelectorAll("[data-sheet-value]")) put("value", node.dataset.sheetValue);
-    return values;
+    return choices;
   }
 
-  const differs = (base, now) => [...now].some(([key, value]) => base.has(key) && base.get(key) !== value);
-  const dialogName = (el) => el.id || `${el.className.replace(/\s*sheet-pulling/, "")}|${el.getAttribute("aria-labelledby") || ""}`;
-
-  function editsOf(dlg) {
-    let rec = edits.get(dlg);
-    if (rec) return rec;
-    for (const [old, prev] of edits) {
-      if (old.isConnected) continue;
-      edits.delete(old);
-      // A page redraw replaced the dialog while it was open: same edits, new node.
-      if (!old.open || dialogName(old) !== dialogName(dlg)) continue;
-      rec = prev;
-      if (rec.touched) rec.carried = new Map([...rec.carried, ...readDialog(old)]);
-    }
-    rec ||= { base: new Map(), touched: false, carried: new Map() };
-    edits.set(dlg, rec);
-    return rec;
-  }
-
-  // Called right before the user acts, so values filled in by code are never edits.
-  function noteBefore(dlg) {
-    const rec = editsOf(dlg), now = readDialog(dlg);
-    rec.base = rec.touched ? new Map([...now, ...rec.base]) : now;
-    return now;
-  }
-
-  function onUserAction(e) {
-    const dlg = e.target?.closest?.("dialog[open]");
-    if (dlg?.tagName !== "DIALOG" || dlg.matches(SHEET_KEEPS_EDITS)) return;
-    if (e.isTrusted) lastUserAction = Date.now();
-    const before = noteBefore(dlg);
-    if (e.type !== "click") return;
+  document.addEventListener("click", (e) => {
+    const dlg = e.target.closest?.("dialog[open]");
+    // The value picker raises an input event of its own.
+    if (dlg?.tagName !== "DIALOG" || edited.has(dlg) || dlg.matches(SHEET_KEEPS_EDITS) || e.target.closest("#pick-pop")) return;
+    const button = e.target.closest("button"), before = readChoices(dlg, button);
     setTimeout(() => {
       if (!dlg.open || !dlg.isConnected) return;
-      const rec = editsOf(dlg), now = readDialog(dlg);
-      if (differs(before, now)) rec.touched = true;
-      // Controls the click brought in (another view of the dialog) start clean.
-      for (const [key, value] of now) if (!before.has(key)) rec.base.set(key, value);
+      const now = readChoices(dlg, button);
+      if ([...before].some(([key, value]) => now.has(key) && now.get(key) !== value)) edited.add(dlg);
     }, 0);
-  }
-  for (const type of ["pointerdown", "focusin", "click"]) document.addEventListener(type, onUserAction, true);
-
-  function onFieldEdit(e) {
-    const dlg = e.target?.matches?.(FORM_FIELD) && e.target.closest("dialog[open]");
-    if (dlg && (e.isTrusted || e.type === "input" || Date.now() - lastUserAction < USER_ACTION_MS)) editsOf(dlg).touched = true;
-  }
-  document.addEventListener("input", onFieldEdit, true);
-  document.addEventListener("change", onFieldEdit, true);
-  document.addEventListener("close", (e) => {
-    edits.delete(e.target);
-    if (e.target.open) noteBefore(e.target); // already open again when the event arrived
   }, true);
 
-  // For a dialog that closes for a confirmation and then comes back as it was.
-  function holdSheetEdits(dlg) {
-    const rec = edits.get(dlg);
-    return () => { if (rec) edits.set(dlg, rec); };
+  document.addEventListener("close", (e) => { if (!e.target.open) edited.delete(e.target); }, true);
+
+  // A page redraw can replace an open dialog with a new node: same edits.
+  const dialogName = (el) => el.id || `${el.className.replace(/\s*sheet-pulling/, "")}|${el.getAttribute("aria-labelledby") || ""}`;
+  function adoptEdits(dlg) {
+    for (const old of edited) {
+      if (old.isConnected || (old.open && dialogName(old) !== dialogName(dlg))) continue;
+      edited.delete(old);
+      if (old.open) edited.add(dlg);
+    }
   }
+  document.addEventListener("focusin", (e) => {
+    const dlg = e.target.closest?.("dialog[open]");
+    if (dlg?.tagName === "DIALOG") adoptEdits(dlg);
+  }, true);
+
+  // For a dialog that closes and comes back as it was, or hands over to another.
+  // Call the result once the next dialog is open.
+  function holdSheetEdits(dlg) {
+    const held = edited.has(dlg);
+    return (next = dlg) => { if (held && next.open) edited.add(next); };
+  }
+
+  // Submitted or discarded while the dialog stays open.
+  function resetSheetEdits(dlg) { edited.delete(dlg); }
 
   function isSheetSubmitting(el) {
     if (!el || el.tagName !== "DIALOG") return false;
@@ -271,15 +252,19 @@ duomuApp.register(function* (shared) {
   }
 
   function hasUnsavedSheetEdits(el) {
-    if (!el?.open || el.tagName !== "DIALOG" || el.matches(SHEET_KEEPS_EDITS) || hasCustomSheetGuard(el)) return false;
-    const { base, touched, carried } = editsOf(el);
-    return touched && differs(base, new Map([...carried, ...readDialog(el)]));
+    if (!el?.open || el.tagName !== "DIALOG" || el.matches(SHEET_KEEPS_EDITS)) return false;
+    // Keeps its own record of what is unsaved.
+    if (el.querySelector("[data-mt-dirty-note], [data-sheet-guard]")) return false;
+    adoptEdits(el);
+    return edited.has(el);
   }
 
   globalThis.duomuSheetGuard = {
     dismissDialog,
     sheetKeepsEdits: SHEET_KEEPS_EDITS,
     hasUnsavedSheetEdits,
+    holdSheetEdits,
+    resetSheetEdits,
     isSheetSubmitting,
     hasCustomSheetGuard,
   };

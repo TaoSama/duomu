@@ -436,6 +436,7 @@ test("R1 P1-1 & P1-3: offline remote stays locked on lang switch (0 fallback POS
   let holdNextPost = false;
   const storeData = {};
   const shared = {
+    busy() {},
     $: (sel) => {
       if (sel === "input[name=kind]:checked") return radios.find((r) => r.checked) || null;
       if (sel.startsWith("input[name=kind][value=")) return radios.find((r) => sel.includes(`"${r.value}"`));

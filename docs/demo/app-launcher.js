@@ -447,6 +447,7 @@ duomuApp.register(function* (shared) {
     const body = { kind, cwd: cwdInput.value.trim(), machine, require_cwd: true };
     const opening = launchOpen, edit = launchEdit;
     go.disabled = true;
+    (0, shared.busy)(go);
     launchSubmitting = true;
     launchSubmittingKind = kind;
     syncLaunchGoLabel();
@@ -492,6 +493,7 @@ duomuApp.register(function* (shared) {
       error.scrollIntoView({ block: "nearest" });
     } finally {
       go.disabled = false;
+      (0, shared.busy)(go, false);
       launchSubmitting = false;
       launchSubmittingKind = null;
       syncLaunchGoLabel();

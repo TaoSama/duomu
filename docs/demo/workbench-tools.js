@@ -365,7 +365,10 @@
       try {
         await answers.submit(request.answers, question, request.id, request.text);
         if (currentRequest(request)) {
-          if (questionField().value.trim() === question) questionField().value = "";
+          if (questionField().value.trim() === question) {
+            questionField().value = "";
+            globalThis.duomuSheetGuard?.resetSheetEdits(assistant());
+          }
         }
       } catch (err) { if (currentRequest(request)) toast(err.message, "attn"); }
       finally { sending = false; busy(button, false); }

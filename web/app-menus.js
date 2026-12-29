@@ -242,12 +242,13 @@ duomuApp.register(function* (shared) {
           selection,
           source: pickerHandover,
           errorEl: (0, shared.$)("#router-picker-error"),
-          setBusy(busy) { routerPickerGo.disabled = busy; },
+          setBusy(busy) { routerPickerGo.disabled = busy; (0, shared.busy)(routerPickerGo, busy); },
           close() { if (routerPicker.open) { restoreEdits = (0, shared.holdSheetEdits)(routerPicker); routerPicker.close(); } },
-          reopen() { if (!routerPicker.open) { restoreEdits?.(); routerPicker.showModal(); } routerPickerGo.focus({ preventScroll: true }); },
+          reopen() { if (!routerPicker.open) { routerPicker.showModal(); restoreEdits?.(); } routerPickerGo.focus({ preventScroll: true }); },
         });
       } finally {
         routerPickerSubmitting = false;
+        (0, shared.busy)(routerPickerGo, false);
         routerPickerForm.onchange?.();
       }
       return;
@@ -255,6 +256,7 @@ duomuApp.register(function* (shared) {
     const body = { ...selection, confirm: true };
     routerPickerSubmitting = true;
     routerPickerGo.disabled = true;
+    (0, shared.busy)(routerPickerGo);
     try {
       const result = await (0, shared.api)("/api/super/router/switch-agent", { body });
       routerPicker.close();
@@ -265,6 +267,7 @@ duomuApp.register(function* (shared) {
       error.textContent = err.message;
     } finally {
       routerPickerSubmitting = false;
+      (0, shared.busy)(routerPickerGo, false);
       routerPickerForm.onchange();
     }
   });

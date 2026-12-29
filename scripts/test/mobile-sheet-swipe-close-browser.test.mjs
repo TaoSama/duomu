@@ -389,6 +389,17 @@ const swipeDialogDown = async (page, cdp, selector) => {
 const waitSettle = (page, selector) =>
   page.waitForFunction((sel) => !document.querySelector(sel)?.classList.contains("sheet-pulling"), selector, { timeout: 3000 });
 
+// After an edit is put back: a pull still springs back, the panel's own close works.
+async function staysAfterUndo(page, selector, closeButton = "") {
+  await waitSettle(page, selector);
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate((sel) => Boolean(document.querySelector(sel)?.open), selector), true,
+    `${selector}: undoing an edit must not let a pull close it`);
+  if (closeButton) await page.locator(`${selector} ${closeButton}`).tap();
+  else await page.evaluate((sel) => document.querySelector(sel).close(), selector);
+  await page.waitForFunction((sel) => !document.querySelector(sel)?.open, selector, { timeout: 3000 });
+}
+
 async function ensureNavDevicesVisible(page) {
   const nav = page.locator("#nav-devices");
   if (await nav.isVisible()) return;
@@ -687,13 +698,13 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
     assert.equal(await page.evaluate(() => document.getElementById("bm-edit-sheet")?.open), true, "390 swipe-down with unsaved note must not drop content");
     assert.equal(await page.locator("#bm-ed-note").inputValue(), "unsaved mobile note");
 
-    // Revert unsaved note back to initial value -> swipe-down MUST close cleanly!
+    // Put the note back: still counts as edited
     await page.locator("#bm-ed-note").fill(origNote);
     await page.waitForTimeout(100);
-    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("bm-edit-sheet"))), false,
-      "reverting #bm-ed-note back to initial snapshot clears dirty state");
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("bm-edit-sheet"))), true,
+      "putting #bm-ed-note back still counts as edited");
     await touchSwipe(page, cdp, { x: box.x + box.width / 2, fromY: box.y + 18, toY: box.y + 220, steps: 10, pause: 14 });
-    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"), { timeout: 3000 });
+    await staysAfterUndo(page, "#bm-edit-sheet");
 
     // Clean #bm-edit-sheet (unedited) closes on swipe-down immediately
     await openRealBookmarkEdit(page, true);
@@ -704,7 +715,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
   }
 
   // 3. R2 P1: Real-entry form sheets with JS-populated initial values (#launch, #wb-edit Add & Edit, #task-reminder):
-  //    untouched -> swipe closes; edited -> swipe springs back; reverted back to initial -> swipe closes!
+  //    untouched -> swipe closes; edited -> swipe springs back; put back -> still springs back
   {
     const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/");
 
@@ -724,7 +735,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
     await touchSwipe(page, cdp, { x: lbox1.x + lbox1.width / 2, fromY: lbox1.y + 18, toY: Math.min(836, lbox1.y + 220), steps: 10, pause: 14 });
     await page.waitForFunction(() => !document.getElementById("launch").open, { timeout: 3000 });
 
-    // Reopen #launch, edit #l-name -> swipe springs back and keeps input; revert -> swipe closes!
+    // Reopen #launch, edit #l-name -> swipe springs back and keeps input; put back -> still springs back
     await newBtn.tap();
     await page.locator("#launch[open]").waitFor({ state: "visible" });
     await page.waitForTimeout(160);
@@ -737,10 +748,10 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
     assert.equal(await page.evaluate(() => document.getElementById("launch").open), true, "#launch edited must stay open on swipe");
     assert.equal(await launchName.inputValue(), "draft-worker");
     await launchName.fill(origName);
-    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("launch"))), false,
-      "#launch reverted back to initial name must clear dirty state");
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("launch"))), true,
+      "putting the #launch name back still counts as edited");
     await touchSwipe(page, cdp, { x: lbox2.x + lbox2.width / 2, fromY: lbox2.y + 18, toY: Math.min(836, lbox2.y + 220), steps: 10, pause: 14 });
-    await page.waitForFunction(() => !document.getElementById("launch").open, { timeout: 3000 });
+    await staysAfterUndo(page, "#launch");
 
     // 3b. Real #wb-edit Add module AND Edit module on #/wb/_/modules & #/wb/_/settings (without ?clean so workbench is enabled)
     const wb = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/wb/_/modules");
@@ -753,7 +764,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
     await touchSwipe(wb.page, wb.cdp, { x: wbBox1.x + wbBox1.width / 2, fromY: wbBox1.y + 18, toY: Math.min(836, wbBox1.y + 220), steps: 10, pause: 14 });
     await wb.page.waitForFunction(() => !document.getElementById("wb-edit").open, { timeout: 3000 });
 
-    // Edit existing workbench module -> untouched closes; edited springs back; reverted closes!
+    // Edit existing workbench module -> untouched closes; edited springs back, also after putting it back
     await wb.page.evaluate(() => { location.hash = "#/wb/_/settings"; });
     const editModBtn = wb.page.locator("#v-wb [data-wb-edit] >> visible=true").first();
     await editModBtn.waitFor({ state: "visible" });
@@ -777,10 +788,10 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
     assert.equal(await wb.page.evaluate(() => document.getElementById("wb-edit").open), true, "#wb-edit edited must stay open on swipe");
     await wbTitle.fill(origWbTitle);
     await touchSwipe(wb.page, wb.cdp, { x: wbBox3.x + wbBox3.width / 2, fromY: wbBox3.y + 18, toY: Math.min(836, wbBox3.y + 220), steps: 10, pause: 14 });
-    await wb.page.waitForFunction(() => !document.getElementById("wb-edit").open, { timeout: 3000 });
+    await staysAfterUndo(wb.page, "#wb-edit");
 
     // 3c. #task-reminder with JS-populated #task-reminder-at.value (exact app-task-panel.js:616 pattern):
-    //     untouched closes; edited springs back; reverted back to JS-populated value closes!
+    //     untouched closes; edited springs back; also after putting the value back
     await page.evaluate(() => { location.hash = "#/collie"; });
     await page.locator("#v-duomu:not([hidden])").waitFor({ state: "visible" });
     await page.evaluate(() => {
@@ -809,7 +820,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
     assert.equal(await page.evaluate(() => document.getElementById("task-reminder").open), true, "#task-reminder edited must stay open on swipe");
     await page.locator("#task-reminder-at").fill("2026-12-31T10:30");
     await touchSwipe(page, cdp, { x: trBox2.x + trBox2.width / 2, fromY: trBox2.y + 18, toY: Math.min(836, trBox2.y + 220), steps: 10, pause: 14 });
-    await page.waitForFunction(() => !document.getElementById("task-reminder").open, { timeout: 3000 });
+    await staysAfterUndo(page, "#task-reminder");
   }
 });
 
@@ -1128,7 +1139,7 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
   assert.match(mobileSheetSrc, /get\s+hasUnsavedSheetEdits\s*\(\)/, "web/app-mobile-sheet.js must yield hasUnsavedSheetEdits on shared");
 
 
-  // 1. R3 P1-A: #bm-edit-sheet real .tap() on tag chip -> springs back; tap same chip again -> closes!
+  // 1. R3 P1-A: #bm-edit-sheet real .tap() on tag chip -> springs back, also after tapping it again
   {
     const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/collie");
     await page.locator("#task-btn").tap();
@@ -1155,14 +1166,14 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
     assert.equal(await page.locator("#bm-ed-tags").inputValue(), changedTags,
       "R3 P1: #bm-edit-sheet must preserve tag chip edit after spring-back");
 
-    // Tap the same tag chip again to revert -> swipe-down MUST close cleanly!
+    // Tap the same tag chip again: still counts as edited
     await page.locator(`#bm-edit-sheet [data-pick-tag="${pickedTag}"]`).tap();
     assert.equal(await page.locator("#bm-ed-tags").inputValue(), origTags, "tapping tag chip again reverts #bm-ed-tags");
     await swipeDialogDown(page, cdp, "#bm-edit-sheet[open]");
-    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"), { timeout: 3000 });
+    await staysAfterUndo(page, "#bm-edit-sheet");
   }
 
-  // 2. R3 P1-B: #launch real .tap() on directory item -> springs back; tap #dir-up back to initial -> closes!
+  // 2. R3 P1-B: #launch real .tap() on directory item -> springs back, also after #dir-up
   {
     const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/");
     await page.locator("#new-btn").tap();
@@ -1184,11 +1195,11 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
     assert.equal(await page.locator("#l-cwd").inputValue(), changedCwd,
       "R3 P1: #launch must preserve directory selection after spring-back");
 
-    // Tap #dir-up to return to original cwd -> swipe-down MUST close cleanly!
+    // Tap #dir-up to return to original cwd: still counts as edited
     await page.locator("#dir-up").tap();
     assert.equal(await page.locator("#l-cwd").inputValue(), origCwd, "#dir-up reverts #l-cwd back to initial");
     await swipeDialogDown(page, cdp, "#launch[open]");
-    await page.waitForFunction(() => !document.getElementById("launch").open, { timeout: 3000 });
+    await staysAfterUndo(page, "#launch");
   }
 
   // 3. R3 P1-C: Prompt button editor (dialog.pb-editor-sheet, non-submit save button + innerHTML re-render)
@@ -1203,7 +1214,7 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
     await swipeDialogDown(page, cdp, "dialog.pb-editor-sheet[open]");
     await page.waitForFunction(() => !document.querySelector("dialog.pb-editor-sheet[open]"), { timeout: 3000 });
 
-    // 3b. Typed text in #pb-ed-label -> springs back; reverted -> closes!
+    // 3b. Typed text in #pb-ed-label -> springs back, also after putting it back
     await editBtn.tap();
     await page.locator("dialog.pb-editor-sheet[open]").waitFor({ state: "visible" });
     await page.waitForTimeout(160);
@@ -1218,9 +1229,9 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
 
     await labelInput.fill(origLabel);
     await swipeDialogDown(page, cdp, "dialog.pb-editor-sheet[open]");
-    await page.waitForFunction(() => !document.querySelector("dialog.pb-editor-sheet[open]"), { timeout: 3000 });
+    await staysAfterUndo(page, "dialog.pb-editor-sheet");
 
-    // 3c. Tapping a different mode button (re-renders editorDlg.innerHTML!) -> springs back; tapping original mode -> closes!
+    // 3c. Tapping a different mode button (re-renders editorDlg.innerHTML!) -> springs back, also in the original mode
     await editBtn.tap();
     await page.locator("dialog.pb-editor-sheet[open]").waitFor({ state: "visible" });
     await page.waitForTimeout(160);
@@ -1233,12 +1244,12 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
       "R3 P1: pb-editor-sheet after mode toggle (full innerHTML re-render) must spring back");
     await page.locator(`dialog.pb-editor-sheet [data-pb-ed-mode="${origMode}"]`).tap();
     await swipeDialogDown(page, cdp, "dialog.pb-editor-sheet[open]");
-    await page.waitForFunction(() => !document.querySelector("dialog.pb-editor-sheet[open]"), { timeout: 3000 });
+    await staysAfterUndo(page, "dialog.pb-editor-sheet");
   }
 
   // 4. R3 P1-D: #wb-edit segmented button toggle, #prompt-library list->editor, #scope-sheet, #github-settings & uncertain fallback
   {
-    // 4a. #wb-edit [data-seg="share"] toggle -> springs back; revert -> closes
+    // 4a. #wb-edit [data-seg="share"] toggle -> springs back, also after undoing
     const wb = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/wb/_/modules");
     await wb.page.locator("#wb-acts [data-wb-add-module]").first().tap();
     await wb.page.locator("#wb-edit[open]").waitFor({ state: "visible" });
@@ -1250,9 +1261,9 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
       "#wb-edit after tapping share segmented button must spring back");
     await wb.page.locator('#wb-edit [data-seg="share"] button[data-v="off"]').tap();
     await swipeDialogDown(wb.page, wb.cdp, "#wb-edit[open]");
-    await wb.page.waitForFunction(() => !document.getElementById("wb-edit").open, { timeout: 3000 });
+    await staysAfterUndo(wb.page, "#wb-edit");
 
-    // 4b. #prompt-library (list -> editor): untouched closes, typed springs back, cleared closes
+    // 4b. #prompt-library (list -> editor): untouched closes, typed springs back, also after clearing
     const pl = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/collie");
     await pl.page.locator("#super-composer .attach").tap();
     const promptMenuBtn = pl.page.locator("[data-act='prompts'], button").filter({ hasText: /常用提示词|Prompt/ }).first();
@@ -1267,7 +1278,7 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
     await swipeDialogDown(pl.page, pl.cdp, "#prompt-library[open]");
     await pl.page.waitForFunction(() => !document.getElementById("prompt-library").open, { timeout: 3000 });
 
-    // Reopen, enter editor, type -> springs back; clear -> closes
+    // Reopen, enter editor, type -> springs back, also after clearing
     await pl.page.locator("#super-composer .attach").tap();
     await promptMenuBtn.tap();
     await pl.page.locator("#prompt-library[open]").waitFor({ state: "visible" });
@@ -1280,9 +1291,9 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
       "#prompt-library editor with typed text must spring back");
     await pl.page.locator("#prompt-text").fill("");
     await swipeDialogDown(pl.page, pl.cdp, "#prompt-library[open]");
-    await pl.page.waitForFunction(() => !document.getElementById("prompt-library").open, { timeout: 3000 });
+    await staysAfterUndo(pl.page, "#prompt-library");
 
-    // 4c. #scope-sheet: untouched closes; edited instructions springs back; reverted closes
+    // 4c. #scope-sheet: untouched closes; edited instructions spring back, also after undoing
     await pl.page.locator('[data-menu="duomu-menu"]').tap();
     const scopeMenuBtn = pl.page.locator("#duomu-menu [data-act='scopes'], #duomu-menu button").filter({ hasText: /项目与话题|项目配置|Scopes|Project/ }).first();
     await scopeMenuBtn.waitFor({ state: "visible" });
@@ -1305,9 +1316,9 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
       "#scope-sheet with edited instructions must spring back");
     await pl.page.locator('#scope-sheet textarea[name="instructions"]').fill(origInst);
     await swipeDialogDown(pl.page, pl.cdp, "#scope-sheet[open]");
-    await pl.page.waitForFunction(() => !document.getElementById("scope-sheet").open, { timeout: 3000 });
+    await staysAfterUndo(pl.page, "#scope-sheet");
 
-    // 4d. #github-settings: repo chip add/remove springs back; revert closes
+    // 4d. #github-settings: repo chip add/remove springs back
     const gh = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/auto/inbox");
     const ghTab = gh.page.locator('button[data-inbox-channel="github"]').first();
     await ghTab.waitFor({ state: "visible" });
@@ -1333,7 +1344,7 @@ test("R3 P1+P2: button-mutated edits, non-submit save buttons, draft-keeping she
       "#github-settings after adding repo chip must spring back");
     await gh.page.locator('#github-settings [data-gh-repositories] button[data-remove]').last().tap();
     await swipeDialogDown(gh.page, gh.cdp, "#github-settings[open]");
-    await gh.page.waitForFunction(() => !document.getElementById("github-settings").open, { timeout: 3000 });
+    await staysAfterUndo(gh.page, "#github-settings");
 
     // 4e. Uncertain save-button fallback: future custom dialog with plain non-primary type="button" + textarea
     //     untouched closes; typed text springs back (never silently drops text!)
@@ -1428,7 +1439,7 @@ test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real dr
   //    - untouched closes
   //    - typed -> blur -> real parent redraw replacing <dialog> -> swipe springs back & keeps text
   //    - switch login method (replaces <dialog> & hides signup_name) -> swipe springs back
-  //    - switch back to create -> still keeps text & springs back -> clear to "" -> closes
+  //    - switch back to create -> still keeps text & springs back -> cleared -> still springs back, cancel closes
   //    - untouched switch method & switch back -> closes
   {
     const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/auto/hooks/ext/lark-bot");
@@ -1485,7 +1496,7 @@ test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real dr
     assert.equal(await page.evaluate(() => Boolean(document.querySelector("dialog.lark-bot-wizard[open]"))), true,
       "R4 P1-1: lark-bot-wizard after typing + switching login method must spring back on swipe-down");
 
-    // 1d. Switch back to create -> signup_name still MyLarkBot -> springs back; clear back to "" -> closes cleanly!
+    // 1d. Switch back to create -> signup_name still MyLarkBot -> springs back; cleared -> still springs back
     await page.locator('dialog.lark-bot-wizard [data-bot-method="create"]').tap();
     await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').waitFor({ state: "visible" });
     assert.equal(await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').inputValue(), "MyLarkBot");
@@ -1497,7 +1508,7 @@ test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real dr
     await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').fill("");
     await page.locator('dialog.lark-bot-wizard input[name="signup_name"]').evaluate((el) => el.blur());
     await swipeDialogDown(page, cdp, "dialog.lark-bot-wizard[open]");
-    await page.waitForFunction(() => !document.querySelector("dialog.lark-bot-wizard[open]"), null, { timeout: 3000 });
+    await staysAfterUndo(page, "dialog.lark-bot-wizard", "[data-ext-login-cancel]");
 
     // 1e. Untouched switch method -> switch back -> closes cleanly!
     await addBotBtn.tap();
@@ -1524,7 +1535,7 @@ test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real dr
     await swipeDialogDown(page, cdp, "#ask[open]");
     await page.waitForFunction(() => !document.getElementById("ask").open, null, { timeout: 3000 });
 
-    // Edited #ask prompt springs back & keeps text; cleared closes!
+    // Edited #ask prompt springs back & keeps text, also after clearing
     await newGroupBtn.tap();
     await page.locator("#ask[open]").waitFor({ state: "visible" });
     await page.locator("#ask-input").fill("待办看板分组");
@@ -1536,7 +1547,7 @@ test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real dr
 
     await page.locator("#ask-input").fill("");
     await swipeDialogDown(page, cdp, "#ask[open]");
-    await page.waitForFunction(() => !document.getElementById("ask").open, null, { timeout: 3000 });
+    await staysAfterUndo(page, "#ask");
     await page.waitForTimeout(120);
 
     // Confirm-only #ask (#ask-field hidden) still swipes closed cleanly
@@ -1649,7 +1660,7 @@ test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real dr
   }
 
   // 4. Universal gate: EVERY input-bearing <dialog class="sheet"> outside sheetKeepsEdits must stay open on swipe
-  //    after typing + parent DOM redraw replacing the <dialog> node, and close cleanly once reverted!
+  //    after typing + parent DOM redraw replacing the <dialog> node, also after putting the value back
   {
     const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?clean#/collie");
     // Ensure #ask prompt field is unhidden so #ask is included in the universal input-bearing sweep!
@@ -1714,10 +1725,10 @@ test("R4 P1: dialog redraw replacement, #ask with input, sheetKeepsEdits real dr
       assert.equal(afterSwipe.open, true, `universal redraw sweep: #${id} must spring back after edit + DOM replacement`);
       assert.equal(afterSwipe.val, sentinel, `universal redraw sweep: #${id} must keep typed value after spring-back`);
 
-      // Revert value -> swipe down MUST close cleanly!
+      // Putting the value back still counts as edited
       await page.locator(`#${id} [data-r4-sweep-target="1"]`).fill(origVal);
       await swipeDialogDown(page, cdp, `#${id}[open]`);
-      await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 });
+      await staysAfterUndo(page, `#${id}`);
 
       // Restore original DOM node
       await page.evaluate((dlgId) => {
@@ -1769,7 +1780,8 @@ test("Edits survive hidden steps, a cancelled confirmation and a picked avatar",
     await page.locator("#router-picker-go").tap();
     assert.equal(await page.locator(note).inputValue(), "keep this");
     await page.locator(note).fill("");
-    await swipeCloses(page, cdp, "#router-picker");
+    await swipeDialogDown(page, cdp, "#router-picker[open]");
+    await staysAfterUndo(page, "#router-picker");
   }
   // The sheet closes for the interrupt question and comes back when it is cancelled.
   {
@@ -1777,7 +1789,7 @@ test("Edits survive hidden steps, a cancelled confirmation and a picked avatar",
     await toPreview(page, "w2:p1@macbook");
     for (const text of ["", "keep this too"]) {
       if (!await isOpen(page, "#router-picker")) await toPreview(page, "w2:p1@macbook");
-      await page.locator(note).fill(text);
+      if (text) await page.locator(note).fill(text);
       await page.locator("#router-picker-go").tap();
       await page.locator("#ask[open]").waitFor();
       await page.locator("[data-ask-cancel]").tap();
@@ -1803,7 +1815,8 @@ test("Edits survive hidden steps, a cancelled confirmation and a picked avatar",
     await page.locator(`${wizard} [data-signup-avatar-clear]`).waitFor({ state: "visible" });
     await swipeKeeps(page, cdp, wizard, "a picked avatar must survive");
     await page.locator(`${wizard} [data-signup-avatar-clear]`).tap();
-    await swipeCloses(page, cdp, wizard);
+    await swipeDialogDown(page, cdp, `${wizard}[open]`);
+    await staysAfterUndo(page, wizard, "[data-ext-login-cancel]");
   }
   // Text behind another session type; then a dialog whose switch applies at once.
   {

@@ -1068,8 +1068,10 @@
         }
         if (btn.hasAttribute("data-pb-desc-edit") && describedItem) {
           const picked = describedItem;
+          const carryEdits = globalThis.duomuSheetGuard?.holdSheetEdits(describeDlg);
           describeDlg.close();
           openEditor(picked);
+          carryEdits?.(editorDlg);
           return;
         }
         if (btn.hasAttribute("data-pb-desc-apply") && describedItem) {

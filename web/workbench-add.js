@@ -78,7 +78,12 @@
       if (!button) return;
       const tab = button.dataset.wbAddSource;
       if (tab && !saving) {
-        if (tab === "web") { dialog.close(); editWeb(group.value, true); }
+        if (tab === "web") {
+          const carryEdits = globalThis.duomuSheetGuard?.holdSheetEdits(dialog);
+          dialog.close();
+          editWeb(group.value, true);
+          carryEdits?.($("#wb-edit"));
+        }
         else { source = tab; render(); }
       }
       else if (button.dataset.wbPin || button.dataset.wbPinLink) void pin(button);
