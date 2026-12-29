@@ -49,12 +49,14 @@
   overflow: hidden;
   scrollbar-gutter: auto;
 }
-.wb-messages-page .inbox-split { grid-template-columns: min(372px, 47%) minmax(0, 1fr); }
 .wb-messages-page .inbox-item { content-visibility: auto; contain-intrinsic-size: auto 68px; }
 .wb-messages-more { list-style: none; padding: 10px 14px; text-align: center; }
 .wb-conv-recent span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-conv-recent b { flex: none; }
 
+@media (min-width: 960.02px) {
+  .wb-messages-page .inbox-split { grid-template-columns: min(372px, 47%) minmax(0, 1fr); }
+}
 @media (min-width: 600px) and (max-width: 960px) {
   .wb-messages-page { --message-gutter: 20px; }
 }
@@ -62,6 +64,7 @@
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .wb-messages-page { --message-gutter: 12px; }
   #v-wb.wb-messages-open .wb-head { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; }
+  #v-wb.wb-messages-open:not(.inbox-detail-open) .wb-head { min-height: 48px; align-items: center; }
   #v-wb.wb-messages-open .wb-path { grid-column: 2; justify-content: center; }
   #v-wb.wb-messages-open #wb-name { padding-inline-start: 0; font-size: var(--fs-lead); }
   #v-wb.wb-messages-open.inbox-detail-open { grid-template: "main" minmax(0, 1fr) / minmax(0, 1fr); }

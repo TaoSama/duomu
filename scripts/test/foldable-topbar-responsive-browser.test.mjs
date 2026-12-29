@@ -405,6 +405,9 @@ test("foldable grip distinguishes scrolling, dragging and interrupted touches", 
       return el.contains(document.elementFromPoint(r.right - 2, r.top + r.height / 2));
     }), "the entire More button remains tappable");
   };
+  assert.equal(await page.locator(".side").evaluate(el => el.offsetWidth), 0, "foldable starts with sidebar hidden");
+  await page.locator("#v-duomu .sidebar-toggle").tap();
+  await page.locator(".side").waitFor({ state: "visible" });
   await check(268, null);
   for (const [x, selector] of [[266, ".side-scroll"], [272, "#v-duomu .viewer"]]) {
     const pane = page.locator(selector);

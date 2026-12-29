@@ -9,6 +9,7 @@ import vm from "node:vm";
 
 const app = readAppSource();
 const unreadSource = readFileSync(new URL("../../web/chat-unread.js", import.meta.url), "utf8");
+const scrollSource = readFileSync(new URL("../../web/app-main-chat-scroll.js", import.meta.url), "utf8");
 
 function section(first, last) {
   const start = app.indexOf(first);
@@ -251,4 +252,254 @@ test("sending while off-bottom with unread holds the waterline instead of cleari
   assert.equal(superRead.unread, 4);
   assert.equal(superRead.stage(), "unread-return");
   assert.equal(mine.receipt.state, "queued");
+});
+
+function createScrollHarness() {
+  let now = 1000;
+  const winListeners = new Map();
+  const scListeners = new Map();
+  const timers = new Map();
+  let timerSeq = 0;
+  const rafQueue = [];
+  let rafSeq = 0;
+  const msgs = new Map();
+
+  const sc = {
+    scrollTop: 1600,
+    scrollHeight: 2400,
+    clientHeight: 800,
+    addEventListener(type, fn) {
+      if (!scListeners.has(type)) scListeners.set(type, new Set());
+      scListeners.get(type).add(fn);
+    },
+    dispatch(type, ev = {}) {
+      scListeners.get(type)?.forEach((fn) => fn(ev));
+    },
+    getBoundingClientRect: () => ({ top: 60, bottom: 60 + sc.clientHeight }),
+    scrollTo() {},
+  };
+  const thread = {
+    parentElement: sc,
+    querySelector(sel) {
+      const m = /data-id="([^"]+)"/.exec(sel);
+      return m ? msgs.get(m[1]) || null : null;
+    },
+    querySelectorAll: () => [...msgs.values()],
+  };
+  const shared = {
+    view: "collie",
+    AT_BOTTOM_PX: 36,
+    readingHistory: false,
+    superRead: { unread: 0 },
+    chatSelectionActive: () => false,
+    markProgrammaticScroll() {},
+    $: (sel) => (sel === "#super-thread" ? thread : null),
+    $$: () => [],
+  };
+  let exportsObj;
+  const ctx = vm.createContext({
+    shared,
+    duomuApp: {
+      register(fn) {
+        const g = fn(shared);
+        exportsObj = g.next().value;
+        g.next();
+      },
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    requestAnimationFrame(fn) {
+      rafQueue.push(fn);
+      return ++rafSeq;
+    },
+    cancelAnimationFrame() {},
+    setTimeout(fn, delay = 0) {
+      const id = ++timerSeq;
+      timers.set(id, { fn, fireAt: now + delay });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    performance: { now: () => now },
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+    CSS: { escape: (s) => String(s) },
+    matchMedia: () => ({ matches: false }),
+    console,
+  });
+  vm.runInContext(scrollSource, ctx);
+
+  return {
+    ctrl: exportsObj.mainChatScroll,
+    sc,
+    msgs,
+    advance(ms) {
+      now += ms;
+      for (const [id, entry] of [...timers]) {
+        if (entry.fireAt <= now) {
+          timers.delete(id);
+          entry.fn();
+        }
+      }
+    },
+    dispatchResize() { winListeners.get("resize")?.forEach((fn) => fn()); },
+    flushRAF() {
+      for (let i = 0; i < 4 && rafQueue.length; i++) {
+        const q = rafQueue.splice(0);
+        for (const fn of q) fn();
+      }
+    },
+    flushIdle() {
+      for (const [id, entry] of [...timers]) {
+        timers.delete(id);
+        entry.fn();
+      }
+    },
+    addMsg(id, top, height = 80) {
+      const state = { top, height };
+      const el = {
+        dataset: { id },
+        isConnected: true,
+        getBoundingClientRect: () => ({ top: state.top, bottom: state.top + state.height, height: state.height }),
+        setTop(nextTop) { state.top = nextTop; },
+      };
+      msgs.set(id, el);
+      return el;
+    },
+  };
+}
+
+test("unfolding and folding while at bottom keeps following bottom, while user input during settle resumes normal tracking", () => {
+  const h = createScrollHarness();
+  const frames = [];
+  h.ctrl.start();
+  h.ctrl.addFrameListener((programmatic) => frames.push(programmatic));
+  h.ctrl.handleRender({ followBottom: true });
+  assert.equal(h.ctrl.mode, "following-bottom");
+  assert.equal(h.sc.scrollHeight - h.sc.scrollTop - h.sc.clientHeight, 0);
+
+  // Four fold/unfold transitions between 680x800 and 412x960 where the browser
+  // moves or clamps scrollTop by ~485–518px and dispatches a layout scroll.
+  const transitions = [
+    { clientHeight: 960, scrollHeight: 3045, browserTop: 1600 },
+    { clientHeight: 800, scrollHeight: 2400, browserTop: 1082 },
+    { clientHeight: 960, scrollHeight: 3045, browserTop: 1600 },
+    { clientHeight: 800, scrollHeight: 2400, browserTop: 1082 },
+  ];
+  for (const step of transitions) {
+    h.advance(500);
+    h.sc.clientHeight = step.clientHeight;
+    h.sc.scrollHeight = step.scrollHeight;
+    h.sc.scrollTop = step.browserTop;
+    h.dispatchResize();
+    h.advance(40);
+    h.sc.dispatch("scroll");
+    assert.equal(frames.at(-1), true, "layout scroll within resize settle window must be programmatic");
+    h.flushRAF();
+    h.flushIdle();
+    assert.equal(h.ctrl.mode, "following-bottom");
+    assert.equal(h.sc.scrollHeight - h.sc.scrollTop - h.sc.clientHeight, 0);
+  }
+
+  // Real user input inside the 450ms settle window immediately cancels the
+  // resize suppression so upward reading is not fought.
+  h.advance(500);
+  h.dispatchResize();
+  h.advance(50);
+  h.addMsg("e10", 120);
+  h.sc.dispatch("touchstart");
+  h.sc.scrollTop = 700;
+  h.sc.dispatch("scroll");
+  assert.equal(frames.at(-1), false, "user touch must immediately clear resize settle window");
+  h.flushIdle();
+  assert.equal(h.ctrl.mode, "reading-anchored");
+  assert.equal(h.sc.scrollTop, 700);
+});
+
+test("folding after scrolling up preserves the reading anchor instead of pulling back to bottom", () => {
+  const h = createScrollHarness();
+  const anchorMsg = h.addMsg("e12", 120);
+  h.ctrl.start();
+  h.ctrl.handleRender({ followBottom: true });
+  assert.equal(h.ctrl.mode, "following-bottom");
+
+  // Reader scrolls up 900px and settles on e12.
+  h.sc.dispatch("wheel");
+  h.sc.scrollTop = 700;
+  h.sc.dispatch("scroll");
+  h.flushIdle();
+  assert.equal(h.ctrl.mode, "reading-anchored");
+  assert.equal(h.sc.scrollTop, 700);
+
+  // Folding narrows the viewport and reflows content above e12 by +140px.
+  h.advance(500);
+  h.sc.clientHeight = 960;
+  h.sc.scrollHeight = 3100;
+  anchorMsg.setTop(260);
+  h.dispatchResize();
+  h.flushRAF();
+  h.flushIdle();
+
+  assert.equal(h.ctrl.mode, "reading-anchored");
+  assert.equal(h.sc.scrollTop, 840);
+  assert.equal(h.sc.scrollHeight - h.sc.scrollTop - h.sc.clientHeight, 1300);
+});
+
+test("resize during touch momentum scroll does not suppress momentum or pull reading position back on new content", () => {
+  const h = createScrollHarness();
+  const frames = [];
+  const e10 = h.addMsg("e10", -400);
+  const e11 = h.addMsg("e11", -150);
+  const e12 = h.addMsg("e12", 120);
+  h.ctrl.start();
+  h.ctrl.addFrameListener((programmatic) => frames.push(programmatic));
+  h.ctrl.handleRender({ followBottom: true });
+  assert.equal(h.ctrl.mode, "following-bottom");
+
+  // User flicks upward and releases finger while momentum is still running.
+  h.sc.dispatch("touchstart");
+  h.sc.dispatch("touchmove");
+  h.sc.scrollTop = 1200;
+  h.sc.dispatch("scroll");
+  h.sc.dispatch("pointerup");
+
+  // Viewport resizes (fold or keyboard open) mid-momentum before idle fires.
+  h.advance(50);
+  h.sc.clientHeight = 520;
+  h.dispatchResize();
+
+  // Momentum continues within the 450ms post-resize window: scroll events must
+  // still count as user scrolling so the idle settle waits for the real stop.
+  h.advance(80);
+  h.sc.scrollTop = 900;
+  e11.setTop(110);
+  e12.setTop(410);
+  h.sc.dispatch("scroll");
+  assert.equal(frames.at(-1), false, "momentum scroll after mid-gesture resize must stay non-programmatic");
+
+  h.advance(80);
+  h.sc.scrollTop = 700;
+  e10.setTop(100);
+  e11.setTop(310);
+  e12.setTop(610);
+  h.sc.dispatch("scroll");
+  assert.equal(frames.at(-1), false, "continuing momentum scroll must keep refreshing idle settle");
+
+  // Momentum stops and idle fires after 200ms of rest, settling on e10 at 700.
+  h.advance(240);
+  assert.equal(h.ctrl.mode, "reading-anchored");
+  assert.equal(h.sc.scrollTop, 700);
+
+  // A new message appends at the bottom: reading position stays at 700.
+  h.sc.scrollHeight += 220;
+  h.ctrl.handleRender({ followBottom: false });
+  h.flushRAF();
+  assert.equal(h.ctrl.mode, "reading-anchored");
+  assert.equal(h.sc.scrollTop, 700);
 });

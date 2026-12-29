@@ -60,6 +60,7 @@ type WarmStandby struct {
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
 	URL               string         `json:"url"`
+	Version           string         `json:"version,omitempty"`
 	PeerToken         string         `json:"peer_token,omitempty"`
 	Reachable         bool           `json:"reachable"`
 	Synced            bool           `json:"synced"`

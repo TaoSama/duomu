@@ -33,8 +33,35 @@
   const unreadCount = (inbox) => Array.isArray(inbox?.convs)
     ? inbox.convs.filter((conv) => !conv.hidden && !conv.muted && conv.unread > 0).length
     : undefined;
-  const readableView = (m) => m.kind === "extension" && !m.sensitive && m.ext_view?.state === "ready" &&
-    m.ext_view.capabilities?.includes("render");
+  const canRender = (view) => !!view?.capabilities?.includes("render");
+  const readableView = (m) => m.kind === "extension" && !m.sensitive && m.ext_view?.state === "ready" && canRender(m.ext_view);
+
+  // The modules /api/wb/home-summaries can answer for, as the hub picks them
+  // (workbench_home_summaries.go), sensitive ones included: module ID -> the
+  // sources that may carry it.
+  function summarySources(cfg) {
+    const modules = cfg?.modules || [];
+    const out = new Map(), taken = new Set();
+    const expect = (id, source) => out.set(id, [...(out.get(id) || []), source]);
+    const renderable = (cfg?.extensions || []).filter(canRender);
+    for (const m of modules) {
+      if (m.kind !== "web") continue;
+      const same = renderable.filter((view) => view.name?.toLowerCase() === m.title?.toLowerCase());
+      if (same.length === 1 && !taken.has(same[0].key)) {
+        taken.add(same[0].key);
+        if (same[0].state === "ready") expect(m.id, "extension");
+      }
+      if (m.feed && (m.share === "read" || m.share === "keep")) expect(m.id, "feed");
+    }
+    for (const m of modules) {
+      if (m.kind === "extension" && !taken.has(m.extension) && m.ext_view?.state === "ready" &&
+        canRender(m.ext_view)) expect(m.id, "extension");
+    }
+    for (const m of modules) {
+      if (m.open_web_id && !out.has(m.id) && out.get(m.open_web_id)?.includes("extension")) expect(m.id, "extension");
+    }
+    return out;
+  }
 
   function mount({ api, snapshot, onChange, load, isToday = (showHome) => showHome }) {
     const { messagesPath } = window.duomuWorkbenchShell;
@@ -42,6 +69,10 @@
     const nativeViews = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
     let home = false, moduleSummaries = {}, workerProgress = {};
+    // How each first read went: "ready" or "error", nothing while it is under way.
+    // Today holds the line of a reading that has yet to arrive.
+    let loads = {};
+    const nativeLoads = new Map();
 
     const inboxUnread = (inbox) => unreadCount(inbox) ?? inbox?.unread ?? loadedUnread;
 
@@ -73,27 +104,39 @@
       const groupIDs = new Set(groups.map((group) => group.id));
       const metrics = Object.create(null), moduleMetrics = Object.create(null);
       const shortcuts = new Map();
+      const readings = Object.create(null); // metrics, plus a line for each one still missing
+      const waiting = (module) => {
+        const missing = (label, state) => state === "ready" ? [] : [{ label, wait: state || "loading" }];
+        if (module.kind === "link" && module.url === "auto:inbox") return missing(tx("wb.readoutUnread", "未读会话"), loads.inbox);
+        if (module.kind === "link" && module.url === "auto:timers") return missing(tx("wb.readoutTimers", "今日定时"), loads.timers);
+        if (!readableView(module)) return [];
+        return missing(globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, nativeLoads.get(module.id));
+      };
 
       let inboxPlaced = false;
       for (const module of cfg?.modules || []) {
         const group = groupIDs.has(module.group) ? module.group : groups[0]?.id;
         const known = module.kind === "link" && Object.hasOwn(builtin, module.url) && builtin[module.url];
         const readouts = known ? [known] : readableView(module) ? native.get(module.id) || [] : [];
-        if (!readouts.length) continue;
-        moduleMetrics[module.id] = readouts.find((row) => row.tone === "warn" || row.tone === "bad") ||
-          readouts.find((row) => row.kind === "metric") || readouts[0];
+        const lines = readouts.length ? readouts : waiting(module);
+        if (!lines.length) continue;
+        if (readouts.length) {
+          moduleMetrics[module.id] = readouts.find((row) => row.tone === "warn" || row.tone === "bad") ||
+            readouts.find((row) => row.kind === "metric") || readouts[0];
+        }
         if (!group) continue;
-        if (module.url === "auto:inbox" && known) {
+        if (module.url === "auto:inbox" && module.kind === "link") {
           if (inboxPlaced) continue;
           inboxPlaced = true;
         }
-        if (known) {
+        if (module.kind === "link") {
           if (!shortcuts.has(group)) shortcuts.set(group, new Set());
           const seen = shortcuts.get(group);
           if (seen.has(module.url)) continue;
           seen.add(module.url);
         }
-        (metrics[group] ||= []).push(...readouts);
+        if (readouts.length) (metrics[group] ||= []).push(...readouts);
+        (readings[group] ||= []).push(...lines);
       }
 
       const summaries = { ...moduleSummaries.feed, ...moduleSummaries.extension };
@@ -102,10 +145,16 @@
           summaries[m.id] = moduleSummaries.extension[m.open_web_id];
         }
       }
+      const summaryWaits = Object.create(null);
+      for (const [id, sources] of summarySources(cfg)) {
+        if (summaries[id]?.text) continue;
+        const states = sources.map((source) => loads[source] || "loading");
+        summaryWaits[id] = states.find((state) => state === "loading") || states.find((state) => state === "error") || "none";
+      }
       const moduleViews = Object.create(null);
       for (const [id, view] of nativeViews.entries()) moduleViews[id] = view;
       return {
-        metrics, moduleMetrics, moduleSummaries: summaries, moduleViews, timers,
+        metrics, moduleMetrics, moduleSummaries: summaries, moduleViews, timers, readings, summaryWaits,
         collie: { pending, running: state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length,
           context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: "#/collie" },
         inbox: { unread },
@@ -118,9 +167,14 @@
         if (active !== request) return;
         if (name === "inbox") loadedUnread = unreadCount(data);
         else if (Array.isArray(data?.timers)) loadedTimers = data.timers;
+        loads[name] = "ready";
         onChange?.();
       } catch (err) {
-        if (active === request) console.warn("读取工作台读数失败", name, err);
+        if (active !== request) return;
+        console.warn("读取工作台读数失败", name, err);
+        if (loads[name]) return;
+        loads[name] = "error";
+        onChange?.();
       }
     }
 
@@ -132,10 +186,12 @@
         if (active === request) console.warn("读取工作台首页摘要失败", err);
       }
       if (active !== request) return;
+      const state = summaries ? "ready" : "error", settled = loads[source] === state;
+      loads[source] = state;
       summaries ??= {};
       const previous = moduleSummaries[source] || {};
       const entries = Object.entries(summaries);
-      if (entries.length === Object.keys(previous).length && entries.every(([id, summary]) =>
+      if (settled && entries.length === Object.keys(previous).length && entries.every(([id, summary]) =>
         previous[id]?.text === summary.text && !!previous[id]?.empty === !!summary.empty)) return;
       moduleSummaries[source] = summaries;
       onChange?.();
@@ -152,22 +208,28 @@
       }
     }
 
+    function keepNative(id, data) {
+      const ready = data?.state === "ready";
+      nativeLoads.set(id, ready ? "ready" : "error");
+      if (ready) {
+        native.set(id, nativeReadouts(data.view, id));
+        nativeViews.set(id, data.view);
+      } else {
+        native.delete(id);
+        nativeViews.delete(id);
+      }
+    }
+
     async function queue(pending, request) {
       while (active === request && pending.length) {
         const id = pending.shift();
         try {
           const data = await api("/api/wb/" + encodeURIComponent(id) + "/render", { signal: request.controller.signal });
           if (active === request) {
-            if (data?.state === "ready") {
-              native.set(id, nativeReadouts(data.view, id));
-              nativeViews.set(id, data.view);
-            } else {
-              native.delete(id);
-              nativeViews.delete(id);
-            }
+            keepNative(id, data);
           }
         } catch (err) {
-          if (active === request) { native.delete(id); nativeViews.delete(id); console.warn("读取模块读数失败", err); }
+          if (active === request) { keepNative(id); console.warn("读取模块读数失败", err); }
         }
       }
     }
@@ -177,7 +239,7 @@
       config = cfg;
       home = showHomeSummaries;
       const today = isToday(home);
-      if (!home) moduleSummaries = {};
+      if (!home) { moduleSummaries = {}; delete loads.extension; delete loads.feed; }
       if (!today) workerProgress = {};
       if (poll == null) poll = setInterval(() => { if (!document.hidden) open(config, home); }, FRESH_MS);
       const ids = [...new Set((cfg.modules || []).filter(readableView).map((module) => module.id))];
@@ -186,6 +248,7 @@
       if (!opts.force && active?.key === key && now - active.started < FRESH_MS) return Promise.resolve();
       active?.controller.abort();
       for (const id of native.keys()) if (!ids.includes(id)) { native.delete(id); nativeViews.delete(id); }
+      for (const id of nativeLoads.keys()) if (!ids.includes(id)) nativeLoads.delete(id);
       const request = active = { key, started: now, controller: new AbortController() };
       const tasks = [];
       if (load) {
@@ -205,6 +268,14 @@
       return Promise.allSettled(tasks);
     }
 
+    // Stops the requests but keeps the numbers a parked page shows.
+    function pause() {
+      clearInterval(poll);
+      poll = undefined;
+      active?.controller.abort();
+      active = null;
+    }
+
     function close() {
       clearInterval(poll);
       poll = config = undefined;
@@ -212,6 +283,8 @@
       active = null;
       native.clear();
       nativeViews.clear();
+      nativeLoads.clear();
+      loads = {};
       loadedUnread = loadedTimers = undefined;
       moduleSummaries = {};
       workerProgress = {};
@@ -233,20 +306,14 @@
       try {
         const data = await api("/api/wb/" + encodeURIComponent(id) + "/render", { signal: req.controller.signal });
         if (active !== req) return;
-        if (data?.state === "ready") {
-          native.set(id, nativeReadouts(data.view, id));
-          nativeViews.set(id, data.view);
-        } else {
-          native.delete(id);
-          nativeViews.delete(id);
-        }
+        keepNative(id, data);
         onChange?.();
       } catch (err) {
         if (active === req) console.warn("刷新模块读数失败", id, err);
       }
     }
 
-    return { open, close, project, inboxUnread, refreshTimers, refreshAll, refreshModule, workerProgress: () => workerProgress };
+    return { open, pause, close, project, inboxUnread, refreshTimers, refreshAll, refreshModule, workerProgress: () => workerProgress };
   }
 
   window.duomuWorkbenchReadouts = { mount };

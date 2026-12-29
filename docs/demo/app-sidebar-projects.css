@@ -22,6 +22,12 @@
 @media (max-width: 599.98px), (pointer: coarse) {
   .side-search-row > .icon-btn { width: 44px; height: 44px; }
 }
+@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  .side-head-actions { gap: 4px; }
+  .side-search-row { gap: 4px; }
+  .side-search-row > .icon-btn { position: relative; width: 32px; height: 32px; }
+  .side-search-row > .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
+}
 .side-batch-read .unread-dot {
   position: absolute;
   top: 3px;
@@ -121,6 +127,18 @@
   .group.proj > summary .proj-machine { flex: 0 4 auto; min-width: 36px; }
   .group.has-projects > .group.proj > summary .gname { flex: 0 1 auto; min-width: 42px; }
   .group.has-projects > .group.proj > summary .proj-machine { min-width: 46px; }
+}
+@media (min-width: 1101px) and (pointer: fine) {
+  .group.proj > summary .gname { flex: 0 0 auto; max-width: max(34%, calc(100% - 144px)); }
+  .group.proj > summary .proj-machine {
+    flex: 0 4 auto; min-width: clamp(16px, calc(100% - 166px), 50px);
+    padding: 0 4px; gap: 3px; margin-left: 4px;
+  }
+  .group.proj > summary .proj-agents { padding: 0 4px 0 2px; gap: 2px; margin-left: 4px; }
+  .group.proj > summary .proj-agents .pa-mark:not(:first-child) { margin-left: -6px; }
+  .group.proj > summary .proj-lock-ico { margin-left: 3px; }
+  .group.proj > summary .proj-acts { gap: 0; }
+  .group.has-projects > .group.proj > summary .proj-machine { min-width: clamp(16px, calc(100% - 150px), 46px); }
 }
 @media (max-width: 1100px) and (min-width: 600px) {
   .group.proj > summary .gname { flex: 0 0 auto; min-width: 0; max-width: 52%; }
@@ -359,6 +377,15 @@
   .derived-group > summary { min-height: 44px; }
 }
 
+@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  .group.proj > summary { min-height: 44px; padding-block: 0; }
+  .proj-acts { gap: 2px; --pa-slot: 32px; --pa-btn: 32px; }
+  .proj-act-btn { position: relative; width: 32px; height: 32px; border-radius: calc(8px * var(--round)); }
+  .proj-act-btn::after { content: ""; position: absolute; inset: -6px 0; }
+  .side-search-clear { position: relative; width: 28px; height: 28px; }
+  .side-search-clear::after { content: ""; position: absolute; inset: -8px -4px; }
+}
+
 @media (max-width: 440px) {
   .group.proj > summary .gname { flex: 0 1 auto; max-width: none; }
   .group.proj > summary .proj-machine { max-width: 96px; }
@@ -385,8 +412,11 @@
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .proj-act-btn[data-proj-add] { display: none; }
 }
-@media (max-width: 599.98px) {
+/* With the phone tab bar the full-text button sits in the header, leaving two here. */
+@media (max-width: 599.98px), (max-width: 1000px) and (max-height: 500px) and (pointer: coarse) {
   .side-search-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+}
+@media (max-width: 599.98px) {
   body:not(.mob-drawer-open) .side-filter-row { padding-inline: var(--row-px); }
   .side-head { padding-inline: 10px 6px; }
   .side-head-actions { position: relative; }
@@ -397,12 +427,12 @@
 @media (min-width: 600px) and (max-width: 760px) and (pointer: fine) {
   .side-search-clear { width: var(--input-h); height: var(--input-h); }
 }
-/* The open phone drawer uses the compact desktop strips from app-layout.css.
-   Keep wrapped filters in the standalone list and unfolded sidebar. */
-@media (max-width: 599.98px), (pointer: coarse) {
+/* Touch screens slide the horizontal strips from app-layout.css. Wrap the
+   filters only in a narrow window with a mouse. */
+@media (max-width: 599.98px) and (pointer: fine) {
   :where(body:not(.mob-drawer-open)) .side-filter-row { --filter-hit: 44px; }
 }
-@media (max-width: 760px), (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+@media (max-width: 760px) and (pointer: fine) {
   :where(body:not(.mob-drawer-open)) .side-filter-row { display: grid; padding-inline: 4px; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   :where(body:not(.mob-drawer-open)) .side-filter-row button { padding-inline: 4px; gap: 4px; }
   :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips) {

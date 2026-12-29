@@ -667,6 +667,7 @@ duomuApp.register(function* (shared) {
     let pDot = isSwitching ? (st.failover?.action === "failback" ? "working" : "offline") : "online";
     if (!isSwitching && !isStandby) {
       if (pRollout?.status === "failed") pDot = "bad";
+      else if (pRollout?.status === "done") pDot = "online";
       else pDot = shared.connDotClass ? shared.connDotClass(pConnState, "online") : "online";
     }
     const pRole = !showStandbySec ? t("ha.singleMode") : isStandby ? t("ha.roleRecovered") : t("ha.rolePrimary");
@@ -678,6 +679,9 @@ duomuApp.register(function* (shared) {
           ? shared.renderConnRightHTML("", pConnState, pMs, true)
           : esc(`${pMs}ms`);
     const pRightCls = isSwitching ? (st.failover?.action === "failback" ? "info" : "") : "";
+    const pErrHTML = !isSwitching && !isStandby && typeof shared.renderConnSubErrorHTML === "function"
+      ? shared.renderConnSubErrorHTML("", true)
+      : "";
 
     const primarySec = `
       <div class="ha-pop-sec" id="ha-pop-sec-primary">
@@ -691,6 +695,7 @@ duomuApp.register(function* (shared) {
             <div class="ha-pop-hub-text">
               <div class="ha-pop-hub-title"><b>${esc(pName)}</b><span class="tag">${esc(pRole)}</span></div>
               <small class="mono">${esc(pHost)}</small>
+              ${pErrHTML}
             </div>
           </div>
           <span class="ha-pop-hub-r${pRightCls ? " " + pRightCls : ""}">${pRightHTML}</span>
@@ -704,7 +709,11 @@ duomuApp.register(function* (shared) {
       const graceMeta = warm ? (graceMin === 0 ? t("ha.graceManual") : t("ha.graceShortAuto", { min: graceMin })) : "";
       let warmRow = "";
       if (warm) {
-        const wDot = isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online";
+        const wRi = shared.isFleetRolloutActive?.() ? shared.getActiveRolloutItem?.(warm.id) : null;
+        const wUpd = Boolean(wRi && wRi.status !== "up_to_date" && wRi.status !== "skipped");
+        const wDot = wUpd
+          ? (wRi.status === "failed" ? "bad" : wRi.status === "done" ? "online" : (shared.connDotClass?.(wRi.status, "online") || "online"))
+          : (isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online");
         const wRole = isStandby ? t("ha.roleActive") : t("ha.roleStandby");
         const wUnsynced = warm.synced === false || (warm.sync_lag_sec ?? 0) < 0;
         const wSub = isSwitching
@@ -714,10 +723,12 @@ duomuApp.register(function* (shared) {
           : wUnsynced ? t("ha.statusUnsyncedNoMs")
           : isLagging ? t("ha.statusSyncLagNoMs", { sec: warm.sync_lag_sec || 0 })
           : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 });
-        const wRight = isSwitching ? "" : warm.reachable && warm.latency_ms > 0 ? `${warm.latency_ms}ms` : t("ha.statusUnreachable");
-        const wRightCls = !warm.reachable ? "bad" : isLagging ? "attn" : isStandby ? "ok" : "";
+        const wRightHTML = wUpd && typeof shared.renderConnRightHTML === "function"
+          ? shared.renderConnRightHTML(warm.id, wRi.status === "restarting" ? "restarting" : (warm.reachable ? "online" : "offline"), warm.latency_ms, false)
+          : (isSwitching ? "" : esc(warm.reachable && warm.latency_ms > 0 ? `${warm.latency_ms}ms` : t("ha.statusUnreachable")));
+        const wRightCls = wUpd ? "" : (!warm.reachable ? "bad" : isLagging ? "attn" : isStandby ? "ok" : "");
         warmRow = `
-          <div class="ha-pop-hub-row" id="ha-pop-warm-row">
+          <div class="ha-pop-hub-row" id="ha-pop-warm-row" data-pop-warm="${esc(warm.id)}">
             <div class="ha-pop-hub-l">
               <span class="dot ${wDot}"></span>
               <div class="ha-pop-hub-text">
@@ -725,7 +736,7 @@ duomuApp.register(function* (shared) {
                 <small class="${!warm.reachable ? "bad" : isLagging ? "attn" : ""}">${esc(wSub)}</small>
               </div>
             </div>
-            ${wRight ? `<span class="ha-pop-hub-r ${wRightCls}">${esc(wRight)}</span>` : ""}
+            ${wRightHTML ? `<span class="ha-pop-hub-r ${wRightCls}">${wRightHTML}</span>` : ""}
           </div>`;
       }
 
@@ -795,11 +806,15 @@ duomuApp.register(function* (shared) {
           const mRight = typeof shared.renderConnRightHTML === "function"
             ? shared.renderConnRightHTML(m.id, mConn, m.latency_ms, false)
             : esc(m.online ? (m.latency_ms > 0 ? `${m.latency_ms}ms` : t("dev.online")) : t("dev.offline"));
+          const mErrHTML = typeof shared.renderConnSubErrorHTML === "function"
+            ? shared.renderConnSubErrorHTML(m.id, false)
+            : "";
           const routerTag = m.is_router ? `<span class="ha-pop-m-name-tag">${esc(t("ha.roleRouter"))}</span>` : "";
           return `
-          <li class="ha-pop-m-row${mOff ? " off" : ""}" data-pop-machine="${esc(m.id)}" data-conn-state="${esc(mConn)}">
+          <li class="ha-pop-m-row${mOff ? " off" : ""}${mErrHTML ? " has-err" : ""}" data-pop-machine="${esc(m.id)}" data-conn-state="${esc(mConn)}">
             <span class="ha-pop-m-l"><span class="dot ${mDot}"></span><span class="ha-pop-m-name">${esc(m.name)}</span>${routerTag}</span>
             <span class="ha-pop-m-ms">${mRight}</span>
+            ${mErrHTML}
           </li>`;
         }).join("")}</ul>`
       : `<div class="ha-pop-empty">${esc(t("haPop.noMachines"))}</div>`;

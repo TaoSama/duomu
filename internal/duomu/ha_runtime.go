@@ -259,6 +259,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 			return fmt.Errorf("reload super from snapshot: %w", err)
 		}
 		s.setSuper(newSup)
+		s.resetUpgradeTracker()
 		oldSup.releaseHubLiveLock()
 		if p := s.kbPlacement; p != nil {
 			if err := p.reloadHAPlacement(newSup); err != nil {

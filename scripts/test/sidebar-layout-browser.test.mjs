@@ -2,7 +2,7 @@
 // group titles, folds and touch sizes line up the same in every view, a
 // leader's parent row keeps the usual right edge, 置顶 reads as one block,
 // select-all picks only what shows, and the phone filters fit on separate rows.
-// Opt-in: set COLLIE_TEST_CHROMIUM.
+// Opt-in: set COLLIE_TEST_PLAYWRIGHT or COLLIE_TEST_CHROMIUM.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -10,8 +10,16 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
+const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT || "";
 const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const hasBrowser = Boolean(playwrightPath || executablePath);
 const require = createRequire(import.meta.url);
+function launchBrowser() {
+  const { chromium } = require(playwrightPath || "playwright");
+  const options = { headless: true, args: ["--no-sandbox"] };
+  if (executablePath) options.executablePath = executablePath;
+  return chromium.launch(options);
+}
 const SIZES = [[1440, 900, false], [390, 844, true]];
 const TOUCH = 44;
 // A leader on the demo's working, scheduled shop-web session with a child, so
@@ -35,15 +43,19 @@ async function openDemo(browser, [width, height, mobile], { leaders = false } = 
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("http://collie-test.local/#/", { waitUntil: "networkidle" });
+  await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
+  if (mobile && width >= 600 && width <= 1000 && await page.locator("#app.sidebar-collapsed").count()) {
+    await page.locator(".sidebar-toggle").tap();
+    await page.locator(".side").waitFor({ state: "visible" });
+  }
   await page.waitForSelector("#side-groups .item[data-row]");
   await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); localStorage.removeItem("duomu.sideProjects"); });
   return { context, page, errors };
 }
 const view = (page, v) => page.evaluate((v) => document.querySelector(`#side-view button[data-view="${v}"]`).click(), v);
 
-test("group titles, folds and the leader row line up in every view", { skip: !executablePath }, async () => {
-  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
-  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+test("group titles, folds and the leader row line up in every view", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
   try {
     for (const size of SIZES) {
       const [width, height, mobile] = size;
@@ -146,9 +158,8 @@ test("group titles, folds and the leader row line up in every view", { skip: !ex
   }
 });
 
-test("置顶 reads as one block, the right edge lines up and the archive head stays level", { skip: !executablePath }, async () => {
-  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
-  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+test("置顶 reads as one block, the right edge lines up and the archive head stays level", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
   try {
     for (const size of SIZES) {
       const [width, , mobile] = size;
@@ -221,9 +232,8 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
   }
 });
 
-test("heads, rows and sub-labels share one icon column and one text column", { skip: !executablePath }, async () => {
-  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
-  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+test("heads, rows and sub-labels share one icon column and one text column", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
   try {
     // The compact foldable layout draws rows on a tighter grid; heads follow it.
     for (const size of [...SIZES, [820, 1180, true]]) {
@@ -337,9 +347,8 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
   }
 });
 
-test("select-all picks only the rows on screen", { skip: !executablePath }, async () => {
-  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
-  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+test("select-all picks only the rows on screen", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
   try {
     for (const size of SIZES) {
       const { context, page } = await openDemo(browser, size);
@@ -366,9 +375,8 @@ test("select-all picks only the rows on screen", { skip: !executablePath }, asyn
   }
 });
 
-test("phone filters use separate rows without clipping while desktop keeps its one fade", { skip: !executablePath }, async () => {
-  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
-  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+test("phone filters slide side by side in one row while desktop keeps its one fade", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
   try {
     for (const size of SIZES) {
       const [width, , mobile] = size;
@@ -378,15 +386,13 @@ test("phone filters use separate rows without clipping while desktop keeps its o
         const chips = document.querySelector(".side-filter-row .side-chips");
         return {
           beforeContent: getComputedStyle(views, "::before").content,
-          separate: views.getBoundingClientRect().bottom <= chips.getBoundingClientRect().top,
-          fits: [views, chips].every((el) => el.scrollWidth <= el.clientWidth),
+          oneRow: views.getBoundingClientRect().top === chips.getBoundingClientRect().top,
+          clipped: [views, chips].some((el) => el.scrollHeight > el.clientHeight),
         };
       });
-      assert.equal(state.beforeContent, "none", `${width}: no left fade`);
-      if (mobile) {
-        assert.ok(state.separate, "phone filters occupy separate rows");
-        assert.ok(state.fits, "phone filters fit horizontally");
-      }
+      assert.equal(state.beforeContent, mobile ? '""' : "none", `${width}: only a phone strip fades on its left`);
+      assert.ok(state.oneRow, `${width}: both strips share one row`);
+      assert.equal(state.clipped, false, `${width}: nothing hides below a strip`);
       await context.close();
     }
   } finally {
@@ -400,9 +406,8 @@ const WORKTREE_ONLY = [
   { pane_id: "w42:p1", workspace_id: "w42", name: "wt-b", kind: "codex", status: "idle", cwd: "/home/alex/code/talent-site/.claude/worktrees/b", topic: "worktree B", git: { worktree: "b", branch: "feat/b" } },
 ];
 
-test("a project with no session on main lists its sessions one level in, under a sub-label, and folds them away", { skip: !executablePath }, async () => {
-  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
-  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+test("a project with no session on main lists its sessions one level in, under a sub-label, and folds them away", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
   try {
     for (const size of SIZES) {
       const [width, height, mobile] = size;

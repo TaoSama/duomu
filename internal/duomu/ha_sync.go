@@ -1479,6 +1479,7 @@ func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok st
 		ID:          newWarmStandbyID(),
 		Name:        name,
 		URL:         cleanURL,
+		Version:     probe.Version,
 		PeerToken:   peerTok,
 		Reachable:   probe.Reachable,
 		Synced:      false,
@@ -1609,6 +1610,9 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 			updated.Synced = ph.Synced
 			updated.SyncLagSec = ph.SyncLagSec
 			updated.LastSyncAt = ph.LastSyncAt
+			if ph.Version != "" {
+				updated.Version = ph.Version
+			}
 		}
 	} else if !existing.Reachable {
 		return WarmStandby{}, fmt.Errorf("%w: %s", errHAProbeFailed, existing.LastError)
@@ -2932,6 +2936,9 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 		}
 		m.cfg.WarmStandbys[idx].Synced = ph.Synced
 		m.cfg.WarmStandbys[idx].SyncLagSec = ph.SyncLagSec
+		if ph.Version != "" {
+			m.cfg.WarmStandbys[idx].Version = ph.Version
+		}
 		if !ph.LastSyncAt.IsZero() {
 			m.cfg.WarmStandbys[idx].LastSyncAt = ph.LastSyncAt
 		}

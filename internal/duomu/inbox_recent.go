@@ -610,6 +610,7 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 		defer f.Close()
 		fi, err := f.Stat()
 		if err != nil || fi.Size() <= 0 {
+			log.Printf("ext %s: inbox media (%s): empty or invalid cached file", c.Ext, kind)
 			http.Error(w, "附件内容无效", http.StatusBadGateway)
 			return
 		}
@@ -650,6 +651,7 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 	case kind == "image":
 		mime = http.DetectContentType(head)
 		if _, ok := imageExt[mime]; !ok {
+			log.Printf("ext %s: inbox media (%s): unsupported image mime %q", c.Ext, kind, mime)
 			http.Error(w, "无法显示此图片格式", http.StatusUnsupportedMediaType)
 			return
 		}
