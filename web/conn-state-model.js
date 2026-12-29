@@ -152,7 +152,7 @@
       const phase = m.local ? 1 : (isRouter ? 3 : 2);
       const online = m.local ? m.online !== false : Boolean(m.online);
       const ver = String(m.version || "").trim();
-      const outdated = Boolean(m.outdated) || (knownLatest && Boolean(ver) && ver !== target);
+      const outdated = Boolean(m.outdated);
       let status = "up_to_date";
       if (!online) status = "skipped";
       else if (!knownLatest || !ver) status = "unknown";
@@ -237,8 +237,20 @@
       }
     }
     const finished = target > 0 && !running;
-    const allDone = finished && failed === 0 && done === target && unknown === 0;
+    const allDone = finished && failed === 0 && done === target;
     return { target, done, failed, active, queued, skipped, unknown, hubBlocked, activePhase, running, finished, allDone };
+  }
+
+  function formatRolloutDoneText(s, ver, t) {
+    const tr = (key, vars, fb) => (typeof t === "function" ? t(key, vars, fb) : fb);
+    if (s.unknown > 0) {
+      const unverified = s.skipped + s.unknown;
+      return tr("upd.doneWithUnverified", { n: s.done, ver, unverified }, `${s.done} 台已升至 ${ver} · ${unverified} 台未确认`);
+    }
+    if (s.skipped > 0) {
+      return tr("upd.doneWithSkipped", { n: s.done, ver, skipped: s.skipped }, `${s.done} 台已升至 ${ver} · ${s.skipped} 台离线跳过`);
+    }
+    return tr("upd.allDone", { n: s.done, ver }, `${s.done} 台已升至 ${ver}`);
   }
 
   function connDotClass(connState, fallback = "online") {
@@ -280,6 +292,7 @@
       }
       if (ri.status === "queued") return `<span class="ha-upd-st muted">${esc(t("upd.stQueued", null, "排队中"))}</span>`;
       if (ri.status === "skipped") return `<span class="ha-upd-st muted">${esc(t("upd.stSkipped", null, "离线跳过"))}</span>`;
+      if (ri.status === "unknown") return `<span class="ha-upd-st muted">${esc(t("upd.stUnknown", null, "版本未知"))}</span>`;
     }
     if (effective === "restarting") return `<span class="ha-upd-st attn">${ico("refresh-cw", "ha-upd-spin")}<span>${esc(t("upd.stRestarting", null, "重启中"))}</span></span>`;
     if (effective === "reconnecting") return `<span class="ha-upd-st attn">${ico("wifi")}<span>${esc(t("upd.stReconnecting", null, "重连中"))}</span></span>`;
@@ -324,9 +337,7 @@
         };
       }
       if (s.allDone) {
-        const doneMsg = s.skipped > 0
-          ? t("upd.doneWithSkipped", { n: s.done, ver: rollout.latest, skipped: s.skipped }, `${s.done} 台已升至 ${rollout.latest} · ${s.skipped} 台离线跳过`)
-          : t("upd.allDone", { n: s.done, ver: rollout.latest }, `${s.done} 台已升至 ${rollout.latest}`);
+        const doneMsg = formatRolloutDoneText(s, rollout.latest, t);
         return {
           progress: false,
           html: `
@@ -365,6 +376,7 @@
     planFleetRollout,
     reconcileRollout,
     rolloutStats,
+    formatRolloutDoneText,
     renderConnRightHTML,
     renderHaPopFooterHTML,
   };

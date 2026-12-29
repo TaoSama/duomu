@@ -163,6 +163,7 @@ globalThis.DuomuI18n?.add({
   "upd.stReconnecting": ["重连中", "Reconnecting"],
   "upd.stQueued": ["排队中", "Queued"],
   "upd.stSkipped": ["离线跳过", "Offline"],
+  "upd.stUnknown": ["版本未知", "Version unknown"],
   "upd.stDone": ["已升至 {ver}", "Updated {ver}"],
   "upd.stFail": ["失败", "Failed"],
   "upd.allDone": ["{n} 台已升至 {ver}", "{n} updated to {ver}"],
@@ -172,6 +173,7 @@ globalThis.DuomuI18n?.add({
   "upd.errVersionUnknown": ["未能确认最新版本，请稍后重试", "Could not verify latest version — try again later"],
   "upd.errOnlyOffline": ["{n} 台机器离线，暂无可更新的在线机器", "{n} offline — no online machines to update"],
   "upd.doneWithSkipped": ["{n} 台已升至 {ver} · {skipped} 台离线跳过", "{n} updated to {ver} · {skipped} offline skipped"],
+  "upd.doneWithUnverified": ["{n} 台已升至 {ver} · {unverified} 台未确认", "{n} updated to {ver} · {unverified} unverified"],
 
   "haPhase.1": ["隔离旧主", "Fencing old primary"],
   "haPhase.2": ["恢复最新快照", "Restoring snapshot"],

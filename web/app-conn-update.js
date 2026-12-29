@@ -277,7 +277,10 @@ duomuApp.register(function* (shared) {
 
     try {
       const res = await apiWithTimeout(url, { method: "POST", body: {} }, UPDATE_POST_TIMEOUT_MS);
-      if (res?.latest) return setItemState(itemId, "done");
+      if (res?.latest) {
+        const actualVer = String(res.version || "").trim();
+        return setItemState(itemId, actualVer && targetVer && actualVer !== targetVer ? "up_to_date" : "done");
+      }
       await waitAndSettleRestart(itemId, item, targetVer);
     } catch (err) {
       if (err?.status === 409) return await waitAndSettleRestart(itemId, item, targetVer);
@@ -321,10 +324,7 @@ duomuApp.register(function* (shared) {
       const s = MODEL().rolloutStats(rollout);
       if (s.allDone) {
         try { localStorage.removeItem(STORAGE_KEY); } catch {}
-        const msg = s.skipped > 0
-          ? t("upd.doneWithSkipped", { n: s.done, ver: rollout.latest, skipped: s.skipped }, `${s.done} 台已升至 ${rollout.latest} · ${s.skipped} 台离线跳过`)
-          : t("upd.allDone", { n: s.done, ver: rollout.latest }, `${s.done} 台已升至 ${rollout.latest}`);
-        toastIfCollapsed(msg);
+        toastIfCollapsed(MODEL().formatRolloutDoneText(s, rollout.latest, t));
         void shared.checkUpdates?.(true);
         void shared.loadHAStatus?.({ refresh: true, force: true });
         if (shared.view === "devices") void shared.loadDevices?.();
@@ -457,7 +457,8 @@ duomuApp.register(function* (shared) {
       for (const item of rollout.items) {
         const live = byId.get(item.id);
         if (!live) continue;
-        if (live.online && rollout.latest && live.version === rollout.latest && item.status !== "up_to_date") {
+        if (live.online && rollout.latest && live.version === rollout.latest
+          && item.status !== "up_to_date" && item.status !== "skipped" && item.status !== "unknown") {
           if (item.local) shared.clearPlannedHubRestart?.();
           item.status = "done"; item.error = ""; delete item.restartDeadline; clearGraceTimer(item.id);
         } else if (MODEL().normalizeConnState(live) === "restarting" && item.status === "queued") {

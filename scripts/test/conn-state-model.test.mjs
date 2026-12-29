@@ -157,6 +157,41 @@ test("R2 P1-1/P1-2/P1-4: Hub failure blocks running, offline/unknown never claim
   assert.equal(unknownLatest.unknownCount, 1);
   assert.equal(unknownLatest.items[0].status, "unknown");
 
+  // R3 P1: Trust backend outdated=false for dev Hub and newer Hub (> latest); skip Hub and queue older node
+  const devHubPlan = model.planFleetRollout([
+    { id: "", name: "hub", local: true, online: true, version: "dev", outdated: false },
+    { id: "macbook", name: "macbook", local: false, online: true, version: "v0.2.41", outdated: true },
+    { id: "studio", name: "studio", local: false, online: false, version: "v0.2.41", outdated: false },
+  ], "v0.2.42", "");
+  assert.equal(devHubPlan.targetCount, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(devHubPlan.items.map((x) => [x.id, x.status]))),
+    [["", "up_to_date"], ["macbook", "queued"], ["studio", "skipped"]],
+  );
+
+  const newerHubPlan = model.planFleetRollout([
+    { id: "", name: "hub", local: true, online: true, version: "v0.2.43", outdated: false },
+    { id: "macbook", name: "macbook", local: false, online: true, version: "v0.2.41", outdated: true },
+  ], "v0.2.42", "");
+  assert.equal(newerHubPlan.targetCount, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(newerHubPlan.items.map((x) => [x.id, x.status]))),
+    [["", "up_to_date"], ["macbook", "queued"]],
+  );
+
+  // R3 P2-b: Mixed rollout with unknown-version node finishes cleanly with unverified summary
+  const mixedStats = model.rolloutStats({
+    latest: "v0.2.42",
+    items: [
+      { id: "", phase: 1, status: "done" },
+      { id: "macbook", phase: 2, status: "unknown" },
+      { id: "studio", phase: 2, status: "skipped" },
+    ],
+  });
+  assert.equal(mixedStats.allDone, true);
+  assert.equal(mixedStats.unknown, 1);
+  assert.match(model.formatRolloutDoneText(mixedStats, "v0.2.42", t), /1 台已升至 v0\.2\.42 · 2 台未确认/);
+
   // P1-4c: Done banner with skipped offline node discloses skipped count
   const foot = model.renderHaPopFooterHTML({
     rollout: { latest: "v0.2.42", items: [{ id: "", phase: 1, status: "done" }, { id: "off", phase: 2, status: "skipped" }] },

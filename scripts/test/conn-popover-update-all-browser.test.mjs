@@ -503,3 +503,60 @@ test("R2 P1-2, P1-4, P1-5: Grace expiry drops to offline, offline/unknown never 
   assert.match(expired.right, /离线/, `past 45s Hub grace right text must show offline: ${expired.right}`);
   assert.doesNotMatch(expired.ratio, /重启中/, `past 45s ratio must not count offline Hub as restarting: ${expired.ratio}`);
 });
+
+test("R3 P1: Trust backend outdated=false for dev Hub and newer Hub (> latest); skip Hub and update older nodes cleanly", async (t) => {
+  for (const hubVer of ["dev", "v0.2.43"]) {
+    const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
+    await page.locator("#update-note").waitFor({ state: "visible" });
+    await page.evaluate((ver) => {
+      window.__duomuDemoHA.primary.version = ver;
+      window.__updatePosts = [];
+      const orig = window.fetch;
+      window.fetch = (input, init) => {
+        const u = typeof input === "string" ? input : input?.url || "";
+        const method = (init?.method || "GET").toUpperCase();
+        if (u.includes("/api/update") && method === "POST") {
+          const qs = new URL(u, location.origin).searchParams;
+          const mid = qs.get("machine") || "";
+          window.__updatePosts.push(mid);
+          if (!mid) {
+            return Promise.resolve(new Response(JSON.stringify({ error: "dev build cannot self-update" }), {
+              status: 400, headers: { "Content-Type": "application/json" },
+            }));
+          }
+        }
+        if (u.includes("/api/version")) {
+          const ha = window.__duomuDemoHA;
+          const mac = ha.machines.find((x) => x.id === "macbook");
+          const machines = [
+            { id: "", name: ha.primary.name, local: true, online: true, version: ver, conn_state: "online", outdated: false },
+            { id: "macbook", name: "macbook", local: false, online: !!mac.online, version: mac.version, conn_state: mac.conn_state || "online", outdated: mac.version !== "v0.2.42" },
+            { id: "studio", name: "studio", local: false, online: false, version: "v0.2.41", conn_state: "offline", outdated: false },
+          ];
+          return Promise.resolve(new Response(JSON.stringify({
+            version: ver, latest: "v0.2.42", outdated: machines.filter((m) => m.outdated).map((m) => m.name), machines,
+          }), { status: 200, headers: { "Content-Type": "application/json" } }));
+        }
+        return orig(input, init);
+      };
+    }, hubVer);
+
+    await page.locator("#update-note").click();
+    await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+    await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+    await page.locator('#ha-pop [data-ha-act="update-done-dismiss"]').waitFor({ state: "visible", timeout: 8000 });
+
+    const res = await page.evaluate(() => ({
+      posts: window.__updatePosts,
+      hubRight: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
+      hubDot: document.querySelector("[data-pop-primary] .dot")?.className || "",
+      macVer: window.__duomuDemoHA.machines.find((x) => x.id === "macbook").version,
+      footText: document.querySelector("#ha-pop-foot")?.textContent.trim() || "",
+    }));
+    assert.deepEqual(res.posts, ["macbook"], `${hubVer} Hub must be skipped (0 Hub POSTs) and only macbook updated`);
+    assert.equal(res.macVer, "v0.2.42", `${hubVer} Hub scenario must upgrade macbook to v0.2.42`);
+    assert.equal(res.hubRight, "48ms", `${hubVer} Hub must keep latency and never claim upgraded to .42 or failed`);
+    assert.match(res.hubDot, /\bonline\b/);
+    assert.match(res.footText, /1 台已升至 v0\.2\.42 · 1 台离线跳过/);
+  }
+});
