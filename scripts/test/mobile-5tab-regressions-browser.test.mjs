@@ -466,7 +466,7 @@ test("a saved machine is revealed once when the hidden phone drawer opens after 
     await page.reload({ waitUntil: "networkidle" });
     const selected = strip.locator("button.on");
     assert.equal(await selected.getAttribute("data-view"), saved);
-    assert.equal(await strip.evaluate(el => el.clientWidth), 0);
+    assert.equal(await strip.evaluate(el => el.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true })), false);
     await open();
     const painted = () => page.evaluate(() => new Promise(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));

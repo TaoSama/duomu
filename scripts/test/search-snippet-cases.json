@@ -1,0 +1,121 @@
+[
+  {
+    "name": "short text stays whole",
+    "role": "collie",
+    "text": "Offset is off by one.",
+    "query": "offset",
+    "snippet": "Offset is off by one."
+  },
+  {
+    "name": "no terms clips the start",
+    "role": "collie",
+    "text": "The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. ",
+    "query": "",
+    "snippet": "The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that…"
+  },
+  {
+    "name": "a hit in the middle keeps some lead",
+    "role": "collie",
+    "text": "The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The needle sits here. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. ",
+    "query": "needle",
+    "snippet": "…lap and the count stays stable. The needle sits here. The pager keeps a cursor per page so that two requests never overlap and the count sta…"
+  },
+  {
+    "name": "a hit near the end shows the end",
+    "role": "collie",
+    "text": "The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. last needle",
+    "query": "needle",
+    "snippet": "…lap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. last needle"
+  },
+  {
+    "name": "the first term decides where to cut",
+    "role": "collie",
+    "text": "The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. alpha The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. beta",
+    "query": "beta alpha",
+    "snippet": "…er overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. beta"
+  },
+  {
+    "name": "case is ignored",
+    "role": "collie",
+    "text": "The pager keeps a cursor per page so that two requests never overlap and the count stays stable. The pager keeps a cursor per page so that two requests never overlap and the count stays stable. NeedLe The pager keeps a cursor per page so that two requests never overlap and the count stays stable. ",
+    "query": "NEEDLE",
+    "snippet": "…overlap and the count stays stable. NeedLe The pager keeps a cursor per page so that two requests never overlap and the count stays stable."
+  },
+  {
+    "name": "a trailing star is dropped",
+    "role": "collie",
+    "text": "prefix search works",
+    "query": "pref*",
+    "snippet": "prefix search works"
+  },
+  {
+    "name": "characters are counted, not bytes",
+    "role": "collie",
+    "text": "分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。目标在这里。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。",
+    "query": "目标在这里",
+    "snippet": "…知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。目标在这里。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每次只取一页，游标由服务端生成，客户端不需要知道总数。分页接口每…"
+  },
+  {
+    "name": "emoji count as one character",
+    "role": "collie",
+    "text": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂needle🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂",
+    "query": "needle",
+    "snippet": "…🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂needle🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂…"
+  },
+  {
+    "name": "a very long term fills the snippet",
+    "role": "collie",
+    "text": "x longtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongterm y",
+    "query": "longtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongterm",
+    "snippet": "…longtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlongtermlong…"
+  },
+  {
+    "name": "markdown marks are removed",
+    "role": "collie",
+    "text": "## Title\n\n- **bold** item\n* `code` item\n> quoted",
+    "query": "bold item",
+    "snippet": "Title bold item code item quoted"
+  },
+  {
+    "name": "code blocks keep their body",
+    "role": "collie",
+    "text": "Run this:\n```sh\ngo test ./...\n```\ndone",
+    "query": "go test",
+    "snippet": "Run this: go test ./... done"
+  },
+  {
+    "name": "link targets are dropped",
+    "role": "collie",
+    "text": "See [the report](https://example.com/a) now",
+    "query": "report",
+    "snippet": "See the report now"
+  },
+  {
+    "name": "pasted pictures are dropped",
+    "role": "collie",
+    "text": "Look [image: a.png] here",
+    "query": "look here",
+    "snippet": "Look here"
+  },
+  {
+    "name": "a picked option is not part of the text",
+    "role": "user",
+    "text": "Use plan B\n\n[The human picked option 2]",
+    "query": "plan",
+    "snippet": "Use plan B"
+  },
+  {
+    "name": "attachments show their names",
+    "role": "user",
+    "text": "Check these\n\n附件：\n~/a/report.md\n~/a/data.csv",
+    "query": "data.csv",
+    "snippet": "Check these 📎 ~/a/report.md ~/a/data.csv"
+  },
+  {
+    "name": "attachments alone",
+    "role": "user",
+    "text": "附件：\n~/a/report.md",
+    "query": "report",
+    "snippet": "📎 ~/a/report.md"
+  }
+]

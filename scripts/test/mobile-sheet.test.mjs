@@ -29,8 +29,9 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
   let traversals = 0;
   const widths = new Map();
   const runPane = { hidden: !nestedRun, offsetWidth: 1 };
-  const runInner = { get offsetWidth() { return widths.get("--run-w") ?? 420; } };
-  const fileInner = { get offsetWidth() { return widths.get("--file-w") ?? 600; } };
+  const style = { setProperty: (name, value) => widths.set(name, parseInt(value, 10)) };
+  const runInner = { style, get offsetWidth() { return widths.get("--run-w") ?? 420; } };
+  const fileInner = { style, get offsetWidth() { return widths.get("--file-w") ?? 600; } };
   const sheet = {
     isConnected: true, hidden: true, offsetHeight: 844, offsetWidth: 1, classList: new Set(), style: {}, tagName: "ASIDE",
     matches: (selector) => open() && selector === fileSelector,
@@ -56,12 +57,11 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     getComputedStyle: (node) => ({ overflowY: node === target ? "auto" : "hidden" }),
     document: {
       addEventListener: (type, callback) => listeners.set(type, callback),
-      documentElement: { style: { setProperty: (name, value) => widths.set(name, parseInt(value, 10)) } },
     },
     navCur: 1, navHash: "#/collie", navTrail: new Map(), fileHistory: new Map(), fileSeq: 0, fileUrl: "",
     runOpen: nestedRun ? { root: "e12" } : null,
     $: (selector) => ({
-      "#app": { classList: classes }, "#file-view": sheet, "#file-view .fv-inner": fileInner,
+      "#app": { classList: classes, style }, "#file-view": sheet, "#file-view .fv-inner": fileInner,
       "#run-view": runPane, "#run-view .run-inner": runInner, "#run-composer": { _selectDraft() {} },
       ".side": { offsetWidth: width >= 1001 ? 300 : 0 },
     })[selector],

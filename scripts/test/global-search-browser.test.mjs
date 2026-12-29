@@ -165,6 +165,8 @@ test("empty search across all scopes shows recent content or tailored empty stat
     };
   });
   await input(page).fill("进行中");
+  // Rows already in the page show before the hub is asked.
+  await page.waitForFunction(() => window.__duomuStatusFilterURLs.length > 0);
   await hits(page).first().waitFor();
   assert.equal(await page.locator("#super-search-meta").textContent(), "");
   assert.equal(await page.locator("#tr-step-pos").isVisible(), false);
@@ -373,4 +375,133 @@ test("Enter jumps to the refreshed offset after a context generation conflict", 
   await input(page).press("Enter");
   await page.locator('#thread [data-loc-at="200"].flash').waitFor();
   assert.equal(await page.locator('#thread [data-loc-at="100"].flash').count(), 0);
+}));
+
+// Hold every answer to one endpoint until the test lets it go.
+const holdAnswers = (page, path) => page.evaluate((path) => {
+  const fetchNow = window.fetch.bind(window);
+  window.__asked = [];
+  window.fetch = async (url, opts) => {
+    const { pathname, searchParams } = new URL(url, location.href);
+    if (pathname !== path) return fetchNow(url, opts);
+    window.__asked.push(searchParams.get("q"));
+    await new Promise((resolve) => { window.__answer = resolve; });
+    return fetchNow(url, opts);
+  };
+}, path);
+// Type each text in one task and count the rows shown after each.
+const rowsWhileTyping = (page, texts) => page.evaluate((texts) => texts.map((text) => {
+  const box = document.querySelector("#super-search-input");
+  box.value = text;
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  return document.querySelectorAll("#super-search-list [role=option]").length;
+}), texts);
+
+test("typing shows matches at once, asks the hub once and keeps the chosen row", () => withSearch({}, async page => {
+  await holdAnswers(page, "/api/super/search");
+  await page.locator("#super-search-btn").click();
+  await page.waitForFunction(() => window.__asked.length === 1); // the empty box lists recent items
+  const counts = await rowsWhileTyping(page, ["分", "分页", "分页测"]);
+  assert.ok(counts.every((n) => n > 1), `rows before the hub answers: ${counts}`);
+  await page.waitForFunction(() => window.__asked.length > 1);
+  assert.deepEqual(await page.evaluate(() => window.__asked.slice(1)), ["分页测"]);
+
+  await input(page).press("ArrowDown");
+  const chosen = () => page.locator("#super-search-list [role=option].active .ss-lead").textContent();
+  const before = await chosen();
+  await page.evaluate(() => window.__answer());
+  await page.waitForFunction(() => document.querySelector("#super-search-meta").textContent);
+  assert.equal(await chosen(), before, "the hub's answer keeps the chosen row");
+  assert.equal(await page.evaluate(() => window.__asked.length), 2);
+}));
+
+test("session search keeps rows that still match and remembers answers it has seen", () => withSearch({ worker: true }, async page => {
+  await page.locator("#super-search-btn").click();
+  await page.locator('[data-search-scope="all"]').click();
+  await hits(page).first().waitFor();
+  await input(page).fill("分页");
+  await page.waitForFunction(() => document.querySelector("#super-search-meta").textContent);
+  const answered = await hits(page).count();
+  assert.ok(answered > 0);
+  await holdAnswers(page, "/api/search/sessions");
+  const [none, again] = await rowsWhileTyping(page, ["zzzz-no-such-match", "分页"]);
+  assert.equal(none, 0, "rows that no longer match are gone");
+  assert.equal(again, answered, "the earlier answer is back while the computers are asked");
+}));
+
+// Search the sessions for "分页", then return a longer text some of those rows match.
+async function answeredSessions(page) {
+  await page.locator("#super-search-btn").click();
+  await page.locator('[data-search-scope="all"]').click();
+  await hits(page).first().waitFor();
+  await input(page).fill("分页");
+  await page.waitForFunction(() => document.querySelector("#super-search-meta").textContent);
+  return hits(page).first().locator(".ts-hit-snip").evaluate((el) => {
+    const text = el.textContent, at = text.indexOf("分页");
+    return text.slice(at - (at > 0 ? 1 : 0), at + 3).trim();
+  });
+}
+// Click in the page and count the rows in the same task.
+const rowsAfterClick = (page, selector) => page.evaluate((selector) => {
+  document.querySelector(selector).click();
+  return document.querySelectorAll("#super-search-list [role=option]").length;
+}, selector);
+
+test("another scope or filter never starts from the rows of the last one", () => withSearch({ worker: true }, async page => {
+  await page.locator("#super-search-btn").click();
+  await input(page).fill("分页");
+  await page.waitForFunction(() => document.querySelector("#super-search-meta").textContent);
+  assert.ok(await hits(page).count() > 0);
+  await holdAnswers(page, "/api/search/sessions");
+  assert.equal(await rowsAfterClick(page, '[data-search-scope="all"]'), 0, "main-chat rows are not sessions");
+  await page.waitForFunction(() => window.__answer);
+  await page.evaluate(() => window.__answer());
+  await page.waitForFunction(() => document.querySelector("#super-search-meta").textContent);
+  const everyone = await hits(page).count();
+  assert.ok(everyone > 0);
+
+  assert.equal(await rowsAfterClick(page, '[data-search-role="assistant"]'), 0, "rows of other roles are gone");
+  assert.equal(await rowsAfterClick(page, '[data-search-role=""]'), everyone, "an answer to the very same search is back at once");
+}));
+
+test("a search that fails or is cancelled leaves no unconfirmed rows", () => withSearch({ worker: true }, async page => {
+  const longer = await answeredSessions(page);
+  await page.evaluate(() => {
+    const fetchNow = window.fetch.bind(window);
+    window.fetch = async (url, opts) => {
+      if (new URL(url, location.href).pathname !== "/api/search/sessions" || !window.__fail) return fetchNow(url, opts);
+      if (window.__fail === "offline") throw new TypeError("Failed to fetch");
+      if (window.__fail === "never") return new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(opts.signal.reason)));
+      return new Response(JSON.stringify({ error: "no answer" }), { status: window.__fail, headers: { "Content-Type": "application/json" } });
+    };
+  });
+  const typeAndFail = async (fail) => {
+    await page.evaluate(() => { window.__fail = 0; });
+    await input(page).fill("分页");
+    await page.waitForFunction(() => document.querySelector("#super-search-meta").textContent);
+    await page.evaluate((fail) => { window.__fail = fail; }, fail);
+    const [shown] = await rowsWhileTyping(page, [longer]);
+    assert.ok(shown > 0, `matching rows show while waiting (${longer})`);
+  };
+  for (const fail of [503, 429, "offline"]) {
+    await typeAndFail(fail);
+    await page.locator(".search-empty [data-search-refresh]").waitFor();
+    assert.equal(await hits(page).count(), 0, `no rows beside the error: ${fail}`);
+    assert.equal(await preview(page).count(), 0);
+  }
+  await typeAndFail("never");
+  await page.locator("[data-search-cancel]").click();
+  assert.equal(await hits(page).count(), 0, "no rows after cancelling");
+}));
+
+test("bookmarks answer while typing, with no searching state in between", () => withSearch({}, async page => {
+  await page.locator("#super-search-btn").click();
+  await page.locator('[data-search-scope="bookmarks"]').click();
+  const text = await page.evaluate(() => {
+    const box = document.querySelector("#super-search-input");
+    box.value = "zzzz-no-such-bookmark";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    return document.querySelector(".search-empty").textContent.trim();
+  });
+  assert.equal(text, await page.evaluate(() => DuomuI18n.t("search.noResults")));
 }));

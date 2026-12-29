@@ -23,7 +23,9 @@ duomuApp.register(function* (shared) {
   let dialog;
   if (!model || !globalThis.DuomuI18n) return;
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
-  const debounceMs = 180, slowSearchMs = 350, sessionPageSize = 40;
+  const slowSearchMs = 350, previewDelayMs = 80, sessionPageSize = 40;
+  // Session search asks every computer, so it waits for a longer pause in typing.
+  const debounceMs = () => onAgentScope() ? 180 : 120;
   const sideInput = $("#side-search-input");
   const sideBtn = $("#side-search-fulltext");
   const mainBtn = $("#super-search-btn");
@@ -101,6 +103,8 @@ duomuApp.register(function* (shared) {
   let scope = "main", criteria = filtersDefault(), currentTarget, opener, routeAtOpen;
   let strictProject = "", strictEnabled = false;
   let result = { hits: [] }, active = -1, previewing = false, timer = 0, request, slowTimer = 0;
+  let instant = false, previewTimer = 0, listHTML = "", shownKey = "";
+  let shownContext = "", prefilled = false; // what the rows on screen belong to, and whether the hub has confirmed them
   let loading = false, stale = false, staleKey = "search.stale", slow = false;
   const lastQuery = { main: "", current: "", all: "", bookmarks: "" };
   const onAgentScope = () => scope === "all" || scope === "current";
@@ -217,7 +221,8 @@ duomuApp.register(function* (shared) {
     const hadMoreFocus = document.activeElement === more;
     const isBrowse = !query() && !hasFilters();
     const hasTextQuery = !!effectiveTextQuery();
-    list.innerHTML = onAgentScope() ? renderSessionHits() : shared.renderMainSearchHits(result.hits, query());
+    const html = onAgentScope() ? renderSessionHits() : shared.renderMainSearchHits(result.hits, query());
+    if (html !== listHTML) list.innerHTML = listHTML = html;
     const canContinue = !!(result.hasMore || (result.retryable && result.cursor));
     more.hidden = !canContinue;
     const moreKey = result.hasMore
@@ -283,6 +288,12 @@ duomuApp.register(function* (shared) {
     if (focus) button?.focus({ preventScroll: true });
     if (scroll) button?.scrollIntoView({ block: "nearest" });
 
+    clearTimeout(previewTimer);
+    // While typing, the list comes first and the preview follows once it is on screen.
+    if (instant && !previewing) previewTimer = setTimeout(syncPreview, previewDelayMs);
+    else syncPreview();
+  }
+  function syncPreview() {
     if (!shared.openContextHit) return;
     if (narrow() && !previewing) { shared.closeTranscriptReader(); return; }
     const hit = result.hits[active];
@@ -297,29 +308,58 @@ duomuApp.register(function* (shared) {
   function cancelSearch() {
     clearTimeout(timer);
     clearTimeout(slowTimer);
-    slow = loading = false;
+    clearTimeout(previewTimer);
+    timer = 0;
+    slow = loading = instant = false;
     request?.abort();
     request = null;
   }
 
-  async function search({ append = false, refreshGen = false } = {}) {
+  const projectScope = () => ({ project: strictProject, strict: !!(strictEnabled && strictProject) });
+  // Everything besides the text that decides which rows may show.
+  const searchContext = () => JSON.stringify([shared.signOutVersion, scope, onAgentScope() ? criteria : projectScope(),
+    scope === "current" ? [currentTarget?.paneId, currentTarget?.extId, currentTarget?.historyId, currentTarget?.machine] : 0]);
+  const searchKey = () => searchContext() + query();
+
+  // Rows that are right for this query already: messages, tasks and bookmarks in
+  // the page; for sessions, a remembered answer or, in the same scope and filters,
+  // the rows on screen whose text still matches what was typed.
+  function showNow() {
+    const key = searchKey(), context = searchContext(), activeKey = key === shownKey ? result.hits[active]?.key : "";
+    const sameContext = context === shownContext;
+    result = !onAgentScope() ? shared.searchMainChatNow(query(), scope, projectScope())
+      : shared.recallSearch(key) || { hits: sameContext ? shared.narrowSearchHits(result.hits, query(), criteria.caseSensitive) : [] };
+    const { hits } = result;
+    shownKey = key;
+    shownContext = context;
+    active = hits.length ? Math.max(0, hits.findIndex((hit) => hit.key === activeKey)) : -1;
+    stale = false;
+    staleKey = "search.stale";
+    instant = prefilled = true;
+    loading = result.total == null; // bookmarks are all in the page
+    renderResults();
+  }
+  // No answer came: rows the hub never confirmed must not pass for one.
+  function dropPrefilled() {
+    if (!prefilled) return;
+    prefilled = false;
+    result = { hits: [] };
+    active = -1;
+  }
+
+  async function search({ append = false, refreshGen = false, shown = false } = {}) {
     cancelSearch();
     if (!dialog.open) return;
-    const q = query();
-    if (!append) {
-      result = { hits: [] };
-      active = -1;
-      stale = false;
-      staleKey = "search.stale";
-    }
+    const q = query(), key = searchKey();
     const ctrl = request = new AbortController();
-    loading = true;
     slowTimer = setTimeout(() => { slow = true; renderResults(); }, slowSearchMs);
-    renderResults();
+    if (append) { loading = true; renderResults(); }
+    else if (shown) loading = instant = true;
+    else showNow();
     try {
       const data = onAgentScope()
         ? await shared.searchSessionHits(scope, currentTarget, q, criteria, append ? result : null, refreshGen, ctrl.signal, sessionPageSize)
-        : await shared.searchMainChat(q, scope, ctrl.signal, append ? result.cursor : "", { project: strictProject, strict: !!(strictEnabled && strictProject) });
+        : await shared.searchMainChat(q, scope, ctrl.signal, append ? result.cursor : "", projectScope());
       if (ctrl.signal.aborted) return;
       if (data.generation && currentTarget) currentTarget.generation = data.generation;
       syncSessions(data.sessions);
@@ -327,10 +367,14 @@ duomuApp.register(function* (shared) {
       const keys = new Set(previous.map((hit) => hit.key));
       const mergedHits = [...previous, ...data.hits.filter((hit) => !keys.has(hit.key))];
       const total = data.total == null ? null : Math.max(Number(data.total || 0), mergedHits.length);
+      const activeKey = result.hits[active]?.key;
       result = { ...data, total, error: data.error ? "search.failed" : "", hits: mergedHits };
-      active = result.hits.length ? Math.max(0, active) : -1;
+      prefilled = false;
+      active = mergedHits.length ? Math.max(0, append ? active : mergedHits.findIndex((hit) => hit.key === activeKey)) : -1;
+      if (onAgentScope() && !append && !data.error && !data.retryable) shared.rememberSearch(key, { hits: mergedHits });
     } catch (error) {
       if (ctrl.signal.aborted) return;
+      dropPrefilled();
       stale = error.status === 409;
       if (stale) {
         staleKey = error.code === "search_cursor_expired" ? "search.cursorExpired" : "search.stale";
@@ -343,7 +387,7 @@ duomuApp.register(function* (shared) {
       if (request === ctrl) {
         clearTimeout(slowTimer);
         request = null;
-        loading = slow = false;
+        loading = slow = instant = false;
         syncUI();
         renderResults();
       }
@@ -453,7 +497,7 @@ duomuApp.register(function* (shared) {
     else if (button.id === "super-search-clear") { input.value = ""; refresh(); }
     else if (button.hasAttribute("data-search-refresh")) refresh();
     else if (button.hasAttribute("data-search-reset")) { criteria = filtersDefault(); syncUI(); refresh(); }
-    else if (button.hasAttribute("data-search-cancel")) { cancelSearch(); input.focus(); renderResults(); }
+    else if (button.hasAttribute("data-search-cancel")) { cancelSearch(); dropPrefilled(); input.focus(); renderResults(); }
     else if (button === more && !loading) void search({ append: true });
     else if (button.dataset.searchScope && button.dataset.searchScope !== scope) {
       open(button.dataset.searchScope, { text: input.value, select: false });
@@ -482,15 +526,11 @@ duomuApp.register(function* (shared) {
   function onInput(e) {
     if (e.isComposing) return;
     cancelSearch();
-    stale = false;
-    result = { hits: [] };
-    active = -1;
-    syncUI();
-    list.replaceChildren();
-    empty.hidden = more.hidden = coverage.hidden = true;
-    $("#super-search-meta").textContent = "";
-    syncActive();
-    timer = setTimeout(() => { timer = 0; void search(); }, debounceMs);
+    const wasStale = stale;
+    showNow();
+    if (wasStale) syncUI();
+    else $("#super-search-clear").hidden = !input.value;
+    timer = setTimeout(() => { timer = 0; void search({ shown: true }); }, debounceMs());
   }
   for (const event of ["input", "compositionend"]) input.addEventListener(event, onInput);
   function dismissSearch(e) {

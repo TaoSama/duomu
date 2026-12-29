@@ -26,8 +26,9 @@ duomuApp.register(function* () {
       if (strip.scrollLeft !== before) event.preventDefault();
     }, { passive: false });
     const update = () => {
-      // A hidden drawer has no scroll range. Keep the saved pick pending until it opens.
-      if (!strip.clientWidth) return;
+      // Nothing scrolls into view in a hidden drawer, laid out or not. Keep the
+      // saved pick pending until it opens.
+      if (!strip.clientWidth || !strip.checkVisibility()) return;
       const selected = reveal && strip.querySelector("button.on");
       if (selected) {
         selected.scrollIntoView({ block: "nearest", inline: "nearest" });

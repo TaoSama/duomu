@@ -35,7 +35,7 @@
   body.mob-5tab.show-main .th-drawer { left: calc(52px + env(safe-area-inset-left)); width: auto; }
   body.mob-5tab.show-main .kb-map-inspector.mobile-open { left: calc(52px + env(safe-area-inset-left)); width: auto; }
   body.mob-5tab.show-main .hs-panel { left: calc(52px + env(safe-area-inset-left)); width: auto; padding-left: 0; }
-  body.mob-5tab.show-main.mob-drawer-open .side { width: min(86vw, calc(312px + env(safe-area-inset-left))); }
+  body.mob-5tab.show-main .side { --drawer-w: min(86vw, calc(312px + env(safe-area-inset-left))); }
 
   /* ── Conversation: quota in the title row, topics beside pending ── */
   .d-head:has(> .hdr-slots:not([hidden])) { flex-wrap: nowrap; padding-block: 2px; }
@@ -139,8 +139,8 @@
   .conv-dock .conv-cbox:has(> .conv-input) > .conv-cbar { flex: 0 0 auto; padding: 2px 6px 2px 0; }
   /* The full-page session list uses two columns; the 312px slide-out drawer stays single-column. */
   .side-head { padding-block: 2px; }
-  body:not(.mob-drawer-open) .side-nav { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 4px; padding-block: 0; }
-  body:not(.mob-drawer-open) .side-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; padding-block: 4px; }
+  body:not(.mob-5tab.show-main) .side-nav { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 4px; padding-block: 0; }
+  body:not(.mob-5tab.show-main) .side-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; padding-block: 4px; }
   .side-foot { padding-block: 0 env(safe-area-inset-bottom); }
 }
 
