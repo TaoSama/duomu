@@ -75,6 +75,19 @@ test("the pending bar shows its counts in full beside the sidebar", () => withPa
   assert.deepEqual(look, { full: true, stray: false });
 }));
 
+test("the pending bar drops its summary by the room it has, not by the screen", () => withPage({ width: 800, height: 900, mobile: true, hash: "#/collie" }, async (page) => {
+  await page.locator("#pending-wrap .pending-sum").waitFor({ state: "visible" });
+  await expandSidebar(page);
+  const look = (side) => page.evaluate((side) => {
+    document.documentElement.style.setProperty("--compact-side-w", side);
+    const label = document.querySelector("#pending-bar .pending-label");
+    return { full: label.scrollWidth <= label.clientWidth, summary: document.querySelector("#pending-bar .pending-sum").checkVisibility() };
+  }, side);
+  assert.deepEqual(await look("268px"), { full: true, summary: true });
+  assert.deepEqual(await look("330px"), { full: true, summary: false });
+  assert.deepEqual(await look("360px"), { full: true, summary: false });
+}));
+
 test("sheets on a phone held sideways stay clear of the navigation rail", async () => {
   const clear = (page, selector) => page.locator(selector).evaluate((el) =>
     el.getBoundingClientRect().left >= document.querySelector("#mob-tabbar").getBoundingClientRect().right);
