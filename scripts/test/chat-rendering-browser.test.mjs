@@ -44,7 +44,7 @@ async function open(t, viewport, hash = "#/collie") {
 }
 // Two observer rounds and an idle moment: rows are measured, then marked.
 const settle = (page) => page.evaluate(async () => {
-  for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40)));
+  for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40)));
   await new Promise((r) => requestIdleCallback(r, { timeout: 1000 }));
 });
 async function goto(page, hash, sel) {
@@ -101,14 +101,14 @@ test("scrolling, jumping, finding and copying reach skipped rows", { skip, timeo
     }
     thread.scrollTop = thread.scrollHeight; await frame(); await frame();
     out.bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
-    for (let i = 0; i < 6; i++) await frame();
+    await new Promise((r) => setTimeout(r, 400)); // rows are marked once the scrolling rests
     const far = rows.filter((r) => r.hasAttribute("data-offscreen"));
     const target = far[Math.floor(far.length / 2)];
     target.scrollIntoView({ block: "center" }); await frame(); await frame();
     const b = target.getBoundingClientRect();
     out.jump = Math.abs((b.top + b.bottom) / 2 - (box.top + box.bottom) / 2) < Math.max(2, b.height / 2);
     thread.scrollTop = thread.scrollHeight;
-    for (let i = 0; i < 6; i++) await frame();
+    await new Promise((r) => setTimeout(r, 400));
     const first = [...thread.querySelectorAll(".msg.user")][1], words = first.textContent.trim().slice(0, 14);
     out.wasFar = !!first.closest("[data-offscreen]");
     getSelection().removeAllRanges();

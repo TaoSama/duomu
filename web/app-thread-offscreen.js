@@ -15,6 +15,7 @@ duomuApp.register(function* (shared) {
       typeof MutationObserver !== "function" || !globalThis.CSS?.supports?.("content-visibility", "auto")) return;
 
   const NEAR = "50% 0px"; // half a viewport above and below stays fully rendered
+  const SCROLL_REST_MS = 200;
   const THREADS = ["super-thread", "thread", "x-thread"];
   const isMarked = (row) => row.hasAttribute("data-offscreen");
   const watched = [];
@@ -33,14 +34,13 @@ duomuApp.register(function* (shared) {
 
   function mark(row, width, height, basis) {
     measuredFor.set(row, basis);
-    row.style.setProperty("--row-w", width + "px");
-    row.style.setProperty("--row-h", height + "px");
+    // Set directly: a custom property is inherited and would restyle the whole row.
+    row.style.setProperty("contain-intrinsic-size", `${width}px ${height}px`);
     row.setAttribute("data-offscreen", "");
   }
   function unmark(row) {
     row.removeAttribute("data-offscreen");
-    row.style.removeProperty("--row-w");
-    row.style.removeProperty("--row-h");
+    row.style.removeProperty("contain-intrinsic-size");
     if (!row.getAttribute("style")) row.removeAttribute("style");
   }
   // Content that may still change size by itself keeps being laid out.
@@ -51,17 +51,37 @@ duomuApp.register(function* (shared) {
     const root = thread.closest(".viewer.chatbg") || thread;
     let width = 0;
     const basis = () => [thread.id, width, shown, fontsLoaded].join();
+    // Marking costs a style pass, so it waits until the scrolling rests.
+    const waiting = new Set();
+    let scrolledAt = -Infinity, restTimer = 0;
+    root.addEventListener("scroll", () => { scrolledAt = performance.now(); }, { passive: true });
+    const rested = () => {
+      const left = scrolledAt + SCROLL_REST_MS - performance.now();
+      restTimer = left > 0 ? setTimeout(rested, left) : 0;
+      if (restTimer) return;
+      for (const row of waiting) {
+        near.unobserve(row);
+        if (row.parentNode === thread) near.observe(row);
+      }
+      waiting.clear();
+    };
     const near = new IntersectionObserver((entries) => {
       // Read everything first: marking a row would dirty the next read.
       const far = [];
       for (const entry of entries) {
         const row = entry.target, box = entry.boundingClientRect;
         if (row.parentNode !== thread) continue;
+        waiting.delete(row);
         if (entry.isIntersecting) {
           if (isMarked(row)) unmark(row);
         } else if (box.height && root.clientHeight && !isMarked(row) && !unsettled(row)) {
           far.push([row, box]);
         }
+      }
+      if (far.length && performance.now() - scrolledAt < SCROLL_REST_MS) {
+        for (const [row] of far) waiting.add(row);
+        restTimer ||= setTimeout(rested, SCROLL_REST_MS);
+        return;
       }
       const sizes = far.map(([row, box]) => {
         const s = getComputedStyle(row);
