@@ -533,3 +533,55 @@ test("extension alerts link directly to settings, keep details out of summaries 
     }
   }
 });
+
+test("inline snooze state stays scoped to its active view and never leaks into parked Today or top bar", async () => {
+  const alert = {
+    id: "bulk:0",
+    dismiss_id: "bulk:0",
+    machine_id: "node-0",
+    machine: "node-0",
+    kind: "resource_critical",
+    severity: "danger",
+    summary: "node-0 资源危险（已暂停新派活）",
+    since: "2026-12-29T12:00:00+08:00",
+  };
+  const staleCalls = [];
+  const h = loadAlerts({ alerts: [alert] });
+  h.shared.view = "collie";
+  h.shared.tabShell = { parkedStale: (...ids) => staleCalls.push(ids) };
+  h.exported.renderResourceAlerts();
+  staleCalls.length = 0;
+
+  // Opening inline snooze from #resource-alert-bar on #/collie keeps topAlertInlineSnoozeId null
+  // so a background-warmed/parked Today view (#v-wb) never paints a duplicate .ta-inline-snooze.
+  const barBtn = { dataset: { taSnoozeOpen: "bulk:0" }, closest: (sel) => (sel === "#resource-alert-bar" ? {} : null) };
+  await h.exported.handleTopAlertClick({
+    stopPropagation() {},
+    target: { closest: (sel) => (sel === "[data-ta-snooze-open]" ? barBtn : null) },
+  });
+  assert.match(h.bar.innerHTML, /class="ta-inline-snooze"/);
+  assert.equal(h.exported.topAlertInlineSnoozeId, null, "bar inline snooze must not leak to Workbench Today");
+  assert.deepEqual(staleCalls, [], "opening bar inline snooze does not unnecessarily dirty parked Today");
+
+  // Submitting 1h snooze from #resource-alert-bar marks parked Today stale so switching tabs drops the snoozed alert.
+  const pickBtn = { dataset: { taPick: "1h", itemId: "bulk:0" } };
+  await h.exported.handleTopAlertClick({
+    stopPropagation() {},
+    target: { closest: (sel) => (sel === "[data-ta-pick]" ? pickBtn : null) },
+  });
+  assert.deepEqual(staleCalls, [["today"]], "committing snooze on #/collie must mark parked Today stale");
+
+  // Restore and switch to Today: opening inline snooze in #v-wb does not paint a duplicate capsule in #resource-alert-bar.
+  const M = h.model;
+  M.writeSnoozed(M.unsnoozeItem(M.readSnoozed(), "bulk:0"));
+  h.shared.view = "wb";
+  h.shared.workbench = { refreshAgenda() {} };
+  h.exported.renderResourceAlerts();
+  const wbBtn = { dataset: { taSnoozeOpen: "bulk:0" }, closest: (sel) => (sel === "#v-wb" ? {} : null) };
+  await h.exported.handleTopAlertClick({
+    stopPropagation() {},
+    target: { closest: (sel) => (sel === "[data-ta-snooze-open]" ? wbBtn : null) },
+  });
+  assert.equal(h.exported.topAlertInlineSnoozeId, "bulk:0");
+  assert.doesNotMatch(h.bar.innerHTML, /class="ta-inline-snooze"/, "Today inline snooze must not leak to #resource-alert-bar");
+});

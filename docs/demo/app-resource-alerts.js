@@ -6,7 +6,7 @@ duomuApp.register(function* (shared) {
     get activeAlertItems() { return lastVisibleItems; },
     get snoozedAlertItems() { return lastSnoozed; },
     get hasComputedAlerts() { return hasComputedAlerts; },
-    get topAlertInlineSnoozeId() { return inlineSnoozeId; },
+    get topAlertInlineSnoozeId() { return inlineSnoozeScope === "wb" ? inlineSnoozeId : null; },
     get handleTopAlertClick() { return handleTopAlertClick; },
   };
 
@@ -28,13 +28,20 @@ duomuApp.register(function* (shared) {
   };
 
   let lastSignature = "";
+  let lastWbSignature = "";
   let lastItems = [];
   let lastVisibleItems = [];
   let lastSnoozed = [];
   let hasComputedAlerts = false;
   let inlineSnoozeId = null;
+  let inlineSnoozeScope = null;
   let expiryTimer = null;
   const seenActiveIds = new Set();
+
+  function clearInlineSnooze() {
+    inlineSnoozeId = null;
+    inlineSnoozeScope = null;
+  }
 
   // Recall list popover/sheet reusing web/app-pickers.css (.pick-pop, .pick-pop.sheet, .pick-back).
   let pop = null;
@@ -60,7 +67,7 @@ duomuApp.register(function* (shared) {
         closePop(false);
       }
       if (inlineSnoozeId && !event.target.closest?.(".ta-inline-snooze") && !event.target.closest?.("[data-ta-snooze-open]")) {
-        inlineSnoozeId = null;
+        clearInlineSnooze();
         lastSignature = "";
         renderResourceAlerts();
       }
@@ -75,12 +82,15 @@ duomuApp.register(function* (shared) {
       if (inlineSnoozeId) {
         event.preventDefault();
         const prevId = inlineSnoozeId;
-        inlineSnoozeId = null;
+        const prevScope = inlineSnoozeScope;
+        clearInlineSnooze();
         lastSignature = "";
         renderResourceAlerts();
         const safeId = globalThis.CSS?.escape ? globalThis.CSS.escape(prevId) : prevId;
-        ((0, shared.$)(`#resource-alert-bar [data-ta-snooze-open="${safeId}"]`)
-          || (0, shared.$)(`#v-wb [data-ta-snooze-open="${safeId}"]`))?.focus?.({ preventScroll: true });
+        const target = prevScope === "wb"
+          ? (0, shared.$)(`#v-wb [data-ta-snooze-open="${safeId}"]`)
+          : (0, shared.$)(`#resource-alert-bar [data-ta-snooze-open="${safeId}"]`);
+        target?.focus?.({ preventScroll: true });
       }
     });
     globalThis.addEventListener?.("resize", () => {
@@ -303,7 +313,8 @@ duomuApp.register(function* (shared) {
   }
 
   function renderRow(item) {
-    return model()?.renderRowHTML?.(item, { inlineSnoozeId, esc, ico, tx }) || "";
+    const barSnoozeId = inlineSnoozeScope === "wb" ? null : inlineSnoozeId;
+    return model()?.renderRowHTML?.(item, { inlineSnoozeId: barSnoozeId, esc, ico, tx }) || "";
   }
 
   function syncHeadRecallButton(snoozed) {
@@ -399,17 +410,20 @@ duomuApp.register(function* (shared) {
     if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
 
     if (inlineSnoozeId && !reconciled.visible.some((i) => i.id === inlineSnoozeId)) {
-      inlineSnoozeId = null;
+      clearInlineSnooze();
     }
 
     const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
-    const signature = JSON.stringify([
+    const dataSignature = JSON.stringify([
       lang,
-      inlineSnoozeId,
       reconciled.visible.map((i) => [i.id, i.sev, i.title, i.reason, i.titleAttr, i.muted, i.canMute, i.canDismiss, i.actions || null]),
       reconciled.snoozed.map((i) => [i.id, i.sev, i.title, i.snooze?.mode, i.snooze?.until]),
     ]);
+    const signature = JSON.stringify([inlineSnoozeScope, inlineSnoozeId, dataSignature]);
     if (signature === lastSignature) return;
+    const wbSignature = JSON.stringify([inlineSnoozeScope === "wb" ? inlineSnoozeId : null, dataSignature]);
+    const wbChanged = wbSignature !== lastWbSignature;
+    lastWbSignature = wbSignature;
     lastSignature = signature;
 
     syncHeadRecallButton(reconciled.snoozed);
@@ -423,6 +437,7 @@ duomuApp.register(function* (shared) {
       bar.replaceChildren();
       shared.taskDock?.syncPanel?.();
       if (shared.view === "wb") shared.workbench?.refreshAgenda?.();
+      else if (wbChanged) shared.tabShell?.parkedStale?.("today");
       return;
     }
 
@@ -430,6 +445,7 @@ duomuApp.register(function* (shared) {
     bar.hidden = false;
     shared.taskDock?.syncPanel?.();
     if (shared.view === "wb") shared.workbench?.refreshAgenda?.();
+    else if (wbChanged) shared.tabShell?.parkedStale?.("today");
   }
 
   async function handleTopAlertClick(event) {
@@ -464,6 +480,8 @@ duomuApp.register(function* (shared) {
     if (openBtn) {
       event.stopPropagation();
       ensurePop();
+      const inWb = Boolean(openBtn.closest?.("#v-wb") || (!openBtn.closest?.("#resource-alert-bar") && shared.view === "wb"));
+      inlineSnoozeScope = inWb ? "wb" : "bar";
       inlineSnoozeId = openBtn.dataset.taSnoozeOpen;
       lastSignature = "";
       renderResourceAlerts();
@@ -475,7 +493,7 @@ duomuApp.register(function* (shared) {
     const cancelBtn = event.target.closest("[data-ta-snooze-cancel]");
     if (cancelBtn) {
       event.stopPropagation();
-      inlineSnoozeId = null;
+      clearInlineSnooze();
       lastSignature = "";
       renderResourceAlerts();
       return true;
@@ -486,7 +504,7 @@ duomuApp.register(function* (shared) {
       const M = model();
       const item = lastItems.find((entry) => entry.id === pickBtn.dataset.itemId);
       const dur = pickBtn.dataset.taPick;
-      inlineSnoozeId = null;
+      clearInlineSnooze();
       if (!M || !item) return true;
       const next = M.snoozeItem(M.readSnoozed(), item, dur, Date.now());
       M.writeSnoozed(next);
@@ -525,7 +543,7 @@ duomuApp.register(function* (shared) {
 
   globalThis.DuomuI18n?.onChange?.(() => {
     closePop(false);
-    inlineSnoozeId = null;
+    clearInlineSnooze();
     lastSignature = "";
     renderResourceAlerts();
   });
@@ -535,7 +553,7 @@ duomuApp.register(function* (shared) {
     if (!key) return;
     if (event.key !== null && event.key !== key) return;
     closePop(false);
-    inlineSnoozeId = null;
+    clearInlineSnooze();
     lastSignature = "";
     renderResourceAlerts({ readOnlySnooze: true });
   });
