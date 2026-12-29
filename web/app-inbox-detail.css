@@ -292,10 +292,10 @@
   .pref.ext-auto-pref .switch { flex: none; align-self: flex-start; }
 }
 .skel-row { pointer-events: none; align-items: center; }
-.ext-list-rows { min-height: 552px; }
-.ext-list-rows > .skel-row { min-height: 69px; }
-.ext-list-rows > :is(.skel-err, .empty-row) { min-height: 552px; align-content: center; }
-.card-h > .ext-detail { font-weight: var(--fw-normal); }
+.ext-list-loading { min-height: 555px; }
+.ext-list-loading > .skel-row { min-height: 69.5px; }
+.ext-list-loading > .skel-row:last-child { min-height: 68.5px; }
+.card[aria-busy="true"] > .card-h > .ext-detail { font-weight: var(--fw-normal); }
 .skel-box, .skel-line, .skel-pill { background: var(--bg-3); animation: skel-pulse 1.5s ease-in-out infinite; }
 .skel-box { width: 36px; height: 36px; border-radius: calc(10px * var(--round)); flex: none; }
 .skel-box.sm { width: 32px; height: 32px; border-radius: calc(9px * var(--round)); }

@@ -47,7 +47,7 @@
   #super-composer > :not(.super-jump) { flex: 1 0 100%; min-width: 0; }
   #super-composer > #ptx-bar:not(:has(> .ptx-bar-note)) { flex: 1 1 0; }
   #super-composer > #pending-wrap { flex: 1 1 0; margin-bottom: 0; }
-  #super-composer > #pending-wrap :is(.pending-sep, .pending-sum) { display: none; }
+  #super-composer > #pending-wrap .pending-main :is(.pending-sep, .pending-sum) { display: none; }
   /* Both panels span the whole row, whichever half opened them. */
   #super-composer > :is(#ptx-bar, #pending-wrap) { position: static; }
   #super-composer .ptx-bar-panel, #super-composer > #pending-wrap > .pending-list {
