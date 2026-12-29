@@ -266,9 +266,11 @@ duomuApp.register(function* (shared) {
     const shown = [...shared.AGENT_KINDS.map(([k]) => k), "herdr"].filter((k) => ver[k]).map((k) => `${k} ${ver[k]}`);
     const open = mcOpen.has(m.id);
     const bbTag = !m.online && st?.blackboxCount > 0 ? `<span class="tag bad">${globalThis.DuomuI18n?.t("mc.preDeathTop5") ?? "死前 Top 5 已留存"}</span>` : "";
-    return `<section class="mc ${m.online ? "" : "off"}">
+    const badge = shared.connBadgeInfo ? shared.connBadgeInfo(m) : { cls: "", text: m.online ? (globalThis.DuomuI18n?.t("dev.online") ?? "在线") : (globalThis.DuomuI18n?.t("dev.offline") ?? "离线") };
+    const isTransit = badge.cls === "is-restarting" || badge.cls === "is-reconnecting";
+    return `<section class="mc ${m.online || isTransit ? "" : "off"}">
       <header class="mc-h"><span class="mc-ic">${MACHINE_ICON}</span><div class="mc-t">
-        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.DuomuI18n?.t("dev.online") ?? "在线") : (globalThis.DuomuI18n?.t("dev.offline") ?? "离线")}</span>${guardTag}${bbTag}${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.DuomuI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
+        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on${badge.cls ? " " + badge.cls : ""}"><i></i>${(0, shared.esc)(badge.text)}</span>${guardTag}${bbTag}${(0, shared.isOld)(m.version, latest) ? `<span class="tag attn">${globalThis.DuomuI18n?.t("mc.updatable") ?? "可更新"}</span>` : ""}</div>
         <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub)}</p></div></header>
       ${metricsHTML(m)}
       ${open ? detailsHTML(m, latest) : ""}
@@ -280,7 +282,7 @@ duomuApp.register(function* (shared) {
   }
 
   const machineList = (r) => duomuMachines.order([...r.devices.filter((d) => d.kind === "machine"),
-    { id: "", name: r.hub.name, hub: true, online: true, version: r.hub.version, agents: r.hub.agents, home: r.hub.home,
+    { id: "", name: r.hub.name, hub: true, online: true, conn_state: r.hub.conn_state, version: r.hub.version, agents: r.hub.agents, home: r.hub.home,
       cores: r.hub.cores, workers_running: r.hub.workers_running, workers_limit: r.hub.workers_limit,
       workers_limit_custom: r.hub.workers_limit_custom, guard: r.hub.guard, guard_reason: r.hub.guard_reason }], (m) => m.hub);
   function machineCards(r) {
@@ -303,10 +305,12 @@ duomuApp.register(function* (shared) {
       ["diag", globalThis.DuomuI18n?.t("mc.diag") ?? "自检"],
     ].map(([key, label]) =>
       `<button type="button" role="tab" id="mx-tab-${key}" aria-controls="mx-body" class="${key === tab ? "on" : ""}" aria-selected="${key === tab}" data-machine-tab="${key}">${label}</button>`).join("");
-    return `<section id="mx" class="mx ${m.online ? "" : "off"}">
+    const badge = shared.connBadgeInfo ? shared.connBadgeInfo(m) : { cls: "", text: m.online ? (globalThis.DuomuI18n?.t("dev.online") ?? "在线") : (globalThis.DuomuI18n?.t("dev.offline") ?? "离线") };
+    const isTransit = badge.cls === "is-restarting" || badge.cls === "is-reconnecting";
+    return `<section id="mx" class="mx ${m.online || isTransit ? "" : "off"}">
       <div class="mx-top"><button type="button" class="mx-back" data-machine-back>${(0, shared.ico)("chevron-left")}${globalThis.DuomuI18n?.t("mc.allMachines") ?? "全部电脑"}</button></div>
       <header class="mx-head"><span class="mc-ic">${(0, shared.ico)("laptop")}</span><div class="mx-t">
-        <div class="mx-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? (globalThis.DuomuI18n?.t("dev.online") ?? "在线") : (globalThis.DuomuI18n?.t("dev.offline") ?? "离线")}</span></div>
+        <div class="mx-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on${badge.cls ? " " + badge.cls : ""}"><i></i>${(0, shared.esc)(badge.text)}</span></div>
         <p class="mx-sub">${(0, shared.esc)(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="${globalThis.DuomuI18n?.t("mc.thisMachine") ?? "这台电脑"}">${tabs}</div></header>
       <div id="mx-body" data-machine-panel="${tab}" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk" || tab === "monitor"
         ? ""

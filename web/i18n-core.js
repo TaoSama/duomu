@@ -124,6 +124,8 @@ globalThis.DuomuI18n?.add({
     "mob.tabToday": ["今日", "Today"],
     "mob.tabTasks": ["任务", "Tasks"],
     "mob.tabChat": ["对话", "Chat"],
+    "mob.chatPending": ["待确认 {n}", "{n} pending confirmation"],
+    "mob.chatRunning": ["进行中 {n}", "{n} in progress"],
     "mob.tabInbox": ["收件箱", "Inbox"],
     "mob.tabMore": ["更多", "More"],
     "mob.sessions": ["会话列表", "Sessions"],

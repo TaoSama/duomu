@@ -694,6 +694,8 @@ duomuApp.register(function* (shared) {
     (0, shared.layerStep)({ taskPanel: taskPanelSnapshot() });
   }
   function dismissTaskPanel(after) {
+    // On #/tasks the panel is the page: closing it would leave a blank view.
+    if (shared.view === "tasks") { after?.(); return; }
     if (taskPanelLayer && history.state?.taskPanel?.layer === taskPanelLayer) {
       if (after) addEventListener("popstate", after, { once: true });
       const delta = taskPanelLayer - shared.navCur - 1;
