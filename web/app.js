@@ -529,7 +529,7 @@ duomuApp.register(function* (shared) {
     const hash = location.hash;
     // Signing in again on a page that has shown an account: nothing goes back on
     // the screen, not even its drafts, until the hub says who this is.
-    const again = !!shared.booted;
+    const again = typeof shared.booted !== "undefined" && !!shared.booted;
     const canUseSnap = !again && !shared.draftsSignedOut && !t && !code;
     const fromSnap = canUseSnap && !shared.duomuEntryLink.test(hash) &&
       !/^#\/d\/e\d+$/.test(hash) && !duomuTaskDelivery.deliveryLink.test(hash) && loadSnap();
