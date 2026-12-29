@@ -235,6 +235,7 @@
    Automatically defers when the global .icon-hover-tip module is active. */
 body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt-tip]::after {
   content: attr(data-prompt-tip);
+  display: none;
   position: absolute;
   left: 50%;
   bottom: calc(100% + 6px);
@@ -260,11 +261,13 @@ body:not(:has(.icon-hover-tip)) .prompt-buttons-dock [data-prompt-button][data-p
 }
 @media (hover: hover) and (pointer: fine) {
   body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt-tip]:hover::after {
+    display: block;
     opacity: 1;
     visibility: visible;
   }
 }
 body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt-tip]:focus-visible::after {
+  display: block;
   opacity: 1;
   visibility: visible;
 }
@@ -319,6 +322,7 @@ body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt
 .prompt-pb-link { margin-inline-start: auto; flex: none; }
 
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .prompt-buttons-dock { position: relative; z-index: 2; padding-top: 6px; }
   .prompt-buttons [data-prompt-button],
   .pb-overflow-btn { position: relative; }
   .prompt-buttons [data-prompt-button]::before,

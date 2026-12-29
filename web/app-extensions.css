@@ -145,6 +145,7 @@
   .lark-bot-agent .set-grid.three { grid-template-columns: minmax(0, 1fr); }
   .lark-bot-agent .set-grid { gap: 8px 12px; }
   .lark-bot-head { align-items: end; }
+  .lark-bot-head > .btn { min-height: var(--ctl-h); height: var(--ctl-h); }
   .lark-bot-head .ext-head { gap: 8px; }
   .lark-bot-head .ext-icon.big { width: 40px; height: 40px; }
   .lark-bot-layout { display: block; }

@@ -1,10 +1,10 @@
 
 /* ─── pickers (enhanced <select>) ─── */
 /* The narrow layout below sets the pickers’ touch height. */
-.imgedit .pick { height: var(--btn-h); }
+.imgedit .pick { height: 34px; }
 select.picked { display: none; }
 .pick {
-  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; height: var(--input-h); padding: 0 8px 0 10px; text-align: left;
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; height: var(--ctl-h); padding: 0 8px 0 10px; text-align: left;
   border: var(--bw) solid var(--line-2); border-radius: calc(8px * var(--round)); background: var(--bg); color: var(--fg);
   font-size: var(--fs-meta); font-weight: var(--fw-normal); line-height: calc(var(--lh-ui) - 0.1); cursor: pointer;
   transition: border-color .15s, box-shadow .15s, background .15s;
@@ -23,7 +23,7 @@ select.picked { display: none; }
 .pick:disabled { opacity: .5; cursor: default; }
 .pick.editing { display: none; }
 .pick-input {
-  width: 100%; min-width: 0; height: var(--input-h); padding: 0 10px; border: var(--bw) solid var(--fg-2); border-radius: calc(8px * var(--round));
+  width: 100%; min-width: 0; height: var(--ctl-h); padding: 0 10px; border: var(--bw) solid var(--fg-2); border-radius: calc(8px * var(--round));
   background: var(--bg); color: var(--fg); font: var(--fs-meta) var(--mono); outline: none;
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 8%, transparent);
 }

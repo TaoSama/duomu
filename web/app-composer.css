@@ -56,7 +56,8 @@
   @keyframes unread-pulse { from { background: color-mix(in srgb, var(--info) 12%, transparent); } }
 }
 @media (pointer: coarse) {
-  .super-jump::after { content: ""; position: absolute; inset: -4px; }
+  .super-jump { width: var(--icon-btn-h); height: var(--icon-btn-h); }
+  .super-jump::after { content: ""; position: absolute; inset: -6px; }
 }
 #super-composer:has(.pending-wrap.open) .super-jump,
 #super-composer:has(.cbox.linked) .super-jump,
@@ -178,28 +179,38 @@ a.pending-jump { padding-right: 10px; }
   outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--attn) 40%, transparent);
 }
 @media (pointer: coarse) {
-  .pending-main, .receipt-banner { font-size: var(--fs-meta); padding: 0 10px 0 12px; }
-  .pending-clear-all { position: relative; padding: 0 12px; font-size: var(--fs-meta); }
-  .pending-clear-all::after { content: ""; position: absolute; inset: -6px 0; }
+  .pending-wrap { margin-top: 6px; }
+  .pending-bar { overflow: visible; }
+  .pending-main, .receipt-banner { position: relative; font-size: var(--fs-meta); padding: 0 10px 0 12px; border-radius: calc(11px * var(--round)) 0 0 calc(11px * var(--round)); }
+  .pending-main::after { content: ""; position: absolute; inset: -7px 0; }
+  .pending-clear-all { position: relative; padding: 0 12px; font-size: var(--fs-meta); border-radius: 0 calc(11px * var(--round)) calc(11px * var(--round)) 0; }
+  .pending-clear-all::after { content: ""; position: absolute; inset: -7px 0; }
   .pending-list { max-height: min(196px, 38vh, var(--composer-overlay-max, 38vh)); }
-  .pending-jump { padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
+  .pending-item { min-height: 44px; }
+  .pending-jump { min-height: 44px; padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
   .pending-item .pending-x { width: var(--icon-btn-h); height: var(--icon-btn-h); }
   .pending-item.is-pin { min-height: 44px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
   }
   .pending-item.is-pin .pending-x::after {
-    content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
+    content: ""; position: absolute; inset: -6px -2px;
   }
+  .cbar { position: relative; z-index: 2; }
+  .cbar .chips { padding-block: 10px; margin-block: -10px; }
+  .keys { padding-top: 8px; padding-bottom: 8px; margin-bottom: -8px; }
+  .keys button { position: relative; height: var(--ctl-h); }
+  .keys button::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .ask-muted-bar { flex-wrap: wrap; }
+  .pending-item { min-height: 44px; }
   .pending-item.is-pin { min-height: 44px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
   }
   .pending-item.is-pin .pending-x::after {
-    content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
+    content: ""; position: absolute; inset: -6px -2px;
   }
 }
 @media (max-width: 440px) {
@@ -488,8 +499,8 @@ a.pending-jump { padding-right: 10px; }
 .pending-wrap .pending-item :is(button, a).pending-jump { min-height: var(--seg-h); padding-block: 6px; }
 .pending-wrap .pending-item .pending-x { width: var(--seg-h); height: var(--seg-h); }
 @media (pointer: coarse), (max-width: 760px) {
-  .pending-wrap .pending-item :is(button, a).pending-jump { position: relative; min-height: var(--ctl-h); }
-  .pending-wrap .pending-item :is(button, a).pending-jump::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
+  .pending-wrap .pending-item { min-height: 44px; }
+  .pending-wrap .pending-item .pending-jump { min-height: 44px; }
   .pending-wrap .pending-defer, .pending-wrap .pending-item .pending-x { position: relative; }
   .pending-wrap .pending-item .pending-x::after, .pending-wrap .pending-defer::after { content: ""; position: absolute; inset: -6px -2px; }
 }

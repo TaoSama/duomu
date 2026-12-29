@@ -140,7 +140,7 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("http://collie-test.local/#/auto/inbox");
+  await page.goto("http://collie-test.local/?clean#/auto/inbox");
   await page.locator('.inbox-row[data-conv="larkx:7000000000000000100"]').waitFor({ state: "visible" });
   return { page, errors };
 }

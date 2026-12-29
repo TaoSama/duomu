@@ -431,7 +431,7 @@ dialog.scope-sheet .scopes-form textarea {
 /* ── Task panel topic row Config button (32px across desktop and touch) ── */
 .pt-row-cfg {
   flex: none;
-  margin-right: 6px;
+  margin-right: 4px;
   height: var(--ctl-h);
   padding: 0 10px;
   font-size: var(--btn-fs);
@@ -628,6 +628,7 @@ dialog.scope-sheet .scopes-form textarea {
     inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0;
   }
   .pt-row-cfg {
+    margin-right: 6px;
     --hit-inset-x: -2px;
     z-index: 1;
   }

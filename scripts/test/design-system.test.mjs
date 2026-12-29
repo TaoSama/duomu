@@ -308,4 +308,52 @@ test("rejects whole-file or undocumented control-size exemptions", () => {
     value: "36px",
     reason: "explicit single-selector exemption",
   }]).length, 0);
+  // Stale exemptions must fail instead of silently rotting.
+  const stale = applyControlExemptions([], [{
+    file: "web/a.css",
+    context: ".unused .btn",
+    property: "height",
+    value: "36px",
+    reason: "dead exemption",
+  }]);
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].rule, "stale-exemption");
+});
+
+test("blocks R1 bypass vectors: .pt-row-cfg, new classes, calc/rem/em/var(--hit-min), token overrides, nesting, JS cssText/setAttribute/Object.assign", () => {
+  const bypassCss = `
+@media (pointer: coarse) {
+  .pt-row-cfg { min-height: 44px; }
+  .foo-action { height: 44px; }
+  .foo-button { height: 2.75rem; }
+  #go-now { min-height: 44px; }
+  [role="button"] { height: 44px; }
+  a.btn { height: calc(22px * 2); }
+  div.seg { height: max(44px, 2rem); }
+  .card.btn { min-height: var(--hit-min); }
+  .icon-btn.has-update-pill { height: 40px; }
+}
+.pt-row-cfg {
+  @media (pointer: coarse) { min-height: 44px; }
+}
+.local-hack { --ctl-h: 44px; }
+`;
+  const cssHits = findControlSizeViolations(bypassCss, "web/zz-review.css");
+  assert.equal(cssHits.length, 11, `expected all 11 CSS bypasses caught, got: ${cssHits.map((h) => h.message).join("\n")}`);
+  // Verify P2-5: `.icon-btn.has-update-pill` recommends --icon-btn-h, not --pill-h.
+  const iconPillHit = cssHits.find((h) => h.context.includes("has-update-pill"));
+  assert.ok(iconPillHit, "must flag .icon-btn.has-update-pill");
+  assert.match(iconPillHit.message, /var\(--icon-btn-h\)/);
+  // Verify skins.css is NOT exempted from touch bloat or touch token override.
+  const skinBypass = `@media (pointer: coarse) { :root[data-skin="linear"] { --ctl-h: 44px; } .btn { height: 44px; } }`;
+  assert.equal(findControlSizeViolations(skinBypass, "web/skins.css").length, 2);
+
+  const bypassJs = `
+el.style.cssText = "min-height: 44px; padding: 0 8px;";
+el.setAttribute("style", "height: 2.75rem");
+Object.assign(btn.style, { minHeight: "44px" });
+const s = "<style>.x { min-height: 44px; }</style>";
+`;
+  const jsHits = findInlineControlHeights(bypassJs, "web/zz-review.js");
+  assert.equal(jsHits.length, 4, `expected all 4 JS bypasses caught, got: ${jsHits.map((h) => h.message).join("\n")}`);
 });

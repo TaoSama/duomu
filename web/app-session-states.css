@@ -214,7 +214,7 @@
 .ask-card .opts > :is(.opt, .btn) { max-inline-size: 100%; white-space: normal; }
 .ask-card .opts > .btn.small { height: auto; min-height: var(--ctl-h); }
 @media (pointer: coarse) {
-  .ask-card .opts { row-gap: 10px; }
+  .ask-card .opts { row-gap: 12px; }
 }
 .ask-card .answer { font-size: var(--fs-meta); color: var(--t-secondary); white-space: pre-wrap; }
 .ask-card .where { font-size: var(--fs-small); color: var(--t-meta); }

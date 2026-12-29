@@ -170,9 +170,9 @@
   .wb-assistant-foot { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .wb-assistant-composer { padding-inline-end: 0; }
   #wb-assistant-send:hover:not(:focus-visible) { background: transparent; }
-  .wb-assistant-composer textarea { font-size: max(16px, var(--fs-body)); }
 }
 @media (max-width: 599.98px), (pointer: coarse) {
+  .wb-assistant-composer textarea { font-size: max(16px, var(--fs-body)); }
   .wb-snooze .wb-item { min-height: 44px; }
   .wb-assistant-suggestions button { position: relative; }
   .wb-assistant-suggestions button::after { content: ""; position: absolute; inset: -6px 0; }

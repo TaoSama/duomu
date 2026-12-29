@@ -17,6 +17,12 @@
 .tp-tabs { padding: 3px 16px; }
 .tp-tabs .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; background: var(--bg-2); }
 .tp-tabs .seg::-webkit-scrollbar { display: none; }
+@media (pointer: coarse) {
+  .tp-h { padding-block: 6px; }
+  .tp-tabs { overflow-x: auto; scrollbar-width: none; padding-block: 9px; margin-block: -3px -6px; }
+  .tp-tabs::-webkit-scrollbar { display: none; }
+  .tp-tabs .seg { overflow: visible; max-width: none; width: max-content; min-width: 100%; }
+}
 .tp-workbench { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 16px; min-height: 40px; color: var(--t-secondary); font-size: var(--fs-meta); font-weight: var(--fw-medium); text-decoration: none; }
 .tp-workbench:hover { color: var(--fg); background: var(--bg-2); }
 .tp-workbench > svg { width: 13px; height: 13px; flex: none; color: var(--t-icon); }

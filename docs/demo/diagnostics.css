@@ -67,7 +67,13 @@
   .dg-badge.run svg, .dg-status.run svg { animation: none; }
   .dg-chevron { transition: none; }
 }
+@media (pointer: coarse) {
+  .mx-back, .mc-diag { position: relative; min-height: var(--ctl-h); }
+  .mx-back::after, .mc-diag::after { content: ""; position: absolute; inset: -6px 0; }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mx-back, .mc-diag { position: relative; min-height: var(--ctl-h); }
+  .mx-back::after, .mc-diag::after { content: ""; position: absolute; inset: -6px 0; }
   #devices-body:has(> .mx) { padding: 12px 12px 96px; scrollbar-width: none; scrollbar-gutter: auto; }
   .mx-head { flex-wrap: wrap; gap: 10px; padding-bottom: 12px; }
   .mx-seg { margin-left: 0; width: 100%; }

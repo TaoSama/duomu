@@ -21,25 +21,11 @@
     "reason": "用户约束：折叠屏展开态侧栏搜索清除按钮保持 44px 不改"
   },
   {
-    "file": "web/app-mobile-5tab.css",
-    "context": "@media (max-width: 599.98px) > .mob-tab",
-    "property": "min-height",
-    "value": "48px",
-    "reason": "用户约束：手机底部导航栏固定约 48px，仅留图标"
-  },
-  {
     "file": "web/mobile-tabbar-platform.css",
     "context": "@media (max-width: 599.98px) > :root:not([data-mobile-platform= ]) body.mob-5tab #mob-tabbar .mob-tab",
     "property": "min-height",
     "value": "54px",
-    "reason": "手机底栏平台样式，由 feat/mobile-nav-icons 分支统一收敛为 48px 图标底栏（本分支不改 #mob-tabbar 避免冲突）"
-  },
-  {
-    "file": "web/mobile-tabbar-platform.css",
-    "context": "@media (max-width: 599.98px) > :root[data-mobile-platform= ] body.mob-5tab #mob-tabbar .mob-tab",
-    "property": "min-height",
-    "value": "48px",
-    "reason": "用户约束：手机底栏 iOS 平台固定 48px"
+    "reason": "Android 手机底栏平台样式，由 feat/mobile-nav-icons 分支统一收敛为 44px 纯图标底栏"
   },
   {
     "file": "web/app-sidebar-select.css",
@@ -56,11 +42,18 @@
     "reason": "透明无边框 44px 点击外框，内部可见药丸 .ptx-pill / .ptx-ico-pill 保持 var(--chip-compact-h) (28px)"
   },
   {
+    "file": "web/app-composer.css",
+    "context": "@media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) > .send.has-circle",
+    "property": "height",
+    "value": "var(--hit-min)",
+    "reason": "透明无边框 44px 发送按钮点击外框，内部可见圆形按钮 .send-circle 保持 32px（与 .ptx-chip 同模式）"
+  },
+  {
     "file": "web/app-automation.css",
     "context": ".log-chip",
     "property": "height",
     "value": "30px",
-    "reason": "桌面端既有筛选芯片高度（电脑端外观不变；触屏已切至 var(--chip-h)）"
+    "reason": "桌面端既有筛选芯片高度（电脑端零变化；触屏已统一至 var(--chip-h) + 44px 透明热区）"
   },
   {
     "file": "web/app-automation.css",
@@ -74,7 +67,7 @@
     "context": ".bm-row-head .pill.plain",
     "property": "height",
     "value": "20px",
-    "reason": "桌面端书签行头既有 20px 状态标签（电脑端外观不变）"
+    "reason": "桌面端书签行头既有 20px 状态标签（电脑端零变化）"
   },
   {
     "file": "web/app-bookmarks.css",
@@ -88,14 +81,14 @@
     "context": ".bm-reader-meta .pill.plain",
     "property": "height",
     "value": "20px",
-    "reason": "桌面端书签阅读器元信息既有 20px 胶囊（电脑端外观不变）"
+    "reason": "桌面端书签阅读器元信息既有 20px 胶囊（电脑端零变化）"
   },
   {
     "file": "web/app-composer.css",
     "context": ".keys button",
     "property": "height",
     "value": "30px",
-    "reason": "桌面端终端快捷键条既有 30px 按钮（电脑端外观不变；触屏用 ::after 外扩至 44px）"
+    "reason": "桌面端终端快捷键条既有 30px 按钮（电脑端零变化；触屏已切至 var(--ctl-h) + 44px 透明热区且父容器不裁切）"
   },
   {
     "file": "web/app-composer.css",
@@ -109,7 +102,7 @@
     "context": ".lark-bot-head > .btn",
     "property": "min-height",
     "value": "40px",
-    "reason": "桌面端飞书机器人页头对齐 40px 头像的主操作按钮（电脑端外观不变）"
+    "reason": "桌面端飞书机器人页头对齐 40px 头像的主操作按钮（电脑端零变化；触屏已切至 var(--ctl-h) + 44px 热区）"
   },
   {
     "file": "web/app-feedback.css",
@@ -123,7 +116,7 @@
     "context": ".conv-chip-btn",
     "property": "height",
     "value": "26px",
-    "reason": "桌面端收件箱详情内联芯片（26px，触屏用 ::after 外扩至 44px）"
+    "reason": "桌面端收件箱详情内联芯片（26px，触屏用 ::after 外扩至 44px 且父滚动条不裁切）"
   },
   {
     "file": "web/app-inbox-detail.css",
@@ -134,10 +127,17 @@
   },
   {
     "file": "web/app-inbox-list.css",
+    "context": ".inbox-help-btn",
+    "property": "height",
+    "value": "34px",
+    "reason": "桌面端收件箱说明按钮固定 34px（保持四套皮肤电脑端零变化，避免跟随皮肤 --btn-h 漂移）"
+  },
+  {
+    "file": "web/app-inbox-list.css",
     "context": ".inbox-help-bar .icon-btn",
     "property": "height",
     "value": "26px",
-    "reason": "桌面端帮助提示条关闭图标（26px，触屏用 ::after 外扩至 44px）"
+    "reason": "桌面端帮助提示条关闭图标（26px，触屏用 ::after inset -9px 外扩至 44px）"
   },
   {
     "file": "web/app-inbox-list.css",
@@ -145,6 +145,13 @@
     "property": "height",
     "value": "24px",
     "reason": "桌面端会话横幅关闭微图标（24px，触屏用 ::after 外扩至 44px）"
+  },
+  {
+    "file": "web/app-inbox-list.css",
+    "context": ".conv-history > button",
+    "property": "min-height",
+    "value": "44px",
+    "reason": "桌面端历史消息加载按钮既有高度（电脑端零变化；触屏已统一至 var(--ctl-h) + 44px 透明热区）"
   },
   {
     "file": "web/app-layout.css",
@@ -155,73 +162,94 @@
   },
   {
     "file": "web/app-messages.css",
+    "context": ":is(.md-code-copy, .md-code-share)",
+    "property": "min-height",
+    "value": "34px",
+    "reason": "桌面端代码块复制/出图按钮固定 34px（保持四套皮肤电脑端零变化，避免跟随 Linear/Codex/Kami --btn-h 漂移）"
+  },
+  {
+    "file": "web/app-messages.css",
     "context": ".re-draft button",
     "property": "height",
     "value": "24px",
-    "reason": "引用回复条内嵌取消微图标（24px，触屏用 ::after 外扩至 44px）"
+    "reason": "引用回复条内嵌取消微图标（24px，触屏已设父级 overflow: visible 且 ::after inset -10px 实测 44px）"
   },
   {
     "file": "web/app-msg-triggers-log.css",
     "context": ".mt-pick-chip",
     "property": "height",
     "value": "30px",
-    "reason": "桌面端触发器筛选芯片既有 30px 高度（电脑端外观不变；触屏用 ::after 外扩至 44px）"
+    "reason": "桌面端触发器筛选芯片既有 30px 高度（电脑端零变化；触屏已切至 var(--chip-h) + overflow: visible 实测 44px）"
   },
   {
     "file": "web/app-msg-triggers-log.css",
     "context": ".mt-model-chip .mt-model-pick",
     "property": "height",
     "value": "26px",
-    "reason": "嵌在 28px .mt-model-chip 内的子按钮（26px）"
-  },
-  {
-    "file": "web/app-msg-triggers-log.css",
-    "context": ".mt-model-chip .mt-model-rm",
-    "property": "height",
-    "value": "24px",
-    "reason": "嵌在 28px .mt-model-chip 内的删除微图标（24px，触屏用 ::after 外扩至 44px）"
+    "reason": "嵌在 28px .mt-model-chip 内的模型名子按钮（26px，触屏已用 ::after inset -9px 0 外扩至 44px）"
   },
   {
     "file": "web/app-msg-triggers-log.css",
     "context": ".mt-chat-chip",
     "property": "height",
     "value": "24px",
-    "reason": "桌面端已选群聊胶囊（24px，电脑端外观不变；触屏切至 var(--chip-compact-h)）"
+    "reason": "桌面端已选群聊胶囊（24px，电脑端零变化；触屏切至 var(--chip-compact-h)）"
+  },
+  {
+    "file": "web/app-pickers.css",
+    "context": ".imgedit .pick",
+    "property": "height",
+    "value": "34px",
+    "reason": "桌面端图片编辑器下拉框固定 34px（保持四套皮肤电脑端零变化）"
   },
   {
     "file": "web/app-reader.css",
     "context": ".fv-act-btn",
     "property": "min-block-size",
     "value": "30px",
-    "reason": "桌面端文件阅读器顶栏既有 30px 工具图标（电脑端外观不变；触屏用 ::before 外扩至 44px）"
+    "reason": "桌面端文件阅读器顶栏既有 30px 工具图标（电脑端零变化；触屏已切至 var(--icon-btn-h) + ::before 44px）"
   },
   {
     "file": "web/app-reader.css",
     "context": ".fv-act-btn",
     "property": "height",
     "value": "30px",
-    "reason": "桌面端文件阅读器顶栏既有 30px 工具图标（电脑端外观不变；触屏用 ::before 外扩至 44px）"
+    "reason": "桌面端文件阅读器顶栏既有 30px 工具图标（电脑端零变化；触屏已切至 var(--icon-btn-h) + ::before 44px）"
   },
   {
     "file": "web/app-reader.css",
     "context": ".fv-copy-btn",
     "property": "min-block-size",
     "value": "30px",
-    "reason": "桌面端文件阅读器复制图标（30px，电脑端外观不变；触屏用 ::before 外扩至 44px）"
+    "reason": "桌面端文件阅读器复制图标（30px，电脑端零变化；触屏已切至 var(--icon-btn-h) + ::before 44px）"
   },
   {
     "file": "web/app-reader.css",
     "context": ".fv-copy-btn",
     "property": "height",
     "value": "30px",
-    "reason": "桌面端文件阅读器复制图标（30px，电脑端外观不变；触屏用 ::before 外扩至 44px）"
+    "reason": "桌面端文件阅读器复制图标（30px，电脑端零变化；触屏已切至 var(--icon-btn-h) + ::before 44px）"
   },
   {
-    "file": "web/app-reader.css",
-    "context": ".ask .sheet-foot .btn",
+    "file": "web/app-settings.css",
+    "context": ".tm-sched-chip",
     "property": "height",
-    "value": "48px",
-    "reason": "全宽堆叠确认弹窗 .sheet.ask 的圆角大号确认按钮（桌面/移动端同款全宽 CTA，紧凑确认框已用 .ask-compact + var(--btn-h)）"
+    "value": "20px",
+    "reason": "桌面端定时任务时间标签保持既有 20px 与圆角（决策 #1：电脑端零变化）"
+  },
+  {
+    "file": "web/app-settings.css",
+    "context": ".switch.tm-switch",
+    "property": "width",
+    "value": "34px",
+    "reason": "桌面端定时任务开关保持既有 34×20px（决策 #1：电脑端零变化；触屏已切至 38×22px）"
+  },
+  {
+    "file": "web/app-settings.css",
+    "context": ".switch.tm-switch",
+    "property": "height",
+    "value": "20px",
+    "reason": "桌面端定时任务开关保持既有 34×20px（决策 #1：电脑端零变化；触屏已切至 38×22px）"
   },
   {
     "file": "web/app-sidebar-projects.css",
@@ -235,7 +263,7 @@
     "context": ".proj-act-btn",
     "property": "height",
     "value": "24px",
-    "reason": "桌面端侧栏项目分组头 24px 微图标（电脑端外观不变；触屏切至 var(--icon-btn-h) + ::after）"
+    "reason": "桌面端侧栏项目分组头 24px 微图标（电脑端零变化；触屏切至 var(--icon-btn-h) + ::after 纵向 44px 零水平抢点）"
   },
   {
     "file": "web/app.css",
@@ -249,14 +277,14 @@
     "context": ".login-card input, .login-card .btn",
     "property": "height",
     "value": "38px",
-    "reason": "登录页独立全宽输入与登录主按钮（桌面/移动端一致的 38px 品牌登录表单，电脑端外观不变）"
+    "reason": "登录页独立全宽输入与登录主按钮（桌面/移动端一致的 38px 品牌登录表单，电脑端零变化）"
   },
   {
     "file": "web/file-quotes.css",
     "context": ".qbar button",
     "property": "height",
     "value": "30px",
-    "reason": "桌面端文本选区浮动引用栏按钮（30px，电脑端外观不变；触屏用 ::after 外扩至 44px）"
+    "reason": "桌面端文本选区浮动引用栏按钮（30px，电脑端零变化；触屏用 ::after 外扩至 44px）"
   },
   {
     "file": "web/file-quotes.css",
@@ -277,7 +305,7 @@
     "context": ".im-select, .im-picker, .im-input",
     "property": "min-height",
     "value": "30px",
-    "reason": "飞书交互卡片内嵌 30px 表单控件（电脑端外观不变）"
+    "reason": "飞书交互卡片内嵌 30px 表单控件（电脑端零变化）"
   },
   {
     "file": "web/inbox-message.css",
@@ -291,14 +319,14 @@
     "context": ".lark-topic-acts button",
     "property": "min-height",
     "value": "38px",
-    "reason": "飞书话题消息操作栏按钮（桌面/移动端一致，电脑端外观不变）"
+    "reason": "桌面端飞书话题消息操作栏按钮（电脑端零变化；触屏已统一至 var(--ctl-h) + 44px 透明热区）"
   },
   {
     "file": "web/inbox-message.css",
     "context": ".lark-urgent-search input",
     "property": "min-height",
     "value": "30px",
-    "reason": "飞书加急收件人弹窗内嵌 30px 搜索输入（电脑端外观不变）"
+    "reason": "飞书加急收件人弹窗内嵌 30px 搜索输入（电脑端零变化）"
   },
   {
     "file": "web/inbox-message.css",
@@ -312,7 +340,7 @@
     "context": ".mon-bb-pick",
     "property": "height",
     "value": "30px",
-    "reason": "桌面端黑匣子时间点胶囊（30px，电脑端外观不变；触屏切至 var(--chip-h) + ::after）"
+    "reason": "桌面端黑匣子时间点胶囊（30px，电脑端零变化；触屏切至 var(--chip-h) + ::after）"
   },
   {
     "file": "web/rich-text.css",
@@ -326,7 +354,7 @@
     "context": ".rich-dialog-head > button",
     "property": "height",
     "value": "36px",
-    "reason": "桌面端富文本全屏查看器顶栏按钮（36px，电脑端外观不变；触屏用 ::after 外扩至 44px）"
+    "reason": "桌面端富文本全屏查看器顶栏按钮（36px，电脑端零变化；触屏用 ::after 外扩至 44px）"
   },
   {
     "file": "web/share.css",

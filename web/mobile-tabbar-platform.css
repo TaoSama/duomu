@@ -93,7 +93,7 @@
   }
 
   :root[data-mobile-platform="ios"] #wb-tabs.wb-tabs .wb-item {
-    min-height: 48px;
+    min-height: var(--mob-nav-h);
     padding: 4px 4px 3px;
     gap: 2px;
     border-radius: 22px;
@@ -235,7 +235,7 @@
   }
 
   :root[data-mobile-platform="ios"] body.mob-5tab #mob-tabbar .mob-tab {
-    min-height: 48px;
+    min-height: var(--mob-nav-h);
     border-radius: 22px;
     gap: 2px;
   }

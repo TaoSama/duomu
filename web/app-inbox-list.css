@@ -31,7 +31,7 @@
 .inbox-ch:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 14%, transparent); }
 .inbox-chs-sep { height: var(--bw); margin: 5px 8px; background: var(--line); }
 .inbox-help-btn {
-  display: inline-flex; align-items: center; gap: 7px; width: 100%; height: var(--btn-h); padding: 0 10px; margin-top: 4px;
+  display: inline-flex; align-items: center; gap: 7px; width: 100%; height: 34px; padding: 0 10px; margin-top: 4px;
   border: 0; border-radius: calc(9px * var(--round)); background: transparent; color: var(--t-meta); font-size: var(--fs-small); text-align: left;
   transition: background .12s, color .12s;
 }
@@ -45,6 +45,10 @@
 .inbox-help-bar p { margin: 0; flex: 1; }
 .inbox-help-bar .icon-btn { width: 26px; height: 26px; flex: none; }
 .inbox-help-bar .icon-btn > svg { width: 14px; height: 14px; }
+@media (pointer: coarse) {
+  .inbox-help-bar .icon-btn { position: relative; }
+  .inbox-help-bar .icon-btn::after { content: ""; position: absolute; inset: -9px; }
+}
 .inbox-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; height: 100%; }
 .inbox-search-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .inbox-search-actions > .inbox-search { flex: 1; min-width: 0; }
@@ -140,6 +144,10 @@
   border: var(--bw) solid var(--line); border-radius: 999px; background: var(--bg-2);
 }
 .conv-ai-lab { font-size: var(--fs-tiny); font-weight: var(--fw-strong); color: var(--t-secondary); letter-spacing: .02em; }
+.conv-ai-pill .switch { transform: scale(.86); transform-origin: center; }
+@media (max-width: 760px), (pointer: coarse) {
+  .conv-ai-pill .switch { transform: none; }
+}
 .conv-cfg-btn { width: var(--icon-btn-h); height: var(--icon-btn-h); border-radius: calc(8px * var(--round)); }
 .conv-cfg-btn > svg { width: 16px; height: 16px; }
 .conv-cfg-btn.on { background: var(--bg-3); color: var(--fg); }
@@ -186,6 +194,9 @@
 .conv-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .conv-msgs { list-style: none; margin: 0; padding: 8px 16px calc(48px + var(--inbox-history-tail, 0px)); flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
 .conv-history { display: grid; justify-items: center; gap: 4px; padding: 8px 0; color: var(--t-meta); font-size: var(--fs-small); }
-.conv-history > button { min-height: var(--ctl-h); }
+.conv-history > button { min-height: 44px; }
+@media (max-width: 760px), (pointer: coarse) {
+  .conv-history > button { min-height: var(--ctl-h); }
+}
 .conv-msgs-empty { display: grid; place-items: center; }
 .conv-preview-msgs { flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; }

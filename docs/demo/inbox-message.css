@@ -225,7 +225,7 @@
 .im-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .im-field:not(.short) { grid-column: 1 / -1; }
 .im-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.im-content .im-action { justify-self: start; max-width: 100%; height: auto; min-height: 32px; white-space: normal; text-decoration: none; text-align: center; }
+.im-content .im-action { justify-self: start; max-width: 100%; height: auto; min-height: var(--ctl-h); white-space: normal; text-decoration: none; text-align: center; }
 .im-content .im-action-fill { width: 100%; }
 .im-card:not(.im-calendar) .im-action.primary:not(:disabled) {
   background: var(--info);
@@ -542,7 +542,7 @@
 .lark-inbox-reaction {
   --reaction-bg: var(--bg-3); --reaction-line: transparent;
   position: relative; isolation: isolate;
-  display: inline-flex; align-items: center; gap: 5px; min-height: 32px; max-width: 100%; padding: 3px 9px;
+  display: inline-flex; align-items: center; gap: 5px; min-height: var(--ctl-h); max-width: 100%; padding: 3px 9px;
   border: 0; border-radius: 999px; background: transparent;
   font-size: var(--fs-small); color: var(--t-secondary); cursor: pointer;
 }
@@ -867,6 +867,7 @@ button.lark-message-quote:hover { text-decoration: underline; }
   .lark-urgent-quick button,
   .lark-urgent-read-summary,
   .conv-mention-pill > button { position: relative; }
+  .lark-topic-acts button { min-height: var(--ctl-h); height: var(--ctl-h); }
   .im-content .im-action::after,
   .im-panel-link::after,
   .lark-topic-acts button::after,

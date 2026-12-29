@@ -43,9 +43,9 @@
   .shortcut-platform button { position: relative; }
   .shortcut-platform button::after { content: ""; position: absolute; inset: -6px 0; }
   #prefs-body .pref .seg { align-self: stretch; height: var(--seg-h); }
-  #prefs-body .pref .seg[data-pref="dockBadge"] { height: auto; min-height: var(--seg-h); row-gap: 6px; }
+  #prefs-body .pref .seg[data-pref="dockBadge"] { height: auto; min-height: var(--seg-h); row-gap: 16px; }
   #prefs-body .pref .seg button { flex: 1; }
-  #prefs-body .pref .seg[data-pref="dockBadge"] button { flex: 1 1 auto; --hit-inset-y: -3px; }
+  #prefs-body .pref .seg[data-pref="dockBadge"] button { flex: 1 1 auto; }
   .shortcut-platform { height: var(--seg-h); }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {

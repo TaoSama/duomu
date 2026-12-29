@@ -317,8 +317,9 @@
 .reply-file:is(:hover, :focus-visible) > .reply-file-open { color: var(--fg); transform: translate(1px, -1px); }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .msg ul.reply-files { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; }
-  .msg a.reply-file { min-height: 36px; }
+  .msg ul.reply-files { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; row-gap: 12px; }
+  .msg a.reply-file { min-height: var(--ctl-h); position: relative; }
+  .msg a.reply-file::after { content: ""; position: absolute; inset: -6px 0; }
   .reply-file-machine { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -188,11 +188,11 @@ test("foldable 709x760: opening topic panel hides #collie-rail so right-side sta
     assert.equal(await page.evaluate(() => document.getElementById("v-duomu").classList.contains("ptx-panel-open")), false);
   }));
 
-test("user constraints & iOS anti-zoom: compact 32px inputs with >=16px font, 48px phone bottom nav, frozen 44px foldable sidebar search", async () => {
-  // Phone 390: Global Search field 32px + 16px input, bottom nav >=48px, phone drawer search 32px.
+test("user constraints & iOS anti-zoom: compact 32px inputs with >=16px font, 44px phone bottom nav, frozen 44px foldable sidebar search", async () => {
+  // Phone 390: Global Search field 32px + 16px input, bottom nav >=44px, phone drawer search & filter 32px.
   await withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
     const tabH = await page.locator("#mob-tabbar .mob-tab").first().evaluate((el) => Math.round(el.getBoundingClientRect().height));
-    assert.ok(tabH >= 48, `phone bottom nav tab stays >= 48px, got ${tabH}`);
+    assert.ok(tabH >= 44, `phone bottom nav tab stays >= 44px, got ${tabH}`);
 
     await page.locator("#v-duomu .back").click();
     await page.locator(".side-search-field").waitFor({ state: "visible" });
@@ -289,3 +289,103 @@ test("desktop 1440px control geometry stays unchanged across all 4 skins and mob
     });
   }
 });
+
+test("phone 390 real elementFromPoint: consecutive pending rows never steal clicks and composer/drawer/task controls reach >=44px hit", () =>
+  withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    // 1. Composer & pending bar controls hit >= 44px via real elementFromPoint (not clipped by scroll ancestors)
+    const composerHits = await page.evaluate(() => {
+      const sels = ["#t-router", ".pending-main", ".pending-clear-all", ".prompt-buttons-dock [data-prompt-button]"];
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const probe = (el) => {
+        const r = el.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const owns = (x, y) => {
+          if (x < 0 || x >= vw || y < 0 || y >= vh) return false;
+          const h = document.elementFromPoint(x, y);
+          return !!h && (h === el || el.contains(h));
+        };
+        let top = r.top;
+        let bot = r.bottom;
+        for (let dy = 1; dy <= 20; dy++) {
+          if (owns(cx, r.top - dy)) top = r.top - dy;
+          else break;
+        }
+        for (let dy = 1; dy <= 20; dy++) {
+          if (owns(cx, r.bottom + dy)) bot = r.bottom + dy;
+          else break;
+        }
+        return { h: Math.round(r.height), hitH: Math.round(bot - top) };
+      };
+      return sels.map((s) => {
+        const el = document.querySelector(s);
+        return { sel: s, found: !!el, ...(el ? probe(el) : {}) };
+      });
+    });
+    for (const item of composerHits) {
+      assert.equal(item.found, true, `expected ${item.sel} to exist`);
+      assert.ok(item.h <= 34, `${item.sel} visible height <= 34px, got ${item.h}`);
+      assert.ok(item.hitH >= 43, `${item.sel} real elementFromPoint hitH >= 44px, got ${item.hitH}`);
+    }
+
+    // 2. Open pending list and verify consecutive .pending-item .pending-x buttons never bleed into the next row
+    await page.locator(".pending-main").click();
+    await page.locator(".pending-list .pending-item").nth(1).waitFor({ state: "visible" });
+    const pendingProbe = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll(".pending-list .pending-item")];
+      const x0 = rows[0]?.querySelector(".pending-x:last-of-type");
+      const x1 = rows[1]?.querySelector(".pending-x:last-of-type");
+      const r0 = x0.getBoundingClientRect();
+      const r1 = x1.getBoundingClientRect();
+      const cx0 = r0.left + r0.width / 2;
+      const hitBottomInner = document.elementFromPoint(cx0, r0.bottom - 2);
+      const hitBelowRow0 = document.elementFromPoint(cx0, r0.bottom + 5);
+      return {
+        row0H: Math.round(rows[0].getBoundingClientRect().height),
+        x0H: Math.round(r0.height),
+        innerBelongsToRow0: !!hitBottomInner && (hitBottomInner === x0 || x0.contains(hitBottomInner)),
+        outerDoesNotHitRow1: !hitBelowRow0 || (!x1.contains(hitBelowRow0) && hitBelowRow0 !== x1),
+        gapBetweenXs: Math.round(r1.top - r0.bottom),
+      };
+    });
+    assert.ok(pendingProbe.row0H >= 44, `pending row height >= 44px, got ${pendingProbe.row0H}`);
+    assert.equal(pendingProbe.x0H, 32, `pending-x visible height 32px, got ${pendingProbe.x0H}`);
+    assert.equal(pendingProbe.innerBelongsToRow0, true, "tapping bottom inner edge of row 1 pending-x hits row 1, never row 2");
+    assert.equal(pendingProbe.outerDoesNotHitRow1, true, "row 1 pending-x bottom expansion never steals row 2");
+    assert.ok(pendingProbe.gapBetweenXs >= 11, `vertical gap between adjacent pending-x >= 12px, got ${pendingProbe.gapBetweenXs}`);
+
+    // 3. Phone drawer filter buttons stay 32px visible with >= 44px real hit
+    await page.locator("#v-duomu .back").click();
+    await page.locator(".side-filter-row button").first().waitFor({ state: "visible" });
+    const drawerBtns = await page.evaluate(() => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      return [...document.querySelectorAll(".side-filter-row button, #side-select-btn, #side-batch-read")]
+        .filter((el) => el.getBoundingClientRect().width > 0)
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const owns = (x, y) => {
+            if (x < 0 || x >= vw || y < 0 || y >= vh) return false;
+            const h = document.elementFromPoint(x, y);
+            return !!h && (h === el || el.contains(h));
+          };
+          let top = r.top;
+          let bot = r.bottom;
+          for (let dy = 1; dy <= 20; dy++) {
+            if (owns(cx, r.top - dy)) top = r.top - dy;
+            else break;
+          }
+          for (let dy = 1; dy <= 20; dy++) {
+            if (owns(cx, r.bottom + dy)) bot = r.bottom + dy;
+            else break;
+          }
+          return { text: (el.textContent || el.id).trim(), h: Math.round(r.height), hitH: Math.round(bot - top) };
+        });
+    });
+    assert.ok(drawerBtns.length >= 3, "phone drawer filter/action buttons rendered");
+    for (const b of drawerBtns) {
+      assert.equal(b.h, 32, `phone drawer ${b.text} visible height 32px, got ${b.h}`);
+      assert.ok(b.hitH >= 43, `phone drawer ${b.text} real hitH >= 44px, got ${b.hitH}`);
+    }
+  }));

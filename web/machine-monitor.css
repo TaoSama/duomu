@@ -286,11 +286,14 @@
 
 /* Mobile single-column layout (visible boxes stay 32px; hit expands via ::after) */
 @media (pointer: coarse) {
+  .mc-open-mon { position: relative; min-height: var(--ctl-h); }
+  .mc-open-mon::after { content: ""; position: absolute; inset: -6px 0; }
   .mon-banner-acts .btn { position: relative; height: var(--ctl-h); }
   .mon-banner-acts .btn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .mc-open-mon, .mc-diag { justify-content: center; }
+  .mc-open-mon, .mc-diag { justify-content: center; position: relative; min-height: var(--ctl-h); }
+  .mc-open-mon::after, .mc-diag::after { content: ""; position: absolute; inset: -6px 0; }
   .mx-seg { height: var(--seg-h); padding: 2px; }
   .mx-seg button { height: var(--seg-item-h); justify-content: center; }
 

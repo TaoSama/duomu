@@ -54,7 +54,8 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .fv-copy-btn[data-copied] + .fv-copy-tip, .fv-copy-btn[data-failed] + .fv-copy-tip { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .fv-copy-tip { transition: none; } }
 @media (pointer: coarse) {
-  .fv-act-btn::before, .fv-copy-btn::before { content: ""; position: absolute; inset: -7px -1px; }
+  .fv-act-btn, .fv-copy-btn { min-inline-size: var(--icon-btn-h); min-block-size: var(--icon-btn-h); width: var(--icon-btn-h); height: var(--icon-btn-h); }
+  .fv-act-btn::before, .fv-copy-btn::before { content: ""; position: absolute; inset: -6px -1px; }
 }
 .fv-back { position: relative; display: none; }
 .fv-back svg { position: relative; z-index: 1; }
@@ -529,7 +530,10 @@ a.url:hover { text-decoration-color: currentColor; }
   font-family: var(--mono); font-size: var(--fs-tiny); color: var(--t-meta);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.locked-dir-edit { flex: none; height: var(--ctl-h); padding: 0 9px; font-size: var(--fs-small); }
+.locked-dir-edit { flex: none; height: 28px; padding: 0 9px; font-size: var(--fs-small); }
+@media (max-width: 760px), (pointer: coarse) {
+  .locked-dir-edit { height: var(--ctl-h); }
+}
 .dir { display: flex; align-items: center; gap: 6px; }
 .dir .icon-btn { border: var(--bw) solid var(--line-2); background: var(--bg); box-shadow: none; }
 .dir .icon-btn:hover { border-color: var(--fg-4); background: var(--bg-2); }
@@ -562,7 +566,7 @@ a.url:hover { text-decoration-color: currentColor; }
 .ask .field { padding: 10px 24px 4px; }
 .ask .field input { width: 100%; }
 .ask .sheet-foot { flex-direction: column; gap: 10px; padding: 20px 18px 18px; border-top: 0; }
-.ask .sheet-foot .btn { width: 100%; height: 48px; padding: 0 20px; border-radius: 999px; font-size: var(--fs-lead); font-weight: var(--fw-medium); }
+.ask .sheet-foot .btn { width: 100%; height: var(--btn-h); padding: 0 20px; border-radius: 999px; font-size: var(--fs-lead); font-weight: var(--fw-medium); }
 .sheet.ask.ask-compact { border-radius: calc(16px * var(--round)); }
 .ask.ask-compact .sheet-foot { flex-direction: row-reverse; justify-content: flex-start; gap: 8px; padding: 16px 24px 20px; }
 .ask.ask-compact .sheet-foot .btn { width: auto; min-width: 76px; height: var(--btn-h); padding: 0 14px; border-radius: var(--btn-radius); font-size: var(--fs-body); font-weight: var(--fw-medium); }

@@ -1186,8 +1186,13 @@ dialog.sc-sheet::backdrop {
 
 /* ─── touch target >= 44px (transparent hit expansion; visible box stays desktop size) ─── */
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .sc-seg-btn, .sc-link-btn { position: relative; }
-  .sc-seg-btn::after, .sc-link-btn::after {
+  .sc-seg-btn, .sc-link-btn { position: relative; overflow: visible; }
+  .sc-seg-btn::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--seg-item-h) - var(--hit-min)) / 2) 0;
+  }
+  .sc-link-btn::after {
     content: "";
     position: absolute;
     inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0;

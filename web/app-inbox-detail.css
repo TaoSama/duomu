@@ -151,11 +151,14 @@
   .inbox-ava { width: 32px; height: 32px; }
   .conv-head { padding: 9px 11px; gap: 8px; }
   .conv-msgs { padding: 8px 12px calc(18px + var(--inbox-history-tail, 0px)); }
-  .conv-jump { min-height: 44px; }
-  .conv-jump-bottom { width: 44px; }
   .conv-dock { padding: 8px 11px 10px; }
   .conv-mode { padding: 0 5px; font-size: var(--fs-tiny); gap: 4px; }
   .conv-act-btn { padding: 0 10px; }
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .conv-jump { min-height: var(--ctl-h); height: var(--ctl-h); position: relative; }
+  .conv-jump::after { content: ""; position: absolute; inset: -6px; }
+  .conv-jump-bottom { width: var(--icon-btn-h); height: var(--icon-btn-h); }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .inbox-split { grid-template-columns: 1fr; gap: 8px; }
@@ -182,8 +185,11 @@
   :is(#v-auto, #v-wb).inbox-detail-open .conv-ai-pill .switch::before {
     content: ""; position: absolute; inset: -11px -3px;
   }
-  .conv-mode { font-size: var(--fs-small); position: relative; }
+  .conv-mode { font-size: var(--fs-small); position: relative; overflow: visible; }
+  .conv-mode > span { overflow: hidden; text-overflow: ellipsis; }
   .conv-mode::after { content: ""; position: absolute; inset: -6px 0; }
+  .conv-quick-row { padding-block: 9px; margin-block: -9px; }
+  .conv-cbox textarea, .conv-draft-text { font-size: var(--fs-lead); }
   .conv-shortcut, .conv-draft-discard-foot { display: none; }
   .conv-draft { padding: 9px 10px; gap: 7px; }
   .conv-draft-tools { width: 100%; }
@@ -195,6 +201,13 @@
   .conv-cbox .conv-draft-text { min-height: 70px; }
   .conv-act-btn > span { display: inline; }
   .ext-qr { flex-direction: column; align-items: flex-start; }
+}
+@media (pointer: coarse) {
+  .conv-mode { position: relative; overflow: visible; }
+  .conv-mode > span { overflow: hidden; text-overflow: ellipsis; }
+  .conv-mode::after { content: ""; position: absolute; inset: -6px 0; }
+  .conv-quick-row { padding-block: 9px; margin-block: -9px; }
+  .conv-cbox textarea, .conv-draft-text { font-size: var(--fs-lead); }
 }
 .ext-actions .tag { font-size: var(--fs-tiny); }
 .ext-secret { display: grid; gap: 8px; }

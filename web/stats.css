@@ -410,7 +410,7 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
     position: relative; padding: 0 6px;
     justify-content: center;
   }
-  .tu-info-btn::after { content: ""; position: absolute; inset: -6px -4px; }
+  .tu-info-btn::after { content: ""; position: absolute; inset: -13px -4px; }
   .tu-formula-box { margin: 0 0 6px; padding: 10px 12px; }
 
   .tu-hero { padding: 14px 14px 12px; }
@@ -512,7 +512,8 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
 @media (pointer: coarse) {
   .tu-row-btn, .mc-tok-summary { min-height: 44px; }
   .tu-info-btn, .tu-more-btn, .att-foot-link { position: relative; }
-  .tu-info-btn::after, .tu-more-btn::after, .att-foot-link::after { content: ""; position: absolute; inset: -6px 0; }
+  .tu-info-btn::after { content: ""; position: absolute; inset: -13px -4px; }
+  .tu-more-btn::after, .att-foot-link::after { content: ""; position: absolute; inset: -6px 0; }
   .tu-chart-tap { min-height: 44px; }
   .tu-hm-picker { display: grid; }
   .tu-hm-pick-row { grid-template-columns: var(--icon-btn-h) minmax(0, 1fr) var(--icon-btn-h); }

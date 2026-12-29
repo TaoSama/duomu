@@ -89,7 +89,6 @@
   .login { bottom: auto; height: var(--vh); transform: translateY(var(--vtop, 0px)); }
   .login-card input { font-size: var(--fs-lead); }
   .foot-status { min-height: 44px; }
-  .side-views, .side-chips { height: 44px; }
   /* the strip buttons sit inside the strip's 2px inset; their touch area reaches its full height */
   .side-views button, .side-chips button { position: relative; }
   .side-views button::before, .side-chips button::before { content: ""; position: absolute; inset: -2px 0; }
@@ -112,7 +111,8 @@
   .menu .foot-menu-item { min-height: 44px; padding: 10px 12px; }
   .ask-keys button { position: relative; }
   .ask-keys button::after { content: ""; position: absolute; inset: -6px 0; }
-  .ask-head a, .ask-head button { padding: 10px 6px; margin: -10px -6px; }
+  .ask-head a, .ask-head button { position: relative; display: inline-flex; align-items: center; height: var(--ctl-h); padding: 0 6px; margin: 0 -6px; }
+  .ask-head a::after, .ask-head button::after { content: ""; position: absolute; inset: -6px 0; }
   .kind, .chip .k { font-size: var(--fs-small); }
   .tag, .group h2 .tag, .meta .tag, .row .tag, #v-ext .d-name .tag { font-size: var(--fs-tiny); }
   .mem-edit textarea { font-size: var(--fs-lead); min-height: min(360px, calc(var(--vh) - 260px)); }
@@ -128,7 +128,7 @@
   .set-adv > summary { padding: 12px 0; }
   .keys { gap: 4px; }
   .keys button { position: relative; min-width: 38px; font-size: var(--fs-meta); }
-  .keys button::after { content: ""; position: absolute; inset: -7px -2px; }
+  .keys button::after { content: ""; position: absolute; inset: -6px -2px; }
   /* With the keyboard up the home indicator is hidden; drop its padding. */
   .kb-open .composer, .kb-open .detail:not(.chat-mode) .composer, .kb-open #v-ext .composer, .kb-open .viewer[data-mode="screen"] ~ .keys { padding-bottom: 8px; }
 }

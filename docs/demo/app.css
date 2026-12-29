@@ -207,7 +207,7 @@
   --pill-h: 22px;
   --pill-sm-h: 18px;
   --hit-min: 44px;
-  --mob-nav-h: 48px;
+  --mob-nav-h: 44px;
   --row-py: 9px; /* sidebar rows */
   --row-px: 10px;
   --card-py: 12px;
@@ -440,7 +440,7 @@ a { color: inherit; }
     --hit-inset-x: 0px;
   }
   :where(.pick.chip, .touch-hit-compact) {
-    --hit-inset-y: calc((var(--chip-compact-h) - var(--hit-min)) / 2);
+    --hit-inset-y: calc((var(--chip-compact-h) - var(--hit-min)) / 2 - var(--bw));
     --hit-inset-x: 0px;
   }
   .touch-hit-none::after { content: none; }
