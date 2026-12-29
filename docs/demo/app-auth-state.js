@@ -100,6 +100,7 @@ duomuApp.register(function* (shared) {
     const appEl = (0, shared.$)("#app");
     if (appEl && !appEl.hidden) loginError = null;
     renderLoginError();
+    shared.tabShell?.reset();
     if (view === "wb") shared.workbench.close();
     if (view === "settings") shared.closeSettings();
     shared.closeShortcutDialog?.();
@@ -647,6 +648,7 @@ duomuApp.register(function* (shared) {
       }
       if (view === "pane") (0, shared.renderHead)();
       if (view !== "collie") shared.renderTaskPanel();
+      shared.tabShell?.parkedStale("chat", "today");
       if (view === "collie") {
         const followBase = bgWantFollow && bgFollowPrev ? bgFollowPrev : previous;
         const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(followBase, follow) &&
@@ -694,6 +696,7 @@ duomuApp.register(function* (shared) {
       state = next;
       if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
       queueBgSide();
+      shared.tabShell?.parkedStale("chat", "today");
       if (view === "pane") (0, shared.renderHead)();
       if (view === "collie") {
         const nextStateChatSig = stateChatSig(next, sup);

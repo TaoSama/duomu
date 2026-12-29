@@ -457,7 +457,8 @@ duomuApp.register(function* (shared) {
     if (!read) return;
     shared.readOpenPending = false;
     const token = shared.mainChatScroll.beginNavigation("open-read");
-    const current = () => shared.mainChatScroll.valid(token) && shared.view === "collie";
+    // A parked chat is put in place ahead of time; only a visible one marks messages read.
+    const current = () => shared.mainChatScroll.valid(token) && (shared.view === "collie" || !!shared.tabShell?.isParked("chat"));
     if (saved && !saved.history) (0, shared.leaveHistory)();
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
     if (saved && !saved.atBottom && (quickReturn || !shared.superRead.unread || sameWaterline)) {

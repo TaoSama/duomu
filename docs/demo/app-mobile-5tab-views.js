@@ -304,6 +304,55 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // ── Root tabs drawn here or in modules shared with the desktop ──
+  shared.tabShell.register("more", {
+    warm() { renderMoreView(); },
+    show() { renderMoreView(); },
+    refresh({ entered }) { if (entered) ensureMoreCounts({ retry: true }); },
+  });
+  shared.tabShell.register("today", {
+    async warm() {
+      if (!shared.wbOn?.()) { renderTodayFallback(); return; }
+      await shared.workbench.open("");
+      if (shared.tabShell.isParked("today")) return shared.workbench.park();
+    },
+    hide: () => shared.view !== "wb" || shared.workbench.park(),
+    refresh({ parked, entered }) {
+      const fallback = !shared.wbOn?.();
+      if (entered) (0, shared.prefetchTasks)();
+      if (fallback) return renderTodayFallback();
+      if (parked) return shared.workbench.redraw();
+      return entered ? shared.workbench.resume() : undefined;
+    },
+    reset() { if (shared.view !== "wb") shared.workbench.close(); },
+  });
+  let chatPlaced = "";
+  shared.tabShell.register("chat", {
+    async warm() {
+      chatPlaced = shared.superRead.read?.latest || "";
+      await (0, shared.openSuperRead)();
+    },
+    hide() { chatPlaced = shared.superRead.read?.latest || ""; },
+    async refresh({ parked, entered }) {
+      const latest = shared.superRead.read?.latest || "";
+      if (parked) {
+        if (shared.readingHistory) return;
+        if (latest !== chatPlaced && shared.superRead.unread) await (0, shared.openSuperRead)();
+        else (0, shared.renderSuper)({ preserve: true });
+        chatPlaced = latest;
+        return;
+      }
+      if (!entered) return;
+      shared.superRead.reopen();
+      shared.superJumpBack = null;
+      (0, shared.prefetchTasks)();
+      if (latest !== chatPlaced && shared.superRead.unread && !shared.readingHistory) await (0, shared.openSuperRead)();
+      else (0, shared.markSuperRead)();
+      (0, shared.syncRun)();
+      void (0, shared.renderTarget)(true);
+    },
+  });
+
   function resetMobile5TabViewCache() {
     if (moreBody) moreBody._html = "";
     if (todayBody) todayBody._html = "";

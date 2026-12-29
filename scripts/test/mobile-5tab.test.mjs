@@ -166,6 +166,7 @@ test("timersVersionChanged refreshes More counts when on #/more and ensureMoreCo
     autoData,
     autoInflight,
     shownAutoTab: () => "inbox",
+    tabShell: { register() {} },
     invalidateAuto(src) {
       autoInflight._ver[src] = (autoInflight._ver[src] || 0) + 1;
       delete autoData[src];
