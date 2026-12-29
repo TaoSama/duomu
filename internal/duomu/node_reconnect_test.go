@@ -17,6 +17,7 @@ func TestNodeTunnelFencedResponse(t *testing.T) {
 		{503, `{"error":"standby","code":"ha_fenced"}`, errHubFenced},
 		{503, `{"code":"router_node_unavailable"}`, nil},
 		{503, "ha_fenced", nil},
+		{503, "", nil},
 		{502, `{"code":"ha_fenced"}`, nil},
 		{401, `{"error":"unauthorized"}`, errRevoked},
 	} {
@@ -47,6 +48,7 @@ func TestNodeReconnectBackoff(t *testing.T) {
 		seconds []int
 	}{
 		{"alternating", 2, []error{failure, errHubFenced}, []int{1, 1, 2, 1, 4, 1, 8, 1, 16, 1, 32, 1, 32, 1}},
+		{"two standbys", 3, []error{failure, errHubFenced, errHubFenced}, []int{1, 1, 1, 2, 1, 1, 4, 1, 1}},
 		{"all fenced", 2, []error{errHubFenced}, []int{1, 1, 1, 2, 1, 4, 1, 8, 1, 16, 1, 32, 1, 32}},
 		{"single fenced", 1, []error{errHubFenced}, []int{1, 2, 4, 8, 16, 32, 32}},
 		{"ordinary failures", 2, []error{failure}, []int{1, 2, 4, 8, 16, 32, 32}},
@@ -57,6 +59,10 @@ func TestNodeReconnectBackoff(t *testing.T) {
 				if got := b.next(tc.pattern[i%len(tc.pattern)], tc.hubs); got != time.Duration(seconds)*time.Second {
 					t.Fatalf("attempt %d: got %s, want %ds", i+1, got, seconds)
 				}
+			}
+			b = nodeReconnectBackoff{}
+			if got := b.next(failure, tc.hubs); got != time.Second {
+				t.Fatalf("after reset: got %s, want 1s", got)
 			}
 		})
 	}

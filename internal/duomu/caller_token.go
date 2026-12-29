@@ -361,7 +361,17 @@ func (sp *Super) checkRouterCallerToken(id, hash string, result *routerListResul
 		answered := result != nil && result.ok && result.answered[rec.Machine] &&
 			result.identity.machine == rec.Machine && result.identity.epoch != 0 &&
 			sp.routerIdentityCurrentLocked(result.identity, result.sampledAt[rec.Machine])
-		return rec, false, !answered
+		if !answered {
+			return rec, false, true
+		}
+		// A newer failed view read can discard a matching auth sample.
+		// That sample cannot grant access or prove the pane is gone.
+		sampleAt := result.sampledAt[rec.Machine]
+		a, present := result.byName[routerName]
+		newerAbsence := sp.routerLiveKnown && sp.lastRouterLive == nil && sp.routerLiveSampleAt.After(sampleAt)
+		rejected := !present || !rec.matches(a) || newerAbsence ||
+			sp.routerClosedSince(rec.Machine, a.Pane, a.WorkspaceID, result.identity.closeSeq, sampleAt)
+		return rec, false, !rejected
 	}
 	return routerCallerTokenRecord{}, false, false
 }
