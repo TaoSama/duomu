@@ -643,10 +643,31 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  const observedCboxes = new WeakSet();
+  // Last laid-out width of each input box. sync() runs in the middle of view
+  // switches, where measuring would force a layout of the half-built page.
+  const cboxWidths = new WeakMap();
+  const measureCbox = (cbox) => Math.round(cbox.getBoundingClientRect().width || cbox.clientWidth || 0);
   const cboxResizeObserver = typeof ResizeObserver === "function"
-    ? new ResizeObserver(() => sync(false))
+    ? new ResizeObserver((entries) => {
+      let changed = false;
+      for (const { target } of entries) {
+        const width = measureCbox(target);
+        if (!width || width === cboxWidths.get(target)) continue; // hidden, or only the height moved
+        cboxWidths.set(target, width);
+        changed = true;
+      }
+      if (changed) sync(false);
+    })
     : null;
+
+  function cboxWidthOf(cbox) {
+    if (!cboxResizeObserver) return measureCbox(cbox);
+    if (!cboxWidths.has(cbox)) {
+      cboxWidths.set(cbox, measureCbox(cbox));
+      cboxResizeObserver.observe(cbox);
+    }
+    return cboxWidths.get(cbox);
+  }
 
   function estimateDockBtnWidth(id, narrow) {
     const it = model.item(id);
@@ -659,11 +680,7 @@ duomuApp.register(function* (shared) {
     if (!form) return;
     const cbox = form.querySelector(".cbox");
     if (!cbox) return;
-    if (cboxResizeObserver && !observedCboxes.has(cbox)) {
-      observedCboxes.add(cbox);
-      cboxResizeObserver.observe(cbox);
-    }
-    const cboxWidth = Math.round(cbox.getBoundingClientRect().width || cbox.clientWidth || Math.max(320, window.innerWidth - 32));
+    const cboxWidth = cboxWidthOf(cbox) || Math.max(320, window.innerWidth - 32);
     const narrow = window.innerWidth <= 760 || cboxWidth < 500;
     const widthBucket = narrow ? "narrow" : String(Math.floor(cboxWidth / 40));
     const sig = widthBucket + "|" + ["top", "tools", "left", "right"].map((d) =>
