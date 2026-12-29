@@ -50,7 +50,7 @@ func (sp *Super) failColdRecovery(gen uint64, reason string) {
 	}
 	sp.routerStartupCancelled = true
 	sp.invalidateRouterLiveLocked()
-	sp.routerProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
+	sp.routerProblem = routerLaunchProblem
 	e := sp.addEntryLocked("event", mainThread, "Duomu 启动失败："+reason, routerName, "error")
 	sp.setRouterLaunchAlert(sp.routerMachineLocked(), "Duomu 启动失败："+reason, e.ID, sp.now())
 	sp.changed()

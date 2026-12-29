@@ -163,6 +163,50 @@ test("Workbench Today alerts localize runtime failure copy cleanly in EN without
           since: now.toISOString(),
           dismiss_id: "d-deliv",
         },
+        {
+          id: "router:problem",
+          machine_id: "hub",
+          machine: "hub",
+          kind: "router_problem",
+          severity: "danger",
+          summary: "Duomu 再次卡住，可以查看终端或点「换 Agent 重试」。",
+          reason: "",
+          since: now.toISOString(),
+          dismiss_id: "d-stall",
+        },
+        {
+          id: "router:problem:pane-1:region:t501",
+          machine_id: "hub",
+          machine: "hub",
+          kind: "router_problem",
+          severity: "danger",
+          summary: "当前网络出口地区不受支持（常见为代理节点波动）。可切换代理后重试，或换 Agent 重试。",
+          reason: "",
+          since: now.toISOString(),
+          dismiss_id: "d-region",
+        },
+        {
+          id: "delivery:wk-preview",
+          machine_id: "hub",
+          machine: "hub",
+          kind: "delivery_fail",
+          severity: "danger",
+          summary: "没能把消息送进 wk-preview 的终端（已自动重试 2 次，#t91100）「check build」",
+          reason: "消息停在输入框里，没有提交",
+          since: now.toISOString(),
+          dismiss_id: "d-wk-retry",
+        },
+        {
+          id: "delivery:wk-batch",
+          machine_id: "hub",
+          machine: "hub",
+          kind: "delivery_fail",
+          severity: "danger",
+          summary: "没能把消息送进 wk-batch 的终端（共 2 条，已自动重试，涵盖 #t91101、#t91102）",
+          reason: "没能确认终端收到了这条消息",
+          since: now.toISOString(),
+          dismiss_id: "d-wk-batch",
+        },
       ],
       activity: [{ title: "Long task", detail: "Detailed status", statusLabel: "Working", at: now.toISOString(), href: "#/p/1" }],
       inboxAttention: [],
@@ -173,6 +217,12 @@ test("Workbench Today alerts localize runtime failure copy cleanly in EN without
   assert.match(html, /Duomu failed to start 3 times in a row, retrying/);
   assert.match(html, /Couldn't deliver message to Duomu's terminal \(#t91088\)/);
   assert.match(html, /Terminal write timed out without confirmation/);
+  assert.match(html, /Duomu stalled again\. Check the terminal or click Switch Agent &amp; retry\.|Duomu stalled again\. Check the terminal or click Switch Agent & retry\./);
+  assert.match(html, /Current network exit region is unsupported/);
+  assert.match(html, /Couldn't deliver message to wk-preview's terminal \(retried 2x, #t91100\) &quot;check build&quot;|Couldn't deliver message to wk-preview's terminal \(retried 2x, #t91100\) "check build"/);
+  assert.match(html, /Message remained in the input box without submitting/);
+  assert.match(html, /Couldn't deliver 2 messages to wk-batch's terminal \(retried, covering #t91101, #t91102\)/);
+  assert.match(html, /Couldn't confirm the terminal received this message/);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]/, "EN workbench today status must have zero Han leakage");
 });
 

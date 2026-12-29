@@ -377,23 +377,11 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	}
 	if failure == "" {
 		sp.clearRouterSendFailSummaryLocked(target)
+	}
+	if !retry && failure == "" {
 		sp.clearDeliveryAlert(target)
 	} else if !retry {
-		alertEntry := notice
-		if alertEntry == nil {
-			alertEntry = summaryUpdate
-		}
-		if alertEntry != nil {
-			alertMachine := ""
-			if alertEntry.PaneID != "" {
-				alertMachine = machineOf(alertEntry.PaneID)
-			} else if w := sp.st.Workers[target]; w != nil {
-				alertMachine = w.Machine
-			} else if target == routerName {
-				alertMachine = sp.routerMachineLocked()
-			}
-			sp.setDeliveryAlert(target, alertMachine, alertEntry.Text, alertEntry.ID, sp.now())
-		}
+		sp.recordDeliveryFailureAlertLocked(target, list, failure, notice, summaryUpdate)
 	}
 	for _, t := range staged {
 		sp.rememberReceiptLocked(t)
@@ -409,6 +397,84 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	} else {
 		sp.changed()
 	}
+}
+
+func (sp *Super) recordDeliveryFailureAlertLocked(target string, list []*Trigger, failure string, notice, summaryUpdate *Entry) {
+	alertEntry := notice
+	if alertEntry == nil {
+		alertEntry = summaryUpdate
+	}
+	alertMachine := ""
+	if alertEntry != nil {
+		if alertEntry.PaneID != "" {
+			alertMachine = machineOf(alertEntry.PaneID)
+		}
+		var triggerIDs []string
+		if len(alertEntry.FailedItems) > 0 {
+			for _, it := range alertEntry.FailedItems {
+				if it.TriggerID != "" {
+					triggerIDs = append(triggerIDs, it.TriggerID)
+				}
+			}
+		} else {
+			for _, t := range list {
+				if t != nil && t.ID != "" {
+					triggerIDs = append(triggerIDs, t.ID)
+				}
+			}
+		}
+		if alertMachine == "" {
+			if w := sp.st.Workers[target]; w != nil {
+				alertMachine = w.Machine
+			} else if target == routerName {
+				alertMachine = sp.routerMachineLocked()
+			}
+		}
+		sp.setDeliveryAlert(target, alertMachine, alertEntry.Text, alertEntry.ID, sp.now(), triggerIDs...)
+		return
+	}
+	// Tracked receipts (such as main-thread user chat messages) settle with no
+	// separate event entry; synthesize a unified delivery alert keyed by trigger
+	// ID so both the top bar and Workbench Today report it and late confirmation
+	// clears it automatically.
+	var ids, triggerIDs []string
+	entryID := ""
+	for _, t := range list {
+		if t == nil || !tracksDelivery(t, target) || t.Receipt.Confirmed != nil {
+			continue
+		}
+		if t.Status != "failed" && t.Receipt.State != "unknown" && t.Receipt.State != "failed" {
+			continue
+		}
+		ids = append(ids, "#"+t.ID)
+		triggerIDs = append(triggerIDs, t.ID)
+		if t.Receipt.EntryID != "" {
+			entryID = t.Receipt.EntryID
+		}
+		if alertMachine == "" {
+			if t.Receipt.Machine != "" {
+				alertMachine = t.Receipt.Machine
+			} else if t.Receipt.PaneID != "" {
+				alertMachine = machineOf(t.Receipt.PaneID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if alertMachine == "" {
+		if w := sp.st.Workers[target]; w != nil {
+			alertMachine = w.Machine
+		} else if target == routerName {
+			alertMachine = sp.routerMachineLocked()
+		}
+	}
+	who := target
+	if target == routerName {
+		who = "Duomu"
+	}
+	text := fmt.Sprintf("没能把消息送进 %s 的终端（%s）：%s", who, strings.Join(ids, " "), failure)
+	sp.setDeliveryAlert(target, alertMachine, text, entryID, sp.now(), triggerIDs...)
 }
 
 // deliveryTurnAt returns the latest persisted delivery attempt timestamp for

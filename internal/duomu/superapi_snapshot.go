@@ -398,9 +398,10 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		routerLive, routerAlive = sp.routerFromProbeLocked(*res, now)
 	}
 	if routerAlive {
-		sp.clearRouterLaunchAlert()
+		sp.clearRouterLaunchFailureLocked()
 		resourceAlerts = slices.DeleteFunc(resourceAlerts, func(a resourceAlertView) bool {
-			return a.Kind == routerLaunchAlertKind
+			return a.Kind == routerLaunchAlertKind ||
+				(a.Kind == routerProblemAlertKind && a.Summary == routerLaunchProblem)
 		})
 	}
 	effective := sp.effectiveRouterSettingsLocked()

@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,14 +14,15 @@ const (
 )
 
 type runtimeAlertRecord struct {
-	id        string
-	machineID string
-	machine   string
-	kind      string
-	summary   string
-	reason    string
-	since     time.Time
-	entryID   string
+	id         string
+	machineID  string
+	machine    string
+	kind       string
+	summary    string
+	reason     string
+	since      time.Time
+	entryID    string
+	triggerIDs []string
 }
 
 type runtimeAlertTracker struct {
@@ -51,6 +53,61 @@ func runtimeAlertMachine(sp *Super, machine string) (machineID, label string) {
 		return "hub", "hub"
 	}
 	return m, orStr(sp.smallModelMachineLabel(m), m)
+}
+
+func normalizeAlertTriggerIDs(ids []string) []string {
+	var out []string
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || slices.Contains(out, id) {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+func routerTurnAlertIdentity(turn *routerTurn, problem string) (id string, since time.Time, ok bool) {
+	if turn == nil {
+		return "", time.Time{}, false
+	}
+	turnProblem := strings.TrimSpace(turn.problem())
+	if turnProblem == "" || turnProblem != strings.TrimSpace(problem) {
+		return "", time.Time{}, false
+	}
+	since = turn.StartedAt
+	if since.IsZero() {
+		since = turn.LastAt
+	}
+	if since.IsZero() {
+		return "", time.Time{}, false
+	}
+	since = since.UTC()
+	variant := strings.TrimSpace(turn.FailClass)
+	if turn.HandoffUnconfirmed {
+		variant = "handoff_unconfirmed"
+	} else if variant == "" {
+		class, kind := classifyRouterFailure(turn.FailReason)
+		switch {
+		case kind == stopPayload:
+			variant = "payload"
+		case class == routerErrRegion:
+			variant = "region"
+		default:
+			variant = "error"
+		}
+	}
+	anchor := ""
+	if len(turn.Triggers) > 0 {
+		anchor = strings.TrimSpace(turn.Triggers[0])
+	} else if turn.Handoff != "" {
+		anchor = strings.TrimSpace(turn.Handoff)
+	}
+	parts := []string{"router:problem", strings.TrimSpace(turn.Pane), variant}
+	if anchor != "" {
+		parts = append(parts, anchor)
+	}
+	return strings.Join(parts, ":"), since, true
 }
 
 func (sp *Super) setRouterLaunchAlert(machine, text, entryID string, now time.Time) {
@@ -92,7 +149,7 @@ func (sp *Super) clearRouterLaunchAlert() {
 	sp.runtimeAlerts.mu.Unlock()
 }
 
-func (sp *Super) setDeliveryAlert(target, machine, text, entryID string, now time.Time) {
+func (sp *Super) setDeliveryAlert(target, machine, text, entryID string, now time.Time, triggerIDs ...string) {
 	if sp == nil || strings.TrimSpace(target) == "" {
 		return
 	}
@@ -107,14 +164,15 @@ func (sp *Super) setDeliveryAlert(target, machine, text, entryID string, now tim
 	sp.runtimeAlerts.mu.Lock()
 	ensureMap(&sp.runtimeAlerts.delivery)
 	sp.runtimeAlerts.delivery[target] = &runtimeAlertRecord{
-		id:        "delivery:" + target,
-		machineID: machineID,
-		machine:   label,
-		kind:      deliveryAlertKind,
-		summary:   summary,
-		reason:    reason,
-		since:     now,
-		entryID:   entryID,
+		id:         "delivery:" + target,
+		machineID:  machineID,
+		machine:    label,
+		kind:       deliveryAlertKind,
+		summary:    summary,
+		reason:     reason,
+		since:      now,
+		entryID:    entryID,
+		triggerIDs: normalizeAlertTriggerIDs(triggerIDs),
 	}
 	sp.runtimeAlerts.mu.Unlock()
 }
@@ -132,21 +190,47 @@ func (sp *Super) clearDeliveryAlert(target string) bool {
 	return existed
 }
 
+func (sp *Super) clearDeliveryAlertForTrigger(target, triggerID string) bool {
+	triggerID = strings.TrimSpace(triggerID)
+	if sp == nil || strings.TrimSpace(target) == "" || triggerID == "" {
+		return false
+	}
+	sp.runtimeAlerts.mu.Lock()
+	defer sp.runtimeAlerts.mu.Unlock()
+	rec := sp.runtimeAlerts.delivery[target]
+	if rec == nil || len(rec.triggerIDs) == 0 {
+		return false
+	}
+	idx := slices.Index(rec.triggerIDs, triggerID)
+	if idx < 0 {
+		return false
+	}
+	rec.triggerIDs = slices.Delete(rec.triggerIDs, idx, idx+1)
+	if len(rec.triggerIDs) == 0 {
+		delete(sp.runtimeAlerts.delivery, target)
+		return true
+	}
+	return false
+}
+
 func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
 	if sp == nil {
 		return nil
 	}
 	var (
-		routerAlive    bool
-		routerProblem  string
-		routerMachine  string
-		failoverActive bool
-		endedWorkers   map[string]bool
+		routerProblem         string
+		routerProblemID       string
+		routerProblemSince    time.Time
+		routerProblemFromTurn bool
+		routerMachine         string
+		failoverActive        bool
+		endedWorkers          map[string]bool
 	)
 	sp.mu.Lock()
 	if sp.st != nil {
-		_, routerAlive = sp.cachedRouterLiveLocked(now)
-		routerProblem = strings.TrimSpace(sp.routerProblem)
+		if _, alive := sp.cachedRouterLiveLocked(now); alive {
+			sp.clearRouterLaunchFailureLocked()
+		}
 		routerMachine = sp.routerMachineLocked()
 		failoverActive = sp.routerFallback.Active ||
 			sp.routerFallback.Phase == "switching" ||
@@ -159,49 +243,60 @@ func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
 			}
 		}
 	}
+	routerProblem = strings.TrimSpace(sp.routerProblem)
+	routerProblemID, routerProblemSince, routerProblemFromTurn = routerTurnAlertIdentity(sp.routerTurn, routerProblem)
 	sp.mu.Unlock()
 
 	sp.runtimeAlerts.mu.Lock()
 	defer sp.runtimeAlerts.mu.Unlock()
 
-	if routerAlive && sp.runtimeAlerts.routerLaunch != nil {
-		sp.runtimeAlerts.routerLaunch = nil
-	}
 	for target := range endedWorkers {
 		delete(sp.runtimeAlerts.delivery, target)
 	}
 
 	var items []resourceAlertView
-	if rec := sp.runtimeAlerts.routerLaunch; rec != nil {
+	launchRec := sp.runtimeAlerts.routerLaunch
+	if launchRec != nil {
 		items = append(items, resourceAlertView{
-			ID:        rec.id,
-			MachineID: rec.machineID,
-			Machine:   rec.machine,
-			Kind:      rec.kind,
+			ID:        launchRec.id,
+			MachineID: launchRec.machineID,
+			Machine:   launchRec.machine,
+			Kind:      launchRec.kind,
 			Severity:  "danger",
-			Summary:   rec.summary,
-			Reason:    rec.reason,
-			Since:     rec.since,
-			EntryID:   rec.entryID,
+			Summary:   launchRec.summary,
+			Reason:    launchRec.reason,
+			Since:     launchRec.since,
+			EntryID:   launchRec.entryID,
 		})
-	} else if routerProblem != "" && !failoverActive {
-		if sp.runtimeAlerts.routerProblemText != routerProblem || sp.runtimeAlerts.routerProblemSince.IsZero() {
+	}
+	if routerProblem != "" && !failoverActive && (launchRec == nil || routerProblem != routerLaunchProblem) {
+		alertID := "router:problem"
+		var since time.Time
+		if routerProblemFromTurn {
+			alertID = routerProblemID
+			since = routerProblemSince
 			sp.runtimeAlerts.routerProblemText = routerProblem
-			sp.runtimeAlerts.routerProblemSince = now
+			sp.runtimeAlerts.routerProblemSince = since
+		} else {
+			if sp.runtimeAlerts.routerProblemText != routerProblem || sp.runtimeAlerts.routerProblemSince.IsZero() {
+				sp.runtimeAlerts.routerProblemText = routerProblem
+				sp.runtimeAlerts.routerProblemSince = now
+			}
+			since = sp.runtimeAlerts.routerProblemSince
 		}
 		machineID, label := runtimeAlertMachine(sp, routerMachine)
 		summary, reason := splitRuntimeAlertText(routerProblem)
 		items = append(items, resourceAlertView{
-			ID:        "router:problem",
+			ID:        alertID,
 			MachineID: machineID,
 			Machine:   label,
 			Kind:      routerProblemAlertKind,
 			Severity:  "danger",
 			Summary:   summary,
 			Reason:    reason,
-			Since:     sp.runtimeAlerts.routerProblemSince,
+			Since:     since,
 		})
-	} else {
+	} else if routerProblem == "" || failoverActive {
 		sp.runtimeAlerts.routerProblemText = ""
 		sp.runtimeAlerts.routerProblemSince = time.Time{}
 	}
