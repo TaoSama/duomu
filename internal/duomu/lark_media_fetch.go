@@ -451,7 +451,7 @@ func (sp *Super) failPendingLarkMediaLocked(target string, t *Trigger) bool {
 	}) {
 		return false
 	}
-	sp.appendEntryLocked(notice)
+	sp.appendEntrySilentLocked(notice)
 	return true
 }
 
