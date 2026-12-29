@@ -69,12 +69,14 @@ async function read(page, parts, nth) {
 }
 const place = (page) => page.evaluate(() => window.__part.getBoundingClientRect().top - window.__view.getBoundingClientRect().top);
 
-// Resolves once nothing on the page has moved for a while.
+// Resolves once nothing on the page has moved for a while. For a moment after
+// each scroll the main chat leaves its place to the reader's hand.
 const still = (page) => page.evaluate(() => new Promise((done) => {
   let last = "", same = 0;
   const look = () => {
     const now = [window.__view.clientWidth, window.__view.scrollTop, window.__view.scrollHeight].join();
-    const busy = document.querySelector("body:not(.dragging) [data-offscreen]") || document.getElementById("app").getAnimations().length;
+    const busy = document.querySelector("body:not(.dragging) [data-offscreen]") || document.getElementById("app").getAnimations().length ||
+      window.__app.mainChatScroll.userInteracting;
     same = now === last && !busy ? same + 1 : 0;
     last = now;
     if (same >= 12) done(); else requestAnimationFrame(look);
