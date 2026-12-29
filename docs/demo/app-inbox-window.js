@@ -171,8 +171,8 @@ duomuApp.register(function* (shared) {
     const next = (0, shared.$)("#auto-body #inbox-rows");
     next?.closest(".inbox-list").classList.toggle("windowed", !!drawn);
     if (next === ul) {
-      // Shown already, so the list has been moved with the row in view.
-      if (moveBack && list.clientHeight) { top = list.scrollTop; moveBack = false; }
+      // The list has been moved with the row in view, unless it has no layout yet.
+      if (top && list.clientHeight) { top = list.scrollTop; moveBack = false; }
       return;
     }
     resize?.disconnect();
@@ -183,7 +183,7 @@ duomuApp.register(function* (shared) {
     if (ul) resize?.observe(ul);
   }
 
-  // Signed out: nothing of the list may greet the next person.
+  // Drop the list: signed out, or drawn for another width.
   function reset() {
     const body = (0, shared.$)("#auto-body");
     clearTimeout(idle);
@@ -192,7 +192,6 @@ duomuApp.register(function* (shared) {
     drawn = null;
     place = "";
     odd.clear();
-    shared.invalidateAuto("inbox");
     if (!ul || !body.contains(ul)) return;
     body.replaceChildren();
     body._sig = body._dsig = body._place = "";
@@ -203,5 +202,5 @@ duomuApp.register(function* (shared) {
     if (list && e.target === list) scrolled();
   }, { capture: true, passive: true });
 
-  const inboxWindow = { draw, mounted, reset };
+  const inboxWindow = { draw, mounted, reset, drawn: () => !!drawn };
 });

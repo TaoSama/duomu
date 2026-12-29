@@ -48,7 +48,7 @@ test("coming back to an unchanged inbox redraws nothing and keeps the place", as
   const before = await page.evaluate(() => window.__inbox.requests.length);
   for (const other of ["chat", "more", "chat"]) {
     await tab(page, other);
-    await page.locator("#v-auto").waitFor({ state: "hidden" });
+    await page.locator("#v-auto[hidden]").waitFor({ state: "attached" });
     await tab(page, "inbox");
     await page.locator("#inbox-rows").waitFor({ state: "visible" });
   }

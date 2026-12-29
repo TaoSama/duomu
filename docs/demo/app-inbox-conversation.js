@@ -352,7 +352,9 @@ duomuApp.register(function* (shared) {
           inboxDocAccount = account;
         }
       }
+      const changed = autoData[src] !== r;
       autoData[src] = r;
+      if (src === "inbox" && changed) shared.tabShell?.parkedStale("inbox");
       if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {
         shared.applyMobileQuickviewSetting(!!r.settings.mobile_quickview, authVersion);
       }

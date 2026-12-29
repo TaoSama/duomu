@@ -259,6 +259,7 @@ duomuApp.register(function* (shared) {
     shared.inboxDetails.clear();
     shared.inboxLoading = null;
     shared.inboxDetail = shared.inboxPreview = null;
+    (0, shared.invalidateAuto)("inbox");
     shared.inboxWindow?.reset();
     if (!("caches" in window)) return;
     try {

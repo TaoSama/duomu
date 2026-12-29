@@ -1,7 +1,7 @@
 // With only nearby rows mounted, the phone inbox still behaves like a full list.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { launchChromium } from "./mobile-5tab-browser-harness.mjs";
+import { launchChromium, openMobile5TabDemo } from "./mobile-5tab-browser-harness.mjs";
 import { change, covered, inView, openLongInbox, rows, scrollTo, settled, tab, TOTAL } from "./mobile-inbox-browser-harness.mjs";
 
 const NUDGE = 1.5; // px a row may move by rounding
@@ -165,4 +165,70 @@ test("signing out leaves nothing of the list behind", async (t) => {
   await page.locator("#login").waitFor({ state: "visible" });
   assert.equal(await page.locator("#inbox-rows").count(), 0);
   assert.doesNotMatch(await page.locator("#auto-body").innerHTML(), /示例会话/);
+});
+
+test("the inbox is drawn before the first tap, and a tap adds no rows", async (t) => {
+  const page = await (await openMobile5TabDemo(browser, t)).page;
+  await page.waitForFunction(() => document.querySelector("#v-auto").hasAttribute("data-parked") && document.querySelector("#inbox-rows .inbox-row"));
+  await page.waitForTimeout(1500); // names and icons of the extensions
+  const added = await page.evaluate(async () => {
+    let count = 0;
+    new MutationObserver((list) => { for (const m of list) count += m.addedNodes.length; }).observe(document.querySelector("#auto-body"), { childList: true, subtree: true });
+    document.querySelector('#mob-tabbar [data-mob-tab="inbox"]').click();
+    await new Promise((done) => setTimeout(done, 800));
+    return count;
+  });
+  assert.equal(added, 0);
+  assert.equal(await page.locator("#inbox-rows").isVisible(), true);
+  assert.equal(await covered(page), true);
+});
+
+test("a parked inbox does not poll, and picks up its poll again when shown", async (t) => {
+  const page = await openLongInbox(browser, t);
+  await tab(page, "chat");
+  await settled(page);
+  const asked = () => page.evaluate(() => window.__inbox.requests.length);
+  const before = await asked();
+  await page.waitForTimeout(5000);
+  assert.equal(await asked(), before);
+  await tab(page, "inbox");
+  await page.waitForFunction((n) => window.__inbox.requests.length >= n + 2, before);
+});
+
+test("other pages of the same view and the inbox take turns", async (t) => {
+  const page = await openLongInbox(browser, t);
+  await tab(page, "more");
+  await page.evaluate(() => { location.hash = "#/auto/timers"; });
+  await page.locator("#auto-body #timer-form, #auto-body [data-tm-new]").first().waitFor({ state: "attached" }).catch(() => {});
+  assert.equal(await page.locator("#inbox-rows").count(), 0);
+  await tab(page, "inbox");
+  await page.locator("#inbox-rows .inbox-row").first().waitFor();
+  assert.equal(await covered(page), true);
+});
+
+test("an open conversation is not parked, and its tab goes back to the list", async (t) => {
+  const page = await openLongInbox(browser, t);
+  await page.locator("#inbox-rows .inbox-row").nth(2).click();
+  await page.locator("#v-auto.inbox-detail-open").waitFor();
+  await page.evaluate(() => { location.hash = "#/more"; });
+  await page.locator("#v-more").waitFor({ state: "visible" });
+  // Warming up may look at the view, but leaves it alone.
+  await page.locator("#v-auto:not([data-parked])").waitFor({ state: "attached" });
+  await settled(page);
+  assert.equal(await page.locator("#v-auto").getAttribute("data-parked"), null);
+  await page.evaluate(() => document.querySelector('#mob-tabbar [data-mob-tab="inbox"]').click());
+  await page.locator("#v-auto:not(.inbox-detail-open)").waitFor({ state: "visible" });
+  assert.equal(await covered(page), true);
+});
+
+test("a language change while parked never shows the old language", async (t) => {
+  const page = await openLongInbox(browser, t);
+  await tab(page, "chat");
+  const label = await page.evaluate(async () => {
+    globalThis.DuomuI18n.setLang("en");
+    document.querySelector('#mob-tabbar [data-mob-tab="inbox"]').click();
+    await new Promise(requestAnimationFrame);
+    return document.querySelector("[data-inbox-search]").placeholder;
+  });
+  assert.doesNotMatch(label, /搜索/);
 });
