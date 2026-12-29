@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -358,22 +359,71 @@ func TestNodeReconnectLogSanitizesURLAndToken(t *testing.T) {
 		t.Fatalf("unexpected paused disconnect log: %q", line3)
 	}
 
-	// Malformed URLs with embedded credentials (including '/', '?', '#', spaces) must never leak passwords or print verbatim.
-	for _, rawErr := range []string{
-		`parse "https://admin:` + urlPass + `@bad host:443/api/node/connect": invalid character " " in host name`,
-		`parse "https://admin:p@ss word@bad host/api": invalid character " " in host name`,
-		`parse "https://admin:p/a?s#s@hub.example.com/api": invalid port`,
-		`parse "https://admin:123/a?s#s@hub.example.com/api": failed`,
-		`proxy setting: invalid proxy URL "http://proxyuser:` + urlPass + `@bad proxy:8118"`,
-		`Get "https://admin:` + urlPass + `@hub.example.com:badport/api": dial error`,
-		`Get "https://admin:pass123@hub.example.com:8443/base?token=` + secret + `": dial error`,
+	// Malformed URLs with embedded credentials (quotes, spaces, commas, URL encoding,
+	// newlines, multi-line concatenation, and "://" inside passwords) must never leak.
+	for _, tc := range []struct {
+		name   string
+		rawErr string
+		leaks  []string
+	}{
+		{"space_in_host", `parse "https://admin:` + urlPass + `@bad host:443/api/node/connect": invalid character " " in host name`, []string{urlPass, "admin:"}},
+		{"at_and_space", `parse "https://admin:p@ss word@bad host/api": invalid character " " in host name`, []string{"p@ss word", "admin:"}},
+		{"slash_query_hash", `parse "https://admin:p/a?s#s@hub.example.com/api": invalid port`, []string{"p/a?s#s", "admin:"}},
+		{"numeric_slash_query_hash", `parse "https://admin:123/a?s#s@hub.example.com/api": failed`, []string{"123/a?s#s", "admin:"}},
+		{"at_then_slash", `parse "https://admin:p@ss/foo@hub.example.com/api": failed`, []string{"p@ss/foo", "admin:"}},
+		{"proxy_url_space", `proxy setting: invalid proxy URL "http://proxyuser:` + urlPass + `@bad proxy:8118"`, []string{urlPass, "proxyuser:"}},
+		{"bad_port", `Get "https://admin:` + urlPass + `@hub.example.com:badport/api": dial error`, []string{urlPass, "admin:"}},
+		{"query_token", `Get "https://admin:pass123@hub.example.com:8443/base?token=` + secret + `": dial error`, []string{"pass123", "admin:", secret}},
+		{"unquoted_space_comma_quotes", `dial https://admin:my secret,pass'1"2@hub.example.com/api failed`, []string{"my secret", "pass'1", "admin:"}},
+		{"unquoted_numeric_space", `dial https://admin:1234 secret@hub.example.com/api failed`, []string{"1234 secret", "1234", "admin:"}},
+		{"unquoted_comma", `dial https://admin:comma,secret@hub.example.com/api, retry`, []string{"comma,secret", "comma", "secret", "admin:"}},
+		{"quoted_escaped_quote", `Get "https://admin:escaped\"secret, tail@hub.example.com/api": dial error`, []string{"escaped", "secret", "tail", "admin:"}},
+		{"quoted_raw_quote", `Get "https://admin:raw"quote, secret@hub.example.com/api": dial error`, []string{"raw\"quote", "quote", "secret", "admin:"}},
+		{"single_quoted_raw_quote", `Get 'https://admin:raw'squote, secret@hub.example.com/api': dial error`, []string{"raw'squote", "squote", "secret", "admin:"}},
+		{"backtick_quoted_password", "Get `https://admin:bt`secret, tail@hub.example.com/api`: dial error", []string{"bt`secret", "secret", "tail", "admin:"}},
+		{"unclosed_quote_with_inner_quote", `Get "https://admin:trunc"secret@hub.example.com/api`, []string{"trunc", "secret", "admin:"}},
+		{"mismatched_quotes", `Get 'https://admin:mis'matched@hub.example.com/api"`, []string{"mis", "matched", "admin:"}},
+		{"numeric_prefix_unclosed_quote", `Get "https://admin:1234"secret@hub.example.com/api`, []string{"1234", "secret", "admin:"}},
+		{"numeric_prefix_quote_space_unclosed", `Get "https://admin:1234" secret@hub.example.com/api`, []string{"1234", "secret", "admin:"}},
+		{"two_urls_same_line", `proxy http://puser:p space@proxy.example.com:8080 -> https://admin:a,b@hub.example.com/api`, []string{"puser:", "p space", "admin:", "a,b"}},
+		{"two_urls_comma_separated", `hubs: https://admin:p1,x@hub1.example.com,https://admin:p2,y@hub2.example.com`, []string{"p1,x", "p2,y", "admin:"}},
+		{"scheme_sep_inside_password_unquoted", `dial https://admin:foo://barsecret@hub.example.com/api failed`, []string{"foo", "barsecret", "admin:"}},
+		{"scheme_sep_after_space_in_password", `dial https://admin:sec ret://barsecret@hub.example.com/api failed`, []string{"sec", "ret", "barsecret", "admin:"}},
+		{"scheme_sep_inside_quoted_password", `Get "https://admin:foo://barsecret@hub.example.com/api": err`, []string{"foo", "barsecret", "admin:"}},
+		{"urlencoded_userinfo_valid", `Get "https://admin:sec%20ret%2C%22%2F%3F%23%40@hub.example.com/api": dial error`, []string{"sec%20ret", "admin:"}},
+		{"urlencoded_at_and_colon_host", `dial https://admin%3Aencodedsecret%40hub.example.com/api failed`, []string{"admin", "encodedsecret", "%3A", "%40"}},
+		{"urlencoded_colon_no_at", `dial https://admin%3Aencodedsecret/api failed`, []string{"admin", "encodedsecret", "%3A"}},
+		{"urlencoded_at_with_space", `dial https://admin:my secret%40hub.example.com/api failed`, []string{"my secret", "secret", "%40", "admin:"}},
+		{"urlencoded_invalid_escape", `dial https://admin:bad%ZZsecret@hub.example.com/api failed`, []string{"bad%ZZsecret", "secret", "admin:"}},
+		{"newline_in_quoted_password", "parse \"https://admin:line1\nline2secret@hub.example.com/api\": invalid control char", []string{"line1", "line2secret", "admin:"}},
+		{"crlf_in_quoted_password", "parse \"https://admin:line1\r\nline2secret@hub.example.com/api\": invalid control char", []string{"line1", "line2secret", "admin:"}},
+		{"newline_in_unquoted_password", "dial https://admin:line1\nline2secret@hub.example.com/api failed", []string{"line1", "line2secret", "admin:"}},
+		{"crlf_in_unquoted_password", "dial https://admin:line1\r\nline2secret@hub.example.com/api failed", []string{"line1", "line2secret", "admin:"}},
+		{"space_and_newline_in_password", "dial https://admin:part1 part2\npart3secret@hub.example.com/api failed", []string{"part1", "part2", "part3secret", "admin:"}},
+		{"numeric_slash_and_newline_in_password", "dial https://admin:123/a\npart3secret@hub.example.com/api failed", []string{"123/a", "part3secret", "admin:"}},
+		{"unclosed_quote_with_newline", "parse \"https://admin:line1\nline2secret@hub.example.com/api\nnext detail", []string{"line1", "line2secret", "admin:"}},
+		{"multiline_two_urls", "attempt 1: https://admin:p1,x@hub1.example.com/api\nattempt 2: https://admin:p2 y@hub2.example.com/api", []string{"p1,x", "p2 y", "admin:"}},
+		{"multiline_broken_first_then_second_url", "err1: https://admin:top\nbottomsecret@hub1.example.com/api\nerr2: https://admin:p2secret@hub2.example.com/api", []string{"top", "bottomsecret", "p2secret", "admin:"}},
 	} {
-		got := sanitizeNodeErrForLog(errors.New(rawErr), secret)
-		for _, leaked := range []string{urlPass, "p@ss word", "p/a?s#s", "123/a?s#s", "proxyuser:", "admin:", "pass123", secret} {
+		got := sanitizeNodeErrForLog(errors.New(tc.rawErr), secret)
+		for _, leaked := range tc.leaks {
 			if strings.Contains(got, leaked) {
-				t.Fatalf("sanitizeNodeErrForLog leaked %q from %q -> %q", leaked, rawErr, got)
+				t.Fatalf("case %s: sanitizeNodeErrForLog leaked %q from %q -> %q", tc.name, leaked, tc.rawErr, got)
 			}
 		}
+	}
+	// Verify trailing unrelated text, second lines, and valid sanitized hosts are preserved.
+	if got := sanitizeURLsInText(`dial https://admin:comma,secret@hub.example.com/api, retry`); got != `dial https://hub.example.com/api, retry` {
+		t.Fatalf("sanitizeURLsInText comma password = %q, want %q", got, `dial https://hub.example.com/api, retry`)
+	}
+	if got := sanitizeURLsInText(`Get "https://hub.example.com/api": contact ops@example.com`); got != `Get "https://hub.example.com/api": contact ops@example.com` {
+		t.Fatalf("sanitizeURLsInText unrelated email = %q", got)
+	}
+	if got := sanitizeURLsInText("err1: https://admin:secret@hub1.example.com/api\ninfo: owner@example.com"); got != "err1: https://hub1.example.com/api\ninfo: owner@example.com" {
+		t.Fatalf("sanitizeURLsInText multiline unrelated email = %q", got)
+	}
+	if got := sanitizeURLsInText("parse \"https://admin:line1\nline2secret@hub.example.com/api\nnext detail"); !strings.HasSuffix(got, "\nnext detail") {
+		t.Fatalf("sanitizeURLsInText unclosed quote multiline dropped trailing line: %q", got)
 	}
 
 	// Real *url.Error from url.Parse when password contains '/', '?', '#' can embed
@@ -454,6 +504,36 @@ func TestStartLocalUIRedactsHubPasswordInLogs(t *testing.T) {
 	}
 	if !strings.Contains(logged, "https://hub.example.com:8443/base") {
 		t.Fatalf("expected sanitized hub URL in startLocalUI log:\n%s", logged)
+	}
+}
+
+func TestNotifyHubPlannedRestartRedactsHubPasswordInLogs(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(origOut)
+
+	const pass = "RestartNotifySecretPass"
+	const tok = "restart-notify-bearer-secret"
+	srv := &Server{node: true}
+	srv.setNodeRestartTarget("http://admin:"+pass+"@"+closedAddr, tok)
+	srv.notifyHubPlannedRestart(t.Context(), "upgrade")
+
+	logged := buf.String()
+	if !strings.Contains(logged, "node planned restart notify http://"+closedAddr) {
+		t.Fatalf("expected sanitized hub URL in restart notify log:\n%s", logged)
+	}
+	for _, leaked := range []string{pass, "admin:", tok} {
+		if strings.Contains(logged, leaked) {
+			t.Fatalf("notifyHubPlannedRestart leaked %q in logs:\n%s", leaked, logged)
+		}
 	}
 }
 

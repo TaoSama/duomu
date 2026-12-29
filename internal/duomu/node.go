@@ -215,7 +215,13 @@ func runNodeSessionAttempt(ctx context.Context, cfg nodeConfig, hubURL, name, ho
 	attemptCfg := cfg
 	attemptCfg.Hub = hubURL
 	srv.setNodeRestartTarget(attemptCfg.Hub, attemptCfg.Token)
-	err := nodeSessionForServer(ctx, attemptCfg, name, home, bin, sock, srv, api, onConnect)
+	err := nodeSessionForServer(ctx, attemptCfg, name, home, bin, sock, srv, api, func() {
+		srv.resetLocalUIConns()
+		if onConnect != nil {
+			onConnect()
+		}
+	})
+	srv.resetLocalUIConns()
 	if srv != nil && srv.kbRuntimeNode != nil {
 		srv.kbRuntimeNode.pause()
 	}

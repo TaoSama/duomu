@@ -61,6 +61,9 @@ type Server struct {
 	nodeRestartHubURL   string
 	nodeRestartToken    string
 
+	localUIResetMu sync.RWMutex
+	localUIReset   func()
+
 	leaderObservers leaderNodeProgress
 	contextLaunches sync.Map // local pane id → cached contextLaunch
 	effortSwitches  sync.Map // pane ids with a Claude effort switch in progress

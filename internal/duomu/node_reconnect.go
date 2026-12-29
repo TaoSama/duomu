@@ -250,8 +250,8 @@ func (s *nodeReconnectState) onDisconnect(now time.Time, hubs []string, attempte
 
 // sanitizeHubLogURL strips credentials, query parameters, and fragments from a
 // hub URL before logging. Any unparseable or ambiguous URL (for example a
-// malformed URL whose password contains '/', '?', or '#') is replaced with a
-// fixed placeholder and never printed verbatim.
+// malformed URL whose password contains '/', '?', '#', or percent-encoded '@')
+// is replaced with a fixed placeholder and never printed verbatim.
 func sanitizeHubLogURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -266,10 +266,12 @@ func sanitizeHubLogURL(raw string) string {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "(invalid hub url)"
 	}
-	// If '@' appears after "://" but url.Parse did not recognize userinfo,
-	// a '/', '?' or '#' inside a password likely split the authority and left
-	// credentials in u.Host (e.g. https://admin:123/a?s#s@hub.example.com).
-	if u.User == nil && strings.Contains(rest, "@") {
+	// Reject any URL where '@' or percent-encoded userinfo (e.g. '%40' or '%3A')
+	// spilled into host/path/query/fragment instead of being stripped as u.User.
+	if strings.Contains(u.Host, "@") ||
+		(!strings.HasPrefix(u.Host, "[") && strings.Contains(u.Hostname(), ":")) ||
+		(u.User == nil && (strings.Contains(rest, "@") || strings.Contains(rest, "%40"))) ||
+		(u.User != nil && (strings.Contains(u.Path, "@") || strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@"))) {
 		return "(invalid hub url)"
 	}
 	clean := url.URL{
@@ -280,9 +282,76 @@ func sanitizeHubLogURL(raw string) string {
 	return clean.String()
 }
 
+func isKnownLogURLScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "http", "https", "ws", "wss", "socks5", "socks5h":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLogURLDelimiter(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', '"', '\'', '`', ')', ']', '}', '>', ',', ';':
+		return true
+	default:
+		return false
+	}
+}
+
+// nextURLBoundary returns the index where the next distinct URL begins at or
+// after from (or len(s) if none), ignoring "://" embedded inside a password.
+func nextURLBoundary(s string, from int) int {
+	pos := from
+	for pos < len(s) {
+		rel := strings.Index(s[pos:], "://")
+		if rel < 0 {
+			return len(s)
+		}
+		sep := pos + rel
+		schemeStart := sep
+		for schemeStart > from {
+			c := s[schemeStart-1]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' {
+				schemeStart--
+				continue
+			}
+			break
+		}
+		if schemeStart < sep && schemeStart > from && isKnownLogURLScheme(s[schemeStart:sep]) {
+			prev := s[schemeStart-1]
+			if isLogURLDelimiter(prev) || prev == '(' || prev == '[' || prev == '{' || prev == '<' || prev == '=' {
+				return schemeStart
+			}
+		}
+		pos = sep + 3
+	}
+	return len(s)
+}
+
+// lastAuthoritySep returns the byte offset just past the last '@' or "%40"
+// inside s, or -1 if neither appears.
+func lastAuthoritySep(s string) int {
+	best := -1
+	if idx := strings.LastIndexByte(s, '@'); idx >= 0 {
+		best = idx + 1
+	}
+	for i := len(s) - 3; i >= 0; i-- {
+		if s[i] == '%' && s[i+1] == '4' && s[i+2] == '0' {
+			if i+3 > best {
+				best = i + 3
+			}
+			break
+		}
+	}
+	return best
+}
+
 // sanitizeURLsInText replaces every URL-like token in s using sanitizeHubLogURL
 // so neither valid URLs with credentials/queries nor unparseable URLs (including
-// passwords containing '/', '?', '#', or spaces) are ever printed verbatim.
+// passwords containing '/', '?', '#', spaces, commas, quotes, URL-encoding, or
+// newlines) are ever printed verbatim.
 func sanitizeURLsInText(s string) string {
 	var b strings.Builder
 	i := 0
@@ -306,28 +375,128 @@ func sanitizeURLsInText(s string) string {
 			break
 		}
 		quote := byte(0)
-		if schemeStart > i && (s[schemeStart-1] == '"' || s[schemeStart-1] == '\'') {
+		if schemeStart > i && (s[schemeStart-1] == '"' || s[schemeStart-1] == '\'' || s[schemeStart-1] == '`') {
 			quote = s[schemeStart-1]
 		}
-		end := sep + 3
-		for end < len(s) {
-			c := s[end]
-			if c == '\n' || c == '\r' {
-				break
-			}
-			if quote != 0 {
-				if c == quote {
-					break
-				}
-			} else if c == ' ' || c == '\t' || c == '"' || c == '\'' || c == ')' || c == ']' || c == ',' || c == ';' {
-				break
-			}
-			end++
+		fullLimit := nextURLBoundary(s, sep+3)
+		lineLimit := fullLimit
+		if nl := strings.IndexAny(s[sep+3:fullLimit], "\r\n"); nl >= 0 {
+			lineLimit = sep + 3 + nl
 		}
+		scanUnquoted := func(pos, lim int) int {
+			for pos < lim && !isLogURLDelimiter(s[pos]) {
+				pos++
+			}
+			return pos
+		}
+		scanQuoted := func(pos, lim int) (int, bool) {
+			for pos < lim {
+				c := s[pos]
+				if c == '\\' && pos+1 < lim && (s[pos+1] == quote || s[pos+1] == '\\') {
+					pos += 2
+					continue
+				}
+				if c == quote {
+					return pos, true
+				}
+				pos++
+			}
+			return pos, false
+		}
+
+		var end int
+		var closedQuote bool
+		if quote != 0 {
+			end, closedQuote = scanQuoted(sep+3, fullLimit)
+			if !closedQuote {
+				end = scanUnquoted(sep+3, lineLimit)
+			}
+		} else {
+			end = scanUnquoted(sep+3, lineLimit)
+		}
+
+		// Check if a password containing delimiters (spaces, commas, quotes,
+		// newlines, or "%40") split the token before the real authority separator.
+		searchLimit := lineLimit
+		if end > searchLimit {
+			searchLimit = fullLimit
+		} else if end < fullLimit {
+			prefix := s[schemeStart:end]
+			brokenPrefix := sanitizeHubLogURL(prefix) == "(invalid hub url)" || !strings.Contains(s[sep+3:end], "/")
+			nextLineStartsWithAuthority := false
+			if s[end] == '\r' || s[end] == '\n' {
+				p := end
+				for p < fullLimit && (s[p] == '\r' || s[p] == '\n') {
+					p++
+				}
+				tokEnd := scanUnquoted(p, fullLimit)
+				if lastAuthoritySep(s[p:tokEnd]) >= 0 {
+					nextLineStartsWithAuthority = true
+				}
+			}
+			if brokenPrefix || nextLineStartsWithAuthority {
+				searchLimit = fullLimit
+			}
+		}
+
+		if sepRel := lastAuthoritySep(s[end:searchLimit]); sepRel >= 0 {
+			afterSep := end + sepRel
+			if quote != 0 {
+				nextEnd, hasClose := scanQuoted(afterSep, fullLimit)
+				extend := hasClose || !closedQuote ||
+					sanitizeHubLogURL(s[schemeStart:end]) == "(invalid hub url)" ||
+					(end+1 < searchLimit && !isLogURLDelimiter(s[end+1]) && s[end+1] != ':') ||
+					(strings.Contains(s[sep+3:end], ":") && !strings.Contains(s[sep+3:end], "/"))
+				if extend {
+					if hasClose {
+						end = nextEnd
+					} else {
+						end = scanUnquoted(afterSep, fullLimit)
+					}
+				}
+			} else {
+				end = scanUnquoted(afterSep, fullLimit)
+			}
+		}
+
 		rawURL := s[schemeStart:end]
+		clean := sanitizeHubLogURL(rawURL)
 		b.WriteString(s[i:schemeStart])
-		b.WriteString(sanitizeHubLogURL(rawURL))
+		b.WriteString(clean)
 		i = end
+		// When a stringified *url.Error had an unparseable URL (e.g. password
+		// containing '/', '?', or '#'), Go's parse error suffix can still quote
+		// password fragments such as `invalid port ":SeKr" after host`.
+		if clean == "(invalid hub url)" {
+			afterURL := end
+			hasClosingQuote := quote != 0 && afterURL < len(s) && s[afterURL] == quote
+			if hasClosingQuote {
+				afterURL++
+			}
+			if strings.HasPrefix(s[afterURL:], ": ") {
+				detail := s[afterURL+2:]
+				prefixBeforeURL := s[:schemeStart]
+				isParsePrefix := strings.HasSuffix(prefixBeforeURL, "parse ") ||
+					strings.HasSuffix(prefixBeforeURL, "parse \"") ||
+					strings.HasSuffix(prefixBeforeURL, "parse '") ||
+					strings.HasSuffix(prefixBeforeURL, "parse `")
+				isURLParseDetail := strings.HasPrefix(detail, "invalid port ") ||
+					strings.HasPrefix(detail, "invalid URL escape ") ||
+					strings.HasPrefix(detail, "invalid character ") ||
+					strings.HasPrefix(detail, "parse ")
+				if isParsePrefix || isURLParseDetail {
+					if hasClosingQuote {
+						b.WriteByte(quote)
+					}
+					tailEnd := afterURL + 2
+					for tailEnd < fullLimit && s[tailEnd] != '\r' && s[tailEnd] != '\n' {
+						tailEnd++
+					}
+					b.WriteString(": invalid url")
+					i = tailEnd
+				}
+			}
+		}
 	}
 	if b.Len() == 0 {
 		return s
@@ -347,7 +516,10 @@ func sanitizeNodeErrForLog(err error, token string) string {
 			// (e.g. `invalid port ":pass" after host` when password contains '/' or '?').
 			return fmt.Sprintf("%s %s: invalid url", ue.Op, cleanURL)
 		}
-		inner := sanitizeURLsInText(ue.Err.Error())
+		inner := ""
+		if ue.Err != nil {
+			inner = sanitizeURLsInText(ue.Err.Error())
+		}
 		if token != "" {
 			inner = strings.ReplaceAll(inner, token, "<redacted>")
 		}
