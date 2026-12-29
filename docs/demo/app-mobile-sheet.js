@@ -1,6 +1,12 @@
 duomuApp.register(function* (shared) {
   "use strict";
-  yield;
+  yield {
+    get captureSheetSnapshot() { return captureSheetSnapshot; },
+    get hasUnsavedSheetEdits() { return hasUnsavedSheetEdits; },
+    get isSheetSubmitting() { return isSheetSubmitting; },
+    get hasCustomSheetGuard() { return hasCustomSheetGuard; },
+    get isSheetCloseGuarded() { return isSheetCloseGuarded; },
+  };
 
   const SLOP = 8;
   const MAX_PULL = 120;
@@ -148,33 +154,199 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  function isSubmittingDialog(el, spec) {
-    if (!spec.isDialog) return false;
+  const FORM_SAVE_SELECTOR = 'button[type="submit"], [data-save], [data-scope-save], [data-mt-save]';
+  const FORM_FIELD_SELECTOR = 'input:not([type="hidden"]):not([type="search"]):not([role="combobox"]), textarea, select';
+  const sheetSnapshots = new WeakMap();
+  let lastTrustedActionAt = 0;
+  let lastTrustedActionDialog = null;
+
+  function readFieldValue(field) {
+    if (field.tagName === "SELECT") {
+      if (field.multiple) return [...(field.options || [])].filter((o) => o.selected).map((o) => o.value).join("\0");
+      return field.value ?? "";
+    }
+    if (field.type === "checkbox" || field.type === "radio") return Boolean(field.checked);
+    return field.value ?? "";
+  }
+
+  function listEditableFields(el) {
+    if (!el || typeof el.querySelectorAll !== "function") return [];
+    const out = [];
+    for (const field of el.querySelectorAll(FORM_FIELD_SELECTOR)) {
+      if (field.disabled || field.readOnly) continue;
+      out.push(field);
+    }
+    return out;
+  }
+
+  function captureSheetSnapshot(el) {
+    if (!el || el.tagName !== "DIALOG") return null;
+    const values = new Map();
+    for (const field of listEditableFields(el)) {
+      values.set(field, readFieldValue(field));
+    }
+    const rec = { values, touched: new WeakSet() };
+    sheetSnapshots.set(el, rec);
+    return rec;
+  }
+
+  function syncUntouchedFields(el, rec) {
+    if (!el || !rec) return;
+    for (const field of listEditableFields(el)) {
+      if (!rec.touched.has(field)) {
+        rec.values.set(field, readFieldValue(field));
+      }
+    }
+  }
+
+  function ensureSnapshot(el) {
+    return sheetSnapshots.get(el) || captureSheetSnapshot(el);
+  }
+
+  function topOpenDialog() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return null;
+    const list = document.querySelectorAll("dialog[open]");
+    return list.length ? list[list.length - 1] : null;
+  }
+
+  function markFieldTouched(dlg, field) {
+    if (!dlg || dlg.tagName !== "DIALOG" || !dlg.open || !field) return;
+    const rec = ensureSnapshot(dlg);
+    if (!rec) return;
+    if (!rec.values.has(field)) {
+      const fallback = (field.type === "checkbox" || field.type === "radio")
+        ? Boolean(field.defaultChecked)
+        : (field.defaultValue ?? "");
+      rec.values.set(field, fallback);
+    }
+    rec.touched.add(field);
+    if (field.type === "radio" && field.name) {
+      for (const peer of listEditableFields(dlg)) {
+        if (peer.type === "radio" && peer.name === field.name) rec.touched.add(peer);
+      }
+    }
+  }
+
+  if (typeof MutationObserver === "function" && typeof document !== "undefined" && document.documentElement) {
+    const dialogObserver = new MutationObserver((records) => {
+      for (const rec of records) {
+        const el = rec.target;
+        if (!el || el.tagName !== "DIALOG") continue;
+        if (el.open) captureSheetSnapshot(el);
+        else sheetSnapshots.delete(el);
+      }
+    });
+    dialogObserver.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open"] });
+  }
+
+  function noteUserDialogAction(e) {
+    if (!e.isTrusted) return;
+    const target = e.target;
+    if (!target || typeof target.closest !== "function") return;
+    const dlg = target.closest("dialog[open]") || (target.closest("#pick-pop") ? topOpenDialog() : null);
+    if (!dlg) return;
+    lastTrustedActionAt = Date.now();
+    lastTrustedActionDialog = dlg;
+    const rec = ensureSnapshot(dlg);
+    // Refresh baseline for untouched fields right before a user interaction so
+    // any async program fills that landed after showModal() are never flagged dirty.
+    syncUntouchedFields(dlg, rec);
+  }
+
+  document.addEventListener("pointerdown", noteUserDialogAction, true);
+  document.addEventListener("keydown", noteUserDialogAction, true);
+  document.addEventListener("focusin", (e) => {
+    const target = e.target;
+    if (!target || typeof target.closest !== "function") return;
+    const dlg = target.closest("dialog[open]");
+    if (!dlg) return;
+    const rec = ensureSnapshot(dlg);
+    // Snapshot any fields rendered dynamically after showModal(), without clobbering existing baselines.
+    for (const field of listEditableFields(dlg)) {
+      if (!rec.values.has(field)) rec.values.set(field, readFieldValue(field));
+    }
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (!e.isTrusted) return;
+    const target = e.target;
+    if (!target || typeof target.closest !== "function") return;
+    const dlg = target.closest("dialog[open]");
+    if (!dlg) return;
+    lastTrustedActionAt = Date.now();
+    lastTrustedActionDialog = dlg;
+    const rec = ensureSnapshot(dlg);
+    // Catch in-dialog button clicks that mutate fields without firing input (e.g. bookmark tag chips).
+    queueMicrotask(() => {
+      if (!dlg.open) return;
+      for (const field of listEditableFields(dlg)) {
+        if (rec.values.has(field) && readFieldValue(field) !== rec.values.get(field)) {
+          rec.touched.add(field);
+        }
+      }
+    });
+  }, true);
+
+  function onFieldEdit(e) {
+    const target = e.target;
+    if (!target || typeof target.closest !== "function" || !target.matches?.(FORM_FIELD_SELECTOR)) return;
+    const dlg = target.closest("dialog[open]");
+    if (!dlg) return;
+    const recentTrusted = lastTrustedActionDialog === dlg && (Date.now() - lastTrustedActionAt) < 500;
+    const hasSnap = sheetSnapshots.has(dlg);
+    if (!e.isTrusted && !recentTrusted && !(hasSnap && (e.type === "input" || document.activeElement === target))) return;
+    markFieldTouched(dlg, target);
+  }
+  document.addEventListener("input", onFieldEdit, true);
+  document.addEventListener("change", onFieldEdit, true);
+  document.addEventListener("close", (e) => {
+    if (e.target?.tagName === "DIALOG") sheetSnapshots.delete(e.target);
+  }, true);
+
+  function isSheetSubmitting(el) {
+    if (!el || el.tagName !== "DIALOG") return false;
     return Boolean(el.querySelector('button[aria-busy="true"]'));
   }
 
-  function hasCustomCloseGuard(el, spec) {
-    if (!spec.isDialog) return false;
+  function hasCustomSheetGuard(el) {
+    if (!el || el.tagName !== "DIALOG") return false;
     return Boolean(el.querySelector('[data-mt-dirty-note]:not([hidden]), [data-sheet-guard]'));
   }
 
-  function hasUnsavedFormEdits(el, spec) {
-    if (!spec.isDialog || el.tagName !== "DIALOG") return false;
-    if (!el.querySelector('button[type="submit"], [data-save], [data-scope-save], [data-mt-save]')) return false;
-    const fields = el.querySelectorAll('input:not([type="hidden"]):not([type="search"]):not([role="combobox"]), textarea, select');
-    for (const field of fields) {
-      if (field.disabled || field.readOnly) continue;
-      if (field.tagName === "SELECT") {
-        for (const opt of field.options || []) {
-          if (opt.selected !== opt.defaultSelected) return true;
-        }
-      } else if (field.type === "checkbox" || field.type === "radio") {
-        if (field.checked !== field.defaultChecked) return true;
-      } else if (field.value !== field.defaultValue) {
-        return true;
-      }
+  function hasUnsavedSheetEdits(el) {
+    if (!el || el.tagName !== "DIALOG" || !el.open) return false;
+    if (!el.querySelector(FORM_SAVE_SELECTOR)) return false;
+    const rec = sheetSnapshots.get(el);
+    if (!rec) return false;
+    for (const field of listEditableFields(el)) {
+      if (!rec.touched.has(field)) continue;
+      if (!rec.values.has(field)) continue;
+      if (readFieldValue(field) !== rec.values.get(field)) return true;
     }
     return false;
+  }
+
+  function isSheetCloseGuarded(el) {
+    return isSheetSubmitting(el) || hasCustomSheetGuard(el) || hasUnsavedSheetEdits(el);
+  }
+
+  globalThis.duomuSheetGuard = {
+    captureSheetSnapshot,
+    hasUnsavedSheetEdits,
+    isSheetSubmitting,
+    hasCustomSheetGuard,
+    isSheetCloseGuarded,
+  };
+
+  function isSubmittingDialog(el, spec) {
+    return Boolean(spec.isDialog && isSheetSubmitting(el));
+  }
+
+  function hasCustomCloseGuard(el, spec) {
+    return Boolean(spec.isDialog && hasCustomSheetGuard(el));
+  }
+
+  function hasUnsavedFormEdits(el, spec) {
+    return Boolean(spec.isDialog && hasUnsavedSheetEdits(el));
   }
 
   function begin(e) {

@@ -116,6 +116,37 @@ function isNonDialogContainerCovered(classes, id, sheetSelectors) {
   });
 }
 
+function findEnclosingOpenTag(htmlBefore) {
+  const stack = [];
+  const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+  for (const m of htmlBefore.matchAll(/<(\/?)([a-z][a-z0-9-]*)\b([^>]*)>/gi)) {
+    const isClose = m[1] === "/";
+    const tag = m[2].toLowerCase();
+    const attrs = m[3];
+    const selfClose = /\/\s*$/.test(attrs) || voidTags.has(tag);
+    if (isClose) {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tag === tag) { stack.splice(i); break; }
+      }
+    } else if (!selfClose) {
+      stack.push({ tag, attrs });
+    }
+  }
+  return stack.length ? stack[stack.length - 1] : null;
+}
+
+function isVariableDialog(src, varName) {
+  if (new RegExp(`\\b${varName}\\s*=\\s*[^;]*createElement\\(\\s*["']dialog["']`).test(src)) return true;
+  if (new RegExp(`\\bconst\\s+${varName}\\s*=\\s*[^;]*#(?:ha-pop|scope-sheet|clear-pending-sheet|shortcuts-dialog|task-reminder|receipt-dialog|ask|router-picker|launch|share-sheet|task-delivery|wb-switcher|wb-extensions|wb-confirm|wb-snooze|wb-edit|github-settings|feedback-dialog|prompt-library|mem-cite-sheet|bm-edit-sheet|super-search)`).test(src)) return true;
+  // Helper returning a created <dialog> (e.g. const dlg = ensureDescribeDialog())
+  for (const m of src.matchAll(new RegExp(`\\b${varName}\\s*=\\s*(\\w+)\\s*\\(`, "g"))) {
+    const fn = m[1];
+    const fnIdx = src.indexOf(`function ${fn}(`);
+    if (fnIdx >= 0 && /createElement\(\s*["']dialog["']/.test(src.slice(fnIdx, fnIdx + 1200))) return true;
+  }
+  return false;
+}
+
 function auditSheetWiring(fileMap, sheetJs) {
   const sheetSelectors = extractRegisteredSheetSelectors(sheetJs);
   const unwired = [];
@@ -176,12 +207,10 @@ function auditSheetWiring(fileMap, sheetJs) {
       }
     }
 
-    // 4. Non-dialog JS classList.toggle/add("sheet", ...) MUST belong to an element covered in sheets[].
+    // 4a. Non-dialog JS classList.toggle/add("sheet", ...) MUST belong to an element covered in sheets[].
     for (const m of src.matchAll(/(\w+)\.classList\.(?:add|toggle)\(\s*["']sheet["']/g)) {
       const varName = m[1];
-      // Skip if this variable is created as a <dialog>
-      if (new RegExp(`\\b${varName}\\s*=\\s*[^;]*createElement\\(\\s*["']dialog["']`).test(src)) continue;
-      // Extract id or className assigned/queried for varName anywhere in the file
+      if (isVariableDialog(src, varName)) continue;
       const idMatch = src.match(new RegExp(`\\b${varName}\\.id\\s*=\\s*["']([^"']+)["']`))
         || src.match(new RegExp(`\\b${varName}\\s*=\\s*[^;]*#([\\w-]+)`));
       const clsMatches = [...src.matchAll(new RegExp(`\\b${varName}\\.className\\s*=\\s*["']([^"']+)["']`, "g"))]
@@ -194,19 +223,88 @@ function auditSheetWiring(fileMap, sheetJs) {
       }
     }
 
+    // 4b. Non-dialog JS `.className = "... sheet ..."` MUST belong to an element covered in sheets[].
+    for (const m of src.matchAll(/(\w+)\.className\s*=\s*["']([^"']+)["']/g)) {
+      const varName = m[1];
+      const clsRaw = m[2];
+      if (!sheetTokRe.test(clsRaw)) continue;
+      if (isVariableDialog(src, varName)) continue;
+      const classes = clsRaw.split(/\s+/).filter(Boolean);
+      const idMatch = src.match(new RegExp(`\\b${varName}\\.id\\s*=\\s*["']([^"']+)["']`))
+        || src.match(new RegExp(`\\b${varName}\\s*=\\s*[^;]*#([\\w-]+)`));
+      const id = idMatch?.[1] || "";
+      discoveredNonDialogSheets.push({ file: name, tag: "js-className", id, classes });
+      if (!isNonDialogContainerCovered(classes, id, sheetSelectors)) {
+        unwired.push(`${name}: ${varName}.className = "${clsRaw}" not matched in app-mobile-sheet.js`);
+      }
+    }
+
     // 5. Every grab handle (.sheet-handle, .pop-handle, .ha-pop-handle, .sh-grab)
-    //    must appear inside a file that renders a wired <dialog> or wired non-dialog sheet container.
-    for (const m of src.matchAll(/class\s*=\s*["']([^"']+)["']/g)) {
-      if (!handleRe.test(m[1])) continue;
-      const hasWiredDialog = /<dialog\b[^>]*class\s*=\s*["'][^"']*\bsheet\b/.test(src)
-        || /createElement\(\s*["']dialog["']\s*\)/.test(src);
-      const hasWiredNonDialog = sheetSelectors.some((sel) => {
-        if (sel.startsWith("dialog")) return false;
-        const tok = sel.match(/([#.][\w-]+)/)?.[1];
-        return tok && src.includes(tok.slice(1));
-      });
-      if (!hasWiredDialog && !hasWiredNonDialog) {
-        unwired.push(`${name}: grab handle "${m[1]}" without wired sheet container`);
+    //    is verified against its OWN enclosing container (NOT the whole file!).
+    for (const m of src.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*\bclass\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
+      if (!handleRe.test(m[2])) continue;
+      const before = src.slice(Math.max(0, m.index - 2400), m.index);
+      // Slice back to the opening delimiter (` or ') of the enclosing template/string literal (NOT " inside HTML attrs!)
+      const litOffset = name.endsWith(".html") ? -1 : Math.max(before.lastIndexOf("`"), before.lastIndexOf("'"));
+      const snippet = litOffset >= 0 ? before.slice(litOffset + 1) : before;
+      const enclosing = findEnclosingOpenTag(snippet);
+      if (enclosing) {
+        const clsMatch = enclosing.attrs.match(/\bclass\s*=\s*["']([^"']+)["']/);
+        const id = enclosing.attrs.match(/\bid\s*=\s*["']([^"']+)["']/)?.[1] || "";
+        const classes = clsMatch ? clsMatch[1].replace(/\$\{[^}]*\}/g, " ").split(/\s+/).filter(Boolean) : [];
+        if (enclosing.tag === "dialog") {
+          if (!isDialogClassListCovered(classes, sheetSelectors)) {
+            unwired.push(`${name}: grab handle "${m[2]}" inside unwired <dialog class="${classes.join(" ")}">`);
+          }
+        } else if (!isNonDialogContainerCovered(classes, id, sheetSelectors)) {
+          unwired.push(`${name}: grab handle "${m[2]}" inside unwired <${enclosing.tag} class="${classes.join(" ")}"${id ? ` id="${id}"` : ""}>`);
+        }
+        continue;
+      }
+
+      // Handle sits at root of a template/string literal: inspect the assignment target or helper caller.
+      const litAbs = litOffset >= 0 ? Math.max(0, m.index - 2400) + litOffset : m.index;
+      const beforeLit = src.slice(Math.max(0, litAbs - 120), litAbs);
+      const assignTarget = beforeLit.match(/(\w+)\.innerHTML\s*=\s*$/)?.[1]
+        || beforeLit.match(/(\w+)\.insertAdjacentHTML\(\s*["'][^"']+["']\s*,\s*$/)?.[1];
+      if (assignTarget) {
+        if (isVariableDialog(src, assignTarget)) continue;
+        const idMatch = src.match(new RegExp(`\\b${assignTarget}\\.id\\s*=\\s*["']([^"']+)["']`));
+        const clsMatches = [...src.matchAll(new RegExp(`\\b${assignTarget}\\.className\\s*=\\s*["']([^"']+)["']`, "g"))]
+          .flatMap((x) => x[1].split(/\s+/));
+        if (!isNonDialogContainerCovered(clsMatches, idMatch?.[1] || "", sheetSelectors)) {
+          unwired.push(`${name}: grab handle "${m[2]}" assigned to unwired container ${assignTarget}`);
+        }
+        continue;
+      }
+
+      // Helper function returning HTML snippet (e.g. renderRuleSheet / renderEditorHtml / buildProjectMenuHTML)
+      const fnSearch = src.slice(Math.max(0, litAbs - 12000), litAbs);
+      const fnMatches = [...fnSearch.matchAll(/function\s+(\w+)\s*\(/g)];
+      const fnName = fnMatches.length ? fnMatches[fnMatches.length - 1][1] : "";
+      let helperWired = false;
+      if (fnName) {
+        for (const call of src.matchAll(new RegExp(`\\b${fnName}\\s*\\(`, "g"))) {
+          if (call.index <= m.index && call.index >= Math.max(0, litAbs - 12000) && src.slice(call.index - 10, call.index).includes("function")) continue;
+          const callBefore = src.slice(Math.max(0, call.index - 400), call.index);
+          const callTarget = callBefore.match(/(\w+)\.innerHTML\s*=\s*$/)?.[1];
+          if (callTarget) {
+            if (isVariableDialog(src, callTarget)) { helperWired = true; break; }
+            const idMatch = src.match(new RegExp(`\\b${callTarget}\\.id\\s*=\\s*["']([^"']+)["']`));
+            const clsMatches = [...src.matchAll(new RegExp(`\\b${callTarget}\\.className\\s*=\\s*["']([^"']+)["']`, "g"))]
+              .flatMap((x) => x[1].split(/\s+/));
+            if (isNonDialogContainerCovered(clsMatches, idMatch?.[1] || "", sheetSelectors)) { helperWired = true; break; }
+          }
+          const callTag = findEnclosingOpenTag(callBefore.slice(callBefore.lastIndexOf("`") + 1));
+          if (callTag?.tag === "dialog") {
+            const clsMatch = callTag.attrs.match(/\bclass\s*=\s*["']([^"']+)["']/);
+            const classes = clsMatch ? clsMatch[1].replace(/\$\{[^}]*\}/g, " ").split(/\s+/).filter(Boolean) : [];
+            if (isDialogClassListCovered(classes, sheetSelectors)) { helperWired = true; break; }
+          }
+        }
+      }
+      if (!helperWired) {
+        unwired.push(`${name}: grab handle "${m[2]}" without verified wired container`);
       }
     }
   }
@@ -274,7 +372,16 @@ async function touchSwipe(page, cdp, { x, fromY, toY, fromX = x, toX = x, steps 
   await send("touchEnd", toX, toY);
 }
 
-test("Source audit: every <dialog>, non-dialog .sheet, and grab handle is wired (plus 4 mutation self-checks)", () => {
+async function ensureNavDevicesVisible(page) {
+  const nav = page.locator("#nav-devices");
+  if (await nav.isVisible()) return;
+  const toggle = page.locator("#v-duomu .sidebar-toggle, .view:not([hidden]) .sidebar-toggle, .sidebar-toggle").first();
+  await toggle.waitFor({ state: "visible" });
+  await toggle.tap();
+  await nav.waitFor({ state: "visible" });
+}
+
+test("Source audit: every <dialog>, non-dialog .sheet, and grab handle is wired (plus 7 mutation self-checks)", () => {
   const sheetJs = fs.readFileSync(path.join(WEB_DIR, "app-mobile-sheet.js"), "utf8");
   const fileMap = {};
   for (const name of fs.readdirSync(WEB_DIR).sort()) {
@@ -291,12 +398,19 @@ test("Source audit: every <dialog>, non-dialog .sheet, and grab handle is wired 
   assert.ok(res.discoveredNonDialogSheets.length >= 3, `expected >= 3 non-dialog sheets, got ${res.discoveredNonDialogSheets.length}`);
   assert.deepEqual(res.unwired, [], `unwired mobile bottom-sheet panels found:\n${res.unwired.join("\n")}`);
 
-  // Mutation self-checks: adding ANY unwired bottom panel MUST fail auditSheetWiring
+  // Mutation self-checks: adding ANY unwired bottom panel MUST fail auditSheetWiring (R1 + R2 all 7 shapes)
   const mutations = [
     ["non-dialog .sheet + .pop-handle", { "fake-pop.js": `el.innerHTML = '<div class="foo-pop sheet"><div class="pop-handle"></div></div>';` }],
     ["bare <dialog> without class", { "bare-dlg.js": `el.innerHTML = '<dialog id="bare">bare</dialog>';` }],
     ["createElement(dialog) + classList.add", { "cl-dlg.js": `const d = document.createElement("dialog"); d.classList.add("orphan-panel");` }],
     ["createElement(dialog) without class", { "nocls-dlg.js": `const d = document.createElement("dialog"); document.body.append(d);` }],
+    ["JS className = 'foo-pop sheet' without handle", { "js-sheet.js": `const div = document.createElement("div"); div.className = "foo-pop sheet";` }],
+    ["unwired <section class='foo-drawer'><div class='sheet-handle'> inside existing wired file", {
+      "shell-views.js": fileMap["shell-views.js"] + `\nconst bad = '<section class="foo-drawer"><div class="sheet-handle"></div></section>';`,
+    }],
+    ["JS foo.className = 'foo-pop sheet' + handle inside app-pickers.js", {
+      "app-pickers.js": fileMap["app-pickers.js"] + `\nconst foo = document.createElement("div"); foo.className = "foo-pop sheet"; foo.innerHTML = '<div class="pop-handle"></div>';`,
+    }],
   ];
   for (const [label, extra] of mutations) {
     const mutated = auditSheetWiring({ ...fileMap, ...extra }, sheetJs);
@@ -313,7 +427,7 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
     { width: 710, height: 844, lang: "en", route: "?ha=update&clean#/collie" },
   ]) {
     const { page, cdp } = await openDemo(t, cfg, cfg.route);
-    await page.locator("#nav-devices").waitFor({ state: "visible" });
+    await ensureNavDevicesVisible(page);
     const scrollBefore = await page.evaluate(() => {
       const s = document.querySelector(".side-scroll");
       if (s && s.scrollHeight > s.clientHeight) s.scrollTop = 24;
@@ -364,7 +478,7 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
     const box = await page.locator("#ha-pop").boundingBox();
     // Short pull snaps back
     await touchSwipe(page, cdp, { x: box.x + box.width / 2, fromY: box.y + 18, toY: box.y + 42, steps: 6, pause: 25 });
-    await page.waitForTimeout(300);
+    await page.waitForFunction(() => !document.getElementById("ha-pop").classList.contains("sheet-pulling"), { timeout: 3000 });
     assert.equal(await page.evaluate(() => document.getElementById("ha-pop").open), true, `short pull snaps back (${cfg.width}px)`);
 
     // Full pull closes + restores focus & scroll
@@ -403,6 +517,7 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
   // Part B (P1-2): Crossing 760px breakpoint (710->840 foldable unfold & 1440->710 narrow) keeps #ha-pop open!
   {
     const { page } = await openDemo(t, { width: 710, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/collie");
+    await ensureNavDevicesVisible(page);
     await page.locator("#nav-devices").tap();
     await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
     assert.equal(await page.evaluate(() => document.getElementById("ha-pop").matches(":modal")), true, "starts modal at 710px");
@@ -446,6 +561,7 @@ test("#ha-pop 390px/710px swipe, unclipped 44x44 close hit target, breakpoint cr
 
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => !document.getElementById("ha-pop").open && document.getElementById("ha-pop").hidden);
+    await page.waitForTimeout(180);
 
     // Reopen at 1440 and shrink to 710 -> stays open
     await page.keyboard.press("Enter");
@@ -538,6 +654,7 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
   {
     const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/collie");
     await openRealBookmarkEdit(page, true);
+    const origNote = await page.locator("#bm-ed-note").inputValue();
     await page.locator("#bm-ed-note").fill("unsaved mobile note");
     await page.waitForTimeout(120);
     const box = await page.locator("#bm-edit-sheet").boundingBox();
@@ -549,18 +666,133 @@ test("P1-1: zero backdrop-click regression on desktop/mobile dialogs & unsaved b
 
     // Swipe-down with unsaved edits must spring back and keep content!
     await touchSwipe(page, cdp, { x: box.x + box.width / 2, fromY: box.y + 18, toY: box.y + 220, steps: 10, pause: 14 });
-    await page.waitForTimeout(320);
+    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet")?.classList.contains("sheet-pulling"), { timeout: 3000 });
     assert.equal(await page.evaluate(() => document.getElementById("bm-edit-sheet")?.open), true, "390 swipe-down with unsaved note must not drop content");
     assert.equal(await page.locator("#bm-ed-note").inputValue(), "unsaved mobile note");
 
-    // Close dirty sheet via Cancel, reopen clean sheet, and verify clean swipe-down DOES close it
-    await page.locator("#bm-edit-sheet [data-bm-edit-cancel]").first().click();
-    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"));
+    // Revert unsaved note back to initial value -> swipe-down MUST close cleanly!
+    await page.locator("#bm-ed-note").fill(origNote);
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("bm-edit-sheet"))), false,
+      "reverting #bm-ed-note back to initial snapshot clears dirty state");
+    await touchSwipe(page, cdp, { x: box.x + box.width / 2, fromY: box.y + 18, toY: box.y + 220, steps: 10, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"), { timeout: 3000 });
+
+    // Clean #bm-edit-sheet (unedited) closes on swipe-down immediately
     await openRealBookmarkEdit(page, true);
     await page.waitForTimeout(180);
     const cleanBox = await page.locator("#bm-edit-sheet").boundingBox();
     await touchSwipe(page, cdp, { x: cleanBox.x + cleanBox.width / 2, fromY: cleanBox.y + 18, toY: cleanBox.y + 220, steps: 10, pause: 14 });
     await page.waitForFunction(() => !document.getElementById("bm-edit-sheet"), { timeout: 3000 });
+  }
+
+  // 3. R2 P1: Real-entry form sheets with JS-populated initial values (#launch, #wb-edit Add & Edit, #task-reminder):
+  //    untouched -> swipe closes; edited -> swipe springs back; reverted back to initial -> swipe closes!
+  {
+    const { page, cdp } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?ha=update&clean#/");
+
+    // 3a. Real #launch ("新建会话") via #new-btn
+    const newBtn = page.locator("#new-btn");
+    await newBtn.waitFor({ state: "visible" });
+    await newBtn.tap();
+    await page.locator("#launch[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(220);
+    // Focus input without editing -> must STILL be clean and swipe closed!
+    const launchName = page.locator("#l-name");
+    const origName = await launchName.inputValue();
+    await launchName.focus();
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("launch"))), false,
+      "#launch untouched (even after focus) must not be treated as dirty");
+    const lbox1 = await page.locator("#launch[open]").boundingBox();
+    await touchSwipe(page, cdp, { x: lbox1.x + lbox1.width / 2, fromY: lbox1.y + 18, toY: Math.min(836, lbox1.y + 220), steps: 10, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("launch").open, { timeout: 3000 });
+
+    // Reopen #launch, edit #l-name -> swipe springs back and keeps input; revert -> swipe closes!
+    await newBtn.tap();
+    await page.locator("#launch[open]").waitFor({ state: "visible" });
+    await page.waitForTimeout(160);
+    await launchName.fill("draft-worker");
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("launch"))), true,
+      "#launch with edited name must be guarded");
+    const lbox2 = await page.locator("#launch[open]").boundingBox();
+    await touchSwipe(page, cdp, { x: lbox2.x + lbox2.width / 2, fromY: lbox2.y + 18, toY: Math.min(836, lbox2.y + 220), steps: 10, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("launch").classList.contains("sheet-pulling"), { timeout: 3000 });
+    assert.equal(await page.evaluate(() => document.getElementById("launch").open), true, "#launch edited must stay open on swipe");
+    assert.equal(await launchName.inputValue(), "draft-worker");
+    await launchName.fill(origName);
+    assert.equal(await page.evaluate(() => globalThis.duomuSheetGuard.hasUnsavedSheetEdits(document.getElementById("launch"))), false,
+      "#launch reverted back to initial name must clear dirty state");
+    await touchSwipe(page, cdp, { x: lbox2.x + lbox2.width / 2, fromY: lbox2.y + 18, toY: Math.min(836, lbox2.y + 220), steps: 10, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("launch").open, { timeout: 3000 });
+
+    // 3b. Real #wb-edit Add module AND Edit module on #/wb/_/modules & #/wb/_/settings (without ?clean so workbench is enabled)
+    const wb = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/wb/_/modules");
+    const addModBtn = wb.page.locator("#wb-acts [data-wb-add-module]").first();
+    await addModBtn.waitFor({ state: "visible" });
+    await addModBtn.tap();
+    await wb.page.locator("#wb-edit[open]").waitFor({ state: "visible" });
+    await wb.page.waitForTimeout(200);
+    const wbBox1 = await wb.page.locator("#wb-edit[open]").boundingBox();
+    await touchSwipe(wb.page, wb.cdp, { x: wbBox1.x + wbBox1.width / 2, fromY: wbBox1.y + 18, toY: Math.min(836, wbBox1.y + 220), steps: 10, pause: 14 });
+    await wb.page.waitForFunction(() => !document.getElementById("wb-edit").open, { timeout: 3000 });
+
+    // Edit existing workbench module -> untouched closes; edited springs back; reverted closes!
+    await wb.page.evaluate(() => { location.hash = "#/wb/_/settings"; });
+    const editModBtn = wb.page.locator("#v-wb [data-wb-edit] >> visible=true").first();
+    await editModBtn.waitFor({ state: "visible" });
+    await editModBtn.tap();
+    await wb.page.locator("#wb-edit[open]").waitFor({ state: "visible" });
+    await wb.page.waitForTimeout(200);
+    const wbTitle = wb.page.locator("#wb-title");
+    await wbTitle.waitFor({ state: "visible" });
+    const origWbTitle = await wbTitle.inputValue();
+    const wbBox2 = await wb.page.locator("#wb-edit[open]").boundingBox();
+    await touchSwipe(wb.page, wb.cdp, { x: wbBox2.x + wbBox2.width / 2, fromY: wbBox2.y + 18, toY: Math.min(836, wbBox2.y + 220), steps: 10, pause: 14 });
+    await wb.page.waitForFunction(() => !document.getElementById("wb-edit").open, { timeout: 3000 });
+
+    await editModBtn.tap();
+    await wb.page.locator("#wb-edit[open]").waitFor({ state: "visible" });
+    await wb.page.waitForTimeout(160);
+    await wbTitle.fill(origWbTitle + " (draft)");
+    const wbBox3 = await wb.page.locator("#wb-edit[open]").boundingBox();
+    await touchSwipe(wb.page, wb.cdp, { x: wbBox3.x + wbBox3.width / 2, fromY: wbBox3.y + 18, toY: Math.min(836, wbBox3.y + 220), steps: 10, pause: 14 });
+    await wb.page.waitForFunction(() => !document.getElementById("wb-edit").classList.contains("sheet-pulling"), { timeout: 3000 });
+    assert.equal(await wb.page.evaluate(() => document.getElementById("wb-edit").open), true, "#wb-edit edited must stay open on swipe");
+    await wbTitle.fill(origWbTitle);
+    await touchSwipe(wb.page, wb.cdp, { x: wbBox3.x + wbBox3.width / 2, fromY: wbBox3.y + 18, toY: Math.min(836, wbBox3.y + 220), steps: 10, pause: 14 });
+    await wb.page.waitForFunction(() => !document.getElementById("wb-edit").open, { timeout: 3000 });
+
+    // 3c. #task-reminder with JS-populated #task-reminder-at.value (exact app-task-panel.js:616 pattern):
+    //     untouched closes; edited springs back; reverted back to JS-populated value closes!
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.locator("#v-duomu:not([hidden])").waitFor({ state: "visible" });
+    await page.evaluate(() => {
+      const dlg = document.getElementById("task-reminder");
+      const inp = document.getElementById("task-reminder-at");
+      inp.value = "2026-12-31T10:30";
+      dlg.showModal();
+    });
+    await page.waitForTimeout(180);
+    const trBox1 = await page.locator("#task-reminder[open]").boundingBox();
+    await touchSwipe(page, cdp, { x: trBox1.x + trBox1.width / 2, fromY: trBox1.y + 18, toY: Math.min(836, trBox1.y + 220), steps: 10, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("task-reminder").open, { timeout: 3000 });
+    await page.waitForTimeout(180);
+
+    await page.evaluate(() => {
+      const dlg = document.getElementById("task-reminder");
+      const inp = document.getElementById("task-reminder-at");
+      inp.value = "2026-12-31T10:30";
+      dlg.showModal();
+    });
+    await page.waitForTimeout(160);
+    await page.locator("#task-reminder-at").fill("2026-12-31T15:45");
+    const trBox2 = await page.locator("#task-reminder[open]").boundingBox();
+    await touchSwipe(page, cdp, { x: trBox2.x + trBox2.width / 2, fromY: trBox2.y + 18, toY: Math.min(836, trBox2.y + 220), steps: 10, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("task-reminder").classList.contains("sheet-pulling"), { timeout: 3000 });
+    assert.equal(await page.evaluate(() => document.getElementById("task-reminder").open), true, "#task-reminder edited must stay open on swipe");
+    await page.locator("#task-reminder-at").fill("2026-12-31T10:30");
+    await touchSwipe(page, cdp, { x: trBox2.x + trBox2.width / 2, fromY: trBox2.y + 18, toY: Math.min(836, trBox2.y + 220), steps: 10, pause: 14 });
+    await page.waitForFunction(() => !document.getElementById("task-reminder").open, { timeout: 3000 });
   }
 });
 
