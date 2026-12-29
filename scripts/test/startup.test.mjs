@@ -1,4 +1,5 @@
 import { readAppSource } from "./app-source.cjs";
+import { tabShellStub } from "./tab-shell-stub.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +21,7 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
     window: { duomuIcons: {} },
     URLSearchParams, location: { search: "", hash }, signOutVersion: 0,
     view: null, superRead: { read: null, receive() {} }, readPlacement: 0, jumpSeq: 0,
-    draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
+    tabShell: tabShellStub(), draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
     readOpenPending: false,
     // Authenticated boots reload the shared prompt history; unauthorized ones
     // must never touch it (P1-2: a pre-auth request would 401 and fight login).
@@ -352,7 +353,7 @@ function startupWithBootRuntime({
     navigator: { get onLine() { return nextOnline; } },
     AbortController, URLSearchParams, location: { search: "", hash }, signOutVersion: 0,
     view: null, superRead: { read: null, receive() {} }, readPlacement: 0, jumpSeq: 0,
-    draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
+    tabShell: tabShellStub(), draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
     readOpenPending: false, supFreshness: 0,
     promptHistory: { load() {}, clear() {} },
     loadSnap() {

@@ -511,7 +511,9 @@ duomuApp.register(function* (shared) {
       if (node && node.hidden !== (next !== v)) node.hidden = next !== v;
     }
     const kept = !!shared.tabShell?.enter(next, id);
-    const head = (0, shared.$)(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
+    // Named by ID: a page-wide search would walk every parked tab.
+    const openView = VIEW_IDS.find(([, v]) => v === next)?.[0];
+    const head = openView && (0, shared.$)(`.main > ${openView} ${next === "file" ? ".rv-head-inner" : "> .d-head"}`);
     if (next !== "wb" && head && shared.sidebarToggle.parentElement !== head) head.prepend(shared.sidebarToggle);
     if (prevView && typeof shared.scheduleRouteSidebar === "function") {
       (0, shared.scheduleRouteSidebar)(next === "ext" || next === "pane" ? id : "");
@@ -574,7 +576,9 @@ duomuApp.register(function* (shared) {
     }
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });
-    if (next === "collie" || (prevView === "collie" && next !== "tasks")) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
+    // Returning to a parked chat whose panel is closed: syncing would only measure the dock.
+    const panelIdle = kept && !history.state?.taskPanel && (0, shared.$)("#task-panel").hidden;
+    if (!panelIdle && (next === "collie" || (prevView === "collie" && next !== "tasks"))) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
     shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
     (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);
     (0, shared.fitHeaderStatus)();
