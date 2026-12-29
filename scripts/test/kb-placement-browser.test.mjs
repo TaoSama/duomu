@@ -35,8 +35,17 @@ test("knowledge base computer selection and migration fit desktop and mobile", {
         assert.equal(await move.isDisabled(), true);
         assert.equal(await page.locator("#kb-model-card #kb-machine").count(), 0);
         for (const control of [picker, move]) {
-          const { height } = await control.boundingBox();
-          assert.equal(height, size.mobile ? 44 : 32);
+          const metrics = await control.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            const ps = getComputedStyle(el, "::after");
+            const hitH = ps.content && ps.content !== "none"
+              ? r.height - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0) - (parseFloat(ps.top) || 0) - (parseFloat(ps.bottom) || 0)
+              : r.height;
+            return { h: Math.round(r.height), hitH: Math.round(hitH) };
+          });
+          assert.equal(metrics.h, 32);
+          if (size.mobile) assert.ok(metrics.hitH >= 44, `mobile transparent hit area >=44px (got ${metrics.hitH})`);
         }
 
         await picker.click();

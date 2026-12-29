@@ -665,13 +665,11 @@ html[lang="zh-CN"] .ha-pop-sec-head {
 /* ─── Coarse pointer (wide touchscreens / 1024px tablets): >=44px hit areas & 16px inputs ─── */
 @media (pointer: coarse) {
   button.update-note { min-height: 44px; min-width: 44px; padding: 0 6px; }
-  #ha-connect-card .btn, #ha-connect-card .btn.small,
+  .ha-card-h-acts .btn.small { height: var(--ctl-h); min-height: var(--ctl-h); padding: 0 var(--btn-small-px); }
+  .ha-form .btn, .ha-form .btn.small,
   .ha-pop .btn, .ha-pop .btn.small,
   .ha-top-alert .btn.small,
   .ha-recovery-shell .btn { min-height: 44px; min-width: 44px; height: auto; padding: 0 14px; }
-  #ha-connect-card .pick, #ha-connect-card .pick.compact { min-height: 44px; height: 44px; }
-  #ha-connect-card .pref .seg { height: auto; min-height: 48px; }
-  #ha-connect-card .pref .seg button { min-width: 44px; min-height: 44px; height: 44px; padding: 0 10px; }
   .ha-form input { min-height: 44px; height: 44px; font-size: 16px; }
   .ha-form .code .icon-btn,
   .ha-pop-mobile-head .icon-btn,
@@ -685,15 +683,11 @@ html[lang="zh-CN"] .ha-pop-sec-head {
 /* ─── Mobile & foldable single-column breakpoint (DESIGN_SYSTEM.md) ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   button.update-note { min-height: 44px; min-width: 44px; padding: 0 6px; }
-  #ha-connect-card .btn, #ha-connect-card .btn.small,
+  .ha-card-h-acts .btn.small { height: var(--ctl-h); min-height: var(--ctl-h); padding: 0 var(--btn-small-px); }
+  .ha-form .btn, .ha-form .btn.small,
   .ha-pop .btn, .ha-pop .btn.small,
   .ha-top-alert .btn.small,
   .ha-recovery-shell .btn { min-height: 44px; min-width: 44px; height: auto; padding: 0 14px; }
-  #ha-connect-card .pick, #ha-connect-card .pick.compact { min-height: 44px; height: 44px; width: 100%; }
-  .ha-pick-wrap { width: 100%; justify-content: flex-start; }
-  .ha-pref-val { width: 100%; justify-content: flex-start; }
-  #ha-connect-card .pref .seg { height: auto; min-height: 48px; width: 100%; max-width: 100%; flex-wrap: wrap; }
-  #ha-connect-card .pref .seg button { flex: 1 0 auto; min-width: 44px; min-height: 44px; height: 44px; padding: 0 10px; justify-content: center; text-align: center; }
   .ha-form-grid { grid-template-columns: 1fr; }
   .ha-form input { min-height: 44px; height: 44px; font-size: 16px; }
   .ha-form .code .icon-btn,

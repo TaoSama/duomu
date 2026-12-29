@@ -289,9 +289,19 @@ test("R1 P1 #8 & P0 #3: 1440px coarse-pointer and 390px mobile meet >=44px touch
     await checkMinHeight("#scopes-settings-body [data-scope-clear]", 44);
     await checkMinHeight("#scopes-settings-body .scopes-note-acts .btn", 44);
 
-    // Topic tri-state .pick in coarse pointer >= 44px.
+    // Topic tri-state .pick in coarse pointer keeps ~32px visible height with >= 44px transparent ::after hit area.
     await page.locator('#scopes-settings-body [data-scope-select="topic:订单分页与发布"]').click();
-    await checkMinHeight("#scopes-settings-body .scopes-pref-tri .pick", 44);
+    const triMetrics = await page.locator("#scopes-settings-body .scopes-pref-tri .pick").evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const ps = getComputedStyle(el, "::after");
+      return {
+        h: Math.round(r.height),
+        hitH: Math.round(r.height - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0) - (parseFloat(ps.top) || 0) - (parseFloat(ps.bottom) || 0)),
+      };
+    });
+    assert.ok(triMetrics.h >= 30 && triMetrics.h <= 34, `topic tri-state .pick visible height ~32px, got ${triMetrics.h}`);
+    assert.ok(triMetrics.hitH >= 44, `topic tri-state .pick transparent hit height >=44px, got ${triMetrics.hitH}`);
 
     // Go to main chat: check Quick Sheet pick/close/save & Search strict button & Agent boundary without prior strict.
     await page.evaluate(() => { location.hash = "#/collie"; });
@@ -299,7 +309,8 @@ test("R1 P1 #8 & P0 #3: 1440px coarse-pointer and 390px mobile meet >=44px touch
     await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
     await page.locator("#duomu-menu [data-scope-sheet-open]").click();
     await page.locator("#scope-sheet[open]").waitFor();
-    await checkMinHeight("#scope-sheet .pick", 44);
+    const sheetPick = await page.locator("#scope-sheet .pick").first().boundingBox();
+    assert.ok(sheetPick && sheetPick.height >= 30, `#scope-sheet .pick visible height >= 30px (got ${sheetPick?.height})`);
     await checkMinHeight("#scope-sheet [data-scope-save]", 44);
     await checkMinHeight("#scope-sheet .icon-btn", 44, 44);
     await page.keyboard.press("Escape");

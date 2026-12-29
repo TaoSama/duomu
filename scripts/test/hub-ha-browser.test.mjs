@@ -240,19 +240,28 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   assert.ok(m1440.pickH >= 32 && m1440.pickH <= 34, `1440 desktop picker height 32-34px (got ${m1440.pickH})`);
   assert.ok(m1440.btnH >= 32 && m1440.btnH <= 34, `1440 desktop button height 32-34px (got ${m1440.btnH})`);
 
-  // 2. 1024 coarse pointer (iPad): touch targets >=44px & input font-size >=16px
+  // 2. 1024 coarse pointer (iPad): settings-row picker keeps ~32px visible height with >=44px transparent hit area; form inputs >=44px & 16px
   const p1024 = await open(t, { width: 1024, height: 900, coarse: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
   await p1024.locator("#ha-connect-card").waitFor({ state: "visible" });
   await p1024.locator("#ha-add-warm-btn").click();
   await p1024.locator("#ha-warm-form").waitFor({ state: "visible" });
-  const m1024 = await p1024.evaluate(() => ({
-    pickH: Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height),
-    inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
-    inputH: Math.round(document.querySelector("#warm-form-url").getBoundingClientRect().height),
-    overflowX: document.documentElement.scrollWidth > window.innerWidth,
-  }));
+  const m1024 = await p1024.evaluate(() => {
+    const pick = document.querySelector("#ha-warm-row .pick");
+    const r = pick.getBoundingClientRect();
+    const cs = getComputedStyle(pick);
+    const ps = getComputedStyle(pick, "::after");
+    const pickHitH = r.height - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0) - (parseFloat(ps.top) || 0) - (parseFloat(ps.bottom) || 0);
+    return {
+      pickH: Math.round(r.height),
+      pickHitH: Math.round(pickHitH),
+      inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
+      inputH: Math.round(document.querySelector("#warm-form-url").getBoundingClientRect().height),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
   assert.equal(m1024.overflowX, false);
-  assert.ok(m1024.pickH >= 44, `1024 coarse picker height >=44px (got ${m1024.pickH})`);
+  assert.ok(m1024.pickH >= 30 && m1024.pickH <= 34, `1024 coarse picker visible height ~32px (got ${m1024.pickH})`);
+  assert.ok(m1024.pickHitH >= 44, `1024 coarse picker transparent hit height >=44px (got ${m1024.pickHitH})`);
   assert.ok(m1024.inputH >= 44, `1024 coarse input height >=44px (got ${m1024.inputH})`);
   assert.ok(m1024.inputFS >= 16, `1024 coarse input font-size >=16px (got ${m1024.inputFS})`);
 
@@ -261,19 +270,28 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await p720.locator("#ha-connect-card").waitFor({ state: "visible" });
   assert.equal(await p720.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, "720 foldable zero horizontal overflow");
 
-  // 4. 390 mobile: bottom drawer + warm form >=44px & 16px input & zero overflow
+  // 4. 390 mobile: settings-row picker ~32px visible + >=44px transparent hit area; warm form >=44px & 16px input & zero overflow
   const p390 = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?clean#/devices/connect");
   await p390.locator("#ha-connect-card").waitFor({ state: "visible" });
   await p390.locator("#ha-add-warm-btn").click();
   await p390.locator("#ha-warm-form").waitFor({ state: "visible" });
-  const m390 = await p390.evaluate(() => ({
-    pickH: Math.round(document.querySelector("#ha-warm-row .pick").getBoundingClientRect().height),
-    inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
-    saveH: Math.round(document.querySelector("#warm-save-btn").getBoundingClientRect().height),
-    overflowX: document.documentElement.scrollWidth > window.innerWidth,
-  }));
+  const m390 = await p390.evaluate(() => {
+    const pick = document.querySelector("#ha-warm-row .pick");
+    const r = pick.getBoundingClientRect();
+    const cs = getComputedStyle(pick);
+    const ps = getComputedStyle(pick, "::after");
+    const pickHitH = r.height - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0) - (parseFloat(ps.top) || 0) - (parseFloat(ps.bottom) || 0);
+    return {
+      pickH: Math.round(r.height),
+      pickHitH: Math.round(pickHitH),
+      inputFS: parseFloat(getComputedStyle(document.querySelector("#warm-form-url")).fontSize),
+      saveH: Math.round(document.querySelector("#warm-save-btn").getBoundingClientRect().height),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
   assert.equal(m390.overflowX, false, "390 mobile zero horizontal overflow");
-  assert.ok(m390.pickH >= 44, `390 mobile picker >=44px (got ${m390.pickH})`);
+  assert.ok(m390.pickH >= 30 && m390.pickH <= 34, `390 mobile picker visible height ~32px (got ${m390.pickH})`);
+  assert.ok(m390.pickHitH >= 44, `390 mobile picker transparent hit height >=44px (got ${m390.pickHitH})`);
   assert.ok(m390.saveH >= 44, `390 mobile save button >=44px (got ${m390.saveH})`);
   assert.ok(m390.inputFS >= 16, `390 mobile input font-size >=16px (got ${m390.inputFS})`);
 

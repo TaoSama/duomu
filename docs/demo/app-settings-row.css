@@ -1,0 +1,462 @@
+/* ─── Unified Settings Row Layout (shared across all settings cards & panels) ───
+   Control dimensions (--ctl-h, --btn-h, --icon-btn-h, --seg-h, --seg-item-h,
+   --chip-h, --chip-compact-h, --input-h, --switch-w, --switch-h, --hit-min)
+   and shared coarse-pointer transparent ::after hit expansion live in
+   web/app.css :root / @media (pointer: coarse). This file defines only
+   settings-row layout & rhythm tokens and consumes those shared tokens.
+   All 5 rules & constraints live in docs/design/DESIGN_SYSTEM.md §设置行排法. */
+
+:root {
+  /* Row spacing & rhythm (tight on desktop; touch-safe vertical gap on mobile/coarse) */
+  --srow-py: var(--card-py);
+  --srow-px: var(--card-px);
+  --srow-gap-x: 12px;
+  --srow-gap-y: 8px;
+  --srow-field-gap: 6px;
+  --srow-field-gap-touch: calc(var(--hit-min) - var(--ctl-h) + 2px);
+  --srow-act-gap: 6px;
+  --srow-meta-gap: 3px;
+}
+
+/* ─── Base single-control settings row (.srow) ─── */
+.srow {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: var(--srow-py) var(--srow-px);
+  border-top: var(--bw) solid var(--line);
+  min-width: 0;
+}
+.card-h + .srow,
+.srow:first-child { border-top: 0; }
+
+/* Flush variant inside .set-sec / .form / .conv-settings that already supply outer padding */
+.srow.srow-flush {
+  padding: 10px 0;
+}
+.srow.srow-flush:first-child { padding-top: 0; }
+.srow.srow-flush:last-child { padding-bottom: 0; }
+.form .conv-rule.srow.srow-flush { padding: 8px 0; }
+.form .conv-rule.srow.srow-flush:first-child { padding-top: 0; }
+.form .conv-rule.srow.srow-flush:last-child { padding-bottom: 0; }
+.tm-field.srow > .tm-when { margin-top: 8px; }
+.form .tm-target.srow-field { width: auto; }
+.set-sec .srow-field-wrap.auto-pick-setting { display: flex; flex-direction: column; gap: 0; }
+.set-sec .srow-field-wrap.auto-pick-setting .pick { max-width: 100%; }
+:is(.form, .set-sec) .ext-field.srow-field { display: flex; flex-direction: row; justify-content: space-between; white-space: normal; }
+.ext-status > .ext-field.srow-field { gap: 8px; }
+.ext-status > .ext-field.srow-field > .srow-key { flex: none; }
+.pb-pref-sub.srow-fields { display: flex; flex-direction: column; align-items: stretch; padding: 0 var(--card-px) 12px; }
+.pb-pref-sub.srow-fields > label.srow-field { display: flex; flex-direction: row; flex: none; min-width: 0; }
+.srow-wrap > .srow-main { flex-wrap: wrap; }
+.srow-wrap > .srow-main > .srow-title { flex: 1 0 auto; }
+
+/* Row main bar: label on left, compact desktop-sized control on right */
+.srow-main {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--srow-gap-y) var(--srow-gap-x);
+  min-width: 0;
+}
+
+.srow-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-row-title);
+  font-weight: var(--fw-medium);
+  color: var(--fg);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+.srow-title.srow-danger { color: var(--danger); }
+
+.srow-ctrl {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--srow-act-gap);
+  flex-wrap: wrap;
+}
+
+.srow-desc {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--fs-row-desc);
+  font-weight: var(--fw-normal);
+  color: var(--t-desc);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+/* ─── Pure-CSS Rule 4: segmented control stays 1-line & compact when it fits;
+       wraps to its own full row ONLY when label + gap + .seg cannot fit. ───
+   How it works without JS:
+   - .srow-title gets flex: 9999 0 auto; max-width: 100%
+   - .srow-ctrl gets  flex: 1 0 auto;   max-width: 100%
+   When both fit on line 1, title absorbs 99.99% of free space and .seg stays
+   at its natural desktop width on the right. When they don't fit, .seg wraps
+   alone onto line 2 where flex-grow: 1 expands it to fill the full row. */
+.srow-has-seg > .srow-main,
+.srow-field.srow-has-seg {
+  flex-wrap: wrap;
+}
+.srow-has-seg > .srow-main > .srow-title,
+.srow-field.srow-has-seg > .srow-key {
+  flex: 9999 0 auto;
+  max-width: 100%;
+}
+.srow-has-seg > .srow-main > .srow-ctrl,
+.srow-field.srow-has-seg > .srow-val {
+  flex: 1 0 auto;
+  max-width: 100%;
+  display: flex;
+  justify-content: flex-end;
+}
+.srow-has-seg .seg {
+  flex: 1 0 auto;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--seg-h, 32px);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.srow-has-seg .seg > button {
+  flex: 1 1 auto;
+  height: var(--seg-item-h);
+  min-height: var(--seg-item-h);
+  justify-content: center;
+  text-align: center;
+}
+
+/* ─── Grouped settings row (.srow-group): header with action(s) right, optional meta, labeled sub-fields ─── */
+.srow-group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: var(--srow-py) var(--srow-px);
+  border-top: var(--bw) solid var(--line);
+  min-width: 0;
+}
+.card-h + .srow-group,
+.srow-group:first-child { border-top: 0; }
+.srow-group.srow-flush { padding: 0; border-top: 0; }
+
+.srow-head {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--srow-gap-y) var(--srow-gap-x);
+  min-width: 0;
+}
+.srow-head-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-row-title);
+  font-weight: var(--fw-medium);
+  color: var(--fg);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+.srow-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--srow-act-gap);
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.srow-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--srow-meta-gap);
+  margin-top: 3px;
+  min-width: 0;
+}
+.srow-meta > small {
+  display: block;
+  font-size: var(--fs-row-desc);
+  color: var(--t-desc);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+/* ─── Labeled sub-field list (.srow-fields > .srow-field) ─── */
+.srow-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--srow-field-gap);
+  margin-top: 7px;
+  min-width: 0;
+}
+.srow-fields.srow-fields-top { margin-top: 0; }
+
+/* Divided sub-fields (for standalone settings cards like Duomu / KB / Extensions) */
+.srow-fields.srow-divided {
+  gap: 0;
+  margin-top: 0;
+}
+.srow-fields.srow-divided > .srow-field,
+.srow-fields.srow-divided > .srow-field-wrap {
+  padding: 9px 0;
+  border-top: var(--bw) solid var(--line);
+}
+.srow-fields.srow-divided > :first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.srow-fields.srow-divided > :last-child {
+  padding-bottom: 0;
+}
+
+/* Individual labeled field: label left, desktop-sized control right, optional existing hint underneath */
+.srow-field-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+.srow-field {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--srow-gap-y) var(--srow-gap-x);
+  min-width: 0;
+}
+label.srow-field,
+.set-sec label.srow-field,
+#router-picker .set-grid > label.srow-field {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--srow-gap-y) var(--srow-gap-x);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-normal);
+  color: var(--t-secondary);
+}
+.srow-key {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  color: var(--t-secondary);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+.srow-key.srow-key-strong {
+  font-size: var(--fs-row-title);
+  color: var(--fg);
+}
+.srow-val {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--srow-act-gap);
+}
+
+/* Keep short plain-language labels on one line next to long pickers; let picker truncate with ellipsis */
+.srow-field:not(.srow-has-seg) > .srow-key {
+  flex: 1 1 56px;
+}
+.srow-field:not(.srow-has-seg) > .srow-val {
+  flex: 0 1 auto;
+  max-width: min(100%, 72%);
+}
+.srow-field:not(.srow-has-seg) > .srow-val > .pick,
+.srow-main > .srow-ctrl > .pick {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.srow-field:not(.srow-has-seg) > .srow-val > .pick .pv,
+.srow-main > .srow-ctrl > .pick .pv {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.srow-field:not(.srow-has-seg) > .srow-val > .pick .pt,
+.srow-main > .srow-ctrl > .pick .pt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ─── Consistent ~32px visible control height across ALL viewports & breakpoints ─── */
+:is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap) .btn.small {
+  height: var(--ctl-h);
+  min-height: var(--ctl-h);
+  padding: 0 var(--btn-small-px);
+  min-width: 0;
+}
+:is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap) .icon-btn {
+  width: var(--icon-btn-h);
+  height: var(--icon-btn-h);
+  min-width: var(--icon-btn-h);
+  min-height: var(--icon-btn-h);
+}
+:is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap) :is(.chip-btn, .tm-days button) {
+  height: var(--chip-h);
+  min-height: var(--chip-h);
+}
+:is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap, .srow-stack) :is(.pick, .pick.compact, input:where(:not([type="checkbox"], [type="radio"], [type="hidden"]))) {
+  height: var(--input-h, 32px);
+  min-height: var(--input-h, 32px);
+}
+:is(.srow, .srow-group, .srow-field, .srow-field-wrap) .seg {
+  height: auto;
+  min-height: var(--seg-h, 32px);
+  padding: 2px;
+}
+:is(.srow, .srow-group, .srow-field, .srow-field-wrap) .seg > button {
+  height: var(--seg-item-h);
+  min-height: var(--seg-item-h);
+  min-width: 0;
+  padding: 0 var(--seg-px);
+}
+:is(.srow, .srow-group, .srow-field, .srow-field-wrap) .switch {
+  flex: none;
+  width: var(--switch-w);
+  height: var(--switch-h);
+  min-height: var(--switch-h);
+}
+:is(.srow, .srow-group, .srow-field, .srow-field-wrap) input[type="number"] {
+  width: auto;
+  min-inline-size: 72px;
+  max-inline-size: 112px;
+  text-align: right;
+}
+
+/* Full-width text/URL/path inputs & textareas stay naturally full-width below their label */
+.srow-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.srow-stack > .srow-key { flex: none; }
+.srow-stack > :is(input, textarea) { width: 100%; min-width: 0; }
+
+/* Compact inline note beside a control (e.g. worker name in inbox settings) */
+.srow-note {
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+/* ─── Mobile & coarse-pointer: NEVER enlarge controls; expand hit area transparently to >=44px ─── */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
+  /* Keep row direction horizontal (overrides legacy .pref column stacking) */
+  .pref.srow,
+  .pref.srow-group {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+  .pref.srow .seg,
+  .pref.srow-group .seg { align-self: auto; }
+  .pref.srow .switch,
+  .pref.srow-group .switch { align-self: auto; }
+
+  /* Keep touch-safe vertical spacing inside grouped sub-fields on mobile/coarse */
+  .srow-fields {
+    gap: var(--srow-field-gap-touch);
+    margin-top: 10px;
+  }
+  .srow-ctrl,
+  .srow-acts {
+    row-gap: var(--srow-field-gap-touch);
+  }
+  .srow-fields.srow-divided > .srow-field,
+  .srow-fields.srow-divided > .srow-field-wrap {
+    padding: 11px 0;
+  }
+
+  /* Enforce desktop ~32px visible height even against legacy page-specific mobile/coarse overrides */
+  :is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap) .btn.small {
+    height: var(--ctl-h);
+    min-height: var(--ctl-h);
+    min-width: 0;
+    padding: 0 var(--btn-small-px);
+  }
+  :is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap) .icon-btn {
+    width: var(--icon-btn-h);
+    height: var(--icon-btn-h);
+    min-width: var(--icon-btn-h);
+    min-height: var(--icon-btn-h);
+  }
+  :is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap) :is(.chip-btn, .tm-days button) {
+    height: var(--chip-h);
+    min-height: var(--chip-h);
+  }
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap, .srow-stack) :is(.pick, .pick.compact, input:where(:not([type="checkbox"], [type="radio"], [type="hidden"]))) {
+    height: var(--input-h, 32px);
+    min-height: var(--input-h, 32px);
+  }
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap, .srow-stack) input:where(:not([type="checkbox"], [type="radio"], [type="hidden"])) {
+    font-size: 16px;
+  }
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .pick,
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .pick.compact {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    justify-self: auto;
+  }
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .pick .pv {
+    flex: 0 1 auto;
+  }
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .seg {
+    height: auto;
+    min-height: var(--seg-h, 32px);
+    width: auto;
+    padding: 2px;
+  }
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .seg > button {
+    height: var(--seg-item-h);
+    min-height: var(--seg-item-h);
+    min-width: 0;
+    padding: 0 var(--seg-px);
+  }
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .tm-days button {
+    width: var(--chip-h);
+    min-width: var(--chip-h);
+  }
+  .form .tm-target.srow-field { width: 100%; }
+
+  /* Bordered chips inside settings rows use web/app.css shared ::after via --hit-inset-y */
+  :is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap) :is(.chip-btn, .tm-days button) {
+    --hit-inset-y: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw));
+  }
+
+  /* Keep multi-line .seg rows cleanly spaced so upper/lower rows do not steal taps */
+  .srow-has-seg .seg {
+    row-gap: calc(var(--hit-min) - var(--seg-item-h));
+  }
+}
+
+/* Switches use ::after for the sliding thumb, so their coarse-pointer invisible hit
+   box uses ::before derived from web/app.css --switch-w / --switch-h / --hit-min. */
+@media (pointer: coarse) {
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .switch {
+    position: relative;
+  }
+  :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .switch::before {
+    content: "";
+    position: absolute;
+    inset: calc((var(--switch-h) - var(--hit-min)) / 2) calc((var(--switch-w) - var(--hit-min)) / 2);
+  }
+}

@@ -116,23 +116,35 @@ test("R1 P1-3: Mobile 390px Inbox detail & Timers interactive controls meet >=44
     const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/auto/timers");
     await page.locator("#timer-form .tm-mode button").first().waitFor({ state: "visible" });
     const tmMetrics = await page.evaluate(() => {
+      const hitH = (el) => {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        const af = getComputedStyle(el, "::after");
+        if (af.content && af.content !== "none" && af.position === "absolute") {
+          const bt = parseFloat(cs.borderTopWidth) || 0;
+          const bb = parseFloat(cs.borderBottomWidth) || 0;
+          return Math.round((r.height - bt - bb) - (parseFloat(af.top) || 0) - (parseFloat(af.bottom) || 0));
+        }
+        return Math.round(r.height);
+      };
       const modes = [...document.querySelectorAll("#timer-form .tm-mode button")].map((el) => {
         const r = el.getBoundingClientRect();
-        return { text: el.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) };
+        return { text: el.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height), hitH: hitH(el) };
       });
-      const submit = document.querySelector("#timer-form button[type='submit']")?.getBoundingClientRect();
+      const subEl = document.querySelector("#timer-form button[type='submit']");
+      const submit = subEl ? { w: Math.round(subEl.getBoundingClientRect().width), h: Math.round(subEl.getBoundingClientRect().height), hitH: hitH(subEl) } : null;
       return {
         modes,
-        submit: submit ? { w: Math.round(submit.width), h: Math.round(submit.height) } : null,
+        submit,
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
       };
     });
     assert.equal(tmMetrics.overflowX, false, "Timers page 0 horizontal overflow on 390px");
     assert.equal(tmMetrics.modes.length, 6);
     for (const m of tmMetrics.modes) {
-      assert.ok(m.w >= 44 && m.h >= 44, `mobile timer mode '${m.text}' >= 44x44 (got ${m.w}x${m.h})`);
+      assert.ok(m.h >= 26 && m.h <= 30 && m.hitH >= 44, `mobile timer mode '${m.text}' keeps ~28px visible box with >=44px hit (got ${m.w}x${m.h}, hitH=${m.hitH})`);
     }
-    assert.ok(tmMetrics.submit && tmMetrics.submit.h >= 44 && tmMetrics.submit.w >= 44, `mobile timer submit >= 44x44 (got ${JSON.stringify(tmMetrics.submit)})`);
+    assert.ok(tmMetrics.submit && tmMetrics.submit.h >= 30 && tmMetrics.submit.h <= 34 && tmMetrics.submit.hitH >= 44, `mobile timer submit keeps ~32px visible box with >=44px hit (got ${JSON.stringify(tmMetrics.submit)})`);
   }
   {
     const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false }, "#/auto/timers");

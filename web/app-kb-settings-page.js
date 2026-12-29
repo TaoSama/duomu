@@ -21,14 +21,16 @@ duomuApp.register(function* (shared) {
     return `<section class="card set-sec" id="kb-sets-general">
       <header><div><h4>${ico("sliders-horizontal")}${esc(tt("kb.settingsGeneral", "通用"))}</h4></div></header>
       ${shared.kbPlacementHTML()}
-      <div class="kb-set-row">
-        <div class="kb-set-row-info">
-          <div class="kb-set-row-title">${esc(tt("kb.autoFade", "自动淡出久未用条目"))}</div>
-          <div class="kb-set-row-desc">${esc(tt("kb.autoFadeDesc", "超过 60 天未被检索或引用的档案自动收纳进「久未用」折叠区。"))}</div>
+      <div class="kb-set-row srow srow-flush">
+        <div class="srow-main">
+          <b class="srow-title">${esc(tt("kb.autoFade", "自动淡出久未用条目"))}</b>
+          <div class="srow-ctrl">
+            <button type="button" id="kb-auto-fade" class="switch" role="switch"
+              aria-checked="${data?.settings?.auto_fade !== false}"
+              aria-label="${esc(tt("kb.autoFade", "自动淡出久未用条目"))}"></button>
+          </div>
         </div>
-        <button type="button" id="kb-auto-fade" class="switch" role="switch"
-          aria-checked="${data?.settings?.auto_fade !== false}"
-          aria-label="${esc(tt("kb.autoFade", "自动淡出久未用条目"))}"></button>
+        <small class="srow-desc">${esc(tt("kb.autoFadeDesc", "超过 60 天未被检索或引用的档案自动收纳进「久未用」折叠区。"))}</small>
       </div>
     </section>`;
   }
@@ -130,14 +132,16 @@ duomuApp.register(function* (shared) {
     return `<section class="card set-sec" id="kb-model-card">
       <header><div><h4>${ico("cpu")}${esc(tt("kb.secModel", "整理模型"))}</h4>
         <p>${esc(tt("kb.modelDisclosure", "保存后，符合采集规则的档案内容将发送给所选提供方，用于生成摘要、知识主题和项目。"))}</p></div></header>
-      <div class="set-grid">
-        <label><span id="kb-model-provider-label">${esc(tt("kb.modelProvider", "提供方"))}</span><select id="kb-model-provider" disabled></select></label>
-        <label><span id="kb-model-name-label">${esc(tt("kb.modelName", "模型"))}</span><select id="kb-model-name" disabled></select></label>
+      <div class="srow-fields srow-divided">
+        <label class="srow-field"><span class="srow-key" id="kb-model-provider-label">${esc(tt("kb.modelProvider", "提供方"))}</span><span class="srow-val"><select id="kb-model-provider" data-pick="compact" disabled></select></span></label>
+        <label class="srow-field"><span class="srow-key" id="kb-model-name-label">${esc(tt("kb.modelName", "模型"))}</span><span class="srow-val"><select id="kb-model-name" data-pick="compact" disabled></select></span></label>
       </div>
-      <div class="kb-set-status">
+      <div class="kb-set-status srow-field">
         <span class="kb-model-status" role="status"></span>
-        <button type="button" class="btn small" id="kb-model-retry" hidden>${esc(tt("kb.retry", "重试"))}</button>
-        <button type="button" class="btn small primary" id="kb-model-save" disabled>${esc(tt("kb.saveModel", "保存模型"))}</button>
+        <span class="srow-acts">
+          <button type="button" class="btn small" id="kb-model-retry" hidden>${esc(tt("kb.retry", "重试"))}</button>
+          <button type="button" class="btn small primary" id="kb-model-save" disabled>${esc(tt("kb.saveModel", "保存模型"))}</button>
+        </span>
       </div>
     </section>`;
   }

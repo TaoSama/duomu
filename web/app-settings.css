@@ -367,26 +367,16 @@
 .th-state-err { color: var(--danger); }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .tm-form .seg.tm-mode { width: 100%; height: auto; min-height: 44px; flex-wrap: wrap; padding: 3px; }
-  .tm-form .seg.tm-mode button { flex: 1 1 calc(33.333% - 4px); min-width: 44px; min-height: 44px; height: auto; padding: 0 8px; justify-content: center; }
-  .tm-form .tm-days button { min-width: 44px; width: 44px; height: 44px; }
-  .tm-form .tm-submit-group .btn.small,
-  .tm-form .tm-add-clock,
-  .tm-form .chip-btn,
-  .tm-form .pick:not(.chip),
-  .tm-form input:where(:not([type=checkbox], [type=radio])) { min-height: 44px; height: auto; }
-  .tm-form .tm-submit-group .btn.small { min-width: 64px; padding: 0 16px; }
-  .tm-form .tm-clock-rm { width: 44px; height: 44px; }
   .tm-days-wrap { gap: 4px; }
   .tm-days-wrap .tm-days { gap: 4px; }
   .tm-days-wrap .chip-btn { padding: 0 10px; }
-  .tm-field, .form .tm-text { flex-direction: column; gap: 6px; }
+  .form .tm-text { flex-direction: column; gap: 6px; }
   .tm-lab { width: auto; line-height: calc(var(--lh-ui) - 0.1); }
   .tm-text .tm-lab { padding-top: 0; }
   .tm-text textarea, .tm-text input[name="title_text"] { width: 100%; }
   .tm-text input[name="title_text"] { flex: none; }
   .form .tm-title-field { align-items: stretch; }
-  .form .tm-target { gap: 8px; }
+  .tm-foot { flex-direction: column; align-items: stretch; gap: var(--srow-field-gap-touch, 14px); }
   .tm-foot > .btn, .tm-foot > .tm-submit-group { margin-left: auto; }
   .tm-sum { text-align: left; flex-basis: 100%; order: 3; }
   .tm-filter-bar { margin: 14px 0 10px; }
@@ -499,17 +489,15 @@
   .fb-ops { grid-row: auto; grid-column: 1 / -1; border-top: var(--bw) solid var(--line); padding-top: 6px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  #settings-form .set-sec :is(select, .pick, input:not([type=checkbox])), #router-failover-settings :is(.btn.small, .icon-btn, .fb-idx), .fb-head .check {
+  #settings-form .set-sec :is(input[type="text"], input[type="url"], input:not([type])), #router-failover-settings :is(.icon-btn, .fb-idx), .fb-head .check {
     height: auto; min-height: 44px;
   }
-  #settings-form .set-sec .pick:not(.compact), #settings-form .set-sec .pick.compact { width: 100%; min-width: 0; justify-self: stretch; }
-  #settings-form .set-sec .pick.compact .pv { flex: 1; }
   .fb-head { flex-wrap: wrap; gap: 6px 10px; }
   .fb-head-actions { margin-inline-start: auto; }
-  #settings-form .set-grid, #settings-form .set-grid.three, #settings-form .set-grid.four, .set-grid.three.fb-primary, .fb-primary, .fb-policy { grid-template-columns: minmax(0, 1fr); }
+  #settings-form .set-grid, #settings-form .set-grid.three, #settings-form .set-grid.four, .set-grid.three.fb-primary, .fb-primary { grid-template-columns: minmax(0, 1fr); }
   #settings-form .set-grid .span2, #settings-form .set-grid .span3, .set-grid.three.fb-primary > :first-child { grid-column: auto; }
   #settings-form .set-actions > .grow { display: none; }
-  #settings-form .set-actions > .btn.small { flex: 1; min-height: 44px; }
+  #settings-form .set-actions > .btn.small { flex: 1; }
   #router-failover-settings .fb-cooldown .fb-bar-actions .btn.small { height: 30px; min-height: 30px; }
   .fb-list-head { display: none; }
   .fb-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; }

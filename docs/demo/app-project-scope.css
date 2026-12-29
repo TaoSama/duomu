@@ -584,10 +584,8 @@ dialog.scope-sheet .scopes-form textarea {
   .scopes-add-row input,
   .scopes-add-row .btn,
   .scopes-form input[type="text"],
-  .scopes-form .pick,
   .scopes-form .btn,
   .scopes-note-acts .btn,
-  dialog.scope-sheet .pick,
   dialog.scope-sheet .btn,
   .pt-row-cfg,
   .tp-more[data-scope-manage-all],
@@ -601,16 +599,6 @@ dialog.scope-sheet .scopes-form textarea {
     height: 44px;
     min-width: 44px;
     min-height: 44px;
-  }
-
-  .scopes-pref-tri {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .scopes-pref-tri .pick {
-    width: 100%;
-    min-width: 0;
   }
 
   .pt-row-cfg {
@@ -632,10 +620,8 @@ dialog.scope-sheet .scopes-form textarea {
   .scopes-add-row input,
   .scopes-add-row .btn,
   .scopes-form input[type="text"],
-  .scopes-form .pick,
   .scopes-form .btn,
   .scopes-note-acts .btn,
-  dialog.scope-sheet .pick,
   dialog.scope-sheet .btn,
   .pt-row-cfg,
   .tp-more[data-scope-manage-all],

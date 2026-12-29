@@ -1,0 +1,260 @@
+// Headless Chromium E2E regressions for unified settings-row layout (feat/settings-row-layout).
+// Fails on origin/main (which enlarges controls to 44-48px and stacks them full-width on mobile)
+// and verifies all 5 layout rules + non-overlapping 44px transparent hit targets across viewports.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+const require = createRequire(import.meta.url);
+const demo = "http://collie-test.local/";
+
+let browser;
+before(async () => {
+  assert.ok(playwright, "Run scripts/check.sh or set COLLIE_TEST_PLAYWRIGHT");
+  const { chromium } = require(playwright);
+  const options = { headless: true, args: ["--no-sandbox"] };
+  if (process.env.COLLIE_TEST_CHROMIUM) options.executablePath = process.env.COLLIE_TEST_CHROMIUM;
+  browser = await chromium.launch(options);
+});
+after(async () => { await browser?.close(); });
+
+async function open(t, { width = 390, height = 844, mobile = width <= 760, lang = "zh", theme = "light", text = "normal" }, hash) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    hasTouch: mobile,
+    isMobile: mobile,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+    colorScheme: theme,
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  await context.addInitScript(({ th, lg, tx }) => {
+    if (sessionStorage.getItem("__test_seeded__")) return;
+    sessionStorage.setItem("__test_seeded__", "1");
+    localStorage.setItem("duomu.theme", JSON.stringify(th));
+    localStorage.removeItem("duomu.skin");
+    localStorage.setItem("duomu.lang", JSON.stringify(lg));
+    if (tx && tx !== "normal") localStorage.setItem("duomu.text", JSON.stringify(tx));
+    else localStorage.removeItem("duomu.text");
+  }, { th: theme, lg: lang, tx: text });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  page.on("pageerror", (err) => errors.push(err.message));
+  await page.goto(demo + "?clean" + hash, { waitUntil: "networkidle" });
+  t.after(() => assert.deepEqual(errors, [], "page errors"));
+  return page;
+}
+
+async function auditControls(page, rootSel, expectTouchHit) {
+  return page.evaluate(({ rootSel, expectTouchHit }) => {
+    const root = document.querySelector(rootSel);
+    if (!root) return { missing: true };
+    const overflowX = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+    const items = [];
+    const hitBoxes = [];
+    const sel = ".srow .btn.small, .srow-group .btn.small, .srow-head .btn.small, .srow-field .btn.small, .ha-card-h-acts .btn.small, .srow .pick, .srow-group .pick, .srow-field .pick, .srow .seg > button, .srow-group .seg > button, .srow-field .seg > button, .srow .switch, .srow-group .switch, .srow-field .switch";
+    for (const el of root.querySelectorAll(sel)) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const isSwitch = el.classList.contains("switch");
+      const isSegBtn = el.parentElement?.classList.contains("seg");
+      const pseudo = isSwitch ? "::before" : "::after";
+      const cs = getComputedStyle(el);
+      const ps = getComputedStyle(el, pseudo);
+      let top = r.top, bottom = r.bottom, left = r.left, right = r.right;
+      if (ps.content && ps.content !== "none") {
+        const bt = parseFloat(cs.borderTopWidth) || 0;
+        const bb = parseFloat(cs.borderBottomWidth) || 0;
+        const bl = parseFloat(cs.borderLeftWidth) || 0;
+        const br = parseFloat(cs.borderRightWidth) || 0;
+        top = r.top + bt + (parseFloat(ps.top) || 0);
+        bottom = r.bottom - bb - (parseFloat(ps.bottom) || 0);
+        left = r.left + bl + (parseFloat(ps.left) || 0);
+        right = r.right - br - (parseFloat(ps.right) || 0);
+      }
+      const hitH = Math.round((bottom - top) * 10) / 10;
+      const h = Math.round(r.height * 10) / 10;
+      const w = Math.round(r.width * 10) / 10;
+      items.push({ cls: el.className || el.tagName, isSwitch, isSegBtn, w, h, hitH });
+      if (expectTouchHit) {
+        hitBoxes.push({ el: el.textContent?.trim() || el.className, top, bottom, left, right });
+      }
+    }
+    const overlaps = [];
+    for (let i = 0; i < hitBoxes.length; i++) {
+      for (let j = i + 1; j < hitBoxes.length; j++) {
+        const a = hitBoxes[i], b = hitBoxes[j];
+        const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (ox > 0.5 && oy > 0.5) {
+          overlaps.push({ a: a.el, b: b.el, ox: Math.round(ox * 10) / 10, oy: Math.round(oy * 10) / 10 });
+        }
+      }
+    }
+    return { missing: false, overflowX, count: items.length, items, overlaps };
+  }, { rootSel, expectTouchHit });
+}
+
+test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with zero overlap and bilingual reload", async (t) => {
+  for (const width of [360, 390, 710, 860, 1440]) {
+    const mobile = width <= 760;
+    const page = await open(t, { width, mobile, lang: "zh", theme: width === 360 ? "dark" : "light" }, "#/devices/connect");
+    await page.locator("#ha-connect-card").waitFor({ state: "visible" });
+    const audit = await auditControls(page, "#ha-connect-card", mobile);
+    assert.equal(audit.missing, false);
+    assert.equal(audit.overflowX, 0, `width ${width}: zero horizontal overflow`);
+    assert.ok(audit.count >= 8, `width ${width}: expected controls in HA card`);
+    assert.deepEqual(audit.overlaps, [], `width ${width}: transparent hit areas must not overlap`);
+    for (const item of audit.items) {
+      if (item.isSegBtn) assert.ok(item.h >= 26 && item.h <= 30, `width ${width}: seg btn height ~28px (got ${item.h})`);
+      else if (!item.isSwitch) assert.ok(item.h >= 30 && item.h <= 34, `width ${width}: control ${item.cls} visible height ~32px (got ${item.h})`);
+      if (mobile) assert.ok(item.hitH >= 43.5, `width ${width}: mobile touch hit height >=44px for ${item.cls} (got ${item.hitH})`);
+    }
+    const structure = await page.evaluate(() => {
+      const warmKeys = [...document.querySelectorAll("#ha-warm-row .srow-key")].map((e) => e.textContent.trim());
+      const coldKeys = [...document.querySelectorAll("#ha-cold-row .srow-key")].map((e) => e.textContent.trim());
+      const snapInHead = !!document.querySelector("#ha-cold-row .srow-head #ha-cold-snap-btn");
+      const addInHead = !!document.querySelector("#ha-warm-row .srow-head #ha-add-warm-btn");
+      const coldPickR = document.querySelector("#ha-cold-row .pick").getBoundingClientRect();
+      const coldRowR = document.querySelector("#ha-cold-row").getBoundingClientRect();
+      const graceTitleR = document.querySelector("#ha-grace-row .srow-title").getBoundingClientRect();
+      const graceSegR = document.querySelector("#ha-grace-seg").getBoundingClientRect();
+      const coldSegR = document.querySelector("#ha-cold-seg").getBoundingClientRect();
+      const coldHowOftenR = document.querySelectorAll("#ha-cold-row .srow-key")[1].getBoundingClientRect();
+      return {
+        warmKeys, coldKeys, snapInHead, addInHead,
+        coldPickNotFull: coldPickR.width < coldRowR.width - 40,
+        graceWrapped: graceSegR.top > graceTitleR.bottom - 2,
+        coldSegOneLine: Math.abs(coldSegR.top - coldHowOftenR.top) < 12,
+      };
+    });
+    assert.deepEqual(structure.warmKeys, ["备机"]);
+    assert.deepEqual(structure.coldKeys, ["存到", "多久一次"]);
+    assert.equal(structure.snapInHead, true, `width ${width}: snapshot button sits in header right`);
+    assert.equal(structure.addInHead, true, `width ${width}: add-warm button sits in header right`);
+    assert.equal(structure.coldPickNotFull, true, `width ${width}: cold picker is compact, not full-width`);
+    assert.equal(structure.coldSegOneLine, true, `width ${width}: daily/weekly seg stays single-line`);
+    if (width >= 710) {
+      assert.equal(structure.graceWrapped, false, `width ${width}: 4-item grace seg stays single-line on wide viewport`);
+    }
+  }
+
+  // Verify Rule 4 in English (deterministic Latin glyph widths on Linux CI & macOS):
+  // On 360px "Auto-failover grace period" + 4-item seg cannot fit on 1 line -> wraps to full row width;
+  // On 710px/860px it fits on 1 line -> stays compact desktop width.
+  for (const width of [360, 710]) {
+    const pRule4 = await open(t, { width, mobile: width <= 760, lang: "en", theme: "light" }, "#/devices/connect");
+    await pRule4.locator("#ha-grace-seg").waitFor({ state: "visible" });
+    const r4 = await pRule4.evaluate(() => {
+      const main = document.querySelector("#ha-grace-row .srow-main").getBoundingClientRect();
+      const title = document.querySelector("#ha-grace-row .srow-title").getBoundingClientRect();
+      const seg = document.querySelector("#ha-grace-seg").getBoundingClientRect();
+      return { wrapped: seg.top > title.bottom - 2, segW: Math.round(seg.width), mainW: Math.round(main.width) };
+    });
+    if (width === 360) {
+      assert.equal(r4.wrapped, true, `EN 360px grace seg must wrap onto its own row (${JSON.stringify(r4)})`);
+      assert.ok(r4.segW >= r4.mainW - 2, `EN 360px wrapped grace seg must fill full row (${JSON.stringify(r4)})`);
+    } else {
+      assert.equal(r4.wrapped, false, `EN 710px grace seg must stay single-line (${JSON.stringify(r4)})`);
+      assert.ok(r4.segW < r4.mainW - 40, `EN 710px single-line grace seg must stay compact (${JSON.stringify(r4)})`);
+    }
+  }
+
+  // Switch to EN, persist, reload, and verify 0 CJK + EN plain-language labels
+  const pEn = await open(t, { width: 390, mobile: true, lang: "zh", theme: "dark" }, "#/devices/connect");
+  await pEn.locator("#ha-connect-card").waitFor({ state: "visible" });
+  await pEn.evaluate(() => { globalThis.DuomuI18n.setLang("en"); });
+  await pEn.reload({ waitUntil: "networkidle" });
+  await pEn.locator("#ha-connect-card").waitFor({ state: "visible" });
+  const enCheck = await pEn.evaluate(() => {
+    const text = document.querySelector("#ha-connect-card").textContent;
+    const keys = [...document.querySelectorAll("#ha-connect-card .srow-key")].map((e) => e.textContent.trim());
+    return { hasCjk: /[\u4e00-\u9fff]/.test(text), keys, overflowX: Math.max(0, document.documentElement.scrollWidth - window.innerWidth) };
+  });
+  assert.equal(enCheck.hasCjk, false, "EN reload must leave 0 CJK in HA card");
+  assert.deepEqual(enCheck.keys, ["Standby", "Save to", "How often"]);
+  assert.equal(enCheck.overflowX, 0);
+});
+
+test("Settings -> General pure-CSS Rule 4 wraps only 4-item Skin on 390px and keeps all single-line on 710/860px", async (t) => {
+  for (const width of [360, 390, 710, 860, 1440]) {
+    const mobile = width <= 760;
+    const page = await open(t, { width, mobile, lang: "zh", text: width === 360 ? "large" : "normal" }, "#/settings/general");
+    await page.locator("#prefs-body .card").first().waitFor({ state: "visible" });
+    const audit = await auditControls(page, "#prefs-body", mobile);
+    assert.equal(audit.overflowX, 0, `general width ${width}: zero overflow`);
+    assert.deepEqual(audit.overlaps, [], `general width ${width}: zero hit-area overlap`);
+    const segs = await page.evaluate(() => [...document.querySelectorAll("#prefs-body .srow-has-seg")].map((row) => {
+      const main = row.querySelector(".srow-main").getBoundingClientRect();
+      const tr = row.querySelector(".srow-title").getBoundingClientRect();
+      const sr = row.querySelector(".seg").getBoundingClientRect();
+      return {
+        key: row.querySelector(".seg").dataset.pref,
+        wrapped: sr.top > tr.bottom - 2,
+        segW: Math.round(sr.width),
+        mainW: Math.round(main.width),
+        segH: Math.round(sr.height),
+      };
+    }));
+    for (const s of segs) {
+      assert.ok(s.segH >= 30 && s.segH <= 36, `width ${width} ${s.key}: single-line seg height ~32px (got ${s.segH})`);
+      if (s.wrapped) {
+        assert.ok(s.segW >= s.mainW - 2, `width ${width} ${s.key}: wrapped seg fills full row (${s.segW}/${s.mainW})`);
+      } else {
+        assert.ok(s.segW < s.mainW - 10, `width ${width} ${s.key}: 1-line seg stays compact (${s.segW}/${s.mainW})`);
+      }
+    }
+    if (width >= 710) {
+      assert.ok(segs.every((s) => !s.wrapped), `width ${width}: all general segs stay single-line`);
+    }
+  }
+  // EN 360px: 4-item Skin wraps to full row while compact Theme stays 1-line
+  const pEnGen = await open(t, { width: 360, mobile: true, lang: "en" }, "#/settings/general");
+  await pEnGen.locator("#prefs-body .card").first().waitFor({ state: "visible" });
+  const enGen = await pEnGen.evaluate(() => Object.fromEntries(
+    [...document.querySelectorAll("#prefs-body .srow-has-seg")].map((row) => {
+      const main = row.querySelector(".srow-main").getBoundingClientRect();
+      const tr = row.querySelector(".srow-title").getBoundingClientRect();
+      const sr = row.querySelector(".seg").getBoundingClientRect();
+      return [row.querySelector(".seg").dataset.pref, { wrapped: sr.top > tr.bottom - 2, segW: Math.round(sr.width), mainW: Math.round(main.width) }];
+    }),
+  ));
+  assert.equal(enGen.skin.wrapped, true, `EN 360px skin wraps to full row (${JSON.stringify(enGen.skin)})`);
+  assert.ok(enGen.skin.segW >= enGen.skin.mainW - 2, "EN 360px wrapped skin fills row");
+  assert.equal(enGen.theme.wrapped, false, `EN 360px theme stays 1-line (${JSON.stringify(enGen.theme)})`);
+});
+
+test("Remaining settings areas (Duomu, Scopes, Prompt Buttons, KB, Ext Detail, Inbox Conv, Timers) keep 32px visible controls and 0 overflow on 360/390/860px", async (t) => {
+  const routes = [
+    { name: "duomu", hash: "#/settings/duomu", wait: "#settings-form .srow-field", root: "#settings-form" },
+    { name: "scopes", hash: "#/settings/scopes", wait: "#scopes-settings-body .scopes-form", root: "#scopes-settings-body .scopes-editor-card" },
+    { name: "prompt-buttons", hash: "#/auto/hooks/ext/prompt-buttons", wait: "[data-pb-prefs-card] .srow", root: "[data-pb-prefs-card]" },
+    { name: "kb", hash: "#/auto/hooks/ext/kb", wait: "#kb-sets-general .srow-group", root: "#kb-panel-mount" },
+    { name: "ext-larkx", hash: "#/auto/hooks/ext/larkx", wait: ".ext-config .srow-field", root: "#auto-body" },
+    { name: "timers", hash: "#/auto/timers", wait: "#timer-form .tm-mode", root: "#timer-form" },
+  ];
+  for (const r of routes) {
+    for (const width of [360, 390, 860]) {
+      const mobile = width <= 760;
+      const page = await open(t, { width, mobile, lang: width === 360 ? "en" : "zh", theme: width === 360 ? "dark" : "light" }, r.hash);
+      await page.locator(r.wait).first().waitFor({ state: "visible" });
+      const audit = await auditControls(page, r.root, mobile);
+      assert.equal(audit.missing, false, `${r.name}@${width}: root found`);
+      assert.equal(audit.overflowX, 0, `${r.name}@${width}: zero overflow`);
+      assert.ok(audit.count > 0, `${r.name}@${width}: has settings controls`);
+      assert.deepEqual(audit.overlaps, [], `${r.name}@${width}: zero hit-area overlap`);
+      for (const item of audit.items) {
+        if (item.isSegBtn) assert.ok(item.h >= 26 && item.h <= 30, `${r.name}@${width}: seg btn height ~28px (got ${item.h})`);
+        else if (!item.isSwitch) assert.ok(item.h >= 30 && item.h <= 34, `${r.name}@${width}: ${item.cls} visible height ~32px (got ${item.h})`);
+        if (mobile) assert.ok(item.hitH >= 43.5, `${r.name}@${width}: mobile touch hit >=44px for ${item.cls} (got ${item.hitH})`);
+      }
+    }
+  }
+});
