@@ -202,11 +202,33 @@ duomuApp.register(function* (shared) {
       }
     }
   });
+  function posterFailureStatus(img, posterURL) {
+    try {
+      if (typeof performance?.getEntriesByName !== "function") return 0;
+      const abs = img.currentSrc || new URL(posterURL, location.href).href;
+      const entries = performance.getEntriesByName(abs, "resource");
+      const last = entries[entries.length - 1];
+      if (!last || typeof last.responseStatus !== "number") return 0;
+      if (typeof last.responseEnd === "number" && performance.now() - last.responseEnd > 5000) return 0;
+      return last.responseStatus;
+    } catch {
+      return 0;
+    }
+  }
   document.addEventListener("error", (e) => {
     if (!e.target.matches?.(".im-video-poster")) return;
-    e.target.hidden = true;
-    const btn = e.target.closest(".im-video-btn");
+    const img = e.target;
+    const btn = img.closest(".im-video-btn");
+    const posterURL = img.getAttribute("src") || btn?.dataset?.previewPoster || "";
+    if (posterURL) {
+      const status = posterFailureStatus(img, posterURL);
+      window.duomuInboxMessage?.markPosterFailed?.(posterURL, { status });
+    }
+    img.hidden = true;
+    img.removeAttribute("src");
     btn?.classList.add("no-poster");
+    img.closest(".im-video-stage")?.classList.add("no-poster");
+    if (btn?.dataset?.previewPoster) delete btn.dataset.previewPoster;
     console.warn("inbox video poster failed to load", { kind: btn?.dataset?.previewKind || "video" });
   }, true);
   // Wide screens: a panel to the right of the conversation, which stays
