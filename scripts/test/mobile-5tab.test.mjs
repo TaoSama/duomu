@@ -254,7 +254,7 @@ test("timersVersionChanged refreshes More counts when on #/more and ensureMoreCo
 
 test("mobile inbox badge distinguishes mentions from ordinary unread conversations", () => {
   const source = mobile5TabSrc.slice(mobile5TabSrc.indexOf("  function inboxBadge("),
-    mobile5TabSrc.indexOf("  function pendingAttentionCount("));
+    mobile5TabSrc.indexOf("  function renderMobileChatBadge("));
   const shared = { autoData: {} };
   const badge = vm.runInNewContext(source + "\n inboxBadge", { shared });
   assert.deepEqual({ ...badge() }, { total: 0, mentioned: false });

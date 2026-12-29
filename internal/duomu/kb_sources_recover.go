@@ -51,7 +51,7 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	store := &kbObjectStore{db: s.kbResourceEngine().db}
-	obj, err := store.get(r.PathValue("id"))
+	obj, err := store.getVisible(r.PathValue("id"))
 	if err != nil || !obj.readable() {
 		http.NotFound(w, r)
 		return
@@ -92,16 +92,19 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
-	current, err := store.get(obj.ID)
+	current, err := store.getVisible(obj.ID)
 	if err != nil || !current.readable() {
 		http.NotFound(w, r)
 		return
 	}
-	if recovered > 0 || current.Revision != obj.Revision || current.InputHash != obj.InputHash ||
-		current.Private != obj.Private || current.Sensitive != obj.Sensitive {
+	// A source can change visibility without changing the target's revision.
+	if len(pending) > 0 {
 		if views, err = s.kbSourceViewsContext(r.Context(), current); err != nil {
 			fail(w, err)
 			return
+		}
+		if next != "" && !slices.ContainsFunc(views, func(v kbSourceView) bool { return kbRecoverKey(v) == next }) {
+			next = ""
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -155,7 +158,8 @@ func (s *Server) kbRecoverLine(ctx context.Context, object *kbObject, v kbSource
 		WHERE o.object_id=? AND o.revision=? AND o.input_hash=? AND o.private=? AND o.sensitive=?
 		AND o.status<>? AND (o.expire_at=0 OR o.expire_at>unixepoch())
 		AND r.source=? AND r.ref=? AND r.line_hash=?
-		AND (o.object_id=? OR EXISTS (SELECT 1 FROM kb_links WHERE from_id=? AND to_id=o.object_id AND relation=? AND state=?)))`,
+		AND (o.object_id=? OR EXISTS (SELECT 1 FROM kb_links l WHERE l.from_id=? AND l.to_id=o.object_id AND l.relation=? AND l.state=?
+			AND `+kbUnblockedLink+`)))`,
 		string(payload), eventID, kbOutboxStored, kbOutboxLegacyDone, v.line.Text,
 		object.ID, object.Revision, object.InputHash, object.Private, object.Sensitive, kbObjectTrashed,
 		v.owner.ID, v.owner.Revision, v.owner.InputHash, v.owner.Private, v.owner.Sensitive, kbObjectTrashed,

@@ -132,6 +132,15 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 		return "", nil
 	}
 	personID := "auto-person-" + handleHash
+	// Recheck before the name, provenance or linked projects can be updated.
+	var visible bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM kb_objects o WHERE o.object_id=? AND "+kbLiveLinkTarget+")", chatID).Scan(&visible); err != nil || !visible {
+		return "", err
+	}
+	excluded, err := kbLinkPairExcluded(tx, personID, chatID)
+	if err != nil || excluded {
+		return "", err
+	}
 	path, err := kbDerivedObjectPath(kbKindPerson, personID)
 	if err != nil {
 		return "", err
@@ -148,7 +157,7 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 		return "", err
 	}
 	var eligible bool
-	if err := tx.QueryRow(`SELECT status<>'trashed' AND sensitive=0 FROM kb_objects WHERE object_id=?`, personID).Scan(&eligible); err != nil {
+	if err := tx.QueryRow(`SELECT `+kbLiveLinkTarget+` FROM kb_objects o WHERE object_id=?`, personID).Scan(&eligible); err != nil {
 		return "", err
 	}
 	if !eligible {
@@ -159,10 +168,6 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 		last_seen_at=MAX(kb_provenance.last_seen_at, excluded.last_seen_at)`,
 		personID, ev.Source, ev.Ref, "sender:"+handleHash, now, now); err != nil {
 		return "", err
-	}
-	excluded, err := kbLinkPairExcluded(tx, personID, chatID)
-	if err != nil || excluded {
-		return personID, err
 	}
 	// Bidirectional person <-> chat links.
 	if _, err := kbInsertGeneratedLink(context.Background(), tx, personID, chatID, ""); err != nil {
@@ -176,8 +181,8 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 	// Link this person bidirectionally to any active project already linked to chatID.
 	rows, err := tx.Query(`SELECT DISTINCT o.object_id FROM kb_links l
 		JOIN kb_objects o ON o.object_id=l.from_id
-		WHERE l.to_id=? AND l.relation=? AND l.state=? AND o.kind=? AND o.status=?`,
-		chatID, kbDerivedLinkRelation, kbLinkActive, kbKindProject, kbObjectActive)
+		WHERE l.to_id=? AND l.relation=? AND l.state=? AND o.kind=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink,
+		chatID, kbDerivedLinkRelation, kbLinkActive, kbKindProject)
 	if err != nil {
 		return "", err
 	}
@@ -228,9 +233,9 @@ func kbChatPeopleIDs(q kbQuerier, chatID string) ([]string, error) {
 			(l.from_id=o.object_id AND l.to_id=? AND l.relation=?) OR
 			(l.from_id=? AND l.to_id=o.object_id AND l.relation=?)
 		)
-		WHERE o.kind=? AND o.status=? AND o.sensitive=0 AND l.state=?
+		WHERE o.kind=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink+` AND l.state=?
 		ORDER BY o.object_id`,
-		chatID, kbDerivedLinkRelation, chatID, kbLinkParticipates, kbKindPerson, kbObjectActive, kbLinkActive)
+		chatID, kbDerivedLinkRelation, chatID, kbLinkParticipates, kbKindPerson, kbLinkActive)
 	if err != nil {
 		return nil, err
 	}
@@ -381,55 +386,54 @@ func (in *kbIngest) syncChatPeopleScoresTx(ctx context.Context, tx *sql.Tx, chat
 	return people, nil
 }
 
-// writePersonSummary deterministically assembles people/<id>/summary.md from
-// structured KB data (no model call) and updates the person FTS index.
-func (in *kbIngest) writePersonSummary(personID string) error {
-	if in == nil || in.engine == nil || personID == "" {
-		return nil
-	}
-	db := in.engine.db
-	obj, err := (&kbObjectStore{db: db}).get(personID)
+// Render person profiles from current, unblocked references. A profile with
+// mixed visibility cannot use its old disk summary or model-produced metadata.
+func (in *kbIngest) kbPersonSummary(personID string) (string, error) {
+	obj, err := (&kbObjectStore{db: in.engine.db}).get(personID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
+		return "", err
 	}
-	if obj.Kind != kbKindPerson || obj.Status == kbObjectTrashed || obj.Sensitive {
-		return nil
+	return in.renderPersonSummary(in.engine.db, obj)
+}
+
+func (in *kbIngest) renderPersonSummary(db kbDBQuerier, obj *kbObject) (string, error) {
+	if obj.Kind != kbKindPerson || !obj.readable() || obj.Sensitive {
+		return "", nil
 	}
-	meta, err := loadKBEntityMeta(db, personID)
+	personID := obj.ID
+	meta, err := kbReadMeta(db, obj)
 	if err != nil {
-		return err
+		return "", err
 	}
-	pinned := ""
-	if note, noteErr := in.engine.store.readNote(personID); noteErr == nil {
-		pinned = strings.TrimSpace(note)
+	note, err := in.engine.store.readNote(personID)
+	if err != nil {
+		return "", err
 	}
+	pinned := strings.TrimSpace(note)
 
 	// Linked active projects.
 	type projRef struct{ id, title string }
 	projRows, err := db.Query(`SELECT DISTINCT o.object_id, o.title FROM kb_links l
 		JOIN kb_objects o ON o.object_id = CASE WHEN l.from_id=? THEN l.to_id ELSE l.from_id END
 		WHERE (l.from_id=? OR l.to_id=?) AND l.relation=? AND l.state=?
-			AND o.kind=? AND o.status=?
+			AND o.kind=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink+`
 		ORDER BY o.updated_at DESC, o.object_id`,
-		personID, personID, personID, kbLinkMember, kbLinkActive, kbKindProject, kbObjectActive)
+		personID, personID, personID, kbLinkMember, kbLinkActive, kbKindProject)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var projects []projRef
 	for projRows.Next() {
 		var pr projRef
 		if err := projRows.Scan(&pr.id, &pr.title); err != nil {
 			projRows.Close()
-			return err
+			return "", err
 		}
 		projects = append(projects, pr)
 	}
 	projRows.Close()
 	if err := projRows.Err(); err != nil {
-		return err
+		return "", err
 	}
 
 	// Linked active chats.
@@ -443,24 +447,24 @@ func (in *kbIngest) writePersonSummary(personID string) error {
 		WHERE (
 			(l.from_id=? AND l.relation=?) OR
 			(l.to_id=? AND l.relation=?)
-		) AND l.state=? AND o.kind=? AND o.status=? AND o.sensitive=0
+		) AND l.state=? AND o.kind=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink+` AND o.output_hash<>'`+kbSummaryInvalidated+`'
 		ORDER BY o.last_seen_at DESC, o.object_id`,
-		personID, personID, kbDerivedLinkRelation, personID, kbLinkParticipates, kbLinkActive, kbKindChat, kbObjectActive)
+		personID, personID, kbDerivedLinkRelation, personID, kbLinkParticipates, kbLinkActive, kbKindChat)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var chats []chatRef
 	for chatRows.Next() {
 		var ch chatRef
 		if err := chatRows.Scan(&ch.id, &ch.title, &ch.path, &ch.oneLine); err != nil {
 			chatRows.Close()
-			return err
+			return "", err
 		}
 		chats = append(chats, ch)
 	}
 	chatRows.Close()
 	if err := chatRows.Err(); err != nil {
-		return err
+		return "", err
 	}
 	for i := range chats {
 		chats[i].kind = kbPromptKindTx(db, &kbObject{ID: chats[i].id, Kind: kbKindChat})
@@ -510,8 +514,11 @@ func (in *kbIngest) writePersonSummary(personID string) error {
 		}
 		sumPath := summaryPathFor(&kbObject{ID: ch.id, Kind: kbKindChat, Path: ch.path})
 		raw, readErr := in.engine.store.readText(sumPath)
-		if readErr != nil {
+		if errors.Is(readErr, os.ErrNotExist) {
 			continue
+		}
+		if readErr != nil {
+			return "", readErr
 		}
 		sum := strings.TrimSpace(string(raw))
 		if sum == "" {
@@ -521,8 +528,28 @@ func (in *kbIngest) writePersonSummary(personID string) error {
 		fmt.Fprintf(&b, "## 和我的私聊\n%s\n", sum)
 	}
 
-	content := b.String()
-	if err := in.engine.store.writeText(summaryPathFor(obj), content); err != nil {
+	return b.String(), nil
+}
+
+// Keep the source snapshot stable until its index and materialized file agree.
+func (in *kbIngest) writePersonSummary(personID string) error {
+	if in == nil || in.engine == nil || personID == "" {
+		return nil
+	}
+	tx, err := in.engine.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	obj, err := scanKBObject(tx.QueryRow("SELECT "+kbObjectColumns+" FROM kb_objects WHERE object_id=?", personID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	content, err := in.renderPersonSummary(tx, obj)
+	if err != nil || content == "" {
 		return err
 	}
 	doc := searchDoc{
@@ -533,7 +560,16 @@ func (in *kbIngest) writePersonSummary(personID string) error {
 		TS:        in.engine.clock().Unix(),
 		RouteJSON: kbRouteJSON(obj, kbEvent{}),
 	}.withHash()
-	return upsertSearchDoc(db, doc)
+	if err := upsertSearchDoc(tx, doc); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE kb_objects SET output_hash=? WHERE object_id=? AND output_hash=?", kbHash(content), personID, kbSummaryInvalidated); err != nil {
+		return err
+	}
+	if err := in.engine.store.writeText(summaryPathFor(obj), content); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type kbSenderIdentity struct {
@@ -609,6 +645,13 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 			continue
 		}
 		seen[personID] = true
+		excluded, err := kbLinkPairExcluded(tx, personID, source.ID)
+		if err != nil {
+			return nil, err
+		}
+		if excluded {
+			continue
+		}
 		path, err := kbDerivedObjectPath(kbKindPerson, personID)
 		if err != nil {
 			return nil, err
@@ -625,8 +668,7 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 			return nil, err
 		}
 		var eligible bool
-		if err := tx.QueryRowContext(ctx, `SELECT status<>'trashed' AND sensitive=0
-			FROM kb_objects WHERE object_id=?`, personID).Scan(&eligible); err != nil || !eligible {
+		if err := tx.QueryRowContext(ctx, `SELECT `+kbLiveLinkTarget+` FROM kb_objects o WHERE object_id=?`, personID).Scan(&eligible); err != nil || !eligible {
 			if err != nil {
 				return nil, err
 			}
@@ -637,13 +679,6 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 			last_seen_at=MAX(kb_provenance.last_seen_at, excluded.last_seen_at)`,
 			personID, sender.Source, source.ID, "sender:"+handleHash, now, now); err != nil {
 			return nil, err
-		}
-		excluded, err := kbLinkPairExcluded(tx, personID, source.ID)
-		if err != nil {
-			return nil, err
-		}
-		if excluded {
-			continue
 		}
 		if _, err := kbInsertGeneratedLink(ctx, tx, personID, source.ID, note); err != nil {
 			return nil, err
@@ -702,8 +737,7 @@ func (in *kbIngest) backfillPeopleFromStoredOutbox() (int, error) {
 	}
 	db := in.engine.db
 	rows, err := db.Query(`SELECT DISTINCT o.object_id FROM kb_objects o
-		WHERE o.kind=? AND o.status=? AND o.sensitive=0
-		ORDER BY o.object_id`, kbKindChat, kbObjectActive)
+		WHERE o.kind=? AND `+kbLiveLinkTarget+` ORDER BY o.object_id`, kbKindChat)
 	if err != nil {
 		return 0, err
 	}

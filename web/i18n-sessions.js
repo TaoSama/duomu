@@ -487,6 +487,7 @@ globalThis.DuomuI18n?.add({
     "pane.pastedImg": ["粘贴的图片.png", "pasted-image.png"],
     "pane.uploading": ["上传中…", "Uploading…"],
     "pane.uploadingShort": ["上传中", "Uploading"],
+    "pane.reconnectingShort": ["续传中", "Resuming"],
     "pane.preview": ["预览", "Preview"],
     "pane.previewName": ["预览 {name}", "Preview {name}"],
     "pane.reupload": ["重新上传", "Retry upload"],

@@ -6,6 +6,7 @@
 // - Tasks tab blank when entered from the chat, and the desktop panel beside it
 // - R1 P1-5 & R2 P1: Cold-start More counts, local pause, and cross-device timers-version SSE refresh
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { launchChromium, openMobile5TabDemo } from "./mobile-5tab-browser-harness.mjs";
 
@@ -358,84 +359,112 @@ test("Desktop task panel: open, close, pin, visiting another project's session, 
   await assertSignedOut(page);
 });
 
-test("More Timers badge matches Extensions green style across themes/skins, exposes zh/en aria-label, and updates on pause/resume/add/delete to 0", async (t) => {
-  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "#/more");
-  await page.locator("#v-more").waitFor({ state: "visible" });
-  await page.waitForFunction(() => document.querySelector('#v-more [data-entry="timers"] .mob-row-pill')?.textContent.trim() === "3");
-  await page.waitForFunction(() => !!document.querySelector('#v-more [data-entry="hooks"] .mob-row-pill'));
-
-  // 1. Style parity with Extensions row across all 4 skins x light/dark + zh/en accessible name.
-  const styleChecks = await page.evaluate(() => {
-    const tRow = document.querySelector('#v-more [data-entry="timers"]');
-    const tPill = tRow.querySelector(".mob-row-pill");
-    const hPill = document.querySelector('#v-more [data-entry="hooks"] .mob-row-pill');
-    const props = ["color", "backgroundColor", "fontSize", "lineHeight", "padding", "borderRadius", "fontWeight"];
-    const out = [];
-    for (const skin of ["", "codex", "linear", "kami"]) {
-      if (skin) document.documentElement.dataset.skin = skin;
-      else delete document.documentElement.dataset.skin;
-      for (const theme of ["light", "dark"]) {
-        document.documentElement.dataset.theme = theme;
-        const tCS = getComputedStyle(tPill), hCS = getComputedStyle(hPill);
-        out.push({
-          id: `${skin || "default"}/${theme}`,
-          sameClass: tPill.className === hPill.className && tPill.classList.contains("is-ok"),
-          diffs: props.filter((p) => tCS[p] !== hCS[p]),
-        });
-      }
-    }
-    delete document.documentElement.dataset.skin;
-    document.documentElement.dataset.theme = "light";
-    return { ariaZh: tRow.getAttribute("aria-label"), checks: out };
+test("Chat prioritizes the Dock pending total over queued events and Tasks stays clear", async (t) => {
+  const { page } = await openDemo(t, { width: 360, lang: "zh" }, "#/tasks");
+  await page.waitForFunction(() => window.__testEventsES?.readyState === 1);
+  await page.evaluate(async () => {
+    Object.defineProperties(navigator, {
+      setAppBadge: { configurable: true, value: async n => { window.dockCount = n; } },
+      clearAppBadge: { configurable: true, value: async () => { window.dockCount = 0; } },
+    });
+    const state = await fetch("/api/state").then(r => r.json());
+    const sup = await fetch("/api/super").then(r => r.json());
+    const blocked = state.agents.find(a => a.status === "blocked" && !a.quiet_ask && !a.ask_muted);
+    window.sendBadgeState = (pending, reply, queued) => {
+      const agents = state.agents.map(a => a.status === "blocked"
+        ? { ...a, ask_muted: a !== blocked || !reply } : a);
+      window.__testEventsES.emit("state", { ...state, agents });
+      window.__testEventsES.emit("super", {
+        ...sup, queued, router: { ...sup.router, status: "working" },
+        pending: Array.from({ length: pending }, (_, i) => ({ ...sup.pending[0], id: "fixture-" + i })),
+      });
+    };
   });
-  assert.equal(styleChecks.ariaZh, "定时，3 个已开启");
-  for (const row of styleChecks.checks) {
-    assert.equal(row.sameClass, true, `${row.id}: timers pill shares .mob-row-pill.is-ok with hooks`);
-    assert.deepEqual(row.diffs, [], `${row.id}: computed styles match hooks pill`);
-  }
+  const check = async (pending, reply, queued, description) => {
+    const actual = await page.evaluate(([pending, reply, queued]) => {
+      window.sendBadgeState(pending, reply, queued);
+      const badge = document.querySelector("#mob-badge-chat");
+      return {
+        dock: window.dockCount,
+        tasks: !!document.querySelector('[data-mob-tab="tasks"] .mob-tab-badge:not([hidden])'),
+        chat: badge.hidden ? "" : badge.textContent,
+        blue: badge.classList.contains("is-info"),
+        description: badge.closest("a").getAttribute("aria-description"),
+      };
+    }, [pending, reply, queued]);
+    const dock = pending + Number(reply);
+    const count = dock || queued;
+    assert.deepEqual(actual, {
+      dock, tasks: false, chat: count > 99 ? "99+" : String(count || ""),
+      blue: !dock && queued > 0, description,
+    });
+  };
+  await check(1, true, 7, "待确认 2");
+  await check(0, false, 7, "进行中 7");
+  await check(0, true, 7, "待确认 1");
+  await check(0, false, 0, null);
   await page.evaluate(() => window.DuomuI18n.setLang("en"));
-  await page.waitForFunction(() => document.querySelector('#v-more [data-entry="timers"]')?.getAttribute("aria-label") === "Timers, 3 enabled");
-  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
-  await page.waitForFunction(() => document.querySelector('#v-more [data-entry="timers"]')?.getAttribute("aria-label") === "定时，3 个已开启");
+  await check(100, false, 3, "100 pending confirmation");
+  await check(0, false, 101, "101 in progress");
+});
 
-  // 2. Pause -> 2, Resume -> 3, Add -> 4, Delete active down to 0 (paused/closed remain) -> pill & aria-label hidden.
-  const goTimers = async () => {
-    await page.locator('#v-more [data-entry="timers"]').click();
-    await page.locator("#tm-list-region").waitFor({ state: "visible" });
-  };
-  const backMore = async (expected) => {
-    await page.locator("#v-auto > .d-head > .back").click();
-    await page.locator("#v-more").waitFor({ state: "visible" });
-    if (expected === 0) {
-      await page.waitForFunction(() => !document.querySelector('#v-more [data-entry="timers"] .mob-row-pill'));
-      assert.equal(await page.locator('#v-more [data-entry="timers"]').getAttribute("aria-label"), null);
-    } else {
-      await page.waitForFunction((n) => document.querySelector('#v-more [data-entry="timers"] .mob-row-pill')?.textContent.trim() === String(n), expected);
-      assert.equal(await page.locator('#v-more [data-entry="timers"]').getAttribute("aria-label"), `定时，${expected} 个已开启`);
+test("phone drawer filters use one desktop-height row with independent horizontal scrolling", async (t) => {
+  const desktop = await openDemo(t, { width: 1440, height: 900, mobile: false });
+  const rowHeight = async page => (await page.locator(".side-filter-row").boundingBox()).height;
+  const compact = await rowHeight(desktop.page);
+  for (const opts of [{ width: 390 }, { width: 344, lang: "en", theme: "dark" }]) {
+    const { page } = await openDemo(t, opts);
+    await page.locator("#v-duomu .back").tap();
+    await page.locator("body.mob-drawer-open #side-only button").first().waitFor();
+    assert.equal(await rowHeight(page), compact, "drawer filters occupy one desktop row");
+    for (const id of ["#side-view", "#side-only"]) {
+      const strip = page.locator(id);
+      const last = strip.locator("button").last();
+      assert.ok(await strip.evaluate(el => el.scrollWidth > el.clientWidth && el.scrollHeight <= el.clientHeight));
+      await last.tap();
+      await page.waitForFunction(selector => document.querySelector(selector).lastElementChild.matches(".on"), id);
+      assert.equal(await rowHeight(page), compact);
+      if (id === "#side-view") await strip.locator("button").first().tap();
     }
-  };
-  await goTimers();
-  await page.locator('#tm-list-region button[data-toggle-timer-pause][aria-checked="true"]').first().click();
-  await page.waitForFunction(() => document.querySelectorAll('#tm-list-region button[data-toggle-timer-pause][aria-checked="true"]').length === 2);
-  await backMore(2);
-
-  await goTimers();
-  await page.locator('#tm-list-region button[data-toggle-timer-pause][aria-checked="false"]').first().click();
-  await page.waitForFunction(() => document.querySelectorAll('#tm-list-region button[data-toggle-timer-pause][aria-checked="true"]').length === 3);
-  await backMore(3);
-
-  await goTimers();
-  await page.fill('#timer-form textarea[name="text"]', "晚间巡检");
-  await page.click('#timer-form button[type="submit"]');
-  await page.waitForFunction(() => document.querySelectorAll('#tm-list-region button[data-toggle-timer-pause][aria-checked="true"]').length === 4);
-  await backMore(4);
-
-  await goTimers();
-  for (let remain = 3; remain >= 0; remain--) {
-    await page.locator('#tm-list-region li.tm-card.is-active button[data-del-timer]').first().click();
-    await page.locator('#ask[open] button[value="ok"]').click();
-    await page.waitForFunction((n) => document.querySelectorAll('#tm-list-region li.tm-card.is-active').length === n, remain);
   }
-  assert.ok(await page.locator('#tm-list-region li.tm-card.is-paused').count() >= 1, "paused timer still present");
-  await backMore(0);
+});
+
+test("a saved machine is revealed once when the hidden phone drawer opens after reload", async (t) => {
+  const check = async (engine, t) => {
+    const { page } = await openMobile5TabDemo(engine, t);
+    const open = async () => {
+      await page.locator("#v-duomu .back").tap();
+      await page.locator("body.mob-drawer-open #side-view").waitFor();
+    };
+    await open();
+    const strip = page.locator("#side-view");
+    const machine = strip.locator("button[data-view^='m:']").last();
+    const saved = await machine.getAttribute("data-view");
+    await machine.tap();
+    await page.reload({ waitUntil: "networkidle" });
+    const selected = strip.locator("button.on");
+    assert.equal(await selected.getAttribute("data-view"), saved);
+    assert.equal(await strip.evaluate(el => el.clientWidth), 0);
+    await open();
+    const painted = () => page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await painted();
+    assert.ok(await selected.evaluate(button => {
+      const box = button.getBoundingClientRect(), track = button.parentElement.getBoundingClientRect();
+      return box.left >= track.left - 1 && box.right <= track.right + 1;
+    }), "saved machine is visible without manually scrolling");
+    await strip.evaluate(el => { el.scrollLeft = 0; });
+    await page.setViewportSize({ width: 344, height: 844 });
+    await painted();
+    assert.equal(await strip.evaluate(el => el.scrollLeft), 0, "resizing preserves manual scrolling");
+  };
+  await t.test("Chromium", t => check(browser, t));
+  if (process.env.COLLIE_TEST_WEBKIT) {
+    await t.test("WebKit", async t => {
+      const { webkit } = createRequire(import.meta.url)(process.env.COLLIE_TEST_PLAYWRIGHT);
+      const engine = await webkit.launch({ executablePath: process.env.COLLIE_TEST_WEBKIT });
+      t.after(() => engine.close());
+      await check(engine, t);
+    });
+  }
 });

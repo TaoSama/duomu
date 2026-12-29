@@ -136,6 +136,7 @@ duomuApp.register(function* (shared) {
         if (focused) [...dots.querySelectorAll(".tr-dot")].find((b) => b.getAttribute("aria-label") === focused)?.focus({ preventScroll: true });
       }
       rail.hidden = !active() || items.length < 2;
+      thread.classList.toggle("has-rail", !rail.hidden);
       queryButton.hidden = !active() || (items.length < 2 && (0, shared.earlierCursor)(thread) <= 0);
       if (!active()) closePanel();
       syncActive(restoring);

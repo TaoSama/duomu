@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 )
@@ -21,7 +22,7 @@ func (s *Server) kbCorrectRoutes(mux *http.ServeMux) {
 
 	human("POST /api/kb/links/exclude", s.kbExcludeLink)
 	human("POST /api/kb/links/reallow", s.kbReallowLink)
-	api("GET /api/kb/trash", s.kbTrashList)
+	human("GET /api/kb/trash", s.kbTrashList)
 	human("POST /api/kb/trash/restore", s.kbTrashRestore)
 	human("POST /api/kb/projects/parent", s.kbSetParent)
 	api("GET /api/kb/tree", s.kbTree)
@@ -89,6 +90,10 @@ func (s *Server) kbTrashRestore(w http.ResponseWriter, r *http.Request) {
 	if err := s.kbCorrect().restore(b.ObjectID); err != nil {
 		if errors.Is(err, errKBMergedRestore) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有这个档案"})
 			return
 		}
 		fail(w, err)

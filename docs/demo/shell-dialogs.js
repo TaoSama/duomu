@@ -252,10 +252,10 @@
   <header class="ie-bar">
     <button type="button" class="ie-text" data-ie="cancel" data-i18n="common.cancel">取消</button>
     <div class="ie-hist">
-      <button type="button" class="lb-btn" data-ie="undo" data-i18n-aria="common.undo" data-i18n-title="ie.undoTitle" aria-label="撤销" title="撤销 (⌘Z)">
+      <button type="button" class="lb-btn" data-ie="undo" data-i18n-aria="common.undo" aria-label="撤销">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
       </button>
-      <button type="button" class="lb-btn" data-ie="redo" data-i18n-aria="common.redo" data-i18n-title="ie.redoTitle" aria-label="重做" title="重做 (⇧⌘Z)">
+      <button type="button" class="lb-btn" data-ie="redo" data-i18n-aria="common.redo" aria-label="重做">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
       </button>
     </div>
