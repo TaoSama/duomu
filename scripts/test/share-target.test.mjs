@@ -243,7 +243,7 @@ test("logout cleanup waits for a blocked database open", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const db = pendingDB();
   let state = "pending";
-  const done = db.sandbox.duomuShareStorage.clear().then(
+  const done = db.sandbox.duomuShareStorage.signOut().then(
     () => { state = "resolved"; },
     () => { state = "rejected"; },
   );
@@ -254,7 +254,6 @@ test("logout cleanup waits for a blocked database open", async (t) => {
   db.succeedOpen();
   await flushIDB();
   const tx = db.transactions[0];
-  finishEpoch(tx);
   tx.oncomplete();
   await done;
   assert.equal(state, "resolved");

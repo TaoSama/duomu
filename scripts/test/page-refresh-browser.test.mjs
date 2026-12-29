@@ -236,7 +236,7 @@ test("existing IndexedDB drafts keep files and pastes across text-only writes an
         await storage.writeDraft(id, session, migrated, { ...migrated, text: "updated again" }, false);
         const stored = await storage.getDraft(id, session);
         const file = await stored.files[0].file.text();
-        await storage.clear();
+        await storage.claim("another account");
         const staleWrite = await storage.writeDraft(id, session, before, { ...before, text: "stale" }, false);
         return { writes, text: stored.text, paste: stored.pastes[0].text, file,
           cleared: !staleWrite && !await storage.getDraft(id, session) && !(await storage.draftIndex(session)).length };
