@@ -170,6 +170,127 @@ func TestHAFailoverDrillRollbackArbiterFailureClearsSwitchingAndPreservesAerr(t 
 	}
 }
 
+// SE29-05 (R1 P1): Concurrent interleaving — when failover A rolls back to "idle"
+// and unlocks m.mu, and failover B starts "switching" before A returns, A's defer
+// MUST check failoverOpSeq so it never overwrites B's "switching" to "uncertain"
+// (which would allow a third concurrent failover C to re-enter).
+func TestHAFailoverConcurrentRollbackDoesNotClobberNextSwitching(t *testing.T) {
+	const peerTok = "se29-05-concurrent-opseq"
+	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: peerTok})
+	standby := newTestHAHub(t, "standby-c", "s-tok", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	})
+
+	sbURL, err := url.Parse(standby.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sbRP := httputil.NewSingleHostReverseProxy(sbURL)
+	var pushCalls atomic.Int32
+	bPushReached := make(chan struct{})
+	releaseBPush := make(chan struct{})
+	sbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ha/sync/push" {
+			n := pushCalls.Add(1)
+			// Call 1: initial add warm standby push (succeeds).
+			// Call 2: failover A Step 2 push (fails -> triggers rollback to idle).
+			// Call 3: failover B Step 2 push (blocks until A has exited and C is tested).
+			switch n {
+			case 2:
+				http.Error(w, "simulated A push failure", http.StatusBadGateway)
+				return
+			case 3:
+				close(bPushReached)
+				<-releaseBPush
+			}
+		}
+		sbRP.ServeHTTP(w, r)
+	}))
+	defer sbProxy.Close()
+
+	if code, res := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name":   "standby-c",
+		"url":    sbProxy.URL,
+		"enable": true,
+	}); code != http.StatusOK {
+		t.Fatalf("add warm standby = %d (%v)", code, res)
+	}
+
+	bDone := make(chan error, 1)
+	bStarted := make(chan struct{})
+
+	// Wrap haRuntimeFactory synchronously invoked by A's startActiveRuntime() right
+	// AFTER A sets m.failover.State = "idle" & unlocks m.mu, and BEFORE A's defer runs.
+	origFactory := primary.srv.haRuntimeFactory
+	var interleaveOnce atomic.Bool
+	primary.srv.haRuntimeMu.Lock()
+	primary.srv.haRuntimeFactory = func() (context.CancelFunc, <-chan struct{}) {
+		cancel, done := origFactory()
+		if interleaveOnce.CompareAndSwap(false, true) {
+			go func() {
+				close(bStarted)
+				_, bErr := primary.ha.TriggerFailover(context.Background(), "drill")
+				bDone <- bErr
+			}()
+			<-bStarted
+			// Wait until B has acquired m.mu and transitioned m.failover.State to "switching"
+			// (B will then block in stopActiveRuntime on haRuntimeMu until we return).
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if primary.ha.Status().Failover.State == "switching" {
+					break
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+		return cancel, done
+	}
+	primary.srv.haRuntimeMu.Unlock()
+
+	// Run failover A: fails Step 2 push, rolls back to primary, starts B during
+	// startActiveRuntime(), then returns and runs A's defer while B is "switching".
+	_, aErr := primary.ha.TriggerFailover(context.Background(), "drill")
+	if aErr == nil {
+		t.Fatal("expected failover A to fail at Step 2 snapshot push")
+	}
+
+	// Wait for B to reach its Step 2 push gate (confirming B is actively mid-switch).
+	select {
+	case <-bPushReached:
+	case <-time.After(5 * time.Second):
+		close(releaseBPush)
+		t.Fatal("timed out waiting for failover B to reach Step 2 push")
+	}
+
+	// Verify A's defer did NOT overwrite B's "switching" state to "uncertain".
+	if got := primary.ha.Status().Failover.State; got != "switching" {
+		close(releaseBPush)
+		t.Fatalf("failover B state after A returned = %q, want switching (A's defer clobbered B)", got)
+	}
+
+	// Verify a third concurrent failover C cannot re-enter while B is switching.
+	if _, cErr := primary.ha.TriggerFailover(context.Background(), "drill"); !errors.Is(cErr, errHASwitchBusy) {
+		close(releaseBPush)
+		t.Fatalf("concurrent failover C error = %v, want errHASwitchBusy", cErr)
+	}
+
+	// Release B and verify it completes cleanly.
+	close(releaseBPush)
+	select {
+	case bErr := <-bDone:
+		if bErr != nil {
+			t.Fatalf("failover B failed: %v", bErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for failover B to finish")
+	}
+	if got := primary.ha.Status().Failover.State; got != "standby" {
+		t.Fatalf("failover B final state = %q, want standby", got)
+	}
+}
+
 // SE29-06: When a node fails over from the primary Hub to a warm standby Hub,
 // kbRemoteSources must post source requests to the currently connected active
 // Hub rather than the stale primary URL from startup config.

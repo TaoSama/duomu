@@ -1880,6 +1880,8 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		fromName, toName = standby.Name, pName
 	}
 	now := m.now()
+	m.failoverOpSeq++
+	opSeq := m.failoverOpSeq
 	m.failover = HAFailoverState{
 		State:     "switching",
 		Action:    action,
@@ -1899,7 +1901,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		}
 		updated := false
 		m.mu.Lock()
-		if m.failover.State == "switching" {
+		if m.failoverOpSeq == opSeq && m.failover.State == "switching" {
 			m.failover.State = "uncertain"
 			m.failover.Error = retErr.Error()
 			m.failover.UpdatedAt = m.now()

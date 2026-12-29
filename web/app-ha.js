@@ -214,12 +214,26 @@ duomuApp.register(function* (shared) {
       || !!document.activeElement?.closest?.("#ha-warm-form");
   }
 
+  function isValidHAStatus(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+    if (data.error) return false;
+    if (data.mode !== "single" && data.mode !== "ha") return false;
+    if (data.role !== "primary" && data.role !== "standby" && data.role !== "fenced") return false;
+    if (!data.primary || typeof data.primary !== "object" || Array.isArray(data.primary)) return false;
+    return true;
+  }
+
   async function loadHAStatus(opts = {}) {
     if (haFetchInFlight && !opts.force && !opts.throwOnError) return haFetchInFlight;
     const qs = opts.refresh ? "?refresh=1" : "";
     const req = (0, shared.api)("/api/ha/status" + qs).then((data) => {
-      if (!data || typeof data !== "object") {
-        if (opts.throwOnError) throw new Error("invalid HA status");
+      if (!isValidHAStatus(data)) {
+        if (opts.throwOnError) {
+          const msg = (data && typeof data === "object" && !Array.isArray(data) && typeof data.error === "string" && data.error.trim())
+            ? data.error.trim()
+            : "";
+          throw Object.assign(new Error(msg || "invalid HA status"), msg ? { data } : {});
+        }
         return haStatus;
       }
       haStatus = data;
@@ -1094,13 +1108,13 @@ duomuApp.register(function* (shared) {
     if (code === "ha_fenced" || /\bfenced\b/i.test(msg)) {
       return t("ha.warmSaveErrFenced");
     }
-    if (/peer authentication|HA peer token|unauthorized|HTTP 401/i.test(msg) || err?.status === 401) {
+    if (code === "ha_peer_auth" || /standby peer authentication|HA peer token|peer token/i.test(msg)) {
       return t("ha.warmSaveErrAuth");
     }
     if (/must use https:\/\/|plaintext http:\/\//i.test(msg)) {
       return t("ha.warmSaveErrHttps");
     }
-    if (err?.status === 503 || /arbiter|lease.*unavailable/i.test(msg)) {
+    if (code === "ha_lease_unavailable" || /exclusive HA lease arbiter|lease arbiter|arbiter unavailable/i.test(msg)) {
       return t("ha.warmSaveErrArbiter");
     }
     if (err?.status === 409) {
@@ -1152,6 +1166,7 @@ duomuApp.register(function* (shared) {
       if (isEdit) (0, shared.toast)(t("ha.warmUpdatedToast", { name }));
       else (0, shared.toast)(t("ha.warmSavedToast", { name, ms: res.standby?.latency_ms || 1 }));
     } catch (err) {
+      if (err?.status === 401) return;
       const isProbeFail = err?.status === 422 || err?.data?.reachable === false;
       if (isProbeFail) {
         warmForm.probeState = "fail";
@@ -1581,7 +1596,7 @@ duomuApp.register(function* (shared) {
         if (retryBtn) { retryBtn.disabled = true; retryBtn.setAttribute("aria-busy", "true"); }
         try {
           const res = await loadHAStatus({ refresh: true, force: true, throwOnError: true });
-          if (res && typeof res === "object") setHaOutageActive(false);
+          if (isValidHAStatus(res)) setHaOutageActive(false);
         } catch (err) {
           const pName = effectiveStatus().primary?.name || "hub";
           const serverMsg = typeof err?.data?.error === "string" ? err.data.error.trim() : "";

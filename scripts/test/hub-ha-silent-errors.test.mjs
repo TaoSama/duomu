@@ -185,6 +185,7 @@ function createHAHarness({ lang = "zh", apiImpl } = {}) {
     toasts,
     shell,
     saveBtn,
+    storage,
     get haCard() { return elements.get("#ha-connect-card"); },
     setApi(fn) { currentApi = fn; },
     dispatchDoc,
@@ -252,6 +253,49 @@ test("SE29-03: rec-retry keeps recovery shell open on failure even when cached h
   assert.equal(h.toasts.length, 2);
   assert.equal(/[\u4e00-\u9fff]/.test(h.toasts[1].msg), false, `EN retry toast must not contain CJK: ${h.toasts[1].msg}`);
   assert.match(h.toasts[1].msg, /unreachable/i);
+
+  // Abnormal 204/empty/array/error-object payloads must NOT overwrite cache or close recovery shell.
+  const cachedRawBefore = h.storage.get("duomu.ha.lastSnapshot");
+  assert.ok(cachedRawBefore, "expected primed localStorage HA snapshot");
+
+  // 204 -> shared.api returns {}
+  h.i18n.setLang("zh", { persist: false });
+  h.setApi(async (p) => {
+    if (p === "/api/ha/status?refresh=1" || p === "/api/ha/status") return {};
+    throw new Error("unexpected " + p);
+  });
+  await h.clickAct("rec-retry");
+  assert.equal(h.shell.hidden, false, "recovery shell MUST stay open when rec-retry receives {} (HTTP 204)");
+  assert.equal(h.exports.haStatus.primary.name, "hub-main", "in-memory haStatus must not be clobbered by {}");
+  assert.equal(h.storage.get("duomu.ha.lastSnapshot"), cachedRawBefore, "cached snapshot must not be clobbered by {}");
+  assert.match(h.toasts.at(-1).msg, /不可达/);
+
+  // Non-throwing background loadHAStatus() must also ignore {} without overwriting cache.
+  const bgAfterEmpty = await h.exports.loadHAStatus();
+  assert.equal(bgAfterEmpty.primary.name, "hub-main");
+  assert.equal(h.storage.get("duomu.ha.lastSnapshot"), cachedRawBefore);
+
+  // Array payload []
+  h.setApi(async (p) => {
+    if (p === "/api/ha/status?refresh=1") return [];
+    throw new Error("unexpected " + p);
+  });
+  await h.clickAct("rec-retry");
+  assert.equal(h.shell.hidden, false, "recovery shell MUST stay open when rec-retry receives []");
+  assert.equal(h.exports.haStatus.primary.name, "hub-main", "in-memory haStatus must not be clobbered by []");
+  assert.equal(h.storage.get("duomu.ha.lastSnapshot"), cachedRawBefore, "cached snapshot must not be clobbered by []");
+  assert.match(h.toasts.at(-1).msg, /不可达/);
+
+  // Error object payload {"error":"unavailable"}
+  h.setApi(async (p) => {
+    if (p === "/api/ha/status?refresh=1") return { error: "unavailable" };
+    throw new Error("unexpected " + p);
+  });
+  await h.clickAct("rec-retry");
+  assert.equal(h.shell.hidden, false, "recovery shell MUST stay open when rec-retry receives error object");
+  assert.equal(h.exports.haStatus.primary.name, "hub-main", "in-memory haStatus must not be clobbered by error object");
+  assert.equal(h.storage.get("duomu.ha.lastSnapshot"), cachedRawBefore, "cached snapshot must not be clobbered by error object");
+  assert.equal(h.toasts.at(-1).msg, "unavailable");
 
   // Primary recovers -> /api/ha/status?refresh=1 succeeds -> shell closes cleanly.
   h.setApi(async (p) => {
@@ -330,13 +374,13 @@ test("SE29-04: submitWarmForm classifies non-probe errors without falsely markin
   assert.equal(postCalls, 3);
   assert.match(h.toasts.at(-1).msg, /隔离/);
 
-  // 3. Arbiter unavailable (HTTP 503).
+  // 3. Real arbiter unavailable (HTTP 503 with explicit arbiter message).
   h.setApi(async (p, opts) => {
     if (p === "/api/ha/warm" && opts?.method === "POST") {
       postCalls += 1;
-      throw Object.assign(new Error("lease arbiter unavailable"), {
+      throw Object.assign(new Error("exclusive HA lease arbiter unavailable"), {
         status: 503,
-        data: { error: "lease arbiter unavailable" },
+        data: { error: "exclusive HA lease arbiter unavailable" },
       });
     }
     throw new Error("unexpected " + p);
@@ -345,8 +389,50 @@ test("SE29-04: submitWarmForm classifies non-probe errors without falsely markin
   assert.equal(postCalls, 4);
   assert.match(h.toasts.at(-1).msg, /仲裁/);
 
-  // 4. Stale config (HTTP 409) in EN -> localized EN message, zero CJK.
+  // 3b. Generic gateway HTTP 503 (no arbiter signal) must NOT be misclassified as arbiter fault.
+  h.setApi(async (p, opts) => {
+    if (p === "/api/ha/warm" && opts?.method === "POST") {
+      postCalls += 1;
+      throw Object.assign(new Error("Service Unavailable"), {
+        status: 503,
+        data: {},
+      });
+    }
+    throw new Error("unexpected " + p);
+  });
+  await submitWarm();
+  assert.equal(postCalls, 5);
+  assert.doesNotMatch(h.toasts.at(-1).msg, /仲裁|arbiter/i, `plain 503 must not be misclassified as arbiter: ${h.toasts.at(-1).msg}`);
+  assert.match(h.toasts.at(-1).msg, /Service Unavailable/);
+
+  // 3c. Browser session expiry HTTP 401 must defer to login flow (no false peer token toast, no probe lock).
+  const toastsBefore401 = h.toasts.length;
+  h.setApi(async (p, opts) => {
+    if (p === "/api/ha/warm" && opts?.method === "POST") {
+      postCalls += 1;
+      throw Object.assign(new Error("unauthorized"), { status: 401 });
+    }
+    throw new Error("unexpected " + p);
+  });
+  await submitWarm();
+  assert.equal(postCalls, 6);
+  assert.equal(h.toasts.length, toastsBefore401, "browser 401 must not emit misleading peer token toast");
+
+  // 4. Stale config (HTTP 409) & generic 503 in EN -> localized EN message, zero CJK.
   h.i18n.setLang("en", { persist: false });
+  h.setApi(async (p, opts) => {
+    if (p === "/api/ha/warm" && opts?.method === "POST") {
+      postCalls += 1;
+      throw Object.assign(new Error("HTTP 503"), { status: 503, data: {} });
+    }
+    throw new Error("unexpected " + p);
+  });
+  await submitWarm();
+  assert.equal(postCalls, 7);
+  assert.equal(/[\u4e00-\u9fff]/.test(h.toasts.at(-1).msg), false, `EN plain 503 toast leaked CJK: ${h.toasts.at(-1).msg}`);
+  assert.doesNotMatch(h.toasts.at(-1).msg, /arbiter/i);
+  assert.match(h.toasts.at(-1).msg, /HTTP 503/);
+
   h.setApi(async (p, opts) => {
     if (p === "/api/ha/warm" && opts?.method === "POST") {
       postCalls += 1;
@@ -358,7 +444,7 @@ test("SE29-04: submitWarmForm classifies non-probe errors without falsely markin
     throw new Error("unexpected " + p);
   });
   await submitWarm();
-  assert.equal(postCalls, 5);
+  assert.equal(postCalls, 8);
   assert.equal(/[\u4e00-\u9fff]/.test(h.toasts.at(-1).msg), false, `EN toast leaked CJK: ${h.toasts.at(-1).msg}`);
   assert.match(h.toasts.at(-1).msg, /concurrently/i);
 
@@ -374,12 +460,12 @@ test("SE29-04: submitWarmForm classifies non-probe errors without falsely markin
     throw new Error("unexpected " + p);
   });
   await submitWarm();
-  assert.equal(postCalls, 6);
+  assert.equal(postCalls, 9);
   assert.equal(h.toasts.at(-1).msg, h.i18n.t("ha.warmProbeBlockSave"));
 
-  // Next click without changing URL or re-probing MUST be blocked client-side (postCalls stays 6).
+  // Next click without changing URL or re-probing MUST be blocked client-side (postCalls stays 9).
   await submitWarm();
-  assert.equal(postCalls, 6, "true 422 probe failure must still block repeat save until re-probed");
+  assert.equal(postCalls, 9, "true 422 probe failure must still block repeat save until re-probed");
 });
 
 test("SE29-03 & SE29-04 i18n keys provide complete zh/en parity with zero CJK in EN", () => {
