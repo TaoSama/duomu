@@ -498,7 +498,8 @@ test("v4 Desktop 1440: flat [+] [···], Entry A More menu, Entry B project & s
     assert.equal(await page.locator("#l-cwd-field").isVisible(), true);
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.getElementById("launch")?.open);
-    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.projAdd || ""), firstKey);
+    // Focus comes back a frame after the dialog closes.
+    await page.waitForFunction((key) => document.activeElement?.dataset?.projAdd === key, firstKey);
 
     // 3. Entry A: [···] popover header, 3 items in order + divider + danger, opens #scope-sheet & Esc returns focus to [data-proj-more].
     const firstMore = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first();
