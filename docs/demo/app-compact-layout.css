@@ -210,3 +210,11 @@
 @media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
   .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
 }
+
+/* Typing on an unfolded phone or touch tablet: both columns stay, the rows above
+   the messages give way, and the keyboard covers the foot of the sidebar. */
+@media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
+  .split-typing #v-duomu :is(.crew, .thread-rail, #duomu-hdr-slots, .ptx-bar),
+  .split-typing :is(#detail, #v-ext) > .d-head > .hdr-slots { display: none; }
+  .split-typing .app > .side { align-self: start; height: 100lvh; margin-bottom: calc(var(--vh) - 100lvh); }
+}
