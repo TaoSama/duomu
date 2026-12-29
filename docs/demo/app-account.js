@@ -4,6 +4,7 @@ duomuApp.register(function* (shared) {
     get claimAccount() { return claimAccount; },
     get trustAccount() { return trustAccount; },
     get openDrafts() { return openDrafts; },
+    get draftOwner() { return draftOwner; },
     get clearLocalData() { return clearLocalData; },
   };
 
@@ -67,6 +68,10 @@ duomuApp.register(function* (shared) {
     }
     loadedKept = { owner: id, any: true };
   }
+
+  // Whose unsent text this page may put in localStorage: its own account's, and
+  // nobody's once another one has signed in from any tab.
+  const draftOwner = () => (account && shared.store.get(KEPT_ACCOUNT, "") === account ? account : "");
 
   // Before anything that can fail or be cut short.
   function clearLocalText() {
@@ -164,6 +169,8 @@ duomuApp.register(function* (shared) {
   // cleared up. Left open, this page would store its account's data again.
   globalThis.addEventListener?.("storage", (e) => {
     if (e.key !== "duomu.account" || !account || shared.store.get("account", "") === account) return;
+    // For the same account's next sign-in; refused if it is another one's by now.
+    if (typeof shared.stageDrafts === "function") (0, shared.stageDrafts)();
     closePage();
     clearTabText();
     location.reload();

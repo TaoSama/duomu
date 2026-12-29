@@ -31,10 +31,9 @@ function makeServerState({ principal = "acct-default", sessionDelayMs = 0 } = {}
     sessionDelayMs,
     sessionStatus: 200,
     uploadMode: "ok", // "ok" | "hang"
-    sayMode: "ok", // "ok" | "hang" | "deliver-no-receipt"
-    uploadCalls: 0,
+    sayMode: "ok", // "ok" | "hang"
+    sessionCalls: 0,
     sayCalls: 0,
-    deliveredTexts: [],
   };
 }
 
@@ -63,33 +62,14 @@ async function mountDemo(context, server = makeServerState()) {
 ${sessionAnchor}`,
   );
 
-  const superAnchor = '    if (p === "/api/super") return json(sup());';
-  assert.ok(instrumented.includes(superAnchor), "demo.js should expose /api/super anchor");
-  instrumented = instrumented.replace(
-    superAnchor,
-    `    if (p === "/api/super") {
-      const extra = await (await realFetch("/__test/delivered")).json();
-      const base = sup();
-      if (Array.isArray(extra.texts) && extra.texts.length) {
-        const extraEntries = extra.texts.map((text, idx) => ({
-          id: "e-delivered-" + (idx + 1),
-          role: "user",
-          text,
-          at: new Date().toISOString(),
-        }));
-        base.entries = [...base.entries, ...extraEntries];
-      }
-      return json(base);
-    }`,
-  );
-
   const uploadAnchor = '    if (p === "/api/uploads" && method === "POST") {';
   assert.ok(instrumented.includes(uploadAnchor), "demo.js should expose /api/uploads anchor");
   instrumented = instrumented.replace(
     uploadAnchor,
     `    if (p === "/api/uploads" && method === "POST") {
       const ctl = await (await realFetch("/__test/upload", { method: "POST" })).json();
-      if (ctl.mode === "hang") return new Promise(() => {});`,
+      if (ctl.mode === "hang") return new Promise(() => {});
+      if (ctl.mode === "fail") return json({ error: "disk full" }, 507);`,
   );
 
   const sayAnchor = '    if (p === "/api/super/say") {';
@@ -105,7 +85,7 @@ ${sessionAnchor}`,
       })).json();
       window.__sentSays = window.__sentSays || [];
       window.__sentSays.push({ text, client_id: body.client_id || "", mode: ctl.mode });
-      if (ctl.mode === "hang" || ctl.mode === "deliver-no-receipt") return new Promise(() => {});
+      if (ctl.mode === "hang") return new Promise(() => {});
       return json({ ok: true, entry: duomuSay(text, body.re, body.client_id, !!body.answer), trigger: "t-demo-say", text });
     }
     if (false) {`,
@@ -114,21 +94,14 @@ ${sessionAnchor}`,
   await context.route(`${ORIGIN}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/__test/session") {
+      server.sessionCalls++;
       return route.fulfill({
         status: 200,
         contentType: MIME[".json"],
         body: JSON.stringify({ principal: server.principal, delayMs: server.sessionDelayMs, status: server.sessionStatus }),
       });
     }
-    if (url.pathname === "/__test/delivered") {
-      return route.fulfill({
-        status: 200,
-        contentType: MIME[".json"],
-        body: JSON.stringify({ texts: server.deliveredTexts }),
-      });
-    }
     if (url.pathname === "/__test/upload") {
-      server.uploadCalls++;
       return route.fulfill({
         status: 200,
         contentType: MIME[".json"],
@@ -137,10 +110,6 @@ ${sessionAnchor}`,
     }
     if (url.pathname === "/__test/say") {
       server.sayCalls++;
-      const payload = route.request().postDataJSON?.() || {};
-      if (server.sayMode === "deliver-no-receipt" || server.sayMode === "ok") {
-        server.deliveredTexts.push(payload.text || "");
-      }
       return route.fulfill({
         status: 200,
         contentType: MIME[".json"],
@@ -207,23 +176,29 @@ const LONG = Array.from({ length: 12 }, (_, i) => `card line ${i}`).join("\n");
 const staged = (page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("duomu.draft-staged.")).length);
 const submit = (page) => page.evaluate(() => document.querySelector("#super-composer").requestSubmit());
 
-async function openPage(context, hash = "#/collie", input = MAIN) {
+async function openPage(context, server, hash = "#/collie", input = MAIN) {
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
-  await page.goto(`${ORIGIN}/${hash}`, { waitUntil: "domcontentloaded" });
-  await ready(page, input);
+  await answered(server, () => page.goto(`${ORIGIN}/${hash}`, { waitUntil: "domcontentloaded" }));
+  await page.locator(input).waitFor({ state: "visible" });
   return page;
 }
-// The account is confirmed once the page has recorded it.
-async function ready(page, input = MAIN) {
+// Loads a page and waits until the hub has said, or failed to say, whose it is.
+async function answered(server, load) {
+  const calls = server.sessionCalls;
+  await load();
+  for (let i = 0; server.sessionCalls === calls && i < 200; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.ok(server.sessionCalls > calls, "the page should ask for the session");
+  await new Promise((resolve) => setTimeout(resolve, server.sessionDelayMs + 250));
+}
+async function reload(page, server, input = MAIN) {
+  await answered(server, () => page.reload({ waitUntil: "domcontentloaded" }));
   await page.locator(input).waitFor({ state: "visible" });
-  await page.waitForFunction(() => localStorage.getItem("duomu.draft-account"));
-  await page.waitForTimeout(150);
 }
-async function reload(page, input = MAIN) {
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await ready(page, input);
-}
+const hide = (page) => page.evaluate(() => {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+  document.dispatchEvent(new Event("visibilitychange"));
+});
 // The snapshot is what lets a page open without an answer about the account.
 const saveSnapshot = (page) => page.waitForFunction(() => localStorage.getItem("duomu.snap"));
 const shows = (page, text, input = MAIN) => page.waitForFunction(([input, text]) => document.querySelector(input).value === text, [input, text])
@@ -231,13 +206,13 @@ const shows = (page, text, input = MAIN) => page.waitForFunction(([input, text])
 
 for (const [name, hash, input] of [["main chat", "#/collie", MAIN], ["session", `#/p/${encodeURIComponent("w3:p1")}`, "#input"]]) {
   test(`${name}: text typed just before a reload or a close is kept once`, async (t) => {
-    const { context } = await openContext(t);
-    let page = await openPage(context, hash, input), text = "draft";
+    const { context, server } = await openContext(t);
+    let page = await openPage(context, server, hash, input), text = "draft";
     for (const ms of [0, 100, 250, 260]) {
       text += ` ${ms}`;
       await page.locator(input).fill(text);
       await page.waitForTimeout(ms);
-      await reload(page, input);
+      await reload(page, server, input);
       await shows(page, text, input);
     }
     await page.locator(input).fill("closed at once");
@@ -245,72 +220,102 @@ for (const [name, hash, input] of [["main chat", "#/collie", MAIN], ["session", 
     await page.close({ runBeforeUnload: true });
     page = next;
     page.setDefaultTimeout(10000);
-    await page.goto(`${ORIGIN}/${hash}`, { waitUntil: "domcontentloaded" });
-    await ready(page, input);
+    await answered(server, () => page.goto(`${ORIGIN}/${hash}`, { waitUntil: "domcontentloaded" }));
+    await page.locator(input).waitFor({ state: "visible" });
     await shows(page, "closed at once", input);
     assert.equal(await staged(page), 0);
   });
 }
 
 test("text of a hidden page that another tab took over is not added twice", async (t) => {
-  const { context } = await openContext(t);
-  const hidden = await openPage(context);
+  const { context, server } = await openContext(t);
+  const hidden = await openPage(context, server);
   await hidden.evaluate(() => {
     const later = window.setTimeout;
     window.setTimeout = (run, ms, ...args) => later(run, ms === 250 ? 2500 : ms, ...args);
   });
   await hidden.locator(MAIN).fill("first");
-  await hidden.evaluate(() => {
-    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
-  const other = await openPage(context);
+  await hide(hidden);
+  const other = await openPage(context, server);
   await shows(other, "first");
   await other.locator(MAIN).fill("first and more");
   await other.waitForTimeout(2800);
-  await reload(other);
+  await reload(other, server);
   await shows(other, "first and more");
 });
 
-test("what is typed before the hub confirms the account comes back with that account only", async (t) => {
+test("what is typed before the hub confirms the account comes back with the same account", async (t) => {
   const { context, server } = await openContext(t, { server: makeServerState({ principal: "alice" }) });
-  const page = await openPage(context);
+  const page = await openPage(context, server);
   await saveSnapshot(page);
   server.sessionStatus = 503;
-  await reload(page);
+  await reload(page, server);
   await page.locator(MAIN).fill("typed during the outage");
   server.sessionStatus = 200;
-  server.principal = "bob";
-  await reload(page);
-  await shows(page, "");
-  assert.equal(await staged(page), 1);
-  server.principal = "alice";
-  await reload(page);
+  await reload(page, server);
   await shows(page, "typed during the outage");
   assert.equal(await staged(page), 0);
 });
 
+test("what another account typed before the hub confirmed it never reaches the last one", async (t) => {
+  const { context, server } = await openContext(t, { server: makeServerState({ principal: "alice" }) });
+  const page = await openPage(context, server);
+  await saveSnapshot(page);
+  server.principal = "bob";
+  server.sessionDelayMs = 1500;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator(MAIN).waitFor({ state: "visible" });
+  await page.locator(MAIN).fill("bob only");
+  server.sessionDelayMs = 0;
+  await reload(page, server);
+  await shows(page, "");
+  assert.equal(await staged(page), 0);
+  server.principal = "alice";
+  await reload(page, server);
+  await shows(page, "");
+});
+
+test("a page still waiting for its account does not hand its text to one who signed in from another tab", async (t) => {
+  const { context, server } = await openContext(t, { server: makeServerState({ principal: "alice" }) });
+  const page = await openPage(context, server);
+  await saveSnapshot(page);
+  server.sessionStatus = 503;
+  // As a tab the browser has frozen: it hears nothing from the other one.
+  await page.addInitScript(() => addEventListener("storage", (e) => e.stopImmediatePropagation(), true));
+  await reload(page, server);
+  await page.route("**/__test/session", (route) => route.abort());
+  server.sessionStatus = 200;
+  server.principal = "bob";
+  const other = await openPage(context, server);
+  await other.waitForTimeout(500); // clears up after alice and loads again
+  await page.locator(MAIN).fill("alice only");
+  await page.close({ runBeforeUnload: true });
+  await reload(other, server);
+  await shows(other, "");
+  assert.equal(await other.evaluate(() => Object.values(localStorage).some((v) => v.includes("alice only"))), false);
+});
+
 test("one failed session answer at the start does not leave the page unprotected", async (t) => {
   const { context, server } = await openContext(t);
-  const page = await openPage(context);
+  const page = await openPage(context, server);
   await saveSnapshot(page);
   await page.locator(MAIN).fill("before");
   server.sessionStatus = 503;
-  await reload(page);
+  await reload(page, server);
   await shows(page, "");
   server.sessionStatus = 200;
   await shows(page, "before"); // same page, no reload
   await page.locator(MAIN).fill("before and after");
-  await reload(page);
+  await reload(page, server);
   await shows(page, "before and after");
 });
 
 test("another account neither sees nor keeps what the last one typed on leaving", async (t) => {
   const { context, server } = await openContext(t, { server: makeServerState({ principal: "alice" }) });
-  const page = await openPage(context);
+  const page = await openPage(context, server);
   await page.locator(MAIN).fill("alice only");
   server.principal = "bob";
-  await reload(page);
+  await reload(page, server);
   await shows(page, "");
   assert.equal(await page.evaluate(() => Object.values(localStorage).some((v) => v.includes("alice only"))), false);
 });
@@ -319,7 +324,7 @@ test("a message with a card or a file survives a reload until it is out, and so 
   for (const [mode, card] of [["uploadMode", true], ["uploadMode", false], ["sayMode", true], ["sayMode", false]]) {
     const { context, server } = await openContext(t);
     server[mode] = "hang";
-    const page = await openPage(context);
+    const page = await openPage(context, server);
     if (card) await dispatchPasteText(page, MAIN, LONG);
     await attachFile(page, MAIN, "a.txt");
     await page.locator(MAIN).fill("first");
@@ -328,7 +333,7 @@ test("a message with a card or a file survives a reload until it is out, and so 
     await page.waitForTimeout(200);
     await page.locator(MAIN).fill("second");
     await page.waitForTimeout(card ? 0 : 500);
-    await reload(page);
+    await reload(page, server);
     await shows(page, "first\n\nsecond");
     assert.equal(await page.locator(CARDS).count(), card ? 1 : 0, mode);
     assert.equal(await page.locator(FILES).count(), 1, mode);
@@ -337,7 +342,7 @@ test("a message with a card or a file survives a reload until it is out, and so 
 
 test("a delivered message does not come back as a draft, and what was typed meanwhile stays", async (t) => {
   const { context, server } = await openContext(t);
-  const page = await openPage(context);
+  const page = await openPage(context, server);
   await dispatchPasteText(page, MAIN, LONG);
   await attachFile(page, MAIN, "a.txt");
   await page.locator(MAIN).fill("sent");
@@ -346,7 +351,7 @@ test("a delivered message does not come back as a draft, and what was typed mean
   await page.locator(MAIN).fill("next");
   await page.waitForTimeout(600);
   assert.equal(server.sayCalls, 1);
-  await reload(page);
+  await reload(page, server);
   await shows(page, "next");
   assert.equal(await page.locator(CARDS).count() + await page.locator(FILES).count(), 0);
 });
@@ -354,7 +359,7 @@ test("a delivered message does not come back as a draft, and what was typed mean
 test("a second message sent meanwhile does not drop the draft of one still uploading", async (t) => {
   const { context, server } = await openContext(t);
   server.uploadMode = "hang";
-  const page = await openPage(context);
+  const page = await openPage(context, server);
   await attachFile(page, MAIN, "a.txt");
   await page.locator(MAIN).fill("first");
   await page.waitForTimeout(500);
@@ -362,41 +367,133 @@ test("a second message sent meanwhile does not drop the draft of one still uploa
   await page.locator(MAIN).fill("second");
   await submit(page);
   await page.waitForTimeout(500);
-  await reload(page);
+  await reload(page, server);
   await shows(page, "first");
   assert.equal(await page.locator(FILES).count(), 1);
 });
 
 test("an edit undone after the page was hidden does not come back", async (t) => {
-  const { context } = await openContext(t);
-  const page = await openPage(context);
+  const { context, server } = await openContext(t);
+  const page = await openPage(context, server);
   await page.locator(MAIN).fill("kept");
   await page.waitForTimeout(500);
   await page.locator(MAIN).fill("kept, then not");
-  await page.evaluate(() => {
-    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
+  await hide(page);
   assert.equal(await staged(page), 1);
   await page.locator(MAIN).fill("kept");
   await page.waitForTimeout(500);
   assert.equal(await staged(page), 0);
-  await reload(page);
+  await reload(page, server);
   await shows(page, "kept");
 });
 
-test("signing in again on the same page after another tab signed out restores staged text", async (t) => {
+test("text not saved yet when another tab signs out is there after the same account signs in", async (t) => {
   const { context, server } = await openContext(t, { server: makeServerState({ principal: "alice" }) });
-  const page = await openPage(context);
-  server.principal = "bob";
-  await page.evaluate(() => {
-    localStorage.setItem("duomu.draft-staged.gone.x", JSON.stringify({ key: JSON.stringify(["super-composer", "", "macbook"]), account: "bob", sure: true, at: Date.now(), text: "staged", pastes: [], from: "", seen: [""] }));
-    new BroadcastChannel("duomu-drafts").postMessage({ key: null });
-  });
+  const page = await openPage(context, server);
+  await page.locator(MAIN).fill("almost saved");
+  await page.evaluate(() => new BroadcastChannel("duomu-drafts").postMessage({ key: null }));
   await page.locator("#login").waitFor({ state: "visible" });
   await page.locator("#login-token").fill("demo-token");
-  await page.evaluate(() => document.querySelector("#login-form").requestSubmit());
-  await page.waitForFunction(() => localStorage.getItem("duomu.draft-account") === JSON.stringify("bob"));
+  await answered(server, () => page.evaluate(() => document.querySelector("#login-form").requestSubmit()));
   await page.locator(MAIN).waitFor({ state: "visible" });
-  await shows(page, "staged");
+  await shows(page, "almost saved");
+});
+
+for (const next of ["alice", "bob"]) {
+  test(`text typed in one tab just before another signs out ${next === "alice" ? "is there for the same account" : "is gone for another account"}`, async (t) => {
+    const { context, server } = await openContext(t, { server: makeServerState({ principal: "alice" }) });
+    const page = await openPage(context, server);
+    const other = await openPage(context, server);
+    await page.locator(MAIN).fill("almost saved");
+    // Signing out loads both tabs again.
+    await Promise.all([page.waitForEvent("load"), other.waitForEvent("load"), other.evaluate(() => document.querySelector("#logout").click())]);
+    server.principal = next;
+    await reload(page, server);
+    await reload(page, server); // another account's first page clears up and loads again
+    await shows(page, next === "alice" ? "almost saved" : "");
+    if (next === "bob") assert.equal(await page.evaluate(() => Object.values(localStorage).some((v) => v.includes("almost saved"))), false);
+  });
+}
+
+test("a caption typed and sent at once stays with its file while that uploads", async (t) => {
+  const { context, server } = await openContext(t);
+  server.uploadMode = "hang";
+  const page = await openPage(context, server);
+  await attachFile(page, MAIN, "a.txt");
+  await page.waitForTimeout(400);
+  await page.locator(MAIN).fill("caption");
+  await submit(page);
+  await reload(page, server);
+  await shows(page, "caption");
+  assert.equal(await page.locator(FILES).count(), 1);
+});
+
+test("files added and messages sent while one uploads do not replace it", async (t) => {
+  for (const send of [false, true]) {
+    const { context, server } = await openContext(t);
+    server.uploadMode = "hang";
+    const page = await openPage(context, server);
+    await attachFile(page, MAIN, "a.txt");
+    await page.locator(MAIN).fill("first");
+    await page.waitForTimeout(400);
+    await submit(page);
+    await attachFile(page, MAIN, "b.txt");
+    await page.locator(MAIN).fill("second");
+    if (send) await submit(page);
+    await page.waitForTimeout(500);
+    await reload(page, server);
+    await shows(page, "first\n\nsecond");
+    assert.deepEqual(await page.locator(`${FILES} .fn`).allTextContents(), ["a.txt", "b.txt"]);
+  }
+});
+
+test("half-typed input method text is not stored, the confirmed text is", async (t) => {
+  const { context, server } = await openContext(t);
+  const page = await openPage(context, server);
+  const stores = (text) => page.evaluate(async (text) => {
+    const drafts = await new Promise((resolve) => {
+      indexedDB.databases().then(async (list) => {
+        const all = [];
+        for (const { name } of list) {
+          const db = await new Promise((done) => { const r = indexedDB.open(name); r.onsuccess = () => done(r.result); });
+          for (const store of db.objectStoreNames) all.push(await new Promise((done) => { const r = db.transaction(store).objectStore(store).getAll(); r.onsuccess = () => done(r.result); }));
+          db.close();
+        }
+        resolve(all);
+      });
+    });
+    return JSON.stringify([drafts, { ...localStorage }]).includes(text);
+  }, text);
+  await page.locator(MAIN).fill("before ");
+  await page.locator(MAIN).press("End");
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+  await page.waitForTimeout(500);
+  await hide(page);
+  assert.equal(await stores("nihao"), false);
+  assert.equal(await stores("before "), true);
+  await cdp.send("Input.insertText", { text: "你好" });
+  await reload(page, server);
+  await shows(page, "before 你好");
+});
+
+test("a failed upload gives its message back only after the word being composed", async (t) => {
+  const { context, server } = await openContext(t);
+  server.uploadMode = "hang";
+  const page = await openPage(context, server);
+  await page.route("**/__test/upload", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ mode: "fail" }) });
+  });
+  await attachFile(page, MAIN, "a.txt");
+  await page.locator(MAIN).fill("sent");
+  await submit(page);
+  await page.locator(MAIN).focus();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+  await page.waitForTimeout(2500);
+  assert.equal(await page.locator(MAIN).inputValue(), "nihao");
+  await cdp.send("Input.insertText", { text: "你好" });
+  await shows(page, "sent\n你好");
+  assert.equal(await page.locator(FILES).count(), 1);
 });

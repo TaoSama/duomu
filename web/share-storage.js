@@ -310,13 +310,13 @@
       });
     });
   }
-  // "owner" is the account all this belongs to, NOBODY once it was cleared, and
+  // "owner" is the account all this belongs to, and
   // UNKNOWN when the hub did not say. It changes only together with the clearing:
   // one that was cut short leaves the old owner, whom nobody else matches.
   // It is missing only in a database no build with owners has opened yet.
   // SHARES_CLEARED: signing out keeps the drafts for their owner, but not the
   // shares. One received since waits for whoever signs in next.
-  const NOBODY = "", UNKNOWN = null, SHARES_CLEARED = "sharesCleared";
+  const UNKNOWN = null, SHARES_CLEARED = "sharesCleared";
   function clearFor(store, names, owner, epoch) {
     const session = store("composeSession");
     for (const name of names) store(name).clear();
@@ -325,9 +325,6 @@
     session.delete(SHARES_CLEARED);
   }
   const ALL_STORES = ["shares", ...DRAFT_STORES, "composeSession"];
-  const clear = () => transaction(ALL_STORES, "readwrite", (store) => {
-    onResult(store("composeSession").get("epoch"), (value) => clearFor(store, ["shares", ...DRAFT_STORES], NOBODY, (value || 0) + 1));
-  });
   const signOut = () => transaction(["shares", "composeSession"], "readwrite", (store) => {
     store("shares").clear();
     store("composeSession").put(true, SHARES_CLEARED);
@@ -348,14 +345,14 @@
           finish(epoch);
           return;
         }
-        clearFor(store, owner === NOBODY || sharesCleared ? DRAFT_STORES : ["shares", ...DRAFT_STORES], account || UNKNOWN, epoch + 1);
+        clearFor(store, sharesCleared ? DRAFT_STORES : ["shares", ...DRAFT_STORES], account || UNKNOWN, epoch + 1);
         finish(epoch + 1);
       }));
     });
   });
 
   globalThis.duomuShareStorage = {
-    MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear, signOut, claim,
+    MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, signOut, claim,
     draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftFilesDiffer, draftQuotesDiffer, draftPastesDiffer, draftIndex, draftMeta, getDraftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
   };
 })();

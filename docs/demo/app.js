@@ -517,7 +517,7 @@ duomuApp.register(function* (shared) {
     const confirmAccount = (session) => {
       shared.sessionPrincipal = session?.principal || "";
       if (typeof shared.claimStagedDrafts === "function") {
-        (0, shared.claimStagedDrafts)(shared.sessionPrincipal).catch((err) => console.warn("restoring staged drafts:", err));
+        (0, shared.claimStagedDrafts)().catch((err) => console.warn("restoring staged drafts:", err));
       }
       globalThis.duomuXfer?.sweepDownloadCache?.({ principal: shared.sessionPrincipal });
     };
@@ -703,11 +703,12 @@ duomuApp.register(function* (shared) {
     shared.extTimer = setInterval(() => {
       (0, shared.loadExternal)();
       // The page opened from its snapshot without an answer: ask again who this is.
-      if (!accountKnown && !askingAccount && stillCurrent()) {
+      if (!accountKnown && !askingAccount && !document.hidden && stillCurrent()) {
         askingAccount = true;
         (0, shared.api)("/api/session", { signal: AbortSignal.timeout?.(BOOT_SESSION_TIMEOUT_MS) }).then((session) => {
           if (!stillCurrent()) return;
           accountKnown = true;
+          if (typeof shared.claimAccount === "function" && !shared.claimAccount(session, false)) return;
           confirmAccount(session);
         }).catch((err) => console.warn("asking for the account again:", err)).finally(() => { askingAccount = false; });
       }
