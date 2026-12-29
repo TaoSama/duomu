@@ -92,14 +92,16 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  # Build the release while the checks run on main. Publish desktop release signs
-  # and publishes it only after its gate, and builds its own copy when there is
-  # none, so a failure here only costs time. A release push builds again only if
-  # another release took the version meanwhile.
+  # Build the release while the checks run. Publish desktop release signs and
+  # publishes it only after its gate, and builds its own copy when there is none,
+  # so a failure here only costs time. A ship/ branch holds the commit main will
+  # be fast-forwarded to, so main and release find its build and make their own
+  # only if another release took the version meanwhile.
   candidate:
     if: >-
       github.event_name == 'push' && vars.DUOMU_CI_RELEASE_ENABLED == 'true' &&
-      (github.ref_name == github.event.repository.default_branch || github.ref_name == 'release')
+      (github.ref_name == github.event.repository.default_branch || github.ref_name == 'release' ||
+      startsWith(github.ref_name, 'ship/'))
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 8

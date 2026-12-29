@@ -2,9 +2,10 @@
 """Find the unsigned release candidate a green Go run built for one commit.
 
 Prints the workflow run ID and the artifact ID, or nothing. Publishing signs
-what it downloads, so only a finished, green push run of the Go workflow on main
-or release counts, and a run holding two candidates of the same name is refused
-because nothing tells which one its checks belong to.
+what it downloads, so only a finished, green push run of the Go workflow for the
+same commit counts, on main, release or a ship/ branch. A run holding two
+candidates of the same name is refused because nothing tells which one its
+checks belong to.
 """
 
 import argparse
@@ -16,6 +17,9 @@ from collections import defaultdict
 import ci_reuse
 
 BRANCHES = ("main", "release")
+# Integration branches whose commit is about to become main. go.yml builds a
+# candidate for the same branches.
+SHIP_PREFIX = "ship/"
 PAGE_SIZE = 100
 
 
@@ -26,7 +30,7 @@ def artifact_name(version, revision):
 def trusted_run(run, revision, repo):
     return (
         ci_reuse.green_push_run(run, "go", repo)
-        and run["head_branch"] in BRANCHES
+        and (run["head_branch"] in BRANCHES or run["head_branch"].startswith(SHIP_PREFIX))
         and run["head_sha"] == revision
     )
 

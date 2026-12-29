@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -40,8 +41,8 @@ class CandidateTests(unittest.TestCase):
         with mock.patch.object(ci_reuse, "gh", side_effect=gh), contextlib.redirect_stderr(io.StringIO()):
             return find_candidate.find(self.REPO, self.VERSION, self.REVISION, own_run)
 
-    def test_a_green_push_run_on_main_or_release_is_named_exactly(self):
-        for branch in ("main", "release"):
+    def test_a_green_push_run_on_a_releasing_branch_is_named_exactly(self):
+        for branch in ("main", "release", "ship/example"):
             with self.subTest(branch):
                 self.assertEqual(self.find([self.artifact(70, 7)], {7: self.run_record(head_branch=branch)}), (7, 70))
 
@@ -49,6 +50,11 @@ class CandidateTests(unittest.TestCase):
         for changes in (
             {"head_repository": {"full_name": "someone/fork"}},
             {"head_branch": "feature"},
+            {"head_branch": "integration/example"},
+            {"head_branch": "fix/ship/example"},
+            {"head_branch": "ship/example", "head_sha": "d" * 40},
+            {"head_branch": "ship/example", "conclusion": "failure"},
+            {"head_branch": "ship/example", "head_repository": {"full_name": "someone/fork"}},
             {"head_sha": "d" * 40},
             {"path": ".github/workflows/release.yml"},
             {"event": "workflow_dispatch"},
@@ -85,6 +91,15 @@ class CandidateTests(unittest.TestCase):
                 ["--repo", self.REPO, "--version", self.VERSION, "--revision", self.REVISION]), 0)
         self.assertEqual(output.getvalue(), "")
         self.assertIn("building it again", errors.getvalue())
+
+    def test_candidates_are_built_only_where_they_are_accepted(self):
+        workflow = (check.ROOT / ".github/workflows/go.yml").read_text(encoding="utf-8")
+        job = workflow[workflow.index("\n  candidate:\n"):workflow.index("\n  build:\n")]
+        condition = re.search(r"if: >-\n(.*?)\n    \w", job, re.S).group(1)
+        self.assertIn("github.event_name == 'push' &&", condition)
+        self.assertEqual(re.findall(r"startsWith\(github\.ref_name, '([^']+)'\)", condition), [find_candidate.SHIP_PREFIX])
+        self.assertEqual(re.findall(r"github\.ref_name == (\S+?)[ )\n]", condition + "\n"),
+                         ["github.event.repository.default_branch", "'release'"])
 
     def test_macos_jobs_install_go_before_accepting_the_candidate(self):
         for name, start, end in (("publish-release.yml", "  publish:", "  backfill:"), ("release.yml", "  sign:", "  rebuild:")):
