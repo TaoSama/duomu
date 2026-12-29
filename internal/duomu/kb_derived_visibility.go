@@ -23,19 +23,19 @@ func kbDerivedVisibleSQL(idExpr string) string {
   WHERE l.from_id=profile.object_id
   AND ((l.relation='derived_from' AND (o.object_id IS NULL OR o.kind IN ('chat','doc')))
      OR (profile.kind='person' AND l.relation='member' AND (o.object_id IS NULL OR o.kind='project')))
-  AND (l.state<>'active' OR NOT ` + kbLinkedArchiveVisible("l.to_id", "l.from_id") + `)))
+  AND (l.state<>'active' OR NOT ` + kbLinkedArchiveVisible + `)))
  AND (profile.kind<>'person' OR profile.object_id NOT IN (
   SELECT l.to_id FROM kb_links l LEFT JOIN kb_objects o ON o.object_id=l.from_id
   WHERE ((l.relation='participates' AND (o.object_id IS NULL OR o.kind='chat'))
      OR (l.relation='member' AND (o.object_id IS NULL OR o.kind='project')))
-  AND (l.state<>'active' OR NOT ` + kbLinkedArchiveVisible("l.from_id", "l.to_id") + `)))
+  AND (l.state<>'active' OR NOT ` + kbLinkedArchiveVisible + `)))
  AND (profile.kind<>'project' OR NOT EXISTS (
   SELECT 1 FROM kb_project_log l WHERE l.project_id=profile.object_id AND NOT (` + kbVisibleProjectLog + `)))
  )))`
 }
 
 func kbDerivedVisible(q kbQuerier, id string) (bool, error) {
-	rows, err := q.Query("SELECT "+kbDerivedVisibleSQL("?"), id)
+	rows, err := kbQuery(q, "SELECT "+kbDerivedVisibleSQL("?"), id)
 	if err != nil {
 		return false, err
 	}
@@ -290,8 +290,8 @@ func (e *kbEngine) purgeForgottenProfile(id string) error {
 // owner is a qualified column from the calling SQL, never user input.
 func kbTopicMetadataVisibleSQL(owner string) string {
 	return `NOT EXISTS (SELECT 1 FROM (
-   SELECT p.topic_id tid,` + kbPointCitation.Src + ` src,1 active,` + kbPointCitation.Since + ` since,` + kbPointCitation.Until + ` until
+   SELECT p.topic_id tid,` + kbPointCitation.Src + ` src,1 active,` + kbPointCitation.Since + ` since,` + kbPointCitation.Until + ` until,NULL hash
     FROM kb_topic_points p, json_each(p.sources_json) r WHERE p.topic_id=` + owner + `
    UNION ALL ` + kbTopicRefsSQL(owner, "") + `
- ) refs WHERE NOT ` + kbTopicCitation.visible(kbReadableEvidence) + `)`
+ ) refs LEFT JOIN kb_objects o ON o.object_id=refs.src WHERE NOT ` + kbTopicCitation.visible(kbLevelEvidence) + `)`
 }

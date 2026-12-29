@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -448,7 +449,7 @@ func TestKBRegenerationKeepsLineage(t *testing.T) {
 			tx, err := m.db.Begin()
 			m.check(err)
 			defer tx.Rollback()
-			m.check(m.kb.ingest.rebuildKBAggregateTx(tx, raw))
+			m.check(m.kb.ingest.rebuildKBAggregateTx(tx, raw, kbInvalidateGenerationTx))
 			m.check(tx.Commit())
 			m.trash(false)
 			m.sweep("reset source")
@@ -664,6 +665,12 @@ func TestKBReaderLinkEndsWithItsSource(t *testing.T) {
 		t.Helper()
 		if got := m.s.validKBReaderLink(t.Context(), req, ref); got != want {
 			t.Errorf("proof valid=%v want %v", got, want)
+		}
+		// There is no other way to the document for such a link.
+		_, err := m.s.resolveLarkArtifactSource(t.Context(), req)
+		var denied *larkArtifactReadError
+		if errors.As(err, &denied); (err == nil) != want || !want && (denied == nil || denied.status != http.StatusNotFound) {
+			t.Errorf("open with proof valid=%v: %v", want, err)
 		}
 	}
 	valid(true)

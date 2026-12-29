@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -397,11 +396,9 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 		if err != nil {
 			return "", "", 0, batch, err
 		}
-		var prevSummary string
-		if b, readErr := in.engine.store.readText(summaryPathFor(obj)); readErr == nil {
-			prevSummary = strings.TrimSpace(string(b))
-		} else if !errors.Is(readErr, os.ErrNotExist) {
-			return "", "", 0, batch, readErr
+		prevSummary, err := in.engine.usableSummary(in.engine.db, obj)
+		if err != nil {
+			return "", "", 0, batch, err
 		}
 		knownProjects, err := kbKnownProjects(in.engine.db, in.engine.store)
 		if err != nil {
@@ -421,7 +418,7 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 			Kind:     in.promptKindFor(obj),
 			Projects: knownProjects,
 			Tags:     tags,
-			Summary:  prevSummary,
+			Summary:  strings.TrimSpace(prevSummary),
 			Pinned:   pinned,
 			News:     batch.news,
 		})
@@ -501,6 +498,12 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 	}
 	defer tx.Rollback()
 	now := in.engine.clock().Unix()
+	// Fields the model leaves out keep their value, so it must be a usable one:
+	// the update below declares all of them current again.
+	meta, err := kbReadMeta(tx, obj)
+	if err != nil {
+		return err
+	}
 	res, err := tx.Exec(`UPDATE kb_objects AS o SET output_hash=?, revision=revision+1, updated_at=?
 		WHERE object_id=? AND input_hash=? AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible,
 		kbHash(string(raw)), now, obj.ID, j.InputHash)
@@ -511,10 +514,6 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 		return err
 	} else if n == 0 {
 		return fmt.Errorf("object changed before lane commit: %w", errKBCommitConflict)
-	}
-	meta, err := loadKBEntityMeta(tx, obj.ID)
-	if err != nil {
-		return err
 	}
 	if !meta.isLocked("one_line") && strings.TrimSpace(result.OneLine) != "" {
 		meta.OneLine = kbOneLine(result.OneLine)

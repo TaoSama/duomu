@@ -66,7 +66,10 @@ func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body s
 		if err := json.Unmarshal([]byte(compressed), &candidates); err != nil {
 			return nil, err
 		}
-		meta, _ := loadKBEntityMeta(in.engine.db, obj.ID)
+		meta, err := kbReadMeta(in.engine.db, obj)
+		if err != nil {
+			return nil, err
+		}
 		casual := kbIsCasualChat(meta.Importance, meta.Tags)
 		for _, hit := range candidates {
 			name := kbShownProjectName(hit.Name)
@@ -327,10 +330,10 @@ func kbGenerationProjects(q kbQuerier) (*kbProjectIndex, error) {
 		byAlias: make(map[string]kbGenerationProject),
 		merged:  make(map[string]string),
 	}
-	rows, err := q.Query(`SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]')
+	rows, err := kbQuery(q, `SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]')
 		FROM kb_objects o
 		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='project' AND ` + kbLiveLinkTarget + ` AND ` + kbDerivedVisibleSQL("o.object_id") + `
+		WHERE o.kind='project' AND `+kbLiveLinkTarget+` AND `+kbDerivedVisibleSQL("o.object_id")+`
 		ORDER BY o.object_id LIKE 'auto-project-%', o.updated_at DESC, o.object_id`)
 	if err != nil {
 		return nil, err

@@ -7,7 +7,9 @@ import "database/sql"
 // extracted from a conversation inherits its source's access restrictions.
 var kbDocumentOriginVisible = `(o.kind<>'doc' OR NOT EXISTS (
  SELECT 1 FROM kb_items i WHERE i.object_id=o.object_id AND i.source_chat_id<>''
- AND NOT ` + kbDocumentCitation.visible(kbLiveLinkTarget) + `))`
+ AND NOT (EXISTS (SELECT 1 FROM kb_objects origin WHERE origin.object_id=i.source_chat_id
+  AND origin.status IN ('active','fading') AND origin.sensitive=0 AND (origin.expire_at=0 OR origin.expire_at>unixepoch()))
+  AND ` + kbNotRemoved("o.object_id", "i.source_chat_id") + kbDocumentCitation.unmixed(kbLevelLive) + `)))`
 
 // kbDocumentCitation is the item i of document o, dated by its link to the chat.
 var kbDocumentCitation = kbCitation{"o.object_id", "i.source_chat_id", kbDocumentLinkedAt, kbDocumentLinkedAt}
@@ -29,10 +31,15 @@ func (store *kbObjectStore) getVisible(id string) (*kbObject, error) {
 }
 
 func kbVisibleObject(q kbDBQuerier, id string) (*kbObject, error) {
-	o, err := scanKBObject(q.QueryRow(`SELECT `+kbObjectColumnsO+` FROM kb_objects o WHERE o.object_id=? AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible, id))
+	rows, err := kbQuery(q, `SELECT `+kbObjectColumnsO+` FROM kb_objects o WHERE o.object_id=? AND `+kbReadableArchive, id)
+	found, err := kbCollectRows(rows, err, func(r *sql.Rows) (*kbObject, error) { return scanKBObject(r) })
 	if err != nil {
 		return nil, err
 	}
+	if len(found) == 0 {
+		return nil, sql.ErrNoRows
+	}
+	o := found[0]
 	if o.Kind == kbKindTopic {
 		ok, err := kbTopicTitleAllowed(q, id)
 		if err != nil {
@@ -43,30 +50,4 @@ func kbVisibleObject(q kbDBQuerier, id string) (*kbObject, error) {
 		}
 	}
 	return o, nil
-}
-
-func kbReadMeta(q kbDBQuerier, obj *kbObject) (kbEntityMeta, error) {
-	m, err := loadKBEntityMeta(q, obj.ID)
-	if err != nil {
-		return m, err
-	}
-	if obj.Kind == kbKindTopic && (m.OneLine != "" || m.Goal != "" || m.MyRole != "" || len(m.Aliases)+len(m.Tags)+len(m.Keywords) > 0) {
-		var trusted bool
-		if err := q.QueryRow("SELECT "+kbTopicMetadataVisibleSQL("m.object_id")+" FROM kb_entity_meta m WHERE m.object_id=?", obj.ID).Scan(&trusted); err != nil {
-			return kbEntityMeta{}, err
-		}
-		if !trusted {
-			kbSanitizeDerivedMeta(&m)
-		}
-	}
-	if obj.Kind != kbKindTopic {
-		ok, err := kbDerivedVisible(q, obj.ID)
-		if err != nil {
-			return kbEntityMeta{}, err
-		}
-		if !ok {
-			kbSanitizeDerivedMeta(&m)
-		}
-	}
-	return m, nil
 }

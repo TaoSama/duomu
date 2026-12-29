@@ -16,7 +16,32 @@ import (
 const kbTopicPointLimit = 6
 const kbSummaryInvalidated = "stale"
 
+// kbInvalidateGenerationTx retires everything generated from an archive that
+// has lost some of its lines, by a split or by forgetting a source. The old
+// summary file stays, but usableSummary no longer hands it out.
 func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
+	if !kbRawKinds[obj.Kind] {
+		return nil
+	}
+	if err := kbRestartGenerationTx(tx, obj); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE kb_objects SET output_hash=? WHERE object_id=?`, kbSummaryInvalidated, obj.ID); err != nil {
+		return err
+	}
+	if _, err := kbSanitizeStoredMetaTx(tx, obj.ID, time.Now().Unix()); err != nil {
+		return err
+	}
+	// A shared link got its labels from tagging, which has to run again.
+	_, err := tx.Exec(`UPDATE kb_items SET tagged_at=0,tag_attempts=0,next_tag_at=0 WHERE object_id=? AND tagged_at>0`, obj.ID)
+	return err
+}
+
+// kbRestartGenerationTx has an archive generated again from its first line. Its
+// present summary remains true if lines were only added, by a merge, so it
+// serves until then and as the basis of the next one. One that was already
+// retired stays so.
+func kbRestartGenerationTx(tx *sql.Tx, obj *kbObject) error {
 	if !kbRawKinds[obj.Kind] {
 		return nil
 	}
@@ -28,7 +53,8 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 	}
 	// Text generated from this archive outlives the reset, so the record of where
 	// it came from has to as well: a person's cached profile and the title of a
-	// topic without points are only hidden along with a source they still link to.
+	// topic without points are only hidden along with a source they still link to,
+	// and a document's link to its chat dates it.
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
 		SELECT DISTINCT p.topic_id,p.source_id,?,?,?,'',p.created_at FROM kb_topic_pending p WHERE p.source_id=?
 			AND NOT EXISTS (SELECT 1 FROM kb_topic_points WHERE topic_id=p.topic_id)`,
@@ -42,10 +68,11 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 		kbSummaryInvalidated, obj.ID, kbDerivedLinkRelation, kbWriterPipeline, obj.ID); err != nil {
 		return err
 	}
-	const keepsLineage = `EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=kb_links.from_id AND (o.kind='person'
+	const keepsLineage = `EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=kb_links.from_id AND (o.kind IN ('person','doc')
 		OR (o.kind='topic' AND NOT EXISTS (SELECT 1 FROM kb_topic_points WHERE topic_id=o.object_id))))`
 	for _, q := range []string{
-		`UPDATE kb_links SET evidence='' WHERE to_id=? AND relation=? AND holder=? AND evidence<>'' AND ` + keepsLineage,
+		`UPDATE kb_links SET evidence='' WHERE to_id=? AND relation=? AND holder=? AND evidence<>'' AND ` + keepsLineage +
+			` AND NOT EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=kb_links.from_id AND o.kind='doc')`, // its evidence is the URL
 		`DELETE FROM kb_links WHERE to_id=? AND relation=? AND holder=? AND NOT ` + keepsLineage,
 	} {
 		if _, err := tx.Exec(q, obj.ID, kbDerivedLinkRelation, kbWriterPipeline); err != nil {
@@ -58,7 +85,7 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 	if _, err := tx.Exec(`DELETE FROM kb_topic_pending WHERE source_id=?`, obj.ID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE kb_objects SET input_hash=?, output_hash=? WHERE object_id=?`,
+	_, err := tx.Exec(`UPDATE kb_objects SET input_hash=?, output_hash=CASE output_hash WHEN ? THEN output_hash ELSE '' END WHERE object_id=?`,
 		kbHash(obj.InputHash, randomToken()), kbSummaryInvalidated, obj.ID)
 	return err
 }
@@ -200,13 +227,16 @@ func (in *kbIngest) renderTopicInputWith(q kbDBQuerier, obj *kbObject, repair bo
 		user, err := RenderKBTopicDistillInput(input)
 		return system, user, 1000, err
 	}
-	summary, err := in.engine.store.readText(summaryPathFor(obj))
+	summary, err := in.engine.usableSummary(q, obj)
 	if err != nil {
 		return "", "", 0, err
 	}
+	if summary == "" {
+		return "", "", 0, errKBGenerationIneligible // it has to be compressed again first
+	}
 	user, err := RenderKBTopicDistillInput(KBDistillInput{
 		Language: kbLangChinese, Name: obj.Title,
-		Summary: truncateUTF8Bytes(string(summary), kbTopicDistillInputMaxBytes), Topics: topics,
+		Summary: truncateUTF8Bytes(summary, kbTopicDistillInputMaxBytes), Topics: topics,
 	})
 	return system, user, 1000, err
 }

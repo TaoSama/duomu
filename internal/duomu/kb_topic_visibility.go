@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"os"
 	"slices"
 	"strings"
 )
@@ -327,13 +326,11 @@ func (in *kbIngest) reconcileDerivedTopics() error {
 		}
 		needRebuild := kbHash(body) != topic.OutputHash || kbTopicNoteHidden(meta, pts.All, pts.Visible, legacy)
 		if !needRebuild {
-			sumPath := kbTopicSummaryPath(topic.ID)
-			b, rErr := in.engine.store.readText(sumPath)
-			if errors.Is(rErr, os.ErrNotExist) || (rErr == nil && topic.OutputHash != "" && kbHash(string(b)) != topic.OutputHash) {
-				needRebuild = true
-			} else if rErr != nil {
-				return rErr
+			current, err := in.engine.topicSummaryFileCurrent(topic)
+			if err != nil {
+				return err
 			}
+			needRebuild = !current
 		}
 		if !needRebuild {
 			wantDoc := len(pts.Visible) > 0 || strings.TrimSpace(meta.Note) != "" || (legacy && body != "")

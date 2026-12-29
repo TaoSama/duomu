@@ -117,7 +117,7 @@ func kbTrackTopicRepairsTx(tx *sql.Tx, topicIDs []string, now int64, backfill bo
 		q += " AND p.topic_id IN (SELECT value FROM json_each(?))"
 		args = append(args, string(data))
 	}
-	ids, err := kbStringColumn(tx.Query(q, args...))
+	ids, err := kbStringColumn(kbQuery(tx, q, args...))
 	if err != nil {
 		return err
 	}

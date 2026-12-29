@@ -188,11 +188,11 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
         o.object_id,o.kind,o.title,o.path,COALESCE(m.one_line,''),
         COALESCE(m.project_status,''),COALESCE(m.importance,''),o.updated_at
     FROM edges l JOIN kb_objects o ON o.object_id=l.target
-    LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id AND ` + kbDerivedVisibleSQL("o.object_id") + `
+    LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id AND ` + kbUsableMetaSQL("") + `
     WHERE (l.state='excluded' AND ` + kbLiveLinkTarget + `) OR
         (l.state='active' AND ` + kbVisibleObjectSQL + ` AND ` + kbUnblockedLink + `)
     ORDER BY l.dir DESC,o.updated_at DESC,o.object_id ASC,l.relation ASC`
-	rows, err := c.db.Query(q, objectID, objectID)
+	rows, err := kbQuery(c.db, q, objectID, objectID)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func (c *kbCorrect) setParent(objectID, parentID string) error {
 
 // tree returns the active objects as parent → children adjacency.
 func (c *kbCorrect) tree() (map[string][]string, error) {
-	rows, err := c.db.Query(`SELECT o.object_id,`+kbVisibleParentSQL+` FROM kb_objects o WHERE o.status=? AND o.parent_id<>'' AND `+kbVisibleObjectSQL, kbObjectActive)
+	rows, err := kbQuery(c.db, `SELECT o.object_id,`+kbVisibleParentSQL+` FROM kb_objects o WHERE o.status=? AND o.parent_id<>'' AND `+kbVisibleObjectSQL, kbObjectActive)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +319,7 @@ type kbTreeNode struct {
 // one bounded read, so the browser can render the whole map instead of
 // guessing at rows missing from the 40-row list window.
 func (c *kbCorrect) treeSnapshot() (map[string][]string, []kbTreeNode, error) {
-	rows, err := c.db.Query(`SELECT o.object_id,o.kind,o.title,`+kbVisibleParentSQL+` FROM kb_objects o
+	rows, err := kbQuery(c.db, `SELECT o.object_id,o.kind,o.title,`+kbVisibleParentSQL+` FROM kb_objects o
         WHERE `+kbVisibleObjectSQL+` ORDER BY o.updated_at DESC LIMIT ?`, kbFolderMaxEntries)
 	if err != nil {
 		return nil, nil, err
@@ -449,7 +449,7 @@ func (c *kbCorrect) restore(objectID string) error {
 // trash lists soft-deleted objects, excluding live merged shells (which can
 // only be restored by unmerging).
 func (c *kbCorrect) trash() ([]kbObject, error) {
-	rows, err := c.db.Query(`SELECT `+kbObjectColumnsO+`
+	rows, err := kbQuery(c.db, `SELECT `+kbObjectColumnsO+`
 		FROM kb_objects o
 		WHERE o.status=? AND `+kbRecoverableSQL+`
 		  AND NOT EXISTS (SELECT 1 FROM kb_merges m WHERE m.merged_id=o.object_id AND m.split=0)

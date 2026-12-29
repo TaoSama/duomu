@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"log"
@@ -55,17 +56,16 @@ CREATE VIEW kb_past_merges_live AS WITH RECURSIVE mixed(src,other,since,until) A
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(ddl + recompute); err != nil {
+	if _, err := tx.Exec(ddl + recompute + kbOpenMergesDDL()); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// nameFoldedArchives fills in merged_id of merges undone before that column
-// existed. Without it nothing tells which archive the primary's text of that
+// nameFoldedArchives fills in merged_id of merges older than that column. Without it nothing tells which archive the primary's text of that
 // period also quotes, and all of it would stay hidden.
 func nameFoldedArchives(db *sql.DB, store *kbStore) error {
-	paths, err := kbStringColumn(db.Query(`SELECT manifest_path FROM kb_merges WHERE split=1 AND merged_id=''`))
+	paths, err := kbStringColumn(db.Query(`SELECT manifest_path FROM kb_merges WHERE merged_id=''`))
 	if err != nil {
 		return err
 	}
@@ -87,21 +87,45 @@ func nameFoldedArchives(db *sql.DB, store *kbStore) error {
 // as overlapping every merge.
 type kbCitation struct{ Owner, Src, Since, Until string }
 
+// kbLevel is a condition on kb_objects o that a cited archive has to satisfy.
+// open is the view of the once merged archives that do.
+type kbLevel struct{ readable, open string }
+
+var (
+	kbLevelLive     = kbLevel{kbLiveLinkTarget, "kb_open_live"}
+	kbLevelArchive  = kbLevel{kbReadableArchive, "kb_open_archive"}
+	kbLevelEvidence = kbLevel{kbReadableEvidence, "kb_open_evidence"}
+)
+
 // visible is the SQL condition that Owner may show what it took from Src: every
-// archive the text may quote satisfies readable, a condition on kb_objects o,
-// and none of them was removed from Owner.
-func (c kbCitation) visible(readable string) string {
-	return c.quotes("SELECT "+c.Src+" id,"+c.Owner+" owner UNION ALL ", readable)
+// archive the text may quote is readable, and none was removed from Owner.
+// kb_objects o has to be Src, or NULL if that no longer exists.
+func (c kbCitation) visible(level kbLevel) string {
+	return `(o.object_id IS NOT NULL AND ` + level.readable + ` AND ` + kbNotRemoved(c.Owner, c.Src) + c.unmixed(level) + `)`
 }
 
-// quotes checks the archives selected by cited, if any, and those folded into
-// Src at that time. Src may be a list of archives.
-func (c kbCitation) quotes(cited, readable string) string {
-	return `NOT EXISTS (SELECT 1 FROM (` + cited + `SELECT past.other id,` + c.Owner + ` owner FROM kb_past_merges past
-  WHERE past.src IN (` + c.Src + `) AND COALESCE(` + c.Since + `<=past.until AND ` + c.Until + `>=past.since,1)) quoted
- LEFT JOIN kb_objects o ON o.object_id=quoted.id WHERE o.object_id IS NULL OR NOT (` + readable + `)
- OR EXISTS (SELECT 1 FROM kb_links x WHERE x.state='excluded'
-  AND ((x.from_id=quoted.owner AND x.to_id=quoted.id) OR (x.from_id=quoted.id AND x.to_id=quoted.owner))))`
+func kbNotRemoved(a, b string) string {
+	return `NOT EXISTS (SELECT 1 FROM kb_links x WHERE x.state='excluded'
+ AND ((x.from_id=` + a + ` AND x.to_id=` + b + `) OR (x.from_id=` + b + ` AND x.to_id=` + a + `)))`
+}
+
+const (
+	kbMixBegin   = "/*mix*/"
+	kbMixEnd     = "/*end*/"
+	kbMixRemoved = "/*removed*/"
+)
+
+// unmixed adds the same condition for the archives folded into Src at that
+// time. Src may be a list of archives. kbQuery drops or shortens this part when
+// the stored merges allow it; without that it is only slower.
+func (c kbCitation) unmixed(level kbLevel) string {
+	return kbMixBegin + ` AND NOT EXISTS (SELECT 1 FROM kb_past_merges past WHERE past.src IN (` + c.Src + `)
+ AND COALESCE(` + c.Since + `<=past.until AND ` + c.Until + `>=past.since,1)
+ AND (` + kbMixClosed(level.open) + kbMixRemoved + ` OR NOT ` + kbNotRemoved(c.Owner, "past.other") + kbMixRemoved + `))` + kbMixEnd
+}
+
+func kbMixClosed(open string) string {
+	return `NOT EXISTS (SELECT 1 FROM ` + open + ` WHERE object_id=past.other)`
 }
 
 // kbLinkCitation is a kb_links row l. One that dates from a merge may stem from
@@ -109,9 +133,132 @@ func (c kbCitation) quotes(cited, readable string) string {
 var kbLinkCitation = kbCitation{"CASE past.src WHEN l.from_id THEN l.to_id ELSE l.from_id END", "l.from_id,l.to_id",
 	"l.updated_at", "CASE l.holder WHEN 'user' THEN -1 ELSE l.updated_at END"}
 
-// kbLinkedArchiveVisible checks the end of l that names the source of owner.
-func kbLinkedArchiveVisible(end, owner string) string {
-	return kbLinkCitation.quotes("SELECT "+end+" id,"+owner+" owner UNION ALL ", kbReadableArchive)
+// kbLinkedArchiveVisible checks kb_objects o at one end of l as the source of
+// whatever is at the other.
+var kbLinkedArchiveVisible = `(o.object_id IS NOT NULL AND ` + kbReadableArchive + ` AND ` + kbUnblockedLink + `)`
+
+// kbOpenMergesDDL lists the archives named as other in kb_past_merges that can
+// be read, once per level. Each view only builds on the ones before it.
+func kbOpenMergesDDL() string {
+	ddl := ""
+	for _, l := range []kbLevel{kbLevelLive, kbLevelArchive, kbLevelEvidence} {
+		ddl += "DROP VIEW IF EXISTS " + l.open + ";\n"
+	}
+	for _, l := range []kbLevel{kbLevelLive, kbLevelArchive, kbLevelEvidence} {
+		ddl += "CREATE VIEW " + l.open + " AS SELECT o.object_id FROM kb_objects o WHERE " + l.readable + ";\n"
+	}
+	return ddl
+}
+
+// kbQuery runs a statement built from the conditions above. SQLite compiles all
+// of their text on every call, although hardly any library has merged archives
+// and even then most of them can be read. It looks that up first and leaves out
+// what cannot change the result.
+func kbQuery(q kbQuerier, query string, args ...any) (*sql.Rows, error) {
+	query, err := kbFitQuery(q, query)
+	if err != nil {
+		return nil, err
+	}
+	return q.Query(query, args...)
+}
+
+// kbQueryValue is kbQuery for a single row.
+func kbQueryValue(q kbQuerier, query string, args []any, dest ...any) error {
+	rows, err := kbQuery(q, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return cmp.Or(rows.Err(), sql.ErrNoRows)
+	}
+	return cmp.Or(rows.Scan(dest...), rows.Close())
+}
+
+// kbCutParts removes every part of query from begin through end.
+func kbCutParts(query, begin, end string) string {
+	var b strings.Builder
+	for {
+		before, rest, found := strings.Cut(query, begin)
+		b.WriteString(before)
+		if !found {
+			return b.String()
+		}
+		_, query, _ = strings.Cut(rest, end)
+	}
+}
+
+func kbFitQuery(q kbQuerier, query string) (string, error) {
+	if !strings.Contains(query, kbMixBegin) {
+		return query, nil
+	}
+	some, err := kbStringColumn(q.Query("SELECT other FROM kb_past_merges LIMIT 1"))
+	if err != nil {
+		return "", err
+	}
+	if some == nil {
+		return kbCutParts(query, kbMixBegin, kbMixEnd), nil
+	}
+	rows, err := q.Query(`SELECT other,COALESCE(MAX(kind) IN ('chat','topic'),1),
+		EXISTS (SELECT 1 FROM kb_links WHERE state='excluded' AND from_id=other UNION ALL SELECT 1 FROM kb_links WHERE state='excluded' AND to_id=other)
+		FROM kb_past_merges LEFT JOIN kb_objects ON object_id=other GROUP BY other`)
+	type mixed struct {
+		id              string
+		simple, removed bool
+	}
+	others, err := kbCollectRows(rows, err, func(r *sql.Rows) (m mixed, err error) { return m, r.Scan(&m.id, &m.simple, &m.removed) })
+	if err != nil {
+		return "", err
+	}
+	ids := make([]string, len(others))
+	simple := true // a chat or topic passes every level if it is live
+	removed := false
+	for i, m := range others {
+		ids[i] = m.id
+		simple, removed = simple && m.simple, removed || m.removed
+	}
+	idsJSON, err := json.Marshal(ids)
+	if err != nil {
+		return "", err
+	}
+	replace := []string{}
+	var closed []string
+	for _, l := range []kbLevel{kbLevelLive, kbLevelArchive, kbLevelEvidence} {
+		if l == kbLevelEvidence && !strings.Contains(query, kbMixClosed(l.open)) {
+			break
+		}
+		if l == kbLevelLive || !simple {
+			// Each level only refers to the ones before it, which are known by now.
+			find := strings.NewReplacer(replace...).Replace(`SELECT value FROM json_each(?)
+				WHERE NOT EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=value AND ` + l.readable + `)`)
+			if closed, err = kbStringColumn(q.Query(find, string(idsJSON))); err != nil {
+				return "", err
+			}
+		}
+		replace = append(replace, kbMixClosed(l.open), kbIDList("past.other", closed))
+	}
+	if !removed {
+		query = kbCutParts(query, kbMixRemoved, kbMixRemoved)
+	}
+	if !removed && len(closed) == 0 {
+		return kbCutParts(query, kbMixBegin, kbMixEnd), nil // every level includes the ones before it
+	}
+	return strings.NewReplacer(replace...).Replace(query), nil
+}
+
+// kbIDList is `expr IN (ids)` with the ids written out.
+func kbIDList(expr string, ids []string) string {
+	if len(ids) == 0 {
+		return "0"
+	}
+	var b strings.Builder
+	for i, id := range ids {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString("'" + strings.ReplaceAll(id, "'", "''") + "'")
+	}
+	return expr + " IN (" + b.String() + ")"
 }
 
 type kbPastMerge struct {
@@ -156,7 +303,7 @@ func kbLoadSourceAccess(q kbQuerier, owners []string, refs map[string]bool, now 
 		keys = append(keys, id)
 	}
 	for chunk := range slices.Chunk(keys, 500) {
-		ids, err := kbStringColumn(q.Query(`SELECT object_id FROM kb_objects o WHERE object_id IN (`+placeholders(len(chunk))+`)
+		ids, err := kbStringColumn(kbQuery(q, `SELECT object_id FROM kb_objects o WHERE object_id IN (`+placeholders(len(chunk))+`)
  AND status IN ('active','fading') AND sensitive=0 AND (expire_at=0 OR expire_at>?) AND `+kbVisibleEvidence, idsToAny(chunk, now)...))
 		if err != nil {
 			return nil, err

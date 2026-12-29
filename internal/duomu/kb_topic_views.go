@@ -12,9 +12,7 @@ const kbLiveLinkTarget = `o.status IN ('active','fading') AND o.sensitive=0
  AND (o.expire_at=0 OR o.expire_at>unixepoch())`
 
 // kbUnblockedLink accepts a kb_links row l nobody removed.
-var kbUnblockedLink = `NOT EXISTS (SELECT 1 FROM kb_links x WHERE x.state='excluded'
- AND ((x.from_id=l.from_id AND x.to_id=l.to_id) OR (x.from_id=l.to_id AND x.to_id=l.from_id)))
- AND ` + kbLinkCitation.quotes("", kbReadableArchive)
+var kbUnblockedLink = kbNotRemoved("l.from_id", "l.to_id") + kbLinkCitation.unmixed(kbLevelArchive)
 
 // kbReadableArchive is kb_objects o on its own, kbReadableEvidence also
 // covers what a project or person was generated from.
@@ -77,8 +75,12 @@ func kbLoadTopicViews(q kbDBQuerier, ids []string, now int64) (map[string]kbTopi
 	return views, nil
 }
 
+// Beyond this many pairs one scan of the links is cheaper than looking each up.
+const kbExcludedEdgeProbes = 2000
+
 // kbExcludedEdges looks both directions up by primary key when the sources are
 // known. Only from_id leads that key, so matching to_id alone scans the table.
+// It may return unrelated edges as well.
 func kbExcludedEdges(q kbQuerier, ids, refs []string) (*sql.Rows, error) {
 	idsJSON, err := json.Marshal(ids)
 	if err != nil {
@@ -87,6 +89,9 @@ func kbExcludedEdges(q kbQuerier, ids, refs []string) (*sql.Rows, error) {
 	if refs == nil {
 		return q.Query(`WITH topic AS MATERIALIZED (SELECT value FROM json_each(?))
 			SELECT from_id,to_id FROM kb_links WHERE state='excluded' AND (from_id IN topic OR to_id IN topic)`, string(idsJSON))
+	}
+	if len(ids)*len(refs) > kbExcludedEdgeProbes {
+		return q.Query(`SELECT from_id,to_id FROM kb_links WHERE state='excluded'`)
 	}
 	refsJSON, err := json.Marshal(refs)
 	if err != nil {
@@ -133,7 +138,7 @@ var kbVisibleEvidence = kbDocumentOriginVisible + " AND (o.kind NOT IN ('project
 // “no hidden objects” flag. Everything else takes the complete check below.
 var kbSingleChatProof = `(json_array_length(p.sources_json)=1 AND EXISTS (
  SELECT 1 FROM kb_objects o WHERE o.object_id=json_extract(p.sources_json,'$[0].id')
- AND o.kind='chat' AND ` + kbLiveLinkTarget + ` AND o.object_id NOT IN (SELECT src FROM kb_past_merges)
+ AND o.kind='chat' AND ` + kbLiveLinkTarget + `` + kbMixBegin + ` AND o.object_id NOT IN (SELECT src FROM kb_past_merges)` + kbMixEnd + `
  AND NOT EXISTS (SELECT 1 FROM kb_links b WHERE b.from_id=p.topic_id AND b.to_id=o.object_id AND b.state='excluded')
  AND NOT EXISTS (SELECT 1 FROM kb_links b WHERE b.to_id=p.topic_id AND b.from_id=o.object_id AND b.state='excluded')))`
 
@@ -144,10 +149,10 @@ var kbSingleChatProof = `(json_array_length(p.sources_json)=1 AND EXISTS (
 // dependent evidence (1) when every source is visible.
 var kbSupportedPoint = ` FROM kb_topic_points p WHERE p.topic_id=o.object_id
  AND (` + kbSingleChatProof + ` OR COALESCE((SELECT MIN(CASE
-  WHEN ` + kbPointCitation.visible(kbReadableEvidence) + `
+  WHEN ` + kbPointCitation.visible(kbLevelEvidence) + `
   THEN CASE WHEN COALESCE(r.value->>'$.evidence.text','')<>'' THEN -1 ELSE 1 END
   ELSE 0 END)
- FROM json_each(p.sources_json) r),0)<>0)`
+ FROM json_each(p.sources_json) r LEFT JOIN kb_objects o ON o.object_id=r.value->>'$.id'),0)<>0)`
 
 // kbPointCitation is source r of the stored point p, as kbDecodeSourceRefs
 // reads it: rows are rewritten together, so created_at is only an upper bound.
@@ -166,30 +171,34 @@ const kbHumanTopic = `(EXISTS (SELECT 1 FROM kb_note_owners WHERE object_id=o.ob
 // require a stored point. Distinguish no lineage (NULL) from hidden lineage
 // (zero); neither may show a title. Only a live contribution or pending candidate
 // enters the prompt. Bare promotion links are for browsing only.
-var kbTopicFallback = `(SELECT SUM(CASE WHEN refs.active AND ` + kbTopicCitation.visible(kbReadableEvidence) + `
+var kbTopicFallback = `(SELECT SUM(CASE WHEN refs.active AND ` + kbTopicCitation.visible(kbLevelEvidence) + `
  THEN 1 ELSE 0 END) FROM (` + kbTopicRefsSQL("o.object_id", ` AND NOT EXISTS (SELECT 1 FROM kb_generated WHERE node_id=o.object_id)
  AND NOT EXISTS (SELECT 1 FROM kb_topic_pending WHERE topic_id=o.object_id)`) + `
- ) refs)`
+ ) refs LEFT JOIN kb_objects o ON o.object_id=refs.src)`
 
 // kbTopicCitation is a row of kbTopicRefsSQL.
-var kbTopicCitation = kbCitation{"refs.tid", "refs.src", "refs.since", "refs.until"}
+var kbTopicCitation = kbCitation{"refs.tid", "refs.src",
+	"CASE WHEN refs.hash IS NOT NULL THEN CASE WHEN " + kbRefFresh + " THEN 9223372036854775806 ELSE 0 END ELSE refs.since END",
+	"CASE WHEN refs.hash IS NULL OR NOT " + kbRefFresh + " THEN refs.until ELSE 9223372036854775806 END"}
 
-// kbTopicRefsSQL lists what a topic took from its sources apart from points.
-// A link is refreshed without new text, so it only bounds the period above.
+const kbRefFresh = `EXISTS (SELECT 1 FROM kb_objects fresh WHERE fresh.object_id=refs.src AND fresh.kind IN ('chat','doc') AND fresh.input_hash=refs.hash)`
+
+// kbTopicRefsSQL lists what a topic took from its sources apart from points,
+// and what tells when. A link is refreshed without new text, so it only bounds
+// the period above; hash is explained at kbGeneratedCitation.
 func kbTopicRefsSQL(topic, onlyLinks string) string {
-	return strings.ReplaceAll(` SELECT topic_id tid,source_id src,1 active,created_at since,created_at until FROM kb_topic_pending WHERE topic_id=$topic
- UNION ALL SELECT g.node_id,g.source_id,l.state='active',`+kbGeneratedCitation.Since+`,`+kbGeneratedCitation.Until+`
- FROM kb_generated g LEFT JOIN kb_objects gs ON gs.object_id=g.source_id
- LEFT JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation='derived_from' WHERE g.node_id=$topic
- UNION ALL SELECT from_id,to_id,state='active',0,updated_at FROM kb_links WHERE from_id=$topic AND relation='derived_from'`, "$topic", topic) + onlyLinks
+	return strings.ReplaceAll(` SELECT topic_id tid,source_id src,1 active,created_at since,created_at until,NULL hash FROM kb_topic_pending WHERE topic_id=$topic
+ UNION ALL SELECT g.node_id,g.source_id,l.state='active',0,l.updated_at,g.input_hash
+ FROM kb_generated g LEFT JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation='derived_from' WHERE g.node_id=$topic
+ UNION ALL SELECT from_id,to_id,state='active',0,updated_at,NULL FROM kb_links WHERE from_id=$topic AND relation='derived_from'`, "$topic", topic) + onlyLinks
 }
 
-// kbGeneratedCitation is a contribution g with its link l and its source gs.
+// kbGeneratedCitation is a contribution g with its link l and its source o.
 // Splitting a chat replaces its input hash, so a matching one is proof that the
 // text was generated afterwards. Otherwise the link bounds its age.
 var kbGeneratedCitation = kbCitation{"g.node_id", "g.source_id",
-	"CASE WHEN gs.kind IN ('chat','doc') AND g.input_hash=gs.input_hash THEN 9223372036854775806 ELSE 0 END",
-	"CASE WHEN gs.kind IN ('chat','doc') AND g.input_hash=gs.input_hash THEN 9223372036854775806 ELSE l.updated_at END"}
+	"CASE WHEN o.kind IN ('chat','doc') AND g.input_hash=o.input_hash THEN 9223372036854775806 ELSE 0 END",
+	"CASE WHEN o.kind IN ('chat','doc') AND g.input_hash=o.input_hash THEN 9223372036854775806 ELSE l.updated_at END"}
 
 var kbTopicSupport = `CASE WHEN ` + kbHasPoints + ` THEN (SELECT COUNT(*)` + kbSupportedPoint + `)
  WHEN EXISTS (SELECT 1 FROM kb_topic_pending WHERE topic_id=o.object_id)
@@ -213,6 +222,6 @@ func kbTopicTitleAllowed(q kbDBQuerier, id string) (bool, error) {
 		predicate = "(NOT " + kbHasPoints + " AND (" + kbEmptyTitle + " OR " + kbHumanTopic + "))"
 	}
 	var allowed bool
-	err := q.QueryRow("SELECT "+predicate+" FROM kb_objects o WHERE o.object_id=?", id).Scan(&allowed)
+	err := kbQueryValue(q, "SELECT "+predicate+" FROM kb_objects o WHERE o.object_id=?", []any{id}, &allowed)
 	return allowed, err
 }

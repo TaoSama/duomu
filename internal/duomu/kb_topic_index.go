@@ -82,8 +82,14 @@ func kbTopicSummary(q kbDBQuerier, topic *kbObject, now int64) (string, kbEntity
 
 func kbIndexTopicBodyTx(ctx context.Context, tx *sql.Tx, topic *kbObject, body string, index bool, now int64) error {
 	if !index {
-		if err := kbDeleteTopicSearchDocsTx(tx, topic.ID); err != nil {
+		removed, err := deleteSearchDoc(tx, "kb:topic:"+topic.ID)
+		if err != nil {
 			return err
+		}
+		if removed {
+			if _, err := bumpSearchDeleteGenTx(tx); err != nil {
+				return err
+			}
 		}
 	} else {
 		doc := searchDoc{DocID: "kb:topic:" + topic.ID, Kind: searchKindKB, Title: topic.Title, Body: body, TS: now, RouteJSON: kbRouteJSON(topic, kbEvent{})}.withHash()

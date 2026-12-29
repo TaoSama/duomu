@@ -301,17 +301,17 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 // exhausted their retries. A restored candidate need not have a dirty flag.
 func (in *kbIngest) scheduleTopicMerges() error {
 	now := in.engine.clock().Unix()
-	ids, err := kbStringColumn(in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
-		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
-			AND (o.expire_at=0 OR o.expire_at>?)
+	ids, err := kbStringColumn(kbQuery(in.engine.db, `SELECT t.object_id FROM kb_objects t
+		WHERE t.kind='topic' AND t.status IN ('active','fading') AND t.sensitive=0
+			AND (t.expire_at=0 OR t.expire_at>?)
 			AND EXISTS (
-				SELECT 1 FROM kb_topic_pending p
-				WHERE p.topic_id=o.object_id
-					AND `+kbCitation{"p.topic_id", "p.source_id", "p.created_at", "p.created_at"}.visible(kbReadableEvidence)+`
+				SELECT 1 FROM kb_topic_pending p JOIN kb_objects o ON o.object_id=p.source_id
+				WHERE p.topic_id=t.object_id
+					AND `+kbCitation{"p.topic_id", "p.source_id", "p.created_at", "p.created_at"}.visible(kbLevelEvidence)+`
 			)
-			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
+			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=t.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
-		ORDER BY o.updated_at ASC, o.object_id`, now, kbLaneTopicMerge))
+		ORDER BY t.updated_at ASC, t.object_id`, now, kbLaneTopicMerge))
 	if err != nil {
 		return err
 	}
@@ -481,7 +481,7 @@ func (in *kbIngest) generateTopicMerge(ctx context.Context, topic *kbObject) (js
 		return json.Marshal(kbTopicMergeEnvelope{Fingerprint: kbTopicFingerprint(points, nil)})
 	}
 	fp := kbTopicFingerprint(points, batch)
-	meta, err := loadKBEntityMeta(in.engine.db, topic.ID)
+	meta, err := kbReadMeta(in.engine.db, topic)
 	if err != nil {
 		return nil, err
 	}
@@ -873,7 +873,7 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 	// title came from an archive.
 	var dropLinks []string
 	if len(points) > 0 {
-		linked, err := kbStringColumn(tx.QueryContext(ctx, `SELECT l.to_id FROM kb_links l LEFT JOIN kb_objects o ON o.object_id=l.to_id
+		linked, err := kbStringColumn(kbQuery(tx, `SELECT l.to_id FROM kb_links l LEFT JOIN kb_objects o ON o.object_id=l.to_id
 			WHERE l.from_id=? AND l.relation=? AND l.holder=? AND l.state=?
 				AND (o.object_id IS NULL OR `+kbLiveLinkTarget+` AND `+kbVisibleEvidence+`)`,
 			topic.ID, kbDerivedLinkRelation, kbWriterPipeline, kbLinkActive))
@@ -1025,8 +1025,8 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET output_hash=?, last_seen_at=?, updated_at=? WHERE object_id=?`,
-		kbHash(rendered), now, now, topic.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET last_seen_at=?, updated_at=? WHERE object_id=?`,
+		now, now, topic.ID); err != nil {
 		return err
 	}
 	if err := completeKBClaim(tx, job); err != nil {

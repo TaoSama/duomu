@@ -1,9 +1,12 @@
 package duomu
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -205,7 +208,7 @@ func (store *kbObjectStore) listWithStatus(kinds []string, limit int, statuses [
 	}
 	q += ` ORDER BY updated_at DESC LIMIT ?`
 	args = append(args, limit)
-	rows, err := store.db.Query(q, args...)
+	rows, err := kbQuery(store.db, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +227,7 @@ func (store *kbObjectStore) listWithStatus(kinds []string, limit int, statuses [
 // statusCounts returns the number of objects in every lifecycle state in one
 // SQL pass, so overview statistics do not depend on the bounded list window.
 func (store *kbObjectStore) statusCounts() (map[string]int, error) {
-	rows, err := store.db.Query(`SELECT status, count(*) FROM kb_objects o WHERE ` + kbVisibleObjectSQL + ` GROUP BY status`)
+	rows, err := kbQuery(store.db, `SELECT status, count(*) FROM kb_objects o WHERE `+kbVisibleObjectSQL+` GROUP BY status`)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +256,7 @@ func (store *kbObjectStore) kindCounts(kind string, statuses []string) (int, err
 // one SQL pass, so filter chips always display true database totals.
 func (store *kbObjectStore) kindVisibleCounts(statuses []string) (map[string]int, error) {
 	q := `SELECT kind, count(*) FROM kb_objects o WHERE ` + kbVisibleObjectSQL + ` AND status IN (` + placeholders(len(statuses)) + `) GROUP BY kind`
-	rows, err := store.db.Query(q, idsToAny(statuses)...)
+	rows, err := kbQuery(store.db, q, idsToAny(statuses)...)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +301,12 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 	where := "WHERE " + kbVisibleObjectSQL
 	// Specialize only when the kind predicate below proves the unused
 	// branches false. SQLite otherwise compiles every nested evidence query.
-	metaJoin := " LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id "
+	only := ""
+	if len(kinds) == 1 {
+		only = kinds[0]
+	}
+	// A topic note has a separate lock/hash check in enrichEntryViews.
+	metaJoin := " LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id AND " + kbUsableMetaSQL(only) + " "
 	if len(kinds) == 1 && (kinds[0] == kbKindChat || kinds[0] == kbKindTopic || kinds[0] == kbKindDoc) {
 		where = "WHERE " + kbLiveLinkTarget
 		switch kinds[0] {
@@ -307,12 +315,6 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 		case kbKindDoc:
 			where += " AND " + kbDocumentOriginVisible
 		}
-	} else {
-		metaJoin += " AND " + kbDerivedVisibleSQL("o.object_id") + " "
-	}
-	if len(kinds) != 1 || kinds[0] == kbKindTopic {
-		// A topic note has a separate lock/hash check in enrichEntryViews.
-		metaJoin += " AND (o.kind<>'topic' OR (m.one_line='' AND m.tags_json='[]' AND m.goal='' AND m.keywords_json='[]' AND m.my_role='') OR " + kbTopicMetadataVisibleSQL("m.object_id") + ") "
 	}
 	var args []any
 	if len(kinds) > 0 {
@@ -344,7 +346,7 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
  ` + metaJoin + ` LEFT JOIN kb_items it ON it.object_id=o.object_id
  ORDER BY o.updated_at DESC,o.object_id`
 	pageArgs := append(append([]any(nil), args...), limit, offset)
-	rows, err := store.db.Query(pageSQL, pageArgs...)
+	rows, err := kbQuery(store.db, pageSQL, pageArgs...)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -361,7 +363,7 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 		return nil, 0, false, err
 	}
 	if len(out) == 0 && offset > 0 {
-		if err := store.db.QueryRow("SELECT COUNT(*)"+from, args...).Scan(&total); err != nil {
+		if err := kbQueryValue(store.db, "SELECT COUNT(*)"+from, args, &total); err != nil {
 			return nil, 0, false, err
 		}
 	}
@@ -413,31 +415,31 @@ func kbInferSourceFromPath(p string) string {
 }
 
 // The page query drops a whole metadata row when any of its generated fields
-// may quote a hidden source. A human-locked note is not one of them.
-func (store *kbObjectStore) restoreLockedNotes(byID map[string]*kbEntryView) error {
-	var ids []string
-	for id, e := range byID {
-		if e.Note == "" {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	rows, err := store.db.Query(`SELECT m.object_id,m.note FROM kb_entity_meta m WHERE m.object_id IN (`+placeholders(len(ids))+`)
-		AND m.note<>'' AND EXISTS (SELECT 1 FROM json_each(m.locked_fields_json) WHERE value='note')`, idsToAny(ids)...)
+// may quote a hidden source. What a person locked is not one of them.
+func (store *kbObjectStore) restoreLockedFields(byID map[string]*kbEntryView) error {
+	ids := slices.Collect(maps.Keys(byID))
+	locked, err := kbStringColumn(store.db.Query(`SELECT object_id FROM kb_entity_meta WHERE object_id IN (`+placeholders(len(ids))+`)
+		AND locked_fields_json NOT IN ('','[]','null')`, idsToAny(ids)...))
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, note string
-		if err := rows.Scan(&id, &note); err != nil {
+	for _, id := range locked {
+		m, err := loadKBEntityMeta(store.db, id)
+		if err != nil {
 			return err
 		}
-		byID[id].Note = note
+		kbSanitizeDerivedMeta(&m)
+		e := byID[id]
+		e.OneLine, e.Goal, e.MyRole = cmp.Or(e.OneLine, m.OneLine), cmp.Or(e.Goal, m.Goal), cmp.Or(e.MyRole, m.MyRole)
+		e.Note, e.Importance, e.Relevance = cmp.Or(e.Note, m.Note), cmp.Or(e.Importance, m.Importance), cmp.Or(e.Relevance, m.Relevance)
+		if len(e.Tags) == 0 {
+			e.Tags = m.Tags
+		}
+		if len(e.Keywords) == 0 {
+			e.Keywords = m.Keywords
+		}
 	}
-	return rows.Err()
+	return nil
 }
 
 // enrichEntryViews fills per-kind summary stats (person project/chat counts,
@@ -468,7 +470,7 @@ func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 			WHERE l.from_id IN (` + placeholders(len(personIDs)) + `) AND l.state='active'
 				AND ` + kbLiveLinkTarget + ` AND ` + kbUnblockedLink + ` AND o.kind IN ('project','chat')
 			GROUP BY l.from_id, o.kind`
-		rows, err := store.db.Query(q, personIDs...)
+		rows, err := kbQuery(store.db, q, personIDs...)
 		if err != nil {
 			return err
 		}
@@ -492,7 +494,7 @@ func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
 			return err
 		}
 	}
-	if err := store.restoreLockedNotes(byID); err != nil {
+	if err := store.restoreLockedFields(byID); err != nil {
 		return err
 	}
 	if len(topicIDs) > 0 {

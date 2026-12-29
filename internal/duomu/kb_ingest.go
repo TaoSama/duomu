@@ -421,7 +421,9 @@ func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (search
 	}.withHash(), nil
 }
 
-func (in *kbIngest) rebuildKBAggregateTx(tx *sql.Tx, obj *kbObject) error {
+// rebuildKBAggregateTx indexes an archive again from the lines it holds now and
+// passes it to reset, which decides what its generated text is still worth.
+func (in *kbIngest) rebuildKBAggregateTx(tx *sql.Tx, obj *kbObject, reset func(*sql.Tx, *kbObject) error) error {
 	if obj != nil && obj.Kind == kbKindTopic {
 		_, _, err := kbRebuildTopicDerivedTx(context.Background(), tx, obj, in.engine.clock().Unix())
 		return err
@@ -430,7 +432,7 @@ func (in *kbIngest) rebuildKBAggregateTx(tx *sql.Tx, obj *kbObject) error {
 	err := tx.QueryRow(`SELECT source,ref FROM kb_receipts WHERE object_id=? ORDER BY ts,source,ref LIMIT 1`, obj.ID).
 		Scan(&ev.Source, &ev.Ref)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return in.reindexItemTx(tx, obj)
 	}
 	if err != nil {
 		return err
@@ -442,7 +444,7 @@ func (in *kbIngest) rebuildKBAggregateTx(tx *sql.Tx, obj *kbObject) error {
 	if err := upsertSearchDoc(tx, doc); err != nil {
 		return err
 	}
-	return kbInvalidateGenerationTx(tx, obj)
+	return reset(tx, obj)
 }
 
 func (in *kbIngest) expireAt(decision kbDecision, now int64) int64 {

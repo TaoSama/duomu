@@ -365,11 +365,10 @@ func kbTopTags(q kbQuerier, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = kbTopTagsLimit
 	}
-	rows, err := q.Query(`SELECT m.tags_json FROM kb_entity_meta m
+	rows, err := kbQuery(q, `SELECT m.tags_json FROM kb_entity_meta m
 		JOIN kb_objects o ON o.object_id=m.object_id
 		WHERE m.tags_json<>'[]' AND m.tags_json<>''
-   AND ` + kbLiveLinkTarget + ` AND ` + kbVisibleEvidence + `
-   AND (o.kind<>'topic' OR ` + kbTopicMetadataVisibleSQL("m.object_id") + `)`)
+   AND `+kbReadableArchive+` AND `+kbUsableMetaSQL(""))
 	if err != nil {
 		return nil, err
 	}
@@ -418,10 +417,10 @@ func kbTopTags(q kbQuerier, limit int) ([]string, error) {
 // kbKnownProjects returns live, non-ignored, non-done projects with aliases
 // and one-line summaries for source-side deduplication in prompts.
 func kbKnownProjects(q kbQuerier, store *kbStore) ([]KBKnownProject, error) {
-	rows, err := q.Query(`SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]'), COALESCE(m.one_line,'')
+	rows, err := kbQuery(q, `SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]'), COALESCE(m.one_line,'')
 		FROM kb_objects o
 		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='project' AND ` + kbLiveLinkTarget + ` AND ` + kbDerivedVisibleSQL("o.object_id") + `
+		WHERE o.kind='project' AND `+kbLiveLinkTarget+` AND `+kbDerivedVisibleSQL("o.object_id")+`
 			AND COALESCE(m.project_status,'') NOT IN ('done','ignored','merged')
 		ORDER BY COALESCE(m.relevance,0) DESC, o.updated_at DESC, o.object_id
 		LIMIT 200`)
@@ -460,7 +459,7 @@ func kbKnownTopics(db kbDBQuerier, limit int) ([]KBTopicRef, error) {
 	if limit <= 0 {
 		limit = kbTopicKnownLimit
 	}
-	rows, err := db.Query(`WITH ranked AS MATERIALIZED (
+	rows, err := kbQuery(db, `WITH ranked AS MATERIALIZED (
 		SELECT o.object_id,o.title,o.updated_at,o.output_hash,`+kbTopicSupport+` AS weight
 		FROM kb_objects o WHERE o.kind='topic' AND `+kbLiveLinkTarget+`)
 		SELECT r.object_id,r.title,r.output_hash,

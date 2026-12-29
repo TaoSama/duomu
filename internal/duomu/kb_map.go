@@ -126,12 +126,12 @@ var kbMapTopicsArgs = []any{kbKindTopic, kbObjectActive, kbObjectFading, kbFolde
 // The query defines `windowed`, one row per (node, archive), rn ranking bodies.
 func kbContributionWindow(nodes string, nodeArgs ...any) (string, []any) {
 	query := `WITH valid AS (
-		SELECT g.node_id, g.body, g.points, gs.object_id AS source_id, gs.kind, gs.title, gs.updated_at,
-			MAX(gs.updated_at) OVER (PARTITION BY g.node_id, g.body) AS body_at
+		SELECT g.node_id, g.body, g.points, o.object_id AS source_id, o.kind, o.title, o.updated_at,
+			MAX(o.updated_at) OVER (PARTITION BY g.node_id, g.body) AS body_at
 		FROM kb_generated g
-		JOIN kb_objects gs ON gs.object_id=g.source_id
+		JOIN kb_objects o ON o.object_id=g.source_id
 		JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation=? AND l.state=?
-		WHERE ` + kbGeneratedCitation.visible(kbReadableEvidence) + ` AND g.node_id IN (` + nodes + `)
+		WHERE ` + kbGeneratedCitation.visible(kbLevelEvidence) + ` AND g.node_id IN (` + nodes + `)
 	), windowed AS (
 		SELECT * FROM (SELECT *, DENSE_RANK() OVER (PARTITION BY node_id ORDER BY body_at DESC, body) AS rn FROM valid)
 		WHERE rn<=?
@@ -180,7 +180,7 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 
 func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic, error) {
 	db := s.kbResourceEngine().db
-	topicRows, err := db.Query(`SELECT object_id,title,updated_at FROM kb_objects o WHERE `+kbTopicTitleVisible+` AND `+where, whereArgs...)
+	topicRows, err := kbQuery(db, `SELECT object_id,title,updated_at FROM kb_objects o WHERE `+kbTopicTitleVisible+` AND `+where, whereArgs...)
 	if err != nil {
 		return nil, err
 	}

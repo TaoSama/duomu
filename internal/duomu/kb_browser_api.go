@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 )
 
@@ -104,13 +103,6 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) kbReadSummary(obj *kbObject) (string, error) {
 	eng := s.kbResourceEngine()
-	store := eng.store
-	if obj.Kind == kbKindDoc {
-		summary, _, err := eng.ingest.renderItemSummary(eng.db, obj)
-		if !errors.Is(err, sql.ErrNoRows) {
-			return summary, err
-		}
-	}
 	if obj.Kind == kbKindTopic {
 		summary, _, err := kbTopicSummary(eng.db, obj, eng.clock().Unix())
 		return summary, err
@@ -126,21 +118,12 @@ func (s *Server) kbReadSummary(obj *kbObject) (string, error) {
 			}
 			return kbVisibleProjectSummary(eng.db, obj.ID)
 		}
-		if b, err := store.readText(summaryPathFor(obj)); err == nil && strings.TrimSpace(string(b)) != "" {
-			return string(b), nil
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
 	}
-	generated, err := s.kbGeneratedSummary(obj.ID)
-	if err != nil || generated != "" || obj.OutputHash == kbSummaryInvalidated {
-		return generated, err
+	summary, err := eng.usableSummary(eng.db, obj)
+	if err != nil || summary != "" {
+		return summary, err
 	}
-	b, err := store.readText(summaryPathFor(obj))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
-	return string(b), err
+	return s.kbGeneratedSummary(obj.ID)
 }
 
 // kbProjectLogView is one chronological update on a project's timeline.
@@ -164,7 +147,7 @@ func (s *Server) kbEntryTimeline(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	rows, err := db.Query(`SELECT l.log_id, l.created_at, l.source_id, l.source_name, l.entry_text,
+	rows, err := kbQuery(db, `SELECT l.log_id, l.created_at, l.source_id, l.source_name, l.entry_text,
 			COALESCE(o.title,''), COALESCE(o.kind,''), COALESCE(o.path,'')
 		FROM kb_project_log l
 		LEFT JOIN kb_objects o ON o.object_id = l.source_id
@@ -211,7 +194,7 @@ func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	rows, err := db.Query(`SELECT o.object_id, o.title, o.kind,
+	rows, err := kbQuery(db, `SELECT o.object_id, o.title, o.kind,
 		CASE WHEN l.holder='pipeline' THEN l.evidence ELSE '' END
 		FROM kb_links l
 		JOIN kb_objects o ON o.object_id=l.to_id

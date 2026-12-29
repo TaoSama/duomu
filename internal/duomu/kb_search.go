@@ -56,55 +56,64 @@ func (e *kbEngine) kbSearch(ctx context.Context, query, kind string, limit int, 
 	// cap and stops one same-second batch from consuming the whole LIMIT.
 	now := e.clock().Unix()
 
-	sqlQ := `WITH matched AS (
-			SELECT d.doc_id AS doc_id, d.kind AS kind, d.title AS title, d.body AS body,
-				d.meta AS meta, d.ts AS ts, d.route_json AS route_json,
-				COALESCE(json_extract(d.route_json, '$.id'), '') AS obj_id,
+	// Many documents belong to one archive, and checking it is the expensive
+	// part, so that is done once per archive in between.
+	hitsKind, derived := "", ""
+	args := []any{match, wantKind}
+	if kind != "" {
+		hitsKind = ` AND json_extract(d.route_json,'$.kind')=?`
+		args = append(args, kind)
+	}
+	if !external {
+		derived = ` AND (o.kind NOT IN ('person','project') OR (` + kbDerivedVisibleSQL("o.object_id") + `))`
+	}
+	args = append(args, now, kbSummaryInvalidated)
+	sqlQ := `WITH hits AS MATERIALIZED (
+			SELECT d.id AS id, d.doc_id AS doc_id, d.ts AS ts,
+				COALESCE(json_extract(d.route_json,'$.id'),'') AS obj_id, json_extract(d.route_json,'$.kind') AS obj_kind,
 				bm25(search_fts, 0.0, 0.0, 3.0, 2.0, 1.0) AS score
 			FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
-			WHERE search_fts MATCH ? AND d.kind = ?
-			AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=json_extract(d.route_json,'$.id')
- AND o.kind=json_extract(d.route_json,'$.kind') AND ` + kbVisibleObjectSQL + ` AND ` + kbItemIndexVisibleSQL + `
- AND (d.kind='kb_public' OR o.kind NOT IN ('person','project') OR (` + kbDerivedVisibleSQL("o.object_id") + `)))
-			AND ` + kbDocIdentity + `
-			AND (json_extract(d.route_json,'$.kind')<>'topic' OR EXISTS (
+			WHERE search_fts MATCH ? AND d.kind = ? AND ` + kbDocIdentity + hitsKind + `
+		), shown AS MATERIALIZED (
+			SELECT o.object_id, o.kind FROM kb_objects o WHERE o.object_id IN (SELECT obj_id FROM hits)
+			AND ` + kbVisibleObjectSQL + ` AND ` + kbItemIndexVisibleSQL + derived + `
+		), matched AS (
+			SELECT hits.* FROM hits JOIN shown ON shown.object_id=hits.obj_id AND shown.kind=hits.obj_kind
+			JOIN search_docs d ON d.id=hits.id
+			WHERE (hits.obj_kind<>'topic' OR EXISTS (
 				SELECT 1 FROM kb_objects t
-				WHERE t.object_id=json_extract(d.route_json,'$.id') AND t.kind='topic'
+				WHERE t.object_id=hits.obj_id AND t.kind='topic'
 					AND t.title=d.title AND d.meta='' AND t.status IN ('active','fading') AND t.sensitive=0
 					AND (t.expire_at=0 OR t.expire_at>?)
 					AND (d.doc_id LIKE 'kb:generated:%' OR d.doc_id LIKE 'kbpub:topic:%'
 						OR (d.doc_id='kb:topic:' || t.object_id AND t.output_hash NOT IN ('',?)))
 			))
 			AND (d.doc_id NOT LIKE 'kb:generated:%' OR EXISTS (
-				SELECT 1 FROM kb_generated g JOIN kb_objects gs ON gs.object_id=g.source_id
+				SELECT 1 FROM kb_generated g JOIN kb_objects o ON o.object_id=g.source_id
 				JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id
 					AND l.relation='derived_from' AND l.state='active'
-				WHERE g.source_id || ':' || g.node_id = substr(d.doc_id, length('kb:generated:') + 1)
-					AND g.node_id=json_extract(d.route_json,'$.id')
-					AND (json_extract(d.route_json,'$.kind')<>'topic' OR g.body=d.body)
-					AND ` + kbGeneratedCitation.visible(kbReadableEvidence) + `
+				WHERE g.node_id=hits.obj_id AND g.source_id || ':' || g.node_id = substr(d.doc_id, length('kb:generated:') + 1)
+					AND (hits.obj_kind<>'topic' OR g.body=d.body)
+					AND ` + kbGeneratedCitation.visible(kbLevelEvidence) + `
 			))`
-	args := []any{match, wantKind, now, kbSummaryInvalidated}
 	if external {
-		sqlQ += ` AND EXISTS (SELECT 1 FROM kb_objects o WHERE
-			o.object_id=json_extract(d.route_json, '$.id') AND ` + kbPublicVisibility + `)`
-	}
-	if kind != "" {
-		sqlQ += ` AND json_extract(d.route_json, '$.kind') = ?`
-		args = append(args, kind)
+		sqlQ += ` AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=hits.obj_id AND ` + kbPublicVisibility + `)`
 	}
 	sqlQ += `), ranked AS (
-			SELECT doc_id, kind, title, body, meta, ts, route_json, obj_id, score,
-				row_number() OVER (
-					PARTITION BY obj_id ORDER BY score ASC, ts DESC, doc_id DESC
-				) AS rn
+			SELECT *, row_number() OVER (
+				PARTITION BY obj_id ORDER BY score ASC, ts DESC, doc_id DESC
+			) AS rn
 			FROM matched
 		)
-		SELECT r.doc_id, r.title, r.body, r.meta, r.ts, r.route_json, COALESCE(t.output_hash,''), COALESCE(m.note,''), COALESCE(m.locked_fields_json,'[]')
-		FROM ranked r
+		SELECT r.doc_id, d.title, d.body, d.meta, r.ts, d.route_json, COALESCE(t.output_hash,''), COALESCE(m.note,''), COALESCE(m.locked_fields_json,'[]')
+		FROM ranked r JOIN search_docs d ON d.id=r.id
 		LEFT JOIN kb_objects t ON r.doc_id LIKE 'kb:topic:%' AND t.object_id=r.obj_id
 		LEFT JOIN kb_entity_meta m ON m.object_id=t.object_id
-		WHERE rn = 1 ORDER BY score ASC, ts DESC, doc_id DESC LIMIT ? OFFSET ?`
+		WHERE rn = 1 ORDER BY score ASC, r.ts DESC, r.doc_id DESC LIMIT ? OFFSET ?`
+	sqlQ, err := kbFitQuery(e.db, sqlQ)
+	if err != nil {
+		return nil, err
+	}
 	out := []kbSearchHit{}
 	// A matching document may have drifted since it was indexed. Page past
 	// rejected rows so a stale prefix cannot permanently crowd out valid hits.

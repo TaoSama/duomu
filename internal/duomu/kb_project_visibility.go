@@ -5,8 +5,11 @@ import "fmt"
 // l is a timeline row. Merge receipts are the only non-archive sources: verify
 // their ownership and active manifest instead of trusting an ID prefix.
 var kbVisibleProjectLog = `(
- EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.source_id AND o.kind IN ('chat','doc'))
-  AND ` + kbCitation{"l.project_id", "l.source_id", "l.created_at", "l.created_at"}.visible(kbReadableArchive) + `
+ EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.source_id AND o.kind IN ('chat','doc')
+  AND ` + kbCitation{"l.project_id", "l.source_id", "l.created_at", "l.created_at"}.visible(kbLevelArchive) + `
+  AND (o.kind<>'doc' OR NOT EXISTS (SELECT 1 FROM kb_items i JOIN kb_links x ON x.state='excluded'
+   AND ((x.from_id=l.project_id AND x.to_id=i.source_chat_id) OR (x.from_id=i.source_chat_id AND x.to_id=l.project_id))
+   WHERE i.object_id=l.source_id)))
  OR EXISTS (SELECT 1 FROM kb_merges receipt JOIN kb_objects merged ON merged.object_id=receipt.merged_id
    WHERE receipt.merge_id=l.source_id AND receipt.primary_id=l.project_id AND receipt.split=0
     AND receipt.kind='project' AND l.source_name='' AND l.input_hash=receipt.merge_id
@@ -15,7 +18,7 @@ var kbVisibleProjectLog = `(
 // The distill mark counts original timeline positions, not visible rows. Apply
 // it before filtering so hiding an old line cannot skip the next public one.
 func kbProjectLogRowsAfter(q kbQuerier, projectID string, offset int) ([]kbProjectLogRow, error) {
-	rows, err := q.Query(`SELECT l.log_id,l.source_id,l.source_name,l.entry_text,l.created_at,l.position,l.total
+	rows, err := kbQuery(q, `SELECT l.log_id,l.source_id,l.source_name,l.entry_text,l.created_at,l.position,l.total
  FROM (SELECT *,row_number() OVER (ORDER BY created_at,log_id) AS position,count(*) OVER () AS total
        FROM kb_project_log WHERE project_id=?) l
  WHERE l.position>? AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.project_id AND `+kbLiveLinkTarget+`)
@@ -35,30 +38,19 @@ func kbProjectLogRowsAfter(q kbQuerier, projectID string, offset int) ([]kbProje
 	return out, rows.Err()
 }
 
-func kbProjectInputMeta(q kbDBQuerier, id string) (kbEntityMeta, bool, error) {
+func kbProjectInputMeta(q kbDBQuerier, id string) (kbEntityMeta, error) {
 	var live bool
 	if err := q.QueryRow(`SELECT `+kbLiveLinkTarget+` FROM kb_objects o WHERE o.object_id=? AND o.kind='project'`, id).Scan(&live); err != nil {
-		return kbEntityMeta{}, false, err
+		return kbEntityMeta{}, err
 	}
 	if !live {
-		return kbEntityMeta{}, false, errKBGenerationIneligible
+		return kbEntityMeta{}, errKBGenerationIneligible
 	}
-	meta, err := loadKBEntityMeta(q, id)
-	if err != nil {
-		return kbEntityMeta{}, false, err
-	}
-	trusted, err := kbDerivedVisible(q, id)
-	if err != nil {
-		return kbEntityMeta{}, false, err
-	}
-	if !trusted {
-		kbSanitizeDerivedMeta(&meta)
-	}
-	return meta, trusted, nil
+	return kbReadMeta(q, &kbObject{ID: id, Kind: kbKindProject})
 }
 
 func kbProjectDistillInput(q kbDBQuerier, obj *kbObject, repair bool) (KBDistillInput, error) {
-	meta, _, err := kbProjectInputMeta(q, obj.ID)
+	meta, err := kbProjectInputMeta(q, obj.ID)
 	if err != nil {
 		return KBDistillInput{}, err
 	}

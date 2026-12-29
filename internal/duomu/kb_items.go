@@ -360,7 +360,7 @@ func (in *kbIngest) resolveGenericItemTitlesWith(ctx context.Context, resolveFn 
 	if err != nil {
 		return 0, err
 	}
-	rows, err := in.engine.db.Query(`SELECT o.object_id, o.title, i.canonical_url
+	rows, err := kbQuery(in.engine.db, `SELECT o.object_id, o.title, i.canonical_url
 		FROM kb_objects o JOIN kb_items i ON i.object_id=o.object_id
 		WHERE ` + kbVisibleItemSQL + `
 		ORDER BY o.updated_at DESC, o.object_id ASC`)
@@ -828,16 +828,23 @@ func (in *kbIngest) writeItemSummary(objectID string) error {
 	if err != nil {
 		return err
 	}
-	content, source, err := in.renderItemSummary(tx, obj)
+	content, err := in.indexItemTx(tx, obj)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-
 	if err := in.engine.store.writeText(obj.Path, content); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+func (in *kbIngest) indexItemTx(tx *sql.Tx, obj *kbObject) (string, error) {
+	content, source, err := in.renderItemSummary(tx, obj)
+	if err != nil {
+		return "", err
 	}
 	doc := searchDoc{
 		DocID:     "kb:" + kbKindDoc + ":" + obj.ID,
@@ -847,10 +854,17 @@ func (in *kbIngest) writeItemSummary(objectID string) error {
 		TS:        in.engine.clock().Unix(),
 		RouteJSON: kbRouteJSON(obj, kbEvent{Source: source}),
 	}.withHash()
-	if err := upsertSearchDoc(tx, doc); err != nil {
-		return err
+	return content, upsertSearchDoc(tx, doc)
+}
+
+// reindexItemTx replaces the search entry of an archive that holds no lines. If
+// it did while something was merged into it, the entry still quotes them.
+func (in *kbIngest) reindexItemTx(tx *sql.Tx, obj *kbObject) error {
+	_, err := in.indexItemTx(tx, obj)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
 	}
-	return tx.Commit()
+	return err
 }
 
 func (in *kbIngest) renderItemSummary(db kbDBQuerier, obj *kbObject) (string, string, error) {
@@ -862,7 +876,7 @@ func (in *kbIngest) renderItemSummary(db kbDBQuerier, obj *kbObject) (string, st
 	if err != nil {
 		return "", "", err
 	}
-	meta, err := loadKBEntityMeta(db, objectID)
+	meta, err := kbReadMeta(db, obj)
 	if err != nil {
 		return "", "", err
 	}
@@ -873,7 +887,7 @@ func (in *kbIngest) renderItemSummary(db kbDBQuerier, obj *kbObject) (string, st
 	pinned := strings.TrimSpace(note)
 
 	// Linked projects.
-	projRows, err := db.Query(`SELECT DISTINCT o.object_id, o.title FROM kb_links l
+	projRows, err := kbQuery(db, `SELECT DISTINCT o.object_id, o.title FROM kb_links l
 		JOIN kb_objects o ON o.object_id = CASE WHEN l.from_id=? THEN l.to_id ELSE l.from_id END
 		WHERE (l.from_id=? OR l.to_id=?) AND l.relation=? AND l.state=?
 			AND o.kind=? AND o.status=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink+`
@@ -1016,7 +1030,7 @@ func kbLinkItemProjectTx(ctx context.Context, tx *sql.Tx, projectID, itemID, evi
 }
 
 func kbDueItems(q kbQuerier, now int64, limit int) ([]kbDueItem, error) {
-	rows, err := q.Query(`SELECT i.object_id, i.item_kind, i.canonical_url, i.source,
+	rows, err := kbQuery(q, `SELECT i.object_id, i.item_kind, i.canonical_url, i.source,
 			i.source_chat_id, i.where_name, i.item_at, i.tag_attempts, o.title
 		FROM kb_items i
 		JOIN kb_objects o ON o.object_id=i.object_id
@@ -1198,7 +1212,7 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 			} else if rel > 100 {
 				rel = 100
 			}
-			meta, err := loadKBEntityMeta(tx, item.ObjectID)
+			meta, err := kbReadMeta(tx, &kbObject{ID: item.ObjectID, Kind: kbKindDoc})
 			if err != nil {
 				tx.Rollback()
 				return totalTagged, err
@@ -1231,6 +1245,11 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 			}
 			if _, err := tx.Exec(`UPDATE kb_items SET tagged_at=?, tag_attempts=0, next_tag_at=0 WHERE object_id=?`,
 				now, item.ObjectID); err != nil {
+				tx.Rollback()
+				return totalTagged, err
+			}
+			// The labels are new, whatever had retired the old ones.
+			if _, err := tx.Exec(`UPDATE kb_objects SET output_hash='' WHERE object_id=? AND output_hash=?`, item.ObjectID, kbSummaryInvalidated); err != nil {
 				tx.Rollback()
 				return totalTagged, err
 			}

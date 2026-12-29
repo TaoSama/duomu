@@ -131,6 +131,11 @@ func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifact
 		return larkArtifactRef{}, larkReadError(http.StatusUnprocessableEntity, "不是可读取的飞书链接")
 	}
 	if !s.validKBReaderLink(ctx, req, ref) {
+		// A link issued by the archive is void with its source, even if the
+		// message could still be found elsewhere.
+		if req.ArchiveProof != "" {
+			return larkArtifactRef{}, larkReadError(http.StatusNotFound, "这个来源已不可用，请从消息里重新打开")
+		}
 		if err := s.verifyLarkArtifactMessage(req.Conv, req.MessageID, ref.share.URL); err != nil {
 			var readErr *larkArtifactReadError
 			if !errors.As(err, &readErr) || readErr.status != http.StatusNotFound ||

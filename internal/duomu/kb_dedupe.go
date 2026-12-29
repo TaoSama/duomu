@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -164,9 +163,9 @@ type kbDedupeCandidate struct {
 // Unlike a browser timeline it cannot safely use a partial profile.
 var kbDedupeEligible = kbLiveLinkTarget + " AND " + kbDerivedVisibleSQL("o.object_id")
 
-func kbCheckDedupePair(q kbRowQuerier, a, b string) error {
+func kbCheckDedupePair(q kbQuerier, a, b string) error {
 	var n int
-	if err := q.QueryRow("SELECT count(*) FROM kb_objects o WHERE o.object_id IN (?,?) AND o.kind='project' AND "+kbDedupeEligible, a, b).Scan(&n); err != nil {
+	if err := kbQueryValue(q, "SELECT count(*) FROM kb_objects o WHERE o.object_id IN (?,?) AND o.kind='project' AND "+kbDedupeEligible, []any{a, b}, &n); err != nil {
 		return err
 	}
 	if n != 2 {
@@ -176,7 +175,7 @@ func kbCheckDedupePair(q kbRowQuerier, a, b string) error {
 }
 
 func kbLoadDedupeProjects(db *sql.DB) ([]kbDedupeProject, error) {
-	rows, err := db.Query(`SELECT o.object_id, o.title, o.path, o.parent_id, o.pinned,
+	rows, err := kbQuery(db, `SELECT o.object_id, o.title, o.path, o.parent_id, o.pinned,
 			CASE WHEN n.object_id IS NOT NULL THEN 1 ELSE 0 END
 		FROM kb_objects o
 		LEFT JOIN kb_note_owners n ON n.object_id=o.object_id
@@ -210,7 +209,7 @@ func kbLoadDedupeProjects(db *sql.DB) ([]kbDedupeProject, error) {
 	out := make([]kbDedupeProject, 0, len(raw))
 	byID := make(map[string]int, len(raw))
 	for _, r := range raw {
-		meta, err := loadKBEntityMeta(db, r.id)
+		meta, err := kbReadMeta(db, &kbObject{ID: r.id, Kind: kbKindProject})
 		if err != nil {
 			return nil, err
 		}
@@ -239,7 +238,7 @@ func kbLoadDedupeProjects(db *sql.DB) ([]kbDedupeProject, error) {
 	}
 
 	// Collect active links between projects and chats/people/docs.
-	linkRows, err := db.Query(`SELECT l.from_id, l.to_id, o1.kind, o2.kind
+	linkRows, err := kbQuery(db, `SELECT l.from_id, l.to_id, o1.kind, o2.kind
 		FROM kb_links l
 		JOIN kb_objects o1 ON o1.object_id=l.from_id AND o1.status=?
 		JOIN kb_objects o2 ON o2.object_id=l.to_id AND o2.status=?
@@ -426,6 +425,11 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 		if v, ok := verdicts[key]; ok && v.settled(now) {
 			continue
 		}
+		if titles, err := kbMergeLostExclusions(e.db, c.A.ID, c.B.ID); err != nil {
+			return merged, err
+		} else if titles != nil {
+			continue
+		}
 		asked++
 		same, keepA, reason, err := e.judgeDuplicateProject(ctx, c)
 		if err != nil {
@@ -487,18 +491,9 @@ func (e *kbEngine) judgeDuplicateProject(ctx context.Context, c kbDedupeCandidat
 				chatNames = append(chatNames, strings.TrimSpace(title))
 			}
 		}
-		summary := ""
-		summaryPath := summaryPathFor(&kbObject{ID: p.ID, Kind: kbKindProject, Path: p.Path})
-		if raw, err := e.store.readText(summaryPath); err == nil {
-			summary = kbDedupeClip(string(raw), kbDedupeSummaryClipRunes)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("knowledge-base: dedupe read %s: %v", summaryPath, err)
-		} else if p.Path != "" && p.Path != summaryPath {
-			if raw, err := e.store.readText(p.Path); err == nil {
-				summary = kbDedupeClip(string(raw), kbDedupeSummaryClipRunes)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				log.Printf("knowledge-base: dedupe read %s: %v", p.Path, err)
-			}
+		summary, err := e.usableSummary(e.db, &kbObject{ID: p.ID, Kind: kbKindProject, Path: p.Path})
+		if err != nil {
+			log.Printf("knowledge-base: dedupe read summary of %s: %v", p.ID, err)
 		}
 		return KBDedupeSide{
 			Language: lang,
@@ -509,7 +504,7 @@ func (e *kbEngine) judgeDuplicateProject(ctx context.Context, c kbDedupeCandidat
 			Goal:     p.Meta.Goal,
 			Chats:    chatNames,
 			People:   len(p.People),
-			Summary:  summary,
+			Summary:  kbDedupeClip(summary, kbDedupeSummaryClipRunes),
 		}
 	}
 	sys, err := RenderKBDedupeSystem(lang)
