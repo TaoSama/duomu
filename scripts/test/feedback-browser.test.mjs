@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
 
-const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const executablePath = process.env.COLLIE_TEST_CHROMIUM;
 const preserveShots = !!process.env.COLLIE_FEEDBACK_SCREENSHOTS;
 let shots = "";
 const require = createRequire(import.meta.url);
@@ -265,7 +265,7 @@ async function narrowDemoFlow(browser) {
   }
 }
 
-test("real browser feedback flow on desktop and mobile demo", { skip: !executablePath }, async () => {
+test("real browser feedback flow on desktop and mobile demo", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   shots = preserveShots ? process.env.COLLIE_FEEDBACK_SCREENSHOTS : mkdtempSync(path.join(tmpdir(), "collie-feedback-"));
   mkdirSync(shots, { recursive: true });
