@@ -224,6 +224,69 @@
     margin-bottom: 0;
   }
 
+  /* Short narrow-landscape viewports (e.g. 568x390 phone sideways / split-screen):
+     portrait 5-tab (>= 500px tall) stays untouched; here compact #update-bar and
+     reclaim non-essential vertical chrome (.hdr-slots, .d-meta, .prompt-buttons-dock)
+     so #super-input & Send stay fully visible and clickable above #mob-tabbar
+     without hiding #update-bar or overlapping content. */
+  @media (max-height: 480px) {
+    body.mob-5tab > #update-bar {
+      min-height: 30px;
+      padding: calc(env(safe-area-inset-top) + 4px) 12px 4px;
+      font-size: var(--fs-small);
+      line-height: 1.25;
+    }
+
+    body.mob-5tab #v-duomu > .d-head {
+      min-height: 44px;
+      padding-block: 3px;
+    }
+
+    body.mob-5tab #v-duomu > .d-head > .hdr-slots,
+    body.mob-5tab #v-duomu .d-meta,
+    body.mob-5tab #super-composer .prompt-buttons-dock {
+      display: none;
+    }
+
+    body.mob-5tab #super-composer {
+      padding-top: 3px;
+      padding-bottom: 4px;
+    }
+
+    body.mob-5tab #super-composer .ptx-bar {
+      margin-bottom: 2px;
+    }
+
+    body.mob-5tab #super-composer .ptx-bar-row,
+    body.mob-5tab #super-composer .ptx-chips,
+    body.mob-5tab #super-composer .ptx-chip,
+    body.mob-5tab #super-composer .ptx-eye,
+    body.mob-5tab #super-composer .ptx-more {
+      min-height: 32px;
+    }
+
+    body.mob-5tab #super-composer .pending-wrap {
+      margin-bottom: 4px;
+    }
+
+    body.mob-5tab #super-composer .pending-bar,
+    body.mob-5tab #super-composer .pending-main,
+    body.mob-5tab #super-composer .pending-clear-all {
+      min-height: 34px;
+    }
+
+    body.mob-5tab #super-composer textarea {
+      min-height: 40px;
+      max-height: calc(var(--vh, 100dvh) * .22);
+      padding-top: 8px;
+      padding-bottom: 2px;
+    }
+
+    body.mob-5tab #super-composer .cbar {
+      padding: 2px 8px 4px;
+    }
+  }
+
   /* ── Hide duplicate workbench bottom bar & automation 7-tab strip under 5-Tab ── */
   body.mob-5tab #wb-tabs {
     display: none;

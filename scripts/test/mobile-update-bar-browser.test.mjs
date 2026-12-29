@@ -218,6 +218,62 @@ test("390px 5-tab in-flow #update-bar (ZH & EN): zero control occlusion across a
   assert.ok(Math.abs(narrowAudit.mainTop - narrowAudit.barBottom) <= 1, `344px .main (${narrowAudit.mainTop}) clears multi-line bar (${narrowAudit.barBottom})`);
 });
 
+test("Short landscape (568x390) chat with topics + pending bar + #update-bar keeps #super-input & send button visible and clickable above #mob-tabbar", async (t) => {
+  for (const cfg of [
+    { name: "568x390-en-light-desktop-ptr", width: 568, height: 390, mobile: false, lang: "en", theme: "light" },
+    { name: "568x390-zh-dark-touch-ptr", width: 568, height: 390, mobile: true, lang: "zh", theme: "dark" },
+  ]) {
+    const page = await openApp(t, { width: 390, height: 844, mobile: cfg.mobile, lang: cfg.lang, theme: cfg.theme }, "?clean#/collie");
+    await showRealUpdateBar(page);
+    await page.setViewportSize({ width: cfg.width, height: cfg.height });
+    await page.waitForTimeout(160);
+
+    const pre = await page.evaluate(() => {
+      const rect = (el) => {
+        if (!el) return null;
+        const b = el.getBoundingClientRect();
+        return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), height: Math.round(b.height), width: Math.round(b.width) };
+      };
+      const bar = document.getElementById("update-bar");
+      const ptx = document.getElementById("ptx-bar");
+      const pending = document.getElementById("pending-wrap");
+      const input = document.getElementById("super-input");
+      const send = document.querySelector("#super-composer .send");
+      const tabs = document.getElementById("mob-tabbar");
+      const inR = rect(input);
+      const hitAtCenter = inR
+        ? document.elementFromPoint(Math.round((inR.left + inR.right) / 2), Math.round((inR.top + inR.bottom) / 2))
+        : null;
+      return {
+        bar: rect(bar),
+        ptx: rect(ptx),
+        pending: rect(pending),
+        input: inR,
+        send: rect(send),
+        tabs: rect(tabs),
+        hitTag: hitAtCenter?.tagName || "",
+        hitId: hitAtCenter?.id || "",
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+
+    assert.ok(pre.bar && pre.bar.height >= 28 && pre.bar.height <= 60, `${cfg.name}: #update-bar remains visible (${pre.bar?.height}px)`);
+    assert.equal(pre.bar.top, 0, `${cfg.name}: #update-bar stays top-anchored`);
+    assert.ok(pre.ptx && pre.ptx.height > 0, `${cfg.name}: topics bar is present and visible`);
+    assert.ok(pre.pending && pre.pending.height > 0, `${cfg.name}: pending confirm bar is present and visible`);
+    assert.ok(pre.tabs && pre.tabs.top > 0, `${cfg.name}: #mob-tabbar visible before focus`);
+    assert.ok(pre.input && pre.input.top >= pre.bar.bottom && pre.input.bottom <= pre.tabs.top + 1, `${cfg.name}: #super-input (${pre.input?.top}..${pre.input?.bottom}) stays cleanly between #update-bar (${pre.bar.bottom}) and #mob-tabbar (${pre.tabs?.top})`);
+    assert.ok(pre.send && pre.send.bottom <= pre.tabs.top + 1, `${cfg.name}: send button (${pre.send?.top}..${pre.send?.bottom}) stays above #mob-tabbar (${pre.tabs?.top})`);
+    assert.equal(pre.hitId, "super-input", `${cfg.name}: center of #super-input hits TEXTAREA#super-input, got ${pre.hitTag}#${pre.hitId}`);
+    assert.equal(pre.overflowX, false, `${cfg.name}: zero horizontal overflow`);
+
+    // Real click on #super-input must succeed and focus the textarea (never intercepted by #mob-tabbar)
+    await page.locator("#super-input").click({ timeout: 3000 });
+    const activeId = await page.evaluate(() => document.activeElement?.id || "");
+    assert.equal(activeId, "super-input", `${cfg.name}: clicking #super-input focuses textarea`);
+  }
+});
+
 test("Foldable (760x900) and Desktop (1440x900) #update-bar stay floating, compact, and unaffected", async (t) => {
   for (const vp of [
     { name: "foldable-760", width: 760, height: 900, mobile: true, lang: "zh", theme: "light" },
