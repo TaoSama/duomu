@@ -117,8 +117,9 @@ class BrowserGateTests(unittest.TestCase):
         with (
             mock.patch.object(check, "run") as run,
             mock.patch.object(check, "run_browser_suites") as run_suites,
-            mock.patch.object(check, "capture") as capture,
+            mock.patch.object(check, "capture", return_value="Noto Sans CJK SC") as capture,
             mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
             check.run_browser_tests()
 
@@ -128,7 +129,7 @@ class BrowserGateTests(unittest.TestCase):
         self.assertEqual(sorted(test.args[0]), sorted(check.BROWSER_TESTS))
         self.assertEqual(test.kwargs["env"]["DUOMU_TEST_DEMO_DIR"], demo)
         self.assertEqual(test.kwargs["env"]["COLLIE_TEST_PLAYWRIGHT"], "/installed/playwright")
-        capture.assert_called_once_with(["diff", "-qr", str(check.ROOT / "docs" / "demo"), demo])
+        self.assertEqual(capture.call_args_list[0].args[0], ["diff", "-qr", str(check.ROOT / "docs" / "demo"), demo])
         self.assertFalse(Path(demo).parent.exists())
 
     def test_browser_and_shard_env_strip_live_hub_variables(self):
@@ -180,8 +181,9 @@ class BrowserGateTests(unittest.TestCase):
             mock.patch.dict(os.environ, polluted, clear=True),
             mock.patch.object(check, "run") as run,
             mock.patch.object(check, "run_browser_suites") as run_suites,
-            mock.patch.object(check, "capture"),
+            mock.patch.object(check, "capture", return_value="Noto Sans CJK SC"),
             mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
             check.run_browser_tests()
         for call in [*run.call_args_list, *run_suites.call_args_list]:
@@ -200,6 +202,27 @@ class BrowserGateTests(unittest.TestCase):
             check.execute({"build": True, "internal_duomu": False, "go_packages": [], "frontend": False}, "build")
         commands = [call.args[0] for call in run.call_args_list]
         self.assertIn(["go", "test", "-count=1", "./internal/testenv"], commands)
+
+    def test_another_chinese_font_is_named_locally_and_fails_in_ci(self):
+        with (
+            mock.patch.object(check, "capture", return_value="Droid Sans Fallback"),
+            contextlib.redirect_stderr(io.StringIO()) as warned,
+        ):
+            self.assertIn("Droid Sans Fallback", check.check_cjk_font({}))
+            self.assertIn("Droid Sans Fallback", warned.getvalue())
+            with self.assertRaisesRegex(check.CheckError, "Droid Sans Fallback"):
+                check.check_cjk_font({"GITHUB_ACTIONS": "true"})
+
+    def test_a_browser_failure_repeats_that_the_font_differs(self):
+        with (
+            mock.patch.object(check, "run"),
+            mock.patch.object(check, "capture", return_value="PingFang SC"),
+            mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
+            mock.patch.object(check, "run_browser_suites", side_effect=check.CheckError("bad.mjs failed")),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(check.CheckError, "(?s)bad.mjs failed.*PingFang SC"),
+        ):
+            check.run_browser_tests(base_env={"PATH": os.environ.get("PATH", "")})
 
     def test_stale_demo_fails_without_starting_browser(self):
         with (
@@ -246,6 +269,7 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(len(matrices), 2)
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
+        self.assertEqual(matrices[1][1], "6", "the browser suites need six runners to stay within the time limit")
 
     def test_run_pattern_is_anchored_and_escaped(self):
         self.assertEqual(shards.test_pattern(["TestA", "Test.B"]), "^(TestA|Test\\.B)$")
@@ -306,7 +330,7 @@ class ParallelTests(unittest.TestCase):
 
     def test_failed_browser_suite_fails_the_gate_after_the_others_ran(self):
         def run(command, **kwargs):
-            return subprocess.CompletedProcess(command, int(command[-1] == "bad.mjs"), stdout="")
+            return subprocess.CompletedProcess(command, int(command[-1] == "bad.mjs"), stdout="# pass 1\n# skipped 0\n")
 
         with (
             mock.patch.object(check.subprocess, "run", side_effect=run) as started,
@@ -315,6 +339,49 @@ class ParallelTests(unittest.TestCase):
         ):
             check.run_browser_suites(["bad.mjs", "good.mjs"], env={})
         self.assertEqual(started.call_count, 2)
+
+    def test_a_suite_that_skipped_itself_fails_the_gate(self):
+        for output, reason in (("", "ran no test"), ("# pass 0\n# skipped 3\n", "ran no test"), ("ℹ pass 1\nℹ skipped 2\n", "skipped 2")):
+            with (
+                self.subTest(output),
+                mock.patch.object(check.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=output)),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(check.CheckError, f"idle.mjs {reason}"),
+            ):
+                check.run_browser_suites(["idle.mjs"], env={})
+        allowed = next(iter(check.ALLOWED_BROWSER_SKIPS))
+        self.assertEqual(check.idle_browser_suite(allowed, "# pass 1\n# skipped 1\n"), "")
+
+    def test_an_unregistered_browser_suite_fails_the_gate(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = Path(root) / "scripts" / "test" / "nested"
+            tests.mkdir(parents=True)
+            (tests / "helper.mjs").write_text("process.env.COLLIE_TEST_PLAYWRIGHT;\n")
+            (tests / "plain.test.mjs").write_text('import "node:test";\n')
+            with mock.patch.object(check, "ROOT", Path(root)):
+                check.check_browser_registration()
+                for source in ('import { chromium } from "playwright";', 'require("playwright-core")', "await import('@playwright/test')"):
+                    with self.subTest(source):
+                        direct = tests / "direct.test.mjs"
+                        direct.write_text(source + "\n")
+                        with self.assertRaisesRegex(check.CheckError, "scripts/test/nested/direct.test.mjs"):
+                            check.check_browser_registration()
+                        direct.unlink()
+                (tests / "panel.test.mjs").write_text('import { open } from "./helper.mjs";\n')
+                with self.assertRaisesRegex(check.CheckError, "scripts/test/nested/panel.test.mjs"):
+                    check.check_browser_registration()
+                with mock.patch.dict(check.UNREGISTERED_BROWSER_TESTS, {"scripts/test/nested/panel.test.mjs": "reason"}):
+                    check.check_browser_registration()
+
+    def test_every_browser_suite_is_registered_once_and_exists(self):
+        check.check_browser_registration()
+        self.assertEqual(len(set(check.BROWSER_TESTS)), len(check.BROWSER_TESTS))
+        for name in (*check.BROWSER_TESTS, *check.UNREGISTERED_BROWSER_TESTS):
+            self.assertTrue((check.ROOT / name).is_file(), name)
+        self.assertLessEqual(check.CDP_BROWSER_TESTS | set(check.ALLOWED_BROWSER_SKIPS), set(check.BROWSER_TESTS) | set(check.UNREGISTERED_BROWSER_TESTS))
+        self.assertFalse(set(check.BROWSER_TESTS) & set(check.UNREGISTERED_BROWSER_TESTS))
+        self.assertTrue(all(check.UNREGISTERED_BROWSER_TESTS.values()))
+
 
 class ReuseTests(unittest.TestCase):
     TREE = "a" * 40

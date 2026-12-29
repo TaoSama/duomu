@@ -93,7 +93,12 @@ duomuApp.register(function* (shared) {
         shared.inboxMode = "reply";
       }
     }
-    if (pushStep && inboxTakesStep() && history.state?.inboxConv !== id) (0, shared.layerStep)({ inboxConv: id });
+    const stepConv = history.state?.inboxConv;
+    if (pushStep && stepConv !== id) {
+      if (inboxTakesStep()) (0, shared.layerStep)({ inboxConv: id });
+      // Unfolded, both columns show: the step opened while folded follows the selection.
+      else if (stepConv) history.replaceState({ ...history.state, inboxConv: id, inboxTopic: undefined }, "");
+    }
     const legacySeen = !preview && prevConv && prevConv.ext !== "larkx";
     if (legacySeen) shared.inboxList.seen(id);
     (0, shared.drawAuto)(autoData.inbox);

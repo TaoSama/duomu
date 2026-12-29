@@ -2,10 +2,9 @@
 // computers, long names, larger text and any sidebar width.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { SCREENS, eachPage, launch, openApp, settle } from "./ui-invariants/crawl.mjs";
+import { SCREENS, eachPage, kind, launch, openApp, settle } from "./ui-invariants/crawl.mjs";
 import { COMPUTERS, crowd, scaleText } from "./ui-invariants/crowded.mjs";
-import { known } from "./ui-invariants/known-issues.mjs";
-import { report } from "./ui-invariants/pages.mjs";
+import { judge, report } from "./ui-invariants/pages.mjs";
 
 const TEXT_SCALES = [1, 1.3];
 
@@ -38,7 +37,7 @@ for (const name of ["phone", "foldable", "desktop"]) {
     t.after(() => Promise.all(opened.map((o) => o.context.close())));
     await Promise.all(opened.map((o) => scaleText(o.page, TEXT_SCALES.at(-1))));
     const found = [];
-    await eachPage(opened.map((o) => o.page), async (route, page) => { found.push(...(await hidden(page, route)).filter((v) => !known(name, v))); });
-    assert.equal(found.length, 0, `\n${report(found)}\n`);
+    await eachPage(opened.map((o) => o.page), async (route, page) => { found.push(...await hidden(page, kind(route))); });
+    judge(name, found, "options");
   });
 }

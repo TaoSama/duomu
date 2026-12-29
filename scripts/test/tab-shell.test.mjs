@@ -87,3 +87,29 @@ test("a change waiting to be drawn is handed to show() when the tab opens", () =
   assert.equal(f.shell.enter("collie", ""), true);
   assert.deepEqual(shown, [true, false]);
 });
+
+test("a parked chat draws what it missed: in an older part too, and when no redraw was asked for", () => {
+  const tabs = new Map(), calls = [];
+  const shared = {
+    $: () => null, esc: String, tabShell: { register: (id, methods) => tabs.set(id, methods) },
+    superRead: { read: { latest: "e1" }, unread: 0 }, readingHistory: false, sup: {}, drawnSup: null,
+    openSuperRead() { calls.push("open at the first unread"); }, renderSuper(opts) { calls.push(opts.preserve ? "redraw in place" : "redraw"); shared.drawnSup = shared.sup; },
+  };
+  vm.runInNewContext(readFileSync(new URL("../../web/app-mobile-5tab-views.js", import.meta.url), "utf8"), {
+    duomuApp: { register(init) { const module = init(shared); module.next(); module.next(); } },
+    document: { addEventListener() {} }, addEventListener() {}, globalThis: {}, window: {}, console,
+  });
+  const chat = tabs.get("chat"), back = (stale) => { calls.length = 0; chat.show({ stale }); return [...calls]; };
+  shared.drawnSup = shared.sup;
+  chat.hide();
+  assert.deepEqual(back(false), [], "nothing changed, nothing drawn");
+  assert.deepEqual(back(true), ["redraw in place"]);
+  shared.sup = {};
+  assert.deepEqual(back(false), ["redraw in place"], "drawn from an older snapshot, though never marked stale");
+  shared.superRead = { read: { latest: "e2" }, unread: 1 };
+  assert.deepEqual(back(true), ["open at the first unread"]);
+  chat.hide();
+  shared.superRead = { read: { latest: "e3" }, unread: 2 };
+  shared.readingHistory = true;
+  assert.deepEqual(back(true), ["redraw in place"], "the reader stays in the older part, with its cards up to date");
+});

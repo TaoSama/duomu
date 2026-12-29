@@ -15,10 +15,12 @@ sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执�
 ```bash
 sh scripts/check.sh --component frontend       # 语法、设计规则、Node 测试和浏览器用例
 sh scripts/check.sh --component frontend-unit  # 不含浏览器用例
-sh scripts/check.sh --component browser --shard-index 0 --shard-count 5
+sh scripts/check.sh --component browser --shard-index 0 --shard-count 6
 ```
 
 已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。CI 用 `scripts/setup-browser.sh` 准备浏览器，见下文。
+
+浏览器用例统一用 Noto Sans CJK 量中文，CI 会装 `fonts-noto-cjk`。运行前先打印浏览器实际用的中文字体：CI 上不是这套字体就失败；本机不是这套字体时给出警告并继续，失败时再提示一次，因为文字宽度不同，本机的结果可能和 CI 不一致。Debian 和 Ubuntu 用 `sudo apt install fonts-noto-cjk` 安装。用例在临时 HOME 下运行，只装在用户目录里的字体不会生效。
 
 `--base` 先取与 `HEAD` 的 merge-base，再比较工作区，因此包含已提交、暂存、未暂存和未跟踪文件。基线无效时直接失败，不自动降级为空计划。无参数始终全量；没有受影响检查时要确认基线是否符合预期。
 
@@ -30,7 +32,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/duomu` 四分片、其他受影响 Go 包、前端检查、浏览器用例五分片各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
+`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/duomu` 四分片、其他受影响 Go 包、前端检查、浏览器用例六分片各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
 
 - 主分支 push：与该次 push 的 `before` 提交比较。
 - 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
@@ -54,7 +56,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 编译测试时用 `-vet=off`：只要选中 Go 测试，build 组件就会对全仓库运行 `go vet ./...`，已包含 `go test` 默认的检查子集。
 
-浏览器用例按文件分五片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。
+浏览器用例按文件分六片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。
 
 其他受影响 Go 包也通过同一 runner 逐包并发执行，每包为 1/1 单片；无测试包由 other 组件显式传 `--allow-empty` 跳过。`internal/duomu` 不允许空枚举，避免分片器失效时静默漏测。
 

@@ -2,8 +2,10 @@
 // nothing about individual pages, and returns [{ rule, el, detail }].
 window.__ui = (() => {
   const CONTROL = "button, a[href], input, select, textarea, summary, [role=button], [role=tab], [role=menuitem], [role=switch], [role=option]";
-  const PANEL = "dialog, [role=dialog], [role=menu], [role=listbox], [popover], .menu, #task-panel";
+  // An opened panel says what it is; anything else that covers the page is a defect.
+  const PANEL = "dialog, [role=dialog], [role=menu], [role=listbox], [popover]";
   const TOL = 1.5;
+  const END_ITEMS = 6;
   const DOT_MAX = 16;
   const round = (n) => Math.round(n * 10) / 10;
   const area = (r) => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top);
@@ -13,8 +15,9 @@ window.__ui = (() => {
   });
   const show = (r) => `${round(r.left)},${round(r.top)} ${round(r.right - r.left)}×${round(r.bottom - r.top)}`;
   const viewport = () => ({ left: 0, top: 0, right: innerWidth, bottom: innerHeight });
-  const visible = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })
-    && area(el.getBoundingClientRect()) > 0;
+  // Text for screen readers only is boxed into a pixel or clipped to nothing.
+  const readerOnly = (el) => { const r = el.getBoundingClientRect(); return r.width <= 1 || r.height <= 1 || getComputedStyle(el).clipPath === "inset(50%)"; };
+  const visible = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) && !readerOnly(el);
 
   function name(el) {
     const one = (e) => {
@@ -28,10 +31,8 @@ window.__ui = (() => {
   }
   const label = (el) => (el.getAttribute("aria-label") || el.innerText || el.title || "").trim().replace(/\s+/g, " ").slice(0, 40);
 
-  // The surface under test: the panel just opened, else the top modal dialog, else the page.
-  let panelEl = null;
+  // The surface a user can act on: the top modal dialog, or the page.
   function layer() {
-    if (panelEl?.isConnected && visible(panelEl)) return panelEl;
     const modals = [...document.querySelectorAll("dialog:modal")].filter(visible);
     return modals[modals.length - 1] || document.body;
   }
@@ -67,88 +68,134 @@ window.__ui = (() => {
     return r;
   }
 
+  // Each line of text as its letters fill it. The font's own box is taller than the
+  // letters and differs by font, so it would look cut in any tight line.
+  function lines(node, size) {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5).map((r) => {
+      const trim = Math.max(0, r.height - size) / 2;
+      return { left: r.left, right: r.right, top: r.top + trim, bottom: r.bottom - trim };
+    });
+  }
   function texts(root) {
-    const out = [];
+    const out = [], sizes = new Map();
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const checked = new Map();
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      const text = n.data.trim();
-      const el = n.parentElement;
+      const text = n.data.trim(), el = n.parentElement;
       if (!text || !el || el.closest("svg, script, style, template, .xterm, iframe, [aria-hidden=true], [inert]")) continue;
-      if (!checked.has(el)) checked.set(el, visible(el));
-      if (!checked.get(el)) continue;
-      const range = document.createRange();
-      range.selectNodeContents(n);
-      const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
-      if (rects.length) out.push({ el, text, rects });
+      if (!sizes.has(el)) sizes.set(el, visible(el) ? parseFloat(getComputedStyle(el).fontSize) : 0);
+      const size = sizes.get(el);
+      if (!size) continue;
+      const rects = lines(n, size);
+      if (rects.length) out.push({ el, node: n, size, text, rects });
     }
     return out;
   }
   const controls = (root) => [...root.querySelectorAll(CONTROL)].filter((el) => visible(el) && !el.closest("svg, [aria-hidden=true], [inert]"));
 
   const alpha = (c) => (c === "transparent" ? 0 : Number(/rgba\(.*,\s*([\d.]+)\)/.exec(c)?.[1] ?? /\/\s*([\d.]+)\)/.exec(c)?.[1] ?? 1));
-  const paints = (el) => {
+  const near = (r, x, y) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1;
+  // Whether `el` puts something visible at the point. A see-through button counts
+  // where its icon, label or border is, not over its enlarged touch area.
+  function paintsAt(el, x, y) {
     const cs = getComputedStyle(el);
-    return alpha(cs.backgroundColor) > 0.3 || cs.backgroundImage !== "none" || /^(IMG|VIDEO|CANVAS|IFRAME|INPUT|TEXTAREA)$/.test(el.tagName) || !!el.closest("svg")
-      || [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
-  };
-  const share = (a, b, sel) => a.closest(sel) && a.closest(sel) === b.closest(sel);
-  // A list row is often one big link with its own small tags and buttons on top.
-  const related = (hit, el) => hit.contains(el) || el.contains(hit) || share(hit, el, "label")
-    || (share(hit, el, "li") && area(hit.getBoundingClientRect()) < area(el.getBoundingClientRect()) / 2);
-  // The painted element covering a point of `el`, if it belongs to something else.
+    if (alpha(cs.backgroundColor) > 0.3 || cs.backgroundImage !== "none" || /^(IMG|VIDEO|CANVAS|IFRAME|INPUT|TEXTAREA)$/.test(el.tagName) || el.closest("svg")) return true;
+    if (el.matches(CONTROL) && near(el.getBoundingClientRect(), x, y)) {
+      if (parseFloat(cs.borderTopWidth) > 0 && alpha(cs.borderTopColor) > 0.1) return true;
+      if ([...el.querySelectorAll("svg, img")].some((icon) => near(icon.getBoundingClientRect(), x, y))) return true;
+    }
+    return [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim() && lines(n, parseFloat(cs.fontSize)).some((r) => near(r, x, y)));
+  }
+  const related = (hit, el) => hit.contains(el) || el.contains(hit) || (hit.closest("label") && hit.closest("label") === el.closest("label"));
+  // What covers a point of `el`, if it belongs to something else.
   function coveredAt(el, x, y, needsPaint) {
-    for (const hit of document.elementsFromPoint(x, y)) {
+    const hits = document.elementsFromPoint(x, y);
+    // The corner of a round button is not part of it: whatever shows there covers nothing.
+    if (!hits.some((hit) => el.contains(hit))) return null;
+    for (const hit of hits) {
       if (related(hit, el)) return null;
-      if (needsPaint && !(paints(hit) && visible(hit))) continue;
-      // An opened panel may lie over the page; a banner, toast or button may not.
+      if (needsPaint && !(visible(hit) && paintsAt(hit, x, y))) continue;
       const panel = hit.closest(PANEL);
       return panel && !panel.contains(el) ? null : hit;
     }
     return null;
   }
-  const points = (r) => {
-    const y = (r.top + r.bottom) / 2, w = r.right - r.left;
-    return [[r.left + w / 2, y], [r.left + w / 5, y], [r.right - w / 5, y]];
-  };
-  function covering(el, rects, needsPaint) {
-    for (const rect of rects()) {
-      const r = seen(el, rect, needsPaint);
-      if (r.right - r.left < 3 || r.bottom - r.top < 3) continue;
-      for (const [x, y] of points(r)) {
-        const by = coveredAt(el, x, y, needsPaint);
-        if (by) return by;
-      }
+  // Only controls and lifted elements can end up over something else.
+  const coverers = () => [...document.body.querySelectorAll("*")].filter((el) => {
+    if (el.closest("svg") && el.tagName !== "svg") return false;
+    const cs = getComputedStyle(el);
+    return (el.matches(CONTROL) || cs.position !== "static" || cs.transform !== "none") && visible(el);
+  });
+  // What covers one box of an item: a line of its text, or the control itself.
+  function covering(it, rect, over) {
+    const r = seen(it.el, rect, it.paint);
+    if (r.right - r.left < 3 || r.bottom - r.top < 3) return null;
+    for (const o of over) {
+      const c = cut(r, o.getBoundingClientRect());
+      const w = c.right - c.left, h = c.bottom - c.top;
+      if (w < 3 || h < 3 || related(o, it.el)) continue;
+      // Losing a sliver of a large touch area is fine, losing letters is not.
+      if (!it.paint && w * h < area(r) / 4) continue;
+      const by = [[c.left + w / 2, c.top + h / 2], [c.left + Math.min(4, w / 2), c.top + h / 2], [c.right - Math.min(4, w / 2), c.top + h / 2]]
+        .map(([x, y]) => coveredAt(it.el, x, y, it.paint)).find((hit) => hit && o.contains(hit));
+      if (by) return by;
     }
     return null;
   }
+  // The same after scrolling that box to the middle, the end and the start of its list.
+  function coveredAnywhere(it, index, over) {
+    const boxes = scrollers(it.el).map((box) => [box, box.scrollTop, box.scrollLeft]);
+    let by = covering(it, it.rects()[index], over);
+    for (const block of by && boxes.length ? ["center", "end", "start"] : []) {
+      it.el.scrollIntoView({ block, inline: "center", behavior: "instant" });
+      const [box] = boxes[0], r = it.rects()[index], view = innerBox(box), half = (r.bottom - r.top) / 2;
+      const target = { center: (view.top + view.bottom) / 2, end: view.bottom - half, start: view.top + half }[block];
+      box.scrollBy({ top: r.top + half - target, behavior: "instant" });
+      if (!(by = covering(it, it.rects()[index], over))) break;
+    }
+    for (const [box, top, left] of boxes) box.scrollTo({ top, left, behavior: "instant" });
+    return by;
+  }
 
-  // 1. Nothing covers a control or a line of text once it is scrolled into view.
+  // 1. Nothing covers a control or a line of text once it is scrolled into view,
+  // and the end of every list can be scrolled clear of the bars around it.
   function occlusion() {
-    // Paint order includes elements that let taps through.
+    const root = layer(), out = [], reported = new Set();
+    const over = coverers();
     const all = document.createElement("style");
-    all.textContent = "* { pointer-events: auto !important; }";
-    const root = layer(), out = [];
+    all.textContent = "* { pointer-events: auto !important; }"; // paint order includes what lets taps through
     const items = [
       ...controls(root).filter((el) => getComputedStyle(el).pointerEvents !== "none")
-        .map((el) => ({ el, rects: () => [el.getBoundingClientRect()], paint: false, kind: "control" })),
-      ...texts(root).map((t) => ({
-        el: t.el, paint: true, kind: "text", text: t.text,
-        rects: () => [...(() => { const r = document.createRange(); r.selectNodeContents(t.el); return r.getClientRects(); })()].filter((r) => r.width > 1).slice(0, 4),
-      })),
+        .map((el) => ({ el, rects: () => [el.getBoundingClientRect()], paint: false, kind: "control", text: label(el) })),
+      ...texts(root).map((t) => ({ el: t.el, rects: () => lines(t.node, t.size), paint: true, kind: "text", text: t.text })),
     ];
-    for (const it of items) {
-      if (it.paint && !all.isConnected) document.head.append(all);
-      let by = covering(it.el, it.rects, it.paint);
-      if (!by) continue;
-      const boxes = scrollers(it.el).map((box) => [box, box.scrollTop, box.scrollLeft]);
-      // Scrolling content may pass under a bar; it must be readable somewhere.
-      for (const block of boxes.length ? ["center", "end", "start"] : []) {
-        it.el.scrollIntoView({ block, inline: "center", behavior: "instant" });
-        if (!(by = covering(it.el, it.rects, it.paint))) break;
+    const check = (list) => {
+      for (const it of list) {
+        if (reported.has(it)) continue;
+        if (it.paint !== all.isConnected) it.paint ? document.head.append(all) : all.remove();
+        // Scrolling can hide a control, such as the button that jumps to the end.
+        if (!visible(it.el) || !it.paint && getComputedStyle(it.el).pointerEvents === "none") continue;
+        const by = it.rects().map((rect, i) => covering(it, rect, over) && coveredAnywhere(it, i, over)).find(Boolean);
+        if (!by) continue;
+        reported.add(it);
+        out.push({ rule: "occlusion", el: name(it.el), detail: `${it.kind} "${it.text.slice(0, 30)}" covered by ${name(by)}` });
       }
-      for (const [box, top, left] of boxes) box.scrollTo({ top, left, behavior: "instant" });
-      if (by) out.push({ rule: "occlusion", el: name(it.el), detail: `${it.kind} "${(it.text || label(it.el)).slice(0, 30)}" covered by ${name(by)}` });
+    };
+    check(items);
+    for (const box of new Set(items.flatMap((it) => scrollers(it.el)))) {
+      if (box.scrollHeight <= box.clientHeight + 1) continue;
+      const last = items.filter((it) => box.contains(it.el)).slice(-END_ITEMS);
+      const boxes = [box, ...scrollers(box)].map((b) => [b, b.scrollTop, b.scrollLeft]);
+      last.at(-1)?.el.scrollIntoView({ block: "end", behavior: "instant" });
+      box.scrollTo({ top: box.scrollHeight, behavior: "instant" });
+      check(last);
+      for (const it of last) {
+        const whole = it.rects().at(-1);
+        if (whole && !reported.has(it) && cut(whole, viewport()).bottom < whole.bottom - (whole.bottom - whole.top) / 4)
+          out.push({ rule: "end-unreachable", el: name(it.el), detail: `${it.kind} "${it.text.slice(0, 30)}" stays below the screen at the end of ${name(box)}` });
+      }
+      for (const [b, top, left] of boxes) b.scrollTo({ top, left, behavior: "instant" });
     }
     all.remove();
     return out;
@@ -170,10 +217,11 @@ window.__ui = (() => {
       for (const [p, cs] of clippers(el, own)) {
         if (p.contains(root) && p !== root) break;
         const box = innerBox(p), next = cut(r, box);
+        if (readerOnly(p)) return;
         const sx = scrolls(p, cs, "x"), sy = scrolls(p, cs, "y");
         const lostX = (r.right - r.left) - (next.right - next.left), lostY = (r.bottom - r.top) - (next.bottom - next.top);
         const ellipsis = cs.textOverflow === "ellipsis" || cs.webkitLineClamp !== "none";
-        if (area(next) === 0) return;
+        if (next.right - next.left < 1 || next.bottom - next.top < (r.bottom - r.top) * 0.15) return;
         if (!sx && !ellipsis && lostX > TOL) return void out.push({ rule: "clipped-x", el: name(el), detail: `${what} loses ${round(lostX)}px in ${name(p)}` });
         if (!sy && lostY > Math.max(TOL, (r.bottom - r.top) * 0.25)) return void out.push({ rule: "clipped-y", el: name(el), detail: `${what} loses ${round(lostY)}px in ${name(p)}` });
         if (sx || sy || ellipsis) return;
@@ -182,7 +230,7 @@ window.__ui = (() => {
       const lost = Math.max(view.left - r.left, r.right - view.right);
       if (lost > TOL && area(cut(r, view)) > 0) out.push({ rule: "clipped-x", el: name(el), detail: `${what} is ${round(lost)}px outside the screen` });
     };
-    for (const t of texts(root)) for (const r of t.rects.slice(0, 6)) check(t.el, r, `"${t.text.slice(0, 30)}"`, true);
+    for (const t of texts(root)) for (const r of t.rects) check(t.el, r, `"${t.text.slice(0, 30)}"`, true);
     for (const el of root.querySelectorAll("*")) {
       const r = el.getBoundingClientRect();
       const small = r.width > 2 && r.width <= DOT_MAX && r.height > 2 && r.height <= DOT_MAX;
@@ -194,16 +242,19 @@ window.__ui = (() => {
 
   // 3. Every option of a group is on show or can be scrolled to. Wrapped rows that
   // only scroll inside their own strip count as hidden: nothing hints at them.
+  const optionsOf = (group) => [...group.children].filter(visible)
+    .map((c) => (c.matches(CONTROL) ? c : c.querySelectorAll(CONTROL).length === 1 ? c.querySelector(CONTROL) : null))
+    .filter((c) => c && visible(c) && getComputedStyle(c).display !== "inline");
   function options() {
     const out = [];
     for (const el of layer().querySelectorAll("*")) {
-      const all = [...el.children].filter((c) => c.matches(CONTROL) && visible(c) && getComputedStyle(c).display !== "inline");
+      const all = optionsOf(el);
       if (all.length < 2 || el.closest("[aria-hidden=true], [inert]")) continue;
       const lost = all.filter((o) => {
         let r = o.getBoundingClientRect();
         for (const [p, cs] of clippers(o)) {
           const next = cut(r, innerBox(p)), sx = scrolls(p, cs, "x"), sy = scrolls(p, cs, "y");
-          if (area(next) === 0) return p === el && sy && cs.flexWrap === "wrap" || !(sx || sy);
+          if (area(next) === 0) return !(sx || sy) || sy && p.clientHeight < innerHeight * 0.3 && getComputedStyle(el).flexWrap === "wrap";
           if (sx || sy) return false;
           r = next;
         }
@@ -231,9 +282,9 @@ window.__ui = (() => {
       if (text && el.scrollWidth > el.clientWidth + 1 && el.clientWidth < parseFloat(cs.fontSize) * 2.6 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
         out.push({ rule: "label-crushed", el: name(el), detail: `"${text.slice(0, 30)}" shows ${el.clientWidth}px of ${el.scrollWidth}px` });
     }
-    // A selector is one row. A deliberate grid fills its rows evenly; a wrapped one leaves a rest.
+    // A selector is one row, or a grid of equal cells in even rows. Anything else ran out of width.
     for (const el of root.querySelectorAll("*")) {
-      const options = [...el.children].filter((c) => c.matches("button, [role=tab], [role=radio], label") && visible(c));
+      const options = optionsOf(el).filter((o) => !o.matches("input, select, textarea, [role=switch]"));
       if (options.length < 3 || !options.some((o) => o.matches(".on, .active, [aria-pressed=true], [aria-selected=true], [aria-checked=true]"))) continue;
       const counts = [];
       let bottom = -Infinity;
@@ -241,59 +292,28 @@ window.__ui = (() => {
         if (r.top >= bottom - 1) { counts.push(0); bottom = r.bottom; }
         counts[counts.length - 1]++;
       }
-      if (counts.length > 1 && counts[0] > 1 && counts.at(-1) < counts[0]) out.push({ rule: "row-wrapped", el: name(el), detail: `${options.length} options take ${counts.join("+")}` });
+      const widths = options.map((o) => o.getBoundingClientRect().width);
+      const grid = Math.max(...widths) - Math.min(...widths) < 2 && counts.every((n) => n === counts[0]);
+      if (counts.length > 1 && counts[0] > 1 && !grid) out.push({ rule: "row-wrapped", el: name(el), detail: `${options.length} options take ${counts.join("+")}` });
     }
     return out;
   }
 
-  // 5. The surface shows something: readable text or controls inside the screen.
+  // 5. The page shows something below its header.
   function ink() {
-    const main = [...document.querySelectorAll("dialog:modal, .view:not([hidden]), #task-panel:not([hidden])")].filter(visible).pop() || document.body;
-    const chars = texts(main).reduce((sum, t) => sum + (t.rects.some((r) => area(cut(r, viewport())) > 4) ? t.text.length : 0), 0);
+    const wide = (el) => el.getBoundingClientRect().width > innerWidth * 0.9;
+    const main = [...document.querySelectorAll("dialog:modal, .view:not([hidden]), #task-panel:not([hidden])")].filter(visible).pop()
+      || [...document.querySelectorAll(".side")].find((el) => visible(el) && wide(el));
+    if (!main) return { el: "", chars: 0 };
+    const chars = texts(main).filter((t) => { const head = t.el.closest(".d-head"); return !head || !main.contains(head); })
+      .reduce((sum, t) => sum + (t.rects.some((r) => area(seen(t.el, r, true)) > 4) ? t.text.length : 0), 0);
     return { el: name(main), chars };
   }
 
-  // Newly shown surfaces after a tap, whatever they are built from.
-  function surfaces() {
-    return [...document.body.querySelectorAll("*")].filter((el) => {
-      const cs = getComputedStyle(el);
-      if (!/fixed|absolute/.test(cs.position) && !el.matches("dialog[open]")) return false;
-      const r = el.getBoundingClientRect();
-      return r.width >= 80 && r.height >= 60 && !el.closest("svg, [aria-hidden=true]") && visible(el) && area(cut(r, viewport())) > 0
-        && (el.querySelector(CONTROL) || el.innerText?.trim());
-    });
-  }
-  const shape = () => `${location.hash} ${document.querySelectorAll("dialog[open]").length} ${document.getElementsByTagName("*").length}`;
-  let before = { surfaces: new Set(), shape: "" };
-  function tap(key) {
-    const found = triggers().find((t) => t.key === key);
-    if (!found) return false;
-    panelEl = null;
-    before = { surfaces: new Set(surfaces()), shape: shape() };
-    document.querySelector(`[data-ui-t="${found.index}"]`).click();
-    return true;
-  }
-  function opened() {
-    const fresh = surfaces().filter((el) => !before.surfaces.has(el));
-    const panel = panelEl = fresh.find((el) => el.matches("dialog:modal")) || fresh[0] || null;
-    return { hash: location.hash, panel: panel ? name(panel) : "", changed: !!panel || shape() !== before.shape };
-  }
-  function triggerKey(el) {
-    const data = [...el.attributes].map((a) => a.name).filter((n) => n.startsWith("data-") && !n.startsWith("data-i18n")).sort().join(",");
-    return `${el.tagName}|${el.id}|${[...el.classList].sort().join(".")}|${data}|${el.closest("section[id], dialog, aside, nav, header, .card")?.id || ""}`;
-  }
-  const triggers = () => {
-    let n = 0;
-    panelEl = null;
-    return controls(layer()).filter((el) => el.matches("button, summary, [role=button], [role=tab]") && !el.disabled).map((el) => {
-      el.dataset.uiT = String(n);
-      return { index: n++, key: triggerKey(el).replace("data-ui-t", ""), name: name(el), label: label(el) };
-    });
-  };
   const routes = () => [...new Set([...document.querySelectorAll('a[href^="#/"]')].map((a) => a.getAttribute("href")))];
   const audit = () => {
     const all = [...occlusion(), ...clipping(), ...options(), ...squeezed()];
     return [...new Map(all.map((v) => [`${v.rule}|${v.el}|${v.detail}`, v])).values()];
   };
-  return { name, label, visible, layer, occlusion, clipping, options, squeezed, ink, surfaces, triggers, tap, opened, reset: () => { panelEl = null; }, routes, audit };
+  return { name, options, ink, routes, audit };
 })();

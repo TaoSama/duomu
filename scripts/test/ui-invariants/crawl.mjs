@@ -1,5 +1,5 @@
-// Finds every page and panel of the demo app by itself: pages come from the
-// app's own links, panels from tapping each kind of button once per screen size.
+// Finds every page of the demo app by itself, from the routes in the web source
+// and the links on the pages it opens.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
@@ -10,7 +10,7 @@ const MIME = {
   ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
   ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json",
 };
-const PROBES = readFileSync(new URL("./probes.js", import.meta.url), "utf8");
+export const PROBES = readFileSync(new URL("./probes.js", import.meta.url), "utf8");
 const QUIET_MS = 120;
 const SETTLE_MAX_MS = 2500;
 // Every fixed route written anywhere in the web source; links found on the way add the rest.
@@ -28,7 +28,8 @@ export const SCREENS = {
 };
 
 // A real local server lets Chromium keep its caches, so a reload costs a quarter
-// of what intercepted requests do. Nothing else on the network resolves.
+// of what intercepted requests do. It starts last, so a browser that cannot start
+// leaves nothing listening.
 export async function launch({ rewrite } = {}) {
   const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
   if (!playwright) throw new Error("Run scripts/check.sh or set COLLIE_TEST_PLAYWRIGHT");
@@ -40,11 +41,11 @@ export async function launch({ rewrite } = {}) {
     const body = readFileSync(file);
     res.end(rewrite && pathname === "/demo.js" ? rewrite(body.toString("utf8")) : body);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const browser = await createRequire(import.meta.url)(playwright).chromium.launch({
     executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined,
     args: ["--no-sandbox", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     browser,
     origin: `http://127.0.0.1:${server.address().port}`,
@@ -57,6 +58,8 @@ export async function openApp({ browser, origin }, { width, height, touch, lang 
     viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 1,
     locale: lang === "en" ? "en-US" : "zh-CN", colorScheme: theme, serviceWorkers: "block", reducedMotion: "reduce",
   });
+  // Nothing leaves this computer: other sites answer with nothing.
+  await context.route((url) => /^https?:$/.test(url.protocol) && url.origin !== origin, (route) => route.fulfill({ status: 204 }));
   await context.addInitScript(PROBES);
   await context.addInitScript((saved) => {
     if (location.origin === "null" || localStorage.getItem("duomu.lang")) return;
@@ -66,6 +69,9 @@ export async function openApp({ browser, origin }, { width, height, touch, lang 
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
+  page.on("console", (msg) => { if (msg.type() === "error" && !msg.text().startsWith("Failed to load resource")) errors.push(msg.text()); });
+  // Pictures inside sample documents may be missing, the app's own files may not.
+  page.on("response", (res) => { if (res.status() >= 400 && /^(document|script|stylesheet)$/.test(res.request().resourceType())) errors.push(`${res.status()} ${new URL(res.url()).pathname}`); });
   context.on("page", (popup) => { if (popup !== page) popup.close().catch(() => {}); });
   await load(page, hash, origin);
   return { context, page, errors };
@@ -94,8 +100,23 @@ export function settle(page) {
   }), [QUIET_MS, SETTLE_MAX_MS]);
 }
 
+// Addresses that open another page on purpose. Anything else has to stay where it
+// was sent, or nobody would notice a page that is no longer connected.
+const ALIASES = [
+  { from: /^#\/d\/./, to: /^#\/collie\?entry=/ },
+  { from: /^#\/today$/, to: /^#\/wb$/ },
+  { from: /^#\/kb$/, to: /^#\/auto\/kb$/ },
+  { from: /^#\/(prefs|settings)$/, to: /^#\/settings\/general$/ },
+  { from: /^#\/auto\/settings$/, to: /^#\/settings\/duomu$/ },
+  // Pages of the phone's bottom bar, which wider screens do not have.
+  { from: /^#\/(tasks|more|share)$/, to: /^#\/collie$/, on: /^(foldable|desktop)/ },
+];
+// A phone shows its session list at one address, and for every address it does not know.
+const SESSION_LIST = { el: "#session-sidebar", route: "#/share" };
+export const opened = (route, { hash, el }, screen) => (el !== SESSION_LIST.el || route === SESSION_LIST.route)
+  && (hash === route || ALIASES.some(({ from, to, on }) => from.test(route) && to.test(hash) && (!on || on.test(screen))));
+
 export async function visit(page, route) {
-  await page.evaluate(() => __ui.reset());
   await page.evaluate((hash) => { location.hash = hash; }, route);
   await settle(page);
 }
@@ -103,14 +124,18 @@ export async function visit(page, route) {
 // One sample stands for all conversations, items and documents of the same kind.
 export const kind = (route) => route.split("?")[0]
   .replace(/^#\/(p|x|h|d|collie)\/.+/, "#/$1/*")
-  .replace(/^#\/inbox\/([^/]+)\/.+/, "#/inbox/$1/*")
+  .replace(/^#\/inbox\/([^/]+)\/(doc(?=%3A))?.+/, "#/inbox/$1/$2*")
   .replace(/\/item\/.+/, "/item/*");
 
 // Each round of newly found pages is dealt out to the tabs in a fixed order, so a
 // run is repeatable: most of a visit is waiting, and the tabs wait side by side.
 export async function eachPage(tabs, run) {
-  const seen = new Set(ENTRIES.map(kind)), pages = [];
-  for (let round = ENTRIES; round.length;) {
+  // Links to conversations come and go with the time of day, so their list decides.
+  const inbox = await tabs[0].evaluate(async () => (await (await fetch("/api/inbox")).json()).convs
+    .map((c) => `#/inbox/${c.ext}/${encodeURIComponent(c.chat)}`).sort());
+  const seen = new Set(), entries = [...ENTRIES, ...inbox].filter((route) => !seen.has(kind(route)) && seen.add(kind(route)));
+  const pages = [];
+  for (let round = entries; round.length;) {
     const links = new Map();
     await Promise.all(tabs.map(async (page, tab) => {
       for (let i = tab; i < round.length; i += tabs.length) {
@@ -142,25 +167,4 @@ export async function pullDown(page) {
   await send("touchEnd", to);
   await cdp.detach();
   await settle(page);
-}
-
-// Taps every kind of button not tapped before and reports each panel it opens.
-export async function eachPanel(page, route, tapped, run) {
-  await visit(page, route);
-  const home = await page.evaluate(() => location.hash);
-  for (const trigger of await page.evaluate(() => __ui.triggers())) {
-    if (tapped.has(trigger.key)) continue;
-    tapped.add(trigger.key);
-    if (!await page.evaluate((key) => __ui.tap(key), trigger.key)) continue;
-    await settle(page);
-    const opened = await page.evaluate(() => __ui.opened());
-    if (opened.panel) await run({ route: home, trigger, panel: opened.panel });
-    if (!opened.changed) continue;
-    // The next tap starts from the page as it was.
-    if (opened.panel && opened.hash === home) {
-      await page.keyboard.press("Escape");
-      await settle(page);
-    }
-    if ((await page.evaluate(() => __ui.opened())).changed) await load(page, route);
-  }
 }
