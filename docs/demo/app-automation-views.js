@@ -200,7 +200,11 @@ duomuApp.register(function* (shared) {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
       (0, shared.revealMem)();
     } else if (have || tab === "hooks") drawAuto(have, restore);
-    else body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`;
+    else {
+      const skelRow = '<div class="row skel-row" aria-hidden="true"><span class="skel-box sm"></span><div class="skel-lines"><span class="skel-line"></span><span class="skel-line short"></span></div><span class="right"><span class="skel-pill"></span></span></div>';
+      const rows = tab === "inbox" ? 8 : tab === "timers" ? 5 : 4;
+      body.innerHTML = `<div class="card" aria-busy="true"><div class="card-h"><span>${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}</span><span class="spinner small" role="status" aria-label="${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}"></span></div><div class="rows">${skelRow.repeat(rows)}</div></div>`;
+    }
     const loaded = loadAuto(have ? null : restore);
     if (all && tab !== "inbox") {
       for (const k of new Set(Object.values(shared.AUTO_API))) if (!sources.includes(k)) (0, shared.fetchAuto)(k).catch(() => {});

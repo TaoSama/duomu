@@ -305,7 +305,8 @@
 .im-image-grid { --im-image-columns: 2; display: grid; grid-template-columns: repeat(var(--im-image-columns), minmax(0, 1fr)); gap: 6px; }
 .im-image-grid[data-columns="3"] { --im-image-columns: 3; }
 .im-image { display: block; min-height: 1.5em; max-width: 100%; max-height: 300px; object-fit: contain; border-radius: calc(6px * var(--round)); }
-.im-image.im-sticker { max-width: 140px; max-height: 140px; border: 0; }
+.im-figure > .im-image:not(.im-sticker) { width: min(260px, 100%); aspect-ratio: 4 / 3; background: var(--image-bg, var(--bg-2)); }
+.im-image.im-sticker { width: 120px; height: 120px; max-width: 140px; max-height: 140px; aspect-ratio: 1; border: 0; }
 .conv-bubble.bare .im-image.im-sticker { border: 0; }
 .im-attachments { display: grid; gap: 8px; justify-items: start; }
 :where(.conv-msg.me) .im-attachments { justify-items: end; }
