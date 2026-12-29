@@ -286,3 +286,16 @@ test("a worker's live status, sent only with the pane state, reaches the parked 
   assert.equal(await page.evaluate(() => document.getElementById("task-panel").hidden), true);
   assert.equal(await page.evaluate(() => window.__tasks.reads), reads, "no request needed");
 });
+
+test("a new count is written into the tab row in place, on every sub-tab", async (t) => {
+  const page = await openLargeTasks(t);
+  await openActive(page);
+  for (const [i, tab] of ["topics", "active", "done"].entries()) {
+    await page.locator("#tp-tab-" + tab).tap();
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { window.__tab = document.getElementById("tp-tab-active"); window.__tasks.rows.push(window.__tasks.make(5000 + window.__tasks.rows.length)); window.__tasks.changed(); });
+    await page.waitForFunction((n) => document.getElementById("tp-tab-active").textContent.includes(String(n)), TASKS + i + 1);
+    assert.equal(await page.evaluate(() => window.__tab === document.getElementById("tp-tab-active")), true, `${tab}: tab row not rebuilt`);
+    assert.equal((await pageState(page)).tab, tab);
+  }
+});

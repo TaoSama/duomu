@@ -420,20 +420,18 @@ duomuApp.register(function* (shared) {
         const contentEl = hdr ? taskPanel.querySelector?.("#tp-content") : null;
         const headerChanged = !built || taskPanel._headerHTML !== built.headerInnerHTML;
         const contentChanged = !built || taskPanel._contentHTML !== built.contentHTML;
-        if (hdr && contentEl && !headerChanged && contentChanged) {
-          contentEl.innerHTML = built.contentHTML;
-          contentEl.setAttribute?.("aria-labelledby", "tp-tab-" + built.tab);
-          taskPanel._html = html;
-          taskPanel._contentHTML = built.contentHTML;
-          if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(contentEl);
-          if (typeof shared.syncBookmarkTabUI === "function" && built.tab === "bookmarks") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
-          restoreFocus(false, true);
-        } else if (hdr && contentEl && headerChanged && !contentChanged) {
-          taskPanel._html = html;
+        if (hdr && contentEl && (headerChanged || contentChanged)) {
+          if (contentChanged) {
+            contentEl.innerHTML = built.contentHTML;
+            contentEl.setAttribute?.("aria-labelledby", "tp-tab-" + built.tab);
+            taskPanel._contentHTML = built.contentHTML;
+            if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(contentEl);
+          }
+          const tabsKept = headerChanged && drawTaskHeader(hdr, built.headerInnerHTML);
           taskPanel._headerHTML = built.headerInnerHTML;
-          drawTaskHeader(hdr, built.headerInnerHTML);
-          if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: true });
-          restoreFocus(true, false);
+          taskPanel._html = html;
+          if (headerChanged || built.tab === "bookmarks") syncTaskTabs(tabsKept && built.tab !== "bookmarks", headerChanged);
+          restoreFocus(headerChanged, contentChanged);
         } else {
           const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
           taskPanel.innerHTML = taskPanel._html = html;
@@ -472,7 +470,9 @@ duomuApp.register(function* (shared) {
     if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
   }
   // Redraw the title and tab row, keeping the tab row's sideways scroll.
+  // True: the tab row stayed in place and only its counts were updated.
   function drawTaskHeader(hdr, html) {
+    if (patchTaskHeader(hdr, html)) return true;
     const segScroll = hdr.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
     hdr.innerHTML = html;
     shared.taskDock.syncControls();
@@ -481,6 +481,29 @@ duomuApp.register(function* (shared) {
       if (typeof nextSeg.scrollTo === "function") nextSeg.scrollTo({ left: segScroll, behavior: "instant" });
       else nextSeg.scrollLeft = segScroll;
     }
+    return false;
+  }
+  // Same tabs, same selection, same language: no scroll position to read back,
+  // which would lay out the page in the middle of a switch.
+  function patchTaskHeader(hdr, html) {
+    const next = document.createElement?.("template");
+    if (!next?.content || !hdr.querySelectorAll) return false;
+    next.innerHTML = html;
+    const shape = (root) => [root.querySelector(".tp-tabs .seg")?.getAttribute("aria-label"),
+      ...[...root.querySelectorAll("[data-task-tab]")].map((b) => b.id + b.getAttribute("aria-selected"))].join("|");
+    const title = hdr.querySelector(".tp-h"), nextTitle = next.content.querySelector(".tp-h");
+    if (!title || !nextTitle || shape(hdr) !== shape(next.content)) return false;
+    title.replaceWith(nextTitle);
+    const tabs = hdr.querySelectorAll("[data-task-tab]");
+    next.content.querySelectorAll("[data-task-tab]").forEach((b, i) => { if (tabs[i].textContent !== b.textContent) tabs[i].textContent = b.textContent; });
+    shared.taskDock.syncControls();
+    return true;
+  }
+  // Measures the tab row. Counts alone can wait until the page is on screen.
+  function syncTaskTabs(later, revealTab) {
+    if (typeof shared.syncBookmarkTabUI !== "function") return;
+    if (later && shared.view === "tasks" && typeof shared.tabShell !== "undefined") shared.tabShell.afterPaint(() => shared.syncBookmarkTabUI(taskPanel));
+    else shared.syncBookmarkTabUI(taskPanel, { revealTab });
   }
   // A long list draws its first rows at once and the rest in later tasks,
   // below the fold: a phone shows about four rows, a docked panel about eight.
@@ -495,10 +518,10 @@ duomuApp.register(function* (shared) {
     const { taskTab: tab, taskGroup: group, taskControl: control } = focused?.dataset || {};
     const hdr = taskPanel._html ? taskPanel.querySelector?.(".tp-header") : null;
     let box = hdr ? taskPanel.querySelector?.("#tp-content") : null;
-    let headerChanged = false, changed = false;
+    let headerChanged = false, tabsKept = false, changed = false;
     if (box) {
       headerChanged = taskPanel._headerHTML !== built.headerInnerHTML;
-      if (headerChanged) drawTaskHeader(hdr, built.headerInnerHTML);
+      if (headerChanged) tabsKept = drawTaskHeader(hdr, built.headerInnerHTML);
       changed = T.patchList(box, list, taskRows.limit);
       if (changed === null) {
         box.innerHTML = built.contentAt(taskRows.limit);
@@ -520,7 +543,7 @@ duomuApp.register(function* (shared) {
     taskPanel._headerHTML = built.headerInnerHTML;
     taskPanel._contentHTML = null;
     window.duomuTime?.syncTimers?.(changed ? box || taskPanel : null);
-    if (headerChanged && typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: true });
+    if (headerChanged) syncTaskTabs(tabsKept, true);
     // Only a replaced control lost its focus.
     const selector = headerChanged && tab ? `#tp-tab-${tab}`
       : headerChanged && control ? `[data-task-control="${control}"]`
