@@ -7,7 +7,7 @@ duomuApp.register(function* (shared) {
 
   const t = (key, fallback, vars) => shared.tx(key, fallback, vars);
   const esc = (value) => shared.esc(String(value ?? ""));
-  const quickMQ = matchMedia("(max-width: 760px), (max-width: 1100px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse)");
+  const quickMQ = matchMedia("(max-width: 599.98px), (max-width: 1100px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse)");
   const entry = (0, shared.$)("#quickview-btn");
   if (!entry) return;
 

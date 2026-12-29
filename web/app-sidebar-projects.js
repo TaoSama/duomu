@@ -330,6 +330,8 @@ duomuApp.register(function* (shared) {
         <div class="dir-pop-head-row">${shared.ico("folder")}<span class="dir-pop-name" title="${esc(meta.label)}">${esc(meta.label)}</span>${machineChip}</div>
         ${pathText ? `<div class="dir-pop-path" title="${esc(pathText)}">${esc(pathText)}</div>` : ""}
       </div>
+      ${prefix === "more" && meta.hasRealDir && shared.narrow?.() && shared.sideView !== "status"
+        ? `<button type="button" class="po" role="menuitem" data-more-proj="add" aria-haspopup="dialog"><span class="pi">${shared.ico("plus")}</span><span class="pl"><span>${esc(tSide("side.newInProject", `在 ${meta.label} 新建`, { name: meta.label }))}</span></span></button>` : ""}
       ${meta.hasRealDir ? `<button type="button" class="po" role="menuitem" data-${prefix}-proj="config" data-proj-key="${esc(meta.key)}"><span class="pi">${shared.ico("sliders-horizontal")}</span><span class="pl"><span>${esc(cfgLabel)}</span></span></button>` : ""}
       <button type="button" class="po${pinned ? " on" : ""}" role="menuitem" data-${prefix}-proj="pin" data-proj-key="${esc(meta.key)}"${morePinAttr} aria-pressed="${pinned ? "true" : "false"}"><span class="pi">${shared.ico("pin")}</span><span class="pl"><span>${esc(pinLabel)}</span></span></button>
       <hr class="pop-sep" role="separator">
@@ -572,6 +574,7 @@ duomuApp.register(function* (shared) {
       const meta = projectMeta(key);
       if (!meta) { closeProjMore(false); return; }
       const retSel = moreAnchorSelector(key);
+      if (act === "add") return launchProject(meta);
       if (act === "config") {
         closeProjMore(false);
         void shared.openScopeSheet?.("project:" + meta.scopeName.toLowerCase(), retSel, { cwd: meta.cwd });
@@ -624,11 +627,33 @@ duomuApp.register(function* (shared) {
     return true;
   }
 
+  function launchProject(meta) {
+    closeProjMore(false);
+    shared.closeCtx?.(false);
+    if (!meta) return;
+    if (meta.offlineName) {
+      if (typeof shared.offlineReadOnly === "function") {
+        shared.offlineReadOnly({ machine: meta.machine, offlineCache: true });
+      } else {
+        (0, shared.toast)(tSide("side.offlineReadOnly", `${meta.offlineName} 离线，这里是上次的缓存，上线后才能操作`, { name: meta.offlineName }));
+      }
+      return;
+    }
+    const dirCwd = meta.rootPath || meta.cwd || "";
+    shared.openLauncher?.({
+      machine: meta.machine ?? "",
+      cwd: dirCwd,
+      projectLabel: meta.label || "",
+      projectKey: dirCwd ? meta.key : "",
+      returnTarget: { kind: "proj-add", projId: meta.key },
+    });
+  }
+
   function renderProjMore(key, focusIdx = 0) {
     if (!ensureProjMoreDOM()) return;
     const meta = projectMeta(key);
     if (!meta) { closeProjMore(false); return; }
-    const isSheet = (typeof shared.narrow === "function" && shared.narrow()) || !!shared.touchMQ?.matches;
+    const isSheet = shared.narrow?.();
     morePop.classList.toggle("sheet", isSheet);
     moreBack.hidden = !isSheet;
     morePop.setAttribute("aria-label", tSide("side.projectMoreAria", `${meta.label} 的更多操作`, { name: meta.label }));
@@ -733,27 +758,7 @@ duomuApp.register(function* (shared) {
       event.preventDefault();
       event.stopPropagation();
       if (addBtn) {
-        const key = addBtn.dataset.projAdd;
-        const meta = projectMeta(key);
-        closeProjMore(false);
-        shared.closeCtx?.(false);
-        if (!meta) return;
-        if (meta.offlineName) {
-          if (typeof shared.offlineReadOnly === "function") {
-            shared.offlineReadOnly({ machine: meta.machine, offlineCache: true });
-          } else {
-            (0, shared.toast)(tSide("side.offlineReadOnly", `${meta.offlineName} 离线，这里是上次的缓存，上线后才能操作`, { name: meta.offlineName }));
-          }
-          return;
-        }
-        const dirCwd = meta.rootPath || meta.cwd || "";
-        shared.openLauncher?.({
-          machine: meta.machine ?? "",
-          cwd: dirCwd,
-          projectLabel: meta.label || "",
-          projectKey: dirCwd ? meta.key : "",
-          returnTarget: { kind: "proj-add", projId: meta.key },
-        });
+        launchProject(projectMeta(addBtn.dataset.projAdd));
         return;
       }
       if (moreBtn) {

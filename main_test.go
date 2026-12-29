@@ -11,7 +11,23 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/testenv"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("COLLIE_TEST_CLI") != "1" {
+		cleanup := testenv.Isolate()
+		code := m.Run()
+		cleanup()
+		os.Exit(code)
+	}
+	os.Exit(m.Run())
+}
+
+func TestTestEnvIsolated(t *testing.T) {
+	testenv.AssertIsolated(t)
+}
 
 func TestEmbeddedPublicPagesMatchDocs(t *testing.T) {
 	for _, tc := range []struct {

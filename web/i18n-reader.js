@@ -18,6 +18,7 @@
     "reader.backFull": ["返回全文预览", "Back to full file"],
     "reader.backFullBtn": ["返回全文", "Back to full file"],
     "reader.noUncommitted": ["没有未提交的改动", "No uncommitted changes"],
+    "reader.emptyFileDiff": ["空文件，没有文本改动", "Empty file, no text diff"],
     "reader.untrackedBadge": ["未跟踪", "Untracked"],
     "reader.diffRegion": ["Git 改动内容", "Git diff"],
     "reader.diffAddedSr": ["新增行：", "Added: "],

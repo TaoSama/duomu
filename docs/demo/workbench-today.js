@@ -277,6 +277,8 @@
         state.metrics || null,
         day === 0 && !detail ? (state.moduleSummaries || null) : null,
         listSig(state.activity, (a) => `${a?.title || ""}|${a?.detail || ""}|${a?.statusLabel || ""}|${a?.at || ""}|${a?.href || ""}`),
+        listSig(state.alerts, (a) => `${a?.id || ""}|${a?.sev || ""}|${a?.title || ""}|${a?.reason || ""}|${a?.muted ? 1 : 0}|${a?.canMute ? 1 : 0}|${a?.canDismiss ? 1 : 0}|${a?.since || ""}|${a?.entryId || ""}`),
+        state.alertInlineSnoozeId || "",
         listSig(state.inboxAttention, (a) => `${a?.id || ""}|${a?.title || ""}|${a?.detail || ""}|${a?.tag || ""}|${a?.at || ""}|${a?.href || ""}`),
         state.inboxState || "",
         Number.isFinite(state.inbox?.unread) ? state.inbox.unread : null,

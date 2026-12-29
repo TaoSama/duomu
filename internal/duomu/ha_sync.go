@@ -97,6 +97,7 @@ func (m *haManager) ProbeStandby(ctx context.Context, rawURL string) (HAProbeRes
 }
 
 type peerHealthPayload struct {
+	KB             *kbHAOwner     `json:"kb_owner,omitempty"`
 	Uploads        HAUploadStatus `json:"uploads"`
 	OK             bool           `json:"ok"`
 	Name           string         `json:"name"`
@@ -1030,12 +1031,17 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	if epoch == m.standbySnapEpoch && seq <= m.standbySyncSeq {
 		return fmt.Errorf("stale snapshot sequence %d <= %d for epoch %d", seq, m.standbySyncSeq, epoch)
 	}
+	snapshotOwner, err := m.checkKBSnapshotOwner(tmpPath, finalPath)
+	if err != nil {
+		return err
+	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return err
 	}
 
 	m.standbySyncAt = m.now()
 	m.standbySyncBytes = sizeBytes
+	m.kbSnapshotOwner = snapshotOwner
 	m.standbySnapPath = finalPath
 	m.standbySnapSHA = gotHex
 	m.standbySnapEpoch = epoch
@@ -1199,6 +1205,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	m.cancelActiveStandbyPullLocked()
 	m.primaryDownSince = time.Time{}
 	m.role = "primary"
+	m.kbSnapshotOwner, m.kbPeerOwner, m.kbPeerID = nil, nil, ""
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
 	m.needsBootArbitration = false
@@ -1283,6 +1290,12 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	m.stopLeaseTimerLocked()
 	m.setCommitLeaseLocked(time.Time{})
 	m.leaseRenewGen++
+	// A repeated demotion can change the HA epoch without installing the
+	// last standby snapshot into the local DB. Retain its owner in that case.
+	if m.role == "primary" {
+		m.kbSnapshotOwner = nil
+	}
+	m.kbPeerOwner, m.kbPeerID = nil, ""
 	m.role = "standby"
 	m.cfg.PersistedRole = "standby"
 	m.cfg.Pending = nil
@@ -1717,6 +1730,11 @@ func (m *haManager) HealthCheck(ctx context.Context) (HAStatusResponse, error) {
 		if idx := m.findWarmLocked(standby.ID); idx >= 0 && m.cfg.WarmStandbys[idx].URL == standby.URL {
 			m.cfg.WarmStandbys[idx].Reachable = true
 			m.cfg.WarmStandbys[idx].Synced = synced
+			if needCatchup {
+				m.kbPeerOwner = nil
+			} else {
+				m.kbPeerOwner, m.kbPeerID = ph.KB, standby.ID
+			}
 			m.cfg.WarmStandbys[idx].LatencyMS = latMS
 			m.cfg.WarmStandbys[idx].SyncLagSec = lagSec
 			m.cfg.WarmStandbys[idx].LastSyncAt = syncAt
@@ -1740,7 +1758,7 @@ func (m *haManager) HealthCheck(ctx context.Context) (HAStatusResponse, error) {
 //   - "failback": demote & freeze standby -> reverse-pull final snapshot from
 //     standby & atomically install/reload into primary -> un-fence primary &
 //     restart active runtime.
-func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatusResponse, error) {
+func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStatus HAStatusResponse, retErr error) {
 	action = strings.TrimSpace(strings.ToLower(action))
 	if action != "drill" && action != "failback" && action != "promote" {
 		return m.Status(), errors.New("action must be drill, failback, or promote")
@@ -1884,6 +1902,8 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		fromName, toName = standby.Name, pName
 	}
 	now := m.now()
+	m.failoverOpSeq++
+	opSeq := m.failoverOpSeq
 	m.failover = HAFailoverState{
 		State:     "switching",
 		Action:    action,
@@ -1896,6 +1916,24 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	}
 	stepDelay := m.stepDelay
 	m.mu.Unlock()
+
+	defer func() {
+		if retErr == nil {
+			return
+		}
+		updated := false
+		m.mu.Lock()
+		if m.failoverOpSeq == opSeq && m.failover.State == "switching" {
+			m.failover.State = "uncertain"
+			m.failover.Error = retErr.Error()
+			m.failover.UpdatedAt = m.now()
+			updated = true
+		}
+		m.mu.Unlock()
+		if updated {
+			retStatus = m.Status()
+		}
+	}()
 
 	waitStep := func() {
 		if stepDelay > 0 {
@@ -1981,7 +2019,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 							m.mu.Unlock()
 						} else {
 							m.unlockLeaseOp()
-							return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, err)
+							return m.Status(), fmt.Errorf("%w: %w", errHAUncertainState, aerr)
 						}
 					}
 					m.mu.Lock()
@@ -2701,6 +2739,7 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 	m.cfg.WarmStandbys[idx].LatencyMS = latMS
 	m.cfg.WarmStandbys[idx].LastProbeAt = now
 	if err == nil && ph.OK {
+		m.kbPeerOwner, m.kbPeerID = ph.KB, target.ID
 		m.cfg.WarmStandbys[idx].Uploads = ph.Uploads
 		m.cfg.WarmStandbys[idx].Synced = ph.Synced
 		m.cfg.WarmStandbys[idx].SyncLagSec = ph.SyncLagSec

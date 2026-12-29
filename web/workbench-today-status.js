@@ -30,25 +30,119 @@
   }
 
   const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
+  const RUNTIME_ALERT_KINDS = new Set(["router_launch_fail", "router_problem", "delivery_fail"]);
+
+  function resolveUnifiedAlerts(state) {
+    if (Array.isArray(state?.alerts)) {
+      return state.alerts.filter((item) => item && item.sev !== "info");
+    }
+    if (!Array.isArray(state?.resource_alerts) || !state.resource_alerts.length) return [];
+    const M = window.duomuTopAlerts || globalThis.duomuTopAlerts;
+    const localize = (text) => globalThis.DuomuI18n?.localizeAlertText?.(text) ?? String(text ?? "");
+    if (M?.buildItems) {
+      return M.buildItems({ resourceAlerts: state.resource_alerts, localize }).filter((item) => item && item.sev !== "info");
+    }
+    return state.resource_alerts
+      .filter((alert) => alert && !alert.dismissed)
+      .map((alert, i) => {
+        const rawSev = String(alert.severity || "").toLowerCase();
+        const sev = rawSev === "fatal" || rawSev === "critical" || alert.kind === "resource_critical"
+          ? "fatal" : rawSev === "warn" || rawSev === "warning" ? "warn" : rawSev === "info" ? "info" : "error";
+        return {
+          id: alert.id || alert.dismiss_id || `resource:${alert.kind || "alert"}:${alert.machine_id || "hub"}:${i}`,
+          source: "resource",
+          sev,
+          icon: sev === "fatal" ? "shield-alert" : sev === "warn" ? "triangle-alert" : "circle-x",
+          title: localize(alert.summary || ""),
+          reason: alert.reason ? localize(alert.reason) : "",
+          muted: Boolean(alert.muted_until && Date.parse(alert.muted_until) > Date.now()),
+          canMute: Boolean((alert.machine_id || alert.kind) && !RUNTIME_ALERT_KINDS.has(alert.kind)),
+          canDismiss: Boolean(alert.dismiss_id),
+          dismissId: alert.dismiss_id || "",
+          kind: alert.kind || "",
+          machineId: alert.machine_id || "hub",
+          since: alert.since || "",
+          entryId: alert.entry_id || "",
+          raw: alert,
+        };
+      })
+      .filter((item) => item.sev !== "info");
+  }
+
+  function alertHref(item) {
+    if (item.entryId) return "#/collie?entry=" + encodeURIComponent(item.entryId);
+    if (item.kind === "small_model_fail") return "#/auto/hooks/ext/small-model";
+    if (item.source === "resource" && !RUNTIME_ALERT_KINDS.has(item.kind)) return "#/auto/events/logs?cat=alert";
+    return "#/collie";
+  }
+
+  function alertTag(sev) {
+    if (sev === "fatal") return tx("wb.tagAlertFatal", "严重");
+    if (sev === "warn") return tx("wb.tagAlertWarn", "预警");
+    return tx("wb.tagAlert", "异常");
+  }
 
   function render({ esc, ico, rows, pending, state, now, outcomes, filesState, detail, openPanels, tz }) {
     const activeTz = tz || readTzKey();
     const { messagesPath } = window.duomuWorkbenchShell;
     const { itemPath } = window.duomuWorkbenchTodayData;
+    const inlineSnoozeId = state?.alertInlineSnoozeId || "";
 
-    function attentionItems(rows, pending, state) {
+    function alertActionsHTML(item) {
+      if (!item) return "";
+      if (inlineSnoozeId && inlineSnoozeId === item.id) {
+        const inline = (window.duomuTopAlerts || globalThis.duomuTopAlerts)?.inlineSnoozeHTML?.(item, { esc, ico, tx });
+        if (inline) return `<div class="wb-today-alert-acts ta-acts" data-sev="${esc(item.sev || "error")}">${inline}</div>`;
+      }
+      const parts = [];
+      if (item.source === "sse") {
+        parts.push(`<button type="button" class="btn small ghost ta-biz" data-ta-reconnect>${esc(tx("alert.reconnectNow", "立即重连"))}</button>`);
+      } else if (item.kind === "small_model_fail") {
+        parts.push(`<a class="btn small ghost ta-biz" href="#/auto/hooks/ext/small-model">${esc(tx("alert.switchModel", "去换模型"))}</a>`);
+      }
+      if (item.canMute) {
+        const muteTitle = item.muted ? tx("alert.mutedPush2h", "推送已静音 2h") : tx("alert.mutePush2h", "仅静音推送 2h");
+        const muteAria = item.muted
+          ? tx("alert.mutedPushAria", "推送已静音 2h：{summary}", { summary: item.title })
+          : tx("alert.mutePushAria", "仅静音推送 2h：{summary}", { summary: item.title });
+        parts.push(`<button type="button" class="icon-btn ta-icon-act${item.muted ? " is-muted" : ""}" data-resource-mute="${esc(item.id)}"${item.muted ? " disabled" : ""} aria-label="${esc(muteAria)}" title="${esc(muteTitle)}">${ico(item.muted ? "bell-off" : "bell")}</button>`);
+      }
+      if (item.canSnooze !== false) {
+        const snoozeAria = esc(tx("alert.snoozeAria", "暂隐显示：{summary}", { summary: item.title }));
+        parts.push(`<button type="button" class="btn small ghost ta-snooze-btn" data-ta-snooze-open="${esc(item.id)}" aria-expanded="false" aria-label="${snoozeAria}">${ico("clock")}<span>${esc(tx("alert.snooze", "暂隐"))}</span></button>`);
+      }
+      if (item.canDismiss) {
+        const dismissTitle = item.source === "failover" ? tx("alert.dismissNotice", "关闭提示") : tx("alert.dismiss", "关闭告警");
+        const dismissAria = item.source === "failover"
+          ? tx("alert.dismissNoticeLabel", "关闭提示：{summary}", { summary: item.title })
+          : tx("alert.dismissLabel", "关闭告警：{summary}", { summary: item.title });
+        parts.push(`<button type="button" class="icon-btn ta-icon-act" data-resource-dismiss="${esc(item.dismissId || item.id)}" data-ta-dismiss="${esc(item.id)}" aria-label="${esc(dismissAria)}" title="${esc(dismissTitle)}">${ico("x")}</button>`);
+      }
+      return parts.length ? `<div class="wb-today-alert-acts ta-acts" data-sev="${esc(item.sev || "error")}">${parts.join("")}</div>` : "";
+    }
+
+    function attentionItems(pending, state) {
       const pendingItems = [...pending.values()];
       const decisions = pendingItems.filter((item) => !item.review)
         .map((item) => ({
           ...item, href: itemPath(item.id), original: item.href, icon: "bell", tone: "attention",
-          detail: compact(item.options.slice(0, 2).join(" / ") || item.context[0]?.text, 55),
+          detail: compact(item.options.slice(0, 2).join(" / ") || item.context[0]?.text, 120),
         }));
       const decisionPanes = new Set(pendingItems.map((item) => item.pane).filter(Boolean));
       const replies = (state.sessionReplies || []).filter((item) => !decisionPanes.has(item.pane))
         .map((item) => ({ ...item, icon: "message-square-text", tone: "attention" }));
       const inbox = (state.inboxAttention || []).map((item) => ({ ...item, icon: "inbox", tone: "inbox" }));
-      const alerts = rows.filter((row) => row.kind === "alert").map((row) => ({
-        ...row, detail: row.source, tag: tx("wb.tagAlert", "异常"), icon: "triangle-alert", tone: "error",
+      const alerts = resolveUnifiedAlerts(state).map((item) => ({
+        id: item.id,
+        title: item.title,
+        detail: item.reason || (item.machineId && item.machineId !== "hub" ? item.machineId : ""),
+        at: item.since || item.raw?.since || "",
+        href: alertHref(item),
+        tag: alertTag(item.sev),
+        icon: item.icon || "triangle-alert",
+        tone: item.sev === "warn" ? "attention" : "error",
+        sev: item.sev || "error",
+        alert: item,
       }));
       return [
         { name: tx("wb.attConfirmReply", "确认与回复"), items: [...decisions, ...replies] },
@@ -68,14 +162,23 @@
           ? hhmm : `${date.getMonth() + 1}/${date.getDate()}`;
         stamp = `<time datetime="${date.toISOString()}" title="${esc(dateText(date, activeTz) + " " + hhmm)}">${displayTime}</time>`;
       }
+      const hasDetail = Boolean(row.detail && row.detail !== row.title);
+      const tagHTML = row.tag ? `<span class="pill ${pillTones[row.tone] || "plain"}" title="${esc(row.tag)}"><span class="wb-today-pill-txt">${esc(row.tag)}</span></span>` : "";
+      const chevronHTML = row.original || row.alert ? "" : ico("chevron-right");
       const text = `<span class="wb-today-item-icon">${ico(row.icon)}</span>
         <span class="wb-today-item-copy">
-          <strong class="tm-title">${esc(row.title)}</strong>
-          ${row.detail && row.detail !== row.title ? `<span class="meta">${esc(row.detail)}</span>` : ""}
-        </span>
-        <span class="wb-today-item-meta">${row.tag ? `<span class="pill ${pillTones[row.tone] || "plain"}">${esc(row.tag)}</span>` : ""}${stamp}</span>`;
-      return `<li class="wb-today-item"${row.tone ? ` data-tone="${row.tone}"` : ""}>
-        <a class="row" href="${esc(row.href)}"${row.attrs || ""}${row.id && row.id === detail ? ' aria-current="true"' : ""}>${text}${row.original ? "" : ico("chevron-right")}</a>
+          <span class="wb-today-item-head">
+            <strong class="tm-title" title="${esc(row.title)}">${esc(row.title)}</strong>
+            <span class="wb-today-item-meta">${tagHTML}${!hasDetail ? stamp : ""}${chevronHTML}</span>
+          </span>
+          ${hasDetail ? `<span class="wb-today-item-foot"><span class="meta">${esc(row.detail)}</span>${stamp}</span>` : ""}
+        </span>`;
+      const alertAttrs = row.alert
+        ? ` data-wb-alert="1" data-alert-id="${esc(row.alert.id)}" data-sev="${esc(row.sev || "error")}"`
+        : "";
+      return `<li class="wb-today-item"${row.tone ? ` data-tone="${row.tone}"` : ""}${alertAttrs}>
+        <a href="${esc(row.href)}" class="row"${row.attrs || ""}${row.id && row.id === detail ? ' aria-current="true"' : ""}>${text}</a>
+        ${row.alert ? alertActionsHTML(row.alert) : ""}
         ${row.original ? `<a class="icon-btn wb-today-original" href="${esc(row.original)}" aria-label="${esc(tx("wb.openOrigAria", "打开原决策 {title}", { title: row.title }))}" title="${esc(tx("wb.openOrigTitle", "打开原决策"))}">${ico("external-link")}</a>` : ""}
       </li>`;
     }
@@ -111,7 +214,7 @@
     function activityHTML() {
       const activity = (state.activity || []).map((item) => ({
         ...item, tag: item.statusLabel, icon: "circle-dot", tone: "activity",
-        title: compact(item.title, 72), detail: compact(item.detail, 120),
+        title: compact(item.title, 180), detail: compact(item.detail, 280),
       }));
       return `<section class="wb-today-activity card" id="wb-today-activity">
         ${sectionHead(tx("wb.secActivity", "我正在做的"), `<a class="btn small" href="#/collie">${tx("wb.sessionsLink", "会话")}</a>`)}
@@ -137,7 +240,7 @@
 
     return `<div class="wb-today-page is-queue">
       <div class="wb-today-grid">
-        ${attentionHTML(attentionItems(rows, pending, state))}
+        ${attentionHTML(attentionItems(pending, state))}
         ${activityHTML()}
         ${outcomeHTML()}
       </div>

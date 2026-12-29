@@ -707,5 +707,5 @@ test("stale boot-attempt /api/hubs is aborted on failure and late 401 from an ol
 test("boot retry button enforces desktop 32-34px floor across all skins and 44px on mobile", () => {
   const css = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
   assert.match(css, /\.boot-actions\s+\.btn\s*\{\s*height:\s*clamp\(32px,\s*var\(--btn-h\),\s*34px\);/, "desktop boot retry height clamps --btn-h to 32-34px (Linear included)");
-  assert.match(css, /@media\s*\(max-width:\s*760px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)\s*\{[^}]*\.boot-actions\s+\.btn\s*\{[^}]*min-height:\s*44px;/, "mobile boot retry keeps 44px touch target");
+  assert.match(css, /@media\s*\(max-width:\s*599\.98px\),\s*\(pointer:\s*coarse\)\s*\{[^}]*\.boot-actions\s+\.btn\s*\{[^}]*min-height:\s*44px;/, "mobile boot retry keeps 44px touch target");
 });

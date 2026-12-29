@@ -272,7 +272,7 @@
   .lk-doc h1 { line-height: 39px; }
   .lk-doc h2 { line-height: 33px; }
 }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   /* Feishu's phone page keeps the owner and last change in its menu, not under the title. */
   .lk-doc-meta { display: none; }
   .lk-doc-title:has(+ .lk-doc-meta) { margin-bottom: 28px; } /* the title's own gap (.lk-doc-title) */

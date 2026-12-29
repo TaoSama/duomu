@@ -1,5 +1,5 @@
-/* Mobile 5-Tab navigation shell (< 720px phone & foldable cover screen only).
-   Foldable unfolded (720px / 768px) and desktop (1440px) remain untouched. */
+/* Mobile 5-Tab navigation shell (< 600px phone & foldable cover screen only).
+   Foldable unfolded (600px / 768px) and desktop (1440px) remain untouched. */
 
 .mob-logo,
 .mob-tabbar,
@@ -8,7 +8,7 @@
   display: none;
 }
 
-@media (max-width: 719.98px) {
+@media (max-width: 599.98px) {
   body.mob-5tab .app {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
@@ -218,7 +218,7 @@
     display: none;
   }
 
-  /* ── Session Drawer (slide-over real #session-sidebar on <720px) ── */
+  /* ── Session Drawer (slide-over real #session-sidebar on <600px) ── */
   body.mob-5tab.show-main.mob-drawer-open .mob-drawer-scrim {
     display: block;
     position: fixed;

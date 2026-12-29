@@ -115,7 +115,7 @@ button.task-delivery-state {
 }
 .task-delivery-link .form-error { grid-column: 1 / -1; margin: 0; font-size: var(--fs-small); }
 .task-delivery-link input { min-width: 0; }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .task-delivery-overview .btn, .task-delivery-gap-chip { min-height: 44px; box-sizing: border-box; }
   .task-delivery-row, .task-delivery-state, .task-delivery-branch { min-height: 44px; }
   .task-delivery-state { min-width: 44px; }
@@ -196,7 +196,7 @@ button.task-delivery-state {
   padding: 10px 14px 14px; border-top: var(--bw) solid var(--line);
 }
 .clear-pending-sheet .sheet-foot .btn:disabled { opacity: .45; cursor: not-allowed; }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .clear-pending-sheet {
     position: fixed; inset: auto 0 0 0; margin: 0;
     width: 100%; max-width: 100%;

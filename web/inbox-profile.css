@@ -64,7 +64,7 @@
   white-space: nowrap; pointer-events: none;
 }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .inbox-profile.sheet {
     inset: auto 0 0; width: 100%; max-width: none; max-height: min(calc(var(--vh) - 48px), 84dvh);
     border-radius: calc(18px * var(--round)) calc(18px * var(--round)) 0 0; padding-bottom: env(safe-area-inset-bottom);
@@ -75,7 +75,7 @@
   .conv-msg.head:has(> .profile-trigger) { padding-top: 18px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
     .inbox-profile:modal { animation: inbox-profile-enter 170ms ease-out; }
     @keyframes inbox-profile-enter { from { transform: translateY(16px); opacity: .6; } }
   }

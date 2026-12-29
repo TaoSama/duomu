@@ -268,7 +268,7 @@ duomuApp.register(function* (shared) {
   const crewStrip = (0, shared.$)("#crew");
   const crewStripBox = crewStrip?.closest?.(".crew-strip") || crewStrip?.parentElement || null;
   const crewStripKey = () => "crewStrip." + ((0, shared.isMobileDevice)() ? "mobile" : "desktop");
-  const crewStripShown = () => shared.store.get(crewStripKey(), true) !== false;
+  const crewStripShown = (key = crewStripKey()) => shared.store.get(key, key === "crewStrip.desktop") !== false;
   function syncCrewOverflow() {
     if (!crewStrip || crewStripBox?.hidden || typeof crewStrip.toggleAttribute !== "function") return;
     const { clientWidth, scrollWidth, scrollLeft } = crewStrip;
@@ -282,7 +282,8 @@ duomuApp.register(function* (shared) {
     if (show) syncCrewOverflow();
   }
   function toggleCrewStrip() {
-    shared.store.set(crewStripKey(), !crewStripShown());
+    const key = crewStripKey();
+    shared.store.set(key, !crewStripShown(key));
     syncCrewStripVisibility();
   }
   crewStrip.addEventListener("scroll", syncCrewOverflow, { passive: true });

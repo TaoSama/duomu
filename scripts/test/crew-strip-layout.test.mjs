@@ -109,6 +109,13 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
   page.on("pageerror", (e) => errors.push(e.message));
 
   await page.goto(origin + "/#/collie");
+  const toggle = page.locator('#duomu-menu [data-act="crew-strip"]');
+  await page.locator("#crew .chip").first().waitFor({ state: "attached" });
+  assert.equal(await page.locator(".crew-strip").isHidden(), true);
+  await page.locator('[data-menu="duomu-menu"]').click();
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  await toggle.click();
+  assert.equal(await page.evaluate(() => localStorage.getItem("duomu.crewStrip.mobile")), "true");
   await page.locator("#crew .chip").first().waitFor();
 
   const initialBox = await page.locator(".crew-strip").boundingBox();
@@ -172,6 +179,7 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
     assert.equal(m.text, expected);
     assert.equal(m.role, "switch");
     assert.equal(m.checked, "true");
+    assert.equal(await page.locator(".crew-strip").isVisible(), true);
     assert.ok(m.menuLeft >= 0 && m.menuRight <= 390, `${lang} menu must fit inside 390px (${m.menuLeft}..${m.menuRight})`);
     assert.equal(m.labelOverflow, false, `${lang} label must not truncate`);
     assert.ok(m.labelHeight <= 28, `${lang} label must stay single-line (got ${m.labelHeight}px)`);
@@ -260,8 +268,8 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
   await page.locator('#duomu-menu [data-act="crew-strip"]').click();
   assert.equal(await page.locator("#duomu-menu").isHidden(), true);
   assert.equal(await page.locator(".crew-strip").isHidden(), true);
-  assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.mobile")), "false");
-  assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.desktop")), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem("duomu.crewStrip.mobile")), "false");
+  assert.equal(await page.evaluate(() => localStorage.getItem("duomu.crewStrip.desktop")), null);
   await page2.locator(".crew-strip").waitFor({ state: "hidden" });
   assert.equal(await page2.locator('#duomu-menu [data-act="crew-strip"]').getAttribute("aria-checked"), "false");
 
@@ -286,7 +294,7 @@ test("desktop 1280px and narrow 175%-zoom viewport read only desktop key and upd
   t.after(() => context.close());
   await mountDemoRoutes(context);
   await context.addInitScript(() => {
-    localStorage.setItem("collie.crewStrip.mobile", "false");
+    localStorage.setItem("duomu.crewStrip.mobile", "false");
   });
 
   const page = await context.newPage();
@@ -299,12 +307,12 @@ test("desktop 1280px and narrow 175%-zoom viewport read only desktop key and upd
   assert.equal(await page.locator(".crew-strip").isVisible(), true, "narrow desktop window must not switch to mobile key");
   await page.locator('[data-menu="duomu-menu"]').click();
   await page.locator('#duomu-menu [data-act="crew-strip"]').click();
-  assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.desktop")), "false");
-  assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.mobile")), "false");
+  assert.equal(await page.evaluate(() => localStorage.getItem("duomu.crewStrip.desktop")), "false");
+  assert.equal(await page.evaluate(() => localStorage.getItem("duomu.crewStrip.mobile")), "false");
   await page.locator('[data-menu="duomu-menu"]').click();
   await page.locator('#duomu-menu [data-act="crew-strip"]').click();
-  assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.desktop")), "true");
-  assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.mobile")), "false");
+  assert.equal(await page.evaluate(() => localStorage.getItem("duomu.crewStrip.desktop")), "true");
+  assert.equal(await page.evaluate(() => localStorage.getItem("duomu.crewStrip.mobile")), "false");
 
   // Resize back to 1280x800, pin task panel, and verify ResizeObserver recalculates dock top/height on toggle
   await page.setViewportSize({ width: 1280, height: 800 });

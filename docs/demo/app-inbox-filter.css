@@ -31,7 +31,7 @@
 }
 .inbox-filter-rail::before { left: var(--filter-arrow-slot); background: linear-gradient(to right, var(--bg), transparent); }
 .inbox-filter-rail::after { right: var(--filter-arrow-slot); background: linear-gradient(to left, var(--bg), transparent); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .inbox-search-actions .inbox-read-all { height: 44px; }
   .inbox-filter-rail { --filter-arrow-slot: 0px; }
   .inbox-filter-rail[data-overflow] { grid-template-columns: minmax(0, 1fr); }

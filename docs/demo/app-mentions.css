@@ -137,7 +137,7 @@
 .sent-inline-ref.st-working .c-sigil-dot,
 .sent-inline-ref.st-ended .c-sigil-dot { background: var(--fg-3); }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .mention-pop { width: 100%; border-radius: calc(14px * var(--round)); }
   .mp-head { flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
   .mp-head.is-all .mp-scope { display: none; }

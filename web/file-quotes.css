@@ -82,7 +82,7 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .thread .msg.user .qs .re:not(.chat-quote-sent) a.re-who:hover { text-decoration-color: var(--user-fg); }
 .thread .msg.user .qs .q-r { display: block; margin-top: 2px; color: var(--user-fg); font-size: var(--fs-meta); line-height: 1.45; white-space: normal; }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   /* the reader covers the screen here (z-index 50): its quote bar comes after it on that layer, the send-to menu (51) stays above the bar */
   .qbar:not(.chat-quote-bar) { z-index: 50; left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
   .qbar button { height: 40px; padding: 0 12px; }
@@ -111,7 +111,7 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .qt-row > span { flex-shrink: 0; }
 .qt-menu { max-height: min(420px, 60vh); overflow: auto; }
 .qt-menu img { width: 20px; height: 20px; border-radius: calc(5px * var(--round)); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   #app.has-file ~ .toasts:has(.for-file) { bottom: calc(10px + env(safe-area-inset-bottom)); }
   .qbar button { height: 44px; }
   .qt-menu { bottom: calc(8px + env(safe-area-inset-bottom)); }

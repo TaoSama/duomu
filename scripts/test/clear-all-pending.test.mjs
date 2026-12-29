@@ -414,7 +414,7 @@ test("clear-pending CSS uses design tokens without hardcoded colors and follows 
   const composerCSS = readWeb("app-composer.css");
   const dialogsCSS = readWeb("app-dialogs.css");
   const sheetBlock = dialogsCSS.slice(dialogsCSS.indexOf("/* ─── clear pending sheet"));
-  assert.match(sheetBlock, /@media \(max-width: 760px\), \(max-height: 500px\) and \(pointer: coarse\)/);
+  assert.match(sheetBlock, /@media \(max-width: 599\.98px\), \(max-height: 500px\) and \(pointer: coarse\)/);
   assert.doesNotMatch(sheetBlock, /#[0-9a-fA-F]{3,8}\b|rgb\(|rgba\(/);
   const clearAllBlock = composerCSS.slice(composerCSS.indexOf(".pending-clear-all"), composerCSS.indexOf(".pending-list"));
   assert.doesNotMatch(clearAllBlock, /#[0-9a-fA-F]{3,8}\b|rgb\(|rgba\(/);
