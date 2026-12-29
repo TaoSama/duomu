@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
@@ -181,6 +181,8 @@ const scenarios = [
   { name: "terminal-tablet-dark", width: 900, hash: "#/p/w4:p1", thread: "#thread", shortcuts: true, touch: true, dark: true },
 ];
 
+// Every scenario owns its browser context, and most of its time is pointer delays.
+describe("scenarios", { concurrency: 2 }, () => {
 for (const scenario of scenarios) {
   test(`side message toolbar: ${scenario.name}`, async t => {
     const { name, width, hash, thread, shortcuts, touch = false, dark = false } = scenario;
@@ -289,6 +291,7 @@ for (const scenario of scenarios) {
     assert.deepEqual(errors, []);
   });
 }
+});
 
 test("external session gone restores trailing message action bar in Chromium", async t => {
   const context = await browser.newContext({

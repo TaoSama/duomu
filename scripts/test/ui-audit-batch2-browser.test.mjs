@@ -21,10 +21,10 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function withDemo({ width = 800, height = 360, os = "android", safe = null, lang = "zh", theme = "light", hash = "#/collie" } = {}, run) {
+async function withDemo({ width = 800, height = 360, os = "android", dpr = 1, safe = null, lang = "zh", theme = "light", hash = "#/collie" } = {}, run) {
   const mobile = Boolean(os);
   const context = await browser.newContext({
-    viewport: { width, height }, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile,
+    viewport: { width, height }, deviceScaleFactor: dpr, isMobile: mobile, hasTouch: mobile,
     ...(os ? { userAgent: UA[os] } : {}), locale: lang === "en" ? "en-US" : "zh-CN",
     colorScheme: theme, reducedMotion: "reduce", serviceWorkers: "block",
   });
@@ -211,71 +211,47 @@ test("item 1: landscape chat shows messages at rest and expands composer on tap 
 });
 
 test("item 2: keyboard keeps composer & send visible on S24 746x99, restores header on back dismiss, and keeps portrait header + 24% draft scroll", async () => {
-  // S24 746x297 -> keyboard shrinks to 99px -> back dismiss restores 297px with focus retained.
   await withDemo({ width: 746, height: 297, os: "android", hash: "#/collie" }, async (page) => {
     await page.locator("#super-input").click();
     await page.setViewportSize({ width: 746, height: 99 });
     await page.waitForFunction(() => document.documentElement.classList.contains("kb-open"));
-    await page.waitForTimeout(100);
+    await page.waitForTimeout(80);
     const kb = await page.evaluate(() => {
-      const vr = document.querySelector("#v-duomu > .viewer").getBoundingClientRect();
-      const ir = document.getElementById("super-input").getBoundingClientRect();
-      const sr = document.querySelector("#super-composer .send").getBoundingClientRect();
-      const hr = document.querySelector("#v-duomu > .d-head").getBoundingClientRect();
-      return { viewerH: Math.round(vr.height), headH: Math.round(hr.height), inputT: Math.round(ir.top), inputB: Math.round(ir.bottom), sendB: Math.round(sr.bottom) };
+      const r = (s) => document.querySelector(s).getBoundingClientRect();
+      return { viewerH: Math.round(r("#v-duomu > .viewer").height), headH: Math.round(r("#v-duomu > .d-head").height), inputT: Math.round(r("#super-input").top), inputB: Math.round(r("#super-input").bottom), sendB: Math.round(r("#super-composer .send").bottom) };
     });
-    assert.equal(kb.headH, 0, "landscape keyboard hides header");
-    assert.ok(kb.viewerH >= 35, `S24 746x99 keeps messages visible (${kb.viewerH}px)`);
-    assert.ok(kb.inputT >= 0 && kb.inputB <= 99, `input fits in 99px (${kb.inputT}..${kb.inputB})`);
-    assert.ok(kb.sendB <= 99, `send button fits in 99px (${kb.sendB})`);
-
-    // Android Back dismisses keyboard (height restores) while textarea keeps focus: header MUST return.
+    assert.ok(kb.headH === 0 && kb.viewerH >= 35 && kb.inputT >= 0 && kb.inputB <= 99 && kb.sendB <= 99, `S24 746x99 keyboard (${JSON.stringify(kb)})`);
+    // Android Back dismisses keyboard while textarea keeps focus: header MUST return.
     await page.setViewportSize({ width: 746, height: 297 });
     await page.waitForFunction(() => !document.documentElement.classList.contains("kb-open"));
-    await page.waitForTimeout(100);
-    const restored = await page.evaluate(() => ({
-      activeId: document.activeElement?.id || "",
-      headH: Math.round(document.querySelector("#v-duomu > .d-head").getBoundingClientRect().height),
-    }));
+    await page.waitForTimeout(80);
+    const restored = await page.evaluate(() => ({ activeId: document.activeElement?.id || "", headH: Math.round(document.querySelector("#v-duomu > .d-head").getBoundingClientRect().height) }));
     assert.equal(restored.activeId, "super-input");
-    assert.ok(restored.headH >= 40, `header returns when keyboard closes even while focused (${restored.headH}px)`);
+    assert.ok(restored.headH >= 40, `header returns when keyboard closes (${restored.headH}px)`);
   });
 
-  // Portrait 360x700 -> keyboard shrinks to 355px: header stays visible, quota/topics hide, not landscape rail.
   await withDemo({ width: 360, height: 700, os: "android", hash: "#/collie" }, async (page) => {
     await page.locator("#super-input").click();
     await page.setViewportSize({ width: 360, height: 355 });
     await page.waitForFunction(() => document.documentElement.classList.contains("kb-open"));
-    await page.waitForTimeout(100);
-    const port = await page.evaluate(() => ({
-      headH: Math.round(document.querySelector("#v-duomu > .d-head").getBoundingClientRect().height),
-      slotsH: Math.round(document.getElementById("duomu-hdr-slots").getBoundingClientRect().height),
-      ptxH: Math.round(document.getElementById("ptx-bar").getBoundingClientRect().height),
-      viewerH: Math.round(document.querySelector("#v-duomu > .viewer").getBoundingClientRect().height),
-      sendB: Math.round(document.querySelector("#super-composer .send").getBoundingClientRect().bottom),
-      railW: Math.round(document.getElementById("mob-tabbar").getBoundingClientRect().width),
-    }));
-    assert.ok(port.headH >= 40, `portrait keyboard keeps header (${port.headH}px)`);
-    assert.equal(port.slotsH, 0, "portrait keyboard hides quota");
-    assert.equal(port.ptxH, 0, "portrait keyboard hides topics");
-    assert.ok(port.viewerH >= 70, `portrait keyboard keeps messages visible (${port.viewerH}px)`);
-    assert.ok(port.sendB <= 355, `portrait send inside 355px (${port.sendB})`);
-    assert.equal(port.railW, 0, "portrait keyboard does not trigger landscape rail");
+    await page.waitForTimeout(80);
+    const port = await page.evaluate(() => {
+      const h = (s) => Math.round(document.querySelector(s).getBoundingClientRect().height);
+      return { headH: h("#v-duomu > .d-head"), slotsH: h("#duomu-hdr-slots"), ptxH: h("#ptx-bar"), viewerH: h("#v-duomu > .viewer"), sendB: Math.round(document.querySelector("#super-composer .send").getBoundingClientRect().bottom), railW: Math.round(document.getElementById("mob-tabbar").getBoundingClientRect().width) };
+    });
+    assert.ok(port.headH >= 40 && port.slotsH === 0 && port.ptxH === 0 && port.viewerH >= 70 && port.sendB <= 355 && port.railW === 0, `portrait 360x355 (${JSON.stringify(port)})`);
   });
 
-  // Portrait 390x844 long draft scrolls inside 24% vh cap.
   await withDemo({ width: 390, height: 844, os: "ios", hash: "#/collie" }, async (page) => {
-    const longDraft = Array.from({ length: 14 }, (_, i) => `Line ${i + 1}: long mobile draft content`).join("\n");
     await page.locator("#super-input").click();
-    await page.locator("#super-input").fill(longDraft);
+    await page.locator("#super-input").fill(Array.from({ length: 14 }, (_, i) => `Line ${i + 1}: long mobile draft content`).join("\n"));
     const m = await page.evaluate(() => {
       document.documentElement.style.setProperty("--vh", "420px");
       document.documentElement.classList.add("kb-open");
       const ta = document.getElementById("super-input");
       return { h: Math.round(ta.getBoundingClientRect().height), scrollH: ta.scrollHeight, clientH: ta.clientHeight };
     });
-    assert.ok(m.h <= Math.ceil(420 * 0.24) + 2, `long draft capped at ~24% vh (got ${m.h}px)`);
-    assert.ok(m.scrollH > m.clientH, "long draft scrolls internally");
+    assert.ok(m.h <= Math.ceil(420 * 0.24) + 2 && m.scrollH > m.clientH, `long draft 24% vh cap (${JSON.stringify(m)})`);
   });
 });
 
@@ -317,25 +293,58 @@ test("items 6 & 7 + P1-2: foldable & touch tablets (710/800/1024/1180/1280) use 
         ptxH: Math.round(document.getElementById("ptx-bar").getBoundingClientRect().height),
       }));
       assert.equal(typing.splitTyping, true, `foldable ${width}x${height} sets split-typing`);
-      assert.ok(typing.sideW >= 220, `foldable ${width}x${height} keeps sidebar (${typing.sideW}px)`);
-      assert.ok(typing.headH >= 40, `foldable ${width}x${height} keeps header (${typing.headH}px)`);
-      assert.equal(typing.slotsH, 0, "split-typing hides quota");
-      assert.equal(typing.ptxH, 0, "split-typing hides topics");
+      assert.ok(typing.sideW >= 220 && typing.headH >= 40 && typing.slotsH === 0 && typing.ptxH === 0, `foldable ${width}x${height} split typing (${JSON.stringify(typing)})`);
+
+      // Follow-up #1: picker stays open while keyboard is up on 800x680 (no split-typing flash/scroll close).
+      if (width === 800) {
+        await page.locator("#super-composer .cbar .pick:not(#t-router)").first().click();
+        await page.waitForTimeout(100);
+        const pick = await page.evaluate(() => ({ open: !document.getElementById("pick-pop")?.hidden, split: document.documentElement.classList.contains("split-typing") }));
+        assert.deepEqual(pick, { open: true, split: true }, "800x680 picker stays open with keyboard up");
+        await page.keyboard.press("Escape");
+      }
 
       await page.evaluate(() => document.activeElement?.blur());
       await page.setViewportSize({ width: 390, height: 844 });
       await page.waitForTimeout(80);
-      const folded = await page.evaluate(() => ({
-        meta: document.querySelector("meta[name=viewport]")?.content || "",
-        splitTyping: document.documentElement.classList.contains("split-typing"),
-      }));
-      assert.match(folded.meta, /interactive-widget=resizes-content/, "folded phone restores resizes-content");
-      assert.equal(folded.splitTyping, false, "folded phone clears split-typing");
+      const folded = await page.evaluate(() => ({ meta: document.querySelector("meta[name=viewport]")?.content || "", split: document.documentElement.classList.contains("split-typing") }));
+      assert.match(folded.meta, /interactive-widget=resizes-content/);
+      assert.equal(folded.split, false);
     });
   }
 
-  // P1-2: Android touch tablets > 1000px switch to resizes-visual and never enter phone-landscape rail on typing.
+  // P1-2 + Follow-up #1/#2: tablets >1000px stay out of landscape rail, keep picker open, and give inbox messages room.
   await withDemo({ width: 1280, height: 800, os: "android", hash: "#/collie" }, async (page) => {
+    await page.locator("#super-input").click();
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--vh", "440px"); document.documentElement.classList.add("kb-open");
+      Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 440 });
+      window.visualViewport.dispatchEvent(new Event("resize"));
+    });
+    await page.waitForTimeout(60);
+    await page.locator("#super-composer .cbar .pick:not(#t-router)").first().click();
+    await page.waitForTimeout(100);
+    const pick = await page.evaluate(() => ({ open: !document.getElementById("pick-pop")?.hidden, split: document.documentElement.classList.contains("split-typing") }));
+    assert.deepEqual(pick, { open: true, split: true }, "1280x800 picker stays open with keyboard up");
+    await page.keyboard.press("Escape");
+
+    // Follow-up #2: 1280x800 inbox typing hides #v-auto header/tabs so .conv-stage has >=150px (was 39px).
+    await page.evaluate(() => { location.hash = "#/auto/inbox"; });
+    await page.locator(".inbox-open").first().click();
+    await page.locator("#inbox-detail .conv-input").click();
+    await page.waitForTimeout(80);
+    const inboxKb = await page.evaluate(() => ({
+      split: document.documentElement.classList.contains("split-typing"),
+      headH: Math.round(document.querySelector("#v-auto > .d-head").getBoundingClientRect().height),
+      tabsH: Math.round(document.getElementById("auto-tabs").getBoundingClientRect().height),
+      stageH: Math.round(document.querySelector("#inbox-detail .conv-stage").getBoundingClientRect().height),
+    }));
+    assert.equal(inboxKb.split, true, "1280x800 inbox typing activates split-typing");
+    assert.equal(inboxKb.headH, 0, "1280x800 inbox typing hides #v-auto header");
+    assert.equal(inboxKb.tabsH, 0, "1280x800 inbox typing hides #auto-tabs");
+    assert.ok(inboxKb.stageH >= 150, `1280x800 inbox messages >=150px (got ${inboxKb.stageH})`);
+
+    await page.evaluate(() => { location.hash = "#/collie"; });
     for (const [w, h, kbH] of [[1280, 800, 440], [1180, 820, 470], [1024, 768, 430]]) {
       await page.evaluate(() => document.activeElement?.blur());
       await page.setViewportSize({ width: w, height: h });
@@ -343,12 +352,8 @@ test("items 6 & 7 + P1-2: foldable & touch tablets (710/800/1024/1180/1280) use 
       await page.locator("#super-input").click();
       await page.setViewportSize({ width: w, height: kbH });
       await page.waitForTimeout(60);
-      const tab = await page.evaluate(() => ({
-        mob5tab: document.body.classList.contains("mob-5tab"),
-        barDisplay: getComputedStyle(document.getElementById("mob-tabbar")).display,
-      }));
-      assert.equal(tab.mob5tab, false, `tablet ${w}x${kbH} must not enter mob-5tab`);
-      assert.equal(tab.barDisplay, "none", `tablet ${w}x${kbH} must not show landscape rail`);
+      const tab = await page.evaluate(() => ({ mob5tab: document.body.classList.contains("mob-5tab"), bar: getComputedStyle(document.getElementById("mob-tabbar")).display }));
+      assert.deepEqual(tab, { mob5tab: false, bar: "none" }, `tablet ${w}x${kbH} stays out of landscape rail`);
     }
   });
 
@@ -465,8 +470,8 @@ test("item 11: landscape lists maximize visible rows (inbox, settings/devices EN
     assert.ok(vis >= 3, `S24 746x297 inbox shows >= 3 full convs (got ${vis})`);
   });
 
-  await withDemo({ width: 844, height: 390, os: "ios", safe: { left: 47, right: 47, bottom: 21 }, lang: "en", hash: "#/wb" }, async (page) => {
-    await page.locator("#v-wb .wb-agenda-mobile-glance .wb-agenda-reading").first().waitFor({ state: "visible" });
+  await withDemo({ width: 844, height: 390, os: "ios", dpr: 2, safe: { left: 47, right: 47, bottom: 21 }, lang: "en", hash: "#/wb" }, async (page) => {
+    await page.waitForFunction(() => [...document.querySelectorAll("#v-wb .wb-agenda-mobile-glance .wb-agenda-reading")].some((el) => /68%/.test(el.textContent || "")));
     const trunc = await page.evaluate(() => [...document.querySelectorAll("#v-wb .wb-agenda-mobile-glance .wb-agenda-reading")]
       .filter((el) => [...el.children].some((s) => s.scrollWidth > s.clientWidth + 1))
       .map((el) => el.textContent.trim()));
