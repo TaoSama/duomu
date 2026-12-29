@@ -1,3 +1,4 @@
+import { tabShellStub } from "./tab-shell-stub.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -329,7 +330,7 @@ test("Item 9.3: attach popover, pending list, mobile drawer, and KB detail more 
   {
     const src = readWeb("app-mobile-5tab.js");
     const block = src.slice(
-      src.indexOf("  const afterPaint = "),
+      src.indexOf("  function openMobileDrawer("),
       src.indexOf("  function syncMobileDrawerForRoute("),
     );
     const side = makeElement({ id: "session-sidebar" });
@@ -347,9 +348,10 @@ test("Item 9.3: attach popover, pending list, mobile drawer, and KB detail more 
       untrackOverlay(key) { untracked.push(key); },
       renderSide() {},
       setInert(part, on) { part.inert = on; },
+      tabShell: tabShellStub(),
     };
     const api = vm.runInNewContext(
-      `(function(shared, isMobile5Tab, side, scrim, mainEl, duomuBack, drawerCloseBtn, syncDuomuHeaderButton, document, location, requestAnimationFrame, setTimeout) {
+      `(function(shared, isMobile5Tab, side, scrim, mainEl, duomuBack, drawerCloseBtn, syncDuomuHeaderButton, document, location, requestAnimationFrame) {
         let drawerOpen = false, drawerOpener = null, drawerRouteHash = "";
         ${block}
         return { openMobileDrawer, closeMobileDrawer, isOpen: () => drawerOpen };
@@ -366,7 +368,6 @@ test("Item 9.3: attach popover, pending list, mobile drawer, and KB detail more 
       () => {},
       { body, activeElement: opener },
       { hash: "#/collie" },
-      (fn) => fn(),
       (fn) => fn(),
     );
 

@@ -186,13 +186,12 @@ test("the phone drawer blocks the page behind it only while it is open", async (
     document.querySelector("#v-duomu .d-head .back").click();
     return { open: document.body.classList.contains("mob-drawer-open"), scrim: !document.querySelector("#mob-drawer-scrim").hidden, inert: document.querySelector(".main").inert };
   });
-  assert.deepEqual(during, { open: true, scrim: true, inert: false }, "the drawer opens before the page is restyled");
-  await waitInert(true);
+  assert.deepEqual(during, { open: true, scrim: true, inert: true });
   await page.locator("#mob-drawer-close").click();
   await waitInert(false);
   await page.waitForFunction(() => document.activeElement === document.querySelector("#v-duomu .d-head .back"));
 
-  // Closing before the page was blocked, and reopening before it was released.
+  // Closing and reopening in one go.
   await page.evaluate(() => { window.__app.openMobileDrawer(); window.__app.closeMobileDrawer(); });
   await page.waitForTimeout(200);
   assert.equal(await inert(), false);
@@ -203,4 +202,24 @@ test("the phone drawer blocks the page behind it only while it is open", async (
   assert.equal(await inert(), true);
   await page.evaluate(() => { location.hash = "#/tasks"; });
   await waitInert(false);
+});
+
+test("a tap on the page right after the phone drawer closes is never lost", async (t) => {
+  const page = await openPage(t, { width: 390, height: 844 }, true);
+  const search = await page.locator("#super-search-btn").boundingBox();
+  const at = { x: search.x + search.width / 2, y: search.y + search.height / 2 };
+  for (const close of ["#mob-drawer-close", "#mob-drawer-scrim"]) {
+    await page.locator("#v-duomu .d-head .back").click();
+    await page.waitForFunction(() => document.querySelector(".main").inert);
+    // In the same task as the close: no frame has passed yet.
+    const reached = await page.evaluate(({ close, at }) => {
+      document.querySelector(close).click();
+      return !!document.elementFromPoint(at.x, at.y)?.closest("#super-search-btn");
+    }, { close, at });
+    assert.ok(reached, `the page takes taps as soon as ${close} is pressed`);
+    await page.touchscreen.tap(at.x, at.y);
+    await page.locator("#super-search[open]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#super-search").waitFor({ state: "hidden" });
+  }
 });

@@ -212,26 +212,20 @@ duomuApp.register(function* (shared) {
     vWb.dataset.mobTodayRoot = isTodayRoot ? "1" : "0";
   }
 
-  const afterPaint = (fn) => requestAnimationFrame(() => setTimeout(fn));
-
   // ── Session Drawer open / close ──
   function openMobileDrawer(opener = duomuBack) {
     if (!isMobile5Tab() || !side) return;
     drawerOpener = opener || document.activeElement;
     drawerRouteHash = shared.normHash?.(location.hash) || location.hash;
     drawerOpen = true;
+    // First: it measures the page, which anything written before would make stale.
+    if (mainEl) shared.setInert(mainEl, true);
     shared.trackOverlay(side, null, () => closeMobileDrawer());
     document.body.classList.add("mob-drawer-open");
     if (scrim) scrim.hidden = false;
     side.setAttribute("aria-modal", "true");
     syncDuomuHeaderButton();
-    // Making the page behind inert, or not, restyles all of it, so the drawer
-    // moves first. The scrim takes every tap until then.
-    afterPaint(() => {
-      if (!drawerOpen) return;
-      if (mainEl) shared.setInert(mainEl, true);
-      shared.renderSide?.();
-    });
+    shared.tabShell.afterPaint(() => { if (drawerOpen) shared.renderSide?.(); });
     requestAnimationFrame(() => {
       if (drawerOpen) (drawerCloseBtn || (0, shared.$)("#side-search-input"))?.focus({ preventScroll: true });
     });
@@ -248,14 +242,8 @@ duomuApp.register(function* (shared) {
     syncDuomuHeaderButton();
     const opener = drawerOpener;
     drawerOpener = null;
-    const release = () => {
-      if (drawerOpen) return;
-      if (mainEl) shared.setInert(mainEl, false);
-      if (restoreFocus && opener?.isConnected && !opener.hidden) opener.focus({ preventScroll: true });
-    };
-    // Without a return to the opener, the caller is about to use the page.
-    if (restoreFocus) afterPaint(release);
-    else release();
+    if (mainEl) shared.setInert(mainEl, false);
+    if (restoreFocus && opener?.isConnected && !opener.hidden) opener.focus({ preventScroll: true });
   }
 
   // Close drawer and release main.inert on any real route navigation (e.g. browser Back),
