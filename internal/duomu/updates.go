@@ -219,23 +219,23 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	latest := latestVersion(false)
 	now := s.restartNow()
+	upgradeSnap := s.upgradeSnapshot()
 	routerMachine := ""
 	if s.sup != nil {
 		routerMachine = s.sup.routerOn()
 	}
 	old := []string{}
 	machines := []versionMachine{}
-	for _, m := range s.herdr.Machines() {
+	for _, m := range s.stateMachines(now) {
 		online := m.Local || m.Online
-		cs := s.machineConnStatus(m.ID, online, now)
 		vm := versionMachine{
 			ID:         m.ID,
 			Name:       m.Name,
 			Version:    m.Version,
 			Local:      m.Local,
 			Online:     online,
-			ConnState:  cs.State,
-			ConnReason: cs.Reason,
+			ConnState:  m.ConnState,
+			ConnReason: m.ConnReason,
 			IsRouter:   m.ID == routerMachine,
 		}
 		if m.Local {
@@ -247,7 +247,11 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 		}
 		machines = append(machines, vm)
 	}
-	writeJSON(w, 200, map[string]any{"version": version, "latest": latest, "outdated": old, "machines": machines})
+	resp := map[string]any{"version": version, "latest": latest, "outdated": old, "machines": machines}
+	if upgradeSnap != nil {
+		resp["upgrade"] = upgradeSnap
+	}
+	writeJSON(w, 200, resp)
 }
 
 // verifiedRelease is a checked binary waiting next to the running one, so an
@@ -363,21 +367,28 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !outdated(version, latest) {
+		s.markMachineUpgradeAlreadyLatest("", version)
 		writeJSON(w, 200, map[string]any{"ok": true, "version": version, "latest": true})
 		return
 	}
+	s.beginMachineUpgrade("", latest)
 	exe, err := executablePath()
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"error": "找不到自己的程序文件：" + err.Error()})
+		msg := "找不到自己的程序文件：" + err.Error()
+		s.failMachineUpgrade("", "", msg)
+		writeJSON(w, 500, map[string]any{"error": msg})
 		return
 	}
 	if !installStaged(latest, exe) {
 		if err := downloadRelease(r.Context(), latest, exe); err != nil {
-			writeJSON(w, 502, map[string]any{"error": "更新失败：" + err.Error()})
+			msg := "更新失败：" + err.Error()
+			s.failMachineUpgrade("", "", msg)
+			writeJSON(w, 502, map[string]any{"error": msg})
 			return
 		}
 	}
 	log.Printf("updated %s → %s; restarting", version, latest)
+	s.markMachineUpgradeRestarting("", latest)
 	writeJSON(w, 200, map[string]any{"ok": true, "from": version, "version": latest})
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()

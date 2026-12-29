@@ -54,8 +54,11 @@ type Server struct {
 	delegated       delegatedCache
 	headless        headlessManager // exited CLI sessions running a native headless turn
 	sessionLaunches sessionLaunchLocks
-	restart         serverRestartSignal
-	connExpiry      connExpiryManager
+	restart            serverRestartSignal
+	connExpiry         connExpiryManager
+	upgrade            upgradeTracker
+	bootAt             time.Time
+	bootGraceScheduled atomic.Bool
 
 	nodeRestartTargetMu sync.RWMutex
 	nodeRestartHubURL   string

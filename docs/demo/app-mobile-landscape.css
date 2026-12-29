@@ -33,6 +33,8 @@
   body.mob-5tab #mob-tabbar .mob-tab-badge.is-dot { left: calc(50% + 8px); }
   body.mob-5tab.show-main .view { padding-left: 0; }
   body.mob-5tab.show-main .th-drawer { left: calc(52px + env(safe-area-inset-left)); width: auto; }
+  body.mob-5tab.show-main .kb-map-inspector.mobile-open { left: calc(52px + env(safe-area-inset-left)); width: auto; }
+  body.mob-5tab.show-main .hs-panel { left: calc(52px + env(safe-area-inset-left)); width: auto; padding-left: 0; }
   body.mob-5tab.show-main.mob-drawer-open .side { width: min(86vw, calc(312px + env(safe-area-inset-left))); }
 
   /* ── Conversation: quota in the title row, topics beside pending ── */
