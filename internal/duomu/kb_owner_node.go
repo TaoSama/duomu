@@ -66,6 +66,8 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 	var out any = map[string]bool{"ok": true}
 	var err error
 	switch action {
+	case "inspect":
+		out, err = o.inspect(ctx, epoch)
 	case "activate":
 		var in kbOwnerActivation
 		if !decode(w, r, &in) {

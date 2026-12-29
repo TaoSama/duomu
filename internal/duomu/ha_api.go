@@ -390,6 +390,7 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	lastSync := ha.standbySyncAt
 	uploads := ha.uploadStatus
 	syncBytes := ha.standbySyncBytes
+	snapshotOwner := ha.kbSnapshotOwnerLocked()
 	snapSHA := ha.standbySnapSHA
 	snapSeq := ha.standbySyncSeq
 	snapEpoch := ha.standbySnapEpoch
@@ -425,6 +426,7 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 		"sync_lag_sec":    lagSec,
 		"last_sync_at":    lastSync,
 		"snap_sha256":     snapSHA,
+		"kb_owner":        snapshotOwner,
 		"snap_seq":        snapSeq,
 		"uploads":         uploads,
 		"db_bytes":        syncBytes,

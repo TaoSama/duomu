@@ -209,6 +209,7 @@ type HAColdRecoveryGuide struct {
 }
 
 type HAStatusResponse struct {
+	KBSnapshotOwner    *kbHAOwner          `json:"kb_snapshot_owner,omitempty"`
 	Uploads            HAUploadStatus      `json:"uploads"`
 	Mode               string              `json:"mode"` // "single" | "ha"
 	Sys                string              `json:"sys"`  // "single" | "healthy" | "lagging" | "switching" | "standby"
@@ -237,6 +238,9 @@ type verifiedSnapStamp struct {
 }
 
 type haManager struct {
+	kbSnapshotOwner               *kbHAOwner
+	kbPeerOwner                   *kbHAOwner
+	kbPeerID                      string
 	uploadMu                      sync.Mutex
 	uploadCache                   haUploadCache
 	uploadStatus                  HAUploadStatus
@@ -965,10 +969,11 @@ func (m *haManager) Status() HAStatusResponse {
 	}
 
 	return HAStatusResponse{
-		Mode:    mode,
-		Uploads: m.uploadStatus,
-		Sys:     sys,
-		Role:    m.role,
+		KBSnapshotOwner: m.kbSnapshotOwnerLocked(),
+		Mode:            mode,
+		Uploads:         m.uploadStatus,
+		Sys:             sys,
+		Role:            m.role,
 		Primary: HAPrimaryStatus{
 			Name:      pName,
 			URL:       pURL,

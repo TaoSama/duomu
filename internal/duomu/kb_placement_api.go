@@ -8,6 +8,9 @@ import (
 )
 
 type kbPlacementStatus struct {
+	Epoch        uint64  `json:"epoch"`
+	Issue        string  `json:"issue,omitempty"`
+	HAWarning    string  `json:"ha_warning,omitempty"`
 	Machine      string  `json:"machine"`
 	Target       *string `json:"target,omitempty"`
 	LegacyTarget string  `json:"legacy_target,omitempty"`
@@ -17,11 +20,14 @@ type kbPlacementStatus struct {
 }
 
 func (p *kbPlacement) uiStatus() kbPlacementStatus {
-	view := p.view.Load()
+	return p.statusFor(p.view.Load())
+}
+
+func (p *kbPlacement) statusFor(view *kbPlacementView) kbPlacementStatus {
 	state := "ready"
-	machine := view.Machine
+	machine, epoch := view.Machine, view.Epoch
 	if view.Stage == kbPlacementActivate && view.Previous != nil {
-		machine = view.Previous.Machine
+		machine, epoch = view.Previous.Machine, view.Previous.Epoch
 	}
 	switch {
 	case view.Status == "offline":
@@ -35,7 +41,16 @@ func (p *kbPlacement) uiStatus() kbPlacementStatus {
 	if errText == "" {
 		errText = view.Owner.Error
 	}
-	return kbPlacementStatus{Machine: machine, Target: view.Target, LegacyTarget: view.LegacyTarget, State: state, Error: errText, SourceGaps: p.sourceGaps()}
+	legacy := view.LegacyTarget
+	if state == "error" && machine == "" && legacy == "" {
+		// Historical settings may help locate a missing owner after failover.
+		// They are only a hint, never authority to activate or move a catalog.
+		legacy = p.host.sup.kb.currentSettings().Machine
+	}
+	return kbPlacementStatus{
+		Machine: machine, Epoch: epoch, Target: view.Target, LegacyTarget: legacy,
+		State: state, Error: errText, Issue: view.Owner.Issue, SourceGaps: p.sourceGaps(), HAWarning: p.haWarning(),
+	}
 }
 
 func (s *Server) moveKBMachine(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +80,12 @@ func (p *kbPlacement) requestMove(ctx context.Context, target string) error {
 	}
 	defer p.mu.Unlock()
 	record := p.record
+	if record.Recovery != nil {
+		return errKBRecoveryActive
+	}
+	if p.verifyHAOwner {
+		return errKBHAUnverified
+	}
 	if record.Stage != kbPlacementReady && record.Stage != kbPlacementInit {
 		return errKBOwnerMoving
 	}
@@ -104,6 +125,12 @@ func (p *kbPlacement) requestMove(ctx context.Context, target string) error {
 
 func (p *kbPlacement) retryCurrent(ctx context.Context) error {
 	view := p.view.Load()
+	if view.Recovery != nil {
+		return errKBRecoveryActive
+	}
+	if view.HAUnverified {
+		return errKBHAUnverified
+	}
 	if view.Stage == kbPlacementInit && p.host.sup.kb.currentSettings().Enabled {
 		p.syncConfiguration(ctx)
 		return nil

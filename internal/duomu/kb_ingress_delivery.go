@@ -168,9 +168,13 @@ func (p *kbPlacement) ingressPage(ctx context.Context) ([]kbIngressDelivery, err
 		return nil, err
 	}
 	defer tx.Rollback()
+	var ceiling any
+	if recovery := p.record.Recovery; recovery != nil {
+		ceiling = recovery.Through
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT d.seq,d.event,d.inbox_digest,m.data FROM kb_source_delivery d
 		LEFT JOIN ext_msgs m ON d.inbox_digest<>'' AND m.conv=d.ref AND m.id=d.locator
-		WHERE d.expires_at>? ORDER BY d.seq LIMIT ?`, time.Now().Unix(), kbIngressBatchSize)
+		WHERE d.expires_at>? AND (? IS NULL OR d.seq<=?) ORDER BY d.seq LIMIT ?`, time.Now().Unix(), ceiling, ceiling, kbIngressBatchSize)
 	if err != nil {
 		return nil, err
 	}

@@ -52,11 +52,17 @@ func syncKBOwnerDir(dir string) error {
 
 func (o *kbOwnerRuntime) checkGeneration(epoch uint64) error {
 	record, err := readKBOwnerRecord(o.livePath())
-	if err != nil {
-		return err
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(errKBMarkerMissing, err)
 	}
-	if record.Epoch != epoch || record.Frozen {
-		return errKBOwnerGeneration
+	if err != nil {
+		return errors.Join(errKBMarkerInvalid, err)
+	}
+	if record.Epoch != epoch {
+		return errors.Join(errKBOwnerMismatch, errKBOwnerGeneration)
+	}
+	if record.Frozen {
+		return errors.Join(errKBMarkerFrozen, errKBOwnerGeneration)
 	}
 	return nil
 }
