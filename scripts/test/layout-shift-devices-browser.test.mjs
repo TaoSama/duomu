@@ -98,13 +98,14 @@ async function openPage({
   holdPatterns = [],
   failPatterns = [],
   emptyPatterns = [],
+  locale = "zh-CN",
 } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: mobile ? 2 : 1,
     hasTouch: mobile,
     isMobile: mobile,
-    locale: "zh-CN",
+    locale,
     serviceWorkers: "block",
     reducedMotion: "reduce",
   });
@@ -387,6 +388,37 @@ test("Devices Connect (#/devices/connect) reserves QR height only while loading 
       }
     } finally {
       await close();
+    }
+  }
+});
+
+test("Usage Stats shows bars, not made-up zeros, in the day and hour pickers while loading", async () => {
+  const usage = ["/api/usage/today", "/api/usage/summary"];
+  const picks = (page) => page.evaluate(() => [...document.querySelectorAll("#sec-token .tu-hm-pick-row")].map((row) => {
+    const text = row.querySelector(".pt"), box = text.getBoundingClientRect(), style = getComputedStyle(text), pick = row.querySelector(".pick").getBoundingClientRect();
+    return { place: [pick.top, pick.width, pick.height].map(Math.round), bar: [box.width >= 20, box.height >= 8], color: style.color, bg: style.backgroundColor };
+  }));
+  const clear = "rgba(0, 0, 0, 0)";
+  for (const locale of ["zh-CN", "en-US"]) {
+    for (const size of [{ width: 390, height: 844 }, { width: 960, height: 900, mobile: true }]) {
+      const { page, close } = await openPage({ ...size, locale, hash: "#/devices/stats", holdPatterns: usage });
+      try {
+        await page.waitForSelector("#sec-token.st-loading .tu-hm-pick-row .pt");
+        await twoFrames(page);
+        const loading = await picks(page);
+        assert.equal(loading.length, 2);
+        for (const { bar, color, bg } of loading) {
+          assert.deepEqual([color, bg === clear, ...bar], [clear, false, true, true], `${locale}/${size.width}px: placeholder value is readable or not drawn as a bar`);
+        }
+        await page.evaluate(() => window.__lsRelease());
+        await page.waitForSelector("#sec-token:not(.st-loading) .tu-hm-pick-row .pt");
+        await twoFrames(page);
+        const done = await picks(page);
+        assert.deepEqual(done.map(({ place }) => place), loading.map(({ place }) => place), `${locale}/${size.width}px: pickers moved`);
+        for (const { color, bg } of done) assert.ok(color !== clear && bg === clear, `${locale}/${size.width}px: loaded value looks like a bar`);
+      } finally {
+        await close();
+      }
     }
   }
 });

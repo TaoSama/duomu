@@ -380,7 +380,7 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
 .st-loading :is(.tu-cat-bar > span, .tu-row-bar i, .g-dot, .m-dot, .tu-live-dot, .tu-row-name svg) { visibility: hidden; }
 .st-loading .tu-rt-val { width: fit-content; }
 .st-loading .tu-hm-select { color: transparent; }
-.st-loading :is(.tu-stat-big, .tu-stat-proj, .tu-pace-pill, .tu-chart-foot > span, .tu-rt-val, .tu-sub-totals b, .tu-sub-agents > span, .g-l, .g-r > span, .tu-row-name > span, .tu-row-val, .tu-row-pct), .mc-tok-summary .mc-tok-ph {
+.st-loading :is(.tu-hm-pick-row .pt, .tu-stat-big, .tu-stat-proj, .tu-pace-pill, .tu-chart-foot > span, .tu-rt-val, .tu-sub-totals b, .tu-sub-agents > span, .g-l, .g-r > span, .tu-row-name > span, .tu-row-val, .tu-row-pct), .mc-tok-summary .mc-tok-ph {
   color: transparent; background: var(--bg-3); border-radius: calc(6px * var(--round));
   animation: skel-pulse 1.5s ease-in-out infinite;
 }
