@@ -615,12 +615,19 @@ test("followup: 360px skin seg stays 1 row across skins/locales without changing
     }
   }
 
-  // 390px keeps original --seg-px (11px) and single row.
-  await withDemo({ hash: "#/settings/general", width: 390, height: 844, lang: "en", mobile: true }, async (page) => {
-    await page.locator('#prefs-body .seg[data-pref="skin"] button').first().waitFor({ state: "visible" });
-    const pad = await page.locator('#prefs-body .seg[data-pref="skin"] button').first().evaluate((el) => getComputedStyle(el).paddingLeft);
-    assert.equal(pad, "11px", `390px EN skin padding must remain unchanged at 11px, got ${pad}`);
-  });
+  // 390/600/710/1440 keep original --seg-px (11px) on skin seg; only 360px tightens to 7px.
+  for (const vp of [
+    { width: 390, height: 844, mobile: true },
+    { width: 600, height: 900, mobile: true },
+    { width: 710, height: 860, mobile: true },
+    { width: 1440, height: 900, mobile: false },
+  ]) {
+    await withDemo({ hash: "#/settings/general", ...vp, lang: "en" }, async (page) => {
+      await page.locator('#prefs-body .seg[data-pref="skin"] button').first().waitFor({ state: "visible" });
+      const pad = await page.locator('#prefs-body .seg[data-pref="skin"] button').first().evaluate((el) => getComputedStyle(el).paddingLeft);
+      assert.equal(pad, "11px", `${vp.width}px EN skin padding must remain unchanged at 11px, got ${pad}`);
+    });
+  }
 
   // 390px larkx rule sheet .mt-chat-q: 32px visible, >=44px hit via .input-hit, non-overlapping with chips above and popup below.
   await withDemo({ hash: "#/auto/hooks/ext/larkx", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
@@ -652,4 +659,153 @@ test("followup: 360px skin seg stays 1 row across skins/locales without changing
     assert.ok(res.hitH >= 43, `390px .mt-chat-q real hitH >= 44px, got ${res.hitH}`);
     assert.equal(res.clearAboveChips, true, `390px .mt-chat-q top hit must not overlap .mt-chat-chips: ${JSON.stringify(res)}`);
   });
+});
+
+test("followup parity: .input-hit causes 0px layout shift across 390/600/710/1440, foldables/small-model keep baseline spacing, and search inputs keep accessible names", async () => {
+  const axName = async (page, sel) => {
+    await page.locator(sel).waitFor({ state: "visible" });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const ev = await cdp.send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(sel)})` });
+      assert.ok(ev.result.objectId, `selector ${sel} must exist for AX check`);
+      const tree = await cdp.send("Accessibility.getPartialAXTree", { objectId: ev.result.objectId, fetchRelatives: false });
+      return String(tree.nodes?.[0]?.name?.value || "").trim();
+    } finally {
+      await cdp.detach();
+    }
+  };
+
+  // Unwrapping label.input-hit in a dialog must produce 0px geometry change on every visible element.
+  const assertZeroWrapDrift = async (page, dialogSel, label) => {
+    const drift = await page.evaluate((sel) => {
+      const dlg = document.querySelector(sel);
+      const labels = [...dlg.querySelectorAll("label.input-hit")];
+      if (!labels.length) return { missing: true };
+      const snap = () => [...dlg.querySelectorAll("*")]
+        .filter((el) => !el.matches("label.input-hit") && !el.closest("svg") && el.getClientRects().length)
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          return [el.tagName + "#" + (el.id || el.name || String(el.className).slice(0, 20)), r.x, r.y, r.width, r.height];
+        });
+      const before = snap();
+      const beforeDlg = dlg.getBoundingClientRect();
+      const margins = labels.map((l) => getComputedStyle(l).marginBottom);
+      const restores = labels.map((l) => {
+        const parent = l.parentNode, next = l.nextSibling, kids = [...l.childNodes];
+        for (const k of kids) parent.insertBefore(k, l);
+        l.remove();
+        return () => {
+          parent.insertBefore(l, next);
+          for (const k of kids) l.appendChild(k);
+        };
+      });
+      const after = snap();
+      const afterDlg = dlg.getBoundingClientRect();
+      for (const r of restores) r();
+      const diffs = [];
+      if (Math.abs(beforeDlg.height - afterDlg.height) > 0.5 || Math.abs(beforeDlg.width - afterDlg.width) > 0.5) {
+        diffs.push(`dialog ${beforeDlg.width.toFixed(1)}x${beforeDlg.height.toFixed(1)} vs ${afterDlg.width.toFixed(1)}x${afterDlg.height.toFixed(1)}`);
+      }
+      for (let i = 0; i < Math.min(before.length, after.length); i++) {
+        for (let k = 1; k <= 4; k++) {
+          if (Math.abs(before[i][k] - after[i][k]) > 0.5) {
+            diffs.push(`${before[i][0]}[${k}] ${before[i][k].toFixed(1)} vs ${after[i][k].toFixed(1)}`);
+            break;
+          }
+        }
+      }
+      return { missing: false, margins, diffs };
+    }, dialogSel);
+    assert.equal(drift.missing, false, `${label}: expected label.input-hit inside ${dialogSel}`);
+    assert.ok(drift.margins.every((m) => parseFloat(m) <= 0), `${label}: label.input-hit must not inherit positive marginBottom, got ${JSON.stringify(drift.margins)}`);
+    assert.deepEqual(drift.diffs, [], `${label}: label.input-hit must cause 0px layout shift`);
+  };
+
+  for (const vp of [
+    { width: 390, height: 844, mobile: true },
+    { width: 600, height: 900, mobile: true },
+    { width: 710, height: 860, mobile: true },
+    { width: 1440, height: 900, mobile: false },
+  ]) {
+    // 1. #ask, #github-settings, #launch modals: zero layout shift from label.input-hit + preserved AX names.
+    await withDemo({ hash: "#/collie", ...vp, lang: "zh" }, async (page) => {
+      await page.evaluate(() => {
+        const d = document.querySelector("#ask");
+        document.querySelector("#ask-title").textContent = "重命名会话";
+        document.querySelector("#ask-text").hidden = true;
+        document.querySelector("#ask-field").hidden = false;
+        document.querySelector("#ask-input").value = "示例名称";
+        d.showModal();
+      });
+      await assertZeroWrapDrift(page, "#ask", `${vp.width}px #ask`);
+
+      // Swap dialogs synchronously so app-overlay-navigation reuses the history entry cleanly.
+      await page.evaluate(() => {
+        document.querySelector("#ask").close();
+        document.querySelector("#github-settings").showModal();
+      });
+      assert.ok((await axName(page, '.gh-set-row input[name="repo"]')).length > 0, `${vp.width}px gh repo AX name preserved`);
+      await assertZeroWrapDrift(page, "#github-settings", `${vp.width}px #github-settings`);
+
+      await page.evaluate(() => {
+        document.querySelector("#github-settings").close();
+        document.querySelector("#launch").showModal();
+      });
+      assert.ok((await axName(page, "#l-cwd")).length > 0, `${vp.width}px #l-cwd AX name preserved`);
+      await assertZeroWrapDrift(page, "#launch", `${vp.width}px #launch`);
+      await page.evaluate(() => document.querySelector("#launch").close());
+    });
+
+    // 2. Larkx chat picker: 600/710/1440 stay at baseline 6px/4px; 390 uses 8px/8px; AX name stays non-empty.
+    await withDemo({ hash: "#/auto/hooks/ext/larkx", ...vp, lang: "zh" }, async (page) => {
+      await page.locator('[data-mt-open="w_demo_duty"]').first().click();
+      await page.locator("[data-mt-chat-q]").click();
+      await page.locator("#mt-chat-pop").waitFor({ state: "visible" });
+      const spacing = await page.evaluate(() => {
+        const pick = document.querySelector(".mt-chat-pick");
+        const pop = document.querySelector("#mt-chat-pop");
+        return {
+          gap: getComputedStyle(pick).rowGap,
+          popMt: getComputedStyle(pop).marginTop,
+        };
+      });
+      const expectedGap = vp.width < 600 ? "8px" : "6px";
+      const expectedMt = vp.width < 600 ? "8px" : vp.width <= 760 ? "4px" : "0px";
+      assert.equal(spacing.gap, expectedGap, `${vp.width}px .mt-chat-pick gap expected ${expectedGap}, got ${spacing.gap}`);
+      assert.equal(spacing.popMt, expectedMt, `${vp.width}px #mt-chat-pop marginTop expected ${expectedMt}, got ${spacing.popMt}`);
+      const chatName = await axName(page, "[data-mt-chat-q]");
+      assert.ok(chatName.includes("群聊"), `${vp.width}px .mt-chat-q AX name must be non-empty, got "${chatName}"`);
+    });
+
+    // 3. Small-model picker dropdown: keeps baseline 4px gap, no .input-hit wrapper on search, AX name preserved.
+    await withDemo({ hash: "#/collie", ...vp, lang: "zh" }, async (page) => {
+      await page.evaluate(() => {
+        const orig = window.fetch;
+        window.fetch = async (input, opts) => {
+          const r = await orig(input, opts);
+          if (new URL(input.url || input, location.href).pathname !== "/api/ext/small-model/providers") return r;
+          const d = await r.json();
+          for (const p of d.providers || []) p.models = Array.from({ length: 10 }, (_, i) => `model-${i}`);
+          return new Response(JSON.stringify(d), { status: 200, headers: { "Content-Type": "application/json" } });
+        };
+        location.hash = "#/auto/hooks/ext/small-model";
+      });
+      await page.locator("[data-sm-model-toggle]").waitFor({ state: "visible" });
+      await page.locator("[data-sm-model-toggle]").click();
+      await page.locator("[data-sm-model-search]").waitFor({ state: "visible" });
+      const sm = await page.evaluate(() => {
+        const pop = document.querySelector("[data-sm-model-pop]");
+        const inp = document.querySelector("[data-sm-model-search]");
+        return {
+          gap: getComputedStyle(pop).rowGap,
+          wrapped: !!inp.closest("label.input-hit"),
+        };
+      });
+      assert.equal(sm.gap, "4px", `${vp.width}px [data-sm-model-pop] gap must stay baseline 4px, got ${sm.gap}`);
+      assert.equal(sm.wrapped, false, `${vp.width}px [data-sm-model-search] must not be wrapped in label.input-hit`);
+      const smName = await axName(page, "[data-sm-model-search]");
+      assert.ok(smName.includes("筛选模型名"), `${vp.width}px [data-sm-model-search] AX name must be preserved, got "${smName}"`);
+    });
+  }
 });

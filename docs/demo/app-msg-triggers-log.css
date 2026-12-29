@@ -342,12 +342,10 @@
 
 /* Mobile single-column & touch targets (visible boxes stay 32px; hit expands via ::after). */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  /* 16px keeps iOS from zooming on focus; keep gaps clear of .input-hit 6px vertical expansion. */
-  .mt-chat-pick { gap: 8px; }
+  /* 16px keeps iOS from zooming on focus. */
   .mt-chat-q { font-size: var(--fs-lead); }
   /* In flow, the list scrolls with the sheet body instead of sliding under the sticky footer. */
-  .mt-chat-pick .mt-msel-pop { position: static; margin-top: 8px; box-shadow: none; }
-  .mt-msel-pop { gap: 8px; }
+  .mt-chat-pick .mt-msel-pop { position: static; margin-top: 4px; box-shadow: none; }
   .mt-chat-chips { max-height: 148px; gap: 6px; }
   .mt-chat-chip { height: var(--chip-compact-h); padding-left: 10px; font-size: var(--fs-meta); }
   /* Visual stays compact; the hit area grows to 44px for touch. */
@@ -420,4 +418,10 @@
   .mt-inline-row > select,
   .mt-inline-row > .pick,
   .mt-inline-row > .mt-msel { flex: 1 1 160px; }
+}
+
+/* Keep 8px clearance around .mt-chat-q's .input-hit expansion on phones only; 600+/landscape stay at baseline 6px/4px. */
+@media (max-width: 599.98px) {
+  .mt-chat-pick { gap: 8px; }
+  .mt-chat-pick .mt-msel-pop { margin-top: 8px; }
 }

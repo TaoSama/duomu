@@ -64,6 +64,7 @@
     const selected = items.filter((g) => isOn(chats, g));
     const add = addRowState(items, query);
     const visible = items.filter((g) => matches(g, q)).length;
+    const searchPh = tx("mt.groupsSearchPh", { n: items.length }, `搜索 ${items.length} 个群聊，或输入群 ID 添加`);
     const chips = selected.map((g) => `<span class="mt-chat-chip" title="${esc(g.name || g.id)}">
         <span class="mt-chat-chip-name">${esc(g.name || g.id)}</span>
         <button type="button" class="mt-chat-chip-x" data-mt-chat-rm="${esc(g.id)}" aria-label="${esc(tx("mt.groupRemoveAria", { name: g.name || g.id }, `移除 ${g.name || g.id}`))}">×</button>
@@ -72,7 +73,7 @@
       <div class="mt-step-hint mt-chat-pick-hint">${esc(tx("mt.groupsPickHint", null, "选择监听的群聊（仅选中的群进入判别）："))}</div>
       ${chips ? `<div class="mt-chip-list mt-chat-chips">${chips}</div>` : ""}
       <div class="mt-msel">
-        <label class="input-hit"><input class="mt-chat-q" data-mt-chat-q role="combobox" aria-expanded="${open}" aria-controls="mt-chat-pop" aria-autocomplete="list" autocomplete="off" spellcheck="false" value="${esc(query)}" placeholder="${esc(tx("mt.groupsSearchPh", { n: items.length }, `搜索 ${items.length} 个群聊，或输入群 ID 添加`))}"></label>
+        <label class="input-hit"><input class="mt-chat-q" data-mt-chat-q role="combobox" aria-label="${esc(searchPh)}" aria-expanded="${open}" aria-controls="mt-chat-pop" aria-autocomplete="list" autocomplete="off" spellcheck="false" value="${esc(query)}" placeholder="${esc(searchPh)}"></label>
         <div class="mt-msel-pop" id="mt-chat-pop" data-mt-chat-pop role="listbox" aria-multiselectable="true"${open ? "" : " hidden"}>
           <div class="mt-chat-pop-head mt-num" data-mt-chat-count>${esc(tx("mt.groupsSelectedCount", { n: selected.length, total: items.length }, `已选 ${selected.length} / 共 ${items.length}`))}</div>
           <div class="mt-msel-list">
