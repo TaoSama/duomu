@@ -158,16 +158,16 @@ test("leaving the chat drops its selection and quote bar; text picked on the new
 });
 
 // Delivers the demo's own snapshot again with more messages from Duomu in it.
-const receive = (page, texts, { unread = false } = {}) => page.evaluate(async ([list, late]) => {
+const receive = (page, texts, { unread = false, queued = 0 } = {}) => page.evaluate(async ([list, late, waiting]) => {
   const sup = await (await fetch("/api/super")).json();
   const known = window.__extra ||= [];
   const added = list.map((text, i) => ({ id: `e9${known.length + i}00`, role: "collie", thread: "chat:main", text, at: new Date().toISOString() }));
   const last = known.at(-1) || sup.entries.filter((e) => e.role === "collie" && !e.removed).at(-1);
   known.push(...added);
   const latest = (known.at(-1) || last).id;
-  window.__testEventsES.emit("super", { ...sup, chat_revision: (sup.chat_revision || 0) + known.length, entries: [...sup.entries, ...known],
+  window.__testEventsES.emit("super", { ...sup, queued: waiting, chat_revision: (sup.chat_revision || 0) + known.length, entries: [...sup.entries, ...known],
     read: late ? { id: last.id, latest, unread: added.length, first_unread: added[0].id } : { id: latest, latest, unread: 0, first_unread: "" } });
-}, [texts, unread]);
+}, [texts, unread, queued]);
 
 test("a parked chat waits for a quiet moment to redraw, and is current in the first frame when opened before that", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);
@@ -180,6 +180,10 @@ test("a parked chat waits for a quiet moment to redraw, and is current in the fi
   await receive(page, ["first late message"]);
   await page.waitForTimeout(1500);
   assert.equal(await has("first late message"), false);
+  // Badges come from the data, not from the parked page.
+  await receive(page, ["late with a queue"], { queued: 7 });
+  await page.waitForFunction(() => { const el = document.querySelector("#mob-badge-chat"); return !el.hidden && el.textContent === "7"; });
+  assert.equal(await has("late with a queue"), false);
 
   // Opened now, the message is there before any frame shows the tab.
   const seen = await page.evaluate(() => new Promise((resolve) => {

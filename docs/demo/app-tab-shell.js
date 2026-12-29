@@ -11,14 +11,15 @@ duomuApp.register(function* (shared) {
   // A parked tab catches up only once nobody has touched the page for a while.
   // Both that wait and the gap between two rounds grow with what the last round
   // took, so a tap rarely lands on one. Opened earlier, show() draws the changes.
-  const PARKED_REFRESH_MS = 2000, QUIET_MS = 1000, COST_RATIO = 20, UNKNOWN_COST_MS = 100;
+  // Under constant scrolling or typing it still catches up every MAX_STALE_MS.
+  const PARKED_REFRESH_MS = 2000, QUIET_MS = 1000, COST_RATIO = 20, UNKNOWN_COST_MS = 100, MAX_STALE_MS = 30_000;
   const IDLE_TIMEOUT_MS = 2000;
   const WARM_ORDER = ["inbox", "tasks", "today", "chat", "more"];
   const canPark = typeof CSS !== "undefined" && !!CSS.supports?.("content-visibility", "hidden");
 
   const tabs = new Map();      // id → registered methods
   const nodes = new Map();     // id → the view element that holds its parked DOM
-  const stale = new Set();
+  const stale = new Map();     // id → when its data first changed since it was drawn
   const refreshAfter = new Map(); // id → earliest time of the next parked refresh
   const costs = new Map();        // id → how long the last round held the page, ms
   let active = "", epoch = 0, painted = true, warming = null;
@@ -79,11 +80,12 @@ duomuApp.register(function* (shared) {
   }
   function nextStale() {
     let soonest = null;
-    for (const id of stale) {
+    for (const [id, since] of stale) {
       if (!tabs.get(id)?.refresh || (id !== active && !nodes.has(id))) { stale.delete(id); continue; }
       if (id === active) return { id, wait: 0 };
       const quiet = Math.max(QUIET_MS, (costs.get(id) ?? UNKNOWN_COST_MS) * COST_RATIO);
-      const wait = Math.max(refreshAfter.get(id) || 0, lastInput + quiet) - performance.now();
+      const due = Math.max(refreshAfter.get(id) || 0, lastInput + quiet);
+      const wait = Math.min(due, since + MAX_STALE_MS) - performance.now();
       if (!soonest || wait < soonest.wait) soonest = { id, wait };
     }
     return soonest;
@@ -204,7 +206,10 @@ duomuApp.register(function* (shared) {
 
   const tabShell = {
     register(id, methods) { tabs.set(id, methods); },
-    markStale(id) { stale.add(id); schedule(); },
+    markStale(id) {
+      if (!stale.has(id)) stale.set(id, performance.now());
+      schedule();
+    },
     // For live updates whose visible view already redraws itself; no ids: all.
     parkedStale(...ids) { for (const id of ids.length ? ids : [...nodes.keys()]) if (nodes.has(id)) this.markStale(id); },
     isActive: (id) => active === id,
