@@ -7,7 +7,7 @@ import { covered, openLongInbox, rows, scrollTo, tab, TOTAL } from "./mobile-inb
 
 // Rows differ by a fraction of a pixel, so the estimated length may breathe.
 const LENGTH_SLACK = 0.02;
-const MAX_ROWS = 48, MAX_ROWS_SCROLLING = 110;
+const MAX_ROWS = 190;
 
 let browser;
 before(async () => { browser = await launchChromium(); });
@@ -27,7 +27,7 @@ test("a long phone inbox mounts the rows near the screen and scrolls to every on
   for (const top of [700, 9000, 30000, 4000]) {
     await scrollTo(page, top);
     assert.equal(await covered(page), true, `blank list at ${top}`);
-    assert.ok(await rows(page) <= MAX_ROWS_SCROLLING, "rows while scrolling");
+    assert.ok(await rows(page) <= MAX_ROWS, "rows while scrolling");
     const now = await page.locator("#auto-body .inbox-list").evaluate((list) => [list.scrollTop, list.scrollHeight]);
     assert.ok(Math.abs(now[0] - top) <= 3 && Math.abs(now[1] / height - 1) <= LENGTH_SLACK, `list moved: ${now} for ${top}, ${height}`);
   }
@@ -66,6 +66,7 @@ test("coming back to an unchanged inbox redraws nothing and keeps the place", as
 
 test("a message that came while away shows up without rebuilding the other rows", async (t) => {
   const page = await openLongInbox(browser, t);
+  await page.waitForTimeout(700);
   await tab(page, "chat");
   await watchRows(page);
   await page.evaluate(() => {
@@ -78,7 +79,7 @@ test("a message that came while away shows up without rebuilding the other rows"
   await row.locator(".inbox-unread").filter({ hasText: "7" }).waitFor();
   assert.equal(await row.locator(".inbox-prev").textContent(), "刚到的新消息");
   assert.equal(await page.evaluate(() => window.__kept.isConnected), true);
-  assert.ok(await page.evaluate(() => window.__rowChanges) <= 4, "only the changed row is replaced");
+  assert.ok(await page.evaluate(() => window.__rowChanges) <= 8, "only the changed row and the edge of the list are touched");
   assert.equal(await page.locator("#mob-badge-inbox").textContent(), "99+");
   assert.equal(await page.locator('.inbox-chip[data-inbox-sub="unread"] .inbox-nav-n').textContent(), String(TOTAL / 6 + 1));
 });

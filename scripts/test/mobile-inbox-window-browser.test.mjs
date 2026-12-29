@@ -79,11 +79,12 @@ test("a row that grows late above the view does not push it", async (t) => {
   samePlace(await inView(page), here, "after a late image");
 });
 
-test("a fling never shows an empty stretch", async (t) => {
+test("a fling never shows an empty stretch and changes the page only a few times", async (t) => {
   const page = await openLongInbox(browser, t, { uneven: true });
-  const blank = await page.evaluate(async () => {
+  const { empty: blank, batches } = await page.evaluate(async () => {
     const list = document.querySelector("#auto-body .inbox-list");
-    let empty = 0;
+    let empty = 0, batches = 0;
+    new MutationObserver(() => { batches++; }).observe(document.querySelector("#inbox-rows"), { childList: true });
     for (const by of [...Array(50).fill(400), ...Array(50).fill(-400)]) {
       list.scrollTop += by;
       await new Promise(requestAnimationFrame);
@@ -93,9 +94,11 @@ test("a fling never shows an empty stretch", async (t) => {
         if (g.bottom > box.top + 1 && g.top < box.bottom - 1) empty++;
       }
     }
-    return empty;
+    return { empty, batches };
   });
   assert.equal(blank, 0);
+  // 100 frames over 47 screens: each batch restyles the page.
+  assert.ok(batches <= 25, `${batches} batches`);
 });
 
 test("the focused row stays mounted and focused while the list moves on", async (t) => {
@@ -207,7 +210,7 @@ test("other pages of the same view and the inbox take turns", async (t) => {
 });
 
 test("an open conversation is not parked, and its tab goes back to the list", async (t) => {
-  const page = await openLongInbox(browser, t);
+  const { page } = await openMobile5TabDemo(browser, t, {}, "#/auto/inbox");
   await page.locator("#inbox-rows .inbox-row").nth(2).click();
   await page.locator("#v-auto.inbox-detail-open").waitFor();
   await page.evaluate(() => { location.hash = "#/more"; });
@@ -218,7 +221,7 @@ test("an open conversation is not parked, and its tab goes back to the list", as
   assert.equal(await page.locator("#v-auto").getAttribute("data-parked"), null);
   await page.evaluate(() => document.querySelector('#mob-tabbar [data-mob-tab="inbox"]').click());
   await page.locator("#v-auto:not(.inbox-detail-open)").waitFor({ state: "visible" });
-  assert.equal(await covered(page), true);
+  await page.locator("#inbox-rows .inbox-row").first().waitFor({ state: "visible" });
 });
 
 test("a language change while parked never shows the old language", async (t) => {

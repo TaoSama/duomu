@@ -9,11 +9,11 @@ duomuApp.register(function* (shared) {
   const HEIGHT_SLACK = 0.1;
   const SAME_PLACE = 2; // px: a correction made while sliding is not the reader scrolling
   const IDLE_MS = 250;
-  // Screens mounted beyond the visible one: at rest, while
-  // scrolling, and right after a jump past the mounted rows.
-  const REST = 1, AHEAD = 3, BEHIND = 1.5, JUMP = 0.5;
-  // Rows added in one frame, and when the reader is about to run out of them.
-  const STEP = 8, HURRY = 24;
+  // In screens beyond the visible one. Any change to the page has a high fixed
+  // cost, so rows come rarely and many at once: when fewer than LOW are left,
+  // up to AROUND are mounted, and those further than FAR are dropped with it.
+  const FIRST = 1, LOW = 1.5, AROUND = 4, FAR = 5;
+  const USUAL_ROWS = 8; // rows of one height before it counts as the usual one
 
   let rowHeight = FIRST_ROW_HEIGHT, line = 1; // line: the border above every row but the first
   const odd = new Map(); // rows of another height, e.g. with a send state under them
@@ -77,13 +77,15 @@ duomuApp.register(function* (shared) {
   function draw(r, channel, sub) {
     if (!(0, shared.narrow)() || (0, shared.workbenchInbox)()) { drawn = null; return undefined; }
     const rows = duomuExt.inboxShown(r, channel, sub, shared.inboxQuery, shared.inboxSearchMatches);
+    let screens = FIRST;
     const next = JSON.stringify([channel, sub, shared.inboxQuery]);
     if (ul?.isConnected && place === next) {
       follow(rows);
+      if (drawn) screens = AROUND;
       if (!visible && top) moveBack = true;
     } else top = 0;
     place = next;
-    const range = around(rows, REST, REST);
+    const range = around(rows, screens, screens);
     drawn = { r, channel, sub, all: rows, ...range };
     return { ...layout(rows, range), top };
   }
@@ -98,18 +100,19 @@ duomuApp.register(function* (shared) {
     duomuInboxHistory.slideConversationRows(list, ul, html, part.items.map((item) => item.key));
   }
 
-  // Add rows ahead a few at a time, and drop the ones left behind.
+  const lacks = (range) => range.start < drawn.start || range.end > drawn.end;
+  function extend(above, below) {
+    const want = around(drawn.all, above, below), keep = around(drawn.all, FAR, FAR);
+    mount({ start: Math.max(keep.start, Math.min(want.start, drawn.start)), end: Math.min(keep.end, Math.max(want.end, drawn.end)) });
+  }
   function grow() {
     frame = 0;
     if (!drawn || !ul?.isConnected || shared.inboxList.tracking()) return;
-    const rows = drawn.all, want = around(rows, forward ? BEHIND : AHEAD, forward ? AHEAD : BEHIND);
-    const seen = around(rows, 0, 0);
-    if (seen.start < drawn.start || seen.end > drawn.end) { mount(around(rows, JUMP, JUMP)); frame = requestAnimationFrame(grow); return; }
-    const near = around(rows, 1, 1);
-    const step = near.start < drawn.start || near.end > drawn.end ? HURRY : STEP;
-    const start = Math.max(want.start, drawn.start - step), end = Math.min(want.end, drawn.end + step);
-    mount({ start, end });
-    if (start > want.start || end < want.end) frame = requestAnimationFrame(grow);
+    if (lacks(around(drawn.all, 0, 0))) {
+      // Jumped past the mounted rows: what is on screen first.
+      mount(around(drawn.all, FIRST / 2, FIRST / 2));
+      frame = requestAnimationFrame(grow);
+    } else if (lacks(around(drawn.all, forward ? 0 : LOW, forward ? LOW : 0))) extend(forward ? 0 : AROUND, forward ? AROUND : 0);
   }
   function scrolled() {
     const at = Math.max(0, list.scrollTop), by = at - top;
@@ -117,13 +120,15 @@ duomuApp.register(function* (shared) {
     if (!drawn || Math.abs(by) <= SAME_PLACE) return;
     forward = by > 0;
     if (!frame) grow();
-    clearTimeout(idle);
-    idle = setTimeout(rest, IDLE_MS);
+    settle();
   }
-  function rest() {
-    cancelAnimationFrame(frame);
-    frame = 0;
-    if (drawn && visible && ul.isConnected && !shared.inboxList.tracking()) mount(around(drawn.all, REST, REST));
+  function settle() {
+    clearTimeout(idle);
+    idle = setTimeout(() => {
+      if (!drawn || !ul?.isConnected || shared.inboxList.tracking() || !lacks(around(drawn.all, LOW, LOW))) return;
+      extend(AROUND, AROUND);
+      ul.getBoundingClientRect(); // a parked list is laid out now, not in the frame of the tap
+    }, IDLE_MS);
   }
 
   // Runs after layout, so reading the rows does not force another one.
@@ -149,7 +154,7 @@ duomuApp.register(function* (shared) {
     if (rows.length) {
       line = parseFloat(getComputedStyle(rows[0][0]).borderTopWidth) || line;
       const [usual, count] = [...seen].reduce((a, b) => (b[1] > a[1] ? b : a));
-      if (count > STEP) rowHeight = usual;
+      if (count > USUAL_ROWS) rowHeight = usual;
       for (const [, id, height] of rows) {
         if (Math.abs(height - rowHeight) > HEIGHT_SLACK) odd.set(id, height);
         else odd.delete(id);
@@ -169,6 +174,7 @@ duomuApp.register(function* (shared) {
   // Follow the list element the last draw left in the page.
   function mounted() {
     const next = (0, shared.$)("#auto-body #inbox-rows");
+    if (next && drawn) settle();
     next?.closest(".inbox-list").classList.toggle("windowed", !!drawn);
     if (next === ul) {
       // The list has been moved with the row in view, unless it has no layout yet.
