@@ -540,6 +540,7 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertNotIn(forbidden, gate)
         self.assertIn("ref: ${{ github.event.repository.default_branch }}", gate)
         self.assertIn("    needs: gate\n    if: needs.gate.outputs.state == 'ready'\n", publish)
+        self.assertIn("      actions: read", publish)
         self.assertIn("internal/duomu/**", release_gate.covered_paths("web-e2e.yml"))
 
     def test_running_checks_are_awaited(self):
