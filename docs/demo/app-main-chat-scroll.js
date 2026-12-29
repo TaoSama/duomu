@@ -53,7 +53,8 @@ duomuApp.register(function* (shared) {
 
   const sc = () => shared.$?.("#super-thread")?.parentElement || null;
   const thread = () => shared.$?.("#super-thread") || null;
-  const inDuomu = () => shared.view === "collie";
+  // A parked chat keeps its place while messages arrive, like a visible one.
+  const inDuomu = () => shared.view === "collie" || !!shared.tabShell?.isParked("chat");
   const entryEl = (id) => {
     if (!id) return null;
     const b = thread();

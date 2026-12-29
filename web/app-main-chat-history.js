@@ -457,7 +457,8 @@ duomuApp.register(function* (shared) {
     if (!read) return;
     shared.readOpenPending = false;
     const token = shared.mainChatScroll.beginNavigation("open-read");
-    const current = () => shared.mainChatScroll.valid(token) && shared.view === "collie";
+    // A parked chat is put in place ahead of time; only a visible one marks messages read.
+    const current = () => shared.mainChatScroll.valid(token) && (shared.view === "collie" || !!shared.tabShell?.isParked("chat"));
     if (saved && !saved.history) (0, shared.leaveHistory)();
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
     if (saved && !saved.atBottom && (quickReturn || !shared.superRead.unread || sameWaterline)) {
@@ -647,7 +648,7 @@ duomuApp.register(function* (shared) {
     });
   }
   const replyHref = (item) => item.inboxId ? item.href : "#/d/pane/" + encodeURIComponent(item.pane);
-  function renderPendingBar() {
+  function renderPendingBar({ jump = true } = {}) {
     if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
     const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
     if ((0, shared.$)(".pending-defer-toast")) requestAnimationFrame(() => (0, shared.syncToastPos)());
@@ -657,7 +658,7 @@ duomuApp.register(function* (shared) {
       wrap.hidden = true;
       wrap.classList.remove("open");
       if (listEl) { listEl.hidden = true; shared.untrackOverlay(listEl); }
-      updateSuperJump();
+      if (jump) updateSuperJump();
       return;
     }
     const pend = activePending(), pinsAll = activePinned();
@@ -677,7 +678,7 @@ duomuApp.register(function* (shared) {
       shared.untrackOverlay(listEl);
       pendingBarSig = pendingListSig = "";
       if (typeof syncClearPendingSheet === "function") syncClearPendingSheet();
-      updateSuperJump();
+      if (jump) updateSuperJump();
       return;
     }
     wrap.hidden = false;
@@ -784,7 +785,7 @@ duomuApp.register(function* (shared) {
       pendingListSig = "";
     }
     if (typeof syncClearPendingSheet === "function") syncClearPendingSheet();
-    updateSuperJump();
+    if (jump) updateSuperJump();
   }
   async function dismissPending(id, reply = false) {
     if (!id || dismissedLocal.has(id)) return false;

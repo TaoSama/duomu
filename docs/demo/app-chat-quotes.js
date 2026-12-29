@@ -86,16 +86,29 @@ duomuApp.register(function* (shared) {
     return null;
   };
 
+  // Redraws ask about the selection all the time, and with nothing selected
+  // every read of it lays the page out first. Once found empty it stays so
+  // until the browser reports a change.
+  let nothingSelected = false;
+  for (const type of ["selectstart", "selectionchange"]) document.addEventListener(type, () => { nothingSelected = false; }, true);
+  function currentSelection() {
+    if (nothingSelected) return null;
+    const selection = getSelection();
+    nothingSelected = selection?.type === "None";
+    return nothingSelected ? null : selection;
+  }
+  const isCollapsed = (selection) => selection.type ? selection.type !== "Range" : selection.isCollapsed;
+
   // Whether a non-collapsed selection currently lives inside el. drawThread
   // uses the same predicate so the redraw-suspension rule stays in one place.
   function selectionWithin(el) {
-    const selection = getSelection();
-    return !!el && !!selection && !selection.isCollapsed && el.contains(selection.anchorNode) && el.contains(selection.focusNode);
+    const selection = currentSelection();
+    return !!el && !!selection && !isCollapsed(selection) && el.contains(selection.anchorNode) && el.contains(selection.focusNode);
   }
 
   function selectionRange() {
-    const selection = getSelection();
-    if (!selection?.rangeCount || selection.isCollapsed) return null;
+    const selection = currentSelection();
+    if (!selection?.rangeCount || isCollapsed(selection)) return null;
     const surface = surfaceOf(selection.anchorNode);
     if (!surface) return null;
     const range = selection.getRangeAt(0);
@@ -140,7 +153,7 @@ duomuApp.register(function* (shared) {
   // Render suspension only ever guarded the main chat's renderSuper; keep that
   // scope exact. Other surfaces protect their DOM via the drawThread gate.
   function holdingSelection() {
-    const surface = surfaceOf(getSelection()?.anchorNode) || activeSurface();
+    const surface = surfaceOf(currentSelection()?.anchorNode) || activeSurface();
     if (!surface || surface.kind !== "super") return false;
     if (shared.narrow() && app.classList.contains("has-file")) return false;
     return touch?.kind === "super" || press?.kind === "super" || chatSelectionActive();
@@ -181,8 +194,8 @@ duomuApp.register(function* (shared) {
     dismissClick = false;
     // A hidden view keeps its DOM selection until it is removed explicitly;
     // check every surface, not just the one currently visible.
-    const selection = getSelection();
-    if (selection && !selection.isCollapsed && selection.anchorNode) {
+    const selection = currentSelection();
+    if (selection && !isCollapsed(selection) && selection.anchorNode) {
       const anchor = selection.anchorNode;
       if (SURFACES.some((item) => document.querySelector(item.threadSel)?.contains(anchor))) {
         selection.removeAllRanges();
@@ -190,6 +203,22 @@ duomuApp.register(function* (shared) {
     }
     clear();
     flushRender();
+  }
+
+  // Reading the selection lays out the whole page. With no quote bar up and no
+  // finger down, a phone tab switch checks it once the new page is on screen.
+  let selectionSeq = 0, leftWith = -1;
+  function abandonOnRoute() {
+    if (pending || press || touch || !shared.isMobile5Tab?.()) { abandonSelection(); return; }
+    const queued = leftWith >= 0;
+    leftWith = selectionSeq;
+    if (queued) return;
+    shared.tabShell.afterPaint(() => {
+      const unchanged = leftWith === selectionSeq;
+      leftWith = -1;
+      // Text picked on the new page meanwhile stays; the old page's does not.
+      if (unchanged || element(getSelection()?.anchorNode)?.closest(".view[hidden]")) abandonSelection();
+    });
   }
 
   function showMode(mode) {
@@ -446,6 +475,7 @@ duomuApp.register(function* (shared) {
   }
 
   document.addEventListener("selectionchange", () => {
+    selectionSeq++;
     clearTimeout(timer);
     timer = setTimeout(read, 90);
     for (const item of SURFACES) {
@@ -473,8 +503,8 @@ duomuApp.register(function* (shared) {
     const surface = surfaceOf(event.target);
     if (surface) {
       if (!event.target.closest(excluded)) {
-        const selection = getSelection();
-        dismissClick = !!(selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(surface.thread));
+        const selection = currentSelection();
+        dismissClick = !!(selection?.rangeCount && !isCollapsed(selection) && selection.getRangeAt(0).intersectsNode(surface.thread));
       }
       if (event.pointerType === "touch") {
         touch = { id: event.pointerId, kind: surface.kind };
@@ -562,7 +592,7 @@ duomuApp.register(function* (shared) {
   new MutationObserver(position).observe(app, { attributeFilter: ["class"] });
 
   addEventListener("blur", abandonSelection);
-  addEventListener("hashchange", abandonSelection);
+  addEventListener("hashchange", abandonOnRoute);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) abandonSelection();
   });
