@@ -125,9 +125,9 @@ func TestKBResponsesTopicAndProjectFormats(t *testing.T) {
 					}
 					if tc.format == "knowledge_base_topic_points" {
 						fields := request.Text.Format.Schema.Properties.Points.Items.Properties
-						if fields["topic"].MaxLength != 60 || fields["text"].MaxLength != 60 ||
-							fields["why"].MaxLength != 60 || fields["path"].Items.MaxLength != 60 {
-							t.Fatal("topic schema must enforce all existing 60-character limits")
+						if fields["topic"].MaxLength != 60 || fields["text"].MaxLength != kbTopicPointTextMaxRunes ||
+							fields["why"].MaxLength != kbTopicPointTextMaxRunes || fields["path"].Items.MaxLength != 60 {
+							t.Fatal("topic schema must enforce all configured character limits")
 						}
 					}
 					status := "completed"

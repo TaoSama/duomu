@@ -173,7 +173,7 @@ func TestC18_03_ExcludedCoupledLinkNotResurrectedByCompression(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	touched, err := sp.kb.ingest.evolveCompressedProjectsTx(t.Context(), tx, src, "h1", hitsRaw, "high", nil)
+	touched, err := sp.kb.ingest.evolveCompressedProjectsTx(t.Context(), tx, src, "h1", hitsRaw, "high", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

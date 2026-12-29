@@ -144,6 +144,7 @@ CREATE TABLE IF NOT EXISTS kb_entity_meta (
   dirty INTEGER NOT NULL DEFAULT 0,
   covered_ts INTEGER NOT NULL DEFAULT 0,
   covered_event_id TEXT NOT NULL DEFAULT '',
+  covered_offset INTEGER NOT NULL DEFAULT 0,
   compressed_at INTEGER NOT NULL DEFAULT 0,
   compress_partial INTEGER NOT NULL DEFAULT 0,
   next_point_seq INTEGER NOT NULL DEFAULT 1,
@@ -254,6 +255,9 @@ func ensureKBSchema(db *sql.DB, store *kbStore) error {
 	if err := migrateKBJobsDedupe(db); err != nil {
 		return err
 	}
+	if err := migrateKBEntityMetaCoveredOffset(db); err != nil {
+		return err
+	}
 	// A failed response can quote archived text. Discard its private suffix when
 	// the archive is deleted or its generation input is invalidated.
 	if _, err := db.Exec(`
@@ -338,6 +342,15 @@ func migrateKBGeneratedPoints(db *sql.DB) error {
 		return err
 	}
 	_, err = db.Exec(`ALTER TABLE kb_generated ADD COLUMN points TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
+func migrateKBEntityMetaCoveredOffset(db *sql.DB) error {
+	found, err := tableHasColumn(db, "kb_entity_meta", "covered_offset")
+	if err != nil || found {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE kb_entity_meta ADD COLUMN covered_offset INTEGER NOT NULL DEFAULT 0`)
 	return err
 }
 

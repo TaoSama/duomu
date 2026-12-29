@@ -100,12 +100,17 @@ func testKBCompressBacklog(t *testing.T, legacy, skip bool) {
 	run()
 	checkCursor(1)
 	if legacy {
-		// Recreate the old persisted state, including downstream jobs scheduled
-		// against the partial summary, then exercise the schema migration.
+		// Recreate the old persisted state (pre-single-pass), including downstream
+		// jobs scheduled against the partial summary, then exercise the schema migration.
+		sp.kb.settings.LegacyExtract = true
+		if _, err := sp.db.Exec(`UPDATE kb_entity_meta SET distill_mark='', distill_at=0 WHERE object_id=?`, id); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := sp.db.Exec(`UPDATE kb_jobs SET status='done' WHERE object_id=?`, id); err != nil {
 			t.Fatal(err)
 		}
 		checkJobs(kbJobDone, 2)
+		sp.kb.settings.LegacyExtract = false
 		if _, err := sp.db.Exec(`ALTER TABLE kb_entity_meta DROP COLUMN compress_partial`); err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +194,7 @@ func testKBCompressBacklog(t *testing.T, legacy, skip bool) {
 	checkJobs(kbJobPending, 0)
 	run()
 	checkCursor(3)
-	checkJobs(kbJobDone, 2)
+	checkJobs(kbJobDone, 1)
 	refresh, err := in.buildProjectRefreshInput(sp.db, project.ID)
 	if err != nil {
 		t.Fatal(err)

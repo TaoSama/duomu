@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // B1 rolling compress and project timeline constants.
@@ -88,11 +89,41 @@ type kbCompressBatch struct {
 	news        string
 	lastTS      int64
 	lastEventID string
+	lastOffset  int
 	hasMore     bool
+	singlePass  bool
+}
+
+// kbCutUTF8Chunk slices a non-empty valid UTF-8 prefix of s whose byte length
+// is at most limit, preferring to break right after a newline in the trailing
+// 20% of the window so long documents and logs split cleanly without dropping
+// or splitting characters.
+func kbCutUTF8Chunk(s string, limit int) string {
+	if limit <= 0 || len(s) == 0 {
+		return ""
+	}
+	if len(s) <= limit {
+		return s
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	if end == 0 {
+		_, size := utf8.DecodeRuneInString(s)
+		return s[:size]
+	}
+	minBreak := end - end/5
+	if nl := strings.LastIndexByte(s[:end], '\n'); nl >= minBreak && nl+1 > 0 {
+		return s[:nl+1]
+	}
+	return s[:end]
 }
 
 // rollingCompressNews returns the bounded incremental message batch since
-// covered_ts/covered_event_id (or the last 30 days on first compress).
+// (covered_ts, covered_event_id, covered_offset) or the last 30 days on first
+// compress. An overlong single event (> kbJobInputMaxBytes) is chunked by byte
+// offset across batches so its tail is never skipped.
 func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (kbCompressBatch, error) {
 	meta, err := loadKBEntityMeta(q, obj.ID)
 	if err != nil {
@@ -102,34 +133,65 @@ func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (
 	if err != nil {
 		return kbCompressBatch{}, err
 	}
-	batch := kbCompressBatch{lastTS: meta.CoveredTS, lastEventID: meta.CoveredEventID}
+	batch := kbCompressBatch{lastTS: meta.CoveredTS, lastEventID: meta.CoveredEventID, lastOffset: meta.CoveredOffset}
 	hasCursor := meta.CoveredTS > 0 || meta.CoveredEventID != ""
 	cutoff := in.engine.clock().AddDate(0, 0, -kbCompressFirstLookbackDays)
 	var lines []string
 	totalBytes := 0
-	for _, r := range rows {
+	for i, r := range rows {
+		startOffset := 0
 		if hasCursor {
-			if r.CreatedAt < meta.CoveredTS || (r.CreatedAt == meta.CoveredTS && r.EventID <= meta.CoveredEventID) {
+			if r.CreatedAt < meta.CoveredTS || (r.CreatedAt == meta.CoveredTS && r.EventID < meta.CoveredEventID) {
 				continue
+			}
+			if r.CreatedAt == meta.CoveredTS && r.EventID == meta.CoveredEventID {
+				if meta.CoveredOffset <= 0 {
+					continue
+				}
+				startOffset = meta.CoveredOffset
 			}
 		} else if !r.Event.At.IsZero() && r.Event.At.Before(cutoff) {
 			continue
 		}
-		line := strings.TrimSpace(kbLineWithFallback(r.Event, r.CreatedAt))
-		if line == "" {
+		fullLine := strings.TrimSpace(kbLineWithFallback(r.Event, r.CreatedAt))
+		if fullLine == "" || startOffset >= len(fullLine) {
 			continue
 		}
-		if len(lines) > 0 && totalBytes+len(line)+1 > kbJobInputMaxBytes {
+		remaining := fullLine[startOffset:]
+		if len(lines) > 0 && totalBytes+len(remaining)+1 > kbJobInputMaxBytes {
 			batch.hasMore = true
+			break
+		}
+		if len(lines) == 0 && len(remaining) > kbJobInputMaxBytes {
+			chunk := kbCutUTF8Chunk(remaining, kbJobInputMaxBytes)
+			lines = append(lines, chunk)
+			totalBytes = len(chunk)
+			batch.lastTS = r.CreatedAt
+			batch.lastEventID = r.EventID
+			nextOffset := startOffset + len(chunk)
+			if nextOffset < len(fullLine) {
+				batch.lastOffset = nextOffset
+				batch.hasMore = true
+			} else {
+				batch.lastOffset = 0
+				// Check if any subsequent event still remains after this one.
+				for _, next := range rows[i+1:] {
+					if strings.TrimSpace(kbLineWithFallback(next.Event, next.CreatedAt)) != "" {
+						batch.hasMore = true
+						break
+					}
+				}
+			}
 			break
 		}
 		if len(lines) > 0 {
 			totalBytes++
 		}
-		lines = append(lines, line)
-		totalBytes += len(line)
+		lines = append(lines, remaining)
+		totalBytes += len(remaining)
 		batch.lastTS = r.CreatedAt
 		batch.lastEventID = r.EventID
+		batch.lastOffset = 0
 	}
 	if len(lines) == 0 {
 		// Fallback when search_docs was updated directly (e.g. unit fixtures)
@@ -142,7 +204,7 @@ func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (
 		batch.news = truncateUTF8Bytes(body, kbJobInputMaxBytes)
 		return batch, err
 	}
-	batch.news = truncateUTF8Bytes(strings.Join(lines, "\n"), kbJobInputMaxBytes)
+	batch.news = strings.Join(lines, "\n")
 	return batch, nil
 }
 
@@ -224,8 +286,11 @@ func (in *kbIngest) materializeProjectLog(projectID string) error {
 
 // evolveCompressedProjectsTx applies project mentions returned by compress
 // directly to project entities and their timelines, marking dirty projects for
-// asynchronous profile rewrite (kbLaneProjectRefresh).
-func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, source *kbObject, inputHash string, payload json.RawMessage, importance string, tags []string) ([]string, error) {
+// asynchronous profile rewrite (kbLaneProjectRefresh). When singlePass is true
+// and the project's legacy distill watermark was already caught up (or brand
+// new), advance the watermark with the appended row so switching back to legacy
+// mode will not double-extract facts already distilled directly from raw text.
+func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, source *kbObject, inputHash string, payload json.RawMessage, importance string, tags []string, singlePass bool) ([]string, error) {
 	var hits []kbCompressedProject
 	if json.Unmarshal(payload, &hits) != nil || len(hits) == 0 {
 		return nil, nil
@@ -331,6 +396,12 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 			meta.MyRole = kbOneLine(hit.MyRole)
 		}
 		if update != "" {
+			var prevLogCount int
+			if singlePass {
+				if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM kb_project_log WHERE project_id=?`, projectID).Scan(&prevLogCount); err != nil {
+					return nil, err
+				}
+			}
 			appended, err := kbAppendProjectLogTx(tx, projectID, source.ID, source.Title, inputHash, update, now)
 			if err != nil {
 				return nil, err
@@ -339,6 +410,13 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 				meta.Dirty = true
 				if meta.ProjectStatus == "done" && !meta.isLocked("status") {
 					meta.ProjectStatus = "active"
+				}
+				if singlePass {
+					prevMark := kbParseProjectDistillMark(meta.DistillMark, false)
+					if prevLogCount == 0 || prevMark >= prevLogCount {
+						meta.DistillMark = fmt.Sprint(prevLogCount + 1)
+						meta.DistillAt = now
+					}
 				}
 			}
 		}

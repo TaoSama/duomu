@@ -29,6 +29,14 @@ type kbSettings struct {
 	Machine         string `json:"machine,omitempty"`
 	AutoDedupe      bool   `json:"auto_dedupe,omitempty"`
 	BackfillDistill bool   `json:"backfill_distill,omitempty"`
+	LegacyExtract   bool   `json:"legacy_extract,omitempty"`
+}
+
+func (e *kbEngine) singlePassExtract() bool {
+	if e == nil {
+		return true
+	}
+	return !e.currentSettings().LegacyExtract
 }
 
 func defaultKBSettings() kbSettings {
@@ -213,6 +221,7 @@ type kbSettingsUpdate struct {
 	AutoFade        bool  `json:"auto_fade"`
 	AutoDedupe      *bool `json:"auto_dedupe"`
 	BackfillDistill *bool `json:"backfill_distill"`
+	LegacyExtract   *bool `json:"legacy_extract"`
 }
 
 // saveSettingsUpdate validates, merges omitted optional switches from the
@@ -242,6 +251,9 @@ func (e *kbEngine) saveSettingsUpdate(enabled bool, in *kbSettingsUpdate, toggle
 		}
 		if in.BackfillDistill != nil {
 			next.BackfillDistill = *in.BackfillDistill
+		}
+		if in.LegacyExtract != nil {
+			next.LegacyExtract = *in.LegacyExtract
 		}
 	}
 	if !toggled {

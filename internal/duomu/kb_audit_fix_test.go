@@ -214,7 +214,25 @@ func TestKBAuditFix_TimestampsBotsDocTitlesAndSanitizedSnippets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Item ⑧: only the real human ("Chen Mo") is recorded as a person, bots are excluded.
+	// Item ⑧: compress qualifies only the real human ("Chen Mo") with a clear role; bots are excluded.
+	chatObj, err := (&kbObjectStore{db: sp.kb.db}).get(kbObjectIDFor(events[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.applyLaneResult(kbJob{ID: "j-audit", Lane: kbLaneCompress, ObjectID: chatObj.ID, InputHash: chatObj.InputHash}, chatObj, json.RawMessage(`{
+		"summary":"## 进展\n跟进发布问题",
+		"one_line":"跟进发布",
+		"importance":"P1",
+		"relevance":75,
+		"tags":[],
+		"projects":[],
+		"people":[
+			{"name":"Chen Mo","note":"负责核心工程跟进"},
+			{"name":"巡检小助手","note":"自动巡检"}
+		]
+	}`)); err != nil {
+		t.Fatal(err)
+	}
 	rows, err := sp.kb.db.Query(`SELECT object_id, title FROM kb_objects WHERE kind=?`, kbKindPerson)
 	if err != nil {
 		t.Fatal(err)

@@ -62,11 +62,13 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 	}
 	if prov.Protocol == smallModelProtoOpenAIResponses {
 		output := req.responsesOutput
-		switch req.Lane {
-		case kbLaneCompress:
-			output = kbResponsesOutput{schema: kbCompressResponseFormat, maxTokens: kbResponsesSummaryMaxTokens}
-		case kbLaneTopic:
-			output = kbTopicResponsesOutput
+		if output.schema == "" {
+			switch req.Lane {
+			case kbLaneCompress:
+				output = kbResponsesOutput{schema: kbCompressResponseFormat, maxTokens: kbResponsesSummaryMaxTokens}
+			case kbLaneTopic:
+				output = kbTopicResponsesOutput
+			}
 		}
 		if output.schema != "" {
 			call.maxTokens = max(call.maxTokens, output.maxTokens)

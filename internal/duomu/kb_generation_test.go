@@ -48,6 +48,7 @@ func (complete kbTestCompletion) CompleteJSON(ctx context.Context, req kbModelRe
 func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	sp, call := newKBTestEnv(t)
 	startKBEngine(t, sp)
+	sp.kb.settings.LegacyExtract = true
 	in := sp.kb.ingest
 	ctx := context.Background()
 	const evidence = "我们已经启动「灯塔迁移」，交付目标是迁移共享构建缓存。"
@@ -340,6 +341,7 @@ func TestKBNotedGeneratedNodeSurvivesLastSourceRemoval(t *testing.T) {
 func TestKBRulesRearmSkippedGenerationForSameArchive(t *testing.T) {
 	sp, call := newKBTestEnv(t)
 	startKBEngine(t, sp)
+	sp.kb.settings.LegacyExtract = true
 	source := kbJobObject(t, sp)
 	ctx, in := context.Background(), sp.kb.ingest
 	if _, err := sp.db.Exec(`UPDATE kb_jobs SET status=? WHERE object_id=? AND lane=?`,

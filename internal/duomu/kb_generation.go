@@ -13,7 +13,10 @@ import (
 	"unicode/utf8"
 )
 
-const kbTopicPointLimit = 6
+const (
+	kbTopicPointLimit        = 8
+	kbTopicPointTextMaxRunes = 160
+)
 const kbSummaryInvalidated = "stale"
 
 func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
@@ -30,7 +33,7 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 		obj.ID, kbDerivedLinkRelation, kbWriterPipeline); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE kb_entity_meta SET covered_ts=0, covered_event_id='', distill_mark='', distill_at=0 WHERE object_id=?`, obj.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE kb_entity_meta SET covered_ts=0, covered_event_id='', covered_offset=0, distill_mark='', distill_at=0 WHERE object_id=?`, obj.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kb_topic_pending WHERE source_id=?`, obj.ID); err != nil {
@@ -52,11 +55,16 @@ func (in *kbIngest) scheduleGeneration() error {
 	now := in.engine.clock().Unix()
 	quietCutoff := now - int64(kbCompressQuietWindow.Seconds())
 	topicCooldownCutoff := now - int64(kbTopicChatDistillCooldown.Seconds())
+	singlePass := in.engine.singlePassExtract()
+	lanesSQL := `SELECT 'compress' AS lane UNION ALL SELECT 'project'`
+	if !singlePass {
+		lanesSQL = `SELECT 'compress' AS lane UNION ALL SELECT 'topic' UNION ALL SELECT 'project'`
+	}
 	_, err := in.engine.db.Exec(`INSERT OR IGNORE INTO kb_jobs
 		(job_id,lane,object_id,dedupe_key,status,input_hash,created_at,updated_at)
 		SELECT lower(hex(randomblob(16))), lanes.lane, o.object_id,
 			lanes.lane || ':' || o.object_id || ':' || o.input_hash, 'pending', o.input_hash, ?, ?
-		FROM kb_objects o CROSS JOIN (SELECT 'compress' AS lane UNION ALL SELECT 'topic' UNION ALL SELECT 'project') lanes
+		FROM kb_objects o CROSS JOIN (`+lanesSQL+`) lanes
 		LEFT JOIN kb_entity_meta em ON em.object_id=o.object_id
 		WHERE o.kind IN ('chat','doc') AND o.status IN ('active','fading') AND o.sensitive=0
 			AND (o.expire_at=0 OR o.expire_at>?) AND o.input_hash<>''
@@ -82,8 +90,10 @@ func (in *kbIngest) scheduleGeneration() error {
 	if err := in.scheduleProjectRefresh(); err != nil {
 		return err
 	}
-	if err := in.scheduleProjectTopicDistill(); err != nil {
-		return err
+	if !singlePass {
+		if err := in.scheduleProjectTopicDistill(); err != nil {
+			return err
+		}
 	}
 	return in.scheduleTopicMerges()
 }
@@ -160,21 +170,7 @@ func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
 		if err != nil {
 			return "", "", 0, err
 		}
-		start := 0
-		_, _ = fmt.Sscanf(meta.DistillMark, "%d", &start)
-		if start < 0 || start > len(logRows) {
-			start = 0
-		}
-		var lines []string
-		usedBytes := 0
-		for _, r := range logRows[start:] {
-			line := clip(formatKBProjectLogLine(r), kbTopicDistillLineMaxRunes)
-			if usedBytes > 0 && usedBytes+len(line)+1 > kbTopicDistillInputMaxBytes {
-				break
-			}
-			lines = append(lines, line)
-			usedBytes += len(line) + 1
-		}
+		start, lines, _ := kbProjectDistillSlice(logRows, meta.DistillMark, in.engine.currentSettings().BackfillDistill)
 		user, err := RenderKBTopicDistillInput(KBDistillInput{
 			Language: kbLangChinese, Project: true, Name: obj.Title, Goal: meta.Goal,
 			From: start + 1, To: start + len(lines), Total: len(logRows),
@@ -198,6 +194,30 @@ type kbTopicPoint struct {
 	KBPoint
 }
 
+func validateKBTopicPoint(item *kbTopicPoint) error {
+	item.Topic = strings.TrimSpace(item.Topic)
+	item.ID = "" // the model's ids are not kept
+	item.Text, item.Why = strings.TrimSpace(item.Text), strings.TrimSpace(item.Why)
+	item.When = strings.TrimSpace(item.When)
+	if !kbShortText(item.Topic, 60) || !kbShortText(item.Text, kbTopicPointTextMaxRunes) || utf8.RuneCountInString(item.Why) > kbTopicPointTextMaxRunes ||
+		len(item.Path) > 2 || !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, item.Kind) {
+		return kbInvalidResult{errors.New("invalid topic point")}
+	}
+	for i, path := range item.Path {
+		path = strings.TrimSpace(path)
+		item.Path[i] = path
+		if !kbShortText(path, 60) {
+			return kbInvalidResult{errors.New("invalid topic path")}
+		}
+	}
+	if item.When != "" {
+		if _, err := time.Parse(time.DateOnly, item.When); err != nil {
+			return kbInvalidResult{errors.New("invalid topic date")}
+		}
+	}
+	return nil
+}
+
 func parseKBTopicPoints(raw json.RawMessage) ([]kbTopicPoint, error) {
 	var result struct {
 		Points *[]kbTopicPoint `json:"points"`
@@ -209,23 +229,8 @@ func parseKBTopicPoints(raw json.RawMessage) ([]kbTopicPoint, error) {
 		return nil, kbInvalidResult{errors.New("invalid topic points")}
 	}
 	for i := range *result.Points {
-		item := &(*result.Points)[i]
-		item.Topic = strings.TrimSpace(item.Topic)
-		item.ID = "" // the model's ids are not kept
-		item.Text, item.Why = strings.TrimSpace(item.Text), strings.TrimSpace(item.Why)
-		if !kbShortText(item.Topic, 60) || !kbShortText(item.Text, 60) || utf8.RuneCountInString(item.Why) > 60 ||
-			len(item.Path) > 2 || !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, item.Kind) {
-			return nil, kbInvalidResult{errors.New("invalid topic point")}
-		}
-		for _, path := range item.Path {
-			if !kbShortText(path, 60) {
-				return nil, kbInvalidResult{errors.New("invalid topic path")}
-			}
-		}
-		if item.When != "" {
-			if _, err := time.Parse(time.DateOnly, item.When); err != nil {
-				return nil, kbInvalidResult{errors.New("invalid topic date")}
-			}
+		if err := validateKBTopicPoint(&(*result.Points)[i]); err != nil {
+			return nil, err
 		}
 	}
 	return *result.Points, nil
@@ -281,8 +286,8 @@ func kbCountLiveTopicsTx(tx *sql.Tx) (int, error) {
 	return n, err
 }
 
-func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
-	return in.fileTopicCandidatesTx(ctx, tx, source, raw)
+func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage, allowBackfill bool) (map[string]string, error) {
+	return in.fileTopicCandidatesTx(ctx, tx, source, raw, allowBackfill)
 }
 
 // kbTopicSummaryGroups groups consecutive points by path. Points without a
@@ -448,6 +453,10 @@ func kbReplaceLaneContributionsTx(ctx context.Context, tx *sql.Tx, sourceID, cur
 }
 
 func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject, raw json.RawMessage) error {
+	return in.applyGeneratedWith(ctx, job, obj, raw, in.engine.currentSettings().BackfillDistill)
+}
+
+func (in *kbIngest) applyGeneratedWith(ctx context.Context, job kbJob, obj *kbObject, raw json.RawMessage, allowBackfill bool) error {
 	tx, err := in.engine.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -464,9 +473,11 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 	if err := completeKBClaim(tx, job); err != nil {
 		return err
 	}
+	var rerenderTopics map[string]string
 	switch job.Lane {
 	case kbLaneTopic:
-		if err := in.applyTopics(ctx, tx, fresh, raw); err != nil {
+		rerenderTopics, err = in.applyTopics(ctx, tx, fresh, raw, allowBackfill)
+		if err != nil {
 			return fmt.Errorf("apply topic points: %w", err)
 		}
 	case kbLaneProject:
@@ -474,7 +485,13 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 			return fmt.Errorf("apply projects: %w", err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for topicID, rendered := range rerenderTopics {
+		_ = in.engine.store.writeText(kbTopicSummaryPath(topicID), rendered)
+	}
+	return nil
 }
 
 func kbInsertGeneratedLink(ctx context.Context, tx *sql.Tx, from, to, evidence string) (bool, error) {

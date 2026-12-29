@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -19,6 +21,8 @@ const (
 	kbLaneTopicMerge = "topic_merge"
 
 	kbTopicMergeBatch             = 40
+	kbTopicMergeMinBatch          = 2
+	kbTopicMergeSingleQuiet       = 10 * time.Minute
 	kbTopicMaxPoints              = 300
 	kbTopicMergeSlack             = 50
 	kbTopicPendingCap             = 200
@@ -30,16 +34,22 @@ const (
 	kbTopicProjectDistillQuiet    = 30 * time.Minute
 	kbTopicChatDistillCooldown    = 12 * time.Hour
 	kbTopicMergeLeaseSeconds      = 365
+
+	kbTopicPointNearDupSameTopic   = 0.72
+	kbTopicPointNearDupCrossTopic  = 0.80
+	kbTopicPointNearDupMinRunes    = 8
+	kbTopicPointNearDupMinLenRatio = 0.65
 )
 
 type kbStoredTopicPoint struct {
-	ID      string           `json:"id"`
-	Path    []string         `json:"path,omitempty"`
-	Kind    string           `json:"kind"`
-	Text    string           `json:"text"`
-	Why     string           `json:"why,omitempty"`
-	When    string           `json:"when,omitempty"`
-	Sources []kbMapSourceRef `json:"sources,omitempty"`
+	ID        string           `json:"id"`
+	Path      []string         `json:"path,omitempty"`
+	Kind      string           `json:"kind"`
+	Text      string           `json:"text"`
+	Why       string           `json:"why,omitempty"`
+	When      string           `json:"when,omitempty"`
+	Sources   []kbMapSourceRef `json:"sources,omitempty"`
+	CreatedAt int64            `json:"-"`
 }
 
 type kbTopicPendingRow struct {
@@ -103,7 +113,7 @@ func kbDistillWhen(raw string, now time.Time) string {
 }
 
 func loadKBTopicPoints(q kbQuerier, topicID string) ([]kbStoredTopicPoint, error) {
-	rows, err := q.Query(`SELECT point_id, path_json, kind, text, why, when_day, sources_json
+	rows, err := q.Query(`SELECT point_id, path_json, kind, text, why, when_day, sources_json, created_at
 		FROM kb_topic_points WHERE topic_id=? ORDER BY created_at ASC, point_id ASC`, topicID)
 	if err != nil {
 		return nil, err
@@ -113,7 +123,7 @@ func loadKBTopicPoints(q kbQuerier, topicID string) ([]kbStoredTopicPoint, error
 	for rows.Next() {
 		var p kbStoredTopicPoint
 		var pathJSON, sourcesJSON string
-		if err := rows.Scan(&p.ID, &pathJSON, &p.Kind, &p.Text, &p.Why, &p.When, &sourcesJSON); err != nil {
+		if err := rows.Scan(&p.ID, &pathJSON, &p.Kind, &p.Text, &p.Why, &p.When, &sourcesJSON, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(pathJSON), &p.Path)
@@ -153,38 +163,355 @@ func kbTopicFingerprint(points []kbStoredTopicPoint, batch []kbTopicPendingRow) 
 	return kbHash(string(b1), string(b2))
 }
 
-// fileTopicCandidatesTx implements B2 Stage 1: distilled points are filed into
-// kb_topic_pending (creating at most kbTopicMaxNewPerDistill topics up to
-// kbTopicMaxTotal), marking each touched topic dirty for kbLaneTopicMerge.
-func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
+var (
+	kbPointNumRe   = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)*`)
+	kbPointPhaseRe = regexp.MustCompile(`(?:[一二三四五六七八九十]+期|第[一二三四五六七八九十]+阶段|phase\s*[0-9]+|v[0-9]+(?:\.[0-9]+)*)`)
+)
+
+// kbNormPointText normalizes a topic point's body for exact and near-duplicate
+// comparison by folding fullwidth characters, lowercasing, and removing
+// punctuation and whitespace.
+func kbNormPointText(s string) string {
+	folded := kbCompatFold(s)
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, folded)
+}
+
+func kbPointNumberTokens(s string) []string {
+	toks := kbPointNumRe.FindAllString(kbCompatFold(s), -1)
+	sort.Strings(toks)
+	return toks
+}
+
+func kbPointPhaseTokens(s string) []string {
+	toks := kbPointPhaseRe.FindAllString(strings.ToLower(kbCompatFold(s)), -1)
+	sort.Strings(toks)
+	return toks
+}
+
+// kbPointPolaritySig captures negation and lifecycle status markers so fuzzy
+// dedup never collapses opposite or distinct-status facts (e.g. "设计默认开" vs
+// "实测16.3关", or "计划上线" vs "已上线").
+func kbPointPolaritySig(s string) uint16 {
+	low := strings.ToLower(kbCompatFold(s))
+	var sig uint16
+	hasAny := func(words ...string) bool {
+		for _, w := range words {
+			if strings.Contains(low, w) {
+				return true
+			}
+		}
+		return false
+	}
+	if hasAny("不", "未", "无", "禁", "关闭", "关掉", "停用", "跳过", "取消", "拒绝", "失败", "弃用", "否决", "not ", "no ", "disable", "reject", "skip", "fail") {
+		sig |= 1 << 0
+	}
+	if hasAny("开启", "默认开", "启用", "允许", "保留", "支持", "成功", "enable", "keep", "allow") {
+		sig |= 1 << 1
+	}
+	if hasAny("计划", "拟", "预计", "待上线", "暂定", "plan", "planned") {
+		sig |= 1 << 2
+	}
+	if hasAny("设计如此", "预期", "设计默认", "by design", "expected") {
+		sig |= 1 << 3
+	}
+	if hasAny("实测", "已上线", "线上已", "已生效", "已切", "shipped", "live", "observed") {
+		sig |= 1 << 4
+	}
+	if hasAny("待确认", "未确认", "待评估", "存疑", "unconfirmed", "tbd") {
+		sig |= 1 << 5
+	}
+	return sig
+}
+
+func kbRuneBigrams(rs []rune) map[string]struct{} {
+	out := make(map[string]struct{}, max(len(rs)-1, 0))
+	for i := 0; i+1 < len(rs); i++ {
+		out[string(rs[i:i+2])] = struct{}{}
+	}
+	return out
+}
+
+// kbPointTextMatch returns (exact, sim) symmetrically comparing two topic point
+// texts. Near-duplicate similarity requires identical numeric/version tokens,
+// identical phase/stage markers, matching polarity/status signature, and
+// symmetric length ratio + rune bigram Jaccard so distinct facts never merge.
+func kbPointTextMatch(a, b string) (bool, float64) {
+	na, nb := kbNormPointText(a), kbNormPointText(b)
+	if na == "" || nb == "" {
+		return false, 0
+	}
+	if na == nb {
+		return true, 1.0
+	}
+	ra, rb := []rune(na), []rune(nb)
+	if len(ra) < kbTopicPointNearDupMinRunes || len(rb) < kbTopicPointNearDupMinRunes {
+		return false, 0
+	}
+	minLen, maxLen := min(len(ra), len(rb)), max(len(ra), len(rb))
+	if float64(minLen)/float64(maxLen) < kbTopicPointNearDupMinLenRatio {
+		return false, 0
+	}
+	if !slices.Equal(kbPointNumberTokens(a), kbPointNumberTokens(b)) {
+		return false, 0
+	}
+	if !slices.Equal(kbPointPhaseTokens(a), kbPointPhaseTokens(b)) {
+		return false, 0
+	}
+	if kbPointPolaritySig(a) != kbPointPolaritySig(b) {
+		return false, 0
+	}
+	ba, bb := kbRuneBigrams(ra), kbRuneBigrams(rb)
+	if len(ba) == 0 || len(bb) == 0 {
+		return false, 0
+	}
+	inter := 0
+	for k := range ba {
+		if _, ok := bb[k]; ok {
+			inter++
+		}
+	}
+	union := len(ba) + len(bb) - inter
+	if union <= 0 {
+		return false, 0
+	}
+	return false, float64(inter) / float64(union)
+}
+
+func kbParseProjectDistillMark(mark string, allowBackfill bool) int {
+	prev := 0
+	if strings.HasPrefix(mark, "migrated:") {
+		if !allowBackfill {
+			_, _ = fmt.Sscanf(strings.TrimPrefix(mark, "migrated:"), "%d", &prev)
+		}
+		return prev
+	}
+	_, _ = fmt.Sscanf(mark, "%d", &prev)
+	return prev
+}
+
+// kbProjectDistillSlice slices the next bounded batch of project timeline rows
+// starting at distillMark and returns (start, formattedLines, nextMark) so the
+// watermark never skips past truncated tail rows.
+func kbProjectDistillSlice(logRows []kbProjectLogRow, distillMark string, allowBackfill bool) (int, []string, int) {
+	start := kbParseProjectDistillMark(distillMark, allowBackfill)
+	if start < 0 || start > len(logRows) {
+		start = 0
+	}
+	var lines []string
+	usedBytes := 0
+	for _, r := range logRows[start:] {
+		line := clip(formatKBProjectLogLine(r), kbTopicDistillLineMaxRunes)
+		if usedBytes > 0 && usedBytes+len(line)+1 > kbTopicDistillInputMaxBytes {
+			break
+		}
+		lines = append(lines, line)
+		usedBytes += len(line) + 1
+	}
+	return start, lines, start + len(lines)
+}
+
+type kbLiveTopicPointRef struct {
+	TopicID string
+	Point   kbStoredTopicPoint
+}
+
+func kbLoadAllLiveTopicPointsTx(tx *sql.Tx) ([]kbLiveTopicPointRef, error) {
+	rows, err := tx.Query(`SELECT p.topic_id, p.point_id, p.path_json, p.kind, p.text, p.why, p.when_day, p.sources_json, p.created_at
+		FROM kb_topic_points p
+		JOIN kb_objects o ON o.object_id=p.topic_id
+		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
+		ORDER BY p.topic_id, p.created_at ASC, p.point_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []kbLiveTopicPointRef
+	for rows.Next() {
+		var r kbLiveTopicPointRef
+		var pathJSON, sourcesJSON string
+		if err := rows.Scan(&r.TopicID, &r.Point.ID, &pathJSON, &r.Point.Kind, &r.Point.Text, &r.Point.Why, &r.Point.When, &sourcesJSON, &r.Point.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(pathJSON), &r.Point.Path)
+		_ = json.Unmarshal([]byte(sourcesJSON), &r.Point.Sources)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func kbLoadAllLiveTopicPendingTx(tx *sql.Tx) ([]kbTopicPendingRow, error) {
+	rows, err := tx.Query(`SELECT p.id, p.topic_id, p.path_json, p.kind, p.text, p.why, p.when_day, p.source_kind, p.source_id, p.source_day, p.created_at
+		FROM kb_topic_pending p
+		JOIN kb_objects o ON o.object_id=p.topic_id
+		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
+		ORDER BY p.id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []kbTopicPendingRow
+	for rows.Next() {
+		var r kbTopicPendingRow
+		var pathJSON string
+		if err := rows.Scan(&r.RowID, &r.TopicID, &pathJSON, &r.Kind, &r.Text, &r.Why, &r.When,
+			&r.SourceKind, &r.SourceID, &r.SourceDay, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(pathJSON), &r.Path)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// fileTopicCandidatesTx implements B2 Stage 1 for legacy kbLaneTopic jobs.
+func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage, allowBackfill bool) (map[string]string, error) {
 	points, err := parseKBTopicPoints(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	return in.fileTopicPointListTx(ctx, tx, source, points, "", true, allowBackfill)
+}
+
+// fileTopicPointListTx files distilled candidate points (from either single-pass
+// compress or legacy kbLaneTopic) into kb_topic_pending, deduplicating exact and
+// guarded near-duplicate bodies across days and across topics before enqueueing.
+// Returns any topics whose summaries were directly updated on exact/near-dup
+// source attachment so the caller writes topics/<id>/summary.md after commit.
+func (in *kbIngest) fileTopicPointListTx(ctx context.Context, tx *sql.Tx, source *kbObject, points []kbTopicPoint, fallbackDay string, updateSourceMeta, allowBackfill bool) (map[string]string, error) {
 	now := in.engine.clock()
 	nowUnix := now.Unix()
 	totalTopics, err := kbCountLiveTopicsTx(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	livePoints, err := kbLoadAllLiveTopicPointsTx(tx)
+	if err != nil {
+		return nil, err
+	}
+	livePending, err := kbLoadAllLiveTopicPendingTx(tx)
+	if err != nil {
+		return nil, err
+	}
+
 	newCreated := 0
-	seen := map[string]bool{}
+	var batchTexts []string
 	dirtyTopics := map[string]bool{}
+	directTopics := map[string]bool{}
+
 	for _, item := range points {
 		normTopic := kbNormName(item.Topic)
 		if normTopic == "" {
 			continue
 		}
-		dedupeKey := kbHash(normTopic, strings.Join(item.Path, "/"), item.Text)
-		if seen[dedupeKey] {
+		// Deduplicate exact or near-duplicate points within the same batch
+		// regardless of topic/path phrasing.
+		dupInBatch := false
+		for _, prev := range batchTexts {
+			if exact, sim := kbPointTextMatch(item.Text, prev); exact || sim >= kbTopicPointNearDupSameTopic {
+				dupInBatch = true
+				break
+			}
+		}
+		if dupInBatch {
 			continue
 		}
-		seen[dedupeKey] = true
+		batchTexts = append(batchTexts, item.Text)
 
 		topicID, _, exists, err := kbFindTopicByNormTx(tx, item.Topic)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		whenDay := kbDistillWhen(item.When, now)
+		sourceDay := whenDay
+		if sourceDay == "" {
+			sourceDay = fallbackDay
+		}
+
+		// 1. Check against already-stored kb_topic_points (same topic and cross-topic).
+		bestIdx := -1
+		bestExact := false
+		bestSim := 0.0
+		bestSameTopic := false
+		for i, lp := range livePoints {
+			sameTopic := exists && lp.TopicID == topicID
+			exact, sim := kbPointTextMatch(item.Text, lp.Point.Text)
+			if !exact && sim < kbTopicPointNearDupSameTopic {
+				continue
+			}
+			// Prefer exact match, then same-topic match, then highest similarity.
+			better := bestIdx < 0 ||
+				(exact && !bestExact) ||
+				(exact == bestExact && sameTopic && !bestSameTopic) ||
+				(exact == bestExact && sameTopic == bestSameTopic && sim > bestSim)
+			if better {
+				bestIdx, bestExact, bestSim, bestSameTopic = i, exact, sim, sameTopic
+			}
+		}
+		if bestIdx >= 0 {
+			matched := &livePoints[bestIdx]
+			directAttach := bestExact ||
+				(bestSameTopic && bestSim >= kbTopicPointNearDupSameTopic) ||
+				(!bestSameTopic && bestSim >= kbTopicPointNearDupCrossTopic)
+			if directAttach {
+				matched.Point.Sources = kbMergeSourceRefs(matched.Point.Sources, kbMapSourceRef{
+					Kind: source.Kind, ID: source.ID, Day: sourceDay,
+				})
+				if whenDay > matched.Point.When {
+					matched.Point.When = whenDay
+				}
+				sourcesJSON, _ := json.Marshal(matched.Point.Sources)
+				if len(matched.Point.Sources) == 0 {
+					sourcesJSON = []byte("[]")
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE kb_topic_points
+					SET when_day=?, sources_json=?, updated_at=?
+					WHERE topic_id=? AND point_id=?`,
+					matched.Point.When, string(sourcesJSON), nowUnix, matched.TopicID, matched.Point.ID); err != nil {
+					return nil, err
+				}
+				if _, err := kbInsertGeneratedLink(ctx, tx, matched.TopicID, source.ID, ""); err != nil {
+					return nil, err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET last_seen_at=?, updated_at=? WHERE object_id=?`,
+					nowUnix, nowUnix, matched.TopicID); err != nil {
+					return nil, err
+				}
+				directTopics[matched.TopicID] = true
+				continue
+			}
+			// Cross-topic strong near-dup (0.72 <= sim < 0.80): route into the
+			// existing topic so same-topic merge consolidates instead of splitting.
+			topicID = matched.TopicID
+			exists = true
+		}
+
+		// 2. Check against already-queued kb_topic_pending rows (same topic and cross-topic).
+		skipPending := false
+		for _, pend := range livePending {
+			sameTopic := exists && pend.TopicID == topicID
+			exact, sim := kbPointTextMatch(item.Text, pend.Text)
+			if !exact && ((sameTopic && sim < kbTopicPointNearDupSameTopic) || (!sameTopic && sim < kbTopicPointNearDupCrossTopic)) {
+				continue
+			}
+			if pend.SourceID == source.ID {
+				skipPending = true
+				break
+			}
+			// Route matching pending candidate from another source into the same topic
+			// so topic_merge collapses them into one point preserving both sources.
+			topicID = pend.TopicID
+			exists = true
+			break
+		}
+		if skipPending {
+			continue
+		}
+
 		if !exists {
 			if newCreated >= kbTopicMaxNewPerDistill || totalTopics >= kbTopicMaxTotal {
 				continue
@@ -192,13 +519,13 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 			topicID = "auto-topic-" + kbHash(normTopic)
 			path, err := kbDerivedObjectPath(kbKindTopic, topicID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO kb_objects
 				(object_id, kind, path, title, private, last_seen_at, updated_at)
 				VALUES(?,?,?,?,1,?,?) ON CONFLICT(object_id) DO NOTHING`,
 				topicID, kbKindTopic, path, item.Topic, nowUnix, nowUnix); err != nil {
-				return err
+				return nil, err
 			}
 			newCreated++
 			totalTopics++
@@ -207,11 +534,10 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 		if err := tx.QueryRowContext(ctx, `SELECT status<>'trashed' AND sensitive=0 FROM kb_objects WHERE object_id=?`, topicID).
 			Scan(&eligible); err != nil || !eligible {
 			if err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
-		whenDay := kbDistillWhen(item.When, now)
 		pathJSON, _ := json.Marshal(item.Path)
 		if len(item.Path) == 0 {
 			pathJSON = []byte("[]")
@@ -220,9 +546,13 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 			(topic_id, path_json, kind, text, why, when_day, source_kind, source_id, source_day, created_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?)`,
 			topicID, string(pathJSON), item.Kind, item.Text, item.Why, whenDay,
-			source.Kind, source.ID, whenDay, nowUnix); err != nil {
-			return err
+			source.Kind, source.ID, sourceDay, nowUnix); err != nil {
+			return nil, err
 		}
+		livePending = append(livePending, kbTopicPendingRow{
+			TopicID: topicID, Path: item.Path, Kind: item.Kind, Text: item.Text, Why: item.Why,
+			When: whenDay, SourceKind: source.Kind, SourceID: source.ID, SourceDay: sourceDay, CreatedAt: nowUnix,
+		})
 		dirtyTopics[topicID] = true
 	}
 
@@ -232,43 +562,151 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 			WHERE topic_id=? AND id NOT IN (
 				SELECT id FROM kb_topic_pending WHERE topic_id=? ORDER BY id DESC LIMIT ?
 			)`, topicID, topicID, kbTopicPendingCap); err != nil {
-			return err
+			return nil, err
 		}
 		meta, err := loadKBEntityMeta(tx, topicID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		meta.Dirty = true
 		meta.UpdatedAt = nowUnix
 		if err := saveKBEntityMetaTx(tx, meta); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	// Record source distill mark so chat/project distill respects cooldown/growth.
-	srcMeta, err := loadKBEntityMeta(tx, source.ID)
+	rerender := map[string]string{}
+	for topicID := range directTopics {
+		topicObj, err := scanKBObject(tx.QueryRowContext(ctx, `SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, topicID))
+		if err != nil {
+			return nil, err
+		}
+		meta, err := loadKBEntityMeta(tx, topicID)
+		if err != nil {
+			return nil, err
+		}
+		pts, err := loadKBTopicPoints(tx, topicID)
+		if err != nil {
+			return nil, err
+		}
+		rendered, err := saveKBTopicPointsTx(ctx, tx, topicObj, pts, meta.Note, nowUnix)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET output_hash=?, last_seen_at=?, updated_at=? WHERE object_id=?`,
+			kbHash(rendered), nowUnix, nowUnix, topicID); err != nil {
+			return nil, err
+		}
+		rerender[topicID] = rendered
+	}
+
+	if updateSourceMeta {
+		// Record source distill mark so legacy chat/project distill respects cooldown/growth
+		// without skipping truncated project log tail rows.
+		srcMeta, err := loadKBEntityMeta(tx, source.ID)
+		if err != nil {
+			return nil, err
+		}
+		if source.Kind == kbKindProject {
+			logRows, err := kbProjectLogRows(tx, source.ID)
+			if err != nil {
+				return nil, err
+			}
+			_, _, nextMark := kbProjectDistillSlice(logRows, srcMeta.DistillMark, allowBackfill)
+			srcMeta.DistillMark = fmt.Sprint(nextMark)
+		} else {
+			srcMeta.DistillMark = source.OutputHash
+		}
+		srcMeta.DistillAt = nowUnix
+		srcMeta.UpdatedAt = nowUnix
+		if err := saveKBEntityMetaTx(tx, srcMeta); err != nil {
+			return nil, err
+		}
+	}
+	return rerender, nil
+}
+
+// promoteSingleTopicCandidate directly commits a sole pending candidate into an
+// empty topic without invoking the merge model, eliminating redundant LLM calls
+// on 1-point topics while keeping disk summary, FTS, and links consistent.
+func (in *kbIngest) promoteSingleTopicCandidate(topicID string, cand kbTopicPendingRow) error {
+	ctx := context.Background()
+	tx, err := in.engine.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if source.Kind == kbKindProject {
-		var logCount int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM kb_project_log WHERE project_id=?`, source.ID).Scan(&logCount); err != nil {
-			return err
-		}
-		srcMeta.DistillMark = fmt.Sprint(logCount)
-	} else {
-		srcMeta.DistillMark = source.OutputHash
+	defer tx.Rollback()
+	fresh, err := scanKBObject(tx.QueryRowContext(ctx, `SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, topicID))
+	if err != nil {
+		return err
 	}
-	srcMeta.DistillAt = nowUnix
-	srcMeta.UpdatedAt = nowUnix
-	return saveKBEntityMetaTx(tx, srcMeta)
+	if fresh.Status == kbObjectTrashed || fresh.Sensitive {
+		return nil
+	}
+	pts, err := loadKBTopicPoints(tx, topicID)
+	if err != nil {
+		return err
+	}
+	batch, err := loadKBTopicPending(tx, topicID, 2)
+	if err != nil {
+		return err
+	}
+	if len(pts) != 0 || len(batch) != 1 || batch[0].RowID != cand.RowID {
+		return nil
+	}
+	p, ok := kbValidTopicPoint(kbStoredTopicPoint{
+		Path: cand.Path, Kind: cand.Kind, Text: cand.Text, Why: cand.Why, When: cand.When,
+	})
+	meta, err := loadKBEntityMeta(tx, topicID)
+	if err != nil {
+		return err
+	}
+	now := in.engine.clock().Unix()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_topic_pending WHERE id=?`, cand.RowID); err != nil {
+		return err
+	}
+	var nextPoints []kbStoredTopicPoint
+	if ok {
+		if meta.NextPointSeq < 1 {
+			meta.NextPointSeq = 1
+		}
+		p.ID = fmt.Sprintf("p%d", meta.NextPointSeq)
+		meta.NextPointSeq++
+		p.CreatedAt = now
+		p.Sources = kbMergeSourceRefs(nil, kbMapSourceRef{Kind: cand.SourceKind, ID: cand.SourceID, Day: cand.SourceDay})
+		nextPoints = []kbStoredTopicPoint{p}
+	}
+	meta.Dirty = false
+	meta.UpdatedAt = now
+	if err := saveKBEntityMetaTx(tx, meta); err != nil {
+		return err
+	}
+	rendered, err := saveKBTopicPointsTx(ctx, tx, fresh, nextPoints, meta.Note, now)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET output_hash=?, last_seen_at=?, updated_at=? WHERE object_id=?`,
+		kbHash(rendered), now, now, topicID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if err := in.engine.store.writeText(kbTopicSummaryPath(topicID), rendered); err != nil {
+		log.Printf("knowledge-base: write topic summary %s: %v", topicID, err)
+	}
+	return nil
 }
 
 // scheduleTopicMerges enqueues kbLaneTopicMerge for up to kbTopicMergePerTick
-// dirty topics with pending candidates, oldest-updated first. Any existing job
-// (including failed/done) with the exact same fingerprint blocks re-enqueue so
-// failed calls never spin indefinitely without new input or explicit retry.
+// dirty topics with pending candidates, oldest-updated first. An empty topic
+// with a single candidate is promoted directly without a model call; an
+// existing topic with a single candidate waits kbTopicMergeSingleQuiet so
+// bursts coalesce into one merge. Any existing job (including failed/done)
+// with the exact same fingerprint blocks re-enqueue.
 func (in *kbIngest) scheduleTopicMerges() error {
+	now := in.engine.clock().Unix()
+	singleQuietCutoff := now - int64(kbTopicMergeSingleQuiet.Seconds())
 	ids, err := kbStringColumn(in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
 		JOIN kb_entity_meta m ON m.object_id=o.object_id
 		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
@@ -295,6 +733,15 @@ func (in *kbIngest) scheduleTopicMerges() error {
 			return err
 		}
 		if len(batch) == 0 {
+			continue
+		}
+		if len(pts) == 0 && len(batch) == 1 {
+			if err := in.promoteSingleTopicCandidate(id, batch[0]); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(batch) < kbTopicMergeMinBatch && batch[0].CreatedAt > singleQuietCutoff {
 			continue
 		}
 		fp := kbTopicFingerprint(pts, batch)
@@ -340,6 +787,7 @@ func (in *kbIngest) scheduleProjectTopicDistill() error {
 	}
 	type candidate struct {
 		id       string
+		prevMark int
 		logCount int
 	}
 	var due []candidate
@@ -354,20 +802,13 @@ func (in *kbIngest) scheduleProjectTopicDistill() error {
 		if logCnt == 0 {
 			continue
 		}
-		prev := 0
-		if strings.HasPrefix(mark, "migrated:") {
-			if !allowBackfill {
-				_, _ = fmt.Sscanf(strings.TrimPrefix(mark, "migrated:"), "%d", &prev)
-			}
-		} else {
-			_, _ = fmt.Sscanf(mark, "%d", &prev)
-		}
+		prev := kbParseProjectDistillMark(mark, allowBackfill)
 		delta := logCnt - prev
 		if delta <= 0 {
 			continue
 		}
 		if distillAt == 0 || delta >= kbTopicProjectDistillMinLines || lastLogAt <= quietCutoff || (allowBackfill && strings.HasPrefix(mark, "migrated:")) {
-			due = append(due, candidate{id: id, logCount: logCnt})
+			due = append(due, candidate{id: id, prevMark: prev, logCount: logCnt})
 		}
 	}
 	rows.Close()
@@ -379,7 +820,7 @@ func (in *kbIngest) scheduleProjectTopicDistill() error {
 		if scheduled >= kbTopicMergePerTick {
 			break
 		}
-		inputHash := fmt.Sprintf("log:%d", c.logCount)
+		inputHash := fmt.Sprintf("log:%d:%d", c.prevMark, c.logCount)
 		var already int
 		if err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_jobs
 			WHERE object_id=? AND lane=? AND input_hash=?`, c.id, kbLaneTopic, inputHash).Scan(&already); err != nil {
@@ -512,7 +953,7 @@ func kbDecodeMergePath(raw json.RawMessage) []string {
 func kbValidTopicPoint(p kbStoredTopicPoint) (kbStoredTopicPoint, bool) {
 	p.Text = strings.TrimSpace(p.Text)
 	p.Why = strings.TrimSpace(p.Why)
-	if !kbShortText(p.Text, 60) || utf8.RuneCountInString(p.Why) > 60 {
+	if !kbShortText(p.Text, kbTopicPointTextMaxRunes) || utf8.RuneCountInString(p.Why) > kbTopicPointTextMaxRunes {
 		return p, false
 	}
 	if !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, p.Kind) {
@@ -622,7 +1063,7 @@ func applyKBTopicMergeOps(points []kbStoredTopicPoint, batch []kbTopicPendingRow
 			if !ok {
 				cleaned = out[i]
 			}
-			cleaned.ID, cleaned.Sources, cleaned.When = out[i].ID, out[i].Sources, out[i].When
+			cleaned.ID, cleaned.Sources, cleaned.When, cleaned.CreatedAt = out[i].ID, out[i].Sources, out[i].When, out[i].CreatedAt
 			attach(&cleaned, fromCands(op.From))
 			out[i] = cleaned
 		case "drop":
@@ -738,10 +1179,14 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 		if len(p.Sources) == 0 {
 			sourcesJSON = []byte("[]")
 		}
+		createdAt := p.CreatedAt
+		if createdAt <= 0 {
+			createdAt = now
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO kb_topic_points
 			(topic_id, point_id, path_json, kind, text, why, when_day, sources_json, created_at, updated_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			topic.ID, p.ID, string(pathJSON), p.Kind, p.Text, p.Why, p.When, string(sourcesJSON), now, now); err != nil {
+			topic.ID, p.ID, string(pathJSON), p.Kind, p.Text, p.Why, p.When, string(sourcesJSON), createdAt, now); err != nil {
 			return "", err
 		}
 		for _, src := range p.Sources {

@@ -124,14 +124,52 @@ func kbEligiblePersonEvent(ev kbEvent) bool {
 	return !kbIsLikelyBotName(ev.Sender)
 }
 
+// kbGenericPersonNotes are low-signal labels that describe mere presence in a
+// chat rather than a concrete role, responsibility, or collaboration with the user.
+var kbGenericPersonNotes = map[string]bool{
+	"群成员": true, "群里成员": true, "群内成员": true, "群友": true, "群内发言": true,
+	"群里发言": true, "群里发言人": true, "发言人": true, "参与者": true, "讨论成员": true,
+	"团队成员": true, "项目成员": true, "相关人员": true, "相关同学": true, "同事": true,
+	"同学": true, "成员": true, "群成员之一": true, "会话参与者": true, "聊天参与者": true,
+	"未知": true, "无": true, "不详": true, "暂无": true,
+	"groupmember": true, "member": true, "participant": true, "colleague": true,
+	"teammate": true, "speaker": true, "unknown": true, "none": true,
+}
+
+func kbIsGenericPersonNote(note string) bool {
+	trimmed := strings.TrimSpace(note)
+	if trimmed == "" {
+		return true
+	}
+	norm := kbNormName(trimmed)
+	if norm == "" || len([]rune(norm)) < 2 {
+		return true
+	}
+	return kbGenericPersonNotes[norm]
+}
+
 // upsertIngestPersonTx deterministically creates or refreshes a person entity
-// from a chat sender using only the HMAC-hashed handle, links person <-> chat
-// bidirectionally, and links person <-> any active projects of that chat.
+// from a chat sender using only the HMAC-hashed handle. New profiles are only
+// created on ingest for direct 1-on-1 collaboration (dm); passive group-chat
+// senders only create a profile when compression identifies a clear role or
+// responsibility. Existing person profiles are never deleted and still update.
 func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleHash string, now int64) (string, error) {
 	if !kbEligiblePersonEvent(ev) || handleHash == "" || chatID == "" {
 		return "", nil
 	}
 	personID := "auto-person-" + handleHash
+	var existingStatus string
+	err := tx.QueryRow(`SELECT status FROM kb_objects WHERE object_id=?`, personID).Scan(&existingStatus)
+	exists := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if exists && existingStatus == kbObjectTrashed {
+		return "", nil
+	}
+	if !exists && ev.ChatKind != "dm" {
+		return "", nil
+	}
 	path, err := kbDerivedObjectPath(kbKindPerson, personID)
 	if err != nil {
 		return "", err
@@ -280,10 +318,10 @@ func kbImportanceRank(imp string) int {
 }
 
 func kbPromptKindTx(q kbQuerier, obj *kbObject) string {
-	if obj == nil || obj.Kind == kbKindDoc {
-		return "pr"
+	if obj == nil {
+		return "doc"
 	}
-	if obj.Kind != kbKindChat {
+	if obj.Kind != kbKindChat && obj.Kind != kbKindDoc {
 		return obj.Kind
 	}
 	// Hit kb_outbox_source_ref_status via DISTINCT (source, ref) from kb_provenance
@@ -300,6 +338,12 @@ func kbPromptKindTx(q kbQuerier, obj *kbObject) string {
 			if err := rows.Scan(&raw); err == nil {
 				var ev kbEvent
 				if json.Unmarshal([]byte(raw), &ev) == nil {
+					if obj.Kind == kbKindDoc {
+						if ev.ChatKind == "pr" || ev.ChatKind == "issue" {
+							return ev.ChatKind
+						}
+						return "doc"
+					}
 					switch ev.ChatKind {
 					case "group", "bot", "dm":
 						return ev.ChatKind
@@ -307,6 +351,9 @@ func kbPromptKindTx(q kbQuerier, obj *kbObject) string {
 				}
 			}
 		}
+	}
+	if obj.Kind == kbKindDoc {
+		return "doc"
 	}
 	return "dm"
 }
@@ -608,6 +655,19 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 		if seen[personID] {
 			continue
 		}
+		var existingStatus string
+		existsErr := tx.QueryRowContext(ctx, `SELECT status FROM kb_objects WHERE object_id=?`, personID).Scan(&existingStatus)
+		exists := existsErr == nil
+		if existsErr != nil && !errors.Is(existsErr, sql.ErrNoRows) {
+			return nil, existsErr
+		}
+		if exists && existingStatus == kbObjectTrashed {
+			continue
+		}
+		genericNote := kbIsGenericPersonNote(note)
+		if !exists && genericNote {
+			continue
+		}
 		seen[personID] = true
 		path, err := kbDerivedObjectPath(kbKindPerson, personID)
 		if err != nil {
@@ -671,12 +731,38 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 		if err != nil {
 			return nil, err
 		}
-		if !meta.isLocked("note") {
+		if !meta.isLocked("note") && !genericNote {
 			meta.Note = note
 		}
 		meta.UpdatedAt = now
 		if err := saveKBEntityMetaTx(tx, meta); err != nil {
 			return nil, err
+		}
+		// Link qualified person bidirectionally to any active project already linked to source.
+		projRows, err := tx.QueryContext(ctx, `SELECT DISTINCT o.object_id FROM kb_links l
+			JOIN kb_objects o ON o.object_id=l.from_id
+			WHERE l.to_id=? AND l.relation=? AND l.state=? AND o.kind=? AND o.status=?`,
+			source.ID, kbDerivedLinkRelation, kbLinkActive, kbKindProject, kbObjectActive)
+		if err != nil {
+			return nil, err
+		}
+		var projIDs []string
+		for projRows.Next() {
+			var pid string
+			if err := projRows.Scan(&pid); err != nil {
+				projRows.Close()
+				return nil, err
+			}
+			projIDs = append(projIDs, pid)
+		}
+		projRows.Close()
+		if err := projRows.Err(); err != nil {
+			return nil, err
+		}
+		for _, projID := range projIDs {
+			if err := kbLinkPersonProjectTx(tx, personID, projID, now); err != nil {
+				return nil, err
+			}
 		}
 		doc := searchDoc{
 			DocID: "kb:generated:" + source.ID + ":" + personID, Kind: searchKindKB,

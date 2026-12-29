@@ -125,7 +125,9 @@ func TestKBR1P1_1FailedJobsDoNotReenqueueInfinitely(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := sp.kb.db.Exec(`INSERT INTO kb_topic_pending(topic_id,path_json,kind,text,why,when_day,source_kind,source_id,source_day,created_at)
-		VALUES('auto-topic-fail','[]','fact','some point','','2026-12-16','chat','chat-x','2026-12-16',?)`, now.Unix()); err != nil {
+		VALUES
+		('auto-topic-fail','[]','fact','some point one','','2026-12-16','chat','chat-x','2026-12-16',?),
+		('auto-topic-fail','[]','fact','some point two','','2026-12-16','chat','chat-y','2026-12-16',?)`, now.Unix(), now.Unix()); err != nil {
 		t.Fatal(err)
 	}
 

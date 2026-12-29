@@ -18,6 +18,7 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if err != nil {
 		return err
 	}
+	batch.singlePass = in.engine.singlePassExtract()
 	return in.applyCompressBatch(j, obj, raw, batch)
 }
 

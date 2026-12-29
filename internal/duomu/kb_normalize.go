@@ -17,7 +17,7 @@ import (
 const (
 	kbCompressQuietWindow    = 10 * time.Minute
 	kbCompressBatchThreshold = 50
-	kbCompressMaxTokens      = 4000
+	kbCompressMaxTokens      = 6000
 
 	kbTopicKnownLimit       = 80
 	kbTopicMaxNewPerDistill = 4
@@ -264,6 +264,7 @@ type kbEntityMeta struct {
 	Dirty          bool
 	CoveredTS      int64
 	CoveredEventID string
+	CoveredOffset  int
 	CompressedAt   int64
 	NextPointSeq   int
 	DistillMark    string
@@ -285,11 +286,11 @@ func loadKBEntityMeta(q kbRowQuerier, objectID string) (kbEntityMeta, error) {
 	var dirty int
 	err := q.QueryRow(`SELECT aliases_json,one_line,goal,my_role,note,project_kind,project_status,
 		importance,relevance,tags_json,keywords_json,locked_fields_json,dirty,
-		covered_ts,covered_event_id,compressed_at,next_point_seq,distill_mark,distill_at,updated_at
+		covered_ts,covered_event_id,covered_offset,compressed_at,next_point_seq,distill_mark,distill_at,updated_at
 		FROM kb_entity_meta WHERE object_id=?`, objectID).Scan(
 		&aliasesJSON, &m.OneLine, &m.Goal, &m.MyRole, &m.Note, &m.ProjectKind, &m.ProjectStatus,
 		&m.Importance, &m.Relevance, &tagsJSON, &keywordsJSON, &lockedJSON, &dirty,
-		&m.CoveredTS, &m.CoveredEventID, &m.CompressedAt, &m.NextPointSeq, &m.DistillMark, &m.DistillAt, &m.UpdatedAt,
+		&m.CoveredTS, &m.CoveredEventID, &m.CoveredOffset, &m.CompressedAt, &m.NextPointSeq, &m.DistillMark, &m.DistillAt, &m.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, nil
@@ -331,8 +332,8 @@ func saveKBEntityMetaTx(ex kbTxExecer, m kbEntityMeta) error {
 	_, err := ex.Exec(`INSERT INTO kb_entity_meta(
 		object_id,aliases_json,one_line,goal,my_role,note,project_kind,project_status,
 		importance,relevance,tags_json,keywords_json,locked_fields_json,dirty,
-		covered_ts,covered_event_id,compressed_at,next_point_seq,distill_mark,distill_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		covered_ts,covered_event_id,covered_offset,compressed_at,next_point_seq,distill_mark,distill_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(object_id) DO UPDATE SET
 			aliases_json=excluded.aliases_json,
 			one_line=excluded.one_line,
@@ -349,6 +350,7 @@ func saveKBEntityMetaTx(ex kbTxExecer, m kbEntityMeta) error {
 			dirty=excluded.dirty,
 			covered_ts=excluded.covered_ts,
 			covered_event_id=excluded.covered_event_id,
+			covered_offset=excluded.covered_offset,
 			compressed_at=excluded.compressed_at,
 			next_point_seq=excluded.next_point_seq,
 			distill_mark=excluded.distill_mark,
@@ -356,7 +358,7 @@ func saveKBEntityMetaTx(ex kbTxExecer, m kbEntityMeta) error {
 			updated_at=excluded.updated_at`,
 		m.ObjectID, marshal(m.Aliases), m.OneLine, m.Goal, m.MyRole, m.Note, m.ProjectKind, m.ProjectStatus,
 		m.Importance, m.Relevance, marshal(m.Tags), marshal(m.Keywords), marshal(m.LockedFields), boolInt(m.Dirty),
-		m.CoveredTS, m.CoveredEventID, m.CompressedAt, m.NextPointSeq, m.DistillMark, m.DistillAt, m.UpdatedAt)
+		m.CoveredTS, m.CoveredEventID, m.CoveredOffset, m.CompressedAt, m.NextPointSeq, m.DistillMark, m.DistillAt, m.UpdatedAt)
 	return err
 }
 

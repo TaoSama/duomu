@@ -38,32 +38,28 @@ func TestKBAlignB4IngestPersonBidirectionalLinksAndModelFreeSummary(t *testing.T
 		t.Fatal(err)
 	}
 
-	// Exactly two people (Alice and Bob) must exist deterministically (no self, no bot).
+	// Only DM counterpart (Alice) is created deterministically on raw ingest;
+	// group-only sender Bob waits for compress to identify a clear role/responsibility.
 	people, err := (&kbObjectStore{db: sp.kb.db}).list([]string{kbKindPerson}, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(people) != 2 {
-		t.Fatalf("expected 2 people (Alice, Bob), got %d: %+v", len(people), people)
+	if len(people) != 1 || people[0].Title != "Alice" {
+		t.Fatalf("expected only DM person Alice on ingest, got %d: %+v", len(people), people)
 	}
-	byTitle := map[string]kbObject{}
-	for _, p := range people {
-		byTitle[p.Title] = p
-		if strings.Contains(p.ID, aliceRaw) || strings.Contains(p.ID, bobRaw) {
-			t.Fatalf("raw SenderID leaked into person object_id: %s", p.ID)
-		}
-		handlesRaw, err := sp.kb.store.readText(kbPersonHandlesPath(p.ID))
-		if err != nil {
-			t.Fatalf("expected handles.json for %s: %v", p.ID, err)
-		}
-		if strings.Contains(string(handlesRaw), aliceRaw) || strings.Contains(string(handlesRaw), bobRaw) {
-			t.Fatalf("raw SenderID leaked into handles.json: %s", handlesRaw)
-		}
+	alice := people[0]
+	if strings.Contains(alice.ID, aliceRaw) {
+		t.Fatalf("raw SenderID leaked into person object_id: %s", alice.ID)
 	}
-	alice := byTitle["Alice"]
-	bob := byTitle["Bob"]
+	handlesRaw, err := sp.kb.store.readText(kbPersonHandlesPath(alice.ID))
+	if err != nil {
+		t.Fatalf("expected handles.json for %s: %v", alice.ID, err)
+	}
+	if strings.Contains(string(handlesRaw), aliceRaw) {
+		t.Fatalf("raw SenderID leaked into handles.json: %s", handlesRaw)
+	}
 
-	// Verify bidirectional person <-> chat links exist.
+	// Verify bidirectional person <-> chat links exist for Alice.
 	dmID := kbObjectIDFor(events[0])
 	grpID := kbObjectIDFor(events[1])
 	for _, pair := range [][3]string{
@@ -71,8 +67,6 @@ func TestKBAlignB4IngestPersonBidirectionalLinksAndModelFreeSummary(t *testing.T
 		{dmID, alice.ID, kbLinkParticipates},
 		{alice.ID, grpID, kbDerivedLinkRelation},
 		{grpID, alice.ID, kbLinkParticipates},
-		{bob.ID, grpID, kbDerivedLinkRelation},
-		{grpID, bob.ID, kbLinkParticipates},
 	} {
 		var c int
 		if err := sp.kb.db.QueryRow(`SELECT COUNT(*) FROM kb_links WHERE from_id=? AND to_id=? AND relation=? AND state='active'`,
@@ -113,6 +107,39 @@ func TestKBAlignB4IngestPersonBidirectionalLinksAndModelFreeSummary(t *testing.T
 	}`)
 	if err := in.applyLaneResult(kbJob{ID: "j-dm", Lane: kbLaneCompress, ObjectID: dmObj.ID, InputHash: dmObj.InputHash}, dmObj, dmCompress); err != nil {
 		t.Fatalf("apply dm compress: %v", err)
+	}
+
+	// After group compress identifies Bob's clear responsibility, Bob must now
+	// exist with hashed handle and bidirectional group links.
+	peopleAfter, err := (&kbObjectStore{db: sp.kb.db}).list([]string{kbKindPerson}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(peopleAfter) != 2 {
+		t.Fatalf("expected 2 people (Alice, Bob) after group compress, got %d: %+v", len(peopleAfter), peopleAfter)
+	}
+	var bob kbObject
+	for _, p := range peopleAfter {
+		if p.Title == "Bob" {
+			bob = p
+		}
+	}
+	if bob.ID == "" || strings.Contains(bob.ID, bobRaw) {
+		t.Fatalf("unexpected Bob person object: %+v", bob)
+	}
+	bobHandlesRaw, err := sp.kb.store.readText(kbPersonHandlesPath(bob.ID))
+	if err != nil || strings.Contains(string(bobHandlesRaw), bobRaw) {
+		t.Fatalf("bob handles.json err=%v raw=%q", err, bobHandlesRaw)
+	}
+	for _, pair := range [][3]string{
+		{bob.ID, grpID, kbDerivedLinkRelation},
+		{grpID, bob.ID, kbLinkParticipates},
+	} {
+		var c int
+		if err := sp.kb.db.QueryRow(`SELECT COUNT(*) FROM kb_links WHERE from_id=? AND to_id=? AND relation=? AND state='active'`,
+			pair[0], pair[1], pair[2]).Scan(&c); err != nil || c != 1 {
+			t.Fatalf("expected bob link %v, count=%d err=%v", pair, c, err)
+		}
 	}
 
 	// Verify bidirectional person <-> project (member) links for both Alice and Bob.

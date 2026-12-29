@@ -282,7 +282,7 @@ func TestKBAlignA4CompressContextAndAliasMatching(t *testing.T) {
 	if err := sp.kb.store.writeText(summaryPathFor(c2), "## 这是什么\n之前的压缩上下文"); err != nil {
 		t.Fatal(err)
 	}
-	_, userPrompt, _, _, err := in.renderLane(kbLaneCompress, c2)
+	_, userPrompt, _, _, _, err := in.renderLane(kbLaneCompress, c2, in.engine.singlePassExtract())
 	if err != nil {
 		t.Fatal(err)
 	}

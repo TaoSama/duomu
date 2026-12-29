@@ -24,7 +24,7 @@ var kbTopicResponsesOutput = kbStrictOutput("knowledge_base_topic_points", 4096,
     "type": "object", "additionalProperties": false, "required": ["points"],
     "properties": {
       "points": {
-        "type": "array", "maxItems": 6,
+        "type": "array", "maxItems": 8,
         "items": {
           "type": "object", "additionalProperties": false,
           "required": ["topic", "path", "kind", "text", "why", "when"],
@@ -32,8 +32,8 @@ var kbTopicResponsesOutput = kbStrictOutput("knowledge_base_topic_points", 4096,
             "topic": {"type": "string", "maxLength": 60},
             "path": {"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 60}},
             "kind": {"type": "string", "enum": ["concept", "decision", "practice", "pitfall", "fact", "question"]},
-            "text": {"type": "string", "maxLength": 60},
-            "why": {"type": "string", "maxLength": 60},
+            "text": {"type": "string", "maxLength": 160},
+            "why": {"type": "string", "maxLength": 160},
             "when": {"type": "string"}
           }
         }
