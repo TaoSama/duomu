@@ -34,22 +34,49 @@ duomuApp.register(function* (shared) {
     known();
   }
 
+  // How this device shows things, and what tells its tabs apart: all that
+  // outlives an account. Any other key goes with it, so a new one is safe until
+  // it is listed here.
+  const DEVICE_KEYS = new Set(["theme", "skin", "text", "lang", "sendKey", "notify", "showReadOnly", "leaderAutoPin", "dockBadge", "mobilePlatform", "fold", "mode2",
+    "sideW", "compactSideW", "sidebarCollapsed", "sideView", "sideKind", "extAll", "fileW", "runW", "taskDockWidth", "taskDockPinned", "term-overview", "code-wrap",
+    "topicWashes", "crewStrip.mobile", "crewStrip.desktop", "local-app-off", "autoTab", "devTab", "eventsSub", "stats.dim", "stats.range", "stats.attDays", "kind",
+    "auth-gen", "header-status-auth-gen", "drafts-adopter"]);
+  const DEVICE_PREFIX = "header-status-auth-pending.";
+
   // Before anything that can fail or be cut short.
   function clearLocalText() {
-    try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
-    } catch (err) { console.warn("clearing draft text:", err); }
-    for (const k of ["share-targets", "share-recent", "account"]) shared.store.del(k);
+    for (const k of shared.store.keys()) if (!DEVICE_KEYS.has(k) && !k.startsWith(DEVICE_PREFIX)) shared.store.del(k);
   }
 
-  // What this browser keeps of an account, as signing out removes it.
+  // sessionStorage is this tab's own: when another tab clears up, what this one
+  // keeps stays behind. So it holds its own id.
+  const TAB_ACCOUNT = "duomu.account";
+  const tabKeys = () => { try { return Object.keys(sessionStorage).filter((k) => k.startsWith("duomu.")); } catch { return []; } };
+  function clearTabText() {
+    for (const k of tabKeys()) sessionStorage.removeItem(k);
+  }
+  function tabTextIsForeign(next) {
+    if (!tabKeys().some((k) => k !== TAB_ACCOUNT)) return false;
+    const owner = sessionStorage.getItem(TAB_ACCOUNT), adopter = shared.store.get("drafts-adopter", "");
+    return !next || (owner ? owner !== next : !!adopter && adopter !== next);
+  }
+  function keepTabAccount(id) {
+    try { sessionStorage.setItem(TAB_ACCOUNT, id); }
+    catch (err) { console.warn("keeping this tab's account:", err); clearTabText(); }
+  }
+
+  // What this browser keeps of an account, as signing out removes it. This is
+  // the one place for it, whoever finds that the account is over.
   async function clearLocalData() {
     shared.workbench.clearAnswers();
     shared.draftsSignedOut = true;
     shared.signOutVersion++;
     (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
+    shared.forgetAccount?.(); // its streams would store more
     shared.forgetAllThreads?.();
+    (0, shared.resetHeaderStatus)?.();
     clearLocalText();
+    clearTabText();
     shared.sessionPrincipal = "";
     await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
     await (0, shared.dropSnap)(true);
@@ -62,7 +89,9 @@ duomuApp.register(function* (shared) {
     const next = session?.account || "", stored = shared.store.get("account", "");
     const before = account || (again ? "" : stored);
     const unowned = !!next && !before && !stored && !shared.store.get("drafts-adopter", "");
-    if (again ? !next || next !== before : before && next !== before) {
+    const foreignTab = tabTextIsForeign(next);
+    if (foreignTab) clearTabText(); // read already: load the page again
+    if (foreignTab || (again ? !next || next !== before : before && next !== before)) {
       (0, shared.$)("#app").hidden = true;
       shared.draftsSignedOut = true; // this page saves no more of them
       (0, shared.setBootScreen)("loading");
@@ -78,6 +107,7 @@ duomuApp.register(function* (shared) {
       if (next) shared.store.set("account", next);
       else shared.store.set("drafts-adopter", NO_ADOPTER);
     }
+    if (next) keepTabAccount(next);
     account = next;
     known();
     if (again) shared.draftSession = (0, shared.openDraftSession)();

@@ -4,6 +4,7 @@ duomuApp.register(function* (shared) {
     get showLogin() { return showLogin; },
     get setLoginError() { return setLoginError; },
     get setBootScreen() { return setBootScreen; },
+    get forgetAccount() { return forgetAccount; },
     get holdAuthGen() { return holdAuthGen; },
     get authChanged() { return authChanged; },
     get startOver() { return startOver; },

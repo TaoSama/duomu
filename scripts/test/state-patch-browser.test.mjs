@@ -663,6 +663,74 @@ for (const way of ["signing out", "the hub naming another account"]) {
   });
 }
 
+// Everything here that says something about the account, by storage key.
+const OWNED = ["snap", "sideOfflineCache", "account", "draft.x", "aside.v1.collie", "metricsSummary.v1", "share-targets", "share-recent", "last",
+  "header-status-cache.v2.gen.usage", "sideProjects", "sideFold", "sideDerivedOpen", "sideLeaderFold", "paneModes", "recentDirs", "recentDirs:node-a", "machine",
+  "pairAddr", "notified", "usedInboxReminders", "inboxSubs", "inboxChannel", "inboxOutAlert:c1", "wbReview", "wbHeroId", "settledAckAt.v1",
+  "topAlerts.snoozed.v1", "fleetRollout.v1", "ha.lastSnapshot", "a-key-added-later"];
+const DEVICE = { theme: "dark", text: "large", sideW: 333, taskDockWidth: 444, "crewStrip.desktop": false };
+const TAB_TEXT = "duomu.optComposeDrafts.v1";
+const seed = (page) => page.evaluate(([owned, device, tab]) => {
+  for (const key of owned) if (key !== "snap" && key !== "account") localStorage.setItem("duomu." + key, JSON.stringify({ v: 2, authGen: "gen", savedAt: Date.now(), slot: { id: "usage", label: "first account's" } }));
+  for (const [key, value] of Object.entries(device)) localStorage.setItem("duomu." + key, JSON.stringify(value));
+  sessionStorage.setItem(tab, JSON.stringify({ e1: "first account's reply" }));
+}, [OWNED, DEVICE, TAB_TEXT]);
+const kept = (page) => page.evaluate(([owned, tab]) => [
+  ...owned.filter((key) => localStorage.getItem("duomu." + key)?.includes("first")), ...[tab].filter((key) => sessionStorage.getItem(key))], [OWNED, TAB_TEXT]);
+const device = (page) => page.evaluate((keys) => Object.fromEntries(keys.map((key) => [key, JSON.parse(localStorage.getItem("duomu." + key))])), Object.keys(DEVICE));
+
+for (const way of ["signing out", "the hub naming another account"]) {
+  test(`${way} leaves only this device's preferences in the browser`, async (t) => {
+    const { page, shown, account } = await open(t, { prepare: (context) => context.addInitScript(() => {
+      const { keys } = CacheStorage.prototype;
+      CacheStorage.prototype.keys = function () { return globalThis.holdClearing ? new Promise(() => {}) : keys.call(this); };
+    }) });
+    await page.waitForTimeout(500);
+    if (way === "signing out") {
+      await seed(page);
+      await page.evaluate(() => { globalThis.holdClearing = true; document.querySelector("#logout").click(); });
+    } else {
+      await snapshot(page);
+      const release = account.hold("/api/session");
+      account.id = "second";
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await shown("第一条 😀");
+      await seed(page);
+      await page.evaluate(() => { globalThis.holdClearing = true; });
+      release();
+    }
+    await page.waitForFunction(() => document.querySelector("#app").hidden, null, { timeout: 8000 });
+    await page.waitForTimeout(200);
+    assert.deepEqual(await kept(page), [], "gone before the page is loaded again");
+    assert.deepEqual(await device(page), DEVICE);
+    if (way === "signing out") return;
+    await page.reload();
+    await shown("第一条 😀");
+    await page.waitForTimeout(500);
+    assert.deepEqual(await kept(page), []);
+    assert.deepEqual(await device(page), DEVICE);
+  });
+}
+
+test("a tab left open by the previous account keeps nothing of it for the next one", async (t) => {
+  const { page, shown, account } = await open(t);
+  const key = "duomu.workbench.asks"; // the questions asked in this tab
+  const asked = () => page.evaluate((key) => sessionStorage.getItem(key), key);
+  await page.waitForTimeout(500);
+  await page.evaluate((key) => sessionStorage.setItem(key, '[["home",["q1"]]]'), key);
+  await page.reload();
+  await shown("第一条 😀");
+  assert.ok(await asked(), "the same account keeps them");
+  account.id = "second";
+  const other = await page.context().newPage();
+  await other.goto(account.url.replace("/#", "/?t=token#"));
+  await other.waitForFunction(() => localStorage.getItem("duomu.account") === '"second"');
+  await page.reload();
+  await page.waitForFunction((key) => document.querySelector("#app")?.hidden === false && !sessionStorage.getItem(key), key, { timeout: 8000 });
+  await page.waitForTimeout(500);
+  assert.equal(await asked(), null);
+});
+
 test("the account changing again during a sign-in shows only the last one", async (t) => {
   const { page, streams, shown, account } = await open(t);
   await typeThenExpire(page, streams, account);
