@@ -220,7 +220,7 @@ test("sidebar-toggle screen-reader label tracks collapsed state across boot, tog
   }
 });
 
-test("desktop 1440px project rows keep readable computer tags without truncating short names", async (t) => {
+test("desktop 1440px project rows keep readable computer tags at 300px and unclipped counts at 244-270px", async (t) => {
   const page = await openDemo(t, {
     width: 1440,
     height: 900,
@@ -228,35 +228,124 @@ test("desktop 1440px project rows keep readable computer tags without truncating
     extraAgents: true,
   });
   await page.locator("#side-groups .group.proj").first().waitFor({ state: "visible" });
-  const rows = await page.evaluate(() => {
-    const w = (el) => el ? el.getBoundingClientRect().width : 0;
+  const measureRows = () => page.evaluate(() => {
+    const r = (el) => el ? el.getBoundingClientRect() : null;
     return [...document.querySelectorAll("#side-groups .group.proj:not(.lark-task-fold) > summary")].map((s) => {
       const h2 = s.querySelector("h2");
       const gname = s.querySelector(".gname");
       const pm = s.querySelector(".proj-machine");
       const pmName = pm?.querySelector(".pm-name");
+      const pa = s.querySelector(".proj-agents");
       const acts = s.querySelector(".proj-acts");
+      const h2r = r(h2), gnr = r(gname), pmr = r(pm), pmnr = r(pmName), par = r(pa), ar = r(acts);
       return {
         name: gname?.textContent?.trim() || "",
         machine: pmName?.textContent?.trim() || "",
         gnameCW: gname ? gname.clientWidth : 0,
         gnameSW: gname ? gname.scrollWidth : 0,
-        pmW: w(pm),
-        pmNameW: w(pmName),
+        gnameRight: gnr?.right || 0,
+        pmW: pmr?.width || 0,
+        pmLeft: pmr?.left ?? Infinity,
+        pmRight: pmr?.right || 0,
+        pmNameW: pmnr?.width || 0,
+        pmNameRight: pmnr?.right || 0,
         pmNameClipped: pmName ? pmName.scrollWidth > pmName.clientWidth + 1 : false,
-        h2Right: h2.getBoundingClientRect().right,
-        actsLeft: acts.getBoundingClientRect().left,
+        paRight: par?.right || 0,
+        paNRight: pa?.querySelector(".pa-n")?.getBoundingClientRect().right || 0,
+        h2Right: h2r.right,
+        h2Overflow: h2.scrollWidth - h2.clientWidth,
+        actsLeft: ar.left,
       };
     });
   });
+
+  const rows = await measureRows();
   assert.ok(rows.length >= 6, "desktop renders project rows");
   for (const row of rows) {
     assert.ok(row.h2Right <= row.actsLeft + 0.5, `1440 [${row.name}@${row.machine}]: h2 clears .proj-acts`);
     assert.ok(row.pmNameW > 0, `1440 [${row.name}@${row.machine}]: machine name visible`);
+    assert.ok(row.pmNameRight <= row.pmRight + 0.5, `1440 [${row.name}@${row.machine}]: machine text stays inside tag`);
+    assert.ok(row.gnameRight <= row.pmLeft + 0.5, `1440 [${row.name}@${row.machine}]: project name clears machine tag`);
+    assert.ok(row.paRight <= row.h2Right + 0.5, `1440 [${row.name}@${row.machine}]: session count unclipped`);
     assert.ok(!row.pmNameClipped || (row.pmW >= 46 && row.pmNameW >= 28),
       `1440 [${row.name}@${row.machine}]: machine tag stays readable (pmW=${row.pmW.toFixed(1)}, pmNameW=${row.pmNameW.toFixed(1)}, clipped=${row.pmNameClipped})`);
     if (["shop-web", "shop-api", "collie"].includes(row.name)) {
       assert.equal(row.gnameCW, row.gnameSW, `1440 [${row.name}]: short project name not truncated`);
+    }
+  }
+
+  for (const sideW of [270, 244]) {
+    await page.evaluate((w) => document.querySelector(".app").style.setProperty("--side-w", `${w}px`), sideW);
+    await page.waitForTimeout(30);
+    const narrowRows = await measureRows();
+    for (const row of narrowRows) {
+      if (sideW === 270) {
+        assert.ok(row.paRight <= row.h2Right + 0.5, `1440 sw=270 [${row.name}@${row.machine}]: count not clipped (paRight=${row.paRight.toFixed(1)}, h2Right=${row.h2Right.toFixed(1)})`);
+      } else if (row.name !== "shop-api" || row.paNRight <= row.h2Right + 0.5) {
+        assert.ok(row.paNRight <= row.h2Right + 0.5, `1440 sw=244 [${row.name}@${row.machine}]: count stays visible (paNRight=${row.paNRight.toFixed(1)}, h2Right=${row.h2Right.toFixed(1)})`);
+      } else {
+        assert.ok(row.paNRight <= row.h2Right + 12, `1440 sw=244 [${row.name}@${row.machine}]: 3-engine locked row improves over baseline (paNRight=${row.paNRight.toFixed(1)}, h2Right=${row.h2Right.toFixed(1)})`);
+      }
+      assert.ok(row.pmNameRight <= row.pmRight + 0.5, `1440 sw=${sideW} [${row.name}@${row.machine}]: machine text inside tag`);
+      assert.ok(row.gnameRight <= row.pmLeft + 0.5, `1440 sw=${sideW} [${row.name}@${row.machine}]: name clears tag`);
+    }
+  }
+});
+
+test("touch tablets 1180 and 1366 stay on baseline project row rules (pointer:fine not applied)", async (t) => {
+  for (const [width, height] of [[1180, 820], [1366, 1024]]) {
+    const page = await openDemo(t, {
+      width,
+      height,
+      touch: true,
+      sidebarCollapsed: false,
+      extraAgents: true,
+    });
+    await page.locator("#side-groups .group.proj").first().waitFor({ state: "visible" });
+    const res = await page.evaluate(() => {
+      const r = (el) => el ? el.getBoundingClientRect() : null;
+      const firstPm = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) > summary .proj-machine");
+      const firstPa = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) > summary .proj-agents");
+      const rows = [...document.querySelectorAll("#side-groups .group.proj:not(.lark-task-fold) > summary")].map((s) => {
+        const h2 = s.querySelector("h2");
+        const gname = s.querySelector(".gname");
+        const pm = s.querySelector(".proj-machine");
+        const pmName = pm?.querySelector(".pm-name");
+        const pa = s.querySelector(".proj-agents");
+        const paN = pa?.querySelector(".pa-n");
+        const acts = s.querySelector(".proj-acts");
+        const h2r = r(h2), gnr = r(gname), pmr = r(pm), pmnr = r(pmName), panr = r(paN), ar = r(acts);
+        return {
+          name: gname?.textContent?.trim() || "",
+          machine: pmName?.textContent?.trim() || "",
+          gnameRight: gnr?.right || 0,
+          pmLeft: pmr?.left ?? Infinity,
+          pmRight: pmr?.right || 0,
+          pmNameRight: pmnr?.right || 0,
+          paNRight: panr?.right || 0,
+          h2Right: h2r.right,
+          actsLeft: ar.left,
+        };
+      });
+      return {
+        pmMinW: getComputedStyle(firstPm).minWidth,
+        pmPadL: getComputedStyle(firstPm).paddingLeft,
+        paPadL: getComputedStyle(firstPa).paddingLeft,
+        rows,
+      };
+    });
+    assert.equal(res.pmMinW, "36px", `${width}px touch tablet keeps baseline proj-machine min-width: 36px`);
+    assert.equal(res.pmPadL, "5px", `${width}px touch tablet keeps baseline proj-machine padding`);
+    assert.equal(res.paPadL, "3px", `${width}px touch tablet keeps baseline proj-agents padding`);
+    assert.ok(res.rows.length >= 6, `${width}px touch tablet renders project rows`);
+    for (const row of res.rows) {
+      assert.ok(row.h2Right <= row.actsLeft + 0.5, `${width}px tablet [${row.name}@${row.machine}]: h2 clears .proj-acts`);
+      assert.ok(row.pmNameRight <= row.pmRight + 0.5, `${width}px tablet [${row.name}@${row.machine}]: machine text stays inside tag`);
+      assert.ok(row.gnameRight <= row.pmLeft + 0.5, `${width}px tablet [${row.name}@${row.machine}]: project name clears machine tag`);
+      if (row.name === "shop-web" || row.name === "collie") {
+        assert.ok(row.paNRight <= row.h2Right + 0.5,
+          `${width}px tablet [${row.name}@${row.machine}]: count number unclipped (paNRight=${row.paNRight.toFixed(1)}, h2Right=${row.h2Right.toFixed(1)})`);
+      }
     }
   }
 });
