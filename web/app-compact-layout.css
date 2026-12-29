@@ -22,11 +22,6 @@
   }
   .side-grip.on::before { border-color: var(--pin); background: color-mix(in srgb, var(--pin) 12%, var(--bg)); }
   .side-grip.on::after { color: var(--pin); }
-  @media (max-width: 760px) {
-    .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
-      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
-    }
-  }
   .side-head { padding-inline: 8px; }
   .side-head .brand { gap: 4px; }
   .side-search-row { grid-template-columns: repeat(3, 1fr); gap: 2px; justify-items: center; }
@@ -154,6 +149,12 @@
 /* When the toolbar would cover the session list, let it scroll away. */
 @media (min-width: 600px) and (max-width: 1000px) and (max-height: 700px) and (pointer: coarse) {
   .side-tools { position: static; }
+}
+
+@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
+  .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
+  }
 }
 
 /* In a split view, keep metadata on the title line's full track. The

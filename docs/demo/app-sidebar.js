@@ -780,7 +780,8 @@ duomuApp.register(function* (shared) {
     if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
   }
 
-  // Wait for horizontal intent on touch. Only a completed drag saves a width.
+  // A column edge dragged with mouse, finger or pen. On unfolded screens,
+  // wait for horizontal intent before capturing a touch and resizing.
   const GRIP_SLOP = 8, DOUBLE_TAP_MS = 300, DOUBLE_TAP_RADIUS = 12;
   function dragGrip(grip, { onStart, onMove, onEnd, onCancel, onDoubleTap }) {
     let lastTap = null;
