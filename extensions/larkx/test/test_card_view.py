@@ -124,8 +124,10 @@ class CardViewTest(unittest.TestCase):
                 self.assertEqual(err.exception.code, code)
                 source.message_resource_url.assert_called_with("456", "img_example", "123", host="https://example.org")
 
-        original = HTTPError("transport failure")
+        original = HTTPError("transport failure for url: https://example.org/download/messages/456/keys/img_example?chat_id=123")
         source.download.side_effect = original
-        with self.assertRaises(HTTPError) as err:
+        with self.assertRaises(Error) as err:
             history.media("123", "456", "img_example")
-        self.assertIs(err.exception, original)
+        self.assertEqual(err.exception.code, "media_http_error")
+        self.assertNotIn("img_example", err.exception.message)
+        self.assertNotIn("https://", err.exception.message)

@@ -566,8 +566,11 @@ async function assertComposerEmoji(page, { expectFiveRows, vhLimit }) {
     assert.equal(beforeScroll.fullRows, 5, `expected exactly 5 full rows, got ${beforeScroll.fullRows}`);
     assert.ok(beforeScroll.row5VisiblePx > 0 && beforeScroll.row5VisiblePx < beforeScroll.rowHeight * 0.65,
       `row 6 peek must hint scrollability without counting as a 6th row (peek=${beforeScroll.row5VisiblePx})`);
-  } else {
+  } else if (vhLimit) {
     assert.ok(beforeScroll.fullRows < 5, `short viewport should reduce visible rows (got ${beforeScroll.fullRows})`);
+  } else {
+    assert.ok(beforeScroll.fullRows >= 1 && beforeScroll.fullRows <= 5,
+      `compact landscape composer fits up to 5 rows without overflowing (got ${beforeScroll.fullRows})`);
   }
 
   // Wheel past top and bottom of all-emoji scroller: background chat must not move.

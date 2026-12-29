@@ -448,8 +448,8 @@ func requestTestRouterSwitchBody(sp *Super, body string) *httptest.ResponseRecor
 
 func TestRouterSwitchQueuesWhileBusyOrUnsettledAndHandsOverAfterSettle(t *testing.T) {
 	isolateHistory(t)
+	restoreAgentBin(t, "codex")
 	binCache.Store("codex", "/usr/bin/true")
-	t.Cleanup(func() { binCache.Delete("codex") })
 
 	for _, scenario := range []string{"working", "idle unsettled", "settle error skips handover", "first turn acquires session"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -625,8 +625,8 @@ func TestRouterSwitchOverwriteClearsStaleQueueWhenRouterExits(t *testing.T) {
 
 func TestRouterSwitchSkipsHandoverDuringRejectedBackoff(t *testing.T) {
 	isolateHistory(t)
+	restoreAgentBin(t, "codex")
 	binCache.Store("codex", "/usr/bin/true")
-	t.Cleanup(func() { binCache.Delete("codex") })
 
 	for _, withDelivered := range []bool{false, true} {
 		name := "rejected only"
@@ -703,8 +703,8 @@ func TestRouterSwitchSkipsHandoverDuringRejectedBackoff(t *testing.T) {
 
 func TestRouterSwitchIdenticalRetryKeepsDeadline(t *testing.T) {
 	isolateHistory(t)
+	restoreAgentBin(t, "agy")
 	binCache.Store("agy", "/usr/bin/true")
-	t.Cleanup(func() { binCache.Delete("agy") })
 
 	for _, tc := range []struct {
 		name   string

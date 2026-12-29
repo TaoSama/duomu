@@ -105,6 +105,38 @@ class MediaToFileTest(unittest.TestCase):
                     cache_dir = os.path.join(tmp, history_mod.MEDIA_CACHE_DIR)
                     self.assertEqual(os.listdir(cache_dir), [])
 
+    def test_http_400_and_connection_errors_never_leak_url_ids_or_keys(self):
+        secret_url = "https://files.example.test/download/messages/42999/keys/img_v3_SECRETKEY?chat_id=998877"
+        resp400 = Response()
+        resp400.status_code = 400
+        err400 = HTTPError(f"400 Client Error: Bad Request for url: {secret_url}", response=resp400)
+        err_conn = RequestsConnectionError(f"HTTPSConnectionPool(host='files.example.test'): Max retries for {secret_url}")
+        err_other = RuntimeError(f"unexpected failure on {secret_url}")
+
+        for exc, expected_code in (
+            (err400, "media_http_error"),
+            (err_conn, "not_ready"),
+            (err_other, "internal"),
+        ):
+            with self.subTest(exc=type(exc).__name__, expected=expected_code):
+                hist = history_mod.History(make_adapter(FakeMedia(b"", error=exc)), None)
+                with self.assertLogs("larkx", level="WARNING") as cm:
+                    with self.assertRaises(Error) as ctx_mem:
+                        hist.media("998877", "42999", "img_v3_SECRETKEY")
+                self.assertEqual(ctx_mem.exception.code, expected_code)
+                combined = ctx_mem.exception.message + "\n" + "\n".join(cm.output)
+                for secret in ("img_v3_SECRETKEY", "42999", "998877", "/download/messages/", "chat_id", "https://"):
+                    self.assertNotIn(secret, combined)
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertLogs("larkx", level="WARNING") as cm_f:
+                        with self.assertRaises(Error) as ctx_file:
+                            hist.media_to_file("998877", "42999", "img_v3_SECRETKEY", tmp)
+                    self.assertEqual(ctx_file.exception.code, expected_code)
+                    combined_f = ctx_file.exception.message + "\n" + "\n".join(cm_f.output)
+                    for secret in ("img_v3_SECRETKEY", "42999", "998877", "/download/messages/", "chat_id", "https://"):
+                        self.assertNotIn(secret, combined_f)
+
 
 class BackendReadinessTest(unittest.TestCase):
     def test_backend_returns_not_ready_while_starting_or_restoring_and_not_signed_in_after(self):
