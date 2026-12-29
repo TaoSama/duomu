@@ -131,7 +131,7 @@ const showDialog = (page, id) => page.evaluate(async (name) => {
   dialog.showModal();
   while (history.state.duomuIdx === idx) await new Promise((done) => setTimeout(done, 5));
 }, id);
-const SEEN_MS = 600; // Past the time in which Back still counts as meant for the dropped dialog.
+const SEEN_MS = 800; // Past the time in which Back still counts as meant for the dropped dialog.
 
 test("dialogs dropped by a redraw take no extra Back", async () => {
   for (const ids of [["one"], ["one", "two"]]) {
@@ -266,6 +266,75 @@ test("a link followed after a redraw drops a dialog opens its page, and one Back
     });
   }
 });
+
+const withoutNavigation = (page) => page.evaluate(() => {
+  Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
+});
+for (const navigationApi of [true, false]) {
+  const api = `${navigationApi ? "with" : "without"} the Navigation API`;
+  const start = async (page) => { if (!navigationApi) await withoutNavigation(page); };
+
+  test(`${api}: Back on the first page never leaves the app after a redraw drops a dialog`, async () => {
+    // Not a phone: a phone puts the list below the first page.
+    const { context, page } = await openDemoPage(browser, { ...FOLDABLE, hash: CHAT });
+    try {
+      await start(page);
+      assert.equal(await step(page), 0);
+      await showDialog(page, "dropped");
+      await page.evaluate(() => {
+        window.backs = 0;
+        const real = history.back.bind(history);
+        history.back = () => { window.backs++; real(); };
+        document.getElementById("dropped").remove();
+      });
+      await page.waitForTimeout(SEEN_MS);
+      await page.evaluate(() => history.back());
+      await page.waitForTimeout(400);
+      assert.equal(await page.evaluate(() => window.backs), 1, "only the user's own Back");
+      await atHash(page, CHAT);
+      assert.equal(await step(page), 0);
+    } finally { await context.close(); }
+  });
+
+  test(`${api}: a dialog closed by hand under a dropped one is not opened again`, async () => {
+    await withPage(PHONE, CHAT, async (page) => {
+      await start(page);
+      const before = await step(page);
+      // A dialog that Forward may open again.
+      await page.evaluate(() => document.getElementById("launch").showModal());
+      await page.waitForFunction((idx) => history.state.duomuIdx === idx + 1, before);
+      await showDialog(page, "dropped");
+      await page.evaluate(() => document.getElementById("dropped").remove());
+      await page.keyboard.press("Escape");
+      await gone(page, "#launch[open]");
+      await page.waitForTimeout(SEEN_MS);
+      await page.evaluate(() => history.back());
+      await page.waitForTimeout(500);
+      assert.equal(await page.locator("#launch[open]").count(), 0);
+      await atHash(page, "#/changelog");
+    });
+  });
+
+  test(`${api}: a Back that waited out a frozen page still counts as meant for the dialog`, async () => {
+    await withPage(PHONE, CHAT, async (page) => {
+      await start(page);
+      const before = await step(page);
+      await showDialog(page, "dropped");
+      await page.evaluate(() => {
+        document.getElementById("dropped").remove();
+        setTimeout(() => {
+          history.back();
+          setTimeout(() => { for (const end = performance.now() + 600; performance.now() < end;); }, 0);
+        }, 100);
+      });
+      await page.waitForTimeout(1200);
+      await atHash(page, CHAT);
+      assert.equal(await step(page), before);
+      await back(page);
+      await atHash(page, "#/changelog");
+    });
+  });
+}
 
 test("typed content is not dropped without asking", async () => {
   await withPage(PHONE, CHAT, async (page) => {

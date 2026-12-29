@@ -22,10 +22,17 @@ duomuApp.register(function* (shared) {
   const active = [];
   const BACK_TIMEOUT_MS = 1000;
   const ACTION_MS = 300;
-  const SEEN_MS = 500;
+  const SEEN_STEPS = 10, SEEN_STEP_MS = 50;
   let serial = 0, pendingBack;
   // The step of a layer that went away without the user closing it.
   let spent = null;
+  // How long ago that was, in time the page was responsive: during a freeze a
+  // Back waits unseen, and popstate is only stamped once it is handled.
+  function startAging(step) {
+    clearInterval(step.timer);
+    step.unseen = 0;
+    step.timer = setInterval(() => { if (++step.unseen >= SEEN_STEPS) clearInterval(step.timer); }, SEEN_STEP_MS);
+  }
   const overlayHistory = () => active.map((layer) => layer.id);
   const ownsEntry = ({ layer: { step, id }, hash }) => location.hash === hash &&
     history.state?.duomuIdx === step && history.state.overlays?.at(-1) === id;
@@ -110,11 +117,13 @@ duomuApp.register(function* (shared) {
     // A replaced Leader layer intentionally has step one greater than duomuIdx.
     if (layer.keepsEntry || state.duomuIdx !== layer.step || state.overlays.at(-1) !== layer.id) {
       const above = spent && ownsEntry(spent) ? [spent.layer.id] : [];
-      if (dropped && above.length) spent.at = Date.now();
+      if (dropped && above.length) startAging(spent);
+      // The entry it owned is still below: pass it by instead of opening the layer again.
+      if (!layer.keepsEntry) layer.show = null;
       history.replaceState({ ...state, overlays: [...overlayHistory(), ...above] }, "");
       return;
     }
-    if (dropped) { spent = { layer, hash: location.hash, step: layer.step, at: Date.now() }; return; }
+    if (dropped) { startAging(spent = { layer, hash: location.hash, step: layer.step }); return; }
     // Picking an action can synchronously replace the menu with a dialog.
     const pending = pendingBack = { layer, hash: location.hash };
     setTimeout(() => {
@@ -182,11 +191,11 @@ duomuApp.register(function* (shared) {
       history.replaceState({ ...history.state, overlays: ids }, "");
     }
     if (top && !top.keepsEntry && !top.show && !active.includes(top) && skipConsumedStep(previous)) {
-      if (left) spent = { ...left, step: shared.navCur };
+      if (left) { left.step = shared.navCur; spent = left; }
       return;
     }
     // Back while the layer was still in sight was meant for it. Later, it was meant for this page.
-    if (left && Date.now() - left.at > SEEN_MS) { stepBack(); return; }
+    if (left?.unseen >= SEEN_STEPS && shared.navCur > 0) { stepBack(); return; }
     for (const id of ids) {
       const layer = layers.get(id);
       if (!layer?.show || active.includes(layer)) continue;
