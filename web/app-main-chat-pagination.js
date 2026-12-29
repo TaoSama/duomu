@@ -20,6 +20,7 @@ duomuApp.register(function* (shared) {
     get readingHistory() { return !!historyWindow; },
     get leaveHistory() { return leaveHistory; },
     get segmentsConnect() { return segmentsConnect; },
+    get viewerAboveBottom() { return viewerAboveBottom; },
     get reconcileLiveEntries() { return reconcileLiveEntries; },
     get syncHistoryWithLive() { return syncHistoryWithLive; },
     get bridgeUnreadHistory() { return bridgeUnreadHistory; },
@@ -249,8 +250,8 @@ duomuApp.register(function* (shared) {
     if (typeof shared.view !== "undefined" && shared.view === "collie") {
       if (typeof shared.jumpPinned !== "undefined" && shared.jumpPinned) return true;
       if (sc && sc.clientHeight > 0) {
-        const threshold = typeof shared.AT_BOTTOM_PX === "number" ? shared.AT_BOTTOM_PX : 24;
-        return sc.scrollHeight - sc.scrollTop - sc.clientHeight > threshold;
+        const pad = (typeof shared.optCompose !== "undefined" && shared.optCompose?.collapsePad?.()) || 0;
+        return (sc.scrollHeight - pad) - sc.scrollTop - sc.clientHeight > 4;
       }
       return false;
     }
@@ -301,12 +302,19 @@ duomuApp.register(function* (shared) {
   // - A contiguous view that becomes disjoint from `nextSup` (>200 gap) is preserved
   //   as a detached `historyWindow` with `newer: true` ("加载更新消息") instead of
   //   jumping to the tail or leaving a silent hole.
-  function reconcileHistory(prevSup, nextSup, { live = false, fromSnap = false, allowBridge = true } = {}) {
+  function reconcileHistory(prevSup, nextSup, {
+    live = false,
+    fromSnap = false,
+    allowBridge = true,
+    prevUnread,
+    prevAboveBottom,
+  } = {}) {
     if (live) liveSnapshotSeen = true;
     const prevObj = Array.isArray(prevSup) ? { entries: prevSup, earlier: true } : prevSup;
     const prevEntries = Array.isArray(prevObj?.entries) ? prevObj.entries : [];
     const nextSeg = snapshotSegment(nextSup);
     const hasPrev = older.length > 0 || prevEntries.length > 0;
+    const aboveBottom = typeof prevAboveBottom === "boolean" ? prevAboveBottom : viewerAboveBottom();
 
     if (historyWindow) {
       if (older.length) {
@@ -329,7 +337,7 @@ duomuApp.register(function* (shared) {
     if (!hasPrev || !nextSeg.entries.length) return false;
     const prevLive = liveSegment(prevObj);
     if (segmentsConnect(prevLive, nextSeg)) {
-      const keepPrefix = older.length > 0 || olderBusy || olderFailedBefore || viewerAboveBottom();
+      const keepPrefix = older.length > 0 || olderBusy || olderFailedBefore || aboveBottom;
       if (keepPrefix) {
         const prefix = prefixBefore(prevLive.entries, nextSeg.entries, nextSeg.before);
         setOlderFromPrefix(prefix, prevLive.more, prevLive.before);
@@ -342,10 +350,14 @@ duomuApp.register(function* (shared) {
     const prevEnd = entryNum(prevLive.after);
     const nextEnd = entryNum(nextSeg.after);
     if (prevEnd && nextEnd && nextEnd < prevEnd) return false;
-    const superUnread = typeof shared.superRead !== "undefined" ? shared.superRead?.unread : 0;
-    const nextUnread = Number(nextSup?.read?.unread ?? superUnread ?? 0);
-    const preserveReading = older.length > 0 || olderBusy || olderFailedBefore ||
-      viewerAboveBottom() || nextUnread > 0;
+    // Judge using pre-snapshot state (never the incoming snapshot's unread count):
+    // a reader sitting at the bottom with 0 unread before reconnect follows live
+    // to the latest tail; someone scrolled up or already holding unread keeps
+    // their reading anchor in a detached history window.
+    const hadUnread = (typeof prevUnread === "number"
+      ? prevUnread
+      : Number(prevObj?.read?.unread || 0)) > 0;
+    const preserveReading = olderBusy || olderFailedBefore || aboveBottom || hadUnread;
     clearOlder();
     if (!preserveReading) return false;
 
@@ -355,7 +367,7 @@ duomuApp.register(function* (shared) {
       after: prevLive.after,
       more: prevLive.more,
       newer: !prevEnd || !nextEnd || nextEnd > prevEnd,
-      forUnread: !!(fromSnap && nextUnread > 0),
+      forUnread: !!(fromSnap && hadUnread),
       unreadBridgePages: 0,
     };
     if (allowBridge && historyWindow.forUnread && historyWindow.newer && liveSnapshotSeen &&
@@ -364,11 +376,11 @@ duomuApp.register(function* (shared) {
     }
     return true;
   }
-  function reconcileLiveEntries(prevSup, nextSup, { live = false } = {}) {
-    return reconcileHistory(prevSup, nextSup, { live, allowBridge: false });
+  function reconcileLiveEntries(prevSup, nextSup, { live = false, prevUnread, prevAboveBottom } = {}) {
+    return reconcileHistory(prevSup, nextSup, { live, allowBridge: false, prevUnread, prevAboveBottom });
   }
-  function syncHistoryWithLive(prevSup, { live = false, fromSnap = false } = {}) {
-    return reconcileHistory(prevSup, shared.sup, { live, fromSnap, allowBridge: true });
+  function syncHistoryWithLive(prevSup, { live = false, fromSnap = false, prevUnread, prevAboveBottom } = {}) {
+    return reconcileHistory(prevSup, shared.sup, { live, fromSnap, allowBridge: true, prevUnread, prevAboveBottom });
   }
   // A missing target returns null. A failed or superseded request returns false.
   async function loadAround(id, current, nearest = false, { forUnread = false } = {}) {

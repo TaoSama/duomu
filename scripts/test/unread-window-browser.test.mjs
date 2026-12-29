@@ -580,7 +580,7 @@ test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reope
           const cur = await domContiguity(page);
           assert.deepEqual(cur.gaps, [], `${tc.label} click ${clicks}: zero silent gaps`);
           if (cur.last === latestNum && !cur.hasNewerBtn) break;
-          await page.click("#super-thread [data-load-newer]");
+          await page.evaluate(() => document.querySelector("#super-thread [data-load-newer]")?.click());
           await page.waitForTimeout(350);
         }
         const afterClick = await domContiguity(page);
@@ -659,7 +659,7 @@ test("P1-2: disconnect with >200 new messages keeps reading position, shows load
         const cur = await domContiguity(page);
         assert.deepEqual(cur.gaps, [], `${tc.label} bridge click ${clicks}: zero silent gaps`);
         if (cur.last === latestNum && !cur.hasNewerBtn) break;
-        await page.click("#super-thread [data-load-newer]");
+        await page.evaluate(() => document.querySelector("#super-thread [data-load-newer]")?.click());
         await page.waitForTimeout(350);
       }
       const afterBridge = await domContiguity(page);
@@ -782,4 +782,251 @@ test("switching principal in the same page without reload clears prior user's ma
     assert.ok(bodyText.includes("BOB-ONLY-e7"), "Bob's messages must be displayed");
     assert.equal(bodyText.includes("ALICE-SECRET"), false, "Alice's history/live messages must NOT remain after switching to Bob");
     assert.deepEqual(errors, []);
+  });
+
+test("R2 matrix: at-bottom / scrolled-up / had-unread x +190/+210/+260/+500 on mobile and desktop",
+  { skip, timeout: 120000 }, async (t) => {
+    const devices = [
+      { name: "mobile", cfg: MOBILE },
+      { name: "desktop", cfg: DESKTOP },
+    ];
+    const bursts = [190, 210, 260, 500];
+    const modes = ["bottom", "scrolled-up", "had-unread"];
+
+    for (const dev of devices) {
+      for (const mode of modes) {
+        for (const burst of bursts) {
+          const label = `${dev.name}-${mode}-+${burst}`;
+          const initUnread = mode === "had-unread" ? 70 : 0;
+          const { entries, readCursor } = makeConversation({ readCount: 700, unreadTalk: initUnread });
+          const hub = await startMockHub(entries, readCursor, { sseDelayMs: 40, fullSuperDelayMs: 40 });
+          const { ctx, page, errors } = await openContext(browser, t, dev.cfg);
+          const initLatest = hub.readObj().latest;
+
+          try {
+            await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+            await page.waitForFunction(
+              (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
+              initLatest,
+              { timeout: 5000 },
+            );
+            await page.waitForTimeout(100);
+
+            let anchorId = "e700";
+            if (mode === "bottom") {
+              const st = await chatState(page);
+              assert.ok(st.distBottom <= 4, `${label}: expected to start at bottom (dist=${st.distBottom})`);
+              assert.equal(hub.readObj().unread, 0, `${label}: expected 0 unread before disconnect`);
+            } else if (mode === "scrolled-up") {
+              anchorId = "e600";
+              await page.evaluate(() => {
+                const sc = document.querySelector("#super-thread").parentElement;
+                const el = document.querySelector('#super-thread .msg[data-id="e600"]');
+                if (sc && el) {
+                  sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 40;
+                  sc.dispatchEvent(new Event("scroll"));
+                }
+              });
+              // Let mainChatScroll's 200ms idle timer settle into reading-anchored mode.
+              await page.waitForTimeout(260);
+            }
+
+            const anchorTopBefore = mode === "bottom" ? null : await page.evaluate((id) => {
+              const sc = document.querySelector("#super-thread").parentElement;
+              const el = document.querySelector(`#super-thread .msg[data-id="${id}"]`);
+              return el ? el.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
+            }, anchorId);
+            if (mode !== "bottom") {
+              assert.notEqual(anchorTopBefore, null, `${label}: anchor ${anchorId} must be rendered before disconnect`);
+            }
+
+            // Disconnect SSE, accumulate `burst` messages, reconnect.
+            hub.disconnectAll();
+            let latest;
+            for (let i = 1; i <= burst; i++) {
+              latest = hub.appendTalk(`${label}-msg-${i}`, i % 2 === 1 ? "user" : "collie", { push: false });
+            }
+            const latestNum = Number(latest.id.slice(1));
+            await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+            if (mode === "bottom") {
+              // At bottom with 0 unread before disconnect: MUST follow to latest for ALL burst sizes (including >200).
+              await page.waitForFunction(
+                (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id &&
+                  !document.querySelector("#super-thread [data-load-newer]"),
+                latest.id,
+                { timeout: 4000 },
+              );
+              await page.waitForFunction(() => {
+                const sc = document.querySelector("#super-thread")?.parentElement;
+                return !!sc && Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight) <= 4;
+              }, null, { timeout: 3000 });
+              // Wait briefly for POST /api/super/read to commit.
+              await page.waitForTimeout(120);
+              const after = await domContiguity(page);
+              assert.deepEqual(after.gaps, [], `${label}: zero silent gaps`);
+              assert.equal(after.last, latestNum, `${label}: must show latest ${latest.id}`);
+              assert.equal(after.hasNewerBtn, false, `${label}: must not detach into historyWindow`);
+              assert.ok(after.distBottom <= 4, `${label}: must stay at bottom (dist=${after.distBottom})`);
+              assert.equal(hub.readObj().id, latest.id, `${label}: read cursor must advance to ${latest.id}`);
+              assert.equal(hub.readObj().unread, 0, `${label}: unread count must be 0 after following to latest`);
+
+              // Subsequent live message MUST appear automatically and advance read cursor.
+              const followUp = hub.appendTalk(`${label}-followup`);
+              await page.waitForFunction(
+                (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
+                followUp.id,
+                { timeout: 3000 },
+              );
+              await page.waitForTimeout(120);
+              assert.equal(hub.readObj().id, followUp.id, `${label}: read cursor must follow subsequent live message`);
+              assert.equal(hub.readObj().unread, 0, `${label}: unread must remain 0 after follow-up`);
+            } else {
+              // Scrolled up or already had unread: preserve reading anchor & read cursor.
+              if (burst <= 190) {
+                await page.waitForFunction(
+                  (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
+                  latest.id,
+                  { timeout: 4000 },
+                );
+              } else {
+                await page.waitForFunction(
+                  () => !!document.querySelector("#super-thread [data-load-newer]"),
+                  null,
+                  { timeout: 4000 },
+                );
+              }
+              await page.waitForTimeout(120);
+              const after = await domContiguity(page);
+              assert.deepEqual(after.gaps, [], `${label}: zero silent gaps`);
+              assert.equal(after.hasNewerBtn, burst > 200,
+                `${label}: hasNewerBtn must be ${burst > 200} (got ${after.hasNewerBtn})`);
+              const anchorTopAfter = await page.evaluate((id) => {
+                const sc = document.querySelector("#super-thread").parentElement;
+                const el = document.querySelector(`#super-thread .msg[data-id="${id}"]`);
+                return el ? el.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
+              }, anchorId);
+              assert.notEqual(anchorTopAfter, null, `${label}: anchor ${anchorId} must remain in DOM`);
+              assert.ok(Math.abs(anchorTopAfter - anchorTopBefore) <= 2,
+                `${label}: anchor ${anchorId} must not jump (before=${anchorTopBefore}, after=${anchorTopAfter})`);
+              assert.equal(hub.readObj().id, "e700", `${label}: read cursor must stay at e700`);
+              assert.equal(hub.readObj().unread, initUnread + burst,
+                `${label}: unread count must stay ${initUnread + burst}`);
+            }
+            assert.deepEqual(errors, [], `${label}: zero page errors`);
+          } finally {
+            await ctx.close();
+            await hub.close();
+          }
+        }
+      }
+    }
+  });
+
+test("R2 self-check: background/lock-screen return and reload/reopen use pre-snapshot state consistently",
+  { skip, timeout: 90000 }, async (t) => {
+    // 1. Background / screen lock -> SSE disconnects -> +260 messages -> return via visibilitychange
+    for (const dev of [{ name: "mobile", cfg: MOBILE }, { name: "desktop", cfg: DESKTOP }]) {
+      const { entries, readCursor } = makeConversation({ readCount: 700, unreadTalk: 0 });
+      const hub = await startMockHub(entries, readCursor, { sseDelayMs: 40, fullSuperDelayMs: 40 });
+      const { ctx, page, errors } = await openContext(browser, t, dev.cfg);
+      try {
+        await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+        await page.waitForFunction(
+          () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e700",
+          null,
+          { timeout: 5000 },
+        );
+        await page.waitForTimeout(100);
+
+        // Hide page (background / screen lock) and drop SSE.
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { value: true, configurable: true });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        hub.disconnectAll();
+        let latest;
+        for (let i = 1; i <= 260; i++) {
+          latest = hub.appendTalk(`bg-return-${dev.name}-${i}`, i % 2 === 1 ? "user" : "collie", { push: false });
+        }
+        // Return to foreground: visibilitychange reconnects the dead SSE stream.
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { value: false, configurable: true });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.waitForFunction(
+          (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id &&
+            !document.querySelector("#super-thread [data-load-newer]"),
+          latest.id,
+          { timeout: 5000 },
+        );
+        await page.waitForTimeout(120);
+        const st = await domContiguity(page);
+        assert.deepEqual(st.gaps, [], `bg-return-${dev.name}: zero gaps`);
+        assert.ok(st.distBottom <= 4, `bg-return-${dev.name}: at bottom after return (dist=${st.distBottom})`);
+        assert.equal(hub.readObj().id, latest.id, `bg-return-${dev.name}: read cursor caught up`);
+
+        const liveNext = hub.appendTalk(`bg-return-${dev.name}-next`);
+        await page.waitForFunction(
+          (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
+          liveNext.id,
+          { timeout: 3000 },
+        );
+        assert.deepEqual(errors, [], `bg-return-${dev.name}: zero page errors`);
+      } finally {
+        await ctx.close();
+        await hub.close();
+      }
+    }
+
+    // 2. Reload / reopen from snap after closing at bottom (0 unread) while +260 messages arrive:
+    //    reopen must position at unread boundary e700/e701, bridge to latest e960 with zero gaps,
+    //    keep read cursor at e700, and receive subsequent live messages.
+    {
+      const { entries, readCursor } = makeConversation({ readCount: 700, unreadTalk: 0 });
+      const hub = await startMockHub(entries, readCursor, { sseDelayMs: 60, fullSuperDelayMs: 60 });
+      const { ctx, page, errors } = await openContext(browser, t, MOBILE);
+      try {
+        await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+        await page.waitForFunction(
+          () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e700",
+          null,
+          { timeout: 5000 },
+        );
+        await page.waitForTimeout(100);
+        // Save snap as if closing the app at bottom with 0 unread.
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { value: true, configurable: true });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        let latest;
+        for (let i = 1; i <= 260; i++) {
+          latest = hub.appendTalk(`closed-after-bottom-${i}`, i % 2 === 1 ? "user" : "collie", { push: false });
+        }
+        await page.reload({ waitUntil: "load" });
+        await page.waitForFunction(
+          (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id &&
+            !document.querySelector("#super-thread [data-load-newer]"),
+          latest.id,
+          { timeout: 5000 },
+        );
+        await page.waitForTimeout(150);
+        const st = await domContiguity(page);
+        assert.deepEqual(st.gaps, [], "reload-after-bottom+260: zero gaps");
+        assert.ok(st.visibleIds.includes("e700") || st.visibleIds.includes("e701"),
+          `reload-after-bottom+260: must position at unread boundary e700/e701 (visible=${st.visibleIds.slice(0, 6)})`);
+        assert.equal(hub.readObj().id, "e700", "reload-after-bottom+260: read cursor must remain e700");
+
+        const afterReload = hub.appendTalk("reload-after-bottom-next");
+        await page.waitForFunction(
+          (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
+          afterReload.id,
+          { timeout: 3000 },
+        );
+        assert.deepEqual(errors, [], "reload-after-bottom+260: zero page errors");
+      } finally {
+        await ctx.close();
+        await hub.close();
+      }
+    }
   });

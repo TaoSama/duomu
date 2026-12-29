@@ -697,6 +697,8 @@ duomuApp.register(function* (shared) {
       ev._activityAt = Date.now();
       if (typeof markSSEConnected === "function" && markSSEConnected()) (0, shared.$)("#conn").className = "conn on";
       const previous = superRead.read;
+      const prevUnread = superRead.unread;
+      const prevAboveBottom = typeof shared.viewerAboveBottom === "function" ? shared.viewerAboveBottom() : false;
       const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       const prevSup = sup;
@@ -712,7 +714,7 @@ duomuApp.register(function* (shared) {
       }
       superRead.receive(sup.read);
       const historyChanged = typeof shared.syncHistoryWithLive === "function"
-        && !!(0, shared.syncHistoryWithLive)(prevSup, { live: true });
+        && !!(0, shared.syncHistoryWithLive)(prevSup, { live: true, prevUnread, prevAboveBottom });
       (0, shared.renderResourceAlerts)();
       if (view !== "collie") shared.renderRouterFailover?.();
       if (typeof markSupFresh === "function") markSupFresh();

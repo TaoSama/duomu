@@ -295,7 +295,7 @@ test("syncHistoryWithLive joins a compact-startup historyWindow once the full li
   `, {
     mk, pendingSays: [], view: "collie",
     duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
-    $: () => ({ parentElement: { scrollHeight: 500, clientHeight: 500, scrollTop: 0 } }),
+    $: () => ({ parentElement: { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 } }),
     renderSuper() {}, mainChatScroll: historyScrollStub(),
     api: () => ({ entries: mk(576, 624), before: "e576", after: "e624", more: true, newer: true }),
   });
@@ -323,7 +323,7 @@ test("syncHistoryWithLive preserves evicted head entries in older as live slides
   `, {
     mk, pendingSays: [], view: "collie",
     duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
-    $: () => ({ parentElement: { scrollHeight: 500, clientHeight: 500, scrollTop: 0 } }),
+    $: () => ({ parentElement: { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 } }),
     renderSuper() {}, mainChatScroll: historyScrollStub(),
     api: () => ({ entries: mk(576, 624), before: "e576", after: "e624", more: true, newer: true }),
   });
@@ -348,6 +348,63 @@ test("syncHistoryWithLive preserves evicted head entries in older as live slides
   assert.equal(run.chatEntries()[0].id, "e576");
   assert.equal(run.chatEntries().at(-1).id, "e805");
   assert.match(run.newerPagerHTML(), /data-load-newer/);
+});
+
+test("reconcileHistory judges >200 disconnect gap from pre-snapshot state, never post-write unread", () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const makeHarness = ({ scrollTop = 3200, prevReadUnread = 0, preOlder = [] } = {}) => {
+    const scroller = { scrollHeight: 4000, clientHeight: 800, scrollTop };
+    let readUnread = prevReadUnread;
+    return vm.runInNewContext(app.slice(start, end) + `
+      let sup = { entries: mk(501, 700), earlier: true, read: { id: "e700", latest: "e700", unread: prevReadUnread } };
+      older = preOlder;
+      ({
+        chatEntries, newerPagerHTML, viewerAboveBottom,
+        readingHistory: () => !!historyWindow,
+        reconnect(nextEntries, nextUnread, { passPre = true } = {}) {
+          const prev = sup;
+          const prevUnread = superRead.unread;
+          const prevAboveBottom = viewerAboveBottom();
+          sup = { entries: nextEntries, earlier: true, read: { id: "e700", latest: nextEntries.at(-1).id, first_unread: "e701", unread: nextUnread } };
+          superRead.unread = nextUnread;
+          return syncHistoryWithLive(prev, passPre ? { live: true, prevUnread, prevAboveBottom } : { live: true });
+        },
+      });
+    `, {
+      mk, pendingSays: [], view: "collie", jumpPinned: false, prevReadUnread, preOlder,
+      superRead: { get unread() { return readUnread; }, set unread(v) { readUnread = v; } },
+      $: () => ({ parentElement: scroller }),
+      renderSuper() {}, mainChatScroll: historyScrollStub(),
+    });
+  };
+
+  // 1. At bottom with 0 unread before disconnect (even with leftover `older`): follows to latest on +260!
+  const atBottom = makeHarness({ scrollTop: 3200, prevReadUnread: 0, preOlder: mk(480, 500) });
+  assert.equal(atBottom.reconnect(mk(761, 960), 260), false);
+  assert.equal(atBottom.readingHistory(), false);
+  assert.equal(atBottom.chatEntries()[0].id, "e761");
+  assert.equal(atBottom.chatEntries().at(-1).id, "e960");
+  assert.equal(atBottom.newerPagerHTML(), "");
+
+  // 2. Even without explicit prevUnread option, post-receive superRead.unread MUST NOT trigger detach.
+  const implicitPre = makeHarness({ scrollTop: 3200, prevReadUnread: 0 });
+  assert.equal(implicitPre.reconnect(mk(761, 960), 260, { passPre: false }), false);
+  assert.equal(implicitPre.readingHistory(), false);
+  assert.equal(implicitPre.chatEntries().at(-1).id, "e960");
+
+  // 3. Scrolled up with 0 unread before disconnect: preserves reading window with load-newer button.
+  const scrolledUp = makeHarness({ scrollTop: 1000, prevReadUnread: 0 });
+  assert.equal(scrolledUp.reconnect(mk(761, 960), 260), true);
+  assert.equal(scrolledUp.readingHistory(), true);
+  assert.equal(scrolledUp.chatEntries().at(-1).id, "e700");
+  assert.match(scrolledUp.newerPagerHTML(), /data-load-newer/);
+
+  // 4. Already had unread before disconnect (even if near bottom): preserves reading window.
+  const hadUnread = makeHarness({ scrollTop: 3200, prevReadUnread: 50 });
+  assert.equal(hadUnread.reconnect(mk(761, 960), 310), true);
+  assert.equal(hadUnread.readingHistory(), true);
+  assert.equal(hadUnread.chatEntries().at(-1).id, "e700");
+  assert.match(hadUnread.newerPagerHTML(), /data-load-newer/);
 });
 
 test("segmentsConnect requires real overlap or explicit server continuity and refuses tail regression", () => {
@@ -550,9 +607,11 @@ test("randomized 250-group property test: open/close/burst(1..400)/disconnect/re
             },
             applySnapshot: (snap, opts = {}) => {
               const prev = sup;
+              const prevUnread = superRead.unread;
+              const prevAboveBottom = viewerAboveBottom();
               sup = normSup(snap, { reconcileHistory: false });
               superRead.receive(sup.read);
-              return syncHistoryWithLive(prev, opts);
+              return syncHistoryWithLive(prev, { ...opts, prevUnread, prevAboveBottom });
             },
             loadAround, loadOlder, loadNewer, bridgeUnreadHistory, chatEntries, newerPagerHTML,
             saveSnap: () => {
@@ -713,7 +772,7 @@ test("syncHistoryWithLive auto-bridges a bounded unread gap but leaves deep sear
   `, {
     mk, pendingSays: [], view: "collie",
     duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
-    $: () => ({ parentElement: { scrollHeight: 500, clientHeight: 500, scrollTop: 0 } }),
+    $: () => ({ parentElement: { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 } }),
     renderSuper() {}, mainChatScroll: historyScrollStub(),
     api(path) {
       calls.push(path);

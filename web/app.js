@@ -605,13 +605,15 @@ duomuApp.register(function* (shared) {
     if (ses.status === "fulfilled" && typeof shared.loadBookmarks === "function") shared.loadBookmarks(true);
     const applySuper = (value) => {
       const prevSup = shared.sup;
+      const prevUnread = shared.superRead.unread;
+      const prevAboveBottom = typeof shared.viewerAboveBottom === "function" ? shared.viewerAboveBottom() : false;
       shared.sup = (0, shared.normSup)(value, { reconcileHistory: false });
       typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(undefined);
       typeof shared.promptButtonsRevSeen === "function" && shared.promptButtonsRevSeen(shared.sup.prompt_buttons_rev);
       if (typeof shared.markSupFresh === "function") shared.markSupFresh();
       shared.superRead.receive(shared.sup.read);
       const historyChanged = typeof shared.syncHistoryWithLive === "function"
-        && !!(0, shared.syncHistoryWithLive)(prevSup, { live: !compactStartup, fromSnap });
+        && !!(0, shared.syncHistoryWithLive)(prevSup, { live: !compactStartup, fromSnap, prevUnread, prevAboveBottom });
       (0, shared.applyWorkbench)();
       shared.syncLeaderPins?.(shared.sup, { firstFrame: true });
       if (typeof shared.renderResourceAlerts === "function") shared.renderResourceAlerts();
