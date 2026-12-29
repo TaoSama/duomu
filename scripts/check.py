@@ -156,6 +156,7 @@ BROWSER_TESTS = (
     "scripts/test/worker-startup-ui.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
     "scripts/test/thread-rail-browser.test.mjs",
+    "scripts/test/touch-hit-browser.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
