@@ -154,6 +154,10 @@
 .tm-target .pick { max-width: min(240px, 58vw); }
 .tm-sum { flex: 1; min-width: 0; font-size: calc(var(--fs-small) + 0.5px); text-align: right; }
 .tm-sum.err { color: var(--attn); }
+@media (min-width: 600px) and (max-width: 1000px) and ((height > 500px) or (not (pointer: coarse))) {
+  .tm-sum { flex: 1 0 100%; order: 3; text-align: start; }
+  .tm-foot > .btn, .tm-foot > .tm-submit-group { margin-left: auto; }
+}
 
 /* timer execution history slide-over drawer */
 #v-auto { position: relative; }
