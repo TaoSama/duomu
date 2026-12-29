@@ -3,9 +3,9 @@
 .feedback-title > [data-feedback-icon] { display: inline-flex; flex: none; color: var(--t-icon); }
 .feedback-title > [data-feedback-icon] svg { width: 17px; height: 17px; }
 .feedback-title .pill { flex: none; }
-#feedback-menu { display: flex; align-items: center; gap: 8px; }
+#feedback-menu { display: flex; align-items: center; gap: 10px; }
 #feedback-menu [data-feedback-icon] { display: inline-flex; flex: none; }
-#feedback-menu svg { width: 15px; height: 15px; }
+#feedback-menu svg { width: 16px; height: 16px; color: var(--t-icon); }
 .feedback-sheet .sheet-head { gap: 12px; padding-bottom: 12px; border-bottom: var(--bw) solid var(--line); }
 .feedback-sheet .sheet-head > .icon-btn { flex: none; }
 .feedback-body { display: grid; gap: 14px; padding: 14px 20px 16px; }

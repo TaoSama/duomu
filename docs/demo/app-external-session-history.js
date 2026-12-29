@@ -526,7 +526,7 @@ duomuApp.register(function* (shared) {
     lastHistVersion = version;
     lastHistSig = sig;
     renderHist();
-    if (shared.view === "collie") (0, shared.renderSuper)();
+    if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
     if (shared.view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
   }
   const ago = (t) => {
@@ -563,6 +563,10 @@ duomuApp.register(function* (shared) {
     b.title = cold && !archived && b.disabled ? (on ? (globalThis.DuomuI18n?.t("hist.noCwd") ?? "找不到原工作目录") : (globalThis.DuomuI18n?.t("hist.machineOffline") ?? "这台电脑不在线")) : "";
     (0, shared.$)("#x-forget").hidden = !h || cold;
   }
+  function histLoadError(el, hid, restore, err) {
+    el.innerHTML = `<div class="thread-empty"><p>${(0, shared.esc)(err.message)}</p><button type="button" class="btn small">${(0, shared.esc)(globalThis.DuomuI18n?.t("common.retry") ?? "重试")}</button></div>`;
+    el.querySelector?.("button")?.addEventListener("click", () => void openHist(hid, restore));
+  }
   async function openHist(hid, restore = null) {
     (0, shared.resetTailView)();
     // History transcripts are read-only; never keep a composer left visible by
@@ -588,7 +592,7 @@ duomuApp.register(function* (shared) {
       try { await loadLifecycleDetails(hid); } catch (err) {
         if (stillOpening()) {
           renderHistHead(hid);
-          el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(err.message)}</div>`;
+          histLoadError(el, hid, restore, err);
         }
         return;
       }
@@ -613,13 +617,13 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       if (stillOpening()) {
         el._restore = null;
-        el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(err.message)}</div>`;
+        histLoadError(el, hid, restore, err);
       }
       return;
     }
     if (!stillOpening()) return;
     (0, shared.resetEarlier)(el, (c) => `/api/transcript?${q}&before=${c}`);
-    el._msgs = r.messages || []; el._plan = r.plan; el._generation = r.generation; el._liveEarlier = r.earlier || 0;
+    el._msgs = (0, shared.sameMessages)(el._renderedMsgs || [], r.messages || []); el._plan = r.plan; el._generation = r.generation; el._liveEarlier = r.earlier || 0;
     (0, shared.keepThread)("h:" + hid, el._msgs, el._plan);
     el._redraw = () => { if (mine()) (0, shared.drawThread)((0, shared.threadMsgs)(el), el, globalThis.DuomuI18n?.t("hist.empty") ?? "这个会话没有消息。"); };
     el._redraw();

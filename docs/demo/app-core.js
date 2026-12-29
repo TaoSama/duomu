@@ -370,7 +370,10 @@ duomuApp.register(function* (shared) {
     const toggle = shared.sidebarToggle;
     if (toggle) {
       const collapsed = $("#app")?.classList.contains("sidebar-collapsed");
-      const label = collapsed ? (globalThis.DuomuI18n?.t("side.expand") ?? "展开会话列表") : (globalThis.DuomuI18n?.t("side.collapse") ?? "收起会话列表");
+      const key = collapsed ? "side.expandList" : "side.collapseList";
+      const label = globalThis.DuomuI18n?.t(key) ?? (collapsed ? "展开会话列表" : "收起会话列表");
+      toggle.setAttribute?.("data-i18n-aria", key);
+      toggle.setAttribute?.("data-i18n-tip", key);
       if (toggle.dataset) toggle.dataset.tip = label;
       else toggle.setAttribute?.("data-tip", label);
       toggle.removeAttribute?.("title");

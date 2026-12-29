@@ -1,10 +1,9 @@
 // Made-up document discussions for the browser-only demo.
 (() => {
-  const time = (hour, minute) => {
-    const date = new Date();
-    date.setHours(hour, minute, 0, 0);
-    return date;
-  };
+  // The newest comment, 10:24, is always three hours old. Fixed clock times would lie
+  // in the future every morning and move these documents to the top of the inbox.
+  const newest = Date.now() - 3 * 3600e3;
+  const time = (hour, minute) => new Date(newest - ((10 - hour) * 60 + 24 - minute) * 60e3);
   const reply = (id, author, text, hour, minute, extra = {}) =>
     ({ id, author, text, at: time(hour, minute).getTime() / 1000, ...extra });
   const quote = "首批灰度覆盖 10% 流量，观察 30 分钟后再扩大范围。";

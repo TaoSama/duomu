@@ -460,6 +460,26 @@
       main.innerHTML = ""; main._key = ""; main._wbPage = ""; // let an embedded page go
     }
 
+    // Leaves today's page drawn behind another phone tab; false when the page
+    // is not in the plain state that can be kept.
+    function park() {
+      if (!cfg || cur || $("#wb-main")._key !== "agenda" || !agenda.park()) return false;
+      cancelCollageAction();
+      if (agendaRAF) runRefreshAgenda(); // due this frame, and the page is about to be kept as it is
+      saveCurrentScroll();
+      seq++;
+      activeIdx = null;
+      if (switcher.open) switcher.close();
+      add.close();
+      review.close();
+      readouts.pause();
+      return true;
+    }
+    function resume() {
+      agenda.resume();
+      return open("");
+    }
+
     async function save(next, purge = [], redraw = true) {
       if (saving) throw new Error(tx("wb.savingBusy", "工作台正在保存，请稍后再试"));
       saving = true;
@@ -763,7 +783,7 @@
       add.refreshLang?.();
       review.refreshLang?.();
     }
-    return { open, close, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshTimers, refreshInboxCount, refreshForLang };
+    return { open, close, park, resume, redraw: runRefreshAgenda, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshTimers, refreshInboxCount, refreshForLang };
   }
 
   window.duomuWorkbench = { arrange, navigationConfig, freeId, shift, mount, moduleIcon, moduleHref, LINKS, SHARE };
