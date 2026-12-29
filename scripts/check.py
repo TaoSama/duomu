@@ -59,6 +59,7 @@ BROWSER_TESTS = (
     "scripts/test/layout-reads-browser.test.mjs",
     "scripts/test/file-rows-browser.test.mjs",
     "scripts/test/offscreen-rows-browser.test.mjs",
+    "scripts/test/column-slide-place-browser.test.mjs",
     "scripts/test/hidden-parts-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/inbox-emoji-doc-card-browser.test.mjs",
