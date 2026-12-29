@@ -27,6 +27,7 @@ function makeFakeElement(tag = "div") {
     id: "",
     className: "",
     hidden: false,
+    isConnected: true,
     innerHTML: "",
     textContent: "",
     offsetWidth: 200,
@@ -48,6 +49,11 @@ function makeFakeElement(tag = "div") {
         if (l.type === type) l.fn(ev);
       }
     },
+    dispatchEvent(ev) {
+      this.dispatch(ev.type, ev);
+      return true;
+    },
+    remove() { this.isConnected = false; },
     querySelectorAll: () => [],
     querySelector: () => null,
     contains: () => false,
@@ -58,8 +64,7 @@ function makeFakeElement(tag = "div") {
   };
 }
 
-test("batch 6 #30: unfolded foldable long-press anchors beside held row with clear backdrop, blocks click-through, while phone stays centered with scrim", () => {
-  const created = [];
+test("batch 6 #30: unfolded foldable anchors beside held row without scrim (preserving desktop mousedown/wheel), while phone stays centered with scrim", () => {
   const appended = [];
   const docListeners = [];
   const sideBox = makeFakeElement("div");
@@ -77,11 +82,7 @@ test("batch 6 #30: unfolded foldable long-press anchors beside held row with cle
   const doc = {
     body: { append(...els) { appended.push(...els); } },
     activeElement: null,
-    createElement(tag) {
-      const el = makeFakeElement(tag);
-      created.push(el);
-      return el;
-    },
+    createElement(tag) { return makeFakeElement(tag); },
     querySelector(sel) {
       if (sel.includes('data-row="p1"')) return rowEl;
       return null;
@@ -138,10 +139,10 @@ test("batch 6 #30: unfolded foldable long-press anchors beside held row with cle
   const [ctxBack, ctxPop] = appended;
   assert.equal(ctxBack.id, "ctx-back");
   assert.equal(ctxPop.id, "ctx-pop");
-  assert.equal(docListeners.some((l) => l.type === "pointerdown" || l.type === "mousedown"), false,
-    "ctxPop must dismiss via ctxBack click, not document pointerdown/mousedown (which leaks click-through)");
+  assert.equal(docListeners.some((l) => l.type === "mousedown"), true,
+    "desktop mousedown dismissal must stay intact (same as main)");
 
-  // 1) Unfolded foldable (884x1104, touch, !narrow): long-press opens beside held row with transparent backdrop.
+  // 1) Unfolded foldable (884x1104, touch, !narrow): long-press opens beside held row without blocking scrim.
   let touchEndPrevented = false;
   const target = makeFakeElement("span");
   target.closest = (sel) => (sel === ".item[data-row]" ? rowEl : null);
@@ -151,8 +152,7 @@ test("batch 6 #30: unfolded foldable long-press anchors beside held row with cle
 
   assert.equal(ctxPop.hidden, false, "ctxPop opens after hold");
   assert.equal(ctxPop.classList.contains("center"), false, "unfolded foldable must not center ctxPop");
-  assert.equal(ctxBack.hidden, false, "unfolded foldable must keep ctxBack mounted to block click-through");
-  assert.equal(ctxBack.classList.contains("clear"), true, "unfolded foldable ctxBack must be transparent (.clear)");
+  assert.equal(ctxBack.hidden, true, "unfolded foldable must not dim or block scrolling with ctxBack");
   assert.equal(ctxPop.style.left, "266px", "unfolded ctxPop anchors at held.right - 4");
   assert.equal(ctxPop.style.top, "140px", "unfolded ctxPop anchors at held.top");
 
@@ -161,31 +161,21 @@ test("batch 6 #30: unfolded foldable long-press anchors beside held row with cle
   assert.equal(touchEndPrevented, true, "touchend after hold must preventDefault to keep menu open");
   assert.equal(ctxPop.hidden, false, "ctxPop stays open after finger lift");
 
-  // Tapping outside hits ctxBack, stops event propagation, closes menu, and clears .clear class.
-  let prevented = false;
-  let stopped = false;
-  ctxBack.dispatch("click", {
-    preventDefault() { prevented = true; },
-    stopPropagation() { stopped = true; },
-  });
-  assert.equal(prevented, true, "ctxBack click must preventDefault");
-  assert.equal(stopped, true, "ctxBack click must stopPropagation");
-  assert.equal(ctxPop.hidden, true, "ctxPop closes on ctxBack click");
-  assert.equal(ctxBack.hidden, true, "ctxBack hides on close");
-  assert.equal(ctxBack.classList.contains("clear"), false, "ctxBack clears .clear on close");
-  assert.equal(rowEl.focusCount, 1, "closing ctx via backdrop restores focus to held row");
+  // Desktop mousedown outside closes ctxPop (matching main).
+  for (const l of docListeners) {
+    if (l.type === "mousedown") l.fn({ target: makeFakeElement("button") });
+  }
+  assert.equal(ctxPop.hidden, true, "desktop mousedown outside closes ctxPop");
 
-  // 2) Phone (narrow): stays centered over dimmed scrim (not .clear).
+  // 2) Phone (narrow): stays centered over dimmed scrim.
   isNarrow = true;
   sideBox.dispatch("pointerdown", { pointerType: "touch", clientX: 80, clientY: 160, target });
   scheduledHold();
   assert.equal(ctxPop.classList.contains("center"), true, "phone keeps centered ctxPop");
   assert.equal(ctxBack.hidden, false, "phone keeps scrim backdrop");
-  assert.equal(ctxBack.classList.contains("clear"), false, "phone scrim must not be transparent");
-
-  // 3) CSS defines .pick-back.clear as transparent without fade animation.
-  const pickersCss = readWeb("app-pickers.css");
-  assert.match(pickersCss, /\.pick-back\.clear \{ background: transparent; animation: none; \}/);
+  ctxBack.dispatch("click", {});
+  assert.equal(ctxPop.hidden, true, "phone scrim click closes ctxPop");
+  assert.equal(rowEl.focusCount, 1, "phone scrim click restores focus to held row");
 });
 
 test("batch 6 #31: phone landscape stats chart caps box width at 480px without affecting portrait", () => {
@@ -193,7 +183,7 @@ test("batch 6 #31: phone landscape stats chart caps box width at 480px without a
   assert.match(css, /@media \(max-height: 500px\) and \(pointer: coarse\) \{\s*\.tu-chart-box \{\s*max-width: 480px;\s*\}\s*\}/);
 });
 
-test("batch 6 #32: all three more menus use existing icons, keep i18n off buttons, swap pause/play icon, use shared.$$, and prevent outside click-through", () => {
+test("batch 6 #32 & R2 unified touch guard: menu icons, shared.$$, pause/play swap, and window-capture touch-only dismissal across all popup menus", () => {
   const icons = loadIcons();
   const indexHtml = readWeb("index.html");
   const viewsJs = readWeb("shell-views.js");
@@ -260,26 +250,45 @@ test("batch 6 #32: all three more menus use existing icons, keep i18n off button
   assert.equal(restartBtn.textContent, "should-not-overwrite-button", "button textContent itself must not be overwritten");
   assert.equal(restartBtn.children[0], svgStub, "icon node must remain intact");
 
-  // app-menus.js uses shared.$$("[data-menu-icon]") (never document.querySelectorAll, staying compatible with overlay-dismiss tests)
-  // AND blocks outside click-through via capture-phase click listener.
+  // app-menus.js: shared.$$("[data-menu-icon]") + unified window-capture touch guard.
   const replaced = [];
   const placeholder = { dataset: { menuIcon: "terminal" }, set outerHTML(v) { replaced.push(v); } };
-  const openMenu = { id: "duomu-menu", hidden: false };
+  const openMenu = Object.assign(makeFakeElement("div"), { id: "duomu-menu", hidden: false });
+  const kbMenu = makeFakeElement("div");
+  kbMenu.classList.add("menu", "kb-more-menu");
+  kbMenu.hidden = true;
+  let kbEscapes = 0;
+  kbMenu.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { kbEscapes++; kbMenu.remove(); } });
+  let bmClosed = 0;
+  const bmMenu = makeFakeElement("div");
+  bmMenu.hidden = true;
+  bmMenu._touchClose = () => { bmClosed++; bmMenu.hidden = true; };
+  bmMenu._closeOnScroll = true;
+  const ctxPop = Object.assign(makeFakeElement("div"), { id: "ctx-pop", hidden: true });
+  let ctxClosed = 0;
+
   const opener = { setAttribute() {} };
-  const docClicks = [];
-  const menusCtx = {
-    window: null, globalThis: null,
-    document: {
-      addEventListener(type, fn, opts) {
-        if (type === "click") docClicks.push({ fn, capture: typeof opts === "boolean" ? opts : !!opts?.capture });
-      },
+  const winListeners = [];
+  const win = {
+    addEventListener(type, fn, opts) {
+      winListeners.push({ type, fn, capture: typeof opts === "boolean" ? opts : !!opts?.capture });
     },
+    dispatch(type, ev) {
+      for (const l of winListeners) if (l.type === type) l.fn(ev);
+    },
+  };
+  const menusCtx = {
+    window: win, globalThis: null,
+    KeyboardEvent: class KeyboardEvent { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+    document: { addEventListener() {} },
     duomuApp: {
       register(fn) {
         const g = fn({
-          $: (sel) => (sel === '[data-menu="duomu-menu"]' ? opener : { addEventListener() {} }),
-          $$: (sel) => (sel === "[data-menu-icon]" ? [placeholder] : sel === ".menu" ? [openMenu] : []),
+          $: (sel) => (sel === '[data-menu="duomu-menu"]' ? opener : sel === "#ctx-pop" ? ctxPop : { addEventListener() {} }),
+          $$: (sel) => (sel === "[data-menu-icon]" ? [placeholder] : sel === ".menu" ? [openMenu, kbMenu, bmMenu] : []),
           ico: (name) => icons.svg(name),
+          closeCtx() { ctxClosed++; ctxPop.hidden = true; },
+          closeProjMore() {},
           trackOverlay() {},
           untrackOverlay() {},
         });
@@ -289,27 +298,79 @@ test("batch 6 #32: all three more menus use existing icons, keep i18n off button
     },
     console,
   };
-  menusCtx.window = menusCtx;
   menusCtx.globalThis = menusCtx;
   vm.createContext(menusCtx);
   vm.runInContext(readWeb("app-menus.js"), menusCtx, { filename: "app-menus.js" });
   assert.equal(replaced.length, 1);
   assert.match(replaced[0], /^<svg class="ico" viewBox="0 0 24 24"/);
 
-  const captureListeners = docClicks.filter((l) => l.capture);
-  assert.ok(captureListeners.length > 0, "app-menus.js must register a capture-phase click listener to block click-through");
-  let outsidePrevented = false;
-  let outsideStopped = false;
-  for (const l of captureListeners) {
-    l.fn({
-      target: { closest: () => null },
-      preventDefault() { outsidePrevented = true; },
-      stopPropagation() { outsideStopped = true; },
-    });
-  }
-  assert.equal(openMenu.hidden, true, "outside click closes open menu");
-  assert.equal(outsidePrevented, true, "outside click prevents default action underneath");
-  assert.equal(outsideStopped, true, "outside click stops propagation to controls underneath");
+  const outsideTarget = makeFakeElement("button");
+  const mkEv = (extra = {}) => {
+    const state = { prevented: false, stopped: false };
+    return {
+      ...extra,
+      target: outsideTarget,
+      preventDefault() { state.prevented = true; },
+      stopPropagation() { state.stopped = true; },
+      state,
+    };
+  };
+
+  // 1) Mouse click outside is NEVER blocked (desktop parity with main).
+  const mouseDown = mkEv({ pointerType: "mouse", pointerId: 1, clientX: 50, clientY: 50 });
+  const mouseUp = mkEv({ pointerType: "mouse", pointerId: 1, clientX: 50, clientY: 50 });
+  const mouseClick = mkEv({ detail: 1 });
+  win.dispatch("pointerdown", mouseDown);
+  win.dispatch("pointerup", mouseUp);
+  win.dispatch("click", mouseClick);
+  assert.equal(mouseDown.state.stopped, false, "mouse pointerdown must not be blocked");
+  assert.equal(mouseClick.state.prevented, false, "mouse click must not be blocked");
+  assert.equal(openMenu.hidden, false, "desktop dismissal stays on existing bubble/mousedown listeners");
+
+  // 2) Touch tap outside blocks pointerdown (no Send on pointerup), closes menu on pointerup, and swallows synthetic click.
+  const td = mkEv({ pointerType: "touch", pointerId: 2, clientX: 60, clientY: 60 });
+  const tu = mkEv({ pointerType: "touch", pointerId: 2, clientX: 60, clientY: 60 });
+  const tc = mkEv({ detail: 1 });
+  win.dispatch("pointerdown", td);
+  assert.equal(td.state.stopped, true, "touch pointerdown outside menu must stopPropagation (blocks mobile send-tap)");
+  assert.equal(td.state.prevented, false, "touch pointerdown must NOT preventDefault (keeps native scroll working)");
+  win.dispatch("pointerup", tu);
+  assert.equal(tu.state.stopped, true, "touch pointerup must stopPropagation");
+  assert.equal(tu.state.prevented, true, "touch pointerup must preventDefault");
+  assert.equal(openMenu.hidden, true, "touch tap outside closes #duomu-menu");
+  win.dispatch("click", tc);
+  assert.equal(tc.state.prevented, true, "synthetic touch click must be swallowed");
+  assert.equal(tc.state.stopped, true, "synthetic touch click must stopPropagation");
+
+  // 3) Keyboard click (detail === 0) is NEVER swallowed even right after a touch tap.
+  openMenu.hidden = false;
+  win.dispatch("pointerdown", mkEv({ pointerType: "touch", pointerId: 3, clientX: 60, clientY: 60 }));
+  win.dispatch("pointerup", mkEv({ pointerType: "touch", pointerId: 3, clientX: 60, clientY: 60 }));
+  const kbClick = mkEv({ detail: 0 });
+  win.dispatch("click", kbClick);
+  assert.equal(kbClick.state.prevented, false, "keyboard Enter (detail === 0) must not be swallowed");
+
+  // 4) KB .kb-more-menu closes via Escape dispatch on touch tap outside.
+  kbMenu.hidden = false;
+  win.dispatch("pointerdown", mkEv({ pointerType: "touch", pointerId: 4, clientX: 80, clientY: 80 }));
+  win.dispatch("pointerup", mkEv({ pointerType: "touch", pointerId: 4, clientX: 80, clientY: 80 }));
+  assert.equal(kbEscapes, 1, "kb-more-menu must close via Escape hook (compatible with main and batch 1)");
+  assert.equal(kbMenu.isConnected, false, "kb-more-menu removed from DOM");
+
+  // 5) Bookmark popover closes on touch swipe (> 10px) without blocking scroll.
+  bmMenu.hidden = false;
+  win.dispatch("pointerdown", mkEv({ pointerType: "touch", pointerId: 5, clientX: 80, clientY: 100 }));
+  win.dispatch("pointermove", mkEv({ pointerType: "touch", pointerId: 5, clientX: 80, clientY: 130 }));
+  assert.equal(bmClosed, 1, "bookmark popover must close when finger swipes to scroll");
+  const swipeUp = mkEv({ pointerType: "touch", pointerId: 5, clientX: 80, clientY: 130 });
+  win.dispatch("pointerup", swipeUp);
+  assert.equal(swipeUp.state.prevented, false, "swipe pointerup must not arm click swallowing");
+
+  // 6) Non-center #ctx-pop (unfolded foldable) closes via shared.closeCtx on touch tap outside.
+  ctxPop.hidden = false;
+  win.dispatch("pointerdown", mkEv({ pointerType: "touch", pointerId: 6, clientX: 300, clientY: 300 }));
+  win.dispatch("pointerup", mkEv({ pointerType: "touch", pointerId: 6, clientX: 300, clientY: 300 }));
+  assert.equal(ctxClosed, 1, "unfolded #ctx-pop closes via shared.closeCtx");
 
   // syncPauseMenuLabel swaps pause <-> play icon alongside text.
   const chatRenderSrc = readWeb("app-main-chat-render.js");

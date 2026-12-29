@@ -136,8 +136,7 @@ duomuApp.register(function* (shared) {
     // pointer; an unfolded phone, beside the row that was held.
     const center = (0, shared.narrow)();
     ctxPop.classList.toggle("center", center);
-    ctxBack.classList.toggle("clear", !center);
-    ctxBack.hidden = false;
+    ctxBack.hidden = !center;
     ctxPop.hidden = false;
     if (center) {
       ctxPop.style.cssText = "";
@@ -225,7 +224,6 @@ duomuApp.register(function* (shared) {
     const retSel = ctxReturnSelector;
     ctxPop.hidden = true;
     ctxBack.hidden = true;
-    ctxBack.classList.remove("clear");
     ctxPop.classList.remove("center");
     ctxPop.innerHTML = "";
     ctxPop.removeAttribute("aria-label");
@@ -350,8 +348,8 @@ duomuApp.register(function* (shared) {
     if (hold?.fired) { e.preventDefault(); e.stopPropagation(); }
     hold = null;
   }, true);
-  ctxBack.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); closeCtx(true); });
-  ctxBack.addEventListener("contextmenu", (e) => { e.preventDefault(); closeCtx(false); });
+  ctxBack.addEventListener("click", () => closeCtx(true));
+  document.addEventListener("mousedown", (e) => { if (!ctxPop.hidden && !ctxPop.contains(e.target)) closeCtx(false); });
   ctxPop.addEventListener("keydown", (e) => {
     if (ctxPop.hidden) return;
     const btns = [...ctxPop.querySelectorAll(".po:not([disabled])")];

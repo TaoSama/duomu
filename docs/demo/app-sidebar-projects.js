@@ -524,8 +524,12 @@ duomuApp.register(function* (shared) {
     morePop.setAttribute("role", "menu");
     document.body.append(moreBack, morePop);
 
-    moreBack.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); closeProjMore(true); });
-    moreBack.addEventListener("contextmenu", (e) => { e.preventDefault(); closeProjMore(false); });
+    moreBack.addEventListener("click", () => closeProjMore(true));
+    document.addEventListener("mousedown", (e) => {
+      if (!morePop || morePop.hidden) return;
+      if (morePop.contains(e.target) || e.target.closest?.("[data-proj-more]")) return;
+      closeProjMore(false);
+    });
     morePop.addEventListener("keydown", (e) => {
       if (morePop.hidden) return;
       const items = [...morePop.querySelectorAll(".po:not([disabled])")];
@@ -651,8 +655,7 @@ duomuApp.register(function* (shared) {
     if (!meta) { closeProjMore(false); return; }
     const isSheet = shared.narrow?.();
     morePop.classList.toggle("sheet", isSheet);
-    moreBack.classList.toggle("clear", !isSheet);
-    moreBack.hidden = false;
+    moreBack.hidden = !isSheet;
     morePop.setAttribute("aria-label", tSide("side.projectMoreAria", `${meta.label} 的更多操作`, { name: meta.label }));
     morePop.innerHTML = buildProjectMenuHTML(meta, { prefix: "more", showHandle: isSheet });
     morePop.hidden = false;
@@ -704,7 +707,7 @@ duomuApp.register(function* (shared) {
       morePop.removeAttribute("aria-label");
       shared.untrackOverlay?.(morePop);
     }
-    if (moreBack) { moreBack.hidden = true; moreBack.classList.remove("clear"); }
+    if (moreBack) moreBack.hidden = true;
     if (prevKey) {
       syncMoreTriggerState(prevKey, false);
       if (restoreFocus && typeof document !== "undefined") {

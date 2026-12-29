@@ -293,6 +293,8 @@ duomuApp.register(function* (shared) {
     const menu = popMenu = document.createElement("div");
     menu.className = "menu bm-pop";
     menu.setAttribute("role", "menu");
+    menu._touchClose = closePopMenu;
+    menu._closeOnScroll = true;
     menu.innerHTML = [
       !hasFullForEntry(entryId) ? `<button type="button" role="menuitem" data-pop="save-full">${esc(L("saveFull", null, "存整条消息"))}</button>` : "",
       `<button type="button" role="menuitem" data-pop="view"><span>${esc(L("viewInList", null, "在书签里查看"))}</span>${items.length > 1 ? `<span class="bm-pop-sub">${esc(L("countSub", { n: items.length }, `${items.length} 条`))}</span>` : ""}</button>`,
@@ -339,6 +341,8 @@ duomuApp.register(function* (shared) {
     const menu = popMenu = document.createElement("div");
     menu.className = "menu bm-pop";
     menu.setAttribute("role", "menu");
+    menu._touchClose = closePopMenu;
+    menu._closeOnScroll = true;
     menu.innerHTML = [
       `<button type="button" role="menuitem" data-row-pop="jump"${jumpDisabled ? ` disabled title="${esc(L("sourceMissing", null, "原消息已不在当前对话里"))}"` : ""}>${esc(jumpLabel)}</button>`,
       `<button type="button" role="menuitem" data-row-pop="pin">${esc(item.pinned ? L("unpin", null, "取消置顶") : L("pin", null, "置顶"))}</button>`,
@@ -365,11 +369,9 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  document.addEventListener("click", (ev) => {
-    if (popMenu && !popMenu.contains(ev.target)) {
+  document.addEventListener("pointerdown", (ev) => {
+    if (popMenu && !popMenu.contains(ev.target) && !ev.target.closest?.(".bm-btn[data-bm-entry]") && !ev.target.closest?.("[data-bm-more]")) {
       closePopMenu();
-      ev.preventDefault();
-      ev.stopPropagation();
     }
   }, true);
 

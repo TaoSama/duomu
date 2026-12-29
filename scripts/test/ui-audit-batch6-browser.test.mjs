@@ -1,11 +1,15 @@
-// Headless browser regressions for UI audit Batch 6 R1 review fixes:
-// - P1-1 (#30 + popup menu audit): real touch tap outside an open context menu,
-//   top "..." menu, or project "..." menu closes the menu WITHOUT triggering the
-//   "允许" decision button or session row underneath; a second tap submits.
-// - P1-2 (#34): mobile empty workbench "添加模块" stays 34px (not 44px) on portrait
-//   and landscape viewports.
-// - P2-3 (#32): pause/resume menu item swaps pause <-> play icon alongside ZH/EN label.
-// Supports Chromium (default, CI, with real CDP touch events) and WebKit (COLLIE_TEST_BROWSER=webkit).
+// Headless browser regressions for UI audit Batch 6 (R1 + R2 review fixes):
+// - P1-1: touch tap outside ANY popup menu (#ctx-pop, #proj-more-pop, #duomu-menu,
+//   .prompt-btn-ctx-menu, .bm-pop, .kb-more-menu) closes the menu WITHOUT triggering
+//   controls underneath ("允许", "问 Duomu", links, another row, topbar "..."); second tap acts.
+// - P1-2: touch tap on Send button (which fires on pointerup in app-mobile-send-tap.js)
+//   while a menu is open after typing closes the menu WITHOUT sending; second tap sends.
+// - P1-3: desktop mouse (single-click outside acts immediately, right-click switches #ctx-pop,
+//   wheel scrolls conversation), keyboard Enter (detail===0), foldable #proj-more-pop scroll,
+//   and touch bookmark swipe-scroll all preserve main's behavior unchanged.
+// - #34: mobile empty workbench "添加模块" stays 34px (not 44px) on portrait and landscape.
+// - #32: pause/resume menu item swaps pause <-> play icon across ZH/EN.
+// Supports Chromium (default, CI, real CDP touch events) and WebKit (COLLIE_TEST_BROWSER=webkit).
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -87,9 +91,10 @@ async function withDemo({ hash = "#/collie", width = 884, height = 1104, mobile 
   }
 }
 
-async function instrumentDecide(page) {
+async function instrumentActions(page) {
   await page.evaluate(() => {
     window.__decideCalls = [];
+    window.__sayCalls = [];
     const origFetch = window.fetch;
     window.fetch = async function (input, init) {
       const url = typeof input === "string" ? input : input?.url || "";
@@ -97,6 +102,11 @@ async function instrumentDecide(page) {
         let body = null;
         try { body = init?.body ? JSON.parse(init.body) : null; } catch {}
         window.__decideCalls.push(body);
+      }
+      if (url.includes("/api/super/say")) {
+        let body = null;
+        try { body = init?.body ? JSON.parse(init.body) : null; } catch {}
+        window.__sayCalls.push(body);
       }
       return origFetch.apply(this, arguments);
     };
@@ -111,10 +121,7 @@ async function realTouchLongPress(page, x, y, holdMs = 580) {
       touchPoints: [{ x: Math.round(x), y: Math.round(y), id: 1, radiusX: 10, radiusY: 10, force: 1 }],
     });
     await page.waitForTimeout(holdMs);
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await cdp.detach();
   } else {
     await page.evaluate(({ cx, cy }) => {
@@ -138,13 +145,38 @@ async function realTouchTap(page, x, y) {
       touchPoints: [{ x: Math.round(x), y: Math.round(y), id: 2, radiusX: 8, radiusY: 8, force: 1 }],
     });
     await page.waitForTimeout(35);
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await cdp.detach();
   } else {
     await page.touchscreen.tap(Math.round(x), Math.round(y));
+  }
+  await page.waitForTimeout(180);
+}
+
+async function realTouchSwipe(page, x, y0, y1, steps = 8) {
+  if (engine === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: Math.round(x), y: Math.round(y0), id: 3, radiusX: 8, radiusY: 8, force: 1 }],
+    });
+    for (let i = 1; i <= steps; i++) {
+      const yi = y0 + ((y1 - y0) * i) / steps;
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: Math.round(x), y: Math.round(yi), id: 3, radiusX: 8, radiusY: 8, force: 1 }],
+      });
+      await page.waitForTimeout(15);
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await cdp.detach();
+  } else {
+    await page.evaluate(({ cx, sy, ey }) => {
+      const el = document.elementFromPoint(cx, sy);
+      el?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 3, clientX: cx, clientY: sy, isPrimary: true }));
+      el?.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 3, clientX: cx, clientY: ey, isPrimary: true }));
+      el?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 3, clientX: cx, clientY: ey, isPrimary: true }));
+    }, { cx: x, sy: y0, ey: y1 });
   }
   await page.waitForTimeout(180);
 }
@@ -158,15 +190,14 @@ async function findAllowButtonPoint(page) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
 }
 
-test("P1-1 (#30): unfolded foldable long-press dismiss tap on '允许' only closes menu; second tap submits", async () => {
+test("P1-1 (#30): unfolded foldable long-press dismiss tap on '允许' only closes menu without dimming; second tap submits", async () => {
   await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
-    await instrumentDecide(page);
+    await instrumentActions(page);
     const row = page.locator("#side-groups .item[data-row]").first();
     await row.waitFor({ state: "visible" });
-    const allow = await findAllowButtonPoint(page);
+    await findAllowButtonPoint(page);
     const rowBox = await row.boundingBox();
 
-    // Long-press a sidebar session row and lift finger.
     await realTouchLongPress(page, rowBox.x + 60, rowBox.y + rowBox.height / 2);
 
     const openState = await page.evaluate(() => {
@@ -176,42 +207,29 @@ test("P1-1 (#30): unfolded foldable long-press dismiss tap on '允许' only clos
       return {
         popOpen: !pop.hidden,
         centered: pop.classList.contains("center"),
-        backOpen: !back.hidden,
-        backClear: back.classList.contains("clear"),
-        backBg: getComputedStyle(back).backgroundColor,
+        backHidden: back.hidden,
         popLeft: pr.left,
         popRight: pr.right,
       };
     });
     assert.equal(openState.popOpen, true, "long-press must open #ctx-pop and keep it open after finger lift");
     assert.equal(openState.centered, false, "unfolded foldable must not center #ctx-pop");
-    assert.equal(openState.backOpen, true, "unfolded foldable must mount #ctx-back to intercept outside taps");
-    assert.equal(openState.backClear, true, "unfolded foldable #ctx-back must carry .clear");
-    assert.equal(openState.backBg, "rgba(0, 0, 0, 0)", "unfolded foldable #ctx-back must stay transparent (no dimming)");
+    assert.equal(openState.backHidden, true, "unfolded foldable must not dim page or block scroll with #ctx-back");
     assert.ok(openState.popLeft >= rowBox.x + rowBox.width - 10, "menu anchors beside the held row");
 
-    // Verify tap coordinate is outside #ctx-pop and directly over the "允许" button.
     const pt = await findAllowButtonPoint(page);
-    assert.ok(pt.x > openState.popRight || pt.y < rowBox.y || pt.y > rowBox.y + 300,
-      "Allow button tap target must lie outside #ctx-pop");
-
-    // First real touch tap on "允许": MUST only close #ctx-pop, ZERO decide requests!
     await realTouchTap(page, pt.x, pt.y);
     const afterFirstTap = await page.evaluate(() => ({
       popHidden: document.getElementById("ctx-pop").hidden,
-      backHidden: document.getElementById("ctx-back").hidden,
       calls: window.__decideCalls.slice(),
     }));
     assert.equal(afterFirstTap.popHidden, true, "first outside tap closes #ctx-pop");
-    assert.equal(afterFirstTap.backHidden, true, "first outside tap hides #ctx-back");
     assert.equal(afterFirstTap.calls.length, 0, `first outside tap must NOT submit '允许', got: ${JSON.stringify(afterFirstTap.calls)}`);
 
-    // Second real touch tap on "允许": MUST now submit the approval!
     const pt2 = await findAllowButtonPoint(page);
     await realTouchTap(page, pt2.x, pt2.y);
     await page.waitForFunction(() => window.__decideCalls.length === 1);
     const calls = await page.evaluate(() => window.__decideCalls);
-    assert.equal(calls.length, 1);
     assert.equal(calls[0]?.choice, "允许");
   });
 });
@@ -224,10 +242,7 @@ test("P1-1 (#30): unfolded foldable dismiss tap on another session row or topbar
     await page.waitForTimeout(80);
     const row0Box = await rows.nth(0).boundingBox();
     const row1Box = await rows.nth(1).boundingBox();
-    assert.ok(row0Box.y >= 0 && row0Box.y + row0Box.height <= 680, `row0 must be in viewport: ${JSON.stringify(row0Box)}`);
-    assert.ok(row1Box.y >= 0 && row1Box.y + row1Box.height <= 680, `row1 must be in viewport: ${JSON.stringify(row1Box)}`);
 
-    // Long-press row 0, then tap row 1 -> stays on #/collie.
     await realTouchLongPress(page, row0Box.x + 50, row0Box.y + row0Box.height / 2);
     assert.equal(await page.evaluate(() => document.getElementById("ctx-pop").hidden), false);
 
@@ -237,9 +252,8 @@ test("P1-1 (#30): unfolded foldable dismiss tap on another session row or topbar
       hash: location.hash,
     }));
     assert.equal(afterRowTap.popHidden, true);
-    assert.equal(afterRowTap.hash, "#/collie", "tapping another session row to dismiss must NOT navigate to it");
+    assert.equal(afterRowTap.hash, "#/collie", "tapping another session row to dismiss must NOT navigate");
 
-    // Long-press row 0 again, then tap topbar '...' -> closes ctx-pop without opening #duomu-menu.
     await realTouchLongPress(page, row0Box.x + 50, row0Box.y + row0Box.height / 2);
     assert.equal(await page.evaluate(() => document.getElementById("ctx-pop").hidden), false);
     const moreBtnBox = await page.locator('[data-menu="duomu-menu"]').boundingBox();
@@ -253,67 +267,257 @@ test("P1-1 (#30): unfolded foldable dismiss tap on another session row or topbar
   });
 });
 
-test("P1-1 (popup audit): '...' menus (#duomu-menu, #proj-more-pop) and desktop right-click #ctx-pop never click through to '允许'", async () => {
-  // 1) #duomu-menu open on unfolded foldable -> real touch tap on "允许" only closes #duomu-menu; second tap submits.
+test("P1-1 (R2): KB detail '...' menu (.kb-more-menu) touch tap outside on '问 Duomu' only closes menu; second tap triggers", async () => {
+  for (const vp of [
+    { name: "foldable-884", width: 884, height: 1104 },
+    { name: "phone-390", width: 390, height: 844 },
+  ]) {
+    await withDemo({ hash: "#/auto/kb", ...vp, mobile: true, lang: "zh" }, async (page) => {
+      // Open first KB entry to reach detail view with [data-kb-more] and [data-kb-ask].
+      const item = page.locator("#v-auto [data-kb-open], #v-auto .kb-row, #v-auto .kb-card").first();
+      await item.waitFor({ state: "visible" });
+      await item.tap();
+      const moreBtn = page.locator("[data-kb-more]").first();
+      await moreBtn.waitFor({ state: "visible" });
+      const askBtn = page.locator("[data-kb-ask]").first();
+      await askBtn.waitFor({ state: "visible" });
+
+      await moreBtn.tap();
+      await page.locator(".kb-more-menu").waitFor({ state: "visible" });
+      const hashBefore = await page.evaluate(() => location.hash);
+      const askBox = await askBtn.boundingBox();
+      assert.ok(askBox && askBox.width > 0, `${vp.name}: [data-kb-ask] must be visible`);
+
+      // Tap 1 on "问 Duomu": ONLY closes .kb-more-menu, stays on KB detail!
+      await realTouchTap(page, askBox.x + askBox.width / 2, askBox.y + askBox.height / 2);
+      const afterFirst = await page.evaluate(() => ({
+        menuCount: document.querySelectorAll(".kb-more-menu").length,
+        hash: location.hash,
+      }));
+      assert.equal(afterFirst.menuCount, 0, `${vp.name}: first outside tap closes .kb-more-menu`);
+      assert.equal(afterFirst.hash, hashBefore, `${vp.name}: first outside tap must NOT trigger '问 Duomu' navigation`);
+
+      // Tap 2 on "问 Duomu": now navigates to #/collie.
+      await realTouchTap(page, askBox.x + askBox.width / 2, askBox.y + askBox.height / 2);
+      await page.waitForFunction(() => location.hash === "#/collie");
+    });
+  }
+});
+
+test("P1-2 (R2): touch tap on Send button (pointerup) while prompt-btn, bookmark, or duomu menu is open closes menu WITHOUT sending; second tap sends", async () => {
+  // 1) Prompt button context menu at 884x1104 and 390x844
+  for (const vp of [
+    { name: "foldable-884", width: 884, height: 1104 },
+    { name: "phone-390", width: 390, height: 844 },
+  ]) {
+    await withDemo({ hash: "#/collie", ...vp, mobile: true, lang: "zh" }, async (page) => {
+      await instrumentActions(page);
+      const input = page.locator("#super-input");
+      await input.waitFor({ state: "visible" });
+      await input.fill("draft not ready yet");
+      await input.focus();
+
+      // Open prompt-button context menu via contextmenu event on a composer prompt button.
+      const pb = page.locator("#super-composer [data-prompt-button]").first();
+      await pb.waitFor({ state: "visible" });
+      await pb.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + 8 }));
+      });
+      await page.locator(".prompt-btn-ctx-menu:not([hidden])").waitFor();
+
+      const sendBox = await page.locator("#super-composer button.send").boundingBox();
+      assert.ok(sendBox && sendBox.width > 0, `${vp.name}: send button must be visible`);
+
+      // First touch tap on Send: MUST only close prompt-btn menu, ZERO /api/super/say!
+      await realTouchTap(page, sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
+      const afterFirst = await page.evaluate(() => ({
+        menuHidden: document.querySelector(".prompt-btn-ctx-menu")?.hidden,
+        sayCount: window.__sayCalls.length,
+        draft: document.getElementById("super-input")?.value,
+      }));
+      assert.equal(afterFirst.menuHidden, true, `${vp.name}: first tap on Send closes .prompt-btn-ctx-menu`);
+      assert.equal(afterFirst.sayCount, 0, `${vp.name}: first tap on Send must NOT send message`);
+      assert.equal(afterFirst.draft, "draft not ready yet", `${vp.name}: draft must remain untouched`);
+
+      // Second touch tap on Send: sends the message!
+      await realTouchTap(page, sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
+      await page.waitForFunction(() => window.__sayCalls.length === 1);
+    });
+  }
+
+  // 2) Bookmark popover (.bm-pop) opened immediately after typing at 390x844
+  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
+    await instrumentActions(page);
+    // e109 is already saved as a bookmark in demo.js; tap its message body (avoiding links) to reveal mobile .msg-acts.
+    const msg = page.locator('#super-thread .msg[data-id="e109"], #super-thread [data-id="e109"] .msg').first();
+    await msg.waitFor({ state: "visible" });
+    await msg.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    if (!(await msg.evaluate((node) => node.classList.contains("show-time")))) {
+      await msg.tap({ position: { x: 12, y: 12 } });
+    }
+    const bmBtn = page.locator('#super-thread .bm-btn[data-bm-entry="e109"]').first();
+    await bmBtn.waitFor({ state: "visible" });
+    const input = page.locator("#super-input");
+    await input.fill("bookmark menu draft");
+    await input.focus();
+    // Immediately open .bm-pop (within 400ms of focus so mobile-send-tap would otherwise fire on pointerup!).
+    await bmBtn.tap();
+    await page.locator(".menu.bm-pop").waitFor({ state: "visible" });
+
+    const sendBox = await page.locator("#super-composer button.send").boundingBox();
+    await realTouchTap(page, sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
+    const afterFirst = await page.evaluate(() => ({
+      bmCount: document.querySelectorAll(".menu.bm-pop").length,
+      sayCount: window.__sayCalls.length,
+      draft: document.getElementById("super-input")?.value,
+    }));
+    assert.equal(afterFirst.bmCount, 0, "first tap on Send closes .bm-pop");
+    assert.equal(afterFirst.sayCount, 0, "first tap on Send with .bm-pop open must NOT send");
+    assert.equal(afterFirst.draft, "bookmark menu draft");
+
+    await realTouchTap(page, sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
+    await page.waitForFunction(() => window.__sayCalls.length === 1);
+  });
+
+  // 3) #duomu-menu open while composer still has focus at 884x1104
   await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
-    await instrumentDecide(page);
+    await instrumentActions(page);
+    await page.locator('[data-menu="duomu-menu"]').tap();
+    await page.locator("#duomu-menu:not([hidden])").waitFor();
+    await page.evaluate(() => {
+      const ta = document.getElementById("super-input");
+      ta.value = "duomu menu draft";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      ta.focus();
+    });
+    const sendBox = await page.locator("#super-composer button.send").boundingBox();
+    await realTouchTap(page, sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
+    const afterFirst = await page.evaluate(() => ({
+      menuHidden: document.getElementById("duomu-menu").hidden,
+      sayCount: window.__sayCalls.length,
+    }));
+    assert.equal(afterFirst.menuHidden, true, "first tap on Send closes #duomu-menu");
+    assert.equal(afterFirst.sayCount, 0, "first tap on Send with #duomu-menu open must NOT send");
+  });
+});
+
+test("P1-1 (popup audit): touch tap outside #duomu-menu and #proj-more-pop never clicks through to '允许'", async () => {
+  await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
+    await instrumentActions(page);
     const allow = await findAllowButtonPoint(page);
     await page.locator('[data-menu="duomu-menu"]').tap();
     await page.locator("#duomu-menu:not([hidden])").waitFor();
 
     await realTouchTap(page, allow.x, allow.y);
-    const afterFirst = await page.evaluate(() => ({
-      menuHidden: document.getElementById("duomu-menu").hidden,
-      calls: window.__decideCalls.slice(),
-    }));
-    assert.equal(afterFirst.menuHidden, true, "first outside tap closes #duomu-menu");
-    assert.equal(afterFirst.calls.length, 0, "dismissing #duomu-menu must NOT submit '允许'");
+    assert.equal(await page.evaluate(() => document.getElementById("duomu-menu").hidden), true);
+    assert.equal(await page.evaluate(() => window.__decideCalls.length), 0);
+
+    // #proj-more-pop on foldable
+    const projMore = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first();
+    await projMore.waitFor({ state: "visible" });
+    await projMore.tap();
+    await page.locator("#proj-more-pop:not([hidden])").waitFor();
+    assert.equal(await page.evaluate(() => document.getElementById("proj-more-back").hidden), true,
+      "foldable #proj-more-pop must not mount blocking #proj-more-back");
 
     const allow2 = await findAllowButtonPoint(page);
     await realTouchTap(page, allow2.x, allow2.y);
+    assert.equal(await page.evaluate(() => document.getElementById("proj-more-pop").hidden), true);
+    assert.equal(await page.evaluate(() => window.__decideCalls.length), 0);
+
+    // Second tap submits
+    const allow3 = await findAllowButtonPoint(page);
+    await realTouchTap(page, allow3.x, allow3.y);
     await page.waitForFunction(() => window.__decideCalls.length === 1);
   });
+});
 
-  // 2) #proj-more-pop open on unfolded foldable -> real touch tap on "允许" only closes #proj-more-pop; second tap submits.
-  await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
-    await instrumentDecide(page);
+test("P1-3 (R2): desktop mouse, right-click switch, wheel scroll, keyboard Enter, foldable scroll, and bookmark swipe preserve main behavior", async () => {
+  // 1) Desktop 1440x900 mouse + keyboard parity with main
+  await withDemo({ hash: "#/collie", width: 1440, height: 900, mobile: false, lang: "zh" }, async (page) => {
+    await instrumentActions(page);
+    const rows = page.locator("#side-groups .item[data-row]");
+    await rows.nth(1).waitFor({ state: "visible" });
+
+    // Right-click row 0 (near right edge so #ctx-pop opens to the right and doesn't cover row 1's left side)
+    // -> right-click row 1 switches #ctx-pop to row 1 (does NOT just close it!).
+    await rows.nth(0).click({ button: "right", position: { x: 180, y: 16 } });
+    await page.locator("#ctx-pop:not([hidden])").waitFor();
+    const head0 = await page.locator("#ctx-pop .ph").textContent();
+    await rows.nth(1).click({ button: "right", position: { x: 24, y: 16 } });
+    await page.waitForTimeout(80);
+    const afterRightSwitch = await page.evaluate(() => ({
+      hidden: document.getElementById("ctx-pop").hidden,
+      head: document.querySelector("#ctx-pop .ph")?.textContent || "",
+    }));
+    assert.equal(afterRightSwitch.hidden, false, "desktop right-click on another row must open that row's #ctx-pop");
+    assert.notEqual(afterRightSwitch.head, head0, "desktop right-click switch must show the second row's header");
+
+    // Wheel scroll conversation while #ctx-pop is open must actually scroll!
+    const wheelRes = await page.evaluate(() => {
+      const sc = document.querySelector("#v-duomu .viewer");
+      sc.scrollTop = sc.scrollHeight;
+      return { before: sc.scrollTop, cx: Math.round(sc.getBoundingClientRect().left + 200), cy: Math.round(sc.getBoundingClientRect().top + 200) };
+    });
+    await page.mouse.move(wheelRes.cx, wheelRes.cy);
+    await page.mouse.wheel(0, -240);
+    await page.waitForTimeout(120);
+    const scrollAfterWheel = await page.evaluate(() => document.querySelector("#v-duomu .viewer").scrollTop);
+    assert.ok(scrollAfterWheel < wheelRes.before, `desktop wheel scroll with #ctx-pop open must scroll (${scrollAfterWheel} < ${wheelRes.before})`);
+
+    // Left-click "允许" while #ctx-pop is open closes #ctx-pop AND submits on FIRST click (same as main)!
     const allow = await findAllowButtonPoint(page);
+    await page.mouse.click(allow.x, allow.y);
+    await page.waitForFunction(() => window.__decideCalls.length === 1);
+    assert.equal(await page.evaluate(() => document.getElementById("ctx-pop").hidden), true);
+
+    // Desktop keyboard: #duomu-menu open, Tab/focus link outside and press Enter -> navigates immediately!
+    await page.locator('[data-menu="duomu-menu"]').click();
+    await page.locator("#duomu-menu:not([hidden])").waitFor();
+    const autoLink = page.locator('.side-nav a[href="#/auto"]').first();
+    await autoLink.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => location.hash.startsWith("#/auto"));
+  });
+
+  // 2) Touch 390x844 bookmark popover closes when swiping to scroll conversation
+  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
+    const msg = page.locator('#super-thread .msg[data-id="e109"], #super-thread [data-id="e109"] .msg').first();
+    await msg.waitFor({ state: "visible" });
+    await msg.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    if (!(await msg.evaluate((node) => node.classList.contains("show-time")))) {
+      await msg.tap({ position: { x: 12, y: 12 } });
+    }
+    const bmBtn = page.locator('#super-thread .bm-btn[data-bm-entry="e109"]').first();
+    await bmBtn.waitFor({ state: "visible" });
+    await bmBtn.tap();
+    await page.locator(".menu.bm-pop").waitFor({ state: "visible" });
+
+    const viewerBox = await page.locator("#v-duomu .viewer").boundingBox();
+    await realTouchSwipe(page, viewerBox.x + 120, viewerBox.y + 300, viewerBox.y + 180);
+    const bmCount = await page.evaluate(() => document.querySelectorAll(".menu.bm-pop").length);
+    assert.equal(bmCount, 0, "touch swipe to scroll must close .bm-pop");
+  });
+
+  // 3) Foldable 884x1104: #proj-more-pop open does NOT block conversation touch scrolling
+  await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
     const projMore = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first();
     await projMore.waitFor({ state: "visible" });
     await projMore.tap();
     await page.locator("#proj-more-pop:not([hidden])").waitFor();
 
-    await realTouchTap(page, allow.x, allow.y);
-    const afterFirst = await page.evaluate(() => ({
-      popHidden: document.getElementById("proj-more-pop").hidden,
-      calls: window.__decideCalls.slice(),
-    }));
-    assert.equal(afterFirst.popHidden, true, "first outside tap closes #proj-more-pop");
-    assert.equal(afterFirst.calls.length, 0, "dismissing #proj-more-pop must NOT submit '允许'");
-
-    const allow2 = await findAllowButtonPoint(page);
-    await realTouchTap(page, allow2.x, allow2.y);
-    await page.waitForFunction(() => window.__decideCalls.length === 1);
-  });
-
-  // 3) Desktop right-click #ctx-pop -> left-click on "允许" only closes #ctx-pop; second click submits.
-  await withDemo({ hash: "#/collie", width: 1440, height: 900, mobile: false, lang: "zh" }, async (page) => {
-    await instrumentDecide(page);
-    const allow = await findAllowButtonPoint(page);
-    await page.locator("#side-groups .item[data-row]").first().click({ button: "right" });
-    await page.locator("#ctx-pop:not([hidden])").waitFor();
-
-    await page.mouse.click(allow.x, allow.y);
-    await page.waitForTimeout(150);
-    const afterFirst = await page.evaluate(() => ({
-      popHidden: document.getElementById("ctx-pop").hidden,
-      calls: window.__decideCalls.slice(),
-    }));
-    assert.equal(afterFirst.popHidden, true, "first outside click closes desktop right-click #ctx-pop");
-    assert.equal(afterFirst.calls.length, 0, "dismissing desktop right-click #ctx-pop must NOT submit '允许'");
-
-    await page.mouse.click(allow.x, allow.y);
-    await page.waitForFunction(() => window.__decideCalls.length === 1);
+    const before = await page.evaluate(() => {
+      const sc = document.querySelector("#v-duomu .viewer");
+      sc.scrollTop = sc.scrollHeight;
+      const r = sc.getBoundingClientRect();
+      return { top: sc.scrollTop, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    if (engine === "chromium") {
+      await realTouchSwipe(page, before.x, before.y, before.y + 200);
+      const afterTop = await page.evaluate(() => document.querySelector("#v-duomu .viewer").scrollTop);
+      assert.ok(afterTop < before.top, `foldable swipe with #proj-more-pop open must scroll (${afterTop} < ${before.top})`);
+    }
   });
 });
 
@@ -323,7 +527,6 @@ test("P1-2 (#34): mobile empty workbench '添加模块' button stays 34px (not 4
     { name: "landscape-844x390", width: 844, height: 390 },
   ]) {
     await withDemo({ hash: "#/collie", ...vp, mobile: true, lang: "zh" }, async (page) => {
-      // Force empty workbench state via GET /api/wb before navigating to overview.
       await page.evaluate(() => {
         const origFetch = window.fetch;
         window.fetch = async function (input, init) {
@@ -387,8 +590,6 @@ test("P2-3 (#32): pause/resume delivery button swaps pause <-> play icon and upd
     assert.equal(activeState.hasRect, true, "unpaused state uses pause (rect) icon");
     assert.equal(activeState.svgCount, 1);
 
-    // Emit super SSE with paused: true (demo.js keeps paused hardcoded false in its fixture)
-    // and verify label becomes 恢复投递 with play (path) icon.
     await page.evaluate(() => {
       const next = { ...(window.__duomuLastSuper || {}), paused: true };
       for (const es of window.__duomuTestES || []) es.emit("super", next);
@@ -400,7 +601,6 @@ test("P2-3 (#32): pause/resume delivery button swaps pause <-> play icon and upd
     assert.equal(pausedZh.hasRect, false, "paused state must not keep pause (rect) icon");
     assert.equal(pausedZh.svgCount, 1);
 
-    // Switch to English while paused -> label updates to Resume delivery and keeps play icon.
     await page.evaluate(() => globalThis.DuomuI18n.setLang("en"));
     await page.waitForFunction(() => document.querySelector('#duomu-menu [data-act="pause"]')?.textContent?.trim() === "Resume delivery");
     const pausedEn = await readPauseBtn();
@@ -408,7 +608,6 @@ test("P2-3 (#32): pause/resume delivery button swaps pause <-> play icon and upd
     assert.equal(pausedEn.hasPath, true, "EN paused state preserves play icon");
     assert.equal(pausedEn.svgCount, 1);
 
-    // Unpause -> label becomes Pause delivery and icon switches back to pause (rect).
     await page.evaluate(() => {
       const next = { ...(window.__duomuLastSuper || {}), paused: false };
       for (const es of window.__duomuTestES || []) es.emit("super", next);
