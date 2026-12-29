@@ -2372,7 +2372,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     try { body = init.body ? JSON.parse(init.body) : {}; } catch {}
     await wait(60);
     let m;
-    if (p === "/api/session") return json({ ok: true });
+    if (p === "/api/session") return json({ ok: true, account: "demo" });
     if (p === "/api/state") return json(state());
     if (p === "/api/session-lifecycle" || p === "/api/session-lifecycle/counts") {
       const sessions = [...demoArchives.values()].filter((row) => !q.get("kind") || row.kind === q.get("kind"));

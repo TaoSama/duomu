@@ -380,6 +380,7 @@ test("switching shared composer drafts resets colon popover, placeholder guide b
   const i18nListeners = [];
   const modules = [];
   const shared = {
+    openDrafts: async () => 1,
     $: (sel, root) => (root ? root.querySelector(sel) : doc.querySelector(sel)),
     esc,
     ico: () => "<svg/>",

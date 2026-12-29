@@ -183,7 +183,7 @@ test("draft typing coalesces IDB writes and updates unrelated tabs without a rea
       assert.equal(remote.filter(([op, store]) => op === "get" && store === "draftFiles").length, 0);
       const [, key] = remote.find(([op]) => op === "notice");
       const persisted = await page.evaluate(async (id) => {
-        const draft = await window.duomuShareStorage.getDraft(id);
+        const draft = await window.duomuShareStorage.getDraft(id, await window.duomuShareStorage.epoch());
         return { text: draft.text, paste: draft.pastes[0].text };
       }, key);
       assert.deepEqual(persisted, { text: "quick draft", paste });
@@ -210,7 +210,7 @@ test("existing IndexedDB drafts keep files and pastes across text-only writes an
         open.onupgradeneeded = () => {
           const db = open.result;
           db.createObjectStore("shares").createIndex("expires", "expires");
-          db.createObjectStore("composeSession");
+          db.createObjectStore("composeSession").put("demo", "owner");
           db.createObjectStore("draftIndex").put({ key: id, at: Date.now(), text: true, bytes: 32 }, id);
           db.createObjectStore("draftFiles").put({
             key: id, at: Date.now(), text: "old", reply: null, quotes: [],
@@ -224,7 +224,7 @@ test("existing IndexedDB drafts keep files and pastes across text-only writes an
       await page.goto("http://collie-test.local/#/collie");
       const result = await page.evaluate(async (id) => {
         const storage = window.duomuShareStorage;
-        const session = await storage.epoch(), before = await storage.getDraft(id);
+        const session = await storage.epoch(), before = await storage.getDraft(id, session);
         await storage.writeDraft(id, session, before, { ...before, text: "updated" }, false);
         const writes = [];
         const put = IDBObjectStore.prototype.put;
@@ -232,14 +232,14 @@ test("existing IndexedDB drafts keep files and pastes across text-only writes an
           if (this.name.startsWith("draft")) writes.push({ store: this.name, heavy: !!(value.files?.length || value.pastes?.length) });
           return put.call(this, value, ...args);
         };
-        const migrated = await storage.getDraft(id);
+        const migrated = await storage.getDraft(id, session);
         await storage.writeDraft(id, session, migrated, { ...migrated, text: "updated again" }, false);
-        const stored = await storage.getDraft(id);
+        const stored = await storage.getDraft(id, session);
         const file = await stored.files[0].file.text();
         await storage.clear();
         const staleWrite = await storage.writeDraft(id, session, before, { ...before, text: "stale" }, false);
         return { writes, text: stored.text, paste: stored.pastes[0].text, file,
-          cleared: !staleWrite && !await storage.getDraft(id) && !(await storage.draftIndex()).length };
+          cleared: !staleWrite && !await storage.getDraft(id, session) && !(await storage.draftIndex(session)).length };
       }, key);
       assert.deepEqual(result, {
         writes: [{ store: "draftFiles", heavy: false }, { store: "draftIndex", heavy: false }],

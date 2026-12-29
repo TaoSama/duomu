@@ -39,8 +39,12 @@ func TestWebBundlesAddressContentAndPreserveTagBoundaries(t *testing.T) {
 	s := &Server{web: fsys}
 	h := s.static()
 	page := get(h, "/").Body.String()
-	if !strings.Contains(page, explicit+"\n"+second) || strings.Contains(page, first) {
+	prioritized := strings.Replace(second, "<script", `<script fetchpriority="high"`, 1)
+	if !strings.Contains(page, explicit+"\n"+prioritized) || strings.Contains(page, "first.js") {
 		t.Fatalf("unexpected tag boundaries: %s", page)
+	}
+	if strings.Contains(page, `<script src="`) {
+		t.Fatalf("a script waits for the stylesheets: %s", page)
 	}
 	if got := get(h, "/?__shell="+s.webBuild()).Body.String(); got != page {
 		t.Fatal("worker entry point differs from the navigation page")
