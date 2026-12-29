@@ -256,6 +256,7 @@ duomuApp.register(function* (shared) {
   // past the cap, needs none of that; only text that overflows or went away.
   function grow(el) {
     el._drawLinkPreview?.();
+    if (!el.value && !el._len) { el._len = 0; return; } // still empty: nothing to fit
     const max = (window.visualViewport?.height || innerHeight) * (shared.shortMQ.matches ? 0.25 : 0.4), len = el.value.length, longer = len >= (el._len ?? 0);
     el._len = len;
     if (longer && (el.scrollHeight <= el.clientHeight || el.offsetHeight >= Math.floor(max))) return;
@@ -308,6 +309,7 @@ duomuApp.register(function* (shared) {
     attachOpen = { btn, pickers };
     (0, shared.$)('[data-attach="prompts"]', attachPop).hidden = !pickers.prompts;
     attachPop.hidden = false;
+    shared.trackOverlay(attachPop, null, () => closeAttach(true));
     btn.setAttribute("aria-expanded", "true");
     positionAttach();
     (0, shared.$)(".po:not([disabled]):not([hidden])", attachPop)?.focus({ preventScroll: true });
@@ -317,6 +319,7 @@ duomuApp.register(function* (shared) {
     const { btn } = attachOpen;
     attachOpen = null;
     attachPop.hidden = true;
+    shared.untrackOverlay(attachPop);
     btn.setAttribute("aria-expanded", "false");
     if (refocus) btn.focus({ preventScroll: true });
   }

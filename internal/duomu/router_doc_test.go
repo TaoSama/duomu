@@ -1174,8 +1174,8 @@ func TestRemoteSyncOversizedGeminiGroupRejected(t *testing.T) {
 		fullState(t, sp)
 		sp.st.Settings.RouterKind = "agy"
 		sp.s.herdr.remote["mac"].Agents = []string{"agy"}
+		restoreAgentBin(t, "agy")
 		binCache.Store("agy", "/usr/bin/true")
-		t.Cleanup(func() { binCache.Delete("agy") })
 
 		big := bytes.Repeat([]byte("x"), maxRouterFile+1)
 		writeTestFile(t, nodeDir, "GEMINI.md", big)

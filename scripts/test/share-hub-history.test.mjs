@@ -17,7 +17,7 @@ test("opening remote hub history routes both hub-local and node transcripts via 
     sup: { workers: [{ ended: true, session: "b", machine: "box!other" }] },
     hubs: [hub], remote: new Map([[hub.key, { online: true }]]), URLSearchParams, AbortController,
     $: (id) => { if (!els.has(id)) els.set(id, {}); return els.get(id); },
-    resetEarlier: (el) => (el._earlier = {}), resetTailView() {}, renderHistHead() {}, primeThread() {}, keepThread() {},
+    resetEarlier: (el) => (el._earlier = {}), resetTailView() {}, renderHistHead() {}, primeThread() {}, keepThread() {}, sameMessages: (_, msgs) => msgs,
     threadMsgs: (el) => el._msgs, drawThread: (msgs, el) => { el.visible = msgs[0].text; },
     api: async (path, opts) => {
       if (path === "/api/history") {

@@ -30,6 +30,15 @@ body.reading-file .main { display: flex !important; }
 .rv-home-btn { text-decoration: none; gap: 4px; padding: 0 11px 0 8px; color: var(--t-secondary); }
 .rv-home-btn svg { width: 15px; height: 15px; stroke-width: calc(1.8 * var(--stroke)); }
 .rv-home-btn:hover { color: var(--fg); }
+/* Split view: the way back leads the row, so the file name gets the room. */
+@media (min-width: 600px) and (max-width: 1000px) and ((height > 500px) or (not (pointer: coarse))) {
+  .rv-head-inner { gap: 6px; }
+  .rv-actions { display: contents; }
+  .btn.small.rv-home-btn { order: -1; min-width: 32px; padding-inline: 0; justify-content: center; border-color: transparent; background: transparent; }
+  .btn.small.rv-home-btn:hover { background: var(--bg-3); border-color: transparent; }
+  .rv-home-btn span { display: none; }
+  .rv-head-inner > .sidebar-toggle { order: -2; }
+}
 .rv-scroller {
   flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain;
   scrollbar-gutter: stable; outline: none;
@@ -61,7 +70,7 @@ body.reading-file .main { display: flex !important; }
 .rv-md .md-table th:first-child, .rv-md .md-table td:first-child { padding-left: 14px; }
 .rv-md .md-table th:last-child, .rv-md .md-table td:last-child { padding-right: 14px; }
 .rv-img { text-align: center; padding: 8px 0; }
-.rv-img img { max-width: 100%; min-height: 200px; height: auto; border-radius: calc(10px * var(--round)); border: var(--bw) solid var(--line); background: var(--image-bg); cursor: zoom-in; }
+.rv-img img { max-width: 100%; height: auto; border-radius: calc(10px * var(--round)); border: var(--bw) solid var(--line); background: var(--image-bg); cursor: zoom-in; }
 @media (max-width: 560px) {
   .rv-head-inner { padding: 10px 12px; gap: 8px; }
   .rv-name-row .fv-lang { display: none; }
@@ -97,7 +106,7 @@ body.reading-file .main { display: flex !important; }
   display: block; max-width: min(440px, 100%); max-height: 260px; object-fit: contain;
 }
 :is(.thumb.md-thumb, .md-img-btn) img:not([width]) { width: auto; }
-:is(.thumb.md-thumb, .md-img-btn) img:not([width]):not([height]) { min-width: min(240px, 70vw); aspect-ratio: 16 / 10; background: var(--image-bg); }
+:is(.thumb.md-thumb, .md-img-btn) img:not([width]):not([height]) { aspect-ratio: auto 16 / 10; background: var(--image-bg); }
 :is(.thumb.md-thumb, .md-img-btn) img:is([width], :not([height])) { height: auto; }
 :is(.thumb.md-thumb, .md-img-btn) img:is([width], [height]) { max-height: 80vh; min-width: 0; min-height: 0; }
 /* Still on its way: a quiet grey card, not the browser's broken-image box. */

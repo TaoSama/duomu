@@ -28,6 +28,7 @@ function strip({ pending = [], pinned = [], agents = [], open = false } = {}) {
     esc: (s) => String(s).replaceAll("<", "&lt;"),
     sepTime: (at) => at, pinDisplaySummary: (p) => p.summary,
     ICON_PIN: "", ICON_X: "", updateSuperJump() {},
+    trackOverlay() {}, untrackOverlay() {},
     jumpToEntry: (id) => jumps.push(id), location: { hash: "#/collie" },
     followHash: (hash) => { ctx.location.hash = hash; },
   });

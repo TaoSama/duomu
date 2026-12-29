@@ -134,6 +134,7 @@ globalThis.DuomuI18n?.add({
     "mob.moreGroupDev": ["设备与偏好", "Devices & Preferences"],
     "mob.moreGroupSys": ["系统", "System"],
     "mob.moreTimers": ["定时", "Timers"],
+    "mob.moreTimersActiveAria": ["定时，{n} 个已开启", "Timers, {n} enabled"],
     "mob.moreIntegrations": ["接入与扩展", "Integrations & Extensions"],
     "mob.moreKB": ["知识库", "Knowledge Base"],
     "mob.moreWorkbench": ["工作台模块", "Workbench Modules"],

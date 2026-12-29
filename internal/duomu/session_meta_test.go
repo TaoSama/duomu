@@ -229,8 +229,8 @@ done
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	restoreAgentBin(t, "codex")
 	binCache.Delete("codex")
-	t.Cleanup(func() { binCache.Delete("codex") })
 
 	s := &Server{home: home}
 	for _, pinned := range []bool{true, false} {

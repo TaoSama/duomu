@@ -200,9 +200,14 @@ duomuApp.register(function* (shared) {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
       (0, shared.revealMem)();
     } else if (have || tab === "hooks") drawAuto(have, restore);
-    else {
+    else if (tab === "inbox") {
+      const inboxRow = '<li class="inbox-item"><div class="row inbox-row skel-row" aria-hidden="true"><span class="inbox-ava"></span><div class="inbox-main"><div class="inbox-l1"><span class="skel-line"></span></div><div class="inbox-l2"><span class="skel-line short"></span></div></div></div></li>';
+      const chrome = embedded ? "" : `<nav class="inbox-chs" aria-hidden="true"><span class="inbox-ch inbox-skel-ch"></span><span class="inbox-ch inbox-skel-ch"></span></nav>`;
+      const topBar = embedded ? "" : `<div class="inbox-search-actions" aria-hidden="true"><div class="search inbox-search inbox-skel-search"></div></div><div class="inbox-filter-rail" aria-hidden="true"><div class="inbox-chips"><span class="inbox-chip inbox-skel-chip"></span><span class="inbox-chip inbox-skel-chip"></span><span class="inbox-chip inbox-skel-chip"></span></div></div>`;
+      body.innerHTML = `<div class="inbox-split" aria-busy="true">${chrome}<div class="inbox-col">${topBar}<div class="card inbox-list"><ul class="rows">${inboxRow.repeat(8)}</ul></div></div><div class="inbox-detail"><div class="card conv-empty-card" aria-hidden="true"></div></div></div>`;
+    } else {
       const skelRow = '<div class="row skel-row" aria-hidden="true"><span class="skel-box sm"></span><div class="skel-lines"><span class="skel-line"></span><span class="skel-line short"></span></div><span class="right"><span class="skel-pill"></span></span></div>';
-      const rows = tab === "inbox" ? 8 : tab === "timers" ? 5 : 4;
+      const rows = tab === "timers" ? 5 : 4;
       body.innerHTML = `<div class="card" aria-busy="true"><div class="card-h"><span>${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}</span><span class="spinner small" role="status" aria-label="${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}"></span></div><div class="rows">${skelRow.repeat(rows)}</div></div>`;
     }
     const loaded = loadAuto(have ? null : restore);
@@ -299,7 +304,8 @@ duomuApp.register(function* (shared) {
         }
         body._sig = body._dsig = body._whSig = body._memSig = "";
         window.duomuInboxDocs?.release(body.querySelector(".doc-card"));
-        body.innerHTML = `<div class="card load-err"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>`;
+        const errCard = `<div class="card load-err"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>`;
+        body.innerHTML = tab === "inbox" ? `<div class="inbox-split"><div class="inbox-col">${errCard}</div><div class="inbox-detail"><div class="card conv-empty-card" aria-hidden="true"></div></div></div>` : errCard;
       }
     }
   }

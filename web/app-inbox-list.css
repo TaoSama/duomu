@@ -88,6 +88,24 @@
 .inbox-item { position: relative; overflow: hidden; }
 .inbox-item + .inbox-item { border-top: var(--bw) solid var(--line); }
 .inbox-row { position: relative; z-index: 1; cursor: pointer; background: var(--bg); }
+.auto-body .inbox-row { contain-intrinsic-size: auto 44px; }
+.inbox-skel-ch { pointer-events: none; min-width: 72px; background: var(--bg-2); }
+.inbox-skel-search { pointer-events: none; min-height: var(--input-h); background: var(--bg-2); }
+.inbox-skel-chip { pointer-events: none; min-width: 64px; border-color: var(--line); background: var(--bg-2); }
+.inbox-row.skel-row { min-height: 62px; }
+.inbox-row.skel-row .inbox-ava { animation: thumb-wait 1.4s ease-in-out infinite; }
+.inbox-row.skel-row .inbox-l1 { min-height: 20px; }
+.inbox-row.skel-row .inbox-l2 { min-height: 17px; }
+.inbox-split .card.load-err { flex: 1; display: grid; place-items: center; min-height: 440px; }
+@media not all and (pointer: coarse) {
+  .inbox-row.skel-row { min-height: 65px; }
+}
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  .inbox-skel-search { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .inbox-row.skel-row .inbox-ava { animation: none; }
+}
 .inbox-item:has(:focus-visible) .inbox-row:not(.sel) { background: var(--bg-2); }
 .inbox-open { border: 0; padding: 0; background: transparent; line-height: inherit; text-align: left; cursor: pointer; }
 .inbox-pin { display: inline-flex; flex: none; color: var(--pin); }
@@ -140,7 +158,6 @@
   border: var(--bw) solid var(--line); border-radius: 999px; background: var(--bg-2);
 }
 .conv-ai-lab { font-size: var(--fs-tiny); font-weight: var(--fw-strong); color: var(--t-secondary); letter-spacing: .02em; }
-.conv-ai-pill .switch { transform: scale(.86); transform-origin: center; }
 .conv-cfg-btn { width: 32px; height: 32px; border-radius: calc(8px * var(--round)); }
 .conv-cfg-btn > svg { width: 16px; height: 16px; }
 .conv-cfg-btn.on { background: var(--bg-3); color: var(--fg); }

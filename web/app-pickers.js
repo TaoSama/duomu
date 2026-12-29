@@ -34,12 +34,13 @@ duomuApp.register(function* (shared) {
     if (!b) return;
     const o = sel.selectedOptions[0];
     const label = o ? (o.dataset.short || o.textContent) : "";
-    if (sel._pickDisplayHTML !== undefined && sel._pickDisplayHTML !== null) {
-      b.querySelector(".pv").innerHTML = sel._pickDisplayHTML;
-    } else {
+    let shown = sel._pickDisplayHTML;
+    if (shown === undefined || shown === null) {
       const meta = o?.dataset?.meta ? `<span class="pm">${(0, shared.esc)(o.dataset.meta)}</span>` : "";
-      b.querySelector(".pv").innerHTML = o ? (optIcon(o) || selIcon(sel)) + `<span class="pt">${(0, shared.esc)(label)}</span>${meta}` : "";
+      shown = o ? (optIcon(o) || selIcon(sel)) + `<span class="pt">${(0, shared.esc)(label)}</span>${meta}` : "";
     }
+    const value = b.querySelector(".pv");
+    if (value._html !== shown) value.innerHTML = value._html = shown;
     b.classList.toggle("queued", !!sel._pickQueued);
     b.disabled = sel.disabled;
     b.hidden = sel.hidden;

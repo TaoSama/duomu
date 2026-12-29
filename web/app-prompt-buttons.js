@@ -267,6 +267,7 @@ duomuApp.register(function* (shared) {
     ctxMenu.hidden = true;
     ctxTargetId = "";
   }
+  ctxMenu._touchClose = closeCtxMenu;
 
   function openCtxMenu(id, x, y, focusFirst = false) {
     const it = model.item(id);
@@ -619,9 +620,14 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // Every chat snapshot repeats the switch. Rows are drawn with their buttons
+  // already in them, so mounted ones only need redoing when it really flipped.
+  let mountedOn = null;
   function setEnabled(value) {
     enabledOverride = value;
-    sync(true);
+    const on = enabled(), flipped = on !== mountedOn;
+    mountedOn = on;
+    sync(flipped);
   }
 
   function externalEvent(event, detail) {
@@ -643,10 +649,33 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  const observedCboxes = new WeakSet();
+  // Composer widths as last laid out: reading them on every sync would force
+  // a layout in the middle of a redraw.
+  let pageWidth = 0; // innerWidth can force a layout too
+  const windowWidth = () => pageWidth ||= window.innerWidth;
+  window.addEventListener?.("resize", () => { pageWidth = 0; });
+  const cboxWidths = new WeakMap();
   const cboxResizeObserver = typeof ResizeObserver === "function"
-    ? new ResizeObserver(() => sync(false))
+    ? new ResizeObserver((entries) => {
+      let resized = false;
+      for (const { target } of entries) {
+        const width = target.getBoundingClientRect().width;
+        if (!width || cboxWidths.get(target) === width) continue; // 0: its view is hidden
+        cboxWidths.set(target, width);
+        resized = true;
+      }
+      if (resized) sync(false);
+    })
     : null;
+  function cboxWidthOf(cbox) {
+    if (cboxWidths.has(cbox)) return cboxWidths.get(cbox);
+    const width = cbox.getBoundingClientRect().width;
+    if (cboxResizeObserver) {
+      cboxWidths.set(cbox, width);
+      cboxResizeObserver.observe(cbox);
+    }
+    return width;
+  }
 
   function estimateDockBtnWidth(id, narrow) {
     const it = model.item(id);
@@ -659,12 +688,8 @@ duomuApp.register(function* (shared) {
     if (!form) return;
     const cbox = form.querySelector(".cbox");
     if (!cbox) return;
-    if (cboxResizeObserver && !observedCboxes.has(cbox)) {
-      observedCboxes.add(cbox);
-      cboxResizeObserver.observe(cbox);
-    }
-    const cboxWidth = Math.round(cbox.getBoundingClientRect().width || cbox.clientWidth || Math.max(320, window.innerWidth - 32));
-    const narrow = window.innerWidth <= 760 || cboxWidth < 500;
+    const cboxWidth = Math.round(cboxWidthOf(cbox) || Math.max(320, windowWidth() - 32));
+    const narrow = windowWidth() <= 760 || cboxWidth < 500;
     const widthBucket = narrow ? "narrow" : String(Math.floor(cboxWidth / 40));
     const sig = widthBucket + "|" + ["top", "tools", "left", "right"].map((d) =>
       `${d}:${(actionsByDock[d] || []).map((id) => {

@@ -193,7 +193,7 @@
 .lk-figure[data-align="right"] { text-align: right; }
 .lk-figure-box { display: inline-block; width: 100%; vertical-align: top; }
 .lk-figure img { display: block; width: 100%; height: auto; border-radius: 4px; background: var(--lark-bg-2); }
-.lk-figure img:not([style*="aspect-ratio"]):not([height]) { aspect-ratio: 16 / 10; object-fit: contain; }
+.lk-figure img:not([style*="aspect-ratio"]):not([height]) { aspect-ratio: auto 16 / 10; object-fit: contain; }
 /* The hub crops a whiteboard to what is drawn; it fills the board's own box
    at the size Feishu gives it. */
 .lk-figure-whiteboard img { border: 1px solid var(--lark-line); object-fit: contain; background: var(--lark-board); }
