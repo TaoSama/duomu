@@ -432,8 +432,8 @@
 }
 
 /* empty state for Duomu */
-#super-thread:has(> .hello:only-child) { justify-content: safe center; }
 .hello { flex: none; margin-inline: auto; max-width: 520px; text-align: center; padding: 24px 8px; }
+#super-thread > .hello:only-child { margin-block: auto; }
 .hello img { width: 64px; height: 64px; border-radius: calc(16px * var(--round)); border: var(--bw) solid var(--line); }
 .hello h3 { margin: 16px 0 6px; font-size: calc(var(--fs-lead) + 2px); letter-spacing: var(--ls-title); }
 .hello p { margin: 0 0 18px; color: var(--t-desc); line-height: calc(var(--lh-ui) + 0.2); }

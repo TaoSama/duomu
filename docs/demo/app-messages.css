@@ -213,7 +213,7 @@
 :is(#v-duomu, #run-view) .mine .msg-acts { justify-content: flex-end; }
 :is(#v-duomu, #run-view) .mine .msg-acts .t { margin: 0 6px 0 0; }
 :is(#v-duomu, #run-view) .mine:is(:hover, :focus-within) .msg-acts,
-:is(#v-duomu, #run-view) .mine:has(> .msg.show-time) .msg-acts { opacity: 1; pointer-events: auto; }
+:is(#v-duomu, #run-view) .mine > .msg.show-time ~ .msg-acts, :is(#v-duomu, #run-view) .mine > .msg.show-time ~ .mine-footer .msg-acts { opacity: 1; pointer-events: auto; }
 .msg-acts button {
   display: grid; flex: none; place-items: center; width: var(--input-h); height: var(--input-h);
   padding: 0; border: 0; border-radius: var(--btn-radius); background: none; color: inherit; cursor: pointer;
@@ -264,7 +264,7 @@
 .thread .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
 @media (hover: none) {
   .msg-acts { display: none; }
-  :is(#v-duomu, #run-view) .msg.show-time .msg-acts, :is(#v-duomu, #run-view) .mine:has(> .msg.show-time) .msg-acts { display: flex; }
+  :is(#v-duomu, #run-view) .msg.show-time .msg-acts, :is(#v-duomu, #run-view) .mine > .msg.show-time ~ .msg-acts, :is(#v-duomu, #run-view) .mine > .msg.show-time ~ .mine-footer .msg-acts { display: flex; }
   .thread .msg.show-time .msg-acts { display: flex; }
 }
 .re-draft {
@@ -399,7 +399,7 @@
 @media (forced-colors: active) {
   .reply-defer[aria-pressed="true"] { border-color: Highlight; }
 }
-:is(#super-thread, #run-thread) .say:has(> .msg .reply-opt-write[aria-expanded="true"]) > .msg {
+:is(#super-thread, #run-thread) .say > .msg:has(.reply-opt-write[aria-expanded="true"]) {
   padding-left: 10px; margin-left: -10px;
   border-left: 2px solid var(--attn);
   transition: border-color .15s;

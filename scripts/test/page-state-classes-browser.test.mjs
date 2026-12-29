@@ -19,14 +19,21 @@ after(async () => { await browser?.close(); });
 
 // Runs in the page before any app code.
 function watchClasses() {
-  const states = {
-    "view-duomu": ["body", "#v-duomu:not([hidden])"],
-    "conv-detail-open": ["body", ":is(#v-auto, #v-wb).inbox-detail-open"],
-    "has-update": ["body", "body > #update-bar:not([hidden])"],
-    "icon-tips": ["body", ".icon-hover-tip"],
-    "has-lark-file": ["#app.has-file", "#app.has-file #fv-body .lk-actions"],
-  };
+  // [what the CSS keys on, the DOM it stands for]
+  const states = [
+    ["body.view-duomu", "#v-duomu:not([hidden])"],
+    ["body.conv-detail-open", ":is(#v-auto, #v-wb).inbox-detail-open"],
+    ["body.has-update", "body > #update-bar:not([hidden])"],
+    ["body.icon-tips", ".icon-hover-tip"],
+    ["#app.has-file.has-lark-file", "#app.has-file #fv-body .lk-actions"],
+    ["#super-thread.has-rail", "#collie-rail:not([hidden])"],
+    ["#super-thread.has-scrub", "#mobile-topic-scrub:not([hidden])"],
+    ["#thread.has-rail", "#pane-rail:not([hidden])"],
+    ["#x-thread.has-rail", "#ext-rail:not([hidden])"],
+    ["#super-working[data-after-topic]", "#super-thread:has(> :nth-last-child(1 of :not(.pt-hide))[data-pt-end]) + #super-working"],
+  ];
   window.__mismatches = new Set();
+  window.__seen = new Set();
   const painted = new MessageChannel();
   // The banners sit below the chat header, whose height the task dock measures
   // before the first paint; the CSS fallback is only a guess.
@@ -36,9 +43,13 @@ function watchClasses() {
     }
   };
   const check = () => {
-    for (const [name, [owner, source]] of Object.entries(states)) {
-      const shown = !!document.querySelector(`${owner}.${name}`);
-      if (shown !== !!document.querySelector(source)) window.__mismatches.add(`${name}=${shown} at ${location.hash}`);
+    for (const [marker, source] of states) {
+      const shown = !!document.querySelector(marker);
+      if (shown) window.__seen.add(marker);
+      if (shown !== !!document.querySelector(source)) window.__mismatches.add(`${marker} is ${shown} at ${location.hash}`);
+    }
+    if (document.querySelector(".event:not(.has-state) > .wstate, .event.has-state:not(:has(> .wstate))")) {
+      window.__mismatches.add(`.event.has-state differs at ${location.hash}`);
     }
     painted.port2.postMessage(0);
     requestAnimationFrame(check);
@@ -207,5 +218,44 @@ test("every page starts with the right states when it is loaded directly", async
     const off = ["view-duomu", "reading-file", "conv-detail-open", "has-update", "has-lark-file"].filter((name) => !on.includes(name));
     await expectStates(page, hash, { on: ["show-main", ...on], off, tabbar });
     await page.context().close();
+  }
+});
+
+test("chat rows, rails and topic spacing follow what is drawn", async (t) => {
+  const seen = (page) => page.evaluate(() => [...window.__seen]);
+  for (const viewport of [PHONE, DESKTOP]) {
+    const size = `${viewport.width}px`;
+    const page = await open(t, viewport, "#/collie");
+    await expectStates(page, `${size} chat`, { on: ["view-duomu"] });
+    // Filtering by topic hides rows, so another row becomes the last one.
+    const topics = await page.locator("#ptx-bar [data-ptx-filter]").evaluateAll((els) => [...new Set(els.map((el) => el.dataset.ptxFilter))].filter(Boolean));
+    assert.ok(topics.length >= 2, `${size}: the demo has topics to filter by`);
+    for (const topic of [...topics.slice(0, 2), topics[1]]) {
+      await page.evaluate((name) => document.querySelector(`#ptx-bar [data-ptx-filter="${CSS.escape(name)}"]`)?.click(), topic);
+      await expectStates(page, `${size} filter ${topic}`, { on: ["view-duomu"] });
+    }
+    // A dispatch row carries its worker's state, which arrives and changes later.
+    const row = page.locator('#super-thread .event[data-id="zz-spawn"]');
+    const redraw = (change) => page.evaluate(({ ref, text }) => {
+      const { sup, renderSuper } = window.__app;
+      let entry = sup.entries.find((e) => e.id === "zz-spawn");
+      if (!entry) sup.entries.push(entry = { id: "zz-spawn", role: "event", tone: "spawn", at: new Date().toISOString() });
+      Object.assign(entry, { text, ref: ref ? sup.workers[0].name : "" });
+      renderSuper({ force: true });
+    }, change);
+    for (const [change, state] of [[{ text: "sent" }, false], [{ text: "sent", ref: true }, true], [{ text: "sent again", ref: true }, true], [{ text: "sent" }, false]]) {
+      await redraw(change);
+      await expectStates(page, `${size} dispatch ${JSON.stringify(change)}`, { on: ["view-duomu"] });
+      assert.equal(await row.evaluate((el) => el.classList.contains("has-state")), state, `${size} dispatch ${JSON.stringify(change)}`);
+    }
+    const sessions = await page.evaluate(() => ["#/p/", "#/x/"].map((kind) => document.querySelector(`a[href^="${kind}"]`)?.getAttribute("href")));
+    for (const hash of [...sessions, "#/collie"]) {
+      await go(page, hash);
+      await expectStates(page, `${size} ${hash}`, hash === "#/collie" ? { on: ["view-duomu"] } : { off: ["view-duomu"] });
+    }
+    const markers = await seen(page);
+    for (const marker of [viewport === PHONE ? "#super-thread.has-scrub" : "#super-thread.has-rail", "#super-working[data-after-topic]"]) {
+      assert.ok(markers.includes(marker), `${size}: the walk reached ${marker}, saw ${markers}`);
+    }
   }
 });

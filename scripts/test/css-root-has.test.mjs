@@ -6,12 +6,13 @@ import { test } from "node:test";
 //
 // The browser keeps one invalidation set for every :has() rule in the page and
 // applies it to each ancestor that carries a :has(). On a page shell (html,
-// body, .main, #app, #v-duomu) that means any small change, such as one new
-// message, restyles the whole page. Page-wide states therefore live in a class
-// that the code changing the state sets, and :has() stays on a component.
+// body, .main, #app, a chat view, its thread, the sidebar) that means any small
+// change, such as one new message, restyles everything inside. Such states
+// therefore live in a class that the code changing the state sets, and :has()
+// stays on a component.
 
 const webDir = new URL("../../web/", import.meta.url);
-const SHELL = /(?:^|[^\w.#-])(?:html|body)(?![\w-])|:root(?![\w-])|\.main(?![\w-])|#(?:app|v-duomu)(?![\w-])/;
+const SHELL = /(?:^|[^\w.#-])(?:html|body)(?![\w-])|:root(?![\w-])|\.(?:main|viewer|side-scroll)(?![\w-])|#(?:app|v-duomu|v-ext|detail|super-thread|run-thread|thread|x-thread)(?![\w-])/;
 
 function normalizeSelector(s) {
   return s.replace(/\s+/g, " ").trim();
@@ -73,11 +74,12 @@ function carriesHas(compound) {
     (["is", "where", "not"].includes(name) && selectorList(args).some((s) => carriesHas(compounds(s).at(-1)))));
 }
 
-// Does every element this compound can match have a known class, id, attribute
-// or tag? One unnamed :is() branch is enough to make the target "anything".
+// Does every element this compound can match have a known class, id or
+// attribute? One unnamed :is() branch is enough to make the target "anything",
+// and a bare tag such as span is nearly as wide.
 function namesTarget(compound) {
   const { own, calls } = parseCompound(compound);
-  return /[.#[\w]/.test(own.replace(/::?[\w-]+/g, "")) || calls.filter(isMatchesAny)
+  return /[.#[]/.test(own) || calls.filter(isMatchesAny)
     .some(({ args }) => selectorList(args).every((s) => namesTarget(compounds(s).at(-1))));
 }
 
@@ -120,6 +122,9 @@ test("the shell guard sees every way to put :has() on a shell element", () => {
     "body.a .main:has(> .x) > .y",
     "#app.has-file:has(.x) ~ .y",
     "#v-duomu:has(.x) .y",
+    "#v-duomu > .viewer:has(~ .x) #super-thread",
+    "#thread:has(> .x)",
+    ".side-scroll:has(.x) > .y",
     ":is(body, .z):has(.x) .y",
     ".y:not(body:has(.x) *)",
   ]) assert.equal(hasOnShell(selector), true, selector);
@@ -128,6 +133,7 @@ test("the shell guard sees every way to put :has() on a shell element", () => {
     "#v-duomu > .d-head:has(~ .x)",
     "#app.has-file ~ .toasts:has(.for-file)",
     ".main-row:has(.x)",
+    "#super-thread .event:has(> .x)",
     ".card:has(.main)",
     ".tbody:has(.x)",
     "#app-menu:has(.x)",
@@ -144,18 +150,24 @@ test("the target guard tells named targets from ones that match anything", () =>
     ".a:has(.b) > :is(.ok, :last-child)",
     ".a:has(.b) > :lang(en)",
     ".a:has(.b) > ::before",
+    ".a:has(.b) > span:nth-child(3)",
+    ".a:has(.b) > :is(p, .c)",
   ]) assert.equal(hasReachesAnything(selector), true, selector);
   for (const selector of [
     ".a:has(.b)",
     ".a > :not(:has(.b))",
-    ".a:has(.b) > button",
     ".a:has(.b) > [hidden]",
     ".a:has(.b) > .c:not(.d)",
     ".a:has(.b) > .c:lang(en)",
-    ".a:has(.b) > :is(.ok, button:last-child)",
-    ".a:has(.b) > :where( button, input)",
-    ".a:has(.b) > :is(.ok, :last-child):is(p, li)",
+    ".a:has(.b) > button.c",
+    ".a:has(.b) > :is(.ok, button[hidden])",
+    ".a:has(.b) > :where( .c, #d)",
+    ".a:has(.b) > :is(.ok, :last-child):is(.c, .d)",
   ]) assert.equal(hasReachesAnything(selector), false, selector);
+});
+
+test("dispatch rows carry their state as a class", () => {
+  assert.deepEqual(offenders((selector) => /:has\([^)]*\.wstate/.test(selector)), [], "use .event.has-state");
 });
 
 test("quote-note focus hides the header through the sibling-scoped selector", () => {

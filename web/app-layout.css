@@ -90,7 +90,7 @@
 .attn .item { background: var(--attn-soft); }
 .tag { font: var(--fw-medium) var(--fs-micro)/1 var(--sans); letter-spacing: var(--ls-caps); text-transform: uppercase; color: var(--t-meta); border: var(--bw) solid var(--line-2); border-radius: calc(5px * var(--round)); padding: 3px 5px; }
 /* the view and kind filters, above the list as it scrolls */
-.side-tools { position: sticky; top: 0; z-index: 1; display: grid; gap: 8px; margin: 0 -8px; padding: 10px 8px 4px; background: var(--bg-2); }
+.side-tools { position: sticky; top: 0; z-index: 2; display: grid; gap: 8px; margin: 0 -8px; padding: 10px 8px 4px; background: var(--bg-2); }
 /* the view (all, by status, or one computer) and the kinds: two segmented
    strips side by side, alike in look and behavior, each a fixed share of the
    row that scrolls sideways on its own, so the kinds always show and an
