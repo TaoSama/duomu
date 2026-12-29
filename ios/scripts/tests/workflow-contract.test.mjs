@@ -10,7 +10,9 @@ const [verify, testflight] = workflow.split('\n  testflight:\n');
 
 test('verification stays comprehensive while hosted release is independent and fast', () => {
   assert.match(workflow, /Simulator UI and Dynamic Island smoke screenshots/);
-  assert.match(workflow, /group: ios-verify-\$\{\{ github\.ref \}\}/);
+  // Only a newer push to an ordinary branch replaces a run; main, release, tags and manual runs stand alone.
+  assert.match(verify, /^concurrency:\n(?:  #.*\n)*  group: ios-\$\{\{ github\.event_name == 'push' && github\.ref_type == 'branch' && github\.ref_name != github\.event\.repository\.default_branch && github\.ref_name != 'release' && github\.ref \|\| github\.run_id \}\}\n  cancel-in-progress: true$/m);
+  assert.equal(workflow.match(/cancel-in-progress: true/g).length, 1);
   assert.match(verify, /runs-on: xcode-27/);
   assert.match(testflight, /runs-on: xcode-27/);
   assert.match(testflight, /group: ios-testflight-release/);
