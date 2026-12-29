@@ -224,7 +224,7 @@
            before[before.length - end - 1] === after[after.length - end - 1]) end++;
     const removed = before.slice(start, before.length - end);
     const inserted = after.slice(start, after.length - end);
-    if (current.startsWith(before)) {
+    if (before && current.startsWith(before)) {
       const at = start === before.length && inserted.startsWith("\n\n") ? current.length : start;
       return current.slice(0, at) + inserted + current.slice(at + removed.length);
     }

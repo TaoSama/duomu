@@ -574,6 +574,7 @@ duomuApp.register(function* (shared) {
     if (ses.status === "rejected" && ses.reason?.message === "unauthorized") {
       abortAttempt();
       shared.sessionPrincipal = "";
+      if (typeof shared.suspendDraftsForAuth === "function") (0, shared.suspendDraftsForAuth)();
       globalThis.duomuXfer?.sweepDownloadCache?.({ all: true });
       if (typeof bootState !== "undefined") bootState = "login";
       if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("hidden");
@@ -598,7 +599,12 @@ duomuApp.register(function* (shared) {
     if (!stillCurrent()) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
     if (ses.status === "fulfilled") {
-      shared.sessionPrincipal = ses.value?.principal || "";
+      if (shared.draftsSignedOut) {
+        shared.draftSession = (0, shared.openDraftSession)();
+        shared.draftsSignedOut = false;
+      }
+      shared.sessionPrincipal = typeof ses.value?.principal === "string" ? ses.value.principal : "";
+      if (typeof shared.onDraftAuthReady === "function") (0, shared.onDraftAuthReady)(shared.sessionPrincipal);
       globalThis.duomuXfer?.sweepDownloadCache?.({ principal: shared.sessionPrincipal });
     }
     if (ses.status === "fulfilled" && typeof shared.refreshMobileQuickview === "function") shared.refreshMobileQuickview();
@@ -632,10 +638,6 @@ duomuApp.register(function* (shared) {
           if (shared.view === "collie") (0, shared.renderSuper)();
         }
       });
-    }
-    if (ses.status === "fulfilled" && shared.draftsSignedOut) {
-      shared.draftSession = (0, shared.openDraftSession)();
-      shared.draftsSignedOut = false;
     }
     const earlyChat = !fromSnap && initialHash === "#/collie" && location.hash === initialHash && su.status === "fulfilled";
     if (earlyChat || offlineSnap) showApp();

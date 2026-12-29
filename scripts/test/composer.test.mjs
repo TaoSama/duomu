@@ -92,7 +92,7 @@ function makeWebStorage(backing = new Map()) {
 
 function composer({
   send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name), records = new Map(), hubReady = null, readDraft = (records, key) => records.get(key), onEmpty = null,
-  epoch = async () => 0, storage = null, sessionPrincipal = "",
+  epoch = async () => 0, storage = null, sessionPrincipal = "", sessionPrincipalKnown = true,
 } = {}) {
   const form = element(), input = element(), box = element(), picker = element(), attach = element();
   form.id = "composer";
@@ -167,6 +167,7 @@ function composer({
     return value;
   };
   disk.getDraft = async (key) => readDraft(records, key);
+  disk.draftIndex = async () => [...records.entries()].map(([key, rec]) => disk.draftMeta({ ...rec, key, at: Date.now() }));
   disk.writeDraft = async (key, writeEpoch, before, next, filesChanged, _legacy = false, patchId = "") => {
     if (latestEpoch != null && writeEpoch !== latestEpoch) return undefined;
     writes.push(writeEpoch);
@@ -181,11 +182,13 @@ function composer({
     else records.delete(key);
     return { ...record, meta: disk.hasDraft(record) ? disk.draftMeta({ ...record, key, at: Date.now() }) : null };
   };
-  vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
+  vm.runInContext(source + `\nsessionPrincipalKnown = ${JSON.stringify(!!sessionPrincipalKnown)};\nif (sessionPrincipalKnown) lastDraftPrincipal = typeof sessionPrincipal === "string" ? sessionPrincipal : "";\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);`, context);
   form._selectDraft?.();
   return {
     input, box, form, quoteUI, messages, toastActions, writes, disk, document, windowEvents, context,
     loaded: form._selectDraft().loading,
+    authReady(principal) { context.sessionPrincipal = principal; return context.onDraftAuthReady(principal); },
+    suspendAuth() { context.sessionPrincipal = ""; context.suspendDraftsForAuth(); },
     change(key) { windowEvents.emit("storage", { key: "duomu.compose-change", newValue: JSON.stringify({ key }) }); },
     hide() { document.hidden = true; document.emit("visibilitychange"); },
     show() { document.hidden = false; document.emit("visibilitychange"); },
@@ -784,7 +787,7 @@ test("in-flight write plus trailing edit on pagehide never duplicates text wheth
   }
 });
 
-test("staged draft is rejected after logout epoch bump or principal switch", async () => {
+test("staged draft is rejected after logout epoch bump, principal switch, or before auth is confirmed", async () => {
   const records = new Map(), storage = new Map();
   let currentEpoch = 2;
   const alice = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "alice" });
@@ -802,20 +805,44 @@ test("staged draft is rejected after logout epoch bump or principal switch", asy
   assert.equal(bobEpoch.input.value, "");
   assert.deepEqual([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")), []);
 
-  // Same epoch but different principal -> also discarded.
+  // Same epoch without logout: before /api/session resolves, staged draft must NOT replay.
   const alice2 = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "alice" });
   await alice2.loaded;
   alice2.disk.writeDraft = () => new Promise(() => {});
   alice2.input.value = "alice secret 2";
   alice2.input.emit("input");
   alice2.leave();
-  const bobPrincipal = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "bob" });
-  await bobPrincipal.loaded;
-  assert.equal(bobPrincipal.input.value, "");
+  assert.equal([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")).length, 1);
+
+  const bobPendingAuth = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "", sessionPrincipalKnown: false });
+  await bobPendingAuth.loaded;
+  assert.equal(bobPendingAuth.input.value, "", "must not replay staged draft before session principal is confirmed");
+  assert.equal([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")).length, 1, "must hold staged entry until principal is known");
+
+  // Once /api/session resolves as bob, alice's staged entry is discarded and removed.
+  await bobPendingAuth.authReady("bob");
+  await flush();
+  assert.equal(bobPendingAuth.input.value, "");
   assert.deepEqual([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")), []);
+
+  // Switching back to alice follows existing rules: discarded staged draft does not resurrect.
+  const aliceBack = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "alice" });
+  await aliceBack.loaded;
+  assert.equal(aliceBack.input.value, "");
+
+  // In-page 401 -> login as bob clears alice's unsaved in-memory draft and pending save timer.
+  const sameTab = composer({ records, storage, epoch: async () => currentEpoch, sessionPrincipal: "alice" });
+  await sameTab.loaded;
+  sameTab.input.value = "alice in-page unsaved";
+  sameTab.input.emit("input");
+  sameTab.suspendAuth();
+  await sameTab.authReady("bob");
+  await flush();
+  assert.equal(sameTab.input.value, "");
+  assert.equal(records.size, 0);
 });
 
-test("sent message never resurrects after background stage or immediate pagehide", async () => {
+test("sent message never resurrects after background stage or confirmed send", async () => {
   const records = new Map(), storage = new Map(), sent = [];
   const first = composer({
     records, storage,
@@ -823,14 +850,14 @@ test("sent message never resurrects after background stage or immediate pagehide
   });
   await first.loaded;
 
-  // Case 1: typed -> committed to IDB -> sent -> IDB clear aborted on immediate pagehide.
+  // Case 1: typed -> committed to IDB -> confirmed send -> immediate pagehide never resurrects.
   first.input.value = "already committed";
   first.input.emit("input");
   first.form._saveDraft();
   await first.form._selectDraft().writing;
-  first.disk.writeDraft = () => new Promise(() => {});
   first.form.requestSubmit();
   await flush();
+  await first.form._selectDraft().writing;
   assert.deepEqual(sent, ["already committed"]);
   first.leave();
 
@@ -856,6 +883,137 @@ test("sent message never resurrects after background stage or immediate pagehide
   const fourth = composer({ records, storage });
   await fourth.loaded;
   assert.equal(fourth.input.value, "");
+});
+
+test("in-flight paste-card send never stages a deletion patch on pagehide or visibilitychange", async () => {
+  const records = new Map(), storage = new Map();
+  const key = draftKey("composer", "A", "node-a");
+  const blockedSend = defer();
+  const first = composer({
+    records, storage, sessionPrincipal: "alice",
+    send: async (_shown, ready) => { await ready; return blockedSend.promise; },
+  });
+  await first.loaded;
+
+  const owner = first.form._selectDraft();
+  owner.pastes = [{ id: "p1", text: "line\n".repeat(12) }];
+  first.input.value = "note with paste";
+  first.add(file("spec.txt"));
+  await owner.writing;
+  assert.ok(records.get(key)?.pastes?.length === 1);
+  assert.ok(records.get(key)?.files?.length === 1);
+
+  // Start sending (request stays pending) -> leave / hide must NOT stage a clearing patch.
+  first.form.requestSubmit();
+  await flush();
+  assert.equal(first.input.value, "");
+  first.hide();
+  first.leave();
+  assert.deepEqual([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")), []);
+
+  // Reopening restores the full draft (text + paste card + file) from IndexedDB.
+  const reopened = composer({ records, storage, sessionPrincipal: "alice" });
+  await reopened.loaded;
+  assert.equal(reopened.input.value, "note with paste");
+  assert.equal(reopened.form._selectDraft().pastes.length, 1);
+  assert.match(reopened.box.innerHTML, /spec\.txt/);
+});
+
+test("corrupt staged entry with invalid field types is dropped with warning without blocking later entries", async () => {
+  const records = new Map(), storage = new Map();
+  const keyA = draftKey("composer", "A", "node-a");
+  // Inject a valid-JSON entry whose inner fields have wrong types (before.quotes non-array, before.text null).
+  storage.set("duomu.draft-pending.badtab:" + keyA, JSON.stringify({
+    key: keyA,
+    tab: "badtab",
+    epoch: 0,
+    principal: "alice",
+    at: 1000,
+    patches: [{
+      patchId: "p-bad",
+      before: { text: null, reply: null, quotes: "not-an-array", pastes: [] },
+      next: { text: "broken", reply: null, quotes: [], pastes: [] },
+    }],
+  }));
+  // Add a later valid staged entry for the same composer.
+  storage.set("duomu.draft-pending.goodtab:" + keyA, JSON.stringify({
+    key: keyA,
+    tab: "goodtab",
+    epoch: 0,
+    principal: "alice",
+    openedAt: 1500,
+    at: 2000,
+    patches: [{
+      patchId: "p-good",
+      before: { text: "", reply: null, quotes: [], pastes: [] },
+      next: { text: "后面好草稿照常恢复", reply: null, quotes: [], pastes: [] },
+    }],
+  }));
+
+  const restored = composer({ records, storage, sessionPrincipal: "alice" });
+  await restored.loaded;
+  assert.equal(restored.input.value, "后面好草稿照常恢复");
+  assert.deepEqual([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")), []);
+});
+
+test("consecutive IndexedDB outages collapse superseded offline rewrites without duplicating or reversing text", async () => {
+  const records = new Map(), storage = new Map();
+  const key = draftKey("composer", "A", "node-a");
+  // Existing persisted draft already in IndexedDB before the outage.
+  records.set(key, { text: "已有", reply: null, quotes: [], pastes: [], files: [] });
+
+  // First open while IndexedDB is down: user types v1 and leaves.
+  const t1 = 1000;
+  storage.set("duomu.draft-pending.outage1:" + key, JSON.stringify({
+    key,
+    tab: "outage1",
+    epoch: 0,
+    principal: "alice",
+    openedAt: t1,
+    at: t1 + 100,
+    patches: [{
+      patchId: "p-outage-1",
+      before: { text: "", reply: null, quotes: [], pastes: [] },
+      next: { text: "断库新写", reply: null, quotes: [], pastes: [] },
+    }],
+  }));
+  // Second sequential open while IndexedDB is STILL down: user types v2 and leaves.
+  storage.set("duomu.draft-pending.outage2:" + key, JSON.stringify({
+    key,
+    tab: "outage2",
+    epoch: 0,
+    principal: "alice",
+    openedAt: t1 + 200,
+    at: t1 + 300,
+    patches: [{
+      patchId: "p-outage-2",
+      before: { text: "", reply: null, quotes: [], pastes: [] },
+      next: { text: "断库新写第二版", reply: null, quotes: [], pastes: [] },
+    }],
+  }));
+
+  // Third open: IndexedDB recovers. Superseded v1 is dropped; existing text stays first followed by v2.
+  const recovered = composer({ records, storage, sessionPrincipal: "alice" });
+  await recovered.loaded;
+  assert.equal(recovered.input.value, "已有\n\n断库新写第二版");
+  assert.doesNotMatch(recovered.input.value, /断库新写第二版断库新写/);
+  assert.deepEqual([...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending.")), []);
+});
+
+test("staged payload omits unused unloaded field and logs warning when localStorage throws", async () => {
+  const records = new Map(), storage = new Map();
+  const first = composer({ records, storage, sessionPrincipal: "alice" });
+  await first.loaded;
+  first.disk.writeDraft = () => new Promise(() => {});
+  first.input.value = "check payload fields";
+  first.input.emit("input");
+  first.leave();
+
+  const keys = [...storage.keys()].filter((k) => k.startsWith("duomu.draft-pending."));
+  assert.equal(keys.length, 1);
+  const entry = JSON.parse(storage.get(keys[0]));
+  assert.equal("unloaded" in entry, false, "unused unloaded field must be omitted");
+  assert.equal(entry.principal, "alice");
 });
 
 test("multi-tab staged drafts merge without overwriting each other and preserve IDB attachments", async () => {

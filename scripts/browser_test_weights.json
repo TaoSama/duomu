@@ -1,6 +1,6 @@
 {
 "boot-logo-loader-browser.test.mjs": 20,
-"composer-draft-flush-browser.test.mjs": 29,
+"composer-draft-flush-browser.test.mjs": 51,
 "conn-popover-update-all-browser.test.mjs": 38,
 "conv-retry-browser.test.mjs": 10,
 "dir-quick-create-browser.test.mjs": 34,

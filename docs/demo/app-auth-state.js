@@ -120,6 +120,7 @@ duomuApp.register(function* (shared) {
     // Drop the in-memory history mirror on every sign-out/401 path so a stale
     // list cannot be recalled before the next authenticated boot reloads it.
     shared.sessionPrincipal = "";
+    if (typeof shared.suspendDraftsForAuth === "function") (0, shared.suspendDraftsForAuth)();
     void globalThis.duomuXfer?.sweepDownloadCache?.({ all: true })?.catch?.(() => {});
     (0, shared.promptHistory)?.clear?.();
     (0, shared.clearPromptLibrary)?.();
@@ -195,6 +196,7 @@ duomuApp.register(function* (shared) {
     }
     shared.workbench.clearAnswers();
     shared.sessionPrincipal = "";
+    if (typeof shared.suspendDraftsForAuth === "function") (0, shared.suspendDraftsForAuth)();
     await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
     shared.draftsSignedOut = true;
     shared.signOutVersion++;
@@ -210,7 +212,7 @@ duomuApp.register(function* (shared) {
     try {
       if (typeof nextEpoch === "number") localStorage.setItem("duomu.draft-epoch", String(nextEpoch));
       else localStorage.removeItem("duomu.draft-epoch");
-    } catch {}
+    } catch (err) { console.warn("updating draft epoch after logout:", err); }
     (0, shared.notifyDraftChange)(null);
     location.reload();
   });
