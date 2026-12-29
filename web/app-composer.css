@@ -197,7 +197,7 @@ a.pending-jump { padding-right: 10px; }
     content: ""; position: absolute; inset: -6px -2px;
   }
   .cbar { position: relative; z-index: 2; }
-  .cbar .chips { padding-block: 10px; margin-block: -10px; }
+  .cbar .chips { padding-block: 8px; margin-block: -8px; }
   .keys { padding-top: 8px; padding-bottom: 8px; margin-bottom: -8px; }
   .keys button { position: relative; height: var(--ctl-h); }
   .keys button::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }

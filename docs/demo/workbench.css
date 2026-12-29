@@ -252,3 +252,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
 }
 .wb-picker .sheet-body, .wb-confirm-detail { padding-inline: 20px; }
 .wb-confirm-detail { padding-block: 12px 18px; }
+#wb-main > .load-err { margin: 24px; }
+@media (max-width: 599.98px) { #wb-main > .load-err { margin: 12px; } }
+#wb-main > .panel-intro { padding: 24px; }
+@media (hover: none) and (pointer: coarse) { #v-wb .wb-key { display: none; } }

@@ -21,13 +21,6 @@
     "reason": "用户约束：折叠屏展开态侧栏搜索清除按钮保持 44px 不改"
   },
   {
-    "file": "web/mobile-tabbar-platform.css",
-    "context": "@media (max-width: 599.98px) > :root:not([data-mobile-platform= ]) body.mob-5tab #mob-tabbar .mob-tab",
-    "property": "min-height",
-    "value": "54px",
-    "reason": "Android 手机底栏平台样式，由 feat/mobile-nav-icons 分支统一收敛为 44px 纯图标底栏"
-  },
-  {
     "file": "web/app-sidebar-select.css",
     "context": "@media (max-width: 599.98px), (pointer: coarse) > .btn.small.ssb-act",
     "property": "height",
@@ -96,6 +89,27 @@
     "property": "height",
     "value": "20px",
     "reason": "附件卡片内嵌删除微图标（20px）"
+  },
+  {
+    "file": "web/app-conn-update.css",
+    "context": "@media (min-width: 761px) > html[lang= ] .side-foot.has-update-pill .icon-btn",
+    "property": "height",
+    "value": "30px",
+    "reason": "桌面端英文 300px 侧栏底栏带更新胶囊时收紧为 30px 图标按钮（仅 >=761px 桌面端，电脑端零变化）"
+  },
+  {
+    "file": "web/app-conn-update.css",
+    "context": ".ha-pop .btn.xs",
+    "property": "height",
+    "value": "30px",
+    "reason": "桌面端连接浮层次级小按钮既有 30px 高度（电脑端零变化；触屏已统一至 var(--ctl-h) + 44px 透明热区）"
+  },
+  {
+    "file": "web/app-conn-update.css",
+    "context": ".ha-pop .btn.xs",
+    "property": "min-height",
+    "value": "30px",
+    "reason": "桌面端连接浮层次级小按钮既有 30px 高度（电脑端零变化；触屏已统一至 var(--ctl-h) + 44px 透明热区）"
   },
   {
     "file": "web/app-extensions.css",
@@ -292,13 +306,6 @@
     "property": "height",
     "value": "24px",
     "reason": "引用草稿行内删除微图标（24px，触屏用 ::after 外扩至 44px）"
-  },
-  {
-    "file": "web/inbox-message.css",
-    "context": ".inline-emoji-grid button",
-    "property": "min-height",
-    "value": "36px",
-    "reason": "表情选择网格单元格（36×36px 表情格子，非文字按钮）"
   },
   {
     "file": "web/inbox-message.css",

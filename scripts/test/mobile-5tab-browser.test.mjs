@@ -19,30 +19,34 @@ test("5-Tab bottom bar: exact order, 44px hit targets, SafeArea, >=16px inputs, 
   for (const vp of [
     { name: "344-cover-zh-light", width: 344, height: 748, lang: "zh", theme: "light", safeBottom: 20 },
     { name: "360-android-zh-dark", width: 360, height: 780, lang: "zh", theme: "dark", safeBottom: 0 },
-    { name: "390-ios-zh-light", width: 390, height: 844, lang: "zh", theme: "light", safeBottom: 34 },
-    { name: "390-ios-en-dark", width: 390, height: 844, lang: "en", theme: "dark", safeBottom: 34 },
+    { platform: "ios", name: "390-ios-zh-light", width: 390, height: 844, lang: "zh", theme: "light", safeBottom: 34 },
+    { platform: "ios", name: "390-ios-en-dark", width: 390, height: 844, lang: "en", theme: "dark", safeBottom: 34 },
+    { platform: "ios", name: "344-ios-en-dark", width: 344, height: 748, lang: "en", theme: "dark", safeBottom: 0 },
     { name: "412-android-en-light", width: 412, height: 915, lang: "en", theme: "light", safeBottom: 16 },
   ]) {
     const { page } = await openDemo(t, vp, "#/collie");
     await page.locator("#mob-tabbar").waitFor({ state: "visible" });
-    const metrics = await page.evaluate(() => {
+    const ios = vp.platform === "ios";
+    const metrics = await page.evaluate((platform) => {
+      document.documentElement.dataset.mobilePlatform = platform;
       const bar = document.getElementById("mob-tabbar");
       const tabs = [...bar.querySelectorAll(".mob-tab")];
       const input = document.getElementById("super-input");
       return {
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         order: tabs.map((el) => el.dataset.mobTab),
-        labels: tabs.map((el) => el.querySelector(".mob-tab-lbl")?.textContent.trim() || ""),
+        labels: tabs.map((el) => el.getAttribute("aria-label")),
         active: tabs.find((el) => el.getAttribute("aria-current") === "page")?.dataset.mobTab || "",
         boxes: tabs.map((el) => {
           const r = el.getBoundingClientRect();
           return { w: r.width, h: r.height };
         }),
+        bottomPadding: parseFloat(getComputedStyle(bar).paddingBottom),
         barBottom: Math.round(bar.getBoundingClientRect().bottom),
         barHeight: Math.round(bar.getBoundingClientRect().height),
         inputFontSize: input ? parseFloat(getComputedStyle(input).fontSize) : 0,
       };
-    });
+    }, vp.platform || "android");
     assert.equal(metrics.overflowX, false, `${vp.name}: zero horizontal overflow`);
     assert.deepEqual(metrics.order, ["today", "tasks", "chat", "inbox", "more"], `${vp.name}: exact 5-Tab order`);
     assert.deepEqual(
@@ -54,13 +58,50 @@ test("5-Tab bottom bar: exact order, 44px hit targets, SafeArea, >=16px inputs, 
     for (const box of metrics.boxes) {
       assert.ok(box.w >= 44 && box.h >= 44, `${vp.name}: tab hit target >= 44x44 (got ${box.w}x${box.h})`);
     }
-    assert.ok(Math.abs(metrics.barBottom - vp.height) <= 1, `${vp.name}: tabbar flush with bottom`);
-    if (vp.safeBottom > 0) {
-      assert.ok(metrics.barHeight >= 52 + vp.safeBottom, `${vp.name}: tabbar includes safe-area-inset-bottom (${metrics.barHeight})`);
-    }
+    const inset = ios ? 0 : vp.safeBottom;
+    assert.equal(metrics.barBottom, vp.height - (ios ? Math.max(6, vp.safeBottom) : 0), vp.name);
+    assert.equal(metrics.bottomPadding, 1 + inset, vp.name);
+    assert.equal(metrics.barHeight - inset, 48, vp.name);
     assert.ok(metrics.inputFontSize >= 16, `${vp.name}: composer textarea >= 16px (got ${metrics.inputFontSize})`);
     if (vp.lang === "en") {
       assert.equal(/[\u4e00-\u9fff]/.test(metrics.labels.join(" ")), false, `${vp.name}: 0 Han in EN tab labels`);
+    }
+  }
+});
+
+test("Phone tabs show only icons, with accessible names and room for counts and dots", async (t) => {
+  const { page } = await openDemo(t, { width: 360, lang: "en" });
+  for (const width of [344, 360, 390, 430]) for (const platform of ["android", "ios"]) {
+    await page.setViewportSize({ width, height: 844 });
+    const tabs = await page.evaluate((platform) => {
+      document.documentElement.dataset.mobilePlatform = platform;
+      const bar = document.getElementById("mob-tabbar").getBoundingClientRect();
+      return [...document.querySelectorAll(".mob-tab")].map((link) => {
+        const hit = link.getBoundingClientRect();
+        const badge = link.querySelector(".mob-tab-badge");
+        const dot = link.dataset.mobTab === "more";
+        badge.hidden = false;
+        badge.classList.toggle("is-dot", dot);
+        badge.textContent = dot ? "" : "99+";
+        const icon = link.querySelector("svg").getBoundingClientRect();
+        const mark = badge.getBoundingClientRect();
+        badge.hidden = true;
+        return {
+          text: link.innerText.trim(), name: link.getAttribute("aria-label"),
+          current: link.getAttribute("aria-current"), height: hit.height,
+          size: [icon.width, icon.height],
+          clear: mark.left > icon.right && mark.top >= bar.top + 6 && mark.bottom <= hit.bottom &&
+            mark.right <= hit.right - 1.5,
+          menu: link.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+        };
+      });
+    }, platform);
+    assert.deepEqual(tabs.map(tab => tab.text), ["", "", "", "", ""]);
+    assert.deepEqual(tabs.map(tab => tab.name), ["Today", "Tasks", "Chat", "Inbox", "More"]);
+    assert.deepEqual(tabs.map(tab => tab.current), [null, null, "page", null, null]);
+    for (const tab of tabs) {
+      assert.deepEqual(tab.size, [19, 19]);
+      assert.ok(tab.height >= 44 && tab.clear && !tab.menu, `${width} ${platform}: ${JSON.stringify(tab)}`);
     }
   }
 });
@@ -223,7 +264,7 @@ test("Live zh -> en language switch leaves zero Han characters across More and 5
   const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/more");
   await page.locator("#v-more").waitFor({ state: "visible" });
   await page.evaluate(() => window.DuomuI18n.setLang("en"));
-  await page.waitForFunction(() => document.querySelector('#mob-tabbar [data-mob-tab="more"] .mob-tab-lbl')?.textContent.trim() === "More");
+  await page.waitForFunction(() => document.querySelector('#mob-tabbar [data-mob-tab="more"]')?.getAttribute("aria-label") === "More");
   const text = await page.evaluate(() => {
     const more = document.getElementById("v-more")?.innerText || "";
     const bar = document.getElementById("mob-tabbar")?.innerText || "";
@@ -261,7 +302,7 @@ test("Chat uses the Duomu mark in all skins, themes and selection states", async
               Math.abs(box.y + box.height / 2 - slot.y - slot.height / 2) < 0.1,
             coral: getComputedStyle(logo.querySelector(".boot-logo-coral")).fill,
             ink: getComputedStyle(logo.querySelector("path")).fill,
-            label: getComputedStyle(chat.querySelector(".mob-tab-lbl")).color,
+            tabColor: getComputedStyle(chat).color,
           });
         }
       }
@@ -274,7 +315,7 @@ test("Chat uses the Duomu mark in all skins, themes and selection states", async
       assert.deepEqual(row.size, [19, 19], id);
       assert.equal(row.stroke, "none", id);
       assert.equal(row.coral, "rgb(227, 93, 66)", id);
-      assert.equal(row.ink, row.label, id);
+      assert.equal(row.ink, row.tabColor, id);
     }
   }
   await page.setViewportSize({ width: 720, height: 844 });
@@ -294,12 +335,12 @@ test("drawer keeps project actions under sticky filters and moves the same searc
     const counts = document.querySelectorAll("#side-only .k");
     counts[0].textContent = "16";
     counts[1].textContent = "38";
-    return [".side-scroll", ".side-head", ".side-tools", "#side-view", "#side-only"].every(selector => {
+    return [".side-scroll", ".side-head", ".side-tools", ".side-filter-row"].every(selector => {
       const el = document.querySelector(selector);
       return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth;
     });
   });
-  assert.ok(filtersFit, "two-digit agent counts fit without clipping the view filters");
+  assert.ok(filtersFit, "two-digit counts scroll inside the strips without widening the drawer");
   await page.evaluate(() => {
     const scroller = document.querySelector(".side-scroll");
     const more = document.querySelector("[data-proj-more]");

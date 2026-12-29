@@ -254,3 +254,11 @@ test("the popover's full-memory button carries the memory view link for a new ta
   renderPop({ path: "rollout_summaries/release notes.md" });
   assert.match(scroll.innerHTML, /data-mem-cite-open data-tab-url="#\/auto\/memory\?file=rollout_summaries%2Frelease\+notes\.md"/);
 });
+
+test("strip removes paired and multiple citation blocks while preserving unpaired opening tags", () => {
+  assert.equal(cite.strip(`结论如下。\n${simple()}`), "结论如下。");
+  assert.equal(cite.strip(`第一段 ${compact("a")} 中间 ${block("MEMORY.md:1-2|note=[b]")} 结尾`), "第一段  中间  结尾");
+  assert.equal(cite.strip("大小写 <OAI-MEM-CITATION>hidden</OAI-MEM-CITATION> 保留"), "大小写  保留");
+  assert.equal(cite.strip("前文 <oai-mem-citation> 未闭合的正文不应被吞掉"), "前文 <oai-mem-citation> 未闭合的正文不应被吞掉");
+  assert.equal(cite.strip(""), "");
+});

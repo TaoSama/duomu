@@ -60,7 +60,7 @@
   line-height: calc(var(--lh-ui) + .15);
 }
 .wb-triage-quote > p { white-space: pre-wrap; }
-.wb-triage-quote:not(:has(details[open])) > p {
+.wb-triage-quote > p:not(:has(~ details[open])) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;

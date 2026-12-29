@@ -146,10 +146,10 @@ function isTouchBloatCandidate(leafSelector) {
   const parts = splitSelectorList(leafSelector);
   return parts.some((part) => {
     if (NON_CONTROL_LEAF_RE.test(part)) return false;
-    if (CONTROL_SELECTOR_RE.test(part)) return true;
+    const terminal = terminalSelectorSegment(part);
+    if (CONTROL_SELECTOR_RE.test(terminal)) return true;
     // Catch any custom class/id/attribute selector (e.g. .pt-row-cfg, .foo-action, #go)
     // unless every terminal segment is an explicit container or list row.
-    const terminal = terminalSelectorSegment(part);
     return !TOUCH_CONTAINER_OR_ROW_RE.test(terminal);
   });
 }

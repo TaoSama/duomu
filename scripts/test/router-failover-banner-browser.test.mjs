@@ -239,3 +239,15 @@ test("English failover labels stay single-row without overflow at 390px and 720p
     });
   }
 });
+
+test("foldable failover banner reveals the full clipped title on tap", async (t) => {
+  const page = await open(t, { width: 720, height: 900, mobile: true }, "?failover=active#/collie");
+  const title = page.locator('#resource-alert-bar [data-alert-source="failover"] .ta-title');
+  const full = await title.evaluate(el => {
+    el.textContent = el.textContent.repeat(3);
+    return el.textContent;
+  });
+  assert.ok(await title.evaluate(el => el.scrollHeight > el.clientHeight));
+  await title.tap();
+  await page.locator("#toasts .toast").filter({ hasText: full }).waitFor();
+});

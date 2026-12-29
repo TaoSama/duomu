@@ -354,13 +354,14 @@ test("phone 390 real elementFromPoint: consecutive pending rows never steal clic
     assert.equal(pendingProbe.outerDoesNotHitRow1, true, "row 1 pending-x bottom expansion never steals row 2");
     assert.ok(pendingProbe.gapBetweenXs >= 11, `vertical gap between adjacent pending-x >= 12px, got ${pendingProbe.gapBetweenXs}`);
 
-    // 3. Phone drawer filter buttons stay 32px visible with >= 44px real hit
+    // 3. Phone drawer keeps compact 32px filter row and >=44px real hit on drawer header icon buttons
     await page.locator("#v-duomu .back").click();
     await page.locator(".side-filter-row button").first().waitFor({ state: "visible" });
-    const drawerBtns = await page.evaluate(() => {
+    const drawerCheck = await page.evaluate(() => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      return [...document.querySelectorAll(".side-filter-row button, #side-select-btn, #side-batch-read")]
+      const filterRow = document.querySelector(".side-filter-row");
+      const btns = [...document.querySelectorAll("#side-select-btn, #side-batch-read")]
         .filter((el) => el.getBoundingClientRect().width > 0)
         .map((el) => {
           const r = el.getBoundingClientRect();
@@ -382,9 +383,14 @@ test("phone 390 real elementFromPoint: consecutive pending rows never steal clic
           }
           return { text: (el.textContent || el.id).trim(), h: Math.round(r.height), hitH: Math.round(bot - top) };
         });
+      return {
+        filterRowH: filterRow ? Math.round(filterRow.getBoundingClientRect().height) : 0,
+        btns,
+      };
     });
-    assert.ok(drawerBtns.length >= 3, "phone drawer filter/action buttons rendered");
-    for (const b of drawerBtns) {
+    assert.equal(drawerCheck.filterRowH, 32, `phone drawer filter row stays compact 32px, got ${drawerCheck.filterRowH}`);
+    assert.ok(drawerCheck.btns.length >= 1, "phone drawer header icon buttons rendered");
+    for (const b of drawerCheck.btns) {
       assert.equal(b.h, 32, `phone drawer ${b.text} visible height 32px, got ${b.h}`);
       assert.ok(b.hitH >= 43, `phone drawer ${b.text} real hitH >= 44px, got ${b.hitH}`);
     }

@@ -53,10 +53,11 @@
           source: "resource",
           sev,
           icon: sev === "fatal" ? "shield-alert" : sev === "warn" ? "triangle-alert" : "circle-x",
-          title: localize(alert.summary || ""),
-          reason: alert.reason ? localize(alert.reason) : "",
+          href: alert.kind === "extension" ? "#/auto/hooks/ext/" + encodeURIComponent(alert.extension_id) : "",
+          title: alert.kind === "extension" ? (globalThis.DuomuI18n?.extensionSummary?.(alert.summary, alert.extension_id) ?? alert.summary) : localize(alert.summary || ""),
+          reason: alert.kind !== "extension" && alert.reason ? localize(alert.reason) : "",
           muted: Boolean(alert.muted_until && Date.parse(alert.muted_until) > Date.now()),
-          canMute: Boolean((alert.machine_id || alert.kind) && !RUNTIME_ALERT_KINDS.has(alert.kind)),
+          canMute: Boolean((alert.machine_id || alert.kind) && alert.kind !== "extension" && !RUNTIME_ALERT_KINDS.has(alert.kind)),
           canDismiss: Boolean(alert.dismiss_id),
           dismissId: alert.dismiss_id || "",
           kind: alert.kind || "",
@@ -70,6 +71,7 @@
   }
 
   function alertHref(item) {
+    if (item.href) return item.href;
     if (item.entryId) return "#/collie?entry=" + encodeURIComponent(item.entryId);
     if (item.kind === "small_model_fail") return "#/auto/hooks/ext/small-model";
     if (item.source === "resource" && !RUNTIME_ALERT_KINDS.has(item.kind)) return "#/auto/events/logs?cat=alert";
@@ -135,7 +137,8 @@
       const alerts = resolveUnifiedAlerts(state).map((item) => ({
         id: item.id,
         title: item.title,
-        detail: item.reason || (item.machineId && item.machineId !== "hub" ? item.machineId : ""),
+        detail: item.kind === "extension" ? tx("alert.viewSettings", "点击查看设置")
+          : item.reason || (item.machineId && item.machineId !== "hub" ? item.machineId : ""),
         at: item.since || item.raw?.since || "",
         href: alertHref(item),
         tag: alertTag(item.sev),
@@ -195,8 +198,8 @@
         </details>` : ""}`;
     }
 
-    function sectionHead(title, destination) {
-      return `<div class="card-h"><h2 tabindex="-1">${title}</h2>${destination || ""}</div>`;
+    function sectionHead(title) {
+      return `<div class="card-h"><h2 tabindex="-1">${title}</h2></div>`;
     }
 
     function outcomeHTML() {
@@ -217,7 +220,7 @@
         title: compact(item.title, 180), detail: compact(item.detail, 280),
       }));
       return `<section class="wb-today-activity card" id="wb-today-activity">
-        ${sectionHead(tx("wb.secActivity", "我正在做的"), `<a class="btn small" href="#/collie">${tx("wb.sessionsLink", "会话")}</a>`)}
+        ${sectionHead(tx("wb.secActivity", "我正在做的"))}
         ${itemList(activity, "activity", 4) || `<p class="empty-row">${tx("wb.activityEmpty", "当前没有运行中的任务或会话")}</p>`}
       </section>`;
     }
@@ -225,7 +228,7 @@
     function attentionHTML(groups) {
       const count = groups.reduce((sum, group) => sum + group.items.length, 0);
       return `<section class="wb-today-attention card" id="wb-today-attention">
-        ${sectionHead(tx("wb.secAttention", "需要我处理或关注"), `<a class="btn small" href="${messagesPath}">${tx("wb.pageMessages", "消息")}</a>`)}
+        ${sectionHead(tx("wb.secAttention", "需要我处理或关注"))}
         ${!count && !["loading", "error"].includes(state.inboxState)
           ? `<p class="empty-row">${tx("wb.attentionEmpty", "当前没有需要处理的事项")}</p>` : ""}
         ${state.inboxState === "loading" ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}

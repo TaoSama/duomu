@@ -446,6 +446,10 @@ test("organization status renders only localized diagnostics and updates them wh
     "Model service rate limit reached (HTTP 429) · time(1797132420000)");
   assert.equal(retry.hidden, false);
 
+  generation = { ...generation, warning_since: errorTime - 300 };
+  await pollers.shift()();
+  assert.match(status.textContent, /Organization keeps failing.*Incoming messages are still accepted.*rate limit reached/);
+
   generation = { state: "running", last_error_code: "<private upstream message>", last_error_at: errorTime,
     last_error_http_status: "500 <private upstream message>" };
   await pollers.shift()();

@@ -128,6 +128,7 @@
       }
       strongEl = tipEl.querySelector("strong") || tipEl.appendChild(document.createElement("strong"));
     }
+    document.body.classList?.add("icon-tips");
     return tipEl;
   }
 

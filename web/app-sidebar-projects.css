@@ -410,31 +410,21 @@
 @media (min-width: 600px) and (max-width: 760px) and (pointer: fine) {
   .side-search-clear { width: var(--input-h); height: var(--input-h); }
 }
-@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .side-filter-row { --filter-hit: 44px; }
+/* The open phone drawer uses the compact desktop strips from app-layout.css.
+   Keep wrapped filters in the standalone list and unfolded sidebar. */
+@media (max-width: 599.98px), (pointer: coarse) {
+  :where(body:not(.mob-drawer-open)) .side-filter-row { --filter-hit: 44px; }
 }
 @media (max-width: 760px), (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .side-filter-row { display: grid; padding-inline: 4px; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .side-filter-row button { padding-inline: 4px; gap: 4px; }
-  .side-filter-row :is(.side-views, .side-chips) {
+  :where(body:not(.mob-drawer-open)) .side-filter-row { display: grid; padding-inline: 4px; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  :where(body:not(.mob-drawer-open)) .side-filter-row button { padding-inline: 4px; gap: 4px; }
+  :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips) {
     flex-wrap: wrap; height: auto; max-height: calc(2 * var(--filter-hit, var(--seg-h)) + 6px); overflow: auto;
   }
-  .side-filter-row :is(.side-views, .side-chips) button {
+  :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips) button {
     min-height: var(--filter-hit, var(--seg-h)); height: auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
   }
-  .side-filter-row :is(.side-views, .side-chips) button::before,
-  .side-filter-row :is(.side-views, .side-chips)::before,
-  .side-filter-row :is(.side-views, .side-chips)::after { content: none; }
-}
-@media (max-width: 599.98px) {
-  .side-filter-row { --filter-hit: var(--ctl-h); gap: 12px; margin-block: 8px 6px; position: relative; z-index: 2; }
-  .side-filter-row :is(.side-views, .side-chips) {
-    row-gap: 12px;
-    padding-block: 7px;
-    margin-block: -7px;
-    max-height: none;
-    overflow: visible;
-  }
-  .side-filter-row :is(.side-views, .side-chips) button { position: relative; }
-  .side-filter-row :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -7px 0; }
+  :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips) button::before,
+  :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips)::before,
+  :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips)::after { content: none; }
 }

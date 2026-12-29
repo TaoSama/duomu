@@ -353,8 +353,8 @@
   .lk-perm-select, .lk-perm-remark { height: var(--input-h); min-height: var(--input-h); font-size: var(--fs-lead); }
   /* The quote bar and its toast sit above the app button, as they sit above
      the reader's send-to row for files. */
-  #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .qbar:not(.chat-quote-bar),
-  #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .toasts:has(.for-file) { bottom: calc(var(--qt-row-clear) + var(--lk-actions-h)); }
+  #app.has-file.has-lark-file.has-qt-row ~ .qbar:not(.chat-quote-bar),
+  #app.has-file.has-lark-file.has-qt-row ~ .toasts:has(.for-file) { bottom: calc(var(--qt-row-clear) + var(--lk-actions-h)); }
   /* Styled sheets keep Feishu's own row heights, drawn at the reduced
      scale Feishu uses for sheets on phones. */
   .lk-sheet-styled .lk-grid { zoom: .75; }
@@ -383,60 +383,6 @@
   .lk-delivery-share::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
 }
 
-/* Inline "read" affordance injected next to Feishu links in messages. */
-.lk-read-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin: 2px 0 2px 6px;
-  padding: 2px 9px;
-  min-height: var(--input-h);
-  border: var(--bw) solid var(--line-2);
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--t-secondary);
-  font-size: var(--fs-tiny);
-  font-weight: var(--fw-medium);
-  line-height: 1.5;
-  cursor: pointer;
-  vertical-align: baseline;
-}
-.lk-read-inline:hover { background: var(--bg-2); color: var(--fg); border-color: var(--fg-4); }
-.lk-read-inline:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
-.lk-read-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  width: 100%;
-  min-width: 0;
-  border: var(--bw) solid var(--line);
-  border-radius: calc(9px * var(--round));
-  background: var(--bg);
-}
-.lk-read-card > .im-link-card {
-  align-self: stretch;
-  min-width: 0;
-  border: 0;
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
-}
-.lk-read-card .im-link-seg { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.lk-read-card-button {
-  display: grid;
-  place-items: center;
-  margin-inline: 4px;
-  width: var(--input-h);
-  min-height: var(--input-h);
-  padding: 0;
-  border: 0;
-  border-radius: var(--btn-radius);
-  background: transparent;
-  color: var(--t-secondary);
-  cursor: pointer;
-}
-.lk-read-card-button > svg { width: 16px; height: 16px; }
-.lk-read-card-button:hover { background: var(--bg-2); color: var(--fg); }
-.lk-read-card-button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 [data-lk-source-highlight="true"] { outline: 2px solid var(--info); outline-offset: 3px; border-radius: var(--btn-radius); }
 @media (pointer: coarse) {
   .lk-read-inline, .lk-read-card-button { position: relative; }

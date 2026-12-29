@@ -521,3 +521,4 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   .tu-hm-step::after { content: ""; position: absolute; inset: -6px -4px; }
   .tu-hm-select, .tu-hm-pick-row .pick { height: var(--input-h); }
 }
+.st-page .skel-err b { display: block; }

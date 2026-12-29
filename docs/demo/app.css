@@ -429,10 +429,10 @@ a { color: inherit; }
     position: absolute;
     inset: var(--hit-inset-y, calc((var(--ctl-h) - var(--hit-min)) / 2)) var(--hit-inset-x, 0px);
   }
-  :where(.btn.small, .pick:not(.chip)) {
+  :where(.btn.small, .btn.compact, .btn.xs, .pick:not(.chip)) {
     --hit-inset-y: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw));
   }
-  :where(.btn:not(.small)) {
+  :where(.btn:not(.small):not(.compact):not(.xs)) {
     --hit-inset-y: calc((var(--btn-h) - var(--hit-min)) / 2 - var(--bw));
   }
   :where(.seg > button) {

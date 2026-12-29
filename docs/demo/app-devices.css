@@ -89,9 +89,10 @@
   .login { bottom: auto; height: var(--vh); transform: translateY(var(--vtop, 0px)); }
   .login-card input { font-size: var(--fs-lead); }
   .foot-status { min-height: 44px; }
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) { height: 44px; }
   /* the strip buttons sit inside the strip's 2px inset; their touch area reaches its full height */
-  .side-views button, .side-chips button { position: relative; }
-  .side-views button::before, .side-chips button::before { content: ""; position: absolute; inset: -2px 0; }
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { position: relative; }
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button::before { content: ""; position: absolute; inset: -2px 0; }
   .group > :is(summary, .group-label) { padding-block: 8px; }
   .group h2, .group > :is(summary, .group-label), .count-pill, .item .name .by-duomu { font-size: var(--fs-small); }
   /* Long-press on the Duomu nav row must not trigger the system callout or text selection. */
@@ -142,20 +143,14 @@
     width: auto; min-width: 0; max-width: 560px; margin-inline: auto;
   }
   #update-bar { top: calc(env(safe-area-inset-top) + 64px); }
-  body.show-main:has(> #app > .main > #v-duomu:not([hidden])) > #update-bar {
+  body.show-main.view-duomu > #update-bar {
     top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 64px) + 8px);
-  }
-  body.show-main:has(> #app > .main > #v-duomu:not([hidden]) > .d-head > .hdr-slots:not([hidden])) > #update-bar {
-    top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 114px) + 8px);
   }
   .auto-body { scroll-padding-bottom: 96px; }
 }
 @media (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  body:has(#v-duomu:not([hidden])) #update-bar {
+  body.view-duomu > #update-bar {
     top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 64px) + 8px);
-  }
-  body:has(#v-duomu:not([hidden]) > .d-head .hdr-slots:not([hidden])) #update-bar {
-    top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 114px) + 8px);
   }
 }
 @media (max-width: 400px) {

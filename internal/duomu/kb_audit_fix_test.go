@@ -506,6 +506,7 @@ func TestKBR1ReviewFixes_SoftDeleteGuardsWikiParserBackoffAndOrdering(t *testing
 	}
 
 	// P1③: failed title resolution backs off and does not retry before next_at.
+	seedKBNode(t, sp, "c1", kbKindChat, "Sync")
 	failDocID := "auto-item-backoff1"
 	if err := objects.upsert(&kbObject{
 		ID: failDocID, Kind: kbKindDoc, Path: "docs/items/" + failDocID + ".md",
@@ -517,6 +518,7 @@ func TestKBR1ReviewFixes_SoftDeleteGuardsWikiParserBackoffAndOrdering(t *testing
 		VALUES(?,?,?,?,?,?,?,?,0)`, failDocID, "docs", "https://team.feishu.cn/docx/FailTok123", "ext:larkx", "c1", "Sync", now.Unix(), "h1"); err != nil {
 		t.Fatal(err)
 	}
+	seedKBLink(t, sp, failDocID, "c1", kbDerivedLinkRelation)
 	calls := 0
 	sp.kb.resolveDocTitle = func(_ context.Context, _ string) (string, error) {
 		calls++

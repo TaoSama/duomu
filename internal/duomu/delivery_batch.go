@@ -243,9 +243,10 @@ func (sp *Super) externalEffectiveAgeLocked(t *Trigger, now time.Time) (wait, ef
 	return wait, effective, dmApproval
 }
 
-// trimRouterBatchByProjectScopeLocked prevents triggers belonging to different
-// projects/scopes (or any strict project mixed with another project/unscoped
-// trigger) from sharing one Router delivery turn.
+// trimRouterBatchByProjectScopeLocked splits a Router batch only where strict
+// project isolation, conflicted scope bindings, or differing effective standing
+// instructions require separate turns. Non-strict triggers across different
+// topics, directories, and unscoped events stay batched up to maxDeliveryBatch.
 func (sp *Super) trimRouterBatchByProjectScopeLocked(batch []*Trigger) []*Trigger {
 	if sp == nil || len(batch) <= 1 || isCoalescedWatchList(batch) {
 		return batch
@@ -255,7 +256,7 @@ func (sp *Super) trimRouterBatchByProjectScopeLocked(batch []*Trigger) []*Trigge
 	out = append(out, batch[0])
 	for _, t := range batch[1:] {
 		cur := sp.triggerEffectiveScopeLocked(t, nil)
-		if !routerScopesCompatible(anchor, cur) {
+		if !routerBatchScopesCompatible(anchor, cur) {
 			break
 		}
 		out = append(out, t)

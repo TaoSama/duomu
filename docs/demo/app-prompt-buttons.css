@@ -233,7 +233,7 @@
 }
 /* Unified light/dark surface hover tooltip matching .nav-badge-tip.icon-hover-tip.
    Automatically defers when the global .icon-hover-tip module is active. */
-body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt-tip]::after {
+body:not(.icon-tips) .prompt-buttons [data-prompt-button][data-prompt-tip]::after {
   content: attr(data-prompt-tip);
   display: none;
   position: absolute;
@@ -255,18 +255,18 @@ body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt
   visibility: hidden;
   z-index: 30;
 }
-body:not(:has(.icon-hover-tip)) .prompt-buttons-dock [data-prompt-button][data-prompt-tip]:first-child::after {
+body:not(.icon-tips) .prompt-buttons-dock [data-prompt-button][data-prompt-tip]:first-child::after {
   left: 0;
   transform: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt-tip]:hover::after {
+  body:not(.icon-tips) .prompt-buttons [data-prompt-button][data-prompt-tip]:hover::after {
     display: block;
     opacity: 1;
     visibility: visible;
   }
 }
-body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt-tip]:focus-visible::after {
+body:not(.icon-tips) .prompt-buttons [data-prompt-button][data-prompt-tip]:focus-visible::after {
   display: block;
   opacity: 1;
   visibility: visible;
@@ -326,7 +326,7 @@ body:not(:has(.icon-hover-tip)) .prompt-buttons [data-prompt-button][data-prompt
   .prompt-buttons [data-prompt-button],
   .pb-overflow-btn { position: relative; }
   .prompt-buttons [data-prompt-button]::before,
-  .pb-overflow-btn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
+  .pb-overflow-btn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
   .prompt-buttons [data-prompt-button].has-label { max-width: min(124px, 44vw); }
   .prompt-btn-ctx-menu .menu-item { min-height: 44px; }
 }

@@ -52,16 +52,17 @@ func kbJobLeaseSecondsForLane(lane string) int64 {
 
 // kbJob is one unit of model-driven work with a frozen input fingerprint.
 type kbJob struct {
-	ID         string
-	Lane       string
-	ObjectID   string
-	DedupeKey  string
-	Status     string
-	Attempt    int
-	NextRunAt  int64
-	LeaseUntil int64
-	InputHash  string
-	LastError  string
+	ID                string
+	Lane              string
+	ObjectID          string
+	DedupeKey         string
+	Status            string
+	Attempt           int
+	NextRunAt         int64
+	LeaseUntil        int64
+	InputHash         string
+	LastError         string
+	projectPromptHash string // In-memory only. Recheck visible evidence when committing model output.
 }
 
 // Only the newest derived-object job represents the current attempt:
@@ -110,8 +111,17 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 	}
 	rows, err := in.engine.db.Query(`SELECT job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at
 		FROM kb_jobs WHERE status=? AND next_run_at<=?
+			AND (job_id NOT GLOB ? OR job_id IN (
+				SELECT j.job_id FROM kb_jobs j JOIN kb_objects o ON o.object_id=j.object_id
+                WHERE j.status='pending' AND j.next_run_at<=? AND j.job_id GLOB ?
+                    AND (o.kind='project' OR (j.input_hash=o.input_hash AND (
+                        SELECT c.status FROM kb_jobs c WHERE c.object_id=j.object_id
+                        AND c.lane='compress' AND c.input_hash=j.input_hash
+                        ORDER BY c.rowid DESC LIMIT 1)='done'))
+				ORDER BY j.created_at, j.job_id LIMIT ?
+			))
 			AND (lane<>'project_refresh' OR NOT EXISTS (`+kbProjectPartialSummary+` AND l.from_id=kb_jobs.object_id))
-		ORDER BY created_at, lane, job_id LIMIT ?`, kbJobPending, now, limit)
+		ORDER BY created_at, lane, job_id LIMIT ?`, kbJobPending, now, kbTopicRepairPrefix+"*", now, kbTopicRepairPrefix+"*", kbTopicRepairsPerTick, limit)
 	if err != nil {
 		return err
 	}
@@ -203,7 +213,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 			}
 			return
 		}
-	} else if obj.Sensitive {
+	} else if obj.Sensitive || (obj.ExpireAt > 0 && obj.ExpireAt <= time.Now().Unix()) {
 		in.skipJob(j.ID, rules.Version)
 		return
 	}
@@ -211,7 +221,38 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.deferJob(j.ID, 0)
 		return
 	}
-	raw, batch, err := in.generate(jobCtx, j.Lane, obj)
+	var raw json.RawMessage
+	var batch kbCompressBatch
+	repair := strings.HasPrefix(j.ID, kbTopicRepairPrefix)
+	if repair || (j.Lane == kbLaneTopic && obj.Kind == kbKindProject) {
+		system, user, tokens, renderErr := in.renderTopicInput(obj, repair)
+		if renderErr != nil {
+			in.backoffJob(j, kbStorageError{renderErr})
+			return
+		}
+		if obj.Kind == kbKindProject {
+			if user == "" {
+				in.skipJob(j.ID, rules.Version)
+				return
+			}
+			j.projectPromptHash = kbHash(user)
+		}
+		if repair {
+			allowed, quotaErr := in.reserveTopicRepair()
+			if quotaErr != nil {
+				in.backoffJob(j, kbStorageError{quotaErr})
+				return
+			}
+			if !allowed {
+				now := in.engine.clock().UTC()
+				in.deferJob(j.ID, now.Truncate(24*time.Hour).Add(24*time.Hour).Sub(now))
+				return
+			}
+		}
+		raw, err = in.engine.executor.CompleteJSON(jobCtx, kbModelRequest{Lane: j.Lane, System: system, User: user, MaxTokens: tokens})
+	} else {
+		raw, batch, err = in.generate(jobCtx, j.Lane, obj)
+	}
 	if jobCtx.Err() != nil {
 		if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
 			in.backoffJob(j, jobCtx.Err())
@@ -279,6 +320,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	if j.LeaseUntil == 0 {
 		in.finishJob(j.ID, kbJobDone, "", time.Now().Unix())
 	}
+	e.observeGeneration(j.ID, "")
 	e.publishArchiveChange()
 }
 
@@ -393,8 +435,18 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 // database error surfaces instead of being swallowed, and the body is capped
 // so the prompt size is always bounded.
 func (in *kbIngest) objectBody(obj *kbObject) (string, error) {
+	current, err := kbVisibleObject(in.engine.db, obj.ID)
+	if err != nil {
+		return "", err
+	}
+	if current.Kind == kbKindDoc {
+		content, _, err := in.renderItemSummary(in.engine.db, current)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return truncateUTF8Bytes(content, kbJobInputMaxBytes), err
+		}
+	}
 	var body string
-	err := in.engine.db.QueryRow(`SELECT body FROM search_docs WHERE doc_id=?`, "kb:"+obj.Kind+":"+obj.ID).Scan(&body)
+	err = in.engine.db.QueryRow(`SELECT body FROM search_docs WHERE doc_id=?`, "kb:"+current.Kind+":"+current.ID).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -449,9 +501,9 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 	}
 	defer tx.Rollback()
 	now := in.engine.clock().Unix()
-	res, err := tx.Exec(`UPDATE kb_objects SET output_hash=?, revision=revision+1, updated_at=?
-		WHERE object_id=? AND input_hash=? AND status<>? AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`,
-		kbHash(string(raw)), now, obj.ID, j.InputHash, kbObjectTrashed)
+	res, err := tx.Exec(`UPDATE kb_objects AS o SET output_hash=?, revision=revision+1, updated_at=?
+		WHERE object_id=? AND input_hash=? AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible,
+		kbHash(string(raw)), now, obj.ID, j.InputHash)
 	if err != nil {
 		return err
 	}
@@ -609,6 +661,10 @@ func (in *kbIngest) backoffJob(j kbJob, cause error) {
 		THEN ? ELSE ? END WHERE job_id=?`,
 		status, attempt, next, failure.At, failure.At, stored, failure.encode(), j.ID); err != nil {
 		log.Printf("knowledge-base: backoff job %s: %v", j.ID, err)
+		return
+	}
+	if !errors.Is(cause, errKBCommitConflict) && !errors.Is(cause, context.Canceled) {
+		in.engine.observeGeneration(j.ID, failure.Code)
 	}
 }
 

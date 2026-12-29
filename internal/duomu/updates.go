@@ -191,12 +191,15 @@ func outdated(have, latest string) bool {
 
 // versionMachine: a computer's collie, as "update all" needs it.
 type versionMachine struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Version  string `json:"version,omitempty"`
-	Local    bool   `json:"local"`
-	Online   bool   `json:"online"`
-	Outdated bool   `json:"outdated"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Version    string `json:"version,omitempty"`
+	Local      bool   `json:"local"`
+	Online     bool   `json:"online"`
+	ConnState  string `json:"conn_state,omitempty"`
+	ConnReason string `json:"conn_reason,omitempty"`
+	IsRouter   bool   `json:"is_router,omitempty"`
+	Outdated   bool   `json:"outdated"`
 }
 
 // getVersion: the latest release and which computers run an older one.
@@ -215,10 +218,26 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	latest := latestVersion(false)
+	now := s.restartNow()
+	routerMachine := ""
+	if s.sup != nil {
+		routerMachine = s.sup.routerOn()
+	}
 	old := []string{}
 	machines := []versionMachine{}
 	for _, m := range s.herdr.Machines() {
-		vm := versionMachine{ID: m.ID, Name: m.Name, Version: m.Version, Local: m.Local, Online: m.Local || m.Online}
+		online := m.Local || m.Online
+		cs := s.machineConnStatus(m.ID, online, now)
+		vm := versionMachine{
+			ID:         m.ID,
+			Name:       m.Name,
+			Version:    m.Version,
+			Local:      m.Local,
+			Online:     online,
+			ConnState:  cs.State,
+			ConnReason: cs.Reason,
+			IsRouter:   m.ID == routerMachine,
+		}
 		if m.Local {
 			vm.Version = version
 		}
@@ -275,6 +294,9 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "from": version, "version": latest})
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
+	}
+	if s.node {
+		s.notifyHubPlannedRestart(context.Background(), "upgrade")
 	}
 	s.beginRestart("upgrade")
 	restarting = true

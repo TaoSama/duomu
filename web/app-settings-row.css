@@ -101,12 +101,12 @@
     grid-column: 3; grid-row: 1 / span 2; align-self: center;
     display: inline-flex; align-items: center; gap: 6px; flex: none;
   }
-  #ha-health-row.pref.srow-group { grid-template-rows: auto; }
-  #ha-health-row > .srow-head > .srow-head-title { grid-row: 1; align-self: center; }
-  #ha-health-row > .srow-meta {
+  #ha-connect-card #ha-health-row.pref.srow-group { grid-template-rows: auto; }
+  #ha-connect-card #ha-health-row.pref.srow-group > .srow-head > .srow-head-title { grid-row: 1; align-self: center; }
+  #ha-connect-card #ha-health-row.pref.srow-group > .srow-meta {
     grid-column: 2; grid-row: 1; align-self: center; padding-right: 2px;
   }
-  #ha-health-row > .srow-head > .srow-acts { grid-row: 1; }
+  #ha-connect-card #ha-health-row.pref.srow-group > .srow-head > .srow-acts { grid-row: 1; }
 
   /* KB placement & auto-fade */
   #kb-placement.srow-group { display: grid; grid-template-columns: auto auto minmax(0, 1fr); row-gap: 0; column-gap: 10px; align-items: center; }
@@ -130,7 +130,7 @@
   .kb-set-row.srow > .srow-desc {
     grid-column: 1; grid-row: 2; font-size: var(--fs-small); color: var(--t-desc); line-height: calc(var(--lh-ui) + .1); margin-top: 3px;
   }
-  .kb-set-row.srow > .srow-main > .srow-ctrl { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+  .kb-set-row.srow > .srow-main > .srow-ctrl { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: inline-flex; align-items: center; }
   .kb-set-status.srow-field > .srow-acts { display: contents; }
 
   /* Projects & Topics */
@@ -139,10 +139,10 @@
   }
   .scopes-pref-row.srow > .srow-main { display: contents; }
   .scopes-pref-row.srow > .srow-main > .srow-title {
-    grid-column: 1; grid-row: 1; font-size: var(--fs-meta); font-weight: var(--fw-strong); color: var(--fg); line-height: 1.4;
+    grid-column: 1; grid-row: 1; font-size: 13.5px; font-weight: 500; color: var(--fg);
   }
   .scopes-pref-row.srow > .srow-desc {
-    grid-column: 1; grid-row: 2; font-size: var(--fs-small); color: var(--t-meta); line-height: 1.45; margin-top: 3px;
+    grid-column: 1; grid-row: 2; font-size: 12px; color: var(--t-secondary); margin-top: 2px;
   }
   .scopes-pref-row.srow > .srow-main > .srow-ctrl { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: flex; align-items: center; }
   .scopes-field.srow-field { display: flex; flex-direction: column; gap: 6px; }

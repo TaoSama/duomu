@@ -102,7 +102,7 @@
   display: none; position: absolute; right: 14px; bottom: 12px; padding: 4px 10px; border-radius: 999px;
   font-size: var(--fs-small); color: var(--t-meta); background: var(--bg); border: var(--bw) solid var(--line); pointer-events: none;
 }
-.viewer[data-mode="screen"]:not(.typing):not(:has(> .jump:not([hidden]))) > .screen-hint { display: block; }
+.viewer[data-mode="screen"]:not(.typing) > .screen-hint:not(:has(~ .jump:not([hidden]))) { display: block; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .screen { padding: 8px 10px 44px; } /* the last line clears the hint pill */
   .viewer[data-wheel="1"] > .screen { padding: 8px 16px 8px 10px; }
@@ -116,8 +116,8 @@
 .needs .ask { margin-top: 10px; }
 .needs .ask-head a { font-size: var(--fs-small); color: var(--t-meta); text-decoration: none; }
 .needs .ask-head a:hover { color: var(--fg); }
-.event:has(> .wstate) { grid-template-columns: 26px auto minmax(0, 1fr) auto; }
-.event:has(> .wstate) > span:nth-child(3) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.event.has-state { grid-template-columns: 26px auto minmax(0, 1fr) auto; }
+.event.has-state > span:nth-child(3) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .event > .wstate { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; }
 
 /* sidebar: Duomu's agents among yours, scheduled clock icon, and row hover/selected actions */
@@ -188,7 +188,7 @@
   .side .group > summary { min-height: 44px; display: flex; align-items: center; padding-block: 0; }
   .side .group > summary h2 { flex: 1; }
   .side .group.proj > summary { padding-block: 0; }
-  :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
   .leader-tree-toggle::after { content: ""; position: absolute; inset: -6px; }
   .ctx-menu .po { min-height: 44px; }
 }

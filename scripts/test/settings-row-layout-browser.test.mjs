@@ -151,8 +151,8 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
 
   // Verify Rule 4 in English (deterministic Latin glyph widths on Linux CI & macOS):
   // On 360px "Auto-failover grace period" + 4-item seg cannot fit on 1 line -> wraps to full row width;
-  // On 710px/860px it fits on 1 line -> stays compact desktop width.
-  for (const width of [360, 710]) {
+  // On 760px (foldable two-pane main column ~426px, still inside <=760px Rule 4) it fits on 1 line -> stays compact desktop width.
+  for (const width of [360, 760]) {
     const pRule4 = await open(t, { width, mobile: width <= 760, lang: "en", theme: "light" }, "#/devices/connect");
     await pRule4.locator("#ha-grace-seg").waitFor({ state: "visible" });
     const r4 = await pRule4.evaluate(() => {
@@ -165,8 +165,8 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
       assert.equal(r4.wrapped, true, `EN 360px grace seg must wrap onto its own row (${JSON.stringify(r4)})`);
       assert.ok(r4.segW >= r4.mainW - 2, `EN 360px wrapped grace seg must fill full row (${JSON.stringify(r4)})`);
     } else {
-      assert.equal(r4.wrapped, false, `EN 710px grace seg must stay single-line (${JSON.stringify(r4)})`);
-      assert.ok(r4.segW < r4.mainW - 40, `EN 710px single-line grace seg must stay compact (${JSON.stringify(r4)})`);
+      assert.equal(r4.wrapped, false, `EN 760px grace seg must stay single-line (${JSON.stringify(r4)})`);
+      assert.ok(r4.segW < r4.mainW - 40, `EN 760px single-line grace seg must stay compact (${JSON.stringify(r4)})`);
     }
   }
 

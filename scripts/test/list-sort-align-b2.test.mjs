@@ -59,7 +59,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500 }),
     addEventListener() {},
   };
-  const superThread = { parentElement: scroller, querySelectorAll: () => [], querySelector: () => null };
+  const superThread = { parentElement: scroller, classList: { toggle() {}, add() {}, remove() {} }, querySelectorAll: () => [], querySelector: () => null };
   const makeNode = (extra = {}) => ({
     hidden: false, textContent: "", innerHTML: "", className: "", title: "", disabled: false,
     classList: { toggle() {}, add() {}, remove() {} },

@@ -164,7 +164,10 @@ duomuApp.register(function* (shared) {
     if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
     if (typeof shared.renderTopicReader === "function") shared.renderTopicReader();
     const box = $("#super-thread");
-    if (!box || shared.view !== "collie") { clearWashObserver(); shared.refreshMainRail?.(); return; }
+    if (!box || shared.view !== "collie") {
+      if (box) markAfterTopic(box); // the chat may be drawn while another view is open
+      clearWashObserver(); shared.refreshMainRail?.(); return;
+    }
     applyFilter();
     shared.refreshMainRail?.();
   }
@@ -310,7 +313,13 @@ duomuApp.register(function* (shared) {
       }
       lastAppliedFilter = filter;
     }
+    markAfterTopic(box);
     placeWashes();
+  }
+  function markAfterTopic(box) {
+    let last = box.lastElementChild;
+    while (last?.classList.contains("pt-hide")) last = last.previousElementSibling;
+    $("#super-working")?.toggleAttribute?.("data-after-topic", !!last?.hasAttribute("data-pt-end"));
   }
   const inWindow = (name) => $$("#super-thread > [data-pt-topic]").some((el) => el.dataset.ptTopic === name);
   const closePending = () => { if (shared.pendingOpen) { shared.pendingOpen = false; shared.renderPendingBar?.(); } };

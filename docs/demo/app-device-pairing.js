@@ -57,7 +57,7 @@ duomuApp.register(function* (shared) {
     try {
       r = await listing;
     } catch (err) {
-      if (current()) (0, shared.drawDevicesBody)(body, `<p class="panel-intro">${(0, shared.esc)(err.message)}</p>`);
+      if (current()) (0, shared.drawDevicesBody)(body, `<div class="card load-err"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-devices-retry>${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>`);
       return;
     }
     if (!current()) return;
@@ -123,6 +123,7 @@ duomuApp.register(function* (shared) {
     finally { btn.disabled = false; }
   });
   (0, shared.$)("#devices-body").addEventListener("click", async (e) => {
+    if (e.target.closest("[data-devices-retry]")) { void loadDevices(); return; }
     const b = e.target.closest("button");
     if (!b) return;
     try {

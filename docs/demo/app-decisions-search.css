@@ -25,30 +25,24 @@
   .decided button::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2); }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  body:has(> #update-bar:not([hidden])) .decided {
+  body.has-update .decided {
     top: calc(env(safe-area-inset-top) + 64px + var(--update-bar-h, 48px) + 8px);
   }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
        (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .main:has(> #v-duomu:not([hidden])) > .decided {
+  body.view-duomu .main > .decided {
     top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 64px) + 8px);
   }
-  .main:has(> #v-duomu:not([hidden]) > .d-head .hdr-slots:not([hidden])) > .decided {
-    top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 114px) + 8px);
-  }
-  body:has(> #update-bar:not([hidden])) .main:has(> #v-duomu:not([hidden])) > .decided {
+  body.has-update.view-duomu .main > .decided {
     top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 64px) + var(--update-bar-h, 48px) + 16px);
-  }
-  body:has(> #update-bar:not([hidden])) .main:has(> #v-duomu:not([hidden]) > .d-head .hdr-slots:not([hidden])) > .decided {
-    top: calc(env(safe-area-inset-top) + var(--duomu-head-h, 114px) + var(--update-bar-h, 48px) + 16px);
   }
 }
 /* The decided banner floats above the chat (position: absolute on .decided):
    showing or hiding it must never change .d-head layout and shift content. */
 @media (max-width: 760px) and (min-height: 501px),
        (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  body:has(> #update-bar:not([hidden])) #v-duomu:not([hidden]) > .d-head {
+  body.has-update #v-duomu > .d-head {
     margin-bottom: calc(var(--update-bar-h, 48px) + 16px);
   }
 }
@@ -190,6 +184,8 @@
   font-size: var(--fs-meta); line-height: var(--lh-ui); font-variant-numeric: tabular-nums;
 }
 .ta-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+a.ta-title { text-decoration: none; }
+a.ta-title:is(:hover, :focus-visible) { text-decoration: underline; }
 .ta-reason {
   color: var(--t-secondary); font-size: var(--fs-small);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0;
@@ -441,8 +437,8 @@
 }
 
 /* empty state for Duomu */
-#super-thread:has(> .hello:only-child) { justify-content: safe center; }
 .hello { flex: none; margin-inline: auto; max-width: 520px; text-align: center; padding: 24px 8px; }
+#super-thread > .hello:only-child { margin-block: auto; }
 .hello img { width: 64px; height: 64px; border-radius: calc(16px * var(--round)); border: var(--bw) solid var(--line); }
 .hello h3 { margin: 16px 0 6px; font-size: calc(var(--fs-lead) + 2px); letter-spacing: var(--ls-title); }
 .hello p { margin: 0 0 18px; color: var(--t-desc); line-height: calc(var(--lh-ui) + 0.2); }
