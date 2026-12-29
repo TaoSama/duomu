@@ -146,11 +146,18 @@ func TestMain(m *testing.M) {
 	reapLocalOrphans = func(context.Context, string, string) (int, error) { return 0, nil }
 	// Launch tests use fake terminals and never start these programs. Whether
 	// this machine has them must not decide a result.
-	for _, name := range []string{"claude", "codex", "agy"} {
+	agents := []string{"claude", "codex", "agy"}
+	for _, name := range agents {
 		binCache.Store(name, "/usr/bin/true")
 	}
 	cleanupEnv := testenv.Isolate(testenv.Options{KeepUpdated: os.Getenv("COLLIE_REAP_HELPER") != ""})
 	code := m.Run()
+	for _, name := range agents {
+		if bin, _ := binCache.Load(name); bin != "/usr/bin/true" {
+			fmt.Fprintf(os.Stderr, "FAIL: a test left %s registered as %v; call restoreAgentBin before changing it\n", name, bin)
+			code = 1
+		}
+	}
 	cleanupEnv()
 	os.Exit(code)
 }

@@ -2,6 +2,7 @@
 # Prepare the pinned Playwright and Chromium on a GitHub-hosted Ubuntu runner.
 # DIR is cached between runs. A complete DIR needs no network access.
 set -euo pipefail
+shopt -s nullglob # an image that already has every package leaves no debs
 case "${1:-}" in
   -h|--help) echo 'usage: scripts/setup-browser.sh DIR'; exit 0 ;;
 esac
@@ -44,7 +45,8 @@ install_packages() {
 
 if [ -f "$dir/complete" ]; then
   # The debs were authenticated by apt when they were first downloaded.
-  sudo dpkg --install "$dir"/debs/*.deb
+  debs=("$dir"/debs/*.deb)
+  if [ "${#debs[@]}" -gt 0 ]; then sudo dpkg --install "${debs[@]}"; fi
 else
   rm -rf "$dir"
   mkdir -p "$dir/debs"
@@ -53,7 +55,8 @@ else
   sudo apt-get clean
   echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99keep-debs >/dev/null
   retry install_packages
-  cp /var/cache/apt/archives/*.deb "$dir/debs/"
+  debs=(/var/cache/apt/archives/*.deb)
+  if [ "${#debs[@]}" -gt 0 ]; then cp "${debs[@]}" "$dir/debs/"; fi
   touch "$dir/complete"
 fi
 
