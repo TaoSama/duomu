@@ -20,7 +20,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-const state = { ok: true, agents: [], shells: [], machines: [{ id: "hub", name: "hub", local: true, online: true }] };
+const hubState = { ok: true, agents: [], shells: [], machines: [{ id: "hub", name: "hub", local: true, online: true }] };
 const superOf = (...texts) => ({
   read: { id: `e${texts.length}`, latest: `e${texts.length}` },
   router: { status: "idle", fallback: null }, workers: [], pending: [], pinned: [], resource_alerts: [], queued: 0, settings: {}, sources: {}, timers: [],
@@ -47,7 +47,7 @@ async function otherHub(t, agent, { down = false } = {}) {
     res.writeHead(200, { ...cors, "Content-Type": "text/event-stream" });
     hub.streams++;
     req.on("close", () => { hub.streams--; });
-    res.write(`event: state\ndata: ${JSON.stringify({ ...state, agents: [{ pane_id: "p1", name: agent, topic: agent, status: "idle", kind: "claude", cwd: "/srv/demo", machine: "", is_agent: true }] })}\n\n`);
+    res.write(`event: state\ndata: ${JSON.stringify({ ...hubState, agents: [{ pane_id: "p1", name: agent, topic: agent, status: "idle", kind: "claude", cwd: "/srv/demo", machine: "", is_agent: true }] })}\n\n`);
   });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   t.after(async () => { server.closeAllConnections(); await new Promise((ok) => server.close(ok)); });
@@ -57,7 +57,8 @@ async function otherHub(t, agent, { down = false } = {}) {
 
 // account.hold(path) keeps answers back until the function it returns is called.
 const STORAGE_FULL = "the test's storage is full";
-async function open(t, { hash = "#/collie", hubs = [], external = [], history = [], tasks = { files: [] }, completed = { tasks: [] }, hold = [], prepare } = {}) {
+async function open(t, { hash = "#/collie", hubs = [], external = [], history = [], tasks = { files: [] }, completed = { tasks: [] }, hold = [], agents = [], prepare } = {}) {
+  const state = { ...hubState, agents };
   const held = new Map(), asked = [];
   const streams = [], account = {
     signedIn: true, id: "first", hubs, external, asked, history, tasks, completed, failing: [], thread: [], sessionStreams: 0,
@@ -669,6 +670,8 @@ const OWNED = ["snap", "sideOfflineCache", "account", "draft.x", "aside.v1.colli
   "pairAddr", "notified", "usedInboxReminders", "inboxSubs", "inboxChannel", "inboxOutAlert:c1", "wbReview", "wbHeroId", "settledAckAt.v1",
   "topAlerts.snoozed.v1", "fleetRollout.v1", "ha.lastSnapshot", "a-key-added-later"];
 const DEVICE = { theme: "dark", text: "large", sideW: 333, taskDockWidth: 444, "crewStrip.desktop": false };
+// The account's own arrangement: signing out keeps it for the same account.
+const LAYOUT = ["sideProjects", "sideFold", "sideDerivedOpen", "sideLeaderFold", "recentDirs", "recentDirs:node-a"];
 const TAB_TEXT = "duomu.optComposeDrafts.v1";
 const seed = (page) => page.evaluate(([owned, device, tab]) => {
   for (const key of owned) if (key !== "snap" && key !== "account") localStorage.setItem("duomu." + key, JSON.stringify({ v: 2, authGen: "gen", savedAt: Date.now(), slot: { id: "usage", label: "first account's" } }));
@@ -701,7 +704,7 @@ for (const way of ["signing out", "the hub naming another account"]) {
     }
     await page.waitForFunction(() => document.querySelector("#app").hidden, null, { timeout: 8000 });
     await page.waitForTimeout(200);
-    assert.deepEqual(await kept(page), [], "gone before the page is loaded again");
+    assert.deepEqual((await kept(page)).sort(), way === "signing out" ? [...LAYOUT].sort() : [], "gone before the page is loaded again");
     assert.deepEqual(await device(page), DEVICE);
     if (way === "signing out") return;
     await page.reload();
@@ -711,6 +714,98 @@ for (const way of ["signing out", "the hub naming another account"]) {
     assert.deepEqual(await device(page), DEVICE);
   });
 }
+
+const agentIn = (dir, i) => ({ pane_id: `p${i}`, terminal_id: `t${i}`, name: `worker ${i}`, agent: "claude", agent_status: "idle", cwd: `/srv/${dir}` });
+describe("the sidebar's arrangement", { concurrency: 4 }, () => {
+  // What the sidebar shows, and what is stored for it.
+  const layout = (page) => page.evaluate(() => {
+    const keys = [...document.querySelectorAll("#side-groups [data-proj-more]")].map((el) => el.dataset.projMore);
+    return {
+      order: keys.map((key) => key.split("/").pop()),
+      pinned: document.querySelectorAll("#side-groups .proj-pin-flag").length,
+      folded: document.querySelectorAll('#side-groups details[data-fold^="p:"]:not([open])').length,
+      recent: JSON.parse(localStorage.getItem("duomu.recentDirs") || "[]"),
+      pins: localStorage.getItem("duomu.sideProjects"),
+    };
+  });
+  const settled = async (page) => {
+    await page.waitForFunction(() => document.querySelector("#app")?.hidden === false && document.querySelectorAll("#side-groups [data-proj-more]").length === 2, null, { timeout: 8000 });
+    await page.waitForTimeout(500);
+    return layout(page);
+  };
+  async function arranged(t) {
+    const opened = await open(t, { agents: [agentIn("alpha", 1), agentIn("beta", 2)] });
+    const { page } = opened, plain = await settled(page);
+    await page.evaluate((last) => {
+      const key = [...document.querySelectorAll("#side-groups [data-proj-more]")].map((el) => el.dataset.projMore).find((k) => k.endsWith(last));
+      localStorage.setItem("duomu.sideProjects", JSON.stringify({ [key]: { p: true } }));
+      localStorage.setItem("duomu.sideFold", JSON.stringify({ ["p:" + key]: true }));
+      localStorage.setItem("duomu.recentDirs", '["/srv/private"]');
+    }, plain.order[1]);
+    await page.reload();
+    const mine = await settled(page);
+    assert.deepEqual([mine.order, mine.pinned, mine.folded, mine.recent], [[...plain.order].reverse(), 1, 1, ["/srv/private"]]);
+    return { ...opened, plain, mine };
+  }
+  async function signOut(page, account) {
+    account.signedIn = false;
+    await Promise.all([page.waitForEvent("load"), page.evaluate(() => { document.querySelector("#logout").click(); })]);
+    await page.waitForFunction(() => document.querySelector("#login")?.hidden === false && document.querySelector("#app")?.hidden, null, { timeout: 8000 });
+  }
+
+  test("signing out and in again as the same account keeps it", async (t) => {
+    const { page, account, mine } = await arranged(t);
+    await signOut(page, account);
+    await signIn(page, account, "first");
+    assert.deepEqual(await settled(page), mine);
+    await page.reload();
+    assert.deepEqual(await settled(page), mine);
+  });
+
+  for (const way of ["on this page", "in another tab while this one shows the sign-in form", "without the last one signing out", "that the hub does not name"]) {
+    test(`an account signing in ${way} does not get it`, async (t) => {
+      const { page, account, plain } = await arranged(t);
+      if (way === "without the last one signing out") {
+        account.id = "second";
+        await page.reload();
+      } else {
+        await signOut(page, account);
+        if (way.startsWith("in another tab")) {
+          account.signedIn = true;
+          account.id = "second";
+          const other = await page.context().newPage();
+          await other.goto(account.url.replace("/#", "/?t=token#"));
+          assert.deepEqual(await settled(other), plain);
+        }
+        await signIn(page, account, way === "that the hub does not name" ? "" : "second");
+      }
+      await page.waitForFunction(() => !localStorage.getItem("duomu.sideProjects"), null, { timeout: 8000 });
+      assert.deepEqual(await settled(page), plain);
+      // Nor does it come back for the first one.
+      await signOut(page, account);
+      await signIn(page, account, "first");
+      assert.deepEqual(await settled(page), plain);
+    });
+  }
+
+  test("one from an older build stays with the account that is signed in", async (t) => {
+    const { page, account, plain, mine } = await arranged(t);
+    await page.evaluate(() => { for (const key of ["account", "layout-account", "drafts-adopter"]) localStorage.removeItem("duomu." + key); });
+    await page.reload();
+    assert.deepEqual(await settled(page), mine);
+    await signOut(page, account);
+    await signIn(page, account, "second");
+    assert.deepEqual(await settled(page), plain);
+  });
+
+  test("one whose account could not be recorded is not shown to the next sign-in", async (t) => {
+    const { page, account, plain } = await arranged(t);
+    await page.evaluate(() => localStorage.removeItem("duomu.layout-account"));
+    await signOut(page, account);
+    await signIn(page, account, "first");
+    assert.deepEqual(await settled(page), plain);
+  });
+});
 
 test("a tab left open by the previous account keeps nothing of it for the next one", async (t) => {
   const { page, shown, account } = await open(t);
