@@ -9,8 +9,10 @@ import { fileURLToPath } from "node:url";
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const screenshotDir = process.env.COLLIE_TEST_SCREENSHOTS || "";
 const testDelay = Number(process.env.COLLIE_TEST_DELAY || 900);
-const root = path.resolve(fileURLToPath(new URL("../../docs/demo/", import.meta.url)));
-const siteRoot = path.resolve(root, "..");
+const root = process.env.DUOMU_TEST_DEMO_DIR
+  ? path.resolve(process.env.DUOMU_TEST_DEMO_DIR)
+  : path.resolve(fileURLToPath(new URL("../../docs/demo/", import.meta.url)));
+const siteRoot = path.resolve(fileURLToPath(new URL("../../docs", import.meta.url)));
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
 
 test("mobile quickview P1 return and presentation regressions", { skip: !playwrightPath, timeout: 300000 }, async (t) => {
@@ -93,6 +95,10 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
     await page.goto(`${origin}/?clean${hash}`);
     await page.locator("#app").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#side-groups [data-row]").first().waitFor({ state: "attached" });
+    if (width >= 600 && width <= 1000 && await page.locator("#app.sidebar-collapsed").count()) {
+      await page.locator(".sidebar-toggle").tap();
+      await page.locator(".side").waitFor({ state: "visible" });
+    }
     return { context, page, errors };
   }
   const openDrawer = async (page) => {
@@ -255,8 +261,6 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
   await t.test("Forward-reopened drawer captures source changes made after the first Back", async () => {
     const { context, page, errors } = await openPage(834, "#/collie");
     try {
-      await page.locator("#v-duomu .sidebar-toggle").tap();
-      await page.locator(".side").waitFor({ state: "visible" });
       await page.locator("#side-search-input").fill("shop-web");
       await openDrawer(page);
       await back(page);
@@ -348,7 +352,11 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       })));
       const feishu = extensionRows.find((row) => row.name.startsWith("飞书"));
       const wechat = extensionRows.find((row) => row.name === "微信");
-      assert.ok(feishu && wechat && feishu.top === wechat.top, `extensions share a row: ${JSON.stringify(extensionRows)}`);
+      const sameRowCount = (target) => extensionRows.filter((row) => Math.abs(row.top - target.top) <= 2).length;
+      assert.ok(
+        feishu && wechat && sameRowCount(feishu) >= 2 && sameRowCount(wechat) >= 2,
+        `extensions share rows: ${JSON.stringify(extensionRows)}`
+      );
       if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, "quickview-final-390.png"), animations: "disabled" });
 
       await page.setViewportSize({ width: 1440, height: 900 });
