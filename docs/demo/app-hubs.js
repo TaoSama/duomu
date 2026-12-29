@@ -47,16 +47,15 @@ duomuApp.register(function* (shared) {
     return out;
   }
   // The page's head asks for boot's data before the scripts load (index.html).
-  // Each answer serves one call; an old, failed or stale one is asked for again.
+  // Each answer serves one call; an old or failed one is asked for again.
   const EARLY_MAX_AGE_MS = 30000;
   function takeEarly(path, signal) {
     const early = globalThis.duomuEarlyAPI, hit = early.get(path);
     if (!hit) return null;
-    if (early.stale()) { dropEarly(); return null; }
     early.delete(path);
     if (signal?.aborted || globalThis.performance.now() - hit.at > EARLY_MAX_AGE_MS) { hit.ctrl.abort(); return null; }
     signal?.addEventListener("abort", () => hit.ctrl.abort(), { once: true });
-    return hit.res.then((res) => { if (early.stale()) throw new Error("signed out meanwhile"); return res; });
+    return hit.res;
   }
   // Boot has asked for all it needs: what is left must not answer a later call.
   function dropEarly() {
@@ -94,6 +93,7 @@ duomuApp.register(function* (shared) {
     } else if (res.status !== 204) {
       try { data = await res.json(); } catch { badJSON = true; }
     }
+    if (typeof opts.bootGen === "number" && typeof shared.authChanged === "function" && shared.authChanged()) throw new Error("the sign-in changed meanwhile"); // boot starts over
     if (res.status === 401) {
       const currentAuthVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
       const staleBoot = !!opts.signal?.aborted ||

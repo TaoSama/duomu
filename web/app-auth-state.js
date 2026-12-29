@@ -4,6 +4,9 @@ duomuApp.register(function* (shared) {
     get showLogin() { return showLogin; },
     get setLoginError() { return setLoginError; },
     get setBootScreen() { return setBootScreen; },
+    get holdAuthGen() { return holdAuthGen; },
+    get authChanged() { return authChanged; },
+    get startOver() { return startOver; },
     get login() { return login; },
     get pair() { return pair; },
     get initialPaneState() { return initialPaneState; },
@@ -120,9 +123,24 @@ duomuApp.register(function* (shared) {
     shared.sharePicker.auth(false);
     setTimeout(() => (0, shared.$)("#login-token").focus(), 50);
   }
-  // Answers the page's head asked for under another sign-in are void (index.html).
+  // "auth-gen" changes with every sign-in and sign-out, in any tab. What a page
+  // loaded under another one is void: boot starts over, no snapshot is kept.
+  const readAuthGen = () => shared.store.get("auth-gen", null);
+  let authGen = null; // the one this page's data belongs to
+  function holdAuthGen() { authGen = readAuthGen(); }
+  const authChanged = () => readAuthGen() !== authGen;
   function changeAuthGen() {
     shared.store.set("auth-gen", shared.draftStorage.newID());
+    shared.store.del("snap");
+    holdAuthGen();
+  }
+  // Load the page again rather than only what is still missing: answers, streams
+  // and timers of the other sign-in all go with it.
+  function startOver() {
+    if (!authChanged()) return false;
+    (0, shared.$)("#app").hidden = true;
+    location.reload();
+    return true;
   }
   async function login(token) {
     const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();

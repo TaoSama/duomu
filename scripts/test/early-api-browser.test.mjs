@@ -29,8 +29,10 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-// answer(path, nth) returns "abort", a status, or undefined for a normal answer.
-async function open(t, { hash = "", query = "", snap = null, answer = () => undefined, scriptGate = null, superBody = SUPER, noChannel = false } = {}) {
+// answer(path, nth) returns "abort", a status, undefined for a normal answer,
+// or a promise: the answer is what it was when asked, sent once that resolves
+// (to a status, if not 200).
+async function open(t, { hash = "", query = "", snap = null, answer = () => undefined, scriptGate = null, superBody = SUPER, noChannel = false, prepare } = {}) {
   const context = await browser.newContext({ serviceWorkers: "block" });
   t.after(() => context.close());
   const calls = [], errors = [];
@@ -44,7 +46,10 @@ async function open(t, { hash = "", query = "", snap = null, answer = () => unde
       const verdict = answer(url.pathname, nth);
       if (verdict === "abort") return route.abort("connectionreset").catch(() => {});
       if (verdict === "hang") return;
-      if (verdict?.then) { await verdict; return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(url.pathname === "/api/super" ? superBody : BODIES[url.pathname]) }).catch(() => {}); }
+      if (verdict?.then) {
+        const body = JSON.stringify(url.pathname === "/api/super" ? (typeof superBody === "function" ? superBody() : superBody) : BODIES[url.pathname]);
+        return route.fulfill({ status: await verdict || 200, contentType: "application/json", body }).catch(() => {});
+      }
       const status = verdict || 200;
       const body = status === 401 ? { error: "unauthorized" } : status !== 200 ? { error: "busy" } : url.pathname === "/api/super" ? (typeof superBody === "function" ? superBody() : superBody) : BODIES[url.pathname] ?? { items: [], sessions: [], kinds: [], models: [], aliases: [] };
       return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) }).catch(() => {});
@@ -59,6 +64,7 @@ async function open(t, { hash = "", query = "", snap = null, answer = () => unde
     if (value && !sessionStorage.getItem("seeded")) localStorage.setItem("duomu.snap", JSON.stringify(value));
     sessionStorage.setItem("seeded", "1");
   }, snap);
+  await prepare?.(context);
   const page = await context.newPage();
   if (noChannel) await page.addInitScript(() => { delete window.BroadcastChannel; });
   page.on("pageerror", (err) => errors.push(err.message));
@@ -247,4 +253,93 @@ test("signing in to another account in one tab shows only that account in a load
   await loading.locator("#super-thread", { hasText: "the second account" }).waitFor();
   assert.deepEqual(seen, []);
   assert.equal((await run.page.evaluate(() => JSON.stringify({ ...localStorage }))).includes(OLD_TEXT), false);
+});
+
+// Another tab signs in with a link, no sign-out first, while this one boots.
+async function signInElsewhere(run) {
+  const other = await run.context.newPage();
+  await other.goto(`${origin}/?t=other#/collie`);
+  await other.locator("#super-thread", { hasText: "the second account" }).waitFor();
+  return other;
+}
+async function watchForOld(context, seen) {
+  await context.exposeFunction("sawOld", () => seen.push("old text"));
+  await context.addInitScript((text) => {
+    new MutationObserver(() => {
+      if (document.querySelector("#app")?.hidden === false && document.querySelector("#super-thread")?.textContent.includes(text)) globalThis.sawOld();
+    }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true });
+  }, OLD_TEXT);
+}
+for (const status of [401, 200]) {
+  test(`a chat that came before another tab signed in is not shown once the session answers ${status}`, async (t) => {
+    let settle, body = chat(OLD_TEXT), first = true;
+    const session = new Promise((resolve) => { settle = resolve; }), seen = [];
+    const run = await open(t, {
+      hash: "#/collie", superBody: () => body, prepare: (context) => watchForOld(context, seen),
+      answer: (path) => { if (path === "/api/session" && first) { first = false; return session; } },
+    });
+    await run.page.waitForFunction(() => globalThis.duomuEarlyAPI === null); // boot has the chat and waits for the session
+    await run.page.waitForTimeout(200);
+    body = chat("the second account");
+    await signInElsewhere(run);
+    settle(status);
+    await run.page.locator("#super-thread", { hasText: "the second account" }).waitFor();
+    await run.page.waitForTimeout(500);
+    assert.deepEqual(seen, []);
+    assert.equal(await run.page.evaluate(() => document.querySelector("#login").hidden), true);
+    assert.equal((await run.page.evaluate(() => document.body.textContent + JSON.stringify({ ...localStorage }))).includes(OLD_TEXT), false);
+  });
+}
+
+test("a chat whose body ends after another tab signed in is not shown", async (t) => {
+  let body = chat(OLD_TEXT);
+  const seen = [];
+  const run = await open(t, { hash: "#/collie", superBody: () => body, prepare: async (context) => {
+    await watchForOld(context, seen);
+    // The first tab's first chat: headers at once, the body when let go.
+    await context.addInitScript(() => {
+      if (sessionStorage.getItem("held") || location.search) return;
+      const json = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const value = await json.call(this);
+        if (new URL(this.url).pathname === "/api/super" && !sessionStorage.getItem("held")) {
+          sessionStorage.setItem("held", "1");
+          await new Promise((resolve) => { globalThis.endBody = resolve; });
+        }
+        return value;
+      };
+    });
+  } });
+  await run.page.waitForFunction(() => globalThis.endBody);
+  body = chat("the second account");
+  await signInElsewhere(run);
+  await run.page.evaluate(() => globalThis.endBody?.()).catch(() => {}); // it may be loading again already
+  await run.page.locator("#super-thread", { hasText: "the second account" }).waitFor();
+  await run.page.waitForTimeout(500);
+  assert.deepEqual(seen, []);
+});
+
+test("a snapshot on screen goes away when another tab signs in before boot is done", async (t) => {
+  let body = chat("the second account");
+  const old = { ...SNAP, sup: chat(OLD_TEXT) };
+  const run = await open(t, { hash: "#/collie", snap: old, superBody: () => body, answer: (path, nth) => (path === "/api/session" && nth === 0 ? "hang" : undefined) });
+  await run.page.locator("#super-thread", { hasText: OLD_TEXT }).waitFor();
+  await run.page.evaluate(() => sessionStorage.setItem("stays", "1"));
+  const other = await run.context.newPage();
+  await other.addInitScript(() => sessionStorage.setItem("seeded", "1"));
+  await other.goto(`${origin}/?t=other#/collie`);
+  await run.page.locator("#super-thread", { hasText: "the second account" }).waitFor();
+  assert.equal((await run.page.evaluate(() => document.body.textContent + JSON.stringify({ ...localStorage }))).includes(OLD_TEXT), false);
+});
+
+test("a page still showing the previous account leaves no snapshot for the next one", async (t) => {
+  let body = chat(OLD_TEXT);
+  const run = await open(t, { hash: "#/collie", superBody: () => body });
+  await run.page.locator("#super-thread", { hasText: OLD_TEXT }).waitFor();
+  await run.page.evaluate(() => dispatchEvent(new Event("pagehide")));
+  assert.ok(await run.page.evaluate((text) => localStorage.getItem("duomu.snap")?.includes(text), OLD_TEXT));
+  body = chat("the second account");
+  await signInElsewhere(run);
+  await run.page.evaluate(() => dispatchEvent(new Event("pagehide")));
+  assert.equal(await run.page.evaluate((text) => !!localStorage.getItem("duomu.snap")?.includes(text), OLD_TEXT), false);
 });
