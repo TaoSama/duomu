@@ -188,7 +188,7 @@
   .side .group > summary { min-height: 44px; display: flex; align-items: center; padding-block: 0; }
   .side .group > summary h2 { flex: 1; }
   .side .group.proj > summary { padding-block: 0; }
-  :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
   .leader-tree-toggle::after { content: ""; position: absolute; inset: -6px; }
   .ctx-menu .po { min-height: 44px; }
 }

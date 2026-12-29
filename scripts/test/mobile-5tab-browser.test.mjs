@@ -335,12 +335,12 @@ test("drawer keeps project actions under sticky filters and moves the same searc
     const counts = document.querySelectorAll("#side-only .k");
     counts[0].textContent = "16";
     counts[1].textContent = "38";
-    return [".side-scroll", ".side-head", ".side-tools", "#side-view", "#side-only"].every(selector => {
+    return [".side-scroll", ".side-head", ".side-tools", ".side-filter-row"].every(selector => {
       const el = document.querySelector(selector);
       return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth;
     });
   });
-  assert.ok(filtersFit, "two-digit agent counts fit without clipping the view filters");
+  assert.ok(filtersFit, "two-digit counts scroll inside the strips without widening the drawer");
   await page.evaluate(() => {
     const scroller = document.querySelector(".side-scroll");
     const more = document.querySelector("[data-proj-more]");

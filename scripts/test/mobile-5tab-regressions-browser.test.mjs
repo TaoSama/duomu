@@ -6,6 +6,7 @@
 // - Tasks tab blank when entered from the chat, and the desktop panel beside it
 // - R1 P1-5 & R2 P1: Cold-start More counts, local pause, and cross-device timers-version SSE refresh
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { launchChromium, openMobile5TabDemo } from "./mobile-5tab-browser-harness.mjs";
 
@@ -405,4 +406,65 @@ test("Chat prioritizes the Dock pending total over queued events and Tasks stays
   await page.evaluate(() => window.DuomuI18n.setLang("en"));
   await check(100, false, 3, "100 pending confirmation");
   await check(0, false, 101, "101 in progress");
+});
+
+test("phone drawer filters use one desktop-height row with independent horizontal scrolling", async (t) => {
+  const desktop = await openDemo(t, { width: 1440, height: 900, mobile: false });
+  const rowHeight = async page => (await page.locator(".side-filter-row").boundingBox()).height;
+  const compact = await rowHeight(desktop.page);
+  for (const opts of [{ width: 390 }, { width: 344, lang: "en", theme: "dark" }]) {
+    const { page } = await openDemo(t, opts);
+    await page.locator("#v-duomu .back").tap();
+    await page.locator("body.mob-drawer-open #side-only button").first().waitFor();
+    assert.equal(await rowHeight(page), compact, "drawer filters occupy one desktop row");
+    for (const id of ["#side-view", "#side-only"]) {
+      const strip = page.locator(id);
+      const last = strip.locator("button").last();
+      assert.ok(await strip.evaluate(el => el.scrollWidth > el.clientWidth && el.scrollHeight <= el.clientHeight));
+      await last.tap();
+      await page.waitForFunction(selector => document.querySelector(selector).lastElementChild.matches(".on"), id);
+      assert.equal(await rowHeight(page), compact);
+      if (id === "#side-view") await strip.locator("button").first().tap();
+    }
+  }
+});
+
+test("a saved machine is revealed once when the hidden phone drawer opens after reload", async (t) => {
+  const check = async (engine, t) => {
+    const { page } = await openMobile5TabDemo(engine, t);
+    const open = async () => {
+      await page.locator("#v-duomu .back").tap();
+      await page.locator("body.mob-drawer-open #side-view").waitFor();
+    };
+    await open();
+    const strip = page.locator("#side-view");
+    const machine = strip.locator("button[data-view^='m:']").last();
+    const saved = await machine.getAttribute("data-view");
+    await machine.tap();
+    await page.reload({ waitUntil: "networkidle" });
+    const selected = strip.locator("button.on");
+    assert.equal(await selected.getAttribute("data-view"), saved);
+    assert.equal(await strip.evaluate(el => el.clientWidth), 0);
+    await open();
+    const painted = () => page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await painted();
+    assert.ok(await selected.evaluate(button => {
+      const box = button.getBoundingClientRect(), track = button.parentElement.getBoundingClientRect();
+      return box.left >= track.left - 1 && box.right <= track.right + 1;
+    }), "saved machine is visible without manually scrolling");
+    await strip.evaluate(el => { el.scrollLeft = 0; });
+    await page.setViewportSize({ width: 344, height: 844 });
+    await painted();
+    assert.equal(await strip.evaluate(el => el.scrollLeft), 0, "resizing preserves manual scrolling");
+  };
+  await t.test("Chromium", t => check(browser, t));
+  if (process.env.COLLIE_TEST_WEBKIT) {
+    await t.test("WebKit", async t => {
+      const { webkit } = createRequire(import.meta.url)(process.env.COLLIE_TEST_PLAYWRIGHT);
+      const engine = await webkit.launch({ executablePath: process.env.COLLIE_TEST_WEBKIT });
+      t.after(() => engine.close());
+      await check(engine, t);
+    });
+  }
 });
