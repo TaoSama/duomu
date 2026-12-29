@@ -796,28 +796,79 @@ duomuApp.register(function* (shared) {
     if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
   }
 
-  // A column edge dragged with mouse, finger or pen. onStart measures the
-  // layout once (reading it while the width changes would reflow on every
-  // move); onMove gets x and that, at most once a frame; onEnd runs once the
-  // pointer lets go (or the system takes it away).
-  function dragGrip(grip, { onStart, onMove, onEnd }) {
+  // A column edge dragged with mouse, finger or pen. On unfolded screens,
+  // wait for horizontal intent before capturing a touch and resizing.
+  const GRIP_SLOP = 8, DOUBLE_TAP_MS = 300, DOUBLE_TAP_RADIUS = 12;
+  function dragGrip(grip, { onStart, onMove, onEnd, onCancel, onDoubleTap }) {
+    let lastTap = null;
     grip.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || grip.classList.contains("on")) return;
+      if (e.button !== 0 || !e.isPrimary || grip.classList.contains("on")) return;
       const bounds = onStart();
       if (bounds === null) return;
-      e.preventDefault();
-      grip.setPointerCapture(e.pointerId);
-      document.body.classList.add("dragging"); grip.classList.add("on");
-      let x = null, raf = 0, moved = false;
-      const apply = () => { raf = 0; if (x !== null) { moved = true; onMove(x, bounds); } };
-      const move = (ev) => { if (ev.pointerId !== e.pointerId) return; x = ev.clientX; raf ||= requestAnimationFrame(apply); };
-      grip.addEventListener("pointermove", move);
-      grip.addEventListener("lostpointercapture", () => {
-        grip.removeEventListener("pointermove", move);
-        if (raf) cancelAnimationFrame(raf), apply();
-        document.body.classList.remove("dragging"); grip.classList.remove("on");
-        if (moved) onEnd();
-      }, { once: true });
+      const touch = bounds.compact && e.pointerType === "touch";
+      const controller = new AbortController(), { signal } = controller;
+      let axis = "", scroller, lastY = e.clientY, x, raf = 0;
+      function lock() {
+        axis = "x";
+        grip.setPointerCapture(e.pointerId);
+        document.body.classList.add("dragging"); grip.classList.add("on");
+      }
+      if (!touch) { e.preventDefault(); lock(); }
+      const apply = () => { raf = 0; onMove(x, bounds); };
+      function move(ev) {
+        if (ev.pointerId !== e.pointerId) return;
+        const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+        if (!axis) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < GRIP_SLOP) return;
+          lastTap = null;
+          if (Math.abs(dx) > Math.abs(dy)) lock();
+          else {
+            axis = "y";
+            // The grip is a sibling of both panes. Scroll the pane underneath.
+            scroller = document.elementsFromPoint(e.clientX, e.clientY).find(el =>
+              el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY));
+          }
+        }
+        if (axis === "y") {
+          if (scroller) scroller.scrollTop += lastY - ev.clientY;
+          lastY = ev.clientY;
+          return;
+        }
+        x = bounds.compact ? bounds.width + dx : ev.clientX;
+        raf ||= requestAnimationFrame(apply);
+      }
+      function finish(ev) {
+        if (ev.pointerId != null && ev.pointerId !== e.pointerId) return;
+        controller.abort();
+        if (raf) cancelAnimationFrame(raf);
+        const released = ev.type === "pointerup";
+        if (!axis && released && onDoubleTap) {
+          if (lastTap && ev.timeStamp - lastTap.timeStamp <= DOUBLE_TAP_MS &&
+              Math.hypot(ev.clientX - lastTap.clientX, ev.clientY - lastTap.clientY) <= DOUBLE_TAP_RADIUS) {
+            lastTap = null;
+            onDoubleTap();
+          } else lastTap = ev;
+        } else lastTap = null;
+        if (axis !== "x") return;
+        try {
+          if (!released && onCancel) onCancel(bounds);
+          else if (x !== undefined) {
+            if (raf) apply();
+            onEnd(bounds);
+          }
+        } finally {
+          document.body.classList.remove("dragging"); grip.classList.remove("on");
+          if (grip.hasPointerCapture(e.pointerId)) grip.releasePointerCapture(e.pointerId);
+        }
+      }
+      grip.addEventListener("pointermove", move, { signal });
+      for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+        grip.addEventListener(type, finish, { signal });
+      }
+      if (onCancel) {
+        window.addEventListener("resize", finish, { signal });
+        window.addEventListener("blur", finish, { signal });
+      }
     });
   }
   // The conversation keeps at least this much beside the sidebar and a file.
@@ -850,13 +901,40 @@ duomuApp.register(function* (shared) {
   const appLayout = (0, shared.$)("#app"), side = (0, shared.$)(".side");
   setSideW(shared.store.get("sideW", 0));
   addEventListener("resize", () => setSideW(shared.store.get("sideW", 0)));
-  let sideDragW = 0;
-  dragGrip((0, shared.$)("#side-grip"), {
-    onStart: () => (0, shared.narrow)() ? null : sideMax(),
-    onMove: (x, max) => { sideDragW = Math.round(Math.max(SIDE_MIN, Math.min(x, max))); setSideW(sideDragW, max); },
-    onEnd: () => { shared.store.set("sideW", sideDragW); (0, shared.fitTerm)(); },
+  // Compact columns have their own CSS limits, including the safe area.
+  const compactSide = () => !!getComputedStyle(appLayout).getPropertyValue("--compact-side-min");
+  function setCompactSideW(w) {
+    if (w) document.documentElement.style.setProperty("--compact-side-w", w + "px");
+    else document.documentElement.style.removeProperty("--compact-side-w");
+  }
+  setCompactSideW(shared.store.get("compactSideW", 0));
+  const sideGrip = (0, shared.$)("#side-grip");
+  function restoreSideWidth({ compact }) {
+    if (compact) setCompactSideW(shared.store.get("compactSideW", 0));
+    else setSideW(shared.store.get("sideW", 0));
+  }
+  function resetSideWidth() {
+    const compact = compactSide();
+    shared.store.set(compact ? "compactSideW" : "sideW", 0);
+    restoreSideWidth({ compact });
+    (0, shared.fitTerm)();
+  }
+  dragGrip(sideGrip, {
+    onStart: () => (0, shared.narrow)() ? null : { compact: compactSide(), width: side.offsetWidth, max: sideMax() },
+    onMove: (x, { compact, max }) => compact ? setCompactSideW(Math.max(1, x)) : setSideW(Math.max(1, x), max),
+    onCancel: restoreSideWidth,
+    onDoubleTap: resetSideWidth,
+    onEnd: ({ compact }) => {
+      const width = side.offsetWidth;
+      if (!width || compact !== compactSide() || (0, shared.narrow)()) return restoreSideWidth({ compact });
+      if (compact) setCompactSideW(width);
+      shared.store.set(compact ? "compactSideW" : "sideW", width);
+      (0, shared.fitTerm)();
+    },
   });
-  (0, shared.$)("#side-grip").addEventListener("dblclick", () => { shared.store.set("sideW", 0); setSideW(0); (0, shared.fitTerm)(); });
+  sideGrip.addEventListener("dblclick", (e) => {
+    if (!compactSide() || !e.sourceCapabilities?.firesTouchEvents) resetSideWidth();
+  });
 
   const sidebarToggle = (0, shared.$)(".sidebar-toggle");
   function fitExpandedSidebar() {
