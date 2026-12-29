@@ -311,14 +311,15 @@
     });
   }
   // "owner" is the account all this belongs to, NOBODY once it was cleared, and
-  // missing when that is not known. It changes only together with the clearing:
+  // UNKNOWN when the hub did not say. It changes only together with the clearing:
   // one that was cut short leaves the old owner, whom nobody else matches.
-  const NOBODY = "";
+  // It is missing only in a database no build with owners has opened yet.
+  const NOBODY = "", UNKNOWN = null;
   function clearFor(store, names, owner, epoch) {
     const session = store("composeSession");
     for (const name of names) store(name).clear();
     session.put(epoch, "epoch");
-    if (owner == null) session.delete("owner"); else session.put(owner, "owner");
+    session.put(owner, "owner");
   }
   const ALL_STORES = ["shares", ...DRAFT_STORES, "composeSession"];
   const clear = () => transaction(ALL_STORES, "readwrite", (store) => {
@@ -327,14 +328,16 @@
   // Opens the drafts for an account and returns the session to use them with.
   // Drafts that are not known to be its own are cleared first; if that fails so
   // does this. It writes nothing for the owner, so a full disk keeps the drafts.
-  const claim = (account) => transaction(ALL_STORES, "readwrite", (store, finish) => {
+  // adopt: this account may take over, once, what has never had an owner.
+  const claim = (account, adopt = false) => transaction(ALL_STORES, "readwrite", (store, finish) => {
     const session = store("composeSession");
     onResult(session.get("epoch"), (value) => {
       const epoch = value || 0;
       onResult(session.get("owner"), (owner) => {
         if (account && owner === account) { finish(epoch); return; }
+        if (account && adopt && owner === undefined) { session.put(account, "owner"); finish(epoch); return; }
         // A share received after signing out waits for whoever signs in.
-        clearFor(store, owner === NOBODY ? DRAFT_STORES : ["shares", ...DRAFT_STORES], account || null, epoch + 1);
+        clearFor(store, owner === NOBODY ? DRAFT_STORES : ["shares", ...DRAFT_STORES], account || UNKNOWN, epoch + 1);
         finish(epoch + 1);
       });
     });
