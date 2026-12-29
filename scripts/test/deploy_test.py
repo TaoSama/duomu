@@ -128,7 +128,7 @@ class DeployTest(unittest.TestCase):
         self.statefile.write_text(json.dumps(self.state))
         clean = {
             k: v for k, v in os.environ.items()
-            if not k.startswith(("DUOMU_", "COLLIE_", "HERDR_", "CLAUDE_CODE_", "ANTIGRAVITY_"))
+            if not k.startswith(("DUOMU_", "COLLIE_", "HERDR_", "APNS_", "CLAUDE_CODE_", "ANTIGRAVITY_"))
             and k not in ("ZDOTDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "LARK_PROFILE")
         }
         env = dict(clean, HOME=str(self.path / "home"), DUOMU_HOME=str(self.path / "home"),

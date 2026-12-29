@@ -93,6 +93,7 @@ RUNTIME_EXACT_ENV_KEYS = frozenset(
 
 RUNTIME_ENV_PREFIXES = (
     "HERDR_",
+    "APNS_",
     "CLAUDE_CODE_",
     "ANTIGRAVITY_",
     "DUOMU_PRESERVED_",

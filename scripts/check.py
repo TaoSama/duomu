@@ -336,6 +336,7 @@ def execute(plan, component):
             run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_go_ci.py"], env=env)
             run(["go", "build", "./..."], env=env)
             run(["go", "vet", "./..."], env=env)
+            run(["go", "test", "-count=1", "./internal/testenv"], env=env)
         if component in ("all", "internal") and plan["internal_duomu"]:
             run_internal_shards(env=env)
         if component in ("all", "other") and plan["go_packages"]:

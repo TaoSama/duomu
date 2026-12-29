@@ -84,7 +84,7 @@ async function setup(t) {
   const host = process.env.COLLIE_TEST_PREVIEW_HOST || "127.0.0.1";
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
     !k.startsWith("DUOMU_") && !k.startsWith("COLLIE_") && !k.startsWith("HERDR_") &&
-    !k.startsWith("CLAUDE_CODE_") && !k.startsWith("ANTIGRAVITY_") &&
+    !k.startsWith("APNS_") && !k.startsWith("CLAUDE_CODE_") && !k.startsWith("ANTIGRAVITY_") &&
     !["ZDOTDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "LARK_PROFILE",
       "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "OPENAI_BASE_URL", "OPENAI_API_KEY",
       "GH_TOKEN", "GITHUB_TOKEN", "XPC_SERVICE_NAME"].includes(k)

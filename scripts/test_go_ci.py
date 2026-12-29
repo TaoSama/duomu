@@ -145,6 +145,7 @@ class BrowserGateTests(unittest.TestCase):
             "ZDOTDIR": "/live/zsh",
             "CODEX_HOME": "/live/.codex",
             "CLAUDE_CONFIG_DIR": "/live/.claude",
+            "APNS_RELAY_AUTH_TOKEN": "live-apns-token",
             "COLLIE_TEST_PLAYWRIGHT": "/installed/playwright",
             "GITHUB_ACTIONS": "true",
         }
@@ -164,6 +165,7 @@ class BrowserGateTests(unittest.TestCase):
             "ZDOTDIR",
             "CODEX_HOME",
             "CLAUDE_CONFIG_DIR",
+            "APNS_RELAY_AUTH_TOKEN",
         ):
             self.assertNotIn(forbidden, cleaned)
         self.assertEqual(cleaned["COLLIE_HOME"], "/tmp/isolated-home")
@@ -183,7 +185,16 @@ class BrowserGateTests(unittest.TestCase):
             self.assertNotIn("DUOMU_CALLER_TOKEN", env)
             self.assertNotIn("DUOMU_HOME", env)
             self.assertNotIn("HERDR_PANE_ID", env)
+            self.assertNotIn("APNS_RELAY_AUTH_TOKEN", env)
             self.assertNotEqual(env.get("COLLIE_HOME"), "/live/.collie")
+
+        with (
+            mock.patch.dict(os.environ, polluted, clear=True),
+            mock.patch.object(check, "run") as run,
+        ):
+            check.execute({"build": True, "internal_duomu": False, "go_packages": [], "frontend": False}, "build")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn(["go", "test", "-count=1", "./internal/testenv"], commands)
 
     def test_stale_demo_fails_without_starting_browser(self):
         with (
