@@ -188,9 +188,9 @@ const kbRefFresh = `EXISTS (SELECT 1 FROM kb_objects fresh WHERE fresh.object_id
 // the period above; hash is explained at kbGeneratedCitation.
 func kbTopicRefsSQL(topic, onlyLinks string) string {
 	return strings.ReplaceAll(` SELECT topic_id tid,source_id src,1 active,created_at since,created_at until,NULL hash FROM kb_topic_pending WHERE topic_id=$topic
- UNION ALL SELECT g.node_id,g.source_id,l.state='active',0,l.updated_at,g.input_hash
+ UNION ALL SELECT g.node_id,g.source_id,l.state='active',MIN(0,l.updated_at),MAX(0,l.updated_at),g.input_hash
  FROM kb_generated g LEFT JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation='derived_from' WHERE g.node_id=$topic
- UNION ALL SELECT from_id,to_id,state='active',0,updated_at,NULL FROM kb_links WHERE from_id=$topic AND relation='derived_from'`, "$topic", topic) + onlyLinks
+ UNION ALL SELECT from_id,to_id,state='active',MIN(0,updated_at),MAX(0,updated_at),NULL FROM kb_links WHERE from_id=$topic AND relation='derived_from'`, "$topic", topic) + onlyLinks
 }
 
 // kbGeneratedCitation is a contribution g with its link l and its source o.

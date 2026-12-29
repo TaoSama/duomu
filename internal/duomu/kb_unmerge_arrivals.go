@@ -88,8 +88,8 @@ func kbReattributeArrivalsTx(tx *sql.Tx, holder, merged *kbObject, since, until 
 		EXISTS (SELECT 1 FROM kb_provenance p JOIN kb_provenance c ON c.source=p.source AND c.ref=p.ref WHERE p.object_id=o.object_id AND c.object_id=?1),
 		EXISTS (SELECT 1 FROM kb_provenance p JOIN kb_provenance c ON c.source=p.source AND c.ref=p.ref WHERE p.object_id=o.object_id AND c.object_id=?2)
 		FROM kb_objects o WHERE o.kind IN ('doc','person') AND o.object_id IN (
-			SELECT from_id FROM kb_links WHERE to_id=?1 AND holder='pipeline' AND updated_at BETWEEN ?3 AND ?4
-			UNION SELECT to_id FROM kb_links WHERE from_id=?1 AND holder='pipeline' AND updated_at BETWEEN ?3 AND ?4)`,
+			SELECT from_id FROM kb_links WHERE to_id=?1 AND holder='pipeline' AND abs(updated_at) BETWEEN ?3 AND ?4
+			UNION SELECT to_id FROM kb_links WHERE from_id=?1 AND holder='pipeline' AND abs(updated_at) BETWEEN ?3 AND ?4)`,
 		holder.ID, merged.ID, since, until)
 	found, err := kbCollectRows(rows, err, func(r *sql.Rows) (f finding, err error) {
 		return f, r.Scan(&f.id, &f.kind, &f.fromHolder, &f.fromMerged)
@@ -97,7 +97,7 @@ func kbReattributeArrivalsTx(tx *sql.Tx, holder, merged *kbObject, since, until 
 	if err != nil {
 		return err
 	}
-	const between = ` AND holder='pipeline' AND updated_at BETWEEN ? AND ? AND ` + kbLinkPair
+	const between = ` AND holder='pipeline' AND abs(updated_at) BETWEEN ? AND ? AND ` + kbLinkPair
 	for _, f := range found {
 		pair := []any{since, until, f.id, holder.ID, holder.ID, f.id}
 		if f.fromMerged {
@@ -115,7 +115,7 @@ func kbReattributeArrivalsTx(tx *sql.Tx, holder, merged *kbObject, since, until 
 		case f.fromHolder:
 			// The holder's own lines mention it as well. Date the link past the
 			// merge, so that it no longer depends on the other archive.
-			if _, err := tx.Exec(`UPDATE kb_links SET updated_at=? WHERE state='active'`+between, append([]any{until + 1}, pair...)...); err != nil {
+			if _, err := tx.Exec(`UPDATE kb_links SET updated_at=CASE WHEN updated_at<0 THEN -1 ELSE 1 END*? WHERE state='active'`+between, append([]any{until + 1}, pair...)...); err != nil {
 				return err
 			}
 		case f.fromMerged:

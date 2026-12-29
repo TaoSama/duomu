@@ -75,7 +75,7 @@ func (e *kbEngine) kbDropDepartedRows(tx *sql.Tx, manifest *kbMergeManifest, mer
 	}
 	// A row that an archive still inside brought along as well has to stay.
 	gone, kept := map[string]bool{}, map[string]bool{}
-	docs := map[string]bool{}
+	docs := map[string]bool{} // search entries and documents
 	logs := map[int64]bool{}
 	for _, d := range merges {
 		var m kbMergeManifest
@@ -107,6 +107,9 @@ func (e *kbEngine) kbDropDepartedRows(tx *sql.Tx, manifest *kbMergeManifest, mer
 		for _, k := range m.SearchDocs {
 			docs[k.DocID] = true
 		}
+		for _, id := range m.Documents {
+			docs[id] = true
+		}
 		for _, id := range m.MovedLogIDs {
 			logs[id] = true
 		}
@@ -118,6 +121,7 @@ func (e *kbEngine) kbDropDepartedRows(tx *sql.Tx, manifest *kbMergeManifest, mer
 	manifest.Provenance = slices.DeleteFunc(manifest.Provenance, func(k kbProvenanceKey) bool { return gone[k.rowKey()] })
 	manifest.Links = slices.DeleteFunc(manifest.Links, func(k kbLinkKey) bool { return gone[k.rowKey()] })
 	manifest.SearchDocs = slices.DeleteFunc(manifest.SearchDocs, func(k kbSearchRoute) bool { return docs[k.DocID] })
+	manifest.Documents = slices.DeleteFunc(manifest.Documents, func(id string) bool { return docs[id] })
 	manifest.MovedLogIDs = slices.DeleteFunc(manifest.MovedLogIDs, func(id int64) bool { return logs[id] })
 	return nil
 }

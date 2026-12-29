@@ -862,12 +862,21 @@ func (in *kbIngest) indexItemTx(tx *sql.Tx, obj *kbObject) (string, error) {
 }
 
 // reindexItemTx replaces the search entry of an archive that holds no lines. If
-// it did while something was merged into it, the entry still quotes them.
+// it did while something was merged into it, the entry still quotes them. A
+// shared link has text of its own to be found by, anything else has none left.
 func (in *kbIngest) reindexItemTx(tx *sql.Tx, obj *kbObject) error {
 	_, err := in.indexItemTx(tx, obj)
-	if errors.Is(err, sql.ErrNoRows) {
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if !kbRawKinds[obj.Kind] {
 		return nil
 	}
+	removed, err := deleteSearchDoc(tx, "kb:"+obj.Kind+":"+obj.ID)
+	if err != nil || !removed {
+		return err
+	}
+	_, err = bumpSearchDeleteGenTx(tx)
 	return err
 }
 

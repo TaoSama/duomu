@@ -54,10 +54,14 @@ func kbRestartGenerationTx(tx *sql.Tx, obj *kbObject) error {
 	// Text generated from this archive outlives the reset, so the record of where
 	// it came from has to as well: a person's cached profile and the title of a
 	// topic without points are only hidden along with a source they still link to,
-	// and a document's link to its chat dates it.
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-		SELECT DISTINCT p.topic_id,p.source_id,?,?,?,'',p.created_at FROM kb_topic_pending p WHERE p.source_id=?
-			AND NOT EXISTS (SELECT 1 FROM kb_topic_points WHERE topic_id=p.topic_id)`,
+	// and a document's link to its chat dates it. A candidate from outside every
+	// merge proves that the title is the archive's own, which date 1 records:
+	// it is earlier than any merge.
+	if _, err := tx.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+		SELECT DISTINCT p.topic_id,p.source_id,?1,?2,?3,'',CASE WHEN EXISTS (SELECT 1 FROM kb_past_merges WHERE src=?4 AND p.created_at BETWEEN since AND until)
+				OR EXISTS (SELECT 1 FROM kb_merges WHERE primary_id=?4 AND split=0 AND created_at<=p.created_at) THEN p.created_at ELSE 1 END
+			FROM kb_topic_pending p WHERE p.source_id=?4 AND NOT EXISTS (SELECT 1 FROM kb_topic_points WHERE topic_id=p.topic_id)
+		ON CONFLICT(from_id,to_id,relation) DO UPDATE SET updated_at=1 WHERE excluded.updated_at=1 AND state=?2 AND holder=?3`,
 		kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, obj.ID); err != nil {
 		return err
 	}

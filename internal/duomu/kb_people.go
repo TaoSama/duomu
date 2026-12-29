@@ -173,9 +173,7 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 	if _, err := kbInsertGeneratedLink(context.Background(), tx, personID, chatID, ""); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-		VALUES(?,?,?,?,?,?,?)`,
-		chatID, personID, kbLinkParticipates, kbLinkActive, kbWriterPipeline, "", now); err != nil {
+	if err := kbLinkParticipantTx(tx, chatID, personID, now); err != nil {
 		return "", err
 	}
 	// Link this person bidirectionally to any active project already linked to chatID.
@@ -205,6 +203,16 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 		}
 	}
 	return personID, nil
+}
+
+// kbLinkParticipantTx records that the lines a chat holds now name the person.
+// A link left over from a merge is dated anew: it rests on these lines alone.
+func kbLinkParticipantTx(tx *sql.Tx, chatID, personID string, now int64) error {
+	_, err := tx.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+		VALUES(?,?,?,?,?,'',?) ON CONFLICT(from_id,to_id,relation) DO UPDATE SET updated_at=excluded.updated_at
+		WHERE holder=excluded.holder AND state=excluded.state AND EXISTS (SELECT 1 FROM kb_past_merges WHERE src=excluded.from_id)`,
+		chatID, personID, kbLinkParticipates, kbLinkActive, kbWriterPipeline, now)
+	return err
 }
 
 func kbLinkPersonProjectTx(tx *sql.Tx, personID, projectID string, now int64) error {
@@ -678,9 +686,7 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 		if _, err := kbInsertGeneratedLink(ctx, tx, personID, source.ID, note); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-			VALUES(?,?,?,?,?,?,?)`,
-			source.ID, personID, kbLinkParticipates, kbLinkActive, kbWriterPipeline, "", now); err != nil {
+		if err := kbLinkParticipantTx(tx, source.ID, personID, now); err != nil {
 			return nil, err
 		}
 		var state string

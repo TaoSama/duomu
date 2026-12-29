@@ -20,44 +20,72 @@ import (
 // is read: unless it provably dates from outside the merge, the archives folded
 // in at that time have to be readable too.
 
-// ensureKBPastMerges keeps kb_past_merges: one row per archive (src) that once
+// kbPastMergesSchema keeps kb_past_merges: one row per archive (src) that once
 // held another (other), with the period in which the two were mixed. An
 // enclosing merge passes the mix on to its own primary, and an archive that is
 // folded into another one again is represented by its current holder. Triggers
 // recompute it from kb_merges, so that reads need only a lookup and no write
 // path has to remember it.
-func ensureKBPastMerges(db *sql.DB, store *kbStore) error {
-	if err := nameFoldedArchives(db, store); err != nil {
-		return err
-	}
-	const recompute = `
- DELETE FROM kb_past_merges;
- INSERT INTO kb_past_merges(src,other,since,until) SELECT src,other,since,until FROM kb_past_merges_live;
-`
-	ddl := `
-CREATE TABLE IF NOT EXISTS kb_past_merges(src TEXT NOT NULL, other TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL,
- PRIMARY KEY(src,other,since,until)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS kb_links_excluded_from ON kb_links(from_id,to_id) WHERE state='excluded';
-CREATE INDEX IF NOT EXISTS kb_links_excluded_to ON kb_links(to_id,from_id) WHERE state='excluded';
-DROP VIEW IF EXISTS kb_past_merges_live;
-CREATE VIEW kb_past_merges_live AS WITH RECURSIVE mixed(src,other,since,until) AS (
+//
+// What a folded archive was mixed with before says nothing about its new
+// primary, only about the links it brought along. mergeObjects therefore
+// negates the dates of the links a chat brings, and such a period is stored
+// negated as well: the two only ever match each other. Other archives are
+// folded so rarely that their links are not told apart. Chats folded by earlier
+// versions keep the dates they had; no library had any when this was written.
+//
+// All of it has to parse in SQLite 3.40, whose parser is limited to 100 levels:
+// one definition beyond that makes the whole database unreadable for the tools
+// that back it up. TestKBSchemaOpensInOlderSQLite checks this.
+func kbPastMergesSchema() (objects []kbSchemaObject) {
+	objects = []kbSchemaObject{
+		{"table", "kb_past_merges", `CREATE TABLE kb_past_merges(src TEXT NOT NULL, other TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL,
+ PRIMARY KEY(src,other,since,until)) WITHOUT ROWID`},
+		{"index", "kb_links_excluded_from", `CREATE INDEX kb_links_excluded_from ON kb_links(from_id,to_id) WHERE state='excluded'`},
+		{"index", "kb_links_excluded_to", `CREATE INDEX kb_links_excluded_to ON kb_links(to_id,from_id) WHERE state='excluded'`},
+		{"view", "kb_past_merges_live", `CREATE VIEW kb_past_merges_live AS WITH RECURSIVE mixed(src,other,since,until) AS (
   SELECT primary_id,merged_id,created_at,CASE WHEN undone_at<created_at THEN 9223372036854775807 ELSE undone_at END
    FROM kb_merges WHERE split=1
   UNION SELECT outer_merge.primary_id,m.other,MAX(m.since,outer_merge.created_at),
     CASE WHEN outer_merge.split=0 OR outer_merge.undone_at<outer_merge.created_at THEN m.until ELSE MIN(m.until,outer_merge.undone_at) END
    FROM mixed m JOIN kb_merges outer_merge ON outer_merge.merged_id=m.src
-   WHERE outer_merge.created_at<=m.until AND (outer_merge.split=0 OR outer_merge.undone_at<outer_merge.created_at OR outer_merge.undone_at>=m.since)
+   WHERE m.since>=0 AND outer_merge.created_at<=m.until AND (outer_merge.split=0 OR outer_merge.undone_at<outer_merge.created_at OR outer_merge.undone_at>=m.since)
+  UNION SELECT holder.primary_id,m.other,
+    CASE WHEN m.since>=0 AND k.kind='chat' THEN -MIN(m.until,holder.created_at) ELSE m.since END,
+    CASE WHEN m.since>=0 AND k.kind='chat' THEN -m.since ELSE MIN(m.until,holder.created_at) END
+   FROM mixed m JOIN kb_merges holder ON holder.merged_id=m.src AND holder.split=0 JOIN kb_objects k ON k.object_id=holder.primary_id
+   WHERE m.since<=holder.created_at
   UNION SELECT m.src,again.primary_id,m.since,m.until
    FROM mixed m JOIN kb_merges again ON again.merged_id=m.other AND again.split=0
- ) SELECT src,other,since,until FROM mixed WHERE other NOT IN (SELECT merged_id FROM kb_merges WHERE split=0);
-`
+ ) SELECT src,other,since,until FROM mixed WHERE other NOT IN (SELECT merged_id FROM kb_merges WHERE split=0)`},
+	}
 	for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
 		name := "kb_past_merges_" + strings.ToLower(op)
-		ddl += "DROP TRIGGER IF EXISTS " + name + ";\nCREATE TRIGGER " + name + " AFTER " + op + " ON kb_merges BEGIN" + recompute + "END;\n"
+		objects = append(objects, kbSchemaObject{"trigger", name, "CREATE TRIGGER " + name + " AFTER " + op + " ON kb_merges BEGIN" + kbRecomputePastMerges + "END"})
+	}
+	return objects
+}
+
+type kbSchemaObject struct{ kind, name, sql string }
+
+const kbRecomputePastMerges = `
+ DELETE FROM kb_past_merges;
+ INSERT INTO kb_past_merges(src,other,since,until) SELECT src,other,since,until FROM kb_past_merges_live;
+`
+
+// ensureKBPastMerges creates what is missing or differs. Nearly every open
+// finds it all in place and only reads.
+func ensureKBPastMerges(db *sql.DB, store *kbStore) error {
+	if err := nameFoldedArchives(db, store); err != nil {
+		return err
+	}
+	objects := kbPastMergesSchema()
+	ctx := context.Background()
+	if outdated, err := kbOutdatedObjects(ctx, db, objects); err != nil || len(outdated) == 0 {
+		return err
 	}
 	// Taking the write lock first makes several processes opening the database at
 	// once wait for each other. A transaction that starts by reading would fail.
-	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -66,11 +94,48 @@ CREATE VIEW kb_past_merges_live AS WITH RECURSIVE mixed(src,other,since,until) A
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, ddl+recompute+kbOpenMergesDDL()+"COMMIT;"); err != nil {
+	err = func() error {
+		outdated, err := kbOutdatedObjects(ctx, conn, objects)
+		if err != nil || len(outdated) == 0 {
+			return err
+		}
+		ddl := ""
+		for _, o := range outdated {
+			ddl += "DROP " + strings.ToUpper(o.kind) + " IF EXISTS " + o.name + ";\n"
+		}
+		for _, o := range outdated {
+			if o.sql != "" {
+				ddl += o.sql + ";\n"
+			}
+		}
+		_, err = conn.ExecContext(ctx, ddl+kbRecomputePastMerges)
+		return err
+	}()
+	if err == nil {
+		_, err = conn.ExecContext(ctx, "COMMIT")
+	}
+	if err != nil {
 		_, rollbackErr := conn.ExecContext(ctx, "ROLLBACK")
 		return errors.Join(err, rollbackErr)
 	}
 	return nil
+}
+
+// kbOutdatedObjects compares definitions with the stored ones. Those without
+// SQL are views of an unreleased version that older SQLite cannot parse.
+func kbOutdatedObjects(ctx context.Context, q rowContextQuerier, want []kbSchemaObject) ([]kbSchemaObject, error) {
+	rows, err := q.QueryContext(ctx, "SELECT type,name,COALESCE(sql,'') FROM sqlite_master WHERE name LIKE 'kb!_%' ESCAPE '!'")
+	stored, err := kbCollectRows(rows, err, func(r *sql.Rows) (o kbSchemaObject, err error) { return o, r.Scan(&o.kind, &o.name, &o.sql) })
+	if err != nil {
+		return nil, err
+	}
+	outdated := slices.DeleteFunc(slices.Clone(want), func(o kbSchemaObject) bool { return slices.Contains(stored, o) })
+	for _, o := range stored {
+		if o.kind == "view" && strings.HasPrefix(o.name, "kb_open_") {
+			outdated = append(outdated, kbSchemaObject{kind: o.kind, name: o.name})
+		}
+	}
+	return outdated, nil
 }
 
 // nameFoldedArchives fills in merged_id of merges older than that column.
@@ -104,13 +169,12 @@ type kbCitation struct{ Owner, Src, Since, Until string }
 const kbAfterMerges = "9223372036854775806"
 
 // kbLevel is a condition on kb_objects o that a cited archive has to satisfy.
-// open is the view of the once merged archives that do.
-type kbLevel struct{ readable, open string }
+type kbLevel string
 
 var (
-	kbLevelLive     = kbLevel{kbLiveLinkTarget, "kb_open_live"}
-	kbLevelArchive  = kbLevel{kbReadableArchive, "kb_open_archive"}
-	kbLevelEvidence = kbLevel{kbReadableEvidence, "kb_open_evidence"}
+	kbLevelLive     = kbLevel(kbLiveLinkTarget)
+	kbLevelArchive  = kbLevel(kbReadableArchive)
+	kbLevelEvidence = kbLevel(kbReadableEvidence)
 
 	kbLevels = []kbLevel{kbLevelLive, kbLevelArchive, kbLevelEvidence} // each includes the ones before it
 )
@@ -119,7 +183,7 @@ var (
 // archive the text may quote is readable, and none was removed from Owner.
 // kb_objects o has to be Src, or NULL if that no longer exists.
 func (c kbCitation) visible(level kbLevel) string {
-	return `(o.object_id IS NOT NULL AND ` + level.readable + ` AND ` + kbNotRemoved(c.Owner, c.Src) + c.unmixed(level) + `)`
+	return `(o.object_id IS NOT NULL AND ` + string(level) + ` AND ` + kbNotRemoved(c.Owner, c.Src) + c.unmixed(level) + `)`
 }
 
 func kbNotRemoved(a, b string) string {
@@ -139,34 +203,28 @@ const (
 func (c kbCitation) unmixed(level kbLevel) string {
 	return kbMixBegin + ` AND NOT EXISTS (SELECT 1 FROM kb_past_merges past WHERE past.src IN (` + c.Src + `)
  AND COALESCE(` + c.Since + `<=past.until AND ` + c.Until + `>=past.since,1)
- AND (` + kbMixClosed(level.open) + kbMixRemoved + ` OR NOT ` + kbNotRemoved(c.Owner, "past.other") + kbMixRemoved + `))` + kbMixEnd
+ AND (` + level.mixClosed() + kbMixRemoved + ` OR NOT ` + kbNotRemoved(c.Owner, "past.other") + kbMixRemoved + `))` + kbMixEnd
 }
 
-func kbMixClosed(open string) string {
-	return `NOT EXISTS (SELECT 1 FROM ` + open + ` WHERE object_id=past.other)`
+// mixClosed is the condition that past.other does not satisfy the level. It may
+// contain the same for a lower level, but no marks: those cannot be nested.
+func (l kbLevel) mixClosed() string {
+	return `NOT EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=past.other AND ` +
+		strings.NewReplacer(kbMixBegin, "", kbMixEnd, "", kbMixRemoved, "").Replace(string(l)) + `)`
 }
 
 // kbLinkCitation is a kb_links row l. One that dates from a merge may stem from
-// either half, whichever end was merged, unless a person made it.
+// either half, whichever end was merged, unless a person made it. A negated date
+// tells that its chat has been folded since, see kbPastMergesSchema. For the
+// other end it is a date like any other.
 var kbLinkCitation = kbCitation{"CASE past.src WHEN l.from_id THEN l.to_id ELSE l.from_id END", "l.from_id,l.to_id",
-	"l.updated_at", "CASE l.holder WHEN 'user' THEN -1 ELSE l.updated_at END"}
+	kbLinkDate, "CASE l.holder WHEN 'user' THEN -9223372036854775807 ELSE " + kbLinkDate + " END"}
+
+const kbLinkDate = `CASE past.src WHEN CASE l.relation WHEN 'participates' THEN l.from_id ELSE l.to_id END THEN l.updated_at ELSE abs(l.updated_at) END`
 
 // kbLinkedArchiveVisible checks kb_objects o at one end of l as the source of
 // whatever is at the other.
 var kbLinkedArchiveVisible = `(o.object_id IS NOT NULL AND ` + kbReadableArchive + ` AND ` + kbUnblockedLink + `)`
-
-// kbOpenMergesDDL lists the archives named as other in kb_past_merges that can
-// be read, once per level. Each view only builds on the ones before it.
-func kbOpenMergesDDL() string {
-	ddl := ""
-	for _, l := range kbLevels {
-		ddl += "DROP VIEW IF EXISTS " + l.open + ";\n"
-	}
-	for _, l := range kbLevels {
-		ddl += "CREATE VIEW " + l.open + " AS SELECT o.object_id FROM kb_objects o WHERE " + l.readable + ";\n"
-	}
-	return ddl
-}
 
 // kbQuery runs a statement built from the conditions above. SQLite compiles all
 // of their text on every call, although hardly any library has merged archives
@@ -242,18 +300,18 @@ func kbFitQuery(q kbQuerier, query string) (string, error) {
 	replace := []string{}
 	var closed []string
 	for _, l := range kbLevels {
-		if l == kbLevelEvidence && !strings.Contains(query, kbMixClosed(l.open)) {
+		if l == kbLevelEvidence && !strings.Contains(query, l.mixClosed()) {
 			break
 		}
 		if l == kbLevelLive || !simple {
 			// Each level only refers to the ones before it, which are known by now.
 			find := strings.NewReplacer(replace...).Replace(`SELECT value FROM json_each(?)
-				WHERE NOT EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=value AND ` + l.readable + `)`)
+				WHERE NOT EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=value AND ` + string(l) + `)`)
 			if closed, err = kbStringColumn(q.Query(find, string(idsJSON))); err != nil {
 				return "", err
 			}
 		}
-		replace = append(replace, kbMixClosed(l.open), kbIDList("past.other", closed))
+		replace = append(replace, l.mixClosed(), kbIDList("past.other", closed))
 	}
 	if !removed {
 		query = kbCutParts(query, kbMixRemoved, kbMixRemoved)
@@ -370,11 +428,11 @@ func kbMixedSources(q kbQuerier, idsJSON string) ([]kbMixedSource, error) {
 
 // kbMixedRowsSQL starts a statement with the generated rows of those periods.
 // A person seen in the surviving conversation itself is not one of them.
-const kbMixedRowsSQL = `WITH mixed AS MATERIALIZED (SELECT value->>'$.id' id,value->>'$.since' since,value->>'$.until' until FROM json_each(?)),
+var kbMixedRowsSQL = `WITH mixed AS MATERIALIZED (SELECT value->>'$.id' id,value->>'$.since' since,value->>'$.until' until FROM json_each(?)),
  logs AS (SELECT l.log_id,l.project_id FROM kb_project_log l JOIN mixed ON l.source_id=mixed.id AND l.created_at BETWEEN mixed.since AND mixed.until),
  pending AS (SELECT p.id,p.topic_id FROM kb_topic_pending p JOIN mixed ON p.source_id=mixed.id AND p.created_at BETWEEN mixed.since AND mixed.until),
  links AS (SELECT l.rowid link,mixed.id source,CASE WHEN l.from_id=mixed.id THEN l.to_id ELSE l.from_id END owner FROM kb_links l
-  JOIN mixed ON mixed.id IN (l.from_id,l.to_id) AND l.updated_at BETWEEN mixed.since AND mixed.until
+  JOIN mixed ON mixed.id IN (l.from_id,l.to_id) AND ` + strings.ReplaceAll(kbLinkDate, "past.src", "mixed.id") + ` BETWEEN mixed.since AND mixed.until
   JOIN kb_objects src ON src.object_id=mixed.id
   JOIN kb_objects own ON own.object_id=CASE WHEN l.from_id=mixed.id THEN l.to_id ELSE l.from_id END
   WHERE l.holder='pipeline' AND l.state='active' AND CASE WHEN src.kind IN ('chat','doc') THEN own.kind<>'doc' ELSE own.kind='topic' END

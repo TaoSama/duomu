@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -1171,6 +1172,16 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, l
 		citing = append(citing, topicID)
 	}
 	slices.Sort(citing)
+	// What is left of a removed source may be an archive that still holds other
+	// lines. Its links to topics are as little attributable to those as points.
+	removedJSON, err := json.Marshal(slices.Collect(maps.Keys(removed)))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM kb_links WHERE to_id IN (SELECT value FROM json_each(?)) AND relation=? AND holder=?
+		AND from_id IN (SELECT object_id FROM kb_objects WHERE kind='topic')`, string(removedJSON), kbDerivedLinkRelation, kbWriterPipeline); err != nil {
+		return nil, nil, nil, err
+	}
 	for _, topicID := range slices.Compact(citing) {
 		topicObj, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=? AND kind='topic'`, topicID))
 		if errors.Is(err, sql.ErrNoRows) {
