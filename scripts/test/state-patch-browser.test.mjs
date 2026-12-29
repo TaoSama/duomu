@@ -187,6 +187,19 @@ for (const [name, change] of [["a skipped number", { seq: 3 }], ["another base t
   });
 }
 
+for (const [name, data] of [["cut short", '{"seq":1,"from"'], ["without a list of ops", null], ["with a broken op", [null]]]) {
+  test(`a patch ${name} makes the page ask for whole texts`, async (t) => {
+    const { page, streams, until, shown } = await open(t);
+    const next = JSON.stringify(superOf("第一条 😀", "only in a whole text"));
+    streams[0].frame("super-patch", typeof data === "string" ? data : JSON.stringify({ ...patchOf(streams[0].last, next, 1), ops: data }));
+    await until(() => streams.length === 2 && streams[0].closed, "the page opened a new stream");
+    assert.equal(streams[1].query.has("patch"), false);
+    streams[1].whole(superOf("第一条 😀", "only in a whole text"));
+    await shown("only in a whole text");
+    assert.equal(await page.evaluate(() => document.querySelector("#login").hidden), true);
+  });
+}
+
 for (const late of [false, true]) {
   test(`a patch to an equally long whole text the page ${late ? "gets only afterwards" : "never got"} is not applied`, async (t) => {
     const { page, streams, until, shown } = await open(t);
@@ -618,6 +631,37 @@ describe("stored drafts", { concurrency: 4 }, () => {
     assert.deepEqual(seen, [0, 0], "the second clears it, which also ends the first one's session");
   });
 });
+
+// The page is loaded again only after the clearing, which may take its time.
+for (const way of ["signing out", "the hub naming another account"]) {
+  test(`${way} takes an open conversation off the page before the clearing is done`, async (t) => {
+    const external = [{ id: "s1", session: "s1", title: "first account session", kind: "claude", cwd: "/srv/demo", status: "idle" }];
+    const { page, until, account } = await open(t, { external, prepare: (context) => context.addInitScript(() => {
+      const { keys } = CacheStorage.prototype;
+      CacheStorage.prototype.keys = function () { return globalThis.holdClearing ? new Promise(() => {}) : keys.call(this); };
+    }) });
+    account.thread = [{ role: "user", text: "first account question" }, { role: "assistant", text: "first account answer" }];
+    const opened = async () => {
+      await page.evaluate(() => { location.hash = "#/x/s1"; globalThis.holdClearing = true; });
+      await page.waitForFunction(() => document.querySelector("#x-thread").textContent.includes("first account answer"), null, { timeout: 8000 });
+    };
+    if (way === "signing out") {
+      await opened();
+      await page.evaluate(() => document.querySelector("#logout").click());
+    } else {
+      await page.waitForTimeout(500);
+      await snapshot(page);
+      const release = account.hold("/api/session");
+      account.id = "second";
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await opened();
+      release();
+    }
+    await page.waitForFunction(() => document.querySelector("#app").hidden, null, { timeout: 8000 });
+    await until(() => account.sessionStreams === 0, "the conversation's stream closed");
+    assert.equal((await page.evaluate(() => document.querySelector("#app").textContent)).includes("first account answer"), false);
+  });
+}
 
 test("the account changing again during a sign-in shows only the last one", async (t) => {
   const { page, streams, shown, account } = await open(t);

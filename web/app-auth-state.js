@@ -153,8 +153,9 @@ duomuApp.register(function* (shared) {
   function holdAuthGen() { authGen = readAuthGen(); }
   const authChanged = () => readAuthGen() !== authGen;
   function changeAuthGen() {
-    shared.store.set("auth-gen", shared.draftStorage.newID());
-    shared.store.del("snap");
+    shared.store.del("snap"); // first: with storage full, this makes room for the id
+    // Without room still, none at all differs from the one there was.
+    if (!shared.store.set("auth-gen", shared.draftStorage.newID())) shared.store.del("auth-gen");
     holdAuthGen();
   }
   // Boot again rather than ask only for what is still missing: all the earlier
@@ -312,7 +313,9 @@ duomuApp.register(function* (shared) {
     let text = null, seq = 0;
     es.addEventListener(event, (e) => { text = e.data; seq = 0; handle(e); });
     es.addEventListener(event + "-patch", (e) => {
-      const next = applyTextPatch(text, seq, JSON.parse(e.data));
+      let next = null;
+      try { next = applyTextPatch(text, seq, JSON.parse(e.data)); }
+      catch (err) { console.warn("reading a state patch:", event, err); }
       if (next === null) {
         console.warn("state patch does not fit, reopening the stream:", event);
         text = null;

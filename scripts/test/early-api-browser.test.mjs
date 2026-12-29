@@ -323,6 +323,36 @@ test("a chat whose body ends after another tab signed in is not shown", async (t
   assert.deepEqual(seen, []);
 });
 
+test("a sign-in that finds the storage full still voids another tab's early answers", async (t) => {
+  let release, gated = false, body = chat(OLD_TEXT);
+  const run = await open(t, {
+    superBody: () => body, account: () => (body.entries[0].text === OLD_TEXT ? "first" : "second"),
+    scriptGate: () => gated && new Promise((resolve) => { release = resolve; }),
+    // The snapshot takes all the room there is.
+    prepare: (context) => context.addInitScript((message) => {
+      const { setItem } = Storage.prototype;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "duomu.auth-gen" && this.getItem("duomu.snap")) throw new DOMException(message, "QuotaExceededError");
+        return setItem.call(this, key, value);
+      };
+    }, STORAGE_FULL),
+  });
+  await appShown(run.page);
+  gated = true;
+  const loading = await run.context.newPage();
+  await loading.goto(`${origin}/#/collie`, { waitUntil: "commit" });
+  await earlyArrived(loading);
+  await run.page.evaluate(() => dispatchEvent(new Event("pagehide"))); // leaves a snapshot
+  assert.ok(await run.page.evaluate(() => localStorage.getItem("duomu.snap")));
+  body = chat("the second account");
+  gated = false;
+  await run.page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
+  await run.page.waitForFunction(() => !localStorage.getItem("duomu.snap"), null, { timeout: 8000 });
+  assert.equal(await loading.evaluate(() => globalThis.duomuEarlyAPI.stale()), true);
+  release();
+  await loading.locator("#super-thread", { hasText: "the second account" }).waitFor({ timeout: 8000 });
+});
+
 test("a snapshot on screen goes away when another tab signs in before boot is done", async (t) => {
   let body = chat("the second account");
   const old = { ...SNAP, sup: chat(OLD_TEXT) };
