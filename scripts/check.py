@@ -44,12 +44,14 @@ BROWSER_TESTS = (
     "scripts/test/conv-retry-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
     "scripts/test/mobile-topbar-layout-browser.test.mjs",
+    "scripts/test/foldable-source-policies-browser.test.mjs",
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
     "scripts/test/fold-sidebar-default-hidden-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/mobile-tab-shell-browser.test.mjs",
     "scripts/test/chat-rendering-browser.test.mjs",
+    "scripts/test/chat-press-hold-browser.test.mjs",
     "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
@@ -74,9 +76,13 @@ BROWSER_TESTS = (
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
+    "scripts/test/mobile-clipped-text-browser.test.mjs",
+    "scripts/test/mobile-load-states-browser.test.mjs",
     "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
+    "scripts/test/sidebar-compact-followup-browser.test.mjs",
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
+    "scripts/test/workbench-messages-foldable-browser.test.mjs",
 )
 
 

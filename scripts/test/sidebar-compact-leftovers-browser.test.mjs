@@ -251,10 +251,9 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
             machine: pmName?.textContent.trim() || "",
             summaryH: sr.height, h2H: h2r.height, h2Right: h2r.right,
             h2Overflow: h2.scrollWidth - h2.clientWidth,
-            gnameW: gnr.width, gnameCy: gnr.top + gnr.height / 2, gnameClipped: gname.scrollWidth > gname.clientWidth + 1,
-            pmW: pmr?.width || 0, pmCy: pmr ? pmr.top + pmr.height / 2 : null,
-            pmNameW: pmnr?.width || 0,
-            pmNameClipped: pmName ? pmName.scrollWidth > pmName.clientWidth + 1 : false,
+            gnameW: gnr.width, gnameRight: gnr.right, gnameCy: gnr.top + gnr.height / 2, gnameClipped: gname.scrollWidth > gname.clientWidth + 1,
+            pmW: pmr?.width || 0, pmLeft: pmr?.left ?? Infinity, pmRight: pmr?.right || 0, pmCy: pmr ? pmr.top + pmr.height / 2 : null,
+            pmNameW: pmnr?.width || 0, pmNameRight: pmnr?.right || 0, pmNameClipped: pmName ? pmName.scrollWidth > pmName.clientWidth + 1 : false,
             paW: par?.width || 0, paRight: par?.right || 0, paNW: panr?.width || 0,
             actsLeft: ar.left, actsCy: ar.top + ar.height / 2, actsRight: ar.right,
             addVisible: Boolean(addBtn && addBtn.getBoundingClientRect().width > 0),
@@ -320,6 +319,7 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
         assert.ok(p.pmNameW > 0, `${tag} [${p.name}/${p.machine}]: machine name visible`);
         if (p.machine.length <= 6) assert.equal(p.pmNameClipped, false, `${tag} [${p.name}/${p.machine}]: <=6-char machine name must not truncate`);
         else assert.ok(!p.pmNameClipped || (p.pmW >= 46 && p.pmNameW >= 30), `${tag} [${p.name}/${p.machine}]: machine tag stays distinguishable (pmW=${p.pmW.toFixed(1)}, pmNameW=${p.pmNameW.toFixed(1)})`);
+        assert.ok(p.pmNameRight <= p.pmRight + 0.5 && p.gnameRight <= p.pmLeft + 0.5, `${tag} [${p.name}/${p.machine}]: machine text inside tag and clear of name`);
         assert.ok(Math.abs(p.pmCy - p.gnameCy) <= 4, `${tag} [${p.name}]: machine tag on same line`);
         assert.ok(p.paNW >= 5 && p.paRight <= p.h2Right + 0.5,
           `${tag} [${p.name}]: session count stays visible and unclipped (paNW=${p.paNW.toFixed(1)}, paRight=${p.paRight.toFixed(1)}, h2Right=${p.h2Right.toFixed(1)})`);
