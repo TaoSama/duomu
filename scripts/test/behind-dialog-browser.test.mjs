@@ -61,6 +61,17 @@ test("off-screen rows are skipped only while a dialog blocks the page, and nothi
   await restored(page);
   assert.deepEqual(await look(page), before);
 
+  // The browser draws a marked row again once it comes near the screen.
+  await page.evaluate((lists) => {
+    const style = document.createElement("style");
+    style.id = "zz-near";
+    style.textContent = "[data-behind] { content-visibility: visible !important; contain: layout style paint; }";
+    document.head.append(style);
+    for (const list of document.querySelectorAll(lists)) for (const row of list.children) row.setAttribute("data-behind", "");
+  }, LISTS);
+  assert.deepEqual(places(await look(page)), places(before), "nor does a row drawn while still marked");
+  await page.evaluate(() => { document.querySelector("#zz-near").remove(); document.querySelectorAll("[data-behind]").forEach((row) => row.removeAttribute("data-behind")); });
+
   // Taken out of the page while open: no event says so.
   await page.evaluate(() => { const dialog = document.createElement("dialog"); document.body.append(dialog); dialog.showModal(); });
   assert.ok((await look(page))[0].behind > 0);

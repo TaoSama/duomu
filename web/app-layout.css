@@ -131,6 +131,8 @@
    had. The length is for a row that has never been laid out. */
 :where(#side-groups, .thread, .inbox-list) > * { contain-intrinsic-size: auto 80px; }
 [data-behind] { flex-shrink: 0; content-visibility: auto; }
+/* Contained, a group would grow by the margin that otherwise sticks out of it. */
+#side-groups > [data-behind] > :last-child { margin-bottom: 0; }
 .group > :is(summary, .group-label) h2 { display: flex; align-items: baseline; min-width: 0; }
 .gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group > :is(summary, .group-label) .count, .gon { flex: none; }
