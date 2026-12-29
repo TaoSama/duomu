@@ -181,7 +181,7 @@
   }
 
   /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ── */
-  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(:has(#v-auto.inbox-detail-open)):not(:has(#v-wb.inbox-detail-open)) .composer {
+  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(:has(#v-auto.inbox-detail-open)):not(:has(#v-wb.inbox-detail-open)) .composer:not(.runpane *) {
     padding-bottom: 8px;
   }
 

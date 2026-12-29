@@ -620,9 +620,9 @@ dialog.scope-sheet .scopes-form textarea {
   dialog.scope-sheet {
     width: 100vw;
     max-width: 100vw;
-    margin: auto 0 0;
+    margin: auto 0 max(0px, calc(100dvh - var(--vh) - var(--vtop, 0px)));
     border-radius: 16px 16px 0 0;
-    max-height: 88vh;
+    max-height: min(88dvh, calc(var(--vh) - 12px - env(safe-area-inset-top)));
   }
 }
 

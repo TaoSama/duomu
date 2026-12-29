@@ -369,7 +369,9 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .tm-form .seg.tm-mode { width: 100%; height: auto; min-height: 44px; flex-wrap: wrap; padding: 3px; }
   .tm-form .seg.tm-mode button { flex: 1 1 calc(33.333% - 4px); min-width: 44px; min-height: 44px; height: auto; padding: 0 8px; justify-content: center; }
-  .tm-form .tm-days button { min-width: 44px; width: 44px; height: 44px; }
+  .tm-form .tm-days-wrap { width: 100%; }
+  .tm-form .tm-days { display: grid; grid-template-columns: repeat(7, minmax(0, 44px)); justify-content: space-between; width: 100%; }
+  .tm-form .tm-days button { width: 100%; height: 44px; }
   .tm-form .tm-submit-group .btn.small,
   .tm-form .tm-add-clock,
   .tm-form .chip-btn,
@@ -411,6 +413,7 @@
     border-left: 0;
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
+    padding-inline: var(--safe-l, env(safe-area-inset-left)) env(safe-area-inset-right);
   }
   .th-head { padding: 10px 10px 10px 16px; }
   .th-head .icon-btn { width: 44px; height: 44px; }
