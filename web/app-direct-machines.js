@@ -30,7 +30,7 @@ duomuApp.register(function* (shared) {
     get threadLoadError() { return threadLoadError; },
     get keepThread() { return keepThread; },
     get sameMessages() { return sameMessages; },
-    get forgetThreads() { return forgetThreads; },
+    get forgetAllThreads() { return forgetAllThreads; },
     get forgetClosedThreads() { return forgetClosedThreads; },
     get took() { return took; },
   };
@@ -497,10 +497,21 @@ duomuApp.register(function* (shared) {
     while (threadCache.size > 20) threadCache.delete(threadCache.keys().next().value);
   }
 
-  // Without a filter, everything kept from the sessions seen so far goes.
-  function forgetThreads(match = () => true) {
+  function forgetThreads(match) {
     for (const key of [...threadCache.keys()]) if (match(key)) threadCache.delete(key);
     shared.dropParkedThreads?.(match);
+  }
+  // Signed out: nothing read so far may show again, nor may a stream still
+  // open bring it back. The next login opens its page anew.
+  function forgetAllThreads() {
+    forgetThreads(() => true);
+    shared.stream?.close(); shared.stream = null;
+    shared.extStream?.close(); shared.extStream = null;
+    resetChat();
+    const el = (0, shared.$)("#x-thread");
+    resetEarlier(el, null);
+    el.innerHTML = el._threadKey = el._sig = "";
+    el._msgs = el._plan = el._blocks = el._renderedMsgs = el._blockMessages = el._restore = null;
   }
   // A closed session is forgotten once its computer, being online, no longer lists it.
   function forgetClosedThreads({ ok, agents = [], shells = [], machines = [] }) {

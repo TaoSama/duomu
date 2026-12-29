@@ -42,6 +42,7 @@ function fixture() {
   };
   window.benchSuper = () => { for (const s of streams) if (s.path === "/api/events") s.emit("super", sup()); };
   window.benchLen = (id) => chats[id].length;
+  window.benchEvents = (type) => { for (const s of streams) if (s.path === "/api/events") s[type]?.(new Event(type.slice(2))); };
   window.benchAppend = (id, msg) => { chats[id].push(msg); };
 }
 

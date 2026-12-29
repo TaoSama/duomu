@@ -178,9 +178,59 @@ test("kept sessions are bounded and forgotten with the session or the login", { 
   assert.equal((await stats()).threads, full.threads - 1, "a closed session goes");
   await page.evaluate(() => testShared.forgetClosedThreads({ ok: true, agents: [], shells: [], machines: [{ id: "", online: false }] }));
   assert.equal((await stats()).threads, full.threads - 1, "an unreachable computer's sessions stay");
+  for (const type of ["onerror", "onopen"]) {
+    await page.evaluate((t) => window.benchEvents(t), type);
+    assert.deepEqual(await stats(), { threads: 0, elements: 0 }, type + ": another hub may answer next");
+    await goto(page, pane(1), "#thread");
+    await goto(page, pane(2), "#thread");
+    assert.ok((await stats()).threads > 0);
+  }
   await page.evaluate(() => testShared.showLogin());
   assert.deepEqual(await stats(), { threads: 0, elements: 0 });
 });
+
+for (const how of ["another tab signs out", "another tab signs out while offline", "the hub answers 401 after an outage"]) {
+  test(`no session survives when ${how}`, { skip, timeout: 60000 }, async (t) => {
+    const page = await open(t, PHONE);
+    await goto(page, pane(1), "#thread");
+    await goto(page, pane(2), "#thread");
+    if (how.endsWith("offline")) await page.evaluate(() => window.benchEvents("onerror"));
+    if (how.startsWith("another")) {
+      const other = await page.context().newPage();
+      await other.goto(ORIGIN + "/#/collie");
+      await other.waitForFunction(() => window.testShared?.notifyDraftChange);
+      await other.evaluate(() => testShared.notifyDraftChange(null));
+    } else {
+      await page.evaluate(() => {
+        const fetchDemo = window.fetchBefore = window.fetch;
+        window.fetch = (input, init) => new URL(input, location.href).pathname === "/api/session"
+          ? Promise.resolve(new Response("{}", { status: 401 })) : fetchDemo(input, init);
+        window.benchEvents("onerror");
+      });
+    }
+    await page.waitForFunction(() => document.querySelector("#app").hidden && !document.querySelector("#login").hidden);
+    const left = () => page.evaluate(() => ({ ...testShared.parkedThreadStats, shown: document.querySelectorAll("#thread .msg, #x-thread .msg").length }));
+    assert.deepEqual(await left(), { threads: 0, elements: 0, shown: 0 });
+    // A stream that was still open must not bring the session back.
+    await page.evaluate(() => window.benchPatch("b2:p1", { base: 0, from: 0, msgs: [{ kind: "user", text: "旧账号的消息" }], generation: "late" }));
+    assert.deepEqual(await left(), { threads: 0, elements: 0, shown: 0 });
+    // The next login finds nothing to show until the hub has answered.
+    const first = await page.evaluate(() => new Promise((done) => {
+      if (window.fetchBefore) window.fetch = window.fetchBefore;
+      const app = document.querySelector("#app");
+      new MutationObserver((_, watch) => {
+        if (app.hidden) return;
+        watch.disconnect();
+        done({ view: testShared.view, shown: document.querySelectorAll("#thread .msg").length, skeleton: !!document.querySelector("#thread .thread-skel") });
+      }).observe(app, { attributeFilter: ["hidden"] });
+      void testShared.boot();
+    }));
+    assert.deepEqual(first, { view: "pane", shown: 0, skeleton: true });
+    await page.waitForSelector("#thread .msg");
+    await page.evaluate(() => { location.hash = "#/p/b1%3Ap1"; });
+    await page.waitForFunction(() => testShared.current === "b1:p1");
+  });
+}
 
 test("an incremental session redraw equals a full one", { skip, timeout: 120000 }, async (t) => {
   const page = await open(t, DESKTOP);
