@@ -174,7 +174,8 @@ func (p *kbPlacement) step(ctx context.Context) error {
 		return nil
 	}
 	// Expired ingress only matters while the KB runs; a minute of slack is fine.
-	if !p.verifyHAOwner && p.host.sup.kb.currentSettings().Enabled && time.Since(p.lastPrune) >= kbIngressPruneEvery {
+	held := p.record.Recovery != nil && !p.record.Recovery.Started
+	if !held && !p.verifyHAOwner && p.host.sup.kb.currentSettings().Enabled && time.Since(p.lastPrune) >= kbIngressPruneEvery {
 		if err := p.pruneIngress(ctx); err != nil {
 			return err
 		}

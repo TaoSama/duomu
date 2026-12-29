@@ -228,3 +228,29 @@ func TestKBHAStandbyRestoresSnapshotOwner(t *testing.T) {
 		t.Fatalf("missing rollback: %+v", got)
 	}
 }
+
+func TestKBHAEmptyInitialLocalOwnerCanRestart(t *testing.T) {
+	sp, p, _, _, _ := kbTestPlacement(t)
+	sp.kb.stop()
+	stepKBPlacement(t, p)
+	p.verifyHAOwner = true
+	stepKBPlacement(t, p)
+	if p.verifyHAOwner || p.view.Load().Status != kbStatusOn {
+		t.Fatal("a verified initial library must be able to receive its first event")
+	}
+}
+
+func TestKBHARejectsMissingOwnerOnFirstSync(t *testing.T) {
+	sp, _, _, _, _ := kbTestPlacement(t)
+	sp.kb.stop()
+	m := newHAManager(sp.s, sp.db, sp.dir, HAOptions{Standby: true})
+	sp.s.ha = m
+	dir, err := ensureNoSymlinkSubdir(sp.dir, haStandbySubdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incoming, _ := newKBTestEnv(t)
+	if err = m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, incoming.s), 1, 1, "verified", 1); err == nil || m.kbSnapshotOwner != nil {
+		t.Fatal("accepted a snapshot without placement")
+	}
+}

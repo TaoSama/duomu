@@ -188,7 +188,11 @@ func (p *kbPlacement) verifyHAReady(ctx context.Context) error {
 		}
 		return fmt.Errorf("知识库接管校验失败：%s，%s", rec.haOwner(), reason)
 	}
-	if info.Epoch != rec.Epoch || info.Objects == 0 {
+	// A newly initialized local library can be legitimately empty. Never
+	// substitute an empty remote generation for a populated owner.
+	empty := info.Objects == 0 && info.Receipts == 0 && info.Cursor == 0 && info.Pending == 0
+	initialLocal := rec.Machine == "" && rec.Epoch == 1
+	if info.Epoch != rec.Epoch || (empty && !initialLocal) {
 		return fmt.Errorf("知识库接管校验失败：%s 代次不符或数据库为空，已暂停写入", rec.haOwner())
 	}
 	return nil
@@ -209,7 +213,11 @@ func (m *haManager) restoreKBSnapshotOwner() error {
 	if err != nil {
 		return err
 	}
-	if resolved != path || m.standbySnapPath != path {
+	recorded, err := filepath.EvalSymlinks(m.standbySnapPath)
+	if err != nil {
+		return err
+	}
+	if resolved != path || recorded != path {
 		return errors.New("unexpected standby snapshot path")
 	}
 	rec, err := readKBPlacementFile(path)

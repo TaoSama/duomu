@@ -1037,6 +1037,9 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 		if err != nil {
 			return err
 		}
+		if incoming.Epoch == 0 {
+			return errors.New("主备快照缺少知识库归属，已停止同步")
+		}
 		if m.kbSnapshotOwner != nil && m.standbySnapSHA != "" {
 			if err := checkKBHATransition(*m.kbSnapshotOwner, incoming); err != nil {
 				old, readErr := readKBPlacementFile(finalPath)

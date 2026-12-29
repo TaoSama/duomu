@@ -131,12 +131,16 @@ func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 				fail(w, err)
 				return
 			}
-			ingestion, err := kb.ingestionStatus(r.Context())
-			if err != nil {
-				fail(w, err)
-				return
+			out["generation"] = generation
+			// The local catalog is initialized lazily on first enable.
+			if status == kbStatusOn {
+				ingestion, err := kb.ingestionStatus(r.Context())
+				if err != nil {
+					fail(w, err)
+					return
+				}
+				out["ingestion"] = ingestion
 			}
-			out["generation"], out["ingestion"] = generation, ingestion
 		}
 		if s.herdr != nil {
 			out["machines"] = s.extMachineViews()

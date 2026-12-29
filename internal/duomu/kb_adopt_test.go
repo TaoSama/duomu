@@ -238,3 +238,64 @@ func TestKBAdoptionLiveBudgetHandshake(t *testing.T) {
 		t.Fatal("did not resume normal processing")
 	}
 }
+
+func TestKBAdoptionExpiryWhileHeldAndAfterStart(t *testing.T) {
+	p, _, _, in := kbAdoptFixture(t, false)
+	db := p.host.sup.db
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO kb_source_delivery(seq,source,ref,locator,event,payload_bytes,expires_at) VALUES(1,'s','r','1','{}',2,0)`)
+	in.End = 1
+	if _, err := p.recoverOwnership(t.Context(), in); err == nil {
+		t.Fatal("preview accepted expired input")
+	}
+	run := func(req kbRecoveryRequest) string {
+		t.Helper()
+		response, err := p.recoverOwnership(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.(map[string]any)["revision"].(string)
+	}
+	exec("UPDATE kb_source_delivery SET expires_at=unixepoch()+600")
+	rev := run(kbPreviewAdoption(t, p, in))
+	exec("UPDATE kb_source_delivery SET expires_at=0")
+	stepKBPlacement(t, p)
+	if _, err := p.recoverOwnership(t.Context(), kbRecoveryRequest{Action: "start", Revision: rev}); err == nil {
+		t.Fatal("expired held item started")
+	}
+	run(kbRecoveryRequest{Action: "rollback", Revision: rev})
+	exec("UPDATE kb_source_delivery SET expires_at=unixepoch()+600")
+	rev = run(kbPreviewAdoption(t, p, in))
+	rev = run(kbRecoveryRequest{Action: "start", Revision: rev})
+	exec("UPDATE kb_source_delivery SET expires_at=0")
+	waitForKBTest(t, func() bool {
+		stepKBPlacement(t, p)
+		return p.view.Load().Status == kbStatusOn && p.view.Load().Owner.Recovery != nil
+	})
+	if p.sourceGaps() != 1 {
+		t.Fatal("expired input not accounted for")
+	}
+	move := kbRecoveryRequest{Action: "advance", Revision: rev, Through: 1}
+	if _, err := p.recoverOwnership(t.Context(), move); err == nil {
+		t.Fatal("advanced without acknowledging lost source")
+	}
+	move.Confirmation = "acknowledge-source-gaps"
+	rev = run(move)
+	stepKBPlacement(t, p)
+	finish := kbRecoveryRequest{Action: "release", Revision: rev, Confirmation: "resume-normal-processing"}
+	if _, err := p.recoverOwnership(t.Context(), finish); err == nil {
+		t.Fatal("released an unconfirmed gap")
+	}
+	finish.Confirmation = "resume-after-source-gaps"
+	rev = run(finish)
+	stepKBPlacement(t, p)
+	run(kbRecoveryRequest{Action: "finish", Revision: rev})
+	if p.record.Recovery != nil || p.record.Epoch != 2 {
+		t.Fatal("verified gap permanently blocked recovery")
+	}
+}

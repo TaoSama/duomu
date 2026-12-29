@@ -22,14 +22,15 @@ var errKBAdoptConflict = errors.New("知识库归属或恢复进度已变化，�
 // Stored in the placement itself so snapshot replacement never separates a
 // recovered owner from its input watermark and model allowance.
 type kbRecoveryState struct {
-	ID         string             `json:"id"`
-	Before     *kbPlacementRecord `json:"before"`
-	Inspection kbOwnerInspection  `json:"inspection"`
-	Started    bool               `json:"started"`
-	Through    int64              `json:"through"`
-	End        int64              `json:"end"`
-	Limit      int                `json:"limit"`
-	Releasing  bool               `json:"releasing,omitempty"`
+	ID           string             `json:"id"`
+	Before       *kbPlacementRecord `json:"before"`
+	Inspection   kbOwnerInspection  `json:"inspection"`
+	Started      bool               `json:"started"`
+	Through      int64              `json:"through"`
+	End          int64              `json:"end"`
+	Limit        int                `json:"limit"`
+	AcceptedGaps bool               `json:"accepted_gaps,omitempty"`
+	Releasing    bool               `json:"releasing,omitempty"`
 }
 
 type kbRecoveryRequest struct {
@@ -187,6 +188,9 @@ func (p *kbPlacement) planRecovery(ctx context.Context, in kbRecoveryRequest) (*
 	if in.End < check.Cursor {
 		return nil, errors.New("批准的末序号不能低于目标已接收的游标")
 	}
+	if err := p.checkRecoveryExpiry(ctx, in.End); err != nil {
+		return nil, err
+	}
 	var n, oldRows int64
 	if err := p.host.sup.db.QueryRowContext(ctx, "SELECT count(*),count(CASE WHEN seq<=? THEN 1 END) FROM kb_source_delivery WHERE seq<=?", check.Cursor, in.End).Scan(&n, &oldRows); err != nil {
 		return nil, err
@@ -195,6 +199,19 @@ func (p *kbPlacement) planRecovery(ctx context.Context, in kbRecoveryRequest) (*
 		return nil, errors.New("积压与目标游标不连续，停止接管")
 	}
 	return &kbRecoveryState{Before: &old, Inspection: check, Through: check.Cursor, End: in.End}, nil
+}
+
+// Retention still applies after approval. Before start the operator can
+// roll back; later gaps require an explicit, audited acknowledgement.
+func (p *kbPlacement) checkRecoveryExpiry(ctx context.Context, end int64) error {
+	var expired bool
+	if err := p.host.sup.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kb_source_delivery WHERE seq<=? AND expires_at<=?)", end, time.Now().Unix()).Scan(&expired); err != nil {
+		return err
+	}
+	if expired {
+		return errors.New("批准范围包含已过期内容，请撤回并核对来源缺口")
+	}
+	return nil
 }
 
 func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryRequest, r kbRecoveryReport) (kbPlacementRecord, error) {
@@ -215,6 +232,12 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 		if err := p.nodeControl(ctx, next.Machine, "inspect", next.Epoch, nil, &fresh); err != nil || fresh != state.Inspection {
 			return next, errors.New("目标库已变化，请撤回后重新预检")
 		}
+		if err := p.checkRecoveryExpiry(ctx, state.End); err != nil {
+			return next, err
+		}
+		if r.Remaining != state.End-state.Through {
+			return next, errKBAdoptConflict
+		}
 		state.Started = true
 	case "advance":
 		if !state.Started || state.Releasing || r.Owner == nil || r.Owner.ID != state.ID || r.Owner.Release || r.Owner.Limit != state.Limit {
@@ -226,17 +249,29 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 		if r.InBatch != 0 && in.Through != state.Through || (in.Through == state.Through && in.Limit == state.Limit) {
 			return next, errKBAdoptConflict
 		}
-		if in.Through > state.Through && (r.Remaining != state.End-state.Through || in.Limit > 0 && r.Owner.Used >= in.Limit) {
+		if in.Through > state.Through && r.Remaining != state.End-state.Through {
+			if in.Confirmation != "acknowledge-source-gaps" {
+				return next, errors.New("积压已出现缺口，核对来源和留存后再确认")
+			}
+			state.AcceptedGaps = true
+		}
+		if in.Through > state.Through && in.Limit > 0 && r.Owner.Used >= in.Limit {
 			return next, errors.New("积压序列已变化或模型额度已用尽，请核对")
 		}
 		state.Through, state.Limit = in.Through, in.Limit
 	case "release":
-		if !state.Started || state.Releasing || state.Through != state.End || r.Remaining != 0 || r.Owner == nil || r.Owner.ID != state.ID || in.Confirmation != "resume-normal-processing" {
+		if !state.Started || state.Releasing || state.Through != state.End || r.Remaining != 0 || r.Owner == nil || r.Owner.ID != state.ID || (in.Confirmation != "resume-normal-processing" && in.Confirmation != "resume-after-source-gaps") {
 			return next, errKBAdoptConflict
 		}
 		var final kbOwnerInspection
-		if err := p.nodeControl(ctx, next.Machine, "inspect", next.Epoch, nil, &final); err != nil || final.Epoch != next.Epoch || final.Cursor != state.End || final.Pending != 0 || !final.Leased {
+		if err := p.nodeControl(ctx, next.Machine, "inspect", next.Epoch, nil, &final); err != nil || final.Epoch != next.Epoch || final.Cursor > state.End || final.Pending != 0 || !final.Leased {
 			return next, errors.New("请确认运行库已接收指定范围且所有待处理任务已经完成")
+		}
+		if final.Cursor != state.End && in.Confirmation != "resume-after-source-gaps" {
+			return next, errors.New("末条来源已失效，请核对实际游标再解除")
+		}
+		if final.Cursor < state.End {
+			state.AcceptedGaps = true
 		}
 		state.Releasing = true
 	case "finish":
