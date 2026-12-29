@@ -2,18 +2,25 @@ package duomu
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
+
+	"modernc.org/sqlite"
 )
 
 const (
 	kbJobDiagnosticPrefix    = "kb1:"
 	kbJobErrorGeneric        = "generation_failed"
+	kbJobErrorStorage        = "storage_failed"
 	kbJobErrorTimeout        = "timeout"
 	kbJobErrorMachineOffline = "machine_offline"
 	kbJobErrorInvalidJSON    = "invalid_json"
@@ -22,6 +29,10 @@ const (
 	kbJobErrorNetwork        = "network_error"
 	kbJobErrorProjectFields  = "project_refresh_invalid_fields"
 	kbJobErrorProjectSummary = "project_refresh_empty_summary"
+
+	kbStorageReasonMaxLen = 160
+	kbSQLiteCodeBusy      = 5 // SQLITE_BUSY
+	kbSQLiteCodeLocked    = 6 // SQLITE_LOCKED
 )
 
 var (
@@ -34,6 +45,12 @@ type kbInvalidResult struct{ error }
 
 func (e kbInvalidResult) Unwrap() error { return e.error }
 
+// kbStorageError marks a local database, index, or filesystem failure rather
+// than an upstream model generation failure.
+type kbStorageError struct{ error }
+
+func (e kbStorageError) Unwrap() error { return e.error }
+
 type kbModelResponseError struct {
 	error
 	details smallModelResponseDetails
@@ -45,6 +62,7 @@ type kbJobDiagnostic struct {
 	Code       string                     `json:"last_error_code,omitempty"`
 	At         int64                      `json:"last_error_at,omitempty"`
 	HTTPStatus int                        `json:"last_error_http_status,omitempty"`
+	Reason     string                     `json:"last_error_reason,omitempty"`
 	Response   *smallModelResponseDetails `json:"-"`
 }
 
@@ -85,8 +103,157 @@ func kbJobFailure(cause error, at int64) kbJobDiagnostic {
 				d.Code = kbJobErrorNetwork
 			}
 		}
+	case isKBStorageError(cause):
+		d.Code = kbJobErrorStorage
+		d.Reason = sanitizeKBStorageReason(cause)
 	}
 	return d
+}
+
+func isKBStorageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var storageErr kbStorageError
+	if errors.As(err, &storageErr) {
+		return true
+	}
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		return true
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return true
+	}
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) {
+		return true
+	}
+	return errors.Is(err, sql.ErrConnDone) || errors.Is(err, sql.ErrTxDone)
+}
+
+func isKBNonRetryableStorageError(err error) bool {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		primary := se.Code() & 0xff
+		return primary != kbSQLiteCodeBusy && primary != kbSQLiteCodeLocked
+	}
+	var pathErr *fs.PathError
+	var linkErr *os.LinkError
+	if errors.As(err, &pathErr) || errors.As(err, &linkErr) {
+		return errors.Is(err, fs.ErrPermission) ||
+			errors.Is(err, syscall.EROFS) ||
+			errors.Is(err, syscall.ENOSPC) ||
+			errors.Is(err, syscall.ENOTDIR) ||
+			errors.Is(err, syscall.EISDIR)
+	}
+	return false
+}
+
+// sanitizeKBStorageReason produces a privacy-safe diagnostic summary for local
+// SQLite/filesystem failures without leaking outer error wrappers, file paths,
+// or archived text.
+func sanitizeKBStorageReason(cause error) string {
+	var se *sqlite.Error
+	if errors.As(cause, &se) {
+		code := se.Code()
+		msg := strings.TrimSpace(se.Error())
+		msg = strings.TrimSuffix(msg, fmt.Sprintf("(%d)", code))
+		msg = sanitizeKBStorageText(msg)
+		if msg == "" {
+			return fmt.Sprintf("sqlite(%d)", code)
+		}
+		return sanitizeKBStorageText(fmt.Sprintf("sqlite(%d): %s", code, msg))
+	}
+	var pathErr *fs.PathError
+	if errors.As(cause, &pathErr) {
+		op := sanitizeKBStorageText(pathErr.Op)
+		detail := ""
+		if pathErr.Err != nil {
+			detail = sanitizeKBStorageText(pathErr.Err.Error())
+		}
+		switch {
+		case op != "" && detail != "":
+			return sanitizeKBStorageText(fmt.Sprintf("fs(%s): %s", op, detail))
+		case detail != "":
+			return sanitizeKBStorageText("fs: " + detail)
+		default:
+			return "fs error"
+		}
+	}
+	var linkErr *os.LinkError
+	if errors.As(cause, &linkErr) {
+		op := sanitizeKBStorageText(linkErr.Op)
+		detail := ""
+		if linkErr.Err != nil {
+			detail = sanitizeKBStorageText(linkErr.Err.Error())
+		}
+		switch {
+		case op != "" && detail != "":
+			return sanitizeKBStorageText(fmt.Sprintf("fs(%s): %s", op, detail))
+		case detail != "":
+			return sanitizeKBStorageText("fs: " + detail)
+		default:
+			return "fs error"
+		}
+	}
+	if errors.Is(cause, sql.ErrConnDone) {
+		return "sql: connection closed"
+	}
+	if errors.Is(cause, sql.ErrTxDone) {
+		return "sql: transaction closed"
+	}
+	return "local storage write failed"
+}
+
+func sanitizeKBStorageText(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(s), kbStorageReasonMaxLen))
+	inSingleQuote := false
+	lastSpace := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inSingleQuote {
+			if c == '\'' {
+				inSingleQuote = false
+			}
+			continue
+		}
+		if c == '\'' {
+			inSingleQuote = true
+			if b.Len()+3 <= kbStorageReasonMaxLen {
+				b.WriteString("'?'")
+				lastSpace = false
+			}
+			continue
+		}
+		// Keep printable ASCII only, and exclude braces so stored reasons never
+		// collide with the JSON response suffix or its cleanup triggers.
+		if c < 0x20 || c > 0x7e || c == '{' || c == '}' {
+			if !lastSpace && b.Len() < kbStorageReasonMaxLen {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		if c == ' ' {
+			if !lastSpace && b.Len() < kbStorageReasonMaxLen {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		if b.Len() >= kbStorageReasonMaxLen {
+			break
+		}
+		b.WriteByte(c)
+		lastSpace = false
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func kbJobHTTPError(status int, modelNotFound bool) string {
@@ -114,15 +281,20 @@ func (d kbJobDiagnostic) encode() string {
 		return ""
 	}
 	base := fmt.Sprintf("%s%d:%s:%d", kbJobDiagnosticPrefix, d.At, d.Code, d.HTTPStatus)
-	if d.Response == nil {
-		return base
+	if d.Response != nil {
+		details, err := json.Marshal(d.Response)
+		if err != nil {
+			log.Printf("knowledge-base: encode response diagnostic: %v", err)
+			return base
+		}
+		return base + ":" + string(details)
 	}
-	details, err := json.Marshal(d.Response)
-	if err != nil {
-		log.Printf("knowledge-base: encode response diagnostic: %v", err)
-		return base
+	if d.Code == kbJobErrorStorage {
+		if reason := sanitizeKBStorageText(d.Reason); reason != "" {
+			return base + ":" + reason
+		}
 	}
-	return base + ":" + string(details)
+	return base
 }
 
 func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
@@ -143,7 +315,7 @@ func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
 	code := parts[1]
 	if status == 0 {
 		switch code {
-		case kbJobErrorGeneric, kbJobErrorTimeout, kbJobErrorMachineOffline, kbJobErrorInvalidJSON, kbJobErrorInvalidResult, kbJobErrorNetwork,
+		case kbJobErrorGeneric, kbJobErrorStorage, kbJobErrorTimeout, kbJobErrorMachineOffline, kbJobErrorInvalidJSON, kbJobErrorInvalidResult, kbJobErrorNetwork,
 			kbJobErrorProjectFields, kbJobErrorProjectSummary:
 		default:
 			return legacy
@@ -153,12 +325,16 @@ func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
 	}
 	d := kbJobDiagnostic{Code: code, At: at, HTTPStatus: status}
 	if len(parts) == 4 {
-		var details smallModelResponseDetails
-		if err := json.Unmarshal([]byte(parts[3]), &details); err != nil {
-			log.Printf("knowledge-base: invalid stored response diagnostic")
-			return d
+		if code == kbJobErrorStorage && !strings.HasPrefix(parts[3], "{") {
+			d.Reason = sanitizeKBStorageText(parts[3])
+		} else {
+			var details smallModelResponseDetails
+			if err := json.Unmarshal([]byte(parts[3]), &details); err != nil {
+				log.Printf("knowledge-base: invalid stored response diagnostic")
+				return d
+			}
+			d.Response = &details
 		}
-		d.Response = &details
 	}
 	return d
 }
