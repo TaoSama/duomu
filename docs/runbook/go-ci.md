@@ -16,7 +16,7 @@ sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执�
 sh scripts/check.sh --component frontend
 ```
 
-已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。`Go / frontend` 作业会自动安装。
+已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。CI 用 `scripts/setup-browser.sh` 准备浏览器，见下文。
 
 `--base` 先取与 `HEAD` 的 merge-base，再比较工作区，因此包含已提交、暂存、未暂存和未跟踪文件。基线无效时直接失败，不自动降级为空计划。无参数始终全量；没有受影响检查时要确认基线是否符合预期。
 
@@ -37,6 +37,14 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 - 主分支不取消进行中的运行；功能分支和 PR 的新运行会取消同一 ref 的旧运行。
 
 `actions/setup-go` 按 `go.mod` 选择 Go 版本，并缓存模块与构建缓存。所有 CI 组件和本地入口调用同一组 Python 脚本。
+
+### 复用同一代码树的结果
+
+分支 push 整条全绿后，`verify` 会上传名为 `go-green-<树 SHA>` 的记录，内容是当次计划。之后任何 push（通常是合入主分支）的 Git 树与它完全一致时，`plan` 用 `scripts/ci_reuse.py` 核对原运行：同仓库、同一 workflow、push 触发、整条成功，并且当时选中的检查覆盖这次需要的全部检查。都满足才跳过，运行摘要会给出原运行链接。树有任何差异、记录缺失或过期（保留 7 天）、查询失败时照常检查。PR 和手动触发不复用，需要强制重跑时用手动触发。
+
+### 浏览器缓存
+
+`.github/actions/setup-browser` 缓存固定版本的 Playwright、Chromium Headless Shell 和所需系统包，缓存键包含 runner 镜像版本。命中时不访问网络。未命中时从 npm、Playwright CDN 和 Ubuntu 软件源安装，每步单次限时 60 秒、最多三次，系统包重试时换用镜像列表里的下一个源。安装后立即写缓存，后面的测试失败不影响下次命中。分支只能读到自己和主分支的缓存。
 
 ## 分片与重试
 

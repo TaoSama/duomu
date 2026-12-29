@@ -236,7 +236,13 @@ def run_frontend(*, env=None):
     tests = sorted(path for path in (ROOT / "scripts" / "test").glob("*.test.mjs") if path not in mandatory)
     if not tests:
         raise CheckError("no frontend tests found")
-    run(["node", "--test", *tests], env=env)
+    # Opt-in browser cases in this group follow COLLIE_TEST_PLAYWRIGHT. CI sets it
+    # only to hand its cached browser to the mandatory suites below.
+    unit_env = {
+        key: value for key, value in (os.environ if env is None else env).items()
+        if not (key == "COLLIE_TEST_PLAYWRIGHT" and os.environ.get("GITHUB_ACTIONS") == "true")
+    }
+    run(["node", "--test", *tests], env=unit_env)
     run_browser_tests(base_env=env)
 
 

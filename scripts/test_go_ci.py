@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import check
+import ci_reuse
 import go_test_shards as shards
 
 
@@ -275,6 +277,72 @@ class ParallelTests(unittest.TestCase):
             ("example.com/one", 0, 1, True, "example.com/one"),
             ("example.com/two", 0, 1, True, "example.com/two"),
         ])
+
+
+class ReuseTests(unittest.TestCase):
+    TREE = "a" * 40
+    REPO = "example/project"
+
+    def plan(self, **changes):
+        return {**check.full_plan([], [package("example.com/other")]), **changes}
+
+    def green_run(self, **changes):
+        return {
+            "id": 7, "html_url": "https://example.com/runs/7", "path": ci_reuse.WORKFLOW_PATH,
+            "event": "push", "status": "completed", "conclusion": "success",
+            "head_repository": {"full_name": self.REPO}, "head_commit": {"tree_id": self.TREE},
+            **changes,
+        }
+
+    def find(self, run, earlier, needed=None, expired=False):
+        def gh(*args):
+            if args[0] == "run":
+                Path(args[args.index("--dir") + 1], ci_reuse.PLAN_FILE).write_text(json.dumps(earlier))
+                return ""
+            if "/artifacts?" in args[1]:
+                self.assertIn(ci_reuse.artifact_name(self.TREE), args[1])
+                return json.dumps({"artifacts": [{"expired": expired, "workflow_run": {"id": 7}}]})
+            return json.dumps(run)
+
+        with mock.patch.object(ci_reuse, "gh", side_effect=gh):
+            return ci_reuse.find(self.REPO, self.TREE, needed or self.plan())
+
+    def test_green_run_of_the_same_tree_is_reused(self):
+        self.assertEqual(self.find(self.green_run(), self.plan()), "https://example.com/runs/7")
+
+    def test_only_a_whole_green_push_run_of_this_tree_counts(self):
+        for changes in (
+            {"conclusion": "failure"},
+            {"conclusion": "cancelled"},
+            {"status": "in_progress", "conclusion": None},
+            {"event": "workflow_dispatch"},
+            {"path": ".github/workflows/other.yml"},
+            {"head_repository": {"full_name": "someone/fork"}},
+            {"head_commit": {"tree_id": "b" * 40}},
+        ):
+            with self.subTest(changes):
+                self.assertEqual(self.find(self.green_run(**changes), self.plan()), "")
+        self.assertEqual(self.find(self.green_run(), self.plan(), expired=True), "")
+
+    def test_a_narrower_earlier_plan_is_not_reused(self):
+        for changes in ({"build": False}, {"internal_duomu": False}, {"frontend": False}, {"go_packages": []}):
+            with self.subTest(changes):
+                self.assertEqual(self.find(self.green_run(), self.plan(**changes)), "")
+        needed = self.plan(frontend=False, go_packages=[])
+        self.assertTrue(self.find(self.green_run(), self.plan(frontend=False), needed))
+
+    def test_lookup_failure_runs_the_checks(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory(prefix="go-reuse-test-") as directory:
+            plan = Path(directory) / "plan.json"
+            plan.write_text(json.dumps(self.plan()))
+            with (
+                mock.patch.object(ci_reuse, "gh", side_effect=subprocess.TimeoutExpired("gh", 30)),
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors),
+            ):
+                self.assertEqual(ci_reuse.main(["--repo", self.REPO, "--tree", self.TREE, "--plan", str(plan)]), 0)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("running the checks", errors.getvalue())
 
 
 class RetryIntegrationTests(unittest.TestCase):
