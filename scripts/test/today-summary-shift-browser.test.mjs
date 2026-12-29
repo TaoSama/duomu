@@ -158,3 +158,33 @@ test("a long summary opens in full on a phone and is never cut on a desktop", as
   await desktop.waitForFunction(() => /空调/.test(document.querySelector(".wb-agenda-glance").innerText));
   assert.equal(await uncut(summaryRow(desktop).last()), true);
 });
+
+test("lines still loading are announced once as a whole, through repaints", async (t) => {
+  await Promise.all(WIDTHS.map(async (width) => {
+    const page = await openToday(t, width);
+    await page.waitForSelector(".wb-agenda-wait:visible");
+    assert.ok(await page.locator(".wb-agenda-wait").count() > 1, `${width}px several lines are loading`);
+    assert.equal(await page.locator(".wb-agenda-reading [role=status], .wb-agenda-reading[role=status]").count(), 0);
+    const status = page.locator(".wb-agenda > [role=status]");
+    assert.equal(await status.count(), 1);
+    assert.equal(await status.innerText(), "加载中…");
+    await status.evaluate((el) => {
+      window.__status = el;
+      window.__said = [];
+      new MutationObserver(() => window.__said.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
+    });
+    await settle(page, LATE_MS);
+    assert.equal(await status.evaluate((el) => el === window.__status), true, `${width}px the status outlives repaints`);
+    assert.deepEqual(await page.evaluate(() => window.__said), [""], `${width}px it only clears`);
+  }));
+});
+
+test("a reading that could not be read is as quiet as a summary that could not", async (t) => {
+  await Promise.all([390, 710].map(async (width) => {
+    const page = await openToday(t, width, { mode: "fail" });
+    await settle(page, LATE_MS);
+    const look = (row) => row.evaluate((el) => { const { color, fontWeight } = getComputedStyle(el.lastElementChild); return [el.lastElementChild.innerText, color, fontWeight]; });
+    const reading = page.locator(".wb-agenda-mobile-glance .wb-agenda-reading:not(.is-module-summary)").filter({ hasText: "暂时无法读取" }).first();
+    assert.deepEqual(await look(reading), await look(summaryRow(page)), `${width}px`);
+  }));
+});

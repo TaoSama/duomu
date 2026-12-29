@@ -50,7 +50,7 @@
     let completionsFirst = false;
     let openPanels = new Set(), openSummaries = new Set();
     let lastDisplaySig = "", lastMinuteKey = -1;
-    let agendaRoot = null, scrollEl = null, glanceEl = null, triageEl = null;
+    let agendaRoot = null, scrollEl = null, glanceEl = null, statusEl = null, triageEl = null;
     let lastScrollHTML = "", lastGlanceHTML = "";
     let pendingRestore = null, programmaticScrollActual = null;
 
@@ -161,7 +161,7 @@
       const wide = !row.summary && String(row.value || "").length > 10;
       const fold = mobile && row.summary && !row.wait;
       const value = row.wait === "loading"
-        ? `<span class="skel-line wb-agenda-wait" role="status" aria-label="${esc(tx("common.loading", "加载中…"))}"></span>`
+        ? `<span class="skel-line wb-agenda-wait" role="img" aria-label="${esc(tx("common.loading", "加载中…"))}"></span>`
         : `<span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>`;
       return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}${wide ? " is-wide-reading" : ""}${fold && openSummaries.has(row.id) ? " is-open" : ""}"${fold ? ` data-wb-summary="${esc(row.id)}" tabindex="-1"` : ""}${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
         <span>${swatch}${esc(row.title)}</span>${value}
@@ -340,6 +340,7 @@
         glanceInner: glanceInnerHTML(glance),
         glanceAria: tx("wb.glanceAria", "一眼概览"),
         glanceFull: glanceHTML(glance),
+        glanceWaiting: glance.some((group) => [...group.rows, ...group.summaries].some((row) => row.wait === "loading")),
         triageItem: detail ? pending.get(detail) : null,
       };
     }
@@ -455,9 +456,13 @@
       glanceEl = document.createElement("aside");
       glanceEl.className = "wb-agenda-glance";
       glanceEl.setAttribute("aria-label", glanceAria);
+      // One announcement for every line still loading, outside what gets repainted.
+      statusEl = document.createElement("p");
+      statusEl.className = "visually-hidden";
+      statusEl.setAttribute("role", "status");
       triageEl = null;
       lastScrollHTML = lastGlanceHTML = "";
-      agendaRoot.append(scrollEl, glanceEl);
+      agendaRoot.append(scrollEl, glanceEl, statusEl);
       target.replaceChildren(agendaRoot);
     }
 
@@ -524,6 +529,9 @@
           glanceEl.scrollTop = pendingRestore && Number.isFinite(pendingRestore.glanceTop) ? pendingRestore.glanceTop : oldTop;
           if (!focusDetail && !focusTasks) focused?.()?.focus({ preventScroll: true });
         }
+
+        const status = sections.glanceWaiting ? tx("common.loading", "加载中…") : "";
+        if (statusEl.textContent !== status) statusEl.textContent = status;
 
         // 3) Update or patch .wb-triage in-place (preserving #wb-triage-draft node & IME!)
         if (detail) {
@@ -845,7 +853,7 @@
       clearInterval(clock);
       clock = null;
       target = cfg = null;
-      agendaRoot = scrollEl = glanceEl = triageEl = null;
+      agendaRoot = scrollEl = glanceEl = statusEl = triageEl = null;
       lastHTML = lastScrollHTML = lastGlanceHTML = lastDisplaySig = detail = "";
       lastMinuteKey = -1;
       pendingRestore = null;
