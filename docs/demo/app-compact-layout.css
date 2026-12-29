@@ -193,6 +193,11 @@
   .view .hs-trigger { min-height: 36px; }
   .d-head > .seg { height: 40px; }
   .d-head > .seg button { height: 36px; }
+  .d-head > #x-mode-seg { height: auto; }
+  .d-head > #x-mode-seg button { min-height: 44px; padding: 0 10px; }
+  .side-search-row { margin-bottom: 0; }
+  .side-search-row > .side-search-field { height: 44px; }
+  .side-search-row > .side-search-field > input { height: 100%; line-height: normal; padding-block: 0; margin-block: 0; }
   .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
   }

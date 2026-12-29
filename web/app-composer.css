@@ -270,7 +270,7 @@ a.pending-jump { padding-right: 10px; }
   .opt-link-target { min-height: var(--ctl-h); padding: 6px 4px 6px 10px; font-size: var(--fs-meta); line-height: 20px; position: relative; }
   .opt-link-target::after { content: ""; position: absolute; inset: -7px 0; }
   .opt-link-close { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
-  .opt-link-close::after { content: ""; position: absolute; inset: -7px -4px; }
+  .opt-link-close::after { content: ""; position: absolute; inset: -7px 0 -7px -12px; }
 }
 .composer.drop .cbox { border-color: var(--accent); border-style: dashed; }
 .composer textarea, .composer-link-preview {

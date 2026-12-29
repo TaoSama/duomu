@@ -434,10 +434,12 @@ for (const mobile of [false, true]) {
           });
       });
       assert.ok(clear.h <= field.h, `${width}: clear control fits the input`);
-      // All viewports keep 32px visible search field; touch viewports must reach >=44px real elementFromPoint hit.
-      assert.ok(field.h >= 32 && field.h <= 34, `${width}: search field visible height ${field.h}`);
+      const foldableTouch = mobile && width >= 600 && width <= 760;
+      if (foldableTouch) assert.ok(field.h >= 43.9, `${width}: foldable touch search field visible height ${field.h}`);
+      else assert.ok(field.h >= 32 && field.h <= 34, `${width}: search field visible height ${field.h}`);
       if (mobile) assert.ok(field.realHitH >= 44, `${width}: search field real touch hit height ${field.realHitH} >= 44`);
-      assert.ok(icon.h >= 32 && icon.h <= 34, `${width}: icon visible height ${icon.h}`);
+      if (foldableTouch) assert.ok(icon.h >= 43.9, `${width}: foldable touch header icon visible height ${icon.h}`);
+      else assert.ok(icon.h >= 32 && icon.h <= 34, `${width}: icon visible height ${icon.h}`);
       if (mobile) assert.ok(icon.hitH >= 43.9, `${width}: icon touch hit height ${icon.hitH}`);
       await page.click("#side-search-clear");
       if (width === 680) {

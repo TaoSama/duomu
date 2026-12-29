@@ -257,7 +257,7 @@ test("user constraints & iOS anti-zoom: compact 32px inputs with >=16px font, 44
         srowMinH: rows.length ? Math.min(...rows.map((el) => Math.round(el.getBoundingClientRect().height))) : 0,
       };
     });
-    assert.equal(m.sideH, 32, `foldable sidebar .side-search-field stays 32px visible, got ${m.sideH}`);
+    assert.equal(m.sideH, 44, `foldable sidebar .side-search-field keeps main 44px height, got ${m.sideH}`);
     assert.ok(m.sideHitH >= 43, `foldable sidebar search real hitH >= 44px, got ${m.sideHitH}`);
     assert.equal(m.inpH, 32, `foldable settings input stays 32px, got ${m.inpH}`);
     assert.ok(m.inpHitH >= 43, `foldable settings input real hitH >= 44px, got ${m.inpHitH}`);
@@ -583,7 +583,8 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
           h3Id: h3?.id || h3?.className || "",
         };
       });
-      assert.ok(res.visH >= 32 && res.visH <= 34, `${w}px sidebar search visible height 32px, got ${res.visH}`);
+      if (w >= 600 && w <= 760) assert.ok(res.visH >= 43.9, `${w}px foldable sidebar search visible height 44px, got ${res.visH}`);
+      else assert.ok(res.visH >= 32 && res.visH <= 34, `${w}px sidebar search visible height 32px, got ${res.visH}`);
       assert.equal(res.h1Ok, true, `${w}px bottom-1px inside search field must hit search input, got ${res.h1Id}`);
       assert.equal(res.h3Ok, true, `${w}px bottom-3px inside search field must hit search input, got ${res.h3Id}`);
     });

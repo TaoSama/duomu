@@ -61,7 +61,7 @@ function trackPositions() {
   requestAnimationFrame(frame);
 }
 
-async function openToday(t, width, { mode = "short", late = LATE_MS, inbox = late } = {}) {
+async function openToday(t, width, { mode = "short", late = LATE_MS, inbox = late, init } = {}) {
   const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, isMobile: width === 390, hasTouch: width === 390,
     locale: "zh-CN", serviceWorkers: "block", reducedMotion: "reduce" });
   t.after(() => context.close());
@@ -78,6 +78,7 @@ async function openToday(t, width, { mode = "short", late = LATE_MS, inbox = lat
     return route.fulfill({ status: 200, contentType: TYPES[path.extname(file)] || "application/octet-stream", body });
   });
   await context.addInitScript(trackPositions);
+  if (init) await context.addInitScript(init);
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
@@ -159,21 +160,40 @@ test("a long summary opens in full on a phone and is never cut on a desktop", as
   assert.equal(await uncut(summaryRow(desktop).last()), true);
 });
 
+function trackStatus() {
+  window.__statusSnap = null;
+  window.__status = null;
+  window.__said = [];
+  const docObserver = new MutationObserver(() => {
+    const el = document.querySelector(".wb-agenda > [role=status]");
+    if (!el || !el.textContent) return;
+    docObserver.disconnect();
+    window.__status = el;
+    const waits = [...document.querySelectorAll(".wb-agenda-wait")];
+    window.__statusSnap = {
+      waits: waits.length,
+      visibleWaits: waits.filter((n) => n.getBoundingClientRect().height > 0).length,
+      readingStatuses: document.querySelectorAll(".wb-agenda-reading [role=status], .wb-agenda-reading[role=status]").length,
+      statusCount: document.querySelectorAll(".wb-agenda > [role=status]").length,
+      text: el.innerText,
+    };
+    new MutationObserver(() => window.__said.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  docObserver.observe(document, { childList: true, subtree: true, characterData: true });
+}
+
 test("lines still loading are announced once as a whole, through repaints", async (t) => {
   await Promise.all(WIDTHS.map(async (width) => {
-    const page = await openToday(t, width);
-    await page.waitForSelector(".wb-agenda-wait:visible");
-    assert.ok(await page.locator(".wb-agenda-wait").count() > 1, `${width}px several lines are loading`);
-    assert.equal(await page.locator(".wb-agenda-reading [role=status], .wb-agenda-reading[role=status]").count(), 0);
-    const status = page.locator(".wb-agenda > [role=status]");
-    assert.equal(await status.count(), 1);
-    assert.equal(await status.innerText(), "加载中…");
-    await status.evaluate((el) => {
-      window.__status = el;
-      window.__said = [];
-      new MutationObserver(() => window.__said.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
-    });
+    const page = await openToday(t, width, { init: trackStatus });
+    await page.waitForFunction(() => !!window.__statusSnap);
+    const snap = await page.evaluate(() => window.__statusSnap);
+    assert.ok(snap.visibleWaits >= 1, `${width}px loading placeholder is visible`);
+    assert.ok(snap.waits > 1, `${width}px several lines are loading`);
+    assert.equal(snap.readingStatuses, 0);
+    assert.equal(snap.statusCount, 1);
+    assert.equal(snap.text, "加载中…");
     await settle(page, LATE_MS);
+    const status = page.locator(".wb-agenda > [role=status]");
     assert.equal(await status.evaluate((el) => el === window.__status), true, `${width}px the status outlives repaints`);
     assert.deepEqual(await page.evaluate(() => window.__said), [""], `${width}px it only clears`);
   }));
