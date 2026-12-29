@@ -217,7 +217,8 @@ duomuApp.register(function* (shared) {
   }
 
   // Whether a click landed in a dialog that Back closes, or opened one.
-  const inSteppedDialog = (target) => backCloses() && (steppedDialogs.size > 0 || !!target.closest("dialog"));
+  const inSteppedDialog = (target) => backCloses() &&
+    (steppedDialogs.size > 0 || !!target.closest("dialog") || !!document.querySelector("dialog[open]"));
 
   // The native close event is asynchronous. Observe state changes together so
   // a dialog replaced by another can reuse the current entry.

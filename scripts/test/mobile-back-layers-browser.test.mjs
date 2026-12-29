@@ -3,6 +3,7 @@
 // - closing with the layer's own control leaves no extra step behind
 // - a dialog that refuses to close keeps its step, so the next Back asks again
 // - a dialog dropped by a redraw gives its step back
+// - a page opened while a step back is on its way stays open, with a finger or a mouse
 // - with a mouse, dialogs add no history
 // - a reload with a layer open leaves no dead step, and later layers still close on one Back
 // - prompt editors ask before Back drops what was typed
@@ -318,6 +319,26 @@ test("a page opened just as a dialog closes is not taken back", async () => {
     await atHash(page, "#/devices/machines");
     await back(page);
     await page.waitForFunction((hash) => location.hash === hash, CHAT);
+  });
+});
+
+// The press closes the picker and the release follows the link, sometimes before the step back lands.
+test("a sidebar link pressed while a picker is open is not taken back", async () => {
+  await withPage({ width: 1280, height: 800 }, CHAT, async (page) => {
+    await click(page, "#super-composer .cbar .pick:not(#t-router)");
+    await shown(page, "#pick-pop:not([hidden])");
+    await page.evaluate(() => {
+      const back = history.back.bind(history);
+      history.back = () => { delete history.back; back(); document.querySelector("#nav-auto").click(); };
+    });
+    const link = await page.locator("#nav-auto").boundingBox();
+    await page.mouse.move(link.x + link.width / 2, link.y + link.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(400);
+    assert.match(await page.evaluate(() => location.hash), /^#\/auto/);
+    await shown(page, "#v-auto:not([hidden])");
+    await back(page);
+    await atHash(page, CHAT);
   });
 });
 
