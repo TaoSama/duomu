@@ -347,15 +347,18 @@ test("item 16 / P1-3: project scope dialog respects landscape & portrait safe ar
       document.documentElement.style.setProperty("--vtop", "0px");
       document.documentElement.classList.add("kb-open");
       const dlg = document.querySelector("dialog.scope-sheet[open]");
+      const body = dlg.querySelector(".scope-sheet-body");
       const foot = dlg.querySelector(".scopes-form-foot");
       return {
         bottom: dlg.getBoundingClientRect().bottom,
         dlgPadB: parseFloat(getComputedStyle(dlg).paddingBottom),
+        bodyPadB: body ? parseFloat(getComputedStyle(body).paddingBottom) : 0,
         footPadB: foot ? parseFloat(getComputedStyle(foot).paddingBottom) : 0,
       };
     });
     assert.ok(landKb.bottom <= 182, `landscape scope dialog lifts above keyboard (bottom=${landKb.bottom})`);
     assert.equal(landKb.dlgPadB, 0, `landscape .kb-open dialog has no bottom safe-area gap (dlgPadB=${landKb.dlgPadB})`);
+    assert.ok(landKb.bodyPadB <= 16, `landscape .kb-open body drops bottom safe-area gap (bodyPadB=${landKb.bodyPadB})`);
     assert.ok(landKb.footPadB <= 12, `landscape .kb-open footer drops bottom safe-area gap (footPadB=${landKb.footPadB})`);
   });
 
@@ -384,18 +387,21 @@ test("item 16 / P1-3: project scope dialog respects landscape & portrait safe ar
       document.documentElement.style.setProperty("--vtop", "0px");
       document.documentElement.classList.add("kb-open");
       const dlg = document.querySelector("dialog.scope-sheet[open]");
+      const body = dlg.querySelector(".scope-sheet-body");
       const foot = dlg.querySelector(".scopes-form-foot");
       const r = dlg.getBoundingClientRect();
       return {
         top: r.top,
         bottom: r.bottom,
         dlgPadB: parseFloat(getComputedStyle(dlg).paddingBottom),
+        bodyPadB: body ? parseFloat(getComputedStyle(body).paddingBottom) : 0,
         footPadB: foot ? parseFloat(getComputedStyle(foot).paddingBottom) : 0,
       };
     });
     assert.ok(portKb.top >= 59 - 0.5, `portrait keyboard-lifted scope dialog clears top safe area (top=${portKb.top})`);
     assert.ok(portKb.bottom <= 379, `portrait keyboard-lifted scope dialog sits above keyboard (bottom=${portKb.bottom})`);
     assert.equal(portKb.dlgPadB, 0, `portrait .kb-open dialog has no bottom safe-area gap (dlgPadB=${portKb.dlgPadB})`);
+    assert.ok(portKb.bodyPadB <= 16, `portrait .kb-open body drops bottom safe-area gap (bodyPadB=${portKb.bodyPadB})`);
     assert.ok(portKb.footPadB <= 12, `portrait .kb-open footer drops bottom safe-area gap (footPadB=${portKb.footPadB})`);
   });
 });
