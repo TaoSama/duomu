@@ -81,7 +81,6 @@ async function openInbox(t, { width, height, theme, touch, workbench, rich }) {
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   await page.goto("http://collie-test.local/" + (workbench ? "#/wb/_/messages" : "#/auto/inbox"));
-  if (workbench) await page.locator(".conv-back:visible").click();
   await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
   return { page, errors, list: page.locator(".conv-msgs:visible") };
 }
