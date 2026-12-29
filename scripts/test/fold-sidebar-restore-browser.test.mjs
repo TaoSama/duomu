@@ -1,7 +1,11 @@
 // Headless Chromium browser regressions for fix/fold-sidebar-restore:
-// 1) Locked disambiguated project rows keep >=6-char machine names untruncated while preventing long machine names from crushing project names across foldable 222/268/360 and phone 390 drawer.
-// 2) Feishu task fold restores its fold chevron flush at the right edge on foldable while keeping default-collapsed sidebar.
-// 3) Landscape Today aligns 4 readings on 1 row, spans the first reading across 2 tracks when exactly 3 readings exist, and pairs module summaries cleanly without changing portrait.
+// 1) Project rows allocate remaining space dynamically (no rigid tiered caps): short/medium names keep
+//    6-11 char machine names untruncated when space exists, long names preserve >=~5 chars against 20+ char
+//    machine names across foldable 222/268/297/360 and phone 390 drawer (EN + ZH, 1- & 2-digit counts).
+// 2) Feishu task fold restores its fold chevron flush inside h2 right edge without clipping its rotated tip,
+//    matching v2026.1230.2 count & chevron coordinates while keeping default-collapsed sidebar.
+// 3) Landscape Today aligns 4 readings on 1 row, spans the first reading across 2 tracks when exactly 3
+//    readings exist, and pairs module summaries cleanly without changing portrait.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -26,6 +30,16 @@ const UA = {
   ios: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1",
 };
 
+const MATRIX_MACHINES = ["devbox", "macbook", "mac-studio", "build-machine-prod-01"];
+const MATRIX_PROJECTS = [
+  { tag: "en-s", cwd: "/home/a/web", want: "web", lock: false, n: 3 },
+  { tag: "en-m", cwd: "/home/a/orders-api", want: "orders-api", lock: true, n: 3 },
+  { tag: "en-l", cwd: "/home/alex/code/billing-svc", dup: "/home/dev/code/billing-svc", want: "alex/code/billing-svc", lock: true, n: 12 },
+  { tag: "zh-s", cwd: "/home/a/前端", want: "前端", lock: false, n: 3 },
+  { tag: "zh-m", cwd: "/home/a/订单服务", want: "订单服务", lock: true, n: 3 },
+  { tag: "zh-l", cwd: "/home/核心交易/网关/支付中心", dup: "/home/备用交易/网关/支付中心", want: "核心交易/网关/支付中心", lock: true, n: 12 },
+];
+
 let browser;
 let patchedDemoJs = "";
 let threeReadingDemoJs = "";
@@ -34,36 +48,37 @@ function buildPatchedDemo(raw, { emptyWorkout = false } = {}) {
   let body = raw.replace(
     "const machines = [",
     `const machines = [
-      { id: "build1", name: "build1", os: "linux/amd64", home: "/home/dev", online: true, version: "v0.2.41", agents: ["claude", "codex"] },
-      { id: "stage1", name: "stage1", os: "linux/amd64", home: "/home/sg", online: true, version: "v0.2.41", agents: ["claude", "agy"] },
+      { id: "mac-studio", name: "mac-studio", os: "darwin/arm64", home: "/Users/dev", online: true, version: "v0.2.41", agents: ["claude", "codex", "agy"] },
       { id: "build-machine-prod-01", name: "build-machine-prod-01", os: "linux/amd64", home: "/home/alex", online: true, version: "v0.2.41", agents: ["claude", "codex", "agy"] },`,
   );
-  // Two locked same-basename repos on local devbox force path disambiguation
-  // (alex/code/shop-api + dev/code/shop-api) alongside lock icon, 6-char machine name,
-  // and a long machine name with a 2-digit session count + 3 agent kinds.
-  const longMachineAgents = Array.from({ length: 12 }, (_, i) => {
-    const kind = ["claude", "codex", "agy"][i % 3];
-    return `      agent({ pane_id: "w95:p${i + 1}@build-machine-prod-01", workspace_id: "w95@build-machine-prod-01", name: "prod-api-${i + 1}", kind: "${kind}", status: "${i === 0 ? "working" : "idle"}", cwd: "/home/alex/code/shop-api", topic: "Check prod shard ${i + 1}" }),`;
-  }).join("\n");
-  const devboxExtraAgents = Array.from({ length: 6 }, (_, i) =>
-    `      agent({ pane_id: "w96:p${i + 1}", workspace_id: "w96", name: "api-extra-${i + 1}", kind: "codex", status: "idle", cwd: "/home/alex/code/shop-api", topic: "Extra check ${i + 1}" }),`,
-  ).join("\n");
 
-  body = body.replace(
-    "const agents = [",
-    `const agents = [
-      agent({ pane_id: "w91:p1", workspace_id: "w91", name: "api-dup-a", kind: "codex", status: "working", cwd: "/home/dev/code/shop-api", topic: "Compare query plans" }),
-      agent({ pane_id: "w92:p1@build1", workspace_id: "w92@build1", name: "api-dup-b", kind: "claude", status: "idle", cwd: "/home/dev/code/shop-api", topic: "Audit pagination" }),
-      agent({ pane_id: "w93:p1@stage1", workspace_id: "w93@stage1", name: "web-stage", kind: "agy", status: "idle", cwd: "/home/sg/code/shop-web", topic: "Check mobile layout" }),
-      agent({ pane_id: "w94:p1@build-machine-prod-01", workspace_id: "w94@build-machine-prod-01", name: "prod-dup", kind: "claude", status: "idle", cwd: "/home/dev/code/shop-api", topic: "Check prod replica" }),
-${longMachineAgents}
-${devboxExtraAgents}`,
-  );
-  // Add project scope config for the extra /home/dev/code/shop-api so both disambiguated rows carry the lock icon.
-  body = body.replace(
-    '"/home/alex/code/shop-api": {',
-    '"/home/dev/code/shop-api": { locked: true, scope_mode: "dir" },\n      "/home/alex/code/shop-api": {',
-  );
+  const extraAgents = [];
+  let idx = 100;
+  for (const p of MATRIX_PROJECTS) {
+    for (const m of MATRIX_MACHINES) {
+      const mSuffix = m === "devbox" ? "" : `@${m}`;
+      for (let k = 0; k < p.n; k++) {
+        const kind = ["claude", "codex", "agy"][k % 3];
+        extraAgents.push(
+          `      agent({ pane_id: "w${idx}:p${k + 1}${mSuffix}", workspace_id: "w${idx}${mSuffix}", name: "s-${p.tag}-${m}-${k}", kind: "${kind}", status: "${k === 0 ? "working" : "idle"}", cwd: "${p.cwd}", topic: "Check ${p.tag} ${k + 1}" }),`,
+        );
+      }
+      idx++;
+      if (p.dup) {
+        extraAgents.push(
+          `      agent({ pane_id: "w${idx}:p1${mSuffix}", workspace_id: "w${idx}${mSuffix}", name: "dup-${p.tag}-${m}", kind: "claude", status: "idle", cwd: "${p.dup}", topic: "Disambig ${p.tag}" }),`,
+        );
+        idx++;
+      }
+    }
+  }
+  body = body.replace("const agents = [", `const agents = [\n${extraAgents.join("\n")}\n`);
+
+  const lockEntries = MATRIX_PROJECTS.filter((p) => p.lock)
+    .map((p) => `"${p.cwd}": { locked: true, scope_mode: "dir" },`)
+    .join("\n      ");
+  body = body.replace('"/home/alex/code/shop-api": {', `${lockEntries}\n      "/home/alex/code/shop-api": {`);
+
   if (emptyWorkout) {
     body = body.replace(
       "if (p === `/api/wb/${wbDemoWorkout.route_id}/render`) {",
@@ -147,30 +162,93 @@ async function openDemo(t, { width, height, os = "android", lang = "zh", hash = 
   return page;
 }
 
-function measureProjectRows() {
-  return [...document.querySelectorAll("#side-groups > .group.proj:not(.lark-task-fold) > summary")].map((s) => {
+function measureMatrixRows(wantList) {
+  const wantSet = new Set(wantList);
+  const rows = [];
+  for (const s of document.querySelectorAll("#side-groups > .group.proj:not(.lark-task-fold) > summary")) {
     const h2 = s.querySelector("h2");
     const gn = h2.querySelector(".gname");
     const pm = h2.querySelector(".proj-machine");
     const pmName = pm?.querySelector(".pm-name");
     const pa = h2.querySelector(".proj-agents");
-    const h2R = h2.getBoundingClientRect().right;
-    const paR = pa ? pa.getBoundingClientRect().right : 0;
-    return {
-      name: gn?.textContent?.trim() || "",
-      hasSlash: (gn?.textContent || "").includes("/"),
-      hasLock: Boolean(h2.querySelector(".proj-lock-ico")),
-      gnameW: gn ? gn.getBoundingClientRect().width : 0,
-      machine: pmName?.textContent?.trim() || "",
-      pmClip: pmName ? pmName.scrollWidth > pmName.clientWidth : false,
-      paClipped: pa ? paR > h2R + 1 : false,
+    const name = gn?.textContent?.trim() || "";
+    const machine = pmName?.textContent?.trim() || "";
+    if (!wantSet.has(name) || !machine) continue;
+    const h2R = h2.getBoundingClientRect();
+    const gnR = gn.getBoundingClientRect();
+    const paR = pa ? pa.getBoundingClientRect() : null;
+    rows.push({
+      name,
+      machine,
+      gnameW: gnR.width,
+      gnClip: gn.scrollWidth > gn.clientWidth,
+      pmClip: pmName.scrollWidth > pmName.clientWidth,
+      paClipped: paR ? paR.right > h2R.right + 1 : false,
+      h2Height: h2R.height,
       h2Overflow: h2.scrollWidth - h2.clientWidth,
-    };
-  });
+    });
+  }
+  return rows;
 }
 
-test("locked disambiguated project rows preserve 6-char machine names and protect project names against long machine names", async (t) => {
-  // 1) Foldable 710/820 across 222, 268, 360 sidebar widths
+function assertMatrixWidth(label, sw, rows) {
+  const byKey = new Map(rows.map((r) => [`${r.name}|${r.machine}`, r]));
+  assert.equal(byKey.size, MATRIX_PROJECTS.length * MATRIX_MACHINES.length, `${label}: all 24 matrix rows rendered`);
+
+  for (const r of rows) {
+    assert.equal(r.paClipped, false, `${label} [${r.name}@${r.machine}]: count pill must not be clipped`);
+    assert.ok(r.h2Height <= 32, `${label} [${r.name}@${r.machine}]: must stay single-line (h=${r.h2Height.toFixed(1)}px)`);
+    assert.ok(r.h2Overflow <= 1, `${label} [${r.name}@${r.machine}]: h2 must not overflow (${r.h2Overflow.toFixed(1)}px)`);
+  }
+
+  // Short project names (EN + ZH) never truncate and keep 6-10 char machine names full across all 5 widths.
+  for (const shortName of ["web", "前端"]) {
+    for (const m of MATRIX_MACHINES) {
+      const r = byKey.get(`${shortName}|${m}`);
+      assert.equal(r.gnClip, false, `${label} [${shortName}@${m}]: short project name must never truncate`);
+      if (m !== "build-machine-prod-01") {
+        assert.equal(r.pmClip, false, `${label} [${shortName}@${m}]: machine name must stay complete when room exists`);
+      }
+    }
+  }
+
+  // devbox (6 chars) stays complete across all 6 project lengths and all 5 widths.
+  for (const p of MATRIX_PROJECTS) {
+    const r = byKey.get(`${p.want}|devbox`);
+    assert.equal(r.pmClip, false, `${label} [${p.want}@devbox]: 6-char machine name must not truncate`);
+  }
+
+  // macbook (7 chars) stays complete across 268/297/360/390 on all 6 project lengths.
+  if (sw >= 268) {
+    for (const p of MATRIX_PROJECTS) {
+      const r = byKey.get(`${p.want}|macbook`);
+      assert.equal(r.pmClip, false, `${label} [${p.want}@macbook]: 7-char machine name must stay complete at width ${sw}`);
+    }
+  }
+
+  // mac-studio (10 chars) stays complete on medium project names at 268/297/360/390 (no rigid tiered cap).
+  if (sw >= 268) {
+    for (const midName of ["orders-api", "订单服务"]) {
+      const r = byKey.get(`${midName}|mac-studio`);
+      assert.equal(r.pmClip, false, `${label} [${midName}@mac-studio]: 10-char machine name must stay complete when space exists`);
+    }
+  }
+
+  // Long machine name (21 chars) never crushes medium/long project names (keeps >=40px at 222px, >=50px at 268+).
+  const minNameW = sw <= 224 ? 39.5 : 49.5;
+  for (const p of MATRIX_PROJECTS.filter((x) => !x.tag.endsWith("-s"))) {
+    const r = byKey.get(`${p.want}|build-machine-prod-01`);
+    assert.ok(
+      r.gnameW >= minNameW || !r.gnClip,
+      `${label} [${p.want}@build-machine-prod-01]: project name stays readable (${r.gnameW.toFixed(1)}px, clip=${r.gnClip})`,
+    );
+  }
+}
+
+test("project rows allocate remaining space dynamically across 4 machine lengths x 6 EN/ZH projects x 5 widths", async (t) => {
+  const wantList = MATRIX_PROJECTS.map((p) => p.want);
+
+  // 1) Foldable across 222, 268, 297, 360 sidebar widths
   const page = await openDemo(t, { width: 710, height: 780, os: "android", lang: "zh" });
   assert.equal(
     await page.evaluate(() => document.getElementById("app").classList.contains("sidebar-collapsed")),
@@ -181,59 +259,24 @@ test("locked disambiguated project rows preserve 6-char machine names and protec
   await page.waitForFunction(() => !document.getElementById("app").classList.contains("sidebar-collapsed"));
   await page.locator("#side-groups .group.proj").first().waitFor({ state: "visible" });
 
-  for (const [vw, sw] of [[710, 222], [710, 268], [820, 360]]) {
+  for (const [vw, sw] of [[710, 222], [710, 268], [760, 297], [820, 360]]) {
     await page.setViewportSize({ width: vw, height: 780 });
     await page.evaluate((w) => document.querySelector(".app").style.setProperty("--compact-side-w", `${w}px`), sw);
-    await page.waitForTimeout(60);
+    await page.waitForTimeout(50);
 
-    const res = await page.evaluate(() => {
+    const filterSingleRow = await page.evaluate(() => {
       const views = document.querySelector("#side-view");
       const chips = document.querySelector("#side-only");
-      const rows = [...document.querySelectorAll("#side-groups > .group.proj:not(.lark-task-fold) > summary")].map((s) => {
-        const h2 = s.querySelector("h2");
-        const gn = h2.querySelector(".gname");
-        const pm = h2.querySelector(".proj-machine");
-        const pmName = pm?.querySelector(".pm-name");
-        const pa = h2.querySelector(".proj-agents");
-        return {
-          name: gn?.textContent?.trim() || "",
-          hasSlash: (gn?.textContent || "").includes("/"),
-          hasLock: Boolean(h2.querySelector(".proj-lock-ico")),
-          gnameW: gn ? gn.getBoundingClientRect().width : 0,
-          machine: pmName?.textContent?.trim() || "",
-          pmClip: pmName ? pmName.scrollWidth > pmName.clientWidth : false,
-          paClipped: pa ? pa.getBoundingClientRect().right > h2.getBoundingClientRect().right + 1 : false,
-          h2Overflow: h2.scrollWidth - h2.clientWidth,
-        };
-      });
-      return {
-        filterSingleRow: views && chips
-          ? Math.abs(views.getBoundingClientRect().top - chips.getBoundingClientRect().top) <= 2
-            && views.scrollHeight <= views.clientHeight + 1
-          : false,
-        rows,
-      };
+      return Boolean(
+        views && chips
+        && Math.abs(views.getBoundingClientRect().top - chips.getBoundingClientRect().top) <= 2
+        && views.scrollHeight <= views.clientHeight + 1,
+      );
     });
+    assert.equal(filterSingleRow, true, `sw=${sw}: filters must stay single-row horizontally scrollable`);
 
-    assert.equal(res.filterSingleRow, true, `sw=${sw}: filters must stay single-row horizontally scrollable`);
-
-    const shortDisambig = res.rows.filter((r) => r.hasSlash && r.machine.length <= 6);
-    assert.ok(shortDisambig.length >= 2, `sw=${sw}: fixture must render >=2 short-machine disambiguated rows`);
-    const minNameW = sw <= 248 ? 26 : 44;
-    for (const r of shortDisambig) {
-      assert.equal(r.pmClip, false, `sw=${sw} [${r.name}@${r.machine}]: 6-char machine name must not truncate`);
-      assert.ok(r.gnameW >= minNameW - 0.5, `sw=${sw} [${r.name}@${r.machine}]: project name stays readable (${r.gnameW.toFixed(1)}px)`);
-      assert.equal(r.paClipped, false, `sw=${sw} [${r.name}@${r.machine}]: count pill must not be clipped`);
-      assert.ok(r.h2Overflow <= 1, `sw=${sw} [${r.name}@${r.machine}]: h2 must not overflow (${r.h2Overflow.toFixed(1)}px)`);
-    }
-
-    const longDisambig = res.rows.filter((r) => r.hasSlash && r.machine === "build-machine-prod-01");
-    assert.ok(longDisambig.length >= 2, `sw=${sw}: fixture must render >=2 long-machine disambiguated rows`);
-    for (const r of longDisambig) {
-      assert.ok(r.gnameW >= minNameW - 0.5, `sw=${sw} [${r.name}@${r.machine}]: long machine must not crush project name below ${minNameW}px (got ${r.gnameW.toFixed(1)}px)`);
-      assert.equal(r.paClipped, false, `sw=${sw} [${r.name}@${r.machine}]: count pill must not be clipped`);
-      assert.ok(r.h2Overflow <= 1, `sw=${sw} [${r.name}@${r.machine}]: h2 must not overflow (${r.h2Overflow.toFixed(1)}px)`);
-    }
+    const rows = await page.evaluate(measureMatrixRows, wantList);
+    assertMatrixWidth(`fold-${sw}`, sw, rows);
   }
 
   // 2) Phone 390x844 drawer
@@ -242,52 +285,70 @@ test("locked disambiguated project rows preserve 6-char machine names and protec
   await phone.locator("body.mob-drawer-open #session-sidebar").waitFor({ state: "visible" });
   await phone.locator("#side-groups .group.proj").first().waitFor({ state: "visible" });
 
-  const phoneRows = await phone.evaluate(measureProjectRows);
-  const phoneShort = phoneRows.filter((r) => r.hasSlash && r.machine.length <= 6);
-  assert.ok(phoneShort.length >= 2, "phone drawer renders >=2 short-machine disambiguated rows");
-  for (const r of phoneShort) {
-    assert.equal(r.pmClip, false, `phone drawer [${r.name}@${r.machine}]: 6-char machine name must not truncate`);
-    assert.ok(r.gnameW >= 43.5, `phone drawer [${r.name}@${r.machine}]: project name stays readable (${r.gnameW.toFixed(1)}px)`);
-    assert.equal(r.paClipped, false, `phone drawer [${r.name}@${r.machine}]: count pill must not be clipped`);
-    assert.ok(r.h2Overflow <= 1, `phone drawer [${r.name}@${r.machine}]: h2 must not overflow`);
-  }
-
-  const phoneLong = phoneRows.filter((r) => r.hasSlash && r.machine === "build-machine-prod-01");
-  assert.ok(phoneLong.length >= 2, "phone drawer renders >=2 long-machine disambiguated rows");
-  for (const r of phoneLong) {
-    assert.ok(r.gnameW >= 43.5, `phone drawer [${r.name}@${r.machine}]: long machine must not crush project name below 44px (got ${r.gnameW.toFixed(1)}px)`);
-    assert.equal(r.paClipped, false, `phone drawer [${r.name}@${r.machine}]: count pill must not be clipped`);
-    assert.ok(r.h2Overflow <= 1, `phone drawer [${r.name}@${r.machine}]: h2 must not overflow`);
-  }
+  const phoneRows = await phone.evaluate(measureMatrixRows, wantList);
+  assertMatrixWidth("phone-390", 390, phoneRows);
 });
 
-test("Feishu task fold keeps its count and fold chevron flush at the right edge across foldable 222/268/360", async (t) => {
+test("Feishu task fold keeps its count and unclipped chevron inside h2 right edge across foldable 222/268/297/360", async (t) => {
   const page = await openDemo(t, { width: 710, height: 780, os: "android", lang: "zh" });
   await page.locator("#v-duomu .sidebar-toggle").tap();
   await page.waitForFunction(() => !document.getElementById("app").classList.contains("sidebar-collapsed"));
-  await page.locator("#side-groups > .group.proj.lark-task-fold").waitFor({ state: "visible" });
-  for (const [vw, sw] of [[710, 222], [710, 268], [820, 360]]) {
+  const foldSel = "#side-groups > .group.proj.lark-task-fold";
+  await page.locator(foldSel).waitFor({ state: "visible" });
+
+  const inspectChevron = () => {
+    const det = document.querySelector("#side-groups > .group.proj.lark-task-fold");
+    const h2 = det?.querySelector("summary h2");
+    const gname = h2?.querySelector(".gname");
+    const count = h2?.querySelector(".count");
+    if (!det || !h2 || !gname || !count) return null;
+    const hs = getComputedStyle(h2);
+    const as = getComputedStyle(h2, "::after");
+    const w = parseFloat(as.width) || 0;
+    const h = parseFloat(as.height) || 0;
+    const m = new DOMMatrix(as.transform === "none" ? "" : as.transform);
+    const corners = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]].map(([x, y]) => [
+      m.a * x + m.c * y + m.e,
+      m.b * x + m.d * y + m.f,
+    ]);
+    const overhangR = Math.max(...corners.map((c) => c[0])) - w / 2;
+    const padR = parseFloat(hs.paddingRight) || 0;
+    const rightInset = as.position === "absolute" ? (parseFloat(as.right) || 0) : padR;
+    const tipDistFromH2Right = rightInset - overhangR;
+    const h2R = h2.getBoundingClientRect().right;
+    const cntR = count.getBoundingClientRect().right;
+    return {
+      open: det.open,
+      chevDisplay: as.display,
+      afterPos: as.position,
+      h2PadR: padR,
+      tipDist: tipDistFromH2Right,
+      flexGrow: getComputedStyle(gname).flexGrow,
+      rightGap: h2R - cntR,
+    };
+  };
+
+  // Toggle closed so the rotated ">" chevron is visible and inspect both closed and open states.
+  await page.locator(`${foldSel} > summary`).tap();
+  await page.waitForFunction(() => !document.querySelector("#side-groups > .group.proj.lark-task-fold")?.open);
+
+  for (const [vw, sw] of [[710, 222], [710, 268], [760, 297], [820, 360]]) {
     await page.setViewportSize({ width: vw, height: 780 });
     await page.evaluate((w) => document.querySelector(".app").style.setProperty("--compact-side-w", `${w}px`), sw);
     await page.waitForTimeout(40);
-    const lark = await page.evaluate(() => {
-      const h2 = document.querySelector("#side-groups > .group.proj.lark-task-fold > summary h2");
-      const gname = h2?.querySelector(".gname");
-      const count = h2?.querySelector(".count");
-      if (!h2 || !gname || !count) return null;
-      const h2R = h2.getBoundingClientRect().right;
-      const cntR = count.getBoundingClientRect().right;
-      return {
-        chevDisplay: getComputedStyle(h2, "::after").display,
-        flexGrow: getComputedStyle(gname).flexGrow,
-        rightGap: Math.round(h2R - cntR),
-      };
-    });
+    const lark = await page.evaluate(inspectChevron);
     assert.ok(lark, `sw=${sw}: Feishu task fold summary elements exist`);
+    assert.equal(lark.open, false, `sw=${sw}: folded state checked`);
     assert.notEqual(lark.chevDisplay, "none", `sw=${sw}: Feishu task fold chevron must stay visible`);
     assert.equal(lark.flexGrow, "1", `sw=${sw}: Feishu .gname stretches to push count + chevron right`);
-    assert.ok(lark.rightGap <= 20, `sw=${sw}: Feishu count + chevron sit flush at h2 right edge (gap=${lark.rightGap}px)`);
+    assert.equal(lark.afterPos, "absolute", `sw=${sw}: chevron uses absolute positioning inside h2 right padding`);
+    assert.ok(lark.tipDist >= 0.5, `sw=${sw}: rotated chevron right tip must stay inside h2 (tipDist=${lark.tipDist.toFixed(2)}px)`);
+    assert.ok(lark.rightGap >= 8 && lark.rightGap <= 12, `sw=${sw}: count sits ~10px from h2 right edge like v2026.1230.2 (gap=${lark.rightGap.toFixed(1)}px)`);
   }
+
+  // Re-open via tap and verify interaction still works.
+  await page.locator(`${foldSel} > summary`).tap();
+  await page.waitForFunction(() => Boolean(document.querySelector("#side-groups > .group.proj.lark-task-fold")?.open));
 });
 
 test("landscape Today aligns 4 readings on 1 row, spans first item when exactly 3 readings exist, and keeps portrait unchanged", async (t) => {
