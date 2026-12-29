@@ -423,7 +423,7 @@ func (s *Server) notifyHubPlannedRestart(ctx context.Context, reason string) {
 	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("node planned restart notify %s: %v", hubURL, err)
+		log.Printf("node planned restart notify %s: %s", sanitizeHubLogURL(hubURL), sanitizeNodeErrForLog(err, tok))
 		return
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))

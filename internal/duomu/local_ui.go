@@ -3,6 +3,7 @@ package duomu
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -72,6 +73,127 @@ func localNodeProxy(hub string) string {
 	return local
 }
 
+// localUIProxyOptions configures the dedicated HTTP transport used by local_ui.
+// Production defaults detect silent/half-open connections in ~10s via HTTP/2
+// PING (5s idle + 5s ping timeout) and TCP keepalive + user timeout (10s) for
+// HTTP/1.1, while never interrupting healthy SSE streams or slow large transfers.
+type localUIProxyOptions struct {
+	dialTimeout       time.Duration
+	keepAliveIdle     time.Duration
+	keepAliveInterval time.Duration
+	keepAliveCount    int
+	tcpUserTimeout    time.Duration
+	sendPingTimeout   time.Duration
+	pingTimeout       time.Duration
+	writeByteTimeout  time.Duration
+	tlsConfig         *tls.Config
+	dialContext       func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+func defaultLocalUIProxyOptions() localUIProxyOptions {
+	return localUIProxyOptions{
+		dialTimeout:       10 * time.Second,
+		keepAliveIdle:     5 * time.Second,
+		keepAliveInterval: 2 * time.Second,
+		keepAliveCount:    3,
+		tcpUserTimeout:    10 * time.Second,
+		sendPingTimeout:   5 * time.Second,
+		pingTimeout:       5 * time.Second,
+		writeByteTimeout:  10 * time.Second,
+	}
+}
+
+type localUIProxyTransport struct {
+	base *http.Transport
+}
+
+func newLocalUIProxyTransport(opts localUIProxyOptions) *localUIProxyTransport {
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.Proxy = func(req *http.Request) (*url.URL, error) { return hubProxy(req) }
+	if opts.dialContext != nil {
+		base.DialContext = opts.dialContext
+	} else {
+		dialer := &net.Dialer{
+			Timeout:   opts.dialTimeout,
+			KeepAlive: -1,
+			KeepAliveConfig: net.KeepAliveConfig{
+				Enable:   true,
+				Idle:     opts.keepAliveIdle,
+				Interval: opts.keepAliveInterval,
+				Count:    opts.keepAliveCount,
+			},
+			Control: setLocalUITCPTimeout(opts.tcpUserTimeout),
+		}
+		base.DialContext = dialer.DialContext
+	}
+	if opts.tlsConfig != nil {
+		base.TLSClientConfig = opts.tlsConfig.Clone()
+	}
+	base.ForceAttemptHTTP2 = true
+	base.TLSHandshakeTimeout = 10 * time.Second
+	base.IdleConnTimeout = 60 * time.Second
+	base.HTTP2 = &http.HTTP2Config{
+		SendPingTimeout:  opts.sendPingTimeout,
+		PingTimeout:      opts.pingTimeout,
+		WriteByteTimeout: opts.writeByteTimeout,
+	}
+	return &localUIProxyTransport{base: base}
+}
+
+func (t *localUIProxyTransport) resetConnections() {
+	if t != nil && t.base != nil {
+		t.base.CloseIdleConnections()
+	}
+}
+
+func canRetryLocalUIRead(req *http.Request) bool {
+	if req == nil || hasConnectionUpgrade(req.Header) {
+		return false
+	}
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	default:
+		return false
+	}
+	return req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0
+}
+
+func (t *localUIProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil || req.Context().Err() != nil {
+		return resp, err
+	}
+	// Evict any other stale idle connections left over from the same outage.
+	t.base.CloseIdleConnections()
+	if !canRetryLocalUIRead(req) {
+		return nil, err
+	}
+	retryReq := req.Clone(req.Context())
+	retryReq.Body = http.NoBody
+	return t.base.RoundTrip(retryReq)
+}
+
+func (s *Server) setLocalUIReset(fn func()) {
+	if s == nil {
+		return
+	}
+	s.localUIResetMu.Lock()
+	s.localUIReset = fn
+	s.localUIResetMu.Unlock()
+}
+
+func (s *Server) resetLocalUIConns() {
+	if s == nil {
+		return
+	}
+	s.localUIResetMu.RLock()
+	fn := s.localUIReset
+	s.localUIResetMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // startLocalUI makes the hub's web UI available at http://127.0.0.1:<port> on
 // this computer, and returns that address ("" if it isn't serving). Browsers
 // treat 127.0.0.1 as a secure origin, so Chrome offers "Install Duomu" (a
@@ -81,6 +203,10 @@ func localNodeProxy(hub string) string {
 // /direct/… is not forwarded: it is this node's own terminal routes, for a
 // browser on this computer (see direct.go).
 func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.Handler) string {
+	return startLocalUIWithOptions(ctx, addr, hub, srv, api, defaultLocalUIProxyOptions())
+}
+
+func startLocalUIWithOptions(ctx context.Context, addr, hub string, srv *Server, api http.Handler, opts localUIProxyOptions) string {
 	if addr == "" || addr == "off" {
 		return ""
 	}
@@ -89,11 +215,13 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 		log.Printf("本机界面：hub 地址不对（%s）", sanitizeHubLogURL(hub))
 		return ""
 	}
+	transport := newLocalUIProxyTransport(opts)
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Header.Del("X-Forwarded-For")
 		},
+		Transport:     transport,
 		FlushInterval: -1, // event streams (SSE) pass through as they come
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del(localProxyErrorHeader)
@@ -146,8 +274,11 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 		mux.ServeHTTP(w, r)
 	})
 	hs := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	srv.setLocalUIReset(transport.resetConnections)
 	go func() {
 		<-ctx.Done()
+		srv.setLocalUIReset(nil)
+		transport.resetConnections()
 		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		hs.Shutdown(sc)

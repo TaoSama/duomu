@@ -267,9 +267,12 @@ func sanitizeHubLogURL(raw string) string {
 		return "(invalid hub url)"
 	}
 	// If '@' appears after "://" but url.Parse did not recognize userinfo,
+	// or '@' still leaks into path/query/fragment when userinfo is present,
 	// a '/', '?' or '#' inside a password likely split the authority and left
-	// credentials in u.Host (e.g. https://admin:123/a?s#s@hub.example.com).
-	if u.User == nil && strings.Contains(rest, "@") {
+	// credentials in u.Host or u.Path (e.g. https://admin:123/a?s#s@hub.example.com
+	// or https://admin:p@ss/foo@hub.example.com).
+	if (u.User == nil && strings.Contains(rest, "@")) ||
+		(u.User != nil && (strings.Contains(u.Path, "@") || strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@"))) {
 		return "(invalid hub url)"
 	}
 	clean := url.URL{
@@ -282,7 +285,7 @@ func sanitizeHubLogURL(raw string) string {
 
 // sanitizeURLsInText replaces every URL-like token in s using sanitizeHubLogURL
 // so neither valid URLs with credentials/queries nor unparseable URLs (including
-// passwords containing '/', '?', '#', or spaces) are ever printed verbatim.
+// passwords containing '/', '?', '#', spaces, commas, or quotes) are ever printed verbatim.
 func sanitizeURLsInText(s string) string {
 	var b strings.Builder
 	i := 0
@@ -309,20 +312,39 @@ func sanitizeURLsInText(s string) string {
 		if schemeStart > i && (s[schemeStart-1] == '"' || s[schemeStart-1] == '\'') {
 			quote = s[schemeStart-1]
 		}
-		end := sep + 3
-		for end < len(s) {
-			c := s[end]
-			if c == '\n' || c == '\r' {
-				break
-			}
-			if quote != 0 {
-				if c == quote {
+		limit := len(s)
+		if nl := strings.IndexAny(s[sep+3:], "\r\n"); nl >= 0 {
+			limit = sep + 3 + nl
+		}
+		if nextSep := strings.Index(s[sep+3:limit], "://"); nextSep >= 0 {
+			limit = sep + 3 + nextSep
+		}
+		scanEnd := func(pos int) int {
+			for pos < limit {
+				c := s[pos]
+				if quote != 0 {
+					if c == '\\' && pos+1 < limit {
+						pos += 2
+						continue
+					}
+					if c == quote {
+						break
+					}
+				} else if c == ' ' || c == '\t' || c == '"' || c == '\'' || c == ')' || c == ']' || c == ',' || c == ';' {
 					break
 				}
-			} else if c == ' ' || c == '\t' || c == '"' || c == '\'' || c == ')' || c == ']' || c == ',' || c == ';' {
-				break
+				pos++
 			}
-			end++
+			return pos
+		}
+		end := scanEnd(sep + 3)
+		// If a password contained delimiters (spaces, commas, quotes, etc.),
+		// the real authority separator '@' appears later in the same URL token.
+		if at := strings.LastIndexByte(s[end:limit], '@'); at >= 0 {
+			atPos := end + at
+			if quote == 0 || strings.IndexByte(s[atPos+1:limit], quote) >= 0 {
+				end = scanEnd(atPos + 1)
+			}
 		}
 		rawURL := s[schemeStart:end]
 		b.WriteString(s[i:schemeStart])

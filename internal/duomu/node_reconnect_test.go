@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -358,22 +359,39 @@ func TestNodeReconnectLogSanitizesURLAndToken(t *testing.T) {
 		t.Fatalf("unexpected paused disconnect log: %q", line3)
 	}
 
-	// Malformed URLs with embedded credentials (including '/', '?', '#', spaces) must never leak passwords or print verbatim.
+	// Malformed URLs with embedded credentials (including '/', '?', '#', spaces, commas, quotes) must never leak passwords or print verbatim.
 	for _, rawErr := range []string{
 		`parse "https://admin:` + urlPass + `@bad host:443/api/node/connect": invalid character " " in host name`,
 		`parse "https://admin:p@ss word@bad host/api": invalid character " " in host name`,
 		`parse "https://admin:p/a?s#s@hub.example.com/api": invalid port`,
 		`parse "https://admin:123/a?s#s@hub.example.com/api": failed`,
+		`parse "https://admin:p@ss/foo@hub.example.com/api": failed`,
 		`proxy setting: invalid proxy URL "http://proxyuser:` + urlPass + `@bad proxy:8118"`,
 		`Get "https://admin:` + urlPass + `@hub.example.com:badport/api": dial error`,
 		`Get "https://admin:pass123@hub.example.com:8443/base?token=` + secret + `": dial error`,
+		`dial https://admin:my secret,pass'1"2@hub.example.com/api failed`,
+		`dial https://admin:1234 secret@hub.example.com/api failed`,
+		`dial https://admin:comma,secret@hub.example.com/api, retry`,
+		`Get "https://admin:escaped\"secret, tail@hub.example.com/api": dial error`,
+		`Get "https://admin:raw"quote, secret@hub.example.com/api": dial error`,
+		`proxy http://puser:p space@proxy.example.com:8080 -> https://admin:a,b@hub.example.com/api`,
 	} {
 		got := sanitizeNodeErrForLog(errors.New(rawErr), secret)
-		for _, leaked := range []string{urlPass, "p@ss word", "p/a?s#s", "123/a?s#s", "proxyuser:", "admin:", "pass123", secret} {
+		for _, leaked := range []string{
+			urlPass, "p@ss word", "p/a?s#s", "123/a?s#s", "p@ss/foo", "proxyuser:", "admin:", "pass123", secret,
+			"my secret", "pass'1", "1234 secret", "comma,secret", "escaped", "raw\"quote", "puser:", "p space",
+		} {
 			if strings.Contains(got, leaked) {
 				t.Fatalf("sanitizeNodeErrForLog leaked %q from %q -> %q", leaked, rawErr, got)
 			}
 		}
+	}
+	// Verify trailing unrelated text and valid sanitized hosts are preserved.
+	if got := sanitizeURLsInText(`dial https://admin:comma,secret@hub.example.com/api, retry`); got != `dial https://hub.example.com/api, retry` {
+		t.Fatalf("sanitizeURLsInText comma password = %q, want %q", got, `dial https://hub.example.com/api, retry`)
+	}
+	if got := sanitizeURLsInText(`Get "https://hub.example.com/api": contact ops@example.com`); got != `Get "https://hub.example.com/api": contact ops@example.com` {
+		t.Fatalf("sanitizeURLsInText unrelated email = %q", got)
 	}
 
 	// Real *url.Error from url.Parse when password contains '/', '?', '#' can embed
@@ -454,6 +472,36 @@ func TestStartLocalUIRedactsHubPasswordInLogs(t *testing.T) {
 	}
 	if !strings.Contains(logged, "https://hub.example.com:8443/base") {
 		t.Fatalf("expected sanitized hub URL in startLocalUI log:\n%s", logged)
+	}
+}
+
+func TestNotifyHubPlannedRestartRedactsHubPasswordInLogs(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(origOut)
+
+	const pass = "RestartNotifySecretPass"
+	const tok = "restart-notify-bearer-secret"
+	srv := &Server{node: true}
+	srv.setNodeRestartTarget("http://admin:"+pass+"@"+closedAddr, tok)
+	srv.notifyHubPlannedRestart(t.Context(), "upgrade")
+
+	logged := buf.String()
+	if !strings.Contains(logged, "node planned restart notify http://"+closedAddr) {
+		t.Fatalf("expected sanitized hub URL in restart notify log:\n%s", logged)
+	}
+	for _, leaked := range []string{pass, "admin:", tok} {
+		if strings.Contains(logged, leaked) {
+			t.Fatalf("notifyHubPlannedRestart leaked %q in logs:\n%s", leaked, logged)
+		}
 	}
 }
 
