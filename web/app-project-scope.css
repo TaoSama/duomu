@@ -623,6 +623,15 @@ dialog.scope-sheet .scopes-form textarea {
     margin: auto 0 max(0px, calc(100dvh - var(--vh) - var(--vtop, 0px)));
     border-radius: 16px 16px 0 0;
     max-height: min(88dvh, calc(var(--vh) - 12px - env(safe-area-inset-top)));
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+
+  dialog.scope-sheet .scope-sheet-body .scopes-form-foot {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  html.kb-open dialog.scope-sheet .scope-sheet-body .scopes-form-foot {
+    padding-bottom: 0;
   }
 }
 
