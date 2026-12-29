@@ -75,6 +75,7 @@ BROWSER_TESTS = (
     "scripts/test/ui-pages-landscape-browser.test.mjs",
     "scripts/test/ui-pages-foldable-browser.test.mjs",
     "scripts/test/ui-pages-desktop-browser.test.mjs",
+    "scripts/test/ui-options-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
     "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
     "scripts/test/mobile-quickview-browser.test.mjs",

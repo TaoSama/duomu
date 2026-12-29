@@ -2,14 +2,12 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { SCREENS, eachPage, launch, openApp, pullDown, visit } from "./crawl.mjs";
-import { KNOWN_ISSUES } from "./known-issues.mjs";
+import { known } from "./known-issues.mjs";
 
 const TABS = 3;
 const MIN_PAGES = 40; // The crawl itself broke if it finds fewer.
 const MIN_VIEWS = 6;
 const MIN_CHARS = 8; // Less readable text than an empty state's one line.
-
-const known = (screen, v) => KNOWN_ISSUES.some((k) => k.screen === screen && k.rule === v.rule && k.el === v.el);
 
 // One line per broken element, however many pages show it.
 export function report(found) {

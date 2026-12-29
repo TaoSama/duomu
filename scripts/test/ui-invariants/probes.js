@@ -165,22 +165,6 @@ window.__ui = (() => {
       const cs = getComputedStyle(el);
       if (/auto|scroll/.test(cs.overflowX) && /auto|scroll/.test(cs.overflowY) && visible(el)) out.push({ rule: "page-overflow", el: name(el), detail: `${el.scrollWidth} > ${el.clientWidth}` });
     }
-    // Every option of a group is on show or can be scrolled to, never cut off without a trace.
-    for (const el of root.querySelectorAll("*")) {
-      const options = [...el.children].filter((c) => c.matches(CONTROL) && visible(c) && getComputedStyle(c).display !== "inline");
-      if (options.length < 2 || el.closest("[aria-hidden=true], [inert]")) continue;
-      const lost = options.filter((o) => {
-        let r = o.getBoundingClientRect();
-        for (const [p, cs] of clippers(o)) {
-          const next = cut(r, innerBox(p));
-          if (area(next) === 0) return !(scrolls(p, cs, "x") || scrolls(p, cs, "y"));
-          if (scrolls(p, cs, "x") || scrolls(p, cs, "y")) return false;
-          r = next;
-        }
-        return false;
-      });
-      if (lost.length && lost.length < options.length) out.push({ rule: "option-hidden", el: name(el), detail: `${lost.length} of ${options.length} cannot be seen or scrolled to: "${label(lost[0])}"` });
-    }
     const check = (el, rect, what, own = false) => {
       let r = rect;
       for (const [p, cs] of clippers(el, own)) {
@@ -208,7 +192,29 @@ window.__ui = (() => {
     return out;
   }
 
-  // 3. Short labels keep their words: no "A…" and no wrapped chips or numbers.
+  // 3. Every option of a group is on show or can be scrolled to. Wrapped rows that
+  // only scroll inside their own strip count as hidden: nothing hints at them.
+  function options() {
+    const out = [];
+    for (const el of layer().querySelectorAll("*")) {
+      const all = [...el.children].filter((c) => c.matches(CONTROL) && visible(c) && getComputedStyle(c).display !== "inline");
+      if (all.length < 2 || el.closest("[aria-hidden=true], [inert]")) continue;
+      const lost = all.filter((o) => {
+        let r = o.getBoundingClientRect();
+        for (const [p, cs] of clippers(o)) {
+          const next = cut(r, innerBox(p)), sx = scrolls(p, cs, "x"), sy = scrolls(p, cs, "y");
+          if (area(next) === 0) return p === el && sy && cs.flexWrap === "wrap" || !(sx || sy);
+          if (sx || sy) return false;
+          r = next;
+        }
+        return false;
+      });
+      if (lost.length && lost.length < all.length) out.push({ rule: "option-hidden", el: name(el), detail: `${lost.length} of ${all.length} cannot be seen: "${lost.slice(0, 3).map(label).join('", "')}"` });
+    }
+    return out;
+  }
+
+  // 4. Short labels keep their words: no "A…" and no wrapped chips or numbers.
   function squeezed() {
     const root = layer(), out = [];
     for (const { el, text, rects } of texts(root)) {
@@ -240,7 +246,7 @@ window.__ui = (() => {
     return out;
   }
 
-  // 4. The surface shows something: readable text or controls inside the screen.
+  // 5. The surface shows something: readable text or controls inside the screen.
   function ink() {
     const main = [...document.querySelectorAll("dialog:modal, .view:not([hidden]), #task-panel:not([hidden])")].filter(visible).pop() || document.body;
     const chars = texts(main).reduce((sum, t) => sum + (t.rects.some((r) => area(cut(r, viewport())) > 4) ? t.text.length : 0), 0);
@@ -286,8 +292,8 @@ window.__ui = (() => {
   };
   const routes = () => [...new Set([...document.querySelectorAll('a[href^="#/"]')].map((a) => a.getAttribute("href")))];
   const audit = () => {
-    const all = [...occlusion(), ...clipping(), ...squeezed()];
+    const all = [...occlusion(), ...clipping(), ...options(), ...squeezed()];
     return [...new Map(all.map((v) => [`${v.rule}|${v.el}|${v.detail}`, v])).values()];
   };
-  return { name, label, visible, layer, occlusion, clipping, squeezed, ink, surfaces, triggers, tap, opened, reset: () => { panelEl = null; }, routes, audit };
+  return { name, label, visible, layer, occlusion, clipping, options, squeezed, ink, surfaces, triggers, tap, opened, reset: () => { panelEl = null; }, routes, audit };
 })();

@@ -2,3 +2,4 @@
 import { pageSuite } from "./ui-invariants/pages.mjs";
 
 pageSuite("foldable");
+pageSuite("foldable-sidebar");

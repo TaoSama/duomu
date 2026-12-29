@@ -35,8 +35,9 @@
 "side-message-toolbar-browser.test.mjs": 45,
 "top-status-alert-banner-browser.test.mjs": 19,
 "top-status-alert-sse-browser.test.mjs": 8,
+"ui-options-browser.test.mjs": 42,
 "ui-pages-desktop-browser.test.mjs": 35,
-"ui-pages-foldable-browser.test.mjs": 20,
+"ui-pages-foldable-browser.test.mjs": 38,
 "ui-pages-landscape-browser.test.mjs": 17,
 "ui-pages-phone-browser.test.mjs": 40,
 "workbench-fused-v3-browser.test.mjs": 59

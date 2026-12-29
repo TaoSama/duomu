@@ -22,12 +22,14 @@ export const SCREENS = {
   phone: { width: 390, height: 844, touch: true },
   landscape: { width: 844, height: 390, touch: true },
   foldable: { width: 710, height: 780, touch: true },
+  // The same phone after someone opened the sidebar, which stays open from then on.
+  "foldable-sidebar": { width: 710, height: 780, touch: true, storage: { "duomu.sidebarCollapsed": false } },
   desktop: { width: 1440, height: 900, touch: false },
 };
 
 // A real local server lets Chromium keep its caches, so a reload costs a quarter
 // of what intercepted requests do. Nothing else on the network resolves.
-export async function launch() {
+export async function launch({ rewrite } = {}) {
   const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
   if (!playwright) throw new Error("Run scripts/check.sh or set COLLIE_TEST_PLAYWRIGHT");
   const server = http.createServer((req, res) => {
@@ -35,7 +37,8 @@ export async function launch() {
     const file = path.join(demoDir, pathname === "/" ? "index.html" : pathname);
     if (!file.startsWith(demoDir) || !existsSync(file) || statSync(file).isDirectory()) { res.writeHead(404).end(); return; }
     res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "Cache-Control": "max-age=3600" });
-    res.end(readFileSync(file));
+    const body = readFileSync(file);
+    res.end(rewrite && pathname === "/demo.js" ? rewrite(body.toString("utf8")) : body);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const browser = await createRequire(import.meta.url)(playwright).chromium.launch({
@@ -49,17 +52,16 @@ export async function launch() {
   };
 }
 
-export async function openApp({ browser, origin }, { width, height, touch, lang = "zh", theme = "light", hash = "#/collie" }) {
+export async function openApp({ browser, origin }, { width, height, touch, lang = "zh", theme = "light", hash = "#/collie", storage = {} }) {
   const context = await browser.newContext({
     viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 1,
     locale: lang === "en" ? "en-US" : "zh-CN", colorScheme: theme, serviceWorkers: "block", reducedMotion: "reduce",
   });
   await context.addInitScript(PROBES);
-  await context.addInitScript(([l, t]) => {
+  await context.addInitScript((saved) => {
     if (location.origin === "null" || localStorage.getItem("duomu.lang")) return;
-    localStorage.setItem("duomu.lang", JSON.stringify(l));
-    localStorage.setItem("duomu.theme", JSON.stringify(t));
-  }, [lang, theme]);
+    for (const [key, value] of Object.entries(saved)) localStorage.setItem(key, JSON.stringify(value));
+  }, { "duomu.lang": lang, "duomu.theme": theme, ...storage });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
