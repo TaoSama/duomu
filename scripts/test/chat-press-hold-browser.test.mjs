@@ -100,6 +100,33 @@ for (const [name, viewport] of [["mouse", DESKTOP], ["touch", PHONE]]) {
   }
 }
 
+test("a second finger ends the hold at once", { skip, timeout: 60000 }, async (t) => {
+  const page = await openChat(t, PHONE);
+  await goto(page, pane(1), "#thread");
+  const at = await aim(page, "#thread", ".re-btn"), cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...at, id: 0 }] });
+  await update(page, true, "两指");
+  assert.equal(await shows(page, true, "两指"), false);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...at, id: 0 }, { x: at.x, y: at.y - 120, id: 1 }] });
+  await wait(50);
+  assert.equal(await shows(page, true, "两指"), true);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+});
+
+test("going back or forward without a new hash ends the hold", { skip, timeout: 60000 }, async (t) => {
+  const page = await openChat(t, DESKTOP);
+  await goto(page, pane(1), "#thread");
+  await page.evaluate(() => history.pushState(history.state, ""));
+  const at = await aim(page, "#thread", ".re-btn");
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await update(page, true, "后退");
+  assert.equal(await shows(page, true, "后退"), false);
+  await page.evaluate(() => new Promise((r) => { addEventListener("popstate", () => setTimeout(r), { once: true }); history.back(); }));
+  assert.equal(await shows(page, true, "后退"), true);
+  await page.mouse.up();
+});
+
 test("the space key counts like a press, and Enter is not held", { skip, timeout: 60000 }, async (t) => {
   const page = await openChat(t, DESKTOP);
   await goto(page, pane(1), "#thread");
