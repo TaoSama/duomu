@@ -10,6 +10,11 @@ const origin = "https://worker-ui-test.example";
 const types = { html: "text/html", css: "text/css", js: "application/javascript",
   png: "image/png", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2" };
 
+// A task result carries its kind as a badge and its status beside the time.
+const taskOption = (options, status) => options
+  .filter({ has: options.page().locator(".pill", { hasText: /^\s*任务\s*$/ }) })
+  .filter({ has: options.page().locator(".ss-when", { hasText: new RegExp(`^\\s*${status} · `) }) });
+
 test("worker diagnostic copy uses the shared feedback contract", async () => {
   const [views, styles] = await Promise.all([
     readFile("web/shell-views.js", "utf8"),
@@ -68,6 +73,10 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await capture("status");
         if (mobile) await page.locator("#v-duomu .back").click();
         const statusRow = (status, label) => page.locator(".side .item").filter({ hasText: label }).locator(".dot." + status);
+        // Dispatched sessions sit in their project's fold, which starts closed.
+        const derived = page.locator(".side details.derived-group").filter({ hasText: "修复订单分页" });
+        assert.equal(await derived.evaluate((el) => el.open), false);
+        await derived.locator(":scope > summary").click();
         await statusRow("working", "修复订单分页").waitFor();
         await statusRow("error", "运行出错").waitFor();
         assert.equal(await page.locator(".side .item").filter({ hasText: "重试中" }).count(), 0);
@@ -136,10 +145,10 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await options.filter({ hasText: "整理 v1.4 发布说明" }).waitFor();
         assert.equal(await options.count(), 2);
         await input.fill("已结束");
-        await options.filter({ hasText: "任务 · 已结束" }).waitFor();
+        await taskOption(options, "已结束").waitFor();
         assert.equal(await options.count(), 1);
         await input.fill("已归档");
-        await options.filter({ hasText: "任务 · 已归档" }).waitFor();
+        await taskOption(options, "已归档").waitFor();
         assert.equal(await options.count(), 1);
         await input.fill("已结束 VERIFY-PAGINATION");
         await options.locator("mark").filter({ hasText: "verify-pagination" }).waitFor();
@@ -149,7 +158,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         assert.equal(await recent.count(), 1);
         await input.fill("分页");
         await page.locator("#super-search-list [data-hit-id]").first().waitFor();
-        assert.match(await options.first().innerText(), /任务 ·/);
+        assert.equal(await options.first().locator(".pill").innerText(), "任务");
         await verifySearchRestarts(page);
         await page.goto(origin + "/demo/?worker-preview&clean#/p/w6%3Ap1%40macbook");
         const diagnostic = page.locator("#worker-error");
@@ -199,7 +208,7 @@ async function verifySearchRestarts(page) {
   const input = page.locator("#super-search-input");
   const panel = page.locator("#super-search");
   const reopen = () => page.locator("#super-search-btn").click();
-  const ended = panel.getByRole("option").filter({ hasText: "任务 · 已结束" });
+  const ended = taskOption(panel.getByRole("option"), "已结束");
   const calls = (q) => page.evaluate((q) => window.searchAttempts[q], q);
 
   await input.fill("verify-pagination");
@@ -219,7 +228,7 @@ async function verifySearchRestarts(page) {
   assert.equal(await calls("分页"), 2);
 
   await input.fill("订单分页");
-  await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).press("Enter");
+  await taskOption(panel.getByRole("option"), "重试中").press("Enter");
   await page.waitForURL((url) => url.hash === "#/p/w5%3Ap1");
   await page.goBack();
   await page.waitForURL((url) => url.hash === "#/collie");
@@ -230,13 +239,13 @@ async function verifySearchRestarts(page) {
   await input.fill("TestOrdersPagination");
   await panel.getByText("搜索失败，请重试").waitFor();
   await input.press("Enter");
-  await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).waitFor();
+  await taskOption(panel.getByRole("option"), "重试中").waitFor();
   assert.equal(await calls("TestOrdersPagination"), 2);
 
   await input.fill("修复订单分页");
   await panel.getByText("搜索失败，请重试").waitFor();
   await panel.locator(".search-empty [data-search-refresh]").click();
-  await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).waitFor();
+  await taskOption(panel.getByRole("option"), "重试中").waitFor();
   assert.equal(await calls("修复订单分页"), 2);
   assert.equal(new URL(page.url()).hash, "#/collie");
 }

@@ -56,7 +56,7 @@ test("HTML reports use the Duomu reader and isolate their scripts", { skip: !end
       ["desktop", false, { width: 1440, height: 900 }],
       ["mobile", true, { width: 390, height: 844 }],
     ]) {
-      const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce", serviceWorkers: "block" });
+      const context = await browser.newContext({ viewport, locale: "zh-CN", isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce", serviceWorkers: "block" });
       try {
         let report = null;
         const network = [];
@@ -135,7 +135,13 @@ test("HTML reports use the Duomu reader and isolate their scripts", { skip: !end
         if (!mobile) {
           assert.ok(toolbarBox.x >= panelBox.x && toolbarBox.x + toolbarBox.width <= panelBox.x + panelBox.width);
           assert.ok(toolbarBox.y >= panelBox.y && toolbarBox.y < panelBox.y + 100);
-        } else assert.ok(toolbarBox.y + toolbarBox.height > viewport.height - 40);
+        } else {
+          // On phones the toolbar sits just above the reader's send-to row at the bottom of the screen.
+          const rowBox = await page.locator(".qt-row").boundingBox();
+          assert.ok(rowBox && Math.abs(rowBox.y + rowBox.height - viewport.height) <= 1);
+          const gap = rowBox.y - (toolbarBox.y + toolbarBox.height);
+          assert.ok(gap >= 0 && gap <= 16, `toolbar gap above the send-to row: ${gap}`);
+        }
         if (screenshots) await page.screenshot({ path: join(screenshots, `${name}-single-file-top-quote.png`), animations: "disabled" });
         await page.evaluate(() => {
           const base = window.fetch.bind(window);
@@ -206,9 +212,10 @@ test("HTML reports use the Duomu reader and isolate their scripts", { skip: !end
           await cold.locator('.qt-menu [data-feedback="collie"]').click();
           await cold.evaluate(() => window.releaseWorkerMachine());
           await cold.waitForFunction(() => document.querySelector("#t-machine").value === "macbook");
+          // The new tab also carries the two quotes already saved in this composer's draft.
           const moved = cold.locator("#super-composer .qd-note");
-          await moved.waitFor();
-          assert.equal(await moved.inputValue(), "Moved note");
+          await moved.nth(2).waitFor();
+          assert.deepEqual(await moved.evaluateAll((notes) => notes.map((note) => note.value)), ["Keep this draft", "", "Moved note"]);
           assert.equal(await cold.locator("#composer .qd-note").count(), 0);
           if (screenshots) await cold.screenshot({ path: join(screenshots, "desktop-cold-feedback-target.png"), animations: "disabled" });
           await cold.close();
@@ -314,7 +321,7 @@ async function verifyLauncherEdits(page, name, mobile) {
   await page.evaluate(() => {
     const base = window.fetch;
     let modelCalls = 0;
-    localStorage.setItem("collie.machine", JSON.stringify("launch-test"));
+    localStorage.setItem("duomu.machine", JSON.stringify("launch-test"));
     window.launchPosts = [];
     window.launchModelRefreshes = [];
     window.fetch = (input, opts) => {

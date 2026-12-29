@@ -61,7 +61,7 @@ test("inbox filters scroll without moving the bulk read action", { skip: !endpoi
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   t.after(() => browser.close());
-  const opts = { serviceWorkers: "block", reducedMotion: "reduce" };
+  const opts = { locale: "zh-CN", serviceWorkers: "block", reducedMotion: "reduce" };
 
   await t.test("desktop arrows, wheel, drag, keyboard and selection redraw", async (subtest) => {
     const context = await browser.newContext({ ...opts, viewport: { width: 1440, height: 900 } });
@@ -73,6 +73,12 @@ test("inbox filters scroll without moving the bulk read action", { skip: !endpoi
     const right = page.getByRole("button", { name: "向右滚动筛选" });
     const fixed = await readAll.boundingBox();
     const scrollLeft = () => chips.evaluate((node) => node.scrollLeft);
+    // The arrows update on the scroll event, a frame after the click that moved the row.
+    const arrowsSynced = () => page.waitForFunction(() => {
+      const row = document.querySelector("[data-inbox-filters]"), node = row.querySelector(".inbox-chips");
+      return row.hasAttribute("data-overflow-left") === node.scrollLeft > 1 &&
+        row.hasAttribute("data-overflow-right") === node.scrollLeft < node.scrollWidth - node.clientWidth - 1;
+    });
 
     assert.equal(await left.getAttribute("aria-disabled"), "true");
     await right.click();
@@ -81,12 +87,14 @@ test("inbox filters scroll without moving the bulk read action", { skip: !endpoi
       const before = await scrollLeft();
       await right.click();
       assert((await scrollLeft()) > before);
+      await arrowsSynced();
     }
     assert.deepEqual(await readAll.boundingBox(), fixed);
     while (await left.isEnabled()) {
       const before = await scrollLeft();
       await left.click();
       assert((await scrollLeft()) < before);
+      await arrowsSynced();
     }
     assert.equal(await scrollLeft(), 0);
 

@@ -59,8 +59,8 @@ test("settings entrances, canonical URLs, history, and all general controls", { 
   assert.equal(await page.locator("#nav-prefs.active").evaluate((el) => getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)"), true);
   assert.deepEqual(await page.locator("#prefs-body .card").evaluateAll((cards) =>
     cards.map((card) => [...card.querySelectorAll(".pref [data-pref]")].map((item) => item.dataset.pref))),
-  [["lang", "theme", "skin", "text"], ["mode2", "sendKey", "fold", "leaderAutoPin"], ["showReadOnly"], ["notify"]]);
-  assert.equal(await page.locator("#prefs-body .pref").count(), 11);
+  [["lang", "theme", "skin", "text"], ["mode2", "sendKey", "fold", "leaderAutoPin"], ["showReadOnly"], ["notify", "dockBadge"]]);
+  assert.equal(await page.locator("#prefs-body .pref").count(), 12);
   await page.locator('#prefs-body [data-pref="sendKey"] [data-v="mod"]').click();
   await page.locator("#foot-more").click();
   await page.locator("#foot-menu a[href='#/settings/shortcuts']").click();
@@ -106,7 +106,7 @@ test("question mark opens one modal and respects editing, modifiers, and confirm
   await confirmation.waitFor({ state: "hidden" });
   await page.keyboard.press("Shift+Slash");
   await dialog.waitFor();
-  assert.equal(await dialog.locator(".shortcut-row").count(), 29);
+  assert.equal(await dialog.locator(".shortcut-row").count(), 28);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   await active(page, "duomu");
@@ -287,7 +287,10 @@ for (const viewport of cases) {
     }
     await fit("#duomu-settings-body");
     const bar = await page.locator(".set-actions").boundingBox();
-    assert.ok(Math.abs(bar.y + bar.height - viewport.height) <= 1, "save actions stay at the scrollport bottom");
+    // On phones the scrollport ends at the bottom navigation.
+    const nav = viewport.mobile ? await page.locator("#mob-tabbar").boundingBox() : null;
+    if (nav) assert.ok(nav.height > 0 && Math.abs(nav.y + nav.height - viewport.height) <= 1, "bottom navigation sits on the screen edge");
+    assert.ok(Math.abs(bar.y + bar.height - (nav ? nav.y : viewport.height)) <= 1, "save actions stay at the scrollport bottom");
     const button = await page.locator(".set-actions .primary").boundingBox();
     assert.equal(button.height, viewport.mobile ? 44 : 32);
     await capture("duomu");
@@ -298,7 +301,7 @@ for (const viewport of cases) {
     await page.locator('#settings-tabs [data-settings-tab="shortcuts"]').click();
     await active(page, "shortcuts");
     const list = page.locator("#shortcuts-body");
-    assert.equal(await list.locator(".shortcut-row").count(), 29);
+    assert.equal(await list.locator(".shortcut-row").count(), 28);
     assert.equal(await list.locator(".shortcut-grid").evaluate((el) =>
       getComputedStyle(el).gridTemplateColumns.split(" ").length), viewport.width === 1440 ? 2 : 1);
     await list.getByRole("button", { name: /Mac/ }).click();
@@ -313,7 +316,7 @@ for (const viewport of cases) {
     const bounds = await dialog.boundingBox();
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width + 1);
     assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= viewport.height + 1);
-    assert.equal(await dialog.locator(".shortcut-row").count(), 29);
+    assert.equal(await dialog.locator(".shortcut-row").count(), 28);
     await fit("#shortcuts-dialog .sheet-body");
     await capture("quick-reference");
     const last = dialog.locator(".shortcut-row").last();

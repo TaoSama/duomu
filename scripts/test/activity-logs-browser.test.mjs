@@ -211,6 +211,7 @@ test("390x844 has no horizontal overflow and mobile controls meet the 44px contr
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth,
         chip: rect(".log-chip"),
+        search: rect(".log-search-wrap"),
         input: rect("[data-log-search]"),
         machinePick: rect(".log-machine-wrap .pick"),
         barRight: document.querySelector(".log-bar").getBoundingClientRect().right,
@@ -220,7 +221,9 @@ test("390x844 has no horizontal overflow and mobile controls meet the 44px contr
     assert.ok(m.scrollWidth <= m.innerWidth, `empty state overflow ${m.scrollWidth} > ${m.innerWidth}`);
     assert.ok(m.barRight <= m.innerWidth + 1);
     assert.ok(m.chip.h >= 44, `mobile chip ${m.chip.h}px`);
-    assert.ok(m.input.h >= 44, `mobile search input ${m.input.h}px`);
+    // The bordered wrapper is the control; the input fills everything inside its 1px borders.
+    assert.ok(m.search.h >= 44, `mobile search field ${m.search.h}px`);
+    assert.equal(m.input.h, m.search.h - 2, `mobile search input ${m.input.h}px in ${m.search.h}px field`);
     assert.equal(m.machinePick.h, 44, `enhanced mobile machine picker ${m.machinePick.h}px`);
 
     await page.fill("[data-log-search]", "hub");

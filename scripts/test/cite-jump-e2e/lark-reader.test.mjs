@@ -59,7 +59,8 @@ test("Feishu reader: selected text quotes like a file, the browser link sits in 
       const wide = page.locator("#fv-wide");
       assert.equal(await wide.isVisible(), true);
       assert.equal(await wide.getAttribute("href"), "https://team.feishu.cn/docx/D1?lk_jump_to_browser=true");
-      assert.equal(await wide.getAttribute("title"), "在浏览器中打开");
+      assert.equal(await wide.getAttribute("data-tip"), "在浏览器中打开");
+      assert.equal(await wide.getAttribute("aria-label"), "在浏览器中打开");
       assert.equal(await page.locator(".lk-actions").isVisible(), false, "the Feishu app button is for phones");
       await page.evaluate(() => {
         const p = [...document.querySelectorAll("#lark-artifact-reader p")].find((el) => el.textContent === "第一段");
@@ -68,9 +69,9 @@ test("Feishu reader: selected text quotes like a file, the browser link sits in 
         getSelection().removeAllRanges();
         getSelection().addRange(range);
       });
-      await page.waitForSelector(".qbar:not(.chat-quote-bar):not([hidden])", { timeout: 3000 });
-      assert.equal(await page.locator(".qbar:not(.chat-quote-bar) .q-where").textContent(), "「飞书正文」一节");
-      await page.locator(".qbar:not(.chat-quote-bar) .q-main").click();
+      await page.waitForSelector(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection):not([hidden])", { timeout: 3000 });
+      assert.equal(await page.locator(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection) .q-where").textContent(), "「飞书正文」一节");
+      await page.locator(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection) .q-main").click();
       await page.waitForSelector("#super-composer .qd-it", { timeout: 3000 });
       assert.match(await page.locator("#super-composer .qd-src").textContent(), /Doc.*「飞书正文」一节 · 飞书文档/);
       assert.equal(await page.locator("#super-composer .qd-q").textContent(), "第一段");
@@ -99,8 +100,8 @@ test("Feishu reader: selected sheet cells quote by their sheet rows", { skip: !p
       await page.mouse.down();
       await page.mouse.move(to.x + to.width - 4, to.y + to.height / 2, { steps: 6 });
       await page.mouse.up();
-      await page.waitForSelector(".qbar:not(.chat-quote-bar):not([hidden])", { timeout: 3000 });
-      assert.equal(await page.locator(".qbar:not(.chat-quote-bar) .q-where").textContent(), "第 2–3 行");
+      await page.waitForSelector(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection):not([hidden])", { timeout: 3000 });
+      assert.equal(await page.locator(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection) .q-where").textContent(), "第 2–3 行");
       // Cells still select from the keyboard.
       await page.evaluate(() => getSelection().removeAllRanges());
       await page.locator("[data-lk-cell='B2']").focus();
@@ -137,7 +138,7 @@ for (const touch of [true, false]) {
           getSelection().removeAllRanges();
           getSelection().addRange(range);
         });
-        const bar = page.locator(".qbar:not(.chat-quote-bar)");
+        const bar = page.locator(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection)");
         await bar.waitFor({ state: "visible", timeout: 3000 });
         const top = (await actions.boundingBox()).y;
         const barBox = await bar.boundingBox();

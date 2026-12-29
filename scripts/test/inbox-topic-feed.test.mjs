@@ -285,7 +285,11 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         top: el.scrollTop,
         cardY: el.querySelector(`[data-msg-id="${id}"]`).getBoundingClientRect().top - el.getBoundingClientRect().top,
       }), id);
-      const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      // Opening a conversation animates the page padding, which rewraps the cards while it runs.
+      const settle = () => page.evaluate(async () => {
+        await Promise.allSettled(document.querySelector("#auto-body").getAnimations().map((a) => a.finished));
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
       const centerTopic = async (id) => {
         await page.waitForFunction((id) => {
           const list = document.querySelector(".lark-topic-feed");
@@ -464,7 +468,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await plainFeed.getByText("示例网络中断").waitFor();
       if (screenshots) await page.screenshot({ path: join(screenshots, "history-auto-load-retry-mobile.png") });
       await plainFeed.getByRole("button", { name: "重试加载更早消息" }).tap();
-      await plainFeed.getByRole("button", { name: "正在加载…" }).waitFor();
+      await plainFeed.getByRole("button", { name: "加载中…" }).waitFor();
       await page.evaluate(() => window.slidePagedWindow());
       await plainFeed.getByText("示例消息 60", { exact: true }).waitFor({ state: "attached" });
       const anchorRow = plainFeed.locator('[data-msg-id="plain-50"]');

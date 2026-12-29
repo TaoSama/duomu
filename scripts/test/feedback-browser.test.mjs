@@ -165,7 +165,7 @@ async function desktopFlow(browser) {
     assert.match(payload.entry, /^e\d+$/);
     assert.ok(payload.client_id);
     assert.equal(payload.screenshot_machine, "macbook");
-    assert.match(payload.screenshot, /^\/Users\/alex\/\.collie\/uploads\//);
+    assert.match(payload.screenshot, /^\/Users\/alex\/\.duomu\/uploads\//);
     assert.equal(payload.diagnostics.route, "#/collie");
     assert.ok(!JSON.stringify(payload).includes("automatic-secret"));
     assert.ok(!JSON.stringify(payload).includes("?token="));
@@ -241,8 +241,8 @@ async function mobileFlow(browser) {
     await message.click();
     const button = message.locator("[data-feedback-entry]");
     await button.waitFor({ state: "visible" });
-    const hitHeight = await button.evaluate((el) => parseFloat(getComputedStyle(el, "::after").height));
-    assert.ok(hitHeight >= 44, `message feedback touch height=${hitHeight}`);
+    const hit = await button.boundingBox();
+    assert.ok(hit.width >= 44 && hit.height >= 44, `message feedback touch target=${hit.width}x${hit.height}`);
     await button.click();
     await page.waitForSelector("#feedback-dialog[open]");
     assert.equal(await page.locator("#feedback-anchor").isVisible(), true);

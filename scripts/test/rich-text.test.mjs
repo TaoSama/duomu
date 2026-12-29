@@ -874,6 +874,8 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     window.redraw(md(source, { rich: true }));
   });
   const sizedCard = page.locator("figure").filter({ hasText: "Without viewBox" });
+  // The button stays disabled until the drawing mounts, and press() does not wait for that.
+  await sizedCard.locator("[data-rich-expand]:enabled").waitFor();
   for (const fromSource of [false, true]) {
     if (fromSource) await sizedCard.getByRole("button", { name: "源码" }).press("Enter");
     await sizedCard.getByRole("button", { name: "放大矢量图" }).press("Enter");

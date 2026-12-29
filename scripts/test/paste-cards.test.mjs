@@ -582,16 +582,16 @@ async function mountDemo(context) {
   );
   const pinnedIds = [entries[1].id];`,
   );
-  instrumented = instrumented.replace(
-    'if (p === "/api/super/say") return json({ ok: true, entry: duomuSay(body.text || "", body.re, body.client_id, !!body.answer) });',
+  assert.notEqual(instrumented, demoJs, "demo.js should expose the pinned entries hook");
+  const seeded = instrumented;
+  instrumented = seeded.replace(
+    'if (p === "/api/super/say") {',
     `if (p === "/api/super/say") {
       window.__sentSays = window.__sentSays || [];
       window.__sentSays.push(body);
-      if (typeof window.__onSuperSay === "function") return await window.__onSuperSay(body, json);
-      return json({ ok: true, entry: duomuSay(body.text || "", body.re, body.client_id, !!body.answer) });
-    }`,
+      if (typeof window.__onSuperSay === "function") return await window.__onSuperSay(body, json);`,
   );
-  assert.notEqual(instrumented, demoJs, "demo.js should expose /api/super/say hook");
+  assert.notEqual(instrumented, seeded, "demo.js should expose /api/super/say hook");
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== demoOrigin) return route.abort();
@@ -768,13 +768,13 @@ test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 res
     await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
     await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
 
-    // Abort ONLY the first IDB draftFiles.put containing pastes
+    // Abort ONLY the first IDB draftParts.put containing pastes
     await page.evaluate(() => {
       const origPut = IDBObjectStore.prototype.put;
       window.__idbAborted = false;
       IDBObjectStore.prototype.put = function (value, key) {
         const req = origPut.call(this, value, key);
-        if (!window.__idbAborted && this.name === "draftFiles" && value?.pastes?.length) {
+        if (!window.__idbAborted && this.name === "draftParts" && key?.[1] === "pastes" && value?.length) {
           window.__idbAborted = true;
           const tx = this.transaction;
           queueMicrotask(() => tx.abort());
