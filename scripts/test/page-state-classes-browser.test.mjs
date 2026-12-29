@@ -30,6 +30,8 @@ function watchClasses() {
     ["#super-thread.has-scrub", "#mobile-topic-scrub:not([hidden])"],
     ["#thread.has-rail", "#pane-rail:not([hidden])"],
     ["#x-thread.has-rail", "#ext-rail:not([hidden])"],
+    ["#super-thread.has-working", "#super-thread:has(+ .working-row:not([hidden]))"],
+    ["#x-thread.has-working", "#x-thread:has(+ .working-row:not([hidden]))"],
     ["#super-working[data-after-topic]", "#super-thread:has(> :nth-last-child(1 of :not(.pt-hide))[data-pt-end]) + #super-working"],
   ];
   window.__mismatches = new Set();
@@ -266,6 +268,23 @@ test("chat rows, rails and topic spacing follow what is drawn", async (t) => {
     for (const hash of [...sessions, "#/collie"]) {
       await go(page, hash);
       await expectStates(page, `${size} ${hash}`, hash === "#/collie" ? { on: ["view-duomu"] } : { off: ["view-duomu"] });
+      if (!hash.startsWith("#/x/")) continue;
+      for (const status of ["working", "idle", "blocked"]) {
+        await page.evaluate((status) => {
+          const { ext, extCur, extWorking } = window.__app;
+          Object.assign(ext.find((x) => x.id === extCur), { live: true, status });
+          extWorking();
+        }, status);
+        await expectStates(page, `${size} external session ${status}`, { off: ["view-duomu"] });
+      }
+    }
+    for (const status of ["working", "idle"]) {
+      await page.evaluate((status) => {
+        const { sup, renderSuper } = window.__app;
+        Object.assign(sup.router, { status, replied: false });
+        renderSuper();
+      }, status);
+      await expectStates(page, `${size} Duomu ${status}`, { on: ["view-duomu"] });
     }
     // The chat may also be redrawn while another page is open.
     await go(page, "#/settings/general");
@@ -279,7 +298,7 @@ test("chat rows, rails and topic spacing follow what is drawn", async (t) => {
       await expectStates(page, `${size} ${step} redraw behind settings`, { off: ["view-duomu"] });
     }
     const markers = await seen(page);
-    for (const marker of [viewport === PHONE ? "#super-thread.has-scrub" : "#super-thread.has-rail", "#super-working[data-after-topic]"]) {
+    for (const marker of [viewport === PHONE ? "#super-thread.has-scrub" : "#super-thread.has-rail", "#super-working[data-after-topic]", "#super-thread.has-working", "#x-thread.has-working"]) {
       assert.ok(markers.includes(marker), `${size}: the walk reached ${marker}, saw ${markers}`);
     }
   }

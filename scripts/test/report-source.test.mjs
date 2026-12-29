@@ -174,6 +174,7 @@ function createRenderHarness({ entries = [], agents = [], hist = [], receipts = 
   };
 
   const thread = {
+    classList: { toggle() {}, add() {}, remove() {} },
     parentElement: { scrollHeight: 500, clientHeight: 500, scrollTop: 0, addEventListener() {} },
     querySelectorAll: () => [],
     querySelector: () => null,

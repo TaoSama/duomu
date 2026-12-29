@@ -13,7 +13,7 @@
 .thread > .tools + .msg, .thread > .tools + .say, .turn-body > .tools + .msg { margin-top: 22px; }
 .chatbg .thread { overflow: visible; min-height: 100%; }
 /* "还在跑" follows the last message instead of sitting at the bottom. */
-.chatbg .thread:has(+ .working-row:not([hidden])) { min-height: 0; }
+.chatbg .thread.has-working { min-height: 0; }
 .thread-empty { margin: auto; text-align: center; color: var(--t-empty); font-size: var(--fs-meta); }
 .msg { max-width: 100%; min-width: 0; font-size: var(--msg-fs, var(--fs-msg)); line-height: var(--lh-msg); overflow-wrap: anywhere; }
 .thread > * + .retry-note, .turn-body > * + .retry-note, .thread > .retry-note + *, .turn-body > .retry-note + * { margin-top: 8px; }

@@ -12,7 +12,7 @@ import { test } from "node:test";
 // stays on a component.
 
 const webDir = new URL("../../web/", import.meta.url);
-const SHELL = /(?:^|[^\w.#-])(?:html|body)(?![\w-])|:root(?![\w-])|\.(?:app|main|viewer|side-scroll)(?![\w-])|#(?:app|v-duomu|v-ext|detail|super-thread|run-thread|thread|x-thread)(?![\w-])/;
+const SHELL = /(?:^|[^\w.#-])(?:html|body)(?![\w-])|:root(?![\w-])|\.(?:app|main|viewer|side-scroll|thread)(?![\w-])|#(?:app|v-duomu|v-ext|detail|super-thread|run-thread|thread|x-thread)(?![\w-])/;
 
 function normalizeSelector(s) {
   return s.replace(/\s+/g, " ").trim();
@@ -89,6 +89,12 @@ function hasReachesAnything(selector) {
   return parts.slice(0, -1).some((c) => c.includes(":has(")) && !namesTarget(parts.at(-1));
 }
 
+// Does a :has() anywhere in this selector look at a dispatch row's state?
+function hasLooksAtState(selector) {
+  return compounds(selector).some((compound) => parseCompound(compound).calls.some(({ name, args }) =>
+    (name === "has" && /\.wstate(?![\w-])/.test(args)) || selectorList(args).some(hasLooksAtState)));
+}
+
 function selectorsIn(css) {
   // Comments and attribute values can hold any text, so they go first. What is
   // left has no braces inside a prelude: each match is one rule or at-rule.
@@ -132,6 +138,8 @@ test("the shell guard sees every way to put :has() on a shell element", () => {
     "#v-duomu > .viewer:has(~ .x) #super-thread",
     "#thread:has(> .x)",
     ".side-scroll:has(.x) > .y",
+    ".thread:has(> .x) + .y",
+    ".viewer > .thread:not(:has(.x))",
     ":is(body, .z):has(.x) .y",
     ".y:not(body:has(.x) *)",
   ]) assert.equal(hasOnShell(parsed(selector)), true, selector);
@@ -145,6 +153,8 @@ test("the shell guard sees every way to put :has() on a shell element", () => {
     ".tbody:has(.x)",
     "#app-menu:has(.x)",
     ".app-menu:has(.x)",
+    ".thread-empty:has(.x)",
+    ".thread > .msg:has(.x)",
     'body[title=":has(.x)"] .y',
     '.card[href="#app"]:has(.x)',
     ".card[data-view=body]:has(.x)",
@@ -181,7 +191,21 @@ test("the target guard tells named targets from ones that match anything", () =>
 });
 
 test("dispatch rows carry their state as a class", () => {
-  assert.deepEqual(offenders((selector) => /:has\([^)]*\.wstate/.test(selector)), [], "use .event.has-state");
+  assert.deepEqual(offenders(hasLooksAtState), [], "use .event.has-state");
+  for (const selector of [
+    ".event:has(> .wstate)",
+    ".event:has(> :is(.x) .wstate)",
+    ".event:has(> :is(.x, .wstate))",
+    ".event:not(:has(> .wstate)) .y",
+    ":is(.z, .event:has(.x:not(.y) ~ .wstate)) .y",
+  ]) assert.equal(hasLooksAtState(parsed(selector)), true, selector);
+  for (const selector of [
+    ".event.has-state > .wstate",
+    ".event:has(> .wstate-note)",
+    ".event:has(.x) .wstate",
+    ".event:has(.x):not(.wstate)",
+    '.event:has([title=".wstate"])',
+  ]) assert.equal(hasLooksAtState(parsed(selector)), false, selector);
 });
 
 test("quote-note focus hides the header through the sibling-scoped selector", () => {
