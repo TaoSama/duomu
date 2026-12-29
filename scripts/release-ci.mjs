@@ -20,9 +20,9 @@ const repo = process.env.DUOMU_RELEASE_REPO || process.env.COLLIE_RELEASE_REPO |
 const releaseFields = '{tag_name,draft,prerelease,install_only:(.body // "" | startswith("<!-- duomu-release:ci-install-only -->\\n")),assets:[.assets[] | ' +
   `select(.name as $name | ${JSON.stringify(assets)} | index($name) != null) | {id,name,state,size,digest}]}`;
 
-function command(program, args, { absent404 = false, write = false } = {}) {
+function command(program, args, { absent404 = false, write = false, timeout = 180_000 } = {}) {
   const result = spawnSync(program, args, {
-    encoding: "utf8", timeout: 180_000,
+    encoding: "utf8", timeout,
     stdio: write ? ["ignore", "ignore", "inherit"] : "pipe",
   });
   if (result.error) throw result.error;
@@ -77,8 +77,10 @@ async function digest(name) {
   return "sha256:" + hash.digest("hex");
 }
 
-function upload(tag, name) {
-  command("gh", ["release", "upload", tag, `dist/${name}`, "--repo", repo], { write: true });
+// gh uploads the files of one call concurrently.
+function upload(tag, names) {
+  command("gh", ["release", "upload", tag, ...names.map(name => `dist/${name}`), "--repo", repo],
+    { write: true, timeout: 600_000 });
 }
 
 function remove(asset) {
@@ -126,11 +128,10 @@ async function publish(tag, revision, notes) {
       // cannot look complete. Restore it after all payloads match this build.
       if (assets.some(needsUpload)) {
         if (present.has(manifest)) remove(present.get(manifest));
-        for (const name of assets.slice(0, -1).filter(needsUpload)) {
-          if (present.has(name)) remove(present.get(name));
-          upload(tag, name);
-        }
-        upload(tag, manifest);
+        const payloads = assets.slice(0, -1).filter(needsUpload);
+        for (const name of payloads) if (present.has(name)) remove(present.get(name));
+        if (payloads.length) upload(tag, payloads);
+        upload(tag, [manifest]);
       }
       if (item.draft) {
         const args = ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo];

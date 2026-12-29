@@ -3,12 +3,13 @@ name: Web replay
 on:
   push:
     branches: ['**', '!release']
-    paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', 'scripts/setup-browser.sh', '.github/actions/setup-browser/**', '.github/workflows/web-e2e.yml']
+    paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', 'scripts/setup-browser.sh', 'scripts/ci_reuse.py', '.github/actions/setup-browser/**', '.github/workflows/web-e2e.yml']
   pull_request:
-    paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', 'scripts/setup-browser.sh', '.github/actions/setup-browser/**', '.github/workflows/web-e2e.yml']
+    paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', 'scripts/setup-browser.sh', 'scripts/ci_reuse.py', '.github/actions/setup-browser/**', '.github/workflows/web-e2e.yml']
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -24,22 +25,54 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - name: Look for a green replay of the same source tree
+        id: reuse
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse 'HEAD^{tree}')
+          url=""
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            url=$(python3 scripts/ci_reuse.py --repo "$GITHUB_REPOSITORY" --workflow web --tree "$tree")
+          fi
+          if [[ -n "$url" ]]; then
+            echo "This exact source tree already passed the replay: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          printf 'tree=%s\nurl=%s\n' "$tree" "$url" >> "$GITHUB_OUTPUT"
+      - if: steps.reuse.outputs.url == ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: ./.github/actions/setup-browser
+      - if: steps.reuse.outputs.url == ''
+        uses: ./.github/actions/setup-browser
       - name: Record fixture and replay in desktop and mobile browsers
+        if: steps.reuse.outputs.url == ''
         run: |
           COLLIE_FIXTURE_RECORDING="$RUNNER_TEMP/hub.jsonl" \
             go test ./internal/duomu -run '^TestRecordFixtureHub$' -count=1 -v
       - name: Verify the update toast and sidebar Git rows
+        if: steps.reuse.outputs.url == ''
         run: |
           node --test scripts/test/update-toast-browser.test.mjs scripts/test/sidebar-git-browser.test.mjs
       - name: Verify the Feishu reader's layout in a browser
+        if: steps.reuse.outputs.url == ''
         run: |
           node --test scripts/test/lark-artifact-reader-browser.test.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: steps.reuse.outputs.url == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: synthetic-hub-recording
           path: ${{ runner.temp }}/hub.jsonl
           if-no-files-found: error
+      - if: github.event_name == 'push' && steps.reuse.outputs.url == ''
+        run: echo '{}' > "$RUNNER_TEMP/plan.json"
+      # The tree-named record is what scripts/ci_reuse.py accepts as proof.
+      - if: github.event_name == 'push' && steps.reuse.outputs.url == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-green-${{ steps.reuse.outputs.tree }}
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 7
+          overwrite: true

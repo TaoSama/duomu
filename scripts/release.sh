@@ -440,12 +440,19 @@ build_assets() {
   fi
   rm -rf dist
   mkdir -p dist
+  build_pids=''
   for asset do
     target=${asset#duomu-}
     os=${target%-*} arch=${target##*-}
     echo "building dist/$asset"
-    GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/$asset" .
+    GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/$asset" . &
+    build_pids="$build_pids $!"
   done
+  build_failed=0
+  for build_pid in $build_pids; do
+    wait "$build_pid" || build_failed=1
+  done
+  [ "$build_failed" -eq 0 ] || fail 'building the release assets failed'
   if [ "$sign_darwin" -eq 1 ]; then
     sign_darwin_assets "$@"
     for asset do

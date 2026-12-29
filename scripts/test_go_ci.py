@@ -326,7 +326,7 @@ class ReuseTests(unittest.TestCase):
 
     def green_run(self, **changes):
         return {
-            "id": 7, "html_url": "https://example.com/runs/7", "path": ci_reuse.WORKFLOW_PATH,
+            "id": 7, "html_url": "https://example.com/runs/7", "path": ci_reuse.WORKFLOWS["go"],
             "event": "push", "status": "completed", "conclusion": "success",
             "head_repository": {"full_name": self.REPO}, "head_commit": {"tree_id": self.TREE},
             **changes,
@@ -338,12 +338,12 @@ class ReuseTests(unittest.TestCase):
                 Path(args[args.index("--dir") + 1], ci_reuse.PLAN_FILE).write_text(json.dumps(earlier))
                 return ""
             if "/artifacts?" in args[1]:
-                self.assertIn(ci_reuse.artifact_name(self.TREE), args[1])
+                self.assertIn(ci_reuse.artifact_name("go", self.TREE), args[1])
                 return json.dumps({"artifacts": [{"expired": expired, "workflow_run": {"id": 7}}]})
             return json.dumps(run)
 
         with mock.patch.object(ci_reuse, "gh", side_effect=gh):
-            return ci_reuse.find(self.REPO, self.TREE, needed or self.plan())
+            return ci_reuse.find(self.REPO, "go", self.TREE, needed or self.plan())
 
     def test_green_run_of_the_same_tree_is_reused(self):
         self.assertEqual(self.find(self.green_run(), self.plan()), "https://example.com/runs/7")
@@ -378,7 +378,7 @@ class ReuseTests(unittest.TestCase):
                 mock.patch.object(ci_reuse, "gh", side_effect=subprocess.TimeoutExpired("gh", 30)),
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors),
             ):
-                self.assertEqual(ci_reuse.main(["--repo", self.REPO, "--tree", self.TREE, "--plan", str(plan)]), 0)
+                self.assertEqual(ci_reuse.main(["--repo", self.REPO, "--workflow", "go", "--tree", self.TREE, "--plan", str(plan)]), 0)
         self.assertEqual(output.getvalue(), "")
         self.assertIn("running the checks", errors.getvalue())
 

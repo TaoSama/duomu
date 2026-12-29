@@ -86,12 +86,15 @@ if (args[0] === "api" && args.includes("--include")) {
   if (failure) fail("HTTP 500");
 } else if (args[0] === "release" && args[1] === "upload") {
   if (args[2] !== state.item.tag_name) fail("wrong release");
-  const name = path.basename(args[3]);
-  if (state.item.assets.some(asset => asset.name === name)) fail("duplicate upload");
-  const data = fs.readFileSync(args[3]);
-  state.writes.push("upload:" + name);
-  state.item.assets.push({ name, size: data.length, state: "uploaded",
-    digest: "sha256:" + crypto.createHash("sha256").update(data).digest("hex") });
+  for (const source of args.slice(3, args.indexOf("--repo"))) {
+    const name = path.basename(source);
+    if (state.item.assets.some(asset => asset.name === name)) fail("duplicate upload");
+    if (name === "checksums.txt" && state.item.assets.length !== 9) fail("manifest uploaded before its payloads");
+    const data = fs.readFileSync(source);
+    state.writes.push("upload:" + name);
+    state.item.assets.push({ name, size: data.length, state: "uploaded",
+      digest: "sha256:" + crypto.createHash("sha256").update(data).digest("hex") });
+  }
   save();
   if (state.loudUpload) console.log("x".repeat(2 * 1024 * 1024));
 } else if (args[0] === "release" && args[1] === "edit") {

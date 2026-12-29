@@ -45,6 +45,12 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 分支 push 整条全绿后，`verify` 会上传名为 `go-green-<树 SHA>` 的记录，内容是当次计划。之后任何 push（通常是合入主分支）的 Git 树与它完全一致时，`plan` 用 `scripts/ci_reuse.py` 核对原运行：同仓库、同一 workflow、push 触发、整条成功，并且当时选中的检查覆盖这次需要的全部检查。都满足才跳过，运行摘要会给出原运行链接。树有任何差异、记录缺失或过期（保留 7 天）、查询失败时照常检查。PR 和手动触发不复用，需要强制重跑时用手动触发。
 
+Web replay 用同样的规则复用，记录名为 `web-green-<树 SHA>`。
+
+### 发布候选
+
+主分支 push 时，`candidate` 与检查同时在 Linux 上编译四个平台，产物只作为未签名的 workflow artifact 保存，名称包含预计版本号和提交。发布作业通过 `release_gate.py` 后按名称取回，核对版本号、提交、校验和与构建信息，再签名、装包核验，最后才推标签和公开 Release。期间有别的版本先发布、占用了预计版本号时，`release` 的 push 会重新编译。候选缺失或核对不通过时，发布作业在 macOS 上编译。`release.yml` 会核对两种系统编出的字节一致。
+
 ### 浏览器缓存
 
 `.github/actions/setup-browser` 缓存固定版本的 Playwright、Chromium Headless Shell 和所需系统包，缓存键包含 runner 镜像版本。命中时不访问网络。未命中时从 npm、Playwright CDN 和 Ubuntu 软件源安装，每步单次限时 60 秒、最多三次，系统包重试时换用镜像列表里的下一个源。安装后立即写缓存，后面的测试失败不影响下次命中。分支只能读到自己和主分支的缓存。
