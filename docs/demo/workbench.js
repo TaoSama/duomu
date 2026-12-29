@@ -465,7 +465,7 @@
     function park() {
       if (!cfg || cur || $("#wb-main")._key !== "agenda" || !agenda.park()) return false;
       cancelCollageAction();
-      cancelAgendaRAF();
+      if (agendaRAF) runRefreshAgenda(); // due this frame, and the page is about to be kept as it is
       saveCurrentScroll();
       seq++;
       activeIdx = null;
