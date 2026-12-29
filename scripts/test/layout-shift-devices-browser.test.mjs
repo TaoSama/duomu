@@ -93,8 +93,11 @@ async function openDelayedPage(t, {
   });
   if (storage) {
     await context.addInitScript((entries) => {
-      for (const [k, v] of entries) {
-        try { localStorage.setItem(k, v); } catch {}
+      if (!sessionStorage.getItem("__lsSeeded")) {
+        sessionStorage.setItem("__lsSeeded", "1");
+        for (const [k, v] of entries) {
+          try { localStorage.setItem(k, v); } catch {}
+        }
       }
     }, storage);
   }
@@ -161,4 +164,41 @@ test("Connect (#/devices/connect) reserves QR box height before /api/pair/new ar
   await page.waitForSelector(".qr-wrap", { timeout: 6000 });
   const qrH = await page.evaluate(() => Math.round(document.querySelector(".qr-wrap")?.getBoundingClientRect().height || 0));
   assert.ok(qrH >= 196, `.qr-wrap height ${qrH}px must reserve QR box >= 196px (was 33px)`);
+});
+
+test("Stats SWR cache binds to duomu.header-status-auth-gen and clears on logout or auth switch", async (t) => {
+  const delayMatches = ["/api/usage/today", "/api/usage/summary", "/api/super/attention-summary"];
+  const p1 = await openDelayedPage(t, {
+    width: 1440, height: 900, hash: "#/devices/stats", delayMatches: [],
+    storage: [["duomu.header-status-auth-gen", JSON.stringify("gen-stats-A")]],
+  });
+  await p1.waitForSelector("#sec-attention", { timeout: 6000 });
+  await p1.waitForTimeout(200);
+  const raw = await p1.evaluate(() => localStorage.getItem("duomu.statsCache.v1"));
+  assert.ok(raw && raw.includes("gen-stats-A"), `statsCache must bind to duomu.header-status-auth-gen (got ${raw})`);
+
+  // Auth-gen mismatch evicts stale account A stats cache
+  const p2 = await openDelayedPage(t, {
+    width: 1440, height: 900, hash: "#/devices/stats", delayMatches, delayMs: 2500,
+    storage: [
+      ["duomu.statsCache.v1", raw],
+      ["duomu.header-status-auth-gen", JSON.stringify("gen-stats-B")],
+    ],
+  });
+  await p2.waitForSelector("#sec-attention", { timeout: 6000 });
+  await p2.waitForTimeout(150);
+  const afterSwitch = await p2.evaluate(() => localStorage.getItem("duomu.statsCache.v1"));
+  assert.ok(!afterSwitch || !afterSwitch.includes("gen-stats-A"), `stale account A statsCache must be evicted (got ${afterSwitch})`);
+
+  // Logout clears duomu.statsCache.v1
+  const p3 = await openDelayedPage(t, {
+    width: 1440, height: 900, hash: "#/collie", delayMatches: [],
+    storage: [
+      ["duomu.statsCache.v1", raw],
+      ["duomu.header-status-auth-gen", JSON.stringify("gen-stats-A")],
+    ],
+  });
+  await p3.waitForSelector("#logout", { state: "attached", timeout: 6000 });
+  await p3.evaluate(() => document.querySelector("#logout").click());
+  await p3.waitForFunction(() => !localStorage.getItem("duomu.statsCache.v1"), { timeout: 6000 });
 });
