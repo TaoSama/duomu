@@ -188,21 +188,28 @@
   .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
   }
-  /* Keep full badge labels intact so overflow drops trailing badges whole instead of clipping mid-word. */
-  #v-duomu .d-name > .router-where { flex: none; overflow: visible; }
-  #v-duomu .router-where > .kind { min-width: 0; overflow: visible; text-overflow: clip; }
-  :is(#v-duomu, #v-ext, #detail) > .d-head .d-name [data-hdr-fit-hide] { display: none; }
-  /* Avoid the -10px single-column back offset colliding with the 44px sidebar toggle across the 8px gap. */
-  :is(#v-ext, #detail) > .d-head > .sidebar-toggle + .back { margin-left: -8px; }
-  .app:not(.sidebar-collapsed) #v-duomu .d-meta {
-    display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: var(--lh-ui);
+  /* Expanded split session headers only: keep badges and meta items whole so overflow drops low-priority items cleanly without mid-word clipping. */
+  .app:not(.sidebar-collapsed) :is(#v-duomu, #v-ext, #detail) > .d-head .d-name > .kind,
+  .app:not(.sidebar-collapsed) :is(#v-ext, #detail) > .d-head .d-name > .tag {
+    flex: none; overflow: visible; text-overflow: clip; max-width: none;
   }
-  .app:not(.sidebar-collapsed) #v-duomu .d-meta > * { display: inline; vertical-align: baseline; }
-  .app:not(.sidebar-collapsed) #v-duomu .d-meta > .status {
-    display: inline-flex; align-items: center; vertical-align: baseline;
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-name > .router-where {
+    flex: none; overflow: visible;
   }
-  .app:not(.sidebar-collapsed) #v-duomu .d-meta > :not([hidden], :empty) ~ :not([hidden], :empty) {
-    margin-left: 8px;
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .router-where > .kind {
+    flex: none; min-width: 0; overflow: visible; text-overflow: clip;
+  }
+  .app:not(.sidebar-collapsed) :is(#v-duomu, #v-ext, #detail) > .d-head [data-hdr-fit-hide] {
+    display: none;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta {
+    flex-wrap: nowrap; gap: 0 8px;
+  }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta > * {
+    flex: none; overflow: visible; text-overflow: clip;
+  }
+  .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] {
+    row-gap: 4px;
   }
   .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] > .d-title {
     flex: 1 0 110px;

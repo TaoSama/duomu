@@ -1,6 +1,9 @@
-// Foldable split-view header fitter (600px-760px coarse touch):
-// drops trailing header badges whole before clipping mid-word and protects
-// #detail / #v-ext titles when a mode segmented control would crush them.
+// Foldable expanded split-view header fitter (600px-760px coarse touch):
+// - Active only while the sidebar is expanded (collapsed state stays identical to baseline).
+// - Drops trailing header badges whole before mid-word clipping and restores them as room returns.
+// - Keeps #v-duomu meta single-line while preserving #router-ctx ("上下文 XX%") highest priority.
+// - Prevents #detail #d-ctx token count (.ctx-n, e.g. "214k / 272k") from slicing mid-text.
+// - Protects #detail / #v-ext titles when a mode segmented control would crush them.
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
@@ -10,6 +13,7 @@ duomuApp.register(function* (shared) {
   const FOLD_HEADER_QUERY = "(min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse)";
   const MIN_SESSION_TITLE_W = 72;
   const MIN_SEG_ROW_TITLE_W = 110;
+  const MIN_CWD_W = 36;
   const HEAD_SELECTORS = ["#v-duomu > .d-head", "#v-ext > .d-head", "#detail > .d-head"];
 
   const app = (0, shared.$)("#app");
@@ -23,6 +27,10 @@ duomuApp.register(function* (shared) {
     return cs.display !== "none" && cs.visibility !== "hidden";
   }
 
+  function isExpandedFold() {
+    return Boolean(foldMQ.matches && app && !app.classList.contains("sidebar-collapsed"));
+  }
+
   function clearHead(head) {
     head.removeAttribute("data-hdr-seg-wrap");
     head.querySelectorAll("[data-hdr-fit-hide]").forEach((el) => el.removeAttribute("data-hdr-fit-hide"));
@@ -30,8 +38,7 @@ duomuApp.register(function* (shared) {
 
   function syncSegWrap(head) {
     const viewId = head.parentElement?.id;
-    const expanded = app && !app.classList.contains("sidebar-collapsed");
-    if (!expanded || (viewId !== "detail" && viewId !== "v-ext")) {
+    if (viewId !== "detail" && viewId !== "v-ext") {
       head.removeAttribute("data-hdr-seg-wrap");
       return;
     }
@@ -98,9 +105,67 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
+  function metaOverflows(meta) {
+    const mr = meta.getBoundingClientRect();
+    if (mr.width <= 0) return false;
+    if (meta.scrollWidth > meta.clientWidth + 1) return true;
+    for (const child of meta.children) {
+      if (!isVisible(child) || !child.textContent.trim()) continue;
+      const cr = child.getBoundingClientRect();
+      if (cr.right > mr.right + 0.5) return true;
+    }
+    return false;
+  }
+
+  function fitDuomuMeta(head) {
+    const meta = head.querySelector(".d-meta");
+    if (!meta) return;
+    // Drop lowest-priority items first so #router-ctx ("上下文 XX%") stays visible last.
+    const dropOrder = [
+      meta.querySelector("#router-model"),
+      meta.querySelector("#router-queue"),
+      meta.querySelector("#router-status"),
+      meta.querySelector("#router-ctx .ctx-l"),
+      meta.querySelector("#router-apply"),
+      meta.querySelector("#router-ctx"),
+    ].filter(Boolean);
+    for (const el of dropOrder) {
+      if (!metaOverflows(meta)) break;
+      if (!isVisible(el) || !el.textContent.trim()) continue;
+      el.setAttribute("data-hdr-fit-hide", "");
+    }
+  }
+
+  function fitDetailMeta(head) {
+    const meta = head.querySelector(".d-meta");
+    if (!meta) return;
+    const ctx = meta.querySelector("#d-ctx");
+    const cwd = meta.querySelector("#d-cwd");
+    const detailOverflows = () => {
+      if (metaOverflows(meta)) return true;
+      if (ctx && isVisible(ctx) && ctx.scrollWidth > ctx.clientWidth + 1) return true;
+      if (cwd && isVisible(cwd) && cwd.textContent.trim()) {
+        const minCwd = Math.min(cwd.scrollWidth, MIN_CWD_W);
+        if (cwd.clientWidth < minCwd - 0.5) return true;
+      }
+      return false;
+    };
+    const dropOrder = [
+      meta.querySelector("#d-ctx .ctx-n"),
+      cwd,
+      meta.querySelector("#d-ctx .ctx-l"),
+      ctx,
+    ].filter(Boolean);
+    for (const el of dropOrder) {
+      if (!detailOverflows()) break;
+      if (!isVisible(el) || !el.textContent.trim()) continue;
+      el.setAttribute("data-hdr-fit-hide", "");
+    }
+  }
+
   function fitHead(head) {
     if (!head) return;
-    if (!foldMQ.matches) {
+    if (!isExpandedFold()) {
       clearHead(head);
       return;
     }
@@ -109,23 +174,25 @@ duomuApp.register(function* (shared) {
 
     syncSegWrap(head);
 
-    const nameEl = head.querySelector(".d-name");
-    if (!nameEl) return;
-    nameEl.querySelectorAll("[data-hdr-fit-hide]").forEach((el) => el.removeAttribute("data-hdr-fit-hide"));
+    head.querySelectorAll("[data-hdr-fit-hide]").forEach((el) => el.removeAttribute("data-hdr-fit-hide"));
 
-    const { badges, where } = collectBadges(head);
-    if (!badges.length) return;
-
-    for (let i = badges.length - 1; i >= 0; i--) {
-      if (!nameOverflows(head, nameEl, badges)) break;
-      badges[i].setAttribute("data-hdr-fit-hide", "");
-      if (where && where.contains(badges[i])) {
-        const remaining = [...where.querySelectorAll(":scope > .kind")].some(
-          (el) => !el.hidden && !el.hasAttribute("data-hdr-fit-hide") && el.textContent.trim(),
-        );
-        if (!remaining) where.setAttribute("data-hdr-fit-hide", "");
+    const { nameEl, badges, where } = collectBadges(head);
+    if (nameEl && badges.length) {
+      for (let i = badges.length - 1; i >= 0; i--) {
+        if (!nameOverflows(head, nameEl, badges)) break;
+        badges[i].setAttribute("data-hdr-fit-hide", "");
+        if (where && where.contains(badges[i])) {
+          const remaining = [...where.querySelectorAll(":scope > .kind")].some(
+            (el) => !el.hidden && !el.hasAttribute("data-hdr-fit-hide") && el.textContent.trim(),
+          );
+          if (!remaining) where.setAttribute("data-hdr-fit-hide", "");
+        }
       }
     }
+
+    const viewId = head.parentElement?.id;
+    if (viewId === "v-duomu") fitDuomuMeta(head);
+    else if (viewId === "detail") fitDetailMeta(head);
   }
 
   function fitAll() {
@@ -170,9 +237,10 @@ duomuApp.register(function* (shared) {
       const view = head.closest(".view");
       if (view) mo.observe(view, { attributes: true, attributeFilter: ["hidden"] });
       mo.observe(head, { childList: true, attributes: true, subtree: true, attributeFilter: ["hidden"] });
-      const nameEl = head.querySelector(".d-name");
-      if (nameEl) {
-        mo.observe(nameEl, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class"] });
+      for (const part of [head.querySelector(".d-name"), head.querySelector(".d-meta")]) {
+        if (part) {
+          mo.observe(part, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class"] });
+        }
       }
     }
   }
