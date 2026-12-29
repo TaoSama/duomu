@@ -32,7 +32,6 @@
   body.mob-5tab.show-main #mob-tabbar {
     --mob-tabbar-h: 48px;
     height: var(--mob-tabbar-h);
-    margin-bottom: env(safe-area-inset-bottom);
     grid-row: 2;
     grid-column: 1;
     display: grid;
@@ -123,11 +122,11 @@
 
   .mob-tab-badge {
     position: absolute;
-    top: calc(50% - 20px);
-    left: calc(50% + 12px);
+    top: calc(50% - 17px);
+    left: calc(50% + 11px);
     min-width: 16px;
     height: 16px;
-    padding: 0 4px;
+    padding: 0 2px;
     border-radius: 999px;
     background: var(--attn);
     color: var(--on-attn);
@@ -139,8 +138,13 @@
     box-shadow: 0 0 0 1.5px var(--bg);
   }
 
+  /* Reserve 40px from the icon center for the offset, 99+ and its outline. */
+  .mob-tab-ico:has(.mob-tab-badge:not([hidden], .is-dot)) {
+    left: min(0px, calc(50% - 40px));
+  }
+
   .mob-tab-badge.is-dot {
-    top: calc(50% - 14px);
+    top: calc(50% - 12px);
     min-width: 7px;
     width: 7px;
     height: 7px;
