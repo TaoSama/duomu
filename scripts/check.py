@@ -60,6 +60,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-control-sizes-browser.test.mjs",
     "scripts/test/settings-row-layout-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
+    "scripts/test/thread-rail-overlap-browser.test.mjs",
 )
 
 

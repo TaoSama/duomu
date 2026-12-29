@@ -504,3 +504,6 @@ a.pending-jump { padding-right: 10px; }
   .pending-wrap .pending-defer, .pending-wrap .pending-item .pending-x { position: relative; }
   .pending-wrap .pending-item .pending-x::after, .pending-wrap .pending-defer::after { content: ""; position: absolute; inset: -6px -2px; }
 }
+@media (max-width: 760px), (pointer: coarse) {
+  .super-unread-separator::before { display: none; }
+}
