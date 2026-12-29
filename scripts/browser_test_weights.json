@@ -4,6 +4,7 @@
 "conv-retry-browser.test.mjs": 10,
 "dir-quick-create-browser.test.mjs": 34,
 "dock-badge-browser.test.mjs": 32,
+"early-api-browser.test.mjs": 82,
 "ext-usage-market-browser.test.mjs": 14,
 "file-reader-rich-markdown-browser.test.mjs": 43,
 "foldable-topbar-responsive-browser.test.mjs": 45,
@@ -33,6 +34,7 @@
 "project-scope-browser.test.mjs": 29,
 "router-failover-banner-browser.test.mjs": 50,
 "side-message-toolbar-browser.test.mjs": 45,
+"state-patch-browser.test.mjs": 123,
 "top-status-alert-banner-browser.test.mjs": 19,
 "top-status-alert-sse-browser.test.mjs": 8,
 "workbench-fused-v3-browser.test.mjs": 59
