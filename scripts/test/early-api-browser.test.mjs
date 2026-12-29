@@ -415,6 +415,53 @@ for (const [storage, prepare] of Object.entries(storages)) {
   });
 }
 
+// Stored drafts must not come back once somebody else signed in, whatever goes
+// wrong on the way.
+const failing = (context) => context.addInitScript((message) => {
+  const { clear } = IDBObjectStore.prototype, { setItem } = Storage.prototype;
+  IDBObjectStore.prototype.clear = function () {
+    const request = clear.call(this);
+    if (localStorage.getItem("test.fail-clearing")) request.addEventListener("success", () => this.transaction.abort(), { once: true });
+    return request;
+  };
+  Storage.prototype.setItem = function (key, value) {
+    if (key === "duomu.account" && localStorage.getItem("test.fail-account")) throw new DOMException(message, "QuotaExceededError");
+    return setItem.call(this, key, value);
+  };
+}, STORAGE_FULL);
+for (const [name, account, flags] of [
+  ["nothing fails", "second", []],
+  ["clearing them is cut short", "second", ["test.fail-clearing"]],
+  ["this browser lost the old id and cannot store the new one", "second", ["test.fail-account"]],
+  ["the hub does not say who it is", null, []],
+  ["the hub does not say and clearing is cut short", null, ["test.fail-clearing"]],
+]) {
+  test(`somebody else signing in by a link does not get stored drafts: ${name}`, async (t) => {
+    const now = { account: "first", body: chat("the first account's chat") };
+    const { page, errors } = await open(t, { hash: "#/collie", prepare: failing, superBody: () => now.body, account: () => now.account });
+    const see = (text) => page.locator("#super-thread", { hasText: text }).waitFor();
+    await see("the first account's chat");
+    await page.waitForTimeout(300);
+    await page.locator("#super-input").fill("not sent yet");
+    await page.waitForTimeout(600); // past the draft's save delay
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#super-input")?.value === "not sent yet");
+    await page.evaluate((flags) => {
+      for (const flag of flags) localStorage.setItem(flag, "1");
+      if (flags.includes("test.fail-account")) localStorage.removeItem("duomu.account");
+    }, flags);
+    Object.assign(now, { account, body: chat("the second account") });
+    await page.goto(`${origin}/?t=token#/collie`);
+    for (let load = 0; load < 3; load++) {
+      await see("the second account");
+      await page.waitForTimeout(700);
+      assert.equal(await page.locator("#super-input").inputValue(), "", `load ${load}`);
+      await page.reload();
+    }
+    assert.deepEqual(errors, []);
+  });
+}
+
 test("the account changing twice during a start shows only the last one", async (t) => {
   const run = await typeWhileStarting(t);
   const bare = await run.context.newPage();
