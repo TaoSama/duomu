@@ -160,6 +160,26 @@ async function measureHeader(page, sel) {
       ctxNVisible: vis(ctxN),
       ctxNClipped: vis(ctxN) ? (ctxN.scrollWidth > ctxN.clientWidth + 1 || (metaRect && ctxN.getBoundingClientRect().right > metaRect.right + 0.5)) : false,
     } : null;
+    const titleText = nameText?.textContent?.trim() || "";
+    const titleTotalChars = [...titleText].length;
+    let titleVisibleChars = titleTotalChars;
+    if (nameText && titleTotalChars > 0 && nameText.scrollWidth > nameText.clientWidth + 1) {
+      const walker = document.createTreeWalker(nameText, NodeFilter.SHOW_TEXT);
+      const textNode = walker.nextNode();
+      titleVisibleChars = 0;
+      if (textNode) {
+        const range = document.createRange();
+        let off = 0;
+        for (const ch of [...textNode.data]) {
+          off += ch.length;
+          range.setStart(textNode, 0);
+          range.setEnd(textNode, off);
+          if (range.getBoundingClientRect().width > nameText.clientWidth + 0.5) break;
+          titleVisibleChars++;
+        }
+      }
+    }
+    const titleFontSize = nameText ? (parseFloat(getComputedStyle(nameText).fontSize) || 15) : 15;
     const slotCS = slots ? getComputedStyle(slots) : null;
     const slotTextCS = slotText ? getComputedStyle(slotText) : null;
     return {
@@ -168,6 +188,9 @@ async function measureHeader(page, sel) {
       title: box(title),
       name: box(name),
       nameTextClipped: nameText ? nameText.scrollWidth > nameText.clientWidth + 1 : false,
+      titleTotalChars,
+      titleVisibleChars,
+      titleFontSize,
       meta: box(meta),
       metaLineHeight: meta ? (parseFloat(getComputedStyle(meta).lineHeight) || 18) : 18,
       metaFits: meta ? meta.scrollWidth <= meta.clientWidth + 1 : true,
@@ -253,6 +276,19 @@ test("foldable trailing badges and meta auto-restore when sidebar narrows or col
   assert.ok(collapsed.head.height <= 104, `collapsed foldable header stays compact 102px baseline (got ${collapsed.head.height})`);
 });
 
+function assertTitleReadable(m, tag) {
+  assert.ok(m.title && m.title.width > 0, `${tag}: title visible`);
+  const minChars = Math.min(m.titleTotalChars, 5);
+  assert.ok(
+    !m.nameTextClipped || m.titleVisibleChars >= minChars,
+    `${tag}: title must show at least ${minChars} complete chars (got ${m.titleVisibleChars}/${m.titleTotalChars}, w=${Math.round(m.title.width)}, font=${m.titleFontSize}px)`,
+  );
+  assert.ok(
+    m.title.width >= m.titleFontSize * 5,
+    `${tag}: title box must stay at least 5em wide (got ${Math.round(m.title.width)}px vs 5em=${Math.round(m.titleFontSize * 5)}px)`,
+  );
+}
+
 test("foldable #detail never slices token count (214k / 272k) mid-text and #v-ext/#detail protect titles", async (t) => {
   for (const vp of [
     { width: 600, sideW: 222, lang: "zh" },
@@ -270,7 +306,7 @@ test("foldable #detail never slices token count (214k / 272k) mid-text and #v-ex
     const pm = await measureHeader(pane, "#detail > .d-head");
     const ptag = `${vp.width}/${vp.sideW}/${vp.lang}/detail`;
     assert.equal(pm.overflowX, false, `${ptag}: zero overflow`);
-    assert.ok(pm.title && pm.title.width >= 110, `${ptag}: title never crushed (w=${pm.title?.width})`);
+    assertTitleReadable(pm, ptag);
     assert.ok(pm.slots && pm.slots.top >= pm.title.bottom - 1, `${ptag}: quota row below title`);
     assert.ok(pm.slotText && pm.slotText.box.height <= pm.slotText.lineHeight * 1.45, `${ptag}: quota single-line`);
     assert.ok(pm.ctxInfo && pm.ctxInfo.text.includes("78%") && !pm.ctxInfo.clipped, `${ptag}: #d-ctx 78% unclipped (${JSON.stringify(pm.ctxInfo)})`);
@@ -286,7 +322,7 @@ test("foldable #detail never slices token count (214k / 272k) mid-text and #v-ex
     const em = await measureHeader(ext, "#v-ext > .d-head");
     const etag = `${vp.width}/${vp.sideW}/${vp.lang}/ext`;
     assert.equal(em.overflowX, false, `${etag}: zero overflow`);
-    assert.ok(em.title && em.title.width >= 110, `${etag}: title never crushed (w=${em.title?.width})`);
+    assertTitleReadable(em, etag);
     assert.ok(em.slots && em.slots.top >= em.title.bottom - 1, `${etag}: quota row below title`);
     for (const badge of em.visibleBadges) {
       assert.equal(badge.clipped, false, `${etag}: badge "${badge.text}" never clips mid-word`);
