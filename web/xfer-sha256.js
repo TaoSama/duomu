@@ -13,7 +13,7 @@
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
   ]);
 
-  function createSha256() {
+  function createSha256(initialState) {
     const H = new Uint32Array([
       0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
       0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -23,6 +23,13 @@
     let blockLen = 0;
     let totalLo = 0;
     let totalHi = 0;
+    if (initialState) {
+      H.set(initialState.H);
+      if (initialState.blockLen > 0) block.set(initialState.block, 0);
+      blockLen = initialState.blockLen;
+      totalLo = initialState.totalLo >>> 0;
+      totalHi = initialState.totalHi >>> 0;
+    }
 
     function compress(src, off) {
       for (let i = 0; i < 16; i++) {
@@ -78,6 +85,15 @@
         }
         return this;
       },
+      snapshot() {
+        return {
+          H: Array.from(H),
+          block: Array.from(block.subarray(0, blockLen)),
+          blockLen,
+          totalLo,
+          totalHi,
+        };
+      },
       hex() {
         const bitLo = (totalLo << 3) >>> 0;
         const bitHi = ((totalHi << 3) | (totalLo >>> 29)) >>> 0;
@@ -119,6 +135,9 @@
   }
 
   let shaWorkerURL = null;
+  let shaWorkerDisabled = false;
+  const WORKER_LOAD_TIMEOUT_MS = 3000;
+  const WORKER_STEP_TIMEOUT_MS = 5000;
 
   function getShaWorkerURL() {
     if (shaWorkerURL !== null) return shaWorkerURL;
@@ -135,7 +154,7 @@ self.onmessage = (e) => {
   try {
     if (op === "update") {
       h.update(new Uint8Array(buf));
-      self.postMessage({ id });
+      self.postMessage({ id, state: h.snapshot() });
     } else if (op === "hex") {
       self.postMessage({ id, hex: h.hex() });
     }
@@ -151,8 +170,8 @@ self.onmessage = (e) => {
     return shaWorkerURL;
   }
 
-  function createYieldingSha256() {
-    const h = createSha256();
+  function createYieldingSha256(initialState) {
+    const h = createSha256(initialState);
     const shouldYield = typeof window !== "undefined";
     const sliceStep = 256 * 1024;
     let disposed = false;
@@ -183,71 +202,183 @@ self.onmessage = (e) => {
   }
 
   // createAsyncSha256 runs streaming SHA-256 off the UI main thread inside a
-  // lightweight Blob Web Worker (falling back to time-sliced JS when Workers
-  // are unavailable), keeping 60 fps input responsiveness on large transfers.
-  function createAsyncSha256() {
+  // lightweight Blob Web Worker. If Worker script loading fails asynchronously
+  // (e.g. CSP `worker-src 'none'`), fails mid-stream, or stops responding, it
+  // seamlessly downgrades to time-sliced main-thread hashing from the last
+  // acknowledged 108-byte SHA-256 checkpoint so the in-flight transfer finishes
+  // without losing or duplicating bytes, and disables Worker retries for this page.
+  function createAsyncSha256(opts) {
+    if (shaWorkerDisabled) return createYieldingSha256();
     const url = getShaWorkerURL();
     if (!url) return createYieldingSha256();
     let worker;
     try {
       worker = new Worker(url);
     } catch {
+      shaWorkerDisabled = true;
       return createYieldingSha256();
     }
+
+    const customTimeout = typeof opts?.workerTimeoutMs === "number" && opts.workerTimeoutMs > 0
+      ? opts.workerTimeoutMs
+      : 0;
     let nextId = 1;
     let disposed = false;
-    const pending = new Map();
-    const failAll = (err) => {
-      if (disposed) return;
-      disposed = true;
+    let workerAlive = false;
+    let lastState = null;
+    let fallback = null;
+    let fallbackChain = Promise.resolve();
+    let headTimer = null;
+    const queue = [];
+
+    const clearHeadTimer = () => {
+      if (headTimer !== null) {
+        clearTimeout(headTimer);
+        headTimer = null;
+      }
+    };
+
+    const armHeadTimer = () => {
+      clearHeadTimer();
+      if (disposed || fallback || queue.length === 0) return;
+      const ms = customTimeout || (workerAlive ? WORKER_STEP_TIMEOUT_MS : WORKER_LOAD_TIMEOUT_MS);
+      headTimer = setTimeout(() => {
+        headTimer = null;
+        downgradeToMain();
+      }, ms);
+    };
+
+    const enqueueFallback = (item) => {
+      fallbackChain = fallbackChain.then(async () => {
+        if (disposed) {
+          item.u8 = null;
+          item.reject(new Error("hasher disposed"));
+          return;
+        }
+        try {
+          if (item.op === "update") {
+            const u8 = item.u8;
+            item.u8 = null;
+            await fallback.update(u8);
+            item.resolve();
+          } else if (item.op === "hex") {
+            const hex = await fallback.hex();
+            disposed = true;
+            fallback.dispose();
+            item.resolve(hex);
+          }
+        } catch (err) {
+          item.u8 = null;
+          item.reject(err);
+        }
+      });
+    };
+
+    const downgradeToMain = () => {
+      if (disposed || fallback) return;
+      shaWorkerDisabled = true;
+      clearHeadTimer();
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
       try { worker.terminate(); } catch {}
-      for (const [, p] of pending) p.reject(err);
-      pending.clear();
+      fallback = createYieldingSha256(lastState);
+      const backlog = queue.splice(0, queue.length);
+      for (const item of backlog) {
+        enqueueFallback(item);
+      }
     };
+
     worker.onmessage = (e) => {
-      const { id, hex, error } = e.data || {};
-      const p = pending.get(id);
-      if (!p) return;
-      pending.delete(id);
-      if (error) p.reject(new Error(error));
-      else p.resolve(hex);
+      if (disposed || fallback) return;
+      const { id, state, hex, error } = e.data || {};
+      if (error || queue.length === 0 || queue[0].id !== id || (queue[0].op === "update" && !state)) {
+        downgradeToMain();
+        return;
+      }
+      const item = queue.shift();
+      workerAlive = true;
+      if (item.op === "update") {
+        lastState = state;
+        item.u8 = null;
+        armHeadTimer();
+        item.resolve();
+      } else if (item.op === "hex") {
+        disposed = true;
+        clearHeadTimer();
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.onmessageerror = null;
+        try { worker.terminate(); } catch {}
+        item.resolve(hex);
+      }
     };
-    worker.onerror = (e) => failAll(new Error(e?.message || "sha256 worker error"));
-    worker.onmessageerror = () => failAll(new Error("sha256 worker message error"));
+    worker.onerror = (e) => {
+      e?.preventDefault?.();
+      downgradeToMain();
+    };
+    worker.onmessageerror = () => {
+      downgradeToMain();
+    };
 
     return {
-      update(bytes, opts) {
+      update(bytes) {
         if (disposed) return Promise.reject(new Error("hasher disposed"));
         const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-        const canTransfer = Boolean(opts?.transfer) && u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength;
-        const buf = canTransfer ? u8.buffer : u8.slice().buffer;
-        const id = nextId++;
         return new Promise((resolve, reject) => {
-          pending.set(id, { resolve, reject });
-          worker.postMessage({ id, op: "update", buf }, [buf]);
+          if (fallback) {
+            enqueueFallback({ op: "update", u8, resolve, reject });
+            return;
+          }
+          const id = nextId++;
+          const item = { id, op: "update", u8, resolve, reject };
+          queue.push(item);
+          if (queue.length === 1) armHeadTimer();
+          try {
+            // Keep u8 intact on the main thread until the Worker acknowledges
+            // this chunk so a mid-run failure can replay it without data loss.
+            const buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+            worker.postMessage({ id, op: "update", buf }, [buf]);
+          } catch {
+            downgradeToMain();
+          }
         });
       },
       hex() {
         if (disposed) return Promise.reject(new Error("hasher disposed"));
-        const id = nextId++;
         return new Promise((resolve, reject) => {
-          pending.set(id, {
-            resolve: (val) => {
-              disposed = true;
-              try { worker.terminate(); } catch {}
-              resolve(val);
-            },
-            reject: (err) => {
-              disposed = true;
-              try { worker.terminate(); } catch {}
-              reject(err);
-            },
-          });
-          worker.postMessage({ id, op: "hex" });
+          if (fallback) {
+            enqueueFallback({ op: "hex", u8: null, resolve, reject });
+            return;
+          }
+          const id = nextId++;
+          const item = { id, op: "hex", u8: null, resolve, reject };
+          queue.push(item);
+          if (queue.length === 1) armHeadTimer();
+          try {
+            worker.postMessage({ id, op: "hex" });
+          } catch {
+            downgradeToMain();
+          }
         });
       },
       dispose() {
-        failAll(new Error("hasher disposed"));
+        if (disposed) return;
+        disposed = true;
+        clearHeadTimer();
+        if (fallback) {
+          fallback.dispose();
+        } else {
+          worker.onmessage = null;
+          worker.onerror = null;
+          worker.onmessageerror = null;
+          try { worker.terminate(); } catch {}
+        }
+        const err = new Error("hasher disposed");
+        for (const item of queue.splice(0, queue.length)) {
+          item.u8 = null;
+          item.reject(err);
+        }
       },
     };
   }

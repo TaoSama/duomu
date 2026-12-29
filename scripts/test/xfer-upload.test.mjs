@@ -1218,3 +1218,271 @@ test("R3 P1-2: everyday files <= 16 MiB use 1-RTT direct POST, fail loudly on dr
   await asyncH.update(big.subarray(200000));
   assert.equal(await asyncH.hex(), sha256Hex(big));
 });
+
+function makeUploadDownloadHarness(chunkSize) {
+  const sessions = new Map();
+  let nextId = 1;
+  const uploadFetch = async (url, opts = {}) => {
+    const u = new URL(url, "https://hub.test");
+    if (opts.method === "POST" && u.pathname === "/api/uploads/xfer/sessions") {
+      const body = JSON.parse(opts.body);
+      const id = String(nextId++).padStart(32, "a");
+      const s = { id, size: body.size, parts: [], chunkHashes: [], offset: 0 };
+      sessions.set(id, s);
+      return new Response(JSON.stringify({ id, offset: 0, size: s.size, chunk_size: chunkSize, chunk_hashes: [] }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+    const m = /^\/api\/uploads\/xfer\/sessions\/([0-9a-f]{32})(\/commit)?$/.exec(u.pathname);
+    const s = sessions.get(m[1]);
+    if (opts.method === "PUT") {
+      const chunk = Buffer.from(opts.body);
+      s.parts.push(chunk);
+      s.chunkHashes.push(sha256Hex(chunk));
+      s.offset += chunk.length;
+      return new Response(JSON.stringify({ offset: s.offset, size: s.size }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (opts.method === "POST" && m[2] === "/commit") {
+      const body = JSON.parse(opts.body || "{}");
+      const full = Buffer.concat(s.parts);
+      const got = sha256Hex(full);
+      if (body.sha256 !== got) {
+        return new Response(JSON.stringify({ error: `sha mismatch: client=${body.sha256} server=${got}` }), {
+          status: 422, headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ path: `/uploads/${s.id}.bin`, size: full.length, sha256: got }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+    throw new Error(`unexpected ${opts.method} ${url}`);
+  };
+  const makeDownloadFetch = (payload, wantSHA) => async (url, opts = {}) => {
+    const method = (opts.method || "GET").toUpperCase();
+    if (method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: { "Content-Length": String(payload.length), "ETag": '"v1"', "X-Duomu-Xfer": "1", "X-Duomu-SHA256": wantSHA },
+      });
+    }
+    const m = /^bytes=(\d+)-(\d+)$/.exec(opts.headers?.Range || "");
+    const start = Number(m[1]), end = Math.min(Number(m[2]), payload.length - 1);
+    return new Response(payload.subarray(start, end + 1), {
+      status: 206,
+      headers: {
+        "Content-Range": `bytes ${start}-${end}/${payload.length}`,
+        "ETag": '"v1"',
+        "X-Duomu-Xfer": "1",
+        "X-Duomu-SHA256": wantSHA,
+      },
+    });
+  };
+  return { uploadFetch, makeDownloadFetch };
+}
+
+test("R4: Worker async load failure (e.g. worker-src 'none') downgrades in-flight for upload & download and disables further Worker attempts", async () => {
+  const chunkSize = 8192;
+  const payload = crypto.randomBytes(chunkSize * 3 + 777);
+  const wantSHA = sha256Hex(payload);
+  const { uploadFetch, makeDownloadFetch } = makeUploadDownloadHarness(chunkSize);
+
+  let workerCreates = 0;
+  let workerTerminates = 0;
+  class LoadFailWorker {
+    constructor() {
+      workerCreates++;
+      // Constructor succeeds synchronously (just like Chromium/WebKit under CSP worker-src 'none'),
+      // then script load fails asynchronously via error event.
+      setTimeout(() => {
+        this.onerror?.({ message: "Refused to load worker script (CSP worker-src 'none')", preventDefault() {} });
+      }, 2);
+    }
+    postMessage() {}
+    terminate() { workerTerminates++; }
+  }
+
+  const xfer = loadXfer({
+    Worker: LoadFailWorker,
+    URL: { createObjectURL: () => "blob:mock-sha-worker" },
+  });
+
+  // Upload #1: fails to load Worker asynchronously, must seamlessly finish on main thread in the SAME call.
+  const file1 = new File([payload], "load-fail-1.bin", { lastModified: 1700000100001 });
+  const up1 = await xfer.uploadFile(file1, { chunkSize, retryDelays: [1], fetch: uploadFetch });
+  assert.equal(up1.sha256, wantSHA);
+  assert.equal(workerCreates, 1, "first transfer attempts Worker once before degrading");
+  assert.ok(workerTerminates >= 1, "failed Worker must be terminated on fallback");
+
+  // Upload #2: page-level latch prevents retrying Worker again.
+  const file2 = new File([payload], "load-fail-2.bin", { lastModified: 1700000100002 });
+  const up2 = await xfer.uploadFile(file2, { chunkSize, retryDelays: [1], fetch: uploadFetch });
+  assert.equal(up2.sha256, wantSHA);
+  assert.equal(workerCreates, 1, "must not re-attempt Worker after page-level downgrade");
+
+  // Download (fresh page sandbox where download hits Worker load failure first):
+  let dlWorkerCreates = 0;
+  class DlLoadFailWorker {
+    constructor() {
+      dlWorkerCreates++;
+      setTimeout(() => {
+        this.onerror?.({ message: "worker load failed", preventDefault() {} });
+      }, 2);
+    }
+    postMessage() {}
+    terminate() {}
+  }
+  const xferDl = loadXfer({
+    Worker: DlLoadFailWorker,
+    URL: { createObjectURL: () => "blob:mock-sha-worker-dl" },
+  });
+  let delivered1 = null;
+  await xferDl.downloadFile("https://hub.test/api/file?path=~/r4-dl1.bin&download=1", "r4-dl1.bin", {
+    size: payload.length,
+    chunkSize,
+    principal: "u1",
+    scope: "local",
+    backend: makeMemoryBackend(),
+    retryDelays: [1],
+    cleanupDelayMs: 0,
+    fetch: makeDownloadFetch(payload, wantSHA),
+    triggerBlob: (b) => { delivered1 = b; },
+  });
+  assert.ok(delivered1);
+  assert.equal(sha256Hex(Buffer.from(await delivered1.arrayBuffer())), wantSHA);
+  assert.equal(dlWorkerCreates, 1);
+
+  // Second download on same page must not construct another Worker.
+  let delivered2 = null;
+  await xferDl.downloadFile("https://hub.test/api/file?path=~/r4-dl2.bin&download=1", "r4-dl2.bin", {
+    size: payload.length,
+    chunkSize,
+    principal: "u1",
+    scope: "local",
+    backend: makeMemoryBackend(),
+    retryDelays: [1],
+    cleanupDelayMs: 0,
+    fetch: makeDownloadFetch(payload, wantSHA),
+    triggerBlob: (b) => { delivered2 = b; },
+  });
+  assert.ok(delivered2);
+  assert.equal(sha256Hex(Buffer.from(await delivered2.arrayBuffer())), wantSHA);
+  assert.equal(dlWorkerCreates, 1, "download page must not retry Worker after downgrade");
+});
+
+test("R4: Worker mid-stream runtime error and unresponsive timeout preserve already-hashed chunks without duplication or omission", async () => {
+  const chunkSize = 8192;
+  const payload = crypto.randomBytes(chunkSize * 4 + 333);
+  const wantSHA = sha256Hex(payload);
+  const { uploadFetch, makeDownloadFetch } = makeUploadDownloadHarness(chunkSize);
+
+  // Build a mock Worker that executes real Worker source in a VM context,
+  // completes chunk #1 normally (returning state checkpoint), then crashes or
+  // hangs on chunk #2!
+  function makeFlakyWorkerClass(failMode, counter) {
+    let scriptText = "";
+    const fakeURL = {
+      createObjectURL(blob) {
+        blob.text().then((t) => { scriptText = t; });
+        return "blob:real-worker-sim";
+      },
+    };
+    class FlakyWorker {
+      constructor() {
+        counter.creates++;
+        this.updates = 0;
+        this.terminated = false;
+        this.selfCtx = {
+          Uint32Array, Uint8Array, DataView, ArrayBuffer, Math, Error, String, Array,
+          postMessage: (msg) => {
+            if (this.terminated) return;
+            setTimeout(() => {
+              if (!this.terminated) this.onmessage?.({ data: msg });
+            }, 1);
+          },
+        };
+        this.selfCtx.self = this.selfCtx;
+        this.loaded = false;
+      }
+      postMessage(msg) {
+        if (this.terminated) return;
+        const run = () => {
+          if (this.terminated) return;
+          if (!this.loaded) {
+            vm.runInNewContext(scriptText, this.selfCtx);
+            this.loaded = true;
+          }
+          if (msg.op === "update") {
+            this.updates++;
+            if (this.updates === 2) {
+              if (failMode === "onerror") {
+                setTimeout(() => {
+                  if (!this.terminated) this.onerror?.({ message: "worker crashed mid-stream", preventDefault() {} });
+                }, 1);
+                return;
+              }
+              if (failMode === "msg-error") {
+                setTimeout(() => {
+                  if (!this.terminated) this.onmessage?.({ data: { id: msg.id, error: "runtime boom" } });
+                }, 1);
+                return;
+              }
+              if (failMode === "hang") {
+                // Never reply -> watchdog timeout must downgrade and finish!
+                return;
+              }
+            }
+          }
+          this.selfCtx.onmessage?.({ data: msg });
+        };
+        if (scriptText) run();
+        else setTimeout(run, 5);
+      }
+      terminate() { this.terminated = true; }
+    }
+    return { Worker: FlakyWorker, URL: fakeURL };
+  }
+
+  for (const mode of ["onerror", "msg-error"]) {
+    const upCounter = { creates: 0 };
+    const xferUp = loadXfer(makeFlakyWorkerClass(mode, upCounter));
+    const file = new File([payload], `mid-${mode}.bin`, { lastModified: 1700000200001 });
+    const res = await xferUp.uploadFile(file, { chunkSize, retryDelays: [1], fetch: uploadFetch });
+    assert.equal(res.sha256, wantSHA, `upload mid-stream ${mode} must produce exact full-file SHA`);
+    assert.equal(upCounter.creates, 1);
+
+    const dlCounter = { creates: 0 };
+    const xferDl = loadXfer(makeFlakyWorkerClass(mode, dlCounter));
+    let delivered = null;
+    await xferDl.downloadFile(`https://hub.test/api/file?path=~/mid-${mode}.bin&download=1`, `mid-${mode}.bin`, {
+      size: payload.length,
+      chunkSize,
+      principal: "u1",
+      scope: "local",
+      backend: makeMemoryBackend(),
+      retryDelays: [1],
+      cleanupDelayMs: 0,
+      fetch: makeDownloadFetch(payload, wantSHA),
+      triggerBlob: (b) => { delivered = b; },
+    });
+    assert.ok(delivered);
+    assert.equal(sha256Hex(Buffer.from(await delivered.arrayBuffer())), wantSHA, `download mid-stream ${mode} must produce exact full-file SHA`);
+    assert.equal(dlCounter.creates, 1);
+  }
+
+  // Hang / unresponsive Worker timeout test (fast 40ms watchdog override).
+  const hangCounter = { creates: 0 };
+  const xferHang = loadXfer(makeFlakyWorkerClass("hang", hangCounter));
+  const h = xferHang.createAsyncSha256({ workerTimeoutMs: 40 });
+  await h.update(payload.subarray(0, chunkSize));
+  await h.update(payload.subarray(chunkSize, chunkSize * 2));
+  await h.update(payload.subarray(chunkSize * 2));
+  assert.equal(await h.hex(), wantSHA, "unresponsive Worker timeout must downgrade cleanly without losing chunk 0");
+  assert.equal(hangCounter.creates, 1);
+  // Subsequent createAsyncSha256 on same page must not construct a new Worker.
+  const h2 = xferHang.createAsyncSha256({ workerTimeoutMs: 40 });
+  await h2.update(payload);
+  assert.equal(await h2.hex(), wantSHA);
+  assert.equal(hangCounter.creates, 1);
+});
