@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"slices"
@@ -162,7 +163,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		return
 	}
 	if err != nil {
-		in.backoffJob(j, err)
+		in.backoffJob(j, kbStorageError{err})
 		return
 	}
 	// Frozen-commit guard for raw-source lanes: the world this job was built for must still match.
@@ -195,7 +196,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 			if errors.Is(err, errKBGenerationIneligible) {
 				in.skipJob(j.ID, rules.Version)
 			} else {
-				in.backoffJob(j, err)
+				in.backoffJob(j, kbStorageError{err})
 			}
 			return
 		}
@@ -264,8 +265,12 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.skipJob(j.ID, rules.Version)
 		return
 	}
-	if err != nil {
+	if errors.Is(err, errKBCommitConflict) {
 		in.backoffJob(j, err)
+		return
+	}
+	if err != nil {
+		in.backoffJob(j, kbStorageError{err})
 		return
 	}
 	if j.LeaseUntil == 0 {
@@ -450,7 +455,7 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 	if n, err := res.RowsAffected(); err != nil {
 		return err
 	} else if n == 0 {
-		return errors.New("object changed before lane commit")
+		return fmt.Errorf("object changed before lane commit: %w", errKBCommitConflict)
 	}
 	meta, err := loadKBEntityMeta(tx, obj.ID)
 	if err != nil {
@@ -569,12 +574,17 @@ func (in *kbIngest) deferJob(id string, d time.Duration) {
 	}
 }
 
-// backoffJob applies exponential backoff and gives up after the attempt cap.
+// backoffJob applies exponential backoff and gives up after the attempt cap,
+// or immediately for non-retryable local storage/schema errors.
 func (in *kbIngest) backoffJob(j kbJob, cause error) {
 	failure := kbJobFailure(cause, time.Now().Unix())
-	log.Printf("knowledge-base: %s job failed: %s (upstream status %d)", j.Lane, failure.Code, failure.HTTPStatus)
+	if failure.Reason != "" {
+		log.Printf("knowledge-base: %s job failed: %s (upstream status %d): %s", j.Lane, failure.Code, failure.HTTPStatus, failure.Reason)
+	} else {
+		log.Printf("knowledge-base: %s job failed: %s (upstream status %d)", j.Lane, failure.Code, failure.HTTPStatus)
+	}
 	status, attempt, next := j.Status, j.Attempt, j.NextRunAt
-	if attempt+1 >= kbJobMaxAttempts {
+	if attempt+1 >= kbJobMaxAttempts || (failure.Code == kbJobErrorStorage && isKBNonRetryableStorageError(cause)) {
 		status = kbJobFailed
 	} else {
 		status, attempt = kbJobPending, attempt+1
@@ -599,7 +609,10 @@ func (in *kbIngest) backoffJob(j kbJob, cause error) {
 	}
 }
 
-var errKBStaleClaim = errors.New("knowledge-base task claim has expired")
+var (
+	errKBStaleClaim     = errors.New("knowledge-base task claim has expired")
+	errKBCommitConflict = errors.New("knowledge-base object changed before commit")
+)
 
 func completeKBClaim(tx *sql.Tx, j kbJob) error {
 	return settleKBClaim(tx, j, kbJobDone)
