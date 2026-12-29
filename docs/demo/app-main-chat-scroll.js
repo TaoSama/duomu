@@ -529,7 +529,9 @@ duomuApp.register(function* (shared) {
       programmaticPending = 0;
     }, { passive: true });
     addEventListener("resize", () => {
-      resizedUntil = performance.now() + RESIZE_SETTLE_MS;
+      if (mode === "following-bottom" && !userActive) {
+        resizedUntil = performance.now() + RESIZE_SETTLE_MS;
+      }
       scheduleReconcile();
     });
     if (typeof ResizeObserver === "function") {

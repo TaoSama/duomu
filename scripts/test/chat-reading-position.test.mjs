@@ -315,9 +315,9 @@ function createScrollHarness() {
       return ++rafSeq;
     },
     cancelAnimationFrame() {},
-    setTimeout(fn) {
+    setTimeout(fn, delay = 0) {
       const id = ++timerSeq;
-      timers.set(id, fn);
+      timers.set(id, { fn, fireAt: now + delay });
       return id;
     },
     clearTimeout(id) {
@@ -339,7 +339,15 @@ function createScrollHarness() {
     ctrl: exportsObj.mainChatScroll,
     sc,
     msgs,
-    advance(ms) { now += ms; },
+    advance(ms) {
+      now += ms;
+      for (const [id, entry] of [...timers]) {
+        if (entry.fireAt <= now) {
+          timers.delete(id);
+          entry.fn();
+        }
+      }
+    },
     dispatchResize() { winListeners.get("resize")?.forEach((fn) => fn()); },
     flushRAF() {
       for (let i = 0; i < 4 && rafQueue.length; i++) {
@@ -348,9 +356,9 @@ function createScrollHarness() {
       }
     },
     flushIdle() {
-      for (const [id, fn] of [...timers]) {
+      for (const [id, entry] of [...timers]) {
         timers.delete(id);
-        fn();
+        entry.fn();
       }
     },
     addMsg(id, top, height = 80) {
@@ -435,12 +443,63 @@ test("folding after scrolling up preserves the reading anchor instead of pulling
   h.sc.scrollHeight = 3100;
   anchorMsg.setTop(260);
   h.dispatchResize();
-  h.advance(30);
-  h.sc.dispatch("scroll");
   h.flushRAF();
   h.flushIdle();
 
   assert.equal(h.ctrl.mode, "reading-anchored");
   assert.equal(h.sc.scrollTop, 840);
   assert.equal(h.sc.scrollHeight - h.sc.scrollTop - h.sc.clientHeight, 1300);
+});
+
+test("resize during touch momentum scroll does not suppress momentum or pull reading position back on new content", () => {
+  const h = createScrollHarness();
+  const frames = [];
+  const e10 = h.addMsg("e10", -400);
+  const e11 = h.addMsg("e11", -150);
+  const e12 = h.addMsg("e12", 120);
+  h.ctrl.start();
+  h.ctrl.addFrameListener((programmatic) => frames.push(programmatic));
+  h.ctrl.handleRender({ followBottom: true });
+  assert.equal(h.ctrl.mode, "following-bottom");
+
+  // User flicks upward and releases finger while momentum is still running.
+  h.sc.dispatch("touchstart");
+  h.sc.dispatch("touchmove");
+  h.sc.scrollTop = 1200;
+  h.sc.dispatch("scroll");
+  h.sc.dispatch("pointerup");
+
+  // Viewport resizes (fold or keyboard open) mid-momentum before idle fires.
+  h.advance(50);
+  h.sc.clientHeight = 520;
+  h.dispatchResize();
+
+  // Momentum continues within the 450ms post-resize window: scroll events must
+  // still count as user scrolling so the idle settle waits for the real stop.
+  h.advance(80);
+  h.sc.scrollTop = 900;
+  e11.setTop(110);
+  e12.setTop(410);
+  h.sc.dispatch("scroll");
+  assert.equal(frames.at(-1), false, "momentum scroll after mid-gesture resize must stay non-programmatic");
+
+  h.advance(80);
+  h.sc.scrollTop = 700;
+  e10.setTop(100);
+  e11.setTop(310);
+  e12.setTop(610);
+  h.sc.dispatch("scroll");
+  assert.equal(frames.at(-1), false, "continuing momentum scroll must keep refreshing idle settle");
+
+  // Momentum stops and idle fires after 200ms of rest, settling on e10 at 700.
+  h.advance(240);
+  assert.equal(h.ctrl.mode, "reading-anchored");
+  assert.equal(h.sc.scrollTop, 700);
+
+  // A new message appends at the bottom: reading position stays at 700.
+  h.sc.scrollHeight += 220;
+  h.ctrl.handleRender({ followBottom: false });
+  h.flushRAF();
+  assert.equal(h.ctrl.mode, "reading-anchored");
+  assert.equal(h.sc.scrollTop, 700);
 });

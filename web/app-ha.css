@@ -106,7 +106,7 @@ button.update-note:focus-visible {
   justify-content: flex-end;
   max-width: 100%;
 }
-@media (min-width: 600px) and (max-width: 1000px) and ((height > 500px) or (not (pointer: coarse))) {
+@media (min-width: 761px) and (max-width: 1000px) and ((height > 500px) or (not (pointer: coarse))) {
   .pref:has(> .ha-pref-val) { flex-wrap: wrap; }
   .pref:has(> .ha-pref-val) > .pl { flex: 1 0 240px; }
 }
