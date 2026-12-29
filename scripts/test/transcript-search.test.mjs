@@ -435,7 +435,7 @@ test("global search dialog exposes retry continuation when has_more=false with r
   // Wire real app-session-search.js alongside app-global-search.js!
   const apiCalls = [];
   let apiResponder;
-  let sessionExports;
+  const published = {}; // what each script yields, visible to the ones after it
   ctx.duomuApp = {
     register(init) {
       const shared = {
@@ -462,16 +462,16 @@ test("global search dialog exposes retry continuation when has_more=false with r
           apiCalls.push({ url, body: opts?.body });
           return apiResponder(opts?.body);
         },
-        get searchSessionHits() { return sessionExports?.searchSessionHits; },
+        __proto__: published,
       };
       const gen = init(shared);
-      const exp = gen.next().value;
-      if (exp?.searchSessionHits) sessionExports = exp;
+      Object.defineProperties(published, Object.getOwnPropertyDescriptors(gen.next().value || {}));
       gen.next();
     },
   };
-  vm.runInNewContext(await readFile(path.join(root, "web/app-session-search.js"), "utf8"), ctx);
-  vm.runInNewContext(await readFile(path.join(root, "web/app-global-search.js"), "utf8"), ctx);
+  for (const name of ["app-session-search.js", "app-search-instant.js", "app-global-search.js"]) {
+    vm.runInNewContext(await readFile(path.join(root, "web", name), "utf8"), ctx);
+  }
 
   // Case 1: Partial result (has_more=false, non-empty next_cursor, timed_out_machines=1).
   apiResponder = (body) => {

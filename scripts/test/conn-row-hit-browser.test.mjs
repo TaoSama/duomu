@@ -102,6 +102,7 @@ test("foldable/tablet open sidebar: bottom of #nav-devices never triggers #nav-w
         };
         const wbCenter = document.elementFromPoint(wr.left + wr.width / 2, wr.top + wr.height / 2)?.closest("a, button")?.id;
         const clCenter = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2)?.closest("a, button")?.id;
+        const side = document.querySelector(".side");
         return {
           footH: Math.round(fr.height),
           devH: Math.round(dr.height),
@@ -112,6 +113,8 @@ test("foldable/tablet open sidebar: bottom of #nav-devices never triggers #nav-w
           clHitH: hitH(cl),
           wbCenter,
           clCenter,
+          footOverflowY: foot.scrollHeight - foot.clientHeight,
+          sideOverflowY: side ? side.scrollHeight - side.clientHeight : 0,
           docOverflowY: document.documentElement.scrollHeight - window.innerHeight,
           stolen,
         };
@@ -122,10 +125,12 @@ test("foldable/tablet open sidebar: bottom of #nav-devices never triggers #nav-w
       assert.equal(res.clCenter, "nav-changelog", `${width}px #nav-changelog center hits itself`);
       assert.equal(res.footH, 87, `${width}px .side-foot height must remain unchanged (87px), got ${res.footH}`);
       assert.equal(res.wbH, 32, `${width}px #nav-wb visible height stays 32px`);
+      assert.equal(res.footOverflowY, 0, `${width}px .side-foot must not overflow vertically, got ${res.footOverflowY}`);
+      assert.equal(res.sideOverflowY, 0, `${width}px .side must not overflow vertically, got ${res.sideOverflowY}`);
       assert.equal(res.docOverflowY, 0, `${width}px must not introduce document vertical overflow`);
       assert.ok(res.devHitH >= 43, `${width}px #nav-devices hit height stays >=44px, got ${res.devHitH}`);
-      assert.ok(res.wbHitH >= 40, `${width}px #nav-wb hit height reaches bottom edge (>=40px), got ${res.wbHitH}`);
-      assert.ok(res.clHitH >= 40, `${width}px #nav-changelog hit height reaches bottom edge (>=40px), got ${res.clHitH}`);
+      assert.ok(res.wbHitH >= 42, `${width}px #nav-wb hit height reaches bottom edge (>=42px), got ${res.wbHitH}`);
+      assert.ok(res.clHitH >= 42, `${width}px #nav-changelog hit height reaches bottom edge (>=42px), got ${res.clHitH}`);
     });
   }
 });
