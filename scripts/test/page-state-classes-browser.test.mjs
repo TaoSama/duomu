@@ -267,6 +267,17 @@ test("chat rows, rails and topic spacing follow what is drawn", async (t) => {
       await go(page, hash);
       await expectStates(page, `${size} ${hash}`, hash === "#/collie" ? { on: ["view-duomu"] } : { off: ["view-duomu"] });
     }
+    // The chat may also be redrawn while another page is open.
+    await go(page, "#/settings/general");
+    await expectStates(page, `${size} settings`, { off: ["view-duomu"] });
+    for (const step of ["first", "second"]) {
+      await page.evaluate(() => {
+        const last = [...document.querySelectorAll("#super-thread > :not(.pt-hide)")].at(-1);
+        last.toggleAttribute("data-pt-end");
+        window.__app.syncTopicDecor();
+      });
+      await expectStates(page, `${size} ${step} redraw behind settings`, { off: ["view-duomu"] });
+    }
     const markers = await seen(page);
     for (const marker of [viewport === PHONE ? "#super-thread.has-scrub" : "#super-thread.has-rail", "#super-working[data-after-topic]"]) {
       assert.ok(markers.includes(marker), `${size}: the walk reached ${marker}, saw ${markers}`);
