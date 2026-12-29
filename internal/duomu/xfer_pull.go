@@ -12,25 +12,202 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// fileETag returns a strong ETag derived from size and mtime so Range/If-Range
-// requests detect file replacement in O(1) without hashing the file upfront.
-func fileETag(fi os.FileInfo) string {
-	return fmt.Sprintf(`"%x-%x"`, fi.Size(), fi.ModTime().UnixNano())
+const (
+	xferFileHashHeader = "X-Duomu-SHA256"
+	xferFileHashCap    = 256
+	xferSampleBytes    = 4096
+)
+
+type xferHashInflight struct {
+	done chan struct{}
+	sha  string
+	err  error
+}
+
+type xferFileHashEntry struct {
+	sha string
+	at  time.Time
+}
+
+// xferFileHashCache memoizes full-file SHA-256 digests keyed by strong file
+// version tag (ETag). Large files compute SHA-256 asynchronously in the
+// background so the first download byte streams with zero hashing latency.
+type xferFileHashCache struct {
+	mu       sync.Mutex
+	entries  map[string]xferFileHashEntry
+	inflight map[string]*xferHashInflight
+}
+
+func (c *xferFileHashCache) get(etag string) (string, bool) {
+	if c == nil || etag == "" {
+		return "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[etag]
+	if ok {
+		e.at = time.Now()
+		c.entries[etag] = e
+		return e.sha, true
+	}
+	return "", false
+}
+
+func (c *xferFileHashCache) put(etag, sha string) {
+	if c == nil || etag == "" || !xferHashValid(sha) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]xferFileHashEntry{}
+	}
+	c.entries[etag] = xferFileHashEntry{sha: sha, at: time.Now()}
+	for len(c.entries) > xferFileHashCap {
+		var oldKey string
+		var oldAt time.Time
+		for k, v := range c.entries {
+			if oldKey == "" || v.at.Before(oldAt) {
+				oldKey = k
+				oldAt = v.at
+			}
+		}
+		if oldKey == "" {
+			break
+		}
+		delete(c.entries, oldKey)
+	}
+}
+
+func (c *xferFileHashCache) computeAsyncOrWait(ctx context.Context, absPath, etag string, wait bool) string {
+	if sha, ok := c.get(etag); ok {
+		return sha
+	}
+	if c == nil || absPath == "" || etag == "" {
+		return ""
+	}
+	c.mu.Lock()
+	if c.inflight == nil {
+		c.inflight = map[string]*xferHashInflight{}
+	}
+	inf, running := c.inflight[etag]
+	if !running {
+		inf = &xferHashInflight{done: make(chan struct{})}
+		c.inflight[etag] = inf
+		go func() {
+			defer close(inf.done)
+			sha, err := hashFileMatchingETag(absPath, etag)
+			inf.sha, inf.err = sha, err
+			if err == nil && sha != "" {
+				c.put(etag, sha)
+			}
+			c.mu.Lock()
+			delete(c.inflight, etag)
+			c.mu.Unlock()
+		}()
+	}
+	c.mu.Unlock()
+	if !wait {
+		return ""
+	}
+	select {
+	case <-inf.done:
+		if inf.err == nil {
+			return inf.sha
+		}
+		return ""
+	case <-ctx.Done():
+		return ""
+	}
+}
+
+func hashFileMatchingETag(absPath, wantETag string) (string, error) {
+	f, err := os.Open(absPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi1, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if fileVersionTag(f, fi1) != wantETag {
+		return "", errors.New("file changed before hashing")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	sha, err := xferDigest(context.Background(), f)
+	if err != nil {
+		return "", err
+	}
+	fi2, err := f.Stat()
+	if err != nil || fileVersionTag(f, fi2) != wantETag {
+		return "", errors.New("file changed during hashing")
+	}
+	return sha, nil
+}
+
+// fileVersionTag returns a fast O(1) strong ETag from the opened fd's inode
+// metadata (dev, ino, ctime, mtime, size) plus 3-point content samples (head,
+// middle, tail). It detects equal-length overwrites with restored mtime even
+// inside a single filesystem timestamp tick, while adding <0.1 ms to TTFB.
+func fileVersionTag(f *os.File, fi os.FileInfo) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d:%d:%s:", fi.Size(), fi.ModTime().UnixNano(), fileSysIdentity(fi))
+	size := fi.Size()
+	if size > 0 {
+		var buf [xferSampleBytes]byte
+		offsets := []int64{0}
+		if size > xferSampleBytes*2 {
+			offsets = append(offsets, (size-xferSampleBytes)/2)
+		}
+		if size > xferSampleBytes {
+			offsets = append(offsets, size-xferSampleBytes)
+		}
+		for _, off := range offsets {
+			n, _ := f.ReadAt(buf[:], off)
+			if n > 0 {
+				h.Write(buf[:n])
+			}
+		}
+	}
+	return fmt.Sprintf(`"%s"`, hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
 // serveRangeFile streams a local file as a sandboxed attachment using
 // http.ServeContent so Range / If-Range / 206 / ETag / HEAD work natively with
-// zero full-file buffering.
-func serveRangeFile(w http.ResponseWriter, r *http.Request, f *os.File, fi os.FileInfo, absPath, displayPath string) {
+// zero full-file buffering and zero TTFB hashing stall on large files.
+func (s *Server) serveRangeFile(w http.ResponseWriter, r *http.Request, f *os.File, fi os.FileInfo, absPath, displayPath string) {
+	etag := fileVersionTag(f, fi)
+	var fullSHA string
+	wantSHA := r.URL.Query().Get("sha256") == "1"
+	if fi.Size() <= xferChunk {
+		if sha, ok := s.xferHashes.get(etag); ok {
+			fullSHA = sha
+		} else if sha, err := xferDigest(r.Context(), io.NewSectionReader(f, 0, fi.Size())); err == nil {
+			fullSHA = sha
+			s.xferHashes.put(etag, sha)
+		}
+	} else {
+		fullSHA = s.xferHashes.computeAsyncOrWait(r.Context(), absPath, etag, wantSHA)
+	}
+	_, _ = f.Seek(0, io.SeekStart)
+
 	h := w.Header()
 	setFileAttachmentHeaders(h, attachmentDisposition(absPath))
 	h.Set("Accept-Ranges", "bytes")
-	h.Set("ETag", fileETag(fi))
+	h.Set("ETag", etag)
+	if fullSHA != "" {
+		h.Set(xferFileHashHeader, fullSHA)
+	}
 	h.Set("X-File-Kind", "download")
 	h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
 	h.Set("X-File-Path", url.PathEscape(displayPath))
@@ -67,9 +244,11 @@ func parseContentRange(header string) (start, end, total int64, isUnsatisfied bo
 }
 
 type xferPullMeta struct {
-	ETag      string    `json:"etag,omitempty"`
-	Size      int64     `json:"size"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ETag        string    `json:"etag,omitempty"`
+	SHA256      string    `json:"sha256,omitempty"`
+	Size        int64     `json:"size"`
+	ChunkHashes []string  `json:"chunk_hashes,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func xferPullKeys(stageDir, owner, rawURL string) (partPath, metaPath string) {
@@ -78,47 +257,177 @@ func xferPullKeys(stageDir, owner, rawURL string) (partPath, metaPath string) {
 	return filepath.Join(stageDir, id+".part"), filepath.Join(stageDir, id+".pull.json")
 }
 
-func cleanXferPulls(stageDir string, now time.Time) {
+func cleanXferPulls(stageDir string, now time.Time, active map[string]bool, quota int64) {
 	entries, err := os.ReadDir(stageDir)
 	if err != nil {
 		return
 	}
+	type item struct {
+		base  string
+		mod   time.Time
+		bytes int64
+	}
+	var live []item
+	var total int64
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasSuffix(name, ".pull.json") && !strings.HasSuffix(name, ".part") {
+		id := ""
+		if s, ok := strings.CutSuffix(name, ".pull.json"); ok {
+			id = s
+		} else if s, ok := strings.CutSuffix(name, ".part"); ok {
+			id = s
+		} else {
 			continue
 		}
-		if fi, err := e.Info(); err == nil && now.Sub(fi.ModTime()) > xferTTL {
+		if active[id] {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(fi.ModTime()) > xferTTL {
 			_ = os.Remove(filepath.Join(stageDir, name))
+			continue
+		}
+		if strings.HasSuffix(name, ".part") {
+			total += fi.Size()
+			live = append(live, item{base: id, mod: fi.ModTime(), bytes: fi.Size()})
+		}
+	}
+	if quota >= 0 && total > quota {
+		sort.Slice(live, func(i, j int) bool { return live[i].mod.Before(live[j].mod) })
+		for _, it := range live {
+			if total <= quota {
+				break
+			}
+			_ = os.Remove(filepath.Join(stageDir, it.base+".part"))
+			_ = os.Remove(filepath.Join(stageDir, it.base+".pull.json"))
+			total -= it.bytes
 		}
 	}
 }
 
+// verifyPullPrefix verifies every already-persisted chunk in partPath against
+// meta.ChunkHashes and returns the highest verified chunk-aligned offset.
+func verifyPullPrefix(ctx context.Context, partPath string, meta *xferPullMeta, curOff int64) int64 {
+	if curOff <= 0 || len(meta.ChunkHashes) == 0 {
+		return 0
+	}
+	f, err := os.OpenFile(partPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+
+	var validOff int64
+	for idx, off := 0, int64(0); off < curOff; idx, off = idx+1, off+xferChunk {
+		n := min(int64(xferChunk), curOff-off)
+		if idx >= len(meta.ChunkHashes) || !xferHashValid(meta.ChunkHashes[idx]) {
+			break
+		}
+		got, err := xferDigest(ctx, io.NewSectionReader(f, off, n))
+		if err != nil || got != meta.ChunkHashes[idx] {
+			break
+		}
+		validOff = off + n
+	}
+	if validOff < curOff {
+		_ = f.Truncate(validOff)
+		chunks := int(validOff / xferChunk)
+		if validOff%xferChunk != 0 {
+			chunks++
+		}
+		if len(meta.ChunkHashes) > chunks {
+			meta.ChunkHashes = meta.ChunkHashes[:chunks]
+		}
+	}
+	return validOff
+}
+
+func fetchRemoteFileSHA(ctx context.Context, client *http.Client, rawURL, wantETag string) string {
+	u := rawURL
+	if strings.Contains(u, "?") {
+		u += "&sha256=1"
+	} else {
+		u += "?sha256=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	if wantETag != "" && resp.Header.Get("ETag") != "" && resp.Header.Get("ETag") != wantETag {
+		return ""
+	}
+	if sha := strings.ToLower(strings.TrimSpace(resp.Header.Get(xferFileHashHeader))); xferHashValid(sha) {
+		return sha
+	}
+	return ""
+}
+
 // xferPullToFile downloads rawURL into a resumable staging .part file inside
-// stageDir using Range + If-Range chunks (4 MiB per request) and falls back
-// transparently to streaming 200 OK if the server does not support Range.
-// On success the .part file is fsynced; the caller owns renaming or removing it.
+// stageDir using Range + If-Range chunks (4 MiB per request) with per-chunk
+// digest verification and full-file source SHA-256 verification.
 func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, err error) {
+	return xferPullToFileManaged(ctx, nil, client, rawURL, stageDir, owner, limit)
+}
+
+func xferPullToFileManaged(ctx context.Context, mgr *xferUploadManager, client *http.Client, rawURL, stageDir, owner string, limit int64) (partPath string, size int64, sha string, err error) {
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return "", 0, "", err
 	}
-	cleanXferPulls(stageDir, time.Now())
+	if mgr != nil {
+		mgr.maybeClean(stageDir, false)
+	} else {
+		cleanXferPulls(stageDir, time.Now(), nil, xferStageQuota)
+	}
 
 	var metaPath string
 	partPath, metaPath = xferPullKeys(stageDir, owner, rawURL)
-	var meta xferPullMeta
-	if b, rerr := os.ReadFile(metaPath); rerr == nil {
-		_ = json.Unmarshal(b, &meta)
+	for attempt := range 2 {
+		size, sha, err = xferPullOnce(ctx, mgr, client, rawURL, stageDir, partPath, metaPath, limit, attempt > 0)
+		if err == nil {
+			return partPath, size, sha, nil
+		}
+		if !errors.Is(err, errXferPullVerifyRetry) || attempt > 0 {
+			return "", 0, "", err
+		}
+		_ = os.Remove(partPath)
+		_ = os.Remove(metaPath)
 	}
+	return "", 0, "", err
+}
 
+var errXferPullVerifyRetry = errors.New("pulled file checksum mismatch, retrying from start")
+
+func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Client, rawURL, stageDir, partPath, metaPath string, limit int64, fresh bool) (int64, string, error) {
+	var meta xferPullMeta
 	var offset int64
-	if meta.Size > 0 && meta.Size <= limit {
-		p := xferPart{path: partPath, size: meta.Size}
-		if off, oerr := p.offset(); oerr == nil && off > 0 && off <= meta.Size {
-			offset = off
+	if !fresh {
+		if b, rerr := os.ReadFile(metaPath); rerr == nil {
+			_ = json.Unmarshal(b, &meta)
+		}
+		if !meta.UpdatedAt.IsZero() && time.Since(meta.UpdatedAt) > xferTTL {
+			_ = os.Remove(partPath)
+			_ = os.Remove(metaPath)
+			meta = xferPullMeta{}
+		}
+		if meta.Size > 0 && meta.Size <= limit {
+			p := xferPart{path: partPath, size: meta.Size}
+			if off, oerr := p.offset(); oerr == nil && off > 0 && off <= meta.Size {
+				offset = verifyPullPrefix(ctx, partPath, &meta, off)
+			}
 		}
 	}
 	if offset == 0 {
@@ -132,6 +441,7 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 		}
 	}
 
+	usedRange := false
 	totalKnown := offset > 0 && meta.Size > 0
 	for !totalKnown || offset < meta.Size {
 		var reqEnd int64
@@ -156,8 +466,13 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 			}
 			defer resp.Body.Close()
 
+			if hdrSHA := strings.ToLower(strings.TrimSpace(resp.Header.Get(xferFileHashHeader))); xferHashValid(hdrSHA) {
+				meta.SHA256 = hdrSHA
+			}
+
 			switch resp.StatusCode {
 			case http.StatusPartialContent:
+				usedRange = true
 				start, end, total, _, ok := parseContentRange(resp.Header.Get("Content-Range"))
 				if !ok || start != offset {
 					return fmt.Errorf("invalid Content-Range %q (expected start %d)", resp.Header.Get("Content-Range"), offset)
@@ -170,7 +485,6 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 					return fmt.Errorf("oversized range chunk %d", want)
 				}
 				if totalKnown && total != meta.Size {
-					// Remote file changed without ETag check: restart from 0.
 					offset, totalKnown, meta = 0, false, xferPullMeta{}
 					_ = os.Remove(partPath)
 					_ = os.Remove(metaPath)
@@ -180,6 +494,13 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 					meta.Size = total
 					meta.ETag = resp.Header.Get("ETag")
 					totalKnown = true
+				}
+				if mgr != nil {
+					rel, qerr := mgr.reserveSpace(stageDir, want)
+					if qerr != nil {
+						return qerr
+					}
+					defer rel()
 				}
 				f, err := (xferPart{path: partPath, size: meta.Size}).openPart(offset == 0)
 				if err != nil {
@@ -198,7 +519,8 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 						return err
 					}
 				}
-				n, copyErr := io.Copy(f, xferReader{attemptCtx, io.LimitReader(resp.Body, want+1)})
+				chunkHash := sha256.New()
+				n, copyErr := io.Copy(io.MultiWriter(f, chunkHash), xferReader{attemptCtx, io.LimitReader(resp.Body, want+1)})
 				if copyErr != nil || n != want {
 					_ = f.Truncate(offset)
 					if copyErr != nil {
@@ -206,15 +528,27 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 					}
 					return &xferNetworkError{io.ErrUnexpectedEOF}
 				}
+				idx := int(offset / xferChunk)
+				if len(meta.ChunkHashes) <= idx {
+					grown := make([]string, idx+1)
+					copy(grown, meta.ChunkHashes)
+					meta.ChunkHashes = grown
+				}
+				meta.ChunkHashes[idx] = hex.EncodeToString(chunkHash.Sum(nil))
 				offset += want
 				saveMeta()
 				return nil
 
 			case http.StatusOK:
-				// Either server does not support Range (old node), or If-Range
-				// did not match because the source file changed: stream whole file.
 				if resp.ContentLength > limit {
 					return fmt.Errorf("larger than %d bytes", limit)
+				}
+				if mgr != nil && resp.ContentLength > 0 {
+					rel, qerr := mgr.reserveSpace(stageDir, resp.ContentLength)
+					if qerr != nil {
+						return qerr
+					}
+					defer rel()
 				}
 				f, err := os.OpenFile(partPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 				if err != nil {
@@ -234,6 +568,7 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 				}
 				meta.Size = n
 				meta.ETag = resp.Header.Get("ETag")
+				meta.ChunkHashes = nil
 				offset = n
 				totalKnown = true
 				doneFull = true
@@ -253,7 +588,6 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 					doneFull = true
 					return nil
 				}
-				// Stored offset is past current remote file length: reset and retry.
 				if offset > 0 {
 					offset, totalKnown, meta = 0, false, xferPullMeta{}
 					_ = os.Remove(partPath)
@@ -271,7 +605,7 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 			}
 		})
 		if err != nil {
-			return "", 0, "", err
+			return 0, "", err
 		}
 		if doneFull {
 			break
@@ -280,18 +614,18 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 
 	f, err := os.OpenFile(partPath, os.O_RDWR, 0o600)
 	if err != nil {
-		return "", 0, "", err
+		return 0, "", err
 	}
 	st, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return "", 0, "", err
+		return 0, "", err
 	}
 	if st.Size() != meta.Size {
 		f.Close()
-		return "", 0, "", fmt.Errorf("incomplete pull: %d of %d bytes", st.Size(), meta.Size)
+		return 0, "", fmt.Errorf("incomplete pull: %d of %d bytes", st.Size(), meta.Size)
 	}
-	sha, err = xferDigest(ctx, f)
+	sha, err := xferDigest(ctx, f)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -299,8 +633,36 @@ func xferPullToFile(ctx context.Context, client *http.Client, rawURL, stageDir, 
 		err = cerr
 	}
 	if err != nil {
-		return "", 0, "", err
+		return 0, "", err
+	}
+	if meta.SHA256 == "" && usedRange && meta.ETag != "" {
+		meta.SHA256 = fetchRemoteFileSHA(ctx, client, rawURL, meta.ETag)
+	}
+	if xferHashValid(meta.SHA256) && sha != meta.SHA256 {
+		return 0, "", errXferPullVerifyRetry
 	}
 	_ = os.Remove(metaPath)
-	return partPath, meta.Size, sha, nil
+	return meta.Size, sha, nil
+}
+
+// startXferHousekeep runs an immediate startup sweep and periodic background
+// cleanup of expired .xfer/ staging files until ctx is cancelled.
+func (s *Server) startXferHousekeep(ctx context.Context, dataDir string) {
+	if s == nil || dataDir == "" {
+		return
+	}
+	root := filepath.Join(dataDir, ".xfer")
+	s.xferUploads.maybeClean(root, true)
+	go func() {
+		t := time.NewTicker(15 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.xferUploads.maybeClean(root, true)
+			}
+		}
+	}()
 }

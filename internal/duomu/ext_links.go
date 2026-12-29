@@ -143,7 +143,12 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 	}
 	id := randomToken()[:32]
 	p := filepath.Join(dir, id)
-	n, err := writeAtomicFromReader(w, stageDir, p, r.Body, replyFileMost)
+	dst, n, err := writeAtomicToUniqueDest(w, stageDir, func() (string, error) {
+		id = randomToken()[:32]
+		p = filepath.Join(dir, id)
+		return p, nil
+	}, r.Body, replyFileMost)
+	_ = dst
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
@@ -165,18 +170,30 @@ func (s *Server) stageReplyFileXfer(w http.ResponseWriter, r *http.Request) {
 		scope:    "reply-files",
 		stageDir: s.ext.replyFilesStageDir,
 		limit:    func() int64 { return replyFileMost },
+		stillValid: func(res map[string]any) bool {
+			id, _ := res["id"].(string)
+			p, ok := s.ext.stagedPath(id)
+			if !ok {
+				return false
+			}
+			fi, err := os.Stat(p)
+			return err == nil && fi.Mode().IsRegular()
+		},
 		publish: func(partPath string, meta xferSessionMeta, finalSHA string) (map[string]any, error) {
 			dir := s.ext.stagedDir()
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, err
 			}
-			id := randomToken()[:32]
-			dst := filepath.Join(dir, id)
-			if err := os.Rename(partPath, dst); err != nil {
-				return nil, err
+			for range 16 {
+				id := randomToken()[:32]
+				dst := filepath.Join(dir, id)
+				if err := publishFileExclusive(partPath, dst); err == nil {
+					return map[string]any{"id": id, "size": meta.Size, "sha256": finalSHA}, nil
+				} else if !errors.Is(err, os.ErrExist) {
+					return nil, err
+				}
 			}
-			syncDir(dir)
-			return map[string]any{"id": id, "size": meta.Size, "sha256": finalSHA}, nil
+			return nil, os.ErrExist
 		},
 	})
 }

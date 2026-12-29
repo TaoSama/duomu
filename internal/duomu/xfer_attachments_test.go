@@ -56,7 +56,7 @@ func countXferFiles(dir string) int {
 
 func TestWebUploadChunkedDisconnectAndRestartResume(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("COLLIE_HOME", home)
+	bindXferTestHome(t, home)
 	payload, wantSHA := randomBytes(t, xferChunk*2+123456) // 8 MiB + 123 KB (3 chunks)
 
 	newServer := func() (*httptest.Server, *Server) {
@@ -208,7 +208,7 @@ func TestWebUploadChunkedDisconnectAndRestartResume(t *testing.T) {
 
 func TestWebUploadBrowserReloadWithoutTotalSHAAndCorruptionGuard(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("COLLIE_HOME", home)
+	bindXferTestHome(t, home)
 	payload, wantSHA := randomBytes(t, xferChunk+50000) // 2 chunks
 
 	s1 := &Server{token: "tok", home: home, dataDir: home}
@@ -282,7 +282,7 @@ func TestWebUploadBrowserReloadWithoutTotalSHAAndCorruptionGuard(t *testing.T) {
 
 func TestWebDownloadRangeDisconnectRestartAndLargeFile(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("COLLIE_HOME", home)
+	bindXferTestHome(t, home)
 	payload, wantSHA := randomBytes(t, xferChunk*2+77777)
 	filePath := filepath.Join(home, "big-download.bin")
 	if err := os.WriteFile(filePath, payload, 0o600); err != nil {
@@ -373,7 +373,7 @@ func TestWebDownloadRangeDisconnectRestartAndLargeFile(t *testing.T) {
 
 func TestCopyUploadInterNodeChunkedDisconnectRestartAndCompat(t *testing.T) {
 	hubHome := t.TempDir()
-	t.Setenv("COLLIE_HOME", hubHome)
+	bindXferTestHome(t, hubHome)
 	payload, wantSHA := randomBytes(t, xferChunk*2+65432)
 
 	// Real node B with chunked upload + Range download support, plus injectable disconnect & restart.
@@ -432,7 +432,7 @@ func TestCopyUploadInterNodeChunkedDisconnectRestartAndCompat(t *testing.T) {
 			}
 			defer f.Close()
 			fi, _ := f.Stat()
-			serveRangeFile(w, r, f, fi, p, p)
+			(&Server{}).serveRangeFile(w, r, f, fi, p, p)
 		})
 		mux.HandleFunc("POST /api/uploads", func(w http.ResponseWriter, r *http.Request) {
 			name := uploadName(r.URL.Query().Get("name"))
@@ -534,7 +534,7 @@ func TestCopyUploadInterNodeChunkedDisconnectRestartAndCompat(t *testing.T) {
 
 func TestReplyFilesXferDisconnectRestartAndLegacyFallback(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("COLLIE_HOME", home)
+	bindXferTestHome(t, home)
 	payload, wantSHA := randomBytes(t, xferChunk+256000) // 2 chunks
 	srcPath := filepath.Join(t.TempDir(), "report.zip")
 	if err := os.WriteFile(srcPath, payload, 0o600); err != nil {
@@ -579,7 +579,7 @@ func TestReplyFilesXferDisconnectRestartAndLegacyFallback(t *testing.T) {
 
 	// 2. Old Hub without /api/super/reply-files/xfer/: falls back cleanly to legacy POST /api/super/reply-files.
 	oldHome := t.TempDir()
-	t.Setenv("COLLIE_HOME", oldHome)
+	bindXferTestHome(t, oldHome)
 	oldHub := &Server{token: "tok", home: oldHome, dataDir: oldHome, ext: &extHost{home: oldHome}}
 	oldMux := http.NewServeMux()
 	oldMux.Handle("POST /api/super/reply-files", oldHub.auth(http.HandlerFunc(oldHub.stageReplyFile)))
@@ -600,7 +600,7 @@ func TestReplyFilesXferDisconnectRestartAndLegacyFallback(t *testing.T) {
 
 func TestLegacyUploadAbortedLeavesNoPartialFile(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("COLLIE_HOME", home)
+	bindXferTestHome(t, home)
 	s := &Server{token: "tok", home: home, dataDir: home}
 	rec := httptest.NewRecorder()
 	// Body reader fails mid-stream after emitting some bytes.
@@ -630,7 +630,7 @@ func TestLegacyUploadAbortedLeavesNoPartialFile(t *testing.T) {
 
 func TestServerXferCORSHeaders(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("COLLIE_HOME", home)
+	bindXferTestHome(t, home)
 	s := &Server{token: "tok", home: home, dataDir: home}
 	req := httptest.NewRequest(http.MethodOptions, uploadXferPath+"sessions", nil)
 	req.Header.Set("Origin", "https://other-hub.example")

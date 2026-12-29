@@ -178,6 +178,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			pr.Out.URL.RawQuery = q.Encode()
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("Cookie")
+			delDualHeader(pr.Out.Header, xferOwnerHeader)
+			if strings.HasPrefix(path, uploadXferPath) {
+				if owner := s.xferPrincipal(pr.In); owner != "" {
+					pr.Out.Header.Set(xferOwnerHeader, owner)
+				}
+			}
 			if reader.key.device != "" {
 				// Let the transport decode the node response. The cache
 				// holds preview bytes and the hub negotiates its own gzip.

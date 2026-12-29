@@ -152,6 +152,7 @@ func runNode(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	srv.startXferHousekeep(ctx, dir)
 	srv.startNodeSessionSearchIndexer(ctx)
 	var reportService *reportOutboxService
 	if service, err := newReportOutboxService(); err != nil {

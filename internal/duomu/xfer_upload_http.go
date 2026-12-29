@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -12,6 +13,11 @@ import (
 )
 
 func (s *Server) serveXferUpload(w http.ResponseWriter, r *http.Request, prefix string, cfg xferUploadConfig) {
+	owner := s.xferPrincipal(r)
+	if owner == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
 	stageDir, err := cfg.stageDir()
 	if err != nil {
 		fail(w, err)
@@ -24,7 +30,7 @@ func (s *Server) serveXferUpload(w http.ResponseWriter, r *http.Request, prefix 
 	rel := strings.TrimPrefix(r.URL.Path, prefix)
 	switch {
 	case r.Method == http.MethodPost && rel == "sessions":
-		s.xferCreateSession(w, r, stageDir, cfg)
+		s.xferCreateSession(w, r, stageDir, owner, cfg)
 	case strings.HasPrefix(rel, "sessions/"):
 		rest := strings.TrimPrefix(rel, "sessions/")
 		id, tail, hasTail := strings.Cut(rest, "/")
@@ -34,13 +40,13 @@ func (s *Server) serveXferUpload(w http.ResponseWriter, r *http.Request, prefix 
 		}
 		switch {
 		case !hasTail && r.Method == http.MethodGet:
-			s.xferGetSession(w, r, stageDir, id, cfg)
+			s.xferGetSession(w, r, stageDir, owner, id, cfg)
 		case !hasTail && r.Method == http.MethodPut:
-			s.xferPutChunk(w, r, stageDir, id, cfg)
+			s.xferPutChunk(w, r, stageDir, owner, id, cfg)
 		case !hasTail && r.Method == http.MethodDelete:
-			s.xferDeleteSession(w, r, stageDir, id, cfg)
+			s.xferDeleteSession(w, r, stageDir, owner, id, cfg)
 		case tail == "commit" && r.Method == http.MethodPost:
-			s.xferCommitSession(w, r, stageDir, id, cfg)
+			s.xferCommitSession(w, r, stageDir, owner, id, cfg)
 		default:
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		}
@@ -49,7 +55,14 @@ func (s *Server) serveXferUpload(w http.ResponseWriter, r *http.Request, prefix 
 	}
 }
 
-func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stageDir string, cfg xferUploadConfig) {
+func removeXferSessionFiles(stageDir string, meta xferSessionMeta, limit int64) {
+	if part, err := xferSessionPart(stageDir, meta, max(limit, 1)); err == nil {
+		_ = os.Remove(part.path)
+	}
+	_ = os.Remove(xferMetaPath(stageDir, meta.ID))
+}
+
+func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stageDir, owner string, cfg xferUploadConfig) {
 	var body struct {
 		Key    string `json:"key"`
 		Name   string `json:"name"`
@@ -75,7 +88,7 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 		return
 	}
 	name := uploadName(body.Name)
-	id := xferSessionID(cfg.scope, body.Key, name, body.Size, body.SHA256)
+	id := xferSessionID(cfg.scope, owner, body.Key, name, body.Size, body.SHA256)
 
 	s.xferUploads.maybeClean(stageDir, false)
 	release, err := s.xferUploads.acquire(r.Context(), stageDir+"\x00"+id)
@@ -84,25 +97,28 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 	}
 	defer release()
 
+	now := time.Now()
 	if prev, err := readXferMeta(stageDir, id); err == nil &&
-		prev.Scope == cfg.scope && prev.Name == name && prev.Size == body.Size && prev.SHA256 == body.SHA256 {
-		if prev.Committed {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"id":         prev.ID,
-				"offset":     prev.Size,
-				"size":       prev.Size,
-				"chunk_size": prev.ChunkSize,
-				"resumed":    true,
-				"committed":  true,
-				"result":     prev.Result,
-			})
-			return
-		}
-		part, err := xferSessionPart(stageDir, prev, limit)
-		if err == nil {
-			off, err := part.offset()
-			if err == nil {
-				// Trim recorded chunk hashes to match actual on-disk offset after any crash truncation.
+		prev.Scope == cfg.scope && prev.Owner == owner && prev.Name == name && prev.Size == body.Size && prev.SHA256 == body.SHA256 {
+		if xferSessionExpired(prev, now) {
+			removeXferSessionFiles(stageDir, prev, limit)
+		} else if prev.Committed {
+			if cfg.stillValid == nil || cfg.stillValid(prev.Result) {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"id":         prev.ID,
+					"offset":     prev.Size,
+					"size":       prev.Size,
+					"chunk_size": prev.ChunkSize,
+					"resumed":    true,
+					"committed":  true,
+					"result":     prev.Result,
+				})
+				return
+			}
+			// Published target was consumed or removed; start a fresh session.
+			removeXferSessionFiles(stageDir, prev, limit)
+		} else if part, err := xferSessionPart(stageDir, prev, limit); err == nil {
+			if off, err := part.offset(); err == nil {
 				chunks := int(off / xferChunk)
 				if off == prev.Size && prev.Size%xferChunk != 0 {
 					chunks++
@@ -110,23 +126,22 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 				if len(prev.ChunkHashes) > chunks {
 					prev.ChunkHashes = prev.ChunkHashes[:chunks]
 				}
-				// If a previous run wrote a chunk but crashed before saving its hash,
-				// roll back to the last hashed chunk boundary so commit verification stays exact.
-				if !xferHashValid(prev.SHA256) && len(prev.ChunkHashes) < chunks {
+				if len(prev.ChunkHashes) < chunks {
 					off = int64(len(prev.ChunkHashes)) * xferChunk
 					if f, oerr := part.openPart(false); oerr == nil {
 						_ = f.Truncate(off)
 						_ = f.Close()
 					}
 				}
-				prev.UpdatedAt = time.Now()
+				prev.UpdatedAt = now
 				_ = writeXferMeta(stageDir, prev)
 				writeJSON(w, http.StatusOK, map[string]any{
-					"id":         prev.ID,
-					"offset":     off,
-					"size":       prev.Size,
-					"chunk_size": prev.ChunkSize,
-					"resumed":    off > 0,
+					"id":           prev.ID,
+					"offset":       off,
+					"size":         prev.Size,
+					"chunk_size":   prev.ChunkSize,
+					"chunk_hashes": prev.ChunkHashes,
+					"resumed":      off > 0,
 				})
 				return
 			}
@@ -136,12 +151,13 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 	meta := xferSessionMeta{
 		ID:        id,
 		Scope:     cfg.scope,
+		Owner:     owner,
 		Key:       body.Key,
 		Name:      name,
 		Size:      body.Size,
 		SHA256:    body.SHA256,
 		ChunkSize: xferChunk,
-		UpdatedAt: time.Now(),
+		UpdatedAt: now,
 	}
 	if _, err := xferSessionPart(stageDir, meta, limit); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -160,23 +176,42 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 	})
 }
 
-func (s *Server) xferGetSession(w http.ResponseWriter, r *http.Request, stageDir, id string, cfg xferUploadConfig) {
+func (s *Server) loadOwnedActiveSession(stageDir, owner, id string, limit int64) (xferSessionMeta, int, string) {
+	meta, err := readXferMeta(stageDir, id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return xferSessionMeta{}, http.StatusNotFound, "upload session not found"
+		}
+		return xferSessionMeta{}, http.StatusInternalServerError, err.Error()
+	}
+	if meta.Owner != owner {
+		return xferSessionMeta{}, http.StatusNotFound, "upload session not found"
+	}
+	if xferSessionExpired(meta, time.Now()) {
+		removeXferSessionFiles(stageDir, meta, limit)
+		return xferSessionMeta{}, http.StatusNotFound, "upload session expired"
+	}
+	return meta, 0, ""
+}
+
+func (s *Server) xferGetSession(w http.ResponseWriter, r *http.Request, stageDir, owner, id string, cfg xferUploadConfig) {
 	release, err := s.xferUploads.acquire(r.Context(), stageDir+"\x00"+id)
 	if err != nil {
 		return
 	}
 	defer release()
 
-	meta, err := readXferMeta(stageDir, id)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
-			return
-		}
-		fail(w, err)
+	meta, status, msg := s.loadOwnedActiveSession(stageDir, owner, id, cfg.limit())
+	if status != 0 {
+		writeJSON(w, status, map[string]any{"error": msg})
 		return
 	}
 	if meta.Committed {
+		if cfg.stillValid != nil && !cfg.stillValid(meta.Result) {
+			removeXferSessionFiles(stageDir, meta, cfg.limit())
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"id":         meta.ID,
 			"offset":     meta.Size,
@@ -198,15 +233,16 @@ func (s *Server) xferGetSession(w http.ResponseWriter, r *http.Request, stageDir
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":         meta.ID,
-		"offset":     off,
-		"size":       meta.Size,
-		"chunk_size": meta.ChunkSize,
-		"committed":  false,
+		"id":           meta.ID,
+		"offset":       off,
+		"size":         meta.Size,
+		"chunk_size":   meta.ChunkSize,
+		"chunk_hashes": meta.ChunkHashes,
+		"committed":    false,
 	})
 }
 
-func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, id string, cfg xferUploadConfig) {
+func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, owner, id string, cfg xferUploadConfig) {
 	off, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 	if err != nil || off < 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid offset"})
@@ -224,16 +260,18 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 	}
 	defer release()
 
-	meta, err := readXferMeta(stageDir, id)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
-			return
-		}
-		fail(w, err)
+	limit := cfg.limit()
+	meta, status, msg := s.loadOwnedActiveSession(stageDir, owner, id, limit)
+	if status != 0 {
+		writeJSON(w, status, map[string]any{"error": msg})
 		return
 	}
 	if meta.Committed {
+		if cfg.stillValid != nil && !cfg.stillValid(meta.Result) {
+			removeXferSessionFiles(stageDir, meta, limit)
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
+			return
+		}
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":           "upload session already committed",
 			"committed":       true,
@@ -242,7 +280,7 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 		})
 		return
 	}
-	part, err := xferSessionPart(stageDir, meta, cfg.limit())
+	part, err := xferSessionPart(stageDir, meta, limit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -259,8 +297,6 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 	}
 	idx := int(off / xferChunk)
 
-	// Duplicate replay of an already-persisted chunk: stream-verify against the
-	// recorded hash and return current offset idempotently.
 	if off+n <= curOff {
 		gotSum, err := xferDigest(r.Context(), io.LimitReader(r.Body, n+1))
 		if err != nil {
@@ -304,6 +340,13 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 		return
 	}
 
+	releaseQuota, qerr := s.xferUploads.reserveSpace(stageDir, n)
+	if qerr != nil {
+		writeJSON(w, http.StatusInsufficientStorage, map[string]any{"error": qerr.Error()})
+		return
+	}
+	defer releaseQuota()
+
 	if err := part.appendChunk(r.Context(), off, sum, http.MaxBytesReader(w, r.Body, n+1)); err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -332,7 +375,7 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 	})
 }
 
-func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stageDir, id string, cfg xferUploadConfig) {
+func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stageDir, owner, id string, cfg xferUploadConfig) {
 	var body struct {
 		SHA256 string `json:"sha256"`
 	}
@@ -350,16 +393,18 @@ func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stage
 	}
 	defer release()
 
-	meta, err := readXferMeta(stageDir, id)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
-			return
-		}
-		fail(w, err)
+	limit := cfg.limit()
+	meta, status, msg := s.loadOwnedActiveSession(stageDir, owner, id, limit)
+	if status != 0 {
+		writeJSON(w, status, map[string]any{"error": msg})
 		return
 	}
 	if meta.Committed {
+		if cfg.stillValid != nil && !cfg.stillValid(meta.Result) {
+			removeXferSessionFiles(stageDir, meta, limit)
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
+			return
+		}
 		writeJSON(w, http.StatusOK, meta.Result)
 		return
 	}
@@ -373,7 +418,7 @@ func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stage
 		expectedSHA = body.SHA256
 	}
 
-	part, err := xferSessionPart(stageDir, meta, cfg.limit())
+	part, err := xferSessionPart(stageDir, meta, limit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -401,20 +446,28 @@ func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stage
 	meta.SHA256 = finalSHA
 	meta.Result = res
 	meta.UpdatedAt = time.Now()
-	_ = writeXferMeta(stageDir, meta)
+	if err := writeXferMeta(stageDir, meta); err != nil {
+		log.Printf("xfer: persist committed metadata for %s: %v", id, err)
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) xferDeleteSession(w http.ResponseWriter, r *http.Request, stageDir, id string, cfg xferUploadConfig) {
+func (s *Server) xferDeleteSession(w http.ResponseWriter, r *http.Request, stageDir, owner, id string, cfg xferUploadConfig) {
 	release, err := s.xferUploads.acquire(r.Context(), stageDir+"\x00"+id)
 	if err != nil {
 		return
 	}
 	defer release()
 
-	if meta, err := readXferMeta(stageDir, id); err == nil && !meta.Committed {
-		if part, err := xferSessionPart(stageDir, meta, cfg.limit()); err == nil {
-			_ = os.Remove(part.path)
+	if meta, err := readXferMeta(stageDir, id); err == nil {
+		if meta.Owner != owner {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
+			return
+		}
+		if !meta.Committed {
+			if part, err := xferSessionPart(stageDir, meta, cfg.limit()); err == nil {
+				_ = os.Remove(part.path)
+			}
 		}
 	}
 	_ = os.Remove(xferMetaPath(stageDir, id))

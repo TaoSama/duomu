@@ -115,6 +115,8 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#login").hidden = false;
     // Drop the in-memory history mirror on every sign-out/401 path so a stale
     // list cannot be recalled before the next authenticated boot reloads it.
+    shared.sessionPrincipal = "";
+    void globalThis.duomuXfer?.sweepDownloadCache?.({ all: true })?.catch?.(() => {});
     (0, shared.promptHistory)?.clear?.();
     (0, shared.clearPromptLibrary)?.();
     shared.sharePicker.auth(false);
@@ -187,6 +189,8 @@ duomuApp.register(function* (shared) {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
     shared.workbench.clearAnswers();
+    shared.sessionPrincipal = "";
+    await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
     shared.draftsSignedOut = true;
     shared.signOutVersion++;
     (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save

@@ -221,7 +221,11 @@ func uploadReplyFiles(files []map[string]string) error {
 		if !scopedLeader && fi.Size() > xferChunk {
 			ctx, cancel := context.WithTimeout(context.Background(), replyUploadWait)
 			client := xferPushClient{do: cliXferDo, prefix: replyFilesXferPath}
-			res, err := client.pushFile(ctx, f["path"], "", f["name"], "")
+			// Each logical send uses a fresh one-shot key so retries within
+			// this call resume cleanly while repeated sends of the same file
+			// never reuse an already-consumed staged ID.
+			sendKey := randomToken()[:32]
+			res, err := client.pushFile(ctx, f["path"], sendKey, f["name"], "")
 			cancel()
 			if err == nil {
 				if id, ok := res["id"].(string); ok && id != "" {

@@ -42,6 +42,13 @@ func isXferMissingRoute(resp *http.Response) bool {
 		!strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json")
 }
 
+func isXferSessionGone(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusNotFound &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json")
+}
+
+var errXferSessionRestart = errors.New("upload session missing on server, restarting")
+
 func (c xferPushClient) pushFile(ctx context.Context, filePath, key, name, sha string) (map[string]any, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -63,6 +70,22 @@ func (c xferPushClient) pushFile(ctx context.Context, filePath, key, name, sha s
 		key = sha
 	}
 
+	// If a Hub failover or staging expiry removes the in-progress session on
+	// the server mid-upload, recreate it cleanly and restart from byte 0.
+	for restart := range 3 {
+		res, err := c.pushFileOnce(ctx, f, size, key, name, sha)
+		if err == nil {
+			return res, nil
+		}
+		if errors.Is(err, errXferSessionRestart) && restart < 2 {
+			continue
+		}
+		return nil, err
+	}
+	return nil, errXferSessionRestart
+}
+
+func (c xferPushClient) pushFileOnce(ctx context.Context, f *os.File, size int64, key, name, sha string) (map[string]any, error) {
 	var sess struct {
 		ID        string         `json:"id"`
 		Offset    int64          `json:"offset"`
@@ -128,6 +151,9 @@ func (c xferPushClient) pushFile(ctx context.Context, filePath, key, name, sha s
 				return &xferNetworkError{err}
 			}
 			defer resp.Body.Close()
+			if isXferSessionGone(resp) {
+				return errXferSessionRestart
+			}
 			if resp.StatusCode == http.StatusOK {
 				var out struct {
 					Offset int64 `json:"offset"`
@@ -194,6 +220,9 @@ func (c xferPushClient) pushFile(ctx context.Context, filePath, key, name, sha s
 			return &xferNetworkError{err}
 		}
 		defer resp.Body.Close()
+		if isXferSessionGone(resp) {
+			return errXferSessionRestart
+		}
 		if resp.StatusCode != http.StatusOK {
 			err := fmt.Errorf("commit upload: %s %s", resp.Status, strings.TrimSpace(nodeErrorBody(resp, 512)))
 			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {

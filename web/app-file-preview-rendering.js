@@ -174,13 +174,37 @@ duomuApp.register(function* (shared) {
         return;
       }
       const origTip = globalThis.DuomuI18n?.t("reader.downloadOrig") ?? "下载完整原件";
-      const origMeta = metaEl ? metaEl.textContent : "";
+      let progressEl = null;
+      const setProgressText = (tip) => {
+        if (!metaEl || !((isFv && shared.fvCur === cur) || (isRv && shared.rvCur === cur))) return;
+        if (!progressEl) {
+          progressEl = document.createElement("span");
+          progressEl.className = "fv-dl-progress";
+          metaEl.prepend(progressEl);
+        }
+        progressEl.textContent = tip + " · ";
+      };
+      const mintTicket = r.hub ? async () => {
+        const targetMachine = (0, shared.untag)(machine, r.hub);
+        const ticketRes = await fetch(r.hub.url + "/api/file/download-ticket", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + r.hub.token },
+          credentials: "omit",
+          body: JSON.stringify({ path, machine: targetMachine }),
+        });
+        if (ticketRes.status === 404 || ticketRes.status === 405) return "";
+        const td = await ticketRes.json().catch(() => ({}));
+        if (!ticketRes.ok || !td?.url) throw new Error(td?.error || (globalThis.DuomuI18n?.t("reader.dlFail") ?? "下载失败"));
+        return r.hub.url + td.url;
+      } : null;
       if (dlBtn) (0, shared.busy)(dlBtn, true);
       try {
         await globalThis.duomuXfer.downloadFile(r.url, fileName, {
           size: cur.size,
+          principal: r.hub ? `hub-${r.hub.key}` : (shared.sessionPrincipal || ""),
           headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {},
           credentials: r.hub ? "omit" : "same-origin",
+          mintTicket,
           triggerURL: triggerURLDownload,
           triggerBlob: triggerBlobDownload,
           onProgress: ({ percent, retrying }) => {
@@ -191,9 +215,7 @@ duomuApp.register(function* (shared) {
               dlBtn.dataset.tip = tip;
               dlBtn.setAttribute("aria-label", tip);
             }
-            if (metaEl && ((isFv && shared.fvCur === cur) || (isRv && shared.rvCur === cur))) {
-              metaEl.textContent = origMeta ? `${tip} · ${origMeta}` : tip;
-            }
+            setProgressText(tip);
           },
         });
       } catch (err) {
@@ -204,9 +226,7 @@ duomuApp.register(function* (shared) {
           dlBtn.dataset.tip = origTip;
           dlBtn.setAttribute("aria-label", origTip);
         }
-        if (metaEl && ((isFv && shared.fvCur === cur) || (isRv && shared.rvCur === cur))) {
-          metaEl.textContent = origMeta;
-        }
+        progressEl?.remove();
       }
       return;
     }

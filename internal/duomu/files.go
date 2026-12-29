@@ -166,7 +166,12 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	if download {
-		serveRangeFile(w, r, f, fi, p, s.tilde(p))
+		openFi, statErr := f.Stat()
+		if statErr != nil {
+			writeJSON(w, 400, map[string]any{"error": statErr.Error()})
+			return
+		}
+		s.serveRangeFile(w, r, f, openFi, p, s.tilde(p))
 		return
 	}
 
@@ -298,6 +303,9 @@ func (s *Server) tryRemoteDownloadFile(w http.ResponseWriter, r *http.Request, r
 			continue
 		}
 		u := "http://node/api/file?download=1&path=" + url.QueryEscape(rawPath)
+		if r.URL.Query().Get("sha256") == "1" {
+			u += "&sha256=1"
+		}
 		req, err := http.NewRequestWithContext(r.Context(), method, u, nil)
 		if err != nil {
 			continue
@@ -320,7 +328,7 @@ func (s *Server) tryRemoteDownloadFile(w http.ResponseWriter, r *http.Request, r
 		for _, k := range []string{
 			"Content-Type", "Content-Disposition", "Content-Security-Policy", "Cache-Control",
 			"Content-Length", "Accept-Ranges", "Content-Range", "ETag", "Last-Modified",
-			"X-File-Kind", "X-File-Size", "X-File-Path",
+			xferFileHashHeader, "X-File-Kind", "X-File-Size", "X-File-Path",
 		} {
 			if v := resp.Header.Get(k); v != "" {
 				h.Set(k, v)

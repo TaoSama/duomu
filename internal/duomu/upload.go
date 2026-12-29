@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +18,10 @@ import (
 const maxUpload = 25 << 20
 
 var unsafeName = regexp.MustCompile(`[^\p{L}\p{N}._-]+`)
+
+// uploadPrefix produces the 6-hex prefix used by uploadPathRe; overridable in
+// tests to force deterministic name collisions.
+var uploadPrefix = func() string { return randomToken()[:6] }
 
 func uploadName(name string) string {
 	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
@@ -41,7 +46,7 @@ func newUpload(name string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return os.OpenFile(filepath.Join(dir, randomToken()[:6]+"-"+uploadName(name)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return os.OpenFile(filepath.Join(dir, uploadPrefix()+"-"+uploadName(name)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
 func uploadStageDir() (string, error) {
@@ -56,19 +61,66 @@ func newUploadDest(name string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, randomToken()[:6]+"-"+uploadName(name)), nil
+	return filepath.Join(dir, uploadPrefix()+"-"+uploadName(name)), nil
+}
+
+// publishFileExclusive atomically publishes srcPath to dstPath without ever
+// replacing an existing file. It returns os.ErrExist when dstPath exists.
+func publishFileExclusive(srcPath, dstPath string) error {
+	if err := os.Link(srcPath, dstPath); err == nil {
+		_ = os.Remove(srcPath)
+		syncDir(filepath.Dir(dstPath))
+		return nil
+	} else if errors.Is(err, os.ErrExist) {
+		return os.ErrExist
+	}
+	// Fallback for filesystems without hard links (e.g. FAT/FUSE): open
+	// O_CREATE|O_EXCL so existing destinations are still never overwritten.
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		dst.Close()
+		_ = os.Remove(dstPath)
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	src.Close()
+	if copyErr == nil {
+		copyErr = dst.Sync()
+	}
+	if cerr := dst.Close(); copyErr == nil {
+		copyErr = cerr
+	}
+	if copyErr != nil {
+		_ = os.Remove(dstPath)
+		return copyErr
+	}
+	_ = os.Remove(srcPath)
+	syncDir(filepath.Dir(dstPath))
+	return nil
 }
 
 func publishStagedUpload(partPath, name string) (string, error) {
-	dst, err := newUploadDest(name)
-	if err != nil {
-		return "", err
+	const maxTries = 16
+	var lastErr error
+	for range maxTries {
+		dst, err := newUploadDest(name)
+		if err != nil {
+			return "", err
+		}
+		err = publishFileExclusive(partPath, dst)
+		if err == nil {
+			return dst, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		lastErr = err
 	}
-	if err := os.Rename(partPath, dst); err != nil {
-		return "", err
-	}
-	syncDir(filepath.Dir(dst))
-	return dst, nil
+	return "", lastErr
 }
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
@@ -78,12 +130,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	dst, err := newUploadDest(name)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	n, err := writeAtomicFromReader(w, stageDir, dst, r.Body, maxUpload)
+	dst, n, err := writeAtomicToUniqueDest(w, stageDir, func() (string, error) {
+		return newUploadDest(name)
+	}, r.Body, maxUpload)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
@@ -101,6 +150,14 @@ func (s *Server) uploadXfer(w http.ResponseWriter, r *http.Request) {
 		scope:    "uploads",
 		stageDir: uploadStageDir,
 		limit:    func() int64 { return xferUploadMax },
+		stillValid: func(res map[string]any) bool {
+			p, _ := res["path"].(string)
+			if p == "" {
+				return false
+			}
+			fi, err := os.Stat(p)
+			return err == nil && fi.Mode().IsRegular()
+		},
 		publish: func(partPath string, meta xferSessionMeta, finalSHA string) (map[string]any, error) {
 			dst, err := publishStagedUpload(partPath, meta.Name)
 			if err != nil {

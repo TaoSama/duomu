@@ -43,6 +43,8 @@ type Server struct {
 	node            bool       // serving the node API inside a tunnel (no auth, no super)
 	routerTransfer  routerTransfer
 	xferUploads     xferUploadManager
+	xferHashes      xferFileHashCache
+	dlTickets       downloadTicketStore
 	routerFilesMu   sync.Mutex // node only: serializes /api/router/files snapshots and updates
 
 	port       int      // hub only: listening port, for addresses
@@ -162,10 +164,12 @@ func (s *Server) Routes() http.Handler {
 		if c, _, ok := requestTokenCookie(r); ok {
 			setTokenCookie(w, r, c.Value)
 		}
-		writeJSON(w, 200, map[string]any{"ok": true})
+		writeJSON(w, 200, map[string]any{"ok": true, "principal": xferPrincipalTag(s.xferPrincipal(r))})
 	})
 	api("GET /api/events", s.streamState)
 	api("POST "+previewMintPath, s.mintPreview)
+	api("POST "+downloadTicketMintPath, s.mintDownloadTicket)
+	mux.HandleFunc("GET "+downloadTicketPrefix+"{ticket}", s.serveDownloadTicket)
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return s.auth(s.routed(h)) })
 	mux.Handle("GET /api/file", s.auth(s.routed(s.routeFile)))
 	s.superRoutes(mux)
