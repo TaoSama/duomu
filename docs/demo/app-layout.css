@@ -1,6 +1,6 @@
 
 /* ─── layout ─── */
-.app { display: grid; grid-template-columns: var(--side-w) 1fr; height: var(--vh); }
+.app { display: grid; grid-template-columns: var(--side-set, var(--side-w)) 1fr; height: var(--vh); }
 /* Phones: when the keyboard opens, the browser scrolls the page under the
    visible area. Pin the app to that area so the input stays in view. */
 @media (pointer: coarse) {
@@ -128,6 +128,12 @@
 .side-chips .k { font-variant-numeric: tabular-nums; }
 .side-chips .on .k { color: inherit; }
 #side-groups > .group:first-child { margin-top: 10px; }
+/* Rows off screen behind a dialog (app-offscreen.js), at the size they last
+   had. The length is for a row that has never been laid out. */
+:where(#side-groups, .thread, .inbox-list) > * { contain-intrinsic-size: auto 80px; }
+[data-offscreen] { flex-shrink: 0; content-visibility: auto; }
+/* Contained, a group would grow by the margin that otherwise sticks out of it. */
+#side-groups > [data-offscreen] > :last-child { margin-bottom: 0; }
 .group > :is(summary, .group-label) h2 { display: flex; align-items: baseline; min-width: 0; }
 .gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group > :is(summary, .group-label) .count, .gon { flex: none; }
@@ -188,6 +194,12 @@
     content: ""; position: absolute; inset: -4px; border-radius: 50%;
     border: 1.5px solid transparent; border-top-color: var(--fg); animation: spin .9s linear infinite;
   }
+  /* A ring scrolled out of sight stops: each running one is a compositor layer
+     that makes every frame of the page dearer. The margin keeps a visible ring
+     from being cut off, so browsers without it keep them all running. */
+  @supports (overflow-clip-margin: 6px) {
+    .dot:is(.working, .compacting, .starting) { content-visibility: auto; overflow-clip-margin: 6px; }
+  }
 }
 /* waiting: a dashed ring turning slowly, like a timer: nothing to do
    right now, something still running. */
@@ -212,7 +224,7 @@
 .sidebar-toggle { display: none; }
 @media (min-width: 600px) and (not (pointer: coarse)) {
   body:not(.reading-file, .workbench-active) .sidebar-toggle { display: inline-grid; }
-  body:not(.reading-file, .workbench-active) .app.sidebar-collapsed { --side-w: 0px; }
+  body:not(.reading-file, .workbench-active) .app.sidebar-collapsed { --side-set: 0px !important; }
   .app.sidebar-collapsed > .side { display: none; }
   body:not(.reading-file, .workbench-active) .app.sidebar-collapsed > .main { grid-column: 2; }
 }

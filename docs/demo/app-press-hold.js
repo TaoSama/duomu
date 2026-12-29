@@ -39,7 +39,10 @@ duomuApp.register(function* (shared) {
   }
 
   const on = (type, fn) => addEventListener(type, fn, { capture: true, passive: true });
-  on("pointerdown", (e) => { if (e.isPrimary && e.button === 0) begin(e, e.pointerId); });
+  on("pointerdown", (e) => {
+    if (!e.isPrimary) release(); // a second finger: a pinch or a scroll, no tap
+    else if (e.button === 0) begin(e, e.pointerId);
+  });
   on("pointermove", (e) => {
     if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP_PX) release();
   });
@@ -56,6 +59,6 @@ duomuApp.register(function* (shared) {
     clearTimeout(timer);
     setTimeout(() => shared.flushHeldDraw(thread));
   });
-  for (const type of ["wheel", "blur", "hashchange"]) on(type, (e) => { if (type !== "blur" || e.target === window) release(); });
+  for (const type of ["wheel", "blur", "hashchange", "popstate"]) on(type, (e) => { if (type !== "blur" || e.target === window) release(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
 });
