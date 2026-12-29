@@ -277,8 +277,8 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
           field: { width: field.width, cy: field.top + field.height / 2 },
           searchBtns,
           filterH: filterRow.height,
-          views: { top: views.top, scrollW: viewsEl.scrollWidth, clientW: viewsEl.clientWidth, scrollH: viewsEl.scrollHeight, clientH: viewsEl.clientHeight },
-          chips: { top: chips.top, scrollH: chipsEl.scrollHeight, clientH: chipsEl.clientHeight },
+          views: { bottom: views.bottom, scrollW: viewsEl.scrollWidth, clientW: viewsEl.clientWidth, scrollH: viewsEl.scrollHeight, clientH: viewsEl.clientHeight },
+          chips: { top: chips.top, scrollW: chipsEl.scrollWidth, clientW: chipsEl.clientWidth, scrollH: chipsEl.scrollHeight, clientH: chipsEl.clientHeight },
           projs,
           connLeft: conn.left, footStatusLeft: footStatus.left, footBtns,
           quota: {
@@ -304,11 +304,13 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
       }
       assertCompactTouchRow(m.searchBtns, `${tag} search-row`);
 
-      // Issue 2 + P2-1: Single-row scrollable filters matching 1440 desktop with real 44px transparent hit area.
-      assert.ok(Math.abs(m.views.top - m.chips.top) <= 2, `${tag}: view & chip strips share one row`);
-      assert.ok(m.views.scrollW > m.views.clientW, `${tag}: 8 machines scroll horizontally`);
-      assert.ok(m.views.scrollH <= m.views.clientH + 1 && m.chips.scrollH <= m.chips.clientH + 1, `${tag}: no filter wrapping`);
-      await assertFilterMatchesDesktopAndHit44(page, desktopFilter, tag);
+      // Issue 2: desktop-sized filters that wrap, so none of the 8 machines is cut off or scrolled away.
+      assert.ok(m.chips.top >= m.views.bottom, `${tag}: chip strip sits below the view strip`);
+      for (const strip of [m.views, m.chips]) {
+        assert.ok(strip.scrollW <= strip.clientW + 1 && strip.scrollH <= strip.clientH + 1, `${tag}: every filter fits its strip`);
+      }
+      const filter = await readDesktopFilter(page);
+      assert.deepEqual([filter.view, filter.chip], [desktopFilter.view, desktopFilter.chip], `${tag}: filter buttons match 1440 desktop`);
 
       // Issue 3 + P1-1: Single-line project row; readable name + machine tag + count; [+] folded into [...].
       assert.ok(m.projs.length >= 4, `${tag}: project groups rendered`);

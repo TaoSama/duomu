@@ -75,6 +75,7 @@ BROWSER_TESTS = (
     "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
+    "scripts/test/sidebar-machine-filter-browser.test.mjs",
 )
 
 
