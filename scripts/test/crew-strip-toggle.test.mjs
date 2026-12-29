@@ -118,6 +118,7 @@ function createRenderHarness({ mobile = false, touch = false, stored = {}, worke
   };
   const superThread = {
     parentElement: scroller,
+    classList: { toggle() {}, add() {}, remove() {} },
     querySelectorAll: () => [],
     querySelector: () => null,
   };

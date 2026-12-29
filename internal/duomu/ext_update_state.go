@@ -131,6 +131,7 @@ func (h *extHost) setUpdateJob(job ExtUpdateJob) {
 	ensureMap(&h.updateJobs)
 	h.updateJobs[job.ID] = job
 	h.updateMu.Unlock()
+	h.wakeExtensionAlerts()
 }
 
 func (h *extHost) setUpdateJobPhase(id, phase, reason string) {
@@ -156,6 +157,7 @@ func (h *extHost) finishUpdateJob(id string) {
 	delete(h.updateJobs, id)
 	delete(h.deferredUpdates, id)
 	h.updateMu.Unlock()
+	h.wakeExtensionAlerts()
 }
 
 func (h *extHost) activeUpdateJobs() []ExtUpdateJob {

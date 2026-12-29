@@ -31,6 +31,14 @@ duomuApp.register(function* (shared) {
       : `${(0, shared.tx)("feedback.linked", "关联消息")} #${anchor.id}`;
     (0, shared.$)("#feedback-anchor-text").textContent = anchor.summary;
   }
+  function syncSubmitHint() {
+    const el = (0, shared.$)("[data-feedback-key]");
+    if (!el) return;
+    const key = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ Enter" : "Ctrl Enter";
+    el.textContent = " · " + (0, shared.tx)("feedback.submitHint", "{key} 提交", { key });
+  }
+  syncSubmitHint();
+  addEventListener("duomu:lang", syncSubmitHint);
   function syncToggle() {
     detail.hidden = !detailsOpen;
     toggle.setAttribute("aria-expanded", String(detailsOpen));
@@ -151,9 +159,23 @@ duomuApp.register(function* (shared) {
     const body = await (0, shared.shrinkImage)(file, file.name);
     const machine = shared.sup.router?.machine || "";
     if ((0, shared.hubSuffix)(machine) && !(0, shared.hubOf)(machine)) await shared.hubsLoaded;
-    const query = new URLSearchParams({ name: body === file ? file.name : body.name });
-    if (machine) query.set("machine", machine);
-    const result = await (0, shared.api)("/api/uploads?" + query, { method: "POST", upload: body });
+    const uploadName = body === file ? file.name : body.name;
+    let result;
+    if (globalThis.duomuXfer?.uploadFile) {
+      const hub = (0, shared.hubOf)(machine);
+      const node = hub ? (0, shared.untag)(machine, hub) : machine;
+      result = await globalThis.duomuXfer.uploadFile(body, {
+        baseURL: hub ? hub.url : "",
+        name: uploadName,
+        machine: node || "",
+        headers: hub ? { Authorization: "Bearer " + hub.token } : {},
+        credentials: hub ? "omit" : "same-origin",
+      });
+    } else {
+      const query = new URLSearchParams({ name: uploadName });
+      if (machine) query.set("machine", machine);
+      result = await (0, shared.api)("/api/uploads?" + query, { method: "POST", upload: body });
+    }
     if (!result.path) throw new Error((0, shared.tx)("pane.noAttachPath", "电脑没有返回附件路径"));
     return { path: result.path, machine };
   }
@@ -207,6 +229,7 @@ duomuApp.register(function* (shared) {
   });
   globalThis.DuomuI18n?.onChange?.(() => {
     syncToggle();
+    syncSubmitHint();
     renderAnchor();
     if (dialog.open) syncDiagnostics();
   });

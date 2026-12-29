@@ -518,3 +518,4 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   .tu-hm-step { width: 44px; height: 44px; }
   .tu-hm-select, .tu-hm-pick-row .pick { height: 44px; min-height: 44px; }
 }
+.st-page .skel-err b { display: block; }

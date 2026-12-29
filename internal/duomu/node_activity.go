@@ -33,6 +33,9 @@ type nodeActivityIncident struct {
 	mutedUntil                          time.Time
 	upgradingUntil                      time.Time
 	plannedRestart                      bool
+	plannedReason                       string
+	plannedAt                           time.Time
+	plannedEpoch                        uint64
 	offlineLogged                       bool
 	pendingUpgradeReqs                  int
 	deferredOfflineLog                  bool
@@ -95,6 +98,8 @@ func (sp *Super) finishNodeUpgradeRequest(machineID string, confirmed bool, now 
 	}
 	var flushOffline *offlineFlush
 	var flushReconnects []pendingNodeReconnect
+	var expiryDeadline time.Time
+	notifyConnChange := false
 	sp.nodes.mu.Lock()
 	if sp.nodes.shuttingDown {
 		sp.nodes.mu.Unlock()
@@ -121,10 +126,22 @@ func (sp *Super) finishNodeUpgradeRequest(machineID string, confirmed bool, now 
 			if until.After(st.upgradingUntil) {
 				st.upgradingUntil = until
 			}
+			st.plannedReason = "upgrade"
+			if st.plannedAt.IsZero() {
+				st.plannedAt = now
+			}
+			st.plannedEpoch = st.epoch
+			expiryDeadline = st.upgradingUntil
+			notifyConnChange = true
 		}
 		if st.offline && st.deferredOfflineLog {
 			st.plannedRestart = true
 			st.deferredOfflineLog = false
+			st.plannedReason = "upgrade"
+			if !st.offlineAt.IsZero() {
+				expiryDeadline = st.offlineAt.Add(nodeUpgradeGrace)
+			}
+			notifyConnChange = true
 		}
 	} else if st.pendingUpgradeReqs == 0 {
 		if st.offline && st.deferredOfflineLog {
@@ -138,6 +155,10 @@ func (sp *Super) finishNodeUpgradeRequest(machineID string, confirmed bool, now 
 					hadWork:    st.hadWork,
 				}
 			}
+			if !st.offlineAt.IsZero() {
+				expiryDeadline = st.offlineAt.Add(nodeReconnectGrace)
+				notifyConnChange = true
+			}
 		}
 		if len(st.deferredReconnects) > 0 {
 			flushReconnects = append(flushReconnects, st.deferredReconnects...)
@@ -145,6 +166,13 @@ func (sp *Super) finishNodeUpgradeRequest(machineID string, confirmed bool, now 
 		}
 	}
 	sp.nodes.mu.Unlock()
+
+	if !expiryDeadline.IsZero() && sp.s != nil {
+		sp.s.scheduleConnStateExpiry(machineID, now, expiryDeadline)
+	}
+	if notifyConnChange && sp.s != nil && sp.s.herdr != nil {
+		sp.s.herdr.listsChanged()
+	}
 
 	if flushOffline != nil {
 		sp.recordNodeOfflineLog(flushOffline.at, machineID, flushOffline.label, flushOffline.incidentID, flushOffline.hadWork)
@@ -201,6 +229,9 @@ func (sp *Super) nodeConnected(machineID, label string, epoch uint64, now time.T
 	st.offlineAt = time.Time{}
 	st.alertVisible = false
 	st.plannedRestart = false
+	st.plannedReason = ""
+	st.plannedAt = time.Time{}
+	st.plannedEpoch = 0
 	st.offlineLogged = false
 	st.deferredOfflineLog = false
 	st.upgradingUntil = time.Time{}
@@ -213,9 +244,15 @@ func (sp *Super) nodeConnected(machineID, label string, epoch uint64, now time.T
 			hadWork:       hadWork,
 		})
 		sp.nodes.mu.Unlock()
+		if sp.s != nil {
+			sp.s.connExpiry.cancel(machineID)
+		}
 		return
 	}
 	sp.nodes.mu.Unlock()
+	if sp.s != nil {
+		sp.s.connExpiry.cancel(machineID)
+	}
 	if !wasOffline {
 		return
 	}
@@ -294,6 +331,16 @@ func (sp *Super) nodeDisconnectedSession(machineID string, epoch uint64, now tim
 	}
 	incidentID := st.incidentID
 	sp.nodes.mu.Unlock()
+	if sp.s != nil {
+		if planned {
+			sp.s.scheduleConnStateExpiry(machineID, now, now.Add(nodeUpgradeGrace))
+		} else if !deferred {
+			sp.s.scheduleConnStateExpiry(machineID, now, now.Add(nodeReconnectGrace))
+		}
+		if sp.s.herdr != nil {
+			sp.s.herdr.listsChanged()
+		}
+	}
 	if planned || deferred {
 		return
 	}
@@ -356,6 +403,9 @@ func (sp *Super) maybeSurfaceOfflineAlerts(now time.Time) {
 		}
 	}
 	sp.nodes.mu.Unlock()
+	if len(deferred) > 0 && sp.s != nil && sp.s.herdr != nil {
+		sp.s.herdr.listsChanged()
+	}
 	for _, item := range deferred {
 		sp.recordNodeOfflineLog(now, item.machineID, item.label, item.incidentID, item.hadWork)
 	}
@@ -413,6 +463,9 @@ func (sp *Super) forgetMachineAlerts(machineID string) {
 	sp.nodes.mu.Lock()
 	delete(sp.nodes.machines, machineID)
 	sp.nodes.mu.Unlock()
+	if sp.s != nil {
+		sp.s.connExpiry.cancel(machineID)
+	}
 	sp.resGuard.mu.Lock()
 	delete(sp.resGuard.machines, machineID)
 	sp.resGuard.mu.Unlock()
@@ -429,6 +482,9 @@ func (sp *Super) alertTagStillLive(tag string, now time.Time) bool {
 		return true
 	}
 	switch {
+	case strings.HasPrefix(tag, kbGenerationAlertKind+":"):
+		alert, ok := sp.kbGenerationAlert()
+		return ok && alert.ID == tag
 	case strings.HasPrefix(tag, "guard:"):
 		id := strings.TrimPrefix(tag, "guard:")
 		if id == "hub" {

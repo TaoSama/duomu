@@ -488,3 +488,10 @@ test("app-dock-badge wires pending + error alerts, ignores unread, clears on sig
   moduleExports.syncDockBadge();
   assert.deepEqual(calls.at(-1), ["clear"]);
 });
+
+test("web-only extension alerts never change the PWA badge", () => {
+  const { badge, topAlerts } = loadDockBadge();
+  const resourceAlerts = [{ kind: "extension", extension_id: "example", severity: "error", summary: "Example 启动失败，点击查看设置" }];
+  assert.equal(badge.countErrorAlerts(resourceAlerts), 0);
+  assert.equal(badge.countErrorAlerts(topAlerts.buildItems({ resourceAlerts })), 0);
+});

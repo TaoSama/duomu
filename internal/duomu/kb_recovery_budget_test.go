@@ -61,7 +61,7 @@ func TestKBRecoveryBudgetCountsAttemptsAcrossRestart(t *testing.T) {
 	if _, err := o.model.callProtocol(t.Context(), request); !errors.Is(err, errKBModelUnbound) {
 		t.Fatalf("restart bypassed budget: %v", err)
 	}
-	activate(kbRecoveryMaxCalls, 2)
+	activate(kbRecoveryDefaultCeiling, 2)
 	var wg sync.WaitGroup
 	for range 64 {
 		wg.Go(func() {

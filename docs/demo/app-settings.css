@@ -20,7 +20,7 @@
 .set-adv[open] > summary::before { transform: rotate(90deg); }
 .set-adv[open] > label { margin-top: 10px; }
 .auto-body:has(.set-actions) { padding-bottom: 0; }
-.auto-body:has(.set-actions) > .settings { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+.auto-body > .settings:has(.set-actions) { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
 .set-actions { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 8px; margin: 0 -4px; padding: 12px 4px max(12px, env(safe-area-inset-bottom)); background: var(--bg); border-top: var(--bw) solid var(--line); }
 .set-actions .grow { flex: 1; }
 .set-grid .span2 { grid-column: span 2; }

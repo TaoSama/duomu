@@ -367,7 +367,9 @@ func kbTopTags(q kbQuerier, limit int) ([]string, error) {
 	}
 	rows, err := q.Query(`SELECT m.tags_json FROM kb_entity_meta m
 		JOIN kb_objects o ON o.object_id=m.object_id
-		WHERE o.status IN ('active','fading') AND o.sensitive=0 AND m.tags_json<>'[]' AND m.tags_json<>''`)
+		WHERE m.tags_json<>'[]' AND m.tags_json<>''
+   AND ` + kbLiveLinkTarget + ` AND ` + kbVisibleEvidence + `
+   AND (o.kind<>'topic' OR ` + kbTopicMetadataVisibleSQL("m.object_id") + `)`)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +421,7 @@ func kbKnownProjects(q kbQuerier, store *kbStore) ([]KBKnownProject, error) {
 	rows, err := q.Query(`SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]'), COALESCE(m.one_line,'')
 		FROM kb_objects o
 		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='project' AND o.status IN ('active','fading') AND o.sensitive=0
+		WHERE o.kind='project' AND ` + kbLiveLinkTarget + ` AND ` + kbDerivedVisibleSQL("o.object_id") + `
 			AND COALESCE(m.project_status,'') NOT IN ('done','ignored','merged')
 		ORDER BY COALESCE(m.relevance,0) DESC, o.updated_at DESC, o.object_id
 		LIMIT 200`)
@@ -434,10 +436,16 @@ func kbKnownProjects(q kbQuerier, store *kbStore) ([]KBKnownProject, error) {
 			return nil, err
 		}
 		var aliases []string
-		_ = json.Unmarshal([]byte(aliasesJSON), &aliases)
+		if err := json.Unmarshal([]byte(aliasesJSON), &aliases); err != nil {
+			return nil, err
+		}
 		kp := KBKnownProject{Name: title, Aliases: aliases, OneLine: oneLine}
 		if store != nil {
-			if note, err := store.readNote(id); err == nil && strings.TrimSpace(note) != "" {
+			note, err := store.readNote(id)
+			if err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(note) != "" {
 				kp.Pinned = kbOneLine(note)
 			}
 		}
@@ -448,31 +456,60 @@ func kbKnownProjects(q kbQuerier, store *kbStore) ([]KBKnownProject, error) {
 
 // kbKnownTopics returns the top visible topics across the entire KB ordered by
 // contribution count (or point count once B2 is active), recency and id.
-func kbKnownTopics(q kbQuerier, limit int) ([]KBTopicRef, error) {
+func kbKnownTopics(db kbDBQuerier, limit int) ([]KBTopicRef, error) {
 	if limit <= 0 {
 		limit = kbTopicKnownLimit
 	}
-	rows, err := q.Query(`SELECT o.title, COALESCE(m.aliases_json,'[]'), COALESCE(m.note,'')
-		FROM kb_objects o
-		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
-		ORDER BY ((SELECT count(*) FROM kb_topic_points p WHERE p.topic_id=o.object_id) +
-			(SELECT count(*) FROM kb_generated g WHERE g.node_id=o.object_id)) DESC,
-			o.updated_at DESC, o.object_id
-		LIMIT ?`, limit)
+	rows, err := db.Query(`WITH ranked AS MATERIALIZED (
+		SELECT o.object_id,o.title,o.updated_at,o.output_hash,`+kbTopicSupport+` AS weight
+		FROM kb_objects o WHERE o.kind='topic' AND `+kbLiveLinkTarget+`)
+		SELECT r.object_id,r.title,r.output_hash,
+   CASE WHEN m.aliases_json<>'[]' AND `+kbTopicMetadataVisibleSQL("r.object_id")+` THEN m.aliases_json ELSE '[]' END,COALESCE(m.note,''),
+			EXISTS (SELECT 1 FROM json_each(m.locked_fields_json) WHERE value='note') AS locked
+		FROM ranked r LEFT JOIN kb_entity_meta m ON m.object_id=r.object_id
+		WHERE r.weight>0 OR (m.note<>'' AND locked)
+		ORDER BY r.weight DESC,r.updated_at DESC,r.object_id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []KBTopicRef
+	var ids []string
+	pending := map[int]kbObject{}
 	for rows.Next() {
-		var name, aliasesJSON, note string
-		if err := rows.Scan(&name, &aliasesJSON, &note); err != nil {
+		var aliases string
+		var locked bool
+		var topic KBTopicRef
+		obj := kbObject{Kind: kbKindTopic}
+		if err := rows.Scan(&obj.ID, &obj.Title, &obj.OutputHash, &aliases, &topic.Note, &locked); err != nil {
 			return nil, err
 		}
-		var aliases []string
-		_ = json.Unmarshal([]byte(aliasesJSON), &aliases)
-		out = append(out, KBTopicRef{Name: name, Aliases: aliases, Note: note})
+		if err := json.Unmarshal([]byte(aliases), &topic.Aliases); err != nil {
+			return nil, err
+		}
+		topic.Name = obj.Title
+		if topic.Note != "" && !locked {
+			ids = append(ids, obj.ID)
+			pending[len(out)] = obj
+		}
+		out = append(out, topic)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	views, err := kbLoadTopicViews(db, ids, time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	for i, obj := range pending {
+		view := views[obj.ID]
+		stale, err := kbTopicDerivedStaleWith(db, &obj, kbEntityMeta{Note: out[i].Note}, view.All, view.Visible)
+		if err != nil {
+			return nil, err
+		}
+		if stale {
+			out[i].Note = ""
+		}
+	}
+	return out, nil
 }

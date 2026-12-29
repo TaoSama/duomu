@@ -45,7 +45,7 @@
 #super-thread > .time-sep + .pt-seg { margin-top: 16px; }
 #super-thread > .pt-seg + * { margin-top: 8px; }
 .topics-on:not(.ptx-nowash) #super-thread > [data-pt-end] + :is(.event, .needs, .say.cont, .super-unread-separator) { margin-top: 22px; }
-.topics-on:not(.ptx-nowash) #super-thread:has(> :nth-last-child(1 of :not(.pt-hide))[data-pt-end]) + #super-working { margin-top: 4px; }
+.topics-on:not(.ptx-nowash) #super-working[data-after-topic] { margin-top: 4px; }
 .pt-badge { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: none;
   font: var(--fw-medium) var(--fs-small)/1.4 var(--sans); color: color-mix(in srgb, var(--tc) 80%, var(--fg)); text-align: left; cursor: pointer; }
 .pt-badge > span { min-width: 0; overflow-wrap: anywhere; }

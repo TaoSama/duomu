@@ -584,7 +584,7 @@ test("polling no-op guards, washRO rAF coalescing, incremental rail scrub bar, a
   assert.doesNotMatch(rail, /scrubBar\.innerHTML\s*=/, "thread rail must not rebuild #mts-bar with innerHTML");
 
   const devCSS = readWeb("app-devices.css");
-  assert.match(devCSS, /body\.show-main:has\(>\s*#app\s*>\s*\.main\s*>\s*#v-duomu:not\(\[hidden\]\)\)\s*>\s*#update-bar/, "mobile update-bar rule must use direct-child :has() chain");
+  assert.match(devCSS, /body\.show-main\.view-duomu\s*>\s*#update-bar/, "mobile update-bar rule must key off the routed view class, not a page-wide :has()");
 });
 
 // ─── 5. R1 P1-1: PR CI state/counts and diff additions/deletions invalidate sideSessionHTML cache ───

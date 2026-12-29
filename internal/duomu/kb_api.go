@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -257,6 +258,9 @@ func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	status, lastErr, rev, _ := s.kbResourceEngine().snapshot()
+	if _, warning := s.kbResourceEngine().generationWarning(); status == kbStatusOn && warning != "" {
+		lastErr = warning
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": status, "status_error": lastErr, "rev": rev,
@@ -325,21 +329,25 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	links, err := (&kbCorrect{db: db}).detailedLinks(view.ID)
+	links, linksErr := (&kbCorrect{db: db}).detailedLinks(view.ID)
+	if linksErr != nil {
+		// An unavailable relationship graph must not expose unverified links.
+		links = []kbLinkView{}
+	}
+	notes, err := s.kbResourceEngine().store.readNote(view.ID)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	notes := ""
-	if view.Status != kbObjectTrashed {
-		notes, err = s.kbResourceEngine().store.readNote(view.ID)
-		if err != nil {
-			fail(w, err)
-			return
-		}
+	// The browser's removed-links drawer needs handles for reallow.
+	if !s.kbCanManageLinks(r) {
+		links = kbActiveLinks(links)
 	}
 	targets := []kbPortraitTarget{{view.ID, view.Kind}}
 	for _, link := range links {
+		if link.State == kbLinkExcluded {
+			continue
+		}
 		targets = append(targets, kbPortraitTarget{link.TargetID, link.Kind})
 	}
 	portraits, portraitsErr := s.loadKBPortraits(r.Context(), targets)
@@ -357,6 +365,7 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 			logKBPresentationError(part, err)
 		}
 	}
+	markPartial("links", linksErr)
 	markPartial("portraits", portraitsErr)
 	if item != nil {
 		resp["item"] = item
@@ -383,4 +392,16 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) kbCanManageLinks(r *http.Request) bool {
+	if s.kbOwnerEngine != nil {
+		return kbResourceCallerFromRequest(r).human
+	}
+	master, device := s.identity(r)
+	return master || device != nil && device.Kind == "browser"
+}
+
+func kbActiveLinks(links []kbLinkView) []kbLinkView {
+	return slices.DeleteFunc(links, func(l kbLinkView) bool { return l.State == kbLinkExcluded })
 }

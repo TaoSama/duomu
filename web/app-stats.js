@@ -13,6 +13,11 @@ duomuApp.register(function* (shared) {
   const STATS_CACHE_MS = 15_000;
   let statsFromDrawer = false;
   let statsReqSeq = 0;
+  const tx = (key, zh, vars) => (
+    globalThis.DuomuI18n
+      ? globalThis.DuomuI18n.t(key, vars, zh)
+      : (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : zh)
+  );
 
   const statsData = {
     today: null,
@@ -23,7 +28,9 @@ duomuApp.register(function* (shared) {
     attentionAt: { 7: 0, 30: 0 },
     loadingToday: false,
     tokenError: "",
+    tokenErrorKey: "",
     attentionError: "",
+    attentionErrorKey: "",
   };
 
   const statsUI = {
@@ -72,9 +79,21 @@ duomuApp.register(function* (shared) {
     });
   }
 
+  const localizeErr = (msg) => (
+    msg && globalThis.DuomuI18n?.localizeServerText
+      ? globalThis.DuomuI18n.localizeServerText(msg)
+      : (msg || "")
+  );
+
   function renderStatsPage() {
     if (!window.duomuStats) return "";
-    return window.duomuStats.renderPage(statsData, statsUI, statsOpts());
+    const tokenError = localizeErr(statsData.tokenError) || (statsData.tokenErrorKey
+      ? tx(statsData.tokenErrorKey, statsData.tokenErrorKey === "stats.tok.failSummary" ? "无法读取用量明细" : "无法读取今日用量")
+      : "");
+    const attentionError = localizeErr(statsData.attentionError) || (statsData.attentionErrorKey
+      ? tx(statsData.attentionErrorKey, "无法读取注意力汇总")
+      : "");
+    return window.duomuStats.renderPage({ ...statsData, tokenError, attentionError }, statsUI, statsOpts());
   }
 
   function syncStatsReturnButton() {
@@ -125,9 +144,11 @@ duomuApp.register(function* (shared) {
       statsData.today = r;
       statsData.todayAt = Date.now();
       statsData.tokenError = "";
+      statsData.tokenErrorKey = "";
     } catch (err) {
       if (err.message === "unauthorized") throw err;
-      statsData.tokenError = err.message || "无法读取今日用量";
+      statsData.tokenError = err.message || "";
+      statsData.tokenErrorKey = err.message ? "" : "stats.tok.failToday";
     } finally {
       statsData.loadingToday = false;
     }
@@ -141,9 +162,11 @@ duomuApp.register(function* (shared) {
       statsData.summary = r;
       statsData.summaryAt = Date.now();
       statsData.tokenError = "";
+      statsData.tokenErrorKey = "";
     } catch (err) {
       if (err.message === "unauthorized") throw err;
-      statsData.tokenError = err.message || "无法读取用量明细";
+      statsData.tokenError = err.message || "";
+      statsData.tokenErrorKey = err.message ? "" : "stats.tok.failSummary";
     }
   }
 
@@ -156,9 +179,11 @@ duomuApp.register(function* (shared) {
       statsData.attention[d] = r;
       statsData.attentionAt[d] = Date.now();
       statsData.attentionError = "";
+      statsData.attentionErrorKey = "";
     } catch (err) {
       if (err.message === "unauthorized") throw err;
-      statsData.attentionError = err.message || "无法读取注意力汇总";
+      statsData.attentionError = err.message || "";
+      statsData.attentionErrorKey = err.message ? "" : "stats.att.failLoad";
     }
   }
 
@@ -217,9 +242,10 @@ duomuApp.register(function* (shared) {
     const selH = body.querySelector("#hm-sel-h");
     if (selD) selD.value = String(dIdx);
     if (selH) {
+      const noRec = tx("stats.noRecord", "无记录");
       selH.innerHTML = Array.from({ length: maxH + 1 }, (_, hr) => {
         const v = days[dIdx]?.hours?.[hr];
-        return `<option value="${hr}">${String(hr).padStart(2, "0")}:00 · ${days[dIdx].recorded === false ? "无记录" : window.duomuStats.fmtTok(v || 0)}</option>`;
+        return `<option value="${hr}">${String(hr).padStart(2, "0")}:00 · ${days[dIdx].recorded === false ? noRec : window.duomuStats.fmtTok(v || 0)}</option>`;
       }).join("");
       selH.value = String(h);
     }
@@ -243,13 +269,14 @@ duomuApp.register(function* (shared) {
       });
     }
     const readout = body.querySelector("#tu-hm-readout");
-    if (readout) readout.textContent = isCoarse() ? "用下方日期与时段查看具体用量" : "点击或用方向键查看具体时段";
+    if (readout) readout.textContent = isCoarse() ? tx("stats.hm.pickBelow", "用下方日期与时段查看具体用量") : tx("stats.hm.pickHere", "点击或用方向键查看具体时段");
   }
 
   function bindStatsContainer(body) {
     const page = body?.querySelector?.(".st-page");
     if (!page || page._statsBound) return;
     page._statsBound = true;
+    body.querySelectorAll("[data-stats-retry]").forEach((b) => { b.onclick = () => void loadStats(true); });
 
     const fBtn = body.querySelector("#tu-formula-btn");
     if (fBtn) fBtn.onclick = () => { statsUI.formulaOpen = !statsUI.formulaOpen; redrawStats("formula"); };
@@ -388,8 +415,8 @@ duomuApp.register(function* (shared) {
         tapBtn.onclick = () => {
           statsUI.chartTipOpen = !statsUI.chartTipOpen;
           tip.textContent = pm.canCompare
-            ? `${nowHM}（当前）累计 · 今日 ${window.duomuStats.fmtTok(pace.today || 0)} / 平时同刻 ${window.duomuStats.fmtTok(pace.usual_by_now || 0)}`
-            : `${nowHM}（当前）累计 · 今日 ${window.duomuStats.fmtTok(pace.today || 0)}`;
+            ? tx("stats.chart.tipNowUsual", "{t}（当前）累计 · 今日 {n} / 平时同刻 {u}", { t: nowHM, n: window.duomuStats.fmtTok(pace.today || 0), u: window.duomuStats.fmtTok(pace.usual_by_now || 0) })
+            : tx("stats.chart.tipNow", "{t}（当前）累计 · 今日 {n}", { t: nowHM, n: window.duomuStats.fmtTok(pace.today || 0) });
           tip.classList.toggle("show", statsUI.chartTipOpen);
           tapBtn.setAttribute("aria-expanded", String(statsUI.chartTipOpen));
         };
@@ -398,14 +425,20 @@ duomuApp.register(function* (shared) {
           r.onmouseenter = () => {
             const kind = r.dataset.kind, lbl = r.dataset.lbl;
             const tc = r.dataset.tc, uc = Number(r.dataset.uc), pc = r.dataset.pc;
-            if (kind === "now" || kind === "past") {
+            if (kind === "now") {
               tip.textContent = pm.canCompare
-                ? `${lbl} 累计 · 今日 ${window.duomuStats.fmtTok(Number(tc))} / 平时${kind === "now" ? "同刻" : ""} ${window.duomuStats.fmtTok(uc)}`
-                : `${lbl} 累计 · 今日 ${window.duomuStats.fmtTok(Number(tc))}`;
+                ? tx("stats.chart.tipNowUsual", "{t}（当前）累计 · 今日 {n} / 平时同刻 {u}", { t: lbl, n: window.duomuStats.fmtTok(Number(tc)), u: window.duomuStats.fmtTok(uc) })
+                : tx("stats.chart.tipNow", "{t}（当前）累计 · 今日 {n}", { t: lbl, n: window.duomuStats.fmtTok(Number(tc)) });
+            } else if (kind === "past") {
+              tip.textContent = pm.canCompare
+                ? tx("stats.chart.tipUsual", "{t} 累计 · 今日 {n} / 平时 {u}", { t: lbl, n: window.duomuStats.fmtTok(Number(tc)), u: window.duomuStats.fmtTok(uc) })
+                : tx("stats.chart.tip", "{t} 累计 · 今日 {n}", { t: lbl, n: window.duomuStats.fmtTok(Number(tc)) });
             } else if (pc !== "") {
-              tip.textContent = `${lbl} 预计累计 · 预计 ${window.duomuStats.fmtTok(Number(pc))} / 平时 ${window.duomuStats.fmtTok(uc)}`;
+              tip.textContent = tx("stats.chart.tipProjected", "{t} 预计累计 · 预计 {n} / 平时 {u}", { t: lbl, n: window.duomuStats.fmtTok(Number(pc)), u: window.duomuStats.fmtTok(uc) });
             } else {
-              tip.textContent = pm.canCompare ? `${lbl} 平时累计 ${window.duomuStats.fmtTok(uc)}` : `${lbl}（未到）`;
+              tip.textContent = pm.canCompare
+                ? tx("stats.chart.tipOnlyUsual", "{t} 平时累计 {u}", { t: lbl, u: window.duomuStats.fmtTok(uc) })
+                : tx("stats.chart.future", "{t}（未到）", { t: lbl });
             }
             tip.classList.add("show");
           };
@@ -430,4 +463,13 @@ duomuApp.register(function* (shared) {
   shared.narrowMQ.addEventListener("change", () => {
     if (shared.view === "devices" && shared.devTab === "stats") redrawStats();
   });
+
+  function refreshForLang() {
+    if (shared.view === "devices" && shared.devTab === "stats") redrawStats();
+    else if (shared.view === "devices" && shared.devTab === "machines") redrawComputersShortcut();
+  }
+  globalThis.DuomuI18n?.onChange?.(refreshForLang);
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("duomu:lang", refreshForLang);
+  }
 });
