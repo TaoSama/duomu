@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -307,6 +308,7 @@ func TestHASnapshotGzipNegotiationCompatAndIntegrity(t *testing.T) {
 		t.Fatal(err)
 	}
 	reqGz.Header.Set(haPeerTokenHeader, peerTok)
+	reqGz.Header.Set(haRouterCapabilityHeader, haRouterCapability)
 	reqGz.Header.Set("Accept-Encoding", "gzip")
 	respGz, err := http.DefaultClient.Do(reqGz)
 	if err != nil {
@@ -346,6 +348,7 @@ func TestHASnapshotGzipNegotiationCompatAndIntegrity(t *testing.T) {
 		t.Fatal(err)
 	}
 	reqRaw.Header.Set(haPeerTokenHeader, peerTok)
+	reqRaw.Header.Set(haRouterCapabilityHeader, haRouterCapability)
 	reqRaw.Header.Set("Accept-Encoding", "identity")
 	respRaw, err := http.DefaultClient.Do(reqRaw)
 	if err != nil {
@@ -394,6 +397,7 @@ func TestHASnapshotGzipNegotiationCompatAndIntegrity(t *testing.T) {
 	// 4. Corrupt gzip stream & checksum mismatch on pull are rejected with no temp leak.
 	corruptPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set(haRouterCapabilityHeader, haRouterCapability)
 		w.Header().Set("X-Duomu-HA-Epoch", "1")
 		w.Header().Set("X-Duomu-HA-Seq", "99")
 		w.Header().Set("X-Duomu-HA-SHA256", wantSHA)
@@ -408,6 +412,43 @@ func TestHASnapshotGzipNegotiationCompatAndIntegrity(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(corruptDir); len(entries) != 0 {
 		t.Fatalf("corrupt pull leaked temp files: %v", entries)
+	}
+
+	// Corrupted gzip push to new standby MUST be rejected.
+	badPushReq, err := http.NewRequestWithContext(ctx, http.MethodPut, standby.ts.URL+"/api/ha/sync/push", bytes.NewReader(wireGz[:len(wireGz)/2]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPushReq.Header.Set(haPeerTokenHeader, peerTok)
+	badPushReq.Header.Set("Content-Encoding", "gzip")
+	badPushReq.Header.Set("X-Duomu-HA-Epoch", respGz.Header.Get("X-Duomu-HA-Epoch"))
+	badPushReq.Header.Set("X-Duomu-HA-Seq", respGz.Header.Get("X-Duomu-HA-Seq"))
+	badPushReq.Header.Set("X-Duomu-HA-SHA256", wantSHA)
+	badPushResp, err := http.DefaultClient.Do(badPushReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPushResp.Body.Close()
+	if badPushResp.StatusCode == http.StatusOK {
+		t.Fatal("expected corrupt gzip push to be rejected")
+	}
+
+	// Uncompressed direct push to new standby also succeeds.
+	uncompReq, err := http.NewRequestWithContext(ctx, http.MethodPut, standby.ts.URL+"/api/ha/sync/push", bytes.NewReader(wireRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncompReq.Header.Set(haPeerTokenHeader, peerTok)
+	uncompReq.Header.Set("X-Duomu-HA-Epoch", respRaw.Header.Get("X-Duomu-HA-Epoch"))
+	uncompReq.Header.Set("X-Duomu-HA-Seq", respRaw.Header.Get("X-Duomu-HA-Seq"))
+	uncompReq.Header.Set("X-Duomu-HA-SHA256", hex.EncodeToString(rawSum[:]))
+	uncompResp, err := http.DefaultClient.Do(uncompReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncompResp.Body.Close()
+	if uncompResp.StatusCode != http.StatusOK {
+		t.Fatalf("uncompressed push returned HTTP %d, want 200", uncompResp.StatusCode)
 	}
 
 	// 5. Push uses streaming gzip, accepts uncompressed push directly, and falls back
@@ -434,43 +475,6 @@ func TestHASnapshotGzipNegotiationCompatAndIntegrity(t *testing.T) {
 		t.Fatalf("expected gzip push encoding, got %v", pushEncodings)
 	}
 	pushMu.Unlock()
-
-	// Uncompressed direct push to new standby also succeeds.
-	uncompReq, err := http.NewRequestWithContext(ctx, http.MethodPost, standby.ts.URL+"/api/ha/sync/push", bytes.NewReader(wireRaw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	uncompReq.Header.Set(haPeerTokenHeader, peerTok)
-	uncompReq.Header.Set("X-Duomu-HA-Epoch", "1")
-	uncompReq.Header.Set("X-Duomu-HA-Seq", "999")
-	uncompReq.Header.Set("X-Duomu-HA-SHA256", hex.EncodeToString(rawSum[:]))
-	uncompResp, err := http.DefaultClient.Do(uncompReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	uncompResp.Body.Close()
-	if uncompResp.StatusCode != http.StatusOK {
-		t.Fatalf("uncompressed push returned HTTP %d, want 200", uncompResp.StatusCode)
-	}
-
-	// Corrupted gzip push to new standby MUST be rejected.
-	badPushReq, err := http.NewRequestWithContext(ctx, http.MethodPost, standby.ts.URL+"/api/ha/sync/push", bytes.NewReader(wireGz[:len(wireGz)/2]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	badPushReq.Header.Set(haPeerTokenHeader, peerTok)
-	badPushReq.Header.Set("Content-Encoding", "gzip")
-	badPushReq.Header.Set("X-Duomu-HA-Epoch", "1")
-	badPushReq.Header.Set("X-Duomu-HA-Seq", "1000")
-	badPushReq.Header.Set("X-Duomu-HA-SHA256", wantSHA)
-	badPushResp, err := http.DefaultClient.Do(badPushReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	badPushResp.Body.Close()
-	if badPushResp.StatusCode == http.StatusOK {
-		t.Fatal("expected corrupt gzip push to be rejected")
-	}
 
 	// Legacy peer without gzip support rejects compressed push with 409 checksum mismatch
 	// (without Accept-Encoding: gzip response header) -> client retries uncompressed once
@@ -1221,9 +1225,25 @@ func TestHA304DetectsTruncatedSwappedSymlinkedAndRestartedSnapshot(t *testing.T)
 		t.Fatalf("same-size swapped DB reused 304: ifNoneMatch=%v status=%d", sawIfNoneMatch[idx], reqStatuses[idx])
 	}
 	mu.Unlock()
-	gotSum := sha256.Sum256(func() []byte { b, _ := os.ReadFile(snapPath); return b }())
-	if !strings.EqualFold(hex.EncodeToString(gotSum[:]), snapSHA) {
-		t.Fatalf("swapped snapshot was not repaired to original digest")
+	// Each full pull seals a new generation inside the DB. Check the source's
+	// newly issued digest and the actual restored value, not the previous seal.
+	repaired, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary.ha.mu.RLock()
+	issued := primary.ha.lastSnapSHA
+	primary.ha.mu.RUnlock()
+	if issued == snapSHA || uploadDigest(repaired) != issued || standby.ha.standbySnapSHA != issued {
+		t.Fatalf("repair did not install the new primary generation")
+	}
+	db, err := sql.Open("sqlite", snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truth := testKVGet(db, "truth")
+	if err := db.Close(); err != nil || truth != "real_v1" {
+		t.Fatalf("repaired snapshot truth=%q err=%v", truth, err)
 	}
 
 	// 3. Symlink swap: PromoteLocal rejects, and standbyTickOnce refuses 304 & does not trust symlink.

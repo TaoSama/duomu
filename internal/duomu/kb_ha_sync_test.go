@@ -31,7 +31,7 @@ func TestKBHADemotedPrimaryRejectsStaleFirstSync(t *testing.T) {
 		if err := kbPutKV(source.db, kbPlacementKey, rec); err != nil {
 			t.Fatal(err)
 		}
-		return m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, source.s), lease.Epoch, 1, "verified", 1)
+		return m.commitStagedSyncSnapshot(t.Context(), dir, kbHAVersionedSnapshot(t, source.s, dir, lease.Epoch, 1), lease.Epoch, 1, "verified", 1)
 	}
 	for _, bad := range []kbPlacementRecord{{Epoch: 1, Stage: kbPlacementReady}, {Machine: "other", Epoch: 2, Stage: kbPlacementReady}} {
 		if err := commit(bad); err == nil || !strings.Contains(err.Error(), "归属冲突") {
@@ -60,7 +60,7 @@ func TestKBHASnapshotOwnerSurvivesInvalidationAndRestart(t *testing.T) {
 	if err := kbPutKV(source.db, kbPlacementKey, remote); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, source.s), 1, 1, "first", 1); err != nil {
+	if err := m.commitStagedSyncSnapshot(t.Context(), dir, kbHAVersionedSnapshot(t, source.s, dir, 1, 1), 1, 1, "first", 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := kbPutKV(source.db, kbPlacementKey, kbPlacementRecord{Epoch: 1, Stage: kbPlacementReady}); err != nil {
@@ -78,13 +78,13 @@ func TestKBHASnapshotOwnerSurvivesInvalidationAndRestart(t *testing.T) {
 	}
 	m = newHAManager(sp.s, sp.db, sp.dir, HAOptions{Standby: true})
 	sp.s.ha = m
-	if err := m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, source.s), 1, 2, "stale", 1); err == nil {
+	if err := m.commitStagedSyncSnapshot(t.Context(), dir, kbHAVersionedSnapshot(t, source.s, dir, 1, 2), 1, 2, "stale", 1); err == nil {
 		t.Fatal("lost owner with digest")
 	}
 	if err := kbPutKV(source.db, kbPlacementKey, remote); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, source.s), 1, 2, "fresh", 1); err != nil {
+	if err := m.commitStagedSyncSnapshot(t.Context(), dir, kbHAVersionedSnapshot(t, source.s, dir, 1, 2), 1, 2, "fresh", 1); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -115,7 +115,12 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 		b.WriteByte('\n')
 	}
 	dir := filepath.Join(sp.routerDir(), "dream")
-	os.MkdirAll(dir, 0o700)
+	if err := sp.checkRouterWritable(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
 	return os.WriteFile(filepath.Join(dir, "input.md"), []byte(b.String()), 0o600)
 }
 

@@ -136,6 +136,8 @@ func runNode(args []string) {
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, dataDir: dir, node: true, nodeConfigDir: dir}
 	srv.setNodeHubs(cfg.hubCandidates())
 	srv.setNodeRestartTarget(cfg.Hub, cfg.Token)
+	startRouterDeletionWatch(nodeRouterDir())
+	defer stopRouterDeletionWatch(nodeRouterDir())
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}

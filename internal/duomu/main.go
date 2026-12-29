@@ -129,10 +129,11 @@ func serve() {
 	}
 	defer func() { srv.currentSuper().releaseHubLiveLock() }()
 	srv.setSuper(sup)
+	startRouterDeletionWatch(sup.routerDir())
+	defer stopRouterDeletionWatch(sup.routerDir())
 	srv.startSessionSearchIndexer()
 	srv.ext = newExtHost(srv, sup, dir)
 	sup.wb.ext = srv.ext
-	sup.wb.refreshIndex()
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
 	srv.dataDir = dir
@@ -185,6 +186,9 @@ func serve() {
 			}()
 		}
 		if sp := srv.currentSuper(); sp != nil {
+			if sp.checkRouterWritable() == nil {
+				sp.wb.refreshIndex()
+			}
 			launch(func() { sp.Run(rctx) })
 		}
 		if srv.kbPlacement != nil {

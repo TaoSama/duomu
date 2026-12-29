@@ -52,6 +52,9 @@ func (sp *Super) refreshTaskIndexDueLocked(now time.Time) {
 }
 
 func (sp *Super) refreshTaskIndexLocked(now time.Time) {
+	if sp.checkRouterWritable() != nil {
+		return
+	}
 	sp.taskIndexAt = now
 	// Preserve tasks registered with this slug before the generated index.
 	for path, task := range sp.st.TaskFollowups {

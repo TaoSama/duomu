@@ -113,7 +113,7 @@ func TestTaskIndexPreservesExistingNote(t *testing.T) {
 	if len(push.Put) != 0 || len(push.Del) != 0 || string(pull.Put[mixed].Data) != legacy {
 		t.Fatal("sync could replace the legacy task on a case-insensitive computer")
 	}
-	push, pull, _ = planRouterSync(map[string]routerFile{path: generated}, map[string]routerFile{mixed: manual}, map[string]string{mixed: before})
+	push, pull, _, _, _ = planRouterSyncDetailed(map[string]routerFile{path: generated}, map[string]routerFile{mixed: manual}, map[string]string{mixed: before}, map[string]string{mixed: before}, nil, false)
 	if len(push.Put) != 0 || len(pull.Put) != 0 || !slices.Equal(push.Del, []string{mixed}) {
 		t.Fatal("the unchanged remote case variant should follow a hub archive")
 	}

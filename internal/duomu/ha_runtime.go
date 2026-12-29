@@ -150,6 +150,10 @@ func (s *Server) reloadFromHASnapshot(snapPath string) error {
 }
 
 func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
+	return s.reloadWithRouterSnapshot(snapPath, wantSHA, haRouterSnapshot{})
+}
+
+func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRouterSnapshot) error {
 	if s == nil || s.ha == nil {
 		return errors.New("server HA unavailable")
 	}
@@ -197,6 +201,16 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 		}
 	}
 
+	// Both directions are fenced until the tree and DB have been installed.
+	// Keep the old DB usable if the directory cannot be published.
+	if router.data != nil {
+		unlock := s.ha.lockRouterSnapshot()
+		defer unlock()
+		if err := installHARouterTree(ctx, realDir, router.data, router.origin); err != nil {
+			s.ha.rejectRouterSnapshot(err)
+			return fmt.Errorf("install router: %w", err)
+		}
+	}
 	// Close existing SQLite connections cleanly before swapping herd.db.
 	var closedDBs = map[any]bool{}
 	if s.sup != nil && s.sup.db != nil {
@@ -228,7 +242,13 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 				return fmt.Errorf("%w: on-disk snapshot digest %s != %s", errHASnapMismatch, gotHex, wantSHA)
 			}
 		}
-		return verifySQLiteQuickCheck(ctx, tmpPath)
+		if err := verifySQLiteQuickCheck(ctx, tmpPath); err != nil {
+			return err
+		}
+		if router.data != nil {
+			return router.unpackDB(ctx, tmpPath)
+		}
+		return nil
 	}, os.Rename); err != nil {
 		return fmt.Errorf("install restored herd.db: %w", err)
 	}

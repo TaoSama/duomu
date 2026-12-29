@@ -49,10 +49,18 @@ func attachFakeRemoteMachine(t *testing.T, sp *Super, id, home, realHome string,
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/router/files":
-					b, _ := json.Marshal(routerFiles{Dir: routerDir, Files: map[string]routerFile{}})
+					b, _ := json.Marshal(routerFiles{Protocol: routerPeerProtocol, Dir: routerDir, Files: map[string]routerFile{}})
 					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Header: make(http.Header)}, nil
 				case r.Method == http.MethodPost && r.URL.Path == "/api/router/files":
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Header: make(http.Header)}, nil
+					var req routerCommit
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						return nil, err
+					}
+					b, err := json.Marshal(routerReceipt{ID: req.ID})
+					if err != nil {
+						return nil, err
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b)), Header: make(http.Header)}, nil
 				default:
 					return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header)}, nil
 				}

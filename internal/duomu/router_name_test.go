@@ -588,7 +588,10 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		bypassRelaunching: map[string]bool{}, bypassRelaunchAt: map[string]time.Time{},
 		bypassRelaunchAttempts: map[string]int{}}
 	srv.sup = sp
-	t.Cleanup(func() { sp.routerFilesWG.Wait() })
+	t.Cleanup(func() {
+		sp.routerFilesWG.Wait()
+		stopRouterDeletionWatch(sp.routerDir())
+	})
 	return sp
 }
 

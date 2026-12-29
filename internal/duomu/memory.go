@@ -39,10 +39,17 @@ Store only what can't be looked up again: pointers (paths, thread ids, URLs), no
 func (sp *Super) memDir() string { return filepath.Join(sp.routerDir(), "memory") }
 
 // ensureMemory creates the skeleton (keeping whatever is there) and refreshes messages.md.
-func (sp *Super) ensureMemory() {
+func (sp *Super) ensureMemory() error {
+	if err := sp.checkRouterWritable(); err != nil {
+		return err
+	}
 	dir := sp.memDir()
-	os.MkdirAll(filepath.Join(dir, "notes"), 0o700)
-	os.MkdirAll(filepath.Join(dir, "tasks", "done"), 0o700)
+	if err := os.MkdirAll(filepath.Join(dir, "notes"), 0o700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "tasks", "done"), 0o700); err != nil {
+		return err
+	}
 	seed := map[string]string{
 		"instructions.md":  "# Instructions from the human\n",
 		"notes/index.md":   "# Notes\n\nOne line per file in this folder.\n",
@@ -52,11 +59,16 @@ func (sp *Super) ensureMemory() {
 	for name, body := range seed {
 		p := filepath.Join(dir, name)
 		if _, err := os.Stat(p); os.IsNotExist(err) {
-			os.WriteFile(p, []byte(body), 0o600)
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
 		}
 	}
 	sp.writeMessages()
 	sp.refreshTaskIndex()
+	return nil
 }
 
 // openTasks lists memory/tasks/*.md (not done/).

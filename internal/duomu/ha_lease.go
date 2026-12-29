@@ -55,8 +55,10 @@ type HALocalState struct {
 	ColdHistory          map[string]ColdRecord `json:"cold_history,omitempty"`
 	ArbiterPolicyPending bool                  `json:"arbiter_policy_pending,omitempty"`
 	PolicyVersion        uint64                `json:"policy_version,omitempty"`
-	AutoEligible         bool                  `json:"auto_eligible,omitempty"`
-	UpdatedAt            time.Time             `json:"updated_at,omitempty"`
+	// Never let an older binary inherit permission to activate a DB-only
+	// generation. The old auto_eligible key is deliberately not written/read.
+	AutoEligible bool      `json:"router_auto_eligible_v1,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at,omitempty"`
 }
 
 func (m *haManager) localStatePath() string {
@@ -134,6 +136,12 @@ func (m *haManager) loadLocalState() bool {
 	}
 	m.arbiterPolicyPending = st.ArbiterPolicyPending
 	m.autoEligible = st.AutoEligible
+	// The arbiter rejects a changed policy at the same version. Invalidate an
+	// old grant on first boot before a DB-only standby can be re-authorized.
+	if active := m.activeWarmLocked(); !m.opts.Standby && active != nil && !active.Router.Supported && m.cfg.GraceMin > 0 {
+		m.bumpPolicyLocked()
+		active.PolicySyncPending = true
+	}
 	if m.role == "fenced" {
 		if m.cfg.Pending != nil && m.cfg.Pending.Stage != "" {
 			m.failover.State = "uncertain"
@@ -364,7 +372,7 @@ func (m *haManager) currentAutoPolicy() *HAAutoPolicy {
 		PolicyVersion: m.policyVersion,
 		GraceMin:      m.cfg.GraceMin,
 	}
-	if active != nil && m.cfg.GraceMin > 0 {
+	if active != nil && active.Router.Supported && m.cfg.GraceMin > 0 {
 		p.Enabled = true
 		p.AllowedName = active.Name
 		p.AllowedURL = active.URL

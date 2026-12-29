@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"time"
+	"path/filepath"
 )
 
 const ledgerCLIUsage = "usage: duomu ledger add --kind todo|decision --re ENTRY [--task TASK] [text|-] | list [--kind KIND] [--re ENTRY] [--open] [--limit N] | done ID"
@@ -51,11 +51,7 @@ func cliLedgerAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	entry, err := addLedgerEntry(dir, *kind, aliases.canonical(source), *task, text, time.Now())
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(os.Stdout).Encode(entry)
+	return cliLedgerWrite(ledgerWrite{Dir: dir, Kind: *kind, Re: aliases.canonical(source), Task: *task, Text: text})
 }
 
 func cliLedgerList(args []string) error {
@@ -138,7 +134,20 @@ func cliLedgerDone(args []string) error {
 	if err != nil {
 		return err
 	}
-	entry, err := resolveLedgerEntry(dir, fs.Arg(0), time.Now())
+	return cliLedgerWrite(ledgerWrite{Dir: dir, ID: fs.Arg(0)})
+}
+
+// A Hub owns its Router tree, including while fenced or installing a snapshot.
+// A node has no Hub database and must still be able to edit while disconnected.
+func cliLedgerWrite(op ledgerWrite) error {
+	for _, name := range []string{"herd.db", haLocalStateFileName} {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(op.Dir), name)); err == nil {
+			return cliPostResult(ledgerWritePath, op)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	entry, err := op.apply(op.Dir)
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	// User/UI HA control plane (read allowed for authenticated users; mutations
 	// restricted to master or paired browser — rejects machine node tokens).
 	read("GET /api/ha/status", s.getHAStatus)
+	admin("POST /api/ha/router/verify", s.verifyHARouter)
 	admin("POST /api/ha/warm/probe", s.probeHAWarm)
 	admin("POST /api/ha/warm", s.addHAWarm)
 	admin("PUT /api/ha/warm/active", s.setHAWarmActive)
@@ -41,9 +42,13 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("GET "+haUploadsPath, s.haPeerUploads)
 	peer("GET /api/ha/health", s.haPeerHealth)
 	peer("GET /api/ha/sync/snapshot", s.haPeerSyncSnapshot)
-	peer("POST /api/ha/sync/push", s.haPeerSyncPush)
-	peer("POST /api/ha/promote", s.haPeerPromote)
-	peer("POST /api/ha/demote", s.haPeerDemote)
+	// A downgrade between the health probe and the command must fail closed.
+	// DB-only peers implement only POST and would silently ignore a new header.
+	peer("PUT /api/ha/sync/push", s.haPeerSyncPush)
+	peer("PUT /api/ha/promote", s.haPeerPromote)
+	peer("PUT /api/ha/demote", s.haPeerDemote)
+	peer("PUT /api/ha/policy", s.haPeerPolicy)
+	// Rollouts must still be able to revoke a legacy authorization.
 	peer("POST /api/ha/policy", s.haPeerPolicy)
 }
 
@@ -389,6 +394,7 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	holder := ha.cfg.Lease.Holder
 	lastSync := ha.standbySyncAt
 	uploads := ha.uploadStatus
+	router := ha.routerStatusLocked()
 	syncBytes := ha.standbySyncBytes
 	snapshotOwner := ha.kbSnapshotOwnerLocked()
 	snapSHA := ha.standbySnapSHA
@@ -399,7 +405,8 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	policyVer := ha.policyVersion
 	ha.mu.RUnlock()
 
-	synced := !lastSync.IsZero() && snapSHA != "" && (epoch == 0 || snapEpoch >= epoch)
+	synced := !lastSync.IsZero() && snapSHA != "" && (epoch == 0 || snapEpoch >= epoch) &&
+		(role != "standby" || router.Verified)
 	lagSec := -1
 	if synced {
 		lagSec = max(0, int(ha.now().Sub(lastSync).Seconds()))
@@ -429,6 +436,7 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 		"kb_owner":        snapshotOwner,
 		"snap_seq":        snapSeq,
 		"uploads":         uploads,
+		"router":          router,
 		"db_bytes":        syncBytes,
 		"connected_nodes": connectedNodes,
 		"total_nodes":     totalNodes,
@@ -440,6 +448,11 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(haRouterCapabilityHeader) != haRouterCapability {
+		writeHAError(w, errHARouterUpgrade)
+		return
+	}
+	w.Header().Set(haRouterCapabilityHeader, haRouterCapability)
 	ha := s.ensureHA()
 	haveEpoch, _ := strconv.ParseUint(strings.TrimSpace(r.Header.Get("X-Duomu-HA-Have-Epoch")), 10, 64)
 	snap, notModified, err := ha.buildVersionedDBSnapshotFile(r.Context(), r.Header.Get("If-None-Match"), haveEpoch)
@@ -573,7 +586,10 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 		pVer, _ := strconv.ParseUint(rawVer, 10, 64)
 		elig := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Auto-Eligible")) == "1"
 		grace, _ := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Duomu-HA-Grace-Min")))
-		_ = ha.ApplyStandbyPolicy(pVer, elig, grace)
+		if err := ha.ApplyStandbyPolicy(pVer, elig, grace); err != nil {
+			writeHAError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "size_bytes": n, "sync_lag_sec": 0})
 }
@@ -609,6 +625,10 @@ func (s *Server) haPeerPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ha := s.ensureHA()
+	if body.AutoEligible && r.Method != http.MethodPut {
+		writeHAError(w, errHARouterUpgrade)
+		return
+	}
 	if err := ha.ApplyStandbyPolicy(body.PolicyVersion, body.AutoEligible, body.GraceMin); err != nil {
 		writeHAError(w, err)
 		return

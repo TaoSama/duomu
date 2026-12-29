@@ -55,6 +55,7 @@ type HAOptions struct {
 // WarmStandby represents an independently addressed standby Hub VPS.
 // Warm standbys are strictly isolated from paired working machines (duomu node).
 type WarmStandby struct {
+	Router            HARouterStatus `json:"router"`
 	Uploads           HAUploadStatus `json:"uploads"`
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
@@ -217,6 +218,7 @@ type HAColdRecoveryGuide struct {
 }
 
 type HAStatusResponse struct {
+	Router             HARouterStatus      `json:"router"`
 	KBSnapshotOwner    *kbHAOwner          `json:"kb_snapshot_owner,omitempty"`
 	Uploads            HAUploadStatus      `json:"uploads"`
 	Mode               string              `json:"mode"` // "single" | "ha"
@@ -246,6 +248,7 @@ type verifiedSnapStamp struct {
 }
 
 type haManager struct {
+	routerStatus                  HARouterStatus
 	kbSnapshotOwner               *kbHAOwner
 	kbPeerOwner                   *kbHAOwner
 	kbPeerID                      string
@@ -341,6 +344,7 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	m.cfg = m.defaultConfig()
 	hadDB := m.loadConfig()
 	hadLocal := m.loadLocalState()
+	m.restoreRouterStatus()
 	// On startup/re-entry, require exclusive lease / peer arbitration before
 	// opening business writes whenever an external lease arbiter is configured
 	// OR a restarted primary has an active warm standby that may have promoted.
@@ -974,7 +978,9 @@ func (m *haManager) Status() HAStatusResponse {
 		if pt == "" {
 			pt = m.peerTokenVal
 		}
-		outageTok = m.OutagePromoteToken(pt)
+		if activeWarm.Router.Supported {
+			outageTok = m.OutagePromoteToken(pt)
+		}
 	}
 
 	lease := m.cfg.Lease
@@ -992,6 +998,7 @@ func (m *haManager) Status() HAStatusResponse {
 
 	return HAStatusResponse{
 		KBSnapshotOwner: m.kbSnapshotOwnerLocked(),
+		Router:          m.routerStatusLocked(),
 		Mode:            mode,
 		Uploads:         m.uploadStatus,
 		Sys:             sys,
