@@ -8,6 +8,15 @@ const ROOT = path.resolve(import.meta.dirname, "../..");
 const WEB = path.join(ROOT, "web");
 const readWeb = (name) => readFileSync(path.join(WEB, name), "utf8");
 
+// Bindings of a self-contained page module, for a fixture's `shared`.
+function pageModule(name, globals = {}) {
+  let module;
+  vm.runInNewContext(readWeb(name), { ...globals, duomuApp: { register(fn) { module = fn({}); } } }, { filename: name });
+  const { value } = module.next();
+  module.next();
+  return value;
+}
+
 function makeStore(initial = {}) {
   const map = new Map(Object.entries(initial));
   return {
@@ -102,6 +111,7 @@ function loadRendering({ i18n = loadI18n("zh"), fetchFileDiff = async () => null
     esc: (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
     fmtSize: (n) => `${n} B`,
     detectCodeLang: () => ({ id: "go", label: "Go" }),
+    ...pageModule("app-file-rows.js"),
     HL_MAX_BYTES: 1 << 20,
     HL_MAX_LINES: 5000,
     highlightCode: (s) => s,

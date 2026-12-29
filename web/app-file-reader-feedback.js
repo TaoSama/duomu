@@ -113,7 +113,8 @@ duomuApp.register(function* (shared) {
       (0, shared.syncFileBar)("rv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", copyKey: "reader.copyMd", downloadable: canDl });
       body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${(0, shared.renderFileMarkdown)(text, cur)}</article>${cut}`;
     } else {
-      const lang = (0, shared.renderCodeBody)(body, path, text, cut, "rv-code-src", true);
+      const lang = (0, shared.renderCodeBody)(body, path, text, cut, "rv-code-src", true,
+        { allRows: !!restore, onFull: () => { if (shared.rvCur === cur && cur.root?.isConnected) bindQuoteRoot(cur, "rv"); } });
       shared.rvCur.langLabel = lang ? lang.label : "";
       (0, shared.syncFileBar)("rv", { langLabel: shared.rvCur.langLabel, copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", copyKey: "reader.copyAll", downloadable: canDl, wrapable: true });
     }
