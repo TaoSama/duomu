@@ -250,6 +250,91 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"version": version, "latest": latest, "outdated": old, "machines": machines})
 }
 
+// verifiedRelease is a checked binary waiting next to the running one, so an
+// update only has to rename it and restart.
+type verifiedRelease struct{ tag, path, sum string }
+
+var stagedRelease verifiedRelease // guarded by selfUpdateMu
+
+// stageUpdatePath is separate from /api/update so that a version without it
+// answers 404 instead of updating right away.
+const stageUpdatePath = "/api/update/stage"
+
+const stagedReleasePrefix = ".duomu.staged."
+
+// stageUpdate downloads and verifies ?tag= without switching to it. Every
+// computer can prepare at the same time while the old version keeps running.
+func (s *Server) stageUpdate(w http.ResponseWriter, r *http.Request) {
+	if !selfUpdateMu.TryLock() {
+		writeJSON(w, 409, map[string]any{"error": "升级已在进行中，请稍候"})
+		return
+	}
+	defer selfUpdateMu.Unlock()
+	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+	if parseVersion(version) == nil || parseVersion(tag) == nil {
+		writeJSON(w, 400, map[string]any{"error": "只有发布版可以预下载，且要指明目标版本"})
+		return
+	}
+	if !outdated(version, tag) {
+		writeJSON(w, 200, map[string]any{"ok": true, "version": version, "latest": true})
+		return
+	}
+	if stagedRelease.tag == tag && fileSHA256(stagedRelease.path) == stagedRelease.sum {
+		writeJSON(w, 200, map[string]any{"ok": true, "staged": tag})
+		return
+	}
+	exe, err := executablePath()
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": "找不到自己的程序文件：" + err.Error()})
+		return
+	}
+	dir := filepath.Dir(exe)
+	// An earlier target, or one a previous process did not live to install.
+	stale, _ := filepath.Glob(filepath.Join(dir, stagedReleasePrefix+"*")) // the pattern is constant
+	for _, path := range stale {
+		if err := os.Remove(path); err != nil {
+			log.Printf("remove staged release: %v", err)
+		}
+	}
+	stagedRelease = verifiedRelease{}
+	path, sum, err := fetchRelease(r.Context(), tag, dir, stagedReleasePrefix+"*")
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"error": "预下载失败：" + err.Error()})
+		return
+	}
+	stagedRelease = verifiedRelease{tag, path, sum}
+	writeJSON(w, 200, map[string]any{"ok": true, "staged": tag})
+}
+
+// installStaged moves the staged tag to exe. False means there is none, or it
+// changed on disk since it was verified, and the release must be downloaded.
+func installStaged(tag, exe string) bool {
+	staged := stagedRelease
+	if staged.tag != tag || filepath.Dir(staged.path) != filepath.Dir(exe) || fileSHA256(staged.path) != staged.sum {
+		return false
+	}
+	if err := os.Rename(staged.path, exe); err != nil {
+		log.Printf("install staged release: %v", err)
+		return false
+	}
+	stagedRelease = verifiedRelease{}
+	return true
+}
+
+// fileSHA256 is "" when the file can't be read, which never matches a digest.
+func fileSHA256(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // selfUpdate replaces this computer's collie with the latest release and
 // restarts it in place (same process id, so launchd, systemd or nohup keep
 // tracking it). herdr and the agents in it keep running meanwhile.
@@ -286,9 +371,11 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"error": "找不到自己的程序文件：" + err.Error()})
 		return
 	}
-	if err := downloadRelease(r.Context(), latest, exe); err != nil {
-		writeJSON(w, 502, map[string]any{"error": "更新失败：" + err.Error()})
-		return
+	if !installStaged(latest, exe) {
+		if err := downloadRelease(r.Context(), latest, exe); err != nil {
+			writeJSON(w, 502, map[string]any{"error": "更新失败：" + err.Error()})
+			return
+		}
 	}
 	log.Printf("updated %s → %s; restarting", version, latest)
 	writeJSON(w, 200, map[string]any{"ok": true, "from": version, "version": latest})
@@ -303,9 +390,23 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 	go execUpdated(exe)
 }
 
-// downloadRelease puts release tag's binary for this platform at exe,
-// checked against the release's checksums and by running it once.
+// downloadRelease puts release tag's binary for this platform at exe.
 func downloadRelease(ctx context.Context, tag, exe string) error {
+	path, _, err := fetchRelease(ctx, tag, filepath.Dir(exe), ".duomu.new.*")
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(path, exe); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
+}
+
+// fetchRelease downloads release tag's binary for this platform into dir,
+// checked against the release's checksums and by running it once. It returns
+// the file and its SHA-256.
+func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum string, err error) {
 	primary := "duomu-" + runtime.GOOS + "-" + runtime.GOARCH
 	legacy := "collie-" + runtime.GOOS + "-" + runtime.GOARCH
 	base := releaseRepoURL + "/releases/download/" + tag + "/"
@@ -321,7 +422,7 @@ func downloadRelease(ctx context.Context, tag, exe string) error {
 	}
 	resp, err := get("checksums.txt")
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	wantPrimary, wantLegacy := "", ""
 	sc := bufio.NewScanner(resp.Body)
@@ -341,16 +442,16 @@ func downloadRelease(ctx context.Context, tag, exe string) error {
 		asset, want = legacy, wantLegacy
 	}
 	if want == "" {
-		return fmt.Errorf("%s 没有 %s 的版本", tag, primary)
+		return "", "", fmt.Errorf("%s 没有 %s 的版本", tag, primary)
 	}
 	resp, err = get(asset)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	defer resp.Body.Close()
-	f, err := os.CreateTemp(filepath.Dir(exe), ".duomu.new.*")
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	tmp := f.Name()
 	defer func() {
@@ -367,18 +468,15 @@ func downloadRelease(ctx context.Context, tag, exe string) error {
 		err = cerr
 	}
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if hex.EncodeToString(h.Sum(nil)) != want {
-		return fmt.Errorf("下载的文件校验不对，再试一次")
+		return "", "", fmt.Errorf("下载的文件校验不对，再试一次")
 	}
 	out, rerr := exec.CommandContext(ctx, tmp, "version").Output()
 	if rerr != nil || !strings.Contains(string(out), tag) {
-		return fmt.Errorf("新版本在这台电脑上跑不起来：%v %s", rerr, strings.TrimSpace(string(out)))
+		return "", "", fmt.Errorf("新版本在这台电脑上跑不起来：%v %s", rerr, strings.TrimSpace(string(out)))
 	}
-	if err := os.Rename(tmp, exe); err != nil {
-		return err
-	}
-	tmp = ""
-	return nil
+	path, tmp = tmp, ""
+	return path, want, nil
 }

@@ -21,7 +21,8 @@ const nodeHAHubsPath = "/api/node/ha/hubs"
 
 // haLeaseGate enforces split-brain write fencing on every mutating business HTTP
 // request. When the Hub is fenced or running as standby, only read-only routes,
-// login/logout/session, and /api/ha/* control-plane endpoints are permitted.
+// login/logout/session, /api/ha/* control-plane endpoints, and updating this
+// hub's own program are permitted.
 // In-flight mutating requests hold s.haWriteMu.RLock so fencing drains active
 // business writes before taking the final handoff snapshot.
 func (s *Server) haLeaseGate(next http.Handler) http.Handler {
@@ -33,6 +34,11 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 		}
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/ha/") || p == "/api/login" || p == "/api/logout" || p == "/api/session" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// A standby replaces its own program without touching replicated data.
+		if (p == "/api/update" || p == stageUpdatePath) && r.URL.Query().Get("machine") == "" {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -253,6 +253,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("POST /api/router/files", wrap(s.putRouterFiles))
 	mux.Handle("GET /api/context", wrap(s.getContextUsage))
 	mux.Handle("POST /api/update", wrap(s.selfUpdate))
+	mux.Handle("POST "+stageUpdatePath, wrap(s.stageUpdate))
 	mux.Handle("GET /api/transcript", wrap(s.getTranscript))
 	mux.Handle("POST /api/transcript/search", wrap(s.historyTranscriptSearch))
 	mux.Handle("POST /api/seen", wrap(s.seenPane))

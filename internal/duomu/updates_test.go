@@ -465,3 +465,126 @@ func TestRoutedUpdateTagInjection(t *testing.T) {
 		})
 	}
 }
+
+// Staging downloads and verifies a release while the old version keeps
+// running; the update that follows only renames it and restarts.
+func TestStagedUpdateSwitchesWithoutDownloadingAgain(t *testing.T) {
+	const oldTag, newTag = "v2026.1208.15", "v2026.1208.16"
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "duomu")
+	script := func(tag string) string { return "#!/bin/sh\necho duomu " + tag + "\n" }
+	if err := os.WriteFile(exe, []byte(script(oldTag)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(script(newTag)))
+	asset := "duomu-" + runtime.GOOS + "-" + runtime.GOARCH
+	var downloads atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/download/" + newTag + "/checksums.txt":
+			fmt.Fprintf(w, "%s  %s\n", hex.EncodeToString(sum[:]), asset)
+		case "/releases/download/" + newTag + "/" + asset:
+			downloads.Add(1)
+			w.Write([]byte(script(newTag)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	origVer, origURL, origExe, origExec := version, releaseRepoURL, executablePath, execUpdated
+	restarted := make(chan string, 1)
+	version, releaseRepoURL = oldTag, ts.URL
+	executablePath = func() (string, error) { return exe, nil }
+	execUpdated = func(p string) { restarted <- p }
+	t.Cleanup(func() {
+		version, releaseRepoURL, executablePath, execUpdated = origVer, origURL, origExe, origExec
+		stagedRelease = verifiedRelease{}
+	})
+	srv := &Server{}
+	stage := func(tag string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.stageUpdate(rec, httptest.NewRequest("POST", stageUpdatePath+"?tag="+tag, nil))
+		return rec
+	}
+	update := func() {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.selfUpdate(rec, httptest.NewRequest("POST", "/api/update?tag="+newTag, nil))
+		if rec.Code != 200 {
+			t.Fatalf("update = %d: %s", rec.Code, rec.Body)
+		}
+		if got := <-restarted; got != exe {
+			t.Fatalf("restarted %q, want %q", got, exe)
+		}
+		selfUpdateMu.Unlock() // held until the process is replaced
+		if got, err := os.ReadFile(exe); err != nil || string(got) != script(newTag) {
+			t.Fatalf("installed %q, err = %v", got, err)
+		}
+	}
+
+	leftover := filepath.Join(dir, stagedReleasePrefix+"1")
+	if err := os.WriteFile(leftover, []byte("from a killed process"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // a repeated request reuses the file
+		if rec := stage(newTag); rec.Code != 200 {
+			t.Fatalf("stage = %d: %s", rec.Code, rec.Body)
+		}
+	}
+	if got, err := os.ReadFile(exe); err != nil || string(got) != script(oldTag) || len(restarted) != 0 {
+		t.Fatalf("staging touched the running version: %q, err = %v", got, err)
+	}
+	if staged, _ := filepath.Glob(filepath.Join(dir, stagedReleasePrefix+"*")); len(staged) != 1 || staged[0] == leftover {
+		t.Fatalf("staged files = %v", staged)
+	}
+	update()
+	if n := downloads.Load(); n != 1 {
+		t.Fatalf("downloads = %d, want 1", n)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".duomu.*")); len(left) != 0 {
+		t.Fatalf("files left behind: %v", left)
+	}
+
+	// A staged file that changed on disk is never installed.
+	if err := os.WriteFile(exe, []byte(script(oldTag)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rec := stage(newTag); rec.Code != 200 {
+		t.Fatalf("stage = %d: %s", rec.Code, rec.Body)
+	}
+	if err := os.WriteFile(stagedRelease.path, []byte("tampered"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	update()
+	if n := downloads.Load(); n != 3 {
+		t.Fatalf("downloads = %d, want 3", n)
+	}
+
+	for tag, want := range map[string]int{"": 400, "latest": 400, oldTag: 200, "v2026.1208.17": 502} {
+		if rec := stage(tag); rec.Code != want {
+			t.Fatalf("stage %q = %d, want %d: %s", tag, rec.Code, want, rec.Body)
+		}
+	}
+}
+
+// A standby hub refuses business writes but can update its own program. It must
+// not reach for another computer, which belongs to the primary.
+func TestStandbyUpdatesOnlyItself(t *testing.T) {
+	reached := ""
+	s := &Server{ha: &haManager{role: "standby"}}
+	h := s.haLeaseGate(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { reached = r.URL.Path }))
+	for target, want := range map[string]string{
+		"/api/update?tag=v2026.1208.16":              "/api/update",
+		stageUpdatePath + "?tag=v2026.1208.16":       stageUpdatePath,
+		"/api/update?tag=v2026.1208.16&machine=node": "",
+		"/api/super/say":                             "",
+	} {
+		reached = ""
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("POST", target, nil))
+		if reached != want || (want == "" && rec.Code != http.StatusServiceUnavailable) {
+			t.Fatalf("%s reached %q with %d, want %q", target, reached, rec.Code, want)
+		}
+	}
+}
