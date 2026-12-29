@@ -586,7 +586,7 @@ duomuApp.register(function* (shared) {
             (0, shared.saveSuperRead)();
           }
           (0, shared.renderBackgroundChat)(opts);
-        }
+        } else if (doChat) shared.tabShell?.parkedStale("chat"); // left before this frame
       };
       if (typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden)) {
         bgFrame = requestAnimationFrame(run);

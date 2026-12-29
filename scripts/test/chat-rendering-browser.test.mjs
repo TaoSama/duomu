@@ -2,57 +2,11 @@
 // same as a full redraw. Checks count nodes and compare geometry and markup;
 // none depends on how fast the machine is (scripts/bench/chat-latency.mjs does).
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
 import { after, before, test } from "node:test";
-import { demoDir } from "./activity-log-browser-harness.mjs";
-import { demoScript } from "../bench/chat-fixture.mjs";
+import { DESKTOP, ORIGIN, PHONE, browser, closeChatPages, goto, launchChatPages, openChat as open, pane, settle, skip } from "./chat-rendering-harness.mjs";
 
-const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
-const skip = !playwright;
-const ORIGIN = "http://chat-rendering.local";
-const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
-const PHONE = { width: 390, height: 844 }, DESKTOP = { width: 1440, height: 900 };
-let browser;
-before(async () => {
-  if (!skip) browser = await createRequire(import.meta.url)(playwright).chromium.launch({ executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
-});
-after(async () => { await browser?.close(); });
-
-async function open(t, viewport, hash = "#/collie") {
-  const mobile = viewport.width <= 760;
-  const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block", locale: "zh-CN" });
-  t.after(() => context.close());
-  const script = demoScript(demoDir, 10);
-  await context.route("**/*", (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin !== ORIGIN) return route.abort();
-    const file = path.resolve(demoDir, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
-    if (!file.startsWith(demoDir + path.sep) || !existsSync(file) || statSync(file).isDirectory()) return route.fulfill({ status: 404, body: "" });
-    let body = url.pathname === "/demo.js" ? script : readFileSync(file);
-    if (url.pathname === "/app-thread-keep.js") body += "\nduomuApp.register(function* (shared) { yield {}; window.testShared = shared; });";
-    return route.fulfill({ contentType: MIME[path.extname(file)] || "application/octet-stream", body });
-  });
-  const page = await context.newPage(), errors = [];
-  page.on("pageerror", (err) => errors.push(err.message));
-  t.after(() => assert.deepEqual(errors, []));
-  await page.goto(ORIGIN + "/" + hash);
-  await page.waitForSelector("#super-thread .msg", { state: "attached" });
-  await settle(page);
-  return page;
-}
-// Long enough for snapshots to arrive and returned rows to be laid out.
-const settle = (page) => page.evaluate(async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40)));
-  await new Promise((r) => requestIdleCallback(r, { timeout: 1000 }));
-});
-async function goto(page, hash, sel) {
-  await page.evaluate((h) => { location.hash = h; }, hash);
-  await page.waitForFunction((s) => document.querySelector(s)?.clientHeight && document.querySelector(s + " .msg"), sel);
-  await settle(page);
-}
-const pane = (k) => `#/p/${encodeURIComponent(`b${k}:p1`)}`;
+before(launchChatPages);
+after(closeChatPages);
 
 // Messages a screen reader finds: those whose own node and text are exposed.
 async function readable(page, sel) {

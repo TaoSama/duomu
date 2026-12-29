@@ -213,17 +213,20 @@ duomuApp.register(function* (shared) {
   const TAP_MAX_MS = 500, TAP_SLOP_PX = 10, TAP_CLICK_MS = 700;
   function tapOnLift(bar, open, blocked) {
     let touch = null, tapped = null;
-    bar?.addEventListener("touchstart", (e) => {
-      const link = e.target.closest("[data-mob-tab]"), at = e.touches[0];
+    const moved = (at) => Math.hypot(at.clientX - touch.x, at.clientY - touch.y) > TAP_SLOP_PX;
+    // On the whole page: a second finger may come down outside the bar.
+    if (bar) addEventListener("touchstart", (e) => {
+      const link = bar.contains(e.target) && e.target.closest("[data-mob-tab]"), at = e.touches[0];
       tapped = null;
       touch = link && e.touches.length === 1 && !blocked() ? { link, x: at.clientX, y: at.clientY, time: e.timeStamp } : null;
-    }, { passive: true });
+    }, { capture: true, passive: true });
+    // Sliding away and back is not a tap either.
+    bar?.addEventListener("touchmove", (e) => { if (touch && moved(e.changedTouches[0])) touch = null; }, { passive: true });
     bar?.addEventListener("touchcancel", () => { touch = null; }, { passive: true });
     bar?.addEventListener("touchend", (e) => {
-      const start = touch, at = e.changedTouches[0];
+      const start = touch && !moved(e.changedTouches[0]) ? touch : null;
       touch = null;
-      if (!start || e.touches.length || e.timeStamp - start.time > TAP_MAX_MS ||
-          Math.hypot(at.clientX - start.x, at.clientY - start.y) > TAP_SLOP_PX) return;
+      if (!start || e.touches.length || e.timeStamp - start.time > TAP_MAX_MS) return;
       if (!nodes.has(start.link.dataset.mobTab)) return;
       tapped = { link: start.link, time: e.timeStamp };
       open(start.link);

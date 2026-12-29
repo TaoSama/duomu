@@ -1730,7 +1730,8 @@ duomuApp.register(function* (shared) {
     const msg = node.closest(".ext-msg-wrap")?.querySelector(".msg");
     if (!msg) return "";
     const id = msg.dataset.id;
-    return shared.threadMsgs(thread).find((m) => shared.nonMainShare.virtualId(m) === id)?.text || "";
+    // The messages on screen: newer ones can be waiting for a press to end.
+    return (thread._renderedMsgs || shared.threadMsgs(thread)).find((m) => shared.nonMainShare.virtualId(m) === id)?.text || "";
   }
 
   function messageSource(node, thread, kind) {
