@@ -592,18 +592,18 @@ test("v4 Desktop 1440: flat [+] [···], Entry A More menu, Entry B project & s
     assert.deepEqual(closedCjk, {}, `closed menus/dialogs leaked CJK after EN switch: ${JSON.stringify(closedCjk)}`);
   }));
 
-test("v4 Mobile 390: >=44px [+] [···], bottom-sheet Entry A (>=48px items), touch long-press Entry B anti-click-through", () =>
+test("v4 Mobile 390: >=44px [···] with project creation, bottom-sheet Entry A (>=48px items), touch long-press Entry B anti-click-through", () =>
   withDemo({ hash: "#/", width: 390, lang: "zh", mobile: true }, async (page) => {
     await page.locator("#side-groups details.group.proj:not(.lark-task-fold)").first().waitFor();
 
-    // 1. Mobile [+] [···] >= 44x44px and flat shadowless.
+    // 1. Mobile keeps only the flat 44px More button inline.
     const mobileBtns = await page.evaluate(() => {
       const add = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-add]");
       const more = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]");
       const ar = add.getBoundingClientRect(), mr = more.getBoundingClientRect();
       return { addW: ar.width, addH: ar.height, moreW: mr.width, moreH: mr.height, shadow: getComputedStyle(more).boxShadow };
     });
-    assert.ok(mobileBtns.addW >= 44 && mobileBtns.addH >= 44, `mobile [+] < 44px: ${JSON.stringify(mobileBtns)}`);
+    assert.ok(mobileBtns.addW === 0 && mobileBtns.addH === 0, `unexpected inline [+]: ${JSON.stringify(mobileBtns)}`);
     assert.ok(mobileBtns.moreW >= 44 && mobileBtns.moreH >= 44, `mobile [···] < 44px: ${JSON.stringify(mobileBtns)}`);
     assert.equal(mobileBtns.shadow, "none");
 
@@ -611,7 +611,8 @@ test("v4 Mobile 390: >=44px [+] [···], bottom-sheet Entry A (>=48px items), t
     await page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first().click();
     await page.locator("#proj-more-pop.sheet:not([hidden])").waitFor();
     const itemHeights = await page.evaluate(() => [...document.querySelectorAll("#proj-more-pop .po")].map((b) => b.getBoundingClientRect().height));
-    assert.ok(itemHeights.length === 3 && itemHeights.every((h) => h >= 48), `mobile sheet items < 48px: ${JSON.stringify(itemHeights)}`);
+    assert.equal(await page.locator('#proj-more-pop [data-more-proj="add"]').count(), 1);
+    assert.ok(itemHeights.length === 4 && itemHeights.every((h) => h >= 48), `mobile sheet items < 48px: ${JSON.stringify(itemHeights)}`);
     await page.locator("#proj-more-back").click();
     await page.waitForFunction(() => document.getElementById("proj-more-pop")?.hidden === true);
 

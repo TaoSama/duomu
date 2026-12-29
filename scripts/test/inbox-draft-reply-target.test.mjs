@@ -415,7 +415,7 @@ test("live language switch refreshes quote preview for both recent and older ord
 test("inbox-message.css scopes 44px cancel-quote touch target to coarse/mobile breakpoints", () => {
   const css = web("inbox-message.css");
   const coarseIdx = css.lastIndexOf("@media (pointer: coarse)");
-  const mobileIdx = css.lastIndexOf("@media (max-width: 760px), (max-height: 500px) and (pointer: coarse)");
+  const mobileIdx = css.lastIndexOf("@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse)");
   assert.ok(coarseIdx > 0 && mobileIdx > coarseIdx);
   const desktopPart = css.slice(0, coarseIdx);
   const coarsePart = css.slice(coarseIdx, mobileIdx);

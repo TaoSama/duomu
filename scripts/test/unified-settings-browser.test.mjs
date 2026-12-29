@@ -129,9 +129,10 @@ test("Duomu omits section shortcuts and keeps settings and launch edits working"
     "failover_enabled", "failover_primary_mode", "failover_primary_retry", "failover_base_cooldown",
     "failover_auto_restore", "worker_kind", "worker_cwd", "worker_machine", "worker_alias", "worker_model",
     "worker_effort", "reply_chars", "quiet_chat", "notify_stash", "mobile_quickview", "stall_minutes",
-    "rotate_pct", "dream_at", "notify_webhook", "notify_lark", "notify_level", "paused", "bypass",
+    "rotate_pct", "dream_at", "auto_memory_recall", "notify_webhook", "notify_lark", "notify_level", "paused", "bypass",
     "auto_approve_command", "worker_title", "auto_archive", "auto_archive_hours", "auto_pick_seconds",
   ]) assert.equal(await form.locator(`[name="${field}"]`).count(), 1, field);
+  assert.equal(await form.locator('[name="auto_memory_recall"]').isChecked(), false);
   assert.equal(await form.locator('[name="auto_pick_seconds"] option').count(), 12);
   assert.equal(await form.locator("#leader-mode-switch, #leader-max-children, #alias-list, [data-act='alias-refresh']").count(), 4);
   await form.locator("#alias-list .alias-row").first().waitFor();

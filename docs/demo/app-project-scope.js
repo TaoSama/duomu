@@ -236,7 +236,7 @@ duomuApp.register(function* (shared) {
     if (item.note?.exists) {
       const kb = (item.note.size_bytes / 1024).toFixed(1) + " KB";
       parts.push(item.note.mode === "fts_only"
-        ? t("scopes.noteFtsShort", { size: kb }, `${kb} · 关键词召回`)
+        ? t("scopes.noteFtsShort", { size: kb }, `${kb} · 可按关键词召回`)
         : t("scopes.noteDirectShort", { size: kb }, `${kb} · 可直注`));
     }
     return parts.join(" · ") || t("scopes.subDefault", undefined, "默认");
@@ -248,7 +248,7 @@ duomuApp.register(function* (shared) {
     }
     const kb = (note.size_bytes / 1024).toFixed(1) + " KB";
     if (note.mode === "fts_only") {
-      return { text: t("scopes.noteOverLimit", { size: kb }, `超出 2 KB (${kb}) · 走关键词召回`), warn: true };
+      return { text: t("scopes.noteOverLimit", { size: kb }, `超出 2 KB (${kb}) · 开启自动召回后按关键词匹配`), warn: true };
     }
     if (note.mode === "direct_truncated") {
       return { text: t("scopes.noteDirectTrim", { size: kb }, `可直接使用 (${kb} · 按 1.5 KB 预算截断)`), warn: false };

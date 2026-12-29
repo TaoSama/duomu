@@ -105,7 +105,7 @@ duomuApp.register(function* (shared) {
   }
   // One column: phones, including a phone held sideways (too short for two).
   // The same queries guard the phone layout in app.css.
-  const narrowMQ = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
+  const narrowMQ = matchMedia("(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)");
   const shortMQ = matchMedia("(max-height: 500px) and (pointer: coarse)");
   const narrow = () => narrowMQ.matches;
   // Wide enough for panels beside the conversation, not over it (app.css).

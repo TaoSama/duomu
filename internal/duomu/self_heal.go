@@ -15,7 +15,10 @@ import (
 
 // routerFailsToTell is how many Router launches in a row fail before the
 // human hears; each later tick retries.
-const routerFailsToTell = 3
+const (
+	routerFailsToTell   = 3
+	routerLaunchProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
+)
 
 // routerLaunchFailedLocked counts a failed Router launch and returns what to
 // tell the human, or "" while Duomu keeps trying by itself.
@@ -27,7 +30,7 @@ func (sp *Super) routerLaunchFailedLocked(machine string, err error) string {
 		return ""
 	}
 	sp.routerFailTold = true
-	sp.routerProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
+	sp.routerProblem = routerLaunchProblem
 	if missing {
 		return "Duomu 起不来：" + err.Error() + "。装上它，或在 自动化 → 设置 → Duomu 自己 里换一个 agent"
 	}
@@ -37,9 +40,20 @@ func (sp *Super) routerLaunchFailedLocked(machine string, err error) string {
 	return fmt.Sprintf("Duomu 连着 %d 次没能启动，还在自动重试：%v", sp.routerFails, err)
 }
 
+// clearRouterLaunchFailureLocked clears launch-failure state once a probe
+// confirms the Router is alive, preserving any independent routerProblem.
+func (sp *Super) clearRouterLaunchFailureLocked() {
+	sp.routerFails, sp.routerFailTold = 0, false
+	if sp.routerProblem == routerLaunchProblem {
+		sp.routerProblem = ""
+	}
+	sp.clearRouterLaunchAlert()
+}
+
 // routerLaunchOKLocked ends a run of failed launches: a Router runs.
 func (sp *Super) routerLaunchOKLocked() {
 	sp.routerFails, sp.routerFailTold, sp.routerProblem = 0, false, ""
+	sp.clearRouterLaunchAlert()
 }
 
 func machineOffline(err error) bool {

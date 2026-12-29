@@ -1128,3 +1128,96 @@ func TestIsolatedOutboxOrphanedWALSidecarsRecoverAndStopRescanning(t *testing.T)
 		t.Fatalf("recovered empty DB was reopened %d extra times during periodic scans", opens.Load()-recoveredOpens)
 	}
 }
+
+func TestIsolatedOutboxSidecarLockContentionNeverCachesNonEmptyAsCleanEmpty(t *testing.T) {
+	dir := t.TempDir()
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusOK)
+	var received atomic.Int64
+	srv := newOutboxStatusServer(t, &statusCode, &received)
+
+	instance := uuid.NewString()
+	workerDir := filepath.Join(dir, "worker-homes", instance)
+	dbPath := filepath.Join(workerDir, "report-outbox.db")
+
+	// Queue a real pending report and close cleanly so mtime is past the settle window.
+	writer, err := openReportOutboxStore(workerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportID := newReportID(t)
+	payload, _ := encodeReportPayload(reportRequest{InstanceID: instance, RequestID: reportID, Text: "must not be cached empty"})
+	if _, _, err := writer.enqueue(reportOutboxItem{
+		ReportID: reportID, InstanceID: instance, Hub: srv.URL, Scope: reportOutboxBoundScope, Payload: payload, CreatedAt: time.Now(),
+	}); err != nil {
+		_ = writer.close()
+		t.Fatal(err)
+	}
+	if err := writer.close(); err != nil {
+		t.Fatal(err)
+	}
+	// Plant a -wal sidecar so the scan enters the !sidecarsAbsent branch.
+	if err := os.WriteFile(dbPath+"-wal", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service, err := newReportOutboxServiceIn(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.store.close() })
+	now := time.Now().Add(reportOutboxEmptyCacheSettle + 10*time.Second)
+	service.now = func() time.Time { return now }
+	service.target = func() (string, string, error) { return srv.URL, "hub-token", nil }
+	service.workerStatus = func(id string) (isolatedWorkerLiveness, time.Time) {
+		if id == instance {
+			return isolatedWorkerActive, time.Time{}
+		}
+		return isolatedWorkerUnknown, time.Time{}
+	}
+
+	homesRoot, err := os.OpenRoot(filepath.Join(dir, "worker-homes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = homesRoot.Close() })
+
+	// Simulate the race: after sidecarsAbsent=false is observed, a concurrent
+	// holder takes LOCK_EX (so openIsolatedReportOutboxStoreRW returns ready=false)
+	// and unlinks the -wal sidecar before afterStat runs.
+	var unlock func() error
+	contend := true
+	service.onIsolatedOpen = func(id string) {
+		if id != instance || !contend {
+			return
+		}
+		contend = false
+		u, locked, lerr := tryLockIsolatedOutboxGC(homesRoot)
+		if lerr != nil || !locked {
+			t.Fatalf("acquire test LOCK_EX: locked=%v err=%v", locked, lerr)
+		}
+		unlock = u
+		_ = os.Remove(dbPath + "-wal")
+		_ = os.Remove(dbPath + "-shm")
+	}
+
+	service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
+	if unlock != nil {
+		if err := unlock(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, cached := service.getCleanEmpty(instance); cached {
+		t.Fatal("non-empty outbox was falsely cached in cleanEmpty after !ready lock contention")
+	}
+	if received.Load() != 0 {
+		t.Fatalf("expected 0 deliveries while locked, got %d", received.Load())
+	}
+
+	// Next periodic scan (force=false) must NOT skip via cleanEmpty and must drain the pending report.
+	now = now.Add(reportOutboxScanInterval)
+	service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
+	if received.Load() != 1 {
+		t.Fatalf("expected pending report to drain after contention cleared, got received=%d", received.Load())
+	}
+}

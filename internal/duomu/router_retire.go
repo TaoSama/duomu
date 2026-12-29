@@ -74,7 +74,11 @@ func (sp *Super) closeRetiredRouterPanes(ctx context.Context, agents []Agent, ma
 			return false
 		}
 		var remote struct{ Dir string }
-		if err := nodeJSON(ctx, client, "GET", "/api/router/files", nil, &remote); err != nil {
+		route := "/api/router/files"
+		if peer, err := sp.s.herdr.machine(machine); err == nil && peer.routerV2 {
+			route = routerV2Path + "dir"
+		}
+		if err := nodeJSON(ctx, client, "GET", route, nil, &remote); err != nil {
 			log.Printf("find retired Router on %q: %v", machine, err)
 			return false
 		}

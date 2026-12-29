@@ -95,7 +95,7 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 			return raw, nil
 		}
 	}
-	if !isContextCanceledOnly(ctx.Err()) {
+	if !errors.Is(err, errKBModelUnbound) && !isContextCanceledOnly(ctx.Err()) {
 		e.observeOutcome(prov, model, apiKey, settings.Machine, err)
 	}
 	return nil, withKBModelResponse(err, call.responseDetails)

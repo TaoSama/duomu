@@ -162,6 +162,7 @@ async function openPage(t, { width, height, mobile, lang }) {
   t.after(() => context.close());
   const errors = [];
   await mountConvRetryDemo(context);
+  if (mobile) await context.addInitScript(() => localStorage.setItem("duomu.crewStrip.mobile", "true"));
   await context.addInitScript((lg) => {
     localStorage.setItem("duomu.theme", "light");
     localStorage.removeItem("duomu.skin");

@@ -185,10 +185,12 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 			}
 			if explicit {
 				sp.routerFailTold = true
-				sp.routerProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
-				sp.addEntryLocked("event", mainThread, "Duomu 启动失败："+err.Error(), routerName, "error")
+				sp.routerProblem = routerLaunchProblem
+				e := sp.addEntryLocked("event", mainThread, "Duomu 启动失败："+err.Error(), routerName, "error")
+				sp.setRouterLaunchAlert(machine, "Duomu 启动失败："+err.Error(), e.ID, sp.now())
 			} else if msg := sp.routerLaunchFailedLocked(machine, err); msg != "" {
-				sp.addEntryLocked("event", mainThread, msg, routerName, "error")
+				e := sp.addEntryLocked("event", mainThread, msg, routerName, "error")
+				sp.setRouterLaunchAlert(machine, msg, e.ID, sp.now())
 			}
 			return
 		}

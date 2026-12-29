@@ -67,7 +67,7 @@ test("5-Tab bottom bar: exact order, 44px hit targets, SafeArea, >=16px inputs, 
 
 test("Foldable unfolded (720px / 768px) and desktop (1440px): 0 bottom bar and untouched layout", async (t) => {
   for (const vp of [
-    { name: "720-foldable-portrait", width: 720, height: 800, mobile: true, expectSide: false },
+    { name: "720-foldable-portrait", width: 720, height: 800, mobile: true, expectSide: true },
     { name: "768-foldable-landscape", width: 768, height: 670, mobile: true, expectSide: true },
     { name: "1440-desktop", width: 1440, height: 900, mobile: false, expectSide: true },
   ]) {
@@ -281,3 +281,137 @@ test("Chat uses the Duomu mark in all skins, themes and selection states", async
   await page.locator("#mob-tabbar").waitFor({ state: "hidden" });
   assert.equal(await page.locator(".mob-logo:visible").count(), 0);
 });
+
+test("drawer keeps project actions under sticky filters and moves the same search trigger on unfold", async (t) => {
+  const { page } = await openDemo(t, { width: 390, height: 844, quickview: true });
+  await page.locator("#v-duomu .back").tap();
+  const search = page.locator("#side-search-fulltext");
+  const head = page.locator(".side-head-actions button:visible");
+  assert.deepEqual(await head.evaluateAll(nodes => nodes.slice(-3).map(b => b.id)),
+    ["new-btn", "side-search-fulltext", "mob-drawer-close"]);
+  assert.equal(await page.locator("[data-proj-add]:visible").count(), 0);
+  const filtersFit = await page.evaluate(() => {
+    const counts = document.querySelectorAll("#side-only .k");
+    counts[0].textContent = "16";
+    counts[1].textContent = "38";
+    return [".side-scroll", ".side-head", ".side-tools", "#side-view", "#side-only"].every(selector => {
+      const el = document.querySelector(selector);
+      return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth;
+    });
+  });
+  assert.ok(filtersFit, "two-digit agent counts fit without clipping the view filters");
+  await page.evaluate(() => {
+    const scroller = document.querySelector(".side-scroll");
+    const more = document.querySelector("[data-proj-more]");
+    const batch = document.querySelector("#side-batch-read");
+    scroller.scrollTop += more.getBoundingClientRect().top - batch.getBoundingClientRect().top;
+  });
+  assert.ok(await page.evaluate(() => {
+    const tools = document.querySelector(".side-tools");
+    const rect = tools.getBoundingClientRect();
+    const buttons = [...document.querySelectorAll("[data-proj-more]")];
+    return buttons.some(button => {
+      const b = button.getBoundingClientRect();
+      const x = b.x + b.width / 2, y = b.y + b.height / 2;
+      return y > rect.top && y < rect.bottom && tools.contains(document.elementFromPoint(x, y));
+    });
+  }), "a project scrolled behind the toolbar cannot intercept a tap");
+  for (const lang of ["zh", "en"]) {
+    await page.evaluate(lang => window.DuomuI18n.setLang(lang), lang);
+    const label = await search.getAttribute("aria-label");
+    assert.equal(label, lang === "zh" ? "搜全文" : "Full text");
+    assert.equal(await page.locator("#side-search-fulltext-tip strong").textContent(), label);
+    await search.tap();
+    await page.locator("#super-search[open]").waitFor();
+    await page.keyboard.press("Escape");
+  }
+  for (const [width, height] of [[600, 800], [680, 800], [712, 790], [800, 680]]) {
+    await page.setViewportSize({ width, height });
+    await page.locator(".side-search-row #side-search-fulltext").waitFor();
+    assert.ok(await page.locator("[data-proj-add]").first().isVisible());
+    assert.equal(await page.locator("#mob-tabbar").isVisible(), false);
+    assert.ok(await page.evaluate(() => document.querySelector(".side").offsetWidth >= 220
+      && document.querySelector(".main").offsetWidth >= 370 && document.documentElement.scrollWidth === innerWidth));
+  }
+  await page.setViewportSize({ width: 599, height: 844 });
+  await page.locator("#v-duomu .back").tap();
+  await page.locator(".side-head-actions #side-search-fulltext").waitFor();
+});
+
+for (const mobile of [false, true]) {
+  test(`fold boundaries keep search, status and assistant interactive with ${mobile ? "touch" : "mouse"}`, async t => {
+    const widths = [599, 600, 680, 712, 760, 761];
+    const { page } = await openDemo(t, { width: 680, height: 800, mobile });
+    const resize = async width => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForFunction(phone => document.body.classList.contains("mob-5tab") === phone, width < 600);
+    };
+    const status = page.locator("#duomu-hdr-slots [data-hs-toggle]").first();
+    const panel = page.locator("#duomu-hdr-slots .hs-panel:visible");
+    for (const width of widths) {
+      await resize(width);
+      const phone = width < 600;
+      if (phone) await page.locator("#v-duomu .back").click();
+      await page.fill("#side-search-input", "a");
+      const [clear, field, icon] = await page.evaluate(() =>
+        ["#side-search-clear", ".side-search-field", "#v-duomu .d-head .icon-btn:not([hidden])"]
+          .map(selector => [...document.querySelectorAll(selector)].find(el => el.offsetHeight)?.offsetHeight));
+      assert.ok(clear <= field, `${width}: clear control fits the input`);
+      for (const size of [field, icon]) {
+        assert.ok(phone || mobile ? size >= 44 : size >= 32 && size <= 34, `${width}: control height ${size}`);
+      }
+      await page.click("#side-search-clear");
+      if (width === 680) {
+        const more = page.locator("#side-groups [data-proj-more]").first();
+        await more.click();
+        const menu = page.locator("#proj-more-pop");
+        await menu.waitFor();
+        assert.equal(await menu.evaluate(el => el.classList.contains("sheet")), false);
+        await resize(599);
+        await menu.waitFor({ state: "hidden" });
+        await resize(width);
+      }
+      if (phone) await page.click("#mob-drawer-close");
+      if (mobile || phone) await status.click();
+      else await status.hover();
+      await panel.waitFor();
+      assert.equal(await panel.evaluate(el => getComputedStyle(el).position), phone ? "fixed" : "absolute");
+      assert.equal(await page.evaluate(() => !!history.state?.hs), phone);
+      const rect = await panel.boundingBox();
+      assert.ok(rect.x >= 0 && rect.x + rect.width <= width && (phone || rect.width < width));
+      await page.mouse.move(0, 0);
+      if (width <= 600) await resize(phone ? 600 : 599);
+      else await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => !history.state?.hs);
+      await resize(width);
+      await page.keyboard.press("Control+Shift+F");
+      await page.fill("#super-search-input", "边界用例");
+      await page.locator("#super-search-list [role=option]").first().click();
+      await page.locator("#tr-body [data-tr-target]").first().waitFor();
+      assert.equal(await page.locator(".search-results").isVisible(), !phone);
+      if (phone) {
+        await resize(600);
+        await page.locator(".search-results").waitFor();
+        await page.locator("#search-preview").waitFor();
+        await resize(599);
+        await page.locator("#search-preview").waitFor({ state: "hidden" });
+      }
+      await page.keyboard.press("Escape");
+      await page.locator("#super-search").waitFor({ state: "hidden" });
+    }
+    await page.goto("http://collie-test.local/?clean#/wb/books");
+    await page.click("[data-wb-assist]");
+    await page.fill("#wb-assistant-question", "draft");
+    for (const width of [...widths, 680, 599, 600]) {
+      await resize(width);
+      await page.waitForFunction(modal => document.querySelector("#wb-assistant[open]")?.matches(":modal") === modal, width <= 760);
+      assert.equal(await page.locator(".wb-sidebar").isVisible(), width >= 600);
+      assert.equal(await page.inputValue("#wb-assistant-question"), "draft");
+      const box = await page.locator("#wb-assistant").boundingBox();
+      assert.ok(width < 600 ? box.width === width : box.x > 0 && box.x + box.width <= width);
+    }
+    await page.mouse.click(10, 10);
+    await page.locator("#wb-assistant").waitFor({ state: "hidden" });
+  });
+}

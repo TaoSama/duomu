@@ -130,6 +130,9 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		return err
 	}
 	for _, j := range jobs {
+		if in.engine.recoveryBudgetSpent() {
+			break
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
