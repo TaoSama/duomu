@@ -134,10 +134,12 @@ duomuApp.register(function* (shared) {
     for (const def of TAB_DEFS) {
       const link = tabbar.querySelector(`[data-mob-tab="${def.id}"]`);
       if (!link) continue;
-      link.setAttribute("href", tabHref(def.id));
-      link.setAttribute("aria-label", t(def.key, def.zh));
-      if (def.id === active) link.setAttribute("aria-current", "page");
-      else link.removeAttribute("aria-current");
+      // Writing the same value again still costs a style pass.
+      const href = tabHref(def.id), text = t(def.key, def.zh);
+      if (link.getAttribute("href") !== href) link.setAttribute("href", href);
+      if (link.getAttribute("aria-label") !== text) link.setAttribute("aria-label", text);
+      if (def.id !== active) link.removeAttribute("aria-current");
+      else if (!link.hasAttribute("aria-current")) link.setAttribute("aria-current", "page");
     }
   }
 
@@ -270,11 +272,18 @@ duomuApp.register(function* (shared) {
     closeMobileDrawer();
   });
 
+  // An open drawer, dialog or menu has to close first. Not every menu owns a
+  // history step.
+  const lifted = shared.tabShell.tapOnLift(tabbar, openTab, () => drawerOpen ||
+    !!shared.overlayHistory?.().length || !!document.querySelector("dialog[open], .menu:not([hidden])"));
   tabbar?.addEventListener("contextmenu", (e) => e.preventDefault());
   tabbar?.addEventListener("click", (e) => {
     const link = e.target.closest("[data-mob-tab]");
     if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
+    if (!lifted(link, e)) openTab(link);
+  });
+  function openTab(link) {
     closeMobileDrawer({ restoreFocus: false });
     const id = link.dataset.mobTab;
     let dest = tabHref(id);
@@ -294,7 +303,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     location.hash = dest;
-  });
+  }
 
   // ── Tab 2: Mount / Unmount real #task-panel into #v-tasks ──
   function mountTasksView() {
@@ -329,12 +338,14 @@ duomuApp.register(function* (shared) {
     el.classList.remove("is-dot");
     el.classList.toggle("is-info", info);
     if (!count || count <= 0) {
+      if (el.hidden) return;
       el.hidden = true;
       el.textContent = "";
       return;
     }
-    el.hidden = false;
-    el.textContent = count > 99 ? "99+" : String(count);
+    if (el.hidden) el.hidden = false;
+    const text = count > 99 ? "99+" : String(count);
+    if (el.textContent !== text) el.textContent = text;
   }
 
   function inboxBadge() {
@@ -409,7 +420,9 @@ duomuApp.register(function* (shared) {
     }
     if (isMobile5Tab() && shared.view === "more") shared.ensureMoreCounts?.();
     updateMobileBadges();
-    shared.syncToastPos?.();
+    // Measuring forces a layout; without a toast on screen it can wait a frame.
+    if ((0, shared.$)("#toasts")?.childElementCount) shared.syncToastPos?.();
+    else shared.tabShell.afterPaint(() => shared.syncToastPos?.());
   }
 
   function refreshMobile5TabForLang() {
@@ -419,6 +432,7 @@ duomuApp.register(function* (shared) {
       drawerCloseBtn.dataset.tip = label;
     }
     shared.resetMobile5TabViewCache?.();
+    shared.tabShell.parkedStale();
     syncMobile5Tab();
   }
 
@@ -433,6 +447,8 @@ duomuApp.register(function* (shared) {
   function onViewportModeChange() {
     placeGlobalSearch();
     const on = isMobile5Tab();
+    // Pages laid out for the other width are drawn again when opened.
+    shared.tabShell.reset();
     document.body.classList.toggle("mob-5tab", on);
     if (!on) {
       closeMobileDrawer({ restoreFocus: false });
@@ -454,6 +470,7 @@ duomuApp.register(function* (shared) {
       }
     } else {
       syncMobile5Tab();
+      void shared.tabShell.warm();
     }
   }
 

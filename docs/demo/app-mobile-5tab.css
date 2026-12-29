@@ -395,6 +395,19 @@
     inset: -6px -6px;
   }
 
+  /* A root tab that was left keeps its layout and scroll position under the
+     current one (app-tab-shell.js). It keeps [hidden], so everything that asks
+     for the visible view still skips it. No inherited property here: that would
+     restyle the whole subtree on every switch. */
+  body.mob-5tab .main > .view[hidden][data-parked] {
+    display: flex !important;
+    position: absolute !important; /* some views set their own by id */
+    inset: 0;
+    z-index: -1;
+    opacity: 0;
+    content-visibility: hidden;
+  }
+
   /* ── Tab 2: Full-screen Tasks view hosting real #task-panel ── */
   #v-tasks {
     display: flex;

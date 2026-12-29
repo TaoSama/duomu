@@ -330,6 +330,7 @@
 
     function syncDocTitle(m, cur) {
       if (typeof document === "undefined" || typeof document.title !== "string") return;
+      if ($("#v-wb")?.hidden) return; // drawn ahead of time or parked behind another tab
       const base = typeof window !== "undefined" && window.__duomuDemo
         ? tx("demo.title", "Duomu 演示")
         : tx("app.title", "Duomu");
