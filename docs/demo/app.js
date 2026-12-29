@@ -603,26 +603,31 @@ duomuApp.register(function* (shared) {
     if (ses.status === "fulfilled" && typeof shared.preloadPromptLibrary === "function") (0, shared.preloadPromptLibrary)();
     if (ses.status === "fulfilled" && typeof shared.loadBookmarks === "function") shared.loadBookmarks(true);
     const applySuper = (value) => {
+      const prevEntries = shared.sup?.entries;
       shared.sup = (0, shared.normSup)(value);
       typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(undefined);
       typeof shared.promptButtonsRevSeen === "function" && shared.promptButtonsRevSeen(shared.sup.prompt_buttons_rev);
       if (typeof shared.markSupFresh === "function") shared.markSupFresh();
       shared.superRead.receive(shared.sup.read);
+      const joinedLive = typeof shared.syncHistoryWithLive === "function"
+        && !!(0, shared.syncHistoryWithLive)(prevEntries, { live: !compactStartup });
       (0, shared.applyWorkbench)();
       shared.syncLeaderPins?.(shared.sup, { firstFrame: true });
       if (typeof shared.renderResourceAlerts === "function") shared.renderResourceAlerts();
       if (typeof shared.syncDockBadge === "function") shared.syncDockBadge({ force: true });
+      return joinedLive;
     };
-    if (su.status === "fulfilled") applySuper(su.value);
+    let joinedLive = false;
+    if (su.status === "fulfilled") joinedLive = applySuper(su.value);
     else if (su.status === "timeout") {
       suSettled.then((late) => {
         if (late.status !== "fulfilled" || !stillCurrent()) return;
         if (typeof shared.supFreshness === "number" && shared.supFreshness !== startingFreshness) return;
-        applySuper(late.value);
+        const lateJoined = applySuper(late.value);
         if (!(0, shared.$)("#app").hidden) {
           if (needSuperBeforeShow && location.hash === initialHash) (0, shared.route)();
           (0, shared.renderSide)();
-          if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
+          if (shared.view === "collie") (0, shared.renderSuper)(lateJoined ? { preserve: true } : undefined); else shared.tabShell?.parkedStale("chat");
         }
       });
     }
@@ -639,7 +644,7 @@ duomuApp.register(function* (shared) {
         const freshPosition = (launchRead?.id !== shared.superRead.read?.id || launchRead?.first_unread !== shared.superRead.read?.first_unread)
           && launchPlacement === shared.readPlacement && launchJump === shared.jumpSeq;
         if (shared.readOpenPending || freshPosition) (0, shared.openSuperRead)();
-        else (0, shared.renderSuper)();
+        else (0, shared.renderSuper)(joinedLive ? { preserve: true } : undefined);
       }
       if (shared.view === "pane") (0, shared.renderHead)();
     }

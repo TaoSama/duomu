@@ -448,7 +448,7 @@ duomuApp.register(function* (shared) {
   }
   async function loadSuperReadAnchor(id, current) {
     if (id && !superMessage(id) && !runs.folded.has(id)) {
-      await (0, shared.loadAround)(id, current, true);
+      await (0, shared.loadAround)(id, current, true, { forUnread: true });
     }
   }
 
@@ -471,6 +471,7 @@ duomuApp.register(function* (shared) {
       // scrollTop) and close the navigation without marking the position as a
       // jump pin.
       shared.mainChatScroll.landSnapshot(token, saved);
+      if (typeof shared.bridgeUnreadHistory === "function") void (0, shared.bridgeUnreadHistory)();
       return;
     }
     if (!shared.superRead.unread) {
@@ -502,6 +503,7 @@ duomuApp.register(function* (shared) {
       id: target.dataset.id,
       viewportY: target.getBoundingClientRect().top,
     });
+    if (typeof shared.bridgeUnreadHistory === "function") void (0, shared.bridgeUnreadHistory)();
     markSuperRead();
     updateSuperJump();
   }

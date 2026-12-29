@@ -91,6 +91,7 @@ BROWSER_TESTS = (
     "scripts/test/today-summary-shift-browser.test.mjs",
     "scripts/test/fold-header-restore-browser.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
+    "scripts/test/unread-window-browser.test.mjs",
 )
 
 

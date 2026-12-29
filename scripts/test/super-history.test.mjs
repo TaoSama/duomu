@@ -282,3 +282,108 @@ test("loadOlder and loadNewer always request non-bottom anchor snapshots for pag
   assert.ok(captureOpts.every((opts) => opts && opts.allowBottom === false),
     `pagination captureSnapshot must pass { allowBottom: false }, got ${JSON.stringify(captureOpts)}`);
 });
+
+test("syncHistoryWithLive joins a compact-startup historyWindow once the full live window arrives", async () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: mk(647, 670), earlier: true };
+    ({
+      loadAround, syncHistoryWithLive, chatEntries,
+      readingHistory: () => !!historyWindow,
+      setSup: (entries) => { const prev = sup.entries; sup = { entries, earlier: true }; return syncHistoryWithLive(prev, { live: true }); },
+    });
+  `, {
+    mk, pendingSays: [], view: "collie",
+    duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    $: () => ({ parentElement: { scrollHeight: 500, clientHeight: 500, scrollTop: 0 } }),
+    renderSuper() {}, mainChatScroll: historyScrollStub(),
+    api: () => ({ entries: mk(576, 624), before: "e576", after: "e624", more: true, newer: true }),
+  });
+
+  await run.loadAround("e600", () => true, true, { forUnread: true });
+  assert.equal(run.readingHistory(), true, "gap between startup=1 (e647..e670) and around (e576..e624) keeps historyWindow open");
+  assert.equal(run.chatEntries().at(-1).id, "e624");
+
+  const joined = run.setSup(mk(471, 670));
+  assert.equal(joined, true, "full 200-entry SSE snapshot overlaps e624 and exits historyWindow");
+  assert.equal(run.readingHistory(), false);
+  assert.equal(run.chatEntries()[0].id, "e471");
+  assert.equal(run.chatEntries().at(-1).id, "e670");
+});
+
+test("syncHistoryWithLive preserves evicted head entries in older as live slides, and drops older on a >200 disconnect gap", async () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: mk(601, 800), earlier: true };
+    ({
+      loadAround, syncHistoryWithLive, chatEntries,
+      readingHistory: () => !!historyWindow,
+      setSup: (entries) => { const prev = sup.entries; sup = { entries, earlier: true }; return syncHistoryWithLive(prev, { live: true }); },
+    });
+  `, {
+    mk, pendingSays: [], view: "collie",
+    duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    $: () => ({ parentElement: { scrollHeight: 500, clientHeight: 500, scrollTop: 0 } }),
+    renderSuper() {}, mainChatScroll: historyScrollStub(),
+    api: () => ({ entries: mk(576, 624), before: "e576", after: "e624", more: true, newer: true }),
+  });
+
+  await run.loadAround("e600", () => true, true, { forUnread: true });
+  assert.equal(run.readingHistory(), false, "200-unread around joins immediately with e601..e800");
+  assert.equal(run.chatEntries().length, 225);
+
+  // Live slides forward by 5 entries: e601..e605 must move into older rather than vanish.
+  run.setSup(mk(606, 805));
+  assert.equal(run.chatEntries().length, 230);
+  assert.equal(run.chatEntries()[0].id, "e576");
+  assert.equal(run.chatEntries().find((e) => e.id === "e601")?.id, "e601");
+  assert.equal(run.chatEntries().at(-1).id, "e805");
+
+  // A >200-entry disconnect gap (e805 < e1101) drops detached older instead of creating a silent hole.
+  run.setSup(mk(1101, 1300));
+  assert.equal(run.chatEntries()[0].id, "e1101");
+  assert.equal(run.chatEntries().at(-1).id, "e1300");
+});
+
+test("syncHistoryWithLive auto-bridges a bounded unread gap but leaves deep search history windows untouched", async () => {
+  const mk = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => ({ id: "e" + (lo + i) }));
+  const calls = [];
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: mk(827, 850), earlier: true };
+    ({
+      loadAround, syncHistoryWithLive, chatEntries,
+      readingHistory: () => !!historyWindow,
+      setSup: (entries) => { const prev = sup.entries; sup = { entries, earlier: true }; return syncHistoryWithLive(prev, { live: true }); },
+    });
+  `, {
+    mk, pendingSays: [], view: "collie",
+    duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    $: () => ({ parentElement: { scrollHeight: 500, clientHeight: 500, scrollTop: 0 } }),
+    renderSuper() {}, mainChatScroll: historyScrollStub(),
+    api(path) {
+      calls.push(path);
+      if (path.includes("around=e600")) return { entries: mk(576, 624), before: "e576", after: "e624", more: true, newer: true };
+      if (path.includes("after=e624")) return { entries: mk(625, 744), before: "e625", after: "e744", more: true, newer: true };
+      if (path.includes("around=e50")) return { entries: mk(26, 74), before: "e26", after: "e74", more: true, newer: true };
+      throw new Error("unexpected path " + path);
+    },
+  });
+
+  // Unread open with 200 unread + 50 events: live window starts at e651, gap e625..e650 is bridged automatically.
+  await run.loadAround("e600", () => true, true, { forUnread: true });
+  run.setSup(mk(651, 850));
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(run.readingHistory(), false, "unread gap bridges into live window");
+  assert.equal(run.chatEntries()[0].id, "e576");
+  assert.equal(run.chatEntries().at(-1).id, "e850");
+  assert.deepEqual(calls, ["/api/super/earlier?around=e600", "/api/super/earlier?after=e624"]);
+
+  // Deep non-unread jump (search / quote) must NOT auto-bridge when new live SSE frames arrive.
+  await run.loadAround("e50", () => true);
+  assert.equal(run.readingHistory(), true);
+  run.setSup(mk(652, 851));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(run.readingHistory(), true, "deep history jump remains bounded");
+  assert.equal(calls.length, 3);
+});

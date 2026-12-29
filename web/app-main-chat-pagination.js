@@ -18,6 +18,8 @@ duomuApp.register(function* (shared) {
     get newerPagerHTML() { return newerPagerHTML; },
     get readingHistory() { return !!historyWindow; },
     get leaveHistory() { return leaveHistory; },
+    get syncHistoryWithLive() { return syncHistoryWithLive; },
+    get bridgeUnreadHistory() { return bridgeUnreadHistory; },
     get chatHistoryRevisionChanged() { return invalidatePagedHistory; },
     get updateHistoricalEntries() { return updateHistoricalEntries; },
     get centerTop() { return centerTop; },
@@ -27,6 +29,9 @@ duomuApp.register(function* (shared) {
 
   let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "";
   let historyWindow = null, historyEpoch = 0;
+  let liveSnapshotSeen = false, unreadBridging = false;
+  const MAX_UNREAD_BRIDGE_PAGES = 2;
+  const isEntryId = (id) => /^e\d+$/.test(String(id || ""));
   const HISTORY_PREFETCH_MS = 10_000;
   function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
@@ -154,9 +159,10 @@ duomuApp.register(function* (shared) {
     olderPrefetch.cancel();
   }
   function joinLive() {
+    if (!historyWindow) return false;
     const { entries, more, newer, before, after } = historyWindow;
     const first = liveEntries()[0]?.id;
-    if (newer && (!first || !duomuChatUnread.atOrAfter(after, first))) return;
+    if (newer && (!first || !duomuChatUnread.atOrAfter(after, first))) return false;
     const prefix = entries.filter((e) => !first || !duomuChatUnread.atOrAfter(e.id, first));
     if (prefix.length) {
       older = [...prefix, ...older];
@@ -164,9 +170,62 @@ duomuApp.register(function* (shared) {
       olderBefore = before;
     }
     leaveHistory();
+    return true;
+  }
+  async function bridgeUnreadHistory() {
+    if (unreadBridging || !liveSnapshotSeen || !historyWindow?.forUnread || !historyWindow.newer ||
+        historyWindow.newerFailed || shared.mainChatScroll?.navigating) return false;
+    if (shared.view !== "collie" && !shared.tabShell?.isParked?.("chat")) return false;
+    unreadBridging = true;
+    try {
+      while (historyWindow?.forUnread && historyWindow.newer && !historyWindow.newerFailed &&
+          (historyWindow.unreadBridgePages || 0) < MAX_UNREAD_BRIDGE_PAGES &&
+          !shared.mainChatScroll?.navigating &&
+          (shared.view === "collie" || !!shared.tabShell?.isParked?.("chat"))) {
+        const h = historyWindow;
+        if (olderBusy || h.newerBusy) break;
+        h.unreadBridgePages = (h.unreadBridgePages || 0) + 1;
+        await loadNewer();
+        if (historyWindow !== h) return true;
+      }
+      return !historyWindow;
+    } finally {
+      unreadBridging = false;
+    }
+  }
+  // Keep paged history coherent when a fuller or newer live snapshot arrives:
+  // 1) preserve evicted head rows in `older` when the live window slides forward;
+  // 2) stitch an overlapping `historyWindow` back into live (e.g. after a compact
+  //    startup=1 or cached localStorage snapshot is replaced by the full window).
+  function syncHistoryWithLive(prevEntries, { live = false } = {}) {
+    if (live) liveSnapshotSeen = true;
+    if (!historyWindow && older.length && Array.isArray(prevEntries) && prevEntries.length &&
+        Array.isArray(shared.sup?.entries) && shared.sup.entries.length) {
+      const prevLast = prevEntries.at(-1)?.id;
+      const nextFirst = shared.sup.entries[0]?.id;
+      if (isEntryId(prevLast) && isEntryId(nextFirst)) {
+        if (duomuChatUnread.atOrAfter(prevLast, nextFirst)) {
+          const haveOlder = new Set(older.map((e) => e.id));
+          const evicted = prevEntries.filter((e) => e?.id && isEntryId(e.id) &&
+            !haveOlder.has(e.id) && !duomuChatUnread.atOrAfter(e.id, nextFirst));
+          if (evicted.length) older = [...older, ...evicted];
+        } else {
+          older = [];
+          olderMore = null;
+          olderBefore = "";
+          olderFailedBefore = "";
+        }
+      }
+    }
+    if (!historyWindow) return false;
+    if (joinLive()) return true;
+    if (historyWindow?.forUnread && historyWindow.newer && liveSnapshotSeen && !shared.mainChatScroll?.navigating) {
+      void bridgeUnreadHistory();
+    }
+    return false;
   }
   // A missing target returns null. A failed or superseded request returns false.
-  async function loadAround(id, current, nearest = false) {
+  async function loadAround(id, current, nearest = false, { forUnread = false } = {}) {
     if (!id) return false;
     const epoch = historyEpoch;
     if (liveEntries().some((e) => e.id === id)) {
@@ -187,6 +246,10 @@ duomuApp.register(function* (shared) {
       olderPrefetch.cancel();
       olderFailedBefore = "";
       mergeTopicColors(r.topic_colors);
+      if (forUnread) {
+        r.forUnread = true;
+        r.unreadBridgePages = 0;
+      }
       historyWindow = r;
       joinLive();
     }

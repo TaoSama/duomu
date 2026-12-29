@@ -685,6 +685,7 @@ duomuApp.register(function* (shared) {
       const previous = superRead.read;
       const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
+      const prevEntries = sup.entries;
       sup = (0, shared.normSup)(JSON.parse(e.data));
       if (typeof sup.prompt_buttons === "boolean") typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(undefined);
       else typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
@@ -695,6 +696,8 @@ duomuApp.register(function* (shared) {
         shared.chatHistoryRevisionChanged?.();
         shared.chatTopicRevisionChanged?.();
       }
+      const joinedLive = typeof shared.syncHistoryWithLive === "function"
+        && !!(0, shared.syncHistoryWithLive)(prevEntries, { live: true });
       (0, shared.renderResourceAlerts)();
       if (view !== "collie") shared.renderRouterFailover?.();
       if (typeof markSupFresh === "function") markSupFresh();
@@ -732,7 +735,7 @@ duomuApp.register(function* (shared) {
             bgWantFollow = false;
             bgFollowPrev = null;
           }
-          queueBgChat({ preserve: canceledFollow || (readChanged && !follow) });
+          queueBgChat({ preserve: joinedLive || canceledFollow || (readChanged && !follow) });
           (0, shared.saveSuperRead)();
         }
       }
