@@ -49,6 +49,7 @@ duomuApp.register(function* (shared) {
     reader.close(restoreFocus);
   }
   reader.configure({
+    narrow: shared.narrow,
     api(body, opts) {
       return (0, shared.api)("/api/super/lark-artifact/read", { body, signal: opts?.signal });
     },

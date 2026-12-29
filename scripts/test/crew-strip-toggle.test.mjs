@@ -329,8 +329,31 @@ test("isMobileDevice classifies real devices independently of viewport width or 
   assert.equal(pureTouchFallback.shared.isMobileDevice(), true);
 });
 
+test("mobile starts off, remembers opt-in and leaves the desktop default untouched", () => {
+  const h = createRenderHarness({ mobile: true });
+  function check(shown) {
+    assert.equal(h.crewBox.hidden, !shown);
+    assert.equal(h.crewBtn.getAttribute("aria-checked"), String(shown));
+  }
+  check(false);
+  h.setMobile(false);
+  h.touchMQ.fireChange(false);
+  check(true);
+  h.setMobile(true);
+  h.touchMQ.fireChange(true);
+  check(false);
+  assert.equal(h.storage.getItem("duomu.crewStrip.mobile"), null);
+  h.shared.toggleCrewStrip();
+  check(true);
+  assert.equal(h.storage.getItem("duomu.crewStrip.mobile"), "true");
+  assert.equal(h.storage.getItem("duomu.crewStrip.desktop"), null);
+  const reload = createRenderHarness({ mobile: true, stored: Object.fromEntries(h.storage._map) });
+  assert.equal(reload.crewBox.hidden, false);
+  assert.equal(reload.crewBtn.getAttribute("aria-checked"), "true");
+});
+
 test("crewStrip preference persists independently per device, prevents first-paint flash, and syncs across tabs", () => {
-  // Default shown on both endpoints
+  // Desktop defaults to shown without writing a preference.
   const fresh = createRenderHarness({ mobile: false });
   assert.equal(fresh.crewBox.hidden, false);
   assert.equal(fresh.crewBtn.getAttribute("aria-checked"), "true");
@@ -342,11 +365,11 @@ test("crewStrip preference persists independently per device, prevents first-pai
   assert.equal(fresh.storage.getItem("duomu.crewStrip.desktop"), "false");
   assert.equal(fresh.storage.getItem("duomu.crewStrip.mobile"), null);
 
-  // Mobile endpoint remains shown even when desktop is hidden
+  // Mobile defaults to hidden independently of the desktop preference.
   fresh.setMobile(true);
   fresh.shared.syncCrewStripVisibility();
-  assert.equal(fresh.crewBox.hidden, false);
-  assert.equal(fresh.crewBtn.getAttribute("aria-checked"), "true");
+  assert.equal(fresh.crewBox.hidden, true);
+  assert.equal(fresh.crewBtn.getAttribute("aria-checked"), "false");
 
   // First-paint hidden state applies immediately during module init when stored false
   const preHidden = createRenderHarness({ mobile: true, stored: { "duomu.crewStrip.mobile": "false" } });
@@ -369,8 +392,8 @@ test("crewStrip preference persists independently per device, prevents first-pai
 
   preHidden.storage.clear();
   preHidden.fireStorage(null);
-  assert.equal(preHidden.crewBox.hidden, false);
-  assert.equal(preHidden.crewBtn.getAttribute("aria-checked"), "true");
+  assert.equal(preHidden.crewBox.hidden, true);
+  assert.equal(preHidden.crewBtn.getAttribute("aria-checked"), "false");
 
   // Hybrid device switching touchMQ updates visibility to match the active device class
   const hybrid = createRenderHarness({ mobile: false, stored: { "duomu.crewStrip.desktop": "true", "duomu.crewStrip.mobile": "false" } });

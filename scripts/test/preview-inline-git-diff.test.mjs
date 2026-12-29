@@ -489,6 +489,7 @@ test("shipped shell markup, i18n dictionary, and CSS wiring match specification"
     "reader.backFull",
     "reader.backFullBtn",
     "reader.noUncommitted",
+    "reader.emptyFileDiff",
     "reader.untrackedBadge",
     "reader.diffRegion",
     "reader.diffAddedSr",
@@ -496,4 +497,241 @@ test("shipped shell markup, i18n dictionary, and CSS wiring match specification"
   ]) {
     assert.ok(i18n.includes(`"${key}"`), `missing i18n key ${key}`);
   }
+
+  // C27-06: diff line-number & no-newline styles follow Design System tokens (incl. Kami --em-style).
+  const readerCSS = readWeb("app-reader.css");
+  const diffGutterBlock = readerCSS.match(/\.fv-diff-ln,\s*\.fv-diff-sign\s*\{[^}]*\}/);
+  assert.ok(diffGutterBlock, "missing .fv-diff-ln, .fv-diff-sign CSS block");
+  assert.match(diffGutterBlock[0], /color:\s*var\(--code-ln\)/);
+  assert.doesNotMatch(diffGutterBlock[0], /var\(--fg-3\)/);
+  const diffMetaBlock = readerCSS.match(/\.fv-diff-row\.is-meta\s*\{[^}]*\}/);
+  assert.ok(diffMetaBlock, "missing .fv-diff-row.is-meta CSS block");
+  assert.match(diffMetaBlock[0], /font-style:\s*var\(--em-style\)/);
+  assert.doesNotMatch(diffMetaBlock[0], /font-style:\s*italic/);
+  assert.match(readerCSS, /\.fv-diff-large\s+\.fv-diff-add\s*\{[^}]*var\(--hl-add\)/);
+  assert.match(readerCSS, /\.fv-diff-large\s+\.fv-diff-remove\s*\{[^}]*var\(--hl-del\)/);
+  assert.match(readerCSS, /\.fv-diff-large\s+\.fv-diff-no-nl\s*\{[^}]*var\(--em-style\)/);
+});
+
+test("C27-11 & C27-13: 0-byte untracked/staged empty files show empty diff state with back button, hide wrap, and omit +0 badge", async () => {
+  for (const status of ["untracked", "modified"]) {
+    const i18n = loadI18n("zh");
+    const mod = loadRendering({
+      i18n,
+      fetchFileDiff: async () => ({
+        status,
+        base: status === "modified" ? "HEAD" : "",
+        rel_path: ".gitkeep",
+        added: 0,
+        removed: 0,
+        truncated: false,
+        patch: "",
+      }),
+    });
+    const cur = {
+      reqPath: "/repo/.gitkeep",
+      path: "/repo/.gitkeep",
+      machine: "",
+      rawText: "",
+      truncated: false,
+      size: 0,
+      canDl: true,
+      sameMachine: false,
+      isMarkdown: false,
+      langLabel: "",
+    };
+    mod.bindings.fvCur = cur;
+    mod.bindings.fileSeq = 1;
+    mod.bindings.probeFileDiff("fv", cur, 1);
+    await new Promise((r) => setTimeout(r, 0));
+
+    mod.bindings.toggleFileDiff("fv");
+    const body = mod.elements.get("#fv-body");
+    assert.equal(body._classes.has("is-code"), false, `${status} empty file should not render blank code box`);
+    assert.match(body.innerHTML, /空文件，没有文本改动/);
+    assert.match(body.innerHTML, /data-fv-diff-back>返回全文<\/button>/);
+    assert.equal(mod.elements.get("#fv-wrap").hidden, true, `${status} empty diff must hide soft-wrap toggle`);
+    assert.equal(mod.elements.get("#fv-copy-wrap").hidden, true, `${status} empty diff must hide copy button`);
+
+    const metaWrap = mod.elements.get("#fv-path").querySelector(".fv-diff-meta-wrap");
+    assert.ok(metaWrap, "diff scope badge still shown");
+    const inline = metaWrap.children[1];
+    assert.equal(inline.children.length, 1, `${status} 0-byte file must not render +0 counts badge`);
+
+    // Live zh -> en language switch updates empty state message.
+    i18n.setLang("en", { persist: false, notify: true });
+    assert.match(body.innerHTML, /Empty file, no text diff/);
+    assert.match(body.innerHTML, /data-fv-diff-back>Back to full file<\/button>/);
+  }
+});
+
+test("C27-13: delete-only diff renders only removed count without misleading green +0", async () => {
+  const mod = loadRendering({
+    fetchFileDiff: async () => ({
+      status: "modified",
+      base: "HEAD",
+      rel_path: "trim.go",
+      added: 0,
+      removed: 5,
+      truncated: false,
+      patch: "--- a/trim.go\n+++ b/trim.go\n@@ -1,5 +0,0 @@\n-a\n-b\n-c\n-d\n-e\n",
+    }),
+  });
+  const cur = {
+    reqPath: "/repo/trim.go",
+    path: "/repo/trim.go",
+    machine: "",
+    rawText: "",
+    truncated: false,
+    size: 0,
+    canDl: true,
+    sameMachine: false,
+    isMarkdown: false,
+    langLabel: "Go",
+  };
+  mod.bindings.fvCur = cur;
+  mod.bindings.fileSeq = 2;
+  mod.bindings.probeFileDiff("fv", cur, 2);
+  await new Promise((r) => setTimeout(r, 0));
+
+  mod.bindings.toggleFileDiff("fv");
+  const metaWrap = mod.elements.get("#fv-path").querySelector(".fv-diff-meta-wrap");
+  const counts = metaWrap.children[1].children[1];
+  assert.equal(counts.className, "fv-diff-counts");
+  assert.equal(counts.children.length, 1, "delete-only diff must not include .add (+0)");
+  assert.equal(counts.children[0].className, "del");
+  assert.equal(counts.children[0].textContent, "−5");
+});
+
+test("C27-12: large diff degrades to coalesced lightweight <pre class='fv-pre fv-large fv-diff-large'> without sticky grid rows", () => {
+  const { bindings, elements } = loadRendering({ i18n: loadI18n("zh") });
+  const body = elements.get("#fv-body");
+  const addedLines = Array.from({ length: 5005 }, (_, i) => `+line-${i}`).join("\n");
+  const patch = `--- /dev/null\n+++ b/huge.txt\n@@ -0,0 +1,5005 @@\n${addedLines}\n\\ No newline at end of file\n`;
+
+  const res = bindings.renderInlineDiffBody(body, {
+    status: "untracked",
+    base: "",
+    added: 5005,
+    removed: 0,
+    truncated: true,
+    patch,
+  }, "fv-code-src", false);
+
+  assert.equal(res.empty, false);
+  assert.equal(res.large, true);
+  assert.equal(body._classes.has("is-code"), true);
+  assert.match(body.innerHTML, /<pre class="fv-pre fv-large fv-diff-large" id="fv-code-src" role="region" aria-label="Git 改动内容">/);
+  assert.doesNotMatch(body.innerHTML, /fv-diff-row/, "large diff must not construct per-line sticky grid rows");
+  assert.doesNotMatch(body.innerHTML, /\bstyle=/, "strict CSP: zero inline style attributes");
+  assert.match(body.innerHTML, /<span class="fv-diff-meta">@@ -0,0 \+1,5005 @@<\/span>/);
+  assert.match(body.innerHTML, /<span class="fv-diff-add">\+line-0\n\+line-1/);
+  assert.match(body.innerHTML, /<span class="fv-diff-no-nl">\\ No newline at end of file<\/span>/);
+  assert.match(body.innerHTML, /改动较长，仅显示前 1 MB。/);
+  // Coalesced spans: 1 meta + 1 add + 1 no-nl = 3 spans total for 5005 lines.
+  const spanCount = (body.innerHTML.match(/<span /g) || []).length;
+  assert.equal(spanCount, 3, `expected 3 coalesced spans for 5005-line diff, got ${spanCount}`);
+});
+
+test("C27-15: viewing Diff then switching to inbox file or syncFileBar without copyKey resets copy i18n dataset", () => {
+  const { bindings, elements } = loadRendering({ i18n: loadI18n("zh") });
+  const copyBtn = elements.get("#fv-copy");
+
+  // Simulate viewing Git diff: sets i18nTip / i18nAria to reader.copyDiff.
+  bindings.syncFileBar("fv", { copyable: true, copyTitle: "复制改动", copyKey: "reader.copyDiff" });
+  assert.equal(copyBtn.dataset.i18nTip, "reader.copyDiff");
+  assert.equal(copyBtn.dataset.i18nAria, "reader.copyDiff");
+
+  // Opening an inbox attachment (e.g. plain text) sets copyKey="reader.copyAll".
+  bindings.syncFileBar("fv", { copyable: true, copyTitle: "复制全文", copyKey: "reader.copyAll" });
+  assert.equal(copyBtn.dataset.i18nTip, "reader.copyAll");
+  assert.equal(copyBtn.dataset.i18nAria, "reader.copyAll");
+
+  // Calling syncFileBar without copyKey clears stale dataset keys rather than keeping reader.copyDiff.
+  bindings.syncFileBar("fv", { copyable: true, copyTitle: "复制改动", copyKey: "reader.copyDiff" });
+  bindings.syncFileBar("fv", { copyable: true, copyTitle: "自定义复制" });
+  assert.equal(copyBtn.dataset.i18nTip, undefined);
+  assert.equal(copyBtn.dataset.i18nAria, undefined);
+  assert.equal(copyBtn.dataset.tip, "自定义复制");
+
+  // Verify openInboxFile and openDeliveryDiff pass explicit copyKey in source.
+  const src = readWeb("app-file-preview-rendering.js");
+  assert.match(src, /langLabel:\s*"HTML"[^\n]*copyKey:\s*"reader\.copyAll"/);
+  assert.match(src, /langLabel:\s*"Markdown",\s*copyable:\s*true,[^\n]*copyKey:\s*"reader\.copyMd",\s*downloadable:\s*true/);
+  assert.match(src, /langLabel:\s*lang \? lang\.label : "",\s*copyable:\s*true,[^\n]*copyKey:\s*"reader\.copyAll",\s*downloadable:\s*true/);
+  assert.match(src, /langLabel:\s*"Diff",\s*copyable:\s*!!patch,[^\n]*copyKey:\s*"reader\.copyDiff"/);
+});
+
+test("C27-16: language switch skips hidden preview surface (preserving quote selection) and wide &diff=1 restores scroll", async () => {
+  const i18n = loadI18n("zh");
+  const restored = [];
+  const mod = loadRendering({
+    i18n,
+    fetchFileDiff: async () => ({
+      status: "modified",
+      base: "HEAD",
+      rel_path: "a.go",
+      added: 1,
+      removed: 1,
+      truncated: false,
+      patch: "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n",
+    }),
+  });
+  const appEl = makeElement("app");
+  const paneEl = makeElement("file-view");
+  const baseLookup = mod.shared.$;
+  mod.shared.$ = (sel) => sel === "#app" ? appEl : sel === "#file-view" ? paneEl : baseLookup(sel);
+  mod.shared.restoreSimpleScroll = (el, snap) => {
+    restored.push({ el, snap });
+    el.scrollTop = snap.scrollTop;
+  };
+
+  // 1. Wide reader (rv) had diffOn=true, then user returned to main view (view="collie")
+  // with side drawer open (app.has-file) selecting text for quoting.
+  const rvCur = {
+    reqPath: "/repo/a.go", path: "/repo/a.go", machine: "", rawText: "new\n",
+    truncated: false, size: 4, canDl: true, isMarkdown: false, langLabel: "Go",
+    diffOn: true,
+    diffState: { status: "modified", base: "HEAD", added: 1, removed: 1, patch: "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n" },
+  };
+  mod.bindings.rvCur = rvCur;
+  mod.shared.view = "collie";
+  appEl.classList.add("has-file");
+  paneEl.hidden = false;
+  mod.shared._quoteCleared = 0;
+
+  // Switching language must NOT redraw hidden rvCur or clear active quote selection.
+  i18n.setLang("en", { persist: false, notify: true });
+  assert.equal(mod.shared._quoteCleared, 0, "hidden rv surface must not clear quoteSelection on i18n change");
+
+  // Conversely, when in wide view (view="file") with hidden fvCur having diffOn=true,
+  // switching language must NOT redraw hidden fvCur or clear active quote selection.
+  mod.bindings.fvCur = { ...rvCur, diffOn: true };
+  mod.bindings.rvCur = null;
+  mod.shared.view = "file";
+  appEl.classList.remove("has-file");
+  paneEl.hidden = true;
+  i18n.setLang("zh", { persist: false, notify: true });
+  assert.equal(mod.shared._quoteCleared, 0, "hidden fv surface must not clear quoteSelection on i18n change");
+
+  // 2. Wide &diff=1 back navigation passes restore into probeFileDiff and restores scroll after autoOpen.
+  const scroller = mod.elements.get("#rv-scroller");
+  scroller.scrollTop = 340;
+  const wideCur = {
+    reqPath: "/repo/a.go", path: "/repo/a.go", machine: "", rawText: "new\n",
+    truncated: false, size: 4, canDl: true, isMarkdown: false, langLabel: "Go",
+  };
+  mod.bindings.rvCur = wideCur;
+  mod.bindings.wideSeq = 11;
+  mod.shared.view = "file";
+  const snap = { scrollTop: 340, atBottom: false };
+  mod.bindings.probeFileDiff("rv", wideCur, 11, { autoOpen: true, restore: snap });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(wideCur.diffOn, true);
+  assert.equal(restored.length, 1, "restoreSimpleScroll must run after autoOpen renders Diff");
+  assert.equal(restored[0].el, scroller);
+  assert.deepEqual(restored[0].snap, snap);
+  assert.equal(scroller.scrollTop, 340, "wide &diff=1 back navigation preserves saved scrollTop");
+  assert.equal(wideCur.diffScroll.full.top, 0, "saved diff scroll must not contaminate diffScroll.full");
 });

@@ -157,7 +157,7 @@
   .conv-mode { padding: 0 5px; font-size: var(--fs-tiny); gap: 4px; }
   .conv-act-btn { padding: 0 10px; }
 }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .inbox-split { grid-template-columns: 1fr; gap: 8px; }
   .inbox-split.has-cur :is(.inbox-col, .inbox-chs), .inbox-split:not(.has-cur) .inbox-detail { display: none; }
   /* Full-screen chat on phone when a conversation is open: hide parent header & 6 automation tabs. */

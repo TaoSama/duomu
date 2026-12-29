@@ -17,7 +17,7 @@
 .thread-rail[hidden] { display: none; }
 #v-duomu[data-task-docked] .thread-rail { right: calc(var(--task-dock-reserve, 338px) + 10px); }
 #detail:not(.chat-mode) .thread-rail { display: none; }
-@media (width > 760px) and ((height > 500px) or (not (pointer: coarse))) {
+@media (min-width: 600px) and ((height > 500px) or (not (pointer: coarse))) {
   /* Keep the main chat's tools and messages in separate columns. */
   #v-duomu #super-thread.has-rail {
     padding-inline-end: max(
@@ -178,7 +178,7 @@
 .ptx-nowash .tr-dot.is-topic { --dot-c: var(--fg) !important; }
 .ptx-nowash .mts-seg { background: var(--fg-3) !important; }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .thread-rail { display: none !important; }
   .query-jump-btn:not([hidden]) { display: inline-grid; min-width: 44px; min-height: 44px; }
   #detail:not(.chat-mode) .query-jump-btn { display: none; }

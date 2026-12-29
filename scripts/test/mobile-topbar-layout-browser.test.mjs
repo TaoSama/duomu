@@ -46,6 +46,7 @@ async function open(t, { width, height, mobile = false, lang = "zh", theme = "li
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (err) => errors.push(err.message));
+  await page.addInitScript(installHeaderFixture);
   await page.goto(demo + path, { waitUntil: "networkidle" });
   t.after(() => assert.deepEqual(errors, [], "page errors"));
   return page;
@@ -55,8 +56,8 @@ function rectsOverlap(a, b) {
   return a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
 }
 
-async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neon (High)", queue = "", badgeCount = 0, idle = false, statusText = "", apply = false, where = "" } = {}) {
-  await page.evaluate(({ kind, model, queue, badgeCount, idle, statusText, apply, where }) => {
+function installHeaderFixture() {
+  window.seedDuomuHeader = ({ kind = "antigravity", model = "Gemini Neon (High)", queue = "", badgeCount = 0, idle = false, statusText = "", apply = false, where = "" }) => {
     const rk = document.querySelector("#router-kind");
     if (rk) rk.textContent = kind;
     const rm = document.querySelector("#router-model");
@@ -87,11 +88,13 @@ async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neo
         recall.replaceChildren();
       }
     }
-  }, { kind, model, queue, badgeCount, idle, statusText, apply, where });
+  };
 }
 
-async function inspectHeader(page, headerSelector) {
-  return page.evaluate((sel) => {
+async function inspectHeader(page, headerSelector, fixture = null) {
+  return page.evaluate(({ sel, fixture }) => {
+    // Boot and model refreshes can overwrite a seeded mobile header between browser calls.
+    if (fixture) window.seedDuomuHeader(fixture);
     const head = document.querySelector(sel);
     const vis = (el) => {
       if (!el || el.hidden) return false;
@@ -155,7 +158,7 @@ async function inspectHeader(page, headerSelector) {
       allIconBtns: allIconBtns.map((el) => ({ id: el.id || el.className, box: box(el) })),
       visibleText,
     };
-  }, headerSelector);
+  }, { sel: headerSelector, fixture });
 }
 
 test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine badge and bell-off recall badge, single-line meta, 44px touch targets", async (t) => {
@@ -176,7 +179,7 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
   for (const c of cases) {
     const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang, theme: c.theme }, "#/collie");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
-    await seedDuomuHeader(page, {
+    const m = await inspectHeader(page, "#v-duomu > .d-head", {
       kind: c.kind,
       model: "Gemini Neon (High) · 思考 高",
       queue: c.queue,
@@ -187,7 +190,6 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
       where: "host-a",
     });
 
-    const m = await inspectHeader(page, "#v-duomu > .d-head");
     assert.equal(m.overflowX, false, `${c.name}: zero horizontal overflow`);
     assert.ok(m.title && m.name && m.kind && m.meta, `${c.name}: header title/name/kind/meta visible`);
     assert.equal(m.modelVisible, false, `${c.name}: redundant #router-model hidden on phone`);
@@ -308,7 +310,7 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
   ]) {
     const page = await open(t, { width: vp.width, height: vp.height, mobile: false, lang: "zh", theme: "light" }, "#/collie");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
-    await seedDuomuHeader(page, {
+    await page.evaluate((fixture) => window.seedDuomuHeader(fixture), {
       kind: "antigravity",
       model: "Gemini Neon (High)",
       queue: "1 条事件排队中",
@@ -353,7 +355,7 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
     await page.keyboard.press("Escape");
     for (const badgeCount of [1, 0]) {
       const label = `half-900-team-quota-badge${badgeCount}`;
-      await seedDuomuHeader(page, {
+      await page.evaluate((fixture) => window.seedDuomuHeader(fixture), {
         kind: "antigravity",
         model: "Gemini Neon (High)",
         queue: "1 条事件排队中",

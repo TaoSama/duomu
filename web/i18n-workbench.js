@@ -265,6 +265,8 @@
     "wb.tagConclusion": ["结论", "Conclusion"],
     "wb.tagReport": ["任务回报", "Report"],
     "wb.tagAlert": ["异常", "Alert"],
+    "wb.tagAlertFatal": ["严重", "Critical"],
+    "wb.tagAlertWarn": ["预警", "Warning"],
     "wb.tagReply": ["待回", "Reply"],
     "wb.tagWatch": ["关注", "Watch"],
     "wb.tagNeedReply": ["待你回复", "Needs reply"],

@@ -162,6 +162,7 @@ duomuApp.register(function* (shared) {
     const id = shared.inboxCur, conv = shared.inboxDetail?.conv;
     const personal = !confirmDraft && button.hasAttribute("data-conv-send-personal");
     if (inboxReplies.has(id)) return;
+    if (!confirmDraft && typeof shared.clearEmptyInboxDraft === "function") (0, shared.clearEmptyInboxDraft)(id);
     const draft = shared.inboxDraft, input = shared.inboxInput, topicContext = shared.inboxTopicContext, mode = shared.inboxMode;
     const revisions = { ...shared.inboxEditorRevisions };
     const larkReply = shared.inboxLark.sendOpts();

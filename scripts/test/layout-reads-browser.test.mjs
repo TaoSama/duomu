@@ -25,6 +25,18 @@ function countReads() {
   };
 }
 
+// Reads made right after adding `id` to the page. Observers of <body> run before
+// the first await resumes, so a chat still drawing in the background is not counted.
+const readsOnAdding = (page, tag, id) => page.evaluate(async ([tag, id]) => {
+  window.__reads.length = 0;
+  const el = Object.assign(document.createElement(tag), { id });
+  document.body.append(el);
+  await null;
+  const reads = [...window.__reads];
+  el.remove();
+  return reads;
+}, [tag, id]);
+
 async function readsDuring(page, run, arg) {
   await page.evaluate(() => { window.__reads.length = 0; });
   await page.evaluate(run, arg);
@@ -42,21 +54,8 @@ for (const viewport of [{ width: 390, height: 844, mobile: true }, { width: 1440
     const { page } = await openMobile5TabDemo(counted, t, viewport);
     await page.locator("#super-thread .msg").first().waitFor();
 
-    const menu = await readsDuring(page, () => {
-      const el = document.createElement("div");
-      el.id = "zz-menu";
-      document.body.append(el);
-      el.remove();
-    });
-    assert.deepEqual(menu, [], "adding a menu to the page measures nothing");
-
-    const bar = await readsDuring(page, () => {
-      const el = document.createElement("button");
-      el.id = "update-bar";
-      document.body.append(el);
-    });
-    assert.ok(bar.includes("update-bar"), "the update bar is still measured when it appears");
-    await page.evaluate(() => document.querySelector("#update-bar").remove());
+    assert.deepEqual(await readsOnAdding(page, "div", "zz-menu"), [], "adding a menu to the page measures nothing");
+    assert.ok((await readsOnAdding(page, "button", "update-bar")).includes("update-bar"), "the update bar is still measured when it appears");
 
     for (const hash of ["#/settings/general", "#/collie"]) {
       const reads = await readsDuring(page, (h) => { location.hash = h; }, hash);

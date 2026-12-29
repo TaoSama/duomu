@@ -92,7 +92,8 @@ async function checkSettingsWidth(page, right) {
 
 const cases = [
   { name: "390-phone", width: 390, height: 844, touch: true, side: 0 },
-  { name: "709-portrait", width: 709, height: 735, touch: true, side: 0 },
+  { name: "640-portrait", width: 640, height: 800, touch: true, side: 222 },
+  { name: "709-portrait", width: 709, height: 735, touch: true, side: 222 },
   { name: "768-landscape", width: 768, height: 670, touch: true, side: 223, right: 36, savedSide: 313 },
   { name: "820-touch-tablet", width: 820, height: 1180, touch: true, side: 238 },
   { name: "900-desktop", width: 900, height: 700, touch: false, side: 313, savedSide: 313 },
@@ -179,6 +180,9 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
       const pageErrors = [];
       context.on("page", (page) => page.on("pageerror", (error) => pageErrors.push(error.message)));
       subtest.after(() => assert.deepEqual(pageErrors, []));
+      if (touch) await context.addInitScript(() => {
+        if (window === window.top && location.origin !== "null") localStorage.setItem("duomu.crewStrip.mobile", "true");
+      });
       const page = await openDemo(context, { width, right, savedSide });
       const layout = await page.evaluate(() => {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
@@ -198,9 +202,9 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
       assert.ok(layout.shellFits);
       assert.ok(layout.rightEdges.every((edge) => Math.abs(edge - width) < 1));
       const toggle = page.locator(".sidebar-toggle");
-      const compact = touch && width > 760 && width <= 1000;
+      const compact = touch && width >= 600 && width <= 1000;
       assert.equal(await toggle.isVisible(), compact || !touch);
-      if (width <= 760 || compact) {
+      if (width < 600 || compact) {
         assert.ok(layout.slotTop >= layout.titleBottom, "quota uses its own row");
         assert.ok(layout.quotaFits, "the quota summary is fully visible");
         assert.ok(layout.metaFits, "metadata fits its own line boxes");
@@ -309,7 +313,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
       await composer.waitFor();
       assert.equal(await toggle.getAttribute("aria-expanded"), "false");
       assert.equal(await page.locator(".side").isVisible(), false);
-      await page.setViewportSize({ width: 709, height: 735 });
+      await page.setViewportSize({ width: 599, height: 735 });
       await toggle.waitFor({ state: "hidden" });
       await page.setViewportSize({ width: 1024, height: 768 });
       await page.locator(".side").waitFor();
@@ -442,7 +446,7 @@ test("Phone search stays capsule, aligned and fluid through fold transitions", {
     samples.push({ label, ...sample, issues });
     await saveScreenshot(page, "search-fold-" + label);
   };
-  for (const width of [344, 360, 384, 412, 640]) {
+  for (const width of [344, 360, 384, 412, 599]) {
     await page.setViewportSize({ width, height: 800 });
     await check(String(width), width, 800);
   }

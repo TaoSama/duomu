@@ -192,6 +192,8 @@ duomuApp.register(function* (shared) {
       history.replaceState({ ...history.state, hs: undefined }, "");
     }
   }
+  // A phone drawer owns a history entry. Dismiss it before switching to an anchored panel.
+  shared.narrowMQ?.addEventListener?.("change", () => closeHeaderStatus());
   function fitHeaderStatus() {
     if ((0, shared.narrow)()) {
       (0, shared.$$)(".hs-wrap.is-compact").forEach((w) => w.classList.remove("is-compact"));

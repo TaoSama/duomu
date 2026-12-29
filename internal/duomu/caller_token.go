@@ -328,16 +328,16 @@ func (sp *Super) lookupWorkerCallerToken(instanceID string) (workerCallerTokenRe
 	return rec, true
 }
 
-func (sp *Super) lookupRouterCallerToken(ctx context.Context, id, hash string) (routerCallerTokenRecord, bool) {
-	rec, valid, refresh := sp.checkRouterCallerToken(id, hash)
+func (sp *Super) lookupRouterCallerToken(ctx context.Context, id, hash string) (routerCallerTokenRecord, bool, bool) {
+	rec, valid, refresh := sp.checkRouterCallerToken(id, hash, nil)
 	if refresh {
-		sp.refreshRouterAuth(ctx)
-		rec, valid, _ = sp.checkRouterCallerToken(id, hash)
+		result := sp.refreshRouterAuth(ctx)
+		rec, valid, refresh = sp.checkRouterCallerToken(id, hash, result)
 	}
-	return rec, valid
+	return rec, valid, refresh && rec.Machine != ""
 }
 
-func (sp *Super) checkRouterCallerToken(id, hash string) (routerCallerTokenRecord, bool, bool) {
+func (sp *Super) checkRouterCallerToken(id, hash string, result *routerListResult) (routerCallerTokenRecord, bool, bool) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := sp.now()
@@ -354,7 +354,24 @@ func (sp *Super) checkRouterCallerToken(id, hash string) (routerCallerTokenRecor
 			break
 		}
 		a, live := sp.cachedRouterLiveLocked(time.Now())
-		return rec, live && rec.matches(a), !live
+		if live {
+			return rec, rec.matches(a), false
+		}
+		// Only an answer from this attachment can establish absence.
+		answered := result != nil && result.ok && result.answered[rec.Machine] &&
+			result.identity.machine == rec.Machine && result.identity.epoch != 0 &&
+			sp.routerIdentityCurrentLocked(result.identity, result.sampledAt[rec.Machine])
+		if !answered {
+			return rec, false, true
+		}
+		// A newer failed view read can discard a matching auth sample.
+		// That sample cannot grant access or prove the pane is gone.
+		sampleAt := result.sampledAt[rec.Machine]
+		a, present := result.byName[routerName]
+		newerAbsence := sp.routerLiveKnown && sp.lastRouterLive == nil && sp.routerLiveSampleAt.After(sampleAt)
+		rejected := !present || !rec.matches(a) || newerAbsence ||
+			sp.routerClosedSince(rec.Machine, a.Pane, a.WorkspaceID, result.identity.closeSeq, sampleAt)
+		return rec, false, !rejected
 	}
 	return routerCallerTokenRecord{}, false, false
 }
@@ -422,13 +439,18 @@ func (s *Server) machinePaired(machine string) bool {
 //   - valid is true only when its cryptographic hash matches an unrevoked,
 //     non-expired server record whose machine is still paired.
 func (s *Server) boundCaller(r *http.Request) (bc boundCaller, isBound, valid bool) {
+	bc, isBound, status := s.boundCallerStatus(r)
+	return bc, isBound, isBound && status == 0
+}
+
+func (s *Server) boundCallerStatus(r *http.Request) (boundCaller, bool, int) {
 	if s == nil || r == nil {
-		return boundCaller{}, false, false
+		return boundCaller{}, false, 0
 	}
 	auth := r.Header.Get("Authorization")
 	tok, ok := strings.CutPrefix(auth, "Bearer ")
 	if !ok {
-		return boundCaller{}, false, false
+		return boundCaller{}, false, 0
 	}
 	tok = strings.TrimSpace(tok)
 	switch {
@@ -436,14 +458,14 @@ func (s *Server) boundCaller(r *http.Request) (bc boundCaller, isBound, valid bo
 		rest := strings.TrimPrefix(tok, workerCallerTokenPrefix)
 		instanceID, secret, sep := strings.Cut(rest, ".")
 		if !sep || instanceID == "" || secret == "" || s.sup == nil {
-			return boundCaller{}, true, false
+			return boundCaller{}, true, http.StatusUnauthorized
 		}
 		rec, found := s.sup.lookupWorkerCallerToken(instanceID)
 		if !found || subtle.ConstantTimeCompare([]byte(hashToken(secret)), []byte(rec.TokenHash)) != 1 {
-			return boundCaller{}, true, false
+			return boundCaller{}, true, http.StatusUnauthorized
 		}
 		if !s.machinePaired(rec.Machine) {
-			return boundCaller{}, true, false
+			return boundCaller{}, true, http.StatusUnauthorized
 		}
 		return boundCaller{
 			Kind:       "worker",
@@ -451,28 +473,28 @@ func (s *Server) boundCaller(r *http.Request) (bc boundCaller, isBound, valid bo
 			InstanceID: rec.InstanceID,
 			Generation: rec.Generation,
 			Machine:    rec.Machine,
-		}, true, true
+		}, true, 0
 
 	case strings.HasPrefix(tok, routerCallerTokenPrefix):
 		rest := strings.TrimPrefix(tok, routerCallerTokenPrefix)
 		id, secret, sep := strings.Cut(rest, ".")
 		if !sep || id == "" || secret == "" || s.sup == nil {
-			return boundCaller{}, true, false
+			return boundCaller{}, true, http.StatusUnauthorized
 		}
-		rec, found := s.sup.lookupRouterCallerToken(r.Context(), id, hashToken(secret))
-		if !found {
-			return boundCaller{}, true, false
+		rec, found, unavailable := s.sup.lookupRouterCallerToken(r.Context(), id, hashToken(secret))
+		if unavailable && s.machinePaired(rec.Machine) {
+			return boundCaller{}, true, http.StatusServiceUnavailable
 		}
-		if !s.machinePaired(rec.Machine) {
-			return boundCaller{}, true, false
+		if !found || !s.machinePaired(rec.Machine) {
+			return boundCaller{}, true, http.StatusUnauthorized
 		}
 		return boundCaller{
 			Kind:     "router",
 			RouterID: rec.ID,
 			Machine:  rec.Machine,
-		}, true, true
+		}, true, 0
 	default:
-		return boundCaller{}, false, false
+		return boundCaller{}, false, 0
 	}
 }
 

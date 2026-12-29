@@ -1,4 +1,4 @@
-// Mobile 5-Tab navigation shell, session drawer, Tasks root host, and live badges (< 720px).
+// Mobile 5-Tab navigation shell, session drawer, Tasks root host, and live badges (< 600px).
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
@@ -19,7 +19,7 @@ duomuApp.register(function* (shared) {
   const t = (key, fallback, vars) => shared.tx(key, fallback, vars);
   const esc = (v) => shared.esc(String(v ?? ""));
   const mobile5TabMQ = typeof matchMedia === "function"
-    ? matchMedia("(max-width: 719.98px)")
+    ? matchMedia("(max-width: 599.98px)")
     : { matches: false };
 
   const app = (0, shared.$)("#app");
@@ -435,7 +435,16 @@ duomuApp.register(function* (shared) {
     syncMobile5Tab();
   }
 
+  // Move the existing trigger and description together, preserving search state and listeners.
+  function placeGlobalSearch() {
+    const button = (0, shared.$)("#side-search-fulltext");
+    const tip = (0, shared.$)("#side-search-fulltext-tip");
+    const anchor = isMobile5Tab() ? drawerCloseBtn : (0, shared.$)("#side-select-btn");
+    if (button && tip && anchor?.parentElement && button.parentElement !== anchor.parentElement) anchor.before(button, tip);
+  }
+
   function onViewportModeChange() {
+    placeGlobalSearch();
     const on = isMobile5Tab();
     document.body.classList.toggle("mob-5tab", on);
     if (!on) {
@@ -461,6 +470,7 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  placeGlobalSearch();
   mobile5TabMQ.addEventListener?.("change", onViewportModeChange);
   addEventListener("resize", () => {
     const on = isMobile5Tab();

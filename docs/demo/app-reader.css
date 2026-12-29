@@ -158,7 +158,7 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .fv-diff-sign {
   position: sticky;
   z-index: 1;
-  color: var(--fg-3);
+  color: var(--code-ln);
   background: var(--code-bg);
   user-select: none;
   -webkit-user-select: none;
@@ -226,8 +226,12 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .fv-diff-row.is-meta {
   grid-template-columns: minmax(0, 1fr);
   color: var(--t-meta);
-  font-style: italic;
+  font-style: var(--em-style);
 }
+.fv-diff-large .fv-diff-meta { color: var(--t-meta); }
+.fv-diff-large .fv-diff-add { color: var(--hl-add); }
+.fv-diff-large .fv-diff-remove { color: var(--hl-del); }
+.fv-diff-large .fv-diff-no-nl { color: var(--t-meta); font-style: var(--em-style); }
 .fv-diff-empty {
   margin: 76px auto 0;
   max-width: 320px;
@@ -440,8 +444,10 @@ button.fv-crumb-more { flex: none; text-decoration: none; }
   .fv-diff-sign { left: calc(var(--fv-ln-digits) * 1ch + 16px); }
   .fv-diff-text { padding-right: 12px; }
 }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .app.has-file, .app.has-run { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 599.98px), (max-width: 1000px) and (pointer: coarse) {
   #file-view .fv-head {
     padding: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) 2px max(4px, env(safe-area-inset-left));
     gap: 0;

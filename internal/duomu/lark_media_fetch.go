@@ -431,6 +431,23 @@ func (sp *Super) failPendingLarkMediaLocked(target string, t *Trigger) bool {
 		cur.RetryAt, cur.RetryHoldUntil = time.Time{}, time.Time{}
 		cur.LarkMediaRefs = nil
 		cur.LarkMediaUnavailable = true
+		if !tracksDelivery(cur, ref) {
+			machine := ""
+			if ref == routerName {
+				machine = sp.routerMachineLocked()
+			} else if w := sp.st.Workers[ref]; w != nil {
+				machine = w.Machine
+			}
+			ensureMap(&cur.DeliveryFailures)
+			cur.DeliveryFailures[ref] = deliveryFailure{
+				Target:    ref,
+				TriggerID: cur.ID,
+				Machine:   machine,
+				Reason:    larkMediaExpiredFailure,
+				FailedAt:  notice.At.UTC(),
+				EntryID:   notice.ID,
+			}
+		}
 	}) {
 		return false
 	}

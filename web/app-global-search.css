@@ -133,7 +133,15 @@ dialog.sheet.global-search {
   :is(#thread, #x-thread) [data-loc-at].flash { animation-duration: .8s; }
 }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (min-width: 600px) and (max-width: 760px) {
+  .search-preview .tr-head, .search-preview .tr-subbar, .search-preview .tr-foot { padding-inline: 8px; flex-wrap: wrap; }
+  .search-preview .tr-foot-acts { flex-wrap: wrap; }
+}
+@media (pointer: coarse) {
+  .search-scopes.seg button, .search-preview .icon-btn, .search-preview .btn { min-height: 44px; }
+  .search-preview .icon-btn { min-width: 44px; }
+}
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   dialog.sheet.global-search {
     width: calc(100vw - 16px);
     height: calc(var(--vh) - 16px);
