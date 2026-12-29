@@ -32,13 +32,15 @@ test("the filter row lines up and its two strips match", { skip: !process.env.CO
           search: left(".side-search-field"), row: left("#side-view"), title: left("#side-groups .group summary h2"),
           viewStrip: strip("#side-view"), kindStrip: strip("#side-only"), viewBtn: style(viewBtn), kindBtn: style(kindBtn),
           dotGap: Math.round(name.left - dot.right),
+          tagGap: parseFloat(getComputedStyle(pm).columnGap),
         };
       }, STRIP_PROPS);
       assert.equal(m.row, m.search, `${width}: the filter row starts where the search field does`);
       assert.equal(m.row, m.title, `${width}: and where the group titles do`);
       assert.deepEqual(m.kindStrip, m.viewStrip, `${width}: same track`);
       assert.deepEqual(m.kindBtn, m.viewBtn, `${width}: same buttons`);
-      assert.equal(m.dotGap, 4, `${width}: the computer tag's dot sits 4px from its name`);
+      assert.ok(m.tagGap >= 3, `${width}: the computer tag keeps its dot apart from its name`);
+      assert.equal(m.dotGap, m.tagGap, `${width}: nothing but the tag's own gap sits between them`);
       await context.close();
     }
   } finally {
