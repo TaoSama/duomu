@@ -596,15 +596,20 @@ test("v4 Mobile 390: >=44px [···] with project creation, bottom-sheet Entry A
   withDemo({ hash: "#/", width: 390, lang: "zh", mobile: true }, async (page) => {
     await page.locator("#side-groups details.group.proj:not(.lark-task-fold)").first().waitFor();
 
-    // 1. Mobile keeps only the flat 44px More button inline.
+    // 1. Mobile keeps only the compact 32px More button inline with a >=44px transparent outer hit area.
     const mobileBtns = await page.evaluate(() => {
       const add = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-add]");
       const more = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]");
       const ar = add.getBoundingClientRect(), mr = more.getBoundingClientRect();
-      return { addW: ar.width, addH: ar.height, moreW: mr.width, moreH: mr.height, shadow: getComputedStyle(more).boxShadow };
+      const af = getComputedStyle(more, "::after");
+      const hasAfter = af.content && af.content !== "none" && af.position === "absolute";
+      const hitW = Math.max(mr.width, hasAfter ? (parseFloat(af.width) || 0) : 0);
+      const hitH = Math.max(mr.height, hasAfter ? (parseFloat(af.height) || 0) : 0);
+      return { addW: ar.width, addH: ar.height, moreW: mr.width, moreH: mr.height, hitW, hitH, shadow: getComputedStyle(more).boxShadow };
     });
     assert.ok(mobileBtns.addW === 0 && mobileBtns.addH === 0, `unexpected inline [+]: ${JSON.stringify(mobileBtns)}`);
-    assert.ok(mobileBtns.moreW >= 44 && mobileBtns.moreH >= 44, `mobile [···] < 44px: ${JSON.stringify(mobileBtns)}`);
+    assert.ok(mobileBtns.moreW >= 32 && mobileBtns.moreW <= 34 && mobileBtns.moreH >= 32 && mobileBtns.moreH <= 34
+      && mobileBtns.hitW >= 44 && mobileBtns.hitH >= 44, `mobile [···] compact + >=44px hit: ${JSON.stringify(mobileBtns)}`);
     assert.equal(mobileBtns.shadow, "none");
 
     // 2. Entry A opens bottom sheet (.sheet) with >= 48px items.

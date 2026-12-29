@@ -90,12 +90,10 @@
   .login { bottom: auto; height: var(--vh); transform: translateY(var(--vtop, 0px)); }
   .login-card input { font-size: var(--fs-lead); }
   .login-card input, .login-card .btn { height: 44px; }
-  .side-head .icon-btn, .side-foot .icon-btn { width: 44px; height: 44px; }
+  .side-head .icon-btn, .side-foot .icon-btn { position: relative; width: 32px; height: 32px; }
+  .side-head .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
+  .side-foot .icon-btn::after { content: ""; position: absolute; inset: -6px -4px; }
   .foot-status { min-height: 44px; }
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) { height: 44px; }
-  /* the strip buttons sit inside the strip's 2px inset; their touch area reaches its full height */
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { position: relative; }
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button::before { content: ""; position: absolute; inset: -2px 0; }
   .group > :is(summary, .group-label) { padding-block: 8px; }
   .group h2, .group > :is(summary, .group-label), .count-pill, .item .name .by-duomu { font-size: var(--fs-small); }
   /* Long-press on the Duomu nav row must not trigger the system callout or text selection. */
@@ -132,6 +130,12 @@
   .keys button { min-width: 44px; height: 40px; font-size: var(--fs-meta); }
   /* With the keyboard up the home indicator is hidden; drop its padding. */
   .kb-open .composer, .kb-open .detail:not(.chat-mode) .composer, .kb-open #v-ext .composer, .kb-open .viewer[data-mode="screen"] ~ .keys { padding-bottom: 8px; }
+}
+@media (max-width: 599.98px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) { height: 44px; }
+  /* the strip buttons sit inside the strip's 2px inset; their touch area reaches its full height */
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { position: relative; }
+  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button::before { content: ""; position: absolute; inset: -2px 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   /* Snackbars sit at the bottom, inset 16px from the edges, clear of safe area and composer. */
