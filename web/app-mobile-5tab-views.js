@@ -364,6 +364,8 @@ duomuApp.register(function* (shared) {
       chatPlaced = shared.superRead.read?.latest || "";
       chatDrawn = true;
       await (0, shared.openSuperRead)();
+      // Its input reads sizes from the page: set now, they do not restyle it in the frame of the tap.
+      if (shared.tabShell.isParked("chat")) shared.taskDock?.syncLayoutMetrics();
     },
     hide() {
       chatPlaced = shared.superRead.read?.latest || "";

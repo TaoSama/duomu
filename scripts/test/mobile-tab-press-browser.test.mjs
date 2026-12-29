@@ -146,4 +146,15 @@ for (const [name, launch] of Object.entries(engines)) {
     t.diagnostic(`restyled per return: ${counts} of ${all}`);
     if (counts.length) assert.ok(counts[2] < all / 2, `restyled per return: ${counts} of ${all}`);
   });
+
+  test(`${name}: the first opening of a chat drawn ahead of time does not have to size its input`, async (t) => {
+    const { page } = await openMobile5TabDemo(browser, t, {}, "#/more");
+    await page.waitForFunction(() => document.querySelectorAll("[data-parked]").length >= 4);
+    await page.waitForTimeout(2500);
+    const lift = () => page.evaluate(() => document.querySelector("#super-composer").style.getPropertyValue("--pending-list-lift"));
+    const before = await lift();
+    await tap(page, "chat");
+    assert.notEqual(await lift(), "0px", "the demo has something pending above the input");
+    assert.equal(before, await lift());
+  });
 }

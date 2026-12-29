@@ -369,7 +369,7 @@ duomuApp.register(function* (shared) {
           inboxDocAccount = account;
         }
       }
-      const changed = autoData[src] !== r;
+      const changed = autoData[src] !== r, recovered = !!autoErr[src];
       autoData[src] = r;
       if (src === "inbox" && changed) shared.tabShell?.parkedStale("inbox");
       if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {
@@ -378,7 +378,7 @@ duomuApp.register(function* (shared) {
       if (src === "ext") window.duomuLarkReader?.applyExtensionState?.(r.extensions);
       delete autoErr[src];
       if (src === "ext" || src === "inbox") duomuExt.learn(r);
-      if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
+      if (src === "inbox" && (changed || recovered) && shared.view === "wb") shared.workbench.refreshInboxCount();
       if ((src === "inbox" || src === "timers" || src === "ext") && typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
       if (src === "memory") (window.requestIdleCallback || setTimeout)(() => (0, shared.memHTML)(r));
       return r;
