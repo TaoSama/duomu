@@ -84,3 +84,15 @@ test("DESIGN_SYSTEM.md documents unified settings row layout and mobile transpar
   assert.match(spec, /--ctl-h/);
   assert.match(spec, /--hit-min/);
 });
+
+test("out-of-scope shared helpers and baseline label colors remain untouched", () => {
+  const autoSet = read("web/app-automation-settings.js");
+  const exportedWorker = autoSet.match(/function workerAgentFields\([\s\S]*?\n  \}/);
+  assert.ok(exportedWorker, "workerAgentFields exists");
+  assert.doesNotMatch(exportedWorker[0], /\bsrow-field\b/, "exported workerAgentFields must stay untouched for Feishu bot form");
+  const exportedKind = autoSet.match(/function agentKindHTML\([\s\S]*?\n  \}/);
+  assert.ok(exportedKind, "agentKindHTML exists");
+  assert.doesNotMatch(exportedKind[0], /\bsrow-field\b/, "exported agentKindHTML must stay untouched for Switch Agent modal");
+  assert.doesNotMatch(read("web/ext-conv.js"), /srow-danger\s+conv-danger-label/, "conv-danger-label keeps original non-red text color");
+  assert.doesNotMatch(read("web/inbox-history.js"), /srow-danger\s+conv-danger-label/, "doc AI conv-danger-label keeps original non-red text color");
+});

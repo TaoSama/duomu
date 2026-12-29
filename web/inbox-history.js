@@ -87,7 +87,7 @@
         </div>
         ${ai.anyone ? `<div class="conv-rule srow srow-flush">
             <div class="srow-main">
-              <span class="srow-title srow-danger conv-danger-label">${tx("inbox.allowDanger", "允许危险操作")}</span>
+              <span class="srow-title conv-danger-label">${tx("inbox.allowDanger", "允许危险操作")}</span>
               <div class="srow-ctrl">${docAISwitch("allow_dangerous", escDoc(tx("inbox.allowDanger", "允许危险操作")), ai.allow_dangerous, state.busy, "doc-ai-danger-desc")}</div>
             </div>
             <p class="ext-warn" id="doc-ai-danger-desc">${tx("inbox.dangerDesc", "关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。")}</p>

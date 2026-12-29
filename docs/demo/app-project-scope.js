@@ -324,7 +324,7 @@ duomuApp.register(function* (shared) {
     }
 
     const strictControlHTML = isTopic
-      ? `<div class="scopes-pref-row scopes-pref-tri srow srow-flush">
+      ? `<div class="scopes-pref-row scopes-pref-tri srow">
         <div class="srow-main">
           <label class="srow-title" for="scope-strict-${compact ? "sheet" : "page"}">${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</label>
           <div class="srow-ctrl">
@@ -337,7 +337,7 @@ duomuApp.register(function* (shared) {
         </div>
         <small class="srow-desc" data-scope-strict-desc>${esc(strictDescText())}</small>
       </div>`
-      : `<div class="scopes-pref-row srow srow-flush">
+      : `<div class="scopes-pref-row srow">
         <div class="srow-main">
           <span class="srow-title">${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</span>
           <div class="srow-ctrl">

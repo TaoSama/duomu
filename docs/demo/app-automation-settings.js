@@ -289,21 +289,24 @@ duomuApp.register(function* (shared) {
   }
 
   const kindOpts = (v) => [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`).join("");
+  // Keep shared exported helpers unchanged for out-of-scope callers (switch-agent modal, Feishu bot form).
   const modelPick = (who, model, effort, alias) => `
-        <label class="srow-field"><span class="srow-key">Alias</span><span class="srow-val"><select name="${who}_alias" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.aliasPickTitle") ?? "用哪个 alias 启动")}" data-value="${(0, shared.esc)(alias || "")}"><option value="${(0, shared.esc)(alias || "")}" selected>${(0, shared.esc)(alias || "-")}</option></select></span></label>
-        <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.model") ?? "模型"}</span><span class="srow-val"><select name="${who}_model" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.model") ?? "模型")}" data-value="${(0, shared.esc)(model || "")}"><option value="${(0, shared.esc)(model || "")}" selected>${(0, shared.esc)(model || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></span></label>
-        <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.effort") ?? "思考强度"}</span><span class="srow-val"><select name="${who}_effort" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.effort") ?? "思考强度")}" data-value="${(0, shared.esc)(effort || "")}"><option value="${(0, shared.esc)(effort || "")}" selected>${(0, shared.esc)(shared.EFFORT_LABEL[effort] || effort || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></span></label>`;
+        <label>Alias<select name="${who}_alias" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.aliasPickTitle") ?? "用哪个 alias 启动")}" data-value="${(0, shared.esc)(alias || "")}"><option value="${(0, shared.esc)(alias || "")}" selected>${(0, shared.esc)(alias || "-")}</option></select></label>
+        <label>${globalThis.DuomuI18n?.t("set.model") ?? "模型"}<select name="${who}_model" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.model") ?? "模型")}" data-value="${(0, shared.esc)(model || "")}"><option value="${(0, shared.esc)(model || "")}" selected>${(0, shared.esc)(model || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></label>
+        <label>${globalThis.DuomuI18n?.t("set.effort") ?? "思考强度"}<select name="${who}_effort" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.effort") ?? "思考强度")}" data-value="${(0, shared.esc)(effort || "")}"><option value="${(0, shared.esc)(effort || "")}" selected>${(0, shared.esc)(shared.EFFORT_LABEL[effort] || effort || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></label>`;
   const many = (cur) => (0, shared.machineChoices)(cur || "").length > 1;
-  const machinePick = (name, cur, title) => `<select name="${name}" data-pick="compact" data-title="${title}">${(0, shared.machineOptions)((0, shared.machineChoices)(cur || ""), cur || "")}</select>`;
+  const machinePick = (name, cur, title) => `<select name="${name}" data-title="${title}">${(0, shared.machineOptions)((0, shared.machineChoices)(cur || ""), cur || "")}</select>`;
   function agentKindHTML(who, kind, title) {
-    return `<label class="srow-field"><span class="srow-key">Agent</span><span class="srow-val"><select name="${who}_kind" data-pick="compact" data-title="${title}">${kindOpts(kind)}</select></span></label>`;
+    return `<label>Agent<select name="${who}_kind" data-title="${title}">${kindOpts(kind)}</select></label>`;
   }
   function workerAgentFields(s, { showMachine = many(s.worker_machine), machineTitle = globalThis.DuomuI18n?.t("set.workerMachineTitle") ?? "派活默认在哪台电脑" } = {}) {
-    return `<div class="srow-fields srow-divided">
+    return `<div class="set-grid four">
         ${agentKindHTML("worker", s.worker_kind, "Agent")}
         ${modelPick("worker", s.worker_model, s.worker_effort, s.worker_alias)}
-        ${showMachine ? `<label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}</span><span class="srow-val">${machinePick("worker_machine", s.worker_machine, machineTitle)}</span></label>` : ""}
-        <label class="srow-stack"><span class="srow-key">${globalThis.DuomuI18n?.t("set.dir") ?? "目录"}</span><input name="worker_cwd" class="mono" value="${(0, shared.esc)((0, shared.tilde)(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+      </div>
+      <div class="set-grid three">
+        ${showMachine ? `<label>${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}${machinePick("worker_machine", s.worker_machine, machineTitle)}</label>` : ""}
+        <label class="${showMachine ? "span2" : "span3"}">${globalThis.DuomuI18n?.t("set.dir") ?? "目录"}<input name="worker_cwd" class="mono" value="${(0, shared.esc)((0, shared.tilde)(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
       </div>`;
   }
   function workerAgentValues(f, cur) {
@@ -315,7 +318,22 @@ duomuApp.register(function* (shared) {
     };
   }
 
-  const routerMachineField = (machine, hint) => `<div class="srow-field-wrap"><label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}</span><span class="srow-val">${machinePick("router_machine", machine, globalThis.DuomuI18n?.t("set.routerMachineTitle") ?? "Duomu 自己在哪台电脑上运行")}</span></label><small class="srow-desc">${(0, shared.esc)(hint || (globalThis.DuomuI18n?.t("set.routerMachineHint") ?? "连不上模型时可换电脑，记忆会自动同步。"))}</small></div>`;
+  const routerMachineField = (machine, hint) => `<label>${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.DuomuI18n?.t("set.routerMachineTitle") ?? "Duomu 自己在哪台电脑上运行")}<small>${(0, shared.esc)(hint || (globalThis.DuomuI18n?.t("set.routerMachineHint") ?? "连不上模型时可换电脑，记忆会自动同步。"))}</small></label>`;
+
+  // Settings-page-only row helpers (used exclusively in Settings -> Duomu).
+  const settingsMachinePick = (name, cur, title) => `<select name="${name}" data-pick="compact" data-title="${title}">${(0, shared.machineOptions)((0, shared.machineChoices)(cur || ""), cur || "")}</select>`;
+  const settingsAgentKindHTML = (who, kind, title) => `<label class="srow-field"><span class="srow-key">Agent</span><span class="srow-val"><select name="${who}_kind" data-pick="compact" data-title="${title}">${kindOpts(kind)}</select></span></label>`;
+  const settingsModelPick = (who, model, effort, alias) => `
+        <label class="srow-field"><span class="srow-key">Alias</span><span class="srow-val"><select name="${who}_alias" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.aliasPickTitle") ?? "用哪个 alias 启动")}" data-value="${(0, shared.esc)(alias || "")}"><option value="${(0, shared.esc)(alias || "")}" selected>${(0, shared.esc)(alias || "-")}</option></select></span></label>
+        <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.model") ?? "模型"}</span><span class="srow-val"><select name="${who}_model" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.model") ?? "模型")}" data-value="${(0, shared.esc)(model || "")}"><option value="${(0, shared.esc)(model || "")}" selected>${(0, shared.esc)(model || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></span></label>
+        <label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.effort") ?? "思考强度"}</span><span class="srow-val"><select name="${who}_effort" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.effort") ?? "思考强度")}" data-value="${(0, shared.esc)(effort || "")}"><option value="${(0, shared.esc)(effort || "")}" selected>${(0, shared.esc)(shared.EFFORT_LABEL[effort] || effort || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></span></label>`;
+  const settingsRouterMachineField = (machine, hint) => `<div class="srow-field-wrap"><label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}</span><span class="srow-val">${settingsMachinePick("router_machine", machine, globalThis.DuomuI18n?.t("set.routerMachineTitle") ?? "Duomu 自己在哪台电脑上运行")}</span></label><small class="srow-desc">${(0, shared.esc)(hint || (globalThis.DuomuI18n?.t("set.routerMachineHint") ?? "连不上模型时可换电脑，记忆会自动同步。"))}</small></div>`;
+  const settingsWorkerAgentFields = (s, { showMachine = many(s.worker_machine), machineTitle = globalThis.DuomuI18n?.t("set.workerMachineTitle") ?? "派活默认在哪台电脑" } = {}) => `<div class="srow-fields srow-divided">
+        ${settingsAgentKindHTML("worker", s.worker_kind, "Agent")}
+        ${settingsModelPick("worker", s.worker_model, s.worker_effort, s.worker_alias)}
+        ${showMachine ? `<label class="srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}</span><span class="srow-val">${settingsMachinePick("worker_machine", s.worker_machine, machineTitle)}</span></label>` : ""}
+        <label class="srow-stack"><span class="srow-key">${globalThis.DuomuI18n?.t("set.dir") ?? "目录"}</span><input name="worker_cwd" class="mono" value="${(0, shared.esc)((0, shared.tilde)(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+      </div>`;
 
   function settingsHTML(r) {
     const s = r.settings, autoCmd = s.auto_approve_command !== false, autoHint = autoApproveHint(autoCmd, !!s.paused);
@@ -324,9 +342,9 @@ duomuApp.register(function* (shared) {
       <section class="card set-sec router-settings">
         <header><h4>${(0, shared.ico)("bot")}${globalThis.DuomuI18n?.t("set.routerTitle") ?? "Duomu 自己"}</h4></header>
         <div class="srow-fields srow-divided">
-          ${agentKindHTML("router", s.router_kind, globalThis.DuomuI18n?.t("set.routerKindTitle") ?? "Duomu 自己用的 agent")}
-          ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
-          ${hasRouterMachine ? routerMachineField(s.router_machine) : ""}
+          ${settingsAgentKindHTML("router", s.router_kind, globalThis.DuomuI18n?.t("set.routerKindTitle") ?? "Duomu 自己用的 agent")}
+          ${settingsModelPick("router", s.router_model, s.router_effort, s.router_alias)}
+          ${hasRouterMachine ? settingsRouterMachineField(s.router_machine) : ""}
           ${shared.routerFailoverPrimaryHTML?.(s.router_failover) || ""}
         </div>
         <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>${globalThis.DuomuI18n?.t("set.moreArgs") ?? "更多启动参数"}</summary>
@@ -338,7 +356,7 @@ duomuApp.register(function* (shared) {
 
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("send")}${globalThis.DuomuI18n?.t("set.workerTitle") ?? "派活默认"}</h4><p>${globalThis.DuomuI18n?.t("set.workerDesc") ?? "Duomu 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。"}</p></header>
-        ${workerAgentFields(s)}
+        ${settingsWorkerAgentFields(s)}
       </section>
 
       <section class="card set-sec">

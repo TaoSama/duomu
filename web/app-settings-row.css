@@ -42,6 +42,14 @@
 .form .conv-rule.srow.srow-flush:last-child { padding-bottom: 0; }
 .tm-field.srow > .tm-when { margin-top: 8px; }
 .form .tm-target.srow-field { width: auto; }
+.form .tm-target.srow-field > .srow-key { flex: none; }
+.form .tm-target.srow-field > .srow-val { max-width: none; }
+.scopes-pref-row.srow { padding: 12px 14px; border-top: var(--bw) solid var(--line); }
+#ha-lease-row > .srow-main > .srow-ctrl { justify-content: flex-start; max-width: 100%; overflow: hidden; }
+#ha-lease-row .ha-kv { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-input-hit { display: inline-flex; align-items: center; }
+.tm-clock-item > .tm-input-hit { height: 100%; }
+.tm-clock-item > .tm-input-hit > input { height: 100%; min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0 6px 0 0; }
 .set-sec .srow-field-wrap.auto-pick-setting { display: flex; flex-direction: column; gap: 0; }
 .set-sec .srow-field-wrap.auto-pick-setting .pick { max-width: 100%; }
 :is(.form, .set-sec) .ext-field.srow-field { display: flex; flex-direction: row; justify-content: space-between; white-space: normal; }
@@ -206,10 +214,12 @@
   margin-top: 0;
 }
 .srow-fields.srow-divided > .srow-field,
-.srow-fields.srow-divided > .srow-field-wrap {
+.srow-fields.srow-divided > .srow-field-wrap,
+.srow-fields.srow-divided > .check {
   padding: 9px 0;
   border-top: var(--bw) solid var(--line);
 }
+.srow-fields.srow-divided > .check { margin: 0; }
 .srow-fields.srow-divided > :first-child {
   padding-top: 0;
   border-top: 0;
@@ -234,8 +244,7 @@
   min-width: 0;
 }
 label.srow-field,
-.set-sec label.srow-field,
-#router-picker .set-grid > label.srow-field {
+.set-sec label.srow-field {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -381,8 +390,22 @@ label.srow-field,
     row-gap: var(--srow-field-gap-touch);
   }
   .srow-fields.srow-divided > .srow-field,
-  .srow-fields.srow-divided > .srow-field-wrap {
+  .srow-fields.srow-divided > .srow-field-wrap,
+  .srow-fields.srow-divided > .check {
     padding: 11px 0;
+  }
+  .tm-field.srow > .tm-when {
+    margin-top: calc(var(--hit-min) - var(--seg-item-h) / 2 - var(--chip-h) / 2 + 2px);
+    row-gap: calc(var(--hit-min) - var(--chip-h) + 4px);
+  }
+  .srow .tm-clock-item.input-group {
+    height: var(--input-h);
+    min-height: var(--input-h);
+  }
+  .srow .tm-clock-item.input-group > .tm-input-hit > input {
+    height: 100%;
+    min-height: 0;
+    font-size: 16px;
   }
 
   /* Enforce desktop ~32px visible height even against legacy page-specific mobile/coarse overrides */
@@ -436,6 +459,7 @@ label.srow-field,
     min-width: var(--chip-h);
   }
   .form .tm-target.srow-field { width: 100%; }
+  .form .tm-target.srow-field > .srow-val { max-width: min(100%, 76%); }
 
   /* Bordered chips inside settings rows use web/app.css shared ::after via --hit-inset-y */
   :is(.srow, .srow-group, .srow-head, .srow-acts, .srow-field, .srow-field-wrap) :is(.chip-btn, .tm-days button) {
@@ -449,7 +473,8 @@ label.srow-field,
 }
 
 /* Switches use ::after for the sliding thumb, so their coarse-pointer invisible hit
-   box uses ::before derived from web/app.css --switch-w / --switch-h / --hit-min. */
+   box uses ::before derived from web/app.css --switch-w / --switch-h / --hit-min.
+   Native <input> cannot host ::after, so their owning <label> expands invisibly to --hit-min. */
 @media (pointer: coarse) {
   :is(.srow, .srow-group, .srow-field, .srow-field-wrap) .switch {
     position: relative;
@@ -458,5 +483,26 @@ label.srow-field,
     content: "";
     position: absolute;
     inset: calc((var(--switch-h) - var(--hit-min)) / 2) calc((var(--switch-w) - var(--hit-min)) / 2);
+  }
+  label.srow-field:has(> .srow-val > input:not([type="checkbox"], [type="radio"])),
+  .srow .tm-input-hit {
+    position: relative;
+    z-index: 1;
+    padding-block: calc((var(--hit-min) - var(--input-h)) / 2);
+    margin-block: calc((var(--input-h) - var(--hit-min)) / 2);
+  }
+  .srow-field-wrap:has(> label.srow-field > .srow-val > input:not([type="checkbox"], [type="radio"])) > .srow-desc {
+    margin-top: 6px;
+  }
+  .srow .tm-clock-item.input-group > .tm-input-hit {
+    height: var(--hit-min);
+    margin-block: calc((var(--input-h) - var(--hit-min)) / 2 - var(--bw));
+    padding-block: 0;
+  }
+  .srow .tm-clock-item.input-group > .tm-input-hit > input {
+    height: calc(var(--input-h) - 2 * var(--bw));
+  }
+  .srow .tm-clock-rm {
+    --hit-inset-y: calc((24px - var(--hit-min)) / 2);
   }
 }

@@ -325,7 +325,7 @@
             </div>
             ${c.anyone ? (c.ext === "larkx" ? `<div class="conv-rule srow srow-flush">
               <div class="srow-main">
-                <span class="srow-title srow-danger conv-danger-label">${esc(tx("inbox.allowDanger", null, "允许危险操作"))}</span>
+                <span class="srow-title conv-danger-label">${esc(tx("inbox.allowDanger", null, "允许危险操作"))}</span>
                 <div class="srow-ctrl"><button type="button" class="switch" role="switch" aria-checked="${!!c.allow_dangerous}" aria-label="${esc(tx("inbox.allowDanger", null, "允许危险操作"))}" aria-describedby="conv-danger-desc" data-conv-danger></button></div>
               </div>
               <p class="ext-warn" id="conv-danger-desc">${tx("inbox.dangerDesc", null, "关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。")}</p>

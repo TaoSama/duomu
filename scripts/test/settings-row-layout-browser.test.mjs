@@ -258,3 +258,190 @@ test("Remaining settings areas (Duomu, Scopes, Prompt Buttons, KB, Ext Detail, I
     }
   }
 });
+
+test("Review R1 P1/P2 regressions: elementFromPoint 44px hits, Timers summary & desktop pickers, Scope box padding, Lease right-ellipsis, Inbox Conv, and out-of-scope modal guard", async (t) => {
+  const measureHitSpan = async (page, selector) => page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    el.scrollIntoView({ block: "center" });
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const ownerLabel = el.closest("label");
+    const isHit = (node) => {
+      if (!node) return false;
+      if (node === el || el.contains(node)) return true;
+      if (ownerLabel && (node === ownerLabel || (ownerLabel.contains(node) && !node.closest("button, select")))) return true;
+      return false;
+    };
+    const cy = Math.round(r.top + r.height / 2);
+    let top = cy, bottom = cy;
+    for (let y = cy; y >= cy - 30; y--) {
+      if (isHit(document.elementFromPoint(cx, y))) top = y;
+      else break;
+    }
+    for (let y = cy; y <= cy + 30; y++) {
+      if (isHit(document.elementFromPoint(cx, y))) bottom = y;
+      else break;
+    }
+    const bottomEdgeNode = document.elementFromPoint(cx, r.bottom - 1);
+    return {
+      visH: Math.round(r.height * 10) / 10,
+      hitSpan: bottom - top + 1,
+      bottomEdgeHitsSelf: isHit(bottomEdgeNode),
+      bottomEdgeTag: bottomEdgeNode?.textContent?.trim() || bottomEdgeNode?.className || "",
+    };
+  }, selector);
+
+  // 1. Timers on 360px & 390px (ZH & EN): summary stays inside card, weekly/custom elementFromPoint hits >= 43px with 0 overlap, custom clock 32px
+  for (const [width, lang] of [[360, "zh"], [390, "zh"], [390, "en"]]) {
+    const page = await open(t, { width, mobile: true, lang }, "#/auto/timers");
+    await page.locator("#timer-form .tm-mode button").first().waitFor({ state: "visible" });
+    const sumCheck = await page.evaluate(() => {
+      const form = document.querySelector("#timer-form").getBoundingClientRect();
+      const sum = document.querySelector("#timer-form .tm-sum");
+      const r = sum.getBoundingClientRect();
+      return { text: sum.textContent.trim(), inView: r.width > 20 && r.left >= form.left - 1 && r.right <= form.right + 1 && r.right <= window.innerWidth };
+    });
+    assert.ok(sumCheck.text.length > 0 && sumCheck.inView, `timers@${width}/${lang}: summary visible inside form (${JSON.stringify(sumCheck)})`);
+
+    const clockHit = await measureHitSpan(page, '#timer-form input[name="clock"]');
+    assert.ok(clockHit.visH >= 30 && clockHit.visH <= 34, `timers@${width}/${lang}: clock visible 32px (${JSON.stringify(clockHit)})`);
+    assert.ok(clockHit.hitSpan >= 43, `timers@${width}/${lang}: clock elementFromPoint >= 43px (${JSON.stringify(clockHit)})`);
+
+    // Switch to custom mode: check mode button, Monday button (incl. bottom edge), All-days chip, and custom clock
+    await page.locator('#timer-form .tm-mode button[data-mode="custom"]').click();
+    await page.locator("#timer-form .tm-days-wrap").waitFor({ state: "visible" });
+    const customCheck = await page.evaluate(() => {
+      const itemH = Math.round(document.querySelector("#timer-form .tm-clock-item").getBoundingClientRect().height);
+      const addH = Math.round(document.querySelector("#timer-form .tm-add-clock").getBoundingClientRect().height);
+      return { itemH, addH };
+    });
+    assert.equal(customCheck.itemH, 32, `timers@${width}/${lang}: custom clock item visible height is 32px`);
+    assert.equal(customCheck.addH, 32, `timers@${width}/${lang}: add-clock button visible height is 32px`);
+
+    for (const sel of [
+      '#timer-form .tm-mode button[data-mode="custom"]',
+      '#timer-form .tm-days[data-days="custom"] button:first-child',
+      "#timer-form .tm-days-wrap [data-all-days]",
+      "#timer-form [data-custom-clock]",
+    ]) {
+      const h = await measureHitSpan(page, sel);
+      assert.ok(h && h.hitSpan >= 43, `timers custom@${width}/${lang} ${sel}: elementFromPoint >= 43px (${JSON.stringify(h)})`);
+      assert.equal(h.bottomEdgeHitsSelf, true, `timers custom@${width}/${lang} ${sel}: bottom edge must hit self (${JSON.stringify(h)})`);
+    }
+
+    // Uncheck the only selected day in custom mode -> inline error hint must stay inside form
+    await page.locator('#timer-form .tm-days[data-days="custom"] button.on').first().click();
+    const errCheck = await page.evaluate(() => {
+      const form = document.querySelector("#timer-form").getBoundingClientRect();
+      const sum = document.querySelector("#timer-form .tm-sum");
+      const r = sum.getBoundingClientRect();
+      return { text: sum.textContent.trim(), inView: r.width > 10 && r.left >= form.left - 1 && r.right <= form.right + 1 && r.right <= window.innerWidth };
+    });
+    assert.ok(errCheck.text.length > 0 && errCheck.inView, `timers custom@${width}/${lang}: inline day-required error stays inside form (${JSON.stringify(errCheck)})`);
+  }
+
+  // 2. Desktop 1440px Timers: channel & target pickers show full "Duomu" without truncation
+  for (const lang of ["zh", "en"]) {
+    const pDesk = await open(t, { width: 1440, mobile: false, lang }, "#/auto/timers");
+    await pDesk.locator("#timer-form .tm-target .pick").first().waitFor({ state: "visible" });
+    const targets = await pDesk.evaluate(() => [...document.querySelectorAll("#timer-form .tm-target .pick .pt")].map((pt) => ({
+      text: pt.textContent.trim(),
+      clipped: pt.scrollWidth > pt.clientWidth + 1,
+    })));
+    assert.ok(targets.length >= 1);
+    for (const item of targets) {
+      assert.equal(item.text, "Duomu", `desktop timers/${lang}: full Duomu label`);
+      assert.equal(item.clipped, false, `desktop timers/${lang}: picker not truncated (${JSON.stringify(item)})`);
+    }
+  }
+
+  // 3. Projects & Topics: .scopes-pref-row keeps >=12px left/right padding on 390px and 1440px
+  for (const width of [390, 1440]) {
+    const pScope = await open(t, { width, mobile: width <= 760, lang: "zh" }, "#/settings/scopes");
+    await pScope.locator("#scopes-settings-body .scopes-pref-row").first().waitFor({ state: "visible" });
+    const pad = await pScope.evaluate(() => {
+      const cs = getComputedStyle(document.querySelector("#scopes-settings-body .scopes-pref-row"));
+      return { left: parseFloat(cs.paddingLeft), right: parseFloat(cs.paddingRight) };
+    });
+    assert.ok(pad.left >= 12 && pad.right >= 12, `scopes@${width}: gray box keeps >=12px horizontal padding (${JSON.stringify(pad)})`);
+  }
+
+  // 4. Duomu Settings: reply_chars & stall_minutes elementFromPoint >= 43px, Notify .check has bottom padding, Switch Agent modal untouched
+  {
+    const pDuomu = await open(t, { width: 390, mobile: true, lang: "zh" }, "#/settings/duomu");
+    await pDuomu.locator('#settings-form input[name="reply_chars"]').waitFor({ state: "visible" });
+    for (const sel of ['#settings-form input[name="reply_chars"]', '#settings-form input[name="stall_minutes"]']) {
+      const h = await measureHitSpan(pDuomu, sel);
+      assert.ok(h && h.visH >= 30 && h.visH <= 34, `duomu ${sel}: visible 32px (${JSON.stringify(h)})`);
+      assert.ok(h && h.hitSpan >= 43, `duomu ${sel}: elementFromPoint >= 43px (${JSON.stringify(h)})`);
+    }
+    const notifyPad = await pDuomu.evaluate(() => {
+      const el = document.querySelector('#settings-form .srow-divided > label.check');
+      return el ? parseFloat(getComputedStyle(el).paddingBottom) : 0;
+    });
+    assert.ok(notifyPad >= 8, `duomu notify check keeps breathing room above divider (got ${notifyPad}px)`);
+
+    // Out-of-scope guard: Switch Agent modal keeps original non-.srow-field layout
+    await pDuomu.evaluate(() => {
+      const html = globalThis.__duomuShared?.agentKindHTML?.("router", "claude", "Agent") || "";
+      return html;
+    });
+    await pDuomu.goto(demo + "?clean#/collie", { waitUntil: "networkidle" });
+    const menuBtn = pDuomu.locator("#v-duomu .d-head [data-menu]").first();
+    if (await menuBtn.count()) {
+      await menuBtn.click();
+      const swBtn = pDuomu.locator('#v-duomu [data-act="switch-router"], [data-act="router-picker"]').first();
+      if (await swBtn.count()) {
+        await swBtn.click();
+        await pDuomu.locator("#router-picker[open]").waitFor({ state: "visible" });
+        const modalSrowCount = await pDuomu.locator("#router-picker-fields .srow-field").count();
+        assert.equal(modalSrowCount, 0, "Switch Agent modal must remain untouched (0 .srow-field)");
+      }
+    }
+  }
+
+  // 5. HA Lease lock: long machine name truncates on the RIGHT (keeps epoch prefix visible)
+  {
+    const pHa = await open(t, { width: 360, mobile: true, lang: "zh" }, "#/devices/connect");
+    await pHa.locator("#ha-lease-row .ha-kv").waitFor({ state: "visible" });
+    const lease = await pHa.evaluate(() => {
+      const row = document.querySelector("#ha-lease-row");
+      const kv = row.querySelector(".ha-kv");
+      kv.textContent = "epoch #14 · prod-backup-macbook-pro-16-m4-max-studio-01 持有";
+      const rr = row.getBoundingClientRect();
+      const kr = kv.getBoundingClientRect();
+      const cs = getComputedStyle(kv);
+      return { leftOk: kr.left >= rr.left, rightOk: kr.right <= rr.right, ellipsis: cs.textOverflow, overflow: cs.overflow };
+    });
+    assert.equal(lease.leftOk && lease.rightOk, true, `lease lock stays inside row bounds (${JSON.stringify(lease)})`);
+    assert.equal(lease.ellipsis, "ellipsis", "lease lock truncates on right with ellipsis");
+  }
+
+  // 6. Inbox Conversation AI settings on 360px/390px (ZH & EN): 32px controls, 44px hits, 0 overflow, baseline non-red danger label
+  for (const [width, lang] of [[360, "en"], [390, "zh"]]) {
+    const pInb = await open(t, { width, mobile: true, lang }, "#/auto/inbox");
+    await pInb.locator(".inbox-row").first().waitFor({ state: "visible" });
+    const grp = pInb.locator(".inbox-row").filter({ hasText: "产品周会" }).first();
+    if (await grp.count()) await grp.click();
+    else await pInb.locator(".inbox-row").first().click();
+    await pInb.locator("[data-conv-cfg]").waitFor({ state: "visible" });
+    await pInb.locator("[data-conv-cfg]").click();
+    await pInb.locator(".conv-settings").waitFor({ state: "visible" });
+    const anyoneBtn = pInb.locator('.conv-settings .seg[data-conv-seg="anyone"] button').nth(1);
+    if (await anyoneBtn.count()) await anyoneBtn.click();
+    await pInb.waitForTimeout(100);
+    const audit = await auditControls(pInb, ".conv-settings", true);
+    assert.equal(audit.overflowX, 0, `inbox-conv@${width}/${lang}: zero overflow`);
+    assert.deepEqual(audit.overlaps, [], `inbox-conv@${width}/${lang}: zero hit overlap`);
+    const dangerColor = await pInb.evaluate(() => {
+      const lbl = document.querySelector(".conv-settings .conv-danger-label");
+      const title = document.querySelector(".conv-settings .srow-title");
+      if (!lbl || !title) return null;
+      return { lbl: getComputedStyle(lbl).color, fg: getComputedStyle(title).color };
+    });
+    if (dangerColor) {
+      assert.equal(dangerColor.lbl, dangerColor.fg, `inbox-conv@${width}/${lang}: allowDanger label keeps baseline fg color`);
+    }
+  }
+});
