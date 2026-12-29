@@ -282,6 +282,27 @@ test("Chat uses the Duomu mark in all skins, themes and selection states", async
   assert.equal(await page.locator(".mob-logo:visible").count(), 0);
 });
 
+test("phone drawer filters use one desktop-height row with independent horizontal scrolling", async (t) => {
+  const desktop = await openDemo(t, { width: 1440, height: 900, mobile: false });
+  const rowHeight = async page => (await page.locator(".side-filter-row").boundingBox()).height;
+  const compact = await rowHeight(desktop.page);
+  for (const opts of [{ width: 390 }, { width: 344, lang: "en", theme: "dark" }]) {
+    const { page } = await openDemo(t, opts);
+    await page.locator("#v-duomu .back").tap();
+    await page.locator("body.mob-drawer-open #side-only button").first().waitFor();
+    assert.equal(await rowHeight(page), compact, "drawer filters occupy one desktop row");
+    for (const id of ["#side-view", "#side-only"]) {
+      const strip = page.locator(id);
+      const last = strip.locator("button").last();
+      assert.ok(await strip.evaluate(el => el.scrollWidth > el.clientWidth && el.scrollHeight <= el.clientHeight));
+      await last.tap();
+      await page.waitForFunction(selector => document.querySelector(selector).lastElementChild.matches(".on"), id);
+      assert.equal(await rowHeight(page), compact);
+      if (id === "#side-view") await strip.locator("button").first().tap();
+    }
+  }
+});
+
 test("drawer keeps project actions under sticky filters and moves the same search trigger on unfold", async (t) => {
   const { page } = await openDemo(t, { width: 390, height: 844, quickview: true });
   await page.locator("#v-duomu .back").tap();
@@ -294,12 +315,12 @@ test("drawer keeps project actions under sticky filters and moves the same searc
     const counts = document.querySelectorAll("#side-only .k");
     counts[0].textContent = "16";
     counts[1].textContent = "38";
-    return [".side-scroll", ".side-head", ".side-tools", "#side-view", "#side-only"].every(selector => {
+    return [".side-scroll", ".side-head", ".side-tools", ".side-filter-row"].every(selector => {
       const el = document.querySelector(selector);
       return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth;
     });
   });
-  assert.ok(filtersFit, "two-digit agent counts fit without clipping the view filters");
+  assert.ok(filtersFit, "two-digit counts scroll inside the strips without widening the drawer");
   await page.evaluate(() => {
     const scroller = document.querySelector(".side-scroll");
     const more = document.querySelector("[data-proj-more]");
