@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -16,6 +17,101 @@ TEST_NAME = re.compile(r"^(?:Test|Example|Fuzz)\S*$")
 PACKAGE_FAILURE = re.compile(
     r"^(?:panic:|fatal error:|test timed out|WARNING: DATA RACE|\[build failed\])"
 )
+
+RUNTIME_DUOMU_ENV_SUFFIXES = (
+    "HOME",
+    "HUB_URL",
+    "CALLER_TOKEN",
+    "LEADER_CAPABILITY",
+    "WORKER_INSTANCE_ID",
+    "ADDR",
+    "TOKEN",
+    "URL",
+    "UI",
+    "WB_DOMAIN",
+    "STANDBY",
+    "PRIMARY",
+    "ADVERTISE",
+    "HA_TOKEN",
+    "HA_LEASE_URL",
+    "HA_ALLOW_HTTP",
+    "EPHEMERAL",
+    "NO_AUTO_HERDR",
+    "NO_SERVICE_MIGRATE",
+    "UPDATED",
+    "APNS_RELAY",
+    "APNS_RELAY_TOKEN",
+    "APNS_RELAY_SECRET",
+    "APNS_KEY_PATH",
+    "APNS_KEY_PEM",
+    "APNS_KEY_ID",
+    "APNS_TEAM_ID",
+    "APNS_BUNDLE_ID",
+    "APNS_ALLOWED_BUNDLE_IDS",
+    "EXT_PASS_ENV",
+    "EXT_OOM_SCORE_ADJ",
+    "EXT_MEM_LIMIT_MB",
+    "EXTENSION_ID",
+    "EXTENSION_DIR",
+    "EXTENSION_DATA",
+    "LARKX_FAKE",
+    "REVIEW_PAIR_CODE",
+    "REVIEW_PAIR_EXPIRES",
+    "REVIEW_PAIR_MAX_DEVICES",
+    "MEM_WARN_PCT",
+    "WORKER_RSS_WARN",
+    "MAX_WORKERS_PER_NODE",
+    "MEM_SNAP_THRESHOLD_PCT",
+    "METRICS_RETENTION_RAW",
+    "METRICS_RETENTION_1M",
+    "METRICS_RETENTION_10M",
+    "UPLOADS_GC_GRACE",
+    "UPLOADS_MAX_BYTES",
+    "UPLOADS_GC_DISABLED",
+    "WORKER_IDLE_GC_MINUTES",
+    "GIF_FONT",
+)
+
+RUNTIME_EXACT_ENV_KEYS = frozenset(
+    {
+        *(f"DUOMU_{suffix}" for suffix in RUNTIME_DUOMU_ENV_SUFFIXES),
+        *(f"COLLIE_{suffix}" for suffix in RUNTIME_DUOMU_ENV_SUFFIXES),
+        "ZDOTDIR",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDECODE",
+        "LARK_PROFILE",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "XPC_SERVICE_NAME",
+    }
+)
+
+RUNTIME_ENV_PREFIXES = (
+    "HERDR_",
+    "APNS_",
+    "CLAUDE_CODE_",
+    "ANTIGRAVITY_",
+    "DUOMU_PRESERVED_",
+    "COLLIE_PRESERVED_",
+)
+
+
+def isolated_test_env(base_env=None, *, temp_home=None):
+    """Return a copy of base_env with live Duomu/Herdr/agent runtime vars removed."""
+    source = os.environ if base_env is None else base_env
+    env = {
+        key: value
+        for key, value in source.items()
+        if key not in RUNTIME_EXACT_ENV_KEYS and not key.startswith(RUNTIME_ENV_PREFIXES)
+    }
+    if temp_home is not None:
+        env["COLLIE_HOME"] = str(temp_home)
+    return env
 
 
 def positive_int(value):
@@ -68,11 +164,11 @@ def has_package_failure(events, failed):
     return False
 
 
-def list_tests(package):
+def list_tests(package, *, env=None):
     command = ["go", "test", package, "-list", "."]
     print("+ " + " ".join(command), flush=True)
     result = subprocess.run(
-        command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     if result.returncode:
         if result.stdout:
@@ -83,7 +179,7 @@ def list_tests(package):
     return parse_test_list(result.stdout)
 
 
-def run_go_test(package, names):
+def run_go_test(package, names, *, env=None):
     command = [
         "go",
         "test",
@@ -97,6 +193,7 @@ def run_go_test(package, names):
     process = subprocess.Popen(
         command,
         cwd=ROOT,
+        env=env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -141,41 +238,43 @@ def main(argv=None):
 
     started = time.monotonic()
     try:
-        names = list_tests(args.package)
-        if not names:
-            if not args.allow_empty:
-                raise RuntimeError(f"no Go tests, examples, or fuzz targets found in {args.package}")
-            print(f"No tests found in {args.package}; nothing to run.")
-            return 0
-        selected = [
-            name
-            for name in names
-            if shard_for(name, args.shard_count) == args.shard_index
-        ]
-        print(
-            f"Shard {args.shard_index + 1}/{args.shard_count}: "
-            f"{len(selected)} of {len(names)} test(s)",
-            flush=True,
-        )
-        if not selected:
-            print("No tests assigned to this shard; nothing to run.")
-            return 0
+        with tempfile.TemporaryDirectory(prefix="duomu-test-home-") as temp_home:
+            env = isolated_test_env(temp_home=temp_home)
+            names = list_tests(args.package, env=env)
+            if not names:
+                if not args.allow_empty:
+                    raise RuntimeError(f"no Go tests, examples, or fuzz targets found in {args.package}")
+                print(f"No tests found in {args.package}; nothing to run.")
+                return 0
+            selected = [
+                name
+                for name in names
+                if shard_for(name, args.shard_count) == args.shard_index
+            ]
+            print(
+                f"Shard {args.shard_index + 1}/{args.shard_count}: "
+                f"{len(selected)} of {len(names)} test(s)",
+                flush=True,
+            )
+            if not selected:
+                print("No tests assigned to this shard; nothing to run.")
+                return 0
 
-        returncode, events = run_go_test(args.package, selected)
-        if returncode:
-            failed = failed_top_level_tests(events)
-            if not failed or has_package_failure(events, failed):
-                print(
-                    "ERROR: package-level failure or no named failed test; not retrying.",
-                    file=sys.stderr,
-                )
-                return returncode
-            print(f"Retrying {len(failed)} failed test(s) once: {summarize(failed)}")
-            retrycode, _ = run_go_test(args.package, failed)
-            if retrycode:
-                print("ERROR: failed test(s) still fail after one retry.", file=sys.stderr)
-                return retrycode
-            warning(f"{args.package}: {summarize(failed)}")
+            returncode, events = run_go_test(args.package, selected, env=env)
+            if returncode:
+                failed = failed_top_level_tests(events)
+                if not failed or has_package_failure(events, failed):
+                    print(
+                        "ERROR: package-level failure or no named failed test; not retrying.",
+                        file=sys.stderr,
+                    )
+                    return returncode
+                print(f"Retrying {len(failed)} failed test(s) once: {summarize(failed)}")
+                retrycode, _ = run_go_test(args.package, failed, env=env)
+                if retrycode:
+                    print("ERROR: failed test(s) still fail after one retry.", file=sys.stderr)
+                    return retrycode
+                warning(f"{args.package}: {summarize(failed)}")
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
