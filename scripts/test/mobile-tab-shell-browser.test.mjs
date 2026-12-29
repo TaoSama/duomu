@@ -1,6 +1,7 @@
 // Root tabs on the phone stay drawn when left: coming back must not rebuild
 // them, move their scroll position or disturb the tab on screen.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { launchChromium, openMobile5TabDemo } from "./mobile-5tab-browser-harness.mjs";
 
@@ -31,7 +32,7 @@ async function mutationsDuring(page, sel, fn) {
 
 test("tabs are drawn while idle after the start, without touching the page title or the visible tab", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);
-  await page.waitForFunction(() => document.querySelectorAll("[data-parked]").length >= 2);
+  await page.waitForFunction(() => document.querySelectorAll("[data-parked]").length >= 4);
   assert.deepEqual(await visible(page), ["v-duomu"]);
   assert.ok((await parked(page)).includes("v-more"));
   assert.equal(await page.evaluate(() => document.querySelectorAll("#v-more .mob-row").length > 8), true);
@@ -158,16 +159,16 @@ test("leaving the chat drops its selection and quote bar; text picked on the new
 });
 
 // Delivers the demo's own snapshot again with more messages from Duomu in it.
-const receive = (page, texts, { unread = false, queued = 0 } = {}) => page.evaluate(async ([list, late, waiting]) => {
+const receive = (page, texts, { unread = false, asks = false } = {}) => page.evaluate(async ([list, late, asking]) => {
   const sup = await (await fetch("/api/super")).json();
   const known = window.__extra ||= [];
   const added = list.map((text, i) => ({ id: `e9${known.length + i}00`, role: "collie", thread: "chat:main", text, at: new Date().toISOString() }));
   const last = known.at(-1) || sup.entries.filter((e) => e.role === "collie" && !e.removed).at(-1);
   known.push(...added);
   const latest = (known.at(-1) || last).id;
-  window.__testEventsES.emit("super", { ...sup, queued: waiting, chat_revision: (sup.chat_revision || 0) + known.length, entries: [...sup.entries, ...known],
+  window.__testEventsES.emit("super", { ...sup, pending: asking ? [...(sup.pending || []), { ...added[0], options: ["好"] }] : sup.pending, chat_revision: (sup.chat_revision || 0) + known.length, entries: [...sup.entries, ...known],
     read: late ? { id: last.id, latest, unread: added.length, first_unread: added[0].id } : { id: latest, latest, unread: 0, first_unread: "" } });
-}, [texts, unread, queued]);
+}, [texts, unread, asks]);
 
 test("a parked chat waits for a quiet moment to redraw, and is current in the first frame when opened before that", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);
@@ -181,9 +182,10 @@ test("a parked chat waits for a quiet moment to redraw, and is current in the fi
   await page.waitForTimeout(1500);
   assert.equal(await has("first late message"), false);
   // Badges come from the data, not from the parked page.
-  await receive(page, ["late with a queue"], { queued: 7 });
-  await page.waitForFunction(() => { const el = document.querySelector("#mob-badge-chat"); return !el.hidden && el.textContent === "7"; });
-  assert.equal(await has("late with a queue"), false);
+  const badge = Number(await page.locator("#mob-badge-chat").textContent());
+  await receive(page, ["late with a question"], { asks: true });
+  await page.waitForFunction((n) => { const el = document.querySelector("#mob-badge-chat"); return !el.hidden && Number(el.textContent) === n; }, badge + 1);
+  assert.equal(await has("late with a question"), false);
 
   // Opened now, the message is there before any frame shows the tab.
   const seen = await page.evaluate(() => new Promise((resolve) => {
@@ -198,6 +200,52 @@ test("a parked chat waits for a quiet moment to redraw, and is current in the fi
   await receive(page, ["second late message"]);
   await page.waitForFunction(() => document.querySelector("#super-thread").textContent.includes("second late message"));
   assert.deepEqual(await visible(page), ["v-more"]);
+});
+
+// Opens the page on More with a long chat behind it; touchAt: slice after which a finger comes down.
+async function warmLongChat(t, touchAt) {
+  const { context, page } = await openMobile5TabDemo(browser, t);
+  const demo = await readFile(new URL("demo.js", process.env.DUOMU_TEST_DEMO_DIR ? `file://${process.env.DUOMU_TEST_DEMO_DIR}/` : new URL("../../docs/demo/", import.meta.url)), "utf8");
+  const long = 'Array.from({ length: 150 }, (_, i) => ({ id: "e9" + (1000 + i), role: "collie", thread: "chat:main", text: "long chat " + i, at: new Date().toISOString() }))';
+  const body = demo.replace("    entries, read: readPosition(),", `    entries: [...entries, ...${long}], read: { id: "e91149", latest: "e91149", unread: 0, first_unread: "" },`);
+  assert.notEqual(body, demo);
+  await context.route("**/demo.js*", (route) => route.fulfill({ contentType: "text/javascript; charset=utf-8", body }));
+  await context.addInitScript((at) => {
+    window.__rows = [];
+    addEventListener("DOMContentLoaded", () => {
+      const thread = document.querySelector("#super-thread");
+      new MutationObserver(() => {
+        window.__rows.push(thread.querySelectorAll(".msg").length);
+        if (window.__rows.length !== at) return;
+        const touch = () => dispatchEvent(new Event("pointerdown"));
+        touch();
+        setInterval(touch, 100);
+      }).observe(thread, { childList: true });
+    });
+  }, touchAt);
+  await page.goto(page.url().replace(/#.*/, "&long#/more"));
+  return page;
+}
+const lastRow = (page) => page.evaluate(() => document.querySelector("#super-thread").textContent.includes("long chat 149"));
+
+test("a long chat is drawn ahead of time in slices", async (t) => {
+  const page = await warmLongChat(t, 0);
+  await page.waitForFunction(() => document.querySelector("#super-thread").textContent.includes("long chat 149"));
+  const rows = await page.evaluate(() => window.__rows), steps = rows.map((n, i) => n - (rows[i - 1] || 0));
+  assert.ok(Math.max(...steps) <= 45, `rows per slice: ${steps}`);
+  assert.deepEqual(await visible(page), ["v-more"]);
+});
+
+test("a finger on the page holds the next slice back, and the chat is whole when opened then", async (t) => {
+  const page = await warmLongChat(t, 2);
+  await page.waitForFunction(() => window.__rows.length >= 2);
+  await page.waitForTimeout(1500);
+  assert.equal(await page.evaluate(() => window.__rows.length), 2);
+  assert.equal(await lastRow(page), false);
+  await tap(page, "chat");
+  assert.deepEqual([await visible(page), await lastRow(page)], [["v-duomu"], true]);
+  const end = await page.evaluate(() => { const list = document.querySelector("#super-thread").parentElement; return list.scrollHeight - list.scrollTop - list.clientHeight; });
+  assert.ok(end < 40, `opened ${end}px above the newest message`);
 });
 
 test("an unchanged session state does not redraw the parked chat", async (t) => {

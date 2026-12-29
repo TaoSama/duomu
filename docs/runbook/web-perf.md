@@ -52,7 +52,8 @@ DUOMU_PERF_ADDR=127.0.0.1:18911 DUOMU_PERF_WEB=$PWD/web /tmp/perfhub.test -test.
 
 ```js
 shared.tabShell.register("inbox", {
-  warm()    {},  // 启动后空闲时取数，把首屏画进自己的（停放着的）视图。可返回 Promise；false 表示没画成
+  warm({ idle }) {}, // 启动后空闲时取数，把首屏画进自己的（停放着的）视图。可返回 Promise；false 表示没画成。
+                     // 一次画不完就分批，每批约 25ms，批间 await idle()（有人触摸会等停手；返回 false 就停）
   show({ stale }) {},  // 点按当帧同步执行。stale：停放期间的改动还没画，这里要画好，不能先露出旧内容；false 表示现有 DOM 不能用，走完整打开流程
   refresh({ parked, entered }) {}, // entered：刚显示，首帧之后；parked：停放期间数据变了，空闲时。可返回 Promise
   hide()    {},  // 离开时停掉轮询和计时器；false 表示这次不停放，按原来的方式关闭

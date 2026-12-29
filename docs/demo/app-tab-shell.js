@@ -158,10 +158,19 @@ duomuApp.register(function* (shared) {
     const version = epoch;
     warming = version;
     active = tabOf(shared.view, shared.current);
-    const idle = () => new Promise((resolve) => {
-      if (typeof requestIdleCallback === "function") requestIdleCallback(resolve, { timeout: IDLE_TIMEOUT_MS });
-      else setTimeout(resolve, 50);
-    });
+    // Between two pieces of work: a touch holds the next one back.
+    const idle = async () => {
+      for (let wait = 0; wait >= 0;) {
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+        await new Promise((resolve) => {
+          if (typeof requestIdleCallback === "function") requestIdleCallback(resolve, { timeout: IDLE_TIMEOUT_MS });
+          else setTimeout(resolve, 50);
+        });
+        const left = lastInput + QUIET_MS - performance.now();
+        wait = left > 0 ? left : -1;
+      }
+      return version === epoch;
+    };
     for (const id of WARM_ORDER) {
       await idle();
       if (version !== epoch || !shared.isMobile5Tab()) break;
@@ -171,7 +180,7 @@ duomuApp.register(function* (shared) {
         const node = viewNode(rootView(id));
         if (!node?.hidden) continue;
         park(id, node);
-        const drawn = await methods.warm();
+        const drawn = await methods.warm({ idle });
         if (version !== epoch || !nodes.has(id)) continue;
         if (drawn === false) { unpark(id); continue; }
         await idle();
@@ -197,7 +206,10 @@ duomuApp.register(function* (shared) {
   }
 
   for (const type of ["pointerdown", "touchmove", "wheel", "keydown", "scroll"]) {
-    addEventListener(type, () => { lastInput = performance.now(); }, { capture: true, passive: true });
+    addEventListener(type, (e) => {
+      // Placing a parked list scrolls it; nobody touched that.
+      if (type !== "scroll" || !e.target.closest?.("[data-parked]")) lastInput = performance.now();
+    }, { capture: true, passive: true });
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) cancelIdle();

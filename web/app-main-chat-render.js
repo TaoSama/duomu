@@ -347,7 +347,7 @@ duomuApp.register(function* (shared) {
   }
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) return;
-    drawnSup = shared.sup;
+    drawnSup = opts?.first ? null : shared.sup;
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     const wasReadingHistory = shared.readingHistory;
@@ -356,7 +356,8 @@ duomuApp.register(function* (shared) {
     const box = (0, shared.$)("#super-thread"), wk = (0, shared.$)("#super-working"), crew = crewStrip;
     const scroller = box.parentElement;
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    const allEntries = (0, shared.chatEntries)();
+    // first: only so many messages from the top, while the chat is drawn ahead of time.
+    const allEntries = opts?.first ? (0, shared.chatEntries)().slice(0, opts.first) : (0, shared.chatEntries)();
     const read = shared.superRead.read;
     const water = shared.superRead.waterline(allEntries);
     const unread = water.unread;

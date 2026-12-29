@@ -331,7 +331,11 @@ duomuApp.register(function* (shared) {
     },
     reset() { if (shared.view !== "wb") shared.workbench.close(); },
   });
-  let chatPlaced = "", placing = null;
+  // Drawing a long chat at once holds the page for hundreds of ms, so ahead of
+  // time it is drawn in slices of about this long. From the top down: rows put
+  // in above others would have those styled again every time.
+  const CHAT_SLICE_MS = 25, CHAT_FIRST_SLICE = 2, CHAT_MIN_SLICE = 4, CHAT_MAX_SLICE = 40;
+  let chatPlaced = "", chatDrawn = false, placing = null;
   // Draws what changed since the chat was left. New unread messages open it at
   // the first of them, like a fresh visit; otherwise the place is kept, also in
   // an older part of the chat, where a card may have been settled meanwhile.
@@ -342,15 +346,30 @@ duomuApp.register(function* (shared) {
     (0, shared.renderSuper)({ preserve: true });
   }
   shared.tabShell.register("chat", {
-    async warm() {
+    async warm({ idle }) {
+      chatDrawn = false;
+      for (let step = CHAT_FIRST_SLICE, count = step; count < (0, shared.chatEntries)().length; count += step) {
+        const start = performance.now();
+        (0, shared.renderSuper)({ preserve: true, first: count });
+        step = Math.min(CHAT_MAX_SLICE, Math.max(CHAT_MIN_SLICE, Math.round(step * CHAT_SLICE_MS / Math.max(1, performance.now() - start))));
+        if (!await idle() || !shared.tabShell.isParked("chat")) return;
+      }
       chatPlaced = shared.superRead.read?.latest || "";
+      chatDrawn = true;
       await (0, shared.openSuperRead)();
     },
-    hide() { chatPlaced = shared.superRead.read?.latest || ""; },
+    hide() {
+      chatPlaced = shared.superRead.read?.latest || "";
+      chatDrawn = true;
+    },
+    reset() { chatDrawn = false; },
     // Also when a redraw was put off and never came: old cards must not be answered.
-    show({ stale }) { placing = stale || shared.drawnSup !== shared.sup ? redrawChat() : null; },
+    show({ stale }) {
+      if (!chatDrawn) return false; // opened before it was all there
+      placing = stale || shared.drawnSup !== shared.sup ? redrawChat() : null;
+    },
     async refresh({ parked, entered }) {
-      if (parked) return redrawChat();
+      if (parked) return chatDrawn ? redrawChat() : undefined;
       if (!entered) return;
       shared.superRead.reopen();
       shared.superJumpBack = null;

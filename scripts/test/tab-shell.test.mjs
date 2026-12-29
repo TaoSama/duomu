@@ -27,7 +27,7 @@ function fixture({ cost = 0 } = {}) {
   shell.register("more", {});
   async function advance(ms, input) {
     for (const end = now + ms; now < end;) {
-      if (input) listeners.get("scroll")();
+      if (input) listeners.get("scroll")({ type: "scroll", target: {} });
       const step = Math.min(end, now + 50);
       for (;;) {
         const [id, next] = [...timers].filter(([, t]) => t.at <= step).sort((a, b) => a[1].at - b[1].at)[0] || [];
