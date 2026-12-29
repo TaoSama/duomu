@@ -94,8 +94,7 @@ duomuApp.register(function* (shared) {
     if (nameEl.scrollWidth > nameEl.clientWidth + 1) return true;
     const titleSpan = nameEl.firstElementChild;
     if (titleSpan && head.parentElement?.id !== "v-duomu") {
-      const fontSize = parseFloat(getComputedStyle(titleSpan).fontSize) || 15;
-      const minW = Math.min(titleSpan.scrollWidth, Math.max(MIN_SESSION_TITLE_W, Math.ceil(fontSize * 5) + 8));
+      const minW = Math.min(titleSpan.scrollWidth, MIN_SESSION_TITLE_W);
       if (titleSpan.clientWidth < minW - 0.5) return true;
     }
     for (const badge of badges) {

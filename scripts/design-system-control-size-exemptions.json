@@ -355,5 +355,40 @@
     "property": "height",
     "value": "24px",
     "reason": "分享卡片内嵌移除微图标（24px，触屏用 ::after 44×44px 外扩）"
+  },
+  {
+    "file": "web/app-compact-layout.css",
+    "context": "@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) > .view .hs-trigger",
+    "property": "min-height",
+    "value": "36px",
+    "reason": "折叠屏顶栏按用户要求保持原样"
+  },
+  {
+    "file": "web/app-compact-layout.css",
+    "context": "@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) > .d-head > .seg",
+    "property": "height",
+    "value": "40px",
+    "reason": "折叠屏顶栏按用户要求保持原样"
+  },
+  {
+    "file": "web/app-compact-layout.css",
+    "context": "@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) > .d-head > .seg button",
+    "property": "height",
+    "value": "36px",
+    "reason": "折叠屏顶栏按用户要求保持原样"
+  },
+  {
+    "file": "web/app-mobile-topbar.css",
+    "context": "@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) > .d-head > .back",
+    "property": "height",
+    "value": "44px",
+    "reason": "折叠屏顶栏按用户要求保持原样"
+  },
+  {
+    "file": "web/app-mobile-topbar.css",
+    "context": "@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) > .d-head .icon-btn",
+    "property": "height",
+    "value": "44px",
+    "reason": "折叠屏顶栏按用户要求保持原样"
   }
 ]

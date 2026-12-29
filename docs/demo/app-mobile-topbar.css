@@ -133,6 +133,37 @@
   }
 }
 
+@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
+  .d-head {
+    min-height: 56px;
+    padding-block: 6px;
+    gap: 0;
+  }
+  .d-head > .back {
+    width: 44px;
+    height: 44px;
+    margin-left: -12px;
+  }
+  #v-duomu > .d-head > .back {
+    margin-left: -14px;
+  }
+  .d-head .icon-btn {
+    width: 44px;
+    height: 44px;
+    --hit-inset-x: 0px;
+  }
+  .d-head > .menu-wrap:not(.task-wrap) {
+    margin-right: -10px;
+  }
+  #v-duomu > .d-head > .menu-wrap:not(.task-wrap) {
+    margin-right: -14px;
+  }
+  .d-head .ta-recall-badge {
+    top: 6px;
+    right: 4px;
+  }
+}
+
 /* Medium-wide phones (431px–559px) & short coarse landscape: hide lowest-priority redundant
    items first while preserving #router-model, queue, and "%" cleanly without 0px collapse. */
 @media (max-width: 559px), (max-height: 500px) and (pointer: coarse) {
