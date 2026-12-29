@@ -32,6 +32,7 @@ duomuApp.register(function* (shared) {
     setMenu(menu, false);
     (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
   });
+  for (const el of (0, shared.$$)("[data-menu-icon]")) el.outerHTML = shared.ico(el.dataset.menuIcon);
   const footMenu = (0, shared.$)("#foot-menu");
   const footMore = (0, shared.$)("#foot-more");
   document.addEventListener("keydown", (e) => {
@@ -494,5 +495,130 @@ duomuApp.register(function* (shared) {
     e.preventDefault();
     items[next].focus({ preventScroll: true });
   });
+
+  // Touch tap outside any open popup menu closes the menu without triggering
+  // controls underneath (including Send on pointerup); mouse, keyboard and
+  // scroll gestures keep their desktop/native behavior unchanged.
+  function openTouchMenus() {
+    const list = [];
+    for (const m of (0, shared.$$)(".menu")) {
+      if (!m || m.hidden) continue;
+      if (m === convRetryMenu) {
+        list.push({ el: m, close: () => closeConvRetryMenu(false), closeOnScroll: false });
+      } else if (m.id) {
+        list.push({ el: m, close: () => setMenu(m, false), closeOnScroll: false });
+      } else if (typeof m._touchClose === "function") {
+        list.push({ el: m, close: m._touchClose, closeOnScroll: !!m._closeOnScroll });
+      } else if (m.classList?.contains?.("kb-more-menu")) {
+        list.push({
+          el: m,
+          close: () => {
+            m.dispatchEvent?.(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+            if (m.isConnected) m.remove?.();
+          },
+          closeOnScroll: false,
+        });
+      }
+    }
+    const ctxPop = (0, shared.$)("#ctx-pop");
+    if (ctxPop && !ctxPop.hidden && !ctxPop.classList?.contains?.("center")) {
+      list.push({ el: ctxPop, close: () => shared.closeCtx?.(false), closeOnScroll: false });
+    }
+    const projMore = (0, shared.$)("#proj-more-pop");
+    if (projMore && !projMore.hidden && !projMore.classList?.contains?.("sheet")) {
+      list.push({ el: projMore, close: () => shared.closeProjMore?.(false), closeOnScroll: false });
+    }
+    return list;
+  }
+
+  const TOUCH_DISMISS_SLOP = 10;
+  let touchDismiss = null;
+  let swallowTouchClick = null;
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pointerdown", (e) => {
+      swallowTouchClick = null;
+      touchDismiss = null;
+      if (e.pointerType !== "touch" || e.isPrimary === false) return;
+      const menus = openTouchMenus();
+      if (!menus.length) return;
+      const target = e.target;
+      const outside = menus.filter((m) => !m.el.contains?.(target));
+      if (!outside.length) return;
+      touchDismiss = {
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        moved: false,
+        menus: outside,
+      };
+      // Block document-capture pointerdown handlers (mobile send-tap, sidebar
+      // hold, bookmark pointerdown) without preventDefault() so native touch
+      // scrolling still starts smoothly if the user drags instead of tapping.
+      e.stopPropagation();
+    }, true);
+
+    window.addEventListener("pointermove", (e) => {
+      if (!touchDismiss || e.pointerId !== touchDismiss.pointerId) return;
+      if (!touchDismiss.moved && Math.hypot(e.clientX - touchDismiss.x, e.clientY - touchDismiss.y) > TOUCH_DISMISS_SLOP) {
+        touchDismiss.moved = true;
+        for (const m of touchDismiss.menus) {
+          if (m.closeOnScroll) m.close();
+        }
+      }
+    }, { capture: true, passive: true });
+
+    window.addEventListener("pointercancel", (e) => {
+      if (!touchDismiss || e.pointerId !== touchDismiss.pointerId) return;
+      const td = touchDismiss;
+      touchDismiss = null;
+      for (const m of td.menus) {
+        if (m.closeOnScroll) m.close();
+      }
+    }, true);
+
+    window.addEventListener("pointerup", (e) => {
+      if (!touchDismiss || e.pointerId !== touchDismiss.pointerId) return;
+      const td = touchDismiss;
+      touchDismiss = null;
+      if (td.moved) {
+        // Finger drifted past TOUCH_DISMISS_SLOP (e.g. 11-14px) where the
+        // browser may still classify the gesture as a tap rather than a scroll.
+        // Leave pointerup/scroll untouched, but if a synthetic click follows,
+        // swallow it and close the menu instead of activating controls beneath.
+        swallowTouchClick = { x: e.clientX, y: e.clientY, until: Date.now() + 600, menus: td.menus };
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      for (const m of td.menus) m.close();
+      swallowTouchClick = { x: e.clientX, y: e.clientY, until: Date.now() + 600 };
+    }, true);
+
+    window.addEventListener("mousedown", (e) => {
+      if (!swallowTouchClick) return;
+      if (Date.now() > swallowTouchClick.until) { swallowTouchClick = null; return; }
+      e.preventDefault();
+      e.stopPropagation();
+      if (swallowTouchClick.menus) {
+        const menus = swallowTouchClick.menus;
+        swallowTouchClick.menus = null;
+        for (const m of menus) m.close();
+      }
+    }, true);
+
+    window.addEventListener("click", (e) => {
+      if (!swallowTouchClick) return;
+      const sc = swallowTouchClick;
+      const active = Date.now() <= sc.until;
+      swallowTouchClick = null;
+      if (!active || e.detail === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (sc.menus) {
+        for (const m of sc.menus) m.close();
+      }
+    }, true);
+  }
 
 });
