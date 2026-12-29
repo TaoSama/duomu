@@ -41,6 +41,7 @@ BROWSER_TESTS = (
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
+    "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
