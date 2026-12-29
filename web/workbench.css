@@ -152,7 +152,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
   #v-wb:is(.wb-on-page, .wb-settings, .wb-overview-route) #wb-name { padding-inline-start: 0; font-size: var(--fs-lead); }
   #wb-name .wb-cur { font-weight: var(--fw-strong); }
   #v-wb .wb-acts { gap: 0; }
-  #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn), #wb-more-menu button, .wb-sec .wb-icon-btn, .wb-foot .btn, .wb-add.btn { min-width: 44px; min-height: 44px; }
+  #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn), #wb-more-menu button, .wb-sec .wb-icon-btn, .wb-foot .btn, .wb-manage .wb-add.btn { min-width: 44px; min-height: 44px; }
   #v-wb .wb-search { justify-content: center; width: 44px; background: transparent; }
   #v-wb :is(.wb-search, .wb-assist) > span, #v-wb .wb-search .wb-key { display: none; }
   #wb-more-menu { max-height: 65dvh; overflow: auto; }

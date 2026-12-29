@@ -275,6 +275,11 @@ a.pending-jump { padding-right: 10px; }
 .composer-editor { position: relative; isolation: isolate; }
 .composer-editor textarea { display: block; position: relative; }
 .composer-editor textarea, .composer-link-preview { white-space: pre-wrap; overflow-wrap: break-word; }
+/* An empty box is one line high, so a hint that does not fit ends in an ellipsis.
+   Chromium takes it from the box and clips on the hint, so both need the rule. */
+@media (max-width: 599.98px) {
+  .composer textarea:placeholder-shown, .composer textarea::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 .composer-link-preview {
   position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none;
 }
@@ -490,4 +495,7 @@ a.pending-jump { padding-right: 10px; }
   .pending-wrap .pending-item :is(button, a).pending-jump { min-height: 44px; }
   .pending-wrap .pending-defer, .pending-wrap .pending-item .pending-x { width: 44px; height: 44px; }
   .pending-wrap .pending-item .pending-x::after, .pending-wrap .pending-defer::after { content: none; }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .super-unread-separator::before { display: none; }
 }

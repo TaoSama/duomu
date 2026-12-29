@@ -16,7 +16,6 @@ func newHandoverTestEnv(t *testing.T) (*Server, *fakeHerdr) {
 	t.Helper()
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
-	binCache.Store("codex", "/usr/bin/true")
 	return sp.s, f
 }
 

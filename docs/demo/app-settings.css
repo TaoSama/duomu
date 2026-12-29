@@ -126,9 +126,7 @@
 .row.tm-card.is-paused .tm-sched-chip, .row.tm-card.is-closed .tm-sched-chip { color: var(--t-meta); }
 .tm-switch-wrap { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .tm-switch-state, .tm-closed-label { font-size: var(--fs-tiny); color: var(--t-meta); white-space: nowrap; }
-.switch.tm-switch { width: 34px; height: 20px; flex: none; }
-.switch.tm-switch::after { left: 2px; top: 2px; width: 16px; height: 16px; }
-.switch.tm-switch[aria-checked="true"]::after { transform: translateX(14px); }
+.switch.tm-switch { flex: none; }
 :root[data-theme="dark"] .switch.tm-switch:not([aria-checked="true"])::after { background: var(--fg-2); }
 .switch.tm-switch:disabled { opacity: .55; cursor: default; }
 .tm-card-body { margin: 4px 0 0 14.5px; font-size: var(--fs-meta); color: var(--t-desc); line-height: 1.5; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -154,6 +152,10 @@
 .tm-target .pick { max-width: min(240px, 58vw); }
 .tm-sum { flex: 1; min-width: 0; font-size: calc(var(--fs-small) + 0.5px); text-align: right; }
 .tm-sum.err { color: var(--attn); }
+@media (min-width: 600px) and (max-width: 1000px) and ((height > 500px) or (not (pointer: coarse))) {
+  .tm-sum { flex: 1 0 100%; order: 3; text-align: start; }
+  .tm-foot > .btn, .tm-foot > .tm-submit-group { margin-left: auto; }
+}
 
 /* timer execution history slide-over drawer */
 #v-auto { position: relative; }
@@ -369,7 +371,9 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .tm-form .seg.tm-mode { width: 100%; height: auto; min-height: 44px; flex-wrap: wrap; padding: 3px; }
   .tm-form .seg.tm-mode button { flex: 1 1 calc(33.333% - 4px); min-width: 44px; min-height: 44px; height: auto; padding: 0 8px; justify-content: center; }
-  .tm-form .tm-days button { min-width: 44px; width: 44px; height: 44px; }
+  .tm-form .tm-days-wrap { max-width: 100%; }
+  .tm-form .tm-days { display: grid; grid-template-columns: repeat(7, minmax(0, 44px)); width: min(100%, 332px); }
+  .tm-form .tm-days button { width: 100%; height: 44px; }
   .tm-form .tm-submit-group .btn.small,
   .tm-form .tm-add-clock,
   .tm-form .chip-btn,
@@ -411,6 +415,7 @@
     border-left: 0;
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
+    padding-inline: var(--safe-l, env(safe-area-inset-left)) env(safe-area-inset-right);
   }
   .th-head { padding: 10px 10px 10px 16px; }
   .th-head .icon-btn { width: 44px; height: 44px; }

@@ -1,0 +1,26 @@
+name: Set up the test browser
+description: Restore the pinned Playwright, Chromium shell and its system packages, or install them once and cache them
+
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The system packages are only valid for the runner image they were resolved on.
+        printf 'image=%s-%s\n' "$ImageOS" "$ImageVersion" >> "$GITHUB_OUTPUT"
+        printf 'playwright=%s\n' "$(cat scripts/test/playwright-version)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/duomu-browser
+        key: browser-${{ steps.key.outputs.image }}-${{ steps.key.outputs.playwright }}-${{ hashFiles('scripts/setup-browser.sh') }}
+    - shell: bash
+      run: bash scripts/setup-browser.sh ~/.cache/duomu-browser
+    # Save before the tests run, so a later failure does not discard the install.
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/duomu-browser
+        key: ${{ steps.cache.outputs.cache-primary-key }}
