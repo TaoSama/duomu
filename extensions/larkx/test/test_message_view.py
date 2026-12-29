@@ -1170,6 +1170,108 @@ class MessageViewTest(unittest.TestCase):
         # Poster thumbnail inside video node must NOT be yielded as an inbound user image.
         self.assertEqual(list(request_context._view_media(view)), [("file", "file_v3_sheet", "report.xlsx")])
 
+    def test_video_cover_key_handles_canonical_priority_prefixes_fallbacks_and_logging(self):
+        # 1) Canonical top-level key and origin.key take precedence over variant fields.
+        self.assertEqual(message_view._image_set_key({
+            "key": "img_v3_top",
+            "cover": {"key": "img_v3_cover_only"},
+            "origin": {"key": "img_v3_origin_only"},
+        }), "img_v3_top")
+        self.assertEqual(message_view._image_set_key({
+            "imageKey": "origin:img_v3_prefixed_top",
+            "middle": {"key": "img_v3_mid"},
+        }), "img_v3_prefixed_top")
+        self.assertEqual(message_view._image_set_key({
+            "cover": {"key": "img_v3_cover_variant"},
+            "origin": {"key": "origin:img_v3_origin_prefixed"},
+        }), "img_v3_origin_prefixed")
+
+        # 2) Intact, *Webp, secureKey, and resource URLs all resolve cleanly.
+        self.assertEqual(message_view._image_set_key({
+            "intact": {"secureKey": "intact:img_v3_intact_sec"},
+        }), "img_v3_intact_sec")
+        self.assertEqual(message_view._image_set_key({
+            "middleWebp": {"urls": [
+                "https://internal-api-lark-file.feishu.cn/static-resource/v1/img_v3_webp_url?image_size=noop",
+            ]},
+        }), "img_v3_webp_url")
+        self.assertEqual(message_view._image_set_key({
+            "thumbnailWebp": {"secureUrls": [
+                "https://internal-api-lark-file.feishu.cn/download/messages/12345/keys/thumb:img_v3_dl_url?chat_id=1",
+            ]},
+        }), "img_v3_dl_url")
+
+        # 3) Disallowed URI schemes and traversal strings are rejected.
+        self.assertEqual(message_view._image_set_key({"origin": {"key": "https:not_a_key"}}), "")
+        self.assertEqual(message_view._image_set_key({"origin": {"key": "javascript:alert_1"}}), "")
+        self.assertEqual(message_view._image_set_key({"origin": {"key": "../etc/passwd"}}), "")
+        self.assertEqual(message_view._image_set_key({"origin": {"urls": ["https://example.com/avatar.png"]}}), "")
+
+        # 4) Protobuf MediaContent (dict path) with colon-prefixed origin key & no-cover fallback.
+        media_prefixed = U.L.entities.MediaContent(
+            key="file_v3_clip_a", name="walk.mp4", size=4096, mime="video/mp4", duration=9000,
+        )
+        media_prefixed.image.cover.key = "cover:img_v3_variant_skip"
+        media_prefixed.image.origin.key = "origin:img_v3_origin_pick"
+        view_a, _ = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.MEDIA, "content": media_prefixed.SerializeToString()}),
+        )
+        self.assertEqual(view_a["nodes"][0]["children"][0]["key"], "img_v3_origin_pick")
+
+        media_none = U.L.entities.MediaContent(
+            key="file_v3_clip_b", name="plain.mp4", size=2048, mime="video/mp4", duration=3000,
+        )
+        view_b, _ = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.MEDIA, "content": media_none.SerializeToString()}),
+        )
+        self.assertNotIn("children", view_b["nodes"][0])
+
+        # 5) Protobuf RichTextElement.MediaProperty (object path) supports intact.secureKey.
+        post = U.L.entities.PostContent(title="视频帖")
+        rich = post.richText
+        rich.elementIds.append("p1")
+        rich.elements.dictionary["p1"].tag = E.P
+        rich.elements.dictionary["p1"].childIds.append("m1")
+        mp = E.MediaProperty(key="file_v3_rich", name="inline.mp4", size=1024, duration=4000, mime="video/mp4")
+        mp.image.intact.secureKey = "img_v3_rich_intact"
+        rich.elements.dictionary["m1"].tag = E.MEDIA
+        rich.elements.dictionary["m1"].property = mp.SerializeToString()
+        pview, _ = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.POST, "content": post.SerializeToString()}),
+        )
+        self.assertIn("img_v3_rich_intact", str(pview["nodes"]))
+
+        # 6) Topic root & reply videos and merged-forward videos preserve resolved poster keys.
+        topic_media = U.L.entities.MediaContent(
+            key="file_v3_topic", name="topic.mp4", size=8192, mime="video/mp4", duration=5000,
+        )
+        topic_media.image.middleWebp.urls.append(
+            "https://internal-api-lark-file.feishu.cn/static-resource/v1/img_v3_topic_cover"
+        )
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        rows = f.history.render_rows("123", [{
+            "id": "8801", "chatId": "123", "fromId": "3", "type": message_view.MEDIA,
+            "threadId": "7701", "rootId": "8801",
+            "threadMessageType": U.L.entities.Message.THREAD_ROOT_MESSAGE,
+            "content": topic_media.SerializeToString(),
+        }])
+        self.assertEqual(rows[0]["view"]["nodes"][0]["children"][0]["key"], "img_v3_topic_cover")
+
+        # 7) Unresolvable non-empty image logs sanitized warning without leaking filenames/URLs/keys.
+        media_unres = U.L.entities.MediaContent(
+            key="file_v3_unres", name="secret_chat_name.mp4", size=1024, mime="video/mp4", duration=2000,
+        )
+        media_unres.image.origin.urls.append("https://example.com/private/secret_token_xyz")
+        with self.assertLogs("larkx", level="WARNING") as cm:
+            view_u, _ = message_view.describe(
+                U, message_view.decode(U, {"type": message_view.MEDIA, "content": media_unres.SerializeToString()}),
+            )
+        self.assertNotIn("children", view_u["nodes"][0])
+        joined = "\n".join(cm.output)
+        self.assertIn("video cover key unresolved", joined)
+        self.assertNotIn("secret_chat_name", joined)
+        self.assertNotIn("secret_token_xyz", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

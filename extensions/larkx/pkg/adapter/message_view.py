@@ -2,6 +2,7 @@
 import datetime as dt
 import logging
 import re
+from urllib.parse import unquote, urlparse
 
 import forward_view
 import richtext
@@ -29,20 +30,87 @@ def resource_key(media, kind, data):
     return key
 
 
+_PREFIXED_MEDIA_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]{0,31}):([A-Za-z0-9_-]{1,256})$")
+_DISALLOWED_KEY_PREFIXES = frozenset({"http", "https", "data", "file", "ftp", "mailto", "tel", "javascript", "vbscript"})
+_URL_RESOURCE_KEY = re.compile(r"/(?:keys|static-resource(?:/v\d+)?)/([^/?#~]+)")
+_IMAGE_SET_VARIANTS = ("origin", "intact", "cover", "middle", "thumbnail",
+                       "middleWebp", "middle_webp", "thumbnailWebp", "thumbnail_webp")
+
+
+def _normalize_media_key(value):
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip()
+    if not raw:
+        return ""
+    if key := media_key(raw):
+        return key
+    if m := _PREFIXED_MEDIA_KEY.fullmatch(raw):
+        if m.group(1).lower() not in _DISALLOWED_KEY_PREFIXES:
+            return media_key(m.group(2))
+        return ""
+    if raw.startswith(("http://", "https://")):
+        path = urlparse(raw).path
+        if m := _URL_RESOURCE_KEY.search(path):
+            candidate = unquote(m.group(1)).strip()
+            if key := media_key(candidate):
+                return key
+            if pm := _PREFIXED_MEDIA_KEY.fullmatch(candidate):
+                if pm.group(1).lower() not in _DISALLOWED_KEY_PREFIXES:
+                    return media_key(pm.group(2))
+    return ""
+
+
+def _field(item, name):
+    return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+
+def _image_entry_key(entry):
+    if not entry:
+        return ""
+    for attr in ("key", "secureKey", "secure_key"):
+        if key := _normalize_media_key(_field(entry, attr)):
+            return key
+    for attr in ("urls", "secureUrls", "secure_urls"):
+        urls = _field(entry, attr)
+        if isinstance(urls, (list, tuple)) or (urls is not None and not isinstance(urls, (str, bytes, dict))):
+            try:
+                for u in urls:
+                    if key := _normalize_media_key(u):
+                        return key
+            except TypeError:
+                pass
+    return ""
+
+
+def _image_set_fields(image):
+    if isinstance(image, dict):
+        return sorted(k for k, v in image.items() if v)
+    if hasattr(image, "ListFields"):
+        return sorted(fd.name for fd, _ in image.ListFields())
+    return []
+
+
 def _image_set_key(image):
     """Extract the best poster key from a Feishu ImageSet dict or protobuf."""
-    if isinstance(image, dict):
-        for field in ("cover", "middle", "thumbnail", "origin"):
-            key = media_key(obj(image.get(field)).get("key"))
-            if key:
-                return key
-        return media_key(image.get("key") or image.get("imageKey"))
-    for field in ("cover", "middle", "thumbnail", "origin"):
-        sub = getattr(image, field, None)
-        key = media_key(getattr(sub, "key", ""))
-        if key:
+    if not image:
+        return ""
+    for attr in ("key", "imageKey", "image_key"):
+        if key := _normalize_media_key(_field(image, attr)):
             return key
-    return media_key(getattr(image, "key", "") or getattr(image, "imageKey", ""))
+    for variant in _IMAGE_SET_VARIANTS:
+        if key := _image_entry_key(_field(image, variant)):
+            return key
+    return ""
+
+
+def _video_cover_key(image):
+    key = _image_set_key(image)
+    if not key:
+        fields = _image_set_fields(image)
+        if fields:
+            log.warning("video cover key unresolved (image_fields=%s)", ",".join(fields[:12]))
+    return key
 
 
 def _positive_str(value):
@@ -199,8 +267,8 @@ class Tree(CardTree):
             return [node("image", image.alt[:500], key=media_key(image.originKey or image.token))]
         if tag == E.MEDIA:
             mp = prop(E.MediaProperty)
-            return [_video_node(content(mp.name), media_key(mp.key), mp.size, mp.duration, mp.mime, _image_set_key(mp.image),
-                                locale=self.locale)]
+            return [_video_node(content(mp.name), media_key(mp.key), mp.size, mp.duration, mp.mime,
+                                _video_cover_key(mp.image), locale=self.locale)]
         if tag == E.A:
             a = prop(E.AnchorProperty)
             return [node("link", content(a.textContent or a.content or a.href), children, url=content(a.pcHref or a.href))]
@@ -444,7 +512,7 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale=DEFAULT_LOCALE
     if kind == MEDIA:
         key = resource_key(U.media, kind, data)
         name = content(data.get("name"), locale)
-        cover = _image_set_key(data.get("image"))
+        cover = _video_cover_key(data.get("image"))
         return dict(kind="media", nodes=[_video_node(name, key, data.get("size"), data.get("duration"),
                                                      data.get("mime"), cover, locale=locale)]), (
             (label + " " + name).strip() if name else label)

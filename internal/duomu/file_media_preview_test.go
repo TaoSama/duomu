@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -601,5 +602,75 @@ func TestInboxMediaImageCacheSkipsRewriteAndPrunesAsyncWithCooldown(t *testing.T
 	sp.s.inboxMediaPrune.wg.Wait()
 	if got := pruneCalls.Load(); got != 2 {
 		t.Fatalf("prune calls after cooldown = %d, want 2", got)
+	}
+}
+
+func TestInboxPosterErrorsAreLoggedWithoutSecrets(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	man := fakeManifest("fake", "receive")
+	man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capInboxRecent)
+	c, _, err := h.fileIncoming(man, incomingMsg{Chat: "c1", ID: "setup", At: time.Now(), Live: true, Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hubConn, sourceConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); sourceConn.Close() })
+	srvPeer := extproto.NewPeer(sourceConn, sourceConn, "p", func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		var req extproto.InboxMediaRequest
+		_ = json.Unmarshal(params, &req)
+		switch req.Key {
+		case "k_forbidden_secret":
+			return nil, extproto.Errorf("media_forbidden", "no permission")
+		case "k_gone_secret":
+			return nil, extproto.Errorf("media_unavailable", "removed")
+		case "k_not_image_secret":
+			return extproto.Blob{Mime: "application/octet-stream", Data: base64.StdEncoding.EncodeToString([]byte("plain text not an image"))}, nil
+		}
+		return nil, extproto.Errorf("media_too_large", "too big")
+	}, nil)
+	hostPeer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	go srvPeer.Serve(t.Context())
+	go hostPeer.Serve(t.Context())
+
+	run := &extRun{h: h, man: man, peer: hostPeer, proc: extProcState{State: extRunning}}
+	h.mu.Lock()
+	h.cat["fake"] = man
+	h.runs["fake"] = run
+	h.mu.Unlock()
+	t.Cleanup(func() {
+		h.mu.Lock()
+		delete(h.runs, "fake")
+		h.mu.Unlock()
+	})
+
+	var logBuf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+
+	for _, tc := range []struct {
+		key      string
+		wantCode int
+		wantLog  string
+	}{
+		{"k_forbidden_secret", http.StatusForbidden, "inbox media (image): forbidden"},
+		{"k_gone_secret", http.StatusGone, "inbox media (image): unavailable"},
+		{"k_not_image_secret", http.StatusUnsupportedMediaType, "inbox media (image): unsupported image mime"},
+	} {
+		sig := sp.s.inboxMediaSig(c.ID, "m1", tc.key, "image")
+		q := url.Values{"id": {c.ID}, "message": {"m1"}, "key": {tc.key}, "kind": {"image"}, "name": {"private_clip.mp4"}, "sig": {sig}}
+		w := httptest.NewRecorder()
+		sp.s.inboxMedia(w, httptest.NewRequest(http.MethodGet, "/api/inbox/media?"+q.Encode(), nil))
+		if w.Code != tc.wantCode {
+			t.Fatalf("key=%s status=%d, want %d", tc.key, w.Code, tc.wantCode)
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, tc.wantLog) {
+			t.Fatalf("key=%s expected log containing %q, got %q", tc.key, tc.wantLog, logs)
+		}
+		if strings.Contains(logs, sig) || strings.Contains(logs, tc.key) || strings.Contains(logs, "private_clip") {
+			t.Fatalf("key=%s leaked sensitive data in logs: %q", tc.key, logs)
+		}
 	}
 }

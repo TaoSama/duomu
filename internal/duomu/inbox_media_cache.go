@@ -154,13 +154,16 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 		}
 		switch {
 		case extproto.IsCode(err, "media_forbidden"):
+			log.Printf("ext %s: inbox media (%s): forbidden: %v", c.Ext, kind, err)
 			return nil, nil, "", http.StatusForbidden, "当前飞书账号没有此资源的访问权限"
 		case extproto.IsCode(err, "media_unavailable"):
+			log.Printf("ext %s: inbox media (%s): unavailable: %v", c.Ext, kind, err)
 			return nil, nil, "", http.StatusGone, "飞书资源已失效或已被移除"
 		case extproto.IsCode(err, "media_too_large"):
+			log.Printf("ext %s: inbox media (%s): too large: %v", c.Ext, kind, err)
 			return nil, nil, "", http.StatusRequestEntityTooLarge, "飞书附件超过 100 MB 大小上限"
 		default:
-			log.Printf("ext %s: inbox media: %v", c.Ext, err)
+			log.Printf("ext %s: inbox media (%s): %v", c.Ext, kind, err)
 			return nil, nil, "", http.StatusBadGateway, "无法读取附件"
 		}
 	}
