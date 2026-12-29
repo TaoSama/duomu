@@ -179,6 +179,9 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
       const pageErrors = [];
       context.on("page", (page) => page.on("pageerror", (error) => pageErrors.push(error.message)));
       subtest.after(() => assert.deepEqual(pageErrors, []));
+      if (touch) await context.addInitScript(() => {
+        if (window === window.top && location.origin !== "null") localStorage.setItem("duomu.crewStrip.mobile", "true");
+      });
       const page = await openDemo(context, { width, right, savedSide });
       const layout = await page.evaluate(() => {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
