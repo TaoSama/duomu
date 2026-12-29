@@ -228,22 +228,59 @@
       </section>`;
     }
 
+    function inboxSkeletonGroupHTML(hint) {
+      const n = Number.isInteger(hint) ? hint : 3;
+      if (n <= 0) return "";
+      const visibleCount = Math.min(2, n);
+      const itemSkel = `<li class="wb-today-item wb-today-item-skel" aria-hidden="true">
+        <div class="row">
+          <span class="wb-today-item-icon skel-box sm"></span>
+          <span class="wb-today-item-copy">
+            <span class="wb-today-item-head"><span class="skel-line wb-skel-title"></span><span class="skel-pill wb-skel-pill"></span></span>
+            <span class="wb-today-item-foot"><span class="skel-line short wb-skel-meta"></span></span>
+          </span>
+        </div>
+      </li>`;
+      const moreSkel = n > 2
+        ? `<div class="wb-today-more-skel" aria-hidden="true"><span class="skel-line short"></span></div>`
+        : "";
+      return `<div class="wb-today-attention-group is-loading" aria-busy="true">
+        <h3>${tx("wb.attInbox", "消息")}</h3>
+        <ul class="rows">${itemSkel.repeat(visibleCount)}</ul>
+        ${moreSkel}
+      </div>`;
+    }
+
     function attentionHTML(groups) {
       const count = groups.reduce((sum, group) => sum + group.items.length, 0);
-      const inlineLoading = state.inboxState === "loading" && count > 0
+      const loadingInbox = state.inboxState === "loading";
+      const showInboxSkel = loadingInbox && groups[1].items.length === 0;
+      const skelHint = Number.isInteger(state.inboxHint) ? state.inboxHint : 3;
+      const inlineLoading = loadingInbox && (count > 0 || skelHint > 0)
         ? `<span class="wb-card-status" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</span>`
         : "";
+      const inboxFooter = Number.isFinite(state.inbox?.unread)
+        ? `<p class="wb-today-inbox-link">${tx("wb.briefUnread", '<a href="{href}">消息</a>有 {n} 个未读会话', { href: messagesPath, n: state.inbox.unread })}</p>`
+        : loadingInbox
+          ? `<p class="wb-today-inbox-link is-loading" aria-hidden="true"><span class="skel-line wb-skel-link"></span></p>`
+          : "";
       return `<section class="wb-today-attention card" id="wb-today-attention">
         ${sectionHead(tx("wb.secAttention", "需要我处理或关注"), inlineLoading)}
         ${!count && !["loading", "error"].includes(state.inboxState)
           ? `<p class="empty-row">${tx("wb.attentionEmpty", "当前没有需要处理的事项")}</p>` : ""}
-        ${state.inboxState === "loading" && !count ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
+        ${loadingInbox && !count && skelHint <= 0 ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
         ${state.inboxState === "error" ? `<p class="empty-row">${tx("wb.inboxErr", '暂时无法读取收件箱，<a href="{href}">打开消息</a>查看。', { href: messagesPath })}</p>` : ""}
-        ${groups.map(({ name, items }, i) => items.length ? `<div class="wb-today-attention-group">
+        ${groups.map(({ name, items }, i) => {
+          if (items.length) {
+            return `<div class="wb-today-attention-group">
           <h3>${name}</h3>
           ${itemList(items, "attention-" + i, 2)}
-        </div>` : "").join("")}
-        ${Number.isFinite(state.inbox?.unread) ? `<p class="wb-today-inbox-link">${tx("wb.briefUnread", '<a href="{href}">消息</a>有 {n} 个未读会话', { href: messagesPath, n: state.inbox.unread })}</p>` : ""}
+        </div>`;
+          }
+          if (i === 1 && showInboxSkel) return inboxSkeletonGroupHTML(skelHint);
+          return "";
+        }).join("")}
+        ${inboxFooter}
       </section>`;
     }
 

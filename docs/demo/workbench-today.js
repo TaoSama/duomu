@@ -40,32 +40,33 @@
   const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
   const rowAnchorKey = (row) => row.key || (row.id ? `id:${row.id}` : `${row.kind}:${row.date.getTime()}:${row.title}`);
-  const TODAY_CACHE_KEY = "duomu.wbTodayCache.v1";
-  const TODAY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-  const AUTH_GEN_KEY = "duomu.hsAuthGen";
+  const GLANCE_COLD_TIMEOUT_MS = 4000;
 
-  function readAuthGen() {
-    try { return globalThis.localStorage?.getItem(AUTH_GEN_KEY) || "0"; } catch { return "0"; }
-  }
-  function loadTodayCache() {
-    try {
-      const raw = globalThis.localStorage?.getItem(TODAY_CACHE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || parsed.authGen !== readAuthGen()) return null;
-      if (!Number.isFinite(parsed.savedAt) || Date.now() - parsed.savedAt > TODAY_CACHE_TTL_MS) return null;
-      return parsed;
-    } catch { return null; }
-  }
-  function saveTodayCache(payload) {
-    try {
-      globalThis.localStorage?.setItem(TODAY_CACHE_KEY, JSON.stringify({ ...payload, authGen: readAuthGen(), savedAt: Date.now() }));
-    } catch { /* ignore storage errors */ }
+  function supersededExtensionKeys(cfg) {
+    const webKeys = new Set();
+    const modules = Array.isArray(cfg?.modules) ? cfg.modules : [];
+    const exts = Array.isArray(cfg?.extensions) ? cfg.extensions : [];
+    const byName = new Map();
+    for (const ext of exts) {
+      if (!ext?.capabilities?.includes("render")) continue;
+      const name = String(ext.extension || ext.name || "").trim().toLowerCase();
+      if (!name) continue;
+      const list = byName.get(name) || [];
+      list.push(ext);
+      byName.set(name, list);
+    }
+    for (const m of modules) {
+      if (m.kind !== "web") continue;
+      const matches = byName.get(String(m.title || "").trim().toLowerCase());
+      if (matches && matches.length === 1 && matches[0].key) webKeys.add(matches[0].key);
+    }
+    return webKeys;
   }
 
-  function expectedSummarySource(module, cfg) {
+  function expectedSummarySource(module, cfg, webKeys) {
     if (!module) return "";
     if (module.kind === "extension" && module.ext_view?.state === "ready" && module.ext_view.capabilities?.includes("render")) {
+      if (webKeys?.has(module.extension)) return "";
       return "extension";
     }
     if (module.kind === "web" && module.open_web_id) return "extension";
@@ -87,23 +88,7 @@
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
     let dateRequest = null, dateAgenda = null;
     let files = [], filesRequest = null, filesState = "loading";
-    let cacheAuthGen = readAuthGen();
-    function hydrateTodayCache() {
-      cacheAuthGen = readAuthGen();
-      const cached = loadTodayCache();
-      if (!cached) return;
-      if (Array.isArray(cached.timers)) { timers = cached.timers; timerState = "ready"; }
-      if (Array.isArray(cached.files)) { files = cached.files; filesState = "ready"; }
-    }
-    function syncTodayAuth() {
-      const gen = readAuthGen();
-      if (gen === cacheAuthGen) return;
-      cacheAuthGen = gen;
-      timers = []; timerState = "loading";
-      files = []; filesState = "loading";
-      hydrateTodayCache();
-    }
-    hydrateTodayCache();
+    let glanceColdTimer = null, glanceColdTimedOut = false;
     let completionsFirst = false;
     let openPanels = new Set();
     let lastDisplaySig = "", lastMinuteKey = -1;
@@ -175,6 +160,7 @@
     function glanceData(state, pending) {
       const summaries = day === 0 && !detail ? state.moduleSummaries : null;
       const summaryState = day === 0 && !detail ? state.summaryState : null;
+      const webKeys = supersededExtensionKeys(cfg);
       const domain = arrange(cfg).map((group) => {
         const rows = (Array.isArray(state.metrics?.[group.id]) ? state.metrics[group.id] : [])
           .filter((reading) => typeof reading?.label === "string" && (reading.loading || typeof reading.value === "string" || Number.isFinite(reading.value)))
@@ -184,6 +170,7 @@
             href: reading.loading ? "" : (/^#\//.test(reading.href || "") ? reading.href : ""),
             linkKey: reading.loading ? "" : (Object.hasOwn(window.duomuWorkbench.LINKS, reading.linkKey) ? reading.linkKey : ""),
             tone: reading.tone,
+            empty: !!reading.empty,
             loading: !!reading.loading,
           }))
           .filter((reading) => reading.title && (reading.loading || reading.value));
@@ -196,16 +183,19 @@
             return [{ title, value: summary.text, empty: summary.empty, summary: true, wash }];
           }
           if (!summaryState) return [];
-          const src = expectedSummarySource(module, cfg);
+          const src = expectedSummarySource(module, cfg, webKeys);
           if (!src) return [];
           const st = summaryState[src];
           if (st === "loading") {
             return [{ title, value: "", summary: true, loading: true, wash }];
           }
-          if (st === "ready" || st === "error") {
-            // Settle cleanly with muted empty copy so missing/failed module summaries
-            // never spin forever and never collapse upward with a negative layout shift.
-            return [{ title, value: tx("wb.summaryEmpty", "暂无记录"), empty: true, summary: true, wash }];
+          if (st === "error") {
+            return [{ title, value: tx("wb.summaryErr", "暂时无法读取"), empty: true, summary: true, wash }];
+          }
+          if (st === "ready") {
+            // Backend intentionally omitted this module (e.g. unreadable feed);
+            // keep a neutral dash so we never assert "no records" or collapse upward.
+            return [{ title, value: "—", empty: true, summary: true, wash }];
           }
           return [];
         }) : [];
@@ -235,7 +225,7 @@
         : "";
       if (row.loading) {
         return `<span class="wb-agenda-reading${row.summary ? " is-module-summary" : ""} is-loading" aria-busy="true">
-        <span>${swatch}${esc(row.title)}</span><span class="wb-skel-val" aria-hidden="true"></span>
+        <span>${swatch}${esc(row.title)}</span><span class="skel-line wb-skel-inline" aria-hidden="true"></span>
       </span>`;
       }
       const tag = row.href ? "a" : "span";
@@ -244,14 +234,49 @@
       </${tag}>`;
     }
 
-    function glanceInnerHTML(glance) {
+    function shouldHoldColdGlance(state) {
+      if (day !== 0 || detail || glanceColdTimedOut || state?.hasCachedReadouts) return false;
+      return state?.summaryState?.extension === "loading" ||
+        state?.summaryState?.feed === "loading" ||
+        (Array.isArray(state?.nativePending) && state.nativePending.length > 0) ||
+        (Array.isArray(state?.sourcePending) && state.sourcePending.length > 0);
+    }
+
+    function syncColdGlanceTimer(holding) {
+      if (holding) {
+        if (!glanceColdTimer && typeof setTimeout === "function") {
+          glanceColdTimer = setTimeout(() => {
+            glanceColdTimer = null;
+            glanceColdTimedOut = true;
+            paint();
+          }, GLANCE_COLD_TIMEOUT_MS);
+        }
+      } else if (glanceColdTimer) {
+        if (typeof clearTimeout === "function") clearTimeout(glanceColdTimer);
+        glanceColdTimer = null;
+      }
+    }
+
+    function glanceSkeletonHTML(glance) {
+      const groups = glance.length ? glance : [{ rows: [1, 2, 3], summaries: [] }, { rows: [1, 2], summaries: [] }];
+      return `<div class="wb-glance-skel" aria-busy="true">${groups.map((group) => {
+        const count = Math.max(2, Math.min(5, (group.rows?.length || 0) + (group.summaries?.length || 0)));
+        return `<div class="wb-glance-skel-group">
+          <span class="skel-line wb-glance-skel-head" aria-hidden="true"></span>
+          ${`<div class="wb-glance-skel-row" aria-hidden="true"><span class="skel-line"></span><span class="skel-line short"></span></div>`.repeat(count)}
+        </div>`;
+      }).join("")}</div>`;
+    }
+
+    function glanceInnerHTML(glance, holdCold = false) {
+      if (holdCold) return glanceSkeletonHTML(glance);
       return glance.map((group) =>
         `<section><h2>${esc(group.title)}</h2>${[...group.rows, ...group.summaries].map(readingHTML).join("")}</section>`
       ).join("");
     }
 
-    function glanceHTML(glance) {
-      return `<aside class="wb-agenda-glance" aria-label="${esc(tx("wb.glanceAria", "一眼概览"))}">${glanceInnerHTML(glance)}</aside>`;
+    function glanceHTML(glance, holdCold = false) {
+      return `<aside class="wb-agenda-glance" aria-label="${esc(tx("wb.glanceAria", "一眼概览"))}">${glanceInnerHTML(glance, holdCold)}</aside>`;
     }
 
     function mobileGlanceHTML(glance) {
@@ -365,7 +390,10 @@
         day === 0 && !detail ? (state.moduleSummaries || null) : null,
         day === 0 && !detail ? (state.summaryState || null) : null,
         state.nativePending || null,
+        state.nativeFailed || null,
         state.sourcePending || null,
+        shouldHoldColdGlance(state),
+        Number.isInteger(state.inboxHint) ? state.inboxHint : null,
         listSig(state.activity, (a) => `${a?.title || ""}|${a?.detail || ""}|${a?.statusLabel || ""}|${a?.at || ""}|${a?.href || ""}`),
         listSig(state.alerts, (a) => `${a?.id || ""}|${a?.sev || ""}|${a?.title || ""}|${a?.reason || ""}|${a?.muted ? 1 : 0}|${a?.canMute ? 1 : 0}|${a?.canDismiss ? 1 : 0}|${a?.since || ""}|${a?.entryId || ""}`),
         state.alertInlineSnoozeId || "",
@@ -412,11 +440,13 @@
               <div id="wb-agenda-upcoming" class="wb-agenda-timeline"${futureOpen ? "" : " hidden"}>${futureOpen ? future.map((row) => rowHTML(row, true, tz)).join("") : ""}</div>
             </section>` : ""}
           </div>`;
+      const holdColdGlance = shouldHoldColdGlance(state);
+      syncColdGlanceTimer(holdColdGlance);
       return {
         scrollInner,
-        glanceInner: glanceInnerHTML(glance),
+        glanceInner: glanceInnerHTML(glance, holdColdGlance),
         glanceAria: tx("wb.glanceAria", "一眼概览"),
-        glanceFull: glanceHTML(glance),
+        glanceFull: glanceHTML(glance, holdColdGlance),
         triageItem: detail ? pending.get(detail) : null,
       };
     }
@@ -726,7 +756,6 @@
         if (request !== controller) return;
         timers = data.timers || [];
         timerState = "ready";
-        saveTodayCache({ timers, files: filesState === "ready" ? files : undefined });
       } catch (err) {
         if (request !== controller || controller.signal.aborted) return;
         console.warn("reading workbench timers:", err);
@@ -776,7 +805,6 @@
         if (filesRequest !== controller) return;
         files = data.files || [];
         filesState = "ready";
-        saveTodayCache({ timers: timerState === "ready" ? timers : undefined, files });
       } catch (err) {
         if (filesRequest !== controller || controller.signal.aborted) return;
         console.warn("reading closed workbench tasks:", err);
@@ -816,7 +844,6 @@
     }
 
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
-      syncTodayAuth();
       if (target && target !== main) hide();
       const newTarget = !target;
       let restoredSameShell = false;
@@ -875,6 +902,11 @@
       window.removeEventListener("resize", updateMore);
       clearInterval(clock);
       clock = null;
+      if (glanceColdTimer) {
+        if (typeof clearTimeout === "function") clearTimeout(glanceColdTimer);
+        glanceColdTimer = null;
+      }
+      glanceColdTimedOut = false;
       target = cfg = null;
       agendaRoot = scrollEl = glanceEl = triageEl = null;
       lastHTML = lastScrollHTML = lastGlanceHTML = lastDisplaySig = detail = "";

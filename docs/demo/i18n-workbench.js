@@ -146,7 +146,7 @@
     "wb.assistantSummarize": ["总结一下{title}", "Summarize {title}"],
     "wb.assistantLoading": ["正在读取模块摘要…", "Loading module summary…"],
     "wb.assistantEmpty": ["模块没有返回可读摘要", "No readable summary returned"],
-    "wb.summaryEmpty": ["暂无记录", "No records"],
+    "wb.summaryErr": ["暂时无法读取", "Unable to load"],
     "wb.assistantDataAt": ["数据时间 {time}", "Data from {time}"],
     "wb.assistantReadAt": ["读取于 {time}", "Read at {time}"],
     "wb.openInNewTab": ["在新标签页打开", "Open in new tab"],

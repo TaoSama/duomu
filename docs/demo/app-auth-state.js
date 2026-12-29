@@ -191,6 +191,7 @@ duomuApp.register(function* (shared) {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
     shared.workbench.clearAnswers();
+    globalThis.duomuWorkbenchShell?.authCache?.clearAll?.();
     shared.sessionPrincipal = "";
     await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
     shared.draftsSignedOut = true;
@@ -198,7 +199,12 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
     await (0, shared.dropSnap)(true);
     try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
+      const staleCacheKeys = new Set(["duomu.metricsSummary.v1", "collie.metricsSummary.v1", "duomu.wbConfig.v1", "duomu.wbReadouts.v1", "duomu.wbTodayCache.v1", "duomu.wbInboxSnap.v1"]);
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k.startsWith("duomu.wbCache.") || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || staleCacheKeys.has(k)) {
+          localStorage.removeItem(k);
+        }
+      }
     } catch (err) { console.warn("clearing draft text:", err); }
     shared.store.del("share-targets");
     shared.store.del("share-recent");

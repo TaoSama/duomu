@@ -219,26 +219,20 @@
 .wb-agenda-glance .wb-agenda-reading > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .wb-agenda-glance .wb-agenda-reading > :last-child { min-width: 0; text-align: end; overflow-wrap: anywhere; color: var(--t-meta); }
 .wb-agenda-reading.is-module-summary > :first-child { flex: none; max-width: 40%; overflow-wrap: anywhere; }
-.wb-agenda-glance .wb-agenda-reading.is-module-summary > :first-child,
-.wb-agenda-glance .wb-agenda-reading.is-module-summary > :last-child {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .wb-agenda-reading.is-loading { pointer-events: none; }
-.wb-skel-val {
+.wb-agenda-reading .skel-line.wb-skel-inline {
   display: inline-block;
   width: 68px;
   max-width: 45%;
-  height: 12px;
-  border-radius: calc(6px * var(--round));
-  background: var(--bg-3);
+  flex: none;
   vertical-align: middle;
-  animation: skel-pulse 1.5s ease-in-out infinite;
 }
-@media (prefers-reduced-motion: reduce) {
-  .wb-skel-val { animation: none; opacity: .7; }
-}
+.wb-glance-skel { display: grid; gap: 26px; }
+.wb-glance-skel-group { display: grid; gap: 12px; }
+.wb-glance-skel-head { width: 34%; height: 11px; opacity: .7; }
+.wb-glance-skel-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.wb-glance-skel-row .skel-line:first-child { width: 42%; }
+.wb-glance-skel-row .skel-line:last-child { width: 32%; }
 .wb-agenda-mobile-days, .wb-agenda-mobile-glance { display: none; }
 
 @media (min-width: 761px) and (max-width: 1100px) {
@@ -308,9 +302,9 @@
     gap: 12px;
   }
   .wb-agenda-mobile-glance .is-module-summary > span {
-    overflow: visible;
-    overflow-wrap: anywhere;
-    white-space: normal;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .wb-agenda-mobile-glance .is-module-summary > :last-child { text-align: end; }
   .wb-agenda-mobile-glance .is-module-summary > :last-child.muted { color: var(--t-meta); font-weight: var(--fw-normal); }

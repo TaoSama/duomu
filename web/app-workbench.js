@@ -117,50 +117,30 @@ duomuApp.register(function* (shared) {
     pending: (0, shared.activePending)(), entries: shared.sup.entries, workers: shared.sup.workers,
   });
 
-  const WB_INBOX_SNAP_KEY = "duomu.wbInboxSnap.v1";
-  const WB_AUTH_GEN_KEY = "duomu.hsAuthGen";
-  function readWbInboxSnap() {
-    try {
-      const raw = localStorage.getItem(WB_INBOX_SNAP_KEY);
-      if (!raw) return null;
-      const p = JSON.parse(raw);
-      if (!p || p.authGen !== (localStorage.getItem(WB_AUTH_GEN_KEY) || "0")) return null;
-      if (!Number.isFinite(p.savedAt) || Date.now() - p.savedAt > 12 * 60 * 60 * 1000) return null;
-      return p;
-    } catch { return null; }
+  const WB_INBOX_HINT_TTL_MS = 12 * 60 * 60 * 1000;
+  function readWbInboxHint() {
+    const val = globalThis.duomuWorkbenchShell?.authCache?.read?.("inboxHint", WB_INBOX_HINT_TTL_MS);
+    return Number.isInteger(val) && val >= 0 && val <= 3 ? val : null;
   }
-  function saveWbInboxSnap(attention, unread) {
-    try {
-      localStorage.setItem(WB_INBOX_SNAP_KEY, JSON.stringify({
-        authGen: localStorage.getItem(WB_AUTH_GEN_KEY) || "0",
-        savedAt: Date.now(),
-        attention: Array.isArray(attention) ? attention.slice(0, 8) : [],
-        unread: Number.isFinite(unread) ? unread : null,
-      }));
-    } catch { /* ignore storage errors */ }
+  function saveWbInboxHint(count) {
+    const clamped = Math.max(0, Math.min(3, Number(count) || 0));
+    globalThis.duomuWorkbenchShell?.authCache?.write?.("inboxHint", clamped);
   }
 
   function workbenchAgenda(workerProgress) {
-    const cachedInbox = !shared.autoData.inbox ? readWbInboxSnap() : null;
-    const inboxVal = shared.autoData.inbox || (cachedInbox && Number.isFinite(cachedInbox.unread) ? { unread: cachedInbox.unread } : undefined);
     const snapshot = { ...workbenchAgendaInputs(), router: shared.sup.router,
-      machines: shared.localState.machines, inbox: inboxVal,
+      machines: shared.localState.machines, inbox: shared.autoData.inbox,
       alerts: workbenchAlerts(), alertInlineSnoozeId: shared.topAlertInlineSnoozeId || "" };
     if (shared.view !== "wb" || (shared.current && shared.current !== window.duomuWorkbenchShell.completedTasksPage && !shared.current.startsWith("_/item/"))) return snapshot;
-    let inboxAttention;
+    let inboxAttention = [];
     if (shared.autoData.inbox) {
       inboxAttention = workbenchInboxAttention();
-      const presented = shared.inboxList.present(shared.autoData.inbox);
-      const unread = Array.isArray(presented?.convs)
-        ? presented.convs.filter((c) => !c.hidden && !c.muted && c.unread > 0).length
-        : undefined;
-      saveWbInboxSnap(inboxAttention, unread);
-    } else {
-      inboxAttention = Array.isArray(cachedInbox?.attention) ? cachedInbox.attention : [];
+      saveWbInboxHint(inboxAttention.length);
     }
     return {
       ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention,
-      inboxState: shared.autoErr.inbox ? "error" : shared.autoData.inbox ? "ready" : (cachedInbox ? "ready" : "loading"),
+      inboxHint: readWbInboxHint(),
+      inboxState: shared.autoErr.inbox ? "error" : shared.autoData.inbox ? "ready" : "loading",
       sessionReplies: (0, shared.panePrompts)({ includeMachine: false }).map((p) => ({ id: p.pane, pane: p.pane, title: p.summary, detail: p.context,
         tag: (globalThis.DuomuI18n?.t("wb.tagNeedReply") ?? "待你回复"), href: (0, shared.replyHref)(p) })),
     };

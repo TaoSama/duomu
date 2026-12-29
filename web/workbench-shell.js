@@ -387,5 +387,105 @@
     return { update, updateTodayCount, updateInboxCount, pickerHTML, pageHTML };
   }
 
-  window.duomuWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell };
+  const AUTH_GEN_KEY = "duomu.header-status-auth-gen";
+  const AUTH_PENDING_PREFIX = "duomu.header-status-auth-pending.";
+  const AUTH_SWITCH_TTL_MS = 5 * 60e3;
+  const WB_CACHE_PREFIX = "duomu.wbCache.";
+  const LEGACY_WB_CACHE_KEYS = [
+    "duomu.wbConfig.v1",
+    "duomu.wbReadouts.v1",
+    "duomu.wbTodayCache.v1",
+    "duomu.wbInboxSnap.v1",
+  ];
+
+  function readAuthGen() {
+    try {
+      const raw = globalThis.localStorage?.getItem(AUTH_GEN_KEY);
+      if (raw == null) return "0";
+      try {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed === "string" && parsed) return parsed;
+      } catch {
+        if (typeof raw === "string" && raw) return raw;
+      }
+      return "0";
+    } catch { return "0"; }
+  }
+
+  function isAuthSwitching(now = Date.now()) {
+    try {
+      const st = globalThis.localStorage;
+      if (!st) return false;
+      for (const k of Object.keys(st)) {
+        if (!k.startsWith(AUTH_PENDING_PREFIX)) continue;
+        const raw = st.getItem(k);
+        const ts = raw != null ? JSON.parse(raw) : null;
+        if (typeof ts === "number" && Number.isFinite(ts) && ts <= now + 60e3 && now - ts < AUTH_SWITCH_TTL_MS) {
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  function clearAllAuthCaches() {
+    try {
+      const st = globalThis.localStorage;
+      if (!st) return;
+      for (const k of Object.keys(st)) {
+        if (k.startsWith(WB_CACHE_PREFIX) || LEGACY_WB_CACHE_KEYS.includes(k)) st.removeItem(k);
+      }
+    } catch {}
+  }
+
+  const authCache = {
+    PREFIX: WB_CACHE_PREFIX,
+    AUTH_GEN_KEY,
+    readAuthGen,
+    isAuthSwitching,
+    read(name, ttlMs) {
+      if (isAuthSwitching()) return null;
+      const key = WB_CACHE_PREFIX + name;
+      try {
+        const st = globalThis.localStorage;
+        const raw = st?.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || parsed.v !== 1) {
+          st.removeItem(key);
+          return null;
+        }
+        if (parsed.authGen !== readAuthGen()) {
+          st.removeItem(key);
+          return null;
+        }
+        if (Number.isFinite(ttlMs) && (!Number.isFinite(parsed.savedAt) || Date.now() - parsed.savedAt > ttlMs || parsed.savedAt > Date.now() + 60e3)) {
+          st.removeItem(key);
+          return null;
+        }
+        return parsed.data;
+      } catch {
+        try { globalThis.localStorage?.removeItem(key); } catch {}
+        return null;
+      }
+    },
+    write(name, data) {
+      if (isAuthSwitching()) return false;
+      try {
+        globalThis.localStorage?.setItem(WB_CACHE_PREFIX + name, JSON.stringify({
+          v: 1,
+          authGen: readAuthGen(),
+          savedAt: Date.now(),
+          data,
+        }));
+        return true;
+      } catch { return false; }
+    },
+    remove(name) {
+      try { globalThis.localStorage?.removeItem(WB_CACHE_PREFIX + name); } catch {}
+    },
+    clearAll: clearAllAuthCaches,
+  };
+
+  window.duomuWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell, authCache };
 })();

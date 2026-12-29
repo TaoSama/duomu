@@ -123,26 +123,23 @@
     const busy = app.busy || (() => {});
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
-    const CFG_CACHE_KEY = "duomu.wbConfig.v1";
-    const AUTH_GEN_KEY = "duomu.hsAuthGen";
-    const readAuthGen = () => { try { return localStorage.getItem(AUTH_GEN_KEY) || "0"; } catch { return "0"; } };
+    const authCache = window.duomuWorkbenchShell?.authCache || null;
+    const readAuthGen = () => authCache?.readAuthGen?.() ?? "0";
     const loadCachedCfg = () => {
-      try {
-        const raw = localStorage.getItem(CFG_CACHE_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (!parsed || parsed.authGen !== readAuthGen() || !parsed.cfg || !Array.isArray(parsed.cfg.modules)) return null;
-        return parsed.cfg;
-      } catch { return null; }
+      const next = authCache?.read?.("config");
+      return next && Array.isArray(next.modules) ? next : null;
     };
     const saveCachedCfg = (next) => {
-      try {
-        if (next && Array.isArray(next.modules)) {
-          localStorage.setItem(CFG_CACHE_KEY, JSON.stringify({ authGen: readAuthGen(), cfg: next }));
-        }
-      } catch { /* ignore storage errors */ }
+      if (next && Array.isArray(next.modules)) authCache?.write?.("config", next);
     };
+    let cfgAuthGen = readAuthGen();
     let cfg = loadCachedCfg(), cur = "", seq = 0, frame = null, coldView, saving = false, loadErr = null;
+    function syncCfgAuth() {
+      const gen = readAuthGen();
+      if (gen === cfgAuthGen) return;
+      cfgAuthGen = gen;
+      cfg = loadCachedCfg();
+    }
     function renderLoadError(focusRetry = false) {
       const main = $("#wb-main");
       if (!main) return;
@@ -402,6 +399,7 @@
     }
 
     async function open(id, saved = null) {
+      syncCfgAuth();
       const nextCur = id || "";
       if (nextCur !== cur) cancelCollageAction();
       if (switcher.open) switcher.close();
@@ -730,6 +728,7 @@
       scrollByIdx.clear();
       scrollByRoute.clear();
       cfg = null;
+      cfgAuthGen = readAuthGen();
       views.clearCache();
     }
     function runRefreshAgenda() {

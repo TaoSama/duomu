@@ -26,8 +26,21 @@
 .wb-today-grid .card-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .wb-today-grid .card-h h2 { margin: 0; font: inherit; }
 .wb-card-status { color: var(--t-meta); font-size: var(--fs-tiny); font-weight: var(--fw-normal); white-space: nowrap; }
-.wb-today-inbox-link { padding: var(--card-py) var(--card-px); margin: 0; color: var(--t-meta); font-size: var(--fs-meta); }
+.wb-today-inbox-link { padding: var(--card-py) var(--card-px); margin: 0; color: var(--t-meta); font-size: var(--fs-meta); line-height: var(--lh-ui); }
 .wb-today-inbox-link a { color: var(--wb-accent-ink); text-underline-offset: 3px; }
+.wb-today-inbox-link.is-loading { display: flex; align-items: center; min-height: 42px; }
+.wb-today-inbox-link .wb-skel-link { width: 140px; }
+.wb-today-item.wb-today-item-skel { pointer-events: none; min-height: 68px; }
+@container (min-width: 541px) {
+  .wb-today-item.wb-today-item-skel { min-height: 75px; }
+}
+.wb-today-item-skel > .row { display: flex; align-items: flex-start; gap: 9px; flex: 1; min-width: 0; padding: var(--card-py) var(--card-px); border: 0; }
+.wb-today-item-skel .wb-today-item-icon { width: 28px; height: 28px; border-radius: calc(7px * var(--round)); }
+.wb-today-item-skel .wb-skel-title { width: 54%; height: 14px; }
+.wb-today-item-skel .wb-skel-pill { width: 42px; height: 18px; margin-left: auto; }
+.wb-today-item-skel .wb-skel-meta { width: 76%; margin-top: 2px; }
+.wb-today-more-skel { display: flex; align-items: center; min-height: var(--btn-h); padding-inline: var(--card-px); }
+.wb-today-more-skel .skel-line { width: 72px; }
 
 .wb-today-item {
   display: flex;
@@ -186,18 +199,19 @@
 }
 .wb-today-page.is-queue .wb-today-attention-group { padding-bottom: 3px; }
 
+/* One list alone takes the whole card. */
+.wb-today-page.is-queue .wb-today-attention:not(:has(> .wb-today-attention-group ~ .wb-today-attention-group)) { grid-template-columns: minmax(0, 1fr); }
+
 @container (max-width: 760px) {
   .wb-today-grid {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "attention" "activity" "outcomes";
     gap: 20px;
   }
-}
-@container (max-width: 540px) {
   .wb-today-page.is-queue .wb-today-attention { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .wb-today-item .wb-today-original { min-width: 44px; min-height: 44px; }
-  .wb-today-more > summary { min-height: 44px; }
+  .wb-today-more > summary, .wb-today-more-skel, .wb-today-inbox-link.is-loading { min-height: 44px; }
   .wb-today-alert-acts { gap: 8px; padding-bottom: 10px; }
 }

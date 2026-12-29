@@ -105,7 +105,7 @@ async function desktopFlow(browser) {
       const icon = button.querySelector("svg").getBoundingClientRect();
       return { display: style.display, align: style.alignItems, gap: style.gap, iconWidth: icon.width, iconHeight: icon.height };
     });
-    assert.deepEqual(menuLayout, { display: "flex", align: "center", gap: "8px", iconWidth: 15, iconHeight: 15 });
+    assert.deepEqual(menuLayout, { display: "flex", align: "center", gap: "10px", iconWidth: 16, iconHeight: 16 });
     await page.screenshot({ path: path.join(shots, "after-menu-desktop.png"), fullPage: true });
     await page.locator("#feedback-menu").click();
     await page.waitForSelector("#feedback-dialog[open]");

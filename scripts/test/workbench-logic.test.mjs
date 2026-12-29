@@ -393,10 +393,16 @@ test("workbench refreshes only when a home summary source changes", async () => 
   assert.equal(await poll(), 1);
   feed = null;
   assert.equal(await poll(), 1);
-  assert.deepEqual({ ...project(cfg).moduleSummaries }, { home: { text: "已就绪" } });
+  // Refresh failure preserves last-known summaries instead of wiping them.
+  assert.deepEqual({ ...project(cfg).moduleSummaries }, {
+    records: { text: "新地点记录", empty: false },
+    route: { text: "轨迹", empty: false },
+    home: { text: "已就绪" },
+  });
   assert.equal(await poll(), 0);
   feed = {};
-  assert.equal(await poll(), 0);
+  assert.equal(await poll(), 1);
+  assert.deepEqual({ ...project(cfg).moduleSummaries }, { home: { text: "已就绪" } });
 });
 
 test("triage records prune expired entries, restore prior marks and ignore stale undo", async () => {

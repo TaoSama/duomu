@@ -4,37 +4,22 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
-  const CACHE_KEY = "duomu.wbReadouts.v1";
+  const CACHE_NAME = "readouts";
   const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-  const AUTH_GEN_KEY = "duomu.hsAuthGen";
   const running = new Set(["starting", "working", "waiting", "compacting"]);
 
+  function getAuthCache() {
+    return globalThis.duomuWorkbenchShell?.authCache || null;
+  }
   function readAuthGen() {
-    try { return globalThis.localStorage?.getItem(AUTH_GEN_KEY) || "0"; } catch { return "0"; }
+    return getAuthCache()?.readAuthGen?.() ?? "0";
   }
-
   function loadPersistedCache() {
-    try {
-      const raw = globalThis.localStorage?.getItem(CACHE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return null;
-      if (parsed.authGen !== readAuthGen()) return null;
-      if (!Number.isFinite(parsed.savedAt) || Date.now() - parsed.savedAt > CACHE_TTL_MS) return null;
-      return parsed;
-    } catch {
-      return null;
-    }
+    const parsed = getAuthCache()?.read?.(CACHE_NAME, CACHE_TTL_MS);
+    return parsed && typeof parsed === "object" ? parsed : null;
   }
-
   function savePersistedCache(payload) {
-    try {
-      globalThis.localStorage?.setItem(CACHE_KEY, JSON.stringify({
-        ...payload,
-        authGen: readAuthGen(),
-        savedAt: Date.now(),
-      }));
-    } catch { /* ignore storage quota or disabled storage */ }
+    getAuthCache()?.write?.(CACHE_NAME, payload);
   }
 
   function dayBounds(now) {
@@ -75,40 +60,70 @@
     let home = false, moduleSummaries = {}, workerProgress = {};
     let summaryState = { extension: "idle", feed: "idle" };
     const nativePending = new Set();
+    const nativeFailed = new Set();
     const sourcePending = new Set();
     let cacheAuthGen = readAuthGen();
 
-    function hydrateFromStorage() {
+    function nonSensitiveIds(cfg = config) {
+      if (!Array.isArray(cfg?.modules)) return null;
+      const ids = new Set();
+      for (const m of cfg.modules) {
+        if (m && typeof m.id === "string" && !m.sensitive) ids.add(m.id);
+      }
+      return ids;
+    }
+
+    function filterNonSensitiveMap(obj, safeIds) {
+      const out = {};
+      if (!obj || typeof obj !== "object" || !safeIds) return out;
+      for (const [id, val] of Object.entries(obj)) {
+        if (safeIds.has(id)) out[id] = val;
+      }
+      return out;
+    }
+
+    function hydrateFromStorage(cfg = config) {
       cacheAuthGen = readAuthGen();
       const cached = loadPersistedCache();
       if (!cached) return;
+      const safeIds = nonSensitiveIds(cfg);
       if (cached.moduleSummaries && typeof cached.moduleSummaries === "object") {
+        const filterObj = (o) => {
+          if (!o || typeof o !== "object") return {};
+          if (!safeIds) return { ...o };
+          return filterNonSensitiveMap(o, safeIds);
+        };
         moduleSummaries = {
-          extension: cached.moduleSummaries.extension && typeof cached.moduleSummaries.extension === "object" ? { ...cached.moduleSummaries.extension } : {},
-          feed: cached.moduleSummaries.feed && typeof cached.moduleSummaries.feed === "object" ? { ...cached.moduleSummaries.feed } : {},
+          extension: filterObj(cached.moduleSummaries.extension),
+          feed: filterObj(cached.moduleSummaries.feed),
         };
       }
       if (Array.isArray(cached.native)) {
         for (const entry of cached.native) {
-          if (Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1])) native.set(entry[0], entry[1]);
+          if (Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]) && (!safeIds || safeIds.has(entry[0]))) {
+            native.set(entry[0], entry[1]);
+          }
         }
       }
       if (Array.isArray(cached.nativeViews)) {
         for (const entry of cached.nativeViews) {
-          if (Array.isArray(entry) && typeof entry[0] === "string" && entry[1] && typeof entry[1] === "object") nativeViews.set(entry[0], entry[1]);
+          if (Array.isArray(entry) && typeof entry[0] === "string" && entry[1] && typeof entry[1] === "object" && (!safeIds || safeIds.has(entry[0]))) {
+            nativeViews.set(entry[0], entry[1]);
+          }
         }
       }
-      if (Number.isFinite(cached.loadedUnread)) loadedUnread = cached.loadedUnread;
-      if (Array.isArray(cached.loadedTimers)) loadedTimers = cached.loadedTimers;
     }
 
     function persistToStorage() {
+      const safeIds = nonSensitiveIds(config);
+      if (!safeIds) return;
       savePersistedCache({
-        moduleSummaries,
-        native: [...native.entries()],
-        nativeViews: [...nativeViews.entries()],
-        loadedUnread: Number.isFinite(loadedUnread) ? loadedUnread : null,
-        loadedTimers: Array.isArray(loadedTimers) ? loadedTimers : null,
+        moduleSummaries: {
+          extension: filterNonSensitiveMap(moduleSummaries.extension, safeIds),
+          feed: filterNonSensitiveMap(moduleSummaries.feed, safeIds),
+        },
+        native: [...native.entries()].filter(([id]) => safeIds.has(id)),
+        nativeViews: [...nativeViews.entries()].filter(([id]) => safeIds.has(id)),
       });
     }
 
@@ -123,6 +138,7 @@
       workerProgress = {};
       summaryState = { extension: "idle", feed: "idle" };
       nativePending.clear();
+      nativeFailed.clear();
       sourcePending.clear();
       hydrateFromStorage();
     }
@@ -175,10 +191,13 @@
           } else if (readableView(module) && nativePending.has(module.id)) {
             const title = globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title;
             if (title) readouts = [{ label: title, value: "", loading: true, kind: "metric" }];
+          } else if (readableView(module) && nativeFailed.has(module.id)) {
+            const title = globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title;
+            if (title) readouts = [{ label: title, value: tx("wb.summaryErr", "暂时无法读取"), empty: true, kind: "status" }];
           }
         }
         if (!readouts.length) continue;
-        if (!readouts[0].loading) {
+        if (!readouts[0].loading && !readouts[0].empty) {
           moduleMetrics[module.id] = readouts.find((row) => row.tone === "warn" || row.tone === "bad") ||
             readouts.find((row) => row.kind === "metric") || readouts[0];
         }
@@ -206,11 +225,16 @@
       }
       const moduleViews = Object.create(null);
       for (const [id, view] of nativeViews.entries()) moduleViews[id] = view;
+      const hasCachedReadouts = native.size > 0 ||
+        Object.keys(moduleSummaries.extension || {}).length > 0 ||
+        Object.keys(moduleSummaries.feed || {}).length > 0;
       return {
         metrics, moduleMetrics, moduleSummaries: summaries, moduleViews, timers,
         summaryState: { ...summaryState },
         nativePending: [...nativePending],
+        nativeFailed: [...nativeFailed],
         sourcePending: [...sourcePending],
+        hasCachedReadouts,
         collie: { pending, running: state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length,
           context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: "#/collie" },
         inbox: { unread },
@@ -224,7 +248,6 @@
         sourcePending.delete(name);
         if (name === "inbox") loadedUnread = unreadCount(data);
         else if (Array.isArray(data?.timers)) loadedTimers = data.timers;
-        persistToStorage();
         onChange?.();
       } catch (err) {
         if (active === request) {
@@ -248,10 +271,10 @@
       if (active !== request) return;
       const prevState = summaryState[src];
       if (failed) {
-        const had = Object.keys(moduleSummaries[src] || {}).length > 0;
-        delete moduleSummaries[src];
+        // Preserve any previously fetched or cached summaries on refresh failure
+        // so known readings are never wiped or replaced with "no records".
         summaryState[src] = "error";
-        if (had || prevState === "loading") onChange?.();
+        if (prevState !== "error") onChange?.();
         return;
       }
       summaryState[src] = "ready";
@@ -262,7 +285,7 @@
         previous[id]?.text === summary.text && !!previous[id]?.empty === !!summary.empty);
       moduleSummaries[src] = summaries;
       persistToStorage();
-      if (!unchanged || prevState === "loading") onChange?.();
+      if (!unchanged || prevState === "loading" || prevState === "error") onChange?.();
     }
 
     async function loadWorkerProgress(request) {
@@ -284,16 +307,17 @@
           if (active === request) {
             nativePending.delete(id);
             if (data?.state === "ready") {
+              nativeFailed.delete(id);
               native.set(id, nativeReadouts(data.view, id));
               nativeViews.set(id, data.view);
             } else {
-              native.delete(id);
-              nativeViews.delete(id);
+              nativeFailed.add(id);
             }
           }
         } catch (err) {
           if (active === request) {
             nativePending.delete(id);
+            nativeFailed.add(id);
             console.warn("读取模块读数失败", err);
           }
         }
@@ -313,8 +337,16 @@
       if (!opts.force && active?.key === key && now - active.started < FRESH_MS) return Promise.resolve();
       active?.controller.abort();
       for (const id of native.keys()) if (!ids.includes(id)) { native.delete(id); nativeViews.delete(id); }
+      for (const id of nativeFailed) if (!ids.includes(id)) nativeFailed.delete(id);
       nativePending.clear();
       sourcePending.clear();
+      // Drop any sensitive entries that could have existed before config was known.
+      const safeIds = nonSensitiveIds(cfg);
+      if (safeIds) {
+        for (const src of ["extension", "feed"]) {
+          if (moduleSummaries[src]) moduleSummaries[src] = filterNonSensitiveMap(moduleSummaries[src], safeIds);
+        }
+      }
       const request = active = { key, started: now, controller: new AbortController() };
       const tasks = [];
       if (load) {
@@ -325,7 +357,7 @@
       }
       if (home) {
         if (!Object.keys(moduleSummaries.extension || {}).length && !Object.keys(moduleSummaries.feed || {}).length) {
-          hydrateFromStorage();
+          hydrateFromStorage(cfg);
         }
         if (summaryState.extension === "idle") summaryState.extension = "loading";
         if (summaryState.feed === "idle") summaryState.feed = "loading";
@@ -357,6 +389,7 @@
       moduleSummaries = {};
       summaryState = { extension: "idle", feed: "idle" };
       nativePending.clear();
+      nativeFailed.clear();
       sourcePending.clear();
       // Persisted localStorage SWR cache stays intact so returning to Today
       // re-hydrates synchronously in open() without layout shift.
