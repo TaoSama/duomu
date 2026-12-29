@@ -41,15 +41,10 @@ const maxRouterFile = 1 << 20
 
 // routerFile is one file of the router folder, as it travels between hub and node.
 type routerFile struct {
-	SHA       string    `json:"sha256,omitempty"`
-	Size      int64     `json:"size,omitempty"`
-	Generated bool      `json:"generated,omitempty"`
-	Managed   bool      `json:"managed,omitempty"`
-	Legacy    bool      `json:"legacy,omitempty"`
-	Data      []byte    `json:"data,omitempty"`
-	Mod       time.Time `json:"mod"`
-	Replace   string    `json:"replace,omitempty"` // expected old task index hash
-	Big       bool      `json:"big,omitempty"`     // over maxRouterFile: listed, not sent
+	Data    []byte    `json:"data,omitempty"`
+	Mod     time.Time `json:"mod"`
+	Replace string    `json:"replace,omitempty"` // expected old task index hash
+	Big     bool      `json:"big,omitempty"`     // over maxRouterFile: listed, not sent
 }
 
 type routerFiles struct {
@@ -72,7 +67,6 @@ func (c routerChanges) empty() bool {
 // after the last sync, so a file changed or removed on one side wins over the
 // other's old copy; it is kept per computer in the kv table across restarts.
 type routerSync struct {
-	cache    routerManifestCache
 	run      sync.Mutex // held for a whole sync, network included: one at a time
 	write    sync.Mutex
 	writeGen uint64 // incremented under write whenever writeRouterFilesFor publishes
@@ -305,7 +299,7 @@ func (sp *Super) runRouterSyncLoop(machine string) {
 	rs := &sp.rsync
 	for {
 		if machine == sp.routerOn() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			known := sp.routerCwd(machine) != ""
 			err := sp.syncRouterWith(ctx, machine)
 			cancel()
@@ -382,28 +376,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 		}
 	}()
 	if base == nil {
-		base, err = sp.loadSyncBase(machine)
-		if err != nil {
-			return err
-		}
-	}
-	peer, cerr := sp.s.herdr.machine(machine)
-	if cerr != nil {
-		return cerr
-	}
-	if peer.routerV2 && peer.client != nil {
-		next, err = sp.syncRouterV2(ctx, machine, peer.client, base)
-		// A changed source needs a fresh manifest, never a replay of the
-		// truncated chunk. Bound this to one replan for a busy writer.
-		if errors.Is(err, errRouterSourceChanged) && ctx.Err() == nil {
-			rs.mu.Lock()
-			if rs.base != nil {
-				base = rs.base
-			}
-			rs.mu.Unlock()
-			next, err = sp.syncRouterV2(ctx, machine, peer.client, base)
-		}
-		return err
+		base = sp.loadSyncBase(machine)
 	}
 	client, cerr := sp.s.herdr.Client(machine)
 	if cerr != nil {
@@ -468,63 +441,46 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 		sp.bumpTasksVersion()
 	}
 	next = planned
-	return sp.finishRouterSync(machine, remote.Dir, base, next)
-}
-
-func (sp *Super) finishRouterSync(machine, dir string, base, next map[string]string) error {
-	if base == nil || !maps.Equal(base, next) {
-		if err := sp.saveSyncBase(machine, next); err != nil {
-			return err
-		}
-	}
-	rs := &sp.rsync
 	rs.mu.Lock()
-	rs.dir, rs.base = dir, next
+	rs.dir, rs.base = remote.Dir, next
 	rs.mu.Unlock()
+	if base == nil || !maps.Equal(base, next) {
+		sp.saveSyncBase(machine, next)
+	}
 	return nil
 }
 
-// A failed database read must not be mistaken for a first sync, which
-// would give the hub authority over every unrecognized remote file.
-func (sp *Super) loadSyncBase(machine string) (map[string]string, error) {
+func (sp *Super) loadSyncBase(machine string) map[string]string {
 	if sp.db == nil {
-		return nil, nil
+		return nil
 	}
 	var raw string
 	err := sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, "router_sync:"+machine).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
-		return nil, fmt.Errorf("load router sync base: %w", err)
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("router sync base: %v", err)
+		}
+		return nil
 	}
 	var base map[string]string
 	if err := json.Unmarshal([]byte(raw), &base); err != nil {
-		return nil, fmt.Errorf("decode router sync base: %w", err)
+		log.Printf("router sync base: %v", err)
+		return nil
 	}
-	if base == nil {
-		return nil, errors.New("invalid null router sync base")
-	}
-	for p, sha := range base {
-		if p != routerPending && !xferHashValid(sha) {
-			return nil, fmt.Errorf("invalid router sync base hash for %q", p)
-		}
-	}
-	return base, nil
+	return base
 }
 
-func (sp *Super) saveSyncBase(machine string, base map[string]string) error {
+func (sp *Super) saveSyncBase(machine string, base map[string]string) {
 	if sp.db == nil {
-		return nil
+		return
 	}
 	b, err := json.Marshal(base)
 	if err == nil {
 		_, err = sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, "router_sync:"+machine, string(b))
 	}
 	if err != nil {
-		return fmt.Errorf("save router sync base: %w", err)
+		log.Printf("router sync base: %v", err)
 	}
-	return nil
 }
 
 // routerNeedsGeminiRules reports whether the active router engine reads
@@ -602,7 +558,7 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string
 			}
 			continue
 		}
-		if topic, isInlined := legacyInlinedHelpTopic(p); isInlined && rok && r.legacyHelp(topic) {
+		if topic, isInlined := legacyInlinedHelpTopic(p); isInlined && rok && isLegacyInlinedHelpFile(topic, r.Data) {
 			rh := hashOf(r, true)
 			if !lok {
 				// Never pull an obsolete built-in help artifact back to the hub;
@@ -612,7 +568,7 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string
 				push.delIfHash(p, rh)
 				continue
 			}
-			if !l.legacyHelp(topic) {
+			if !isLegacyInlinedHelpFile(topic, l.Data) {
 				// Hub holds a user-authored file at this path; conditionally replace
 				// the remote's obsolete built-in artifact via Replace only (never Put)
 				// so older nodes safely skip until upgraded and concurrent node edits
@@ -627,26 +583,26 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base map[string
 		switch {
 		case lh == rh:
 		case !lok && rok && p != routerTaskIndexPath && strings.EqualFold(p, routerTaskIndexPath) &&
-			local[routerTaskIndexPath].generatedIndex() && (!known || rh != b):
+			generatedTaskIndex(local[routerTaskIndexPath].Data) && (!known || rh != b):
 			// Preserve a remote legacy spelling of the generated path.
 			pull.take(p, r, true)
 			lh = rh
-		case p == routerTaskIndexPath && l.generatedIndex() && rok && !r.generatedIndex() && (!known || rh != b):
+		case p == routerTaskIndexPath && generatedTaskIndex(l.Data) && rok && !generatedTaskIndex(r.Data) && (!known || rh != b):
 			// A task file from before the index was introduced takes priority.
 			pull.take(p, r, true)
 			lh = rh
-		case p == routerTaskIndexPath && l.generatedIndex():
+		case p == routerTaskIndexPath && generatedTaskIndex(l.Data):
 			if taskIndexNameConflict(local) || taskIndexNameConflict(remote) {
 				if known {
 					next[p] = b
 				}
 				continue
 			}
-			if rok && !r.generatedIndex() {
+			if rok && !generatedTaskIndex(r.Data) {
 				l.Replace = rh // the legacy file matches base and was removed on the hub
 			}
 			push.take(p, l, true)
-		case p == routerTaskIndexPath && r.generatedIndex():
+		case p == routerTaskIndexPath && generatedTaskIndex(r.Data):
 			if lok {
 				push.take(p, l, true)
 			}
@@ -677,10 +633,10 @@ func isManagedGeminiSyncPath(p string, local, remote map[string]routerFile, base
 	}
 	l, lok := local[p]
 	r, rok := remote[p]
-	if lok && l.managedRule() {
+	if lok && bytes.HasPrefix(l.Data, []byte(geminiRuleHeader)) {
 		return true
 	}
-	if rok && r.managedRule() {
+	if rok && bytes.HasPrefix(r.Data, []byte(geminiRuleHeader)) {
 		return true
 	}
 	if base[p] != "" && ((!lok && !rok) || (lok && l.Big) || (rok && r.Big)) {
@@ -709,7 +665,7 @@ func planGeminiGroupSync(paths []string, local, remote map[string]routerFile, ba
 			preserveBase()
 			return nil, fmt.Errorf("cannot sync Gemini rules: %s exceeds %dB mirror limit", p, maxRouterFile)
 		}
-		if p != "GEMINI.md" && lok && rok && !r.managedRule() {
+		if p != "GEMINI.md" && lok && rok && !bytes.HasPrefix(r.Data, []byte(geminiRuleHeader)) {
 			preserveBase()
 			return fmt.Errorf("cannot sync Gemini rules: remote %s is occupied by an unmanaged file", p), nil
 		}
@@ -807,9 +763,6 @@ func (c *routerChanges) delIfHash(p, expected string) {
 func hashOf(f routerFile, ok bool) string {
 	if !ok {
 		return ""
-	}
-	if f.SHA != "" {
-		return f.SHA
 	}
 	h := sha256.Sum256(f.Data)
 	return hex.EncodeToString(h[:])
