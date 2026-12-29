@@ -210,11 +210,11 @@ test("foldable unfolded 560px/600px/680px/712px/740px zh/en (standard + dense): 
     { name: "foldable-600-zh-dense", width: 600, height: 800, lang: "zh", theme: "light", queue: "2 条事件排队中", statusText: "等待交接", apply: true, badgeCount: 12, dense: true },
     { name: "foldable-600-en", width: 600, height: 800, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1 },
     { name: "foldable-600-en-dense", width: 600, height: 800, lang: "en", theme: "light", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, dense: true },
-    { name: "foldable-680-zh", width: 680, height: 760, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1, singleLine: true },
-    { name: "foldable-712-zh", width: 712, height: 800, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1, singleLine: true },
-    { name: "foldable-712-en", width: 712, height: 800, lang: "en", theme: "dark", queue: "4 agents running", badgeCount: 12, singleLine: true },
-    { name: "foldable-740-zh", width: 740, height: 820, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1, singleLine: true },
-    { name: "foldable-740-en", width: 740, height: 820, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1, singleLine: true },
+    { name: "foldable-680-zh", width: 680, height: 760, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
+    { name: "foldable-712-zh", width: 712, height: 800, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
+    { name: "foldable-712-en", width: 712, height: 800, lang: "en", theme: "dark", queue: "4 agents running", badgeCount: 12 },
+    { name: "foldable-740-zh", width: 740, height: 820, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
+    { name: "foldable-740-en", width: 740, height: 820, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1 },
   ];
 
   for (const c of cases) {
@@ -233,11 +233,9 @@ test("foldable unfolded 560px/600px/680px/712px/740px zh/en (standard + dense): 
     assert.equal(m.overflowX, false, `${c.name}: zero horizontal overflow`);
     assert.ok(m.title && m.name && m.meta, `${c.name}: header title/name/meta visible`);
     assert.equal(m.metaFits, true, `${c.name}: .d-meta fits without horizontal overflow`);
-    if (c.singleLine) {
-      assert.ok(m.meta.height <= 24, `${c.name}: standard >=680px .d-meta stays single-line (height=${m.meta.height})`);
-    } else {
-      assert.ok(m.meta.height <= 68, `${c.name}: wrapped .d-meta stays compact and bounded (height=${m.meta.height})`);
-    }
+    // The persistent sidebar leaves less than 520px for the whole chat.
+    const maxHeight = c.width >= 680 ? 44 : 68;
+    assert.ok(m.meta.height <= maxHeight, `${c.name}: metadata fits the split header (height=${m.meta.height})`);
 
     assert.ok(m.kind && m.kind.fits && m.kind.right <= m.title.right + 0.5, `${c.name}: #router-kind visible and unclipped`);
     assert.ok(m.where && m.where.width >= 30 && m.where.fits && m.where.right <= m.title.right + 0.5, `${c.name}: #router-where (host-a) visible and unclipped`);

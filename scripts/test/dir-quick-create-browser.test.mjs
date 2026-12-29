@@ -58,7 +58,7 @@ async function open(t, { width, height, mobile = false, lang = "zh", theme = "li
     consoleErrors.push(msg.text());
   });
   await page.goto(demo + "#/", { waitUntil: "networkidle" });
-  await page.waitForSelector("#side-groups .group.proj .proj-act-btn[data-proj-add]");
+  await page.waitForSelector("#side-groups .group.proj .proj-act-btn[data-proj-more]");
   await page.evaluate(() => {
     document.querySelector(".demo-badge")?.remove();
     window.__launchRequests = [];
@@ -301,7 +301,7 @@ test("foldable 720 and phone 390: >=44px flat touch targets, bottom sheet More m
     const page = await open(t, vp);
     const audited = await auditFlatIconButtons(page, vp.name);
     const projBtns = audited.filter((b) => b.sel === "#side-groups .proj-act-btn");
-    assert.ok(projBtns.length >= 4, `${vp.name}: project rows show [+] and [···]`);
+    assert.ok(projBtns.length >= 4, `${vp.name}: project rows expose actions`);
     for (const b of projBtns) {
       assert.ok(b.w >= 44 && b.h >= 44, `${vp.name}: touch target >=44px (${b.w}x${b.h})`);
     }
@@ -334,8 +334,14 @@ test("foldable 720 and phone 390: >=44px flat touch targets, bottom sheet More m
     await page.locator("#ask [data-ask-cancel]").click();
     await page.waitForFunction(() => !document.querySelector("#ask")?.open);
 
-    // Tap [+] -> verify #launch drawer width, 2x2 .kinds on 390, and >=44px controls.
-    await page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first().click();
+    const add = page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first();
+    assert.equal(await add.isVisible(), vp.width >= 600);
+    if (vp.width < 600) {
+      await firstMore.click();
+      await page.locator('[data-more-proj="add"]').click();
+    } else {
+      await add.click();
+    }
     await page.locator("#launch[open]").waitFor({ state: "visible" });
     const dialogMetrics = await page.evaluate(() => {
       const d = document.querySelector("#launch");
@@ -346,7 +352,8 @@ test("foldable 720 and phone 390: >=44px flat touch targets, bottom sheet More m
       const goH = Math.round(d.querySelector("#launch-go").getBoundingClientRect().height);
       return { width: Math.round(r.width), vw: window.innerWidth, rows, editH, goH, overflow: document.documentElement.scrollWidth > window.innerWidth };
     });
-    assert.equal(dialogMetrics.width, dialogMetrics.vw, `${vp.name}: #launch bottom sheet spans 100vw`);
+    if (vp.width >= 600) assert.ok(dialogMetrics.width <= dialogMetrics.vw, "launcher fits split view");
+    else assert.equal(dialogMetrics.width, dialogMetrics.vw, `${vp.name}: #launch bottom sheet spans 100vw`);
     if (vp.width <= 440) assert.equal(dialogMetrics.rows, 2, `${vp.name}: .kinds uses 2x2 grid on narrow phone`);
     assert.ok(dialogMetrics.editH >= 44 && dialogMetrics.goH >= 44, `${vp.name}: launcher controls >=44px (edit=${dialogMetrics.editH}, go=${dialogMetrics.goH})`);
     assert.equal(dialogMetrics.overflow, false, `${vp.name}: 0 overflow with #launch open`);

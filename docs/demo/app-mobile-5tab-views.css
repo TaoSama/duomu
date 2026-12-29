@@ -1,6 +1,6 @@
-/* Mobile 5-Tab More hub & Today fallback views (< 720px only). */
+/* Mobile 5-Tab More hub & Today fallback views (< 600px only). */
 
-@media (max-width: 719.98px) {
+@media (max-width: 599.98px) {
   .mob-today-body,
   .mob-more-body {
     flex: 1;
