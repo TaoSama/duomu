@@ -210,11 +210,10 @@ func itemTargetVersion(it *MachineUpgradeItem, waveTarget string) string {
 	return strings.TrimSpace(waveTarget)
 }
 
-func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine, now time.Time) (changed bool, clearWave bool, timers []upgradeTimerReq) {
+func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine, bootAt, now time.Time) (changed bool, clearWave bool, timers []upgradeTimerReq) {
 	if wave == nil || len(wave.Items) == 0 {
 		return false, false, nil
 	}
-	// Rule 1: Fixed hard max duration from StartedAt (immutable; nothing refreshes it).
 	if !wave.StartedAt.IsZero() {
 		maxExp := wave.StartedAt.Add(upgradeWaveMaxTTL)
 		if !now.Before(maxExp) {
@@ -222,15 +221,14 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 		}
 		timers = append(timers, upgradeTimerReq{key: "__wave_max__", deadline: maxExp})
 	}
-
+	inHubBootHold := !bootAt.IsZero() && now.Before(bootAt.Add(nodeUpgradeGrace))
 	byID := make(map[string]upgradeLiveMachine, len(live))
 	for _, m := range live {
 		byID[m.id] = m
 	}
 	waveTarget := strings.TrimSpace(wave.TargetVersion)
 	waveCompleted := !wave.CompletedAt.IsZero()
-	var workChanged bool
-	var hasActive, hasWaiting, hasFailed bool
+	var workChanged, hasActive, hasWaiting, hasFailed bool
 	var doneCount int
 
 	for i := range wave.Items {
@@ -274,15 +272,19 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 			}
 		}
 
-		// Waiting working machine went truly offline before its turn (not merely
-		// reconnecting during Hub boot grace or planned restart) -> mark skipped
-		// so online machines settle immediately instead of hanging 3m.
+		// Waiting working machine went truly offline before its turn: hold during
+		// post-Hub-reboot reconnect window (90s) so slow-reconnecting nodes do not
+		// trigger a false "1/1 done"; otherwise mark skipped immediately.
 		if !waveCompleted && !it.Standby && it.Status == upgradeStatusWaiting &&
 			(!ok || (!m.online && m.conn != connStateReconnecting && m.conn != connStateRestarting)) {
-			it.Status = upgradeStatusSkipped
-			it.UpdatedAt = now
-			changed = true
-			workChanged = true
+			if inHubBootHold {
+				timers = append(timers, upgradeTimerReq{key: "__wave_boot__", deadline: bootAt.Add(nodeUpgradeGrace)})
+			} else {
+				it.Status = upgradeStatusSkipped
+				it.UpdatedAt = now
+				changed = true
+				workChanged = true
+			}
 		}
 
 		// Warm standby goes briefly unreachable during an open wave -> show restarting

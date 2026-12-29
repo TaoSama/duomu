@@ -41,7 +41,7 @@ func (s *Server) beginMachineUpgrade(machineID, targetTag string) {
 	var recTimers []upgradeTimerReq
 	if s.upgrade.wave != nil {
 		var clear bool
-		_, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, now)
+		_, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now)
 		if clear {
 			s.upgrade.wave = nil
 		}
@@ -336,7 +336,7 @@ func (s *Server) onMachineUpgradeReconcile(machineID string) {
 		s.scheduleUpgradeTimers(now, loadTimers)
 		return
 	}
-	changed, clear, recTimers := reconcileWaveLocked(s.upgrade.wave, live, now)
+	changed, clear, recTimers := reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now)
 	if clear {
 		s.upgrade.wave = nil
 	}
@@ -355,6 +355,7 @@ func (s *Server) onMachineUpgradeReconcile(machineID string) {
 	if clear {
 		s.cancelUpgradeTimer("__wave_gap__")
 		s.cancelUpgradeTimer("__wave_max__")
+		s.cancelUpgradeTimer("__wave_boot__")
 	}
 	if cancelDone {
 		s.cancelUpgradeTimer(machineID)
@@ -380,7 +381,7 @@ func (s *Server) upgradeSnapshot() *FleetUpgradeSnapshot {
 	var changed, clear bool
 	var recTimers []upgradeTimerReq
 	if s.upgrade.wave != nil {
-		changed, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, now)
+		changed, clear, recTimers = reconcileWaveLocked(s.upgrade.wave, live, s.bootAt, now)
 		if clear {
 			s.upgrade.wave = nil
 		}
@@ -414,6 +415,7 @@ func (s *Server) dismissUpgradeProgress(w http.ResponseWriter, r *http.Request) 
 
 	s.cancelUpgradeTimer("__wave_gap__")
 	s.cancelUpgradeTimer("__wave_max__")
+	s.cancelUpgradeTimer("__wave_boot__")
 	s.notifyUpgradeChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
