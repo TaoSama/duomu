@@ -102,6 +102,7 @@ duomuApp.register(function* (shared) {
   }
 
   const ownerIssues = new Map([
+    ["status_unavailable", ["kb.ownerStatusUnavailable", "无法读取知识库任务状态，请检查运行电脑上的数据库"]],
     ["marker_missing", ["kb.ownerMarkerMissing", "未找到知识库运行目录或归属文件"]],
     ["marker_invalid", ["kb.ownerMarkerInvalid", "无法读取知识库归属文件"]],
     ["frozen", ["kb.ownerFrozen", "知识库已冻结，请核对迁移进度"]],
@@ -122,6 +123,7 @@ duomuApp.register(function* (shared) {
     const name = (id) => id ? machines().find((entry) => entry.id === id)?.name || id : "hub";
     const selected = () => {
       const placement = getPlacement();
+      if (placement.issue) return current();
       if (placement.state === "moving") return placement.target ?? current();
       return draft ?? placement.target ?? placement.legacy_target ?? current();
     };
@@ -143,7 +145,7 @@ duomuApp.register(function* (shared) {
       const blocked = submitting || Boolean(placement.issue) || placement.state === "moving" || placement.state === "offline";
       machine.disabled = blocked || !available.length;
       move.disabled = blocked || (stays ? !hasPendingMove : !ready(chosen));
-      const action = stays && hasPendingMove
+      const action = stays && hasPendingMove && !placement.issue
         ? moveError ? tt("kb.cancelLibraryMove", "取消迁移") : tt("kb.keepLibraryComputer", "保留当前电脑")
         : tt("kb.moveLibrary", "迁移知识库");
       if (move.textContent !== action) move.textContent = action;

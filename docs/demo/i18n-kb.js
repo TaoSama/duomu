@@ -237,6 +237,7 @@
     "kb.placementMoving": ["正在迁移到 {name}", "Moving to {name}"],
     "kb.placementMoveFailed": ["迁移失败，可重试", "Migration failed. You can retry."],
     "kb.placementSourceGaps": ["有 {n} 条来源超过留存或积压上限，未能归档", "{n} source items exceeded the retention or backlog limit and could not be archived."],
+    "kb.ownerStatusUnavailable": ["无法读取知识库任务状态，请检查运行电脑上的数据库", "Could not read the job status. Check the knowledge base database."],
     "kb.ownerMarkerMissing": ["未找到知识库运行目录或归属文件", "The knowledge base runtime directory or ownership file is missing."],
     "kb.ownerMarkerInvalid": ["无法读取知识库归属文件", "Could not read the knowledge base ownership file."],
     "kb.ownerFrozen": ["知识库已冻结，请核对迁移进度", "The knowledge base is frozen. Check the migration progress."],

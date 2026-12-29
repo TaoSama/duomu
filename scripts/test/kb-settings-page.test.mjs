@@ -478,6 +478,7 @@ test("owner failures identify the expected generation, then ingestion warnings t
   await shared.mountKBSettingsPanel(panel);
   await settle();
   const status = placementFields.get("#kb-placement-status");
+  assert.equal(placementFields.get("#kb-machine").value, "", "a historical computer is only a hint");
   assert.match(status.textContent, /ownership file is missing.*generation 1 on hub.*Laptop/);
   assert.match(fields.get(".kb-model-status").textContent, /status is unavailable/);
   assert.equal(placementFields.get("#kb-machine-move").disabled, true);
