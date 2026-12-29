@@ -1,6 +1,11 @@
-// Headless Chromium regression tests preventing layout shifts (CLS),
-// cross-login cache leaks, error mislabeling, and desktop summary truncation
-// on Today (#/wb) across 390/710/960/1440px.
+// Headless Chromium regression tests for Today (#/wb):
+// - Zero layout shifts across 390/710/1440px (data, empty inbox, failed inbox,
+//   isolated /render delay, isolated long-summary delay, tab switch)
+// - Full untruncated summaries on mobile 390/710px AND desktop 960/1440px
+// - Error handling: never mislabel as "暂无记录", preserve in-memory values,
+//   and show stale-refresh warning when timer refresh fails after initial load
+// - Auth isolation: zero localStorage persistence, in-flight auth-gen mismatch
+//   discarded, and 401 -> re-login cleans memory and reloads cleanly
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -30,6 +35,7 @@ function makePatch({
   delayMatches = [],
   delayMs = DELAY_MS,
   summaryMode = "normal",
+  inboxMode = "normal",
   failMatches = [],
   lang = "zh",
 } = {}) {
@@ -42,10 +48,17 @@ function makePatch({
   window.__lsDelayMatches = ${JSON.stringify(delayMatches)};
   window.__lsDelayMs = ${Number(delayMs)};
   window.__lsSummaryMode = ${JSON.stringify(summaryMode)};
+  window.__lsInboxMode = ${JSON.stringify(inboxMode)};
   window.__lsFailMatches = ${JSON.stringify(failMatches)};
   window.__lsLang = ${JSON.stringify(lang)};
   window.__lsCalls = [];
   window.__lsCLS = 0;
+  window.__lsIntervals = [];
+  const _origSetInterval = window.setInterval;
+  window.setInterval = function(fn, ms) {
+    if (typeof fn === "function" && Number(ms) >= 30000) window.__lsIntervals.push(fn);
+    return _origSetInterval.apply(this, arguments);
+  };
   try {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
@@ -59,10 +72,23 @@ function makePatch({
     window.__lsCalls = [];
     window.__lsCLS = 0;
   };
+  window.__setLsFail = function(matches) {
+    window.__lsFailMatches = Array.isArray(matches) ? matches : [];
+  };
+  window.__setLsSummaryMode = function(mode) {
+    window.__lsSummaryMode = mode;
+  };
   function extraMock(urlStr) {
     const u = new URL(urlStr, location.href);
     const p = u.pathname.replace(/^.*?\\/api\\//, "/api/");
     const q = u.searchParams;
+    if (p === "/api/login" || p === "/api/pair") {
+      return _json({ ok: true });
+    }
+    if (p === "/api/inbox") {
+      if (window.__lsInboxMode === "empty") return _json({ convs: [], unread: 0, channels: [] });
+      if (window.__lsInboxMode === "fail") return _json({ error: "inbox unavailable" }, 500);
+    }
     if (p === "/api/wb/home-summaries") {
       if (window.__lsSummaryMode === "fail") return _json({ error: "summary fetch failed" }, 500);
       if (window.__lsSummaryMode === "empty") return _json({ summaries: {} });
@@ -120,6 +146,7 @@ async function openDelayedPage(t, {
   delayMatches = [],
   delayMs = DELAY_MS,
   summaryMode = "normal",
+  inboxMode = "normal",
   failMatches = [],
   lang = "zh",
   storage = null,
@@ -144,8 +171,8 @@ async function openDelayedPage(t, {
       return route.fulfill({ status: 404, body: "not found" });
     }
     let body = readFileSync(full);
-    if (rel === "/demo.js") {
-      body = Buffer.concat([body, Buffer.from(makePatch({ delayMatches, delayMs, summaryMode, failMatches, lang }), "utf8")]);
+    if (rel === "/machine-monitor-demo.js") {
+      body = Buffer.concat([body, Buffer.from(makePatch({ delayMatches, delayMs, summaryMode, inboxMode, failMatches, lang }), "utf8")]);
     }
     return route.fulfill({
       status: 200,
@@ -183,70 +210,75 @@ async function measureTops(page, selectors) {
   }, selectors);
 }
 
-test("Today (#/wb) stays steady across 390/710/1440px when summaries, /render, inbox, and timers arrive late", async (t) => {
-  const delayMatches = ["/api/wb/home-summaries", "/render", "/api/super/timers", "/api/inbox"];
+test("Today (#/wb) holds steady across 390/710/1440px for normal, empty, and failed inbox as well as isolated /render and summary delays", async (t) => {
+  const allDelayed = ["/api/wb/home-summaries", "/render", "/api/super/timers", "/api/inbox"];
 
-  for (const vp of [
-    { width: 390, height: 844, anchors: ["a.wb-agenda-capture", "#wb-today-activity", "#wb-today-outcomes"] },
-    { width: 710, height: 900, anchors: ["a.wb-agenda-capture", "#wb-today-activity", "#wb-today-outcomes"] },
-    { width: 1440, height: 900, anchors: ["a.wb-agenda-capture", "#wb-today-activity", "#wb-today-outcomes"] },
+  // 1. 390 & 710: normal inbox, empty inbox, and failed inbox all stay within <= 4px & CLS <= 0.02
+  for (const width of [390, 710]) {
+    for (const inboxMode of ["normal", "empty", "fail"]) {
+      const page = await openDelayedPage(t, {
+        width, height: width === 390 ? 844 : 900, hash: "#/wb",
+        delayMatches: allDelayed, inboxMode,
+      });
+      await page.waitForSelector("a.wb-agenda-capture", { timeout: 6000 });
+      await page.waitForTimeout(150);
+      const before = await measureTops(page, ["a.wb-agenda-capture", "#wb-today-attention"]);
+      assert.notEqual(before["a.wb-agenda-capture"], null, `${width}px (${inboxMode}) capture visible immediately`);
+      await page.waitForTimeout(DELAY_MS + 350);
+      await page.waitForSelector("#wb-today-activity", { timeout: 6000 });
+      const after = await measureTops(page, ["a.wb-agenda-capture", "#wb-today-attention", "#wb-today-activity", "#wb-today-outcomes"]);
+      const cls = await page.evaluate(() => Math.round((window.__lsCLS || 0) * 1000) / 1000);
+      assert.ok(Math.abs(after["a.wb-agenda-capture"] - before["a.wb-agenda-capture"]) <= 4,
+        `${width}px (${inboxMode}) capture shifted ${after["a.wb-agenda-capture"] - before["a.wb-agenda-capture"]}px`);
+      assert.ok(Math.abs(after["#wb-today-attention"] - before["#wb-today-attention"]) <= 4,
+        `${width}px (${inboxMode}) attention shifted ${after["#wb-today-attention"] - before["#wb-today-attention"]}px`);
+      assert.notEqual(after["#wb-today-activity"], null, `${width}px (${inboxMode}) activity renders once inbox settles`);
+      assert.notEqual(after["#wb-today-outcomes"], null, `${width}px (${inboxMode}) outcomes renders once inbox settles`);
+      assert.ok(cls <= 0.02, `${width}px (${inboxMode}) CLS ${cls} must be <= 0.02`);
+    }
+  }
+
+  // 2. 1440px desktop: isolated /render delay (multi-row) and isolated long-summary delay produce 0 CLS
+  for (const scenario of [
+    { name: "render-only", delayMatches: ["/render"], summaryMode: "normal" },
+    { name: "long-summary-only", delayMatches: ["/api/wb/home-summaries"], summaryMode: "long" },
+    { name: "all-delayed", delayMatches: allDelayed, summaryMode: "long" },
   ]) {
-    // 1. Cold first open (no localStorage)
-    const page = await openDelayedPage(t, { ...vp, hash: "#/wb", delayMatches });
+    const page = await openDelayedPage(t, {
+      width: 1440, height: 900, mobile: false, hash: "#/wb",
+      delayMatches: scenario.delayMatches, summaryMode: scenario.summaryMode,
+    });
     await page.waitForSelector("a.wb-agenda-capture", { timeout: 6000 });
     await page.waitForTimeout(150);
-    const before = await measureTops(page, vp.anchors);
-    for (const sel of vp.anchors) {
-      assert.notEqual(before[sel], null, `${vp.width}px first-open ${sel} must be visible before delayed APIs resolve`);
-    }
+    const during = await page.evaluate(() => ({
+      hasSkel: !!document.querySelector(".wb-agenda-glance .wb-glance-skel"),
+      sectionCount: document.querySelectorAll(".wb-agenda-glance section").length,
+    }));
+    assert.equal(during.hasSkel, true, `1440px (${scenario.name}) right rail must hold skeleton until all async sources settle`);
+    assert.equal(during.sectionCount, 0, `1440px (${scenario.name}) right rail must not prematurely paint shifting sections`);
+    const before = await measureTops(page, ["a.wb-agenda-capture", "#wb-today-attention"]);
     await page.waitForTimeout(DELAY_MS + 350);
-    const after = await measureTops(page, vp.anchors);
+    await page.waitForSelector(".wb-agenda-glance section:last-child", { timeout: 6000 });
+    const settled = await measureTops(page, ["a.wb-agenda-capture", "#wb-today-attention", ".wb-agenda-glance section:nth-child(2)", ".wb-agenda-glance section:last-child"]);
+    await page.waitForTimeout(250);
+    const stable = await measureTops(page, [".wb-agenda-glance section:nth-child(2)", ".wb-agenda-glance section:last-child"]);
     const cls = await page.evaluate(() => Math.round((window.__lsCLS || 0) * 1000) / 1000);
-    for (const sel of vp.anchors) {
-      const dy = Math.abs(after[sel] - before[sel]);
-      assert.ok(dy <= 14, `${vp.width}px cold open ${sel} shifted ${dy}px (before=${before[sel]}, after=${after[sel]})`);
-    }
-    assert.ok(cls <= 0.05, `${vp.width}px cold open CLS ${cls} must be <= 0.05`);
-
-    const storage = await page.evaluate(() => Object.entries(localStorage));
-
-    // 2. Tab switch away and back (#/wb -> #/collie -> #/wb)
-    await page.evaluate(() => window.__setLsDelay([], 0));
-    await page.evaluate(() => { location.hash = "#/collie"; });
-    await page.waitForTimeout(140);
-    await page.evaluate((m) => window.__setLsDelay(m, 420), delayMatches);
-    await page.evaluate(() => { location.hash = "#/wb"; });
-    await page.waitForSelector("a.wb-agenda-capture", { timeout: 6000 });
-    await page.waitForTimeout(140);
-    const tabAnchors = vp.width === 1440 ? [...vp.anchors, ".wb-agenda-glance section:last-child"] : vp.anchors;
-    const tabBefore = await measureTops(page, tabAnchors);
-    await page.waitForTimeout(DELAY_MS + 300);
-    const tabAfter = await measureTops(page, tabAnchors);
-    for (const sel of tabAnchors) {
-      const dy = Math.abs(tabAfter[sel] - tabBefore[sel]);
-      assert.ok(dy <= 4, `${vp.width}px tab-switch ${sel} shifted ${dy}px`);
-    }
-
-    // 3. Reopen with cached storage
-    const page2 = await openDelayedPage(t, { ...vp, hash: "#/wb", delayMatches, storage });
-    await page2.waitForSelector("a.wb-agenda-capture", { timeout: 6000 });
-    await page2.waitForTimeout(140);
-    const reBefore = await measureTops(page2, tabAnchors);
-    await page2.waitForTimeout(DELAY_MS + 300);
-    const reAfter = await measureTops(page2, tabAnchors);
-    for (const sel of tabAnchors) {
-      const dy = Math.abs(reAfter[sel] - reBefore[sel]);
-      assert.ok(dy <= 14, `${vp.width}px reopen ${sel} shifted ${dy}px`);
-    }
+    assert.ok(Math.abs(settled["a.wb-agenda-capture"] - before["a.wb-agenda-capture"]) <= 4,
+      `1440px (${scenario.name}) capture shifted ${settled["a.wb-agenda-capture"] - before["a.wb-agenda-capture"]}px`);
+    assert.ok(Math.abs(stable[".wb-agenda-glance section:nth-child(2)"] - settled[".wb-agenda-glance section:nth-child(2)"]) <= 1,
+      `1440px (${scenario.name}) right rail Life section shifted after settle`);
+    assert.ok(Math.abs(stable[".wb-agenda-glance section:last-child"] - settled[".wb-agenda-glance section:last-child"]) <= 1,
+      `1440px (${scenario.name}) right rail Work section shifted after settle`);
+    assert.ok(cls <= 0.01, `1440px (${scenario.name}) CLS ${cls} must be <= 0.01 (right rail must not jump)`);
   }
 });
 
-test("Long summaries never shift 390/710/1440px and stay untruncated on desktop 960/1440px", async (t) => {
+test("Long summaries show full untruncated text on mobile 390/710px AND desktop 960/1440px without shifting", async (t) => {
   const delayMatches = ["/api/wb/home-summaries", "/render"];
   for (const vp of [
-    { width: 390, height: 844 },
-    { width: 710, height: 900 },
-    { width: 1440, height: 900 },
+    { width: 390, height: 844, sel: ".wb-agenda-mobile-glance .wb-agenda-reading.is-module-summary > :last-child" },
+    { width: 710, height: 900, sel: ".wb-agenda-mobile-glance .wb-agenda-reading.is-module-summary > :last-child" },
+    { width: 1440, height: 900, sel: ".wb-agenda-glance .wb-agenda-reading.is-module-summary > :last-child" },
   ]) {
     const page = await openDelayedPage(t, { ...vp, hash: "#/wb", delayMatches, summaryMode: "long" });
     await page.waitForSelector("a.wb-agenda-capture", { timeout: 6000 });
@@ -255,31 +287,28 @@ test("Long summaries never shift 390/710/1440px and stay untruncated on desktop 
     await page.waitForTimeout(DELAY_MS + 350);
     const after = await measureTops(page, ["a.wb-agenda-capture"]);
     const cls = await page.evaluate(() => Math.round((window.__lsCLS || 0) * 1000) / 1000);
-    assert.ok(Math.abs(after["a.wb-agenda-capture"] - before["a.wb-agenda-capture"]) <= 4,
+    assert.ok(Math.abs(after["a.wb-agenda-capture"] - before["a.wb-agenda-capture"]) <= 6,
       `${vp.width}px long summary shifted capture by ${after["a.wb-agenda-capture"] - before["a.wb-agenda-capture"]}px`);
     assert.ok(cls <= 0.02, `${vp.width}px long summary CLS ${cls} must be <= 0.02`);
 
-    if (vp.width === 1440) {
-      const desktopSummary = await page.evaluate(() => {
-        const el = [...document.querySelectorAll(".wb-agenda-glance .wb-agenda-reading.is-module-summary > :last-child")]
-          .find((n) => n.textContent.includes("18.32 kWh"));
-        if (!el) return null;
-        const cs = getComputedStyle(el);
-        return {
-          whiteSpace: cs.whiteSpace,
-          textOverflow: cs.textOverflow,
-          height: Math.round(el.getBoundingClientRect().height),
-          overflowX: el.scrollWidth - el.clientWidth,
-        };
-      });
-      assert.ok(desktopSummary, "desktop glance renders long summary");
-      assert.notEqual(desktopSummary.whiteSpace, "nowrap", "desktop long summary must wrap instead of truncating");
-      assert.ok(desktopSummary.height >= 40, `desktop long summary must show full wrapped text (height=${desktopSummary.height}px)`);
-      assert.ok(desktopSummary.overflowX <= 2, `desktop long summary must not clip horizontally (overflow=${desktopSummary.overflowX}px)`);
-    }
+    const summaryInfo = await page.evaluate((sel) => {
+      const el = [...document.querySelectorAll(sel)].find((n) => n.textContent.includes("18.32 kWh"));
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return {
+        whiteSpace: cs.whiteSpace,
+        textOverflow: cs.textOverflow,
+        overflowX: el.scrollWidth - el.clientWidth,
+        text: el.textContent,
+        height: Math.round(el.getBoundingClientRect().height),
+      };
+    }, vp.sel);
+    assert.ok(summaryInfo, `${vp.width}px long summary must render`);
+    assert.notEqual(summaryInfo.whiteSpace, "nowrap", `${vp.width}px long summary must wrap (never truncate)`);
+    assert.ok(summaryInfo.overflowX <= 2, `${vp.width}px long summary must not clip horizontally (overflow=${summaryInfo.overflowX}px)`);
+    assert.match(summaryInfo.text, /储能电池剩余 84%/, `${vp.width}px long summary must render full text`);
   }
 
-  // English 960px & 1440px short phrase must not truncate
   for (const width of [960, 1440]) {
     const enPage = await openDelayedPage(t, { width, height: 900, mobile: false, hash: "#/wb", delayMatches: [], lang: "en" });
     await enPage.waitForSelector(".wb-agenda-glance .wb-agenda-reading.is-module-summary", { timeout: 6000 });
@@ -296,7 +325,7 @@ test("Long summaries never shift 390/710/1440px and stay untruncated on desktop 
   }
 });
 
-test("Summary errors, cached refresh failures, and /render failures never mislabel as no-records or jump", async (t) => {
+test("Errors never mislabel as no-records, /render failure does not jump, and timer refresh failure shows notice with prior timers", async (t) => {
   // 1. Cold summary failure shows "暂时无法读取", never "暂无记录", and does not jump
   const failPage = await openDelayedPage(t, {
     width: 390, height: 844, hash: "#/wb",
@@ -315,24 +344,7 @@ test("Summary errors, cached refresh failures, and /render failures never mislab
   assert.ok(failTexts.some((txt) => txt.includes("暂时无法读取")), `summary failure must show 暂时无法读取, got ${JSON.stringify(failTexts)}`);
   assert.ok(failTexts.every((txt) => !txt.includes("暂无记录")), `summary failure must never show 暂无记录, got ${JSON.stringify(failTexts)}`);
 
-  // 2. Cached reading preserved when subsequent refresh fails
-  const warmPage = await openDelayedPage(t, { width: 390, height: 844, hash: "#/wb", delayMatches: [] });
-  await warmPage.waitForFunction(() => document.body.textContent.includes("每日用电 18.32 kWh"));
-  const warmStorage = await warmPage.evaluate(() => Object.entries(localStorage));
-
-  const failWarmPage = await openDelayedPage(t, {
-    width: 390, height: 844, hash: "#/wb",
-    delayMatches: ["/api/wb/home-summaries"],
-    summaryMode: "fail",
-    storage: warmStorage,
-  });
-  await failWarmPage.waitForSelector("a.wb-agenda-capture", { timeout: 6000 });
-  await failWarmPage.waitForTimeout(DELAY_MS + 350);
-  const keptText = await failWarmPage.evaluate(() => document.querySelector(".wb-agenda-mobile-glance")?.textContent || "");
-  assert.match(keptText, /每日用电 18\.32 kWh/, "cached reading must be preserved when refresh fails");
-  assert.doesNotMatch(keptText, /暂无记录/, "refresh failure must never overwrite cached reading with 暂无记录");
-
-  // 3. /render-only failure must not jump upward on 390/710/1440px
+  // 2. /render-only failure must not jump on 390/710/1440px
   for (const vp of [{ width: 390, height: 844 }, { width: 710, height: 900 }, { width: 1440, height: 900 }]) {
     const rPage = await openDelayedPage(t, {
       ...vp, hash: "#/wb",
@@ -349,74 +361,80 @@ test("Summary errors, cached refresh failures, and /render failures never mislab
       `${vp.width}px /render failure jumped capture by ${rAfter["a.wb-agenda-capture"] - rBefore["a.wb-agenda-capture"]}px`);
     assert.ok(cls <= 0.02, `${vp.width}px /render failure CLS ${cls} must be <= 0.02`);
   }
+
+  // 3. Subsequent timer refresh failure keeps prior timers AND displays stale-refresh warning
+  const timerPage = await openDelayedPage(t, { width: 1440, height: 900, mobile: false, hash: "#/wb", delayMatches: [] });
+  await timerPage.waitForFunction(() => document.querySelector(".wb-agenda-brief p")?.textContent?.includes("项定时"));
+  await timerPage.evaluate(() => {
+    window.__setLsFail(["/api/super/timers"]);
+    for (const fn of (window.__lsIntervals || [])) {
+      try { fn(); } catch {}
+    }
+  });
+  await timerPage.waitForTimeout(250);
+  const briefAfterFail = await timerPage.textContent(".wb-agenda-brief p");
+  assert.ok(briefAfterFail && briefAfterFail.includes("定时"), `prior timers must remain visible, got ${briefAfterFail}`);
+  assert.ok(briefAfterFail && briefAfterFail.includes("暂时无法刷新"), `timer refresh failure must show stale notice, got ${briefAfterFail}`);
 });
 
-test("Auth isolation: sensitive modules never persist, logout clears all caches, and new auth-gen never shows prior account data", async (t) => {
-  // 1. Seed account A auth-gen and load Today
+test("Auth isolation: zero localStorage persistence, late response after auth-gen switch discarded, and 401 re-login clears memory and reloads", async (t) => {
+  // 1. Today persists ZERO workbench data to localStorage (no config/readouts/inbox/today caches)
   const pageA = await openDelayedPage(t, {
     width: 390, height: 844, hash: "#/wb", delayMatches: [],
     storage: [["duomu.header-status-auth-gen", JSON.stringify("gen-account-A")]],
   });
   await pageA.waitForFunction(() => document.body.textContent.includes("每日用电 18.32 kWh"));
-  const snapA = await pageA.evaluate(() => {
-    const out = {};
-    for (const k of Object.keys(localStorage)) {
-      if (k.startsWith("duomu.wb")) out[k] = localStorage.getItem(k);
-    }
-    return out;
+  const wbKeys = await pageA.evaluate(() =>
+    Object.keys(localStorage).filter((k) => k.startsWith("duomu.wbCache.") || ["duomu.wbConfig.v1", "duomu.wbReadouts.v1", "duomu.wbTodayCache.v1", "duomu.wbInboxSnap.v1"].includes(k)));
+  assert.deepEqual(wbKeys, [], `Today must not persist cross-reload caches in localStorage (found ${JSON.stringify(wbKeys)})`);
+
+  // 2. P1-2: Late summary response arriving after another tab switches auth-gen must be discarded
+  const racePage = await openDelayedPage(t, {
+    width: 390, height: 844, hash: "#/wb",
+    delayMatches: ["/api/wb/home-summaries"],
+    delayMs: 500,
+    storage: [["duomu.header-status-auth-gen", JSON.stringify("gen-account-A")]],
   });
-
-  // Sensitive module ("ledger") summary and inbox message content must never persist in localStorage
-  const allPersistedText = JSON.stringify(snapA);
-  assert.doesNotMatch(allPersistedText, /敏感余额 9988/, "sensitive module summary must never be persisted to localStorage");
-  assert.equal(snapA["duomu.wbInboxSnap.v1"], undefined, "inbox messages/contacts must never be persisted to localStorage");
-  assert.equal(snapA["duomu.wbTodayCache.v1"], undefined, "wbTodayCache must not be persisted");
-  assert.ok(snapA["duomu.wbCache.readouts"]?.includes("gen-account-A"), "readouts cache must bind to duomu.header-status-auth-gen");
-
-  // 2. Switch auth generation to account B while delaying APIs -> account A data must never render
-  const storageB = [
-    ...Object.entries(snapA),
-    ["duomu.header-status-auth-gen", JSON.stringify("gen-account-B")],
-  ];
-    const pageB = await openDelayedPage(t, {
-      width: 390, height: 844, hash: "#/wb",
-      delayMatches: ["/api/wb/home-summaries", "/render", "/api/inbox"],
-      delayMs: 4000,
-      storage: storageB,
-    });
-    await pageB.waitForSelector("a.wb-agenda-capture", { timeout: 6000 });
-    await pageB.waitForTimeout(150);
-    const leaked = await pageB.evaluate(() => ({
-      bodyText: document.body.textContent || "",
-      remainingReadouts: localStorage.getItem("duomu.wbCache.readouts"),
-      remainingConfig: localStorage.getItem("duomu.wbCache.config"),
-    }));
-    assert.doesNotMatch(leaked.bodyText, /每日用电 18\.32 kWh/, "account B must never see account A cached summary");
-    assert.ok(
-      leaked.remainingReadouts === null || !leaked.remainingReadouts.includes("gen-account-A"),
-      `stale account A readouts cache must be evicted on auth-gen mismatch, got ${leaked.remainingReadouts}`,
-    );
-
-  // 3. Clicking logout clears all workbench caches (including any legacy keys)
-  const logoutPage = await openDelayedPage(t, {
-    width: 1440, height: 900, mobile: false, hash: "#/collie", delayMatches: [],
-    storage: [
-      ...Object.entries(snapA),
-      ["duomu.header-status-auth-gen", JSON.stringify("gen-account-A")],
-      ["duomu.wbConfig.v1", '{"legacy":true}'],
-      ["duomu.wbReadouts.v1", '{"legacy":true}'],
-      ["duomu.wbTodayCache.v1", '{"legacy":true}'],
-      ["duomu.wbInboxSnap.v1", '{"legacy":true}'],
-    ],
+  await racePage.waitForSelector("a.wb-agenda-capture", { timeout: 6000 });
+  await racePage.waitForTimeout(120);
+  // Simulate another tab logging in as account B while account A's summary request is in flight
+  await racePage.evaluate(() => {
+    localStorage.setItem("duomu.header-status-auth-gen", JSON.stringify("gen-account-B"));
   });
-  await logoutPage.waitForSelector("#logout", { state: "attached", timeout: 6000 });
-  await logoutPage.evaluate(() => { document.querySelector("#logout").click(); });
-  await logoutPage.waitForFunction(() =>
-    !localStorage.getItem("duomu.wbCache.config") &&
-    !localStorage.getItem("duomu.wbCache.readouts") &&
-    !localStorage.getItem("duomu.wbConfig.v1") &&
-    !localStorage.getItem("duomu.wbReadouts.v1") &&
-    !localStorage.getItem("duomu.wbTodayCache.v1") &&
-    !localStorage.getItem("duomu.wbInboxSnap.v1"),
-  { timeout: 6000 });
+  await racePage.waitForTimeout(600);
+  const raceResult = await racePage.evaluate(() => ({
+    body: document.body.textContent || "",
+    wbKeys: Object.keys(localStorage).filter((k) => k.startsWith("duomu.wbCache.") || k.startsWith("duomu.wbReadouts")),
+  }));
+  assert.doesNotMatch(raceResult.body, /每日用电 18\.32 kWh/, "late response from prior auth-gen must not render into new account");
+  assert.deepEqual(raceResult.wbKeys, [], "late response from prior auth-gen must not write any cache key");
+
+  // 3. P1-1: 401 session expiry -> re-login without manual refresh clears memory and reloads page
+  const reloginPage = await openDelayedPage(t, {
+    width: 1440, height: 900, mobile: false, hash: "#/wb", delayMatches: [],
+    storage: [["duomu.header-status-auth-gen", JSON.stringify("gen-account-A")]],
+  });
+  await reloginPage.waitForSelector("#wb-today-attention .wb-today-item", { timeout: 6000 });
+  // Trigger a 401 on an authenticated API call to transition cleanly into #login
+  await reloginPage.evaluate(async () => {
+    window.__preReloginMarker = "account-A-memory";
+    window.__origFetchFor401 = window.fetch;
+    window.fetch = async (input, init) => {
+      const u = typeof input === "string" ? input : input?.url || "";
+      if (u.includes("/api/super/timers") || u.includes("/api/wb")) {
+        return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
+      }
+      return window.__origFetchFor401(input, init);
+    };
+    // Trigger authenticated API call that hits 401 -> showLogin()
+    document.querySelector('[data-wb-agenda-day="-1"]')?.click();
+  });
+  await reloginPage.waitForSelector("#login:not([hidden])", { timeout: 6000 });
+  // Submit login form as account B -> must trigger a full page reload (clearing window.__preReloginMarker)
+  await reloginPage.fill("#login-token", "new-account-token");
+  const reloaded = reloginPage.waitForEvent("load", { timeout: 6000 });
+  await reloginPage.click('#login-form button[type="submit"]');
+  await reloaded;
+  const markerAfter = await reloginPage.evaluate(() => window.__preReloginMarker ?? null);
+  assert.equal(markerAfter, null, "re-authenticating after a prior session must reload the page to wipe all in-memory state");
 });

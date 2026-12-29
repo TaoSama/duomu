@@ -85,10 +85,11 @@
   function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
     const { messagesPath } = window.duomuWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
-    let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
+    let futureOpen = false, request = null, timerState = "loading", timerRefreshErr = false, timers = [], lastHTML = "", clock = null;
     let dateRequest = null, dateAgenda = null;
-    let files = [], filesRequest = null, filesState = "loading";
+    let files = [], filesRequest = null, filesState = "loading", filesRefreshErr = false;
     let glanceColdTimer = null, glanceColdTimedOut = false;
+    let inboxColdTimer = null, inboxColdTimedOut = false;
     let completionsFirst = false;
     let openPanels = new Set();
     let lastDisplaySig = "", lastMinuteKey = -1;
@@ -235,7 +236,7 @@
     }
 
     function shouldHoldColdGlance(state) {
-      if (day !== 0 || detail || glanceColdTimedOut || state?.hasCachedReadouts) return false;
+      if (day !== 0 || detail || glanceColdTimedOut || state?.readoutsSettled) return false;
       return state?.summaryState?.extension === "loading" ||
         state?.summaryState?.feed === "loading" ||
         (Array.isArray(state?.nativePending) && state.nativePending.length > 0) ||
@@ -254,6 +255,25 @@
       } else if (glanceColdTimer) {
         if (typeof clearTimeout === "function") clearTimeout(glanceColdTimer);
         glanceColdTimer = null;
+      }
+    }
+
+    function shouldHoldInboxBelow(state) {
+      return day === 0 && !detail && state?.inboxState === "loading" && !inboxColdTimedOut;
+    }
+
+    function syncInboxColdTimer(holding) {
+      if (holding) {
+        if (!inboxColdTimer && typeof setTimeout === "function") {
+          inboxColdTimer = setTimeout(() => {
+            inboxColdTimer = null;
+            inboxColdTimedOut = true;
+            paint();
+          }, GLANCE_COLD_TIMEOUT_MS);
+        }
+      } else if (inboxColdTimer) {
+        if (typeof clearTimeout === "function") clearTimeout(inboxColdTimer);
+        inboxColdTimer = null;
       }
     }
 
@@ -322,6 +342,9 @@
             ? tx("wb.briefTimerRan", "已有定时触发，时间线里可以查看记录。")
             : tx("wb.briefNoTimers", "这天的时间线暂无后续定时安排。");
         }
+        if (day !== 1 && timerRefreshErr) {
+          scheduleSentence += tx("wb.briefTimersStale", "（最新定时暂时无法刷新）");
+        }
       }
 
       const alerts = rows.filter((row) => row.kind === "alert").length;
@@ -376,7 +399,7 @@
       const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
       return JSON.stringify([
         lang, tz, day, start.getTime(), detail, briefOpen, hideDone, futureOpen, completionsFirst,
-        timerState, filesState, cut,
+        timerState, timerRefreshErr, filesState, filesRefreshErr, cut,
         items.sig || "",
         date ? [
           date.from,
@@ -393,7 +416,7 @@
         state.nativeFailed || null,
         state.sourcePending || null,
         shouldHoldColdGlance(state),
-        Number.isInteger(state.inboxHint) ? state.inboxHint : null,
+        shouldHoldInboxBelow(state),
         listSig(state.activity, (a) => `${a?.title || ""}|${a?.detail || ""}|${a?.statusLabel || ""}|${a?.at || ""}|${a?.href || ""}`),
         listSig(state.alerts, (a) => `${a?.id || ""}|${a?.sev || ""}|${a?.title || ""}|${a?.reason || ""}|${a?.muted ? 1 : 0}|${a?.canMute ? 1 : 0}|${a?.canDismiss ? 1 : 0}|${a?.since || ""}|${a?.entryId || ""}`),
         state.alertInlineSnoozeId || "",
@@ -421,6 +444,10 @@
       const outcomeFiles = shownTasks.size ? files.filter((file) => !shownTasks.has(file.name)) : files;
       const needs = rows.filter((row) => row.kind === "need").length;
       const sub = needs ? tx("wb.subNeeds", "还有 {n} 件事需要你确认", { n: needs }) : [tx("wb.subYest", "昨天 · 已记录"), tx("wb.subToday", "今天 · 无待确认条目"), tx("wb.subTomorrow", "明天 · 已知安排")][day + 1];
+      const holdColdGlance = shouldHoldColdGlance(state);
+      syncColdGlanceTimer(holdColdGlance);
+      const holdInboxBelow = shouldHoldInboxBelow(state);
+      syncInboxColdTimer(holdInboxBelow);
       const scrollInner = `${daysHTML("wb-agenda-mobile-days")}
           <div class="wb-agenda-page">
             <header class="wb-agenda-head"><h1>${dateText(start, tz)}</h1>${daysHTML("wb-agenda-days")}
@@ -431,17 +458,15 @@
             ${taskResults}
             ${briefHTML(rows, active, now, future, state, date?.state || "loading", tz)}
             ${day === 0 ? window.duomuWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
-              outcomes: outcomeItems(state, outcomeFiles, start, end), filesState, openPanels, tz }) : ""}
-            ${timelineHTML(rows, now, tz)}
-            ${future.length ? `<section class="wb-agenda-later">
+              outcomes: outcomeItems(state, outcomeFiles, start, end), filesState, filesRefreshErr, holdInboxBelow, openPanels, tz }) : ""}
+            ${holdInboxBelow ? "" : timelineHTML(rows, now, tz)}
+            ${!holdInboxBelow && future.length ? `<section class="wb-agenda-later">
               <button type="button" class="wb-agenda-later-toggle" data-wb-agenda-later aria-expanded="${futureOpen}" aria-controls="wb-agenda-upcoming">
                 ${tx("wb.laterCount", "明天及以后 {n} 项", { n: future.length })}${ico("chevron-right")}
               </button>
               <div id="wb-agenda-upcoming" class="wb-agenda-timeline"${futureOpen ? "" : " hidden"}>${futureOpen ? future.map((row) => rowHTML(row, true, tz)).join("") : ""}</div>
             </section>` : ""}
           </div>`;
-      const holdColdGlance = shouldHoldColdGlance(state);
-      syncColdGlanceTimer(holdColdGlance);
       return {
         scrollInner,
         glanceInner: glanceInnerHTML(glance, holdColdGlance),
@@ -756,10 +781,12 @@
         if (request !== controller) return;
         timers = data.timers || [];
         timerState = "ready";
+        timerRefreshErr = false;
       } catch (err) {
         if (request !== controller || controller.signal.aborted) return;
         console.warn("reading workbench timers:", err);
         if (timerState !== "ready") timerState = "error";
+        else timerRefreshErr = true;
       } finally {
         if (request === controller) request = null;
       }
@@ -805,10 +832,12 @@
         if (filesRequest !== controller) return;
         files = data.files || [];
         filesState = "ready";
+        filesRefreshErr = false;
       } catch (err) {
         if (filesRequest !== controller || controller.signal.aborted) return;
         console.warn("reading closed workbench tasks:", err);
         if (filesState !== "ready") filesState = "error";
+        else filesRefreshErr = true;
       } finally {
         if (filesRequest === controller) filesRequest = null;
       }
@@ -907,6 +936,17 @@
         glanceColdTimer = null;
       }
       glanceColdTimedOut = false;
+      if (inboxColdTimer) {
+        if (typeof clearTimeout === "function") clearTimeout(inboxColdTimer);
+        inboxColdTimer = null;
+      }
+      inboxColdTimedOut = false;
+      timers = [];
+      timerState = "loading";
+      timerRefreshErr = false;
+      files = [];
+      filesState = "loading";
+      filesRefreshErr = false;
       target = cfg = null;
       agendaRoot = scrollEl = glanceEl = triageEl = null;
       lastHTML = lastScrollHTML = lastGlanceHTML = lastDisplaySig = detail = "";

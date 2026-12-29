@@ -30,17 +30,9 @@
 .wb-today-inbox-link a { color: var(--wb-accent-ink); text-underline-offset: 3px; }
 .wb-today-inbox-link.is-loading { display: flex; align-items: center; min-height: 42px; }
 .wb-today-inbox-link .wb-skel-link { width: 140px; }
-.wb-today-item.wb-today-item-skel { pointer-events: none; min-height: 68px; }
-@container (min-width: 541px) {
-  .wb-today-item.wb-today-item-skel { min-height: 75px; }
-}
-.wb-today-item-skel > .row { display: flex; align-items: flex-start; gap: 9px; flex: 1; min-width: 0; padding: var(--card-py) var(--card-px); border: 0; }
-.wb-today-item-skel .wb-today-item-icon { width: 28px; height: 28px; border-radius: calc(7px * var(--round)); }
-.wb-today-item-skel .wb-skel-title { width: 54%; height: 14px; }
-.wb-today-item-skel .wb-skel-pill { width: 42px; height: 18px; margin-left: auto; }
-.wb-today-item-skel .wb-skel-meta { width: 76%; margin-top: 2px; }
-.wb-today-more-skel { display: flex; align-items: center; min-height: var(--btn-h); padding-inline: var(--card-px); }
-.wb-today-more-skel .skel-line { width: 72px; }
+.wb-today-below-skel { pointer-events: none; }
+.wb-today-below-skel .wb-skel-head { width: 88px; height: 13px; }
+.wb-today-skel-body { display: grid; gap: 10px; padding: var(--card-py) var(--card-px); }
 
 .wb-today-item {
   display: flex;
@@ -212,6 +204,6 @@
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .wb-today-item .wb-today-original { min-width: 44px; min-height: 44px; }
-  .wb-today-more > summary, .wb-today-more-skel, .wb-today-inbox-link.is-loading { min-height: 44px; }
+  .wb-today-more > summary, .wb-today-inbox-link.is-loading { min-height: 44px; }
   .wb-today-alert-acts { gap: 8px; padding-bottom: 10px; }
 }

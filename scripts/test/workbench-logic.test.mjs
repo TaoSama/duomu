@@ -405,6 +405,72 @@ test("workbench refreshes only when a home summary source changes", async () => 
   assert.deepEqual({ ...project(cfg).moduleSummaries }, { home: { text: "已就绪" } });
 });
 
+test("Today timer refresh failure keeps prior timers and appends a stale-refresh notice", async () => {
+  let failTimers = false;
+  let rendered = "";
+  const now = new Date();
+  const nextRun = new Date(now.getTime() + 30 * 60 * 1000).toISOString();
+  const ctx = vm.createContext({
+    window: {
+      addEventListener() {},
+      removeEventListener() {},
+      duomuWorkbench: { LINKS: {} },
+      duomuWorkbenchTriage: { sync() {} },
+    },
+    document: { hidden: false, activeElement: null },
+    setInterval: () => 1,
+    clearInterval() {},
+    AbortController,
+    console: { warn() {} },
+  });
+  for (const file of ["text", "shell", "today-data", "today-status", "today"]) {
+    const source = new URL(`../../web/workbench-${file}.js`, import.meta.url);
+    vm.runInContext(readFileSync(source, "utf8"), ctx, { filename: source.pathname });
+  }
+  const today = ctx.window.duomuWorkbenchToday.mount({
+    async api(p) {
+      if (p === "/api/super/timers") {
+        if (failTimers) throw new Error("timers down");
+        return { timers: [{ id: "t1", enabled: true, paused: false, text: "订单分页复查", next_run: nextRun }] };
+      }
+      if (p.startsWith("/api/super/memory")) return { files: [] };
+      return {};
+    },
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    snapshot: () => ({ pending: [], entries: [], workers: [], inboxState: "ready", inbox: { unread: 0 } }),
+    arrange: () => [],
+  });
+  const target = {
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    get innerHTML() { return rendered; },
+    set innerHTML(v) { rendered = v; },
+  };
+  today.show(target, { groups: [], modules: [] });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(rendered, /订单分页复查/, "initial timers render in brief");
+  assert.doesNotMatch(rendered, /最新定时暂时无法刷新/);
+
+  failTimers = true;
+  today.reloadTimers();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(rendered, /订单分页复查/, "timer refresh failure must keep prior timers");
+  assert.match(rendered, /最新定时暂时无法刷新/, "timer refresh failure must show stale-refresh notice");
+
+  today.hide();
+  // Verify hide() cleared timers/files so a subsequent show() starts clean
+  failTimers = false;
+  let blockTimers = true;
+  const target2 = { ...target, set innerHTML(v) { rendered = v; } };
+  const origShow = today.show;
+  today.show(target2, { groups: [], modules: [] });
+  assert.doesNotMatch(rendered, /订单分页复查/, "hide() must clear previous session timers from memory");
+  today.hide();
+});
+
 test("triage records prune expired entries, restore prior marks and ignore stale undo", async () => {
   let now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };

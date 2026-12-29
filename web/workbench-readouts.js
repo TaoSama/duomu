@@ -4,22 +4,16 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
-  const CACHE_NAME = "readouts";
-  const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   const running = new Set(["starting", "working", "waiting", "compacting"]);
 
-  function getAuthCache() {
-    return globalThis.duomuWorkbenchShell?.authCache || null;
+  function getAuthState() {
+    return globalThis.duomuWorkbenchShell?.authState || null;
   }
   function readAuthGen() {
-    return getAuthCache()?.readAuthGen?.() ?? "0";
+    return getAuthState()?.readAuthGen?.() ?? "0";
   }
-  function loadPersistedCache() {
-    const parsed = getAuthCache()?.read?.(CACHE_NAME, CACHE_TTL_MS);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  }
-  function savePersistedCache(payload) {
-    getAuthCache()?.write?.(CACHE_NAME, payload);
+  function isAuthSwitching() {
+    return !!getAuthState()?.isAuthSwitching?.();
   }
 
   function dayBounds(now) {
@@ -62,69 +56,19 @@
     const nativePending = new Set();
     const nativeFailed = new Set();
     const sourcePending = new Set();
+    let settledOnce = false;
     let cacheAuthGen = readAuthGen();
 
-    function nonSensitiveIds(cfg = config) {
-      if (!Array.isArray(cfg?.modules)) return null;
-      const ids = new Set();
-      for (const m of cfg.modules) {
-        if (m && typeof m.id === "string" && !m.sensitive) ids.add(m.id);
-      }
-      return ids;
+    function isSameAuth(reqAuthGen) {
+      return !isAuthSwitching() && readAuthGen() === reqAuthGen;
     }
 
-    function filterNonSensitiveMap(obj, safeIds) {
-      const out = {};
-      if (!obj || typeof obj !== "object" || !safeIds) return out;
-      for (const [id, val] of Object.entries(obj)) {
-        if (safeIds.has(id)) out[id] = val;
-      }
-      return out;
-    }
-
-    function hydrateFromStorage(cfg = config) {
-      cacheAuthGen = readAuthGen();
-      const cached = loadPersistedCache();
-      if (!cached) return;
-      const safeIds = nonSensitiveIds(cfg);
-      if (cached.moduleSummaries && typeof cached.moduleSummaries === "object") {
-        const filterObj = (o) => {
-          if (!o || typeof o !== "object") return {};
-          if (!safeIds) return { ...o };
-          return filterNonSensitiveMap(o, safeIds);
-        };
-        moduleSummaries = {
-          extension: filterObj(cached.moduleSummaries.extension),
-          feed: filterObj(cached.moduleSummaries.feed),
-        };
-      }
-      if (Array.isArray(cached.native)) {
-        for (const entry of cached.native) {
-          if (Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]) && (!safeIds || safeIds.has(entry[0]))) {
-            native.set(entry[0], entry[1]);
-          }
-        }
-      }
-      if (Array.isArray(cached.nativeViews)) {
-        for (const entry of cached.nativeViews) {
-          if (Array.isArray(entry) && typeof entry[0] === "string" && entry[1] && typeof entry[1] === "object" && (!safeIds || safeIds.has(entry[0]))) {
-            nativeViews.set(entry[0], entry[1]);
-          }
-        }
-      }
-    }
-
-    function persistToStorage() {
-      const safeIds = nonSensitiveIds(config);
-      if (!safeIds) return;
-      savePersistedCache({
-        moduleSummaries: {
-          extension: filterNonSensitiveMap(moduleSummaries.extension, safeIds),
-          feed: filterNonSensitiveMap(moduleSummaries.feed, safeIds),
-        },
-        native: [...native.entries()].filter(([id]) => safeIds.has(id)),
-        nativeViews: [...nativeViews.entries()].filter(([id]) => safeIds.has(id)),
-      });
+    function maybeMarkSettled() {
+      const stillLoading = summaryState.extension === "loading" ||
+        summaryState.feed === "loading" ||
+        nativePending.size > 0 ||
+        sourcePending.size > 0;
+      if (!stillLoading && active) settledOnce = true;
     }
 
     function checkAuthChange() {
@@ -140,10 +84,8 @@
       nativePending.clear();
       nativeFailed.clear();
       sourcePending.clear();
-      hydrateFromStorage();
+      settledOnce = false;
     }
-
-    hydrateFromStorage();
 
     const inboxUnread = (inbox) => unreadCount(inbox) ?? inbox?.unread ?? loadedUnread;
 
@@ -225,16 +167,13 @@
       }
       const moduleViews = Object.create(null);
       for (const [id, view] of nativeViews.entries()) moduleViews[id] = view;
-      const hasCachedReadouts = native.size > 0 ||
-        Object.keys(moduleSummaries.extension || {}).length > 0 ||
-        Object.keys(moduleSummaries.feed || {}).length > 0;
       return {
         metrics, moduleMetrics, moduleSummaries: summaries, moduleViews, timers,
         summaryState: { ...summaryState },
         nativePending: [...nativePending],
         nativeFailed: [...nativeFailed],
         sourcePending: [...sourcePending],
-        hasCachedReadouts,
+        readoutsSettled: settledOnce,
         collie: { pending, running: state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length,
           context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: "#/collie" },
         inbox: { unread },
@@ -242,16 +181,19 @@
     }
 
     async function source(name, request) {
+      const reqAuthGen = request.authGen;
       try {
         const data = await load(name);
-        if (active !== request) return;
+        if (active !== request || !isSameAuth(reqAuthGen)) return;
         sourcePending.delete(name);
         if (name === "inbox") loadedUnread = unreadCount(data);
         else if (Array.isArray(data?.timers)) loadedTimers = data.timers;
+        maybeMarkSettled();
         onChange?.();
       } catch (err) {
-        if (active === request) {
+        if (active === request && isSameAuth(reqAuthGen)) {
           sourcePending.delete(name);
+          maybeMarkSettled();
           console.warn("读取工作台读数失败", name, err);
           onChange?.();
         }
@@ -259,21 +201,23 @@
     }
 
     async function loadHomeSummaries(src, request) {
+      const reqAuthGen = request.authGen;
       let summaries;
       let failed = false;
       try {
         ({ summaries } = await api("/api/wb/home-summaries?source=" + src, { signal: request.controller.signal }));
       } catch (err) {
-        if (active !== request) return;
+        if (active !== request || !isSameAuth(reqAuthGen)) return;
         failed = true;
         console.warn("读取工作台首页摘要失败", err);
       }
-      if (active !== request) return;
+      if (active !== request || !isSameAuth(reqAuthGen)) return;
       const prevState = summaryState[src];
       if (failed) {
-        // Preserve any previously fetched or cached summaries on refresh failure
+        // Preserve any previously fetched summaries on refresh failure
         // so known readings are never wiped or replaced with "no records".
         summaryState[src] = "error";
+        maybeMarkSettled();
         if (prevState !== "error") onChange?.();
         return;
       }
@@ -284,27 +228,29 @@
       const unchanged = entries.length === Object.keys(previous).length && entries.every(([id, summary]) =>
         previous[id]?.text === summary.text && !!previous[id]?.empty === !!summary.empty);
       moduleSummaries[src] = summaries;
-      persistToStorage();
+      maybeMarkSettled();
       if (!unchanged || prevState === "loading" || prevState === "error") onChange?.();
     }
 
     async function loadWorkerProgress(request) {
+      const reqAuthGen = request.authGen;
       try {
         const { workers = {} } = await api("/api/wb/worker-progress", { signal: request.controller.signal });
-        if (active !== request || !isToday(home) || JSON.stringify(workerProgress) === JSON.stringify(workers)) return;
+        if (active !== request || !isSameAuth(reqAuthGen) || !isToday(home) || JSON.stringify(workerProgress) === JSON.stringify(workers)) return;
         workerProgress = workers;
         onChange?.();
       } catch (err) {
-        if (active === request && isToday(home)) console.warn("读取工作台会话进展失败", err);
+        if (active === request && isSameAuth(reqAuthGen) && isToday(home)) console.warn("读取工作台会话进展失败", err);
       }
     }
 
     async function queue(pending, request) {
-      while (active === request && pending.length) {
+      const reqAuthGen = request.authGen;
+      while (active === request && isSameAuth(reqAuthGen) && pending.length) {
         const id = pending.shift();
         try {
           const data = await api("/api/wb/" + encodeURIComponent(id) + "/render", { signal: request.controller.signal });
-          if (active === request) {
+          if (active === request && isSameAuth(reqAuthGen)) {
             nativePending.delete(id);
             if (data?.state === "ready") {
               nativeFailed.delete(id);
@@ -313,11 +259,13 @@
             } else {
               nativeFailed.add(id);
             }
+            maybeMarkSettled();
           }
         } catch (err) {
-          if (active === request) {
+          if (active === request && isSameAuth(reqAuthGen)) {
             nativePending.delete(id);
             nativeFailed.add(id);
+            maybeMarkSettled();
             console.warn("读取模块读数失败", err);
           }
         }
@@ -340,14 +288,7 @@
       for (const id of nativeFailed) if (!ids.includes(id)) nativeFailed.delete(id);
       nativePending.clear();
       sourcePending.clear();
-      // Drop any sensitive entries that could have existed before config was known.
-      const safeIds = nonSensitiveIds(cfg);
-      if (safeIds) {
-        for (const src of ["extension", "feed"]) {
-          if (moduleSummaries[src]) moduleSummaries[src] = filterNonSensitiveMap(moduleSummaries[src], safeIds);
-        }
-      }
-      const request = active = { key, started: now, controller: new AbortController() };
+      const request = active = { key, started: now, authGen: readAuthGen(), controller: new AbortController() };
       const tasks = [];
       if (load) {
         if (!Number.isFinite(loadedUnread)) sourcePending.add("inbox");
@@ -356,9 +297,6 @@
         tasks.push(source("timers", request));
       }
       if (home) {
-        if (!Object.keys(moduleSummaries.extension || {}).length && !Object.keys(moduleSummaries.feed || {}).length) {
-          hydrateFromStorage(cfg);
-        }
         if (summaryState.extension === "idle") summaryState.extension = "loading";
         if (summaryState.feed === "idle") summaryState.feed = "loading";
         tasks.push(loadHomeSummaries("extension", request));
@@ -372,12 +310,13 @@
         const pending = [...ids];
         tasks.push(Promise.all(Array.from({ length: Math.min(CONCURRENCY, ids.length) }, () => queue(pending, request)))
           .then(() => {
-            if (active === request) {
-              persistToStorage();
+            if (active === request && isSameAuth(request.authGen)) {
+              maybeMarkSettled();
               onChange?.();
             }
           }));
       }
+      if (!tasks.length) maybeMarkSettled();
       return Promise.allSettled(tasks);
     }
 
@@ -391,8 +330,7 @@
       nativePending.clear();
       nativeFailed.clear();
       sourcePending.clear();
-      // Persisted localStorage SWR cache stays intact so returning to Today
-      // re-hydrates synchronously in open() without layout shift.
+      settledOnce = false;
     }
 
     function refreshTimers() {
@@ -408,20 +346,20 @@
     async function refreshModule(id) {
       if (!active || !id) return;
       const req = active;
+      const reqAuthGen = req.authGen;
       try {
         const data = await api("/api/wb/" + encodeURIComponent(id) + "/render", { signal: req.controller.signal });
-        if (active !== req) return;
+        if (active !== req || !isSameAuth(reqAuthGen)) return;
         if (data?.state === "ready") {
+          nativeFailed.delete(id);
           native.set(id, nativeReadouts(data.view, id));
           nativeViews.set(id, data.view);
         } else {
-          native.delete(id);
-          nativeViews.delete(id);
+          nativeFailed.add(id);
         }
-        persistToStorage();
         onChange?.();
       } catch (err) {
-        if (active === req) console.warn("刷新模块读数失败", id, err);
+        if (active === req && isSameAuth(reqAuthGen)) console.warn("刷新模块读数失败", id, err);
       }
     }
 

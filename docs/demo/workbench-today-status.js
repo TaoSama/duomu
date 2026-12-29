@@ -84,7 +84,7 @@
     return tx("wb.tagAlert", "异常");
   }
 
-  function render({ esc, ico, rows, pending, state, now, outcomes, filesState, detail, openPanels, tz }) {
+  function render({ esc, ico, rows, pending, state, now, outcomes, filesState, filesRefreshErr = false, holdInboxBelow = false, detail, openPanels, tz }) {
     const activeTz = tz || readTzKey();
     const { messagesPath } = window.duomuWorkbenchShell;
     const { itemPath } = window.duomuWorkbenchTodayData;
@@ -208,7 +208,9 @@
       const ordered = [...primary, ...outcomes.filter(isReport)];
       const headStatus = filesState === "loading" && outcomes.length
         ? `<span class="wb-card-status" role="status">${tx("wb.outcomesLoading", "正在读取今天的结案记录…")}</span>`
-        : "";
+        : filesRefreshErr && outcomes.length
+          ? `<span class="wb-card-status" role="status">${tx("wb.outcomesRefreshErr", "暂时无法刷新")}</span>`
+          : "";
       return `<section class="wb-today-outcomes card" id="wb-today-outcomes">
         ${sectionHead(tx("wb.secOutcomes", "今天做了什么"), headStatus)}
         ${itemList(ordered, "outcomes", 3)}
@@ -228,35 +230,27 @@
       </section>`;
     }
 
-    function inboxSkeletonGroupHTML(hint) {
-      const n = Number.isInteger(hint) ? hint : 3;
-      if (n <= 0) return "";
-      const visibleCount = Math.min(2, n);
-      const itemSkel = `<li class="wb-today-item wb-today-item-skel" aria-hidden="true">
-        <div class="row">
-          <span class="wb-today-item-icon skel-box sm"></span>
-          <span class="wb-today-item-copy">
-            <span class="wb-today-item-head"><span class="skel-line wb-skel-title"></span><span class="skel-pill wb-skel-pill"></span></span>
-            <span class="wb-today-item-foot"><span class="skel-line short wb-skel-meta"></span></span>
-          </span>
+    function belowSkeletonHTML() {
+      return `<section class="wb-today-activity card wb-today-below-skel" aria-busy="true">
+        <div class="card-h"><span class="skel-line wb-skel-head" aria-hidden="true"></span></div>
+        <div class="wb-today-skel-body" aria-hidden="true">
+          <span class="skel-line"></span>
+          <span class="skel-line short"></span>
         </div>
-      </li>`;
-      const moreSkel = n > 2
-        ? `<div class="wb-today-more-skel" aria-hidden="true"><span class="skel-line short"></span></div>`
-        : "";
-      return `<div class="wb-today-attention-group is-loading" aria-busy="true">
-        <h3>${tx("wb.attInbox", "消息")}</h3>
-        <ul class="rows">${itemSkel.repeat(visibleCount)}</ul>
-        ${moreSkel}
-      </div>`;
+      </section>
+      <section class="wb-today-outcomes card wb-today-below-skel" aria-busy="true">
+        <div class="card-h"><span class="skel-line wb-skel-head" aria-hidden="true"></span></div>
+        <div class="wb-today-skel-body" aria-hidden="true">
+          <span class="skel-line"></span>
+          <span class="skel-line short"></span>
+        </div>
+      </section>`;
     }
 
     function attentionHTML(groups) {
       const count = groups.reduce((sum, group) => sum + group.items.length, 0);
       const loadingInbox = state.inboxState === "loading";
-      const showInboxSkel = loadingInbox && groups[1].items.length === 0;
-      const skelHint = Number.isInteger(state.inboxHint) ? state.inboxHint : 3;
-      const inlineLoading = loadingInbox && (count > 0 || skelHint > 0)
+      const inlineLoading = loadingInbox && count > 0
         ? `<span class="wb-card-status" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</span>`
         : "";
       const inboxFooter = Number.isFinite(state.inbox?.unread)
@@ -268,18 +262,12 @@
         ${sectionHead(tx("wb.secAttention", "需要我处理或关注"), inlineLoading)}
         ${!count && !["loading", "error"].includes(state.inboxState)
           ? `<p class="empty-row">${tx("wb.attentionEmpty", "当前没有需要处理的事项")}</p>` : ""}
-        ${loadingInbox && !count && skelHint <= 0 ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
+        ${loadingInbox && !count ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
         ${state.inboxState === "error" ? `<p class="empty-row">${tx("wb.inboxErr", '暂时无法读取收件箱，<a href="{href}">打开消息</a>查看。', { href: messagesPath })}</p>` : ""}
-        ${groups.map(({ name, items }, i) => {
-          if (items.length) {
-            return `<div class="wb-today-attention-group">
+        ${groups.map(({ name, items }, i) => items.length ? `<div class="wb-today-attention-group">
           <h3>${name}</h3>
           ${itemList(items, "attention-" + i, 2)}
-        </div>`;
-          }
-          if (i === 1 && showInboxSkel) return inboxSkeletonGroupHTML(skelHint);
-          return "";
-        }).join("")}
+        </div>` : "").join("")}
         ${inboxFooter}
       </section>`;
     }
@@ -287,8 +275,7 @@
     return `<div class="wb-today-page is-queue">
       <div class="wb-today-grid">
         ${attentionHTML(attentionItems(pending, state))}
-        ${activityHTML()}
-        ${outcomeHTML()}
+        ${holdInboxBelow ? belowSkeletonHTML() : `${activityHTML()}${outcomeHTML()}`}
       </div>
     </div>`;
   }

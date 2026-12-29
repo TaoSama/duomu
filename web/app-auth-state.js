@@ -33,6 +33,16 @@ duomuApp.register(function* (shared) {
   // ───────────────────────────── auth
   let loginError = null;
   let bootScreenState = "hidden";
+  let hadAuthenticatedSession = false;
+  function clearInMemoryAutoState() {
+    globalThis.duomuWorkbenchShell?.authState?.clearLegacyCaches?.();
+    if (shared.autoData && typeof shared.autoData === "object") {
+      for (const k of Object.keys(shared.autoData)) delete shared.autoData[k];
+    }
+    if (shared.autoErr && typeof shared.autoErr === "object") {
+      for (const k of Object.keys(shared.autoErr)) delete shared.autoErr[k];
+    }
+  }
   function renderBootScreen() {
     const screen = typeof document !== "undefined" ? document.getElementById?.("boot-screen") : null;
     if (!screen) return;
@@ -100,9 +110,14 @@ duomuApp.register(function* (shared) {
     supFreshness = 0;
     clearSSEDisconnectState();
     const appEl = (0, shared.$)("#app");
+    if ((appEl && !appEl.hidden) || shared.booted || shared.sessionPrincipal) {
+      hadAuthenticatedSession = true;
+    }
     if (appEl && !appEl.hidden) loginError = null;
     renderLoginError();
-    if (view === "wb") shared.workbench.close();
+    if (typeof shared.workbench?.reset === "function") shared.workbench.reset();
+    else if (view === "wb") shared.workbench.close();
+    clearInMemoryAutoState();
     if (view === "settings") shared.closeSettings();
     shared.closeShortcutDialog?.();
     (0, shared.resetTaskPanel)();
@@ -175,6 +190,13 @@ duomuApp.register(function* (shared) {
     const v = (0, shared.$)("#login-token").value.trim();
     try {
       if (/^[A-Z2-7]{8}$/i.test(v)) await pair(v); else await login(v);
+      if (hadAuthenticatedSession && typeof location?.reload === "function") {
+        // Reload cleanly when switching accounts or re-authenticating after a
+        // prior session in the same tab so zero in-memory closures can leak.
+        clearInMemoryAutoState();
+        location.reload();
+        return;
+      }
       (0, shared.boot)();
     } catch (err) {
       setLoginError(/^[A-Z2-7]{8}$/i.test(v) ? { kind: "pair", raw: err.message } : { kind: "token" });
@@ -191,7 +213,6 @@ duomuApp.register(function* (shared) {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
     shared.workbench.clearAnswers();
-    globalThis.duomuWorkbenchShell?.authCache?.clearAll?.();
     shared.sessionPrincipal = "";
     await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
     shared.draftsSignedOut = true;
@@ -199,12 +220,7 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
     await (0, shared.dropSnap)(true);
     try {
-      const staleCacheKeys = new Set(["duomu.metricsSummary.v1", "collie.metricsSummary.v1", "duomu.wbConfig.v1", "duomu.wbReadouts.v1", "duomu.wbTodayCache.v1", "duomu.wbInboxSnap.v1"]);
-      for (const k of Object.keys(localStorage)) {
-        if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k.startsWith("duomu.wbCache.") || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || staleCacheKeys.has(k)) {
-          localStorage.removeItem(k);
-        }
-      }
+      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
     } catch (err) { console.warn("clearing draft text:", err); }
     shared.store.del("share-targets");
     shared.store.del("share-recent");

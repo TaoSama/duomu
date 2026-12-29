@@ -123,22 +123,15 @@
     const busy = app.busy || (() => {});
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
-    const authCache = window.duomuWorkbenchShell?.authCache || null;
-    const readAuthGen = () => authCache?.readAuthGen?.() ?? "0";
-    const loadCachedCfg = () => {
-      const next = authCache?.read?.("config");
-      return next && Array.isArray(next.modules) ? next : null;
-    };
-    const saveCachedCfg = (next) => {
-      if (next && Array.isArray(next.modules)) authCache?.write?.("config", next);
-    };
+    const authState = window.duomuWorkbenchShell?.authState || null;
+    const readAuthGen = () => authState?.readAuthGen?.() ?? "0";
     let cfgAuthGen = readAuthGen();
-    let cfg = loadCachedCfg(), cur = "", seq = 0, frame = null, coldView, saving = false, loadErr = null;
+    let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false, loadErr = null;
     function syncCfgAuth() {
       const gen = readAuthGen();
       if (gen === cfgAuthGen) return;
       cfgAuthGen = gen;
-      cfg = loadCachedCfg();
+      cfg = null;
     }
     function renderLoadError(focusRetry = false) {
       const main = $("#wb-main");
@@ -434,11 +427,11 @@
         if (/^ext-[a-f0-9]{28}$/.test(cur)) prefetched = coldView = views.prefetch(cur);
       }
       try {
+        const reqAuthGen = readAuthGen();
         const next = await api("/api/wb");
-        if (mine === seq) {
+        if (mine === seq && readAuthGen() === reqAuthGen && !authState?.isAuthSwitching?.()) {
           loadErr = null;
           cfg = next;
-          saveCachedCfg(next);
           if (onAgenda() || isOverview()) readouts.open(isOverview() ? cfg : navigationConfig(cfg), overviewSummaries());
           else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
@@ -485,7 +478,6 @@
       saving = true;
       try {
         cfg = await api("/api/wb", { body: { groups: next.groups, modules: next.modules, purge } });
-        saveCachedCfg(cfg);
         $("#wb-main")._key = "";
         if (redraw) render();
       } finally { saving = false; }

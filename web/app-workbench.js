@@ -117,29 +117,14 @@ duomuApp.register(function* (shared) {
     pending: (0, shared.activePending)(), entries: shared.sup.entries, workers: shared.sup.workers,
   });
 
-  const WB_INBOX_HINT_TTL_MS = 12 * 60 * 60 * 1000;
-  function readWbInboxHint() {
-    const val = globalThis.duomuWorkbenchShell?.authCache?.read?.("inboxHint", WB_INBOX_HINT_TTL_MS);
-    return Number.isInteger(val) && val >= 0 && val <= 3 ? val : null;
-  }
-  function saveWbInboxHint(count) {
-    const clamped = Math.max(0, Math.min(3, Number(count) || 0));
-    globalThis.duomuWorkbenchShell?.authCache?.write?.("inboxHint", clamped);
-  }
-
   function workbenchAgenda(workerProgress) {
     const snapshot = { ...workbenchAgendaInputs(), router: shared.sup.router,
       machines: shared.localState.machines, inbox: shared.autoData.inbox,
       alerts: workbenchAlerts(), alertInlineSnoozeId: shared.topAlertInlineSnoozeId || "" };
     if (shared.view !== "wb" || (shared.current && shared.current !== window.duomuWorkbenchShell.completedTasksPage && !shared.current.startsWith("_/item/"))) return snapshot;
-    let inboxAttention = [];
-    if (shared.autoData.inbox) {
-      inboxAttention = workbenchInboxAttention();
-      saveWbInboxHint(inboxAttention.length);
-    }
+    const inboxAttention = shared.autoData.inbox ? workbenchInboxAttention() : [];
     return {
       ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention,
-      inboxHint: readWbInboxHint(),
       inboxState: shared.autoErr.inbox ? "error" : shared.autoData.inbox ? "ready" : "loading",
       sessionReplies: (0, shared.panePrompts)({ includeMachine: false }).map((p) => ({ id: p.pane, pane: p.pane, title: p.summary, detail: p.context,
         tag: (globalThis.DuomuI18n?.t("wb.tagNeedReply") ?? "待你回复"), href: (0, shared.replyHref)(p) })),

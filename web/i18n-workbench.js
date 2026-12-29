@@ -147,6 +147,8 @@
     "wb.assistantLoading": ["正在读取模块摘要…", "Loading module summary…"],
     "wb.assistantEmpty": ["模块没有返回可读摘要", "No readable summary returned"],
     "wb.summaryErr": ["暂时无法读取", "Unable to load"],
+    "wb.briefTimersStale": ["（最新定时暂时无法刷新）", " (failed to refresh timers)"],
+    "wb.outcomesRefreshErr": ["暂时无法刷新", "Unable to refresh"],
     "wb.assistantDataAt": ["数据时间 {time}", "Data from {time}"],
     "wb.assistantReadAt": ["读取于 {time}", "Read at {time}"],
     "wb.openInNewTab": ["在新标签页打开", "Open in new tab"],
