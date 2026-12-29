@@ -1,6 +1,9 @@
 package duomu
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,6 +23,8 @@ type downloadTicket struct {
 	machine    string
 	principal  string
 	deviceHash string
+	proofHash  [32]byte
+	hasProof   bool
 	expiresAt  time.Time
 }
 
@@ -60,7 +65,17 @@ func (st *downloadTicketStore) issue(t downloadTicket) string {
 	return tok
 }
 
-func (st *downloadTicketStore) take(tok string, consume bool) (downloadTicket, bool) {
+func (st *downloadTicketStore) setProof(tok string, proofHash [32]byte) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if t, ok := st.tickets[tok]; ok {
+		t.proofHash = proofHash
+		t.hasProof = true
+		st.tickets[tok] = t
+	}
+}
+
+func (st *downloadTicketStore) peek(tok string) (downloadTicket, bool) {
 	if !validPreviewToken(tok) {
 		return downloadTicket{}, false
 	}
@@ -75,10 +90,36 @@ func (st *downloadTicketStore) take(tok string, consume bool) (downloadTicket, b
 		delete(st.tickets, tok)
 		return downloadTicket{}, false
 	}
-	if consume {
-		delete(st.tickets, tok)
-	}
 	return t, true
+}
+
+func (st *downloadTicketStore) consume(tok string) bool {
+	if !validPreviewToken(tok) {
+		return false
+	}
+	now := time.Now()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	t, ok := st.tickets[tok]
+	if !ok {
+		return false
+	}
+	delete(st.tickets, tok)
+	return !now.After(t.expiresAt)
+}
+
+func downloadTicketProof(ticket, rawToken string) [32]byte {
+	return sha256.Sum256([]byte("duomu-dl:" + ticket + ":" + rawToken))
+}
+
+func requestRawAuthToken(r *http.Request) string {
+	if c, _, ok := requestTokenCookie(r); ok && cookieAllowed(r) {
+		return c.Value
+	}
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimPrefix(h, "Bearer ")
+	}
+	return ""
 }
 
 // mintDownloadTicket issues a short-lived, one-time, principal-bound native
@@ -114,27 +155,62 @@ func (s *Server) mintDownloadTicket(w http.ResponseWriter, r *http.Request) {
 		principal:  principal,
 		deviceHash: devHash,
 	})
+	if rawTok := requestRawAuthToken(r); rawTok != "" {
+		s.dlTickets.setProof(tok, downloadTicketProof(tok, rawTok))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"url": downloadTicketPrefix + tok,
+		"url":    downloadTicketPrefix + tok,
+		"ticket": tok,
 	})
 }
 
 func (s *Server) serveDownloadTicket(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	tok := r.PathValue("ticket")
-	consume := r.Method == http.MethodGet
-	t, ok := s.dlTickets.take(tok, consume)
+	t, ok := s.dlTickets.peek(tok)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	if t.deviceHash != "" && s.auths != nil && !s.auths.has(t.deviceHash) {
+		s.dlTickets.consume(tok)
 		http.NotFound(w, r)
 		return
+	}
+
+	// Verify caller ownership BEFORE consuming the ticket so another user or
+	// unauthenticated probe cannot steal or burn the minting browser's ticket.
+	authorized := false
+	reqPrincipal := s.xferPrincipal(r)
+	if reqPrincipal != "" {
+		if reqPrincipal != t.principal {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		authorized = true
+	} else if r.Method == http.MethodPost && t.hasProof {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		gotHex := strings.ToLower(strings.TrimSpace(r.FormValue("proof")))
+		if raw, err := hex.DecodeString(gotHex); err == nil && len(raw) == len(t.proofHash) {
+			if subtle.ConstantTimeCompare(raw, t.proofHash[:]) == 1 {
+				authorized = true
+			}
+		}
+	}
+	if !authorized {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	if r.Method != http.MethodHead {
+		if !s.dlTickets.consume(tok) {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	q := url.Values{}
 	q.Set("path", t.path)
@@ -143,6 +219,9 @@ func (s *Server) serveDownloadTicket(w http.ResponseWriter, r *http.Request) {
 		q.Set("machine", t.machine)
 	}
 	r2 := r.Clone(r.Context())
+	if r2.Method == http.MethodPost {
+		r2.Method = http.MethodGet
+	}
 	r2.URL.Path = "/api/file"
 	r2.URL.RawQuery = q.Encode()
 	s.routed(s.routeFile)(w, r2)

@@ -65,7 +65,8 @@ func newUploadDest(name string) (string, error) {
 }
 
 // publishFileExclusive atomically publishes srcPath to dstPath without ever
-// replacing an existing file. It returns os.ErrExist when dstPath exists.
+// replacing an existing file or exposing a partially written destination file.
+// It returns os.ErrExist when dstPath already exists.
 func publishFileExclusive(srcPath, dstPath string) error {
 	if err := os.Link(srcPath, dstPath); err == nil {
 		_ = os.Remove(srcPath)
@@ -74,32 +75,55 @@ func publishFileExclusive(srcPath, dstPath string) error {
 	} else if errors.Is(err, os.ErrExist) {
 		return os.ErrExist
 	}
-	// Fallback for filesystems without hard links (e.g. FAT/FUSE): open
-	// O_CREATE|O_EXCL so existing destinations are still never overwritten.
-	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
+	// Cross-device fallback (e.g. EXDEV): stage a hidden temp file in the
+	// destination directory, copy + verify size + fsync, then atomically link
+	// onto dstPath on the destination volume so dstPath is never visible as a
+	// partial file and existing files are never overwritten.
+	dstDir := filepath.Dir(dstPath)
 	src, err := os.Open(srcPath)
 	if err != nil {
-		dst.Close()
-		_ = os.Remove(dstPath)
 		return err
 	}
-	_, copyErr := io.Copy(dst, src)
-	src.Close()
-	if copyErr == nil {
-		copyErr = dst.Sync()
+	srcInfo, statErr := src.Stat()
+	if statErr != nil {
+		src.Close()
+		return statErr
 	}
-	if cerr := dst.Close(); copyErr == nil {
+	tmp, err := os.CreateTemp(dstDir, ".duomu-pub-*")
+	if err != nil {
+		src.Close()
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := func() { _ = os.Remove(tmpPath) }
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		src.Close()
+		tmp.Close()
+		cleanupTmp()
+		return err
+	}
+	n, copyErr := io.Copy(tmp, src)
+	src.Close()
+	if copyErr == nil && n != srcInfo.Size() {
+		copyErr = io.ErrShortWrite
+	}
+	if copyErr == nil {
+		copyErr = tmp.Sync()
+	}
+	if cerr := tmp.Close(); copyErr == nil {
 		copyErr = cerr
 	}
 	if copyErr != nil {
-		_ = os.Remove(dstPath)
+		cleanupTmp()
 		return copyErr
 	}
+	if err := os.Link(tmpPath, dstPath); err != nil {
+		cleanupTmp()
+		return err
+	}
+	cleanupTmp()
 	_ = os.Remove(srcPath)
-	syncDir(filepath.Dir(dstPath))
+	syncDir(dstDir)
 	return nil
 }
 

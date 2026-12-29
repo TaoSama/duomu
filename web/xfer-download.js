@@ -11,11 +11,45 @@
   const OPFS_QUOTA_BYTES = 512 * 1024 * 1024;
   const MEM_FALLBACK_MAX = 32 * 1024 * 1024;
   const FILE_HASH_HEADER = "X-Duomu-SHA256";
+  const CAP_HEADER = "X-Duomu-Xfer";
   const HEX64_RE = /^[0-9a-f]{64}$/;
+  const activeDownloadKeys = new Set();
+
+  function sanitizeTag(v, fallback) {
+    const p = String(v || "").trim().toLowerCase().replace(/[^0-9a-z_]/g, "");
+    return p || fallback;
+  }
 
   function sanitizePrincipal(principal) {
-    const p = String(principal || "").trim().toLowerCase().replace(/[^0-9a-z_-]/g, "");
-    return p || "anon";
+    return sanitizeTag(principal, "anon");
+  }
+
+  function sanitizeScope(scope) {
+    return sanitizeTag(scope, "local");
+  }
+
+  async function isLockHeldCrossTab(key) {
+    if (activeDownloadKeys.has(key)) return true;
+    const locks = globalThis.navigator?.locks;
+    if (typeof locks?.request !== "function") return false;
+    try {
+      return await locks.request(`duomu-dl-lock:${key}`, { ifAvailable: true }, (lock) => !lock);
+    } catch {
+      return false;
+    }
+  }
+
+  async function withDownloadLock(key, fn) {
+    activeDownloadKeys.add(key);
+    const locks = globalThis.navigator?.locks;
+    try {
+      if (typeof locks?.request === "function") {
+        return await locks.request(`duomu-dl-lock:${key}`, () => fn());
+      }
+      return await fn();
+    } finally {
+      activeDownloadKeys.delete(key);
+    }
   }
 
   function parseContentRange(header) {
@@ -38,6 +72,7 @@
     if (!globalThis.navigator?.storage?.getDirectory) return;
     const all = Boolean(opts.all);
     const keepPrincipal = opts.principal ? sanitizePrincipal(opts.principal) : "";
+    const targetScope = opts.scope ? sanitizeScope(opts.scope) : "";
     const keepKey = opts.keepKey || "";
     const ttlMs = typeof opts.ttlMs === "number" ? opts.ttlMs : OPFS_TTL_MS;
     const maxBytes = typeof opts.maxBytes === "number" ? opts.maxBytes : OPFS_QUOTA_BYTES;
@@ -74,14 +109,25 @@
       const live = [];
       let totalBytes = 0;
       for (const g of groups.values()) {
-        if (keepKey && g.base === `${OPFS_PREFIX}${keepKey}`) continue;
+        const key = g.base.slice(OPFS_PREFIX.length);
+        if (keepKey && key === keepKey) continue;
+        if (await isLockHeldCrossTab(key)) continue;
         let meta = null, partFile = null;
         if (g.meta) { try { meta = JSON.parse(await (await g.meta.getFile()).text()); } catch {} }
         if (g.part) { try { partFile = await g.part.getFile(); } catch {} }
         const mtime = Number(meta?.updatedAt) || partFile?.lastModified || 0;
-        const owner = meta?.principal ? sanitizePrincipal(meta.principal) : "";
-        const rest = g.base.slice(OPFS_PREFIX.length);
-        const effOwner = owner || (rest.includes("-") ? rest.slice(0, rest.indexOf("-")) : "");
+        const parts = key.split("-");
+        const nameOwner = parts.length >= 2 ? parts[0] : "";
+        const nameScope = parts.length >= 3 ? parts[1] : "";
+        const effOwner = meta?.principal ? sanitizePrincipal(meta.principal) : nameOwner;
+        const effScope = meta?.scope ? sanitizeScope(meta.scope) : (nameScope || "local");
+
+        // When sweeping for a specific Hub download (targetScope set), never
+        // delete another Hub's active partition; only clean other principals
+        // during account-level sweeps (boot/login/account-switch).
+        if (targetScope && effScope !== targetScope) {
+          continue;
+        }
         const wrongPrincipal = Boolean(keepPrincipal && effOwner && effOwner !== keepPrincipal);
         const expired = !mtime || (now - mtime > ttlMs);
         const completedStale = Boolean(meta?.completed && now - mtime > 30000);
@@ -91,12 +137,13 @@
         }
         const sz = partFile?.size || 0;
         totalBytes += sz;
-        live.push({ base: g.base, mtime, size: sz });
+        live.push({ base: g.base, key, mtime, size: sz });
       }
       if (maxBytes >= 0 && totalBytes > maxBytes) {
         live.sort((a, b) => a.mtime - b.mtime);
         for (const item of live) {
           if (totalBytes <= maxBytes) break;
+          if (await isLockHeldCrossTab(item.key)) continue;
           await removeGroup(item.base);
           totalBytes -= item.size;
         }
@@ -231,6 +278,7 @@
       etag: res.headers.get("ETag") || "",
       size: Number.isFinite(cl) && cl >= 0 ? cl : null,
       sha256: validSha(sha) ? sha : "",
+      modern: res.headers.get(CAP_HEADER) === "1" || validSha(sha),
     };
   }
 
@@ -253,6 +301,7 @@
     const onProgress = opts.onProgress;
     const sizeHint = typeof opts.size === "number" && opts.size >= 0 ? opts.size : null;
     const principal = sanitizePrincipal(opts.principal);
+    const scope = sanitizeScope(opts.scope);
     const memLimit = typeof opts.memFallbackMax === "number" ? opts.memFallbackMax : MEM_FALLBACK_MAX;
 
     if (!hasAuth && !opts.forceChunked && sizeHint !== null && sizeHint <= chunkSize && opts.triggerURL) {
@@ -261,9 +310,9 @@
     }
 
     const urlHash = createSha256().update(new TextEncoder().encode(url)).hex().slice(0, 32);
-    const key = `${principal}-${urlHash}`;
+    const key = `${principal}-${scope}-${urlHash}`;
     if (!opts.backend) {
-      sweepDownloadCache({ principal, keepKey: key });
+      sweepDownloadCache({ principal, scope, keepKey: key });
     }
     const backend = opts.backend || await openOPFSBackend(key);
 
@@ -273,12 +322,17 @@
         return { native: true };
       }
       // Header-authed (cross-hub) without OPFS: mint a short-lived one-time
-      // native download link so the browser streams directly to disk with zero
-      // JS memory growth (essential for mobile Safari large downloads).
-      if (hasAuth && typeof opts.mintTicket === "function" && opts.triggerURL) {
-        const ticketURL = await opts.mintTicket();
-        if (ticketURL) {
-          opts.triggerURL(ticketURL, fileName);
+      // principal-bound ticket and submit proof via native POST form so the
+      // browser streams straight to disk with zero JS memory and strict
+      // caller ownership binding.
+      if (hasAuth && typeof opts.mintTicket === "function") {
+        const ticket = await opts.mintTicket();
+        if (ticket && typeof ticket === "object" && ticket.url && ticket.proof && opts.triggerTicketPost) {
+          opts.triggerTicketPost(ticket.url, ticket.proof, fileName);
+          return { native: true, ticket: true };
+        }
+        if (typeof ticket === "string" && ticket && opts.triggerURL) {
+          opts.triggerURL(ticket, fileName);
           return { native: true, ticket: true };
         }
       }
@@ -335,13 +389,15 @@
       return { blob, size: offset };
     }
 
+    return withDownloadLock(key, async () => {
     for (let verifyAttempt = 0; verifyAttempt < 2; verifyAttempt++) {
       let meta = verifyAttempt === 0 ? await backend.readMeta() : null;
       let offset = verifyAttempt === 0 ? await backend.currentSize() : 0;
       const expired = Boolean(meta?.updatedAt && Date.now() - meta.updatedAt > OPFS_TTL_MS);
       const wrongOwner = Boolean(meta?.principal && meta.principal !== principal);
-      if (!meta || expired || wrongOwner || typeof meta.size !== "number" || offset > meta.size) {
-        meta = { principal, etag: "", sha256: "", size: null, chunkHashes: [], updatedAt: Date.now() };
+      const wrongScope = Boolean(meta?.scope && meta.scope !== scope);
+      if (!meta || expired || wrongOwner || wrongScope || typeof meta.size !== "number" || offset > meta.size) {
+        meta = { principal, scope, etag: "", sha256: "", size: null, chunkHashes: [], updatedAt: Date.now() };
         offset = 0;
       } else if (offset > 0) {
         // Revalidate auth + remote version whenever cached data exists on disk,
@@ -355,18 +411,19 @@
             const etagChanged = Boolean(probe.etag && meta.etag && probe.etag !== meta.etag);
             const sizeChanged = Boolean(probe.size !== null && probe.size !== meta.size);
             if (etagChanged || sizeChanged) {
-              meta = { principal, etag: probe.etag, sha256: probe.sha256, size: probe.size, chunkHashes: [], updatedAt: Date.now() };
+              meta = { principal, scope, etag: probe.etag, sha256: probe.sha256, size: probe.size, chunkHashes: [], updatedAt: Date.now() };
               offset = 0;
             } else {
               if (probe.sha256) meta.sha256 = probe.sha256;
               if (probe.etag && !meta.etag) meta.etag = probe.etag;
+              if (probe.modern) meta.modern = true;
               offset = await verifyOPFSPrefix(backend, meta, offset, chunkSize);
             }
           } else {
             // Server has no HEAD: never deliver 0-request cached file without
             // hitting the server for auth/freshness.
             if (offset >= meta.size) {
-              meta = { principal, etag: "", sha256: "", size: null, chunkHashes: [], updatedAt: Date.now() };
+              meta = { principal, scope, etag: "", sha256: "", size: null, chunkHashes: [], updatedAt: Date.now() };
               offset = 0;
             } else {
               offset = await verifyOPFSPrefix(backend, meta, offset, chunkSize);
@@ -384,8 +441,10 @@
       let total = meta.size;
       let etag = meta.etag || "";
       let sourceSha = meta.sha256 || "";
+      let sourceModern = Boolean(meta.modern || sourceSha);
       let chunkHashes = Array.isArray(meta.chunkHashes) ? meta.chunkHashes.slice() : [];
       let usedRange = false;
+      let versionDrifted = false;
 
       if (offset > 0 && total) {
         onProgress?.({ loaded: offset, total, percent: Math.floor((offset * 100) / total), resumed: true });
@@ -403,28 +462,33 @@
             throw Object.assign(new Error(msg), { status: res.status, authError: true, nonRetryable: true });
           }
 
+          if (res.headers.get(CAP_HEADER) === "1") sourceModern = true;
           const hdrSha = String(res.headers.get(FILE_HASH_HEADER) || "").trim().toLowerCase();
-          if (validSha(hdrSha)) sourceSha = hdrSha;
+          if (validSha(hdrSha)) {
+            sourceModern = true;
+            sourceSha = hdrSha;
+          }
 
           if (res.status === 206) {
             usedRange = true;
             const cr = parseContentRange(res.headers.get("Content-Range"));
             if (!cr || cr.start !== offset) throw new Error("invalid Content-Range");
-            if (total !== null && cr.total !== total) {
-              offset = 0; total = null; etag = ""; sourceSha = ""; chunkHashes = [];
-              throw new Error("remote file size changed");
+            const respETag = res.headers.get("ETag") || "";
+            if ((total !== null && cr.total !== total) || (etag && respETag && respETag !== etag)) {
+              versionDrifted = true;
+              return true;
             }
             const buf = new Uint8Array(await res.arrayBuffer());
             const want = cr.end - cr.start + 1;
             if (buf.byteLength !== want) throw new Error("truncated chunk");
             total = cr.total;
-            etag ||= res.headers.get("ETag") || "";
+            etag ||= respETag;
             const csum = await sha256Bytes(buf);
             await backend.writeAt(offset, buf, offset === 0);
             const idx = Math.floor(offset / chunkSize);
             chunkHashes[idx] = csum;
             offset += want;
-            await backend.writeMeta({ principal, etag, sha256: sourceSha, size: total, offset, chunkHashes, updatedAt: Date.now() });
+            await backend.writeMeta({ principal, scope, modern: sourceModern, etag, sha256: sourceSha, size: total, offset, chunkHashes, updatedAt: Date.now() });
             onProgress?.({ loaded: offset, total, percent: total ? Math.floor((offset * 100) / total) : 100 });
             return false;
           }
@@ -445,7 +509,7 @@
             if (cl > 0 && written !== cl) throw new Error("truncated download");
             total = written;
             offset = written;
-            await backend.writeMeta({ principal, etag, sha256: sourceSha, size: total, offset, chunkHashes, updatedAt: Date.now() });
+            await backend.writeMeta({ principal, scope, modern: sourceModern, etag, sha256: sourceSha, size: total, offset, chunkHashes, updatedAt: Date.now() });
             onProgress?.({ loaded: offset, total, percent: 100 });
             return true;
           }
@@ -455,8 +519,8 @@
               total = 0;
               return true;
             }
-            offset = 0; total = null; etag = ""; sourceSha = ""; chunkHashes = [];
-            throw new Error("range out of bounds");
+            versionDrifted = true;
+            return true;
           }
           const msg = await readErrorMessage(res);
           throw Object.assign(new Error(msg), { status: res.status, nonRetryable: !isRetryableStatus(res.status) });
@@ -473,16 +537,41 @@
         if (doneFull) break;
       }
 
+      if (versionDrifted) {
+        await backend.cleanup();
+        if (verifyAttempt === 0) continue;
+        throw new Error("remote file changed during download");
+      }
+
       const file = await backend.getFile(fileName);
-      if (!sourceSha && usedRange && etag) {
+      if (!sourceSha && (sourceModern || (usedRange && etag))) {
+        let probe;
         try {
-          const probe = await probeRemote(fetchFn, url, headers, credentials, signal, true);
-          if (probe.sha256) sourceSha = probe.sha256;
+          probe = await withRetry(
+            () => probeRemote(fetchFn, url, headers, credentials, signal, true),
+            { signal, delays },
+          );
         } catch (err) {
           if (err?.authError) {
             await backend.cleanup();
-            throw err;
           }
+          // Keep OPFS staging on transient verification outage and fail loudly
+          // instead of silently delivering unverified or spliced bytes.
+          throw err;
+        }
+        if (!probe.unsupported) {
+          if (probe.etag && etag && probe.etag !== etag) {
+            await backend.cleanup();
+            if (verifyAttempt === 0) continue;
+            throw new Error("remote file changed during download");
+          }
+          if (probe.sha256) {
+            sourceSha = probe.sha256;
+          } else if (sourceModern || probe.modern) {
+            throw new Error("remote source did not provide authoritative file checksum");
+          }
+        } else if (sourceModern) {
+          throw new Error("remote source checksum verification unsupported");
         }
       }
       if (validSha(sourceSha)) {
@@ -494,7 +583,7 @@
         }
       }
 
-      await backend.writeMeta({ principal, etag, sha256: sourceSha, size: total, offset, chunkHashes, completed: true, updatedAt: Date.now() });
+      await backend.writeMeta({ principal, scope, modern: sourceModern, etag, sha256: sourceSha, size: total, offset, chunkHashes, completed: true, updatedAt: Date.now() });
       opts.triggerBlob?.(file, fileName);
       const cleanDelay = typeof opts.cleanupDelayMs === "number" ? opts.cleanupDelayMs : 15000;
       if (cleanDelay === 0) {
@@ -506,6 +595,7 @@
       return { file, size: offset, resumed: startedWithResume };
     }
     throw new Error("downloaded file checksum mismatch");
+    });
   }
 
   globalThis.duomuXfer.MEM_FALLBACK_MAX = MEM_FALLBACK_MAX;

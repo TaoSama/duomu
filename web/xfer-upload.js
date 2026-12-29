@@ -49,7 +49,7 @@
   }
 
   function isRetryableStatus(status) {
-    return status === 408 || status === 422 || status === 429 || (status >= 500 && status <= 599);
+    return status === 408 || status === 422 || status === 429 || (status >= 500 && status <= 599 && status !== 507);
   }
 
   async function withRetry(fn, { signal, delays = DEFAULT_RETRY_DELAYS, onRetry } = {}) {
@@ -87,11 +87,25 @@
   }
 
   async function readErrorMessage(res, fallback) {
+    if (res.status === 507) {
+      return globalThis.DuomuI18n?.t("upload.quotaExceeded") ?? "服务器暂存空间已满，请稍后再试";
+    }
     try {
       const d = await res.json();
       if (d?.error) return d.error;
     } catch {}
     return res.statusText || fallback || `HTTP ${res.status}`;
+  }
+
+  async function hashFileFull(file, chunkSize, signal) {
+    const h = createSha256();
+    const step = chunkSize || CHUNK_SIZE;
+    for (let pos = 0; pos < file.size; pos += step) {
+      if (signal?.aborted) throw signal.reason || new DOMException("Aborted", "AbortError");
+      const u8 = new Uint8Array(await file.slice(pos, Math.min(pos + step, file.size)).arrayBuffer());
+      h.update(u8);
+    }
+    return h.hex();
   }
 
   function randomKey() {
@@ -169,17 +183,29 @@
 
     const machineParams = machine ? { machine } : {};
     let key = opts.key || await fileFingerprint(file, name);
+    let knownFullSha = "";
+
+    const verifyCommittedResult = async (result, step) => {
+      const gotSha = String(result?.sha256 || "").trim().toLowerCase();
+      if (!gotSha) return false;
+      if (!knownFullSha) {
+        knownFullSha = await hashFileFull(file, step, signal);
+      }
+      return gotSha === knownFullSha;
+    };
 
     for (let restart = 0; restart < 3; restart++) {
       let session;
       try {
         session = await withRetry(async () => {
+          const payload = { key, name, size: file.size };
+          if (knownFullSha) payload.sha256 = knownFullSha;
           const res = await fetchFn(buildURL(base, "/api/uploads/xfer/sessions", machineParams), {
             method: "POST",
             signal,
             credentials,
             headers: { "Content-Type": "application/json", ...headers },
-            body: JSON.stringify({ key, name, size: file.size }),
+            body: JSON.stringify(payload),
           });
           if (isMissingRouteResponse(res)) {
             throw Object.assign(new Error("xfer unsupported"), { unsupported: true, nonRetryable: true });
@@ -198,21 +224,12 @@
       }
 
       if (session?.committed && session.result?.path) {
-        const want = String(session.result.sha256 || "").trim().toLowerCase();
-        if (want) {
-          const check = createSha256();
-          for (let pos = 0; pos < file.size; pos += chunkSize) {
-            if (signal?.aborted) throw signal.reason || new DOMException("Aborted", "AbortError");
-            const u8 = new Uint8Array(await file.slice(pos, Math.min(pos + chunkSize, file.size)).arrayBuffer());
-            check.update(u8);
-          }
-          if (check.hex() !== want) {
-            key = `${key}-${randomKey().slice(0, 8)}`;
-            continue;
-          }
+        if (await verifyCommittedResult(session.result, chunkSize)) {
+          onProgress?.({ loaded: file.size, total: file.size, percent: 100 });
+          return session.result;
         }
-        onProgress?.({ loaded: file.size, total: file.size, percent: 100 });
-        return session.result;
+        key = `${key}-${randomKey().slice(0, 8)}`;
+        continue;
       }
       const id = session?.id;
       const serverChunkSize = Number(session?.chunk_size) > 0 ? Number(session.chunk_size) : chunkSize;
@@ -293,8 +310,13 @@
           break;
         }
         if (next?.committed && next.result?.path) {
-          onProgress?.({ loaded: file.size, total: file.size, percent: 100 });
-          return next.result;
+          if (await verifyCommittedResult(next.result, serverChunkSize)) {
+            onProgress?.({ loaded: file.size, total: file.size, percent: 100 });
+            return next.result;
+          }
+          key = `${key}-${randomKey().slice(0, 8)}`;
+          needRestart = true;
+          break;
         }
         const nextOffset = Number(next?.offset);
         if (!Number.isFinite(nextOffset) || nextOffset < 0 || nextOffset > file.size) {
@@ -317,7 +339,8 @@
         continue;
       }
 
-      const commitBody = { sha256: fullHasher.hex() };
+      knownFullSha = fullHasher.hex();
+      const commitBody = { sha256: knownFullSha };
       const commitRes = await withRetry(async () => {
         const res = await fetchFn(buildURL(base, `/api/uploads/xfer/sessions/${id}/commit`, machineParams), {
           method: "POST",

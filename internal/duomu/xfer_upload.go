@@ -67,11 +67,19 @@ type xferLockEntry struct {
 	refs int
 }
 
+type xferInFlight struct {
+	root     string
+	path     string
+	baseSize int64
+	need     int64
+}
+
 type xferUploadManager struct {
 	mu        sync.Mutex
 	locks     map[string]*xferLockEntry
 	lastClean map[string]time.Time
-	reserved  map[string]int64 // keyed by .xfer root directory
+	inFlight  map[uint64]*xferInFlight
+	nextResID uint64
 }
 
 func (s *Server) xferPrincipal(r *http.Request) string {
@@ -173,6 +181,30 @@ func dirFilesSize(root string) int64 {
 	return total
 }
 
+func (m *xferUploadManager) isActive(stageDir, id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.locks[stageDir+"\x00"+id]
+	return ok
+}
+
+// inFlightRemainingLocked returns only the not-yet-written portion of active
+// reservations under root so bytes already written to disk are never counted
+// twice against xferStageQuota.
+func (m *xferUploadManager) inFlightRemainingLocked(root string) int64 {
+	var rem int64
+	for _, r := range m.inFlight {
+		if r.root != root {
+			continue
+		}
+		written := max(fileSizeOrZero(r.path)-r.baseSize, 0)
+		if left := r.need - written; left > 0 {
+			rem += left
+		}
+	}
+	return rem
+}
+
 func (m *xferUploadManager) cleanRoot(root string, now time.Time, quota int64) {
 	// Clean all known staging subdirectories under .xfer/ (or stageDir itself).
 	subDirs := []string{root}
@@ -187,41 +219,47 @@ func (m *xferUploadManager) cleanRoot(root string, now time.Time, quota int64) {
 		if filepath.Base(sub) == "copy" {
 			cleanXferPulls(sub, now, m.activeSet(sub), quota)
 		} else {
-			cleanXferStage(sub, now, m.activeSet(sub), quota)
+			cleanXferStage(sub, now, m.activeSet(sub), quota, func(id string) bool {
+				return m.isActive(sub, id)
+			})
 		}
 	}
 }
 
-// reserveSpace ensures total bytes across .xfer/ (on-disk + in-flight
-// reservations) stay within xferStageQuota before writing a new chunk.
-func (m *xferUploadManager) reserveSpace(stageDir string, need int64) (func(), error) {
+// reserveSpace ensures total bytes across .xfer/ (on-disk + not-yet-written
+// in-flight reservations) stay within xferStageQuota before writing a chunk.
+func (m *xferUploadManager) reserveSpace(stageDir, targetPath string, need int64) (func(), error) {
 	if need <= 0 || xferStageQuota <= 0 {
 		return func() {}, nil
 	}
 	root := xferRootDir(stageDir)
 	m.mu.Lock()
-	if m.reserved == nil {
-		m.reserved = map[string]int64{}
+	if m.inFlight == nil {
+		m.inFlight = map[uint64]*xferInFlight{}
 	}
-	used := dirFilesSize(root) + m.reserved[root]
+	used := dirFilesSize(root) + m.inFlightRemainingLocked(root)
 	if used+need > xferStageQuota {
 		m.mu.Unlock()
 		m.cleanRoot(root, time.Now(), max(xferStageQuota-need, 0))
 		m.mu.Lock()
-		used = dirFilesSize(root) + m.reserved[root]
+		used = dirFilesSize(root) + m.inFlightRemainingLocked(root)
 		if used+need > xferStageQuota {
 			m.mu.Unlock()
 			return nil, errXferQuotaExceeded
 		}
 	}
-	m.reserved[root] += need
+	m.nextResID++
+	resID := m.nextResID
+	m.inFlight[resID] = &xferInFlight{
+		root:     root,
+		path:     targetPath,
+		baseSize: fileSizeOrZero(targetPath),
+		need:     need,
+	}
 	m.mu.Unlock()
 	return func() {
 		m.mu.Lock()
-		m.reserved[root] -= need
-		if m.reserved[root] <= 0 {
-			delete(m.reserved, root)
-		}
+		delete(m.inFlight, resID)
 		m.mu.Unlock()
 	}, nil
 }
@@ -315,7 +353,7 @@ func xferSessionExpired(meta xferSessionMeta, now time.Time) bool {
 // cleanXferStage removes expired session metadata and partial files, and evicts
 // oldest inactive sessions if staging exceeds quota. Active sessions are never
 // touched.
-func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quota int64) {
+func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quota int64, isActive func(string) bool) {
 	entries, err := os.ReadDir(stageDir)
 	if err != nil {
 		return
@@ -364,6 +402,12 @@ func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quot
 				}
 			}
 			if mErr != nil || now.Sub(mod) > xferTTL {
+				if isActive != nil && isActive(id) {
+					if partBase != "" {
+						keepParts[partBase] = true
+					}
+					continue
+				}
 				_ = os.Remove(filepath.Join(stageDir, name))
 				if partBase != "" {
 					_ = os.Remove(filepath.Join(stageDir, partBase))
@@ -405,6 +449,9 @@ func cleanXferStage(stageDir string, now time.Time, active map[string]bool, quot
 		for _, s := range live {
 			if total <= quota {
 				break
+			}
+			if isActive != nil && isActive(s.id) {
+				continue
 			}
 			_ = os.Remove(xferMetaPath(stageDir, s.id))
 			if s.partBase != "" {

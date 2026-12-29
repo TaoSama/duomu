@@ -118,6 +118,20 @@ duomuApp.register(function* (shared) {
     triggerURLDownload(u, fileName);
     setTimeout(() => URL.revokeObjectURL(u), 60000);
   }
+  function triggerTicketPostDownload(url, proof) {
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = url;
+    form.style.display = "none";
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = "proof";
+    input.value = proof;
+    form.append(input);
+    document.body.append(form);
+    form.submit();
+    form.remove();
+  }
   async function downloadCurFile(cur) {
     if (!cur) return;
     if (cur.inbox) {
@@ -195,17 +209,25 @@ duomuApp.register(function* (shared) {
         if (ticketRes.status === 404 || ticketRes.status === 405) return "";
         const td = await ticketRes.json().catch(() => ({}));
         if (!ticketRes.ok || !td?.url) throw new Error(td?.error || (globalThis.DuomuI18n?.t("reader.dlFail") ?? "下载失败"));
-        return r.hub.url + td.url;
+        const fullURL = r.hub.url + td.url;
+        if (td.ticket && globalThis.duomuXfer?.sha256Bytes) {
+          const proofBytes = new TextEncoder().encode(`duomu-dl:${td.ticket}:${r.hub.token}`);
+          const proof = await globalThis.duomuXfer.sha256Bytes(proofBytes);
+          return { url: fullURL, proof };
+        }
+        return fullURL;
       } : null;
       if (dlBtn) (0, shared.busy)(dlBtn, true);
       try {
         await globalThis.duomuXfer.downloadFile(r.url, fileName, {
           size: cur.size,
-          principal: r.hub ? `hub-${r.hub.key}` : (shared.sessionPrincipal || ""),
+          principal: shared.sessionPrincipal || "",
+          scope: r.hub ? `hub-${r.hub.key}` : "local",
           headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {},
           credentials: r.hub ? "omit" : "same-origin",
           mintTicket,
           triggerURL: triggerURLDownload,
+          triggerTicketPost: triggerTicketPostDownload,
           triggerBlob: triggerBlobDownload,
           onProgress: ({ percent, retrying }) => {
             const tip = retrying

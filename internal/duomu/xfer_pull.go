@@ -21,6 +21,7 @@ import (
 
 const (
 	xferFileHashHeader = "X-Duomu-SHA256"
+	xferCapHeader      = "X-Duomu-Xfer"
 	xferFileHashCap    = 256
 	xferSampleBytes    = 4096
 )
@@ -182,6 +183,42 @@ func fileVersionTag(f *os.File, fi os.FileInfo) string {
 	return fmt.Sprintf(`"%s"`, hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
+// versionGuardReadSeeker wraps an *os.File for http.ServeContent so that if the
+// underlying file changes while streaming the last bytes of a download, the
+// final read fails instead of delivering a silently spliced file.
+type versionGuardReadSeeker struct {
+	f         *os.File
+	size      int64
+	wantETag  string
+	pos       int64
+	checkTail bool
+	checked   bool
+}
+
+func (g *versionGuardReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	pos, err := g.f.Seek(offset, whence)
+	if err == nil {
+		g.pos = pos
+	}
+	return pos, err
+}
+
+func (g *versionGuardReadSeeker) Read(p []byte) (int, error) {
+	if g.checkTail && !g.checked && g.size > 0 && g.pos+int64(len(p)) >= g.size {
+		g.checked = true
+		fi, err := g.f.Stat()
+		if err != nil || fileVersionTag(g.f, fi) != g.wantETag {
+			return 0, errors.New("source file changed during download")
+		}
+		if _, err := g.f.Seek(g.pos, io.SeekStart); err != nil {
+			return 0, err
+		}
+	}
+	n, err := g.f.Read(p)
+	g.pos += int64(n)
+	return n, err
+}
+
 // serveRangeFile streams a local file as a sandboxed attachment using
 // http.ServeContent so Range / If-Range / 206 / ETag / HEAD work natively with
 // zero full-file buffering and zero TTFB hashing stall on large files.
@@ -193,17 +230,37 @@ func (s *Server) serveRangeFile(w http.ResponseWriter, r *http.Request, f *os.Fi
 		if sha, ok := s.xferHashes.get(etag); ok {
 			fullSHA = sha
 		} else if sha, err := xferDigest(r.Context(), io.NewSectionReader(f, 0, fi.Size())); err == nil {
-			fullSHA = sha
-			s.xferHashes.put(etag, sha)
+			if fiAfter, serr := f.Stat(); serr == nil && fileVersionTag(f, fiAfter) == etag {
+				fullSHA = sha
+				s.xferHashes.put(etag, sha)
+			}
+		}
+	} else if wantSHA {
+		for range 3 {
+			fullSHA = s.xferHashes.computeAsyncOrWait(r.Context(), absPath, etag, true)
+			if fullSHA != "" {
+				break
+			}
+			curFi, serr := f.Stat()
+			if serr != nil {
+				break
+			}
+			curTag := fileVersionTag(f, curFi)
+			if curTag == etag {
+				break
+			}
+			fi = curFi
+			etag = curTag
 		}
 	} else {
-		fullSHA = s.xferHashes.computeAsyncOrWait(r.Context(), absPath, etag, wantSHA)
+		fullSHA = s.xferHashes.computeAsyncOrWait(r.Context(), absPath, etag, false)
 	}
 	_, _ = f.Seek(0, io.SeekStart)
 
 	h := w.Header()
 	setFileAttachmentHeaders(h, attachmentDisposition(absPath))
 	h.Set("Accept-Ranges", "bytes")
+	h.Set(xferCapHeader, "1")
 	h.Set("ETag", etag)
 	if fullSHA != "" {
 		h.Set(xferFileHashHeader, fullSHA)
@@ -211,7 +268,13 @@ func (s *Server) serveRangeFile(w http.ResponseWriter, r *http.Request, f *os.Fi
 	h.Set("X-File-Kind", "download")
 	h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
 	h.Set("X-File-Path", url.PathEscape(displayPath))
-	http.ServeContent(w, r, "", fi.ModTime(), f)
+	rs := &versionGuardReadSeeker{
+		f:         f,
+		size:      fi.Size(),
+		wantETag:  etag,
+		checkTail: r.Method == http.MethodGet && r.Header.Get("Range") == "",
+	}
+	http.ServeContent(w, r, "", fi.ModTime(), rs)
 }
 
 // parseContentRange parses "bytes <start>-<end>/<total>" or "bytes */<total>".
@@ -348,32 +411,55 @@ func verifyPullPrefix(ctx context.Context, partPath string, meta *xferPullMeta, 
 	return validOff
 }
 
-func fetchRemoteFileSHA(ctx context.Context, client *http.Client, rawURL, wantETag string) string {
+type remoteSHAResult struct {
+	sha       string
+	etag      string
+	modern    bool
+	supported bool
+}
+
+func fetchRemoteFileSHA(ctx context.Context, client *http.Client, rawURL string) (remoteSHAResult, error) {
 	u := rawURL
 	if strings.Contains(u, "?") {
 		u += "&sha256=1"
 	} else {
 		u += "?sha256=1"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
-	if err != nil {
-		return ""
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return ""
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return ""
-	}
-	if wantETag != "" && resp.Header.Get("ETag") != "" && resp.Header.Get("ETag") != wantETag {
-		return ""
-	}
-	if sha := strings.ToLower(strings.TrimSpace(resp.Header.Get(xferFileHashHeader))); xferHashValid(sha) {
-		return sha
-	}
-	return ""
+	var out remoteSHAResult
+	err := xferRetry(ctx, func(attemptCtx context.Context) error {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodHead, u, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return &xferNetworkError{err}
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+			out = remoteSHAResult{supported: false}
+			return nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			httpErr := fmt.Errorf("verify remote file checksum: %s", resp.Status)
+			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+				return &xferNetworkError{httpErr}
+			}
+			return httpErr
+		}
+		sha := strings.ToLower(strings.TrimSpace(resp.Header.Get(xferFileHashHeader)))
+		if !xferHashValid(sha) {
+			sha = ""
+		}
+		out = remoteSHAResult{
+			sha:       sha,
+			etag:      resp.Header.Get("ETag"),
+			modern:    resp.Header.Get(xferCapHeader) == "1" || sha != "",
+			supported: true,
+		}
+		return nil
+	})
+	return out, err
 }
 
 // xferPullToFile downloads rawURL into a resumable staging .part file inside
@@ -442,6 +528,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 	}
 
 	usedRange := false
+	sourceModern := false
 	totalKnown := offset > 0 && meta.Size > 0
 	for !totalKnown || offset < meta.Size {
 		var reqEnd int64
@@ -466,7 +553,11 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 			}
 			defer resp.Body.Close()
 
+			if resp.Header.Get(xferCapHeader) == "1" {
+				sourceModern = true
+			}
 			if hdrSHA := strings.ToLower(strings.TrimSpace(resp.Header.Get(xferFileHashHeader))); xferHashValid(hdrSHA) {
+				sourceModern = true
 				meta.SHA256 = hdrSHA
 			}
 
@@ -484,19 +575,17 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				if want > xferChunk {
 					return fmt.Errorf("oversized range chunk %d", want)
 				}
-				if totalKnown && total != meta.Size {
-					offset, totalKnown, meta = 0, false, xferPullMeta{}
-					_ = os.Remove(partPath)
-					_ = os.Remove(metaPath)
-					return &xferNetworkError{errors.New("remote file size changed, restarting")}
+				respETag := resp.Header.Get("ETag")
+				if totalKnown && ((total != meta.Size) || (meta.ETag != "" && respETag != "" && respETag != meta.ETag)) {
+					return errXferPullVerifyRetry
 				}
 				if !totalKnown {
 					meta.Size = total
-					meta.ETag = resp.Header.Get("ETag")
+					meta.ETag = respETag
 					totalKnown = true
 				}
 				if mgr != nil {
-					rel, qerr := mgr.reserveSpace(stageDir, want)
+					rel, qerr := mgr.reserveSpace(stageDir, partPath, want)
 					if qerr != nil {
 						return qerr
 					}
@@ -544,7 +633,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 					return fmt.Errorf("larger than %d bytes", limit)
 				}
 				if mgr != nil && resp.ContentLength > 0 {
-					rel, qerr := mgr.reserveSpace(stageDir, resp.ContentLength)
+					rel, qerr := mgr.reserveSpace(stageDir, partPath, resp.ContentLength)
 					if qerr != nil {
 						return qerr
 					}
@@ -635,8 +724,28 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 	if err != nil {
 		return 0, "", err
 	}
-	if meta.SHA256 == "" && usedRange && meta.ETag != "" {
-		meta.SHA256 = fetchRemoteFileSHA(ctx, client, rawURL, meta.ETag)
+	// Always verify final full-file SHA-256 against the same version on modern
+	// sources. Distinguish: (a) version drift -> discard and re-pull; (b)
+	// transient verification failure -> keep staging and return error; (c)
+	// legacy server without HEAD/X-Duomu-Xfer support -> allow compatibility.
+	if meta.SHA256 == "" && (sourceModern || (usedRange && meta.ETag != "")) {
+		probe, perr := fetchRemoteFileSHA(ctx, client, rawURL)
+		if perr != nil {
+			// Keep part + meta on disk so caller can retry without re-pulling.
+			return 0, "", perr
+		}
+		if probe.supported {
+			if probe.etag != "" && meta.ETag != "" && probe.etag != meta.ETag {
+				return 0, "", errXferPullVerifyRetry
+			}
+			if probe.sha != "" {
+				meta.SHA256 = probe.sha
+			} else if sourceModern || probe.modern {
+				return 0, "", errors.New("remote source did not provide authoritative file checksum")
+			}
+		} else if sourceModern {
+			return 0, "", errors.New("remote source checksum verification unsupported")
+		}
 	}
 	if xferHashValid(meta.SHA256) && sha != meta.SHA256 {
 		return 0, "", errXferPullVerifyRetry

@@ -567,18 +567,19 @@ test("R1 P1-7: download without OPFS hands off to native/ticket streaming and bo
   assert.equal(rCookie.native, true);
   assert.equal(nativeURL, "/api/file?path=~/huge.bin&download=1");
 
-  // Case B: Header-authed cross-hub without OPFS -> mints one-time ticket and hands off to native download (0 JS RAM).
-  let ticketNavURL = "";
+  // Case B: Header-authed cross-hub without OPFS -> mints one-time proof-bound ticket and submits native POST form (0 JS RAM).
+  let ticketPost = null;
   const rTicket = await xfer.downloadFile("https://remote.example/api/file?path=~/huge.bin&download=1", "huge.bin", {
     size: bigSize,
     headers: { Authorization: "Bearer remote-tok" },
-    mintTicket: async () => "https://remote.example/api/file/dl/one-time-tok-123",
-    triggerURL: (u) => { ticketNavURL = u; },
+    mintTicket: async () => ({ url: "https://remote.example/api/file/dl/one-time-tok-123", proof: "a".repeat(64) }),
+    triggerTicketPost: (u, proof) => { ticketPost = { u, proof }; },
+    triggerURL: () => { throw new Error("should use triggerTicketPost when proof is present"); },
     fetch: () => { throw new Error("must not buffer chunks in JS when one-time ticket is available"); },
   });
   assert.equal(rTicket.native, true);
   assert.equal(rTicket.ticket, true);
-  assert.equal(ticketNavURL, "https://remote.example/api/file/dl/one-time-tok-123");
+  assert.deepEqual(ticketPost, { u: "https://remote.example/api/file/dl/one-time-tok-123", proof: "a".repeat(64) });
 
   // Case C: Legacy remote Hub without ticket route -> enforces 32 MiB bounded memory cap.
   let fetched = 0;
@@ -724,4 +725,342 @@ test("R1 P1-9: OPFS sweeps expired and cross-principal staging entries on startu
   await xfer.sweepDownloadCache({ principal: "curuser" });
   assert.equal(files.has("duomu-dl-otheruser-aaaa.part"), false, "cross-principal OPFS entry must be purged");
   assert.equal(files.has("duomu-dl-curuser-bbbb.part"), false, "expired OPFS entry must be purged");
+});
+
+test("R2 P1-1: concurrent same-fingerprint upload never delivers A's committed file to B", async () => {
+  const xfer = loadXfer();
+  const chunkSize = 4 * 1024 * 1024;
+  const size = chunkSize * 2;
+  const bufA = Buffer.alloc(size, 1);
+  const bufB = Buffer.alloc(size, 1);
+  bufB[100000] = 2;
+  bufB[5000000] = 3;
+  const shaA = sha256Hex(bufA);
+  const shaB = sha256Hex(bufB);
+
+  const sessions = new Map();
+  let seq = 0;
+  let releaseB;
+  const bPaused = new Promise((r) => { releaseB = r; });
+  let bCreated = false;
+  let bCreatedResolve;
+  const waitBCreated = new Promise((r) => { bCreatedResolve = r; });
+  let bPausedFirstPut = false;
+
+  const mockFetch = async (url, opts = {}) => {
+    const u = new URL(url, "https://hub.test");
+    if (opts.method === "POST" && u.pathname === "/api/uploads/xfer/sessions") {
+      const body = JSON.parse(opts.body);
+      const id = sha256Hex(Buffer.from(`${body.key}:${body.name}:${body.size}:${body.sha256 || ""}`)).slice(0, 32);
+      let s = sessions.get(id);
+      if (!s) {
+        s = { id, size: body.size, parts: [], chunkHashes: [], offset: 0, committed: false, result: null };
+        sessions.set(id, s);
+      }
+      if (!bCreated) {
+        bCreated = true;
+        bCreatedResolve();
+      }
+      if (s.committed) {
+        return new Response(JSON.stringify({ id: s.id, offset: s.size, size: s.size, chunk_size: chunkSize, committed: true, result: s.result }), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ id: s.id, offset: s.offset, size: s.size, chunk_size: chunkSize, chunk_hashes: s.chunkHashes }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }
+    const m = /^\/api\/uploads\/xfer\/sessions\/([0-9a-f]{32})(\/commit)?$/.exec(u.pathname);
+    const s = sessions.get(m[1]);
+    if (opts.method === "PUT") {
+      // Pause B's first PUT so A uploads and commits the shared session first!
+      const chunk = Buffer.from(opts.body);
+      if (!bPausedFirstPut && chunk[100000] === 2) {
+        bPausedFirstPut = true;
+        await bPaused;
+      }
+      if (s.committed) {
+        return new Response(JSON.stringify({ error: "upload session already committed", committed: true, expected_offset: s.size, result: s.result }), {
+          status: 409, headers: { "Content-Type": "application/json" },
+        });
+      }
+      const off = Number(u.searchParams.get("offset"));
+      if (off !== s.offset) {
+        return new Response(JSON.stringify({ expected_offset: s.offset }), { status: 409, headers: { "Content-Type": "application/json" } });
+      }
+      s.parts.push(chunk);
+      s.chunkHashes.push(sha256Hex(chunk));
+      s.offset += chunk.length;
+      return new Response(JSON.stringify({ offset: s.offset, size: s.size }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (opts.method === "POST" && m[2] === "/commit") {
+      const body = JSON.parse(opts.body || "{}");
+      if (s.committed) {
+        if (body.sha256 && body.sha256 !== s.result.sha256) {
+          return new Response(JSON.stringify({ error: "file checksum mismatch" }), { status: 422, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify(s.result), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      const full = Buffer.concat(s.parts);
+      const got = sha256Hex(full);
+      s.committed = true;
+      s.result = { path: `/uploads/${++seq}-same.bin`, size: full.length, sha256: got };
+      return new Response(JSON.stringify(s.result), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    throw new Error(`unexpected ${opts.method} ${url}`);
+  };
+
+  const fileA = new File([bufA], "same.bin", { lastModified: 1700000000000 });
+  const fileB = new File([bufB], "same.bin", { lastModified: 1700000000000 });
+
+  const pB = xfer.uploadFile(fileB, { chunkSize, retryDelays: [1], fetch: mockFetch });
+  await waitBCreated;
+  const resA = await xfer.uploadFile(fileA, { chunkSize, retryDelays: [1], fetch: mockFetch });
+  assert.equal(resA.sha256, shaA);
+  releaseB();
+  const resB = await pB;
+  assert.equal(resB.sha256, shaB, "B must never receive A's committed file on concurrent same-fingerprint 409");
+  assert.notEqual(resB.path, resA.path, "B must publish its own distinct artifact path");
+});
+
+test("R2 P1-2: OPFS download fails on final HEAD outage and retries on version drift without delivering mixed bytes", async () => {
+  const xfer = loadXfer();
+  const chunkSize = 1024 * 1024;
+  const v1 = Buffer.alloc(chunkSize * 2, 1);
+  const v2 = Buffer.alloc(chunkSize * 2, 1);
+  v2[100000] = 2;
+  v2[chunkSize + 100000] = 3;
+  const sha2 = sha256Hex(v2);
+
+  // Case A: new server (X-Duomu-Xfer: 1), no X-Duomu-SHA256 on GET, final HEAD fails -> MUST reject & keep staging!
+  const backendA = makeMemoryBackend();
+  let deliveredA = null;
+  const mockFailHead = async (url, opts = {}) => {
+    if ((opts.method || "GET") === "HEAD") {
+      throw new TypeError("network down during final sha256 check");
+    }
+    const m = /^bytes=(\d+)-(\d+)$/.exec(opts.headers?.Range || "");
+    const start = Number(m[1]), end = Math.min(Number(m[2]), v1.length - 1);
+    const src = start === 0 ? v1 : v2; // mixed!
+    return new Response(src.subarray(start, end + 1), {
+      status: 206,
+      headers: {
+        "Content-Range": `bytes ${start}-${end}/${v1.length}`,
+        "Accept-Ranges": "bytes",
+        "ETag": '"v1-tag"',
+        "X-Duomu-Xfer": "1",
+      },
+    });
+  };
+  await assert.rejects(() => xfer.downloadFile("/api/file?path=~/mix.bin&download=1", "mix.bin", {
+    size: v1.length,
+    chunkSize,
+    retryDelays: [1],
+    backend: backendA,
+    cleanupDelayMs: 0,
+    fetch: mockFailHead,
+    triggerBlob: (b) => { deliveredA = b; },
+  }));
+  assert.equal(deliveredA, null, "must NEVER deliver unverified/mixed file when final HEAD fails");
+  assert.equal(backendA.cleaned, false, "transient HEAD failure should keep OPFS staging for retry");
+
+  // Case B: final HEAD returns new ETag -> must discard mixed file and re-pull v2 cleanly!
+  const backendB = makeMemoryBackend();
+  let round = 0;
+  let deliveredB = null;
+  const mockDrift = async (url, opts = {}) => {
+    if ((opts.method || "GET") === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Length": String(v2.length),
+          "Accept-Ranges": "bytes",
+          "ETag": '"v2-tag"',
+          "X-Duomu-Xfer": "1",
+          "X-Duomu-SHA256": sha2,
+        },
+      });
+    }
+    const m = /^bytes=(\d+)-(\d+)$/.exec(opts.headers?.Range || "");
+    const start = Number(m[1]), end = Math.min(Number(m[2]), v2.length - 1);
+    if (start === 0) round++;
+    const isMixedFirstRound = round === 1;
+    const src = isMixedFirstRound && start === 0 ? v1 : v2;
+    return new Response(src.subarray(start, end + 1), {
+      status: 206,
+      headers: {
+        "Content-Range": `bytes ${start}-${end}/${v2.length}`,
+        "Accept-Ranges": "bytes",
+        "ETag": isMixedFirstRound ? '"v1-tag"' : '"v2-tag"',
+        "X-Duomu-Xfer": "1",
+      },
+    });
+  };
+  await xfer.downloadFile("/api/file?path=~/drift.bin&download=1", "drift.bin", {
+    size: v2.length,
+    chunkSize,
+    retryDelays: [1],
+    backend: backendB,
+    cleanupDelayMs: 0,
+    fetch: mockDrift,
+    triggerBlob: (b) => { deliveredB = b; },
+  });
+  assert.ok(deliveredB);
+  assert.equal(sha256Hex(Buffer.from(await deliveredB.arrayBuffer())), sha2, "must discard drifted bytes and deliver clean v2");
+});
+
+test("R2 P1-5: downloading from another Hub does not wipe active local Hub OPFS staging", async () => {
+  const files = new Map();
+  const makeHandle = (name) => ({
+    kind: "file",
+    name,
+    async getFile() {
+      const entry = files.get(name);
+      if (!entry) throw new Error("NotFoundError");
+      const data = entry.data;
+      return {
+        size: data.byteLength,
+        lastModified: entry.mtime,
+        slice(s, e) {
+          const sub = data.subarray(s, e);
+          return { async arrayBuffer() { return sub.buffer.slice(sub.byteOffset, sub.byteOffset + sub.byteLength); } };
+        },
+        async text() { return new TextDecoder().decode(data); },
+        async arrayBuffer() { return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength); },
+      };
+    },
+    async createWritable(opts = {}) {
+      const prev = opts.keepExistingData && files.has(name) ? new Uint8Array(files.get(name).data) : new Uint8Array(0);
+      let buf = prev;
+      let pos = 0;
+      return {
+        async seek(off) { pos = off; },
+        async truncate(sz) { buf = buf.slice(0, sz); },
+        async write(chunk) {
+          const u8 = typeof chunk === "string" ? new TextEncoder().encode(chunk) : new Uint8Array(chunk);
+          const next = new Uint8Array(Math.max(buf.byteLength, pos + u8.byteLength));
+          next.set(buf, 0);
+          next.set(u8, pos);
+          buf = next;
+          pos += u8.byteLength;
+        },
+        async close() { files.set(name, { data: buf, mtime: Date.now() }); },
+        async abort() {},
+      };
+    },
+  });
+  const root = {
+    async getFileHandle(name, opts) {
+      if (!files.has(name)) {
+        if (!opts?.create) throw new Error("NotFoundError");
+        files.set(name, { data: new Uint8Array(0), mtime: Date.now() });
+      }
+      return makeHandle(name);
+    },
+    async removeEntry(name) { files.delete(name); },
+    async *entries() {
+      for (const name of [...files.keys()]) yield [name, makeHandle(name)];
+    },
+  };
+
+  const xfer = loadXfer({
+    navigator: { onLine: true, storage: { getDirectory: async () => root } },
+  });
+
+  const chunkSize = 1024 * 1024;
+  const payloadA = crypto.randomBytes(chunkSize * 2);
+  const payloadB = crypto.randomBytes(chunkSize * 2);
+  const shaA = sha256Hex(payloadA);
+  const shaB = sha256Hex(payloadB);
+
+  let releaseA;
+  const pauseA = new Promise((r) => { releaseA = r; });
+  let aChunk0Done;
+  const waitAChunk0 = new Promise((r) => { aChunk0Done = r; });
+
+  const servePayload = (buf, sha, tag, onRange) => async (url, opts = {}) => {
+    if ((opts.method || "GET") === "HEAD") {
+      return new Response(null, { status: 200, headers: { "Content-Length": String(buf.length), "ETag": tag, "X-Duomu-SHA256": sha, "X-Duomu-Xfer": "1" } });
+    }
+    const m = /^bytes=(\d+)-(\d+)$/.exec(opts.headers?.Range || "");
+    const start = Number(m[1]), end = Math.min(Number(m[2]), buf.length - 1);
+    if (onRange) await onRange(start);
+    return new Response(buf.subarray(start, end + 1), {
+      status: 206,
+      headers: { "Content-Range": `bytes ${start}-${end}/${buf.length}`, "ETag": tag, "X-Duomu-SHA256": sha, "X-Duomu-Xfer": "1" },
+    });
+  };
+
+  let gotA = null, gotB = null;
+  const pA = xfer.downloadFile("/api/file?path=~/a.bin&download=1", "a.bin", {
+    size: payloadA.length,
+    chunkSize,
+    principal: "user-1",
+    scope: "local",
+    retryDelays: [1],
+    cleanupDelayMs: 0,
+    fetch: servePayload(payloadA, shaA, '"etagA"', async (start) => {
+      if (start === chunkSize) {
+        aChunk0Done();
+        await pauseA;
+      }
+    }),
+    triggerBlob: (b) => { gotA = b; },
+  });
+
+  await waitAChunk0;
+  // While A is paused between chunk 0 and chunk 1 on local Hub, B downloads from a remote Hub!
+  await xfer.downloadFile("https://remote.example/api/file?path=~/b.bin&download=1", "b.bin", {
+    size: payloadB.length,
+    chunkSize,
+    principal: "user-1",
+    scope: "hub-remote",
+    headers: { Authorization: "Bearer rtok" },
+    retryDelays: [1],
+    cleanupDelayMs: 0,
+    fetch: servePayload(payloadB, shaB, '"etagB"'),
+    triggerBlob: (b) => { gotB = b; },
+  });
+  assert.ok(gotB);
+  assert.equal(sha256Hex(Buffer.from(await gotB.arrayBuffer())), shaB);
+
+  // Release A: its OPFS files must still be intact and A must complete cleanly!
+  releaseA();
+  await pA;
+  assert.ok(gotA);
+  assert.equal(sha256Hex(Buffer.from(await gotA.arrayBuffer())), shaA);
+
+  // Also verify app-file-preview-rendering.js separates principal from hub scope
+  // instead of overwriting principal with `hub-${r.hub.key}` (which wiped local OPFS).
+  const previewSrc = readFileSync(new URL("../../web/app-file-preview-rendering.js", import.meta.url), "utf8");
+  assert.equal(
+    /principal:\s*r\.hub\s*\?\s*`hub-/.test(previewSrc),
+    false,
+    "app-file-preview-rendering.js must pass hub partition via scope, not overwrite principal",
+  );
+});
+
+test("R2 P1-6: HTTP 507 quota exceeded fails immediately without retry storm", async () => {
+  const xfer = loadXfer();
+  const chunkSize = 4096;
+  const payload = crypto.randomBytes(chunkSize * 2);
+  const file = new File([payload], "huge.bin", { lastModified: 1700000000002 });
+  let putCalls = 0;
+
+  await assert.rejects(() => xfer.uploadFile(file, {
+    chunkSize,
+    retryDelays: [1, 1, 1, 1, 1, 1],
+    fetch: async (url, opts) => {
+      if (opts.method === "POST") {
+        return new Response(JSON.stringify({ id: "0123456789abcdef0123456789abcdef", offset: 0, size: payload.length, chunk_size: chunkSize, chunk_hashes: [] }), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      putCalls++;
+      return new Response(JSON.stringify({ error: "transfer staging quota exceeded" }), {
+        status: 507, headers: { "Content-Type": "application/json" },
+      });
+    },
+  }));
+  assert.equal(putCalls, 1, "507 Insufficient Storage must fail fast without retrying 7 times");
 });

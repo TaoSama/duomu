@@ -169,6 +169,7 @@ func (s *Server) Routes() http.Handler {
 	api("POST "+previewMintPath, s.mintPreview)
 	api("POST "+downloadTicketMintPath, s.mintDownloadTicket)
 	mux.HandleFunc("GET "+downloadTicketPrefix+"{ticket}", s.serveDownloadTicket)
+	mux.HandleFunc("POST "+downloadTicketPrefix+"{ticket}", s.serveDownloadTicket)
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return s.auth(s.routed(h)) })
 	mux.Handle("GET /api/file", s.auth(s.routed(s.routeFile)))
 	s.superRoutes(mux)

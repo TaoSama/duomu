@@ -62,6 +62,16 @@ func removeXferSessionFiles(stageDir string, meta xferSessionMeta, limit int64) 
 	_ = os.Remove(xferMetaPath(stageDir, meta.ID))
 }
 
+func xferCommittedSHA(meta xferSessionMeta) string {
+	if s, ok := meta.Result["sha256"].(string); ok && xferHashValid(s) {
+		return s
+	}
+	if xferHashValid(meta.SHA256) {
+		return meta.SHA256
+	}
+	return ""
+}
+
 func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stageDir, owner string, cfg xferUploadConfig) {
 	var body struct {
 		Key    string `json:"key"`
@@ -98,12 +108,37 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 	defer release()
 
 	now := time.Now()
+	// P2-1 dedup: if a previous session created without upfront SHA already
+	// committed the exact same full-file SHA for this owner+key+name+size and
+	// the artifact is still valid on disk, reuse it instead of writing a copy.
+	if body.SHA256 != "" && body.Key != "" {
+		origID := xferSessionID(cfg.scope, owner, body.Key, name, body.Size, "")
+		if origID != id {
+			if orig, oerr := readXferMeta(stageDir, origID); oerr == nil &&
+				orig.Scope == cfg.scope && orig.Owner == owner && orig.Name == name && orig.Size == body.Size &&
+				orig.Committed && !xferSessionExpired(orig, now) && xferCommittedSHA(orig) == body.SHA256 &&
+				(cfg.stillValid == nil || cfg.stillValid(orig.Result)) {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"id":         orig.ID,
+					"offset":     orig.Size,
+					"size":       orig.Size,
+					"chunk_size": orig.ChunkSize,
+					"resumed":    true,
+					"committed":  true,
+					"result":     orig.Result,
+				})
+				return
+			}
+		}
+	}
 	if prev, err := readXferMeta(stageDir, id); err == nil &&
 		prev.Scope == cfg.scope && prev.Owner == owner && prev.Name == name && prev.Size == body.Size && prev.SHA256 == body.SHA256 {
 		if xferSessionExpired(prev, now) {
 			removeXferSessionFiles(stageDir, prev, limit)
 		} else if prev.Committed {
-			if cfg.stillValid == nil || cfg.stillValid(prev.Result) {
+			if body.SHA256 != "" && xferCommittedSHA(prev) != "" && body.SHA256 != xferCommittedSHA(prev) {
+				// Distinct content collided on key; fall through to fresh session.
+			} else if cfg.stillValid == nil || cfg.stillValid(prev.Result) {
 				writeJSON(w, http.StatusOK, map[string]any{
 					"id":         prev.ID,
 					"offset":     prev.Size,
@@ -114,9 +149,10 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 					"result":     prev.Result,
 				})
 				return
+			} else {
+				// Published target was consumed or removed; start a fresh session.
+				removeXferSessionFiles(stageDir, prev, limit)
 			}
-			// Published target was consumed or removed; start a fresh session.
-			removeXferSessionFiles(stageDir, prev, limit)
 		} else if part, err := xferSessionPart(stageDir, prev, limit); err == nil {
 			if off, err := part.offset(); err == nil {
 				chunks := int(off / xferChunk)
@@ -340,7 +376,7 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 		return
 	}
 
-	releaseQuota, qerr := s.xferUploads.reserveSpace(stageDir, n)
+	releaseQuota, qerr := s.xferUploads.reserveSpace(stageDir, part.path, n)
 	if qerr != nil {
 		writeJSON(w, http.StatusInsufficientStorage, map[string]any{"error": qerr.Error()})
 		return
@@ -404,6 +440,12 @@ func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stage
 			removeXferSessionFiles(stageDir, meta, limit)
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "upload session not found"})
 			return
+		}
+		if body.SHA256 != "" {
+			if committed := xferCommittedSHA(meta); committed != "" && committed != body.SHA256 {
+				writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "file checksum mismatch"})
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, meta.Result)
 		return

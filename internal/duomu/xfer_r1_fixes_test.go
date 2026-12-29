@@ -612,7 +612,7 @@ func TestR1_P1_7_DownloadTicketOneTimeAndRevocation(t *testing.T) {
 	ts := httptest.NewServer(s.Routes())
 	defer ts.Close()
 
-	mint := func() string {
+	mint := func() (string, string) {
 		body, _ := json.Marshal(map[string]any{"path": fPath})
 		req, _ := http.NewRequest(http.MethodPost, ts.URL+downloadTicketMintPath, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -626,42 +626,48 @@ func TestR1_P1_7_DownloadTicketOneTimeAndRevocation(t *testing.T) {
 			b, _ := io.ReadAll(resp.Body)
 			t.Fatalf("mint ticket = %d %s", resp.StatusCode, b)
 		}
-		var out struct{ URL string }
+		var out struct {
+			URL    string `json:"url"`
+			Ticket string `json:"ticket"`
+		}
 		_ = json.NewDecoder(resp.Body).Decode(&out)
-		return out.URL
+		return out.URL, out.Ticket
 	}
 
-	u1 := mint()
-	// First GET without Authorization header succeeds and streams exact bytes.
-	resp1, err := ts.Client().Get(ts.URL + u1)
-	if err != nil {
-		t.Fatal(err)
+	redeemPost := func(u, ticket string) *http.Response {
+		proof := downloadTicketProof(ticket, tok)
+		form := "proof=" + hex.EncodeToString(proof[:])
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+u, strings.NewReader(form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
 	}
+
+	u1, t1 := mint()
+	// First cross-hub POST with one-time ticket proof succeeds without Authorization header and streams exact bytes.
+	resp1 := redeemPost(u1, t1)
 	b1, _ := io.ReadAll(resp1.Body)
 	resp1.Body.Close()
 	sum1 := sha256.Sum256(b1)
 	if resp1.StatusCode != 200 || hex.EncodeToString(sum1[:]) != wantSHA {
 		t.Fatalf("ticket download 1 failed: status=%d len=%d", resp1.StatusCode, len(b1))
 	}
-	// Second GET on same one-time ticket must fail with 404.
-	resp2, err := ts.Client().Get(ts.URL + u1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Second use on same one-time ticket must fail with 404.
+	resp2 := redeemPost(u1, t1)
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusNotFound {
 		t.Fatalf("reused download ticket returned %d, want 404", resp2.StatusCode)
 	}
 
 	// Revoke device after minting -> ticket must be rejected with 404!
-	u2 := mint()
+	u2, t2 := mint()
 	auth.mu.Lock()
 	delete(auth.devices, dev.Hash)
 	auth.mu.Unlock()
-	resp3, err := ts.Client().Get(ts.URL + u2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp3 := redeemPost(u2, t2)
 	resp3.Body.Close()
 	if resp3.StatusCode != http.StatusNotFound {
 		t.Fatalf("revoked device ticket returned %d, want 404", resp3.StatusCode)
