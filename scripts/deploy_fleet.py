@@ -59,6 +59,10 @@ class DeployError(RuntimeError):
         self.code = code
 
 
+class KnowledgeBaseUnknown(ValueError):
+    """The hub did not say where the knowledge base is or how its computer does."""
+
+
 def number(version):
     return tuple(int(part) for part in version[1:].split("."))
 
@@ -224,7 +228,10 @@ class Deployment:
         self.router_pane, self.router_machine = router.get("pane_id", ""), router.get("machine", "")
         if not self.router_pane:
             raise DeployError(10, "the Router is not running in any pane")
-        self.kb = self.knowledge_base()
+        try:
+            self.kb = self.knowledge_base()
+        except KnowledgeBaseUnknown as error:
+            raise DeployError(30, str(error)) from error
         if self.kb and self.kb["status"] != "on":
             raise DeployError(30, f"the knowledge base is {self.kb['status']}")
         print(f"{len(machines) - 1} node(s), {len(self.nodes)} to update, Router {router['status']}", flush=True)
@@ -232,12 +239,21 @@ class Deployment:
     def knowledge_base(self):
         """The knowledge base's owner and state, or None when no node holds it."""
         state = self.hub.json("/api/super/kb/settings")
-        machine = state["placement"]["machine"] if state["settings"]["enabled"] else ""
+        if not state["settings"]["enabled"]:
+            return None
+        placement = state.get("placement") or {}
+        if "machine" not in placement or "epoch" not in placement:
+            raise KnowledgeBaseUnknown("the primary hub does not say which computer holds the knowledge base")
+        machine = placement["machine"]
         if not machine:
             return None
-        row = next(row for row in self.hub.json("/api/state")["machines"] if row["id"] == machine)
+        row = next((row for row in self.hub.json("/api/state")["machines"] if row["id"] == machine), {})
+        missing = [key for key in ("online", "version", "since") if key not in row]
+        if missing:
+            name = self.names.get(machine, machine)
+            raise KnowledgeBaseUnknown(f"{name} holds the knowledge base, but the hub does not report its {', '.join(missing)}")
         ingestion = state["ingestion"] or {}
-        return {"machine": machine, "epoch": state["placement"]["epoch"], "status": state["status"],
+        return {"machine": machine, "epoch": placement["epoch"], "status": state["status"],
                 "pending": ingestion.get("pending"), "failed": ingestion.get("failed"),
                 "online": row["online"], "since": row["since"], "version": row["version"]}
 
@@ -370,7 +386,7 @@ class Deployment:
         late, since = [], {}
         for node in nodes:
             row = rows.get(node)
-            if row and row["online"] and row["version"] == self.version:
+            if row and row["online"] and row.get("version") == self.version:
                 since[node] = row["since"]
             else:
                 late.append(self.names[node])
@@ -517,7 +533,8 @@ def main(argv=None):
                         help="public address to compare with the hub afterwards ($DUOMU_DEPLOY_URL)")
     parser.add_argument("--backup-done", action="store_true", help="a verified backup of this hub already exists")
     parser.add_argument("--allow-direct", action="store_true",
-                        help="let computers without /api/update/stage download while they switch")
+                        help="let computers without /api/update/stage download while they switch, and go on "
+                             "without a claim when the primary hub has no /api/update/run")
     parser.add_argument("--dry-run", action="store_true", help="only check that the fleet is ready")
     args = parser.parse_args(argv)
     if not VERSION.fullmatch(args.version):

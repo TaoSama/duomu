@@ -267,6 +267,35 @@ class DeployFleetTests(unittest.TestCase):
                 self.assertIn("the primary hub was not restarted", output)
                 self.assertNotIn("local", self.switched())
 
+    def test_an_unknown_knowledge_base_stops_before_anything_changes(self):
+        get = self.fleet.get
+
+        def without(path, part, key):
+            def answer(side, asked):
+                state = get(side, asked)
+                if asked == path:
+                    target = state if part is None else part(state)
+                    del target[key]
+                return state
+            return answer
+
+        def row(state):
+            return next(row for row in state["machines"] if row["id"] == "a")
+        settings = "/api/super/kb/settings"
+        self.fleet.kb["machine"] = "a"
+        for name, answer, expected in (
+            ("no placement", without(settings, None, "placement"), "which computer holds"),
+            ("no machine", without(settings, lambda state: state["placement"], "machine"), "which computer holds"),
+            ("no version", without("/api/state", row, "version"), "does not report its version"),
+            ("no connection time", without("/api/state", row, "since"), "does not report its since"),
+        ):
+            with self.subTest(name):
+                self.fleet.get = answer
+                code, output = self.deploy()
+                self.assertEqual(code, 30, output)
+                self.assertIn(expected, output)
+                self.assertEqual(self.fleet.events, [])
+
     def test_only_the_standby_in_use_has_to_sync(self):
         def syncs(count):
             self.fleet.syncs = count
