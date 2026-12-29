@@ -333,12 +333,12 @@ duomuApp.register(function* (shared) {
   });
   let chatPlaced = "", placing = null;
   // Draws what changed since the chat was left. New unread messages open it at
-  // the first of them, like a fresh visit; otherwise the place is kept.
+  // the first of them, like a fresh visit; otherwise the place is kept, also in
+  // an older part of the chat, where a card may have been settled meanwhile.
   function redrawChat() {
-    if (shared.readingHistory) return;
     const latest = shared.superRead.read?.latest || "", moved = latest !== chatPlaced;
     chatPlaced = latest;
-    if (moved && shared.superRead.unread) return (0, shared.openSuperRead)();
+    if (moved && shared.superRead.unread && !shared.readingHistory) return (0, shared.openSuperRead)();
     (0, shared.renderSuper)({ preserve: true });
   }
   shared.tabShell.register("chat", {
@@ -347,7 +347,8 @@ duomuApp.register(function* (shared) {
       await (0, shared.openSuperRead)();
     },
     hide() { chatPlaced = shared.superRead.read?.latest || ""; },
-    show({ stale }) { placing = stale ? redrawChat() : null; },
+    // Also when a redraw was put off and never came: old cards must not be answered.
+    show({ stale }) { placing = stale || shared.drawnSup !== shared.sup ? redrawChat() : null; },
     async refresh({ parked, entered }) {
       if (parked) return redrawChat();
       if (!entered) return;
