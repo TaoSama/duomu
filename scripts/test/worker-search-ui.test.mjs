@@ -209,10 +209,13 @@ async function verifySearchRestarts(page) {
   const panel = page.locator("#super-search");
   const reopen = () => page.locator("#super-search-btn").click();
   const ended = taskOption(panel.getByRole("option"), "已结束");
+  // The page says it is searching before it asks the hub.
+  const asked = (q) => page.waitForFunction((q) => window.searchAttempts[q] === 1, q);
   const calls = (q) => page.evaluate((q) => window.searchAttempts[q], q);
 
   await input.fill("verify-pagination");
   await panel.getByText("正在搜索…").waitFor();
+  await asked("verify-pagination");
   await page.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
   await reopen();
@@ -227,19 +230,16 @@ async function verifySearchRestarts(page) {
   await ended.waitFor();
   assert.equal(await calls("分页"), 2);
 
-  // Tasks and messages share one list in time order, so none shows before the answer.
+  // What the page already knows opens while the hub is still being asked.
   await input.fill("订单分页");
-  await panel.getByText("正在搜索…").waitFor();
-  assert.equal(await panel.getByRole("option").count(), 0);
-  await page.keyboard.press("Escape");
-  await reopen();
+  await asked("订单分页");
   await taskOption(panel.getByRole("option"), "重试中").press("Enter");
   await page.waitForURL((url) => url.hash === "#/p/w5%3Ap1");
   await page.goBack();
   await page.waitForURL((url) => url.hash === "#/collie");
   await reopen();
   await ended.waitFor();
-  assert.equal(await calls("订单分页"), 3, "stopped, answered, and asked again on return");
+  assert.equal(await calls("订单分页"), 2, "stopped by leaving, and asked again on return");
 
   await input.fill("TestOrdersPagination");
   await panel.getByText("搜索失败，请重试").waitFor();

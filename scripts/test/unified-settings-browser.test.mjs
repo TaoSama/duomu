@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const screenshots = process.env.DUOMU_SETTINGS_SCREENSHOTS;
@@ -274,16 +275,21 @@ for (const viewport of cases) {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     };
     await fit("#prefs-body");
-    const tab = await page.locator("#settings-tabs [aria-current]").boundingBox();
-    assert.equal(tab.height, viewport.mobile ? 44 : 32);
+    const sized = async (control, label) => {
+      if (viewport.mobile) await assertTappable(control, label);
+      else assert.equal((await control.boundingBox()).height, 32, label);
+    };
+    await sized(page.locator("#settings-tabs [aria-current]"), "current tab");
     await capture("general");
     await page.locator('#settings-tabs [data-settings-tab="duomu"]').click();
     await active(page, "duomu");
     const ops = page.locator(".fb-ops button");
     await ops.first().waitFor({ state: "attached" });
-    for (const box of await ops.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().toJSON()))) {
-      assert.equal(box.height, viewport.mobile ? 44 : 32);
-      assert.equal(box.width, viewport.mobile ? 44 : 32);
+    for (const op of await ops.all()) {
+      await op.scrollIntoViewIfNeeded();
+      const box = await op.boundingBox();
+      assert.equal(box.width, box.height, JSON.stringify(box));
+      if (await op.isEnabled()) await sized(op, "order button"); // nothing takes taps for a disabled one
     }
     await fit("#duomu-settings-body");
     const bar = await page.locator(".set-actions").boundingBox();
@@ -291,8 +297,7 @@ for (const viewport of cases) {
     const nav = viewport.mobile ? await page.locator("#mob-tabbar").boundingBox() : null;
     if (nav) assert.ok(nav.height > 0 && Math.abs(nav.y + nav.height - viewport.height) <= 1, "bottom navigation sits on the screen edge");
     assert.ok(Math.abs(bar.y + bar.height - (nav ? nav.y : viewport.height)) <= 1, "save actions stay at the scrollport bottom");
-    const button = await page.locator(".set-actions .primary").boundingBox();
-    assert.equal(button.height, viewport.mobile ? 44 : 32);
+    await sized(page.locator(".set-actions .primary"), "save");
     await capture("duomu");
     if (viewport.mobile) {
       await page.locator("#router-failover-settings").evaluate((el) => el.scrollIntoView({ block: "start" }));

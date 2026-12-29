@@ -5,6 +5,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
 const executablePath = process.env.COLLIE_TEST_CHROMIUM;
 const preserveShots = !!process.env.COLLIE_FEEDBACK_SCREENSHOTS;
@@ -209,8 +210,7 @@ async function mobileFlow(browser) {
     await dispatchFileEvent(page, "#feedback-description", "paste", { name: "pasted.png", mime: "image/png", screenshot });
     await page.waitForSelector("#feedback-attachment:not([hidden])");
     await checkScreenshotPreview(page);
-    const closeSize = await page.locator("#feedback-close").evaluate((el) => ({ width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height }));
-    assert.ok(closeSize.width >= 44 && closeSize.height >= 44);
+    await assertTappable(page.locator("#feedback-close"), "close");
     await page.locator("#feedback-file").setInputFiles({
       name: "Screenshot_2026-12-10_21-15-30_com.example.longpackage.name.png", mimeType: "image/png", buffer: screenshot,
     });
@@ -219,7 +219,7 @@ async function mobileFlow(browser) {
       const rect = el.getBoundingClientRect();
       return { left: rect.left, right: rect.right, width: rect.width, height: rect.height, viewport: innerWidth };
     });
-    assert.ok(remove.width >= 44 && remove.height >= 44, `remove hit target=${remove.width}x${remove.height}`);
+    await assertTappable(page.locator("#feedback-remove"), "remove");
     assert.ok(remove.left >= 0 && remove.right <= remove.viewport, `remove button outside viewport: ${JSON.stringify(remove)}`);
     await checkOverflow(page);
     await page.screenshot({ path: path.join(shots, "after-dialog-mobile.png"), fullPage: true });
@@ -241,8 +241,7 @@ async function mobileFlow(browser) {
     await message.click();
     const button = message.locator("[data-feedback-entry]");
     await button.waitFor({ state: "visible" });
-    const hit = await button.boundingBox();
-    assert.ok(hit.width >= 44 && hit.height >= 44, `message feedback touch target=${hit.width}x${hit.height}`);
+    await assertTappable(button, "message feedback");
     await button.click();
     await page.waitForSelector("#feedback-dialog[open]");
     assert.equal(await page.locator("#feedback-anchor").isVisible(), true);

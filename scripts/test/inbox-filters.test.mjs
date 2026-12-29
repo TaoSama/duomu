@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
 const endpoint = process.env.COLLIE_TEST_CDP;
 const origin = "https://collie-inbox-filter-test.example";
@@ -139,7 +140,7 @@ test("inbox filters scroll without moving the bulk read action", { skip: !endpoi
     subtest.after(() => context.close());
     const page = await openInbox(context);
     const { chips, readAll } = await checkLayout(page);
-    assert((await readAll.boundingBox()).height >= 44);
+    await assertTappable(readAll, "mark all read");
     assert(await page.getByRole("button", { name: "向右滚动筛选", includeHidden: true }).isHidden());
     const box = await chips.boundingBox(), x = box.x + box.width - 44, y = box.y + box.height / 2;
     const cdp = await context.newCDPSession(page);

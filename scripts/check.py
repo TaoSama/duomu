@@ -155,6 +155,7 @@ BROWSER_TESTS = (
     "scripts/test/worker-search-ui.test.mjs",
     "scripts/test/worker-startup-ui.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
+    "scripts/test/thread-rail-browser.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
@@ -184,8 +185,7 @@ UNREGISTERED_BROWSER_TESTS = {
     "scripts/test/update-toast-browser.test.mjs": WEB_REPLAY,
     "scripts/test/sidebar-git-browser.test.mjs": WEB_REPLAY,
     "scripts/test/lark-artifact-reader-browser.test.mjs": WEB_REPLAY,
-    "scripts/test/paste-cards.test.mjs": "the app loses text typed just before a reload; fix/composer-draft-flush repairs it",
-    "scripts/test/thread-rail-browser.test.mjs": "a question's dot does not preview its reply; fix/query-rail-tooltip repairs it",
+    "scripts/test/paste-cards.test.mjs": "the app loses text typed just before a reload; fix/composer-draft-flush-v2 repairs it",
     "scripts/test/topic-card-ui-overlaps.test.mjs": "the decided bar covers the task strip; fix/decided-crew-overlap repairs it. The sideways part is outdated",
 }
 # Suites that may skip a case here, each with its reason. Any other skip fails the gate.

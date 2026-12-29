@@ -97,6 +97,7 @@
 "sidebar-search-browser.test.mjs": 19,
 "sidebar-sent-time-browser.test.mjs": 4,
 "task-panel-header-layout.test.mjs": 13,
+"thread-rail-browser.test.mjs": 18,
 "thread-rail-overlap-browser.test.mjs": 27,
 "today-summary-shift-browser.test.mjs": 28,
 "top-status-alert-banner-browser.test.mjs": 24,

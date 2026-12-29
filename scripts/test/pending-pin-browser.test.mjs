@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { assertTappable } from "./touch-hit-assert.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const screenshots = process.env.COLLIE_TEST_SCREENSHOTS;
@@ -82,6 +83,14 @@ async function geometry(page, selectors, mobile) {
     }
     return result;
   }, { selectors, mobile });
+}
+
+async function checkControls(page, controls, mobile) {
+  for (const { selector, height } of mobile ? [] : controls) assert.ok(height >= 32 && height <= 34, `${selector} ${height}`);
+  for (const { selector, hit, obstruction } of mobile ? controls : []) assert.ok(hit, `${selector} covered by ${obstruction}`);
+  for (const selector of mobile ? new Set(controls.map((c) => c.selector)) : []) {
+    for (const control of await page.locator(selector).all()) if (await control.isVisible()) await assertTappable(control, selector);
+  }
 }
 
 async function pinColors(pin) {
@@ -180,10 +189,7 @@ test("card pin order, labels, contrast, live keyboard focus and tray geometry", 
         assert.equal(cardGeometry.scrollWidth, cardGeometry.clientWidth);
         assert.deepEqual(cardGeometry.overflow, []);
         t.diagnostic(JSON.stringify(cardGeometry));
-        for (const { selector, width, height, hit } of cardGeometry.controls) {
-          if (mobile) assert.ok(width >= 44 && height >= 44 && hit, `${selector} ${width}×${height}, hit=${hit}`);
-          else assert.ok(height >= 32 && height <= 34, `${selector} ${height}`);
-        }
+        await checkControls(page, cardGeometry.controls, mobile);
         if (screenshots && width !== 960) await page.screenshot({ path: `${screenshots}/${label}.png`, animations: "disabled" });
         await page.locator("#pending-wrap [data-toggle-pending]").click();
         const restore = page.locator("#pending-list [data-resume-pending=e302]");
@@ -191,10 +197,7 @@ test("card pin order, labels, contrast, live keyboard focus and tray geometry", 
         assert.equal(await restore.getAttribute("aria-label"), await restore.getAttribute("title"));
         const listGeometry = await geometry(page, ["#pending-list", "#pending-list .pending-jump", "#pending-list .pending-defer"], mobile);
         assert.deepEqual(listGeometry.overflow, []);
-        for (const { selector, width, height, hit } of listGeometry.controls) {
-          if (mobile) assert.ok(width >= 44 && height >= 44 && hit, `${selector} ${width}×${height}, hit=${hit}`);
-          else assert.ok(height >= 32 && height <= 34, `${selector} ${height}`);
-        }
+        await checkControls(page, listGeometry.controls, mobile);
         t.diagnostic(JSON.stringify(listGeometry));
         await restore.click();
         await page.locator("#pending-list [data-defer-pending=e302]").waitFor();
