@@ -1760,3 +1760,355 @@ func TestHAPrimaryLeaseRenewSerializedAndCannotExtendPastArbiterAfterGraceShrink
 		t.Fatalf("SPLIT-BRAIN: business write HTTP handler succeeded after arbiter expiry")
 	}
 }
+
+func TestHAShrinkTTLLostRenewReplyPreventsSplitBrainDoubleWrite(t *testing.T) {
+	ctx := t.Context()
+	peerTok := "r3-lost-short-renew-tok"
+
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	arbDir := t.TempDir()
+	arbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nowFn, arbDir))
+	t.Cleanup(arbTS.Close)
+
+	var (
+		proxyMu         sync.Mutex
+		dropNextRenewOK bool
+		blockPrimary    bool
+	)
+	primaryArbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyMu.Lock()
+		blocked := blockPrimary
+		dropReply := dropNextRenewOK && r.URL.Path == "/renew"
+		if dropReply {
+			dropNextRenewOK = false
+		}
+		proxyMu.Unlock()
+		if blocked {
+			http.Error(w, "partitioned", http.StatusServiceUnavailable)
+			return
+		}
+		bodyBytes, _ := io.ReadAll(r.Body)
+		upReq, err := http.NewRequestWithContext(r.Context(), r.Method, arbTS.URL+r.URL.RequestURI(), bytes.NewReader(bodyBytes))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		upReq.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(upReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		respBytes, _ := io.ReadAll(resp.Body)
+		if dropReply {
+			// Arbiter already persisted the shorter 150s TTL, but the reply is lost (502).
+			http.Error(w, "simulated lost renew reply", http.StatusBadGateway)
+			return
+		}
+		for k, vv := range resp.Header {
+			for _, v := range vv {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(respBytes)
+	}))
+	t.Cleanup(primaryArbProxy.Close)
+
+	var primaryProbeBlocked atomic.Bool
+	primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{
+		PeerToken: peerTok,
+		LeaseURL:  primaryArbProxy.URL,
+	})
+	primary.ha.nowFn = nowFn
+
+	primaryPeerProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if primaryProbeBlocked.Load() {
+			http.Error(w, "primary unreachable", http.StatusServiceUnavailable)
+			return
+		}
+		bodyBytes, _ := io.ReadAll(r.Body)
+		upReq, err := http.NewRequestWithContext(r.Context(), r.Method, primary.ts.URL+r.URL.RequestURI(), bytes.NewReader(bodyBytes))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		upReq.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(upReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vv := range resp.Header {
+			for _, v := range vv {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(primaryPeerProxy.Close)
+
+	standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primaryPeerProxy.URL,
+		PeerToken:  peerTok,
+		LeaseURL:   arbTS.URL,
+	})
+	standby.ha.nowFn = nowFn
+	standby.ha.opts.AdvertiseURL = standby.ts.URL
+
+	// 1. Primary boots with 15m grace (450s TTL) and renews to establish a 448s local deadline.
+	if err := primary.ha.ArbitrateLeaseOnce(ctx); err != nil {
+		t.Fatalf("boot arbitration: %v", err)
+	}
+	if _, err := primary.ha.AddWarmStandby(ctx, "hub-standby", standby.ts.URL, peerTok, true); err != nil {
+		t.Fatalf("AddWarmStandby: %v", err)
+	}
+	if err := primary.ha.SetGraceMin(15); err != nil {
+		t.Fatalf("SetGraceMin(15): %v", err)
+	}
+	if err := primary.ha.ArbitrateLeaseOnce(ctx); err != nil {
+		t.Fatalf("15m renew: %v", err)
+	}
+
+	// 2. Shrink to 5m grace (150s TTL), propagate to standby, and drop the 150s renew reply AFTER arbiter applies it.
+	if err := primary.ha.SetGraceMin(5); err != nil {
+		t.Fatalf("SetGraceMin(5): %v", err)
+	}
+	standby.ha.standbyTickOnce(ctx, primaryPeerProxy.URL)
+
+	proxyMu.Lock()
+	dropNextRenewOK = true
+	proxyMu.Unlock()
+	if err := primary.ha.ArbitrateLeaseOnce(ctx); err == nil {
+		t.Fatal("expected simulated 502 error on dropped short-TTL renew reply")
+	}
+
+	// Verify local deadline was conservatively tightened BEFORE sending so it is strictly < arbiter expiry.
+	statusReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, arbTS.URL+"/status", nil)
+	statusReq.Header.Set(haPeerTokenHeader, peerTok)
+	statusResp, err := http.DefaultClient.Do(statusReq)
+	if err != nil {
+		t.Fatalf("arbiter /status: %v", err)
+	}
+	var arbGrant HALeaseGrant
+	_ = json.NewDecoder(statusResp.Body).Decode(&arbGrant)
+	statusResp.Body.Close()
+
+	primary.ha.mu.RLock()
+	localExp := primary.ha.leaseExpiresAt
+	primary.ha.mu.RUnlock()
+	if !localExp.Before(arbGrant.ExpiresAt) {
+		t.Fatalf("local deadline %v not strictly before arbiter expiry %v after lost short-TTL renew reply", localExp, arbGrant.ExpiresAt)
+	}
+
+	// 3. Partition primary completely, advance 301s, let standby auto-promote, and verify NO split-brain double write.
+	proxyMu.Lock()
+	blockPrimary = true
+	proxyMu.Unlock()
+	primaryProbeBlocked.Store(true)
+
+	standby.ha.standbyHealthTickOnce(ctx, primaryPeerProxy.URL)
+	advance(301 * time.Second)
+	standby.ha.standbyHealthTickOnce(ctx, primaryPeerProxy.URL)
+	if standby.ha.Role() != "primary" {
+		t.Fatalf("expected standby auto-promoted after +301s, got %s", standby.ha.Role())
+	}
+
+	if primary.ha.AcceptsBusinessWrites() {
+		t.Fatalf("SPLIT-BRAIN: primary still accepts business writes after +301s (localExp=%v now=%v)", localExp, nowFn())
+	}
+	if code, _ := primary.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "conflict_key", "val": "primary"}); code == http.StatusOK {
+		t.Fatalf("SPLIT-BRAIN: old primary business HTTP write succeeded while standby is active primary")
+	}
+	if code, body := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "conflict_key", "val": "warm"}); code != http.StatusOK {
+		t.Fatalf("promoted standby business HTTP write failed: %d (%v)", code, body)
+	}
+	standby.ha.mu.RLock()
+	gotWarm := testKVGet(standby.ha.db, "conflict_key")
+	standby.ha.mu.RUnlock()
+	if gotWarm != "warm" {
+		t.Fatalf("promoted standby read %q, want warm", gotWarm)
+	}
+}
+
+func TestHAStaleRenew409AfterDemoteKeepsStandbyRoleAndSyncing(t *testing.T) {
+	ctx := t.Context()
+	peerTok := "r3-stale-409-after-demote-tok"
+
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	arbDir := t.TempDir()
+	arbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nowFn, arbDir))
+	t.Cleanup(arbTS.Close)
+
+	var (
+		proxyMu          sync.Mutex
+		interceptNextRen bool
+	)
+	renewIntercepted := make(chan struct{}, 1)
+	releaseRenew := make(chan struct{})
+
+	standbyArbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyMu.Lock()
+		shouldHold := interceptNextRen && r.URL.Path == "/renew"
+		if shouldHold {
+			interceptNextRen = false
+		}
+		proxyMu.Unlock()
+		if shouldHold {
+			select {
+			case renewIntercepted <- struct{}{}:
+			default:
+			}
+			<-releaseRenew
+		}
+		bodyBytes, _ := io.ReadAll(r.Body)
+		upReq, err := http.NewRequestWithContext(r.Context(), r.Method, arbTS.URL+r.URL.RequestURI(), bytes.NewReader(bodyBytes))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		upReq.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(upReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vv := range resp.Header {
+			for _, v := range vv {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(standbyArbProxy.Close)
+
+	primary := newTestHAHub(t, "hub-primary", "p-master", HAOptions{
+		PeerToken: peerTok,
+		LeaseURL:  arbTS.URL,
+	})
+	primary.ha.nowFn = nowFn
+
+	standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+		LeaseURL:   standbyArbProxy.URL,
+	})
+	standby.ha.nowFn = nowFn
+	standby.ha.opts.AdvertiseURL = standby.ts.URL
+
+	if err := primary.ha.ArbitrateLeaseOnce(ctx); err != nil {
+		t.Fatalf("primary boot arbitration: %v", err)
+	}
+	if _, err := primary.ha.AddWarmStandby(ctx, "hub-standby", standby.ts.URL, peerTok, true); err != nil {
+		t.Fatalf("AddWarmStandby: %v", err)
+	}
+	if err := primary.ha.SetGraceMin(5); err != nil {
+		t.Fatalf("SetGraceMin(5): %v", err)
+	}
+	if err := primary.ha.ArbitrateLeaseOnce(ctx); err != nil {
+		t.Fatalf("primary renew after SetGraceMin(5): %v", err)
+	}
+	standby.ha.standbyTickOnce(ctx, primary.ts.URL)
+
+	// 1. Primary lease expires; standby auto-promotes to primary (epoch 2) and accepts a write.
+	advance(3 * time.Minute)
+	primary.ha.fenceIfLeaseExpired()
+	standby.ha.standbyHealthTickOnce(ctx, primary.ts.URL)
+	advance(6 * time.Minute)
+	standby.ha.standbyHealthTickOnce(ctx, primary.ts.URL)
+	if standby.ha.Role() != "primary" {
+		t.Fatalf("expected standby promoted to primary, got %s", standby.ha.Role())
+	}
+	standby.ha.mu.RLock()
+	err := testKVSet(standby.ha.db, "before_demote", "confirmed")
+	promotedEpoch := standby.ha.cfg.Lease.Epoch
+	standby.ha.mu.RUnlock()
+	if err != nil {
+		t.Fatalf("write before_demote: %v", err)
+	}
+
+	// 2. Intercept standby's primary /renew request BEFORE it reaches arbiter.
+	proxyMu.Lock()
+	interceptNextRen = true
+	proxyMu.Unlock()
+	renewDone := make(chan error, 1)
+	go func() {
+		renewDone <- standby.ha.ArbitrateLeaseOnce(ctx)
+	}()
+	select {
+	case <-renewIntercepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for standby /renew to be intercepted")
+	}
+
+	// 3. Demote standby (epoch 3, releases epoch 2 lease on arbiter), THEN release the stale epoch 2 /renew -> 409!
+	if _, err := standby.ha.DemoteLocal(promotedEpoch+1, "failback", primary.ha.primaryName()); err != nil {
+		t.Fatalf("DemoteLocal: %v", err)
+	}
+	close(releaseRenew)
+	if err := <-renewDone; err != nil {
+		t.Fatalf("stale renew after demote returned unexpected error: %v", err)
+	}
+
+	// 4. Demoted standby MUST remain role="standby" (NOT fenced!) and keep its confirmed write.
+	if got := standby.ha.Role(); got != "standby" {
+		t.Fatalf("stale 409 clobbered demoted standby into %q, want standby", got)
+	}
+	standby.ha.mu.RLock()
+	gotConfirmed := testKVGet(standby.ha.db, "before_demote")
+	standby.ha.mu.RUnlock()
+	if gotConfirmed != "confirmed" {
+		t.Fatalf("demoted standby lost before_demote write: got %q", gotConfirmed)
+	}
+
+	// 5. Complete failback on primary, write a new epoch-3 value, and confirm standby continues syncing cleanly.
+	if _, err := primary.ha.TriggerFailover(ctx, "failback"); err != nil {
+		t.Fatalf("TriggerFailover(failback): %v", err)
+	}
+	primary.ha.mu.RLock()
+	err = testKVSet(primary.ha.db, "after_failback", "epoch3_ok")
+	primaryEpoch := primary.ha.cfg.Lease.Epoch
+	primary.ha.mu.RUnlock()
+	if err != nil {
+		t.Fatalf("write after_failback: %v", err)
+	}
+	standby.ha.standbyTickOnce(ctx, primary.ts.URL)
+	standby.ha.mu.RLock()
+	newSnapEpoch := standby.ha.standbySnapEpoch
+	newSnapSHA := standby.ha.standbySnapSHA
+	standby.ha.mu.RUnlock()
+	if standby.ha.Role() != "standby" || newSnapSHA == "" || newSnapEpoch < primaryEpoch {
+		t.Fatalf("standby failed to continue syncing after stale 409: role=%s snapEpoch=%d primaryEpoch=%d sha=%q", standby.ha.Role(), newSnapEpoch, primaryEpoch, newSnapSHA)
+	}
+}

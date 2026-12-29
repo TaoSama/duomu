@@ -2710,8 +2710,7 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 }
 
 // Revoke before draining. A blocked handler cannot delay expiry or runtime shutdown.
-func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string) {
-	m.mu.Lock()
+func (m *haManager) fenceSelfLocked(epoch uint64, holderID, holderName, reason string) {
 	now := m.now()
 	m.setCommitLeaseLocked(time.Time{})
 	m.stopLeaseTimerLocked()
@@ -2739,7 +2738,9 @@ func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string)
 	m.failover.Error = reason
 	m.failover.UpdatedAt = now
 	_ = m.saveLocalStateLocked()
-	m.mu.Unlock()
+}
+
+func (m *haManager) stopRuntimeAndDisconnect() {
 	if m.srv != nil {
 		m.srv.stopActiveRuntime()
 		m.srv.haAttachMu.Lock()
@@ -2748,6 +2749,29 @@ func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string)
 		}
 		m.srv.haAttachMu.Unlock()
 	}
+}
+
+func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string) {
+	m.mu.Lock()
+	m.fenceSelfLocked(epoch, holderID, holderName, reason)
+	m.mu.Unlock()
+	m.stopRuntimeAndDisconnect()
+}
+
+// fenceSelfIfCurrent atomically transitions primary -> fenced only if this
+// manager is still acting as primary at (expectedEpoch, expectedGen). Stale
+// 409/error replies from an earlier primary term arriving after DemoteLocal
+// must be ignored so a demoted standby is never erroneously forced into fenced.
+func (m *haManager) fenceSelfIfCurrent(expectedEpoch, expectedGen, grantEpoch uint64, holderID, holderName, reason string) bool {
+	m.mu.Lock()
+	if m.role != "primary" || m.cfg.Lease.Epoch != expectedEpoch || m.leaseRenewGen != expectedGen {
+		m.mu.Unlock()
+		return false
+	}
+	m.fenceSelfLocked(grantEpoch, holderID, holderName, reason)
+	m.mu.Unlock()
+	m.stopRuntimeAndDisconnect()
+	return true
 }
 
 // ArbitrateLeaseOnce enforces exclusive lease startup arbitration, renewal,
@@ -2785,7 +2809,7 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 			grant, deadline, err := m.acquireArbiterLeaseBounded(ctx, epoch, ttl, "boot", 0)
 			if err != nil {
 				if errors.Is(err, errHALeaseHeld) {
-					m.fenceSelf(grant.Epoch, standbyCopy.ID, grant.HolderName, "superseded by active lease holder")
+					m.fenceSelfIfCurrent(epoch, startGen, grant.Epoch, standbyCopy.ID, grant.HolderName, "superseded by active lease holder")
 				} else if errors.Is(err, errHALeaseExpired) {
 					_ = m.releaseArbiterLease(ctx, grant.Epoch)
 				}
@@ -2819,10 +2843,31 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 			return nil
 		}
 		sentAt := m.now()
+		// Before sending a renewal whose TTL could shorten the arbiter's
+		// existing lease, conservatively tighten local write gate, commit
+		// lease, and fence timer to the new TTL. If the arbiter applies the
+		// shorter TTL and the reply is lost (e.g. 502/timeout), local writes
+		// still fence strictly before the arbiter expires (preventing split-brain).
+		if tightened := computeLocalLeaseDeadline(sentAt, ttl, 0); tightened.Before(leaseExp) {
+			m.mu.Lock()
+			if m.role != "primary" || m.cfg.Lease.Epoch != epoch || m.leaseRenewGen != startGen || !m.now().Before(m.leaseExpiresAt) {
+				m.mu.Unlock()
+				return nil
+			}
+			if tightened.Before(m.leaseExpiresAt) {
+				m.setLeaseDeadlineLocked(tightened)
+				_ = m.saveLocalStateLocked()
+				leaseExp = tightened
+				startGen = m.leaseRenewGen
+			}
+			m.mu.Unlock()
+		}
 		grant, deadline, err := m.renewArbiterLeaseBounded(ctx, epoch, ttl)
 		if err != nil {
 			if errors.Is(err, errHALeaseHeld) || errors.Is(err, errHALeaseExpired) || !m.now().Before(leaseExp) {
-				m.fenceSelf(grant.Epoch, standbyCopy.ID, grant.HolderName, "exclusive lease lost or expired")
+				if !m.fenceSelfIfCurrent(epoch, startGen, grant.Epoch, standbyCopy.ID, grant.HolderName, "exclusive lease lost or expired") {
+					return nil
+				}
 			}
 			return err
 		}

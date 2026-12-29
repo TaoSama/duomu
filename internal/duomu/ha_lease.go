@@ -335,17 +335,19 @@ func (m *haManager) cancelActiveStandbyPullLocked() {
 }
 
 func (m *haManager) fenceIfLeaseExpired() {
-	m.mu.RLock()
+	m.mu.Lock()
 	role := m.role
 	leaseURL := strings.TrimSpace(m.opts.LeaseURL)
 	exp := m.leaseExpiresAt
 	epoch := m.cfg.Lease.Epoch
 	expired := role == "primary" && leaseURL != "" && !exp.IsZero() && !m.now().Before(exp)
-	m.mu.RUnlock()
 	if !expired {
+		m.mu.Unlock()
 		return
 	}
-	m.fenceSelf(epoch, "", "", "local lease deadline reached before renewal")
+	m.fenceSelfLocked(epoch, "", "", "local lease deadline reached before renewal")
+	m.mu.Unlock()
+	m.stopRuntimeAndDisconnect()
 }
 
 func (m *haManager) currentAutoPolicy() *HAAutoPolicy {

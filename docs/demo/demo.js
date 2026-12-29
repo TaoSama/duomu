@@ -4170,7 +4170,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       if (p === "/api/ha/health-check" && method === "POST") {
         const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id);
-        if (w) { w.reachable = true; w.sync_lag_sec = 1; w.latency_ms = 55; w.last_sync_at = new Date().toISOString(); }
+        if (w) { w.reachable = true; w.synced = true; w.sync_lag_sec = 1; w.latency_ms = 55; w.last_sync_at = new Date().toISOString(); }
         return json({ ok: true, status: haStatus() });
       }
       if (p === "/api/ha/failover" && method === "POST") {

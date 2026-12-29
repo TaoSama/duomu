@@ -392,6 +392,16 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
   assert.equal(/-1s/.test(unsyncedZh.cardText), false, `ZH unsynced card leaked -1s: ${unsyncedZh.cardText}`);
   assert.match(unsyncedZh.cardText, /尚未同步/);
   assert.equal(unsyncedZh.overflowX, false, "390 mobile unsynced view zero horizontal overflow");
+  // Clicking "Sync & recheck" on unsynced clears banner and marks synced=true in Demo.
+  await pUnsyncedZh.locator('#dev-top-alert [data-ha-act="health-check"]').click();
+  await pUnsyncedZh.locator("#dev-top-alert").waitFor({ state: "hidden" });
+  const unsyncedZhAfter = await pUnsyncedZh.evaluate(() => ({
+    synced: window.__duomuDemoHA?.warm_standbys?.[0]?.synced,
+    subline: document.querySelector("#ha-warm-row .ha-subline")?.textContent || "",
+  }));
+  assert.equal(unsyncedZhAfter.synced, true, "ZH unsynced catchup must set synced=true");
+  assert.match(unsyncedZhAfter.subline, /同步 1s 前/, `ZH unsynced subline must show synced after catchup: ${unsyncedZhAfter.subline}`);
+  assert.equal(/尚未同步/.test(unsyncedZhAfter.subline), false, `ZH unsynced subline must clear after catchup: ${unsyncedZhAfter.subline}`);
 
   const pUnsyncedEn = await open(t, { width: 960, height: 900, lang: "en", theme: "dark" }, "?ha=unsynced&clean#/devices/connect");
   await pUnsyncedEn.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
@@ -407,8 +417,17 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
   assert.equal(/-1s/.test(unsyncedEn.cardText), false, `EN unsynced card leaked -1s: ${unsyncedEn.cardText}`);
   assert.match(unsyncedEn.cardText, /Not synced yet/);
   assert.equal(/[\u4e00-\u9fff]/.test(unsyncedEn.alertText + unsyncedEn.cardText), false, "EN unsynced view must have 0 CJK chars");
+  await pUnsyncedEn.locator('#dev-top-alert [data-ha-act="health-check"]').click();
+  await pUnsyncedEn.locator("#dev-top-alert").waitFor({ state: "hidden" });
+  const unsyncedEnAfter = await pUnsyncedEn.evaluate(() => ({
+    synced: window.__duomuDemoHA?.warm_standbys?.[0]?.synced,
+    subline: document.querySelector("#ha-warm-row .ha-subline")?.textContent || "",
+  }));
+  assert.equal(unsyncedEnAfter.synced, true, "EN unsynced catchup must set synced=true");
+  assert.match(unsyncedEnAfter.subline, /Synced 1s ago/, `EN unsynced subline must show synced after catchup: ${unsyncedEnAfter.subline}`);
+  assert.equal(/Not synced yet/i.test(unsyncedEnAfter.subline), false, `EN unsynced subline must clear after catchup: ${unsyncedEnAfter.subline}`);
 
-  // 3. Unreachable (?ha=unreachable): shows unreachable title + probe-failed reason, no threshold claim.
+  // 3. Unreachable (?ha=unreachable): shows unreachable title + probe-failed reason, no threshold claim; catchup returns healthy.
   const pUnreachZh = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=unreachable&clean#/devices/connect");
   await pUnreachZh.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
   const unreachZh = await pUnreachZh.evaluate(() => ({
@@ -418,6 +437,17 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
   assert.match(unreachZh.title, /不可达/);
   assert.match(unreachZh.reason, /探测失败/);
   assert.equal(/180s|阈值/.test(unreachZh.reason), false);
+  await pUnreachZh.locator('#dev-top-alert [data-ha-act="health-check"]').click();
+  await pUnreachZh.locator("#dev-top-alert").waitFor({ state: "hidden" });
+  const unreachZhAfter = await pUnreachZh.evaluate(() => ({
+    reachable: window.__duomuDemoHA?.warm_standbys?.[0]?.reachable,
+    synced: window.__duomuDemoHA?.warm_standbys?.[0]?.synced,
+    subline: document.querySelector("#ha-warm-row .ha-subline")?.textContent || "",
+  }));
+  assert.equal(unreachZhAfter.reachable, true);
+  assert.equal(unreachZhAfter.synced, true);
+  assert.match(unreachZhAfter.subline, /同步 1s 前/, `ZH unreachable subline must show synced after catchup: ${unreachZhAfter.subline}`);
+  assert.equal(/不可达|尚未同步/.test(unreachZhAfter.subline), false, `ZH unreachable subline must clear after catchup: ${unreachZhAfter.subline}`);
 
   const pUnreachEn = await open(t, { width: 1440, height: 900, lang: "en", theme: "dark" }, "?ha=unreachable&clean#/devices/connect");
   await pUnreachEn.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
@@ -429,4 +459,15 @@ test("Lagging banner distinguishes lagging, unsynced (lag=-1), and unreachable s
   assert.match(unreachEn.reason, /probe failed/i);
   assert.equal(/180s|threshold/i.test(unreachEn.reason), false);
   assert.equal(/[\u4e00-\u9fff]/.test(unreachEn.title + unreachEn.reason), false, "EN unreachable banner must have 0 CJK chars");
+  await pUnreachEn.locator('#dev-top-alert [data-ha-act="health-check"]').click();
+  await pUnreachEn.locator("#dev-top-alert").waitFor({ state: "hidden" });
+  const unreachEnAfter = await pUnreachEn.evaluate(() => ({
+    reachable: window.__duomuDemoHA?.warm_standbys?.[0]?.reachable,
+    synced: window.__duomuDemoHA?.warm_standbys?.[0]?.synced,
+    subline: document.querySelector("#ha-warm-row .ha-subline")?.textContent || "",
+  }));
+  assert.equal(unreachEnAfter.reachable, true);
+  assert.equal(unreachEnAfter.synced, true);
+  assert.match(unreachEnAfter.subline, /Synced 1s ago/, `EN unreachable subline must show synced after catchup: ${unreachEnAfter.subline}`);
+  assert.equal(/Unreachable|Not synced yet/i.test(unreachEnAfter.subline), false, `EN unreachable subline must clear after catchup: ${unreachEnAfter.subline}`);
 });
