@@ -96,17 +96,20 @@ async function assertModifiedChatClick(page) {
   const url = page.url();
   // The browser's own list of tabs: Playwright can miss one that opens in the background.
   const tabs = await page.context().browser().newBrowserCDPSession();
-  const list = async () => (await tabs.send("Target.getTargets")).targetInfos.filter((tab) => tab.type === "page");
-  const known = new Set((await list()).map((tab) => tab.targetId));
-  await page.click(link, { modifiers: ["Control"] });
-  let opened;
-  for (const end = Date.now() + 5000; !opened && Date.now() < end; await page.waitForTimeout(50)) {
-    opened = (await list()).find((tab) => !known.has(tab.targetId) && tab.url.includes("#/collie?entry=e109"));
+  try {
+    const list = async () => (await tabs.send("Target.getTargets")).targetInfos.filter((tab) => tab.type === "page");
+    const known = new Set((await list()).map((tab) => tab.targetId));
+    await page.click(link, { modifiers: ["Control"] });
+    let opened;
+    for (const end = Date.now() + 5000; !opened && Date.now() < end; await page.waitForTimeout(50)) {
+      opened = (await list()).find((tab) => !known.has(tab.targetId) && tab.url.includes("#/collie?entry=e109"));
+    }
+    assert.ok(opened, "Ctrl+click opens the conversation in a new tab");
+    assert.equal(page.url(), url, "Ctrl+click leaves the source Leader detail unchanged");
+    await tabs.send("Target.closeTarget", { targetId: opened.targetId });
+  } finally {
+    await tabs.detach();
   }
-  assert.ok(opened, "Ctrl+click opens the conversation in a new tab");
-  assert.equal(page.url(), url, "Ctrl+click leaves the source Leader detail unchanged");
-  await tabs.send("Target.closeTarget", { targetId: opened.targetId });
-  await tabs.detach();
 }
 
 async function exerciseNestedTaskPanel(page, cdp, output, steps, chat) {
