@@ -45,6 +45,8 @@ duomuApp.register(function* (shared) {
     shared.signOutVersion++;
     (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
     clearLocalText();
+    shared.sessionPrincipal = "";
+    await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
     await (0, shared.dropSnap)(true);
     await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
   }

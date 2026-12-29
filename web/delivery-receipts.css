@@ -36,7 +36,7 @@
 @media (pointer: coarse), (max-width: 760px) {
   .mine-footer .delivery-receipt button { min-height: 44px; min-width: 44px; }
 }
-#v-duomu .mine.has-receipt:has(.delivery-receipt:is(.bad, .wait)) .msg.user {
+#v-duomu .mine.has-receipt > .msg.user:has(~ .mine-footer .delivery-receipt:is(.bad, .wait)) {
   background: color-mix(in srgb, var(--user-bg) 55%, var(--bg));
 }
 .event.has-receipt { grid-template-columns: 26px auto minmax(0, 1fr); align-items: start; padding-block: 5px; }

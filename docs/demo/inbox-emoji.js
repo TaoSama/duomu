@@ -50,22 +50,46 @@
     const items = byLabel(lark), keys = new Map([...items.values()].map((item) => [item.key, item]));
     const recent = [...new Set([...(lark.recent_emoji || []), ...keys.keys()])]
       .filter((key) => keys.has(key)).slice(0, 6).map((key) => keys.get(key));
-    const group = (title, values) => `<h3>${title}</h3><div class="inline-emoji-grid">${[...values].map(({ label, url }) =>
-      `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(label, url, null, { decorative: true })}</button>`).join("")}</div>`;
-    return group(tx("lark.recentEmoji", "常用表情"), recent) + group(tx("lark.allEmoji", "全部表情"), items.values());
+    const buttons = (values) => [...values].map(({ label, url }) =>
+      `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(label, url, null, { decorative: true })}</button>`).join("");
+    const recentHTML = recent.length
+      ? `<h3>${tx("lark.recentEmoji", "常用表情")}</h3><div class="inline-emoji-grid inline-emoji-recent">${buttons(recent)}</div>`
+      : "";
+    return `${recentHTML}<h3>${tx("lark.allEmoji", "全部表情")}</h3><div class="inline-emoji-all-wrap"><div class="inline-emoji-all"><div class="inline-emoji-grid">${buttons(items.values())}</div></div></div>`;
+  }
+
+  function syncFade(picker) {
+    const scroller = picker?.querySelector?.(".inline-emoji-all");
+    const wrap = scroller?.parentElement;
+    if (!scroller || !wrap) return;
+    const more = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 2;
+    wrap.dataset.moreBottom = more ? "true" : "false";
   }
 
   function place(picker, trigger, input, viewport) {
     const rect = trigger.getBoundingClientRect();
-    const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
-    const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
+    const cssVH = Number.parseFloat(document.documentElement?.style?.getPropertyValue?.("--vh"));
+    const cssVTop = Number.parseFloat(document.documentElement?.style?.getPropertyValue?.("--vtop"));
+    const x = viewport?.offsetLeft || 0;
+    const y = viewport?.offsetTop || (Number.isFinite(cssVTop) && cssVTop >= 0 ? cssVTop : 0);
+    const width = viewport?.width || window.innerWidth;
+    let height = viewport?.height || window.innerHeight;
+    if (Number.isFinite(cssVH) && cssVH > 0) height = Math.min(height, cssVH);
+    const pad = 8;
+    const maxH = Math.max(0, height - pad * 2);
     const aboveInput = input.getBoundingClientRect().top;
-    const above = aboveInput - y - 16, below = y + height - rect.bottom - 16;
+    const above = Math.max(0, Math.min(aboveInput, y + height) - y - pad * 2);
+    const below = Math.max(0, y + height - Math.max(rect.bottom, y) - pad * 2);
     const openAbove = above >= Math.min(260, below);
-    picker.style.maxHeight = `${Math.max(0, openAbove ? above : below)}px`;
-    picker.style.maxWidth = `${width - 16}px`;
-    picker.style.left = `${Math.max(x + 8, Math.min(rect.left, x + width - picker.offsetWidth - 8))}px`;
-    picker.style.top = `${openAbove ? aboveInput - picker.offsetHeight - 8 : rect.bottom + 8}px`;
+    const side = openAbove ? above : below;
+    const avail = Math.min(maxH, side < 160 ? Math.max(side, Math.min(maxH, 240)) : side);
+    picker.style.maxHeight = `${avail}px`;
+    picker.style.maxWidth = `${Math.max(0, width - pad * 2)}px`;
+    picker.style.left = `${Math.max(x + pad, Math.min(rect.left, x + width - (picker.offsetWidth || 0) - pad))}px`;
+    const desiredTop = openAbove ? aboveInput - (picker.offsetHeight || 0) - pad : rect.bottom + pad;
+    const top = Math.max(y + pad, Math.min(desiredTop, y + height - (picker.offsetHeight || 0) - pad));
+    picker.style.top = `${top}px`;
+    syncFade(picker);
   }
 
   function open(trigger, input, lark) {
@@ -80,6 +104,7 @@
     picker.showPopover({ source: trigger });
     trigger.setAttribute("aria-expanded", "true");
     place(picker, trigger, input, window.visualViewport);
+    picker.querySelector?.(".inline-emoji-all")?.addEventListener?.("scroll", () => syncFade(picker), { passive: true });
     picker.addEventListener("beforetoggle", (event) => {
       if (event.newState === "closed" && trigger.popoverTargetElement === picker) {
         trigger.setAttribute("aria-expanded", "false");
@@ -115,7 +140,7 @@
 
   function reposition() {
     const picker = document.querySelector(".inline-emoji-picker:popover-open");
-    const input = picker?.closest(".conv-dock")?.querySelector("textarea");
+    const input = picker?.closest(".conv-cbox, .conv-dock")?.querySelector("textarea");
     if (input) place(picker, picker.previousElementSibling, input, window.visualViewport);
   }
   window.addEventListener("resize", reposition);

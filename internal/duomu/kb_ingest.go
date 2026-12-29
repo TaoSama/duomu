@@ -420,6 +420,10 @@ func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (search
 }
 
 func (in *kbIngest) rebuildKBAggregateTx(tx *sql.Tx, obj *kbObject) error {
+	if obj != nil && obj.Kind == kbKindTopic {
+		_, _, err := kbRebuildTopicDerivedTx(context.Background(), tx, obj, in.engine.clock().Unix())
+		return err
+	}
 	var ev kbEvent
 	err := tx.QueryRow(`SELECT source,ref FROM kb_receipts WHERE object_id=? ORDER BY ts,source,ref LIMIT 1`, obj.ID).
 		Scan(&ev.Source, &ev.Ref)

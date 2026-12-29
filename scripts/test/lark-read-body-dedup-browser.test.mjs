@@ -1,23 +1,53 @@
-// Real-browser regression tests for Feishu inline "阅读正文" / "Read" button
-// deduplication across desktop (1440px) and phone (390px), dark/light themes,
-// and zh/en locales. All fixture names, groups and URLs are synthetic.
+// Real-browser regression tests for Feishu inline document hyperlinks opening
+// the Duomu reader directly without injected "阅读正文" / "Read" pills across
+// desktop (1440px) and phone (390px), dark/light themes, zh/en locales, and
+// Chromium + WebKit (when DUOMU_TEST_WEBKIT=1). All fixture data is synthetic.
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 if (!playwright) throw new Error("Run sh scripts/check.sh --component frontend or set COLLIE_TEST_PLAYWRIGHT.");
+const pw = createRequire(import.meta.url)(playwright);
 const evidence = process.env.DUOMU_LARK_READ_EVIDENCE || "";
 const evidenceTag = process.env.DUOMU_LARK_READ_TAG || "after";
+const ENGINES = process.env.DUOMU_TEST_WEBKIT === "1" ? ["chromium", "webkit"] : ["chromium"];
 
-let browser;
+function webkitLaunchOptions() {
+  const execPath = pw.webkit.executablePath();
+  if (process.platform === "linux" && process.env.LD_LIBRARY_PATH) {
+    const wpeDir = join(dirname(execPath), "minibrowser-wpe");
+    const bin = join(wpeDir, "bin", "MiniBrowser");
+    if (existsSync(bin)) {
+      return {
+        executablePath: bin,
+        env: {
+          ...process.env,
+          WEBKIT_EXEC_PATH: join(wpeDir, "bin"),
+          WEBKIT_INJECTED_BUNDLE_PATH: join(wpeDir, "lib"),
+          WEBKIT_INSPECTOR_RESOURCES_PATH: join(wpeDir, "share"),
+          WEBKIT_FORCE_COMPLEX_TEXT: "1",
+          LD_LIBRARY_PATH: `${join(wpeDir, "lib")}:${join(wpeDir, "sys", "lib")}:${process.env.LD_LIBRARY_PATH}`,
+        },
+      };
+    }
+  }
+  return {};
+}
+
+const browsers = {};
 before(async () => {
-  browser = await createRequire(import.meta.url)(playwright).chromium.launch();
+  for (const engine of ENGINES) {
+    browsers[engine] = await pw[engine].launch(engine === "webkit" ? webkitLaunchOptions() : {});
+  }
 });
-after(async () => { await browser?.close(); });
+after(async () => {
+  for (const b of Object.values(browsers)) await b?.close();
+});
 
 const CASES = [
   { name: "phone-dark-zh", width: 390, height: 844, theme: "dark", lang: "zh", touch: true },
@@ -406,20 +436,46 @@ function fixtureMessages(conv, lang) {
         ],
       },
     },
+    // 12. Bot card ("云文档助手" permission + change notification): inline doc links mid-sentence
+    //     + card action buttons ("查看变更详情" external link, "取消关注" callback button) + unreadable bitable link
+    {
+      ...base,
+      id: "msg-bot-card",
+      sender: "cli_cloud_doc",
+      sender_name: en ? "Cloud Docs Bot" : "云文档助手",
+      at: at(0),
+      text: en ? "Doc updated" : "文档内容变更提醒",
+      view: {
+        kind: "card",
+        tone: "indigo",
+        title: en ? "Document Updated" : "文档内容变更提醒",
+        nodes: [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "mention", text: en ? "Alex" : "李志侠" },
+              { kind: "text", text: en ? " edited " : " 编辑了文档 " },
+              { kind: "link", url: "https://example.feishu.cn/docx/BotDocInline01", text: en ? "Feature Checklist" : "手机助手 x MoA 合版功能全集" },
+              { kind: "text", text: en ? " and referenced " : "，并引用了 " },
+              { kind: "link", url: "https://example.feishu.cn/base/BitableExternal01", text: en ? "Tracker Base" : "多维表格排期" },
+              { kind: "text", text: en ? "." : " 的内容。" },
+            ],
+          },
+          {
+            kind: "actions",
+            children: [
+              { kind: "button", tone: "primary", text: en ? "View Changes" : "查看变更详情", url: "https://example.feishu.cn/docx/BotDocInline01?diff_version=42" },
+              { kind: "button", text: en ? "Unfollow" : "取消关注", action: "unfollow_doc", sig: "sig_bot_1", value: "BotDocInline01" },
+            ],
+          },
+        ],
+      },
+    },
   ];
 }
 
 async function installFixture(context, lang) {
   const demo = await readFile(join(demoDir, "demo.js"), "utf8");
-  const mockReadBody = {
-    kind: "docx",
-    format: "xml",
-    url: "https://example.feishu.cn/docx/DocTimeout01",
-    browser_url: "https://example.feishu.cn/docx/DocTimeout01",
-    document_id: "DocTimeout01",
-    title: lang === "en" ? "Service Dispatch Timeout Investigation" : "服务端接口直发超时排查",
-    content: `<title id="t1">${lang === "en" ? "Service Dispatch Timeout Investigation" : "服务端接口直发超时排查"}</title><p id="p1">${lang === "en" ? "Synthetic reader preview body." : "示例正文内容，用于验证阅读器正常打开。"}</p>`,
-  };
   await context.route("http://collie-test.local/demo.js", (route) => route.fulfill({
     contentType: "application/javascript",
     body: demo + `
@@ -429,8 +485,20 @@ async function installFixture(context, lang) {
     const url = new URL(input, location.href);
     if (url.pathname === "/api/super/lark-artifact/read") {
       window.__larkReadRequests = (window.__larkReadRequests || []);
-      try { window.__larkReadRequests.push(JSON.parse(init?.body || "{}")); } catch {}
-      return Response.json(${JSON.stringify(mockReadBody)});
+      let req = {};
+      try { req = JSON.parse(init?.body || "{}"); window.__larkReadRequests.push(req); } catch {}
+      const reqUrl = req.url || "https://example.feishu.cn/docx/DocTimeout01";
+      const sep = reqUrl.includes("?") ? "&" : "?";
+      const isSheet = reqUrl.includes("/sheets/");
+      return Response.json({
+        kind: isSheet ? "sheet" : reqUrl.includes("/wiki/") ? "wiki" : "docx",
+        format: isSheet ? "csv" : "xml",
+        url: reqUrl,
+        browser_url: reqUrl + sep + "lk_jump_to_browser=true",
+        document_id: "DocPreview01",
+        title: ${JSON.stringify(lang === "en" ? "Feishu Doc Reader" : "飞书文档阅读页")},
+        content: isSheet ? "[row=1] A,B\\n[row=2] 1,2" : ('<title id="t1">' + ${JSON.stringify(lang === "en" ? "Feishu Doc Reader" : "飞书文档阅读页")} + '</title><p id="p1">' + reqUrl + '</p>'),
+      });
     }
     const response = await fetchDemo(input, init);
     if (url.pathname !== "/api/inbox/conv" || url.searchParams.get("id") !== "larkx:oc_5" ||
@@ -444,8 +512,8 @@ async function installFixture(context, lang) {
   }));
 }
 
-async function openFixtureInbox(t, { width, height, theme, lang, touch }) {
-  const context = await browser.newContext({
+async function openFixtureInbox(t, engine, { width, height, theme, lang, touch }) {
+  const context = await browsers[engine].newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
     serviceWorkers: "block",
@@ -465,153 +533,156 @@ async function openFixtureInbox(t, { width, height, theme, lang, touch }) {
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const text = message.text();
+    if (engine === "webkit" && /Viewport argument key "interactive-widget"/.test(text)) return;
+    errors.push(text);
+  });
   await page.goto("http://collie-test.local/#/auto/inbox");
   await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
-  await page.locator('[data-msg-id="msg-post-at-card"] .lk-read-card-button').waitFor();
+  await page.locator('[data-msg-id="msg-post-at-card"] a.im-link-card').waitFor();
   await page.evaluate(() => document.fonts.ready);
-  // Wait one animation frame for MutationObserver -> enhanceInline pass to settle.
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   return { page, errors };
 }
 
-for (const cfg of CASES) {
-  test(`${cfg.name}: inline doc links covered by cards never duplicate 阅读正文/Read button while cardless links keep entry`, async (t) => {
-    const { page, errors } = await openFixtureInbox(t, cfg);
-    const expectedLabel = cfg.lang === "en" ? "Read" : "阅读正文";
+for (const engine of ENGINES) {
+  for (const cfg of CASES) {
+    test(`[${engine}] ${cfg.name}: zero read-body pills or card book buttons, clicking doc links & cards opens reader, ext icon & buttons stay native`, async (t) => {
+      const { page, errors } = await openFixtureInbox(t, engine, cfg);
 
-    if (evidence) {
-      await mkdir(evidence, { recursive: true });
-      await page.locator('[data-msg-id="msg-post-at-card"]').scrollIntoViewIfNeeded();
-      await page.screenshot({ path: join(evidence, `${cfg.name}-${evidenceTag}.png`) });
-    }
+      if (evidence && engine === "chromium") {
+        await mkdir(evidence, { recursive: true });
+        await page.locator('[data-msg-id="msg-bot-card"]').scrollIntoViewIfNeeded();
+        await page.screenshot({ path: join(evidence, `${cfg.name}-${evidenceTag}.png`) });
+      }
 
-    const inspect = await page.evaluate(() => {
-      const readMsg = (id) => {
-        const el = document.querySelector(`[data-msg-id="${id}"]`);
-        const inlineBtns = [...el.querySelectorAll(".lk-read-inline")].map((b) => ({
-          text: b.textContent.trim(),
-          url: b.dataset.larkUrl,
-        }));
-        const cardBtns = [...el.querySelectorAll(".lk-read-card-button")].map((b) => ({
-          aria: b.getAttribute("aria-label"),
-          url: b.dataset.larkUrl,
-        }));
-        const richLinks = el.querySelectorAll("a.im-rich-link").length;
-        return { inlineBtns, cardBtns, richLinks };
-      };
-      const scroller = document.querySelector("#inbox-detail .conv-msgs");
-      return {
-        postAtCard: readMsg("msg-post-at-card"),
-        mixedDocs: readMsg("msg-mixed-docs"),
-        cardlessMulti: readMsg("msg-cardless-multi"),
-        quoteBlock: readMsg("msg-quote-block"),
-        plainUrl: readMsg("msg-plain-url"),
-        sublocationDiff: readMsg("msg-sublocation-diff"),
-        wikiTableView: readMsg("msg-wiki-table-view"),
-        portUnreadableCard: readMsg("msg-port-unreadable-card"),
-        r3ParamOrder: readMsg("msg-r3-param-order"),
-        r3BadQueryCards: readMsg("msg-r3-bad-query-cards"),
-        r3EncodedFrag: readMsg("msg-r3-encoded-frag"),
-        overflow: Math.max(
-          (scroller?.scrollWidth || 0) - (scroller?.clientWidth || 0),
-          document.documentElement.scrollWidth - innerWidth,
-        ),
-      };
+      const inspect = await page.evaluate(() => {
+        const botActions = [...document.querySelectorAll('[data-msg-id="msg-bot-card"] .im-actions > *')];
+        const botActionRects = botActions.map((el) => {
+          const r = el.getBoundingClientRect();
+          return { tag: el.tagName, text: el.textContent.trim(), top: r.top, left: r.left, right: r.right, height: r.height };
+        });
+        const scroller = document.querySelector("#inbox-detail .conv-msgs");
+        return {
+          totalInlinePills: document.querySelectorAll(".lk-read-inline").length,
+          totalCardButtons: document.querySelectorAll(".lk-read-card, .lk-read-card-button").length,
+          staleReadAria: document.querySelectorAll('#inbox-detail [aria-label="阅读正文"], #inbox-detail [aria-label="Read"]').length,
+          cardCount: document.querySelectorAll('#inbox-detail a.im-link-card').length,
+          botActionRects,
+          overflow: Math.max(
+            (scroller?.scrollWidth || 0) - (scroller?.clientWidth || 0),
+            document.documentElement.scrollWidth - innerWidth,
+          ),
+        };
+      });
+
+      if (evidence && engine === "chromium") {
+        await writeFile(join(evidence, `${cfg.name}-${evidenceTag}.json`), JSON.stringify({ ...inspect, errors }, null, 2) + "\n");
+      }
+
+      // 1. ZERO inline pills, ZERO card book buttons, ZERO stale "阅读正文"/"Read" aria labels anywhere
+      assert.equal(inspect.totalInlinePills, 0, `no .lk-read-inline pills may render anywhere: ${JSON.stringify(inspect)}`);
+      assert.equal(inspect.totalCardButtons, 0, `no .lk-read-card/.lk-read-card-button may render anywhere: ${JSON.stringify(inspect)}`);
+      assert.equal(inspect.staleReadAria, 0, `no stale 阅读正文/Read aria-label may remain in inbox: ${JSON.stringify(inspect)}`);
+      assert.ok(inspect.cardCount >= 1);
+
+      // 2. Bot card action row keeps only the 2 original buttons side by side with no gap or injected pill
+      assert.equal(inspect.botActionRects.length, 2);
+      assert.equal(inspect.botActionRects[0].tag, "A");
+      assert.equal(inspect.botActionRects[1].tag, "BUTTON");
+      assert.ok(Math.abs(inspect.botActionRects[0].top - inspect.botActionRects[1].top) <= 2,
+        `bot card buttons should stay on one row: ${JSON.stringify(inspect.botActionRects)}`);
+
+      // 3. Clicking readable inline links AND standalone document cards opens the Duomu reader directly,
+      //    and the reader exposes an entry to open the original Feishu document.
+      const clickTargets = [
+        ['[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]', "https://example.feishu.cn/docx/BotDocInline01"],
+        ['[data-msg-id="msg-mixed-docs"] a.im-rich-link[href*="WikiMixedOnly03"]', "https://example.feishu.cn/wiki/WikiMixedOnly03"],
+        ['[data-msg-id="msg-plain-url"] a.url[href*="DocTimeout01"]', "https://example.feishu.cn/docx/DocTimeout01"],
+        ['[data-msg-id="msg-sublocation-diff"] a.im-rich-link[href*="sheet=B"]', "https://example.feishu.cn/sheets/ReviewSheetA?sheet=B"],
+        ['[data-msg-id="msg-post-at-card"] a.im-link-card .im-link-title', "https://example.feishu.cn/docx/DocTimeout01"],
+      ];
+      for (const [sel, expectedUrl] of clickTargets) {
+        const prevCount = await page.evaluate(() => (window.__larkReadRequests || []).length);
+        const loc = page.locator(sel).first();
+        await loc.scrollIntoViewIfNeeded();
+        await loc.click();
+        await page.waitForFunction((n) => (window.__larkReadRequests || []).length > n, prevCount);
+        await page.locator("#lark-artifact-reader .lk-doc, #lark-artifact-reader .lk-sheet").waitFor();
+        const state = await page.evaluate(() => {
+          const reqs = window.__larkReadRequests || [];
+          const wide = document.querySelector("#fv-wide");
+          const appBtn = document.querySelector("#lark-artifact-reader [data-lk-app]");
+          return {
+            lastUrl: reqs.at(-1)?.url || "",
+            wideHref: wide?.getAttribute("href") || "",
+            wideHidden: !!wide?.hidden,
+            hasAppBtn: !!appBtn,
+          };
+        });
+        assert.equal(state.lastUrl, expectedUrl);
+        assert.equal(state.wideHidden, false, "reader header must expose open-in-browser Feishu link");
+        assert.ok(state.wideHref.includes("lk_jump_to_browser=true"), `unexpected #fv-wide href: ${state.wideHref}`);
+        assert.equal(state.hasAppBtn, true, "reader footer must keep open-in-Feishu-app button");
+        await page.locator(".fv-head [data-fv-close]:visible").first().click();
+        await page.waitForFunction(() => !document.getElementById("app").classList.contains("has-file"));
+      }
+
+      // 4. Native fallback checks (without navigating away): card external-link icon, unreadable cards (:8443/bad query),
+      //    bot card "查看变更详情" button, unreadable bitable link, Ctrl/Meta/middle-click, and disabled larkx must NOT be hijacked.
+      const nativeCheck = await page.evaluate(() => {
+        const probe = (selector, init = {}) => {
+          const el = document.querySelector(selector);
+          const ev = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init });
+          let preventedBeforeBubble = false;
+          const stopNav = (e) => { preventedBeforeBubble = e.defaultPrevented; e.preventDefault(); };
+          const anchor = el.closest("a[href]") || el;
+          anchor.addEventListener("click", stopNav);
+          try {
+            el.dispatchEvent(ev);
+            return preventedBeforeBubble;
+          } finally {
+            anchor.removeEventListener("click", stopNav);
+          }
+        };
+        const beforeReads = (window.__larkReadRequests || []).length;
+        const cardExtHijacked = probe('[data-msg-id="msg-post-at-card"] a.im-link-card .im-link-ext');
+        const badPortCardHijacked = probe('[data-msg-id="msg-port-unreadable-card"] a.im-link-card .im-link-title');
+        const badQueryCardHijacked = probe('[data-msg-id="msg-r3-bad-query-cards"] a.im-link-card .im-link-title');
+        const actionBtnHijacked = probe('[data-msg-id="msg-bot-card"] a.im-action');
+        const bitableHijacked = probe('[data-msg-id="msg-bot-card"] a[href*="BitableExternal01"]');
+        const ctrlHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]', { ctrlKey: true });
+        const metaHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]', { metaKey: true });
+        const middleHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]', { button: 1 });
+        window.duomuLarkReader.setInlineEnabled(false);
+        const disabledLinkHijacked = probe('[data-msg-id="msg-bot-card"] .im-body a[href*="BotDocInline01"]');
+        const disabledCardHijacked = probe('[data-msg-id="msg-post-at-card"] a.im-link-card .im-link-title');
+        window.duomuLarkReader.setInlineEnabled(true);
+        const afterReads = (window.__larkReadRequests || []).length;
+        return {
+          cardExtHijacked, badPortCardHijacked, badQueryCardHijacked,
+          actionBtnHijacked, bitableHijacked, ctrlHijacked, metaHijacked, middleHijacked,
+          disabledLinkHijacked, disabledCardHijacked, addedReads: afterReads - beforeReads,
+        };
+      });
+      assert.deepEqual(nativeCheck, {
+        cardExtHijacked: false,
+        badPortCardHijacked: false,
+        badQueryCardHijacked: false,
+        actionBtnHijacked: false,
+        bitableHijacked: false,
+        ctrlHijacked: false,
+        metaHijacked: false,
+        middleHijacked: false,
+        disabledLinkHijacked: false,
+        disabledCardHijacked: false,
+        addedReads: 0,
+      });
+
+      assert.equal(inspect.overflow, 0, `horizontal overflow detected: ${inspect.overflow}`);
+      assert.deepEqual(errors, []);
     });
-
-    if (evidence) {
-      await writeFile(join(evidence, `${cfg.name}-${evidenceTag}.json`), JSON.stringify({ ...inspect, errors }, null, 2) + "\n");
-    }
-
-    // 1. Exact screenshot morphology: inline link + bottom card -> 0 inline pills, 1 card book-open button
-    assert.equal(inspect.postAtCard.richLinks, 1);
-    assert.equal(inspect.postAtCard.inlineBtns.length, 0,
-      `msg-post-at-card must have no duplicate inline button: ${JSON.stringify(inspect.postAtCard)}`);
-    assert.equal(inspect.postAtCard.cardBtns.length, 1);
-    assert.equal(inspect.postAtCard.cardBtns[0].aria, expectedLabel);
-
-    // 2. Mixed message: covered doc has card button only; cardless wiki doc keeps inline button
-    assert.equal(inspect.mixedDocs.cardBtns.length, 1);
-    assert.equal(inspect.mixedDocs.inlineBtns.length, 1);
-    assert.equal(inspect.mixedDocs.inlineBtns[0].text, expectedLabel);
-    assert.match(inspect.mixedDocs.inlineBtns[0].url, /\/wiki\/WikiMixedOnly03$/);
-
-    // 3. Cardless multi-doc message: repeated DocMulti01 deduplicated (5 buttons instead of 6), distinct sheet tabs kept
-    assert.equal(inspect.cardlessMulti.cardBtns.length, 0);
-    assert.equal(inspect.cardlessMulti.inlineBtns.length, 5);
-    assert.ok(inspect.cardlessMulti.inlineBtns.every((b) => b.text === expectedLabel));
-
-    // 4. Quote block: covered doc suppressed, cardless quoted doc preserved
-    assert.equal(inspect.quoteBlock.cardBtns.length, 1);
-    assert.equal(inspect.quoteBlock.inlineBtns.length, 1);
-    assert.match(inspect.quoteBlock.inlineBtns[0].url, /\/docx\/DocQuoteOnly05$/);
-
-    // 5. Separate plain-text message referencing the same doc without a card keeps its inline button
-    assert.equal(inspect.plainUrl.cardBtns.length, 0);
-    assert.equal(inspect.plainUrl.inlineBtns.length, 1);
-    assert.equal(inspect.plainUrl.inlineBtns[0].text, expectedLabel);
-
-    // 6. R2 P1-1: cards for sheet=A / range=A1 / #doxcnReviewA never suppress inline sheet=B / range=B2 / #doxcnReviewB
-    assert.equal(inspect.sublocationDiff.cardBtns.length, 3);
-    assert.equal(inspect.sublocationDiff.inlineBtns.length, 3,
-      `distinct sub-locations must keep inline read entries: ${JSON.stringify(inspect.sublocationDiff)}`);
-    assert.deepEqual(
-      inspect.sublocationDiff.inlineBtns.map((b) => b.url),
-      [
-        "https://example.feishu.cn/sheets/ReviewSheetA?sheet=B",
-        "https://example.feishu.cn/sheets/ReviewSheetR?range=B2",
-        "https://example.feishu.cn/docx/ReviewDocB#doxcnReviewB",
-      ],
-    );
-
-    // 7. R2 P1-1: cardless wiki table/view params & ?sheet=Same vs #Same keep 5 distinct entries
-    assert.equal(inspect.wikiTableView.cardBtns.length, 0);
-    assert.equal(inspect.wikiTableView.inlineBtns.length, 5,
-      `table/view and ?sheet=Same vs #Same must keep 5 distinct entries: ${JSON.stringify(inspect.wikiTableView)}`);
-
-    // 8. R2 P1-2: unreadable :8443 card gets no reader button and does not cover valid inline link
-    assert.equal(inspect.portUnreadableCard.cardBtns.length, 0,
-      `unreadable :8443 card must not get a reader button: ${JSON.stringify(inspect.portUnreadableCard)}`);
-    assert.equal(inspect.portUnreadableCard.inlineBtns.length, 1,
-      `valid inline link must keep its read button: ${JSON.stringify(inspect.portUnreadableCard)}`);
-    assert.equal(inspect.portUnreadableCard.inlineBtns[0].url, "https://example.feishu.cn/docx/ReviewDocPort");
-
-    // 9. R3 P1-1: repeated query parameter order preserves first-value identity
-    assert.equal(inspect.r3ParamOrder.cardBtns.length, 1);
-    assert.equal(inspect.r3ParamOrder.inlineBtns.length, 1,
-      `?sheet=First&sheet=Second must not be suppressed by ?sheet=Second&sheet=First card: ${JSON.stringify(inspect.r3ParamOrder)}`);
-    assert.equal(inspect.r3ParamOrder.inlineBtns[0].url, "https://example.feishu.cn/sheets/ReviewOrder1?sheet=First&sheet=Second");
-
-    // 10. R3 P1-2: invalid raw query/fragment cards (?utm_source=%ZZ, ?utm_source=a;b, #%ZZ) never cover valid links
-    assert.equal(inspect.r3BadQueryCards.cardBtns.length, 0,
-      `unreadable query/fragment cards must not get reader buttons: ${JSON.stringify(inspect.r3BadQueryCards)}`);
-    assert.deepEqual(
-      inspect.r3BadQueryCards.inlineBtns.map((b) => b.url),
-      [
-        "https://example.feishu.cn/docx/ReviewBadPct",
-        "https://example.feishu.cn/docx/ReviewBadSemi",
-        "https://example.feishu.cn/docx/ReviewBadFrag",
-      ],
-      `valid inline links must keep read buttons: ${JSON.stringify(inspect.r3BadQueryCards)}`,
-    );
-
-    // 11. R3 P1-3: #%41bc deduplicates with #Abc and #%53ame deduplicates with #Same while ?sheet=Same stays independent
-    assert.equal(inspect.r3EncodedFrag.cardBtns.length, 2);
-    assert.deepEqual(
-      inspect.r3EncodedFrag.inlineBtns.map((b) => b.url),
-      ["https://example.feishu.cn/sheets/ReviewFragSame?sheet=Same"],
-      `equivalent encoded fragments must deduplicate while ?sheet=Same stays separate: ${JSON.stringify(inspect.r3EncodedFrag)}`,
-    );
-
-    // Clicking the bottom card's book-open button still opens the Feishu reader cleanly
-    await page.locator('[data-msg-id="msg-post-at-card"] .lk-read-card-button').click();
-    await page.locator("#lark-artifact-reader .lk-doc").waitFor();
-    const reqs = await page.evaluate(() => window.__larkReadRequests || []);
-    assert.equal(reqs.length, 1);
-    assert.equal(reqs[0].url, "https://example.feishu.cn/docx/DocTimeout01");
-
-    assert.equal(inspect.overflow, 0, `horizontal overflow detected: ${inspect.overflow}`);
-    assert.deepEqual(errors, []);
-  });
+  }
 }

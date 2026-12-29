@@ -398,3 +398,294 @@ func TestStrictUnboundTopicSkipsMemoryRecall(t *testing.T) {
 		t.Errorf("incorrect topic scope: %q", got)
 	}
 }
+
+func TestRouterBatchDrainsRealisticMixedQueueInThreeTurns(t *testing.T) {
+	sp, _, _ := newProjectScopeTestEnv(t)
+
+	// Replicate a realistic 60-event backlog across multiple topics, directories,
+	// worker reports, task follow-ups, and watchdog system notices (all non-strict).
+	cwds := []string{
+		"/home/dev/Workspaces/collie",
+		"/home/dev",
+		"/home/dev/Workspaces/collie-extensions",
+	}
+	topics := []string{
+		"收件箱表情面板", "性能后端优化", "知识库恢复", "手机抽屉筛选",
+		"折叠屏侧栏", "安卓角标汇总", "扩展告警重试", "任务下拉白屏",
+		"上游同步评审", "", // empty topic -> project:<cwdBase>
+	}
+	now := time.Now()
+	sp.mu.Lock()
+	workers := make([]*Worker, len(topics))
+	for i, tp := range topics {
+		name := "wk-" + string(rune('a'+i))
+		w := &Worker{
+			Name:      name,
+			Kind:      "codex",
+			Thread:    mainThread,
+			Cwd:       cwds[i%len(cwds)],
+			Topic:     tp,
+			CreatedAt: now.Add(-time.Hour),
+		}
+		sp.st.Workers[name] = w
+		workers[i] = w
+	}
+
+	const totalEvents = 60
+	queue := make([]*Trigger, 0, totalEvents)
+	for i := range totalEvents {
+		at := now.Add(time.Duration(i) * time.Second)
+		var tr *Trigger
+		switch {
+		case i%10 == 7:
+			// Unscoped task-followup (no worker/entry match -> empty scope).
+			tr = &Trigger{
+				ID:      sp.st.nextID("t"),
+				Source:  taskFollowupSource,
+				Thread:  mainThread,
+				From:    routerName,
+				Ref:     "tasks/check-" + string(rune('a'+(i/10))) + ".md",
+				Text:    "Internal follow-up progress check",
+				At:      at,
+				Status:  "queued",
+				Targets: []string{routerName},
+			}
+		case i%15 == 11:
+			// Watchdog system notice referencing a worker in another directory.
+			w := workers[i%len(workers)]
+			tr = &Trigger{
+				ID:      sp.st.nextID("t"),
+				Source:  "system",
+				Thread:  mainThread,
+				From:    "watchdog",
+				Ref:     w.Name,
+				Text:    "watchdog: worker " + w.Name + " has shown no visible progress for 12 min",
+				At:      at,
+				Status:  "queued",
+				Targets: []string{routerName},
+			}
+		default:
+			w := workers[i%len(workers)]
+			tr = &Trigger{
+				ID:      sp.st.nextID("t"),
+				Source:  "worker",
+				Thread:  mainThread,
+				From:    w.Name,
+				Ref:     w.Name,
+				Text:    "report from " + w.Name + ":\nprogress update",
+				At:      at,
+				Status:  "queued",
+				Targets: []string{routerName},
+			}
+		}
+		sp.st.Triggers = append(sp.st.Triggers, tr)
+		queue = append(queue, tr)
+	}
+
+	// Verify human chat still preempts the entire 60-event background backlog.
+	eHuman := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: "urgent human check", At: now.Add(time.Minute)}
+	sp.st.Entries = append(sp.st.Entries, eHuman)
+	tHuman := &Trigger{
+		ID:      sp.st.nextID("t"),
+		Source:  "chat",
+		Thread:  mainThread,
+		From:    "you",
+		Ref:     eHuman.ID,
+		Text:    eHuman.Text,
+		At:      eHuman.At,
+		Status:  "queued",
+		Targets: []string{routerName},
+		Receipt: &deliveryReceipt{Target: routerName},
+	}
+	withHuman := append(append([]*Trigger(nil), queue...), tHuman)
+	humanBatch, tracked := sp.routerDeliveryBatchLocked(withHuman, false)
+	if !tracked || len(humanBatch) != 1 || humanBatch[0].ID != tHuman.ID {
+		sp.mu.Unlock()
+		t.Fatalf("human chat must preempt mixed backlog, got tracked=%v len=%d", tracked, len(humanBatch))
+	}
+
+	// Drain all 60 background events and count turns; must clear in 3 turns (20+20+20).
+	remaining := append([]*Trigger(nil), queue...)
+	var drained []*Trigger
+	var firstBatch []*Trigger
+	turns := 0
+	for len(remaining) > 0 {
+		batch, isTracked := sp.routerDeliveryBatchLocked(remaining, false)
+		if isTracked || len(batch) == 0 {
+			sp.mu.Unlock()
+			t.Fatalf("turn %d returned invalid batch: tracked=%v len=%d", turns+1, isTracked, len(batch))
+		}
+		if turns == 0 {
+			firstBatch = append([]*Trigger(nil), batch...)
+		}
+		turns++
+		drained = append(drained, batch...)
+		batchSet := make(map[string]bool, len(batch))
+		for _, item := range batch {
+			batchSet[item.ID] = true
+		}
+		next := remaining[:0]
+		for _, item := range remaining {
+			if !batchSet[item.ID] {
+				next = append(next, item)
+			}
+		}
+		remaining = next
+		if turns > totalEvents {
+			sp.mu.Unlock()
+			t.Fatal("drain loop did not terminate")
+		}
+	}
+	sp.mu.Unlock()
+
+	wantTurns := (totalEvents + maxDeliveryBatch - 1) / maxDeliveryBatch
+	if turns != wantTurns {
+		t.Fatalf("事件合批退化: drained %d mixed events (multi-topic/multi-dir/mixed-source) in %d turns, want %d turns (maxDeliveryBatch=%d)", totalEvents, turns, wantTurns, maxDeliveryBatch)
+	}
+	if len(drained) != len(queue) {
+		t.Fatalf("drained %d events, want %d", len(drained), len(queue))
+	}
+	for i := range queue {
+		if drained[i].ID != queue[i].ID {
+			t.Fatalf("FIFO order violated at index %d: got %s, want %s", i, drained[i].ID, queue[i].ID)
+		}
+	}
+
+	// Verify each event in the mixed batch still carries its own topic, source, and sender.
+	prompt, meta := sp.buildDeliveryPromptWithTail(routerName, "duomu", firstBatch, larkDelivery{}, false, 300, "", coldDeliveryTail{})
+	if meta != nil {
+		t.Fatalf("auto-recall disabled mixed batch must have nil recall meta, got %+v", meta)
+	}
+	if !strings.Contains(prompt, "[collie] 20 new events (batched)") {
+		t.Fatalf("expected 20-event batched header, got:\n%s", prompt[:min(len(prompt), 200)])
+	}
+	for _, tr := range firstBatch {
+		if !strings.Contains(prompt, "#"+tr.ID+" · chat:main · "+tr.Source) {
+			t.Fatalf("prompt missing trigger header for %s (%s)", tr.ID, tr.Source)
+		}
+		if tr.Source == "worker" {
+			if w := sp.st.Workers[tr.Ref]; w != nil && w.Topic != "" {
+				if !strings.Contains(prompt, "#"+tr.ID+" · chat:main · worker · from "+w.Name+" · [topic: "+w.Topic+"]") {
+					t.Fatalf("prompt missing per-event topic tag for %s (topic=%q)", tr.ID, w.Topic)
+				}
+			}
+		}
+	}
+}
+
+func TestRouterBatchScopeIsolationAndAutoRecallBoundaries(t *testing.T) {
+	sp, _, _ := newProjectScopeTestEnv(t)
+
+	// Configure:
+	// - strictproj: strict isolation + instructions
+	// - instproj: non-strict + standing instructions
+	// - alpha / beta: non-strict, no standing instructions, both with project notes
+	if _, err := sp.SetProjectScopeConfig(ProjectScopeConfig{
+		Kind:               "project",
+		Name:               "strictproj",
+		Instructions:       "STRICT_ONLY_RULE",
+		StrictProjectScope: boolPtr(true),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.SetProjectScopeConfig(ProjectScopeConfig{
+		Kind:         "project",
+		Name:         "instproj",
+		Cwd:          "/work/instproj",
+		Instructions: "INST_SHARED_RULE",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.SetProjectScopeConfig(ProjectScopeConfig{
+		Kind:         "topic",
+		Name:         "inst-override",
+		Project:      "instproj",
+		Instructions: "INST_OVERRIDE_RULE",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeTestMemNote(t, sp, "notes/alpha.md", "# alpha\n- ALPHA_RECALL_SECRET\n")
+	writeTestMemNote(t, sp, "notes/beta.md", "# beta\n- BETA_RECALL_SECRET\n")
+	writeTestMemNote(t, sp, "notes/strictproj.md", "# strictproj\n- STRICT_RECALL_SECRET\n")
+
+	now := time.Now()
+	sp.mu.Lock()
+	addWorkerTrig := func(name, cwd, topic, text string, off int) *Trigger {
+		sp.st.Workers[name] = &Worker{Name: name, Kind: "codex", Thread: mainThread, Cwd: cwd, Topic: topic, CreatedAt: now.Add(-time.Hour)}
+		tr := &Trigger{
+			ID: sp.st.nextID("t"), Source: "worker", Thread: mainThread, From: name, Ref: name,
+			Text: text, At: now.Add(time.Duration(off) * time.Second), Status: "queued", Targets: []string{routerName},
+		}
+		sp.st.Triggers = append(sp.st.Triggers, tr)
+		return tr
+	}
+	tAlpha1 := addWorkerTrig("wk-a1", "/work/alpha", "topic-a1", "alpha 1", 1)
+	tAlpha2 := addWorkerTrig("wk-a2", "/work/alpha", "topic-a2", "alpha 2", 2)
+	tBeta := addWorkerTrig("wk-b1", "/work/beta", "topic-b1", "beta 1", 3)
+	tStrict := addWorkerTrig("wk-s1", "/work/strictproj", "topic-s1", "strict 1", 4)
+	tFollow := &Trigger{
+		ID: sp.st.nextID("t"), Source: taskFollowupSource, Thread: mainThread, From: routerName,
+		Ref: "tasks/demo.md", Text: "followup", At: now.Add(5 * time.Second), Status: "queued", Targets: []string{routerName},
+	}
+	sp.st.Triggers = append(sp.st.Triggers, tFollow)
+	tInst1 := addWorkerTrig("wk-i1", "/work/instproj", "inst-t1", "inst 1", 6)
+	tInst2 := addWorkerTrig("wk-i2", "/work/instproj", "inst-t2", "inst 2", 7)
+	tInstOverride := addWorkerTrig("wk-i3", "/work/instproj", "inst-override", "inst override", 8)
+
+	// 1. Strict isolation boundary: non-strict alpha+beta batch together, strictproj splits out, trailing followup splits after strictproj.
+	b1, _ := sp.routerDeliveryBatchLocked([]*Trigger{tAlpha1, tBeta, tStrict, tFollow}, false)
+	if len(b1) != 2 || b1[0].ID != tAlpha1.ID || b1[1].ID != tBeta.ID {
+		sp.mu.Unlock()
+		t.Fatalf("expected non-strict prefix [alpha1, beta] to stop before strictproj, got len=%d", len(b1))
+	}
+	b2, _ := sp.routerDeliveryBatchLocked([]*Trigger{tStrict, tFollow}, false)
+	if len(b2) != 1 || b2[0].ID != tStrict.ID {
+		sp.mu.Unlock()
+		t.Fatalf("strictproj must isolate from following unscoped trigger, got len=%d", len(b2))
+	}
+
+	// 2. Standing instructions boundary:
+	// - instproj triggers with identical inherited instructions across two topics CAN batch together;
+	// - topic with overriding instructions splits;
+	// - plain trigger without instructions splits from instproj.
+	bInst, _ := sp.routerDeliveryBatchLocked([]*Trigger{tInst1, tInst2, tInstOverride}, false)
+	if len(bInst) != 2 || bInst[0].ID != tInst1.ID || bInst[1].ID != tInst2.ID {
+		sp.mu.Unlock()
+		t.Fatalf("same-project identical instructions should batch and split before override, got len=%d", len(bInst))
+	}
+	bInstVsPlain, _ := sp.routerDeliveryBatchLocked([]*Trigger{tInst1, tAlpha1}, false)
+	if len(bInstVsPlain) != 1 || bInstVsPlain[0].ID != tInst1.ID {
+		sp.mu.Unlock()
+		t.Fatalf("trigger with standing instructions must split from trigger without instructions, got len=%d", len(bInstVsPlain))
+	}
+	sp.mu.Unlock()
+
+	// Verify shared instructions render once cleanly for the 2-topic instproj batch.
+	instPrompt, _ := sp.buildDeliveryPromptWithTail(routerName, "duomu", bInst, larkDelivery{}, false, 300, "", coldDeliveryTail{})
+	if !strings.Contains(instPrompt, "INST_SHARED_RULE") || !strings.Contains(instPrompt, "[项目常驻指令 · instproj]") {
+		t.Fatalf("expected shared project instructions header in multi-topic batch:\n%s", instPrompt)
+	}
+	if strings.Contains(instPrompt, "INST_OVERRIDE_RULE") {
+		t.Fatalf("unexpected override rule leaked into shared batch:\n%s", instPrompt)
+	}
+
+	// 3. AutoMemoryRecall ON:
+	// - Mixed non-strict projects [alpha, beta] batch together but MUST NOT leak cross-project recall.
+	// - Same-project multi-topic [alpha1, alpha2] batch together AND cleanly inject alpha's recall.
+	sp.st.Settings.AutoMemoryRecall = true
+	mixedPrompt, mixedMeta := sp.buildDeliveryPromptWithTail(routerName, "duomu", []*Trigger{tAlpha1, tBeta}, larkDelivery{}, false, 300, "", coldDeliveryTail{})
+	if mixedMeta != nil || strings.Contains(mixedPrompt, "ALPHA_RECALL_SECRET") || strings.Contains(mixedPrompt, "BETA_RECALL_SECRET") {
+		t.Fatalf("mixed-project batch with auto-recall ON leaked cross-project note: meta=%+v\n%s", mixedMeta, mixedPrompt)
+	}
+	if !strings.Contains(mixedPrompt, "[topic: topic-a1]") || !strings.Contains(mixedPrompt, "[topic: topic-b1]") {
+		t.Fatalf("mixed-project batch lost per-event topic headers:\n%s", mixedPrompt)
+	}
+
+	sameProjPrompt, sameProjMeta := sp.buildDeliveryPromptWithTail(routerName, "duomu", []*Trigger{tAlpha1, tAlpha2}, larkDelivery{}, false, 300, "", coldDeliveryTail{})
+	if sameProjMeta == nil || sameProjMeta.Project != "alpha" || sameProjMeta.Scope != "project:alpha" {
+		t.Fatalf("same-project multi-topic batch should keep project-level recall meta, got %+v", sameProjMeta)
+	}
+	if !strings.Contains(sameProjPrompt, "ALPHA_RECALL_SECRET") || strings.Contains(sameProjPrompt, "BETA_RECALL_SECRET") {
+		t.Fatalf("same-project multi-topic batch recall mismatch:\n%s", sameProjPrompt)
+	}
+}

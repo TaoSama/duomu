@@ -181,13 +181,6 @@ func (s *Server) superDismissResourceAlert(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	keys := []string{body.ID}
-	if matched := alerts[idx]; matched.Kind == deliveryAlertKind && matched.deliveryTarget != "" {
-		for _, tid := range matched.coveredTriggers {
-			if key := deliveryTriggerDismissKey(matched.deliveryTarget, tid); key != "" {
-				keys = append(keys, key)
-			}
-		}
-	}
 	tx, err := sp.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		log.Printf("dismiss resource alert: %v", err)

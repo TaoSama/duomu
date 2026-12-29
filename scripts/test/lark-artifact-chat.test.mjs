@@ -37,7 +37,7 @@ test("text links become one compact card per readable document, none for attache
   assert.doesNotMatch(cards[0], /data-lark-title|im-link-meta/);
   assert.ok(cards[0].includes(icons.svg("docx")));
   assert.match(cards[1], /data-lark-title="v1\.4 核对表"/);
-  assert.match(cards[1], /<strong class="im-link-title">v1\.4 核对表<\/strong><span class="im-link-meta"><span class="im-link-seg">飞书电子表格<\/span>/);
+  assert.match(cards[1], /<strong class="im-link-title">v1\.4 核对表<\/strong><span class="im-link-meta"><span class="im-link-seg im-link-type">飞书电子表格<\/span>/);
   assert.match(cards[2], /data-lark-kind="wiki"[^>]*>[^]*知识库文档/);
   assert.equal(C.textLinkCards([doc], [{ url: doc + "#x", text: "t" }], zh), "");
 });
@@ -64,7 +64,7 @@ test("a card takes the extension's preview: Feishu's title, type, owner and upda
     tone: "docx", name: "飞书文档", meta: "示例用户", updated_at: "2026-12-14T08:00:00Z", resolved: true };
   const titled = card("附件名");
   C.paintLinkPreview(titled, found);
-  assert.match(titled.innerHTML, /<strong class="im-link-title">升级指南<\/strong><span class="im-link-meta"><span class="im-link-seg">飞书文档<\/span><span class="im-link-seg">示例用户<\/span><span class="im-link-seg">更新于/);
+  assert.match(titled.innerHTML, /<strong class="im-link-title">升级指南<\/strong><span class="im-link-meta"><span class="im-link-seg im-link-type">飞书文档<\/span><span class="im-link-sep" aria-hidden="true">·<\/span><span class="im-link-seg im-link-author" title="示例用户">示例用户<\/span><span class="im-link-sep" aria-hidden="true">·<\/span><time class="im-link-seg im-link-time" datetime="2026-12-14T08:00:00Z" title="更新于 [^"]+" aria-label="更新于 [^"]+"><span class="visually-hidden">更新于 [^<]+<\/span><span class="im-link-time-text" aria-hidden="true">[^<]+<\/span><\/time>/);
   assert.equal(titled.dataset.larkTitle, "升级指南", "the reader tab gets Feishu's title");
   const painted = titled.innerHTML;
   C.paintLinkPreview(titled, { ...found, text: "改了" });

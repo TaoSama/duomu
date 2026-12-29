@@ -581,6 +581,8 @@ duomuApp.register(function* (shared) {
     // Turned away (the login form is up), or no hub and nothing to show yet.
     if (ses.status === "rejected" && ses.reason?.message === "unauthorized") {
       abortAttempt();
+      shared.sessionPrincipal = "";
+      globalThis.duomuXfer?.sweepDownloadCache?.({ all: true });
       if (typeof bootState !== "undefined") bootState = "login";
       if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("hidden");
       return;
@@ -608,6 +610,10 @@ duomuApp.register(function* (shared) {
     const su = ses.status === "rejected" ? await suSettled : await waitWithCap(suSettled);
     if (!stillCurrent()) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
+    if (ses.status === "fulfilled") {
+      shared.sessionPrincipal = ses.value?.principal || "";
+      globalThis.duomuXfer?.sweepDownloadCache?.({ principal: shared.sessionPrincipal });
+    }
     if (ses.status === "fulfilled" && typeof shared.refreshMobileQuickview === "function") shared.refreshMobileQuickview();
     if (ses.status === "fulfilled" && typeof shared.syncMobile5Tab === "function") shared.syncMobile5Tab();
     // Authenticated now: the history module deliberately skipped its request

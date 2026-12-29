@@ -323,6 +323,18 @@ func (e *kbEngine) resolveItemTitlesIfDueWith(ctx context.Context, now time.Time
 	return resolved, nil
 }
 
+// A document and its source conversation must both remain visible.
+const kbVisibleItemSQL = "o.kind='doc' AND " + kbLiveLinkTarget + " AND " + kbDocumentOriginVisible
+
+// Item summaries in the historical index include project titles. Never
+// return a stale copy when one of those relationships has been hidden.
+const kbItemIndexVisibleSQL = `(o.kind<>'doc' OR o.object_id NOT IN (
+    SELECT l.from_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
+    WHERE l.relation='item' AND o.kind='project' AND NOT (l.state='active' AND ` + kbLiveLinkTarget + ` AND ` + kbUnblockedLink + `)
+    UNION
+    SELECT l.to_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.from_id
+    WHERE l.relation='item' AND o.kind='project' AND NOT (l.state='active' AND ` + kbLiveLinkTarget + ` AND ` + kbUnblockedLink + `)))`
+
 // resolveGenericItemTitles upgrades visible doc items that still carry generic
 // placeholder titles using bounded concurrency (at most 3 workers) and
 // exponential retry backoff on failures.
@@ -350,8 +362,8 @@ func (in *kbIngest) resolveGenericItemTitlesWith(ctx context.Context, resolveFn 
 	}
 	rows, err := in.engine.db.Query(`SELECT o.object_id, o.title, i.canonical_url
 		FROM kb_objects o JOIN kb_items i ON i.object_id=o.object_id
-		WHERE o.kind=? AND o.status IN ('active','fading')
-		ORDER BY o.updated_at DESC, o.object_id ASC`, kbKindDoc)
+		WHERE ` + kbVisibleItemSQL + `
+		ORDER BY o.updated_at DESC, o.object_id ASC`)
 	if err != nil {
 		return 0, err
 	}
@@ -397,6 +409,7 @@ func (in *kbIngest) resolveGenericItemTitlesWith(ctx context.Context, resolveFn 
 		return 0, nil
 	}
 	type result struct {
+		err   error
 		id    string
 		title string
 		ok    bool
@@ -416,6 +429,12 @@ func (in *kbIngest) resolveGenericItemTitlesWith(ctx context.Context, resolveFn 
 				if ctx.Err() != nil {
 					return
 				}
+				if _, err := kbVisibleObject(in.engine.db, t.id); err != nil {
+					if !errors.Is(err, sql.ErrNoRows) {
+						resCh <- result{id: t.id, err: err}
+					}
+					continue
+				}
 				title, err := resolveFn(ctx, t.url)
 				if errors.Is(err, context.Canceled) {
 					return
@@ -434,6 +453,12 @@ func (in *kbIngest) resolveGenericItemTitlesWith(ctx context.Context, resolveFn 
 	var firstErr error
 	finishNow := in.engine.clock().Unix()
 	for r := range resCh {
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			continue
+		}
 		if !r.ok {
 			st := retries[r.id]
 			st.Attempts++
@@ -478,6 +503,13 @@ func (in *kbIngest) applyResolvedItemTitle(objectID, title string, now int64) er
 		return err
 	}
 	defer tx.Rollback()
+	obj, err := kbVisibleObject(tx, objectID)
+	if err != nil {
+		return err
+	}
+	if obj.Kind != kbKindDoc || !kbIsGenericFeishuTitle(obj.Title) {
+		return sql.ErrNoRows
+	}
 	var itemKind, canonURL string
 	if err := tx.QueryRow(`SELECT item_kind, canonical_url FROM kb_items WHERE object_id=?`, objectID).Scan(&itemKind, &canonURL); err != nil {
 		return err
@@ -653,6 +685,16 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 	if len(items) == 0 {
 		return nil, nil
 	}
+	chat, err := kbVisibleObject(tx, chatID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if chat.Kind != kbKindChat {
+		return nil, nil
+	}
 	whereName := strings.TrimSpace(chatTitle)
 	if whereName == "" {
 		whereName = strings.TrimSpace(ev.ChatName)
@@ -670,15 +712,33 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 		objectID := kbItemObjectID(it.CanonicalURL)
 		path := kbItemSummaryPath(objectID)
 
-		var existingTitle, existingStatus string
-		var existingSensitive int
-		err := tx.QueryRow(`SELECT title, status, sensitive FROM kb_objects WHERE object_id=?`, objectID).
-			Scan(&existingTitle, &existingStatus, &existingSensitive)
+		blocked, err := kbLinkPairExcluded(tx, objectID, chatID)
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
+			continue
+		}
+		var existingTitle, owner string
+		var visible bool
+		err = tx.QueryRow(`SELECT o.title,COALESCE(i.source_chat_id,''),`+kbVisibleItemSQL+`
+            FROM kb_objects o LEFT JOIN kb_items i ON i.object_id=o.object_id WHERE o.object_id=?`, objectID).Scan(&existingTitle, &owner, &visible)
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		if exists && (existingStatus == kbObjectTrashed || existingSensitive != 0) {
+		if exists && !visible {
+			continue
+		}
+		// A later mention can prove another link, but it cannot move a
+		// different room's title or context into the first owner's record.
+		if exists && owner != "" && owner != chatID {
+			if err := (&kbObjectStore{db: in.engine.db}).addProvenanceTx(tx, objectID, ev.Source, ev.Ref, "url:"+kbHash(it.CanonicalURL)[:16], now); err != nil {
+				return nil, err
+			}
+			if _, err := kbInsertGeneratedLink(context.Background(), tx, objectID, chatID, it.CanonicalURL); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		bestTitle := it.Title
@@ -756,45 +816,71 @@ func (in *kbIngest) writeItemSummary(objectID string) error {
 	if in == nil || in.engine == nil || objectID == "" {
 		return nil
 	}
-	db := in.engine.db
-	obj, err := (&kbObjectStore{db: db}).get(objectID)
+	tx, err := in.engine.db.Begin()
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
 		return err
 	}
-	if obj.Kind != kbKindDoc || obj.Status == kbObjectTrashed || obj.Sensitive {
-		return nil
-	}
-	var itemKind, canonURL, source, whereName string
-	var itemAt int64
-	err = db.QueryRow(`SELECT item_kind, canonical_url, source, where_name, item_at FROM kb_items WHERE object_id=?`, objectID).
-		Scan(&itemKind, &canonURL, &source, &whereName, &itemAt)
+	defer tx.Rollback()
+	obj, err := kbVisibleObject(tx, objectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	meta, err := loadKBEntityMeta(db, objectID)
+	content, source, err := in.renderItemSummary(tx, obj)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	pinned := ""
-	if note, noteErr := in.engine.store.readNote(objectID); noteErr == nil {
-		pinned = strings.TrimSpace(note)
+
+	if err := in.engine.store.writeText(obj.Path, content); err != nil {
+		return err
 	}
+	doc := searchDoc{
+		DocID:     "kb:" + kbKindDoc + ":" + obj.ID,
+		Kind:      searchKindKB,
+		Title:     obj.Title,
+		Body:      truncateUTF8Bytes(content, kbAggregateMaxBytes),
+		TS:        in.engine.clock().Unix(),
+		RouteJSON: kbRouteJSON(obj, kbEvent{Source: source}),
+	}.withHash()
+	if err := upsertSearchDoc(tx, doc); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (in *kbIngest) renderItemSummary(db kbDBQuerier, obj *kbObject) (string, string, error) {
+	objectID := obj.ID
+	var itemKind, canonURL, source, whereName string
+	var itemAt int64
+	err := db.QueryRow(`SELECT item_kind, canonical_url, source, where_name, item_at FROM kb_items WHERE object_id=?`, objectID).
+		Scan(&itemKind, &canonURL, &source, &whereName, &itemAt)
+	if err != nil {
+		return "", "", err
+	}
+	meta, err := loadKBEntityMeta(db, objectID)
+	if err != nil {
+		return "", "", err
+	}
+	note, err := in.engine.store.readNote(objectID)
+	if err != nil {
+		return "", "", err
+	}
+	pinned := strings.TrimSpace(note)
 
 	// Linked projects.
 	projRows, err := db.Query(`SELECT DISTINCT o.object_id, o.title FROM kb_links l
 		JOIN kb_objects o ON o.object_id = CASE WHEN l.from_id=? THEN l.to_id ELSE l.from_id END
 		WHERE (l.from_id=? OR l.to_id=?) AND l.relation=? AND l.state=?
-			AND o.kind=? AND o.status=?
+			AND o.kind=? AND o.status=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink+`
 		ORDER BY o.updated_at DESC, o.object_id`,
 		objectID, objectID, objectID, kbLinkItem, kbLinkActive, kbKindProject, kbObjectActive)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	type projRef struct{ id, title string }
 	var projects []projRef
@@ -802,13 +888,13 @@ func (in *kbIngest) writeItemSummary(objectID string) error {
 		var pr projRef
 		if err := projRows.Scan(&pr.id, &pr.title); err != nil {
 			projRows.Close()
-			return err
+			return "", "", err
 		}
 		projects = append(projects, pr)
 	}
 	projRows.Close()
 	if err := projRows.Err(); err != nil {
-		return err
+		return "", "", err
 	}
 
 	kindLabel := "文档"
@@ -847,19 +933,7 @@ func (in *kbIngest) writeItemSummary(objectID string) error {
 		b.WriteString("\n")
 	}
 
-	content := b.String()
-	if err := in.engine.store.writeText(obj.Path, content); err != nil {
-		return err
-	}
-	doc := searchDoc{
-		DocID:     "kb:" + kbKindDoc + ":" + obj.ID,
-		Kind:      searchKindKB,
-		Title:     obj.Title,
-		Body:      truncateUTF8Bytes(content, kbAggregateMaxBytes),
-		TS:        in.engine.clock().Unix(),
-		RouteJSON: kbRouteJSON(obj, kbEvent{Source: source}),
-	}.withHash()
-	return upsertSearchDoc(db, doc)
+	return b.String(), source, nil
 }
 
 func kbItemsRetryWait(attempts int) time.Duration {
@@ -941,6 +1015,93 @@ func kbLinkItemProjectTx(ctx context.Context, tx *sql.Tx, projectID, itemID, evi
 	return err
 }
 
+func kbDueItems(q kbQuerier, now int64, limit int) ([]kbDueItem, error) {
+	rows, err := q.Query(`SELECT i.object_id, i.item_kind, i.canonical_url, i.source,
+			i.source_chat_id, i.where_name, i.item_at, i.tag_attempts, o.title
+		FROM kb_items i
+		JOIN kb_objects o ON o.object_id=i.object_id
+		WHERE o.status=? AND `+kbVisibleItemSQL+` AND i.tagged_at IN (0, -1) AND i.next_tag_at<=?
+		ORDER BY i.item_at DESC, i.object_id ASC
+		LIMIT ?`, kbObjectActive, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	var todo []kbDueItem
+	for rows.Next() {
+		var it kbDueItem
+		if err := rows.Scan(&it.ObjectID, &it.ItemKind, &it.CanonURL, &it.Source,
+			&it.ChatID, &it.WhereName, &it.ItemAt, &it.TagAttempts, &it.Title); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		todo = append(todo, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return todo, nil
+}
+
+// The response can mix context from any item, project or tag in the
+// request. Rebuild the same input before committing any part of the batch.
+func (e *kbEngine) visibleItemPrompt(q kbQuerier, batch []kbDueItem, now int64) (string, map[string]kbDueItem, error) {
+	current, err := kbDueItems(q, now, kbItemsBatchSize*kbItemsMaxCallsPerTick)
+	if err != nil {
+		return "", nil, err
+	}
+	live := make(map[kbDueItem]bool, len(current))
+	for _, it := range current {
+		live[it] = true
+	}
+	for _, it := range batch {
+		if !live[it] {
+			return "", nil, nil
+		}
+	}
+	knownProjects, err := kbKnownProjects(q, e.store)
+	if err != nil {
+		return "", nil, err
+	}
+	tags, err := kbTopTags(q, kbTopTagsLimit)
+	if err != nil {
+		return "", nil, err
+	}
+	byKey := make(map[string]kbDueItem, len(batch))
+	in := KBItemsInput{
+		Language: kbLangChinese,
+		Projects: knownProjects,
+		Tags:     tags,
+		Items:    make([]KBItemRow, 0, len(batch)),
+	}
+	for _, it := range batch {
+		key := it.ItemKind + "/" + it.ObjectID
+		byKey[key] = it
+		atStr := ""
+		if it.ItemAt > 0 {
+			atStr = time.Unix(it.ItemAt, 0).Format("2006-01-02 15:04")
+		}
+		note, err := e.store.readNote(it.ObjectID)
+		if err != nil {
+			return "", nil, err
+		}
+		pinned := strings.TrimSpace(note)
+		in.Items = append(in.Items, KBItemRow{
+			Key:    key,
+			Kind:   it.ItemKind,
+			Title:  it.Title,
+			At:     atStr,
+			Where:  it.WhereName,
+			Pinned: pinned,
+		})
+	}
+	user, err := RenderKBItemsInput(in)
+	if err != nil {
+		return "", nil, err
+	}
+	return user, byKey, nil
+}
+
 // tagDueItems batch-tags untagged Feishu doc/minutes items via items.md
 // (up to kbItemsBatchSize per call and maxCalls per tick), links matched known
 // projects without inventing new ones, and backs off omitted or failed items.
@@ -952,28 +1113,8 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 	}
 	now := e.clock().Unix()
 	limit := kbItemsBatchSize * maxCalls
-	rows, err := e.db.Query(`SELECT i.object_id, i.item_kind, i.canonical_url, i.source,
-			i.source_chat_id, i.where_name, i.item_at, i.tag_attempts, o.title
-		FROM kb_items i
-		JOIN kb_objects o ON o.object_id=i.object_id
-		WHERE o.status=? AND o.sensitive=0 AND i.tagged_at IN (0, -1) AND i.next_tag_at<=?
-		ORDER BY i.item_at DESC, i.object_id ASC
-		LIMIT ?`, kbObjectActive, now, limit)
+	todo, err := kbDueItems(e.db, now, limit)
 	if err != nil {
-		return 0, err
-	}
-	var todo []kbDueItem
-	for rows.Next() {
-		var it kbDueItem
-		if err := rows.Scan(&it.ObjectID, &it.ItemKind, &it.CanonURL, &it.Source,
-			&it.ChatID, &it.WhereName, &it.ItemAt, &it.TagAttempts, &it.Title); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		todo = append(todo, it)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	if len(todo) == 0 {
@@ -986,46 +1127,14 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 		batch := todo[:n]
 		todo = todo[n:]
 
-		knownProjects, err := kbKnownProjects(e.db, e.store)
+		user, byKey, err := e.visibleItemPrompt(e.db, batch, now)
 		if err != nil {
 			return totalTagged, err
 		}
-		tags, err := kbTopTags(e.db, kbTopTagsLimit)
-		if err != nil {
-			return totalTagged, err
-		}
-		byKey := make(map[string]kbDueItem, len(batch))
-		in := KBItemsInput{
-			Language: kbLangChinese,
-			Projects: knownProjects,
-			Tags:     tags,
-			Items:    make([]KBItemRow, 0, len(batch)),
-		}
-		for _, it := range batch {
-			key := it.ItemKind + "/" + it.ObjectID
-			byKey[key] = it
-			atStr := ""
-			if it.ItemAt > 0 {
-				atStr = time.Unix(it.ItemAt, 0).Format("2006-01-02 15:04")
-			}
-			pinned := ""
-			if note, noteErr := e.store.readNote(it.ObjectID); noteErr == nil {
-				pinned = strings.TrimSpace(note)
-			}
-			in.Items = append(in.Items, KBItemRow{
-				Key:    key,
-				Kind:   it.ItemKind,
-				Title:  it.Title,
-				At:     atStr,
-				Where:  it.WhereName,
-				Pinned: pinned,
-			})
+		if len(byKey) == 0 {
+			continue
 		}
 		sys, err := RenderKBItemsSystem(kbLangChinese)
-		if err != nil {
-			return totalTagged, err
-		}
-		user, err := RenderKBItemsInput(in)
 		if err != nil {
 			return totalTagged, err
 		}
@@ -1056,6 +1165,16 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 		tx, err := e.db.Begin()
 		if err != nil {
 			return totalTagged, err
+		}
+		current, _, err := e.visibleItemPrompt(tx, batch, now)
+		if err != nil || current != user {
+			if rollbackErr := tx.Rollback(); rollbackErr != nil {
+				return totalTagged, errors.Join(err, rollbackErr)
+			}
+			if err != nil {
+				return totalTagged, err
+			}
+			continue
 		}
 		genProjects, err := kbGenerationProjects(tx)
 		if err != nil {
@@ -1178,7 +1297,7 @@ func (in *kbIngest) backfillItemsFromStoredOutbox() (int, error) {
 		return 0, nil
 	}
 	db := in.engine.db
-	rows, err := db.Query(`SELECT object_id, title FROM kb_objects WHERE kind=? AND status=? AND sensitive=0 ORDER BY object_id`,
+	rows, err := db.Query(`SELECT object_id, title FROM kb_objects o WHERE kind=? AND status=? AND `+kbLiveLinkTarget+` ORDER BY object_id`,
 		kbKindChat, kbObjectActive)
 	if err != nil {
 		return 0, err

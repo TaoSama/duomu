@@ -215,6 +215,7 @@ func serve() {
 		defer uh.Close()
 	}
 
+	srv.startXferHousekeep(ctx, dir)
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()

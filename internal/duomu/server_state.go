@@ -75,6 +75,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 	ctx, cancel := context.WithTimeout(withCachedLists(ctx), 5*time.Second)
 	defer cancel()
 	machines := s.herdr.Machines()
+	s.enrichMachinesConnState(machines, s.restartNow())
 	ws, err := s.herdr.Workspaces(ctx)
 	if err != nil {
 		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
