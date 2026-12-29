@@ -19,7 +19,7 @@ duomuApp.register(function* (shared) {
   // Branch tones on Duomu tokens: the three rotating branch colors, and a tint toward the surface.
   const TONE = { accent: "var(--info)", green: "var(--ok)", orange: "var(--attn)" };
   const tint = (c, p) => `color-mix(in srgb, ${c} ${p}%, var(--bg))`;
-  const ZMIN = 0.3, ZMAX = 2.5, ZFLOOR = 0.05, STEP = 1.25, WHEEL_MAX = 25, DRAG = 4, FIRST_MIN = 0.65, EDGE = 12;
+  const ZMIN = 0.3, ZMAX = 2.5, ZFLOOR = 0.05, STEP = 1.25, WHEEL_MAX = 25, DRAG = 4, TAP_SLOP = 10, TAP_LONG = 500, TAP_WINDOW = 1000, FIRST_MIN = 0.65, EDGE = 12;
 
   // One view at a time: the tree it draws (folding lives on its nodes), the layout, the shift that keeps a toggled
   // node in place, the zoom, the selected node.
@@ -322,38 +322,70 @@ duomuApp.register(function* (shared) {
     aside.innerHTML = shared.kbTopicsPanel(view.byId.get(view.sel) || view.root, view.root, view.parents);
   }
 
+  /** Nearest toggle whose transparent hit target covers (x, y). */
+  function nearestToggle(under, x, y, fallback = null) {
+    const dist = (g) => {
+      const r = (g.querySelector("rect:not(.kbm-toggle-hit)") || g).getBoundingClientRect();
+      return Math.hypot(r.left + r.width / 2 - x, r.top + r.height / 2 - y);
+    };
+    const near = under.filter((e) => e.classList?.contains("kbm-toggle-hit"))
+      .map((e) => { const g = e.closest("#kb-map-inner [data-kbm-toggle]"); return [g, g ? dist(g) : Infinity]; })
+      .reduce((a, b) => (b[1] < a[1] ? b : a), [fallback, Infinity]);
+    return near[0] ? { tg: near[0] } : {};
+  }
+
   /** What a click hit. On a phone the toggles' transparent targets outgrow their buttons (app-kb-map.css): a tap on a
    *  toggle's button toggles it, a tap on a node's shape picks the node, and elsewhere where targets overlap the
-   *  toggle whose button is nearest wins. */
-  function target(ev) {
+   *  toggle whose button is nearest wins. Touch taps pass the pointerdown coordinates so browser touch-adjustment
+   *  cannot shift a tap on a toggle onto its node. */
+  function target(ev, point) {
+    if (point && document.elementsFromPoint) {
+      const under = document.elementsFromPoint(point.x, point.y);
+      const vis = under.find((e) => {
+        const g = e.closest?.("#kb-map-inner [data-kbm-toggle]");
+        return g && e !== g && !e.classList?.contains("kbm-toggle-hit");
+      });
+      if (vis) return { tg: vis.closest("#kb-map-inner [data-kbm-toggle]") };
+      const nd = under.map((e) => e.closest?.("#kb-map-inner [data-kbm-node]")).find(Boolean);
+      if (nd) return { nd };
+      return nearestToggle(under, point.x, point.y);
+    }
     const tg = ev.target?.closest?.("#kb-map-inner [data-kbm-toggle]");
     if (!tg) return { nd: ev.target?.closest?.("#kb-map-inner [data-kbm-node]") };
     if (!ev.target.classList?.contains("kbm-toggle-hit") || !document.elementsFromPoint || ev.clientX == null) return { tg };
     const under = document.elementsFromPoint(ev.clientX, ev.clientY);
     const nd = under.map((e) => e.closest?.("#kb-map-inner [data-kbm-node]")).find(Boolean);
     if (nd) return { nd };
-    const dist = (g) => {
-      const r = (g.querySelector("rect:not(.kbm-toggle-hit)") || g).getBoundingClientRect();
-      return Math.hypot(r.left + r.width / 2 - ev.clientX, r.top + r.height / 2 - ev.clientY);
-    };
-    const near = under.filter((e) => e.classList?.contains("kbm-toggle-hit")).map((e) => { const g = e.closest("[data-kbm-toggle]"); return [g, dist(g)]; })
-      .reduce((a, b) => (b[1] < a[1] ? b : a), [tg, Infinity]);
-    return { tg: near[0] };
+    return nearestToggle(under, ev.clientX, ev.clientY, tg);
   }
 
   function bind() {
     if (bound) return;
     bound = true;
     const live = () => h().hashWantsMap() && h().state.map.mode === "topics" && view.root && shared.$("#kb-map-canvas");
+    const clock = (ev) => (typeof ev?.timeStamp === "number" && ev.timeStamp > 0 ? ev.timeStamp : Date.now());
     let drag = null, swallow = false;
     const touches = new Map();
-    let pinch = null;
+    let pinch = null, tap = null, tapClick = null, multiTouch = false;
     const spread = () => { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; };
     const inHost = (ev) => live() && ev.target?.closest?.("#kb-map-canvas");
     document.addEventListener("click", (ev) => {
       if (!live()) return;
-      if (swallow && ev.target?.closest?.("#kb-map-canvas")) { swallow = false; ev.stopPropagation(); ev.preventDefault(); return; }
-      const { tg, nd } = target(ev);
+      const onCanvas = !!ev.target?.closest?.("#kb-map-canvas");
+      if (swallow && onCanvas) { swallow = false; ev.stopPropagation(); ev.preventDefault(); return; }
+      let tapPoint = null;
+      if (onCanvas && (!ev.pointerType || ev.pointerType === "touch") && ev.detail !== 0) {
+        if (multiTouch || touches.size > 0) { ev.stopPropagation(); ev.preventDefault(); return; }
+        if (tapClick) {
+          const tc = tapClick;
+          tapClick = null;
+          if (clock(ev) - tc.at < TAP_WINDOW) {
+            if (tc.reject) { ev.stopPropagation(); ev.preventDefault(); return; }
+            tapPoint = tc;
+          }
+        }
+      }
+      const { tg, nd } = target(ev, tapPoint);
       if (tg) { ev.stopPropagation(); toggle(tg.dataset.kbmToggle); return; }
       if (nd) { ev.stopPropagation(); select(nd.dataset.kbmNode); return; }
       const open = ev.target?.closest?.("#kb-map-inspector [data-kbm-reveal]");
@@ -390,16 +422,30 @@ duomuApp.register(function* (shared) {
     // A mouse press that moves past DRAG pans the map and swallows its click; touch pans by itself (touch-action),
     // two fingers pinch.
     document.addEventListener("pointerdown", (ev) => {
-      const el = inHost(ev) && host();
-      if (!el) return;
       if (ev.pointerType === "mouse") {
+        tap = null; tapClick = null; multiTouch = false;
+        const el = inHost(ev) && host();
+        if (!el) return;
         const r = el.getBoundingClientRect();
         if (ev.button === 0 && ev.clientX - r.left < el.clientWidth && ev.clientY - r.top < el.clientHeight) drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sx: el.scrollLeft, sy: el.scrollTop, moved: false };
         return;
       }
       if (ev.pointerType !== "touch") return;
+      const el = inHost(ev) && host();
+      if (!el) {
+        if (touches.size > 0) { multiTouch = true; tap = null; }
+        else tapClick = null;
+        return;
+      }
+      if (touches.size === 0) { multiTouch = false; tapClick = null; }
       touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (touches.size === 2) pinch = { d: spread().d || 1, z: view.zoom };
+      if (touches.size === 1 && !multiTouch) {
+        tap = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sx: el.scrollLeft, sy: el.scrollTop, at: clock(ev), moved: false };
+      } else {
+        multiTouch = true;
+        tap = null;
+        if (touches.size === 2) pinch = { d: spread().d || 1, z: view.zoom };
+      }
     });
     document.addEventListener("pointermove", (ev) => {
       if (!drag && !touches.has(ev.pointerId)) return;
@@ -414,6 +460,12 @@ duomuApp.register(function* (shared) {
       }
       if (!touches.has(ev.pointerId)) return;
       touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (tap && ev.pointerId === tap.id && !tap.moved) {
+        if (Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) >= TAP_SLOP
+          || (el && Math.hypot(el.scrollLeft - tap.sx, el.scrollTop - tap.sy) >= DRAG)) {
+          tap.moved = true;
+        }
+      }
       if (pinch && touches.size === 2) { const s = spread(); zoomAt(pinch.z * (s.d / pinch.d), s.mx, s.my); }
     });
     const up = (ev) => {
@@ -423,8 +475,23 @@ duomuApp.register(function* (shared) {
         drag = null;
         return;
       }
+      if (!touches.has(ev.pointerId)) return;
       touches.delete(ev.pointerId);
       if (touches.size < 2) pinch = null;
+      if (tap && ev.pointerId === tap.id) {
+        const el = host(), now = clock(ev);
+        const moved = tap.moved
+          || Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) >= TAP_SLOP
+          || (el && Math.hypot(el.scrollLeft - tap.sx, el.scrollTop - tap.sy) >= DRAG);
+        const longPress = now - tap.at >= TAP_LONG;
+        tapClick = ev.type === "pointerup" && !multiTouch && !moved && !longPress
+          ? { x: tap.x, y: tap.y, at: now }
+          : { reject: true, at: now };
+        tap = null;
+      } else if (touches.size === 0 && multiTouch) {
+        tapClick = { reject: true, at: clock(ev) };
+      }
+      if (touches.size === 0) multiTouch = false;
     };
     document.addEventListener("pointerup", up);
     document.addEventListener("pointercancel", up);

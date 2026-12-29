@@ -34,6 +34,13 @@ test("topics map keeps nodes, focus and the view across clicks, keys and the vie
       const id = await toggle.getAttribute("data-kbm-toggle");
       await toggle.click();
       assert.equal(await expanded(page, id), "true");
+      // Mouse drag starting on the toggle pans the canvas without toggling.
+      const dBtn = await toggle.locator("rect:not(.kbm-toggle-hit)").boundingBox();
+      await page.mouse.move(dBtn.x + dBtn.width / 2, dBtn.y + dBtn.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(dBtn.x + dBtn.width / 2 - 24, dBtn.y + dBtn.height / 2, { steps: 4 });
+      await page.mouse.up();
+      assert.equal(await expanded(page, id), "true", "mouse drag on desktop must not toggle");
       await page.dblclick(`[data-kbm-node="${id}"]`);
       assert.equal(await expanded(page, id), "false", "a double click on an open subtopic closes it");
       await page.dblclick(`[data-kbm-node="${id}"]`);
@@ -82,6 +89,91 @@ test("topics map keeps nodes, focus and the view across clicks, keys and the vie
       await page.touchscreen.tap(onNode, node.y + node.height / 2);
       assert.equal(await expanded(page, id), "true");
       assert.equal(await page.getAttribute(`[data-kbm-node="${id}"]`, "aria-pressed"), "true");
+
+      // Tapping the left, center and right of +N expand buttons (and a collapse toggle) must always toggle rather
+      // than getting shifted onto the adjacent node by browser touch adjustment.
+      const tapButtonAt = async (tid, frac) => {
+        const rect = page.locator(`[data-kbm-toggle="${tid}"] rect:not(.kbm-toggle-hit)`);
+        await rect.scrollIntoViewIfNeeded();
+        const b = await rect.boundingBox();
+        const before = await expanded(page, tid);
+        await page.touchscreen.tap(b.x + b.width * frac, b.y + b.height / 2);
+        const after = await expanded(page, tid);
+        assert.notEqual(after, before, `toggle ${tid} at ${Math.round(frac * 100)}% width should flip from ${before}`);
+      };
+      // Reset the first toggle to closed, then test left (10%), middle (50%) and right (90%) on expand toggles.
+      await page.locator(`[data-kbm-node="${id}"]`).press("ArrowLeft");
+      assert.equal(await expanded(page, id), "false");
+      for (const frac of [0.1, 0.5, 0.9]) {
+        await tapButtonAt(id, frac);
+        assert.equal(await expanded(page, id), "true", `expand ${id} at ${Math.round(frac * 100)}%`);
+        await tapButtonAt(id, frac);
+        assert.equal(await expanded(page, id), "false", `collapse ${id} at ${Math.round(frac * 100)}%`);
+      }
+      // Second closed expand toggle (e.g. 「恢复」 +2) and a left-side expand toggle if present.
+      const otherIds = await page.$$eval('[data-kbm-toggle][aria-label^="展开"]', (els) => els.map((e) => e.dataset.kbmToggle));
+      const secondId = otherIds.find((x) => x !== id);
+      if (secondId) {
+        for (const frac of [0.1, 0.5, 0.9]) {
+          await tapButtonAt(secondId, frac);
+          assert.equal(await expanded(page, secondId), "true", `expand ${secondId} at ${Math.round(frac * 100)}%`);
+          await page.locator(`[data-kbm-node="${secondId}"]`).press("ArrowLeft");
+        }
+      }
+
+      // Drag, pinch zoom, second finger and long press starting on a +N toggle must never toggle it.
+      const cdp = await page.context().newCDPSession(page);
+      const btnCenter = async (tid) => {
+        const rect = page.locator(`[data-kbm-toggle="${tid}"] rect:not(.kbm-toggle-hit)`);
+        await rect.scrollIntoViewIfNeeded();
+        const b = await rect.boundingBox();
+        return { x: b.x + b.width * 0.5, y: b.y + b.height / 2 };
+      };
+      // 1) Drag (pan) starting on the toggle
+      let p = await btnCenter(id);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y, id: 1 }] });
+      for (let i = 1; i <= 5; i++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: p.x - i * 8, y: p.y, id: 1 }] });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.waitForTimeout(60);
+      assert.equal(await expanded(page, id), "false", "touch drag on toggle must not expand");
+
+      // 2) Pinch zoom with first finger on the toggle
+      p = await btnCenter(id);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y, id: 1 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y, id: 1 }, { x: p.x + 50, y: p.y + 50, id: 2 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: p.x - 15, y: p.y - 15, id: 1 }, { x: p.x + 80, y: p.y + 80, id: 2 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [{ x: p.x - 15, y: p.y - 15, id: 1 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.waitForTimeout(60);
+      assert.equal(await expanded(page, id), "false", "pinch zoom on toggle must not expand");
+
+      // 3) Second finger touching down (both release orders) must not expand
+      for (const releaseFirstFirst of [false, true]) {
+        p = await btnCenter(id);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y, id: 1 }] });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y, id: 1 }, { x: p.x + 40, y: p.y + 70, id: 2 }] });
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [releaseFirstFirst ? { x: p.x + 40, y: p.y + 70, id: 2 } : { x: p.x, y: p.y, id: 1 }],
+        });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await page.waitForTimeout(60);
+        assert.equal(await expanded(page, id), "false", `second finger (releaseFirstFirst=${releaseFirstFirst}) must not expand`);
+      }
+
+      // 4) Long press (>= 500ms) on the toggle must not expand
+      p = await btnCenter(id);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y, id: 1 }] });
+      await page.waitForTimeout(560);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.waitForTimeout(60);
+      assert.equal(await expanded(page, id), "false", "long press on toggle must not expand");
+
+      // A normal tap right after those gestures still expands cleanly.
+      await tapButtonAt(id, 0.1);
+      assert.equal(await expanded(page, id), "true", "normal tap after rejected gestures still expands");
     });
   } finally {
     await browser.close();

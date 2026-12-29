@@ -245,3 +245,76 @@ test("a partial topics map renders its points and retries portraits before cachi
   await shared.renderKBMap();
   assert.equal(reads, 2, "the complete response is reused");
 });
+
+test("touch tap uses pointerdown coordinates and rejects drag, pinch, second finger and long press", async () => {
+  const { shared, hosts, dispatch, document } = topicsHarness();
+  await shared.renderKBMap();
+  const inner = hosts.get("kb-map-inner");
+  const releaseId = inner.innerHTML.match(/data-kbm-node="(m\d+)"[^>]*aria-label="Release · 3"/)[1];
+  const canvas = hosts.get("kb-map-canvas");
+  const isExpanded = () => inner.innerHTML.includes(`data-kbm-node="${releaseId}"`) && new RegExp(`data-kbm-node="${releaseId}"[^>]*aria-expanded="true"`).test(inner.innerHTML);
+
+  const toggleGroup = {
+    dataset: { kbmToggle: releaseId },
+    closest: (sel) => (sel.includes("data-kbm-toggle") ? toggleGroup : sel.includes("kb-map-canvas") ? canvas : null),
+    querySelector: () => ({ getBoundingClientRect: () => ({ left: 186, top: 386, width: 17, height: 12 }) }),
+  };
+  const visibleRect = { classList: { contains: () => false }, closest: (sel) => (sel.includes("data-kbm-toggle") ? toggleGroup : sel.includes("kb-map-canvas") ? canvas : null) };
+  const hitRect = { classList: { contains: (c) => c === "kbm-toggle-hit" }, closest: (sel) => (sel.includes("data-kbm-toggle") ? toggleGroup : sel.includes("kb-map-canvas") ? canvas : null) };
+  const nodeGroup = { dataset: { kbmNode: releaseId }, closest: (sel) => (sel.includes("data-kbm-node") ? nodeGroup : sel.includes("kb-map-canvas") ? canvas : null) };
+  const nodeRect = { classList: { contains: () => false }, closest: (sel) => (sel.includes("data-kbm-node") ? nodeGroup : sel.includes("kb-map-canvas") ? canvas : null) };
+
+  // At x >= 190 the finger is on the visible +N button; at x < 190 browser touch-adjustment shifted into the node.
+  document.elementsFromPoint = (x) => (x >= 190 ? [visibleRect, hitRect, nodeRect] : [hitRect, nodeRect]);
+
+  // 1) Touch tap on visible button at x=194, browser shifts click to x=186 on hitRect -> still expands!
+  dispatch("pointerdown", hitRect, { pointerType: "touch", pointerId: 1, clientX: 194, clientY: 392, timeStamp: 100 });
+  dispatch("pointerup", hitRect, { pointerType: "touch", pointerId: 1, clientX: 194, clientY: 392, timeStamp: 140 });
+  dispatch("click", hitRect, { pointerType: "touch", clientX: 186, clientY: 392, detail: 1, timeStamp: 150 });
+  assert.equal(isExpanded(), true, "pointerdown on visible toggle beats shifted click coordinates");
+
+  // 2) Touch tap on node shape (x=184) -> selects node, keeps it expanded.
+  dispatch("pointerdown", hitRect, { pointerType: "touch", pointerId: 2, clientX: 184, clientY: 392, timeStamp: 300 });
+  dispatch("pointerup", hitRect, { pointerType: "touch", pointerId: 2, clientX: 184, clientY: 392, timeStamp: 340 });
+  dispatch("click", hitRect, { pointerType: "touch", clientX: 184, clientY: 392, detail: 1, timeStamp: 350 });
+  assert.equal(isExpanded(), true, "tap on node does not collapse toggle");
+
+  // 3) Drag (>= 10px) starting on toggle -> synthetic click must be swallowed.
+  dispatch("pointerdown", visibleRect, { pointerType: "touch", pointerId: 3, clientX: 194, clientY: 392, timeStamp: 500 });
+  dispatch("pointermove", visibleRect, { pointerType: "touch", pointerId: 3, clientX: 210, clientY: 392, timeStamp: 520 });
+  dispatch("pointerup", visibleRect, { pointerType: "touch", pointerId: 3, clientX: 210, clientY: 392, timeStamp: 540 });
+  dispatch("click", visibleRect, { pointerType: "touch", clientX: 194, clientY: 392, detail: 1, timeStamp: 550 });
+  assert.equal(isExpanded(), true, "dragged touch does not toggle");
+
+  // 4) Long press (>= 500ms) -> synthetic click must be swallowed.
+  dispatch("pointerdown", visibleRect, { pointerType: "touch", pointerId: 4, clientX: 194, clientY: 392, timeStamp: 1000 });
+  dispatch("pointerup", visibleRect, { pointerType: "touch", pointerId: 4, clientX: 194, clientY: 392, timeStamp: 1550 });
+  dispatch("click", visibleRect, { pointerType: "touch", clientX: 194, clientY: 392, detail: 1, timeStamp: 1560 });
+  assert.equal(isExpanded(), true, "long press does not toggle");
+
+  // 5) Second finger touches down -> synthetic click must be swallowed.
+  dispatch("pointerdown", visibleRect, { pointerType: "touch", pointerId: 5, clientX: 194, clientY: 392, timeStamp: 2000 });
+  dispatch("pointerdown", nodeRect, { pointerType: "touch", pointerId: 6, clientX: 240, clientY: 420, timeStamp: 2020 });
+  dispatch("pointerup", visibleRect, { pointerType: "touch", pointerId: 5, clientX: 194, clientY: 392, timeStamp: 2060 });
+  dispatch("click", visibleRect, { pointerType: "touch", clientX: 194, clientY: 392, detail: 1, timeStamp: 2070 });
+  dispatch("pointerup", nodeRect, { pointerType: "touch", pointerId: 6, clientX: 240, clientY: 420, timeStamp: 2090 });
+  dispatch("click", visibleRect, { pointerType: "touch", clientX: 194, clientY: 392, detail: 1, timeStamp: 2100 });
+  assert.equal(isExpanded(), true, "second finger does not toggle");
+
+  // 6) pointercancel -> synthetic click must be swallowed.
+  dispatch("pointerdown", visibleRect, { pointerType: "touch", pointerId: 7, clientX: 194, clientY: 392, timeStamp: 2500 });
+  dispatch("pointercancel", visibleRect, { pointerType: "touch", pointerId: 7, clientX: 194, clientY: 392, timeStamp: 2530 });
+  dispatch("click", visibleRect, { pointerType: "touch", clientX: 194, clientY: 392, detail: 1, timeStamp: 2540 });
+  assert.equal(isExpanded(), true, "cancelled touch does not toggle");
+
+  // 7) Clean single tap afterwards collapses it, and mouse click continues to work as before.
+  dispatch("pointerdown", hitRect, { pointerType: "touch", pointerId: 8, clientX: 194, clientY: 392, timeStamp: 3000 });
+  dispatch("pointerup", hitRect, { pointerType: "touch", pointerId: 8, clientX: 194, clientY: 392, timeStamp: 3030 });
+  dispatch("click", hitRect, { pointerType: "touch", clientX: 186, clientY: 392, detail: 1, timeStamp: 3040 });
+  assert.equal(isExpanded(), false, "clean tap after rejected gestures toggles cleanly");
+
+  dispatch("pointerdown", visibleRect, { pointerType: "mouse", pointerId: 9, button: 0, clientX: 194, clientY: 392, timeStamp: 3500 });
+  dispatch("pointerup", visibleRect, { pointerType: "mouse", pointerId: 9, button: 0, clientX: 194, clientY: 392, timeStamp: 3520 });
+  dispatch("click", visibleRect, { pointerType: "mouse", clientX: 194, clientY: 392, detail: 1, timeStamp: 3530 });
+  assert.equal(isExpanded(), true, "mouse click remains unaffected");
+});
