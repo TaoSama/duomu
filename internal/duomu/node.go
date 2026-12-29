@@ -222,6 +222,7 @@ type nodeReconnectLoopOptions struct {
 	onRevoked   func(hubURL string)
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) bool
+	jitter      func(time.Duration) time.Duration
 	logf        func(format string, args ...any)
 }
 
@@ -245,7 +246,7 @@ func runNodeReconnectLoop(ctx context.Context, opts nodeReconnectLoopOptions) {
 	if logf == nil {
 		logf = log.Printf
 	}
-	var state nodeReconnectState
+	state := nodeReconnectState{jitter: opts.jitter}
 	for ctx.Err() == nil {
 		if opts.waitResume != nil {
 			ok, wasPaused := opts.waitResume(ctx)
@@ -281,7 +282,8 @@ func runNodeReconnectLoop(ctx context.Context, opts nodeReconnectLoopOptions) {
 			continue
 		}
 		hubs = opts.hubs()
-		delay := state.onDisconnect(hubs, attemptHub, err, attemptConnected, nowFn().Sub(start))
+		end := nowFn()
+		delay := state.onDisconnect(end, hubs, attemptHub, err, attemptConnected, end.Sub(start))
 		nextHub := state.target(hubs, opts.fallbackHub)
 		logf("%s", formatNodeReconnectLog(attemptHub, nextHub, attemptConnected, err, opts.token, delay))
 		if !sleepFn(ctx, delay) {
@@ -399,7 +401,11 @@ func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin
 func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, sock string, srv *Server, api http.Handler, onConnect func()) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.Hub, "/")+nodeConnectPath, nil)
 	if err != nil {
-		return err
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return fmt.Errorf("invalid hub url: %w", ue.Err)
+		}
+		return fmt.Errorf("invalid hub url: %s", sanitizeNodeErrForLog(err, cfg.Token))
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("Connection", "Upgrade")

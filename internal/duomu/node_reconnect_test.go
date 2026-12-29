@@ -80,51 +80,190 @@ func TestNodeReconnectStateShortDisconnectRetriesPrimaryOnce(t *testing.T) {
 	)
 	hubs := []string{primary, standby}
 	kaErr := errors.New("keepalive timeout")
+	now := time.Date(2026, 12, 29, 23, 0, 0, 0, time.UTC)
 
-	var st nodeReconnectState
+	st := nodeReconnectState{jitter: func(span time.Duration) time.Duration { return span / 2 }}
 	if got := st.target(hubs, primary); got != primary {
 		t.Fatalf("initial target = %q, want %q", got, primary)
 	}
 
-	// Connected for 25s (<1m) then hit keepalive timeout: stay on primary once.
-	if delay := st.onDisconnect(hubs, primary, kaErr, true, 25*time.Second); delay != time.Second {
-		t.Fatalf("first short disconnect delay = %s, want 1s", delay)
+	// Connected for 25s (<1m) then hit keepalive timeout: stay on primary once with fast first delay.
+	if delay := st.onDisconnect(now, hubs, primary, kaErr, true, 25*time.Second); delay != 900*time.Millisecond {
+		t.Fatalf("first short disconnect delay = %s, want 900ms", delay)
 	}
 	if got := st.target(hubs, primary); got != primary {
 		t.Fatalf("after first short disconnect target = %q, want %q (must not touch standby)", got, primary)
 	}
 
-	// If it reconnects and drops again within <1m, same-hub retry budget (1) is
-	// spent so it rotates to standby and preserves exponential backoff (2s).
-	if delay := st.onDisconnect(hubs, primary, kaErr, true, 25*time.Second); delay != 2*time.Second {
-		t.Fatalf("second short disconnect delay = %s, want 2s", delay)
+	// Reconnects and drops again within <1m (elapsed 26s >= 15s ramp): same-hub retry budget (1) is spent so it rotates to standby.
+	now = now.Add(26 * time.Second)
+	if delay := st.onDisconnect(now, hubs, primary, kaErr, true, 25*time.Second); delay != 2100*time.Millisecond {
+		t.Fatalf("second short disconnect delay = %s, want 2.1s", delay)
 	}
 	if got := st.target(hubs, primary); got != standby {
 		t.Fatalf("after exhausted same-hub retries target = %q, want %q", got, standby)
 	}
 
-	// Standby answers 503 ha_fenced -> rotates back to primary in 1s.
-	if delay := st.onDisconnect(hubs, standby, errHubFenced, false, 100*time.Millisecond); delay != time.Second {
-		t.Fatalf("standby fenced delay = %s, want 1s", delay)
+	// Standby answers 503 ha_fenced -> rotates back to primary quickly (0.4-0.8s).
+	now = now.Add(2 * time.Second)
+	if delay := st.onDisconnect(now, hubs, standby, errHubFenced, false, 100*time.Millisecond); delay != 600*time.Millisecond {
+		t.Fatalf("standby fenced delay = %s, want 600ms", delay)
 	}
 	if got := st.target(hubs, primary); got != primary {
 		t.Fatalf("after standby fenced target = %q, want %q", got, primary)
 	}
 
-	// Once a stable (>1m) session occurs, backoff and same-hub retry budget reset.
-	if delay := st.onDisconnect(hubs, primary, kaErr, true, 2*time.Minute); delay != time.Second {
-		t.Fatalf("after stable session delay = %s, want 1s", delay)
+	// Once a stable (>1m) session occurs, backoff, fast window, and same-hub retry budget reset.
+	now = now.Add(2 * time.Minute)
+	if delay := st.onDisconnect(now, hubs, primary, kaErr, true, 2*time.Minute); delay != 900*time.Millisecond {
+		t.Fatalf("after stable session delay = %s, want 900ms", delay)
 	}
 	if got := st.target(hubs, primary); got != primary {
 		t.Fatalf("after stable session target = %q, want %q", got, primary)
 	}
 	// A subsequent short disconnect gets the 1 same-hub retry again.
-	if delay := st.onDisconnect(hubs, primary, kaErr, true, 25*time.Second); delay != 2*time.Second {
-		t.Fatalf("short disconnect after stable reset delay = %s, want 2s", delay)
+	now = now.Add(26 * time.Second)
+	if delay := st.onDisconnect(now, hubs, primary, kaErr, true, 25*time.Second); delay != 900*time.Millisecond {
+		t.Fatalf("short disconnect after stable reset delay = %s, want 900ms", delay)
 	}
 	if got := st.target(hubs, primary); got != primary {
 		t.Fatalf("target after reset short disconnect = %q, want %q", got, primary)
 	}
+}
+
+func TestNodeReconnectStateFastWindowAndLongOutageBackoff(t *testing.T) {
+	const (
+		primary = "https://primary.example.com"
+		standby = "https://standby.example.com"
+	)
+	hubs := []string{primary, standby}
+	err502 := errors.New("hub answered 502 Bad Gateway")
+	t0 := time.Date(2026, 12, 29, 23, 0, 0, 0, time.UTC)
+
+	t.Run("fast window focuses on primary during standby fenced cooldown then backs off after 45s", func(t *testing.T) {
+		st := nodeReconnectState{jitter: func(span time.Duration) time.Duration { return span }} // max of range
+		now := t0
+
+		// Stable session disconnects -> fast first retry to primary (1s max).
+		d := st.onDisconnect(now, hubs, primary, errors.New("EOF"), true, 5*time.Minute)
+		if d != nodeFastFirstDelayMax || st.target(hubs, primary) != primary {
+			t.Fatalf("t=0: delay=%s target=%s", d, st.target(hubs, primary))
+		}
+		now = now.Add(d)
+
+		// Attempt 1 on primary fails -> rotate to standby (2s max).
+		d = st.onDisconnect(now, hubs, primary, err502, false, 50*time.Millisecond)
+		if d != nodeFastRetryDelayMax || st.target(hubs, primary) != standby {
+			t.Fatalf("after primary fail: delay=%s target=%s", d, st.target(hubs, primary))
+		}
+		now = now.Add(d)
+
+		// Attempt 2 on standby gets 503 ha_fenced -> skip standby for 8s, back to primary (800ms max).
+		d = st.onDisconnect(now, hubs, standby, errHubFenced, false, 50*time.Millisecond)
+		if d != nodeFastFencedDelayMax || st.target(hubs, primary) != primary {
+			t.Fatalf("after standby fenced: delay=%s target=%s", d, st.target(hubs, primary))
+		}
+		now = now.Add(d)
+
+		// Next retries within 8s cooldown stay on primary at 2s intervals without hitting standby.
+		for i := 0; i < 3; i++ {
+			d = st.onDisconnect(now, hubs, primary, err502, false, 50*time.Millisecond)
+			if d != nodeFastRetryDelayMax || st.target(hubs, primary) != primary {
+				t.Fatalf("cooldown retry %d at +%s: delay=%s target=%s, want 2s primary", i+1, now.Sub(t0), d, st.target(hubs, primary))
+			}
+			now = now.Add(d)
+		}
+
+		// Once 8s cooldown expires, standby is probed again (allows delayed failover).
+		now = now.Add(3 * time.Second)
+		d = st.onDisconnect(now, hubs, primary, err502, false, 50*time.Millisecond)
+		if d != nodeFastRetryDelayMax || st.target(hubs, primary) != standby {
+			t.Fatalf("after cooldown expired at +%s: delay=%s target=%s, want standby", now.Sub(t0), d, st.target(hubs, primary))
+		}
+
+		// Past 15s ramp: retry delay widens to [1.6s, 2.6s] while staying in fast window.
+		now = t0.Add(nodeFastRampAfter + time.Second)
+		st.hubIdx = 0
+		d = st.onDisconnect(now, hubs, primary, err502, false, 50*time.Millisecond)
+		if d != nodeFastMidDelayMax {
+			t.Fatalf("mid-window delay at +%s: got %s, want %s", now.Sub(t0), d, nodeFastMidDelayMax)
+		}
+
+		// Past 45s fast window: transitions smoothly to exponential backoff (4s -> 8s -> 16s -> 32s).
+		now = t0.Add(nodeFastReconnectWindow + time.Second)
+		wantDelays := []struct {
+			hub       string
+			err       error
+			wantDelay time.Duration
+			wantNext  string
+		}{
+			{primary, err502, 4 * time.Second, standby},
+			{standby, errHubFenced, 1 * time.Second, primary},
+			{primary, err502, 8 * time.Second, standby},
+			{standby, errHubFenced, 1 * time.Second, primary},
+			{primary, err502, 16 * time.Second, standby},
+			{standby, errHubFenced, 1 * time.Second, primary},
+			{primary, err502, 32 * time.Second, standby},
+		}
+		st.hubIdx = 0
+		for i, tc := range wantDelays {
+			got := st.onDisconnect(now, hubs, tc.hub, tc.err, false, 50*time.Millisecond)
+			if got != tc.wantDelay || st.target(hubs, primary) != tc.wantNext {
+				t.Fatalf("post-window step %d: delay=%s next=%s, want %s %s", i+1, got, st.target(hubs, primary), tc.wantDelay, tc.wantNext)
+			}
+			now = now.Add(got)
+		}
+	})
+
+	t.Run("all hubs fenced exits fast window and backs off exponentially", func(t *testing.T) {
+		st := nodeReconnectState{jitter: func(span time.Duration) time.Duration { return span }}
+		now := t0
+		_ = st.onDisconnect(now, hubs, primary, errors.New("EOF"), true, 5*time.Minute)
+		now = now.Add(time.Second)
+
+		// Primary returns 503 ha_fenced -> fast hop to standby.
+		d := st.onDisconnect(now, hubs, primary, errHubFenced, false, 50*time.Millisecond)
+		if d != nodeFastFencedDelayMax || st.target(hubs, primary) != standby {
+			t.Fatalf("primary fenced: delay=%s next=%s", d, st.target(hubs, primary))
+		}
+		now = now.Add(d)
+
+		// Standby ALSO returns 503 ha_fenced -> cluster fully fenced, exits fast window into standard backoff.
+		d = st.onDisconnect(now, hubs, standby, errHubFenced, false, 50*time.Millisecond)
+		if d != time.Second || !st.fastSince.IsZero() {
+			t.Fatalf("both fenced: delay=%s fastSince=%v, want 1s and cleared fastSince", d, st.fastSince)
+		}
+		// Subsequent all-fenced rounds must ramp exponentially up to 32s.
+		var maxSeen time.Duration
+		for i := 0; i < 12; i++ {
+			now = now.Add(d)
+			d = st.onDisconnect(now, hubs, st.target(hubs, primary), errHubFenced, false, 50*time.Millisecond)
+			if d > maxSeen {
+				maxSeen = d
+			}
+		}
+		if maxSeen < 16*time.Second {
+			t.Fatalf("expected exponential backoff when all hubs fenced, max delay = %s", maxSeen)
+		}
+	})
+
+	t.Run("cold boot without prior connection uses standard exponential backoff", func(t *testing.T) {
+		st := nodeReconnectState{jitter: func(span time.Duration) time.Duration { return span }}
+		now := t0
+		want := []time.Duration{1 * time.Second, 1 * time.Second, 2 * time.Second, 1 * time.Second, 4 * time.Second, 1 * time.Second, 8 * time.Second}
+		for i, w := range want {
+			hub := st.target(hubs, primary)
+			err := err502
+			if hub == standby {
+				err = errHubFenced
+			}
+			got := st.onDisconnect(now, hubs, hub, err, false, 50*time.Millisecond)
+			if got != w {
+				t.Fatalf("cold boot step %d (%s): got %s, want %s", i+1, hub, got, w)
+			}
+			now = now.Add(got)
+		}
+	})
 }
 
 func TestNodeReconnectStateFailoverWhenPrimaryDead(t *testing.T) {
@@ -134,19 +273,21 @@ func TestNodeReconnectStateFailoverWhenPrimaryDead(t *testing.T) {
 	)
 	hubs := []string{primary, standby}
 	dialErr := errors.New("dial tcp: connection refused")
+	now := time.Date(2026, 12, 29, 23, 0, 0, 0, time.UTC)
 
 	t.Run("after short connected session primary dies", func(t *testing.T) {
-		var st nodeReconnectState
+		st := nodeReconnectState{jitter: func(span time.Duration) time.Duration { return span / 2 }}
 		// Connected 25s then dropped: 1 quick same-hub retry.
-		if delay := st.onDisconnect(hubs, primary, errors.New("EOF"), true, 25*time.Second); delay != time.Second {
-			t.Fatalf("delay = %s, want 1s", delay)
+		if delay := st.onDisconnect(now, hubs, primary, errors.New("EOF"), true, 25*time.Second); delay != 900*time.Millisecond {
+			t.Fatalf("delay = %s, want 900ms", delay)
 		}
 		if got := st.target(hubs, primary); got != primary {
 			t.Fatalf("target = %q, want %q", got, primary)
 		}
 		// That 1 retry fails to connect -> immediately rotate to standby.
-		if delay := st.onDisconnect(hubs, primary, dialErr, false, 200*time.Millisecond); delay != 2*time.Second {
-			t.Fatalf("failed retry delay = %s, want 2s", delay)
+		now = now.Add(time.Second)
+		if delay := st.onDisconnect(now, hubs, primary, dialErr, false, 200*time.Millisecond); delay != 1600*time.Millisecond {
+			t.Fatalf("failed retry delay = %s, want 1.6s", delay)
 		}
 		if got := st.target(hubs, primary); got != standby {
 			t.Fatalf("target after dead primary retry = %q, want %q", got, standby)
@@ -154,31 +295,34 @@ func TestNodeReconnectStateFailoverWhenPrimaryDead(t *testing.T) {
 	})
 
 	t.Run("after stable session primary dies", func(t *testing.T) {
-		var st nodeReconnectState
-		if delay := st.onDisconnect(hubs, primary, errors.New("EOF"), true, 5*time.Minute); delay != time.Second {
-			t.Fatalf("delay = %s, want 1s", delay)
+		st := nodeReconnectState{jitter: func(span time.Duration) time.Duration { return span / 2 }}
+		if delay := st.onDisconnect(now, hubs, primary, errors.New("EOF"), true, 5*time.Minute); delay != 900*time.Millisecond {
+			t.Fatalf("delay = %s, want 900ms", delay)
 		}
 		if got := st.target(hubs, primary); got != primary {
 			t.Fatalf("target = %q, want %q", got, primary)
 		}
 		// Single retry fails -> rotate to standby.
-		if delay := st.onDisconnect(hubs, primary, dialErr, false, 200*time.Millisecond); delay != 2*time.Second {
-			t.Fatalf("delay = %s, want 2s", delay)
+		now = now.Add(time.Second)
+		if delay := st.onDisconnect(now, hubs, primary, dialErr, false, 200*time.Millisecond); delay != 1600*time.Millisecond {
+			t.Fatalf("delay = %s, want 1.6s", delay)
 		}
 		if got := st.target(hubs, primary); got != standby {
 			t.Fatalf("target = %q, want %q", got, standby)
 		}
 		// Standby connects stably; even if hubs list is not reordered, staying on standby works.
-		if delay := st.onDisconnect(hubs, standby, errors.New("EOF"), true, 5*time.Minute); delay != time.Second {
-			t.Fatalf("standby stable disconnect delay = %s, want 1s", delay)
+		now = now.Add(5 * time.Minute)
+		if delay := st.onDisconnect(now, hubs, standby, errors.New("EOF"), true, 5*time.Minute); delay != 900*time.Millisecond {
+			t.Fatalf("standby stable disconnect delay = %s, want 900ms", delay)
 		}
 		if got := st.target(hubs, primary); got != standby {
 			t.Fatalf("target after stable standby disconnect = %q, want %q", got, standby)
 		}
 		// If hubs list IS reordered to [standby, primary], still tracks standby accurately.
 		reordered := []string{standby, primary}
-		if delay := st.onDisconnect(reordered, standby, errors.New("EOF"), true, 5*time.Minute); delay != time.Second {
-			t.Fatalf("reordered delay = %s, want 1s", delay)
+		now = now.Add(5 * time.Minute)
+		if delay := st.onDisconnect(now, reordered, standby, errors.New("EOF"), true, 5*time.Minute); delay != 900*time.Millisecond {
+			t.Fatalf("reordered delay = %s, want 900ms", delay)
 		}
 		if got := st.target(reordered, primary); got != standby {
 			t.Fatalf("reordered target = %q, want %q", got, standby)
@@ -186,60 +330,17 @@ func TestNodeReconnectStateFailoverWhenPrimaryDead(t *testing.T) {
 	})
 }
 
-func TestNodeReconnectStateHubRestartBackoff(t *testing.T) {
-	const (
-		primary = "https://primary.example.com"
-		standby = "https://standby.example.com"
-	)
-	hubs := []string{primary, standby}
-	err502 := errors.New("hub answered 502 Bad Gateway")
-
-	var st nodeReconnectState
-	// Primary restarts after >1m uptime: 1st retry at 1s, then 502 -> standby fenced (1s) -> 4s -> 8s -> 16s -> 32s.
-	type step struct {
-		hub       string
-		err       error
-		connected bool
-		dur       time.Duration
-		wantDelay time.Duration
-		wantNext  string
-	}
-	steps := []step{
-		{primary, errors.New("EOF"), true, 10 * time.Minute, 1 * time.Second, primary},
-		{primary, err502, false, 100 * time.Millisecond, 2 * time.Second, standby},
-		{standby, errHubFenced, false, 50 * time.Millisecond, 1 * time.Second, primary},
-		{primary, err502, false, 100 * time.Millisecond, 4 * time.Second, standby},
-		{standby, errHubFenced, false, 50 * time.Millisecond, 1 * time.Second, primary},
-		{primary, err502, false, 100 * time.Millisecond, 8 * time.Second, standby},
-		{standby, errHubFenced, false, 50 * time.Millisecond, 1 * time.Second, primary},
-		{primary, err502, false, 100 * time.Millisecond, 16 * time.Second, standby},
-		{standby, errHubFenced, false, 50 * time.Millisecond, 1 * time.Second, primary},
-		{primary, err502, false, 100 * time.Millisecond, 32 * time.Second, standby},
-	}
-	for i, tc := range steps {
-		if got := st.target(hubs, primary); got != tc.hub {
-			t.Fatalf("step %d: target = %q, want %q", i+1, got, tc.hub)
-		}
-		gotDelay := st.onDisconnect(hubs, tc.hub, tc.err, tc.connected, tc.dur)
-		if gotDelay != tc.wantDelay {
-			t.Fatalf("step %d: delay = %s, want %s", i+1, gotDelay, tc.wantDelay)
-		}
-		if next := st.target(hubs, primary); next != tc.wantNext {
-			t.Fatalf("step %d: next = %q, want %q", i+1, next, tc.wantNext)
-		}
-	}
-}
-
 func TestNodeReconnectLogSanitizesURLAndToken(t *testing.T) {
 	const secret = "tok-super-secret-12345"
+	const urlPass = "s3cr3tP@ssword!"
 	rawPrimary := "https://admin:pass123@hub.example.com:8443/base/?token=" + secret + "#frag"
 	rawStandby := "https://standby.example.com?access_token=" + secret
 
 	if got := sanitizeHubLogURL(rawPrimary); got != "https://hub.example.com:8443/base" {
 		t.Fatalf("sanitizeHubLogURL = %q, want https://hub.example.com:8443/base", got)
 	}
-	if got := sanitizeHubLogURL("not a url://\x7f"); got != "(invalid hub url)" {
-		t.Fatalf("sanitizeHubLogURL invalid = %q", got)
+	if got := sanitizeHubLogURL("https://admin:" + urlPass + "@bad host:443"); got != "(invalid hub url)" {
+		t.Fatalf("sanitizeHubLogURL invalid with password = %q", got)
 	}
 
 	line1 := formatNodeReconnectLog(rawPrimary, rawPrimary, true, errors.New("keepalive timeout"), secret, 2*time.Second)
@@ -255,6 +356,44 @@ func TestNodeReconnectLogSanitizesURLAndToken(t *testing.T) {
 	line3 := formatNodePausedDisconnectLog(rawPrimary, true, errors.New("EOF"), secret)
 	if !strings.Contains(line3, "https://hub.example.com:8443/base") || strings.Contains(line3, secret) {
 		t.Fatalf("unexpected paused disconnect log: %q", line3)
+	}
+
+	// Malformed URLs with embedded credentials in errors must never leak passwords.
+	for _, rawErr := range []string{
+		`parse "https://admin:` + urlPass + `@bad host:443/api/node/connect": invalid character " " in host name`,
+		`parse "https://admin:p@ss word@bad host/api": invalid character " " in host name`,
+		`proxy setting: invalid proxy URL "http://proxyuser:` + urlPass + `@bad proxy:8118"`,
+		`Get "https://admin:` + urlPass + `@hub.example.com:badport/api": dial error`,
+	} {
+		got := sanitizeNodeErrForLog(errors.New(rawErr), secret)
+		if strings.Contains(got, urlPass) || strings.Contains(got, "p@ss word") || strings.Contains(got, "proxyuser:") || strings.Contains(got, "admin:") {
+			t.Fatalf("sanitizeNodeErrForLog leaked credentials from %q -> %q", rawErr, got)
+		}
+		if !strings.Contains(got, "<redacted>@") {
+			t.Fatalf("expected <redacted>@ marker in %q", got)
+		}
+	}
+}
+
+func TestNodeSessionMalformedHubURLRedactsPassword(t *testing.T) {
+	const pass = "SuperSecretHubPass99"
+	for _, badHub := range []string{
+		"https://admin:" + pass + "@bad host:443",
+		"https://admin:" + pass + "@hub.example.com:notaport",
+		"http://admin:" + pass + "@hub.example.com/\x7f",
+	} {
+		cfg := nodeConfig{Hub: badHub, Token: "tok-123"}
+		err := nodeSessionForServer(t.Context(), cfg, "test-node-host", t.TempDir(), "", "", nil, http.NotFoundHandler(), nil)
+		if err == nil {
+			t.Fatalf("expected error for malformed hub %q", badHub)
+		}
+		if strings.Contains(err.Error(), pass) || strings.Contains(err.Error(), "admin:") {
+			t.Fatalf("nodeSessionForServer leaked password for %q: %v", badHub, err)
+		}
+		logged := formatNodeReconnectLog(badHub, badHub, false, err, cfg.Token, time.Second)
+		if strings.Contains(logged, pass) || strings.Contains(logged, "admin:") {
+			t.Fatalf("formatNodeReconnectLog leaked password for %q: %s", badHub, logged)
+		}
 	}
 }
 
@@ -291,6 +430,7 @@ func TestNodeReconnectLoopEndToEnd(t *testing.T) {
 				hubs:        func() []string { return cfg.hubCandidates() },
 				fallbackHub: cfg.Hub,
 				token:       cfg.Token,
+				jitter:      func(span time.Duration) time.Duration { return span / 2 },
 				runSession: func(ctx context.Context, hubURL string, onConnect func()) error {
 					c := cfg
 					c.Hub = hubURL
@@ -299,7 +439,6 @@ func TestNodeReconnectLoopEndToEnd(t *testing.T) {
 				onConnect: func() {
 					n := connects.Add(1)
 					if n == 1 {
-						// Drop the first tunnel right after hub attaches it (<1m session).
 						go func() {
 							deadline := time.Now().Add(2 * time.Second)
 							for time.Now().Before(deadline) {
@@ -348,8 +487,8 @@ func TestNodeReconnectLoopEndToEnd(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if len(delays) != 1 || delays[0] != time.Second {
-			t.Fatalf("delays = %v, want [1s]", delays)
+		if len(delays) != 1 || delays[0] != 900*time.Millisecond {
+			t.Fatalf("delays = %v, want [900ms]", delays)
 		}
 		if len(logs) == 0 || !strings.Contains(logs[0], primarySrv.URL) || strings.Contains(logs[0], tunnelTestToken) {
 			t.Fatalf("disconnect log missing primary URL or leaked token: %v", logs)
@@ -392,6 +531,7 @@ func TestNodeReconnectLoopEndToEnd(t *testing.T) {
 				hubs:        func() []string { return cfg.hubCandidates() },
 				fallbackHub: cfg.Hub,
 				token:       cfg.Token,
+				jitter:      func(span time.Duration) time.Duration { return span / 2 },
 				runSession: func(ctx context.Context, hubURL string, onConnect func()) error {
 					c := cfg
 					c.Hub = hubURL
@@ -450,7 +590,7 @@ func TestNodeReconnectLoopEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("restarting primary preserves backoff and logs standby url on 503", func(t *testing.T) {
+	t.Run("cold boot outage preserves exponential backoff and logs standby url on 503", func(t *testing.T) {
 		var primaryHits, standbyHits atomic.Int32
 		primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			primaryHits.Add(1)
@@ -480,6 +620,7 @@ func TestNodeReconnectLoopEndToEnd(t *testing.T) {
 				hubs:        func() []string { return cfg.hubCandidates() },
 				fallbackHub: cfg.Hub,
 				token:       cfg.Token,
+				jitter:      func(span time.Duration) time.Duration { return span },
 				runSession: func(ctx context.Context, hubURL string, onConnect func()) error {
 					c := cfg
 					c.Hub = hubURL
@@ -532,6 +673,37 @@ func TestNodeReconnectLoopEndToEnd(t *testing.T) {
 		}
 		if !sawStandbyFenced {
 			t.Fatalf("expected standby URL alongside 503 ha_fenced in logs, got %v", logs)
+		}
+	})
+
+	t.Run("401 unauthorized exits immediately via onRevoked", func(t *testing.T) {
+		var hits atomic.Int32
+		primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		}))
+		defer primarySrv.Close()
+
+		var revokedHub string
+		cfg := nodeConfig{Hub: primarySrv.URL, Hubs: []string{primarySrv.URL}, Token: tunnelTestToken}
+		runNodeReconnectLoop(t.Context(), nodeReconnectLoopOptions{
+			hubs:        func() []string { return cfg.hubCandidates() },
+			fallbackHub: cfg.Hub,
+			token:       cfg.Token,
+			runSession: func(ctx context.Context, hubURL string, onConnect func()) error {
+				c := cfg
+				c.Hub = hubURL
+				return nodeSessionForServer(ctx, c, "test-node-host", t.TempDir(), "", "", nil, http.NotFoundHandler(), onConnect)
+			},
+			onRevoked: func(hubURL string) {
+				revokedHub = hubURL
+			},
+		})
+		if hits.Load() != 1 {
+			t.Fatalf("401 hits = %d, want 1", hits.Load())
+		}
+		if revokedHub != primarySrv.URL {
+			t.Fatalf("revokedHub = %q, want %q", revokedHub, primarySrv.URL)
 		}
 	})
 }
