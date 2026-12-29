@@ -24,7 +24,7 @@ function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24, auto_pick_seconds: 1800,
   })) form[field] = { value: String(value) };
-  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "notify_stash", "mobile_quickview"]) {
+  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "auto_memory_recall", "notify_stash", "mobile_quickview"]) {
     form[field] = { checked: field === "bypass", addEventListener() {} };
   }
   actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };
@@ -215,6 +215,18 @@ test("model lists preserve both saved effort values on refresh and clear incompa
 });
 
 
+test("auto memory recall defaults off and saves without a router restart", async () => {
+  const f = fixture();
+  assert.equal(f.form.auto_memory_recall.checked, false);
+  for (const checked of [true, false]) {
+    f.form.auto_memory_recall.checked = checked;
+    await f.submit();
+    assert.equal(f.saved.auto_memory_recall, checked);
+    assert.deepEqual(f.labels(), ordinary);
+  }
+  assert.deepEqual(f.calls, ["save", "save"]);
+});
+
 test("quiet chat defaults off and can be saved both ways without restarting", async () => {
   const f = fixture();
   assert.equal(f.form.quiet_chat.checked, false);
@@ -270,7 +282,7 @@ test("experimental settings save through the main settings form actions", async 
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24, auto_pick_seconds: 1800,
   })) form[field] = { value: String(value) };
-  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "notify_stash", "mobile_quickview"]) {
+  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "auto_memory_recall", "notify_stash", "mobile_quickview"]) {
     form[field] = { checked: field === "bypass", addEventListener() {} };
   }
   actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };

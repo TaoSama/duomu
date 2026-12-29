@@ -415,6 +415,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		for i := range ns.RouterFailover.Chain {
 			ns.RouterFailover.Chain[i].Machine = s.machineByName(ns.RouterFailover.Chain[i].Machine)
 		}
+		if _, ok := fields["auto_memory_recall"]; !ok {
+			ns.AutoMemoryRecall = sp.st.Settings.AutoMemoryRecall
+		}
 		if _, ok := fields["promise_check"]; !ok {
 			ns.PromiseCheck = sp.st.Settings.PromiseCheck
 		}

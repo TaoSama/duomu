@@ -201,6 +201,13 @@ func (sp *Super) buildAutoRecallBlockResolved(resolved ResolvedProjectScopeConfi
 	if sp == nil || conflicted || (resolved.StrictProjectScope && resolved.Project == "") {
 		return "", nil
 	}
+	// Gate both direct file reads and index synchronization before either stage.
+	sp.mu.Lock()
+	enabled := sp.st.Settings.AutoMemoryRecall
+	sp.mu.Unlock()
+	if !enabled {
+		return "", nil
+	}
 	effProject := resolved.Project
 	strict := resolved.StrictProjectScope
 
