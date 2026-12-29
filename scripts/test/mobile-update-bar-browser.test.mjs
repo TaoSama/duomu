@@ -218,59 +218,136 @@ test("390px 5-tab in-flow #update-bar (ZH & EN): zero control occlusion across a
   assert.ok(Math.abs(narrowAudit.mainTop - narrowAudit.barBottom) <= 1, `344px .main (${narrowAudit.mainTop}) clears multi-line bar (${narrowAudit.barBottom})`);
 });
 
-test("Short landscape (568x390) chat with topics + pending bar + #update-bar keeps #super-input & send button visible and clickable above #mob-tabbar", async (t) => {
-  for (const cfg of [
-    { name: "568x390-en-light-desktop-ptr", width: 568, height: 390, mobile: false, lang: "en", theme: "light" },
-    { name: "568x390-zh-dark-touch-ptr", width: 568, height: 390, mobile: true, lang: "zh", theme: "dark" },
-  ]) {
-    const page = await openApp(t, { width: 390, height: 844, mobile: cfg.mobile, lang: cfg.lang, theme: cfg.theme }, "?clean#/collie");
-    await showRealUpdateBar(page);
-    await page.setViewportSize({ width: cfg.width, height: cfg.height });
-    await page.waitForTimeout(160);
+test("Short landscape (568x390) with/without #update-bar preserves all header/composer entries, >=44px touch hit heights, 210px keyboard send, and nav restore", async (t) => {
+  for (const withBar of [false, true]) {
+    for (const cfg of [
+      { name: `568x390-en-light-${withBar ? "on" : "off"}`, width: 568, height: 390, mobile: true, lang: "en", theme: "light" },
+      { name: `568x390-zh-dark-${withBar ? "on" : "off"}`, width: 568, height: 390, mobile: true, lang: "zh", theme: "dark" },
+    ]) {
+      const page = await openApp(t, { width: 390, height: 844, mobile: cfg.mobile, lang: cfg.lang, theme: cfg.theme }, "?clean#/collie");
+      if (withBar) await showRealUpdateBar(page);
+      await page.evaluate(() => {
+        const apply = document.getElementById("router-apply");
+        if (apply) { apply.hidden = false; apply.disabled = false; }
+      });
+      await page.setViewportSize({ width: cfg.width, height: cfg.height });
+      await page.waitForTimeout(160);
 
-    const pre = await page.evaluate(() => {
-      const rect = (el) => {
-        if (!el) return null;
-        const b = el.getBoundingClientRect();
-        return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), height: Math.round(b.height), width: Math.round(b.width) };
-      };
-      const bar = document.getElementById("update-bar");
-      const ptx = document.getElementById("ptx-bar");
-      const pending = document.getElementById("pending-wrap");
-      const input = document.getElementById("super-input");
-      const send = document.querySelector("#super-composer .send");
-      const tabs = document.getElementById("mob-tabbar");
-      const inR = rect(input);
-      const hitAtCenter = inR
-        ? document.elementFromPoint(Math.round((inR.left + inR.right) / 2), Math.round((inR.top + inR.bottom) / 2))
-        : null;
-      return {
-        bar: rect(bar),
-        ptx: rect(ptx),
-        pending: rect(pending),
-        input: inR,
-        send: rect(send),
-        tabs: rect(tabs),
-        hitTag: hitAtCenter?.tagName || "",
-        hitId: hitAtCenter?.id || "",
-        overflowX: document.documentElement.scrollWidth > window.innerWidth,
-      };
-    });
+      const pre = await page.evaluate(({ expectBar }) => {
+        const rect = (el) => {
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), height: Math.round(b.height), width: Math.round(b.width) };
+        };
+        // Pixel-by-pixel vertical hit height along center column using elementFromPoint
+        const hitHeight = (el) => {
+          if (!el) return 0;
+          const b = el.getBoundingClientRect();
+          if (b.width < 4 || b.height < 4) return 0;
+          const cx = Math.min(window.innerWidth - 1, Math.max(0, Math.round((b.left + b.right) / 2)));
+          const y0 = Math.max(0, Math.floor(b.top));
+          const y1 = Math.min(window.innerHeight - 1, Math.ceil(b.bottom));
+          let hits = 0;
+          for (let y = y0; y < y1; y++) {
+            const h = document.elementFromPoint(cx, y);
+            if (h && (h === el || el.contains(h) || h.contains(el))) hits++;
+          }
+          return hits;
+        };
+        const bar = document.getElementById("update-bar");
+        const hdrTrigger = document.querySelector("#duomu-hdr-slots .hs-trigger");
+        const dMeta = document.querySelector("#v-duomu .d-meta");
+        const routerApply = document.getElementById("router-apply");
+        const promptBtns = [...document.querySelectorAll("#super-composer .prompt-buttons-dock [data-prompt-button]")];
+        const ptxChip = document.querySelector("#ptx-bar .ptx-chip");
+        const pendingMain = document.querySelector("#pending-wrap .pending-main");
+        const pendingClear = document.querySelector("#pending-wrap .pending-clear-all");
+        const input = document.getElementById("super-input");
+        const send = document.querySelector("#super-composer .send");
+        const tabs = document.getElementById("mob-tabbar");
+        const tabBtns = [...document.querySelectorAll("#mob-tabbar .mob-tab")];
+        const inR = rect(input);
+        const hitAtCenter = inR
+          ? document.elementFromPoint(Math.round((inR.left + inR.right) / 2), Math.round((inR.top + inR.bottom) / 2))
+          : null;
+        return {
+          bar: expectBar ? rect(bar) : null,
+          barHitH: expectBar ? hitHeight(bar) : 0,
+          hdrTrigger: rect(hdrTrigger),
+          hdrTriggerHitH: hitHeight(hdrTrigger),
+          dMeta: rect(dMeta),
+          routerApply: rect(routerApply),
+          promptCount: promptBtns.length,
+          promptHitHs: promptBtns.map(hitHeight),
+          ptxChipHitH: hitHeight(ptxChip),
+          pendingMainHitH: hitHeight(pendingMain),
+          pendingClearHitH: hitHeight(pendingClear),
+          input: inR,
+          inputHitH: hitHeight(input),
+          send: rect(send),
+          sendHitH: hitHeight(send),
+          tabs: rect(tabs),
+          tabHitHs: tabBtns.map(hitHeight),
+          hitTag: hitAtCenter?.tagName || "",
+          hitId: hitAtCenter?.id || "",
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }, { expectBar: withBar });
 
-    assert.ok(pre.bar && pre.bar.height >= 28 && pre.bar.height <= 60, `${cfg.name}: #update-bar remains visible (${pre.bar?.height}px)`);
-    assert.equal(pre.bar.top, 0, `${cfg.name}: #update-bar stays top-anchored`);
-    assert.ok(pre.ptx && pre.ptx.height > 0, `${cfg.name}: topics bar is present and visible`);
-    assert.ok(pre.pending && pre.pending.height > 0, `${cfg.name}: pending confirm bar is present and visible`);
-    assert.ok(pre.tabs && pre.tabs.top > 0, `${cfg.name}: #mob-tabbar visible before focus`);
-    assert.ok(pre.input && pre.input.top >= pre.bar.bottom && pre.input.bottom <= pre.tabs.top + 1, `${cfg.name}: #super-input (${pre.input?.top}..${pre.input?.bottom}) stays cleanly between #update-bar (${pre.bar.bottom}) and #mob-tabbar (${pre.tabs?.top})`);
-    assert.ok(pre.send && pre.send.bottom <= pre.tabs.top + 1, `${cfg.name}: send button (${pre.send?.top}..${pre.send?.bottom}) stays above #mob-tabbar (${pre.tabs?.top})`);
-    assert.equal(pre.hitId, "super-input", `${cfg.name}: center of #super-input hits TEXTAREA#super-input, got ${pre.hitTag}#${pre.hitId}`);
-    assert.equal(pre.overflowX, false, `${cfg.name}: zero horizontal overflow`);
+      if (withBar) {
+        assert.ok(pre.bar && pre.bar.top === 0 && pre.barHitH >= 44, `${cfg.name}: #update-bar visible at y=0 with >=44px hit height (got ${pre.barHitH}px)`);
+      }
+      assert.ok(pre.hdrTrigger && pre.hdrTrigger.height >= 44 && pre.hdrTriggerHitH >= 44, `${cfg.name}: .hdr-slots trigger visible & >=44px hit height (got ${pre.hdrTriggerHitH}px)`);
+      assert.ok(pre.dMeta && pre.dMeta.height > 0, `${cfg.name}: .d-meta visible`);
+      assert.ok(pre.routerApply && pre.routerApply.width > 0 && pre.routerApply.height > 0, `${cfg.name}: #router-apply ("Restart to apply") visible`);
+      assert.ok(pre.promptCount >= 3 && pre.promptHitHs.every((h) => h >= 44), `${cfg.name}: .prompt-buttons-dock buttons visible & >=44px hit height (${pre.promptHitHs})`);
+      assert.ok(pre.ptxChipHitH >= 44, `${cfg.name}: #ptx-bar chip >=44px hit height (got ${pre.ptxChipHitH}px)`);
+      assert.ok(pre.pendingMainHitH >= 44, `${cfg.name}: #pending-wrap main >=44px hit height (got ${pre.pendingMainHitH}px)`);
+      assert.ok(pre.pendingClearHitH >= 44, `${cfg.name}: #pending-wrap clear-all >=44px hit height (got ${pre.pendingClearHitH}px)`);
+      assert.ok(pre.tabs && pre.tabs.top > 0 && pre.tabHitHs.length === 5 && pre.tabHitHs.every((h) => h >= 44), `${cfg.name}: 5 tabs visible & >=44px hit height (${pre.tabHitHs})`);
+      const minTop = withBar ? pre.bar.bottom : 0;
+      assert.ok(pre.input && pre.input.top >= minTop && pre.input.bottom <= pre.tabs.top + 1 && pre.inputHitH >= 44, `${cfg.name}: #super-input (${pre.input?.top}..${pre.input?.bottom}, hit=${pre.inputHitH}px) sits cleanly above #mob-tabbar (${pre.tabs?.top})`);
+      assert.ok(pre.send && pre.send.bottom <= pre.tabs.top + 1 && pre.sendHitH >= 44, `${cfg.name}: send button (${pre.send?.top}..${pre.send?.bottom}, hit=${pre.sendHitH}px) sits above #mob-tabbar (${pre.tabs?.top})`);
+      assert.equal(pre.hitId, "super-input", `${cfg.name}: center of #super-input hits TEXTAREA#super-input, got ${pre.hitTag}#${pre.hitId}`);
+      assert.equal(pre.overflowX, false, `${cfg.name}: zero horizontal overflow`);
 
-    // Real click on #super-input must succeed and focus the textarea (never intercepted by #mob-tabbar)
-    await page.locator("#super-input").click({ timeout: 3000 });
-    const activeId = await page.evaluate(() => document.activeElement?.id || "");
-    assert.equal(activeId, "super-input", `${cfg.name}: clicking #super-input focuses textarea`);
+      // Real clicks on previously hidden entries:
+      // 1. .hdr-slots trigger opens subscription/usage drawer
+      await page.locator("#duomu-hdr-slots .hs-trigger").click({ timeout: 3000 });
+      await page.locator("#duomu-hdr-slots .hs-panel").waitFor({ state: "visible", timeout: 3000 });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(80);
+
+      // 2. #router-apply ("Restart to apply") opens confirmation dialog
+      await page.locator("#router-apply").click({ timeout: 3000 });
+      await page.waitForFunction(() => document.getElementById("ask")?.open === true, null, { timeout: 3000 });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(80);
+
+      // 3. .prompt-buttons-dock buttons are directly clickable (trial-click all 3)
+      const pBtns = page.locator("#super-composer .prompt-buttons-dock [data-prompt-button]");
+      for (let i = 0; i < 3; i++) await pBtns.nth(i).click({ trial: true, timeout: 3000 });
+
+      // 4. Real click on #super-input focuses textarea; simulate 210px remaining keyboard height and verify send button stays actionable, then dismiss keyboard and verify 5-tab bar restores
+      await page.locator("#super-input").click({ timeout: 3000 });
+      assert.equal(await page.evaluate(() => document.activeElement?.id || ""), "super-input", `${cfg.name}: clicking #super-input focuses textarea`);
+      await page.locator("#super-input").fill("landscape check");
+      await page.setViewportSize({ width: cfg.width, height: 210 });
+      await page.waitForFunction(() => document.documentElement.classList.contains("kb-open"), null, { timeout: 3000 });
+      await page.waitForTimeout(100);
+      const kbBox = await page.evaluate(() => {
+        const s = document.querySelector("#super-composer .send")?.getBoundingClientRect();
+        const i = document.getElementById("super-input")?.getBoundingClientRect();
+        return { sendBottom: s ? Math.round(s.bottom) : 999, inputTop: i ? Math.round(i.top) : -1, tabVis: !document.getElementById("mob-tabbar")?.offsetParent };
+      });
+      assert.ok(kbBox.sendBottom <= 211, `${cfg.name}: send button (${kbBox.sendBottom}) fits inside 210px keyboard viewport`);
+      await page.locator("#super-composer .send").click({ timeout: 3000 });
+
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.setViewportSize({ width: cfg.width, height: cfg.height });
+      await page.waitForFunction(() => !document.documentElement.classList.contains("kb-open"), null, { timeout: 3000 });
+      await page.locator("#mob-tabbar").waitFor({ state: "visible", timeout: 3000 });
+    }
   }
 });
 

@@ -224,67 +224,36 @@
     margin-bottom: 0;
   }
 
-  /* Short narrow-landscape viewports (e.g. 568x390 phone sideways / split-screen):
-     portrait 5-tab (>= 500px tall) stays untouched; here compact #update-bar and
-     reclaim non-essential vertical chrome (.hdr-slots, .d-meta, .prompt-buttons-dock)
-     so #super-input & Send stay fully visible and clickable above #mob-tabbar
-     without hiding #update-bar or overlapping content. */
+  /* Short narrow-landscape (e.g. 568x390 sideways): portrait (> 480px) stays untouched.
+     Reflow .hdr-slots inline in .d-head and .prompt-buttons-dock inline beside #super-input
+     instead of hiding entries, keeping all touch targets >= 44px vertical hit height. */
   @media (max-height: 480px) {
-    body.mob-5tab > #update-bar {
-      min-height: 30px;
-      padding: calc(env(safe-area-inset-top) + 4px) 12px 4px;
-      font-size: var(--fs-small);
-      line-height: 1.25;
-    }
-
-    body.mob-5tab #v-duomu > .d-head {
-      min-height: 44px;
-      padding-block: 3px;
-    }
-
-    body.mob-5tab #v-duomu > .d-head > .hdr-slots,
-    body.mob-5tab #v-duomu .d-meta,
-    body.mob-5tab #super-composer .prompt-buttons-dock {
-      display: none;
-    }
-
-    body.mob-5tab #super-composer {
-      padding-top: 3px;
-      padding-bottom: 4px;
-    }
-
-    body.mob-5tab #super-composer .ptx-bar {
-      margin-bottom: 2px;
-    }
-
-    body.mob-5tab #super-composer .ptx-bar-row,
-    body.mob-5tab #super-composer .ptx-chips,
-    body.mob-5tab #super-composer .ptx-chip,
-    body.mob-5tab #super-composer .ptx-eye,
-    body.mob-5tab #super-composer .ptx-more {
-      min-height: 32px;
-    }
-
-    body.mob-5tab #super-composer .pending-wrap {
-      margin-bottom: 4px;
-    }
-
-    body.mob-5tab #super-composer .pending-bar,
-    body.mob-5tab #super-composer .pending-main,
-    body.mob-5tab #super-composer .pending-clear-all {
-      min-height: 34px;
-    }
-
-    body.mob-5tab #super-composer textarea {
-      min-height: 40px;
-      max-height: calc(var(--vh, 100dvh) * .22);
-      padding-top: 8px;
-      padding-bottom: 2px;
-    }
-
-    body.mob-5tab #super-composer .cbar {
-      padding: 2px 8px 4px;
-    }
+    body.mob-5tab #v-duomu > .d-head { flex-wrap: nowrap; min-height: 48px; padding-block: 2px; gap: 4px; }
+    body.mob-5tab #v-duomu > .d-head > .d-title { flex: 1 1 auto; min-width: 140px; }
+    body.mob-5tab #v-duomu .d-meta { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 6px; margin-top: 1px; }
+    body.mob-5tab #v-duomu .d-meta::-webkit-scrollbar,
+    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock::-webkit-scrollbar { display: none; }
+    body.mob-5tab #v-duomu .d-meta > :is(#router-status, #router-apply, #router-queue, #router-ctx) { flex: none; white-space: nowrap; }
+    body.mob-5tab #v-duomu .d-meta > #router-apply { order: 1; }
+    body.mob-5tab #v-duomu > .d-head > .hdr-slots { flex: 0 1 168px; max-width: 32%; min-width: 88px; order: 0; padding-top: 0; border-top: 0; }
+    body.mob-5tab #v-duomu > .d-head > .hdr-slots :is(.hs-wrap, .hs-trigger) { height: 44px; min-height: 44px; margin-left: 0; padding: 0 6px; }
+    body.mob-5tab #v-duomu .crew { padding-block: 2px; }
+    body.mob-5tab #super-composer { padding-top: 1px; padding-bottom: 2px; }
+    body.mob-5tab #super-composer .ptx-bar { margin-bottom: 0; }
+    body.mob-5tab #super-composer .pending-wrap { margin-bottom: 2px; }
+    body.mob-5tab #super-composer .cbox { flex-direction: row; flex-wrap: wrap; align-items: center; }
+    body.mob-5tab #super-composer .cbox > * { flex: 1 0 100%; min-width: 0; max-width: 100%; }
+    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock { flex: 0 1 auto; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 42%; padding: 0 0 0 4px; }
+    body.mob-5tab #super-composer .cbox > .prompt-buttons-dock [data-prompt-button] { min-width: 44px; min-height: 44px; }
+    body.mob-5tab #super-composer .cbox > .composer-editor { flex: 1 1 55%; min-width: 0; }
+    body.mob-5tab #super-composer .cbox > .composer-editor textarea { width: 100%; min-height: 44px; max-height: calc(var(--vh, 100dvh) * .22); padding: 10px 12px 4px; }
+    body.mob-5tab #super-composer .cbox > .cbar { padding: 0 6px 0; }
+    :root:is([data-mobile-platform="ios"], :not([data-mobile-platform="ios"])) body.mob-5tab.show-main #mob-tabbar.mob-tabbar { padding-top: 2px; padding-bottom: max(2px, env(safe-area-inset-bottom)); }
+    :root:is([data-mobile-platform="ios"], :not([data-mobile-platform="ios"])) body.mob-5tab #mob-tabbar.mob-tabbar .mob-tab { min-height: 44px; padding-block: 2px; gap: 1px; }
+    :root:is([data-mobile-platform="ios"], :not([data-mobile-platform="ios"])) body.mob-5tab #mob-tabbar.mob-tabbar .mob-tab-ico { height: 22px; }
+    html.kb-open body.mob-5tab #v-duomu > .d-head,
+    html.kb-open body.mob-5tab #v-duomu > .crew-strip,
+    html.kb-open body.mob-5tab #super-composer > #ptx-bar { display: none; }
   }
 
   /* ── Hide duplicate workbench bottom bar & automation 7-tab strip under 5-Tab ── */
