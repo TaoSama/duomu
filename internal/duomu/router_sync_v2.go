@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -63,14 +64,19 @@ func (sp *Super) syncRouterV2(ctx context.Context, machine string, client *http.
 		return next, sp.finishRouterSync(machine, remote.Dir, stored, next)
 	}
 
+	if err := peer.keepConflicts(ctx, dir, receipts, local, remote.Files, base, push, pull); err != nil {
+		return nil, err
+	}
 	if base == nil {
-		// Preserve first-contact authority even if staging is interrupted.
+		// Record the node's pre-push state for restart. A pending download
+		// has never been shared, including a handwritten legacy task index.
 		base = map[string]string{}
 		for p, f := range remote.Files {
+			if _, fetching := pull.Put[p]; fetching {
+				continue
+			}
 			base[p] = f.SHA
 		}
-	} else if err := peer.keepConflicts(ctx, dir, receipts, local, remote.Files, base, push, pull); err != nil {
-		return nil, err
 	}
 	// Equal files already constitute a common base. Leave both directions'
 	// uncommitted paths at their previous hashes.
@@ -116,7 +122,7 @@ func (sp *Super) syncRouterV2(ctx context.Context, machine string, client *http.
 	if pull.empty() {
 		return next, sp.finishRouterSync(machine, remote.Dir, agreed, next)
 	}
-	now, err := rs.pullTargets(ctx, dir, pull)
+	now, err := rs.pullTargets(ctx, dir, pull, local)
 	if err != nil {
 		return nil, err
 	}
@@ -165,18 +171,36 @@ func (sp *Super) beginRouterPublish(machine string, base map[string]string, id s
 	return sp.checkpointRouterBase(machine, pending)
 }
 
-func (rs *routerSync) pullTargets(ctx context.Context, dir string, pull routerChanges) (map[string]routerFile, error) {
+func (rs *routerSync) pullTargets(ctx context.Context, dir string, pull routerChanges, snap map[string]routerFile) (map[string]routerFile, error) {
 	now := map[string]routerFile{}
 	cutoff := time.Now().Add(-2 * time.Second).UnixNano()
 	read := func(p string) error {
-		meta, _, err := rs.cache.entry(ctx, dir, p, cutoff)
+		meta, stamp, err := rs.cache.entry(ctx, dir, p, cutoff)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		if err == nil {
-			now[p] = meta
+		if err != nil {
+			return err
 		}
-		return err
+		now[p] = meta
+		// On a case-insensitive volume the legacy spelling may resolve to
+		// the generated index. Require both its digest and file identity.
+		index := snap[routerTaskIndexPath]
+		if _, seen := snap[p]; seen || !strings.EqualFold(p, routerTaskIndexPath) || !index.generatedIndex() || index.SHA != meta.SHA {
+			return nil
+		}
+		f, err := routerSource(dir, routerTaskIndexPath)
+		if err != nil {
+			return err
+		}
+		canonical, err := routerStamp(f)
+		if err = errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+		if canonical.dev == stamp.dev && canonical.ino == stamp.ino {
+			snap[p] = index
+		}
+		return nil
 	}
 	for p := range pull.Put {
 		if err := read(p); err != nil {

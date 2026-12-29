@@ -15,7 +15,12 @@ import (
 // Use real merges, SQLite checkpoints, handlers, and filesystem publication.
 // A synchronous transport makes the precise request/response cut reproducible.
 func TestRouterV2RandomRestarts(t *testing.T) {
-	const seed = 91775
+	for _, seed := range []int64{91775, 92099, 122912, 314159} {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) { testRouterRandomRestarts(t, seed) })
+	}
+}
+
+func testRouterRandomRestarts(t *testing.T, seed int64) {
 	const rounds = 2048
 	rng := rand.New(rand.NewSource(seed))
 	sp, h, n := remoteRig(t)
@@ -23,6 +28,8 @@ func TestRouterV2RandomRestarts(t *testing.T) {
 	machine := sp.s.herdr.remote["mac"]
 	node := &Server{node: true}
 	cut, step, interrupts, switches := 0, 0, 0, 0
+	loseAck := false
+	offline := 0
 	machine.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Body != nil {
 			defer r.Body.Close()
@@ -40,7 +47,7 @@ func TestRouterV2RandomRestarts(t *testing.T) {
 			}
 			step++
 		}
-		if step == cut {
+		if step == cut || (loseAck && r.URL.Path == routerV2Path+"commit" && w.Code == http.StatusOK) {
 			interrupts++
 			w = httptest.NewRecorder()
 			http.Error(w, "interrupted", http.StatusConflict)
@@ -48,11 +55,32 @@ func TestRouterV2RandomRestarts(t *testing.T) {
 		return w.Result(), nil
 	})
 	machine.routerV2 = true
+	// Start with a real first contact. Lose a request or its response
+	// between manifest and publication, then recover using only durable state.
+	index := routerTaskIndexPath
+	if rng.Intn(2) == 0 {
+		index = "memory/tasks/INDEX.md"
+	}
+	routerCommitFile(t, h+"/"+routerTaskIndexPath, taskIndexHeader)
+	routerCommitFile(t, n+"/"+index, "handwritten")
+	routerCommitFile(t, h+"/initial", "created")
+	cut = 3 + rng.Intn(8) // GET chunk, prepare, PUT chunk or commit
+	if err := sp.syncRouter(t.Context()); err == nil || !strings.Contains(err.Error(), "interrupted") {
+		t.Fatalf("cut=%d err=%v", cut, err)
+	}
+	sp.rsync = routerSync{}
+	node = &Server{node: true}
+	cut = 0
 	routerCommitOK(t, sp.syncRouter(t.Context()))
+	for _, dir := range []string{h, n} {
+		routerCommitWant(t, dir+"/"+index, "handwritten")
+		routerCommitWant(t, dir+"/initial", "created")
+	}
 	paths := []string{"/a", "/b", "/c", "/d", "/e"}
 	want := map[string]string{}
 	for round := range rounds {
-		v2 := rng.Intn(4) != 0
+		loseAck = round%32 == 1
+		v2 := loseAck || rng.Intn(4) != 0
 		machine.routerV2 = v2
 		edits := 1 + rng.Intn(len(paths))
 		for _, i := range rng.Perm(len(paths))[:edits] {
@@ -84,6 +112,16 @@ func TestRouterV2RandomRestarts(t *testing.T) {
 			routerCommitOK(t, os.Chtimes(loser+"/a", past, past))
 		}
 		step, cut = 0, 1+rng.Intn(2*(edits+3))
+		var targets []string
+		if loseAck {
+			cut = 0
+			for _, i := range rng.Perm(len(paths))[:2] {
+				p := paths[i]
+				targets = append(targets, p)
+				want[p] = fmt.Sprintf("published %d %s", round, p)
+				routerCommitFile(t, h+p, want[p])
+			}
+		}
 		err := sp.syncRouter(t.Context())
 		if err != nil && !strings.Contains(err.Error(), "interrupted") {
 			t.Fatalf("round %d: %v", round, err)
@@ -92,7 +130,26 @@ func TestRouterV2RandomRestarts(t *testing.T) {
 		sp.rsync = routerSync{}
 		node = &Server{node: true}
 		cut = 0
-		machine.routerV2 = saved != "" || rng.Intn(2) == 0
+		machine.routerV2 = saved != "" || loseAck || rng.Intn(2) == 0
+		if loseAck {
+			if err == nil {
+				t.Fatal("expected lost commit response")
+			}
+			loseAck = false
+			for _, p := range targets {
+				routerCommitWant(t, n+p, want[p])
+			}
+			// The receiver can edit or delete already published files before
+			// reconciliation, even when its clock is behind the sender's.
+			edit, remove := targets[0], targets[1]
+			want[edit] = fmt.Sprintf("offline %d", round)
+			routerCommitFile(t, n+edit, want[edit])
+			past := time.Unix(1+rng.Int63n(100000), 0)
+			routerCommitOK(t, os.Chtimes(n+edit, past, past))
+			routerCommitOK(t, os.Remove(n+remove))
+			delete(want, remove)
+			offline++
+		}
 		if machine.routerV2 != v2 {
 			switches++
 		}
@@ -112,5 +169,5 @@ func TestRouterV2RandomRestarts(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("seed=%d rounds=%d interruptions=%d switches=%d", seed, rounds, interrupts, switches)
+	t.Logf("seed=%d rounds=%d interruptions=%d switches=%d offline=%d", seed, rounds, interrupts, switches, offline)
 }

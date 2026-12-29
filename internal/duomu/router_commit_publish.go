@@ -90,6 +90,18 @@ func (op routerEdit) install(ctx context.Context, dir string, stage *os.File) (*
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if stage != nil {
+		src, part := int(stage.Fd()), filepath.Base(op.part)
+		if err := checkRouterStamp(stage, part, op.staged); err != nil {
+			return nil, fmt.Errorf("part changed: %w", err)
+		}
+		if !op.mod.IsZero() {
+			ts := unix.NsecToTimespec(op.mod.UnixNano())
+			if err := unix.UtimesNanoAt(src, part, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				return nil, err
+			}
+		}
+	}
 	parent, err := routerEditParent(dir, op.path, false)
 	if err != nil {
 		return nil, err
@@ -119,15 +131,6 @@ func (op routerEdit) installAt(parent, stage *os.File) error {
 		return unix.Unlinkat(dst, name, 0)
 	}
 	src, part := int(stage.Fd()), filepath.Base(op.part)
-	if err := checkRouterStamp(stage, part, op.staged); err != nil {
-		return fmt.Errorf("part changed: %w", err)
-	}
-	if !op.mod.IsZero() {
-		ts := unix.NsecToTimespec(op.mod.UnixNano())
-		if err := unix.UtimesNanoAt(src, part, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return err
-		}
-	}
 	if op.prior == (uploadStamp{}) {
 		return createRouterFile(src, part, dst, name)
 	}

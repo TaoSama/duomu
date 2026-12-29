@@ -17,12 +17,27 @@ import (
 // outside the watched tree so a conflict cannot create another sync loop.
 func (peer routerPeer) keepConflicts(ctx context.Context, dir, stage string, local, remote map[string]routerFile, base map[string]string, push, pull routerChanges) error {
 	var root string
-	for p, l := range local {
-		r, ok := remote[p]
-		if !ok || l.SHA == r.SHA || l.SHA == base[p] || r.SHA == base[p] || isRemoteGeminiRulePath(p) || p == routerTaskIndexPath && (l.generatedIndex() || r.generatedIndex()) {
+	// First contact (also after loss of the base) follows Hub authority.
+	// Save node-only files before their planned deletion as well.
+	deletes := map[string]bool{}
+	if base == nil {
+		for _, p := range push.Del {
+			deletes[p] = true
+		}
+	}
+	for p, r := range remote {
+		l, exists := local[p]
+		if !exists && !deletes[p] || l.SHA == r.SHA || isRemoteGeminiRulePath(p) {
+			continue
+		}
+		if base != nil && (l.SHA == base[p] || r.SHA == base[p]) {
+			continue
+		}
+		if p == routerTaskIndexPath && (l.generatedIndex() || r.generatedIndex()) {
 			continue
 		}
 		_, send := push.Put[p]
+		send = send || deletes[p]
 		_, receive := pull.Put[p]
 		if !send && !receive {
 			continue

@@ -505,6 +505,11 @@ func (sp *Super) loadSyncBase(machine string) (map[string]string, error) {
 	if base == nil {
 		return nil, errors.New("invalid null router sync base")
 	}
+	for p, sha := range base {
+		if p != routerPending && !xferHashValid(sha) {
+			return nil, fmt.Errorf("invalid router sync base hash for %q", p)
+		}
+	}
 	return base, nil
 }
 

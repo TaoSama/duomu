@@ -66,7 +66,8 @@ func TestRouterV2RestartAndMerge(t *testing.T) {
 		t.Fatalf("empty file: %v", err)
 	}
 	routerCommitOK(t, sp.syncRouter(t.Context()))
-	if puts.Load() != 3 || gets.Load() != 1 {
+	// One first-contact conflict copy and one download of the newer edit.
+	if puts.Load() != 3 || gets.Load() != 2 {
 		t.Fatalf("unexpected retransmission: PUT %d GET %d", puts.Load(), gets.Load())
 	}
 	routerCommitOK(t, os.Remove(remote+"/large"))
