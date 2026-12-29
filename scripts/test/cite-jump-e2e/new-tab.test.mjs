@@ -18,6 +18,18 @@ async function opensTab(h, click) {
   return url;
 }
 
+// The test browser drops an intercepted page of another site in a background tab,
+// so what the new tab asked for says where the link went.
+async function opensSite(h, click) {
+  const [tab, request] = await Promise.all([
+    h.context.waitForEvent("page", { timeout: 5000 }),
+    h.context.waitForEvent("request", { predicate: (r) => r.isNavigationRequest() && r.url().startsWith("https:"), timeout: 5000 }),
+    click(),
+  ]);
+  await tab.close();
+  return request.url();
+}
+
 test("new tab: modifier and middle clicks open the original link instead of the reader", { skip: !playwrightPath }, async () => {
   const { chromium } = createRequire(import.meta.url)(playwrightPath);
   await withServer(async (origin) => {
@@ -44,7 +56,7 @@ test("new tab: modifier and middle clicks open the original link instead of the 
       const modifiers = [mac ? "Meta" : "Control"], other = [mac ? "Control" : "Meta"];
       assert.match(await opensTab(h, () => cite.click({ modifiers })), fileTab, modifiers[0]);
       assert.equal(await feishu.evaluate((a) => a.target), "_blank");
-      assert.equal(await opensTab(h, () => feishu.click({ modifiers })), "https://team.feishu.cn/docx/D1", modifiers[0]);
+      assert.equal(await opensSite(h, () => feishu.click({ modifiers })), "https://team.feishu.cn/docx/D1", modifiers[0]);
       assert.match(await opensTab(h, () => cite.click({ button: "middle" })), fileTab, "middle click");
       assert.match(await opensTab(h, () => pathLink.click({ modifiers })), fileTab, "a file path in a message");
       assert.equal(await page.evaluate(() => document.querySelector("#app").classList.contains("has-file")), false, "the reader stays closed");
