@@ -24,6 +24,8 @@
 
 侧栏长按 500ms 弹菜单。手指抬起时 Chromium 会补发 `mousedown` 和 `click`，`mousedown` 会把刚弹出的菜单关掉，所以菜单弹出后要在 `touchend` 上 `preventDefault()`。行上还要 `user-select: none`，否则长按会选中文字。无头 Chromium 不发 `contextmenu`，真机 Android 可能会发，两条路都要能用。
 
+键盘弹出后，`app.js` 的 `setVH()` 会把正在输入的框滚进可见范围，范围是页面正文、输入栏和弹窗（`.auto-body, .composer, dialog`）。新的滚动容器不在这三类里时要补上，否则输入框会留在键盘后面。回归用 `scripts/test/mobile-clipped-text-browser.test.mjs`。
+
 ## 返回
 
 PWA 没有浏览器的返回按钮，靠系统返回手势走 `history`。从通知或链接直接打开某个会话时，历史只有一条，返回会直接退出 app。所以手机冷启动到深链时，先在下面垫一条 `#/`。
