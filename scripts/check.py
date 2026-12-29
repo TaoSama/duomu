@@ -78,6 +78,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
+    "scripts/test/inbox-loading-shift-browser.test.mjs",
 )
 
 

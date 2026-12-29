@@ -88,6 +88,18 @@
 .inbox-item { position: relative; overflow: hidden; }
 .inbox-item + .inbox-item { border-top: var(--bw) solid var(--line); }
 .inbox-row { position: relative; z-index: 1; cursor: pointer; background: var(--bg); }
+/* Rows below the fold are laid out at this content height until they are first drawn; the generic
+   .auto-body .row guess is almost twice as tall and made the whole list jump up. */
+.auto-body .inbox-row { contain-intrinsic-size: auto 44px; }
+.inbox-split[aria-busy="true"] { pointer-events: none; }
+.inbox-split[aria-busy="true"] .inbox-ch { background: var(--bg-2); }
+.inbox-split[aria-busy="true"] .inbox-read-all { width: 92px; }
+.inbox-split[aria-busy="true"] .inbox-chip { width: 80px; }
+.inbox-split[aria-busy="true"] .inbox-name { flex: 1; }
+.inbox-split[aria-busy="true"] .skel-line { display: inline-block; vertical-align: middle; }
+@media (max-width: 1180px) {
+  .inbox-split[aria-busy="true"] .inbox-ch { width: 96px; }
+}
 .inbox-item:has(:focus-visible) .inbox-row:not(.sel) { background: var(--bg-2); }
 .inbox-open { border: 0; padding: 0; background: transparent; line-height: inherit; text-align: left; cursor: pointer; }
 .inbox-pin { display: inline-flex; flex: none; color: var(--pin); }
@@ -99,6 +111,7 @@
 .inbox-item:has(:focus-visible) .inbox-acts { position: static; opacity: 1; pointer-events: auto; }
 @media not all and (pointer: coarse) {
   .inbox-l1 { min-height: 24px; }
+  .auto-body .inbox-row { contain-intrinsic-size: auto 46px; }
   .inbox-item:hover .inbox-row:not(.sel) { background: var(--bg-2); }
   .inbox-item:hover .inbox-acts { position: static; opacity: 1; pointer-events: auto; }
 }

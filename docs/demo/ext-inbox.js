@@ -31,6 +31,7 @@
   const unreadActive = (c) => unread(c) && !c.muted;
   const atMe = (c) => unread(c) && c.at_me;
   const AI_ON = "on";
+  const INBOX_SKELETON_CHANNELS = 3, INBOX_SKELETON_CHIPS = 3, INBOX_SKELETON_ROWS = 8;
   const INBOX_ALL = ":all";
   const SUB_DEFS = [
     ["", "inbox.filterAll", "全部", () => true, "message-square-text", false],
@@ -252,6 +253,24 @@
         <span class="inbox-search-meta"${query.trim() ? "" : " hidden"}><span class="inbox-search-cnt">${count}</span><button type="button" class="inbox-search-clr" data-inbox-search-clear aria-label="${esc(tx("inbox.clearSearch", null, "清空搜索"))}" data-tip="${esc(tx("inbox.clearSearch", null, "清空搜索"))}">${ico("x")}</button></span>
       </div>`;
 
+    // Stands in for the inbox until its first answer. It wears the real controls' classes, so
+    // every breakpoint gives it their sizes and the first conversation lands where its row was.
+    function inboxSkeletonHTML(channel) {
+      const label = esc(tx("auto.loading", null, "正在读取…"));
+      const row = `<li class="inbox-item"><div class="row inbox-row skel-row"><span class="inbox-ava"></span><div class="inbox-main"><div class="inbox-l1"><span class="inbox-name">&nbsp;<span class="skel-line"></span></span></div><div class="inbox-l2"><span class="inbox-prev">&nbsp;<span class="skel-line short"></span></span></div></div></div></li>`;
+      const head = channel === AI_ON ? '<div class="inbox-head"></div>'
+        : `<div class="inbox-filter-rail"><div class="inbox-chips">${'<span class="inbox-chip"></span>'.repeat(INBOX_SKELETON_CHIPS)}</div></div>`;
+      return `<div class="inbox-split" role="status" aria-busy="true" aria-label="${label}">
+        <div class="inbox-chs" aria-hidden="true">${'<span class="inbox-ch"></span>'.repeat(INBOX_SKELETON_CHANNELS)}</div>
+        <div class="inbox-col" aria-hidden="true">
+          <div class="inbox-search-actions"><div class="inbox-search input-group"></div><span class="btn small ghost inbox-read-all"></span></div>
+          ${head}
+          <div class="card inbox-list"><ul class="rows">${row.repeat(INBOX_SKELETON_ROWS)}</ul></div>
+        </div>
+        <div class="inbox-detail" aria-hidden="true"><div class="card conv-empty-card"></div></div>
+      </div>`;
+    }
+
     function inboxHTML(r, cur, detail, channel, sub, opts = {}) {
       const convs = listed(r), query = String(opts.query || ""), helpOpen = !!opts.helpOpen;
       const introText = inboxIntro(r), p = inboxPlace(r, channel, sub, opts.workbench);
@@ -286,7 +305,7 @@
 
     return {
       shortTime, githubChannels: (r, help, workbench) => ({ nav: workbench ? "" : channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }),
-      inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace,
+      inboxHTML, inboxSkeletonHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace,
       inboxFilters: {
         channel: INBOX_ALL, aiChannel: AI_ON, get subs() { return getSubs(); },
         listed, unread, atMe, filterCount, chip: inboxChipHTML, chips: inboxChipsHTML, rail: inboxFilterRailHTML,

@@ -200,6 +200,8 @@ duomuApp.register(function* (shared) {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
       (0, shared.revealMem)();
     } else if (have || tab === "hooks") drawAuto(have, restore);
+    // An open conversation, the GitHub channel and the workbench are laid out differently.
+    else if (tab === "inbox" && !embedded && !shared.inboxCur && shared.inboxChannel !== "github") body.innerHTML = duomuExt.inboxSkeletonHTML(shared.inboxChannel);
     else body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`;
     const loaded = loadAuto(have ? null : restore);
     if (all && tab !== "inbox") {
