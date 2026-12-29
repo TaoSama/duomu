@@ -104,6 +104,46 @@ test("the floating task panel stays clear of a widened foldable sidebar", () => 
   assert.ok(box.panelLeft >= box.sideRight, `task panel (${box.panelLeft}) overlaps widened sidebar (${box.sideRight})`);
 }));
 
+test("the floating task panel stays clear of a widened narrow desktop sidebar", async () => {
+  for (const { width, sideW } of [
+    { width: 720, sideW: 300 },
+    { width: 740, sideW: 320 },
+    { width: 760, sideW: 340 },
+  ]) {
+    await withPage({ width, height: 800, mobile: false, hash: "#/collie" }, async (page) => {
+      await page.evaluate((sw) => {
+        localStorage.setItem("duomu.sidebarCollapsed", "false");
+        localStorage.setItem("duomu.sideW", String(sw));
+      }, sideW);
+      await page.reload();
+      await page.locator("#task-btn").click();
+      await page.locator("#task-panel:not([hidden])").waitFor({ state: "visible" });
+      const box = await page.evaluate(() => {
+        const side = document.querySelector(".side");
+        const panel = document.querySelector("#task-panel");
+        const sr = side.getBoundingClientRect();
+        const pr = panel.getBoundingClientRect();
+        const hit = document.elementFromPoint(sr.right - 10, pr.top + 20);
+        return {
+          sideRight: Math.round(sr.right),
+          panelLeft: Math.round(pr.left),
+          panelWidth: Math.round(pr.width),
+          sideClickable: !!hit && side.contains(hit),
+        };
+      });
+      assert.equal(box.sideRight, sideW, `${width}px mouse: sidebar width should be ${sideW}`);
+      assert.ok(box.panelLeft >= box.sideRight, `${width}/${sideW}px mouse: task panel (${box.panelLeft}) overlaps widened sidebar (${box.sideRight})`);
+      assert.equal(box.sideClickable, true, `${width}/${sideW}px mouse: task panel blocks clicks on widened sidebar`);
+      // Double-clicking the sidebar grip clears --side-set from both #app and #task-panel.
+      await page.locator("#side-grip").dblclick();
+      const cleared = await page.evaluate(() => ({
+        app: document.querySelector("#app").style.getPropertyValue("--side-set"),
+        panel: document.querySelector("#task-panel").style.getPropertyValue("--side-set"),
+      }));
+      assert.deepEqual(cleared, { app: "", panel: "" }, `${width}px mouse: reset clears --side-set on both #app and #task-panel`);
+    });
+  }
+});
 test("sheets on a phone held sideways stay clear of the navigation rail", async () => {
   const clear = (page, selector) => page.locator(selector).evaluate((el) =>
     el.getBoundingClientRect().left >= document.querySelector("#mob-tabbar").getBoundingClientRect().right);

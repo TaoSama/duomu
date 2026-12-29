@@ -45,6 +45,9 @@ body.workbench-active .app > .side { display: none; }
 .wb-group h2 { min-width: 0; margin: 0; font-size: calc(var(--fs-small) - .5px); font-weight: var(--fw-normal); letter-spacing: .04em; overflow-wrap: anywhere; }
 .wb-nav .wb-group .wb-icon-btn { opacity: 0; }
 .wb-nav .wb-group:is(:hover, :focus-within, .wb-group-touched) .wb-icon-btn { opacity: 1; }
+@media (pointer: coarse) {
+  .wb-group { --hit-gap-bottom: 6px; }
+}
 .wb-side-foot { margin-top: 8px; padding-top: 8px; border-top: var(--bw) solid var(--line); }
 .wb-key { color: var(--t-meta); padding: 0 5px; border: var(--bw) solid var(--line-2); border-radius: 4px; font: inherit; font-size: var(--fs-tiny); line-height: 17px; }
 .wb-head { grid-area: head; gap: 6px; min-height: 0; padding: 0 16px 0 24px; border: 0; }
@@ -137,6 +140,8 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
 }
 @media (min-width: 600px) and (max-width: 760px) and (pointer: coarse) {
   #wb-more-menu button { min-height: 44px; }
+  #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn)::after { content: ""; position: absolute; inset: -6px -2px -7px; }
+  #v-wb:is(.wb-on-page, .wb-settings, .wb-overview-route) .wb-head :is(.wb-module-back, .wb-assist, .wb-icon-btn)::after { content: ""; position: absolute; inset: -6px -2px -12px; }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   #v-wb { grid-template: "head" 48px "main" minmax(0, 1fr) "tabs" auto / minmax(0, 1fr); }
@@ -154,7 +159,8 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
   #v-wb .wb-acts { gap: 6px; }
   #wb-more-menu button { min-height: 44px; }
   #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn), .wb-sec .wb-icon-btn { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
-  #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn)::after, .wb-sec .wb-icon-btn::after { content: ""; position: absolute; inset: -6px -2px; }
+  #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn)::after, .wb-sec .wb-icon-btn::after { content: ""; position: absolute; inset: -6px -2px -7px; }
+  #v-wb:is(.wb-on-page, .wb-settings, .wb-overview-route) .wb-head :is(.wb-module-back, .wb-assist, .wb-icon-btn)::after { content: ""; position: absolute; inset: -6px -2px -12px; }
   #v-wb .wb-search { justify-content: center; background: transparent; }
   #v-wb :is(.wb-search, .wb-assist) > span, #v-wb .wb-search .wb-key { display: none; }
   #wb-more-menu { max-height: 65dvh; overflow: auto; }

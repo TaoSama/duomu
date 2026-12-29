@@ -547,7 +547,7 @@ a.url:hover { text-decoration-color: currentColor; }
   .locked-dir-edit { height: var(--ctl-h); }
 }
 .dir { display: flex; align-items: center; gap: 6px; }
-.dir .icon-btn { border: var(--bw) solid var(--line-2); background: var(--bg); box-shadow: none; }
+.dir .icon-btn { border: var(--bw) solid var(--line-2); background: var(--bg); box-shadow: none; --hit-need-y: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)); }
 .dir .icon-btn:hover { border-color: var(--fg-4); background: var(--bg-2); }
 .recent { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .recent button { border: var(--bw) solid var(--line); background: var(--bg-2); border-radius: 999px; padding: 3px 10px; font: var(--fs-small) var(--mono); color: var(--t-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

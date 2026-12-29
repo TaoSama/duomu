@@ -328,7 +328,7 @@
   }
   .wb-agenda-brief [data-wb-agenda-brief]::after { content: ""; position: absolute; inset: -6px 0; }
   .wb-agenda-section button { position: relative; }
-  .wb-agenda-section button::after { content: ""; position: absolute; inset: -6px 0; }
+  .wb-agenda-section button::after { content: ""; position: absolute; inset: -18px 0 -8px; }
   .wb-agenda-row, .wb-agenda-now { grid-template-columns: 44px 20px minmax(0, 1fr); column-gap: 6px; }
   .wb-agenda-row-body { padding: 10px 8px 12px; margin-left: -8px; }
   .wb-agenda-row time { padding-top: 12px; }

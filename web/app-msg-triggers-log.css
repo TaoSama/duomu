@@ -356,8 +356,8 @@
   .mt-step { gap: 15px; }
   .mt-pick-chip { height: var(--chip-h); position: relative; overflow: visible; }
   .mt-pick-chip::after { content: ""; position: absolute; inset: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw)) -2px; }
-  .mt-step .seg { max-width: 100%; height: auto; flex-wrap: wrap; row-gap: 6px; }
-  .mt-step .seg button { position: relative; --hit-inset-y: -3px; }
+  .mt-step .seg { max-width: 100%; height: auto; flex-wrap: wrap; row-gap: 16px; }
+  .mt-step .seg button { position: relative; --hit-inset-y: -8px; }
   .mt-model-chip { overflow: visible; }
   .mt-model-chip .mt-model-pick { position: relative; }
   .mt-model-chip .mt-model-pick::after { content: ""; position: absolute; inset: -9px 0; }

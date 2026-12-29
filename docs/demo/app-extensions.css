@@ -82,6 +82,10 @@
 .ext-actions { margin: 0; padding-left: 18px; font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.3); }
 /* Stop or remove: one button a row, what it does beside it. */
 .ext-danger { grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 10px 14px; }
+@media (pointer: coarse) {
+  .ext-danger > .btn.small:first-of-type { --hit-inset-top: -9px; --hit-inset-bottom: -5px; }
+  .ext-danger > .btn.small:last-of-type { --hit-inset-top: -5px; --hit-inset-bottom: -9px; }
+}
 .ext-danger small { font-size: var(--fs-small); line-height: var(--lh-ui); }
 .ext-logs summary { cursor: pointer; list-style: none; border-bottom: 0; }
 .ext-logs pre { margin: 0; padding: 0 var(--card-px) var(--card-py); }
@@ -145,7 +149,7 @@
   .lark-bot-agent .set-grid.three { grid-template-columns: minmax(0, 1fr); }
   .lark-bot-agent .set-grid { gap: 8px 12px; }
   .lark-bot-head { align-items: end; }
-  .lark-bot-head > .btn { min-height: var(--ctl-h); height: var(--ctl-h); }
+  .lark-bot-head > .btn { min-height: var(--ctl-h); height: var(--ctl-h); --hit-need-y: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)); }
   .lark-bot-head .ext-head { gap: 8px; }
   .lark-bot-head .ext-icon.big { width: 40px; height: 40px; }
   .lark-bot-layout { display: block; }

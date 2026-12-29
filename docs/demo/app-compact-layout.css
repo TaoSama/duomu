@@ -13,6 +13,15 @@
   :is(.side-views, .side-chips) button { position: relative; min-width: 0; }
   :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -8px 0; }
 }
+@media (max-width: 599.98px) and (pointer: coarse) {
+  /* Phone drawer sits 4px below #side-search-input; shift transparent hit expansion downward so it keeps 44px without stealing search-input taps. */
+  :is(.side-views, .side-chips) {
+    padding: 4px 2px 12px;
+    margin-block: -2px -10px;
+    background-position: center 2px;
+  }
+  :is(.side-views, .side-chips) button::after { inset: -4px 0 -12px; }
+}
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   /* Clamp the rendered width only, so folding or rotating preserves the preference. */
   .app {
@@ -193,6 +202,7 @@
   .view .hs-trigger { min-height: 36px; }
   .d-head > .seg { height: 40px; }
   .d-head > .seg button { height: 36px; }
+  .d-head > #mode-seg { --hit-gap-top: 8px; --hit-gap-bottom: 8px; }
   .d-head > #x-mode-seg { height: auto; }
   .d-head > #x-mode-seg button { min-height: 44px; padding: 0 10px; }
   .side-search-row { margin-bottom: 0; }

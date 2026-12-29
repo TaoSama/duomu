@@ -162,7 +162,7 @@
   .log-row.open .log-summary { -webkit-line-clamp: unset; }
   .log-detail { grid-column: 1 / -1; grid-row: 3; }
   .seg-link { position: relative; }
-  .seg-link::after { content: ""; position: absolute; inset: -6px 0; }
+  .seg-link::after { content: ""; position: absolute; inset: -8px 0; }
 }
 @media (pointer: coarse) {
   .log-chips { padding-block: 7px; margin-block: -7px; }

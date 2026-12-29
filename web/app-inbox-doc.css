@@ -59,9 +59,15 @@
 .doc-review-parts label { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 3px 8px; }
 .doc-review-parts span { grid-column: 2; color: var(--t-secondary); overflow-wrap: anywhere; white-space: pre-wrap; }
 
+@media (pointer: coarse) {
+  .doc-card .doc-thread-filter-hit { flex: none; margin: 10px 14px 0 0; }
+  .doc-card .doc-thread-filter-hit > select.doc-thread-filter { margin: 0; }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .doc-threads { padding: 8px 12px; }
   .doc-card select.doc-thread-filter { margin: 8px 8px 0 0; }
+  .doc-card .doc-thread-filter-hit { flex: none; margin: 8px 8px 0 0; }
+  .doc-card .doc-thread-filter-hit > select.doc-thread-filter { margin: 0; }
   .doc-scroll { padding-top: 12px; }
   .doc-card .conv-head-acts { gap: 4px; }
   .doc-card .conv-head a.btn { min-inline-size: 32px; }

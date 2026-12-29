@@ -417,32 +417,38 @@ a { color: inherit; }
 
 /* Shared invisible touch hit-area expansion (coarse pointer only).
    Keep visible boxes at desktop scale (--ctl-h / --btn-h / --icon-btn-h / --seg-item-h)
-   and expand hit area vertically to --hit-min (44px) via ::after.
-   Horizontal inset defaults to 0px so adjacent controls never steal taps; set
-   --hit-inset-x <= gap/2 where horizontal room exists, or add .touch-hit-none to opt out. */
+   and expand hit area vertically via ::after, clamped to half the available gap
+   (--hit-gap / --hit-gap-top / --hit-gap-bottom) so controls reach --hit-min (44px)
+   by default wherever clearance exists, while tight stacks opt down via --hit-gap.
+   Horizontal inset defaults to 0px; add .touch-hit-none to opt out. */
 @media (pointer: coarse) {
+  :root { --hit-gap-default: 18px; }
   :where(.touch-hit, .btn, .icon-btn, .seg > button, .pick, .chip-btn):not(.touch-hit-none) {
     position: relative;
   }
   :where(.touch-hit, .btn, .icon-btn, .seg > button, .pick, .chip-btn):not(.touch-hit-none)::after {
     content: "";
     position: absolute;
-    inset: var(--hit-inset-y, calc((var(--ctl-h) - var(--hit-min)) / 2)) var(--hit-inset-x, 0px);
+    inset-block-start: var(--hit-inset-top, var(--hit-inset-y, max(var(--hit-need-y, calc((var(--ctl-h) - var(--hit-min)) / 2)), calc(var(--hit-gap-top, var(--hit-gap, var(--hit-gap-default))) / -2))));
+    inset-block-end: var(--hit-inset-bottom, var(--hit-inset-y, max(var(--hit-need-y, calc((var(--ctl-h) - var(--hit-min)) / 2)), calc(var(--hit-gap-bottom, var(--hit-gap, var(--hit-gap-default))) / -2))));
+    inset-inline: var(--hit-inset-x, 0px);
   }
   :where(.btn.small, .btn.compact, .btn.xs, .pick:not(.chip)) {
-    --hit-inset-y: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw));
+    --hit-need-y: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw));
   }
   :where(.btn:not(.small):not(.compact):not(.xs)) {
-    --hit-inset-y: calc((var(--btn-h) - var(--hit-min)) / 2 - var(--bw));
+    --hit-need-y: calc((var(--btn-h) - var(--hit-min)) / 2 - var(--bw));
   }
   :where(.seg > button) {
-    --hit-inset-y: calc((var(--seg-item-h) - var(--hit-min)) / 2);
+    --hit-need-y: calc((var(--seg-item-h) - var(--hit-min)) / 2);
     --hit-inset-x: 0px;
   }
   :where(.pick.chip, .touch-hit-compact) {
-    --hit-inset-y: calc((var(--chip-compact-h) - var(--hit-min)) / 2 - var(--bw));
+    --hit-need-y: calc((var(--chip-compact-h) - var(--hit-min)) / 2 - var(--bw));
     --hit-inset-x: 0px;
   }
+  .menu { --hit-gap: 0px; --hit-inset-x: 0px; }
+  .menu > :last-child { --hit-gap-bottom: 18px; }
   .touch-hit-none::after { content: none; }
 }
 .visually-hidden:where(:not(:focus-within, :active)) {

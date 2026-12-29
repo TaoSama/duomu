@@ -515,12 +515,17 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   .tu-row-btn, .mc-tok-summary { min-height: 44px; }
   .tu-info-btn, .tu-more-btn, .att-foot-link { position: relative; }
   .tu-info-btn::after { content: ""; position: absolute; inset: -13px -4px; }
-  .tu-more-btn::after, .att-foot-link::after { content: ""; position: absolute; inset: -6px 0; }
+  .tu-more-btn::after { content: ""; position: absolute; inset: -6px 0; }
+  .att-foot-link::after { content: ""; position: absolute; inset: -8px 0; }
   .tu-chart-tap { min-height: 44px; }
   .tu-hm-picker { display: grid; }
   .tu-hm-pick-row { grid-template-columns: var(--icon-btn-h) minmax(0, 1fr) var(--icon-btn-h); }
   .tu-hm-step { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
   .tu-hm-step::after { content: ""; position: absolute; inset: -6px -4px; }
+  .tu-hm-pick-row:first-child .tu-hm-step::after { inset: -10px -4px -4px; }
+  .tu-hm-pick-row:last-child .tu-hm-step::after { inset: -4px -4px -10px; }
   .tu-hm-select, .tu-hm-pick-row .pick { height: var(--input-h); }
+  .tu-hm-pick-row:first-child .pick { --hit-inset-top: -11px; --hit-inset-bottom: -4px; }
+  .tu-hm-pick-row:last-child .pick { --hit-inset-top: -4px; --hit-inset-bottom: -11px; }
 }
 .st-page .skel-err b { display: block; }

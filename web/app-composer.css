@@ -193,9 +193,6 @@ a.pending-jump { padding-right: 10px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
   }
-  .pending-item.is-pin .pending-x::after {
-    content: ""; position: absolute; inset: -6px -2px;
-  }
   .cbar { position: relative; z-index: 2; }
   .cbar .chips { padding-block: 8px; margin-block: -8px; }
   .keys { padding-top: 8px; padding-bottom: 8px; margin-bottom: -8px; }
@@ -208,9 +205,6 @@ a.pending-jump { padding-right: 10px; }
   .pending-item.is-pin { min-height: 44px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
-  }
-  .pending-item.is-pin .pending-x::after {
-    content: ""; position: absolute; inset: -6px -2px;
   }
 }
 @media (max-width: 440px) {
@@ -266,11 +260,11 @@ a.pending-jump { padding-right: 10px; }
 .opt-link-close:hover { background: color-mix(in srgb, var(--attn) 14%, var(--bg-2)); color: var(--fg); }
 .opt-link-target:focus-visible, .opt-link-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .opt-link-bar { position: relative; z-index: 2; margin: 6px 8px 0; padding: 0; }
+  .opt-link-bar { position: relative; z-index: 2; margin: 6px 8px; padding: 0; }
   .opt-link-target { min-height: var(--ctl-h); padding: 6px 4px 6px 10px; font-size: var(--fs-meta); line-height: 20px; position: relative; }
-  .opt-link-target::after { content: ""; position: absolute; inset: -7px 0; }
+  .opt-link-target::after { content: ""; position: absolute; inset: -6px 0; }
   .opt-link-close { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
-  .opt-link-close::after { content: ""; position: absolute; inset: -7px 0 -7px -12px; }
+  .opt-link-close::after { content: ""; position: absolute; inset: -6px 0; }
 }
 .composer.drop .cbox { border-color: var(--accent); border-style: dashed; }
 .composer textarea, .composer-link-preview {
@@ -301,6 +295,7 @@ a.pending-jump { padding-right: 10px; }
 .composer-editor.is-composing .composer-link-preview { visibility: hidden; }
 @media (forced-colors: active) { .composer-link-preview { display: none; } }
 .cbar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 8px; }
+@media (pointer: coarse) { .cbar { padding: 8px 8px 6px; } }
 .cbar .spacer { flex: 1; }
 /* The dispatch chips scroll sideways on narrow screens; send stays put. */
 .cbar .chips { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; }
@@ -506,8 +501,10 @@ a.pending-jump { padding-right: 10px; }
 @media (pointer: coarse), (max-width: 760px) {
   .pending-wrap .pending-item { min-height: 44px; }
   .pending-wrap .pending-item .pending-jump { min-height: 44px; }
+  .pending-wrap .pending-item :is(button, a).pending-jump { position: relative; }
+  .pending-wrap .pending-item :is(button, a).pending-jump::after { content: ""; position: absolute; inset: calc((var(--seg-h) - var(--hit-min)) / 2) 0; }
   .pending-wrap .pending-defer, .pending-wrap .pending-item .pending-x { position: relative; }
-  .pending-wrap .pending-item .pending-x::after, .pending-wrap .pending-defer::after { content: ""; position: absolute; inset: -6px -2px; }
+  .pending-wrap .pending-item .pending-x::after, .pending-wrap .pending-defer::after { content: ""; position: absolute; inset: calc((var(--seg-h) - var(--hit-min)) / 2) 0; width: auto; height: auto; transform: none; }
 }
 @media (max-width: 760px), (pointer: coarse) {
   .super-unread-separator::before { display: none; }
