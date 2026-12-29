@@ -295,7 +295,7 @@
     </div><small>${esc(tx("ext.avatarWechatHint", null, "显示在 Duomu 的微信会话中。"))}</small></div>`;
   }
   function signupAvatarField(link, { preview, scanning }) {
-    return `<div class="ext-avatar" data-signup-avatar><span>${esc(tx("ext.signupAvatar", null, "创建时的头像"))}</span><div class="ext-avatar-row">
+    return `<div class="ext-avatar" data-signup-avatar data-sheet-value="${esc(preview || "")}"><span>${esc(tx("ext.signupAvatar", null, "创建时的头像"))}</span><div class="ext-avatar-row">
       <span class="inbox-ava sq">${ico("user")}<img class="inbox-pic" alt="${esc(tx("ext.signupAvatarAlt", null, "头像预览"))}" ${preview ? `src="${esc(preview)}"` : "hidden"}></span>
       <input type="file" accept="image/png,image/jpeg" hidden data-signup-avatar-input>
       <button type="button" class="btn small" data-signup-avatar-pick ${scanning ? "disabled" : ""}>${esc(preview ? tx("ext.avatarChange", null, "更换") : tx("ext.avatarUpload", null, "上传"))}</button>

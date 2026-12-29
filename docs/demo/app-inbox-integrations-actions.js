@@ -77,6 +77,7 @@ duomuApp.register(function* (shared) {
     shared.signupAvatar = blob ? { id, blob, preview: URL.createObjectURL(blob) } : null;
     const field = (0, shared.$)("#auto-body [data-signup-avatar]");
     if (!field || field.closest("[data-ext]").dataset.ext !== id) return;
+    field.dataset.sheetValue = shared.signupAvatar?.preview || "";
     const preview = field.querySelector("img");
     preview.hidden = !blob;
     if (blob) preview.src = shared.signupAvatar.preview;

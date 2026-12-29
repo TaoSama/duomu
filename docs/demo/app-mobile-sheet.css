@@ -1,6 +1,7 @@
-/* Shared mobile bottom-sheet pull-to-dismiss styles and grab handle. */
+/* Shared mobile bottom-sheet pull-to-dismiss styles and grab handle.
+   Ending the opening animation by duration keeps it from replaying after a pull. */
 .sheet-pulling {
-  animation: none !important;
+  animation-duration: 0s !important;
   transition: none !important;
 }
 
