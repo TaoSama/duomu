@@ -59,9 +59,8 @@ duomuApp.register(function* (shared) {
     const top = first?.getBoundingClientRect().top;
     change();
     const moved = first ? first.getBoundingClientRect().top - top : 0;
-    if (Math.abs(moved) < 1) return;
-    if (list.id === "super-thread") shared.mainChatScroll?.adjustBy(moved);
-    else scroller.scrollTop += moved;
+    if (list.id === "super-thread") shared.mainChatScroll?.undoShift(moved);
+    else if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
   }
 
   // The newest rows of one list.

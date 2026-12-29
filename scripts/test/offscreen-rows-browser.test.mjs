@@ -127,6 +127,38 @@ test("a column that slides or is dragged skips off-screen rows, and the message 
   assert.deepEqual(await reading(), before);
 });
 
+test("opening and closing a file again and again leaves the message being read where it was", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 420 }, false, { motion: true });
+  // Rows have fractional heights and the page scrolls by whole pixels, so what
+  // rounding leaves over depends on where the reader is.
+  for (const place of [0.36, 0.42, 0.48, 0.54, 0.6]) {
+    await page.evaluate((place) => {
+      const view = document.querySelector("#super-thread").parentElement;
+      view.dispatchEvent(new WheelEvent("wheel"));
+      view.scrollTop = view.scrollHeight * place;
+    }, place);
+    await page.waitForTimeout(600);
+    const top = () => page.evaluate(() => {
+      const edge = document.querySelector("#super-thread").parentElement.getBoundingClientRect().top + 40;
+      window.__row = window.__row?.isConnected && window.__row || [...document.querySelectorAll("#super-thread > *")].find((row) => row.getBoundingClientRect().bottom > edge);
+      return Math.round(window.__row.getBoundingClientRect().top * 4) / 4;
+    });
+    await page.evaluate(() => { window.__row = null; });
+    const tops = [await top()];
+    for (let round = 0; round < 2; round++) {
+      await page.locator("#super-thread .fpath").first().evaluate((link) => link.click());
+      await page.waitForFunction(() => document.querySelector("#super-thread > [data-offscreen]"));
+      await restored(page);
+      await page.locator("#file-view [data-fv-close]:visible").click();
+      await page.waitForFunction(() => document.querySelector("#super-thread > [data-offscreen]"));
+      await restored(page);
+      await page.waitForTimeout(100);
+      tops.push(await top());
+    }
+    assert.deepEqual(tops, [tops[0], tops[0], tops[0]], `at ${place} of the chat`);
+  }
+});
+
 test("a screen reader reaches every session and message of a page in use", async (t) => {
   const page = await openPage(t, { width: 1440, height: 420 }, false);
   const cdp = await page.context().newCDPSession(page);
