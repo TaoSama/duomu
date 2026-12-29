@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
-const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const executablePath = process.env.COLLIE_TEST_CHROMIUM || undefined;
 const require = createRequire(import.meta.url);
 const SIZES = [[1440, 900, false], [390, 844, true]];
 const TOUCH = 44;
@@ -41,7 +41,7 @@ async function openDemo(browser, [width, height, mobile], { leaders = false } = 
 }
 const view = (page, v) => page.evaluate((v) => document.querySelector(`#side-view button[data-view="${v}"]`).click(), v);
 
-test("group titles, folds and the leader row line up in every view", { skip: !executablePath }, async () => {
+test("group titles, folds and the leader row line up in every view", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
@@ -146,7 +146,7 @@ test("group titles, folds and the leader row line up in every view", { skip: !ex
   }
 });
 
-test("置顶 reads as one block, the right edge lines up and the archive head stays level", { skip: !executablePath }, async () => {
+test("置顶 reads as one block, the right edge lines up and the archive head stays level", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
@@ -221,7 +221,7 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
   }
 });
 
-test("heads, rows and sub-labels share one icon column and one text column", { skip: !executablePath }, async () => {
+test("heads, rows and sub-labels share one icon column and one text column", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
@@ -337,7 +337,7 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
   }
 });
 
-test("select-all picks only the rows on screen", { skip: !executablePath }, async () => {
+test("select-all picks only the rows on screen", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
@@ -366,7 +366,7 @@ test("select-all picks only the rows on screen", { skip: !executablePath }, asyn
   }
 });
 
-test("phone filters use separate rows without clipping while desktop keeps its one fade", { skip: !executablePath }, async () => {
+test("phone filters use separate rows without clipping while desktop keeps its one fade", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
@@ -400,7 +400,7 @@ const WORKTREE_ONLY = [
   { pane_id: "w42:p1", workspace_id: "w42", name: "wt-b", kind: "codex", status: "idle", cwd: "/home/alex/code/talent-site/.claude/worktrees/b", topic: "worktree B", git: { worktree: "b", branch: "feat/b" } },
 ];
 
-test("a project with no session on main lists its sessions one level in, under a sub-label, and folds them away", { skip: !executablePath }, async () => {
+test("a project with no session on main lists its sessions one level in, under a sub-label, and folds them away", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {

@@ -7,11 +7,11 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
 
-const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const executablePath = process.env.COLLIE_TEST_CHROMIUM || undefined;
 const require = createRequire(import.meta.url);
 const STRIP_PROPS = ["height", "paddingLeft", "paddingRight", "borderTopWidth", "borderRadius", "fontSize", "backgroundColor"];
 
-test("the filter row lines up and its two strips match", { skip: !executablePath }, async () => {
+test("the filter row lines up and its two strips match", { skip: !process.env.COLLIE_TEST_PLAYWRIGHT }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
