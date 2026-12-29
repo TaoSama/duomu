@@ -235,3 +235,25 @@ test("a language change while parked never shows the old language", async (t) =>
   });
   assert.doesNotMatch(label, /搜索/);
 });
+
+test("rows on the screen are drawn, not skipped, in the first frame of a return", async (t) => {
+  const page = await openLongInbox(browser, t, { uneven: true });
+  await scrollTo(page, 9000);
+  await settled(page);
+  for (let i = 0; i < 3; i++) {
+    await tab(page, "chat");
+    await settled(page);
+    const [seen, missing] = await page.evaluate(async () => {
+      document.querySelector('#mob-tabbar [data-mob-tab="inbox"]').click();
+      await new Promise((done) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = done; requestAnimationFrame(() => port2.postMessage(0)); });
+      const box = document.querySelector("#auto-body .inbox-list").getBoundingClientRect();
+      const inView = [...document.querySelectorAll("#inbox-rows .inbox-item")].filter((li) => {
+        const r = li.getBoundingClientRect();
+        return r.bottom > box.top + 1 && r.top < box.bottom - 1;
+      });
+      return [inView.length, inView.filter((li) => !li.querySelector(".inbox-name").checkVisibility({ contentVisibilityAuto: true })).length];
+    });
+    assert.ok(seen >= 8, `rows in view ${seen}`);
+    assert.equal(missing, 0);
+  }
+});

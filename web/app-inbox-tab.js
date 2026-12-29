@@ -8,7 +8,9 @@ duomuApp.register(function* (shared) {
   let drawnLanguage = "";
   function draw() {
     drawnLanguage = language();
-    return (0, shared.drawParkedInbox)();
+    const done = (0, shared.drawParkedInbox)();
+    shared.inboxWindow.hold();
+    return done;
   }
   // An open conversation and GitHub have their own way back.
   const isList = () => shared.inboxWindow.drawn() && !shared.inboxCur && (0, shared.selectedInboxChannel)() !== "github";
@@ -22,7 +24,9 @@ duomuApp.register(function* (shared) {
     },
     hide() {
       drawnLanguage = language();
-      return isList();
+      if (!isList()) return false;
+      shared.inboxWindow.hold();
+      return true;
     },
     show: () => isList() && drawnLanguage === language(),
     refresh({ parked, entered }) {
