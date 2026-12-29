@@ -1,4 +1,5 @@
 .prompt-library .sheet-handle { display: none; width: 36px; height: 4px; margin: 8px auto 0; flex: none; border-radius: 999px; background: var(--line-2); }
+.prompt-library .sheet-body { min-height: 240px; }
 .prompt-tools { display: grid; gap: 10px; padding: 6px 20px 10px; }
 .prompt-tabs { width: 100%; }
 .prompt-tabs button { flex: 1; justify-content: center; }

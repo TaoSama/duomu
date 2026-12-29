@@ -11,6 +11,9 @@ duomuApp.register(function* (shared) {
   };
 
   const STATS_CACHE_MS = 15_000;
+  const STATS_SWR_KEY = "duomu.statsCache.v1";
+  const STATS_SWR_TTL_MS = 30 * 60 * 1000;
+  const AUTH_GEN_KEY = "duomu.hsAuthGen";
   let statsFromDrawer = false;
   let statsReqSeq = 0;
   const tx = (key, zh, vars) => (
@@ -19,10 +22,37 @@ duomuApp.register(function* (shared) {
       : (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : zh)
   );
 
+  const readStatsAuthGen = () => { try { return localStorage.getItem(AUTH_GEN_KEY) || "0"; } catch { return "0"; } };
+  const loadStatsCache = () => {
+    try {
+      const raw = localStorage.getItem(STATS_SWR_KEY);
+      if (!raw) return null;
+      const p = JSON.parse(raw);
+      if (!p || p.authGen !== readStatsAuthGen()) return null;
+      if (!Number.isFinite(p.savedAt) || Date.now() - p.savedAt > STATS_SWR_TTL_MS) return null;
+      return p;
+    } catch { return null; }
+  };
+  const saveStatsCache = () => {
+    try {
+      localStorage.setItem(STATS_SWR_KEY, JSON.stringify({
+        authGen: readStatsAuthGen(),
+        savedAt: Date.now(),
+        today: statsData.today,
+        summary: statsData.summary,
+        attention: statsData.attention,
+      }));
+    } catch {}
+  };
+
+  const cachedStats = loadStatsCache();
   const statsData = {
-    today: null,
-    summary: null,
-    attention: { 7: null, 30: null },
+    today: cachedStats?.today || null,
+    summary: cachedStats?.summary || null,
+    attention: {
+      7: cachedStats?.attention?.[7] || null,
+      30: cachedStats?.attention?.[30] || null,
+    },
     todayAt: 0,
     summaryAt: 0,
     attentionAt: { 7: 0, 30: 0 },
@@ -145,6 +175,7 @@ duomuApp.register(function* (shared) {
       statsData.todayAt = Date.now();
       statsData.tokenError = "";
       statsData.tokenErrorKey = "";
+      saveStatsCache();
     } catch (err) {
       if (err.message === "unauthorized") throw err;
       statsData.tokenError = err.message || "";
@@ -163,6 +194,7 @@ duomuApp.register(function* (shared) {
       statsData.summaryAt = Date.now();
       statsData.tokenError = "";
       statsData.tokenErrorKey = "";
+      saveStatsCache();
     } catch (err) {
       if (err.message === "unauthorized") throw err;
       statsData.tokenError = err.message || "";
@@ -180,6 +212,7 @@ duomuApp.register(function* (shared) {
       statsData.attentionAt[d] = Date.now();
       statsData.attentionError = "";
       statsData.attentionErrorKey = "";
+      saveStatsCache();
     } catch (err) {
       if (err.message === "unauthorized") throw err;
       statsData.attentionError = err.message || "";

@@ -69,14 +69,45 @@ duomuApp.register(function* (shared) {
     return list.filter((item) => item && item.setting?.enabled).length;
   }
 
+  const MORE_SNAP_KEY = "duomu.moreSnap.v1";
+  const MORE_AUTH_GEN_KEY = "duomu.hsAuthGen";
+  function readMoreSnap() {
+    try {
+      const raw = localStorage.getItem(MORE_SNAP_KEY);
+      if (!raw) return null;
+      const p = JSON.parse(raw);
+      if (!p || p.authGen !== (localStorage.getItem(MORE_AUTH_GEN_KEY) || "0")) return null;
+      return p;
+    } catch { return null; }
+  }
+  function saveMoreSnap(snap) {
+    try {
+      localStorage.setItem(MORE_SNAP_KEY, JSON.stringify({ ...snap, authGen: localStorage.getItem(MORE_AUTH_GEN_KEY) || "0" }));
+    } catch {}
+  }
+
   function renderMoreView({ retry = false } = {}) {
     if (!moreBody) return;
     ensureMoreCounts({ retry });
     const headTitle = (0, shared.$)("#v-more > .d-head .d-name");
     if (headTitle) headTitle.textContent = t("mob.tabMore", "更多");
 
-    const timers = activeTimerCount();
-    const exts = enabledExtensionCount();
+    const snap = readMoreSnap();
+    const timersReady = Array.isArray(shared.autoData?.timers?.timers);
+    const extReady = Array.isArray(shared.autoData?.ext?.extensions);
+    const supReady = typeof shared.sup?.workbench === "boolean";
+    const timers = timersReady ? activeTimerCount() : (Number.isFinite(snap?.timers) ? snap.timers : 0);
+    const exts = extReady ? enabledExtensionCount() : (Number.isFinite(snap?.exts) ? snap.exts : 0);
+    const hasKB = shared.kbTabAvailable?.() || (!supReady && !!snap?.hasKB);
+    const hasWB = shared.wbOn?.() || (!supReady && !!snap?.hasWB);
+    if (supReady || timersReady || extReady) {
+      saveMoreSnap({
+        timers: timersReady ? timers : (snap?.timers ?? 0),
+        exts: extReady ? exts : (snap?.exts ?? 0),
+        hasKB: supReady ? !!shared.kbTabAvailable?.() : !!snap?.hasKB,
+        hasWB: supReady ? !!shared.wbOn?.() : !!snap?.hasWB,
+      });
+    }
     const machines = shared.state?.machines || [];
     const online = machines.filter((m) => m.online).length;
     const machinePill = machines.length ? `${online}/${machines.length}` : "";
@@ -107,14 +138,14 @@ duomuApp.register(function* (shared) {
         pill: exts ? String(exts) : "",
       }),
     ];
-    if (shared.kbTabAvailable?.()) {
+    if (hasKB) {
       autoRows.push(rowHTML({
         href: "#/auto/kb",
         icon: "book-open",
         title: t("mob.moreKB", "知识库"),
       }));
     }
-    if (shared.wbOn?.()) {
+    if (hasWB) {
       autoRows.push(rowHTML({
         href: "#/wb/_/modules",
         icon: "layout-dashboard",

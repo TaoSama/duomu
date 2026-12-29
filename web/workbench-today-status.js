@@ -198,16 +198,19 @@
         </details>` : ""}`;
     }
 
-    function sectionHead(title) {
-      return `<div class="card-h"><h2 tabindex="-1">${title}</h2></div>`;
+    function sectionHead(title, statusHTML = "") {
+      return `<div class="card-h"><h2 tabindex="-1">${title}</h2>${statusHTML}</div>`;
     }
 
     function outcomeHTML() {
       const isReport = (item) => item.outcomeKind === "report" || (!item.outcomeKind && item.tag === "任务回报");
       const primary = outcomes.filter((item) => !isReport(item));
       const ordered = [...primary, ...outcomes.filter(isReport)];
+      const headStatus = filesState === "loading" && outcomes.length
+        ? `<span class="wb-card-status" role="status">${tx("wb.outcomesLoading", "正在读取今天的结案记录…")}</span>`
+        : "";
       return `<section class="wb-today-outcomes card" id="wb-today-outcomes">
-        ${sectionHead(tx("wb.secOutcomes", "今天做了什么"))}
+        ${sectionHead(tx("wb.secOutcomes", "今天做了什么"), headStatus)}
         ${itemList(ordered, "outcomes", 3)}
         ${outcomes.length ? "" : `<p class="empty-row">${filesState === "loading" ? tx("wb.outcomesLoading", "正在读取今天的结案记录…") :
           filesState === "error" ? tx("wb.outcomesErr", "暂时无法读取结案记录") : tx("wb.outcomesEmpty", "今天还没有结案、发布或结论记录")}</p>`}
@@ -227,11 +230,14 @@
 
     function attentionHTML(groups) {
       const count = groups.reduce((sum, group) => sum + group.items.length, 0);
+      const inlineLoading = state.inboxState === "loading" && count > 0
+        ? `<span class="wb-card-status" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</span>`
+        : "";
       return `<section class="wb-today-attention card" id="wb-today-attention">
-        ${sectionHead(tx("wb.secAttention", "需要我处理或关注"))}
+        ${sectionHead(tx("wb.secAttention", "需要我处理或关注"), inlineLoading)}
         ${!count && !["loading", "error"].includes(state.inboxState)
           ? `<p class="empty-row">${tx("wb.attentionEmpty", "当前没有需要处理的事项")}</p>` : ""}
-        ${state.inboxState === "loading" ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
+        ${state.inboxState === "loading" && !count ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
         ${state.inboxState === "error" ? `<p class="empty-row">${tx("wb.inboxErr", '暂时无法读取收件箱，<a href="{href}">打开消息</a>查看。', { href: messagesPath })}</p>` : ""}
         ${groups.map(({ name, items }, i) => items.length ? `<div class="wb-today-attention-group">
           <h3>${name}</h3>

@@ -634,14 +634,34 @@
     }
 
     if (!todayData || !summaryData) {
-      return `<section class="st-section" id="sec-token" aria-labelledby="sec-token-h">
+      return `<section class="st-section" id="sec-token" aria-labelledby="sec-token-h" aria-busy="true">
         <div class="st-sec-head">
           <div class="st-sec-title-wrap">
             <h2 class="st-sec-title" id="sec-token-h">${icon("zap", icoFn)}<span>${tokTitle}</span></h2>
             <span class="st-sec-desc">${tokDesc}</span>
           </div>
         </div>
-        <div class="st-card"><div class="st-empty-box" role="status">${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}</div></div>
+        <div class="st-card st-skel-card" role="status" aria-label="${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}">
+          <div class="tu-hero">
+            <div class="tu-hero-kpi">
+              <div class="tu-hero-nums">
+                <div><div class="tu-stat-lbl">${esc(tx("stats.tok.used", "今日已用"))}</div><div class="st-skel-big skel-line"></div></div>
+                <div><div class="tu-stat-lbl">${esc(tx("stats.tok.projected", "预计全天"))}</div><div class="st-skel-proj skel-line"></div></div>
+              </div>
+              <span class="skel-pill"></span>
+            </div>
+            <div class="st-skel-chart"></div>
+            <div class="tu-rt-grid">
+              <div class="tu-rt-cell"><div class="st-skel-rt skel-line"></div><div class="tu-rt-lbl">${esc(tx("stats.tok.perMin", "每分钟（采样）"))}</div></div>
+              <div class="tu-rt-cell"><div class="st-skel-rt skel-line"></div><div class="tu-rt-lbl">${esc(tx("stats.tok.cacheHit", "缓存命中"))}</div></div>
+              <div class="tu-rt-cell"><div class="st-skel-rt skel-line"></div><div class="tu-rt-lbl">${esc(tx("stats.tok.requests", "次请求"))}</div></div>
+            </div>
+          </div>
+          <div class="st-skel-split" aria-hidden="true">
+            <div class="st-skel-pane"><span class="skel-line"></span><span class="skel-line short"></span><span class="skel-line"></span><span class="skel-line short"></span></div>
+            <div class="st-skel-pane"><span class="skel-line"></span><span class="skel-line short"></span><span class="skel-line"></span></div>
+          </div>
+        </div>
       </section>`;
     }
 
@@ -774,7 +794,7 @@
     if (attErr && !a) {
       bodyHtml = `<div class="skel-err"><p class="ext-warn bad"><b>${esc(tx("stats.att.failed", "暂时无法读取注意力汇总"))}</b>${esc(locServer(attErr))}</p><button type="button" class="btn small" data-stats-retry>${esc(tx("auto.retry", "重试"))}</button></div>`;
     } else if (!a) {
-      bodyHtml = `<div class="st-empty-box" role="status">${esc(tx("stats.att.loading", "正在读取近 {n} 天注意力统计…", { n: days }))}</div>`;
+      bodyHtml = `<div class="st-skel-att" role="status" aria-label="${esc(tx("stats.att.loading", "正在读取近 {n} 天注意力统计…", { n: days }))}"><div class="st-skel-att-kpis" aria-hidden="true"><span class="skel-line"></span><span class="skel-line"></span><span class="skel-line"></span></div><div class="st-skel-att-rows" aria-hidden="true"><span class="skel-line"></span><span class="skel-line short"></span></div></div>`;
     } else {
       const handled = Number(a.collie_handled) || 0;
       const dialogs = Number(a.collie_dialogs) || 0;

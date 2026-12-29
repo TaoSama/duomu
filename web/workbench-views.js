@@ -89,12 +89,16 @@
         }
       }
       if (ready && announce && announce !== tx("wb.extOnline", "扩展在线") && announce !== "扩展在线") source.push(esc(announce));
+      const refreshingCached = state === "loading" && !!view;
+      if (refreshingCached) {
+        source.push(`<span class="wb-ext-refreshing" role="status"><span class="spinner small" aria-hidden="true"></span><span>${esc(announce)}</span></span>`);
+      }
       return `<div class="wb-ext" data-state="${state}" tabindex="-1">
         <header class="wb-ext-head">
           ${m.title ? `<h1 class="wb-ext-title">${esc(m.title)}</h1>` : ""}
           ${source.length ? `<p class="wb-ext-source">${source.join(" · ")}</p>` : ""}
         </header>
-        ${ready ? "" : `<div class="wb-ext-status wb-module-notice" tabindex="-1">
+        ${ready || refreshingCached ? "" : `<div class="wb-ext-status wb-module-notice" tabindex="-1">
           <div class="wb-module-notice-copy" role="status">
             ${state === "loading" ? '<span class="spinner small" aria-hidden="true"></span>' : ico("circle-alert")}
             <div><strong>${esc(announce)}</strong>${view ? `<p>${tx("wb.extShowingCached", "当前显示上次读取的数据。")}</p>` : ""}</div>

@@ -37,6 +37,16 @@
 .c-rx { color: var(--c-rx); }
 .c-tx { color: var(--c-tx); }
 .mc-spark { display: block; width: 100%; height: 40px; margin-top: 10px; overflow: hidden; }
+.mc-spark-skel { border-radius: calc(6px * var(--round)); background: var(--bg-2); animation: skel-pulse 1.5s ease-in-out infinite; }
+.mc-grid-skel, .mc-disk-skel { pointer-events: none; }
+.mc-grid-skel .mc-v { min-height: 25px; display: flex; align-items: center; }
+.mc-disk-skel { min-height: 40px; }
+.mc-skel-v { width: 54%; height: 20px; }
+.mc-skel-d { width: 70%; height: 12px; margin-top: 3px; }
+.mc-skel-dv { width: 72px; height: 12px; }
+@media (prefers-reduced-motion: reduce) {
+  .mc-spark-skel { animation: none; opacity: .7; }
+}
 .mc-spark polygon { stroke: none; }
 .mc-spark polyline { stroke-width: calc(1.5 * var(--stroke)); vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
 .mc-wait { height: 40px; margin-top: 10px; display: flex; align-items: center; font-size: var(--fs-small); color: var(--t-meta); }

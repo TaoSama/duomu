@@ -376,9 +376,10 @@ duomuApp.register(function* (shared) {
   }
   function maybeRefreshHeaderStatus(force = false) {
     evictExpiredUsageCache();
-    if (!shared.booted || shared.draftsSignedOut) return;
+    if (shared.draftsSignedOut) return;
     if (shared.view !== "collie" && shared.view !== "pane" && shared.view !== "ext") return;
     hydrateHeaderStatus();
+    if (!shared.booted) return;
     evictExpiredUsageCache();
     const model = activeHeaderModel();
     if (force || !hdrStatus.at || model !== hdrStatus.model || Date.now() - hdrStatus.at >= HDR_STATUS_EVERY_MS) {
