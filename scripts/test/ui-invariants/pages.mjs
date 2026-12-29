@@ -12,11 +12,11 @@ const MIN_CHARS = 8; // Less readable text than an empty state's one line.
 // Fails on every new problem, and on every exemption whose problem is gone.
 export function judge(screen, found, check = "pages", known = KNOWN_ISSUES) {
   const mine = known.filter((k) => k.screen === screen && (k.check || "pages") === check);
-  const matches = (k, v) => k.rule === v.rule && k.el === v.el && (!k.where || k.where === v.where);
+  const matches = (k, v) => k.rule === v.rule && k.el === v.el && k.where.includes(v.where);
   const open = found.filter((v) => !mine.some((k) => matches(k, v)));
   assert.equal(open.length, 0, `\n${report(open)}\n`);
   const fixed = mine.filter((k) => !found.some((v) => matches(k, v)));
-  assert.deepEqual(fixed.map((k) => `${k.rule} ${k.el}`), [], "fixed: delete these lines from ui-invariants/known-issues.mjs");
+  assert.deepEqual(fixed.map((k) => `${k.rule} ${k.el}`), [], "no longer broken: delete these lines from ui-invariants/known-issues.mjs");
 }
 
 // One line per broken element, however many pages show it.

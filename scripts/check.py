@@ -21,6 +21,9 @@ MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1
 INTERNAL_DUOMU = MODULE + "/internal/duomu"
 TEST_PROCS = 4
 COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", "browser")
+# The Chinese font every computer has to measure the pages with.
+CJK_FONT = "Noto Sans CJK"
+CJK_FONT_PACKAGE = "fonts-noto-cjk"
 # Seconds per browser suite, measured in CI. Only used to balance shards.
 BROWSER_WEIGHTS = ROOT / "scripts" / "browser_test_weights.json"
 DEFAULT_BROWSER_WEIGHT = 20
@@ -79,6 +82,7 @@ BROWSER_TESTS = (
     "scripts/test/ui-pages-landscape-browser.test.mjs",
     "scripts/test/ui-pages-foldable-browser.test.mjs",
     "scripts/test/ui-pages-desktop-browser.test.mjs",
+    "scripts/test/ui-probes-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
     "scripts/test/mobile-clipped-text-browser.test.mjs",
     "scripts/test/mobile-load-states-browser.test.mjs",
@@ -123,6 +127,7 @@ BROWSER_TESTS = (
     "scripts/test/topic-card-message-actions-browser.test.mjs",
     "scripts/test/xfer-worker-fallback-browser.test.mjs",
     "scripts/test/scroll-e2e/scroll-e2e.test.mjs",
+    "scripts/test/foldable-layout.test.mjs",
     "scripts/test/today-summary-shift-browser.test.mjs",
     "scripts/test/fold-header-restore-browser.test.mjs",
 )
@@ -153,7 +158,6 @@ UNREGISTERED_BROWSER_TESTS = {
     "scripts/test/cite-jump-e2e/lark-reader.test.mjs": FAILS_ON_MAIN,
     "scripts/test/cite-jump-e2e/new-tab.test.mjs": FAILS_ON_MAIN,
     "scripts/test/cite-jump-e2e/reader-quote-shift.test.mjs": FAILS_ON_MAIN,
-    "scripts/test/foldable-layout.test.mjs": FAILS_ON_MAIN,
     "scripts/test/feedback-browser.test.mjs": FAILS_ON_MAIN,
     "scripts/test/header-status-cache-browser.test.mjs": FAILS_ON_MAIN,
     "scripts/test/header-status-cache-r4-browser.test.mjs": FAILS_ON_MAIN,
@@ -173,7 +177,7 @@ UNREGISTERED_BROWSER_TESTS = {
 ALLOWED_BROWSER_SKIPS = {
     "scripts/test/xfer-worker-fallback-browser.test.mjs": "WebKit is not installed for the gate",
 }
-BROWSER_MARKER = re.compile(r"COLLIE_TEST_(?:PLAYWRIGHT|CDP|CHROMIUM)\b")
+BROWSER_MARKER = re.compile(r"""COLLIE_TEST_(?:PLAYWRIGHT|CDP|CHROMIUM)\b|["']@?playwright(?:-core|/test)?["']""")
 RELATIVE_IMPORT = re.compile(r"""(?:from|import)\s*\(?\s*["'](\.[^"']+\.mjs)["']""")
 
 
@@ -190,10 +194,11 @@ def run(command, *, env=None):
     subprocess.run([str(part) for part in command], cwd=ROOT, check=True, env=env)
 
 
-def capture(command):
+def capture(command, *, env=None):
     result = subprocess.run(
         command,
         cwd=ROOT,
+        env=env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -418,6 +423,22 @@ def idle_browser_suite(suite, output):
     return ""
 
 
+def check_cjk_font(env):
+    """Says which Chinese font the pages are measured with. CI must have the shared one."""
+    font = capture(["node", "scripts/test/cjk-font.mjs"], env=env).strip()
+    if font.startswith(CJK_FONT):
+        print(f"Chinese font: {font}")
+        return ""
+    notice = (
+        f"Chinese text is drawn with {font or 'no font'}, not {CJK_FONT}: sizes differ from CI, so a pass or a failure here may not repeat there. "
+        f"On Debian or Ubuntu, install {CJK_FONT_PACKAGE}."
+    )
+    if env.get("GITHUB_ACTIONS"):
+        raise CheckError(notice)
+    print(f"WARNING: {notice}", file=sys.stderr, flush=True)
+    return notice
+
+
 def run_browser_suites(suites, *, env):
     def run_suite(suite):
         started = time.monotonic()
@@ -453,11 +474,14 @@ def run_browser_tests(*, base_env=None, shard_index=0, shard_count=1):
             capture(["diff", "-qr", str(ROOT / "docs" / "demo"), demo])
         except CheckError as error:
             raise CheckError(f"docs/demo differs from the current web source. Run sh scripts/demo.sh.\n{error}") from error
-        run_browser_suites(browser_shard(shard_index, shard_count), env={
-            **env,
-            "COLLIE_TEST_PLAYWRIGHT": playwright_module(),
-            "DUOMU_TEST_DEMO_DIR": demo,
-        })
+        env = {**env, "COLLIE_TEST_PLAYWRIGHT": playwright_module(), "DUOMU_TEST_DEMO_DIR": demo}
+        other_font = check_cjk_font(env)
+        try:
+            run_browser_suites(browser_shard(shard_index, shard_count), env=env)
+        except CheckError as error:
+            raise CheckError(f"{error}\n{other_font}" if other_font else str(error)) from error
+        if other_font:
+            print(f"WARNING: {other_font}", file=sys.stderr, flush=True)
 
 
 def shard_command(package, *extra):
