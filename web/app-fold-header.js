@@ -1,7 +1,8 @@
 // Foldable expanded split-view header fitter (600px-760px coarse touch):
 // - Active only while the sidebar is expanded (collapsed state stays identical to baseline).
 // - Drops trailing header badges whole before mid-word clipping and restores them as room returns.
-// - Keeps #v-duomu meta single-line while preserving #router-ctx ("上下文 XX%") highest priority.
+// - Keeps #v-duomu meta single-line: drops model -> workers -> idle -> restart
+//   hint -> context before problem states (exhausted / delivery paused / error).
 // - Prevents #detail #d-ctx token count (.ctx-n, e.g. "214k / 272k") from slicing mid-text.
 // - Protects #detail / #v-ext titles when a mode segmented control would crush them.
 duomuApp.register(function* (shared) {
@@ -112,26 +113,79 @@ duomuApp.register(function* (shared) {
     for (const child of meta.children) {
       if (!isVisible(child) || !child.textContent.trim()) continue;
       const cr = child.getBoundingClientRect();
-      if (cr.right > mr.right + 0.5) return true;
+      if (child.scrollWidth > child.clientWidth + 1 || cr.right > mr.right + 0.5) return true;
     }
     return false;
+  }
+
+  function routerStatusKind(el) {
+    if (!el) return "normal";
+    const text = el.textContent.trim();
+    if (!text) return "normal";
+    const t = (key, fb) => globalThis.DuomuI18n?.t?.(key) ?? fb;
+    const normalSet = new Set([
+      t("status.idle", "空闲"), "空闲", "Idle",
+      t("collie.asleep", "休眠中"), "休眠中", "Asleep",
+      t("collie.starting", "正在唤醒"), "正在唤醒", "Waking up",
+      t("collie.background", "后台处理中"), "后台处理中", "Working in background",
+      t("chat.wrappingUp", "在收尾"), "在收尾", "Wrapping up",
+      t("chat.waitingHandover", "等待交接"), "等待交接", "Waiting for handover",
+      t("fallback.switchingShort", "切换中"), "切换中", "Switching",
+    ]);
+    if (normalSet.has(text)) return "normal";
+    const problemSet = new Set([
+      t("fallback.exhaustedShort", "已耗尽"), "已耗尽", "Quota exhausted",
+      t("collie.failed", "出错了"), "出错了", "Error",
+      t("collie.blocked", "等你确认"), "等你确认", "Needs approval",
+      t("collie.startupCancelled", "已暂停启动"), "已暂停启动", "Startup paused",
+    ]);
+    if (problemSet.has(text)) return "problem";
+    if (el.classList.contains("error") || el.classList.contains("failed") || el.classList.contains("blocked")) return "problem";
+    if (el.querySelector(".dot.error, .dot.failed, .dot.blocked")) return "problem";
+    return "normal";
+  }
+
+  function routerQueueKind(el) {
+    if (!el) return "workers";
+    const text = el.textContent.trim();
+    if (!text) return "workers";
+    const paused = globalThis.DuomuI18n?.t?.("chat.paused");
+    if (text === paused || text === "已暂停投递" || text === "Delivery paused") return "paused";
+    if (/排队|\bqueued\b/i.test(text)) return "queued";
+    return "workers";
   }
 
   function fitDuomuMeta(head) {
     const meta = head.querySelector(".d-meta");
     if (!meta) return;
-    // Drop lowest-priority items first so #router-ctx ("上下文 XX%") stays visible last.
+    const model = meta.querySelector("#router-model");
+    const queue = meta.querySelector("#router-queue");
+    const status = meta.querySelector("#router-status");
+    const apply = meta.querySelector("#router-apply");
+    const ctx = meta.querySelector("#router-ctx");
+    const ctxLabel = meta.querySelector("#router-ctx .ctx-l");
+    const qKind = routerQueueKind(queue);
+    const sKind = routerStatusKind(status);
+    // Drop order: model -> worker count -> idle/normal status -> restart hint
+    // -> context label -> context % -> queued count -> paused delivery -> error status.
     const dropOrder = [
-      meta.querySelector("#router-model"),
-      meta.querySelector("#router-queue"),
-      meta.querySelector("#router-status"),
-      meta.querySelector("#router-ctx .ctx-l"),
-      meta.querySelector("#router-apply"),
-      meta.querySelector("#router-ctx"),
+      model,
+      qKind === "workers" ? queue : null,
+      sKind === "normal" ? status : null,
+      apply,
+      ctxLabel,
+      ctx,
+      qKind === "queued" ? queue : null,
+      qKind === "paused" ? queue : null,
+      sKind === "problem" ? status : null,
     ].filter(Boolean);
     for (const el of dropOrder) {
       if (!metaOverflows(meta)) break;
       if (!isVisible(el) || !el.textContent.trim()) continue;
+      if (el.parentElement === meta) {
+        const remaining = [...meta.children].some((c) => c !== el && isVisible(c) && c.textContent.trim());
+        if (!remaining) break;
+      }
       el.setAttribute("data-hdr-fit-hide", "");
     }
   }

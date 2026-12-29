@@ -205,8 +205,9 @@
   .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta {
     flex-wrap: nowrap; gap: 0 8px;
   }
-  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta > * {
-    flex: none; overflow: visible; text-overflow: clip;
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta > *,
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta > #router-model {
+    flex: none; overflow: visible; text-overflow: clip; max-width: none;
   }
   .app:not(.sidebar-collapsed) :is(#detail, #v-ext) > .d-head[data-hdr-seg-wrap] {
     row-gap: 4px;

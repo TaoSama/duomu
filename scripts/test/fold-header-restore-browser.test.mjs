@@ -376,3 +376,112 @@ test("non-session pages and collapsed foldable views keep baseline header height
   const d1440 = await measureHeader(pc1440, "#v-duomu > .d-head");
   assert.ok(d1440.slots && d1440.slots.top < d1440.title.bottom, "desktop 1440 keeps inline quota");
 });
+
+test("foldable #v-duomu hides model whole (never Opu...) and prioritizes error/paused states over normal meta across 600-760 and 130% text", async (t) => {
+  // 1. Model name must never shrink with ellipsis ("Opu..."); when tight it hides whole.
+  for (const vp of [
+    { width: 710, sideW: 222, lang: "zh" },
+    { width: 710, sideW: 268, lang: "zh" },
+    { width: 760, sideW: 268, lang: "zh" },
+    { width: 710, sideW: 268, lang: "en" },
+  ]) {
+    const page = await openPage(t, { width: vp.width, height: 780, touch: true, lang: vp.lang, collapsed: false, sideW: vp.sideW });
+    await seedDuomu(page, { lang: vp.lang });
+    const mod = await page.evaluate(() => {
+      const m = document.querySelector("#v-duomu .d-meta");
+      const el = document.querySelector("#router-model");
+      const vis = el && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().width > 0;
+      const mr = m.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      return {
+        vis,
+        clipped: vis && (el.scrollWidth > el.clientWidth + 1 || er.right > mr.right + 0.5),
+        metaSingleLine: mr.height <= (parseFloat(getComputedStyle(m).lineHeight) || 18) * 1.45,
+      };
+    });
+    assert.equal(mod.clipped, false, `${vp.width}/${vp.sideW}/${vp.lang}: #router-model must hide whole instead of clipping`);
+    assert.equal(mod.metaSingleLine, true, `${vp.width}/${vp.sideW}/${vp.lang}: meta stays single-line`);
+  }
+
+  // 2. Normal drop order: model -> worker count -> idle -> restart hint (preserving problem states last).
+  const orderPage = await openPage(t, { width: 710, height: 780, touch: true, lang: "en", collapsed: false, sideW: 268 });
+  await seedDuomu(orderPage, { lang: "en" });
+  const orderCheck = await orderPage.evaluate(async () => {
+    const q = (s) => document.querySelector("#v-duomu " + s);
+    const vis = (s) => {
+      const el = q(s);
+      return Boolean(el && !el.hidden && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().width > 0);
+    };
+    q("#router-apply").hidden = false;
+    await new Promise((r) => setTimeout(r, 60));
+    const at268 = { model: vis("#router-model"), queue: vis("#router-queue"), status: vis("#router-status"), apply: vis("#router-apply"), ctx: vis("#router-ctx") };
+    document.querySelector(".app").style.setProperty("--compact-side-w", "360px");
+    await new Promise((r) => setTimeout(r, 60));
+    const at360 = { model: vis("#router-model"), queue: vis("#router-queue"), status: vis("#router-status"), apply: vis("#router-apply"), ctx: vis("#router-ctx") };
+    return { at268, at360 };
+  });
+  assert.equal(orderCheck.at268.model, false, "en 710/268: model drops first");
+  assert.equal(orderCheck.at268.queue, false, "en 710/268: worker count drops before restart hint & context");
+  assert.equal(orderCheck.at268.apply, true, "en 710/268: restart hint stays when idle/workers drop");
+  assert.equal(orderCheck.at360.status, false, "en 710/360: idle drops before context");
+  assert.equal(orderCheck.at360.apply, false, "en 710/360: restart hint drops before context");
+  assert.equal(orderCheck.at360.ctx, true, "en 710/360: context stays when normal items drop");
+
+  // 3. Problem states ("已耗尽"/"Quota exhausted" & "已暂停投递"/"Delivery paused") stay visible across 600-760, 222/268/360, zh/en, and 130% text.
+  for (const c of [
+    { width: 600, sideW: 222, lang: "zh", zoom: 1.3 },
+    { width: 710, sideW: 268, lang: "zh", zoom: 1.3 },
+    { width: 710, sideW: 360, lang: "zh", zoom: 1.3 },
+    { width: 760, sideW: 360, lang: "zh", zoom: 1.0 },
+    { width: 600, sideW: 222, lang: "en", zoom: 1.3 },
+    { width: 710, sideW: 360, lang: "en", zoom: 1.3 },
+    { width: 760, sideW: 268, lang: "en", zoom: 1.0 },
+  ]) {
+    const page = await openPage(t, { width: c.width, height: 780, touch: true, lang: c.lang, collapsed: false, sideW: c.sideW });
+    await seedDuomu(page, { lang: c.lang });
+    if (c.zoom > 1) {
+      await page.addStyleTag({
+        content: `:root,body{--fs-micro:${10 * c.zoom}px!important;--fs-tiny:${11 * c.zoom}px!important;--fs-small:${12 * c.zoom}px!important;--fs-meta:${13 * c.zoom}px!important;--fs-body:${14 * c.zoom}px!important;--fs-lead:${16 * c.zoom}px!important;--fs-title:${20 * c.zoom}px!important}`,
+      });
+    }
+    const res = await page.evaluate(async (lg) => {
+      const q = (s) => document.querySelector("#v-duomu " + s);
+      const run = async (statusTxt, queueTxt, applyOn) => {
+        const st = q("#router-status");
+        st.hidden = !statusTxt;
+        st.className = "status " + (statusTxt && statusTxt !== "空闲" && statusTxt !== "Idle" ? "error" : "idle");
+        st.innerHTML = statusTxt ? `<span class="dot ${statusTxt !== "空闲" && statusTxt !== "Idle" ? "error" : "idle"}"></span>${statusTxt}` : "";
+        q("#router-queue").textContent = queueTxt;
+        q("#router-apply").hidden = !applyOn;
+        await new Promise((r) => setTimeout(r, 50));
+        const meta = q(".d-meta"), mr = meta.getBoundingClientRect();
+        const vis = (el) => Boolean(el && !el.hidden && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().width > 0);
+        const slots = q("#duomu-hdr-slots").getBoundingClientRect();
+        const title = q(".d-title").getBoundingClientRect();
+        return {
+          statusVis: vis(st),
+          queueVis: vis(q("#router-queue")),
+          metaH: mr.height,
+          metaLH: parseFloat(getComputedStyle(meta).lineHeight) || 18,
+          twoSection: slots.top >= title.bottom - 1,
+        };
+      };
+      const ex = lg === "en" ? "Quota exhausted" : "已耗尽";
+      const pa = lg === "en" ? "Delivery paused" : "已暂停投递";
+      const idle = lg === "en" ? "Idle" : "空闲";
+      return {
+        exhaustedOnly: await run(ex, "", true),
+        pausedWithIdle: await run(idle, pa, true),
+        bothProblem: lg === "zh" ? await run(ex, pa, true) : null,
+      };
+    }, c.lang);
+    const tag = `${c.width}/${c.sideW}/${c.lang}/x${c.zoom}`;
+    assert.equal(res.exhaustedOnly.statusVis, true, `${tag}: exhausted status stays visible`);
+    assert.ok(res.exhaustedOnly.metaH <= res.exhaustedOnly.metaLH * 1.45 && res.exhaustedOnly.twoSection, `${tag}: exhausted keeps single-line two-section header`);
+    assert.equal(res.pausedWithIdle.queueVis, true, `${tag}: delivery paused stays visible over idle/restart`);
+    assert.ok(res.pausedWithIdle.metaH <= res.pausedWithIdle.metaLH * 1.45 && res.pausedWithIdle.twoSection, `${tag}: paused keeps single-line two-section header`);
+    if (res.bothProblem) {
+      assert.equal(res.bothProblem.statusVis && res.bothProblem.queueVis, true, `${tag}: zh keeps both exhausted and delivery paused visible`);
+    }
+  }
+});
