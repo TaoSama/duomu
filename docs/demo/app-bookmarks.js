@@ -365,9 +365,11 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  document.addEventListener("pointerdown", (ev) => {
-    if (popMenu && !popMenu.contains(ev.target) && !ev.target.closest?.(".bm-btn[data-bm-entry]") && !ev.target.closest?.("[data-bm-more]")) {
+  document.addEventListener("click", (ev) => {
+    if (popMenu && !popMenu.contains(ev.target)) {
       closePopMenu();
+      ev.preventDefault();
+      ev.stopPropagation();
     }
   }, true);
 

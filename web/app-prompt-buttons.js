@@ -463,8 +463,12 @@ duomuApp.register(function* (shared) {
     openCtxMenu(id, event.clientX, event.clientY, false);
   });
   document.addEventListener("click", (event) => {
-    if (!ctxMenu.hidden && !event.target.closest(".prompt-btn-ctx-menu")) closeCtxMenu();
-  });
+    if (!ctxMenu.hidden && !event.target.closest(".prompt-btn-ctx-menu")) {
+      closeCtxMenu();
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       if (!ctxMenu.hidden) { closeCtxMenu(); return; }

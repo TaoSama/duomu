@@ -344,11 +344,20 @@ duomuApp.register(function* (shared) {
     return out;
   }
   function syncPauseMenuLabel() {
-    const label = shared.sup?.paused
+    const paused = !!shared.sup?.paused;
+    const label = paused
       ? (globalThis.DuomuI18n?.t("collie.menuResume") ?? "恢复投递")
       : (globalThis.DuomuI18n?.t("collie.menuPause") ?? "暂停投递");
+    const iconName = paused ? "play" : "pause";
     (0, shared.$$)('[data-act="pause"]').forEach((b) => {
       (b.querySelector?.("[data-menu-label]") || b).textContent = label;
+      if (b._pauseIcon === iconName || typeof shared.ico !== "function") return;
+      const slot = b.querySelector?.("svg.ico, [data-menu-icon]");
+      const next = (0, shared.ico)(iconName);
+      if (slot && next) {
+        slot.outerHTML = next;
+        b._pauseIcon = iconName;
+      }
     });
   }
   function renderSuperMain(opts) {

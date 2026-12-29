@@ -25,7 +25,16 @@ duomuApp.register(function* (shared) {
     setMenu(menu, false);
     (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
   });
-  for (const el of document.querySelectorAll("[data-menu-icon]")) el.outerHTML = shared.ico(el.dataset.menuIcon);
+  for (const el of (0, shared.$$)("[data-menu-icon]")) el.outerHTML = shared.ico(el.dataset.menuIcon);
+  // Dismissing an open menu by clicking or tapping outside must never fall through to controls underneath.
+  document.addEventListener("click", (e) => {
+    if (e.target?.closest?.(".menu")) return;
+    const openMenus = (0, shared.$$)(".menu").filter((m) => !m.hidden && m.id && m.id !== "conv-retry-menu");
+    if (!openMenus.length) return;
+    openMenus.forEach((m) => setMenu(m, false));
+    e.preventDefault?.();
+    e.stopPropagation?.();
+  }, true);
   const footMenu = (0, shared.$)("#foot-menu");
   const footMore = (0, shared.$)("#foot-more");
   document.addEventListener("keydown", (e) => {
@@ -411,6 +420,13 @@ duomuApp.register(function* (shared) {
     menu.style.visibility = "";
     (0, shared.trackOverlay)(menu, () => { menu.hidden = false; }, () => closeConvRetryMenu(false));
   }
+  document.addEventListener("click", (e) => {
+    if (convRetryMenu && !convRetryMenu.hidden && !e.target?.closest?.("#conv-retry-menu")) {
+      closeConvRetryMenu(false);
+      e.preventDefault?.();
+      e.stopPropagation?.();
+    }
+  }, true);
   document.addEventListener("click", async (e) => {
     const opener = e.target.closest("[data-conv-retry-menu]");
     if (opener) {
