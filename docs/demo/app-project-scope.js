@@ -668,6 +668,7 @@ duomuApp.register(function* (shared) {
       shared.enhance?.(sel);
       shared.syncPick?.(sel);
     });
+    shared.resetSheetEdits?.(sheetDialog); // Drawn from what is saved.
   }
 
   async function openScopeSheet(scopeKey = "", openerEl = null, opts = null) {
@@ -753,7 +754,7 @@ duomuApp.register(function* (shared) {
       strictVal = !!form.elements.strict_project_scope?.checked;
     }
     const saveBtn = saveButtonForForm(form);
-    if (saveBtn) saveBtn.disabled = true;
+    if (saveBtn) { saveBtn.disabled = true; shared.busy?.(saveBtn); }
     try {
       await (0, shared.api)("/api/super/project-scopes", {
         body: {
@@ -775,7 +776,7 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
     } finally {
-      if (saveBtn?.isConnected) saveBtn.disabled = false;
+      if (saveBtn?.isConnected) { saveBtn.disabled = false; shared.busy?.(saveBtn, false); }
     }
   }
 
@@ -831,7 +832,6 @@ duomuApp.register(function* (shared) {
     if (e.target.matches?.("[data-scope-sheet-select]")) {
       sheetCurrentKey = e.target.value;
       renderScopeSheet();
-      if (sheetDialog.open) shared.captureSheetSnapshot?.(sheetDialog);
       return;
     }
     if (e.target.matches?.("[data-scope-form] select[name='project'], [data-scope-form] select[name='strict_project_scope_mode']")) {

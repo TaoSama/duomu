@@ -27,6 +27,7 @@ duomuApp.register(function* (shared) {
   function ask({ title, text = "", value, ok = globalThis.DuomuI18n?.t("common.ok") ?? "确定", warn = false, compact = false }) {
     askEnd?.("");
     if (askDlg.open) askDlg.close("");
+    shared.resetSheetEdits?.(askDlg);
     (0, shared.$)("#ask-title").textContent = title;
     (0, shared.$)("#ask-text").textContent = text;
     (0, shared.$)("#ask-text").hidden = !text;

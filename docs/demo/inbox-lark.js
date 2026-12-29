@@ -368,6 +368,7 @@
     }
     function show(kind, el = trigger, snapshot) {
       if (menuClosing || !target || !el || !isCurrent()) return;
+      globalThis.duomuSheetGuard?.resetSheetEdits(dialog);
       menu = snapshot || { conv: convID, id: target.id, kind, forwardThread: target.forwardThread || "" };
       if (!snapshot) {
         if (kind === "forward") {

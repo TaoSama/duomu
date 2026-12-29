@@ -150,6 +150,7 @@ duomuApp.register(function* (shared) {
   }
   function showList(nextTab = tab) {
     view = "list"; tab = nextTab; query = ""; current = null;
+    shared.resetSheetEdits?.(dlg);
     setError("");
     const retry = tab === "templates" && templateState === "error";
     if (retry) templateState = "loading";

@@ -710,8 +710,9 @@ duomuApp.register(function* (shared) {
       targetKind = b.dataset.promoteKind;
       dlg.querySelectorAll("[data-promote-kind]").forEach((x) => x.classList.toggle("on", x === b));
     }));
-    dlg.querySelector("#kb-promote-go").addEventListener("click", async () => {
-      const title = dlg.querySelector("#kb-promote-title").value.trim();
+    dlg.querySelector("#kb-promote-go").addEventListener("click", async (e) => {
+      const go = e.currentTarget, title = dlg.querySelector("#kb-promote-title").value.trim();
+      shared.busy?.(go);
       try {
         const data = await h().api.promote(source.object_id, targetKind, title);
         h().state.detail.clear();
@@ -727,6 +728,8 @@ duomuApp.register(function* (shared) {
         }
       } catch (err) {
         shared.toast?.(err.message, "attn");
+      } finally {
+        shared.busy?.(go, false);
       }
     });
   }
