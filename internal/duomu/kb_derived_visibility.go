@@ -10,23 +10,25 @@ import (
 )
 
 // A cached profile collapses its inputs into a single text. It can be read
-// only while every contributing edge is still usable. The reverse-only edge
-// check is uncorrelated: SQLite can build it once per query, not per result.
+// only while every contributing edge is still usable. A chat or document has no
+// inputs besides its own lines: its header goes stale together with its summary.
+// The reverse-only edge check is uncorrelated: SQLite can build it once per
+// query, not per result.
 func kbDerivedVisibleSQL(idExpr string) string {
 	return `EXISTS (SELECT 1 FROM kb_objects profile WHERE profile.object_id=` + idExpr + `
- AND (profile.kind NOT IN ('person','project') OR (
+ AND (profile.kind='topic' OR (
  profile.output_hash<>'` + kbSummaryInvalidated + `'
- AND NOT EXISTS (
+ AND (profile.kind NOT IN ('person','project') OR NOT EXISTS (
   SELECT 1 FROM kb_links l LEFT JOIN kb_objects o ON o.object_id=l.to_id
   WHERE l.from_id=profile.object_id
   AND ((l.relation='derived_from' AND (o.object_id IS NULL OR o.kind IN ('chat','doc')))
      OR (profile.kind='person' AND l.relation='member' AND (o.object_id IS NULL OR o.kind='project')))
-  AND (o.object_id IS NULL OR l.state<>'active' OR NOT (` + kbLiveLinkTarget + ` AND ` + kbDocumentOriginVisible + `) OR NOT (` + kbUnblockedLink + `)))
+  AND (l.state<>'active' OR NOT ` + kbLinkedArchiveVisible("l.to_id", "l.from_id") + `)))
  AND (profile.kind<>'person' OR profile.object_id NOT IN (
   SELECT l.to_id FROM kb_links l LEFT JOIN kb_objects o ON o.object_id=l.from_id
   WHERE ((l.relation='participates' AND (o.object_id IS NULL OR o.kind='chat'))
      OR (l.relation='member' AND (o.object_id IS NULL OR o.kind='project')))
-  AND (o.object_id IS NULL OR l.state<>'active' OR NOT (` + kbLiveLinkTarget + ` AND ` + kbDocumentOriginVisible + `) OR NOT (` + kbUnblockedLink + `))))
+  AND (l.state<>'active' OR NOT ` + kbLinkedArchiveVisible("l.from_id", "l.to_id") + `)))
  AND (profile.kind<>'project' OR NOT EXISTS (
   SELECT 1 FROM kb_project_log l WHERE l.project_id=profile.object_id AND NOT (` + kbVisibleProjectLog + `)))
  )))`
@@ -92,6 +94,7 @@ func kbSanitizeStoredMetaTx(tx *sql.Tx, id string, now int64) (kbEntityMeta, err
 // Record the loss of lineage before DELETE triggers remove links. Once the
 // last hidden input is gone a read-time join alone would trust the old file.
 type kbForgottenProfiles struct {
+	mixed            []kbMixedSource
 	projects, people []string
 	topics           []string // cited a lost source other than through a stored point
 }
@@ -108,7 +111,7 @@ func kbProfilesCiting(q kbQuerier, idsJSON string) ([]string, error) {
  UNION SELECT node_id FROM kb_generated WHERE source_id IN input)`, idsJSON))
 }
 
-func kbForgetProfilesTx(tx *sql.Tx, ids []string, now int64) (profiles kbForgottenProfiles, err error) {
+func (e *kbEngine) kbForgetProfilesTx(tx *sql.Tx, ids []string, now int64) (profiles kbForgottenProfiles, err error) {
 	if len(ids) == 0 {
 		return profiles, nil
 	}
@@ -120,10 +123,55 @@ func kbForgetProfilesTx(tx *sql.Tx, ids []string, now int64) (profiles kbForgott
 	if err != nil {
 		return profiles, err
 	}
+	folded, err := e.foldedProfiles(tx, ids)
+	if err != nil {
+		return profiles, err
+	}
+	direct, err := kbMixedSources(tx, string(data))
+	if err != nil {
+		return profiles, err
+	}
+	mixed, err := json.Marshal(direct)
+	if err != nil {
+		return profiles, err
+	}
+	owners, err := kbStringColumn(tx.Query(kbMixedRowsSQL+`SELECT object_id FROM kb_objects WHERE kind IN ('person','project') AND object_id IN (
+ SELECT owner FROM links UNION SELECT project_id FROM logs)`, string(mixed)))
+	if err != nil {
+		return profiles, err
+	}
+	affected = append(append(affected, owners...), folded...)
+	slices.Sort(affected)
+	affected = slices.Compact(affected)
+	// Topics also quote projects, and a project quotes the ones folded into it.
+	reached, err := json.Marshal(append(slices.Clone(ids), affected...))
+	if err != nil {
+		return profiles, err
+	}
+	if profiles.mixed, err = kbMixedSources(tx, string(reached)); err != nil {
+		return profiles, err
+	}
+	if mixed, err = json.Marshal(profiles.mixed); err != nil {
+		return profiles, err
+	}
 	profiles.topics, err = kbStringColumn(tx.Query(`WITH gone AS (SELECT value FROM json_each(?))
  SELECT from_id FROM kb_links WHERE to_id IN gone AND relation='derived_from'
  UNION SELECT node_id FROM kb_generated WHERE source_id IN gone
  UNION SELECT topic_id FROM kb_topic_pending WHERE source_id IN gone`, string(data)))
+	if err != nil {
+		return profiles, err
+	}
+	topics, err := kbStringColumn(tx.Query(kbMixedRowsSQL+`SELECT owner FROM links UNION SELECT topic_id FROM pending`, string(mixed)))
+	if err != nil {
+		return profiles, err
+	}
+	profiles.topics = append(profiles.topics, topics...)
+	doomed, err := kbStringColumn(tx.Query(kbMixedRowsSQL+`SELECT log_id FROM logs
+ UNION SELECT log_id FROM kb_project_log WHERE source_id IN (SELECT value FROM json_each(?))`, string(mixed), string(data)))
+	if err != nil {
+		return profiles, err
+	}
+	doomedJSON, err := json.Marshal(doomed)
 	if err != nil {
 		return profiles, err
 	}
@@ -147,8 +195,8 @@ func kbForgetProfilesTx(tx *sql.Tx, ids []string, now int64) (profiles kbForgott
 				}
 				var remaining int
 				if err := tx.QueryRow(`SELECT count(*) FROM (
-       SELECT source_id FROM kb_project_log WHERE project_id=? ORDER BY created_at,log_id LIMIT ?
-     ) WHERE source_id NOT IN (SELECT value FROM json_each(?))`, id, pos, string(data)).Scan(&remaining); err != nil {
+       SELECT log_id FROM kb_project_log WHERE project_id=? ORDER BY created_at,log_id LIMIT ?
+     ) WHERE log_id NOT IN (SELECT CAST(value AS INTEGER) FROM json_each(?))`, id, pos, string(doomedJSON)).Scan(&remaining); err != nil {
 					return profiles, err
 				}
 				meta.DistillMark = prefix + strconv.Itoa(remaining)
@@ -158,7 +206,7 @@ func kbForgetProfilesTx(tx *sql.Tx, ids []string, now int64) (profiles kbForgott
 			}
 		}
 	}
-	return profiles, nil
+	return profiles, kbForgetMixedRowsTx(tx, string(mixed))
 }
 
 // invalidateTx is the only way to retire a cached person or project profile:
@@ -242,10 +290,8 @@ func (e *kbEngine) purgeForgottenProfile(id string) error {
 // owner is a qualified column from the calling SQL, never user input.
 func kbTopicMetadataVisibleSQL(owner string) string {
 	return `NOT EXISTS (SELECT 1 FROM (
-   SELECT p.topic_id from_id,ref.value->>'$.id' to_id FROM kb_topic_points p, json_each(p.sources_json) ref WHERE p.topic_id=` + owner + `
-   UNION ALL SELECT topic_id,source_id FROM kb_topic_pending WHERE topic_id=` + owner + `
-   UNION ALL SELECT node_id,source_id FROM kb_generated WHERE node_id=` + owner + `
-   UNION ALL SELECT from_id,to_id FROM kb_links WHERE from_id=` + owner + ` AND relation='derived_from'
- ) l LEFT JOIN kb_objects o ON o.object_id=l.to_id
- WHERE o.object_id IS NULL OR NOT (` + kbLiveLinkTarget + ` AND ` + kbVisibleEvidence + ` AND ` + kbUnblockedLink + `))`
+   SELECT p.topic_id tid,` + kbPointCitation.Src + ` src,1 active,` + kbPointCitation.Since + ` since,` + kbPointCitation.Until + ` until
+    FROM kb_topic_points p, json_each(p.sources_json) r WHERE p.topic_id=` + owner + `
+   UNION ALL ` + kbTopicRefsSQL(owner, "") + `
+ ) refs WHERE NOT ` + kbTopicCitation.visible(kbReadableEvidence) + `)`
 }

@@ -308,7 +308,7 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 			where += " AND " + kbDocumentOriginVisible
 		}
 	} else {
-		metaJoin += " AND (o.kind NOT IN ('person','project') OR (" + kbDerivedVisibleSQL("o.object_id") + ")) "
+		metaJoin += " AND " + kbDerivedVisibleSQL("o.object_id") + " "
 	}
 	if len(kinds) != 1 || kinds[0] == kbKindTopic {
 		// A topic note has a separate lock/hash check in enrichEntryViews.

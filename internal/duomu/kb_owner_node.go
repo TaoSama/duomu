@@ -101,6 +101,12 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 			kbRuntimeError(w, err)
 		}
 		return
+	case "reader-source":
+		var in kbReaderSource
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err = o.readerSource(epoch, in)
 	case "ingress":
 		var batch []kbIngressDelivery
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&batch); err != nil {

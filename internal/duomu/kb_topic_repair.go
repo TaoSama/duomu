@@ -127,10 +127,11 @@ func kbTrackTopicRepairsTx(tx *sql.Tx, topicIDs []string, now int64, backfill bo
 		if err != nil {
 			return err
 		}
-		live, excluded, err := kbTopicSourceVisibility(tx, tid, now)
+		access, err := kbTopicSourceAccess(tx, tid, now)
 		if err != nil {
 			return err
 		}
+		usable := access.refs(tid)
 		for _, p := range pts {
 			if len(p.Sources) < 2 {
 				continue
@@ -138,7 +139,7 @@ func kbTrackTopicRepairsTx(tx *sql.Tx, topicIDs []string, now int64, backfill bo
 			needs := false
 			for _, r := range p.Sources {
 				k := kbHash(tid, r.ID)
-				if live[r.ID] && !excluded[r.ID] {
+				if usable(r) {
 					delete(next, k)
 					continue
 				}
@@ -156,7 +157,7 @@ func kbTrackTopicRepairsTx(tx *sql.Tx, topicIDs []string, now int64, backfill bo
 				continue
 			}
 			for _, r := range p.Sources {
-				if live[r.ID] && !excluded[r.ID] && !r.hasEvidence() {
+				if usable(r) && !r.hasEvidence() {
 					repairs[r.ID] = true
 				}
 			}

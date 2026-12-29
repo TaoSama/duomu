@@ -615,7 +615,7 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 	for _, t := range due {
 		expiredIDs = append(expiredIDs, t.id)
 	}
-	profiles, err := kbForgetProfilesTx(tx, expiredIDs, now.Unix())
+	profiles, err := e.kbForgetProfilesTx(tx, expiredIDs, now.Unix())
 	if err != nil {
 		return err
 	}

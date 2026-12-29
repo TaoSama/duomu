@@ -66,8 +66,7 @@ func (e *kbEngine) kbSearch(ctx context.Context, query, kind string, limit int, 
 			AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=json_extract(d.route_json,'$.id')
  AND o.kind=json_extract(d.route_json,'$.kind') AND ` + kbVisibleObjectSQL + ` AND ` + kbItemIndexVisibleSQL + `
  AND (d.kind='kb_public' OR o.kind NOT IN ('person','project') OR (` + kbDerivedVisibleSQL("o.object_id") + `)))
-			AND ((d.doc_id NOT LIKE 'kb:topic:%' AND d.doc_id NOT LIKE 'kbpub:topic:%')
-				OR ` + kbTopicDocIdentity + `)
+			AND ` + kbDocIdentity + `
 			AND (json_extract(d.route_json,'$.kind')<>'topic' OR EXISTS (
 				SELECT 1 FROM kb_objects t
 				WHERE t.object_id=json_extract(d.route_json,'$.id') AND t.kind='topic'
@@ -77,18 +76,15 @@ func (e *kbEngine) kbSearch(ctx context.Context, query, kind string, limit int, 
 						OR (d.doc_id='kb:topic:' || t.object_id AND t.output_hash NOT IN ('',?)))
 			))
 			AND (d.doc_id NOT LIKE 'kb:generated:%' OR EXISTS (
-				SELECT 1 FROM kb_generated g JOIN kb_objects o ON o.object_id=g.source_id
+				SELECT 1 FROM kb_generated g JOIN kb_objects gs ON gs.object_id=g.source_id
 				JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id
 					AND l.relation='derived_from' AND l.state='active'
 				WHERE g.source_id || ':' || g.node_id = substr(d.doc_id, length('kb:generated:') + 1)
-					AND (json_extract(d.route_json,'$.kind')<>'topic'
-						OR (g.node_id=json_extract(d.route_json,'$.id') AND g.body=d.body))
-					AND ` + kbVisibleEvidence + ` AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?)
-					AND NOT EXISTS (SELECT 1 FROM kb_links xl WHERE xl.state='excluded'
-						AND ((xl.from_id=g.node_id AND xl.to_id=g.source_id)
-							OR (xl.from_id=g.source_id AND xl.to_id=g.node_id)))
+					AND g.node_id=json_extract(d.route_json,'$.id')
+					AND (json_extract(d.route_json,'$.kind')<>'topic' OR g.body=d.body)
+					AND ` + kbGeneratedCitation.visible(kbReadableEvidence) + `
 			))`
-	args := []any{match, wantKind, now, kbSummaryInvalidated, now}
+	args := []any{match, wantKind, now, kbSummaryInvalidated}
 	if external {
 		sqlQ += ` AND EXISTS (SELECT 1 FROM kb_objects o WHERE
 			o.object_id=json_extract(d.route_json, '$.id') AND ` + kbPublicVisibility + `)`

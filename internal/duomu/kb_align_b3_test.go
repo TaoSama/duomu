@@ -410,3 +410,13 @@ func TestKBAlignB3CadenceCooldownAndMaxPairs(t *testing.T) {
 		t.Fatalf("after 14d cooldown calls = %d, want 10", calls)
 	}
 }
+
+// seedKBTopicOrigin gives topics a conversation to come from. Without any
+// source a generated title is untraceable and stays hidden.
+func seedKBTopicOrigin(t *testing.T, sp *Super, topicIDs ...string) {
+	t.Helper()
+	seedKBNode(t, sp, "origin", kbKindChat, "Origin")
+	for _, id := range topicIDs {
+		seedKBLink(t, sp, id, "origin", kbDerivedLinkRelation)
+	}
+}

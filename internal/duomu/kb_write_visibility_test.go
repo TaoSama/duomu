@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -30,6 +31,7 @@ var kbWriteChecks = map[string]func(kbMatrix){
 	"/api/kb/merges/unmerge": func(m kbMatrix) {
 		seedKBNode(m.T, m.Super, "topic2", kbKindTopic, "另一主题")
 		seedKBNode(m.T, m.Super, "topic3", kbKindTopic, "第三主题")
+		seedKBTopicOrigin(m.T, m.Super, "topic2", "topic3")
 		mergeID, err := m.kb.mergeObjects("topic2", "topic3", kbKindTopic)
 		m.check(err)
 		// Person, project, chat and topic splits have their own tests below.
@@ -603,6 +605,7 @@ func TestKBUnmergeKeepsTopicTitleTiedToItsSource(t *testing.T) {
 				seedKBNode(t, m.Super, "main", kbKindTopic, "主要主题")
 				seedKBNode(t, m.Super, "fold", kbKindTopic, matrixTopic)
 				m.tie("fold", m.raw, tie)
+				seedKBTopicOrigin(t, m.Super, "main")
 				mergeID, err := m.kb.mergeObjects("main", "fold", kbKindTopic)
 				m.check(err)
 				// The background merge used up the evidence under the primary.
@@ -659,7 +662,7 @@ func TestKBReaderLinkEndsWithItsSource(t *testing.T) {
 	req := larkArtifactReadRequest{Conv: conv, MessageID: "1", URL: url, ArchiveProof: links[ref.canonical]}
 	valid := func(want bool) {
 		t.Helper()
-		if got := m.s.validKBReaderLink(req, ref); got != want {
+		if got := m.s.validKBReaderLink(t.Context(), req, ref); got != want {
 			t.Errorf("proof valid=%v want %v", got, want)
 		}
 	}
@@ -671,6 +674,75 @@ func TestKBReaderLinkEndsWithItsSource(t *testing.T) {
 	valid(true)
 	m.post("/api/kb/sources/forget", "", kbBody{"source": ev.Source}, http.StatusOK)
 	valid(false)
+}
+
+// The archive may live on another computer. The hub's own copy of the permits
+// does not change when something is hidden there, so every use asks the owner.
+func TestKBReaderLinkAsksRemoteOwner(t *testing.T) {
+	sp, _, conv := kbSourcesEnv(t)
+	rig := newKBSourceTestRig(t, sp)
+	engine := rig.owner.engine
+	const url = "https://team.feishu.cn/docx/ReleaseRunbook"
+	ev := kbEvent{Source: "ext:" + larkxID, Ref: conv, MsgID: "1", ChatKind: "dm", Text: url}
+	f := kbRepairFixture{t, &Super{kb: engine, db: engine.db}}
+	f.check(engine.ingest.enqueue(ev))
+	f.check(engine.ingest.drainDue(t.Context(), 10))
+	_, err := sp.db.Exec("INSERT INTO kb_source_permit(source,ref,locator,expires_at) VALUES(?,?,?,?)", ev.Source, conv, ev.MsgID, time.Now().Add(time.Hour).Unix())
+	f.check(err)
+	ref, ok := parseLarkArtifact(url)
+	if !ok {
+		t.Fatal("fixture link")
+	}
+	links := sp.s.kbReaderLinks(conv, &InboxMsg{ID: "1", Text: url})
+	req := larkArtifactReadRequest{Conv: conv, MessageID: "1", URL: url, ArchiveProof: links[ref.canonical]}
+	valid := func(stage string, want bool) {
+		t.Helper()
+		if got := sp.s.validKBReaderLink(t.Context(), req, ref); got != want {
+			t.Errorf("%s: proof valid=%v want %v", stage, got, want)
+		}
+	}
+	chat := kbObjectIDFor(ev)
+	var doc string
+	f.check(engine.db.QueryRow("SELECT object_id FROM kb_items WHERE canonical_url=?", ref.canonical).Scan(&doc))
+	valid("visible", true)
+	for _, id := range []string{chat, doc} {
+		for _, hide := range []string{"status='trashed'", "sensitive=1", "expire_at=1"} {
+			f.exec("UPDATE kb_objects SET "+hide+" WHERE object_id=?", id)
+			valid(id+" "+hide, false)
+			f.exec("UPDATE kb_objects SET status='active',sensitive=0,expire_at=0 WHERE object_id=?", id)
+			valid(id+" restored", true)
+		}
+	}
+	f.exec("INSERT INTO kb_links(from_id,to_id,relation,state,holder,updated_at) VALUES(?,?,'related','excluded','user',1)", chat, doc)
+	valid("excluded", false)
+	f.exec("DELETE FROM kb_links WHERE state='excluded'")
+	valid("allowed again", true)
+	rig.owner.mu.Lock()
+	rig.owner.expires = time.Time{}
+	rig.owner.mu.Unlock()
+	valid("owner lease lost", false)
+	rig.owner.mu.Lock()
+	rig.owner.expires = time.Now().Add(time.Hour)
+	rig.owner.mu.Unlock()
+	_, err = engine.forgetSource(ev.Source)
+	f.check(err)
+	valid("forgotten", false)
+}
+
+// A computer that has not been upgraded does not know the question.
+func TestKBReaderLinkDeniedByOlderOwner(t *testing.T) {
+	sp, _, conv := kbSourcesEnv(t)
+	newKBSourceTestRig(t, sp)
+	old := http.NewServeMux()
+	old.HandleFunc(kbOwnerPath, http.NotFound)
+	sp.s.herdr, _ = remoteNode(t, nil, old, false)
+	source := kbReaderSource{Source: "ext:" + larkxID, Ref: conv, Locator: "1", URL: "https://team.feishu.cn/docx/ReleaseRunbook"}
+	if _, err := sp.db.Exec("INSERT INTO kb_source_permit(source,ref,locator,expires_at) VALUES(?,?,?,?)", source.Source, conv, "1", time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := sp.s.kbReaderSourceVisible(t.Context(), source); ok || err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("allowed=%v err=%v", ok, err)
+	}
 }
 
 // The pre-migration backup of a surviving topic also quotes the lost source.

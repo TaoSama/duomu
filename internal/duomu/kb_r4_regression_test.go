@@ -432,6 +432,9 @@ func TestKBR4UnmergeSelfLoopAndIncomingEdge(t *testing.T) {
 			startKBEngine(t, sp)
 			kbSeedObject(t, sp, tc.primary, kbKindProject)
 			merged := kbSeedObject(t, sp, tc.merged, tc.kind)
+			if tc.kind == kbKindTopic {
+				seedKBTopicOrigin(t, sp, merged.ID)
+			}
 			merged.Status = kbObjectFading
 			merged.ParentID = "original-parent-r4"
 			if err := (&kbObjectStore{db: sp.db}).upsert(merged); err != nil {

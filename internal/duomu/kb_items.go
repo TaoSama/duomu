@@ -324,11 +324,11 @@ func (e *kbEngine) resolveItemTitlesIfDueWith(ctx context.Context, now time.Time
 }
 
 // A document and its source conversation must both remain visible.
-const kbVisibleItemSQL = "o.kind='doc' AND " + kbLiveLinkTarget + " AND " + kbDocumentOriginVisible
+var kbVisibleItemSQL = "o.kind='doc' AND " + kbReadableArchive
 
 // Item summaries in the historical index include project titles. Never
 // return a stale copy when one of those relationships has been hidden.
-const kbItemIndexVisibleSQL = `(o.kind<>'doc' OR o.object_id NOT IN (
+var kbItemIndexVisibleSQL = `(o.kind<>'doc' OR o.object_id NOT IN (
     SELECT l.from_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
     WHERE l.relation='item' AND o.kind='project' AND NOT (l.state='active' AND ` + kbLiveLinkTarget + ` AND ` + kbUnblockedLink + `)
     UNION

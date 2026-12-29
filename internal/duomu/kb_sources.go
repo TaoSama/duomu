@@ -92,23 +92,23 @@ func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
 // Check the owner before resolving a reference against the inbox or workbench.
 // A promoted row copies the raw key verbatim. Person observations use a
 // synthetic sender locator and may name the archive instead of the inbox.
-const kbVisibleProvenance = `FROM kb_provenance p JOIN kb_objects o ON o.object_id=p.object_id
+var kbVisibleProvenance = `FROM kb_provenance p JOIN kb_objects o ON o.object_id=p.object_id
  WHERE p.object_id=? AND ` + kbProvenanceAllowed
 
 // The same document can be shared in multiple conversations. The primary
 // chat on kb_items cannot authorize references from any other conversation.
 // Recheck the sharing chat for a URL row, including after promotion.
-const kbDocumentMentionVisible = `(o.kind<>'doc' OR p.locator NOT LIKE 'url:%' OR EXISTS (
+var kbDocumentMentionVisible = `(o.kind<>'doc' OR p.locator NOT LIKE 'url:%' OR EXISTS (
  SELECT 1 FROM kb_links l JOIN kb_provenance chat ON chat.object_id=l.to_id
  WHERE l.from_id=o.object_id AND l.relation='derived_from' AND l.state='active'
  AND chat.source=p.source AND chat.ref=p.ref AND ` + kbUnblockedLink + `
  AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.to_id AND o.kind='chat' AND ` + kbLiveLinkTarget + `)))`
 
-const kbProvenanceAllowed = kbLiveLinkTarget + ` AND ` + kbDocumentOriginVisible + `
+var kbProvenanceAllowed = kbReadableArchive + `
  AND ` + kbDocumentMentionVisible + ` AND (o.kind IN ('chat','doc') OR EXISTS (
  SELECT 1 FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
  WHERE l.from_id=p.object_id AND l.relation='derived_from' AND l.state='active'
- AND o.kind IN ('chat','doc') AND ` + kbLiveLinkTarget + ` AND ` + kbDocumentOriginVisible + `
+ AND o.kind IN ('chat','doc') AND ` + kbReadableArchive + `
  AND ` + kbDocumentMentionVisible + ` AND ` + kbUnblockedLink + `
  AND (EXISTS (SELECT 1 FROM kb_provenance raw WHERE raw.object_id=o.object_id
  AND raw.source=p.source AND raw.ref=p.ref AND (raw.locator=p.locator OR p.locator LIKE 'sender:%'))

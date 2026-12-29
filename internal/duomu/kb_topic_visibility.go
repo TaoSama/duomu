@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -16,21 +17,12 @@ type kbDBQuerier interface {
 }
 
 // kbPointSourcesAllVisible is the single canonical visibility rule for a stored
-// topic point: every source backing the point must be currently live (active or
-// fading, non-sensitive, non-expired) and not excluded on kb_links for the
-// topic. Mixed-source points whose provenance cannot be cleanly split are
-// hidden as a whole until all backing sources are visible again or visible
-// sources re-extract cleanly.
-func kbPointSourcesAllVisible(sources []kbMapSourceRef, live, excluded map[string]bool) bool {
-	if len(sources) == 0 {
-		return true
-	}
-	for _, s := range sources {
-		if s.ID == "" || !live[s.ID] || excluded[s.ID] {
-			return false
-		}
-	}
-	return true
+// topic point: every source backing the point must be usable. Mixed-source points
+// whose provenance cannot be cleanly split are hidden as a whole until all backing
+// sources are visible again or visible sources re-extract cleanly. A point that
+// names no source cannot be traced and is hidden as well.
+func kbPointSourcesAllVisible(sources []kbMapSourceRef, usable func(kbMapSourceRef) bool) bool {
+	return len(sources) > 0 && !slices.ContainsFunc(sources, func(s kbMapSourceRef) bool { return s.ID == "" || !usable(s) })
 }
 
 // kbTopicDerivedStaleWith reports whether a topic's materialized summary,
@@ -60,15 +52,13 @@ func kbDeleteTopicSearchDocsTx(tx *sql.Tx, topicID string) error {
 	return err
 }
 
-// kbInvalidateTopicsForSourceTx marks every topic referencing any source in
-// sourceIDs as stale, clears unlocked topic notes and removes stale search_docs
-// so hidden content cannot leak before rebuild completes. Newly hidden edges share the
-// same repair scheduling logic as offline visibility changes.
-func kbInvalidateTopicsForSourceTx(tx *sql.Tx, sourceIDs []string, now int64) ([]string, error) {
+// kbTopicsCiting lists every topic referencing any of the sources, directly or
+// through an archive that depends on them.
+func kbTopicsCiting(q kbQuerier, sourceIDs []string) ([]string, error) {
 	if len(sourceIDs) == 0 {
 		return nil, nil
 	}
-	sourceIDs, err := kbDependentSources(tx, sourceIDs)
+	sourceIDs, err := kbDependentSources(q, sourceIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -76,21 +66,25 @@ func kbInvalidateTopicsForSourceTx(tx *sql.Tx, sourceIDs []string, now int64) ([
 	if err != nil {
 		return nil, err
 	}
-	topics, err := kbStringColumn(tx.Query(`WITH src(id) AS MATERIALIZED (SELECT value FROM json_each(?))
+	return kbStringColumn(q.Query(`WITH src(id) AS MATERIALIZED (SELECT value FROM json_each(?))
 		SELECT object_id FROM kb_objects WHERE kind='topic' AND object_id IN (
 			SELECT p.topic_id FROM kb_topic_points p, json_each(p.sources_json) r WHERE json_extract(r.value,'$.id') IN src
 			UNION SELECT topic_id FROM kb_topic_pending WHERE source_id IN src
 			UNION SELECT node_id FROM kb_generated WHERE source_id IN src
 			UNION SELECT to_id FROM kb_links WHERE from_id IN src
 			UNION SELECT from_id FROM kb_links WHERE to_id IN src)`, string(data)))
+}
+
+// kbInvalidateTopicsForSourceTx marks every topic citing sourceIDs as stale,
+// clears unlocked topic notes and removes stale search_docs so hidden content
+// cannot leak before rebuild completes. Newly hidden edges share the same repair
+// scheduling logic as offline visibility changes.
+func kbInvalidateTopicsForSourceTx(tx *sql.Tx, sourceIDs []string, now int64) ([]string, error) {
+	topics, err := kbTopicsCiting(tx, sourceIDs)
 	if err != nil || len(topics) == 0 {
 		return nil, err
 	}
-	if err := kbInvalidateTopicsTx(tx, topics, now); err != nil {
-		return nil, err
-	}
-	_, err = bumpSearchDeleteGenTx(tx)
-	return topics, err
+	return topics, kbInvalidateTopicsTx(tx, topics, now)
 }
 
 func kbInvalidateTopicsTx(tx *sql.Tx, topicIDs []string, now int64) error {
@@ -115,12 +109,16 @@ func kbInvalidateTopicsTx(tx *sql.Tx, topicIDs []string, now int64) error {
 			return err
 		}
 	}
+	if _, err := bumpSearchDeleteGenTx(tx); err != nil {
+		return err
+	}
 	return kbTrackTopicRepairsTx(tx, topicIDs, now, false)
 }
 
 // kbDependentSources adds the archives whose visibility follows the given
-// ones: a document inherits its chat's access, and a project stands for its
-// inputs. Topics can cite either instead of the original conversation.
+// ones: a document inherits its chat's access, a project stands for its inputs,
+// and an archive they were once merged into may still be cited for their text.
+// Topics can cite any of these instead of the original conversation.
 func kbDependentSources(q kbQuerier, ids []string) ([]string, error) {
 	data, err := json.Marshal(ids)
 	if err != nil {
@@ -128,6 +126,7 @@ func kbDependentSources(q kbQuerier, ids []string) ([]string, error) {
 	}
 	return kbStringColumn(q.Query(`WITH RECURSIVE src(id) AS (
 		SELECT value FROM json_each(?)
+		UNION SELECT past.src FROM src JOIN kb_past_merges past ON past.other=src.id
 		UNION SELECT i.object_id FROM src JOIN kb_items i ON i.source_chat_id=src.id
 		UNION SELECT g.project_id FROM src JOIN kb_project_log g ON g.source_id=src.id
 		UNION SELECT l.from_id FROM src JOIN kb_links l ON l.to_id=src.id AND l.relation='derived_from'
@@ -248,7 +247,7 @@ func kbRebuildTopicDerivedTx(ctx context.Context, tx *sql.Tx, topic *kbObject, n
 	if err != nil {
 		return "", false, err
 	}
-	visiblePts, _, live, excluded, err := kbPartitionTopicPointsByVisibility(tx, topic.ID, allPoints, now)
+	visiblePts, _, access, err := kbPartitionTopicPointsByVisibility(tx, topic.ID, allPoints, now)
 	if err != nil {
 		return "", false, err
 	}
@@ -259,7 +258,7 @@ func kbRebuildTopicDerivedTx(ctx context.Context, tx *sql.Tx, topic *kbObject, n
 	if !meta.isLocked("note") && stale {
 		meta.Note = ""
 	}
-	visPend := kbFilterVisibleTopicPending(allPending, live, excluded, 0)
+	visPend := kbFilterVisibleTopicPending(allPending, access, 0)
 	meta.Dirty = len(visPend) > 0
 	meta.UpdatedAt = now
 	if err := saveKBEntityMetaTx(tx, meta); err != nil {

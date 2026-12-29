@@ -316,16 +316,7 @@ type kbQuerier interface {
 // its own doc id, so older messages stay searchable after newer ones arrive.
 // Raw material is private and never reaches the sanitized public index.
 func (in *kbIngest) indexObjectTx(tx *sql.Tx, obj *kbObject, ev kbEvent) error {
-	messageDoc := searchDoc{
-		DocID:     "kb:" + obj.Kind + ":" + obj.ID + ":m:" + kbHash(ev.MsgID, ev.Text)[:16],
-		Kind:      searchKindKB,
-		Title:     obj.Title,
-		Body:      ev.Text,
-		Meta:      ev.Source + " · " + ev.Ref,
-		RouteJSON: kbRouteJSON(obj, ev),
-		TS:        obj.UpdatedAt,
-	}.withHash()
-	if err := upsertSearchDoc(tx, messageDoc); err != nil {
+	if err := upsertSearchDoc(tx, kbMessageDoc(obj, ev)); err != nil {
 		return err
 	}
 	aggregate, err := in.aggregateDoc(tx, obj, ev)
@@ -333,6 +324,17 @@ func (in *kbIngest) indexObjectTx(tx *sql.Tx, obj *kbObject, ev kbEvent) error {
 		return err
 	}
 	return upsertSearchDoc(tx, aggregate)
+}
+
+func kbMessageDocID(obj *kbObject, ev kbEvent) string {
+	return "kb:" + obj.Kind + ":" + obj.ID + ":m:" + kbHash(ev.MsgID, ev.Text)[:16]
+}
+
+func kbMessageDoc(obj *kbObject, ev kbEvent) searchDoc {
+	return searchDoc{
+		DocID: kbMessageDocID(obj, ev), Kind: searchKindKB, Title: obj.Title, Body: ev.Text,
+		Meta: ev.Source + " · " + ev.Ref, RouteJSON: kbRouteJSON(obj, ev), TS: obj.UpdatedAt,
+	}.withHash()
 }
 
 // storedOutboxClause is the filter that limits rebuilds to lines that
@@ -497,8 +499,12 @@ func (in *kbIngest) currentRules() kbRules {
 	return in.engine.currentRules()
 }
 
-// currentObjectID follows live merge edges to the archive that owns new input.
 func (in *kbIngest) currentObjectID(id string) (string, error) {
+	return kbCurrentObjectID(in.engine.db, id)
+}
+
+// kbCurrentObjectID follows live merge edges to the archive that owns new input.
+func kbCurrentObjectID(q kbRowQuerier, id string) (string, error) {
 	seen := map[string]bool{}
 	for {
 		if seen[id] {
@@ -506,7 +512,7 @@ func (in *kbIngest) currentObjectID(id string) (string, error) {
 		}
 		seen[id] = true
 		var primaryID string
-		err := in.engine.db.QueryRow(`SELECT primary_id FROM kb_merges WHERE merged_id=? AND split=0`, id).Scan(&primaryID)
+		err := q.QueryRow(`SELECT primary_id FROM kb_merges WHERE merged_id=? AND split=0`, id).Scan(&primaryID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return id, nil
 		}

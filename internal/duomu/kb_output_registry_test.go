@@ -23,10 +23,10 @@ func TestKBBackgroundOutputRegistry(t *testing.T) {
 	registry := map[string]string{
 		"appendText":      "appendNote",
 		"CompleteJSON":    "processJob generate judgeDuplicateProject tagDueItems projectCandidates rewriteProject generateProjectRefresh generateTopicMerge",
-		"upsertSearchDoc": "restore setPrivate storeGeneratedWithID indexObjectTx indexObjectTx rebuildKBAggregateTx upsertFeishuItemsTx writeItemSummary rollbackLegacyContributionsB1B2 writePersonSummary applyKBCompressPeopleTx applyProjectRefresh rollbackPruneStaleNodes importLegacyKBIndex kbIndexTopicBodyTx",
+		"upsertSearchDoc": "kbReturnArrivalsTx restore setPrivate storeGeneratedWithID indexObjectTx indexObjectTx rebuildKBAggregateTx upsertFeishuItemsTx writeItemSummary rollbackLegacyContributionsB1B2 writePersonSummary applyKBCompressPeopleTx applyProjectRefresh rollbackPruneStaleNodes importLegacyKBIndex kbIndexTopicBodyTx",
 		"writeText":       "mergeObjects writeItemSummary applyCompressBatch rebuildObjectFileForObject ensureObjectFileCurrent migrateLegacyContributionsToB1B2 migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2 writePersonSummary materializeProjectLog applyProjectRefresh writeJSON ensureRoot handlesKey applyTopicMerge applyTopicMerge writeTopicSummaries reconcileDerivedTopics",
 	}
-	registry[kbSQLOutput] = "appendNote migrateKBNoteRetention mergeObjects mergeObjects unmerge"
+	registry[kbSQLOutput] = "appendNote migrateKBNoteRetention mergeObjects unmerge"
 	remaining := map[string]int{}
 	for sink, names := range registry {
 		for _, name := range strings.Fields(names) {

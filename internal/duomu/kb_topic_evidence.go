@@ -8,13 +8,13 @@ import (
 // kbProjectTopicPoint is the common map, summary and merge projection.
 // A merged sentence is trustworthy only while every source remains visible.
 // Otherwise rebuild from candidates captured before the merge model ran.
-func kbProjectTopicPoint(p kbStoredTopicPoint, live, excluded map[string]bool) []kbStoredTopicPoint {
-	if kbPointSourcesAllVisible(p.Sources, live, excluded) {
+func kbProjectTopicPoint(p kbStoredTopicPoint, usable func(kbMapSourceRef) bool) []kbStoredTopicPoint {
+	if kbPointSourcesAllVisible(p.Sources, usable) {
 		return []kbStoredTopicPoint{p}
 	}
 	var out []kbStoredTopicPoint
 	for i, ref := range p.Sources {
-		if ref.ID == "" || !live[ref.ID] || excluded[ref.ID] || !ref.hasEvidence() {
+		if ref.ID == "" || !usable(ref) || !ref.hasEvidence() {
 			continue
 		}
 		e := ref.Evidence
@@ -42,15 +42,19 @@ func (ref kbMapSourceRef) hasEvidence() bool {
 // Permanent removal discards the old wording. Keep independent evidence for
 // every surviving source, including those temporarily unavailable today.
 func kbSurvivingEvidence(p kbStoredTopicPoint, removed map[string]bool) []kbStoredTopicPoint {
-	surviving := make(map[string]bool, len(p.Sources))
-	for _, s := range p.Sources {
-		if !removed[s.ID] {
-			surviving[s.ID] = true
-		}
-	}
-	out := kbProjectTopicPoint(p, surviving, removed)
+	out := kbProjectTopicPoint(p, func(r kbMapSourceRef) bool { return !removed[r.ID] })
 	for i := range out {
 		out[i].projected = false
 	}
 	return out
+}
+
+func kbSourceIDs(refs []kbMapSourceRef, match func(kbMapSourceRef) bool) map[string]bool {
+	ids := map[string]bool{}
+	for _, r := range refs {
+		if match(r) {
+			ids[r.ID] = true
+		}
+	}
+	return ids
 }

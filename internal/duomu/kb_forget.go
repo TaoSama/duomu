@@ -254,7 +254,7 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 			affectedSources = append(affectedSources, id)
 		}
 	}
-	profiles, err := kbForgetProfilesTx(tx, affectedSources, e.clock().Unix())
+	profiles, err := e.kbForgetProfilesTx(tx, affectedSources, e.clock().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +433,7 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	// primary key instead of guessing which primary-owned rows originated here.
 	manifest := kbMergeManifest{
 		MergeID: mergeID, Kind: kind, Primary: primaryID, Merged: mergedID,
-		MergedPath: merged.Path, At: time.Now().Unix(),
+		MergedPath: merged.Path, At: e.clock().Unix(),
 		OriginalStatus:    merged.Status,
 		OriginalParentID:  merged.ParentID,
 		OriginalDeletedAt: merged.DeletedAt,
@@ -499,7 +499,7 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	// or transfer it onto unrelated points already accepted by the primary.
 	var excluded map[string]bool
 	if primary.Kind == kbKindTopic && merged.Kind == kbKindTopic {
-		_, blocked, err := kbSourceSets(tx, []string{mergedID}, nil, now)
+		blocked, err := kbExcludedPairs(tx, []string{mergedID}, nil)
 		if err != nil {
 			return "", err
 		}
@@ -564,22 +564,23 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 		}
 	}
 
-	docRows, err := tx.Query(`SELECT doc_id,route_json FROM search_docs WHERE json_extract(route_json, '$.id')=?`, mergedID)
-	manifest.SearchDocs, err = kbCollectRows(docRows, err, func(r *sql.Rows) (kbSearchRoute, error) {
-		var d kbSearchRoute
-		return d, r.Scan(&d.DocID, &d.RouteJSON)
-	})
-	if err != nil {
-		return "", err
+	// Only lines of a conversation or document follow their owner. Generated
+	// text stays filed under the archive it describes, which is trashed now.
+	if kbRawKinds[merged.Kind] {
+		docRows, err := tx.Query(`SELECT doc_id,route_json FROM search_docs WHERE json_extract(route_json, '$.id')=?`, mergedID)
+		manifest.SearchDocs, err = kbCollectRows(docRows, err, func(r *sql.Rows) (kbSearchRoute, error) {
+			var d kbSearchRoute
+			return d, r.Scan(&d.DocID, &d.RouteJSON)
+		})
+		if err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(`UPDATE search_docs SET route_json=json_set(route_json, '$.id', ?)
+			WHERE json_extract(route_json, '$.id')=?`, primaryID, mergedID); err != nil {
+			return "", err
+		}
 	}
 	isTopicMerge := primary.Kind == kbKindTopic || merged.Kind == kbKindTopic
-	if isTopicMerge {
-		// Topic search_docs are derived from visible points and rebuilt from
-		// scratch on merge/unmerge; never record or re-point stale topic docs.
-		manifest.SearchDocs = slices.DeleteFunc(manifest.SearchDocs, func(d kbSearchRoute) bool {
-			return strings.HasPrefix(d.DocID, "kb:"+kbKindTopic+":") || strings.HasPrefix(d.DocID, "kbpub:"+kbKindTopic+":")
-		})
-	}
 
 	manifestPath := "merges/" + mergeID + ".json"
 	// Receipts move to the primary wholesale and take its materialization
@@ -754,18 +755,6 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 		mergeID, kind, primaryID, mergedID, manifestPath, now); err != nil {
 		return "", err
 	}
-	if isTopicMerge {
-		if _, err := tx.Exec(`UPDATE search_docs SET route_json=json_set(route_json, '$.id', ?)
-			WHERE json_extract(route_json, '$.id')=?
-				AND doc_id NOT LIKE 'kb:topic:%' AND doc_id NOT LIKE 'kbpub:topic:%'`, primaryID, mergedID); err != nil {
-			return "", err
-		}
-	} else {
-		if _, err := tx.Exec(`UPDATE search_docs SET route_json=json_set(route_json, '$.id', ?)
-			WHERE json_extract(route_json, '$.id')=?`, primaryID, mergedID); err != nil {
-			return "", err
-		}
-	}
 	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, parent_id=?, updated_at=? WHERE object_id=?`,
 		kbObjectTrashed, primaryID, now, mergedID); err != nil {
 		return "", err
@@ -812,39 +801,43 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 // kbSplitProfilesTx retires text generated from the combined inputs of a merge.
 // Moving the links back removes the only evidence that the primary's cache
 // still quotes the other archive, so the read-time check alone would trust it.
-func kbSplitProfilesTx(tx *sql.Tx, primary, merged *kbObject, manifest kbMergeManifest, now int64) (profiles kbForgottenProfiles, err error) {
+func kbSplitProfilesTx(tx *sql.Tx, profiles *kbForgottenProfiles, primary, merged *kbObject, manifest kbMergeManifest, now int64) error {
 	if primary.Kind == kbKindPerson || primary.Kind == kbKindProject {
 		// Older manifests have no alias list. Learned aliases are dropped then,
 		// because nothing tells which of them came from the other archive.
-		if _, _, err := profiles.invalidateTx(tx, primary.ID, manifest.PrimaryAliases, now); err != nil {
-			return profiles, err
+		var keep []string
+		if primary.ID == manifest.Primary {
+			keep = manifest.PrimaryAliases
+		}
+		if _, _, err := profiles.invalidateTx(tx, primary.ID, keep, now); err != nil {
+			return err
 		}
 	} else if kbRawKinds[primary.Kind] {
 		// The summary, its header fields and the profiles that quoted them all
 		// hold the combined conversation. Find those profiles before their
 		// generated links are dropped along with the summary.
 		if _, err := kbSanitizeStoredMetaTx(tx, primary.ID, now); err != nil {
-			return profiles, err
+			return err
 		}
 		idsJSON, err := json.Marshal([]string{primary.ID})
 		if err != nil {
-			return profiles, err
+			return err
 		}
 		ids, err := kbProfilesCiting(tx, string(idsJSON))
 		if err != nil {
-			return profiles, err
+			return err
 		}
 		for _, id := range ids {
 			if _, _, err := profiles.invalidateTx(tx, id, nil, now); err != nil {
-				return profiles, err
+				return err
 			}
 		}
 		if err := kbInvalidateGenerationTx(tx, primary); err != nil {
-			return profiles, err
+			return err
 		}
 	}
 	if merged.Kind != kbKindPerson && merged.Kind != kbKindProject {
-		return profiles, nil
+		return nil
 	}
 	// The folded cache predates the merge and normally remains exact. If one of
 	// its inputs was forgotten meanwhile, no restored link records that loss.
@@ -854,22 +847,22 @@ func kbSplitProfilesTx(tx *sql.Tx, primary, merged *kbObject, manifest kbMergeMa
 	}
 	refsJSON, err := json.Marshal(refs)
 	if err != nil {
-		return profiles, err
+		return err
 	}
 	logsJSON, err := json.Marshal(manifest.MovedLogIDs)
 	if err != nil {
-		return profiles, err
+		return err
 	}
 	var lost bool
 	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM kb_objects WHERE object_id=r.value))
 		OR EXISTS (SELECT 1 FROM json_each(?) r WHERE r.value IS NOT NULL AND NOT EXISTS (SELECT 1 FROM kb_project_log WHERE log_id=r.value))`,
 		string(refsJSON), string(logsJSON)).Scan(&lost); err != nil {
-		return profiles, err
+		return err
 	}
 	if lost {
 		_, _, err = profiles.invalidateTx(tx, merged.ID, nil, now)
 	}
-	return profiles, err
+	return err
 }
 
 // unmerge reverses a recorded merge in one idempotent transaction: the
@@ -879,8 +872,9 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	db := e.db
 	var primaryID, manifestPath string
 	var split int
-	err := db.QueryRow(`SELECT primary_id,manifest_path,split FROM kb_merges WHERE merge_id=?`, mergeID).
-		Scan(&primaryID, &manifestPath, &split)
+	var mergedAt int64
+	err := db.QueryRow(`SELECT primary_id,manifest_path,split,created_at FROM kb_merges WHERE merge_id=?`, mergeID).
+		Scan(&primaryID, &manifestPath, &split, &mergedAt)
 	if err != nil {
 		return err
 	}
@@ -891,45 +885,14 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	if err := e.store.readJSON(manifestPath, &manifest); err != nil {
 		return err
 	}
-	// Load other live (split=0) merge manifests pointing at the same primary so
-	// out-of-order unmerge keeps shared links and provenance owned by another
-	// still-merged sibling on primary instead of moving them away.
-	siblingLinks := map[string]bool{}
-	siblingProv := map[string]bool{}
-	otherPaths, err := kbStringColumn(db.Query(`SELECT manifest_path FROM kb_merges WHERE primary_id=? AND split=0 AND merge_id<>?`, primaryID, mergeID))
-	if err != nil {
-		return err
-	}
-	for _, p := range otherPaths {
-		var om kbMergeManifest
-		if err := e.store.readJSON(p, &om); err != nil {
-			continue
-		}
-		for _, lk := range om.Links {
-			f, t := lk.FromID, lk.ToID
-			if f == om.Merged && t == om.Merged {
-				continue
-			}
-			if f == om.Merged {
-				f = primaryID
-			}
-			if t == om.Merged {
-				t = primaryID
-			}
-			siblingLinks[f+"\x00"+t+"\x00"+lk.Relation] = true
-		}
-		for _, pr := range om.Provenance {
-			siblingProv[pr.Source+"\x00"+pr.Ref+"\x00"+pr.Locator] = true
-		}
-	}
-
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE kb_merges SET split=1, undone_at=? WHERE merge_id=? AND split=0`,
-		time.Now().Unix(), mergeID)
+	now := e.clock().Unix()
+	undoneAt := max(now, mergedAt) // The clock may have been set back meanwhile.
+	res, err := tx.Exec(`UPDATE kb_merges SET split=1, undone_at=?, merged_id=? WHERE merge_id=? AND split=0`, undoneAt, manifest.Merged, mergeID)
 	if err != nil {
 		return err
 	}
@@ -942,16 +905,33 @@ func (e *kbEngine) unmerge(mergeID string) error {
 		// anything, so a retried request cannot double-migrate the rows.
 		return tx.Rollback()
 	}
+	holders, err := kbMergeHolders(tx, primaryID)
+	if err != nil {
+		return err
+	}
+	// The primary may have been folded into others since: its rows are there.
+	holderID := holders[len(holders)-1].ID
+	holderIDs := make([]string, len(holders))
+	for i, holder := range holders {
+		holderIDs[i] = holder.ID
+	}
+	shared, err := e.kbSharedMergeRows(tx, holderIDs, mergeID)
+	if err != nil {
+		return err
+	}
+	if err := e.kbDropDepartedRows(tx, &manifest, mergedAt); err != nil {
+		return err
+	}
 	for _, k := range manifest.Receipts {
 		// Restore both ownership and the merged object's original
 		// materialization path, otherwise the receipt would keep pointing at
 		// the primary's file after the split.
-		if _, err := tx.Exec(`UPDATE kb_receipts SET object_id=?, path=? WHERE source=? AND ref=? AND line_hash=?`,
-			manifest.Merged, manifest.MergedPath, k.Source, k.Ref, k.LineHash); err != nil {
+		// A line that has gone back to another archive since is not touched.
+		if _, err := tx.Exec(`UPDATE kb_receipts SET object_id=?, path=? WHERE source=? AND ref=? AND line_hash=? AND object_id=?`,
+			manifest.Merged, manifest.MergedPath, k.Source, k.Ref, k.LineHash, holderID); err != nil {
 			return err
 		}
 	}
-	now := e.clock().Unix()
 	for _, k := range manifest.Provenance {
 		firstSeen, lastSeen := k.FirstSeenAt, k.LastSeenAt
 		if firstSeen == 0 {
@@ -960,7 +940,7 @@ func (e *kbEngine) unmerge(mergeID string) error {
 		if lastSeen == 0 {
 			lastSeen = now
 		}
-		if k.Collided || siblingProv[k.Source+"\x00"+k.Ref+"\x00"+k.Locator] {
+		if k.Collided || shared[k.rowKey()] {
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_provenance(object_id,source,ref,locator,first_seen_at,last_seen_at)
 				VALUES(?,?,?,?,?,?)`, manifest.Merged, k.Source, k.Ref, k.Locator, firstSeen, lastSeen); err != nil {
 				return err
@@ -968,7 +948,7 @@ func (e *kbEngine) unmerge(mergeID string) error {
 			continue
 		}
 		if _, err := tx.Exec(`UPDATE OR IGNORE kb_provenance SET object_id=?, first_seen_at=?, last_seen_at=? WHERE object_id=? AND source=? AND ref=? AND locator=?`,
-			manifest.Merged, firstSeen, lastSeen, primaryID, k.Source, k.Ref, k.Locator); err != nil {
+			manifest.Merged, firstSeen, lastSeen, holderID, k.Source, k.Ref, k.Locator); err != nil {
 			return err
 		}
 	}
@@ -982,7 +962,7 @@ func (e *kbEngine) unmerge(mergeID string) error {
 			continue
 		}
 		if !k.Collided {
-			if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`, primaryID, manifest.Merged, k.Relation); err != nil {
+			if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`, holderID, manifest.Merged, k.Relation); err != nil {
 				return err
 			}
 		}
@@ -997,14 +977,7 @@ func (e *kbEngine) unmerge(mergeID string) error {
 		if k.FromID == manifest.Merged && k.ToID == manifest.Merged {
 			continue
 		}
-		mergedFrom, mergedTo := k.FromID, k.ToID
-		if mergedFrom == manifest.Merged {
-			mergedFrom = primaryID
-		}
-		if mergedTo == manifest.Merged {
-			mergedTo = primaryID
-		}
-		if k.Collided || siblingLinks[mergedFrom+"\x00"+mergedTo+"\x00"+k.Relation] {
+		if k.Collided || shared[k.movedTo(manifest.Merged, holderID).rowKey()] {
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
 				VALUES(?,?,?,?,?,?,?)`, k.FromID, k.ToID, k.Relation, k.linkState(), k.linkHolder(), k.Evidence, now); err != nil {
 				return err
@@ -1013,13 +986,13 @@ func (e *kbEngine) unmerge(mergeID string) error {
 		}
 		if k.FromID == manifest.Merged {
 			if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET from_id=? WHERE from_id=? AND to_id=? AND relation=?`,
-				manifest.Merged, primaryID, k.ToID, k.Relation); err != nil {
+				manifest.Merged, holderID, k.ToID, k.Relation); err != nil {
 				return err
 			}
 		}
 		if k.ToID == manifest.Merged {
 			if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET to_id=? WHERE to_id=? AND from_id=? AND relation=?`,
-				manifest.Merged, primaryID, k.FromID, k.Relation); err != nil {
+				manifest.Merged, holderID, k.FromID, k.Relation); err != nil {
 				return err
 			}
 		}
@@ -1121,10 +1094,6 @@ func (e *kbEngine) unmerge(mergeID string) error {
 			return err
 		}
 	}
-	primary, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, primaryID))
-	if err != nil {
-		return err
-	}
 	merged, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, manifest.Merged))
 	if err != nil {
 		return err
@@ -1134,12 +1103,17 @@ func (e *kbEngine) unmerge(mergeID string) error {
 			return err
 		}
 	}
-	topicSummaries := map[string]string{}
-	profiles, err := kbSplitProfilesTx(tx, primary, merged, manifest, now)
-	if err != nil {
+	if err := e.ingest.kbReturnArrivalsTx(tx, holders, merged, mergedAt, undoneAt); err != nil {
 		return err
 	}
-	for _, obj := range []*kbObject{primary, merged} {
+	topicSummaries := map[string]string{}
+	var profiles kbForgottenProfiles
+	for _, holder := range holders {
+		if err := kbSplitProfilesTx(tx, &profiles, holder, merged, manifest, now); err != nil {
+			return err
+		}
+	}
+	for _, obj := range append(slices.Clone(holders), merged) {
 		if obj.Kind == kbKindTopic {
 			obj.OutputHash = kbSummaryInvalidated
 			rendered, wrote, err := kbRebuildTopicDerivedTx(context.Background(), tx, obj, now)
@@ -1155,12 +1129,9 @@ func (e *kbEngine) unmerge(mergeID string) error {
 			return err
 		}
 	}
-	if kbRawKinds[primary.Kind] {
-		ids, err := kbSplitTopicPointsTx(tx, primary.ID, merged, manifest.At)
+	if holders[0].Kind != kbKindTopic {
+		ids, err := kbTopicsCiting(tx, append(holderIDs, merged.ID))
 		if err != nil {
-			return err
-		}
-		if err := kbInvalidateTopicsTx(tx, ids, now); err != nil {
 			return err
 		}
 		if topicSummaries, err = kbRebuildTopicsTx(tx, ids, now); err != nil {
@@ -1179,7 +1150,7 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	// Re-derive both materialized files from the restored receipt sets so the
 	// split generations converge immediately instead of waiting for nightly
 	// reconcile.
-	for _, id := range []string{manifest.Primary, manifest.Merged} {
+	for _, id := range append(holderIDs, manifest.Merged) {
 		if err := e.ingest.rebuildObjectFileForObject(id); err != nil {
 			log.Printf("knowledge-base: rebuild %s after unmerge: %v", id, err)
 		}

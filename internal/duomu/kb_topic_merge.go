@@ -78,6 +78,8 @@ func kbMergeSourceRefs(existing []kbMapSourceRef, incoming ...kbMapSourceRef) []
 			if out[idx].Kind == "" {
 				out[idx].Kind = ref.Kind
 			}
+			// The wording now rests on both extractions.
+			out[idx].Since, out[idx].Until = min(out[idx].Since, ref.Since), max(out[idx].Until, ref.Until)
 			continue
 		}
 		out = append(out, ref)
@@ -106,8 +108,23 @@ func kbDistillWhen(raw string, now time.Time) string {
 	return parsed.Format(time.DateOnly)
 }
 
+// kbDecodeSourceRefs reads a point's sources. Rows written before sources were
+// dated are at most as young as the row, whose own date moves on every save.
+func kbDecodeSourceRefs(raw string, createdAt int64) ([]kbMapSourceRef, error) {
+	var refs []kbMapSourceRef
+	if err := json.Unmarshal([]byte(raw), &refs); err != nil {
+		return nil, err
+	}
+	for i := range refs {
+		if refs[i].Until == 0 {
+			refs[i].Until = createdAt
+		}
+	}
+	return refs, nil
+}
+
 func loadKBTopicPoints(q kbQuerier, topicID string) ([]kbStoredTopicPoint, error) {
-	rows, err := q.Query(`SELECT point_id, path_json, kind, text, why, when_day, sources_json
+	rows, err := q.Query(`SELECT point_id, path_json, kind, text, why, when_day, sources_json, created_at
 		FROM kb_topic_points WHERE topic_id=? ORDER BY created_at ASC, point_id ASC`, topicID)
 	if err != nil {
 		return nil, err
@@ -117,11 +134,12 @@ func loadKBTopicPoints(q kbQuerier, topicID string) ([]kbStoredTopicPoint, error
 	for rows.Next() {
 		var p kbStoredTopicPoint
 		var pathJSON, sourcesJSON string
-		if err := rows.Scan(&p.ID, &pathJSON, &p.Kind, &p.Text, &p.Why, &p.When, &sourcesJSON); err != nil {
+		var at int64
+		if err := rows.Scan(&p.ID, &pathJSON, &p.Kind, &p.Text, &p.Why, &p.When, &sourcesJSON, &at); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(pathJSON), &p.Path)
-		if err := json.Unmarshal([]byte(sourcesJSON), &p.Sources); err != nil {
+		if p.Sources, err = kbDecodeSourceRefs(sourcesJSON, at); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -154,6 +172,13 @@ func loadKBTopicPending(q kbQuerier, topicID string, limit int) ([]kbTopicPendin
 }
 
 func kbTopicFingerprint(points []kbStoredTopicPoint, batch []kbTopicPendingRow) string {
+	points = slices.Clone(points)
+	for i := range points {
+		points[i].Sources = slices.Clone(points[i].Sources)
+		for j := range points[i].Sources {
+			points[i].Sources[j].Since, points[i].Sources[j].Until = 0, 0
+		}
+	}
 	b1, _ := json.Marshal(points)
 	b2, _ := json.Marshal(batch)
 	return kbHash(string(b1), string(b2))
@@ -282,25 +307,11 @@ func (in *kbIngest) scheduleTopicMerges() error {
 			AND EXISTS (
 				SELECT 1 FROM kb_topic_pending p
 				WHERE p.topic_id=o.object_id
-					AND (p.source_id='' OR (
-						EXISTS (
-							SELECT 1 FROM kb_objects s
-							WHERE s.object_id=p.source_id
-								AND s.status IN ('active','fading')
-								AND s.sensitive=0
-								AND (s.expire_at=0 OR s.expire_at>?)
-						)
-						AND NOT EXISTS (
-							SELECT 1 FROM kb_links xl
-							WHERE xl.state='excluded'
-								AND ((xl.from_id=o.object_id AND xl.to_id=p.source_id)
-									OR (xl.from_id=p.source_id AND xl.to_id=o.object_id))
-						)
-					))
+					AND `+kbCitation{"p.topic_id", "p.source_id", "p.created_at", "p.created_at"}.visible(kbReadableEvidence)+`
 			)
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
-		ORDER BY o.updated_at ASC, o.object_id`, now, now, kbLaneTopicMerge))
+		ORDER BY o.updated_at ASC, o.object_id`, now, kbLaneTopicMerge))
 	if err != nil {
 		return err
 	}
@@ -317,11 +328,11 @@ func (in *kbIngest) scheduleTopicMerges() error {
 		if err != nil {
 			return err
 		}
-		visiblePts, _, live, excluded, err := kbPartitionTopicPointsByVisibility(in.engine.db, id, pts, now)
+		visiblePts, _, access, err := kbPartitionTopicPointsByVisibility(in.engine.db, id, pts, now)
 		if err != nil {
 			return err
 		}
-		batch := kbFilterVisibleTopicPending(allPending, live, excluded, kbTopicMergeBatch)
+		batch := kbFilterVisibleTopicPending(allPending, access, kbTopicMergeBatch)
 		if len(batch) == 0 {
 			continue
 		}
@@ -461,11 +472,11 @@ func (in *kbIngest) generateTopicMerge(ctx context.Context, topic *kbObject) (js
 	if err != nil {
 		return nil, err
 	}
-	points, _, live, excluded, err := kbPartitionTopicPointsByVisibility(in.engine.db, topic.ID, allPoints, now)
+	points, _, access, err := kbPartitionTopicPointsByVisibility(in.engine.db, topic.ID, allPoints, now)
 	if err != nil {
 		return nil, err
 	}
-	batch := kbFilterVisibleTopicPending(allPending, live, excluded, kbTopicMergeBatch)
+	batch := kbFilterVisibleTopicPending(allPending, access, kbTopicMergeBatch)
 	if len(batch) == 0 {
 		return json.Marshal(kbTopicMergeEnvelope{Fingerprint: kbTopicFingerprint(points, nil)})
 	}
@@ -612,7 +623,7 @@ func applyKBTopicMergeOps(points []kbStoredTopicPoint, batch []kbTopicPendingRow
 	}
 	attach := func(p *kbStoredTopicPoint, cs []kbTopicPendingRow) {
 		for _, c := range cs {
-			ref := kbMapSourceRef{Kind: c.SourceKind, ID: c.SourceID, Day: c.SourceDay,
+			ref := kbMapSourceRef{Kind: c.SourceKind, ID: c.SourceID, Day: c.SourceDay, Since: c.CreatedAt, Until: c.CreatedAt,
 				Evidence: &KBPoint{Kind: c.Kind, Path: c.Path, Text: c.Text, Why: c.Why, When: c.When}}
 			p.Sources = kbMergeSourceRefs(p.Sources, ref)
 			if c.When > p.When {
@@ -719,53 +730,45 @@ func applyKBTopicMergeOps(points []kbStoredTopicPoint, batch []kbTopicPendingRow
 }
 
 // Include pending-only sources even before the first point is accepted.
-func kbTopicSourceVisibility(q kbQuerier, topicID string, now int64) (live, excluded map[string]bool, err error) {
-	rows, err := q.Query(`SELECT source_id FROM kb_topic_pending WHERE topic_id=?
- UNION ALL SELECT json_extract(r.value,'$.id') FROM kb_topic_points p,json_each(p.sources_json) r WHERE p.topic_id=?`, topicID, topicID)
+func kbTopicSourceAccess(q kbQuerier, topicID string, now int64) (*kbSourceAccess, error) {
+	ids, err := kbStringColumn(q.Query(`SELECT source_id FROM kb_topic_pending WHERE topic_id=?
+ UNION SELECT COALESCE(json_extract(r.value,'$.id'),'') FROM kb_topic_points p,json_each(p.sources_json) r WHERE p.topic_id=?`, topicID, topicID))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	defer rows.Close()
-	refs := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, nil, err
-		}
+	refs := make(map[string]bool, len(ids))
+	for _, id := range ids {
 		refs[id] = true
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	live, blocked, err := kbSourceSets(q, []string{topicID}, refs, now)
-	return live, blocked[topicID], err
+	return kbLoadSourceAccess(q, []string{topicID}, refs, now)
 }
 
 // Keep mixed originals out of the editable set while exposing independently
 // supported projections for reads. Restoration uses the preserved originals.
-func kbPartitionTopicPointsByVisibility(q kbQuerier, topicID string, points []kbStoredTopicPoint, now int64) (visible, hidden []kbStoredTopicPoint, live, excluded map[string]bool, err error) {
-	live, excluded, err = kbTopicSourceVisibility(q, topicID, now)
+func kbPartitionTopicPointsByVisibility(q kbQuerier, topicID string, points []kbStoredTopicPoint, now int64) (visible, hidden []kbStoredTopicPoint, access *kbSourceAccess, err error) {
+	access, err = kbTopicSourceAccess(q, topicID, now)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
+	usable := access.refs(topicID)
 	visible = make([]kbStoredTopicPoint, 0, len(points))
 	for _, p := range points {
-		views := kbProjectTopicPoint(p, live, excluded)
+		views := kbProjectTopicPoint(p, usable)
 		visible = append(visible, views...)
 		if len(views) == 0 || views[0].projected {
 			hidden = append(hidden, p)
 		}
 	}
-	return visible, hidden, live, excluded, nil
+	return visible, hidden, access, nil
 }
 
-func kbFilterVisibleTopicPending(batch []kbTopicPendingRow, live, excluded map[string]bool, limit int) []kbTopicPendingRow {
+func kbFilterVisibleTopicPending(batch []kbTopicPendingRow, access *kbSourceAccess, limit int) []kbTopicPendingRow {
 	if len(batch) == 0 {
 		return nil
 	}
 	out := make([]kbTopicPendingRow, 0, len(batch))
 	for _, c := range batch {
-		if c.SourceID != "" && (!live[c.SourceID] || excluded[c.SourceID]) {
+		if !access.allows(c.TopicID, c.SourceID, c.CreatedAt, c.CreatedAt) {
 			continue
 		}
 		out = append(out, c)
@@ -783,7 +786,7 @@ func kbVisibleTopicPoints(q kbQuerier, topicID string, points []kbStoredTopicPoi
 	if len(points) == 0 {
 		return nil, nil
 	}
-	visible, _, _, _, err := kbPartitionTopicPointsByVisibility(q, topicID, points, now)
+	visible, _, _, err := kbPartitionTopicPointsByVisibility(q, topicID, points, now)
 	return visible, err
 }
 
@@ -806,6 +809,12 @@ func insertKBTopicPointTx(ctx context.Context, tx *sql.Tx, topicID string, pt kb
 	path, err := json.Marshal(pt.Path)
 	if err != nil {
 		return err
+	}
+	pt.Sources = slices.Clone(pt.Sources)
+	for i := range pt.Sources {
+		if pt.Sources[i].Until == 0 {
+			pt.Sources[i].Until = now
+		}
 	}
 	refs, err := json.Marshal(pt.Sources)
 	if err != nil {
@@ -830,7 +839,7 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 	// the freshly rendered index has the same digest after a read (p10 before p2).
 	points = slices.Clone(points)
 	slices.SortFunc(points, func(a, b kbStoredTopicPoint) int { return strings.Compare(a.ID, b.ID) })
-	visiblePoints, hiddenPoints, live, excluded, err := kbPartitionTopicPointsByVisibility(tx, topic.ID, points, now)
+	visiblePoints, hiddenPoints, access, err := kbPartitionTopicPointsByVisibility(tx, topic.ID, points, now)
 	if err != nil {
 		return "", err
 	}
@@ -844,9 +853,10 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 		}
 	}
 	activeSources := map[string]bool{}
+	usable := access.refs(topic.ID)
 	for _, p := range visiblePoints {
 		for _, src := range p.Sources {
-			if src.ID != "" && live[src.ID] && !excluded[src.ID] {
+			if src.ID != "" && usable(src) {
 				activeSources[src.ID] = true
 			}
 		}
@@ -858,8 +868,9 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 			return "", err
 		}
 	}
-	// A hidden source keeps its link, and a topic without points keeps them all:
-	// they are the only record that its title came from an archive.
+	// A source keeps its link while any point cites it, even a hidden one, and a
+	// topic without points keeps them all: they are the only record that its
+	// title came from an archive.
 	var dropLinks []string
 	if len(points) > 0 {
 		linked, err := kbStringColumn(tx.QueryContext(ctx, `SELECT l.to_id FROM kb_links l LEFT JOIN kb_objects o ON o.object_id=l.to_id
@@ -869,7 +880,13 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 		if err != nil {
 			return "", err
 		}
-		dropLinks = slices.DeleteFunc(linked, func(id string) bool { return activeSources[id] })
+		cited := map[string]bool{}
+		for _, p := range points {
+			for _, src := range p.Sources {
+				cited[src.ID] = true
+			}
+		}
+		dropLinks = slices.DeleteFunc(linked, func(id string) bool { return cited[id] })
 	}
 	for _, toID := range dropLinks {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM kb_links
@@ -911,11 +928,11 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 	if err != nil {
 		return err
 	}
-	visiblePts, hiddenPts, live, excluded, err := kbPartitionTopicPointsByVisibility(tx, topic.ID, curPoints, now)
+	visiblePts, hiddenPts, access, err := kbPartitionTopicPointsByVisibility(tx, topic.ID, curPoints, now)
 	if err != nil {
 		return err
 	}
-	curBatch := kbFilterVisibleTopicPending(allPending, live, excluded, 0)
+	curBatch := kbFilterVisibleTopicPending(allPending, access, 0)
 	if len(env.BatchIDs) == 0 {
 		meta, err := loadKBEntityMeta(tx, topic.ID)
 		if err != nil {
@@ -1062,9 +1079,14 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, l
 
 	// 2. Drop the merged wording. Preserve independent candidates and request
 	// extraction only for surviving sources without attributable evidence.
-	ptRows, err := tx.Query(`SELECT topic_id, point_id, path_json, kind, text, why, when_day, sources_json FROM kb_topic_points`)
+	ptRows, err := tx.Query(`SELECT topic_id, point_id, path_json, kind, text, why, when_day, sources_json, created_at FROM kb_topic_points`)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	isGone := func(r kbMapSourceRef) bool {
+		return removed[r.ID] || slices.ContainsFunc(lost.mixed, func(m kbMixedSource) bool {
+			return m.ID == r.ID && r.Since <= m.Until && r.Until >= m.Since
+		})
 	}
 	byTopic := map[string][]kbStoredTopicPoint{}
 	touchedTopics := map[string]bool{}
@@ -1073,30 +1095,24 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, l
 		var topicID string
 		var p kbStoredTopicPoint
 		var pathJSON, sourcesJSON string
-		if err := ptRows.Scan(&topicID, &p.ID, &pathJSON, &p.Kind, &p.Text, &p.Why, &p.When, &sourcesJSON); err != nil {
+		var at int64
+		if err := ptRows.Scan(&topicID, &p.ID, &pathJSON, &p.Kind, &p.Text, &p.Why, &p.When, &sourcesJSON, &at); err != nil {
 			ptRows.Close()
 			return nil, nil, nil, err
 		}
 		_ = json.Unmarshal([]byte(pathJSON), &p.Path)
-		if err := json.Unmarshal([]byte(sourcesJSON), &p.Sources); err != nil {
+		if p.Sources, err = kbDecodeSourceRefs(sourcesJSON, at); err != nil {
 			ptRows.Close()
 			return nil, nil, nil, err
 		}
-		hasRemoved := false
-		for _, s := range p.Sources {
-			if removed[s.ID] {
-				hasRemoved = true
-				break
-			}
-		}
-		if hasRemoved {
+		if gone := kbSourceIDs(p.Sources, isGone); len(gone) > 0 {
 			touchedTopics[topicID] = true
-			byTopic[topicID] = append(byTopic[topicID], kbSurvivingEvidence(p, removed)...)
+			byTopic[topicID] = append(byTopic[topicID], kbSurvivingEvidence(p, gone)...)
 			for _, s := range p.Sources {
-				if s.ID == "" || removed[s.ID] || s.hasEvidence() {
+				if s.ID == "" || gone[s.ID] || s.hasEvidence() {
 					continue
 				}
-				repair, err := kbShouldRepairForgottenPoint(tx, topicID, p.Sources, removed, s.ID)
+				repair, err := kbShouldRepairForgottenPoint(tx, topicID, p.Sources, gone, s.ID)
 				if err != nil {
 					ptRows.Close()
 					return nil, nil, nil, err

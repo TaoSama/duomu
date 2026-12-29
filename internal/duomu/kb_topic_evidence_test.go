@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,7 @@ func TestKBTopicEvidenceSurvivesVisibilityChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		visible, hidden, _, _, err := kbPartitionTopicPointsByVisibility(sp.db, topic.ID, pts, now)
+		visible, hidden, _, err := kbPartitionTopicPointsByVisibility(sp.db, topic.ID, pts, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,13 +113,15 @@ func TestKBTopicEvidenceSurvivesVisibilityChanges(t *testing.T) {
 
 func TestKBTopicEvidenceKeepsLegacyAndNewClaimsSeparate(t *testing.T) {
 	legacy := kbStoredTopicPoint{ID: "p3", Kind: "fact", Text: "Original claim", Why: "Original explanation", Sources: []kbMapSourceRef{{Kind: kbKindChat, ID: "a"}}}
-	all := map[string]bool{"a": true, "b": true}
+	only := func(ids ...string) func(kbMapSourceRef) bool {
+		return func(r kbMapSourceRef) bool { return slices.Contains(ids, r.ID) }
+	}
 	mixed := legacy
 	mixed.Sources = append(mixed.Sources, kbMapSourceRef{Kind: kbKindChat, ID: "b"})
-	if got := kbProjectTopicPoint(mixed, all, nil); len(got) != 1 || got[0].Text != mixed.Text || got[0].projected {
+	if got := kbProjectTopicPoint(mixed, only("a", "b")); len(got) != 1 || got[0].Text != mixed.Text || got[0].projected {
 		t.Fatalf("legacy point changed: %+v", got)
 	}
-	if got := kbProjectTopicPoint(mixed, all, map[string]bool{"a": true}); len(got) != 0 {
+	if got := kbProjectTopicPoint(mixed, only("b")); len(got) != 0 {
 		t.Fatalf("legacy wording attributed to unknown source: %+v", got)
 	}
 
@@ -128,7 +131,7 @@ func TestKBTopicEvidenceKeepsLegacyAndNewClaimsSeparate(t *testing.T) {
 		t.Fatal(pts)
 	}
 	for id, want := range map[string]string{"a": "Original claim", "b": "New decision"} {
-		vis := kbProjectTopicPoint(pts[0], map[string]bool{id: true}, nil)
+		vis := kbProjectTopicPoint(pts[0], only(id))
 		if len(vis) != 1 || vis[0].Text != want || vis[0].Why == "Combined reason" || !vis[0].projected {
 			t.Fatalf("projection for %s: %+v", id, vis)
 		}

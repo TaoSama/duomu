@@ -71,6 +71,8 @@ func TestKBMapServesTopicPointsWithTheirArchives(t *testing.T) {
 	object("chat-old", kbKindChat, "旧群", kbObjectActive, now-100, 0)
 	object("chat-expired", kbKindChat, "过期群", kbObjectActive, now, now-1)
 	object("project-x", kbKindProject, "项目", kbObjectActive, now, 0)
+	object("topic-lost", kbKindTopic, "来历不明", kbObjectActive, now, 0)
+	seedKBLink(t, sp, "topic-empty", "chat-new", kbDerivedLinkRelation)
 	// Structured points merge on their text: the newest reason, the latest day.
 	contribute("topic-a", "chat-new", "# 发布\n\n## 流程\n- 【做法】先发灰度（新理由） · 2026-11-01\n",
 		KBPoint{Kind: "practice", Path: []string{"流程"}, Text: "先发灰度", Why: "新理由", When: "2026-11-01"})
@@ -91,7 +93,7 @@ func TestKBMapServesTopicPointsWithTheirArchives(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Topics) != 2 || got.Topics[0].ID != "topic-a" || got.Topics[1].ID != "topic-empty" || len(got.Topics[1].Points) != 0 {
+	if len(got.Topics) != 2 || got.Topics[0].ID != "topic-a" || got.Topics[1].ID != "topic-empty" || len(got.Topics[1].Points) != 0 { // topic-lost has no source
 		t.Fatalf("topics: %+v", got.Topics)
 	}
 	a := got.Topics[0]
