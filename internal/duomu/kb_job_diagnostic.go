@@ -31,8 +31,18 @@ const (
 	kbJobErrorProjectSummary = "project_refresh_empty_summary"
 
 	kbStorageReasonMaxLen = 160
-	kbSQLiteCodeBusy      = 5 // SQLITE_BUSY
-	kbSQLiteCodeLocked    = 6 // SQLITE_LOCKED
+	kbSQLiteCodeError     = 1  // SQLITE_ERROR
+	kbSQLiteCodePerm      = 3  // SQLITE_PERM
+	kbSQLiteCodeBusy      = 5  // SQLITE_BUSY
+	kbSQLiteCodeLocked    = 6  // SQLITE_LOCKED
+	kbSQLiteCodeReadOnly  = 8  // SQLITE_READONLY
+	kbSQLiteCodeIOErr     = 10 // SQLITE_IOERR
+	kbSQLiteCodeCorrupt   = 11 // SQLITE_CORRUPT
+	kbSQLiteCodeFull      = 13 // SQLITE_FULL
+	kbSQLiteCodeCantOpen  = 14 // SQLITE_CANTOPEN
+	kbSQLiteCodeConstraint = 19 // SQLITE_CONSTRAINT
+	kbSQLiteCodeMismatch  = 20 // SQLITE_MISMATCH
+	kbSQLiteCodeNotADB    = 26 // SQLITE_NOTADB
 )
 
 var (
@@ -103,6 +113,8 @@ func kbJobFailure(cause error, at int64) kbJobDiagnostic {
 				d.Code = kbJobErrorNetwork
 			}
 		}
+	case errors.Is(cause, errKBCommitConflict):
+		d.Code = kbJobErrorGeneric
 	case isKBStorageError(cause):
 		d.Code = kbJobErrorStorage
 		d.Reason = sanitizeKBStorageReason(cause)
@@ -151,60 +163,173 @@ func isKBNonRetryableStorageError(err error) bool {
 	return false
 }
 
-// sanitizeKBStorageReason produces a privacy-safe diagnostic summary for local
-// SQLite/filesystem failures without leaking outer error wrappers, file paths,
-// or archived text.
+// sanitizeKBStorageReason maps local SQLite/filesystem failures to fixed,
+// privacy-safe labels by error code, only retaining strict schema identifiers
+// for missing-column/missing-table errors so raw error prose, paths, trigger
+// RAISE messages, or archived text can never leak into logs or last_error.
 func sanitizeKBStorageReason(cause error) string {
 	var se *sqlite.Error
 	if errors.As(cause, &se) {
 		code := se.Code()
-		msg := strings.TrimSpace(se.Error())
-		msg = strings.TrimSuffix(msg, fmt.Sprintf("(%d)", code))
-		msg = sanitizeKBStorageText(msg)
-		if msg == "" {
-			return fmt.Sprintf("sqlite(%d)", code)
+		primary := code & 0xff
+		if primary == kbSQLiteCodeError {
+			if schemaDetail := parseSQLiteMissingSchema(se.Error()); schemaDetail != "" {
+				return fmt.Sprintf("sqlite(%d): %s", code, schemaDetail)
+			}
 		}
-		return sanitizeKBStorageText(fmt.Sprintf("sqlite(%d): %s", code, msg))
+		if label := sqliteSafeErrorLabel(primary); label != "" {
+			return fmt.Sprintf("sqlite(%d): %s", code, label)
+		}
+		return fmt.Sprintf("sqlite(%d)", code)
 	}
 	var pathErr *fs.PathError
 	if errors.As(cause, &pathErr) {
-		op := sanitizeKBStorageText(pathErr.Op)
-		detail := ""
-		if pathErr.Err != nil {
-			detail = sanitizeKBStorageText(pathErr.Err.Error())
-		}
-		switch {
-		case op != "" && detail != "":
-			return sanitizeKBStorageText(fmt.Sprintf("fs(%s): %s", op, detail))
-		case detail != "":
-			return sanitizeKBStorageText("fs: " + detail)
-		default:
-			return "fs error"
-		}
+		return sanitizeKBFSReason(pathErr.Op, pathErr.Err)
 	}
 	var linkErr *os.LinkError
 	if errors.As(cause, &linkErr) {
-		op := sanitizeKBStorageText(linkErr.Op)
-		detail := ""
-		if linkErr.Err != nil {
-			detail = sanitizeKBStorageText(linkErr.Err.Error())
-		}
-		switch {
-		case op != "" && detail != "":
-			return sanitizeKBStorageText(fmt.Sprintf("fs(%s): %s", op, detail))
-		case detail != "":
-			return sanitizeKBStorageText("fs: " + detail)
-		default:
-			return "fs error"
-		}
+		return sanitizeKBFSReason(linkErr.Op, linkErr.Err)
 	}
 	if errors.Is(cause, sql.ErrConnDone) {
-		return "sql: connection closed"
+		return "sql: connection_closed"
 	}
 	if errors.Is(cause, sql.ErrTxDone) {
-		return "sql: transaction closed"
+		return "sql: transaction_closed"
 	}
-	return "local storage write failed"
+	return "local_storage_failed"
+}
+
+func sqliteSafeErrorLabel(primary int) string {
+	switch primary {
+	case kbSQLiteCodeError:
+		return "sql_error"
+	case kbSQLiteCodePerm:
+		return "permission_denied"
+	case kbSQLiteCodeBusy:
+		return "database_busy"
+	case kbSQLiteCodeLocked:
+		return "database_locked"
+	case kbSQLiteCodeReadOnly:
+		return "readonly_database"
+	case kbSQLiteCodeIOErr:
+		return "io_error"
+	case kbSQLiteCodeCorrupt:
+		return "database_corrupt"
+	case kbSQLiteCodeFull:
+		return "database_full"
+	case kbSQLiteCodeCantOpen:
+		return "cannot_open"
+	case kbSQLiteCodeConstraint:
+		return "constraint_failed"
+	case kbSQLiteCodeMismatch:
+		return "datatype_mismatch"
+	case kbSQLiteCodeNotADB:
+		return "not_a_database"
+	default:
+		return ""
+	}
+}
+
+func stripSQLiteCodeSuffix(s string) string {
+	s = strings.TrimSpace(s)
+	for strings.HasSuffix(s, ")") {
+		i := strings.LastIndex(s, " (")
+		if i < 0 {
+			break
+		}
+		inner := s[i+2 : len(s)-1]
+		if inner == "" {
+			break
+		}
+		isCode := true
+		for j := 0; j < len(inner); j++ {
+			c := inner[j]
+			if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '_') {
+				isCode = false
+				break
+			}
+		}
+		if !isCode {
+			break
+		}
+		s = strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
+func isSQLiteIdent(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 0 {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+				return false
+			}
+		} else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSQLiteQualifiedIdent(s string) bool {
+	if left, right, ok := strings.Cut(s, "."); ok {
+		return isSQLiteIdent(left) && isSQLiteIdent(right)
+	}
+	return isSQLiteIdent(s)
+}
+
+func parseSQLiteMissingSchema(raw string) string {
+	msg := stripSQLiteCodeSuffix(raw)
+	msg = strings.TrimPrefix(msg, "SQL logic error: ")
+	if rest, ok := strings.CutPrefix(msg, "table "); ok {
+		if tbl, col, ok := strings.Cut(rest, " has no column named "); ok {
+			if isSQLiteIdent(tbl) && isSQLiteIdent(col) {
+				return "missing column " + tbl + "." + col
+			}
+		}
+	}
+	if col, ok := strings.CutPrefix(msg, "no such column: "); ok {
+		if isSQLiteQualifiedIdent(col) {
+			return "missing column " + col
+		}
+	}
+	if tbl, ok := strings.CutPrefix(msg, "no such table: "); ok {
+		if isSQLiteIdent(tbl) {
+			return "missing table " + tbl
+		}
+	}
+	return ""
+}
+
+func sanitizeKBFSReason(op string, err error) string {
+	safeOp := "io"
+	switch op {
+	case "open", "read", "write", "stat", "lstat", "mkdir", "remove", "rename", "sync", "close", "create", "link", "unlink":
+		safeOp = op
+	}
+	kind := "io_error"
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		kind = "permission_denied"
+	case errors.Is(err, fs.ErrNotExist):
+		kind = "not_exist"
+	case errors.Is(err, fs.ErrExist):
+		kind = "already_exists"
+	case errors.Is(err, syscall.ENOSPC):
+		kind = "no_space"
+	case errors.Is(err, syscall.EROFS):
+		kind = "read_only_fs"
+	case errors.Is(err, syscall.ENOTDIR):
+		kind = "not_a_directory"
+	case errors.Is(err, syscall.EISDIR):
+		kind = "is_a_directory"
+	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
+		kind = "too_many_open_files"
+	}
+	return fmt.Sprintf("fs(%s): %s", safeOp, kind)
 }
 
 func sanitizeKBStorageText(s string) string {

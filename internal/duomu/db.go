@@ -389,17 +389,43 @@ func migrateSearchSessionState(db *sql.DB) error {
 }
 
 func migrateSearchDocsProject(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		}
+	}()
+
 	var has int
-	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('search_docs') WHERE name='project'`).Scan(&has); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('search_docs') WHERE name='project'`).Scan(&has); err != nil {
 		return err
 	}
 	if has == 0 {
-		if _, err := db.Exec(`ALTER TABLE search_docs ADD COLUMN project TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE search_docs ADD COLUMN project TEXT NOT NULL DEFAULT ''`); err != nil {
+			var existsNow int
+			if checkErr := conn.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('search_docs') WHERE name='project'`).Scan(&existsNow); checkErr != nil || existsNow == 0 {
+				return err
+			}
 		}
 	}
-	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS search_docs_project ON search_docs(project) WHERE project != ''`)
-	return err
+	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS search_docs_project ON search_docs(project) WHERE project != ''`); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 const topicKeyMigratedKVKey = "topic_key_migrated_v1"

@@ -11,6 +11,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -144,6 +145,158 @@ func TestOpenKBRuntimeDBMigratesLegacySearchDocsProject(t *testing.T) {
 	assertSearchDocsProjectMigratedAndWritable(t, db, "kb:topic:legacy-1", "kb:topic:new-1", searchKindKB)
 }
 
+func downgradeSearchDocsToLegacyNoProject(t *testing.T, dbPath, existingDocID, existingKind string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open db to downgrade search_docs: %v", err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`DROP INDEX IF EXISTS search_docs_project;
+		DROP TABLE IF EXISTS search_docs;
+		DROP TABLE IF EXISTS search_fts;` + legacySearchDocsNoProjectSchema); err != nil {
+		t.Fatalf("downgrade search_docs schema: %v", err)
+	}
+	if _, err := raw.Exec(
+		`INSERT INTO search_docs(doc_id,kind,title,body,meta,route_json,ts,boost,hash) VALUES(?,?,?,?,?,?,?,?,?)`,
+		existingDocID, existingKind, "Legacy title", "Legacy body", "meta", `{}`, 100, 1.0, "legacy-hash",
+	); err != nil {
+		t.Fatalf("seed downgraded search_docs row: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close downgraded db: %v", err)
+	}
+}
+
+func TestMigrateSearchDocsProjectConcurrentOpen(t *testing.T) {
+	t.Run("node_search_db", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), nodeSessionSearchDBFilename)
+		createLegacySearchDocsDB(t, dbPath, false, "session:race-legacy", "session_turn")
+
+		const workers = 8
+		start := make(chan struct{})
+		errs := make([]error, workers)
+		dbs := make([]*sql.DB, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				dbs[idx], errs[idx] = openNodeSearchDB(dbPath)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		var first *sql.DB
+		for i, db := range dbs {
+			if db != nil {
+				if first == nil {
+					first = db
+				} else {
+					_ = db.Close()
+				}
+			}
+			if errs[i] != nil {
+				t.Errorf("concurrent openNodeSearchDB %d failed: %v", i, errs[i])
+			}
+		}
+		if first == nil {
+			t.Fatal("all concurrent openers failed")
+		}
+		defer first.Close()
+		assertSearchDocsProjectMigratedAndWritable(t, first, "session:race-legacy", "session:race-new", "session_turn")
+	})
+
+	t.Run("kb_runtime_db", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), kbRuntimeDBFile)
+		// Initialize an existing KB runtime DB so kb_* tables are already present,
+		// then downgrade search_docs to the pre-project schema.
+		initDB, err := openKBRuntimeDB(dbPath)
+		if err != nil {
+			t.Fatalf("seed kb runtime db: %v", err)
+		}
+		if err := initDB.Close(); err != nil {
+			t.Fatalf("close seed kb runtime db: %v", err)
+		}
+		downgradeSearchDocsToLegacyNoProject(t, dbPath, "kb:topic:race-legacy", searchKindKB)
+
+		const workers = 8
+		start := make(chan struct{})
+		errs := make([]error, workers)
+		dbs := make([]*sql.DB, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				dbs[idx], errs[idx] = openKBRuntimeDB(dbPath)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		var first *sql.DB
+		for i, db := range dbs {
+			if db != nil {
+				if first == nil {
+					first = db
+				} else {
+					_ = db.Close()
+				}
+			}
+			if errs[i] != nil {
+				t.Errorf("concurrent openKBRuntimeDB %d failed: %v", i, errs[i])
+			}
+		}
+		if first == nil {
+			t.Fatal("all concurrent openers failed")
+		}
+		defer first.Close()
+		assertSearchDocsProjectMigratedAndWritable(t, first, "kb:topic:race-legacy", "kb:topic:race-new", searchKindKB)
+	})
+
+	t.Run("direct_migrate_race", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "direct-race.db")
+		createLegacySearchDocsDB(t, dbPath, false, "doc:race-legacy", "entry")
+
+		const workers = 8
+		conns := make([]*sql.DB, workers)
+		for i := 0; i < workers; i++ {
+			db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatalf("open pool %d: %v", i, err)
+			}
+			db.SetMaxOpenConns(1)
+			conns[i] = db
+			defer db.Close()
+		}
+
+		start := make(chan struct{})
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				errs[idx] = migrateSearchDocsProject(conns[idx])
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		for i, err := range errs {
+			if err != nil {
+				t.Errorf("concurrent migrateSearchDocsProject %d failed: %v", i, err)
+			}
+		}
+		assertSearchDocsProjectMigratedAndWritable(t, conns[0], "doc:race-legacy", "doc:race-new", "entry")
+	})
+}
+
 func triggerMissingProjectColumnSQLiteError(t *testing.T) error {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -159,6 +312,40 @@ func triggerMissingProjectColumnSQLiteError(t *testing.T) error {
 	}.withHash())
 	if err == nil {
 		t.Fatal("expected SQLite missing-column error")
+	}
+	return err
+}
+
+func triggerSQLiteRaiseError(t *testing.T, msg string) error {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open memory sqlite: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE probe(v INT);
+		CREATE TRIGGER reject_probe BEFORE INSERT ON probe BEGIN
+			SELECT RAISE(ABORT, '` + strings.ReplaceAll(msg, "'", "''") + `');
+		END`); err != nil {
+		t.Fatalf("create raise trigger: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO probe(v) VALUES(1)`)
+	if err == nil {
+		t.Fatal("expected SQLite RAISE error")
+	}
+	return err
+}
+
+func triggerSQLiteSyntaxError(t *testing.T, token string) error {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open memory sqlite: %v", err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`SELECT FROM "` + strings.ReplaceAll(token, `"`, `""`) + `"`)
+	if err == nil {
+		t.Fatal("expected SQLite syntax error")
 	}
 	return err
 }
@@ -197,7 +384,9 @@ func triggerSQLiteBusyError(t *testing.T) error {
 
 func TestKBJobFailureClassifiesStorageErrorsAndSanitizesReason(t *testing.T) {
 	const privateSecret = "private-archive-excerpt-never-leak"
+	const privatePath = "/private/a/secret-english-body"
 
+	// 1. Missing-column SQLite error retains only strict schema identifier.
 	sqlErr := triggerMissingProjectColumnSQLiteError(t)
 	wrappedSQL := fmt.Errorf("topic=%q: %w", privateSecret, sqlErr)
 	diag := kbJobFailure(wrappedSQL, 1700000100)
@@ -207,8 +396,8 @@ func TestKBJobFailureClassifiesStorageErrorsAndSanitizesReason(t *testing.T) {
 	if diag.HTTPStatus != 0 {
 		t.Fatalf("expected http status 0, got %d", diag.HTTPStatus)
 	}
-	if !strings.Contains(diag.Reason, "sqlite(1):") || !strings.Contains(diag.Reason, "no column named project") {
-		t.Fatalf("expected sanitized sqlite reason, got %q", diag.Reason)
+	if diag.Reason != "sqlite(1): missing column search_docs.project" {
+		t.Fatalf("expected allowlisted missing-column reason, got %q", diag.Reason)
 	}
 	if strings.Contains(diag.Reason, privateSecret) {
 		t.Fatalf("storage reason leaked outer error text: %q", diag.Reason)
@@ -222,25 +411,61 @@ func TestKBJobFailureClassifiesStorageErrorsAndSanitizesReason(t *testing.T) {
 		t.Fatalf("encode/decode mismatch: encoded=%q decoded=%+v want=%+v", encoded, decoded, diag)
 	}
 
-	pathErr := &fs.PathError{Op: "write", Path: "/secret/user/" + privateSecret + "/summary.md", Err: syscall.ENOSPC}
-	fsDiag := kbJobFailure(pathErr, 1700000101)
-	if fsDiag.Code != kbJobErrorStorage {
-		t.Fatalf("expected fs error code %q, got %q", kbJobErrorStorage, fsDiag.Code)
+	// 2. Arbitrary SQLite RAISE message (paths / English body) must NEVER leak.
+	raiseErr := triggerSQLiteRaiseError(t, privatePath+" "+privateSecret)
+	raiseDiag := kbJobFailure(raiseErr, 1700000101)
+	if raiseDiag.Code != kbJobErrorStorage || raiseDiag.Reason != "sqlite(1811): constraint_failed" {
+		t.Fatalf("RAISE error must map to fixed code label without raw message, got %+v", raiseDiag)
 	}
-	if !strings.HasPrefix(fsDiag.Reason, "fs(write):") || strings.Contains(fsDiag.Reason, privateSecret) || strings.Contains(fsDiag.Reason, "/secret/") {
-		t.Fatalf("unexpected sanitized fs reason: %q", fsDiag.Reason)
+	if strings.Contains(raiseDiag.Reason, privatePath) || strings.Contains(raiseDiag.Reason, privateSecret) ||
+		strings.Contains(raiseDiag.encode(), privatePath) || strings.Contains(raiseDiag.encode(), privateSecret) {
+		t.Fatalf("RAISE raw text leaked into diagnostic: %+v", raiseDiag)
+	}
+
+	// 3. Unknown SQLite SQLITE_ERROR text (e.g. syntax error containing path) must NEVER leak.
+	syntaxErr := triggerSQLiteSyntaxError(t, privatePath)
+	syntaxDiag := kbJobFailure(syntaxErr, 1700000102)
+	if syntaxDiag.Code != kbJobErrorStorage || syntaxDiag.Reason != "sqlite(1): sql_error" {
+		t.Fatalf("unknown SQLITE_ERROR must map to fixed sql_error label, got %+v", syntaxDiag)
+	}
+	if strings.Contains(syntaxDiag.Reason, privatePath) {
+		t.Fatalf("syntax error token leaked into diagnostic: %q", syntaxDiag.Reason)
+	}
+
+	// 4. Adversarial missing-column strings with extra prose/paths must not match whitelist.
+	for _, raw := range []string{
+		"SQL logic error: table foo has no column named bar /private/a (1)",
+		"SQL logic error: no such column: /private/a (1)",
+		"SQL logic error: no such table: a b c (1)",
+	} {
+		if got := parseSQLiteMissingSchema(raw); got != "" {
+			t.Fatalf("adversarial SQLite message %q must not match schema whitelist, got %q", raw, got)
+		}
+	}
+
+	// 5. Filesystem errors map Op and Err against fixed allowlists; paths and custom errors never leak.
+	pathErr := &fs.PathError{Op: "write", Path: "/secret/user/" + privateSecret + "/summary.md", Err: syscall.ENOSPC}
+	fsDiag := kbJobFailure(pathErr, 1700000103)
+	if fsDiag.Code != kbJobErrorStorage || fsDiag.Reason != "fs(write): no_space" {
+		t.Fatalf("unexpected sanitized fs reason: %+v", fsDiag)
 	}
 	if !isKBNonRetryableStorageError(pathErr) {
 		t.Fatalf("ENOSPC path error must be non-retryable")
 	}
+	customFSErr := &fs.PathError{Op: privatePath, Path: privatePath, Err: errors.New(privateSecret)}
+	customFSDiag := kbJobFailure(customFSErr, 1700000104)
+	if customFSDiag.Code != kbJobErrorStorage || customFSDiag.Reason != "fs(io): io_error" {
+		t.Fatalf("custom fs error must not leak op/path/err, got %+v", customFSDiag)
+	}
 
+	// 6. Opaque kbStorageError redacts arbitrary error text.
 	opaqueStorage := kbStorageError{errors.New(privateSecret)}
-	opaqueDiag := kbJobFailure(opaqueStorage, 1700000102)
-	if opaqueDiag.Code != kbJobErrorStorage || strings.Contains(opaqueDiag.Reason, privateSecret) || opaqueDiag.Reason == "" {
+	opaqueDiag := kbJobFailure(opaqueStorage, 1700000105)
+	if opaqueDiag.Code != kbJobErrorStorage || opaqueDiag.Reason != "local_storage_failed" || strings.Contains(opaqueDiag.Reason, privateSecret) {
 		t.Fatalf("opaque storage error must redact raw text: %+v", opaqueDiag)
 	}
 
-	// Model/validation/timeout errors wrapped in kbStorageError keep their own classification.
+	// 7. Model/validation/timeout/commit-conflict errors keep their own classification even if wrapped.
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -249,9 +474,11 @@ func TestKBJobFailureClassifiesStorageErrorsAndSanitizesReason(t *testing.T) {
 		{name: "invalid_result", err: kbStorageError{kbInvalidResult{errors.New("bad output")}}, want: kbJobErrorInvalidResult},
 		{name: "project_empty_summary", err: kbStorageError{errKBProjectRefreshEmptySummary}, want: kbJobErrorProjectSummary},
 		{name: "timeout", err: kbStorageError{context.DeadlineExceeded}, want: kbJobErrorTimeout},
+		{name: "commit_conflict", err: kbStorageError{fmt.Errorf("object changed: %w", errKBCommitConflict)}, want: kbJobErrorGeneric},
 	} {
-		if got := kbJobFailure(tc.err, 1700000103).Code; got != tc.want {
-			t.Fatalf("%s: got code %q, want %q", tc.name, got, tc.want)
+		got := kbJobFailure(tc.err, 1700000106)
+		if got.Code != tc.want || got.Reason != "" {
+			t.Fatalf("%s: got %+v, want code=%q reason=\"\"", tc.name, got, tc.want)
 		}
 	}
 }
@@ -268,8 +495,8 @@ func TestKBJobBackoffStorageFailureNonRetryableVsTransient(t *testing.T) {
 	}
 
 	// 1. Non-retryable SQLite schema error: classified as storage_failed,
-	//    preserves sanitized reason in logs and last_error, and fails terminally
-	//    on attempt 0 instead of burning further LLM calls.
+	//    preserves allowlisted missing-column reason in logs and last_error,
+	//    and fails terminally on attempt 0 instead of burning further LLM calls.
 	sqlErr := fmt.Errorf("apply %s: %w", privateSecret, triggerMissingProjectColumnSQLiteError(t))
 	var logs bytes.Buffer
 	prevWriter := log.Writer()
@@ -280,8 +507,8 @@ func TestKBJobBackoffStorageFailureNonRetryableVsTransient(t *testing.T) {
 	log.SetOutput(prevWriter)
 
 	logOut := logs.String()
-	if !strings.Contains(logOut, kbJobErrorStorage) || !strings.Contains(logOut, "sqlite(1):") || !strings.Contains(logOut, "no column named project") {
-		t.Fatalf("expected storage_failed with sanitized sqlite reason in log, got %q", logOut)
+	if !strings.Contains(logOut, kbJobErrorStorage) || !strings.Contains(logOut, "sqlite(1): missing column search_docs.project") {
+		t.Fatalf("expected storage_failed with allowlisted sqlite reason in log, got %q", logOut)
 	}
 	if strings.Contains(logOut, kbJobErrorGeneric) || strings.Contains(logOut, privateSecret) {
 		t.Fatalf("log must not misclassify as generation_failed or leak secret: %q", logOut)
@@ -298,12 +525,12 @@ func TestKBJobBackoffStorageFailureNonRetryableVsTransient(t *testing.T) {
 		t.Fatalf("persisted last_error leaked secret or misclassified: %q", lastErr)
 	}
 	diag := decodeKBJobDiagnostic(lastErr)
-	if diag.Code != kbJobErrorStorage || !strings.Contains(diag.Reason, "sqlite(1):") || !strings.Contains(diag.Reason, "no column named project") {
+	if diag.Code != kbJobErrorStorage || diag.Reason != "sqlite(1): missing column search_docs.project" {
 		t.Fatalf("unexpected decoded diagnostic: %+v (raw=%q)", diag, lastErr)
 	}
 
 	// 2. Transient SQLITE_BUSY error: still classified as storage_failed with
-	//    sanitized sqlite(5) reason, but stays pending with backoff retry.
+	//    fixed sqlite(5): database_busy reason, and stays pending with backoff retry.
 	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, obj.ID, "hash-busy"); err != nil {
 		t.Fatal(err)
 	}
@@ -325,29 +552,26 @@ func TestKBJobBackoffStorageFailureNonRetryableVsTransient(t *testing.T) {
 		t.Fatalf("SQLITE_BUSY should retry with backoff, got status=%q attempt=%d next=%d", busyStatus, busyAttempt, busyNext)
 	}
 	busyDiag := decodeKBJobDiagnostic(busyLastErr)
-	if busyDiag.Code != kbJobErrorStorage || !strings.Contains(busyDiag.Reason, "sqlite(5):") {
+	if busyDiag.Code != kbJobErrorStorage || busyDiag.Reason != "sqlite(5): database_busy" {
 		t.Fatalf("unexpected SQLITE_BUSY diagnostic: %+v (raw=%q)", busyDiag, busyLastErr)
 	}
 }
 
-func TestKBProcessJobApplyStorageErrorDoesNotRetryLLM(t *testing.T) {
+func TestKBProcessJobApplyStorageErrorDoesNotRetryLLMOrLeakRawMessage(t *testing.T) {
+	const rawTriggerSecret = "/private/a secret English archive text"
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
-	// Stop background loop so we drive runDueJobs deterministically.
 	sp.kb.cancel()
 	sp.kb.wg.Wait()
 
 	obj := kbJobObject(t, sp)
-	// Inject a failing BEFORE UPDATE/INSERT trigger on kb_entity_meta to simulate
-	// an unretryable local SQLite storage failure (SQLITE_CONSTRAINT / RAISE(ABORT))
-	// during applyCompressBatch after the model already succeeded.
 	if _, err := sp.db.Exec(`CREATE TEMP TRIGGER fail_entity_meta_write BEFORE INSERT ON kb_entity_meta BEGIN
-		SELECT RAISE(ABORT, 'simulated schema storage fault');
+		SELECT RAISE(ABORT, '` + rawTriggerSecret + `');
 	END`); err != nil {
 		t.Fatalf("create trigger: %v", err)
 	}
 	if _, err := sp.db.Exec(`CREATE TEMP TRIGGER fail_entity_meta_update BEFORE UPDATE ON kb_entity_meta BEGIN
-		SELECT RAISE(ABORT, 'simulated schema storage fault');
+		SELECT RAISE(ABORT, '` + rawTriggerSecret + `');
 	END`); err != nil {
 		t.Fatalf("create update trigger: %v", err)
 	}
@@ -360,11 +584,24 @@ func TestKBProcessJobApplyStorageErrorDoesNotRetryLLM(t *testing.T) {
 	}
 	sp.kb.executor = fake
 
+	var logs bytes.Buffer
+	prevWriter := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(prevWriter) })
+
 	if err := sp.kb.ingest.runDueJobs(context.Background(), 10); err != nil {
 		t.Fatalf("first runDueJobs: %v", err)
 	}
+	log.SetOutput(prevWriter)
+
 	if len(fake.calls) != 1 {
 		t.Fatalf("expected exactly 1 model call on first run, got %d", len(fake.calls))
+	}
+	if strings.Contains(logs.String(), rawTriggerSecret) || strings.Contains(logs.String(), "/private/a") {
+		t.Fatalf("raw SQLite RAISE text leaked into log: %q", logs.String())
+	}
+	if !strings.Contains(logs.String(), "storage_failed") || !strings.Contains(logs.String(), "sqlite(1811): constraint_failed") {
+		t.Fatalf("expected sanitized storage_failed log, got %q", logs.String())
 	}
 
 	var status, lastErr string
@@ -375,9 +612,12 @@ func TestKBProcessJobApplyStorageErrorDoesNotRetryLLM(t *testing.T) {
 	if status != kbJobFailed {
 		t.Fatalf("expected terminal failed status after non-retryable storage error, got %q", status)
 	}
+	if strings.Contains(lastErr, rawTriggerSecret) || strings.Contains(lastErr, "/private/a") {
+		t.Fatalf("raw SQLite RAISE text leaked into persisted last_error: %q", lastErr)
+	}
 	diag := decodeKBJobDiagnostic(lastErr)
-	if diag.Code != kbJobErrorStorage || !strings.Contains(diag.Reason, "simulated schema storage fault") {
-		t.Fatalf("expected storage_failed diagnostic, got %+v (raw=%q)", diag, lastErr)
+	if diag.Code != kbJobErrorStorage || diag.Reason != "sqlite(1811): constraint_failed" {
+		t.Fatalf("expected fixed storage_failed diagnostic, got %+v (raw=%q)", diag, lastErr)
 	}
 
 	// A second scheduler tick must not invoke the model again.
@@ -387,4 +627,74 @@ func TestKBProcessJobApplyStorageErrorDoesNotRetryLLM(t *testing.T) {
 	if len(fake.calls) != 1 {
 		t.Fatalf("non-retryable storage failure must not trigger further LLM calls, got %d calls", len(fake.calls))
 	}
+}
+
+type kbHookExecutor struct {
+	fn func(ctx context.Context, req kbModelRequest) (json.RawMessage, error)
+}
+
+func (e kbHookExecutor) CompleteJSON(ctx context.Context, req kbModelRequest) (json.RawMessage, error) {
+	return e.fn(ctx, req)
+}
+
+func TestKBProcessJobCommitConflictNotClassifiedAsStorageFailed(t *testing.T) {
+	t.Run("compress_object_changed_during_model_call", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		startKBEngine(t, sp)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+
+		obj := kbJobObject(t, sp)
+		// Mutate input_hash during the model call so applyCompressBatch's
+		// optimistic UPDATE affects 0 rows and returns errKBCommitConflict.
+		sp.kb.executor = kbHookExecutor{fn: func(_ context.Context, _ kbModelRequest) (json.RawMessage, error) {
+			if _, err := sp.db.Exec(`UPDATE kb_objects SET input_hash='concurrently-mutated' WHERE object_id=?`, obj.ID); err != nil {
+				t.Errorf("mutate object during model call: %v", err)
+			}
+			return json.RawMessage(`{"summary":"valid summary","importance":"P2","relevance":50}`), nil
+		}}
+
+		if err := sp.kb.ingest.runDueJobs(context.Background(), 10); err != nil {
+			t.Fatalf("runDueJobs: %v", err)
+		}
+
+		var status, lastErr string
+		var attempt int
+		if err := sp.db.QueryRow(`SELECT status, attempt, last_error FROM kb_jobs WHERE object_id=? AND lane=?`, obj.ID, kbLaneCompress).
+			Scan(&status, &attempt, &lastErr); err != nil {
+			t.Fatal(err)
+		}
+		if status != kbJobPending || attempt != 1 {
+			t.Fatalf("optimistic commit conflict must back off normally, got status=%q attempt=%d", status, attempt)
+		}
+		diag := decodeKBJobDiagnostic(lastErr)
+		if diag.Code != kbJobErrorGeneric || diag.Reason != "" {
+			t.Fatalf("optimistic commit conflict must not be classified as storage_failed, got %+v (raw=%q)", diag, lastErr)
+		}
+	})
+
+	t.Run("project_changed_before_generation_commit", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		startKBEngine(t, sp)
+		sp.kb.cancel()
+		sp.kb.wg.Wait()
+
+		obj := kbJobObject(t, sp)
+		tx, err := sp.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		// A candidate with empty summary and no matching non-auto project triggers
+		// the concurrent-change conflict guard in applyProjects.
+		raw := json.RawMessage(`[{"name":"Vanished Project","evidence":"e"}]`)
+		err = sp.kb.ingest.applyProjects(context.Background(), tx, obj, raw)
+		if !errors.Is(err, errKBCommitConflict) {
+			t.Fatalf("expected errKBCommitConflict from applyProjects, got %v", err)
+		}
+		diag := kbJobFailure(fmt.Errorf("apply projects: %w", err), 1700000200)
+		if diag.Code != kbJobErrorGeneric || diag.Reason != "" {
+			t.Fatalf("project commit conflict must not classify as storage_failed, got %+v", diag)
+		}
+	})
 }
