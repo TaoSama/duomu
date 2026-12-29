@@ -53,7 +53,7 @@ test("an alias owns the model field used for both the label and submission", () 
 test("only the chat menu shows the force restart label and warning", async () => {
   const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
   const menu = html.match(/<div class="menu" id="duomu-menu" hidden>([\s\S]*?)<\/div>/)?.[1];
-  assert.match(menu, /<button data-act="router-restart">强制重启 Duomu<\/button>/);
+  assert.match(menu, /<button data-act="router-restart"><span data-menu-icon="refresh-cw"><\/span><span data-menu-label>强制重启 Duomu<\/span><\/button>/);
 
   const start = app.indexOf('      if (act === "router-restart" ||');
   const restart = vm.runInNewContext(`(async (act, e, ask, api, toast) => {${app.slice(start, app.indexOf('      if (act === "pause")', start))}})`);

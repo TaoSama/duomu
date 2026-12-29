@@ -225,7 +225,7 @@
       if (v !== null) setLeadingText(el, v);
     });
     const forceRestartBtn = doc.querySelector?.('#duomu-menu [data-act="router-restart"]');
-    if (forceRestartBtn) forceRestartBtn.textContent = t("collie.menuForceRestart");
+    if (forceRestartBtn) (forceRestartBtn.querySelector?.("[data-menu-label]") || forceRestartBtn).textContent = t("collie.menuForceRestart");
     const demoBadge = doc.querySelector?.(".demo-badge");
     if (demoBadge) demoBadge.textContent = t("demo.badge", null, "演示 · 数据是虚构的 · 返回主页");
     syncLoginLang(doc);

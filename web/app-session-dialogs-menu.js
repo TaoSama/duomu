@@ -132,9 +132,9 @@ duomuApp.register(function* (shared) {
   // A running Claude Code renames itself by its /rename; the others by their own API.
   const typesRename = (r) => r.src === "pane" && r.kind === "claude";
   function positionCtx(x, y, returnSel, focusIdx = 0) {
-    // A phone or a touch screen (an unfolded phone is wider than narrow())
-    // gets it in the middle, as the app's confirm; a mouse, at the pointer.
-    const center = (0, shared.narrow)() || shared.touchMQ.matches;
+    // A phone gets it in the middle, as the app's confirm; a mouse, at the
+    // pointer; an unfolded phone, beside the row that was held.
+    const center = (0, shared.narrow)();
     ctxPop.classList.toggle("center", center);
     ctxBack.hidden = !center;
     ctxPop.hidden = false;
@@ -144,7 +144,9 @@ duomuApp.register(function* (shared) {
       ctxPop.style.cssText = "";
       ctxPop.style.minWidth = ctxMode === "project" ? "224px" : "200px";
       let px = x, py = y;
-      if (!px && !py && returnSel) {
+      const held = returnSel && shared.touchMQ.matches ? document.querySelector(returnSel)?.getBoundingClientRect() : null;
+      if (held && (held.width || held.height)) { px = held.right - 4; py = held.top; }
+      else if (!px && !py && returnSel) {
         const anchor = document.querySelector(returnSel)?.getBoundingClientRect();
         if (anchor) { px = anchor.left + 16; py = anchor.bottom + 4; }
       }
@@ -347,6 +349,7 @@ duomuApp.register(function* (shared) {
     hold = null;
   }, true);
   ctxBack.addEventListener("click", () => closeCtx(true));
+  document.addEventListener("pointerdown", (e) => { if (!ctxPop.hidden && ctxBack.hidden && !ctxPop.contains(e.target)) closeCtx(false); });
   document.addEventListener("mousedown", (e) => { if (!ctxPop.hidden && !ctxPop.contains(e.target)) closeCtx(false); });
   ctxPop.addEventListener("keydown", (e) => {
     if (ctxPop.hidden) return;

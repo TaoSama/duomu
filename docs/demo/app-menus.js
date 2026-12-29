@@ -25,6 +25,7 @@ duomuApp.register(function* (shared) {
     setMenu(menu, false);
     (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
   });
+  for (const el of document.querySelectorAll("[data-menu-icon]")) el.outerHTML = shared.ico(el.dataset.menuIcon);
   const footMenu = (0, shared.$)("#foot-menu");
   const footMore = (0, shared.$)("#foot-more");
   document.addEventListener("keydown", (e) => {

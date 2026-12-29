@@ -343,6 +343,14 @@ duomuApp.register(function* (shared) {
     for (let i = 0; i < links.length; i++) out += links[i][0] + "=" + links[i][1] + "\n";
     return out;
   }
+  function syncPauseMenuLabel() {
+    const label = shared.sup?.paused
+      ? (globalThis.DuomuI18n?.t("collie.menuResume") ?? "恢复投递")
+      : (globalThis.DuomuI18n?.t("collie.menuPause") ?? "暂停投递");
+    (0, shared.$$)('[data-act="pause"]').forEach((b) => {
+      (b.querySelector?.("[data-menu-label]") || b).textContent = label;
+    });
+  }
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) return;
     const force = opts === true || !!opts?.force;
@@ -424,7 +432,7 @@ duomuApp.register(function* (shared) {
     cx.classList.toggle("warn", !!r.handover || (r.rotate_at > 0 && r.context >= r.rotate_at - 10));
     cx.title = r.rotate_at > 0 ? (globalThis.DuomuI18n?.t("chat.ctxTitleRotate", { pct: r.rotate_at }) ?? `用到 ${r.rotate_at}% 时，Duomu 会把要记住的事写进 memory/，然后换一个新会话`) : (globalThis.DuomuI18n?.t("chat.ctxTitleOff") ?? "自动换会话已关闭（自动化 → 设置）");
     (0, shared.renderRouterModel)(r);
-    (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = shared.sup.paused ? (globalThis.DuomuI18n?.t("collie.menuResume") ?? "恢复投递") : (globalThis.DuomuI18n?.t("collie.menuPause") ?? "暂停投递"));
+    syncPauseMenuLabel();
 
     if (shared.view === "collie") (0, shared.renderTarget)();
     const crewWorkers = shared.sup.workers.filter((w) => !w.ended || (w.conv && w.status === "error" && w.failed_trigger));
@@ -813,6 +821,7 @@ duomuApp.register(function* (shared) {
     });
     addEventListener("resize", shared.updateSuperJump);
     globalThis.DuomuI18n?.onChange?.(shared.updateSuperJump);
+    globalThis.DuomuI18n?.onChange?.(syncPauseMenuLabel);
     (0, shared.$)("#super-jump")?.addEventListener("click", async () => {
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
       if (!sc || shared.mainChatScroll.navigating) return;

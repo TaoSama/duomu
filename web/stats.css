@@ -149,6 +149,8 @@
 .tu-pace-pill.flat { background: var(--bg-2); color: var(--t-secondary); }
 
 .tu-chart-box { position: relative; margin: 4px 0 4px; }
+/* The drawing scales with its box, and its text with it. */
+@media (max-height: 500px) and (pointer: coarse) { .tu-chart-box { max-width: 480px; } }
 .tu-chart-svg { display: block; width: 100%; height: auto; overflow: visible; stroke: none; fill: none; }
 .tu-chart-svg text { stroke: none; font-family: var(--sans); font-variant-numeric: tabular-nums; }
 .tu-chart-svg .tu-chart-lbl { paint-order: stroke; stroke: var(--bg); stroke-width: 3.5px; stroke-linejoin: round; }
