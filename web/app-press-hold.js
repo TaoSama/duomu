@@ -4,6 +4,8 @@
 // A press is only a click if the button is still there when the finger lifts.
 // What arrives meanwhile is drawn right after the click, or as soon as the
 // press turns into a scroll or a drag, and in any case after HOLD_MAX_MS.
+// A touch click goes to whatever is under the finger by then, so one that finds
+// another button than the finger came down on is dropped.
 duomuApp.register(function* (shared) {
   "use strict";
   // Set before the yield: other modules may ask as soon as they start.
@@ -22,6 +24,31 @@ duomuApp.register(function* (shared) {
   const pressedOn = (thread) => !!press && press.thread === thread;
 
   function pressedPromptButton() { return !!press?.promptButton; }
+
+  const CONTROLS = "button, a, summary, input, textarea, select, [role=button]";
+  const LOOKS = new Set(["tip", "promptTip", "promptTone", "promptDock"]);
+  let touched = null; // the button the last finger came down on
+  // What a button does and to what, which a redraw keeps while its element changes.
+  function identity(control) {
+    const { promptButton, ...data } = control.dataset;
+    const does = promptButton ? ["promptButton", promptButton]
+      : Object.entries(data).filter(([name]) => !LOOKS.has(name)).flat();
+    return JSON.stringify([control.tagName, control.closest(THREADS)?.id, control.closest("[data-id]")?.dataset.id,
+      does.length ? does : control.textContent.trim() || control.getAttribute("aria-label")]);
+  }
+  function aim(event) {
+    touched = null;
+    if (event.pointerType === "mouse" || !event.target.closest?.(`:is(${THREADS}), ${PROMPT_BUTTONS}`)) return;
+    const control = event.target.closest(CONTROLS);
+    if (control) touched = { control, identity: identity(control) };
+  }
+  function missed(event) {
+    const aimed = event.detail > 0 && touched; // 0: the keyboard or a script
+    if (!aimed) return false;
+    touched = null;
+    const control = event.target.closest?.(CONTROLS);
+    return control !== aimed.control && (!control || identity(control) !== aimed.identity);
+  }
 
   function begin(event, id) {
     const thread = event.target.closest?.(THREADS) || null;
@@ -53,6 +80,7 @@ duomuApp.register(function* (shared) {
 
   const on = (type, fn) => addEventListener(type, fn, { capture: true, passive: true });
   on("pointerdown", (e) => {
+    if (e.isPrimary) aim(e);
     if (!e.isPrimary) release(); // a second finger: a pinch or a scroll, no tap
     else if (e.button === 0) begin(e, e.pointerId);
   });
@@ -68,13 +96,14 @@ duomuApp.register(function* (shared) {
   on("dragstart", (e) => { if (e.target.closest?.('[data-prompt-button][draggable="true"]')) begin(e, "drag"); });
   for (const type of ["drop", "dragend"]) on(type, () => { if (press?.id === "drag") lifted(0); });
   // What the click itself draws is shown at once, what was held right after.
-  on("click", () => {
+  addEventListener("click", (e) => {
+    if (missed(e)) { e.preventDefault(); e.stopImmediatePropagation(); }
     if (!press) return;
     const over = press;
     press = null;
     clearTimeout(timer);
     setTimeout(() => flush(over));
-  });
+  }, true);
   for (const type of ["wheel", "blur", "hashchange", "popstate"]) on(type, (e) => { if (type !== "blur" || e.target === window) release(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
 });

@@ -100,6 +100,35 @@ for (const [name, viewport] of [["mouse", DESKTOP], ["touch", PHONE]]) {
   }
 }
 
+for (const side of [false, true]) {
+  test(`a long touch in the ${side ? "session" : "main chat"} presses the button it came down on, or none`, { skip, timeout: 60000 }, async (t) => {
+    const page = await openChat(t, PHONE), hand = await finger(page, true);
+    if (side) await goto(page, pane(1), "#thread");
+    const thread = side ? "#thread" : "#super-thread";
+    // Puts another element in place of the pressed one: the same button, or that of another message.
+    const replace = (other) => page.evaluate((other) => {
+      const next = window.pressed.cloneNode(true);
+      if (other) for (const name of Object.keys(next.dataset)) next.dataset[name] += "-other";
+      window.pressed.replaceWith(next);
+      window.pressed = next;
+      window.clicks = 0;
+      next.addEventListener("click", () => window.clicks++);
+    }, other);
+    for (const [other, clicks] of [[false, 1], [true, 0]]) {
+      const at = await aim(page, thread, "[data-copy]");
+      await hand.down(at);
+      await wait(1100); // longer than a press holds redraws
+      await replace(other);
+      await hand.up();
+      await wait(300);
+      assert.equal(await page.evaluate(() => window.clicks) > 0, clicks > 0, other ? "another button" : "the same button");
+      await page.touchscreen.tap(at.x, at.y);
+      await wait(100);
+      assert.ok(await page.evaluate(() => window.clicks) > clicks, "the next tap counts");
+    }
+  });
+}
+
 test("a second finger ends the hold at once", { skip, timeout: 60000 }, async (t) => {
   const page = await openChat(t, PHONE);
   await goto(page, pane(1), "#thread");

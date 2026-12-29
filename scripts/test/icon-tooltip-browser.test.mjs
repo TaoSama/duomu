@@ -41,6 +41,7 @@ async function installFixture(context) {
   const fetchDemo = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const path = new URL(input, location.href).pathname;
+    if (init?.method === "POST") (window.sent ||= []).push(path);
     if (path === "/api/prompt-buttons") window.buttonConfigLoads = (window.buttonConfigLoads || 0) + 1;
     const res = await fetchDemo(input, init);
     if (path === "/api/prompt-buttons") {
@@ -966,6 +967,64 @@ for (const [away, leave] of [
     await page.evaluate(leave);
     await summary.waitFor();
     assert.equal(await dropZones(page), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+const PLAN_FIRST = { action: "reorder", ids: ["plan", "continue", "summary"] };
+for (const { name, press, change, under } of [
+  { name: "moved away", press: "plan", change: PLAN_FIRST, under: "continue" },
+  { name: "paused", press: "continue", change: { action: "toggle", id: "continue", enabled: false }, under: "plan" },
+  { name: "deleted", press: "custom", change: { action: "delete" }, under: "plan" },
+  { name: "redrawn in place", press: "plan", change: "tone", under: "plan" },
+  { name: "left alone", press: "plan", change: { action: "set_prefs" }, under: "plan" },
+]) {
+  test(`a long touch on a prompt button that is ${name} meanwhile presses that button or none`, async (t) => {
+    const { page, errors } = await openPage(t, { width: 390, height: 844, mobile: true });
+    await dockButton(page, "plan").waitFor();
+    await saveElsewhere(page, { action: "set_prefs" });
+    if (press === "custom") {
+      await saveElsewhere(page, { action: "save", item: {
+        enabled: true, label: "临时", prompt: "临时", icon: "zap", tone: "analysis", mode: "send", rank: 15, mounts: { dock: "top" },
+      } });
+    }
+    const id = press !== "custom" ? press : await page.evaluate(() => window.duomuPromptButtons.listItems().find((it) => it.label === "临时").id);
+    const button = dockButton(page, id);
+    await button.waitFor();
+    const at = await centerOf(button);
+    const idUnder = () => page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-prompt-button]")?.dataset.promptButton, at);
+    const did = () => page.evaluate(() => ({
+      sent: (window.sent || []).filter((path) => !path.endsWith("/read")),
+      open: [...document.querySelectorAll("dialog[open]")].map((d) => d.className),
+    }));
+    const quiet = await did();
+    assert.deepEqual(quiet.open, []);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+
+    await touch("touchStart", [at]);
+    await page.evaluate(({ change, id }) => {
+      const item = window.duomuPromptButtons.item(id);
+      return window.saveButtonsElsewhere(change === "tone" ? { action: "save", item: { ...item, tone: "review" } } : { id, ...change });
+    }, { change, id });
+    await page.waitForTimeout(1250); // longer than a press holds redraws
+    assert.equal(await idUnder(), under);
+    await recordPromptClicks(page);
+    await touch("touchEnd", []);
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+    if (under === id) {
+      assert.deepEqual(await promptClicks(page), [id]);
+      assert.equal((await did()).open.length, 1);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+    } else {
+      assert.deepEqual(await did(), quiet, "nothing may be sent or opened");
+    }
+
+    const next = await centerOf(dockButton(page, under));
+    await page.touchscreen.tap(next.x, next.y);
+    if (under === "plan") await page.locator("dialog[open]").waitFor();
+    else await page.waitForFunction(() => window.sent?.includes("/api/super/say"));
     assert.deepEqual(errors, []);
   });
 }
