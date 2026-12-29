@@ -192,7 +192,7 @@ test("a parked inbox does not poll, and picks up its poll again when shown", asy
   await settled(page);
   const asked = () => page.evaluate(() => window.__inbox.requests.length);
   const before = await asked();
-  await page.waitForTimeout(5000);
+  await page.waitForTimeout(1500); // five polls, were it still asking
   assert.equal(await asked(), before);
   await tab(page, "inbox");
   await page.waitForFunction((n) => window.__inbox.requests.length >= n + 2, before);
