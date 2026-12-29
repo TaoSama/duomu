@@ -120,8 +120,9 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
   #app.has-file.has-qt-row ~ .toasts:has(.for-file),
   #app.has-file.has-qt-row ~ .qt-menu { bottom: var(--qt-row-clear); }
   /* grow the tap target to 44px without changing the line's visual height; chat quotes keep their legacy inline size */
+  .thread .msg.user .qs .re:not(.chat-quote-sent) { overflow-x: clip; overflow-y: visible; }
   .thread .msg.user .qs a.re-who:not([data-chat-source]) { position: relative; display: inline-flex; align-items: center; }
-  .thread .msg.user .qs a.re-who:not([data-chat-source])::after { content: ""; position: absolute; inset: -13px -2px; }
+  .thread .msg.user .qs a.re-who:not([data-chat-source])::after { content: ""; position: absolute; inset: -13px 0; }
 }
 .qt-row { border-top: var(--bw) solid var(--line); }
 .qt-menu .name, .qt-menu .sub { display: block; }

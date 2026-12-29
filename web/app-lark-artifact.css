@@ -318,7 +318,7 @@
   border-top: var(--bw) solid var(--line);
   background: var(--bg);
 }
-.lk-actions .btn { white-space: nowrap; padding-inline: 8px; }
+.lk-actions .btn { height: var(--ctl-h); white-space: nowrap; padding-inline: 8px; }
 .lk-actions .btn svg { width: 16px; height: 16px; }
 
 .lk-launch { width: min(420px, calc(100% - 24px)); padding: 20px; border: var(--bw) solid var(--line-2); border-radius: calc(14px * var(--round)); background: var(--bg); color: var(--fg); box-shadow: var(--shadow-lg); }
@@ -347,6 +347,7 @@
     padding-left: max(14px, env(safe-area-inset-left));
     padding-right: max(14px, env(safe-area-inset-right));
   }
+  .lk-actions .btn { --hit-inset-y: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)); }
   .lk-actions[hidden] { display: none; }
   .lk-scroll:has(.lk-perm) { scrollbar-gutter: auto; }
   .lk-perm { padding: 32px 0 20px; }
