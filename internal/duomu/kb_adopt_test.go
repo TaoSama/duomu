@@ -284,7 +284,8 @@ func TestKBAdoptionExpiryWhileHeldAndAfterStart(t *testing.T) {
 	if _, err := p.recoverOwnership(t.Context(), move); err == nil {
 		t.Fatal("advanced without acknowledging lost source")
 	}
-	move.Confirmation = "acknowledge-source-gaps"
+	move.Revision = run(kbRecoveryRequest{Action: "confirm-gaps", Revision: rev, Gaps: 1, Confirmation: "acknowledge-source-gaps"})
+	stepKBPlacement(t, p)
 	rev = run(move)
 	stepKBPlacement(t, p)
 	finish := kbRecoveryRequest{Action: "release", Revision: rev, Confirmation: "resume-normal-processing"}
@@ -297,5 +298,82 @@ func TestKBAdoptionExpiryWhileHeldAndAfterStart(t *testing.T) {
 	run(kbRecoveryRequest{Action: "finish", Revision: rev})
 	if p.record.Recovery != nil || p.record.Epoch != 2 {
 		t.Fatal("verified gap permanently blocked recovery")
+	}
+}
+
+func TestKBAdoptionMiddleExpiryStopsNextPage(t *testing.T) {
+	p, node, _, in := kbAdoptFixture(t, false)
+	db := p.host.sup.db
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO kb_source_delivery(seq,source,ref,locator,event,payload_bytes,expires_at)
+ VALUES(1,'s','r','1','{}',2,unixepoch()+600),(2,'s','r','2','{}',2,unixepoch()+600),(3,'s','r','3','{}',2,unixepoch()+600)`)
+	in.End = 3
+	run := func(req kbRecoveryRequest) string {
+		t.Helper()
+		response, err := p.recoverOwnership(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.(map[string]any)["revision"].(string)
+	}
+	rev := run(kbPreviewAdoption(t, p, in))
+	rev = run(kbRecoveryRequest{Action: "start", Revision: rev})
+	waitForKBTest(t, func() bool {
+		stepKBPlacement(t, p)
+		return p.view.Load().Status == kbStatusOn && p.view.Load().Owner.Recovery != nil
+	})
+	advance := kbRecoveryRequest{Action: "advance", Revision: rev, Through: 3}
+	exec("UPDATE kb_source_delivery SET expires_at=0 WHERE seq=2")
+	if _, err := p.recoverOwnership(t.Context(), advance); err == nil {
+		t.Fatal("advanced across unpruned expiry")
+	}
+	exec("UPDATE kb_source_delivery SET expires_at=unixepoch()+600 WHERE seq=2")
+	rev = run(advance)
+	exec("UPDATE kb_source_delivery SET expires_at=0 WHERE seq=2")
+	assertHeld := func() {
+		t.Helper()
+		batch, err := p.ingressPage(t.Context())
+		if err != nil || len(batch) != 0 {
+			t.Fatalf("delivered across gap: %d, %v", len(batch), err)
+		}
+	}
+	assertHeld()
+	if err := p.pruneIngress(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertHeld()
+	confirm := kbRecoveryRequest{Action: "confirm-gaps", Revision: rev, Confirmation: "acknowledge-source-gaps"}
+	if _, err := p.recoverOwnership(t.Context(), confirm); err == nil {
+		t.Fatal("stale gap confirmation")
+	}
+	confirm.Gaps = 1
+	rev = run(confirm)
+	batch, err := p.ingressPage(t.Context())
+	if err != nil || len(batch) != 2 || batch[0].Seq != 1 || batch[1].Seq != 3 {
+		t.Fatal("lost eligible events after confirmation", err)
+	}
+	// ACK both surviving items. Simulate a completed ingest, so only the
+	// recorded gap (not pending work or a low cursor) prevents release.
+	if err := p.deliverIngressBatch(t.Context(), batch); err != nil {
+		t.Fatal(err)
+	}
+	node.mu.RLock()
+	_, err = node.engine.db.Exec("UPDATE kb_outbox SET status='skipped' WHERE status='pending'")
+	node.mu.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := node.inspect(t.Context(), 2)
+	if err != nil || check.Pending != 0 || check.Cursor != 3 {
+		t.Fatalf("unexpected final inspection: %+v %v", check, err)
+	}
+	stepKBPlacement(t, p)
+	if _, err := p.recoverOwnership(t.Context(), kbRecoveryRequest{Action: "release", Revision: rev, Confirmation: "resume-normal-processing"}); err == nil {
+		t.Fatal("release silently ignored earlier gap")
 	}
 }

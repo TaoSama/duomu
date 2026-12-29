@@ -250,7 +250,16 @@ func TestKBHARejectsMissingOwnerOnFirstSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	incoming, _ := newKBTestEnv(t)
-	if err = m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, incoming.s), 1, 1, "verified", 1); err == nil || m.kbSnapshotOwner != nil {
+	if err = m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, incoming.s), 1, 1, "verified", 1); err != nil || m.kbSnapshotOwner != nil {
+		t.Fatalf("disabled first snapshot: %v", err)
+	}
+	if err = m.restoreKBSnapshotOwner(); err != nil || m.kbSnapshotOwner != nil {
+		t.Fatalf("restored invented owner: %v", err)
+	}
+	if err = kbPutKV(incoming.db, kbSettingsKey, kbSettings{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.commitStagedSyncSnapshot(t.Context(), dir, kbHASnapshot(t, incoming.s), 1, 2, "verified2", 1); err == nil || m.kbSnapshotOwner != nil {
 		t.Fatal("accepted a snapshot without placement")
 	}
 }

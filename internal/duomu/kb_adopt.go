@@ -29,6 +29,7 @@ type kbRecoveryState struct {
 	Through      int64              `json:"through"`
 	End          int64              `json:"end"`
 	Limit        int                `json:"limit"`
+	GapBaseline  int64              `json:"gap_baseline"`
 	AcceptedGaps bool               `json:"accepted_gaps,omitempty"`
 	Releasing    bool               `json:"releasing,omitempty"`
 }
@@ -38,6 +39,7 @@ type kbRecoveryRequest struct {
 	Machine      string `json:"machine"`
 	Epoch        uint64 `json:"epoch"`
 	End          int64  `json:"end"`
+	Gaps         int64  `json:"gaps"`
 	Confirmation string `json:"confirmation"`
 	Revision     string `json:"revision"`
 	Through      int64  `json:"through"`
@@ -50,6 +52,7 @@ type kbRecoveryReport struct {
 	Owner     *kbRecoveryBudget `json:"owner,omitempty"`
 	Remaining int64             `json:"remaining"`
 	InBatch   int64             `json:"in_batch"`
+	Gaps      int64             `json:"gaps"`
 	Queued    int64             `json:"queued"`
 }
 
@@ -115,7 +118,7 @@ func (p *kbPlacement) recoverOwnership(ctx context.Context, in kbRecoveryRequest
 		if state != nil {
 			return nil, errKBRecoveryActive
 		}
-		plan, err := p.planRecovery(ctx, in)
+		plan, err := p.planRecovery(ctx, in, report.Gaps)
 		if err != nil {
 			return nil, err
 		}
@@ -158,10 +161,11 @@ func (p *kbPlacement) countRecovery(ctx context.Context, out *kbRecoveryReport) 
 	if state := p.record.Recovery; state != nil {
 		through, end = state.Through, state.End
 	}
-	return p.host.sup.db.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN seq<=? THEN 1 END),count(CASE WHEN seq<=? THEN 1 END) FROM kb_source_delivery`, through, end).Scan(&out.Queued, &out.InBatch, &out.Remaining)
+	return p.host.sup.db.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN seq<=? THEN 1 END),count(CASE WHEN seq<=? THEN 1 END),
+ COALESCE((SELECT v FROM kv WHERE k=?),0) FROM kb_source_delivery`, through, end, kbIngressGapKey).Scan(&out.Queued, &out.InBatch, &out.Remaining, &out.Gaps)
 }
 
-func (p *kbPlacement) planRecovery(ctx context.Context, in kbRecoveryRequest) (*kbRecoveryState, error) {
+func (p *kbPlacement) planRecovery(ctx context.Context, in kbRecoveryRequest, gaps int64) (*kbRecoveryState, error) {
 	old := p.record
 	if old.Stage != kbPlacementReady || old.Machine != "" || old.Previous != nil || old.Target != nil || len(old.PendingClean) > 0 || in.Machine == "" || in.Epoch <= old.Epoch {
 		return nil, errors.New("仅允许从缺失的本机运行库接管更高代次的远端库")
@@ -198,7 +202,7 @@ func (p *kbPlacement) planRecovery(ctx context.Context, in kbRecoveryRequest) (*
 	if oldRows != 0 || n != in.End-check.Cursor {
 		return nil, errors.New("积压与目标游标不连续，停止接管")
 	}
-	return &kbRecoveryState{Before: &old, Inspection: check, Through: check.Cursor, End: in.End}, nil
+	return &kbRecoveryState{Before: &old, GapBaseline: gaps, Inspection: check, Through: check.Cursor, End: in.End}, nil
 }
 
 // Retention still applies after approval. Before start the operator can
@@ -209,7 +213,7 @@ func (p *kbPlacement) checkRecoveryExpiry(ctx context.Context, end int64) error 
 		return err
 	}
 	if expired {
-		return errors.New("批准范围包含已过期内容，请撤回并核对来源缺口")
+		return errors.New("批准范围包含已过期内容，请核对来源缺口后重新预检")
 	}
 	return nil
 }
@@ -235,11 +239,23 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 		if err := p.checkRecoveryExpiry(ctx, state.End); err != nil {
 			return next, err
 		}
-		if r.Remaining != state.End-state.Through {
+		if r.Gaps != state.GapBaseline || r.Remaining != state.End-state.Through {
 			return next, errKBAdoptConflict
 		}
 		state.Started = true
+	case "confirm-gaps":
+		if !state.Started || state.Releasing || in.Confirmation != "acknowledge-source-gaps" || in.Gaps != r.Gaps || r.Gaps <= state.GapBaseline {
+			return next, errKBAdoptConflict
+		}
+		state.GapBaseline = r.Gaps
+		state.AcceptedGaps = true
 	case "advance":
+		if err := p.checkRecoveryExpiry(ctx, state.End); err != nil {
+			return next, err
+		}
+		if r.Gaps != state.GapBaseline {
+			return next, errors.New("来源缺口已变化，请先核对并确认缺口计数")
+		}
 		if !state.Started || state.Releasing || r.Owner == nil || r.Owner.ID != state.ID || r.Owner.Release || r.Owner.Limit != state.Limit {
 			return next, errKBAdoptConflict
 		}
@@ -249,11 +265,8 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 		if r.InBatch != 0 && in.Through != state.Through || (in.Through == state.Through && in.Limit == state.Limit) {
 			return next, errKBAdoptConflict
 		}
-		if in.Through > state.Through && r.Remaining != state.End-state.Through {
-			if in.Confirmation != "acknowledge-source-gaps" {
-				return next, errors.New("积压已出现缺口，核对来源和留存后再确认")
-			}
-			state.AcceptedGaps = true
+		if in.Through > state.Through && !state.AcceptedGaps && r.Remaining != state.End-state.Through {
+			return next, errors.New("积压序列已变化，请核对来源")
 		}
 		if in.Through > state.Through && in.Limit > 0 && r.Owner.Used >= in.Limit {
 			return next, errors.New("积压序列已变化或模型额度已用尽，请核对")
@@ -267,8 +280,8 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 		if err := p.nodeControl(ctx, next.Machine, "inspect", next.Epoch, nil, &final); err != nil || final.Epoch != next.Epoch || final.Cursor > state.End || final.Pending != 0 || !final.Leased {
 			return next, errors.New("请确认运行库已接收指定范围且所有待处理任务已经完成")
 		}
-		if final.Cursor != state.End && in.Confirmation != "resume-after-source-gaps" {
-			return next, errors.New("末条来源已失效，请核对实际游标再解除")
+		if r.Gaps != state.GapBaseline || (final.Cursor != state.End || state.AcceptedGaps) && in.Confirmation != "resume-after-source-gaps" {
+			return next, errors.New("来源出现缺口，请核对缺口计数和实际游标再解除")
 		}
 		if final.Cursor < state.End {
 			state.AcceptedGaps = true

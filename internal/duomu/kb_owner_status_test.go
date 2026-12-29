@@ -93,3 +93,12 @@ func TestKBOwnerStatusIngestionFailures(t *testing.T) {
 		t.Fatalf("ingestion failures must be independent from model failures: %s", rec.Body)
 	}
 }
+
+func TestKBOwnerStatusBeforeFirstEnable(t *testing.T) {
+	_, call := newKBTestEnv(t)
+	rec := call(http.MethodGet, "/api/super/kb/settings", nil)
+	var body map[string]json.RawMessage
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || string(body["ingestion"]) != "null" {
+		t.Fatalf("unexpected status before schema creation: %d %s", rec.Code, rec.Body)
+	}
+}

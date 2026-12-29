@@ -1037,8 +1037,8 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 		if err != nil {
 			return err
 		}
-		if incoming.Epoch == 0 {
-			return errors.New("主备快照缺少知识库归属，已停止同步")
+		if incoming.Epoch == 0 && (m.kbSnapshotOwner != nil || m.srv.kbPlacement.view.Load().Stage != kbPlacementInit) {
+			return errors.New("已有知识库归属，拒绝缺少归属的快照")
 		}
 		if m.kbSnapshotOwner != nil && m.standbySnapSHA != "" {
 			if err := checkKBHATransition(*m.kbSnapshotOwner, incoming); err != nil {
@@ -1051,8 +1051,10 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 				}
 			}
 		}
-		next := incoming.haOwner()
-		snapshotOwner = &next
+		if incoming.Epoch != 0 {
+			next := incoming.haOwner()
+			snapshotOwner = &next
+		}
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return err

@@ -132,6 +132,7 @@ func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			out["generation"] = generation
+			out["ingestion"] = nil
 			// The local catalog is initialized lazily on first enable.
 			if status == kbStatusOn {
 				ingestion, err := kb.ingestionStatus(r.Context())

@@ -86,7 +86,19 @@ func readKBPlacementFile(path string) (record kbPlacementRecord, err error) {
 		return record, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	return readKBPlacement(db)
+	record, err = readKBPlacement(db)
+	if err == nil && record.Epoch == 0 {
+		// Older snapshots can predate placement initialization. Only a disabled
+		// installation with no prior owner can accept such a snapshot.
+		settings, readErr := loadKBSettings(db)
+		if readErr != nil {
+			return record, readErr
+		}
+		if settings.Enabled {
+			return record, errors.New("已启用知识库的快照缺少归属")
+		}
+	}
+	return record, err
 }
 
 func checkKBHATransition(current kbHAOwner, next kbPlacementRecord) error {
@@ -109,6 +121,9 @@ func (p *kbPlacement) prepareHASnapshot(ctx context.Context, path string) error 
 	stored, err := readKBPlacement(p.host.sup.db)
 	if err != nil {
 		return err
+	}
+	if incoming.Epoch == 0 && p.record.Stage == kbPlacementInit && (stored.Epoch == 0 || stored.Stage == kbPlacementInit) {
+		incoming = kbPlacementRecord{Epoch: 1, Stage: kbPlacementInit}
 	}
 	for _, current := range []kbPlacementRecord{p.record, stored} {
 		if err := checkKBHATransition(current.haOwner(), incoming); err != nil && !kbHAConfirmedRollback(current, incoming, path) {
@@ -149,6 +164,12 @@ func (p *kbPlacement) reloadHAPlacement(sp *Super) error {
 	next, err := readKBPlacement(sp.db)
 	if err != nil {
 		return err
+	}
+	if next.Epoch == 0 && p.record.Stage == kbPlacementInit && !sp.kb.currentSettings().Enabled {
+		next = kbPlacementRecord{Epoch: 1, Stage: kbPlacementInit}
+		if err := kbPutKV(sp.db, kbPlacementKey, next); err != nil {
+			return err
+		}
 	}
 	if err := checkKBHATransition(p.record.haOwner(), next); err != nil && !kbHARollbackMatches(p.record, next, sp.db) {
 		return err
@@ -223,6 +244,10 @@ func (m *haManager) restoreKBSnapshotOwner() error {
 	rec, err := readKBPlacementFile(path)
 	if err != nil {
 		return err
+	}
+	if rec.Epoch == 0 {
+		m.kbSnapshotOwner = nil
+		return nil
 	}
 	owner := rec.haOwner()
 	m.kbSnapshotOwner = &owner

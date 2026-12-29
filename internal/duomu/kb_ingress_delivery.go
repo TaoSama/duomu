@@ -168,13 +168,26 @@ func (p *kbPlacement) ingressPage(ctx context.Context) ([]kbIngressDelivery, err
 		return nil, err
 	}
 	defer tx.Rollback()
+	now := time.Now().Unix()
 	var ceiling any
 	if recovery := p.record.Recovery; recovery != nil {
 		ceiling = recovery.Through
+		// Read the gap counter and page from the same snapshot. Never cross an
+		// expired item before the retention worker records it as a gap.
+		var gaps int64
+		var expired bool
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT v FROM kv WHERE k=?),0),
+   EXISTS(SELECT 1 FROM kb_source_delivery WHERE seq<=? AND expires_at<=?)`,
+			kbIngressGapKey, recovery.Through, now).Scan(&gaps, &expired); err != nil {
+			return nil, err
+		}
+		if expired || gaps != recovery.GapBaseline {
+			return nil, nil
+		}
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT d.seq,d.event,d.inbox_digest,m.data FROM kb_source_delivery d
 		LEFT JOIN ext_msgs m ON d.inbox_digest<>'' AND m.conv=d.ref AND m.id=d.locator
-		WHERE d.expires_at>? AND (? IS NULL OR d.seq<=?) ORDER BY d.seq LIMIT ?`, time.Now().Unix(), ceiling, ceiling, kbIngressBatchSize)
+		WHERE d.expires_at>? AND (? IS NULL OR d.seq<=?) ORDER BY d.seq LIMIT ?`, now, ceiling, ceiling, kbIngressBatchSize)
 	if err != nil {
 		return nil, err
 	}
@@ -224,6 +237,9 @@ func (p *kbPlacement) ingressPage(ctx context.Context) ([]kbIngressDelivery, err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM kb_source_delivery WHERE seq IN ("+placeholders(len(missing))+")", missing...); err != nil {
 			return nil, err
+		}
+		if p.record.Recovery != nil {
+			batch = nil
 		}
 		if err := addKBIngressGaps(tx, int64(len(missing))); err != nil {
 			return nil, err
