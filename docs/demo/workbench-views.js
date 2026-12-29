@@ -70,8 +70,9 @@
         ${trendHTML(row.trend)}</div>`;
     }
 
-    function viewHTML(m, view, state, announce, report) {
+    function viewHTML(m, view, state, announce, report, failure) {
       const ready = state === "ready";
+      const refreshing = state === "loading" && !!view && !failure;
       const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-section">
         ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ""}
         ${(sec.rows || []).map((row) => rowHTML(row, ready)).join("")}</section>`).join("");
@@ -88,22 +89,20 @@
           source.push(`${tx("wb.extDataTime", "数据时间 ")}<time datetime="${esc(view.updated_at)}" title="${esc(full)}">${esc(display)}</time>`);
         }
       }
-      if (ready && announce && announce !== tx("wb.extOnline", "扩展在线") && announce !== "扩展在线") source.push(esc(announce));
-      const refreshingCached = state === "loading" && !!view;
-      if (refreshingCached) {
-        source.push(`<span class="wb-ext-refreshing" role="status"><span class="spinner small" aria-hidden="true"></span><span>${esc(announce)}</span></span>`);
-      }
+      const note = refreshing ? view.status : ready ? announce : "";
+      if (note && note !== tx("wb.extOnline", "扩展在线") && note !== "扩展在线") source.push(esc(note));
       return `<div class="wb-ext" data-state="${state}" tabindex="-1">
         <header class="wb-ext-head">
           ${m.title ? `<h1 class="wb-ext-title">${esc(m.title)}</h1>` : ""}
           ${source.length ? `<p class="wb-ext-source">${source.join(" · ")}</p>` : ""}
+          ${refreshing ? `<span class="wb-ext-refreshing" role="status"><span class="spinner small" aria-hidden="true"></span><span class="visually-hidden">${esc(announce)}</span></span>` : ""}
         </header>
-        ${ready || refreshingCached ? "" : `<div class="wb-ext-status wb-module-notice" tabindex="-1">
+        ${ready || refreshing ? "" : `<div class="wb-ext-status wb-module-notice" tabindex="-1">
           <div class="wb-module-notice-copy" role="status">
-            ${state === "loading" ? '<span class="spinner small" aria-hidden="true"></span>' : ico("circle-alert")}
-            <div><strong>${esc(announce)}</strong>${view ? `<p>${tx("wb.extShowingCached", "当前显示上次读取的数据。")}</p>` : ""}</div>
+            ${state === "loading" ? `<span class="spinner small${failure ? " is-retrying" : ""}" aria-hidden="true"></span>` : ico("circle-alert")}
+            <div>${failure ? `<span class="visually-hidden">${esc(announce)}</span>` : ""}<strong>${esc(failure || announce)}</strong>${view ? `<p>${tx("wb.extShowingCached", "当前显示上次读取的数据。")}</p>` : ""}</div>
           </div>
-          ${state === "error" ? `<button type="button" class="btn small" data-wb-reload>${ico("refresh-cw")}${tx("common.retry", "重试")}</button>` : ""}
+          ${state === "error" || failure ? `<button type="button" class="btn small" data-wb-reload${failure ? ' aria-disabled="true"' : ""}>${ico("refresh-cw")}${tx("common.retry", "重试")}</button>` : ""}
         </div>`}
         <p class="wb-action-result" role="status" ${report ? "" : "hidden"}>${esc(report)}</p>
         ${view?.summary ? `<p class="wb-ext-summary">${esc(view.summary)}</p>` : ""}
@@ -156,14 +155,16 @@
       }
     }
 
-    function draw(entry, view, state, status) {
+    // A retry keeps the failure it answers on screen until it is settled.
+    function draw(entry, view, state, status, failure = "") {
       entry.view = view;
       entry.state = state;
+      entry.status = status;
       entry.actions = state === "ready" ? (view?.sections || []).flatMap(({ rows }) =>
         (rows || []).filter(({ action }) => action && !action.disabled).map((row) => ({
           id: row.action.id, title: row.label ? `${row.action.label} · ${row.label}` : row.action.label, module: entry.m.title,
         }))) : [];
-      const html = viewHTML(entry.m, view, state, status, entry.report);
+      const html = viewHTML(entry.m, view, state, status, entry.report, failure);
       if (entry.html === html) return;
       const focus = entry.main.contains(document.activeElement) ? document.activeElement : null;
       entry.html = html;
@@ -190,7 +191,7 @@
     function reloadView() {
       if (!current) return;
       setReport(current, "");
-      if (current.state === "error") draw(current, current.view, "loading", tx("wb.extReloading", "正在重新加载扩展视图…"));
+      if (current.state === "error") draw(current, current.view, "loading", tx("wb.extReloading", "正在重新加载扩展视图…"), current.status);
       return refresh(current, true);
     }
 

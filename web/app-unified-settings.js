@@ -71,8 +71,9 @@ duomuApp.register(function* (shared) {
     if (shared.view !== "settings") return;
     const version = ++loadVersion;
     if (!data) {
-      const skelRow = '<div class="row skel-row" aria-hidden="true"><div class="skel-lines"><span class="skel-line"></span><span class="skel-line short"></span></div><span class="right"><span class="skel-pill"></span></span></div>';
-      body.innerHTML = `<div class="card" aria-busy="true"><div class="card-h"><span>${t("auto.loading")}</span><span class="spinner small" role="status" aria-label="${t("auto.loading")}"></span></div><div class="rows">${skelRow.repeat(5)}</div></div>`;
+      // The first card's own classes, so its fields hold the places of the real ones.
+      const field = '<div class="skel-field"><span class="skel-line"></span><span class="skel-box"></span></div>';
+      body.innerHTML = `<div class="settings"><section class="card set-sec" aria-busy="true"><header><h4 role="status"><span class="spinner small" aria-hidden="true"></span>${t("auto.loading")}</h4></header><div class="set-grid four skel-grid" aria-hidden="true">${field.repeat(4)}</div></section></div>`;
     }
     try {
       const result = await shared.fetchAuto("settings");

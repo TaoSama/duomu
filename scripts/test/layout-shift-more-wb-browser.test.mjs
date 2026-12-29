@@ -1,8 +1,5 @@
-// Headless Chromium regression tests for Workbench Extension Views,
-// Duomu Settings (#/settings/duomu), and Mobile More (#/more):
-// - Workbench extension cached refresh keeps status inline without pushing view body across 390/710/1440px
-// - Duomu settings renders multi-row skeleton while /api/super/settings is delayed, then clears loading state cleanly on normal and fail
-// - Zero new localStorage persistence (no duomu.moreSnap.v1)
+// Workbench extension views and Duomu settings while they load: nothing that is
+// already on the page moves when a refresh, a retry or the settings come back.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -25,7 +22,7 @@ const MIME = {
   ".json": "application/json",
 };
 
-function makePatch({ holdPattern = "", failPattern = "" } = {}) {
+function makePatch({ holdPattern = "", failPattern = "", view = null, settings = null } = {}) {
   return `
 ;(function(){
   const _origFetch = window.fetch;
@@ -58,7 +55,14 @@ function makePatch({ holdPattern = "", failPattern = "" } = {}) {
       if (window.__lsFailPattern && key.includes(window.__lsFailPattern)) {
         return _json({ error: "unavailable" }, 500);
       }
-      return await _origFetch.call(this, input, init);
+      const view = ${JSON.stringify(view)}, settings = ${JSON.stringify(settings)};
+      const res = await _origFetch.call(this, input, init);
+      if (view && u.pathname.endsWith("/render")) {
+        const data = await res.json();
+        return _json({ ...data, view: { ...data.view, ...view } });
+      }
+      if (settings && u.pathname === "/api/super/settings") return _json(settings);
+      return res;
     } finally {
       if (held) window.__lsSettled = true;
     }
@@ -84,13 +88,16 @@ async function openPage({
   hash = "#/more",
   holdPattern = "",
   failPattern = "",
+  locale = "zh-CN",
+  view = null,
+  settings = null,
 } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: mobile ? 2 : 1,
     hasTouch: mobile,
     isMobile: mobile,
-    locale: "zh-CN",
+    locale,
     serviceWorkers: "block",
     reducedMotion: "reduce",
   });
@@ -105,7 +112,7 @@ async function openPage({
     }
     let body = readFileSync(full);
     if (rel === "/machine-monitor-demo.js") {
-      body = Buffer.concat([body, Buffer.from(makePatch({ holdPattern, failPattern }), "utf8")]);
+      body = Buffer.concat([body, Buffer.from(makePatch({ holdPattern, failPattern, view, settings }), "utf8")]);
     }
     return route.fulfill({
       status: 200,
@@ -126,73 +133,132 @@ async function openPage({
   };
 }
 
-test("Workbench extension cached refresh keeps status inline without pushing view body across 390/710/1440px", async () => {
-  for (const vp of [{ width: 390, height: 844 }, { width: 710, height: 900 }, { width: 1440, height: 900 }]) {
-    const { page, close } = await openPage({
-      ...vp,
-      hash: "#/wb/ext-11a0b2c3d4e5f60718293a4b5c6d",
+const EXT = "#/wb/ext-11a0b2c3d4e5f60718293a4b5c6d";
+const SIZES = [390, 710, 960, 1440].map((width) => ({ width, height: width === 390 ? 844 : 900 }));
+const frames = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+const inEveryWidth = (run) => Promise.all(SIZES.map(run));
+
+// Records every place the first section is drawn at, from now on.
+const trackSection = (page) => page.evaluate(() => {
+  window.__tops = [];
+  const frame = () => {
+    const box = document.querySelector(".wb-ext-section")?.getBoundingClientRect();
+    if (box?.height) window.__tops.push(box.top);
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+});
+const moved = async (page) => {
+  await frames(page);
+  const tops = await page.evaluate(() => window.__tops);
+  assert.ok(tops.length > 1, "the section stays on the page");
+  return Math.max(...tops) - Math.min(...tops);
+};
+
+// Opens the view, leaves it and comes back to its cached content with the next reply held.
+async function reopenCached(options, fail = "") {
+  const opened = await openPage({ ...options, hash: EXT });
+  const { page } = opened;
+  await page.waitForSelector(".wb-ext-section");
+  await page.evaluate(() => { location.hash = "#/wb/_/modules"; });
+  await page.waitForSelector(".wb-tile.is-hero");
+  await page.evaluate((pattern) => window.__lsArm("/render", pattern), fail);
+  await page.evaluate((hash) => { location.hash = hash; }, EXT);
+  await page.waitForSelector('.wb-ext[data-state="loading"] .wb-ext-section');
+  return opened;
+}
+
+for (const [name, options] of Object.entries({
+  "a time": {},
+  "neither time nor status": { view: { updated_at: "", status: "" } },
+  "only a status": { view: { updated_at: "", status: "Synced" } },
+  "an older date in English": { locale: "en-US", view: { updated_at: "2026-01-27T21:14:05+08:00" } },
+})) {
+  test(`refreshing cached extension content with ${name} moves nothing`, async () => {
+    await inEveryWidth(async (size) => {
+      const { page, close } = await reopenCached({ ...options, ...size });
+      try {
+        await trackSection(page);
+        await frames(page);
+        const spinner = await page.locator(".wb-ext-refreshing .spinner").evaluate((el) => [el.offsetWidth, el.offsetHeight]);
+        assert.ok(spinner[0] > 0 && spinner[0] === spinner[1], `${size.width}px: the spinner is round: ${spinner}`);
+        await page.evaluate(() => window.__lsRelease());
+        await page.waitForSelector('.wb-ext[data-state="ready"]');
+        assert.equal(await page.locator(".wb-ext-refreshing").count(), 0);
+        assert.ok(await moved(page) <= 0.5, `${size.width}px: content moved ${await moved(page)}px`);
+      } finally {
+        await close();
+      }
     });
+  });
+}
+
+test("a retry that fails again moves nothing and keeps the focus on its button", async () => {
+  await inEveryWidth(async (size) => {
+    const { page, close } = await reopenCached(size, "/render");
     try {
-      await page.waitForSelector(".wb-ext-section", { timeout: 10000 });
-      await page.evaluate(() => { location.hash = "#/wb/_/modules"; });
-      await page.waitForSelector(".wb-tile.is-hero", { timeout: 10000 });
-      await page.evaluate(() => window.__lsArm("/render"));
-      await page.evaluate(() => { location.hash = "#/wb/ext-11a0b2c3d4e5f60718293a4b5c6d"; });
-      await page.waitForSelector(".wb-ext-section", { timeout: 10000 });
-      await page.waitForSelector('.wb-ext[data-state="loading"]', { timeout: 10000 });
-      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-      const during = await page.evaluate(() => ({
-        top: Math.round(document.querySelector(".wb-ext-section").getBoundingClientRect().top * 10) / 10,
-        hasInline: !!document.querySelector(".wb-ext-refreshing"),
-        hasBanner: !!document.querySelector(".wb-ext-status"),
-      }));
       await page.evaluate(() => window.__lsRelease());
-      await page.waitForFunction(() => window.__lsSettled && document.querySelector('.wb-ext[data-state="ready"]'), { timeout: 10000 });
-      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-      const after = await page.evaluate(() => ({
-        top: Math.round(document.querySelector(".wb-ext-section").getBoundingClientRect().top * 10) / 10,
-        hasInline: !!document.querySelector(".wb-ext-refreshing"),
-      }));
-      assert.equal(during.hasInline, true, `${vp.width}px: cached refresh must show inline .wb-ext-refreshing`);
-      assert.equal(during.hasBanner, false, `${vp.width}px: cached refresh must not insert top .wb-ext-status`);
-      assert.equal(after.hasInline, false, `${vp.width}px: inline spinner must disappear after refresh`);
-      assert.ok(Math.abs(after.top - during.top) <= 2, `${vp.width}px: extension view body shifted ${after.top - during.top}px`);
+      await page.waitForSelector('.wb-ext[data-state="error"]');
+      await trackSection(page);
+      await page.evaluate(() => window.__lsArm("/render", "/render"));
+      const retry = page.locator(".wb-ext-status [data-wb-reload]");
+      await retry.focus();
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('.wb-ext[data-state="loading"]');
+      await frames(page);
+      const focused = () => page.evaluate(() => !!document.activeElement.closest(".wb-ext-status [data-wb-reload]"));
+      const during = { focused: await focused(), spinner: await page.locator(".wb-ext-status .spinner").isVisible() };
+      await page.evaluate(() => window.__lsRelease());
+      await page.waitForSelector('.wb-ext[data-state="error"]');
+      assert.ok(await moved(page) <= 0.5, `${size.width}px: content moved ${await moved(page)}px`);
+      assert.deepEqual(during, { focused: true, spinner: true }, `${size.width}px: while retrying`);
+      assert.equal(await focused(), true, `${size.width}px: focus after it failed`);
+
+      await page.evaluate(() => window.__lsArm("/render"));
+      await retry.click();
+      await page.evaluate(() => window.__lsRelease());
+      await page.waitForSelector('.wb-ext[data-state="ready"]');
+      assert.equal(await page.locator(".wb-ext-status").count(), 0, "a retry that works puts the notice away");
     } finally {
       await close();
     }
-  }
+  });
 });
 
-test("Duomu Settings (#/settings/duomu) renders multi-row skeleton while delayed and clears cleanly on success and failure", async () => {
-  for (const mode of ["normal", "fail"]) {
-    const { page, close } = await openPage({
-      width: 390,
-      height: 844,
-      hash: "#/settings/duomu",
-      holdPattern: "/api/super/settings",
-      failPattern: mode === "fail" ? "/api/super/settings" : "",
+const FIELDS = "#duomu-settings-body .card:first-child .set-grid.four > *";
+const fieldPlaces = (page) => page.locator(FIELDS).evaluateAll((fields) => fields.map((field) => {
+  const box = field.getBoundingClientRect(), control = field.querySelector(".pick, .skel-box").getBoundingClientRect();
+  return [box.x, box.y, box.width, control.y, control.height].map(Math.round);
+}));
+
+for (const [mode, options] of Object.entries({ normal: {}, empty: { settings: { settings: {} } }, fail: { failPattern: "/api/super/settings" } })) {
+  test(`Duomu settings (${mode}) load behind bars that hold the places of the real fields`, async () => {
+    await inEveryWidth(async (size) => {
+      const { page, close } = await openPage({ ...size, ...options, hash: "#/settings/duomu", holdPattern: "/api/super/settings" });
+      try {
+        await page.waitForSelector('#duomu-settings-body .card[aria-busy="true"]');
+        const heights = await page.evaluate(() => new Promise((resolve) => {
+          const seen = [];
+          const frame = () => {
+            seen.push(document.querySelector("#duomu-settings-body .card").getBoundingClientRect().height);
+            if (seen.length < 10) requestAnimationFrame(frame); else resolve(seen);
+          };
+          frame();
+        }));
+        assert.equal(new Set(heights).size, 1, `${size.width}px: placeholder height changes: ${heights}`);
+        const bars = await page.locator("#duomu-settings-body .skel-line").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().width));
+        assert.ok(bars.length && bars.every((width) => width > 0), `${size.width}px: bar widths ${bars}`);
+        const held = await fieldPlaces(page);
+        await page.evaluate(() => window.__lsRelease());
+        await page.waitForSelector(mode === "fail" ? "#duomu-settings-body .skel-err" : "#settings-form .set-grid.four .pick");
+        assert.equal(await page.locator("#duomu-settings-body :is([aria-busy=true], .skel-field)").count(), 0);
+        if (mode !== "fail") assert.deepEqual(held, await fieldPlaces(page), `${size.width}px: places of the fields`);
+      } finally {
+        await close();
+      }
     });
-    try {
-      await page.waitForSelector('#duomu-settings-body .card[aria-busy="true"]', { timeout: 10000 });
-      const loading = await page.evaluate(() => ({
-        skelRows: document.querySelectorAll("#duomu-settings-body .skel-row").length,
-        cardH: Math.round(document.querySelector("#duomu-settings-body .card")?.getBoundingClientRect().height || 0),
-      }));
-      assert.ok(loading.skelRows >= 4, `${mode}: loading must render >= 4 skeleton rows (got ${loading.skelRows})`);
-      assert.ok(loading.cardH >= 220, `${mode}: loading card height ${loading.cardH}px must be >= 220px`);
-      await page.evaluate(() => window.__lsRelease());
-      await page.waitForFunction(() => window.__lsSettled && !document.querySelector('#duomu-settings-body .card[aria-busy="true"]'), { timeout: 10000 });
-      const settled = await page.evaluate(() => ({
-        skelRows: document.querySelectorAll("#duomu-settings-body .skel-row").length,
-        hasErr: !!document.querySelector("#duomu-settings-body .skel-err"),
-      }));
-      assert.equal(settled.skelRows, 0, `${mode}: skeleton must settle`);
-      if (mode === "fail") assert.equal(settled.hasErr, true, "fail mode must render .skel-err");
-    } finally {
-      await close();
-    }
-  }
-});
+  });
+}
 
 test("Mobile More (#/more) writes zero localStorage snapshot cache", async () => {
   const { page, close } = await openPage({ width: 390, height: 844, hash: "#/more" });

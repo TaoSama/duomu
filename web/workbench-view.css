@@ -17,22 +17,17 @@
   margin-bottom: 24px;
   padding-bottom: 14px;
   border-bottom: var(--bw) solid var(--line);
+  position: relative;
 }
 .wb-ext-source {
   margin: 0;
   color: var(--t-meta);
   font-size: var(--fs-meta);
 }
-.wb-ext-refreshing {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  vertical-align: middle;
-}
-.wb-ext-refreshing .spinner.small {
-  width: 11px;
-  height: 11px;
-}
+/* Out of the flow: whatever the header holds, a refresh moves nothing. */
+.wb-ext-refreshing { display: flex; position: absolute; inset-inline-end: 0; bottom: 16px; }
+.wb-module-notice .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
+.wb-module-notice-copy > .spinner.is-retrying { width: var(--icon); height: var(--icon); }
 .wb-ext-summary {
   max-width: 620px;
   margin: 0 0 28px;
