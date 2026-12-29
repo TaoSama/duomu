@@ -1,5 +1,4 @@
 import contextlib
-import datetime
 import io
 import json
 import os
@@ -8,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import zoneinfo
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -317,11 +315,6 @@ class ParallelTests(unittest.TestCase):
         ):
             check.run_browser_suites(["bad.mjs", "good.mjs"], env={})
         self.assertEqual(started.call_count, 2)
-
-    def test_browser_suites_always_run_in_the_afternoon(self):
-        for hour in range(24):
-            now = datetime.datetime(2026, 12, 30, hour, tzinfo=datetime.timezone.utc)
-            self.assertEqual(now.astimezone(zoneinfo.ZoneInfo(check.afternoon_zone(hour))).hour, 15)
 
     def test_a_suite_that_skipped_itself_fails_the_gate(self):
         for output, reason in (("", "ran no test"), ("# pass 0\n# skipped 3\n", "ran no test"), ("ℹ pass 1\nℹ skipped 2\n", "skipped 2")):

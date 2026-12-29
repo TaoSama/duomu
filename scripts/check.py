@@ -73,9 +73,12 @@ BROWSER_TESTS = (
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
+    "scripts/test/mobile-clipped-text-browser.test.mjs",
     "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
+    "scripts/test/sidebar-compact-followup-browser.test.mjs",
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
+    "scripts/test/workbench-messages-foldable-browser.test.mjs",
     "scripts/test/aside-handover-browser.test.mjs",
     "scripts/test/clipboard-rich-browser.test.mjs",
     "scripts/test/composer-shortcuts-browser.test.mjs",
@@ -116,6 +119,7 @@ BROWSER_TESTS = (
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
     "scripts/test/aside-handover-browser.test.mjs",
+    "scripts/test/foldable-layout.test.mjs",
     "scripts/test/handover-switch-browser.test.mjs",
     "scripts/test/html-multifile.test.mjs",
     "scripts/test/html-multifile-phone-browser.test.mjs",
@@ -390,16 +394,6 @@ def browser_shard(index, count):
     return sorted(assign(BROWSER_TESTS, count, weights)[index], key=lambda name: (-weights[name], name))
 
 
-def afternoon_zone(utc_hour):
-    """A time zone where it is now three in the afternoon.
-
-    The demo mixes fixed clock times with "minutes ago", so its lists sort
-    differently in the morning and suites would depend on when they run.
-    """
-    offset = (15 - utc_hour + 12) % 24 - 12
-    return f"Etc/GMT{-offset:+d}"
-
-
 def browser_command(suite):
     return ["node", *(["scripts/test/with-cdp-browser.mjs"] if suite in CDP_BROWSER_TESTS else ["--test"]), suite]
 
@@ -453,7 +447,6 @@ def run_browser_tests(*, base_env=None, shard_index=0, shard_count=1):
             **env,
             "COLLIE_TEST_PLAYWRIGHT": playwright_module(),
             "DUOMU_TEST_DEMO_DIR": demo,
-            "TZ": afternoon_zone(time.gmtime().tm_hour),
         })
 
 
