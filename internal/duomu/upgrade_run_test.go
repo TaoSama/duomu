@@ -109,11 +109,14 @@ func TestNamedVersionIsNeverReplaced(t *testing.T) {
 	version, releaseRepoURL = "v2026.1229.18", ts.URL
 	t.Cleanup(func() { version, releaseRepoURL = origVersion, origURL })
 
-	for tag, want := range map[string]int{"v2026.1229.18": 200, "v2026.1229.17": 200, "latest": 400} {
+	for _, tc := range []struct {
+		tag  string
+		want int
+	}{{"v2026.1229.18", 200}, {"v2026.1229.17", 200}, {"latest", 400}} {
 		rec := httptest.NewRecorder()
-		(&Server{}).selfUpdate(rec, httptest.NewRequest("POST", "/api/update?tag="+tag, nil))
-		if rec.Code != want || asked {
-			t.Fatalf("update to %s = %d, want %d (asked for the latest: %v): %s", tag, rec.Code, want, asked, rec.Body)
+		(&Server{}).selfUpdate(rec, httptest.NewRequest("POST", "/api/update?tag="+tc.tag, nil))
+		if rec.Code != tc.want || asked {
+			t.Fatalf("update to %s = %d, want %d (asked for the latest: %v): %s", tc.tag, rec.Code, tc.want, asked, rec.Body)
 		}
 	}
 }
@@ -125,19 +128,26 @@ func TestFencedPrimaryRefusesUpdates(t *testing.T) {
 	srv, _, _, _ := newUpgradeProgressTestServer(t, "v2026.1229.17")
 	var reached []string
 	h := upgradeRunHandler(srv, &reached)
+	setRole := func(role string) {
+		srv.ha.mu.Lock()
+		defer srv.ha.mu.Unlock()
+		srv.ha.role = role
+		srv.ha.cfg.Lease.Fenced = role == "fenced"
+	}
 	for _, path := range []string{"/api/update", stageUpdatePath} {
-		for role, want := range map[string]int{"fenced": 503, "standby": 200, "primary": 200} {
-			srv.ha.mu.Lock()
-			srv.ha.role = role
-			srv.ha.cfg.Lease.Fenced = role == "fenced"
-			srv.ha.mu.Unlock()
-			if rec := upgradeRunCall(h, "POST", path+"?tag="+tag); rec.Code != want {
-				t.Fatalf("%s as %s = %d, want %d: %s", path, role, rec.Code, want, rec.Body)
+		for _, tc := range []struct {
+			role string
+			want int
+		}{{"fenced", 503}, {"standby", 200}, {"primary", 200}} {
+			setRole(tc.role)
+			if rec := upgradeRunCall(h, "POST", path+"?tag="+tag); rec.Code != tc.want {
+				t.Fatalf("%s as %s = %d, want %d: %s", path, tc.role, rec.Code, tc.want, rec.Body)
 			}
 		}
 	}
 
 	// On the primary, fencing waits for an update under way.
+	setRole("primary")
 	entered, finish := make(chan struct{}), make(chan struct{})
 	gate := srv.haLeaseGate(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		close(entered)
@@ -148,7 +158,11 @@ func TestFencedPrimaryRefusesUpdates(t *testing.T) {
 		defer close(done)
 		upgradeRunCall(gate, "POST", "/api/update?tag="+tag)
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("the primary refused the update")
+	}
 	if srv.haWriteMu.TryLock() {
 		srv.haWriteMu.Unlock()
 		t.Error("the update did not hold haWriteMu")
