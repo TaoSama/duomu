@@ -624,20 +624,17 @@ duomuApp.register(function* (shared) {
     if (e.target === sheetDialog) closeScopeSheet();
   });
 
-  // Ensure focused controls (especially multi-line textareas in WebKit and
-  // short landscape viewports) sit fully inside the scroll area above the footer.
-  sheetDialog.addEventListener("focusin", (e) => {
-    const body = sheetDialog.querySelector(".scope-sheet-body");
-    if (!body || !body.contains(e.target)) return;
-    const b = body.getBoundingClientRect();
-    const r = e.target.getBoundingClientRect();
-    const pad = 12;
-    if (r.height <= b.height - pad && r.bottom > b.bottom - pad) {
-      body.scrollTop += Math.ceil(r.bottom - (b.bottom - pad));
-    } else if (r.top < b.top + pad) {
-      body.scrollTop -= Math.ceil((b.top + pad) - r.top);
-    }
-  });
+  // Pointer focus must not scroll: the control would move away before the click lands.
+  function revealSheetField() {
+    const body = sheetDialog.querySelector(".scope-sheet-body"), field = document.activeElement;
+    if (!body?.contains(field) || !field.matches?.(":focus-visible")) return;
+    const b = body.getBoundingClientRect(), r = field.getBoundingClientRect();
+    const pad = Math.max(0, Math.min(12, (b.height - r.height) / 2));
+    if (r.bottom > b.bottom - pad && r.height <= b.height) body.scrollTop += Math.ceil(r.bottom - (b.bottom - pad));
+    else if (r.top < b.top + pad || r.height > b.height) body.scrollTop -= Math.ceil(b.top + pad - r.top);
+  }
+  sheetDialog.addEventListener("focusin", revealSheetField);
+  if (typeof ResizeObserver === "function") new ResizeObserver(revealSheetField).observe(sheetDialog); // The keyboard resizes the sheet after focus.
 
   function renderScopeSheet() {
     const items = allScopeItems();

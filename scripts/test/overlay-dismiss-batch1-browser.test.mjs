@@ -1,6 +1,8 @@
-// Headless browser regressions for UI audit Batch 1 (Items 9, 17, 25) and R1 review fixes:
-// - Item 17 / P1-1: Quick Scope Sheet pinned footer never covers keyboard-focused controls
+// Headless browser regressions for UI audit Batch 1 (Items 9, 17, 25) and R1/R2 review fixes:
+// - Item 17 / R1 P1-1: Quick Scope Sheet pinned footer never covers keyboard-focused controls
 //   across 844x390 (landscape mobile & desktop), 823x514 (1440x900 @ 175% zoom), 412x520, and 390x500
+// - R2 P1-1: Partially visible buttons & switches activate on the first pointer click without scrolling away
+// - R2 P1-2: Virtual keyboard open keeps focused textarea fully visible across landscape, portrait, and foldables
 // - Item 9.3 / P2-2: "+" attach menu and pending list dismiss on Back without leaving #/collie
 // - P2-1: Pending list Escape restores focus to [data-toggle-pending]
 // Supports Chromium (default, CI) and WebKit (COLLIE_TEST_BROWSER=webkit).
@@ -221,4 +223,159 @@ test("P2-1: pending list Escape closes list and restores focus to toggle button"
     }));
     assert.equal(focusedAfterEsc.isToggle, true, `Esc on pending list must return focus to [data-toggle-pending], got ${JSON.stringify(focusedAfterEsc)}`);
   });
+});
+
+test("R2 P1-1: clicking a partially visible button or switch activates on the first click without scrolling away", async () => {
+  // 1) 360x800 mobile: without scrolling, "在记忆中编辑" is partially exposed at the bottom of .scope-sheet-body.
+  await withDemo({ hash: "#/collie", width: 360, height: 800, mobile: true, lang: "zh" }, async (page) => {
+    await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
+    await page.locator("#duomu-menu [data-scope-sheet-open]").click();
+    await page.locator("#scope-sheet[open] [data-scope-open-note]").waitFor();
+
+    const hit = await page.evaluate(() => {
+      const body = document.querySelector("#scope-sheet .scope-sheet-body").getBoundingClientRect();
+      const btn = document.querySelector("#scope-sheet [data-scope-open-note]").getBoundingClientRect();
+      const visTop = Math.max(btn.top, body.top);
+      const visBottom = Math.min(btn.bottom, body.bottom);
+      return {
+        btnTop: btn.top,
+        btnBottom: btn.bottom,
+        bodyBottom: body.bottom,
+        visH: visBottom - visTop,
+        x: btn.left + btn.width / 2,
+        y: (visTop + visBottom) / 2,
+      };
+    });
+    assert.ok(hit.visH >= 8 && hit.btnBottom > hit.bodyBottom, `expected half-visible note button at 360x800, got ${JSON.stringify(hit)}`);
+
+    await page.mouse.click(hit.x, hit.y);
+    await page.waitForFunction(() => !document.getElementById("scope-sheet")?.open, { timeout: 2000 });
+  });
+
+  // 2) 823x514 (175% zoom desktop): half-visible switch toggles and half-visible note button activates on first click.
+  await withDemo({ hash: "#/collie", width: 823, height: 514, mobile: false, lang: "zh" }, async (page) => {
+    await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
+    await page.locator("#duomu-menu [data-scope-sheet-open]").click();
+    await page.locator('#scope-sheet[open] input[name="strict_project_scope"]').waitFor();
+
+    const swHit = await page.evaluate(() => {
+      const bodyEl = document.querySelector("#scope-sheet .scope-sheet-body");
+      const swEl = document.querySelector('#scope-sheet input[name="strict_project_scope"]');
+      const b0 = bodyEl.getBoundingClientRect();
+      const s0 = swEl.getBoundingClientRect();
+      // Position switch so only its top half sits inside the scroll area.
+      bodyEl.scrollTop += Math.round(s0.bottom - b0.bottom - s0.height * 0.55);
+      const b = bodyEl.getBoundingClientRect();
+      const s = swEl.getBoundingClientRect();
+      const visTop = Math.max(s.top, b.top);
+      const visBottom = Math.min(s.bottom, b.bottom);
+      return {
+        beforeChecked: swEl.checked,
+        visH: visBottom - visTop,
+        over: s.bottom - b.bottom,
+        x: s.left + s.width / 2,
+        y: (visTop + visBottom) / 2,
+      };
+    });
+    assert.ok(swHit.visH >= 6 && swHit.over > 2, `expected half-visible switch, got ${JSON.stringify(swHit)}`);
+    await page.mouse.click(swHit.x, swHit.y);
+    const afterChecked = await page.locator('#scope-sheet input[name="strict_project_scope"]').isChecked();
+    assert.equal(afterChecked, !swHit.beforeChecked, "half-visible strict switch must toggle on the first click");
+
+    const btnHit = await page.evaluate(() => {
+      const bodyEl = document.querySelector("#scope-sheet .scope-sheet-body");
+      const btnEl = document.querySelector("#scope-sheet [data-scope-open-note]");
+      const b0 = bodyEl.getBoundingClientRect();
+      const r0 = btnEl.getBoundingClientRect();
+      bodyEl.scrollTop += Math.round(r0.bottom - b0.bottom - r0.height * 0.5);
+      const b = bodyEl.getBoundingClientRect();
+      const r = btnEl.getBoundingClientRect();
+      const visTop = Math.max(r.top, b.top);
+      const visBottom = Math.min(r.bottom, b.bottom);
+      return { visH: visBottom - visTop, over: r.bottom - b.bottom, x: r.left + r.width / 2, y: (visTop + visBottom) / 2 };
+    });
+    assert.ok(btnHit.visH >= 8 && btnHit.over > 2, `expected half-visible note button at 175% zoom, got ${JSON.stringify(btnHit)}`);
+    await page.mouse.click(btnHit.x, btnHit.y);
+    await page.waitForFunction(() => !document.getElementById("scope-sheet")?.open, { timeout: 2000 });
+  });
+});
+
+test("R2 P1-2 & safe-area: virtual keyboard keeps focused instructions textarea fully visible across landscape, portrait, and foldables", async () => {
+  const kbCases = [
+    { name: "844x390-landscape", width: 844, height: 390, kbHeight: 190, expectHeadHidden: true },
+    { name: "360x800-portrait", width: 360, height: 800, kbHeight: 500, expectHeadHidden: false },
+    { name: "712x790-foldable", width: 712, height: 790, kbHeight: 490, expectHeadHidden: true },
+    { name: "800x680-foldable", width: 800, height: 680, kbHeight: 380, expectHeadHidden: true },
+  ];
+
+  for (const c of kbCases) {
+    await withDemo({ hash: "#/collie", width: c.width, height: c.height, mobile: true, lang: "zh" }, async (page) => {
+      await page.locator('#v-duomu [data-menu="duomu-menu"]').click();
+      await page.locator("#duomu-menu [data-scope-sheet-open]").click();
+      await page.locator('#scope-sheet[open] textarea[name="instructions"]').waitFor();
+
+      // Safe-area contract: dialog itself never adds bottom padding (footer owns the single bottom safe-area inset).
+      const sheetPadBot = await page.evaluate(() => getComputedStyle(document.getElementById("scope-sheet")).paddingBottom);
+      assert.equal(sheetPadBot, "0px", `${c.name}: dialog.scope-sheet must keep padding-bottom: 0px to avoid double safe-area`);
+
+      // 1) Focus instructions textarea first, then pop up keyboard (Android layout height shrink).
+      await page.locator('#scope-sheet textarea[name="instructions"]').focus();
+      await page.setViewportSize({ width: c.width, height: c.kbHeight });
+      await page.waitForTimeout(200);
+
+      const kbState = await page.evaluate(() => {
+        const head = document.querySelector("#scope-sheet .scope-sheet-head");
+        const body = document.querySelector("#scope-sheet .scope-sheet-body").getBoundingClientRect();
+        const foot = document.querySelector("#scope-sheet .scopes-form-foot").getBoundingClientRect();
+        const ta = document.querySelector('#scope-sheet textarea[name="instructions"]').getBoundingClientRect();
+        const vis = Math.min(ta.bottom, body.bottom, foot.top) - Math.max(ta.top, body.top);
+        return {
+          kbOpen: document.documentElement.classList.contains("kb-open"),
+          headDisplay: getComputedStyle(head).display,
+          bodyH: Math.round(body.height),
+          taH: Math.round(ta.height),
+          vis: Math.round(vis),
+          taTop: Math.round(ta.top),
+          taBottom: Math.round(ta.bottom),
+          bodyTop: Math.round(body.top),
+          footTop: Math.round(foot.top),
+          footBottom: Math.round(foot.bottom),
+          vh: window.innerHeight,
+        };
+      });
+      assert.equal(kbState.kbOpen, true, `${c.name}: html.kb-open should activate on keyboard shrink (${JSON.stringify(kbState)})`);
+      assert.equal(
+        kbState.headDisplay === "none",
+        c.expectHeadHidden,
+        `${c.name}: head visibility mismatch (${JSON.stringify(kbState)})`,
+      );
+      assert.ok(kbState.vis >= kbState.taH - 1, `${c.name}: focused textarea must stay fully visible after keyboard opens (${JSON.stringify(kbState)})`);
+      assert.ok(kbState.footBottom <= kbState.vh + 1, `${c.name}: footer must remain inside viewport above keyboard (${JSON.stringify(kbState)})`);
+
+      // 2) On 844x390 landscape, also verify focusing textarea while keyboard is ALREADY open reveals it fully,
+      //    and closing the keyboard restores the header.
+      if (c.name === "844x390-landscape") {
+        await page.locator('#scope-sheet input[name="cwd"]').focus();
+        await page.waitForTimeout(80);
+        await page.locator('#scope-sheet textarea[name="instructions"]').focus();
+        await page.waitForTimeout(120);
+        const refocus = await page.evaluate(() => {
+          const body = document.querySelector("#scope-sheet .scope-sheet-body").getBoundingClientRect();
+          const foot = document.querySelector("#scope-sheet .scopes-form-foot").getBoundingClientRect();
+          const ta = document.querySelector('#scope-sheet textarea[name="instructions"]').getBoundingClientRect();
+          return { taH: Math.round(ta.height), vis: Math.round(Math.min(ta.bottom, body.bottom, foot.top) - Math.max(ta.top, body.top)) };
+        });
+        assert.ok(refocus.vis >= refocus.taH - 1, `landscape keyboard-already-open textarea must be fully visible (${JSON.stringify(refocus)})`);
+
+        await page.setViewportSize({ width: c.width, height: c.height });
+        await page.waitForTimeout(200);
+        const restored = await page.evaluate(() => ({
+          kbOpen: document.documentElement.classList.contains("kb-open"),
+          headDisplay: getComputedStyle(document.querySelector("#scope-sheet .scope-sheet-head")).display,
+        }));
+        assert.equal(restored.kbOpen, false, "kb-open clears after keyboard closes");
+        assert.notEqual(restored.headDisplay, "none", "sheet header restores after keyboard closes");
+      }
+    });
+  }
 });
