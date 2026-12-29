@@ -549,7 +549,11 @@ duomuApp.register(function* (shared) {
     if (next === "devices") (0, shared.syncMachineDetail)(history.state?.machine);
     if (next === "settings") shared.openSettings(id, saved);
     if (next === "changelog") (0, shared.renderChangelog)(saved);
-    if (next === "tasks" && !kept && typeof shared.mountTasksView === "function") shared.mountTasksView();
+    if (next === "tasks" && !kept && typeof shared.mountTasksView === "function") {
+      // The chat and #/tasks share one panel: close the chat's before mounting it as the page.
+      if (prevView === "collie") (0, shared.syncTaskPanel)(null);
+      shared.mountTasksView();
+    }
     if (next === "more" && !kept && typeof shared.renderMoreView === "function") shared.renderMoreView({ retry: prevView !== "more" });
     if (next === "today" && !kept) { (0, shared.prefetchTasks)(); if (typeof shared.renderTodayFallback === "function") shared.renderTodayFallback(); }
     if (next === "wb" && !kept) {
@@ -570,7 +574,7 @@ duomuApp.register(function* (shared) {
     }
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });
-    if (next === "collie" || prevView === "collie") (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
+    if (next === "collie" || (prevView === "collie" && next !== "tasks")) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
     shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
     (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);
     (0, shared.fitHeaderStatus)();

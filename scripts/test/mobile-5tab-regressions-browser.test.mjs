@@ -3,6 +3,7 @@
 // - R1 P1-2: Inbox Read-All delayed commit sends click-time if_current_by_id & preserves new messages
 // - R1 P1-3: Mobile >=44px touch targets on Inbox detail & Timers while Desktop stays 32px
 // - R1 P1-4: 4 skins x light/dark WCAG AA >=4.5:1 badge contrast
+// - Tasks tab blank when entered from the chat, and the desktop panel beside it
 // - R1 P1-5 & R2 P1: Cold-start More counts, local pause, and cross-device timers-version SSE refresh
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -247,4 +248,112 @@ test("R2 P1: timers-version SSE refreshes #/more count both in-place and after l
   await page.locator("#v-more").waitFor({ state: "visible" });
   await page.waitForFunction(() => document.querySelector('#v-more [data-entry="timers"] .mob-row-pill')?.textContent.trim() === "1");
   assert.equal(await page.evaluate(() => window.__testTimerGets), 3, "re-entering #/more after invalidation refetches exactly once");
+});
+
+const tasksPage = (page) => page.evaluate(() => {
+  const panel = document.getElementById("task-panel");
+  return {
+    hash: location.hash,
+    page: !document.getElementById("v-tasks").hidden,
+    hosted: panel.parentElement?.id === "v-tasks-host",
+    hidden: panel.hidden,
+    height: Math.round(panel.getBoundingClientRect().height),
+    tabs: panel.querySelectorAll("[data-task-tab]").length,
+  };
+});
+const assertTasksShown = async (page, from) => {
+  await page.waitForFunction(() => location.hash === "#/tasks" && !document.getElementById("v-tasks").hidden);
+  // Let the route finish: the page used to be blanked after it was mounted.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const state = await tasksPage(page);
+  assert.equal(state.hosted, true, `${from}: panel mounted in the Tasks page`);
+  assert.equal(state.hidden, false, `${from}: Tasks page must not be blank`);
+  assert.ok(state.height > 200 && state.tabs >= 4, `${from}: Tasks page shows its content, got ${JSON.stringify(state)}`);
+};
+// A rejected session (401) signs the page out in place, without a reload.
+const assertSignedOut = async (page) => {
+  await page.evaluate(() => {
+    const real = window.fetch.bind(window);
+    window.fetch = async (input, init) => new URL(String(input?.url || input), location.href).pathname.startsWith("/api/")
+      ? new Response('{"error":"unauthorized"}', { status: 401, headers: { "Content-Type": "application/json" } }) : real(input, init);
+    location.hash = "#/auto/events";
+  });
+  await page.locator("#login").waitFor({ state: "visible" });
+  const left = await page.evaluate(() => { const p = document.getElementById("task-panel"); return { hidden: p.hidden, html: p.innerHTML }; });
+  assert.deepEqual(left, { hidden: true, html: "" }, "signing out closes and empties the task panel");
+};
+const tapTab = (page, id) => page.locator(`#mob-tabbar [data-mob-tab="${id}"]`).tap();
+
+test("Tasks tab shows its content from every tab, after repeated switches, and on browser Back", async (t) => {
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/collie");
+
+  await tapTab(page, "tasks");
+  await assertTasksShown(page, "chat -> tasks");
+  await tapTab(page, "chat");
+  await page.locator("#v-duomu").waitFor({ state: "visible" });
+  assert.equal((await tasksPage(page)).hidden, true, "leaving Tasks does not open the chat's task popover");
+  await tapTab(page, "tasks");
+  await assertTasksShown(page, "tasks -> chat -> tasks");
+
+  await tapTab(page, "inbox");
+  await page.locator("#v-auto").waitFor({ state: "visible" });
+  await tapTab(page, "tasks");
+  await assertTasksShown(page, "inbox -> tasks");
+
+  await tapTab(page, "chat");
+  await page.locator("#v-duomu").waitFor({ state: "visible" });
+  await page.goBack();
+  await assertTasksShown(page, "browser Back from chat");
+  await assertSignedOut(page);
+});
+
+test("Tasks tab opens as a page after the chat's own task popover was open", async (t) => {
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/collie");
+  await page.evaluate(() => document.getElementById("task-btn").click());
+  await page.waitForFunction(() => !document.getElementById("task-panel").hidden);
+  await page.evaluate(() => { location.hash = "#/tasks"; });
+  await assertTasksShown(page, "chat popover -> tasks");
+});
+
+test("Desktop task panel: open, close, pin, visiting another project's session, and signing out", async (t) => {
+  const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false }, "#/collie");
+  const panel = page.locator("#task-panel");
+  const goto = async (hash, view) => {
+    await page.evaluate((h) => { location.hash = h; }, hash);
+    await page.locator(view).waitFor({ state: "visible" });
+  };
+
+  await page.locator("#task-btn").click();
+  await panel.waitFor({ state: "visible" });
+  await page.locator("#task-btn").click();
+  await panel.waitFor({ state: "hidden" });
+
+  // An unpinned panel closes with the chat and stays closed on return.
+  await page.locator("#task-btn").click();
+  await panel.waitFor({ state: "visible" });
+  await goto("#/auto/timers", "#v-auto");
+  assert.equal((await tasksPage(page)).hidden, true, "unpinned panel closes with the chat");
+  await goto("#/collie", "#v-duomu");
+  assert.equal((await tasksPage(page)).hidden, true, "unpinned panel stays closed on return");
+
+  // A pinned panel is hidden on other pages and restored with the chat.
+  await page.locator("#task-btn").click();
+  await panel.locator('[data-task-control="pin"]').click();
+  await page.waitForFunction(() => document.getElementById("task-panel").hasAttribute("data-pinned"));
+  const sessions = await page.locator('#side-groups a[href^="#/p/"]').evaluateAll((els) => [...new Set(els.map((el) => el.getAttribute("href")))]);
+  assert.ok(sessions.length >= 2, "demo lists sessions of more than one project");
+  for (const href of [sessions[0], sessions.at(-1)]) {
+    await goto(href, "#detail");
+    assert.equal((await tasksPage(page)).hidden, true, "pinned panel is hidden in a session");
+    await goto("#/collie", "#v-duomu");
+    await page.waitForFunction(() => !document.getElementById("task-panel").hidden && document.getElementById("task-panel").hasAttribute("data-pinned"));
+  }
+  await panel.locator('[data-task-control="close"]').click();
+  await panel.waitFor({ state: "hidden" });
+
+  // #/tasks has no page on a wide window: it opens the panel beside the chat.
+  await page.evaluate(() => { location.hash = "#/tasks"; });
+  await panel.waitFor({ state: "visible" });
+  assert.equal(await page.evaluate(() => location.hash), "#/collie");
+  await assertSignedOut(page);
 });
