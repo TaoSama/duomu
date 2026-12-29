@@ -369,7 +369,8 @@ test("drawer keeps project actions under sticky filters and moves the same searc
   for (const [width, height] of [[600, 800], [680, 800], [712, 790], [800, 680]]) {
     await page.setViewportSize({ width, height });
     await page.locator(".side-search-row #side-search-fulltext").waitFor();
-    assert.ok(await page.locator("[data-proj-add]").first().isVisible());
+    assert.equal(await page.locator("[data-proj-add]:visible").count(), 0);
+    assert.ok(await page.locator("[data-proj-more]").first().isVisible());
     assert.equal(await page.locator("#mob-tabbar").isVisible(), false);
     assert.ok(await page.evaluate(() => document.querySelector(".side").offsetWidth >= 220
       && document.querySelector(".main").offsetWidth >= 370 && document.documentElement.scrollWidth === innerWidth));

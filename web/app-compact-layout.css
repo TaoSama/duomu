@@ -27,10 +27,34 @@
   .side-search-row { gap: 2px; }
   .side-search-row > .icon-btn::after { inset: -6px 0; }
   .side-search-field { gap: 4px; padding-inline: 8px; }
-  .side-filter-row { gap: 6px; }
+  :is(.side-views, .side-chips) {
+    position: relative;
+    height: 44px;
+    padding: 8px 2px;
+    margin-block: -6px;
+    border-radius: calc(14px * var(--round));
+    background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
+  }
+  :is(.side-views, .side-chips)::before,
+  :is(.side-views, .side-chips)::after { margin-block: -2px; }
+  :is(.side-views, .side-chips) button { position: relative; }
+  :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -8px 0; }
+  #side-groups { container-type: inline-size; container-name: compact-groups; }
+  .proj-act-btn[data-proj-add] { display: none; }
+  .proj-act-btn::after { inset: -6px -6px; }
   .group.proj > summary h2 { flex-wrap: nowrap; }
-  .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: min(72px, 52%); max-width: none; }
-  .group.proj > summary .proj-machine { flex: 0 8 auto; min-width: 0; max-width: 96px; }
+  .group.proj > summary h2::after { display: none; }
+  .group.proj > summary h2 .gname { flex: 0 1 auto; min-width: 0; max-width: 44%; }
+  .group.proj > summary .proj-machine {
+    flex: 0 6 auto; min-width: 46px; max-width: 96px;
+    padding: 0 4px; gap: 3px; margin-left: 4px;
+  }
+  .group.proj > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
+  .group.proj > summary .proj-agents .pa-marks { display: none; }
+  @container compact-groups (min-width: 280px) {
+    .group.proj > summary .proj-agents { padding: 0 5px 0 3px; }
+    .group.proj > summary .proj-agents .pa-marks { display: inline-flex; }
+  }
   .group.proj > summary .proj-acts { gap: 0; margin-right: -6px; }
   :is(.side, .sh-list) .item {
     grid-template-columns: 20px minmax(0, 1fr); align-items: start;
@@ -177,4 +201,7 @@
   .app:not(.sidebar-collapsed) #duomu-hdr-slots {
     order: 0; flex: 1 1 0; min-width: 0; border: 0; padding: 0;
   }
+}
+@media (min-width: 600px) and (max-width: 760px) and (not (pointer: coarse)) {
+  .app:not(.sidebar-collapsed) #duomu-hdr-slots .hs-mobile-t { white-space: normal; }
 }

@@ -39,13 +39,10 @@ test("sidebar full-text search uses the matching Lucide icon and button size", {
       assert.equal(await icon.locator('circle[cx="17"][cy="15"][r="3"]').count(), 1, "text-search lens");
       const metrics = await buttons.evaluateAll((els) => els.map((el) => {
         const svg = getComputedStyle(el.querySelector("svg"));
-        const af = getComputedStyle(el, "::after");
-        const hitH = af.content && af.content !== "none" && af.position === "absolute" ? Math.round(parseFloat(af.height) || 0) : el.offsetHeight;
-        return [el.offsetWidth, el.offsetHeight, hitH, svg.width, svg.height, svg.stroke, svg.strokeWidth];
+        return [el.offsetWidth, el.offsetHeight, svg.width, svg.height, svg.stroke, svg.strokeWidth];
       }));
-      assert.equal(metrics[0][0], 32);
-      assert.equal(metrics[0][1], 32);
-      if (mobile) assert.ok(metrics[0][2] >= 44, `touch hit height >= 44 (${metrics[0][2]})`);
+      assert.equal(metrics[0][0], mobile ? 44 : 32);
+      assert.equal(metrics[0][1], mobile ? 44 : 32);
       assert.deepEqual(metrics[0], metrics[1]);
       assert.deepEqual(metrics[0], metrics[2]);
     }, { viewport: { width, height }, isMobile: mobile, hasTouch: mobile });

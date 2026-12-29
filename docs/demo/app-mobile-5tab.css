@@ -302,6 +302,92 @@
     padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
 
+  /* Compact spacing and 32px visible buttons with outer transparent 44px touch
+     hit areas inside the phone drawer only (standalone #/ list stays untouched). */
+  body.mob-5tab.show-main.mob-drawer-open .side-head {
+    padding-inline: 14px 12px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-head-actions {
+    gap: 4px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-head .icon-btn,
+  body.mob-5tab.show-main.mob-drawer-open .side-search-row > .icon-btn {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    border-radius: calc(8px * var(--round));
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-head .icon-btn::after,
+  body.mob-5tab.show-main.mob-drawer-open .side-search-row > .icon-btn::after {
+    content: "";
+    position: absolute;
+    inset: -6px -1px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-search-row {
+    gap: 4px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-search-clear {
+    position: relative;
+    width: 28px;
+    height: 28px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-search-clear::after {
+    content: "";
+    position: absolute;
+    inset: -8px -4px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) {
+    position: relative;
+    height: 44px;
+    padding: 8px 2px;
+    margin-block: -6px;
+    border-radius: calc(14px * var(--round));
+    background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
+  }
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips)::before,
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips)::after {
+    margin-block: -2px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) button {
+    position: relative;
+  }
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) button::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group {
+    margin-top: 0;
+  }
+  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group:first-child {
+    margin-top: 2px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group[open] + .group {
+    margin-top: 6px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .group.has-projects > .group.proj {
+    margin-top: 0;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .group.proj > summary {
+    min-height: 44px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .proj-acts {
+    gap: 2px;
+    --pa-slot: 32px;
+    --pa-btn: 32px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .proj-act-btn {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    border-radius: calc(8px * var(--round));
+  }
+  body.mob-5tab.show-main.mob-drawer-open .proj-act-btn::after {
+    content: "";
+    position: absolute;
+    inset: -6px -6px;
+  }
+
   /* ── Tab 2: Full-screen Tasks view hosting real #task-panel ── */
   #v-tasks {
     display: flex;

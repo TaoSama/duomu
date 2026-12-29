@@ -194,18 +194,44 @@ duomuApp.register(function* (shared) {
   }
   // A phone drawer owns a history entry. Dismiss it before switching to an anchored panel.
   shared.narrowMQ?.addEventListener?.("change", () => closeHeaderStatus());
+  function fitCompactText(active) {
+    const candidatesOf = window.duomuHeaderStatus?.compactCandidates;
+    if (typeof candidatesOf !== "function") return;
+    for (const mob of active.querySelectorAll(":scope > .hs-wrap .hs-mobile")) {
+      const textEl = mob.querySelector(".hs-mobile-t");
+      if (!textEl) continue;
+      const full = mob.getAttribute("data-hs-full") ?? textEl.textContent ?? "";
+      if (!full) continue;
+      if (textEl.clientWidth <= 0 || getComputedStyle(textEl).whiteSpace !== "nowrap") {
+        if (textEl.textContent !== full) textEl.textContent = full;
+        continue;
+      }
+      const list = candidatesOf(full);
+      let chosen = list[list.length - 1];
+      for (const cand of list) {
+        textEl.textContent = cand;
+        if (textEl.scrollWidth <= textEl.clientWidth + 1) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (textEl.textContent !== chosen) textEl.textContent = chosen;
+    }
+  }
   function fitHeaderStatus() {
+    const active = (0, shared.$)(".view:not([hidden]) [data-hdr-slots]");
     if ((0, shared.narrow)()) {
       (0, shared.$$)(".hs-wrap.is-compact").forEach((w) => w.classList.remove("is-compact"));
+      if (active && !active.hidden) fitCompactText(active);
       return;
     }
-    const active = (0, shared.$)(".view:not([hidden]) [data-hdr-slots]");
     if (!active || active.hidden) return;
     for (const wrap of active.querySelectorAll(":scope > .hs-wrap")) {
       wrap.classList.remove("is-compact");
       const line = wrap.querySelector(".hs-desktop .hs-line");
       if (line && line.scrollWidth > line.clientWidth + 1) wrap.classList.add("is-compact");
     }
+    fitCompactText(active);
   }
   if (typeof ResizeObserver === "function") {
     let fitFrame = 0;
