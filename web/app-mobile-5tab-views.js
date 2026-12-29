@@ -90,6 +90,8 @@ duomuApp.register(function* (shared) {
     }
     const updateNote = (0, shared.$)("#update-note");
     const hasUpdate = !!updateNote && !updateNote.hidden;
+    const updatePillText = hasUpdate ? (updateNote.textContent?.trim() || t("side.updateNote", "有新版")) : "";
+    const connSum = typeof shared.getFleetConnSummary === "function" ? shared.getFleetConnSummary() : null;
     const connEl = (0, shared.$)("#conn");
     const connOnline = connEl?.classList.contains("on");
 
@@ -144,9 +146,9 @@ duomuApp.register(function* (shared) {
         href: "#/devices/machines",
         icon: "server",
         title: t("mob.moreMachines", "电脑与设备"),
-        pill: hasUpdate ? t("side.updateNote", "有新版") : machinePill,
+        pill: hasUpdate ? updatePillText : machinePill,
         pillAttn: hasUpdate,
-        dotClass: machines.length ? (online > 0 ? "online" : "offline") : (connOnline ? "online" : "offline"),
+        dotClass: connSum?.hasTransit ? "restarting" : (machines.length ? (online > 0 ? "online" : "offline") : (connOnline ? "online" : "offline")),
       }),
       rowHTML({
         href: "#/devices/connect",
