@@ -238,6 +238,7 @@ duomuApp.register(function* (shared) {
     const decHeight = dec && !dec.hidden ? Math.ceil(dec.getBoundingClientRect?.().height || 0) : 0;
     if (decHeight > 0) rootStyle?.setProperty?.("--decided-h", decHeight + "px");
     else rootStyle?.removeProperty?.("--decided-h");
+    globalThis.document?.body?.classList?.toggle?.("has-decided", decHeight > 0);
   }
 
   function syncSize() {
