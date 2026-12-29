@@ -17,7 +17,8 @@ const SWITCH_TIMEOUT_MS = 5000;
 const PAGE_TIMEOUT_MS = 20000;
 const TARGET_MS = 20;
 const NOISE_RATIO = 1.15;
-const MUTATE = { tasks: "tasks", chat: "chat", inbox: "inbox" };
+const MUTATE = { tasks: "tasks", chat: "chat", inbox: "inbox", today: "tasks", more: "tasks" };
+const SHOWS_CHANGE = new Set(["tasks", "chat", "inbox"]); // the others are only timed
 
 const HELP = `Usage: node scripts/bench/mobile-tabs.mjs --hub-bin FILE --web LABEL=DIR [options]
 
@@ -247,7 +248,8 @@ async function session(browser, hub, scenario, count, add) {
         if (tabs.length === 1 || kind) await tapTab(view, tab === "more" ? "chat" : "more");
         let marker = "";
         if (kind) {
-          marker = (await control(hub, "mutate?kind=" + kind)).marker;
+          const change = await control(hub, "mutate?kind=" + kind);
+          if (SHOWS_CHANGE.has(tab)) marker = change.marker;
           if (changeWait) await sleep(changeWait);
         }
         add(tab, await tapTab(view, tab, marker), view.errors);
