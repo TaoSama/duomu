@@ -1,21 +1,22 @@
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  /* Keep the sidebar usable when the unfolded screen cannot fit 500px of chat. */
+  /* Clamp the rendered width only, so folding or rotating preserves the preference. */
   .app {
     --compact-side-min: 222px; /* five touch controls and the divider */
-    --compact-side-w: clamp(var(--compact-side-min), 29vw, 240px);
-    --compact-chat-min: 500px;
+    --compact-side-max: min(360px, 100% - var(--compact-chat-min) - var(--view-safe-right));
+    --compact-chat-min: 380px;
     --view-safe-left: 0px;
     --view-safe-right: env(safe-area-inset-right);
-    --compact-columns: min(var(--compact-side-w), max(var(--compact-side-min), 100% - var(--compact-chat-min) - var(--view-safe-right))) minmax(0, 1fr);
+    --compact-columns: clamp(var(--compact-side-min), var(--compact-side-w, 268px), var(--compact-side-max)) minmax(0, 1fr);
   }
   .app, .app.has-file, .app.has-run { grid-template-columns: var(--compact-columns); }
-  .side-grip { display: none; }
+  .side-grip { width: 16px; right: -9px; touch-action: pan-y; }
   .side-head { padding-inline: 8px; }
   .side-head .brand { gap: 4px; }
   .side-search-row { grid-template-columns: repeat(3, 1fr); gap: 2px; justify-items: center; }
   .side-search-row > .side-search-field { grid-column: 1 / -1; width: 100%; }
   .side-search-row > .icon-btn { grid-row: 2; }
-  .group.proj > summary h2 { flex-wrap: wrap; row-gap: 4px; }
+  .group.proj > summary h2 { position: relative; flex-wrap: wrap; row-gap: 4px; padding-right: 10px; }
+  .group.proj > summary h2::after { position: absolute; right: 2px; top: .55em; }
   .group.proj > summary h2 .gname { flex: 1 1 60%; max-width: none; }
   :is(.side, .sh-list) .item {
     grid-template-columns: 20px minmax(0, 1fr); align-items: start;

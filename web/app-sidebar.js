@@ -799,8 +799,12 @@ duomuApp.register(function* (shared) {
       grip.addEventListener("lostpointercapture", () => {
         grip.removeEventListener("pointermove", move);
         if (raf) cancelAnimationFrame(raf), apply();
-        document.body.classList.remove("dragging"); grip.classList.remove("on");
-        if (moved) onEnd();
+        // Measure the final column before restoring grid transitions.
+        try {
+          if (moved) onEnd(bounds);
+        } finally {
+          document.body.classList.remove("dragging"); grip.classList.remove("on");
+        }
       }, { once: true });
     });
   }
@@ -834,13 +838,31 @@ duomuApp.register(function* (shared) {
   const appLayout = (0, shared.$)("#app"), side = (0, shared.$)(".side");
   setSideW(shared.store.get("sideW", 0));
   addEventListener("resize", () => setSideW(shared.store.get("sideW", 0)));
-  let sideDragW = 0;
+  // Compact columns have their own CSS limits, including the safe area.
+  const compactSide = () => !!getComputedStyle(appLayout).getPropertyValue("--compact-side-min");
+  function setCompactSideW(w) {
+    if (w) document.documentElement.style.setProperty("--compact-side-w", w + "px");
+    else document.documentElement.style.removeProperty("--compact-side-w");
+  }
+  setCompactSideW(shared.store.get("compactSideW", 0));
   dragGrip((0, shared.$)("#side-grip"), {
-    onStart: () => (0, shared.narrow)() ? null : sideMax(),
-    onMove: (x, max) => { sideDragW = Math.round(Math.max(SIDE_MIN, Math.min(x, max))); setSideW(sideDragW, max); },
-    onEnd: () => { shared.store.set("sideW", sideDragW); (0, shared.fitTerm)(); },
+    onStart: () => (0, shared.narrow)() ? null : { compact: compactSide(), max: sideMax() },
+    onMove: (x, { compact, max }) => compact ? setCompactSideW(Math.max(1, x)) : setSideW(Math.max(1, x), max),
+    onEnd: ({ compact }) => {
+      const width = side.offsetWidth;
+      if (!width) return;
+      if (compact) setCompactSideW(width);
+      shared.store.set(compact ? "compactSideW" : "sideW", width);
+      (0, shared.fitTerm)();
+    },
   });
-  (0, shared.$)("#side-grip").addEventListener("dblclick", () => { shared.store.set("sideW", 0); setSideW(0); (0, shared.fitTerm)(); });
+  (0, shared.$)("#side-grip").addEventListener("dblclick", () => {
+    const compact = compactSide();
+    shared.store.set(compact ? "compactSideW" : "sideW", 0);
+    if (compact) setCompactSideW(0);
+    else setSideW(0);
+    (0, shared.fitTerm)();
+  });
 
   const sidebarToggle = (0, shared.$)(".sidebar-toggle");
   function fitExpandedSidebar() {
