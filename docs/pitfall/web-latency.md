@@ -75,6 +75,19 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 
 v2026.1125.39 测量结果（无头 Chrome，点击到内容画出，事件处理时间 / Event Timing 时长）：桌面 2–11ms / 16–32ms，首次打开记忆约 30ms / 64ms。Pixel 7 尺寸加 4 倍 CPU 降速 10–55ms / 16–64ms，首次打开记忆约 105ms / 160ms，剩下的是解析和排版表单、Markdown 的时间。测量脚本用 Playwright 在 `#auto-tabs` 上记点击时刻，MutationObserver 等 `#auto-body` 变化后的下一帧，加上 Event Timing 的 `processingEnd` 和 `duration`。
 
+## 手机收件箱只挂附近的行
+
+会话有上千个时，整张列表有两万多个节点，每次显示都要全部重算样式。手机上现在只把屏幕附近的行放进页面，其余用占高度的 `.inbox-gap` 代替（`app-inbox-window.js`）；桌面照旧全部画出。切换由 `app-tab-shell.js` 停放，收件箱怎么预画、停放和更新在 `app-inbox-tab.js`。改这里时注意：
+
+- **找会话不能查 DOM**。没挂出来的行查不到，筛选、搜索、计数、全部已读一律从 `autoData.inbox` 算。
+- **补行要少次多量**。列表里增删一行，挂着的行就全部重算样式，代价和增删几行关系不大。每帧补几行试过，4 倍降速下快速甩动每帧光样式就要 40ms；现在剩不到 1.5 屏时一次补到 4 屏，停下 250ms 后补齐两侧。
+- **屏幕外的行整行跳过**（`li` 上的 `content-visibility: auto`），补一批的样式和排版从约 80ms 降到约 20ms（4 倍降速）。跳过的行报的是估计高度，所以常用行高只从屏幕内的行量，行第一次画出来时补上差值。
+- **停放前要钉住屏幕内的行**（`.held`）。不钉的话 Chromium 从停放恢复的第一帧会把它们当成屏幕外跳过，点回来先闪一帧空白；计时脚本看不出来，要用 `checkVisibility({ contentVisibilityAuto: true })` 查。
+- **列表关掉了浏览器自带的滚动锚定**，由代码保持位置：上方插入会话时跟住视口里的第一行，行后来变高时补上差值。Safari 没有自带锚定，这样两边表现相同。`.inbox-gap` 不能当锚点，它的高度随时在变。
+- **有焦点的行一直挂着**，滚远了也不卸载。行上的 `aria-setsize` / `aria-posinset` 报的是整张列表的位置。
+- **没变就不重画**。`/api/inbox` 的 ETag 是整个响应的哈希，带 `If-None-Match` 请求，304 时沿用上次的对象。影响显示但不在响应里的东西（语言、日期、扩展名称和图标、筛选、搜索词）要写进 `drawAuto` 的签名，漏了就会一直显示旧内容。
+- **退出登录要清干净**：`dropSnap` 清数据和验证标签，`inboxWindow.reset` 清页面。
+
 ## 读不到 pane 不等于 pane 关了
 
 浏览器收到流的 `gone` 就显示「这个 pane 已经关闭。」并停掉这个流，不会自己恢复，所以只有 herdr 明确回 `*_not_found` 时才能发。连不上 herdr（它在重启或热升级，socket 暂时不在）、5 秒超时、node 正在重连（`machine_offline`），都只是这一轮没读到，下一轮再试。

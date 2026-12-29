@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
     get IMG_CACHE() { return IMG_CACHE; },
     get IMG_FIXED() { return IMG_FIXED; },
     get showThumb() { return showThumb; },
+    get loadThumbs() { return loadThumbs; },
     get seedImage() { return seedImage; },
     get quoteLine() { return quoteLine; },
     get ICON_QUOTE() { return ICON_QUOTE; },
@@ -724,8 +725,14 @@ duomuApp.register(function* (shared) {
       expandedMsg = null;
     }
   }, true);
-  new MutationObserver(() => {
-    for (const img of document.querySelectorAll(".thumb img:not([src])")) if (!img.dataset.asked) { img.dataset.asked = 1; loadThumb(img); }
-  }).observe(document.body, { childList: true, subtree: true });
+  // Pictures of a tab drawn ahead of time wait until it is opened.
+  function loadThumbs() {
+    for (const img of document.querySelectorAll(".thumb img:not([src])")) {
+      if (img.dataset.asked || img.closest("[data-parked]")) continue;
+      img.dataset.asked = 1;
+      loadThumb(img);
+    }
+  }
+  new MutationObserver(loadThumbs).observe(document.body, { childList: true, subtree: true });
 
 });

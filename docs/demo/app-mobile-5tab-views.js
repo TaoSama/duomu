@@ -304,6 +304,65 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // ── Root tabs drawn here or in modules shared with the desktop ──
+  shared.tabShell.register("more", {
+    warm() { renderMoreView(); },
+    show() { renderMoreView(); },
+    refresh({ entered }) { if (entered) ensureMoreCounts({ retry: true }); },
+  });
+  shared.tabShell.register("today", {
+    async warm() {
+      if (!shared.wbOn?.()) { renderTodayFallback(); return; }
+      await shared.workbench.open("");
+      if (shared.tabShell.isParked("today")) return shared.workbench.park();
+    },
+    hide: () => shared.view !== "wb" || shared.workbench.park(),
+    show({ stale }) {
+      if (!stale) return;
+      if (shared.wbOn?.()) shared.workbench.redraw();
+      else renderTodayFallback();
+    },
+    refresh({ parked, entered }) {
+      const fallback = !shared.wbOn?.();
+      if (entered) (0, shared.prefetchTasks)();
+      if (fallback) return renderTodayFallback();
+      if (parked) return shared.workbench.redraw();
+      return entered ? shared.workbench.resume() : undefined;
+    },
+    reset() { if (shared.view !== "wb") shared.workbench.close(); },
+  });
+  let chatPlaced = "", placing = null;
+  // Draws what changed since the chat was left. New unread messages open it at
+  // the first of them, like a fresh visit; otherwise the place is kept, also in
+  // an older part of the chat, where a card may have been settled meanwhile.
+  function redrawChat() {
+    const latest = shared.superRead.read?.latest || "", moved = latest !== chatPlaced;
+    chatPlaced = latest;
+    if (moved && shared.superRead.unread && !shared.readingHistory) return (0, shared.openSuperRead)();
+    (0, shared.renderSuper)({ preserve: true });
+  }
+  shared.tabShell.register("chat", {
+    async warm() {
+      chatPlaced = shared.superRead.read?.latest || "";
+      await (0, shared.openSuperRead)();
+    },
+    hide() { chatPlaced = shared.superRead.read?.latest || ""; },
+    // Also when a redraw was put off and never came: old cards must not be answered.
+    show({ stale }) { placing = stale || shared.drawnSup !== shared.sup ? redrawChat() : null; },
+    async refresh({ parked, entered }) {
+      if (parked) return redrawChat();
+      if (!entered) return;
+      shared.superRead.reopen();
+      shared.superJumpBack = null;
+      (0, shared.prefetchTasks)();
+      // Not before the first unread message is in place, or it would count as read.
+      await placing;
+      (0, shared.markSuperRead)();
+      (0, shared.syncRun)();
+      void (0, shared.renderTarget)(true);
+    },
+  });
+
   function resetMobile5TabViewCache() {
     if (moreBody) moreBody._html = "";
     if (todayBody) todayBody._html = "";

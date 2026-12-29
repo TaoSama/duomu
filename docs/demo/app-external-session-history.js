@@ -526,7 +526,7 @@ duomuApp.register(function* (shared) {
     lastHistVersion = version;
     lastHistSig = sig;
     renderHist();
-    if (shared.view === "collie") (0, shared.renderSuper)();
+    if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
     if (shared.view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
   }
   const ago = (t) => {

@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get renderSuper() { return renderSuper; },
     get renderBackgroundChat() { return renderBackgroundChat; },
+    get drawnSup() { return drawnSup; },
     get toggleCrewStrip() { return toggleCrewStrip; },
     get syncCrewStripVisibility() { return syncCrewStripVisibility; },
   };
@@ -228,11 +229,12 @@ duomuApp.register(function* (shared) {
     };
     return replyOpts;
   }
+  let drawnSup = null; // the snapshot the thread was last drawn from
   function renderBackgroundChat(opts) {
     (0, shared.drawBehindFile)(drawLiveChat, opts);
   }
   function drawLiveChat(opts) {
-    if (shared.view === "collie") renderSuper(opts);
+    if (shared.view === "collie") renderSuper(opts); else shared.tabShell?.parkedStale("chat");
   }
   function renderSuper(opts) {
     typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
@@ -345,6 +347,7 @@ duomuApp.register(function* (shared) {
   }
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) return;
+    drawnSup = shared.sup;
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     const wasReadingHistory = shared.readingHistory;

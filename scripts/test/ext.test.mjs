@@ -247,7 +247,7 @@ test("redrawing rows during search refreshes the pin and unread counts", () => {
     workbenchInbox: () => false,
     duomuInboxHistory: { patchConversationSearchRows: (list, html) => { list.innerHTML = html; } },
     inboxControls: () => ({ querySelector: (s) => elements[`#auto-body ${s}`] }),
-    shownInboxConvs: (r) => ext.inboxShown(r, "larkx", "", "匹配"),
+    shownInboxConvs: (r) => ext.inboxShown(r, "larkx", "", "匹配"), inboxWindow: undefined,
     duomuExt: ext, selectedInboxChannel: () => "larkx", selectedInboxFilter: () => "", inboxCur: "", inboxQuery: "匹配", inboxSearchMatches: new Set(),
   });
   const chat = { id: "1", chat: "1", ext: "larkx", name: "匹配", unread: 1 };

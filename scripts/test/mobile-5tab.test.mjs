@@ -1,3 +1,4 @@
+import { tabShellStub } from "./tab-shell-stub.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -166,6 +167,7 @@ test("timersVersionChanged refreshes More counts when on #/more and ensureMoreCo
     autoData,
     autoInflight,
     shownAutoTab: () => "inbox",
+    tabShell: tabShellStub(),
     invalidateAuto(src) {
       autoInflight._ver[src] = (autoInflight._ver[src] || 0) + 1;
       delete autoData[src];

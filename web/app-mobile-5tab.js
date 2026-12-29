@@ -11,6 +11,8 @@ duomuApp.register(function* (shared) {
     get isMobileDrawerOpen() { return isMobileDrawerOpen; },
     get mountTasksView() { return mountTasksView; },
     get unmountTasksView() { return unmountTasksView; },
+    get hostTaskPanel() { return hostTaskPanel; },
+    get homeTaskPanel() { return homeTaskPanel; },
     get mobile5TabFallbackHash() { return mobile5TabFallbackHash; },
     get refreshMobile5TabForLang() { return refreshMobile5TabForLang; },
     get unreadInboxCount() { return unreadInboxCount; },
@@ -87,13 +89,13 @@ duomuApp.register(function* (shared) {
 
   let drawerCloseBtn = document.getElementById("mob-drawer-close");
   const sideActions = (0, shared.$)(".side-head-actions");
+  const labelDrawerClose = () => ["aria-label", "data-tip"].forEach((name) => drawerCloseBtn?.setAttribute(name, t("mob.closeSessions", "关闭会话列表")));
   if (!drawerCloseBtn && sideActions) {
     drawerCloseBtn = document.createElement("button");
     drawerCloseBtn.type = "button";
     drawerCloseBtn.id = "mob-drawer-close";
     drawerCloseBtn.className = "icon-btn";
-    drawerCloseBtn.setAttribute("aria-label", t("mob.closeSessions", "关闭会话列表"));
-    drawerCloseBtn.dataset.tip = t("mob.closeSessions", "关闭会话列表");
+    labelDrawerClose();
     drawerCloseBtn.innerHTML = shared.ico("x");
     sideActions.append(drawerCloseBtn);
   }
@@ -135,11 +137,13 @@ duomuApp.register(function* (shared) {
     for (const def of TAB_DEFS) {
       const link = tabbar.querySelector(`[data-mob-tab="${def.id}"]`);
       if (!link) continue;
-      link.setAttribute("href", tabHref(def.id));
+      // Writing the same value again still costs a style pass.
+      const href = tabHref(def.id), text = t(def.key, def.zh);
+      if (link.getAttribute("href") !== href) link.setAttribute("href", href);
       const lbl = link.querySelector(".mob-tab-lbl");
-      if (lbl) lbl.textContent = t(def.key, def.zh);
-      if (def.id === active) link.setAttribute("aria-current", "page");
-      else link.removeAttribute("aria-current");
+      if (lbl && lbl.textContent !== text) lbl.textContent = text;
+      if (def.id !== active) link.removeAttribute("aria-current");
+      else if (!link.hasAttribute("aria-current")) link.setAttribute("aria-current", "page");
     }
   }
 
@@ -212,8 +216,6 @@ duomuApp.register(function* (shared) {
     vWb.dataset.mobTodayRoot = isTodayRoot ? "1" : "0";
   }
 
-  const afterPaint = (fn) => requestAnimationFrame(() => setTimeout(fn));
-
   // ── Session Drawer open / close ──
   function openMobileDrawer(opener = duomuBack) {
     if (!isMobile5Tab() || !side) return;
@@ -224,9 +226,8 @@ duomuApp.register(function* (shared) {
     if (scrim) scrim.hidden = false;
     side.setAttribute("aria-modal", "true");
     syncDuomuHeaderButton();
-    // Making the page behind inert, or not, restyles all of it, so the drawer
-    // moves first. The scrim takes every tap until then.
-    afterPaint(() => {
+    // Blocking the page behind restyles it; until then the scrim takes every tap.
+    shared.tabShell.afterPaint(() => {
       if (!drawerOpen) return;
       if (mainEl) shared.setInert(mainEl, true);
       shared.renderSide?.();
@@ -252,8 +253,7 @@ duomuApp.register(function* (shared) {
       if (restoreFocus && opener?.isConnected && !opener.hidden) opener.focus({ preventScroll: true });
     };
     // Without a return to the opener, the caller is about to use the page.
-    if (restoreFocus) afterPaint(release);
-    else release();
+    if (restoreFocus) shared.tabShell.afterPaint(release); else release();
   }
 
   // Close drawer and release main.inert on any real route navigation (e.g. browser Back),
@@ -282,10 +282,16 @@ duomuApp.register(function* (shared) {
     closeMobileDrawer();
   });
 
+  // An open drawer, dialog or menu owns a history step and has to close first.
+  const lifted = shared.tabShell.tapOnLift(tabbar, openTab, () => drawerOpen ||
+    !!shared.overlayHistory?.().length || !!document.querySelector("dialog[open]"));
   tabbar?.addEventListener("click", (e) => {
     const link = e.target.closest("[data-mob-tab]");
     if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
+    if (!lifted(link, e)) openTab(link);
+  });
+  function openTab(link) {
     closeMobileDrawer({ restoreFocus: false });
     const id = link.dataset.mobTab;
     let dest = tabHref(id);
@@ -305,26 +311,32 @@ duomuApp.register(function* (shared) {
       return;
     }
     location.hash = dest;
-  });
+  }
 
   // ── Tab 2: Mount / Unmount real #task-panel into #v-tasks ──
   function mountTasksView() {
     if (!taskPanel || !tasksHost) return;
-    if (taskPanel.parentElement !== tasksHost) tasksHost.append(taskPanel);
+    hostTaskPanel();
+    // Opening draws the panel once and reads the tasks again if they are stale.
     shared.toggleTaskPanel?.(true);
-    shared.prefetchTasks?.();
-    shared.renderTaskPanel?.();
   }
 
+  // The panel stays in #v-tasks with its rows while the page is parked. The
+  // chat takes it back when it opens the panel itself.
   function unmountTasksView() {
-    if (!taskPanel || !taskWrap) return;
-    if (taskPanel.parentElement !== taskWrap) {
-      taskWrap.append(taskPanel);
-      if (shared.view !== "collie" || !shared.taskDock?.pinned) {
-        shared.toggleTaskPanel?.(false);
-      }
-    }
+    if (!taskPanel || !taskWrap || taskPanel.parentElement === taskWrap) return;
+    if (shared.view !== "collie" || !shared.taskDock?.pinned) shared.toggleTaskPanel?.(false);
+    if (!isMobile5Tab()) homeTaskPanel();
   }
+  function hostTaskPanel() {
+    if (taskPanel.parentElement !== tasksHost) tasksHost.append(taskPanel);
+  }
+  function homeTaskPanel() {
+    if (!taskPanel || !taskWrap || taskPanel.parentElement === taskWrap) return;
+    shared.tabShell?.drop("tasks");
+    taskWrap.append(taskPanel);
+  }
+  if (taskPanel && tasksHost) shared.tabShell.register("tasks", shared.tasksPage);
 
   // ── Live Badges on 5-Tab Bar ──
   function setBadge(id, count, { dot = false, info = false } = {}) {
@@ -340,12 +352,14 @@ duomuApp.register(function* (shared) {
     el.classList.remove("is-dot");
     el.classList.toggle("is-info", info);
     if (!count || count <= 0) {
+      if (el.hidden) return;
       el.hidden = true;
       el.textContent = "";
       return;
     }
-    el.hidden = false;
-    el.textContent = count > 99 ? "99+" : String(count);
+    if (el.hidden) el.hidden = false;
+    const text = count > 99 ? "99+" : String(count);
+    if (el.textContent !== text) el.textContent = text;
   }
 
   function inboxBadge() {
@@ -422,16 +436,15 @@ duomuApp.register(function* (shared) {
     }
     if (isMobile5Tab() && shared.view === "more") shared.ensureMoreCounts?.();
     updateMobileBadges();
-    shared.syncToastPos?.();
+    // Measuring forces a layout; without a toast on screen it can wait a frame.
+    if ((0, shared.$)("#toasts")?.childElementCount) shared.syncToastPos?.();
+    else shared.tabShell.afterPaint(() => shared.syncToastPos?.());
   }
 
   function refreshMobile5TabForLang() {
-    if (drawerCloseBtn) {
-      const label = t("mob.closeSessions", "关闭会话列表");
-      drawerCloseBtn.setAttribute("aria-label", label);
-      drawerCloseBtn.dataset.tip = label;
-    }
+    labelDrawerClose();
     shared.resetMobile5TabViewCache?.();
+    shared.tabShell.parkedStale();
     syncMobile5Tab();
   }
 
@@ -446,6 +459,8 @@ duomuApp.register(function* (shared) {
   function onViewportModeChange() {
     placeGlobalSearch();
     const on = isMobile5Tab();
+    // Pages laid out for the other width are drawn again when opened.
+    shared.tabShell.reset();
     document.body.classList.toggle("mob-5tab", on);
     if (!on) {
       closeMobileDrawer({ restoreFocus: false });
@@ -467,6 +482,7 @@ duomuApp.register(function* (shared) {
       }
     } else {
       syncMobile5Tab();
+      void shared.tabShell.warm();
     }
   }
 

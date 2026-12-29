@@ -244,6 +244,11 @@ duomuApp.register(function* (shared) {
       finish(err ? [403, 404].includes(err.status) ? missing : (globalThis.DuomuI18n?.t("nav.deliveryLoadErr") ?? "暂时无法读取交付，请稍后重试。") : "");
     });
   }
+  const VIEW_IDS = [
+    ["#v-duomu", "collie"], ["#v-auto", "auto"], ["#v-devices", "devices"], ["#v-settings", "settings"],
+    ["#v-changelog", "changelog"], ["#v-wb", "wb"], ["#v-ext", "ext"], ["#detail", "pane"], ["#v-file", "file"],
+    ["#v-tasks", "tasks"], ["#v-more", "more"], ["#v-today", "today"],
+  ];
   function route() { routeView(); shared.syncAsideEntries?.(); }
   function routeView() {
     if ((0, shared.$)("#app").hidden) return;
@@ -461,7 +466,9 @@ duomuApp.register(function* (shared) {
     if (prevView === "tasks" && next !== "tasks" && typeof shared.unmountTasksView === "function") shared.unmountTasksView();
     if (shared.view === "changelog" && next !== "changelog") (0, shared.closeChangelog)();
     if ((0, shared.workbenchInbox)() && (next !== "wb" || id !== shared.wbMessagesPage)) (0, shared.closeWorkbenchInbox)();
-    if (shared.view === "wb" && next !== "wb") shared.workbench.close();
+    // A root phone tab stays drawn when another view covers it.
+    const parked = next !== prevView && !!shared.tabShell?.leave(prevView, prevId);
+    if (shared.view === "wb" && next !== "wb" && !parked) shared.workbench.close();
     if (next !== "collie") {
       shared.taskDelivery.reset();
       shared.readPlacement++;
@@ -502,26 +509,23 @@ duomuApp.register(function* (shared) {
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
     document.body.classList.toggle("workbench-active", next === "wb");
-    (0, shared.$)("#v-duomu").hidden = next !== "collie";
-    (0, shared.$)("#v-auto").hidden = next !== "auto";
-    (0, shared.$)("#v-devices").hidden = next !== "devices";
-    (0, shared.$)("#v-settings").hidden = next !== "settings";
-    (0, shared.$)("#v-changelog").hidden = next !== "changelog";
-    (0, shared.$)("#v-wb").hidden = next !== "wb";
-    (0, shared.$)("#v-ext").hidden = next !== "ext";
-    (0, shared.$)("#detail").hidden = next !== "pane";
-    (0, shared.$)("#v-file").hidden = next !== "file";
-    const vTasks = (0, shared.$)("#v-tasks"); if (vTasks) vTasks.hidden = next !== "tasks";
-    const vMore = (0, shared.$)("#v-more"); if (vMore) vMore.hidden = next !== "more";
-    const vToday = (0, shared.$)("#v-today"); if (vToday) vToday.hidden = next !== "today";
-    const head = (0, shared.$)(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
+    for (const [id, v] of VIEW_IDS) {
+      const node = (0, shared.$)(id);
+      if (node && node.hidden !== (next !== v)) node.hidden = next !== v;
+    }
+    const kept = !!shared.tabShell?.enter(next, id);
+    // Named by ID: a page-wide search would walk every parked tab.
+    const openView = VIEW_IDS.find(([, v]) => v === next)?.[0];
+    const head = openView && (0, shared.$)(`.main > ${openView} ${next === "file" ? ".rv-head-inner" : "> .d-head"}`);
     if (next !== "wb" && head && shared.sidebarToggle.parentElement !== head) head.prepend(shared.sidebarToggle);
     if (prevView && typeof shared.scheduleRouteSidebar === "function") {
       (0, shared.scheduleRouteSidebar)(next === "ext" || next === "pane" ? id : "");
     } else {
       (0, shared.renderSide)();
     }
-    if (next === "collie") {
+    if (kept) {
+      // Its page is already on screen; the tab's own refresh does the rest.
+    } else if (next === "collie") {
       (0, shared.prefetchTasks)();
       shared.superRead.reopen();
       shared.superJumpBack = null;
@@ -545,19 +549,19 @@ duomuApp.register(function* (shared) {
       (0, shared.renderTarget)(true);
       if (!(0, shared.narrow)() && !(0, shared.$)("#super-search")?.open) (0, shared.$)("#super-input").focus({ preventScroll: true });
     }
-    if (next === "auto") (0, shared.openAuto)(shared.memReveal ? null : saved, true);
+    if (next === "auto" && !kept) (0, shared.openAuto)(shared.memReveal ? null : saved, true);
     if (next === "devices") (0, shared.openDevices)(saved);
     if (next === "devices") (0, shared.syncMachineDetail)(history.state?.machine);
     if (next === "settings") shared.openSettings(id, saved);
     if (next === "changelog") (0, shared.renderChangelog)(saved);
-    if (next === "tasks" && typeof shared.mountTasksView === "function") {
+    if (next === "tasks" && !kept && typeof shared.mountTasksView === "function") {
       // The chat and #/tasks share one panel: close the chat's before mounting it as the page.
       if (prevView === "collie") (0, shared.syncTaskPanel)(null);
       shared.mountTasksView();
     }
-    if (next === "more" && typeof shared.renderMoreView === "function") shared.renderMoreView({ retry: prevView !== "more" });
-    if (next === "today") { (0, shared.prefetchTasks)(); if (typeof shared.renderTodayFallback === "function") shared.renderTodayFallback(); }
-    if (next === "wb") {
+    if (next === "more" && !kept && typeof shared.renderMoreView === "function") shared.renderMoreView({ retry: prevView !== "more" });
+    if (next === "today" && !kept) { (0, shared.prefetchTasks)(); if (typeof shared.renderTodayFallback === "function") shared.renderTodayFallback(); }
+    if (next === "wb" && !kept) {
       shared.workbench.open(id);
       if ((0, shared.workbenchInbox)()) (0, shared.openWorkbenchInbox)(saved);
     }
@@ -575,7 +579,9 @@ duomuApp.register(function* (shared) {
     }
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });
-    if (next === "collie" || (prevView === "collie" && next !== "tasks")) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
+    // Returning to a parked chat whose panel is closed: syncing would only measure the dock.
+    const panelIdle = kept && !history.state?.taskPanel && (0, shared.$)("#task-panel").hidden;
+    if (!panelIdle && (next === "collie" || (prevView === "collie" && next !== "tasks"))) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
     shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
     (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);
     (0, shared.fitHeaderStatus)();

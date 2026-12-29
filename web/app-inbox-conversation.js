@@ -307,11 +307,13 @@ duomuApp.register(function* (shared) {
   let autoData = {}, autoErr = {};
   const autoInflight = {};
   let inboxDocAccount;
+  let inboxKnown = { authVersion: -1 };
   function invalidateAuto(src) {
     const autoVersion = autoInflight._ver || (autoInflight._ver = {});
     autoVersion[src] = (autoVersion[src] || 0) + 1;
     delete autoData[src];
     delete autoInflight[src];
+    if (src === "inbox") inboxKnown = { authVersion: -1 };
   }
   function autoSources(tab, sub) {
     if (tab === "events") return ["triggers", "inbox"];
@@ -334,7 +336,9 @@ duomuApp.register(function* (shared) {
     }
     if (autoInflight[src]) delete autoInflight[src];
     autoStartedVersion[src] = Math.max(autoStartedVersion[src] || 0, reqVersion);
-    const request = src === "settings" ? (0, shared.readSuperSettings)() : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
+    if (src === "inbox" && inboxKnown.authVersion !== authVersion) inboxKnown = { authVersion };
+    const request = src === "settings" ? (0, shared.readSuperSettings)()
+      : src === "inbox" ? (0, shared.api)(AUTO_PATH.inbox, { known: inboxKnown }) : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
     const authChanged = () => authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
     const superseded = () => (autoVersion[src] || 0) !== reqVersion || autoInflight[src] !== p;
     const p = request.then((r) => {
@@ -353,7 +357,9 @@ duomuApp.register(function* (shared) {
           inboxDocAccount = account;
         }
       }
+      const changed = autoData[src] !== r;
       autoData[src] = r;
+      if (src === "inbox" && changed) shared.tabShell?.parkedStale("inbox");
       if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {
         shared.applyMobileQuickviewSetting(!!r.settings.mobile_quickview, authVersion);
       }

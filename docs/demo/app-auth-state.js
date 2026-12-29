@@ -100,6 +100,7 @@ duomuApp.register(function* (shared) {
     const appEl = (0, shared.$)("#app");
     if (appEl && !appEl.hidden) loginError = null;
     renderLoginError();
+    shared.tabShell?.reset();
     if (view === "wb") shared.workbench.close();
     if (view === "settings") shared.closeSettings();
     shared.closeShortcutDialog?.();
@@ -535,7 +536,7 @@ duomuApp.register(function* (shared) {
             (0, shared.saveSuperRead)();
           }
           (0, shared.renderBackgroundChat)(opts);
-        }
+        } else if (doChat) shared.tabShell?.parkedStale("chat"); // left before this frame
       };
       if (typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden)) {
         bgFrame = requestAnimationFrame(run);
@@ -647,6 +648,7 @@ duomuApp.register(function* (shared) {
       }
       if (view === "pane") (0, shared.renderHead)();
       if (view !== "collie") shared.renderTaskPanel();
+      shared.tabShell?.parkedStale("chat", "today");
       if (view === "collie") {
         const followBase = bgWantFollow && bgFollowPrev ? bgFollowPrev : previous;
         const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(followBase, follow) &&
@@ -694,12 +696,14 @@ duomuApp.register(function* (shared) {
       state = next;
       if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
       queueBgSide();
+      shared.tabShell?.parkedStale("today");
       if (view === "pane") (0, shared.renderHead)();
-      if (view === "collie") {
+      if (view === "collie" || shared.tabShell?.isParked("chat")) {
         const nextStateChatSig = stateChatSig(next, sup);
         if (nextStateChatSig !== lastStateChatSig) {
           lastStateChatSig = nextStateChatSig;
-          queueBgChat();
+          if (view === "collie") queueBgChat();
+          else shared.tabShell.parkedStale("chat");
         }
       }
       if (view === "wb") shared.workbench.refreshAgenda();

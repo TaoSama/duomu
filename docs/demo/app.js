@@ -259,6 +259,8 @@ duomuApp.register(function* (shared) {
     shared.inboxDetails.clear();
     shared.inboxLoading = null;
     shared.inboxDetail = shared.inboxPreview = null;
+    (0, shared.invalidateAuto)("inbox");
+    shared.inboxWindow?.reset();
     if (!("caches" in window)) return;
     try {
       for (const k of await caches.keys()) if (all ? (k.startsWith("duomu-") || k.startsWith("collie-")) : (k === shared.IMG_CACHE || k === "collie-img")) await caches.delete(k);
@@ -553,7 +555,7 @@ duomuApp.register(function* (shared) {
       if (!startupContentShown || (0, shared.$)("#app").hidden) return;
       (0, shared.renderSide)();
       if (shared.view === "pane") (0, shared.renderHead)();
-      if (shared.view === "collie") (0, shared.renderSuper)();
+      if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
     }).catch((err) => { if (err?.name !== "AbortError") console.warn("loading startup device state:", err); });
     let sesTid = 0;
     if (!fromSnap && attemptCtrl && typeof BOOT_SESSION_TIMEOUT_MS === "number") {
@@ -623,7 +625,7 @@ duomuApp.register(function* (shared) {
         if (!(0, shared.$)("#app").hidden) {
           if (needSuperBeforeShow && location.hash === initialHash) (0, shared.route)();
           (0, shared.renderSide)();
-          if (shared.view === "collie") (0, shared.renderSuper)();
+          if (shared.view === "collie") (0, shared.renderSuper)(); else shared.tabShell?.parkedStale("chat");
         }
       });
     }
@@ -677,6 +679,7 @@ duomuApp.register(function* (shared) {
     offerLocalApp();
     (0, shared.syncPush)();
     setTimeout(saveSnap, 5000);
+    void shared.tabShell?.warm();
   }
 
   // On a computer that serves Duomu at 127.0.0.1 (a node, or the hub's own
