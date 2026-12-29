@@ -387,3 +387,67 @@ test("narrow phone 390px solo context preserves label when status and queue are 
   assert.equal(m.where, null, "390px solo ctx: #router-where hidden");
   assert.equal(m.ctxLabelVisible, true, "390px solo ctx: keeps 上下文 label when #router-ctx is the only visible meta item");
 });
+
+test("foldable grip distinguishes scrolling, dragging and interrupted touches", async (t) => {
+  const size = { width: 709, height: 735 };
+  const page = await open(t, size);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, x, y = 400) => cdp.send("Input.dispatchTouchEvent", {
+    type, touchPoints: x === undefined ? [] : [{ x, y }],
+  });
+  const check = async (width, saved) => {
+    assert.deepEqual(await page.evaluate(() => [
+      document.querySelector(".side").offsetWidth, localStorage.getItem("duomu.compactSideW"),
+      !!document.querySelector("body.dragging, #side-grip.on"),
+    ]), [width, saved, false]);
+    assert.ok(await page.locator("#foot-more").evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.right - 2, r.top + r.height / 2));
+    }), "the entire More button remains tappable");
+  };
+  await check(268, null);
+  for (const [x, selector] of [[266, ".side-scroll"], [272, "#v-duomu .viewer"]]) {
+    const pane = page.locator(selector);
+    await pane.evaluate(el => { el.scrollTop = 0; });
+    await touch("touchStart", x);
+    await touch("touchMove", x + 1, 340);
+    await touch("touchMove", x + 2, 240);
+    await touch("touchEnd");
+    assert.ok(await pane.evaluate(el => el.scrollTop > 0), selector + " scrolls from divider");
+    await check(268, null);
+  }
+  await touch("touchStart", 274);
+  await touch("touchMove", 275);
+  await touch("touchEnd");
+  await check(268, null);
+  const grip = page.locator("#side-grip");
+  const ink = () => grip.evaluate(el => getComputedStyle(el, "::after").backgroundColor);
+  const idle = await ink();
+  assert.notEqual(idle, "rgba(0, 0, 0, 0)");
+  await touch("touchStart", 274);
+  await touch("touchMove", 306);
+  await page.waitForFunction(() => document.querySelector(".side").offsetWidth === 300);
+  assert.notEqual(await ink(), idle);
+  await touch("touchCancel");
+  await check(268, null);
+  await touch("touchStart", 264);
+  await touch("touchMove", 296);
+  await touch("touchEnd");
+  await check(300, "300");
+  await touch("touchStart", 300);
+  await touch("touchMove", 320);
+  await page.waitForFunction(() => document.querySelector(".side").offsetWidth === 320);
+  await page.setViewportSize({ ...size, width: 390 });
+  await grip.waitFor({ state: "hidden" });
+  await touch("touchEnd");
+  await page.setViewportSize(size);
+  await grip.waitFor();
+  await check(300, "300");
+  await touch("touchStart", 300);
+  await touch("touchMove", 120);
+  await touch("touchEnd");
+  await check(222, "222");
+  await grip.tap();
+  await grip.tap();
+  await check(268, "0");
+});

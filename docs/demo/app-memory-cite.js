@@ -188,7 +188,8 @@ duomuApp.register(function* (shared) {
     if (top + shownHeight > viewportHeight - 16) top = Math.max(12, rect.top - shownHeight - 8);
     return { left: Math.round(left), top: Math.round(top), maxHeight };
   }
-  window.duomuMemoryCite = { inline, rewrite, detail, memoryDetail, place };
+  const strip = (text) => String(text || "").replace(/<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi, "").trimEnd();
+  window.duomuMemoryCite = { inline, rewrite, strip, detail, memoryDetail, place };
   yield;
 
   const pop = document.createElement("div");

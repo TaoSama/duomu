@@ -281,7 +281,6 @@
     "wb.outcomesErr": ["暂时无法读取结案记录", "Couldn't load outcomes"],
     "wb.outcomesEmpty": ["今天还没有结案、发布或结论记录", "No closed tasks, releases, or conclusions today"],
     "wb.secActivity": ["我正在做的", "In progress"],
-    "wb.sessionsLink": ["会话", "Sessions"],
     "wb.activityEmpty": ["当前没有运行中的任务或会话", "No active tasks or sessions"],
     "wb.secAttention": ["需要我处理或关注", "Needs attention"],
     "wb.attentionEmpty": ["当前没有需要处理的事项", "Nothing needing attention right now"],

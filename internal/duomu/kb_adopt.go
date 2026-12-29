@@ -29,6 +29,7 @@ type kbRecoveryState struct {
 	Through      int64              `json:"through"`
 	End          int64              `json:"end"`
 	Limit        int                `json:"limit"`
+	Extended     bool               `json:"extended,omitempty"`
 	GapBaseline  int64              `json:"gap_baseline"`
 	AcceptedGaps bool               `json:"accepted_gaps,omitempty"`
 	Releasing    bool               `json:"releasing,omitempty"`
@@ -267,7 +268,10 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 		if !state.Started || state.Releasing || r.Owner == nil || r.Owner.ID != state.ID || r.Owner.Release || r.Owner.Limit != state.Limit {
 			return next, errKBAdoptConflict
 		}
-		if in.Through < state.Through || in.Through > state.End || in.Limit < state.Limit || in.Limit > kbRecoveryMaxCalls {
+		if in.Limit > kbRecoveryDefaultCeiling && in.Limit > state.Limit && in.Confirmation != "raise-recovery-limit" {
+			return next, errors.New("提高恢复调用上限需要明确确认累计额度")
+		}
+		if in.Through < state.Through || in.Through > state.End || in.Limit < state.Limit {
 			return next, errors.New("不得降低已批准的进度或超过恢复范围和模型调用上限")
 		}
 		if r.InBatch != 0 && in.Through != state.Through || (in.Through == state.Through && in.Limit == state.Limit) {
@@ -280,13 +284,24 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 			return next, errors.New("积压序列已变化或模型额度已用尽，请核对")
 		}
 		state.Through, state.Limit = in.Through, in.Limit
+		state.Extended = state.Limit > kbRecoveryDefaultCeiling
 	case "release":
-		if !state.Started || state.Releasing || state.Through != state.End || r.Remaining != 0 || r.Owner == nil || r.Owner.ID != state.ID || (in.Confirmation != "resume-normal-processing" && in.Confirmation != "resume-after-source-gaps") {
+		// A durable source ACK is independent of model completion. Pending
+		// work stays in the same catalog and resumes after the owner handshake.
+		resumePending := in.Confirmation == "resume-with-pending"
+		if !resumePending && in.Confirmation != "resume-normal-processing" && in.Confirmation != "resume-after-source-gaps" {
+			return next, errKBAdoptConflict
+		}
+		if !state.Started || state.Releasing || state.Through != state.End || r.Remaining != 0 ||
+			r.Owner == nil || r.Owner.ID != state.ID || r.Owner.Release || r.Owner.Limit != state.Limit {
 			return next, errKBAdoptConflict
 		}
 		var final kbOwnerInspection
-		if err := p.nodeControl(ctx, next.Machine, "inspect", next.Epoch, nil, &final); err != nil || final.Epoch != next.Epoch || final.Cursor > state.End || final.Pending != 0 || !final.Leased {
-			return next, errors.New("请确认运行库已接收指定范围且所有待处理任务已经完成")
+		if err := p.nodeControl(ctx, next.Machine, "inspect", next.Epoch, nil, &final); err != nil || final.Epoch != next.Epoch || final.Cursor > state.End || final.Objects <= 0 || !final.Leased {
+			return next, errors.New("请核对运行库归属、租约和已接收范围")
+		}
+		if final.Pending != 0 && !resumePending {
+			return next, errors.New("运行库仍有待办，请明确确认转为正常处理")
 		}
 		if r.Gaps != state.GapBaseline || (final.Cursor != state.End || state.AcceptedGaps) && in.Confirmation != "resume-after-source-gaps" {
 			return next, errors.New("来源出现缺口，请核对缺口计数和实际游标再解除")
@@ -296,7 +311,7 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 		}
 		state.Releasing = true
 	case "finish":
-		if !state.Releasing || r.Owner == nil || r.Owner.ID != state.ID || !r.Owner.Release {
+		if !state.Releasing || r.Owner == nil || r.Owner.ID != state.ID || r.Owner.Limit != state.Limit || !r.Owner.Release {
 			return next, errKBAdoptConflict
 		}
 		next.Recovery = nil

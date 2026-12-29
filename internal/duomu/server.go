@@ -41,6 +41,9 @@ type Server struct {
 	ext             *extHost   // hub only: extensions and their conversations
 	auths           *Auth      // hub only: paired devices and computers
 	node            bool       // serving the node API inside a tunnel (no auth, no super)
+	xferUploads     xferUploadManager
+	xferHashes      xferFileHashCache
+	dlTickets       downloadTicketStore
 	routerFilesMu   sync.Mutex // node only: serializes /api/router/files snapshots and updates
 
 	port       int      // hub only: listening port, for addresses
@@ -52,6 +55,11 @@ type Server struct {
 	headless        headlessManager // exited CLI sessions running a native headless turn
 	sessionLaunches sessionLaunchLocks
 	restart         serverRestartSignal
+	connExpiry      connExpiryManager
+
+	nodeRestartTargetMu sync.RWMutex
+	nodeRestartHubURL   string
+	nodeRestartToken    string
 
 	leaderObservers leaderNodeProgress
 	contextLaunches sync.Map // local pane id → cached contextLaunch
@@ -160,10 +168,13 @@ func (s *Server) Routes() http.Handler {
 		if c, _, ok := requestTokenCookie(r); ok {
 			setTokenCookie(w, r, c.Value)
 		}
-		writeJSON(w, 200, map[string]any{"ok": true})
+		writeJSON(w, 200, map[string]any{"ok": true, "principal": xferPrincipalTag(s.xferPrincipal(r))})
 	})
 	api("GET /api/events", s.streamState)
 	api("POST "+previewMintPath, s.mintPreview)
+	api("POST "+downloadTicketMintPath, s.mintDownloadTicket)
+	mux.HandleFunc("GET "+downloadTicketPrefix+"{ticket}", s.serveDownloadTicket)
+	mux.HandleFunc("POST "+downloadTicketPrefix+"{ticket}", s.serveDownloadTicket)
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return s.auth(s.routed(h)) })
 	mux.Handle("GET /api/file", s.auth(s.routed(s.routeFile)))
 	s.superRoutes(mux)
@@ -223,6 +234,11 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("POST /api/panes/{id}/close", wrap(s.closePane))
 	mux.Handle("POST /api/workspaces/{id}/close", wrap(s.closeWorkspace))
 	mux.Handle("POST /api/uploads", wrap(s.upload))
+	mux.Handle("POST "+uploadXferPath+"sessions", wrap(s.uploadXfer))
+	mux.Handle("GET "+uploadXferPath+"sessions/{id}", wrap(s.uploadXfer))
+	mux.Handle("PUT "+uploadXferPath+"sessions/{id}", wrap(s.uploadXfer))
+	mux.Handle("DELETE "+uploadXferPath+"sessions/{id}", wrap(s.uploadXfer))
+	mux.Handle("POST "+uploadXferPath+"sessions/{id}/commit", wrap(s.uploadXfer))
 	mux.Handle("GET /api/titles", wrap(s.getTitles))
 	mux.Handle("GET /api/models", wrap(s.listModels))
 	mux.Handle("GET /api/commands", wrap(s.listCommands))
@@ -654,10 +670,10 @@ func cors(h http.Handler) http.Handler {
 			hd := w.Header()
 			hd.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 			hd.Add("Vary", "Origin")
-			hd.Set("Access-Control-Expose-Headers", "X-Duomu-Web, X-Collie-Web, X-File-Kind, X-File-Size, X-File-Path, X-File-Thumb, X-File-Version, X-File-Cached, Content-Disposition")
+			hd.Set("Access-Control-Expose-Headers", "X-Duomu-Web, X-Collie-Web, X-File-Kind, X-File-Size, X-File-Path, X-File-Thumb, X-File-Version, X-File-Cached, Content-Disposition, Accept-Ranges, Content-Range, ETag, Content-Length, X-Duomu-SHA256, X-Duomu-Xfer")
 			if r.Method == http.MethodOptions {
-				hd.Set("Access-Control-Allow-Methods", "GET, HEAD, POST")
-				hd.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				hd.Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE")
+				hd.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, If-Range, X-Duomu-Chunk-SHA256")
 				hd.Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -829,6 +845,14 @@ func (s *Server) beginRestart(reason string) {
 	}
 	sup := s.sup
 	s.restart.mu.Unlock()
+	if isPlannedRestartReason(reason) {
+		s.scheduleConnStateExpiry("", now, now.Add(hubRestartClientGrace))
+		if s.herdr != nil {
+			s.herdr.listsChanged()
+		}
+	} else {
+		s.connExpiry.stopAll()
+	}
 	sup.beginShutdown()
 }
 

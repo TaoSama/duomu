@@ -66,6 +66,8 @@ type kbPlacement struct {
 	lastPrune       time.Time
 	outcomeInstance string
 	outcomeAck      uint64
+
+	lastGenerationAlert string
 }
 
 func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
@@ -119,6 +121,10 @@ func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 		next.Machine != last.Machine || next.Epoch != last.Epoch || next.Stage != last.Stage || next.Error != last.Error {
 		next.Rev++
 		p.view.Store(next)
+		if a, ok := next.generationAlert(); ok && a.ID != p.lastGenerationAlert {
+			p.lastGenerationAlert = a.ID
+			p.host.sup.resourceAlertBecameVisible(a.Reason, a.ID, false)
+		}
 		p.host.sup.kb.notifyChanged()
 		return
 	}
@@ -143,7 +149,7 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 		}
 	}
 	if recovery := p.record.Recovery; recovery != nil {
-		cfg.Recovery = &kbRecoveryBudget{ID: recovery.ID, Limit: recovery.Limit, Release: recovery.Releasing}
+		cfg.Recovery = &kbRecoveryBudget{ID: recovery.ID, Limit: recovery.Limit, Extended: recovery.Extended, Release: recovery.Releasing}
 	}
 	return cfg
 }

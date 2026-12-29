@@ -3,7 +3,7 @@
  * With larkx on, a readable link in a message's text also gets a compact
  * reply-file card, and the card, attachment cards and the link itself open
  * in the Feishu reader. Otherwise everything stays a plain link to Feishu.
- * The inbox keeps its own inline read buttons (app-lark-artifact-reader.js).
+ * The inbox handles its own Feishu links directly (app-lark-artifact-reader.js).
  * Standalone like the reader; app-lark-artifact-inbox.js wires in the app. */
 (() => {
   "use strict";
@@ -37,6 +37,7 @@
   document.addEventListener("click", (event) => {
     if (!reader.readable() || event.defaultPrevented || event.button !== 0 ||
       event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (event.target.closest?.(".im-link-ext")) return;
     const a = event.target.closest?.("a[href]");
     const url = a && (a.dataset.larkUrl || a.getAttribute("href") || "");
     const ref = url && C.larkDocRef(url);

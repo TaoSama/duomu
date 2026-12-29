@@ -107,6 +107,7 @@ export function loadAlerts(options = {}) {
     vm.runInContext(i18nSource, sandbox);
     vm.runInContext(readWeb("i18n-chat.js"), sandbox);
     vm.runInContext(readWeb("i18n-automation.js"), sandbox);
+    vm.runInContext(readWeb("i18n-ext.js"), sandbox);
     vm.runInContext(i18nServerSource, sandbox);
     shared.tx = (key, zh, vars) => sandbox.DuomuI18n.t(key, vars) ?? String(zh);
   }

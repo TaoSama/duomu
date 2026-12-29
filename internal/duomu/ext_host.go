@@ -62,6 +62,8 @@ type extHost struct {
 	marketMu         sync.Mutex // the marketplaces' list and tokens
 	marketRefresh    atomic.Bool
 	autoWake         chan struct{}
+	alertWake        chan struct{}
+	alertViews       atomic.Pointer[[]resourceAlertView]
 	updateLocks      sync.Map
 	updateMu         sync.Mutex
 	updateJobs       map[string]ExtUpdateJob
@@ -147,7 +149,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	store := newExtStore(sp.db)
 	h := &extHost{s: s, sp: sp, home: home, store: store,
 		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
-		drafts: map[string]*inboxDraft{}, autoWake: make(chan struct{}, 1),
+		drafts: map[string]*inboxDraft{}, autoWake: make(chan struct{}, 1), alertWake: make(chan struct{}, 1),
 		updateJobs: map[string]ExtUpdateJob{}, deferredUpdates: map[string]extDeferredUpdate{},
 		updateStartWait: extUpdateStartWait, updateStableWait: extUpdateStableWait, updatePollWait: extUpdatePollWait}
 	h.lastPendingSig.Store("")
@@ -283,6 +285,7 @@ func (h *extHost) Run(ctx context.Context) {
 	}
 	h.mu.Unlock()
 	go h.watchInboxChannels(ctx)
+	go h.watchExtensionAlerts(ctx)
 	go h.runAutoUpdates(ctx)
 	h.refreshLocal(ctx)
 	t := time.NewTicker(extLocalEvery)
@@ -485,6 +488,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 		}
 	}
 	h.sets[id] = x
+	h.wakeExtensionAlerts()
 	h.saveSetsLocked()
 	pendingSwitched := id == larkxID && h.refreshLarkPendingLocked()
 	old := h.runs[id]
@@ -614,6 +618,7 @@ func (r *extRun) loop(ctx context.Context) {
 			r.dialErr = err.Error()
 		}
 		r.mu.Unlock()
+		r.h.wakeExtensionAlerts()
 		r.clearUsageProvider()
 		t := time.NewTimer(extRedialWait)
 		select {
@@ -665,9 +670,7 @@ func (r *extRun) session(ctx context.Context) error {
 	r.mu.Lock()
 	r.peer, r.dialErr = peer, ""
 	r.proc = extProcState{State: extStarting}
-	if inboxStatusChannel(r.man.ID) {
-		r.channelAttachedAt = time.Now()
-	}
+	r.channelAttachedAt = time.Now()
 	r.mu.Unlock()
 	go func() { <-sctx.Done(); conn.Close() }()
 	go r.housekeep(sctx, peer)
@@ -819,6 +822,7 @@ func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Statu
 		r.channelHealthyAt = at
 	}
 	r.mu.Unlock()
+	r.h.wakeExtensionAlerts()
 	if r.man.ID == larkBotID && st.Bots != nil && st.State != extproto.ErrNotReady {
 		r.cacheLarkBotViews(st.Bots, at)
 	}
@@ -912,6 +916,9 @@ func (r *extRun) event(name string, params json.RawMessage) {
 		reattached := r.statusAt.Before(r.channelAttachedAt)
 		r.proc = st
 		r.mu.Unlock()
+		if was != st.State || st.Paused {
+			r.h.wakeExtensionAlerts()
+		}
 		if st.State != extRunning {
 			r.clearUsageProvider()
 		}
