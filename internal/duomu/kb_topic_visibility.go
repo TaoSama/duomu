@@ -46,9 +46,8 @@ func kbTopicDerivedStaleWith(q kbDBQuerier, topic *kbObject, meta kbEntityMeta, 
 
 // Content invalidation never revokes a human's explicit title-only publication.
 // Only setPrivate grants/revokes it. Public reads recheck the owner and title.
-func kbDeleteTopicSearchDocsTx(tx *sql.Tx, topicID string) error {
-	_, err := deleteSearchDoc(tx, "kb:topic:"+topicID)
-	return err
+func kbDeleteTopicSearchDocsTx(tx *sql.Tx, topicID string) (removed bool, err error) {
+	return deleteSearchDoc(tx, "kb:topic:"+topicID)
 }
 
 // kbTopicsCiting lists every topic referencing any of the sources, directly or
@@ -104,7 +103,7 @@ func kbInvalidateTopicsTx(tx *sql.Tx, topicIDs []string, now int64) error {
 		if err := saveKBEntityMetaTx(tx, meta); err != nil {
 			return err
 		}
-		if err := kbDeleteTopicSearchDocsTx(tx, id); err != nil {
+		if _, err := kbDeleteTopicSearchDocsTx(tx, id); err != nil {
 			return err
 		}
 	}

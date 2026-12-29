@@ -342,6 +342,8 @@ func TestKBNotedGeneratedNodeSurvivesLastSourceRemoval(t *testing.T) {
 func TestKBRulesRearmSkippedGenerationForSameArchive(t *testing.T) {
 	sp, call := newKBTestEnv(t)
 	startKBEngine(t, sp)
+	sp.kb.cancel() // no background pass between the steps below
+	sp.kb.wg.Wait()
 	source := kbJobObject(t, sp)
 	ctx, in := context.Background(), sp.kb.ingest
 	if _, err := sp.db.Exec(`UPDATE kb_jobs SET status=? WHERE object_id=? AND lane=?`,

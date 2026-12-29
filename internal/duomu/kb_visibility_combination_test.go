@@ -35,6 +35,20 @@ func (c kbCombo) say(source, ref, id, sender, text string) kbEvent {
 	return ev
 }
 
+// failLine is a line that could not be stored when it came; reingest files it.
+func (c kbCombo) failLine(source, ref, text string) string {
+	c.Helper()
+	id := insertLegacyFailedOutboxForTest(c.T, c.db, kbEvent{Source: source, Ref: ref, ChatName: "房间" + ref, MsgID: "late", Sender: "Late",
+		SenderID: "Late", ChatKind: "dm", Text: text}, c.kb.clock().Unix()-3600)
+	c.kb.ingest.recordOutboxFailReason(id, kbOutboxReasonMissingSearchProject)
+	return id
+}
+
+func (c kbCombo) reingest(id string) string {
+	c.Helper()
+	return c.post("/api/super/kb/outbox/reingest", "", kbBody{"event_ids": []string{id}}, http.StatusOK)
+}
+
 // distill files what the topic lane would: a new topic known only by a pending
 // candidate, and an accepted point in an existing topic. word marks both.
 func (c kbCombo) distill(source, kind, word, suffix string) {

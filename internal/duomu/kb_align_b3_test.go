@@ -59,6 +59,10 @@ func kbB3TestSuper(t *testing.T) *Super {
 	t.Helper()
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
+	// The tests drive each pass themselves; the background one would prune
+	// their hand-made projects as soon as a run takes longer than its interval.
+	sp.kb.cancel()
+	sp.kb.wg.Wait()
 	return sp
 }
 

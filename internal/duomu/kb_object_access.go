@@ -7,8 +7,7 @@ import "database/sql"
 // extracted from a conversation inherits its source's access restrictions.
 var kbDocumentOriginVisible = `(o.kind<>'doc' OR NOT EXISTS (
  SELECT 1 FROM kb_items i WHERE i.object_id=o.object_id AND i.source_chat_id<>''
- AND NOT (EXISTS (SELECT 1 FROM kb_objects origin WHERE origin.object_id=i.source_chat_id
-  AND origin.status IN ('active','fading') AND origin.sensitive=0 AND (origin.expire_at=0 OR origin.expire_at>unixepoch()))
+ AND NOT (EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=i.source_chat_id AND ` + kbLiveLinkTarget + `)
   AND ` + kbNotRemoved("o.object_id", "i.source_chat_id") + kbDocumentCitation.unmixed(kbLevelLive) + `)))`
 
 // kbDocumentCitation is the item i of document o, dated by its link to the chat.

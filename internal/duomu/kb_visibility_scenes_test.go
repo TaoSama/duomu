@@ -1,6 +1,9 @@
 package duomu
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+)
 
 type comboScene struct {
 	// build returns the hidden archive, a node linked to it and what stays visible.
@@ -35,6 +38,15 @@ var comboScenes = map[string]comboScene{
 		c.say("ext:larkx", "secret1", "s2", "Carol", comboSecret+"合并期原话 "+comboURL)
 		c.distill(a, kbKindChat, comboSecret, "中")
 		c.logLine("work", a, comboSecret+"进展")
+		c.unmerge(id)
+		return b, "work"
+	}},
+	"chat split after a line was filed late": {func(c kbCombo) (string, string) {
+		a, b := c.rooms()
+		id := c.merge(a, b, kbKindChat)
+		if got := c.reingest(c.failLine("ext:larkx", "secret1", comboSecret+"补回 "+comboURL)); !strings.Contains(got, `"stored":1`) {
+			c.Errorf("late line: %s", got)
+		}
 		c.unmerge(id)
 		return b, "work"
 	}},

@@ -96,7 +96,7 @@ func kbReadMeta(q kbDBQuerier, obj *kbObject) (kbEntityMeta, error) {
 	trusted := true
 	if obj.Kind != kbKindTopic {
 		trusted, err = kbSummaryUsable(q, obj.ID, obj.Kind)
-	} else if m.OneLine != "" || m.Goal != "" || m.MyRole != "" || len(m.Aliases)+len(m.Tags)+len(m.Keywords) > 0 {
+	} else if m.OneLine != "" || m.Goal != "" || m.MyRole != "" || m.Importance != "" || len(m.Aliases)+len(m.Tags)+len(m.Keywords) > 0 {
 		err = kbQueryValue(q, "SELECT "+kbTopicMetadataVisibleSQL("m.object_id")+" FROM kb_entity_meta m WHERE m.object_id=?", []any{obj.ID}, &trusted)
 	}
 	if err != nil {

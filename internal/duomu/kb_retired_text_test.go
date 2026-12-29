@@ -139,6 +139,20 @@ func TestKBRetiredTextNeverReturns(t *testing.T) {
 	}
 }
 
+// An archive may outlive its last line, for instance because it is also known
+// from another app. Its text is retired like any other.
+func TestKBForgetRetiresArchiveWithoutLines(t *testing.T) {
+	c := kbCombo{kbMatrix: newKBMatrix(t, false)}
+	_, b := c.rooms()
+	c.cacheProfile(b, kbCombinedSecret)
+	c.exec("DELETE FROM search_docs WHERE doc_id=?", "kb:chat:"+b) // Its rows come from receipts.
+	c.exec("INSERT INTO kb_provenance(object_id,source,ref,locator,first_seen_at,last_seen_at) VALUES(?,'ext:wechat','other','1',1,1)", b)
+	c.post("/api/kb/sources/forget", "", kbBody{"source": "ext:larkx"}, http.StatusOK)
+	if got := c.profileReads(b); strings.Contains(got, kbCombinedSecret) {
+		t.Errorf("forgotten text is still shown: %s", got)
+	}
+}
+
 // The same for a document, whose stored fields were shown by the single-kind
 // list without any check.
 func TestKBRetiredDocumentFieldsAreNotListed(t *testing.T) {
@@ -371,6 +385,64 @@ func TestKBRetiredArchiveKeepsLockedFields(t *testing.T) {
 			t.Errorf("%s: %s", path, body)
 		}
 	}
+}
+
+// Filing a failed line late is one more way in. It is refused as long as the
+// archive is hidden, for good once it was purged, and works after a restore.
+func TestKBLateLineNeverEntersHiddenArchive(t *testing.T) {
+	const text = comboSecret + "补回 " + comboURL
+	for way, hide := range comboWays {
+		if way == "excluded" || way == "forgotten" {
+			continue // the first concerns one topic or project; the other has its own test
+		}
+		for _, folded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/folded=%v", way, folded), func(t *testing.T) {
+				t.Parallel()
+				c := newKBCombo(t, comboScene{func(c kbCombo) (string, string) {
+					_, b := c.rooms()
+					if folded {
+						home := kbObjectIDFor(c.say("ext:larkx", "home", "h1", "Bob", comboSecret+"主会话"))
+						c.merge(home, b, kbKindChat)
+						b = home
+					}
+					return b, "work"
+				}})
+				hide(c)
+				if way == "purged" && !folded {
+					// A new message starts the archive again.
+					c.say("ext:larkx", "secret1", "s9", "Bob", "后来的消息")
+				}
+				before := c.counts()
+				id := c.failLine("ext:larkx", "secret1", text)
+				got := c.reingest(id)
+				if strings.Contains(got, `"stored":1`) || c.counts() != before {
+					t.Errorf("filed into a hidden archive: %s; %s -> %s", got, before, c.counts())
+				}
+				c.checkHidden("late line", "/trash")
+				if way != "trashed" {
+					return
+				}
+				c.post("/api/kb/trash/restore", "", kbBody{"object_id": c.hidden}, http.StatusOK)
+				again := c.reingest(id)
+				if hits, err := c.kb.kbSearch(t.Context(), "补回", "", 20, false); err != nil || len(hits) == 0 {
+					t.Errorf("not filed after the restore: %s %v", again, err)
+				}
+			})
+		}
+	}
+}
+
+// Forgetting a source also removes its lines that were never stored.
+func TestKBForgottenLineCannotBeFiledLate(t *testing.T) {
+	c := kbCombo{kbMatrix: newKBMatrix(t, false)}
+	c.rooms()
+	id := c.failLine("ext:larkx", "secret1", comboSecret+"补回")
+	c.post("/api/kb/sources/forget", "", kbBody{"source": "ext:larkx"}, http.StatusOK)
+	got := c.reingest(id)
+	if !strings.Contains(got, `"rejected":1`) {
+		t.Errorf("reply: %s", got)
+	}
+	assertKBSourceTestCount(t, c.db, "SELECT count(*) FROM kb_receipts WHERE ref='secret1'", 0)
 }
 
 // Without conflicts an exclusion moves along and comes back.

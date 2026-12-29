@@ -34,20 +34,9 @@ func kbDerivedVisibleSQL(idExpr string) string {
  )))`
 }
 
-func kbDerivedVisible(q kbQuerier, id string) (bool, error) {
-	rows, err := kbQuery(q, "SELECT "+kbDerivedVisibleSQL("?"), id)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return false, rows.Err()
-	}
-	var visible bool
-	if err := rows.Scan(&visible); err != nil {
-		return false, err
-	}
-	return visible, rows.Err()
+func kbDerivedVisible(q kbQuerier, id string) (visible bool, err error) {
+	err = kbQueryValue(q, "SELECT "+kbDerivedVisibleSQL("?"), []any{id}, &visible)
+	return visible, err
 }
 
 // Keep human-owned fields and scheduling state, never unverified model text.

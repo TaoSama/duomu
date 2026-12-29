@@ -35,6 +35,8 @@ func ensureKBPastMerges(db *sql.DB, store *kbStore) error {
 	ddl := `
 CREATE TABLE IF NOT EXISTS kb_past_merges(src TEXT NOT NULL, other TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL,
  PRIMARY KEY(src,other,since,until)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS kb_links_excluded_from ON kb_links(from_id,to_id) WHERE state='excluded';
+CREATE INDEX IF NOT EXISTS kb_links_excluded_to ON kb_links(to_id,from_id) WHERE state='excluded';
 DROP VIEW IF EXISTS kb_past_merges_live;
 CREATE VIEW kb_past_merges_live AS WITH RECURSIVE mixed(src,other,since,until) AS (
   SELECT primary_id,merged_id,created_at,CASE WHEN undone_at<created_at THEN 9223372036854775807 ELSE undone_at END
@@ -62,8 +64,9 @@ CREATE VIEW kb_past_merges_live AS WITH RECURSIVE mixed(src,other,since,until) A
 	return tx.Commit()
 }
 
-// nameFoldedArchives fills in merged_id of merges older than that column. Without it nothing tells which archive the primary's text of that
-// period also quotes, and all of it would stay hidden.
+// nameFoldedArchives fills in merged_id of merges older than that column.
+// Without it nothing tells which archive the primary's text of that period also
+// quotes, and all of it would stay hidden.
 func nameFoldedArchives(db *sql.DB, store *kbStore) error {
 	paths, err := kbStringColumn(db.Query(`SELECT manifest_path FROM kb_merges WHERE merged_id=''`))
 	if err != nil {
@@ -87,6 +90,10 @@ func nameFoldedArchives(db *sql.DB, store *kbStore) error {
 // as overlapping every merge.
 type kbCitation struct{ Owner, Src, Since, Until string }
 
+// kbAfterMerges dates text that was provably written after every past split. It
+// is one less than the end of a split whose time is unknown, which covers all.
+const kbAfterMerges = "9223372036854775806"
+
 // kbLevel is a condition on kb_objects o that a cited archive has to satisfy.
 // open is the view of the once merged archives that do.
 type kbLevel struct{ readable, open string }
@@ -95,6 +102,8 @@ var (
 	kbLevelLive     = kbLevel{kbLiveLinkTarget, "kb_open_live"}
 	kbLevelArchive  = kbLevel{kbReadableArchive, "kb_open_archive"}
 	kbLevelEvidence = kbLevel{kbReadableEvidence, "kb_open_evidence"}
+
+	kbLevels = []kbLevel{kbLevelLive, kbLevelArchive, kbLevelEvidence} // each includes the ones before it
 )
 
 // visible is the SQL condition that Owner may show what it took from Src: every
@@ -141,10 +150,10 @@ var kbLinkedArchiveVisible = `(o.object_id IS NOT NULL AND ` + kbReadableArchive
 // be read, once per level. Each view only builds on the ones before it.
 func kbOpenMergesDDL() string {
 	ddl := ""
-	for _, l := range []kbLevel{kbLevelLive, kbLevelArchive, kbLevelEvidence} {
+	for _, l := range kbLevels {
 		ddl += "DROP VIEW IF EXISTS " + l.open + ";\n"
 	}
-	for _, l := range []kbLevel{kbLevelLive, kbLevelArchive, kbLevelEvidence} {
+	for _, l := range kbLevels {
 		ddl += "CREATE VIEW " + l.open + " AS SELECT o.object_id FROM kb_objects o WHERE " + l.readable + ";\n"
 	}
 	return ddl
@@ -200,7 +209,7 @@ func kbFitQuery(q kbQuerier, query string) (string, error) {
 		return kbCutParts(query, kbMixBegin, kbMixEnd), nil
 	}
 	rows, err := q.Query(`SELECT other,COALESCE(MAX(kind) IN ('chat','topic'),1),
-		EXISTS (SELECT 1 FROM kb_links WHERE state='excluded' AND from_id=other UNION ALL SELECT 1 FROM kb_links WHERE state='excluded' AND to_id=other)
+		other IN (SELECT from_id FROM kb_links WHERE state='excluded' UNION SELECT to_id FROM kb_links WHERE state='excluded')
 		FROM kb_past_merges LEFT JOIN kb_objects ON object_id=other GROUP BY other`)
 	type mixed struct {
 		id              string
@@ -223,7 +232,7 @@ func kbFitQuery(q kbQuerier, query string) (string, error) {
 	}
 	replace := []string{}
 	var closed []string
-	for _, l := range []kbLevel{kbLevelLive, kbLevelArchive, kbLevelEvidence} {
+	for _, l := range kbLevels {
 		if l == kbLevelEvidence && !strings.Contains(query, kbMixClosed(l.open)) {
 			break
 		}

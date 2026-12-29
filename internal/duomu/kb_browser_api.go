@@ -107,6 +107,10 @@ func (s *Server) kbReadSummary(obj *kbObject) (string, error) {
 		summary, _, err := kbTopicSummary(eng.db, obj, eng.clock().Unix())
 		return summary, err
 	}
+	summary, err := eng.usableSummary(eng.db, obj)
+	if err != nil || summary != "" {
+		return summary, err
+	}
 	if obj.Kind == kbKindProject || obj.Kind == kbKindPerson {
 		safe, err := kbDerivedVisible(eng.db, obj.ID)
 		if err != nil {
@@ -118,10 +122,6 @@ func (s *Server) kbReadSummary(obj *kbObject) (string, error) {
 			}
 			return kbVisibleProjectSummary(eng.db, obj.ID)
 		}
-	}
-	summary, err := eng.usableSummary(eng.db, obj)
-	if err != nil || summary != "" {
-		return summary, err
 	}
 	return s.kbGeneratedSummary(obj.ID)
 }

@@ -7,9 +7,8 @@ import "fmt"
 var kbVisibleProjectLog = `(
  EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.source_id AND o.kind IN ('chat','doc')
   AND ` + kbCitation{"l.project_id", "l.source_id", "l.created_at", "l.created_at"}.visible(kbLevelArchive) + `
-  AND (o.kind<>'doc' OR NOT EXISTS (SELECT 1 FROM kb_items i JOIN kb_links x ON x.state='excluded'
-   AND ((x.from_id=l.project_id AND x.to_id=i.source_chat_id) OR (x.from_id=i.source_chat_id AND x.to_id=l.project_id))
-   WHERE i.object_id=l.source_id)))
+  AND (o.kind<>'doc' OR NOT EXISTS (SELECT 1 FROM kb_items i WHERE i.object_id=l.source_id
+   AND NOT ` + kbNotRemoved("l.project_id", "i.source_chat_id") + `)))
  OR EXISTS (SELECT 1 FROM kb_merges receipt JOIN kb_objects merged ON merged.object_id=receipt.merged_id
    WHERE receipt.merge_id=l.source_id AND receipt.primary_id=l.project_id AND receipt.split=0
     AND receipt.kind='project' AND l.source_name='' AND l.input_hash=receipt.merge_id

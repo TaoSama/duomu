@@ -82,7 +82,7 @@ func kbTopicSummary(q kbDBQuerier, topic *kbObject, now int64) (string, kbEntity
 
 func kbIndexTopicBodyTx(ctx context.Context, tx *sql.Tx, topic *kbObject, body string, index bool, now int64) error {
 	if !index {
-		removed, err := deleteSearchDoc(tx, "kb:topic:"+topic.ID)
+		removed, err := kbDeleteTopicSearchDocsTx(tx, topic.ID)
 		if err != nil {
 			return err
 		}

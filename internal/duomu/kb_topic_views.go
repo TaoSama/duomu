@@ -138,7 +138,7 @@ var kbVisibleEvidence = kbDocumentOriginVisible + " AND (o.kind NOT IN ('project
 // “no hidden objects” flag. Everything else takes the complete check below.
 var kbSingleChatProof = `(json_array_length(p.sources_json)=1 AND EXISTS (
  SELECT 1 FROM kb_objects o WHERE o.object_id=json_extract(p.sources_json,'$[0].id')
- AND o.kind='chat' AND ` + kbLiveLinkTarget + `` + kbMixBegin + ` AND o.object_id NOT IN (SELECT src FROM kb_past_merges)` + kbMixEnd + `
+ AND o.kind='chat' AND ` + kbLiveLinkTarget + kbMixBegin + ` AND o.object_id NOT IN (SELECT src FROM kb_past_merges)` + kbMixEnd + `
  AND NOT EXISTS (SELECT 1 FROM kb_links b WHERE b.from_id=p.topic_id AND b.to_id=o.object_id AND b.state='excluded')
  AND NOT EXISTS (SELECT 1 FROM kb_links b WHERE b.to_id=p.topic_id AND b.from_id=o.object_id AND b.state='excluded')))`
 
@@ -178,8 +178,8 @@ var kbTopicFallback = `(SELECT SUM(CASE WHEN refs.active AND ` + kbTopicCitation
 
 // kbTopicCitation is a row of kbTopicRefsSQL.
 var kbTopicCitation = kbCitation{"refs.tid", "refs.src",
-	"CASE WHEN refs.hash IS NOT NULL THEN CASE WHEN " + kbRefFresh + " THEN 9223372036854775806 ELSE 0 END ELSE refs.since END",
-	"CASE WHEN refs.hash IS NULL OR NOT " + kbRefFresh + " THEN refs.until ELSE 9223372036854775806 END"}
+	"CASE WHEN " + kbRefFresh + " THEN " + kbAfterMerges + " ELSE refs.since END",
+	"CASE WHEN " + kbRefFresh + " THEN " + kbAfterMerges + " ELSE refs.until END"}
 
 const kbRefFresh = `EXISTS (SELECT 1 FROM kb_objects fresh WHERE fresh.object_id=refs.src AND fresh.kind IN ('chat','doc') AND fresh.input_hash=refs.hash)`
 
@@ -197,8 +197,8 @@ func kbTopicRefsSQL(topic, onlyLinks string) string {
 // Splitting a chat replaces its input hash, so a matching one is proof that the
 // text was generated afterwards. Otherwise the link bounds its age.
 var kbGeneratedCitation = kbCitation{"g.node_id", "g.source_id",
-	"CASE WHEN o.kind IN ('chat','doc') AND g.input_hash=o.input_hash THEN 9223372036854775806 ELSE 0 END",
-	"CASE WHEN o.kind IN ('chat','doc') AND g.input_hash=o.input_hash THEN 9223372036854775806 ELSE l.updated_at END"}
+	"CASE WHEN o.kind IN ('chat','doc') AND g.input_hash=o.input_hash THEN " + kbAfterMerges + " ELSE 0 END",
+	"CASE WHEN o.kind IN ('chat','doc') AND g.input_hash=o.input_hash THEN " + kbAfterMerges + " ELSE l.updated_at END"}
 
 var kbTopicSupport = `CASE WHEN ` + kbHasPoints + ` THEN (SELECT COUNT(*)` + kbSupportedPoint + `)
  WHEN EXISTS (SELECT 1 FROM kb_topic_pending WHERE topic_id=o.object_id)

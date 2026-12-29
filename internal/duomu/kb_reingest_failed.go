@@ -662,7 +662,7 @@ func (in *kbIngest) reingestOneFailed(ctx context.Context, rawID string, req kbR
 		eventTS = now
 	}
 	expireAt := in.expireAt(decision, eventTS)
-	purged, err := in.isRefExpiredPurged(ctx, objectID, ev.Source, ev.Ref, createdAt)
+	purged, err := in.isRefExpiredPurged(ctx, ev.Source, ev.Ref, createdAt)
 	if err != nil {
 		if isKBReingestContextErr(ctx, err) {
 			return kbReingestItemResult{EventID: id, Status: "not_processed", Reason: kbReingestAbortReason(ctx.Err())}
@@ -706,6 +706,17 @@ func (in *kbIngest) reingestOneFailed(ctx context.Context, rawID string, req kbR
 	}
 	defer tx.Rollback()
 
+	// Nothing is added to an archive that is hidden now. The row stays failed,
+	// so that it can be replayed once the archive is back.
+	if hidden, err := kbArchiveHidden(tx, objectID); err != nil {
+		if isKBReingestContextErr(ctx, err) {
+			return kbReingestItemResult{EventID: id, Status: "not_processed", Reason: kbReingestAbortReason(ctx.Err())}
+		}
+		return kbReingestItemResult{EventID: id, Status: "failed", Reason: "检查目标档案状态失败"}
+	} else if hidden {
+		return kbReingestItemResult{EventID: id, Status: "rejected", Reason: "目标档案当前不可用，未写入，恢复后可重放"}
+	}
+
 	res, err := tx.ExecContext(ctx,
 		`UPDATE kb_outbox SET status=?, next_at=0 WHERE event_id=? AND status=?`,
 		kbOutboxStored, id, kbOutboxFailed,
@@ -733,8 +744,7 @@ func (in *kbIngest) reingestOneFailed(ctx context.Context, rawID string, req kbR
 
 	// Insert new archive objects with an empty input_hash so background
 	// scheduleGeneration() skips them (0 model calls). Existing objects keep
-	// their status, visibility, expiry, and input_hash untouched so hidden or
-	// expired sources are never revived and completed summaries are not rerun.
+	// their status, expiry and input_hash, so completed summaries are not rerun.
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO kb_objects(object_id,kind,path,title,parent_id,status,revision,hash,input_hash,output_hash,pinned,private,sensitive,last_seen_at,last_confirmed_at,updated_at,deleted_at,expire_at)
 		VALUES(?,?,?,?,?,'active',1,'','','',0,1,0,?,0,?,0,?)
@@ -932,6 +942,16 @@ func (in *kbIngest) shouldAdvanceReingestWatermarkTx(
 	return coveredTS, coveredEventID, true, nil
 }
 
+// kbArchiveHidden reports an archive that exists but may not be shown.
+func kbArchiveHidden(q kbDBQuerier, id string) (bool, error) {
+	if _, err := kbVisibleObject(q, id); !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	var exists bool
+	err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM kb_objects WHERE object_id=?)`, id).Scan(&exists)
+	return exists, err
+}
+
 func (in *kbIngest) settleReingestOutboxTerminal(ctx context.Context, eventID, status string) error {
 	tx, err := in.engine.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -956,14 +976,9 @@ func (in *kbIngest) settleReingestOutboxTerminal(ctx context.Context, eventID, s
 	return tx.Commit()
 }
 
-func (in *kbIngest) isRefExpiredPurged(ctx context.Context, objectID, source, ref string, createdAt int64) (bool, error) {
-	var exists int
-	if err := in.engine.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM kb_objects WHERE object_id=?)`, objectID).Scan(&exists); err != nil {
-		return false, err
-	}
-	if exists == 1 {
-		return false, nil
-	}
+// isRefExpiredPurged reports that the conversation was purged after this line.
+// A later message may have started its archive anew; the line is gone all the same.
+func (in *kbIngest) isRefExpiredPurged(ctx context.Context, source, ref string, createdAt int64) (bool, error) {
 	var expired int
 	err := in.engine.db.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM kb_outbox WHERE source=? AND ref=? AND status=? AND created_at>=?)`,

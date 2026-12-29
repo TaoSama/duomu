@@ -209,7 +209,7 @@ func kbLoadDedupeProjects(db *sql.DB) ([]kbDedupeProject, error) {
 	out := make([]kbDedupeProject, 0, len(raw))
 	byID := make(map[string]int, len(raw))
 	for _, r := range raw {
-		meta, err := kbReadMeta(db, &kbObject{ID: r.id, Kind: kbKindProject})
+		meta, err := loadKBEntityMeta(db, r.id) // checked by kbDedupeEligible above
 		if err != nil {
 			return nil, err
 		}
@@ -425,9 +425,9 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 		if v, ok := verdicts[key]; ok && v.settled(now) {
 			continue
 		}
-		if titles, err := kbMergeLostExclusions(e.db, c.A.ID, c.B.ID); err != nil {
+		if lost, _, err := kbMergeLostExclusions(e.db, c.A.ID, c.B.ID); err != nil {
 			return merged, err
-		} else if titles != nil {
+		} else if lost {
 			continue
 		}
 		asked++

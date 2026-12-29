@@ -329,7 +329,10 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := e.ingest.rebuildKBAggregateTx(tx, primary, kbInvalidateGenerationTx); err != nil {
+		if err := kbInvalidateGenerationTx(tx, primary, e.clock().Unix()); err != nil {
+			return nil, err
+		}
+		if err := e.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
 			return nil, err
 		}
 	}
@@ -409,33 +412,31 @@ func joinStrings(in []string, sep string) string {
 
 var errKBMergeRestoresLink = errors.New("其中一份档案曾被移出关联，另一份仍关联着同一个对象，合并后移除的内容会重新出现。请先统一这些关联再合并")
 
-// kbMergeLostExclusions names what one of two archives was removed from while
-// the other is still linked to it. A fold leaves a single link for both, so it
-// would either undo the removal or hide the other archive as well. nil means
-// there is no such conflict; a title that may not be shown is left out.
-func kbMergeLostExclusions(q kbDBQuerier, a, b string) ([]string, error) {
-	rows, err := q.Query(`WITH pairs AS (
-		SELECT from_id own,to_id other,state FROM kb_links WHERE from_id IN (?1,?2)
-		UNION ALL SELECT to_id,from_id,state FROM kb_links WHERE to_id IN (?1,?2)),
-		gone AS (SELECT DISTINCT own,other FROM pairs WHERE state='excluded' AND other NOT IN (?1,?2))
-		SELECT DISTINCT other FROM gone WHERE EXISTS (SELECT 1 FROM pairs p WHERE p.other=gone.other AND p.own<>gone.own AND p.state='active')
-		AND NOT EXISTS (SELECT 1 FROM gone g WHERE g.other=gone.other AND g.own<>gone.own)`, a, b)
-	ids, err := kbStringColumn(rows, err)
-	if err != nil || len(ids) == 0 {
-		return nil, err
+// kbMergeLostExclusions reports that one of two archives was removed from
+// something the other is still linked to. A fold leaves a single link for both,
+// so it would either undo the removal or hide the other archive as well. titles
+// names what may be shown of it.
+func kbMergeLostExclusions(q kbDBQuerier, a, b string) (lost bool, titles []string, err error) {
+	ids, err := kbStringColumn(q.Query(`WITH ends(own,twin) AS (VALUES(?1,?2),(?2,?1)),
+		gone AS (SELECT own,twin,to_id other FROM ends JOIN kb_links ON from_id=own AND state='excluded'
+			UNION SELECT own,twin,from_id FROM ends JOIN kb_links ON to_id=own AND state='excluded')
+		SELECT other FROM gone WHERE other<>twin AND other<>own
+		AND EXISTS (SELECT 1 FROM kb_links WHERE state='active' AND ((from_id=twin AND to_id=other) OR (from_id=other AND to_id=twin)))
+		AND NOT EXISTS (SELECT 1 FROM gone g WHERE g.other=gone.other AND g.own=gone.twin)`, a, b))
+	if err != nil {
+		return false, nil, err
 	}
-	titles := []string{}
 	for _, id := range ids {
 		obj, err := kbVisibleObject(q, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return false, nil, err
 		}
 		titles = append(titles, obj.Title)
 	}
-	return titles, nil
+	return len(ids) > 0, titles, nil
 }
 
 // kbMixedTitles lists the topics known only by a title that was taken from an
@@ -543,42 +544,46 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 			return "", err
 		}
 	}
+	// stays holds what keeps its link to the folded archive instead of moving.
 	// An exclusion is local to the folded topic. Keep both directions of
 	// that pair, its pending candidates and its original points together
 	// on the shell. Otherwise link collisions can either lose the exclusion
 	// or transfer it onto unrelated points already accepted by the primary.
-	var excluded map[string]bool
+	var stays map[string]bool
 	if primary.Kind != kbKindTopic || merged.Kind != kbKindTopic {
-		titles, err := kbMergeLostExclusions(tx, primaryID, mergedID)
+		lost, titles, err := kbMergeLostExclusions(tx, primaryID, mergedID)
 		if err != nil {
 			return "", err
 		}
-		if titles != nil {
+		if len(titles) > 0 {
 			return "", fmt.Errorf("%w：%s", errKBMergeRestoresLink, strings.Join(titles, "、"))
+		}
+		if lost {
+			return "", errKBMergeRestoresLink
 		}
 	} else {
 		blocked, err := kbExcludedPairs(tx, []string{mergedID}, nil)
 		if err != nil {
 			return "", err
 		}
-		excluded = blocked[mergedID]
+		stays = blocked[mergedID]
 	}
 	// Drop the generated links first: only what remains moves and can return.
 	if err := kbRestartGenerationTx(tx, merged); err != nil {
 		return "", err
 	}
 	if kbRawKinds[merged.Kind] {
-		if excluded, err = kbMixedTitles(tx, mergedID); err != nil {
+		if stays, err = kbMixedTitles(tx, mergedID); err != nil {
 			return "", err
 		}
 	}
-	excludedJSON := "{}"
-	if len(excluded) > 0 {
-		b, err := json.Marshal(excluded)
+	staysJSON := "{}"
+	if len(stays) > 0 {
+		b, err := json.Marshal(stays)
 		if err != nil {
 			return "", err
 		}
-		excludedJSON = string(b)
+		staysJSON = string(b)
 	}
 	linkRows, err := tx.Query(`SELECT from_id,to_id,relation,state,holder,evidence,updated_at FROM kb_links
 		WHERE from_id=? OR to_id=? ORDER BY relation, from_id, to_id`, mergedID, mergedID)
@@ -591,7 +596,7 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 			linkRows.Close()
 			return "", err
 		}
-		if k.FromID == mergedID && excluded[k.ToID] || k.ToID == mergedID && excluded[k.FromID] {
+		if k.FromID == mergedID && stays[k.ToID] || k.ToID == mergedID && stays[k.FromID] {
 			continue
 		}
 		manifest.Links = append(manifest.Links, k)
@@ -664,19 +669,19 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	// Colliding edges already owned by primary are dropped from merged and
 	// flagged in the manifest so unmerge restores merged without taking primary's.
 	if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET from_id=? WHERE from_id=? AND to_id<>?
-		AND to_id NOT IN (SELECT key FROM json_each(?))`, primaryID, mergedID, mergedID, excludedJSON); err != nil {
+		AND to_id NOT IN (SELECT key FROM json_each(?))`, primaryID, mergedID, mergedID, staysJSON); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id<>?
-		AND to_id NOT IN (SELECT key FROM json_each(?))`, mergedID, mergedID, excludedJSON); err != nil {
+		AND to_id NOT IN (SELECT key FROM json_each(?))`, mergedID, mergedID, staysJSON); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET to_id=? WHERE to_id=? AND from_id<>?
-		AND from_id NOT IN (SELECT key FROM json_each(?))`, primaryID, mergedID, mergedID, excludedJSON); err != nil {
+		AND from_id NOT IN (SELECT key FROM json_each(?))`, primaryID, mergedID, mergedID, staysJSON); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`DELETE FROM kb_links WHERE to_id=? AND from_id<>?
-		AND from_id NOT IN (SELECT key FROM json_each(?))`, mergedID, mergedID, excludedJSON); err != nil {
+		AND from_id NOT IN (SELECT key FROM json_each(?))`, mergedID, mergedID, staysJSON); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET from_id=? WHERE from_id=? AND to_id=?`, primaryID, mergedID, mergedID); err != nil {
@@ -757,10 +762,10 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 			for _, original := range mergedPts {
 				move := []kbStoredTopicPoint{original}
 				keepOriginal := slices.ContainsFunc(original.Sources, func(ref kbMapSourceRef) bool {
-					return excluded[ref.ID]
+					return stays[ref.ID]
 				})
 				if keepOriginal {
-					move = kbSurvivingEvidence(original, excluded)
+					move = kbSurvivingEvidence(original, stays)
 				}
 				for _, pt := range move {
 					pt.ID = fmt.Sprintf("p%d", nextSeq)
@@ -779,7 +784,7 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 				}
 			}
 			pendRows, err := tx.Query(`UPDATE kb_topic_pending SET topic_id=? WHERE topic_id=?
-				AND source_id NOT IN (SELECT key FROM json_each(?)) RETURNING id`, primaryID, mergedID, excludedJSON)
+				AND source_id NOT IN (SELECT key FROM json_each(?)) RETURNING id`, primaryID, mergedID, staysJSON)
 			manifest.MovedTopicPendingIDs, err = kbCollectRows(pendRows, err, func(r *sql.Rows) (int64, error) {
 				var id int64
 				return id, r.Scan(&id)
@@ -797,11 +802,11 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 				return "", err
 			}
 		}
-		if err := kbDeleteTopicSearchDocsTx(tx, mergedID); err != nil {
+		if _, err := kbDeleteTopicSearchDocsTx(tx, mergedID); err != nil {
 			return "", err
 		}
 		if primary.Kind == kbKindTopic {
-			if err := kbDeleteTopicSearchDocsTx(tx, primaryID); err != nil {
+			if _, err := kbDeleteTopicSearchDocsTx(tx, primaryID); err != nil {
 				return "", err
 			}
 			if _, err := tx.Exec(`UPDATE kb_objects SET output_hash=?, updated_at=? WHERE object_id=?`,
@@ -830,7 +835,7 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 		if _, err := bumpSearchDeleteGenTx(tx); err != nil {
 			return "", err
 		}
-	} else if err := e.ingest.rebuildKBAggregateTx(tx, primary, kbRestartGenerationTx); err != nil {
+	} else if err := e.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -892,7 +897,7 @@ func kbSplitProfilesTx(tx *sql.Tx, profiles *kbForgottenProfiles, primary, merge
 				return err
 			}
 		}
-		if err := kbInvalidateGenerationTx(tx, primary); err != nil {
+		if err := kbInvalidateGenerationTx(tx, primary, now); err != nil {
 			return err
 		}
 	}
@@ -1187,7 +1192,7 @@ func (e *kbEngine) unmerge(mergeID string) error {
 		}
 		// The folded archive's own summary predates the merge. The holders were
 		// retired above and stay so.
-		if err := e.ingest.rebuildKBAggregateTx(tx, obj, kbRestartGenerationTx); err != nil {
+		if err := e.ingest.rebuildKBAggregateTx(tx, obj); err != nil {
 			return err
 		}
 	}

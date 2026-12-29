@@ -19,7 +19,7 @@ const kbSummaryInvalidated = "stale"
 // kbInvalidateGenerationTx retires everything generated from an archive that
 // has lost some of its lines, by a split or by forgetting a source. The old
 // summary file stays, but usableSummary no longer hands it out.
-func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
+func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject, now int64) error {
 	if !kbRawKinds[obj.Kind] {
 		return nil
 	}
@@ -29,7 +29,7 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 	if _, err := tx.Exec(`UPDATE kb_objects SET output_hash=? WHERE object_id=?`, kbSummaryInvalidated, obj.ID); err != nil {
 		return err
 	}
-	if _, err := kbSanitizeStoredMetaTx(tx, obj.ID, time.Now().Unix()); err != nil {
+	if _, err := kbSanitizeStoredMetaTx(tx, obj.ID, now); err != nil {
 		return err
 	}
 	// A shared link got its labels from tagging, which has to run again.

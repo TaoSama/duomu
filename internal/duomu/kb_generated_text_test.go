@@ -2,9 +2,7 @@ package duomu
 
 import (
 	"go/ast"
-	"go/parser"
 	"go/token"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,26 +12,16 @@ import (
 // Everything a model wrote, or that was assembled from its answers.
 var kbGeneratedTables = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+(kb_entity_meta|kb_generated|kb_project_log|kb_topic_points|kb_topic_pending|kb_compress_projects|kb_dedupe_verdicts)\b`)
 
-var kbVisibilityChecks = regexp.MustCompile(`^(kbUsableMetaSQL|kbSummaryUsable|kbDerivedVisibleSQL|kbVisibleProjectLog|kbTopicMetadataVisibleSQL|kbLoadSourceAccess|visible)$`)
+var kbVisibilityChecks = regexp.MustCompile(`^(kbUsableMetaSQL|kbSummaryUsable|kbDerivedVisibleSQL|kbVisibleProjectLog|kbTopicMetadataVisibleSQL|kbLoadSourceAccess|kbDedupeEligible|visible)$`)
 
 // kbGeneratedTextReaders maps "function table" to the places it is read, and
 // tells which functions apply a visibility condition.
 func kbGeneratedTextReaders(t *testing.T) (map[string][]string, map[string]bool) {
 	t.Helper()
 	found, checks := map[string][]string{}, map[string]bool{}
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fs := token.NewFileSet()
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fs, file, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
+	fs, files := kbParseSources(t)
+	for _, f := range files {
+		file := fs.Position(f.Pos()).Filename
 		for _, decl := range f.Decls {
 			name := ""
 			switch d := decl.(type) {
@@ -94,9 +82,9 @@ func TestKBGeneratedTextHasOneWayIn(t *testing.T) {
 			"not model text":             "readText readJSON appendText handlesKey readKBOwnerRecord",
 		},
 		"kb_entity_meta": {
-			checked: "kbReadMeta detailedLinks listVisiblePage kbTopTags kbKnownProjects kbKnownTopics renderPersonSummary kbGenerationProjects",
+			checked: "kbReadMeta detailedLinks listVisiblePage kbTopTags kbKnownProjects kbKnownTopics renderPersonSummary kbGenerationProjects kbLoadDedupeProjects",
 			"schema, locks and scheduling fields only": "kbSchema kbHumanTopic restoreLockedFields enrichEntryViews purgeForgottenProfile rollingCompressNews buildProjectRefreshInput" +
-				" kbProjectPartialSummary repairKBCompressBacklogTx scheduleGeneration scheduleProjectRefresh scheduleProjectTopicDistill",
+				" kbProjectPartialSummary shouldAdvanceReingestWatermarkTx repairKBCompressBacklogTx scheduleGeneration scheduleProjectRefresh scheduleProjectTopicDistill",
 			"compares names, never returns them":                      "kbFindTopicByNormTx",
 			"the note is rendered again with the points and compared": "kbSearch reconcileDerivedTopics",
 			"writes the row back; the archive stays retired if it was": "loadKBEntityMeta applyKBCompressPeopleTx applyProjects applyTopicMerge evolveCompressedProjectsTx fileTopicCandidatesTx" +

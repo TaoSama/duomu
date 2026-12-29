@@ -706,6 +706,12 @@ func TestKBReingestFailedRespectsVisibilityAndRules(t *testing.T) {
 	if byID[idOldRetention].Status != "expired" || byID[idRuleSkip].Status != "skipped" || byID[idForgotten].Status != "rejected" {
 		t.Fatalf("unexpected statuses: %+v", byID)
 	}
+	for _, id := range []string{idTrashed, idSensitive, idExpiredObj, idMergedToTrashed} {
+		if byID[id].Status != "rejected" {
+			t.Errorf("line for a hidden archive: %+v", byID[id])
+		}
+		assertKBSourceTestCount(t, sp.db, "SELECT count(*) FROM kb_outbox WHERE status='failed' AND event_id='"+id+"'", 1)
+	}
 
 	// Verify none of the hidden objects were revived or unhidden.
 	store := &kbObjectStore{db: sp.db}
@@ -1307,6 +1313,16 @@ func TestKBReingestFailedErrorReceiptsHideHiddenObjectAndRollbackStatus(t *testi
 
 	mux := http.NewServeMux()
 	srv.kbRoutes(mux)
+
+	// Hidden: refused before anything is written, and the reply does not name it.
+	hidden := postKBReingestHTTP(t, mux, srv.token, kbReingestFailedRequest{EventIDs: []string{id}})
+	if body := hidden.Body.String(); !strings.Contains(body, `"rejected":1`) || strings.Contains(body, trashedOID) {
+		t.Fatalf("line for a hidden archive: %s", body)
+	}
+	assertKBSourceTestCount(t, sp.db, "SELECT count(*) FROM kb_receipts", 0)
+	if _, err := sp.db.Exec("UPDATE kb_objects SET status='active' WHERE object_id=?", trashedOID); err != nil {
+		t.Fatal(err)
+	}
 
 	// Case 1 (P2-2): Failure inside transaction (receipt insert error) MUST NOT leak hidden primary object_id.
 	if _, err := sp.db.Exec(`CREATE TEMP TRIGGER fail_receipt_once BEFORE INSERT ON kb_receipts BEGIN SELECT RAISE(ABORT, 'injected receipt error'); END`); err != nil {

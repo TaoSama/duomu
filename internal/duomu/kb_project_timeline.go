@@ -92,7 +92,8 @@ type kbCompressBatch struct {
 }
 
 // rollingCompressNews returns the bounded incremental message batch since
-// covered_ts/covered_event_id (or the last 30 days on first compress).
+// covered_ts/covered_event_id (or the last 30 days
+// on first compress, or everything once the earlier summary was retired).
 func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (kbCompressBatch, error) {
 	meta, err := loadKBEntityMeta(q, obj.ID)
 	if err != nil {
@@ -444,20 +445,11 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 			AND o.kind IN ('chat','doc') AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible+` AND `+kbUnblockedLink+`
 		ORDER BY COALESCE(cm.compressed_at, o.updated_at) DESC, o.object_id
 		LIMIT ?`, projectID, kbDerivedLinkRelation, kbLinkActive, kbProjectRecentChatsLimit)
+	linked, err := kbCollectRows(chatRows, err, func(r *sql.Rows) (*kbObject, error) {
+		o := &kbObject{}
+		return o, r.Scan(&o.ID, &o.Kind, &o.Path, &o.Title)
+	})
 	if err != nil {
-		return kbProjectRefreshPayload{}, err
-	}
-	var linked []*kbObject
-	for chatRows.Next() {
-		var cid, ckind, cpath, ctitle string
-		if err := chatRows.Scan(&cid, &ckind, &cpath, &ctitle); err != nil {
-			chatRows.Close()
-			return kbProjectRefreshPayload{}, err
-		}
-		linked = append(linked, &kbObject{ID: cid, Kind: ckind, Path: cpath, Title: ctitle})
-	}
-	chatRows.Close()
-	if err := chatRows.Err(); err != nil {
 		return kbProjectRefreshPayload{}, err
 	}
 	var chats []KBChatRef
