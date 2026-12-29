@@ -463,7 +463,7 @@ duomuApp.register(function* (shared) {
     // picker open, is left alone.
     const sub = (0, shared.hooksSub)();
     const newPage = body._sub !== sub;
-    if (!newPage && !forceLang && (body.querySelector("input:not(.switch):focus, textarea:focus, select:focus, [data-bot-agent].dirty") || shared.botWizard && (0, shared.$)("#imgedit[open]"))) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
+    if (!newPage && !forceLang && (body.querySelector("input:not(.switch):focus, textarea:focus, select:focus, [data-bot-agent].dirty, dialog.sheet-pulling") || shared.botWizard && (0, shared.$)("#imgedit[open]"))) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
     const ext = shared.autoData.ext, match = /^ext\/lark-bot(?:\/([\w-]+))?$/.exec(sub);
     const id = match ? "lark-bot" : sub.startsWith("ext/") ? decodeURIComponent(sub.slice(4)) : "";
     const v = (ext?.extensions || []).find((entry) => entry.manifest.id === id);

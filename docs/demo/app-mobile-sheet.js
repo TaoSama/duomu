@@ -156,12 +156,15 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  // Dialogs that persist drafts across close or run their own discard confirmation.
+  // Dialogs proven to persist typed drafts across close & reopen.
   // Shared with app-overlay-navigation.js (Back dismissal).
-  const SHEET_KEEPS_EDITS = "#ask, #feedback-dialog, .aside-sheet, .global-search, .wb-command-palette, .mt-sheet";
+  const SHEET_KEEPS_EDITS = "#feedback-dialog, .aside-sheet, .global-search";
   const FORM_FIELD_SELECTOR = 'input:not([type="hidden"]):not([type="search"]):not([role="combobox"]), textarea, select';
   const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset", "image", "range", "color", "file"]);
+  const DETACH_INHERIT_MS = 2000;
   const sheetSnapshots = new WeakMap();
+  const openDialogs = new Set();
+  const detachedSnapshots = new Map();
   let lastTrustedActionAt = 0;
   let lastTrustedActionDialog = null;
 
@@ -214,6 +217,7 @@ duomuApp.register(function* (shared) {
     const out = [];
     for (const field of el.querySelectorAll(FORM_FIELD_SELECTOR)) {
       if (field.disabled || field.readOnly) continue;
+      if (field.closest?.("[hidden]")) continue;
       out.push(field);
     }
     return out;
@@ -335,11 +339,49 @@ duomuApp.register(function* (shared) {
     return "";
   }
 
+  function dialogIdentity(el) {
+    if (!el || el.tagName !== "DIALOG") return "";
+    if (el.id) return "#" + el.id;
+    const cls = typeof el.className === "string" ? el.className.trim().replace(/\s+/g, " ") : "";
+    const lbl = el.getAttribute?.("aria-labelledby") || el.getAttribute?.("aria-label") || "";
+    return `${cls}|${lbl}`;
+  }
+
   function captureSheetSnapshot(el) {
     if (!el || el.tagName !== "DIALOG") return null;
     const { values } = readDialogState(el);
-    const rec = { values, touched: new Set(), pendingClick: null };
+    const rec = { values, touched: new Set(), hiddenDirty: new Map(), pendingClick: null };
     sheetSnapshots.set(el, rec);
+    return rec;
+  }
+
+  function inheritDialogSnapshot(newDlg, stashed) {
+    const { rec, oldState, oldDlg } = stashed || {};
+    if (!rec) return captureSheetSnapshot(newDlg);
+    const { values: newState } = readDialogState(newDlg);
+    const recentAction = (Date.now() - lastTrustedActionAt) < 1000;
+    if (!rec.hiddenDirty) rec.hiddenDirty = new Map();
+    for (const [key, oldVal] of oldState) {
+      if (!newState.has(key)) {
+        if (rec.touched.has(key) && rec.values.has(key) && oldVal !== rec.values.get(key)) {
+          rec.hiddenDirty.set(key, oldVal);
+        }
+      }
+    }
+    for (const [key, newVal] of newState) {
+      rec.hiddenDirty.delete(key);
+      if (oldState.has(key)) {
+        if (!rec.values.has(key)) rec.values.set(key, oldState.get(key));
+        if (newVal !== oldState.get(key) && recentAction) {
+          rec.touched.add(key);
+        }
+      } else if (!rec.values.has(key)) {
+        rec.values.set(key, newVal);
+      }
+    }
+    rec.pendingClick = null;
+    if (lastTrustedActionDialog === oldDlg) lastTrustedActionDialog = newDlg;
+    sheetSnapshots.set(newDlg, rec);
     return rec;
   }
 
@@ -349,7 +391,7 @@ duomuApp.register(function* (shared) {
 
   function flushPendingClick(dlg) {
     const rec = sheetSnapshots.get(dlg);
-    if (!rec?.pendingClick || !dlg?.open) return;
+    if (!rec?.pendingClick || !dlg?.open || !dlg.isConnected) return;
     const { pre } = rec.pendingClick;
     rec.pendingClick = null;
     const { values: post } = readDialogState(dlg);
@@ -406,15 +448,89 @@ duomuApp.register(function* (shared) {
   }
 
   if (typeof MutationObserver === "function" && typeof document !== "undefined" && document.documentElement) {
+    let watchingChildList = null;
+    const observeDialogs = () => {
+      const childList = openDialogs.size > 0;
+      if (childList === watchingChildList) return;
+      watchingChildList = childList;
+      dialogObserver.disconnect();
+      dialogObserver.observe(document.documentElement, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["open"],
+        childList,
+      });
+    };
     const dialogObserver = new MutationObserver((records) => {
-      for (const rec of records) {
-        const el = rec.target;
-        if (!el || el.tagName !== "DIALOG") continue;
-        if (el.open) captureSheetSnapshot(el);
-        else sheetSnapshots.delete(el);
+      const now = Date.now();
+      for (const [sig, item] of detachedSnapshots) {
+        if (now - item.at > DETACH_INHERIT_MS || item.hash !== location.hash) detachedSnapshots.delete(sig);
       }
+      // 1. Detect dialogs closed vs detached while open by a parent innerHTML redraw.
+      for (const oldDlg of [...openDialogs]) {
+        if (!oldDlg.isConnected) {
+          openDialogs.delete(oldDlg);
+          const rec = sheetSnapshots.get(oldDlg);
+          sheetSnapshots.delete(oldDlg);
+          const sig = dialogIdentity(oldDlg);
+          if (oldDlg.open && rec && sig) {
+            detachedSnapshots.set(sig, {
+              rec,
+              oldDlg,
+              oldState: readDialogState(oldDlg).values,
+              hash: location.hash,
+              at: now,
+            });
+          }
+        } else if (!oldDlg.open) {
+          openDialogs.delete(oldDlg);
+          sheetSnapshots.delete(oldDlg);
+          const sig = dialogIdentity(oldDlg);
+          if (sig) detachedSnapshots.delete(sig);
+        }
+      }
+      // 2. Track newly opened dialogs, inheriting baseline+dirty state when replacing a redrawn dialog.
+      const newlyOpened = new Set();
+      for (const rec of records) {
+        if (rec.type === "attributes" && rec.target?.tagName === "DIALOG") {
+          const el = rec.target;
+          if (el.open && el.isConnected) newlyOpened.add(el);
+          else if (!el.open) {
+            openDialogs.delete(el);
+            sheetSnapshots.delete(el);
+            const sig = dialogIdentity(el);
+            if (sig) detachedSnapshots.delete(sig);
+          }
+        } else if (rec.type === "childList") {
+          for (const node of rec.addedNodes || []) {
+            if (!node || node.nodeType !== 1) continue;
+            if (node.tagName === "DIALOG" && node.open && node.isConnected) newlyOpened.add(node);
+            else if (typeof node.querySelectorAll === "function") {
+              for (const d of node.querySelectorAll("dialog[open]")) {
+                if (d.isConnected) newlyOpened.add(d);
+              }
+            }
+          }
+        }
+      }
+      for (const el of newlyOpened) {
+        if (openDialogs.has(el)) continue;
+        openDialogs.add(el);
+        const sig = dialogIdentity(el);
+        const stashed = sig ? detachedSnapshots.get(sig) : null;
+        if (stashed && stashed.hash === location.hash && (now - stashed.at) <= DETACH_INHERIT_MS) {
+          detachedSnapshots.delete(sig);
+          inheritDialogSnapshot(el, stashed);
+        } else {
+          captureSheetSnapshot(el);
+        }
+      }
+      observeDialogs();
     });
-    dialogObserver.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open"] });
+    observeDialogs();
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("hashchange", () => detachedSnapshots.clear());
+    }
   }
 
   function schedulePostActionDiff(dlg) {
@@ -503,7 +619,12 @@ duomuApp.register(function* (shared) {
   document.addEventListener("input", onFieldEdit, true);
   document.addEventListener("change", onFieldEdit, true);
   document.addEventListener("close", (e) => {
-    if (e.target?.tagName === "DIALOG" && !e.target.open) sheetSnapshots.delete(e.target);
+    if (e.target?.tagName === "DIALOG" && !e.target.open) {
+      openDialogs.delete(e.target);
+      sheetSnapshots.delete(e.target);
+      const sig = dialogIdentity(e.target);
+      if (sig) detachedSnapshots.delete(sig);
+    }
   }, true);
 
   function isSheetSubmitting(el) {
@@ -518,10 +639,11 @@ duomuApp.register(function* (shared) {
 
   function hasUnsavedSheetEdits(el) {
     if (!el || el.tagName !== "DIALOG" || !el.open) return false;
-    if (dialogKeepsEdits(el)) return false;
+    if (dialogKeepsEdits(el) || hasCustomSheetGuard(el)) return false;
     flushPendingClick(el);
     const rec = sheetSnapshots.get(el);
     if (!rec) return false;
+    if (rec.hiddenDirty?.size > 0) return true;
     const saveable = hasSaveAction(el);
     const { values, textKeys } = readDialogState(el);
     for (const [key, curVal] of values) {
@@ -563,6 +685,9 @@ duomuApp.register(function* (shared) {
 
   function begin(e) {
     if (e.touches.length !== 1) { release(e, true); return; }
+    if (settling && ((settling.playState && settling.playState !== "running") || (settling._el && !settling._el.isConnected))) {
+      settling = null;
+    }
     if (settling || window.visualViewport?.scale > 1 || window.getSelection()?.type === "Range") return;
     const target = e.target;
     if (!target || typeof target.closest !== "function") return;
@@ -683,8 +808,10 @@ duomuApp.register(function* (shared) {
       const motion = el.animate([{ translate: `0 ${offset}px` }, { translate: "0 0px" }], timing);
       const shade = backdrop?.animate([{ opacity: backdrop.style.opacity || "1" }, { opacity: 1 }], timing);
       if (backdrop) backdrop.style.opacity = "";
+      motion._el = el;
       settling = motion;
-      motion.onfinish = () => { motion.cancel(); shade?.cancel(); finishClean(); };
+      motion.oncancel = () => { if (settling === motion) { shade?.cancel(); finishClean(); } };
+      motion.onfinish = () => { motion.oncancel = null; motion.cancel(); shade?.cancel(); finishClean(); };
     };
 
     const submitting = dismiss && isSubmittingDialog(el, spec);
@@ -723,12 +850,15 @@ duomuApp.register(function* (shared) {
     const motion = el.animate([{ translate: `0 ${offset}px` }, { translate: `0 ${dismiss ? exit : 0}px` }], timing);
     const shade = backdrop?.animate([{ opacity: backdrop.style.opacity || "1" }, { opacity: dismiss ? 0 : 1 }], timing);
     if (backdrop) backdrop.style.opacity = "";
+    motion._el = el;
     settling = motion;
     const clean = () => {
+      motion.oncancel = null;
       motion.cancel();
       shade?.cancel();
       finishClean();
     };
+    motion.oncancel = () => { if (settling === motion) clean(); };
     motion.onfinish = () => {
       if (!dismiss || !current()) { clean(); return; }
       spec.close(el);
