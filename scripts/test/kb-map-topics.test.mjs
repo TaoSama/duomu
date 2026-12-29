@@ -326,7 +326,33 @@ test("touch tap uses pointerdown coordinates and rejects drag, pinch, second fin
   assert.equal(isExpanded(), false, "tap resolves target at pointerdown so A toggles even after sliding away");
   assert.equal(isOtherExpanded(), false, "node B sliding under the old point is never toggled");
 
-  // 8) Mouse click continues to work as before.
+  // 8) Parent collapsed while child node is held -> releasing must not select the now-hidden child.
+  const bigId = inner.innerHTML.match(/data-kbm-node="(m\d+)"[^>]*aria-label="Big · 9"/)[1];
+  const bigNodeGroup = { dataset: { kbmNode: bigId }, closest: (sel) => (sel.includes("data-kbm-node") ? bigNodeGroup : sel.includes("kb-map-canvas") ? canvas : null) };
+  // First select the visible parent ("Big · 9"), then hold child ("Release · 3") and collapse parent mid-press.
+  dispatch("keydown", bigNodeGroup, { key: "Enter" });
+  document.elementsFromPoint = () => [nodeRect];
+  dispatch("pointerdown", nodeRect, { pointerType: "touch", pointerId: 10, clientX: 184, clientY: 392, timeStamp: 3200 });
+  dispatch("keydown", bigNodeGroup, { key: "ArrowLeft" });
+  dispatch("pointerup", nodeRect, { pointerType: "touch", pointerId: 10, clientX: 184, clientY: 392, timeStamp: 3240 });
+  dispatch("click", nodeRect, { pointerType: "touch", clientX: 184, clientY: 392, detail: 1, timeStamp: 3250 });
+  assert.match(inner.innerHTML, new RegExp(`data-kbm-node="${bigId}"[^>]*aria-pressed="true"`), "visible parent stays selected when held child is collapsed");
+  // Re-open parent and confirm the hidden child did not become selected.
+  dispatch("keydown", bigNodeGroup, { key: "ArrowRight" });
+  assert.match(inner.innerHTML, new RegExp(`data-kbm-node="${releaseId}"[^>]*aria-pressed="false"`), "hidden child is not selected after parent re-opens");
+
+  // 9) Rejected drag without a trailing click expires its guard so a later synthetic click is not swallowed.
+  dispatch("pointerdown", visibleRect, { pointerType: "touch", pointerId: 11, clientX: 194, clientY: 392, timeStamp: 3400 });
+  dispatch("pointermove", visibleRect, { pointerType: "touch", pointerId: 11, clientX: 220, clientY: 392, timeStamp: 3420 });
+  dispatch("pointerup", visibleRect, { pointerType: "touch", pointerId: 11, clientX: 220, clientY: 392, timeStamp: 3440 });
+  await new Promise((r) => setTimeout(r, 420));
+  document.elementsFromPoint = () => [visibleRect, hitRect, nodeRect];
+  dispatch("click", visibleRect, { pointerType: "", clientX: 194, clientY: 392, detail: 1, timeStamp: 4000 });
+  assert.equal(isExpanded(), true, "synthetic click after reject expiry is not swallowed");
+  dispatch("click", visibleRect, { pointerType: "", clientX: 194, clientY: 392, detail: 1, timeStamp: 4050 });
+  assert.equal(isExpanded(), false);
+
+  // 10) Mouse click continues to work as before.
   document.elementsFromPoint = (x) => (x >= 190 ? [visibleRect, hitRect, nodeRect] : [hitRect, nodeRect]);
   dispatch("pointerdown", visibleRect, { pointerType: "mouse", pointerId: 9, button: 0, clientX: 194, clientY: 392, timeStamp: 3500 });
   dispatch("pointerup", visibleRect, { pointerType: "mouse", pointerId: 9, button: 0, clientX: 194, clientY: 392, timeStamp: 3520 });

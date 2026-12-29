@@ -365,7 +365,8 @@ duomuApp.register(function* (shared) {
     const live = () => h().hashWantsMap() && h().state.map.mode === "topics" && view.root && shared.$("#kb-map-canvas");
     let drag = null, swallow = false;
     const touches = new Map();
-    let pinch = null, tap = null, tapClick = null, multiTouch = false;
+    let pinch = null, tap = null, tapClick = null, multiTouch = false, rejectTimer = 0;
+    const rejectTap = () => { tapClick = false; clearTimeout(rejectTimer); rejectTimer = setTimeout(() => { if (tapClick === false) tapClick = null; }, 400); };
     const spread = () => { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; };
     const shifted = (ev, el) => Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) >= TAP_SLOP
       || (el && Math.hypot(el.scrollLeft - tap.sx, el.scrollTop - tap.sy) >= DRAG);
@@ -380,10 +381,12 @@ duomuApp.register(function* (shared) {
         if (tapClick !== null) {
           hit = tapClick;
           tapClick = null;
+          clearTimeout(rejectTimer);
           if (!hit) { ev.stopPropagation(); ev.preventDefault(); return; }
         }
       }
       const { tg, nd } = hit || target(ev);
+      if (hit?.node && view.at.get(hit.node.id)?.node !== hit.node) { ev.stopPropagation(); return; }
       if (tg) { ev.stopPropagation(); toggle(tg.dataset.kbmToggle); return; }
       if (nd) { ev.stopPropagation(); select(nd.dataset.kbmNode); return; }
       const open = ev.target?.closest?.("#kb-map-inspector [data-kbm-reveal]");
@@ -438,6 +441,8 @@ duomuApp.register(function* (shared) {
       touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
       if (touches.size === 1 && !multiTouch) {
         tap = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sx: el.scrollLeft, sy: el.scrollTop, at: ev.timeStamp || Date.now(), moved: false, hit: target(ev, { x: ev.clientX, y: ev.clientY }) };
+        const g = tap.hit.tg || tap.hit.nd;
+        if (g) tap.hit.node = view.byId.get(g.dataset.kbmToggle || g.dataset.kbmNode);
       } else {
         multiTouch = true;
         tap = null;
@@ -473,10 +478,11 @@ duomuApp.register(function* (shared) {
       if (tap && ev.pointerId === tap.id) {
         const moved = tap.moved || shifted(ev, host());
         const longPress = (ev.timeStamp || Date.now()) - tap.at >= TAP_LONG;
-        tapClick = ev.type === "pointerup" && !multiTouch && !moved && !longPress ? tap.hit : false;
+        if (ev.type === "pointerup" && !multiTouch && !moved && !longPress) { clearTimeout(rejectTimer); tapClick = tap.hit; }
+        else rejectTap();
         tap = null;
       } else if (touches.size === 0 && multiTouch) {
-        tapClick = false;
+        rejectTap();
       }
       if (touches.size === 0) multiTouch = false;
     };
