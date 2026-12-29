@@ -170,7 +170,8 @@ for (const width of [1440, 960, 390]) {
       const fill = page.locator("#prompt-library[open]");
       await fill.locator("[data-fill-field]").first().waitFor();
       // A modal blocks pointer input. Dispatch the real quote action to exercise a state change behind it.
-      await quote.evaluate((button) => button.click());
+      // Found and clicked in one step: the row is still being redrawn with the option just sent.
+      await page.evaluate(() => document.querySelector('#super-thread .re-btn[data-re="e90001"]').click());
       await box.locator(".re-draft").waitFor();
       await fill.waitFor({ state: "hidden" });
       assert.ok(await input.evaluate((node) => node === document.activeElement));

@@ -401,8 +401,8 @@ test("R2 P1-3: ZH cold-open switched in-place to EN refreshes card copy & peek t
   assert.match(customTitle, /MyCustomPortal/, "user custom module title stays preserved across ZH <-> EN switch");
 });
 
-test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail except on short screens while 599 x 480/900 applies iOS/Android styles", async (t) => {
-  for (const [width, height] of [[720, 900], [760, 900], [720, 480], [760, 480]]) {
+test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail (left 5-tab rail on short landscape) while portrait/narrow <600px applies iOS/Android styles", async (t) => {
+  for (const [width, height] of [[720, 900], [760, 900], [720, 480], [760, 480], [599, 480]]) {
     const snap = {};
     for (const [label, ua] of [["ios", IOS_UA], ["android", ANDROID_UA]]) {
       const page = await openWb(t, { width, height, mobile: true, userAgent: ua });
@@ -411,52 +411,54 @@ test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail except on short
         assert.equal(await page.locator("#wb-tabs").isVisible(), false);
         continue;
       }
-      await page.waitForSelector("#wb-tabs .wb-item[aria-current='page']");
+      await page.waitForSelector("#mob-tabbar .mob-tab[aria-current='page']");
+      assert.equal(await page.locator("#wb-tabs").isVisible(), false, `${label} ${width}x${height} hides #wb-tabs under landscape 5-tab rail`);
       snap[label] = await page.evaluate(() => {
-        const bar = document.querySelector("#wb-tabs");
-        const active = bar.querySelector('.wb-item[aria-current="page"]');
-        const activeIco = active.querySelector(".wb-ico");
+        const bar = document.querySelector("#mob-tabbar");
+        const active = bar.querySelector('.mob-tab[aria-current="page"]');
         const cs = getComputedStyle(bar);
         return {
+          barW: Math.round(bar.getBoundingClientRect().width),
           radius: parseFloat(cs.borderTopLeftRadius),
           backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "",
-          icoW: Math.round(activeIco.getBoundingClientRect().width),
           itemH: Math.round(active.getBoundingClientRect().height),
         };
       });
-      assert.equal(snap[label].radius, 0, `${label} ${width}x${height} unfolded foldable must not get iOS 28px capsule`);
-      assert.equal(snap[label].backdrop, "none", `${label} ${width}x${height} unfolded foldable must not get frosted backdrop`);
-      assert.ok(snap[label].icoW < 50, `${label} ${width}x${height} unfolded foldable must not get Android 56px MD3 icon pill (got ${snap[label].icoW})`);
-      assert.ok(snap[label].itemH < 52, `${label} ${width}x${height} unfolded foldable must not get Android 54px MD3 bar item (got ${snap[label].itemH})`);
+      assert.equal(snap[label].barW, 52, `${label} ${width}x${height} landscape uses 52px left rail (got ${snap[label].barW})`);
+      assert.equal(snap[label].radius, 0, `${label} ${width}x${height} landscape rail must not get iOS 28px capsule`);
+      assert.equal(snap[label].backdrop, "none", `${label} ${width}x${height} landscape rail must not get frosted backdrop`);
+      assert.equal(snap[label].itemH, 44, `${label} ${width}x${height} landscape rail item is 44px`);
     }
-    assert.deepEqual(snap.ios, snap.android, `${width}x${height} unfolded foldable must keep identical baseline #wb-tabs across platforms`);
+    if (height <= 500) {
+      assert.deepEqual(snap.ios, snap.android, `${width}x${height} short landscape must keep identical neutral left rail across platforms`);
+    }
   }
 
-  // 599 x 900 & 599 x 480 (<600px mobile width) apply distinct iOS frosted capsule & Android MD3 bar on whichever mobile bar is active.
-  for (const height of [900, 480]) {
-    const ios599 = await openWb(t, { width: 599, height, mobile: true, userAgent: IOS_UA });
-    await ios599.waitForFunction(() => {
+  // 599 x 900 & 559 x 480 (non-landscape-rail <600px mobile) apply distinct iOS frosted capsule & Android MD3 bar.
+  for (const [width, height] of [[599, 900], [559, 480]]) {
+    const iosBarPage = await openWb(t, { width, height, mobile: true, userAgent: IOS_UA });
+    await iosBarPage.waitForFunction(() => {
       const m = document.querySelector("#mob-tabbar");
       const w = document.querySelector("#wb-tabs");
       return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
     });
-    const iosBar = await ios599.evaluate(() => {
+    const iosBar = await iosBarPage.evaluate(() => {
       const m = document.querySelector("#mob-tabbar");
       const w = document.querySelector("#wb-tabs");
       const bar = (m && getComputedStyle(m).display !== "none") ? m : w;
       const cs = getComputedStyle(bar);
       return { radius: parseFloat(cs.borderTopLeftRadius), backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "" };
     });
-    assert.ok(iosBar.radius >= 24, `iOS 599x${height} applies frosted capsule (radius=${iosBar.radius})`);
-    assert.match(iosBar.backdrop, /blur\(/i, `iOS 599x${height} applies frosted blur`);
+    assert.ok(iosBar.radius >= 24, `iOS ${width}x${height} applies frosted capsule (radius=${iosBar.radius})`);
+    assert.match(iosBar.backdrop, /blur\(/i, `iOS ${width}x${height} applies frosted blur`);
 
-    const and599 = await openWb(t, { width: 599, height, mobile: true, userAgent: ANDROID_UA });
-    await and599.waitForFunction(() => {
+    const andBarPage = await openWb(t, { width, height, mobile: true, userAgent: ANDROID_UA });
+    await andBarPage.waitForFunction(() => {
       const m = document.querySelector("#mob-tabbar");
       const w = document.querySelector("#wb-tabs");
       return (m && getComputedStyle(m).display !== "none") || (w && getComputedStyle(w).display !== "none");
     });
-    const andBar = await and599.evaluate(() => {
+    const andBar = await andBarPage.evaluate(() => {
       const m = document.querySelector("#mob-tabbar");
       const w = document.querySelector("#wb-tabs");
       const mobVis = !!m && getComputedStyle(m).display !== "none";
@@ -464,8 +466,8 @@ test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail except on short
       const ico = bar.querySelector(mobVis ? '.mob-tab[aria-current="page"] .mob-tab-ico' : '.wb-item[aria-current="page"] .wb-ico');
       return { radius: parseFloat(getComputedStyle(bar).borderTopLeftRadius), icoW: Math.round(ico.getBoundingClientRect().width) };
     });
-    assert.equal(andBar.radius, 0, `Android 599x${height} stays flat MD3 bar`);
-    assert.ok(andBar.icoW >= 50, `Android 599x${height} applies MD3 icon pill (icoW=${andBar.icoW})`);
+    assert.equal(andBar.radius, 0, `Android ${width}x${height} stays flat MD3 bar`);
+    assert.ok(andBar.icoW >= 50, `Android ${width}x${height} applies MD3 icon pill (icoW=${andBar.icoW})`);
   }
 });
 
