@@ -163,9 +163,9 @@ duomuApp.register(function* (shared) {
           restore?.();
         }
       } else if (b.id === "new-node-code") { await (0, shared.newCode)("machine"); loadDevices(); }
-      else if (b.dataset.fleetUp === "start") await (0, shared.startFleetUp)();
-      else if (b.dataset.fleetUp === "retry") await (0, shared.runFleetUp)();
-      else if (b.dataset.fleetUp === "stop") { shared.fleetUp = null; loadDevices(); }
+      else if (b.dataset.fleetUp === "start") shared.handleConnUpdateAction?.("update-all");
+      else if (b.dataset.fleetUp === "retry") shared.handleConnUpdateAction?.("retry-failed");
+      else if (b.dataset.fleetUp === "stop") shared.handleConnUpdateAction?.("update-done-dismiss");
       else if (b.dataset.update !== undefined) {
         const id = b.dataset.update;
         const hubNote = id ? "" : (globalThis.DuomuI18n?.t("dev.updateHubNote") ?? "（这是 hub，页面会短暂断开）");

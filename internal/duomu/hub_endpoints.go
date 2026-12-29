@@ -29,6 +29,7 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET /api/qr", s.qr)
 	api("GET /api/devices", s.listDevices)
 	api("GET /api/version", s.getVersion)
+	api("POST /api/update/dismiss", s.dismissUpgradeProgress)
 	api("GET /api/releases", s.getReleases)
 	api("GET "+diagnosticsPath, s.getDiagnostics)
 	api("POST "+diagnosticsPath, s.runDiagnostics)
@@ -466,6 +467,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	if s.sup != nil {
 		s.sup.nodeConnected(m.ID, m.Name, m.epoch, time.Now())
 	}
+	s.onMachineUpgradeReconcile(m.ID)
 	if s.ext != nil {
 		s.ext.wakeMachine(m.ID)
 	}

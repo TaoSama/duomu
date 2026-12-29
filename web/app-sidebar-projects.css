@@ -427,13 +427,12 @@
 @media (min-width: 600px) and (max-width: 760px) and (pointer: fine) {
   .side-search-clear { width: var(--input-h); height: var(--input-h); }
 }
-/* The open phone drawer, unfolded foldable sidebar, wide touch landscape, and
-   touch tablets reuse the horizontal strips from app-layout.css. Keep wrapped
-   filters only in the standalone narrow phone list and narrow windows (<=760px). */
-@media (max-width: 599.98px), (max-width: 760px) and (max-height: 500px) and (pointer: coarse) {
+/* Touch screens slide the horizontal strips from app-layout.css. Wrap the
+   filters only in a narrow window with a mouse. */
+@media (max-width: 599.98px) and (pointer: fine) {
   :where(body:not(.mob-drawer-open)) .side-filter-row { --filter-hit: 44px; }
 }
-@media (max-width: 599.98px), (max-width: 760px) and (pointer: fine), (max-width: 760px) and (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 760px) and (pointer: fine) {
   :where(body:not(.mob-drawer-open)) .side-filter-row { display: grid; padding-inline: 4px; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   :where(body:not(.mob-drawer-open)) .side-filter-row button { padding-inline: 4px; gap: 4px; }
   :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips) {
