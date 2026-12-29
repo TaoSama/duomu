@@ -7,6 +7,7 @@ duomuApp.register(function* (shared) {
     get userText() { return userText; },
     get draftStorage() { return draftStorage; },
     get openDraftSession() { return openDraftSession; },
+    get saveDrafts() { return saveDrafts; },
     get draftSession() { return draftSession; }, set draftSession(value) { draftSession = value; },
     get draftsSignedOut() { return draftsSignedOut; }, set draftsSignedOut(value) { draftsSignedOut = value; },
     get signOutVersion() { return signOutVersion; }, set signOutVersion(value) { signOutVersion = value; },
@@ -107,6 +108,10 @@ duomuApp.register(function* (shared) {
     if (draftSession === sessionPromise) draftSession = openDraftSession();
     return draftSession;
   };
+  // Signing out waits for what was typed last. Bounded: a database that does not
+  // answer must not keep the account signed in on this page.
+  var composerSaves; // composers may bind before this line runs
+  const saveDrafts = () => Promise.race([Promise.all((composerSaves || []).flatMap((saveAll) => saveAll())), (0, shared.sleep)(DRAFT_RESTORE_WAIT)]);
   // Keep text from preview builds through the first persisted-drafts release.
   async function migrateDraftText() {
     const session = await draftSession;
@@ -270,7 +275,8 @@ duomuApp.register(function* (shared) {
       draft.writing = draft.writing.then(async () => {
         let session = await sessionPromise;
         if (session == null && !draft.revoked) session = await retryDraftSession(sessionPromise);
-        if (draftsSignedOut || draft.revoked) return;
+        // After signing out too: the drafts stay with their account, see claim.
+        if (draft.revoked) return;
         // Without storage the edit is still unsaved: reload must keep it, not restore the stored copy.
         if (session == null) { draft.saveFailed = true; return; }
         const before = draft.baseline;
@@ -309,6 +315,7 @@ duomuApp.register(function* (shared) {
     const flushDeferred = (draft) => {
       if (draft && hasDeferredSave(draft)) save(draft);
     };
+    (composerSaves ||= []).push(() => [...drafts.values()].map((draft) => (draft === active || hasDeferredSave(draft) ? save(draft) : draft.writing)));
     const reload = (draft, resume = false) => {
       flushDeferred(draft);
       const version = draft.version, submits = draft.submits;

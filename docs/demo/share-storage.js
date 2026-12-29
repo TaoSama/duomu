@@ -314,16 +314,23 @@
   // UNKNOWN when the hub did not say. It changes only together with the clearing:
   // one that was cut short leaves the old owner, whom nobody else matches.
   // It is missing only in a database no build with owners has opened yet.
-  const NOBODY = "", UNKNOWN = null;
+  // SHARES_CLEARED: signing out keeps the drafts for their owner, but not the
+  // shares. One received since waits for whoever signs in next.
+  const NOBODY = "", UNKNOWN = null, SHARES_CLEARED = "sharesCleared";
   function clearFor(store, names, owner, epoch) {
     const session = store("composeSession");
     for (const name of names) store(name).clear();
     session.put(epoch, "epoch");
     session.put(owner, "owner");
+    session.delete(SHARES_CLEARED);
   }
   const ALL_STORES = ["shares", ...DRAFT_STORES, "composeSession"];
   const clear = () => transaction(ALL_STORES, "readwrite", (store) => {
     onResult(store("composeSession").get("epoch"), (value) => clearFor(store, ["shares", ...DRAFT_STORES], NOBODY, (value || 0) + 1));
+  });
+  const signOut = () => transaction(["shares", "composeSession"], "readwrite", (store) => {
+    store("shares").clear();
+    store("composeSession").put(true, SHARES_CLEARED);
   });
   // Opens the drafts for an account and returns the session to use them with.
   // Drafts that are not known to be its own are cleared first; if that fails so
@@ -333,18 +340,22 @@
     const session = store("composeSession");
     onResult(session.get("epoch"), (value) => {
       const epoch = value || 0;
-      onResult(session.get("owner"), (owner) => {
-        if (account && owner === account) { finish(epoch); return; }
-        if (account && adopt && owner === undefined) { session.put(account, "owner"); finish(epoch); return; }
-        // A share received after signing out waits for whoever signs in.
-        clearFor(store, owner === NOBODY ? DRAFT_STORES : ["shares", ...DRAFT_STORES], account || UNKNOWN, epoch + 1);
+      onResult(session.get("owner"), (owner) => onResult(session.get(SHARES_CLEARED), (sharesCleared) => {
+        const adopted = account && adopt && owner === undefined;
+        if (adopted) session.put(account, "owner");
+        if (adopted || account && owner === account) {
+          if (sharesCleared) session.delete(SHARES_CLEARED);
+          finish(epoch);
+          return;
+        }
+        clearFor(store, owner === NOBODY || sharesCleared ? DRAFT_STORES : ["shares", ...DRAFT_STORES], account || UNKNOWN, epoch + 1);
         finish(epoch + 1);
-      });
+      }));
     });
   });
 
   globalThis.duomuShareStorage = {
-    MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear, claim,
+    MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear, signOut, claim,
     draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftFilesDiffer, draftQuotesDiffer, draftPastesDiffer, draftIndex, draftMeta, getDraftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
   };
 })();

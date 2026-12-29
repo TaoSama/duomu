@@ -43,34 +43,35 @@ duomuApp.register(function* (shared) {
     "auth-gen", "header-status-auth-gen", "drafts-adopter"]);
   const DEVICE_PREFIX = "header-status-auth-pending.";
 
-  // How the account arranged its sidebar and where it starts sessions. Signing
-  // out keeps it for the same account; it goes when another one signs in, or one
-  // that cannot be told to be the same.
-  const LAYOUT_ACCOUNT = "layout-account";
+  // How the account arranged its sidebar, where it starts sessions, and unsent
+  // composer text ("draft.", and any "draft-" key that holds some for a while).
+  // Signing out keeps these for the same account; they go when another one signs
+  // in, or one that cannot be told to be the same.
+  const KEPT_ACCOUNT = "kept-account";
   const LAYOUT_KEYS = new Set(["sideProjects", "sideFold", "sideDerivedOpen", "sideLeaderFold", "recentDirs"]);
-  const isLayout = (k) => LAYOUT_KEYS.has(k) || k.startsWith("recentDirs:");
-  const layoutKeys = () => shared.store.keys().filter(isLayout);
+  const isKept = (k) => LAYOUT_KEYS.has(k) || k.startsWith("recentDirs:") || /^draft[.-]/.test(k);
+  const keptKeys = () => shared.store.keys().filter(isKept);
   // The sidebar's modules read theirs as they load, after this one: another tab
   // may have replaced what is stored since.
-  let loadedLayout = { owner: shared.store.get(LAYOUT_ACCOUNT, ""), any: layoutKeys().length > 0 };
+  let loadedKept = { owner: shared.store.get(KEPT_ACCOUNT, ""), any: keptKeys().length > 0 };
   // adopting: an older build kept no id, see NO_ADOPTER.
-  const layoutIsForeign = ({ owner, any }, next, adopting) => any && !adopting && (!next || owner !== next);
-  function clearLayout() {
-    for (const k of layoutKeys()) shared.store.del(k);
-    shared.store.del(LAYOUT_ACCOUNT);
+  const keptIsForeign = ({ owner, any }, next, adopting) => any && !adopting && (!next || owner !== next);
+  function clearKept() {
+    for (const k of keptKeys()) shared.store.del(k);
+    shared.store.del(KEPT_ACCOUNT);
   }
-  function keepLayoutAccount(id) {
-    if (shared.store.get(LAYOUT_ACCOUNT, "") !== id) {
-      shared.store.del(LAYOUT_ACCOUNT); // never the previous one's, if this fails
-      if (!shared.store.set(LAYOUT_ACCOUNT, id)) clearLayout();
+  function ownKept(id) {
+    if (shared.store.get(KEPT_ACCOUNT, "") !== id) {
+      shared.store.del(KEPT_ACCOUNT); // never the previous one's, if this fails
+      if (!shared.store.set(KEPT_ACCOUNT, id)) clearKept();
     }
-    loadedLayout = { owner: id, any: true };
+    loadedKept = { owner: id, any: true };
   }
 
   // Before anything that can fail or be cut short.
   function clearLocalText() {
     for (const k of shared.store.keys()) {
-      if (!DEVICE_KEYS.has(k) && !k.startsWith(DEVICE_PREFIX) && !isLayout(k) && k !== LAYOUT_ACCOUNT) shared.store.del(k);
+      if (!DEVICE_KEYS.has(k) && !k.startsWith(DEVICE_PREFIX) && !isKept(k) && k !== KEPT_ACCOUNT) shared.store.del(k);
     }
   }
 
@@ -91,23 +92,32 @@ duomuApp.register(function* (shared) {
     catch (err) { console.warn("keeping this tab's account:", err); clearTabText(); }
   }
 
-  // What this browser keeps of an account, as signing out removes it: all but
-  // the layout, which claimAccount judges. This is the one place for it, whoever
-  // finds that the account is over.
-  async function clearLocalData() {
-    shared.workbench.clearAnswers();
-    shared.draftsSignedOut = true;
-    shared.signOutVersion++;
+  // This page is over for its account: it shows and stores nothing more of it.
+  function closePage() {
     (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
+    shared.draftsSignedOut = true;
     shared.forgetAccount?.(); // its streams would store more
+  }
+
+  // What this browser keeps of an account. Signing out leaves isKept and the
+  // stored drafts, which claimAccount and the draft database judge at the next
+  // sign-in; another account leaves nothing. This is the one place for it,
+  // whoever finds that the account is over.
+  async function clearLocalData({ switched = false } = {}) {
+    const saved = switched ? null : (0, shared.saveDrafts)?.(); // while they still can be
+    closePage();
+    shared.workbench.clearAnswers();
+    shared.signOutVersion++;
     shared.forgetAllThreads?.();
     (0, shared.resetHeaderStatus)?.();
     clearLocalText();
+    if (switched) clearKept();
     clearTabText();
     shared.sessionPrincipal = "";
     await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
     await (0, shared.dropSnap)(true);
-    await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
+    await saved;
+    await (switched ? shared.draftStorage.clear() : shared.draftStorage.signOut()).catch((err) => console.warn("clearing local shares and drafts:", err));
   }
 
   // boot asks this before it shows anything the new sign-in loaded; false means
@@ -118,16 +128,15 @@ duomuApp.register(function* (shared) {
     const unowned = !!next && !before && !stored && !shared.store.get("drafts-adopter", "");
     const foreignTab = tabTextIsForeign(next);
     if (foreignTab) clearTabText(); // read already: load the page again
-    const storedLayout = { owner: shared.store.get(LAYOUT_ACCOUNT, ""), any: layoutKeys().length > 0 };
-    const foreignLayout = layoutIsForeign(storedLayout, next, unowned);
-    if (foreignLayout) clearLayout();
-    if (foreignTab || foreignLayout || layoutIsForeign(loadedLayout, next, unowned) || (again ? !next || next !== before : before && next !== before)) {
-      (0, shared.$)("#app").hidden = true;
-      shared.draftsSignedOut = true; // this page saves no more of them
+    const storedKept = { owner: shared.store.get(KEPT_ACCOUNT, ""), any: keptKeys().length > 0 };
+    const foreignKept = keptIsForeign(storedKept, next, unowned);
+    if (foreignKept) clearKept();
+    if (foreignTab || foreignKept || keptIsForeign(loadedKept, next, unowned) || (again ? !next || next !== before : before && next !== before)) {
+      closePage();
       (0, shared.setBootScreen)("loading");
       // Another tab may have cleared up already: what is stored is the new account's.
       // Text without an owner is left to the page that loads, which adopts it.
-      const cleared = unowned || (next && next === stored) ? Promise.resolve() : clearLocalData();
+      const cleared = unowned || (next && next === stored) ? Promise.resolve() : clearLocalData({ switched: true });
       // The page that loads claims what is left, so a failed clearing stays closed.
       void cleared.then(() => location.reload());
       return false;
@@ -139,11 +148,22 @@ duomuApp.register(function* (shared) {
     }
     if (next) {
       keepTabAccount(next);
-      keepLayoutAccount(next);
+      ownKept(next);
     }
     account = next;
     known();
     if (again) shared.draftSession = (0, shared.openDraftSession)();
     return true;
   }
+
+  // Another account signed in from another tab and cleared up. Left open, this
+  // page would store its own account's data again, now as the new one's.
+  globalThis.addEventListener?.("storage", (e) => {
+    if (e.key !== "duomu.account" || !account) return;
+    const stored = shared.store.get("account", "");
+    if (!stored || stored === account) return;
+    closePage();
+    clearTabText();
+    location.reload();
+  });
 });
