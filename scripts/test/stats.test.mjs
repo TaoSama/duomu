@@ -508,3 +508,197 @@ test("stats.css keeps 44px touch height strictly inside mobile/coarse @media blo
   const desktopSection = css.slice(0, mediaStart);
   assert.doesNotMatch(desktopSection, /(?:min-)?height\s*:\s*44px\b/, "desktop global CSS in web/stats.css must not use 44px touch heights");
 });
+
+function createI18nStatsEnv(lang = "en") {
+  const store = new Map([["duomu.lang", JSON.stringify(lang)]]);
+  const listeners = new Map();
+  const enCtx = {
+    window: null,
+    globalThis: null,
+    document: { documentElement: { lang: lang === "en" ? "en" : "zh-CN", dataset: {} }, querySelectorAll: () => [], querySelector: () => null },
+    navigator: { language: lang === "en" ? "en-US" : "zh-CN", languages: [lang === "en" ? "en-US" : "zh-CN"] },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of listeners.get(ev.type) || []) fn(ev);
+    },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    Intl, Date, RegExp, Map, Set, Array, Object, String, Number, Boolean, JSON, Math, Promise, console,
+  };
+  enCtx.window = enCtx;
+  enCtx.globalThis = enCtx;
+  vm.createContext(enCtx);
+  for (const file of ["i18n.js", "i18n-automation.js", "i18n-stats.js", "stats.js"]) {
+    vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), enCtx, { filename: file });
+  }
+  return { ctx: enCtx, I: enCtx.DuomuI18n, stats: enCtx.window.duomuStats };
+}
+
+test("English stats page and Computers shortcut render zero CJK across all states", () => {
+  const { stats: enStats } = createI18nStatsEnv("en");
+  const manyProjects = [
+    ...makeProjects("dev-repo", "dev", 7),
+    ...makeProjects("other-dir", "other", 6),
+    ...makeProjects("unk-dir", "unknown", 2),
+  ];
+  const sumProjects = sampleSummary({
+    ranges: {
+      "1d": { total: 200_000_000, projects: manyProjects, models: sampleSummary().ranges["1d"].models, agents: { claude: 120_000_000, codex: 80_000_000 } },
+      "3d": sampleSummary().ranges["3d"],
+      "7d": { total: 200_000_000, projects: manyProjects, models: sampleSummary().ranges["7d"].models, agents: { claude: 120_000_000, codex: 80_000_000 } },
+    },
+  });
+
+  const renders = [
+    // Normal projects + formula + expanded detail + heatmap cell + mobile tap tip
+    enStats.renderPage(
+      { today: sampleToday(), summary: sumProjects, attention: { 7: sampleAttention() } },
+      { dim: "projects", range: "7d", attDays: 7, formulaOpen: true, attFormulaOpen: true, selectedRow: "p:dev-repo-1", selectedCell: { dIdx: 0, h: 9 }, chartTipOpen: true },
+      { narrow: true, coarse: true },
+    ),
+    // Models tab + 1d hourly bars + other models + low response samples
+    enStats.renderPage(
+      { today: sampleToday({ pace: { ahead_pct: -12 } }), summary: sampleSummary({ top_models: ["claude-opus-4-6"] }), attention: { 30: sampleAttention({ response_samples: 1, response_median_sec: null }) } },
+      { dim: "models", range: "1d", attDays: 30, selectedRow: "m:Other models" },
+    ),
+    // First-day baseline + no usual
+    enStats.renderPage(
+      { today: sampleToday({ pace: { has_baseline: false, can_compare: false, baseline_days: 0 } }), summary: sampleSummary({ ranges: { "7d": { total: 0, projects: [], models: [], agents: {} } } }), attention: { 7: sampleAttention({ collie_handled: 0, collie_dialogs: 0, silent_acks: 0, human_decisions: 0, closed_tasks: 0, response_samples: 0 }) } },
+      { dim: "projects", range: "7d", attDays: 7 },
+    ),
+    // Partial coverage with offline machine names
+    enStats.renderPage(
+      { today: sampleToday({ pace: { can_compare: false, partial_coverage: true, online_machines: 1, total_machines: 3, offline_machines: ["box-a", "box<2>"] } }), summary: sampleSummary(), attention: { 7: sampleAttention() } },
+      { dim: "models", range: "3d", attDays: 7 },
+    ),
+    // Loading state
+    enStats.renderPage({ today: null, summary: null, attention: {} }, { dim: "projects", range: "7d", attDays: 7 }),
+    // Error state with retry buttons
+    enStats.renderPage({ today: null, summary: null, attention: {}, tokenError: "hub timeout", attentionError: "hub timeout" }, { dim: "projects", range: "7d", attDays: 7 }),
+    // Shortcut card variants
+    enStats.renderTodayShortcut(null, { loading: true }),
+    enStats.renderTodayShortcut(null, { fallbackToday: 5_000_000, fallbackPerMin: 12_000 }),
+    enStats.renderTodayShortcut(null, { fallbackToday: 0 }),
+    enStats.renderTodayShortcut({ pace: { today: 0, has_baseline: false }, per_minute: 0, requests: 0 }),
+    enStats.renderTodayShortcut(sampleToday()),
+    enStats.renderTodayShortcut(sampleToday({ pace: { partial_coverage: true, can_compare: false, online_machines: 1, total_machines: 2 } })),
+    enStats.renderTodayShortcut({ pace: { today: 12_000, has_baseline: true, can_compare: false }, per_minute: 0, cache_hit: 0, requests: 4 }),
+  ];
+
+  for (const [idx, html] of renders.entries()) {
+    assert.doesNotMatch(html, /[\u4e00-\u9fff]/, `English render #${idx} leaked CJK characters`);
+  }
+  assert.match(renders[0], /Est\. 384M/, "chart projected label must use compact Est. form");
+  assert.doesNotMatch(renders[0], /Projected 384M/);
+  assert.match(renders[0], /Wed, Dec 2/, "heatmap date must use English weekday and month abbreviation");
+  assert.match(renders[3], /box-a, box&lt;2&gt;/, "offline machine names must be escaped inside HTML alert");
+  assert.doesNotMatch(renders[3], /box<2>/);
+  assert.match(renders[5], /data-stats-retry>Retry<\/button>/, "error cards must render localized Retry buttons");
+});
+
+test("app-stats redraws stats page and Computers shortcut on duomu:lang and wires retry button", async () => {
+  const { ctx, I, stats: i18nStats } = createI18nStatsEnv("zh");
+  const appStatsSrc = readFileSync(new URL("../../web/app-stats.js", import.meta.url), "utf8");
+  let retryBtns = [];
+  let shortcutReplaced = null;
+  let pageNode = {};
+  const body = {
+    _html: "",
+    _inner: "",
+    scrollTop: 0,
+    get innerHTML() { return this._inner; },
+    set innerHTML(v) {
+      this._inner = v;
+      pageNode = {};
+      retryBtns = v.includes("data-stats-retry") ? [{ onclick: null }] : [];
+    },
+    querySelector(sel) {
+      if (sel === ".st-page") return pageNode;
+      if (sel === ".mc-tok-summary") {
+        return {
+          outerHTML: "<button>old</button>",
+          replaceWith(next) { shortcutReplaced = next.outerHTML; },
+        };
+      }
+      return null;
+    },
+    querySelectorAll(sel) { return sel === "[data-stats-retry]" ? retryBtns : []; },
+  };
+  ctx.document.createElement = (tag) => {
+    if (tag !== "template") return {};
+    return {
+      _html: "",
+      set innerHTML(v) { this._html = v; },
+      get content() { return { firstElementChild: { outerHTML: this._html } }; },
+    };
+  };
+  let failCalls = true;
+  let fetchCount = 0;
+  let api;
+  const shared = {
+    $: (sel) => (sel === "#devices-body" ? body : null),
+    store: { get: (_k, d) => d, set() {} },
+    touchMQ: { matches: false },
+    narrowMQ: { addEventListener() {} },
+    narrow: () => false,
+    ico: () => "",
+    sysm: new Map(),
+    view: "devices",
+    devTab: "stats",
+    machineDetail: null,
+    api: async (url) => {
+      fetchCount++;
+      if (failCalls) throw new Error("backend down");
+      if (url === "/api/usage/today") return sampleToday();
+      if (url === "/api/usage/summary") return sampleSummary();
+      if (url.startsWith("/api/super/attention-summary")) return sampleAttention();
+      return {};
+    },
+  };
+  ctx.duomuApp = {
+    register(gen) {
+      const it = gen(shared);
+      api = it.next().value;
+      it.next();
+    },
+  };
+  ctx.CSS = { escape: (s) => s };
+  ctx.history = { state: {} };
+  ctx.location = { hash: "#/devices/stats" };
+  vm.runInContext(appStatsSrc, ctx, { filename: "app-stats.js" });
+
+  await api.loadStats(true);
+  assert.match(body.innerHTML, /暂时无法读取 Token 统计/);
+  assert.equal(retryBtns.length, 1);
+
+  // Switch to English without reloading
+  I.setLang("en");
+  assert.match(body.innerHTML, /Token stats unavailable/);
+  assert.match(body.innerHTML, /Retry/);
+  assert.doesNotMatch(body.innerHTML, /[\u4e00-\u9fff]/);
+
+  // Recover API and click Retry
+  failCalls = false;
+  const prevFetches = fetchCount;
+  retryBtns[0].onclick();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fetchCount > prevFetches, "clicking retry must re-fetch stats");
+  assert.match(body.innerHTML, /Token usage/);
+  assert.doesNotMatch(body.innerHTML, /[\u4e00-\u9fff]/);
+
+  // Switch to Computers tab and flip language back to zh: shortcut card redraws
+  shared.devTab = "machines";
+  I.setLang("zh");
+  assert.ok(shortcutReplaced && shortcutReplaced.includes("今日 Token"));
+  I.setLang("en");
+  assert.ok(shortcutReplaced && shortcutReplaced.includes("Tokens today"));
+  assert.doesNotMatch(shortcutReplaced, /[\u4e00-\u9fff]/);
+  assert.ok(i18nStats);
+});

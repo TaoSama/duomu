@@ -414,7 +414,7 @@
         }
       } catch (err) {
         prefetched?.controller.abort();
-        if (mine === seq) { review.syncPage(null); unmountView(); $("#wb-main")._key = ""; $("#wb-main").innerHTML = `<p class="panel-intro">${esc(err.message)}</p>`; }
+        if (mine === seq) { review.syncPage(null); unmountView(); $("#wb-main")._key = ""; $("#wb-main").innerHTML = `<div class="card load-err"><div class="skel-err"><p class="ext-warn bad">${esc(err.message)}</p><button type="button" class="btn small" data-wb-retry>${tx("auto.retry", "重试")}</button></div></div>`; }
       } finally {
         if (coldView === prefetched) coldView = null;
       }
@@ -577,6 +577,7 @@
         app.onAlertAction?.(e);
         return;
       }
+      if (e.target.closest("[data-wb-retry]")) { guard(() => open(cur))(); return; }
       if (e.target.closest("[data-wb-switch]")) { openPalette(); return; }
       const filterBtn = e.target.closest("[data-wb-filter-group]");
       if (filterBtn) {

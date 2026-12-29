@@ -31,6 +31,14 @@ duomuApp.register(function* (shared) {
       : `${(0, shared.tx)("feedback.linked", "关联消息")} #${anchor.id}`;
     (0, shared.$)("#feedback-anchor-text").textContent = anchor.summary;
   }
+  function syncSubmitHint() {
+    const el = (0, shared.$)("[data-feedback-key]");
+    if (!el) return;
+    const key = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ Enter" : "Ctrl Enter";
+    el.textContent = " · " + (0, shared.tx)("feedback.submitHint", "{key} 提交", { key });
+  }
+  syncSubmitHint();
+  addEventListener("duomu:lang", syncSubmitHint);
   function syncToggle() {
     detail.hidden = !detailsOpen;
     toggle.setAttribute("aria-expanded", String(detailsOpen));
@@ -207,6 +215,7 @@ duomuApp.register(function* (shared) {
   });
   globalThis.DuomuI18n?.onChange?.(() => {
     syncToggle();
+    syncSubmitHint();
     renderAnchor();
     if (dialog.open) syncDiagnostics();
   });
