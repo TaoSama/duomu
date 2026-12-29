@@ -6,6 +6,8 @@ duomuApp.register(function* (shared) {
     get openAuto() { return openAuto; },
     get loadAuto() { return loadAuto; },
     get drawAuto() { return drawAuto; },
+    get drawParkedInbox() { return drawParkedInbox; },
+    get resumeInbox() { return resumeInbox; },
     get timersVersionChanged() { return timersVersionChanged; },
     get leaderSettingsHTML() { return leaderSettingsHTML; },
     get focusLeaderSettings() { return focusLeaderSettings; },
@@ -176,7 +178,9 @@ duomuApp.register(function* (shared) {
     // them again is the slowest part of a switch.
     if (body._memSig && !shared.memEditing) shared.memParked = { sig: body._memSig, nodes: [...body.childNodes] };
     shared.memEditing = false;
-    body._memSig = ""; body._sig = "";
+    body._memSig = "";
+    // The inbox is still in the page after a visit to another view; other tabs replace it.
+    if (tab !== "inbox" || !(0, shared.$)("#auto-body #inbox-rows")) body._sig = "";
     if (!embedded) (0, shared.markTab)("#auto-tabs", shared.autoTab);
     (0, shared.syncInboxChrome)();
     clearInterval(shared.autoTimer);
@@ -207,6 +211,11 @@ duomuApp.register(function* (shared) {
       if (shared.autoData.memory) (window.requestIdleCallback || setTimeout)(() => (0, shared.memHTML)(shared.autoData.memory));
     }
     if (tab === "inbox" || tab === "events" || tab === "hooks") shared.autoTimer = setInterval(() => loadAuto(), tab === "hooks" ? 3000 : 4000);
+    loadLogos(loaded, embedded);
+    if (tab === "memory") shared.autoTimer = setInterval(() => { if (!shared.memEditing) loadAuto(); }, 5000);
+  }
+
+  function loadLogos(loaded, embedded) {
     // Events may reference an extension with no inbox conversation.
     const logoTab = () => embedded ? (0, shared.workbenchInbox)() : shared.view === "auto" && ((0, shared.inboxOpen)() || shared.autoTab === "events");
     const logosLoaded = () => shared.autoData.ext || ((0, shared.shownAutoTab)() === "inbox" &&
@@ -220,7 +229,30 @@ duomuApp.register(function* (shared) {
         drawAuto(shared.autoData[source], null, true);
       }, (err) => console.debug("loading extension icons:", err.message));
     });
-    if (tab === "memory") shared.autoTimer = setInterval(() => { if (!shared.memEditing) loadAuto(); }, 5000);
+  }
+
+  // The parked phone inbox (app-tab-shell.js): draw what is known without
+  // opening the page. False when it has to be opened in full instead.
+  let drawingParked = false;
+  function drawParkedInbox() {
+    const body = (0, shared.$)("#auto-body"), r = shared.autoData.inbox;
+    if (!r || shared.inboxCur || (0, shared.workbenchInbox)() || (0, shared.selectedInboxChannel)() === "github") return false;
+    if (!body.querySelector("#inbox-rows")) {
+      // Another page of this view was here.
+      body._sig = body._dsig = body._memSig = "";
+      body.classList.remove("kb-full");
+    }
+    drawingParked = true;
+    try { drawAuto(r, null, true); } finally { drawingParked = false; }
+    return !!body.querySelector("#inbox-rows");
+  }
+  function resumeInbox() {
+    (0, shared.markTab)("#auto-tabs", shared.autoTab);
+    clearInterval(shared.autoTimer);
+    const loaded = loadAuto();
+    shared.autoTimer = setInterval(() => loadAuto(), 4000);
+    loadLogos(loaded, false);
+    return loaded;
   }
 
   async function loadAuto(restore = null, opts = {}) {
@@ -323,15 +355,26 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // The list answer is large and unchanged most of the time: serialize each one once.
+  const inboxTexts = new WeakMap();
+  function inboxText(r) {
+    if (!r) return "";
+    let text = inboxTexts.get(r);
+    if (text === undefined) inboxTexts.set(r, text = JSON.stringify(r));
+    return text;
+  }
+
   function drawAuto(r, restore = null, fromPoll = false, inboxDetailOnly = false, keepInboxAnchor = false) {
-    const body = (0, shared.$)("#auto-body"), tab = (0, shared.shownAutoTab)();
-    if (tab === "inbox" && !(0, shared.inboxOpen)()) return;
+    const body = (0, shared.$)("#auto-body"), tab = drawingParked ? "inbox" : (0, shared.shownAutoTab)();
+    if (tab === "inbox" && !drawingParked && !(0, shared.inboxOpen)()) { shared.tabShell?.parkedStale("inbox"); return; }
     if (tab === "kb") {
       body._sig = body._dsig = body._memSig = "";
       (0, shared.openKB)?.();
       return;
     }
-    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
+    const bodyTop = () => !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
+    // Reading it lays out the page, so the inbox waits until it knows it will redraw.
+    let keepTop = tab === "inbox" ? null : bodyTop();
     const applyAfter = () => {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
       else if (keepTop && !keepTop.atBottom) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
@@ -402,7 +445,7 @@ duomuApp.register(function* (shared) {
         }
       }
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
-      const sig = JSON.stringify([lang, r, channel, sub, shared.inboxQuery, shared.inboxHelpOpen]);
+      const sig = JSON.stringify([lang, shared.narrow?.(), new Date().toDateString(), duomuExt.learned?.(), channel, sub, shared.inboxQuery, shared.inboxHelpOpen]) + inboxText(r);
       const dsig = JSON.stringify([lang, shared.inboxCur, shared.inboxDetail, r?.trigger, dOpts]);
       if (typingSearch && sig !== (body._inboxSearchSig ?? body._sig) && !shared.inboxList.tracking()) {
         (0, shared.drawInboxSearchRows)(r, true);
@@ -411,6 +454,7 @@ duomuApp.register(function* (shared) {
       const redrawList = !inboxDetailOnly && (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !shared.inboxList.tracking() && !shared.inboxFilters.dragging();
       const detailToRedraw = dsig !== body._dsig && !lockDock && (0, shared.$)("#inbox-detail");
       if (!redrawList && !detailToRedraw) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
+      keepTop = bodyTop();
       const msgs = shared.inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const previousScroll = {
         atBottom: msgs && !keepInboxAnchor && (0, shared.inboxBottomDistance)(msgs) <= 48,
@@ -429,9 +473,11 @@ duomuApp.register(function* (shared) {
         body._sig = sig; body._inboxSearchSig = null; body._place = place;
         const listHTML = duomuExt.inboxHTML(r, shared.inboxCur, shared.inboxDetail, channel, sub, {
           query: shared.inboxQuery, matches: shared.inboxSearchMatches, helpOpen: shared.inboxHelpOpen, detailOpts: dOpts, workbench: (0, shared.workbenchInbox)(),
+          part: shared.inboxWindow?.draw(r, channel, sub),
         });
         const filterPosition = shared.inboxFilters.capture();
         if (!duomuInboxHistory.patchList(body, listHTML, keepPosition)) body._dsig = dsig;
+        shared.inboxWindow?.mounted();
         shared.inboxFilters.mount(filterPosition);
         const list = body.querySelector(".inbox-list");
         if (focusedRow && document.activeElement !== active) {
@@ -473,6 +519,7 @@ duomuApp.register(function* (shared) {
         }
       }
       if (typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
+      if (drawingParked) return;
       if (typeof shared.syncToastPos === "function") shared.syncToastPos();
       (0, shared.bindInboxComposer)();
       (0, shared.scheduleInboxReads)();

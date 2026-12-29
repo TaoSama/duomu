@@ -208,12 +208,15 @@
       } else row.querySelector(".inbox-l2").insertAdjacentHTML("beforeend", inboxUnreadBadge(n, c.muted));
     }
 
-    function inboxListRowsHTML(r, cur, channel, sub, query = "", matches, workbench = false) {
+    const inboxGapHTML = ({ key, height }) => `<li class="inbox-gap" data-inbox-gap="${key}" aria-hidden="true" style="height:${height}px"></li>`;
+
+    // part: the rows to draw out of a long list, and the height of each stretch left out.
+    function inboxListRowsHTML(r, cur, channel, sub, query = "", matches, workbench = false, part) {
       const p = inboxPlace(r, channel, sub, workbench);
-      const shown = inboxShown(r, channel, sub, query, matches, workbench);
+      const shown = part ? [] : inboxShown(r, channel, sub, query, matches, workbench);
       const q = String(query || "").trim();
       const markReadText = tx("inbox.markRead", null, "标为已读");
-      const row = (c) => {
+      const row = (c, index) => {
         const n = c.unread > 0 ? c.unread : 0, kind = kindLabel(c);
         const name = c.name || c.chat, chLabel = extLabel(c.ext, c.label || c.ext);
         const line = c.ext === "larkx" ? duomuInboxMessage.legacyPreview(c.preview) : c.preview || "";
@@ -221,7 +224,8 @@
         const pinLabel = c.pinned ? tx("common.unpin", null, "取消置顶") : tx("common.pin", null, "置顶");
         const mention = atMe(c) ? `<span class="inbox-at">${esc(tx("inbox.mentionBadge", null, "[有人@我]"))}</span>` : "";
         const alarm = p.all && window.duomuWorkbenchMessages.alert(c) ? `<span class="pill plain bad wb-messages-alert">${esc(tx("inbox.alertBadge", null, "告警"))}</span>` : "";
-        return `<li class="inbox-item">
+        const place = part ? ` aria-setsize="${part.total}" aria-posinset="${index + 1}"` : "";
+        return `<li class="inbox-item"${place}>
           <div class="inbox-swipe pin" aria-hidden="true">${ico("pin")}<span>${esc(pinLabel)}</span></div>
           ${n ? `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>${esc(markReadText)}</span></div>` : ""}
           <div class="row inbox-row${n ? " unread" : ""}${c.id === cur ? " sel" : ""}" data-conv="${esc(c.id)}">
@@ -237,7 +241,8 @@
           </div>
         </li>`;
       };
-      if (shown.length) return shown.map(row).join("");
+      const html = part ? part.items.map((item) => item.conv ? row(item.conv, item.index) : inboxGapHTML(item)).join("") : shown.map(row).join("");
+      if (html) return html;
       if (q) return `<li class="empty-row inbox-empty-q"><div>${esc(tx("inbox.emptyQuery", { q }, `没有匹配「${q}」的会话`))}</div><button type="button" class="btn small ghost" data-inbox-search-clear>${esc(tx("inbox.clearSearch", null, "清空搜索"))}</button></li>`;
       if (p.all) return `<li class="empty-row">${esc(window.duomuWorkbenchMessages.emptyText(p.sub))}</li>`;
       return `<li class="empty-row">${esc(p.sub === "pinned" ? tx("inbox.emptyPinned", null, "还没有置顶会话") : p.sub ? tx("inbox.emptyCaughtUp", null, "都读过了") : tx("inbox.emptyNone", null, "没有会话"))}</li>`;
@@ -271,7 +276,7 @@
           ${issueBanner}
           ${p.all ? "" : `<div class="inbox-search-actions">${inboxSearchHTML(query, shown.length)}${inboxReadAllHTML(unreadHere)}</div>`}
           ${head}
-          <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches, opts.workbench)}</ul></div>
+          <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches, opts.workbench, opts.part)}</ul></div>
         </div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML(cur, detail, r?.trigger, opts.detailOpts)}</div>
       </div>`;

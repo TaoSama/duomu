@@ -670,6 +670,8 @@
     Object.assign(icons, r?.icon_urls);
     for (const [id, ch] of Object.entries(r?.channels || {})) { labels[id] = ch.label; if (ch.icon_url) icons[id] = ch.icon_url; }
   }
+  // Names and icons are drawn into rows without being part of the inbox answer.
+  const learned = () => JSON.stringify([labels, icons]);
   const label = (source) => {
     if (!source?.startsWith("ext:")) return "";
     const id = source.slice(4);
@@ -685,7 +687,7 @@
   window.duomuExt = {
     usesSecretLogin, signupAvatarField, init, machineOptions, runtimeMachineSelect,
     hooksList, extPage, replyPage, marketsHTML, pageHead,
-    wechatAvatarField, label, logo, learn, stateOf,
+    wechatAvatarField, label, logo, learn, learned, stateOf,
     versionLess, marketModel, marketUpgradable, failureFor, jobPhaseLabel,
     updateBarHTML, autoPrefHTML, extUpdateInfo, entryDisplayName, autoOffIds,
     ...inboxApi,

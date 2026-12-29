@@ -200,7 +200,7 @@
     return true;
   }
 
-  const conversationKey = (row) => row.querySelector("[data-conv]")?.dataset.conv ?? "";
+  const conversationKey = (row) => row.querySelector("[data-conv]")?.dataset.conv ?? row.dataset?.inboxGap ?? "";
 
   function conversationAnchor(list, rows, nextKeys) {
     if (!list.scrollTop || !list.clientHeight) return null;
@@ -212,8 +212,9 @@
       if (children[mid].getBoundingClientRect().bottom > top) high = mid;
       else low = mid + 1;
     }
-    // If the first row was filtered out, keep the nearest surviving row.
-    const survives = (row) => nextKeys.has(conversationKey(row));
+    // If the first row was filtered out, keep the nearest surviving row. A gap
+    // is resized as rows mount beside it, so it marks no place.
+    const survives = (row) => !row.dataset?.inboxGap && nextKeys.has(conversationKey(row));
     const anchor = children.slice(low).find(survives) || children.slice(0, low).findLast(survives);
     return anchor ? { key: conversationKey(anchor), offset: anchor.getBoundingClientRect().top - top } : null;
   }
@@ -222,8 +223,16 @@
     const existing = new Map(Array.from(current.children, (row) => [conversationKey(row), row]));
     const desired = new Map(Array.from(next.children, (row) => {
       const key = conversationKey(row), old = existing.get(key);
+      // A row pushed down by a new one is still the same row.
+      if (old) for (const name of ["aria-setsize", "aria-posinset"]) {
+        if (row.hasAttribute(name) && old.getAttribute(name) !== row.getAttribute(name)) old.setAttribute(name, row.getAttribute(name));
+      }
       return [key, old?.isEqualNode(row) ? old : row];
     }));
+    placeConversationRows(list, current, desired, keepPosition);
+  }
+
+  function placeConversationRows(list, current, desired, keepPosition) {
     const rows = [...desired.values()];
     if (rows.length !== current.children.length || rows.some((row, i) => row !== current.children[i])) {
       const anchor = keepPosition && conversationAnchor(list, current, desired);
@@ -234,6 +243,14 @@
       }
     }
     if (!keepPosition && list.scrollTop) list.scrollTop = 0;
+  }
+
+  // Move the mounted part of a long list. html has only the rows that were not
+  // mounted yet, and the gaps; keys is every row and gap wanted, in order.
+  function slideConversationRows(list, current, html, keys) {
+    const rows = new Map([...current.children, ...parse(html).children].map((row) => [conversationKey(row), row]));
+    const desired = new Map(keys.filter((key) => rows.has(key)).map((key) => [key, rows.get(key)]));
+    placeConversationRows(list, current, desired, true);
   }
 
   function patchConversationSearchRows(current, html) {
@@ -367,5 +384,5 @@
     return { id: first?.id };
   }
 
-  window.duomuInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, docAIHeader, docAISettings, docAIStatus, refreshDocAI, replaceDocumentCard, patchList, patchConversationSearchRows, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
+  window.duomuInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, docAIHeader, docAISettings, docAIStatus, refreshDocAI, replaceDocumentCard, patchList, slideConversationRows, patchConversationSearchRows, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
 })();
