@@ -274,6 +274,9 @@ const (
 const mainThread = "chat:main"
 
 func newSuper(s *Server, dir string) (*Super, error) {
+	if err := recoverRouterBatch(filepath.Join(dir, "router")); err != nil {
+		return nil, fmt.Errorf("recover router sync: %w", err)
+	}
 	bin := agentCLIPath(dir)
 	sp := &Super{
 		s: s, dir: dir, bin: bin,

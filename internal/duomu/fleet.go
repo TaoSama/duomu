@@ -26,6 +26,7 @@ type Machine struct {
 	// Version of duomu it runs; "" for nodes from before v0.2.5.
 	Version          string `json:"version,omitempty"`
 	diagnostics      bool
+	routerV2         bool
 	diskScan         bool
 	nativeArchives   bool
 	autoArchiveCheck bool

@@ -407,6 +407,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		ext:              streamDialer(open, nodeStreamExt),
 		snap:             &listSnap{},
 		diagnostics:      getDualHeader(r.Header, nodeDiagnosticsHeader) == "1",
+		routerV2:         getDualHeader(r.Header, routerSyncHeader) == "2",
 		diskScan:         getDualHeader(r.Header, nodeDiskScanHeader) == "1",
 		wbPrivate:        getDualHeader(r.Header, nodeWBPrivateHeader) == "1",
 		nativeArchives:   getDualHeader(r.Header, nodeNativeArchivesHeader) == "1",

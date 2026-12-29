@@ -132,6 +132,10 @@ func runNode(args []string) {
 		*name = cfg.Name
 	}
 
+	if err := recoverRouterBatch(nodeRouterDir()); err != nil {
+		fmt.Fprintln(os.Stderr, "recover router sync:", err)
+		os.Exit(1)
+	}
 	bin := agentCLIPath(dir)
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, dataDir: dir, node: true, nodeConfigDir: dir}
 	srv.setNodeHubs(cfg.hubCandidates())
@@ -343,6 +347,7 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("Connection", "Upgrade")
+	setDualHeader(req.Header, routerSyncHeader, "2")
 	setDualHeader(req.Header, "X-Duomu-Name", name)
 	setDualHeader(req.Header, "X-Duomu-Home", home)
 	if hub := strings.TrimRight(strings.TrimSpace(cfg.Hub), "/"); hub != "" {
