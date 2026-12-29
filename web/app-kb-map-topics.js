@@ -19,7 +19,7 @@ duomuApp.register(function* (shared) {
   // Branch tones on Duomu tokens: the three rotating branch colors, and a tint toward the surface.
   const TONE = { accent: "var(--info)", green: "var(--ok)", orange: "var(--attn)" };
   const tint = (c, p) => `color-mix(in srgb, ${c} ${p}%, var(--bg))`;
-  const ZMIN = 0.3, ZMAX = 2.5, ZFLOOR = 0.05, STEP = 1.25, WHEEL_MAX = 25, DRAG = 4, FIRST_MIN = 0.65;
+  const ZMIN = 0.3, ZMAX = 2.5, ZFLOOR = 0.05, STEP = 1.25, WHEEL_MAX = 25, DRAG = 4, FIRST_MIN = 0.65, EDGE = 12;
 
   // One view at a time: the tree it draws (folding lives on its nodes), the layout, the shift that keeps a toggled
   // node in place, the zoom, the selected node.
@@ -262,7 +262,13 @@ duomuApp.register(function* (shared) {
     view.fitted = true;
     setZoom(Math.max(FIRST_MIN, Math.min(1, (el.clientWidth - 24) / view.L.width, (el.clientHeight - 24) / view.L.height)));
     const o = origin(el);
-    el.scrollLeft = o.px + (view.L.cx - view.shift.x) * view.zoom - el.clientWidth / 2;
+    let left = o.px + (view.L.cx - view.shift.x) * view.zoom - el.clientWidth / 2;
+    // On a small touch screen, do not leave one side blank while the other is cut off.
+    if (shared.touchMQ?.matches) {
+      const start = o.px - EDGE, spare = view.L.width * view.zoom + EDGE * 2 - el.clientWidth;
+      left = spare > 0 ? Math.min(Math.max(left, start), start + spare) : start + spare / 2;
+    }
+    el.scrollLeft = left;
     el.scrollTop = o.py + (view.L.cy - view.shift.y) * view.zoom - el.clientHeight / 2;
   }
 
