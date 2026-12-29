@@ -390,6 +390,7 @@ dialog.scope-sheet {
 }
 
 dialog.scope-sheet .scope-sheet-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -417,6 +418,8 @@ dialog.scope-sheet .scope-sheet-head-acts {
 }
 
 dialog.scope-sheet .scope-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 14px 16px 16px;
   overflow-y: auto;
   display: flex;
@@ -424,12 +427,9 @@ dialog.scope-sheet .scope-sheet-body {
   gap: 12px;
 }
 
-/* Save stays in view while the form scrolls under it. */
+/* Save stays pinned below the scroll container so it never covers focused inputs. */
 dialog.scope-sheet .scopes-form-foot {
-  position: sticky;
-  bottom: -16px;
-  z-index: 1;
-  margin: 0 -16px -16px;
+  flex: none;
   padding: 10px 16px 12px;
   background: var(--bg);
 }
