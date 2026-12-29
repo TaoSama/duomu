@@ -135,7 +135,8 @@ async function open(t, { hash = "#/collie", hubs = [], external = [], history = 
   const errors = [];
   page.on("pageerror", (err) => { if (err.message !== STORAGE_FULL) errors.push(err.message); });
   t.after(() => assert.deepEqual(errors, []));
-  await page.goto(`http://127.0.0.1:${server.address().port}/${hash}`, { waitUntil: "domcontentloaded" });
+  account.url = `http://127.0.0.1:${server.address().port}/${hash}`;
+  await page.goto(account.url, { waitUntil: "domcontentloaded" });
   const until = async (ok, what) => {
     for (const end = Date.now() + 8000; !ok(); await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, what);
   };
@@ -395,6 +396,97 @@ test("a hub that does not say who signed in counts as another account", async (t
   await signIn(page, account, null);
   await shown("some account");
   assert.equal(await page.evaluate(() => globalThis.samePage), undefined);
+  assert.equal(await page.locator("#super-input").inputValue(), "");
+});
+
+// A draft that was stored must not come back once somebody else signed in,
+// however they do it and whatever goes wrong on the way.
+const failing = (context) => context.addInitScript((message) => {
+  const { clear } = IDBObjectStore.prototype, { setItem } = Storage.prototype;
+  IDBObjectStore.prototype.clear = function () {
+    const request = clear.call(this);
+    if (localStorage.getItem("test.fail-clearing")) request.addEventListener("success", () => this.transaction.abort(), { once: true });
+    return request;
+  };
+  Storage.prototype.setItem = function (key, value) {
+    if (key === "duomu.account" && localStorage.getItem("test.fail-account")) throw new DOMException(message, "QuotaExceededError");
+    return setItem.call(this, key, value);
+  };
+}, STORAGE_FULL);
+const leaving = {
+  "in the same page": (page, account, id) => signIn(page, account, id),
+  "in a new page": async (page, account, id) => {
+    await page.goto("about:blank");
+    await page.goto(account.url);
+    await page.waitForFunction(() => document.querySelector("#login")?.hidden === false);
+    await signIn(page, account, id);
+  },
+  "by a link": async (page, account, id) => {
+    await page.goto("about:blank");
+    Object.assign(account, { signedIn: true, id });
+    await page.goto(account.url.replace("/#", "/?t=token#"));
+  },
+};
+const seeSecond = (page) => page.locator("#super-thread", { hasText: "second account chat" }).first().waitFor({ timeout: 8000 });
+for (const [way, enter] of Object.entries(leaving)) {
+  for (const [name, id, flags] of [
+    ["nothing fails", "second", []],
+    ["clearing them is cut short", "second", ["test.fail-clearing"]],
+    ["this browser lost the old id and cannot store the new one", "second", ["test.fail-account"]],
+    ["the hub does not say who it is", null, []],
+    ["the hub does not say and clearing is cut short", null, ["test.fail-clearing"]],
+  ]) {
+    test(`somebody else signing in ${way} does not get stored drafts: ${name}`, async (t) => {
+      const { page, streams, account } = await open(t, { prepare: failing });
+      await typeThenExpire(page, streams, account);
+      await page.evaluate((flags) => { localStorage.setItem("duomu.aside.v1.collie", '{"quote":"","history":[],"draft":"aside"}'); for (const flag of flags) localStorage.setItem(flag, "1"); if (flags.includes("test.fail-account")) localStorage.removeItem("duomu.account"); }, flags);
+      account.set(superOf("second account chat"));
+      await enter(page, account, id);
+      for (let load = 0; load < 3; load++) {
+        await seeSecond(page);
+        await page.waitForTimeout(700);
+        assert.equal(await page.locator("#super-input").inputValue(), "", `load ${load}`);
+        assert.equal(await page.evaluate(() => localStorage.getItem("duomu.aside.v1.collie")), null);
+        await page.reload();
+      }
+      if (!id) return;
+      // Once it works again, the second account keeps drafts of its own.
+      await page.evaluate((flags) => { for (const flag of flags) localStorage.removeItem(flag); }, flags);
+      await page.reload();
+      await seeSecond(page);
+      await page.waitForTimeout(500);
+      await page.locator("#super-input").fill("the second account's own");
+      await page.waitForTimeout(600);
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector("#super-input")?.value === "the second account's own");
+    });
+  }
+  test(`the same account signing in ${way} finds its stored drafts`, async (t) => {
+    const { page, streams, account } = await open(t);
+    await typeThenExpire(page, streams, account);
+    account.set(superOf("second account chat"));
+    await enter(page, account, "first");
+    await seeSecond(page);
+    await page.waitForFunction(() => document.querySelector("#super-input").value === "not sent yet");
+  });
+}
+
+test("drafts stored without an account are cleared, not adopted", async (t) => {
+  const { page, streams, account } = await open(t);
+  await page.locator("#super-input").fill("whose is this");
+  await page.waitForTimeout(600);
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open("collie-compose");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const tx = request.result.transaction("composeSession", "readwrite");
+      tx.objectStore("composeSession").delete("owner");
+      tx.oncomplete = () => { request.result.close(); resolve(); };
+    };
+  }));
+  await page.reload();
+  await page.locator("#super-input").waitFor();
+  await page.waitForTimeout(700);
   assert.equal(await page.locator("#super-input").inputValue(), "");
 });
 
