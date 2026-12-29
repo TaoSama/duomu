@@ -45,6 +45,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-topbar-layout-browser.test.mjs",
     "scripts/test/foldable-source-policies-browser.test.mjs",
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
+    "scripts/test/narrow-column-content-browser.test.mjs",
     "scripts/test/fold-sidebar-default-hidden-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
@@ -82,6 +83,8 @@ BROWSER_TESTS = (
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
     "scripts/test/workbench-messages-foldable-browser.test.mjs",
+    "scripts/test/today-summary-shift-browser.test.mjs",
+    "scripts/test/fold-header-restore-browser.test.mjs",
 )
 
 

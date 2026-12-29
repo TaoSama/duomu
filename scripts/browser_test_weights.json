@@ -33,6 +33,7 @@
 "project-scope-browser.test.mjs": 29,
 "router-failover-banner-browser.test.mjs": 50,
 "side-message-toolbar-browser.test.mjs": 45,
+"today-summary-shift-browser.test.mjs": 28,
 "top-status-alert-banner-browser.test.mjs": 19,
 "top-status-alert-sse-browser.test.mjs": 8,
 "workbench-fused-v3-browser.test.mjs": 59
