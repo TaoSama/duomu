@@ -87,6 +87,17 @@ duomuApp.register(function* (shared) {
       ? (globalThis.DuomuI18n?.localizeServerText?.(loginError.raw) ?? loginError.raw)
       : (globalThis.DuomuI18n?.t("login.badToken") ?? "令牌不对");
   }
+  // Whoever signs in next must not see, or keep receiving, what this account had.
+  function forgetAccount() {
+    liveEv?.close();
+    liveEv = null;
+    for (const r of shared.remote?.values() ?? []) r.es?.close();
+    shared.remote?.clear();
+    sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
+    state = localState = initialPaneState;
+    shared.ext = [];
+    shared.hist = [];
+  }
   function showLogin() {
     // Invalidate boot work and older authenticated responses on every 401
     // session transition. Test/embed hosts may not provide the counter.
@@ -108,6 +119,7 @@ duomuApp.register(function* (shared) {
     (0, shared.resetHeaderStatus)?.();
     if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();
     (0, shared.dropSnap)();
+    forgetAccount();
     shared.resetLeaderPins?.();
     (0, shared.cancelBootRetry)?.();
     setBootScreen("hidden");
@@ -289,7 +301,13 @@ duomuApp.register(function* (shared) {
     if (text === null || patch.seq !== seq + 1 || patch.from !== text.length) return null;
     let next = "";
     for (const op of patch.ops) next += typeof op === "string" ? op : text.slice(op[0], op[1]);
-    return next.length === patch.len ? next : null;
+    return next.length === patch.len && textSum(next) === patch.sum ? next : null;
+  }
+  // The hub's textSum: a missed whole text can be as long as the one before it.
+  function textSum(text) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+    return h >>> 0;
   }
   function connectHub(h) {
     let r = shared.remote.get(h.key);

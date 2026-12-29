@@ -168,6 +168,7 @@ func TestSSEPatchesRebuildTheExactText(t *testing.T) {
 	}
 	runAppJS(t, `
 		const source = fs.readFileSync(path.join(process.argv[1], "web/app-auth-state.js"), "utf8");
+		const textSum = eval("(" + source.match(/  function textSum[\s\S]*?\n  }\n/)[0] + ")");
 		const applyTextPatch = eval("(" + source.match(/  function applyTextPatch[\s\S]*?\n  }\n/)[0] + ")");
 		let count = 0;
 		for (const stream of JSON.parse(fs.readFileSync(`+strconv.Quote(file)+`, "utf8"))) {

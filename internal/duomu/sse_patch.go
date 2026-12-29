@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"hash/maphash"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -14,10 +15,11 @@ import (
 //
 // Offsets count UTF-16 code units, as JavaScript strings do.
 type ssePatch struct {
-	Seq  int   `json:"seq"`  // 1 for the first patch after a whole text
-	From int   `json:"from"` // length of the text it applies to
-	Len  int   `json:"len"`  // length of the text it makes
-	Ops  []any `json:"ops"`  // [start, end) to copy, or a string to insert
+	Seq  int    `json:"seq"`  // 1 for the first patch after a whole text
+	From int    `json:"from"` // length of the text it applies to
+	Len  int    `json:"len"`  // length of the text it makes
+	Sum  uint32 `json:"sum"`  // textSum of the text it makes
+	Ops  []any  `json:"ops"`  // [start, end) to copy, or a string to insert
 }
 
 // ssePatcher is one event's progress on one stream.
@@ -53,7 +55,7 @@ func makeSSEPatch(from, to []byte, seq int) []byte {
 		return nil
 	}
 	ops, fromLen, toLen := diffJSONText(from, to)
-	data, err := json.Marshal(ssePatch{Seq: seq, From: fromLen, Len: toLen, Ops: ops})
+	data, err := json.Marshal(ssePatch{Seq: seq, From: fromLen, Len: toLen, Sum: textSum(to), Ops: ops})
 	if err != nil || len(data) > len(to)/2 {
 		return nil
 	}
@@ -110,6 +112,29 @@ func jsonPieces(text []byte) [][]byte {
 	}
 	cut(len(text))
 	return pieces
+}
+
+// textSum is FNV-1a over UTF-16 code units. A page whose text is not the one a
+// patch was made from rebuilds something else, and its sum tells.
+func textSum(text []byte) uint32 {
+	h := uint32(0x811c9dc5)
+	add := func(unit uint32) { h = (h ^ unit) * 0x01000193 }
+	for i := 0; i < len(text); {
+		if c := text[i]; c < utf8.RuneSelf {
+			add(uint32(c))
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(text[i:])
+		if r1, r2 := utf16.EncodeRune(r); r1 != utf8.RuneError {
+			add(uint32(r1))
+			add(uint32(r2))
+		} else {
+			add(uint32(r))
+		}
+		i += size
+	}
+	return h
 }
 
 func utf16Len(text []byte) int {

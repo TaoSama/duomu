@@ -26,20 +26,21 @@ const superOf = (...texts) => ({
   router: { status: "idle", fallback: null }, workers: [], pending: [], pinned: [], resource_alerts: [], queued: 0, settings: {}, sources: {}, timers: [],
   entries: texts.map((text, i) => ({ id: `e${i + 1}`, role: "collie", thread: "chat:main", text, at: new Date(1.7e12 + i * 6e4).toISOString() })),
 });
+const sum = (text) => { let h = 0x811c9dc5; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193); return h >>> 0; };
 // Keep the common start and end, insert the middle.
 function patchOf(from, to, seq) {
   let a = 0, b = 0;
   while (a < Math.min(from.length, to.length) && from[a] === to[a]) a++;
   while (b < Math.min(from.length, to.length) - a && from.at(-1 - b) === to.at(-1 - b)) b++;
-  return { seq, from: from.length, len: to.length, ops: [[0, a], to.slice(a, to.length - b), [from.length - b, from.length]] };
+  return { seq, from: from.length, len: to.length, sum: sum(to), ops: [[0, a], to.slice(a, to.length - b), [from.length - b, from.length]] };
 }
 
 async function open(t) {
-  const streams = [];
+  const streams = [], account = { signedIn: true, set(value) { current = value; } };
   let current = superOf("第一条 😀");
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
-    if (url.pathname === "/api/events") {
+    if (url.pathname === "/api/events" && account.signedIn) {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       const stream = {
         query: url.searchParams, closed: false, last: "", seq: 0,
@@ -54,11 +55,21 @@ async function open(t) {
       };
       req.on("close", () => { stream.closed = true; });
       stream.frame("state", JSON.stringify(state));
-      stream.whole(current);
+      if (!account.quiet) stream.whole(current);
       streams.push(stream);
       return;
     }
     const json = { "/api/session": { ok: true }, "/api/state": state, "/api/super": current, "/api/super/settings": { policies: [], settings: {} }, "/api/hubs": { hubs: [] }, "/api/external": { sessions: [] }, "/api/ext": { extensions: [] }, "/api/super/aliases": { machines: [] }, "/api/models": { models: [], efforts: [] } };
+    if (!account.signedIn && url.pathname.startsWith("/api/") && url.pathname !== "/api/logout") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end('{"error":"unauthorized"}');
+      return;
+    }
+    if (account.superFails && url.pathname === "/api/super") {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end('{"error":"busy"}');
+      return;
+    }
     if (url.pathname.startsWith("/api/")) {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(json[url.pathname] ?? {}));
@@ -92,7 +103,7 @@ async function open(t) {
   const shown = (text) => page.locator("#super-thread", { hasText: text }).first().waitFor({ timeout: 8000 });
   await until(() => streams.length === 1, "the page follows the hub");
   await shown("第一条 😀");
-  return { page, streams, until, shown };
+  return { page, streams, until, shown, account };
 }
 
 test("patches show new, changed and removed messages", async (t) => {
@@ -120,6 +131,65 @@ for (const [name, change] of [["a skipped number", { seq: 3 }], ["another base t
     assert.equal(streams.length, 2, "one reconnection is enough");
   });
 }
+
+for (const late of [false, true]) {
+  test(`a patch to an equally long whole text the page ${late ? "gets only afterwards" : "never got"} is not applied`, async (t) => {
+    const { page, streams, until, shown } = await open(t);
+    streams[0].whole(superOf("text A", "count 0"));
+    await shown("text A");
+    const missed = JSON.stringify(superOf("text B", "count 0"));
+    Object.assign(streams[0], { last: missed, seq: 0 });
+    streams[0].patch(superOf("text B", "count 1")); // copies "text B", inserts the 1
+    if (late) streams[0].frame("super", missed);
+    await until(() => streams.length === 2, "the page opened a new stream");
+    assert.equal(streams[1].query.has("patch"), false);
+    await shown("text B");
+    await shown("count 1");
+    assert.equal(await page.locator("#super-thread", { hasText: /text A|count 0/ }).count(), 0);
+  });
+}
+
+// Nothing of the first account may come back through the stream it left open.
+for (const how of ["here", "in another tab"]) {
+  test(`after signing out ${how} and in to another account, the old stream is closed and shows nothing`, async (t) => {
+    const { page, streams, until, shown, account } = await open(t);
+    streams[0].patch(superOf("first account"));
+    await shown("first account");
+    account.signedIn = false;
+    if (how === "here") {
+      await Promise.all([page.waitForNavigation(), page.evaluate(() => document.querySelector("#logout").click())]);
+    } else {
+      const other = await page.context().newPage();
+      await other.goto(new URL("/icon.svg", page.url()).href);
+      await other.evaluate(() => new BroadcastChannel("duomu-drafts").postMessage({ key: null }));
+    }
+    await page.waitForFunction(() => !document.querySelector("#login").hidden && document.querySelector("#app").hidden);
+    await until(() => streams[0].closed, "the first account's stream closed");
+    account.signedIn = true;
+    account.set(superOf("second account"));
+    await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
+    await until(() => streams.length === 2, "the second account has its own stream");
+    await shown("second account");
+    streams[1].patch(superOf("second account", "patched"));
+    await shown("patched");
+    assert.equal((await page.evaluate(() => document.body.textContent + JSON.stringify({ ...localStorage }))).includes("first account"), false);
+  });
+}
+
+test("a new account whose chat fails to load does not get the previous one's", async (t) => {
+  const { page, streams, until, shown, account } = await open(t);
+  streams[0].patch(superOf("first account"));
+  await shown("first account");
+  account.signedIn = false;
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  streams[0].drop(); // the page checks its session and is turned away
+  await page.waitForFunction(() => !document.querySelector("#login").hidden);
+  account.signedIn = account.superFails = account.quiet = true;
+  await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
+  await page.waitForFunction(() => !document.querySelector("#app").hidden && document.querySelector("#login").hidden);
+  await until(() => streams.length === 2, "the second account has its own stream");
+  assert.equal((await page.evaluate(() => document.body.textContent)).includes("first account"), false);
+});
 
 test("a dropped stream starts over with a whole text, then patches", async (t) => {
   const { streams, until, shown } = await open(t);
