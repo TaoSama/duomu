@@ -4,6 +4,7 @@ duomuApp.register(function* () {
   "use strict";
   yield {};
   const STAYS_OPEN = ".composer, .pick-pop, .pick-back, .menu, #attach-pop, dialog";
+  const SPLIT_OPEN = STAYS_OPEN + ", .conv-dock";
   const KEYBOARD_PX = 120;
   const root = document.documentElement, view = window.visualViewport;
 
@@ -22,10 +23,12 @@ duomuApp.register(function* () {
   });
   // On click, not on press: closing earlier would move what is being pressed.
   document.addEventListener?.("click", (e) => {
-    if (e.target?.closest?.(STAYS_OPEN)) return;
-    for (const box of document.querySelectorAll?.(".composer.is-writing") || []) {
-      if (!box.querySelector("textarea")?.value) box.classList.remove("is-writing");
+    if (!e.target?.closest?.(STAYS_OPEN)) {
+      for (const box of document.querySelectorAll?.(".composer.is-writing") || []) {
+        if (!box.querySelector("textarea")?.value) box.classList.remove("is-writing");
+      }
     }
+    setTimeout(syncSplitTyping, 0);
   });
   document.addEventListener?.("submit", (e) => {
     const box = e.target?.closest?.(".composer");
@@ -46,7 +49,9 @@ duomuApp.register(function* () {
   }
   function syncSplitTyping() {
     const up = !!view && view.scale < 1.05 && innerHeight - view.height > KEYBOARD_PX;
-    root?.classList?.toggle("split-typing", up && !!splitTouch?.matches && !!document.activeElement?.closest?.(".composer"));
+    const active = document.activeElement;
+    const openPick = !!document.querySelector?.(".pick-pop:not([hidden]), .pick-back:not([hidden])");
+    root?.classList?.toggle("split-typing", up && !!splitTouch?.matches && (!!active?.closest?.(SPLIT_OPEN) || openPick));
   }
   syncKeyboardMode();
   splitTouch?.addEventListener?.("change", () => { syncKeyboardMode(); syncSplitTyping(); });
