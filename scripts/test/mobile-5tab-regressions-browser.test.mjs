@@ -32,16 +32,28 @@ test("R1 P1-1: browser Back closes open session drawer and releases main.inert w
   assert.equal(await page.evaluate(() => document.body.classList.contains("mob-drawer-open")), true, "closing Quickview keeps drawer open");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "quickview-btn", "closing Quickview returns focus to #quickview-btn");
 
+  // First Back closes the session drawer (tracked overlay) and releases main.inert while staying on #/collie.
+  await page.goBack();
+  await page.waitForFunction(() => !document.body.classList.contains("mob-drawer-open"));
+  const closedState = await page.evaluate(() => ({
+    hash: location.hash,
+    inert: document.querySelector("main.main").inert,
+    scrimHidden: document.getElementById("mob-drawer-scrim").hidden,
+  }));
+  assert.equal(closedState.hash, "#/collie", "first Back closes drawer without leaving #/collie");
+  assert.equal(closedState.inert, false, "main.inert must be released after browser Back closes drawer");
+  assert.equal(closedState.scrimHidden, true, "drawer scrim hidden after browser Back");
+
+  // Second Back leaves #/collie back to #/more.
   await page.goBack();
   await page.waitForFunction(() => location.hash === "#/more");
-  await page.waitForFunction(() => !document.body.classList.contains("mob-drawer-open"));
   const state = await page.evaluate(() => ({
     inert: document.querySelector("main.main").inert,
     scrimHidden: document.getElementById("mob-drawer-scrim").hidden,
     moreVisible: !document.getElementById("v-more").hidden,
   }));
-  assert.equal(state.inert, false, "main.inert must be released after browser Back");
-  assert.equal(state.scrimHidden, true, "drawer scrim hidden after browser Back");
+  assert.equal(state.inert, false, "main.inert stays released on #/more");
+  assert.equal(state.scrimHidden, true, "drawer scrim stays hidden on #/more");
   assert.equal(state.moreVisible, true, "More view visible and interactive");
   await page.locator('#v-more [data-entry="timers"]').click();
   await page.waitForFunction(() => location.hash === "#/auto/timers");

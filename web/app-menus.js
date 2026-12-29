@@ -13,13 +13,20 @@ duomuApp.register(function* (shared) {
     if (open) (0, shared.trackOverlay)(menu, () => setMenu(menu, true), () => setMenu(menu, false));
     else (0, shared.untrackOverlay)(menu);
   }
+  // Give focus back to the opener before the item runs, so a dialog it opens returns there on close.
+  document.addEventListener("click", (e) => {
+    const menu = e.target?.closest?.(".menu button, .menu a")?.closest(".menu[id]");
+    if (menu) (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
+  }, true);
+  // iOS sends no click for a tap on something without a listener, so tapping blank header space would not close a menu.
+  (0, shared.$)("#app")?.addEventListener("click", () => {});
   document.addEventListener("click", (e) => {
     const opener = e.target.closest("[data-menu]");
     (0, shared.$$)(".menu").forEach((m) => setMenu(m, opener?.dataset.menu === m.id && m.hidden));
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || (0, shared.$)("dialog[open]")) return;
-    const menu = (0, shared.$)(".menu[data-escape-menu]:not([hidden])");
+    const menu = (0, shared.$)(".menu[id]:not([hidden])");
     if (!menu) return;
     e.preventDefault();
     setMenu(menu, false);
@@ -317,7 +324,7 @@ duomuApp.register(function* (shared) {
         const text = handover ? (globalThis.DuomuI18n?.t("menu.restartHandoverText") ?? "当前会话会先整理记忆，重启后应用已保存的启动设置。")
           : force ? (globalThis.DuomuI18n?.t("menu.restartForceText") ?? "不会让当前会话交接记忆，直接关闭终端重开（仅卡死或异常时用）。会读取磁盘上已有的记忆，排队消息不会丢。")
           : (globalThis.DuomuI18n?.t("menu.restartNormalText") ?? "它会读自己的记忆恢复上下文，排队的消息不会丢。");
-        if (!(await (0, shared.ask)({ title: force ? (globalThis.DuomuI18n?.t("menu.restartForceTitle") ?? "强制重启 Duomu？") : (globalThis.DuomuI18n?.t("menu.restartTitle") ?? "重启 Duomu？"), text, ok: force ? (globalThis.DuomuI18n?.t("menu.restartForceOk") ?? "强制重启") : (globalThis.DuomuI18n?.t("menu.restartOk") ?? "重启") }))) return;
+        if (!(await (0, shared.ask)({ title: force ? (globalThis.DuomuI18n?.t("menu.restartForceTitle") ?? "强制重启 Duomu？") : (globalThis.DuomuI18n?.t("menu.restartTitle") ?? "重启 Duomu？"), text, ok: force ? (globalThis.DuomuI18n?.t("menu.restartForceOk") ?? "强制重启") : (globalThis.DuomuI18n?.t("menu.restartOk") ?? "重启"), warn: force }))) return;
         const path = handover ? "/api/super/router/restart-with-handover" : "/api/super/router/restart";
         const result = await (0, shared.api)(path, { method: "POST", body: {} });
         (0, shared.toast)(result.waiting ? (globalThis.DuomuI18n?.t("menu.restartWaiting") ?? "当前轮次完成后会自动交接并重启") : result.handover ? (globalThis.DuomuI18n?.t("menu.restartHandover") ?? "已请求交接，完成后重启") : (globalThis.DuomuI18n?.t("menu.restarting") ?? "Duomu 正在重启"));

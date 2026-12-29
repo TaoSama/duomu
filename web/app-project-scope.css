@@ -424,6 +424,16 @@ dialog.scope-sheet .scope-sheet-body {
   gap: 12px;
 }
 
+/* Save stays in view while the form scrolls under it. */
+dialog.scope-sheet .scopes-form-foot {
+  position: sticky;
+  bottom: -16px;
+  z-index: 1;
+  margin: 0 -16px -16px;
+  padding: 10px 16px 12px;
+  background: var(--bg);
+}
+
 dialog.scope-sheet .scopes-form textarea {
   min-height: 112px;
 }
@@ -623,6 +633,14 @@ dialog.scope-sheet .scopes-form textarea {
     margin: auto 0 0;
     border-radius: 16px 16px 0 0;
     max-height: 88vh;
+  }
+
+  dialog.scope-sheet .scopes-form-foot {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  html.kb-open dialog.scope-sheet .scopes-form-foot {
+    padding-bottom: 12px;
   }
 }
 

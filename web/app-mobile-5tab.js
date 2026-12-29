@@ -218,6 +218,7 @@ duomuApp.register(function* (shared) {
     drawerOpener = opener || document.activeElement;
     drawerRouteHash = shared.normHash?.(location.hash) || location.hash;
     drawerOpen = true;
+    shared.trackOverlay(side, null, () => closeMobileDrawer());
     document.body.classList.add("mob-drawer-open");
     if (scrim) scrim.hidden = false;
     if (mainEl) mainEl.inert = true;
@@ -232,6 +233,7 @@ duomuApp.register(function* (shared) {
   function closeMobileDrawer({ restoreFocus = true } = {}) {
     if (!drawerOpen) return;
     drawerOpen = false;
+    shared.untrackOverlay(side);
     drawerRouteHash = "";
     document.body.classList.remove("mob-drawer-open");
     if (scrim) scrim.hidden = true;
