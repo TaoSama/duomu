@@ -10,11 +10,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -74,9 +76,10 @@ func localNodeProxy(hub string) string {
 }
 
 // localUIProxyOptions configures the dedicated HTTP transport used by local_ui.
-// Production defaults detect silent/half-open connections in ~10s via HTTP/2
-// PING (5s idle + 5s ping timeout) and TCP keepalive + user timeout (10s) for
-// HTTP/1.1, while never interrupting healthy SSE streams or slow large transfers.
+// Production defaults detect silent/half-open HTTPS connections in ~15–20s via
+// HTTP/2 PING (5s idle + 15s ping timeout), while giving slow/paused large file
+// transfers and brief link stalls (e.g. 9s freeze or 15s server read pause)
+// generous write and TCP user timeouts (60s) so healthy streams are never cut.
 type localUIProxyOptions struct {
 	dialTimeout       time.Duration
 	keepAliveIdle     time.Duration
@@ -93,13 +96,13 @@ type localUIProxyOptions struct {
 func defaultLocalUIProxyOptions() localUIProxyOptions {
 	return localUIProxyOptions{
 		dialTimeout:       10 * time.Second,
-		keepAliveIdle:     5 * time.Second,
-		keepAliveInterval: 2 * time.Second,
+		keepAliveIdle:     15 * time.Second,
+		keepAliveInterval: 5 * time.Second,
 		keepAliveCount:    3,
-		tcpUserTimeout:    10 * time.Second,
+		tcpUserTimeout:    60 * time.Second,
 		sendPingTimeout:   5 * time.Second,
-		pingTimeout:       5 * time.Second,
-		writeByteTimeout:  10 * time.Second,
+		pingTimeout:       15 * time.Second,
+		writeByteTimeout:  60 * time.Second,
 	}
 }
 
@@ -159,13 +162,24 @@ func canRetryLocalUIRead(req *http.Request) bool {
 }
 
 func (t *localUIProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.base.RoundTrip(req)
+	var reused atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Reused {
+				reused.Store(true)
+			}
+		},
+	}
+	tracedReq := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	resp, err := t.base.RoundTrip(tracedReq)
 	if err == nil || req.Context().Err() != nil {
 		return resp, err
 	}
 	// Evict any other stale idle connections left over from the same outage.
 	t.base.CloseIdleConnections()
-	if !canRetryLocalUIRead(req) {
+	// Only retry safe read requests that failed on a reused pooled connection;
+	// never double-dial when the hub itself is unreachable.
+	if !reused.Load() || !canRetryLocalUIRead(req) {
 		return nil, err
 	}
 	retryReq := req.Clone(req.Context())

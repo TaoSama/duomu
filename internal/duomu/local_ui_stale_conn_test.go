@@ -131,24 +131,61 @@ func newTestH2Hub(t *testing.T, handler http.Handler) *httptest.Server {
 
 func TestLocalUIUsesDedicatedTransportAndProductionDefaults(t *testing.T) {
 	opts := defaultLocalUIProxyOptions()
-	if opts.sendPingTimeout != 5*time.Second || opts.pingTimeout != 5*time.Second {
-		t.Fatalf("unexpected H2 ping defaults: send=%s ping=%s, want 5s/5s (~10s detect)", opts.sendPingTimeout, opts.pingTimeout)
+	if opts.sendPingTimeout != 5*time.Second || opts.pingTimeout != 15*time.Second {
+		t.Fatalf("unexpected H2 ping defaults: send=%s ping=%s, want 5s/15s (~20s detect)", opts.sendPingTimeout, opts.pingTimeout)
 	}
-	if opts.writeByteTimeout != 10*time.Second {
-		t.Fatalf("writeByteTimeout = %s, want 10s", opts.writeByteTimeout)
+	if opts.writeByteTimeout != 60*time.Second {
+		t.Fatalf("writeByteTimeout = %s, want 60s", opts.writeByteTimeout)
 	}
-	if opts.tcpUserTimeout != 10*time.Second {
-		t.Fatalf("tcpUserTimeout = %s, want 10s", opts.tcpUserTimeout)
+	if opts.tcpUserTimeout != 60*time.Second {
+		t.Fatalf("tcpUserTimeout = %s, want 60s", opts.tcpUserTimeout)
 	}
-	if opts.keepAliveIdle != 5*time.Second || opts.keepAliveInterval != 2*time.Second || opts.keepAliveCount != 3 {
+	if opts.keepAliveIdle != 15*time.Second || opts.keepAliveInterval != 5*time.Second || opts.keepAliveCount != 3 {
 		t.Fatalf("unexpected TCP keepalive defaults: %+v", opts)
 	}
 	tr := newLocalUIProxyTransport(opts)
 	if tr.base == http.DefaultTransport {
 		t.Fatal("local UI transport must not share http.DefaultTransport")
 	}
-	if tr.base.HTTP2 == nil || tr.base.HTTP2.SendPingTimeout != 5*time.Second || tr.base.HTTP2.PingTimeout != 5*time.Second {
+	if tr.base.HTTP2 == nil || tr.base.HTTP2.SendPingTimeout != 5*time.Second || tr.base.HTTP2.PingTimeout != 15*time.Second || tr.base.HTTP2.WriteByteTimeout != 60*time.Second {
 		t.Fatalf("unexpected HTTP2 config on local UI transport: %+v", tr.base.HTTP2)
+	}
+}
+
+func TestLocalUIUnreachableHubDoesNotDoubleDialRead(t *testing.T) {
+	var dials atomic.Int32
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	opts := defaultLocalUIProxyOptions()
+	opts.dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dials.Add(1)
+		time.Sleep(150 * time.Millisecond)
+		return nil, &net.OpError{Op: "dial", Net: network, Err: context.DeadlineExceeded}
+	}
+	local := startLocalUIWithOptions(ctx, "127.0.0.1:0", "https://hub.example.invalid:443", &Server{node: true}, http.NotFoundHandler(), opts)
+	if local == "" {
+		t.Fatal("startLocalUIWithOptions failed")
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	start := time.Now()
+	resp, err := client.Get(local + "/api/ping")
+	if err != nil {
+		t.Fatalf("GET to local proxy failed: %v", err)
+	}
+	resp.Body.Close()
+	elapsed := time.Since(start)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", resp.StatusCode)
+	}
+	if resp.Header.Get(localProxyErrorHeader) != "1" {
+		t.Fatalf("missing %s header", localProxyErrorHeader)
+	}
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("unreachable hub dialed %d times for a single GET, want 1 (must not double dial timeout)", got)
+	}
+	if elapsed >= 280*time.Millisecond {
+		t.Fatalf("unreachable hub GET took %s, expected single dial (~150ms)", elapsed)
 	}
 }
 
@@ -484,6 +521,285 @@ func TestLocalUILongSSEAndSlowLargeFileTransfersSurvivePingAndPoolReset(t *testi
 		}
 		if sha256.Sum256(data) != wantSum {
 			t.Fatalf("slow download checksum mismatch: got %d bytes", len(data))
+		}
+	})
+}
+
+// stallableRelay forwards raw TCP bytes between local_ui and an upstream hub
+// while allowing a test to freeze both directions for a fixed duration (no FIN/RST).
+type stallableRelay struct {
+	ln        net.Listener
+	upstream  string
+	mu        sync.Mutex
+	stalled   bool
+	resumed   chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+	conns     []net.Conn
+	wg        sync.WaitGroup
+}
+
+func newStallableRelay(t *testing.T, upstream string) *stallableRelay {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("relay listen: %v", err)
+	}
+	r := &stallableRelay{
+		ln:       ln,
+		upstream: upstream,
+		closed:   make(chan struct{}),
+	}
+	r.wg.Add(1)
+	go r.acceptLoop()
+	t.Cleanup(r.close)
+	return r
+}
+
+func (r *stallableRelay) addr() string { return r.ln.Addr().String() }
+
+func (r *stallableRelay) stallFor(d time.Duration) {
+	r.mu.Lock()
+	if !r.stalled {
+		r.stalled = true
+		r.resumed = make(chan struct{})
+	}
+	r.mu.Unlock()
+
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-r.closed:
+	}
+
+	r.mu.Lock()
+	if r.stalled {
+		r.stalled = false
+		close(r.resumed)
+	}
+	r.mu.Unlock()
+}
+
+func (r *stallableRelay) waitIfStalled() bool {
+	r.mu.Lock()
+	stalled := r.stalled
+	resumed := r.resumed
+	r.mu.Unlock()
+	if !stalled {
+		return true
+	}
+	select {
+	case <-resumed:
+		return true
+	case <-r.closed:
+		return false
+	}
+}
+
+func (r *stallableRelay) trackConn(c net.Conn) {
+	r.mu.Lock()
+	r.conns = append(r.conns, c)
+	r.mu.Unlock()
+}
+
+func (r *stallableRelay) acceptLoop() {
+	defer r.wg.Done()
+	for {
+		clientConn, err := r.ln.Accept()
+		if err != nil {
+			return
+		}
+		upConn, err := net.DialTimeout("tcp", r.upstream, 5*time.Second)
+		if err != nil {
+			_ = clientConn.Close()
+			continue
+		}
+		r.trackConn(clientConn)
+		r.trackConn(upConn)
+		r.wg.Add(2)
+		go r.pipe(upConn, clientConn)
+		go r.pipe(clientConn, upConn)
+	}
+}
+
+func (r *stallableRelay) pipe(dst, src net.Conn) {
+	defer r.wg.Done()
+	defer dst.Close()
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if !r.waitIfStalled() {
+				return
+			}
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (r *stallableRelay) close() {
+	r.closeOnce.Do(func() {
+		close(r.closed)
+		_ = r.ln.Close()
+		r.mu.Lock()
+		if r.stalled {
+			r.stalled = false
+			close(r.resumed)
+		}
+		conns := append([]net.Conn(nil), r.conns...)
+		r.mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	r.wg.Wait()
+}
+
+func TestLocalUISurvivesLinkStall9s(t *testing.T) {
+	t.Parallel()
+	runHTTPSStall9s := func(t *testing.T, mode string, opts localUIProxyOptions) error {
+		t.Helper()
+		payload := bytes.Repeat([]byte("https-stall-9sec"), 256*1024) // 4 MiB (> 1 MiB H2 flow-control window)
+		wantSum := sha256.Sum256(payload)
+		var relay *stallableRelay
+
+		hub := newTestH2Hub(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/upload":
+				head := make([]byte, 256*1024)
+				if _, err := io.ReadFull(r.Body, head); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				// Brief 2s processing gap before the 9s link stall (total quiet > 10s, < 20s).
+				time.Sleep(2 * time.Second)
+				go relay.stallFor(9 * time.Second)
+				time.Sleep(100 * time.Millisecond)
+				rest, err := io.ReadAll(r.Body)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				h := sha256.New()
+				h.Write(head)
+				h.Write(rest)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"size":   len(head) + len(rest),
+					"sha256": fmt.Sprintf("%x", h.Sum(nil)),
+				})
+			case "/api/download":
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.WriteHeader(http.StatusOK)
+				fl, _ := w.(http.Flusher)
+				mid := len(payload) / 2
+				if _, err := w.Write(payload[:mid]); err != nil {
+					return
+				}
+				if fl != nil {
+					fl.Flush()
+				}
+				time.Sleep(2 * time.Second)
+				relay.stallFor(9 * time.Second)
+				if _, err := w.Write(payload[mid:]); err != nil {
+					return
+				}
+				if fl != nil {
+					fl.Flush()
+				}
+			case "/api/events":
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				fl, _ := w.(http.Flusher)
+				fmt.Fprint(w, "data: evt-before-stall\n\n")
+				if fl != nil {
+					fl.Flush()
+				}
+				time.Sleep(2 * time.Second)
+				relay.stallFor(9 * time.Second)
+				fmt.Fprint(w, "data: evt-after-stall\n\n")
+				if fl != nil {
+					fl.Flush()
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		relay = newStallableRelay(t, hub.Listener.Addr().String())
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		tlsCfg := hub.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		tlsCfg.ServerName = "127.0.0.1"
+		opts.tlsConfig = tlsCfg
+		local := startLocalUIWithOptions(ctx, "127.0.0.1:0", "https://"+relay.addr(), &Server{node: true}, http.NotFoundHandler(), opts)
+		if local == "" {
+			return fmt.Errorf("startLocalUIWithOptions failed")
+		}
+		client := &http.Client{Timeout: 30 * time.Second}
+
+		switch mode {
+		case "upload":
+			resp, err := client.Post(local+"/api/upload", "application/octet-stream", bytes.NewReader(payload))
+			if err != nil {
+				return fmt.Errorf("upload failed: %w", err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), fmt.Sprintf("%x", wantSum)) {
+				return fmt.Errorf("upload status=%d body=%s, want 200 sha256=%x", resp.StatusCode, string(body), wantSum)
+			}
+		case "download":
+			resp, err := client.Get(local + "/api/download")
+			if err != nil {
+				return fmt.Errorf("download failed: %w", err)
+			}
+			data, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				return fmt.Errorf("download read failed: %w", err)
+			}
+			if resp.StatusCode != http.StatusOK || sha256.Sum256(data) != wantSum {
+				return fmt.Errorf("download status=%d bytes=%d checksum mismatch", resp.StatusCode, len(data))
+			}
+		case "sse":
+			resp, err := client.Get(local + "/api/events")
+			if err != nil {
+				return fmt.Errorf("SSE failed: %w", err)
+			}
+			raw, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				return fmt.Errorf("SSE read failed: %w", err)
+			}
+			if !strings.Contains(string(raw), "data: evt-before-stall") || !strings.Contains(string(raw), "data: evt-after-stall") {
+				return fmt.Errorf("SSE incomplete: %q", string(raw))
+			}
+		}
+		return nil
+	}
+
+	t.Run("https_upload_link_stall_9s", func(t *testing.T) {
+		t.Parallel()
+		if err := runHTTPSStall9s(t, "upload", defaultLocalUIProxyOptions()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("https_download_link_stall_9s", func(t *testing.T) {
+		t.Parallel()
+		if err := runHTTPSStall9s(t, "download", defaultLocalUIProxyOptions()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("https_sse_link_stall_9s", func(t *testing.T) {
+		t.Parallel()
+		if err := runHTTPSStall9s(t, "sse", defaultLocalUIProxyOptions()); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
