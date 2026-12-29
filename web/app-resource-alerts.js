@@ -434,6 +434,11 @@ duomuApp.register(function* (shared) {
 
   async function handleTopAlertClick(event) {
     const scope = event.currentTarget || event.target?.closest?.("#resource-alert-bar, #v-wb") || barEl;
+    const title = event.target.closest('#resource-alert-bar .ta-row[data-alert-source="failover"] .ta-title');
+    if (title && title.scrollHeight > title.clientHeight && getComputedStyle(title).webkitLineClamp === "2") {
+      (0, shared.toast)(title.textContent);
+      return true;
+    }
     const restartBtn = event.target.closest("[data-ta-router-restart]");
     if (restartBtn) {
       event.stopPropagation();

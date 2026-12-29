@@ -177,7 +177,7 @@ test("Feishu link attachments render as file cards for the Feishu reader", () =>
   assert.ok(cards[0].includes('<strong class="im-link-title">飞书文档</strong>'));
   assert.doesNotMatch(cards[0], /im-link-meta|fpath|data-path|data-lark-title/);
   assert.ok(cards[1].includes('<strong class="im-link-title">周报 &quot;&lt;b&gt;&quot;</strong>'));
-  assert.ok(cards[1].includes('<span class="im-link-meta"><span class="im-link-seg">飞书电子表格</span></span>'));
+  assert.ok(cards[1].includes('<span class="im-link-meta"><span class="im-link-seg im-link-type">飞书电子表格</span></span>'));
   assert.match(cards[1], /data-lark-title="周报 &quot;&lt;b&gt;&quot;"/);
   assert.ok(cards[1].includes(context.duomuLarkDocIcons.svg("sheet")));
   assert.match(cards[2], /^<a class="fpath reply-file"/);

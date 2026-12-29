@@ -144,15 +144,25 @@
   const shells = [
     { pane_id: "w7:p1", workspace_id: "w7", workspace_label: "logs", name: "logs", kind: "", status: "shell", cwd: "/home/alex/code/shop-api", title: "", is_agent: false, machine: "" },
   ];
-  const state = () => ({
-    ok: true,
-    agents: agents.map((agent) => {
-      if (agent.status !== "blocked") return agent;
-      if (failoverDemo) return { ...agent, status: "idle" };
-      return mutedAsks.has(agent.pane_id) ? { ...agent, ask_muted: true } : agent;
-    }),
-    shells, machines,
-  });
+  const state = () => {
+    const ha = window.__duomuDemoHA;
+    const liveMachines = machines.map((x) => {
+      if (x.local && ha?.primary) {
+        return { ...x, version: ha.primary.version || x.version, conn_state: ha.primary.conn_state || "online" };
+      }
+      const hm = ha?.machines?.find((y) => y.id === x.id);
+      return hm ? { ...x, online: !!hm.online, version: hm.version || x.version, conn_state: hm.conn_state || (hm.online ? "online" : "offline") } : x;
+    });
+    return {
+      ok: true,
+      agents: agents.map((agent) => {
+        if (agent.status !== "blocked") return agent;
+        if (failoverDemo) return { ...agent, status: "idle" };
+        return mutedAsks.has(agent.pane_id) ? { ...agent, ask_muted: true } : agent;
+      }),
+      shells, machines: liveMachines,
+    };
+  };
   const marks = {};
 
   const workers = [
@@ -1191,10 +1201,10 @@
       if (s.path === "/api/events") s.emit("super", {});
     }
   };
-  window.demoSSERestarting = (graceMs = 45000) => {
+  window.demoSSERestarting = (graceMs = 45000, reason = "upgrade") => {
     for (const s of streams) {
       if (s.path === "/api/events") {
-        s.emit("restarting", { reason: "upgrade", grace_ms: graceMs });
+        s.emit("restarting", { reason, grace_ms: graceMs });
       }
     }
   };
@@ -4012,8 +4022,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (/^\/api\/sessions\/[^/]+\/(rename|archive|unarchive)$/.test(p)) return json({ ok: true });
     if (p === "/api/hubs") return json({ hubs: [] });
-    if (p.startsWith("/api/ha/")) {
-      const haModeParam = new URLSearchParams(location.search).get("ha") || "";
+    const haModeParam = new URLSearchParams(location.search).get("ha") || "";
+    const ensureDemoHA = () => {
       if (!window.__duomuDemoHA) {
         const isSingle = haModeParam === "single";
         const isLagging = haModeParam === "lagging";
@@ -4047,7 +4057,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           ],
         };
       }
-      const ha = window.__duomuDemoHA;
+      return window.__duomuDemoHA;
+    };
+    if (p.startsWith("/api/ha/")) {
+      const ha = ensureDemoHA();
       const haStatus = () => {
         const warm = ha.warm_standbys.find((w) => w.id === ha.active_warm_id) || null;
         const coldM = ha.machines.find((x) => x.id === ha.cold_machine_id) || null;
@@ -4202,7 +4215,48 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const start = (page - 1) * size;
       return json({ items: demoReleases.slice(start, start + size), has_more: start + size < demoReleases.length });
     }
-    if (p === "/api/version") return json({ version: "v0.2.41", latest: "v0.2.41", outdated: [] });
+    if (p === "/api/version") {
+      const ha = ensureDemoHA();
+      const latest = ha?.primary?.latest || (new URLSearchParams(location.search).get("ha") === "update" ? "v0.2.42" : "v0.2.41");
+      const hubVer = ha?.primary?.version || "v0.2.41";
+      const list = [
+        { id: "", name: ha?.primary?.name || "hub-primary", version: hubVer, local: true, online: ha ? ha.primary.online !== false : true, conn_state: ha?.primary?.conn_state || "online", is_router: false, outdated: hubVer !== latest },
+        ...(ha?.machines || [
+          { id: "macbook", name: "macbook", online: true, version: "v0.2.41" },
+          { id: "studio", name: "studio", online: false, version: "v0.2.41" },
+        ]).map((x) => ({
+          id: x.id,
+          name: x.name,
+          version: x.version || "v0.2.41",
+          local: false,
+          online: !!x.online,
+          conn_state: x.conn_state || (x.online ? "online" : "offline"),
+          is_router: !!x.is_router,
+          outdated: !!x.online && (x.version || "v0.2.41") !== latest,
+        })),
+      ];
+      return json({ version: hubVer, latest, outdated: list.filter((x) => x.outdated).map((x) => x.name), machines: list });
+    }
+    if (p === "/api/update" && method === "POST") {
+      const ha = ensureDemoHA();
+      const mid = q.get("machine") || "";
+      const tag = q.get("tag") || ha.primary.latest || "v0.2.42";
+      const delayMs = Number(window.__duomuDemoUpdateDelayMs) || 220;
+      if (window.__duomuDemoUpdateFail && window.__duomuDemoUpdateFail.has(mid)) {
+        window.__duomuDemoUpdateFail.delete(mid);
+        return json({ error: "checksum mismatch" }, 502);
+      }
+      if (!mid) {
+        ha.primary.conn_state = "restarting";
+        setTimeout(() => { ha.primary.version = tag; ha.primary.conn_state = "online"; }, delayMs);
+        return json({ ok: true, from: ha.primary.version || "v0.2.41", version: tag });
+      }
+      const m = ha.machines.find((x) => x.id === mid);
+      if (!m || !m.online) return json({ error: "machine offline" }, 503);
+      m.conn_state = "restarting";
+      setTimeout(() => { m.version = tag; m.conn_state = "online"; }, delayMs);
+      return json({ ok: true, from: m.version, version: tag });
+    }
     if (p === "/api/local-app") return json({ url: "" });
     if (p === "/api/models") return json(models[q.get("kind")] || { models: [], efforts: [] });
     if (p === "/api/commands") {
@@ -4439,15 +4493,21 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         pending_over_24h: 0,
       });
     }
-    if (p === "/api/devices") return json({
-      devices: [
-        { id: "macbook", kind: "machine", diagnostics: true, disk_scan: true, name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.2.41", agents: ["claude", "codex"], cores: 8, workers_running: 2, workers_limit: 16, guard: "ok", created_at: ago(60 * 24 * 3), last_seen: ago(0) },
-        { id: "studio", kind: "machine", diagnostics: true, disk_scan: true, name: "studio", os: "darwin/arm64", online: false, home: "/Users/alex", version: "v0.2.41", agents: ["claude"], cores: 16, workers_running: 0, workers_limit: 32, guard: "ok", created_at: ago(60 * 24 * 9), last_seen: ago(60 * 26) },
-        { id: "iphone", kind: "browser", name: "iPhone · Safari", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
-        { id: "chrome", kind: "browser", name: "Mac · Chrome", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
-      ],
-      hub: { name: "hub-primary", home: "/home/alex", herdr: true, version: "v0.2.41", agents: ["claude", "codex", "agy"], cores: 16, workers_running: 5, workers_limit: 32, guard: "ok" }, addresses: ["https://hub.example.com"], latest: new URLSearchParams(location.search).get("ha") === "update" ? "v0.2.42" : "v0.2.41",
-    });
+    if (p === "/api/devices") {
+      const ha = ensureDemoHA();
+      const latestVer = ha?.primary?.latest || (new URLSearchParams(location.search).get("ha") === "update" ? "v0.2.42" : "v0.2.41");
+      const macM = ha?.machines?.find((x) => x.id === "macbook");
+      const stuM = ha?.machines?.find((x) => x.id === "studio");
+      return json({
+        devices: [
+          { id: "macbook", kind: "machine", diagnostics: true, disk_scan: true, name: "macbook", os: "darwin/arm64", online: macM ? !!macM.online : true, conn_state: macM?.conn_state || "online", home: "/Users/alex", version: macM?.version || "v0.2.41", agents: ["claude", "codex"], cores: 8, workers_running: 2, workers_limit: 16, guard: "ok", created_at: ago(60 * 24 * 3), last_seen: ago(0) },
+          { id: "studio", kind: "machine", diagnostics: true, disk_scan: true, name: "studio", os: "darwin/arm64", online: stuM ? !!stuM.online : false, conn_state: stuM?.conn_state || "offline", home: "/Users/alex", version: stuM?.version || "v0.2.41", agents: ["claude"], cores: 16, workers_running: 0, workers_limit: 32, guard: "ok", created_at: ago(60 * 24 * 9), last_seen: ago(60 * 26) },
+          { id: "iphone", kind: "browser", name: "iPhone · Safari", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
+          { id: "chrome", kind: "browser", name: "Mac · Chrome", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
+        ],
+        hub: { name: "hub-primary", home: "/home/alex", herdr: true, conn_state: ha?.primary?.conn_state || "online", version: ha?.primary?.version || "v0.2.41", agents: ["claude", "codex", "agy"], cores: 16, workers_running: 5, workers_limit: 32, guard: "ok" }, addresses: ["https://hub.example.com"], latest: latestVer,
+      });
+    }
     if (p === "/api/pair/new") return json({ code: "DEMO2026", expires: new Date(Date.now() + 600000).toISOString(), kind: body.kind });
     if ((m = /^\/api\/panes\/([^/]+)\/ask$/.exec(p))) {
       const id = decodeURIComponent(m[1]), approval = approvals[id];

@@ -34,7 +34,7 @@ type kbDocRoute struct {
 // so a word that only exists in private raw material can never match.
 // Per-message documents are deduplicated to their owning object so the caller
 // always receives IDs that resolve via `kb show`.
-func (e *kbEngine) kbSearch(_ context.Context, query, kind string, limit int, external bool) ([]kbSearchHit, error) {
+func (e *kbEngine) kbSearch(ctx context.Context, query, kind string, limit int, external bool) ([]kbSearchHit, error) {
 	if limit <= 0 || limit > kbSearchDefaultLimit {
 		limit = kbSearchDefaultLimit
 	}
@@ -54,6 +54,8 @@ func (e *kbEngine) kbSearch(_ context.Context, query, kind string, limit int, ex
 	// Keeping every matched document (rather than filtering by the object's
 	// global max ts) preserves older per-message hits past the 64KiB aggregate
 	// cap and stops one same-second batch from consuming the whole LIMIT.
+	now := e.clock().Unix()
+
 	sqlQ := `WITH matched AS (
 			SELECT d.doc_id AS doc_id, d.kind AS kind, d.title AS title, d.body AS body,
 				d.meta AS meta, d.ts AS ts, d.route_json AS route_json,
@@ -61,17 +63,32 @@ func (e *kbEngine) kbSearch(_ context.Context, query, kind string, limit int, ex
 				bm25(search_fts, 0.0, 0.0, 3.0, 2.0, 1.0) AS score
 			FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
 			WHERE search_fts MATCH ? AND d.kind = ?
-			AND COALESCE(json_extract(d.route_json, '$.id'), '') NOT IN (
-				SELECT object_id FROM kb_objects WHERE status=?
-			)
+			AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=json_extract(d.route_json,'$.id')
+ AND o.kind=json_extract(d.route_json,'$.kind') AND ` + kbVisibleObjectSQL + ` AND ` + kbItemIndexVisibleSQL + `
+ AND (d.kind='kb_public' OR o.kind NOT IN ('person','project') OR (` + kbDerivedVisibleSQL("o.object_id") + `)))
+			AND ((d.doc_id NOT LIKE 'kb:topic:%' AND d.doc_id NOT LIKE 'kbpub:topic:%')
+				OR ` + kbTopicDocIdentity + `)
+			AND (json_extract(d.route_json,'$.kind')<>'topic' OR EXISTS (
+				SELECT 1 FROM kb_objects t
+				WHERE t.object_id=json_extract(d.route_json,'$.id') AND t.kind='topic'
+					AND t.title=d.title AND d.meta='' AND t.status IN ('active','fading') AND t.sensitive=0
+					AND (t.expire_at=0 OR t.expire_at>?)
+					AND (d.doc_id LIKE 'kb:generated:%' OR d.doc_id LIKE 'kbpub:topic:%'
+						OR (d.doc_id='kb:topic:' || t.object_id AND t.output_hash NOT IN ('',?)))
+			))
 			AND (d.doc_id NOT LIKE 'kb:generated:%' OR EXISTS (
 				SELECT 1 FROM kb_generated g JOIN kb_objects o ON o.object_id=g.source_id
 				JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id
 					AND l.relation='derived_from' AND l.state='active'
 				WHERE g.source_id || ':' || g.node_id = substr(d.doc_id, length('kb:generated:') + 1)
-					AND o.status IN ('active','fading') AND (o.expire_at=0 OR o.expire_at>unixepoch())
+					AND (json_extract(d.route_json,'$.kind')<>'topic'
+						OR (g.node_id=json_extract(d.route_json,'$.id') AND g.body=d.body))
+					AND ` + kbVisibleEvidence + ` AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?)
+					AND NOT EXISTS (SELECT 1 FROM kb_links xl WHERE xl.state='excluded'
+						AND ((xl.from_id=g.node_id AND xl.to_id=g.source_id)
+							OR (xl.from_id=g.source_id AND xl.to_id=g.node_id)))
 			))`
-	args := []any{match, wantKind, kbObjectTrashed}
+	args := []any{match, wantKind, now, kbSummaryInvalidated, now}
 	if external {
 		sqlQ += ` AND EXISTS (SELECT 1 FROM kb_objects o WHERE
 			o.object_id=json_extract(d.route_json, '$.id') AND ` + kbPublicVisibility + `)`
@@ -87,47 +104,81 @@ func (e *kbEngine) kbSearch(_ context.Context, query, kind string, limit int, ex
 				) AS rn
 			FROM matched
 		)
-		SELECT doc_id, kind, title, body, meta, ts, route_json
-		FROM ranked WHERE rn = 1
-		ORDER BY score ASC, ts DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := e.db.Query(sqlQ, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+		SELECT r.doc_id, r.title, r.body, r.meta, r.ts, r.route_json, COALESCE(t.output_hash,''), COALESCE(m.note,''), COALESCE(m.locked_fields_json,'[]')
+		FROM ranked r
+		LEFT JOIN kb_objects t ON r.doc_id LIKE 'kb:topic:%' AND t.object_id=r.obj_id
+		LEFT JOIN kb_entity_meta m ON m.object_id=t.object_id
+		WHERE rn = 1 ORDER BY score ASC, ts DESC, doc_id DESC LIMIT ? OFFSET ?`
 	out := []kbSearchHit{}
-	seenObjects := map[string]bool{}
-	for rows.Next() {
-		var docID, docKind, title, body, meta, routeJSON string
-		var ts int64
-		if err := rows.Scan(&docID, &docKind, &title, &body, &meta, &ts, &routeJSON); err != nil {
+	// A matching document may have drifted since it was indexed. Page past
+	// rejected rows so a stale prefix cannot permanently crowd out valid hits.
+	for offset := 0; len(out) < limit; offset += limit {
+		rows, err := e.db.QueryContext(ctx, sqlQ, append(args, limit, offset)...)
+		if err != nil {
 			return nil, err
 		}
-		var route kbDocRoute
-		if err := json.Unmarshal([]byte(routeJSON), &route); err != nil || route.ID == "" {
-			// A doc without a resolvable object cannot satisfy show; skip it
-			// rather than returning an ID that 404s.
-			continue
+		type rawHit struct {
+			kbSearchHit
+			body, outputHash, note, locked string
 		}
-		if seenObjects[route.ID] {
-			continue // collapse per-message docs to one object-level hit
+		var candidates []rawHit
+		var topicIDs []string
+		count := 0
+		for rows.Next() {
+			count++
+			var c rawHit
+			var routeJSON string
+			if err := rows.Scan(&c.DocID, &c.Title, &c.body, &c.Source, &c.UpdatedAt, &routeJSON, &c.outputHash, &c.note, &c.locked); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			var route kbDocRoute
+			if err := json.Unmarshal([]byte(routeJSON), &route); err != nil || route.ID == "" {
+				continue
+			}
+			c.ID, c.Kind = route.ID, route.Kind
+			if c.DocID == "kb:topic:"+c.ID {
+				if kbHash(c.body) != c.outputHash {
+					continue
+				}
+				topicIDs = append(topicIDs, c.ID)
+			}
+			candidates = append(candidates, c)
 		}
-		seenObjects[route.ID] = true
-		out = append(out, kbSearchHit{
-			ID:        route.ID,
-			Kind:      route.Kind,
-			Title:     title,
-			Snippet:   kbSnippet(body, q),
-			Source:    meta,
-			DocID:     docID,
-			UpdatedAt: ts,
-		})
-		if len(out) >= limit {
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		views, err := kbLoadTopicViews(e.db, topicIDs, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range candidates {
+			if c.DocID == "kb:topic:"+c.ID {
+				view := views[c.ID]
+				meta := kbEntityMeta{Note: c.note}
+				if c.note != "" && json.Unmarshal([]byte(c.locked), &meta.LockedFields) != nil {
+					continue
+				}
+				body, _, err := kbTopicCurrentBody(e.db, &kbObject{ID: c.ID, Title: c.Title}, meta, view.All, view.Visible)
+				if err != nil {
+					return nil, err
+				}
+				if body != c.body {
+					continue
+				}
+			}
+			c.Snippet = kbSnippet(c.body, q)
+			out = append(out, c.kbSearchHit)
+			if len(out) >= limit {
+				break
+			}
+		}
+		if count < limit {
 			break
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 var (

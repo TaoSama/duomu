@@ -37,7 +37,7 @@
     if (!Array.isArray(items) || !items.length) return 0;
     let count = 0;
     for (const item of items) {
-      if (!item || item.dismissed) continue;
+      if (!item || item.dismissed || item.kind === "extension") continue;
       if (isErrorOrAboveSeverity(itemSeverity(item))) count++;
     }
     return count;

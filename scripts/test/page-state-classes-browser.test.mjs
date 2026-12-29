@@ -9,6 +9,7 @@ import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
 import { DEMO_URL, launchChromium } from "./mobile-5tab-browser-harness.mjs";
 
 const PHONE = { width: 390, height: 844 };
+const COMPACT_FOLD = { width: 680, height: 844 };
 const FOLDABLE = { width: 820, height: 1000 };
 const DESKTOP = { width: 1440, height: 900 };
 const WIDE_FILE = "#/file?path=perf-audit-v1.4.md";
@@ -111,11 +112,19 @@ async function offerUpdate(page) {
 const bannerGaps = (page) => page.evaluate(() => {
   const box = (sel) => document.querySelector(sel).getBoundingClientRect();
   const head = box("#v-duomu > .d-head"), bar = box("#update-bar");
-  return { belowHead: Math.round(bar.top - head.bottom), aboveChat: Math.round(box("#v-duomu > .d-head ~ :not([hidden])").top - bar.bottom) };
+  const next = box("#v-duomu > .d-head ~ :not([hidden])");
+  return {
+    mob5Tab: document.body.classList.contains("mob-5tab"),
+    barTop: Math.round(bar.top),
+    headBelowBar: Math.round(head.top - bar.bottom),
+    chatBelowHead: Math.round(next.top - head.bottom),
+    belowHead: Math.round(bar.top - head.bottom),
+    aboveChat: Math.round(next.top - bar.bottom),
+  };
 });
 
 test("the update bar follows the chat header while the view and its status slots change", async (t) => {
-  for (const viewport of [PHONE, FOLDABLE]) {
+  for (const viewport of [PHONE, COMPACT_FOLD, FOLDABLE]) {
     const size = `${viewport.width}px`;
     const page = await open(t, viewport, "#/settings/general");
     await expectStates(page, `${size} settings`, { off: ["view-duomu", "has-update"] });
@@ -126,8 +135,12 @@ test("the update bar follows the chat header while the view and its status slots
     for (const hidden of [false, true, false]) {
       await page.locator("#duomu-hdr-slots").evaluate((el, h) => { el.hidden = h; }, hidden);
       await frames(page);
-      const { belowHead, aboveChat } = await bannerGaps(page);
-      assert.ok(belowHead >= 8 && belowHead <= 9 && aboveChat >= 4, `${size} slots hidden=${hidden}: ${belowHead}px below the header, ${aboveChat}px above the chat`);
+      const g = await bannerGaps(page);
+      if (g.mob5Tab) {
+        assert.ok(g.barTop === 0 && g.headBelowBar >= 0 && g.headBelowBar <= 1 && g.chatBelowHead >= 0, `${size} slots hidden=${hidden}: barTop=${g.barTop}px, head ${g.headBelowBar}px below bar, chat ${g.chatBelowHead}px below header`);
+      } else {
+        assert.ok(g.belowHead >= 8 && g.belowHead <= 9 && g.aboveChat >= 4, `${size} slots hidden=${hidden}: ${g.belowHead}px below the header, ${g.aboveChat}px above the chat`);
+      }
     }
     await page.goBack();
     await expectStates(page, `${size} back`, { on: ["has-update"], off: ["view-duomu"] });

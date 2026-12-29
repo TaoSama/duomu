@@ -183,6 +183,8 @@
   font-size: var(--fs-meta); line-height: var(--lh-ui); font-variant-numeric: tabular-nums;
 }
 .ta-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+a.ta-title { text-decoration: none; }
+a.ta-title:is(:hover, :focus-visible) { text-decoration: underline; }
 .ta-reason {
   color: var(--t-secondary); font-size: var(--fs-small);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0;

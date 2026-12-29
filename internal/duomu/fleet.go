@@ -26,6 +26,7 @@ type Machine struct {
 	// Version of duomu it runs; "" for nodes from before v0.2.5.
 	Version          string `json:"version,omitempty"`
 	diagnostics      bool
+	xferUploads      bool
 	diskScan         bool
 	nativeArchives   bool
 	autoArchiveCheck bool
@@ -45,6 +46,9 @@ type Machine struct {
 	Bin            string    `json:"-"`
 	Local          bool      `json:"local"`
 	Online         bool      `json:"online"`
+	ConnState      string    `json:"conn_state,omitempty"`
+	ConnReason     string    `json:"conn_reason,omitempty"`
+	ConnSince      time.Time `json:"conn_since,omitempty"`
 	Migrated       bool      `json:"migrated,omitempty"`
 	MigrationError string    `json:"migration_error,omitempty"`
 	Since          time.Time `json:"since,omitempty"`

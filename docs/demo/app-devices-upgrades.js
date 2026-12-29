@@ -153,6 +153,7 @@ duomuApp.register(function* (shared) {
     const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
     n.title = outdated.length ? (globalThis.DuomuI18n?.t("dev.updateNoteTitle", { ver: r.latest, names: outdated.join(sep) }) ?? `Duomu ${r.latest} 已发布，可以更新：${outdated.join("、")}（看「设备」页）`) : "";
     if (!versionTip.hidden) versionTip.innerHTML = renderVersionTip(versionCache);
+    if (typeof shared.syncConnUpdateFooterUI === "function") shared.syncConnUpdateFooterUI();
   }
 
   async function checkUpdates(refresh = false) {
@@ -167,10 +168,13 @@ duomuApp.register(function* (shared) {
     }
   }
   setInterval(checkUpdates, 30 * 60 * 1000);
-  // 有新版 opens the computers, where 全部更新 is.
+  // 有新版 opens the connection popover where Variant A 全部更新 lives.
   (0, shared.$)("#update-note").addEventListener("click", (e) => {
     e.stopPropagation();
-    if (typeof shared.closeHaPopover === "function") shared.closeHaPopover(false);
+    if (typeof shared.openHaPopover === "function") {
+      shared.openHaPopover(e.currentTarget);
+      return;
+    }
     shared.devTab = "machines"; shared.store.set("devTab", shared.devTab);
     shared.scrollByRoute.delete("devices:machines");
     location.hash = "#/devices/machines";

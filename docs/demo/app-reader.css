@@ -1,6 +1,7 @@
 /* Column widths are set on the elements that use them, .app and one panel.
    Inherited, a drag or an opening panel would restyle the whole page. */
 @property --side-set { syntax: "*"; inherits: false; }
+@property --compact-side-w { syntax: "*"; inherits: false; }
 @property --file-w { syntax: "*"; inherits: false; }
 @property --run-w { syntax: "*"; inherits: false; }
 @property --file-col { syntax: "*"; inherits: false; }

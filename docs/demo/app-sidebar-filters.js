@@ -25,11 +25,18 @@ duomuApp.register(function* () {
       // At either end the wheel goes back to scrolling the list.
       if (strip.scrollLeft !== before) event.preventDefault();
     }, { passive: false });
-    new MutationObserver(() => {
-      if (reveal) strip.querySelector("button.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-      reveal = false;
+    const update = () => {
+      // Nothing scrolls into view in a hidden drawer, laid out or not. Keep the
+      // saved pick pending until it opens.
+      if (!strip.clientWidth || !strip.checkVisibility()) return;
+      const selected = reveal && strip.querySelector("button.on");
+      if (selected) {
+        selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+        reveal = false;
+      }
       fade();
-    }).observe(strip, { childList: true });
-    new ResizeObserver(fade).observe(strip);
+    };
+    new MutationObserver(update).observe(strip, { childList: true });
+    new ResizeObserver(update).observe(strip);
   }
 });

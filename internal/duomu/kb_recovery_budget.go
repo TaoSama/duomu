@@ -11,21 +11,24 @@ import (
 	"sync/atomic"
 )
 
-const kbRecoveryMaxCalls = 30
+// Existing requests and ledgers retain the original ceiling unless a master
+// explicitly approves a larger cumulative allowance.
+const kbRecoveryDefaultCeiling = 30
 const kbRecoveryBudgetKey = "kb_recovery_budget"
 
 var errKBRecoveryConflict = errors.New("知识库恢复调用额度与运行电脑记录冲突，请核对恢复编号及已用次数")
 
 // Limit is cumulative across batches. Only the owner can advance Used.
 type kbRecoveryBudget struct {
-	ID      string `json:"id"`
-	Limit   int    `json:"limit"`
-	Used    int    `json:"used"`
-	Release bool   `json:"release,omitempty"`
+	ID       string `json:"id"`
+	Limit    int    `json:"limit"`
+	Used     int    `json:"used"`
+	Release  bool   `json:"release,omitempty"`
+	Extended bool   `json:"extended,omitempty"`
 }
 
 func (b kbRecoveryBudget) valid() bool {
-	return strings.TrimSpace(b.ID) != "" && b.Used >= 0 && b.Used <= b.Limit && b.Limit <= kbRecoveryMaxCalls
+	return strings.TrimSpace(b.ID) != "" && b.Used >= 0 && b.Used <= b.Limit && (b.Limit <= kbRecoveryDefaultCeiling || b.Extended)
 }
 
 // The ledger travels with the KB, independently of Hub snapshots and leases.
@@ -74,7 +77,7 @@ func (m *kbRecoveryMeter) configure(ctx context.Context, cfg *kbRecoveryBudget) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	prev := m.current.Load()
-	next := kbRecoveryBudget{ID: cfg.ID, Limit: cfg.Limit}
+	next := kbRecoveryBudget{ID: cfg.ID, Limit: cfg.Limit, Extended: cfg.Extended}
 	switch {
 	case prev != nil && prev.ID == cfg.ID:
 		if cfg.Release {
