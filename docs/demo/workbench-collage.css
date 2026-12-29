@@ -649,10 +649,16 @@
 }
 
 @media (pointer: coarse) {
+  .wb-filter-row { padding-block: 1px 13px; margin-block: -1px -11px; }
+  .wb-hero-tools .btn { --hit-inset-top: -2px; --hit-inset-bottom: -11px; }
   .wb-chip,
   .wb-sticker-btn,
   .wb-quick-btn { position: relative; }
-  .wb-chip::after,
+  .wb-chip::after {
+    content: "";
+    position: absolute;
+    inset: -2px 0 -12px;
+  }
   .wb-sticker-btn::after,
   .wb-quick-btn::after {
     content: "";

@@ -325,8 +325,9 @@
 }
 @media (pointer: coarse) {
   .hs-trigger, .hs-card-fold-btn, .hs-sec-link, .hs-ref, .hs-close { position: relative; }
-  .hs-trigger::after, .hs-sec-link::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
+  .hs-trigger::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
+  .hs-sec-link::after { content: ""; position: absolute; inset: -10px 0 -16px; }
   .hs-card-fold-btn::after { content: ""; position: absolute; inset: 0 0 -4px; }
-  .hs-ref::after, .hs-close::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2) -2px; }
+  .hs-ref::after, .hs-close::after { content: ""; position: absolute; inset: calc((var(--chip-compact-h) - var(--hit-min)) / 2) -2px; }
   .hs-sec-h.is-toggle, .hs-fold-row { min-height: 40px; }
 }

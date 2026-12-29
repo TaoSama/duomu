@@ -384,30 +384,53 @@ test("11 & bonuses: session #composer textarea bottom, decision card .reply-dism
       const msg = (dis || def).closest(".msg");
       msg.classList.add("show-time");
       msg.scrollIntoView({ block: "center" });
+      const opts = msg.querySelector(".reply-opts, .reply-check");
+      const acts = msg.querySelector(".msg-acts");
+      const gap = opts && acts ? Math.round(acts.getBoundingClientRect().top - opts.getBoundingClientRect().bottom) : 0;
+      const curH = msg.getBoundingClientRect().height;
+      // Compare against main's 44px button height + 6px gap on the same card & font.
+      const btns = [...msg.querySelectorAll(".reply-opts button, .reply-check button, .msg-acts button")];
+      const saved = btns.map((b) => [b, b.style.minHeight]);
+      for (const b of btns) b.style.minHeight = "44px";
+      const prevGap = acts ? acts.style.marginTop : "";
+      if (acts) acts.style.marginTop = "6px";
+      const mainLikeH = msg.getBoundingClientRect().height;
+      for (const [b, v] of saved) b.style.minHeight = v;
+      if (acts) acts.style.marginTop = prevGap;
       return {
-        msgH: Math.round(msg.getBoundingClientRect().height),
+        curH: Math.round(curH),
+        mainLikeH: Math.round(mainLikeH),
+        gap,
         dis: dis ? measure(dis) : null,
         def: def ? measure(def) : null,
       };
     }, measureTouchHit.toString());
     assert.ok(res.dis && res.dis.h === 32 && res.dis.hitH >= 44, `.reply-dismiss 32px/44px: ${JSON.stringify(res.dis)}`);
     assert.ok(res.def && res.def.h === 32 && res.def.hitH >= 44, `.reply-defer 32px/44px: ${JSON.stringify(res.def)}`);
-    assert.ok(res.msgH <= 284, `decision card height <= main (283px), got ${res.msgH}`);
+    assert.ok(res.curH <= res.mainLikeH, `decision card (${res.curH}px) must not exceed main-like 44px-button height (${res.mainLikeH}px)`);
   });
 
   await withDemo({ hash: "#/tasks", width: 390, height: 844, mobile: true }, async (page) => {
     await page.locator(".pt-row-act").first().waitFor({ state: "visible" });
     const res = await page.evaluate((fnSrc) => {
       const measure = eval("(" + fnSrc + ")");
-      const row = document.querySelector(".pt-row-wrap:has(.pt-row-act) > .pt-row");
-      const act = row.closest(".pt-row-wrap").querySelector(".pt-row-act");
-      const rr = row.getBoundingClientRect();
+      const wrap = document.querySelector(".pt-row-wrap:has(.pt-row-act):has(.pt-row-cfg)") || document.querySelector(".pt-row-wrap:has(.pt-row-act)");
+      const row = wrap.querySelector(".pt-row");
+      const act = wrap.querySelector(".pt-row-act");
+      const cfg = wrap.querySelector(".pt-row-cfg");
+      const rr = row.getBoundingClientRect(), ar = act.getBoundingClientRect();
       return {
         rightOwn: document.elementFromPoint(rr.right - 2, rr.top + rr.height / 2)?.closest("button") === row,
+        actRightOwn: document.elementFromPoint(ar.right - 1, ar.top + ar.height / 2)?.closest("button") === act,
+        actLeftOwn: document.elementFromPoint(ar.left + 1, ar.top + ar.height / 2)?.closest("button") === act,
+        cfgLeftOwn: cfg ? document.elementFromPoint(cfg.getBoundingClientRect().left + 1, ar.top + ar.height / 2)?.closest("button") === cfg : true,
         actHit: measure(act),
       };
     }, measureTouchHit.toString());
     assert.equal(res.rightOwn, true, `.pt-row right edge must hit .pt-row`);
+    assert.equal(res.actLeftOwn, true, `.pt-row-act left edge must hit .pt-row-act`);
+    assert.equal(res.actRightOwn, true, `.pt-row-act right edge must hit .pt-row-act`);
+    assert.equal(res.cfgLeftOwn, true, `.pt-row-cfg left edge must hit .pt-row-cfg`);
     assert.ok(res.actHit.hitH >= 44, `.pt-row-act hitH >= 44px`);
   });
 
@@ -439,5 +462,120 @@ test("11 & bonuses: session #composer textarea bottom, decision card .reply-dism
     await page.locator("#dir-up").waitFor({ state: "visible" });
     const hit = await page.evaluate((fnSrc) => eval("(" + fnSrc + ")")(document.querySelector("#dir-up")), measureTouchHit.toString());
     assert.ok(hit.h === 32 && hit.hitH >= 44, `#dir-up 32px/44px: ${JSON.stringify(hit)}`);
+  });
+});
+
+test("12: foldable 710 open-sidebar #mode-seg & .search-strict-btn never steal header/search taps", async () => {
+  await withDemo({ hash: "#/p/w16%3Ap1", width: 710, height: 900, mobile: true }, async (page) => {
+    const tg = page.locator(".sidebar-toggle:visible").first();
+    if (await tg.isVisible().catch(() => false) && await page.locator("#app.sidebar-collapsed").count()) {
+      await tg.click();
+      await page.waitForTimeout(160);
+    }
+    await page.locator("#mode-seg button").first().waitFor({ state: "visible" });
+    const res = await page.evaluate((fnSrc) => {
+      const measure = eval("(" + fnSrc + ")");
+      const back = document.querySelector("#detail > .d-head .back");
+      const toggle = document.querySelector("#detail > .d-head .sidebar-toggle");
+      const segBtn = document.querySelector("#mode-seg button");
+      const checkBottom = (el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 1)?.closest("button");
+        return hit === el;
+      };
+      return {
+        backOwn: checkBottom(back),
+        toggleOwn: checkBottom(toggle),
+        segHit: measure(segBtn),
+      };
+    }, measureTouchHit.toString());
+    assert.equal(res.backOwn, true, `710px open-sidebar Back bottom 1px must not be stolen by #mode-seg`);
+    assert.equal(res.toggleOwn, true, `710px open-sidebar sidebar-toggle bottom 1px must not be stolen by #mode-seg`);
+    assert.ok(res.segHit.hitH >= 43, `710px #mode-seg button hitH >= 43px: ${JSON.stringify(res.segHit)}`);
+  });
+
+  await withDemo({ hash: "#/collie", width: 710, height: 900, mobile: true }, async (page) => {
+    const tg = page.locator(".sidebar-toggle:visible").first();
+    if (await tg.isVisible().catch(() => false) && await page.locator("#app.sidebar-collapsed").count()) {
+      await tg.click();
+      await page.waitForTimeout(160);
+    }
+    await page.locator("#super-search-btn").click();
+    await page.locator("#super-search[open]").waitFor({ state: "visible" });
+    const res = await page.evaluate((fnSrc) => {
+      const measure = eval("(" + fnSrc + ")");
+      const inp = document.querySelector("#super-search-input");
+      const strict = document.querySelector(".search-strict-btn");
+      const scope = document.querySelector("#super-search .search-scopes button");
+      const ir = inp.getBoundingClientRect(), sr = strict.getBoundingClientRect();
+      const x = Math.max(ir.left + 4, Math.min(ir.right - 4, sr.left + sr.width / 2));
+      const hitAtInpBottom = document.elementFromPoint(x, ir.bottom - 1);
+      return {
+        inpOwn: hitAtInpBottom === inp || inp.contains(hitAtInpBottom),
+        hitTag: hitAtInpBottom ? `${hitAtInpBottom.tagName}.${hitAtInpBottom.className}` : "null",
+        strictHit: measure(strict),
+        scopeHit: measure(scope),
+      };
+    }, measureTouchHit.toString());
+    assert.equal(res.inpOwn, true, `710px #super-search-input bottom must not be stolen by .search-strict-btn (got ${res.hitTag})`);
+    assert.ok(res.strictHit.hitH >= 43, `710px .search-strict-btn hitH >= 43px: ${JSON.stringify(res.strictHit)}`);
+    assert.ok(res.scopeHit.hitH >= 43, `710px .search-scopes button hitH >= 43px: ${JSON.stringify(res.scopeHit)}`);
+  });
+});
+
+test("13: clearance guard — controls with free vertical space must reach >=43px touch hit height (anti-over-clamping)", async () => {
+  const checks = [
+    { hash: "#/settings/duomu", sels: ["#settings-form .set-actions button.btn.primary", "#settings-form .set-actions button.btn.small", "header.set-head button.btn.small"] },
+    { hash: "#/auto/timers", sels: [".tm-filter-seg button"] },
+    { hash: "#/auto/events/logs", sels: [".events-seg button", ".seg-link", ".log-machine-wrap .pick"] },
+    { hash: "#/devices/stats", sels: ["#hm-prev-d", ".tu-hm-pick-row .pick", ".att-foot-link"] },
+    { hash: "#/auto/kb/map", sels: ["#kb-map-back", "#kb-z-in", "#kb-z-out", "#kb-z-fit", ".kb-map-bar .seg button"] },
+    { hash: "#/wb/_/modules", sels: [".wb-filter-row .wb-chip", ".wb-hero-tools button.btn.small"] },
+    { hash: "#/wb/_/overview", sels: [".wb-module-back"] },
+    { hash: "#/wb/_/messages", sels: [".wb-messages-toolbar .inbox-chip", ".wb-messages-toolbar > button.icon-btn", ".wb-messages-tools > button.icon-btn"] },
+    { hash: "#/wb", sels: [".wb-agenda-section button"] },
+    { hash: "#/wb/ext-11a0b2c3d4e5f60718293a4b5c6d", sels: ["#wb-acts .wb-assist", "#wb-acts .wb-icon-btn", ".wb-ext-value button.btn.small"] },
+    { hash: "#/settings/shortcuts", sels: [".shortcut-platform button"] },
+    { hash: "#/collie", sels: [".md-code-copy", ".md-code-share", ".prompt-buttons-code [data-prompt-button]"] },
+  ];
+  await withDemo({ hash: "#/settings/duomu", width: 390, height: 844, mobile: true }, async (page) => {
+    const failures = [];
+    for (const { hash, sels } of checks) {
+      await page.evaluate((h) => { location.hash = h; }, hash);
+      await page.locator(sels[0]).first().waitFor({ state: "visible", timeout: 4000 });
+      await page.waitForTimeout(120);
+      const res = await page.evaluate(({ sels, fnSrc }) => {
+        const measure = eval("(" + fnSrc + ")");
+        return sels.map((sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return { sel, missing: true };
+          el.scrollIntoView({ block: "center" });
+          const m = measure(el);
+          return { sel, h: m.h, hitH: m.hitH };
+        });
+      }, { sels, fnSrc: measureTouchHit.toString() });
+      for (const item of res) {
+        if (item.missing || item.hitH < 43) failures.push({ hash, ...item });
+      }
+    }
+    // Also check quota panel .hs-ref, .hs-close, .hs-sec-link
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.locator("#duomu-hdr-slots .hs-trigger").click();
+    await page.locator("#duomu-hdr-slots .hs-panel:not([hidden])").waitFor({ state: "visible" });
+    await page.waitForTimeout(100);
+    const hsRes = await page.evaluate((fnSrc) => {
+      const measure = eval("(" + fnSrc + ")");
+      return [".hs-ref", ".hs-close", ".hs-sec-link"].map((sel) => {
+        const el = document.querySelector(`.hs-panel ${sel}`);
+        if (!el) return { sel, missing: true };
+        el.scrollIntoView({ block: "center" });
+        const m = measure(el);
+        return { sel, h: m.h, hitH: m.hitH };
+      });
+    }, measureTouchHit.toString());
+    for (const item of hsRes) {
+      if (item.missing || item.hitH < 43) failures.push({ hash: "#/collie(quota)", ...item });
+    }
+    assert.deepEqual(failures, [], `spacious controls must reach >=43px touch hit height: ${JSON.stringify(failures)}`);
   });
 });

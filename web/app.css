@@ -418,12 +418,11 @@ a { color: inherit; }
 /* Shared invisible touch hit-area expansion (coarse pointer only).
    Keep visible boxes at desktop scale (--ctl-h / --btn-h / --icon-btn-h / --seg-item-h)
    and expand hit area vertically via ::after, clamped to half the available gap
-   (--hit-gap / --hit-gap-top / --hit-gap-bottom) so controls never steal neighbouring taps.
-   Default --hit-gap-default (4px) stays conservative for dense or new stacks; containers
-   with explicit vertical clearance opt into --hit-gap: 18px to reach --hit-min (44px).
+   (--hit-gap / --hit-gap-top / --hit-gap-bottom) so controls reach --hit-min (44px)
+   by default wherever clearance exists, while tight stacks opt down via --hit-gap.
    Horizontal inset defaults to 0px; add .touch-hit-none to opt out. */
 @media (pointer: coarse) {
-  :root { --hit-gap-default: 4px; }
+  :root { --hit-gap-default: 18px; }
   :where(.touch-hit, .btn, .icon-btn, .seg > button, .pick, .chip-btn):not(.touch-hit-none) {
     position: relative;
   }
@@ -448,24 +447,8 @@ a { color: inherit; }
     --hit-need-y: calc((var(--chip-compact-h) - var(--hit-min)) / 2 - var(--bw));
     --hit-inset-x: 0px;
   }
-  :where(
-    .d-head, .sub-head, .sheet-head, .sheet-foot, .scopes-form-foot, .pb-sheet-foot,
-    .ha-form-foot, .ha-pop-foot, .ha-oob-foot, .feedback-foot, .fv-head, .card-h, .side-head, .side-foot, .side-search-row,
-    .set-row, .set-row-group, .set-row-field, .set-row-fields, .set-row-field-wrap, .set-row-stack, .set-row-acts,
-    .pref, .set-grid, .set-foot, .form-actions, .tm-row, .tm-actions, .tm-days, .tm-foot, .tm-card-foot,
-    .mt-step, .mt-foot, .mt-head-tools, .mt-sheet-head, .mt-sheet-foot, .mt-sheet-tabs,
-    .kb-list-head, .kb-list-acts, .kb-list-foot, .tr-foot, .tr-foot-acts,
-    .wb-messages-head, .wb-messages-tools, .wb-foot, .wb-side-foot, .conv-draft-foot,
-    .approval-context, .approval-context-source,
-    .tabs, .tp-tabs, .pt-row-wrap, .pt-head, .crew, .dir, .ask-keys, .keys, .cbar, .conv-cbar,
-    .doc-controls, .reply-opts, .reply-check, .msg-acts, .prompt-buttons-dock,
-    .mon-bar, .mon-banner-acts, .wb-acts, .wb-head, .mc-acts, .mc-f, .conv-modes, .log-head,
-    .auto-bar, .inbox-head, .inbox-filter-rail, .inbox-search-actions, .search-filters,
-    .set-sec > .card-f, .fleet-up, .mc-more, .mt-rule-row, .mt-row-ops, .tp-more-wrap
-  ) {
-    --hit-gap: 18px;
-  }
   .menu { --hit-gap: 0px; --hit-inset-x: 0px; }
+  .menu > :last-child { --hit-gap-bottom: 18px; }
   .touch-hit-none::after { content: none; }
 }
 .visually-hidden:where(:not(:focus-within, :active)) {

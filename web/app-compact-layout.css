@@ -202,6 +202,7 @@
   .view .hs-trigger { min-height: 36px; }
   .d-head > .seg { height: 40px; }
   .d-head > .seg button { height: 36px; }
+  .d-head > #mode-seg { --hit-gap-top: 8px; --hit-gap-bottom: 8px; }
   .d-head > #x-mode-seg { height: auto; }
   .d-head > #x-mode-seg button { min-height: 44px; padding: 0 10px; }
   .side-search-row { margin-bottom: 0; }

@@ -40,8 +40,6 @@
   }
 }
 @media (max-width: 599.98px), (pointer: coarse) {
-  .shortcut-platform button { position: relative; }
-  .shortcut-platform button::after { content: ""; position: absolute; inset: -6px 0; }
   .shortcut-platform { height: var(--seg-h); }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
