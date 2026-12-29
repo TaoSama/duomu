@@ -5,6 +5,7 @@ duomuApp.register(function* (shared) {
     get chatSelectionActive() { return chatSelectionActive; },
     get chatTextAt() { return chatTextAt; },
     get selectionWithin() { return selectionWithin; },
+    get flushHeldDraw() { return flushHeldDraw; },
     get syncChatQuoteBar() { return () => syncQuoteBarText(); },
   };
 
@@ -165,13 +166,13 @@ duomuApp.register(function* (shared) {
       if (pending?.surface.kind === "super" || holdingSelection()) abandonSelection();
       return false;
     }
-    if (!holdingSelection()) return false;
+    if (!holdingSelection() && !pressed("#super-thread")) return false;
     skippedRender = { ...skippedRender, ...opts };
     return true;
   }
 
   function flushRender() {
-    if (!skippedRender || holdingSelection()) return;
+    if (!skippedRender || holdingSelection() || pressed("#super-thread")) return;
     const opts = skippedRender;
     skippedRender = undefined;
     if (shared.view === "collie") shared.renderSuper(opts);
@@ -237,8 +238,17 @@ duomuApp.register(function* (shared) {
     thread.classList.toggle("chat-quote-clearance", mode === "dock");
   }
 
+  const pressed = (thread) => typeof shared.pressedOn === "function" &&
+    (0, shared.pressedOn)(typeof thread === "string" ? document.querySelector(thread) : thread);
+
+  // Once a press is over: draw what it kept waiting.
+  function flushHeldDraw(thread) {
+    if (thread.id === "super-thread") flushRender();
+    else if (!selectionWithin(thread)) flushDeferredThreadDraw(thread);
+  }
+
   function flushDeferredThreadDraw(thread) {
-    if (thread?._deferredThreadDraw) {
+    if (thread?._deferredThreadDraw && !pressed(thread)) {
       thread._deferredThreadDraw = false;
       thread._redraw?.();
     }
