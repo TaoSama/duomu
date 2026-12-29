@@ -159,20 +159,21 @@ test("the closed phone drawer is laid out, but cannot be seen, tapped or focused
     const side = document.querySelector(".side"), box = side.getBoundingClientRect(), row = side.querySelector("#side-groups .item");
     row.focus();
     return {
+      box: Math.round(box.width),
       rows: row.getBoundingClientRect().height > 0,
       seen: row.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true }),
       hit: side.contains(document.elementFromPoint(box.left + box.width / 2, 300)),
       focus: side.contains(document.activeElement),
     };
   });
-  assert.deepEqual(await drawer(), { rows: true, seen: false, hit: false, focus: false });
+  assert.deepEqual(await drawer(), { box: 0, rows: true, seen: false, hit: false, focus: false });
   await page.locator("#v-duomu .d-head .back").click();
   await page.waitForFunction(() => document.querySelector(".main").inert);
-  assert.deepEqual(await drawer(), { rows: true, seen: true, hit: true, focus: true });
+  assert.deepEqual(await drawer(), { box: 312, rows: true, seen: true, hit: true, focus: true });
   await page.evaluate(() => { document.querySelector(".side-scroll").scrollTop = 120; });
   await page.locator("#mob-drawer-close").click();
   await page.waitForFunction(() => !document.querySelector(".main").inert);
-  assert.deepEqual(await drawer(), { rows: true, seen: false, hit: false, focus: false });
+  assert.deepEqual(await drawer(), { box: 0, rows: true, seen: false, hit: false, focus: false });
   assert.equal(await page.evaluate(() => document.querySelector(".side-scroll").scrollTop), 120);
 });
 
@@ -221,5 +222,29 @@ test("a tap on the page right after the phone drawer closes is never lost", asyn
     await page.locator("#super-search[open]").waitFor();
     await page.keyboard.press("Escape");
     await page.locator("#super-search").waitFor({ state: "hidden" });
+  }
+});
+
+test("a sidebar that is away takes no room and neither Tab nor a screen reader gets into it", async (t) => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 710, height: 780 }, { width: 844, height: 390 }]) {
+    const page = await openPage(t, viewport, true);
+    const name = `${viewport.width}x${viewport.height}`;
+    assert.equal(await page.evaluate(() => document.querySelector(".side").getBoundingClientRect().width), 0, name);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("DOM.enable");
+    await cdp.send("Accessibility.enable");
+    const { result } = await cdp.send("Runtime.evaluate", { expression: 'document.querySelector(".side")' });
+    const { node } = await cdp.send("DOM.describeNode", { objectId: result.objectId, depth: -1 });
+    const inside = new Set(), add = (part) => { inside.add(part.backendNodeId); part.children?.forEach(add); };
+    add(node);
+    assert.ok(inside.size > 100);
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    assert.deepEqual(nodes.filter((node) => !node.ignored && inside.has(node.backendDOMNodeId)).map((node) => node.name?.value), [], name);
+    await page.evaluate(() => document.activeElement?.blur());
+    for (let i = 0; i < 25; i++) {
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => !!document.activeElement.closest(".side")), false, `${name}: Tab ${i + 1}`);
+    }
+    await page.context().close();
   }
 });

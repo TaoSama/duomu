@@ -198,7 +198,7 @@
   .group.has-projects > .group.proj { margin-top: 0; }
 }
 @media (max-width: 599.98px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse), (min-width: 1000.02px) and (pointer: coarse) {
-  :where(body:not(.mob-drawer-open)) :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
+  :where(body:not(.mob-5tab.show-main)) :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
 }
 .list .empty-hint { list-style: none; padding: 4px 0; }
 

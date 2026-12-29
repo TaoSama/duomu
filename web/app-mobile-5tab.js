@@ -152,8 +152,11 @@ duomuApp.register(function* (shared) {
 
   const BACK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
   function syncDuomuHeaderButton() {
-    if (!duomuBack) return;
     const on = isMobile5Tab();
+    // While away the drawer is no landmark either; its content is out of reach by CSS.
+    if (on && !drawerOpen && document.body.classList.contains("show-main")) side?.setAttribute("role", "none");
+    else side?.removeAttribute("role");
+    if (!duomuBack) return;
     if (on) {
       if (duomuBack.dataset.mobDrawerBtn !== "1") {
         duomuBack.dataset.mobDrawerBtn = "1";
