@@ -1,7 +1,9 @@
 package duomu
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -182,17 +184,63 @@ func readReplyFiles(paths []string) ([]map[string]string, error) {
 	return out, nil
 }
 
+func cliXferDo(ctx context.Context, method, path string, rd io.Reader, size int64, headers map[string]string) (*http.Response, error) {
+	base, tok, err := cliTarget()
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, path, rd)
+	if err != nil {
+		return nil, err
+	}
+	if size >= 0 {
+		req.ContentLength = size
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID")); pane != "" {
+		setDualHeader(req.Header, watchPaneHeader, pane)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	local := localNodeProxy(base)
+	return cliConnect(req, base, local, nil)
+}
+
 // uploadReplyFiles streams each file to the hub, which keeps it for the
 // reply; the reply names it by the id it got (big files don't fit a JSON body).
+// Large files (> xferChunk) use resumable chunked uploads and transparently
+// fall back to the legacy single-shot route on older hubs.
 func uploadReplyFiles(files []map[string]string) error {
+	_, scopedLeader := lookupDuomuEnv("LEADER_CAPABILITY")
 	for _, f := range files {
-		fh, err := os.Open(f["path"])
+		fi, err := os.Stat(f["path"])
 		if err != nil {
 			return err
 		}
-		fi, err := fh.Stat()
+		if !scopedLeader && fi.Size() > xferChunk {
+			ctx, cancel := context.WithTimeout(context.Background(), replyUploadWait)
+			client := xferPushClient{do: cliXferDo, prefix: replyFilesXferPath}
+			// Each logical send uses a fresh one-shot key so retries within
+			// this call resume cleanly while repeated sends of the same file
+			// never reuse an already-consumed staged ID.
+			sendKey := randomToken()[:32]
+			res, err := client.pushFile(ctx, f["path"], sendKey, f["name"], "")
+			cancel()
+			if err == nil {
+				if id, ok := res["id"].(string); ok && id != "" {
+					delete(f, "path")
+					f["id"] = id
+					continue
+				}
+				return fmt.Errorf("uploading %s: the hub returned no file id", f["name"])
+			}
+			if !errors.Is(err, errXferUnsupported) {
+				return fmt.Errorf("uploading %s: %w", f["name"], err)
+			}
+		}
+		fh, err := os.Open(f["path"])
 		if err != nil {
-			fh.Close()
 			return err
 		}
 		out, err := cliDo("POST", "/api/super/reply-files", fh, fi.Size(), "application/octet-stream", replyUploadWait)

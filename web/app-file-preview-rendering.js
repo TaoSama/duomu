@@ -69,7 +69,7 @@ duomuApp.register(function* (shared) {
   function clearWideFileLoad(ctl) {
     if (wideAbort === ctl) wideAbort = null;
   }
-  const FILE_DL_MAX = 100 * (1 << 20), FILE_COPY_MAX = 20 * (1 << 20);
+  const FILE_DL_MAX = Infinity, FILE_COPY_MAX = 20 * (1 << 20);
   function relativeFilePath(source, path) {
     const parts = source.split("/");
     parts.pop();
@@ -149,11 +149,92 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(err.message, "attn");
       return;
     }
-    if (window.__duomuDemo || r.hub) {
+    if (window.__duomuDemo) {
       try {
-        const res = await fetch(r.url, {
+        const res = await fetch(r.url, { credentials: "same-origin" });
+        if (!res.ok) {
+          let e = {};
+          try { e = await res.json(); } catch {}
+          throw new Error(e.error || (globalThis.DuomuI18n?.t("reader.dlFail") ?? "下载失败"));
+        }
+        triggerBlobDownload(await res.blob(), fileName);
+      } catch (err) {
+        (0, shared.toast)(err.message || (globalThis.DuomuI18n?.t("reader.dlFail") ?? "下载失败"), "attn");
+      }
+      return;
+    }
+    const isFv = cur === fvCur, isRv = cur === rvCur;
+    const dlBtn = isFv ? (0, shared.$)("#fv-dl") : isRv ? (0, shared.$)("#rv-dl") : null;
+    const metaEl = isFv ? (0, shared.$)("#fv-path") : isRv ? (0, shared.$)("#rv-path") : null;
+    if (dlBtn?.getAttribute("aria-busy") === "true") return;
+    if (globalThis.duomuXfer?.downloadFile) {
+      const needsChunked = Boolean(r.hub || cur.size == null || cur.size > globalThis.duomuXfer.CHUNK_SIZE);
+      if (!needsChunked) {
+        triggerURLDownload(r.url, fileName);
+        return;
+      }
+      const origTip = globalThis.DuomuI18n?.t("reader.downloadOrig") ?? "下载完整原件";
+      let progressEl = null;
+      const setProgressText = (tip) => {
+        if (!metaEl || !((isFv && shared.fvCur === cur) || (isRv && shared.rvCur === cur))) return;
+        if (!progressEl) {
+          progressEl = document.createElement("span");
+          progressEl.className = "fv-dl-progress";
+          metaEl.prepend(progressEl);
+        }
+        progressEl.textContent = tip + " · ";
+      };
+      const mintTicket = r.hub ? async () => {
+        const targetMachine = (0, shared.untag)(machine, r.hub);
+        const ticketRes = await fetch(r.hub.url + "/api/file/download-ticket", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + r.hub.token },
+          credentials: "omit",
+          body: JSON.stringify({ path, machine: targetMachine }),
+        });
+        if (ticketRes.status === 404 || ticketRes.status === 405) return "";
+        const td = await ticketRes.json().catch(() => ({}));
+        if (!ticketRes.ok || !td?.url) throw new Error(td?.error || (globalThis.DuomuI18n?.t("reader.dlFail") ?? "下载失败"));
+        return r.hub.url + td.url;
+      } : null;
+      if (dlBtn) (0, shared.busy)(dlBtn, true);
+      try {
+        await globalThis.duomuXfer.downloadFile(r.url, fileName, {
+          size: cur.size,
+          principal: r.hub ? `hub-${r.hub.key}` : (shared.sessionPrincipal || ""),
           headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {},
           credentials: r.hub ? "omit" : "same-origin",
+          mintTicket,
+          triggerURL: triggerURLDownload,
+          triggerBlob: triggerBlobDownload,
+          onProgress: ({ percent, retrying }) => {
+            const tip = retrying
+              ? (globalThis.DuomuI18n?.t("reader.downloadResuming") ?? "断网续传中…")
+              : (globalThis.DuomuI18n?.t("reader.downloading", { pct: percent }) ?? `下载中 ${percent}%`);
+            if (dlBtn) {
+              dlBtn.dataset.tip = tip;
+              dlBtn.setAttribute("aria-label", tip);
+            }
+            setProgressText(tip);
+          },
+        });
+      } catch (err) {
+        (0, shared.toast)(err.message || (globalThis.DuomuI18n?.t("reader.dlFail") ?? "下载失败"), "attn");
+      } finally {
+        if (dlBtn) {
+          (0, shared.busy)(dlBtn, false);
+          dlBtn.dataset.tip = origTip;
+          dlBtn.setAttribute("aria-label", origTip);
+        }
+        progressEl?.remove();
+      }
+      return;
+    }
+    if (r.hub) {
+      try {
+        const res = await fetch(r.url, {
+          headers: { Authorization: "Bearer " + r.hub.token },
+          credentials: "omit",
         });
         if (!res.ok) {
           let e = {};
