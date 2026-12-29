@@ -1,7 +1,7 @@
 // Headless Chromium browser regressions for fix/fold-sidebar-restore:
 // 1) Project rows allocate remaining space dynamically (no rigid tiered caps): short/medium names keep
 //    6-11 char machine names untruncated when space exists, long names preserve >=~5 chars against 20+ char
-//    machine names across foldable 222/268/297/360 and phone 390 drawer (EN + ZH, 1- & 2-digit counts).
+//    machine names across foldable 222/236/260/268/297/360 and phone 390 drawer (EN + ZH, 1- & 2-digit counts).
 // 2) Feishu task fold restores its fold chevron flush inside h2 right edge without clipping its rotated tip,
 //    matching v2026.1230.2 count & chevron coordinates while keeping default-collapsed sidebar.
 // 3) Landscape Today aligns 4 readings on 1 row, spans the first reading across 2 tracks when exactly 3
@@ -209,7 +209,7 @@ function assertMatrixWidth(label, sw, rows) {
     assert.ok(r.h2Overflow <= 1, `${label} [${r.name}@${r.machine}]: h2 must not overflow (${r.h2Overflow.toFixed(1)}px)`);
   }
 
-  // Short project names (EN + ZH) never truncate and keep 6-10 char machine names full across all 5 widths.
+  // Short project names (EN + ZH) never truncate and keep 6-10 char machine names full across all 7 widths.
   for (const shortName of ["web", "前端"]) {
     for (const m of MATRIX_MACHINES) {
       const r = byKey.get(`${shortName}|${m}`);
@@ -220,81 +220,88 @@ function assertMatrixWidth(label, sw, rows) {
     }
   }
 
-  // devbox (6 chars) stays complete across all 6 project lengths and all 5 widths.
+  // devbox (6 chars) stays complete across all 6 project lengths and all 7 widths.
   for (const p of MATRIX_PROJECTS) {
     const r = byKey.get(`${p.want}|devbox`);
     assert.equal(r.pmClip, false, `${label} [${p.want}@devbox]: 6-char machine name must not truncate`);
   }
 
-  // macbook (7 chars) stays complete across 268/297/360 on all 6 project lengths; on 390 drawer only
-  // the tightest locked + 2-digit + 3-agent long rows may ellipsize (~3px short, matching main).
-  if (sw >= 268) {
+  // Exactly 3 matrix cells are relaxed on phone-390 drawer (where lock + 3 agent icons + "+"/"..." leave
+  // ~141px net width, so all 3 cells are also truncated on main and cannot fit without shrinking 5em):
+  //   1) phone-390 [alex/code/billing-svc@macbook] (~3px short, also truncated on main)
+  //   2) phone-390 [核心交易/网关/支付中心@macbook] (~3px short, also truncated on main)
+  //   3) phone-390 [orders-api@mac-studio] (68px + 82px > ~141px, also truncated on main)
+  // macbook (7 chars) stays complete across 260/268/297/360 on all 6 project lengths and on phone-390
+  // for all short/medium rows.
+  if (sw >= 260) {
     for (const p of MATRIX_PROJECTS) {
       const r = byKey.get(`${p.want}|macbook`);
-      const allowTightPhoneLong = sw === 390 && p.tag.endsWith("-l");
-      if (allowTightPhoneLong) {
-        assert.ok(!r.pmClip || r.pmW >= 58, `${label} [${p.want}@macbook]: tight 390 long row stays readable (pmW=${r.pmW.toFixed(1)}px)`);
+      const relaxedPhone390LongMacbook = sw === 390 && p.tag.endsWith("-l");
+      if (relaxedPhone390LongMacbook) {
+        assert.ok(!r.pmClip || r.pmW >= 58, `${label} [${p.want}@macbook]: relaxed phone-390 cell (also truncated on main) stays readable (pmW=${r.pmW.toFixed(1)}px)`);
       } else {
         assert.equal(r.pmClip, false, `${label} [${p.want}@macbook]: 7-char machine name must stay complete at width ${sw}`);
       }
     }
   }
 
-  // mac-studio (10 chars) stays complete on medium project names whenever room exists (no rigid tiered cap).
+  // mac-studio (10 chars) stays complete on medium project names whenever room exists (no rigid tiered cap);
+  // on phone-390 only orders-api@mac-studio (relaxed cell #3 above, also truncated on main) may ellipsize.
   if (sw >= 268) {
-    const midNames = sw === 390 ? ["订单服务"] : ["orders-api", "订单服务"];
-    for (const midName of midNames) {
+    for (const midName of ["orders-api", "订单服务"]) {
       const r = byKey.get(`${midName}|mac-studio`);
-      assert.equal(r.pmClip, false, `${label} [${midName}@mac-studio]: 10-char machine name must stay complete when space exists`);
+      const relaxedPhone390OrdersStudio = sw === 390 && midName === "orders-api";
+      if (relaxedPhone390OrdersStudio) {
+        assert.ok(!r.pmClip || r.pmW >= 68, `${label} [${midName}@mac-studio]: relaxed phone-390 cell (also truncated on main) stays readable (pmW=${r.pmW.toFixed(1)}px)`);
+      } else {
+        assert.equal(r.pmClip, false, `${label} [${midName}@mac-studio]: 10-char machine name must stay complete when space exists`);
+      }
     }
   }
 
   // Long machine name (21 chars):
-  // - At 268/297/360/390, 4-char Chinese "订单服务" stays complete and long Chinese/English names keep >=5em (>=4 CJK chars / >=7 EN chars).
+  // - At 236/260/268/297/360/390, 4-char Chinese "订单服务" stays complete.
+  // - At 260/268/297/360/390, long Chinese/English names keep >=5em (>=4 CJK chars / >=6 EN chars).
+  // - At 236 (616px screen default sidebar), medium/long names ramp up above main (>=57px).
   // - At 222px, medium/long names stay on par with main (>=44px on mobile overlay scrollbar).
   for (const p of MATRIX_PROJECTS.filter((x) => !x.tag.endsWith("-s"))) {
     const r = byKey.get(`${p.want}|build-machine-prod-01`);
-    if (sw >= 268) {
-      if (p.want === "订单服务") {
-        assert.equal(r.gnClip, false, `${label} [订单服务@build-machine-prod-01]: 4-char Chinese project name stays complete`);
-      } else if (p.tag === "zh-l") {
-        assert.ok(
-          r.gnameW >= r.fontSize * 4.9 && r.visChars >= 4,
-          `${label} [${p.want}@build-machine-prod-01]: long Chinese name shows >=4 chars (${r.visChars}c, ${r.gnameW.toFixed(1)}px)`,
-        );
-      } else {
-        assert.ok(
-          !r.gnClip || (r.gnameW >= r.fontSize * 4.9 && r.visChars >= 6),
-          `${label} [${p.want}@build-machine-prod-01]: English name stays readable (${r.visChars}c, ${r.gnameW.toFixed(1)}px)`,
-        );
-      }
+    if (sw >= 236 && p.want === "订单服务") {
+      assert.equal(r.gnClip, false, `${label} [订单服务@build-machine-prod-01]: 4-char Chinese project name stays complete`);
+    } else if (sw >= 260 && p.tag === "zh-l") {
+      assert.ok(r.gnameW >= r.fontSize * 4.9 && r.visChars >= 4, `${label} [${p.want}@build-machine-prod-01]: long Chinese name shows >=4 chars (${r.visChars}c, ${r.gnameW.toFixed(1)}px)`);
+    } else if (sw >= 260) {
+      assert.ok(!r.gnClip || (r.gnameW >= r.fontSize * 4.9 && r.visChars >= 6), `${label} [${p.want}@build-machine-prod-01]: English name stays readable (${r.visChars}c, ${r.gnameW.toFixed(1)}px)`);
+    } else if (sw >= 236) {
+      assert.ok(!r.gnClip || r.gnameW >= 57, `${label} [${p.want}@build-machine-prod-01]: 236px default sidebar matches/beats main (${r.gnameW.toFixed(1)}px)`);
     } else {
-      assert.ok(
-        !r.gnClip || r.gnameW >= 43.5,
-        `${label} [${p.want}@build-machine-prod-01]: 222px project name matches main floor (${r.gnameW.toFixed(1)}px)`,
-      );
+      assert.ok(!r.gnClip || r.gnameW >= 43.5, `${label} [${p.want}@build-machine-prod-01]: 222px project name matches main floor (${r.gnameW.toFixed(1)}px)`);
     }
   }
 }
 
-test("project rows allocate remaining space dynamically across 4 machine lengths x 6 EN/ZH projects x 5 widths", async (t) => {
+test("project rows allocate remaining space dynamically across 4 machine lengths x 6 EN/ZH projects x 7 widths", async (t) => {
   const wantList = MATRIX_PROJECTS.map((p) => p.want);
 
-  // 1) Foldable across 222, 268, 297, 360 sidebar widths
+  // 1) Foldable across 222, default 236 (616px), default 260 (640px), 268, 297, 360 sidebar widths
   const page = await openDemo(t, { width: 710, height: 780, os: "android", lang: "zh" });
-  assert.equal(
-    await page.evaluate(() => document.getElementById("app").classList.contains("sidebar-collapsed")),
-    true,
-    "foldable still defaults sidebar collapsed",
-  );
+  assert.equal(await page.evaluate(() => document.getElementById("app").classList.contains("sidebar-collapsed")), true, "foldable still defaults sidebar collapsed");
   await page.locator("#v-duomu .sidebar-toggle").tap();
   await page.waitForFunction(() => !document.getElementById("app").classList.contains("sidebar-collapsed"));
   await page.locator("#side-groups .group.proj").first().waitFor({ state: "visible" });
 
-  for (const [vw, sw] of [[710, 222], [710, 268], [760, 297], [820, 360]]) {
+  const widths = [[710, 222, true], [616, 236, false], [640, 260, false], [710, 268, true], [760, 297, true], [820, 360, true]];
+  for (const [vw, sw, setVar] of widths) {
     await page.setViewportSize({ width: vw, height: 780 });
-    await page.evaluate((w) => document.querySelector(".app").style.setProperty("--compact-side-w", `${w}px`), sw);
+    await page.evaluate(({ w, apply }) => {
+      const app = document.querySelector(".app");
+      if (apply) app.style.setProperty("--compact-side-w", `${w}px`);
+      else app.style.removeProperty("--compact-side-w");
+    }, { w: sw, apply: setVar });
     await page.waitForTimeout(50);
+
+    const actualSideW = await page.evaluate(() => Math.round(document.querySelector(".side").getBoundingClientRect().width));
+    assert.ok(Math.abs(actualSideW - sw) <= 1, `vw=${vw}: expected sidebar width ${sw}px, got ${actualSideW}px`);
 
     const filterSingleRow = await page.evaluate(() => {
       const views = document.querySelector("#side-view");

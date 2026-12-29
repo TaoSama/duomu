@@ -60,7 +60,7 @@
   .group.proj > summary .proj-agents { padding: 0 6px; margin-left: 4px; }
   .group.proj > summary .proj-agents .pa-marks { display: none; }
   @container compact-groups (max-width: 248px) {
-    #side-groups .group.proj:not(.lark-task-fold) > summary h2 .gname { flex-basis: 44px; }
+    #side-groups .group.proj:not(.lark-task-fold) > summary h2 .gname { flex-basis: clamp(44px, calc(100cqi - 161px), 5em); }
     #side-groups .group.proj > summary .proj-machine { font-size: var(--fs-tiny); }
   }
   @container compact-groups (max-width: 224px) {
