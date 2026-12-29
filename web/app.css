@@ -184,8 +184,12 @@
   --bw: 1px; /* border width */
   --icon: 18px;
   --stroke: 1; /* icon stroke multiplier */
-  /* Component sizes. */
+  /* Component sizes: shared visual scale across desktop and mobile/touch.
+     Touch hit expansion (--hit-min) is applied invisibly via ::after or transparent
+     wrappers, never by enlarging visible control boxes on mobile/touch. */
+  --ctl-h: 32px;
   --btn-h: 34px;
+  --icon-btn-h: 32px;
   --qbar-btn-h: 32px;
   --btn-px: 14px;
   --btn-small-px: 12px;
@@ -193,8 +197,17 @@
   --btn-fw: var(--fw-medium);
   --btn-ls: normal;
   --seg-h: 32px;
+  --seg-item-h: calc(var(--seg-h) - 4px);
   --seg-px: 11px;
+  --chip-h: 32px;
+  --chip-compact-h: 28px;
   --input-h: 32px;
+  --switch-w: 38px;
+  --switch-h: 22px;
+  --pill-h: 22px;
+  --pill-sm-h: 18px;
+  --hit-min: 44px;
+  --mob-nav-h: 48px;
   --row-py: 9px; /* sidebar rows */
   --row-px: 10px;
   --card-py: 12px;
@@ -362,7 +375,7 @@ a { color: inherit; }
 .btn:active { transform: scale(.98); }
 .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .btn.primary:hover { background: var(--accent); border-color: var(--accent); opacity: .9; }
-.btn.small { height: 32px; padding: 0 var(--btn-small-px); font-size: var(--fs-meta); border-radius: calc(8px * var(--round)); }
+.btn.small { height: var(--ctl-h); padding: 0 var(--btn-small-px); font-size: var(--fs-meta); border-radius: calc(8px * var(--round)); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--t-secondary); }
 .btn.ghost:hover { border-color: transparent; background: var(--bg-3); color: var(--fg); }
 .btn.block { width: 100%; }
@@ -380,7 +393,7 @@ a { color: inherit; }
    progress or news), off. The dot repeats the tone for a glance. */
 .pill {
   --tone: var(--fg-2);
-  display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px 0 8px; border-radius: 999px; flex: none;
+  display: inline-flex; align-items: center; gap: 6px; height: var(--pill-h); padding: 0 9px 0 8px; border-radius: 999px; flex: none;
   background: color-mix(in srgb, var(--tone) 11%, var(--bg)); color: var(--tone);
   font-size: var(--fs-small); font-weight: var(--fw-medium); line-height: 1; white-space: nowrap;
 }
@@ -397,10 +410,41 @@ a { color: inherit; }
   outline: none; box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 10%, transparent);
 }
 .icon-btn {
-  display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: calc(8px * var(--round));
+  display: inline-grid; place-items: center; width: var(--icon-btn-h); height: var(--icon-btn-h); padding: 0; border-radius: calc(8px * var(--round));
   border: 0; background: transparent; box-shadow: none; filter: none; text-shadow: none; color: var(--t-secondary); flex: none;
 }
 .icon-btn:hover, .icon-btn.on { background: var(--bg-3); color: var(--fg); }
+
+/* Shared invisible touch hit-area expansion (coarse pointer only).
+   Keep visible boxes at desktop scale (--ctl-h / --btn-h / --icon-btn-h / --seg-item-h)
+   and expand hit area vertically to --hit-min (44px) via ::after.
+   Horizontal inset defaults to 0px so adjacent controls never steal taps; set
+   --hit-inset-x <= gap/2 where horizontal room exists, or add .touch-hit-none to opt out. */
+@media (pointer: coarse) {
+  :where(.touch-hit, .btn, .icon-btn, .seg > button, .pick, .chip-btn):not(.touch-hit-none) {
+    position: relative;
+  }
+  :where(.touch-hit, .btn, .icon-btn, .seg > button, .pick, .chip-btn):not(.touch-hit-none)::after {
+    content: "";
+    position: absolute;
+    inset: var(--hit-inset-y, calc((var(--ctl-h) - var(--hit-min)) / 2)) var(--hit-inset-x, 0px);
+  }
+  :where(.btn.small, .pick:not(.chip)) {
+    --hit-inset-y: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw));
+  }
+  :where(.btn:not(.small)) {
+    --hit-inset-y: calc((var(--btn-h) - var(--hit-min)) / 2 - var(--bw));
+  }
+  :where(.seg > button) {
+    --hit-inset-y: calc((var(--seg-item-h) - var(--hit-min)) / 2);
+    --hit-inset-x: 0px;
+  }
+  :where(.pick.chip, .touch-hit-compact) {
+    --hit-inset-y: calc((var(--chip-compact-h) - var(--hit-min)) / 2);
+    --hit-inset-x: 0px;
+  }
+  .touch-hit-none::after { content: none; }
+}
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important; clip-path: inset(50%) !important; overflow: hidden !important;
   width: 1px !important; height: 1px !important; margin: -1px !important; padding: 0 !important;
