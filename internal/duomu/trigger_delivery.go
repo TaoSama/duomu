@@ -603,12 +603,14 @@ func (sp *Super) recordInterruptedDeliveryLocked(target string, list []*Trigger,
 	if tracker != nil && tracker.wrote.Load() {
 		outcome = deliveryOutcomeAmbiguous
 	}
+	now := sp.now()
 	sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
 		attempt, ok := t.Deliveries[target]
 		if !ok {
 			return
 		}
 		attempt.Outcome = outcome
+		attempt.OutcomeAt = now
 		t.Deliveries[target] = attempt
 	})
 }
@@ -671,9 +673,10 @@ func (sp *Super) deliveryInFlightLocked(target string) int {
 func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, live map[string]liveAgent) {
 	type destination struct{ target, pane string }
 	type recoveryItem struct {
-		trigger *Trigger
-		at      time.Time
-		outcome string
+		trigger   *Trigger
+		at        time.Time
+		outcome   string
+		outcomeAt time.Time
 	}
 	pending := map[destination][]recoveryItem{}
 	sp.mu.Lock()
@@ -687,7 +690,9 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 				continue
 			}
 			dest := destination{target, attempt.Pane}
-			pending[dest] = append(pending[dest], recoveryItem{trigger: t, at: attempt.At, outcome: attempt.Outcome})
+			pending[dest] = append(pending[dest], recoveryItem{
+				trigger: t, at: attempt.At, outcome: attempt.Outcome, outcomeAt: attempt.OutcomeAt,
+			})
 		}
 	}
 	sp.mu.Unlock()
@@ -763,10 +768,15 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 		var confirmed, retryable, uncertain []recoveryItem
 		for _, item := range candidates {
 			holdWindow := awayGrace
+			holdSince := item.at
 			if item.outcome != "" {
 				holdWindow = receiptReadBackWait
+				if !item.outcomeAt.IsZero() {
+					holdSince = item.outcomeAt
+				}
 			}
-			if err != nil && agent.Pane == dest.pane && now.Sub(item.at) < holdWindow {
+			inHoldWindow := agent.Pane == dest.pane && now.Sub(holdSince) < holdWindow
+			if err != nil && inHoldWindow {
 				continue // the pane is still present, so try reading it again next tick
 			}
 			probe := "#" + item.trigger.ID + " · "
@@ -775,13 +785,13 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 				look = screenPrompt(res.Text, probe, kind)
 			}
 			onScreen := err == nil && (look.seen > 0 || look.queued > 0) && look.typed == 0
-			var logFound, logOK bool
-			if !onScreen {
-				logFound, logOK = sp.checkPromptLog(ctx, dest.pane, "\n"+probe)
-			}
-			if onScreen || logFound {
+			logFound, logOK := sp.checkPromptLog(ctx, dest.pane, "\n"+probe)
+			if logFound || (onScreen && !logOK) {
 				confirmed = append(confirmed, item)
 				continue
+			}
+			if item.outcome == deliveryOutcomeAmbiguous && inHoldWindow {
+				continue // wait up to receiptReadBackWait for late arrival before deciding
 			}
 			if item.outcome == deliveryOutcomeAmbiguous &&
 				item.trigger.RetryCount < maxTimeoutDeliveryRetries &&

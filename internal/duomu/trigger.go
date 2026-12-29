@@ -232,6 +232,7 @@ type deliveryAttempt struct {
 	Baseline              *deliveryBaseline    `json:"baseline,omitempty"`
 	Recall                *routerRecallAttempt `json:"recall,omitempty"`
 	Outcome               string               `json:"outcome,omitempty"`
+	OutcomeAt             time.Time            `json:"outcome_at,omitempty"`
 }
 
 // deliveryBaseline records the pre-submit terminal and log state for a retry

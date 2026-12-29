@@ -88,7 +88,7 @@ func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe str
 			return err // a checked Enter or resend found someone else in the pane
 		}
 		v, now := h.awaitPromptFor(ctx, pane, probe, before, &mark, true, strictEvent)
-		if v == promptUnknown && (err != nil || ctx.Err() != nil) {
+		if promptTrackerFrom(ctx) != nil && v == promptUnknown && (err != nil || ctx.Err() != nil) {
 			if err != nil {
 				return err
 			}

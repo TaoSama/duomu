@@ -336,9 +336,12 @@ func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, rea
 	if !sp.needsDeliveryReadBackLocked(target, list) {
 		return false
 	}
-	at := list[0].Deliveries[target].At
+	attempt := list[0].Deliveries[target]
+	at := attempt.At
 	if submitted != nil {
 		at = *submitted
+	} else if !attempt.OutcomeAt.IsZero() {
+		at = attempt.OutcomeAt
 	}
 	readBack := &deliveryReadBack{Submitted: submitted, Until: at.Add(receiptReadBackWait), Reason: reason}
 	type brokenRef struct {

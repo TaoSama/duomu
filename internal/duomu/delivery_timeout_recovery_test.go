@@ -121,6 +121,7 @@ func TestDeliveryDisconnectBoundaries(t *testing.T) {
 
 	t.Run("mid_write_marks_unconfirmed_without_resend", func(t *testing.T) {
 		f, sp, p := simAgent(t)
+		advance := newTestFakeClock(sp)
 		const target, pane = "worker-1", "wA:p1"
 		sp.st.Workers[target] = &Worker{Name: target, Kind: "claude", Thread: mainThread, Status: "idle", PaneID: pane}
 		tr := sp.Ingest("timer", mainThread, "timer", "disconnect mid write", "", target, "")
@@ -140,6 +141,14 @@ func TestDeliveryDisconnectBoundaries(t *testing.T) {
 		}
 
 		broken.Store(false)
+		// Before receiptReadBackWait elapses, keep waiting without resending or settling.
+		advance(receiptReadBackWait - time.Second)
+		sp.tick(context.Background())
+		if tr.Status != "queued" || f.count("agent.prompt") != 0 {
+			t.Fatalf("settled prematurely inside window: status=%q prompts=%d", tr.Status, f.count("agent.prompt"))
+		}
+
+		advance(time.Second)
 		sp.tick(context.Background())
 
 		if tr.Status != "failed" {
@@ -336,6 +345,7 @@ func TestDeliveryTimeoutNotDeliveredRetriesAndDelivers(t *testing.T) {
 	t.Run("post_write_timeout_dropped_with_log", func(t *testing.T) {
 		f, sp, p := simAgent(t)
 		withLog(t, sp, p)
+		advance := newTestFakeClock(sp)
 		const target, pane = "worker-1", "wA:p1"
 		sp.st.Workers[target] = &Worker{Name: target, Kind: "claude", Thread: mainThread, Status: "idle", PaneID: pane}
 		tr := sp.Ingest("timer", mainThread, "timer", "dropped after write", "", target, "")
@@ -361,6 +371,13 @@ func TestDeliveryTimeoutNotDeliveredRetriesAndDelivers(t *testing.T) {
 		}
 
 		failReads.Store(false)
+		advance(receiptReadBackWait - time.Second)
+		sp.tick(context.Background())
+		if tr.Status != "queued" || len(p.said) != 0 {
+			t.Fatalf("retried prematurely inside window: status=%q said=%d", tr.Status, len(p.said))
+		}
+
+		advance(time.Second)
 		sp.tick(context.Background())
 
 		if tr.Status != "delivered" {
@@ -384,6 +401,7 @@ func TestDeliveryTimeoutFollowedByNodeRestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, sp, _ := simAgent(t)
+			advance := newTestFakeClock(sp)
 			remoteF := newFakeHerdr(t)
 			remoteF.add("wR", "remote", "worker-remote", "claude", "/")
 			remotePane := remoteF.panes["wR:p1"]
@@ -498,6 +516,14 @@ func TestDeliveryTimeoutFollowedByNodeRestart(t *testing.T) {
 				client: remoteClient,
 				conn:   &herdrConn{dial: remoteF.dial},
 			})
+			if !tc.delivered {
+				advance(receiptReadBackWait - time.Second)
+				sp.tick(context.Background())
+				if tr.Status != "queued" || remoteF.count("agent.prompt") != 1 {
+					t.Fatalf("retried prematurely after node reconnect: status=%q prompts=%d", tr.Status, remoteF.count("agent.prompt"))
+				}
+				advance(time.Second)
+			}
 			sp.tick(context.Background())
 
 			if tr.Status != "delivered" {
@@ -645,6 +671,7 @@ func TestDeliveryTimeoutHubRestartRecovery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, sp, p := simAgent(t)
+			advance := newTestFakeClock(sp)
 			const target, pane = "worker-1", "wA:p1"
 			sp.st.Workers[target] = &Worker{Name: target, Kind: "claude", Thread: mainThread, Status: "idle", PaneID: pane}
 			tr := sp.Ingest("timer", mainThread, "timer", "survive hub restart", "", target, "")
@@ -688,6 +715,14 @@ func TestDeliveryTimeoutHubRestartRecovery(t *testing.T) {
 			sp.st.Workers[target] = &Worker{Name: target, Kind: "claude", Thread: mainThread, Status: "idle", PaneID: pane}
 			sp.mu.Unlock()
 
+			if !tc.preSubmit && !tc.delivered {
+				advance(receiptReadBackWait - time.Second)
+				sp.tick(context.Background())
+				if got := sp.st.trigger(tr.ID); got == nil || got.Status != "queued" {
+					t.Fatalf("uncertain settled prematurely after hub restart: %+v", got)
+				}
+				advance(time.Second)
+			}
 			sp.tick(context.Background())
 
 			got := sp.st.trigger(tr.ID)
