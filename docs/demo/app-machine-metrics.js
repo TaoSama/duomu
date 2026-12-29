@@ -313,7 +313,7 @@ duomuApp.register(function* (shared) {
         <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub) || (metricsLoading(m) ? "&nbsp;" : "")}</p></div></header>
       ${metricsHTML(m)}
       ${open ? detailsHTML(m, latest) : ""}
-      <footer class="mc-f"><span class="mc-stat"><span>${said}</span>${quota ? `<span class="mc-quota">${quota}</span>` : ""}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("") || (metricsLoading(m) ? '<i class="skel-line"></i>' : "")}</span>
+      <footer class="mc-f"><span class="mc-stat"><span>${said}</span>${quota ? `<span class="mc-quota">${quota}</span>` : ""}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("") || (metricsLoading(m) ? '<i class="skel-line" aria-hidden="true"></i>' : "")}</span>
         <button type="button" class="mc-open-mon" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="monitor">${(0, shared.ico)("cpu")}${globalThis.DuomuI18n?.t("mc.monitor") ?? "监控"}</button>
         <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="diag">${(0, shared.ico)("list-checks")}${globalThis.DuomuI18n?.t("mc.diag") ?? "自检"}</button>
         <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? (globalThis.DuomuI18n?.t("mc.collapse") ?? "收起") : (globalThis.DuomuI18n?.t("mc.details") ?? "详情")}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>

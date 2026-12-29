@@ -27,6 +27,7 @@ duomuApp.register(function* (shared) {
     summaryAt: 0,
     attentionAt: { 7: 0, 30: 0 },
     loadingToday: false,
+    todayFailed: false,
     tokenError: "",
     tokenErrorKey: "",
     attentionError: "",
@@ -73,7 +74,7 @@ duomuApp.register(function* (shared) {
     const fb = sumSysmonToday();
     return window.duomuStats.renderTodayShortcut(statsData.today, {
       ico: shared.ico,
-      loading: statsData.loadingToday && !statsData.today,
+      loading: statsData.loadingToday && !statsData.today && !statsData.todayFailed,
       fallbackToday: fb.today,
       fallbackPerMin: fb.perMin,
     });
@@ -149,10 +150,12 @@ duomuApp.register(function* (shared) {
       const r = await (0, shared.api)("/api/usage/today");
       statsData.today = r;
       statsData.todayAt = Date.now();
+      statsData.todayFailed = false;
       statsData.tokenError = "";
       statsData.tokenErrorKey = "";
     } catch (err) {
       if (err.message === "unauthorized") throw err;
+      statsData.todayFailed = true;
       statsData.tokenError = err.message || "";
       statsData.tokenErrorKey = err.message ? "" : "stats.tok.failToday";
     } finally {

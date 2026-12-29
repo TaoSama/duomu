@@ -39,6 +39,12 @@ function makePatch({ holdPatterns = [], failPatterns = [], emptyPatterns = [] } 
   window.__lsHeldCount = 0;
   window.__lsSettledCount = 0;
   window.__lsErrSeq = 0;
+  window.__lsStripHeights = [];
+  requestAnimationFrame(function sample() {
+    const strip = document.querySelector(".mc-tok-summary");
+    if (strip) window.__lsStripHeights.push(strip.getBoundingClientRect().height);
+    requestAnimationFrame(sample);
+  });
   let releaseFn = null;
   let released = false;
   let gate = new Promise((r) => { releaseFn = () => { released = true; r(); }; });
@@ -176,6 +182,7 @@ test("Devices Machines (#/devices/machines) keeps second card steady on normal m
         const r = el.getBoundingClientRect();
         return { cls: el.className, w: Math.round(r.width), h: Math.round(r.height) };
       }));
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#dev-machines .mc-ver > .skel-line")].filter((el) => el.getAttribute("aria-hidden") !== "true").length), 0, "version placeholder is hidden from screen readers");
       assert.ok(skelBars.length >= 9, `Machines ${vp.width}px expected skeleton bars, got ${skelBars.length}`);
       for (const bar of skelBars) {
         assert.ok(bar.w >= 20 && bar.h >= 8, `Machines ${vp.width}px skeleton bar collapsed: ${JSON.stringify(bar)}`);
@@ -377,6 +384,105 @@ test("Devices Connect (#/devices/connect) reserves QR height only while loading 
         assert.ok(Math.abs(afterRetry.top - beforeRetry.top) <= 1 && Math.abs(afterRetry.h - beforeRetry.h) <= 1,
           `Connect retry-fail must not jump after failing again (before=${JSON.stringify(beforeRetry)}, after=${JSON.stringify(afterRetry)})`);
         assert.equal(afterRetry.focusedId, "retry-browser-code", "Connect retry-fail must preserve focus on #retry-browser-code");
+      }
+    } finally {
+      await close();
+    }
+  }
+});
+
+test("Usage Stats hides the model colour dots while loading by model", async () => {
+  const { page, close } = await openPage({ width: 1440, height: 900, hash: "#/devices/stats" });
+  try {
+    await page.locator('#sec-token [data-tu-dim="models"]').click();
+    await page.waitForSelector("#sec-token:not(.st-loading) .m-dot");
+    const dots = () => page.locator("#sec-token .m-dot").evaluateAll((els) => els.map((el) => getComputedStyle(el).visibility));
+    assert.ok((await dots()).every((v) => v === "visible"));
+    await page.locator("#sec-token").evaluate((el) => el.classList.add("st-loading"));
+    assert.ok((await dots()).every((v) => v === "hidden"));
+  } finally {
+    await close();
+  }
+});
+
+const stripState = (page) => page.evaluate(() => {
+  const strip = document.querySelector(".mc-tok-summary");
+  return {
+    height: Math.round(strip.getBoundingClientRect().height * 10) / 10,
+    listTop: Math.round(document.querySelector("#dev-machines").getBoundingClientRect().top * 10) / 10,
+    text: strip.innerText,
+    bars: [...strip.querySelectorAll(".mc-tok-ph")].filter((el) => el.getClientRects().length).map((el) => {
+      const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+      return { w: Math.round(r.width), h: Math.round(r.height), bg: style.backgroundColor, color: style.color, aria: el.getAttribute("aria-hidden") };
+    }),
+  };
+});
+const twoFrames = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+test("Today Token strip on Computers holds its height while the figures are read and leaves nothing behind", async () => {
+  for (const vp of SIZES) {
+    const { page, close } = await openPage({ ...vp, holdPatterns: ["/api/usage/today"] });
+    try {
+      await page.waitForSelector("#dev-machines > section");
+      await page.waitForFunction(() => window.__lsHeldCount >= 1);
+      await twoFrames(page);
+      const loading = await stripState(page);
+      if (vp.width <= 760) {
+        assert.ok(loading.bars.length >= 2, `${vp.width}px: placeholder bars are drawn, got ${loading.bars.length}`);
+        for (const bar of loading.bars) {
+          assert.ok(bar.w >= 20 && bar.h >= 8 && bar.bg !== "rgba(0, 0, 0, 0)" && bar.color === "rgba(0, 0, 0, 0)" && bar.aria === "true",
+            `${vp.width}px: placeholder bar ${JSON.stringify(bar)}`);
+        }
+      } else {
+        assert.equal(loading.bars.length, 0, `${vp.width}px keeps the one-line reading text`);
+        assert.match(loading.text, /正在读取今日用量汇总/);
+      }
+      await page.evaluate(() => window.__lsRelease());
+      await page.waitForSelector(".mc-tok-summary .mc-tok-pill:not(.mc-tok-ph)");
+      await twoFrames(page);
+      const done = await stripState(page);
+      assert.equal(done.bars.length, 0);
+      const heights = await page.evaluate(() => window.__lsStripHeights);
+      assert.ok(heights.length >= 2 && Math.max(...heights) - Math.min(...heights) <= 2,
+        `${vp.width}px: strip height changed between its first frame and the end (${[...new Set(heights)].join(", ")})`);
+      assert.ok(Math.abs(done.height - loading.height) <= 2 && Math.abs(done.listTop - loading.listTop) <= 2,
+        `${vp.width}px: strip moved the list (loading ${loading.height}/${loading.listTop}, done ${done.height}/${done.listTop})`);
+    } finally {
+      await close();
+    }
+  }
+
+  for (const mode of ["fail", "empty"]) {
+    const { page, close } = await openPage({
+      holdPatterns: ["/api/usage/today"],
+      failPatterns: mode === "fail" ? ["/api/usage/today"] : [],
+      emptyPatterns: mode === "empty" ? ["/api/usage/today"] : [],
+    });
+    try {
+      await page.waitForSelector("#dev-machines > section");
+      await page.waitForFunction(() => window.__lsHeldCount >= 1);
+      await page.evaluate(() => window.__lsRelease());
+      await page.waitForFunction(() => window.__lsSettledCount >= 1 && !document.querySelector(".mc-tok-ph"));
+      await twoFrames(page);
+      const settled = await stripState(page);
+      const natural = await page.evaluate(() => {
+        const strip = document.querySelector(".mc-tok-summary"), style = getComputedStyle(strip);
+        return Math.max(parseFloat(style.minHeight), document.querySelector(".mc-tok-copy").offsetHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + 2);
+      });
+      assert.ok(settled.height <= natural + 1, `${mode}: strip keeps a blank line (${settled.height} > ${natural})`);
+      if (mode === "fail") {
+        // Reading again after a failure must not bring the placeholder back.
+        await page.evaluate(() => { window.__lsResetGate(); location.hash = "#/devices/connect"; });
+        await page.waitForSelector(".qr-wrap");
+        await page.evaluate(() => { location.hash = "#/devices/machines"; });
+        await page.waitForSelector("#dev-machines > section");
+        await page.waitForFunction(() => window.__lsHeldCount >= 2);
+        await twoFrames(page);
+        assert.equal((await stripState(page)).height, settled.height, "reading again after a failure keeps the strip as it was");
+        await page.evaluate(() => window.__lsRelease());
+        await page.waitForFunction(() => window.__lsSettledCount >= 2);
+        await twoFrames(page);
+        assert.equal((await stripState(page)).height, settled.height, "failing again keeps the strip as it was");
       }
     } finally {
       await close();

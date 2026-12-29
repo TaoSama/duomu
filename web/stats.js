@@ -107,6 +107,18 @@
     return { hasBaseline, partial, canCompare, online, total, ahead, usualByNow, cls, text, shortText };
   }
 
+  function todayFigures(todayData, pm) {
+    const pace = todayData.pace || {}, perMin = Number(todayData.per_minute) || 0;
+    const cacheHit = Number(todayData.cache_hit) || 0, requests = Number(todayData.requests) || 0;
+    const parts = [];
+    if (pm.canCompare && (pace.projected || 0) > 0) parts.push(tx("stats.card.projected", "预计全天 ≈ {n}", { n: fmtTok(pace.projected) }));
+    else if (pm.partial) parts.push(tx("stats.card.partial", "仅在线 {on}/{total} 台，暂不预测", { on: pm.online, total: pm.total }));
+    if (perMin > 0) parts.push(tx("stats.card.rate", "{n}/分", { n: fmtTok(perMin) }));
+    if (requests > 0 && cacheHit > 0) parts.push(tx("stats.card.cache", "缓存 {n}%", { n: cacheHit.toFixed(1) }));
+    if (!parts.length) parts.push(tx("stats.card.requests", "{n} 次请求 · 点击查看明细", { n: fmtNum(requests) }));
+    return parts;
+  }
+
   // Compact Today Token summary card placed inside Devices -> Computers tab.
   function renderTodayShortcut(todayData, opts = {}) {
     const icoFn = opts.ico;
@@ -115,12 +127,16 @@
     const fallbackPerMin = Number(opts.fallbackPerMin) || 0;
 
     if (loading) {
+      // Phones wrap the figures, so there stats.css swaps .mc-tok-wait for bars
+      // (.mc-tok-ph) that wrap the same way; wider screens keep one line.
+      const { today } = placeholderUsage(), pm = paceMeta(today.pace);
+      const swap = (wait, ph) => `<span class="mc-tok-wait">${wait}</span><span class="mc-tok-ph" aria-hidden="true">${esc(ph)}</span>`;
       return `<button type="button" class="mc-tok-summary" data-goto-stats aria-label="${esc(tx("stats.card.aria", "查看今日 Token 统计明细"))}">
         <span class="mc-tok-main">
           <span class="mc-tok-ic">${icon("zap", icoFn)}</span>
           <span class="mc-tok-copy">
-            <span class="mc-tok-top"><span class="mc-tok-lbl">${esc(tx("stats.card.title", "今日 Token"))}</span><span class="mc-tok-val">${fallbackToday > 0 ? fmtTok(fallbackToday) : "…"}</span></span>
-            <span class="mc-tok-sub">${esc(tx("stats.card.loading", "正在读取今日用量汇总…"))}</span>
+            <span class="mc-tok-top"><span class="mc-tok-lbl">${esc(tx("stats.card.title", "今日 Token"))}</span><span class="mc-tok-val">${fallbackToday > 0 ? fmtTok(fallbackToday) : swap("…", fmtTok(today.pace.today))}</span><span class="mc-tok-pill mc-tok-ph" aria-hidden="true">${esc(pm.shortText)}</span></span>
+            <span class="mc-tok-sub">${swap(esc(tx("stats.card.loading", "正在读取今日用量汇总…")), todayFigures(today, pm).join(" · "))}</span>
           </span>
         </span>
         <span class="mc-tok-go"><span>${esc(tx("stats.card.details", "查看明细"))}</span>${icon("chevron-right", icoFn)}</span>
@@ -130,9 +146,6 @@
     const pace = todayData?.pace || {};
     const pm = paceMeta(pace);
     const todayVal = todayData ? (Number(pace.today) || 0) : fallbackToday;
-    const perMin = todayData ? (Number(todayData.per_minute) || 0) : fallbackPerMin;
-    const cacheHit = Number(todayData?.cache_hit) || 0;
-    const requests = Number(todayData?.requests) || 0;
 
     const pillHtml = todayData && todayVal > 0
       ? `<span class="mc-tok-pill ${pm.cls}">${esc(pm.shortText)}</span>`
@@ -140,15 +153,11 @@
 
     const subParts = [];
     if (!todayData) {
-      subParts.push(todayVal > 0 ? tx("stats.card.rateMore", "{n}/分 · 点击查看完整统计", { n: fmtTok(perMin) }) : tx("stats.card.more", "点击查看 Token 消耗与节省的注意力"));
+      subParts.push(todayVal > 0 ? tx("stats.card.rateMore", "{n}/分 · 点击查看完整统计", { n: fmtTok(fallbackPerMin) }) : tx("stats.card.more", "点击查看 Token 消耗与节省的注意力"));
     } else if (todayVal === 0 && !pm.hasBaseline) {
       subParts.push(tx("stats.card.empty", "今日暂无 Token 记录 · 点击查看统计与注意力"));
     } else {
-      if (pm.canCompare && (pace.projected || 0) > 0) subParts.push(tx("stats.card.projected", "预计全天 ≈ {n}", { n: fmtTok(pace.projected) }));
-      else if (pm.partial) subParts.push(tx("stats.card.partial", "仅在线 {on}/{total} 台，暂不预测", { on: pm.online, total: pm.total }));
-      if (perMin > 0) subParts.push(tx("stats.card.rate", "{n}/分", { n: fmtTok(perMin) }));
-      if (requests > 0 && cacheHit > 0) subParts.push(tx("stats.card.cache", "缓存 {n}%", { n: cacheHit.toFixed(1) }));
-      if (!subParts.length) subParts.push(tx("stats.card.requests", "{n} 次请求 · 点击查看明细", { n: fmtNum(requests) }));
+      subParts.push(...todayFigures(todayData, pm));
     }
 
     return `<button type="button" class="mc-tok-summary" data-goto-stats aria-label="${esc(tx("stats.card.ariaValue", "今日 Token {n}，点击查看统计明细", { n: fmtTok(todayVal) }))}">
