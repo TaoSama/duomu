@@ -432,6 +432,12 @@ sync_legacy_aliases() {
   done
 }
 
+build_asset() {
+  target=${1#duomu-}
+  GOOS=${target%-*} GOARCH=${target##*-} CGO_ENABLED=0 \
+    go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/$1" .
+}
+
 build_assets() {
   sign_darwin=0
   if should_sign_darwin; then
@@ -441,14 +447,18 @@ build_assets() {
   rm -rf dist
   mkdir -p dist
   build_pids=''
-  for asset do
-    target=${asset#duomu-}
-    os=${target%-*} arch=${target##*-}
-    echo "building dist/$asset"
-    GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/$asset" . &
-    build_pids="$build_pids $!"
-  done
   build_failed=0
+  for asset do
+    echo "building dist/$asset"
+    # Four builds at once need over 8 GB. Hosted macOS runners have 7 GB, where
+    # that took four times as long as one after another.
+    if [ "$(uname -s)" = Darwin ]; then
+      build_asset "$asset" || build_failed=1
+    else
+      build_asset "$asset" &
+      build_pids="$build_pids $!"
+    fi
+  done
   for build_pid in $build_pids; do
     wait "$build_pid" || build_failed=1
   done
