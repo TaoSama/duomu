@@ -47,10 +47,10 @@ func hasConnectionUpgrade(header http.Header) bool {
 
 // nodeStreamWindow is how much one tunnel stream may have on its way or
 // unread. A stream gets at most one window per round trip: yamux's 256 KB
-// is 0.85 MB/s at 300 ms. Each end announces its own, so they may differ.
+// is 0.8 MB/s at 300 ms. Each end announces its own, so they may differ.
 // A larger one takes more memory per stalled stream and delays small requests
 // on slow links (docs/pitfall/node-tunnel.md).
-const nodeStreamWindow = 1 << 20
+const nodeStreamWindow = 512 << 10
 
 func nodeTunnelConfig() *yamux.Config {
 	cfg := yamux.DefaultConfig()
