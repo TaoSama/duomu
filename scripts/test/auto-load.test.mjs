@@ -30,6 +30,7 @@ function fixture(tab, { workbench = false } = {}) {
     inboxOpen: () => workbench || (runtime.view === "auto" && runtime.autoTab === "inbox"),
     syncInboxChrome() {}, markTab() {},
     stopKBSettingsPoll() {},
+    inboxCur: "", inboxChannel: "", duomuExt: { inboxSkeletonHTML: () => "" },
     loadAuto() { loads++; return finishedLoading; },
     autoSources: () => [source], AUTO_API: { inbox: "inbox", events: "triggers" },
     drawAuto: (r) => draws.push(r),
