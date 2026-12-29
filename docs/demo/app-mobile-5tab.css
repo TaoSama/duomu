@@ -30,6 +30,9 @@
 
   /* ── 5-Tab bottom bar (Today · Tasks · Chat · Inbox · More) ── */
   body.mob-5tab.show-main #mob-tabbar {
+    --mob-tabbar-h: 48px;
+    height: var(--mob-tabbar-h);
+    margin-bottom: env(safe-area-inset-bottom);
     grid-row: 2;
     grid-column: 1;
     display: grid;
@@ -37,7 +40,7 @@
     align-items: stretch;
     background: color-mix(in srgb, var(--bg) 96%, var(--bg-2));
     border-top: var(--bw) solid var(--line);
-    padding: 4px calc(4px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(4px + env(safe-area-inset-left));
+    padding: 1px max(4px, env(safe-area-inset-right)) 1px max(4px, env(safe-area-inset-left));
     z-index: 30;
     user-select: none;
     -webkit-user-select: none;
@@ -56,13 +59,11 @@
   .mob-tab {
     position: relative;
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
     min-width: 44px;
-    min-height: 48px;
-    padding: 4px 2px;
+    min-height: 44px;
+    -webkit-touch-callout: none;
     border: 0;
     border-radius: calc(10px * var(--round));
     background: transparent;
@@ -84,16 +85,6 @@
 
   .mob-tab[aria-current="page"] {
     color: var(--fg);
-  }
-
-  .mob-tab[aria-current="page"]::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    inset-inline: 22%;
-    height: 2px;
-    border-radius: 2px;
-    background: var(--fg);
   }
 
   .mob-tab-ico {
@@ -130,24 +121,10 @@
     gap: 6px;
   }
 
-  .mob-tab-lbl {
-    font-size: 11px;
-    line-height: 1.15;
-    font-weight: var(--fw-medium);
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .mob-tab[aria-current="page"] .mob-tab-lbl {
-    font-weight: var(--fw-strong);
-  }
-
   .mob-tab-badge {
     position: absolute;
-    top: -4px;
-    left: calc(50% + 4px);
+    top: calc(50% - 20px);
+    left: calc(50% + 12px);
     min-width: 16px;
     height: 16px;
     padding: 0 4px;
@@ -163,8 +140,7 @@
   }
 
   .mob-tab-badge.is-dot {
-    top: 0;
-    left: calc(50% + 7px);
+    top: calc(50% - 14px);
     min-width: 7px;
     width: 7px;
     height: 7px;
@@ -174,11 +150,6 @@
   .mob-tab-badge.is-info {
     background: var(--info);
     color: var(--on-info);
-  }
-
-  /* Narrow cover screens (344px): tighter label & badge fit */
-  @media (max-width: 359px) {
-    .mob-tab-lbl { font-size: 10.5px; }
   }
 
   /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ── */
@@ -253,9 +224,6 @@
     body.mob-5tab #super-composer .cbox > .composer-editor { flex: 1 1 55%; min-width: 0; }
     body.mob-5tab #super-composer .cbox > .composer-editor textarea { width: 100%; min-height: 44px; max-height: calc(var(--vh, 100dvh) * .22); padding: 10px 12px 4px; }
     body.mob-5tab #super-composer .cbox > .cbar { padding: 0 6px 0; }
-    :root:is([data-mobile-platform="ios"], :not([data-mobile-platform="ios"])) body.mob-5tab.show-main #mob-tabbar.mob-tabbar { padding-top: 2px; padding-bottom: max(2px, env(safe-area-inset-bottom)); }
-    :root:is([data-mobile-platform="ios"], :not([data-mobile-platform="ios"])) body.mob-5tab #mob-tabbar.mob-tabbar .mob-tab { min-height: 44px; padding-block: 2px; gap: 1px; }
-    :root:is([data-mobile-platform="ios"], :not([data-mobile-platform="ios"])) body.mob-5tab #mob-tabbar.mob-tabbar .mob-tab-ico { height: 22px; }
     html.kb-open body.mob-5tab #v-duomu > .d-head,
     html.kb-open body.mob-5tab #v-duomu > .crew-strip,
     html.kb-open body.mob-5tab #super-composer > #ptx-bar { display: none; }

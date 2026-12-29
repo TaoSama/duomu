@@ -175,29 +175,10 @@
   }
 }
 
-/* ── Compatibility layer for origin/feat/web-mobile-5tab (#mob-tabbar, < 600px) ──
-   Zero conflict with app-mobile-5tab.css; enhances #mob-tabbar with the same
-   iOS frosted capsule vs Android Material 3 pill distinction upon branch merge. */
+/* Phone navigation shares its height and safe area across platforms. */
 @media (max-width: 599.98px) {
-  /* Android Material Design 3 for 5-Tab #mob-tabbar */
   :root:not([data-mobile-platform="ios"]) body.mob-5tab.show-main #mob-tabbar.mob-tabbar {
-    margin: 0;
-    padding: 6px max(4px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
-    border-top: var(--bw) solid var(--line);
-    border-radius: 0;
     background: color-mix(in srgb, var(--bg-2) 65%, var(--bg));
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    box-shadow: none;
-  }
-
-  :root:not([data-mobile-platform="ios"]) body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"]::before {
-    display: none;
-  }
-
-  :root:not([data-mobile-platform="ios"]) body.mob-5tab #mob-tabbar .mob-tab {
-    min-height: 54px;
-    gap: 4px;
   }
 
   :root:not([data-mobile-platform="ios"]) body.mob-5tab #mob-tabbar .mob-tab-ico {
@@ -214,8 +195,8 @@
 
   /* iOS Translucent Frosted-Glass Capsule for 5-Tab #mob-tabbar */
   :root[data-mobile-platform="ios"] body.mob-5tab.show-main #mob-tabbar.mob-tabbar {
-    margin: 4px max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
-    padding: 4px 5px;
+    margin-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+    padding-inline: 5px;
     border: 0.5px solid color-mix(in srgb, var(--fg) 14%, transparent);
     border-radius: 28px;
     background: color-mix(in srgb, var(--bg) 76%, transparent);
@@ -230,14 +211,8 @@
     box-shadow: 0 10px 30px rgba(0, 0, 0, .48), inset 0 0.5px 0 rgba(255, 255, 255, .14);
   }
 
-  :root[data-mobile-platform="ios"] body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"]::before {
-    display: none;
-  }
-
   :root[data-mobile-platform="ios"] body.mob-5tab #mob-tabbar .mob-tab {
-    min-height: 48px;
     border-radius: 22px;
-    gap: 2px;
   }
 
   :root[data-mobile-platform="ios"] body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"] {
