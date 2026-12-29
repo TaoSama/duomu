@@ -326,14 +326,14 @@ duomuApp.register(function* (shared) {
       switchInboxTopic(threadID);
       inboxNeedTop = !!threadID;
       inboxNeedBottom = !threadID;
-      if (threadID && !fromHistory && (0, shared.narrow)()) (0, shared.layerStep)({ inboxTopic: threadID });
+      if (threadID && !fromHistory && (0, shared.inboxTakesStep)()) (0, shared.layerStep)({ inboxTopic: threadID });
     },
     topicBack: (threadID) => {
       if (shared.activeInboxLink?.topic && threadID && threadID === shared.activeInboxLink.topicThread) {
         (0, shared.leaveInboxLink)();
         return false;
       }
-      if (!threadID || !(0, shared.narrow)() || history.state?.inboxTopic !== threadID || shared.navCur <= 0) return false;
+      if (!threadID || !(0, shared.inboxTakesStep)() || history.state?.inboxTopic !== threadID || shared.navCur <= 0) return false;
       history.back();
       return true;
     },

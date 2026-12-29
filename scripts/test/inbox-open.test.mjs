@@ -61,7 +61,7 @@ function fixture(ids = ["one", "two"]) {
     sleep: () => new Promise((resolve) => previewDelays.push(resolve)),
     requestAnimationFrame: (fn) => frames.push(fn),
     narrow: () => false,
-    matchMedia: () => ({ matches: true }),
+    matchMedia: () => ({ matches: false }),
     async scrollToAsync(msgs, top) {
       msgs.scrollTop = top;
       if (holdScroll) await new Promise((resolve) => { finishScroll = resolve; });

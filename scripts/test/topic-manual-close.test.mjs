@@ -34,8 +34,10 @@ test("topic rows expose close on active topics and reopen only on manually close
   for (const wrap of wraps) {
     const head = wrap.slice(0, wrap.indexOf("</div>") + 6);
     const buttons = [...head.matchAll(/<button[\s\S]*?<\/button>/g)].map((m) => m[0]);
-    assert.equal(buttons.length, 3, "wrap holds the row button, topic config button, and state action button as siblings");
+    assert.equal(buttons.length, 3, "wrap holds the row button, state action button, and topic config button as siblings");
     assert.ok(!/<button[^>]*>[\s\S]*<button/.test(buttons[0]), "the row button never nests another button");
+    assert.match(buttons[1], /class="pt-row-act"/, "state action precedes config in DOM order to match visual and Tab order");
+    assert.match(buttons[2], /class="btn small pt-row-cfg"/, "config button sits last in every row");
   }
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="评审"[^>]*aria-label="标记已完成 评审">[\s\S]*<circle cx="12" cy="12" r="10"\/>/);
   assert.match(html, /<button type="button" class="pt-row-act" data-pt-close="改版"[^>]*aria-label="标记已完成 改版">/);

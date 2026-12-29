@@ -111,6 +111,7 @@ duomuApp.register(function* (shared) {
     (0, shared.resetHeaderStatus)?.();
     if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();
     (0, shared.dropSnap)();
+    shared.forgetAllThreads?.();
     shared.resetLeaderPins?.();
     (0, shared.cancelBootRetry)?.();
     setBootScreen("hidden");
@@ -183,6 +184,7 @@ duomuApp.register(function* (shared) {
   });
   globalThis.DuomuI18n?.onChange?.(() => { renderLoginError(); renderBootScreen(); });
   (0, shared.$)("#logout").addEventListener("click", async () => {
+    shared.dropParkedThreads?.(); // even if the hub cannot be reached to sign out
     const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
     try {
       if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();
@@ -197,6 +199,7 @@ duomuApp.register(function* (shared) {
     shared.draftsSignedOut = true;
     shared.signOutVersion++;
     (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
+    shared.forgetAllThreads?.();
     await (0, shared.dropSnap)(true);
     try {
       for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
@@ -752,6 +755,7 @@ duomuApp.register(function* (shared) {
       if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(next.agents);
       notifyTransitions(next);
       state = next;
+      shared.forgetClosedThreads?.(next);
       if (typeof shared.syncDockBadge === "function") shared.syncDockBadge();
       queueBgSide();
       shared.tabShell?.parkedStale("today");
@@ -774,6 +778,8 @@ duomuApp.register(function* (shared) {
       // deterministic scroll navigation in progress. Do NOT clear disconnect
       // or planned-restart grace on bare HTTP 200 headers alone; wait until a
       // real live stream frame (super/state/ping/etc.) proves the hub is back.
+      // Another hub may have taken over meanwhile: rows drawn before go.
+      if (ev._opened) shared.dropParkedThreads?.();
       ev._opened = true;
       if (!(typeof isSSEDown === "function" && isSSEDown())) {
         (0, shared.$)("#conn").className = "conn on";
@@ -789,6 +795,7 @@ duomuApp.register(function* (shared) {
     };
     ev.onerror = async () => {
       if (!current()) return;
+      shared.dropParkedThreads?.();
       shared.localShareStateReady = false;
       shared.missingSince.clear();
       shared.nextDraftPrune = Infinity;

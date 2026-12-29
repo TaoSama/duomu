@@ -17,12 +17,17 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       base: ${{ steps.select.outputs.base }}
       build: ${{ steps.select.outputs.build }}
       internal_duomu: ${{ steps.select.outputs.internal_duomu }}
       go_other: ${{ steps.select.outputs.go_other }}
       frontend: ${{ steps.select.outputs.frontend }}
+      reused: ${{ steps.select.outputs.reused }}
+      tree: ${{ steps.select.outputs.tree }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +44,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base=""
@@ -53,13 +59,35 @@ jobs:
           fi
           python3 scripts/check.py --plan --base "$base" > "$RUNNER_TEMP/plan.json"
           jq . "$RUNNER_TEMP/plan.json"
+          tree=$(git rev-parse 'HEAD^{tree}')
+          reused=""
+          # Manual runs always check everything. Pull requests test a merge commit.
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            reused=$(python3 scripts/ci_reuse.py --repo "$GITHUB_REPOSITORY" --tree "$tree" --plan "$RUNNER_TEMP/plan.json")
+          fi
+          if [[ -n "$reused" ]]; then
+            echo "This exact source tree already passed every selected check: $reused" | tee -a "$GITHUB_STEP_SUMMARY"
+            jq '.build = false | .internal_duomu = false | .frontend = false | .go_packages = []' \
+              "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/selected.json"
+          else
+            cp "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/selected.json"
+          fi
           {
             printf 'base=%s\n' "$base"
-            printf 'build=%s\n' "$(jq -r .build "$RUNNER_TEMP/plan.json")"
-            printf 'internal_duomu=%s\n' "$(jq -r .internal_duomu "$RUNNER_TEMP/plan.json")"
-            printf 'go_other=%s\n' "$(jq -r '.go_packages | length > 0' "$RUNNER_TEMP/plan.json")"
-            printf 'frontend=%s\n' "$(jq -r .frontend "$RUNNER_TEMP/plan.json")"
+            printf 'tree=%s\n' "$tree"
+            printf 'reused=%s\n' "$reused"
+            printf 'build=%s\n' "$(jq -r .build "$RUNNER_TEMP/selected.json")"
+            printf 'internal_duomu=%s\n' "$(jq -r .internal_duomu "$RUNNER_TEMP/selected.json")"
+            printf 'go_other=%s\n' "$(jq -r '.go_packages | length > 0' "$RUNNER_TEMP/selected.json")"
+            printf 'frontend=%s\n' "$(jq -r .frontend "$RUNNER_TEMP/selected.json")"
           } >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'push' && steps.select.outputs.reused == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-plan
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 7
+          overwrite: true
 
   build:
     needs: plan
@@ -91,7 +119,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep this list, --shard-count, and scripts/check.py's SHARD_COUNT in sync.
+        # Keep each shard list in sync with its --shard-count.
         shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,7 +134,8 @@ jobs:
           python3 scripts/go_test_shards.py \
             --package ./internal/duomu \
             --shard-index ${{ matrix.shard }} \
-            --shard-count 4
+            --shard-count 4 \
+            --procs 4
 
   other-go-packages:
     needs: plan
@@ -144,20 +173,44 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Install Chromium system dependencies
-        run: |
-          version=$(cat scripts/test/playwright-version)
-          npm exec --yes --ignore-scripts --package="playwright@$version" -- playwright install-deps chromium
-      - name: Check frontend sources and tests
+      - name: Check frontend sources and unit tests
         shell: bash
         env:
           CHECK_BASE: ${{ needs.plan.outputs.base }}
         run: |
           set -euo pipefail
-          python3 scripts/check.py --base "$CHECK_BASE" --component frontend
+          python3 scripts/check.py --base "$CHECK_BASE" --component frontend-unit
+
+  browser:
+    needs: plan
+    if: needs.plan.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/setup-browser
+      - name: Test browser shard ${{ matrix.shard }}
+        shell: bash
+        env:
+          CHECK_BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check.py --base "$CHECK_BASE" --component browser \
+            --shard-index ${{ matrix.shard }} --shard-count 5
 
   verify:
-    needs: [plan, build, internal-duomu, other-go-packages, frontend]
+    needs: [plan, build, internal-duomu, other-go-packages, frontend, browser]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -170,10 +223,23 @@ jobs:
           INTERNAL_RESULT: ${{ needs.internal-duomu.result }}
           OTHER_RESULT: ${{ needs.other-go-packages.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
         run: |
           set -euo pipefail
           [[ "$PLAN_RESULT" == "success" ]]
-          for result in "$BUILD_RESULT" "$INTERNAL_RESULT" "$OTHER_RESULT" "$FRONTEND_RESULT"; do
+          for result in "$BUILD_RESULT" "$INTERNAL_RESULT" "$OTHER_RESULT" "$FRONTEND_RESULT" "$BROWSER_RESULT"; do
             [[ "$result" == "success" || "$result" == "skipped" ]]
           done
           printf 'All selected Go workflow checks passed.\n'
+      # The tree-named record is what scripts/ci_reuse.py accepts as proof.
+      - if: github.event_name == 'push' && needs.plan.outputs.reused == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: go-plan
+      - if: github.event_name == 'push' && needs.plan.outputs.reused == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-green-${{ needs.plan.outputs.tree }}
+          path: plan.json
+          retention-days: 7
+          overwrite: true

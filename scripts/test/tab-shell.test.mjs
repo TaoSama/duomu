@@ -43,7 +43,10 @@ function fixture({ cost = 0 } = {}) {
   shell.enter("collie", "");
   shell.leave("collie", "");
   shell.enter("more", "");
-  return { shell, rounds, advance, now: () => now };
+  const link = { dataset: { mobTab: "chat" }, closest: () => link };
+  shell.tapOnLift({ contains: () => true, addEventListener() {} }, () => {}, () => false);
+  const press = () => listeners.get("touchstart")({ target: link, touches: [{ clientX: 0, clientY: 0 }], timeStamp: now });
+  return { shell, rounds, advance, press, now: () => now };
 }
 
 test("a parked tab catches up after a quiet spell, longer when its last round was slow", async () => {
@@ -86,6 +89,23 @@ test("a change waiting to be drawn is handed to show() when the tab opens", () =
   f.shell.leave("collie", "");
   assert.equal(f.shell.enter("collie", ""), true);
   assert.deepEqual(shown, [true, false]);
+});
+
+test("a finger on the button draws a changed tab once, and nothing after signing out", () => {
+  const f = fixture(), shown = [];
+  f.shell.register("chat", { show: ({ stale }) => { shown.push(stale); } });
+  f.press();
+  assert.deepEqual(shown, [], "nothing changed");
+  f.shell.markStale("chat");
+  f.press();
+  f.press();
+  assert.deepEqual(shown, [true]);
+  f.shell.markStale("chat");
+  f.shell.reset(); // signed out, or in as someone else
+  f.press();
+  f.shell.markStale("chat");
+  f.press();
+  assert.deepEqual(shown, [true]);
 });
 
 test("a parked chat draws what it missed: in an older part too, and when no redraw was asked for", () => {

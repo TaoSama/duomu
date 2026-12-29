@@ -346,6 +346,23 @@ duomuApp.register(function* (shared) {
     for (let i = 0; i < links.length; i++) out += links[i][0] + "=" + links[i][1] + "\n";
     return out;
   }
+  function syncPauseMenuLabel() {
+    const paused = !!shared.sup?.paused;
+    const label = paused
+      ? (globalThis.DuomuI18n?.t("collie.menuResume") ?? "恢复投递")
+      : (globalThis.DuomuI18n?.t("collie.menuPause") ?? "暂停投递");
+    const iconName = paused ? "play" : "pause";
+    (0, shared.$$)('[data-act="pause"]').forEach((b) => {
+      (b.querySelector?.("[data-menu-label]") || b).textContent = label;
+      if (b._pauseIcon === iconName || typeof shared.ico !== "function") return;
+      const slot = b.querySelector?.("svg.ico, [data-menu-icon]");
+      const next = (0, shared.ico)(iconName);
+      if (slot && next) {
+        slot.outerHTML = next;
+        b._pauseIcon = iconName;
+      }
+    });
+  }
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) return;
     drawnSup = opts?.first ? null : shared.sup;
@@ -356,7 +373,7 @@ duomuApp.register(function* (shared) {
     const restore = opts?.restore || null;
     const box = (0, shared.$)("#super-thread"), wk = (0, shared.$)("#super-working"), crew = crewStrip;
     const scroller = box.parentElement;
-    const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= shared.AT_BOTTOM_PX;
     // first: only so many messages from the top, while the chat is drawn ahead of time.
     const allEntries = opts?.first ? (0, shared.chatEntries)().slice(0, opts.first) : (0, shared.chatEntries)();
     const read = shared.superRead.read;
@@ -364,7 +381,7 @@ duomuApp.register(function* (shared) {
     const unread = water.unread;
     const controller = shared.mainChatScroll;
     const stickBottom = forceBottom ||
-      !opts?.preserve && !wasReadingHistory && !controller.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX;
+      !opts?.preserve && !wasReadingHistory && !controller.jumpPinned && !unread && nearBottom();
     const jumping = shared.flashEntry.until > Date.now();
     // Only a genuinely new tail Duomu message on an already-live, caught-up
     // view reveals its start. Cold loads (empty drawn set), history-window
@@ -430,7 +447,7 @@ duomuApp.register(function* (shared) {
     cx.classList.toggle("warn", !!r.handover || (r.rotate_at > 0 && r.context >= r.rotate_at - 10));
     cx.title = r.rotate_at > 0 ? (globalThis.DuomuI18n?.t("chat.ctxTitleRotate", { pct: r.rotate_at }) ?? `用到 ${r.rotate_at}% 时，Duomu 会把要记住的事写进 memory/，然后换一个新会话`) : (globalThis.DuomuI18n?.t("chat.ctxTitleOff") ?? "自动换会话已关闭（自动化 → 设置）");
     (0, shared.renderRouterModel)(r);
-    (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = shared.sup.paused ? (globalThis.DuomuI18n?.t("collie.menuResume") ?? "恢复投递") : (globalThis.DuomuI18n?.t("collie.menuPause") ?? "暂停投递"));
+    syncPauseMenuLabel();
 
     if (shared.view === "collie") (0, shared.renderTarget)();
     const crewWorkers = shared.sup.workers.filter((w) => !w.ended || (w.conv && w.status === "error" && w.failed_trigger));
@@ -754,7 +771,7 @@ duomuApp.register(function* (shared) {
       push(`<div class="needs">${needItems}${mutedItems}</div>`, KEYS.needs);
     }
     if (typeof shared.renderNotifyStash === "function") (0, shared.renderNotifyStash)();
-    (0, shared.renderPendingBar)();
+    (0, shared.renderPendingBar)({ jump: false }); // the jump button follows once the rows are in
     if (talkRowCache.size > seenTalkKeys.size) {
       for (const k of talkRowCache.keys()) if (!seenTalkKeys.has(k)) talkRowCache.delete(k);
     }
@@ -819,6 +836,7 @@ duomuApp.register(function* (shared) {
     });
     addEventListener("resize", shared.updateSuperJump);
     globalThis.DuomuI18n?.onChange?.(shared.updateSuperJump);
+    globalThis.DuomuI18n?.onChange?.(syncPauseMenuLabel);
     (0, shared.$)("#super-jump")?.addEventListener("click", async () => {
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
       if (!sc || shared.mainChatScroll.navigating) return;

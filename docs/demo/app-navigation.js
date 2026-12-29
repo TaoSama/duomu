@@ -509,6 +509,7 @@ duomuApp.register(function* (shared) {
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
     document.body.classList.toggle("workbench-active", next === "wb");
+    if (prevView !== next && (prevView === "pane" || prevView === "ext")) shared.measureThread?.((0, shared.$)(prevView === "pane" ? "#thread" : "#x-thread"));
     for (const [id, v] of VIEW_IDS) {
       const node = (0, shared.$)(id);
       if (node && node.hidden !== (next !== v)) node.hidden = next !== v;
@@ -547,7 +548,7 @@ duomuApp.register(function* (shared) {
       (0, shared.syncRun)();
       if (id) (0, shared.jumpToEntry)(id);
       (0, shared.renderTarget)(true);
-      if (!(0, shared.narrow)() && !(0, shared.$)("#super-search")?.open) (0, shared.$)("#super-input").focus({ preventScroll: true });
+      if (!(0, shared.narrow)() && !shared.touchMQ.matches && !(0, shared.$)("#super-search")?.open) (0, shared.$)("#super-input").focus({ preventScroll: true });
     }
     if (next === "auto" && !kept) (0, shared.openAuto)(shared.memReveal ? null : saved, true);
     if (next === "devices") (0, shared.openDevices)(saved);
@@ -570,17 +571,17 @@ duomuApp.register(function* (shared) {
     if (next === "pane") {
       (0, shared.$)("#gone").hidden = true;
       (0, shared.$)("#log").textContent = "";
-      (0, shared.resetChat)();
+      (0, shared.resetChat)({ park: true });
       (0, shared.resetScreen)();
       (0, shared.renderHead)();
       (0, shared.$)("#composer")._selectDraft();
       (0, shared.openStream)(saved);
-      if (!(0, shared.narrow)()) (0, shared.$)("#input").focus({ preventScroll: true });
+      if (!(0, shared.narrow)() && !shared.touchMQ.matches) (0, shared.$)("#input").focus({ preventScroll: true });
     }
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });
-    // Returning to a parked chat whose panel is closed: syncing would only measure the dock.
-    const panelIdle = kept && !history.state?.taskPanel && (0, shared.$)("#task-panel").hidden;
+    // Leaving the chat, or returning to a parked one, with its panel closed: syncing would only measure the dock.
+    const panelIdle = (kept || next !== "collie") && !history.state?.taskPanel && (0, shared.$)("#task-panel").hidden;
     if (!panelIdle && (next === "collie" || (prevView === "collie" && next !== "tasks"))) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
     shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
     (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);

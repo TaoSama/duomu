@@ -152,7 +152,8 @@
       const swatch = row.wash && window.duomuWorkbenchCollage?.washStyle
         ? `<span class="wb-glance-swatch" style="${window.duomuWorkbenchCollage.washStyle(row.wash)}" aria-hidden="true"></span>`
         : "";
-      return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
+      const wide = !row.summary && String(row.value || "").length > 10;
+      return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}${wide ? " is-wide-reading" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
         <span>${swatch}${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
       </${tag}>`;
     }

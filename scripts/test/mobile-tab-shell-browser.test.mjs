@@ -166,7 +166,7 @@ const receive = (page, texts, { unread = false, asks = false } = {}) => page.eva
   const last = known.at(-1) || sup.entries.filter((e) => e.role === "collie" && !e.removed).at(-1);
   known.push(...added);
   const latest = (known.at(-1) || last).id;
-  window.__testEventsES.emit("super", { ...sup, pending: asking ? [...(sup.pending || []), { ...added[0], options: ["好"] }] : sup.pending, chat_revision: (sup.chat_revision || 0) + known.length, entries: [...sup.entries, ...known],
+  window.__testEventsES.emit("super", { ...sup, pending: [...(sup.pending || []), ...(asking ? [{ id: latest, summary: "Go ahead?" }] : [])], chat_revision: (sup.chat_revision || 0) + known.length, entries: [...sup.entries, ...known],
     read: late ? { id: last.id, latest, unread: added.length, first_unread: added[0].id } : { id: latest, latest, unread: 0, first_unread: "" } });
 }, [texts, unread, asks]);
 
@@ -182,9 +182,9 @@ test("a parked chat waits for a quiet moment to redraw, and is current in the fi
   await page.waitForTimeout(1500);
   assert.equal(await has("first late message"), false);
   // Badges come from the data, not from the parked page.
-  const badge = Number(await page.locator("#mob-badge-chat").textContent());
+  const badge = await page.evaluate(() => Number(document.querySelector("#mob-badge-chat").textContent));
   await receive(page, ["late with a question"], { asks: true });
-  await page.waitForFunction((n) => { const el = document.querySelector("#mob-badge-chat"); return !el.hidden && Number(el.textContent) === n; }, badge + 1);
+  await page.waitForFunction((n) => { const el = document.querySelector("#mob-badge-chat"); return !el.hidden && el.textContent === String(n); }, badge + 1);
   assert.equal(await has("late with a question"), false);
 
   // Opened now, the message is there before any frame shows the tab.
@@ -248,28 +248,39 @@ test("a finger on the page holds the next slice back, and the chat is whole when
   assert.ok(end < 40, `opened ${end}px above the newest message`);
 });
 
-test("a finger on the button draws what changed out of sight; sliding off does not switch", async (t) => {
-  const { context, page } = await openMobile5TabDemo(browser, t);
-  await page.waitForFunction(() => window.__testEventsES?.readyState === 1 && document.querySelectorAll("[data-parked]").length >= 4);
-  await tap(page, "more", 1500);
-  await page.evaluate(() => { const busy = () => dispatchEvent(new Event("scroll")); busy(); setInterval(busy, 100); }); // no quiet moment
-  await receive(page, ["came while parked"]);
-  await page.waitForTimeout(300);
-  const has = () => page.evaluate(() => document.querySelector("#super-thread").textContent.includes("came while parked"));
-  assert.equal(await has(), false);
-  const cdp = await context.newCDPSession(page), at = await page.locator('[data-mob-tab="chat"]').boundingBox();
-  const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at.x + at.width / 2, y }] });
-  const y = at.y + at.height / 2;
-  await touch("touchStart", y);
-  await page.waitForTimeout(80);
-  assert.deepEqual([await has(), await visible(page)], [true, ["v-more"]]);
-  for (let up = 20; up <= 120; up += 20) await touch("touchMove", y - up);
-  await touch("touchEnd");
-  await page.waitForTimeout(400);
-  assert.deepEqual(await visible(page), ["v-more"]);
-  await tap(page, "chat");
-  assert.deepEqual([await has(), await visible(page)], [true, ["v-duomu"]]);
-});
+for (const unread of [false, true]) {
+  test(`a finger on the button draws ${unread ? "unread messages" : "what changed"} out of sight; sliding off switches, sends, reads and loses nothing`, async (t) => {
+    const { context, page } = await openMobile5TabDemo(browser, t);
+    await page.waitForFunction(() => window.__testEventsES?.readyState === 1 && document.querySelectorAll("[data-parked]").length >= 4);
+    await page.locator("#super-input").fill("half-written note");
+    await tap(page, "more", 1500);
+    await page.evaluate(() => { const busy = () => dispatchEvent(new Event("scroll")); busy(); setInterval(busy, 100); }); // no quiet moment
+    await receive(page, ["came while parked"], { unread });
+    await page.waitForTimeout(300);
+    const has = () => page.evaluate(() => document.querySelector("#super-thread").textContent.includes("came while parked"));
+    assert.equal(await has(), false);
+    await page.evaluate(() => {
+      const f = window.fetch;
+      window.__calls = [];
+      window.fetch = (input, init) => { window.__calls.push((init?.method || "GET") + " " + new URL(String(input?.url || input), location.href).pathname); return f(input, init); };
+    });
+    const cdp = await context.newCDPSession(page), at = await page.locator('[data-mob-tab="chat"]').boundingBox();
+    const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at.x + at.width / 2, y }] });
+    const y = at.y + at.height / 2, steps = await page.evaluate(() => history.length);
+    await touch("touchStart", y);
+    await page.waitForTimeout(80);
+    assert.deepEqual([await has(), await visible(page)], [true, ["v-more"]]);
+    for (let up = 20; up <= 120; up += 20) await touch("touchMove", y - up);
+    await touch("touchEnd");
+    await page.waitForTimeout(400);
+    assert.deepEqual([await visible(page), await page.evaluate(() => history.length)], [["v-more"], steps]);
+    // The page asks for sessions every three seconds on its own.
+    assert.deepEqual((await page.evaluate(() => window.__calls)).filter((call) => !/^GET \/api\/(external|history)$/.test(call)), []);
+    await tap(page, "chat");
+    assert.deepEqual([await has(), await visible(page)], [true, ["v-duomu"]]);
+    assert.equal(await page.locator("#super-input").inputValue(), "half-written note");
+  });
+}
 
 test("an unchanged session state does not redraw the parked chat", async (t) => {
   const { page } = await openMobile5TabDemo(browser, t);
@@ -307,6 +318,45 @@ test("messages that arrived while the chat was parked open at the first unread o
   assert.ok(place.rest > 200, `the last message is still below: ${JSON.stringify(place)}`);
   assert.equal(await page.evaluate(() => window.__reads.some((body) => /e9200/.test(body))), false);
   assert.equal(await page.evaluate(() => document.querySelector("#super-input").value), "half-written note");
+});
+
+test("a tap that closes an open menu does not also switch tabs", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
+  // The menu closes between the touch and the lift, before any click.
+  const tap = (tracked) => page.evaluate((own) => {
+    const menu = own ? document.querySelector("#duomu-menu") : Object.assign(document.createElement("div"), { className: "menu" });
+    if (own) document.querySelector('[data-menu="duomu-menu"]').click();
+    else document.body.append(menu);
+    const open = !menu.hidden;
+    const link = document.querySelector('[data-mob-tab="more"]'), r = link.getBoundingClientRect();
+    const at = new Touch({ identifier: 1, target: link, clientX: r.left + 20, clientY: r.top + 20 });
+    const fire = (type, touches) => link.dispatchEvent(new TouchEvent(type, { bubbles: true, touches, changedTouches: [at] }));
+    fire("touchstart", [at]);
+    if (own) document.querySelector('[data-menu="duomu-menu"]').click();
+    else menu.remove();
+    const closed = own ? menu.hidden : !menu.isConnected;
+    fire("touchend", []);
+    return { open, closed, hash: location.hash };
+  }, tracked);
+  for (const tracked of [true, false]) {
+    assert.deepEqual(await tap(tracked), { open: true, closed: true, hash: "#/collie" }, tracked ? "menu with a history step" : "menu without one");
+    await page.waitForFunction(() => !history.state?.overlays?.length);
+  }
+});
+
+test("real taps: the first closes the menu and stays, the second switches", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
+  const state = () => page.evaluate(() => ({ menu: !document.querySelector("#duomu-menu").hidden, hash: location.hash }));
+  await page.locator('[data-menu="duomu-menu"]').tap();
+  assert.deepEqual(await state(), { menu: true, hash: "#/collie" });
+  await tap(page, "more", 800); // past the click that follows and the step back
+  assert.deepEqual(await state(), { menu: false, hash: "#/collie" });
+  assert.deepEqual(await visible(page), ["v-duomu"]);
+  await tap(page, "more");
+  assert.deepEqual(await state(), { menu: false, hash: "#/more" });
+  assert.deepEqual(await visible(page), ["v-more"]);
 });
 
 test("a press without a touch switches too: mouse, keyboard, screen reader", async (t) => {
@@ -420,7 +470,9 @@ for (const [how, before] of [["in the frame it was left", ""], ["while text was 
       document.querySelector('[data-mob-tab="chat"]').click();
     }));
     assert.deepEqual(first, { message: true, old: 0 });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => document.querySelector("#super-thread").textContent.includes("came while leaving")), true, "still there after the first frame");
+    assert.equal(await live(), 0);
     assert.equal(await page.evaluate(() => window.__said), 0, "nothing was sent for the settled decision");
   });
 }
