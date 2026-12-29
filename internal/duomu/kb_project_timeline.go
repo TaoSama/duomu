@@ -169,29 +169,16 @@ func kbAppendProjectLogTx(tx *sql.Tx, projectID, sourceID, sourceName, inputHash
 }
 
 type kbProjectLogRow struct {
-	LogID      int64
-	SourceID   string
-	SourceName string
-	EntryText  string
-	CreatedAt  int64
+	Position, Total int // Physical offsets include hidden rows, as does DistillMark.
+	LogID           int64
+	SourceID        string
+	SourceName      string
+	EntryText       string
+	CreatedAt       int64
 }
 
 func kbProjectLogRows(q kbQuerier, projectID string) ([]kbProjectLogRow, error) {
-	rows, err := q.Query(`SELECT log_id, source_id, source_name, entry_text, created_at
-		FROM kb_project_log WHERE project_id=? ORDER BY created_at ASC, log_id ASC`, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []kbProjectLogRow
-	for rows.Next() {
-		var r kbProjectLogRow
-		if err := rows.Scan(&r.LogID, &r.SourceID, &r.SourceName, &r.EntryText, &r.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return kbProjectLogRowsAfter(q, projectID, 0)
 }
 
 func formatKBProjectLogLine(r kbProjectLogRow) string {
@@ -202,24 +189,32 @@ func formatKBProjectLogLine(r kbProjectLogRow) string {
 	return fmt.Sprintf("- %s · %s", ts, r.EntryText)
 }
 
-func (in *kbIngest) materializeProjectLog(projectID string) error {
-	rows, err := kbProjectLogRows(in.engine.db, projectID)
+func kbVisibleProjectSummary(q kbQuerier, projectID string) (string, error) {
+	rows, err := kbProjectLogRows(q, projectID)
 	if err != nil {
-		return err
-	}
-	path := kbProjectLogPath(projectID)
-	if len(rows) == 0 {
-		if in.engine.store.exists(path) {
-			return in.engine.store.remove(path)
-		}
-		return nil
+		return "", err
 	}
 	var b strings.Builder
 	for _, r := range rows {
 		b.WriteString(formatKBProjectLogLine(r))
 		b.WriteByte('\n')
 	}
-	return in.engine.store.writeText(path, b.String())
+	return b.String(), nil
+}
+
+func (in *kbIngest) materializeProjectLog(projectID string) error {
+	body, err := kbVisibleProjectSummary(in.engine.db, projectID)
+	if err != nil {
+		return err
+	}
+	path := kbProjectLogPath(projectID)
+	if body == "" {
+		if in.engine.store.exists(path) {
+			return in.engine.store.remove(path)
+		}
+		return nil
+	}
+	return in.engine.store.writeText(path, body)
 }
 
 // evolveCompressedProjectsTx applies project mentions returned by compress
@@ -284,13 +279,13 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 		seen[projectID] = true
 
 		// Respect trashed / sensitive / pinned manual projects.
-		var status string
-		var pinned, sensitive int
-		if err := tx.QueryRowContext(ctx, `SELECT status, pinned, sensitive FROM kb_objects WHERE object_id=?`, projectID).
-			Scan(&status, &pinned, &sensitive); err != nil {
+		var live bool
+		var pinned int
+		if err := tx.QueryRowContext(ctx, `SELECT `+kbLiveLinkTarget+`, pinned FROM kb_objects o WHERE object_id=?`, projectID).
+			Scan(&live, &pinned); err != nil {
 			return nil, err
 		}
-		if status == kbObjectTrashed || sensitive != 0 {
+		if !live {
 			continue
 		}
 		active, err := kbInsertGeneratedLink(ctx, tx, projectID, source.ID, update)
@@ -361,7 +356,7 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 func (in *kbIngest) scheduleProjectRefresh() error {
 	ids, err := kbStringColumn(in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
 		JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='project' AND o.status IN ('active','fading') AND o.sensitive=0
+		WHERE o.kind='project' AND `+kbLiveLinkTarget+`
 			AND m.dirty=1 AND COALESCE(m.project_status,'active') NOT IN ('ignored','merged')
 			AND (o.object_id LIKE 'auto-project-%' OR o.pinned=0)
 			AND NOT EXISTS (`+kbProjectPartialSummary+` AND l.from_id=o.object_id)
@@ -419,7 +414,7 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 	if err != nil {
 		return kbProjectRefreshPayload{}, err
 	}
-	meta, err := loadKBEntityMeta(q, projectID)
+	meta, trusted, err := kbProjectInputMeta(q, projectID)
 	if err != nil {
 		return kbProjectRefreshPayload{}, err
 	}
@@ -438,14 +433,13 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 	}
 
 	// Load up to kbProjectRecentChatsLimit most recently compressed linked chats.
-	chatRows, err := q.Query(`SELECT c.object_id, c.kind, c.path, c.title
+	chatRows, err := q.Query(`SELECT o.object_id, o.kind, o.path, o.title
 		FROM kb_links l
-		JOIN kb_objects c ON c.object_id=l.to_id
-		LEFT JOIN kb_entity_meta cm ON cm.object_id=c.object_id
+		JOIN kb_objects o ON o.object_id=l.to_id
+		LEFT JOIN kb_entity_meta cm ON cm.object_id=o.object_id
 		WHERE l.from_id=? AND l.relation=? AND l.state=?
-			AND c.kind IN ('chat','doc') AND c.status IN ('active','fading') AND c.sensitive=0
-			AND (c.expire_at=0 OR c.expire_at>unixepoch())
-		ORDER BY COALESCE(cm.compressed_at, c.updated_at) DESC, c.object_id
+			AND o.kind IN ('chat','doc') AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible+` AND `+kbUnblockedLink+`
+		ORDER BY COALESCE(cm.compressed_at, o.updated_at) DESC, o.object_id
 		LIMIT ?`, projectID, kbDerivedLinkRelation, kbLinkActive, kbProjectRecentChatsLimit)
 	if err != nil {
 		return kbProjectRefreshPayload{}, err
@@ -475,10 +469,12 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 	}
 
 	prevSummary := ""
-	if b, rErr := in.engine.store.readText(summaryPathFor(obj)); rErr == nil {
-		prevSummary = strings.TrimSpace(string(b))
-	} else if !errors.Is(rErr, os.ErrNotExist) {
-		return kbProjectRefreshPayload{}, rErr
+	if trusted {
+		if b, rErr := in.engine.store.readText(summaryPathFor(obj)); rErr == nil {
+			prevSummary = strings.TrimSpace(string(b))
+		} else if !errors.Is(rErr, os.ErrNotExist) {
+			return kbProjectRefreshPayload{}, rErr
+		}
 	}
 	pinned := ""
 	if note, nErr := in.engine.store.readNote(projectID); nErr == nil {
@@ -604,7 +600,7 @@ func (in *kbIngest) applyProjectRefresh(ctx context.Context, job kbJob, proj *kb
 		}
 		return tx.Commit()
 	}
-	meta, err := loadKBEntityMeta(tx, proj.ID)
+	meta, _, err := kbProjectInputMeta(tx, proj.ID)
 	if err != nil {
 		return err
 	}

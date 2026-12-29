@@ -409,7 +409,7 @@ func TestKBR1P1_3MigrationAndMapHideExcludedTrashedAndExpiredSources(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(topics) != 1 || len(topics[0].Points) != 0 {
+	if len(topics) != 0 {
 		t.Fatalf("P1-3 regression: post-migration excluded source still visible in map: %+v", topics)
 	}
 }

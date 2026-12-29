@@ -14,6 +14,7 @@ func TestKBTopicDetailProjectsEverySourceField(t *testing.T) {
 	sp.kb.cancel()
 	sp.kb.wg.Wait()
 	seedKBNode(t, sp, "topic", kbKindTopic, "Release")
+	seedKBNode(t, sp, "open-source", kbKindChat, "Open")
 	seedKBNode(t, sp, "raw", kbKindChat, "HIDDENTITLE")
 	store := &kbObjectStore{db: sp.db}
 	topic, err := store.get("topic")
@@ -29,7 +30,7 @@ func TestKBTopicDetailProjectsEverySourceField(t *testing.T) {
 	if err := saveKBEntityMetaTx(tx, kbEntityMeta{ObjectID: topic.ID, Note: note}); err != nil {
 		t.Fatal(err)
 	}
-	body, err := saveKBTopicPointsTx(context.Background(), tx, topic, []kbStoredTopicPoint{{ID: "p1", Kind: "fact", Text: "HIDDENFACT", Why: "HIDDENWHY", Sources: []kbMapSourceRef{{Kind: kbKindChat, ID: "raw"}}}}, note, sp.kb.clock().Unix())
+	body, err := saveKBTopicPointsTx(context.Background(), tx, topic, []kbStoredTopicPoint{{ID: "p0", Kind: "fact", Text: "Public", Sources: []kbMapSourceRef{{Kind: kbKindChat, ID: "open-source"}}}, {ID: "p1", Kind: "fact", Text: "HIDDENFACT", Why: "HIDDENWHY", Sources: []kbMapSourceRef{{Kind: kbKindChat, ID: "raw"}}}}, note, sp.kb.clock().Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,7 @@ func TestKBTopicDetailProjectsEverySourceField(t *testing.T) {
 	if err := sp.kb.store.writeText(summaryPathFor(topic), body); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.db.Exec("UPDATE kb_links SET evidence='HIDDENEVIDENCE' WHERE from_id='topic'"); err != nil {
+	if _, err := sp.db.Exec("UPDATE kb_links SET evidence='HIDDENEVIDENCE' WHERE from_id='topic' AND to_id='raw'"); err != nil {
 		t.Fatal(err)
 	}
 	seedKBLink(t, sp, "raw", "topic", "related")
@@ -72,7 +73,7 @@ func TestKBTopicDetailProjectsEverySourceField(t *testing.T) {
 	if err != nil || len(known) != 1 || known[0].Note != "" {
 		t.Errorf("distillation prompt contains stale note: %+v, err=%v", known, err)
 	}
-	if ids, err := sp.s.kbSourceOwners(topic); err != nil || len(ids) != 0 {
+	if ids, err := sp.s.kbSourceOwners(topic); err != nil || len(ids) != 1 || ids[0] != "open-source" {
 		t.Errorf("source owners=%v, err=%v", ids, err)
 	}
 	if _, err := sp.db.Exec("UPDATE kb_objects SET sensitive=0 WHERE object_id='raw'"); err != nil {

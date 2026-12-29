@@ -132,7 +132,7 @@ func kbContributionWindow(nodes string, nodeArgs ...any) (string, []any) {
 			AND NOT EXISTS (SELECT 1 FROM kb_links xl WHERE xl.state='excluded'
 				AND ((xl.from_id=g.node_id AND xl.to_id=g.source_id)
 					OR (xl.from_id=g.source_id AND xl.to_id=g.node_id)))
-			AND g.node_id IN (` + nodes + `)
+			AND ` + kbVisibleEvidence + ` AND g.node_id IN (` + nodes + `)
 	), windowed AS (
 		SELECT * FROM (SELECT *, DENSE_RANK() OVER (PARTITION BY node_id ORDER BY body_at DESC, body) AS rn FROM valid)
 		WHERE rn<=?
@@ -181,7 +181,7 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 
 func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic, error) {
 	db := s.kbResourceEngine().db
-	topicRows, err := db.Query(`SELECT object_id,title,updated_at FROM kb_objects WHERE `+where, whereArgs...)
+	topicRows, err := db.Query(`SELECT object_id,title,updated_at FROM kb_objects o WHERE `+kbTopicTitleVisible+` AND `+where, whereArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic,
 		return topics, nil
 	}
 
-	window, args := kbContributionWindow(`SELECT object_id FROM kb_objects WHERE `+where, whereArgs...)
+	window, args := kbContributionWindow(placeholders(len(ids)), idsToAny(ids)...)
 	rows, err := db.Query(window+`SELECT node_id, source_id, kind, title, body, points FROM windowed
 		ORDER BY node_id, rn, updated_at DESC, source_id`, args...)
 	if err != nil {

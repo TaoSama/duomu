@@ -63,9 +63,9 @@ func (e *kbEngine) kbSearch(ctx context.Context, query, kind string, limit int, 
 				bm25(search_fts, 0.0, 0.0, 3.0, 2.0, 1.0) AS score
 			FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
 			WHERE search_fts MATCH ? AND d.kind = ?
-			AND COALESCE(json_extract(d.route_json, '$.id'), '') NOT IN (
-				SELECT object_id FROM kb_objects WHERE status=?
-			)
+			AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=json_extract(d.route_json,'$.id')
+ AND o.kind=json_extract(d.route_json,'$.kind') AND ` + kbVisibleObjectSQL + ` AND ` + kbItemIndexVisibleSQL + `
+ AND (d.kind='kb_public' OR o.kind NOT IN ('person','project') OR (` + kbDerivedVisibleSQL("o.object_id") + `)))
 			AND ((d.doc_id NOT LIKE 'kb:topic:%' AND d.doc_id NOT LIKE 'kbpub:topic:%')
 				OR ` + kbTopicDocIdentity + `)
 			AND (json_extract(d.route_json,'$.kind')<>'topic' OR EXISTS (
@@ -83,12 +83,12 @@ func (e *kbEngine) kbSearch(ctx context.Context, query, kind string, limit int, 
 				WHERE g.source_id || ':' || g.node_id = substr(d.doc_id, length('kb:generated:') + 1)
 					AND (json_extract(d.route_json,'$.kind')<>'topic'
 						OR (g.node_id=json_extract(d.route_json,'$.id') AND g.body=d.body))
-					AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?)
+					AND ` + kbVisibleEvidence + ` AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?)
 					AND NOT EXISTS (SELECT 1 FROM kb_links xl WHERE xl.state='excluded'
 						AND ((xl.from_id=g.node_id AND xl.to_id=g.source_id)
 							OR (xl.from_id=g.source_id AND xl.to_id=g.node_id)))
 			))`
-	args := []any{match, wantKind, kbObjectTrashed, now, kbSummaryInvalidated, now}
+	args := []any{match, wantKind, now, kbSummaryInvalidated, now}
 	if external {
 		sqlQ += ` AND EXISTS (SELECT 1 FROM kb_objects o WHERE
 			o.object_id=json_extract(d.route_json, '$.id') AND ` + kbPublicVisibility + `)`

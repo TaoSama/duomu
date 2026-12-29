@@ -210,7 +210,7 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 			totalTopics++
 		}
 		var eligible bool
-		if err := tx.QueryRowContext(ctx, `SELECT status<>'trashed' AND sensitive=0 FROM kb_objects WHERE object_id=?`, topicID).
+		if err := tx.QueryRowContext(ctx, `SELECT `+kbLiveLinkTarget+` FROM kb_objects o WHERE object_id=?`, topicID).
 			Scan(&eligible); err != nil || !eligible {
 			if err != nil {
 				return err
@@ -449,6 +449,9 @@ type kbTopicMergeEnvelope struct {
 }
 
 func (in *kbIngest) generateTopicMerge(ctx context.Context, topic *kbObject) (json.RawMessage, error) {
+	if !topic.readable() {
+		return nil, errKBGenerationIneligible
+	}
 	now := in.engine.clock().Unix()
 	allPoints, err := loadKBTopicPoints(in.engine.db, topic.ID)
 	if err != nil {
@@ -904,7 +907,7 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 	if err != nil {
 		return err
 	}
-	if fresh.Status == kbObjectTrashed || fresh.Sensitive {
+	if !fresh.readable() {
 		return errKBGenerationIneligible
 	}
 	now := in.engine.clock().Unix()
@@ -1033,9 +1036,9 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 // from point-level topic storage (kb_topic_points, kb_topic_pending) and
 // project timelines (kb_project_log), pruning auto-nodes that lose all support
 // and returning pruned objects so the caller removes their files on disk.
-func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (rerenderTopics map[string]string, rerenderProjects []string, prunedObjs []*kbObject, err error) {
+func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64, affectedProjects ...string) (rerenderTopics map[string]string, rerenderProjects []string, prunedObjs []*kbObject, err error) {
 	rerenderTopics = map[string]string{}
-	if len(removedSourceIDs) == 0 {
+	if len(removedSourceIDs) == 0 && len(affectedProjects) == 0 {
 		return rerenderTopics, nil, nil, nil
 	}
 	removed := make(map[string]bool, len(removedSourceIDs))
@@ -1045,6 +1048,14 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 		}
 	}
 
+	// A project can stand for several chat logs. Old extractions cannot be
+	// attributed to just the surviving logs, even once the profile refreshes.
+	for _, pid := range affectedProjects {
+		removed[pid] = true
+		if _, err := tx.Exec("DELETE FROM kb_generated WHERE source_id=?", pid); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	// 1. Delete pending topic candidates from forgotten sources.
 	for srcID := range removed {
 		if _, err := tx.Exec(`DELETE FROM kb_topic_pending WHERE source_id=?`, srcID); err != nil {
@@ -1145,9 +1156,7 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if !meta.isLocked("note") {
-			meta.Note = ""
-		}
+		kbSanitizeDerivedMeta(&meta)
 		meta.UpdatedAt = now
 		if err := saveKBEntityMetaTx(tx, meta); err != nil {
 			return nil, nil, nil, err
@@ -1166,7 +1175,7 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 
 	// 3. Remove forgotten source lines from kb_project_log.
 	affectedProj := map[string]bool{}
-	for srcID := range removed {
+	for _, srcID := range removedSourceIDs {
 		pRows, err := tx.Query(`SELECT DISTINCT project_id FROM kb_project_log WHERE source_id=?`, srcID)
 		if err != nil {
 			return nil, nil, nil, err

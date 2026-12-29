@@ -142,14 +142,14 @@ func kbDedupeClip(s string, maxRunes int) string {
 }
 
 type kbDedupeProject struct {
-	ID      string
-	Title   string
-	Path    string
-	Meta    kbEntityMeta
-	Chats   []string
-	People  []string
-	Items   []string
-	Words   []string
+	ID        string
+	Title     string
+	Path      string
+	Meta      kbEntityMeta
+	Chats     []string
+	People    []string
+	Items     []string
+	Words     []string
 	Protected bool
 }
 
@@ -160,12 +160,27 @@ type kbDedupeCandidate struct {
 	Score  float64
 }
 
+// A comparison consumes the whole profile, including its cached summary.
+// Unlike a browser timeline it cannot safely use a partial profile.
+var kbDedupeEligible = kbLiveLinkTarget + " AND " + kbDerivedVisibleSQL("o.object_id")
+
+func kbCheckDedupePair(q kbRowQuerier, a, b string) error {
+	var n int
+	if err := q.QueryRow("SELECT count(*) FROM kb_objects o WHERE o.object_id IN (?,?) AND o.kind='project' AND "+kbDedupeEligible, a, b).Scan(&n); err != nil {
+		return err
+	}
+	if n != 2 {
+		return errKBGenerationIneligible
+	}
+	return nil
+}
+
 func kbLoadDedupeProjects(db *sql.DB) ([]kbDedupeProject, error) {
 	rows, err := db.Query(`SELECT o.object_id, o.title, o.path, o.parent_id, o.pinned,
 			CASE WHEN n.object_id IS NOT NULL THEN 1 ELSE 0 END
 		FROM kb_objects o
 		LEFT JOIN kb_note_owners n ON n.object_id=o.object_id
-		WHERE o.kind=? AND o.status=?
+		WHERE o.kind=? AND o.status=? AND `+kbDedupeEligible+`
 		ORDER BY o.object_id`, kbKindProject, kbObjectActive)
 	if err != nil {
 		return nil, err
@@ -228,7 +243,9 @@ func kbLoadDedupeProjects(db *sql.DB) ([]kbDedupeProject, error) {
 		FROM kb_links l
 		JOIN kb_objects o1 ON o1.object_id=l.from_id AND o1.status=?
 		JOIN kb_objects o2 ON o2.object_id=l.to_id AND o2.status=?
-		WHERE l.state=? AND (o1.kind=? OR o2.kind=?)`,
+		WHERE l.state=? AND (o1.kind=? OR o2.kind=?) AND `+kbUnblockedLink+`
+        AND NOT EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id IN (l.from_id,l.to_id)
+          AND NOT (`+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible+`))`,
 		kbObjectActive, kbObjectActive, kbLinkActive, kbKindProject, kbKindProject)
 	if err != nil {
 		return nil, err
@@ -453,6 +470,9 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 }
 
 func (e *kbEngine) judgeDuplicateProject(ctx context.Context, c kbDedupeCandidate) (same, keepA bool, reason string, err error) {
+	if err := kbCheckDedupePair(e.db, c.A.ID, c.B.ID); err != nil {
+		return false, false, "", err
+	}
 	lang := kbLangChinese
 	side := func(key string, p kbDedupeProject) KBDedupeSide {
 		var chatNames []string
@@ -461,7 +481,9 @@ func (e *kbEngine) judgeDuplicateProject(ctx context.Context, c kbDedupeCandidat
 				break
 			}
 			var title string
-			if err := e.db.QueryRow(`SELECT title FROM kb_objects WHERE object_id=?`, id).Scan(&title); err == nil && strings.TrimSpace(title) != "" {
+			if err := e.db.QueryRow(`SELECT o.title FROM kb_objects o JOIN kb_links l ON
+             ((l.from_id=? AND l.to_id=o.object_id) OR (l.from_id=o.object_id AND l.to_id=?))
+             WHERE o.object_id=? AND l.state='active' AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink, p.ID, p.ID, id).Scan(&title); err == nil && strings.TrimSpace(title) != "" {
 				chatNames = append(chatNames, strings.TrimSpace(title))
 			}
 		}
@@ -513,6 +535,9 @@ func (e *kbEngine) judgeDuplicateProject(ctx context.Context, c kbDedupeCandidat
 		responsesOutput: kbDedupeResponsesOutput,
 	})
 	if err != nil {
+		return false, false, "", err
+	}
+	if err := kbCheckDedupePair(e.db, c.A.ID, c.B.ID); err != nil {
 		return false, false, "", err
 	}
 	var out struct {

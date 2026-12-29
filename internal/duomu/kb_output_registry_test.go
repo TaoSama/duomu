@@ -1,0 +1,73 @@
+package duomu
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Routes are checked by TestKBVisibilityRouteInventory. Also catch new
+// background model calls and persistent outputs, including new call sites in
+// registered functions. An extra sink needs an explicit visibility review.
+func TestKBBackgroundOutputRegistry(t *testing.T) {
+	registry := map[string]string{
+		"CompleteJSON":    "processJob generate judgeDuplicateProject tagDueItems projectCandidates rewriteProject generateProjectRefresh generateTopicMerge",
+		"upsertSearchDoc": "restore setPrivate storeGeneratedWithID indexObjectTx indexObjectTx rebuildKBAggregateTx upsertFeishuItemsTx writeItemSummary rollbackLegacyContributionsB1B2 writePersonSummary applyKBCompressPeopleTx applyProjectRefresh rollbackPruneStaleNodes importLegacyKBIndex kbIndexTopicBodyTx",
+		"writeText":       "mergeObjects unmerge writeItemSummary applyCompressBatch rebuildObjectFileForObject ensureObjectFileCurrent migrateLegacyContributionsToB1B2 migrateLegacyContributionsToB1B2 rollbackLegacyContributionsB1B2 writePersonSummary materializeProjectLog applyProjectRefresh writeJSON ensureRoot handlesKey applyTopicMerge applyTopicMerge finalizeForgetDerivedFiles reconcileDerivedTopics",
+	}
+	remaining := map[string]int{}
+	for sink, names := range registry {
+		for _, name := range strings.Fields(names) {
+			remaining[name+"."+sink]++
+		}
+	}
+	files, err := filepath.Glob("kb*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := token.NewFileSet()
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fs, file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var name string
+				switch x := c.Fun.(type) {
+				case *ast.Ident:
+					name = x.Name
+				case *ast.SelectorExpr:
+					name = x.Sel.Name
+				}
+				if _, tracked := registry[name]; tracked {
+					k := fn.Name.Name + "." + name
+					remaining[k]--
+					if remaining[k] < 0 {
+						t.Errorf("%s: unregistered KB output %s", fs.Position(c.Pos()), k)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for k, n := range remaining {
+		if n > 0 {
+			t.Errorf("obsolete KB output registration %s (%d)", k, n)
+		}
+	}
+}

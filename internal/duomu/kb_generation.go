@@ -120,6 +120,13 @@ func (in *kbIngest) generationEligible(obj *kbObject, rules kbRules) error {
 		(obj.ExpireAt > 0 && obj.ExpireAt <= time.Now().Unix()) {
 		return errKBGenerationIneligible
 	}
+	if obj.Kind == kbKindDoc {
+		if _, err := kbVisibleObject(in.engine.db, obj.ID); errors.Is(err, sql.ErrNoRows) {
+			return errKBGenerationIneligible
+		} else if err != nil {
+			return err
+		}
+	}
 	events, err := storedKBEventsForObject(in.engine.db, obj.ID)
 	if err != nil {
 		return err
@@ -147,45 +154,28 @@ func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
 }
 
 func (in *kbIngest) renderTopicInput(obj *kbObject, repair bool) (string, string, int, error) {
+	return in.renderTopicInputWith(in.engine.db, obj, repair)
+}
+
+func (in *kbIngest) renderTopicInputWith(q kbDBQuerier, obj *kbObject, repair bool) (string, string, int, error) {
 	system, err := RenderKBTopicDistillSystem(kbLangChinese, kbTopicPointLimit)
 	if err != nil {
 		return "", "", 0, err
 	}
-	topics, err := kbKnownTopics(in.engine.db, kbTopicKnownLimit)
+	topics, err := kbKnownTopics(q, kbTopicKnownLimit)
 	if err != nil {
 		return "", "", 0, err
 	}
 	if obj.Kind == kbKindProject {
-		meta, err := loadKBEntityMeta(in.engine.db, obj.ID)
+		input, err := kbProjectDistillInput(q, obj, repair)
 		if err != nil {
 			return "", "", 0, err
 		}
-		logRows, err := kbProjectLogRows(in.engine.db, obj.ID)
-		if err != nil {
-			return "", "", 0, err
+		if len(input.Lines) == 0 {
+			return system, "", 0, nil
 		}
-		start := 0
-		if !repair {
-			_, _ = fmt.Sscanf(meta.DistillMark, "%d", &start)
-		}
-		if start < 0 || start > len(logRows) {
-			start = 0
-		}
-		var lines []string
-		usedBytes := 0
-		for _, r := range logRows[start:] {
-			line := clip(formatKBProjectLogLine(r), kbTopicDistillLineMaxRunes)
-			if usedBytes > 0 && usedBytes+len(line)+1 > kbTopicDistillInputMaxBytes {
-				break
-			}
-			lines = append(lines, line)
-			usedBytes += len(line) + 1
-		}
-		user, err := RenderKBTopicDistillInput(KBDistillInput{
-			Language: kbLangChinese, Project: true, Name: obj.Title, Goal: meta.Goal,
-			From: start + 1, To: start + len(lines), Total: len(logRows),
-			Lines: lines, Topics: topics, MaxPoints: kbTopicPointLimit,
-		})
+		input.Topics = topics
+		user, err := RenderKBTopicDistillInput(input)
 		return system, user, 1000, err
 	}
 	summary, err := in.engine.store.readText(summaryPathFor(obj))
@@ -245,13 +235,13 @@ func kbFindTopicByNormTx(tx *sql.Tx, name string) (id, canonical string, found b
 	rows, err := tx.Query(`SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]')
 		FROM kb_objects o
 		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
+		WHERE o.kind='topic' AND ` + kbLiveLinkTarget + `
 		ORDER BY o.updated_at DESC, o.object_id`)
 	if err != nil {
 		return "", "", false, err
 	}
 	defer rows.Close()
-	var aliasID, aliasTitle string
+	var matches []struct{ id, title string }
 	for rows.Next() {
 		var oid, title, aliasesJSON string
 		if err := rows.Scan(&oid, &title, &aliasesJSON); err != nil {
@@ -260,12 +250,12 @@ func kbFindTopicByNormTx(tx *sql.Tx, name string) (id, canonical string, found b
 		if kbNormName(title) == want {
 			return oid, title, true, nil
 		}
-		if aliasID == "" && aliasesJSON != "" && aliasesJSON != "[]" {
+		if aliasesJSON != "" && aliasesJSON != "[]" {
 			var aliases []string
 			if json.Unmarshal([]byte(aliasesJSON), &aliases) == nil {
 				for _, a := range aliases {
 					if kbNormName(a) == want {
-						aliasID, aliasTitle = oid, title
+						matches = append(matches, struct{ id, title string }{oid, title})
 						break
 					}
 				}
@@ -275,8 +265,15 @@ func kbFindTopicByNormTx(tx *sql.Tx, name string) (id, canonical string, found b
 	if err := rows.Err(); err != nil {
 		return "", "", false, err
 	}
-	if aliasID != "" {
-		return aliasID, aliasTitle, true, nil
+	// Matching a visible alias must not import a hidden canonical title.
+	for _, match := range matches {
+		visible, err := kbTopicTitleAllowed(tx, match.id)
+		if err != nil {
+			return "", "", false, err
+		}
+		if visible {
+			return match.id, match.title, true, nil
+		}
 	}
 	return "", "", false, nil
 }
@@ -346,8 +343,8 @@ func (in *kbIngest) storeGeneratedWithID(ctx context.Context, tx *sql.Tx, source
 		return "", err
 	}
 	var eligible bool
-	if err := tx.QueryRow(`SELECT status<>'trashed' AND private=1 AND sensitive=0
-		FROM kb_objects WHERE object_id=?`, id).Scan(&eligible); err != nil || !eligible {
+	if err := tx.QueryRow(`SELECT `+kbLiveLinkTarget+` AND private=1
+		FROM kb_objects o WHERE object_id=?`, id).Scan(&eligible); err != nil || !eligible {
 		return "", err
 	}
 	active, err := kbInsertGeneratedLink(ctx, tx, id, source.ID, evidence)
@@ -459,13 +456,25 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 		return err
 	}
 	defer tx.Rollback()
-	fresh, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, obj.ID))
+	fresh, err := kbVisibleObject(tx, obj.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errKBGenerationIneligible
+	}
 	if err != nil {
 		return err
 	}
 	if (kbRawKinds[fresh.Kind] && fresh.InputHash != job.InputHash) || fresh.Status == kbObjectTrashed || fresh.Sensitive ||
 		(fresh.ExpireAt > 0 && fresh.ExpireAt <= time.Now().Unix()) {
 		return errKBGenerationIneligible
+	}
+	if job.projectPromptHash != "" {
+		_, user, _, err := in.renderTopicInputWith(tx, fresh, strings.HasPrefix(job.ID, kbTopicRepairPrefix))
+		if err != nil {
+			return err
+		}
+		if job.projectPromptHash != kbHash(user) {
+			return errKBCommitConflict
+		}
 	}
 	if err := completeKBClaim(tx, job); err != nil {
 		return err

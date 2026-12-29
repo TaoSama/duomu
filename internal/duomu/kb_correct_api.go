@@ -21,7 +21,7 @@ func (s *Server) kbCorrectRoutes(mux *http.ServeMux) {
 
 	human("POST /api/kb/links/exclude", s.kbExcludeLink)
 	human("POST /api/kb/links/reallow", s.kbReallowLink)
-	api("GET /api/kb/trash", s.kbTrashList)
+	human("GET /api/kb/trash", s.kbTrashList)
 	human("POST /api/kb/trash/restore", s.kbTrashRestore)
 	human("POST /api/kb/projects/parent", s.kbSetParent)
 	api("GET /api/kb/tree", s.kbTree)

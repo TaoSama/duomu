@@ -239,6 +239,22 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	removedSourceIDs := append([]string(nil), orphans...)
+	for _, shell := range shells {
+		removedSourceIDs = append(removedSourceIDs, shell.ID)
+	}
+	// A surviving merge primary still owns its other receipts. Its old
+	// model outputs, however, cannot be attributed to those receipts alone.
+	affectedSources := append([]string(nil), rebuildIDs...)
+	for _, id := range removedSourceIDs {
+		if !rebuildSeen[id] {
+			affectedSources = append(affectedSources, id)
+		}
+	}
+	profiles, err := kbForgetProfilesTx(tx, affectedSources, e.clock().Unix())
+	if err != nil {
+		return nil, err
+	}
 	// Internal and public aggregate doc ids end in ":" + object id, while
 	// per-message docs are "<prefix>:<id>:m:<hash>". Both patterns must go;
 	// wildcards inside the id itself are escaped.
@@ -311,11 +327,7 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 			return nil, err
 		}
 	}
-	removedSourceIDs := append([]string(nil), orphans...)
-	for _, shell := range shells {
-		removedSourceIDs = append(removedSourceIDs, shell.ID)
-	}
-	rerenderTopics, rerenderProjects, prunedObjs, err := kbForgetSourceDerivedTx(tx, removedSourceIDs, e.clock().Unix())
+	rerenderTopics, rerenderProjects, prunedObjs, err := kbForgetSourceDerivedTx(tx, affectedSources, e.clock().Unix(), profiles.projects...)
 	if err != nil {
 		return nil, err
 	}
@@ -332,6 +344,7 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 	// unreachable here. Failed paths land in the durable GC log and retry on
 	// every maintenance pass, since the orphan rows can no longer be queried.
 	fileErrs := e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects, prunedObjs)
+	fileErrs = append(fileErrs, e.purgeForgottenProfiles(profiles)...)
 	allRemovedIDs := append([]string(nil), removedSourceIDs...)
 	for _, p := range prunedObjs {
 		allRemovedIDs = append(allRemovedIDs, p.ID)
@@ -408,8 +421,8 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if primary.Status == kbObjectTrashed || merged.Status == kbObjectTrashed {
-		return "", errors.New("cannot merge a trashed object")
+	if !primary.readable() || !merged.readable() {
+		return "", errors.New("cannot merge a hidden object")
 	}
 	mergeID := "merge-" + randomToken()[:12]
 
@@ -463,6 +476,20 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	}
 	defer tx.Rollback()
 
+	for _, obj := range []*kbObject{primary, merged} {
+		current, err := kbVisibleObject(tx, obj.ID)
+		if err != nil {
+			return "", err
+		}
+		if current.Kind != obj.Kind || current.InputHash != obj.InputHash {
+			return "", errKBGenerationIneligible
+		}
+	}
+	if primary.Kind == kbKindProject && merged.Kind == kbKindProject {
+		if err := kbCheckDedupePair(tx, primaryID, mergedID); err != nil {
+			return "", err
+		}
+	}
 	// An exclusion is local to the folded topic. Keep both directions of
 	// that pair, its pending candidates and its original points together
 	// on the shell. Otherwise link collisions can either lose the exclusion

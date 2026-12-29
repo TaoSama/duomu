@@ -88,8 +88,8 @@ func (s *Server) kbBrowserSearch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	store := &kbObjectStore{db: s.kbResourceEngine().db}
-	obj, err := store.get(id)
-	if err != nil || obj.Status == kbObjectTrashed {
+	obj, err := store.getVisible(id)
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -105,11 +105,27 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 func (s *Server) kbReadSummary(obj *kbObject) (string, error) {
 	eng := s.kbResourceEngine()
 	store := eng.store
+	if obj.Kind == kbKindDoc {
+		summary, _, err := eng.ingest.renderItemSummary(eng.db, obj)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return summary, err
+		}
+	}
 	if obj.Kind == kbKindTopic {
 		summary, _, err := kbTopicSummary(eng.db, obj, eng.clock().Unix())
 		return summary, err
 	}
-	if obj.OutputHash != kbSummaryInvalidated && (obj.Kind == kbKindProject || obj.Kind == kbKindPerson) {
+	if obj.Kind == kbKindProject || obj.Kind == kbKindPerson {
+		safe, err := kbDerivedVisible(eng.db, obj.ID)
+		if err != nil {
+			return "", err
+		}
+		if !safe {
+			if obj.Kind == kbKindPerson {
+				return eng.ingest.kbPersonSummary(obj.ID)
+			}
+			return kbVisibleProjectSummary(eng.db, obj.ID)
+		}
 		if b, err := store.readText(summaryPathFor(obj)); err == nil && strings.TrimSpace(string(b)) != "" {
 			return string(b), nil
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -143,8 +159,8 @@ type kbProjectLogView struct {
 func (s *Server) kbEntryTimeline(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	db := s.kbResourceEngine().db
-	obj, err := (&kbObjectStore{db: db}).get(id)
-	if err != nil || obj.Status == kbObjectTrashed {
+	obj, err := (&kbObjectStore{db: db}).getVisible(id)
+	if err != nil || obj.Kind != kbKindProject {
 		http.NotFound(w, r)
 		return
 	}
@@ -152,7 +168,7 @@ func (s *Server) kbEntryTimeline(w http.ResponseWriter, r *http.Request) {
 			COALESCE(o.title,''), COALESCE(o.kind,''), COALESCE(o.path,'')
 		FROM kb_project_log l
 		LEFT JOIN kb_objects o ON o.object_id = l.source_id
-		WHERE l.project_id = ?
+		WHERE l.project_id = ? AND `+kbVisibleProjectLog+`
 		ORDER BY l.created_at DESC, l.log_id DESC
 		LIMIT 100`, id)
 	if err != nil {
@@ -189,15 +205,20 @@ func (s *Server) kbEntryTimeline(w http.ResponseWriter, r *http.Request) {
 // Source labels and material are only served inside the existing authenticated
 // archive surface. No connector is called to resolve a link.
 func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.kbResourceEngine().db.Query(`SELECT o.object_id, o.title, o.kind,
+	db := s.kbResourceEngine().db
+	obj, err := (&kbObjectStore{db: db}).getVisible(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	rows, err := db.Query(`SELECT o.object_id, o.title, o.kind,
 		CASE WHEN l.holder='pipeline' THEN l.evidence ELSE '' END
 		FROM kb_links l
 		JOIN kb_objects o ON o.object_id=l.to_id
-		JOIN kb_objects node ON node.object_id=l.from_id
-		WHERE l.from_id=? AND l.relation=? AND l.state=? AND node.status<>'trashed'
-			AND o.kind IN ('chat','doc') AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink+`
+		WHERE l.from_id=? AND l.relation=? AND l.state=?
+			AND o.kind IN ('chat','doc') AND `+kbVisibleObjectSQL+` AND `+kbUnblockedLink+`
 		ORDER BY o.updated_at DESC, o.object_id LIMIT ?`,
-		r.PathValue("id"), kbDerivedLinkRelation, kbLinkActive, kbSearchDefaultLimit)
+		obj.ID, kbDerivedLinkRelation, kbLinkActive, kbSearchDefaultLimit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -229,8 +250,8 @@ func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbArchivedMaterial(w http.ResponseWriter, r *http.Request) {
-	obj, err := (&kbObjectStore{db: s.kbResourceEngine().db}).get(r.PathValue("id"))
-	if err != nil || !kbRawKinds[obj.Kind] || !obj.readable() {
+	obj, err := (&kbObjectStore{db: s.kbResourceEngine().db}).getVisible(r.PathValue("id"))
+	if err != nil || !kbRawKinds[obj.Kind] {
 		http.NotFound(w, r)
 		return
 	}

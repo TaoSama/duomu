@@ -53,7 +53,7 @@ func kbTopicSummary(q kbDBQuerier, topic *kbObject, now int64) (string, kbEntity
 	if topic.Sensitive || (topic.Status != kbObjectActive && topic.Status != kbObjectFading) || (topic.ExpireAt > 0 && topic.ExpireAt <= now) {
 		return "", kbEntityMeta{}, nil
 	}
-	meta, err := loadKBEntityMeta(q, topic.ID)
+	meta, err := kbReadMeta(q, topic)
 	if err != nil {
 		return "", kbEntityMeta{}, err
 	}

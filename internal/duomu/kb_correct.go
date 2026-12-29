@@ -153,24 +153,21 @@ type kbLinkView struct {
 // expired targets. Collapse coupled edges to one entry per target, preferring
 // exclusion and then the outgoing direction. Keep distinct custom relations.
 func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
-	const q = `SELECT l.from_id, l.to_id, 'out' AS dir, l.relation, l.state, l.holder, l.evidence,
-			o.object_id AS target_id, o.kind, o.title, o.path,
-			COALESCE(m.one_line,''), COALESCE(m.project_status,''), COALESCE(m.importance,''),
-			o.updated_at AS updated_at
-		FROM kb_links l
-		JOIN kb_objects o ON o.object_id = l.to_id
-		LEFT JOIN kb_entity_meta m ON m.object_id = o.object_id
-		WHERE l.from_id = ? AND ` + kbLiveLinkTarget + ` AND (l.state='excluded' OR ` + kbUnblockedLink + `)
-		UNION ALL
-		SELECT l.from_id, l.to_id, 'in' AS dir, l.relation, l.state, l.holder, l.evidence,
-			o.object_id AS target_id, o.kind, o.title, o.path,
-			COALESCE(m.one_line,''), COALESCE(m.project_status,''), COALESCE(m.importance,''),
-			o.updated_at AS updated_at
-		FROM kb_links l
-		JOIN kb_objects o ON o.object_id = l.from_id
-		LEFT JOIN kb_entity_meta m ON m.object_id = o.object_id
-		WHERE l.to_id = ? AND ` + kbLiveLinkTarget + ` AND (l.state='excluded' OR ` + kbUnblockedLink + `)
-		ORDER BY dir DESC, updated_at DESC, target_id ASC, relation ASC`
+	// Excluded rows provide only the identifiers needed to undo a
+	// correction. Active rows must pass the full object and pair checks.
+	q := `WITH edges AS (
+        SELECT *, 'out' AS dir, to_id AS target FROM kb_links WHERE from_id=?
+        UNION ALL
+        SELECT *, 'in' AS dir, from_id AS target FROM kb_links WHERE to_id=?
+    )
+    SELECT l.from_id,l.to_id,l.dir,l.relation,l.state,l.holder,l.evidence,
+        o.object_id,o.kind,o.title,o.path,COALESCE(m.one_line,''),
+        COALESCE(m.project_status,''),COALESCE(m.importance,''),o.updated_at
+    FROM edges l JOIN kb_objects o ON o.object_id=l.target
+    LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id AND ` + kbDerivedVisibleSQL("o.object_id") + `
+    WHERE (l.state='excluded' AND ` + kbLiveLinkTarget + `) OR
+        (l.state='active' AND ` + kbVisibleObjectSQL + ` AND ` + kbUnblockedLink + `)
+    ORDER BY l.dir DESC,o.updated_at DESC,o.object_id ASC,l.relation ASC`
 	rows, err := c.db.Query(q, objectID, objectID)
 	if err != nil {
 		return nil, err
@@ -179,8 +176,6 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 	type linkKey struct{ target, relation, state string }
 	indexByLink := map[linkKey]int{}
 	out := []kbLinkView{}
-	var chatIdx []int
-	var chatIDs []any
 	for rows.Next() {
 		var lv kbLinkView
 		var path string
@@ -205,22 +200,24 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 			continue
 		}
 		indexByLink[key] = len(out)
-		if lv.Kind == kbKindChat {
-			chatIdx = append(chatIdx, len(out))
-			chatIDs = append(chatIDs, lv.TargetID)
-		}
 		out = append(out, lv)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(chatIDs) > 0 {
-		if kinds, err := kbLookupChatKinds(c.db, chatIDs); err == nil {
-			for _, idx := range chatIdx {
-				if ck := kinds[out[idx].TargetID]; ck != "" {
-					out[idx].ChatKind = ck
-				}
-			}
+	var chatIDs []any
+	for _, link := range out {
+		if link.Kind == kbKindChat && link.State == kbLinkActive {
+			chatIDs = append(chatIDs, link.TargetID)
+		}
+	}
+	kinds, err := kbLookupChatKinds(c.db, chatIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].State == kbLinkActive {
+			out[i].ChatKind = kinds[out[i].TargetID]
 		}
 	}
 	return out, nil
@@ -231,35 +228,44 @@ func (c *kbCorrect) setParent(objectID, parentID string) error {
 	if objectID == parentID {
 		return errors.New("an object cannot be its own parent")
 	}
-	store := &kbObjectStore{db: c.db}
-	if parentID != "" {
-		// Walk the ancestor chain; reaching objectID proves a cycle.
-		seen := map[string]bool{objectID: true}
-		cursor := parentID
-		for cursor != "" {
-			if seen[cursor] {
-				return errors.New("refusing to create a cycle in the project tree")
-			}
-			seen[cursor] = true
-			obj, err := store.get(cursor)
-			if err != nil {
-				return errors.New("parent object does not exist")
-			}
-			cursor = obj.ParentID
-		}
-	}
-	obj, err := store.get(objectID)
+	tx, err := c.db.Begin()
 	if err != nil {
 		return err
 	}
-	obj.ParentID = parentID
-	obj.UpdatedAt = time.Now().Unix()
-	return store.upsert(obj)
+	defer tx.Rollback()
+	if _, err := kbVisibleObject(tx, objectID); err != nil {
+		return err
+	}
+	if parentID != "" {
+		parent, err := kbVisibleObject(tx, parentID)
+		if err != nil {
+			return err
+		}
+		if parent.Kind != kbKindProject {
+			return errors.New("parent must be a project")
+		}
+	}
+	// Traverse the actual chain for cycle detection. A hidden ancestor must
+	// not truncate it. Never put these IDs in a response or copy their data.
+	seen := map[string]bool{objectID: true}
+	for cursor := parentID; cursor != ""; {
+		if seen[cursor] {
+			return errors.New("refusing to create a cycle in the project tree")
+		}
+		seen[cursor] = true
+		if err := tx.QueryRow(`SELECT parent_id FROM kb_objects WHERE object_id=?`, cursor).Scan(&cursor); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE kb_objects SET parent_id=?,updated_at=? WHERE object_id=?`, parentID, time.Now().Unix(), objectID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // tree returns the active objects as parent → children adjacency.
 func (c *kbCorrect) tree() (map[string][]string, error) {
-	rows, err := c.db.Query(`SELECT object_id,parent_id FROM kb_objects WHERE status=? AND parent_id<>''`, kbObjectActive)
+	rows, err := c.db.Query(`SELECT o.object_id,`+kbVisibleParentSQL+` FROM kb_objects o WHERE o.status=? AND o.parent_id<>'' AND `+kbVisibleObjectSQL, kbObjectActive)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +276,9 @@ func (c *kbCorrect) tree() (map[string][]string, error) {
 		if err := rows.Scan(&id, &parent); err != nil {
 			return nil, err
 		}
-		out[parent] = append(out[parent], id)
+		if parent != "" {
+			out[parent] = append(out[parent], id)
+		}
 	}
 	return out, rows.Err()
 }
@@ -287,9 +295,8 @@ type kbTreeNode struct {
 // one bounded read, so the browser can render the whole map instead of
 // guessing at rows missing from the 40-row list window.
 func (c *kbCorrect) treeSnapshot() (map[string][]string, []kbTreeNode, error) {
-	rows, err := c.db.Query(`SELECT object_id,kind,title,parent_id FROM kb_objects
-		WHERE status IN (?,?) ORDER BY updated_at DESC LIMIT ?`,
-		kbObjectActive, kbObjectFading, kbFolderMaxEntries)
+	rows, err := c.db.Query(`SELECT o.object_id,o.kind,o.title,`+kbVisibleParentSQL+` FROM kb_objects o
+        WHERE `+kbVisibleObjectSQL+` ORDER BY o.updated_at DESC LIMIT ?`, kbFolderMaxEntries)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -432,8 +439,18 @@ func (c *kbCorrect) trash() ([]kbObject, error) {
 // object can never briefly keep an externally searchable public row (or vice
 // versa) after a crash or a failed index write.
 func (c *kbCorrect) setPrivate(objectID string, private bool) error {
-	store := &kbObjectStore{db: c.db}
-	obj, err := store.get(objectID)
+	tx, err := c.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Revocation must remain possible even after a source was hidden.
+	var obj *kbObject
+	if private {
+		obj, err = scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, objectID))
+	} else {
+		obj, err = kbVisibleObject(tx, objectID)
+	}
 	if err != nil {
 		return err
 	}
@@ -442,13 +459,7 @@ func (c *kbCorrect) setPrivate(objectID string, private bool) error {
 	}
 	obj.Private = private
 	obj.UpdatedAt = time.Now().Unix()
-
-	tx, err := c.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := store.upsertTx(tx, obj); err != nil {
+	if _, err := tx.Exec(`UPDATE kb_objects SET private=?,updated_at=? WHERE object_id=?`, private, obj.UpdatedAt, objectID); err != nil {
 		return err
 	}
 	docID := "kbpub:" + obj.Kind + ":" + obj.ID
@@ -564,6 +575,14 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	expiredIDs := make([]string, 0, len(due))
+	for _, t := range due {
+		expiredIDs = append(expiredIDs, t.id)
+	}
+	profiles, err := kbForgetProfilesTx(tx, expiredIDs, now.Unix())
+	if err != nil {
+		return err
+	}
 	for _, t := range due {
 		if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\' OR doc_id LIKE ? ESCAPE '\')`,
 			kbSuffixPattern(t.id), kbMessagePattern(t.id)); err != nil {
@@ -591,11 +610,7 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 			return err
 		}
 	}
-	expiredIDs := make([]string, 0, len(due))
-	for _, t := range due {
-		expiredIDs = append(expiredIDs, t.id)
-	}
-	rerenderTopics, rerenderProjects, prunedObjs, err := kbForgetSourceDerivedTx(tx, expiredIDs, now.Unix())
+	rerenderTopics, rerenderProjects, prunedObjs, err := kbForgetSourceDerivedTx(tx, expiredIDs, now.Unix(), profiles.projects...)
 	if err != nil {
 		return err
 	}
@@ -605,7 +620,7 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	for _, fe := range e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects, prunedObjs) {
+	for _, fe := range append(e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects, prunedObjs), e.purgeForgottenProfiles(profiles)...) {
 		log.Printf("knowledge-base: expired derived cleanup: %s", fe)
 	}
 	allRemoved := append([]string(nil), expiredIDs...)

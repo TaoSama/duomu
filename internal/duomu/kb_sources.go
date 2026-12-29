@@ -72,7 +72,7 @@ func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
 		return []string{obj.ID}, nil
 	}
 	rows, err := s.kbResourceEngine().db.Query(`SELECT o.object_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
-		WHERE l.from_id=? AND l.relation=? AND l.state=? AND `+kbLiveLinkTarget+` AND `+kbUnblockedLink,
+		WHERE l.from_id=? AND l.relation=? AND l.state=? AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible+` AND `+kbUnblockedLink,
 		obj.ID, kbDerivedLinkRelation, kbLinkActive)
 	if err != nil {
 		return nil, err
@@ -89,8 +89,33 @@ func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
 	return owners, rows.Err()
 }
 
+// Check the owner before resolving a reference against the inbox or workbench.
+// A promoted row copies the raw key verbatim. Person observations use a
+// synthetic sender locator and may name the archive instead of the inbox.
+const kbVisibleProvenance = `FROM kb_provenance p JOIN kb_objects o ON o.object_id=p.object_id
+ WHERE p.object_id=? AND ` + kbProvenanceAllowed
+
+// The same document can be shared in multiple conversations. The primary
+// chat on kb_items cannot authorize references from any other conversation.
+// Recheck the sharing chat for a URL row, including after promotion.
+const kbDocumentMentionVisible = `(o.kind<>'doc' OR p.locator NOT LIKE 'url:%' OR EXISTS (
+ SELECT 1 FROM kb_links l JOIN kb_provenance chat ON chat.object_id=l.to_id
+ WHERE l.from_id=o.object_id AND l.relation='derived_from' AND l.state='active'
+ AND chat.source=p.source AND chat.ref=p.ref AND ` + kbUnblockedLink + `
+ AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=l.to_id AND o.kind='chat' AND ` + kbLiveLinkTarget + `)))`
+
+const kbProvenanceAllowed = kbLiveLinkTarget + ` AND ` + kbDocumentOriginVisible + `
+ AND ` + kbDocumentMentionVisible + ` AND (o.kind IN ('chat','doc') OR EXISTS (
+ SELECT 1 FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
+ WHERE l.from_id=p.object_id AND l.relation='derived_from' AND l.state='active'
+ AND o.kind IN ('chat','doc') AND ` + kbLiveLinkTarget + ` AND ` + kbDocumentOriginVisible + `
+ AND ` + kbDocumentMentionVisible + ` AND ` + kbUnblockedLink + `
+ AND (EXISTS (SELECT 1 FROM kb_provenance raw WHERE raw.object_id=o.object_id
+ AND raw.source=p.source AND raw.ref=p.ref AND (raw.locator=p.locator OR p.locator LIKE 'sender:%'))
+ OR (p.locator LIKE 'sender:%' AND p.ref=o.object_id))))`
+
 func (s *Server) kbProvenanceRows(objectID string) ([]kbSourceView, error) {
-	rows, err := s.kbResourceEngine().db.Query(`SELECT source,ref,locator,first_seen_at FROM kb_provenance WHERE object_id=?`, objectID)
+	rows, err := s.kbResourceEngine().db.Query(`SELECT p.source,p.ref,p.locator,p.first_seen_at `+kbVisibleProvenance, objectID)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +142,7 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 
 func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbSourceView, error) {
 	out, err := s.kbProvenanceRows(obj.ID)
-	if err != nil {
+	if err != nil || len(out) == 0 {
 		return nil, err
 	}
 	owners, err := s.kbSourceOwners(obj)
@@ -193,7 +218,14 @@ func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbS
 					if err != nil && !errors.Is(err, sql.ErrNoRows) {
 						return nil, err
 					}
-					if chatObj != nil && chatObj.Kind == kbKindChat && chatObj.Status != kbObjectTrashed {
+					if chatObj != nil && chatObj.Kind == kbKindChat {
+						blocked, err := kbLinkPairExcluded(store.db, obj.ID, chatObj.ID)
+						if err != nil {
+							return nil, err
+						}
+						if !chatObj.readable() || blocked {
+							continue
+						}
 						name = strings.TrimSpace(chatObj.Title)
 					}
 					if name == "" && obj != nil && obj.Kind == kbKindDoc {

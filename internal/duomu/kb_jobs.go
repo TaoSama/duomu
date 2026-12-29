@@ -52,16 +52,17 @@ func kbJobLeaseSecondsForLane(lane string) int64 {
 
 // kbJob is one unit of model-driven work with a frozen input fingerprint.
 type kbJob struct {
-	ID         string
-	Lane       string
-	ObjectID   string
-	DedupeKey  string
-	Status     string
-	Attempt    int
-	NextRunAt  int64
-	LeaseUntil int64
-	InputHash  string
-	LastError  string
+	ID                string
+	Lane              string
+	ObjectID          string
+	DedupeKey         string
+	Status            string
+	Attempt           int
+	NextRunAt         int64
+	LeaseUntil        int64
+	InputHash         string
+	LastError         string
+	projectPromptHash string // In-memory only. Recheck visible evidence when committing model output.
 }
 
 // Only the newest derived-object job represents the current attempt:
@@ -212,7 +213,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 			}
 			return
 		}
-	} else if obj.Sensitive {
+	} else if obj.Sensitive || (obj.ExpireAt > 0 && obj.ExpireAt <= time.Now().Unix()) {
 		in.skipJob(j.ID, rules.Version)
 		return
 	}
@@ -222,21 +223,31 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	}
 	var raw json.RawMessage
 	var batch kbCompressBatch
-	if strings.HasPrefix(j.ID, kbTopicRepairPrefix) {
-		system, user, tokens, renderErr := in.renderTopicInput(obj, true)
+	repair := strings.HasPrefix(j.ID, kbTopicRepairPrefix)
+	if repair || (j.Lane == kbLaneTopic && obj.Kind == kbKindProject) {
+		system, user, tokens, renderErr := in.renderTopicInput(obj, repair)
 		if renderErr != nil {
 			in.backoffJob(j, kbStorageError{renderErr})
 			return
 		}
-		allowed, quotaErr := in.reserveTopicRepair()
-		if quotaErr != nil {
-			in.backoffJob(j, kbStorageError{quotaErr})
-			return
+		if obj.Kind == kbKindProject {
+			if user == "" {
+				in.skipJob(j.ID, rules.Version)
+				return
+			}
+			j.projectPromptHash = kbHash(user)
 		}
-		if !allowed {
-			now := in.engine.clock().UTC()
-			in.deferJob(j.ID, now.Truncate(24*time.Hour).Add(24*time.Hour).Sub(now))
-			return
+		if repair {
+			allowed, quotaErr := in.reserveTopicRepair()
+			if quotaErr != nil {
+				in.backoffJob(j, kbStorageError{quotaErr})
+				return
+			}
+			if !allowed {
+				now := in.engine.clock().UTC()
+				in.deferJob(j.ID, now.Truncate(24*time.Hour).Add(24*time.Hour).Sub(now))
+				return
+			}
 		}
 		raw, err = in.engine.executor.CompleteJSON(jobCtx, kbModelRequest{Lane: j.Lane, System: system, User: user, MaxTokens: tokens})
 	} else {
@@ -423,8 +434,18 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 // database error surfaces instead of being swallowed, and the body is capped
 // so the prompt size is always bounded.
 func (in *kbIngest) objectBody(obj *kbObject) (string, error) {
+	current, err := kbVisibleObject(in.engine.db, obj.ID)
+	if err != nil {
+		return "", err
+	}
+	if current.Kind == kbKindDoc {
+		content, _, err := in.renderItemSummary(in.engine.db, current)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return truncateUTF8Bytes(content, kbJobInputMaxBytes), err
+		}
+	}
 	var body string
-	err := in.engine.db.QueryRow(`SELECT body FROM search_docs WHERE doc_id=?`, "kb:"+obj.Kind+":"+obj.ID).Scan(&body)
+	err = in.engine.db.QueryRow(`SELECT body FROM search_docs WHERE doc_id=?`, "kb:"+current.Kind+":"+current.ID).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -479,9 +500,9 @@ func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessa
 	}
 	defer tx.Rollback()
 	now := in.engine.clock().Unix()
-	res, err := tx.Exec(`UPDATE kb_objects SET output_hash=?, revision=revision+1, updated_at=?
-		WHERE object_id=? AND input_hash=? AND status<>? AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`,
-		kbHash(string(raw)), now, obj.ID, j.InputHash, kbObjectTrashed)
+	res, err := tx.Exec(`UPDATE kb_objects AS o SET output_hash=?, revision=revision+1, updated_at=?
+		WHERE object_id=? AND input_hash=? AND `+kbLiveLinkTarget+` AND `+kbDocumentOriginVisible,
+		kbHash(string(raw)), now, obj.ID, j.InputHash)
 	if err != nil {
 		return err
 	}

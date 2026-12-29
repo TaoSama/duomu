@@ -51,7 +51,7 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	store := &kbObjectStore{db: s.kbResourceEngine().db}
-	obj, err := store.get(r.PathValue("id"))
+	obj, err := store.getVisible(r.PathValue("id"))
 	if err != nil || !obj.readable() {
 		http.NotFound(w, r)
 		return
@@ -92,16 +92,19 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
-	current, err := store.get(obj.ID)
+	current, err := store.getVisible(obj.ID)
 	if err != nil || !current.readable() {
 		http.NotFound(w, r)
 		return
 	}
-	if recovered > 0 || current.Revision != obj.Revision || current.InputHash != obj.InputHash ||
-		current.Private != obj.Private || current.Sensitive != obj.Sensitive {
+	// A source can change visibility without changing the target's revision.
+	if len(pending) > 0 {
 		if views, err = s.kbSourceViewsContext(r.Context(), current); err != nil {
 			fail(w, err)
 			return
+		}
+		if next != "" && !slices.ContainsFunc(views, func(v kbSourceView) bool { return kbRecoverKey(v) == next }) {
+			next = ""
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
