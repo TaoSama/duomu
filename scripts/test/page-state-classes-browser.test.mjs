@@ -146,6 +146,20 @@ test("conversation details hide the tab bar and give it back however they close"
   await page.goBack();
   await expectStates(page, "inbox after Back", { off: ["conv-detail-open"], tabbar: true });
 
+  // Leaving by a link instead of Back, for example to the chat or a session.
+  const session = await page.evaluate(() => document.querySelector('a[href^="#/p/"]').getAttribute("href"));
+  for (const hash of ["#/collie", session, "#/tasks"]) {
+    await go(page, "#/auto/inbox");
+    await page.locator("#v-auto").locator(row).first().click();
+    await expectStates(page, `inbox detail before ${hash}`, { on: ["conv-detail-open"], tabbar: false });
+    await go(page, hash);
+    await expectStates(page, `${hash} from an inbox detail`, { off: ["conv-detail-open"], tabbar: true });
+    await page.goBack();
+    await expectStates(page, `inbox detail after Back from ${hash}`, { on: ["conv-detail-open"], tabbar: false });
+    await page.goBack();
+    await expectStates(page, `inbox after two Backs from ${hash}`, { off: ["conv-detail-open"], tabbar: true });
+  }
+
   await go(page, "#/wb/_/messages");
   await page.locator("#v-wb").locator(row).first().click();
   await expectStates(page, "workbench detail", { on: ["conv-detail-open"], tabbar: false });
