@@ -224,7 +224,7 @@ function tasksFixture() {
   let detail, panelClick;
   const env = {
     taskPanel: { hidden: true, scrollTop: 0, addEventListener(name, fn) { if (name === "click") panelClick = fn; } },
-    taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true,
+    taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true, inSteppedDialog: () => false,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },

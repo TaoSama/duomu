@@ -684,7 +684,7 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-form input { min-height: 44px; height: 44px; font-size: 16px; }
   .ha-form .code .icon-btn,
   .ha-ta-acts .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-  .ha-pop-mobile-head .icon-btn { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
+  .ha-pop-mobile-head .icon-btn { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; margin-right: 0; }
   .ha-pop-mobile-head .icon-btn::after { content: ""; position: absolute; inset: -6px; }
   .ha-pop-link, .ha-pop-ver-new { min-height: 44px; height: 44px; min-width: 44px; }
   .ha-rec-manual summary { min-height: 44px; padding: 4px 0; }
@@ -708,7 +708,7 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-form input { min-height: 44px; height: 44px; font-size: 16px; }
   .ha-form .code .icon-btn,
   .ha-ta-acts .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-  .ha-pop-mobile-head .icon-btn { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
+  .ha-pop-mobile-head .icon-btn { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; margin-right: 0; }
   .ha-pop-mobile-head .icon-btn::after { content: ""; position: absolute; inset: -6px; }
   .ha-pop-scrim { background: var(--scrim); backdrop-filter: blur(2px); }
   .ha-pop {

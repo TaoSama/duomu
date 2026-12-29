@@ -256,6 +256,7 @@ duomuApp.register(function* (shared) {
   // past the cap, needs none of that; only text that overflows or went away.
   function grow(el) {
     el._drawLinkPreview?.();
+    if (!el.value && !el._len) { el._len = 0; return; } // still empty: nothing to fit
     const max = (window.visualViewport?.height || innerHeight) * (shared.shortMQ.matches ? 0.25 : 0.4), len = el.value.length, longer = len >= (el._len ?? 0);
     el._len = len;
     if (longer && (el.scrollHeight <= el.clientHeight || el.offsetHeight >= Math.floor(max))) return;

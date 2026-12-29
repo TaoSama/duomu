@@ -281,7 +281,12 @@ test("a prompt button being edited is not dropped without asking", async () => {
     await click(page, "[data-pb-new]");
     await shown(page, ".pb-editor-sheet[open]");
     await backAsks(page, ".pb-editor-sheet[open]", "#pb-ed-label", hash);
-    // Choosing an icon redraws every field, so the draft has to remember the text.
+    // Choosing an icon redraws every field. That is an edit too, and typed text still counts after it.
+    await click(page, "[data-pb-new]");
+    await page.locator("[data-pb-ed-icon]:not(.on)").first().click();
+    await back(page);
+    await click(page, "#ask-ok");
+    await gone(page, ".pb-editor-sheet[open]");
     await click(page, "[data-pb-new]");
     await page.locator("#pb-ed-label").fill("keep me");
     await page.locator("[data-pb-ed-icon]:not(.on)").first().click();

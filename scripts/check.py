@@ -13,13 +13,18 @@ import tempfile
 import time
 from pathlib import Path
 
-from go_test_shards import isolated_test_env
+from go_test_shards import assign, isolated_test_env, positive_int
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
 INTERNAL_DUOMU = MODULE + "/internal/duomu"
-SHARD_COUNT = 4
-COMPONENTS = ("all", "build", "internal", "other", "frontend")
+TEST_PROCS = 4
+COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", "browser")
+# Seconds per browser suite, measured in CI. Only used to balance shards.
+BROWSER_WEIGHTS = ROOT / "scripts" / "browser_test_weights.json"
+DEFAULT_BROWSER_WEIGHT = 20
+# Each suite drives its own Chromium. More of them starve a four-core runner.
+BROWSER_PROCS = 3
 BROWSER_TESTS = (
     "scripts/test/global-search-browser.test.mjs",
     "scripts/test/message-toolbar-browser.test.mjs",
@@ -39,8 +44,11 @@ BROWSER_TESTS = (
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
     "scripts/test/mobile-topbar-layout-browser.test.mjs",
     "scripts/test/foldable-topbar-responsive-browser.test.mjs",
+    "scripts/test/fold-sidebar-default-hidden-browser.test.mjs",
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
+    "scripts/test/mobile-tab-shell-browser.test.mjs",
+    "scripts/test/chat-rendering-browser.test.mjs",
     "scripts/test/mobile-more-timer-badge-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
@@ -61,10 +69,17 @@ BROWSER_TESTS = (
     "scripts/test/workbench-fused-v3-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",
     "scripts/test/ui-audit-batch3-browser.test.mjs",
+    "scripts/test/ui-audit-batch2-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
     "scripts/test/mobile-sheet-swipe-close-browser.test.mjs",
     "scripts/test/thread-rail-overlap-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
+    "scripts/test/mobile-clipped-text-browser.test.mjs",
+    "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
+    "scripts/test/sidebar-compact-followup-browser.test.mjs",
+    "scripts/test/mobile-quickview-browser.test.mjs",
+    "scripts/test/sidebar-layout-browser.test.mjs",
+    "scripts/test/workbench-messages-foldable-browser.test.mjs",
 )
 
 
@@ -229,7 +244,7 @@ def demo_i18n_drift():
     )
 
 
-def run_frontend(*, env=None):
+def run_frontend_unit(*, env=None):
     drift = demo_i18n_drift()
     if drift:
         raise CheckError("docs/demo i18n differs from web/, run sh scripts/demo.sh: " + ", ".join(drift))
@@ -244,7 +259,6 @@ def run_frontend(*, env=None):
     if not tests:
         raise CheckError("no frontend tests found")
     run(["node", "--test", *tests], env=env)
-    run_browser_tests(base_env=env)
 
 
 def playwright_module():
@@ -264,7 +278,34 @@ def playwright_module():
     return str(cli.parent)
 
 
-def run_browser_tests(*, base_env=None):
+def browser_shard(index, count):
+    weights = json.loads(BROWSER_WEIGHTS.read_text(encoding="utf-8"))
+    weights = {name: weights.get(Path(name).name, DEFAULT_BROWSER_WEIGHT) for name in BROWSER_TESTS}
+    return sorted(assign(BROWSER_TESTS, count, weights)[index], key=lambda name: (-weights[name], name))
+
+
+def run_browser_suites(suites, *, env):
+    def run_suite(suite):
+        started = time.monotonic()
+        result = subprocess.run(
+            ["node", "--test", suite], cwd=ROOT, env=env, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        return suite, result, time.monotonic() - started
+
+    failures = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=BROWSER_PROCS) as executor:
+        for future in concurrent.futures.as_completed([executor.submit(run_suite, suite) for suite in suites]):
+            suite, result, seconds = future.result()
+            print(f"--- {suite} ({seconds:.1f}s) ---")
+            print(result.stdout, end="", flush=True)
+            if result.returncode:
+                failures.append(suite)
+    if failures:
+        raise CheckError(f"browser suite(s) failed: {', '.join(sorted(failures))}")
+
+
+def run_browser_tests(*, base_env=None, shard_index=0, shard_count=1):
     with tempfile.TemporaryDirectory(prefix="duomu-browser-test-") as directory:
         demo = str(Path(directory) / "demo")
         home = Path(directory) / "home"
@@ -275,73 +316,43 @@ def run_browser_tests(*, base_env=None):
             capture(["diff", "-qr", str(ROOT / "docs" / "demo"), demo])
         except CheckError as error:
             raise CheckError(f"docs/demo differs from the current web source. Run sh scripts/demo.sh.\n{error}") from error
-        run(["node", "--test", *BROWSER_TESTS], env={
+        run_browser_suites(browser_shard(shard_index, shard_count), env={
             **env,
             "COLLIE_TEST_PLAYWRIGHT": playwright_module(),
             "DUOMU_TEST_DEMO_DIR": demo,
         })
 
 
-def run_parallel_tests(jobs, *, env=None):
-    def run_job(job):
-        package, shard_index, shard_count, allow_empty, label = job
-        command = [
-            sys.executable,
-            str(ROOT / "scripts" / "go_test_shards.py"),
-            "--package",
-            package,
-            "--shard-index",
-            str(shard_index),
-            "--shard-count",
-            str(shard_count),
-        ]
-        if allow_empty:
-            command.append("--allow-empty")
-        result = subprocess.run(
-            command,
-            cwd=ROOT,
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        return label, result
-
-    failures = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(SHARD_COUNT, len(jobs))) as executor:
-        futures = [executor.submit(run_job, job) for job in jobs]
-        for future in concurrent.futures.as_completed(futures):
-            label, result = future.result()
-            print(f"--- {label} ---")
-            print(result.stdout, end="")
-            if result.returncode:
-                failures.append(label)
-    if failures:
-        raise CheckError(f"Go test job(s) failed: {failures}")
+def shard_command(package, *extra):
+    return [sys.executable, str(ROOT / "scripts" / "go_test_shards.py"), "--package", package, *extra]
 
 
-def run_internal_shards(*, env=None):
+def run_internal_tests(*, env=None):
     started = time.monotonic()
-    jobs = [
-        (INTERNAL_DUOMU, index, SHARD_COUNT, False, f"internal/duomu shard {index + 1}/{SHARD_COUNT}")
-        for index in range(SHARD_COUNT)
-    ]
-    if env is None:
-        run_parallel_tests(jobs)
-    else:
-        run_parallel_tests(jobs, env=env)
-    print(f"internal/duomu sharded wall time: {time.monotonic() - started:.1f}s")
+    run(shard_command(INTERNAL_DUOMU, "--procs", str(TEST_PROCS)), env=env)
+    print(f"internal/duomu wall time: {time.monotonic() - started:.1f}s")
 
 
 def run_other_packages(packages, *, env=None):
-    jobs = [(package, 0, 1, True, package) for package in packages]
-    if env is None:
-        run_parallel_tests(jobs)
-    else:
-        run_parallel_tests(jobs, env=env)
+    def run_package(package):
+        return package, subprocess.run(
+            shard_command(package, "--allow-empty"), cwd=ROOT, env=env, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+
+    failures = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=TEST_PROCS) as executor:
+        for future in concurrent.futures.as_completed([executor.submit(run_package, name) for name in packages]):
+            package, result = future.result()
+            print(f"--- {package} ---")
+            print(result.stdout, end="", flush=True)
+            if result.returncode:
+                failures.append(package)
+    if failures:
+        raise CheckError(f"Go test package(s) failed: {', '.join(sorted(failures))}")
 
 
-def execute(plan, component):
+def execute(plan, component, *, shard_index=0, shard_count=1):
     with tempfile.TemporaryDirectory(prefix="duomu-check-home-") as temp_home:
         env = isolated_test_env(temp_home=temp_home)
         if component in ("all", "build") and plan["build"]:
@@ -350,11 +361,13 @@ def execute(plan, component):
             run(["go", "vet", "./..."], env=env)
             run(["go", "test", "-count=1", "./internal/testenv"], env=env)
         if component in ("all", "internal") and plan["internal_duomu"]:
-            run_internal_shards(env=env)
+            run_internal_tests(env=env)
         if component in ("all", "other") and plan["go_packages"]:
             run_other_packages(plan["go_packages"], env=env)
-        if component in ("all", "frontend") and plan["frontend"]:
-            run_frontend(env=env)
+        if component in ("all", "frontend", "frontend-unit") and plan["frontend"]:
+            run_frontend_unit(env=env)
+        if component in ("all", "frontend", "browser") and plan["frontend"]:
+            run_browser_tests(base_env=env, shard_index=shard_index, shard_count=shard_count)
         if component == "all" and not any(
             (plan["build"], plan["internal_duomu"], plan["go_packages"], plan["frontend"])
         ):
@@ -366,14 +379,20 @@ def main(argv=None):
     parser.add_argument("--base", default="", help="Git revision to compare with; empty means full")
     parser.add_argument("--component", choices=COMPONENTS, default="all")
     parser.add_argument("--plan", action="store_true", help="print the selected checks as JSON")
+    parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard of --component browser")
+    parser.add_argument("--shard-count", type=positive_int, default=1)
     args = parser.parse_args(argv)
+    if not 0 <= args.shard_index < args.shard_count:
+        parser.error("--shard-index must be in [0, --shard-count)")
+    if args.shard_count > 1 and args.component != "browser":
+        parser.error("--shard-count applies to --component browser")
 
     try:
         plan = plan_for(args.base)
         if args.plan:
             print(json.dumps(plan, indent=2, sort_keys=True))
             return 0
-        execute(plan, args.component)
+        execute(plan, args.component, shard_index=args.shard_index, shard_count=args.shard_count)
     except (CheckError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

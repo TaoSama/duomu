@@ -2,17 +2,17 @@
 
 ## 什么算手机
 
-单栏布局的条件是 `(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)`：横着拿的手机宽 800 多，但只有 390 高，放两栏时对话区只剩一百来像素，键盘一弹就是 0。`narrow()` 和 `app.css` 里所有单栏规则用同一个查询，改一处要改全部。终端字号（`fitTerm`）只看宽度，不在此列。
+单栏布局的条件是 `(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)`：横着拿的手机宽 800 多，但只有 390 高，放两栏时对话区只剩一百来像素，键盘一弹就是 0。`narrow()` 和 `app.css` 里所有单栏规则用同一个查询，改一处要改全部。手机 5-Tab 导航在竖屏用底栏，横屏 `(min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)` 改为贴左 52px 图标导航轨（宽于 1000px 的触屏平板不进入这套手机横屏布局）。终端字号（`fitTerm`）只看宽度，不在此列。
 
-横屏还要避开左右的刘海：`.side`、`.view`、底部弹层、看图和文件面板都加了 `env(safe-area-inset-left/right)`。宽 600–1000 CSS px、高至少 501 CSS px 的粗指针窗口默认显示侧栏，主动收起后记住选择。侧栏默认 268 CSS px，分隔线可触摸或鼠标拖动，双击还原。宽度限制为 222–360 CSS px，在保留侧栏最小宽度的前提下，扣除右安全区后尽量给主栏留 380 CSS px。这个区间把安全区留在各行的控件和内容旁，标题栏、页签和阅读区的背景铺到边缘。触屏分栏宽度与桌面宽度分开保存，折叠或旋转时只限制显示宽度。
+横屏还要避开左右的刘海：`.side`、`.view`、底部弹层、看图和文件面板都加了 `env(safe-area-inset-left/right)`。宽 600–1000 CSS px、高至少 501 CSS px 的粗指针窗口默认收起侧栏，主动展开或收起后记住选择；展开时默认 268 CSS px，分隔线可触摸或鼠标拖动，双击还原。宽度限制为 222–360 CSS px，在保留侧栏最小宽度的前提下，扣除右安全区后尽量给主栏留 380 CSS px。这个区间把安全区留在各行的控件和内容旁，标题栏、页签和阅读区的背景铺到边缘。触屏分栏宽度与桌面宽度分开保存，折叠或旋转时只限制显示宽度。
 
 宽至少 600 CSS px 的非粗指针窗口也能用顶栏按钮收起或展开会话列表。桌面和宽屏触屏共用收起状态。桌面再次展开时按窗口宽度恢复侧栏，并给主栏留出至少 420 CSS px（右侧面板并排时）。空间不足以同时显示两块右侧面板时，保留文件预览。工作台和独立文件阅读页沿用各自的桌面布局。
 
 ## 键盘
 
-- Android 按 `interactive-widget=resizes-content` 缩小整个视口；iOS 不认它，只缩 `visualViewport`，`innerHeight` 和 `dvh` 都不变。所以高度一律用 `setVH` 维护的 `--vh` / `--vtop`，底部弹层用 `margin-bottom: calc(100dvh - var(--vh) - var(--vtop))` 抬到键盘上面。
-- 「键盘是否打开」只能在 iOS 上判断（`innerHeight - visualViewport.height > 120`，排除双指缩放），结果写成 `<html class="kb-open">`，用来去掉被键盘挡住的底部安全区留白。
-- 手机横屏输入时用 `:has(textarea:focus)` 收起标题栏，不要用高度媒体查询：iOS 键盘不改变视口高度。顶部派出的 Agent 条带不再随输入聚焦或短屏自动隐藏，改为由主对话右上角菜单里的双端独立开关控制。
+- 手机按 `interactive-widget=resizes-content` 缩小整个视口；宽至少 600 CSS px、高至少 501 CSS px 的粗指针设备（折叠屏展开态与触屏平板）由 `web/app-mobile-keyboard.js` 在非输入态将 `meta[name=viewport]` 切为 `interactive-widget=resizes-visual`，避免键盘把视口压到 500px 以下而误切手机横屏，并给 `<html>` 加 `.split-typing` 收起消息区上方占位；iOS 不认 `interactive-widget`，只缩 `visualViewport`，`innerHeight` 和 `dvh` 都不变。所以高度一律用 `setVH` 维护的 `--vh` / `--vtop`，底部弹层用 `margin-bottom: calc(100dvh - var(--vh) - var(--vtop))` 抬到键盘上面。
+- 「键盘是否打开」由 `setVH` 判断并写成 `<html class="kb-open">`（iOS 按 `innerHeight - visualViewport.height > 120` 排除双指缩放，Android 按视口明显缩矮判断），用来去掉被键盘挡住的底部安全区留白，也用来控制横屏标题栏与竖屏辅助条的收起。
+- 手机横屏（`(min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)`）输入时由 `html.kb-open` 配合聚焦状态收起标题栏（限定 560px 下限避免竖屏弹键盘误隐标题栏，Android 按返回收键盘后即使焦点还在标题栏也能恢复），不要只用 `:has(textarea:focus)` 或裸高度媒体查询。顶部派出的 Agent 条带在非输入态由主对话右上角菜单里的双端独立开关控制。
 - 输入框低于 16px 时 iOS 聚焦会放大页面。全局规则用了 `:where()`，任何自带 `font` 简写的输入框（登录、记忆编辑）都会把它盖掉，要在 `(pointer: coarse)` 里单独补上。
 - 触屏输入时直接点发送按钮，若交给原生 `click`，输入框 `blur` 会先触发键盘收起与视口高度恢复（`--vh` / `interactive-widget=resizes-content`），把底部发送栏往下推走并吞掉首击 `click`；收件箱 `focusout` 也会在 `relatedTarget === null` 时触发重绘。统一由 `web/app-mobile-send-tap.js` 仅接管单指主键短击（多指、笔副键、滑出按钮热区、长按、`contextmenu`、触鼠交错或窗口失焦均立即释放编辑器锁，同时按接触 `gestureId` 保留为单一待收尾取消态拦截其尾随 `touchend`/`click`，并在下一次同 `pointerId` 新接触按下时退役旧 `pointerId` 避免误拦复用 ID 的笔点击），在 `pointerup` 完成首击发送并显式 `blur()` 收键盘；IME 组合态先 `blur()` 等待 `compositionend` 确认最终文本后再发，等待期间对同一编辑器的重复触控、键盘 `Enter` 与表单提交统一合并拦截，超时或取消按真实草稿身份键（含 GitHub 评论/派活模式、文档评论线程与模式、表单与输入槽标识）与当前值保留未确认态（跨收件箱轮询重建 DOM 节点仍生效且多模式草稿互不干扰）直到新输入、落词或草稿变化；点击防重/防穿透按手势绑定，放行无指针的键盘 Enter/辅助技术激活且不被无关后续 `pointerdown`/近处触控释放破坏；收件箱 `lockDock` 仅按 `#inbox-detail` 作用域锁住触控与等待 IME 落词期间的轮询重绘，并在 `window` `blur`、`pagehide`、`visibilitychange`（隐藏）或节点脱离 DOM 时兜底释放。回归用 `COLLIE_TEST_PLAYWRIGHT=/path/to/playwright node --test scripts/test/mobile-send-first-tap-browser.test.mjs`。
 
@@ -30,7 +30,7 @@ PWA 没有浏览器的返回按钮，靠系统返回手势走 `history`。从通
 
 盖在页面上的面板（回复串抽屉、文件预览）也要在历史里占一步，否则返回手势会把下面那一页也带走。打开时 `layerStep` 用 `pushState` 压一条同 hash 的历史，`history.state` 里的 `run` / `file` 记着这一步开着哪些面板（只记还开着的）。返回时 `route()` 看到 hash 没变，就按 `history.state` 开关面板（`syncRun`、`syncFile`）：回到打开那一步之前就关掉，前进到那一步就重新打开。手动关闭回复串或书签阅读器时立即收起面板。如果当前是阅读器的打开步，而且 Navigation API 能定位同一文档的上一条顶层历史，则跳到该步，浏览器 Forward 仍可重开。没有 Navigation API 时，有上一步就用一次 `history.back()`，让顶层返回恢复前序面板并保留 Forward。若 iframe 吃掉这次回退，360ms 后在原地清除阅读器状态。当前属于其他面板层、处于 Leader 对话，或无法回退时也原地清除，之后回到携带该阅读器的历史项时不会重开。 文件预览在自己的打开步上关闭时收回预览的历史步。若关闭的是较低一层，则原地关闭并通过 `fileShut` 避免返回旧历史项时重开。
 
-新的 `<dialog>` 不用自己记历史。手机和触屏平板上，`app-overlay-navigation.js` 给每个 `showModal()` 打开的弹窗占一步，返回时走 `dismissDialog()`，和 Esc 同一条关闭路径：`cancel` 被拦下（正在提交、有未保存内容）时弹窗留着，并重新占一步。已经有自己历史步或路由的弹窗（任务交付、速览、分享、消息菜单）在 `routed()` 里排除，新增这类弹窗时要一起登记。有没保存的内容时返回会先问，判断用 `app-mobile-sheet.js` 的 `hasUnsavedSheetEdits()`，和下滑收起是同一套：保存按钮要带 `data-save`（或是 `type="submit"`），会整块重绘的表单自己在弹窗上维护 `data-sheet-dirty`。刷新后历史步还在、弹窗已经没了，所以层 ID 带着本次加载的标识和它占的步号，刷新后遇到旧 ID 就退掉那一步。`@` 和 `/` 补全不占历史步。不是 `<dialog>` 的浮层在打开和关闭处调用 `syncBackLayer(key, open, hide)`。关闭菜单用 `closeMenus()`，直接写 `menu.hidden = true` 会留下一个空步。弹窗占一步后，打开它会清掉前进记录，和打开新页面一样。回归用 `scripts/test/mobile-back-layers-browser.test.mjs`。
+新的 `<dialog>` 不用自己记历史。手机和触屏平板上，`app-overlay-navigation.js` 给每个 `showModal()` 打开的弹窗占一步，返回时走 `dismissDialog()`，和 Esc 同一条关闭路径：`cancel` 被拦下（正在提交、有未保存内容）时弹窗留着，并重新占一步。已经有自己历史步或路由的弹窗（任务交付、速览、分享、消息菜单）在 `routed()` 里排除，新增这类弹窗时要一起登记。有没保存的内容时返回会先问，判断用 `app-mobile-sheet.js` 的 `hasUnsavedSheetEdits()`，和下滑收起是同一套：保存按钮要带 `data-sheet-save`（或是 `type="submit"`、`.primary`）。关掉也保留内容的弹窗登记在 `SHEET_KEEPS_EDITS`；自带确认的弹窗（`hasCustomSheetGuard()`）走它自己的关闭流程，不另外问。刷新后历史步还在、弹窗已经没了，所以层 ID 带着本次加载的标识和它占的步号，刷新后遇到旧 ID 就退掉那一步。`@` 和 `/` 补全不占历史步。不是 `<dialog>` 的浮层在打开和关闭处调用 `syncBackLayer(key, open, hide)`。关闭菜单用 `closeMenus()`，直接写 `menu.hidden = true` 会留下一个空步。弹窗占一步后，打开它会清掉前进记录，和打开新页面一样。回归用 `scripts/test/mobile-back-layers-browser.test.mjs`。
 
 从任务面板进入 Leader 对话时，先收回手机任务列表和详情步，再压入不继承来源 `file` / `run` / `reader` / `delivery` / `overlays` 的干净对话项；重复打开当前对话则原地重建该项。来源面板会关闭，但来源历史项不变，Back 仍能恢复。Leader 对话内的文件、回复串、话题、交付和浮层改用 `replaceState` 更新当前项，连续打开后一次 Back 回到进入任务面板之前；宽屏 `#/file` 内的文件链接也复用当前项。任务面板、header-status 和速览自己的 push 步不携带 `leaderChat`，所以从这些步打开的话题关闭时仍按普通历史步返回，不留下空步。一次性弹窗在 Forward 时只清理不可恢复的记录，不跳过 Leader 对话；叠开的可恢复浮层必须全部恢复。回归用 `COLLIE_TEST_PLAYWRIGHT=/path/to/playwright node --test scripts/test/leader-chat-navigation-browser.test.mjs`，覆盖桌面、手机、Back/Forward 和这些状态边界。
 

@@ -325,7 +325,7 @@
         <div class="lark-forward-acts lark-urgent-foot">
           ${st.isGroup ? `<span class="lark-urgent-count" data-urgent-count></span>` : ""}
           <button type="button" class="btn ghost" data-lark-menu-close>${esc(tx("common.cancel", "取消"))}</button>
-          <button type="button" class="btn primary" data-lark-urgent-confirm disabled>${esc(urgentSubmitText(st.channel, st.isGroup))}</button>
+          <button type="button" class="btn primary" data-lark-urgent-confirm data-sheet-save disabled>${esc(urgentSubmitText(st.channel, st.isGroup))}</button>
         </div>`;
       renderUrgentBody();
       syncUrgentSelectionUI();
@@ -475,7 +475,7 @@
           ${items.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.chat)}</option>`).join("")}</select>
           <p class="form-error" role="alert" data-lark-forward-error></p>
           <div class="lark-forward-acts"><button type="button" class="btn ghost" data-lark-menu-close>${tx("common.cancel", "取消")}</button>
-          <button type="button" class="btn primary" data-lark-forward-confirm disabled>${tx("lark.confirmForward", "确认转发")}</button></div>`;
+          <button type="button" class="btn primary" data-lark-forward-confirm data-sheet-save disabled>${tx("lark.confirmForward", "确认转发")}</button></div>`;
       }
       trigger = el;
       if (!dialog.open) dialog.showModal();

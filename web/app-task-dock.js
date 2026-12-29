@@ -219,10 +219,12 @@ duomuApp.register(function* (shared) {
       const anchorTop = ptxVisible ? ptxRect.top : pendingVisible ? pendingRect.top : (composer?.getBoundingClientRect?.().top || 0);
       if (anchorTop > 0) {
         const avail = Math.max(0, Math.floor((anchorTop - 6) - (topLimit + 6)));
-        view.style.setProperty("--composer-overlay-max", avail + "px");
+        // On the form that reads them: on the view, every message would inherit
+        // them and be restyled whenever the input grows.
+        composer.style.setProperty("--composer-overlay-max", avail + "px");
       }
       const lift = ptxVisible && pendingVisible ? Math.max(0, Math.ceil(pendingRect.top - ptxRect.top)) : 0;
-      view.style.setProperty("--pending-list-lift", lift + "px");
+      composer.style.setProperty("--pending-list-lift", lift + "px");
     }
     const ub = globalThis.document?.getElementById?.("update-bar") || null;
     if (ub !== observedUpdateBar) {

@@ -78,8 +78,15 @@ func fakeAgentBin(t *testing.T, name, script string) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	prev, had := binCache.Load(name)
+	restoreAgentBin(t, name)
 	binCache.Store(name, bin)
+}
+
+// restoreAgentBin puts name's cached program back after the test. Call it
+// before changing the entry: every test in the process shares the cache.
+func restoreAgentBin(t *testing.T, name string) {
+	t.Helper()
+	prev, had := binCache.Load(name)
 	t.Cleanup(func() {
 		if had {
 			binCache.Store(name, prev)

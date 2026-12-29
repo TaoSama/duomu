@@ -22,7 +22,6 @@ duomuApp.register(function* (shared) {
   let haStatus = null;
   let haFetchInFlight = null;
   let popOpen = false;
-  let popSwitchingMode = false;
   let lastPopTrigger = null;
   let popRestoreBodyAction = false;
   const haSheetMQ = typeof matchMedia === "function"
@@ -579,18 +578,20 @@ duomuApp.register(function* (shared) {
     try { isModal = pop.open && pop.matches(":modal"); } catch {}
     if (wantModal) {
       if (scrim) scrim.hidden = true;
-      if (pop.open && !isModal) {
-        popSwitchingMode = true;
-        try { pop.close(); } finally { popSwitchingMode = false; }
-      }
+      if (pop.open && !isModal) pop.close();
       if (!pop.open) pop.showModal();
     } else {
       if (scrim) scrim.hidden = false;
-      if (pop.open && isModal) {
-        popSwitchingMode = true;
-        try { pop.close(); } finally { popSwitchingMode = false; }
+      const beforeShow = document.activeElement;
+      const restoreOutsideFocus = beforeShow && beforeShow !== document.body && !pop.contains(beforeShow);
+      if (pop.open && isModal) pop.close();
+      if (!pop.open && typeof pop.show === "function") {
+        pop.show();
+        // Keep desktop keyboard focus on the opener (e.g. #nav-devices) so Enter toggles cleanly, matching main.
+        if (restoreOutsideFocus && document.activeElement !== beforeShow && beforeShow.isConnected) {
+          try { beforeShow.focus({ preventScroll: true }); } catch {}
+        }
       }
-      if (!pop.open && typeof pop.show === "function") pop.show();
     }
   }
 
@@ -869,15 +870,27 @@ duomuApp.register(function* (shared) {
 
   const haPopEl = (0, shared.$)("#ha-pop");
   if (haPopEl) {
+    let popBackdropDown = false;
     haPopEl.addEventListener("cancel", (e) => {
       e.preventDefault();
       closeHaPopover(true);
     });
+    haPopEl.addEventListener("pointerdown", (e) => {
+      if (!haSheetMQ.matches || e.target !== haPopEl) { popBackdropDown = false; return; }
+      const r = haPopEl.getBoundingClientRect();
+      popBackdropDown = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    });
     haPopEl.addEventListener("click", (e) => {
-      if (e.target === haPopEl) closeHaPopover(true);
+      if (!haSheetMQ.matches || e.target !== haPopEl) return;
+      const r = haPopEl.getBoundingClientRect();
+      const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      if (outside && (popBackdropDown || e.detail === 0)) closeHaPopover(true);
+      popBackdropDown = false;
     });
     haPopEl.addEventListener("close", () => {
-      if (popOpen && !popSwitchingMode) closeHaPopover(true);
+      // Dialog "close" fires asynchronously after pop.close(); during a breakpoint
+      // modal <-> non-modal switch the dialog is already re-opened synchronously.
+      if (popOpen && !haPopEl.open) closeHaPopover(true);
     });
   }
   haSheetMQ.addEventListener?.("change", () => {

@@ -56,7 +56,9 @@
   #router-model { display: none; }
   .d-head { min-height: 0; padding-block: 6px; }
   .composer textarea { max-height: calc(var(--vh) * .25); }
-  .detail:has(#input:focus) .d-head, #v-duomu > .d-head:has(~ #super-composer textarea:focus) { display: none; }
+  @media (min-width: 560px) and (max-width: 1000px) {
+    html.kb-open .detail:has(#input:focus) .d-head, html.kb-open #v-duomu > .d-head:has(~ #super-composer textarea:focus) { display: none; }
+  }
   .login-card { padding: 20px 24px; gap: 8px; }
   .login-mark { width: 44px; height: 44px; }
 }
@@ -149,7 +151,7 @@ a.foot-status:hover, a.foot-status.active { background: var(--bg-3); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .pair-grid { grid-template-columns: 1fr; }
   .thread { padding: 22px 16px 18px; }
-  .thread > * + * { margin-top: 22px; }
+  .thread > :where(:not(:first-child)) { margin-top: 22px; }
   .msg { font-size: var(--msg-fs-m, var(--fs-msg-m)); }
 }
 .dot.online { background: var(--ok); }

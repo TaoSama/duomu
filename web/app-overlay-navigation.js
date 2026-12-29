@@ -202,8 +202,6 @@ duomuApp.register(function* (shared) {
     trackOverlay(dialog, repeatableDialogs.includes(dialog.id) ? () => dialog.showModal() : null, () => backDialog(dialog));
   }
 
-  // Closing these keeps what was typed.
-  const keepsDraft = "#feedback-dialog, .aside-sheet";
   const closeDialog = (dialog) => namedDialog(dialog) ? dialog.close() : (0, shared.dismissDialog)(dialog);
   // Back closes like Escape, and on touch asks before dropping something typed.
   // A guard may keep the dialog open, or only step back inside it; it then
@@ -211,7 +209,8 @@ duomuApp.register(function* (shared) {
   function backDialog(dialog) {
     queueMicrotask(() => { if (stepsBack(dialog)) trackDialog(dialog); });
     if (backCloses() && shared.isSheetSubmitting(dialog)) return;
-    if (!backCloses() || dialog.matches(keepsDraft) || !shared.hasUnsavedSheetEdits(dialog)) { closeDialog(dialog); return; }
+    // A dialog with a question of its own asks it while closing.
+    if (!backCloses() || shared.hasCustomSheetGuard(dialog) || !shared.hasUnsavedSheetEdits(dialog)) { closeDialog(dialog); return; }
     void shared.ask({
       title: DuomuI18n.t("mt.discardTitle"), ok: DuomuI18n.t("mt.discardOk"), warn: true,
     }).then((ok) => { if (ok) closeDialog(dialog); });
