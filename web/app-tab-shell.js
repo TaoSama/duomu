@@ -204,6 +204,36 @@ duomuApp.register(function* (shared) {
     else schedule();
   });
 
+  // Switch as the finger lifts instead of on the click that follows: it comes
+  // later, and not at all when the tap also stopped a list that was gliding.
+  // Only a short, still, one-finger tap on a parked tab counts; anything else,
+  // and every mouse, keyboard or screen reader press, is left to the click.
+  // Returns whether a click belongs to a tap that has already switched.
+  const TAP_MAX_MS = 500, TAP_SLOP_PX = 10, TAP_CLICK_MS = 700;
+  function tapOnLift(bar, open, blocked) {
+    let touch = null, tapped = null;
+    bar?.addEventListener("touchstart", (e) => {
+      const link = e.target.closest("[data-mob-tab]"), at = e.touches[0];
+      tapped = null;
+      touch = link && e.touches.length === 1 ? { link, x: at.clientX, y: at.clientY, time: e.timeStamp } : null;
+    }, { passive: true });
+    bar?.addEventListener("touchcancel", () => { touch = null; }, { passive: true });
+    bar?.addEventListener("touchend", (e) => {
+      const start = touch, at = e.changedTouches[0];
+      touch = null;
+      if (!start || e.touches.length || e.timeStamp - start.time > TAP_MAX_MS ||
+          Math.hypot(at.clientX - start.x, at.clientY - start.y) > TAP_SLOP_PX) return;
+      if (!nodes.has(start.link.dataset.mobTab) || blocked()) return;
+      tapped = { link: start.link, time: e.timeStamp };
+      open(start.link);
+    }, { passive: true });
+    return (link, e) => {
+      const done = tapped?.link === link && e.timeStamp - tapped.time < TAP_CLICK_MS;
+      tapped = null;
+      return done;
+    };
+  }
+
   const tabShell = {
     register(id, methods) { tabs.set(id, methods); },
     markStale(id) {
@@ -216,6 +246,6 @@ duomuApp.register(function* (shared) {
     isParked: (id) => nodes.has(id),
     // Forget a parked tab whose DOM another page is about to reuse.
     drop(id) { unpark(id); stale.delete(id); },
-    leave, enter, warm, reset, afterPaint,
+    leave, enter, warm, reset, afterPaint, tapOnLift,
   };
 });

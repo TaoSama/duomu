@@ -236,3 +236,51 @@ test("messages that arrived while the chat was parked open at the first unread o
   assert.equal(await page.evaluate(() => window.__reads.some((body) => /e9200/.test(body))), false);
   assert.equal(await page.evaluate(() => document.querySelector("#super-input").value), "half-written note");
 });
+
+test("a tab switches once as the finger lifts, but not for a slide, a long press or two fingers", async (t) => {
+  const { page } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
+  const touch = ({ slide = 0, hold = 0, fingers = 1, cancel = false } = {}) => page.evaluate(async ([dx, ms, count, stop]) => {
+    const link = document.querySelector('[data-mob-tab="more"]'), r = link.getBoundingClientRect();
+    const at = (id, x = 0) => new Touch({ identifier: id, target: link, clientX: r.left + 20 + x, clientY: r.top + 20 });
+    const fire = (type, touches, changed) => link.dispatchEvent(new TouchEvent(type, { bubbles: true, touches, changedTouches: changed }));
+    fire("touchstart", [at(1)], [at(1)]);
+    if (count > 1) fire("touchstart", [at(1), at(2)], [at(2)]);
+    if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
+    if (stop) fire("touchcancel", [], [at(1)]);
+    else if (count > 1) { fire("touchend", [at(1)], [at(2)]); fire("touchend", [], [at(1)]); }
+    else fire("touchend", [], [at(1, dx)]);
+    return location.hash;
+  }, [slide, hold, fingers, cancel]);
+  for (const other of [{ slide: 40 }, { hold: 600 }, { fingers: 2 }, { cancel: true }]) assert.equal(await touch(other), "#/collie", JSON.stringify(other));
+  const steps = await page.evaluate(() => history.length);
+  assert.equal(await touch(), "#/more");
+  // iOS and Android both send a click after the touch.
+  await page.evaluate(() => document.querySelector('[data-mob-tab="more"]').click());
+  assert.equal(await page.evaluate(() => history.length), steps + 1);
+  assert.deepEqual(await visible(page), ["v-more"]);
+  // A press without a touch still works: mouse, keyboard, screen reader.
+  await page.evaluate(() => document.querySelector('[data-mob-tab="chat"]').click());
+  assert.deepEqual(await visible(page), ["v-duomu"]);
+  await page.locator('[data-mob-tab="more"]').focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => location.hash === "#/more");
+});
+
+test("a tab tapped while the page is still gliding opens at the first tap", async (t) => {
+  const { page, context } = await openMobile5TabDemo(browser, t);
+  await page.waitForFunction(() => document.querySelector("#v-more").hasAttribute("data-parked"));
+  // Long enough to glide.
+  await page.evaluate(() => { const el = document.createElement("div"); el.style.height = "30000px"; document.querySelector("#super-thread").prepend(el); });
+  const cdp = await context.newCDPSession(page);
+  const send = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: 195, y, id: 1 }] });
+  for (let i = 0; i < 3; i++) {
+    await send("touchStart", 260);
+    for (let k = 1; k <= 6; k++) { await page.waitForTimeout(12); await send("touchMove", 260 + k * 55); }
+    await send("touchEnd");
+    await page.waitForTimeout(80);
+  }
+  await page.locator('[data-mob-tab="more"]').tap({ noWaitAfter: true });
+  await page.waitForTimeout(300);
+  assert.deepEqual(await visible(page), ["v-more"]);
+});

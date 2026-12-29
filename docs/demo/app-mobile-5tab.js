@@ -274,10 +274,16 @@ duomuApp.register(function* (shared) {
     closeMobileDrawer();
   });
 
+  // An open drawer, dialog or menu owns a history step and has to close first.
+  const lifted = shared.tabShell.tapOnLift(tabbar, openTab, () => drawerOpen ||
+    !!shared.overlayHistory?.().length || !!document.querySelector("dialog[open]"));
   tabbar?.addEventListener("click", (e) => {
     const link = e.target.closest("[data-mob-tab]");
     if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
+    if (!lifted(link, e)) openTab(link);
+  });
+  function openTab(link) {
     closeMobileDrawer({ restoreFocus: false });
     const id = link.dataset.mobTab;
     let dest = tabHref(id);
@@ -297,7 +303,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     location.hash = dest;
-  });
+  }
 
   // ── Tab 2: Mount / Unmount real #task-panel into #v-tasks ──
   function mountTasksView() {
