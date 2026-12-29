@@ -26,6 +26,7 @@ duomuApp.register(function* (shared) {
   const IDLE_MS = 200;
   const STABLE_MS = 180;
   const NAV_TIMEOUT_MS = 3000;
+  const RESIZE_SETTLE_MS = 450;
 
   let mode = "following-bottom";
   let anchor = null; // { id, viewportY, pinnedByJump }
@@ -45,6 +46,9 @@ duomuApp.register(function* (shared) {
   // Last observed scroller client height, used to only pull the linked option
   // card back when the viewport actually shrinks (input growth, keyboard).
   let lastClientH = 0;
+  // Unfolding or rotating makes the browser move the scroller itself. Those
+  // scroll events are layout, not a reader leaving the bottom.
+  let resizedUntil = 0;
   const frameListeners = new Set();
 
   const sc = () => shared.$?.("#super-thread")?.parentElement || null;
@@ -133,6 +137,7 @@ duomuApp.register(function* (shared) {
   }
 
   function markUserIntent() {
+    resizedUntil = 0;
     if (!inDuomu()) return;
     if (!userActive) userScrolled = false;
     userActive = true;
@@ -512,7 +517,7 @@ duomuApp.register(function* (shared) {
     el.addEventListener("scroll", () => {
       // Smooth navigation scrolls are programmatic too; instant writes arm
       // the flag directly in writeTop.
-      const programmatic = programmaticPending > 0 || !!nav;
+      const programmatic = programmaticPending > 0 || !!nav || performance.now() < resizedUntil;
       if (!programmatic && !nav) {
         userScrolled = true;
         userActive = true;
@@ -523,6 +528,10 @@ duomuApp.register(function* (shared) {
       }
       programmaticPending = 0;
     }, { passive: true });
+    addEventListener("resize", () => {
+      resizedUntil = performance.now() + RESIZE_SETTLE_MS;
+      scheduleReconcile();
+    });
     if (typeof ResizeObserver === "function") {
       ro = new ResizeObserver(scheduleReconcile);
       ro.observe(b);

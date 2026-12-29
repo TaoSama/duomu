@@ -7,6 +7,10 @@
   animation: ss-bar-in .12s ease-out;
 }
 .tp-header { position: sticky; top: 0; z-index: 1; padding: 4px 0 6px; background: var(--bg); border-bottom: var(--bw) solid var(--line); }
+/* Split view: the panel stays off the sidebar. */
+@media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
+  .app:not(.sidebar-collapsed) .task-panel:not([data-pinned]) { width: clamp(320px, calc(100vw - var(--side-w) - 56px), 400px); }
+}
 .tp-h { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 2px 8px 2px 16px; font-size: var(--fs-meta); color: var(--t-secondary); }
 .tp-tally { display: flex; flex: 1 1 0; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 2px 7px; margin-left: auto; font-size: var(--fs-small); color: var(--t-meta); }
 .tp-tally > span { white-space: nowrap; }
