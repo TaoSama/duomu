@@ -247,6 +247,37 @@ class ShardTests(unittest.TestCase):
         for indexes, count in matrices:
             self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
 
+    def test_mobile_runs_are_replaced_only_by_pushes_to_an_ordinary_branch(self):
+        def group(expression, run_id, event, ref_type, name):
+            ref = f"refs/{'tags' if ref_type == 'tag' else 'heads'}/{name}"
+            values = {
+                "github.event.repository.default_branch": "main", "github.event_name": event,
+                "github.ref_type": ref_type, "github.ref_name": name, "github.ref": ref, "github.run_id": run_id,
+            }
+            for key in sorted(values, key=len, reverse=True):
+                expression = expression.replace(key, repr(values[key]))
+            self.assertNotIn("github.", expression)
+            return eval(expression.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
+
+        for name in ("android", "ios"):
+            workflow = (check.ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+            self.assertEqual(workflow.count("cancel-in-progress: true"), 1)
+            expression = re.search(
+                rf"^concurrency:\n(?:  #.*\n)*  group: {name}-\$\{{\{{ (.+) \}}\}}\n  cancel-in-progress: true\n", workflow, re.M,
+            ).group(1)
+            for event, ref_type, ref_name, replaced in (
+                ("push", "branch", "fix/example", True),
+                ("push", "branch", "main", False),
+                ("push", "branch", "release", False),
+                ("push", "tag", f"{name}-v1.0.0", False),
+                ("workflow_dispatch", "branch", "fix/example", False),
+                ("workflow_dispatch", "branch", "main", False),
+                ("pull_request", "branch", "7/merge", False),
+            ):
+                with self.subTest(workflow=name, event=event, ref=ref_name):
+                    older, newer = (group(expression, run, event, ref_type, ref_name) for run in (1, 2))
+                    self.assertEqual(older == newer, replaced)
+
     def test_run_pattern_is_anchored_and_escaped(self):
         self.assertEqual(shards.test_pattern(["TestA", "Test.B"]), "^(TestA|Test\\.B)$")
 
