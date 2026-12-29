@@ -1,8 +1,10 @@
 // Opening or closing a modal dialog, or the phone drawer, makes the browser
-// restyle everything laid out on the page behind it, and a column that slides or
-// is dragged lays it all out in every frame. Meanwhile the parts of the long
-// lists that are off screen skip rendering; they come back a little at a time
-// afterwards.
+// restyle everything laid out on the page behind it. Meanwhile the parts of the
+// long lists that are off screen skip rendering; they come back a little at a
+// time afterwards.
+//
+// Not while a column slides or is dragged: rows skipped at one width come back
+// with another height, and what is being read jumps.
 //
 // Never leave them skipped on a page in use: skipped rows are missing from the
 // accessibility tree.
@@ -10,7 +12,6 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get setInert() { return setInert; },
-    get skipOffscreen() { return skipOffscreen; },
     get restoreOffscreen() { return restoreOffscreen; },
     get layOutClosedDrawer() { return layOutClosedDrawer; },
   };
@@ -111,11 +112,9 @@ duomuApp.register(function* (shared) {
     if (e.newState === "open") skipOffscreen();
     restoreOffscreen(); // closing, or it turned out not to be modal
   }, true);
-  for (const type of ["transitionrun", "transitionend", "transitioncancel"]) {
+  for (const type of ["transitionend", "transitioncancel"]) {
     document.addEventListener(type, (e) => {
-      if (e.target.id !== "app" || e.propertyName !== COLUMNS) return;
-      if (type === "transitionrun") skipOffscreen();
-      restoreOffscreen();
+      if (e.target.id === "app" && e.propertyName === COLUMNS) restoreOffscreen();
     });
   }
 });
