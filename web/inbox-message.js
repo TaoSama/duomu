@@ -5,19 +5,48 @@
   const markdown = createRenderer({ externalContent: true, detectCodeLang: () => null });
   const marks = { bold: "strong", italic: "em", underline: "u", strike: "s" };
   const FAILED_POSTER_MAX = 256;
-  const failedPosters = new Set();
+  const FAILED_POSTER_RETRY_MS = 60 * 1000;
+  const FAILED_POSTER_LONG_MS = 30 * 60 * 1000;
+  const PERMANENT_POSTER_STATUSES = new Set([403, 404, 410, 415]);
+  const failedPosters = new Map();
 
-  function isPosterFailed(url) {
-    return typeof url === "string" && failedPosters.has(url);
-  }
-
-  function markPosterFailed(url) {
-    if (typeof url !== "string" || !url.startsWith("/api/inbox/media?")) return;
-    if (failedPosters.size >= FAILED_POSTER_MAX && !failedPosters.has(url)) {
-      failedPosters.delete(failedPosters.values().next().value);
+  function pruneFailedPosters(now) {
+    for (const [key, entry] of failedPosters) {
+      if (now >= entry.until) failedPosters.delete(key);
     }
-    failedPosters.add(url);
   }
+
+  function isPosterFailed(url, now = Date.now()) {
+    if (typeof url !== "string") return false;
+    const entry = failedPosters.get(url);
+    if (!entry) return false;
+    if (now >= entry.until) {
+      failedPosters.delete(url);
+      return false;
+    }
+    return true;
+  }
+
+  function markPosterFailed(url, opts = {}) {
+    if (typeof url !== "string" || !url.startsWith("/api/inbox/media?")) return;
+    const now = typeof opts.now === "number" ? opts.now : Date.now();
+    const permanent = PERMANENT_POSTER_STATUSES.has(opts.status);
+    const ttl = permanent ? FAILED_POSTER_LONG_MS : FAILED_POSTER_RETRY_MS;
+    failedPosters.delete(url);
+    if (failedPosters.size >= FAILED_POSTER_MAX) pruneFailedPosters(now);
+    while (failedPosters.size >= FAILED_POSTER_MAX) {
+      failedPosters.delete(failedPosters.keys().next().value);
+    }
+    failedPosters.set(url, { until: now + ttl, permanent });
+  }
+
+  function clearTransientPosterFailures() {
+    for (const [key, entry] of failedPosters) {
+      if (!entry.permanent) failedPosters.delete(key);
+    }
+  }
+
+  window.addEventListener?.("online", clearTransientPosterFailures);
 
   function httpURL(value) {
     if (typeof value !== "string" || !/^https?:\/\//i.test(value) || /[\x00-\x20\x7f]/.test(value)) return "";
@@ -561,5 +590,5 @@
   const legacyPreview = (text) => String(text || "").replace(
     /^(.*?\[(?:日历|分享日程|卡片|飞书消息)\])\s+[\[{].*$/s, "$1",
   );
-  window.duomuInboxMessage = { render, plainText, legacyPreview, forwardView, mention, linkCardBody, isPosterFailed, markPosterFailed };
+  window.duomuInboxMessage = { render, plainText, legacyPreview, forwardView, mention, linkCardBody, isPosterFailed, markPosterFailed, clearTransientPosterFailures };
 })();

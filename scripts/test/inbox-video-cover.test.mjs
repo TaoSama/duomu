@@ -3,11 +3,19 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const context = vm.createContext({ window: { duomuIcons: { svg: () => "<svg></svg>" }, addEventListener() {} }, document: { addEventListener() {} }, URL });
+const windowListeners = new Map();
+const context = vm.createContext({
+  window: {
+    duomuIcons: { svg: () => "<svg></svg>" },
+    addEventListener(type, fn) { windowListeners.set(type, fn); },
+  },
+  document: { addEventListener() {} },
+  URL,
+});
 for (const file of ["lark-doc-icons.js", "markdown.js", "rich-content.js", "inbox-emoji.js", "inbox-message.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
-const { render, forwardView, isPosterFailed, markPosterFailed } = context.window.duomuInboxMessage;
+const { render, forwardView, isPosterFailed, markPosterFailed, clearTransientPosterFailures } = context.window.duomuInboxMessage;
 
 test("video cards render covers, gray fallback without height jump, and forwarded video posters", () => {
   const noPosterHTML = render({
@@ -49,9 +57,11 @@ test("video cards render covers, gray fallback without height jump, and forwarde
   assert.match(css, /\.im-video-poster\[hidden\]\s*\{\s*display:\s*none\s*;\s*\}/);
 });
 
-test("failed video posters degrade to no-poster style without broken images or repeated retries", () => {
-  const badPoster = "/api/inbox/media?id=9&message=10&key=0123456789abcdef0123&kind=image&sig=bad";
-  const goodPoster = "/api/inbox/media?id=9&message=11&key=img_v3_good&kind=image&sig=ok";
+test("failed video posters distinguish 403 long cooldown from transient failures that recover after cooldown or online", () => {
+  const forbiddenPoster = "/api/inbox/media?id=9&message=10&key=0123456789abcdef0123&kind=image&sig=bad403";
+  const transientPoster = "/api/inbox/media?id=9&message=11&key=img_v3_flaky&kind=image&sig=tmp502";
+  const offlinePoster = "/api/inbox/media?id=9&message=12&key=img_v3_offline&kind=image&sig=net0";
+  const goodPoster = "/api/inbox/media?id=9&message=13&key=img_v3_good&kind=image&sig=ok";
   const makeView = (poster) => ({
     kind: "media",
     nodes: [{
@@ -62,29 +72,62 @@ test("failed video posters degrade to no-poster style without broken images or r
   });
 
   // Before failure, poster renders normally.
-  assert.equal(isPosterFailed(badPoster), false);
-  const before = render(makeView(badPoster));
-  assert.match(before, /class="im-video-poster" src="\/api\/inbox\/media\?id=9&amp;message=10&amp;key=0123456789abcdef0123&amp;kind=image&amp;sig=bad"/);
+  assert.equal(isPosterFailed(forbiddenPoster), false);
+  const before = render(makeView(forbiddenPoster));
+  assert.match(before, /class="im-video-poster" src="\/api\/inbox\/media\?id=9&amp;message=10&amp;key=0123456789abcdef0123&amp;kind=image&amp;sig=bad403"/);
   assert.match(before, /data-preview-poster="/);
 
-  // Mark failed: re-renders fall back to the existing no-poster markup and omit img/data-preview-poster.
-  markPosterFailed(badPoster);
-  assert.equal(isPosterFailed(badPoster), true);
-  assert.equal(isPosterFailed(goodPoster), false);
-  const after = render(makeView(badPoster));
-  assert.match(after, /class="im-video-btn no-poster"/);
-  assert.match(after, /class="im-video-stage no-poster"/);
-  assert.doesNotMatch(after, /<img\b/);
-  assert.doesNotMatch(after, /data-preview-poster=/);
+  // 1) Confirmed 403 stays suppressed across 60s and online events, without broken img or data-preview-poster.
+  const t0 = Date.now();
+  markPosterFailed(forbiddenPoster, { status: 403, now: t0 });
+  assert.equal(isPosterFailed(forbiddenPoster, t0 + 1000), true);
+  assert.equal(isPosterFailed(forbiddenPoster, t0 + 61_000), true);
+  const after403 = render(makeView(forbiddenPoster));
+  assert.match(after403, /class="im-video-btn no-poster"/);
+  assert.match(after403, /class="im-video-stage no-poster"/);
+  assert.doesNotMatch(after403, /<img\b/);
+  assert.doesNotMatch(after403, /data-preview-poster=/);
+
+  // 2) Transient 502 / offline failures suppress immediate retries, then recover after 60s cooldown.
+  markPosterFailed(transientPoster, { status: 502, now: t0 });
+  markPosterFailed(offlinePoster, { status: 0, now: t0 });
+  assert.equal(isPosterFailed(transientPoster, t0 + 30_000), true);
+  assert.equal(isPosterFailed(offlinePoster, t0 + 30_000), true);
+  assert.doesNotMatch(render(makeView(transientPoster)), /<img\b/);
+  assert.equal(isPosterFailed(transientPoster, t0 + 60_000), false);
+  assert.match(render(makeView(transientPoster)), /class="im-video-poster"/);
+
+  // 3) Network recovery (online event) clears transient failures immediately while keeping confirmed 403 suppressed.
+  markPosterFailed(transientPoster, { status: 503, now: t0 });
+  markPosterFailed(offlinePoster, { status: 0, now: t0 });
+  const onOnline = windowListeners.get("online");
+  assert.equal(typeof onOnline, "function");
+  onOnline();
+  assert.equal(isPosterFailed(transientPoster, t0 + 1000), false);
+  assert.equal(isPosterFailed(offlinePoster, t0 + 1000), false);
+  assert.equal(isPosterFailed(forbiddenPoster, t0 + 1000), true);
+  assert.match(render(makeView(transientPoster)), /class="im-video-poster"/);
+  assert.doesNotMatch(render(makeView(forbiddenPoster)), /<img\b/);
+
+  // 4) Bounded cap evicts oldest entries without unbounded growth.
+  clearTransientPosterFailures();
+  for (let i = 0; i < 270; i++) {
+    markPosterFailed(`/api/inbox/media?id=cap&i=${i}`, { status: 502, now: t0 + i });
+  }
+  assert.equal(isPosterFailed("/api/inbox/media?id=cap&i=0", t0 + 270), false);
+  assert.equal(isPosterFailed("/api/inbox/media?id=cap&i=269", t0 + 270), true);
+  clearTransientPosterFailures();
 
   // Healthy posters remain unaffected; non-media URLs are ignored.
-  markPosterFailed("https://evil.example/poster.png");
+  markPosterFailed("https://evil.example/poster.png", { status: 403 });
   assert.equal(isPosterFailed("https://evil.example/poster.png"), false);
-  assert.match(render(makeView(goodPoster)), /class="im-video-poster" src="\/api\/inbox\/media\?id=9&amp;message=11&amp;key=img_v3_good&amp;kind=image&amp;sig=ok"/);
+  assert.match(render(makeView(goodPoster)), /class="im-video-poster" src="\/api\/inbox\/media\?id=9&amp;message=13&amp;key=img_v3_good&amp;kind=image&amp;sig=ok"/);
 
-  // Verify error handler and video player wiring in preview modules.
+  // Verify status detection, error handler, and video player wiring in preview modules.
   const controlsSrc = readFileSync(new URL("../../web/app-file-preview-controls.js", import.meta.url), "utf8");
-  assert.match(controlsSrc, /markPosterFailed\?\.\(posterURL\)/);
+  assert.match(controlsSrc, /function posterFailureStatus\(img, posterURL\)/);
+  assert.match(controlsSrc, /performance\?\.getEntriesByName/);
+  assert.match(controlsSrc, /markPosterFailed\?\.\(posterURL,\s*\{\s*status\s*\}\)/);
   assert.match(controlsSrc, /img\.hidden\s*=\s*true;/);
   assert.match(controlsSrc, /img\.removeAttribute\("src"\);/);
   assert.match(controlsSrc, /img\.closest\("\.im-video-stage"\)\?\.classList\.add\("no-poster"\);/);
