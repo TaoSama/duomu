@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import path from "node:path";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 if (!playwright) throw new Error("Run sh scripts/check.sh --component browser or set COLLIE_TEST_PLAYWRIGHT.");
@@ -149,6 +151,77 @@ test("Feishu doc reader #fv-wide tooltip stays 'Open in browser' across zh/en la
     await page.evaluate(() => window.DuomuI18n.setLang("zh"));
     assert.equal(await wide.getAttribute("data-tip"), "宽屏阅读");
   }
+
+  assert.deepEqual(errors, []);
+});
+
+test("query rail tooltip skips .compaction summaries both after a reply and before any reply", async (t) => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    locale: "zh-CN",
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  await context.addInitScript(() => {
+    localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+  });
+
+  const demoJs = await readFile(path.join(demoDir, "demo.js"), "utf8");
+  const anchor = '  chats["w3:p1"] = [...railCurrent("w3:p1"), ...chats["w3:p1"]];';
+  assert.ok(demoJs.includes(anchor), "demo.js should expose chats['w3:p1'] anchor");
+  const patchedDemoJs = demoJs.replace(
+    anchor,
+    `  chats["w3:p1"] = [
+    ...railCurrent("w3:p1"),
+    ...chats["w3:p1"],
+    { kind: "user", text: "压缩场景一：答完后触发上下文压缩", at: ago(3) },
+    { kind: "assistant", text: "压缩场景一的真正回答正文", at: ago(2), turn_done: true },
+    { kind: "compaction", text: "上下文压缩摘要甲：不应盖掉真正回答", at: ago(2) },
+    { kind: "user", text: "压缩场景二：提问后先压缩还没答", at: ago(1) },
+    { kind: "compaction", text: "上下文压缩摘要乙：不应被当成回复", at: ago(1) },
+  ];`,
+  );
+
+  await installDemoRoute(context);
+  await context.route(`${ORIGIN}/demo.js`, (route) => route.fulfill({
+    status: 200,
+    contentType: "application/javascript; charset=utf-8",
+    body: patchedDemoJs,
+  }));
+
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(`${ORIGIN}/?clean#/p/w3%3Ap1`, { waitUntil: "domcontentloaded" });
+  await page.locator("#pane-rail").waitFor({ state: "visible" });
+  await page.locator("#thread details.compaction").first().waitFor({ state: "attached" });
+
+  // 1. Answered then compacted: hover must show the real answer, NOT the compaction summary.
+  const dotAnswered = page.locator('#pane-rail .tr-dot[aria-label*="压缩场景一"]');
+  await dotAnswered.waitFor({ state: "visible" });
+  await dotAnswered.hover();
+  const tip = page.locator("#pane-rail .tr-tip");
+  await tip.waitFor({ state: "visible" });
+  assert.equal(await tip.locator(".tr-tip-h.is-solo").count(), 0, "answered-then-compacted should keep reply body");
+  const answeredBody = (await tip.locator(".tr-tip-body").textContent() || "").trim();
+  assert.match(answeredBody, /压缩场景一的真正回答正文/);
+  assert.doesNotMatch(answeredBody, /上下文压缩摘要甲/);
+
+  // 2. Compacted before any reply: hover must stay solo question and NOT treat compaction summary as reply.
+  await page.mouse.move(10, 10);
+  const dotUnanswered = page.locator('#pane-rail .tr-dot[aria-label*="压缩场景二"]');
+  await dotUnanswered.waitFor({ state: "visible" });
+  await dotUnanswered.hover();
+  await tip.waitFor({ state: "visible" });
+  assert.equal(await tip.locator(".tr-tip-h.is-solo").count(), 1, "compacted-without-reply should remain solo question");
+  assert.equal(await tip.locator(".tr-tip-q").count(), 0, "compacted-without-reply must not render reply header");
+  const unansweredTip = (await tip.textContent() || "").trim();
+  assert.match(unansweredTip, /压缩场景二：提问后先压缩还没答/);
+  assert.doesNotMatch(unansweredTip, /上下文压缩摘要乙/);
 
   assert.deepEqual(errors, []);
 });

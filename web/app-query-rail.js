@@ -104,10 +104,12 @@ duomuApp.register(function* (shared) {
       while (sib) {
         const nextUser = sib.classList.contains("user") && sib.classList.contains("msg") ? sib : sib.querySelector(".msg.user");
         if (nextUser) break;
-        const assistant = sib.classList.contains("assistant") && sib.classList.contains("msg")
-          ? sib
-          : [...sib.querySelectorAll(".msg.assistant")].at(-1);
-        if (assistant) reply = model.clean(assistant.textContent);
+        if (!sib.closest(".compaction")) {
+          const assistant = sib.classList.contains("assistant") && sib.classList.contains("msg")
+            ? sib
+            : [...sib.querySelectorAll(".msg.assistant")].filter((el) => !el.closest(".compaction")).at(-1);
+          if (assistant) reply = model.clean(assistant.textContent);
+        }
         sib = sib.nextElementSibling;
       }
       return reply;
