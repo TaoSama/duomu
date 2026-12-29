@@ -2020,6 +2020,8 @@ test("English edits to built-in and starter fill parameters persist across reope
     assert.equal(await fillDlg.locator('[data-action="insert"]').isDisabled(), false);
     await page.keyboard.press("Escape");
     await fillDlg.waitFor({ state: "hidden" });
+    // A closed dialog steps back in history a moment later, which would undo the next address.
+    await page.waitForFunction(() => !history.state?.overlays?.length);
 
     // Switch to ZH and verify saved parameters carry over cleanly with Chinese field names.
     await page.evaluate(() => {

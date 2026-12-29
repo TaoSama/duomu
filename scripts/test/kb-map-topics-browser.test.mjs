@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import { openDemoPage } from "./activity-log-browser-harness.mjs";
+import { isPageError, openDemoPage } from "./activity-log-browser-harness.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 
@@ -101,7 +101,7 @@ for (const viewport of [
         page.setDefaultTimeout(3500);
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
-        page.on("console", (event) => { if (event.type() === "error") errors.push(event.text()); });
+        page.on("console", (event) => { if (isPageError(event)) errors.push(`${event.text()} ${event.location().url}`); });
         const portraitPath = "/icon-512.png?portrait-fixture";
         await page.evaluate((avatarURL) => {
           const fetchDemo = window.fetch;
