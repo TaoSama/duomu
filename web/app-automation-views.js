@@ -176,7 +176,9 @@ duomuApp.register(function* (shared) {
     // them again is the slowest part of a switch.
     if (body._memSig && !shared.memEditing) shared.memParked = { sig: body._memSig, nodes: [...body.childNodes] };
     shared.memEditing = false;
-    body._memSig = ""; body._sig = "";
+    body._memSig = "";
+    // The inbox is still in the page after a visit to another view; other tabs replace it.
+    if (tab !== "inbox" || !(0, shared.$)("#auto-body #inbox-rows")) body._sig = "";
     if (!embedded) (0, shared.markTab)("#auto-tabs", shared.autoTab);
     (0, shared.syncInboxChrome)();
     clearInterval(shared.autoTimer);
@@ -323,6 +325,15 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // The list answer is large and unchanged most of the time: serialize each one once.
+  const inboxTexts = new WeakMap();
+  function inboxText(r) {
+    if (!r) return "";
+    let text = inboxTexts.get(r);
+    if (text === undefined) inboxTexts.set(r, text = JSON.stringify(r));
+    return text;
+  }
+
   function drawAuto(r, restore = null, fromPoll = false, inboxDetailOnly = false, keepInboxAnchor = false) {
     const body = (0, shared.$)("#auto-body"), tab = (0, shared.shownAutoTab)();
     if (tab === "inbox" && !(0, shared.inboxOpen)()) return;
@@ -331,7 +342,9 @@ duomuApp.register(function* (shared) {
       (0, shared.openKB)?.();
       return;
     }
-    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
+    const bodyTop = () => !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
+    // Reading it lays out the page, so the inbox waits until it knows it will redraw.
+    let keepTop = tab === "inbox" ? null : bodyTop();
     const applyAfter = () => {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
       else if (keepTop && !keepTop.atBottom) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
@@ -402,7 +415,7 @@ duomuApp.register(function* (shared) {
         }
       }
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
-      const sig = JSON.stringify([lang, r, channel, sub, shared.inboxQuery, shared.inboxHelpOpen]);
+      const sig = JSON.stringify([lang, new Date().toDateString(), duomuExt.learned?.(), channel, sub, shared.inboxQuery, shared.inboxHelpOpen]) + inboxText(r);
       const dsig = JSON.stringify([lang, shared.inboxCur, shared.inboxDetail, r?.trigger, dOpts]);
       if (typingSearch && sig !== (body._inboxSearchSig ?? body._sig) && !shared.inboxList.tracking()) {
         (0, shared.drawInboxSearchRows)(r, true);
@@ -411,6 +424,7 @@ duomuApp.register(function* (shared) {
       const redrawList = !inboxDetailOnly && (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !shared.inboxList.tracking() && !shared.inboxFilters.dragging();
       const detailToRedraw = dsig !== body._dsig && !lockDock && (0, shared.$)("#inbox-detail");
       if (!redrawList && !detailToRedraw) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
+      keepTop = bodyTop();
       const msgs = shared.inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const previousScroll = {
         atBottom: msgs && !keepInboxAnchor && (0, shared.inboxBottomDistance)(msgs) <= 48,
@@ -429,9 +443,11 @@ duomuApp.register(function* (shared) {
         body._sig = sig; body._inboxSearchSig = null; body._place = place;
         const listHTML = duomuExt.inboxHTML(r, shared.inboxCur, shared.inboxDetail, channel, sub, {
           query: shared.inboxQuery, matches: shared.inboxSearchMatches, helpOpen: shared.inboxHelpOpen, detailOpts: dOpts, workbench: (0, shared.workbenchInbox)(),
+          part: shared.inboxWindow?.draw(r, channel, sub),
         });
         const filterPosition = shared.inboxFilters.capture();
         if (!duomuInboxHistory.patchList(body, listHTML, keepPosition)) body._dsig = dsig;
+        shared.inboxWindow?.mounted();
         shared.inboxFilters.mount(filterPosition);
         const list = body.querySelector(".inbox-list");
         if (focusedRow && document.activeElement !== active) {

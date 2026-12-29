@@ -208,9 +208,12 @@
       } else row.querySelector(".inbox-l2").insertAdjacentHTML("beforeend", inboxUnreadBadge(n, c.muted));
     }
 
-    function inboxListRowsHTML(r, cur, channel, sub, query = "", matches, workbench = false) {
+    const inboxGapHTML = (side, height) => height > 0 ? `<li class="inbox-gap" data-inbox-gap="${side}" aria-hidden="true" style="height:${height}px"></li>` : "";
+
+    // part: the rows to draw out of a long list and the height left out on either side.
+    function inboxListRowsHTML(r, cur, channel, sub, query = "", matches, workbench = false, part) {
       const p = inboxPlace(r, channel, sub, workbench);
-      const shown = inboxShown(r, channel, sub, query, matches, workbench);
+      const shown = part?.rows || inboxShown(r, channel, sub, query, matches, workbench);
       const q = String(query || "").trim();
       const markReadText = tx("inbox.markRead", null, "标为已读");
       const row = (c) => {
@@ -237,7 +240,9 @@
           </div>
         </li>`;
       };
-      if (shown.length) return shown.map(row).join("");
+      const html = shown.map(row).join("");
+      if (part?.before || part?.after) return inboxGapHTML("before", part.before) + html + inboxGapHTML("after", part.after);
+      if (html) return html;
       if (q) return `<li class="empty-row inbox-empty-q"><div>${esc(tx("inbox.emptyQuery", { q }, `没有匹配「${q}」的会话`))}</div><button type="button" class="btn small ghost" data-inbox-search-clear>${esc(tx("inbox.clearSearch", null, "清空搜索"))}</button></li>`;
       if (p.all) return `<li class="empty-row">${esc(window.duomuWorkbenchMessages.emptyText(p.sub))}</li>`;
       return `<li class="empty-row">${esc(p.sub === "pinned" ? tx("inbox.emptyPinned", null, "还没有置顶会话") : p.sub ? tx("inbox.emptyCaughtUp", null, "都读过了") : tx("inbox.emptyNone", null, "没有会话"))}</li>`;
@@ -271,7 +276,7 @@
           ${issueBanner}
           ${p.all ? "" : `<div class="inbox-search-actions">${inboxSearchHTML(query, shown.length)}${inboxReadAllHTML(unreadHere)}</div>`}
           ${head}
-          <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches, opts.workbench)}</ul></div>
+          <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches, opts.workbench, opts.part)}</ul></div>
         </div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML(cur, detail, r?.trigger, opts.detailOpts)}</div>
       </div>`;

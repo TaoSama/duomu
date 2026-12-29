@@ -86,8 +86,11 @@
 .inbox-split { display: grid; grid-template-columns: 152px minmax(264px, 320px) minmax(0, 1fr); gap: 14px; align-items: stretch; }
 .inbox-split .card { margin-bottom: 0; }
 .inbox-item { position: relative; overflow: hidden; }
-.inbox-item + .inbox-item { border-top: var(--bw) solid var(--line); }
+.inbox-item + .inbox-item, .inbox-gap + .inbox-item { border-top: var(--bw) solid var(--line); }
 .inbox-row { position: relative; z-index: 1; cursor: pointer; background: var(--bg); }
+/* Rows are mounted as they come near (app-inbox-window.js): their real height counts. */
+.inbox-list.windowed { overflow-anchor: none; }
+.auto-body .inbox-list.windowed .inbox-row { content-visibility: visible; }
 .inbox-item:has(:focus-visible) .inbox-row:not(.sel) { background: var(--bg-2); }
 .inbox-open { border: 0; padding: 0; background: transparent; line-height: inherit; text-align: left; cursor: pointer; }
 .inbox-pin { display: inline-flex; flex: none; color: var(--pin); }
