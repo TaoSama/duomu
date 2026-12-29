@@ -3941,7 +3941,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const offset = Number(body.cursor) || 0, limit = Number(body.limit) || 40;
         const next = offset + limit;
         return json({
-          query: qStr, total: results.length, has_more: next < results.length, next_cursor: String(next),
+          query: qStr, total: results.length, has_more: next < results.length, next_cursor: next < results.length ? String(next) : "",
           results: results.sort((a, b) => b.at - a.at).slice(offset, next), sessions,
           coverage: { indexed_sessions: sessions.length, matched_sessions: matchedKeys.size, offline_machines: 0 },
         });
