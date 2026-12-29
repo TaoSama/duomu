@@ -12,11 +12,13 @@ git push origin "$TARGET:refs/heads/release"
 
 不要加 `--force`。普通 push 只接受快进，会直接拒绝倒退。
 
-推送后，Go workflow 在 `release` 上很快结束，它不选任何检查，只负责触发 Publish desktop release。发布作业先运行 `scripts/release_gate.py`，以下条件都满足才继续：
+推送后，Go workflow 在 `release` 上很快结束，它不选任何检查，只负责触发 Publish desktop release。它先运行一个没有密钥、只有读权限的校验作业，用 `main` 上的 `scripts/release_gate.py` 核对。以下条件都满足，才启动带签名密钥的发布作业：
 
 - 提交仍是 `release` 的最新提交。已被更新的提交替代时正常结束，由新的那次发布。
 - 提交在 `main` 上，并且包含上一个已打标签的版本。
-- 该提交在 `main` 上的 Go 和 Web replay 都已通过。还在跑就等，最多 15 分钟。失败、取消或查不到 Go 运行时拒绝发布。推送没有涉及 Web replay 覆盖的路径时，允许没有它的运行。
+- 该提交在 `main` 上的 Go 已通过。`main` 的每次 Go 检查都覆盖上一个全绿提交以来的全部改动，所以后来的文档提交不能替前面没通过的代码放行。
+- Web replay 已通过。该提交没有自己的运行时，看它之前最近的一次，并且那之后没有改过 Web replay 覆盖的路径。
+- 检查还在跑就等，最多 15 分钟。失败、取消或查不到运行时拒绝发布。
 
 被拒绝时不会产生标签、Release 或更新提示。在 `main` 上修复或重跑检查，变绿后重跑这次 Publish desktop release 的失败作业。
 
