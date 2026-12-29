@@ -1,5 +1,6 @@
 // Off-screen rows skip rendering only while a dialog or the phone drawer covers
-// the page, and the phone drawer opens without laying out its list.
+// the page or a column moves, and the phone drawer opens without laying out its
+// list.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
@@ -10,8 +11,8 @@ let browser;
 before(async () => { browser = await launchChromium(); });
 after(async () => { await browser?.close(); });
 
-async function openPage(t, viewport, touch) {
-  const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block", reducedMotion: "reduce" });
+async function openPage(t, viewport, touch, { motion = false } = {}) {
+  const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: "block", reducedMotion: motion ? "no-preference" : "reduce" });
   t.after(() => context.close());
   await context.route("**/*", (route) => route.abort());
   await installDemoRoute(context);
@@ -34,12 +35,12 @@ const look = (page) => page.evaluate((lists) => [...document.querySelectorAll(li
   return {
     height: view.scrollHeight, top: view.scrollTop,
     rows: rows.map((row) => { const box = row.getBoundingClientRect(); return [Math.round(box.top), Math.round(box.height)]; }),
-    behind: rows.filter((row) => row.hasAttribute("data-behind")).length,
-    onScreen: rows.filter((row) => { const box = row.getBoundingClientRect(); return row.hasAttribute("data-behind") && box.bottom > 0 && box.top < innerHeight; }).length,
+    behind: rows.filter((row) => row.hasAttribute("data-offscreen")).length,
+    onScreen: rows.filter((row) => { const box = row.getBoundingClientRect(); return row.hasAttribute("data-offscreen") && box.bottom > 0 && box.top < innerHeight; }).length,
   };
 }), LISTS);
 const places = (seen) => seen.map(({ height, top, rows }) => ({ height, top, rows }));
-const restored = (page) => page.waitForFunction(() => !document.querySelector("[data-behind]"));
+const restored = (page) => page.waitForFunction(() => !document.querySelector("[data-offscreen]"));
 
 test("off-screen rows are skipped only while a dialog blocks the page, and nothing moves", async (t) => {
   const page = await openPage(t, { width: 1440, height: 420 }, false);
@@ -65,12 +66,12 @@ test("off-screen rows are skipped only while a dialog blocks the page, and nothi
   await page.evaluate((lists) => {
     const style = document.createElement("style");
     style.id = "zz-near";
-    style.textContent = "[data-behind] { content-visibility: visible !important; contain: layout style paint; }";
+    style.textContent = "[data-offscreen] { content-visibility: visible !important; contain: layout style paint; }";
     document.head.append(style);
-    for (const list of document.querySelectorAll(lists)) for (const row of list.children) row.setAttribute("data-behind", "");
+    for (const list of document.querySelectorAll(lists)) for (const row of list.children) row.setAttribute("data-offscreen", "");
   }, LISTS);
   assert.deepEqual(places(await look(page)), places(before), "nor does a row drawn while still marked");
-  await page.evaluate(() => { document.querySelector("#zz-near").remove(); document.querySelectorAll("[data-behind]").forEach((row) => row.removeAttribute("data-behind")); });
+  await page.evaluate(() => { document.querySelector("#zz-near").remove(); document.querySelectorAll("[data-offscreen]").forEach((row) => row.removeAttribute("data-offscreen")); });
 
   // Taken out of the page while open: no event says so.
   await page.evaluate(() => { const dialog = document.createElement("dialog"); document.body.append(dialog); dialog.showModal(); });
@@ -78,12 +79,52 @@ test("off-screen rows are skipped only while a dialog blocks the page, and nothi
   await page.evaluate(() => document.querySelector("body > dialog[open]:not([id])").remove());
   await restored(page);
 
-  // A dialog that leaves the page usable, and a window of another width.
+  // A dialog that leaves the page usable.
   await page.evaluate(() => { const dialog = document.createElement("dialog"); dialog.id = "zz"; document.body.append(dialog); dialog.show(); });
   await restored(page);
-  await page.evaluate(() => { const dialog = document.querySelector("#zz"); dialog.close(); dialog.showModal(); });
-  await page.setViewportSize({ width: 1200, height: 420 });
+});
+
+test("a column that slides or is dragged skips off-screen rows, and the message being read stays in place", async (t) => {
+  const page = await openPage(t, { width: 1440, height: 420 }, false, { motion: true });
+  await page.evaluate(() => {
+    const view = document.querySelector("#super-thread").parentElement;
+    view.dispatchEvent(new WheelEvent("wheel"));
+    view.scrollTop = view.scrollHeight / 2;
+  });
+  await page.waitForTimeout(600);
+  const reading = () => page.evaluate(() => {
+    const view = document.querySelector("#super-thread").parentElement.getBoundingClientRect();
+    window.__row ||= [...document.querySelectorAll("#super-thread > *")].find((row) => row.getBoundingClientRect().bottom > view.top + 40);
+    return { top: Math.round(window.__row.getBoundingClientRect().top), width: Math.round(view.width) };
+  });
+  const skipsUntilSettled = async () => {
+    await page.waitForFunction(() => document.querySelector("#super-thread > [data-offscreen]"));
+    await restored(page);
+    await page.waitForTimeout(100);
+  };
+  const before = await reading();
+  const path = page.locator("#super-thread .fpath").first();
+  await path.evaluate((link) => link.click());
+  await skipsUntilSettled();
+  const beside = await reading();
+  assert.ok(beside.width < before.width - 100, "the file column takes its room");
+  assert.ok(Math.abs(beside.top - before.top) <= 1, `${before.top} -> ${beside.top}`);
+
+  const grip = await page.locator("#fv-grip").boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, 200);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 60, 200, { steps: 4 });
+  await page.waitForFunction(() => document.querySelector("#super-thread > [data-offscreen]"));
+  await page.waitForTimeout(1300);
+  assert.ok((await look(page))[0].behind > 0, "they wait for the pointer to let go");
+  await page.mouse.up();
   await restored(page);
+  await page.waitForTimeout(100);
+  assert.ok(Math.abs((await reading()).top - before.top) <= 1);
+
+  await page.locator("#file-view [data-fv-close]:visible").click();
+  await skipsUntilSettled();
+  assert.deepEqual(await reading(), before);
 });
 
 test("a screen reader reaches every session and message of a page in use", async (t) => {

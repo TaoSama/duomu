@@ -794,14 +794,16 @@ duomuApp.register(function* (shared) {
       grip.setPointerCapture(e.pointerId);
       document.body.classList.add("dragging"); grip.classList.add("on");
       let x = null, raf = 0, moved = false;
-      const apply = () => { raf = 0; if (x !== null) { moved = true; onMove(x, bounds); } };
+      const apply = () => { raf = 0; if (x === null) return; if (!moved) shared.skipOffscreen(); moved = true; onMove(x, bounds); };
       const move = (ev) => { if (ev.pointerId !== e.pointerId) return; x = ev.clientX; raf ||= requestAnimationFrame(apply); };
       grip.addEventListener("pointermove", move);
       grip.addEventListener("lostpointercapture", () => {
         grip.removeEventListener("pointermove", move);
         if (raf) cancelAnimationFrame(raf), apply();
         document.body.classList.remove("dragging"); grip.classList.remove("on");
-        if (moved) onEnd();
+        if (!moved) return;
+        onEnd();
+        shared.restoreOffscreen();
       }, { once: true });
     });
   }

@@ -44,8 +44,8 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 
 测量用 `scripts/bench/overlay/run.mjs`（参数见 `--help`），两份演示目录交替测。
 
-- **弹窗和 `inert` 会重算整页样式**。`showModal()` 和 `inert` 在打开、关闭时各让所有参与布局的元素重算一次样式，元素越多越慢。`app-behind-dialog.js` 在弹窗打开前（`beforetoggle`）给长列表里屏外的行加 `data-behind` 跳过渲染，页面恢复可用后在空闲时分批去掉。新的长列表加进它的 `LISTS`；要用 `inert` 挡住页面时调 `setInert()`。
-- **只在页面不可用时跳过**。`content-visibility: auto` 跳过的行不在 Chromium 的无障碍树里，页面可用时一行都不能留下。
+- **弹窗和 `inert` 会重算整页样式**。`showModal()` 和 `inert` 在打开、关闭时各让所有参与布局的元素重算一次样式，元素越多越慢。分栏滑出和拖动列宽则每一帧都重排整个对话。`app-offscreen.js` 在这期间给长列表里屏外的行加 `data-offscreen` 跳过渲染，之后在空闲时分批去掉，每批都保持屏幕上的内容不动。新的长列表加进它的 `LISTS`；要用 `inert` 挡住页面时调 `setInert()`。
+- **平时一行都不能留下**。`content-visibility: auto` 跳过的行不在 Chromium 的无障碍树里。
 - **关着的手机抽屉也保留布局**（`content-visibility: hidden`），打开时只需绘制。它的样式不要按开关状态区分尺寸和边距，否则打开时又要重新排版。
 - **长文件先画前几屏**（`app-file-rows.js`）。剩下的行在下一帧之后分段补上；要定位到某一行、恢复滚动位置时传 `allRows`，一次画完。
 - **拖动时会变的尺寸不要继承**。`--side-set`、`--file-w`、`--run-w` 用 `@property` 声明成不继承，值直接写在用到它的元素上。WebKit 不会把显式 `inherit` 的变化传到布局，不能靠它往下传。
