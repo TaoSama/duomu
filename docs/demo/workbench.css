@@ -45,6 +45,9 @@ body.workbench-active .app > .side { display: none; }
 .wb-group h2 { min-width: 0; margin: 0; font-size: calc(var(--fs-small) - .5px); font-weight: var(--fw-normal); letter-spacing: .04em; overflow-wrap: anywhere; }
 .wb-nav .wb-group .wb-icon-btn { opacity: 0; }
 .wb-nav .wb-group:is(:hover, :focus-within, .wb-group-touched) .wb-icon-btn { opacity: 1; }
+@media (pointer: coarse) {
+  .wb-group { --hit-gap-bottom: 6px; }
+}
 .wb-side-foot { margin-top: 8px; padding-top: 8px; border-top: var(--bw) solid var(--line); }
 .wb-key { color: var(--t-meta); padding: 0 5px; border: var(--bw) solid var(--line-2); border-radius: 4px; font: inherit; font-size: var(--fs-tiny); line-height: 17px; }
 .wb-head { grid-area: head; gap: 6px; min-height: 0; padding: 0 16px 0 24px; border: 0; }

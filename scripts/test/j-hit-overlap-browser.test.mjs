@@ -521,61 +521,194 @@ test("12: foldable 710 open-sidebar #mode-seg & .search-strict-btn never steal h
     assert.ok(res.strictHit.hitH >= 43, `710px .search-strict-btn hitH >= 43px: ${JSON.stringify(res.strictHit)}`);
     assert.ok(res.scopeHit.hitH >= 43, `710px .search-scopes button hitH >= 43px: ${JSON.stringify(res.scopeHit)}`);
   });
+
+  // R2 P1-1: foldable workbench sidebar .wb-group action button must not steal top edge of row below
+  await withDemo({ hash: "#/wb/_/modules", width: 710, height: 780, mobile: true }, async (page) => {
+    await page.locator(".wb-nav .wb-group .wb-icon-btn").first().waitFor({ state: "attached" });
+    const res = await page.evaluate(() => {
+      const stolen = [];
+      for (const grp of document.querySelectorAll(".wb-nav .wb-group")) {
+        const btn = grp.querySelector(".wb-icon-btn");
+        const next = grp.nextElementSibling;
+        if (!btn || !next) continue;
+        const br = btn.getBoundingClientRect(), nr = next.getBoundingClientRect();
+        if (br.width < 2 || nr.width < 2) continue;
+        const x = br.left + br.width / 2;
+        for (const dy of [0.5, 1.5]) {
+          const hit = document.elementFromPoint(x, nr.top + dy);
+          if (!next.contains(hit)) {
+            stolen.push({ row: next.textContent.trim().slice(0, 12), dy, hit: hit ? `${hit.tagName}.${hit.className}` : "null" });
+          }
+        }
+      }
+      return stolen;
+    });
+    assert.deepEqual(res, [], `710px workbench sidebar .wb-group button must not steal row top edge: ${JSON.stringify(res)}`);
+  });
+
+  // R2 P1-2: inbox profile dialog body link ("负责人") reaches >=43px touch hit height on phone & landscape
+  for (const vp of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+    await withDemo({ hash: "#/auto/inbox", ...vp, mobile: true }, async (page) => {
+      await page.locator(".inbox-item").first().click();
+      await page.locator(".conv-msg .profile-trigger").first().waitFor({ state: "visible" });
+      await page.locator(".conv-msg .profile-trigger").first().click();
+      await page.locator("dialog.inbox-profile[open] .profile-field .profile-link").first().waitFor({ state: "visible" });
+      const res = await page.evaluate((fnSrc) => {
+        const measure = eval("(" + fnSrc + ")");
+        const el = document.querySelector("dialog.inbox-profile[open] .profile-field .profile-link");
+        el.scrollIntoView({ block: "center" });
+        return measure(el);
+      }, measureTouchHit.toString());
+      assert.ok(res.hitH >= 43, `${vp.width}x${vp.height} profile field link hitH >= 43px: ${JSON.stringify(res)}`);
+    });
+  }
 });
 
-test("13: clearance guard — controls with free vertical space must reach >=43px touch hit height (anti-over-clamping)", async () => {
-  const checks = [
-    { hash: "#/settings/duomu", sels: ["#settings-form .set-actions button.btn.primary", "#settings-form .set-actions button.btn.small", "header.set-head button.btn.small"] },
-    { hash: "#/auto/timers", sels: [".tm-filter-seg button"] },
-    { hash: "#/auto/events/logs", sels: [".events-seg button", ".seg-link", ".log-machine-wrap .pick"] },
-    { hash: "#/devices/stats", sels: ["#hm-prev-d", ".tu-hm-pick-row .pick", ".att-foot-link"] },
-    { hash: "#/auto/kb/map", sels: ["#kb-map-back", "#kb-z-in", "#kb-z-out", "#kb-z-fit", ".kb-map-bar .seg button"] },
-    { hash: "#/wb/_/modules", sels: [".wb-filter-row .wb-chip", ".wb-hero-tools button.btn.small"] },
-    { hash: "#/wb/_/overview", sels: [".wb-module-back"] },
-    { hash: "#/wb/_/messages", sels: [".wb-messages-toolbar .inbox-chip", ".wb-messages-toolbar > button.icon-btn", ".wb-messages-tools > button.icon-btn"] },
-    { hash: "#/wb", sels: [".wb-agenda-section button"] },
-    { hash: "#/wb/ext-11a0b2c3d4e5f60718293a4b5c6d", sels: ["#wb-acts .wb-assist", "#wb-acts .wb-icon-btn", ".wb-ext-value button.btn.small"] },
-    { hash: "#/settings/shortcuts", sels: [".shortcut-platform button"] },
-    { hash: "#/collie", sels: [".md-code-copy", ".md-code-share", ".prompt-buttons-code [data-prompt-button]"] },
+test("13: automatic clearance guard — any shared-class control with free vertical space must reach >=43px", async () => {
+  const routes = [
+    "#/collie",
+    "#/p/w16%3Ap1",
+    "#/tasks",
+    "#/settings/duomu",
+    "#/settings/general",
+    "#/settings/scopes",
+    "#/settings/shortcuts",
+    "#/auto/timers",
+    "#/auto/events/logs",
+    "#/auto/memory",
+    "#/auto/hooks",
+    "#/auto/hooks/markets",
+    "#/auto/hooks/ext/github",
+    "#/auto/hooks/ext/kb",
+    "#/auto/hooks/ext/small-model",
+    "#/auto/hooks/ext/lark-bot",
+    "#/auto/hooks/ext/lark-bot/default",
+    "#/auto/hooks/ext/prompt-buttons",
+    "#/auto/kb/map",
+    "#/devices/connect",
+    "#/devices/machines",
+    "#/devices/stats",
+    "#/changelog",
+    "#/wb",
+    "#/wb/_/modules",
+    "#/wb/_/overview",
+    "#/wb/_/settings",
+    "#/wb/_/messages",
+    "#/wb/ext-11a0b2c3d4e5f60718293a4b5c6d",
   ];
-  await withDemo({ hash: "#/settings/duomu", width: 390, height: 844, mobile: true }, async (page) => {
-    const failures = [];
-    for (const { hash, sels } of checks) {
-      await page.evaluate((h) => { location.hash = h; }, hash);
-      await page.locator(sels[0]).first().waitFor({ state: "visible", timeout: 4000 });
-      await page.waitForTimeout(120);
-      const res = await page.evaluate(({ sels, fnSrc }) => {
-        const measure = eval("(" + fnSrc + ")");
-        return sels.map((sel) => {
-          const el = document.querySelector(sel);
-          if (!el) return { sel, missing: true };
-          el.scrollIntoView({ block: "center" });
-          const m = measure(el);
-          return { sel, h: m.h, hitH: m.hitH };
+  const CONTROL_SEL = [
+    "button.btn", "a.btn", "summary.btn",
+    "button.icon-btn", "a.icon-btn",
+    ".seg > button", "button.pick", ".chip-btn",
+    ".inbox-chip", ".wb-chip",
+    ".md-code-copy", ".md-code-share",
+    ".prompt-buttons [data-prompt-button]",
+    ".seg-link", ".att-foot-link", ".hs-sec-link",
+    ".wb-agenda-section button",
+    ".inbox-profile .profile-link",
+  ].join(", ");
+
+  const scanCurrentPage = async (page, route) => page.evaluate(({ sel, route }) => {
+    const INTER = 'button, a[href], input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="tab"], [role="switch"], [role="combobox"]';
+    const vh = window.innerHeight, vw = window.innerWidth;
+    const owns = (el, h) => {
+      if (!h) return false;
+      if (h === el || el.contains(h)) return true;
+      const lbl = el.closest("label");
+      return !!(lbl && (h === lbl || lbl.contains(h)));
+    };
+    const isInteractiveOther = (el, h) => {
+      if (!h || owns(el, h)) return false;
+      const inter = h.closest?.(INTER);
+      return !!(inter && !owns(el, inter));
+    };
+    const activeDialog = [...document.querySelectorAll("dialog[open]")].pop();
+    const root = activeDialog || document;
+    const bad = [];
+    for (const el of root.querySelectorAll(sel)) {
+      if (el.disabled || el.classList.contains("touch-hit-none")) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none" || parseFloat(cs.opacity) < 0.05) continue;
+      const r0 = el.getBoundingClientRect();
+      if (r0.width < 10 || r0.height < 10) continue;
+      if (r0.right <= 2 || r0.left >= vw - 2) continue;
+      if (r0.bottom <= 72 || r0.top >= vh - 72 || r0.top < 72 || r0.bottom > vh - 72) {
+        el.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      const r = el.getBoundingClientRect();
+      if (r.width < 10 || r.height < 10 || r.bottom <= 2 || r.top >= vh - 2 || r.right <= 2 || r.left >= vw - 2) continue;
+      const cx = Math.max(2, Math.min(vw - 2, r.left + r.width / 2));
+      const cy = Math.max(2, Math.min(vh - 2, r.top + r.height / 2));
+      if (!owns(el, document.elementFromPoint(cx, cy))) continue;
+      let topY = cy, botY = cy;
+      for (let y = Math.floor(cy); y >= Math.max(0, Math.floor(r.top - 24)); y--) {
+        if (owns(el, document.elementFromPoint(cx, y))) topY = y;
+        else if (y < r.top) break;
+      }
+      for (let y = Math.ceil(cy); y <= Math.min(vh - 1, Math.ceil(r.bottom + 24)); y++) {
+        if (owns(el, document.elementFromPoint(cx, y))) botY = y;
+        else if (y > r.bottom) break;
+      }
+      const hitH = botY - topY + 1;
+      if (hitH >= 43) continue;
+      // Measure geometric free clearance beyond [topY, botY] up to 15px each side.
+      // Stop at viewport edge, any clipping overflow ancestor, or another interactive element.
+      let clipTop = 0, clipBot = vh - 1;
+      for (let q = el.parentElement; q && q !== document.documentElement; q = q.parentElement) {
+        const qs = getComputedStyle(q);
+        if (qs.overflowY !== "visible" || qs.overflowX !== "visible") {
+          const qr = q.getBoundingClientRect();
+          clipTop = Math.max(clipTop, Math.ceil(qr.top));
+          clipBot = Math.min(clipBot, Math.floor(qr.bottom));
+        }
+      }
+      let upFree = 0;
+      for (let d = 1; d <= 15; d++) {
+        const y = topY - d;
+        if (y < clipTop) break;
+        const h = document.elementFromPoint(cx, y);
+        if (isInteractiveOther(el, h)) break;
+        upFree = d;
+      }
+      let dnFree = 0;
+      for (let d = 1; d <= 15; d++) {
+        const y = botY + d;
+        if (y > clipBot) break;
+        const h = document.elementFromPoint(cx, y);
+        if (isInteractiveOther(el, h)) break;
+        dnFree = d;
+      }
+      if (hitH + upFree + dnFree >= 44) {
+        const txt = (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 20);
+        bad.push({
+          route,
+          el: `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${String(el.className || "").trim().split(/\s+/).slice(0, 2).join(".")}`,
+          txt,
+          visH: +r.height.toFixed(1),
+          hitH,
+          upFree,
+          dnFree,
         });
-      }, { sels, fnSrc: measureTouchHit.toString() });
-      for (const item of res) {
-        if (item.missing || item.hitH < 43) failures.push({ hash, ...item });
       }
     }
-    // Also check quota panel .hs-ref, .hs-close, .hs-sec-link
+    return bad;
+  }, { sel: CONTROL_SEL, route });
+
+  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true }, async (page) => {
+    const failures = [];
+    for (const route of routes) {
+      await page.evaluate((h) => { location.hash = h; }, route);
+      await page.waitForTimeout(160);
+      failures.push(...await scanCurrentPage(page, route));
+    }
+    // Also scan quota panel overlay
     await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.waitForTimeout(120);
     await page.locator("#duomu-hdr-slots .hs-trigger").click();
     await page.locator("#duomu-hdr-slots .hs-panel:not([hidden])").waitFor({ state: "visible" });
-    await page.waitForTimeout(100);
-    const hsRes = await page.evaluate((fnSrc) => {
-      const measure = eval("(" + fnSrc + ")");
-      return [".hs-ref", ".hs-close", ".hs-sec-link"].map((sel) => {
-        const el = document.querySelector(`.hs-panel ${sel}`);
-        if (!el) return { sel, missing: true };
-        el.scrollIntoView({ block: "center" });
-        const m = measure(el);
-        return { sel, h: m.h, hitH: m.hitH };
-      });
-    }, measureTouchHit.toString());
-    for (const item of hsRes) {
-      if (item.missing || item.hitH < 43) failures.push({ hash: "#/collie(quota)", ...item });
-    }
-    assert.deepEqual(failures, [], `spacious controls must reach >=43px touch hit height: ${JSON.stringify(failures)}`);
+    await page.waitForTimeout(80);
+    failures.push(...await scanCurrentPage(page, "#/collie(quota)"));
+
+    assert.deepEqual(failures, [], `shared-class controls with free vertical clearance must reach >=43px: ${JSON.stringify(failures, null, 2)}`);
   });
 });
