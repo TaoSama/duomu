@@ -46,7 +46,7 @@
   display: flex; align-items: center; gap: 9px; margin: 8px 0;
   color: var(--info); font-size: var(--fs-small); white-space: nowrap;
 }
-.super-unread-separator::after {
+.super-unread-separator::before, .super-unread-separator::after {
   content: ""; height: var(--bw); flex: 1;
   background: color-mix(in srgb, var(--info) 32%, var(--line));
 }
@@ -490,4 +490,7 @@ a.pending-jump { padding-right: 10px; }
   .pending-wrap .pending-item :is(button, a).pending-jump { min-height: 44px; }
   .pending-wrap .pending-defer, .pending-wrap .pending-item .pending-x { width: 44px; height: 44px; }
   .pending-wrap .pending-item .pending-x::after, .pending-wrap .pending-defer::after { content: none; }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .super-unread-separator::before { display: none; }
 }

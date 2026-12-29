@@ -27,20 +27,20 @@ const MIME = {
   ".json": "application/json",
 };
 
-// Enrich demo /api/super + SSE with 32 extra topics, pinned items, and an
-// on-demand unread message trigger so geometry assertions exercise dense dots,
-// pinned expand/collapse, and unread separator + #super-jump badge together.
+// Enrich demo /api/super + SSE with 42 extra topics (>= 44 total), pinned items,
+// and an on-demand unread message trigger so geometry assertions exercise dense dots
+// (even at 1440x900), pinned expand/collapse, active-dot scrolling, and unread separator.
 const DEMO_PATCH = `
 ;(() => {
   let lastSuperPayload = null;
   const superListeners = [];
   const extra = [];
   const extraTopics = [];
-  for (let i = 1; i <= 32; i++) {
+  for (let i = 1; i <= 42; i++) {
     const tname = "话题 " + String(i).padStart(2, "0");
     const uid = "e" + (900 + i * 2);
     const cid = "e" + (901 + i * 2);
-    const at = new Date(Date.now() - (40 - i) * 60000).toISOString();
+    const at = new Date(Date.now() - (50 - i) * 60000).toISOString();
     extra.push({ id: uid, role: "user", text: "第 " + i + " 个话题的示例提问，验证右侧圆点与输入框、钉住栏边界。", at, topic: tname });
     extra.push({ id: cid, role: "collie", text: "已收到第 " + i + " 个话题的处理进展摘要。", at, topic: tname });
     extraTopics.push({ name: tname, color: ((i - 1) % 12) + 1, state: i <= 6 ? "doing" : "done", count: 2, latest: at, pending_ids: [] });
@@ -202,8 +202,13 @@ async function readMainGeometry(page) {
       }
     }
     const dotsEl = document.querySelector("#collie-rail-dots");
+    const viewEl = document.querySelector("#v-duomu");
+    const railEl = document.querySelector("#collie-rail");
+    const scrubEl = document.querySelector("#mobile-topic-scrub");
     const firstDot = document.querySelector("#collie-rail .tr-dot");
     const firstPip = document.querySelector("#collie-rail .tr-pip");
+    const lastDot = dotsEl?.querySelector(".tr-dot:last-of-type");
+    const lastDotRect = lastDot ? lastDot.getBoundingClientRect() : null;
     return {
       head: box("#v-duomu > .d-head"),
       viewer: box("#v-duomu > .viewer"),
@@ -221,6 +226,11 @@ async function readMainGeometry(page) {
       sep: box("#super-unread-separator"),
       sepText,
       dotsScrollable: dotsEl ? dotsEl.scrollHeight > dotsEl.clientHeight : false,
+      dotsScrollTop: dotsEl ? dotsEl.scrollTop : 0,
+      lastDotRect: lastDotRect ? { top: lastDotRect.top, bottom: lastDotRect.bottom } : null,
+      viewHasBoundVar: !!(viewEl?.style.getPropertyValue("--rail-bound-mid") || viewEl?.style.getPropertyValue("--rail-bound-h")),
+      railHasBoundVar: !!(railEl?.style.getPropertyValue("--rail-bound-mid") && railEl?.style.getPropertyValue("--rail-bound-h")),
+      scrubHasBoundVar: !!(scrubEl?.style.getPropertyValue("--rail-bound-mid") && scrubEl?.style.getPropertyValue("--rail-bound-h")),
       dotHeight: firstDot ? firstDot.getBoundingClientRect().height : 0,
       pipHeight: firstPip ? firstPip.getBoundingClientRect().height : 0,
       docOverflow: document.documentElement.scrollWidth > innerWidth + 1,
@@ -268,6 +278,14 @@ function assertUnreadJumpClearance(g, label) {
   assert.equal(rectsOverlap(g.badge, g.sepText), false, `${label}: #super-unread-count badge overlaps unread separator text (${JSON.stringify(g.badge)} vs ${JSON.stringify(g.sepText)})`);
 }
 
+function assertDesktopUnreadCentered(g, label) {
+  assert.ok(g.sep && g.sepText, `${label}: unread separator and text must be visible`);
+  const sepCenter = (g.sep.left + g.sep.right) / 2;
+  const textCenter = (g.sepText.left + g.sepText.right) / 2;
+  assert.ok(Math.abs(textCenter - sepCenter) <= 3, `${label}: desktop unread separator text must stay centered (textCenter=${textCenter}, sepCenter=${sepCenter})`);
+  assert.ok(g.sepText.left - g.sep.left > 40, `${label}: desktop unread separator ::before line must stay visible (offset=${g.sepText.left - g.sep.left})`);
+}
+
 async function setupDenseComposerAndUnread(page) {
   await page.locator("#v-duomu").waitFor({ state: "visible", timeout: 10000 });
   await page.waitForSelector("#ptx-bar", { state: "visible", timeout: 10000 });
@@ -310,12 +328,12 @@ test("thread rail bounds and unread jump clearance across foldable, mobile, tabl
   const matrix = [
     { name: "390-touch", width: 390, height: 844, touch: true, expectScrub: true },
     { name: "680-touch", width: 680, height: 780, touch: true, expectRail: true, checkSidebarToggle: true },
-    { name: "710-touch", width: 710, height: 780, touch: true, expectRail: true, checkSidebarToggle: true, checkPinnedExpand: true, checkKeyboard: true },
+    { name: "710-touch", width: 710, height: 780, touch: true, expectRail: true, checkSidebarToggle: true, checkPinnedExpand: true, checkKeyboard: true, checkActiveDotScroll: true },
     { name: "710-mouse", width: 710, height: 780, touch: false, expectRail: true, checkSidebarToggle: true },
     { name: "820-touch", width: 820, height: 780, touch: true, expectRail: true, checkSidebarToggle: true },
-    { name: "820-mouse", width: 820, height: 780, touch: false, expectRail: true },
-    { name: "1024-desktop", width: 1024, height: 768, touch: false, expectRail: true, checkDesktopJump: true, checkSidebarToggle: true },
-    { name: "1440-desktop", width: 1440, height: 900, touch: false, expectRail: true, checkDesktopJump: true },
+    { name: "820-mouse", width: 820, height: 780, touch: false, expectRail: true, desktopUnreadCentered: true },
+    { name: "1024-desktop", width: 1024, height: 768, touch: false, expectRail: true, checkDesktopJump: true, desktopUnreadCentered: true, checkSidebarToggle: true, checkActiveDotScroll: true },
+    { name: "1440-desktop", width: 1440, height: 900, touch: false, expectRail: true, checkDesktopJump: true, desktopUnreadCentered: true, checkActiveDotScroll: true },
   ];
 
   for (const cfg of matrix) {
@@ -324,16 +342,83 @@ test("thread rail bounds and unread jump clearance across foldable, mobile, tabl
       await setupDenseComposerAndUnread(page);
       const g = await readMainGeometry(page);
 
+      assert.equal(g.viewHasBoundVar, false, `${cfg.name}: --rail-bound-* must not be written on #v-duomu`);
+      assert.equal(g.railHasBoundVar, true, `${cfg.name}: --rail-bound-* must be written on #collie-rail`);
+      assert.equal(g.scrubHasBoundVar, true, `${cfg.name}: --rail-bound-* must be written on #mobile-topic-scrub`);
+
       if (cfg.expectRail) {
         assert.ok(g.rail, `${cfg.name}: #collie-rail should be visible`);
         assert.ok(g.dots, `${cfg.name}: #collie-rail-dots should be visible`);
-        assert.equal(g.dotsScrollable, true, `${cfg.name}: 34 topic dots should scroll inside bounded .tr-dots`);
+        assert.equal(g.dotsScrollable, true, `${cfg.name}: 44+ topic dots should scroll inside bounded .tr-dots`);
       }
       if (cfg.expectScrub) {
         assert.ok(g.scrub, `${cfg.name}: #mobile-topic-scrub should be visible`);
       }
       assertRailAndScrubBounds(g, `${cfg.name} initial`);
-      assertUnreadJumpClearance(g, `${cfg.name} initial`);
+      if (cfg.desktopUnreadCentered) {
+        assertDesktopUnreadCentered(g, `${cfg.name} initial`);
+      } else {
+        assertUnreadJumpClearance(g, `${cfg.name} initial`);
+      }
+
+      if (cfg.checkActiveDotScroll) {
+        // 1. Scroll conversation to bottom and verify active last dot scrolls into view inside .tr-dots
+        //    without moving window scroll or pulling viewer off the bottom.
+        await page.evaluate(() => {
+          const sc = document.querySelector("#v-duomu > .viewer");
+          sc.scrollTop = sc.scrollHeight;
+        });
+        await page.waitForTimeout(150);
+        const atBottom = await readMainGeometry(page);
+        assert.ok(atBottom.dots && atBottom.lastDotRect, `${cfg.name}: dots and active last dot must exist`);
+        assert.ok(
+          atBottom.lastDotRect.top >= atBottom.dots.top - 0.5 && atBottom.lastDotRect.bottom <= atBottom.dots.bottom + 0.5,
+          `${cfg.name}: active last topic dot must scroll into visible .tr-dots (${JSON.stringify(atBottom.lastDotRect)} vs ${JSON.stringify(atBottom.dots)})`
+        );
+        const bottomScroll = await page.evaluate(() => {
+          const sc = document.querySelector("#v-duomu > .viewer");
+          return { winY: window.scrollY, gap: sc.scrollHeight - sc.scrollTop - sc.clientHeight };
+        });
+        assert.equal(bottomScroll.winY, 0, `${cfg.name}: scrolling dots must not scroll window`);
+        assert.ok(bottomScroll.gap <= 2, `${cfg.name}: scrolling dots must not pull viewer away from bottom (gap=${bottomScroll.gap})`);
+
+        // 2. Scroll conversation near top (avoiding earlier-history auto-load at scrollTop=0)
+        //    and verify first dot scrolls back into view without moving viewer/window.
+        await page.evaluate(() => {
+          const sc = document.querySelector("#v-duomu > .viewer");
+          sc.scrollTop = 220;
+        });
+        await page.waitForTimeout(150);
+        const atTop = await page.evaluate(() => {
+          const sc = document.querySelector("#v-duomu > .viewer");
+          const d = document.querySelector("#collie-rail-dots");
+          const first = d.querySelector(".tr-dot");
+          const dr = d.getBoundingClientRect(), fr = first.getBoundingClientRect();
+          return { winY: window.scrollY, viewerTop: sc.scrollTop, drTop: dr.top, drBottom: dr.bottom, frTop: fr.top, frBottom: fr.bottom };
+        });
+        assert.equal(atTop.winY, 0, `${cfg.name}: scrolling dots up must not scroll window`);
+        assert.equal(atTop.viewerTop, 220, `${cfg.name}: scrolling dots up must not move viewer.scrollTop`);
+        assert.ok(atTop.frTop >= atTop.drTop - 0.5 && atTop.frBottom <= atTop.drBottom + 0.5, `${cfg.name}: first dot must scroll back into view`);
+
+        // Return to bottom so dots scroll down again, then verify manual scroll / hover protection.
+        await page.evaluate(() => {
+          const sc = document.querySelector("#v-duomu > .viewer");
+          sc.scrollTop = sc.scrollHeight;
+        });
+        await page.waitForTimeout(150);
+        if (!cfg.touch) await page.locator("#collie-rail-dots").hover();
+        await page.evaluate(() => {
+          const d = document.querySelector("#collie-rail-dots");
+          d.scrollTop = 0;
+          d.dispatchEvent(new Event("scroll"));
+          const sc = document.querySelector("#v-duomu > .viewer");
+          sc.dispatchEvent(new Event("scroll"));
+        });
+        await page.waitForTimeout(150);
+        const manualScrollTop = await page.evaluate(() => document.querySelector("#collie-rail-dots").scrollTop);
+        assert.equal(manualScrollTop, 0, `${cfg.name}: manual .tr-dots scroll must not be hijacked back to bottom`);
+        if (!cfg.touch) await page.mouse.move(10, 10);
+      }
 
       if (cfg.checkDesktopJump) {
         const jumpCenter = (g.jump.left + g.jump.right) / 2;
@@ -407,20 +492,37 @@ test("thread rail bounds and unread jump clearance across foldable, mobile, tabl
     // Expand pane composer to multiline + trigger lazy history index so rail has 39 dots
     await page.locator("#pane-rail .tr-dot").first().hover();
     await page.waitForFunction(() => document.querySelectorAll("#pane-rail .tr-dot").length >= 20, { timeout: 5000 }).catch(() => {});
+    await page.mouse.move(10, 10);
     await page.evaluate(() => {
       const ta = document.querySelector("#detail textarea");
       if (ta) {
         ta.value = "行 1\n行 2\n行 3\n行 4\n行 5";
         ta.dispatchEvent(new Event("input", { bubbles: true }));
       }
+      const v = document.querySelector("#viewer");
+      if (v) v.scrollTop = v.scrollHeight;
     });
     await page.waitForTimeout(150);
     const paneGeo = await page.evaluate(() => {
+      const detail = document.querySelector("#detail");
       const v = document.querySelector("#viewer").getBoundingClientRect();
-      const r = document.querySelector("#pane-rail").getBoundingClientRect();
-      return { vTop: v.top, vBottom: v.bottom, rTop: r.top, rBottom: r.bottom };
+      const rail = document.querySelector("#pane-rail");
+      const r = rail.getBoundingClientRect();
+      const dots = rail.querySelector(".tr-dots");
+      const dr = dots.getBoundingClientRect();
+      const lastDot = dots.querySelector(".tr-dot:last-of-type")?.getBoundingClientRect();
+      return {
+        vTop: v.top, vBottom: v.bottom, rTop: r.top, rBottom: r.bottom,
+        drTop: dr.top, drBottom: dr.bottom,
+        lastDotTop: lastDot?.top ?? 0, lastDotBottom: lastDot?.bottom ?? 0,
+        detailHasBoundVar: !!(detail?.style.getPropertyValue("--rail-bound-mid") || detail?.style.getPropertyValue("--rail-bound-h")),
+        railHasBoundVar: !!(rail?.style.getPropertyValue("--rail-bound-mid") && rail?.style.getPropertyValue("--rail-bound-h")),
+      };
     });
     assert.ok(paneGeo.rTop >= paneGeo.vTop - 0.5 && paneGeo.rBottom <= paneGeo.vBottom + 0.5, `pane-rail escaped #viewer: ${JSON.stringify(paneGeo)}`);
+    assert.equal(paneGeo.detailHasBoundVar, false, "pane-rail: --rail-bound-* must not be written on #detail");
+    assert.equal(paneGeo.railHasBoundVar, true, "pane-rail: --rail-bound-* must be written on #pane-rail");
+    assert.ok(paneGeo.lastDotTop >= paneGeo.drTop - 0.5 && paneGeo.lastDotBottom <= paneGeo.drBottom + 0.5, `pane-rail active last dot must be visible in .tr-dots: ${JSON.stringify(paneGeo)}`);
     assert.deepEqual(errors, [], "pane rail: zero page errors");
   });
 });

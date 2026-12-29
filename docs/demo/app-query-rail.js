@@ -42,6 +42,7 @@ duomuApp.register(function* (shared) {
     const scroller = () => (0, shared.viewScroller)(kind);
     const viewerEl = kind === "pane" ? $("#viewer") : view.querySelector(":scope > .viewer");
     let tipTimer = 0, refreshRAF = 0, syncRAF = 0, lastBoundSig = "";
+    let dotsTouching = false, dotsManualUntil = 0, lastAutoScrollTop = -1;
     function syncBounds() {
       if (!active() || !viewerEl) return;
       const vr = view.getBoundingClientRect(), cr = viewerEl.getBoundingClientRect();
@@ -53,9 +54,10 @@ duomuApp.register(function* (shared) {
       const sig = `${mid}|${maxH}|${tight ? 1 : 0}`;
       if (sig === lastBoundSig) return;
       lastBoundSig = sig;
-      view.style.setProperty("--rail-bound-mid", `${mid}px`);
-      view.style.setProperty("--rail-bound-h", `${maxH}px`);
+      rail.style.setProperty("--rail-bound-mid", `${mid}px`);
+      rail.style.setProperty("--rail-bound-h", `${maxH}px`);
       rail.classList.toggle("is-cramped", tight);
+      if (!tight) scheduleSync();
     }
     const currentKey = () => (0, shared.routeKeyFor)(kind, kind === "pane" ? shared.current : shared.extCur);
     const active = () => {
@@ -175,10 +177,19 @@ duomuApp.register(function* (shared) {
       state.items.forEach((it, i) => { const top = it.target?.getBoundingClientRect?.().top; if (top != null && top <= anchor) best = i; });
       if (atBottom) for (let i = state.items.length - 1; i >= 0; i--) if (state.items[i].target) { best = i; break; }
       state.active = best;
+      let activeDot = null;
       dots.querySelectorAll(".tr-dot").forEach((btn) => {
         const idx = Number(btn.dataset.queryIdx), it = state.items[idx];
         btn.classList.toggle("is-visible", shown.has(idx)); btn.classList.toggle("is-selected", !!it && (it.query === state.selected || it.target === state.selected));
+        if (idx === best) activeDot = btn;
       });
+      if (activeDot && !rail.hidden && dots.scrollHeight > dots.clientHeight && !dotsTouching && Date.now() >= dotsManualUntil && !dots.matches(":hover")) {
+        const dr = dots.getBoundingClientRect(), br = activeDot.getBoundingClientRect();
+        if (dr.height > 0 && (br.top < dr.top + 4 || br.bottom > dr.bottom - 4)) {
+          dots.scrollTop += (br.top + br.height / 2) - (dr.top + dr.height / 2);
+          lastAutoScrollTop = dots.scrollTop;
+        }
+      }
     }
     const scheduleSync = () => { if (!syncRAF) syncRAF = requestAnimationFrame(() => { syncRAF = 0; syncActive(); }); };
     const scheduleRefresh = () => { if (!refreshRAF) refreshRAF = requestAnimationFrame(() => { refreshRAF = 0; refresh(); }); };
@@ -397,6 +408,14 @@ duomuApp.register(function* (shared) {
     dots.addEventListener("pointerenter", (ev) => { clearTimeout(tipTimer); if (ev.pointerType !== "touch") startPrefetch(); });
     dots.addEventListener("pointerover", (ev) => { if (ev.pointerType !== "touch") showTip(ev.target.closest("[data-query-idx]")); });
     dots.addEventListener("focusin", (ev) => { startPrefetch(); showTip(ev.target.closest("[data-query-idx]")); });
+    dots.addEventListener("wheel", () => { dotsManualUntil = Date.now() + 1500; }, { passive: true });
+    dots.addEventListener("pointerdown", () => { dotsTouching = true; dotsManualUntil = Date.now() + 1500; }, { passive: true });
+    addEventListener("pointerup", () => { if (dotsTouching) { dotsTouching = false; dotsManualUntil = Date.now() + 1500; } }, { passive: true });
+    addEventListener("pointercancel", () => { if (dotsTouching) { dotsTouching = false; dotsManualUntil = Date.now() + 1500; } }, { passive: true });
+    dots.addEventListener("scroll", () => {
+      if (lastAutoScrollTop >= 0 && Math.abs(dots.scrollTop - lastAutoScrollTop) <= 1) return;
+      dotsManualUntil = Date.now() + 1500;
+    }, { passive: true });
     tip.addEventListener("pointerenter", () => clearTimeout(tipTimer));
     rail.addEventListener("pointerleave", () => { tipTimer = setTimeout(() => { tip.hidden = true; }, 140); });
     dots.addEventListener("click", (ev) => { const b = ev.target.closest("[data-query-idx]"); if (b) jump(Number(b.dataset.queryIdx)); });
