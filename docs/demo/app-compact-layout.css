@@ -146,10 +146,6 @@
     padding-left: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-left));
     padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-right));
   }
-  .app:not(.sidebar-collapsed) .cbar .chips {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
-  }
 
   .view .d-head:has(.hdr-slots:not([hidden])) { flex-wrap: wrap; padding-bottom: 6px; }
   .view .hdr-slots {
@@ -260,7 +256,7 @@
 /* Typing on an unfolded phone or touch tablet: both columns stay, the rows above
    the messages give way, and the keyboard covers the foot of the sidebar. */
 @media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
-  .split-typing #v-duomu :is(.crew, .thread-rail, #duomu-hdr-slots, .ptx-bar, #pending-wrap),
+  .split-typing #v-duomu :is(.crew, .thread-rail, #duomu-hdr-slots, .ptx-bar),
   .split-typing :is(#detail, #v-ext) > .d-head > .hdr-slots,
   .split-typing #v-auto.inbox-detail-open > :is(.d-head, .tabs) { display: none; }
   .split-typing #v-auto.inbox-detail-open > #auto-body { padding-block: 6px; }

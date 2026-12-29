@@ -2,7 +2,6 @@
 // 1) Locked disambiguated project rows keep >=6-char machine names untruncated across foldable 222/268/360 and phone 390 drawer.
 // 2) Feishu task fold restores its fold chevron on foldable while keeping default-collapsed sidebar.
 // 3) Landscape Today aligns all 4 readings on one row and pairs module summaries cleanly without touching portrait/desktop.
-// 4) Foldable 800x680 split-typing hides #pending-wrap to give the message viewer extra room.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -277,29 +276,4 @@ test("landscape Today aligns 4 readings on 1 row and pairs summaries cleanly wit
     getComputedStyle(document.querySelector("#v-wb .wb-agenda-mobile-glance")).gridTemplateColumns.trim().split(/\s+/).length,
   );
   assert.equal(portCols, 2, "portrait 390x844 Today remains 2-column");
-});
-
-test("foldable 800x680 split-typing hides #pending-wrap to give the message viewer more height", async (t) => {
-  const page = await openDemo(t, { width: 800, height: 680, os: "android", lang: "zh" });
-  if (await page.locator("#app.sidebar-collapsed").count()) {
-    await page.locator("#v-duomu .sidebar-toggle").tap();
-    await page.waitForFunction(() => !document.getElementById("app").classList.contains("sidebar-collapsed"));
-  }
-  await page.locator("#super-input").tap();
-  await page.evaluate(() => {
-    document.documentElement.style.setProperty("--vh", "360px");
-    document.documentElement.classList.add("kb-open");
-    Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 360 });
-    window.visualViewport.dispatchEvent(new Event("resize"));
-  });
-  await page.waitForFunction(() => document.documentElement.classList.contains("split-typing"));
-
-  const kb = await page.evaluate(() => ({
-    pendingH: Math.round(document.getElementById("pending-wrap").getBoundingClientRect().height),
-    viewerH: Math.round(document.querySelector("#v-duomu > .viewer").getBoundingClientRect().height),
-    sideW: Math.round(document.querySelector(".side").getBoundingClientRect().width),
-  }));
-  assert.equal(kb.pendingH, 0, `800x680 split-typing hides #pending-wrap (got ${kb.pendingH}px)`);
-  assert.ok(kb.viewerH >= 110, `800x680 split-typing reclaims viewer height >=110px (got ${kb.viewerH}px)`);
-  assert.ok(kb.sideW >= 220, `800x680 split-typing keeps sidebar visible (${kb.sideW}px)`);
 });
