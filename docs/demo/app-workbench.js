@@ -120,7 +120,7 @@ duomuApp.register(function* (shared) {
   function workbenchAgenda(workerProgress) {
     const snapshot = { ...workbenchAgendaInputs(), router: shared.sup.router,
       machines: shared.localState.machines, inbox: shared.autoData.inbox,
-      alerts: workbenchAlerts(), alertInlineSnoozeId: shared.topAlertInlineSnoozeId || "" };
+      alerts: workbenchAlerts(), alertInlineSnoozeId: shared.view === "wb" ? (shared.topAlertInlineSnoozeId || "") : "" };
     if (shared.view !== "wb" || (shared.current && shared.current !== window.duomuWorkbenchShell.completedTasksPage && !shared.current.startsWith("_/item/"))) return snapshot;
     return {
       ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),

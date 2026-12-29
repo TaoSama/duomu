@@ -255,6 +255,7 @@ test("Feishu content opens in the file reader and closes with it", () => {
   assert.equal(pathEl.textContent, "飞书文档");
   assert.equal(bars.at(-1).wideHref, "https://team.feishu.cn/docx/D1?web");
   assert.equal(bars.at(-1).wideTitle, "在浏览器中打开");
+  assert.equal(bars.at(-1).wideKey, "reader.openInBrowser");
   const cur = h.shared.fvCur;
   assert.equal(cur.kind, "lark");
   assert.equal(cur.node, "飞书文档");
