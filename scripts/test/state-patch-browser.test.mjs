@@ -153,7 +153,7 @@ async function signOutElsewhere(page, account) {
 async function signIn(page, account) {
   account.signedIn = true;
   await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
-  await page.waitForFunction(() => !document.querySelector("#app").hidden && document.querySelector("#login").hidden);
+  await page.waitForFunction(() => document.querySelector("#app")?.hidden === false && document.querySelector("#login")?.hidden === true);
 }
 const snapshot = (page) => page.evaluate(() => { dispatchEvent(new Event("pagehide")); return localStorage.getItem("duomu.snap") || ""; });
 
@@ -238,7 +238,7 @@ test("a new account whose chat fails to load does not get the previous one's", a
   account.signedIn = account.quiet = true;
   account.failing = ["/api/super"];
   await page.evaluate(() => { document.querySelector("#login-token").value = "token"; document.querySelector("#login-form").requestSubmit(); });
-  await page.waitForFunction(() => !document.querySelector("#app").hidden && document.querySelector("#login").hidden);
+  await page.waitForFunction(() => document.querySelector("#app")?.hidden === false && document.querySelector("#login")?.hidden === true);
   await until(() => streams.length === 2, "the second account has its own stream");
   assert.equal((await page.evaluate(() => document.body.textContent)).includes("first account"), false);
 });
