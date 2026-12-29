@@ -4,6 +4,11 @@ duomuApp.register(function* (shared) {
     get showLogin() { return showLogin; },
     get setLoginError() { return setLoginError; },
     get setBootScreen() { return setBootScreen; },
+    get forgetAccount() { return forgetAccount; },
+    get holdAuthGen() { return holdAuthGen; },
+    get authChanged() { return authChanged; },
+    get changeAuthGen() { return changeAuthGen; },
+    get startOver() { return startOver; },
     get login() { return login; },
     get pair() { return pair; },
     get initialPaneState() { return initialPaneState; },
@@ -89,6 +94,22 @@ duomuApp.register(function* (shared) {
       ? (globalThis.DuomuI18n?.localizeServerText?.(loginError.raw) ?? loginError.raw)
       : (globalThis.DuomuI18n?.t("login.badToken") ?? "令牌不对");
   }
+  // Whoever signs in next must not see, or keep receiving, what this account had.
+  // Requests still under way are void too: api() checks signOutVersion.
+  function forgetAccount() {
+    liveEv?.close();
+    liveEv = null;
+    signedOut = true;
+    for (const r of shared.remote?.values() ?? []) dropHub(r);
+    shared.remote?.clear();
+    shared.closeStream?.();
+    shared.closeExt?.();
+    globalThis.clearInterval?.(shared.extTimer); // boot starts it again
+    sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
+    state = localState = initialPaneState;
+    shared.ext = [];
+    shared.hist = [];
+  }
   function showLogin() {
     // Invalidate boot work and older authenticated responses on every 401
     // session transition. Test/embed hosts may not provide the counter.
@@ -112,6 +133,7 @@ duomuApp.register(function* (shared) {
     if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();
     (0, shared.dropSnap)();
     shared.forgetAllThreads?.();
+    forgetAccount();
     shared.resetLeaderPins?.();
     (0, shared.cancelBootRetry)?.();
     setBootScreen("hidden");
@@ -126,11 +148,33 @@ duomuApp.register(function* (shared) {
     shared.sharePicker.auth(false);
     setTimeout(() => (0, shared.$)("#login-token").focus(), 50);
   }
+  // "auth-gen" changes with every sign-in and sign-out, in any tab. What a page
+  // loaded under another one is void: boot starts over, no snapshot is kept.
+  const readAuthGen = () => shared.store.get("auth-gen", null);
+  let authGen = null; // the one this page's data belongs to
+  function holdAuthGen() { authGen = readAuthGen(); }
+  const authChanged = () => readAuthGen() !== authGen;
+  function changeAuthGen() {
+    shared.store.del("snap"); // first: with storage full, this makes room for the id
+    // Without room still, none at all differs from the one there was.
+    if (!shared.store.set("auth-gen", shared.draftStorage.newID())) shared.store.del("auth-gen");
+    holdAuthGen();
+  }
+  // Boot again rather than ask only for what is still missing: all the earlier
+  // run has or still gets is void. Nothing shows until claimAccount knows whose
+  // sign-in this is; the same account finds its unsent text where it was.
+  function startOver() {
+    if (!authChanged()) return false;
+    (0, shared.$)("#app").hidden = true;
+    (0, shared.boot)();
+    return true;
+  }
   async function login(token) {
     const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
     try {
       const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
       if (!res.ok) throw new Error("bad token");
+      changeAuthGen();
       globalThis.duomuFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
@@ -150,6 +194,7 @@ duomuApp.register(function* (shared) {
       const res = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
+      changeAuthGen();
       globalThis.duomuFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
@@ -190,23 +235,11 @@ duomuApp.register(function* (shared) {
       if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();
       await (0, shared.dropPush)();
       await fetch("/api/logout", { method: "POST" });
+      changeAuthGen();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
-    shared.workbench.clearAnswers();
-    shared.sessionPrincipal = "";
-    await globalThis.duomuXfer?.sweepDownloadCache?.({ all: true }).catch(() => {});
-    shared.draftsSignedOut = true;
-    shared.signOutVersion++;
-    (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
-    shared.forgetAllThreads?.();
-    await (0, shared.dropSnap)(true);
-    try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
-    } catch (err) { console.warn("clearing draft text:", err); }
-    shared.store.del("share-targets");
-    shared.store.del("share-recent");
-    await shared.draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
+    await (0, shared.clearLocalData)();
     (0, shared.notifyDraftChange)(null);
     location.reload();
   });
@@ -273,14 +306,58 @@ duomuApp.register(function* (shared) {
     if (view === "pane") (0, shared.renderHead)();
     if (view === "wb") shared.workbench.refreshAgenda();
   }
+  // The hub sends a stream's text whole once, then patches to it (sse_patch.go).
+  // Rebuild the text and hand it on as a whole frame. A patch that does not fit
+  // means this page missed something: ask for whole texts from then on.
+  let patchesOff = false;
+  const eventsPath = () => "/api/events?workers=summary" + (patchesOff ? "" : "&patch=1");
+  function onPatchedEvent(es, event, handle, reopen) {
+    let text = null, seq = 0;
+    es.addEventListener(event, (e) => { text = e.data; seq = 0; handle(e); });
+    es.addEventListener(event + "-patch", (e) => {
+      let next = null;
+      try { next = applyTextPatch(text, seq, JSON.parse(e.data)); }
+      catch (err) { console.warn("reading a state patch:", event, err); }
+      if (next === null) {
+        console.warn("state patch does not fit, reopening the stream:", event);
+        text = null;
+        patchesOff = true;
+        es.close();
+        reopen();
+        return;
+      }
+      text = next; seq++;
+      handle({ data: text });
+    });
+  }
+  function applyTextPatch(text, seq, patch) {
+    if (text === null || patch.seq !== seq + 1 || patch.from !== text.length) return null;
+    let next = "";
+    for (const op of patch.ops) next += typeof op === "string" ? op : text.slice(op[0], op[1]);
+    return next.length === patch.len && textSum(next) === patch.sum ? next : null;
+  }
+  // The hub's textSum: a missed whole text can be as long as the one before it.
+  function textSum(text) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+    return h >>> 0;
+  }
+  function dropHub(r) {
+    r.es?.close();
+    clearTimeout(r.gone);
+    clearTimeout(r.retry);
+  }
   function connectHub(h) {
     let r = shared.remote.get(h.key);
     if (!r) { r = { state: tagState({}, h, false) }; shared.remote.set(h.key, r); }
-    r.es?.close();
-    const es = r.es = (0, shared.openES)("/api/events?workers=summary", h);
-    let gone;
+    dropHub(r);
+    const es = r.es = (0, shared.openES)(eventsPath(), h), signing = shared.signOutVersion;
+    // Another sign-in may follow a hub with the same key.
+    const current = () => signing === shared.signOutVersion && shared.remote.get(h.key) === r && r.es === es;
+    const reopen = () => { if (current()) connectHub(h); };
     // Older hubs identify their Router by pane ID in the super snapshot.
-    es.addEventListener("super", (e) => {
+    onPatchedEvent(es, "super", (e) => {
+      if (!current()) return;
       const routerPane = JSON.parse(e.data).router?.pane_id;
       if (r.routerPane === routerPane) return;
       r.routerPane = routerPane;
@@ -288,18 +365,20 @@ duomuApp.register(function* (shared) {
         r.state = tagState(r.raw, h, true, routerPane);
         remoteChanged();
       }
-    });
-    es.addEventListener("state", (e) => {
-      clearTimeout(gone);
+    }, reopen);
+    onPatchedEvent(es, "state", (e) => {
+      if (!current()) return;
+      clearTimeout(r.gone);
       r.online = true; r.raw = JSON.parse(e.data);
       r.state = tagState(r.raw, h, true, r.routerPane);
       remoteChanged();
-    });
+    }, reopen);
     es.onerror = () => {
+      if (!current()) return;
       // A blip reconnects by itself; only a hub that stays away goes grey.
-      clearTimeout(gone);
-      gone = setTimeout(() => { r.online = false; r.state = tagState({ ...(r.raw || {}), agents: [], shells: [] }, h, false); remoteChanged(); }, 8000);
-      if (es.readyState === EventSource.CLOSED && r.es === es) setTimeout(() => { if (r.es === es) connectHub(h); }, 5000);
+      clearTimeout(r.gone);
+      r.gone = setTimeout(() => { if (!current()) return; r.online = false; r.state = tagState({ ...(r.raw || {}), agents: [], shells: [] }, h, false); remoteChanged(); }, 8000);
+      if (es.readyState === EventSource.CLOSED) r.retry = setTimeout(reopen, 5000);
     };
   }
   async function loadHubs(opts = {}) {
@@ -312,7 +391,7 @@ duomuApp.register(function* (shared) {
     if (typeof opts?.bootGen === "number" && typeof shared.bootGeneration === "number" && opts.bootGen !== shared.bootGeneration) return;
     shared.hubs = hubs;
     shared.shareHubsReady = true;
-    for (const [k, r] of shared.remote) if (!shared.hubs.some((h) => h.key === k)) { r.es?.close(); shared.remote.delete(k); }
+    for (const [k, r] of shared.remote) if (!shared.hubs.some((h) => h.key === k)) { dropHub(r); shared.remote.delete(k); }
     for (const h of shared.hubs) if (!shared.remote.get(h.key)?.es || shared.remote.get(h.key).url !== h.url) { connectHub(h); shared.remote.get(h.key).url = h.url; }
     state = mergedState();
     (0, shared.renderSide)();
@@ -481,7 +560,8 @@ duomuApp.register(function* (shared) {
     // long-lived /api/events connection and burns the per-origin HTTP/1.1
     // connection budget.
     liveEv?.close();
-    const ev = new EventSource("/api/events?workers=summary");
+    signedOut = false;
+    const ev = new EventSource(eventsPath());
     ev._bornAt = Date.now();
     let machineVersions;
     let lastSupSideSig = null, lastStateChatSig = null;
@@ -678,7 +758,8 @@ duomuApp.register(function* (shared) {
       if (lastTimersVersion !== undefined && e.data !== lastTimersVersion) shared.timersVersionChanged?.();
       lastTimersVersion = e.data;
     });
-    ev.addEventListener("super", (e) => {
+    const reopen = () => { if (current()) connect(); };
+    onPatchedEvent(ev, "super", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
       if (typeof markSSEConnected === "function" && markSSEConnected()) (0, shared.$)("#conn").className = "conn on";
@@ -736,8 +817,8 @@ duomuApp.register(function* (shared) {
           (0, shared.saveSuperRead)();
         }
       }
-    });
-    ev.addEventListener("state", (e) => {
+    }, reopen);
+    onPatchedEvent(ev, "state", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
       if (typeof markSSEConnected === "function" && markSSEConnected()) {
@@ -769,7 +850,7 @@ duomuApp.register(function* (shared) {
         }
       }
       if (view === "wb") shared.workbench.refreshAgenda();
-    });
+    }, reopen);
     ev.onopen = () => {
       if (!current()) return;
       ev._activityAt = Date.now();
@@ -811,25 +892,26 @@ duomuApp.register(function* (shared) {
     liveEv = ev;
   }
   let liveEv = null;
+  let signedOut = false; // the sign-in form is up: no stream until boot connects
   // Reconnect on resume only when the shared stream is actually dead or
   // zombie-quiet; a healthy OPEN stream survives tab switches untouched.
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     if (typeof shared.resumeBoot === "function" && shared.resumeBoot()) return;
-    if (!isMainSSEHealthy()) connect();
+    if (!signedOut && !isMainSSEHealthy()) connect();
   });
   globalThis.addEventListener?.("focus", () => {
     if (typeof shared.resumeBoot === "function" && shared.resumeBoot()) return;
     const now = Date.now();
     if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
     lastFocusProbeAt = now;
-    if (!isMainSSEHealthy(now)) connect();
+    if (!signedOut && !isMainSSEHealthy(now)) connect();
   });
   globalThis.addEventListener?.("online", () => {
     if (typeof shared.resumeBoot === "function" && shared.resumeBoot()) return;
-    connect();
+    if (!signedOut) connect();
   });
-  globalThis.addEventListener?.("pageshow", (e) => { if (e.persisted && !(typeof shared.resumeBoot === "function" && shared.resumeBoot())) connect(); });
+  globalThis.addEventListener?.("pageshow", (e) => { if (e.persisted && !signedOut && !(typeof shared.resumeBoot === "function" && shared.resumeBoot())) connect(); });
 
   // A finished agent you have open here has been seen: the hub then shows
   // it as idle everywhere (herdr itself only counts its own terminal).

@@ -60,49 +60,6 @@ func (sp *Super) readTopicInventoryTx(tx *sql.Tx) (topicInventory, error) {
 		return inv, err
 	}
 	rows.Close()
-
-	rows, err = tx.Query(`SELECT name, COALESCE(data->>'topic',''), COALESCE(data->>'thread',''), created_at
-		FROM workers WHERE json_valid(data)`)
-	if err != nil {
-		return inv, err
-	}
-	for rows.Next() {
-		var row topicRow
-		var seconds int64
-		if err := rows.Scan(&row.id, &row.topic, &row.thread, &seconds); err != nil {
-			rows.Close()
-			return inv, err
-		}
-		row.at, row.inDB = topicTime(seconds), true
-		inv.workers[row.id] = row
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return inv, err
-	}
-	rows.Close()
-
-	rows, err = tx.Query(`SELECT id, COALESCE(data->>'topic',''), COALESCE(data->>'thread',''),
-		COALESCE(data->>'last_run','') FROM timers WHERE json_valid(data)`)
-	if err != nil {
-		return inv, err
-	}
-	for rows.Next() {
-		var row topicRow
-		var lastRun string
-		if err := rows.Scan(&row.id, &row.topic, &row.thread, &lastRun); err != nil {
-			rows.Close()
-			return inv, err
-		}
-		row.at, row.inDB = parseTopicTime(lastRun), true
-		inv.timers[row.id] = row
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return inv, err
-	}
-	rows.Close()
-
 	for _, e := range sp.st.Entries {
 		if e == nil || e.ID == "" {
 			continue
@@ -111,6 +68,56 @@ func (sp *Super) readTopicInventoryTx(tx *sql.Tx) (topicInventory, error) {
 		row.id, row.topic, row.thread, row.at = e.ID, e.Topic, e.Thread, e.At
 		inv.entries[e.ID] = row
 	}
+	if err := sp.readTopicOwnersTx(tx, &inv); err != nil {
+		return inv, err
+	}
+	return inv, nil
+}
+
+// readTopicOwnersTx reads the workers and timers, which have few rows.
+func (sp *Super) readTopicOwnersTx(tx *sql.Tx, inv *topicInventory) error {
+	rows, err := tx.Query(`SELECT name, COALESCE(data->>'topic',''), COALESCE(data->>'thread',''), created_at
+		FROM workers WHERE json_valid(data)`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var row topicRow
+		var seconds int64
+		if err := rows.Scan(&row.id, &row.topic, &row.thread, &seconds); err != nil {
+			rows.Close()
+			return err
+		}
+		row.at, row.inDB = topicTime(seconds), true
+		inv.workers[row.id] = row
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	rows, err = tx.Query(`SELECT id, COALESCE(data->>'topic',''), COALESCE(data->>'thread',''),
+		COALESCE(data->>'last_run','') FROM timers WHERE json_valid(data)`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var row topicRow
+		var lastRun string
+		if err := rows.Scan(&row.id, &row.topic, &row.thread, &lastRun); err != nil {
+			rows.Close()
+			return err
+		}
+		row.at, row.inDB = parseTopicTime(lastRun), true
+		inv.timers[row.id] = row
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
 	for name, w := range sp.st.Workers {
 		if w == nil {
 			continue
@@ -137,7 +144,7 @@ func (sp *Super) readTopicInventoryTx(tx *sql.Tx) (topicInventory, error) {
 		}
 		inv.timers[timer.ID] = row
 	}
-	return inv, nil
+	return nil
 }
 
 type topicPlan struct {

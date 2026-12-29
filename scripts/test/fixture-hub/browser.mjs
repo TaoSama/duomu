@@ -193,7 +193,7 @@ async function checkReportSourceLayout(page, widths) {
 }
 
 const server = createServer((req, res) => {
-  if (req.method === "GET" && req.url === "/api/events?workers=summary") {
+  if (req.method === "GET" && req.url.startsWith("/api/events?workers=summary")) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
     for (const event of events.slice(0, -1)) res.write(frame(event));
     subscribers.add(res);

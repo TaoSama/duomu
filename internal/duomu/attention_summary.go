@@ -98,11 +98,16 @@ const (
 		WHERE (at >= ? AND at <= ? AND data->>'role' = 'user' AND data->>'$.re.entry' IS NOT NULL)
 		   OR (unixepoch(data->>'$.ask.done.at') >= ? AND unixepoch(data->>'$.ask.done.at') <= ?)`
 
-	attentionCreatedQuery = `SELECT data FROM entries
-		WHERE at >= ? AND at <= ?
+	// attentionCreatedWhere is also the entries_attention_at index's condition;
+	// SQLite uses the index only while the two match.
+	attentionCreatedWhere = `json_valid(data)
 		  AND (data->>'silent_ack' = 1
 		    OR data->>'$.ask' IS NOT NULL
 		    OR (data->>'role' = 'collie' AND (data->>'$.options' IS NOT NULL OR data->>'$.check' = 1)))`
+
+	attentionCreatedQuery = `SELECT data FROM entries
+		WHERE at >= ? AND at <= ?
+		  AND ` + attentionCreatedWhere
 
 	attentionSQLBatchSize = 500
 )

@@ -424,6 +424,8 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 	wantSummary := r.URL.Query().Get("workers") == "summary"
 	allWorkers := r.URL.Query().Get("workers") == "all"
 	omitEntries := r.URL.Query().Get("entries") == "0"
+	patches := r.URL.Query().Get("patch") == "1"
+	var superPatcher, statePatcher ssePatcher
 	var lastState, lastSuper, lastLifecycle, lastTasks, lastActivityLogs, lastBookmarks, lastTimers []byte
 	listsChanged, stopLists := s.herdr.listsUpdates()
 	defer stopLists()
@@ -476,7 +478,12 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err := sse.sendChangedRaw("super", data, &lastSuper); err != nil {
+		if patches {
+			err = sse.sendPatched("super", data, &superPatcher)
+		} else {
+			_, err = sse.sendChangedRaw("super", data, &lastSuper)
+		}
+		if err != nil {
 			return err
 		}
 		if _, err := sse.sendChangedJSON("tasks-version", s.tasksDigest(), &lastTasks); err != nil {
@@ -492,6 +499,15 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		return nil
+	}
+	sendState := func(st PaneState) error {
+		if patches {
+			if data, err := json.Marshal(st); err == nil {
+				return sse.sendPatched("state", data, &statePatcher)
+			}
+		}
+		_, err := sse.sendChangedJSON("state", st, &lastState)
+		return err
 	}
 	sendLifecycle := func() error {
 		_, err := sse.sendChangedJSON("session-lifecycle", s.lifecycleVersion.Load(), &lastLifecycle)
@@ -529,7 +545,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 			if err := sendLifecycle(); err != nil {
 				return
 			}
-			if _, err := sse.sendChangedJSON("state", st, &lastState); err != nil {
+			if err := sendState(st); err != nil {
 				return
 			}
 		case <-listsChanged:

@@ -242,6 +242,7 @@ function createComposerHarness({
   vm.runInContext(shareStorageSource + shareSource, context);
   const disk = context.duomuShareStorage;
   disk.epoch = async () => 0;
+  context.openDrafts = () => disk.epoch();
   disk.getDraft = async (key) => records.get(key) || null;
   disk.writeDraft = async (key, _epoch, before, next, filesChanged) => {
     if (writeDraftOverride) return writeDraftOverride(key, _epoch, before, next, filesChanged, disk);

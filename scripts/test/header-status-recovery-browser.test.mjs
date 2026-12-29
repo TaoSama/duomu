@@ -54,7 +54,7 @@ function partialFailureSlot(pct) {
 }
 
 const STUB_API = {
-  "/api/session": '{"ok":true}',
+  "/api/session": '{"ok":true,"account":"first"}',
   "/api/state": '{"ok":true,"agents":[],"shells":[],"machines":[{"id":"hub","name":"hub","local":true,"online":true}]}',
   "/api/super": '{"router":{"status":"asleep"},"entries":[],"workers":[],"queued":0,"settings":{},"sources":{},"timers":[]}',
   "/api/super/settings": '{"policies":[],"settings":{}}',
