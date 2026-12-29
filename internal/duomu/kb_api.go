@@ -22,6 +22,7 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 	// Retry must stay outside kbOnly: it is the recovery path from the error
 	// state, where kbOn() is false and every resource endpoint answers 409.
 	mux.Handle("POST /api/super/kb/retry", s.auth(http.HandlerFunc(s.retryKB)))
+	mux.Handle("POST /api/super/kb/outbox/reingest", s.auth(http.HandlerFunc(s.reingestKBFailed)))
 
 	if s.kbPlacement != nil {
 		mux.Handle("POST /api/super/kb/recovery", s.auth(http.HandlerFunc(s.recoverKBPlacement)))

@@ -284,6 +284,7 @@
     "wb.activityEmpty": ["当前没有运行中的任务或会话", "No active tasks or sessions"],
     "wb.secAttention": ["需要我处理或关注", "Needs attention"],
     "wb.attentionEmpty": ["当前没有需要处理的事项", "Nothing needing attention right now"],
+    "wb.readErr": ["暂时无法读取", "Unable to load"],
     "wb.inboxLoading": ["正在读取收件箱…", "Loading Inbox…"],
     "wb.inboxErr": ["暂时无法读取收件箱，<a href=\"{href}\">打开消息</a>查看。", "Couldn't load Inbox—<a href=\"{href}\">open Messages</a> to check."],
     "wb.readoutUnread": ["未读会话", "Unread chats"],
