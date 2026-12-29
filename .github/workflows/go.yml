@@ -89,6 +89,8 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  # One runner for every short check: starting a runner costs about as much as
+  # some of these take. Each step runs even when an earlier one failed.
   build:
     needs: plan
     if: needs.plan.outputs.build == 'true'
@@ -110,6 +112,22 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/check.py --base "$CHECK_BASE" --component build
+      - name: Check frontend sources and unit tests
+        if: ${{ !cancelled() && needs.plan.outputs.frontend == 'true' }}
+        shell: bash
+        env:
+          CHECK_BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check.py --base "$CHECK_BASE" --component frontend-unit
+      - name: Test other affected Go packages
+        if: ${{ !cancelled() && needs.plan.outputs.go_other == 'true' }}
+        shell: bash
+        env:
+          CHECK_BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check.py --base "$CHECK_BASE" --component other
 
   internal-duomu:
     needs: plan
@@ -120,7 +138,9 @@ jobs:
       fail-fast: false
       matrix:
         # Keep each shard list in sync with its --shard-count.
-        shard: [0, 1, 2, 3]
+        # Most tests wait instead of computing, so a runner takes twice as many
+        # processes as it has cores.
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,52 +154,8 @@ jobs:
           python3 scripts/go_test_shards.py \
             --package ./internal/duomu \
             --shard-index ${{ matrix.shard }} \
-            --shard-count 4 \
-            --procs 4
-
-  other-go-packages:
-    needs: plan
-    if: needs.plan.outputs.go_other == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Test other affected Go packages
-        shell: bash
-        env:
-          CHECK_BASE: ${{ needs.plan.outputs.base }}
-        run: |
-          set -euo pipefail
-          python3 scripts/check.py --base "$CHECK_BASE" --component other
-
-  frontend:
-    needs: plan
-    if: needs.plan.outputs.frontend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Check frontend sources and unit tests
-        shell: bash
-        env:
-          CHECK_BASE: ${{ needs.plan.outputs.base }}
-        run: |
-          set -euo pipefail
-          python3 scripts/check.py --base "$CHECK_BASE" --component frontend-unit
+            --shard-count 2 \
+            --procs 8
 
   browser:
     needs: plan
@@ -210,7 +186,7 @@ jobs:
             --shard-index ${{ matrix.shard }} --shard-count 5
 
   verify:
-    needs: [plan, build, internal-duomu, other-go-packages, frontend, browser]
+    needs: [plan, build, internal-duomu, browser]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -221,13 +197,11 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           INTERNAL_RESULT: ${{ needs.internal-duomu.result }}
-          OTHER_RESULT: ${{ needs.other-go-packages.result }}
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
           BROWSER_RESULT: ${{ needs.browser.result }}
         run: |
           set -euo pipefail
           [[ "$PLAN_RESULT" == "success" ]]
-          for result in "$BUILD_RESULT" "$INTERNAL_RESULT" "$OTHER_RESULT" "$FRONTEND_RESULT" "$BROWSER_RESULT"; do
+          for result in "$BUILD_RESULT" "$INTERNAL_RESULT" "$BROWSER_RESULT"; do
             [[ "$result" == "success" || "$result" == "skipped" ]]
           done
           printf 'All selected Go workflow checks passed.\n'

@@ -25,12 +25,12 @@ sh scripts/check.sh --component browser --shard-index 0 --shard-count 5
 单独调试一个分片（编号从 0 开始）：
 
 ```bash
-python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --shard-count 4 --procs 4
+python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --shard-count 2 --procs 8
 ```
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/duomu` 四分片、其他受影响 Go 包、前端检查、浏览器用例五分片各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
+`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，一台机器依次跑 build/vet、前端检查和其他受影响 Go 包，`internal/duomu` 两分片和浏览器用例五分片同时进行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
 
 - 主分支 push：与该次 push 的 `before` 提交比较。
 - 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
@@ -50,7 +50,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 ## 分片与重试
 
-每个分片只编译一次测试程序，再用它枚举顶层 Test、Example 和 Fuzz 用例，按 `scripts/go_test_weights.json` 记录的秒数从长到短依次放进当前最空的一组。组数等于分片数乘以每片进程数，每个用例恰好属于一组，结果与枚举顺序无关。未记录的用例按 0.06 秒计，记录过期只影响均衡，不会漏跑。Benchmark 不因普通 `go test` 而运行，所以不纳入分片。
+每个分片只编译一次测试程序，再用它枚举顶层 Test、Example 和 Fuzz 用例，按 `scripts/go_test_weights.json` 记录的秒数从长到短依次放进当前最空的一组。组数等于分片数乘以每片进程数。用例大多在等待，所以每片跑 8 个进程，是核数的两倍。每个用例恰好属于一组，结果与枚举顺序无关。未记录的用例按 0.06 秒计，记录过期只影响均衡，不会漏跑。Benchmark 不因普通 `go test` 而运行，所以不纳入分片。
 
 编译测试时用 `-vet=off`：只要选中 Go 测试，build 组件就会对全仓库运行 `go vet ./...`，已包含 `go test` 默认的检查子集。
 
