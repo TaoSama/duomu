@@ -13,18 +13,26 @@ duomuApp.register(function* (shared) {
     if (open) (0, shared.trackOverlay)(menu, () => setMenu(menu, true), () => setMenu(menu, false));
     else (0, shared.untrackOverlay)(menu);
   }
+  // Give focus back to the opener before the item runs, so a dialog it opens returns there on close.
+  document.addEventListener("click", (e) => {
+    const menu = e.target?.closest?.(".menu button, .menu a")?.closest(".menu[id]");
+    if (menu) (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
+  }, true);
+  // iOS sends no click for a tap on something without a listener, so tapping blank header space would not close a menu.
+  (0, shared.$)("#app")?.addEventListener("click", () => {});
   document.addEventListener("click", (e) => {
     const opener = e.target.closest("[data-menu]");
     (0, shared.$$)(".menu").forEach((m) => setMenu(m, opener?.dataset.menu === m.id && m.hidden));
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || (0, shared.$)("dialog[open]")) return;
-    const menu = (0, shared.$)(".menu[data-escape-menu]:not([hidden])");
+    const menu = (0, shared.$)(".menu[id]:not([hidden])");
     if (!menu) return;
     e.preventDefault();
     setMenu(menu, false);
     (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
   });
+  for (const el of (0, shared.$$)("[data-menu-icon]")) el.outerHTML = shared.ico(el.dataset.menuIcon);
   const footMenu = (0, shared.$)("#foot-menu");
   const footMore = (0, shared.$)("#foot-more");
   document.addEventListener("keydown", (e) => {
@@ -317,7 +325,7 @@ duomuApp.register(function* (shared) {
         const text = handover ? (globalThis.DuomuI18n?.t("menu.restartHandoverText") ?? "当前会话会先整理记忆，重启后应用已保存的启动设置。")
           : force ? (globalThis.DuomuI18n?.t("menu.restartForceText") ?? "不会让当前会话交接记忆，直接关闭终端重开（仅卡死或异常时用）。会读取磁盘上已有的记忆，排队消息不会丢。")
           : (globalThis.DuomuI18n?.t("menu.restartNormalText") ?? "它会读自己的记忆恢复上下文，排队的消息不会丢。");
-        if (!(await (0, shared.ask)({ title: force ? (globalThis.DuomuI18n?.t("menu.restartForceTitle") ?? "强制重启 Duomu？") : (globalThis.DuomuI18n?.t("menu.restartTitle") ?? "重启 Duomu？"), text, ok: force ? (globalThis.DuomuI18n?.t("menu.restartForceOk") ?? "强制重启") : (globalThis.DuomuI18n?.t("menu.restartOk") ?? "重启") }))) return;
+        if (!(await (0, shared.ask)({ title: force ? (globalThis.DuomuI18n?.t("menu.restartForceTitle") ?? "强制重启 Duomu？") : (globalThis.DuomuI18n?.t("menu.restartTitle") ?? "重启 Duomu？"), text, ok: force ? (globalThis.DuomuI18n?.t("menu.restartForceOk") ?? "强制重启") : (globalThis.DuomuI18n?.t("menu.restartOk") ?? "重启"), warn: force }))) return;
         const path = handover ? "/api/super/router/restart-with-handover" : "/api/super/router/restart";
         const result = await (0, shared.api)(path, { method: "POST", body: {} });
         (0, shared.toast)(result.waiting ? (globalThis.DuomuI18n?.t("menu.restartWaiting") ?? "当前轮次完成后会自动交接并重启") : result.handover ? (globalThis.DuomuI18n?.t("menu.restartHandover") ?? "已请求交接，完成后重启") : (globalThis.DuomuI18n?.t("menu.restarting") ?? "Duomu 正在重启"));
@@ -487,5 +495,130 @@ duomuApp.register(function* (shared) {
     e.preventDefault();
     items[next].focus({ preventScroll: true });
   });
+
+  // Touch tap outside any open popup menu closes the menu without triggering
+  // controls underneath (including Send on pointerup); mouse, keyboard and
+  // scroll gestures keep their desktop/native behavior unchanged.
+  function openTouchMenus() {
+    const list = [];
+    for (const m of (0, shared.$$)(".menu")) {
+      if (!m || m.hidden) continue;
+      if (m === convRetryMenu) {
+        list.push({ el: m, close: () => closeConvRetryMenu(false), closeOnScroll: false });
+      } else if (m.id) {
+        list.push({ el: m, close: () => setMenu(m, false), closeOnScroll: false });
+      } else if (typeof m._touchClose === "function") {
+        list.push({ el: m, close: m._touchClose, closeOnScroll: !!m._closeOnScroll });
+      } else if (m.classList?.contains?.("kb-more-menu")) {
+        list.push({
+          el: m,
+          close: () => {
+            m.dispatchEvent?.(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+            if (m.isConnected) m.remove?.();
+          },
+          closeOnScroll: false,
+        });
+      }
+    }
+    const ctxPop = (0, shared.$)("#ctx-pop");
+    if (ctxPop && !ctxPop.hidden && !ctxPop.classList?.contains?.("center")) {
+      list.push({ el: ctxPop, close: () => shared.closeCtx?.(false), closeOnScroll: false });
+    }
+    const projMore = (0, shared.$)("#proj-more-pop");
+    if (projMore && !projMore.hidden && !projMore.classList?.contains?.("sheet")) {
+      list.push({ el: projMore, close: () => shared.closeProjMore?.(false), closeOnScroll: false });
+    }
+    return list;
+  }
+
+  const TOUCH_DISMISS_SLOP = 10;
+  let touchDismiss = null;
+  let swallowTouchClick = null;
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pointerdown", (e) => {
+      swallowTouchClick = null;
+      touchDismiss = null;
+      if (e.pointerType !== "touch" || e.isPrimary === false) return;
+      const menus = openTouchMenus();
+      if (!menus.length) return;
+      const target = e.target;
+      const outside = menus.filter((m) => !m.el.contains?.(target));
+      if (!outside.length) return;
+      touchDismiss = {
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        moved: false,
+        menus: outside,
+      };
+      // Block document-capture pointerdown handlers (mobile send-tap, sidebar
+      // hold, bookmark pointerdown) without preventDefault() so native touch
+      // scrolling still starts smoothly if the user drags instead of tapping.
+      e.stopPropagation();
+    }, true);
+
+    window.addEventListener("pointermove", (e) => {
+      if (!touchDismiss || e.pointerId !== touchDismiss.pointerId) return;
+      if (!touchDismiss.moved && Math.hypot(e.clientX - touchDismiss.x, e.clientY - touchDismiss.y) > TOUCH_DISMISS_SLOP) {
+        touchDismiss.moved = true;
+        for (const m of touchDismiss.menus) {
+          if (m.closeOnScroll) m.close();
+        }
+      }
+    }, { capture: true, passive: true });
+
+    window.addEventListener("pointercancel", (e) => {
+      if (!touchDismiss || e.pointerId !== touchDismiss.pointerId) return;
+      const td = touchDismiss;
+      touchDismiss = null;
+      for (const m of td.menus) {
+        if (m.closeOnScroll) m.close();
+      }
+    }, true);
+
+    window.addEventListener("pointerup", (e) => {
+      if (!touchDismiss || e.pointerId !== touchDismiss.pointerId) return;
+      const td = touchDismiss;
+      touchDismiss = null;
+      if (td.moved) {
+        // Finger drifted past TOUCH_DISMISS_SLOP (e.g. 11-14px) where the
+        // browser may still classify the gesture as a tap rather than a scroll.
+        // Leave pointerup/scroll untouched, but if a synthetic click follows,
+        // swallow it and close the menu instead of activating controls beneath.
+        swallowTouchClick = { x: e.clientX, y: e.clientY, until: Date.now() + 600, menus: td.menus };
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      for (const m of td.menus) m.close();
+      swallowTouchClick = { x: e.clientX, y: e.clientY, until: Date.now() + 600 };
+    }, true);
+
+    window.addEventListener("mousedown", (e) => {
+      if (!swallowTouchClick) return;
+      if (Date.now() > swallowTouchClick.until) { swallowTouchClick = null; return; }
+      e.preventDefault();
+      e.stopPropagation();
+      if (swallowTouchClick.menus) {
+        const menus = swallowTouchClick.menus;
+        swallowTouchClick.menus = null;
+        for (const m of menus) m.close();
+      }
+    }, true);
+
+    window.addEventListener("click", (e) => {
+      if (!swallowTouchClick) return;
+      const sc = swallowTouchClick;
+      const active = Date.now() <= sc.until;
+      swallowTouchClick = null;
+      if (!active || e.detail === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (sc.menus) {
+        for (const m of sc.menus) m.close();
+      }
+    }, true);
+  }
 
 });

@@ -1,5 +1,9 @@
-// Headless Chromium regression test preventing layout shifts across
-// Workbench Modules/Extension Views, Mobile More (#/more), and Duomu Settings (#/settings/duomu).
+// Headless Chromium regression tests for Workbench Modules/Extension Views,
+// Duomu Settings (#/settings/duomu), and Mobile More (#/more):
+// - Workbench extension refresh keeps status inline without pushing view body
+// - Workbench hero tile reserves final height on 390/1440px
+// - Duomu settings renders multi-row skeleton while /api/super/settings is delayed
+// - Zero new localStorage persistence (no duomu.moreSnap.v1)
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -64,7 +68,6 @@ async function openDelayedPage(t, {
   hash = "#/more",
   delayMatches = [],
   delayMs = DELAY_MS,
-  storage = null,
 } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -86,7 +89,7 @@ async function openDelayedPage(t, {
       return route.fulfill({ status: 404, body: "not found" });
     }
     let body = readFileSync(full);
-    if (rel === "/demo.js") {
+    if (rel === "/machine-monitor-demo.js") {
       body = Buffer.concat([body, Buffer.from(makeDelayPatch(delayMatches, delayMs), "utf8")]);
     }
     return route.fulfill({
@@ -95,16 +98,6 @@ async function openDelayedPage(t, {
       body,
     });
   });
-  if (storage) {
-    await context.addInitScript((entries) => {
-      if (!sessionStorage.getItem("__lsSeeded")) {
-        sessionStorage.setItem("__lsSeeded", "1");
-        for (const [k, v] of entries) {
-          try { localStorage.setItem(k, v); } catch {}
-        }
-      }
-    }, storage);
-  }
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on("pageerror", (err) => errors.push(err.message));
@@ -124,8 +117,6 @@ test("Workbench extension refresh keeps status inline without pushing view body,
   const deskHeroMinH = await desktopMod.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".wb-tile.is-hero")).minHeight || "0"));
   assert.ok(deskHeroMinH >= 204, `1440px .wb-tile.is-hero min-height ${deskHeroMinH}px must be >= 204px`);
 
-  // Open a rendered extension view to populate view cache, switch away, then
-  // return with delayed /render and verify the section does NOT shift downward.
   const extPage = await openDelayedPage(t, {
     width: 390, height: 844, hash: "#/wb/ext-11a0b2c3d4e5f60718293a4b5c6d",
     delayMatches: [], delayMs: 0,
@@ -167,39 +158,10 @@ test("Duomu Settings (#/settings/duomu) renders multi-row skeleton while /api/su
   assert.equal(settledSkel, 0, "Duomu settings skeleton must settle after /api/super/settings resolves");
 });
 
-test("Mobile More (#/more) binds SWR snapshot to duomu.header-status-auth-gen and clears on logout or auth switch", async (t) => {
-  const p1 = await openDelayedPage(t, {
-    width: 390, height: 844, hash: "#/more", delayMatches: [],
-    storage: [["duomu.header-status-auth-gen", JSON.stringify("gen-more-A")]],
-  });
-  await p1.waitForSelector("#more-body .mob-row", { timeout: 6000 });
-  await p1.waitForTimeout(200);
-  const snap = await p1.evaluate(() => localStorage.getItem("duomu.moreSnap.v1"));
-  assert.ok(snap && snap.includes("gen-more-A") && snap.includes("hasWB"),
-    `More page must persist duomu.moreSnap.v1 bound to header-status-auth-gen (got ${snap})`);
-
-  // Auth-gen mismatch evicts stale account snapshot
-  const p2 = await openDelayedPage(t, {
-    width: 390, height: 844, hash: "#/more", delayMatches: ["/api/super/timers", "/api/ext"], delayMs: 2500,
-    storage: [
-      ["duomu.moreSnap.v1", JSON.stringify({ authGen: "gen-more-A", timers: 9, exts: 7, hasKB: true, hasWB: true })],
-      ["duomu.header-status-auth-gen", JSON.stringify("gen-more-B")],
-    ],
-  });
-  await p2.waitForSelector("#more-body .mob-row", { timeout: 6000 });
-  await p2.waitForTimeout(150);
-  const afterSwitch = await p2.evaluate(() => localStorage.getItem("duomu.moreSnap.v1"));
-  assert.ok(!afterSwitch || !afterSwitch.includes("gen-more-A"), `stale account A moreSnap must be evicted (got ${afterSwitch})`);
-
-  // Logout clears duomu.moreSnap.v1
-  const p3 = await openDelayedPage(t, {
-    width: 1440, height: 900, mobile: false, hash: "#/collie", delayMatches: [],
-    storage: [
-      ["duomu.moreSnap.v1", snap],
-      ["duomu.header-status-auth-gen", JSON.stringify("gen-more-A")],
-    ],
-  });
-  await p3.waitForSelector("#logout", { state: "attached", timeout: 6000 });
-  await p3.evaluate(() => document.querySelector("#logout").click());
-  await p3.waitForFunction(() => !localStorage.getItem("duomu.moreSnap.v1"), { timeout: 6000 });
+test("Mobile More (#/more) writes zero localStorage snapshot cache", async (t) => {
+  const page = await openDelayedPage(t, { width: 390, height: 844, hash: "#/more", delayMatches: [] });
+  await page.waitForSelector("#more-body .mob-row", { timeout: 6000 });
+  await page.waitForTimeout(200);
+  const moreKeys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("moreSnap")));
+  assert.deepEqual(moreKeys, [], `Mobile More must not persist localStorage snapshot (found ${JSON.stringify(moreKeys)})`);
 });

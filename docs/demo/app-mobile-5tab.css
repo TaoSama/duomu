@@ -8,7 +8,7 @@
   display: none;
 }
 
-@media (max-width: 599.98px) {
+@media (max-width: 599.98px), (max-width: 1000px) and (max-height: 500px) and (pointer: coarse) {
   body.mob-5tab .app {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
@@ -46,12 +46,17 @@
   }
 
   /* Hide bottom bar while soft keyboard is open in an editable input,
-     or in full-screen detail/reader flows that own the bottom edge. */
-  html.kb-open body.mob-5tab #mob-tabbar,
-  body.mob-5tab.reading-file #mob-tabbar,
-  body.mob-5tab.conv-detail-open #mob-tabbar,
+     or in full-screen detail/reader flows that own the bottom edge.
+     The landscape rail takes no height, so it stays. */
   body.mob-5tab #mob-tabbar[hidden] {
     display: none;
+  }
+  @media (max-width: 559.98px), (min-height: 500.02px), (not (pointer: coarse)) {
+    html.kb-open body.mob-5tab #mob-tabbar,
+    body.mob-5tab.reading-file #mob-tabbar,
+    body.mob-5tab.conv-detail-open #mob-tabbar {
+      display: none;
+    }
   }
 
   .mob-tab {
@@ -158,12 +163,14 @@
   /* ── Avoid double bottom safe-area padding when 5-Tab bar owns bottom edge ──
      The second :is() branch only adds weight, to win over the session
      composers' own padding rules. */
-  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(.conv-detail-open) :is(.composer, #app #v-ext .composer) {
-    padding-bottom: 8px;
-  }
+  @media (max-width: 559.98px), (min-height: 500.02px), (not (pointer: coarse)) {
+    html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file):not(.conv-detail-open) :is(.composer:not(.runpane *), #app #v-ext .composer) {
+      padding-bottom: 8px;
+    }
 
-  html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file) .ext-bar {
-    padding-bottom: 10px;
+    html:not(.kb-open) body.mob-5tab.show-main:not(.reading-file) .ext-bar {
+      padding-bottom: 10px;
+    }
   }
 
   /* Top update bar across all 5 tabs: occupies the top strip reserved via
@@ -208,7 +215,7 @@
   /* Short narrow-landscape (e.g. 568x390 sideways): portrait (> 480px) stays untouched.
      Reflow .hdr-slots inline in .d-head and .prompt-buttons-dock inline beside #super-input
      instead of hiding entries, keeping all touch targets >= 44px vertical hit height. */
-  @media (max-height: 480px) {
+  @media (max-height: 480px) and (not (pointer: coarse)) {
     body.mob-5tab #v-duomu > .d-head { flex-wrap: nowrap; min-height: 48px; padding-block: 2px; gap: 4px; }
     body.mob-5tab #v-duomu > .d-head > .d-title { flex: 1 1 auto; min-width: 140px; }
     body.mob-5tab #v-duomu .d-meta { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 6px; margin-top: 1px; }
@@ -289,8 +296,6 @@
 
   body.mob-5tab.show-main.mob-drawer-open #mob-drawer-close {
     display: inline-grid;
-    width: 44px;
-    height: 44px;
   }
 
   /* Inside the Chat session drawer, keep focus on sessions + Duomu + quickview + launcher;
@@ -302,6 +307,105 @@
 
   body.mob-5tab.show-main.mob-drawer-open .side .side-scroll {
     padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  /* Compact spacing and 32px visible buttons with outer transparent 44px touch
+     hit areas inside the phone drawer only (standalone #/ list stays untouched). */
+  body.mob-5tab.show-main.mob-drawer-open .side-head {
+    padding-inline: 14px 12px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-head-actions {
+    gap: 4px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-head .icon-btn,
+  body.mob-5tab.show-main.mob-drawer-open .side-search-row > .icon-btn {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    border-radius: calc(8px * var(--round));
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-head .icon-btn::after,
+  body.mob-5tab.show-main.mob-drawer-open .side-search-row > .icon-btn::after {
+    content: "";
+    position: absolute;
+    inset: -6px -1px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-search-row {
+    gap: 4px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-search-clear {
+    position: relative;
+    width: 28px;
+    height: 28px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .side-search-clear::after {
+    content: "";
+    position: absolute;
+    inset: -8px -4px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) {
+    position: relative;
+    height: 44px;
+    padding: 8px 2px;
+    margin-block: -6px;
+    border-radius: calc(14px * var(--round));
+    background: linear-gradient(var(--bg-3), var(--bg-3)) center / 100% var(--seg-h) no-repeat;
+  }
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips)::before,
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips)::after {
+    margin-block: -2px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) button {
+    position: relative;
+  }
+  body.mob-5tab.show-main.mob-drawer-open :is(.side-views, .side-chips) button::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group {
+    margin-top: 0;
+  }
+  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group:first-child {
+    margin-top: 2px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open #side-groups > .group[open] + .group {
+    margin-top: 6px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .group.has-projects > .group.proj {
+    margin-top: 0;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .group.proj > summary {
+    min-height: 44px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .proj-acts {
+    gap: 2px;
+    --pa-slot: 32px;
+    --pa-btn: 32px;
+  }
+  body.mob-5tab.show-main.mob-drawer-open .proj-act-btn {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    border-radius: calc(8px * var(--round));
+  }
+  body.mob-5tab.show-main.mob-drawer-open .proj-act-btn::after {
+    content: "";
+    position: absolute;
+    inset: -6px -6px;
+  }
+
+  /* A root tab that was left keeps its layout and scroll position under the
+     current one (app-tab-shell.js). It keeps [hidden], so everything that asks
+     for the visible view still skips it. No inherited property here: that would
+     restyle the whole subtree on every switch. */
+  body.mob-5tab .main > .view[hidden][data-parked] {
+    display: flex !important;
+    position: absolute !important; /* some views set their own by id */
+    inset: 0;
+    z-index: -1;
+    opacity: 0;
+    content-visibility: hidden;
   }
 
   /* ── Tab 2: Full-screen Tasks view hosting real #task-panel ── */

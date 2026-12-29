@@ -223,7 +223,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
           </button>
           <div class="menu" id="x-more-menu" hidden>
-            <button type="button" data-handover-open="ext" data-i18n="collie.menuSwitchAgent">切换 Agent</button>
+            <button type="button" data-handover-open="ext"><span data-menu-icon="arrow-left-right"></span><span data-i18n="collie.menuSwitchAgent">切换 Agent</span></button>
           </div>
         </div>
         <div class="cwd-tip" id="x-cwd-tip" role="tooltip" hidden></div>
@@ -340,13 +340,13 @@
             <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
           </button>
           <div class="menu" id="more-menu" hidden>
-            <button data-handover-open="pane" hidden data-i18n="collie.menuSwitchAgent">切换 Agent</button>
-            <button data-act="interrupt" data-i18n="pane.menuInterrupt">中断 (Ctrl-C)</button>
-            <button data-act="shell-here" data-i18n="pane.menuShellHere">在这个目录开个终端</button>
-            <button data-act="copy" data-i18n="pane.menuCopyId">复制 pane ID</button>
+            <button data-handover-open="pane" hidden><span data-menu-icon="arrow-left-right"></span><span data-i18n="collie.menuSwitchAgent">切换 Agent</span></button>
+            <button data-act="interrupt"><span data-menu-icon="pause"></span><span data-i18n="pane.menuInterrupt">中断 (Ctrl-C)</span></button>
+            <button data-act="shell-here"><span data-menu-icon="terminal"></span><span data-i18n="pane.menuShellHere">在这个目录开个终端</span></button>
+            <button data-act="copy"><span data-menu-icon="copy"></span><span data-i18n="pane.menuCopyId">复制 pane ID</span></button>
             <hr>
-            <button type="button" data-act="stop-worker" class="danger" hidden data-i18n="pane.stopSession">停止会话</button>
-            <button data-act="close" class="danger" data-i18n="pane.menuCloseWs">关闭工作区</button>
+            <button type="button" data-act="stop-worker" class="danger" hidden><span data-menu-icon="circle-x"></span><span data-i18n="pane.stopSession">停止会话</span></button>
+            <button data-act="close" class="danger"><span data-menu-icon="x"></span><span data-i18n="pane.menuCloseWs">关闭工作区</span></button>
           </div>
         </div>
         <div class="cwd-tip" id="d-cwd-tip" role="tooltip" hidden></div>

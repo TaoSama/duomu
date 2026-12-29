@@ -168,6 +168,7 @@
     box-shadow: var(--shadow-lg);
   }
   .wb-assistant-foot { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  .wb-assistant[open] { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
   .wb-assistant-composer { padding-inline-end: 0; }
   #wb-assistant-send:hover:not(:focus-visible) { background: transparent; }
   .wb-assistant-composer textarea { font-size: max(16px, var(--fs-body)); }

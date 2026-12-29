@@ -331,6 +331,8 @@ test("attach menu stays open on sibling scroll and repositions across keyboard r
     $$: () => [],
     closePick() {},
     closeCtx() {},
+    trackOverlay() {},
+    untrackOverlay() {},
     syncToastPos() {},
   });
   const frames = [];

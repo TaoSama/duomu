@@ -957,14 +957,31 @@ duomuApp.register(function* (shared) {
   function setSidebarCollapsed(collapsed) {
     appLayout.classList.toggle("sidebar-collapsed", collapsed);
     sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
-    const label = collapsed ? (globalThis.DuomuI18n?.t("side.expandList") ?? "展开会话列表") : (globalThis.DuomuI18n?.t("side.collapseList") ?? "收起会话列表");
+    const key = collapsed ? "side.expandList" : "side.collapseList";
+    const label = globalThis.DuomuI18n?.t(key) ?? (collapsed ? "展开会话列表" : "收起会话列表");
+    sidebarToggle.setAttribute("data-i18n-aria", key);
+    sidebarToggle.setAttribute("data-i18n-tip", key);
     if (sidebarToggle.dataset) sidebarToggle.dataset.tip = label;
     else sidebarToggle.setAttribute?.("data-tip", label);
     sidebarToggle.removeAttribute?.("title");
     sidebarToggle.setAttribute("aria-label", label);
   }
+  const coarsePointerMQ = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : { matches: false };
+  const compactSideMQ = typeof matchMedia === "function"
+    ? matchMedia("(min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse)")
+    : { matches: false };
+  function savedSidebarCollapsed() {
+    const saved = shared.store.get("sidebarCollapsed", null);
+    return typeof saved === "boolean" ? saved : null;
+  }
+  function syncSidebarCollapsed() {
+    const saved = savedSidebarCollapsed();
+    setSidebarCollapsed(saved !== null ? saved : (compactSideMQ.matches || coarsePointerMQ.matches));
+  }
   sidebarToggle.innerHTML = (0, shared.ico)("panel-left");
-  setSidebarCollapsed(shared.store.get("sidebarCollapsed", false) === true);
+  syncSidebarCollapsed();
+  coarsePointerMQ.addEventListener?.("change", syncSidebarCollapsed);
+  compactSideMQ.addEventListener?.("change", syncSidebarCollapsed);
   globalThis.DuomuI18n?.onChange?.(() => setSidebarCollapsed(appLayout.classList.contains("sidebar-collapsed")));
   sidebarToggle.addEventListener("click", () => {
     const collapsed = !appLayout.classList.contains("sidebar-collapsed");

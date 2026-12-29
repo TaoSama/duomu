@@ -98,6 +98,48 @@
     return title;
   }
 
+  const HS_WINDOW_RE = /(?:^|[\s·])(?:5H|7D)(?:\b|\s|$)/i;
+  const HS_CACHE_RE = /^(?:缓存|部分缓存|cache|cached|partial cache)(?:\b|\s|$)/i;
+  const HS_TODAY_RE = /^(?:今日|today)(?:\b|\s|$)/i;
+  const HS_POOL_COUNT_RE = /^(.+?)\s+(\d+\/\d+)$/;
+
+  // Ordered compact summaries for single-line narrow headers: keep 5H/7D
+  // windows visible first by dropping cache, then today, then account count,
+  // then brand text (the leading icon remains visible).
+  function compactCandidates(compact) {
+    const full = String(compact || "");
+    if (!full) return [""];
+    const parts = full.split(" · ").map((s) => s.trim()).filter(Boolean);
+    if (parts.length < 2 || !parts.some((p) => HS_WINDOW_RE.test(p))) return [full];
+
+    const out = [full];
+    const push = (list) => {
+      const s = list.filter(Boolean).join(" · ");
+      if (s && !out.includes(s)) out.push(s);
+    };
+
+    let cur = parts.slice();
+    if (cur.some((p) => HS_CACHE_RE.test(p))) {
+      cur = cur.filter((p) => !HS_CACHE_RE.test(p));
+      push(cur);
+    }
+    if (cur.some((p) => HS_TODAY_RE.test(p))) {
+      cur = cur.filter((p) => !HS_TODAY_RE.test(p));
+      push(cur);
+    }
+    const firstWinIdx = cur.findIndex((p) => HS_WINDOW_RE.test(p));
+    if (firstWinIdx > 0) {
+      const m = cur[0].match(HS_POOL_COUNT_RE);
+      if (m) {
+        cur = [m[1].trim(), ...cur.slice(1)];
+        push(cur);
+      }
+      const winOnly = cur.slice(firstWinIdx);
+      if (winOnly.length) push(winOnly);
+    }
+    return out;
+  }
+
   function renderBadges(r) {
     const list = Array.isArray(r.badges) && r.badges.length
       ? r.badges.filter((b) => b && b.text)
@@ -273,7 +315,7 @@
     return `<div class="hs-wrap${open ? " is-open" : ""}${pinned ? " is-pinned" : ""}" data-hs-id="${esc(slot.id)}">`
       + `<button type="button" class="hs-trigger${toneCls(tone)}" data-hs-toggle="${esc(slot.id)}" aria-expanded="${open}" aria-haspopup="dialog" title="${esc(title)}">`
       + `<span class="hs-desktop">${desktopMain}</span>`
-      + `<span class="hs-mobile"><span class="hs-mobile-ico">${mobileIco}</span><span class="hs-mobile-t">${esc(compact)}</span>${CHEV_SVG}</span>`
+      + `<span class="hs-mobile" data-hs-full="${esc(compact)}"><span class="hs-mobile-ico">${mobileIco}</span><span class="hs-mobile-t">${esc(compact)}</span>${CHEV_SVG}</span>`
       + `</button>`
       + renderPanel(slot, { ...opts, open, pinned, loading: !!opts.loading })
       + `</div>`;
@@ -436,8 +478,11 @@
         if (mobIcoEl && mobIcoEl._hsHtml !== mobIcoHtml) {
           mobIcoEl.innerHTML = mobIcoEl._hsHtml = mobIcoHtml;
         }
+        const mobEl = trig.querySelector(".hs-mobile");
         const mobTextEl = trig.querySelector(".hs-mobile-t");
-        if (mobTextEl && mobTextEl.textContent !== compact) {
+        const prevFull = mobEl ? mobEl.getAttribute("data-hs-full") : null;
+        if (mobEl && prevFull !== compact) mobEl.setAttribute("data-hs-full", compact);
+        if (mobTextEl && prevFull !== compact) {
           mobTextEl.textContent = compact;
         }
       }
@@ -532,5 +577,5 @@
     }
   }
 
-  window.duomuHeaderStatus = { render, renderSlot, patch, compactFallback };
+  window.duomuHeaderStatus = { render, renderSlot, patch, compactFallback, compactCandidates };
 })();
