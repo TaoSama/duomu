@@ -530,12 +530,17 @@
     };
     const openPalette = () => cfg && palette.open(layout.pickerHTML(cfg, cur, views.paletteActions()));
     const askDuomu = guard(review.openAssistant);
+    // A question typed in the palette goes on as the assistant's unsent text.
+    const askTyped = (query) => {
+      void askDuomu(query);
+      if (query) $("#wb-assistant-question").dispatchEvent(new Event("input", { bubbles: true }));
+    };
     const palette = window.duomuWorkbenchTools.bindSearch(switcher, {
       enabled: () => !!cfg && !!$("#v-wb:not([hidden])"), open: openPalette,
-      ask: askDuomu,
+      ask: askTyped,
       command(button, query) {
         const { wbCommand, wbCommandAction } = button.dataset;
-        if (wbCommand === "ask") askDuomu(query);
+        if (wbCommand === "ask") askTyped(query);
         else if (wbCommand === "add") add.open();
         else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast(tx("wb.actionUnavail", "该动作已不可用"), "attn");
       },

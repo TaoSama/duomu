@@ -184,8 +184,10 @@
       if (e.target.closest("[data-wb-cancel]")) { dlg.close("cancel"); return; }
       const source = e.target.closest("[data-wb-web-source]");
       if (source && !editing) {
+        const carryEdits = globalThis.duomuSheetGuard?.holdSheetEdits(dlg);
         dlg.close();
         openAdd(field("group").value, source.dataset.wbWebSource);
+        carryEdits?.($("#wb-extensions"));
         return;
       }
       const b = e.target.closest("[data-seg] button");

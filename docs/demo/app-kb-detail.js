@@ -705,13 +705,14 @@ duomuApp.register(function* (shared) {
           <input type="text" id="kb-promote-title" value="${esc(source.title || "")}"></div>
       </div>
       <div class="sheet-foot"><button type="button" class="btn small ghost" data-kb-sheet-close>${esc(t("kb.close", "关闭"))}</button>
-        <button type="button" class="btn small primary" id="kb-promote-go">${esc(t("kb.promoteGo", "生成档案"))}</button></div>`);
+        <button type="button" class="btn small primary" id="kb-promote-go" data-sheet-save>${esc(t("kb.promoteGo", "生成档案"))}</button></div>`);
     dlg.querySelectorAll("[data-promote-kind]").forEach((b) => b.addEventListener("click", () => {
       targetKind = b.dataset.promoteKind;
       dlg.querySelectorAll("[data-promote-kind]").forEach((x) => x.classList.toggle("on", x === b));
     }));
-    dlg.querySelector("#kb-promote-go").addEventListener("click", async () => {
-      const title = dlg.querySelector("#kb-promote-title").value.trim();
+    dlg.querySelector("#kb-promote-go").addEventListener("click", async (e) => {
+      const go = e.currentTarget, title = dlg.querySelector("#kb-promote-title").value.trim();
+      shared.busy?.(go);
       try {
         const data = await h().api.promote(source.object_id, targetKind, title);
         h().state.detail.clear();
@@ -727,6 +728,8 @@ duomuApp.register(function* (shared) {
         }
       } catch (err) {
         shared.toast?.(err.message, "attn");
+      } finally {
+        shared.busy?.(go, false);
       }
     });
   }

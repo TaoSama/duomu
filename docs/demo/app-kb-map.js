@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderKBMap() { return renderKBMap; },
+    get closeKbMapSheet() { return closeKbMapSheet; },
     get kbComputeLayout() { return computeLayout; },
   };
 
@@ -89,6 +90,13 @@ duomuApp.register(function* (shared) {
   function curve(x1, y1, x2, y2, tone, width = 2) {
     const mx = (x1 + x2) / 2;
     return `<path class="mm-edge" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" stroke="var(${tone})" stroke-width="${width}"/>`;
+  }
+
+  function closeKbMapSheet() {
+    const st = h()?.state;
+    if (!st?.map?.sheet) return;
+    st.map.sheet = false;
+    void renderKBMap();
   }
 
   async function renderKBMap(isCurrent = h().beginRender()) {
@@ -346,8 +354,7 @@ duomuApp.register(function* (shared) {
       const b = ev.target.closest("button");
       if (!b) return;
       if (b.id === "kb-sheet-close") {
-        st.map.sheet = false;
-        void renderKBMap();
+        closeKbMapSheet();
       } else if (b.id === "kb-map-back") {
         st.map.sheet = false;
         void shared.kbNavigate?.("#/auto/kb");

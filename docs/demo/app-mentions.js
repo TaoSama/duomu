@@ -30,6 +30,8 @@ duomuApp.register(function* (shared) {
   function bindMention(input) {
     if (!input) return;
     const pop = document.createElement("div");
+    // Suggestions belong to the text being typed, so Back leaves the page as it
+    // would without them: a step here would come and go with every keystroke.
     pop.className = "pick-pop slash-pop mention-pop";
     pop.id = "mention-pop";
     pop.hidden = true;
