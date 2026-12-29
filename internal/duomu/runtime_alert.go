@@ -1,7 +1,9 @@
 package duomu
 
 import (
-	"slices"
+	"context"
+	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -11,24 +13,31 @@ const (
 	routerLaunchAlertKind  = "router_launch_fail"
 	routerProblemAlertKind = "router_problem"
 	deliveryAlertKind      = "delivery_fail"
+
+	// deliveryAlertMaxAge bounds unconfirmed delivery alerts to the 24-hour
+	// operational horizon (matching Workbench Today, TimelineMaxAge, and
+	// defaultAutoArchiveHours). Unconfirmed receipts remain visible across
+	// restarts during the day, while historical unknown receipts older than
+	// 24h in herd.db expire automatically and never flood after an upgrade.
+	deliveryAlertMaxAge = 24 * time.Hour
+
+	deliveryAlertMaxShownIDs = 3
 )
 
 type runtimeAlertRecord struct {
-	id         string
-	machineID  string
-	machine    string
-	kind       string
-	summary    string
-	reason     string
-	since      time.Time
-	entryID    string
-	triggerIDs []string
+	id        string
+	machineID string
+	machine   string
+	kind      string
+	summary   string
+	reason    string
+	since     time.Time
+	entryID   string
 }
 
 type runtimeAlertTracker struct {
 	mu                 sync.Mutex
 	routerLaunch       *runtimeAlertRecord
-	delivery           map[string][]*runtimeAlertRecord
 	routerProblemText  string
 	routerProblemSince time.Time
 }
@@ -55,16 +64,50 @@ func runtimeAlertMachine(sp *Super, machine string) (machineID, label string) {
 	return m, orStr(sp.smallModelMachineLabel(m), m)
 }
 
-func normalizeAlertTriggerIDs(ids []string) []string {
-	var out []string
-	for _, raw := range ids {
-		id := strings.TrimSpace(raw)
-		if id == "" || slices.Contains(out, id) {
-			continue
-		}
-		out = append(out, id)
+func deliveryTriggerDismissKey(target, triggerID string) string {
+	target = strings.TrimSpace(target)
+	triggerID = strings.TrimSpace(triggerID)
+	if target == "" || triggerID == "" {
+		return ""
 	}
-	return out
+	return "delivery_trigger:" + target + ":" + triggerID
+}
+
+func deliveryAlertTime(t *Trigger, r *deliveryReceipt) time.Time {
+	if r != nil {
+		if r.Finished != nil && !r.Finished.IsZero() {
+			return r.Finished.UTC()
+		}
+		if r.Started != nil && !r.Started.IsZero() {
+			return r.Started.UTC()
+		}
+	}
+	if t != nil && !t.At.IsZero() {
+		return t.At.UTC()
+	}
+	return time.Time{}
+}
+
+func formatDeliveryAlertSummary(target string, ids []string) string {
+	who := target
+	if target == routerName {
+		who = "Duomu"
+	}
+	if len(ids) == 0 {
+		return fmt.Sprintf("没能把消息送进 %s 的终端", who)
+	}
+	if len(ids) == 1 {
+		return fmt.Sprintf("没能把消息送进 %s 的终端（#%s）", who, ids[0])
+	}
+	shown := ids
+	if len(shown) > deliveryAlertMaxShownIDs {
+		shown = shown[len(shown)-deliveryAlertMaxShownIDs:]
+	}
+	tags := make([]string, len(shown))
+	for i, id := range shown {
+		tags[i] = "#" + id
+	}
+	return fmt.Sprintf("没能把消息送进 %s 的终端（共 %d 条，涵盖 %s）", who, len(ids), strings.Join(tags, "、"))
 }
 
 func routerTurnAlertIdentity(turn *routerTurn, problem string) (id string, since time.Time, ok bool) {
@@ -149,127 +192,127 @@ func (sp *Super) clearRouterLaunchAlert() {
 	sp.runtimeAlerts.mu.Unlock()
 }
 
-func (sp *Super) setDeliveryAlert(target, machine, text, entryID string, now time.Time, triggerIDs ...string) {
-	if sp == nil || strings.TrimSpace(target) == "" {
-		return
+// deriveDeliveryAlertViewsLocked derives one unified delivery_fail alert per
+// target directly from persisted Trigger receipt state in sp.st.Triggers
+// (bounded in-memory working set, no SQLite scan). Confirmed, deleted,
+// retried, ended-worker, expired (>24h), and already-dismissed triggers are
+// excluded automatically.
+func (sp *Super) deriveDeliveryAlertViewsLocked(now time.Time, dismissed map[string]bool) []resourceAlertView {
+	if sp.st == nil || len(sp.st.Triggers) == 0 {
+		return nil
 	}
-	summary, reason := splitRuntimeAlertText(text)
-	if summary == "" {
-		return
+	type deliveryGroup struct {
+		target   string
+		ids      []string
+		latest   *Trigger
+		latestAt time.Time
+	}
+	var order []string
+	groups := map[string]*deliveryGroup{}
+	for _, t := range sp.st.Triggers {
+		if t == nil || t.Status != "failed" || t.Receipt == nil {
+			continue
+		}
+		r := t.Receipt
+		target := strings.TrimSpace(r.Target)
+		if target == "" || r.State != "unknown" || r.Confirmed != nil || r.RoutedBack {
+			continue
+		}
+		if r.EntryID != "" && !sp.currentReceiptLocked(t) {
+			continue
+		}
+		if target != routerName {
+			w := sp.st.Workers[target]
+			if w == nil || w.Ended || w.Stopped || !sp.canRetryReceiptLocked(t, *r) {
+				continue
+			}
+		}
+		at := deliveryAlertTime(t, r)
+		if at.IsZero() || now.Sub(at) > deliveryAlertMaxAge {
+			continue
+		}
+		if dismissed[deliveryTriggerDismissKey(target, t.ID)] {
+			continue
+		}
+		g := groups[target]
+		if g == nil {
+			g = &deliveryGroup{target: target}
+			groups[target] = g
+			order = append(order, target)
+		}
+		g.ids = append(g.ids, t.ID)
+		if g.latest == nil || !at.Before(g.latestAt) {
+			g.latest = t
+			g.latestAt = at
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	items := make([]resourceAlertView, 0, len(order))
+	for _, target := range order {
+		g := groups[target]
+		r := g.latest.Receipt
+		machine := strings.TrimSpace(r.Machine)
+		if machine == "" && r.PaneID != "" {
+			machine = machineOf(r.PaneID)
+		}
+		if machine == "" {
+			if target == routerName {
+				machine = sp.routerMachineLocked()
+			} else if w := sp.st.Workers[target]; w != nil {
+				machine = w.Machine
+			}
+		}
+		machineID, label := runtimeAlertMachine(sp, machine)
+		reason := clip(strings.TrimSpace(r.Reason), 200)
+		if reason == "" {
+			reason = promptUnknown.why()
+		}
+		entryID := r.EntryID
+		if r.SummaryEntryID != "" {
+			if sum, _ := sp.entryLocked(r.SummaryEntryID); sum != nil && !sum.Removed {
+				entryID = sum.ID
+			}
+		}
+		items = append(items, resourceAlertView{
+			ID:              "delivery:" + target,
+			MachineID:       machineID,
+			Machine:         label,
+			Kind:            deliveryAlertKind,
+			Severity:        "danger",
+			Summary:         formatDeliveryAlertSummary(target, g.ids),
+			Reason:          reason,
+			Since:           g.latestAt,
+			EntryID:         entryID,
+			deliveryTarget:  target,
+			coveredTriggers: g.ids,
+		})
+	}
+	return items
+}
+
+func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
+	return sp.runtimeAlertViewsCtx(context.Background(), now)
+}
+
+func (sp *Super) runtimeAlertViewsCtx(ctx context.Context, now time.Time) []resourceAlertView {
+	if sp == nil {
+		return nil
 	}
 	if now.IsZero() {
 		now = sp.now()
 	}
-	machineID, label := runtimeAlertMachine(sp, machine)
-	ids := normalizeAlertTriggerIDs(triggerIDs)
-	rec := &runtimeAlertRecord{
-		id:         "delivery:" + target,
-		machineID:  machineID,
-		machine:    label,
-		kind:       deliveryAlertKind,
-		summary:    summary,
-		reason:     reason,
-		since:      now,
-		entryID:    entryID,
-		triggerIDs: ids,
+	var dismissed map[string]bool
+	if sp.db != nil {
+		var err error
+		dismissed, err = sp.loadResourceAlertDismissals(ctx)
+		if err != nil {
+			markSnapshotDegraded(ctx)
+			log.Printf("read delivery alert dismissals: %v", err)
+		}
 	}
-	sp.runtimeAlerts.mu.Lock()
-	ensureMap(&sp.runtimeAlerts.delivery)
-	existing := sp.runtimeAlerts.delivery[target]
-	kept := make([]*runtimeAlertRecord, 0, len(existing)+1)
-	for _, cur := range existing {
-		if cur == nil {
-			continue
-		}
-		if len(ids) == 0 {
-			if len(cur.triggerIDs) == 0 {
-				continue
-			}
-			kept = append(kept, cur)
-			continue
-		}
-		if entryID != "" && cur.entryID == entryID {
-			continue
-		}
-		if len(cur.triggerIDs) > 0 {
-			remaining := make([]string, 0, len(cur.triggerIDs))
-			for _, id := range cur.triggerIDs {
-				if !slices.Contains(ids, id) {
-					remaining = append(remaining, id)
-				}
-			}
-			if len(remaining) == 0 {
-				continue
-			}
-			cur.triggerIDs = remaining
-		}
-		kept = append(kept, cur)
-	}
-	sp.runtimeAlerts.delivery[target] = append(kept, rec)
-	sp.runtimeAlerts.mu.Unlock()
-}
 
-func (sp *Super) clearDeliveryAlert(target string) bool {
-	if sp == nil || strings.TrimSpace(target) == "" {
-		return false
-	}
-	sp.runtimeAlerts.mu.Lock()
-	recs := sp.runtimeAlerts.delivery[target]
-	existed := len(recs) > 0
-	if existed {
-		delete(sp.runtimeAlerts.delivery, target)
-	}
-	sp.runtimeAlerts.mu.Unlock()
-	return existed
-}
-
-func (sp *Super) clearDeliveryAlertForTrigger(target, triggerID string) bool {
-	triggerID = strings.TrimSpace(triggerID)
-	if sp == nil || strings.TrimSpace(target) == "" || triggerID == "" {
-		return false
-	}
-	sp.runtimeAlerts.mu.Lock()
-	defer sp.runtimeAlerts.mu.Unlock()
-	recs := sp.runtimeAlerts.delivery[target]
-	if len(recs) == 0 {
-		return false
-	}
-	changed := false
-	kept := make([]*runtimeAlertRecord, 0, len(recs))
-	for _, rec := range recs {
-		if rec == nil {
-			continue
-		}
-		if len(rec.triggerIDs) == 0 {
-			kept = append(kept, rec)
-			continue
-		}
-		idx := slices.Index(rec.triggerIDs, triggerID)
-		if idx < 0 {
-			kept = append(kept, rec)
-			continue
-		}
-		changed = true
-		rec.triggerIDs = slices.Delete(rec.triggerIDs, idx, idx+1)
-		if len(rec.triggerIDs) > 0 {
-			kept = append(kept, rec)
-		}
-	}
-	if !changed {
-		return false
-	}
-	if len(kept) == 0 {
-		delete(sp.runtimeAlerts.delivery, target)
-	} else {
-		sp.runtimeAlerts.delivery[target] = kept
-	}
-	return true
-}
-
-func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
-	if sp == nil {
-		return nil
-	}
 	var (
 		routerProblem         string
 		routerProblemID       string
@@ -277,7 +320,7 @@ func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
 		routerProblemFromTurn bool
 		routerMachine         string
 		failoverActive        bool
-		endedWorkers          map[string]bool
+		deliveryItems         []resourceAlertView
 	)
 	sp.mu.Lock()
 	if sp.st != nil {
@@ -289,12 +332,7 @@ func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
 			sp.routerFallback.Phase == "switching" ||
 			sp.routerFallback.Phase == "rotating_same_alias" ||
 			sp.routerFallback.Phase == "exhausted"
-		for name, w := range sp.st.Workers {
-			if w == nil || w.Ended || w.Stopped {
-				ensureMap(&endedWorkers)
-				endedWorkers[name] = true
-			}
-		}
+		deliveryItems = sp.deriveDeliveryAlertViewsLocked(now, dismissed)
 	}
 	routerProblem = strings.TrimSpace(sp.routerProblem)
 	routerProblemID, routerProblemSince, routerProblemFromTurn = routerTurnAlertIdentity(sp.routerTurn, routerProblem)
@@ -302,10 +340,6 @@ func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
 
 	sp.runtimeAlerts.mu.Lock()
 	defer sp.runtimeAlerts.mu.Unlock()
-
-	for target := range endedWorkers {
-		delete(sp.runtimeAlerts.delivery, target)
-	}
 
 	var items []resourceAlertView
 	launchRec := sp.runtimeAlerts.routerLaunch
@@ -354,25 +388,6 @@ func (sp *Super) runtimeAlertViews(now time.Time) []resourceAlertView {
 		sp.runtimeAlerts.routerProblemSince = time.Time{}
 	}
 
-	for _, recs := range sp.runtimeAlerts.delivery {
-		if len(recs) == 0 {
-			continue
-		}
-		rec := recs[len(recs)-1]
-		if rec == nil {
-			continue
-		}
-		items = append(items, resourceAlertView{
-			ID:        rec.id,
-			MachineID: rec.machineID,
-			Machine:   rec.machine,
-			Kind:      rec.kind,
-			Severity:  "danger",
-			Summary:   rec.summary,
-			Reason:    rec.reason,
-			Since:     rec.since,
-			EntryID:   rec.entryID,
-		})
-	}
+	items = append(items, deliveryItems...)
 	return items
 }

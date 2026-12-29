@@ -416,9 +416,6 @@ func (sp *Super) prepareSummaryRemoveItemLocked(summaryID, removedTriggerID, fal
 		if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.entryID == summaryID {
 			if len(remaining) == 0 {
 				delete(sp.routerSendFails.byTarget, target)
-				if lateConfirm {
-					sp.clearDeliveryAlertForTrigger(target, removedTriggerID)
-				}
 			} else {
 				cur.items = slices.Clone(remaining)
 			}

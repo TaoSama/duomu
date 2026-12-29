@@ -54,7 +54,6 @@ func (sp *Super) clearRouterLaunchFailureLocked() {
 func (sp *Super) routerLaunchOKLocked() {
 	sp.routerFails, sp.routerFailTold, sp.routerProblem = 0, false, ""
 	sp.clearRouterLaunchAlert()
-	sp.clearDeliveryAlert(routerName)
 }
 
 func machineOffline(err error) bool {

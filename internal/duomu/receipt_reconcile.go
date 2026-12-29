@@ -89,7 +89,6 @@ func (sp *Super) confirmReceiptFromPaneLocked(t *Trigger, pane string, now time.
 			commitSummary()
 		}
 		if late {
-			sp.clearDeliveryAlertForTrigger(t.Receipt.Target, t.ID)
 			sp.clearLogBaselineBrokenLocked(t.ID, oldBase)
 			sp.rememberReceiptLocked(t)
 			sp.syncRouterProblemLocked(progress, clearRegion)
