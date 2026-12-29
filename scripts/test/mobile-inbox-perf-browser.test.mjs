@@ -6,7 +6,8 @@ import { launchChromium } from "./mobile-5tab-browser-harness.mjs";
 import { covered, openLongInbox, rows, scrollTo, tab, TOTAL } from "./mobile-inbox-browser-harness.mjs";
 
 // Rows differ by a fraction of a pixel, so the estimated length may breathe.
-const LENGTH_SLACK = 0.02;
+// After a jump the offset is corrected so that the rows in view stay put.
+const LENGTH_SLACK = 0.02, PLACE_SLACK = 10;
 const MAX_ROWS = 190;
 
 let browser;
@@ -29,7 +30,7 @@ test("a long phone inbox mounts the rows near the screen and scrolls to every on
     assert.equal(await covered(page), true, `blank list at ${top}`);
     assert.ok(await rows(page) <= MAX_ROWS, "rows while scrolling");
     const now = await page.locator("#auto-body .inbox-list").evaluate((list) => [list.scrollTop, list.scrollHeight]);
-    assert.ok(Math.abs(now[0] - top) <= 3 && Math.abs(now[1] / height - 1) <= LENGTH_SLACK, `list moved: ${now} for ${top}, ${height}`);
+    assert.ok(Math.abs(now[0] - top) <= PLACE_SLACK && Math.abs(now[1] / height - 1) <= LENGTH_SLACK, `list moved: ${now} for ${top}, ${height}`);
   }
   await scrollTo(page, height);
   assert.equal(await page.locator("#inbox-rows .inbox-name").last().textContent(), `示例会话 ${TOTAL - 1}`);
