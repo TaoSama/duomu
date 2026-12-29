@@ -89,7 +89,7 @@ test("English localization strips Chinese from real alert templates and all Go f
           id: "delivery:wk-2",
           kind: "delivery_fail",
           severity: "danger",
-          summary: "没能把消息送进 wk-2 的终端（共 2 条，涵盖 #t91101、#t91102）",
+          summary: "2 条消息未送进 wk-2 的终端（#t91101、#t91102）",
           reason: "飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽",
         }),
         alert({
@@ -113,6 +113,7 @@ test("English localization strips Chinese from real alert templates and all Go f
     });
     h.exported.renderResourceAlerts();
     assert.doesNotMatch(h.bar.innerHTML, /[\u4e00-\u9fff]/, `English HTML leaked Chinese for hint "${resetHint}": ${h.bar.innerHTML}`);
+    assert.match(h.bar.innerHTML, /2 undelivered to wk-2 \(#t91101, #t91102\)/);
     assert.match(h.bar.innerHTML, /Upstream HTTP 429/);
     assert.match(h.bar.innerHTML, /Primary reset hint:/);
   }

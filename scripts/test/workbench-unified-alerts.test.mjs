@@ -344,6 +344,13 @@ test("All backend alert templates localize cleanly across zh -> en -> zh switch 
       reason: "重试前无法读取终端屏幕，未自动重发，请核对会话",
     },
     {
+      id: "delivery:multi-front-count",
+      kind: "delivery_fail",
+      severity: "danger",
+      summary: "2 条消息未送进 Duomu 的终端（#t91201、#t91202）",
+      reason: "没能确认终端收到了这条消息",
+    },
+    {
       id: "delivery:retry-dialog",
       kind: "delivery_fail",
       severity: "danger",
@@ -444,6 +451,7 @@ test("All backend alert templates localize cleanly across zh -> en -> zh switch 
 
   h.i18n.setLang("en");
   assert.doesNotMatch(h.bar.innerHTML, /[\u4e00-\u9fff]/, `Top alert bar EN leaked Chinese: ${h.bar.innerHTML}`);
+  assert.match(h.bar.innerHTML, /2 undelivered to Duomu \(#t91201, #t91202\)/);
   assert.match(h.bar.innerHTML, /Could not read terminal screen and session log baseline before retry/);
   assert.match(h.bar.innerHTML, /Could not read terminal status before retry/);
   assert.match(h.bar.innerHTML, /Could not read terminal screen before retry/);
@@ -475,6 +483,7 @@ test("All backend alert templates localize cleanly across zh -> en -> zh switch 
   ctx.DuomuI18n.setLang("en");
   const enHtml = renderWb();
   assert.doesNotMatch(enHtml, /[\u4e00-\u9fff]/, `Workbench Today EN leaked Chinese: ${enHtml}`);
+  assert.match(enHtml, /2 undelivered to Duomu \(#t91201, #t91202\)/);
   assert.match(enHtml, /Could not read terminal screen and session log baseline before retry/);
   assert.match(enHtml, /Could not read terminal status before retry/);
   assert.match(enHtml, /Could not read terminal screen before retry/);

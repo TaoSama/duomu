@@ -324,6 +324,24 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 				r.Baseline = sp.effectiveDeliveryBaselineLocked(target, t, attempt)
 			}
 			t.Receipt = &r
+		} else if !retry {
+			if failure != "" && t.Source != taskFollowupSource && !(target == routerName && isRouterHandoff(t)) {
+				entryID := ""
+				if notice != nil {
+					entryID = notice.ID
+				}
+				t.DeliveryFailure = &deliveryFailure{
+					Target:    target,
+					TriggerID: t.ID,
+					Machine:   machineOf(attempt.Pane),
+					PaneID:    attempt.Pane,
+					Reason:    failure,
+					FailedAt:  sp.now().UTC(),
+					EntryID:   entryID,
+				}
+			} else if failure == "" && t.DeliveryFailure != nil && t.DeliveryFailure.Target == target {
+				t.DeliveryFailure = nil
+			}
 		}
 		if retry {
 			if resetNewWatchGroup && attempt.NewWatchDeliveryGroup {
@@ -457,6 +475,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	}
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
+		t.DeliveryFailure = updated[i].DeliveryFailure
 		t.RouterRecall = updated[i].RouterRecall
 		t.CancelReason = updated[i].CancelReason
 		t.FirstDeliveryAttemptAt = updated[i].FirstDeliveryAttemptAt

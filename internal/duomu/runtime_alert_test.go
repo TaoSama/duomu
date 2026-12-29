@@ -126,7 +126,7 @@ func TestRuntimeAlertDeliveryFailDismissAndAutoRecovery(t *testing.T) {
 	e2, tr2 := failMainChat("second chat", "pane busy")
 	alerts = snapshot()
 	if len(alerts) != 1 || alerts[0].Dismissed || alerts[0].DismissID == dismissID ||
-		alerts[0].EntryID != e2.ID || !strings.Contains(alerts[0].Summary, "#"+tr2.ID) || strings.Contains(alerts[0].Summary, "共 2 条") {
+		alerts[0].EntryID != e2.ID || !strings.Contains(alerts[0].Summary, "#"+tr2.ID) || strings.HasPrefix(alerts[0].Summary, "2 条消息") {
 		t.Fatalf("new incident should resurface undismissed with count=1: %+v", alerts)
 	}
 
@@ -536,7 +536,7 @@ func TestRuntimeAlertReplyClearsOnlyConfirmedTrigger(t *testing.T) {
 	// 2) In-order: A and B fail -> count=2; reply A -> count=1 (B); dup reply A -> still B; reply B -> cleared.
 	_, trA := failMainChat("msg A")
 	entryB, trB := failMainChat("msg B")
-	if alerts := snapshot(); len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（共 2 条，涵盖 #%s、#%s）", trA.ID, trB.ID) {
+	if alerts := snapshot(); len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("2 条消息未送进 Duomu 的终端（#%s、#%s）", trA.ID, trB.ID) {
 		t.Fatalf("A+B alert = %+v, want count=2 covering A and B", alerts)
 	}
 
@@ -633,7 +633,7 @@ func TestRuntimeAlertDerivedMultiTriggerDismissAndMixedABC(t *testing.T) {
 	_, trA := failMainChat("chat A")
 	_, trB := failMainChat("chat B")
 	alerts := snapshot()
-	if len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（共 2 条，涵盖 #%s、#%s）", trA.ID, trB.ID) {
+	if len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("2 条消息未送进 Duomu 的终端（#%s、#%s）", trA.ID, trB.ID) {
 		t.Fatalf("A+B alert = %+v, want count=2 covering A and B", alerts)
 	}
 	dismiss(alerts[0].DismissID)
@@ -645,7 +645,7 @@ func TestRuntimeAlertDerivedMultiTriggerDismissAndMixedABC(t *testing.T) {
 	_, trC := failMainChat("chat C")
 	entryD, trD := failMainChat("chat D")
 	alerts = snapshot()
-	if len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（共 2 条，涵盖 #%s、#%s）", trC.ID, trD.ID) {
+	if len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("2 条消息未送进 Duomu 的终端（#%s、#%s）", trC.ID, trD.ID) {
 		t.Fatalf("C+D alert after A+B dismissed = %+v, want count=2 covering only C and D", alerts)
 	}
 
@@ -710,10 +710,10 @@ func TestRuntimeAlertWorkerCoalescedPartialLateConfirmUpdatesCount(t *testing.T)
 		return view.ResourceAlerts
 	}
 
-	// Both #tr1 and #tr2 are unconfirmed -> summary says 共 2 条 and links to visible summary row.
+	// Both #tr1 and #tr2 are unconfirmed -> summary leads with count=2 and links to visible summary row.
 	alerts := snapshot()
 	if len(alerts) != 1 || alerts[0].ID != "delivery:wk-coal" || alerts[0].EntryID != summaryID ||
-		alerts[0].Summary != fmt.Sprintf("没能把消息送进 wk-coal 的终端（共 2 条，涵盖 #%s、#%s）", tr1.ID, tr2.ID) {
+		alerts[0].Summary != fmt.Sprintf("2 条消息未送进 wk-coal 的终端（#%s、#%s）", tr1.ID, tr2.ID) {
 		t.Fatalf("coalesced worker alert = %+v, want count=2 and EntryID=%s", alerts, summaryID)
 	}
 
@@ -846,8 +846,327 @@ func TestRuntimeAlertDeliveryRestartDeleteRetryExpiryAndUpgradeHistory(t *testin
 		ids = append(ids, tr.ID)
 	}
 	burst := sp.resourceAlertViews(time.Now())
-	wantSummary := fmt.Sprintf("没能把消息送进 Duomu 的终端（共 5 条，涵盖 #%s、#%s、#%s）", ids[2], ids[3], ids[4])
+	wantSummary := fmt.Sprintf("5 条消息未送进 Duomu 的终端（#%s、#%s、#%s）", ids[2], ids[3], ids[4])
 	if len(burst) != 1 || burst[0].Summary != wantSummary {
 		t.Fatalf("burst alert = %+v, want summary %q", burst, wantSummary)
+	}
+}
+
+func TestRuntimeAlertTimerDeliveryFailLifecycle(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+
+	tm := &Timer{
+		ID:      "m100",
+		Spec:    "every 1h",
+		Thread:  mainThread,
+		Text:    "check nightly status",
+		Enabled: true,
+		NextRun: now,
+	}
+	sp.mu.Lock()
+	sp.st.Timers = []*Timer{tm}
+	sp.mu.Unlock()
+
+	fireAndFailTimer := func(reason string) (*Trigger, *Entry) {
+		t.Helper()
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		beforeEntries := len(sp.st.Entries)
+		sp.fireTimerLocked(tm, now)
+		tr := sp.st.Triggers[len(sp.st.Triggers)-1]
+		if tr.Receipt != nil {
+			t.Fatalf("ordinary timer trigger unexpectedly had Receipt: %+v", tr.Receipt)
+		}
+		if !sp.beginDeliveryLocked(routerName, "pane-router", []*Trigger{tr}, false) {
+			t.Fatalf("beginDeliveryLocked(%s) returned false", tr.ID)
+		}
+		sp.finishDeliveryLocked(routerName, []*Trigger{tr}, false, reason)
+		var notice *Entry
+		for i := beforeEntries; i < len(sp.st.Entries); i++ {
+			if sp.st.Entries[i].Role == "event" && sp.st.Entries[i].Tone == "error" {
+				notice = sp.st.Entries[i]
+			}
+		}
+		if notice == nil {
+			t.Fatalf("expected chat error notice for failed timer %s", tr.ID)
+		}
+		return tr, notice
+	}
+
+	snapshot := func() []resourceAlertView {
+		t.Helper()
+		rec := call(http.MethodGet, "/api/super?entries=0", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/super?entries=0 = %d: %s", rec.Code, rec.Body.String())
+		}
+		var view superCompactView
+		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode snapshot: %v", err)
+		}
+		return view.ResourceAlerts
+	}
+
+	reloadAlerts := func(at time.Time) []resourceAlertView {
+		t.Helper()
+		db, err := openDB(filepath.Join(sp.dir, "herd.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		st, err := loadState(db)
+		if err != nil {
+			t.Fatalf("loadState: %v", err)
+		}
+		reopened := &Super{db: db, st: st, nowFn: func() time.Time { return at }}
+		return reopened.resourceAlertViews(at)
+	}
+
+	// 1) Legacy pre-upgrade failed trigger (no Receipt, no DeliveryFailure) loads cleanly and never surfaces an alert.
+	legacyJSON := fmt.Sprintf(`{"id":"t1","source":"timer","thread":%q,"from":"m0","text":"legacy","at":%q,"action":"respond","status":"failed"}`,
+		mainThread, now.Add(-10*time.Minute).Format(time.RFC3339))
+	if _, err := sp.db.Exec(`INSERT INTO triggers(id,n,at,status,source,thread,data) VALUES('t1',1,?,'failed','timer',?,?)`,
+		now.Add(-10*time.Minute).Unix(), mainThread, legacyJSON); err != nil {
+		t.Fatalf("insert legacy trigger: %v", err)
+	}
+	if got := reloadAlerts(now); len(got) != 0 {
+		t.Fatalf("legacy failed trigger without delivery_failure surfaced alert: %+v", got)
+	}
+
+	// 2) Real ordinary timer chain: fireTimerLocked -> beginDeliveryLocked -> finishDeliveryLocked(unconfirmed).
+	tr1, notice1 := fireAndFailTimer(promptUnknown.why())
+	if tr1.Status != "failed" || tr1.Receipt != nil || tr1.DeliveryFailure == nil {
+		t.Fatalf("failed timer trigger state = status:%q receipt:%+v failure:%+v", tr1.Status, tr1.Receipt, tr1.DeliveryFailure)
+	}
+	if tr1.DeliveryFailure.Target != routerName || tr1.DeliveryFailure.TriggerID != tr1.ID ||
+		tr1.DeliveryFailure.Reason != promptUnknown.why() || tr1.DeliveryFailure.EntryID != notice1.ID ||
+		tr1.DeliveryFailure.FailedAt.IsZero() {
+		t.Fatalf("unexpected persisted DeliveryFailure: %+v", tr1.DeliveryFailure)
+	}
+
+	alerts := snapshot()
+	if len(alerts) != 1 || alerts[0].Kind != deliveryAlertKind || alerts[0].ID != "delivery:"+routerName ||
+		alerts[0].EntryID != notice1.ID || alerts[0].Reason != promptUnknown.why() ||
+		alerts[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（#%s）", tr1.ID) {
+		t.Fatalf("timer failure alert = %+v", alerts)
+	}
+
+	// 3) Restart reload preserves the timer delivery alert and still ignores the legacy row.
+	afterRestart := reloadAlerts(now.Add(5 * time.Minute))
+	if len(afterRestart) != 1 || afterRestart[0].EntryID != notice1.ID ||
+		afterRestart[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（#%s）", tr1.ID) {
+		t.Fatalf("after restart timer alert = %+v", afterRestart)
+	}
+
+	// 4) 24h expiry automatically clears stale timer failure alerts.
+	if expired := reloadAlerts(now.Add(deliveryAlertMaxAge + time.Minute)); len(expired) != 0 {
+		t.Fatalf("expired timer alert still surfaced: %+v", expired)
+	}
+
+	// 5) Dismiss hides the alert and persists across restart.
+	rec := call(http.MethodPost, "/api/super/resource-alert/dismiss", map[string]string{"id": alerts[0].DismissID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dismiss timer alert = %d: %s", rec.Code, rec.Body.String())
+	}
+	if alerts = snapshot(); len(alerts) != 0 {
+		t.Fatalf("dismissed timer alert still visible: %+v", alerts)
+	}
+	if got := reloadAlerts(now.Add(10 * time.Minute)); len(got) != 0 {
+		t.Fatalf("dismissed timer alert resurfaced after restart: %+v", got)
+	}
+
+	// 6) New timer failure resurfaces with count=1; a second new failure leads with "2 条消息未送进…".
+	now = now.Add(time.Hour)
+	tr2, _ := fireAndFailTimer(promptTyped.why())
+	alerts = snapshot()
+	if len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（#%s）", tr2.ID) {
+		t.Fatalf("second timer failure alert = %+v, want only #%s", alerts, tr2.ID)
+	}
+
+	now = now.Add(time.Minute)
+	tr3, notice3 := fireAndFailTimer(promptMissing.why())
+	alerts = snapshot()
+	wantMulti := fmt.Sprintf("2 条消息未送进 Duomu 的终端（#%s、#%s）", tr2.ID, tr3.ID)
+	if len(alerts) != 1 || alerts[0].Summary != wantMulti || alerts[0].EntryID != notice3.ID {
+		t.Fatalf("multi timer failure alert = %+v, want %q", alerts, wantMulti)
+	}
+
+	// 7) Subsequent confirmation via reply referencing tr2 updates alert to only tr3; replying to tr3 clears it permanently.
+	rec = call(http.MethodPost, "/api/super/reply", map[string]any{
+		"thread": mainThread,
+		"re":     tr2.ID,
+		"text":   "received timer 2",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/super/reply(tr2) = %d: %s", rec.Code, rec.Body.String())
+	}
+	alerts = snapshot()
+	if len(alerts) != 1 || alerts[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（#%s）", tr3.ID) {
+		t.Fatalf("after confirming tr2: alerts = %+v, want only #%s", alerts, tr3.ID)
+	}
+
+	rec = call(http.MethodPost, "/api/super/reply", map[string]any{
+		"thread": mainThread,
+		"re":     tr3.ID,
+		"text":   "received timer 3",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/super/reply(tr3) = %d: %s", rec.Code, rec.Body.String())
+	}
+	if alerts = snapshot(); len(alerts) != 0 {
+		t.Fatalf("after confirming tr3: alerts = %+v, want empty", alerts)
+	}
+	if got := reloadAlerts(now.Add(2 * time.Minute)); len(got) != 0 {
+		t.Fatalf("confirmed timer alerts resurfaced after restart: %+v", got)
+	}
+
+	// 8) Worker-targeted ordinary timer failure surfaces and auto-clears on worker report referencing --re.
+	w := &Worker{Name: "timer-wk", Kind: "claude", Thread: mainThread, Status: "working", Machine: "hub", PaneID: "pane-twk", CreatedAt: now.Add(-time.Minute)}
+	tmWk := &Timer{ID: "m101", Spec: "every 30m", Thread: mainThread, Target: w.Name, Text: "check worker job", Enabled: true, NextRun: now}
+	sp.mu.Lock()
+	sp.st.Workers[w.Name] = w
+	sp.st.Timers = append(sp.st.Timers, tmWk)
+	sp.fireTimerLocked(tmWk, now)
+	trW := sp.st.Triggers[len(sp.st.Triggers)-1]
+	if !sp.beginDeliveryLocked(w.Name, w.PaneID, []*Trigger{trW}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked(trW) returned false")
+	}
+	sp.finishDeliveryLocked(w.Name, []*Trigger{trW}, false, promptUnknown.why())
+	sp.mu.Unlock()
+
+	if alerts = snapshot(); len(alerts) != 1 || alerts[0].ID != "delivery:"+w.Name {
+		t.Fatalf("worker timer alert = %+v", alerts)
+	}
+	if _, _, err := sp.submitReport(t.Context(), reportRequest{Worker: w.Name, Re: trW.ID, Text: "timer job done"}); err != nil {
+		t.Fatalf("worker report(re=%s): %v", trW.ID, err)
+	}
+	if alerts = snapshot(); len(alerts) != 0 {
+		t.Fatalf("worker report did not clear timer delivery alert: %+v", alerts)
+	}
+}
+
+func TestRuntimeAlertTimerReconcileUnknownConfirmsFailure(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	paneID := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
+	p := f.panes[paneID]
+	now := time.Now().UTC().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+
+	tm := &Timer{ID: "m200", Spec: "every 1h", Thread: mainThread, Text: "reconcile timer", Enabled: true, NextRun: now}
+	sp.mu.Lock()
+	sp.st.Timers = []*Timer{tm}
+	sp.fireTimerLocked(tm, now)
+	tr := sp.st.Triggers[len(sp.st.Triggers)-1]
+	if !sp.beginDeliveryLocked(routerName, paneID, []*Trigger{tr}, false) {
+		sp.mu.Unlock()
+		t.Fatal("beginDeliveryLocked returned false")
+	}
+	sp.finishDeliveryLocked(routerName, []*Trigger{tr}, false, promptUnknown.why())
+	sp.mu.Unlock()
+
+	if alerts := sp.resourceAlertViews(now); len(alerts) != 1 || alerts[0].Kind != deliveryAlertKind {
+		t.Fatalf("expected active timer delivery alert before reconcile, got %+v", alerts)
+	}
+
+	// Simulate the prompt subsequently appearing submitted on the router terminal screen.
+	p.sim = true
+	p.said = []string{"[collie] 1 new event\n\n" + receiptProbe(tr.ID) + "chat:main · timer"}
+	sp.reconcileUnknownReceipts(t.Context(), now.Add(receiptReconcileEvery), map[string]liveAgent{
+		routerName: {Pane: paneID, Kind: "claude", Status: "idle"},
+	})
+
+	if alerts := sp.resourceAlertViews(now.Add(receiptReconcileEvery)); len(alerts) != 0 {
+		t.Fatalf("reconcileUnknownReceipts did not auto-clear timer delivery alert: %+v", alerts)
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if tr.Status != "delivered" || tr.DeliveryFailure == nil || tr.DeliveryFailure.Confirmed == nil {
+		t.Fatalf("expected reconciled timer trigger delivered+confirmed, got status=%q failure=%+v", tr.Status, tr.DeliveryFailure)
+	}
+}
+
+func TestRuntimeAlertBatchedEntryLookupFiltersExpiredAndDismissedFirst(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	failMainChatAt := func(text string, at time.Time) (*Entry, *Trigger) {
+		t.Helper()
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		e, tr, err := sp.sayLocked(text, "", "", "")
+		if err != nil {
+			t.Fatalf("sayLocked: %v", err)
+		}
+		if !sp.beginDeliveryLocked(routerName, "pane-router", []*Trigger{tr}, false) {
+			t.Fatalf("beginDeliveryLocked(%s) returned false", tr.ID)
+		}
+		sp.finishDeliveryLocked(routerName, []*Trigger{tr}, false, promptUnknown.why())
+		tr.At = at
+		tr.Receipt.Finished = &at
+		tx, err := sp.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeTrigger(tx, tr); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return e, tr
+	}
+
+	// 1) Expired trigger (>24h), 2) Dismissed trigger, 3) Active trigger, 4) Removed-entry trigger.
+	_, _ = failMainChatAt("expired old", now.Add(-deliveryAlertMaxAge-time.Hour))
+	_, trDismissed := failMainChatAt("dismissed one", now.Add(-2*time.Hour))
+	dismissedKey := deliveryTriggerDismissKey(routerName, trDismissed.ID)
+	if _, err := sp.db.Exec(`INSERT INTO resource_alert_dismissals(id) VALUES (?)`, dismissedKey); err != nil {
+		t.Fatal(err)
+	}
+	sp.rememberResourceAlertDismissed(dismissedKey)
+
+	eActive, trActive := failMainChatAt("active scrolled out of mem", now.Add(-30*time.Minute))
+	eRemoved, _ := failMainChatAt("removed scrolled out of mem", now.Add(-20*time.Minute))
+
+	// Mark eRemoved as removed in SQLite, then evict ALL entries from in-memory sp.st.Entries so DB lookup is needed.
+	eRemoved.Removed = true
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEntry(tx, eRemoved); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	sp.st.Entries = nil
+	dismissed := map[string]bool{dismissedKey: true}
+	_, missingIDs := sp.collectDeliveryAlertCandidatesLocked(now, dismissed)
+	sp.mu.Unlock()
+
+	// Only active and removed (both unexpired & undismissed) should require batched DB lookup; expired & dismissed are filtered out first!
+	if len(missingIDs) != 2 {
+		t.Fatalf("missingIDs = %v, want exactly 2 (only unexpired & undismissed candidates)", missingIDs)
+	}
+
+	// Full snapshot via HTTP verifies batched DB lookup keeps eActive and drops eRemoved.
+	rec := call(http.MethodGet, "/api/super?entries=0", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super?entries=0 = %d: %s", rec.Code, rec.Body.String())
+	}
+	var view superCompactView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.ResourceAlerts) != 1 || view.ResourceAlerts[0].EntryID != eActive.ID ||
+		view.ResourceAlerts[0].Summary != fmt.Sprintf("没能把消息送进 Duomu 的终端（#%s）", trActive.ID) {
+		t.Fatalf("batched DB lookup alerts = %+v, want only active %s (%s)", view.ResourceAlerts, trActive.ID, eActive.ID)
 	}
 }

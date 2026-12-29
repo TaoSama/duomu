@@ -241,13 +241,15 @@
     s = s.replace(/^Duomu 启动失败$/, "Duomu failed to start");
     s = s.replace(/^Duomu 起不来$/, "Duomu cannot start");
     s = s.replace(/^Duomu 所在的电脑\s+(.+?)\s+一直没连上 hub，Duomu 起不来；连上后会自动启动$/, "Duomu's computer $1 is offline; it will start automatically once reconnected");
+    s = s.replace(/^(\d+)\s*条消息未送进\s+(.+?)\s+的终端（([^）]+)）$/, (_, count, target, ids) =>
+      `${count} undelivered to ${target} (${ids.replace(/、/g, ", ")})`);
     s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（已自动重试\s*(\d+)\s*次，(#[^）]+)）(?:「([^」]*)」)?$/, (_, target, retries, id, preview) =>
       preview ? `Couldn't deliver message to ${target}'s terminal (retried ${retries}x, ${id}) "${preview}"`
         : `Couldn't deliver message to ${target}'s terminal (retried ${retries}x, ${id})`);
     s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（共\s*(\d+)\s*条，已自动重试，涵盖\s*([^）]+)）$/, (_, target, count, ids) =>
-      `Couldn't deliver ${count} messages to ${target}'s terminal (retried, covering ${ids.replace(/、/g, ", ")})`);
+      `${count} undelivered to ${target} (retried, ${ids.replace(/、/g, ", ")})`);
     s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（共\s*(\d+)\s*条，涵盖\s*([^）]+)）$/, (_, target, count, ids) =>
-      `Couldn't deliver ${count} messages to ${target}'s terminal (covering ${ids.replace(/、/g, ", ")})`);
+      `${count} undelivered to ${target} (${ids.replace(/、/g, ", ")})`);
     s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（([^）]+)）「([^」]*)」$/, `Couldn't deliver message to $1's terminal ($2) "$3"`);
     s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端（([^）]+)）$/, "Couldn't deliver message to $1's terminal ($2)");
     s = s.replace(/^没能把消息送进\s+(.+?)\s+的终端$/, "Couldn't deliver message to $1's terminal");

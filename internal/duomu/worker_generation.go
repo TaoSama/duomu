@@ -287,6 +287,15 @@ func cloneDeliveryReceipt(r *deliveryReceipt) *deliveryReceipt {
 	return &cp
 }
 
+func cloneDeliveryFailure(df *deliveryFailure) *deliveryFailure {
+	if df == nil {
+		return nil
+	}
+	cp := *df
+	cp.Confirmed = cloneTimePtr(df.Confirmed)
+	return &cp
+}
+
 func cloneEntry(e *Entry) *Entry {
 	if e == nil {
 		return nil
@@ -379,6 +388,7 @@ func cloneTrigger(t *Trigger) *Trigger {
 		}
 	}
 	tc.Receipt = cloneDeliveryReceipt(t.Receipt)
+	tc.DeliveryFailure = cloneDeliveryFailure(t.DeliveryFailure)
 	if t.LarkRequest != nil {
 		lr := *t.LarkRequest
 		if t.LarkRequest.Doc != nil {

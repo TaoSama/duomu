@@ -147,8 +147,11 @@ func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now ti
 		log.Printf("look up delivery reference %s: %v", id, err)
 		return false
 	}
-	if t == nil || !tracksDelivery(t, target) {
+	if t == nil {
 		return false
+	}
+	if !tracksDelivery(t, target) {
+		return sp.confirmReferencedFailureLocked(t, target, pane, now)
 	}
 	if !sp.currentReceiptLocked(t) {
 		// The entry's current trigger is a newer attempt, so this referenced
@@ -188,10 +191,64 @@ func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now ti
 	return true
 }
 
+func (sp *Super) confirmReferencedFailureLocked(t *Trigger, target, pane string, now time.Time) bool {
+	df := t.DeliveryFailure
+	if t.Status != "failed" || df == nil || df.Target != target || df.Confirmed != nil {
+		return false
+	}
+	intent := sp.routerFallback.Intent
+	if target == routerName && intent != nil && intent.NewPane != pane {
+		return false
+	}
+	if (target != routerName || intent != nil) && df.PaneID != "" && df.PaneID != pane {
+		return false
+	}
+	return sp.confirmDeliveryFailureLocked(t, now)
+}
+
+func (sp *Super) confirmDeliveryFailureLocked(t *Trigger, now time.Time) bool {
+	if t == nil || t.Status != "failed" || t.DeliveryFailure == nil || t.DeliveryFailure.Confirmed != nil {
+		return false
+	}
+	at := now.UTC()
+	if !sp.updateDeliveryLocked([]*Trigger{t}, nil, func(next *Trigger) {
+		df := *next.DeliveryFailure
+		df.Confirmed = &at
+		next.DeliveryFailure = &df
+		next.Status = "delivered"
+	}) {
+		return false
+	}
+	sp.changed()
+	return true
+}
+
+func unconfirmedDeliveryReconcileTarget(t *Trigger, now time.Time) (target, pane string, ok bool) {
+	if t == nil || t.Status != "failed" {
+		return "", "", false
+	}
+	if r := t.Receipt; r != nil {
+		if r.State == "unknown" && r.Started != nil && r.Finished != nil &&
+			!r.Finished.Before(now.Add(-receiptReconcileFor)) && r.PaneID != "" {
+			return r.Target, r.PaneID, true
+		}
+		return "", "", false
+	}
+	if df := t.DeliveryFailure; df != nil {
+		if df.Confirmed == nil && df.Target != "" && df.PaneID != "" &&
+			!df.FailedAt.IsZero() && !df.FailedAt.Before(now.Add(-receiptReconcileFor)) {
+			return df.Target, df.PaneID, true
+		}
+	}
+	return "", "", false
+}
+
 func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, live map[string]liveAgent) {
 	type check struct {
 		trigger *Trigger
 		receipt *deliveryReceipt
+		failure *deliveryFailure
+		pane    string
 		kind    string
 	}
 	var checks []check
@@ -209,18 +266,24 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		if t.ID == sp.receiptReconcileAfter {
 			start = len(checks)
 		}
-		r := t.Receipt
-		if t.Status != "failed" || r == nil || r.State != "unknown" || r.Started == nil ||
-			r.Finished == nil || r.Finished.Before(now.Add(-receiptReconcileFor)) || r.PaneID == "" {
+		target, pane, ok := unconfirmedDeliveryReconcileTarget(t, now)
+		if !ok {
 			continue
 		}
-		if a := live[r.Target]; a.Pane == r.PaneID && sp.currentReceiptLocked(t) {
+		a := live[target]
+		if a.Pane != pane {
+			continue
+		}
+		if r := t.Receipt; r != nil {
+			if !sp.currentReceiptLocked(t) {
+				continue
+			}
 			if r.Baseline != nil && r.Baseline.LogOK && sp.isLogBaselineBrokenLocked(t.ID, r.Baseline) {
 				if sp.invalidateReceiptLogBaselineLocked(t, r) {
 					r = t.Receipt
 				}
 			}
-			checks = append(checks, check{t, r, a.Kind})
+			checks = append(checks, check{trigger: t, receipt: r, pane: a.Pane, kind: a.Kind})
 			idsByPane[a.Pane] = append(idsByPane[a.Pane], t.ID)
 			marks[t.ID] = sp.receiptEventMarks[t.ID]
 			if r.Baseline != nil {
@@ -233,9 +296,13 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 				}
 				baselinesByPane[a.Pane][t.ID] = &cp
 			}
-			if t.ID == sp.receiptReconcileAfter {
-				start++
-			}
+		} else if df := t.DeliveryFailure; df != nil {
+			checks = append(checks, check{trigger: t, failure: df, pane: a.Pane, kind: a.Kind})
+			idsByPane[a.Pane] = append(idsByPane[a.Pane], t.ID)
+			marks[t.ID] = sp.receiptEventMarks[t.ID]
+		}
+		if t.ID == sp.receiptReconcileAfter {
+			start++
 		}
 	}
 	sp.receiptEventMarks = marks
@@ -249,7 +316,7 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		if ctx.Err() != nil {
 			return
 		}
-		pane, id := c.receipt.PaneID, c.trigger.ID
+		pane, id := c.pane, c.trigger.ID
 		evidence, read := byPane[pane]
 		if !read {
 			// A detached snapshot: the goroutine keeps mutating its working
@@ -258,20 +325,32 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 			evidence = sp.readReceiptEvidence(ctx, pane, c.kind, idsByPane[pane], maps.Clone(marks), baselinesByPane[pane])
 			byPane[pane] = evidence
 		}
-		found := sp.receiptFound(ctx, pane, id, evidence, c.receipt.Baseline)
+		var base *deliveryBaseline
+		if c.receipt != nil {
+			base = c.receipt.Baseline
+		}
+		found := sp.receiptFound(ctx, pane, id, evidence, base)
 		sp.mu.Lock()
 		sp.receiptReconcileAfter = id
 		if found {
-			if c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt && sp.currentReceiptLocked(c.trigger) {
-				sp.confirmReceiptFromPaneLocked(c.trigger, pane, time.Now())
+			if c.receipt != nil {
+				if c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt && sp.currentReceiptLocked(c.trigger) {
+					sp.confirmReceiptFromPaneLocked(c.trigger, pane, time.Now())
+				}
+			} else if c.failure != nil {
+				if c.trigger.Status == "failed" && c.trigger.DeliveryFailure == c.failure && c.failure.Confirmed == nil {
+					sp.confirmDeliveryFailureLocked(c.trigger, sp.now())
+				}
 			}
 		} else if evidence.broken[id] {
 			delete(marks, id)
 			delete(sp.receiptEventMarks, id)
-			sp.invalidateReceiptLogBaselineLocked(c.trigger, c.receipt)
+			if c.receipt != nil {
+				sp.invalidateReceiptLogBaselineLocked(c.trigger, c.receipt)
+			}
 		} else if cur := evidence.idMarks[id]; cur.Generation != "" {
 			marks[id] = cur
-		} else if evidence.mark.Generation != "" && c.receipt.Baseline == nil {
+		} else if evidence.mark.Generation != "" && base == nil {
 			marks[id] = evidence.mark
 		}
 		sp.mu.Unlock()
@@ -342,9 +421,8 @@ func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live 
 	sp.mu.Lock()
 	sp.pruneBrokenLogBaselinesLocked(now)
 	if !sp.unknownReceiptReconciling && !now.Before(sp.receiptReconcileAt) && slices.ContainsFunc(sp.st.Triggers, func(t *Trigger) bool {
-		r := t.Receipt
-		return t.Status == "failed" && r != nil && r.State == "unknown" && r.Finished != nil &&
-			!r.Finished.Before(now.Add(-receiptReconcileFor)) && r.PaneID != "" && live[r.Target].Pane == r.PaneID
+		target, pane, ok := unconfirmedDeliveryReconcileTarget(t, now)
+		return ok && live[target].Pane == pane
 	}) {
 		sp.unknownReceiptReconciling = true
 		go func() {
