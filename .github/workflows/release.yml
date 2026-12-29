@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       version: ${{ steps.candidate.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +48,7 @@ jobs:
           VERSION: ${{ steps.candidate.outputs.version }}
         run: sh scripts/release-smoke.sh "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
           name: unsigned-release-candidate
           path: |
@@ -61,14 +63,23 @@ jobs:
     needs: build
     runs-on: macos-latest
     timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unsigned-release-candidate
+          artifact-ids: ${{ needs.build.outputs.artifact }}
           path: dist
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.x'
+          cache: false
       - name: Accept the candidate built on Linux
         env:
           VERSION: ${{ needs.build.outputs.version }}

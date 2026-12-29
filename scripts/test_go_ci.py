@@ -384,6 +384,33 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), "")
         self.assertIn("running the checks", errors.getvalue())
 
+    def test_web_replay_reuses_only_its_own_green_run(self):
+        def lookup(run):
+            def gh(*args):
+                if args[0] == "run":
+                    Path(args[args.index("--dir") + 1], ci_reuse.PLAN_FILE).write_text("{}")
+                    return ""
+                if "/artifacts?" in args[1]:
+                    self.assertIn(f"web-green-{self.TREE}", args[1])
+                    return json.dumps({"artifacts": [{"expired": False, "workflow_run": {"id": 7}}]})
+                return json.dumps(run)
+
+            output = io.StringIO()
+            with mock.patch.object(ci_reuse, "gh", side_effect=gh), contextlib.redirect_stdout(output):
+                self.assertEqual(ci_reuse.main(["--repo", self.REPO, "--workflow", "web", "--tree", self.TREE]), 0)
+            return output.getvalue().strip()
+
+        web = ci_reuse.WORKFLOWS["web"]
+        self.assertEqual(lookup(self.green_run(path=web)), "https://example.com/runs/7")
+        for changes in (
+            {"path": ci_reuse.WORKFLOWS["go"]},
+            {"path": web, "conclusion": "failure"},
+            {"path": web, "event": "pull_request"},
+            {"path": web, "head_commit": {"tree_id": "b" * 40}},
+        ):
+            with self.subTest(changes):
+                self.assertEqual(lookup(self.green_run(**changes)), "")
+
 
 class ReleaseGateTests(unittest.TestCase):
     """Real repositories; only the GitHub answers are simulated."""

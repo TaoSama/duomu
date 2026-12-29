@@ -33,14 +33,14 @@ def covers(earlier, needed):
     )
 
 
-def trusted_run(run, workflow, tree, repo):
+def green_push_run(run, workflow, repo):
+    """A finished, successful run of this repository's workflow for its own push."""
     return (
         run["path"] == WORKFLOWS[workflow]
         and run["event"] == "push"
         and run["status"] == "completed"
         and run["conclusion"] == "success"
         and run["head_repository"]["full_name"] == repo
-        and run["head_commit"]["tree_id"] == tree
     )
 
 
@@ -55,7 +55,7 @@ def find(repo, workflow, tree, needed):
         if artifact["expired"]:
             continue
         run = json.loads(gh("api", f"repos/{repo}/actions/runs/{artifact['workflow_run']['id']}"))
-        if not trusted_run(run, workflow, tree, repo):
+        if not green_push_run(run, workflow, repo) or run["head_commit"]["tree_id"] != tree:
             continue
         with tempfile.TemporaryDirectory(prefix="duomu-green-plan-") as directory:
             gh("run", "download", str(run["id"]), "--repo", repo, "--name", name, "--dir", directory)

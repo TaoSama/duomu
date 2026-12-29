@@ -49,7 +49,7 @@ Web replay 用同样的规则复用，记录名为 `web-green-<树 SHA>`。
 
 ### 发布候选
 
-主分支 push 时，`candidate` 与检查同时在 Linux 上编译四个平台，产物只作为未签名的 workflow artifact 保存，名称包含预计版本号和提交。发布作业通过 `release_gate.py` 后按名称取回，核对版本号、提交、校验和与构建信息，再签名、装包核验，最后才推标签和公开 Release。期间有别的版本先发布、占用了预计版本号时，`release` 的 push 会重新编译。候选缺失或核对不通过时，发布作业在 macOS 上编译。`release.yml` 会核对两种系统编出的字节一致。
+主分支 push 时，`candidate` 与检查同时在 Linux 上编译四个平台，产物只作为未签名的 workflow artifact 保存，名称包含预计版本号和提交。发布作业通过 `release_gate.py` 后，用 `scripts/find_candidate.py` 查出确切的 artifact 编号再下载：来源必须是本仓库 `main` 或 `release` 上同一提交的 Go workflow，由 push 触发且整条成功；同一次运行有多个同名候选时不采用。`release.txt` 不在校验和清单里，由这项来源核对保证可信。下载后核对版本号、提交、校验和与构建信息，再签名、装包核验，最后才推标签和公开 Release。期间有别的版本先发布、占用了预计版本号时，`release` 的 push 会重新编译。候选缺失或核对不通过时，发布作业在 macOS 上编译。`release.yml` 会核对两种系统编出的字节一致。
 
 ### 浏览器缓存
 
@@ -91,6 +91,7 @@ Web replay 用同样的规则复用，记录名为 `web-green-<树 SHA>`。
 
 ```bash
 python3 -m unittest discover -s scripts -p 'test_go_ci.py' -v
+python3 -m unittest discover -s scripts -p 'test_find_candidate.py' -v
 ```
 
 覆盖路径分类、反向依赖、分片完整性与稳定性、JSON 失败解析，并用临时 Go 模块实测 flaky 重试和持续失败。临时模块由测试自动清理。

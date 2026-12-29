@@ -120,7 +120,8 @@ jobs:
           set -euo pipefail
           revision=$(git rev-parse HEAD)
           version=$(node scripts/release-ci.mjs --revision "$revision")
-          if [[ -n "$version" && -n "$(sh scripts/release-candidate.sh --find "$version")" ]]; then
+          if [[ -n "$version" && -n "$(python3 scripts/find_candidate.py --repo "$GITHUB_REPOSITORY" \
+            --version "$version" --revision "$revision" --own-run "$GITHUB_RUN_ID")" ]]; then
             echo "A candidate for $version at this commit exists"
             version=""
           fi
