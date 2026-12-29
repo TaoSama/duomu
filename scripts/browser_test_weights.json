@@ -67,6 +67,7 @@
 "project-menu-launch-browser.test.mjs": 9,
 "project-scope-browser.test.mjs": 38,
 "prompt-buttons-browser.test.mjs": 139,
+"query-rail-tooltip-browser.test.mjs": 7,
 "resource-alerts-browser.test.mjs": 17,
 "router-failover-banner-browser.test.mjs": 85,
 "run-pane-readers-browser.test.mjs": 34,
