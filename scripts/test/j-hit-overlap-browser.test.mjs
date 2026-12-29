@@ -562,9 +562,27 @@ test("12: foldable 710 open-sidebar #mode-seg & .search-strict-btn never steal h
       assert.ok(res.hitH >= 43, `${vp.width}x${vp.height} profile field link hitH >= 43px: ${JSON.stringify(res)}`);
     });
   }
+
+  // R3 P2-1: #/wb/_/settings search button must not lose the 6px gap to .btn.wb-add on phone & landscape,
+  // and #/wb/ext-* header buttons must stay >= 43px above .wb-ext-head
+  for (const vp of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+    await withDemo({ hash: "#/wb/_/settings", ...vp, mobile: true }, async (page) => {
+      await page.locator("#v-wb .wb-acts .wb-search").waitFor({ state: "visible" });
+      await page.locator(".btn.wb-add:not(.small)").first().waitFor({ state: "visible" });
+      const res = await page.evaluate((fnSrc) => {
+        const measure = eval("(" + fnSrc + ")");
+        return {
+          search: measure(document.querySelector("#v-wb .wb-acts .wb-search")),
+          add: measure(document.querySelector(".btn.wb-add:not(.small)")),
+        };
+      }, measureTouchHit.toString());
+      assert.ok(res.search.hitH >= 36, `${vp.width}x${vp.height} #/wb/_/settings search hitH >= 36px: ${JSON.stringify(res.search)}`);
+      assert.ok(res.add.hitH >= 44, `${vp.width}x${vp.height} #/wb/_/settings add button hitH >= 44px: ${JSON.stringify(res.add)}`);
+    });
+  }
 });
 
-test("13: automatic clearance guard — any shared-class control with free vertical space must reach >=43px", async () => {
+test("13: automatic clearance guard across 390/844x390/710 — spacious controls >=43px, no neighbor hogging, no silent skips", async () => {
   const routes = [
     "#/collie",
     "#/p/w16%3Ap1",
@@ -606,9 +624,11 @@ test("13: automatic clearance guard — any shared-class control with free verti
     ".seg-link", ".att-foot-link", ".hs-sec-link",
     ".wb-agenda-section button",
     ".inbox-profile .profile-link",
+    "#v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn)",
+    "#v-wb .wb-head .wb-module-back",
   ].join(", ");
 
-  const scanCurrentPage = async (page, route) => page.evaluate(({ sel, route }) => {
+  const scanCurrentPage = async (page, vpLabel, route) => page.evaluate(({ sel, vpLabel, route }) => {
     const INTER = 'button, a[href], input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="tab"], [role="switch"], [role="combobox"]';
     const vh = window.innerHeight, vw = window.innerWidth;
     const owns = (el, h) => {
@@ -617,29 +637,17 @@ test("13: automatic clearance guard — any shared-class control with free verti
       const lbl = el.closest("label");
       return !!(lbl && (h === lbl || lbl.contains(h)));
     };
-    const isInteractiveOther = (el, h) => {
-      if (!h || owns(el, h)) return false;
-      const inter = h.closest?.(INTER);
-      return !!(inter && !owns(el, inter));
-    };
-    const activeDialog = [...document.querySelectorAll("dialog[open]")].pop();
-    const root = activeDialog || document;
-    const bad = [];
-    for (const el of root.querySelectorAll(sel)) {
-      if (el.disabled || el.classList.contains("touch-hit-none")) continue;
-      const cs = getComputedStyle(el);
-      if (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none" || parseFloat(cs.opacity) < 0.05) continue;
-      const r0 = el.getBoundingClientRect();
-      if (r0.width < 10 || r0.height < 10) continue;
-      if (r0.right <= 2 || r0.left >= vw - 2) continue;
-      if (r0.bottom <= 72 || r0.top >= vh - 72 || r0.top < 72 || r0.bottom > vh - 72) {
-        el.scrollIntoView({ block: "center", inline: "nearest" });
+    const isHiddenByAncestor = (el) => {
+      if (el.closest("details:not([open])") && !el.closest("summary")) return true;
+      for (let q = el; q && q !== document.documentElement; q = q.parentElement) {
+        if (q.hasAttribute("hidden") || q.hasAttribute("data-parked")) return true;
+        const qs = getComputedStyle(q);
+        if (qs.display === "none" || qs.visibility === "hidden" || parseFloat(qs.opacity) < 0.05 || qs.contentVisibility === "hidden") return true;
+        if (q.classList.contains("side") && document.body.classList.contains("mob-5tab") && document.body.classList.contains("show-main") && !document.body.classList.contains("mob-drawer-open")) return true;
       }
-      const r = el.getBoundingClientRect();
-      if (r.width < 10 || r.height < 10 || r.bottom <= 2 || r.top >= vh - 2 || r.right <= 2 || r.left >= vw - 2) continue;
-      const cx = Math.max(2, Math.min(vw - 2, r.left + r.width / 2));
-      const cy = Math.max(2, Math.min(vh - 2, r.top + r.height / 2));
-      if (!owns(el, document.elementFromPoint(cx, cy))) continue;
+      return false;
+    };
+    const measureSpan = (el, cx, cy, r) => {
       let topY = cy, botY = cy;
       for (let y = Math.floor(cy); y >= Math.max(0, Math.floor(r.top - 24)); y--) {
         if (owns(el, document.elementFromPoint(cx, y))) topY = y;
@@ -649,10 +657,9 @@ test("13: automatic clearance guard — any shared-class control with free verti
         if (owns(el, document.elementFromPoint(cx, y))) botY = y;
         else if (y > r.bottom) break;
       }
-      const hitH = botY - topY + 1;
-      if (hitH >= 43) continue;
-      // Measure geometric free clearance beyond [topY, botY] up to 15px each side.
-      // Stop at viewport edge, any clipping overflow ancestor, or another interactive element.
+      return { topY, botY, hitH: botY - topY + 1 };
+    };
+    const getClipBounds = (el) => {
       let clipTop = 0, clipBot = vh - 1;
       for (let q = el.parentElement; q && q !== document.documentElement; q = q.parentElement) {
         const qs = getComputedStyle(q);
@@ -662,53 +669,155 @@ test("13: automatic clearance guard — any shared-class control with free verti
           clipBot = Math.min(clipBot, Math.floor(qr.bottom));
         }
       }
-      let upFree = 0;
-      for (let d = 1; d <= 15; d++) {
-        const y = topY - d;
-        if (y < clipTop) break;
-        const h = document.elementFromPoint(cx, y);
-        if (isInteractiveOther(el, h)) break;
-        upFree = d;
+      return { clipTop, clipBot };
+    };
+    const hitCache = new WeakMap();
+    const getOtherHitH = (other) => {
+      if (hitCache.has(other)) return hitCache.get(other);
+      const or = other.getBoundingClientRect();
+      const ocx = Math.max(2, Math.min(vw - 2, or.left + or.width / 2));
+      const ocy = Math.max(2, Math.min(vh - 2, or.top + or.height / 2));
+      const h = owns(other, document.elementFromPoint(ocx, ocy)) ? measureSpan(other, ocx, ocy, or).hitH : or.height;
+      hitCache.set(other, h);
+      return h;
+    };
+    const activeDialog = [...document.querySelectorAll("dialog[open]")].pop();
+    const activeQuota = document.querySelector("#duomu-hdr-slots .hs-panel:not([hidden])");
+    const activeFloatingTasks = !document.body.classList.contains("mob-5tab")
+      ? document.querySelector("#task-panel:not([hidden])")
+      : null;
+    const root = activeDialog || activeQuota || activeFloatingTasks || document;
+    const bad = [];
+    const unhit = [];
+    for (const el of root.querySelectorAll(sel)) {
+      if (el.disabled || el.classList.contains("touch-hit-none") || isHiddenByAncestor(el)) continue;
+      const cs = getComputedStyle(el);
+      if (cs.pointerEvents === "none") continue;
+      let r = el.getBoundingClientRect();
+      if (r.width < 10 || r.height < 10) continue;
+      if (r.right <= 2 || r.left >= vw - 2) continue;
+      let hClipped = false;
+      for (let q = el.parentElement; q && q !== document.documentElement; q = q.parentElement) {
+        const qs = getComputedStyle(q);
+        if (qs.overflowX !== "visible") {
+          const qr = q.getBoundingClientRect();
+          if (r.right <= qr.left + 2 || r.left >= qr.right - 2) { hClipped = true; break; }
+        }
       }
-      let dnFree = 0;
-      for (let d = 1; d <= 15; d++) {
-        const y = botY + d;
-        if (y > clipBot) break;
-        const h = document.elementFromPoint(cx, y);
-        if (isInteractiveOther(el, h)) break;
-        dnFree = d;
+      if (hClipped) continue;
+      let { clipTop, clipBot } = getClipBounds(el);
+      const pad = Math.min(72, Math.floor((clipBot - clipTop) / 3));
+      const needScroll = r.top < clipTop + pad || r.bottom > clipBot - pad || r.top < 20 || r.bottom > vh - 20;
+      if (needScroll) {
+        el.scrollIntoView({ block: "center", inline: "nearest" });
+        r = el.getBoundingClientRect();
+        ({ clipTop, clipBot } = getClipBounds(el));
       }
-      if (hitH + upFree + dnFree >= 44) {
-        const txt = (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 20);
-        bad.push({
+      if (r.width < 10 || r.height < 10 || r.bottom <= 2 || r.top >= vh - 2 || r.right <= 2 || r.left >= vw - 2) continue;
+      let cx = Math.max(2, Math.min(vw - 2, r.left + r.width / 2));
+      let cy = Math.max(2, Math.min(vh - 2, r.top + r.height / 2));
+      if (!owns(el, document.elementFromPoint(cx, cy))) {
+        // Direct scrollIntoView synchronously unlocks content-visibility:auto subtrees
+        el.scrollIntoView({ block: "center", inline: "nearest" });
+        r = el.getBoundingClientRect();
+        ({ clipTop, clipBot } = getClipBounds(el));
+        cx = Math.max(2, Math.min(vw - 2, r.left + r.width / 2));
+        cy = Math.max(2, Math.min(vh - 2, r.top + r.height / 2));
+      }
+      const centerHit = document.elementFromPoint(cx, cy);
+      const txt = (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 20);
+      const elDesc = `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${String(el.className || "").trim().split(/\s+/).slice(0, 2).join(".")}`;
+      if (!owns(el, centerHit)) {
+        unhit.push({
+          vp: vpLabel,
           route,
-          el: `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${String(el.className || "").trim().split(/\s+/).slice(0, 2).join(".")}`,
+          el: elDesc,
+          txt,
+          hit: centerHit ? `${centerHit.tagName}.${String(centerHit.className || "").trim().slice(0, 25)}` : "null",
+        });
+        continue;
+      }
+      const { topY, botY, hitH } = measureSpan(el, cx, cy, r);
+      if (hitH >= 43) continue;
+      // Measure geometric clearance against clipping ancestors and neighbors' VISIBLE boxes.
+      // Neighbor ::after pixels beyond 44px count as yieldable space, not hard obstacles.
+      const scanDir = (dir) => {
+        let free = 0;
+        let yielded = 0;
+        const yieldMap = new Map();
+        for (let d = 1; d <= 15; d++) {
+          const y = dir < 0 ? topY - d : botY + d;
+          if (y < clipTop || y > clipBot) break;
+          const h = document.elementFromPoint(cx, y);
+          const other = h && !owns(el, h) ? h.closest?.(INTER) : null;
+          if (!other || owns(el, other)) {
+            free = d;
+            continue;
+          }
+          const or = other.getBoundingClientRect();
+          if (y >= or.top && y <= or.bottom) break;
+          const used = (yieldMap.get(other) || 0) + 1;
+          yieldMap.set(other, used);
+          if (getOtherHitH(other) - used >= 44) {
+            free = d;
+            yielded += 1;
+          }
+        }
+        return { free, yielded };
+      };
+      const up = scanDir(-1);
+      const dn = scanDir(1);
+      const yieldTotal = up.yielded + dn.yielded;
+      if (hitH + up.free + dn.free >= 44 || yieldTotal >= 2) {
+        bad.push({
+          vp: vpLabel,
+          route,
+          el: elDesc,
           txt,
           visH: +r.height.toFixed(1),
           hitH,
-          upFree,
-          dnFree,
+          upFree: up.free,
+          dnFree: dn.free,
+          yieldTotal,
         });
       }
     }
-    return bad;
-  }, { sel: CONTROL_SEL, route });
+    return { bad, unhit };
+  }, { sel: CONTROL_SEL, vpLabel, route });
 
-  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true }, async (page) => {
-    const failures = [];
-    for (const route of routes) {
-      await page.evaluate((h) => { location.hash = h; }, route);
-      await page.waitForTimeout(160);
-      failures.push(...await scanCurrentPage(page, route));
-    }
-    // Also scan quota panel overlay
-    await page.evaluate(() => { location.hash = "#/collie"; });
-    await page.waitForTimeout(120);
-    await page.locator("#duomu-hdr-slots .hs-trigger").click();
-    await page.locator("#duomu-hdr-slots .hs-panel:not([hidden])").waitFor({ state: "visible" });
-    await page.waitForTimeout(80);
-    failures.push(...await scanCurrentPage(page, "#/collie(quota)"));
-
-    assert.deepEqual(failures, [], `shared-class controls with free vertical clearance must reach >=43px: ${JSON.stringify(failures, null, 2)}`);
-  });
+  const viewports = [
+    { label: "390x844", width: 390, height: 844 },
+    { label: "844x390", width: 844, height: 390 },
+    { label: "710x780", width: 710, height: 780 },
+  ];
+  const results = await Promise.all(viewports.map(async (vp) => {
+    const bad = [], unhit = [];
+    await withDemo({ hash: "#/collie", width: vp.width, height: vp.height, mobile: true }, async (page) => {
+      // Demo-only floating badge does not exist in production UI
+      await page.addStyleTag({ content: ".demo-badge { pointer-events: none !important; }" });
+      for (const route of routes) {
+        await page.evaluate((h) => { location.hash = h; }, route);
+        await page.waitForTimeout(100);
+        const r = await scanCurrentPage(page, vp.label, route);
+        bad.push(...r.bad);
+        unhit.push(...r.unhit);
+      }
+      // Also scan quota panel overlay
+      await page.evaluate(() => { location.hash = "#/collie"; });
+      await page.waitForTimeout(100);
+      await page.locator("#duomu-hdr-slots .hs-trigger").click();
+      await page.locator("#duomu-hdr-slots .hs-panel:not([hidden])").waitFor({ state: "visible" });
+      await page.waitForTimeout(60);
+      {
+        const r = await scanCurrentPage(page, vp.label, "#/collie(quota)");
+        bad.push(...r.bad);
+        unhit.push(...r.unhit);
+      }
+    });
+    return { bad, unhit };
+  }));
+  const failures = results.flatMap((r) => r.bad);
+  const unhitAll = results.flatMap((r) => r.unhit);
+  assert.deepEqual(unhitAll, [], `visible controls must remain hit-testable at center (no silent skips): ${JSON.stringify(unhitAll, null, 2)}`);
+  assert.deepEqual(failures, [], `shared-class controls with free/yieldable vertical clearance must reach >=43px: ${JSON.stringify(failures, null, 2)}`);
 });

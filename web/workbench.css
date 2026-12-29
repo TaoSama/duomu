@@ -142,6 +142,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
   #wb-more-menu button { min-height: 44px; }
   #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn)::after { content: ""; position: absolute; inset: -6px -2px -7px; }
   #v-wb:is(.wb-on-page, .wb-settings, .wb-overview-route) .wb-head :is(.wb-module-back, .wb-assist, .wb-icon-btn)::after { content: ""; position: absolute; inset: -6px -2px -12px; }
+  .wb-sec .wb-icon-btn { --hit-inset-top: -11px; --hit-inset-bottom: -1px; }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   #v-wb { grid-template: "head" 48px "main" minmax(0, 1fr) "tabs" auto / minmax(0, 1fr); }
@@ -161,6 +162,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
   #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn), .wb-sec .wb-icon-btn { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
   #v-wb .wb-acts :is(.wb-search, .wb-assist, .wb-icon-btn)::after, .wb-sec .wb-icon-btn::after { content: ""; position: absolute; inset: -6px -2px -7px; }
   #v-wb:is(.wb-on-page, .wb-settings, .wb-overview-route) .wb-head :is(.wb-module-back, .wb-assist, .wb-icon-btn)::after { content: ""; position: absolute; inset: -6px -2px -12px; }
+  #v-wb.wb-on-page .wb-head :is(.wb-module-back, .wb-assist, .wb-icon-btn) { z-index: 1; }
   #v-wb .wb-search { justify-content: center; background: transparent; }
   #v-wb :is(.wb-search, .wb-assist) > span, #v-wb .wb-search .wb-key { display: none; }
   #wb-more-menu { max-height: 65dvh; overflow: auto; }
@@ -180,6 +182,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
   .wb-module .wb-ico { width: 18px; }
   .wb-module .wb-ico svg { width: 18px; height: 18px; }
   .wb-manage .wb-page-heading { align-items: center; }
+  .btn.wb-add:not(.small) { --hit-inset-top: -1px; --hit-inset-bottom: -11px; }
   .wb-tabs { grid-area: tabs; display: flex; padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); border-top: var(--bw) solid var(--line); background: var(--bg); }
   .wb-tabs .wb-item { position: relative; flex: 1; flex-direction: column; justify-content: center; min-height: 48px; gap: 2px; color: var(--t-meta); font-size: calc(var(--fs-tiny) - .5px); }
   .wb-tabs .wb-item[aria-current="page"] { color: var(--wb-accent-ink); font-weight: var(--fw-strong); }

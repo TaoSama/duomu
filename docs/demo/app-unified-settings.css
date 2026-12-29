@@ -17,8 +17,7 @@
 .skel-field > .skel-box { width: 100%; height: var(--input-h); border-radius: calc(8px * var(--round)); }
 .skel-field:last-child > .skel-box { width: 68px; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .set-grid.skel-grid { grid-template-columns: minmax(0, 1fr); }
-  .skel-field > .skel-box, .skel-field:last-child > .skel-box { width: 100%; height: 44px; }
+  .skel-field > .skel-box, .skel-field:last-child > .skel-box { width: 108px; height: var(--ctl-h); }
 }
 
 .shortcut-board { container: shortcuts / inline-size; }
