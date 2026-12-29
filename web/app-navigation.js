@@ -574,7 +574,9 @@ duomuApp.register(function* (shared) {
     }
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });
-    if (next === "collie" || (prevView === "collie" && next !== "tasks")) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
+    // Returning to a parked chat whose panel is closed: syncing would only measure the dock.
+    const panelIdle = kept && !history.state?.taskPanel && (0, shared.$)("#task-panel").hidden;
+    if (!panelIdle && (next === "collie" || (prevView === "collie" && next !== "tasks"))) (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
     shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
     (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);
     (0, shared.fitHeaderStatus)();
