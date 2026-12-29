@@ -70,11 +70,11 @@ test("leaves desktop browsers unset unless explicitly overridden", () => {
   assert.equal(queryOverride.root.dataset.mobilePlatform, "ios");
 });
 
-test("mobile-tabbar-platform.css scopes rules strictly inside <720px width breakpoint (no short-landscape bypass for >=720px foldables) and covers 5-tab #mob-tabbar", () => {
+test("mobile-tabbar-platform.css scopes rules strictly inside <600px width breakpoint (no short-landscape bypass for >=600px foldables) and covers 5-tab #mob-tabbar", () => {
   const css = readFileSync(new URL("../../web/mobile-tabbar-platform.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /max-width:\s*760px/, "must not apply platform tab override to 720-760px unfolded foldable");
-  assert.doesNotMatch(css, /max-height:\s*500px/, "must not bypass <720px width cap on short-landscape >=720px foldables");
-  assert.match(css, /@media\s*\(max-width:\s*719\.98px\)/);
+  assert.doesNotMatch(css, /max-height:\s*500px/, "must not bypass <600px width cap on short-landscape >=600px foldables");
+  assert.match(css, /@media\s*\(max-width:\s*599\.98px\)/);
   assert.match(css, /:root\[data-mobile-platform="ios"\]\s+#wb-tabs\.wb-tabs/);
   assert.match(css, /backdrop-filter:\s*blur\(/);
   assert.match(css, /:root:not\(\[data-mobile-platform="ios"\]\)\s+#wb-tabs\.wb-tabs/);

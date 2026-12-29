@@ -576,7 +576,7 @@
 }
 
 /* ── Mobile / coarse touch breakpoint (44px touch targets live strictly here) ── */
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   .d-head .icon-btn.ts-trigger-btn {
     width: 44px;
     height: 44px;

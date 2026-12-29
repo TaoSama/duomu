@@ -12,7 +12,7 @@
 
   const READ_ENDPOINT = "/api/super/lark-artifact/read";
   const APPLY_PERM_ENDPOINT = "/api/super/lark-artifact/apply-permission";
-  const MOBILE_QUERY = "(max-width: 760px), (max-height: 500px) and (pointer: coarse)";
+  const MOBILE_QUERY = "(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)";
   const view = globalThis.duomuLarkView?.createLarkView({ tx, svg });
   const createLauncher = globalThis.duomuLarkLauncher?.create;
   if (!view || !createLauncher) return;

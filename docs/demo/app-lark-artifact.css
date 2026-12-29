@@ -327,7 +327,7 @@
 .lk-launch p { margin: 0 0 16px; font-size: var(--fs-meta); color: var(--t-secondary); overflow-wrap: anywhere; }
 .lk-launch-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .lk-inner {
     padding: 4px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left));
   }
@@ -380,7 +380,7 @@
 .lk-delivery-share span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lk-delivery-share svg:first-child { width: 15px; height: 15px; }
 .lk-delivery-share svg:last-child { width: 14px; height: 14px; margin-left: 2px; }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .lk-delivery-share { min-height: 44px; }
 }
 
@@ -439,7 +439,7 @@
 .lk-read-card-button:hover { background: var(--bg-2); color: var(--fg); }
 .lk-read-card-button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 [data-lk-source-highlight="true"] { outline: 2px solid var(--info); outline-offset: 3px; border-radius: var(--btn-radius); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .lk-read-inline { min-height: 44px; padding: 6px 14px; font-size: var(--fs-small); }
   .lk-read-card-button { width: 44px; min-height: 44px; }
 }

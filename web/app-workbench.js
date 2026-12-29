@@ -118,7 +118,8 @@ duomuApp.register(function* (shared) {
 
   // A shortcut module opens one of Duomu's pages on a given tab.
   const workbench = window.duomuWorkbench.mount({
-    narrowViewport: shared.narrowMQ,
+    // The assistant needs room for a third column in addition to navigation and content.
+    narrowViewport: globalThis.matchMedia?.("(max-width: 760px), (max-height: 500px) and (pointer: coarse)") ?? shared.narrowMQ,
     api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
     loadCompletedTasks: () => { if (shared.taskAuthenticated && shared.sup.workbench === true) shared.taskCompletions.refresh(); },

@@ -442,7 +442,7 @@ input[type=number] { font-variant-numeric: tabular-nums; padding: 0 8px 0 10px; 
 .input-group > input::-webkit-search-decoration { display: none; }
 .input-group > input:not(.native-search-clear)::-webkit-search-cancel-button { display: none; }
 .input-group > svg { flex: none; width: 15px; height: 15px; color: var(--t-icon); pointer-events: none; }
-@media (max-width: 760px), (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .input-group { height: 44px; }
   .input-group > input { font-size: var(--fs-lead); }
 }
@@ -524,7 +524,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .boot-detail { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--t-desc); }
 .boot-actions { display: flex; align-items: center; justify-content: center; padding-top: 4px; }
 .boot-actions .btn { height: clamp(32px, var(--btn-h), 34px); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .boot-actions .btn { height: auto; min-height: 44px; min-width: 120px; }
 }
 @media (max-height: 500px) and (pointer: coarse) {
