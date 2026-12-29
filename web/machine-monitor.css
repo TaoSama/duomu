@@ -98,6 +98,14 @@
 }
 .mon-chart:nth-child(2n) { border-right: 0; }
 .mon-chart:nth-last-child(-n+2) { border-bottom: 0; }
+@media (min-width: 600px) and (max-width: 1000px) and ((height > 500px) or (not (pointer: coarse))) {
+  .mon-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mon-kpi:nth-child(2n) { border-right: 0; }
+  .mon-kpi:nth-child(-n+2) { border-bottom: var(--bw) solid var(--line); }
+  .mon-charts { grid-template-columns: minmax(0, 1fr); }
+  .mon-chart { border-right: 0; }
+  .mon-chart:nth-last-child(2) { border-bottom: var(--bw) solid var(--line); }
+}
 .mon-chart-h {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px;
 }

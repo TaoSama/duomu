@@ -154,13 +154,6 @@
     "reason": "桌面端历史消息加载按钮既有高度（电脑端零变化；触屏已统一至 var(--ctl-h) + 44px 透明热区）"
   },
   {
-    "file": "web/app-layout.css",
-    "context": ".menu-switch",
-    "property": "height",
-    "value": "18px",
-    "reason": "下拉菜单行内紧凑开关指示器（32×18px，嵌套在 44px 菜单行内）"
-  },
-  {
     "file": "web/app-messages.css",
     "context": ":is(.md-code-copy, .md-code-share)",
     "property": "min-height",
@@ -257,20 +250,6 @@
     "property": "height",
     "value": "20px",
     "reason": "桌面端定时任务时间标签保持既有 20px 与圆角（决策 #1：电脑端零变化）"
-  },
-  {
-    "file": "web/app-settings.css",
-    "context": ".switch.tm-switch",
-    "property": "width",
-    "value": "34px",
-    "reason": "桌面端定时任务开关保持既有 34×20px（决策 #1：电脑端零变化；触屏已切至 38×22px）"
-  },
-  {
-    "file": "web/app-settings.css",
-    "context": ".switch.tm-switch",
-    "property": "height",
-    "value": "20px",
-    "reason": "桌面端定时任务开关保持既有 34×20px（决策 #1：电脑端零变化；触屏已切至 38×22px）"
   },
   {
     "file": "web/app-sidebar-projects.css",

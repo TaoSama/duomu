@@ -225,6 +225,10 @@ test("user constraints & iOS anti-zoom: compact 32px inputs with >=16px font, 44
   // sidebar session .srow stays compact (never bloated by settings .set-row); settings inputs stay 32px with >=16px font.
   await withDemo({ hash: "#/settings/scopes", width: 709, height: 760, lang: "zh", coarse: true }, async (page) => {
     await page.locator("#scopes-settings-body .scopes-add-row input").waitFor({ state: "visible" });
+    if (!(await page.locator(".side-search-field").isVisible())) {
+      await page.locator("#v-settings .sidebar-toggle, .sidebar-toggle:visible").first().click();
+      await page.locator(".side-search-field").waitFor({ state: "visible" });
+    }
     const m = await page.evaluate(() => {
       const sideField = document.querySelector(".side-search-field");
       const sideInput = document.getElementById("side-search-input");
@@ -525,7 +529,7 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
     assert.equal(desk.askH, 48, `desktop confirm modal button stays 48px, got ${desk.askH}`);
     assert.equal(desk.pagH, 44, `desktop directory pagination button stays 44px, got ${desk.pagH}`);
     assert.equal(desk.knobW, "16px", `desktop timer switch knob width stays 16px, got ${desk.knobW}`);
-    assert.equal(desk.knobLeft, "2px", `desktop timer switch knob left stays 2px, got ${desk.knobLeft}`);
+    assert.equal(desk.knobLeft, "3px", `desktop timer switch knob left matches main 38x22 (3px), got ${desk.knobLeft}`);
   });
 
   await withDemo({ hash: "#/collie", width: 960, height: 900, lang: "zh", mobile: false }, async (page) => {
@@ -555,4 +559,33 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
     assert.equal(desk960.jmpH, 44, `960px desktop inbox .conv-jump stays 44px, got ${desk960.jmpH}`);
     assert.equal(desk960.compZ, "auto", `960px desktop #super-composer stays z-index auto (never covers rail), got ${desk960.compZ}`);
   });
+
+  // R3 P1-1: unfolded foldable & touch tablet (600/710/900/1000) search field bottom inner 1px/3px must hit #side-search-input, never #side-select-btn
+  for (const w of [600, 710, 900, 1000]) {
+    await withDemo({ hash: "#/collie", width: w, height: 800, lang: "zh", mobile: true }, async (page) => {
+      if (!(await page.locator(".side-search-field").isVisible())) {
+        await page.locator("#v-duomu .sidebar-toggle").tap();
+      }
+      await page.locator(".side-search-field").waitFor({ state: "visible" });
+      const res = await page.evaluate(() => {
+        const field = document.querySelector(".side-search-field");
+        const input = document.querySelector("#side-search-input");
+        const r = field.getBoundingClientRect();
+        const cx = Math.round(r.left + r.width / 2);
+        const h1 = document.elementFromPoint(cx, r.bottom - 1);
+        const h3 = document.elementFromPoint(cx, r.bottom - 3);
+        const owns = (el) => !!el && (el === input || el === field || field.contains(el));
+        return {
+          visH: Math.round(r.height),
+          h1Ok: owns(h1),
+          h3Ok: owns(h3),
+          h1Id: h1?.id || h1?.className || "",
+          h3Id: h3?.id || h3?.className || "",
+        };
+      });
+      assert.ok(res.visH >= 32 && res.visH <= 34, `${w}px sidebar search visible height 32px, got ${res.visH}`);
+      assert.equal(res.h1Ok, true, `${w}px bottom-1px inside search field must hit search input, got ${res.h1Id}`);
+      assert.equal(res.h3Ok, true, `${w}px bottom-3px inside search field must hit search input, got ${res.h3Id}`);
+    });
+  }
 });

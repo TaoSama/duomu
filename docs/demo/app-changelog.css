@@ -31,7 +31,7 @@
 #v-changelog .changelog-notes h2, #v-changelog .changelog-notes h3, #v-changelog .changelog-notes h4 { margin: 14px 0 6px; font-size: var(--fs-body); font-weight: var(--fw-strong); line-height: var(--lh-ui); }
 #v-changelog .changelog-notes > :first-child { margin-top: 0; }
 #v-changelog .changelog-notes ul, #v-changelog .changelog-notes ol { margin: 8px 0 0; padding-inline-start: 1.5em; }
-#v-changelog .changelog-notes li + li { margin-top: 4px; }
+#v-changelog .changelog-notes li:not(:first-child) { margin-top: 4px; }
 #v-changelog .changelog-notes code { font: var(--fs-small) var(--mono); background: var(--bg-2); border: var(--bw) solid var(--line); border-radius: calc(4px * var(--round)); padding: 1px 4px; overflow-wrap: anywhere; }
 #v-changelog .changelog-notes pre { overflow: auto; }
 #v-changelog .changelog-notes pre code { padding: 0; border: 0; background: transparent; }

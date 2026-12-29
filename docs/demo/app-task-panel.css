@@ -7,6 +7,15 @@
   animation: ss-bar-in .12s ease-out;
 }
 .tp-header { position: sticky; top: 0; z-index: 1; padding: 4px 0 6px; background: var(--bg); border-bottom: var(--bw) solid var(--line); }
+/* Split view: the panel stays off the sidebar. */
+@media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
+  .app:not(.sidebar-collapsed) .task-panel:not([data-pinned]) { width: clamp(320px, calc(100vw - var(--side-w) - 56px), 400px); }
+}
+@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
+  .app:not(.sidebar-collapsed) .task-panel:not([data-pinned]) {
+    width: clamp(320px, calc(100vw - clamp(222px, var(--compact-side-w, 268px), min(360px, 100vw - 380px)) - 56px), 400px);
+  }
+}
 .tp-h { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 2px 8px 2px 16px; font-size: var(--fs-meta); color: var(--t-secondary); }
 .tp-tally { display: flex; flex: 1 1 0; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 2px 7px; margin-left: auto; font-size: var(--fs-small); color: var(--t-meta); }
 .tp-tally > span { white-space: nowrap; }
@@ -211,7 +220,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 38%); column-gap: 12px;
 }
 .task-panel[data-two-columns] .tp-columns { padding: 7px 16px 0; color: var(--t-meta); font-size: var(--fs-small); }
-.task-panel[data-two-columns] .tp-columns span + span { padding-inline-start: 10px; }
+.task-panel[data-two-columns] .tp-columns span:not(:first-child) { padding-inline-start: 10px; }
 .task-panel[data-two-columns] :is(.tp-overview, .tp-follow) { display: grid; align-content: start; min-width: 0; gap: 4px; }
 .task-panel[data-two-columns] .tp-follow { padding-inline-start: 10px; border-inline-start: var(--bw) solid var(--line); }
 .task-panel[data-two-columns] .tp-overview .tp-name { -webkit-line-clamp: 3; }

@@ -147,10 +147,6 @@
   border: var(--bw) solid var(--line); border-radius: 999px; background: var(--bg-2);
 }
 .conv-ai-lab { font-size: var(--fs-tiny); font-weight: var(--fw-strong); color: var(--t-secondary); letter-spacing: .02em; }
-.conv-ai-pill .switch { transform: scale(.86); transform-origin: center; }
-@media (max-width: 760px), (pointer: coarse) {
-  .conv-ai-pill .switch { transform: none; }
-}
 .conv-cfg-btn { width: var(--icon-btn-h); height: var(--icon-btn-h); border-radius: calc(8px * var(--round)); }
 .conv-cfg-btn > svg { width: 16px; height: 16px; }
 .conv-cfg-btn.on { background: var(--bg-3); color: var(--fg); }
@@ -199,6 +195,7 @@
 .conv-history { display: grid; justify-items: center; gap: 4px; padding: 8px 0; color: var(--t-meta); font-size: var(--fs-small); }
 .conv-history > button { min-height: 44px; }
 @media (max-width: 760px), (pointer: coarse) {
+  .inbox-col { gap: 14px; }
   .conv-history > button { min-height: var(--ctl-h); }
 }
 .conv-msgs-empty { display: grid; place-items: center; }

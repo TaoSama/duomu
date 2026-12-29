@@ -1,13 +1,13 @@
 /* Mobile 5-Tab More hub & Today fallback views (< 600px only). */
 
-@media (max-width: 599.98px) {
+@media (max-width: 599.98px), (max-width: 1000px) and (max-height: 500px) and (pointer: coarse) {
   .mob-today-body,
   .mob-more-body {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 12px 12px 20px calc(12px + env(safe-area-inset-left));
+    padding: 12px 12px 20px calc(12px + var(--safe-l, env(safe-area-inset-left)));
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -223,7 +223,7 @@
     background: var(--bg-3);
     font-size: var(--fs-small);
   }
-  .mob-more-body [data-entry="hooks"] .mob-row-pill,
+  .mob-more-body .mob-row-pill.is-ok,
   .mob-more-body .dot.online + .mob-row-pill:not(.is-attn) {
     color: var(--ok);
     background: color-mix(in srgb, var(--ok) 11%, var(--bg));
@@ -277,7 +277,7 @@
   #v-tasks .tp-item + .tp-item::before { inset-inline: 0; }
 
   #v-auto[data-mob-root="1"]:not(.inbox-detail-open) #auto-body {
-    padding: 0 12px 0 calc(12px + env(safe-area-inset-left));
+    padding: 0 12px 0 calc(12px + var(--safe-l, env(safe-area-inset-left)));
   }
   #v-auto[data-mob-root="1"] #auto-body > .load-err { margin-top: 12px; }
   #v-auto .inbox-chs {
@@ -301,7 +301,7 @@
   }
   #v-auto .inbox-ch.on { border-color: color-mix(in srgb, var(--info) 35%, var(--bg)); }
   #v-auto .inbox-ch-n { min-width: 18px; line-height: 18px; padding-inline: 5px; }
-  #v-auto .inbox-split:not(.has-cur) { gap: 8px; }
+  #v-auto .inbox-split:not(.has-cur) { gap: 14px; }
   #v-auto .inbox-search-actions { gap: 7px; }
 
   #v-wb .wb-agenda-mobile-days {

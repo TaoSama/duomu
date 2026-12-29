@@ -11,6 +11,8 @@
 .doc-choice:hover { background: var(--bg-2); }
 .doc-choice.on { color: var(--info); border-color: var(--info); background: color-mix(in srgb, var(--info) 9%, var(--bg)); }
 .doc-choice span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+/* Two whole lines: a stretched clamp box would show the top half of a third. */
+.doc-choice > span { max-height: calc(var(--fs-small) * var(--lh-ui) * 2); }
 .doc-card select.doc-thread-filter { inline-size: auto; max-inline-size: 6rem; margin: 10px 14px 0 0; flex: none; font-size: var(--fs-small); }
 .doc-notices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 6px; }
 .doc-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; }

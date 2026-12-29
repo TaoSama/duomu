@@ -22,9 +22,9 @@
 /* Unfolded foldable & touch tablet sidebar search row: visible 32px, transparent 44px hit (aligned with fix/sidebar-compact-leftovers). */
 @media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
   .side-head-actions { gap: 4px; }
-  .side-search-row { gap: 4px; margin-bottom: 6px; }
+  .side-search-row { row-gap: 12px; column-gap: 4px; margin-bottom: 6px; }
   .side-search-row > .icon-btn { position: relative; width: var(--icon-btn-h); height: var(--icon-btn-h); }
-  .side-search-row > .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
+  .side-search-row > .icon-btn::after { content: ""; position: absolute; inset: -6px 0; }
 }
 .side-batch-read .unread-dot {
   position: absolute;
@@ -370,6 +370,15 @@
   .derived-group > summary { min-height: 44px; }
 }
 
+@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  .group.proj > summary { min-height: 44px; padding-block: 0; }
+  .proj-acts { gap: 2px; --pa-slot: 32px; --pa-btn: 32px; }
+  .proj-act-btn { position: relative; width: var(--ctl-h); height: var(--ctl-h); border-radius: calc(8px * var(--round)); }
+  .proj-act-btn::after { content: ""; position: absolute; inset: -6px 0; }
+  .side-search-clear { position: relative; width: var(--chip-compact-h); height: var(--chip-compact-h); }
+  .side-search-clear::after { content: ""; position: absolute; inset: -8px -4px; }
+}
+
 @media (max-width: 440px) {
   .group.proj > summary .gname { flex: 0 1 auto; max-width: none; }
   .group.proj > summary .proj-machine { max-width: 96px; }
@@ -408,12 +417,13 @@
 @media (min-width: 600px) and (max-width: 760px) and (pointer: fine) {
   .side-search-clear { width: var(--input-h); height: var(--input-h); }
 }
-/* The open phone drawer uses the compact desktop strips from app-layout.css.
-   Keep wrapped filters in the standalone list and unfolded sidebar. */
-@media (max-width: 599.98px), (pointer: coarse) {
+/* The open phone drawer, unfolded foldable sidebar, wide touch landscape, and
+   touch tablets reuse the horizontal strips from app-layout.css. Keep wrapped
+   filters only in the standalone narrow phone list and narrow windows (<=760px). */
+@media (max-width: 599.98px), (max-width: 760px) and (max-height: 500px) and (pointer: coarse) {
   :where(body:not(.mob-drawer-open)) .side-filter-row { --filter-hit: 44px; }
 }
-@media (max-width: 760px), (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+@media (max-width: 599.98px), (max-width: 760px) and (pointer: fine), (max-width: 760px) and (max-height: 500px) and (pointer: coarse) {
   :where(body:not(.mob-drawer-open)) .side-filter-row { display: grid; padding-inline: 4px; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   :where(body:not(.mob-drawer-open)) .side-filter-row button { padding-inline: 4px; gap: 4px; }
   :where(body:not(.mob-drawer-open)) .side-filter-row :is(.side-views, .side-chips) {

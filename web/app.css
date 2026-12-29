@@ -486,7 +486,8 @@ input[type=number] { font-variant-numeric: tabular-nums; padding: 0 8px 0 10px; 
 .input-group > input::-webkit-search-decoration { display: none; }
 .input-group > input:not(.native-search-clear)::-webkit-search-cancel-button { display: none; }
 .input-group > svg { flex: none; width: 15px; height: 15px; color: var(--t-icon); pointer-events: none; }
-.input-hit { display: contents; }
+.input-hit { display: contents; font: inherit; font-weight: var(--fw-normal); color: inherit; }
+.input-hit > input { font-weight: var(--fw-normal); }
 @media (max-width: 599.98px), (pointer: coarse) {
   input:where(:not([type=checkbox], [type=radio], [type=range])),
   select,

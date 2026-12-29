@@ -22,8 +22,8 @@
 .tm-clock-item > .tm-input-hit { height: 100%; }
 .tm-clock-item > .tm-input-hit > input { height: 100%; min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0 6px 0 0; }
 
-/* ─── Desktop (>760px): map unified DOM directly to original multi-column / 2-column layouts ─── */
-@media not all and (max-width: 760px), (min-width: 760.02px) and (min-height: 500.02px) {
+/* ─── Desktop (>760px, excluding short coarse landscape): map unified DOM directly to original multi-column / 2-column layouts ─── */
+@media (min-width: 760.02px) and (min-height: 500.02px), (min-width: 760.02px) and (pointer: fine) {
   /* Duomu Settings, Failover, KB Model: keep original .set-grid multi-column layout */
   .set-grid.set-row-fields > .set-row-field-wrap { display: grid; gap: 6px; align-content: start; min-width: 0; }
   .set-grid.set-row-fields .set-row-val { display: contents; }
@@ -171,23 +171,41 @@
   /* Extensions inline enum/runtime select */
   .ext-field.set-row-field > .set-row-val,
   .ext-field.set-row-field > .set-row-key { display: contents; }
-  .ext-config > .set-row-field-wrap { display: grid; gap: 4px; align-content: start; }
-  .ext-config > .set-row-field-wrap > .set-row-desc { font-size: var(--fs-small); color: var(--t-desc); }
-
-  /* Timers: restore desktop inline .tm-field and .tm-target */
-  .tm-field.set-row {
+  .ext-config .set-row-field-wrap {
     display: grid;
-    grid-template-columns: 56px auto minmax(0, 1fr);
-    align-items: start;
-    gap: 8px 12px;
+    grid-template-columns: auto auto;
+    justify-content: start;
+    align-items: center;
+    gap: 6px 12px;
+    white-space: nowrap;
+  }
+  .ext-config .set-row-field-wrap > .ext-field.set-row-field { display: contents; }
+  .ext-config .set-row-field-wrap > .ext-field.set-row-field > .set-row-key {
+    font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary);
+  }
+  .ext-config .set-row-field-wrap > .set-row-desc {
+    grid-column: 1 / -1; white-space: normal;
+    font-size: var(--fs-small); font-weight: var(--fw-normal); color: var(--t-desc);
+  }
+
+  /* Timers: restore desktop inline .tm-field (same flex-wrap flow as main at 960/1100/1440) and .tm-target */
+  .tm-field.set-row {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-left: 68px;
+    min-height: var(--input-h);
   }
   .tm-field.set-row > .set-row-main { display: contents; }
   .tm-field.set-row > .set-row-main > .set-row-title {
-    grid-column: 1; grid-row: 1; width: 56px; line-height: 32px;
+    position: absolute; left: 0; top: 0; width: 56px; line-height: 32px;
     font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary);
   }
-  .tm-field.set-row > .set-row-main > .set-row-ctrl { grid-column: 2; grid-row: 1; min-height: var(--input-h); display: inline-flex; align-items: center; }
-  .tm-field.set-row > .tm-when { grid-column: 3; grid-row: 1; margin-left: -4px; }
+  .tm-field.set-row > .set-row-main > .set-row-ctrl { flex: none; min-height: var(--input-h); display: inline-flex; align-items: center; }
+  .tm-field.set-row > .tm-when { display: contents; }
+  .tm-field.set-row > .tm-when > [hidden] { display: none !important; }
   .form .tm-target.set-row-field {
     display: inline-flex; flex-direction: row; align-items: center; gap: 12px; width: auto;
     font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary);

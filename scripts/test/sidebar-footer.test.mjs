@@ -63,7 +63,7 @@ test("footer layout stays compact on desktop, shortens status in a narrow contai
   assert.match(layout, /\.foot-menu-item\.danger\s*\{[^}]*color:\s*var\(--danger\)/);
   assert.match(responsive, /@container \(max-width:\s*118px\)\s*\{[\s\S]*?\.status-text-full\s*\{\s*display:\s*none;[\s\S]*?\.status-text-short\s*\{\s*display:\s*inline;/);
   assert.match(devices, /@media \(pointer: coarse\)\s*\{[\s\S]*?\.menu \.foot-menu-item\s*\{[^}]*min-height:\s*44px;/);
-  assert.match(compact, /\.side-foot\s*\{[^}]*flex-wrap:\s*wrap;[^}]*padding-inline:\s*0/);
+  assert.match(compact, /\.side-foot\s*\{[^}]*flex-wrap:\s*wrap;[^}]*padding-inline:\s*12px/);
   assert.match(compact, /\.foot-devices, \.foot-actions\s*\{\s*flex:\s*1 0 100%;/);
   assert.match(compact, /\.foot-actions\s*\{\s*justify-content:\s*space-between;/);
 });

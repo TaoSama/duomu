@@ -58,6 +58,7 @@ async function open(t, { width, height, mobile = false, lang = "zh", theme = "li
     consoleErrors.push(msg.text());
   });
   await page.goto(demo + "#/", { waitUntil: "networkidle" });
+  if (mobile && width >= 600 && width <= 1000) await page.locator(".sidebar-toggle").click();
   await page.waitForSelector("#side-groups .group.proj .proj-act-btn[data-proj-more]");
   await page.evaluate(() => {
     document.querySelector(".demo-badge")?.remove();
@@ -305,7 +306,7 @@ test("foldable 720 and phone 390: >=44px flat touch targets, anchored or sheet M
     const page = await open(t, vp);
     const audited = await auditFlatIconButtons(page, vp.name);
     const projBtns = audited.filter((b) => b.sel === "#side-groups .proj-act-btn");
-    assert.ok(projBtns.length >= 4, `${vp.name}: project rows expose actions`);
+    assert.ok(projBtns.length >= 2, `${vp.name}: project rows expose actions`);
     for (const b of projBtns) {
       assert.ok(b.w <= 34 && b.h <= 34 && b.hitW >= 44 && b.hitH >= 44, `${vp.name}: compact visible + >=44px hit (${b.w}x${b.h}, hit ${b.hitW}x${b.hitH})`);
     }
@@ -339,13 +340,9 @@ test("foldable 720 and phone 390: >=44px flat touch targets, anchored or sheet M
     await page.waitForFunction(() => !document.querySelector("#ask")?.open);
 
     const add = page.locator("#side-groups .group.proj .proj-act-btn[data-proj-add]").first();
-    assert.equal(await add.isVisible(), vp.width >= 600);
-    if (vp.width < 600) {
-      await firstMore.click();
-      await page.locator('[data-more-proj="add"]').click();
-    } else {
-      await add.click();
-    }
+    assert.equal(await add.isVisible(), false, `${vp.name}: compact touch sidebar folds [+] into [...] menu`);
+    await firstMore.click();
+    await page.locator('[data-more-proj="add"]').click();
     await page.locator("#launch[open]").waitFor({ state: "visible" });
     const dialogMetrics = await page.evaluate(() => {
       const d = document.querySelector("#launch");

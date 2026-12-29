@@ -1,0 +1,151 @@
+/* A phone on its side. Height is what is short, so navigation moves to a rail
+   on the left and rows that stack in portrait share a line. The width keeps
+   out an upright phone whose keyboard took the page below 500px. */
+
+@media (min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse) {
+  /* ── Navigation rail: icons only, 44px targets ── */
+  body.mob-5tab.show-main .app {
+    --rail-w: 52px;
+    --safe-l: 0px;
+    --reader-columns: calc(var(--rail-w) + env(safe-area-inset-left)) minmax(0, 1fr);
+    grid-template: minmax(0, 1fr) / var(--reader-columns);
+  }
+  body.mob-5tab.show-main .main { grid-area: 1 / 2; }
+  body.mob-5tab.show-main #mob-tabbar.mob-tabbar:not([hidden]) {
+    grid-area: 1 / 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: safe center;
+    gap: 6px;
+    height: auto;
+    min-height: 0;
+    margin: 0;
+    padding: 4px 4px max(4px, env(safe-area-inset-bottom)) calc(4px + env(safe-area-inset-left));
+    border: 0;
+    border-right: var(--bw) solid var(--line);
+    background: color-mix(in srgb, var(--bg) 96%, var(--bg-2));
+    overflow: hidden;
+  }
+  body.mob-5tab #mob-tabbar .mob-tab { flex: none; width: 100%; height: var(--mob-nav-h); }
+  body.mob-5tab #mob-tabbar .mob-tab[aria-current="page"] { background: var(--bg-3); }
+  body.mob-5tab #mob-tabbar .mob-tab-ico:has(.mob-tab-badge:not([hidden], .is-dot)) { left: -6px; }
+  body.mob-5tab #mob-tabbar .mob-tab-badge { left: calc(50% + 4px); }
+  body.mob-5tab #mob-tabbar .mob-tab-badge.is-dot { left: calc(50% + 8px); }
+  body.mob-5tab.show-main .view { padding-left: 0; }
+  body.mob-5tab.show-main .th-drawer { left: calc(52px + env(safe-area-inset-left)); width: auto; }
+  body.mob-5tab.show-main.mob-drawer-open .side { width: min(86vw, calc(312px + env(safe-area-inset-left))); }
+
+  /* ── Conversation: quota in the title row, topics beside pending ── */
+  .d-head:has(> .hdr-slots:not([hidden])) { flex-wrap: nowrap; padding-block: 2px; }
+  .d-head > .hdr-slots { order: 0; flex: 0 1 auto; width: auto; max-width: 46%; padding-top: 0; border-top: 0; }
+  #v-duomu .crew { padding-block: 0; }
+  .view > .composer { padding-top: 2px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  html.kb-open .view > .composer { padding-bottom: 6px; }
+  html.kb-open .view > .crew-strip,
+  html.kb-open #super-composer > :is(#ptx-bar, #pending-wrap) { display: none; }
+  #super-composer { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+  #super-composer > :not(.super-jump) { flex: 1 0 100%; min-width: 0; }
+  #super-composer > #ptx-bar:not(:has(> .ptx-bar-note)) { flex: 1 1 0; }
+  #super-composer > #pending-wrap { flex: 1 1 0; margin-bottom: 0; }
+  #super-composer > #pending-wrap :is(.pending-sep, .pending-sum) { display: none; }
+  /* Both panels span the whole row, whichever half opened them. */
+  #super-composer > :is(#ptx-bar, #pending-wrap) { position: static; }
+  #super-composer .ptx-bar-panel, #super-composer > #pending-wrap > .pending-list {
+    position: absolute; inset: auto 12px calc(100% + 6px); z-index: 25; width: auto; margin: 0;
+  }
+
+  /* One line at rest; tapping it, or a draft, opens the full composer. */
+  .composer .cbox { flex-flow: row wrap; align-items: center; }
+  .composer .cbox > * { flex: 1 0 100%; min-width: 0; }
+  .composer .cbox > .prompt-buttons-dock { flex: none; width: auto; margin: 0; padding: 0 0 0 6px; border: 0; }
+  .composer .cbox > .composer-editor { flex: 1 1 170px; }
+  .composer .cbox > .cbar { flex: 0 1 auto; padding: 2px 6px 2px 0; }
+  .composer textarea, .composer-link-preview { padding: 11px 8px 11px 14px; }
+  .composer textarea::placeholder { white-space: nowrap; }
+  #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) .cbar :is(.cbar-label, .pick:not(#t-router)) { display: none; }
+  @media (max-width: 700px) { #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) .cbar .chips { max-width: 104px; } }
+  .composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) .cbox > .composer-editor { flex: 1 0 100%; order: -1; }
+  .composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) .cbox > .cbar { flex: 1 1 170px; }
+
+  /* Android leaves about 99px above the keyboard: one line is all that fits. */
+  @media (max-height: 140px) {
+    html.kb-open .view > .composer { padding-block: 2px; }
+    #super-composer.composer .cbox > .composer-editor { flex: 1 1 170px; order: 0; }
+    #super-composer.composer .cbox > .cbar { flex: 0 1 auto; }
+    #super-composer .cbar :is(.cbar-label, .pick:not(#t-router)) { display: none; }
+    .composer textarea { max-height: 44px; }
+  }
+
+  /* ── Menus and panels stay on screen and scroll inside ── */
+  .menu:not([hidden]) { max-height: calc(var(--vh) - 64px - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
+  .foot-menu:not([hidden]) { max-height: calc(var(--vh) - 72px - env(safe-area-inset-bottom)); }
+  :is(#duomu-menu, #foot-menu):not([hidden]) { display: grid; grid-template-columns: auto auto; min-width: 420px; }
+  :is(#duomu-menu, #foot-menu) > :is(hr, .foot-menu-sep) { grid-column: 1 / -1; width: calc(100% - 8px); }
+  .vc-dock-wrap .vc-popover { max-height: calc(var(--vh) - 140px - env(safe-area-inset-bottom)); overflow-y: auto; }
+  .emoji-menu { width: min(420px, calc(100vw - 64px)); }
+  .emoji-grid { max-height: calc(var(--vh) * .4); }
+  #v-duomu > .d-head { z-index: 20; }
+  #v-duomu .task-panel { top: 100%; max-height: calc(var(--vh) - 62px - env(safe-area-inset-bottom)); }
+  .sheet .sheet-foot { padding-block: 8px max(8px, env(safe-area-inset-bottom)); }
+  .sheet.ask .sheet-head { padding-block: 10px 2px; }
+  .sheet.ask .sheet-body { padding-block: 0; }
+  html.kb-open .sheet:not(.ask) .sheet-head:has(~ * :focus) { display: none; }
+
+  /* ── Lists: title and tabs share a row, so do the two list tools ── */
+  :is(#v-settings, #v-devices):not([hidden]) {
+    display: grid;
+    grid-template: "head tabs" auto "alert alert" auto "body body" minmax(0, 1fr) / auto minmax(0, 1fr);
+  }
+  :is(#v-settings, #v-devices) > .d-head { grid-area: head; min-height: 48px; padding-right: 0; }
+  :is(#v-settings, #v-devices) > .d-head .d-meta { display: none; }
+  :is(#v-settings, #v-devices) > .tabs { grid-area: tabs; align-items: center; min-height: 48px; padding: 2px 12px 2px 8px; overflow-x: auto; scrollbar-width: none; }
+  :is(#v-settings, #v-devices) > .tabs > * { flex: none; white-space: nowrap; }
+  :is(#v-settings, #v-devices) > .auto-body { grid-area: body; min-height: 0; padding-top: 8px; }
+  #dev-top-alert { grid-area: alert; }
+  #v-auto > .d-head { min-height: 48px; padding-block: 2px; }
+  #v-auto[data-mob-root="1"]:not(.inbox-detail-open) #auto-body { padding-block: 6px 4px; }
+  #v-auto .inbox-split:not(.has-cur):has(.inbox-search-actions) {
+    grid-template: "ch find" auto "rail rail" auto "list list" minmax(0, 1fr) / minmax(0, 1.1fr) minmax(0, 1fr);
+    gap: 4px 8px;
+  }
+  #v-auto .inbox-split:not(.has-cur):has(.inbox-search-actions) > .inbox-col { display: contents; }
+  #v-auto .inbox-split:not(.has-cur) > .inbox-chs { grid-area: ch; min-width: 0; padding-block: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  #v-auto .inbox-split:not(.has-cur) .inbox-search-actions { grid-area: find; }
+  #v-auto .inbox-split:not(.has-cur) .inbox-filter-rail { grid-area: rail; min-width: 0; }
+  #v-auto .inbox-split:not(.has-cur) .inbox-list { grid-area: list; align-self: start; max-height: 100%; }
+  /* Today: the readings stay plain rows, four across. */
+  #v-wb .wb-agenda-mobile-glance { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 16px; }
+  #v-wb .wb-agenda-mobile-glance .wb-agenda-reading { grid-column: auto; min-height: 28px; padding: 0; border: 0; background: none; }
+  #v-wb .wb-agenda-mobile-glance :is(.is-module-summary, .is-wide-reading) { grid-column: span 2; }
+  /* Sideways these keep the size they had: height is what is short. */
+  #v-auto .inbox-ch { min-height: 34px; }
+  #v-tasks .task-panel [data-task-tab] { position: relative; min-height: var(--ctl-h); }
+  #v-tasks .task-panel [data-task-tab]::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
+  #v-wb .wb-agenda-mobile-days button { position: relative; min-width: var(--ctl-h); min-height: var(--ctl-h); }
+  #v-wb .wb-agenda-mobile-days button::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2); }
+  /* An inbox conversation: hint and modes on one line, the reply box on the next. */
+  .conv-card .conv-head { min-height: 48px; padding-block: 2px; }
+  html.kb-open .inbox-detail-open .conv-head { display: none; }
+  .conv-dock:has(> .conv-modes) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 12px; padding-top: 4px; }
+  .conv-dock > .conv-dock-body { display: contents; }
+  .conv-dock > .conv-modes { margin: 0; }
+  .conv-dock .conv-dock-hint { align-self: center; margin: 0; min-width: 0; }
+  .conv-dock > .conv-dock-body > :not(.conv-dock-hint) { grid-column: 1 / -1; }
+  .conv-dock .conv-cbox:has(> .conv-input) { flex-flow: row wrap; align-items: center; }
+  .conv-dock .conv-cbox > * { flex: 1 0 100%; }
+  .conv-dock .conv-cbox > .conv-input { flex: 1 1 200px; min-width: 0; }
+  .conv-dock .conv-cbox:has(> .conv-input) > .conv-cbar { flex: 0 0 auto; padding: 2px 6px 2px 0; }
+  /* The full-page session list uses two columns; the 312px slide-out drawer stays single-column. */
+  .side-head { padding-block: 2px; }
+  body:not(.mob-drawer-open) .side-nav { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 4px; padding-block: 0; }
+  body:not(.mob-drawer-open) .side-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; padding-block: 4px; }
+  .side-foot { padding-block: 0 env(safe-area-inset-bottom); }
+}
+
+/* Portrait: while typing, quota and agents make room and a long draft scrolls. */
+@media (max-width: 559.98px) and (pointer: coarse) {
+  html.kb-open :is(#v-duomu, #detail) > .d-head > .hdr-slots,
+  html.kb-open #super-composer > #ptx-bar { display: none; }
+  html.kb-open :is(#v-duomu, #detail) > .d-head { padding-bottom: 6px; }
+  .composer textarea { max-height: calc(var(--vh) * .24); }
+}

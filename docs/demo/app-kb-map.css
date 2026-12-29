@@ -5,7 +5,7 @@
   display: flex; align-items: center; gap: 10px;
   padding: 10px 16px; border-bottom: var(--bw) solid var(--line); flex: none;
 }
-.kb-map-bar h2 { margin: 0; font-size: var(--fs-page); font-weight: var(--fw-strong); }
+.kb-map-bar h2 { flex: none; white-space: nowrap; margin: 0; font-size: var(--fs-page); font-weight: var(--fw-strong); }
 .kb-map-sub { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kb-map-main { display: flex; flex: 1; min-height: 0; position: relative; }
 /* The zoom control sits beside the scroller, not inside it, so it stays in the corner while the map scrolls. */

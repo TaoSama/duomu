@@ -172,7 +172,7 @@
 
 
 .form { display: grid; gap: 12px; padding: 16px; }
-.form label { display: grid; gap: 6px; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); }
+.form label:where(:not(.input-hit, .tm-input-hit)) { display: grid; gap: 6px; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); }
 .form label small { font-weight: var(--fw-normal); color: var(--t-desc); font-size: var(--fs-small); }
 .form .check { display: flex; align-items: center; gap: 8px; font-weight: var(--fw-medium); }
 /* A switch with a note under its title (an extension's settings). */

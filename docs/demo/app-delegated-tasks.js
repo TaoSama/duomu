@@ -23,9 +23,10 @@ duomuApp.register(function* (shared) {
   for (const [button, parent] of [[menu, "#more-menu"], [extMenu, "#x-more-menu"]]) {
     button.type = "button";
     button.hidden = true;
-    button.dataset.i18n = "delegated.title";
-    button.textContent = t("title");
-    $(parent).append(button);
+    button.innerHTML = `${icon("list-checks")}<span data-i18n="delegated.title">${esc(t("title"))}</span>`;
+    // Danger items stay last.
+    const rule = $(parent).querySelector("hr");
+    if (rule) rule.before(button); else $(parent).append(button);
     button.addEventListener("click", () => {
       toggle(true);
     });

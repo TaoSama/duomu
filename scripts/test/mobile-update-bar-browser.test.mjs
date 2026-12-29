@@ -304,10 +304,10 @@ test("Short landscape (568x390) with/without #update-bar preserves all header/co
       assert.ok(pre.ptxChipHitH >= 44, `${cfg.name}: #ptx-bar chip >=44px hit height (got ${pre.ptxChipHitH}px)`);
       assert.ok(pre.pendingMainHitH >= 44, `${cfg.name}: #pending-wrap main >=44px hit height (got ${pre.pendingMainHitH}px)`);
       assert.ok(pre.pendingClearHitH >= 44, `${cfg.name}: #pending-wrap clear-all >=44px hit height (got ${pre.pendingClearHitH}px)`);
-      assert.ok(pre.tabs && pre.tabs.top > 0 && pre.tabHitHs.length === 5 && pre.tabHitHs.every((h) => h >= 44), `${cfg.name}: 5 tabs visible & >=44px hit height (${pre.tabHitHs})`);
       const minTop = withBar ? pre.bar.bottom : 0;
-      assert.ok(pre.input && pre.input.top >= minTop && pre.input.bottom <= pre.tabs.top + 1 && pre.inputHitH >= 44, `${cfg.name}: #super-input (${pre.input?.top}..${pre.input?.bottom}, hit=${pre.inputHitH}px) sits cleanly above #mob-tabbar (${pre.tabs?.top})`);
-      assert.ok(pre.send && pre.send.bottom <= pre.tabs.top + 1 && pre.sendHitH >= 44, `${cfg.name}: send button (${pre.send?.top}..${pre.send?.bottom}, hit=${pre.sendHitH}px) sits above #mob-tabbar (${pre.tabs?.top})`);
+      assert.ok(pre.tabs && pre.tabs.left <= 1 && Math.abs(pre.tabs.top - minTop) <= 1 && pre.tabHitHs.length === 5 && pre.tabHitHs.every((h) => h >= 44), `${cfg.name}: 5 rail tabs visible & >=44px hit height (${pre.tabHitHs})`);
+      assert.ok(pre.input && pre.input.top >= minTop && pre.input.bottom <= cfg.height + 1 && pre.input.left >= pre.tabs.right - 1 && pre.inputHitH >= 44, `${cfg.name}: #super-input (${pre.input?.top}..${pre.input?.bottom}, hit=${pre.inputHitH}px) sits cleanly beside #mob-tabbar (${pre.tabs?.right})`);
+      assert.ok(pre.send && pre.send.bottom <= cfg.height + 1 && pre.send.left >= pre.tabs.right - 1 && pre.sendHitH >= 44, `${cfg.name}: send button (${pre.send?.top}..${pre.send?.bottom}, hit=${pre.sendHitH}px) sits beside #mob-tabbar (${pre.tabs?.right})`);
       assert.equal(pre.hitId, "super-input", `${cfg.name}: center of #super-input hits TEXTAREA#super-input, got ${pre.hitTag}#${pre.hitId}`);
       assert.equal(pre.overflowX, false, `${cfg.name}: zero horizontal overflow`);
 

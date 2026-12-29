@@ -108,8 +108,8 @@ test("Phone tabs show only icons, with accessible names and room for counts and 
 
 test("Foldable unfolded (720px / 768px) and desktop (1440px): 0 bottom bar and untouched layout", async (t) => {
   for (const vp of [
-    { name: "720-foldable-portrait", width: 720, height: 800, mobile: true, expectSide: true },
-    { name: "768-foldable-landscape", width: 768, height: 670, mobile: true, expectSide: true },
+    { name: "720-foldable-portrait", width: 720, height: 800, mobile: true, expectSide: false },
+    { name: "768-foldable-landscape", width: 768, height: 670, mobile: true, expectSide: false },
     { name: "1440-desktop", width: 1440, height: 900, mobile: false, expectSide: true },
   ]) {
     const { page } = await openDemo(t, vp, "#/collie");
@@ -131,6 +131,12 @@ test("Foldable unfolded (720px / 768px) and desktop (1440px): 0 bottom bar and u
     assert.equal(state.overflowX, false, `${vp.name}: 0 overflow`);
     if (vp.expectSide) {
       assert.ok(state.sideWidth >= 200, `${vp.name}: sidebar intact (w=${state.sideWidth})`);
+    } else {
+      assert.equal(state.sideWidth, 0, `${vp.name}: foldable sidebar hidden by default (w=${state.sideWidth})`);
+      await page.locator("#v-duomu .sidebar-toggle").tap();
+      await page.locator("#session-sidebar").waitFor({ state: "visible" });
+      const openW = await page.locator("#session-sidebar").evaluate((el) => Math.round(el.getBoundingClientRect().width));
+      assert.ok(openW >= 200, `${vp.name}: sidebar opens to >=200px (w=${openW})`);
     }
     if (!vp.mobile) {
       assert.ok(state.taskBtnW >= 30 && state.taskBtnW <= 36, `${vp.name}: desktop icon button stays 32-34px (got ${state.taskBtnW})`);
@@ -218,6 +224,7 @@ test("Mobile quickview 4-form compatibility + 768->1440 resize closes quickview 
   }
   {
     const { page } = await openDemo(t, { width: 768, height: 670, mobile: true, quickview: true }, "#/collie");
+    await page.locator("#v-duomu .sidebar-toggle").tap();
     await page.locator("#quickview-btn").waitFor({ state: "visible" });
     await page.locator("#quickview-btn").click();
     await page.locator("#quickview-dialog[open]").waitFor();
@@ -366,10 +373,16 @@ test("drawer keeps project actions under sticky filters and moves the same searc
     await page.locator("#super-search[open]").waitFor();
     await page.keyboard.press("Escape");
   }
+  let openedOnUnfold = false;
   for (const [width, height] of [[600, 800], [680, 800], [712, 790], [800, 680]]) {
     await page.setViewportSize({ width, height });
+    if (!openedOnUnfold) {
+      await page.locator("#v-duomu .sidebar-toggle").tap();
+      openedOnUnfold = true;
+    }
     await page.locator(".side-search-row #side-search-fulltext").waitFor();
-    assert.ok(await page.locator("[data-proj-add]").first().isVisible());
+    assert.equal(await page.locator("[data-proj-add]:visible").count(), 0);
+    assert.ok(await page.locator("[data-proj-more]").first().isVisible());
     assert.equal(await page.locator("#mob-tabbar").isVisible(), false);
     assert.ok(await page.evaluate(() => document.querySelector(".side").offsetWidth >= 220
       && document.querySelector(".main").offsetWidth >= 370 && document.documentElement.scrollWidth === innerWidth));
@@ -383,6 +396,7 @@ for (const mobile of [false, true]) {
   test(`fold boundaries keep search, status and assistant interactive with ${mobile ? "touch" : "mouse"}`, async t => {
     const widths = [599, 600, 680, 712, 760, 761];
     const { page } = await openDemo(t, { width: 680, height: 800, mobile });
+    if (mobile) await page.locator("#v-duomu .sidebar-toggle").tap();
     const resize = async width => {
       await page.setViewportSize({ width, height: 800 });
       await page.waitForFunction(phone => document.body.classList.contains("mob-5tab") === phone, width < 600);
@@ -394,19 +408,35 @@ for (const mobile of [false, true]) {
       const phone = width < 600;
       if (phone) await page.locator("#v-duomu .back").click();
       await page.fill("#side-search-input", "a");
-      const [clear, field, icon] = await page.evaluate(() =>
-        ["#side-search-clear", ".side-search-field", "#v-duomu .d-head .icon-btn:not([hidden])"]
+      const [clear, field, icon] = await page.evaluate(() => {
+        const probeHitH = (el) => {
+          const r = el.getBoundingClientRect();
+          const cx = Math.round(r.left + r.width / 2);
+          const owns = (y) => {
+            if (y < 0 || y >= window.innerHeight) return false;
+            const h = document.elementFromPoint(cx, y);
+            return !!h && (h === el || el.contains(h));
+          };
+          let top = Math.round(r.top + r.height / 2);
+          let bot = top;
+          while (top > 0 && owns(top - 1)) top--;
+          while (bot < window.innerHeight && owns(bot + 1)) bot++;
+          return bot - top + 1;
+        };
+        return ["#side-search-clear", ".side-search-field", "#v-duomu .d-head .icon-btn:not([hidden])"]
           .map(selector => {
             const el = [...document.querySelectorAll(selector)].find(n => n.offsetHeight);
             if (!el) return null;
             const af = getComputedStyle(el, "::after");
             const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
-            return { h: el.offsetHeight, hitH: Math.max(el.offsetHeight, ah) };
-          }));
+            const realHitH = probeHitH(el);
+            return { h: el.offsetHeight, hitH: Math.max(el.offsetHeight, ah), realHitH };
+          });
+      });
       assert.ok(clear.h <= field.h, `${width}: clear control fits the input`);
-      // Foldable unfolded sidebar search (600-1000px coarse) stays frozen at 44px; phone & desktop stay 32px.
-      const foldableCoarse = mobile && width >= 600 && width <= 1000;
-      assert.ok(foldableCoarse ? field.h >= 44 : field.h >= 32 && field.h <= 34, `${width}: search field height ${field.h}`);
+      // All viewports keep 32px visible search field; touch viewports must reach >=44px real elementFromPoint hit.
+      assert.ok(field.h >= 32 && field.h <= 34, `${width}: search field visible height ${field.h}`);
+      if (mobile) assert.ok(field.realHitH >= 43, `${width}: search field real touch hit height ${field.realHitH} >= 44`);
       assert.ok(icon.h >= 32 && icon.h <= 34, `${width}: icon visible height ${icon.h}`);
       if (mobile) assert.ok(icon.hitH >= 43.9, `${width}: icon touch hit height ${icon.hitH}`);
       await page.click("#side-search-clear");

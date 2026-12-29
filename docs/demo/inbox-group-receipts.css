@@ -42,7 +42,7 @@
   border-top: var(--bw) solid var(--line);
 }
 .lark-receipt-columns section { min-width: 0; padding-inline: 8px; }
-.lark-receipt-columns section + section { border-inline-start: var(--bw) solid var(--line); padding-inline-start: 12px; }
+.lark-receipt-columns section:not(:first-child) { border-inline-start: var(--bw) solid var(--line); padding-inline-start: 12px; }
 .lark-receipt-columns h3 { color: var(--t-secondary); margin: 10px 0 4px; font-weight: var(--fw-medium); }
 .lark-receipt-columns section:first-child h3 { color: var(--ok); }
 .lark-receipt-columns h3 span { margin-inline-start: 3px; font-variant-numeric: tabular-nums; }

@@ -47,6 +47,8 @@
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
   #shortcuts-dialog { width: 100vw; }
   #shortcuts-dialog .sheet-body { padding-inline: 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  #settings-tabs { overflow-x: auto; scrollbar-width: none; }
+  #settings-tabs a { flex: none; white-space: nowrap; }
 }
 @container shortcuts (max-width: 350px) {
   .shortcut-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }

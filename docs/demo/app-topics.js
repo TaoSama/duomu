@@ -164,10 +164,9 @@ duomuApp.register(function* (shared) {
     if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
     if (typeof shared.renderTopicReader === "function") shared.renderTopicReader();
     const box = $("#super-thread");
-    if (!box || shared.view !== "collie") {
-      if (box) markAfterTopic(box); // the chat may be drawn while another view is open
-      clearWashObserver(); shared.refreshMainRail?.(); return;
-    }
+    if (!box) { clearWashObserver(); shared.refreshMainRail?.(); return; }
+    // Also while another tab is open: the chat is drawn ahead there, and only
+    // the washes wait until it is on screen.
     applyFilter();
     shared.refreshMainRail?.();
   }

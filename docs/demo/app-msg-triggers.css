@@ -371,9 +371,13 @@
   line-height: var(--lh-ui);
 }
 @media (max-width: 599.98px), (pointer: coarse) {
+  .mt-form, .mt-grid {
+    row-gap: 14px;
+  }
   .mt-field {
-    padding-bottom: 6px;
-    margin-bottom: -6px;
+    position: relative;
+    padding-bottom: 8px;
+    margin-bottom: -8px;
   }
   .mt-field input,
   .mt-field select,

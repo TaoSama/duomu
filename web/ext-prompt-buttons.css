@@ -103,6 +103,9 @@
 /* Editor, describe & import modal sheets */
 .pb-editor-sheet { width: min(680px, calc(100vw - 24px)); max-width: 100%; }
 .pb-import-sheet { width: min(560px, calc(100vw - 24px)); max-width: 100%; }
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  .pb-editor-sheet, .pb-import-sheet { width: 100vw; max-width: 100vw; }
+}
 .pb-editor-body { display: flex; flex-direction: column; gap: 14px; padding: 12px var(--card-px) 16px; }
 .pb-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .pb-field > label, .pb-field-head {

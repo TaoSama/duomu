@@ -30,6 +30,15 @@ body.reading-file .main { display: flex !important; }
 .rv-home-btn { text-decoration: none; gap: 4px; padding: 0 11px 0 8px; color: var(--t-secondary); }
 .rv-home-btn svg { width: 15px; height: 15px; stroke-width: calc(1.8 * var(--stroke)); }
 .rv-home-btn:hover { color: var(--fg); }
+/* Split view: the way back leads the row, so the file name gets the room. */
+@media (min-width: 600px) and (max-width: 1000px) and ((height > 500px) or (not (pointer: coarse))) {
+  .rv-head-inner { gap: 6px; }
+  .rv-actions { display: contents; }
+  .btn.small.rv-home-btn { order: -1; min-width: 32px; padding-inline: 0; justify-content: center; border-color: transparent; background: transparent; }
+  .btn.small.rv-home-btn:hover { background: var(--bg-3); border-color: transparent; }
+  .rv-home-btn span { display: none; }
+  .rv-head-inner > .sidebar-toggle { order: -2; }
+}
 .rv-scroller {
   flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain;
   scrollbar-gutter: stable; outline: none;
