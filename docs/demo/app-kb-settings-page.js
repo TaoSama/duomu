@@ -213,7 +213,9 @@ duomuApp.register(function* (shared) {
       const hint = !providers.length && !loadingProviders ? tt("kb.modelNoProviders", "请先在「接入」中添加小模型提供方并勾选模型") :
         provider.value && !modelsFor(provider.value).length && key !== "invalid"
           ? tt("kb.modelNoChoices", "当前提供方暂无已勾选模型") : "";
-      const generationText = tt(...(labels[key] || labels.unbound), { n: generation.pending || 0 });
+      const generationText = generation.warning_since && key === "error"
+        ? tt("kb.generationDegraded", "整理持续失败，仍在接收新消息")
+        : tt(...(labels[key] || labels.unbound), { n: generation.pending || 0 });
       const text = error || (key === "paused" || key === "unknown" ? generationText :
         pollError || (key === "invalid" || key === "error" ? generationText : hint || generationText) +
           last + recentGenerationFailure(generation));

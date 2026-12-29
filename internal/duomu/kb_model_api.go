@@ -96,6 +96,7 @@ type kbGenerationStatus struct {
 	Failed  int    `json:"failed"`
 	LastRun int64  `json:"last_run_at"`
 	kbJobDiagnostic
+	WarningSince int64 `json:"warning_since,omitempty"`
 }
 
 func (e *kbEngine) generationStatus(ctx context.Context, settings kbSettings, engineStatus string) (kbGenerationStatus, error) {
