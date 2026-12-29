@@ -41,7 +41,7 @@
 .handover-turns input { margin-top: 3px; }
 .handover-turns span { min-width: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 .handover-turns b { display: block; font-size: var(--fs-small); font-weight: var(--fw-medium); color: var(--t-meta); }
-.handover-turns input:not(:checked) + span { color: var(--t-desc); text-decoration: line-through; text-decoration-color: var(--line-2); }
+.handover-turns input:not(:checked) + .turn-text { color: var(--t-desc); text-decoration: line-through; text-decoration-color: var(--line-2); }
 .handover-brief-foot { margin: 0; color: var(--t-meta); font-size: var(--fs-small); }
 .handover-brief-foot.is-over { color: var(--attn); }
 .handover-stale { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 8px 10px; border-radius: calc(8px * var(--round)); background: var(--attn-soft); color: var(--attn); font-size: var(--fs-small); }

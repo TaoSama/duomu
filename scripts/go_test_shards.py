@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Run a deterministic shard of Go tests and retry only failed tests once."""
+"""Run a deterministic shard of Go tests and retry only failed tests once.
+
+The package is compiled once per invocation. Its tests are balanced by recorded
+duration over shard-count * procs processes, and each shard runs its own procs.
+"""
 
 import argparse
-import hashlib
+import concurrent.futures
+import heapq
 import json
 import os
 import re
@@ -13,6 +18,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Seconds per slow test, measured in CI. A stale entry only affects balance:
+# every listed test is still assigned to exactly one process.
+WEIGHTS = Path(__file__).resolve().parent / "go_test_weights.json"
+DEFAULT_WEIGHT = 0.06
+TEST_TIMEOUT = "10m"
 TEST_NAME = re.compile(r"^(?:Test|Example|Fuzz)\S*$")
 PACKAGE_FAILURE = re.compile(
     r"^(?:panic:|fatal error:|test timed out|WARNING: DATA RACE|\[build failed\])"
@@ -121,9 +131,21 @@ def positive_int(value):
     return number
 
 
-def shard_for(name, shard_count):
-    digest = hashlib.sha256(name.encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big") % shard_count
+def load_weights():
+    if not WEIGHTS.is_file():
+        return {}
+    return json.loads(WEIGHTS.read_text(encoding="utf-8"))
+
+
+def assign(names, bins, weights):
+    """Split names into bins, longest first onto the least loaded bin."""
+    groups = [[] for _ in range(bins)]
+    loads = [(0.0, index) for index in range(bins)]
+    for name in sorted(names, key=lambda name: (-weights.get(name, DEFAULT_WEIGHT), name)):
+        load, index = heapq.heappop(loads)
+        groups[index].append(name)
+        heapq.heappush(loads, (load + weights.get(name, DEFAULT_WEIGHT), index))
+    return groups
 
 
 def test_pattern(names):
@@ -164,52 +186,59 @@ def has_package_failure(events, failed):
     return False
 
 
-def list_tests(package, *, env=None):
-    command = ["go", "test", package, "-list", "."]
-    print("+ " + " ".join(command), flush=True)
+def output_of(command, *, cwd, env=None):
+    print("+ " + " ".join(str(part) for part in command), flush=True)
     result = subprocess.run(
-        command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        command, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     if result.returncode:
-        if result.stdout:
-            print(result.stdout, end="")
-        if result.stderr:
-            print(result.stderr, end="", file=sys.stderr)
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
         raise subprocess.CalledProcessError(result.returncode, command)
-    return parse_test_list(result.stdout)
+    return result.stdout
 
 
-def run_go_test(package, names, *, env=None):
+def build_tests(package, bin_dir, *, env=None):
+    """Compile the package's tests once. Returns its directory, import path and binary."""
+    listed = output_of(["go", "list", "-f", "{{.Dir}}\t{{.ImportPath}}", package], cwd=ROOT, env=env)
+    directory, import_path = listed.strip().split("\t")
+    # Every plan that selects Go tests also runs `go vet ./...` in the build component.
+    binary = bin_dir / (import_path.rsplit("/", 1)[-1] + ".test")
+    output_of(["go", "test", "-c", "-vet=off", "-o", str(binary), package], cwd=ROOT, env=env)
+    return directory, import_path, binary
+
+
+def list_tests(binary, directory, *, env=None):
+    return parse_test_list(output_of([str(binary), "-test.list", "."], cwd=directory, env=env))
+
+
+def run_tests(binary, directory, import_path, names, *, env=None):
     command = [
-        "go",
-        "test",
-        "-json",
-        package,
-        "-run",
-        test_pattern(names),
-        "-count=1",
+        "go", "tool", "test2json", "-t", "-p", import_path,
+        str(binary),
+        "-test.v=test2json",
+        "-test.paniconexit0",
+        "-test.count=1",
+        f"-test.timeout={TEST_TIMEOUT}",
+        f"-test.run={test_pattern(names)}",
     ]
-    print(f"+ go test {package}: {len(names)} selected test(s)", flush=True)
-    process = subprocess.Popen(
-        command,
-        cwd=ROOT,
-        env=env,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        bufsize=1,
+    started = time.monotonic()
+    result = subprocess.run(
+        command, cwd=directory, env=env, text=True, errors="replace",
+        stdin=subprocess.DEVNULL,  # as go test does: some tests exercise commands that read stdin
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
-    events = []
-    for line in process.stdout:
+    events, output = [], []
+    for line in result.stdout.splitlines(keepends=True):
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            print(line, end="")
+            output.append(line)
             continue
         events.append(event)
         if event.get("Action") == "output":
-            print(event.get("Output", ""), end="")
-    return process.wait(), events
+            output.append(event.get("Output", ""))
+    return result.returncode, events, "".join(output), time.monotonic() - started
 
 
 def warning(message):
@@ -226,11 +255,71 @@ def summarize(names):
     return shown
 
 
+def run_shard(args, scratch, started):
+    def process_env(name):
+        home = scratch / name
+        home.mkdir()
+        return isolated_test_env(temp_home=home)
+
+    env = process_env("list")
+    # Tests see their own executable path: keep the directory and file name go test uses.
+    bin_dir = scratch / "go-build"
+    bin_dir.mkdir()
+    directory, import_path, binary = build_tests(args.package, bin_dir, env=env)
+    names = list_tests(binary, directory, env=env) if binary.exists() else []
+    if not names:
+        if not args.allow_empty:
+            raise RuntimeError(f"no Go tests, examples, or fuzz targets found in {args.package}")
+        print(f"No tests found in {args.package}; nothing to run.")
+        return 0
+    groups = assign(names, args.shard_count * args.procs, load_weights())
+    selected = [group for group in groups[args.shard_index::args.shard_count] if group]
+    print(
+        f"Shard {args.shard_index + 1}/{args.shard_count}: {sum(map(len, selected))} of {len(names)} test(s) "
+        f"in {len(selected)} process(es), ready after {time.monotonic() - started:.1f}s",
+        flush=True,
+    )
+    if not selected:
+        print("No tests assigned to this shard; nothing to run.")
+        return 0
+
+    failed, broken = [], 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected)) as executor:
+        futures = {
+            executor.submit(run_tests, binary, directory, import_path, group, env=process_env(f"run-{index}")): group
+            for index, group in enumerate(selected)
+        }
+        for future in concurrent.futures.as_completed(futures):
+            returncode, events, output, seconds = future.result()
+            print(output, end="")
+            print(f"{len(futures[future])} test(s) finished in {seconds:.1f}s, exit {returncode}", flush=True)
+            if returncode:
+                names = failed_top_level_tests(events)
+                failed += names
+                if not names or has_package_failure(events, names):
+                    broken = returncode
+    if broken:
+        print("ERROR: package-level failure or no named failed test; not retrying.", file=sys.stderr)
+        return broken
+    if failed:
+        failed.sort()
+        print(f"Retrying {len(failed)} failed test(s) once: {summarize(failed)}")
+        returncode, _, output, _ = run_tests(binary, directory, import_path, failed, env=process_env("retry"))
+        print(output, end="")
+        if returncode:
+            print("ERROR: failed test(s) still fail after one retry.", file=sys.stderr)
+            return returncode
+        warning(f"{args.package}: {summarize(failed)}")
+    print(f"Shard completed in {time.monotonic() - started:.1f}s")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", default="./internal/duomu")
     parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard index")
     parser.add_argument("--shard-count", type=positive_int, default=1)
+    parser.add_argument("--procs", type=positive_int, default=1, help="test processes to run at once in this shard")
     parser.add_argument("--allow-empty", action="store_true", help="succeed when a package has no tests")
     args = parser.parse_args(argv)
     if not 0 <= args.shard_index < args.shard_count:
@@ -238,49 +327,11 @@ def main(argv=None):
 
     started = time.monotonic()
     try:
-        with tempfile.TemporaryDirectory(prefix="duomu-test-home-") as temp_home:
-            env = isolated_test_env(temp_home=temp_home)
-            names = list_tests(args.package, env=env)
-            if not names:
-                if not args.allow_empty:
-                    raise RuntimeError(f"no Go tests, examples, or fuzz targets found in {args.package}")
-                print(f"No tests found in {args.package}; nothing to run.")
-                return 0
-            selected = [
-                name
-                for name in names
-                if shard_for(name, args.shard_count) == args.shard_index
-            ]
-            print(
-                f"Shard {args.shard_index + 1}/{args.shard_count}: "
-                f"{len(selected)} of {len(names)} test(s)",
-                flush=True,
-            )
-            if not selected:
-                print("No tests assigned to this shard; nothing to run.")
-                return 0
-
-            returncode, events = run_go_test(args.package, selected, env=env)
-            if returncode:
-                failed = failed_top_level_tests(events)
-                if not failed or has_package_failure(events, failed):
-                    print(
-                        "ERROR: package-level failure or no named failed test; not retrying.",
-                        file=sys.stderr,
-                    )
-                    return returncode
-                print(f"Retrying {len(failed)} failed test(s) once: {summarize(failed)}")
-                retrycode, _ = run_go_test(args.package, failed, env=env)
-                if retrycode:
-                    print("ERROR: failed test(s) still fail after one retry.", file=sys.stderr)
-                    return retrycode
-                warning(f"{args.package}: {summarize(failed)}")
+        with tempfile.TemporaryDirectory(prefix="duomu-test-home-") as scratch:
+            return run_shard(args, Path(scratch), started)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
-
-    print(f"Shard completed in {time.monotonic() - started:.1f}s")
-    return 0
 
 
 if __name__ == "__main__":

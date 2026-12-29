@@ -576,7 +576,11 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 	st.Settings.DreamAt = "off"
 	// Most fixtures exercise manual dialogs; automation tests opt in explicitly.
 	st.Settings.AutoApproveCommand = false
-	binCache.Store("claude", "/usr/bin/true") // the agent is "installed"
+	// The installed-CLI list is process-wide: an earlier test's background look
+	// (in a home without any CLI) must not decide what this fixture can launch.
+	localAgentList.Lock()
+	localAgentList.list, localAgentList.at = nil, time.Now()
+	localAgentList.Unlock()
 	srv := &Server{herdr: h, home: dir}
 	h.logged = srv.promptLogged
 	sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{},
