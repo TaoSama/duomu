@@ -236,7 +236,7 @@
                   <svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
                 </button>
                 <div class="mt-msel-pop" data-sm-model-pop role="listbox" aria-multiselectable="true" ${pickerOpen ? "" : "hidden"}>
-                  ${candidates.length > 6 ? `<input class="mt-msel-search mono" data-sm-model-search value="${esc(state.modelSearch || "")}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(tx("sm.modelSearchPh", null, "筛选模型名…"))}">` : ""}
+                  ${candidates.length > 6 ? `<label class="input-hit"><input class="mt-msel-search mono" data-sm-model-search value="${esc(state.modelSearch || "")}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(tx("sm.modelSearchPh", null, "筛选模型名…"))}"></label>` : ""}
                   <div class="mt-msel-list">${optRowsHTML}</div>
                 </div>
               </div>

@@ -109,7 +109,7 @@
       <p class="ask-text" id="ask-text"></p>
       <div id="archive-delete-details" hidden></div>
       <p id="archive-delete-status" class="archive-delete-announcement" role="status"></p>
-      <div class="field" id="ask-field"><input id="ask-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="field" id="ask-field"><label class="input-hit"><input id="ask-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label></div>
     </div>
     <footer class="sheet-foot">
       <button class="btn primary" id="ask-ok" value="ok" data-i18n="common.ok">确定</button>
@@ -186,7 +186,7 @@
       <div class="field" id="l-cwd-field">
         <label for="l-cwd" data-i18n="launch.cwd">目录</label>
         <div class="dir">
-          <input id="l-cwd" class="mono" value="~" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <label class="input-hit"><input id="l-cwd" class="mono" value="~" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
           <button type="button" class="icon-btn" id="dir-up" data-i18n-tip="launch.dirUp" data-i18n-aria="launch.dirUp" data-tip="上一级" aria-label="上一级"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
         </div>
         <div class="recent" id="recent"></div>

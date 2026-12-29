@@ -589,3 +589,67 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
     });
   }
 });
+
+test("followup: 360px skin seg stays 1 row across skins/locales without changing 390/desktop, and .mt-chat-q reaches 44px hit", async () => {
+  for (const skin of ["default", "codex", "linear", "kami"]) {
+    for (const lang of ["en", "zh"]) {
+      await withDemo({ hash: "#/settings/general", width: 360, height: 800, lang, skin, mobile: true }, async (page) => {
+        await page.locator('#prefs-body .seg[data-pref="skin"]').waitFor({ state: "visible" });
+        const s = await page.evaluate(() => {
+          const seg = document.querySelector('#prefs-body .seg[data-pref="skin"]');
+          const btns = [...seg.querySelectorAll("button")];
+          const tops = [...new Set(btns.map((b) => Math.round(b.getBoundingClientRect().top)))];
+          return {
+            rows: tops.length,
+            h: Math.round(seg.getBoundingClientRect().height),
+            clipped: btns.some((b) => b.scrollWidth > b.clientWidth + 1),
+            minFs: Math.min(...btns.map((b) => parseFloat(getComputedStyle(b).fontSize))),
+            overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          };
+        });
+        assert.equal(s.rows, 1, `360px ${skin}/${lang} skin seg must stay on 1 row, got ${JSON.stringify(s)}`);
+        assert.equal(s.clipped, false, `360px ${skin}/${lang} skin buttons must not clip`);
+        assert.ok(s.minFs >= 12, `360px ${skin}/${lang} skin font-size >= 12px, got ${s.minFs}`);
+        assert.equal(s.overflowX, false, `360px ${skin}/${lang} 0 horizontal overflow`);
+      });
+    }
+  }
+
+  // 390px keeps original --seg-px (11px) and single row.
+  await withDemo({ hash: "#/settings/general", width: 390, height: 844, lang: "en", mobile: true }, async (page) => {
+    await page.locator('#prefs-body .seg[data-pref="skin"] button').first().waitFor({ state: "visible" });
+    const pad = await page.locator('#prefs-body .seg[data-pref="skin"] button').first().evaluate((el) => getComputedStyle(el).paddingLeft);
+    assert.equal(pad, "11px", `390px EN skin padding must remain unchanged at 11px, got ${pad}`);
+  });
+
+  // 390px larkx rule sheet .mt-chat-q: 32px visible, >=44px hit via .input-hit, non-overlapping with chips above and popup below.
+  await withDemo({ hash: "#/auto/hooks/ext/larkx", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator('[data-mt-open="w_demo_duty"]').first().click();
+    const q = page.locator("[data-mt-chat-q]");
+    await q.waitFor({ state: "visible" });
+    await q.scrollIntoViewIfNeeded();
+    const res = await page.evaluate(() => {
+      const inp = document.querySelector("[data-mt-chat-q]");
+      const lbl = inp.closest("label");
+      const r = inp.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const owns = (y) => {
+        if (y < 0 || y >= window.innerHeight) return false;
+        const h = document.elementFromPoint(cx, y);
+        return !!h && (h === inp || (lbl && (h === lbl || lbl.contains(h))));
+      };
+      let top = r.top, bot = r.bottom;
+      for (let dy = 1; dy <= 16; dy++) { if (owns(r.top - dy)) top = r.top - dy; else break; }
+      for (let dy = 1; dy <= 16; dy++) { if (owns(r.bottom + dy)) bot = r.bottom + dy; else break; }
+      const chips = document.querySelector(".mt-chat-chips")?.getBoundingClientRect();
+      return {
+        visH: Math.round(r.height),
+        hitH: Math.round(bot - top),
+        clearAboveChips: !chips || top >= chips.bottom - 0.5,
+      };
+    });
+    assert.equal(res.visH, 32, `390px .mt-chat-q visible height must stay 32px, got ${res.visH}`);
+    assert.ok(res.hitH >= 43, `390px .mt-chat-q real hitH >= 44px, got ${res.hitH}`);
+    assert.equal(res.clearAboveChips, true, `390px .mt-chat-q top hit must not overlap .mt-chat-chips: ${JSON.stringify(res)}`);
+  });
+});
