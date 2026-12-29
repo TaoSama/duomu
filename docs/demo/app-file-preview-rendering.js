@@ -489,7 +489,8 @@ duomuApp.register(function* (shared) {
         body.classList.remove("is-code");
         const tag = prefix === "rv" ? "article" : "div";
         const cls = prefix === "rv" ? "msg assistant rv-md" : "msg assistant fv-md";
-        body.innerHTML = `<${tag} class="${cls}" id="${srcId}">${renderFileMarkdown(cur.rawText, cur)}</${tag}>${cut}`;
+        shared.drawDocument(body, (html) => `<${tag} class="${cls}" id="${srcId}">${html}</${tag}>${cut}`, renderFileMarkdown(cur.rawText, cur), srcId,
+          { allRows, onFull: () => rebindQuotes(cur, prefix) });
         syncTextBar({
           langLabel: "Markdown",
           copyable: true,
@@ -1298,13 +1299,14 @@ duomuApp.register(function* (shared) {
     fvCur.isMarkdown = shared.MD_EXT.test(path);
     const outOfRange = !!cite && truncated && cite.a > 0 && cite.a > text.replace(/\r\n/g, "\n").split("\n").length;
     const cut = truncated ? `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.previewTruncated", { size: (0, shared.fmtSize)(f.size) }) ?? `文件有 ${(0, shared.fmtSize)(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。`}</p>` : "";
+    const allRows = line > 0 || !!cite || scrollTop > 0;
     if (fvCur.isMarkdown) {
       fvCur.langLabel = "Markdown";
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", copyKey: "reader.copyMd", downloadable: canDl, wideHref: wHref });
-      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${renderFileMarkdown(text, cur)}</div>${cut}`;
+      shared.drawDocument(body, (html) => `<div class="msg assistant fv-md" id="fv-code-src">${html}</div>${cut}`, renderFileMarkdown(text, cur), "fv-code-src",
+        { allRows, onFull: () => rebindQuotes(cur, "fv") });
     } else {
-      const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false,
-        { allRows: line > 0 || !!cite || scrollTop > 0, onFull: () => rebindQuotes(cur, "fv") });
+      const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false, { allRows, onFull: () => rebindQuotes(cur, "fv") });
       fvCur.langLabel = lang ? lang.label : "";
       syncFileBar("fv", { langLabel: fvCur.langLabel, copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", copyKey: "reader.copyAll", downloadable: canDl, wideHref: wHref, wrapable: true });
     }

@@ -108,13 +108,13 @@ duomuApp.register(function* (shared) {
     shared.rvCur.sameMachine = sameMachine;
     shared.rvCur.isMarkdown = shared.MD_EXT.test(path);
     const cut = truncated ? `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.wideTruncated", { size: (0, shared.fmtSize)(f.size) }) ?? `文件有 ${(0, shared.fmtSize)(f.size)}，这里只显示前 1 MB（点右上角下载可获取完整原件）。`}</p>` : "";
+    const rows = { allRows: !!restore, onFull: () => { if (shared.rvCur === cur && cur.root?.isConnected) bindQuoteRoot(cur, "rv"); } };
     if (shared.rvCur.isMarkdown) {
       shared.rvCur.langLabel = "Markdown";
       (0, shared.syncFileBar)("rv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", copyKey: "reader.copyMd", downloadable: canDl });
-      body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${(0, shared.renderFileMarkdown)(text, cur)}</article>${cut}`;
+      shared.drawDocument(body, (html) => `<article class="msg assistant rv-md" id="rv-code-src">${html}</article>${cut}`, (0, shared.renderFileMarkdown)(text, cur), "rv-code-src", rows);
     } else {
-      const lang = (0, shared.renderCodeBody)(body, path, text, cut, "rv-code-src", true,
-        { allRows: !!restore, onFull: () => { if (shared.rvCur === cur && cur.root?.isConnected) bindQuoteRoot(cur, "rv"); } });
+      const lang = (0, shared.renderCodeBody)(body, path, text, cut, "rv-code-src", true, rows);
       shared.rvCur.langLabel = lang ? lang.label : "";
       (0, shared.syncFileBar)("rv", { langLabel: shared.rvCur.langLabel, copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", copyKey: "reader.copyAll", downloadable: canDl, wrapable: true });
     }

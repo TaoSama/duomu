@@ -19,6 +19,12 @@ function serveLongFiles(lines) {
   const fetchNow = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (url.pathname === "/api/file" && url.searchParams.get("path") === "~/long/guide.md") {
+      return new Response(init?.method === "HEAD" ? null : Array.from({ length: lines }, (_, i) => `## Part ${i + 1}\n\nText of part ${i + 1} with \`code\`.\n`).join("\n"), { headers: {
+        "Content-Type": "application/octet-stream", "X-File-Kind": "text", "X-File-Size": "150000",
+        "X-File-Path": encodeURIComponent("~/long/guide.md"), "X-File-Version": "a1b2c3d",
+      } });
+    }
     const name = (url.searchParams.get("path") || "").match(/^~\/long\/(\w+)\.js$/)?.[1];
     if (name && url.pathname === "/api/file") {
       return new Response(init?.method === "HEAD" ? null : code(name).join("\n") + "\n", { headers: {
@@ -119,5 +125,27 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
     await toggle.click();
     await allDrawn(page, LINES + 1);
     assert.equal(await scrollTop(), at);
+  });
+
+  test(`${size}: a long document draws its first screens, then the rest in order`, async (t) => {
+    const page = await openPage(t, viewport);
+    const headings = () => document.querySelectorAll("#fv-body .fv-md > h3").length;
+    await page.evaluate(() => {
+      window.__headings = [];
+      new MutationObserver(() => window.__headings.push(document.querySelectorAll("#fv-body .fv-md > h3").length))
+        .observe(document.querySelector("#fv-body"), { childList: true, subtree: true });
+      window.__app.openFile("~/long/guide.md");
+    });
+    await page.waitForFunction((n) => document.querySelectorAll("#fv-body .fv-md > h3").length === n, LINES);
+    const steps = (await page.evaluate(() => window.__headings)).filter(Boolean);
+    assert.ok(steps[0] < 200, `headings in the first draw: ${steps[0]}`);
+    assert.deepEqual(await page.locator("#fv-body .fv-md > h3").evaluateAll((els) => els.map((el) => el.textContent)),
+      Array.from({ length: LINES }, (_, i) => `Part ${i + 1}`));
+
+    // A link to a far line draws everything first.
+    await page.evaluate(() => { window.__headings.length = 0; window.__app.openFile("~/long/guide.md", false, { line: 4000 }); });
+    await page.waitForFunction(() => window.__headings.some(Boolean));
+    assert.equal((await page.evaluate(() => window.__headings)).find(Boolean), LINES);
+    assert.equal(await page.evaluate(headings), LINES);
   });
 }
