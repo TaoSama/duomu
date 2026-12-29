@@ -119,7 +119,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep this list, --shard-count, and scripts/check.py's SHARD_COUNT in sync.
+        # Keep each shard list in sync with its --shard-count.
         shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,7 +134,8 @@ jobs:
           python3 scripts/go_test_shards.py \
             --package ./internal/duomu \
             --shard-index ${{ matrix.shard }} \
-            --shard-count 4
+            --shard-count 4 \
+            --procs 4
 
   other-go-packages:
     needs: plan
@@ -172,17 +173,44 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: ./.github/actions/setup-browser
-      - name: Check frontend sources and tests
+      - name: Check frontend sources and unit tests
         shell: bash
         env:
           CHECK_BASE: ${{ needs.plan.outputs.base }}
         run: |
           set -euo pipefail
-          python3 scripts/check.py --base "$CHECK_BASE" --component frontend
+          python3 scripts/check.py --base "$CHECK_BASE" --component frontend-unit
+
+  browser:
+    needs: plan
+    if: needs.plan.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/setup-browser
+      - name: Test browser shard ${{ matrix.shard }}
+        shell: bash
+        env:
+          CHECK_BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check.py --base "$CHECK_BASE" --component browser \
+            --shard-index ${{ matrix.shard }} --shard-count 3
 
   verify:
-    needs: [plan, build, internal-duomu, other-go-packages, frontend]
+    needs: [plan, build, internal-duomu, other-go-packages, frontend, browser]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -195,10 +223,11 @@ jobs:
           INTERNAL_RESULT: ${{ needs.internal-duomu.result }}
           OTHER_RESULT: ${{ needs.other-go-packages.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
         run: |
           set -euo pipefail
           [[ "$PLAN_RESULT" == "success" ]]
-          for result in "$BUILD_RESULT" "$INTERNAL_RESULT" "$OTHER_RESULT" "$FRONTEND_RESULT"; do
+          for result in "$BUILD_RESULT" "$INTERNAL_RESULT" "$OTHER_RESULT" "$FRONTEND_RESULT" "$BROWSER_RESULT"; do
             [[ "$result" == "success" || "$result" == "skipped" ]]
           done
           printf 'All selected Go workflow checks passed.\n'

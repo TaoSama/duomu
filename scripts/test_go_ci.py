@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -98,7 +99,7 @@ class PlanTests(unittest.TestCase):
             (Path(root) / "docs" / "demo" / "i18n-en.js").write_text("old", encoding="utf-8")
             with mock.patch.object(check, "ROOT", Path(root)):
                 with self.assertRaisesRegex(check.CheckError, "i18n-en.js"):
-                    check.run_frontend()
+                    check.run_frontend_unit()
 
     def test_gate_script_change_forces_full_validation(self):
         plan = check.make_plan(["scripts/check.py"], self.packages)
@@ -115,15 +116,16 @@ class BrowserGateTests(unittest.TestCase):
     def test_browser_suites_use_fresh_demo_and_explicit_playwright(self):
         with (
             mock.patch.object(check, "run") as run,
+            mock.patch.object(check, "run_browser_suites") as run_suites,
             mock.patch.object(check, "capture") as capture,
             mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
         ):
             check.run_browser_tests()
 
-        build, test = run.call_args_list
+        (build,), (test,) = run.call_args_list, run_suites.call_args_list
         demo = build.kwargs["env"]["DUOMU_DEMO_OUTPUT"]
         self.assertEqual(build.args[0], ["sh", "scripts/demo.sh"])
-        self.assertEqual(test.args[0], ["node", "--test", *check.BROWSER_TESTS])
+        self.assertEqual(sorted(test.args[0]), sorted(check.BROWSER_TESTS))
         self.assertEqual(test.kwargs["env"]["DUOMU_TEST_DEMO_DIR"], demo)
         self.assertEqual(test.kwargs["env"]["COLLIE_TEST_PLAYWRIGHT"], "/installed/playwright")
         capture.assert_called_once_with(["diff", "-qr", str(check.ROOT / "docs" / "demo"), demo])
@@ -177,11 +179,12 @@ class BrowserGateTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, polluted, clear=True),
             mock.patch.object(check, "run") as run,
+            mock.patch.object(check, "run_browser_suites") as run_suites,
             mock.patch.object(check, "capture"),
             mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
         ):
             check.run_browser_tests()
-        for call in run.call_args_list:
+        for call in [*run.call_args_list, *run_suites.call_args_list]:
             env = call.kwargs["env"]
             self.assertNotIn("DUOMU_HUB_URL", env)
             self.assertNotIn("DUOMU_CALLER_TOKEN", env)
@@ -213,16 +216,36 @@ class BrowserGateTests(unittest.TestCase):
 class ShardTests(unittest.TestCase):
     def test_shards_are_stable_disjoint_and_complete(self):
         names = [f"TestExample{index}" for index in range(1000)]
-        selected = [
-            [name for name in names if shards.shard_for(name, 4) == index]
-            for index in range(4)
-        ]
-        self.assertEqual(sorted(name for shard in selected for name in shard), sorted(names))
-        self.assertTrue(all(shard for shard in selected))
-        self.assertEqual(
-            [shards.shard_for(f"TestExample{index}", 4) for index in range(4)],
-            [1, 3, 0, 0],
-        )
+        weights = {"TestExample3": 20, "TestExample7": 10, "TestRemoved": 99}
+        groups = shards.assign(names, 16, weights)
+        self.assertEqual(sorted(name for group in groups for name in group), sorted(names))
+        self.assertTrue(all(groups))
+        self.assertEqual(shards.assign(list(reversed(names)), 16, weights), groups)
+
+    def test_slow_tests_are_spread_and_shards_cover_every_process(self):
+        names = [f"TestSlow{index}" for index in range(8)] + [f"TestFast{index}" for index in range(8)]
+        weights = {name: 10 for name in names[:8]}
+        groups = shards.assign(names, 8, weights)
+        self.assertEqual([sum(name in weights for name in group) for group in groups], [1] * 8)
+        covered = [group for index in range(4) for group in groups[index::4]]
+        self.assertEqual(sorted(map(tuple, covered)), sorted(map(tuple, groups)))
+
+    def test_recorded_weights_are_positive_seconds(self):
+        self.assertTrue(all(value > 0 for value in shards.load_weights().values()))
+        browser = json.loads(check.BROWSER_WEIGHTS.read_text())
+        self.assertLessEqual(set(browser), {Path(name).name for name in check.BROWSER_TESTS})
+
+    def test_browser_shards_cover_every_suite_once(self):
+        for count in (1, 3, 4):
+            selected = [name for index in range(count) for name in check.browser_shard(index, count)]
+            self.assertEqual(sorted(selected), sorted(check.BROWSER_TESTS))
+
+    def test_ci_matrix_covers_every_shard(self):
+        workflow = (check.ROOT / ".github/workflows/go.yml").read_text()
+        matrices = re.findall(r"shard: \[([\d, ]+)\].*?--shard-count (\d+)", workflow, re.S)
+        self.assertEqual(len(matrices), 2)
+        for indexes, count in matrices:
+            self.assertEqual([int(index) for index in indexes.split(",")], list(range(int(count))))
 
     def test_run_pattern_is_anchored_and_escaped(self):
         self.assertEqual(shards.test_pattern(["TestA", "Test.B"]), "^(TestA|Test\\.B)$")
@@ -270,14 +293,28 @@ class ShardTests(unittest.TestCase):
 
 
 class ParallelTests(unittest.TestCase):
-    def test_other_packages_share_the_retry_runner_in_single_shard_mode(self):
-        with mock.patch.object(check, "run_parallel_tests") as run_jobs:
-            check.run_other_packages(["example.com/one", "example.com/two"])
-        run_jobs.assert_called_once_with([
-            ("example.com/one", 0, 1, True, "example.com/one"),
-            ("example.com/two", 0, 1, True, "example.com/two"),
-        ])
+    def test_other_packages_share_the_retry_runner_and_all_failures_are_reported(self):
+        def run(command, **kwargs):
+            self.assertIn("--allow-empty", command)
+            package = command[command.index("--package") + 1]
+            return subprocess.CompletedProcess(command, int(package != "example.com/ok"), stdout="")
 
+        with mock.patch.object(check.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            check.run_other_packages(["example.com/ok"])
+            with self.assertRaisesRegex(check.CheckError, "example.com/one, example.com/two"):
+                check.run_other_packages(["example.com/two", "example.com/ok", "example.com/one"])
+
+    def test_failed_browser_suite_fails_the_gate_after_the_others_ran(self):
+        def run(command, **kwargs):
+            return subprocess.CompletedProcess(command, int(command[-1] == "bad.mjs"), stdout="")
+
+        with (
+            mock.patch.object(check.subprocess, "run", side_effect=run) as started,
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(check.CheckError, "bad.mjs"),
+        ):
+            check.run_browser_suites(["bad.mjs", "good.mjs"], env={})
+        self.assertEqual(started.call_count, 2)
 
 class ReuseTests(unittest.TestCase):
     TREE = "a" * 40
@@ -401,6 +438,40 @@ func TestStable(t *testing.T) {
             self.assertIn("flaky Go tests passed on retry", output)
             self.assertNotIn("::warning", output)
             self.assertEqual((root / "stable.log").read_text(), "ran\n")
+
+    def test_all_processes_of_a_shard_run_and_failures_are_retried_together(self):
+        source = "package shardtest\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n" + "".join(f"""
+func TestFlaky{index}(t *testing.T) {{
+\tif _, err := os.Stat("attempt{index}"); err != nil {{
+\t\tos.WriteFile("attempt{index}", nil, 0o600)
+\t\tt.Fatal("first attempt fails")
+\t}}
+}}
+""" for index in range(3))
+        with tempfile.TemporaryDirectory(prefix="go-shard-test-") as directory:
+            root = Path(directory)
+            (root / "go.mod").write_text("module example.com/shardtest\n\ngo 1.25.0\n")
+            (root / "shard_test.go").write_text(source)
+            returncode, output = self.run_shards(root, ["--procs", "3"])
+            self.assertEqual(returncode, 0, output)
+            self.assertIn("3 of 3 test(s) in 3 process(es)", output)
+            self.assertIn("Retrying 3 failed test(s) once: TestFlaky0, TestFlaky1, TestFlaky2", output)
+
+    def test_panic_in_one_process_is_not_retried(self):
+        source = """package shardtest
+
+import "testing"
+
+func TestPanics(t *testing.T) { panic("boom") }
+func TestStable(t *testing.T) {}
+"""
+        with tempfile.TemporaryDirectory(prefix="go-shard-test-") as directory:
+            root = Path(directory)
+            (root / "go.mod").write_text("module example.com/shardtest\n\ngo 1.25.0\n")
+            (root / "shard_test.go").write_text(source)
+            returncode, output = self.run_shards(root, ["--procs", "2"])
+            self.assertNotEqual(returncode, 0)
+            self.assertIn("not retrying", output)
 
     def test_parallel_processes_keep_retry_state_and_output_isolated(self):
         source = r'''package shardtest
