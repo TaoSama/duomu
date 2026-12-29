@@ -78,7 +78,9 @@ function installProbe() {
   const probe = window.__tabProbe = { lift: 0, wait: null, events: [], long: [], requests: 0 };
   const shown = (tab, marker) => {
     const [selector, min] = READY[tab];
-    let n = 0, found = !marker;
+    // Chat opens at the first unread message, so the newest one may be below
+    // the fold: it counts once its row is in the list.
+    let n = 0, found = !marker || (tab === "chat" && [...document.querySelectorAll(selector)].slice(-6).some((el) => el.textContent.includes(marker)));
     for (const el of document.querySelectorAll(selector)) {
       const r = el.getBoundingClientRect();
       if (!r.height || r.bottom <= 0 || r.top >= innerHeight) { if (n >= min && r.top >= innerHeight) break; continue; }
@@ -263,18 +265,19 @@ function summarize(samples) {
   const rows = [...groups].map(([key, list]) => {
     const [rtt, scenario, tab, label] = key.split("|");
     const of = (name) => list.map((s) => s[name]).filter((n) => typeof n === "number");
-    const p95 = quantile(of("first"), 0.95), fresh = of("fresh"), blank = list.filter((s) => s.blank).length;
+    const p95 = quantile(of("first"), 0.95), fresh = of("fresh"), blank = list.filter((s) => typeof s.first !== "number").length;
+    const stale = list.filter((s) => s.blank && typeof s.first === "number").length;
     const noisy = list.filter((s) => s.calibration > best * NOISE_RATIO).length;
     return { rtt, scenario, tab, label, n: list.length, p50: quantile(of("first"), 0.5), p95, max: of("first").length ? Math.max(...of("first")) : NaN,
       freshP95: fresh.length ? quantile(fresh, 0.95) : NaN, event: quantile(of("event"), 0.95), script: quantile(of("script"), 0.5),
       layout: quantile(of("layout"), 0.5), style: quantile(of("style"), 0.5), long: Math.max(0, ...list.flatMap((s) => s.long || [])),
-      requests: quantile(of("requests"), 0.5), nodes: quantile(of("nodes"), 0.5), heap: quantile(of("heap"), 0.5) / 1048576, blank, noisy };
+      requests: quantile(of("requests"), 0.5), nodes: quantile(of("nodes"), 0.5), heap: quantile(of("heap"), 0.5) / 1048576, blank, stale, noisy };
   });
   const lines = [`Browser ${opt.browser}, CPU slowdown ${cpu}x, ${PHONE.width}x${PHONE.height}. Times in ms; target p95 ≤ ${TARGET_MS} (scenario load has no target).`, "",
-    "| RTT | scenario | tab | web | n | p50 | p95 | max | ok | fresh p95 | event p95 | script | layout | style | longest task | requests | nodes | heap MB | blank | noisy |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ...rows.map((r) => `| ${[r.rtt, r.scenario, r.tab, r.label, r.n, fixed(r.p50), fixed(r.p95), fixed(r.max), r.scenario === "load" ? "–" : !r.blank && r.p95 <= TARGET_MS ? "yes" : "no",
-      fixed(r.freshP95), fixed(r.event), fixed(r.script), fixed(r.layout), fixed(r.style), fixed(r.long), r.requests ?? "–", r.nodes, fixed(r.heap), r.blank, r.noisy].join(" | ")} |`)];
+    "| RTT | scenario | tab | web | n | p50 | p95 | max | ok | fresh p95 | event p95 | script | layout | style | longest task | requests | nodes | heap MB | blank | stale | noisy |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...rows.map((r) => `| ${[r.rtt, r.scenario, r.tab, r.label, r.n, fixed(r.p50), fixed(r.p95), fixed(r.max), r.scenario === "load" ? "–" : !r.blank && !r.stale && r.p95 <= TARGET_MS ? "yes" : "no",
+      fixed(r.freshP95), fixed(r.event), fixed(r.script), fixed(r.layout), fixed(r.style), fixed(r.long), r.requests ?? "–", r.nodes, fixed(r.heap), r.blank, r.stale, r.noisy].join(" | ")} |`)];
   return lines.join("\n") + "\n";
 }
 

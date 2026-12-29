@@ -44,22 +44,25 @@ DUOMU_PERF_ADDR=127.0.0.1:18911 DUOMU_PERF_WEB=$PWD/web /tmp/perfhub.test -test.
 | `changed` | 该 tab 的数据刚变就点。`first` 列是任意真实内容出现，`fresh` 列是新数据出现 |
 | `load` | 直接打开该 tab 的地址，从导航开始计时 |
 
-计时从 `touchend`（没有则 `click`）的事件时间开始，到内容所在那一帧交给合成器之后的第一个任务为止。内容指该 tab 自己的行：有文字、在视口内、所在视图可见且不透明。`event p95` 是浏览器 Event Timing 给的点击到下一帧，用来交叉核对。`blank` 是 5 秒内没等到内容的次数，只要有就不算达标。`noisy` 是测前固定计算量明显变慢的次数，占比高时整组重测。
+计时从 `touchend`（没有则 `click`）的事件时间开始，到内容所在那一帧交给合成器之后的第一个任务为止。内容指该 tab 自己的行：有文字、在视口内、所在视图可见且不透明。`event p95` 是浏览器 Event Timing 给的点击到下一帧，用来交叉核对。`blank` 是 5 秒内没等到内容的次数，`stale` 是内容出来了但 5 秒内没等到新数据的次数，只要有就不算达标。对话停在第一条未读处，新消息画进列表就算到（不要求在视口内）。`noisy` 是测前固定计算量明显变慢的次数，占比高时整组重测。
 
 ## 切换框架
 
-接口已定稿，实现 `web/app-tab-shell.js` 随本分支后续提交，由路由统一调用。各 tab 只登记自己怎么显示和更新，不自己管显隐、滚动、预取时机。
+实现在 `web/app-tab-shell.js`，由路由统一调用。各 tab 只登记自己怎么显示和更新，不自己管显隐、滚动、预取时机。
 
 ```js
 shared.tabShell.register("inbox", {
-  warm()    {},  // 空闲时取数并把首屏渲染进自己的（未显示的）视图，可返回 Promise
-  show()    {},  // 点按当帧同步执行，只做让已有 DOM 正确所必需的事
-  refresh() {},  // 首帧画出后，或停放期间数据变了，在空闲时执行，可返回 Promise
-  hide()    {},  // 离开时停掉轮询和计时器
+  warm()    {},  // 启动后空闲时取数，把首屏画进自己的（停放着的）视图。可返回 Promise；false 表示没画成
+  show()    {},  // 点按当帧同步执行，只做让已有 DOM 正确所必需的事；false 表示现有 DOM 不能用，走完整打开流程
+  refresh({ parked, entered }) {}, // entered：刚显示，首帧之后；parked：停放期间数据变了，空闲时。可返回 Promise
+  hide()    {},  // 离开时停掉轮询和计时器；false 表示这次不停放，按原来的方式关闭
   reset()   {},  // 退出登录、换账号：清空缓存和 DOM
 });
 shared.tabShell.markStale("inbox");   // 数据变了（SSE、写操作之后）
+shared.tabShell.parkedStale("inbox"); // 同上，但只管停放着的：显示时已有自己的实时更新
 shared.tabShell.isActive("inbox");    // 当前是否在屏幕上
+shared.tabShell.isParked("inbox");    // 当前是否停放着
+shared.tabShell.afterPaint(fn);       // 不影响首帧内容的活，放到首帧之后
 ```
 
 `id` 是 `today`、`tasks`、`chat`、`inbox`、`more`。五个方法都可省略。
@@ -68,6 +71,6 @@ shared.tabShell.isActive("inbox");    // 当前是否在屏幕上
 - **滚动位置跟着 DOM 走**。停放不清 `scrollTop`，`show` 里不要再恢复一次。
 - **`show` 里不发请求、不等请求、不重写 `innerHTML`**。需要的更新交给 `refresh`。
 - **`refresh` 只改变了的行**。列表按 key 增量更新，内容没变就不碰 DOM；视口上方插入行时保持当前行的位置。
-- **`markStale` 可以随便调**。同一 tab 会合并：在屏幕上就尽快 `refresh`，停放着就等空闲，页面在后台则等回到前台。停放的 tab 没被标记就不更新，不轮询。
+- **`markStale` 可以随便调**。同一 tab 会合并：在屏幕上就尽快 `refresh`，停放着就等空闲且每 2 秒最多一次，页面在后台则等回到前台。停放的 tab 没被标记就不更新，不轮询。
 - **节点要有上限**。停放的 DOM 一直占内存，长列表只渲染首屏加一段缓冲，其余滚动到再补。
 - **归属**。框架在登录状态变化时先调 `reset` 再允许 `warm`。`warm` 和 `refresh` 里的请求返回后，若期间 `reset` 过，丢弃结果。
