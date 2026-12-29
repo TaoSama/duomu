@@ -322,11 +322,11 @@ body:not(.icon-tips) .prompt-buttons [data-prompt-button][data-prompt-tip]:focus
 .prompt-pb-link { margin-inline-start: auto; flex: none; }
 
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .prompt-buttons-dock { position: relative; z-index: 2; padding-top: 6px; }
+  .prompt-buttons-dock { position: relative; z-index: 2; padding-block: 6px; row-gap: 12px; }
   .prompt-buttons [data-prompt-button],
   .pb-overflow-btn { position: relative; }
   .prompt-buttons [data-prompt-button]::before,
-  .pb-overflow-btn::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }
+  .pb-overflow-btn::after { content: ""; position: absolute; inset: calc((var(--input-h) - var(--hit-min)) / 2) 0; }
   .prompt-buttons [data-prompt-button].has-label { max-width: min(124px, 44vw); }
   .prompt-btn-ctx-menu .menu-item { min-height: 44px; }
 }

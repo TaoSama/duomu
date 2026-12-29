@@ -236,6 +236,7 @@
 }
 @media (pointer: coarse), (max-width: 760px) {
   .msg-acts { row-gap: 12px; }
+  .reply-opts + .msg-acts { margin-block-start: 12px; }
   .msg-acts button { position: relative; }
   .msg-acts button::after { content: ""; position: absolute; inset: calc((var(--input-h) - var(--hit-min)) / 2) -1px; }
 }
@@ -453,6 +454,7 @@
   .reply-opt::after, .reply-opt-write::after, .reply-dismiss::after, .reply-defer::after {
     content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0;
   }
+  .reply-dismiss:not(.reply-defer)::after { inset-block: calc((var(--ctl-h) - var(--hit-min)) / 2); }
   .reply-opt-write .draft-preview { max-width: 136px; }
 }
 @media (prefers-reduced-motion: reduce) {
