@@ -250,7 +250,7 @@ function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, full
           }
           sseClients.clear();
         },
-        close: () => new Promise((r) => { for (const c of sseClients) c.end(); server.close(r); }),
+        close: () => new Promise((r) => { for (const c of sseClients) c.end(); server.closeAllConnections?.(); server.close(r); }),
       });
     });
   });
@@ -500,5 +500,286 @@ test("switching sessions, disconnect/reconnect, and deep history jump all behave
     const deep = await chatState(page);
     assert.equal(deep.hasNewerBtn, true, "deep history jump must stay bounded with load-newer control");
     assert.ok(deep.rows <= 60, `deep history jump must stay bounded (got ${deep.rows} rows)`);
+    assert.deepEqual(errors, []);
+  });
+
+async function domContiguity(page) {
+  return page.evaluate(() => {
+    const sc = document.querySelector("#super-thread")?.parentElement;
+    const msgs = [...document.querySelectorAll("#super-thread .msg[data-id]")];
+    const nums = msgs.map((el) => Number(String(el.dataset.id || "").slice(1)));
+    const gaps = [];
+    const dups = [];
+    for (let i = 1; i < nums.length; i++) {
+      if (nums[i] === nums[i - 1]) dups.push(nums[i]);
+      else if (nums[i] !== nums[i - 1] + 1) gaps.push([nums[i - 1], nums[i]]);
+    }
+    const sr = sc ? sc.getBoundingClientRect() : { top: 0, bottom: 0 };
+    const visibleIds = msgs
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.bottom > sr.top && r.top < sr.bottom;
+      })
+      .map((el) => el.dataset.id);
+    return {
+      count: nums.length,
+      first: nums[0] || 0,
+      last: nums.at(-1) || 0,
+      gaps,
+      dups,
+      hasNewerBtn: !!document.querySelector("#super-thread [data-load-newer]"),
+      visibleIds,
+      distBottom: sc ? Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight) : -1,
+    };
+  });
+}
+
+test("P1-1: leaving 120 unread, closing page, adding 300/400 messages, and reopening never creates a silent gap",
+  { skip, timeout: 90000 }, async (t) => {
+    for (const tc of [
+      { label: "mobile-120+300", device: MOBILE, addWhileClosed: 300 },
+      { label: "desktop-120+300", device: DESKTOP, addWhileClosed: 300 },
+      { label: "mobile-120+400", device: MOBILE, addWhileClosed: 400 },
+    ]) {
+      const { entries, readCursor } = makeConversation({ readCount: 700, unreadTalk: 120 });
+      const hub = await startMockHub(entries, readCursor, { sseDelayMs: 80, fullSuperDelayMs: 40 });
+      t.after(() => hub.close());
+      const { page, errors } = await openContext(browser, t, tc.device);
+
+      await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+      await page.waitForFunction(
+        () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e820",
+        null,
+        { timeout: 5000 },
+      );
+      await page.waitForTimeout(150);
+
+      // Save launch snapshot (simulates closing the page with 120 unread)
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      // Accumulate 300 or 400 new messages while page is closed
+      let latest;
+      for (let i = 1; i <= tc.addWhileClosed; i++) {
+        latest = hub.appendTalk(`closed-msg-${i}`, i % 2 === 1 ? "user" : "collie", { push: false });
+      }
+      const latestNum = Number(latest.id.slice(1));
+
+      await page.reload({ waitUntil: "load" });
+      // Wait for boot + any auto-bridging to settle
+      await page.waitForTimeout(900);
+      const st = await domContiguity(page);
+      assert.deepEqual(st.gaps, [], `${tc.label}: DOM must have zero silent gaps (got ${JSON.stringify(st.gaps)})`);
+      assert.deepEqual(st.dups, [], `${tc.label}: DOM must have zero duplicate entries`);
+      if (st.last < latestNum) {
+        assert.equal(st.hasNewerBtn, true, `${tc.label}: stopped before ${latest.id} (at e${st.last}) so load-newer button must be visible`);
+        // Clicking "load newer" must bridge the remaining gap cleanly without silent holes
+        for (let clicks = 0; clicks < 4; clicks++) {
+          const cur = await domContiguity(page);
+          assert.deepEqual(cur.gaps, [], `${tc.label} click ${clicks}: zero silent gaps`);
+          if (cur.last === latestNum && !cur.hasNewerBtn) break;
+          await page.click("#super-thread [data-load-newer]");
+          await page.waitForTimeout(350);
+        }
+        const afterClick = await domContiguity(page);
+        assert.deepEqual(afterClick.gaps, [], `${tc.label}: zero silent gaps after clicking load-newer`);
+        assert.equal(afterClick.last, latestNum, `${tc.label}: clicking load-newer reaches latest ${latest.id}`);
+        assert.equal(afterClick.hasNewerBtn, false, `${tc.label}: joined live after bridging`);
+      } else {
+        assert.equal(st.last, latestNum, `${tc.label}: bridged to latest ${latest.id}`);
+        assert.equal(st.hasNewerBtn, false, `${tc.label}: no leftover load-newer button once joined`);
+      }
+      assert.equal(hub.readObj().id, "e700", `${tc.label}: persisted read cursor must not advance past e700`);
+      assert.ok(st.visibleIds.includes("e700") || st.visibleIds.includes("e701"),
+        `${tc.label}: viewport must stay at unread boundary e700/e701, got ${st.visibleIds.slice(0, 6)}`);
+      assert.deepEqual(errors, [], `${tc.label}: zero page errors`);
+    }
+  });
+
+test("P1-2: disconnect with >200 new messages keeps reading position, shows load-newer button, and never advances read cursor",
+  { skip, timeout: 90000 }, async (t) => {
+    for (const tc of [
+      { label: "mobile-70+260", device: MOBILE, unreadTalk: 70, offlineAdd: 260 },
+      { label: "mobile-70+210", device: MOBILE, unreadTalk: 70, offlineAdd: 210 },
+      { label: "desktop-70+260", device: DESKTOP, unreadTalk: 70, offlineAdd: 260 },
+      { label: "mobile-200+260-with-older", device: MOBILE, unreadTalk: 200, offlineAdd: 260 },
+    ]) {
+      const { entries, readCursor } = makeConversation({ readCount: 700, unreadTalk: tc.unreadTalk });
+      const hub = await startMockHub(entries, readCursor, { sseDelayMs: 80 });
+      t.after(() => hub.close());
+      const { page, errors } = await openContext(browser, t, tc.device);
+      const initLatest = hub.readObj().latest;
+
+      await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+      await page.waitForFunction(
+        (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id,
+        initLatest,
+        { timeout: 5000 },
+      );
+      await page.waitForTimeout(200);
+
+      const topBefore = await page.evaluate(() => {
+        const sc = document.querySelector("#super-thread").parentElement;
+        const el = document.querySelector('#super-thread .msg[data-id="e700"]');
+        return el ? el.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
+      });
+      assert.notEqual(topBefore, null, `${tc.label}: e700 must be rendered before disconnect`);
+
+      // Disconnect SSE, add >200 messages while offline, then reconnect
+      hub.disconnectAll();
+      let latest;
+      for (let i = 1; i <= tc.offlineAdd; i++) {
+        latest = hub.appendTalk(`offline-burst-${i}`, i % 2 === 1 ? "user" : "collie", { push: false });
+      }
+      const latestNum = Number(latest.id.slice(1));
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await page.waitForTimeout(600);
+
+      const afterReconnect = await domContiguity(page);
+      assert.deepEqual(afterReconnect.gaps, [], `${tc.label}: zero silent gaps after >200 reconnect`);
+      assert.equal(afterReconnect.hasNewerBtn, true, `${tc.label}: detached window must expose load-newer button at gap`);
+      assert.ok(afterReconnect.visibleIds.includes("e700") || afterReconnect.visibleIds.includes("e701"),
+        `${tc.label}: viewport must NOT jump to tail after >200 reconnect (visible=${afterReconnect.visibleIds.slice(0, 6)})`);
+      const topAfter = await page.evaluate(() => {
+        const sc = document.querySelector("#super-thread").parentElement;
+        const el = document.querySelector('#super-thread .msg[data-id="e700"]');
+        return el ? el.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
+      });
+      assert.notEqual(topAfter, null, `${tc.label}: e700 must still be in DOM after >200 reconnect`);
+      assert.ok(Math.abs(topAfter - topBefore) <= 2,
+        `${tc.label}: e700 anchor must not move on reconnect (before=${topBefore}, after=${topAfter})`);
+      assert.equal(hub.readObj().id, "e700", `${tc.label}: read cursor must stay at e700`);
+      assert.equal(hub.readObj().unread, tc.unreadTalk + tc.offlineAdd,
+        `${tc.label}: all ${tc.unreadTalk + tc.offlineAdd} unreads must remain intact`);
+
+      // Clicking "load newer" must bridge the gap smoothly to latest without moving e700 or advancing read cursor
+      for (let clicks = 0; clicks < 4; clicks++) {
+        const cur = await domContiguity(page);
+        assert.deepEqual(cur.gaps, [], `${tc.label} bridge click ${clicks}: zero silent gaps`);
+        if (cur.last === latestNum && !cur.hasNewerBtn) break;
+        await page.click("#super-thread [data-load-newer]");
+        await page.waitForTimeout(350);
+      }
+      const afterBridge = await domContiguity(page);
+      assert.deepEqual(afterBridge.gaps, [], `${tc.label}: zero silent gaps after bridging`);
+      assert.equal(afterBridge.last, latestNum, `${tc.label}: reaches latest ${latest.id} after load-newer`);
+      assert.equal(afterBridge.hasNewerBtn, false, `${tc.label}: load-newer button disappears once joined`);
+      assert.equal(hub.readObj().id, "e700", `${tc.label}: read cursor must stay at e700 after bridging`);
+      assert.deepEqual(errors, [], `${tc.label}: zero page errors`);
+    }
+  });
+
+test("switching principal in the same page without reload clears prior user's main-chat messages",
+  { skip, timeout: 60000 }, async (t) => {
+    const alice = makeConversation({ readCount: 300, unreadTalk: 70 });
+    const bob = makeConversation({ readCount: 5, unreadTalk: 2 });
+    for (const e of alice.entries) e.text = `ALICE-SECRET-${e.id}`;
+    for (const e of bob.entries) e.text = `BOB-ONLY-${e.id}`;
+    let activePrincipal = "alice";
+    let authed = true;
+    const active = () => (activePrincipal === "alice" ? alice : bob);
+    const num = (id) => Number(String(id || "").match(/^e(\d+)$/)?.[1] || 0);
+    const readObj = () => {
+      const { entries, readCursor } = active();
+      const unread = Math.max(0, entries.length - readCursor);
+      return {
+        id: readCursor > 0 ? "e" + readCursor : "",
+        latest: entries.at(-1)?.id || "",
+        first_unread: unread > 0 ? "e" + (readCursor + 1) : "",
+        unread,
+      };
+    };
+    const superSnap = (startup) => {
+      const { entries } = active();
+      let es = entries.slice(-200);
+      let earlier = entries.length > 200;
+      if (startup && es.length > 24) { es = es.slice(-24); earlier = true; }
+      return {
+        entries: es, earlier, read: readObj(),
+        workers: [], pending: [], other_pending: [], pinned: [], inbox_pending: [],
+        router: { status: "idle", kind: "claude", alive: true, used: 0 },
+        topics: [], queued: 0, queued_router: 0, paused: false, workbench: false,
+      };
+    };
+    const sse = new Set();
+    const server = createServer((req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      const p = url.pathname;
+      if (p.startsWith("/api/")) {
+        if (p === "/api/login") {
+          const chunks = [];
+          req.on("data", (c) => chunks.push(c));
+          req.on("end", () => {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+            activePrincipal = body.token === "bob-token" ? "bob" : "alice";
+            authed = true;
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify({ ok: true }));
+          });
+          return;
+        }
+        if (!authed) {
+          res.statusCode = 401;
+          res.setHeader("content-type", "application/json");
+          return res.end(JSON.stringify({ error: "unauthorized" }));
+        }
+        if (p === "/api/events") {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+          sse.add(res);
+          res.write(`event: state\ndata: ${JSON.stringify({ ok: true, agents: [], shells: [], machines: [] })}\n\n`);
+          const tid = setTimeout(() => { if (!res.writableEnded) res.write(`event: super\ndata: ${JSON.stringify(superSnap(false))}\n\n`); }, 40);
+          req.on("close", () => { clearTimeout(tid); sse.delete(res); });
+          return;
+        }
+        res.setHeader("content-type", "application/json");
+        if (p === "/api/session") return res.end(JSON.stringify({ ok: true, principal: activePrincipal }));
+        if (p === "/api/state") return res.end(JSON.stringify({ ok: true, agents: [], shells: [], machines: [] }));
+        if (p === "/api/super") return res.end(JSON.stringify(superSnap(url.searchParams.get("startup") === "1")));
+        if (p === "/api/super/earlier") {
+          const { entries } = active();
+          const around = num(url.searchParams.get("around"));
+          const idx = entries.findIndex((e) => num(e.id) === around);
+          const lo = Math.max(0, idx - 24), hi = Math.min(entries.length, idx + 25);
+          const slice = idx >= 0 ? entries.slice(lo, hi) : [];
+          return res.end(JSON.stringify({ entries: slice, more: lo > 0, newer: hi < entries.length, before: slice[0]?.id || "", after: slice.at(-1)?.id || "" }));
+        }
+        return res.end(JSON.stringify({ ok: true, sessions: [], history: [], hubs: [], settings: {}, machines: [], aliases: [], items: [], bookmarks: [], slots: [] }));
+      }
+      const rel = decodeURIComponent(p.slice(1)) || "index.html";
+      const file = normalize(join(webRoot, rel));
+      res.setHeader("content-type", MIME[extname(file)] || "application/octet-stream");
+      res.end(readFileSync(file));
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    t.after(() => new Promise((r) => { for (const c of sse) c.end(); server.closeAllConnections?.(); server.close(r); }));
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const { page, errors } = await openContext(browser, t, DESKTOP);
+
+    // 1. Alice opens main chat and loads a deep history window.
+    await page.goto(url + "/#/collie", { waitUntil: "load" });
+    await page.waitForFunction(() => document.body.textContent.includes("ALICE-SECRET-e370"), null, { timeout: 5000 });
+    await page.evaluate(() => { location.hash = "#/collie?entry=e10"; });
+    await page.waitForFunction(() => document.body.textContent.includes("ALICE-SECRET-e10"), null, { timeout: 4000 });
+
+    // 2. Session expires (401) -> login form appears in the same page without reload.
+    authed = false;
+    for (const c of sse) c.end();
+    sse.clear();
+    await page.evaluate(() => { fetch("/api/session"); });
+    await page.waitForFunction(() => {
+      const el = document.querySelector("#login");
+      return el && !el.hidden;
+    }, null, { timeout: 5000 });
+
+    // 3. Bob signs in on the same page without reload.
+    await page.fill("#login-token", "bob-token");
+    await page.click('#login-form button[type="submit"]');
+    await page.waitForFunction(() => document.body.textContent.includes("BOB-ONLY-e7"), null, { timeout: 5000 });
+    await page.waitForTimeout(200);
+    const bodyText = await page.evaluate(() => document.querySelector("#super-thread")?.textContent || "");
+    assert.ok(bodyText.includes("BOB-ONLY-e7"), "Bob's messages must be displayed");
+    assert.equal(bodyText.includes("ALICE-SECRET"), false, "Alice's history/live messages must NOT remain after switching to Bob");
     assert.deepEqual(errors, []);
   });

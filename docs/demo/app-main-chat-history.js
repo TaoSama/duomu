@@ -459,10 +459,16 @@ duomuApp.register(function* (shared) {
     const token = shared.mainChatScroll.beginNavigation("open-read");
     // A parked chat is put in place ahead of time; only a visible one marks messages read.
     const current = () => shared.mainChatScroll.valid(token) && (shared.view === "collie" || !!shared.tabShell?.isParked("chat"));
-    if (saved && !saved.history) (0, shared.leaveHistory)();
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
-    if (saved && !saved.atBottom && (quickReturn || !shared.superRead.unread || sameWaterline)) {
-      if (saved.anchorId && !(0, shared.duomuAnchorElement)(saved) && (saved.history || quickReturn)) {
+    const restoreSaved = !!(saved && !saved.atBottom && (quickReturn || !shared.superRead.unread || sameWaterline));
+    if (saved && !saved.history) {
+      const keepDetached = restoreSaved && saved.anchorId &&
+        !(typeof shared.liveEntries === "function" && (0, shared.liveEntries)().some((e) => e.id === saved.anchorId)) &&
+        (0, shared.chatEntries)().some((e) => e.id === saved.anchorId);
+      if (!keepDetached) (0, shared.leaveHistory)();
+    }
+    if (restoreSaved) {
+      if (saved.anchorId && !(0, shared.duomuAnchorElement)(saved)) {
         await (0, shared.loadAround)(saved.anchorId, current, true);
       }
       if (!current()) return;
@@ -475,13 +481,19 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (!shared.superRead.unread) {
+      (0, shared.leaveHistory)();
       (0, shared.renderSuper)({ force: true, scrollBottom: true });
       shared.mainChatScroll.land(token, { mode: "bottom" });
       return;
     }
     (0, shared.renderSuper)({ force: true });
     const id = read.id || read.first_unread;
-    await loadSuperReadAnchor(id, current);
+    const missingFirstUnread = !!(read.first_unread && !superMessage(read.first_unread) && !runs.folded.has(read.first_unread));
+    if (missingFirstUnread && id && superMessage(id)) {
+      await (0, shared.loadAround)(id, current, true, { forUnread: true });
+    } else {
+      await loadSuperReadAnchor(id, current);
+    }
     if (!current()) return;
     const target = superReadAnchor(id);
     if (!target) { shared.mainChatScroll.cancelNavigation(token); return; }

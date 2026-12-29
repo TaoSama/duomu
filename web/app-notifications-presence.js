@@ -217,7 +217,7 @@ duomuApp.register(function* (shared) {
     } else location.hash = (0, shared.narrow)() ? "" : "#/collie";
   }
 
-  function normSup(s, { live = true } = {}) {
+  function normSup(s, { live = true, reconcileHistory = true } = {}) {
     const prev = shared.sup && typeof shared.sup === "object" ? shared.sup : null;
     const sameRef = prev === s;
     const hasAlertsField = Array.isArray(s.resource_alerts);
@@ -271,20 +271,11 @@ duomuApp.register(function* (shared) {
       }
     }
     s.ended_workers_total = s.ended_workers_total || s.workers.filter((w) => w.ended).length;
-    // Preserve entries sliding off the front of the hub's 200-entry window when
-    // earlier pages are loaded or the viewer is reading above the bottom, so an
-    // anchored historical message never vanishes from the DOM on SSE updates.
-    if (shared.sup.entries?.length && s.entries.length) {
-      const sc = (0, shared.$)("#super-thread")?.parentElement;
-      const keepSpilled = shared.older.length > 0 || shared.olderBusy || shared.olderFailedBefore || (shared.view === "collie"
-        ? shared.jumpPinned || !!(sc && sc.clientHeight > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight > AT_BOTTOM_PX)
-        : shared.scrollByRoute.get("collie")?.atBottom === false);
-      if (keepSpilled) {
-        const nextIds = new Set(s.entries.map((e) => e?.id));
-        const oldIds = new Set(shared.older.map((e) => e?.id));
-        const spilled = shared.sup.entries.filter((e) => e?.id && !nextIds.has(e.id) && !oldIds.has(e.id));
-        if (spilled.length) shared.older = [...shared.older, ...spilled];
-      }
+    // Reconcile paged history against the incoming snapshot through the single
+    // continuity helper (never blindly concatenate disjoint segments into `older`).
+    if (reconcileHistory && !sameRef && prev?.entries?.length && s.entries.length &&
+        typeof shared.reconcileLiveEntries === "function") {
+      (0, shared.reconcileLiveEntries)(prev, s, { live });
     }
     for (const [id, loc] of pinnedLocal) {
       if (s.pinned.some((p) => p?.id === id && (!p.deferred || p.regular)) === loc.pinned) pinnedLocal.delete(id);

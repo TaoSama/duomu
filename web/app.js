@@ -592,6 +592,7 @@ duomuApp.register(function* (shared) {
     shared.taskAuthenticated = ses.status === "fulfilled";
     if (ses.status === "fulfilled") {
       shared.sessionPrincipal = ses.value?.principal || "";
+      if (typeof shared.reconcileAuthPrincipal === "function") (0, shared.reconcileAuthPrincipal)(shared.sessionPrincipal);
       globalThis.duomuXfer?.sweepDownloadCache?.({ principal: shared.sessionPrincipal });
     }
     if (ses.status === "fulfilled" && typeof shared.refreshMobileQuickview === "function") shared.refreshMobileQuickview();
@@ -603,19 +604,19 @@ duomuApp.register(function* (shared) {
     if (ses.status === "fulfilled" && typeof shared.preloadPromptLibrary === "function") (0, shared.preloadPromptLibrary)();
     if (ses.status === "fulfilled" && typeof shared.loadBookmarks === "function") shared.loadBookmarks(true);
     const applySuper = (value) => {
-      const prevEntries = shared.sup?.entries;
-      shared.sup = (0, shared.normSup)(value);
+      const prevSup = shared.sup;
+      shared.sup = (0, shared.normSup)(value, { reconcileHistory: false });
       typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(undefined);
       typeof shared.promptButtonsRevSeen === "function" && shared.promptButtonsRevSeen(shared.sup.prompt_buttons_rev);
       if (typeof shared.markSupFresh === "function") shared.markSupFresh();
       shared.superRead.receive(shared.sup.read);
-      const joinedLive = typeof shared.syncHistoryWithLive === "function"
-        && !!(0, shared.syncHistoryWithLive)(prevEntries, { live: !compactStartup });
+      const historyChanged = typeof shared.syncHistoryWithLive === "function"
+        && !!(0, shared.syncHistoryWithLive)(prevSup, { live: !compactStartup, fromSnap });
       (0, shared.applyWorkbench)();
       shared.syncLeaderPins?.(shared.sup, { firstFrame: true });
       if (typeof shared.renderResourceAlerts === "function") shared.renderResourceAlerts();
       if (typeof shared.syncDockBadge === "function") shared.syncDockBadge({ force: true });
-      return joinedLive;
+      return historyChanged;
     };
     let joinedLive = false;
     if (su.status === "fulfilled") joinedLive = applySuper(su.value);
