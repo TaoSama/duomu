@@ -480,7 +480,7 @@ test("P1#1 app-auth-state login() and pair() bracket fetch with pending auth swi
     endHeaderStatusAuthSwitch: (g) => { events.push("end:" + g); },
     resetHeaderStatus: () => events.push("reset"),
     resetTaskPanel: () => {}, dropSnap: () => {}, workbench: { close() {}, clearAnswers() {} },
-    sharePicker: { auth() {} }, remote: new Map(), store: { del() {} }, draftStorage: { clear: async () => {} },
+    sharePicker: { auth() {} }, remote: new Map(), store: { del() {}, set() {} }, draftStorage: { clear: async () => {}, newID: () => "id" },
   };
   const g = registered[0](shared);
   const exp = g.next().value;

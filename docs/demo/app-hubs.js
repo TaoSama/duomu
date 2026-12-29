@@ -47,19 +47,23 @@ duomuApp.register(function* (shared) {
     return out;
   }
   // The page's head asks for boot's data before the scripts load (index.html).
-  // Each answer serves one call; an old or failed one is asked for again.
+  // Each answer serves one call; an old, failed or stale one is asked for again.
   const EARLY_MAX_AGE_MS = 30000;
   function takeEarly(path, signal) {
-    const hit = globalThis.duomuEarlyAPI.get(path);
+    const early = globalThis.duomuEarlyAPI, hit = early.get(path);
     if (!hit) return null;
-    globalThis.duomuEarlyAPI.delete(path);
+    if (early.stale()) { dropEarly(); return null; }
+    early.delete(path);
     if (signal?.aborted || globalThis.performance.now() - hit.at > EARLY_MAX_AGE_MS) { hit.ctrl.abort(); return null; }
     signal?.addEventListener("abort", () => hit.ctrl.abort(), { once: true });
-    return hit.res;
+    return hit.res.then((res) => { if (early.stale()) throw new Error("signed out meanwhile"); return res; });
   }
   // Boot has asked for all it needs: what is left must not answer a later call.
   function dropEarly() {
-    for (const { ctrl } of globalThis.duomuEarlyAPI?.values() ?? []) ctrl.abort();
+    const early = globalThis.duomuEarlyAPI;
+    if (!early) return;
+    for (const { ctrl } of early.values()) ctrl.abort();
+    early.close();
     globalThis.duomuEarlyAPI = null;
   }
   async function api(path, opts = {}) {

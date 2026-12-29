@@ -120,11 +120,16 @@ duomuApp.register(function* (shared) {
     shared.sharePicker.auth(false);
     setTimeout(() => (0, shared.$)("#login-token").focus(), 50);
   }
+  // Answers the page's head asked for under another sign-in are void (index.html).
+  function changeAuthGen() {
+    shared.store.set("auth-gen", shared.draftStorage.newID());
+  }
   async function login(token) {
     const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
     try {
       const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
       if (!res.ok) throw new Error("bad token");
+      changeAuthGen();
       globalThis.duomuFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
@@ -144,6 +149,7 @@ duomuApp.register(function* (shared) {
       const res = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
+      changeAuthGen();
       globalThis.duomuFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
@@ -183,6 +189,7 @@ duomuApp.register(function* (shared) {
       if (typeof shared.clearDockBadge === "function") shared.clearDockBadge();
       await (0, shared.dropPush)();
       await fetch("/api/logout", { method: "POST" });
+      changeAuthGen();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
