@@ -202,8 +202,6 @@ func (p *kbPlacement) step(ctx context.Context) error {
 		p.publish(kbStatusError, kbOwnerView{Error: "知识库初始化失败，可重试"})
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
 	owner, err := p.refreshReady(ctx)
 	if err != nil {
 		return err
@@ -214,57 +212,14 @@ func (p *kbPlacement) step(ctx context.Context) error {
 			return nil
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, kbHeartbeatTimeout)
+	defer cancel()
 	if owner.Status == kbStatusOn {
 		if err := p.deliverIngress(ctx); err != nil {
 			return err
 		}
 	}
 	return p.cleanPrevious(ctx)
-}
-
-func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
-	if recovery := p.record.Recovery; recovery != nil && !recovery.Started {
-		p.publish(kbStatusOff, kbOwnerView{Error: "接管已暂存，等待确认启动"})
-		return kbOwnerView{}, nil
-	}
-	if !p.host.sup.kb.currentSettings().Enabled {
-		last := p.view.Load()
-		p.publish(kbStatusOff, kbOwnerView{Status: kbStatusOff})
-		// Disconnect already pauses the node and its expiring lease is a
-		// fallback if the explicit pause cannot be delivered.
-		if last.Status != kbStatusOff {
-			if p.record.Machine == "" {
-				p.local.pause()
-			} else if err := p.nodeControl(ctx, p.record.Machine, "pause", p.record.Epoch, nil, nil); err != nil {
-				p.log("pause disabled owner", err)
-			}
-		}
-		return kbOwnerView{Status: kbStatusOff}, nil
-	}
-	if p.verifyHAOwner {
-		if err := p.verifyHAReady(ctx); err != nil {
-			p.publish(kbStatusError, kbOwnerView{Issue: "ha_check_failed", Error: err.Error()})
-			return kbOwnerView{}, err
-		}
-		p.verifyHAOwner = false
-	}
-	owner, err := p.activate(ctx, p.record.Machine, kbOwnerActivation{Config: p.configuration(p.record.Epoch), AsyncRefresh: true})
-	if err != nil {
-		// A failed renewal does not revoke an unexpired lease on a connected node.
-		last := p.view.Load()
-		var statusErr *nodeStatusError
-		if p.record.Machine != "" && last.Machine == p.record.Machine && last.Epoch == p.record.Epoch &&
-			last.hasSourceLease() && !errors.As(err, &statusErr) {
-			if _, clientErr := p.client(p.record.Machine); clientErr == nil {
-				return owner, err
-			}
-		}
-		p.publishUnavailable(p.record.Machine, err, kbOwnerView{})
-		return owner, err
-	}
-	p.observeRemoteModelOutcomes(owner)
-	p.publish(owner.Status, owner)
-	return owner, nil
 }
 
 func (p *kbPlacement) observeRemoteModelOutcomes(owner kbOwnerView) {
