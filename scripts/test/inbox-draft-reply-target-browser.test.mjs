@@ -293,6 +293,52 @@ for (const aiDraft of [false, true]) {
   });
 }
 
+test("transient blur from empty aiDraft returning to .conv-dock keeps draft; real blur clears it", async (t) => {
+  const { page, errors } = await openHarness(t);
+  const conv = "larkx:7000000000000000200";
+  const input = page.locator("[data-conv-draft-text]");
+  const openTopic = page.locator("[data-lark-open-topic]").first();
+  const leaveTopic = page.locator("[data-lark-back]");
+  const openAI = () => page.locator('[data-conv-mode="ai"]').click();
+
+  await page.locator(`.inbox-row[data-conv="${conv}"]`).click();
+  await openTopic.click();
+  await openAI();
+  await page.locator("[data-conv-draft-gen]").click();
+  await input.waitFor({ state: "visible" });
+
+  // Clear draft, briefly blur with relatedTarget=null and immediately refocus before rAF runs.
+  await input.fill("");
+  await page.evaluate(() => {
+    const ta = document.querySelector("[data-conv-draft-text]");
+    ta.focus();
+    ta.blur();
+    ta.focus();
+  });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+  await page.locator('[data-inline-mention="aiDraft"]').click();
+  await page.locator('.lark-mention-picker:popover-open [data-pick-mention="u_example"]').click();
+  assert.equal(await input.inputValue(), "@测试成员 ");
+
+  await leaveTopic.click();
+  await openTopic.click();
+  await openAI();
+  assert.equal(await input.count(), 1);
+  assert.equal(await input.inputValue(), "@测试成员 ");
+  assert.equal(
+    await input.evaluate((el, id) => window.duomuInboxMention.serialize(id, "aiDraft", el.value), conv),
+    '<at user_id="u_example">测试成员</at>',
+  );
+
+  // Truly leaving .conv-dock with an empty draft still clears inboxDraft and restores plain input.
+  await input.fill("");
+  await page.evaluate(() => document.querySelector("[data-conv-draft-text]")?.blur());
+  await input.waitFor({ state: "detached" });
+  await page.locator("[data-conv-input]").waitFor({ state: "visible" });
+  assert.deepEqual(errors, []);
+});
+
 test("mobile 390: normal-group draft has >=44x44 cancel-quote hit area and DM 3-segment link stays rejected", async (t) => {
   const { page, errors } = await openHarness(t, { width: 390, height: 844, touch: true });
   await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000100/7000000000000000379?draft=e1001"; });

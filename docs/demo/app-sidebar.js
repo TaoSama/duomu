@@ -905,8 +905,11 @@ duomuApp.register(function* (shared) {
   // Compact columns have their own CSS limits, including the safe area.
   const compactSide = () => !!getComputedStyle(appLayout).getPropertyValue("--compact-side-min");
   function setCompactSideW(w) {
-    if (w) appLayout.style.setProperty("--compact-side-w", w + "px");
-    else appLayout.style.removeProperty("--compact-side-w");
+    for (const el of [appLayout, (0, shared.$)("#task-panel")]) {
+      if (!el) continue;
+      if (w) el.style.setProperty("--compact-side-w", w + "px");
+      else el.style.removeProperty("--compact-side-w");
+    }
   }
   setCompactSideW(shared.store.get("compactSideW", 0));
   const sideGrip = (0, shared.$)("#side-grip");

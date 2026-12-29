@@ -189,6 +189,10 @@
 }
 
 @media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
+  .sidebar-toggle { width: 44px; height: 44px; }
+  .view .hs-trigger { min-height: 36px; }
+  .d-head > .seg { height: 40px; }
+  .d-head > .seg button { height: 36px; }
   .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
   }

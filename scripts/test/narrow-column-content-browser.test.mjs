@@ -79,13 +79,29 @@ test("the pending bar drops its summary by the room it has, not by the screen", 
   await page.locator("#pending-wrap .pending-sum").waitFor({ state: "visible" });
   await expandSidebar(page);
   const look = (side) => page.evaluate((side) => {
-    document.documentElement.style.setProperty("--compact-side-w", side);
+    document.querySelector("#app").style.setProperty("--compact-side-w", side);
     const label = document.querySelector("#pending-bar .pending-label");
     return { full: label.scrollWidth <= label.clientWidth, summary: document.querySelector("#pending-bar .pending-sum").checkVisibility() };
   }, side);
   assert.deepEqual(await look("268px"), { full: true, summary: true });
   assert.deepEqual(await look("330px"), { full: true, summary: false });
   assert.deepEqual(await look("360px"), { full: true, summary: false });
+}));
+
+test("the floating task panel stays clear of a widened foldable sidebar", () => withPage({ ...FOLDABLE, hash: "#/collie" }, async (page) => {
+  await page.evaluate(() => {
+    localStorage.setItem("duomu.sidebarCollapsed", "false");
+    localStorage.setItem("duomu.compactSideW", "330");
+  });
+  await page.reload();
+  await page.locator("#task-btn").click();
+  await page.locator("#task-panel:not([hidden])").waitFor({ state: "visible" });
+  const box = await page.evaluate(() => ({
+    sideRight: Math.round(document.querySelector(".side").getBoundingClientRect().right),
+    panelLeft: Math.round(document.querySelector("#task-panel").getBoundingClientRect().left),
+  }));
+  assert.equal(box.sideRight, 330);
+  assert.ok(box.panelLeft >= box.sideRight, `task panel (${box.panelLeft}) overlaps widened sidebar (${box.sideRight})`);
 }));
 
 test("sheets on a phone held sideways stay clear of the navigation rail", async () => {
