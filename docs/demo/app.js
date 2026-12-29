@@ -48,17 +48,10 @@ duomuApp.register(function* (shared) {
     const root = document.documentElement;
     if (previous?.height !== height) root.style.setProperty("--vh", height + "px");
     if (previous?.top !== top) root.style.setProperty("--vtop", top + "px");
-    if (previous?.kb !== kb) {
-      root.classList.toggle("kb-open", kb);
-      const field = document.activeElement;
-      if (kb && field && (field.closest?.(".auto-body") || field.closest?.(".composer"))) {
-        requestAnimationFrame(() => field.scrollIntoView?.({ block: "nearest" }));
-      }
-    } else if (editing && previous?.height !== height) {
-      const field = document.activeElement;
-      if (field?.closest?.(".auto-body, .composer")) {
-        requestAnimationFrame(() => field.scrollIntoView?.({ block: "nearest" }));
-      }
+    const kbChanged = previous?.kb !== kb;
+    if (kbChanged) root.classList.toggle("kb-open", kb);
+    if ((kbChanged ? kb : editing && previous?.height !== height) && active?.closest?.(".auto-body, .composer, dialog")) {
+      requestAnimationFrame(() => active.scrollIntoView?.({ block: "nearest" }));
     }
     shared.mainChatScroll?.viewportChanged();
     // Size changes pin chat and terminal scrollers through the resize observers.

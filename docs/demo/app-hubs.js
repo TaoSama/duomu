@@ -62,6 +62,9 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       if (err?.name === "AbortError") throw err;
       globalThis.duomuFeedbackDiagnostics?.recordAPI(path, method, 0, now() - started);
+      // The browser's own wording is English and differs by engine. Callers tell
+      // a lost connection by the TypeError itself, so only its text changes.
+      if (err instanceof TypeError) err.message = globalThis.DuomuI18n?.t("hub.unreachable") ?? "连不上 hub，请检查网络后重试";
       throw err;
     }
     const unchanged = res.status === 304 && !!opts.known?.tag;
