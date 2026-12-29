@@ -53,10 +53,11 @@
           source: "resource",
           sev,
           icon: sev === "fatal" ? "shield-alert" : sev === "warn" ? "triangle-alert" : "circle-x",
-          title: localize(alert.summary || ""),
-          reason: alert.reason ? localize(alert.reason) : "",
+          href: alert.kind === "extension" ? "#/auto/hooks/ext/" + encodeURIComponent(alert.extension_id) : "",
+          title: alert.kind === "extension" ? (globalThis.DuomuI18n?.extensionSummary?.(alert.summary, alert.extension_id) ?? alert.summary) : localize(alert.summary || ""),
+          reason: alert.kind !== "extension" && alert.reason ? localize(alert.reason) : "",
           muted: Boolean(alert.muted_until && Date.parse(alert.muted_until) > Date.now()),
-          canMute: Boolean((alert.machine_id || alert.kind) && !RUNTIME_ALERT_KINDS.has(alert.kind)),
+          canMute: Boolean((alert.machine_id || alert.kind) && alert.kind !== "extension" && !RUNTIME_ALERT_KINDS.has(alert.kind)),
           canDismiss: Boolean(alert.dismiss_id),
           dismissId: alert.dismiss_id || "",
           kind: alert.kind || "",
@@ -70,6 +71,7 @@
   }
 
   function alertHref(item) {
+    if (item.href) return item.href;
     if (item.entryId) return "#/collie?entry=" + encodeURIComponent(item.entryId);
     if (item.kind === "small_model_fail") return "#/auto/hooks/ext/small-model";
     if (item.source === "resource" && !RUNTIME_ALERT_KINDS.has(item.kind)) return "#/auto/events/logs?cat=alert";
@@ -135,7 +137,8 @@
       const alerts = resolveUnifiedAlerts(state).map((item) => ({
         id: item.id,
         title: item.title,
-        detail: item.reason || (item.machineId && item.machineId !== "hub" ? item.machineId : ""),
+        detail: item.kind === "extension" ? tx("alert.viewSettings", "点击查看设置")
+          : item.reason || (item.machineId && item.machineId !== "hub" ? item.machineId : ""),
         at: item.since || item.raw?.since || "",
         href: alertHref(item),
         tag: alertTag(item.sev),

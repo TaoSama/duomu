@@ -467,6 +467,12 @@
     const m = locManifest(v.manifest), st = stateOf(v);
     const kb = m.id === "kb";
     const kbPhase = kb && v.status?.detail?.phase;
+    const failing = !st.ok || v.status?.sync_state === "disconnected" || v.status?.error;
+    const alertReason = v.setting.enabled && failing && kbPhase !== "moving" && kbPhase !== "stopping" && state.alertReason;
+    if (alertReason) {
+      if (st.busy || st.ok) Object.assign(st, connectionIssue("error"), { busy: false, title: "" });
+      st.text = alertReason;
+    }
     const ms = r?.machines || [];
     const stateText = kbPhase === "moving" && v.status.detail.target != null
       ? tx("kb.placementMoving", { name: machineName(ms, v.status.detail.target) }, "正在迁移到 {name}")
@@ -484,7 +490,7 @@
     // section; the multi-bot page injects that same notes block into its fold.
     const { notes, logs, management } = extPageSections(v, st, autoPref);
     if (multiBot) return duomuLarkBotSettings.page(v, r?.machines || [], qr, convs, state, {
-      esc, ico, cardTitle, pageHead, extIcon, st, machineName, machine, machineNote, proxy, notes, logs, management, botProfile, actionsHTML, loginPanel, detailLine, updateBarHTML,
+      esc, ico, cardTitle, pageHead, extIcon, st, alertReason, machineName, machine, machineNote, proxy, notes, logs, management, botProfile, actionsHTML, loginPanel, detailLine, updateBarHTML,
     });
     const convCount = convCountText(convs.length, convs.filter((c) => c.on).length);
     return `${pageHead(esc(m.name), `<span class="muted">${esc(m.version)} · ${esc(sourceLabel(m))}</span>`, extIcon(m, st, true))}

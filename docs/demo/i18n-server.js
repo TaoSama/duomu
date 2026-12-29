@@ -229,6 +229,24 @@
     return localizeQuotaText(raw);
   }
 
+  const extensionProblems = new Map([
+    ["反复崩溃，已被系统停用", "was disabled after repeated crashes"],
+    ["10 分钟内崩溃了 3 次", "crashed 3 times in 10 minutes"],
+    ["启动失败", "failed to start"],
+    ["连接中断", "lost its connection"],
+    ["需要重新登录", "needs you to sign in again"],
+    ["运行出错", "encountered an error"],
+  ]);
+  function extensionSummary(title, id) {
+    if (!I.isEn()) return title;
+    for (const [problem, english] of extensionProblems) {
+      if (!title.endsWith(" " + problem)) continue;
+      const name = title.slice(0, -problem.length - 1);
+      return (I.localizeExtLabel?.(id, name) || name) + " " + english;
+    }
+    return title;
+  }
+
   function localizeAlertText(text) {
     if (I.getLang() !== "en" || !text) return String(text ?? "");
     let s = String(text);
@@ -462,7 +480,7 @@
     return localizeServerText(msg);
   }
 
-  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeServerError, localizeAlertText });
+  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeServerError, localizeAlertText, extensionSummary });
 
   if (typeof document !== "undefined" && document.body) {
     I.applyDOM(document);
