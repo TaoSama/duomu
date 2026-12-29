@@ -192,7 +192,7 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
       assert.equal(m.hasPinFlag, true, `${tag}: a pinned project shows its inline pin indicator`);
       assert.equal(m.hasPlainFlag, false, `${tag}: an unpinned project has no inline pin indicator`);
       assert.notEqual(m.pinFlagColor, m.iconColor, `${tag}: the inline pin indicator reads apart from action icons`);
-      assert.equal(m.filterRight, mobile ? width - 12 : m.projRight, `${tag}: the filter row keeps its right inset`);
+      assert.equal(m.filterRight, m.projRight, `${tag}: the filter row keeps its right inset`);
       assert.equal(m.searchRight, m.projRight, `${tag}: so does the search row`);
       assert.deepEqual(m.order, mobile ? ["more"] : ["add", "more"], `${tag}: only desktop shows inline create`);
       assert.equal(m.machineWeight, "500", `${tag}: the project's computer tag is medium weight`);

@@ -386,6 +386,7 @@
 }
 @media (max-width: 599.98px) {
   .side-search-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+  body:not(.mob-drawer-open) .side-filter-row { padding-inline: var(--row-px); }
   .side-head { padding-inline: 10px 6px; }
   .side-head-actions { position: relative; }
   .side-head .brand { gap: 4px; min-width: 0; }
