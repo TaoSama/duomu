@@ -20,7 +20,7 @@
 /* ─── Transparent input wrapper (Timers) ─── */
 .tm-input-hit { display: inline-flex; align-items: center; }
 .tm-clock-item > .tm-input-hit { height: 100%; }
-.tm-clock-item > .tm-input-hit > input { height: 100%; min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0 6px 0 0; }
+.tm-clock-item > .tm-input-hit > input { height: 100%; min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0 6px 0 10px; }
 
 /* ─── Desktop (>760px, excluding short coarse landscape): map unified DOM directly to original multi-column / 2-column layouts ─── */
 @media (min-width: 760.02px) and (min-height: 500.02px), (min-width: 760.02px) and (pointer: fine) {
@@ -178,6 +178,7 @@
     align-items: center;
     gap: 6px 12px;
     white-space: nowrap;
+    font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary);
   }
   .ext-config .set-row-field-wrap > .ext-field.set-row-field { display: contents; }
   .ext-config .set-row-field-wrap > .ext-field.set-row-field > .set-row-key {
@@ -196,14 +197,14 @@
     align-items: center;
     gap: 8px;
     padding-left: 68px;
-    min-height: var(--input-h);
+    min-height: 32px;
   }
   .tm-field.set-row > .set-row-main { display: contents; }
   .tm-field.set-row > .set-row-main > .set-row-title {
     position: absolute; left: 0; top: 0; width: 56px; line-height: 32px;
     font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary);
   }
-  .tm-field.set-row > .set-row-main > .set-row-ctrl { flex: none; min-height: var(--input-h); display: inline-flex; align-items: center; }
+  .tm-field.set-row > .set-row-main > .set-row-ctrl { flex: none; display: inline-flex; align-items: center; }
   .tm-field.set-row > .tm-when { display: contents; }
   .tm-field.set-row > .tm-when > [hidden] { display: none !important; }
   .form .tm-target.set-row-field {

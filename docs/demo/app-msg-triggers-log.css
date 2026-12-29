@@ -353,6 +353,7 @@
   .mt-msel-opt { min-height: 44px; }
   .mt-check { min-height: 44px; }
   .mt-chip-list { row-gap: 14px; }
+  .mt-step { gap: 15px; }
   .mt-pick-chip { height: var(--chip-h); position: relative; overflow: visible; }
   .mt-pick-chip::after { content: ""; position: absolute; inset: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw)) -2px; }
   .mt-step .seg { max-width: 100%; height: auto; flex-wrap: wrap; row-gap: 6px; }
@@ -411,8 +412,9 @@
     align-items: center;
     flex-wrap: wrap;
   }
-  .mt-inline-row { flex-wrap: wrap; }
+  .mt-inline-row { flex-wrap: wrap; row-gap: 14px; }
   .mt-inline-row > input,
+  .mt-inline-row > .input-hit,
   .mt-inline-row > select,
   .mt-inline-row > .pick,
   .mt-inline-row > .mt-msel { flex: 1 1 160px; }

@@ -441,7 +441,7 @@
   .reply-opt:focus-visible, .reply-opt-write:focus-visible, .reply-dismiss:focus-visible { outline-color: Highlight; }
 }
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .reply-opts, .reply-check { row-gap: 12px; }
+  .reply-opts, .reply-check { row-gap: 12px; margin-top: 14px; }
   .reply-opt, .reply-opt-write, .reply-dismiss, .reply-defer {
     position: relative;
     min-block-size: var(--ctl-h);

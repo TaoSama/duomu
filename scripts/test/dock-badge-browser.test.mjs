@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { measureTouchHit } from "./touch-hit-helper.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -251,7 +252,7 @@ test("graceful silent degradation when Badging API is unsupported", async (t) =>
   const page = await open(t, { supported: false, lang: "zh" }, "#/settings/general");
   const row = page.locator('#prefs-body .pref:has(.seg[data-pref="dockBadge"])');
   await row.waitFor({ state: "visible" });
-  const descZh = (await row.locator(".srow-desc").innerText()).trim();
+  const descZh = (await row.locator(".set-row-desc").innerText()).trim();
   assert.equal(descZh, "当前浏览器不支持应用图标角标");
 
   // Switching all 3 modes throws zero errors and persists choice
@@ -511,31 +512,19 @@ test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and
     await row.waitFor({ state: "visible" });
     await row.scrollIntoViewIfNeeded();
 
-    const metrics = await row.evaluate((el) => {
+    const metrics = await row.evaluate((el, hitFnSrc) => {
+      const measureHit = new Function("el", `return (${hitFnSrc})(el);`);
       const seg = el.querySelector('.seg[data-pref="dockBadge"]');
       const btns = [...seg.querySelectorAll("button")];
-      const title = el.querySelector(".srow-title");
-      const desc = el.querySelector(".srow-desc");
+      const title = el.querySelector(".set-row-title");
+      const desc = el.querySelector(".set-row-desc");
       const langSeg = document.querySelector('#prefs-body .seg[data-pref="lang"]');
-      const btnHitHeights = btns.map((b) => {
-        const r = b.getBoundingClientRect();
-        const af = getComputedStyle(b, "::after");
-        if (af.content && af.content !== "none" && af.position === "absolute") {
-          return Math.round(r.height - (parseFloat(af.top) || 0) - (parseFloat(af.bottom) || 0));
-        }
-        return Math.round(r.height);
-      });
       return {
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         segHeight: Math.round(seg.getBoundingClientRect().height),
         segOverflow: seg.scrollWidth > seg.clientWidth + 1,
         btnHeights: btns.map((b) => Math.round(b.getBoundingClientRect().height)),
-        btnHitHeights: btns.map((b) => {
-          const r = b.getBoundingClientRect();
-          const af = getComputedStyle(b, "::after");
-          const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
-          return Math.round(Math.max(r.height, ah));
-        }),
+        btnHitHeights: btns.map((b) => Math.round(measureHit(b).hitH)),
         btnClipped: btns.some((b) => b.scrollWidth > b.clientWidth + 1),
         langSegHeight: langSeg ? Math.round(langSeg.getBoundingClientRect().height) : null,
         titleText: title.textContent.trim(),
@@ -546,7 +535,7 @@ test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and
         btnFs: getComputedStyle(btns[0]).fontSize,
         rowText: el.innerText,
       };
-    });
+    }, measureTouchHit.toString());
 
     assert.equal(metrics.overflowX, false, `${vp.name}: zero horizontal page overflow`);
     assert.equal(metrics.segOverflow, false, `${vp.name}: segmented control has zero horizontal overflow`);
