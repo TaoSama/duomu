@@ -289,11 +289,13 @@ func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic,
 			}
 		}
 		excludedLinks := map[string]bool{}
-		exArgs := make([]any, 0, len(whereArgs)+2)
+		exArgs := make([]any, 0, len(whereArgs)*2+1)
+		exArgs = append(exArgs, kbLinkExcluded)
 		exArgs = append(exArgs, whereArgs...)
-		exArgs = append(exArgs, kbDerivedLinkRelation, kbLinkExcluded)
+		exArgs = append(exArgs, whereArgs...)
 		exRows, err := db.Query(`SELECT from_id, to_id FROM kb_links
-			WHERE from_id IN (SELECT object_id FROM kb_objects WHERE `+where+`) AND relation=? AND state=?`, exArgs...)
+			WHERE state=? AND (from_id IN (SELECT object_id FROM kb_objects WHERE `+where+`)
+				OR to_id IN (SELECT object_id FROM kb_objects WHERE `+where+`))`, exArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -304,6 +306,7 @@ func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic,
 				return nil, err
 			}
 			excludedLinks[fromID+"\x00"+toID] = true
+			excludedLinks[toID+"\x00"+fromID] = true
 		}
 		if err := exRows.Close(); err != nil {
 			return nil, err
