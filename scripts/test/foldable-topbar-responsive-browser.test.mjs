@@ -272,7 +272,7 @@ test("foldable unfolded 560px/600px/680px/712px/740px zh/en (standard + dense): 
     assert.ok(m.badge.left >= m.recall.left && m.badge.right <= m.recall.right, `${c.name}: badge inside recall button`);
     for (const btn of m.allIconBtns) {
       if (c.width >= 600) {
-        assert.ok(btn.box.width >= 43.9 && btn.box.height >= 43.9, `${c.name}: icon button ${btn.id} keeps >= 44x44 touch target`);
+        assert.ok(btn.box.width >= 43.9 && btn.box.width <= 45 && btn.box.height >= 43.9 && btn.box.height <= 45, `${c.name}: icon button ${btn.id} keeps 44x44 touch target (${btn.box.width}x${btn.box.height})`);
       } else {
         assert.ok(btn.box.width >= 31 && btn.box.width <= 34 && btn.box.height >= 31 && btn.box.height <= 34 && btn.box.hitH >= 43.9,
           `${c.name}: icon button ${btn.id} stays compact 32px with >=44px vertical touch hit (${btn.box.width}x${btn.box.height}, hitH=${btn.box.hitH})`);
@@ -358,7 +358,7 @@ test("foldable unfolded 600px/720px preserves #v-ext, #detail, and #run-title me
       assert.equal(rectsOverlap(m.title, ctrl.box), false, `${vp.name}: .d-title must not overlap ${ctrl.id}`);
     }
     for (const btn of m.allIconBtns) {
-      assert.ok(btn.box.width >= 43.9 && btn.box.height >= 43.9, `${vp.name}: icon button ${btn.id} keeps >= 44x44 touch target`);
+      assert.ok(btn.box.width >= 43.9 && btn.box.width <= 45 && btn.box.height >= 43.9 && btn.box.height <= 45, `${vp.name}: icon button ${btn.id} keeps 44x44 touch target (${btn.box.width}x${btn.box.height})`);
     }
   }
 

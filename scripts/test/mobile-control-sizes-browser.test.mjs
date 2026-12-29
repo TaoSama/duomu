@@ -583,7 +583,7 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
           h3Id: h3?.id || h3?.className || "",
         };
       });
-      if (w >= 600 && w <= 760) assert.ok(res.visH >= 43.9, `${w}px foldable sidebar search visible height 44px, got ${res.visH}`);
+      if (w >= 600 && w <= 760) assert.ok(res.visH >= 43.9 && res.visH <= 45, `${w}px foldable sidebar search visible height 44px, got ${res.visH}`);
       else assert.ok(res.visH >= 32 && res.visH <= 34, `${w}px sidebar search visible height 32px, got ${res.visH}`);
       assert.equal(res.h1Ok, true, `${w}px bottom-1px inside search field must hit search input, got ${res.h1Id}`);
       assert.equal(res.h3Ok, true, `${w}px bottom-3px inside search field must hit search input, got ${res.h3Id}`);

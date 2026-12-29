@@ -392,6 +392,13 @@
     "reason": "折叠屏侧栏搜索框与筛选区按用户要求保持与 main 一致"
   },
   {
+    "file": "web/app-compact-layout.css",
+    "context": "@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) > .side-search-row > .side-search-field > input",
+    "property": "height",
+    "value": "calc(100% + 2px)",
+    "reason": "折叠屏侧栏搜索框保持 44px 外框原样，内部 input 覆盖上下 1px 边框以保持 44px 点按热区"
+  },
+  {
     "file": "web/app-mobile-topbar.css",
     "context": "@media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) > .d-head > .back",
     "property": "height",
