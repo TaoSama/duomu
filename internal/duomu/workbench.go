@@ -89,6 +89,7 @@ type wbConfig struct {
 // (DUOMU_HOME/wb/secrets.json, never sent back out) and the snapshots
 // (router/wb/<id>/<date>.md).
 type workbench struct {
+	owner   *Super // The runtime that created this workbench, even after HA reload.
 	ext     *extHost
 	db      *sql.DB
 	dir     string // DUOMU_HOME/wb
@@ -200,11 +201,21 @@ func (wb *workbench) moduleLocked(id string) (WBModule, bool) {
 	return WBModule{}, false
 }
 
+func (wb *workbench) checkRouterWritable() error {
+	if wb.owner == nil {
+		return nil
+	}
+	return wb.owner.checkRouterWritable()
+}
+
 // save validates and stores a whole layout. Modules that are gone lose their
 // token, and their login when the hub no longer keeps it; purge also deletes their snapshots and notes.
 func (wb *workbench) save(c wbConfig, purge []string) error {
 	wb.saveMu.Lock()
 	defer wb.saveMu.Unlock()
+	if err := wb.checkRouterWritable(); err != nil {
+		return err
+	}
 	if err := c.normalize(); err != nil {
 		return err
 	}

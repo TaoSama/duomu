@@ -487,6 +487,8 @@ test("Router standby verification, lag, read-only reason, and legacy status on m
   const error = "<img src=x>" + "x".repeat(120);
   await refresh({ supported: true, verified: false, read_only: true, error, lag_sec: -1 });
   assert.match(await status.textContent(), /只读.*未校验.*延迟未知/);
+  assert.equal(await page.locator('[data-ha-act="verify-router"]').count(), 0);
+  assert.ok(await page.locator("#ha-router-alert").evaluate(el => el.hidden));
   assert.ok((await status.textContent()).includes(error));
   assert.equal(await status.locator("img").count(), 0);
   assert.ok(await status.evaluate((el) => el.scrollWidth <= el.clientWidth));
@@ -495,4 +497,60 @@ test("Router standby verification, lag, read-only reason, and legacy status on m
   await page.evaluate(() => globalThis.DuomuI18n.setLang("en", { persist: false }));
   await refresh({ supported: true, verified: true, epoch: 3, seq: 18, files: 0, lag_sec: 0 });
   assert.match(await status.textContent(), /Verified.*3\.18.*Files: 0.*Lag: 0s/);
+});
+
+test("single primary shows read-only Router in chat and Connect, confirms each archive before recovery", async (t) => {
+  const page = await open(t, { width: 390, height: 844, mobile: true }, "?ha=single&clean#/collie");
+  const reason = "Missing <img src=x> " + "a".repeat(100);
+  await page.evaluate((reason) => {
+    const original = window.fetch;
+    let writable = false;
+    window.verifyCalls = [];
+    window.fetch = async (url, init) => {
+      const path = new URL(url, location.href).pathname;
+      const verify = path === "/api/ha/router/verify";
+      if (!verify && path !== "/api/ha/status") return original(url, init);
+      const status = await (await original("/api/ha/status")).json();
+      if (verify) {
+        const body = JSON.parse(init.body);
+        window.verifyCalls.push(body);
+        if (!body.confirm_archive) {
+          return Response.json({ error: "Confirm archive", archive: "memory/tasks/alpha.md" }, { status: 409 });
+        }
+        writable = true;
+      }
+      status.router = { supported: true, read_only: !writable, verified: writable, error: writable ? "" : reason };
+      return Response.json(verify ? { ok: true, status } : status);
+    };
+    location.hash = "#/devices/connect";
+  }, reason);
+  const card = page.locator("#ha-connect-card .ha-router-status.attn");
+  await card.waitFor();
+  assert.match(await card.innerText(), /只读/);
+  assert.ok((await card.innerText()).includes(reason));
+  assert.equal(await card.locator("img").count(), 0);
+  assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.evaluate(() => { location.hash = "#/collie"; });
+  const banner = page.locator("#ha-router-alert");
+  await banner.waitFor();
+  assert.ok((await banner.innerText()).includes(reason));
+  assert.equal(await banner.locator("img").count(), 0);
+  assert.ok(await banner.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await banner.locator("button").click();
+  const verify = page.locator('#ha-connect-card [data-ha-act="verify-router"]');
+  await verify.click();
+  const prompt = page.locator("#ask[open] #ask-text");
+  assert.match(await prompt.innerText(), /memory\/tasks\/alpha\.md/);
+  assert.match(await prompt.innerText(), /删除/);
+  await page.locator("#ask [data-ask-cancel]").click();
+  assert.deepEqual(await page.evaluate(() => window.verifyCalls), [{}]);
+  await page.evaluate(() => globalThis.DuomuI18n.setLang("en", { persist: false }));
+  assert.match(await card.innerText(), /Read-only/);
+  await verify.click();
+  assert.match(await prompt.innerText(), /delete/i);
+  await page.locator("#ask-ok").click();
+  await verify.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => window.verifyCalls), [{}, {}, { confirm_archive: "memory/tasks/alpha.md" }]);
+  assert.equal(await card.count(), 0);
+  assert.ok(await banner.evaluate(el => el.hidden));
 });

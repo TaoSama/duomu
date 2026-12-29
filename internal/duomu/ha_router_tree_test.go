@@ -83,13 +83,17 @@ func TestHARouterTreeIntegrity(t *testing.T) {
 	if err := materializeHARouterTree(t.Context(), staged, first); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyHARouterDir(t.Context(), staged, first); err != nil {
+	poll, err := newHARouterPoll(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := poll.check(t.Context(), staged, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(staged, large), []byte("other"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyHARouterDir(t.Context(), staged, first); err == nil {
+	if err := poll.check(t.Context(), staged, false); err == nil {
 		t.Fatal("accepted altered tree")
 	}
 	altered := bytes.Clone(first)
@@ -101,7 +105,7 @@ func TestHARouterTreeIntegrity(t *testing.T) {
 			t.Fatal("accepted incorrect tree")
 		}
 		dir := t.TempDir()
-		if err := installHARouterTree(t.Context(), dir, data); err == nil {
+		if err := installHARouterTree(t.Context(), dir, data, nil); err == nil {
 			t.Fatal("installed incorrect tree")
 		}
 		if _, err := os.Lstat(filepath.Join(dir, "router")); !os.IsNotExist(err) {
@@ -146,7 +150,7 @@ func TestHARouterTreeMergeAndRestart(t *testing.T) {
 	if err := checkpointHARouterTree(a, base); err != nil {
 		t.Fatal(err)
 	}
-	if err := installHARouterTree(t.Context(), b, base); err != nil {
+	if err := installHARouterTree(t.Context(), b, base, nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { stopRouterDeletionWatch(filepath.Join(b, "router")) })
@@ -175,7 +179,7 @@ func TestHARouterTreeMergeAndRestart(t *testing.T) {
 	if _, err := captureHARouterTree(t.Context(), a); err == nil {
 		t.Fatal("published a partially installed generation")
 	}
-	if err := recoverHARouterTree(t.Context(), a); err != nil {
+	if err := installHARouterTree(t.Context(), a, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -190,12 +194,9 @@ func TestHARouterTreeMergeAndRestart(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(a, haRouterIntentName)); !os.IsNotExist(err) {
 			t.Fatalf("install journal retained: %v", err)
 		}
-		if err := installHARouterTree(t.Context(), a, target); err != nil {
+		if err := installHARouterTree(t.Context(), a, target, nil); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := recoverHARouterTree(t.Context(), a); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -336,7 +337,7 @@ func TestHARouterTreePublicationIsNotMergeBase(t *testing.T) {
 	}
 	stopRouterDeletionWatch(root)
 	for i := 0; i < 2; i++ {
-		if err := installHARouterTree(t.Context(), a, delivered); err != nil {
+		if err := installHARouterTree(t.Context(), a, delivered, nil); err != nil {
 			t.Fatal(err)
 		}
 		treeFile(t, a, note, []byte("not yet sent"))
@@ -349,4 +350,12 @@ func TestHARouterTreePublicationIsNotMergeBase(t *testing.T) {
 		}
 		stopRouterDeletionWatch(root)
 	}
+}
+
+func haRouterTreeCount(data []byte) int {
+	m, _, err := readHARouterManifest(data)
+	if err != nil {
+		return 0
+	}
+	return len(m.Files)
 }

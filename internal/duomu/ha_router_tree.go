@@ -139,14 +139,6 @@ func decodeHARouterTree(data []byte) (map[string]routerFile, map[string]string, 
 	return files, m.Deleted, nil
 }
 
-func haRouterTreeCount(data []byte) int {
-	m, _, err := readHARouterManifest(data)
-	if err != nil {
-		return 0
-	}
-	return len(m.Files)
-}
-
 func validateHARouterTree(data []byte) error {
 	_, _, err := decodeHARouterTree(data)
 	return err
@@ -194,7 +186,11 @@ func captureHARouterTree(ctx context.Context, dataDir string) ([]byte, error) {
 
 // A missing file or a directory replaced mid-walk invalidates the complete
 // generation. Never turn partial traversal into an empty file or a deletion.
-func scanHARouterTree(ctx context.Context, dir string) (files map[string]routerFile, err error) {
+func scanHARouterTree(ctx context.Context, dir string) (map[string]routerFile, error) {
+	return walkHARouterTree(ctx, dir, nil)
+}
+
+func walkHARouterTree(ctx context.Context, dir string, poll *haRouterPoll) (files map[string]routerFile, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -222,11 +218,11 @@ func scanHARouterTree(ctx context.Context, dir string) (files map[string]routerF
 		if d.IsDir() {
 			return nil
 		}
+		if d.Type().IsRegular() && (strings.HasPrefix(d.Name(), ".duomu-archive-") || strings.HasPrefix(d.Name(), ".collie-archive-")) {
+			return nil
+		}
 		if !validHARouterPath(name) || !d.Type().IsRegular() {
 			return fmt.Errorf("unsupported Router path %q", name)
-		}
-		if strings.HasPrefix(d.Name(), ".duomu-archive-") || strings.HasPrefix(d.Name(), ".collie-archive-") {
-			return nil
 		}
 		before, err := d.Info()
 		if err != nil {
@@ -235,6 +231,14 @@ func scanHARouterTree(ctx context.Context, dir string) (files map[string]routerF
 		total += before.Size()
 		if total > haMaxSnapshotBytes {
 			return errors.New("Router files exceed HA snapshot limit")
+		}
+		if poll != nil {
+			f, err := poll.checkFile(root, name, before)
+			if err != nil {
+				return err
+			}
+			files[name] = f
+			return nil
 		}
 		b, err := root.ReadFile(name)
 		if err != nil {
@@ -285,14 +289,6 @@ func materializeHARouterTree(ctx context.Context, dir string, data []byte) error
 		return errors.New("Router staging directory must be empty")
 	}
 	return applyHARouterInstall(ctx, dir, nil, files)
-}
-
-func verifyHARouterDir(ctx context.Context, dir string, data []byte) error {
-	files, _, err := decodeHARouterTree(data)
-	if err != nil {
-		return err
-	}
-	return verifyHARouterFiles(ctx, dir, files)
 }
 
 func verifyHARouterFiles(ctx context.Context, dir string, want map[string]routerFile) error {

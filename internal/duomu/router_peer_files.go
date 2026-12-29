@@ -212,6 +212,10 @@ func (sp *Super) preserveRouterConflicts(ctx context.Context, client *http.Clien
 		}
 		var old routerFile
 		if _, ok := push.Put[p]; ok && rh != base[p] {
+			if p == "ROUTER.md" {
+				// Replacing an old generated manual on discovery is not an edit conflict.
+				continue
+			}
 			var err error
 			old, err = fetchRouterFile(ctx, client, p, r)
 			if err != nil {

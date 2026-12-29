@@ -381,6 +381,9 @@ func (sp *Super) writeMessages() {
 		turns = selectAndOrderTurns(groupConversationTurns(snap.memEntries, snap.byEntry, snap.byTrigger), recentMessages)
 	}
 	body := renderMessagesMarkdown(turns, true, snap.active, recentMessagesMaxBytes)
+	if sp.checkRouterWritable() != nil {
+		return
+	}
 	if err := os.WriteFile(msgPath, []byte(body), 0o600); err != nil {
 		log.Printf("write messages.md: %v", err)
 	}

@@ -674,6 +674,9 @@ func (sp *Super) writeProjectNote(project, text string) (ProjectNoteStatus, erro
 	if !ok || sp == nil {
 		return ProjectNoteStatus{}, errInvalidProjectNoteName
 	}
+	if err := sp.checkRouterWritable(); err != nil {
+		return ProjectNoteStatus{}, err
+	}
 	memDir := sp.memDir()
 	if err := os.MkdirAll(memDir, 0o700); err != nil {
 		return ProjectNoteStatus{}, err

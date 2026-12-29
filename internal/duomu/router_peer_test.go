@@ -96,6 +96,73 @@ func TestRouterPeerLostAckOfflineEdit(t *testing.T) {
 	}
 }
 
+func TestRouterPeerGeneratedManual(t *testing.T) {
+	for _, scenario := range []string{"first contact", "newer node receipt", "awaiting generation"} {
+		t.Run(scenario, func(t *testing.T) {
+			sp, hub, node := remoteRig(t)
+			const manual = "ROUTER.md"
+			const note = "memory/notes/ROUTER.md"
+			if scenario == "newer node receipt" {
+				writeTestFile(t, hub, manual, []byte("initial"))
+				mustSyncRouter(t, sp)
+				// The node has acknowledged a different Hub since this snapshot.
+				if err := storeRouterReceipt(node, routerReceipt{ID: randomToken()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeTestFile(t, node, manual, []byte("old node manual"))
+			writeTestFile(t, hub, note, []byte("hub note"))
+			writeTestFile(t, node, note, []byte("node note"))
+			if scenario == "awaiting generation" {
+				mustSyncRouter(t, sp)
+				if _, err := os.Stat(filepath.Join(hub, manual)); !os.IsNotExist(err) {
+					t.Errorf("imported node manual before discovery finished: %v", err)
+				}
+				if got := string(readTestFile(t, node, manual)); got != "old node manual" {
+					t.Errorf("lost node manual before generation: %q", got)
+				}
+			}
+			writeTestFile(t, hub, manual, []byte("current hub manual"))
+			mustSyncRouter(t, sp)
+			mustSyncRouter(t, sp)
+			for _, dir := range []string{hub, node} {
+				if got := string(readTestFile(t, dir, manual)); got != "current hub manual" {
+					t.Errorf("wrong manual in %s: %q", dir, got)
+				}
+				if matches, err := filepath.Glob(filepath.Join(dir, ".conflicts", "*", manual)); err != nil || len(matches) != 0 {
+					t.Errorf("generated manual left conflicts in %s: %v, %v", dir, matches, err)
+				}
+				if got := string(readTestFile(t, dir, note)); got != "hub note" {
+					t.Errorf("unexpected note in %s: %q", dir, got)
+				}
+				archive := routerConflictPath(note, uploadDigest([]byte("node note")))
+				if got := string(readTestFile(t, dir, archive)); got != "node note" {
+					t.Errorf("lost user note under matching basename in %s: %q", dir, got)
+				}
+			}
+		})
+	}
+}
+
+func TestRouterPeerManualEditWithSharedReceipt(t *testing.T) {
+	sp, hub, node := remoteRig(t)
+	const manual = "ROUTER.md"
+	writeTestFile(t, hub, manual, []byte("initial"))
+	mustSyncRouter(t, sp)
+	writeTestFile(t, node, manual, []byte("node edit"))
+	writeTestFile(t, hub, manual, []byte("new manual"))
+	mustSyncRouter(t, sp)
+	for _, dir := range []string{hub, node} {
+		if got := string(readTestFile(t, dir, manual)); got != "node edit" {
+			t.Errorf("lost live node edit in %s: %q", dir, got)
+		}
+		archive := routerConflictPath(manual, uploadDigest([]byte("new manual")))
+		if got := string(readTestFile(t, dir, archive)); got != "new manual" {
+			t.Errorf("lost generated version in %s: %q", dir, got)
+		}
+	}
+}
+
 func TestRouterPeerConflictKeepsBoth(t *testing.T) {
 	sp, hub, node := remoteRig(t)
 	writeTestFile(t, hub, peerNote, []byte("base"))

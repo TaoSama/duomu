@@ -469,6 +469,13 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   background: var(--bg-2);
 }
 .ha-top-alert[hidden] { display: none; }
+#ha-router-alert .ha-ta-reason {
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .ha-ta-row {
   display: flex;
   align-items: center;

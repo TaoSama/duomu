@@ -502,7 +502,11 @@ func (sp *Super) localHubBaseURL() string {
 	if sp == nil || sp.dir == "" {
 		return ""
 	}
-	raw, err := os.ReadFile(filepath.Join(sp.dir, "addr"))
+	return localHubBaseURL(sp.dir)
+}
+
+func localHubBaseURL(dir string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, "addr"))
 	if err != nil {
 		return ""
 	}

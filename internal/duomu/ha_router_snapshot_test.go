@@ -108,3 +108,42 @@ func TestHARouterRejectsReplicaDamagedDuring304(t *testing.T) {
 	}
 	checkHandoverFile(t, filepath.Dir(cache), filepath.Base(cache), []byte("keep"))
 }
+
+func TestHARouterReplicaRepairsSameSizeReplacement(t *testing.T) {
+	const peer = "test"
+	a := newTestHAHub(t, "primary", "a", HAOptions{PeerToken: peer})
+	b := newTestHAHub(t, "warm", "b", HAOptions{Standby: true, PeerToken: peer, PrimaryURL: a.ts.URL})
+	const name = "memory/notes/entry.md"
+	writeHARouterSample(t, a.dir, name, []byte("keep"))
+	pull := func() HARouterStatus {
+		t.Helper()
+		if !b.ha.standbyPullOnce(t.Context(), a.ts.URL) || !b.ha.Status().Router.Verified {
+			t.Fatal(b.ha.Status().Router)
+		}
+		return b.ha.Status().Router
+	}
+	first := pull()
+	if pull().Seq != first.Seq {
+		t.Fatal("unchanged generation was rebuilt")
+	}
+	dir := filepath.Join(b.dir, haStandbySubdir, "router", first.Digest)
+	file := filepath.Join(dir, name)
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(b.dir, "replacement")
+	if err := os.WriteFile(replacement, []byte("lost"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, file); err != nil {
+		t.Fatal(err)
+	}
+	if repaired := pull(); repaired.Seq <= first.Seq || repaired.Digest != first.Digest {
+		t.Fatalf("replacement did not force a fresh pull: %+v", repaired)
+	}
+	checkHandoverFile(t, dir, name, []byte("keep"))
+}

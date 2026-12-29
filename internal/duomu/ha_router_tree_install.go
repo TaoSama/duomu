@@ -95,7 +95,7 @@ func readHARouterState(dir, name string) ([]byte, error) {
 // An installation can span a restart. Record the immutable source first,
 // then reconcile against the live files on every retry. No acknowledged
 // edit is undone by replaying a stale list of unconditional writes.
-func installHARouterTree(ctx context.Context, dataDir string, data []byte) error {
+func installHARouterTree(ctx context.Context, dataDir string, data, origin []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -109,18 +109,17 @@ func installHARouterTree(ctx context.Context, dataDir string, data []byte) error
 	if pending != nil && !bytes.Equal(pending, data) {
 		return errors.New("another Router handover is unfinished")
 	}
+	// Reject a foreign intent before touching the shared failback base.
+	// A matching retry reconciles the live directory exactly once.
+	if origin != nil {
+		if err := checkpointHARouterTree(dataDir, origin); err != nil {
+			return fmt.Errorf("restore common Router manifest: %w", err)
+		}
+	}
 	if pending == nil {
 		if err := saveHARouterState(dataDir, haRouterIntentName, data); err != nil {
 			return err
 		}
-	}
-	return finishHARouterInstall(ctx, dataDir, data)
-}
-
-func recoverHARouterTree(ctx context.Context, dataDir string) error {
-	data, err := readHARouterState(dataDir, haRouterIntentName)
-	if err != nil || data == nil {
-		return err
 	}
 	return finishHARouterInstall(ctx, dataDir, data)
 }

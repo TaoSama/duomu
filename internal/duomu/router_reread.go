@@ -14,6 +14,9 @@ const routerReadFile = ".router-read.md"
 // The running Duomu read it when its session began; if it now says
 // something else, have it read it again. The caller holds rsync.rereadMu.
 func (sp *Super) routerDocChanged(dir string, doc []byte) {
+	if sp.checkRouterWritable() != nil {
+		return
+	}
 	read, err := os.ReadFile(filepath.Join(dir, routerReadFile))
 	if err != nil || bytes.Equal(read, doc) {
 		return // no session has read it yet, or nothing changed
@@ -31,6 +34,9 @@ func (sp *Super) routerDocChanged(dir string, doc []byte) {
 // routerReadsFresh: a new session is starting and reads ROUTER.md as it is.
 // It returns what it replaced, for routerKept should no session start.
 func (sp *Super) routerReadsFresh() (prev routerRead) {
+	if sp.checkRouterWritable() != nil {
+		return
+	}
 	rs := &sp.rsync
 	rs.rereadMu.Lock() // a sync finishing now must not ask about an older one
 	defer rs.rereadMu.Unlock()
@@ -68,6 +74,9 @@ type routerRead struct {
 // the running Duomu, if any, still has only what it read or was asked
 // about before, and the requests it set aside stand again.
 func (sp *Super) routerKept(prev routerRead) {
+	if sp.checkRouterWritable() != nil {
+		return
+	}
 	rs := &sp.rsync
 	rs.rereadMu.Lock()
 	rollback := prev.marker != nil && rs.markGen == prev.markGen // else a later ask moved it on

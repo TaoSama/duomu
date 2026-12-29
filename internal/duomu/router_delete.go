@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/fsnotify/fsnotify"
 )
@@ -26,6 +27,7 @@ type routerDirectoryID struct {
 type routerRemoval struct {
 	Previous string            `json:"previous"`
 	Parent   routerDirectoryID `json:"parent"`
+	Memory   routerDirectoryID `json:"memory"`
 }
 
 type routerRemovalJournal struct {
@@ -90,6 +92,9 @@ func (w *routerDeletionWatch) load() error {
 
 func (w *routerDeletionWatch) record(p, hash string, parent routerDirectoryID) bool {
 	d := routerRemoval{Previous: hash, Parent: parent}
+	if parent.Ino != 0 && strings.HasPrefix(p, "memory/") {
+		d.Memory = w.dirs[filepath.Join(w.dir, "memory")]
+	}
 	if w.journal.Deleted[p] == d {
 		return false
 	}
@@ -183,8 +188,12 @@ func (w *routerDeletionWatch) observe(files map[string]routerFile, dirty bool) (
 		if err != nil {
 			return nil, err
 		}
-		parent := filepath.Dir(full)
-		if _, ok := dirs[parent]; !ok {
+		// A subtree rename is only reported to its parent. Watch each
+		// ancestor once, even if it contains no regular files itself.
+		for parent := filepath.Dir(full); ; parent = filepath.Dir(parent) {
+			if _, ok := dirs[parent]; ok {
+				break
+			}
 			id, err := routerDirectoryIdentity(parent)
 			if err != nil {
 				return nil, err
@@ -195,6 +204,9 @@ func (w *routerDeletionWatch) observe(files map[string]routerFile, dirty bool) (
 				}
 			}
 			dirs[parent] = id
+		}
+		if _, wasKnown := w.known[p]; !wasKnown {
+			rememberRouterDeleteEntry(w.watch, w.pins[filepath.Dir(full)], filepath.Base(full))
 		}
 		if _, ok := w.journal.Deleted[p]; ok {
 			if _, err := os.Lstat(full); err != nil {
@@ -213,12 +225,29 @@ func (w *routerDeletionWatch) observe(files map[string]routerFile, dirty bool) (
 		if err != nil {
 			return nil, err
 		}
+		if d.Memory.Ino != 0 {
+			id, err := routerDirectoryIdentity(filepath.Join(w.dir, "memory"))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			if id != d.Memory {
+				delete(w.journal.Deleted, p)
+				dirty = true
+				continue
+			}
+		}
 		if d.Parent.Ino != 0 {
 			parent, err := routerDirectoryIdentity(filepath.Dir(full))
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return nil, err
 			}
-			if d.Parent != parent {
+			if errors.Is(err, fs.ErrNotExist) {
+				// A witnessed deletion survives removal of its former folder.
+				// A replacement already present at this scan is a different tree.
+				d.Parent = routerDirectoryID{}
+				w.journal.Deleted[p] = d
+				dirty = true
+			} else if d.Parent != parent {
 				delete(w.journal.Deleted, p)
 				dirty = true
 				continue
@@ -256,4 +285,62 @@ func (w *routerDeletionWatch) observe(files map[string]routerFile, dirty bool) (
 	}
 	w.dirs, w.known = dirs, known
 	return out, nil
+}
+
+func purgeRouterTree(dir, tree string) error {
+	return purgeRouterPath(dir, tree, os.RemoveAll)
+}
+
+func purgeRouterFile(dir, file string) error {
+	return purgeRouterPath(dir, file, os.Remove)
+}
+
+// Record explicit local deletions even between watcher sessions. Keep a
+// failed journal in memory until a later snapshot can retry the commit.
+func purgeRouterPath(dir, target string, remove func(string) error) error {
+	rel, err := filepath.Rel(dir, target)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return errors.Join(errors.New("invalid Router purge path"), err)
+	}
+	dir = routerWatchKey(dir)
+	target = filepath.Join(dir, rel)
+	for parent := filepath.Dir(target); ; parent = filepath.Dir(parent) {
+		if _, err := routerDirectoryIdentity(parent); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return remove(target)
+			}
+			return err
+		}
+		if parent == dir {
+			break
+		}
+	}
+	files, err := readRouterFiles(target)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return remove(target)
+	}
+	routerDeletionWatches.Lock()
+	defer routerDeletionWatches.Unlock()
+	active := routerDeletionWatches.watches[dir] != nil
+	w, err := routerDeletionWatcher(dir, false)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	if err = remove(target); err == nil {
+		for p, f := range files {
+			w.record(filepath.ToSlash(filepath.Join(rel, p)), hashOf(f, true), routerDirectoryID{})
+		}
+		w.err = w.save()
+		err = w.err
+	}
+	closeAfter := !active && w.err == nil
+	w.mu.Unlock()
+	if closeAfter {
+		return errors.Join(err, closeRouterDeletionWatch(w))
+	}
+	return err
 }

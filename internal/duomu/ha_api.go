@@ -26,6 +26,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	// User/UI HA control plane (read allowed for authenticated users; mutations
 	// restricted to master or paired browser — rejects machine node tokens).
 	read("GET /api/ha/status", s.getHAStatus)
+	admin("POST /api/ha/router/verify", s.verifyHARouter)
 	admin("POST /api/ha/warm/probe", s.probeHAWarm)
 	admin("POST /api/ha/warm", s.addHAWarm)
 	admin("PUT /api/ha/warm/active", s.setHAWarmActive)
@@ -404,7 +405,8 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	policyVer := ha.policyVersion
 	ha.mu.RUnlock()
 
-	synced := !lastSync.IsZero() && snapSHA != "" && (epoch == 0 || snapEpoch >= epoch)
+	synced := !lastSync.IsZero() && snapSHA != "" && (epoch == 0 || snapEpoch >= epoch) &&
+		(role != "standby" || router.Verified)
 	lagSec := -1
 	if synced {
 		lagSec = max(0, int(ha.now().Sub(lastSync).Seconds()))

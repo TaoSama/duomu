@@ -590,6 +590,12 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base, localDele
 		canDeleteRemote := known && b != "" && localDeleted[p] != ""
 		switch {
 		case lh == rh:
+		case p == "ROUTER.md" && (!known || stalePeer):
+			// The Hub generates the manual after discovering the node's paths.
+			// Until then, leave any previous installation's manual on the node.
+			if lok {
+				push.take(p, l, true)
+			}
 		case !lok && rok && p != routerTaskIndexPath && strings.EqualFold(p, routerTaskIndexPath) &&
 			generatedTaskIndex(local[routerTaskIndexPath].Data) && (stalePeer || !known || rh != b):
 			// Preserve a remote legacy spelling of the generated path.
@@ -624,7 +630,9 @@ func planRouterSyncDetailed(local, remote map[string]routerFile, base, localDele
 			lh = rh
 		case !rok || !stalePeer && known && rh == b:
 			push.take(p, l, true)
-		case known && (lh == b || stalePeer && rh == b) || p == "ROUTER.md":
+		case known && (lh == b || stalePeer && rh == b || p == "ROUTER.md"):
+			// With a shared receipt, keep an actual node edit to the manual.
+			// A pending re-read waits until the generated text reaches the node.
 			pull.take(p, r, true)
 			lh = rh
 		default:

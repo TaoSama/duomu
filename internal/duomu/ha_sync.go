@@ -339,7 +339,7 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 	defer func() {
 		if resultErr != nil && ctx.Err() == nil {
 			m.mu.Lock()
-			if m.role == "primary" {
+			if m.role == "primary" && !m.routerStatus.ReadOnly {
 				m.routerStatus.Verified = false
 				m.routerStatus.Error = resultErr.Error()
 			}
@@ -355,11 +355,6 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 	if blocked {
 		return versionedSnapshotFile{}, false, errors.New("unverified Router installation is read-only")
 	}
-	tree, err := captureHARouterTree(ctx, m.dataDir)
-	if err != nil {
-		return versionedSnapshotFile{}, false, fmt.Errorf("capture router: %w", err)
-	}
-	digest := uploadDigest(tree)
 	fpBefore, curEpoch := m.dbChangeFingerprint()
 	m.mu.RLock()
 	nextSeq := m.primarySyncSeq + 1
@@ -367,12 +362,14 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 	m.mu.RUnlock()
 	if !handoff && ifNoneMatch != "" && fpBefore != "" {
 		m.mu.RLock()
-		sameFP := m.lastSnapFP != "" && m.lastSnapFP == fpBefore && m.routerStatus.Verified && m.routerStatus.Digest == digest
+		prior := m.routerStatus
+		sameFP := m.lastSnapFP == fpBefore && prior.Verified && prior.Seq == m.lastSnapSeq && prior.Epoch == curEpoch
 		sameEpoch := m.lastSnapEpoch == curEpoch && (clientEpoch == 0 || clientEpoch == curEpoch)
 		lastSHA := m.lastSnapSHA
 		lastSeq := m.lastSnapSeq
 		m.mu.RUnlock()
-		if sameFP && sameEpoch && lastSHA != "" && haETagMatches(ifNoneMatch, lastSHA) {
+		if sameFP && sameEpoch && lastSHA != "" && haETagMatches(ifNoneMatch, lastSHA) &&
+			prior.poll.check(ctx, filepath.Join(m.dataDir, "router"), true) == nil {
 			return versionedSnapshotFile{
 				sha256: lastSHA,
 				epoch:  curEpoch,
@@ -381,7 +378,16 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		}
 	}
 
-	router := haRouterSnapshot{data: tree, status: HARouterStatus{Supported: true, Verified: true, Epoch: curEpoch, Seq: nextSeq, Digest: digest, Files: haRouterTreeCount(tree)}}
+	tree, err := captureHARouterTree(ctx, m.dataDir)
+	if err != nil {
+		return versionedSnapshotFile{}, false, fmt.Errorf("capture router: %w", err)
+	}
+	digest := uploadDigest(tree)
+	poll, err := newHARouterPoll(tree)
+	if err != nil {
+		return versionedSnapshotFile{}, false, err
+	}
+	router := haRouterSnapshot{data: tree, status: HARouterStatus{Supported: true, Verified: true, Epoch: curEpoch, Seq: nextSeq, Digest: digest, Files: len(poll.Files), poll: poll}}
 	snapPath, size, shaHex, cleanup, err := m.buildDBSnapshotFile(ctx, &router)
 	if err != nil {
 		return versionedSnapshotFile{}, false, err
@@ -976,13 +982,7 @@ func statLocalRegularFile(path string) (uploadStamp, error) {
 	if err != nil || realPath != path {
 		return uploadStamp{}, errors.New("snapshot path contains symlink")
 	}
-	return uploadStamp{
-		dev:   uint64(st.Dev),
-		ino:   uint64(st.Ino),
-		size:  st.Size,
-		mtime: st.Mtim.Nano(),
-		ctime: st.Ctim.Nano(),
-	}, nil
+	return haFileStamp(&st), nil
 }
 
 func hashLocalRegularFile(path string) (string, uploadStamp, error) {
@@ -3376,6 +3376,7 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	snapPath := m.standbySnapPath
 	snapEpoch := m.standbySnapEpoch
 	snapSeq := m.standbySyncSeq
+	replica := m.routerStatus
 	m.mu.RUnlock()
 
 	if role != "standby" {
@@ -3395,7 +3396,7 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	)
 	if snapSHA != "" && snapPath != "" && snapEpoch == curEpoch {
 		if st, ok := m.verifyLocalStandbySnapshot(ctx, snapPath, snapSHA, false); ok {
-			if _, err := m.checkedRouterSnapshot(ctx, snapPath, snapEpoch, snapSeq); err == nil {
+			if err := replica.checkReplica(ctx, snapPath, snapEpoch, snapSeq); err == nil {
 				ifNoneMatch = snapSHA
 				haveEpoch = snapEpoch
 				preStamp = st
@@ -3451,14 +3452,14 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 		if !pulled.Fenced {
 			// Re-verify the exact same on-disk snapshot generation before refreshing lastSync.
 			curStamp, statErr := statLocalRegularFile(snapPath)
-			replica, replicaErr := m.checkedRouterSnapshot(ctx, snapPath, haveEpoch, snapSeq)
+			replicaErr := replica.checkReplica(ctx, snapPath, haveEpoch, snapSeq)
 			m.mu.Lock()
 			if replicaErr == nil && statErr == nil && curStamp == preStamp &&
 				m.role == "standby" && m.standbySnapPath == snapPath &&
 				m.standbySnapSHA == ifNoneMatch && m.standbySnapEpoch == haveEpoch &&
 				ifNoneMatch != "" &&
 				(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
-				m.routerStatus = replica.status
+				m.routerStatus = replica
 				m.standbySyncAt = m.now()
 				_ = m.saveLocalStateLocked()
 			} else if m.role == "standby" && m.standbySnapSHA == ifNoneMatch && ctx.Err() == nil {

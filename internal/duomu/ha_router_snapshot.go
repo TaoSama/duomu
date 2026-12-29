@@ -26,15 +26,16 @@ const (
 )
 
 type HARouterStatus struct {
-	Supported bool   `json:"supported"`
-	Verified  bool   `json:"verified"`
-	ReadOnly  bool   `json:"read_only"`
-	Epoch     uint64 `json:"epoch"`
-	Seq       uint64 `json:"seq"`
-	Digest    string `json:"digest,omitempty"`
-	Files     int    `json:"files"`
-	LagSec    int    `json:"lag_sec"`
-	Error     string `json:"error,omitempty"`
+	poll      *haRouterPoll // local inventory, never sent or persisted
+	Supported bool          `json:"supported"`
+	Verified  bool          `json:"verified"`
+	ReadOnly  bool          `json:"read_only"`
+	Epoch     uint64        `json:"epoch"`
+	Seq       uint64        `json:"seq"`
+	Digest    string        `json:"digest,omitempty"`
+	Files     int           `json:"files"`
+	LagSec    int           `json:"lag_sec"`
+	Error     string        `json:"error,omitempty"`
 }
 
 type haRouterSnapshot struct {
@@ -45,6 +46,7 @@ type haRouterSnapshot struct {
 
 func (m *haManager) routerStatusLocked() HARouterStatus {
 	r := m.routerStatus
+	r.poll = nil
 	r.Supported = true
 	r.ReadOnly = !m.acceptsBusinessWritesLocked() || r.ReadOnly
 	r.LagSec = -1
@@ -102,14 +104,19 @@ func (m *haManager) restoreRouterStatus() {
 // local checkpoint before enabling any background push, including a first
 // boot with this binary after an older version performed the promotion.
 func (m *haManager) restoreActiveRouter(status *HARouterStatus, requireBase bool) error {
-	if _, err := os.Lstat(filepath.Join(m.dataDir, haRouterIntentName)); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("unfinished Router installation")
+	return m.verifyActiveRouter(context.Background(), status, requireBase, nil)
+}
+
+func (m *haManager) verifyActiveRouter(ctx context.Context, status *HARouterStatus, requireBase bool, request *routerRecheck) error {
+	intent, err := readHARouterState(m.dataDir, haRouterIntentName)
+	if err != nil {
+		return err
 	}
 	base, err := readHARouterState(m.dataDir, haRouterBaseName)
 	if err != nil {
 		return err
 	}
-	if base == nil && !requireBase {
+	if base == nil && !requireBase && intent == nil {
 		if m.db == nil {
 			return nil
 		}
@@ -137,11 +144,26 @@ func (m *haManager) restoreActiveRouter(status *HARouterStatus, requireBase bool
 	if !status.Verified || !status.Supported || status.Seq == 0 {
 		return errors.New("invalid installed Router generation")
 	}
-	if published, err := readHARouterState(m.dataDir, haRouterPublishedName); err != nil || published == nil {
+	published, err := readHARouterState(m.dataDir, haRouterPublishedName)
+	if err != nil || published == nil {
 		return errors.Join(errors.New("missing local Router inventory"), err)
 	}
-	_, err = captureHARouterTree(context.Background(), m.dataDir)
-	return err
+	if intent != nil && (uploadDigest(intent) != status.Digest || !bytes.HasPrefix(intent, origin)) {
+		return errors.New("unfinished Router installation differs from installed generation")
+	}
+	if err := verifyRouterInventory(ctx, m.dataDir, published, request); err != nil {
+		return err
+	}
+	// Installation writes the base after verifying the merged directory and
+	// saving its inventory. Only the final unlink remains. Reapplying the
+	// transfer now could overwrite subsequent edits.
+	if intent != nil {
+		if err := os.Remove(filepath.Join(m.dataDir, haRouterIntentName)); err != nil {
+			return err
+		}
+		return flushRouterDir(m.dataDir)
+	}
+	return nil
 }
 
 func (snap haRouterSnapshot) seal(ctx context.Context, path string) (err error) {
@@ -226,7 +248,11 @@ func readHARouterSnapshot(ctx context.Context, path string, epoch, seq uint64) (
 	if err = validateHARouterTree(snap.data); err != nil {
 		return snap, err
 	}
-	if s.Files != haRouterTreeCount(snap.data) {
+	snap.status.poll, err = newHARouterPoll(snap.data)
+	if err != nil {
+		return snap, err
+	}
+	if s.Files != len(snap.status.poll.Files) {
 		return snap, errors.New("router snapshot file count mismatch")
 	}
 	return snap, nil
@@ -244,7 +270,7 @@ func (m *haManager) stageRouterSnapshot(ctx context.Context, path string, epoch,
 		return HARouterStatus{}, err
 	}
 	dst := filepath.Join(root, snap.status.Digest)
-	if err = verifyHARouterDir(ctx, dst, snap.data); err == nil {
+	if err = snap.status.poll.check(ctx, dst, false); err == nil {
 		return snap.status, nil
 	}
 	tmp, err := os.MkdirTemp(root, ".pending-")
@@ -259,7 +285,7 @@ func (m *haManager) stageRouterSnapshot(ctx context.Context, path string, epoch,
 	if err = materializeHARouterTree(ctx, tmp, snap.data); err != nil {
 		return HARouterStatus{}, err
 	}
-	if err = verifyHARouterDir(ctx, tmp, snap.data); err != nil {
+	if err = snap.status.poll.check(ctx, tmp, false); err != nil {
 		return HARouterStatus{}, err
 	}
 	if err = ctx.Err(); err != nil {
@@ -281,7 +307,7 @@ func (m *haManager) checkedRouterSnapshot(ctx context.Context, path string, epoc
 		return snap, err
 	}
 	dir := filepath.Join(filepath.Dir(path), "router", snap.status.Digest)
-	if err = verifyHARouterDir(ctx, dir, snap.data); err != nil {
+	if err = snap.status.poll.check(ctx, dir, false); err != nil {
 		return snap, fmt.Errorf("router replica: %w", err)
 	}
 	return snap, nil

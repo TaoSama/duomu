@@ -206,15 +206,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	if router.data != nil {
 		unlock := s.ha.lockRouterSnapshot()
 		defer unlock()
-		if err := recoverHARouterTree(ctx, realDir); err != nil {
-			return fmt.Errorf("recover router: %w", err)
-		}
-		if router.origin != nil {
-			if err := checkpointHARouterTree(realDir, router.origin); err != nil {
-				return fmt.Errorf("restore common Router manifest: %w", err)
-			}
-		}
-		if err := installHARouterTree(ctx, realDir, router.data); err != nil {
+		if err := installHARouterTree(ctx, realDir, router.data, router.origin); err != nil {
 			s.ha.rejectRouterSnapshot(err)
 			return fmt.Errorf("install router: %w", err)
 		}

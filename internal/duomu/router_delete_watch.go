@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 
 type routerDeletionWatch struct {
 	dir     string
-	watch   *fsnotify.Watcher
+	watch   *routerDeleteBackend
 	mu      sync.Mutex
 	journal routerRemovalJournal
 	dirs    map[string]routerDirectoryID
@@ -39,7 +40,19 @@ func routerDeletionWatcher(dir string, reset bool) (*routerDeletionWatch, error)
 	}
 	if prev := routerDeletionWatches.watches[dir]; prev != nil {
 		if !reset && prev.journal.Root == id {
-			return prev, nil
+			prev.mu.Lock()
+			if prev.err == nil {
+				prev.mu.Unlock()
+				return prev, nil
+			}
+			// Preserve witnessed removals whose journal commit failed. Only
+			// replace the failed observer once its last evidence is durable.
+			err := prev.save()
+			prev.err = err
+			prev.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := closeRouterDeletionWatch(prev); err != nil {
 			return nil, err
@@ -54,12 +67,9 @@ func routerDeletionWatcher(dir string, reset bool) (*routerDeletionWatch, error)
 			return nil, err
 		}
 	}
-	w.watch, err = fsnotify.NewBufferedWatcher(256)
+	w.watch, err = newRouterDeleteBackend(dir)
 	if err != nil {
 		return nil, err
-	}
-	if err := w.watch.Add(filepath.Dir(dir)); err != nil {
-		return nil, errors.Join(err, w.watch.Close())
 	}
 	if err := w.pin(dir, id); err != nil {
 		return nil, errors.Join(err, w.watch.Close())
@@ -77,7 +87,7 @@ func (w *routerDeletionWatch) pin(dir string, id routerDirectoryID) error {
 	if err != nil {
 		return err
 	}
-	if err := w.watch.Add(dir); err != nil {
+	if err := addRouterDeleteWatch(w.watch, f); err != nil {
 		return errors.Join(err, f.Close())
 	}
 	if current, err := routerDirectoryIdentity(dir); err != nil || current != id {
@@ -123,6 +133,9 @@ func stopRouterDeletionWatch(dir string) {
 	if w := routerDeletionWatches.watches[routerWatchKey(dir)]; w != nil {
 		// Drain removals already delivered by the OS before graceful shutdown.
 		w.mu.Lock()
+		if w.err != nil {
+			w.err = w.save()
+		}
 		if err := w.waitForRemovals(nil); err != nil {
 			log.Printf("router deletion watcher: %v", err)
 		}
@@ -222,6 +235,24 @@ func (w *routerDeletionWatch) removed(full string) (bool, error) {
 		return false, err
 	}
 	p = filepath.ToSlash(p)
+	if _, ok := w.dirs[full]; ok {
+		// Moving an observed directory produces no per-file events. Only
+		// the witnessed subtree, never an absent root, can be retired.
+		if p == "memory" {
+			return false, nil
+		}
+		if _, err := os.Lstat(full); !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+		changed := false
+		for name, hash := range w.known {
+			if strings.HasPrefix(name, p+"/") {
+				parent := filepath.Dir(filepath.Join(w.dir, name))
+				changed = w.record(name, hash, w.dirs[parent]) || changed
+			}
+		}
+		return changed, nil
+	}
 	old := w.known[p]
 	if old == "" {
 		return false, nil
@@ -269,7 +300,17 @@ func (w *routerDeletionWatch) waitForRemovals(files map[string]routerFile) error
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
-			if id == w.dirs[parent] {
+			if errors.Is(err, fs.ErrNotExist) && strings.HasPrefix(p, "memory/") {
+				memory := filepath.Join(w.dir, "memory")
+				current, err := routerDirectoryIdentity(memory)
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+				if current != w.dirs[memory] {
+					continue
+				}
+			}
+			if id == w.dirs[parent] || errors.Is(err, fs.ErrNotExist) {
 				missing = p
 				break
 			}
