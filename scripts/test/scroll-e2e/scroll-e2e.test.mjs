@@ -434,6 +434,119 @@ test("mobile 390x844 light+dark: jump anchoring, growth, overflow, read-echo sep
     }
   });
 
+// A phone at the main chat, with every looked-up decision already handled.
+async function openHandledChat(chromium, origin) {
+  const h = await launchBrowser(chromium, { width: 390, height: 844 }, undefined, true);
+  await h.page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = async (input, init) => {
+      const path = new URL(input?.url || input, location.href).pathname;
+      if (path !== "/api/super/decision") return fetch(input, init);
+      return new Response(JSON.stringify({ kind: "dialog", status: "done", answer: { choice: "Yes" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+  });
+  await h.goto(origin);
+  await h.page.evaluate(() => window.__e2e.dom.seedConversation(40));
+  await nf(h.page);
+  return h;
+}
+
+const openHandled = async (page, id) => {
+  await page.evaluate((key) => { location.hash = "#/d/" + key; }, id);
+  await page.waitForFunction(() => !document.querySelector("#decided").hidden && location.hash === "#/collie");
+};
+
+// Scrolls up like a reader and returns the id of a message in view.
+const readUpward = async (page) => {
+  const id = await page.evaluate(() => {
+    const s = window.__e2e.dom.scroller();
+    s.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+    s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) / 2);
+    const top = s.getBoundingClientRect().top + 120;
+    return [...document.querySelectorAll("#super-thread .msg[data-id]")]
+      .find((el) => el.getBoundingClientRect().top > top).dataset.id;
+  });
+  await page.waitForTimeout(500); // past the scroll idle window
+  return id;
+};
+
+test("touch: the handled banner never moves the message being read, in any painted frame",
+  { skip: !canRunBrowser }, async () => {
+    const { chromium } = createRequire(import.meta.url)(playwrightPath);
+    await withServer(async (origin) => {
+      const h = await openHandledChat(chromium, origin);
+      const { page } = h;
+      try {
+        const id = await readUpward(page);
+        await page.evaluate((watch) => {
+          const frames = window.__frames = [];
+          const head = document.querySelector("#v-duomu > .d-head");
+          const painted = new MessageChannel(); // runs after the frame is painted
+          painted.port1.onmessage = () => frames.push({
+            top: window.__e2e.dom.metrics(watch).top, margin: getComputedStyle(head).marginBottom,
+          });
+          const tick = () => { painted.port2.postMessage(0); requestAnimationFrame(tick); };
+          requestAnimationFrame(tick);
+        }, id);
+        await page.waitForFunction(() => window.__frames.length > 3);
+        await openHandled(page, "x1");
+        await page.waitForFunction(() => document.querySelector("#decided").hidden, null, { timeout: 12000 });
+        await page.waitForTimeout(300);
+        const frames = await page.evaluate(() => window.__frames);
+        assert.ok(frames.some((f) => parseFloat(f.margin) > 40), "the banner reserved room");
+        assert.equal(parseFloat(frames.at(-1).margin), 0, "the room is given back");
+        const tops = [...new Set(frames.map((f) => round(f.top)))];
+        assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, "message moved between frames: " + tops);
+        assert.deepEqual(h.errors, []);
+      } finally {
+        await h.close();
+      }
+    });
+  });
+
+test("touch: a second handled notification keeps following the latest message, never a reader",
+  { skip: !canRunBrowser }, async () => {
+    const { chromium } = createRequire(import.meta.url)(playwrightPath);
+    await withServer(async (origin) => {
+      const h = await openHandledChat(chromium, origin);
+      const { page } = h;
+      const gap = () => page.evaluate(() => {
+        const s = window.__e2e.dom.scroller(); return s.scrollHeight - s.scrollTop - s.clientHeight;
+      });
+      const openTwo = async (first, second) => {
+        await openHandled(page, first);
+        await page.waitForTimeout(600);
+        await openHandled(page, second);
+        await page.waitForTimeout(700);
+      };
+      const hideBanner = async () => {
+        await page.click("#decided button");
+        await page.waitForTimeout(500);
+      };
+      try {
+        await page.evaluate(() => { const s = window.__e2e.dom.scroller(); s.scrollTop = s.scrollHeight; });
+        await page.waitForTimeout(500);
+        assert.ok(await gap() <= 1, "starts at the latest message");
+        await openTwo("x1", "x2");
+        assert.ok(await gap() <= 1, "still at the latest message under the second banner: " + await gap());
+        await hideBanner();
+        assert.ok(await gap() <= 1, "still at the latest message once the banner is gone: " + await gap());
+
+        const id = await readUpward(page);
+        const before = await page.evaluate((x) => window.__e2e.dom.metrics(x).top, id);
+        await openTwo("x3", "x4");
+        await hideBanner();
+        const after = await page.evaluate((x) => window.__e2e.dom.metrics(x).top, id);
+        assert.ok(Math.abs(after - before) <= 1, `a reader is not moved: ${before} -> ${after}`);
+        assert.ok(await gap() > 100, "a reader is not pulled to the bottom");
+        assert.deepEqual(h.errors, []);
+      } finally {
+        await h.close();
+      }
+    });
+  });
+
 test("pane SSE reuses closed Markdown while keyboard resize and pan preserve scroll position",
   { skip: !canRunBrowser }, async () => {
     const { chromium } = createRequire(import.meta.url)(playwrightPath);

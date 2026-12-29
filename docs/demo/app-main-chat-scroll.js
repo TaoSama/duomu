@@ -209,6 +209,21 @@ duomuApp.register(function* (shared) {
     if (Math.abs(delta) >= 0.5) writeTop(el.scrollTop + delta);
   }
 
+  // A viewer that grows makes the browser clamp scrollTop; the scroll event it
+  // raises must not count as the user leaving the bottom.
+  function expectClampScroll() {
+    if (mode === "following-bottom" && !userActive) {
+      resizedUntil = performance.now() + RESIZE_SETTLE_MS;
+    }
+  }
+
+  // Chrome above the viewer changed height in this task: correct the position
+  // before the paint, since the ResizeObserver path lands one frame later.
+  function reconcileNow() {
+    expectClampScroll();
+    reconcile();
+  }
+
   function scheduleReconcile() {
     if (typeof requestAnimationFrame !== "function") { reconcile(); return; }
     if (roRAF) return;
@@ -530,9 +545,7 @@ duomuApp.register(function* (shared) {
       programmaticPending = 0;
     }, { passive: true });
     addEventListener("resize", () => {
-      if (mode === "following-bottom" && !userActive) {
-        resizedUntil = performance.now() + RESIZE_SETTLE_MS;
-      }
+      expectClampScroll();
       scheduleReconcile();
     });
     if (typeof ResizeObserver === "function") {
@@ -545,6 +558,7 @@ duomuApp.register(function* (shared) {
   const controller = {
     start,
     viewportChanged: scheduleReconcile,
+    reconcileNow,
     get mode() { return mode; },
     get navigating() { return mode === "navigating-to-target"; },
     get navTargetId() { return nav?.targetId || ""; },

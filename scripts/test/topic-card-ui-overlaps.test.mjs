@@ -151,9 +151,13 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --duomu-head-h, --updat
   ubH = 55.2;
   resizeCb();
   assert.equal(rootProps.get("--update-bar-h"), "56px");
+  // The chat is corrected in the same task, once the new margin is in place.
+  const heightAtReconcile = [];
+  shared.mainChatScroll.reconcileNow = () => heightAtReconcile.push(rootProps.get("--decided-h"));
   decidedEl.hidden = false;
   decH = 43.4;
   mutationCbs[1]();
+  assert.deepEqual(heightAtReconcile, ["44px"]);
   assert.equal(rootProps.get("--decided-h"), "44px");
   assert.equal(bodyClasses.has("has-decided"), true);
   assert.equal(observed.has(decidedEl), true);

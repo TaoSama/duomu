@@ -127,14 +127,12 @@ duomuApp.register(function* (shared) {
     const task = globalThis.duomuActor ? globalThis.duomuActor.display(rawTask) : (/^(?:collie|router|duomu)$/i.test(rawTask) ? "Duomu" : rawTask);
     (0, shared.$)(".t", bar).textContent = (task ? task + " · " : "") + decidedText(d);
     bar.hidden = false;
-    document.body?.classList?.toggle?.("has-decided", true);
     decidedAt = { view:shared.view, id: shared.view === "ext" ? shared.extCur : shared.current };
     decidedTimer = setTimeout(hideDecided, 5000);
   }
   function hideDecided() {
     clearTimeout(decidedTimer);
     (0, shared.$)("#decided").hidden = true;
-    document.body?.classList?.toggle?.("has-decided", false);
     decidedAt = null;
   }
   (0, shared.$)("#decided button").addEventListener("click", hideDecided);
