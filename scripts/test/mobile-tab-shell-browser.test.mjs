@@ -389,7 +389,9 @@ for (const [how, before] of [["in the frame it was left", ""], ["while text was 
       document.querySelector('[data-mob-tab="chat"]').click();
     }));
     assert.deepEqual(first, { message: true, old: 0 });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => document.querySelector("#super-thread").textContent.includes("came while leaving")), true, "still there after the first frame");
+    assert.equal(await live(), 0);
     assert.equal(await page.evaluate(() => window.__said), 0, "nothing was sent for the settled decision");
   });
 }
