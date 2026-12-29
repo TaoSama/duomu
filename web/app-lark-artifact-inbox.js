@@ -15,6 +15,10 @@ duomuApp.register(function* (shared) {
   const showing = () => hosted?.parentNode === (0, shared.$)("#fv-body") &&
     (0, shared.$)("#app").classList.contains("has-file");
   if (!reader) return;
+  function setHosted(root) {
+    hosted = root;
+    (0, shared.$)("#app").classList.toggle("has-lark-file", !!root);
+  }
   // Feishu content opens in the file reader beside the conversation: its
   // width, drag handle, history step, close and Escape are the file reader's.
   function openLarkPane(root) {
@@ -35,13 +39,13 @@ duomuApp.register(function* (shared) {
     body.classList.remove("is-code", "plain");
     (0, shared.syncFileBar)("fv", {});
     body.replaceChildren(root);
-    hosted = root;
+    setHosted(root);
     (0, shared.showFilePane)(LARK_PANE, false, { lark: true });
   }
   // The file reader closed or moved on to other content: close the tabs.
   function releaseLarkPane(restoreFocus) {
     if (!hosted) return;
-    hosted = null;
+    setHosted(null);
     reader.close(restoreFocus);
   }
   reader.configure({
@@ -55,7 +59,7 @@ duomuApp.register(function* (shared) {
     onVisibility(visible, root) {
       if (visible) openLarkPane(root);
       else if (showing()) {
-        hosted = null;
+        setHosted(null);
         (0, shared.dismissFile)();
       }
     },

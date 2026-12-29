@@ -158,6 +158,7 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#wb-messages").hidden = true;
     (0, shared.$)("#wb-main").hidden = false;
     (0, shared.$)("#v-wb").classList.remove("inbox-detail-open");
+    document.body.classList.toggle("conv-detail-open", (0, shared.$)("#v-auto").classList.contains("inbox-detail-open"));
   }
 
   // Warm the other tabs when opening automation outside the inbox.

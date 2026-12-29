@@ -714,7 +714,7 @@ duomuApp.register(function* (shared) {
             if (recoveryRow) {
               push(recoveryRow, KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             } else {
-              push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}${originHTML ? " has-source" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
+              push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}${originHTML ? " has-source" : ""}${workerState ? " has-state" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
                 KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             }
           }

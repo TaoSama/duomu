@@ -213,7 +213,7 @@ test("reader API uses the shared hub client and forwards cancellation", async ()
 });
 
 test("Feishu content opens in the file reader and closes with it", () => {
-  const el = (id) => ({ id, textContent: "", classList: { list: new Set(), add(...c) { c.forEach((x) => this.list.add(x)); }, remove(...c) { c.forEach((x) => this.list.delete(x)); }, contains(c) { return this.list.has(c); } } });
+  const el = (id) => ({ id, textContent: "", classList: { list: new Set(), add(...c) { c.forEach((x) => this.list.add(x)); }, remove(...c) { c.forEach((x) => this.list.delete(x)); }, contains(c) { return this.list.has(c); }, toggle(c, on) { on ? this.list.add(c) : this.list.delete(c); } } });
   const app = el("app"), name = el("fv-name"), pathEl = el("fv-path");
   const body = Object.assign(el("fv-body"), { replaceChildren(node) { node.parentNode = body; } });
   const nodes = { "#app": app, "#fv-body": body, "#fv-name": name, "#fv-path": pathEl };
@@ -234,6 +234,7 @@ test("Feishu content opens in the file reader and closes with it", () => {
   assert.equal(root.parentNode, body);
   assert.equal(panes.length, 1);
   assert.equal(panes[0][2].lark, true);
+  assert.equal(app.classList.contains("has-lark-file"), true);
   assert.equal(h.shared.fvCur, null);
   assert.deepEqual(feedback, [null]); // the quote bar follows: no file to quote
   h.visibility(true, root); // already showing
@@ -264,12 +265,14 @@ test("Feishu content opens in the file reader and closes with it", () => {
   // Closing the last tab closes the file reader.
   h.visibility(false, root);
   assert.equal(dismissed.length, 1);
+  assert.equal(app.classList.contains("has-lark-file"), false);
 
   // Closing the file reader, or showing a file in it, closes the tabs.
   h.visibility(true, root);
   h.shared.releaseLarkPane(true);
   h.shared.releaseLarkPane(true);
   assert.equal(h.reader.closeCalls, 1);
+  assert.equal(app.classList.contains("has-lark-file"), false);
   h.visibility(false, root);
   assert.equal(dismissed.length, 1);
 });

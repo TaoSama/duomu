@@ -19,15 +19,15 @@
 #detail:not(.chat-mode) .thread-rail { display: none; }
 @media (min-width: 600px) and ((height > 500px) or (not (pointer: coarse))) {
   /* Keep the main chat's tools and messages in separate columns. */
-  #v-duomu > .viewer:has(~ #collie-rail:not([hidden])) #super-thread {
+  #v-duomu #super-thread.has-rail {
     padding-inline-end: max(
       calc((100% - var(--col)) / 2),
       calc(var(--thread-rail-inset) + var(--thread-rail-tool-size) + 2 * (var(--thread-rail-tool-padding) + var(--bw)) + var(--thread-rail-clearance))
     );
   }
   /* Reserve the visible query rail's column before laying out the message edge. */
-  #detail.chat-mode:has(> #pane-rail:not([hidden])) #thread,
-  #v-ext:has(> #ext-rail:not([hidden])) #x-thread {
+  #detail.chat-mode #thread.has-rail,
+  #v-ext #x-thread.has-rail {
     padding-inline-end: max(
       calc((100% - var(--col)) / 2),
       calc(var(--thread-rail-inset) + var(--thread-rail-dot-width) + 2 * var(--thread-rail-dot-padding) + var(--thread-rail-clearance))
@@ -185,7 +185,7 @@
   #detail > .d-head, #v-ext > .d-head { position: relative; z-index: 12; }
   .session-jump { width: 44px; height: 44px; }
   #v-duomu { --topic-scrub-width: 44px; }
-  #v-duomu > .viewer:has(~ #mobile-topic-scrub:not([hidden])) #super-thread {
+  #v-duomu #super-thread.has-scrub {
     padding-inline-end: max(var(--chat-gutter), calc(var(--topic-scrub-width) + var(--thread-rail-clearance)));
   }
   .mobile-topic-scrub:not([hidden]) {

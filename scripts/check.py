@@ -43,6 +43,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/mobile-tab-shell-browser.test.mjs",
     "scripts/test/chat-rendering-browser.test.mjs",
+    "scripts/test/page-state-classes-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",
