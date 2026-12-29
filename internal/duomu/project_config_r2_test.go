@@ -308,7 +308,12 @@ func TestR2P1LateReadbackConfirmationPreservesAutoRecall(t *testing.T) {
 	}
 	writeTestMemNote(t, sp, "notes/alpha.md", "# alpha\n- LATE_CONFIRM_ARCHIVE\n")
 
+	// Each receipt scenario needs a fresh direct injection outside the
+	// same-topic suppression window.
+	clock := sp.now()
+	sp.nowFn = func() time.Time { return clock }
 	makeTrigger := func(text string) (*Entry, *Trigger) {
+		clock = clock.Add(recallRepeatWindow + time.Second)
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		now := sp.now()

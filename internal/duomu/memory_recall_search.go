@@ -1,44 +1,91 @@
 package duomu
 
 import (
-	"encoding/json"
 	"log"
+	"math"
+	"sort"
 	"strings"
 )
 
-// Exclude only the startup reading set, before applying the candidate limit.
-const recallPool = `d.kind IN ('memory','dream')
- AND d.doc_id NOT IN ('memory:memory/instructions.md','memory:memory/messages.md','memory:memory/notes/index.md')
- AND (d.doc_id NOT GLOB 'memory:memory/tasks/*' OR d.doc_id GLOB 'memory:memory/tasks/done/*')`
+const (
+	recallHitLimit       = 2
+	recallCandidateLimit = 24   // rerank a wider shortlist before applying the output cap
+	recallMaxBigramDF    = 0.03 // two-rune words are particularly prone to accidental matches
+	recallMaxWordDF      = 0.10
+	recallRareDF         = 0.02 // single-term exception only for rare, intact names
+	recallSmallCorpus    = 10   // floor for inverse frequency on tiny indexes
+	recallBoostScale     = 4.0  // prefer notes to archived tasks in the FTS shortlist
+	recallPool           = `d.kind='memory' AND ((d.doc_id GLOB 'memory:memory/notes/*.md' AND d.doc_id!='memory:memory/notes/index.md') OR d.doc_id GLOB 'memory:memory/tasks/done/*.md')`
+)
 
-func (sp *Super) recallMemoryByKeywords(keywords []string, project string, strict bool, skipRel string, budget int) []AutoRecallHit {
-	if sp == nil || sp.db == nil || len(keywords) == 0 || budget <= 0 || (strict && project == "") {
-		return nil
+type recallTerm struct {
+	recallKeyword
+	weight float64
+	rare   bool
+}
+
+func (sp *Super) recallTerms(keywords []recallKeyword, where string, args []any) ([]recallTerm, string, error) {
+	var n int
+	if err := sp.db.QueryRow("SELECT count(*) FROM search_docs d WHERE "+where, args...).Scan(&n); err != nil || n == 0 {
+		return nil, "", err
 	}
-	// Build a broad FTS5 OR query across extracted terms, then verify strict
-	// whole-word matches in Go to prevent prefix/stemming false positives.
+	stmt, err := sp.db.Prepare(`SELECT count(*) FROM search_fts JOIN search_docs d NOT INDEXED ON d.id=search_fts.rowid WHERE search_fts MATCH ? AND ` + where)
+	if err != nil {
+		return nil, "", err
+	}
+	defer stmt.Close()
+	var terms []recallTerm
 	var clauses []string
-	for _, kw := range keywords {
-		m, _ := buildFTSQuery(kw)
-		if m != "" {
-			clauses = append(clauses, "("+m+")")
+	for _, keyword := range keywords {
+		word := keyword.word
+		expr, groups := buildFTSQuery(word)
+		if expr == "" {
+			continue
 		}
+		var df int
+		if err := stmt.QueryRow(append([]any{expr}, args...)...).Scan(&df); err != nil {
+			return nil, "", err
+		}
+		bigram := groups[0].cjk && len([]rune(word)) == 2
+		ceiling := recallMaxWordDF
+		if bigram {
+			ceiling = recallMaxBigramDF
+		}
+		if df == 0 || df > max(1, int(float64(n)*ceiling)) {
+			continue
+		}
+		weight := math.Log(float64(max(n, recallSmallCorpus)) / float64(df))
+		rare := !keyword.fragment && df <= max(1, int(float64(n)*recallRareDF)) && len([]rune(word)) >= recallMinEntityRunes
+		terms = append(terms, recallTerm{keyword, weight, rare})
+		clauses = append(clauses, "("+expr+")")
 	}
-	if len(clauses) == 0 {
+	sort.SliceStable(terms, func(i, j int) bool { return terms[i].weight > terms[j].weight })
+	return terms, strings.Join(clauses, " OR "), nil
+}
+
+func (sp *Super) recallMemoryByKeywords(q recallQuery, project string, strict bool, skipRel string, budget int) []AutoRecallHit {
+	if sp == nil || sp.db == nil || len(q.terms) == 0 || budget <= 0 || (strict && project == "") {
 		return nil
 	}
-	matchExpr := strings.Join(clauses, " OR ")
 	where := recallPool
-	args := []any{matchExpr}
+	var args []any
 	if strict {
-		where += ` AND LOWER(d.project) = LOWER(?)`
+		where += " AND LOWER(d.project)=LOWER(?)"
 		args = append(args, project)
 	}
-	qSQL := `SELECT d.doc_id, d.title, d.body, d.route_json FROM search_fts
-		JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
-		WHERE search_fts MATCH ? AND ` + where + `
-		ORDER BY bm25(search_fts, 0.0, 0.0, 3.0, 2.0, 1.0) ASC, d.ts DESC
-		LIMIT 12`
+	terms, expr, err := sp.recallTerms(q.terms, where, args)
+	if err != nil {
+		log.Printf("memory recall frequencies: %v", err)
+		return nil
+	}
+	if len(terms) == 0 {
+		return nil
+	}
+	qSQL := `SELECT d.doc_id,d.title,d.body,d.ts,d.boost,-bm25(search_fts,0.0,0.0,3.0,2.0,1.0) AS score
+ FROM search_fts JOIN search_docs d NOT INDEXED ON d.id=search_fts.rowid
+ WHERE search_fts MATCH ? AND ` + where + `
+ ORDER BY (score + d.boost * ?) DESC,d.ts DESC,d.doc_id LIMIT ?`
+	args = append(append([]any{expr}, args...), recallBoostScale, recallCandidateLimit)
 	rows, err := sp.db.Query(qSQL, args...)
 	if err != nil {
 		log.Printf("memory recall query: %v", err)
@@ -46,29 +93,20 @@ func (sp *Super) recallMemoryByKeywords(keywords []string, project string, stric
 	}
 	defer rows.Close()
 
-	var hits []AutoRecallHit
+	var candidates []recallCandidate
 	seenPath := map[string]bool{}
 	if skipRel != "" {
 		seenPath[strings.ToLower(skipRel)] = true
 	}
 	for rows.Next() {
-		var docID, title, body, routeJSON string
-		if err := rows.Scan(&docID, &title, &body, &routeJSON); err != nil {
+		var docID, title, body string
+		var score, boost float64
+		var ts int64
+		if err := rows.Scan(&docID, &title, &body, &ts, &boost, &score); err != nil {
 			log.Printf("memory recall scan: %v", err)
-			continue
+			return nil
 		}
-		var route struct {
-			Path string `json:"path"`
-			Rel  string `json:"rel"`
-		}
-		if err := json.Unmarshal([]byte(routeJSON), &route); err != nil {
-			log.Printf("memory recall route: %v", err)
-			continue
-		}
-		relPath := strings.TrimSpace(route.Path)
-		if relPath == "" {
-			relPath = strings.TrimPrefix(strings.TrimSpace(route.Rel), "memory/")
-		}
+		relPath := strings.TrimPrefix(docID, "memory:memory/")
 		if relPath == "" || seenPath[strings.ToLower(relPath)] {
 			continue
 		}
@@ -76,10 +114,13 @@ func (sp *Super) recallMemoryByKeywords(keywords []string, project string, stric
 		if strict && !strings.EqualFold(candProject, project) {
 			continue
 		}
-		matchedTerm, ok := wholeWordMatchAny(title+"\n"+body, keywords)
-		if !ok {
+		c := rankRecallTopic(terms, relPath, title, body)
+		if c.anchor == "" {
 			continue
 		}
+		c.mtime = ts
+		c.boost = boost
+		c.body = body
 		seenPath[strings.ToLower(relPath)] = true
 		kind := "memory"
 		switch {
@@ -88,27 +129,14 @@ func (sp *Super) recallMemoryByKeywords(keywords []string, project string, stric
 		case candProject != "" && project != "":
 			kind = "cross_project"
 		}
-		snippet := extractWholeWordSnippet(body, matchedTerm, min(budget, 480))
-		if snippet == "" {
-			snippet = clip(oneLine(body), 200)
-		}
-		hits = append(hits, AutoRecallHit{
-			Path:    relPath,
-			Title:   title,
-			Kind:    kind,
-			Project: candProject,
-			Snippet: snippet,
-			Size:    int64(len(body)),
-		})
-		if len(hits) >= 3 {
-			break
-		}
+		c.hit = AutoRecallHit{Path: relPath, Title: title, Kind: kind, Project: candProject, Size: int64(len(body))}
+		candidates = append(candidates, c)
 	}
 	if err := rows.Err(); err != nil {
 		log.Printf("memory recall rows: %v", err)
 		return nil
 	}
-	return hits
+	return sp.selectRecall(q, candidates, budget)
 }
 
 func extractWholeWordSnippet(body, term string, maxBytes int) string {
@@ -122,6 +150,11 @@ func extractWholeWordSnippet(body, term string, maxBytes int) string {
 			start := max(0, i-1)
 			end := min(len(lines), i+3)
 			block := strings.TrimSpace(strings.Join(lines[start:end], "\n"))
+			// Preserve a date already present in the source when the matching
+			// paragraph does not include it. Do not synthesize a timestamp.
+			if stamp := recallDocDate.FindString(clean); stamp != "" && !recallDocDate.MatchString(block) {
+				block = stamp + "\n" + block
+			}
 			if len(block) > maxBytes {
 				return strings.TrimSpace(truncateUTF8Bytes(block, maxBytes-3)) + "…"
 			}

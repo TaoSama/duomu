@@ -376,7 +376,7 @@ func TestRouterBatchSplitsConflictingProjectsAndPreservesTopiclessProjectContext
 
 func TestStrictUnboundTopicSkipsMemoryRecall(t *testing.T) {
 	sp, _, _ := newProjectScopeTestEnv(t)
-	writeTestMemNote(t, sp, "notes/alpha.md", "bluegreen rollout")
+	writeTestMemNote(t, sp, "notes/alpha.md", "# bluegreen\nrollout")
 	const scope = "topic:deploy"
 	if block, _ := sp.BuildAutoRecallBlock(scope, "", "bluegreen"); !strings.Contains(block, "rollout") {
 		t.Fatalf("unrestricted control missed note: %q", block)
