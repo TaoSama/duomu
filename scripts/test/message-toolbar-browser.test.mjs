@@ -204,7 +204,7 @@ const cases = [
 ];
 
 // Every scenario owns its browser context, and most of its time is pointer delays.
-describe("scenarios", { concurrency: true }, () => {
+describe("scenarios", { concurrency: 2 }, () => {
 for (const scenario of cases) {
   test(`message toolbar: ${scenario.name}`, async t => {
     const { width, theme, washes, rich, shortcuts, mobile = false, coarse = mobile } = scenario;

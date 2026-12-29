@@ -23,8 +23,8 @@ COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", 
 # Seconds per browser suite, measured in CI. Only used to balance shards.
 BROWSER_WEIGHTS = ROOT / "scripts" / "browser_test_weights.json"
 DEFAULT_BROWSER_WEIGHT = 20
-# Suites mostly wait for pointer delays and timeouts, so run more than there are cores.
-BROWSER_PROCS = 6
+# Each suite drives its own Chromium. More of them starve a four-core runner.
+BROWSER_PROCS = 3
 BROWSER_TESTS = (
     "scripts/test/global-search-browser.test.mjs",
     "scripts/test/message-toolbar-browser.test.mjs",

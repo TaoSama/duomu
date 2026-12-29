@@ -225,6 +225,7 @@ def run_tests(binary, directory, import_path, names, *, env=None):
     started = time.monotonic()
     result = subprocess.run(
         command, cwd=directory, env=env, text=True, errors="replace",
+        stdin=subprocess.DEVNULL,  # as go test does: some tests exercise commands that read stdin
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     events, output = [], []
