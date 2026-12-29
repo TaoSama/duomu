@@ -51,6 +51,14 @@ async function withDemo({ hash = "#/collie", width = 1440, height = 900, lang = 
   }
 }
 
+// Dialogs give focus back from their close event, which runs after `open` is already false.
+async function assertFocusReturns(page, key, value) {
+  const focused = () => page.evaluate((k) => document.activeElement?.dataset?.[k] || "", key);
+  await page.waitForFunction(([k, v]) => document.activeElement?.dataset?.[k] === v, [key, value]).catch(async (error) => {
+    assert.equal(await focused(), value, `focus did not return: ${error.message}`);
+  });
+}
+
 test("Settings -> Projects & Topics deep link, 2-col layout, 2048B validation, no project completion actions, sidebar lock", () =>
   withDemo({ hash: "#/settings/scopes", width: 1440, lang: "zh" }, async (page) => {
     await page.locator("#scopes-settings-body .scopes-grid").waitFor();
@@ -110,12 +118,7 @@ test("Main chat quick scope sheet Esc focus return (R2 P2-1), desktop 32px topic
     // R2 P2-1: Esc closes quick scope sheet and restores focus to persistent trigger (NOT document.body).
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.getElementById("scope-sheet")?.open);
-    const focusedTag = await page.evaluate(() => ({
-      tag: document.activeElement?.tagName,
-      menu: document.activeElement?.getAttribute?.("data-menu"),
-    }));
-    assert.notEqual(focusedTag.tag, "BODY", "focus must not drop to document.body after Esc");
-    assert.equal(focusedTag.menu, "duomu-menu");
+    await assertFocusReturns(page, "menu", "duomu-menu");
 
     // R2 P2-3: Task panel topic row Config button is 32–34px on desktop fine-pointer.
     await page.locator("#task-btn").click();
@@ -498,8 +501,7 @@ test("v4 Desktop 1440: flat [+] [···], Entry A More menu, Entry B project & s
     assert.equal(await page.locator("#l-cwd-field").isVisible(), true);
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.getElementById("launch")?.open);
-    // Focus comes back a frame after the dialog closes.
-    await page.waitForFunction((key) => document.activeElement?.dataset?.projAdd === key, firstKey);
+    await assertFocusReturns(page, "projAdd", firstKey);
 
     // 3. Entry A: [···] popover header, 3 items in order + divider + danger, opens #scope-sheet & Esc returns focus to [data-proj-more].
     const firstMore = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first();
@@ -530,7 +532,7 @@ test("v4 Desktop 1440: flat [+] [···], Entry A More menu, Entry B project & s
     await page.locator("#scope-sheet[open]").waitFor();
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.getElementById("scope-sheet")?.open);
-    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.projMore || ""), firstKey);
+    await assertFocusReturns(page, "projMore", firstKey);
 
     // 4. Entry B (project row right-click) -> identical items, Esc returns focus to summary.
     const projSummary = page.locator("#side-groups details.group.proj:not(.lark-task-fold) > summary").first();
@@ -561,7 +563,7 @@ test("v4 Desktop 1440: flat [+] [···], Entry A More menu, Entry B project & s
     await page.locator("#scope-sheet[open]").waitFor();
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.getElementById("scope-sheet")?.open);
-    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.row || ""), sessId);
+    await assertFocusReturns(page, "row", sessId);
 
     // 6. Live zh->en refresh & closed-state 0-CJK audit (open archive confirm in zh -> cancel -> open more pop -> switch EN -> close).
     await firstMore.click();

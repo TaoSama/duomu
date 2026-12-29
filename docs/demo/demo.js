@@ -1385,11 +1385,12 @@
 
   // ───────────────────────────── streams
   const streams = new Set();
+  let streamOpened = false;
   class FakeES {
     constructor(url) {
       this.url = String(url); this.readyState = 0; this.ls = {}; this.onopen = null; this.onerror = null; this.onmessage = null;
       streams.add(this);
-      setTimeout(() => { if (this.readyState === 2) return; this.readyState = 1; this.onopen?.({}); this.prime(); }, 30);
+      setTimeout(() => { if (this.readyState === 2) return; this.readyState = 1; this.onopen?.({}); streamOpened = true; this.prime(); }, 30);
     }
     addEventListener(t, f) { (this.ls[t] ||= []).push(f); }
     removeEventListener(t, f) { this.ls[t] = (this.ls[t] || []).filter((x) => x !== f); }
@@ -4703,7 +4704,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const haParamInit = new URLSearchParams(location.search).get("ha") || "";
   if (haParamInit === "outage" || haParamInit === "outage-arbiter") {
     addEventListener("DOMContentLoaded", () => {
-      setTimeout(() => window.dispatchEvent(new CustomEvent("duomu:ha-outage", { detail: { active: true } })), 250);
+      // A hub can only go away once the page has connected to it and knows its standby.
+      const timer = setInterval(() => {
+        if (!streamOpened || localStorage.getItem("duomu.ha.lastSnapshot") === null) return;
+        clearInterval(timer);
+        window.dispatchEvent(new CustomEvent("duomu:ha-outage", { detail: { active: true } }));
+      }, 50);
     });
   }
 
