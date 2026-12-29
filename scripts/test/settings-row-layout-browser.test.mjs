@@ -59,7 +59,7 @@ async function auditControls(page, rootSel, expectTouchHit) {
     const overflowX = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
     const items = [];
     const hitBoxes = [];
-    const sel = ".srow .btn.small, .srow-group .btn.small, .srow-head .btn.small, .srow-field .btn.small, .ha-card-h-acts .btn.small, .srow .pick, .srow-group .pick, .srow-field .pick, .srow .seg > button, .srow-group .seg > button, .srow-field .seg > button, .srow .switch, .srow-group .switch, .srow-field .switch";
+    const sel = ".set-row .btn.small, .set-row-group .btn.small, .set-row-head .btn.small, .set-row-field .btn.small, .ha-card-h-acts .btn.small, .set-row .pick, .set-row-group .pick, .set-row-field .pick, .set-row .seg > button, .set-row-group .seg > button, .set-row-field .seg > button, .set-row .switch, .set-row-group .switch, .set-row-field .switch";
     for (const el of root.querySelectorAll(sel)) {
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
@@ -118,16 +118,16 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
       if (mobile) assert.ok(item.hitH >= 43.5, `width ${width}: mobile touch hit height >=44px for ${item.cls} (got ${item.hitH})`);
     }
     const structure = await page.evaluate(() => {
-      const warmKeys = [...document.querySelectorAll("#ha-warm-row .srow-key")].map((e) => e.textContent.trim());
-      const coldKeys = [...document.querySelectorAll("#ha-cold-row .srow-key")].map((e) => e.textContent.trim());
-      const snapInHead = !!document.querySelector("#ha-cold-row .srow-head #ha-cold-snap-btn");
-      const addInHead = !!document.querySelector("#ha-warm-row .srow-head #ha-add-warm-btn");
+      const warmKeys = [...document.querySelectorAll("#ha-warm-row .set-row-key")].map((e) => e.textContent.trim());
+      const coldKeys = [...document.querySelectorAll("#ha-cold-row .set-row-key")].map((e) => e.textContent.trim());
+      const snapInHead = !!document.querySelector("#ha-cold-row .set-row-head #ha-cold-snap-btn");
+      const addInHead = !!document.querySelector("#ha-warm-row .set-row-head #ha-add-warm-btn");
       const coldPickR = document.querySelector("#ha-cold-row .pick").getBoundingClientRect();
       const coldRowR = document.querySelector("#ha-cold-row").getBoundingClientRect();
-      const graceTitleR = document.querySelector("#ha-grace-row .srow-title").getBoundingClientRect();
+      const graceTitleR = document.querySelector("#ha-grace-row .set-row-title").getBoundingClientRect();
       const graceSegR = document.querySelector("#ha-grace-seg").getBoundingClientRect();
       const coldSegR = document.querySelector("#ha-cold-seg").getBoundingClientRect();
-      const coldHowOftenR = document.querySelectorAll("#ha-cold-row .srow-key")[1].getBoundingClientRect();
+      const coldHowOftenR = document.querySelectorAll("#ha-cold-row .set-row-key")[1].getBoundingClientRect();
       const coldSnapR = document.querySelector("#ha-cold-snap-btn").getBoundingClientRect();
       return {
         warmKeys, coldKeys, snapInHead, addInHead,
@@ -156,8 +156,8 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
     const pRule4 = await open(t, { width, mobile: width <= 760, lang: "en", theme: "light" }, "#/devices/connect");
     await pRule4.locator("#ha-grace-seg").waitFor({ state: "visible" });
     const r4 = await pRule4.evaluate(() => {
-      const main = document.querySelector("#ha-grace-row .srow-main").getBoundingClientRect();
-      const title = document.querySelector("#ha-grace-row .srow-title").getBoundingClientRect();
+      const main = document.querySelector("#ha-grace-row .set-row-main").getBoundingClientRect();
+      const title = document.querySelector("#ha-grace-row .set-row-title").getBoundingClientRect();
       const seg = document.querySelector("#ha-grace-seg").getBoundingClientRect();
       return { wrapped: seg.top > title.bottom - 2, segW: Math.round(seg.width), mainW: Math.round(main.width) };
     });
@@ -178,7 +178,7 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
   await pEn.locator("#ha-connect-card").waitFor({ state: "visible" });
   const enCheck = await pEn.evaluate(() => {
     const text = document.querySelector("#ha-connect-card").textContent;
-    const keys = [...document.querySelectorAll("#ha-connect-card .srow-key")].map((e) => e.textContent.trim());
+    const keys = [...document.querySelectorAll("#ha-connect-card .set-row-key")].map((e) => e.textContent.trim());
     return { hasCjk: /[\u4e00-\u9fff]/.test(text), keys, overflowX: Math.max(0, document.documentElement.scrollWidth - window.innerWidth) };
   });
   assert.equal(enCheck.hasCjk, false, "EN reload must leave 0 CJK in HA card");
@@ -194,11 +194,11 @@ test("Settings -> General pure-CSS Rule 4 wraps only 4-item Skin on 390px and ke
     const audit = await auditControls(page, "#prefs-body", mobile);
     assert.equal(audit.overflowX, 0, `general width ${width}: zero overflow`);
     assert.deepEqual(audit.overlaps, [], `general width ${width}: zero hit-area overlap`);
-    const segs = await page.evaluate(() => [...document.querySelectorAll("#prefs-body .srow-has-seg")].map((row) => {
-      const mainR = row.querySelector(".srow-main").getBoundingClientRect();
+    const segs = await page.evaluate(() => [...document.querySelectorAll("#prefs-body .set-row-has-seg")].map((row) => {
+      const mainR = row.querySelector(".set-row-main").getBoundingClientRect();
       const rowR = row.getBoundingClientRect();
       const mainW = mainR.width > 0 ? mainR.width : rowR.width;
-      const tr = row.querySelector(".srow-title").getBoundingClientRect();
+      const tr = row.querySelector(".set-row-title").getBoundingClientRect();
       const sr = row.querySelector(".seg").getBoundingClientRect();
       return {
         key: row.querySelector(".seg").dataset.pref,
@@ -224,9 +224,9 @@ test("Settings -> General pure-CSS Rule 4 wraps only 4-item Skin on 390px and ke
   const pEnGen = await open(t, { width: 360, mobile: true, lang: "en" }, "#/settings/general");
   await pEnGen.locator("#prefs-body .card").first().waitFor({ state: "visible" });
   const enGen = await pEnGen.evaluate(() => Object.fromEntries(
-    [...document.querySelectorAll("#prefs-body .srow-has-seg")].map((row) => {
-      const main = row.querySelector(".srow-main").getBoundingClientRect();
-      const tr = row.querySelector(".srow-title").getBoundingClientRect();
+    [...document.querySelectorAll("#prefs-body .set-row-has-seg")].map((row) => {
+      const main = row.querySelector(".set-row-main").getBoundingClientRect();
+      const tr = row.querySelector(".set-row-title").getBoundingClientRect();
       const sr = row.querySelector(".seg").getBoundingClientRect();
       return [row.querySelector(".seg").dataset.pref, { wrapped: sr.top > tr.bottom - 2, segW: Math.round(sr.width), mainW: Math.round(main.width) }];
     }),
@@ -238,11 +238,11 @@ test("Settings -> General pure-CSS Rule 4 wraps only 4-item Skin on 390px and ke
 
 test("Remaining settings areas (Duomu, Scopes, Prompt Buttons, KB, Ext Detail, Inbox Conv, Timers) keep 32px visible controls and 0 overflow on 360/390/860px", async (t) => {
   const routes = [
-    { name: "duomu", hash: "#/settings/duomu", wait: "#settings-form .srow-field", root: "#settings-form" },
+    { name: "duomu", hash: "#/settings/duomu", wait: "#settings-form .set-row-field", root: "#settings-form" },
     { name: "scopes", hash: "#/settings/scopes", wait: "#scopes-settings-body .scopes-form", root: "#scopes-settings-body .scopes-editor-card" },
-    { name: "prompt-buttons", hash: "#/auto/hooks/ext/prompt-buttons", wait: "[data-pb-prefs-card] .srow", root: "[data-pb-prefs-card]" },
-    { name: "kb", hash: "#/auto/hooks/ext/kb", wait: "#kb-sets-general .srow-group", root: "#kb-panel-mount" },
-    { name: "ext-larkx", hash: "#/auto/hooks/ext/larkx", wait: ".ext-config .srow-field", root: "#auto-body" },
+    { name: "prompt-buttons", hash: "#/auto/hooks/ext/prompt-buttons", wait: "[data-pb-prefs-card] .set-row", root: "[data-pb-prefs-card]" },
+    { name: "kb", hash: "#/auto/hooks/ext/kb", wait: "#kb-sets-general .set-row-group", root: "#kb-panel-mount" },
+    { name: "ext-larkx", hash: "#/auto/hooks/ext/larkx", wait: ".ext-config .set-row-field", root: "#auto-body" },
     { name: "timers", hash: "#/auto/timers", wait: "#timer-form .tm-mode", root: "#timer-form" },
   ];
   for (const r of routes) {
@@ -382,12 +382,12 @@ test("Review R1 P1/P2 regressions: elementFromPoint 44px hits, Timers summary & 
       assert.ok(h && h.hitSpan >= 43, `duomu ${sel}: elementFromPoint >= 43px (${JSON.stringify(h)})`);
     }
     const notifyPad = await pDuomu.evaluate(() => {
-      const el = document.querySelector('#settings-form .srow-divided > label.check');
+      const el = document.querySelector('#settings-form .set-row-divided > label.check');
       return el ? parseFloat(getComputedStyle(el).paddingBottom) : 0;
     });
     assert.ok(notifyPad >= 8, `duomu notify check keeps breathing room above divider (got ${notifyPad}px)`);
 
-    // Out-of-scope guard: Switch Agent modal keeps original non-.srow-field layout
+    // Out-of-scope guard: Switch Agent modal keeps original non-.set-row-field layout
     await pDuomu.evaluate(() => {
       const html = globalThis.__duomuShared?.agentKindHTML?.("router", "claude", "Agent") || "";
       return html;
@@ -400,8 +400,8 @@ test("Review R1 P1/P2 regressions: elementFromPoint 44px hits, Timers summary & 
       if (await swBtn.count()) {
         await swBtn.click();
         await pDuomu.locator("#router-picker[open]").waitFor({ state: "visible" });
-        const modalSrowCount = await pDuomu.locator("#router-picker-fields .srow-field").count();
-        assert.equal(modalSrowCount, 0, "Switch Agent modal must remain untouched (0 .srow-field)");
+        const modalSrowCount = await pDuomu.locator("#router-picker-fields .set-row-field").count();
+        assert.equal(modalSrowCount, 0, "Switch Agent modal must remain untouched (0 .set-row-field)");
       }
     }
   }
@@ -441,7 +441,7 @@ test("Review R1 P1/P2 regressions: elementFromPoint 44px hits, Timers summary & 
     assert.deepEqual(audit.overlaps, [], `inbox-conv@${width}/${lang}: zero hit overlap`);
     const dangerColor = await pInb.evaluate(() => {
       const lbl = document.querySelector(".conv-settings .conv-danger-label");
-      const title = document.querySelector(".conv-settings .srow-title");
+      const title = document.querySelector(".conv-settings .set-row-title");
       if (!lbl || !title) return null;
       return { lbl: getComputedStyle(lbl).color, fg: getComputedStyle(title).color };
     });
@@ -454,8 +454,8 @@ test("Review R1 P1/P2 regressions: elementFromPoint 44px hits, Timers summary & 
 test("Desktop keeps original multi-column settings layout while mobile uses single-column rows, plus EN weekday fit & wrapped custom clocks >=44px hit", async (t) => {
   // 1. Desktop 1440px Duomu Settings: Agent / Alias / Model / Effort sit side-by-side in 4 columns
   const pDesk = await open(t, { width: 1440, height: 900, mobile: false, lang: "zh" }, "#/settings/duomu");
-  await pDesk.locator("#settings-form .router-settings .set-grid.four .srow-field").first().waitFor({ state: "visible" });
-  const deskCols = await pDesk.evaluate(() => [...document.querySelectorAll("#settings-form .router-settings .set-grid.four > .srow-field")].map((el) => {
+  await pDesk.locator("#settings-form .router-settings .set-grid.four .set-row-field").first().waitFor({ state: "visible" });
+  const deskCols = await pDesk.evaluate(() => [...document.querySelectorAll("#settings-form .router-settings .set-grid.four > .set-row-field")].map((el) => {
     const r = el.getBoundingClientRect();
     return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width) };
   }));
@@ -466,8 +466,8 @@ test("Desktop keeps original multi-column settings layout while mobile uses sing
 
   // 2. Phone 390px Duomu Settings: same 4 fields stack 1-item-per-row
   const pMob = await open(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/settings/duomu");
-  await pMob.locator("#settings-form .router-settings .set-grid.four .srow-field").first().waitFor({ state: "visible" });
-  const mobRows = await pMob.evaluate(() => [...document.querySelectorAll("#settings-form .router-settings .set-grid.four > .srow-field")].map((el) => {
+  await pMob.locator("#settings-form .router-settings .set-grid.four .set-row-field").first().waitFor({ state: "visible" });
+  const mobRows = await pMob.evaluate(() => [...document.querySelectorAll("#settings-form .router-settings .set-grid.four > .set-row-field")].map((el) => {
     const r = el.getBoundingClientRect();
     return { x: Math.round(r.left), y: Math.round(r.top), h: Math.round(r.height) };
   }));

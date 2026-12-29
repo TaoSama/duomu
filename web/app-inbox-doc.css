@@ -42,6 +42,9 @@
 .doc-status { margin: 0 0 8px; color: var(--t-secondary); font-size: var(--fs-meta); }
 .doc-editor { border-radius: calc(12px * var(--round)); box-shadow: none; }
 .doc-editor textarea { display: block; width: 100%; min-height: 44px; padding: 10px 12px; resize: none; border: 0; font: var(--fs-meta)/var(--lh-ui) var(--sans); color: var(--fg); background: transparent; }
+@media (max-width: 599.98px), (pointer: coarse) {
+  .doc-editor textarea { font-size: var(--fs-lead); }
+}
 .doc-editor .conv-draft-text { min-height: 78px; resize: vertical; }
 .doc-editor textarea:focus { outline: none; box-shadow: none; }
 .doc-editor:focus-within { outline: var(--bw) solid var(--fg-4); }

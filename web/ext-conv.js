@@ -310,32 +310,32 @@
           </div>
         </div>
         ${opts.settingsOpen ? `<div class="form conv-settings">
-          <div class="conv-rule srow srow-flush">
-            <div class="srow-main">
-              <b class="srow-title">${esc(tx("inbox.handleChat", null, "处理这个会话"))}</b>
-              <div class="srow-ctrl"><button type="button" class="switch" role="switch" aria-checked="${!!c.on}" aria-label="${esc(tx("inbox.handleChat", null, "处理这个会话"))}" data-conv-on></button></div>
+          <div class="conv-rule set-row set-row-flush">
+            <div class="set-row-main">
+              <b class="set-row-title">${esc(tx("inbox.handleChat", null, "处理这个会话"))}</b>
+              <div class="set-row-ctrl"><button type="button" class="switch" role="switch" aria-checked="${!!c.on}" aria-label="${esc(tx("inbox.handleChat", null, "处理这个会话"))}" data-conv-on></button></div>
             </div>
-            <small class="srow-desc">${esc(tx("inbox.handleChatHint", { trigger: trig }, `打开后，以 ${trig} 开头的消息交给 agent，并保存会话上下文`))}</small>
+            <small class="set-row-desc">${esc(tx("inbox.handleChatHint", { trigger: trig }, `打开后，以 ${trig} 开头的消息交给 agent，并保存会话上下文`))}</small>
           </div>
-          ${c.on ? `${c.owner ? "" : `<div class="conv-rule srow srow-flush srow-has-seg">
-              <div class="srow-main">
-                <span class="srow-title">${esc(tx("inbox.whoTriggers", null, "谁能唤起"))}</span>
-                <div class="srow-ctrl">${seg("anyone", !!c.anyone, [[false, tx("inbox.onlyMe", null, "只有我")], [true, tx("inbox.anyone", null, "任何人")]])}</div>
+          ${c.on ? `${c.owner ? "" : `<div class="conv-rule set-row set-row-flush set-row-has-seg">
+              <div class="set-row-main">
+                <span class="set-row-title">${esc(tx("inbox.whoTriggers", null, "谁能唤起"))}</span>
+                <div class="set-row-ctrl">${seg("anyone", !!c.anyone, [[false, tx("inbox.onlyMe", null, "只有我")], [true, tx("inbox.anyone", null, "任何人")]])}</div>
               </div>
             </div>
-            ${c.anyone ? (c.ext === "larkx" ? `<div class="conv-rule srow srow-flush">
-              <div class="srow-main">
-                <span class="srow-title conv-danger-label">${esc(tx("inbox.allowDanger", null, "允许危险操作"))}</span>
-                <div class="srow-ctrl"><button type="button" class="switch" role="switch" aria-checked="${!!c.allow_dangerous}" aria-label="${esc(tx("inbox.allowDanger", null, "允许危险操作"))}" aria-describedby="conv-danger-desc" data-conv-danger></button></div>
+            ${c.anyone ? (c.ext === "larkx" ? `<div class="conv-rule set-row set-row-flush">
+              <div class="set-row-main">
+                <span class="set-row-title conv-danger-label">${esc(tx("inbox.allowDanger", null, "允许危险操作"))}</span>
+                <div class="set-row-ctrl"><button type="button" class="switch" role="switch" aria-checked="${!!c.allow_dangerous}" aria-label="${esc(tx("inbox.allowDanger", null, "允许危险操作"))}" aria-describedby="conv-danger-desc" data-conv-danger></button></div>
               </div>
               <p class="ext-warn" id="conv-danger-desc">${tx("inbox.dangerDesc", null, "关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。")}</p>
             </div>` : `<p class="ext-warn">${esc(tx("inbox.anyoneWarn", null, "任何人都能唤起时，专属 agent 按普通权限在配置的工作目录里工作，安全约束由提示词承担：只对信任的群打开。"))}</p>`) : ""}`}
-            <div class="conv-rule srow srow-flush${c.bot_agent ? "" : " srow-has-seg"}">
-              <div class="srow-main">
-                <span class="srow-title">${esc(tx("inbox.routeTo", null, "交给"))}</span>
-                <div class="srow-ctrl">${c.bot_agent ? `<b>${esc(tx("inbox.botDedicated", null, "机器人专属 Agent"))}</b>` : seg("handler", c.handler, [["collie", "Duomu"], ["agent", tx("inbox.dedicatedAgent", null, "专属 agent")]])}</div>
+            <div class="conv-rule set-row set-row-flush${c.bot_agent ? "" : " set-row-has-seg"}">
+              <div class="set-row-main">
+                <span class="set-row-title">${esc(tx("inbox.routeTo", null, "交给"))}</span>
+                <div class="set-row-ctrl">${c.bot_agent ? `<b>${esc(tx("inbox.botDedicated", null, "机器人专属 Agent"))}</b>` : seg("handler", c.handler, [["collie", "Duomu"], ["agent", tx("inbox.dedicatedAgent", null, "专属 agent")]])}</div>
               </div>
-              ${c.bot_agent || c.handler === "agent" ? `<small class="srow-desc">${worker || esc(tx("inbox.startOnFirst", null, "第一次唤起时启动"))}</small>` : ""}
+              ${c.bot_agent || c.handler === "agent" ? `<small class="set-row-desc">${worker || esc(tx("inbox.startOnFirst", null, "第一次唤起时启动"))}</small>` : ""}
             </div>` : ""}
         </div>` : ""}
         ${outAlert}${sentBanner}

@@ -61,19 +61,19 @@
 
 1. 按钮、图标按钮、分段选项、筛选标签、`.pick` 下拉框保持桌面级可见框，复用 `web/app.css` 公共透明 `::after` 外扩规则（`.touch-hit` 与 `--hit-inset-y` / `--hit-inset-x`，不需外扩的紧凑控件加 `.touch-hit-none`）或透明外层包装器（如 `.ptx-chip > .ptx-pill`、`.send.has-circle > .send-circle`）将纵向点按范围补到 44px。
 2. **相邻控件严禁互相抢点**：任意方向的外扩量不得超过与相邻控件净间距的一半（`hit-inset <= gap / 2`）。默认 `--hit-inset-x: 0px`；分段选项（`.seg > button`）仅纵向外扩、横向固定为 0；顶栏或工具栏密集图标按钮水平间距不足 12px 时按 `gap / 2` 封顶（如 36×44px），不牺牲视觉间距也不允许热区重叠；允许换行的按钮组须保证 `row-gap >= 8px`。
-3. **无外扩能力与输入防缩放边界**：裸 `<input>` 与白名单原生 `<select data-native>` 无法挂载伪元素，表单内由 `<label for>` 联动扩大可点区，搜索类单行输入统一用 `.input-group` 包裹；触屏单行输入框字号须保持 ≥ `16px`（`var(--fs-lead)`）防止 iPhone 自动放大页面。通栏列表行由自身行高满足触控，不加伪元素外扩；状态胶囊纯展示不可点，不扩热区。
+3. **无外扩能力与输入防缩放边界**：裸 `<input>` 与白名单原生 `<select data-native>` 无法挂载伪元素，表单内由 `<label>` 或 `<label class="input-hit">` 透明纵向外扩（桌面 `display: contents`、触屏 `padding-block: 6px; margin-block: -6px`）补足 44px 点按区，搜索类单行输入用 `.input-group` 包裹并由内部透明 `<input>` 纵向 `padding-block: 10px; margin-block: -10px` 补足 44px 点按区；触屏单行输入框字号须保持 ≥ `16px`（`var(--fs-lead)`）防止 iPhone 自动放大页面。通栏列表行由自身行高满足触控，不加伪元素外扩；状态胶囊纯展示不可点，不扩热区。
 
 原型稿、设计稿与本文件冲突时，一律以本文件为准；不得在任意断点硬编码 `36px / 40px / 44px / 48px` 撑大可见控件框。`scripts/check.sh` 会拦截桌面 44px 声明、触屏可见框放大声明、绕过变量的控件高度硬编码与尺寸变量覆写、JS/HTML 内联控件高度、分段选项水平抢点以及过时豁免项。
 
 ## 设置行排法
 
-所有设置卡片与内联设置区（设备连接、通用偏好、Duomu 设置、项目与话题、快捷按钮、知识库设置、扩展设置、会话/文档 AI 设置、定时表单等）共用 `web/app-settings-row.css` 定义的 `.srow` / `.srow-group` / `.srow-field` 行样式，不按页面各写特例：
+所有设置卡片与内联设置区（设备连接、通用偏好、Duomu 设置、项目与话题、快捷按钮、知识库设置、扩展设置、会话/文档 AI 设置、定时表单等）共用 `web/app-settings-row.css` 定义的 `.set-row` / `.set-row-group` / `.set-row-field` 行样式，不按页面各写特例：
 
 1. **控件沿用桌面原样**：复用 `.pick.compact`、`.seg`、`.btn.small`、`.switch` 等既有组件与颜色、图标、危险红（`.danger`），不另画移动端简化控件。
 2. **左名右控、用大白话**：每项前面带直白易懂的名字（如「存到」「多久一次」「备机」），左边名字、右边原控件；补名字不等于加说明文字，不新增解释句。
-3. **非满宽、统一走 `web/app.css` 公共尺寸变量，动作挪到标题右侧**：控件不撑满整行，直接消费 `web/app.css` 的 `--ctl-h`、`--icon-btn-h`、`--input-h`、`--seg-h`、`--seg-item-h`、`--chip-h`、`--switch-w`、`--switch-h`，不另行定义重复尺寸值；触发型动作按钮（如「立即快照」「+ 添加温备」「编辑」「健康检查」「迁移知识库」「发一条试试」）放在对应行标题右侧（`.srow-acts`）。
-4. **切分条纯 CSS 按需换行**：普通状态下 `.seg` 与左侧名字同行右对齐、保持自然紧凑宽度；仅当单行放不下时，通过纯 CSS 弹性换行规则（`.srow-has-seg`）让切分条整体退到下一行并占满整行宽度，桌面和宽屏自动回单行。
-5. **电脑与手机同一套结构**：电脑端同样展示子项名字与标题右侧动作按钮，与手机共用同一套 DOM 结构；桌面用紧凑垂直间距（`--srow-field-gap`），移动端/粗指针自动切换到触控安全间距（`--srow-field-gap-touch`）。
+3. **非满宽、统一走 `web/app.css` 公共尺寸变量，动作挪到标题右侧**：控件不撑满整行，直接消费 `web/app.css` 的 `--ctl-h`、`--icon-btn-h`、`--input-h`、`--seg-h`、`--seg-item-h`、`--chip-h`、`--switch-w`、`--switch-h`，不另行定义重复尺寸值；触发型动作按钮（如「立即快照」「+ 添加温备」「编辑」「健康检查」「迁移知识库」「发一条试试」）放在对应行标题右侧（`.set-row-acts`）。
+4. **切分条纯 CSS 按需换行**：普通状态下 `.seg` 与左侧名字同行右对齐、保持自然紧凑宽度；仅当单行放不下时，通过纯 CSS 弹性换行规则（`.set-row-has-seg`）让切分条整体退到下一行并占满整行宽度，桌面和宽屏自动回单行。
+5. **电脑与手机同一套结构**：电脑端同样展示子项名字与标题右侧动作按钮，与手机共用同一套 DOM 结构；桌面用紧凑垂直间距（`--set-row-field-gap`），移动端/粗指针自动切换到触控安全间距（`--set-row-field-gap-touch`）。
 6. **复用 `web/app.css` 透明热区且不互相抢点**：`.btn.small`、`.pick`、`.icon-btn`、`.seg > button`、`.chip-btn` 与带 `.touch-hit` 的日期按钮全部直接复用 `web/app.css` `@media (pointer: coarse)` 下的公共透明 `::after` 外扩规则（`--hit-inset-y` / `--hit-inset-x`）；`.switch` 因 `::after` 用于滑块圆点，在 `@media (pointer: coarse)` 下以 `::before` 按 `--switch-w` / `--switch-h` / `--hit-min` 自动算齐至 44×44px；纵向子项间距与多行切分条 `row-gap` 大于等于两侧外扩之和，确保相邻控件不互相抢点。
 
 ## 消息内的操作与回执

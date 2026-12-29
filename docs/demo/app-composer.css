@@ -266,11 +266,11 @@ a.pending-jump { padding-right: 10px; }
 .opt-link-close:hover { background: color-mix(in srgb, var(--attn) 14%, var(--bg-2)); color: var(--fg); }
 .opt-link-target:focus-visible, .opt-link-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .opt-link-bar { margin: 6px 8px 0; padding: 0; }
+  .opt-link-bar { position: relative; z-index: 2; margin: 6px 8px 0; padding: 0; }
   .opt-link-target { min-height: var(--ctl-h); padding: 6px 4px 6px 10px; font-size: var(--fs-meta); line-height: 20px; position: relative; }
-  .opt-link-target::after { content: ""; position: absolute; inset: -6px 0; }
+  .opt-link-target::after { content: ""; position: absolute; inset: -7px 0; }
   .opt-link-close { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
-  .opt-link-close::after { content: ""; position: absolute; inset: -6px; }
+  .opt-link-close::after { content: ""; position: absolute; inset: -7px -4px; }
 }
 .composer.drop .cbox { border-color: var(--accent); border-style: dashed; }
 .composer textarea, .composer-link-preview {

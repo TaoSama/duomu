@@ -245,7 +245,7 @@
             ${fetchErrBox}
             <div class="mt-chip-list">${modelsHTML}</div>
             <div class="mt-inline-row">
-              <input class="mono" data-sm-add-model-input autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(tx("sm.addModelPh", null, "手动输入模型名，例如 gpt-luna-mini"))}">
+              <label class="input-hit"><input class="mono" data-sm-add-model-input autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(tx("sm.addModelPh", null, "手动输入模型名，例如 gpt-luna-mini"))}"></label>
               <button type="button" class="btn small" data-sm-add-model>${esc(tx("sm.addModelBtn", null, "添加模型"))}</button>
             </div>
           </div>

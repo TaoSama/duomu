@@ -371,6 +371,10 @@
   line-height: var(--lh-ui);
 }
 @media (max-width: 599.98px), (pointer: coarse) {
+  .mt-field {
+    padding-bottom: 6px;
+    margin-bottom: -6px;
+  }
   .mt-field input,
   .mt-field select,
   .mt-field textarea,

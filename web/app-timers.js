@@ -634,10 +634,10 @@ duomuApp.register(function* (shared) {
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("tm.intro") ?? "到点会给 Duomu（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Duomu 自己也会设定时来跟进。"}</p>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.newTitle") ?? "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
-          <div class="tm-field srow srow-flush srow-has-seg">
-            <div class="srow-main">
-              <span class="srow-title">${globalThis.DuomuI18n?.t("tm.when") ?? "什么时候"}</span>
-              <div class="srow-ctrl">
+          <div class="tm-field set-row set-row-flush set-row-has-seg">
+            <div class="set-row-main">
+              <span class="set-row-title">${globalThis.DuomuI18n?.t("tm.when") ?? "什么时候"}</span>
+              <div class="set-row-ctrl">
                 <div class="seg tm-mode">${[["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["every", "每隔"], ["once", "一次"], ["custom", "自定义"]].map(([m, l]) => `<button type="button" data-mode="${m}">${globalThis.DuomuI18n?.t("tm.mode." + m) ?? l}</button>`).join("")}</div>
               </div>
             </div>
@@ -659,10 +659,10 @@ duomuApp.register(function* (shared) {
           <label class="tm-text tm-title-field"><span class="tm-lab">${globalThis.DuomuI18n?.t("tm.titleLabel") ?? "标题"}</span><input name="title_text" maxlength="40" autocomplete="off" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.titlePh") ?? "不填就按内容自动生成")}"></label>
           <label class="tm-text"><span class="tm-lab">${globalThis.DuomuI18n?.t("tm.sayLabel") ?? "说什么"}</span><textarea name="text" rows="2" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.sayPh") ?? "例如：检查各个任务的进展，有卡住的告诉我")}" required></textarea></label>
           <div class="tm-foot">
-            <label class="tm-target srow-field"${duomuExt.timerChannels(shared.autoData.inbox) ? "" : " hidden"}><span class="srow-key">${globalThis.DuomuI18n?.t("tm.channelLabel") ?? "发到"}</span><span class="srow-val"><select name="channel" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.channelTitle") ?? "结果发到哪里")}"><option value="" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.duomuChatSub") ?? "Duomu 的对话")}">Duomu</option>${duomuExt.timerChannels(shared.autoData.inbox)}</select></span></label>
-            <label class="tm-target srow-field"><span class="srow-key">${globalThis.DuomuI18n?.t("tm.targetLabel") ?? "交给"}</span><span class="srow-val"><select name="target" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.targetTitle") ?? "到点交给谁")}"><option value="" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.targetDuomuSub") ?? "由它决定怎么处理")}">Duomu</option>${shared.sup.workers.filter((w) => !w.ended).map((w) => `<option value="${(0, shared.esc)(w.name)}" data-sub="${(0, shared.esc)(shared.KIND_LABEL[w.kind] || w.kind)}">${(0, shared.esc)(w.name)}</option>`).join("")}</select></span></label>
+            <label class="tm-target set-row-field"${duomuExt.timerChannels(shared.autoData.inbox) ? "" : " hidden"}><span class="set-row-key">${globalThis.DuomuI18n?.t("tm.channelLabel") ?? "发到"}</span><span class="set-row-val"><select name="channel" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.channelTitle") ?? "结果发到哪里")}"><option value="" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.duomuChatSub") ?? "Duomu 的对话")}">Duomu</option>${duomuExt.timerChannels(shared.autoData.inbox)}</select></span></label>
+            <label class="tm-target set-row-field"><span class="set-row-key">${globalThis.DuomuI18n?.t("tm.targetLabel") ?? "交给"}</span><span class="set-row-val"><select name="target" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.targetTitle") ?? "到点交给谁")}"><option value="" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.targetDuomuSub") ?? "由它决定怎么处理")}">Duomu</option>${shared.sup.workers.filter((w) => !w.ended).map((w) => `<option value="${(0, shared.esc)(w.name)}" data-sub="${(0, shared.esc)(shared.KIND_LABEL[w.kind] || w.kind)}">${(0, shared.esc)(w.name)}</option>`).join("")}</select></span></label>
             <span class="tm-sum muted"></span>
-            <span class="tm-submit-group srow-acts">
+            <span class="tm-submit-group set-row-acts">
               <button type="button" class="btn small" data-cancel-edit hidden>${globalThis.DuomuI18n?.t("common.cancel") ?? "取消"}</button>
               <button type="submit" class="btn primary small">${globalThis.DuomuI18n?.t("dev.add") ?? "添加"}</button>
             </span>

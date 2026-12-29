@@ -188,7 +188,7 @@ test("foldable 709x760: opening topic panel hides #collie-rail so right-side sta
     assert.equal(await page.evaluate(() => document.getElementById("v-duomu").classList.contains("ptx-panel-open")), false);
   }));
 
-test("user constraints & iOS anti-zoom: compact 32px inputs with >=16px font, 44px phone bottom nav, frozen 44px foldable sidebar search", async () => {
+test("user constraints & iOS anti-zoom: compact 32px inputs with >=16px font, 44px phone bottom nav, 32px/44px foldable sidebar search", async () => {
   // Phone 390: Global Search field 32px + 16px input, bottom nav >=44px, phone drawer search & filter 32px.
   await withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
     const tabH = await page.locator("#mob-tabbar .mob-tab").first().evaluate((el) => Math.round(el.getBoundingClientRect().height));
@@ -221,21 +221,44 @@ test("user constraints & iOS anti-zoom: compact 32px inputs with >=16px font, 44
     assert.ok(gs.fs >= 16, `global search input font-size >= 16px, got ${gs.fs}`);
   });
 
-  // Foldable 709 coarse: sidebar .side-search-field stays frozen 44px; settings inputs stay 32px with >=16px font.
+  // Foldable 709 coarse: sidebar .side-search-field is unified 32px visible + >=44px hit (aligned with fix/sidebar-compact-leftovers);
+  // sidebar session .srow stays compact (never bloated by settings .set-row); settings inputs stay 32px with >=16px font.
   await withDemo({ hash: "#/settings/scopes", width: 709, height: 760, lang: "zh", coarse: true }, async (page) => {
     await page.locator("#scopes-settings-body .scopes-add-row input").waitFor({ state: "visible" });
     const m = await page.evaluate(() => {
       const sideField = document.querySelector(".side-search-field");
+      const sideInput = document.getElementById("side-search-input");
       const inp = document.querySelector("#scopes-settings-body .scopes-add-row input");
+      const rows = [...document.querySelectorAll("#side-groups .srow")].filter((el) => el.getBoundingClientRect().height > 0);
+      const probe = (el) => {
+        const r = el.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const lbl = el.closest("label");
+        const owns = (y) => {
+          if (y < 0 || y >= window.innerHeight) return false;
+          const h = document.elementFromPoint(cx, y);
+          return !!h && (h === el || el.contains(h) || (lbl && (h === lbl || lbl.contains(h))));
+        };
+        let top = r.top, bot = r.bottom;
+        for (let dy = 1; dy <= 16; dy++) { if (owns(r.top - dy)) top = r.top - dy; else break; }
+        for (let dy = 1; dy <= 16; dy++) { if (owns(r.bottom + dy)) bot = r.bottom + dy; else break; }
+        return Math.round(bot - top);
+      };
       return {
         sideH: Math.round(sideField.getBoundingClientRect().height),
+        sideHitH: probe(sideInput),
         inpH: Math.round(inp.getBoundingClientRect().height),
+        inpHitH: probe(inp),
         inpFS: parseFloat(getComputedStyle(inp).fontSize),
+        srowMinH: rows.length ? Math.min(...rows.map((el) => Math.round(el.getBoundingClientRect().height))) : 0,
       };
     });
-    assert.equal(m.sideH, 44, `foldable sidebar .side-search-field remains frozen at 44px, got ${m.sideH}`);
+    assert.equal(m.sideH, 32, `foldable sidebar .side-search-field stays 32px visible, got ${m.sideH}`);
+    assert.ok(m.sideHitH >= 43, `foldable sidebar search real hitH >= 44px, got ${m.sideHitH}`);
     assert.equal(m.inpH, 32, `foldable settings input stays 32px, got ${m.inpH}`);
+    assert.ok(m.inpHitH >= 43, `foldable settings input real hitH >= 44px, got ${m.inpHitH}`);
     assert.ok(m.inpFS >= 16, `foldable settings input font-size >= 16px, got ${m.inpFS}`);
+    assert.ok(m.srowMinH > 0 && m.srowMinH <= 64, `foldable sidebar session .srow stays compact (<=64px, never bloated to 81px), got ${m.srowMinH}`);
   });
 });
 
@@ -395,3 +418,141 @@ test("phone 390 real elementFromPoint: consecutive pending rows never steal clic
       assert.ok(b.hitH >= 43, `phone drawer ${b.text} real hitH >= 44px, got ${b.hitH}`);
     }
   }));
+
+test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and desktop confirm modal stays 48px", async () => {
+  const probeSel = `((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    el.scrollIntoView({ block: "center" });
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const lbl = el.closest("label");
+    const owns = (y) => {
+      if (y < 0 || y >= window.innerHeight) return false;
+      const h = document.elementFromPoint(cx, y);
+      return !!h && (h === el || el.contains(h) || (lbl && (h === lbl || lbl.contains(h))));
+    };
+    let top = r.top, bot = r.bottom;
+    for (let dy = 1; dy <= 18; dy++) { if (owns(r.top - dy)) top = r.top - dy; else break; }
+    for (let dy = 1; dy <= 18; dy++) { if (owns(r.bottom + dy)) bot = r.bottom + dy; else break; }
+    return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
+  })`;
+
+  await withDemo({ hash: "#/devices/machines", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator(".mc-tg").first().waitFor({ state: "visible" });
+    const tg = await page.evaluate(`(${probeSel})(".mc-tg")`);
+    assert.ok(tg && tg.hitH >= 43, `device card .mc-tg real hitH >= 44px, got ${JSON.stringify(tg)}`);
+    const hubIn = await page.evaluate(`(${probeSel})('#add-hub input[name="link"]')`);
+    if (hubIn) assert.ok(hubIn.visH === 32 && hubIn.hitH >= 43, `add-hub input 32px vis + >=44px hit: ${JSON.stringify(hubIn)}`);
+  });
+
+  await withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator("#super-search-btn").click();
+    await page.locator("#super-search-input").waitFor({ state: "visible" });
+    const gs = await page.evaluate(`(${probeSel})("#super-search-input")`);
+    assert.ok(gs && gs.hitH >= 43, `global search input real hitH >= 44px, got ${JSON.stringify(gs)}`);
+  });
+
+  await withDemo({ hash: "#/auto/inbox", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator("[data-inbox-search]").waitFor({ state: "visible" });
+    const inb = await page.evaluate(`(${probeSel})("[data-inbox-search]")`);
+    assert.ok(inb && inb.hitH >= 43, `inbox search input real hitH >= 44px, got ${JSON.stringify(inb)}`);
+  });
+
+  await withDemo({ hash: "#/auto/hooks", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator('#policies input[data-f="source"]').first().waitFor({ state: "visible" });
+    const pol = await page.evaluate(`(${probeSel})('#policies input[data-f="source"]')`);
+    assert.ok(pol && pol.visH === 32 && pol.hitH >= 43, `policy input 32px vis + >=44px hit: ${JSON.stringify(pol)}`);
+  });
+
+  await withDemo({ hash: "#/auto/kb", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator("#kb-search-input").waitFor({ state: "visible" });
+    const kb = await page.evaluate(`(${probeSel})("#kb-search-input")`);
+    assert.ok(kb && kb.hitH >= 43, `KB search input real hitH >= 44px: ${JSON.stringify(kb)}`);
+  });
+
+  await withDemo({ hash: "#/auto/events", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    const logsBtn = page.locator("button:visible").filter({ hasText: /日志|Logs/ }).first();
+    if (await logsBtn.count()) {
+      await logsBtn.click();
+      await page.locator("[data-log-search]").waitFor({ state: "visible" });
+      const lg = await page.evaluate(`(${probeSel})("[data-log-search]")`);
+      assert.ok(lg && lg.hitH >= 43, `activity logs search real hitH >= 44px: ${JSON.stringify(lg)}`);
+    }
+  });
+
+  await withDemo({ hash: "#/wb", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator(".wb-agenda-capture").waitFor({ state: "visible" });
+    const wb = await page.evaluate(`(${probeSel})(".wb-agenda-capture")`);
+    assert.ok(wb && wb.visH === 32 && wb.hitH >= 43, `workbench capture 32px vis + >=44px hit: ${JSON.stringify(wb)}`);
+  });
+
+  await withDemo({ hash: "#/settings/scopes", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator('input[name="project_name"]').first().waitFor({ state: "visible" });
+    const sc = await page.evaluate(`(${probeSel})('input[name="project_name"]')`);
+    assert.ok(sc && sc.visH === 32 && sc.hitH >= 43, `scopes input 32px vis + >=44px hit: ${JSON.stringify(sc)}`);
+  });
+
+  await withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+    await page.locator("#super-search-btn").click();
+    await page.locator('[data-search-scope="all"]').click();
+    await page.locator(".ts-chip").first().waitFor({ state: "visible" });
+    const chip = await page.evaluate(`(${probeSel})(".ts-chip")`);
+    assert.ok(chip && chip.visH === 28 && chip.hitH >= 43, `transcript search .ts-chip 28px vis + >=44px hit: ${JSON.stringify(chip)}`);
+  });
+
+  await withDemo({ hash: "#/auto/timers", width: 1440, height: 900, lang: "zh", mobile: false }, async (page) => {
+    await page.locator(".switch.tm-switch").first().waitFor({ state: "visible" });
+    const desk = await page.evaluate(() => {
+      const dlg = document.getElementById("ask");
+      dlg.className = "sheet ask";
+      dlg.querySelector(".sheet-foot").innerHTML = '<button class="btn primary">确认</button><button class="btn ghost">取消</button>';
+      dlg.showModal();
+      const askH = Math.round(dlg.querySelector(".sheet-foot .btn").getBoundingClientRect().height);
+      dlg.close();
+
+      const pag = document.createElement("div");
+      pag.className = "fv-directory-pagination";
+      pag.innerHTML = '<button class="btn">Next</button>';
+      document.body.appendChild(pag);
+      const pagH = Math.round(pag.querySelector(".btn").getBoundingClientRect().height);
+      pag.remove();
+
+      const sw = document.querySelector(".switch.tm-switch");
+      const knob = getComputedStyle(sw, "::after");
+      return { askH, pagH, knobW: knob.width, knobH: knob.height, knobLeft: knob.left, knobTop: knob.top };
+    });
+    assert.equal(desk.askH, 48, `desktop confirm modal button stays 48px, got ${desk.askH}`);
+    assert.equal(desk.pagH, 44, `desktop directory pagination button stays 44px, got ${desk.pagH}`);
+    assert.equal(desk.knobW, "16px", `desktop timer switch knob width stays 16px, got ${desk.knobW}`);
+    assert.equal(desk.knobLeft, "2px", `desktop timer switch knob left stays 2px, got ${desk.knobLeft}`);
+  });
+
+  await withDemo({ hash: "#/collie", width: 960, height: 900, lang: "zh", mobile: false }, async (page) => {
+    const desk960 = await page.evaluate(() => {
+      const back = document.createElement("button");
+      back.className = "conv-back";
+      document.body.appendChild(back);
+      const backH = Math.round(back.getBoundingClientRect().height);
+      back.remove();
+
+      const jmp = document.createElement("button");
+      jmp.className = "conv-jump conv-jump-bottom";
+      document.body.appendChild(jmp);
+      const jmpH = Math.round(jmp.getBoundingClientRect().height);
+      jmp.remove();
+
+      const comp = document.querySelector("#super-composer");
+      const bar = document.querySelector("#ptx-bar");
+      const panel = document.createElement("div");
+      panel.className = "ptx-bar-panel";
+      bar.appendChild(panel);
+      const compZ = getComputedStyle(comp).zIndex;
+      panel.remove();
+      return { backH, jmpH, compZ };
+    });
+    assert.equal(desk960.backH, 36, `960px desktop inbox .conv-back stays 36px, got ${desk960.backH}`);
+    assert.equal(desk960.jmpH, 44, `960px desktop inbox .conv-jump stays 44px, got ${desk960.jmpH}`);
+    assert.equal(desk960.compZ, "auto", `960px desktop #super-composer stays z-index auto (never covers rail), got ${desk960.compZ}`);
+  });
+});

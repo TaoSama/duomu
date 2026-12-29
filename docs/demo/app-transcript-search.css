@@ -581,8 +581,7 @@
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
-    padding: 9px 12px 9px;
-    margin-top: -9px;
+    padding: 8px 12px;
   }
   .ts-filters::-webkit-scrollbar { display: none; }
   .ts-role-chips,
@@ -613,10 +612,9 @@
   }
 }
 
-@media (pointer: coarse) {
+@media (max-width: 599.98px), (pointer: coarse) {
   .ts-filters {
-    padding-block: 9px;
-    margin-top: -9px;
+    padding-block: 8px;
   }
   .ts-clear,
   .ts-case-btn,

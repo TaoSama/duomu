@@ -324,10 +324,10 @@ duomuApp.register(function* (shared) {
     }
 
     const strictControlHTML = isTopic
-      ? `<div class="scopes-pref-row scopes-pref-tri srow">
-        <div class="srow-main">
-          <label class="srow-title" for="scope-strict-${compact ? "sheet" : "page"}">${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</label>
-          <div class="srow-ctrl">
+      ? `<div class="scopes-pref-row scopes-pref-tri set-row">
+        <div class="set-row-main">
+          <label class="set-row-title" for="scope-strict-${compact ? "sheet" : "page"}">${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</label>
+          <div class="set-row-ctrl">
             <select id="scope-strict-${compact ? "sheet" : "page"}" name="strict_project_scope_mode" aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
               <option value=""${topicStrictMode === "" ? " selected" : ""}>${esc(strictInheritOptionLabel(linkedProj))}</option>
               <option value="on"${topicStrictMode === "on" ? " selected" : ""}>${esc(t("scopes.strictModeOn", undefined, "开启（覆盖项目）"))}</option>
@@ -335,16 +335,16 @@ duomuApp.register(function* (shared) {
             </select>
           </div>
         </div>
-        <small class="srow-desc" data-scope-strict-desc>${esc(strictDescText())}</small>
+        <small class="set-row-desc" data-scope-strict-desc>${esc(strictDescText())}</small>
       </div>`
-      : `<div class="scopes-pref-row srow">
-        <div class="srow-main">
-          <span class="srow-title">${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</span>
-          <div class="srow-ctrl">
+      : `<div class="scopes-pref-row set-row">
+        <div class="set-row-main">
+          <span class="set-row-title">${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}</span>
+          <div class="set-row-ctrl">
             <input type="checkbox" class="switch" role="switch" name="strict_project_scope"${strictVal ? " checked" : ""} aria-label="${esc(t("scopes.strictTitle", undefined, "严格项目隔离"))}">
           </div>
         </div>
-        <small class="srow-desc" data-scope-strict-desc>${esc(strictDescText())}</small>
+        <small class="set-row-desc" data-scope-strict-desc>${esc(strictDescText())}</small>
       </div>`;
 
     return `<form class="scopes-form" data-scope-form data-scope-key="${esc(item.key)}" data-scope-kind="${esc(item.kind)}" data-scope-name="${esc(item.name)}">
@@ -357,13 +357,13 @@ duomuApp.register(function* (shared) {
           ${inheritHint}
         </div>
       </div>` : inheritHint}
-      ${isTopic ? `<div class="scopes-field srow-field">
-        <label class="scopes-field-label srow-key" for="scope-parent-${compact ? "sheet" : "page"}">${esc(t("scopes.parentProject", undefined, "所属项目"))}</label>
-        <div class="srow-val"><select id="scope-parent-${compact ? "sheet" : "page"}" name="project">${projOpts}</select></div>
+      ${isTopic ? `<div class="scopes-field set-row-field">
+        <label class="scopes-field-label set-row-key" for="scope-parent-${compact ? "sheet" : "page"}">${esc(t("scopes.parentProject", undefined, "所属项目"))}</label>
+        <div class="set-row-val"><select id="scope-parent-${compact ? "sheet" : "page"}" name="project">${projOpts}</select></div>
       </div>` : ""}
       <div class="scopes-field">
         <label class="scopes-field-label" for="scope-cwd-${compact ? "sheet" : "page"}">${esc(t("scopes.defaultCwd", undefined, "默认工作目录"))}</label>
-        <input type="text" id="scope-cwd-${compact ? "sheet" : "page"}" name="cwd" value="${esc(cwdVal)}" placeholder="${esc(t("scopes.cwdPlaceholder", undefined, "例如 ~/Workspaces/my-project"))}" autocomplete="off" spellcheck="false">
+        <label class="input-hit"><input type="text" id="scope-cwd-${compact ? "sheet" : "page"}" name="cwd" value="${esc(cwdVal)}" placeholder="${esc(t("scopes.cwdPlaceholder", undefined, "例如 ~/Workspaces/my-project"))}" autocomplete="off" spellcheck="false"></label>
       </div>
       <div class="scopes-field">
         <div class="scopes-field-head">
@@ -436,7 +436,7 @@ duomuApp.register(function* (shared) {
           <div class="card">
             <div class="scopes-group-list" role="list">${projRows}</div>
             <form class="scopes-add-row" data-scope-add-project>
-              <input type="text" name="project_name" placeholder="${esc(t("scopes.addProjectPh", undefined, "输入项目名新增…"))}" aria-label="${esc(t("scopes.addProjectPh", undefined, "输入项目名新增…"))}" autocomplete="off" spellcheck="false">
+              <label class="input-hit"><input type="text" name="project_name" placeholder="${esc(t("scopes.addProjectPh", undefined, "输入项目名新增…"))}" aria-label="${esc(t("scopes.addProjectPh", undefined, "输入项目名新增…"))}" autocomplete="off" spellcheck="false"></label>
               <button type="submit" class="btn small">${esc(t("scopes.addProjectBtn", undefined, "添加"))}</button>
             </form>
           </div>

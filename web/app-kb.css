@@ -422,6 +422,7 @@ a.kb-src-row:hover { background: var(--bg-2); }
 /* ─── mobile: single-column drill-in, invisible 44px touch hit expansion ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .kb-list-col { width: 100%; border-right: 0; }
+  .kb-list-top { gap: 14px; }
   .kb-detail-col { display: none; }
   .kb-shell.mobile-detail .kb-list-col { display: none; }
   .kb-shell.mobile-detail .kb-detail-col { display: flex; }

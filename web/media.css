@@ -330,5 +330,5 @@ dialog.imgedit::backdrop { background: #000; }
 @media (max-width: 380px) { .ie-inks, .ie-marks { gap: 9px; } .ie-ink { width: 26px; height: 26px; } .ie-tool { padding: 0 12px; } }
 @media (pointer: coarse) {
   .lb-btn { position: relative; }
-  .lb-btn::after { content: ""; position: absolute; inset: -6px; }
+  .lb-btn::after { content: ""; position: absolute; inset: -6px 0; }
 }

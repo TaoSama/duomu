@@ -29,13 +29,13 @@ test("shared settings row CSS consumes web/app.css size tokens without redefinin
     "var(--ctl-h)",
     "var(--seg-item-h)",
     "var(--hit-min)",
-    "--srow-field-gap",
-    "--srow-field-gap-touch",
+    "--set-row-field-gap",
+    "--set-row-field-gap-touch",
   ]) {
     assert.ok(css.includes(token), `missing token reference ${token}`);
   }
-  assert.match(css, /\.srow-has-seg[\s\S]*flex:\s*9999\s+0\s+auto/);
-  assert.match(css, /\.srow-has-seg[\s\S]*flex:\s*1\s+0\s+auto/);
+  assert.match(css, /\.set-row-has-seg[\s\S]*flex:\s*9999\s+0\s+auto/);
+  assert.match(css, /\.set-row-has-seg[\s\S]*flex:\s*1\s+0\s+auto/);
   const mediaIdx = css.indexOf("@media");
   assert.ok(mediaIdx > 0);
   assert.doesNotMatch(css.slice(0, mediaIdx), /(?:min-)?(?:height|width):\s*44px/);
@@ -52,7 +52,7 @@ test("index.html loads app-settings-row.css before icons.css and skins.css", () 
   assert.ok(rowAt < iconsAt && rowAt < skinsAt, "app-settings-row.css must load before icons.css and skins.css");
 });
 
-test("all 16+ settings areas adopt shared .srow / .srow-group / .srow-field classes without ResizeObserver", () => {
+test("all 16+ settings areas adopt shared .set-row / .set-row-group / .set-row-field classes without ResizeObserver", () => {
   const files = [
     "web/app-ha.js",
     "web/app-preferences.js",
@@ -69,7 +69,7 @@ test("all 16+ settings areas adopt shared .srow / .srow-group / .srow-field clas
   ];
   for (const rel of files) {
     const src = read(rel);
-    assert.match(src, /\bsrow(?:-group|-field)?\b/, `${rel} must use shared .srow row classes`);
+    assert.match(src, /\bset-row(?:-group|-field)?\b/, `${rel} must use shared .set-row row classes`);
   }
   const haI18n = read("web/i18n-ha.js");
   assert.match(haI18n, /"ha\.warmStandbyLabel":\s*\["备机",\s*"Standby"\]/);
@@ -93,6 +93,6 @@ test("out-of-scope shared helpers and baseline label colors remain untouched", (
   const exportedKind = autoSet.match(/function agentKindHTML\([\s\S]*?\n  \}/);
   assert.ok(exportedKind, "agentKindHTML exists");
   assert.doesNotMatch(exportedKind[0], /\bsrow-field\b/, "exported agentKindHTML must stay untouched for Switch Agent modal");
-  assert.doesNotMatch(read("web/ext-conv.js"), /srow-danger\s+conv-danger-label/, "conv-danger-label keeps original non-red text color");
-  assert.doesNotMatch(read("web/inbox-history.js"), /srow-danger\s+conv-danger-label/, "doc AI conv-danger-label keeps original non-red text color");
+  assert.doesNotMatch(read("web/ext-conv.js"), /set-row-danger\s+conv-danger-label/, "conv-danger-label keeps original non-red text color");
+  assert.doesNotMatch(read("web/inbox-history.js"), /set-row-danger\s+conv-danger-label/, "doc AI conv-danger-label keeps original non-red text color");
 });

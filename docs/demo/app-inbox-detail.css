@@ -151,6 +151,8 @@
   .inbox-ava { width: 32px; height: 32px; }
   .conv-head { padding: 9px 11px; gap: 8px; }
   .conv-msgs { padding: 8px 12px calc(18px + var(--inbox-history-tail, 0px)); }
+  .conv-jump { min-height: 44px; }
+  .conv-jump-bottom { width: 44px; }
   .conv-dock { padding: 8px 11px 10px; }
   .conv-mode { padding: 0 5px; font-size: var(--fs-tiny); gap: 4px; }
   .conv-act-btn { padding: 0 10px; }

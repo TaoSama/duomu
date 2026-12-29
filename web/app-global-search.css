@@ -146,13 +146,14 @@ dialog.sheet.global-search {
     border: var(--bw) solid var(--line);
     border-radius: calc(18px * var(--round));
   }
-  .search-head { gap: 6px; padding: 8px; }
+  .search-head { gap: 14px; padding: 8px; }
   .search-field { height: var(--input-h); }
-  .search-field input { height: 100%; min-height: 0; font-size: var(--fs-lead); }
+  .search-field input { font-size: var(--fs-lead); }
   .search-preview .tr-tool-box > summary,
   .global-search :is(.ss-item, .ts-hit) { min-height: 44px; }
   .search-scopes.seg button { padding-inline: 9px; }
-  .global-search .search-filters, .search-filters .ts-role-chips { flex-wrap: wrap; max-width: 100%; }
+  .global-search .search-filters { flex-wrap: wrap; max-width: 100%; overflow: visible; padding: 2px 0; row-gap: 16px; }
+  .search-filters .ts-role-chips { flex-wrap: wrap; max-width: 100%; row-gap: 16px; }
   .search-filters .pick { max-width: 132px; }
   .search-split { grid-template-columns: minmax(0, 1fr); }
   .search-results { border-inline-end: 0; }

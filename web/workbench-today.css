@@ -300,7 +300,8 @@
   .wb-agenda-task-results { scroll-margin-top: 56px; }
   .wb-completed-back { position: relative; }
   .wb-completed-back::after { content: ""; position: absolute; inset: -6px 0; }
-  .wb-agenda-capture { height: var(--input-h); margin-bottom: 24px; }
+  .wb-agenda-capture { position: relative; height: var(--input-h); margin-bottom: 24px; }
+  .wb-agenda-capture::after { content: ""; position: absolute; inset: calc((var(--input-h) - var(--hit-min)) / 2) 0; }
   .wb-agenda-brief p {
     display: -webkit-box;
     overflow: hidden;

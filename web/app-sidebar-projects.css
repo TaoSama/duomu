@@ -19,10 +19,12 @@
   .side-search-row:has(> .icon-btn:hover) > .icon-btn:not(:hover) + .nav-badge-tip { display: none; }
   :is(.side-head-actions, .side-search-row) > .icon-btn:hover + .nav-badge-tip { display: flex; }
 }
-/* Frozen foldable unfolded sidebar search row (user constraint: keep unchanged). */
-@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .side-search-row { margin-bottom: 4px; }
-  .side-search-row > .icon-btn { width: 44px; height: 44px; }
+/* Unfolded foldable & touch tablet sidebar search row: visible 32px, transparent 44px hit (aligned with fix/sidebar-compact-leftovers). */
+@media (min-width: 600px) and (min-height: 501px) and (pointer: coarse) {
+  .side-head-actions { gap: 4px; }
+  .side-search-row { gap: 4px; margin-bottom: 6px; }
+  .side-search-row > .icon-btn { position: relative; width: var(--icon-btn-h); height: var(--icon-btn-h); }
+  .side-search-row > .icon-btn::after { content: ""; position: absolute; inset: -6px -1px; }
 }
 .side-batch-read .unread-dot {
   position: absolute;
@@ -366,10 +368,6 @@
   .side-search-clear { position: relative; }
   .side-search-clear::after { content: ""; position: absolute; inset: -11px; }
   .derived-group > summary { min-height: 44px; }
-}
-@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .side-search-clear { width: 44px; height: 44px; }
-  .side-search-clear::after { content: none; }
 }
 
 @media (max-width: 440px) {

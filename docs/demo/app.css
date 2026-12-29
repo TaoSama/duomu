@@ -486,15 +486,27 @@ input[type=number] { font-variant-numeric: tabular-nums; padding: 0 8px 0 10px; 
 .input-group > input::-webkit-search-decoration { display: none; }
 .input-group > input:not(.native-search-clear)::-webkit-search-cancel-button { display: none; }
 .input-group > svg { flex: none; width: 15px; height: 15px; color: var(--t-icon); pointer-events: none; }
+.input-hit { display: contents; }
 @media (max-width: 599.98px), (pointer: coarse) {
   input:where(:not([type=checkbox], [type=radio], [type=range])),
   select,
   textarea,
   .input-group > input { font-size: var(--fs-lead); }
-}
-/* Frozen foldable unfolded sidebar search height (user constraint: keep unchanged). */
-@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  .side-search-field { height: 44px; }
+  .input-group > input {
+    height: auto;
+    line-height: 1.5;
+    padding-block: 10px;
+    margin-block: -10px;
+  }
+  .input-hit {
+    display: flex;
+    align-items: center;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-block: calc((var(--hit-min) - var(--input-h)) / 2);
+    margin-block: calc((var(--input-h) - var(--hit-min)) / 2);
+  }
+  .input-hit > input { flex: 1 1 auto; min-width: 0; width: 100%; }
 }
 @media (forced-colors: active) {
   .input-group:focus-within { border-color: Highlight; }

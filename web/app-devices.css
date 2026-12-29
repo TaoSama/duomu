@@ -118,7 +118,7 @@
   .tag, .group h2 .tag, .meta .tag, .row .tag, #v-ext .d-name .tag { font-size: var(--fs-tiny); }
   .mem-edit textarea { font-size: var(--fs-lead); min-height: min(360px, calc(var(--vh) - 260px)); }
   .mc-tg { position: relative; padding: 0 4px; }
-  .mc-tg::after { content: ""; position: absolute; inset: -6px -4px; }
+  .mc-tg::after { content: ""; position: absolute; inset: -13px -4px; }
   .switch::before { content: ""; position: absolute; inset: -11px -3px; }
   .tabs button { position: relative; }
   .tabs button::after { content: ""; position: absolute; inset: -6px 0; }

@@ -111,12 +111,12 @@ duomuApp.register(function* (shared) {
     const sw = (key, on) => `<button type="button" class="switch" role="switch" aria-checked="${on}" data-pref="${key}"></button>`;
     const row = (title, sub, ctl) => {
       const hasSeg = /class="seg\b/.test(ctl);
-      return `<div class="pref srow${hasSeg ? " srow-has-seg" : ""}">
-        <div class="srow-main">
-          <b class="srow-title">${title}</b>
-          ${ctl ? `<div class="srow-ctrl">${ctl}</div>` : ""}
+      return `<div class="pref set-row${hasSeg ? " set-row-has-seg" : ""}">
+        <div class="set-row-main">
+          <b class="set-row-title">${title}</b>
+          ${ctl ? `<div class="set-row-ctrl">${ctl}</div>` : ""}
         </div>
-        ${sub ? `<small class="srow-desc">${sub}</small>` : ""}
+        ${sub ? `<small class="set-row-desc">${sub}</small>` : ""}
       </div>`;
     };
     const perm = !("Notification" in window) ? L("prefs.notifyUnsupported", "这个浏览器不支持通知（手机上通常要先添加到主屏幕）")

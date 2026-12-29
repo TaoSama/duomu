@@ -127,7 +127,7 @@
 .tm-switch-wrap { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .tm-switch-state, .tm-closed-label { font-size: var(--fs-tiny); color: var(--t-meta); white-space: nowrap; }
 .switch.tm-switch { width: 34px; height: 20px; flex: none; }
-.switch.tm-switch::after { left: 2.5px; top: 2.5px; width: 15px; height: 15px; }
+.switch.tm-switch::after { left: 2px; top: 2px; width: 16px; height: 16px; }
 .switch.tm-switch[aria-checked="true"]::after { transform: translateX(14px); }
 @media (max-width: 760px), (pointer: coarse) {
   .switch.tm-switch { width: var(--switch-w); height: var(--switch-h); }
@@ -388,7 +388,7 @@
   .tm-text textarea, .tm-text input[name="title_text"] { width: 100%; }
   .tm-text input[name="title_text"] { flex: none; }
   .form .tm-title-field { align-items: stretch; }
-  .tm-foot { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: var(--srow-field-gap-touch, 14px); }
+  .tm-foot { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: var(--set-row-field-gap-touch, 14px); }
   .tm-foot > .btn, .tm-foot > .tm-submit-group { margin-left: auto; }
   .tm-sum { text-align: left; flex: none; order: 3; }
   .tm-filter-bar { margin: 14px 0 10px; }

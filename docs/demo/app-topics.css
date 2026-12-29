@@ -254,10 +254,10 @@
     visibility: hidden;
     pointer-events: none;
   }
-}
-#super-composer:has(> #ptx-bar > .ptx-bar-panel) {
-  position: relative;
-  z-index: 20;
+  #super-composer:has(> #ptx-bar > .ptx-bar-panel) {
+    position: relative;
+    z-index: 20;
+  }
 }
 @media (min-width: 761px) and (pointer: fine) {
   .ptx-bar-row.done-only, .ptx-bar-row.done-only .ptx-chips { min-height: var(--btn-h); }

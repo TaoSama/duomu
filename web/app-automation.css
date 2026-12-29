@@ -143,7 +143,7 @@
   #auto-tabs button { height: var(--ctl-h); padding-top: 0; padding-bottom: 0; position: relative; }
   #auto-tabs button::after { content: ""; position: absolute; inset: -6px 0; }
   .events-seg-row .seg { height: auto; min-height: var(--seg-h); }
-  .log-bar { flex-direction: column; align-items: stretch; }
+  .log-bar { flex-direction: column; align-items: stretch; row-gap: 14px; }
   .log-chips { padding-block: 7px; margin-block: -7px; }
   .log-chip { height: var(--chip-h); padding: 0 12px; position: relative; }
   .log-chip::after { content: ""; position: absolute; inset: calc((var(--chip-h) - var(--hit-min)) / 2 - var(--bw)) -2px; }

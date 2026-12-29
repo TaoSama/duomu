@@ -1,26 +1,5 @@
 [
   {
-    "file": "web/app.css",
-    "context": "@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) > .side-search-field",
-    "property": "height",
-    "value": "44px",
-    "reason": "用户约束：折叠屏展开态侧栏搜索框尺寸保持 44px 不改"
-  },
-  {
-    "file": "web/app-sidebar-projects.css",
-    "context": "@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) > .side-search-row > .icon-btn",
-    "property": "height",
-    "value": "44px",
-    "reason": "用户约束：折叠屏展开态侧栏搜索行图标按钮保持 44px 不改"
-  },
-  {
-    "file": "web/app-sidebar-projects.css",
-    "context": "@media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) > .side-search-clear",
-    "property": "height",
-    "value": "44px",
-    "reason": "用户约束：折叠屏展开态侧栏搜索清除按钮保持 44px 不改"
-  },
-  {
     "file": "web/app-sidebar-select.css",
     "context": "@media (max-width: 599.98px), (pointer: coarse) > .btn.small.ssb-act",
     "property": "height",
@@ -141,6 +120,13 @@
   },
   {
     "file": "web/app-inbox-list.css",
+    "context": ".conv-back",
+    "property": "height",
+    "value": "36px",
+    "reason": "桌面窄窗（960px）收件箱会话返回按钮既有 36px 尺寸（电脑端零变化；触屏已统一至 var(--icon-btn-h) + 44px 透明热区）"
+  },
+  {
+    "file": "web/app-inbox-list.css",
     "context": ".inbox-help-btn",
     "property": "height",
     "value": "34px",
@@ -215,6 +201,27 @@
     "property": "height",
     "value": "34px",
     "reason": "桌面端图片编辑器下拉框固定 34px（保持四套皮肤电脑端零变化）"
+  },
+  {
+    "file": "web/app-reader.css",
+    "context": ".fv-directory-pagination .btn",
+    "property": "min-height",
+    "value": "44px",
+    "reason": "桌面端目录分页按钮既有 44px 高度（电脑端零变化；触屏已统一至 var(--ctl-h) + 44px 透明热区）"
+  },
+  {
+    "file": "web/app-reader.css",
+    "context": "@media (max-width: 1000px) > button.fv-crumb, .fv-ancestor",
+    "property": "min-height",
+    "value": "44px",
+    "reason": "桌面窄窗（761–1000px）文件面包屑既有 44px 高度（电脑端零变化；触屏/<=760px 已统一至 var(--ctl-h) + 44px 透明热区）"
+  },
+  {
+    "file": "web/app-reader.css",
+    "context": ".ask .sheet-foot .btn",
+    "property": "height",
+    "value": "48px",
+    "reason": "桌面端通用确认弹窗主按钮既有 48px 高度（电脑端零变化；触屏已统一至 var(--btn-h) = 34px）"
   },
   {
     "file": "web/app-reader.css",
