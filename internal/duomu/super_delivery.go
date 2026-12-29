@@ -254,10 +254,13 @@ func (sp *Super) buildDeliveryPromptWithTail(target, bin string, list []*Trigger
 				b.WriteByte('\n')
 				b.WriteString(instBlock)
 			}
-			var recallBlock string
-			if recallBlock, recallMeta = sp.buildAutoRecallBlockResolved(resolved, queryText, conflicted); recallBlock != "" {
-				b.WriteByte('\n')
-				b.WriteString(recallBlock)
+			if queryText != "" {
+				var recallBlock string
+				recallBlock, recallMeta = sp.buildAutoRecallBlockResolved(resolved, queryText, conflicted)
+				if recallBlock != "" {
+					b.WriteByte('\n')
+					b.WriteString(recallBlock)
+				}
 			}
 		}
 	}

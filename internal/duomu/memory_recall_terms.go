@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -12,25 +13,24 @@ func (sp *Super) recallChatTextLocked(t *Trigger) string {
 		return ""
 	}
 	e, _ := sp.entryLocked(t.Ref)
-	if e == nil || e.Removed || e.Role != "user" || e.Answer {
+	if e == nil || e.Removed || e.Role != "user" {
+		return ""
+	}
+	// Ordinary web selections can have Answer=false. With a known option
+	// list, a free-form reply is human text even if marked as an answer.
+	picked := e.Answer
+	if id := chatQuote(e); id != "" {
+		if parent, _ := sp.entryLocked(id); parent != nil && len(parent.Options) > 0 {
+			picked = slices.Contains(cleanOptions(parent.Options), strings.TrimSpace(e.Text))
+		}
+	}
+	if picked {
 		return ""
 	}
 	text := strings.TrimSpace(strings.TrimSuffix(humanText(e.Text), "📎"))
 	text = recallWithoutCitations(text)
-	compact := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			return r
-		}
-		return -1
-	}, text)
-	if compact == "" {
+	if !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
 		return ""
-	}
-	if len([]rune(compact)) <= recallShortConfirmation {
-		switch compact {
-		case "好的", "继续", "确认", "是的", "好的继续", "是的继续", "好继续", "可以继续", "继续执行", "好的执行", "按这个来", "就这样", "就这么办", "确认执行", "没问题继续":
-			return ""
-		}
 	}
 	return text
 }
@@ -61,12 +61,6 @@ func recallWithoutCitations(text string) string {
 	return strings.TrimSpace(strings.Join(append(parts, text), "\n"))
 }
 
-const (
-	recallKeywordLimit      = 16
-	recallBigramsPerRun     = 6
-	recallShortConfirmation = 6
-)
-
 var recallStopWords = map[string]bool{
 	"the": true, "and": true, "for": true, "with": true, "that": true, "this": true,
 	"from": true, "have": true, "will": true, "your": true, "what": true, "when": true,
@@ -75,34 +69,20 @@ var recallStopWords = map[string]bool{
 	"一下": true, "一个": true, "这个": true, "那个": true, "我们": true, "你们": true,
 	"帮我": true, "帮忙": true, "请问": true, "看看": true, "是否": true, "已经": true,
 	"可以": true, "需要": true, "现在": true, "目前": true, "然后": true, "继续": true,
-	"in": true, "to": true, "you": true, "reply": true, "said": true, "earlier": true,
-	"how": true, "why": true, "is": true, "are": true, "can": true, "it": true,
-	"of": true, "on": true, "do": true, "my": true, "as": true, "an": true,
-	"or": true, "yes": true, "ok": true, "是不是": true, "是不": true, "不是": true,
-	"是有": true, "有点": true, "感觉": true, "我感": true, "觉现": true, "在是": true,
-	"所有": true, "可能": true, "问题": true, "排查": true, "回复": true, "是的": true,
-	"什么": true, "为什么": true, "为什": true, "怎么": true, "这些": true, "那个时候": true,
-	"还是": true, "因为": true, "应该": true, "上面": true, "下面": true, "没有": true,
-	"一下子": true, "好的": true, "确认": true, "好吧": true, "行吧": true, "没问题": true,
-	"执行": true, "收到": true,
 }
 
 func isASCIIWordRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
 }
 
-var recallFiller = strings.NewReplacer("是不是", " ", "有点", " ", "我感觉", " ", "现在", " ")
-
 // extractRecallKeywords splits a user message into meaningful ASCII whole-word
 // terms (len >= 2) and CJK terms (len >= 2 runes), deduplicated in order.
 func extractRecallKeywords(query string) []string {
-	// Split filler before generating overlapping pairs across its boundaries.
-	query = recallFiller.Replace(query)
-	var out, fragments []string
+	var out []string
 	seen := map[string]bool{}
 	add := func(tok string) {
 		tok = strings.TrimSpace(tok)
-		if tok == "" || strings.Trim(tok, "0123456789-_") == "" {
+		if tok == "" {
 			return
 		}
 		low := strings.ToLower(tok)
@@ -113,7 +93,7 @@ func extractRecallKeywords(query string) []string {
 		out = append(out, tok)
 	}
 	rs := []rune(query)
-	for i := 0; i < len(rs) && len(out) < recallKeywordLimit; {
+	for i := 0; i < len(rs); {
 		r := rs[i]
 		if isASCIIWordRune(r) {
 			j := i + 1
@@ -138,8 +118,8 @@ func extractRecallKeywords(query string) []string {
 				if len(run) > 4 {
 					// Also extract sliding 2-char bigrams for long unsegmented Chinese phrases
 					// so natural prose can match concise headings/notes.
-					for k := 0; k+2 <= len(run) && k < recallBigramsPerRun && len(fragments) < recallKeywordLimit*2; k++ {
-						fragments = append(fragments, string(run[k:k+2]))
+					for k := 0; k+2 <= len(run) && k < 12; k++ {
+						add(string(run[k : k+2]))
 					}
 				}
 			}
@@ -148,14 +128,10 @@ func extractRecallKeywords(query string) []string {
 		}
 		i++
 	}
-	// Reserve the first slots for intact words, including identifiers late in a sentence.
-	for _, frag := range fragments {
-		if len(out) >= recallKeywordLimit {
-			break
-		}
-		add(frag)
+	if len(out) > 16 {
+		out = out[:16]
 	}
-	return out[:min(len(out), recallKeywordLimit)]
+	return out
 }
 
 // wholeWordContains checks whether term appears in text. For ASCII-only terms,
@@ -208,4 +184,13 @@ func wholeWordContains(text, term string) bool {
 		}
 	}
 	return false
+}
+
+func wholeWordMatchAny(text string, terms []string) (string, bool) {
+	for _, term := range terms {
+		if wholeWordContains(text, term) {
+			return term, true
+		}
+	}
+	return "", false
 }

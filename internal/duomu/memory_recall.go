@@ -49,7 +49,7 @@ func cloneAutoRecallMeta(m *AutoRecallMeta) *AutoRecallMeta {
 //     <= directNoteMaxBytes (2048 B), inject it directly (capped at
 //     autoRecallBudgetBytes = 1536 B).
 //  2. FTS5 keyword recall: if remaining budget permits and query has keywords,
-//     search indexed notes and archived tasks using whole-word verification. When
+//     search indexed memory/dream files using whole-word verification. When
 //     strict project isolation is active, cross-project and non-project memory
 //     files are excluded. When 0 hits match and no direct note applies, returns
 //     ("", nil) without any fallback dump.
@@ -139,9 +139,6 @@ func (sp *Super) buildAutoRecallBlockResolved(resolved ResolvedProjectScopeConfi
 		sp.syncMemorySearchDocs()
 		ftsHits := sp.recallMemoryByKeywords(keywords, effProject, strict, directRel, rem)
 		for _, fh := range ftsHits {
-			if len(hits) >= recallHitLimit {
-				break
-			}
 			header := fmt.Sprintf("[记忆召回 · memory/%s]\n", fh.Path)
 			usedBody, added := appendSection(header, fh.Snippet)
 			if !added {
