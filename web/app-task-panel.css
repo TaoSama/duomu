@@ -214,7 +214,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 38%); column-gap: 12px;
 }
 .task-panel[data-two-columns] .tp-columns { padding: 7px 16px 0; color: var(--t-meta); font-size: var(--fs-small); }
-.task-panel[data-two-columns] .tp-columns span + span { padding-inline-start: 10px; }
+.task-panel[data-two-columns] .tp-columns span:not(:first-child) { padding-inline-start: 10px; }
 .task-panel[data-two-columns] :is(.tp-overview, .tp-follow) { display: grid; align-content: start; min-width: 0; gap: 4px; }
 .task-panel[data-two-columns] .tp-follow { padding-inline-start: 10px; border-inline-start: var(--bw) solid var(--line); }
 .task-panel[data-two-columns] .tp-overview .tp-name { -webkit-line-clamp: 3; }

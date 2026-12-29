@@ -329,7 +329,7 @@ test("Item 9.3: attach popover, pending list, mobile drawer, and KB detail more 
   {
     const src = readWeb("app-mobile-5tab.js");
     const block = src.slice(
-      src.indexOf("  function openMobileDrawer("),
+      src.indexOf("  const afterPaint = "),
       src.indexOf("  function syncMobileDrawerForRoute("),
     );
     const side = makeElement({ id: "session-sidebar" });
@@ -346,9 +346,10 @@ test("Item 9.3: attach popover, pending list, mobile drawer, and KB detail more 
       trackOverlay(key, show, hide) { tracked.push({ key, show, hide }); },
       untrackOverlay(key) { untracked.push(key); },
       renderSide() {},
+      setInert(part, on) { part.inert = on; },
     };
     const api = vm.runInNewContext(
-      `(function(shared, isMobile5Tab, side, scrim, mainEl, duomuBack, drawerCloseBtn, syncDuomuHeaderButton, document, location, requestAnimationFrame) {
+      `(function(shared, isMobile5Tab, side, scrim, mainEl, duomuBack, drawerCloseBtn, syncDuomuHeaderButton, document, location, requestAnimationFrame, setTimeout) {
         let drawerOpen = false, drawerOpener = null, drawerRouteHash = "";
         ${block}
         return { openMobileDrawer, closeMobileDrawer, isOpen: () => drawerOpen };
@@ -365,6 +366,7 @@ test("Item 9.3: attach popover, pending list, mobile drawer, and KB detail more 
       () => {},
       { body, activeElement: opener },
       { hash: "#/collie" },
+      (fn) => fn(),
       (fn) => fn(),
     );
 

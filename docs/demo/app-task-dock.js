@@ -232,8 +232,10 @@ duomuApp.register(function* (shared) {
     }
     if (headHeight) {
       rootStyle?.setProperty?.("--duomu-head-h", headHeight + "px");
-      if (overlayMax !== null) view.style.setProperty("--composer-overlay-max", overlayMax + "px");
-      view.style.setProperty("--pending-list-lift", lift + "px");
+      // On the form that reads them: on the view, every message would inherit
+      // them and be restyled whenever the input grows.
+      if (overlayMax !== null) composer.style.setProperty("--composer-overlay-max", overlayMax + "px");
+      composer.style.setProperty("--pending-list-lift", lift + "px");
     }
     if (ubHeight > 0) rootStyle?.setProperty?.("--update-bar-h", ubHeight + "px");
     else rootStyle?.removeProperty?.("--update-bar-h");

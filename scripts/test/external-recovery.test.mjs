@@ -14,7 +14,7 @@ async function fixture(previous = []) {
     closeExt() { shared.extStream = null; },
     view: "ext", ext: [{ id: "cc-test", machine: "node" }],
     resetEarlier: () => (thread._earlier = {}), primeThread() {}, renderExtHead() {}, loadExternal() {},
-    openES: () => stream, keepThread() {}, withSending: (_, msgs) => msgs, extWorking() {},
+    openES: () => stream, keepThread() {}, sameMessages: (_, msgs) => msgs, withSending: (_, msgs) => msgs, extWorking() {},
     drawThread: (msgs) => { thread.messages = Array.from(msgs); },
     revealExternalResultInThread: (id) => { reveals.push([id, Array.from(thread.messages)]); },
     threadLoadError: (el, ev) => { el.innerHTML = JSON.parse(ev.data).error; },

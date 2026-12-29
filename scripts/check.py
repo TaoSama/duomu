@@ -42,6 +42,8 @@ BROWSER_TESTS = (
     "scripts/test/mobile-5tab-browser.test.mjs",
     "scripts/test/mobile-5tab-regressions-browser.test.mjs",
     "scripts/test/mobile-more-timer-badge-browser.test.mjs",
+    "scripts/test/mobile-tab-shell-browser.test.mjs",
+    "scripts/test/chat-rendering-browser.test.mjs",
     "scripts/test/mobile-update-bar-browser.test.mjs",
     "scripts/test/page-state-classes-browser.test.mjs",
     "scripts/test/layout-reads-browser.test.mjs",
