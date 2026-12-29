@@ -625,17 +625,43 @@ func (sp *Super) triggerEffectiveScopeLocked(t *Trigger, topics map[string]strin
 	return triggerDeliveryScope{}
 }
 
-func routerScopesCompatible(a, b triggerDeliveryScope) bool {
+func routerInstructionsEqual(a, b triggerDeliveryScope) bool {
+	instA := strings.TrimSpace(a.resolved.Instructions)
+	instB := strings.TrimSpace(b.resolved.Instructions)
+	if instA == "" && instB == "" {
+		return true
+	}
+	if instA != instB || a.resolved.Cwd != b.resolved.Cwd {
+		return false
+	}
+	if a.project != "" || b.project != "" {
+		return strings.EqualFold(a.project, b.project)
+	}
+	return a.scopeKey == b.scopeKey
+}
+
+// routerBatchScopesCompatible reports whether two triggers may share one Router
+// delivery batch. Only conflicted bindings, strict-isolation scopes, or
+// triggers with differing effective standing instructions need separate turns.
+func routerBatchScopesCompatible(a, b triggerDeliveryScope) bool {
 	if a.conflict || b.conflict {
 		return a.conflict && b.conflict && a.scopeKey != "" && a.scopeKey == b.scopeKey && a.strict == b.strict
 	}
 	if a.strict || b.strict {
 		return a.strict == b.strict && a.project != "" && strings.EqualFold(a.project, b.project) && a.scopeKey == b.scopeKey
 	}
-	if a.project == "" && b.project == "" && !a.hasConfig && !b.hasConfig {
-		return true
+	return routerInstructionsEqual(a, b)
+}
+
+// routerScopesCompatible reports whether two triggers share a single safe
+// project/recall context for prompt injection. Mixed non-strict projects may
+// share a delivery batch, but fail closed here so auto-recall never leaks
+// across projects.
+func routerScopesCompatible(a, b triggerDeliveryScope) bool {
+	if !routerBatchScopesCompatible(a, b) {
+		return false
 	}
-	return strings.EqualFold(a.project, b.project) && a.scopeKey == b.scopeKey
+	return strings.EqualFold(a.project, b.project)
 }
 
 // deliveryResolvedScopeContext resolves the authoritative scope for a Router
@@ -652,6 +678,7 @@ func (sp *Super) deliveryResolvedScopeContext(list []*Trigger, topics map[string
 	var chosen triggerDeliveryScope
 	hasChosen := false
 	batchConflict := false
+	mixedScopeKeys := false
 
 	for _, t := range list {
 		if t == nil {
@@ -670,13 +697,25 @@ func (sp *Super) deliveryResolvedScopeContext(list []*Trigger, topics map[string
 		}
 		if !routerScopesCompatible(chosen, cur) {
 			batchConflict = true
+		} else if chosen.scopeKey != cur.scopeKey {
+			mixedScopeKeys = true
 		}
 	}
 	queryText = strings.Join(queryParts, "\n")
 	if batchConflict || !hasChosen {
 		return ResolvedProjectScopeConfig{}, "", true, false
 	}
-	return chosen.resolved, queryText, chosen.conflict, true
+	res := chosen.resolved
+	if mixedScopeKeys {
+		if res.Project != "" {
+			res.Key = "project:" + strings.ToLower(res.Project)
+			res.Kind = "project"
+			res.Name = res.Project
+		} else {
+			res.Key, res.Kind, res.Name = "", "", ""
+		}
+	}
+	return res, queryText, chosen.conflict, true
 }
 
 // deliveryScopeContext resolves the authoritative (scope, project, queryText)

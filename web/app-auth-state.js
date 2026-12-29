@@ -27,7 +27,9 @@ duomuApp.register(function* (shared) {
     get connect() { return connect; },
     get sseDisconnected() { return sseDisconnected; }, set sseDisconnected(value) { sseDisconnected = !!value; },
     get sseTransportDown() { return sseTransportDown; }, set sseTransportDown(value) { sseTransportDown = !!value; },
+    get primarySSEConnState() { return primarySSEConnState; },
     get notePlannedHubRestart() { return notePlannedHubRestart; },
+    get clearPlannedHubRestart() { return clearPlannedHubRestart; },
     get markSeen() { return markSeen; },
   };
 
@@ -118,6 +120,8 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#login").hidden = false;
     // Drop the in-memory history mirror on every sign-out/401 path so a stale
     // list cannot be recalled before the next authenticated boot reloads it.
+    shared.sessionPrincipal = "";
+    void globalThis.duomuXfer?.sweepDownloadCache?.({ all: true })?.catch?.(() => {});
     (0, shared.promptHistory)?.clear?.();
     (0, shared.clearPromptLibrary)?.();
     shared.sharePicker.auth(false);
@@ -346,8 +350,20 @@ duomuApp.register(function* (shared) {
   let sseDisconnectAt = 0;
   let sseDisconnectTimer = 0;
   let ssePlannedRestartUntil = 0;
+  let ssePlannedRefreshTimer = 0;
+  let sseShutdown = false;
   let sseTransportDown = false;
   let sseDisconnected = false;
+  function notifySSEConnUI() {
+    if (typeof shared.renderSide === "function") shared.renderSide();
+    if (typeof shared.renderHaPopover === "function") shared.renderHaPopover();
+  }
+  function clearSSEPlannedRefreshTimer() {
+    if (ssePlannedRefreshTimer) {
+      clearTimeout(ssePlannedRefreshTimer);
+      ssePlannedRefreshTimer = 0;
+    }
+  }
   function clearSSEDisconnectTimer() {
     if (sseDisconnectTimer) {
       clearTimeout(sseDisconnectTimer);
@@ -356,10 +372,18 @@ duomuApp.register(function* (shared) {
   }
   function clearSSEDisconnectState() {
     clearSSEDisconnectTimer();
+    clearSSEPlannedRefreshTimer();
     sseTransportDown = false;
     sseDisconnected = false;
     sseDisconnectAt = 0;
     ssePlannedRestartUntil = 0;
+    sseShutdown = false;
+  }
+  function primarySSEConnState(now = Date.now()) {
+    if (sseShutdown || sseDisconnected) return "offline";
+    if (ssePlannedRestartUntil > now) return "restarting";
+    if (sseTransportDown) return "reconnecting";
+    return "online";
   }
   function isSSEDown() {
     return sseTransportDown || sseDisconnected;
@@ -385,10 +409,27 @@ duomuApp.register(function* (shared) {
     const cap = sseDisconnectAt > 0
       ? sseDisconnectAt + Math.max(SSE_RESTART_GRACE_MS, dur)
       : now + dur;
+    sseShutdown = false;
     ssePlannedRestartUntil = Math.min(now + dur, cap);
+    clearSSEPlannedRefreshTimer();
+    const waitUi = ssePlannedRestartUntil - now;
+    if (waitUi > 0) {
+      ssePlannedRefreshTimer = setTimeout(() => {
+        ssePlannedRefreshTimer = 0;
+        notifySSEConnUI();
+      }, waitUi);
+      ssePlannedRefreshTimer?.unref?.();
+    }
     if (sseTransportDown && !sseDisconnected && sseDisconnectAt > 0) {
       scheduleSSEDisconnectAlert(now);
     }
+    notifySSEConnUI();
+  }
+  function clearPlannedHubRestart() {
+    if (!ssePlannedRestartUntil && !ssePlannedRefreshTimer) return;
+    ssePlannedRestartUntil = 0;
+    clearSSEPlannedRefreshTimer();
+    notifySSEConnUI();
   }
   function scheduleSSEDisconnectAlert(now = Date.now()) {
     if (!sseDisconnectAt) sseDisconnectAt = now;
@@ -401,6 +442,7 @@ duomuApp.register(function* (shared) {
       sseDisconnected = true;
       if (typeof shared.setHaOutageActive === "function") shared.setHaOutageActive(true);
       if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      notifySSEConnUI();
       return;
     }
     sseDisconnectTimer = setTimeout(() => {
@@ -409,18 +451,21 @@ duomuApp.register(function* (shared) {
       sseDisconnected = true;
       if (typeof shared.setHaOutageActive === "function") shared.setHaOutageActive(true);
       if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      notifySSEConnUI();
     }, wait);
     sseDisconnectTimer?.unref?.();
   }
   function markSSEConnected() {
     if (typeof shared.setHaOutageActive === "function") shared.setHaOutageActive(false);
-    if (!sseTransportDown && !sseDisconnected && !sseDisconnectAt) return false;
+    if (!sseTransportDown && !sseDisconnected && !sseDisconnectAt && !sseShutdown) return false;
     clearSSEDisconnectState();
+    notifySSEConnUI();
     return true;
   }
   function markSSETransportError(now = Date.now()) {
     sseTransportDown = true;
     scheduleSSEDisconnectAlert(now);
+    notifySSEConnUI();
   }
   // SSE liveness: an OPEN EventSource that has not delivered anything for a
   // while is a zombie socket. Page resumes reuse a healthy stream instead of
@@ -587,11 +632,22 @@ duomuApp.register(function* (shared) {
     ev.addEventListener("restarting", (e) => {
       if (!current()) return;
       let graceMs = typeof SSE_RESTART_GRACE_MS === "number" ? SSE_RESTART_GRACE_MS : 45000;
+      let reason = "";
       try {
         const info = JSON.parse(e.data || "{}");
         if (info && typeof info.grace_ms === "number") graceMs = info.grace_ms;
+        if (info && typeof info.reason === "string") reason = info.reason.trim().toLowerCase();
       } catch {}
-      if (typeof notePlannedHubRestart === "function") notePlannedHubRestart(graceMs);
+      if (reason === "shutdown") {
+        sseShutdown = true;
+        ssePlannedRestartUntil = 0;
+        clearSSEPlannedRefreshTimer();
+        notifySSEConnUI();
+        return;
+      }
+      if (reason === "" || reason === "upgrade" || reason === "restart") {
+        if (typeof notePlannedHubRestart === "function") notePlannedHubRestart(graceMs);
+      }
     });
     ev.addEventListener("tasks-version", (e) => {
       if (!current()) return;

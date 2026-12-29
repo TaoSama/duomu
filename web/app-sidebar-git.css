@@ -84,7 +84,6 @@
 }
 .session-pr-list .session-pr { min-height: var(--input-h); justify-content: start; padding-inline: 8px; }
 .srow-with-git:has(.session-prs[open]) { z-index: 1; }
-.side-scroll:has(.session-prs[open]) > .side-tools { z-index: 2; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
   .srow-with-git:has(> .row-acts):has(> .item.active) {

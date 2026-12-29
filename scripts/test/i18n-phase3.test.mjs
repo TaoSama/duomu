@@ -13,6 +13,7 @@ const I18N_FILES = [
   "i18n-sessions.js",
   "i18n-settings.js",
   "i18n-automation.js",
+  "i18n-stats.js",
   "i18n-reader.js",
   "i18n-ext.js",
   "i18n-prompt-buttons.js",

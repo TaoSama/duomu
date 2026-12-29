@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,7 +20,7 @@ import (
 // on, so it reads them directly. When it hands their paths to a worker on
 // another computer, the hub copies them there and rewrites the paths.
 
-// Below the CLI's 30s request timeout, so a slow copy keeps the original path.
+// Bounds single-shot legacy copies; chunked copies time out per chunk instead.
 const workerUploadCopyTimeout = 15 * time.Second
 
 // uploadPathRe matches a file newUpload made: <any>/uploads/<day>/<token>-<name>.
@@ -45,8 +46,6 @@ func (s *Server) localizeUploadsFrom(ctx context.Context, defaultSrc, dst, text 
 	if len(paths) == 0 {
 		return text
 	}
-	ctx, cancel := context.WithTimeout(ctx, workerUploadCopyTimeout)
-	defer cancel()
 	copied := map[string]string{}
 	for _, p := range paths {
 		if _, done := copied[p]; done {
@@ -74,68 +73,32 @@ func (s *Server) localizeUploadsFrom(ctx context.Context, defaultSrc, dst, text 
 	return uploadPathRe.ReplaceAllStringFunc(text, func(p string) string { return copied[p] })
 }
 
-// copyUpload copies an upload from computer src to a new upload on dst
-// ("" = the hub) and returns the new path.
-func (s *Server) copyUpload(ctx context.Context, src, dst, p string) (string, error) {
-	var body io.ReadCloser
-	if src == "" {
-		local, ok := hubUploadPath(p)
-		if !ok {
-			return "", fmt.Errorf("not an upload on the hub")
-		}
-		f, err := os.Open(local)
+func nodeXferDo(client *http.Client) func(context.Context, string, string, io.Reader, int64, map[string]string) (*http.Response, error) {
+	return func(ctx context.Context, method, path string, body io.Reader, size int64, headers map[string]string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, method, "http://node"+path, body)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		body = f
-	} else {
-		client, err := s.herdr.Client(src)
-		if err != nil {
-			return "", err
+		if size >= 0 {
+			req.ContentLength = size
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://node/api/file?download=1&uploads=1&path="+url.QueryEscape(p), nil)
-		if err != nil {
-			return "", err
+		req.Header.Set(xferOwnerHeader, "internal:hub-copy")
+		for k, v := range headers {
+			req.Header.Set(k, v)
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", err
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			return "", fmt.Errorf("read on %s: %s", src, resp.Status)
-		}
-		body = resp.Body
+		return client.Do(req)
 	}
-	defer body.Close()
-	// One byte over the limit makes a too-big file fail instead of arriving cut.
-	in := io.LimitReader(body, maxUpload+1)
-	name := filepath.Base(p)
-	if dst == "" {
-		f, err := newUpload(name)
-		if err != nil {
-			return "", err
-		}
-		n, err := io.Copy(f, in)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err == nil && n > maxUpload {
-			err = fmt.Errorf("larger than %d bytes", maxUpload)
-		}
-		if err != nil {
-			os.Remove(f.Name())
-			return "", err
-		}
-		return f.Name(), nil
-	}
-	client, err := s.herdr.Client(dst)
+}
+
+func legacyPushUploadToNode(ctx context.Context, client *http.Client, dst, name string, r io.Reader, size int64) (string, error) {
+	callCtx, cancel := context.WithTimeout(ctx, workerUploadCopyTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, "http://node/api/uploads?name="+url.QueryEscape(name), io.LimitReader(r, maxUpload+1))
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://node/api/uploads?name="+url.QueryEscape(name), in)
-	if err != nil {
-		return "", err
+	if size >= 0 && size <= maxUpload {
+		req.ContentLength = size
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -155,4 +118,100 @@ func (s *Server) copyUpload(ctx context.Context, src, dst, p string) (string, er
 		return "", fmt.Errorf("upload on %s returned no path", dst)
 	}
 	return out.Path, nil
+}
+
+func pushLocalFileToNode(ctx context.Context, client *http.Client, dst, filePath, name, sha string, size int64) (string, error) {
+	if size > xferDirectUploadMax {
+		pushClient := xferPushClient{
+			do:     nodeXferDo(client),
+			prefix: uploadXferPath,
+		}
+		res, err := pushClient.pushFile(ctx, filePath, "", name, sha)
+		if err == nil {
+			if outPath, ok := res["path"].(string); ok && outPath != "" {
+				return outPath, nil
+			}
+			return "", fmt.Errorf("upload on %s returned no path", dst)
+		}
+		if !errors.Is(err, errXferUnsupported) {
+			return "", err
+		}
+		// Old node without chunked upload route: fall back if within legacy limit.
+		if size > maxUpload {
+			return "", fmt.Errorf("upload on %s: file (%d bytes) exceeds legacy node limit (%d bytes)", dst, size, maxUpload)
+		}
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return legacyPushUploadToNode(ctx, client, dst, name, f, size)
+}
+
+// copyUpload copies an upload from computer src to a new upload on dst
+// ("" = the hub) and returns the new path. Files larger than xferChunk use
+// resumable Range pulls and chunked pushes with automatic fallback for older
+// nodes; small files use the single-request fast path.
+func (s *Server) copyUpload(ctx context.Context, src, dst, p string) (string, error) {
+	name := filepath.Base(p)
+	if src == "" {
+		local, ok := hubUploadPath(p)
+		if !ok {
+			return "", fmt.Errorf("not an upload on the hub")
+		}
+		fi, err := os.Stat(local)
+		if err != nil {
+			return "", err
+		}
+		if fi.Size() > xferUploadMax {
+			return "", fmt.Errorf("larger than %d bytes", xferUploadMax)
+		}
+		client, err := s.herdr.Client(dst)
+		if err != nil {
+			return "", err
+		}
+		return pushLocalFileToNode(ctx, client, dst, local, name, "", fi.Size())
+	}
+
+	srcClient, err := s.herdr.Client(src)
+	if err != nil {
+		return "", err
+	}
+	stageDir, err := filepath.Abs(filepath.Join(collieDir(), ".xfer", "copy"))
+	if err != nil {
+		return "", err
+	}
+	pullURL := "http://node/api/file?download=1&uploads=1&path=" + url.QueryEscape(p)
+	pullPartPath, _ := xferPullKeys(stageDir, "copy:"+src, pullURL)
+	pullID := strings.TrimSuffix(filepath.Base(pullPartPath), ".part")
+	releaseCopy, err := s.xferUploads.acquire(ctx, stageDir+"\x00"+pullID)
+	if err != nil {
+		return "", err
+	}
+	defer releaseCopy()
+
+	partPath, size, sha, err := xferPullToFileManaged(ctx, &s.xferUploads, srcClient, pullURL, stageDir, "copy:"+src, xferUploadMax)
+	if err != nil {
+		return "", err
+	}
+	if dst == "" {
+		dstPath, err := publishStagedUpload(partPath, name)
+		if err != nil {
+			_ = os.Remove(partPath)
+			return "", err
+		}
+		return dstPath, nil
+	}
+	dstClient, err := s.herdr.Client(dst)
+	if err != nil {
+		_ = os.Remove(partPath)
+		return "", err
+	}
+	outPath, err := pushLocalFileToNode(ctx, dstClient, dst, partPath, name, sha, size)
+	if err != nil {
+		return "", err
+	}
+	_ = os.Remove(partPath)
+	return outPath, nil
 }

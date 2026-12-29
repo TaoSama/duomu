@@ -85,7 +85,7 @@ func (s *Server) kbAgentList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
 	kb := s.kbResourceEngine()
 	store := &kbObjectStore{db: kb.db}
-	obj, err := store.get(r.PathValue("id"))
+	obj, err := store.getVisible(r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -113,7 +113,16 @@ func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	meta, err := loadKBEntityMeta(kb.db, obj.ID)
+	var meta kbEntityMeta
+	var summary string
+	if obj.Kind == kbKindTopic {
+		summary, meta, err = kbTopicSummary(kb.db, obj, kb.clock().Unix())
+	} else {
+		meta, err = kbReadMeta(kb.db, obj)
+		if err == nil {
+			summary, err = s.kbReadSummary(obj)
+		}
+	}
 	if err != nil {
 		fail(w, err)
 		return
@@ -128,22 +137,14 @@ func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	summary, notes := "", ""
-	if obj.readable() {
-		summary, err = s.kbReadSummary(obj)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		notes, err = kb.store.readNote(obj.ID)
-		if err != nil {
-			fail(w, err)
-			return
-		}
+	notes, err := kb.store.readNote(obj.ID)
+	if err != nil {
+		fail(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entry": obj, "meta": kbEntityMetaToView(meta), "provenance": prov,
-		"summary": summary, "notes": notes, "links": links, "external": false,
+		"summary": summary, "notes": notes, "links": kbActiveLinks(links), "external": false,
 	})
 }
 

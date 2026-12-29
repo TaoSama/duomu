@@ -115,6 +115,8 @@ duomuApp.register(function* (shared) {
     const hideRail = !shown || !hasRail, hideScrub = !shown || state.items.length < 2;
     if (rail.hidden !== hideRail) rail.hidden = hideRail;
     if (scrub.hidden !== hideScrub) scrub.hidden = hideScrub;
+    thread.classList.toggle("has-rail", !hideRail);
+    thread.classList.toggle("has-scrub", !hideScrub);
     const nextDotsHTML = grouped ? state.groups.map((g, i) => {
       const last = g.entries.at(-1);
       return `<button type="button" class="tr-dot${g.topic ? " is-topic" : ""}" data-rail-group="${i}" data-rail-idx="${last.idx}" style="--dot-c:${g.color}" aria-label="${esc(g.label)} (${g.entries.length})"><span class="tr-pip"></span></button>`;

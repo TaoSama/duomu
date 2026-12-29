@@ -445,3 +445,48 @@ test("inbox link cards and multi-file attachment groups stretch uniformly withou
   assert.match(css, /:where\(\.conv-msg\.me\)\s+\.im-attachments\s*\{[^}]*\bjustify-items:\s*end\s*;/);
   assert.match(css, /\.im-attachments:has\(>\s*:is\(\.im-file-row,\s*\.im-file,\s*\.im-audio-block\)\s*~\s*:is\(\.im-file-row,\s*\.im-file,\s*\.im-audio-block\)\)\s*\{[^}]*\bjustify-items:\s*stretch\s*;/);
 });
+
+test("link-card metadata renders concise time visually, full time in title/SR, and clean separators without missing-field dots", () => {
+  const full = render({
+    kind: "post",
+    nodes: [{
+      kind: "link-card",
+      url: "https://docs.example/docx/Doc1",
+      text: "接入指南",
+      tone: "docx",
+      name: "飞书文档",
+      meta: "示例作者",
+      updated_at: "2026-12-29T07:10:00Z",
+    }],
+  });
+  assert.match(full, /<span class="im-link-seg im-link-type">飞书文档<\/span><span class="im-link-sep" aria-hidden="true">·<\/span><span class="im-link-seg im-link-author" title="示例作者">示例作者<\/span><span class="im-link-sep" aria-hidden="true">·<\/span><time class="im-link-seg im-link-time" datetime="2026-12-29T07:10:00Z" title="更新于 [^"]+" aria-label="更新于 [^"]+"><span class="visually-hidden">更新于 [^<]+<\/span><span class="im-link-time-text" aria-hidden="true">(?!更新于)[^<]+<\/span><\/time>/);
+  assert.equal((full.match(/class="im-link-sep"/g) || []).length, 2);
+
+  const noAuthor = render({
+    kind: "post",
+    nodes: [{
+      kind: "link-card",
+      url: "https://docs.example/base/Base1",
+      text: "跟踪表",
+      tone: "bitable",
+      name: "多维表格",
+      updated_at: "2026-12-29T07:10:00Z",
+    }],
+  });
+  assert.equal((noAuthor.match(/class="im-link-sep"/g) || []).length, 1);
+  assert.match(noAuthor, /im-link-type">多维表格<\/span><span class="im-link-sep" aria-hidden="true">·<\/span><time class="im-link-seg im-link-time"/);
+
+  const noTime = render({
+    kind: "post",
+    nodes: [{
+      kind: "link-card",
+      url: "https://docs.example/slides/Slide1",
+      text: "评审",
+      tone: "slides",
+      name: "幻灯片",
+      meta: "陈明",
+    }],
+  });
+  assert.equal((noTime.match(/class="im-link-sep"/g) || []).length, 1);
+  assert.match(noTime, /im-link-type">幻灯片<\/span><span class="im-link-sep" aria-hidden="true">·<\/span><span class="im-link-seg im-link-author" title="陈明">陈明<\/span><\/span>/);
+});

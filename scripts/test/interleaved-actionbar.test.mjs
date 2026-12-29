@@ -16,6 +16,7 @@ function makeHarness({ threadId = "x-thread", worker = false, historyWorker = fa
   const el = {
     id: threadId,
     children: [],
+    classList: { toggle() {}, add() {}, remove() {} },
     _historyWorker: historyWorker,
     querySelector: () => null,
     openDetails: [],

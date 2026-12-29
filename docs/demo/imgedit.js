@@ -206,7 +206,18 @@
   let tool = "pen", ink = "red", lineWidth = 1, current = null, cropping = null, busy = false, finish = null, warn = () => {};
 
   const set = (sel, v) => { if (sel.value !== String(v)) { sel.value = String(v); sel.dispatchEvent(new Event("change", { bubbles: true })); } };
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const KEYS = { undo: mac ? "⌘Z" : "Ctrl Z", redo: mac ? "⇧⌘Z" : "Ctrl Shift Z" };
+  function syncTitles() {
+    for (const [name, zh] of [["undo", "撤销 ({key})"], ["redo", "重做 ({key})"]]) {
+      const btn = $(`[data-ie="${name}"]`);
+      if (btn) btn.title = tx(`ie.${name}Title`, zh).replace("{key}", KEYS[name]);
+    }
+  }
+  syncTitles();
+  globalThis.DuomuI18n?.onChange?.(syncTitles);
   function sync() {
+    syncTitles();
     const off = !img || busy;
     $('[data-ie="undo"]').disabled = off || !history.past.length;
     $('[data-ie="redo"]').disabled = off || !history.future.length;

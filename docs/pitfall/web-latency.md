@@ -47,6 +47,7 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 
 - `toLocaleTimeString` / `toLocaleString` 带 options 时，每次调用都会新建一个格式器。Duomu 对话重绘时每条消息都要调几次，曾经占了重绘耗时的一半。格式器用模块级的 `Intl.DateTimeFormat`，只建一次。
 - 自动长高的输入框（`grow`）先设 `height: auto` 再读 `scrollHeight`，会让整页重新排版，对话很长时每个字要几十毫秒。只在文字溢出或变短时才重新量，打字还在原来的行数里时什么也不改。
+- **页面外壳上不挂 `:has()`**。`html`、`body`、`.main`、`#app`、对话视图和它的消息列表、侧栏列表上只要有一条，里面任何小改动都会让整块重算样式。页面级状态在改它的那段代码里加类：打开主对话 `view-duomu`、更新条 `has-update`、收件箱详情 `conv-detail-open`、悬浮提示 `icon-tips`、飞书阅读器 `#app.has-lark-file`、派单行 `.event.has-state`、消息列表 `.has-rail` / `.has-scrub`。`:has()` 只挂在具体组件上，目标要写出类名、id 或属性，只写标签也算太宽（`css-root-has.test.mjs`、`page-state-classes-browser.test.mjs`）。
 
 测量方法：用 Playwright 打开线上页面，用 Event Timing 和 CDP `Performance.getMetrics` 看每次按键的处理时间、排版次数和长任务。
 

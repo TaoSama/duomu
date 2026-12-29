@@ -330,7 +330,7 @@ func kbGenerationProjects(q kbQuerier) (*kbProjectIndex, error) {
 	rows, err := q.Query(`SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]')
 		FROM kb_objects o
 		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
-		WHERE o.kind='project' AND o.status IN ('active','fading') AND o.sensitive=0
+		WHERE o.kind='project' AND ` + kbLiveLinkTarget + ` AND ` + kbDerivedVisibleSQL("o.object_id") + `
 		ORDER BY o.object_id LIKE 'auto-project-%', o.updated_at DESC, o.object_id`)
 	if err != nil {
 		return nil, err
@@ -369,7 +369,7 @@ func kbGenerationProjects(q kbQuerier) (*kbProjectIndex, error) {
 		FROM kb_merges m
 		JOIN kb_objects o ON o.object_id=m.merged_id
 		LEFT JOIN kb_entity_meta em ON em.object_id=m.merged_id
-		WHERE m.split=0 AND o.kind='project'`)
+		WHERE m.split=0 AND o.kind='project' AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>unixepoch())`)
 	if err != nil {
 		return nil, err
 	}

@@ -295,7 +295,7 @@ duomuApp.register(function* (shared) {
         }
         body._sig = body._dsig = body._whSig = body._memSig = "";
         window.duomuInboxDocs?.release(body.querySelector(".doc-card"));
-        body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>`;
+        body.innerHTML = `<div class="card load-err"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>`;
       }
     }
   }

@@ -24,6 +24,7 @@ function loadWorkbenchStatus(globals = {}) {
   for (const file of [
     "i18n.js",
     "i18n-automation.js",
+    "i18n-ext.js",
     "i18n-server.js",
     "i18n-workbench.js",
     "top-alert-model.js",
@@ -500,4 +501,35 @@ test("Workbench Today CSS clamps titles to 1 line and details to 2 lines across 
   assert.match(css, /\.wb-today-item-head\s*>\s*strong\.tm-title\s*\{[\s\S]*text-overflow:\s*ellipsis;[\s\S]*white-space:\s*nowrap;/);
   assert.match(css, /\.wb-today-item-foot\s*>\s*\.meta\s*\{[\s\S]*-webkit-line-clamp:\s*2;[\s\S]*overflow:\s*hidden;/);
   assert.doesNotMatch(css, /\.wb-today-attention\s+\.wb-today-item-copy/, "clamping must apply uniformly across all Today cards, not only attention");
+});
+
+test("extension alerts link directly to settings, keep details out of summaries and switch language live", () => {
+  const alerts = [
+    { extension_id: "github", summary: "GitHub 运行出错", reason: "unknown flag: --slurp" },
+    { extension_id: "kb", summary: "知识库 启动失败", reason: "知识库运行代次已失效" },
+  ].map((a) => ({ ...a, id: a.extension_id, dismiss_id: a.extension_id, kind: "extension", severity: "danger" }));
+  const h = loadAlerts({ alerts, realI18n: true });
+  const ctx = loadWorkbenchStatus();
+  const wb = () => ctx.window.duomuWorkbenchTodayStatus.render({
+    esc: String, ico: () => "", pending: new Map(), now: new Date(), outcomes: [],
+    state: { alerts: h.exported.activeAlertItems },
+  });
+  h.exported.renderResourceAlerts();
+  for (const lang of ["zh", "en", "zh"]) {
+    h.i18n.setLang(lang);
+    ctx.DuomuI18n.setLang(lang);
+    assert.match(h.bar.innerHTML, lang === "zh" ? /GitHub 运行出错，点击查看设置/ : /GitHub encountered an error. View settings/);
+    assert.match(h.bar.innerHTML, lang === "zh" ? /命令行工具.*不支持/ : /The command-line tool does not support/);
+    assert.match(wb(), lang === "zh" ? /class="meta">点击查看设置</ : /class="meta">View settings</);
+    assert.match(wb(), lang === "zh" ? /知识库 启动失败<\/strong>/ : /Knowledge Base failed to start<\/strong>/);
+    for (const html of [h.bar.innerHTML, wb()]) {
+      assert.match(html, /href="#\/auto\/hooks\/ext\/github"/);
+      assert.match(html, /href="#\/auto\/hooks\/ext\/kb"/);
+      assert.match(html, lang === "zh" ? /知识库 启动失败/ : /Knowledge Base failed to start/);
+      assert.match(html, /data-ta-snooze-open="github"/);
+      assert.match(html, /data-resource-dismiss="kb"/);
+      assert.doesNotMatch(html, /data-resource-mute|>[^<]*--slurp/);
+      if (lang === "en") assert.doesNotMatch(html, /\p{Script=Han}/u);
+    }
+  }
 });

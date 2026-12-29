@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 const (
@@ -28,6 +32,11 @@ const (
 	searchSessionDiskCacheTTL    = 60 * time.Second
 	searchSessionDiskMetaMaxRead = 256 << 10
 	searchSessionBgPacingDelay   = 5 * time.Millisecond
+	nodeSearchBusyTimeoutMS      = 5000
+	nodeSearchOpenMaxAttempts    = 12
+	nodeSearchOpenRetryBase      = 15 * time.Millisecond
+	nodeSearchOpenRetryMaxWait   = 200 * time.Millisecond
+	nodeSearchOpenRetryBudget    = 5 * time.Second
 	searchSessionBgCatchupDelay  = 250 * time.Millisecond
 	searchSessionBgCatchupBatch  = 25
 	searchSessionColdReadPaceN   = 16
@@ -64,6 +73,48 @@ func sanitizeSingleLineHeader(s string, maxLen int) string {
 	return s
 }
 
+func isSQLiteBusyOrLocked(err error) bool {
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	primary := se.Code() & 0xff
+	return primary == kbSQLiteCodeBusy || primary == kbSQLiteCodeLocked
+}
+
+func retryNodeSearchOpenBusy(fn func() error) error {
+	deadline := time.Now().Add(nodeSearchOpenRetryBudget)
+	delay := nodeSearchOpenRetryBase
+	var lastErr error
+	for attempt := 0; attempt < nodeSearchOpenMaxAttempts; attempt++ {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if !isSQLiteBusyOrLocked(err) {
+			return err
+		}
+		lastErr = err
+		remaining := time.Until(deadline)
+		if remaining <= 0 || attempt+1 >= nodeSearchOpenMaxAttempts {
+			break
+		}
+		wait := delay + time.Duration(rand.Int64N(int64(delay/2)+1))
+		if wait > nodeSearchOpenRetryMaxWait {
+			wait = nodeSearchOpenRetryMaxWait
+		}
+		if wait > remaining {
+			wait = remaining
+		}
+		time.Sleep(wait)
+		delay *= 2
+		if delay > nodeSearchOpenRetryMaxWait {
+			delay = nodeSearchOpenRetryMaxWait
+		}
+	}
+	return lastErr
+}
+
 // openNodeSearchDB opens a standalone lightweight SQLite FTS5 database on a
 // Node so each computer indexes and searches its own transcripts locally
 // without shipping transcript bodies to the Hub.
@@ -71,7 +122,11 @@ func openNodeSearchDB(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	dsn, err := sqliteFileDSN(path, fmt.Sprintf("_pragma=busy_timeout(%d)&_txlock=immediate", nodeSearchBusyTimeoutMS))
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -80,26 +135,52 @@ func openNodeSearchDB(path string) (*sql.DB, error) {
 	if err := db.QueryRow(`PRAGMA page_count`).Scan(&initPages); err == nil && initPages == 0 {
 		_, _ = db.Exec(`PRAGMA auto_vacuum=INCREMENTAL`)
 	}
-	pragmas := `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=16777216;`
-	if _, err := db.Exec(pragmas + searchDocumentSchema); err != nil {
+	if err := retryNodeSearchOpenBusy(func() error {
+		var mode string
+		if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+			return err
+		}
+		if strings.EqualFold(mode, "wal") {
+			return nil
+		}
+		return db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&mode)
+	}); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err := migrateSearchDocsRowID(db); err != nil {
+	if err := retryNodeSearchOpenBusy(func() error {
+		_, err := db.Exec(`PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=16777216;`)
+		return err
+	}); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err := migrateSearchFTSContentless(db); err != nil {
+	if err := retryNodeSearchOpenBusy(func() error {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(searchDocumentSchema); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err := migrateSearchSessionState(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if err := migrateSearchDocsProject(db); err != nil {
-		db.Close()
-		return nil, err
+	for _, migrate := range []func(*sql.DB) error{
+		migrateSearchDocsRowID,
+		migrateSearchFTSContentless,
+		migrateSearchSessionState,
+		migrateSearchDocsProject,
+	} {
+		if err := retryNodeSearchOpenBusy(func() error {
+			return migrate(db)
+		}); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return db, nil
 }
