@@ -6,6 +6,7 @@ duomuApp.register(function* (shared) {
     get loadMainSearchPreview() { return loadMainSearchPreview; },
     get quoteSearchHit() { return quoteSearchHit; },
     get searchMainChat() { return searchMainChat; },
+    get searchMainChatNow() { return searchMainChatNow; },
     get renderMainSearchHits() { return renderMainSearchHits; },
   };
 
@@ -204,17 +205,34 @@ duomuApp.register(function* (shared) {
     return typeof bm?.project === "string" && bm.project.trim().toLowerCase() === want;
   }
 
+  // Bookmarks live in the page, so their search never waits for the hub.
+  function searchBookmarks(q, strictProject) {
+    const bookmarks = shared.matchBookmarksForSearch(q).filter((bm) => bookmarkMatchesStrictProject(bm, strictProject));
+    const group = !q ? "search.groupAllBookmarks" : "";
+    const hits = bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id, group }));
+    return { hits, total: hits.length };
+  }
+
+  const strictProjectOf = (scopeOpts) => scopeOpts?.strict && scopeOpts?.project ? String(scopeOpts.project) : "";
+  const onlyBookmarks = (q, scope) => scope === "bookmarks" || shared.parseBookmarkSearchQuery(q).onlyBookmark;
+
+  // What the page already holds, in the order the hub's answer will have.
+  // Messages carry no project, so a strict search leaves them to the hub.
+  function searchMainChatNow(q, scope, scopeOpts = null) {
+    const strictProject = strictProjectOf(scopeOpts);
+    if (onlyBookmarks(q, scope)) return searchBookmarks(q, strictProject);
+    const parsed = taskQuery.parse(q);
+    const pageSize = q ? searchPageSize : browsePageSize;
+    const chat = strictProject || (parsed.status && !parsed.textQuery) ? [] : shared.searchLocalEntries(q, pageSize);
+    // Older matches may still come: hold tasks and bookmarks that belong after them.
+    const { hits } = firstMainPage(q, parsed, strictProject, { results: chat, has_more: true, next_cursor: "local" }, false);
+    return { hits, total: null };
+  }
+
   async function searchMainChat(q, scope, signal, pageState = "", scopeOpts = null) {
-    const strictProject = scopeOpts?.strict && scopeOpts?.project ? String(scopeOpts.project) : "";
-    const bookmarkQuery = shared.parseBookmarkSearchQuery(q);
-    const onlyBookmarks = scope === "bookmarks" || bookmarkQuery.onlyBookmark;
-    const parsed = taskQuery.parse(onlyBookmarks ? "" : q);
-    if (onlyBookmarks) {
-      const bookmarks = shared.matchBookmarksForSearch(q).filter((bm) => bookmarkMatchesStrictProject(bm, strictProject));
-      const group = !q ? "search.groupAllBookmarks" : "";
-      const bookmarkHits = bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id, group }));
-      return { hits: bookmarkHits, total: bookmarkHits.length };
-    }
+    const strictProject = strictProjectOf(scopeOpts);
+    if (onlyBookmarks(q, scope)) return searchBookmarks(q, strictProject);
+    const parsed = taskQuery.parse(q);
 
     const browse = !q;
     const pureStatusFilter = !!parsed.status && !parsed.textQuery;
@@ -296,6 +314,12 @@ duomuApp.register(function* (shared) {
       if (signal.aborted) throw err;
       error = true;
     }
+    return firstMainPage(q, parsed, strictProject, data, error);
+  }
+
+  function firstMainPage(q, parsed, strictProject, data, error) {
+    const browse = !q;
+    const pureStatusFilter = !!parsed.status && !parsed.textQuery;
     const localTasks = localTaskMatches(parsed.textQuery, strictProject);
     const allTasks = taskHits([...(data?.workers || []), ...localTasks], parsed)
       .map((task) => ({ ...task, key: "task:" + task.href }));
@@ -325,7 +349,7 @@ duomuApp.register(function* (shared) {
       nonChatTotal: nonChat.length,
       seenKeys,
     };
-    return emitMainPage(state, pageSize, group, error);
+    return emitMainPage(state, browse ? browsePageSize : searchPageSize, browse ? "search.groupRecent" : "", error);
   }
 
   function renderMainSearchHits(hits, q) {
@@ -387,8 +411,8 @@ duomuApp.register(function* (shared) {
       return { items: [{ target: true, role: "assistant", get who() { return taskStatusLabel(hit); }, text: worker?.task || hit.snippet, at: parseTimestamp(hit.at) }] };
     }
 
-    const data = await (0, shared.api)("/api/super/earlier?around=" + encodeURIComponent(hit.id), { signal });
-    const entries = (data.entries || []).filter((e) => !e.removed);
+    const entries = shared.localSearchContext(hit.id, before)
+      || ((await (0, shared.api)("/api/super/earlier?around=" + encodeURIComponent(hit.id), { signal })).entries || []).filter((e) => !e.removed);
     const index = entries.findIndex((e) => e.id === hit.id);
     if (index < 0) return { items: [] };
     return {

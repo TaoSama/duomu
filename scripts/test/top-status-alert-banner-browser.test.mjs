@@ -386,8 +386,12 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
   assert.ok(floodMetrics.composerTop < floodMetrics.vh && floodMetrics.composerBottom <= floodMetrics.vh + 1,
     `mobile composer must stay in viewport (top=${floodMetrics.composerTop}, bottom=${floodMetrics.composerBottom}, vh=${floodMetrics.vh})`);
 
-  // 390px Chinese inline snooze capsule buttons (including 1h and cancel x) are all >=44x44
+  // 390px Chinese inline snooze capsule buttons (including 1h and cancel x) are all >=44x44.
+  // Even when mobile 5-tab prewarms/parks Today (#v-wb) in the background, #v-wb must never
+  // render a duplicate .ta-inline-snooze capsule for the banner snooze opened on #/collie.
   await mobile.locator('#resource-alert-bar [data-ta-snooze-open]').first().click();
+  await mobile.waitForFunction(() => document.querySelector("#v-wb")?.hasAttribute("data-parked") || document.querySelectorAll("#resource-alert-bar .ta-inline-snooze .ta-dur-btn").length === 5);
+  assert.equal(await mobile.locator("#v-wb .ta-inline-snooze").count(), 0, "parked Today (#v-wb) must never render a duplicate inline snooze capsule");
   const zhCapsules = await mobile.locator(".ta-inline-snooze .ta-dur-btn").evaluateAll((els) =>
     els.map((e) => {
       const r = e.getBoundingClientRect();
@@ -398,4 +402,11 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
   for (const b of zhCapsules) {
     assert.ok(b.w >= 43.9 && b.h >= 43.9, `mobile zh inline snooze "${b.text}" must be >=44x44, got ${b.w}x${b.h}`);
   }
+
+  // Committing 1h snooze on #/collie syncs cleanly to parked Today (#v-wb) without stale inline capsules or snoozed rows.
+  await mobile.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
+  await mobile.locator('#mob-tabbar [data-mob-tab="today"]').click();
+  await mobile.locator("#v-wb:not([hidden])").waitFor({ state: "visible" });
+  assert.equal(await mobile.locator("#v-wb .ta-inline-snooze").count(), 0, "Today must not inherit stale inline snooze capsule");
+  assert.equal(await mobile.locator('#v-wb [data-ta-snooze-open="bulk:0"]').count(), 0, "snoozed bulk:0 must disappear from Today after switching tabs");
 });

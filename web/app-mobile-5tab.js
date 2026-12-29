@@ -152,8 +152,11 @@ duomuApp.register(function* (shared) {
 
   const BACK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
   function syncDuomuHeaderButton() {
-    if (!duomuBack) return;
     const on = isMobile5Tab();
+    // While away the drawer is no landmark either; its content is out of reach by CSS.
+    if (on && !drawerOpen && document.body.classList.contains("show-main")) side?.setAttribute("role", "none");
+    else side?.removeAttribute("role");
+    if (!duomuBack) return;
     if (on) {
       if (duomuBack.dataset.mobDrawerBtn !== "1") {
         duomuBack.dataset.mobDrawerBtn = "1";
@@ -218,13 +221,14 @@ duomuApp.register(function* (shared) {
     drawerOpener = opener || document.activeElement;
     drawerRouteHash = shared.normHash?.(location.hash) || location.hash;
     drawerOpen = true;
+    // First: it measures the page, which anything written before would make stale.
+    if (mainEl) shared.setInert(mainEl, true);
     shared.trackOverlay(side, null, () => closeMobileDrawer());
     document.body.classList.add("mob-drawer-open");
     if (scrim) scrim.hidden = false;
-    if (mainEl) mainEl.inert = true;
     side.setAttribute("aria-modal", "true");
     syncDuomuHeaderButton();
-    shared.renderSide?.();
+    shared.tabShell.afterPaint(() => { if (drawerOpen) shared.renderSide?.(); });
     requestAnimationFrame(() => {
       if (drawerOpen) (drawerCloseBtn || (0, shared.$)("#side-search-input"))?.focus({ preventScroll: true });
     });
@@ -237,13 +241,12 @@ duomuApp.register(function* (shared) {
     drawerRouteHash = "";
     document.body.classList.remove("mob-drawer-open");
     if (scrim) scrim.hidden = true;
-    if (mainEl) mainEl.inert = false;
     side?.removeAttribute("aria-modal");
     syncDuomuHeaderButton();
-    if (restoreFocus && drawerOpener && drawerOpener.isConnected && !drawerOpener.hidden) {
-      drawerOpener.focus({ preventScroll: true });
-    }
+    const opener = drawerOpener;
     drawerOpener = null;
+    if (mainEl) shared.setInert(mainEl, false);
+    if (restoreFocus && opener?.isConnected && !opener.hidden) opener.focus({ preventScroll: true });
   }
 
   // Close drawer and release main.inert on any real route navigation (e.g. browser Back),

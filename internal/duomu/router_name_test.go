@@ -29,6 +29,7 @@ type fakeHerdr struct {
 	onAgentGet       func()
 	processInfoError *HerdrError
 	readError        *HerdrError
+	readErrorAfter   int // this many pane.read calls succeed before readError applies
 	// recentUnwrappedError fails only recent_unwrapped reads, letting a test
 	// keep the detection footer readable while the settlement screen is not.
 	recentUnwrappedError *HerdrError
@@ -376,7 +377,7 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		return map[string]any{"process_info": info}, nil
 	case "pane.read":
-		if f.readError != nil {
+		if f.readError != nil && len(f.reads) >= f.readErrorAfter {
 			return nil, f.readError
 		}
 		if f.recentUnwrappedError != nil && str("source") == "recent_unwrapped" {
@@ -593,6 +594,9 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 		bypassRelaunchAttempts: map[string]int{}}
 	srv.sup = sp
 	t.Cleanup(func() { sp.routerFilesWG.Wait() })
+	// A tick can start the Router in the background. It writes the manual and
+	// memory under dir, so it has to finish before TempDir removes them.
+	t.Cleanup(func() { waitRouterLaunch(t, sp) })
 	return sp
 }
 
