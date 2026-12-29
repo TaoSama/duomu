@@ -14,6 +14,7 @@ duomuApp.register(function* (shared) {
   const FOLD_HEADER_QUERY = "(min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse)";
   const MIN_SESSION_TITLE_W = 72;
   const MIN_SEG_ROW_TITLE_W = 110;
+  const MIN_VISIBLE_CHARS = 5;
   const MIN_CWD_W = 36;
   const HEAD_SELECTORS = ["#v-duomu > .d-head", "#v-ext > .d-head", "#detail > .d-head"];
 
@@ -34,6 +35,7 @@ duomuApp.register(function* (shared) {
 
   function clearHead(head) {
     head.removeAttribute("data-hdr-seg-wrap");
+    head.querySelector(".d-meta")?.removeAttribute("data-hdr-meta-tight");
     head.querySelectorAll("[data-hdr-fit-hide]").forEach((el) => el.removeAttribute("data-hdr-fit-hide"));
   }
 
@@ -89,6 +91,26 @@ duomuApp.register(function* (shared) {
     return { nameEl, badges: list, where: null };
   }
 
+  function textTooNarrow(el, minChars, fallbackPx) {
+    if (!el || !isVisible(el)) return false;
+    const text = el.textContent.trim();
+    if (!text) return false;
+    if (el.scrollWidth <= el.clientWidth + 1) return false;
+    if (typeof document.createTreeWalker !== "function" || typeof document.createRange !== "function") {
+      return el.clientWidth < Math.min(el.scrollWidth, fallbackPx) - 0.5;
+    }
+    const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+    if (!node) return el.clientWidth < Math.min(el.scrollWidth, fallbackPx) - 0.5;
+    const chars = [...node.data];
+    const target = Math.min(chars.length, minChars);
+    let off = 0;
+    for (let i = 0; i < target; i++) off += chars[i].length;
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, off);
+    return el.clientWidth < range.getBoundingClientRect().width - 0.5;
+  }
+
   function nameOverflows(head, nameEl, badges) {
     const nameRect = nameEl.getBoundingClientRect();
     if (nameRect.width <= 0) return false;
@@ -96,7 +118,7 @@ duomuApp.register(function* (shared) {
     const titleSpan = nameEl.firstElementChild;
     if (titleSpan && head.parentElement?.id !== "v-duomu") {
       const minW = Math.min(titleSpan.scrollWidth, MIN_SESSION_TITLE_W);
-      if (titleSpan.clientWidth < minW - 0.5) return true;
+      if (titleSpan.clientWidth < minW - 0.5 || textTooNarrow(titleSpan, MIN_VISIBLE_CHARS, MIN_SESSION_TITLE_W)) return true;
     }
     for (const badge of badges) {
       if (badge.hasAttribute("data-hdr-fit-hide")) continue;
@@ -106,14 +128,14 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  function metaOverflows(meta) {
+  function metaOverflows(meta, checkChildClip = false) {
     const mr = meta.getBoundingClientRect();
     if (mr.width <= 0) return false;
     if (meta.scrollWidth > meta.clientWidth + 1) return true;
     for (const child of meta.children) {
       if (!isVisible(child) || !child.textContent.trim()) continue;
       const cr = child.getBoundingClientRect();
-      if (child.scrollWidth > child.clientWidth + 1 || cr.right > mr.right + 0.5) return true;
+      if ((checkChildClip && child.scrollWidth > child.clientWidth + 1) || cr.right > mr.right + 0.5) return true;
     }
     return false;
   }
@@ -158,6 +180,7 @@ duomuApp.register(function* (shared) {
   function fitDuomuMeta(head) {
     const meta = head.querySelector(".d-meta");
     if (!meta) return;
+    meta.removeAttribute("data-hdr-meta-tight");
     const model = meta.querySelector("#router-model");
     const queue = meta.querySelector("#router-queue");
     const status = meta.querySelector("#router-status");
@@ -179,14 +202,26 @@ duomuApp.register(function* (shared) {
       qKind === "paused" ? queue : null,
       sKind === "problem" ? status : null,
     ].filter(Boolean);
+    const problemEls = new Set([
+      qKind === "paused" ? queue : null,
+      sKind === "problem" ? status : null,
+    ].filter(Boolean));
     for (const el of dropOrder) {
-      if (!metaOverflows(meta)) break;
+      if (!metaOverflows(meta, true)) break;
       if (!isVisible(el) || !el.textContent.trim()) continue;
+      if (problemEls.has(el) && !meta.hasAttribute("data-hdr-meta-tight")) {
+        meta.setAttribute("data-hdr-meta-tight", "");
+        if (!metaOverflows(meta, true)) break;
+      }
       if (el.parentElement === meta) {
         const remaining = [...meta.children].some((c) => c !== el && isVisible(c) && c.textContent.trim());
         if (!remaining) break;
       }
       el.setAttribute("data-hdr-fit-hide", "");
+    }
+    if (meta.hasAttribute("data-hdr-meta-tight")) {
+      const visibleCount = [...meta.children].filter((c) => isVisible(c) && c.textContent.trim()).length;
+      if (visibleCount <= 1) meta.removeAttribute("data-hdr-meta-tight");
     }
   }
 
@@ -198,10 +233,7 @@ duomuApp.register(function* (shared) {
     const detailOverflows = () => {
       if (metaOverflows(meta)) return true;
       if (ctx && isVisible(ctx) && ctx.scrollWidth > ctx.clientWidth + 1) return true;
-      if (cwd && isVisible(cwd) && cwd.textContent.trim()) {
-        const minCwd = Math.min(cwd.scrollWidth, MIN_CWD_W);
-        if (cwd.clientWidth < minCwd - 0.5) return true;
-      }
+      if (textTooNarrow(cwd, MIN_VISIBLE_CHARS, MIN_CWD_W)) return true;
       return false;
     };
     const dropOrder = [
@@ -214,6 +246,15 @@ duomuApp.register(function* (shared) {
       if (!detailOverflows()) break;
       if (!isVisible(el) || !el.textContent.trim()) continue;
       el.setAttribute("data-hdr-fit-hide", "");
+    }
+  }
+
+  function fitExtMeta(head) {
+    const meta = head.querySelector(".d-meta");
+    if (!meta) return;
+    const cwd = meta.querySelector("#x-cwd");
+    if (cwd && isVisible(cwd) && (metaOverflows(meta) || textTooNarrow(cwd, MIN_VISIBLE_CHARS, MIN_CWD_W))) {
+      cwd.setAttribute("data-hdr-fit-hide", "");
     }
   }
 
@@ -247,6 +288,7 @@ duomuApp.register(function* (shared) {
     const viewId = head.parentElement?.id;
     if (viewId === "v-duomu") fitDuomuMeta(head);
     else if (viewId === "detail") fitDetailMeta(head);
+    else if (viewId === "v-ext") fitExtMeta(head);
   }
 
   function fitAll() {

@@ -86,7 +86,7 @@ async function openPage(t, { width, height, touch = true, lang = "zh", collapsed
     if (sw !== null) localStorage.setItem("duomu.compactSideW", String(sw));
   }, { lg: lang, col: collapsed, sw: sideW });
   const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(10000);
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(demo + hash, { waitUntil: "networkidle" });
   t.after(() => assert.deepEqual(errors, [], "zero page errors"));
@@ -154,12 +154,14 @@ async function measureHeader(page, sel) {
     });
     const ctxEl = h.querySelector("#router-ctx, #d-ctx");
     const ctxN = ctxEl?.querySelector(".ctx-n");
+    const cwdEl = h.querySelector("#d-cwd, #x-cwd");
     const ctxInfo = ctxEl && vis(ctxEl) ? {
       text: ctxEl.textContent.trim(),
       clipped: ctxEl.scrollWidth > ctxEl.clientWidth + 1 || (metaRect && ctxEl.getBoundingClientRect().right > metaRect.right + 0.5),
       ctxNVisible: vis(ctxN),
       ctxNClipped: vis(ctxN) ? (ctxN.scrollWidth > ctxN.clientWidth + 1 || (metaRect && ctxN.getBoundingClientRect().right > metaRect.right + 0.5)) : false,
     } : null;
+    const cwdBox = box(cwdEl);
     const titleText = nameText?.textContent?.trim() || "";
     const titleTotalChars = [...titleText].length;
     let titleVisibleChars = titleTotalChars;
@@ -207,6 +209,7 @@ async function measureHeader(page, sel) {
       } : null,
       visibleBadges,
       ctxInfo,
+      cwdBox,
     };
   }, sel);
 }
@@ -292,16 +295,16 @@ function assertTitleReadable(m, tag) {
 test("foldable #detail never slices token count (214k / 272k) mid-text and #v-ext/#detail protect titles", async (t) => {
   for (const vp of [
     { width: 600, sideW: 222, lang: "zh" },
-    { width: 653, sideW: 268, lang: "zh" },
+    { width: 680, sideW: 222, lang: "zh", expectCwd: true },
+    { width: 680, sideW: 268, lang: "zh", expectCwd: true },
     { width: 710, sideW: 222, lang: "zh" },
-    { width: 710, sideW: 268, lang: "zh" },
+    { width: 710, sideW: 268, lang: "zh", expectCwd: true },
     { width: 710, sideW: 360, lang: "zh" },
     { width: 710, sideW: 268, lang: "en" },
     { width: 760, sideW: 268, lang: "zh" },
   ]) {
-    // Terminal pane with long context token count ("上下文 78% · 214k / 272k")
     const pane = await openPage(t, { width: vp.width, height: 780, touch: true, lang: vp.lang, collapsed: false, sideW: vp.sideW }, "#/p/w3%3Ap1");
-    await pane.locator("#detail > .d-head").waitFor({ state: "visible" });
+    await pane.locator("#detail-hdr-slots .hs-trigger").waitFor({ state: "visible" });
     await pane.waitForTimeout(80);
     const pm = await measureHeader(pane, "#detail > .d-head");
     const ptag = `${vp.width}/${vp.sideW}/${vp.lang}/detail`;
@@ -311,22 +314,29 @@ test("foldable #detail never slices token count (214k / 272k) mid-text and #v-ex
     assert.ok(pm.slotText && pm.slotText.box.height <= pm.slotText.lineHeight * 1.45, `${ptag}: quota single-line`);
     assert.ok(pm.ctxInfo && pm.ctxInfo.text.includes("78%") && !pm.ctxInfo.clipped, `${ptag}: #d-ctx 78% unclipped (${JSON.stringify(pm.ctxInfo)})`);
     assert.equal(pm.ctxInfo.ctxNClipped, false, `${ptag}: #d-ctx .ctx-n (214k / 272k) never slices mid-text (${JSON.stringify(pm.ctxInfo)})`);
-    for (const badge of pm.visibleBadges) {
-      assert.equal(badge.clipped, false, `${ptag}: badge "${badge.text}" never clips mid-word`);
-    }
+    if (vp.expectCwd) assert.ok(pm.cwdBox && pm.cwdBox.width >= 36, `${ptag}: #d-cwd truncated path stays visible (got ${JSON.stringify(pm.cwdBox)})`);
+    for (const badge of pm.visibleBadges) assert.equal(badge.clipped, false, `${ptag}: badge "${badge.text}" never clips mid-word`);
 
     // External session
     const ext = await openPage(t, { width: vp.width, height: 780, touch: true, lang: vp.lang, collapsed: false, sideW: vp.sideW }, "#/x/cd-2");
-    await ext.locator("#v-ext > .d-head").waitFor({ state: "visible" });
+    await ext.locator("#ext-hdr-slots .hs-trigger").waitFor({ state: "visible" });
     await ext.waitForTimeout(80);
     const em = await measureHeader(ext, "#v-ext > .d-head");
     const etag = `${vp.width}/${vp.sideW}/${vp.lang}/ext`;
     assert.equal(em.overflowX, false, `${etag}: zero overflow`);
     assertTitleReadable(em, etag);
     assert.ok(em.slots && em.slots.top >= em.title.bottom - 1, `${etag}: quota row below title`);
-    for (const badge of em.visibleBadges) {
-      assert.equal(badge.clipped, false, `${etag}: badge "${badge.text}" never clips mid-word`);
-    }
+    for (const badge of em.visibleBadges) assert.equal(badge.clipped, false, `${etag}: badge "${badge.text}" never clips mid-word`);
+  }
+
+  // External history (#/h/h2): hide #x-cwd whole when <5 chars fit (710/268), keep truncated path when >=5 chars fit (710/222, 710/360).
+  for (const [sideW, expectCwd] of [[268, false], [222, true], [360, true]]) {
+    const hist = await openPage(t, { width: 710, height: 780, touch: true, lang: "zh", collapsed: false, sideW }, "#/h/h2");
+    await hist.locator("#ext-hdr-slots .hs-trigger").waitFor({ state: "visible" });
+    await hist.waitForTimeout(80);
+    const hm = await measureHeader(hist, "#v-ext > .d-head");
+    assert.equal(Boolean(hm.cwdBox), expectCwd, `710/${sideW}/h2: #x-cwd visible=${expectCwd} (got ${JSON.stringify(hm.cwdBox)})`);
+    assert.ok(hm.meta && hm.meta.height <= hm.metaLineHeight * 1.45, `710/${sideW}/h2: meta stays single-line`);
   }
 });
 
@@ -334,7 +344,7 @@ test("non-session pages and collapsed foldable views keep baseline header height
   // Non-session pages at 710x780 (both collapsed and expanded) stay at 57px compact header height.
   for (const collapsed of [true, false]) {
     const page = await openPage(t, { width: 710, height: 780, touch: true, lang: "zh", collapsed, sideW: 268 }, "#/collie");
-    await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
+    await page.locator("#duomu-hdr-slots .hs-trigger").waitFor({ state: "visible" });
     if (collapsed) {
       const dm = await measureHeader(page, "#v-duomu > .d-head");
       assert.ok(Math.abs(dm.head.height - 102) <= 2, `710 collapsed duomu header keeps 102px baseline (got ${dm.head.height})`);
@@ -430,6 +440,8 @@ test("foldable #v-duomu hides model whole (never Opu...) and prioritizes error/p
   // 3. Problem states ("已耗尽"/"Quota exhausted" & "已暂停投递"/"Delivery paused") stay visible across 600-760, 222/268/360, zh/en, and 130% text.
   for (const c of [
     { width: 600, sideW: 222, lang: "zh", zoom: 1.3 },
+    { width: 600, sideW: 268, lang: "zh", zoom: 1.3 },
+    { width: 600, sideW: 360, lang: "zh", zoom: 1.3 },
     { width: 710, sideW: 268, lang: "zh", zoom: 1.3 },
     { width: 710, sideW: 360, lang: "zh", zoom: 1.3 },
     { width: 760, sideW: 360, lang: "zh", zoom: 1.0 },

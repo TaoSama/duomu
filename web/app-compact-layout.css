@@ -210,6 +210,9 @@
   .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta {
     flex-wrap: nowrap; gap: 0 8px;
   }
+  .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta[data-hdr-meta-tight] {
+    column-gap: 4px;
+  }
   .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta > *,
   .app:not(.sidebar-collapsed) #v-duomu > .d-head .d-meta > #router-model {
     flex: none; overflow: visible; text-overflow: clip; max-width: none;
