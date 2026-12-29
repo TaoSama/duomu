@@ -869,14 +869,14 @@ func TestInboxDraftCompletedWhilePaneWasGoneIsNotSent(t *testing.T) {
 	f := newDraftWorkerTest(t)
 	f.pane.completionSeq = 5
 	id := f.start(t)
-	f.sp.tick(t.Context())
+	f.tick(t)
 	delete(f.herdr.panes, f.worker.PaneID)
-	f.sp.tick(t.Context())
+	f.tick(t)
 	f.finish(t, "Completed draft while gone.")
 	f.pane.completionSeq++
 	f.herdr.panes[f.worker.PaneID] = f.pane
-	f.sp.tick(t.Context()) // restore the pane in done state
-	f.sp.tick(t.Context()) // do not replay the completion as an ordinary reply
+	f.tick(t) // restore the pane in done state
+	f.tick(t) // do not replay the completion as an ordinary reply
 	f.check(t, id, "pending", "", 0)
 	f.restoreState(t)
 	if f.worker.DraftTrigger != "" || f.worker.CompletionSeq != f.pane.completionSeq {

@@ -3,9 +3,11 @@ package duomu
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +137,7 @@ func newDraftWorkerTest(t *testing.T) *draftWorkerTest {
 	s, f, pane := chatServer(t, 0, "codex")
 	sp, h, dir := newExtTestHubOn(t, s)
 	sp.transcripts, sp.lastScreen = map[string]*transcript{}, map[string]screenMark{}
+	sp.unanswered = map[string]time.Time{}
 	t.Setenv("CODEX_HOME", dir)
 	w := &Worker{Name: "larkx-draft", Kind: "codex", PaneID: pane, Conv: "larkx:chat", Thread: "ext:larkx:chat", Status: "idle"}
 	sp.st.Workers[w.Name] = w
@@ -168,9 +171,27 @@ func (f *draftWorkerTest) start(t *testing.T) string {
 	return d.ID
 }
 
+// tick runs one full tick. A tick only waits a moment for the agent list and
+// leaves a slower one to the next tick, so finish that list and tick again.
+func (f *draftWorkerTest) tick(t *testing.T) {
+	t.Helper()
+	for {
+		f.sp.tick(t.Context())
+		f.sp.tickAgentPolls.mu.Lock()
+		pending := slices.Collect(maps.Values(f.sp.tickAgentPolls.poll))
+		f.sp.tickAgentPolls.mu.Unlock()
+		if len(pending) == 0 {
+			return
+		}
+		for _, poll := range pending {
+			<-poll.done
+		}
+	}
+}
+
 func (f *draftWorkerTest) finish(t *testing.T, reply string) {
 	t.Helper()
-	f.sp.tick(t.Context()) // observe the running turn before it finishes
+	f.tick(t) // observe the running turn before it finishes
 	line, err := json.Marshal(map[string]any{
 		"type": "response_item",
 		"payload": map[string]any{"type": "message", "role": "assistant",
@@ -182,7 +203,7 @@ func (f *draftWorkerTest) finish(t *testing.T, reply string) {
 	f.log += string(line) + "\n"
 	writeFiles(t, f.dir, map[string]string{draftWorkerLog: f.log})
 	f.pane.status = "done"
-	f.sp.tick(t.Context())
+	f.tick(t)
 	// A completed draft turn now parks through the same background wait as an
 	// ordinary turn; expire the footer grace so the next tick settles it.
 	f.sp.mu.Lock()
@@ -190,8 +211,8 @@ func (f *draftWorkerTest) finish(t *testing.T, reply string) {
 		f.worker.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
 	}
 	f.sp.mu.Unlock()
-	f.sp.tick(t.Context())
-	f.sp.tick(t.Context()) // let a coexisting conversation turn settle too
+	f.tick(t)
+	f.tick(t) // let a coexisting conversation turn settle too
 }
 
 func (f *draftWorkerTest) restoreState(t *testing.T) {
@@ -228,7 +249,7 @@ func TestInboxDraftDedicatedTurn(t *testing.T) {
 		id := f.start(t)
 		f.pane.status = "done"
 		f.pane.detection = "● Previous final answer\n❯" // no background footer
-		f.sp.tick(t.Context())
+		f.tick(t)
 		// The completed turn parks in the background wait and the delivery gate
 		// keeps the draft out of the pane while the conversation trigger is live.
 		if f.worker.Background == nil || f.worker.ConvTrigger == "" {
@@ -239,7 +260,7 @@ func TestInboxDraftDedicatedTurn(t *testing.T) {
 		f.sp.mu.Lock()
 		f.worker.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
 		f.sp.mu.Unlock()
-		f.sp.tick(t.Context()) // settle the conversation turn first
+		f.tick(t) // settle the conversation turn first
 		outs := f.h.store.outs("conv = ?", f.worker.Conv)
 		if len(outs) != 1 || !strings.Contains(outs[0].Text, "Two files.") {
 			t.Fatalf("the previous turn's final answer must survive the draft overlap: %+v", outs)
@@ -250,8 +271,8 @@ func TestInboxDraftDedicatedTurn(t *testing.T) {
 	t.Run("draft finishes after timeout and restart", func(t *testing.T) {
 		f := newDraftWorkerTest(t)
 		id := f.start(t)
-		f.sp.tick(t.Context())
-		f.sp.tick(t.Context())
+		f.tick(t)
+		f.tick(t)
 		f.h.draftMu.Lock()
 		f.h.drafts[id].CreatedAt = time.Now().Add(-draftTimeout - time.Second)
 		f.h.draftMu.Unlock()
@@ -271,11 +292,11 @@ func TestInboxDraftDedicatedTurn(t *testing.T) {
 	t.Run("draft settles on cancellation", func(t *testing.T) {
 		f := newDraftWorkerTest(t)
 		id := f.start(t)
-		f.sp.tick(t.Context())
+		f.tick(t)
 		f.pane.status = "blocked"
-		f.sp.tick(t.Context())
+		f.tick(t)
 		f.pane.status = "idle"
-		f.sp.tick(t.Context())
+		f.tick(t)
 		f.check(t, id, "error", "", 0)
 		f.restoreState(t)
 		if f.worker.DraftTrigger != "" {
@@ -287,7 +308,7 @@ func TestInboxDraftDedicatedTurn(t *testing.T) {
 func TestInboxDraftClearSurvivesRestartBeforeFlush(t *testing.T) {
 	f := newDraftWorkerTest(t)
 	id := f.start(t)
-	f.sp.tick(t.Context())
+	f.tick(t)
 	f.finish(t, "Draft for review.")
 	f.check(t, id, "done", "Draft for review.", 0)
 	f.restoreState(t) // no flush after the draft settled
@@ -295,7 +316,7 @@ func TestInboxDraftClearSurvivesRestartBeforeFlush(t *testing.T) {
 		t.Fatalf("restarted worker has draft %q and status %q", f.worker.DraftTrigger, f.worker.Status)
 	}
 	f.sp.Ingest("router", f.worker.Thread, routerName, "ordinary", "", f.worker.Name, "")
-	f.sp.tick(t.Context())
+	f.tick(t)
 	if len(f.pane.said) != 2 || !strings.Contains(f.pane.said[1], "ordinary") {
 		t.Fatalf("ordinary turn not delivered after restart: %q", f.pane.said)
 	}
@@ -306,7 +327,7 @@ func TestInboxDraftClearSurvivesRestartBeforeFlush(t *testing.T) {
 func TestInboxDraftDedicatedTurnsAreSeparate(t *testing.T) {
 	f := newDraftWorkerTest(t)
 	first, second := f.start(t), f.start(t)
-	f.sp.tick(t.Context())
+	f.tick(t)
 	if len(f.pane.said) != 1 || !strings.Contains(f.pane.said[0], first) || strings.Contains(f.pane.said[0], second) {
 		t.Fatalf("first prompt contains wrong drafts: %q", f.pane.said)
 	}
@@ -323,15 +344,15 @@ func TestInboxDraftDedicatedTurnsAreSeparate(t *testing.T) {
 func TestInboxDraftRestoredWorkingTurnKeepsDraft(t *testing.T) {
 	f := newDraftWorkerTest(t)
 	id := f.start(t)
-	f.sp.tick(t.Context())
+	f.tick(t)
 	f.herdr.mu.Lock()
 	delete(f.herdr.panes, f.worker.PaneID)
 	f.herdr.mu.Unlock()
-	f.sp.tick(t.Context())
+	f.tick(t)
 	f.herdr.mu.Lock()
 	f.herdr.panes[f.worker.PaneID] = f.pane
 	f.herdr.mu.Unlock()
-	f.sp.tick(t.Context())
+	f.tick(t)
 	f.finish(t, "Restored draft reply.")
 	f.check(t, id, "done", "Restored draft reply.", 0)
 	if f.worker.DraftTrigger != "" {
