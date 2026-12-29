@@ -101,6 +101,19 @@ for (const lang of ["zh", "en"]) {
   });
 }
 
+test("the filters leave room for three whole sessions below them", async (t) => {
+  const page = await openDemo(t);
+  await showSidebar(page);
+  const sessions = await page.evaluate(() => {
+    const list = document.querySelector(".side-scroll").getBoundingClientRect();
+    return [...document.querySelectorAll("#side-groups .item")].filter((row) => {
+      const r = row.getBoundingClientRect();
+      return r.height > 0 && r.top >= list.top && r.bottom <= list.bottom;
+    }).length;
+  });
+  assert.ok(sessions >= 3, `${sessions} whole sessions in sight`);
+});
+
 test("the last computer filters and clears after unfolding, and the folded drawer keeps its one-row strip", async (t) => {
   const page = await openDemo(t, { viewport: FOLDED });
   await page.setViewportSize(UNFOLDED);

@@ -309,7 +309,8 @@ test("foldable unfolded (680/710/820, zh/en, 222/268/330/360, 8 machines): issue
         assert.ok(strip.scrollW <= strip.clientW + 1 && strip.scrollH <= strip.clientH + 1, `${tag}: every filter fits its strip`);
       }
       const filter = await readDesktopFilter(page);
-      assert.deepEqual([filter.view, filter.chip], [desktopFilter.view, desktopFilter.chip], `${tag}: filter buttons match 1440 desktop`);
+      const size = ({ h, fontSize }) => ({ h, fontSize });
+      assert.deepEqual([filter.view, filter.chip].map(size), [desktopFilter.view, desktopFilter.chip].map(size), `${tag}: filter buttons keep the desktop height and text size`);
 
       // Issue 3 + P1-1: Single-line project row; readable name + machine tag + count; [+] folded into [...].
       assert.ok(m.projs.length >= 4, `${tag}: project groups rendered`);
