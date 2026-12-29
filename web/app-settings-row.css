@@ -472,3 +472,11 @@
   }
   .set-row .tm-clock-rm { --hit-inset-y: calc((24px - var(--hit-min)) / 2); }
 }
+
+/* Narrow phone (<=380px): tighten horizontal padding on the 4-option skin segmented control
+   so all four options stay on one row without affecting >=390px or desktop. */
+@media (max-width: 380px) {
+  :is(.set-row, .set-row-group, .set-row-field, .set-row-field-wrap) .seg[data-pref="skin"] > button {
+    padding: 0 7px;
+  }
+}

@@ -419,3 +419,9 @@
   .mt-inline-row > .pick,
   .mt-inline-row > .mt-msel { flex: 1 1 160px; }
 }
+
+/* Keep 8px clearance around .mt-chat-q's .input-hit expansion on phones only; 600+/landscape stay at baseline 6px/4px. */
+@media (max-width: 599.98px) {
+  .mt-chat-pick { gap: 8px; }
+  .mt-chat-pick .mt-msel-pop { margin-top: 8px; }
+}
