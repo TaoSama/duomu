@@ -1258,6 +1258,7 @@ class MessageViewTest(unittest.TestCase):
         self.assertEqual(rows[0]["view"]["nodes"][0]["children"][0]["key"], "img_v3_topic_cover")
 
         # 7) Unresolvable non-empty image logs sanitized warning without leaking filenames/URLs/keys.
+        message_view._reset_cover_log_limit()
         media_unres = U.L.entities.MediaContent(
             key="file_v3_unres", name="secret_chat_name.mp4", size=1024, mime="video/mp4", duration=2000,
         )
@@ -1271,6 +1272,55 @@ class MessageViewTest(unittest.TestCase):
         self.assertIn("video cover key unresolved", joined)
         self.assertNotIn("secret_chat_name", joined)
         self.assertNotIn("secret_token_xyz", joined)
+
+    def test_video_cover_prefers_plain_keys_over_secure_handles_malformed_urls_and_logs_empty_rate_limited(self):
+        # P2-1: plain keys across all variants take priority over urls and secureKey on earlier variants.
+        self.assertEqual(message_view._image_set_key({
+            "origin": {
+                "secureKey": "img_v3_origin_sec",
+                "urls": ["https://internal-api-lark-file.feishu.cn/static-resource/v1/img_v3_origin_url"],
+            },
+            "cover": {"key": "img_v3_cover_plain"},
+        }), "img_v3_cover_plain")
+        self.assertEqual(message_view._image_set_key({
+            "origin": {"secureKey": "img_v3_origin_sec"},
+            "middle": {"urls": ["https://internal-api-lark-file.feishu.cn/static-resource/v1/img_v3_mid_url"]},
+        }), "img_v3_mid_url")
+        self.assertEqual(message_view._image_set_key({
+            "origin": {"secureUrls": ["https://internal-api-lark-file.feishu.cn/keys/img_v3_sec_url"]},
+            "intact": {"secureKey": "img_v3_intact_sec"},
+        }), "img_v3_intact_sec")
+
+        # P2-2: malformed IPv6 URL never raises ValueError and falls through to valid fallback or empty.
+        self.assertEqual(message_view._image_set_key({
+            "origin": {"urls": ["https://[bad/download/messages/1/keys/img_v3_broken"]},
+            "cover": {"key": "img_v3_after_bad_url"},
+        }), "img_v3_after_bad_url")
+        media_bad = U.L.entities.MediaContent(
+            key="file_v3_bad_url", name="safe.mp4", size=1024, mime="video/mp4", duration=2000,
+        )
+        media_bad.image.origin.urls.append("https://[bad/download/messages/1/keys/img_v3_broken")
+        view_bad, _ = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.MEDIA, "content": media_bad.SerializeToString()}),
+        )
+        self.assertEqual(view_bad["nodes"][0]["kind"], "video")
+        self.assertNotIn("children", view_bad["nodes"][0])
+
+        # P2-3: empty image object (or unknown protobuf fields) still logs a rate-limited sanitized warning.
+        message_view._reset_cover_log_limit()
+        media_empty = U.L.entities.MediaContent(
+            key="file_v3_empty_img", name="private_video_title.mp4", size=2048, mime="video/mp4", duration=5000,
+        )
+        with self.assertLogs("larkx", level="WARNING") as cm:
+            for _ in range(3):
+                view_e, _ = message_view.describe(
+                    U, message_view.decode(U, {"type": message_view.MEDIA, "content": media_empty.SerializeToString()}),
+                )
+                self.assertNotIn("children", view_e["nodes"][0])
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("image_fields=empty", cm.output[0])
+        self.assertNotIn("private_video_title", cm.output[0])
+        self.assertNotIn("file_v3_empty_img", cm.output[0])
 
 
 if __name__ == "__main__":

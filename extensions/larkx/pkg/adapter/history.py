@@ -38,6 +38,8 @@ _SAMPLE_SOURCE = uuid.uuid4().hex
 
 
 def _raise_media_error(exc, *, too_large_msg):
+    if isinstance(exc, Error):
+        raise
     if isinstance(exc, ValueError):
         if "过大" in str(exc):
             log.warning("inbox media download failed: code=media_too_large")
@@ -56,12 +58,18 @@ def _raise_media_error(exc, *, too_large_msg):
         if status == 429 or (status is not None and status >= 500):
             log.warning("inbox media download failed: code=not_ready status=%s", status)
             raise Error("not_ready", f"飞书附件服务暂不可用（HTTP {status}）") from exc
+        log.warning("inbox media download failed: code=media_http_error status=%s", status)
+        msg = f"飞书附件请求失败（HTTP {status}）" if status is not None else "飞书附件请求失败"
+        raise Error("media_http_error", msg) from exc
     elif isinstance(exc, (Timeout, TimeoutError)):
         log.warning("inbox media download failed: code=timeout")
         raise Error("timeout", "飞书附件下载超时") from exc
     elif isinstance(exc, (RequestException, OSError)):
         log.warning("inbox media download failed: code=not_ready err=%s", type(exc).__name__)
-        raise Error("not_ready", f"飞书附件下载失败：{exc}") from exc
+        raise Error("not_ready", f"飞书附件下载失败（{type(exc).__name__}）") from exc
+    if isinstance(exc, Exception):
+        log.warning("inbox media download failed: code=internal err=%s", type(exc).__name__)
+        raise Error("internal", f"飞书附件下载异常（{type(exc).__name__}）") from exc
     raise
 
 
@@ -676,7 +684,7 @@ class History:
             os.chmod(tmp, 0o600)
             _, mime, size = media.download(auth, url, out_path=tmp, max_bytes=max_bytes)
             if not size or size > max_bytes:
-                raise ValueError("飞书附件内容无效")
+                raise Error("internal", "飞书附件内容无效")
             os.chmod(tmp, 0o600)
             os.replace(tmp, target)
         except BaseException as exc:

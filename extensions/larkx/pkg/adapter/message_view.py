@@ -2,6 +2,8 @@
 import datetime as dt
 import logging
 import re
+import threading
+import time
 from urllib.parse import unquote, urlparse
 
 import forward_view
@@ -35,6 +37,31 @@ _DISALLOWED_KEY_PREFIXES = frozenset({"http", "https", "data", "file", "ftp", "m
 _URL_RESOURCE_KEY = re.compile(r"/(?:keys|static-resource(?:/v\d+)?)/([^/?#~]+)")
 _IMAGE_SET_VARIANTS = ("origin", "intact", "cover", "middle", "thumbnail",
                        "middleWebp", "middle_webp", "thumbnailWebp", "thumbnail_webp")
+_COVER_LOG_INTERVAL = 60.0
+_COVER_LOG_MAX_KEYS = 64
+_cover_log_lock = threading.Lock()
+_cover_log_seen = {}
+
+
+def _reset_cover_log_limit():
+    with _cover_log_lock:
+        _cover_log_seen.clear()
+
+
+def _should_log_cover_miss(label):
+    now = time.monotonic()
+    with _cover_log_lock:
+        last = _cover_log_seen.get(label)
+        if last is not None and now - last < _COVER_LOG_INTERVAL:
+            return False
+        if len(_cover_log_seen) >= _COVER_LOG_MAX_KEYS:
+            cutoff = now - _COVER_LOG_INTERVAL
+            for k in [key for key, ts in _cover_log_seen.items() if ts < cutoff]:
+                del _cover_log_seen[k]
+            if len(_cover_log_seen) >= _COVER_LOG_MAX_KEYS:
+                _cover_log_seen.pop(next(iter(_cover_log_seen)))
+        _cover_log_seen[label] = now
+        return True
 
 
 def _normalize_media_key(value):
@@ -50,7 +77,10 @@ def _normalize_media_key(value):
             return media_key(m.group(2))
         return ""
     if raw.startswith(("http://", "https://")):
-        path = urlparse(raw).path
+        try:
+            path = urlparse(raw).path
+        except ValueError:
+            return ""
         if m := _URL_RESOURCE_KEY.search(path):
             candidate = unquote(m.group(1)).strip()
             if key := media_key(candidate):
@@ -65,13 +95,10 @@ def _field(item, name):
     return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
 
 
-def _image_entry_key(entry):
+def _entry_urls_key(entry, attrs):
     if not entry:
         return ""
-    for attr in ("key", "secureKey", "secure_key"):
-        if key := _normalize_media_key(_field(entry, attr)):
-            return key
-    for attr in ("urls", "secureUrls", "secure_urls"):
+    for attr in attrs:
         urls = _field(entry, attr)
         if isinstance(urls, (list, tuple)) or (urls is not None and not isinstance(urls, (str, bytes, dict))):
             try:
@@ -92,14 +119,30 @@ def _image_set_fields(image):
 
 
 def _image_set_key(image):
-    """Extract the best poster key from a Feishu ImageSet dict or protobuf."""
+    """Extract the best poster key from a Feishu ImageSet dict or protobuf.
+
+    Prefer plain keys across all variants before falling back to URLs and
+    secureKey/secureUrls, so an unverified secureKey on an earlier variant
+    cannot shadow a working plain key on a later variant.
+    """
     if not image:
         return ""
     for attr in ("key", "imageKey", "image_key"):
         if key := _normalize_media_key(_field(image, attr)):
             return key
-    for variant in _IMAGE_SET_VARIANTS:
-        if key := _image_entry_key(_field(image, variant)):
+    entries = [entry for variant in _IMAGE_SET_VARIANTS if (entry := _field(image, variant))]
+    for entry in entries:
+        if key := _normalize_media_key(_field(entry, "key")):
+            return key
+    for entry in entries:
+        if key := _entry_urls_key(entry, ("urls",)):
+            return key
+    for entry in entries:
+        for attr in ("secureKey", "secure_key"):
+            if key := _normalize_media_key(_field(entry, attr)):
+                return key
+    for entry in entries:
+        if key := _entry_urls_key(entry, ("secureUrls", "secure_urls")):
             return key
     return ""
 
@@ -108,8 +151,9 @@ def _video_cover_key(image):
     key = _image_set_key(image)
     if not key:
         fields = _image_set_fields(image)
-        if fields:
-            log.warning("video cover key unresolved (image_fields=%s)", ",".join(fields[:12]))
+        label = ",".join(fields[:12]) if fields else "empty"
+        if _should_log_cover_miss(label):
+            log.warning("video cover key unresolved (image_fields=%s)", label)
     return key
 
 

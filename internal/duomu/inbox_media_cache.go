@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -102,6 +103,30 @@ func inboxMediaShard(hash string) *sync.Mutex {
 	return &inboxMediaMu[idx%inboxMediaShards]
 }
 
+var inboxMediaHTTPStatusRe = regexp.MustCompile(`\bHTTP (\d{3})\b`)
+
+// inboxMediaErrLog returns a sanitized summary for Hub logs without echoing
+// raw extension error text that could carry resource URLs, keys, or IDs.
+func inboxMediaErrLog(err error) string {
+	var pe *extproto.Error
+	if errors.As(err, &pe) && pe.Code != "" {
+		if m := inboxMediaHTTPStatusRe.FindStringSubmatch(pe.Message); len(m) == 2 {
+			return fmt.Sprintf("code=%s status=%s", pe.Code, m[1])
+		}
+		return fmt.Sprintf("code=%s", pe.Code)
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	default:
+		return fmt.Sprintf("err=%T", err)
+	}
+}
+
 // inboxMediaOpen resolves a Feishu attachment either to an on-disk cached file
 // (supporting up to 100 MiB and zero-copy Range streaming) or to in-memory
 // bytes for legacy extensions that return inline base64 data.
@@ -154,16 +179,16 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 		}
 		switch {
 		case extproto.IsCode(err, "media_forbidden"):
-			log.Printf("ext %s: inbox media (%s): forbidden: %v", c.Ext, kind, err)
+			log.Printf("ext %s: inbox media (%s): forbidden", c.Ext, kind)
 			return nil, nil, "", http.StatusForbidden, "当前飞书账号没有此资源的访问权限"
 		case extproto.IsCode(err, "media_unavailable"):
-			log.Printf("ext %s: inbox media (%s): unavailable: %v", c.Ext, kind, err)
+			log.Printf("ext %s: inbox media (%s): unavailable", c.Ext, kind)
 			return nil, nil, "", http.StatusGone, "飞书资源已失效或已被移除"
 		case extproto.IsCode(err, "media_too_large"):
-			log.Printf("ext %s: inbox media (%s): too large: %v", c.Ext, kind, err)
+			log.Printf("ext %s: inbox media (%s): too large", c.Ext, kind)
 			return nil, nil, "", http.StatusRequestEntityTooLarge, "飞书附件超过 100 MB 大小上限"
 		default:
-			log.Printf("ext %s: inbox media (%s): %v", c.Ext, kind, err)
+			log.Printf("ext %s: inbox media (%s): %s", c.Ext, kind, inboxMediaErrLog(err))
 			return nil, nil, "", http.StatusBadGateway, "无法读取附件"
 		}
 	}
