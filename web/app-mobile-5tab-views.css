@@ -217,7 +217,7 @@
     background: var(--bg-3);
     font-size: var(--fs-small);
   }
-  .mob-more-body [data-entry="hooks"] .mob-row-pill,
+  .mob-more-body .mob-row-pill.is-ok,
   .mob-more-body .dot.online + .mob-row-pill:not(.is-attn) {
     color: var(--ok);
     background: color-mix(in srgb, var(--ok) 11%, var(--bg));
