@@ -426,3 +426,112 @@ func TestR3_PullResumedAfterRestartAndLegacyCompat(t *testing.T) {
 		}
 	})
 }
+
+// R3 P1-2 (Go): Everyday attachments up to xferDirectUploadMax (16 MiB) take
+// the single-shot direct upload path; truncated direct uploads fail without
+// leaving partial destination or staging files, and retries succeed cleanly.
+func TestR3_DirectUploadThresholdAndTruncatedBodyNoPartialFile(t *testing.T) {
+	if xferDirectUploadMax < 8<<20 || xferDirectUploadMax >= maxUpload {
+		t.Fatalf("xferDirectUploadMax = %d, want in [8 MiB, %d)", xferDirectUploadMax, maxUpload)
+	}
+
+	t.Run("ReplyFilesUsesDirectFor8MiBAndChunkedAboveThreshold", func(t *testing.T) {
+		home := t.TempDir()
+		bindXferTestHome(t, home)
+		s := &Server{token: "tok", home: home, dataDir: home, ext: &extHost{home: home}}
+		mux := s.Routes()
+
+		var directCalls, xferCalls atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/super/reply-files" {
+				directCalls.Add(1)
+			} else if strings.HasPrefix(r.URL.Path, replyFilesXferPath) {
+				xferCalls.Add(1)
+			}
+			mux.ServeHTTP(w, r)
+		}))
+		defer ts.Close()
+		if err := os.WriteFile(filepath.Join(home, "addr"), []byte(ts.URL), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "token"), []byte("tok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// 8 MiB everyday attachment -> single direct POST /api/super/reply-files.
+		smallBuf, smallSHA := randomBytes(t, 8<<20)
+		smallPath := filepath.Join(t.TempDir(), "photo-8m.bin")
+		if err := os.WriteFile(smallPath, smallBuf, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f1 := []map[string]string{{"name": "photo-8m.bin", "mime": "application/octet-stream", "path": smallPath}}
+		if err := uploadReplyFiles(f1); err != nil {
+			t.Fatalf("8 MiB uploadReplyFiles: %v", err)
+		}
+		if directCalls.Load() != 1 || xferCalls.Load() != 0 {
+			t.Fatalf("8 MiB expected 1 direct & 0 xfer calls, got direct=%d xfer=%d", directCalls.Load(), xferCalls.Load())
+		}
+		if sha256File(t, filepath.Join(home, "ext-outbox", "staged", f1[0]["id"])) != smallSHA {
+			t.Fatalf("8 MiB staged sha mismatch")
+		}
+
+		// > xferDirectUploadMax (16 MiB + 8 KiB) -> chunked /xfer/ path.
+		bigBuf, bigSHA := randomBytes(t, int(xferDirectUploadMax)+8192)
+		bigPath := filepath.Join(t.TempDir(), "archive-16m.bin")
+		if err := os.WriteFile(bigPath, bigBuf, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f2 := []map[string]string{{"name": "archive-16m.bin", "mime": "application/octet-stream", "path": bigPath}}
+		if err := uploadReplyFiles(f2); err != nil {
+			t.Fatalf("16 MiB+ uploadReplyFiles: %v", err)
+		}
+		if xferCalls.Load() == 0 {
+			t.Fatalf("expected >16 MiB reply file to use chunked xfer route")
+		}
+		if sha256File(t, filepath.Join(home, "ext-outbox", "staged", f2[0]["id"])) != bigSHA {
+			t.Fatalf("16 MiB+ staged sha mismatch")
+		}
+	})
+
+	t.Run("DirectUploadTruncatedBodyLeavesNoPartialAndRetrySucceeds", func(t *testing.T) {
+		home := t.TempDir()
+		bindXferTestHome(t, home)
+		s := &Server{token: "tok", home: home, dataDir: home}
+
+		// Declared Content-Length=1024 but body terminates after 200 bytes.
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/uploads?name=cut.bin", bytes.NewReader(bytes.Repeat([]byte("a"), 200)))
+		req.ContentLength = 1024
+		s.upload(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("truncated direct upload unexpectedly returned 200: %s", rec.Body.String())
+		}
+		if n := countXferFiles(filepath.Join(home, "uploads")); n != 0 {
+			t.Fatalf("truncated direct upload left %d partial files in uploads/", n)
+		}
+		if n := countXferFiles(filepath.Join(home, ".xfer", "uploads")); n != 0 {
+			t.Fatalf("truncated direct upload left %d temp files in .xfer/uploads/", n)
+		}
+
+		// Retry with complete body succeeds and publishes exact content.
+		full := bytes.Repeat([]byte("b"), 1024)
+		wantSum := sha256.Sum256(full)
+		rec2 := httptest.NewRecorder()
+		req2 := httptest.NewRequest(http.MethodPost, "/api/uploads?name=cut.bin", bytes.NewReader(full))
+		req2.ContentLength = int64(len(full))
+		s.upload(rec2, req2)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("retry direct upload failed: %d %s", rec2.Code, rec2.Body.String())
+		}
+		var out struct {
+			Path string `json:"path"`
+			Size int64  `json:"size"`
+		}
+		if err := json.Unmarshal(rec2.Body.Bytes(), &out); err != nil || out.Size != int64(len(full)) {
+			t.Fatalf("unexpected retry output: %s err=%v", rec2.Body.String(), err)
+		}
+		if sha256File(t, out.Path) != hex.EncodeToString(wantSum[:]) {
+			t.Fatalf("retry direct upload hash mismatch")
+		}
+	})
+}

@@ -3,9 +3,13 @@
   "use strict";
 
   const CHUNK_SIZE = 4 * 1024 * 1024;
+  // Files up to 16 MiB (4 chunks, well under the 25 MiB legacy single-shot
+  // server limit) take the direct 1-RTT POST /api/uploads path without upfront
+  // hashing or session handshakes so everyday attachments stay as fast as main.
+  const DIRECT_UPLOAD_MAX = 16 * 1024 * 1024;
   const CHUNK_HASH_HEADER = "X-Duomu-Chunk-SHA256";
   const DEFAULT_RETRY_DELAYS = [400, 1000, 2000, 4000, 8000, 12000];
-  const { createSha256, sha256Bytes, fileFingerprint } = globalThis.duomuXferHash;
+  const { createSha256, createAsyncSha256, sha256Bytes, fileFingerprint } = globalThis.duomuXferHash;
 
   function sleepAbortable(ms, signal) {
     if (signal?.aborted) return Promise.reject(signal.reason || new DOMException("Aborted", "AbortError"));
@@ -98,14 +102,18 @@
   }
 
   async function hashFileFull(file, chunkSize, signal) {
-    const h = createSha256();
+    const h = createAsyncSha256();
     const step = chunkSize || CHUNK_SIZE;
-    for (let pos = 0; pos < file.size; pos += step) {
-      if (signal?.aborted) throw signal.reason || new DOMException("Aborted", "AbortError");
-      const u8 = new Uint8Array(await file.slice(pos, Math.min(pos + step, file.size)).arrayBuffer());
-      h.update(u8);
+    try {
+      for (let pos = 0; pos < file.size; pos += step) {
+        if (signal?.aborted) throw signal.reason || new DOMException("Aborted", "AbortError");
+        const u8 = new Uint8Array(await file.slice(pos, Math.min(pos + step, file.size)).arrayBuffer());
+        await h.update(u8, { transfer: true });
+      }
+      return await h.hex();
+    } finally {
+      h.dispose();
     }
-    return h.hex();
   }
 
   function randomKey() {
@@ -121,33 +129,41 @@
   }
 
   async function hashPrefixAndVerify(file, offset, chunkSize, serverChunkHashes, signal) {
-    const fullHasher = createSha256();
+    const fullHasher = createAsyncSha256();
     if (offset <= 0) return { ok: true, fullHasher };
     if (!Array.isArray(serverChunkHashes) || serverChunkHashes.length === 0) {
+      fullHasher.dispose();
       return { ok: false, fullHasher: null };
     }
     let pos = 0;
     let idx = 0;
-    while (pos < offset) {
-      if (signal?.aborted) throw signal.reason || new DOMException("Aborted", "AbortError");
-      const end = Math.min(pos + chunkSize, offset);
-      const u8 = new Uint8Array(await file.slice(pos, end).arrayBuffer());
-      const sum = await sha256Bytes(u8);
-      if (idx >= serverChunkHashes.length || serverChunkHashes[idx] !== sum) {
-        return { ok: false, fullHasher: null };
+    try {
+      while (pos < offset) {
+        if (signal?.aborted) throw signal.reason || new DOMException("Aborted", "AbortError");
+        const end = Math.min(pos + chunkSize, offset);
+        const u8 = new Uint8Array(await file.slice(pos, end).arrayBuffer());
+        const sum = await sha256Bytes(u8);
+        if (idx >= serverChunkHashes.length || serverChunkHashes[idx] !== sum) {
+          fullHasher.dispose();
+          return { ok: false, fullHasher: null };
+        }
+        await fullHasher.update(u8, { transfer: true });
+        pos = end;
+        idx++;
       }
-      fullHasher.update(u8);
-      pos = end;
-      idx++;
+      return { ok: true, fullHasher };
+    } catch (err) {
+      fullHasher.dispose();
+      throw err;
     }
-    return { ok: true, fullHasher };
   }
 
-  // Upload a File/Blob. Small files (<= chunkSize) take the 1-RTT single POST
-  // fast path; larger files use resumable 4 MiB chunks with per-chunk SHA-256,
-  // verified prefix hashing on resume (never splicing mismatched files),
-  // full-file SHA-256 on commit, automatic restart on failover session loss,
-  // and transparent fallback to legacy POST /api/uploads on older servers.
+  // Upload a File/Blob. Everyday files (<= DIRECT_UPLOAD_MAX, 16 MiB) take the
+  // 1-RTT single POST fast path with zero upfront hashing; larger files use
+  // resumable 4 MiB chunks with off-main-thread streaming SHA-256, verified
+  // prefix hashing on resume (never splicing mismatched files), full-file
+  // SHA-256 on commit, automatic restart on failover session loss, and
+  // transparent fallback to legacy POST /api/uploads on older servers.
   async function uploadFile(file, opts = {}) {
     const fetchFn = opts.fetch || globalThis.fetch;
     const base = opts.baseURL || "";
@@ -157,6 +173,9 @@
     const credentials = opts.credentials || "same-origin";
     const signal = opts.signal;
     const chunkSize = opts.chunkSize || CHUNK_SIZE;
+    const directMax = typeof opts.directMax === "number"
+      ? opts.directMax
+      : (typeof opts.chunkSize === "number" ? opts.chunkSize : DIRECT_UPLOAD_MAX);
     const delays = opts.retryDelays || DEFAULT_RETRY_DELAYS;
     const onProgress = opts.onProgress;
 
@@ -173,11 +192,15 @@
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw Object.assign(new Error(d.error || res.statusText || `HTTP ${res.status}`), { status: res.status });
       if (typeof d.path !== "string" || !d.path) throw new Error("missing upload path");
+      if (typeof d.size === "number" && d.size !== file.size) {
+        const msg = globalThis.DuomuI18n?.t("upload.incomplete") ?? "上传不完整，请重试";
+        throw new Error(msg);
+      }
       onProgress?.({ loaded: file.size, total: file.size, percent: 100 });
       return d;
     };
 
-    if (file.size <= chunkSize) {
+    if (file.size <= directMax) {
       return legacyUpload();
     }
 
@@ -254,92 +277,107 @@
       }
 
       let fullHasher = prefixCheck.fullHasher;
+      let pendingHash = Promise.resolve();
       let hashedEnd = offset;
       let resets = 0;
       let needRestart = false;
 
       onProgress?.({ loaded: offset, total: file.size, percent: file.size ? Math.floor((offset * 100) / file.size) : 100 });
 
-      while (offset < file.size) {
-        const end = Math.min(offset + serverChunkSize, file.size);
-        const u8 = new Uint8Array(await file.slice(offset, end).arrayBuffer());
-        const chunkSum = await sha256Bytes(u8);
-        if (offset === hashedEnd) {
-          fullHasher.update(u8);
-          hashedEnd = end;
-        }
+      try {
+        while (offset < file.size) {
+          const end = Math.min(offset + serverChunkSize, file.size);
+          const u8 = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+          const chunkSum = await sha256Bytes(u8);
+          if (offset === hashedEnd) {
+            // Backpressure depth=1: wait for the previous chunk's off-thread
+            // digest before queuing the next so memory stays bounded while
+            // hashing overlaps with the network PUT.
+            await pendingHash;
+            pendingHash = fullHasher.update(u8);
+            hashedEnd = end;
+          }
 
-        const next = await withRetry(async () => {
-          const params = { offset: String(offset) };
-          if (machine) params.machine = machine;
-          const res = await fetchFn(buildURL(base, `/api/uploads/xfer/sessions/${id}`, params), {
-            method: "PUT",
+          const next = await withRetry(async () => {
+            const params = { offset: String(offset) };
+            if (machine) params.machine = machine;
+            const res = await fetchFn(buildURL(base, `/api/uploads/xfer/sessions/${id}`, params), {
+              method: "PUT",
+              signal,
+              credentials,
+              headers: {
+                "Content-Type": "application/octet-stream",
+                [CHUNK_HASH_HEADER]: chunkSum,
+                ...headers,
+              },
+              body: u8,
+            });
+            if (res.ok) return res.json();
+            if (isSessionGoneResponse(res)) {
+              return { restart: true };
+            }
+            if (res.status === 409) {
+              const d = await res.json().catch(() => ({}));
+              if (d?.committed && d.result?.path) return { committed: true, result: d.result, offset: file.size };
+              if (typeof d?.expected_offset === "number") return { offset: d.expected_offset, conflict: true };
+            }
+            const msg = await readErrorMessage(res);
+            throw Object.assign(new Error(msg), { status: res.status, nonRetryable: !isRetryableStatus(res.status) });
+          }, {
             signal,
-            credentials,
-            headers: {
-              "Content-Type": "application/octet-stream",
-              [CHUNK_HASH_HEADER]: chunkSum,
-              ...headers,
-            },
-            body: u8,
+            delays,
+            onRetry: () => onProgress?.({
+              loaded: offset,
+              total: file.size,
+              percent: file.size ? Math.floor((offset * 100) / file.size) : 0,
+              retrying: true,
+            }),
           });
-          if (res.ok) return res.json();
-          if (isSessionGoneResponse(res)) {
-            return { restart: true };
-          }
-          if (res.status === 409) {
-            const d = await res.json().catch(() => ({}));
-            if (d?.committed && d.result?.path) return { committed: true, result: d.result, offset: file.size };
-            if (typeof d?.expected_offset === "number") return { offset: d.expected_offset, conflict: true };
-          }
-          const msg = await readErrorMessage(res);
-          throw Object.assign(new Error(msg), { status: res.status, nonRetryable: !isRetryableStatus(res.status) });
-        }, {
-          signal,
-          delays,
-          onRetry: () => onProgress?.({
-            loaded: offset,
-            total: file.size,
-            percent: file.size ? Math.floor((offset * 100) / file.size) : 0,
-            retrying: true,
-          }),
-        });
 
-        if (next?.restart) {
-          needRestart = true;
-          break;
-        }
-        if (next?.committed && next.result?.path) {
-          if (await verifyCommittedResult(next.result, serverChunkSize)) {
-            onProgress?.({ loaded: file.size, total: file.size, percent: 100 });
-            return next.result;
+          if (next?.restart) {
+            needRestart = true;
+            break;
           }
-          key = `${key}-${randomKey().slice(0, 8)}`;
-          needRestart = true;
-          break;
+          if (next?.committed && next.result?.path) {
+            fullHasher.dispose();
+            fullHasher = null;
+            if (await verifyCommittedResult(next.result, serverChunkSize)) {
+              onProgress?.({ loaded: file.size, total: file.size, percent: 100 });
+              return next.result;
+            }
+            key = `${key}-${randomKey().slice(0, 8)}`;
+            needRestart = true;
+            break;
+          }
+          const nextOffset = Number(next?.offset);
+          if (!Number.isFinite(nextOffset) || nextOffset < 0 || nextOffset > file.size) {
+            throw new Error("invalid server offset");
+          }
+          if (nextOffset !== end) {
+            // Server offset diverged (e.g. concurrent tab or partial rollback);
+            // restart session cleanly so full-file SHA-256 stays exact.
+            resets++;
+            if (resets > 2) throw new Error(`upload stalled at offset ${offset}`);
+            needRestart = true;
+            break;
+          }
+          resets = 0;
+          offset = nextOffset;
+          onProgress?.({ loaded: offset, total: file.size, percent: file.size ? Math.floor((offset * 100) / file.size) : 100 });
         }
-        const nextOffset = Number(next?.offset);
-        if (!Number.isFinite(nextOffset) || nextOffset < 0 || nextOffset > file.size) {
-          throw new Error("invalid server offset");
+
+        if (!needRestart) {
+          await pendingHash;
+          knownFullSha = await fullHasher.hex();
         }
-        if (nextOffset !== end) {
-          // Server offset diverged (e.g. concurrent tab or partial rollback);
-          // restart session cleanly so full-file SHA-256 stays exact.
-          resets++;
-          if (resets > 2) throw new Error(`upload stalled at offset ${offset}`);
-          needRestart = true;
-          break;
-        }
-        resets = 0;
-        offset = nextOffset;
-        onProgress?.({ loaded: offset, total: file.size, percent: file.size ? Math.floor((offset * 100) / file.size) : 100 });
+      } finally {
+        fullHasher?.dispose?.();
       }
 
       if (needRestart) {
         continue;
       }
 
-      knownFullSha = fullHasher.hex();
       const commitBody = { sha256: knownFullSha };
       const commitRes = await withRetry(async () => {
         const res = await fetchFn(buildURL(base, `/api/uploads/xfer/sessions/${id}/commit`, machineParams), {
@@ -377,8 +415,10 @@
   globalThis.duomuXfer = {
     ...(globalThis.duomuXfer || {}),
     CHUNK_SIZE,
+    DIRECT_UPLOAD_MAX,
     CHUNK_HASH_HEADER,
     createSha256,
+    createAsyncSha256,
     sha256Bytes,
     fileFingerprint,
     uploadFile,

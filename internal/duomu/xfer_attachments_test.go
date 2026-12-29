@@ -372,6 +372,9 @@ func TestWebDownloadRangeDisconnectRestartAndLargeFile(t *testing.T) {
 }
 
 func TestCopyUploadInterNodeChunkedDisconnectRestartAndCompat(t *testing.T) {
+	origDirect := xferDirectUploadMax
+	xferDirectUploadMax = xferChunk
+	t.Cleanup(func() { xferDirectUploadMax = origDirect })
 	hubHome := t.TempDir()
 	bindXferTestHome(t, hubHome)
 	payload, wantSHA := randomBytes(t, xferChunk*2+65432)
@@ -533,6 +536,9 @@ func TestCopyUploadInterNodeChunkedDisconnectRestartAndCompat(t *testing.T) {
 }
 
 func TestReplyFilesXferDisconnectRestartAndLegacyFallback(t *testing.T) {
+	origDirect := xferDirectUploadMax
+	xferDirectUploadMax = xferChunk
+	t.Cleanup(func() { xferDirectUploadMax = origDirect })
 	home := t.TempDir()
 	bindXferTestHome(t, home)
 	payload, wantSHA := randomBytes(t, xferChunk+256000) // 2 chunks

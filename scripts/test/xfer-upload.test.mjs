@@ -1160,3 +1160,61 @@ test("R3 Web Download: equal-length mutation + final HEAD 503 + retry/reload nev
   assert.ok(delivered, "round 3 must deliver clean file after HEAD recovers");
   assert.equal(sha256Hex(Buffer.from(await delivered.arrayBuffer())), shaV2);
 });
+
+test("R3 P1-2: everyday files <= 16 MiB use 1-RTT direct POST, fail loudly on drop/truncation, and async SHA matches Node crypto", async () => {
+  const xfer = loadXfer();
+  assert.equal(xfer.DIRECT_UPLOAD_MAX, 16 * 1024 * 1024, "DIRECT_UPLOAD_MAX should be 16 MiB");
+
+  // 5 MiB, 8 MiB, and 16 MiB (default opts, no chunkSize override) take 1-RTT direct POST /api/uploads.
+  for (const mb of [5, 8, 16]) {
+    const calls = [];
+    const buf = new Uint8Array(mb * 1024 * 1024);
+    buf[0] = mb;
+    buf[buf.length - 1] = mb + 1;
+    const file = new File([buf], `everyday-${mb}m.bin`);
+    const res = await xfer.uploadFile(file, {
+      fetch: async (url, opts) => {
+        calls.push({ url, method: opts.method });
+        return new Response(JSON.stringify({ path: `/uploads/everyday-${mb}m.bin`, size: buf.length }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    assert.equal(calls.length, 1, `${mb} MiB must use single direct POST`);
+    assert.equal(calls[0].method, "POST");
+    assert.ok(calls[0].url.startsWith("/api/uploads?"), `${mb} MiB must not hit /xfer/sessions`);
+    assert.equal(res.path, `/uploads/everyday-${mb}m.bin`);
+  }
+
+  // Direct upload network drop or truncated server size fails loudly and succeeds on retry.
+  const buf8 = crypto.randomBytes(8 * 1024 * 1024);
+  const file8 = new File([buf8], "drop-8m.bin");
+  let attempt = 0;
+  const flakyDirectFetch = async () => {
+    attempt++;
+    if (attempt === 1) throw new TypeError("Failed to fetch");
+    if (attempt === 2) {
+      return new Response(JSON.stringify({ path: "/uploads/drop-8m.bin", size: 1024 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ path: "/uploads/drop-8m.bin", size: buf8.length }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  await assert.rejects(() => xfer.uploadFile(file8, { fetch: flakyDirectFetch }), /Failed to fetch/);
+  await assert.rejects(() => xfer.uploadFile(file8, { fetch: flakyDirectFetch }), /不完整|incomplete/i);
+  const retried = await xfer.uploadFile(file8, { fetch: flakyDirectFetch });
+  assert.equal(retried.size, buf8.length);
+  assert.equal(attempt, 3);
+
+  // createAsyncSha256 matches Node crypto across multi-chunk streaming updates.
+  const big = crypto.randomBytes(512 * 1024 + 123);
+  const asyncH = xfer.createAsyncSha256();
+  await asyncH.update(big.subarray(0, 200000));
+  await asyncH.update(big.subarray(200000));
+  assert.equal(await asyncH.hex(), sha256Hex(big));
+});

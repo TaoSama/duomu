@@ -156,7 +156,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	dst, n, err := writeAtomicToUniqueDest(w, stageDir, func() (string, error) {
 		return newUploadDest(name)
-	}, r.Body, maxUpload)
+	}, r.Body, r.ContentLength, maxUpload)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {

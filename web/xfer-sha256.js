@@ -118,21 +118,159 @@
     return createSha256().update(u8).hex();
   }
 
-  async function fileFingerprint(file, name) {
-    const h = createSha256();
-    const enc = new TextEncoder();
-    h.update(enc.encode(`${name}\0${file.size}\0${file.lastModified || 0}\0`));
-    const sample = 64 * 1024;
-    if (file.size > 0) {
-      const head = new Uint8Array(await file.slice(0, Math.min(sample, file.size)).arrayBuffer());
-      h.update(head);
-      if (file.size > sample) {
-        const tail = new Uint8Array(await file.slice(Math.max(0, file.size - sample), file.size).arrayBuffer());
-        h.update(tail);
-      }
+  let shaWorkerURL = null;
+
+  function getShaWorkerURL() {
+    if (shaWorkerURL !== null) return shaWorkerURL;
+    if (typeof Worker !== "function" || typeof Blob !== "function" || typeof URL?.createObjectURL !== "function") {
+      shaWorkerURL = "";
+      return "";
     }
-    return h.hex();
+    const src = `"use strict";
+const SHA256_K = new Uint32Array([${Array.from(SHA256_K).join(",")}]);
+${createSha256.toString()}
+const h = createSha256();
+self.onmessage = (e) => {
+  const { id, op, buf } = e.data;
+  try {
+    if (op === "update") {
+      h.update(new Uint8Array(buf));
+      self.postMessage({ id });
+    } else if (op === "hex") {
+      self.postMessage({ id, hex: h.hex() });
+    }
+  } catch (err) {
+    self.postMessage({ id, error: err?.message || String(err) });
+  }
+};`;
+    try {
+      shaWorkerURL = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+    } catch {
+      shaWorkerURL = "";
+    }
+    return shaWorkerURL;
   }
 
-  globalThis.duomuXferHash = { createSha256, sha256Bytes, fileFingerprint };
+  function createYieldingSha256() {
+    const h = createSha256();
+    const shouldYield = typeof window !== "undefined";
+    const sliceStep = 256 * 1024;
+    let disposed = false;
+    return {
+      async update(bytes) {
+        if (disposed) throw new Error("hasher disposed");
+        const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        if (!shouldYield || u8.byteLength <= sliceStep) {
+          h.update(u8);
+          return;
+        }
+        for (let off = 0; off < u8.byteLength; off += sliceStep) {
+          if (disposed) throw new Error("hasher disposed");
+          h.update(u8.subarray(off, Math.min(off + sliceStep, u8.byteLength)));
+          if (off + sliceStep < u8.byteLength) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+      },
+      async hex() {
+        if (disposed) throw new Error("hasher disposed");
+        return h.hex();
+      },
+      dispose() {
+        disposed = true;
+      },
+    };
+  }
+
+  // createAsyncSha256 runs streaming SHA-256 off the UI main thread inside a
+  // lightweight Blob Web Worker (falling back to time-sliced JS when Workers
+  // are unavailable), keeping 60 fps input responsiveness on large transfers.
+  function createAsyncSha256() {
+    const url = getShaWorkerURL();
+    if (!url) return createYieldingSha256();
+    let worker;
+    try {
+      worker = new Worker(url);
+    } catch {
+      return createYieldingSha256();
+    }
+    let nextId = 1;
+    let disposed = false;
+    const pending = new Map();
+    const failAll = (err) => {
+      if (disposed) return;
+      disposed = true;
+      try { worker.terminate(); } catch {}
+      for (const [, p] of pending) p.reject(err);
+      pending.clear();
+    };
+    worker.onmessage = (e) => {
+      const { id, hex, error } = e.data || {};
+      const p = pending.get(id);
+      if (!p) return;
+      pending.delete(id);
+      if (error) p.reject(new Error(error));
+      else p.resolve(hex);
+    };
+    worker.onerror = (e) => failAll(new Error(e?.message || "sha256 worker error"));
+    worker.onmessageerror = () => failAll(new Error("sha256 worker message error"));
+
+    return {
+      update(bytes, opts) {
+        if (disposed) return Promise.reject(new Error("hasher disposed"));
+        const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        const canTransfer = Boolean(opts?.transfer) && u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength;
+        const buf = canTransfer ? u8.buffer : u8.slice().buffer;
+        const id = nextId++;
+        return new Promise((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+          worker.postMessage({ id, op: "update", buf }, [buf]);
+        });
+      },
+      hex() {
+        if (disposed) return Promise.reject(new Error("hasher disposed"));
+        const id = nextId++;
+        return new Promise((resolve, reject) => {
+          pending.set(id, {
+            resolve: (val) => {
+              disposed = true;
+              try { worker.terminate(); } catch {}
+              resolve(val);
+            },
+            reject: (err) => {
+              disposed = true;
+              try { worker.terminate(); } catch {}
+              reject(err);
+            },
+          });
+          worker.postMessage({ id, op: "hex" });
+        });
+      },
+      dispose() {
+        failAll(new Error("hasher disposed"));
+      },
+    };
+  }
+
+  async function fileFingerprint(file, name) {
+    const enc = new TextEncoder();
+    const meta = enc.encode(`${name}\0${file.size}\0${file.lastModified || 0}\0`);
+    const sample = 64 * 1024;
+    let head = null;
+    let tail = null;
+    if (file.size > 0) {
+      head = new Uint8Array(await file.slice(0, Math.min(sample, file.size)).arrayBuffer());
+      if (file.size > sample) {
+        tail = new Uint8Array(await file.slice(Math.max(0, file.size - sample), file.size).arrayBuffer());
+      }
+    }
+    const combined = new Uint8Array(meta.length + (head?.length || 0) + (tail?.length || 0));
+    combined.set(meta, 0);
+    let pos = meta.length;
+    if (head) { combined.set(head, pos); pos += head.length; }
+    if (tail) { combined.set(tail, pos); }
+    return sha256Bytes(combined);
+  }
+
+  globalThis.duomuXferHash = { createSha256, createAsyncSha256, sha256Bytes, fileFingerprint };
 })();

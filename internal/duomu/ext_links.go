@@ -147,7 +147,7 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 		id = randomToken()[:32]
 		p = filepath.Join(dir, id)
 		return p, nil
-	}, r.Body, replyFileMost)
+	}, r.Body, r.ContentLength, replyFileMost)
 	_ = dst
 	if err != nil {
 		var tooBig *http.MaxBytesError

@@ -209,8 +209,8 @@ func cliXferDo(ctx context.Context, method, path string, rd io.Reader, size int6
 
 // uploadReplyFiles streams each file to the hub, which keeps it for the
 // reply; the reply names it by the id it got (big files don't fit a JSON body).
-// Large files (> xferChunk) use resumable chunked uploads and transparently
-// fall back to the legacy single-shot route on older hubs.
+// Large files (> xferDirectUploadMax) use resumable chunked uploads and
+// transparently fall back to the legacy single-shot route on older hubs.
 func uploadReplyFiles(files []map[string]string) error {
 	_, scopedLeader := lookupDuomuEnv("LEADER_CAPABILITY")
 	for _, f := range files {
@@ -218,7 +218,7 @@ func uploadReplyFiles(files []map[string]string) error {
 		if err != nil {
 			return err
 		}
-		if !scopedLeader && fi.Size() > xferChunk {
+		if !scopedLeader && fi.Size() > xferDirectUploadMax {
 			ctx, cancel := context.WithTimeout(context.Background(), replyUploadWait)
 			client := xferPushClient{do: cliXferDo, prefix: replyFilesXferPath}
 			// Each logical send uses a fresh one-shot key so retries within

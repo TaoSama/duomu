@@ -121,7 +121,7 @@ func legacyPushUploadToNode(ctx context.Context, client *http.Client, dst, name 
 }
 
 func pushLocalFileToNode(ctx context.Context, client *http.Client, dst, filePath, name, sha string, size int64) (string, error) {
-	if size > xferChunk {
+	if size > xferDirectUploadMax {
 		pushClient := xferPushClient{
 			do:     nodeXferDo(client),
 			prefix: uploadXferPath,

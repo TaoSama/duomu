@@ -468,6 +468,9 @@ func TestR1_P1_5_ConcurrentSameSourceCopyIsolated(t *testing.T) {
 
 // P1-6: Repeated reply-files upload of the same large file must not reuse a consumed staged ID.
 func TestR1_P1_6_ReplyFilesDoesNotReuseConsumedID(t *testing.T) {
+	origDirect := xferDirectUploadMax
+	xferDirectUploadMax = xferChunk
+	t.Cleanup(func() { xferDirectUploadMax = origDirect })
 	home := t.TempDir()
 	bindXferTestHome(t, home)
 

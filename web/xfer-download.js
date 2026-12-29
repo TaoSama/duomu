@@ -3,7 +3,7 @@
   "use strict";
 
   const xfer = globalThis.duomuXfer;
-  const { createSha256, sha256Bytes, CHUNK_SIZE } = xfer;
+  const { createSha256, createAsyncSha256, sha256Bytes, CHUNK_SIZE } = xfer;
   const { DEFAULT_RETRY_DELAYS, withRetry, isRetryableStatus, readErrorMessage } = xfer._internal;
 
   const OPFS_PREFIX = "duomu-dl-";
@@ -249,13 +249,17 @@
   }
 
   async function hashBlobStreaming(blob, chunkSize) {
-    const h = createSha256();
+    const h = createAsyncSha256();
     const step = chunkSize || CHUNK_SIZE;
-    for (let pos = 0; pos < blob.size; pos += step) {
-      const u8 = new Uint8Array(await blob.slice(pos, Math.min(pos + step, blob.size)).arrayBuffer());
-      h.update(u8);
+    try {
+      for (let pos = 0; pos < blob.size; pos += step) {
+        const u8 = new Uint8Array(await blob.slice(pos, Math.min(pos + step, blob.size)).arrayBuffer());
+        await h.update(u8, { transfer: true });
+      }
+      return await h.hex();
+    } finally {
+      h.dispose();
     }
-    return h.hex();
   }
 
   async function probeRemote(fetchFn, url, headers, credentials, signal, wantSha) {
