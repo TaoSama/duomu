@@ -81,20 +81,62 @@ func newExtTestHubOn(t *testing.T, srv *Server) (*Super, *extHost, string) {
 	h.cat = map[string]*ExtManifest{"fake": fakeManifest("fake", "archive"), "fakew": fakeManifest("fakew", "receive"), "fakea": fakeManifest("fakea", "actions")}
 	srv.ext = h
 	ctx, cancel := context.WithCancel(context.Background())
+	ran := make(chan struct{})
 	t.Cleanup(func() {
-		for _, id := range []string{"fake", "fakew", "fakea", "loc", "tool"} {
-			h.configure(id, func(x *ExtSetting) { x.Enabled = false })
-		}
+		stopTestExtensions(t, h)
 		cancel()
+		<-ran
 		flush, stop := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
 		defer stop()
 		if err := h.store.closeRecallWriter(flush); err != nil {
 			t.Error(err)
 		}
 	})
-	go h.Run(ctx)
+	go func() {
+		defer close(ran)
+		h.Run(ctx)
+	}()
 	waitFor(t, "the host running", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.ctx != nil })
 	return sp, h, dir
+}
+
+// stopTestExtensions turns off every extension the host started, whichever the
+// test chose, and waits for its program: one still being unpacked would write
+// into the test's directory while it is removed. An extension that is only now
+// connecting has no program to stop yet, so let it connect first.
+func stopTestExtensions(t *testing.T, h *extHost) {
+	t.Helper()
+	h.mu.Lock()
+	var started []*extRun
+	for _, r := range h.runs {
+		if r.wake != nil && h.cat[r.man.ID] != nil { // tests also add runs of their own, with nothing behind them
+			started = append(started, r)
+		}
+	}
+	h.mu.Unlock()
+	for _, r := range started {
+		waitFor(t, "extension "+r.man.ID+" connecting", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.peer != nil || r.dialErr != ""
+		})
+		if _, err := h.configure(r.man.ID, func(x *ExtSetting) { x.Enabled = false }); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The host's own goroutines read these maps while a test fills them in.
+func putTestManifest(h *extHost, m *ExtManifest) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cat[m.ID] = m
+}
+
+func putTestSetting(h *extHost, x ExtSetting) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sets[x.ID] = x
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {

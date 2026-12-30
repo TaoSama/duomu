@@ -173,7 +173,7 @@ func TestLarkDirectedIncomingAuthorizationAndThreads(t *testing.T) {
 			if tc.coexist {
 				set := h.setting(larkBotID)
 				set.Enabled = true
-				h.sets[larkBotID] = set
+				putTestSetting(h, set)
 			}
 			in := incomingMsg{Chat: "g", ChatName: "项目群", ChatKind: chatGroup, ID: "m1", Sender: "ou_other", SenderName: "同事", Text: tc.text, Topic: "root", At: time.Now(), Live: true, OtherMention: tc.otherMention}
 			if tc.structured {
@@ -311,7 +311,7 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			m := fakeManifest(larkxID, "receive")
 			m.Defaults.Conversations = "off"
 			m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox)
-			h.cat[larkxID] = m
+			putTestManifest(h, m)
 			t.Cleanup(func() {
 				if _, err := h.configure(larkxID, func(s *ExtSetting) { s.Enabled = false }); err != nil {
 					t.Error(err)
@@ -340,7 +340,7 @@ func TestLarkOtherWakeNoPermMatrixAndOutboxReply(t *testing.T) {
 			if tc.coexist {
 				set := h.setting(larkBotID)
 				set.Enabled = true
-				h.sets[larkBotID] = set
+				putTestSetting(h, set)
 			}
 
 			in := incomingMsg{

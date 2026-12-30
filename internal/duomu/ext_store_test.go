@@ -274,7 +274,7 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 func TestRouterReplyToClosedExtThreadWithSubscriberRetriesAfterNotReady(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	m := fakeManifest(larkxID, "receive")
-	h.cat[larkxID] = m
+	putTestManifest(h, m)
 	r := &extRun{h: h, man: m, proc: extProcState{State: extRunning}, pull: make(chan struct{}, 1)}
 	h.mu.Lock()
 	h.runs[larkxID] = r
