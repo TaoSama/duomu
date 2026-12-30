@@ -13,6 +13,7 @@ duomuApp.register(function* (shared) {
     get renderHaPopFooterHTML() { return renderHaPopFooterHTML; },
     get renderFleetUpgradeBannerHTML() { return renderFleetUpgradeBannerHTML; },
     get syncConnUpdateFooterUI() { return syncConnUpdateFooterUI; },
+    get syncFoldFooterPill() { return syncFoldFooterPill; },
     get handleConnUpdateAction() { return handleConnUpdateAction; },
     get getActiveRolloutItem() { return getActiveRolloutItem; },
     get isFleetRolloutActive() { return isFleetRolloutActive; },
@@ -417,6 +418,149 @@ duomuApp.register(function* (shared) {
       sideFoot.classList.toggle("has-wide-foot", wide || sum.isSplit);
     }
     if (activeChanged) { shared.renderHaPopover?.(); shared.drawFleetUp?.(); shared.updateMobileBadges?.(); }
+    syncFoldFooterPill();
+  }
+
+  function syncFoldFooterPill() {
+    const link = (0, shared.$)("#nav-devices");
+    const narrowEl = (0, shared.$)("#foot-pill-narrow");
+    const wideEl = (0, shared.$)("#foot-pill-wide");
+    if (!link || !narrowEl || !wideEl) return;
+    const updBtn = (0, shared.$)("#update-note");
+    const statusFull = (0, shared.$)("#herdr-status")?.textContent?.trim() || "";
+    const waiting = shared.localState === shared.initialPaneState;
+    const machines = Array.isArray(shared.state?.machines) && shared.state.machines.length
+      ? shared.state.machines
+      : [{ id: "", local: true, online: shared.state?.ok !== false }];
+    const multi = machines.length > 1;
+    const connSum = !waiting && multi ? getFleetConnSummary() : null;
+    const total = connSum ? connSum.total : machines.length;
+    const online = connSum
+      ? connSum.activeTotal
+      : machines.filter((m) => (m.local ? shared.state?.ok !== false : Boolean(m.online))).length;
+    const partialOffline = !waiting && multi && online > 0 && online < total && !connSum?.hasTransit;
+
+    const st = shared.haStatus;
+    const haSys = st && st.mode !== "single" && st.sys !== "healthy" && st.sys !== "single" ? st.sys : "";
+    const haOutage = Boolean(link.classList?.contains?.("is-bad") && !updBtn?.classList?.contains?.("is-failed"));
+
+    let mode = "normal";
+    let tone = "";
+    let narrowText = "";
+    let wideText = "";
+    let ariaLabel = statusFull;
+
+    if (waiting) {
+      mode = "syncing";
+      narrowText = "…";
+      wideText = t("side.pillSyncing", null, "同步中…");
+      ariaLabel = t("side.syncing", null, "正在同步电脑…");
+    } else if (haOutage) {
+      mode = "ha";
+      tone = "bad";
+      narrowText = t("side.pillDown", null, "断开");
+      wideText = t("haFoot.downShort", null, "主站断开");
+      ariaLabel = statusFull || t("haFoot.down", null, "主站断开");
+    } else if (haSys === "switching") {
+      mode = "switching";
+      tone = "info";
+      narrowText = t("side.pillSwitch", null, "切换");
+      wideText = t("haFoot.switchingShort", null, "切换中");
+      ariaLabel = statusFull || t("haFoot.switchingShort", null, "切换中");
+    } else if (haSys === "lagging") {
+      mode = "ha";
+      tone = "attn";
+      narrowText = `${online}/${total}`;
+      wideText = t("haFoot.laggingShort", null, "同步滞后");
+      ariaLabel = statusFull || t("haFoot.lagging", { on: online, total }, `${online}/${total} 台电脑在线，同步滞后`);
+    } else if (haSys === "standby") {
+      mode = "ha";
+      tone = "attn";
+      narrowText = `${online}/${total}`;
+      wideText = t("side.onlineShort", { online, total }, `${online}/${total} 在线`);
+      ariaLabel = statusFull || t("side.onlineComputers", { online, total }, `${online}/${total} 台电脑在线`);
+    } else if (updBtn && !updBtn.hidden && updBtn.classList?.contains?.("is-updating")) {
+      const s = hubUpgrade ? MODEL().rolloutStats(hubUpgrade) : null;
+      const ratio = s ? `${s.done}/${s.target}` : `${online}/${total}`;
+      mode = "updating";
+      tone = "info";
+      narrowText = ratio;
+      wideText = t("side.pillUpdating", { ratio }, `升级 ${ratio}`);
+      ariaLabel = s
+        ? `${t("side.updating", { done: s.done, target: s.target }, `升级中 ${s.done}/${s.target}`)}${multi ? ` (${t("side.onlineComputers", { online, total }, `${online}/${total} 台电脑在线`)})` : ""}`
+        : (updBtn.textContent?.trim() || statusFull);
+    } else if (updBtn && !updBtn.hidden && updBtn.classList?.contains?.("is-failed")) {
+      mode = "failed";
+      tone = "bad";
+      narrowText = t("upd.stFail", null, "失败");
+      wideText = t("side.updateFail", null, "更新失败");
+      ariaLabel = multi
+        ? `${t("side.updateFail", null, "更新失败")} (${t("side.onlineComputers", { online, total }, `${online}/${total} 台电脑在线`)})`
+        : t("side.updateFail", null, "更新失败");
+    } else if (updBtn && !updBtn.hidden && updBtn.classList?.contains?.("is-done")) {
+      const tag = MODEL().shortVerTag(hubUpgrade?.latest || "");
+      mode = "done";
+      tone = "ok";
+      narrowText = tag || t("upd.stDonePlain", null, "已完成");
+      wideText = updBtn.textContent?.trim() || t("upd.stDonePlain", null, "已完成");
+      ariaLabel = wideText;
+    } else if (connSum?.hasTransit) {
+      const ratio = `${connSum.steady}/${total}`;
+      mode = "updating";
+      tone = "info";
+      narrowText = ratio;
+      wideText = t("side.pillUpdating", { ratio }, `升级 ${ratio}`);
+      ariaLabel = statusFull;
+    } else if (updBtn && !updBtn.hidden) {
+      mode = "update";
+      tone = "attn";
+      narrowText = multi ? `${online}/${total}` : `${online}`;
+      wideText = multi
+        ? t("side.pillUpdateReady", { online, total }, `${online}/${total} · 新版`)
+        : t("side.updateNote", null, "有新版");
+      const base = multi
+        ? t("side.onlineComputers", { online, total }, `${online}/${total} 台电脑在线`)
+        : statusFull;
+      ariaLabel = `${base} · ${t("side.updateNote", null, "有新版")}`;
+    } else if (!online) {
+      mode = "offline";
+      tone = "attn";
+      narrowText = multi ? `0/${total}` : t("dev.offline", null, "离线");
+      wideText = multi ? t("side.pillOfflineRatio", { online: 0, total }, `0/${total} 离线`) : t("dev.offline", null, "离线");
+      ariaLabel = multi
+        ? t("side.onlineComputers", { online: 0, total }, `0/${total} 台电脑在线`)
+        : t("side.herdrDown", null, "herdr 不可用");
+    } else if (partialOffline) {
+      mode = "offline";
+      tone = "attn";
+      narrowText = `${online}/${total}`;
+      wideText = t("side.onlineShort", { online, total }, `${online}/${total} 在线`);
+      ariaLabel = t("side.onlineComputers", { online, total }, `${online}/${total} 台电脑在线`);
+    } else if (multi) {
+      mode = "normal";
+      tone = "";
+      narrowText = `${online}/${total}`;
+      wideText = t("side.onlineShort", { online, total }, `${online}/${total} 在线`);
+      ariaLabel = t("side.onlineComputers", { online, total }, `${online}/${total} 台电脑在线`);
+    } else {
+      const n = Array.isArray(shared.state?.agents) ? shared.state.agents.length : 0;
+      mode = "single";
+      tone = "";
+      narrowText = `${n}`;
+      wideText = t("side.agentCount", { n }, `${n} 个 agent`);
+      ariaLabel = wideText;
+    }
+
+    link.classList?.toggle?.("is-partial-offline", partialOffline);
+    if (link.dataset) {
+      if (link.dataset.pillMode !== mode) link.dataset.pillMode = mode;
+      if (link.dataset.pillTone !== tone) link.dataset.pillTone = tone;
+    }
+    if (narrowEl.textContent !== narrowText) narrowEl.textContent = narrowText;
+    if (wideEl.textContent !== wideText) wideEl.textContent = wideText;
+    if (ariaLabel && link.getAttribute?.("aria-label") !== ariaLabel) {
+      link.setAttribute?.("aria-label", ariaLabel);
+    }
   }
 
   async function apiWithTimeout(path, opts, timeoutMs) {

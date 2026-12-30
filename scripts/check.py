@@ -112,6 +112,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-load-states-browser.test.mjs",
     "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
     "scripts/test/sidebar-compact-followup-browser.test.mjs",
+    "scripts/test/fold-sidebar-footer-browser.test.mjs",
     "scripts/test/mobile-quickview-browser.test.mjs",
     "scripts/test/sidebar-layout-browser.test.mjs",
     "scripts/test/workbench-messages-foldable-browser.test.mjs",

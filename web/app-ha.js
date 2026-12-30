@@ -1033,6 +1033,7 @@ duomuApp.register(function* (shared) {
       if (text) text.textContent = t("haFoot.standby", { standby: sbName, on, total });
       if (shortText) shortText.textContent = t("haFoot.standbyShort", { standby: sbName });
     }
+    if (typeof shared.syncFoldFooterPill === "function") shared.syncFoldFooterPill();
   }
 
   function renderHaTopAlert() {

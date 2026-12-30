@@ -171,6 +171,7 @@
 .foot-status { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; }
 .foot-status .status-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .foot-status .status-text-short { display: none; }
+.foot-status .foot-pill-ico, .foot-status .foot-pill-text { display: none; }
 .foot-actions { display: inline-flex; align-items: center; gap: 0; flex: none; }
 .side-foot .icon-btn { width: var(--icon-btn-h); height: var(--icon-btn-h); }
 .side-foot .icon-btn svg { width: 17px; height: 17px; }

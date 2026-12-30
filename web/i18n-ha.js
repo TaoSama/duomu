@@ -165,6 +165,12 @@ globalThis.DuomuI18n?.add({
 
   "side.updating": ["升级中 {done}/{target}", "Updating {done}/{target}"],
   "side.updateFail": ["更新失败", "Update failed"],
+  "side.pillSyncing": ["同步中…", "Syncing…"],
+  "side.pillDown": ["断开", "Down"],
+  "side.pillSwitch": ["切换", "Switch"],
+  "side.pillUpdating": ["升级 {ratio}", "Upd {ratio}"],
+  "side.pillUpdateReady": ["{online}/{total} · 新版", "{online}/{total} · New"],
+  "side.pillOfflineRatio": ["{online}/{total} 离线", "{online}/{total} off"],
   "side.splitRestart": ["{on}/{total} 在线 · {n} 重启中", "{on}/{total} · {n} restarting"],
   "side.splitRestartShort": ["{on}/{total} · {n} 重启", "{on}/{total} · {n} rst"],
   "side.splitReconnect": ["{on}/{total} 在线 · {n} 重连中", "{on}/{total} · {n} reconnecting"],

@@ -53,7 +53,7 @@ async function withDemo({ width, height = 900, mobile = true }, run) {
   }
 }
 
-test("foldable/tablet open sidebar: bottom of #nav-devices never triggers #nav-wb or #nav-changelog and footer geometry stays intact", async () => {
+test("foldable/tablet open sidebar: #nav-devices pill never loses hit to footer icons and single-row footer geometry stays intact", async () => {
   for (const width of [600, 710, 820]) {
     await withDemo({ width, height: 900, mobile: true }, async (page) => {
       const toggle = page.locator("#v-duomu .sidebar-toggle, .sidebar-toggle").first();
@@ -69,11 +69,12 @@ test("foldable/tablet open sidebar: bottom of #nav-devices never triggers #nav-w
         const foot = document.querySelector(".side-foot");
         const dev = document.querySelector("#nav-devices");
         const wb = document.querySelector("#nav-wb");
+        const mc = document.querySelector("#nav-machines");
         const cl = document.querySelector("#nav-changelog");
         const fr = foot.getBoundingClientRect();
         const dr = dev.getBoundingClientRect();
         const wr = wb.getBoundingClientRect();
-        const cr = cl.getBoundingClientRect();
+        const mr = mc.getBoundingClientRect();
         const stolen = [];
         for (const dy of [1, 2, 4, 6, 8, Math.floor(dr.height / 2)]) {
           const y = dr.bottom - dy;
@@ -101,18 +102,19 @@ test("foldable/tablet open sidebar: bottom of #nav-devices never triggers #nav-w
           return botY - topY + 1;
         };
         const wbCenter = document.elementFromPoint(wr.left + wr.width / 2, wr.top + wr.height / 2)?.closest("a, button")?.id;
-        const clCenter = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2)?.closest("a, button")?.id;
+        const mcCenter = document.elementFromPoint(mr.left + mr.width / 2, mr.top + mr.height / 2)?.closest("a, button")?.id;
         const side = document.querySelector(".side");
         return {
           footH: Math.round(fr.height),
           devH: Math.round(dr.height),
           wbTop: Math.round(wr.top),
           wbH: Math.round(wr.height),
+          clDisplay: getComputedStyle(cl).display,
           devHitH: hitH(dev),
           wbHitH: hitH(wb),
-          clHitH: hitH(cl),
+          mcHitH: hitH(mc),
           wbCenter,
-          clCenter,
+          mcCenter,
           footOverflowY: foot.scrollHeight - foot.clientHeight,
           sideOverflowY: side ? side.scrollHeight - side.clientHeight : 0,
           docOverflowY: document.documentElement.scrollHeight - window.innerHeight,
@@ -122,15 +124,16 @@ test("foldable/tablet open sidebar: bottom of #nav-devices never triggers #nav-w
 
       assert.deepEqual(res.stolen, [], `${width}px #nav-devices must not be stolen by footer icons: ${JSON.stringify(res.stolen.slice(0, 6))}`);
       assert.equal(res.wbCenter, "nav-wb", `${width}px #nav-wb center hits itself`);
-      assert.equal(res.clCenter, "nav-changelog", `${width}px #nav-changelog center hits itself`);
-      assert.equal(res.footH, 87, `${width}px .side-foot height must remain unchanged (87px), got ${res.footH}`);
+      assert.equal(res.mcCenter, "nav-machines", `${width}px #nav-machines center hits itself`);
+      assert.equal(res.clDisplay, "none", `${width}px #nav-changelog moves into More menu on foldable unfolded`);
+      assert.equal(res.footH, 49, `${width}px .side-foot height must be single-row 49px, got ${res.footH}`);
       assert.equal(res.wbH, 32, `${width}px #nav-wb visible height stays 32px`);
       assert.equal(res.footOverflowY, 0, `${width}px .side-foot must not overflow vertically, got ${res.footOverflowY}`);
       assert.equal(res.sideOverflowY, 0, `${width}px .side must not overflow vertically, got ${res.sideOverflowY}`);
       assert.equal(res.docOverflowY, 0, `${width}px must not introduce document vertical overflow`);
       assert.ok(res.devHitH >= 43, `${width}px #nav-devices hit height stays >=44px, got ${res.devHitH}`);
-      assert.ok(res.wbHitH >= 42, `${width}px #nav-wb hit height reaches bottom edge (>=42px), got ${res.wbHitH}`);
-      assert.ok(res.clHitH >= 42, `${width}px #nav-changelog hit height reaches bottom edge (>=42px), got ${res.clHitH}`);
+      assert.ok(res.wbHitH >= 44, `${width}px #nav-wb hit height stays >=44px, got ${res.wbHitH}`);
+      assert.ok(res.mcHitH >= 44, `${width}px #nav-machines hit height stays >=44px, got ${res.mcHitH}`);
     });
   }
 });
