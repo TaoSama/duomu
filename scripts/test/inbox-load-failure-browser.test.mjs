@@ -14,12 +14,14 @@ before(async () => { browser = await launchChromium(); });
 after(async () => { await browser?.close(); });
 
 // Runs in the page: conversation reads fail while window.convDown is set. The preview still answers.
+// Reading ahead always fails, or the list would have the messages before the line goes down.
 function failConvReads() {
   const demoFetch = window.fetch;
   window.convDown = false;
   window.convReads = 0;
   window.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (url.searchParams.has("prefetch")) return new Response("{}", { status: 504 });
     if (url.pathname === "/api/inbox/conv" && !url.searchParams.has("preview") && (init?.method || "GET") === "GET") {
       window.convReads++;
       if (window.convDown) return new Response(JSON.stringify({ error: "网关超时" }), { status: 504, headers: { "Content-Type": "application/json" } });
@@ -120,7 +122,7 @@ for (const late of ["answers", "times out"]) {
       window.fetch = async (input, init) => {
         const url = new URL(typeof input === "string" ? input : input.url, location.href), method = init?.method || "GET";
         if (method !== "GET") window.writes.push(`${method} ${url.pathname}`);
-        if (url.pathname !== "/api/inbox/conv" || method !== "GET" || url.searchParams.has("preview")) return before(input, init);
+        if (url.pathname !== "/api/inbox/conv" || method !== "GET" || url.searchParams.has("preview") || url.searchParams.has("prefetch")) return before(input, init);
         const held = first;
         first = false;
         const data = await (await before(input, { ...init, signal: undefined })).json();

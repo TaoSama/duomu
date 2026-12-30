@@ -35,7 +35,9 @@ duomuApp.register(function* (shared) {
     },
     refresh({ parked, entered }) {
       if (parked) draw();
-      return entered ? (0, shared.resumeInbox)() : undefined;
+      if (!entered) return;
+      shared.inboxPreload.look();
+      return (0, shared.resumeInbox)();
     },
     reset() {
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true);
