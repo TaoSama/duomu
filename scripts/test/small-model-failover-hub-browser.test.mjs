@@ -336,6 +336,76 @@ for (const width of [1440, 390]) {
   });
 }
 
+for (const [what, change] of [
+  ["switched off", ([a, b]) => [{ ...a, enabled: false }, b]],
+  ["moved", ([a, b]) => [b, a]],
+]) {
+  test(`an open menu closes once another device has ${what} its row`, async (t) => {
+    const ui = await open(t, { providers: [NORTH, SOUTH], start: policy({ chain: [NORTH_A, NORTH_B] }), clock: true });
+    const menu = await openSettledMenu(ui, ui.row(1).locator('[data-sm-fb-field="model"]'));
+    await otherDevice((p) => ({ chain: change(p.chain) }));
+    const theirs = await saved();
+    await ui.page.clock.fastForward("01:01");
+    await ui.toast(OUTDATED);
+    assert.equal(await menu.isVisible(), false);
+    assert.equal(await ui.page.locator("#toasts .toast", { hasText: OUTDATED }).count(), 1);
+    assert.deepEqual([await saved(), ui.posts().length], [theirs, 0]);
+  });
+}
+
+// Holds back the answers to this page's requests until the returned function is called.
+async function slowNetwork(ui, method) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await ui.page.route(`**${API}`, async (route) => {
+    if (route.request().method() === method) await held;
+    await route.fallback();
+  });
+  return release;
+}
+const outdatedToasts = (ui) => ui.page.locator("#toasts .toast", { hasText: OUTDATED }).count();
+
+for (const method of ["GET", "POST"]) {
+  test(`the last of two quick picks is saved, and neither counts as another device's (slow ${method})`, async (t) => {
+    const ui = await open(t, { providers: [{ ...NORTH, models: ["a", "b", "d", "e"] }], start: policy({ chain: [NORTH_A, NORTH_B] }) });
+    const model = ui.row(1).locator('[data-sm-fb-field="model"]');
+    const release = await slowNetwork(ui, method);
+    await pick(ui, model, "d");
+    if (method === "POST") await until(() => ui.posts().length === 1, "the first save is on its way");
+    await pick(ui, model, "e");
+    await ui.page.waitForTimeout(200);
+    release();
+    await savedAs((p) => p.chain[0].model === "e", "the last pick");
+    await ui.page.waitForTimeout(300);
+    assert.deepEqual([(await saved()).chain.map((s) => s.model), await fieldValues(ui, "model"), await outdatedToasts(ui)], [["e", "b"], ["e", "b"], 0]);
+  });
+}
+
+test("a pick and other edits made while it waits are all saved", async (t) => {
+  const ui = await open(t, { providers: [{ ...NORTH, models: ["a", "b", "d", "e"] }], start: policy({ chain: [NORTH_A, NORTH_B] }) });
+  const release = await slowNetwork(ui, "GET");
+  await pick(ui, ui.row(1).locator('[data-sm-fb-field="model"]'), "d");
+  await pick(ui, ui.row(2).locator('[data-sm-fb-field="model"]'), "e");
+  await pick(ui, ui.card.locator('[data-sm-fb-policy="base_cooldown_minutes"]'), "30");
+  release();
+  await savedAs((p) => p.base_cooldown_minutes === 30 && p.chain.map((s) => s.model).join() === "d,e", "all three");
+  await ui.page.waitForTimeout(300);
+  assert.equal(await outdatedToasts(ui), 0);
+});
+
+test("two quick picks still give way to another device's change", async (t) => {
+  const ui = await open(t, { providers: [{ ...NORTH, models: ["a", "b", "d", "e"] }], start: policy({ chain: [NORTH_A, NORTH_B] }) });
+  const model = ui.row(1).locator('[data-sm-fb-field="model"]');
+  const release = await slowNetwork(ui, "GET");
+  await pick(ui, model, "d");
+  await pick(ui, model, "e");
+  await otherDevice(() => ({ base_cooldown_minutes: 30 }));
+  release();
+  await ui.toast(OUTDATED);
+  await ui.page.waitForTimeout(300);
+  assert.deepEqual([(await saved()).version, ui.posts().length, await fieldValues(ui, "model"), await outdatedToasts(ui)], [2, 0, ["a", "b"], 1]);
+});
+
 test("a conflict with a provider created elsewhere shows that provider, not an unbound backup", async (t) => {
   const ui = await open(t, { start: policy() });
   const east = await createElsewhere("East");

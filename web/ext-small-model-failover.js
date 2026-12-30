@@ -59,6 +59,8 @@
       busy: "",
     };
     let host = null, epoch = 0, saving = false, reading = null, readAgain = false, timer = 0;
+    // How often the settings were changed somewhere else, and how many of those are drawn.
+    let elsewhere = 0, drawnElsewhere = 0, closeOutdated = null;
     const shown = () => state.draft || state.base;
     const providers = () => deps.providers().providers;
     const provider = (id) => providers().find((p) => p.id === id);
@@ -75,8 +77,10 @@
       epoch++;
       Object.assign(state, { loaded: true, loadError: "" });
       for (const probe of state.probes.values()) probe.seen ||= seenStatus(probe);
-      if (!state.draft) state.base = view.policy;
-      else if (!saving && content(view.policy) === content(state.draft)) settle(view.policy);
+      if (!state.draft) {
+        if (content(view.policy) !== content(state.base)) elsewhere++;
+        state.base = view.policy;
+      } else if (!saving && content(view.policy) === content(state.draft)) settle(view.policy);
       else if (state.saveError && view.policy.version !== state.base.version) dropEdits();
       const refs = {};
       for (const slot of view.policy.chain) refs[slot.provider_id] = (refs[slot.provider_id] || 0) + 1;
@@ -89,9 +93,14 @@
     function dropEdits() {
       const lost = content(state.view.policy) !== content(state.draft);
       settle(state.view.policy);
-      if (lost) toastOutdated();
+      if (!lost) return;
+      elsewhere++;
+      toastOutdated();
     }
-    const toastOutdated = () => deps.toast(t("sm.fbOutdated"), "attn");
+    function toastOutdated() {
+      closeOutdated?.(); // one is enough
+      closeOutdated = deps.toast(t("sm.fbOutdated"), "attn");
+    }
     async function read() {
       let failed;
       do {
@@ -311,15 +320,19 @@
       });
       if (open) reopen(open, byKey(open.dataset.smFbKey));
     }
-    const chosen = (pick) => [...(pick.closest("[data-sm-fb-row]") || pick.parentElement).querySelectorAll("select")].map((sel) => sel.value).join("\0");
+    // Everything the menu was opened for: the whole row with its place, or the one setting.
+    function subject(pick) {
+      const row = pick.closest("[data-sm-fb-row]");
+      const fields = [...(row || pick.parentElement).querySelectorAll("input, select")];
+      return JSON.stringify([row && [...row.parentElement.children].indexOf(row), ...fields.map((el) => el.type === "checkbox" ? el.checked : el.value)]);
+    }
     // An open menu goes on with the new options and the same one focused, unless
-    // what it was opened for is no longer what is chosen.
+    // what it was opened for has changed.
     function reopen(old, pick) {
-      if (!pick || chosen(pick) !== chosen(old)) {
+      if (!pick || subject(pick) !== subject(old)) {
         old.click(); // closes it
         focusKey(old.dataset.smFbKey);
-        // Without edits of our own the new choice came from elsewhere.
-        if (!state.draft) toastOutdated();
+        if (elsewhere !== drawnElsewhere) toastOutdated();
         return;
       }
       const options = (button) => [...button.previousElementSibling.options];
@@ -353,6 +366,7 @@
       setPart("policy", expanded ? policyHTML(policy) : "");
       setPart("note", expanded ? `${esc(t("sm.fbNoteCost"))}<br>${esc(t("sm.fbNoteScope"))}` : "");
       if (focused) focusKey(focused);
+      drawnElsewhere = elsewhere;
     }
     // One quiet line next to the extension's own status.
     function syncNote() {
@@ -381,10 +395,13 @@
     }
     // Backups are only ever pointed at what the hub offers right now.
     async function withLatest(work) {
+      const before = elsewhere, seen = content(shown());
       try {
         await readLatest();
-        if (work()) return;
-        toastOutdated();
+        const outdated = elsewhere !== before;
+        if (work(outdated)) return;
+        // Otherwise an edit made here meanwhile is in the way, which is no news.
+        if (outdated || content(shown()) === seen) toastOutdated();
       } catch (err) {
         deps.toast(err.message, "attn");
       }
@@ -392,11 +409,10 @@
       draw();
     }
     function choose(id, field, value) {
-      const seen = content(shown());
-      return withLatest(() => {
-        // The choice was made among other settings than the latest.
-        if (content(shown()) !== seen) return false;
+      return withLatest((outdated) => {
         const { chain } = shown(), slot = chain.find((s) => s.id === id);
+        // The choice was made among other settings than the latest.
+        if (outdated || !slot) return false;
         const p = provider(field === "provider_id" ? value : slot.provider_id);
         if (!p || (field === "provider_id" && !ready(p))) return false;
         const free = freeModels(p, chain, id), model = field === "model" ? value : free[0];
