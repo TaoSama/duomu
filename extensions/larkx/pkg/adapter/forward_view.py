@@ -3,6 +3,7 @@
 import richtext
 from card_view import locale_key, localized_value
 from lark_inbox import raw_id
+from user_profile import chatter_profile_eligible
 
 MERGE_FORWARD = 11
 ENTRY_LIMIT = 20
@@ -114,11 +115,17 @@ def _lookup_authors(adapter, names, client, chat, entries, picture_url):
             want.add(uid)
     if client is None:
         return
-    for batch, people in adapter.chat_profile_batches(client, chat, want):
+    for batch, people, bot_ids in adapter._chat_profile_batches(client, chat, want):
         for uid in batch:
+            is_bot = uid in bot_ids
+            if is_bot:
+                names.put("sender_type:" + uid, 2)
+                names.put("profile_sender:" + uid, False)
             person = people.get(uid) or {}
-            if "type" in person:
-                names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else person["type"])
+            if person and not is_bot:
+                if "type" in person:
+                    names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else person["type"])
+                names.put("profile_sender:" + uid, chatter_profile_eligible(person))
             name = person.get("localizedName") or person.get("name")
             picture = picture_url(person.get("avatar") or {})
             for entry in entries_by_uid[uid]:

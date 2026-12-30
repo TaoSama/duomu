@@ -17,7 +17,9 @@ from urllib.parse import urlparse
 import actions
 import history
 import lark_inbox
-from user_profile import PROFILE_ENRICH_TIMEOUT, PROFILE_GATEWAY_COMMAND, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION
+from user_profile import (
+    PROFILE_ENRICH_TIMEOUT, PROFILE_GATEWAY_COMMAND, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION, is_profile_sender,
+)
 from lark_send import FeishuSending
 import message_view
 import peer
@@ -981,10 +983,7 @@ class Feishu(FeishuConversations, FeishuSending):
         out["sender_name"] = self.user_name(sender, chat)
         self._add_chat_identity(out, out, chat, p2p, info, topic_mode)
         pic = self.dm_picture(chat) if p2p else self.group_picture(info)
-        from_type = msg.get("from_type")
-        sender_kind = self.names.peek("sender_type:" + sender) if sender else None
-        if sender and not recalled and not anonymous and from_type != M.BOT and sender_kind not in (0, M.BOT) and (
-                from_type == M.USER or sender_kind == CHATTER_USER):
+        if is_profile_sender(self.names, M, sender, msg.get("from_type"), recalled=recalled, anonymous=anonymous):
             out["profile_sender"] = True
         if pic:
             out["chat_avatar"] = pic

@@ -20,6 +20,7 @@ PROFILE_TTL = 60
 RETRY_TTL = 5
 CACHE_LIMIT = 128
 MAX_LEADERS = 8
+CHATTER_USER = 1
 UNAVAILABLE = "飞书名片暂不可用"
 USER_ID = re.compile(r"[1-9][0-9]{0,19}", re.ASCII)
 LARK_PROFILE = "users.PullUserProfileV2Request"
@@ -522,6 +523,33 @@ def _tab_fields(tabs):
             }
 
 
+def chatter_profile_eligible(person, *, is_bot=False):
+    """Whether a chatter record returned by Feishu may open a person profile card.
+
+    PullChatChattersByIDsResponse (cmd 5023) may omit Chatter.type or send 0 (UNKNOWN_CHATTER)
+    for normal users on live Feishu, so absent/0/empty types are treated as unknown and allowed
+    when a chatter record is present and not anonymous or a bot.
+    """
+    if is_bot or not isinstance(person, dict) or not person:
+        return False
+    if person.get("isAnonymous") or person.get("botConfig"):
+        return False
+    kind = person.get("type")
+    return kind in (None, "", 0, CHATTER_USER)
+
+
+def is_profile_sender(names, M, sender, from_type, *, recalled=False, anonymous=False):
+    if not sender or recalled or anonymous or from_type not in (None, "", 0, M.USER):
+        return False
+    profile_flag = names.peek("profile_sender:" + sender)
+    if profile_flag is not None:
+        return profile_flag is True
+    sender_kind = names.peek("sender_type:" + sender)
+    if sender_kind is not None and sender_kind != CHATTER_USER:
+        return False
+    return from_type == M.USER or sender_kind == CHATTER_USER
+
+
 def profile_request(uid, new_layout):
     return {
         "scene": "BY_USER_ID", "userId": uid, "isSupportOnewayRelation": True,
@@ -889,14 +917,17 @@ class ProfileAction:
                     or raw.get("type") in (None, M.SYSTEM) or message_view.is_anonymous(raw)):
                 raise ValueError(UNAVAILABLE)
             uid = user_id(raw.get("fromId"))
-            if not uid or raw.get("fromType") == M.BOT:
+            from_type = raw.get("fromType")
+            if not uid or from_type not in (None, "", 0, M.USER):
                 raise ValueError(UNAVAILABLE)
-            if raw.get("fromType") != M.USER:
+            if from_type != M.USER:
                 people = _request(adapter, "chats.PullChatChattersByIDsRequest", {
                     "chatId": chat, "chatterIds": [int(uid)], "needChatters": True,
                 }, client=client)
-                person = dictionary(dictionary(people.get("chatters")).get(uid))
-                if person.get("type") != CHATTER_USER or person.get("isAnonymous"):
+                chatters = {str(k): v for k, v in dictionary(people.get("chatters")).items()}
+                bot_info = {str(k): v for k, v in dictionary(people.get("botInfo")).items()}
+                person = dictionary(chatters.get(uid))
+                if not chatter_profile_eligible(person, is_bot=uid in bot_info):
                     raise ValueError(UNAVAILABLE)
         else:
             people = _request(adapter, "chats.PullChatChattersRequest", {

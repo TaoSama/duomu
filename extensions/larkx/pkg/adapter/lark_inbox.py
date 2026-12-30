@@ -1340,13 +1340,19 @@ class Inbox:
                 raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
             names = adapter.names
         fetched = {}
-        for _, people in adapter.chat_profile_batches(client, chat, missing, required=True):
+        bot_seen = set()
+        for _, people, bot_ids in adapter._chat_profile_batches(client, chat, missing, required=True):
+            bot_seen.update(bot_ids)
             for uid, person in people.items():
                 if not person:
                     continue
+                is_bot = uid in bot_ids
                 fetched[uid] = person
-                if "type" in person:
-                    names.put("sender_type:" + uid, person["type"])
+                if is_bot:
+                    names.put("sender_type:" + uid, CHATTER_TYPE_BOT)
+                elif "type" in person:
+                    names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else person["type"])
+                names.put("profile_sender:" + uid, user_profile.chatter_profile_eligible(person, is_bot=is_bot))
                 name = person.get("localizedName") or person.get("name")
                 if name and not names.peek("user:" + uid):
                     names.put("user:" + uid, name)
@@ -1357,7 +1363,7 @@ class Inbox:
         for uid in missing:
             person = fetched.get(uid)
             # Fail closed unless current-chat ByIDs readback explicitly proves a human USER.
-            if person is None or person.get("type") != CHATTER_TYPE_USER:
+            if uid in bot_seen or person is None or person.get("type") != CHATTER_TYPE_USER:
                 continue
             verified[uid] = _chatter_row(uid, person)
         return verified

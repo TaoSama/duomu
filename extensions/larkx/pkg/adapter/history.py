@@ -21,6 +21,7 @@ from lark_inbox import (
 import message_view
 import reply_view
 from peer import Error
+from user_profile import is_profile_sender
 
 RECENT_COUNT = 12
 RECENT_TTL = 30
@@ -620,9 +621,7 @@ class History:
         for entry, sender_type, recalled, anonymous in authors:
             sender = entry["sender"]
             entry["sender_name"] = bot_names.get(sender) or adapter.user_name(sender, chat)
-            sender_kind = adapter.names.peek("sender_type:" + sender)
-            if not recalled and not anonymous and sender_type != M.BOT and sender_kind not in (0, M.BOT) and (
-                    sender_type == M.USER or sender_kind == 1):
+            if is_profile_sender(adapter.names, M, sender, sender_type, recalled=recalled, anonymous=anonymous):
                 entry["profile_sender"] = True
             if entry["sender_name"] and pictures.get(sender):
                 entry["sender_avatar"] = pictures[sender]
