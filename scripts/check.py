@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
 INTERNAL_DUOMU = MODULE + "/internal/duomu"
 TEST_PROCS = 4
-COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", "browser")
+COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", "browser", "larkx")
 # The Chinese font every computer has to measure the pages with.
 CJK_FONT = "Noto Sans CJK"
 CJK_FONT_PACKAGE = "fonts-noto-cjk"
@@ -282,6 +282,15 @@ def changed_files(base):
     return sorted(set(tracked.splitlines() + untracked.splitlines()))
 
 
+def selects_larkx(changed):
+    return any(
+        path.startswith(("extensions/larkx/", "internal/extproto/"))
+        or path in {"extensions/embed.go", ".github/workflows/go.yml", "scripts/check.py",
+                    "scripts/check_larkx.py", "scripts/ci_reuse.py", "scripts/go_test_shards.py"}
+        for path in changed
+    )
+
+
 def empty_plan(changed):
     return {
         "full": False,
@@ -290,6 +299,7 @@ def empty_plan(changed):
         "internal_duomu": False,
         "go_packages": [],
         "frontend": False,
+        "larkx": False,
     }
 
 
@@ -305,6 +315,7 @@ def full_plan(changed, packages):
             if package["ImportPath"] != INTERNAL_DUOMU
         ),
         "frontend": True,
+        "larkx": not changed or selects_larkx(changed),
     }
 
 
@@ -369,6 +380,7 @@ def make_plan(changed, packages):
         pending.extend(dependents.get(package, ()))
 
     plan = empty_plan(changed)
+    plan["larkx"] = selects_larkx(changed)
     plan["build"] = True
     plan["internal_duomu"] = INTERNAL_DUOMU in affected
     plan["go_packages"] = sorted(affected - {INTERNAL_DUOMU})
@@ -583,6 +595,22 @@ def run_other_packages(packages, *, env=None):
         raise CheckError(f"Go test package(s) failed: {', '.join(sorted(failures))}")
 
 
+def run_larkx(env, temp_home, component):
+    upstream = env.get("LARKX_UPSTREAM")
+    if component == "all" and not upstream:
+        upstream = str(Path(temp_home) / "upstream")
+    if not upstream:
+        raise CheckError("LARKX_UPSTREAM is required")
+    deps = Path(temp_home) / "deps"
+    run([sys.executable, "-m", "pip", "install", "--target", deps,
+         "-r", "extensions/larkx/requirements.in"], env=env)
+    run([sys.executable, "scripts/check_larkx.py"], env={
+        "PATH": env["PATH"], "HOME": temp_home, "TMPDIR": temp_home,
+        "PYTHONPATH": str(deps), "PYTHONDONTWRITEBYTECODE": "1",
+        "LARKX_UPSTREAM": upstream,
+    })
+
+
 def execute(plan, component, *, shard_index=0, shard_count=1):
     with tempfile.TemporaryDirectory(prefix="duomu-check-home-") as temp_home:
         env = isolated_test_env(temp_home=temp_home)
@@ -602,8 +630,10 @@ def execute(plan, component, *, shard_index=0, shard_count=1):
             run_frontend_unit(env=env)
         if component in ("all", "frontend", "browser") and plan["frontend"]:
             run_browser_tests(base_env=env, shard_index=shard_index, shard_count=shard_count)
+        if component in ("all", "larkx") and plan["larkx"]:
+            run_larkx(env, temp_home, component)
         if component == "all" and not any(
-            (plan["build"], plan["internal_duomu"], plan["go_packages"], plan["frontend"])
+            (plan["build"], plan["internal_duomu"], plan["go_packages"], plan["frontend"], plan["larkx"])
         ):
             print("No changed files require this gate; nothing to run.")
 
@@ -622,7 +652,9 @@ def main(argv=None):
         parser.error("--shard-count applies to --component browser")
 
     try:
-        plan = plan_for(args.base)
+        # The standalone adapter job needs neither Go nor Git history.
+        plan = (full_plan([], []) if args.component == "larkx" and not args.base and not args.plan
+                else plan_for(args.base))
         if args.plan:
             print(json.dumps(plan, indent=2, sort_keys=True))
             return 0
