@@ -27,3 +27,4 @@ Duomu 的运行状态（触发器、定时器、待办、聊天窗口等）保�
 - 关停：最终 flush 与维护收尾共用一个 30 秒关停预算，超时即停止等待放行进程退出；最后的 WAL 检查点只在剩余预算超过 250ms 时才执行，避免在预算将尽时启动一条无法中途取消的长语句。
 - Hub 只有一个 SQLite 连接。会话索引扫描 `session_lifecycle` 时先读完并关闭结果集，再获取 `Super.mu` 检查 worker、查找会话文件。前台请求会持有这把锁查询数据库，反序获取会使聊天和历史列表同时卡住。
 - `entries` 上按 `thread` 过滤又带 `ORDER BY n` 的查询，SQLite 会优先选 `entries_thread`，把整条主对话的 JSON 逐行解析一遍。条件里已有更精确的表达式索引（如 `client_id`）时，写成 `+thread = ?` 让它用那个索引；持有 `Super.mu` 的查询上线前用 `EXPLAIN QUERY PLAN` 核对。
+- 主备切换装入快照时会换掉整个 `Super`，GET 请求和后台任务不受 `haWriteMu` 约束，可能正等着旧 `Super` 的锁。加锁、读状态、解锁都要用同一个 `sup := s.currentSuper()`；中途重读 `s.sup` 会解到新对象的锁，Go 直接终止整个进程（`super_swap_test.go`）。

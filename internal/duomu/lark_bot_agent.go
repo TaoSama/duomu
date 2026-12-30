@@ -137,8 +137,9 @@ func (s *Server) larkBotAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := s.ext
-	s.sup.mu.Lock()
-	defer s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	defer sup.mu.Unlock()
 	status := h.larkBotStatus()
 	for _, bot := range status.Bots {
 		if bot.ID != id {
@@ -156,7 +157,7 @@ func (s *Server) larkBotAgent(w http.ResponseWriter, r *http.Request) {
 			profile, ok = h.botAgents[key]
 			h.mu.Unlock()
 			if !ok {
-				profile.WorkerAgentSettings = s.sup.st.Settings.WorkerAgentSettings
+				profile.WorkerAgentSettings = sup.st.Settings.WorkerAgentSettings
 			}
 			writeBotAgentSettings(w, binding.ID, profile)
 			return

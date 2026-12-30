@@ -146,17 +146,18 @@ func checkWorkerHandoverSafe(w *Worker) *handoverError {
 }
 
 func (s *Server) attachPaneWorker(src *agentSwitchSource) {
-	if s.sup == nil {
+	sup := s.currentSuper()
+	if sup == nil {
 		return
 	}
-	s.sup.mu.Lock()
-	for _, w := range s.sup.st.Workers {
+	sup.mu.Lock()
+	for _, w := range sup.st.Workers {
 		if w.PaneID == src.fullID || w.PaneID == src.localID {
 			src.worker = cloneWorker(w)
 			break
 		}
 	}
-	s.sup.mu.Unlock()
+	sup.mu.Unlock()
 	if src.worker != nil {
 		src.running = src.running || (!src.worker.Ended && handoverStatusRunning(src.worker.Status))
 	}

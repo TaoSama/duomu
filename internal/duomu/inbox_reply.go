@@ -365,13 +365,14 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	watchMsgKey := strings.TrimSpace(body.WatchMsgKey)
 	watchNoAIFooter := false
 	if strings.TrimSpace(body.ReminderEntryID) != "" {
-		s.sup.mu.Lock()
-		if entry, _ := s.sup.entryLocked(strings.TrimSpace(body.ReminderEntryID)); entry != nil && entry.InboxReminder != nil {
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		if entry, _ := sup.entryLocked(strings.TrimSpace(body.ReminderEntryID)); entry != nil && entry.InboxReminder != nil {
 			// A watch draft answers the message it was drafted for; letting
 			// the request pick another key would send the same draft twice.
 			if rem := entry.InboxReminder; rem.WatchRuleID != "" {
 				if (watchRuleID != "" && watchRuleID != rem.WatchRuleID) || (watchMsgKey != "" && watchMsgKey != rem.WatchMsgKey) {
-					s.sup.mu.Unlock()
+					sup.mu.Unlock()
 					writeJSON(w, http.StatusConflict, map[string]any{"error": "回复对应的消息与草稿不一致"})
 					return
 				}
@@ -385,7 +386,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 			}
 			watchNoAIFooter = entry.InboxReminder.WatchNoAIFooter
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 	}
 	watchNoAIFooter = s.sup.resolveWatchNoAIFooter(watchRuleID, watchNoAIFooter)
 	aiFooter := false

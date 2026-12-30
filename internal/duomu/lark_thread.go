@@ -272,9 +272,10 @@ func (s *Server) larkThreadMessages(key larkThreadKey) ([]larkThreadMessage, err
 func (s *Server) inboxLarkThread(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	ext, conv, ok := channelOf(id)
-	s.sup.mu.Lock()
-	th := s.sup.st.Threads[id]
-	s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	th := sup.st.Threads[id]
+	sup.mu.Unlock()
 	if !ok || !isLarkExtension(ext) || th == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有这条飞书线程"})
 		return
