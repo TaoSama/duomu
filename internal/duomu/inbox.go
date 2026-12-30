@@ -506,7 +506,13 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 		}
 		return true, nil
 	}
-	return endsInFooter(text, footer), nil
+	return endsInAIFooter(text, footer), nil
+}
+
+var knownAIFooterMarkers = []string{
+	docEchoMarker,
+	docActionEchoMarker,
+	"AI 代发（Collie）",
 }
 
 // endsInFooter: the text's last line starts as the footer does, as Duomu's answers end.
@@ -514,6 +520,20 @@ func endsInFooter(text, footer string) bool {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	prefix := strings.TrimSpace(footerPrefix(footer))
 	return prefix != "" && strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), prefix)
+}
+
+// endsInAIFooter reports whether text ends with Duomu's configured footer
+// template, the default footer marker, or any legacy action AI footer.
+func endsInAIFooter(text, footer string) bool {
+	if endsInFooter(text, footer) {
+		return true
+	}
+	for _, marker := range knownAIFooterMarkers {
+		if endsInFooter(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *extHost) trigger() string {

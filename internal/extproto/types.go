@@ -196,6 +196,7 @@ type ActionsDo struct {
 	Contribution string         `json:"contribution,omitempty"`
 	Name         string         `json:"name"`
 	Args         map[string]any `json:"args"`
+	Footer       string         `json:"footer,omitempty"`
 	RequestID    string         `json:"request_id"`
 }
 

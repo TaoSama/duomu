@@ -429,8 +429,5 @@ func docAIEcho(comment string, reply extproto.LarkDocReply, sends []*OutboxItem,
 			return true
 		}
 	}
-	return endsInFooter(reply.Text, footer) ||
-		endsInFooter(reply.Text, docEchoMarker) ||
-		endsInFooter(reply.Text, docActionEchoMarker) ||
-		endsInFooter(reply.Text, "AI 代发（Collie）")
+	return endsInAIFooter(reply.Text, footer)
 }

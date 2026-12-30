@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "pkg", "adapter"))
 import agent_actions as aa  # noqa: E402
 import peer  # noqa: E402
 
-FOOTER = "AI 代发（Duomu）"
+FOOTER = "🤖 AI 代答，仅供参考"
+HOST_FOOTER = "🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒"
 ALL_NAMES = {"get_chat", "read_messages", "read_message", "read_topic", "download_media",
              "send_message", "send_images", "send_files", "edit_message", "recall_message", "react_message",
              "forward_message", "forward_topic", "subscribe_topic", "mark_read", "message_readers",
@@ -122,8 +123,10 @@ class FakeDocs:
         return self.result
 
 
-def execute(ext, name, args=None, rid="r1"):
-    return aa.execute(ext, name, args or {}, rid)
+def execute(ext, name, args=None, rid="r1", footer=None):
+    if footer is None:
+        return aa.execute(ext, name, args or {}, rid)
+    return aa.execute(ext, name, args or {}, rid, footer=footer)
 
 class DispatchTests(unittest.TestCase):
     def test_registry_covers_28_actions(self):
@@ -185,9 +188,18 @@ class SendTests(unittest.TestCase):
         execute(ext, "send_message", {"chat": "41", "text": "x", "ai_footer": False})
         self.assertEqual(ext.send_calls[0]["footer"], "")
         self.assertEqual(ext.send_calls[0]["text"], "x")
+        execute(ext, "send_message", {"chat": "41", "text": "x", "ai_footer": False}, footer=HOST_FOOTER)
+        self.assertEqual(ext.send_calls[1]["footer"], "")
         with self.assertRaisesRegex(peer.Error, "ai_footer"):
             execute(ext, "send_message", {"chat": "41", "text": "x", "ai_footer": "maybe"})
-        self.assertEqual(len(ext.send_calls), 1)
+        self.assertEqual(len(ext.send_calls), 2)
+
+    def test_send_message_uses_host_rendered_footer_verbatim(self):
+        ext = FakeExt()
+        execute(ext, "send_message", {"chat": "41", "text": "你好", "footer": "伪造尾标"}, "req-host",
+                footer=HOST_FOOTER)
+        self.assertEqual(ext.send_calls[0]["footer"], HOST_FOOTER)
+        self.assertEqual(ext.send_calls[0]["text"], "你好")
 
     def test_action_does_not_dedupe_but_ext_send_claims_ref(self):
         ext = FakeExt()
@@ -218,6 +230,14 @@ class SendTests(unittest.TestCase):
                              ["mid-1", "mid-1", "mid-2"])
             self.assertEqual(posts[0][2], FOOTER)
 
+            ext.handle("connector.actions.do", {
+                "name": "send_message",
+                "args": {"chat": "41", "text": "带宿主尾标"},
+                "footer": HOST_FOOTER,
+                "request_id": "ref-host-footer",
+            })
+            self.assertEqual(posts[-1][2], HOST_FOOTER)
+
 class MediaPathTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -238,6 +258,20 @@ class MediaPathTests(unittest.TestCase):
         ext2 = FakeExt()
         execute(ext2, "send_images", {"chat": "41", "paths": self.img, "text": "看图"})
         self.assertEqual(ext2.send_calls[0]["text"], "看图")
+    def test_media_uses_host_rendered_footer_verbatim(self):
+        for kind, path in (("images", self.img), ("files", self.file)):
+            with self.subTest(kind=kind):
+                ext = FakeExt(data=self.data)
+                execute(ext, "send_" + kind, {"chat": "41", "paths": path}, "r-host-" + kind,
+                        footer=HOST_FOOTER)
+                self.assertEqual((ext.send_calls[0]["text"], ext.send_calls[0]["footer"]),
+                                 (HOST_FOOTER, HOST_FOOTER))
+                ext2 = FakeExt(data=self.data)
+                execute(ext2, "send_" + kind, {"chat": "41", "paths": path, "text": "说明"}, "r-host2-" + kind,
+                        footer=HOST_FOOTER)
+                self.assertEqual((ext2.send_calls[0]["text"], ext2.send_calls[0]["footer"]),
+                                 ("说明", HOST_FOOTER))
+
     def test_media_only_with_footer_disabled_has_no_caption(self):
         for kind, path in (("images", self.img), ("files", self.file)):
             with self.subTest(kind=kind):

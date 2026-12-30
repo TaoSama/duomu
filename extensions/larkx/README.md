@@ -59,7 +59,7 @@
 - 草稿：`draft_message` 复用 AI 帮回，只生成、不发送；`get_draft` 查询结果。`draft_doc_reply` 复用文档评论草稿。
 - 文档与其他：`read_doc_comments`、`reply_doc_comment`、`set_doc_comment_status`、`mark_doc_read`、`card_action`、`calendar_rsvp`。文档动作所需的账号、token 和 feed ID 可从 `list_chats` 的 `doc_source` 读取；卡片回调的副作用由卡片定义，必须按可能破坏性操作确认范围。
 
-`send_message`、`send_images`、`send_files`、`reply_doc_comment` 和 `edit_message` 默认附「AI 代发（Duomu）」。本人授权的调用可传 `--arg ai_footer=false`，沿用扫码账号，与在收件箱里手动直发一样省略尾标。外部会话依然只能调用只读动作。
+`send_message`、`send_images`、`send_files`、`reply_doc_comment` 和 `edit_message` 默认附 Duomu 的回复尾标（默认「🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}」，随接入设置里的尾标模板走）。本人授权的调用可传 `--arg ai_footer=false`，沿用扫码账号，与在收件箱里手动直发一样省略尾标。外部会话依然只能调用只读动作。
 
 编辑只针对 24 小时内由当前扫码账号发送的原消息。`chat` 和 `message_id` 可从消息读取结果取得，`text` 是完整的新正文，会替换原正文及其中的元素。原消息的 ID、类型、所在会话和富文本标题保留。文本消息按字面写入，富文本消息支持 Markdown 格式（如 `~~删除线~~`）。
 

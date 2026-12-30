@@ -101,7 +101,7 @@ class Extension(PendingMessages):
             import agent_actions
 
             return agent_actions.execute(self, params.get("name") or "", params.get("args") or {},
-                                         params.get("request_id") or "")
+                                         params.get("request_id") or "", footer=params.get("footer"))
         if method == "connector.bot_dm.verify":
             return {"verified": self._backend().verify_bot_dm(params.get("account") or "",
                                                             params.get("chat") or "", params.get("code") or "")}

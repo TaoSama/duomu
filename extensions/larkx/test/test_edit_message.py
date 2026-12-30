@@ -61,10 +61,29 @@ class EditMessage(unittest.TestCase):
         return self.U.P.Packet(cmd=packet.cmd, status=self.status if packet.cmd != 8 else 0,
                                payload=reply.SerializeToString()).SerializeToString()
 
-    def edit(self, **params):
+    def edit(self, footer=None, **params):
         args = {"chat": CHAT, "message_id": MID, "text": "改到周一", **params}
         with patch.object(lark_edit.time, "time", return_value=NOW):
-            return agent_actions.execute(self.ext, "edit_message", args, "ref")
+            if footer is None:
+                return agent_actions.execute(self.ext, "edit_message", args, "ref")
+            return agent_actions.execute(self.ext, "edit_message", args, "ref", footer=footer)
+
+    def test_edit_uses_host_rendered_footer_verbatim(self):
+        custom = "🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒"
+        self.edit(text="编辑正文", footer=custom)
+        self.assertEqual(self.writes[0].content.richText.innerText, "编辑正文\n\n" + custom)
+
+        self.writes.clear()
+        old = self.U.L.entities.PostContent(text="原文")
+        self.raw.update(type=self.M.POST, content=old.SerializeToString())
+        self.edit(text="富文本正文\n\n" + custom, footer=custom)
+        rt = self.writes[0].content.richText
+        self.assertEqual(rt.innerText.count(custom), 1)
+        self.assertEqual(rt.elements.dictionary[rt.elementIds[-1]].tag, richtext.TAG_QUOTE)
+
+        self.writes.clear()
+        self.edit(text="无尾标", ai_footer=False, footer=custom)
+        self.assertEqual(self.writes[0].content.richText.innerText, "无尾标")
 
     def test_text_stays_plain_and_uses_default_footer(self):
         result = self.edit(text="**原样**\n下一行")

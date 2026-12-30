@@ -626,7 +626,7 @@ func mergeLiveAndLocalInboxMsgs(c InboxConv, stored []InboxMsg, live []extproto.
 			SenderName:  m.SenderName,
 			Mine:        mine,
 			AtMe:        m.AtMe,
-			Bot:         mine && endsInFooter(m.Text, footer),
+			Bot:         mine && endsInAIFooter(m.Text, footer),
 			Text:        m.Text,
 			View:        m.View,
 			LarkMessage: m.LarkMessage,
@@ -1069,7 +1069,7 @@ func convertLiveMessages(
 		}
 		mine := m.Owner != nil && *m.Owner
 		role := "user"
-		if mine && endsInFooter(m.Text, footer) {
+		if mine && endsInAIFooter(m.Text, footer) {
 			role = "ai"
 		} else if mine {
 			role = "self"

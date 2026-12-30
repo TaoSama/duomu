@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -257,11 +259,31 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		restoreConfirm()
 		return nil, err
 	}
+	callArgs := args
+	footer := ""
+	if id == larkxID && larkActionSupportsFooter(name) {
+		if larkActionWantsFooter(args) && !h.extNoFooter(id) {
+			ri, by, started := h.actionFooterMeta(ctx, scope)
+			footer = h.renderExtFooter(id, ri, by, started)
+			if larkCredentialType(footer) != "" {
+				return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
+			}
+		} else if h.extNoFooter(id) && larkActionWantsFooter(args) {
+			callArgs = maps.Clone(args)
+			callArgs["ai_footer"] = false
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, a.wait())
 	defer cancel()
 	started := time.Now()
 	var out extproto.ActionResult
-	err = r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{Contribution: m.Contributes.Connector.ID, Name: name, Args: args, RequestID: ref}, &out)
+	err = r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{
+		Contribution: m.Contributes.Connector.ID,
+		Name:         name,
+		Args:         callArgs,
+		Footer:       footer,
+		RequestID:    ref,
+	}, &out)
 	h.audit(id, name, time.Since(started), err)
 	settleConfirm(err)
 	if err != nil {
@@ -273,6 +295,98 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		}
 	}
 	return &actionOut{ActionResult: out, Untrusted: a.Untrusted}, nil
+}
+
+func larkActionSupportsFooter(name string) bool {
+	switch name {
+	case "send_message", "send_images", "send_files", "reply_doc_comment", "edit_message":
+		return true
+	default:
+		return false
+	}
+}
+
+func larkActionWantsFooter(args map[string]any) bool {
+	v, ok := args["ai_footer"]
+	if !ok || v == nil {
+		return true
+	}
+	b, ok := v.(bool)
+	return !ok || b
+}
+
+func (h *extHost) actionFooterMeta(ctx context.Context, scope *extCallerScope) (runInfo, string, time.Time) {
+	if h == nil || h.sp == nil {
+		return runInfo{}, "你", time.Time{}
+	}
+	sp := h.sp
+	var (
+		wSnap   *Worker
+		by      string
+		started time.Time
+		isRtr   bool
+	)
+	sp.mu.Lock()
+	trigID := ""
+	if scope != nil {
+		trigID = scope.OwnerRequest
+		if trigID == "" {
+			trigID = scope.DefaultTrigger
+		}
+		if scope.IsWorker && scope.Who != "" {
+			if w := sp.st.Workers[scope.Who]; w != nil {
+				cp := *w
+				wSnap = &cp
+				if trigID == "" {
+					if w.ConvTrigger != "" {
+						trigID = w.ConvTrigger
+					} else if w.LarkRequestTrigger != "" {
+						trigID = w.LarkRequestTrigger
+					}
+				}
+			}
+		} else if scope.Who == routerName {
+			isRtr = true
+		}
+	}
+	if trigID != "" {
+		if t := sp.callerTriggerLocked(trigID); t != nil {
+			by = strings.TrimSpace(t.From)
+			started = t.At
+		}
+	}
+	sp.mu.Unlock()
+
+	var ri runInfo
+	switch {
+	case wSnap != nil:
+		ri = sp.workerRunInfo(ctx, wSnap)
+	case isRtr:
+		ri = sp.routerReplyRunInfo(ctx)
+		if ri.StartedAt.After(started) {
+			started = ri.StartedAt
+		}
+	default:
+		ri = sp.routerRunInfo()
+	}
+
+	if (started.IsZero() || by == "") && scope != nil && scope.OwnerThread != "" && h.store != nil {
+		if _, cid, ok := channelOf(scope.OwnerThread); ok {
+			if c, ok := h.store.conv(cid); ok {
+				ask := c.askOf(topicOf(scope.OwnerThread))
+				if started.IsZero() && !ask.AskAt.IsZero() {
+					started = ask.AskAt
+				}
+				if by == "" && strings.TrimSpace(ask.AskBy) != "" {
+					by = strings.TrimSpace(ask.AskBy)
+				}
+			}
+		}
+	}
+	if by == "" {
+		by = "你"
+	}
+	return ri, by, started
 }
 
 func (h *extHost) usageActionWait(a *ExtAction, name string, args map[string]any) time.Duration {

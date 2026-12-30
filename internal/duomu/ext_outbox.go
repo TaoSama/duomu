@@ -54,6 +54,47 @@ func footerPrefix(tpl string) string {
 	return tpl
 }
 
+// renderExtFooter builds the rendered AI footer for ext using the configured
+// ExtFooter template (falling back to defaultFooter) and run metadata.
+// Returns "" when the extension suppresses footers (NoFooter).
+func (h *extHost) renderExtFooter(ext string, ri runInfo, by string, started time.Time) string {
+	if h == nil || h.extNoFooter(ext) {
+		return ""
+	}
+	return h.renderExtFooterWithTemplate(ext, h.footer(), ri, by, started)
+}
+
+func (h *extHost) renderExtFooterWithTemplate(ext, tpl string, ri runInfo, by string, started time.Time) string {
+	now := time.Now()
+	if h != nil && h.sp != nil {
+		now = h.sp.now()
+	}
+	vars := map[string]string{
+		"agent": ri.Agent, "model": ri.Model, "effort": ri.Effort, "machine": ri.Machine, "worker": ri.Worker,
+		"ctx": ri.Ctx, "time": now.Format("15:04"), "by": by, "elapsed": "—",
+	}
+	for k, v := range vars {
+		if v == "" {
+			vars[k] = "默认"
+			if k == "by" || k == "ctx" || k == "worker" || k == "machine" {
+				vars[k] = "—"
+			}
+		}
+	}
+	if isLarkExtension(ext) {
+		if ri.Model == "" {
+			vars["model"] = "模型未知"
+		}
+		if ri.Agent == "" {
+			vars["agent"] = "助手未知"
+		}
+	}
+	if !started.IsZero() {
+		vars["elapsed"] = elapsedText(now.Sub(started))
+	}
+	return renderFooter(tpl, vars)
+}
+
 func elapsedText(d time.Duration) string {
 	if d < 0 {
 		return "—"
@@ -283,26 +324,6 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if text = strings.TrimSpace(text); text == "" && !imageOnly {
 		text = "（这一轮没有文字回复）"
 	}
-	vars := map[string]string{
-		"agent": ri.Agent, "model": ri.Model, "effort": ri.Effort, "machine": ri.Machine, "worker": ri.Worker,
-		"ctx": ri.Ctx, "time": time.Now().Format("15:04"), "by": ask.AskBy, "elapsed": "—",
-	}
-	for k, v := range vars {
-		if v == "" {
-			vars[k] = "默认"
-			if k == "by" || k == "ctx" || k == "worker" || k == "machine" {
-				vars[k] = "—"
-			}
-		}
-	}
-	if isLarkExtension(conv.Ext) {
-		if ri.Model == "" {
-			vars["model"] = "模型未知"
-		}
-		if ri.Agent == "" {
-			vars["agent"] = "助手未知"
-		}
-	}
 	var confirmNote string
 	var confirmIDs []string
 	confirmTopic := topic
@@ -318,9 +339,6 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	started := ask.AskAt
 	if conv.Ext == larkxID && !fromWorker && ri.StartedAt.After(started) {
 		started = ri.StartedAt
-	}
-	if !started.IsZero() {
-		vars["elapsed"] = elapsedText(time.Since(started))
 	}
 	ref, err := newRef()
 	if err != nil {
@@ -340,7 +358,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	footer := ""
 	if withFooter {
-		footer = renderFooter(h.footer(), vars)
+		footer = h.renderExtFooter(conv.Ext, ri, ask.AskBy, started)
 	}
 	if conv.Kind == "doc" {
 		if wakePlan != nil {
@@ -534,19 +552,8 @@ func (h *extHost) prepareFixedWatchReply(rule ExtWatchRule, ev IngressEvent, cfg
 		if who == "" {
 			who = strings.TrimSpace(ev.Sender)
 		}
-		if who == "" {
-			who = "—"
-		}
-		elapsed := "—"
-		if !ev.At.IsZero() {
-			elapsed = elapsedText(time.Since(ev.At))
-		}
-		vars := map[string]string{
-			"agent": "固定回复", "model": modelName, "effort": "默认",
-			"machine": "—", "worker": "—", "ctx": "—",
-			"time": time.Now().Format("15:04"), "by": who, "elapsed": elapsed,
-		}
-		footer = renderFooter(h.footerLocked(), vars)
+		footer = h.renderExtFooterWithTemplate(conv.Ext, h.footerLocked(),
+			runInfo{Agent: "固定回复", Model: modelName, Effort: "默认"}, who, ev.At)
 	}
 	ref, err := newRef()
 	if err != nil {
