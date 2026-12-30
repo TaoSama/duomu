@@ -37,6 +37,16 @@ func waitConvStartClear(h *extHost, key string) {
 	}
 }
 
+// restartedSuper opens dir again as a restarted hub does. Scheduled dreams depend on
+// the wall clock: one would write under dir while the test removes it.
+func restartedSuper(s *Server, dir string) (*Super, error) {
+	sp, err := newSuper(s, dir)
+	if err == nil {
+		sp.st.Settings.DreamAt = "off"
+	}
+	return sp, err
+}
+
 // TestConvRetryStopFailureBlocksRequeueAndPreservesOldSession covers:
 // manual retry, auto-fallback, and hard quota when stopping the old session
 // fails (e.g. worker_pane_in_use / pane close failure). None of them may
@@ -589,7 +599,7 @@ func TestConvRetryAfterRestartPreservesGuardAndBlocksDuplicate(t *testing.T) {
 
 	// Restart: open fresh Super + extHost from the same dataDir.
 	srv2 := &Server{herdr: s.herdr, dataDir: dir, home: srv1.home}
-	sp2, err := newSuper(srv2, dir)
+	sp2, err := restartedSuper(srv2, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -875,7 +885,7 @@ func TestConvRetryEndToEndDeliveryAllPaths(t *testing.T) {
 
 		// 3. Hub restarts from the same SQLite directory.
 		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
-		sp2, err := newSuper(srv2, dir)
+		sp2, err := restartedSuper(srv2, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1254,7 +1264,7 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 
 		// Upgrade & restart onto the new version.
 		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
-		sp2, err := newSuper(srv2, dir)
+		sp2, err := restartedSuper(srv2, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1340,7 +1350,7 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		_ = h1.store.db.Close()
 
 		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
-		sp2, err := newSuper(srv2, dir)
+		sp2, err := restartedSuper(srv2, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1460,7 +1470,7 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		_ = h1.store.db.Close()
 
 		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
-		sp2, err := newSuper(srv2, dir)
+		sp2, err := restartedSuper(srv2, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1541,7 +1551,7 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		_ = h1.store.db.Close()
 
 		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
-		sp2, err := newSuper(srv2, dir)
+		sp2, err := restartedSuper(srv2, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1623,7 +1633,7 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		_ = h1.store.db.Close()
 
 		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
-		sp2, err := newSuper(srv2, dir)
+		sp2, err := restartedSuper(srv2, dir)
 		if err != nil {
 			t.Fatal(err)
 		}

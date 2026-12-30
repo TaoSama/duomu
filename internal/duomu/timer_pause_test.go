@@ -369,17 +369,19 @@ func TestPausedTimerSkippedInWorkbenchTopicsAndFollowup(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Timers = []*Timer{
 		{
-			ID:      "m1",
-			Spec:    "daily 09:00",
-			Thread:  mainThread,
-			Title:   "活跃晨检",
-			Text:    "active",
-			Enabled: true,
-			NextRun: time.Date(2026, 12, 20, 9, 0, 0, 0, loc),
+			ID:       "m1",
+			Spec:     "daily 09:00",
+			Timezone: "Asia/Shanghai",
+			Thread:   mainThread,
+			Title:    "活跃晨检",
+			Text:     "active",
+			Enabled:  true,
+			NextRun:  time.Date(2026, 12, 20, 9, 0, 0, 0, loc),
 		},
 		{
 			ID:       "m2",
 			Spec:     "daily 10:00",
+			Timezone: "Asia/Shanghai",
 			Thread:   mainThread,
 			Title:    "已暂停巡检",
 			Text:     "paused",
