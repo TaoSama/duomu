@@ -20,6 +20,7 @@ type OutboxItem struct {
 	Conv              string                `json:"conv"`
 	Kind              string                `json:"kind"`
 	Text              string                `json:"text"`
+	RenderedText      string                `json:"rendered_text,omitempty"`
 	Footer            string                `json:"footer,omitempty"` // the end of Text
 	ReplyTo           string                `json:"reply_to,omitempty"`
 	ReplyMode         string                `json:"reply_mode,omitempty"`

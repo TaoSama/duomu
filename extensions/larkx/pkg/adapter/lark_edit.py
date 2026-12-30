@@ -36,11 +36,94 @@ def _check_editable(message, raw, owner):
         raise ValueError("已超过飞书消息的 24 小时编辑窗口")
 
 
-def _content(U, raw, request, text, footer, emojis, *, rainbow_footer=False):
+def _last_nonempty_line(text):
+    lines = str(text or "").rstrip().splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return ""
+    return lines[-1].strip()
+
+
+def _in_fenced_code_block(lines):
+    """Report whether the last line in lines sits inside an open fenced code block."""
+    fence = None
+    for line in lines[:-1]:
+        stripped = line.lstrip()
+        if fence is None:
+            if stripped.startswith("```"):
+                fence = "```"
+            elif stripped.startswith("~~~"):
+                fence = "~~~"
+        elif stripped.startswith(fence):
+            fence = None
+    return fence is not None
+
+
+def _original_last_line(U, raw, msg_type):
+    """Read the last non-empty line of the original message, or None if unreadable."""
     from google.protobuf.message import DecodeError
 
-    if footer and text.endswith(footer):
-        text = text[:-len(footer)].rstrip()
+    original = raw.get("content")
+    if not original:
+        return None
+    try:
+        if msg_type == U.L.entities.Message.TEXT:
+            msg = U.L.entities.TextContent.FromString(original)
+            raw_text = msg.text or (msg.richText.innerText if msg.HasField("richText") else "")
+            return _last_nonempty_line(raw_text)
+        post = U.L.entities.PostContent.FromString(original)
+        raw_text = (post.richText.innerText if post.HasField("richText") else "") or post.text
+        return _last_nonempty_line(raw_text)
+    except DecodeError:
+        return None
+
+
+def _strip_trailing_footer(text, footer="", recorded_footer="", original_last=None):
+    """Strip at most ONE trailing footer line verbatim (no regex / format guessing).
+
+    Strips ONLY when:
+    - The last non-empty line of text is not a quote (`>`) and not in a code block, AND
+    - Either:
+      1. `recorded_footer` (from send history) is non-empty and equals that line verbatim, OR
+      2. Original message was readable (`original_last is not None`), `original_last == footer`,
+         and that line equals `footer` verbatim.
+    In all other cases, leave user text completely untouched.
+    """
+    lines = str(text or "").rstrip().splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return ""
+    raw_last = lines[-1]
+    if raw_last.lstrip().startswith(">") or _in_fenced_code_block(lines):
+        return "\n".join(lines).rstrip()
+    last_line = raw_last.strip()
+
+    recorded = str(recorded_footer or "").strip()
+    new_footer = str(footer or "").strip()
+    should_strip = False
+    if recorded and last_line == recorded:
+        should_strip = True
+    elif original_last is not None and new_footer and original_last == new_footer and last_line == new_footer:
+        should_strip = True
+
+    if should_strip:
+        lines.pop()
+        while lines and not lines[-1].strip():
+            lines.pop()
+    return "\n".join(lines).rstrip()
+
+
+def _content(U, raw, request, text, footer, emojis, *,
+             footer_prefix="", recorded_footer="", rainbow_footer=False):
+    from google.protobuf.message import DecodeError
+
+    original_last = _original_last_line(U, raw, request.type)
+    if footer:
+        text = _strip_trailing_footer(
+            text, footer=footer, recorded_footer=recorded_footer, original_last=original_last
+        )
     if request.type == U.L.entities.Message.TEXT:
         request.content.richText.CopyFrom(richtext.build_plain(U.L, "\n\n".join(filter(None, (text, footer)))))
         return
@@ -54,8 +137,10 @@ def _content(U, raw, request, text, footer, emojis, *, rainbow_footer=False):
     if post.isGroupAnnouncement:
         raise ValueError("群公告不能作为普通富文本消息编辑")
     request.content.title = post.title
-    request.content.richText.CopyFrom(richtext.build(U.L, text, footer, emojis=emojis,
-                                                     rainbow_footer=rainbow_footer))
+    if rainbow_footer:
+        request.content.richText.CopyFrom(richtext.build(U.L, text, footer, emojis=emojis, rainbow_footer=True))
+    else:
+        request.content.richText.CopyFrom(richtext.build(U.L, text, footer, emojis=emojis))
 
 
 def _json_proto_bytes(value):
@@ -69,7 +154,7 @@ def _json_proto_bytes(value):
     return value
 
 
-def edit(adapter, chat, mid, text, footer):
+def edit(adapter, chat, mid, text, footer, *, footer_prefix="", recorded_footer=""):
     from google.protobuf.json_format import ParseError
 
     if not lark_inbox.raw_id(chat) or not lark_inbox.raw_id(mid) or int(mid) >= 1 << 63:
@@ -87,7 +172,12 @@ def edit(adapter, chat, mid, text, footer):
         request = U.gateway.request_from_dict(U.L.messages.EditMessageRequest, params)
     except ParseError as exc:
         raise ValueError("无法保留原消息的划词引用") from exc
-    _content(U, raw, request, text, footer, adapter.emojis, rainbow_footer=adapter.rainbow_footer)
+    _content(
+        U, raw, request, text, footer, adapter.emojis,
+        footer_prefix=footer_prefix,
+        recorded_footer=recorded_footer,
+        rainbow_footer=bool(getattr(adapter, "rainbow_footer", False)),
+    )
 
     if adapter.client is not client or str(client.auth.user_id or "") != owner:
         raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")

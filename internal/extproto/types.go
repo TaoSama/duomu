@@ -47,6 +47,7 @@ const (
 	MSecretsDelete   = "connector.secrets.delete"
 	MChannelReceive  = "channel.receive"
 	MChannelReaction = "channel.reaction"
+	MChannelSending  = "channel.sending"
 	MDecisionRespond = "channel.decision.respond"
 	EChanged         = "connector.changed"
 	EDelivery        = "channel.delivery" // legacy notification
@@ -193,10 +194,13 @@ type ArchiveMessage struct {
 
 // ActionsDo calls one of the extension's actions; RequestID makes it run once.
 type ActionsDo struct {
-	Contribution string         `json:"contribution,omitempty"`
-	Name         string         `json:"name"`
-	Args         map[string]any `json:"args"`
-	RequestID    string         `json:"request_id"`
+	Contribution   string         `json:"contribution,omitempty"`
+	Name           string         `json:"name"`
+	Args           map[string]any `json:"args"`
+	Footer         string         `json:"footer,omitempty"`
+	FooterPrefix   string         `json:"footer_prefix,omitempty"`
+	RecordedFooter string         `json:"recorded_footer,omitempty"`
+	RequestID      string         `json:"request_id"`
 }
 
 type ActionResult struct {
@@ -514,6 +518,16 @@ const (
 	DeliveryFailed    = "failed"
 	DeliveryExpired   = "expired"
 )
+
+// ChannelSending carries the connector's actual rendered visible text for an
+// in-flight send BEFORE the message is submitted to the remote platform, so
+// the host can hold an early live echo and reconcile it by receipt message_id.
+type ChannelSending struct {
+	Contribution string `json:"contribution,omitempty"`
+	Ref          string `json:"ref"`
+	ChatID       string `json:"chat_id"`
+	Text         string `json:"text"`
+}
 
 // Changed is the connector.changed event.
 type Changed struct {

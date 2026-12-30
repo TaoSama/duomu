@@ -84,14 +84,16 @@ func findConfirmState(list []ownerConfirmState, id string) (ownerConfirmState, b
 }
 
 type ownerConfirm struct {
-	ID       string         `json:"id"`
-	Ext      string         `json:"ext"`
-	Action   string         `json:"action"`
-	Args     map[string]any `json:"args"`
-	Request  string         `json:"request"` // the owner's request that asked for it
-	At       time.Time      `json:"at"`
-	Answer   string         `json:"answer,omitempty"` // the send that shows it to the owner
-	Approved bool           `json:"approved,omitempty"`
+	ID              string         `json:"id"`
+	Ext             string         `json:"ext"`
+	Action          string         `json:"action"`
+	Args            map[string]any `json:"args"`
+	Request         string         `json:"request"` // the owner's request that asked for it
+	WatchRuleID     string         `json:"watch_rule_id,omitempty"`
+	WatchNoAIFooter bool           `json:"watch_no_ai_footer,omitempty"`
+	At              time.Time      `json:"at"`
+	Answer          string         `json:"answer,omitempty"` // the send that shows it to the owner
+	Approved        bool           `json:"approved,omitempty"`
 }
 
 const agreeWord = `(?:确认|同意|可以|没问题|好|行|发|执行|ok|okay|yes|confirm(?:ed)?|approved?)(?:的|吧|了|啊|呀|送|发|执行|确认)*`
@@ -390,7 +392,21 @@ func (h *extHost) askOwnerConfirm(ext, action string, args map[string]any, scope
 	if err != nil {
 		return err
 	}
-	want := ownerConfirm{ID: ref, Ext: ext, Action: action, Args: maps.Clone(args), Request: scope.OwnerRequest, At: h.sp.now()}
+	var watchRuleID string
+	var watchNoAIFooter bool
+	if h.sp != nil && scope.OwnerRequest != "" {
+		h.sp.mu.Lock()
+		if srcTrig, err := h.sp.deliveryTriggerLocked(scope.OwnerRequest); err == nil && srcTrig != nil {
+			watchRuleID = srcTrig.WatchRuleID
+			watchNoAIFooter = srcTrig.WatchNoAIFooter
+		}
+		h.sp.mu.Unlock()
+	}
+	want := ownerConfirm{
+		ID: ref, Ext: ext, Action: action, Args: maps.Clone(args),
+		Request: scope.OwnerRequest, WatchRuleID: watchRuleID, WatchNoAIFooter: watchNoAIFooter,
+		At: h.sp.now(),
+	}
 	same := func(p ownerConfirm) bool {
 		return p.Ext == ext && p.Action == action && p.Request == want.Request && reflect.DeepEqual(p.Args, args)
 	}

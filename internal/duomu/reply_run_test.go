@@ -321,7 +321,8 @@ func TestLegacyFeishuReportKeepsAnchorWithoutRouterProbe(t *testing.T) {
 		return runInfo{}
 	})
 	if err != nil || o.ReplyTo != "ask" || o.Trigger != request.ID ||
-		!strings.Contains(o.Footer, "助手未知 · 模型未知") {
+		!strings.HasPrefix(o.Footer, "🤖 AI 代答，仅供参考") ||
+		strings.Contains(o.Footer, "助手未知") || strings.Contains(o.Footer, "模型未知") {
 		t.Fatalf("legacy reply = %+v, err = %v", o, err)
 	}
 }
