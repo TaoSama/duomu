@@ -106,9 +106,20 @@ type askerDepartmentsProposal struct {
 	Digest  string    `json:"digest"`
 }
 
+// askerDepartmentsDigest stands for the current list as it is stored, readable
+// or not; it is empty if there is none.
+func askerDepartmentsDigest(db *sql.DB) (string, error) {
+	raw, err := kbKVString(db, askerDepartmentsKey)
+	if err != nil || raw == "" {
+		return "", err
+	}
+	return sha256Hex([]byte(raw)), nil
+}
+
 type askerDepartmentsView struct {
 	At       *time.Time                `json:"at,omitempty"`
 	Count    int                       `json:"count"`
+	Digest   string                    `json:"digest,omitempty"`  // askerDepartmentsDigest of the current list
 	Problem  string                    `json:"problem,omitempty"` // why nobody is let through: damaged or none
 	Proposed *askerDepartmentsProposal `json:"proposed,omitempty"`
 }
@@ -121,6 +132,13 @@ func (s *Server) askerDepartmentsRoutes(mux *http.ServeMux) {
 
 func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView, error) {
 	var v askerDepartmentsView
+	// Read before the list: if that changes in between, the digest is of none
+	// that the page shows and saving with it is refused.
+	digest, err := askerDepartmentsDigest(s.sup.db)
+	if err != nil {
+		return v, err
+	}
+	v.Digest = digest
 	current, err := loadAskerDepartments(ctx, s.sup.db, askerDepartmentsKey)
 	switch {
 	case ctx.Err() != nil:
@@ -136,12 +154,12 @@ func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView
 	if err != nil || len(proposed.Departments) == 0 {
 		return v, err
 	}
-	digest, err := proposed.digest()
+	proposal, err := proposed.digest()
 	if err != nil {
 		return v, err
 	}
 	v.Proposed = &askerDepartmentsProposal{At: proposed.At, Count: len(proposed.Departments),
-		Added: proposed.without(current), Removed: current.without(proposed), Digest: digest}
+		Added: proposed.without(current), Removed: current.without(proposed), Digest: proposal}
 	return v, nil
 }
 

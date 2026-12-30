@@ -180,6 +180,9 @@ func kbGroupOwnerCall(r kbGroupRig) func(method string, body any) (int, map[stri
 		if err != nil {
 			r.Fatal(err)
 		}
+		if method == http.MethodPost && !bytes.Contains(raw, []byte(`"departments"`)) {
+			raw = fmt.Appendf(nil, `%s,"departments":%q}`, bytes.TrimSuffix(raw, []byte("}")), r.departments())
+		}
 		req := httptest.NewRequest(method, "/api/super/kb/group", bytes.NewReader(raw))
 		req.Header.Set("Authorization", "Bearer "+r.sp.s.token)
 		rec := httptest.NewRecorder()
@@ -189,6 +192,45 @@ func kbGroupOwnerCall(r kbGroupRig) func(method string, body any) (int, map[stri
 			r.Fatalf("%s: %v", rec.Body, err)
 		}
 		return rec.Code, reply
+	}
+}
+
+// departments is what the page gets with the list of departments.
+func (r kbGroupRig) departments() string {
+	r.Helper()
+	view, err := r.sp.s.askerDepartmentsView(r.Context())
+	if err != nil {
+		r.Fatal(err)
+	}
+	return view.Digest
+}
+
+// Saving the settings vouches for the departments too, so it takes the very
+// list that is in force now.
+func TestKBGroupSettingsAreSavedWithTheDepartmentsShown(t *testing.T) {
+	r := newKBGroupRig(t)
+	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
+	r.mark("")
+	shown := r.departments()
+	// The standby has as many departments, confirmed at the same time.
+	r.exec(`UPDATE kv SET v=replace(v,'"1001"','"1002"') WHERE k=?`, askerDepartmentsKey)
+	r.sp.s.ha = &haManager{role: "primary", cfg: HAConfig{LastTransition: &HATransition{Epoch: 3}}}
+	call := kbGroupOwnerCall(r)
+	_, view := call(http.MethodGet, nil)
+	save := func(departments string) (int, map[string]any) {
+		return call(http.MethodPost, map[string]any{"enabled": true, "version": view["version"], "takeover": view["takeover"],
+			"departments": departments, "block": []kbGroupBlock{{Text: "X 计划", Mention: true}, {Text: "不给的项目"}}})
+	}
+	for name, digest := range map[string]string{"not read": "", "another": shown} {
+		if code, reply := save(digest); code != http.StatusConflict || reply["code"] != "changed" {
+			t.Errorf("departments %s: %d %v", name, code, reply)
+		}
+		if got := r.results("压测"); len(got) != 0 {
+			t.Errorf("departments %s: given %v", name, got)
+		}
+	}
+	if code, reply := save(r.departments()); code != http.StatusOK || reply["departments"] != nil {
+		t.Errorf("the ones in force: %d %v", code, reply)
 	}
 }
 

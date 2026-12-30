@@ -112,7 +112,12 @@ func (s *Server) saveKBGroupSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
-	var in kbGroupSettings
+	var in struct {
+		kbGroupSettings
+		// The digest of the list of departments on the same page: saving says
+		// that the owner has looked at both.
+		Departments string `json:"departments"`
+	}
 	if !decode(w, r, &in) {
 		return
 	}
@@ -125,18 +130,18 @@ func (s *Server) saveKBGroupSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, reply)
 		return
 	}
-	changed, err := s.storeKBGroupSettings(&in)
+	changed, err := s.storeKBGroupSettings(&in.kbGroupSettings, in.Departments)
 	switch {
 	case err != nil:
 		queuedWriteError(w, err)
 	case changed:
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "the settings were changed elsewhere", "code": "changed"})
 	default:
-		writeJSON(w, http.StatusOK, in)
+		writeJSON(w, http.StatusOK, in.kbGroupSettings)
 	}
 }
 
-func (s *Server) storeKBGroupSettings(in *kbGroupSettings) (changed bool, err error) {
+func (s *Server) storeKBGroupSettings(in *kbGroupSettings, departments string) (changed bool, err error) {
 	takeover := s.ha.takeover()
 	sp := s.sup
 	sp.mu.Lock()
@@ -145,8 +150,12 @@ func (s *Server) storeKBGroupSettings(in *kbGroupSettings) (changed bool, err er
 	if err != nil {
 		return false, err
 	}
+	shown, err := askerDepartmentsDigest(sp.db)
+	if err != nil {
+		return false, err
+	}
 	// Whatever is wrong with the stored list, the new one replaces it.
-	if current, _ := parseKBGroupSettings(raw); in.Version != current.Version || in.Takeover != takeover {
+	if current, _ := parseKBGroupSettings(raw); in.Version != current.Version || in.Takeover != takeover || departments != shown {
 		return true, nil
 	}
 	in.Version++

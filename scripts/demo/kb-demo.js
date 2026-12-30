@@ -57,7 +57,7 @@
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
   const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "", machine: "" };
   let mockGroup = { enabled: false, version: 1, block: [{ text: "示例项目", mention: true }, { text: "示例项目周会群" }] };
-  let mockDepartments = { count: 2, at: "2026-12-01T10:00:00Z", proposed: { at: "2026-12-29T10:00:00Z", count: 3, added: ["示例公司-研发中心-测试组"], removed: [], digest: "demo" } };
+  let mockDepartments = { digest: "demo-now", count: 2, at: "2026-12-01T10:00:00Z", proposed: { at: "2026-12-29T10:00:00Z", count: 3, added: ["示例公司-研发中心-测试组"], removed: [], digest: "demo" } };
   let mockRules = {
     version: 0,
     chat_layers: [["mentions", "mine"], ["dm"], ["group"], ["bot"], ["official"], ["muted"], ["topic_group"], ["collapsed"], ["done"]],

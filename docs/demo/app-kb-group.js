@@ -103,40 +103,55 @@ duomuApp.register(function* (shared) {
   }
 
   // Who counts as a colleague. Nothing changes until the very list shown here
-  // is confirmed. Returns what draws the row again.
-  function hydrateDepartments(root) {
-    let view;
+  // is confirmed. changed hears of every new state.
+  function hydrateDepartments(root, changed) {
+    let view; // undefined while the list isn't there to look at
     let error; // makes the words, which can be wanted again in another language
+    async function load() {
+      view = error = undefined;
+      changed();
+      try {
+        view = await shared.api(DEPARTMENTS);
+      } catch {
+        error = loadFailed;
+      }
+      draw();
+      changed();
+    }
+    async function confirmProposed() {
+      try {
+        view = await shared.api(DEPARTMENTS, { body: { digest: view.proposed.digest } });
+        error = undefined;
+        shared.toast?.(tt("kb.saved", "已保存"));
+      } catch (err) {
+        if (err.status === 409) await load();
+        if (view) error = () => failureText(err, null, saveFailed());
+      }
+      draw();
+      changed();
+    }
     function draw() {
       const row = root.querySelector("#kb-group-departments");
       row.innerHTML = departmentsHTML(view, error);
       const confirm = row.querySelector("#kb-group-departments-confirm");
-      confirm?.addEventListener("click", async () => {
+      confirm?.addEventListener("click", () => {
         confirm.disabled = true;
-        error = undefined;
-        try {
-          view = await shared.api(DEPARTMENTS, { body: { digest: view.proposed.digest } });
-          shared.toast?.(tt("kb.saved", "已保存"));
-        } catch (err) {
-          error = () => failureText(err, null, saveFailed());
-          if (err.status === 409) view = await shared.api(DEPARTMENTS).catch(() => view);
-        }
-        draw();
+        return confirmProposed();
       });
     }
-    shared.api(DEPARTMENTS).then((got) => { view = got; }, () => { error = loadFailed; }).then(draw);
-    return draw;
+    void load();
+    return { draw, load, digest: () => view && (view.digest ?? ""), failed: () => Boolean(error) && !view };
   }
 
   let relabel = () => {};
   globalThis.DuomuI18n?.onChange?.(() => relabel());
 
   async function hydrateKBGroupCard(root) {
-    const drawDepartments = hydrateDepartments(root);
     let toggle, mentions, names, save, status;
     let cfg;
     let busy = false;
     let error; // as in hydrateDepartments
+    let departments;
 
     const saved = (mention) => cfg.block.filter((b) => Boolean(b.mention) === mention).map((b) => b.text);
     const typed = () => [
@@ -173,12 +188,16 @@ duomuApp.register(function* (shared) {
     }
     function draw() {
       const problem = problems.get(cfg?.problem);
-      const text = error?.() || (problem ? say(problem) : "");
+      // Saving vouches for the list of departments too, so it has to be there.
+      const unseen = cfg && departments.digest() === undefined;
+      const text = error?.() || [problem && say(problem), unseen && (departments.failed()
+        ? tt("kb.groupDepartmentsUnread", "部门名单没读到，现在不能保存，稍后再打开看看")
+        : tt("kb.groupDepartmentsLoading", "正在读部门名单，读到后才能保存"))].filter(Boolean).join(tt("kb.groupAnd", "。"));
       toggle.setAttribute("aria-checked", String(cfg?.enabled === true));
       mentions.disabled = names.disabled = busy || !cfg;
       // A problem is put right by saving the list, not by the switch.
-      toggle.disabled = busy || !cfg || Boolean(problem);
-      save.disabled = busy || !cfg || !(problem || dirty());
+      toggle.disabled = busy || !cfg || unseen || Boolean(problem);
+      save.disabled = busy || !cfg || unseen || !(problem || dirty());
       status.textContent = text;
       status.classList.toggle("kb-set-err", Boolean(text));
     }
@@ -189,12 +208,15 @@ duomuApp.register(function* (shared) {
       error = undefined;
       draw();
       try {
-        cfg = await shared.api(PATH, { body: { ...next, version: cfg.version, takeover: cfg.takeover } });
+        cfg = await shared.api(PATH, { body: { ...next, version: cfg.version, takeover: cfg.takeover, departments: departments.digest() } });
         shared.toast?.(tt("kb.saved", "已保存"));
       } catch (err) {
         error = () => failureText(err, next.block, saveFailed());
         // Another page saved first: keep what was typed here, on top of the newer version.
-        if (err.status === 409) cfg = await shared.api(PATH).catch(() => cfg);
+        if (err.status === 409) {
+          cfg = await shared.api(PATH).catch(() => cfg);
+          await departments.load();
+        }
       }
       busy = false;
       draw();
@@ -202,6 +224,7 @@ duomuApp.register(function* (shared) {
     }
 
     bind();
+    departments = hydrateDepartments(root, () => draw());
     relabel = () => {
       if (!root.isConnected) return;
       const kept = [mentions.value, names.value];
@@ -209,7 +232,7 @@ duomuApp.register(function* (shared) {
       bind();
       [mentions.value, names.value] = kept;
       draw();
-      drawDepartments();
+      departments.draw();
     };
     try {
       cfg = await shared.api(PATH);
