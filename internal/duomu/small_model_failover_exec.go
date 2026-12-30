@@ -307,7 +307,11 @@ func (sm *smallModelHost) verifyCandidateBeforeSend(cand smallModelCandidate) bo
 	}
 	secrets := sm.readSecretsLocked()
 	liveKey := strings.TrimSpace(secrets[cand.Provider.ID])
-	if liveKey == "" || liveKey != strings.TrimSpace(cand.APIKey) {
+	wantKey := strings.TrimSpace(cand.APIKey)
+	if liveKey != wantKey {
+		return false
+	}
+	if !cand.IsPrimary && liveKey == "" {
 		return false
 	}
 	if !cand.IsPrimary {

@@ -1063,3 +1063,136 @@ func TestSmallModelFailoverExecR4_RecheckBackupBeforeSend(t *testing.T) {
 		}
 	}
 }
+
+// R5: Local keyless primary models (empty API key -> empty API key) MUST NOT be
+// skipped by verifyCandidateBeforeSend when failover is enabled (prim/bak = 1/0
+// across non-stream, stream, and multimodal classify), while a keyed primary
+// whose key was cleared (non-empty -> empty) MUST still be rejected.
+func TestSmallModelFailoverExecR5_KeylessPrimaryRunsNormallyAndClearedPrimaryKeyRejected(t *testing.T) {
+	paths := []string{"non_stream", "stream", "classify"}
+
+	for _, pathName := range paths {
+		t.Run(pathName, func(t *testing.T) {
+			var primHits atomic.Int32
+			var bakHits atomic.Int32
+
+			primSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				primHits.Add(1)
+				if pathName == "stream" {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"local-prim-ok\"}}]}\n\n"))
+					_, _ = w.Write([]byte("data: [DONE]\n\n"))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				content := `{"match":true,"reason":"ok"}`
+				if pathName == "non_stream" {
+					content = "local-prim-ok"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+				})
+			}))
+			defer primSrv.Close()
+
+			bakSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				bakHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{"message": map[string]any{"content": `{"match":true,"reason":"bak"}`}}},
+				})
+			}))
+			defer bakSrv.Close()
+
+			_, h, _ := newExtTestHub(t)
+			enableSmallModelForTest(t, h)
+			sm := h.smallModel
+
+			// Local keyless primary (no APIKey) + keyed backup with failover enabled.
+			pPrim, err := sm.upsertProvider(SmallModelUpsert{
+				Name: "LocalOllama", Protocol: smallModelProtoOpenAIChat, BaseURL: primSrv.URL + "/v1",
+				Models: []string{"local-qwen"}, DefaultModel: "local-qwen", APIKey: "",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pBak, err := sm.upsertProvider(SmallModelUpsert{
+				Name: "CloudBak", Protocol: smallModelProtoOpenAIChat, BaseURL: bakSrv.URL + "/v1",
+				Models: []string{"cloud-bak"}, DefaultModel: "cloud-bak", APIKey: "sk-bak",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
+				Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+				Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "cloud-bak"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			switch pathName {
+			case "non_stream":
+				res, err := sm.callWithFallback(context.Background(), smallModelFallbackOpts{
+					primaryProvider: pPrim,
+					primaryAPIKey:   "",
+					primaryModel:    "local-qwen",
+					sysPrompt:       "sys",
+					userPrompt:      "hi",
+					maxTokens:       64,
+					caller:          "快捷按钮预览",
+				})
+				if err != nil || res.Reply != "local-prim-ok" {
+					t.Fatalf("non_stream keyless primary = (%q, %v), want local-prim-ok", res.Reply, err)
+				}
+			case "stream":
+				res, emitted, err := sm.callStreamWithFallback(context.Background(), smallModelFallbackOpts{
+					primaryProvider: pPrim,
+					primaryAPIKey:   "",
+					primaryModel:    "local-qwen",
+					sysPrompt:       "sys",
+					userPrompt:      "hi",
+					maxTokens:       64,
+					caller:          "快捷按钮预览",
+				}, nil, func(string) error { return nil })
+				if err != nil || !emitted || res.Reply != "local-prim-ok" {
+					t.Fatalf("stream keyless primary = (%q, emitted=%v, err=%v)", res.Reply, emitted, err)
+				}
+			case "classify":
+				imgPath := writeR2TestPNG(t)
+				rule := ExtWatchRule{
+					ID: "r-keyless", Name: "KeylessRule", Action: watchActionSemantic,
+					Semantic: map[string]any{
+						"provider_id": pPrim.ID, "model": "local-qwen",
+						"filter_prompt": "match", "llm_prompt": "reply",
+					},
+				}
+				ev := IngressEvent{
+					Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1",
+					Text: "看一下这张图", Images: []string{imgPath},
+				}
+				res, err := sm.classify(context.Background(), rule, ev)
+				if err != nil || res.Verdict == "ignore" || res.Verdict == "" {
+					t.Fatalf("classify keyless primary = (%+v, %v), want matched verdict", res, err)
+				}
+			}
+
+			if p, b := primHits.Load(), bakHits.Load(); p != 1 || b != 0 {
+				t.Fatalf("%s keyless primary hits = %d/%d, want 1/0", pathName, p, b)
+			}
+
+			// Verify keyed -> empty primary is still rejected, and keyless backup is rejected.
+			if sm.verifyCandidateBeforeSend(smallModelCandidate{
+				IsPrimary: true, Provider: pPrim, APIKey: "sk-was-set", Model: "local-qwen",
+				ConfigEpoch: sm.providerEpoch(pPrim.ID),
+			}) {
+				t.Fatalf("primary non-empty -> empty API key must be rejected")
+			}
+			if sm.verifyCandidateBeforeSend(smallModelCandidate{
+				IsPrimary: false, SlotID: "fb_1", Provider: pPrim, APIKey: "", Model: "local-qwen",
+				ConfigEpoch: sm.providerEpoch(pPrim.ID),
+			}) {
+				t.Fatalf("keyless backup must be rejected")
+			}
+		})
+	}
+}
