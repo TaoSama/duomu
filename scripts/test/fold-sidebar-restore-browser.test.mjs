@@ -351,48 +351,37 @@ test("project rows allocate remaining space dynamically across 4 machine lengths
   );
 });
 
-test("Feishu task fold keeps its count and unclipped chevron inside h2 right edge across foldable 222/268/297/360", async (t) => {
+test("Feishu task fold keeps its count and unclipped chevron inside h2 across foldable 222/268/297/360", async (t) => {
   const page = await openDemo(t, { width: 710, height: 780, os: "android", lang: "zh" });
   await page.locator("#v-duomu .sidebar-toggle").tap();
   await page.waitForFunction(() => !document.getElementById("app").classList.contains("sidebar-collapsed"));
-  const foldSel = "#side-groups > .group.proj.lark-task-fold";
+  const foldSel = "#side-groups > .group.lark-task-fold";
   await page.locator(foldSel).waitFor({ state: "visible" });
 
   const inspectChevron = () => {
-    const det = document.querySelector("#side-groups > .group.proj.lark-task-fold");
+    const det = document.querySelector("#side-groups > .group.lark-task-fold");
     const h2 = det?.querySelector("summary h2");
     const gname = h2?.querySelector(".gname");
     const count = h2?.querySelector(".count");
     if (!det || !h2 || !gname || !count) return null;
-    const hs = getComputedStyle(h2);
     const as = getComputedStyle(h2, "::after");
-    const w = parseFloat(as.width) || 0;
-    const h = parseFloat(as.height) || 0;
-    const m = new DOMMatrix(as.transform === "none" ? "" : as.transform);
-    const corners = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]].map(([x, y]) => [
-      m.a * x + m.c * y + m.e,
-      m.b * x + m.d * y + m.f,
-    ]);
-    const overhangR = Math.max(...corners.map((c) => c[0])) - w / 2;
-    const padR = parseFloat(hs.paddingRight) || 0;
-    const rightInset = as.position === "absolute" ? (parseFloat(as.right) || 0) : padR;
-    const tipDistFromH2Right = rightInset - overhangR;
     const h2R = h2.getBoundingClientRect().right;
     const cntR = count.getBoundingClientRect().right;
+    const chevMargin = parseFloat(as.marginLeft) || 0;
+    const chevW = parseFloat(as.width) || 0;
     return {
       open: det.open,
       chevDisplay: as.display,
       afterPos: as.position,
-      h2PadR: padR,
-      tipDist: tipDistFromH2Right,
-      flexGrow: getComputedStyle(gname).flexGrow,
-      rightGap: h2R - cntR,
+      chevMargin,
+      chevRightWithinH2: cntR + chevMargin + chevW <= h2R - 0.5,
+      cntWithinH2: cntR <= h2R,
     };
   };
 
   // Toggle closed so the rotated ">" chevron is visible and inspect both closed and open states.
   await page.locator(`${foldSel} > summary`).tap();
-  await page.waitForFunction(() => !document.querySelector("#side-groups > .group.proj.lark-task-fold")?.open);
+  await page.waitForFunction(() => !document.querySelector("#side-groups > .group.lark-task-fold")?.open);
 
   for (const [vw, sw] of [[710, 222], [710, 268], [760, 297], [820, 360]]) {
     await page.setViewportSize({ width: vw, height: 780 });
@@ -402,15 +391,15 @@ test("Feishu task fold keeps its count and unclipped chevron inside h2 right edg
     assert.ok(lark, `sw=${sw}: Feishu task fold summary elements exist`);
     assert.equal(lark.open, false, `sw=${sw}: folded state checked`);
     assert.notEqual(lark.chevDisplay, "none", `sw=${sw}: Feishu task fold chevron must stay visible`);
-    assert.equal(lark.flexGrow, "1", `sw=${sw}: Feishu .gname stretches to push count + chevron right`);
-    assert.equal(lark.afterPos, "absolute", `sw=${sw}: chevron uses absolute positioning inside h2 right padding`);
-    assert.ok(lark.tipDist >= 0.5, `sw=${sw}: rotated chevron right tip must stay inside h2 (tipDist=${lark.tipDist.toFixed(2)}px)`);
-    assert.ok(lark.rightGap >= 8 && lark.rightGap <= 12, `sw=${sw}: count sits ~10px from h2 right edge like v2026.1230.2 (gap=${lark.rightGap.toFixed(1)}px)`);
+    assert.equal(lark.afterPos, "static", `sw=${sw}: chevron flows inline like sibling section headings`);
+    assert.equal(lark.chevMargin, 7, `sw=${sw}: chevron gap matches sibling section headings`);
+    assert.equal(lark.cntWithinH2, true, `sw=${sw}: count stays inside h2`);
+    assert.equal(lark.chevRightWithinH2, true, `sw=${sw}: rotated chevron stays unclipped inside h2`);
   }
 
   // Re-open via tap and verify interaction still works.
   await page.locator(`${foldSel} > summary`).tap();
-  await page.waitForFunction(() => Boolean(document.querySelector("#side-groups > .group.proj.lark-task-fold")?.open));
+  await page.waitForFunction(() => Boolean(document.querySelector("#side-groups > .group.lark-task-fold")?.open));
 });
 
 test("landscape Today aligns 4 readings on 1 row, spans first item when exactly 3 readings exist, and keeps portrait unchanged", async (t) => {

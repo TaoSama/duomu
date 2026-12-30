@@ -471,3 +471,174 @@ test("a project with no session on main lists its sessions one level in, under a
     await browser.close();
   }
 });
+
+test("section group headings share one font size, line height, chevron spacing and vertical rhythm", { skip: !hasBrowser }, async () => {
+  const browser = await launchBrowser();
+  const originalDemo = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+  const stoppedMarker = 'return p.endsWith("/counts") ? json({ stopped: 0, archived: sessions.length, archived_total: demoArchives.size })';
+  assert.ok(originalDemo.includes(stoppedMarker), "demo lifecycle counts injection point exists");
+  const demoWithStopped = originalDemo.replace(
+    stoppedMarker,
+    'return p.endsWith("/counts") ? json({ stopped: 5225, archived: sessions.length, archived_total: demoArchives.size })',
+  );
+  const UA_ANDROID = "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+  const cases = [
+    { id: "1440-zh", width: 1440, height: 900, mobile: false, lang: "zh" },
+    { id: "1440-en", width: 1440, height: 900, mobile: false, lang: "en" },
+    { id: "768-zh", width: 768, height: 900, mobile: true, lang: "zh" },
+    { id: "390-zh", width: 390, height: 844, mobile: true, lang: "zh" },
+  ];
+  try {
+    for (const c of cases) {
+      const context = await browser.newContext({
+        viewport: { width: c.width, height: c.height },
+        isMobile: c.mobile,
+        hasTouch: c.mobile,
+        ...(c.mobile ? { userAgent: UA_ANDROID } : {}),
+        serviceWorkers: "block",
+        locale: c.lang === "en" ? "en-US" : "zh-CN",
+        reducedMotion: "reduce",
+      });
+      await installDemoRoute(context);
+      await context.addInitScript(({ lg }) => {
+        localStorage.clear();
+        localStorage.setItem("duomu.lang", JSON.stringify(lg));
+        localStorage.setItem("duomu.theme", JSON.stringify("light"));
+        localStorage.removeItem("duomu.skin");
+      }, { lg: c.lang });
+      const page = await context.newPage();
+      await page.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body: demoWithStopped }));
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto("http://collie-test.local/?lark-r2#/duomu", { waitUntil: "networkidle" });
+      await page.locator("#app:not([hidden])").waitFor({ state: "visible" });
+      if (c.mobile && c.width >= 600 && await page.locator("#app.sidebar-collapsed").count()) {
+        await page.locator(".sidebar-toggle").tap();
+        await page.locator(".side").waitFor({ state: "visible" });
+      } else if (c.mobile && c.width < 600 && !(await page.locator("#session-sidebar").isVisible().catch(() => false))) {
+        await page.locator("#v-duomu .back").tap();
+        await page.locator("body.mob-drawer-open #session-sidebar").waitFor({ state: "visible" });
+      }
+      await page.waitForSelector("#side-groups .group");
+      await view(page, "status");
+      await page.waitForTimeout(150);
+      await page.evaluate(() => {
+        document.querySelectorAll("#side-groups > .group").forEach((d) => { d.open = false; });
+      });
+      await page.waitForTimeout(50);
+
+      const m = await page.evaluate(() => {
+        const glyphRect = (el) => {
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const node = walker.nextNode();
+          if (!node || !node.textContent.trim()) return el.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const rs = [...range.getClientRects()];
+          return rs.length ? { top: Math.min(...rs.map((x) => x.top)), bottom: Math.max(...rs.map((x) => x.bottom)) } : el.getBoundingClientRect();
+        };
+        const groups = [...document.querySelectorAll("#side-groups > .group")].filter((el) => el.checkVisibility());
+        return groups.map((g) => {
+          const sum = g.querySelector(":scope > summary");
+          const h2 = sum.querySelector(":scope > h2");
+          const gname = h2.querySelector(".gname");
+          const ico = h2.querySelector(":scope > :is(.gico, .src-logo)");
+          const cnt = h2.querySelector(":scope > .count:not(.count-dual)");
+          const hcs = getComputedStyle(h2);
+          const acs = getComputedStyle(h2, "::after");
+          const sr = sum.getBoundingClientRect();
+          const hr = h2.getBoundingClientRect();
+          const ir = ico.getBoundingClientRect();
+          const nr = gname.getBoundingClientRect();
+          const tr = glyphRect(gname);
+          const cr = cnt ? cnt.getBoundingClientRect() : null;
+          const h2Gap = parseFloat(hcs.columnGap) || 0;
+          return {
+            fold: g.dataset.fold,
+            isProj: g.classList.contains("proj"),
+            fontSize: hcs.fontSize,
+            fontWeight: hcs.fontWeight,
+            letterSpacing: hcs.letterSpacing,
+            textTransform: hcs.textTransform,
+            color: hcs.color,
+            lineHeight: hcs.lineHeight,
+            h2Gap,
+            chevPos: acs.position,
+            chevMarginLeft: parseFloat(acs.marginLeft) || 0,
+            nameToCount: cr ? +(cr.left - nr.right).toFixed(2) : null,
+            icoH: +ir.height.toFixed(1),
+            icoMidX: +(ir.left + ir.width / 2).toFixed(1),
+            nameX: +nr.left.toFixed(1),
+            sumH: +sr.height.toFixed(2),
+            h2H: +hr.height.toFixed(2),
+            textTop: +tr.top.toFixed(2),
+            textBottom: +tr.bottom.toFixed(2),
+          };
+        });
+      });
+
+      const folds = m.map((r) => r.fold);
+      for (const need of ["status:pinned", "lark:tasks", "status:going", "status:recent", "status:stopped", "status:archived"]) {
+        assert.ok(folds.includes(need), `${c.id}: expected group ${need} in ${folds}`);
+      }
+      const ref = m.find((r) => r.fold === "status:pinned");
+      for (const row of m) {
+        assert.equal(row.fontSize, ref.fontSize, `${c.id} ${row.fold}: font-size matches 置顶 (${row.fontSize} vs ${ref.fontSize})`);
+        assert.equal(row.fontWeight, ref.fontWeight, `${c.id} ${row.fold}: font-weight matches 置顶`);
+        assert.equal(row.letterSpacing, ref.letterSpacing, `${c.id} ${row.fold}: letter-spacing matches 置顶`);
+        assert.equal(row.textTransform, ref.textTransform, `${c.id} ${row.fold}: text-transform matches 置顶`);
+        assert.equal(row.color, ref.color, `${c.id} ${row.fold}: color matches 置顶`);
+        assert.equal(row.lineHeight, ref.lineHeight, `${c.id} ${row.fold}: line-height matches 置顶 (${row.lineHeight} vs ${ref.lineHeight})`);
+        assert.equal(row.h2Gap, 0, `${c.id} ${row.fold}: h2 uses no extra flex gap`);
+        assert.equal(row.chevPos, "static", `${c.id} ${row.fold}: chevron flows inline after count`);
+        assert.equal(row.chevMarginLeft, ref.chevMarginLeft, `${c.id} ${row.fold}: chevron margin matches 置顶`);
+        assert.equal(row.icoH, ref.icoH, `${c.id} ${row.fold}: icon height matches 置顶 (${row.icoH} vs ${ref.icoH})`);
+        assert.ok(Math.abs(row.icoMidX - ref.icoMidX) <= 0.6, `${c.id} ${row.fold}: icon centers on shared column (${row.icoMidX} vs ${ref.icoMidX})`);
+        assert.ok(Math.abs(row.nameX - ref.nameX) <= 0.6, `${c.id} ${row.fold}: name starts on shared column (${row.nameX} vs ${ref.nameX})`);
+        if (row.nameToCount !== null) {
+          assert.ok(Math.abs(row.nameToCount - 4) <= 0.5, `${c.id} ${row.fold}: plain count sits 4px after name (${row.nameToCount})`);
+        }
+        assert.equal(row.isProj, false, `${c.id} ${row.fold}: section heading must not carry .proj`);
+      }
+      // Single-line adjacent collapsed headings share identical summary height and vertical rhythm.
+      const singleLine = (r) => r.h2H <= parseFloat(ref.lineHeight) + 1;
+      const pitches = [];
+      const gaps = [];
+      for (let i = 1; i < m.length; i++) {
+        if (!singleLine(m[i - 1]) || !singleLine(m[i])) continue;
+        assert.ok(Math.abs(m[i].sumH - ref.sumH) <= 0.5, `${c.id} ${m[i].fold}: summary height matches 置顶 (${m[i].sumH} vs ${ref.sumH})`);
+        pitches.push({ pair: `${m[i - 1].fold}->${m[i].fold}`, v: +(m[i].textTop - m[i - 1].textTop).toFixed(2) });
+        gaps.push({ pair: `${m[i - 1].fold}->${m[i].fold}`, v: +(m[i].textTop - m[i - 1].textBottom).toFixed(2) });
+      }
+      assert.ok(pitches.length >= 4, `${c.id}: measured multiple single-line adjacent pairs`);
+      const pitchVals = pitches.map((p) => p.v);
+      const gapVals = gaps.map((g) => g.v);
+      assert.ok(Math.max(...pitchVals) - Math.min(...pitchVals) <= 1, `${c.id}: adjacent row pitch must be equal (${JSON.stringify(pitches)})`);
+      assert.ok(Math.max(...gapVals) - Math.min(...gapVals) <= 1, `${c.id}: adjacent visual gaps must be equal (${JSON.stringify(gaps)})`);
+
+      // Expanding 已归档 keeps its heading height unchanged and keeps 删除全部归档 level.
+      await page.locator('#side-groups > .group[data-fold="status:archived"] > summary').click();
+      await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+      const openArch = await page.evaluate(() => {
+        const g = document.querySelector('#side-groups > .group[data-fold="status:archived"]');
+        const s = g.querySelector(":scope > summary");
+        const h = s.querySelector(":scope > h2");
+        const b = g.querySelector(":scope > [data-archive-delete]");
+        const hr = h.getBoundingClientRect();
+        const br = b.getBoundingClientRect();
+        return {
+          lh: getComputedStyle(h).lineHeight,
+          sumH: +s.getBoundingClientRect().height.toFixed(2),
+          dy: +Math.abs((hr.top + hr.height / 2) - (br.top + br.height / 2)).toFixed(2),
+        };
+      });
+      assert.equal(openArch.lh, ref.lineHeight, `${c.id}: expanded 已归档 keeps normal line-height`);
+      assert.ok(Math.abs(openArch.sumH - ref.sumH) <= 0.5, `${c.id}: expanded 已归档 keeps normal summary height`);
+      assert.ok(openArch.dy <= 1, `${c.id}: 删除全部归档 sits level with 已归档 (dy=${openArch.dy})`);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
