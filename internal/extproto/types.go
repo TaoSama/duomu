@@ -738,11 +738,22 @@ type ReadChats struct {
 // MReadThrough marks only the messages up to a verified position in a chat.
 const MReadThrough = "connector.read.through"
 
+// MReadSeen reports explicitly viewed peer message IDs without advancing maxPosition.
+const MReadSeen = "connector.read.seen"
+
 type ReadThrough struct {
-	Contribution string `json:"contribution,omitempty"`
-	Chat         string `json:"chat"`
-	Account      string `json:"account"`
-	Position     int64  `json:"position"`
+	Contribution string   `json:"contribution,omitempty"`
+	Chat         string   `json:"chat"`
+	Account      string   `json:"account"`
+	Position     int64    `json:"position"`
+	MessageIDs   []string `json:"message_ids,omitempty"`
+}
+
+type ReadSeen struct {
+	Contribution string   `json:"contribution,omitempty"`
+	Chat         string   `json:"chat"`
+	Account      string   `json:"account"`
+	MessageIDs   []string `json:"message_ids,omitempty"`
 }
 
 // ReadStates is connector.read.state's result: the chats it could read,

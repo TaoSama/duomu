@@ -56,25 +56,86 @@
       unread: appUnread - base, at_me: appUnread > base && conv.at_me };
   }
 
+  const RAW_MSG_ID = /^\d+$/;
+
+  function isSyncablePeerMessage(m) {
+    if (!m || m.mine || m.owner) return false;
+    const kind = m.view?.kind;
+    if (kind === "recalled" || kind === "system") return false;
+    if (m.thread_id && m.root_id !== m.id) return false;
+    return RAW_MSG_ID.test(String(m.id || ""));
+  }
+
+  function seenMessageIds(rows, exclude = null) {
+    const out = [];
+    const seen = new Set();
+    for (const row of rows) {
+      if (row?.inbox_position?.stream !== "m" || !isSyncablePeerMessage(row)) continue;
+      const id = String(row.id);
+      if ((exclude && exclude.has(id)) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
   function bind({ current, write, notify }) {
     let session, timer;
 
     function active() {
       const state = current();
-      if (!state?.detail?.conv.read_source || document.visibilityState !== "visible" || !document.hasFocus()) return null;
+      if (!state?.detail?.conv.read_source) return null;
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return null;
       const { id, read_source: source } = state.detail.conv;
       const key = JSON.stringify([id, source.account, source.stream]);
-      if (!session || session.key !== key) session = { key, seen: new Map(), ack: null, pending: null };
+      if (!session || session.key !== key) session = { key, seen: new Map(), reportedIds: new Set(), ack: null, pending: null };
       return state;
     }
 
-    function submit(message, state, explicit) {
+    function currentFrom(detail, reading) {
+      const boundary = detail.conv.read_source;
+      let from = boundary;
+      for (const point of [detail.conv.read_through, reading.ack]) {
+        if (point?.stream === boundary.stream && newer(point, from)) from = point;
+      }
+      if (from !== boundary && from.position < 0) from = { ...from, position: null };
+      return { boundary, from };
+    }
+
+    function collectVisible(state, reading, from, boundary) {
+      const { detail, list } = state;
+      const box = list?.getBoundingClientRect?.();
+      if (!box?.height) return [];
+      const messages = new Map((detail.msgs || []).map((m) => [m.id, m]));
+      const positions = new Map((detail.msgs || [])
+        .map((m) => m.inbox_position).filter((p) => p?.stream === boundary.stream)
+        .map((p) => [p.position, p.badge]));
+      positions.set(boundary.position, boundary.badge);
+      const visibleNow = [];
+      for (const row of list.children) {
+        const m = messages.get(row.dataset.msgId), pos = m?.inbox_position;
+        if (!m) continue;
+        const rect = row.getBoundingClientRect();
+        const visible = Math.min(box.bottom, rect.bottom) - Math.max(box.top, rect.top);
+        if (!rect.height || visible < Math.min(64, rect.height) * .75) continue;
+        visibleNow.push(m);
+        if (!pos?.proof || pos.stream !== boundary.stream || pos.badge < from.badge || pos.position <= (from.position ?? -1)) continue;
+        const badgeStartsHere = pos.badged || positions.get(pos.position - 1) < pos.badge;
+        if (badgeStartsHere || boundary.last_position != null) {
+          reading.seen.set(pos.position, { ...m, badgeStartsHere });
+        }
+      }
+      return visibleNow;
+    }
+
+    function submit(message, state, explicit, seenIds = [], seenOnly = false) {
       const reading = session;
       if (reading.pending || !message?.inbox_position?.proof) return;
-      reading.pending = write(state.detail.conv.id, message).then((res) => {
+      reading.pending = write(state.detail.conv.id, message, seenIds, seenOnly).then((res) => {
+        for (const id of seenIds) reading.reportedIds.add(id);
         const source = state.detail.conv.read_source;
-        const through = source.stream.startsWith("r:") ? res.read_topics?.[source.stream] : res.read_through;
-        if (through?.stream === source.stream && newer(through, reading.ack)) reading.ack = through;
+        const through = source.stream.startsWith("r:") ? res?.read_topics?.[source.stream] : res?.read_through;
+        if (!seenOnly && through?.stream === source.stream && newer(through, reading.ack)) reading.ack = through;
       }).catch((err) => {
         if (explicit) notify(err.message, "attn");
         else console.debug("Inbox read progress:", err.message);
@@ -82,43 +143,29 @@
       return reading.pending;
     }
 
+    function seenUpTo(reading, pos) {
+      return [...reading.seen.values()].filter((m) => m.inbox_position.position <= pos);
+    }
+
     function check() {
       const state = active();
       if (!state) return;
-      const { detail, list } = state;
-      const boundary = detail.conv.read_source;
-      let from = boundary;
-      for (const point of [detail.conv.read_through, session.ack]) {
-        if (point?.stream === boundary.stream && newer(point, from)) from = point;
-      }
-      if (!sourceUnread(boundary, from)) return;
-      // Mark-all and migrated watermarks can have a badge without an exact row position.
-      if (from !== boundary && from.position < 0) from = { ...from, position: null };
+      const { boundary, from } = currentFrom(state.detail, session);
       for (const [position, message] of session.seen) {
         if (position <= (from.position ?? -1) || message.inbox_position.badge < from.badge) session.seen.delete(position);
       }
-      const box = list.getBoundingClientRect();
-      if (!box.height) return;
-      const messages = new Map((detail.msgs || []).map((m) => [m.id, m]));
-      const positions = new Map((detail.msgs || [])
-        .map((m) => m.inbox_position).filter((p) => p?.stream === boundary.stream)
-        .map((p) => [p.position, p.badge]));
-      positions.set(boundary.position, boundary.badge);
-      for (const row of list.children) {
-        const m = messages.get(row.dataset.msgId), pos = m?.inbox_position;
-        if (!pos?.proof || pos.stream !== boundary.stream || pos.badge < from.badge || pos.position <= (from.position ?? -1)) continue;
-        const rect = row.getBoundingClientRect();
-        const visible = Math.min(box.bottom, rect.bottom) - Math.max(box.top, rect.top);
-        const badgeStartsHere = pos.badged || positions.get(pos.position - 1) < pos.badge;
-        if (rect.height && visible >= Math.min(64, rect.height) * .75 &&
-            (badgeStartsHere || boundary.last_position != null)) {
-          session.seen.set(pos.position, { ...m, badgeStartsHere });
-        }
-      }
-      const candidate = visibleThrough(session.seen.values(), from);
-      if (candidate && sourceUnread(boundary, candidate.inbox_position) < sourceUnread(boundary, from)) {
+      const visibleNow = collectVisible(state, session, from, boundary);
+      const candidate = sourceUnread(boundary, from) ? visibleThrough(session.seen.values(), from) : null;
+      const advances = !!(candidate && sourceUnread(boundary, candidate.inbox_position) < sourceUnread(boundary, from));
+      const newSeenIds = boundary.stream === "m"
+        ? seenMessageIds(advances ? [...seenUpTo(session, candidate.inbox_position.position), ...visibleNow] : visibleNow, session.reportedIds)
+        : [];
+      const target = advances
+        ? candidate
+        : (newSeenIds.length ? [...visibleNow].reverse().find((m) => m.inbox_position?.stream === "m" && m.inbox_position?.proof) : null);
+      if (target) {
         if (session.pending) void session.pending.then(() => schedule());
-        else void submit(candidate, state, false);
+        else void submit(target, state, false, newSeenIds, !advances);
       }
     }
 
@@ -132,13 +179,39 @@
       if (!state) return;
       const currentSession = session;
       if (currentSession.pending) await currentSession.pending;
-      if (active() && session === currentSession) await submit(message, state, true);
+      const nextState = active();
+      if (nextState && session === currentSession) {
+        const { boundary, from } = currentFrom(nextState.detail, currentSession);
+        collectVisible(nextState, currentSession, from, boundary);
+        const seenIds = boundary.stream === "m" && message?.inbox_position?.stream === "m"
+          ? seenMessageIds([...seenUpTo(currentSession, message.inbox_position.position), message])
+          : [];
+        await submit(message, nextState, true, seenIds, false);
+      }
+    }
+
+    function snapshot(replyTo = "") {
+      const state = active();
+      if (!state || state.detail.conv.read_source?.stream !== "m") return null;
+      const { boundary, from } = currentFrom(state.detail, session);
+      const visibleNow = collectVisible(state, session, from, boundary);
+      const candidate = sourceUnread(boundary, from) ? visibleThrough(session.seen.values(), from) : null;
+      const ids = seenMessageIds(candidate ? [...seenUpTo(session, candidate.inbox_position.position), ...visibleNow] : visibleNow);
+      const replyID = String(replyTo || "");
+      if (RAW_MSG_ID.test(replyID) && !ids.includes(replyID)) {
+        const target = (state.detail.msgs || []).find((m) => String(m.id) === replyID);
+        if (!target || isSyncablePeerMessage(target)) ids.push(replyID);
+      }
+      return {
+        message: candidate && sourceUnread(boundary, candidate.inbox_position) < sourceUnread(boundary, from) ? candidate : null,
+        seenIds: ids,
+      };
     }
 
     document.addEventListener("visibilitychange", schedule);
     window.addEventListener("focus", schedule);
-    return { schedule, through, reset: () => { clearTimeout(timer); session = null; } };
+    return { schedule, through, snapshot, reset: () => { clearTimeout(timer); session = null; } };
   }
 
-  window.duomuInboxReadProgress = { bind, apply, visibleThrough };
+  window.duomuInboxReadProgress = { bind, apply, visibleThrough, seenMessageIds };
 })();

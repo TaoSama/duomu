@@ -155,6 +155,10 @@ func (h *extHost) inboxAIFooter(c InboxConv, ri runInfo) string {
 }
 
 func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string) (*OutboxItem, error) {
+	return h.sendInboxReplyInternal(c, text, aiFooter, ri, files, replyTo, replyMode, personal, watchRuleID, watchMsgKey, false)
+}
+
+func (h *extHost) sendInboxReplyInternal(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string, skipAutoRead bool) (*OutboxItem, error) {
 	ext := c.Ext
 	if personal != nil {
 		ext = larkxID
@@ -252,7 +256,9 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 		preview = inboxPreview(previewText, "", true)
 	}
 	h.store.noteLatest(c.ID, o.At, preview)
-	h.readConvs([]string{c.ID}) // best-effort: sending a reply clears the unread badge
+	if !skipAutoRead {
+		h.readConvs([]string{c.ID}) // best-effort: sending a reply clears the unread badge
+	}
 	h.trySend(r, o)
 	if cur, err := h.store.readOut(o.Ref); err == nil && cur != nil {
 		o = cur
@@ -291,9 +297,12 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		ReplyTo         string           `json:"reply_to"`
 		ReplyMode       string           `json:"reply_mode"`
 		Files           []inboxReplyFile `json:"files"`
-		WatchRuleID     string           `json:"watch_rule_id"`
-		WatchMsgKey     string           `json:"watch_msg_key"`
-		ReminderEntryID string           `json:"reminder_entry_id"`
+		WatchRuleID     string                  `json:"watch_rule_id"`
+		WatchMsgKey     string                  `json:"watch_msg_key"`
+		ReminderEntryID string                  `json:"reminder_entry_id"`
+		ReadMessageID   string                  `json:"read_message_id"`
+		ReadPosition    *extproto.InboxPosition `json:"read_position"`
+		ReadSeenIDs     []string                `json:"read_seen_ids"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -387,7 +396,12 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 			aiFooter = true
 		}
 	}
-	o, err := s.ext.sendInboxReplyWithWatch(c, text, aiFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal, watchRuleID, watchMsgKey)
+	// For Feishu conversations with verifiable read positions, never blindly
+	// mark the whole tail read on reply (which could mark unseen messages read
+	// and race with outgoing message delivery). Sync only screen-visible and
+	// replied-to messages instead.
+	useVisibleReplyRead := c.Ext == larkxID && c.ReadSource != nil && c.ReadSource.Stream == "m"
+	o, err := s.ext.sendInboxReplyInternal(c, text, aiFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal, watchRuleID, watchMsgKey, useVisibleReplyRead)
 	if err != nil {
 		status := http.StatusConflict
 		if errors.Is(err, errLarkCredential) {
@@ -395,6 +409,15 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
+	}
+	if useVisibleReplyRead {
+		hasReadSnap := body.ReadPosition != nil || body.ReadSeenIDs != nil || body.ReadMessageID != ""
+		if !hasReadSnap {
+			if plan, ok := s.ext.store.markConvRead(c.ID); ok && plan.had && !plan.pending.at.IsZero() {
+				s.ext.store.finishPendingReconcile(plan.conv.ID, plan.pending.at)
+			}
+		}
+		s.applyInboxReplyRead(c, replyTo, body.ReplyMode, body.ReadMessageID, body.ReadPosition, body.ReadSeenIDs)
 	}
 	updated, _ := s.ext.store.conv(c.ID)
 	if o.State == extproto.DeliveryFailed || o.State == extproto.DeliveryExpired {

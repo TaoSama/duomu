@@ -52,9 +52,10 @@ type InboxConv struct {
 	// without the app knowing. Unread is AppUnread - ReadBase.
 	AppUnread   int                               `json:"app_unread,omitempty"`
 	ReadBase    int                               `json:"read_base,omitempty"`
-	ReadSource  *extproto.InboxReadBoundary       `json:"read_source,omitempty"`
-	ReadThrough *extproto.InboxPosition           `json:"read_through,omitempty"`
-	ReadTopics  map[string]extproto.InboxPosition `json:"read_topics,omitempty"`
+	ReadSource         *extproto.InboxReadBoundary       `json:"read_source,omitempty"`
+	ReadThrough        *extproto.InboxPosition           `json:"read_through,omitempty"`
+	PendingReadThrough *pendingReadThrough               `json:"pending_read_through,omitempty"`
+	ReadTopics         map[string]extproto.InboxPosition `json:"read_topics,omitempty"`
 	// Muted in the chat app: never an alert in Duomu, its unread count grey.
 	Muted bool `json:"muted,omitempty"`
 	// Folded away in the chat app's list: left out of the inbox list.
@@ -483,6 +484,7 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 	}
 	before := *current
 	c := before
+	c.PendingReadThrough = c.PendingReadThrough.clone()
 	if err := fn(&c); err != nil {
 		return before, true, err
 	}
@@ -492,6 +494,31 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 	st.convs[c.ID] = &c
 	notify = larkPendingMaybeDiffers(&before, &c)
 	return c, true, nil
+}
+
+func (st *extStore) clearPendingReadThroughExt(ext string) {
+	if st == nil || ext == "" {
+		return
+	}
+	st.mu.Lock()
+	var ids []string
+	for id, c := range st.convs {
+		if c.Ext == ext && c.PendingReadThrough != nil {
+			ids = append(ids, id)
+		}
+	}
+	st.mu.Unlock()
+	for _, id := range ids {
+		if _, _, err := st.changeConv(id, func(c *InboxConv) error {
+			if c.PendingReadThrough == nil {
+				return errInboxReadUnchanged
+			}
+			c.PendingReadThrough = nil
+			return nil
+		}); err != nil && !errors.Is(err, errInboxReadUnchanged) {
+			log.Printf("ext %s: clear pending read through %s: %v", ext, id, err)
+		}
+	}
 }
 
 func (st *extStore) list(ext string) []InboxConv {

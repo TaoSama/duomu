@@ -9,10 +9,114 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
+
+type pendingReadThrough struct {
+	Account     string    `json:"account"`
+	Position    int64     `json:"position"`
+	MessageIDs  []string  `json:"message_ids,omitempty"`
+	At          time.Time `json:"at,omitzero"`
+	Attempts    int       `json:"attempts,omitempty"`
+	NextRetryAt time.Time `json:"next_retry_at,omitzero"`
+}
+
+const (
+	pendingReadThroughTTL         = 24 * time.Hour
+	pendingReadThroughMaxAttempts = 10
+	pendingReadThroughMaxIDs      = 200
+)
+
+func (p *pendingReadThrough) clone() *pendingReadThrough {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.MessageIDs = slices.Clone(p.MessageIDs)
+	return &cp
+}
+
+func (p *pendingReadThrough) trimCaughtUp(source *extproto.InboxReadBoundary) *pendingReadThrough {
+	if p == nil || source == nil || source.Stream != "m" || source.Account != p.Account {
+		return nil
+	}
+	pos := p.Position
+	if pos >= 0 && source.Position >= pos {
+		pos = -1
+	}
+	if pos < 0 && len(p.MessageIDs) == 0 {
+		return nil
+	}
+	if pos == p.Position {
+		return p
+	}
+	cp := p.clone()
+	cp.Position = pos
+	return cp
+}
+
+func sanitizeLarkReadIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if !larkInboxID.MatchString(id) {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if len(out) > pendingReadThroughMaxIDs {
+		dropped := len(out) - pendingReadThroughMaxIDs
+		log.Printf("inbox: pending read IDs exceeded %d, dropped %d oldest", pendingReadThroughMaxIDs, dropped)
+		out = slices.Clone(out[dropped:])
+	}
+	return out
+}
+
+func mergePendingReadThrough(c *InboxConv, account string, position int64, seenIDs []string, now time.Time) bool {
+	if account == "" || (position < 0 && len(seenIDs) == 0) {
+		return false
+	}
+	if c.PendingReadThrough == nil || c.PendingReadThrough.Account != account {
+		c.PendingReadThrough = &pendingReadThrough{
+			Account:    account,
+			Position:   position,
+			MessageIDs: slices.Clone(seenIDs),
+			At:         now,
+		}
+		return true
+	}
+	cur := c.PendingReadThrough
+	nextPos := max(cur.Position, position)
+	mergedIDs := cur.MessageIDs
+	if len(seenIDs) > 0 {
+		mergedIDs = sanitizeLarkReadIDs(append(slices.Clone(cur.MessageIDs), seenIDs...))
+	}
+	if nextPos == cur.Position && slices.Equal(mergedIDs, cur.MessageIDs) {
+		return false
+	}
+	c.PendingReadThrough = &pendingReadThrough{
+		Account:    account,
+		Position:   nextPos,
+		MessageIDs: slices.Clone(mergedIDs),
+		At:         now,
+	}
+	return true
+}
 
 var errInboxReadUnchanged = errors.New("inbox read already recorded")
 var errInboxReadProof = errors.New("这个阅读位置已失效，请重新打开会话")
@@ -36,7 +140,7 @@ func (c *InboxConv) observeInboxReadWithBase(next *extproto.InboxReadBoundary, l
 			return false
 		}
 		if have.Account != next.Account || have.Stream != next.Stream {
-			c.ReadThrough, c.ReadTopics, c.ReadBase = nil, nil, 0
+			c.ReadThrough, c.ReadTopics, c.ReadBase, c.PendingReadThrough = nil, nil, 0, nil
 		} else {
 			merged.Position = max(have.Position, next.Position)
 			merged.Badge = max(have.Badge, next.Badge)
@@ -52,11 +156,13 @@ func (c *InboxConv) observeInboxReadWithBase(next *extproto.InboxReadBoundary, l
 			Badge: min(next.LastBadge, next.Badge+int64(c.ReadBase))}
 	}
 	appUnread, unread, base, atMe := c.AppUnread, c.Unread, c.ReadBase, c.AtMe
+	pendingBefore := c.PendingReadThrough
 	c.ReadSource = &merged
+	c.PendingReadThrough = c.PendingReadThrough.trimCaughtUp(&merged)
 	c.AppUnread = inboxSourceUnread(&merged, nil)
 	c.applyInboxRead()
 	return !sameInboxReadBoundary(have, &merged) || have.SampleSource != merged.SampleSource || c.AppUnread != appUnread ||
-		c.Unread != unread || c.ReadBase != base || c.AtMe != atMe
+		c.Unread != unread || c.ReadBase != base || c.AtMe != atMe || pendingBefore != c.PendingReadThrough
 }
 
 func sameInboxReadBoundary(a, b *extproto.InboxReadBoundary) bool {
@@ -161,11 +267,15 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 		ID        string                 `json:"id"`
 		MessageID string                 `json:"message_id"`
 		Position  extproto.InboxPosition `json:"position"`
+		SeenIDs   []string               `json:"seen_ids"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	pos := body.Position
+	seenIDs := sanitizeLarkReadIDs(body.SeenIDs)
+	wantReadBack := s.ext.readBackEnabled(larkxID)
+	shouldSend := false
 	c, found, err := s.ext.store.changeConv(body.ID, func(c *InboxConv) error {
 		if c.Ext != larkxID || c.ReadSource == nil || pos.Proof == "" || !hmac.Equal([]byte(pos.Proof), []byte(s.inboxReadProof(*c, body.MessageID, pos))) {
 			return errInboxReadProof
@@ -176,8 +286,21 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 			}
 			return errInboxReadUnchanged
 		}
-		if pos.Stream == c.ReadSource.Stream && (pos.Badge > c.ReadSource.Badge ||
-			c.ReadSource.LastPosition != nil && pos.Position > c.ReadSource.Position) && c.advanceInboxRead(pos) {
+		advanced := pos.Stream == c.ReadSource.Stream && (pos.Badge > c.ReadSource.Badge ||
+			c.ReadSource.LastPosition != nil && pos.Position > c.ReadSource.Position) && c.advanceInboxRead(pos)
+		writePos := pos.Position
+		if writePos <= c.ReadSource.Position {
+			writePos = -1
+		}
+		if wantReadBack && pos.Stream == "m" && c.ReadSource.Stream == "m" && c.ReadSource.Account != "" &&
+			(writePos >= 0 && (advanced || c.PendingReadThrough != nil) || len(seenIDs) > 0) {
+			merged := mergePendingReadThrough(c, c.ReadSource.Account, writePos, seenIDs, time.Now())
+			shouldSend = c.PendingReadThrough != nil
+			if merged || advanced {
+				return nil
+			}
+		}
+		if advanced {
 			return nil
 		}
 		return errInboxReadUnchanged
@@ -191,12 +314,129 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 		log.Printf("inbox: persist read position: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "未能保存已读位置"})
 	default:
-		if err == nil && pos.Stream == "m" && c.ReadSource.Stream == pos.Stream &&
-			c.ReadSource.Account != "" && pos.Position > c.ReadSource.Position {
-			if run := s.ext.readBackRun(c.Ext); run != nil {
-				go run.markReadThrough(c, pos.Position)
-			}
+		if shouldSend {
+			s.dispatchReadThrough(c)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"conv": s.convView(c)})
+	}
+}
+
+// inboxReadSeen mirrors explicitly viewed peer message IDs to Feishu without
+// advancing local unread or Feishu's maxPosition. Separate from read-through
+// so an older Hub returns 404 instead of misinterpreting bottom messages as read-all.
+func (s *Server) inboxReadSeen(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID        string                 `json:"id"`
+		MessageID string                 `json:"message_id"`
+		Position  extproto.InboxPosition `json:"position"`
+		SeenIDs   []string               `json:"seen_ids"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	seenIDs := sanitizeLarkReadIDs(body.SeenIDs)
+	if len(seenIDs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	pos := body.Position
+	wantReadBack := s.ext.readBackEnabled(larkxID)
+	shouldSend := false
+	c, found, err := s.ext.store.changeConv(body.ID, func(c *InboxConv) error {
+		if c.Ext != larkxID || c.ReadSource == nil || pos.Stream != "m" || c.ReadSource.Stream != "m" ||
+			pos.Proof == "" || !hmac.Equal([]byte(pos.Proof), []byte(s.inboxReadProof(*c, body.MessageID, pos))) {
+			return errInboxReadProof
+		}
+		if wantReadBack && c.ReadSource.Account != "" {
+			changed := mergePendingReadThrough(c, c.ReadSource.Account, -1, seenIDs, time.Now())
+			shouldSend = c.PendingReadThrough != nil
+			if changed {
+				return nil
+			}
+		}
+		return errInboxReadUnchanged
+	})
+	switch {
+	case !found:
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有这个会话"})
+	case errors.Is(err, errInboxReadProof):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case err != nil && !errors.Is(err, errInboxReadUnchanged):
+		log.Printf("inbox: persist seen read ids: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "未能保存已读记录"})
+	default:
+		if shouldSend {
+			s.dispatchReadThrough(c)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
+func (s *Server) dispatchReadThrough(c InboxConv) {
+	if !s.ext.readBackEnabled(c.Ext) {
+		s.ext.store.clearPendingReadThroughExt(c.Ext)
+		return
+	}
+	if c.PendingReadThrough == nil {
+		return
+	}
+	if run := s.ext.readBackRun(c.Ext); run != nil {
+		go run.markReadThrough(c)
+	}
+}
+
+// applyInboxReplyRead records read progress strictly for messages visible on
+// screen and/or directly replied to, never marking unseen messages as read.
+func (s *Server) applyInboxReplyRead(c InboxConv, replyTo, replyMode, readMsgID string, readPos *extproto.InboxPosition, readSeenIDs []string) {
+	if c.Ext != larkxID || c.ReadSource == nil || c.ReadSource.Stream != "m" || c.ReadSource.Account == "" {
+		return
+	}
+	var ids []string
+	if len(readSeenIDs) > 0 {
+		ids = append(ids, readSeenIDs...)
+	}
+	if replyMode != "comment" && larkInboxID.MatchString(strings.TrimSpace(replyTo)) {
+		ids = append(ids, replyTo)
+	}
+	seenIDs := sanitizeLarkReadIDs(ids)
+	wantReadBack := s.ext.readBackEnabled(c.Ext)
+	shouldSend := false
+	updated, found, err := s.ext.store.changeConv(c.ID, func(cur *InboxConv) error {
+		if cur.Ext != larkxID || cur.ReadSource == nil || cur.ReadSource.Stream != "m" || cur.ReadSource.Account == "" {
+			return errInboxReadUnchanged
+		}
+		changed := false
+		writePos := int64(-1)
+		if readPos != nil && readPos.Stream == "m" && readPos.Proof != "" &&
+			hmac.Equal([]byte(readPos.Proof), []byte(s.inboxReadProof(*cur, readMsgID, *readPos))) {
+			if readPos.Badge > cur.ReadSource.Badge ||
+				(cur.ReadSource.LastPosition != nil && readPos.Position > cur.ReadSource.Position) {
+				if cur.advanceInboxRead(*readPos) {
+					changed = true
+				}
+			}
+			if readPos.Position > cur.ReadSource.Position {
+				writePos = readPos.Position
+			}
+		}
+		if wantReadBack && (writePos >= 0 || len(seenIDs) > 0) {
+			if mergePendingReadThrough(cur, cur.ReadSource.Account, writePos, seenIDs, time.Now()) {
+				changed = true
+			}
+			if cur.PendingReadThrough != nil {
+				shouldSend = true
+			}
+		}
+		if !changed {
+			return errInboxReadUnchanged
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errInboxReadUnchanged) {
+		log.Printf("inbox: persist reply read progress: %v", err)
+		return
+	}
+	if found && shouldSend {
+		s.dispatchReadThrough(updated)
 	}
 }

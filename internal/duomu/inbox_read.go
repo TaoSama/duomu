@@ -142,6 +142,7 @@ func (r *extRun) syncRead(ctx context.Context) {
 		replayCtx, replayCancel = context.WithTimeout(syncCtx, replayBudget)
 	}
 	r.replayInboxItemReads(replayCtx)
+	r.replayReadThrough(replayCtx)
 	if replayCancel != nil {
 		replayCancel()
 	}
@@ -642,12 +643,16 @@ func (h *extHost) readConvs(ids []string) (marked []string, failed []string) {
 	return marked, failed
 }
 
+func (h *extHost) readBackEnabled(ext string) bool {
+	m := h.manifest(ext)
+	return m != nil && m.readBack(h.setting(ext).Config)
+}
+
 func (h *extHost) readBackRun(ext string) *extRun {
-	m, r := h.manifest(ext), h.run(ext)
-	if m != nil && r != nil && m.readBack(h.setting(ext).Config) {
-		return r
+	if !h.readBackEnabled(ext) {
+		return nil
 	}
-	return nil
+	return h.run(ext)
 }
 
 func (h *extHost) readBack(ext string, chats []string, maxUnread map[string]int) {
@@ -660,18 +665,201 @@ func (h *extHost) readBackWithPlans(ext string, chats []string, maxUnread map[st
 	}
 }
 
-func (r *extRun) markReadThrough(c InboxConv, position int64) {
-	if !r.running() {
+func pendingReadThroughBackoff(attempts int) time.Duration {
+	switch attempts {
+	case 1:
+		return 30 * time.Second
+	case 2:
+		return time.Minute
+	case 3:
+		return 2 * time.Minute
+	case 4:
+		return 5 * time.Minute
+	default:
+		return 15 * time.Minute
+	}
+}
+
+func (r *extRun) markReadThrough(c InboxConv) {
+	ctx, cancel := context.WithTimeout(context.Background(), extReadMarkBatchWait)
+	defer cancel()
+	r.markReadThroughCtx(ctx, c)
+}
+
+func (r *extRun) acquireReadThrough(convID string) (func(), bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.readThroughInflight == nil {
+		r.readThroughInflight = map[string]struct{}{}
+	}
+	if _, busy := r.readThroughInflight[convID]; busy {
+		return nil, false
+	}
+	r.readThroughInflight[convID] = struct{}{}
+	return func() {
+		r.mu.Lock()
+		delete(r.readThroughInflight, convID)
+		r.mu.Unlock()
+	}, true
+}
+
+func (r *extRun) markReadThroughCtx(ctx context.Context, c InboxConv) bool {
+	if !r.running() || !r.h.readBackEnabled(r.man.ID) {
+		return false
+	}
+	release, ok := r.acquireReadThrough(c.ID)
+	if !ok {
+		return false
+	}
+	defer release()
+
+	sent := false
+	for ctx.Err() == nil && r.running() && r.h.readBackEnabled(r.man.ID) {
+		cur, found := r.h.store.conv(c.ID)
+		if !found {
+			cur = c
+		}
+		pending := cur.PendingReadThrough.trimCaughtUp(cur.ReadSource)
+		if pending == nil {
+			if cur.PendingReadThrough != nil {
+				r.clearPendingReadThrough(cur.ID)
+			}
+			return sent
+		}
+		sentIDs := slices.Clone(pending.MessageIDs)
+		var err error
+		if pending.Position >= 0 {
+			err = r.call(ctx, extproto.MReadThrough, extproto.ReadThrough{
+				Contribution: r.man.Contributes.Connector.ID,
+				Chat:         cur.Chat,
+				Account:      pending.Account,
+				Position:     pending.Position,
+				MessageIDs:   sentIDs,
+			}, nil)
+		} else {
+			err = r.call(ctx, extproto.MReadSeen, extproto.ReadSeen{
+				Contribution: r.man.Contributes.Connector.ID,
+				Chat:         cur.Chat,
+				Account:      pending.Account,
+				MessageIDs:   sentIDs,
+			}, nil)
+		}
+		if err != nil {
+			log.Printf("ext %s: mark read through chat=%s position=%d ids=%d: %v",
+				r.man.ID, cur.Chat, pending.Position, len(sentIDs), err)
+			r.notePendingReadThroughFailure(cur.ID, pending.Account)
+			return sent
+		}
+		sent = true
+		if !r.settlePendingReadThrough(cur.ID, pending.Account, pending.Position, sentIDs) {
+			return true
+		}
+	}
+	return sent
+}
+
+func (r *extRun) settlePendingReadThrough(convID, account string, sentPos int64, sentIDs []string) bool {
+	sentSet := make(map[string]struct{}, len(sentIDs))
+	for _, id := range sentIDs {
+		sentSet[id] = struct{}{}
+	}
+	hasMore := false
+	_, _, err := r.h.store.changeConv(convID, func(c *InboxConv) error {
+		p := c.PendingReadThrough
+		if p == nil || p.Account != account {
+			return errInboxReadUnchanged
+		}
+		var remain []string
+		for _, id := range p.MessageIDs {
+			if _, ok := sentSet[id]; !ok {
+				remain = append(remain, id)
+			}
+		}
+		nextPos := p.Position
+		if nextPos <= sentPos {
+			nextPos = -1
+		}
+		if nextPos < 0 && len(remain) == 0 {
+			c.PendingReadThrough = nil
+			return nil
+		}
+		p.Position, p.MessageIDs, p.Attempts, p.NextRetryAt = nextPos, remain, 0, time.Time{}
+		hasMore = true
+		return nil
+	})
+	if err != nil && !errors.Is(err, errInboxReadUnchanged) {
+		log.Printf("ext %s: settle pending read through %s: %v", r.man.ID, convID, err)
+	}
+	return hasMore
+}
+
+func (r *extRun) notePendingReadThroughFailure(convID, account string) {
+	now := time.Now()
+	_, _, err := r.h.store.changeConv(convID, func(c *InboxConv) error {
+		p := c.PendingReadThrough
+		if p == nil || p.Account != account {
+			return errInboxReadUnchanged
+		}
+		p.Attempts++
+		if p.Attempts >= pendingReadThroughMaxAttempts {
+			c.PendingReadThrough = nil
+			return nil
+		}
+		p.NextRetryAt = now.Add(pendingReadThroughBackoff(p.Attempts))
+		return nil
+	})
+	if err != nil && !errors.Is(err, errInboxReadUnchanged) {
+		log.Printf("ext %s: record pending read through backoff %s: %v", r.man.ID, convID, err)
+	}
+}
+
+func (r *extRun) clearPendingReadThrough(convID string) {
+	_, _, err := r.h.store.changeConv(convID, func(c *InboxConv) error {
+		if c.PendingReadThrough == nil {
+			return errInboxReadUnchanged
+		}
+		c.PendingReadThrough = nil
+		return nil
+	})
+	if err != nil && !errors.Is(err, errInboxReadUnchanged) {
+		log.Printf("ext %s: clear pending read through %s: %v", r.man.ID, convID, err)
+	}
+}
+
+// replayReadThrough retries browse/reply read-through writes that failed or were
+// interrupted by a Hub restart/failover. Respects per-chat exponential backoff
+// and never sends when read_back is off.
+func (r *extRun) replayReadThrough(ctx context.Context) {
+	if !r.man.has(capRead) {
 		return
 	}
-	in := extproto.ReadThrough{
-		Contribution: r.man.Contributes.Connector.ID,
-		Chat:         c.Chat,
-		Account:      c.ReadSource.Account,
-		Position:     position,
+	convs := r.h.store.list(r.man.ID)
+	enabled := r.h.readBackEnabled(r.man.ID)
+	now := time.Now()
+	var due []InboxConv
+	for _, c := range convs {
+		p := c.PendingReadThrough
+		if p == nil {
+			continue
+		}
+		expired := (!p.At.IsZero() && now.Sub(p.At) > pendingReadThroughTTL) || p.Attempts >= pendingReadThroughMaxAttempts
+		if !enabled || expired || p.trimCaughtUp(c.ReadSource) == nil {
+			r.clearPendingReadThrough(c.ID)
+			continue
+		}
+		if !p.NextRetryAt.IsZero() && now.Before(p.NextRetryAt) {
+			continue
+		}
+		due = append(due, c)
 	}
-	if err := r.call(context.Background(), extproto.MReadThrough, in, nil); err != nil {
-		log.Printf("ext %s: mark read through position %d: %v", r.man.ID, position, err)
+	if !enabled || len(due) == 0 || !r.running() || !r.signedIn() {
+		return
+	}
+	for _, c := range due {
+		if ctx.Err() != nil || !r.h.readBackEnabled(r.man.ID) {
+			return
+		}
+		r.markReadThroughCtx(ctx, c)
 	}
 }
 

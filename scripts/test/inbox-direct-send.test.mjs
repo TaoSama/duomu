@@ -479,3 +479,29 @@ ${slice("  function selectInboxFiles()", "    return d;\n  }")}    return d;
   ctx.inboxMode = "reply";
   assert.equal(selectInboxFiles().machine, "");
 });
+
+test("direct reply captures read snapshot at click time before attachment upload finishes", async () => {
+  const f = sendFixture({ confirmDraft: false, mode: "reply", reminder: false });
+  const file = { path: "/uploads/a.png", name: "a.png", file: { type: "image/png" } };
+  const fileDraft = { files: [file] };
+  let visibleIds = ["111"];
+  let finishUpload;
+  f.ctx.inboxReferenceOnly = () => false;
+  f.ctx.selectInboxFiles = () => fileDraft;
+  f.ctx.inboxFileBox = {
+    ready: () => new Promise((resolve) => {
+      finishUpload = () => {
+        // User switched tabs and a new message 112 arrived during upload.
+        visibleIds = ["111", "112"];
+        resolve();
+      };
+    }),
+    release() {},
+  };
+  f.ctx.inboxReadSnapshot = () => ({ message: null, seenIds: [...visibleIds] });
+  const pending = runSend(f);
+  assert.ok(finishUpload, "upload should be awaiting");
+  finishUpload();
+  await pending;
+  assert.deepEqual([...f.calls[0].body.read_seen_ids], ["111"]);
+});
