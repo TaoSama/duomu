@@ -746,7 +746,12 @@ duomuApp.register(function* (shared) {
     const ratioText = connSum ? connSum.popoverRatioText : t("haPop.onlineRatio", { on, total });
     const pName = st.primary?.name || "hub";
     const pHost = st.primary?.host || hostOfUrl(st.primary?.url || location.origin);
-    const pMs = st.primary?.latency_ms || 1;
+    // The active standby is the Hub in use after a switch, so the round trip belongs on its row.
+    const hubURL = isStandby
+      ? (st.role === "primary" ? "" : warm?.url || null)
+      : (st.role === "standby" ? st.primary?.url || null : "");
+    (0, shared.syncDeviceLatency)(st.lease?.holder_id || "primary", hubURL);
+    const hubLatencyHTML = (0, shared.deviceLatencyHTML)();
     const pLive = sseById.get("");
     const pBaseFallback = {
       online: st.primary?.online !== false && shared.state?.ok !== false,
@@ -768,10 +773,10 @@ duomuApp.register(function* (shared) {
     const pRightHTML = isSwitching
       ? esc(st.failover?.action === "failback" ? t("ha.pillSwitching", { n: st.failover?.step || 1 }) : t("ha.statusFenced"))
       : isStandby
-        ? esc(t("ha.statusPrimaryStandby", { ms: pMs }))
+        ? "—"
         : typeof shared.renderConnRightHTML === "function"
-          ? shared.renderConnRightHTML("", pConnState, pMs, true)
-          : esc(`${pMs}ms`);
+          ? shared.renderConnRightHTML("", pConnState, 0, true, hubLatencyHTML)
+          : hubLatencyHTML;
     const pRightCls = isSwitching ? (st.failover?.action === "failback" ? "info" : "") : "";
     const pErrHTML = !isSwitching && !isStandby && typeof shared.renderConnSubErrorHTML === "function"
       ? shared.renderConnSubErrorHTML("", true)
@@ -818,9 +823,10 @@ duomuApp.register(function* (shared) {
           : isLagging ? t("ha.statusSyncLagNoMs", { sec: warm.sync_lag_sec || 0 })
           : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 });
         const wRightHTML = wUpd && typeof shared.renderConnRightHTML === "function"
-          ? shared.renderConnRightHTML(warm.id, wRi.status === "restarting" ? "restarting" : (warm.reachable ? "online" : "offline"), warm.latency_ms, false)
+          ? shared.renderConnRightHTML(warm.id, wRi.status === "restarting" ? "restarting" : (warm.reachable ? "online" : "offline"), warm.latency_ms, false, isStandby ? hubLatencyHTML : "")
+          : isStandby ? hubLatencyHTML
           : (isSwitching ? "" : esc(warm.reachable && warm.latency_ms > 0 ? `${warm.latency_ms}ms` : t("ha.statusUnreachable")));
-        const wRightCls = wUpd ? "" : (!warm.reachable ? "bad" : isLagging ? "attn" : isStandby ? "ok" : "");
+        const wRightCls = wUpd || isStandby ? "" : !warm.reachable ? "bad" : isLagging ? "attn" : "";
         warmRow = `
           <div class="ha-pop-hub-row" id="ha-pop-warm-row" data-pop-warm="${esc(warm.id)}">
             <div class="ha-pop-hub-l">
@@ -990,6 +996,7 @@ duomuApp.register(function* (shared) {
   function closeHaPopover(restoreFocus = false) {
     if (!popOpen) return;
     popOpen = false;
+    (0, shared.stopDeviceLatency)();
     popRestoreBodyAction = false;
     const pop = (0, shared.$)("#ha-pop");
     const scrim = (0, shared.$)("#ha-pop-scrim");

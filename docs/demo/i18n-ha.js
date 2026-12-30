@@ -158,6 +158,7 @@ globalThis.DuomuI18n?.add({
   "haPop.onlineWithRestart": ["{on}/{total} 在线 · {n} 重启中", "{on}/{total} · {n} restarting"],
   "haPop.onlineWithReconnect": ["{on}/{total} 在线 · {n} 重连中", "{on}/{total} · {n} reconnecting"],
   "haPop.onlineWithMixed": ["{on}/{total} 在线 · {n} 过渡中", "{on}/{total} · {n} recovering"],
+  "haPop.deviceLatency": ["这台设备到主 Hub", "This device to the primary Hub"],
   "haPop.coldLast": ["上次快照：{when}", "Last snapshot: {when}"],
   "haPop.openConnect": ["连接设置", "Connect"],
   "haPop.openConnectShort": ["设置", "Connect"],

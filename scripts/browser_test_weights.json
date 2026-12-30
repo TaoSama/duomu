@@ -10,6 +10,7 @@
 "column-slide-place-browser.test.mjs": 74,
 "composer-draft-flush-browser.test.mjs": 189,
 "composer-shortcuts-browser.test.mjs": 25,
+"conn-device-latency-browser.test.mjs": 43,
 "conn-popover-update-all-browser.test.mjs": 48,
 "conn-row-hit-browser.test.mjs": 5,
 "conv-retry-browser.test.mjs": 11,
