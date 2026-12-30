@@ -551,18 +551,20 @@ a.wb-tile-name:focus-visible { outline: none; }
   .wb-hero-h h1 { display: none; }
   .wb-filter-row { padding-inline-end: 8px; }
   .wb-bento { gap: 10px; }
-  .wb-tile, .wb-tile.is-hero { grid-column: span 3; padding: 12px 13px; gap: 9px; border-radius: calc(16px * var(--round)); }
-  .wb-tile:is(.is-hero, .is-alone) { grid-column: 1 / -1; }
-  .wb-tile-head { flex-wrap: wrap; gap: 4px 10px; }
+  .wb-tile, .wb-tile.is-hero { grid-column: 1 / -1; padding: 9px 14px; gap: 7px; border-radius: calc(16px * var(--round)); }
+  .wb-tile-head { gap: 8px 10px; }
   .wb-tile-head > .wb-tile-acts { gap: 6px; }
   .wb-tile .wb-sticker-btn:not(.solid) { width: var(--seg-h); padding: 0; }
   .wb-tile .wb-sticker-btn:not(.solid) > span { display: none; }
   .wb-tile-peek:not(:only-child) { display: none; } /* the row under the cards has it too */
-  .wb-tile .wb-figs { padding: 0; gap: 6px 14px; }
+  .wb-tile .wb-figs:not([data-zero]) { display: grid; grid-template-columns: repeat(3, minmax(0, auto)); gap: 6px 12px; padding: 0; }
+  .wb-tile .wb-figs[data-count="4"]:not([data-zero]) { grid-template-columns: repeat(4, minmax(0, auto)); gap: 6px 10px; }
   .wb-tile .wb-fig dt span { overflow: hidden; text-overflow: ellipsis; }
   .wb-tile .wb-fig-spark { width: 0; min-width: 100%; }
   .wb-tile .wb-figs[data-zero] { gap: 2px 14px; padding: 0 0 2px; }
   .wb-tile .wb-tile-art { display: none; }
+  /* The last of three places is free for the picture. */
+  .wb-tile:has(.wb-figs:is([data-count="2"], [data-count="5"]):not([data-zero])) .wb-tile-art { display: block; width: 56px; height: 46px; right: 14px; bottom: 6px; }
   .wb-shortcuts-row { grid-template-columns: 1fr; }
   .wb-shortcut-card { min-height: 0; padding: 7px 12px; }
   .wb-shortcut-card .wb-figs { gap: 16px; }
