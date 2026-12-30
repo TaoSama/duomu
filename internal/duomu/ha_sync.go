@@ -1146,6 +1146,7 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	if err := m.saveConfigLocked(); err != nil {
 		return fmt.Errorf("persist standby snapshot metadata: %w", err)
 	}
+	m.standbySyncs++
 	prune = router.Verified
 	return nil
 }
@@ -3471,8 +3472,12 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 				(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
 				m.routerStatus = replica
 				m.standbySyncAt = m.now()
-				_ = m.saveLocalStateLocked()
 				synced = true
+				if err := m.saveLocalStateLocked(); err != nil {
+					log.Printf("ha standby: persist snapshot metadata: %v", err)
+				} else {
+					m.standbySyncs++
+				}
 			} else if m.role == "standby" && m.standbySnapSHA == ifNoneMatch && ctx.Err() == nil {
 				m.verifiedSnap = verifiedSnapStamp{}
 				m.routerStatus = HARouterStatus{Supported: true, ReadOnly: true, Error: "standby generation changed during verification"}
@@ -3600,6 +3605,49 @@ func (m *haManager) standbyTickOnce(ctx context.Context, primaryURL string) {
 	}
 }
 
+// standbyPullPlan says when a standby pulls the database again.
+type standbyPullPlan struct {
+	next  time.Time
+	epoch uint64
+	retry time.Duration // the last wait after a failure
+}
+
+// due is also true after a switch, which starts a new epoch.
+func (p *standbyPullPlan) due(now time.Time, epoch uint64) bool {
+	return epoch != p.epoch || !now.Before(p.next)
+}
+
+// done plans the next pull. After failures it waits longer each time, up to
+// interval, since a pull that breaks has cost as much as one that did not. A
+// switch starts over.
+func (p *standbyPullPlan) done(now time.Time, epoch uint64, synced bool, interval time.Duration) {
+	if synced || epoch != p.epoch {
+		p.retry = 0
+	}
+	wait := interval
+	if !synced {
+		p.retry = min(max(2*p.retry, haStandbyRetryInterval), interval)
+		wait = p.retry
+	}
+	p.next, p.epoch = now.Add(wait), epoch
+}
+
+func (m *haManager) standbySyncState() (epoch, syncs uint64) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cfg.Lease.Epoch, m.standbySyncs
+}
+
+func (m *haManager) standbyPullWhenDue(ctx context.Context, primaryURL string, plan *standbyPullPlan, now func() time.Time) {
+	epoch, before := m.standbySyncState()
+	if m.Role() != "standby" || !plan.due(now(), epoch) {
+		return
+	}
+	m.standbyPullOnce(ctx, primaryURL)
+	epoch, after := m.standbySyncState()
+	plan.done(now(), epoch, after > before, m.effectiveStandbySyncInterval())
+}
+
 func (m *haManager) runStandbyLoop(ctx context.Context) {
 	if strings.TrimSpace(m.opts.PrimaryURL) == "" {
 		return
@@ -3618,11 +3666,10 @@ func (m *haManager) runStandbyLoop(ctx context.Context) {
 	go m.runLeaseLoop(ctx)
 	go m.runStandbyHealthLoop(ctx, primaryURL)
 	go m.runUploadLoop(ctx, primaryURL)
+	var plan standbyPullPlan
 	for {
-		if m.Role() == "standby" {
-			m.standbyPullOnce(ctx, primaryURL)
-		}
-		timer := time.NewTimer(m.effectiveStandbySyncInterval())
+		m.standbyPullWhenDue(ctx, primaryURL, &plan, time.Now)
+		timer := time.NewTimer(min(m.effectiveStandbySyncInterval(), haStandbyRetryInterval))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

@@ -382,41 +382,36 @@ duomuApp.register(function* (shared) {
     } catch (err) { (0, shared.toast)(err.message, "attn", err.toastOpts); }
   });
 
-  // ───────────────────────────── dedicated conv channel retry menu
-  let convRetryMenu = null;
-  let convRetryOpener = null;
+  // ───────────────────────────── dedicated conv channel retry picker (reuses .pick-pop)
+  let convRetrySelect = null;
   let convRetryCtx = null;
-  function ensureConvRetryMenu() {
-    if (convRetryMenu?.isConnected) return convRetryMenu;
-    convRetryMenu = document.createElement("div");
-    convRetryMenu.className = "menu conv-retry-pop";
-    convRetryMenu.id = "conv-retry-menu";
-    convRetryMenu.setAttribute("role", "menu");
-    convRetryMenu.dataset.escapeMenu = "";
-    convRetryMenu.hidden = true;
-    document.body.append(convRetryMenu);
-    return convRetryMenu;
+  function ensureConvRetrySelect() {
+    if (convRetrySelect?.isConnected) return convRetrySelect;
+    convRetrySelect = document.createElement("select");
+    convRetrySelect.id = "conv-retry-select";
+    convRetrySelect.dataset.native = "";
+    convRetrySelect.hidden = true;
+    convRetrySelect._allowReselect = true;
+    convRetrySelect._openScrollGraceMs = 150;
+    convRetrySelect.addEventListener("change", () => {
+      const opt = convRetrySelect.selectedOptions[0];
+      const ctx = convRetryCtx;
+      const btn = convRetrySelect._pick;
+      convRetryCtx = null;
+      if (!opt) return;
+      if (opt.dataset.settings === "1") {
+        location.hash = "#/auto/settings";
+        return;
+      }
+      runConvRetry(ctx, btn, opt.value, opt.dataset.label || opt.textContent || opt.value);
+    });
+    document.body.append(convRetrySelect);
+    return convRetrySelect;
   }
-  function closeConvRetryMenu(restoreFocus = false) {
-    if (!convRetryMenu || convRetryMenu.hidden) return;
-    convRetryMenu.hidden = true;
-    if (convRetryOpener?.isConnected) {
-      convRetryOpener.setAttribute("aria-expanded", "false");
-      if (restoreFocus) convRetryOpener.focus({ preventScroll: true });
-    }
-    (0, shared.untrackOverlay)(convRetryMenu);
-    convRetryOpener = null;
-    convRetryCtx = null;
-  }
-  function openConvRetryMenu(opener) {
-    const menu = ensureConvRetryMenu();
-    if (!menu.hidden && convRetryOpener === opener) {
-      closeConvRetryMenu(false);
-      return;
-    }
+  function fillConvRetrySelect(sel, opener) {
     const trigger = opener.dataset.trigger || "";
     const workerName = opener.dataset.convRetryMenu || "";
-    if (!trigger) return;
+    if (!trigger) return false;
     const worker = workerName ? shared.sup?.workers?.find((w) => w.name === workerName) : null;
     const conv = opener.dataset.conv || worker?.conv || "";
     const ext = opener.dataset.ext || (conv ? String(conv).split(":")[0] : "");
@@ -428,112 +423,127 @@ duomuApp.register(function* (shared) {
       labels: shared.KIND_LABEL || {},
       machineName: (id) => (0, shared.machineName)(id),
     }) || [];
-    if (!items.length) return;
-    const hasChannel = items.some((it) => !it.isSettings);
-    menu.innerHTML = items.map((it) => {
-      const divider = it.isSettings && hasChannel ? "<hr>" : "";
-      const sub = it.sub ? `<span class="conv-retry-sub">${(0, shared.esc)(it.sub)}</span>` : "";
-      return `${divider}<button type="button" role="menuitem" data-conv-retry-pick="${(0, shared.esc)(it.id)}"${it.isSettings ? ' data-conv-retry-settings="1"' : ""}><span class="conv-retry-lbl">${(0, shared.esc)(it.label)}</span>${sub}</button>`;
+    if (!items.length) return false;
+    const currentItem = items.find((it) => it.current);
+    sel._pickHeader = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
+    sel._pickCurrentValue = currentItem ? currentItem.id : "";
+    sel.innerHTML = items.map((it) => {
+      const attrs = [
+        `value="${(0, shared.esc)(it.id)}"`,
+        it.glyph ? `data-glyph="${(0, shared.esc)(it.glyph)}"` : "",
+        it.sub ? `data-sub="${(0, shared.esc)(it.sub)}"` : "",
+        it.badge ? `data-badge="${(0, shared.esc)(it.badge)}"` : "",
+        it.badgeTone ? `data-badge-tone="${(0, shared.esc)(it.badgeTone)}"` : "",
+        it.cooling ? 'data-muted="1"' : "",
+        it.isSettings ? 'data-settings="1"' : "",
+        it.label ? `data-label="${(0, shared.esc)(it.label)}"` : "",
+        it.current ? "selected" : "",
+      ].filter(Boolean).join(" ");
+      return `<option ${attrs}>${(0, shared.esc)(it.title || it.label || it.id)}</option>`;
     }).join("");
-    if (convRetryOpener?.isConnected && convRetryOpener !== opener) {
-      convRetryOpener.setAttribute("aria-expanded", "false");
-    }
-    convRetryOpener = opener;
-    convRetryCtx = { trigger, worker: workerName };
-    opener.setAttribute("aria-expanded", "true");
-    menu.hidden = false;
-    menu.style.visibility = "hidden";
-    menu.style.left = "8px";
-    menu.style.top = "8px";
-    const r = opener.getBoundingClientRect();
-    const mw = Math.min(menu.offsetWidth || 240, Math.max(200, window.innerWidth - 16));
-    const mh = menu.offsetHeight || 160;
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - mw - 8));
-    const spaceBelow = window.innerHeight - r.bottom - 12;
-    const top = spaceBelow >= mh || spaceBelow >= r.top
-      ? Math.min(r.bottom + 6, Math.max(8, window.innerHeight - mh - 8))
-      : Math.max(8, r.top - mh - 6);
-    menu.style.left = `${Math.round(left)}px`;
-    menu.style.top = `${Math.round(top)}px`;
-    menu.style.visibility = "";
-    (0, shared.trackOverlay)(menu, () => { menu.hidden = false; }, () => closeConvRetryMenu(false));
+    return true;
   }
-  document.addEventListener("click", async (e) => {
-    const opener = e.target.closest("[data-conv-retry-menu]");
-    if (opener) {
-      e.preventDefault();
-      e.stopPropagation();
-      openConvRetryMenu(opener);
+  function findConvRetryOpener(anchor) {
+    if (!anchor) return null;
+    const sameKey = (el) => el && el.isConnected && !el.hidden
+      && (el.dataset.trigger || "") === anchor.trigger
+      && (el.dataset.convRetryMenu || "") === anchor.worker
+      && (!anchor.conv || !el.dataset.conv || el.dataset.conv === anchor.conv);
+    if (anchor.id) {
+      const byID = document.getElementById(anchor.id);
+      if (sameKey(byID)) return byID;
+    }
+    const all = [...document.querySelectorAll("[data-conv-retry-menu]")].filter(sameKey);
+    if (!all.length) return null;
+    if (anchor.inCrew) {
+      const inCrew = all.find((el) => Boolean(el.closest("#crew")));
+      if (inCrew) return inCrew;
+    }
+    if (anchor.entryId) {
+      const inEntry = all.find((el) => (el.closest("[data-id]")?.dataset?.id || el.closest("[data-entry]")?.dataset?.entry || "") === anchor.entryId);
+      if (inEntry) return inEntry;
+    }
+    return all[0];
+  }
+  function openConvRetryMenu(opener) {
+    const sel = ensureConvRetrySelect();
+    if (shared.pickOpen === sel && sel._pick === opener) {
+      (0, shared.closePick)(false);
       return;
     }
-    const pick = e.target.closest("#conv-retry-menu [data-conv-retry-pick]");
-    if (pick) {
-      e.preventDefault();
-      const channelID = pick.dataset.convRetryPick || "";
-      const isSettings = pick.dataset.convRetrySettings === "1";
-      const label = pick.querySelector(".conv-retry-lbl")?.textContent?.trim() || channelID;
-      const ctx = convRetryCtx;
-      const btn = convRetryOpener;
-      closeConvRetryMenu(false);
-      if (isSettings) {
-        location.hash = "#/auto/settings";
-        return;
-      }
-      if (!ctx?.trigger || !channelID) return;
-      if (btn?.isConnected) (0, shared.busy)(btn, true);
-      try {
-        const res = await (0, shared.api)("/api/super/conv/retry-channel", {
-          method: "POST",
-          body: { trigger_id: ctx.trigger, worker: ctx.worker || "", channel_id: channelID },
-        });
-        for (const w of shared.sup?.workers || []) {
-          if (!w) continue;
-          if ((ctx.worker && w.name === ctx.worker) || (ctx.trigger && w.failed_trigger === ctx.trigger)) {
-            w.failed_trigger = "";
-            w.last_error = "";
-            w.recovery = "";
-            if (!w.ended && w.status === "error") w.status = "starting";
-          }
+    const trigger = opener.dataset.trigger || "";
+    const workerName = opener.dataset.convRetryMenu || "";
+    if (!fillConvRetrySelect(sel, opener)) return;
+    const anchor = {
+      id: opener.id || "",
+      inCrew: Boolean(opener.closest?.("#crew")),
+      entryId: opener.closest?.("[data-id]")?.dataset?.id || opener.closest?.("[data-entry]")?.dataset?.entry || "",
+      trigger,
+      worker: workerName,
+      conv: opener.dataset.conv || "",
+    };
+    const rebind = () => {
+      const live = sel._pick?.isConnected && !sel._pick.hidden ? sel._pick : findConvRetryOpener(anchor);
+      if (!live) return null;
+      sel._pick = live;
+      return live;
+    };
+    sel._pick = opener;
+    sel._rebindPick = () => Boolean(rebind());
+    sel._onLangChange = () => {
+      const live = rebind();
+      if (!live) return false;
+      return fillConvRetrySelect(sel, live);
+    };
+    convRetryCtx = { trigger, worker: workerName };
+    (0, shared.openPick)(sel);
+  }
+  async function runConvRetry(ctx, btn, channelID, label) {
+    if (!ctx?.trigger || !channelID) return;
+    if (btn?.isConnected) (0, shared.busy)(btn, true);
+    try {
+      const res = await (0, shared.api)("/api/super/conv/retry-channel", {
+        method: "POST",
+        body: { trigger_id: ctx.trigger, worker: ctx.worker || "", channel_id: channelID },
+      });
+      for (const w of shared.sup?.workers || []) {
+        if (!w) continue;
+        if ((ctx.worker && w.name === ctx.worker) || (ctx.trigger && w.failed_trigger === ctx.trigger)) {
+          w.failed_trigger = "";
+          w.last_error = "";
+          w.recovery = "";
+          if (!w.ended && w.status === "error") w.status = "starting";
         }
-        if (shared.view === "pane") shared.renderHead?.();
-        if (shared.view === "collie") shared.renderSuper?.(); else shared.tabShell?.parkedStale("chat");
-        const shown = res?.channel || label;
-        (0, shared.toast)(globalThis.DuomuI18n?.t("conv.retryStarted", { channel: shown }) ?? `已切至 ${shown} 重试`);
-      } catch (err) {
-        const fallbackMsg = err?.status === 409
-          ? (globalThis.DuomuI18n?.t("conv.retryAlreadyAnswered") ?? "该请求已发出或正在发送答复，无法重复重试")
-          : (globalThis.DuomuI18n?.t("conv.retryFailed") ?? "换通道重试失败");
-        const localized = err?.message
-          ? (globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message)
-          : "";
-        (0, shared.toast)(localized || fallbackMsg, "attn");
-      } finally {
-        if (btn?.isConnected) (0, shared.busy)(btn, false);
       }
-      return;
+      if (shared.view === "pane") shared.renderHead?.();
+      if (shared.view === "collie") shared.renderSuper?.(); else shared.tabShell?.parkedStale("chat");
+      const shown = res?.channel || label;
+      (0, shared.toast)(globalThis.DuomuI18n?.t("conv.retryStarted", { channel: shown }) ?? `已切至 ${shown} 重试`);
+    } catch (err) {
+      const fallbackMsg = err?.status === 409
+        ? (globalThis.DuomuI18n?.t("conv.retryAlreadyAnswered") ?? "该请求已发出或正在发送答复，无法重复重试")
+        : (globalThis.DuomuI18n?.t("conv.retryFailed") ?? "换通道重试失败");
+      const localized = err?.message
+        ? (globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message)
+        : "";
+      (0, shared.toast)(localized || fallbackMsg, "attn");
+    } finally {
+      if (btn?.isConnected) (0, shared.busy)(btn, false);
     }
-    if (convRetryMenu && !convRetryMenu.hidden && !e.target.closest("#conv-retry-menu")) {
-      closeConvRetryMenu(false);
-    }
+  }
+  document.addEventListener("click", (e) => {
+    const opener = e.target.closest("[data-conv-retry-menu]");
+    if (!opener) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openConvRetryMenu(opener);
   });
   document.addEventListener("keydown", (e) => {
-    if (!convRetryMenu || convRetryMenu.hidden) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      closeConvRetryMenu(true);
-      return;
-    }
-    const items = [...convRetryMenu.querySelectorAll('[role="menuitem"]')];
-    if (!items.length) return;
-    const cur = items.indexOf(document.activeElement);
-    let next;
-    if (e.key === "ArrowDown") next = (cur + 1) % items.length;
-    else if (e.key === "ArrowUp") next = cur < 0 ? items.length - 1 : (cur - 1 + items.length) % items.length;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = items.length - 1;
-    else return;
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const opener = e.target.closest?.("[data-conv-retry-menu]");
+    if (!opener || shared.pickOpen) return;
     e.preventDefault();
-    items[next].focus({ preventScroll: true });
+    openConvRetryMenu(opener);
   });
 
   // Touch tap outside any open popup menu closes the menu without triggering
@@ -543,9 +553,7 @@ duomuApp.register(function* (shared) {
     const list = [];
     for (const m of (0, shared.$$)(".menu")) {
       if (!m || m.hidden) continue;
-      if (m === convRetryMenu) {
-        list.push({ el: m, close: () => closeConvRetryMenu(false), closeOnScroll: false });
-      } else if (m.id) {
+      if (m.id) {
         list.push({ el: m, close: () => setMenu(m, false), closeOnScroll: false });
       } else if (typeof m._touchClose === "function") {
         list.push({ el: m, close: m._touchClose, closeOnScroll: !!m._closeOnScroll });

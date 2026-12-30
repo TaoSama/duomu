@@ -23,6 +23,7 @@ duomuApp.register(function* (shared) {
   pickBack.className = "pick-back"; pickBack.hidden = true;
   document.body.append(pickBack, pickPop);
   let pickOpen = null;
+  let pickOpenedAt = 0;
   const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${shared.GLYPHS[o.dataset.glyph] || ""}</span>`
     : o.dataset.dot ? `<span class="pi"><span class="dot ${(0, shared.esc)(o.dataset.dot)}"></span></span>` : "";
   const selIcon = (sel) => {
@@ -32,6 +33,8 @@ duomuApp.register(function* (shared) {
   function syncPick(sel) {
     const b = sel._pick;
     if (!b) return;
+    const value = b.querySelector(".pv");
+    if (!value) return;
     const o = sel.selectedOptions[0];
     const label = o ? (o.dataset.short || o.textContent) : "";
     let shown = sel._pickDisplayHTML;
@@ -39,7 +42,6 @@ duomuApp.register(function* (shared) {
       const meta = o?.dataset?.meta ? `<span class="pm">${(0, shared.esc)(o.dataset.meta)}</span>` : "";
       shown = o ? (optIcon(o) || selIcon(sel)) + `<span class="pt">${(0, shared.esc)(label)}</span>${meta}` : "";
     }
-    const value = b.querySelector(".pv");
     if (value._html !== shown) value.innerHTML = value._html = shown;
     b.classList.toggle("queued", !!sel._pickQueued);
     b.disabled = sel.disabled;
@@ -128,9 +130,17 @@ duomuApp.register(function* (shared) {
   const CHEVRON_NEXT = `<svg class="ck pn" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>`;
   function openPick(sel, group) {
     if (!sel.isConnected) return false;
+    if (sel._pick?.isConnected === false) {
+      sel._rebindPick?.();
+      if (sel._pick?.isConnected === false) {
+        if (pickOpen === sel) closePick(false);
+        return false;
+      }
+    }
     if (pickOpen !== sel) closePick();
     (0, shared.closeAttach)();
     pickOpen = sel;
+    pickOpenedAt = Date.now();
     const drill = "drill" in sel.dataset;
     sel._group = drill ? group ?? null : null;
     // A modal <dialog> sits in the top layer, above any z-index: the menu has
@@ -145,7 +155,7 @@ duomuApp.register(function* (shared) {
       const isCur = curVal !== undefined ? o.value === curVal : o.selected;
       const badge = badges?.get(o.value);
       const dataBadge = !badge && o.dataset.badge ? { text: o.dataset.badge, tone: o.dataset.badgeTone || "" } : null;
-      const cls = `po${isCur ? " on" : ""}${badge?.cls ? " " + badge.cls : ""}`;
+      const cls = `po${isCur ? " on" : ""}${o.dataset.muted ? " muted" : ""}${badge?.cls ? " " + badge.cls : ""}`;
       const badgeHTML = badge
         ? `<span class="opt-badge">${(0, shared.esc)(badge.text)}</span>`
         : dataBadge
@@ -234,8 +244,11 @@ duomuApp.register(function* (shared) {
     if (refocus) sel._pick.focus({ preventScroll: true });
   }
   globalThis.DuomuI18n?.onChange?.(() => {
-    if (pickOpen && pickOpen.isConnected) openPick(pickOpen, pickOpen._group);
-    else if (pickPop.hidden) pickPop.innerHTML = "";
+    if (pickOpen && pickOpen.isConnected) {
+      const keep = pickOpen._onLangChange?.();
+      if (keep === false || pickOpen._pick?.isConnected === false) closePick(false);
+      else openPick(pickOpen, pickOpen._group);
+    } else if (pickPop.hidden) pickPop.innerHTML = "";
     (0, shared.$$)("select.picked").forEach(syncPick);
   });
   pickPop.addEventListener("click", async (e) => {
@@ -294,7 +307,9 @@ duomuApp.register(function* (shared) {
   });
   addEventListener("resize", () => closePick());
   document.addEventListener("scroll", (e) => {
-    if (pickOpen && !pickOpen.closest("[data-pick-local]") && !pickPop.classList.contains("sheet") && !pickPop.contains(e.target)) closePick();
+    if (!pickOpen || pickOpen.closest("[data-pick-local]") || pickPop.classList.contains("sheet") || pickPop.contains(e.target)) return;
+    if (pickOpen._openScrollGraceMs && Date.now() - pickOpenedAt < pickOpen._openScrollGraceMs) return;
+    closePick();
   }, true);
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
   new MutationObserver((ms) => {

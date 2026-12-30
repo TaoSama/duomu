@@ -26,8 +26,9 @@ import (
 const (
 	haConfigKVKey           = "ha_config_v1"
 	haDefaultGraceMin       = 10
-	haLagThresholdSec       = 180
-	haStandbySyncInterval   = 30 * time.Second
+	haLagThresholdSec       = int(2 * haStandbySyncInterval / time.Second) // one missed pull is no alarm
+	haStandbySyncInterval   = 5 * time.Minute                              // every pull is the whole database
+	haStandbyRetryInterval  = 30 * time.Second
 	haStandbyHealthInterval = 5 * time.Second
 	haLeaseRenewMaxInterval = 5 * time.Second
 	haMaxSnapshotBytes      = 1 << 30
@@ -275,6 +276,7 @@ type haManager struct {
 	role                          string // "primary" | "standby" | "fenced"
 	peerTokenVal                  string
 	standbySyncAt                 time.Time
+	standbySyncs                  uint64 // syncs that are saved for good
 	standbySyncBytes              int64
 	standbySnapPath               string
 	standbySnapSHA                string
