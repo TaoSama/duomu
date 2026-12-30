@@ -66,11 +66,11 @@ for (const shape of SHAPES) {
     await entry.click();
     await page.locator(`${questions}:enabled`).first().waitFor();
     assert.equal(await page.locator("#wb-assistant-title").innerText(), "问 Duomu");
-    assert.equal(await page.getByText("发送摘要").count(), 0);
+    assert.equal(await page.getByText("把内容发给 Duomu").count(), 0);
     const order = await page.evaluate(() => ["#wb-assistant-source", "#wb-assistant-sharing", "#wb-assistant-preview", "#wb-assistant-suggestions", "#wb-assistant-question"]
       .map((id) => document.querySelector(id).getBoundingClientRect().top));
     assert.deepEqual(order, [...order].sort((a, b) => a - b), "name, privacy notes, summary, questions, input");
-    assert.match(await page.locator("#wb-assistant-sharing").innerText(), /^给 Agent · /);
+    assert.match(await page.locator("#wb-assistant-sharing").innerText(), /^允许 Duomu 查看 · /);
 
     await page.locator("#wb-assistant-question").fill("写到一半");
     await page.locator(questions).nth(1).click();
@@ -87,7 +87,7 @@ for (const shape of SHAPES) {
     assert.equal(await page.locator("#wb-assistant-title").innerText(), "Ask Duomu");
     await page.waitForFunction(() => document.querySelector("#wb-assistant-questions button").innerText === "Summarize Quick Notes");
     assert.deepEqual(await page.locator(questions).allInnerTexts(), ["Summarize Quick Notes", "Anything unusual?", "What should I do?"]);
-    assert.match(await page.locator("#wb-assistant-sharing").innerText(), /^Agent · /);
+    assert.match(await page.locator("#wb-assistant-sharing").innerText(), /^Duomu access · /);
     assert.equal(await page.locator("#wb-assistant-question").inputValue(), "写到一半");
     assert.deepEqual(await overflows(page), []);
     const beside = await page.evaluate(() => {
@@ -108,7 +108,7 @@ test("a failed read shows why and offers a retry, and nothing can be asked until
   assert.equal(await page.locator(`${questions}:enabled`).count(), 0);
   assert.equal(await page.locator(`${questions}:disabled`).count(), 3);
   assert.equal(await page.locator("#wb-assistant-send").isDisabled(), true);
-  assert.match(await page.locator("#wb-assistant-sharing").innerText(), /^给 Agent · /, "the privacy notes stay");
+  assert.match(await page.locator("#wb-assistant-sharing").innerText(), /^允许 Duomu 查看 · /, "the privacy notes stay");
   await setLang(page, "en");
   assert.equal(await retry.innerText(), "Retry");
   assert.equal(await page.locator(`${questions}:enabled`).count(), 0, "changing the language does not enable them");
@@ -135,15 +135,15 @@ test("the notes for a sensitive module that is not shared keep their wording", a
   await page.locator("[data-wb-assist]").click();
   const notes = page.locator("#wb-assistant-sharing");
   await notes.waitFor({ state: "visible" });
-  assert.match(await notes.innerText(), /（你仍可手动发送）.*敏感模块：只在你和 Duomu 的对话里可读/);
+  assert.match(await notes.innerText(), /（你仍可手动发送）.*隐私内容：只在你和 Duomu 的对话里使用/);
   await setLang(page, "en");
-  assert.match(await notes.innerText(), /you can still send manually.*Sensitive: readable only in your Duomu chat/);
+  assert.match(await notes.innerText(), /you can still send manually.*Private: only used in your chat with Duomu/);
 });
 
 const confirmBox = "#wb-confirm[open]";
 const WORDING = {
-  "zh-CN": ["发送摘要给 Duomu？", "发送摘要", "取消"],
-  "en-US": ["Send summary to Duomu?", "Send summary", "Cancel"],
+  "zh-CN": ["把内容发给 Duomu？", "把内容发给 Duomu", "取消"],
+  "en-US": ["Send this to Duomu?", "Send this to Duomu", "Cancel"],
 };
 const wording = async (page) => [await page.locator("#wb-confirm h3").innerText(),
   ...(await page.locator("#wb-confirm .sheet-foot button").allInnerTexts()).reverse()];

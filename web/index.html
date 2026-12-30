@@ -329,7 +329,7 @@
             <div class="wb-assistant-title"><h3 id="wb-assistant-title" data-i18n="wb.askDuomu">问 Duomu</h3><button class="icon-btn" id="wb-assistant-close" type="button" data-i18n-aria="common.close" aria-label="关闭"></button></div>
           </header>
           <div class="wb-assistant-context">
-            <p><span data-i18n="wb.assistantCtx">上下文 · </span><b id="wb-assistant-source"></b><span id="wb-assistant-read-mark"> · workbench.read</span><span id="wb-assistant-time" hidden> · <time></time></span></p>
+            <p><span data-i18n="wb.assistantCtx">正在看 · </span><b id="wb-assistant-source"></b><span id="wb-assistant-read-mark"> · workbench.read</span><span id="wb-assistant-time" hidden> · <time></time></span></p>
             <p id="wb-assistant-sharing"></p>
           </div>
           <div class="wb-assistant-body">
@@ -360,7 +360,7 @@
 <dialog class="sheet wb-command-palette" id="wb-switcher" data-i18n-aria="wb.searchOrRun" aria-label="搜索或执行">
   <div class="wb-command-search">
     <div class="input-group">
-      <input type="search" id="wb-module-query" data-i18n-aria="wb.searchPh" data-i18n-placeholder="wb.searchPh" aria-label="搜模块、执行动作或问 Duomu" placeholder="搜模块、执行动作或问 Duomu" autocomplete="off" autofocus>
+      <input type="search" id="wb-module-query" data-i18n-aria="wb.searchPh" data-i18n-placeholder="wb.searchPh" aria-label="搜索，或问 Duomu" placeholder="搜索，或问 Duomu" autocomplete="off" autofocus>
     </div>
     <button type="button" class="icon-btn wb-icon-btn" data-wb-close-switcher data-i18n-aria="common.close" aria-label="关闭"></button>
   </div>
@@ -374,7 +374,7 @@
     <div class="sheet-body">
       <div class="seg" role="group" data-i18n-aria="wb.sourceAria" aria-label="模块来源">
         <button type="button" data-wb-add-source="web" data-i18n="wb.srcWeb">网页</button>
-        <button type="button" data-wb-add-source="extension" data-i18n="wb.srcExt">扩展视图</button>
+        <button type="button" data-wb-add-source="extension" data-i18n="wb.srcExt">来自扩展</button>
         <button type="button" data-wb-add-source="link" data-i18n="wb.srcLink">Duomu 页面</button>
       </div>
       <div id="wb-extension-list"></div>
@@ -407,24 +407,24 @@
       <div class="field" id="wb-web-source-tabs" hidden>
         <div class="seg" role="group" data-i18n-aria="wb.sourceAria" aria-label="模块来源">
           <button type="button" class="on" aria-pressed="true" data-i18n="wb.srcWeb">网页</button>
-          <button type="button" data-wb-web-source="extension" aria-pressed="false" data-i18n="wb.srcExt">扩展视图</button>
+          <button type="button" data-wb-web-source="extension" aria-pressed="false" data-i18n="wb.srcExt">来自扩展</button>
           <button type="button" data-wb-web-source="link" aria-pressed="false" data-i18n="wb.srcLink">Duomu 页面</button>
         </div>
       </div>
       <div class="field wb-web">
         <label for="wb-url" data-i18n="wb.url">网址</label>
-        <div class="wb-url-row"><input id="wb-url" name="url" type="url" placeholder="https://example.com" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="btn small" id="wb-probe" data-i18n="wb.probe">检测</button></div>
+        <div class="wb-url-row"><input id="wb-url" name="url" type="url" placeholder="https://example.com" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="btn small" id="wb-probe" data-i18n="wb.probe">检查</button></div>
         <small class="muted" id="wb-probe-note"></small>
       </div>
       <div class="field wb-web">
         <label data-i18n="wb.openMode">打开方式</label>
-        <div class="seg" data-seg="embed"><button type="button" data-v="iframe" data-i18n="wb.embedIframe">嵌在工作台里</button><button type="button" data-v="tab" data-i18n="wb.embedTab">新标签打开</button></div>
-        <small class="muted" data-i18n="wb.embedHint">网站不允许被嵌入时会白屏，就改成新标签打开</small>
+        <div class="seg" data-seg="embed"><button type="button" data-v="iframe" data-i18n="wb.embedIframe">在工作台里打开</button><button type="button" data-v="tab" data-i18n="wb.embedTab">在新标签打开</button></div>
+        <small class="muted" data-i18n="wb.embedHint">打开是空白时，改用新标签</small>
       </div>
       <div class="field wb-web" id="wb-hub-f">
-        <label class="wb-check"><input type="checkbox" name="hub-login"> <span data-i18n="wb.hubLogin">由 hub 保管登录：经 hub 打开，在任一设备登录一次，所有设备共用</span></label>
-        <small class="muted" data-i18n="wb.hubLoginHint">网站的 cookie 存在 hub 上，Agent 拿不到。登录态存在浏览器本地、或要跳到第三方账号登录的网站用不了</small>
-        <label class="btn small danger" id="wb-logout-row"><input type="checkbox" name="logout"><span><span data-i18n="wb.clearCookiesPre">清除 hub 保管的登录态（</span><span id="wb-cookies"></span><span data-i18n="wb.clearCookiesPost"> 个 cookie）</span></span></label>
+        <label class="wb-check"><input type="checkbox" name="hub-login"> <span data-i18n="wb.hubLogin">登录一次，所有设备都能用</span></label>
+        <small class="muted" data-i18n="wb.hubLoginHint">登录信息存在你的服务器上，Duomu 看不到。用第三方账号登录的网站不适用</small>
+        <label class="btn small danger" id="wb-logout-row"><input type="checkbox" name="logout"><span><span data-i18n="wb.clearCookiesPre">在所有设备退出登录（</span><span id="wb-cookies"></span><span data-i18n="wb.clearCookiesPost"> 条登录信息）</span></span></label>
       </div>
       <div class="field wb-two">
         <div><label for="wb-title" data-i18n="wb.name">名字</label><input id="wb-title" name="title" maxlength="40" autocomplete="off"></div>
@@ -435,22 +435,22 @@
         <select id="wb-group" name="group"></select>
       </div>
       <div class="field wb-sharing">
-        <label data-i18n="wb.shareLabel">给 Agent</label>
-        <div class="seg" data-seg="share"><button type="button" data-v="off" data-i18n="wb.shareOff">不给</button><button type="button" data-v="read" data-i18n="wb.shareRead">按需读</button><button type="button" data-v="keep" data-i18n="wb.shareKeep">沉淀</button></div>
+        <label data-i18n="wb.shareLabel">允许 Duomu 查看</label>
+        <div class="seg" data-seg="share"><button type="button" data-v="off" data-i18n="wb.shareOff">不允许</button><button type="button" data-v="read" data-i18n="wb.shareRead">需要时查看</button><button type="button" data-v="keep" data-i18n="wb.shareKeep">每天存档</button></div>
         <small class="muted" id="wb-share-hint"></small>
       </div>
       <div class="field wb-web">
-        <label for="wb-feed" data-i18n-html="wb.feedLabel">数据地址 <span class="muted">给 Agent 时必填，返回 markdown、文本或 JSON</span></label>
+        <label for="wb-feed" data-i18n-html="wb.feedLabel">数据地址 <span class="muted">填了才能显示数字</span></label>
         <input id="wb-feed" name="feed" type="url" placeholder="https://example.com/agent.md" autocomplete="off" autocapitalize="off" spellcheck="false">
       </div>
       <div class="field wb-web">
-        <label for="wb-token" data-i18n-html="wb.tokenLabel">只读 token <span class="muted">只存在 hub 上，Agent 看不到</span></label>
+        <label for="wb-token" data-i18n-html="wb.tokenLabel">只读密钥 <span class="muted">只存在你的服务器上</span></label>
         <input id="wb-token" name="token" type="password" autocomplete="new-password">
-        <label class="btn small danger" id="wb-clear-row"><input type="checkbox" name="clear-token"><span data-i18n="wb.clearToken">清除已保存的 token</span></label>
+        <label class="btn small danger" id="wb-clear-row"><input type="checkbox" name="clear-token"><span data-i18n="wb.clearToken">删除已保存的密钥</span></label>
       </div>
       <div class="field wb-sharing">
-        <label class="wb-check"><input type="checkbox" name="sensitive"> <span data-i18n="wb.sensitive">敏感数据：不在和外部的会话里读取</span></label>
-        <div id="wb-keep-every"><label for="wb-every" data-i18n="wb.keepEvery">快照间隔（小时，默认 24）</label><input id="wb-every" name="every" type="number" min="1" max="168" placeholder="24"></div>
+        <label class="wb-check"><input type="checkbox" name="sensitive"> <span data-i18n="wb.sensitive">隐私内容：和别人聊天时不会用到</span></label>
+        <div id="wb-keep-every"><label for="wb-every" data-i18n="wb.keepEvery">每隔几小时存一次（默认 24）</label><input id="wb-every" name="every" type="number" min="1" max="168" placeholder="24"></div>
       </div>
     </div>
     <p class="form-error" id="wb-edit-error" role="alert"></p>
@@ -599,6 +599,8 @@
 <script src="/wheel.js"></script>
 <script src="/screencache.js"></script>
 <script src="/mobile-platform.js"></script>
+<script src="/workbench-reading.js"></script>
+<script src="/workbench-cards.js"></script>
 <script src="/workbench-collage.js"></script>
 <script src="/workbench-views.js"></script>
 <script src="/workbench-shell.js"></script>

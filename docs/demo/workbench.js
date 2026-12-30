@@ -25,9 +25,9 @@
     },
   });
   const SHARE_DEFS = {
-    off: ["wb.shareOff", "不给"],
-    read: ["wb.shareRead", "按需读"],
-    keep: ["wb.shareKeep", "沉淀"],
+    off: ["wb.shareOff", "不允许"],
+    read: ["wb.shareRead", "需要时查看"],
+    keep: ["wb.shareKeep", "每天存档"],
   };
   const SHARE = new Proxy(SHARE_DEFS, {
     get(target, prop) {
@@ -38,9 +38,9 @@
     },
   });
   const SHARE_HINT_DEFS = {
-    off: ["wb.shareHintOff", "Agent 看不到这个模块"],
-    read: ["wb.shareHintRead", "Duomu 和它派出的 worker 可以用 duomu wb read 现取"],
-    keep: ["wb.shareHintKeep", "另外每天存一份快照，做梦时提炼进 Duomu 的记忆"],
+    off: ["wb.shareHintOff", "Duomu 看不到"],
+    read: ["wb.shareHintRead", "你问到时，Duomu 会去看"],
+    keep: ["wb.shareHintKeep", "每天存一份，重要的会记住"],
   };
   const shareHint = (k) => SHARE_HINT_DEFS[k] ? tx(SHARE_HINT_DEFS[k][0], SHARE_HINT_DEFS[k][1]) : "";
   const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -222,7 +222,7 @@
       markUserScroll();
     }, { passive: true });
     const { messagesPage, completedTasksPage, hostedPages, pages, shell, webCompanion } = window.duomuWorkbenchShell;
-    const views = window.duomuWorkbenchViews.mount({ api, esc, ico });
+    const views = window.duomuWorkbenchViews.mount({ api, esc, ico, card: (id) => cards.get(id) });
     const switcher = $("#wb-switcher");
     $("#wb-switcher [data-wb-close-switcher]").innerHTML = ico("x");
     const canRead = (m) => m?.ext_view?.capabilities?.includes("read");
@@ -241,11 +241,32 @@
     // The page is drawn by the app beside this navigation, not in #wb-main.
     const isHosted = () => Object.values(hostedPages).some(({ page }) => page === cur);
     const isOverview = () => cur === "_/modules" || cur === "_/overview";
-    const overviewSummaries = () => !cur || cur === completedTasksPage || isOverview();
+    const overviewSummaries = () => !cur || cur === completedTasksPage; // the overview has its cards
     const rawSnapshot = app.agenda || (() => ({}));
     const readouts = window.duomuWorkbenchReadouts.mount({
       api, snapshot: rawSnapshot, load: app.load, isToday: onAgenda, onChange: () => { if (cfg) render(); },
     });
+    const cards = window.duomuWorkbenchCards.mount({
+      api,
+      onChange() {
+        if (!cfg) return;
+        if (isOverview()) render();
+        else drawFrameFigures();
+        views.redraw();
+      },
+    });
+    // The figures above an embedded page. The frame below must not be
+    // touched: it would load again.
+    function drawFrameFigures() {
+      const m = mod(cur), strip = $("#wb-main .wb-frame-figures");
+      if (!m || !strip) return;
+      const C = window.duomuWorkbenchCards, R = window.duomuWorkbenchReading, card = cards.get(m.id);
+      const shown = card && card.state !== "unset" && card.state !== "loading";
+      const html = shown ? R.figuresHTML(card.metrics, esc) + C.stateHTML(C.cardState(m, card, { here: true }), esc) : "";
+      if (strip._html !== html) strip.innerHTML = strip._html = html;
+      strip.hidden = !shown;
+    }
+    const syncCards = () => { if (isOverview() || mod(cur) && mod(cur).kind !== "link") void cards.open(); else cards.stop(); };
     const agendaInputs = () => ({ ...(app.agendaInputs || rawSnapshot)(), triageReview: review.state() });
     const inboxUnread = () => readouts.inboxUnread(app.inbox ? app.inbox() : rawSnapshot().inbox);
     const snapshot = () => {
@@ -297,12 +318,13 @@
           hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
         });
       }
-      const snap = m.snap_at ? tx("wb.lastSnap", "最近一次快照 {time}", { time: pageHTML._fmt.format(new Date(m.snap_at)) }) : "";
+      const snap = m.snap_at ? tx("wb.lastSnap", "{time} 存过", { time: pageHTML._fmt.format(new Date(m.snap_at)) }) : "";
       return `<div class="wb-link-card">
         <div class="wb-web-icon">${icon(m)}</div><h1>${esc(m.title)}</h1>
-        <p class="muted">${tx("wb.newTabCardDesc", "{host} 在新标签里打开（网站不允许被嵌入时用这种方式）。", { host: esc(host(m.url)) })}</p>
+        <p class="muted">${tx("wb.newTabCardDesc", "{host} 只能在新标签打开", { host: esc(host(m.url)) })}</p>
         <button type="button" class="btn primary" data-wb-open>${tx("wb.openInNewTabBtn", "在新标签打开")}</button>
-        <p class="muted wb-share-line">${tx("wb.shareColon", "给 Agent：{share}", { share: SHARE[m.share] })}${snap ? " · " + esc(snap) : ""}${m.snap_err ? ` · <span class="wb-err">${esc(m.snap_err)}</span>` : ""}</p></div>`;
+        <div class="wb-frame-figures" hidden></div>
+        <p class="muted wb-share-line">${tx("wb.shareColon", "允许 Duomu 查看：{share}", { share: SHARE[m.share] })}${snap ? " · " + esc(snap) : ""}${m.snap_err ? ` · <span class="wb-err">${esc(m.snap_err)}</span>` : ""}</p></div>`;
     }
 
     function render(prefetched = null) {
@@ -339,7 +361,7 @@
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const tz = readTzKey();
       const daySummarySupported = Number.isFinite(agendaInputs().day_summary_rev);
-      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cur === "_/settings" && daySummarySupported, cfg, overview && collageState, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries, overview && data?.moduleViews]);
+      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cur === "_/settings" && daySummarySupported, cfg, overview && [collageState, data.linkFigures, data.moduleMetrics, data.collie, data.moduleViews, cards.all(), Math.floor(Date.now() / 60_000)]]);
       if (main._key === key) {
         if (cur === "_/settings" && focusBriefModel) {
           focusBriefModel = false;
@@ -381,7 +403,10 @@
         });
         if (!viewReady && !pendingScroll) main.scrollTop = 0;
       } else {
-        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...(data || {}), collageState, daySummarySupported });
+        const controls = () => [...main.querySelectorAll("a, button")];
+        const focused = sameOverviewRedraw ? controls().indexOf(document.activeElement) : -1;
+        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...(data || {}), collageState, cards: cards.get, daySummarySupported });
+        if (focused >= 0) controls()[focused]?.focus({ preventScroll: true });
         if (cur === "_/settings" && daySummarySupported) {
           settingsModelCard = window.duomuWorkbenchTodayBrief?.mountModelCard?.(main, {
             api, toast, syncPick: app.syncPick, esc,
@@ -394,6 +419,7 @@
           menuButton: () => $("#wb-acts [data-menu]"),
           trackOverlay: app.trackOverlay, untrackOverlay: app.untrackOverlay,
         });
+        if (m) drawFrameFigures();
         viewReady = true;
         if (cur === "_/settings" && focusBriefModel) {
           focusBriefModel = false;
@@ -449,7 +475,7 @@
         unmountView();
         updateShell(null, agenda.prepare(agendaInputs(), false).items.active, inboxUnread());
         $("#wb-main")._key = "";
-        $("#wb-main").innerHTML = `<p class="panel-intro">${tx("wb.loading", "正在加载工作台…")}</p>`;
+        $("#wb-main").innerHTML = `<p class="panel-intro">${tx("wb.loading", "正在打开…")}</p>`;
         // Extension routes carry a distinct ID, so the view can load while
         // the list still resolves its title, permissions and navigation.
         if (/^ext-[a-f0-9]{28}$/.test(cur)) prefetched = coldView = views.prefetch(cur);
@@ -465,6 +491,7 @@
         if (mine === seq) {
           loadErr = null;
           cfg = next;
+          syncCards();
           if (onAgenda() || isOverview()) readouts.open(isOverview() ? cfg : navigationConfig(cfg), overviewSummaries());
           else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
@@ -502,6 +529,7 @@
       add.close();
       review.close();
       readouts.close();
+      cards.stop();
       unmountView();
       const main = $("#wb-main");
       main.innerHTML = ""; main._key = ""; main._wbPage = ""; // let an embedded page go
@@ -520,6 +548,7 @@
       add.close();
       review.close();
       readouts.pause();
+      cards.stop();
       return true;
     }
     function resume() {
@@ -528,12 +557,13 @@
     }
 
     async function save(next, purge = [], redraw = true) {
-      if (saving) throw new Error(tx("wb.savingBusy", "工作台正在保存，请稍后再试"));
+      if (saving) throw new Error(tx("wb.savingBusy", "正在保存，稍等一下"));
       saving = true;
       try {
         cfg = await api("/api/wb", { body: { groups: next.groups, modules: next.modules, purge } });
         $("#wb-main")._key = "";
         if (redraw) render();
+        syncCards(); // a new source is read at once
       } finally { saving = false; }
     }
     const clone = () => ({
@@ -547,7 +577,7 @@
     });
     const editor = window.duomuWorkbenchEdit.mount({
       $, api, esc, ask, toast, busy, host, canRead, isLegacyLinkIcon,
-      config: () => cfg, mod, clone, save, load, render, goHome, freeId, shift,
+      config: () => cfg, mod, clone, save, load, render, readCards: syncCards, goHome, freeId, shift,
       openAdd: (group, tab) => add.open(group, tab), cur: () => cur, shareHint,
     });
 
@@ -589,7 +619,7 @@
         const { wbCommand, wbCommandAction } = button.dataset;
         if (wbCommand === "ask") askTyped(query);
         else if (wbCommand === "add") add.open();
-        else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast(tx("wb.actionUnavail", "该动作已不可用"), "attn");
+        else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast(tx("wb.actionUnavail", "这个操作现在不能用"), "attn");
       },
     });
     async function runCollageAction(button) {
@@ -615,7 +645,7 @@
         const result = await api(path + "/execute", { body: { ticket: preview.ticket }, signal: ctrl.signal });
         if (ctrl.signal.aborted || !isStillValid()) return;
         if (result?.message) toast(result.message);
-        await readouts.refreshModule?.(m.id);
+        await Promise.all([readouts.refreshModule?.(m.id), cards.refresh(m.id)]);
       } catch (err) {
         if (err?.name === "AbortError" || ctrl.signal.aborted || !isStillValid()) return;
         throw err;
@@ -647,15 +677,9 @@
 
     function cycleHero() {
       if (!cfg) return;
-      const primary = (cfg.modules || []).filter((m) => {
-        if (m.kind === "link") return false;
-        if (collageState.groupFilter === "agent") return m.share !== "off";
-        if (collageState.groupFilter !== "all") return m.group === collageState.groupFilter;
-        return true;
-      });
-      if (primary.length < 2) return;
-      const curIdx = Math.max(0, primary.findIndex((m) => m.id === collageState.heroId));
-      const next = primary[(curIdx + 1) % primary.length];
+      const { shown, hero } = window.duomuWorkbenchCollage.visibleCards(arrange(cfg), collageState, cards.get);
+      if (shown.length < 2) return;
+      const next = shown[(shown.indexOf(hero) + 1) % shown.length];
       collageState.heroId = next.id;
       if (collageState.peekModId) collageState.peekModId = next.id;
       writeHeroId(next.id);
@@ -724,7 +748,15 @@
       if (refreshOverview) {
         if (!refreshOverview.hasAttribute("aria-busy")) guard(async () => {
           busy(refreshOverview, true);
-          try { await readouts.refreshAll?.(); } finally { busy(refreshOverview, false); }
+          try { await Promise.all([readouts.refreshAll?.(), cards.refresh()]); } finally { busy(refreshOverview, false); }
+        })();
+        return;
+      }
+      const cardRetry = e.target.closest("[data-wb-card-retry]");
+      if (cardRetry) {
+        if (!cardRetry.hasAttribute("aria-busy")) guard(async () => {
+          busy(cardRetry, true);
+          try { await cards.refresh(cardRetry.dataset.wbCardRetry); } finally { busy(cardRetry, false); }
         })();
         return;
       }
@@ -761,7 +793,7 @@
       if (t.getAttribute("aria-disabled") === "true") return;
       if (t.dataset.wbLink) openLink(LINKS[t.dataset.wbLink]);
       else if (t.hasAttribute("data-wb-exit")) app.exit();
-      else if (t.dataset.wbEdit) editor.editModule(mod(t.dataset.wbEdit));
+      else if (t.dataset.wbEdit) editor.editModule(mod(t.dataset.wbEdit), "", false, t.dataset.wbField);
       else if (t.dataset.wbGroup) guard(groupMenu)(t.dataset.wbGroup);
       else if (t.hasAttribute("data-wb-newgroup")) guard(newGroup)();
       else if (t.hasAttribute("data-wb-open")) {
@@ -784,6 +816,7 @@
       scrollByIdx.clear();
       scrollByRoute.clear();
       cfg = null;
+      cards.reset();
       views.clearCache();
     }
     function runRefreshAgenda() {
@@ -827,6 +860,7 @@
             cfg = next;
             const m = $("#wb-main");
             if (m) m._key = "";
+            syncCards();
             if (onAgenda() || isOverview()) {
               void readouts.open(isOverview() ? cfg : navigationConfig(cfg), overviewSummaries(), { force: true });
             }

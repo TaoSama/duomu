@@ -388,6 +388,9 @@ function loadApp(expose, extra = {}, local = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-github.js"), "utf8"), ctx, { filename: "web/inbox-github.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/wheel.js"), "utf8"), ctx, { filename: "web/wheel.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/screencache.js"), "utf8"), ctx, { filename: "web/screencache.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/time.js"), "utf8"), ctx, { filename: "web/time.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-reading.js"), "utf8"), ctx, { filename: "web/workbench-reading.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-cards.js"), "utf8"), ctx, { filename: "web/workbench-cards.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-views.js"), "utf8"), ctx, { filename: "web/workbench-views.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-shell.js"), "utf8"), ctx, { filename: "web/workbench-shell.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-triage.js"), "utf8"), ctx, { filename: "web/workbench-triage.js" });

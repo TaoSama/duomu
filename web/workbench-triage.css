@@ -195,7 +195,10 @@
     border-top: var(--bw) solid var(--line);
     background: var(--wb-triage-bg);
   }
-  .wb-triage-actions .btn { position: relative; padding-inline: 8px; }
+  .wb-triage-actions { gap: 6px; }
+  .wb-triage-actions-spacer { display: none; }
+  .wb-triage-actions .btn { position: relative; flex: 1 1 auto; padding-inline: 4px; font-size: var(--fs-small); white-space: nowrap; }
+  .wb-triage-actions .btn.ghost { border: var(--bw) solid var(--line-2); }
   .wb-triage-actions .btn::after { content: ""; position: absolute; inset: -6px 0; }
 }
 /* The English labels nearly fill a phone: give the bar's side space to the buttons. */
