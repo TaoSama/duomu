@@ -1822,6 +1822,7 @@ func TestConvRetryWorkspaceNonRootPaneMustStopBeforeRetry(t *testing.T) {
 		old.LastFailedTrigger = ""
 		sp.mu.Unlock()
 
+		proveConvTurn(sp, old, r)
 		switched, stopBlocked := sp.tryAutoFallbackConvWithStop(context.Background(), old, r, "API Error: 429 quota exceeded")
 		if switched || !stopBlocked {
 			t.Fatalf("auto fallback while p2 close fails: switched=%v stopBlocked=%v, want false/true", switched, stopBlocked)
@@ -2020,6 +2021,7 @@ func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
 					root = tc.root()
 				}
 				e := setup(t, tc.agent(), root)
+				proveConvTurn(e.sp, e.old, e.trig)
 				if tc.remembered != "" {
 					e.sp.s.herdr.Remember(tc.remembered, "old-user")
 				}
