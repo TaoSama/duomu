@@ -100,6 +100,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-tasks-pull-browser.test.mjs",
     "scripts/test/project-menu-launch-browser.test.mjs",
     "scripts/test/workbench-fused-v3-browser.test.mjs",
+    "scripts/test/workbench-today-copy-browser.test.mjs",
     "scripts/test/workbench-daily-brief-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",
     "scripts/test/mobile-control-sizes-browser.test.mjs",

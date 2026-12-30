@@ -182,5 +182,6 @@
 "memory-cards-browser.test.mjs": 9,
 "worker-search-ui.test.mjs": 15,
 "worker-startup-ui.test.mjs": 63,
+"workbench-today-copy-browser.test.mjs": 12,
 "xfer-worker-fallback-browser.test.mjs": 12
 }

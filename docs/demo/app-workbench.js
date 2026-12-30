@@ -28,6 +28,8 @@ duomuApp.register(function* (shared) {
 
   // ───────────────────────────── workbench (workbench.js)
   function workbenchActivity(workerProgress) {
+    // The row shows its own time.
+    const paneDetail = ({ sub, subTime }) => subTime && sub.endsWith(" · " + subTime) ? sub.slice(0, -subTime.length - 3) : sub;
     const workers = shared.sup.workers.filter((w) => !w.ended);
     const workerPanes = new Set(), workerSessions = new Set();
     const launches = new Map(), reports = new Map();
@@ -49,11 +51,10 @@ duomuApp.register(function* (shared) {
       const details = workerProgress?.[w.name];
       const recorded = details?.created_at === w.created_at ? details : null;
       const useRecorded = recorded?.last_report && (!report || Date.parse(recorded.report_at) >= Date.parse(report.at));
-      const task = recorded?.task || launch?.text?.replace(/^.*?）：/, "");
       const progress = useRecorded ? recorded.last_report : report?.text?.slice(w.name.length + " 回报：".length);
       const progressAt = useRecorded ? recorded.report_at : report?.at;
       rows.push({
-        title: task || (0, shared.workerLabel)(w), detail: progress || (pane ? (0, shared.panePresentation)(pane, { includeMachine: false }).sub : ""),
+        title: w.topic || (0, shared.workerLabel)(w), detail: progress || (pane ? paneDetail((0, shared.panePresentation)(pane, { includeMachine: false })) : ""),
         status, statusLabel: shared.STATUS_LABEL[status], at: progressAt || w.created_at,
         href: (0, shared.workerHref)(w, pane?.pane_id || "") || (launch ? duomuMainRoute.entry(launch.id) : duomuMainRoute.home),
       });
@@ -64,7 +65,7 @@ duomuApp.register(function* (shared) {
       if (workerPanes.has(pane.pane_id) || (0, shared.isLocalRouter)(pane) || !(0, shared.workingStatus)(pane.status)) continue;
       const presentation = (0, shared.panePresentation)(pane, { includeMachine: false });
       rows.push({
-        title: presentation.name, detail: presentation.sub,
+        title: presentation.name, detail: paneDetail(presentation),
         status: pane.status, statusLabel: shared.STATUS_LABEL[pane.status],
         href: "#/p/" + encodeURIComponent(pane.pane_id),
       });
