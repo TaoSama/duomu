@@ -1,61 +1,168 @@
 package duomu
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 )
 
-// A file saved after the last check of its content, just before a sync
-// replaces it, must survive, and the next sync treats it as a conflict.
+// Files saved after the last check of the content, just before and just after
+// a sync swaps its version in, all survive on both computers.
 func TestRouterSyncKeepsEditSavedDuringPublication(t *testing.T) {
-	const mine, theirs = "saved just now", "from the other computer"
-	saves := map[string]func(t *testing.T, full string){
-		"in place": func(t *testing.T, full string) { must(t, os.WriteFile(full, []byte(mine), 0o600)) },
-		"by rename": func(t *testing.T, full string) {
+	const before, after, theirs = "saved before the swap", "saved after the swap", "from the other computer"
+	saves := map[string]func(t *testing.T, full, content string){
+		"in place": func(t *testing.T, full, content string) { must(t, os.WriteFile(full, []byte(content), 0o600)) },
+		"by rename": func(t *testing.T, full, content string) {
 			tmp := filepath.Join(t.TempDir(), "saved")
-			must(t, os.WriteFile(tmp, []byte(mine), 0o600))
+			must(t, os.WriteFile(tmp, []byte(content), 0o600))
 			must(t, os.Rename(tmp, full))
 		},
 	}
 	for how, save := range saves {
 		for _, side := range []string{"push", "pull"} {
-			t.Run(how+"/"+side, func(t *testing.T) {
-				sp, from, to := remoteRig(t)
-				if side == "pull" {
-					from, to = to, from
-				}
-				writeTestFile(t, from, peerNote, []byte("base"))
-				mustSyncRouter(t, sp)
-				writeTestFile(t, from, peerNote, []byte(theirs))
-				saved := false
-				original := routerBeforeReplace
-				t.Cleanup(func() { routerBeforeReplace = original })
-				routerBeforeReplace = func(full string) {
-					if !saved && filepath.Base(full) == filepath.Base(peerNote) {
-						saved = true
-						save(t, full)
+			for name, contents := range map[string][]string{"once": {before}, "twice": {before, after}} {
+				t.Run(how+"/"+side+"/"+name, func(t *testing.T) {
+					sp, from, to := remoteRig(t)
+					if side == "pull" {
+						from, to = to, from
 					}
-				}
-				if err := sp.syncRouter(t.Context()); err == nil {
-					t.Error("published over a file that had changed")
-				}
-				if got := string(readTestFile(t, to, peerNote)); !saved || got != mine {
-					t.Fatalf("the save is gone: %q", got)
-				}
-				mustSyncRouter(t, sp)
-				for _, dir := range []string{from, to} {
-					for _, content := range []string{mine, theirs} {
-						if string(readTestFile(t, dir, peerNote)) == content {
-							continue
+					writeTestFile(t, from, peerNote, []byte("base"))
+					mustSyncRouter(t, sp)
+					writeTestFile(t, from, peerNote, []byte(theirs))
+					left := contents
+					atRouterReplace(t, func(full string) {
+						if len(left) > 0 {
+							save(t, full, left[0])
+							left = left[1:]
 						}
-						copied := routerConflictPath(peerNote, hashOf(routerFile{Data: []byte(content)}, true))
-						if got := string(readTestFile(t, dir, copied)); got != content {
-							t.Fatalf("%q is not on %s", content, dir)
+					})
+					mustSyncRouter(t, sp)
+					if len(left) == len(contents) {
+						t.Fatal("nothing was replaced")
+					}
+					if !canSwapFiles(t, to) { // a plain rename, which cannot tell
+						if got := string(readTestFile(t, to, peerNote)); got != theirs {
+							t.Fatalf("not published: %q", got)
+						}
+						return
+					}
+					mustSyncRouter(t, sp)
+					want := append([]string{theirs}, contents...)
+					if name == "twice" {
+						want = contents // the last save was made on top of theirs
+					}
+					for _, dir := range []string{from, to} {
+						if got := string(readTestFile(t, dir, peerNote)); got != after && got != theirs {
+							t.Fatalf("%q on %s", got, dir)
+						}
+						for _, content := range want {
+							if string(readTestFile(t, dir, peerNote)) == content {
+								continue
+							}
+							copied := routerConflictPath(peerNote, uploadDigest([]byte(content)))
+							if got := string(readTestFile(t, dir, copied)); got != content {
+								t.Fatalf("%q is not on %s", content, dir)
+							}
+						}
+						if left := interruptedRouterFiles(t, dir); len(left) != 0 {
+							t.Fatalf("left over: %q", left)
 						}
 					}
-				}
-			})
+				})
+			}
 		}
 	}
+}
+
+// A crash right after the swap leaves the displaced save under .conflicts/,
+// out of reach of the staging cleanup, and the next sync brings it over.
+func TestRouterReplaceSurvivesCrash(t *testing.T) {
+	sp, hub, node := remoteRig(t)
+	writeTestFile(t, hub, peerNote, []byte("base"))
+	mustSyncRouter(t, sp)
+	if !canSwapFiles(t, node) {
+		t.Skip("this filesystem cannot swap files")
+	}
+	stage := routerStageDir(node, routerXferScope)
+	writeTestFile(t, stage, "new.part", []byte("new"))
+	steps := 0
+	atRouterReplace(t, func(full string) {
+		if steps++; steps == 2 {
+			panic("crash")
+		}
+		must(t, os.WriteFile(full, []byte("just saved"), 0o600))
+	})
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("did not get to the crash")
+			}
+		}()
+		f := routerFile{SHA: uploadDigest([]byte("new")), Size: 3, staged: filepath.Join(stage, "new.part")}
+		t.Error(publishRouterFile(node, peerNote, f, map[string]string{peerNote: uploadDigest([]byte("base"))}))
+	}()
+	routerReplaceStep = func(string) {}
+	stopRouterDeletionWatch(node)
+	sp.rsync = routerSync{}
+	(&xferUploadManager{}).cleanRoot(filepath.Dir(stage), time.Now().AddDate(1, 0, 0), 0)
+	mustSyncRouter(t, sp)
+	for _, dir := range []string{hub, node} {
+		if got := interruptedRouterFiles(t, dir); !slices.Equal(got, []string{"just saved"}) {
+			t.Fatalf("copies on %s: %q", dir, got)
+		}
+	}
+}
+
+// Without a conflict copy the displaced save stays where it is.
+func TestRouterReplaceKeepsWhatItCannotArchive(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "router")
+	writeTestFile(t, dir, peerNote, []byte("base"))
+	if !canSwapFiles(t, dir) {
+		t.Skip("this filesystem cannot swap files")
+	}
+	writeTestFile(t, dir, ".conflicts/"+uploadDigest([]byte("just saved")), []byte("in the way"))
+	first := true
+	atRouterReplace(t, func(full string) {
+		if first {
+			first = false
+			must(t, os.WriteFile(full, []byte("just saved"), 0o600))
+		}
+	})
+	if err := publishRouterFile(dir, peerNote, routerFile{Data: []byte("new")}, map[string]string{peerNote: uploadDigest([]byte("base"))}); err == nil {
+		t.Error("no error")
+	}
+	if got := interruptedRouterFiles(t, dir); !slices.Equal(got, []string{"just saved"}) {
+		t.Fatalf("kept: %q", got)
+	}
+}
+
+func canSwapFiles(t *testing.T, dir string) bool {
+	t.Helper()
+	a, b := filepath.Join(filepath.Dir(dir), "swap-a"), filepath.Join(filepath.Dir(dir), "swap-b")
+	must(t, os.WriteFile(a, nil, 0o600))
+	must(t, os.WriteFile(b, nil, 0o600))
+	err := exchangeFiles(a, b)
+	must(t, errors.Join(os.Remove(a), os.Remove(b)))
+	return err == nil
+}
+
+func atRouterReplace(t *testing.T, fn func(full string)) {
+	original := routerReplaceStep
+	t.Cleanup(func() { routerReplaceStep = original })
+	routerReplaceStep = fn
+}
+
+func interruptedRouterFiles(t *testing.T, dir string) (contents []string) {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(dir, ".conflicts", "interrupted", "*", peerNote))
+	must(t, err)
+	for _, name := range found {
+		b, err := os.ReadFile(name)
+		must(t, err)
+		contents = append(contents, string(b))
+	}
+	return contents
 }

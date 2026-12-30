@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -167,26 +168,56 @@ func applyRouterCommit(dir string, req routerCommit) (routerReceipt, error) {
 	return next, nil
 }
 
-// routerBeforeReplace lets tests save a file between the last check of its
-// content and its replacement.
-var routerBeforeReplace = func(full string) {}
+// routerReplaceStep lets tests save a file, or crash, just before a sync
+// swaps its new version in and just after.
+var routerReplaceStep = func(full string) {}
 
-// replaceRouterFile puts tmp at full only over the version old. What was
-// there is checked after it was swapped out, when a save can no longer slip
-// in between, and goes back if it is anything else.
-func replaceRouterFile(tmp, full, rel, old string) error {
-	routerBeforeReplace(full)
-	err := exchangeFiles(tmp, full)
-	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOTSUP) {
-		return os.Rename(tmp, full) // this filesystem cannot swap
-	}
+// replaceRouterFile puts tmp at full over the version old. The two swap
+// places, so a save that lands in between is never overwritten: it comes out
+// under .conflicts/, where even a crash leaves it to the next sync. Only the
+// version that was expected is dropped.
+func replaceRouterFile(dir, rel, old, tmp, full string) error {
+	holdRel := ".conflicts/interrupted/" + randomToken()
+	hold, keptRel := filepath.Join(dir, holdRel), holdRel+"/"+rel
+	kept, err := routerCheckedPath(dir, keptRel)
 	if err != nil {
 		return err
 	}
-	if err := checkRouterVersion(tmp, rel, old); err != nil {
-		return errors.Join(err, exchangeFiles(tmp, full))
+	if err = os.MkdirAll(filepath.Dir(kept), 0700); err == nil {
+		err = os.Rename(tmp, kept)
 	}
-	return nil
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(hold))
+	}
+	routerReplaceStep(full)
+	if err = exchangeFiles(kept, full); err != nil {
+		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOTSUP) {
+			err = os.Rename(kept, full) // this filesystem cannot swap
+		}
+		return errors.Join(err, os.RemoveAll(hold)) // still the new version, if anything
+	}
+	routerReplaceStep(full)
+	if checkRouterVersion(kept, rel, old) == nil {
+		return os.RemoveAll(hold)
+	}
+	// Durable where it is, before anything can go wrong with the copy.
+	if err = errors.Join(flushRouterDir(kept), flushRouterChangeDirs(dir, map[string]string{keptRel: ""})); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(kept)
+	if err != nil {
+		return err
+	}
+	saved, err := readRouterEntry(kept, rel, fi)
+	if err != nil {
+		return err
+	}
+	name := routerConflictPath(rel, hashOf(saved, true))
+	saved.staged = kept
+	if err = saveRouterConflict(dir, name, rel, saved); err == nil {
+		log.Printf("router sync: %s was saved while it was replaced; that version is in %s", rel, name)
+	}
+	return err
 }
 
 // Stage writes with a file sync. Recheck the snapshot immediately before
@@ -218,7 +249,7 @@ func publishRouterFile(dir, rel string, f routerFile, expect map[string]string) 
 				if old == "" {
 					return os.Link(tmp, dest)
 				}
-				return replaceRouterFile(tmp, dest, rel, old)
+				return replaceRouterFile(dir, rel, old, tmp, dest)
 			}
 			return os.Rename(tmp, dest)
 		})

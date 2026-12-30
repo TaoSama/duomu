@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -707,25 +708,32 @@ func TestRouterXferRandomFaults(t *testing.T) {
 func TestRouterSyncLateCommitIsCommonGround(t *testing.T) {
 	for _, change := range []string{"edit", "remove"} {
 		t.Run(change, func(t *testing.T) {
-			hold, landed := make(chan struct{}), make(chan struct{})
+			arrived, hold, landed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
 			var held atomic.Bool
 			sp, hub, node := remoteRigWith(t, func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == http.MethodPost && held.CompareAndSwap(false, true) {
-						<-hold
 						defer close(landed)
+						close(arrived)
+						<-hold
 					}
 					next.ServeHTTP(w, r)
 				})
 			})
+			defer release()
 			writeTestFile(t, hub, peerNote, []byte("from the hub"))
-			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			if err := sp.syncRouter(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			synced := make(chan error, 1)
+			go func() { synced <- sp.syncRouter(ctx) }()
+			td103WaitDone(t, arrived, "the commit to arrive")
+			cancel()
+			if err := requireErr(t, synced, "the sync to stop"); !errors.Is(err, context.Canceled) {
 				t.Fatalf("sync: %v", err)
 			}
-			close(hold)
-			<-landed
+			release()
+			td103WaitDone(t, landed, "the commit to land")
 			if got := string(readTestFile(t, node, peerNote)); got != "from the hub" {
 				t.Fatalf("late commit: %q", got)
 			}
