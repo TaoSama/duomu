@@ -98,7 +98,7 @@ func TestMeegoGroupChatLinkInjectedIntoFirstTurnContext(t *testing.T) {
 
 	// Verify the link is indented inside the read-only data section in lark delivery prompt.
 	prompt := f.sp.deliveryPromptForTest(trig, routerName)
-	dataStart := strings.Index(prompt, "以下是飞书请求及关联资料，每行缩进。")
+	dataStart := strings.Index(prompt, "Below are the Feishu request and related material. Every line is indented.")
 	linkIdx := strings.Index(prompt, "  "+wantLine)
 	if dataStart < 0 || linkIdx < dataStart {
 		t.Fatalf("chat link was not isolated inside indented data section:\n%s", prompt)

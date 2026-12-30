@@ -268,6 +268,16 @@ class EditMessage(unittest.TestCase):
         self.assertEqual(rt.innerText.count(agent_actions.AI_FOOTER), 1)
         self.assertEqual(rt.elements.dictionary[rt.elementIds[-1]].tag, richtext.TAG_QUOTE)
 
+    def test_post_edit_draws_the_same_rainbow_footer(self):
+        old = self.U.L.entities.PostContent(text="原文")
+        self.raw.update(type=self.M.POST, content=old.SerializeToString())
+        self.adapter.rainbow_footer = True
+        self.edit(text="正文", ai_footer=True)
+        edited = self.writes[0].content.richText
+        want = richtext.build(self.U.L, "正文", agent_actions.AI_FOOTER, rainbow_footer=True)
+        self.assertEqual(edited, want)
+        self.assertEqual(len(edited.markdownIds), 1)
+
     def test_post_edit_serializes_native_mention(self):
         old = self.U.L.entities.PostContent(title="示例标题")
         self.raw.update(type=self.M.POST, content=old.SerializeToString())
@@ -371,6 +381,24 @@ class ChannelSendingRenderedTests(unittest.TestCase):
             self.adapter.rainbow_footer = False
             self.assertEqual(plain[0], "/ai 请核对预算\n> " + footer)
 
+    def test_channel_send_draws_each_rainbow_footer_line_as_one_element(self):
+        import main as ext_main
+
+        ext = ext_main.Extension()
+        ext.data, ext.backend, ext.account = self.data, self.adapter, "示例本人"
+        ext.loaded.set()
+        ext.peer = SimpleNamespace(call=lambda *_args, **_kw: {}, serving=True, closed=threading.Event())
+        self.adapter.rainbow_footer = True
+        lines = ["AI · A*B <C> · Codex", "第二行 · 1分"]
+        with patch.object(self.adapter, "_submit_post", return_value="91") as submit:
+            ext.handle("channel.send", {"ref": "r1", "chat": CHAT, "text": "正文\n\n" + "\n".join(lines),
+                                        "footer": "\n".join(lines)})
+        rich = next(a for a in submit.call_args.args if hasattr(a, "content")).content.richText
+        property_type = self.U.L.entities.RichTextElement.MarkdownProperty
+        drawn = [property_type.FromString(rich.elements.dictionary[eid].property).content for eid in rich.markdownIds]
+        self.assertEqual([richtext.rainbow_text(line) for line in drawn], lines)
+        self.assertEqual(list(rich.elements.dictionary[rich.elementIds[-1]].childIds), list(rich.markdownIds))
+
     def check_rendered(self, footer, colored=False):
         """Sends each kind of Markdown and returns the texts announced."""
         import main as ext_main
@@ -422,9 +450,7 @@ class ChannelSendingRenderedTests(unittest.TestCase):
                 self.assertEqual(events[0][1], "channel.sending")
                 self.assertEqual(events[1][0], "submit")
 
-                colors = {value for el in sent_reqs[0].content.richText.elements.dictionary.values()
-                          for key, value in el.style.items() if key == "color"}
-                self.assertEqual(len(colors) > 1, colored)
+                self.assertEqual(len(sent_reqs[0].content.richText.markdownIds), int(colored))
 
                 sending_params = events[0][2]
                 announced.append(sending_params["text"])

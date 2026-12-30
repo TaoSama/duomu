@@ -308,6 +308,96 @@ async function readFooterLayout(page) {
   });
 }
 
+// Room in the footer and the room the wide pill needs, both measured with the font in use.
+const measureWideBudget = (page) =>
+  page.evaluate(() => {
+    const px = (v, fb = 0) => {
+      const n = parseFloat(v);
+      return Number.isFinite(n) ? n : fb;
+    };
+    const reserveRatio = (tx) =>
+      String(tx || "").replace(/(\d+)\/(\d+)/g, (_, num, den) => `${"8".repeat(Math.max(num.length, den.length))}/${den}`);
+    const foot = document.querySelector(".side-foot");
+    const link = document.querySelector("#nav-devices");
+    const wideEl = document.querySelector("#foot-pill-wide");
+    const narrowEl = document.querySelector("#foot-pill-narrow");
+    const actions = foot.querySelector(".foot-actions");
+    const footCS = getComputedStyle(foot);
+    const pillCS = getComputedStyle(link);
+    const availW = foot.getBoundingClientRect().width
+      - px(footCS.paddingLeft) - px(footCS.paddingRight)
+      - px(footCS.borderLeftWidth) - px(footCS.borderRightWidth);
+    const footGap = px(footCS.columnGap, px(footCS.gap, 4));
+    const pillGap = px(pillCS.columnGap, px(pillCS.gap, 5));
+    let fixedW = 0;
+    let fixedCount = 0;
+    for (const child of link.children) {
+      if (child === narrowEl || child === wideEl) continue;
+      const cs = getComputedStyle(child);
+      if (cs.display === "none") continue;
+      const cssW = parseFloat(cs.width);
+      const w = Number.isFinite(cssW) && cssW > 0
+        ? (cs.boxSizing === "border-box" ? cssW : cssW + px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth))
+        : (child.offsetWidth || child.getBoundingClientRect().width);
+      fixedW += w + px(cs.marginLeft) + px(cs.marginRight);
+      fixedCount++;
+    }
+    const pillChromeW = fixedW + fixedCount * pillGap
+      + px(pillCS.paddingLeft) + px(pillCS.paddingRight)
+      + px(pillCS.borderLeftWidth) + px(pillCS.borderRightWidth);
+    const probe = document.createElement("span");
+    probe.style.cssText = "position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;white-space:nowrap;";
+    probe.style.fontFamily = pillCS.fontFamily;
+    probe.style.fontSize = pillCS.fontSize;
+    probe.style.fontWeight = pillCS.fontWeight;
+    probe.style.fontStyle = pillCS.fontStyle;
+    probe.style.fontVariantNumeric = pillCS.fontVariantNumeric;
+    probe.style.fontFeatureSettings = pillCS.fontFeatureSettings;
+    probe.style.letterSpacing = pillCS.letterSpacing;
+    document.body.appendChild(probe);
+    const measure = (tx) => {
+      probe.textContent = tx;
+      return Math.ceil(probe.getBoundingClientRect().width || 0);
+    };
+    const wideText = wideEl.textContent.trim();
+    const narrowText = narrowEl.textContent.trim();
+    const wideTextW = measure(reserveRatio(wideText));
+    const narrowTextW = measure(reserveRatio(narrowText));
+    probe.remove();
+
+    const iconW = document.querySelector("#foot-more")?.getBoundingClientRect().width || 32;
+    let slotCount = 0;
+    for (const child of actions.children) {
+      if (child.hidden) continue;
+      if (child.id !== "nav-changelog" && getComputedStyle(child).display === "none") continue;
+      slotCount++;
+    }
+    const actionsWideW = slotCount * iconW + Math.max(0, slotCount - 1) * 2;
+    const actionsNarrowW = slotCount * iconW;
+    const margin = 4; // FOLD_CHANGELOG_MARGIN in app-conn-update.js
+    return {
+      availW,
+      footGap,
+      wideText,
+      narrowText,
+      wideNeededW: pillChromeW + wideTextW + footGap + actionsWideW + margin,
+      narrowNeededW: pillChromeW + narrowTextW + footGap + actionsNarrowW + margin,
+      isWide: foot.classList.contains("has-fold-wide-pill"),
+    };
+  });
+
+// The pill keeps its current form within 2px of the switch (FOLD_CHANGELOG_HYST), so either is right there.
+const WIDE_PILL_HYST = 2;
+function assertPillForm(m, budget, tag) {
+  const sizes = `avail=${budget.availW.toFixed(1)}, need=${budget.wideNeededW.toFixed(1)}`;
+  if (budget.availW >= budget.wideNeededW + WIDE_PILL_HYST) {
+    assert.equal(budget.isWide, true, `${tag}: the full text fits, so it shows (${sizes})`);
+  } else if (budget.availW < budget.wideNeededW - WIDE_PILL_HYST) {
+    assert.equal(budget.isWide, false, `${tag}: the full text does not fit, so the pill shortens (${sizes})`);
+  }
+  assert.equal(m.pill.text, budget.isWide ? budget.wideText : budget.narrowText, `${tag}: pill text matches its form`);
+}
+
 test("foldable unfolded (673px, 222-360px, zh/en, light/dark, large text): single-row pill, 4 icons, 44px non-overlapping hit, a11y", async (t) => {
   const cases = [
     { width: 673, height: 730, compactSideW: 222, lang: "zh", theme: "light", textScale: "" },
@@ -362,7 +452,9 @@ test("foldable unfolded (673px, 222-360px, zh/en, light/dark, large text): singl
     if (cfg.compactSideW < 268) {
       assert.match(m.pill.text, /^\d+\/\d+$/, `${tag}: narrow pill shows compact ratio (got "${m.pill.text}")`);
     } else if (cfg.compactSideW >= 293) {
-      assert.match(m.pill.text, cfg.lang === "en" ? /^\d+\/\d+ online$/ : /^\d+\/\d+ 在线$/, `${tag}: wide pill shows full short text (got "${m.pill.text}")`);
+      const budget = await measureWideBudget(page);
+      assert.match(budget.wideText, cfg.lang === "en" ? /^\d+\/\d+ online$/ : /^\d+\/\d+ 在线$/, `${tag}: full text names the state`);
+      assertPillForm(m, budget, tag);
     }
     // Accessible name reads full online status
     assert.match(
@@ -370,6 +462,35 @@ test("foldable unfolded (673px, 222-360px, zh/en, light/dark, large text): singl
       cfg.lang === "en" ? /\d+\/\d+\s+online/i : /\d+\/\d+\s*台电脑在线/,
       `${tag}: screen reader aria-label reads full online status (got "${m.pill.ariaLabel}")`,
     );
+  }
+});
+
+test("foldable unfolded: the pill shows its full text above the measured switch width and only the ratio below it", async (t) => {
+  const CLEARANCE = 8;
+  for (const lang of ["zh", "en"]) {
+    const page = await openDemo(t, { width: 760, height: 760, mobile: true, compactSideW: 360, lang });
+    await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "normal");
+    const { footW } = await readFooterLayout(page);
+    const start = await measureWideBudget(page);
+    const switchW = 360 - (start.availW - start.wideNeededW);
+    const sides = [
+      { sideW: Math.floor(switchW - CLEARANCE), wide: false },
+      { sideW: Math.ceil(switchW + CLEARANCE), wide: true },
+    ];
+    assert.ok(sides[0].sideW > 222 && sides[1].sideW < 360, `${lang}: both sides of ${switchW.toFixed(1)}px are reachable`);
+    // Arrive at each width from the other form, so neither result is left over from before.
+    for (const { sideW, wide } of [...sides, ...sides]) {
+      await page.evaluate((w) => document.querySelector(".app").style.setProperty("--compact-side-w", `${w}px`), sideW);
+      await page.waitForFunction((w) => Math.abs(document.querySelector(".side-foot").getBoundingClientRect().width - w) < 0.6, footW - 360 + sideW);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const tag = `${lang}@${sideW} (switch ${switchW.toFixed(1)})`;
+      const budget = await measureWideBudget(page);
+      const m = await readFooterLayout(page);
+      assert.equal(budget.isWide, wide, `${tag}: ${wide ? "full text" : "ratio only"}`);
+      assertPillForm(m, budget, tag);
+      assert.equal(m.footOverflowX, false, `${tag}: no footer X overflow`);
+      assert.equal(m.pill.textClipped, false, `${tag}: pill text not clipped`);
+    }
   }
 });
 
@@ -1194,83 +1315,6 @@ test("foldable unfolded (710, 673, 720, 760): default width stays folded, dragge
   //    prefer showing #nav-changelog by shortening to compact pill when wide text won't fit the live font's
   //    measured remaining width, expanding to wide pill when space permits, never overflowing/overlapping/clipping
   //    or duplicating changelog in More.
-  const measureWideBudget = (page) =>
-    page.evaluate(() => {
-      const px = (v, fb = 0) => {
-        const n = parseFloat(v);
-        return Number.isFinite(n) ? n : fb;
-      };
-      const reserveRatio = (tx) =>
-        String(tx || "").replace(/(\d+)\/(\d+)/g, (_, num, den) => `${"8".repeat(Math.max(num.length, den.length))}/${den}`);
-      const foot = document.querySelector(".side-foot");
-      const link = document.querySelector("#nav-devices");
-      const wideEl = document.querySelector("#foot-pill-wide");
-      const narrowEl = document.querySelector("#foot-pill-narrow");
-      const actions = foot.querySelector(".foot-actions");
-      const footCS = getComputedStyle(foot);
-      const pillCS = getComputedStyle(link);
-      const availW = foot.getBoundingClientRect().width
-        - px(footCS.paddingLeft) - px(footCS.paddingRight)
-        - px(footCS.borderLeftWidth) - px(footCS.borderRightWidth);
-      const footGap = px(footCS.columnGap, px(footCS.gap, 4));
-      const pillGap = px(pillCS.columnGap, px(pillCS.gap, 5));
-      let fixedW = 0;
-      let fixedCount = 0;
-      for (const child of link.children) {
-        if (child === narrowEl || child === wideEl) continue;
-        const cs = getComputedStyle(child);
-        if (cs.display === "none") continue;
-        const cssW = parseFloat(cs.width);
-        const w = Number.isFinite(cssW) && cssW > 0
-          ? (cs.boxSizing === "border-box" ? cssW : cssW + px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth))
-          : (child.offsetWidth || child.getBoundingClientRect().width);
-        fixedW += w + px(cs.marginLeft) + px(cs.marginRight);
-        fixedCount++;
-      }
-      const pillChromeW = fixedW + fixedCount * pillGap
-        + px(pillCS.paddingLeft) + px(pillCS.paddingRight)
-        + px(pillCS.borderLeftWidth) + px(pillCS.borderRightWidth);
-      const probe = document.createElement("span");
-      probe.style.cssText = "position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;white-space:nowrap;";
-      probe.style.fontFamily = pillCS.fontFamily;
-      probe.style.fontSize = pillCS.fontSize;
-      probe.style.fontWeight = pillCS.fontWeight;
-      probe.style.fontStyle = pillCS.fontStyle;
-      probe.style.fontVariantNumeric = pillCS.fontVariantNumeric;
-      probe.style.fontFeatureSettings = pillCS.fontFeatureSettings;
-      probe.style.letterSpacing = pillCS.letterSpacing;
-      document.body.appendChild(probe);
-      const measure = (tx) => {
-        probe.textContent = tx;
-        return Math.ceil(probe.getBoundingClientRect().width || 0);
-      };
-      const wideText = wideEl.textContent.trim();
-      const narrowText = narrowEl.textContent.trim();
-      const wideTextW = measure(reserveRatio(wideText));
-      const narrowTextW = measure(reserveRatio(narrowText));
-      probe.remove();
-
-      const iconW = document.querySelector("#foot-more")?.getBoundingClientRect().width || 32;
-      let slotCount = 0;
-      for (const child of actions.children) {
-        if (child.hidden) continue;
-        if (child.id !== "nav-changelog" && getComputedStyle(child).display === "none") continue;
-        slotCount++;
-      }
-      const actionsWideW = slotCount * iconW + Math.max(0, slotCount - 1) * 2;
-      const actionsNarrowW = slotCount * iconW;
-      const margin = 6;
-      return {
-        availW,
-        footGap,
-        wideText,
-        narrowText,
-        wideNeededW: pillChromeW + wideTextW + footGap + actionsWideW + margin,
-        narrowNeededW: pillChromeW + narrowTextW + footGap + actionsNarrowW + margin,
-        isWide: foot.classList.contains("has-fold-wide-pill"),
-      };
-    });
-
   const longCases = [
     // 673 max (293px side / 272px content): update copy is too wide for any font -> compact pill + 5 icons
     { width: 673, lang: "zh", total: 8, query: "ha=update&clean", label: "673-max-zh-update" },
@@ -1323,18 +1367,7 @@ test("foldable unfolded (710, 673, 720, 760): default width stays folded, dragge
       assert.ok(m.icons[i].hitH >= 43.5, `${sc.label} ${m.icons[i].id}: >=44px hit height`);
       if (i > 0) assert.ok(m.icons[i - 1].hitRight <= m.icons[i].hitLeft + 0.5, `${sc.label}: adjacent icons do not steal hits`);
     }
-    // Verify wide/compact choice matches live rendered font's remaining width (accounting for ±2px hysteresis)
-    const hyst = 2;
-    if (budget.availW >= budget.wideNeededW + hyst) {
-      assert.equal(budget.isWide, true, `${sc.label}: wide pill fits (avail=${budget.availW.toFixed(1)} >= ${budget.wideNeededW.toFixed(1)}+${hyst}) so wide pill must be active`);
-    } else if (budget.availW < budget.wideNeededW - hyst) {
-      assert.equal(budget.isWide, false, `${sc.label}: wide pill does not fit (avail=${budget.availW.toFixed(1)} < ${budget.wideNeededW.toFixed(1)}-${hyst}) so compact pill must be active`);
-    }
-    assert.equal(
-      m.pill.text,
-      budget.isWide ? budget.wideText : budget.narrowText,
-      `${sc.label}: displayed pill text matches active wide/compact mode`,
-    );
+    assertPillForm(m, budget, sc.label);
     if (budget.isWide) {
       sawWide++;
       assert.ok(

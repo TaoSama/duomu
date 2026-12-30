@@ -1495,28 +1495,29 @@ func (s *Server) tapRemoteChatSearchIndex(ctx context.Context, body io.ReadClose
 }
 
 func (s *Server) workerBlockedForSessionIndex(name, paneID, sessionID string) bool {
-	if s.sup == nil {
+	sup := s.currentSuper()
+	if sup == nil {
 		return false
 	}
-	s.sup.mu.Lock()
-	defer s.sup.mu.Unlock()
-	if s.sup.st == nil {
+	sup.mu.Lock()
+	defer sup.mu.Unlock()
+	if sup.st == nil {
 		return false
 	}
-	if sessionID != "" && s.sup.sessionIDSearchExcludedLocked(sessionID) {
+	if sessionID != "" && sup.sessionIDSearchExcludedLocked(sessionID) {
 		return true
 	}
 	if name != "" {
-		if w := s.sup.st.Workers[name]; w != nil {
-			return s.sup.workerContentSearchExcludedLocked(w)
+		if w := sup.st.Workers[name]; w != nil {
+			return sup.workerContentSearchExcludedLocked(w)
 		}
 	}
-	for _, w := range s.sup.st.Workers {
+	for _, w := range sup.st.Workers {
 		if w == nil {
 			continue
 		}
 		if (paneID != "" && w.PaneID == paneID) || (sessionID != "" && (w.Session == sessionID || w.StopSession == sessionID)) {
-			if s.sup.workerContentSearchExcludedLocked(w) {
+			if sup.workerContentSearchExcludedLocked(w) {
 				return true
 			}
 		}
@@ -1531,6 +1532,7 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 	if s == nil {
 		return blocked
 	}
+	sup := s.currentSuper()
 	now := time.Now()
 	if s.sessionIndexer != nil {
 		s.sessionIndexer.deletedMu.Lock()
@@ -1560,8 +1562,8 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 			}
 			rows.Close()
 		}
-		if !s.node && s.sup != nil && s.sup.db != nil {
-			if rows, err := s.sup.db.Query(`SELECT session_key FROM search_session_delete_outbox`); err == nil {
+		if !s.node && sup != nil && sup.db != nil {
+			if rows, err := sup.db.Query(`SELECT session_key FROM search_session_delete_outbox`); err == nil {
 				for rows.Next() {
 					var k string
 					if rows.Scan(&k) == nil && k != "" {
@@ -1572,21 +1574,21 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 			}
 		}
 	}
-	if s.sup != nil {
-		s.sup.mu.Lock()
-		if s.sup.st != nil {
-			for k := range s.sup.st.ExcludedSessions {
+	if sup != nil {
+		sup.mu.Lock()
+		if sup.st != nil {
+			for k := range sup.st.ExcludedSessions {
 				if k != "" {
 					blocked[k] = true
 				}
 			}
-			for k := range s.sup.st.pendingExcludedSessions {
+			for k := range sup.st.pendingExcludedSessions {
 				if k != "" {
 					blocked[k] = true
 				}
 			}
-			for _, w := range s.sup.st.Workers {
-				if w == nil || !s.sup.workerContentSearchExcludedLocked(w) {
+			for _, w := range sup.st.Workers {
+				if w == nil || !sup.workerContentSearchExcludedLocked(w) {
 					continue
 				}
 				if w.PaneID != "" {
@@ -1597,7 +1599,7 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 				}
 			}
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 	}
 	return blocked
 }
@@ -1834,7 +1836,7 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 
 	// 4. Local session_lifecycle records (unbounded beyond 40 history.list rows,
 	// no 30-day cutoff, includes archived sessions with Archived=true).
-	if ctx.Err() == nil && !s.node && s.sup != nil && s.sup.db != nil {
+	if ctx.Err() == nil && !s.node {
 		s.addLifecycleSearchCandidates(ctx, add)
 	}
 
@@ -3302,10 +3304,10 @@ func (s *Server) searchLocalSessionIndex(
 // authorizeSuperSearch for POST /api/search/sessions.
 func (s *Server) searchSessionsAuth(w http.ResponseWriter, r *http.Request) {
 	if !s.authed(r) {
-		if s.sup != nil {
-			s.sup.mu.Lock()
-			isLeader := s.sup.isLeaderCapabilityLocked(r)
-			s.sup.mu.Unlock()
+		if sup := s.currentSuper(); sup != nil {
+			sup.mu.Lock()
+			isLeader := sup.isLeaderCapabilityLocked(r)
+			sup.mu.Unlock()
 			if isLeader {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "此命令超出当前任务的范围"})
 				return

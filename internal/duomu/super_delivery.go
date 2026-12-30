@@ -376,11 +376,13 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			return larkDelivery{}, false, 0, false
 		}
 	}
-	if w := sp.st.Workers[target]; w != nil && w.OwnerSession && isLarkSource(policy.effectiveExtSource()) && lark.mode != larkOwner {
+	w := sp.st.Workers[target]
+	lark.toAssistant = w != nil && w.Conv != ""
+	lark.draftPassedOn = first.DraftRequest != nil && policy.WatchOriginSource != ""
+	if w != nil && w.OwnerSession && isLarkSource(policy.effectiveExtSource()) && lark.mode != larkOwner {
 		return larkDelivery{}, false, 0, false // servesOwner
 	}
 	if policy.Source == larkSource && target != routerName {
-		w := sp.st.Workers[target]
 		if w != nil && w.Restricted {
 			return larkDelivery{}, false, 0, false
 		}
@@ -424,6 +426,18 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 				return larkDelivery{}, false, 0, false
 			}
 			selected = coldDeliveryTail{gen: pending.Gen, text: text}
+		}
+	}
+	for _, t := range list {
+		if t.WaitForConvWorker && (t.ConvRetried || t.ConvChannel != nil) {
+			w := sp.st.Workers[target]
+			if !t.ConvRetryWorker.matches(w) || (pane != "" && w.PaneID != pane) {
+				return larkDelivery{}, false, 0, false
+			}
+			// An answer can arrive after routing.
+			if sp.holdAnsweredConvRetryLocked(t) {
+				return larkDelivery{}, false, 0, false
+			}
 		}
 	}
 	if midTurn && replyWatch(first) && lark.mode != larkOwner && sp.routerHasInternalWorkLocked() {
@@ -662,6 +676,9 @@ func (sp *Super) deliverBatch(ctx context.Context, target string, list []*Trigge
 		if sp.checkBeforeRetry(ctx, target, pane, list) {
 			return
 		}
+	}
+	if sp.recallAnsweredConvRetries(target, list) {
+		return
 	}
 	var evidence deliveryReceipt
 	var err error

@@ -104,9 +104,10 @@ func (s *Server) pushTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "hub 上没有这个浏览器的推送订阅，重新打开一次通知开关"})
 		return
 	}
-	s.sup.mu.Lock()
-	subject := s.sup.pushSubjectLocked()
-	s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	subject := sup.pushSubjectLocked()
+	sup.mu.Unlock()
 	// Not tied to the request: a phone locked meanwhile may drop it.
 	ctx, cancel := context.WithTimeout(context.Background(), pushTestDelay+pushTimeout)
 	defer cancel()

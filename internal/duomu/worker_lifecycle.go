@@ -196,6 +196,12 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if trigger == "" && (isLarkExtension(ext) || snapshot.RuntimeError) {
 			return
 		}
+		// A turn already failed and held in place (e.g. stop-blocked auto-fallback)
+		// keeps its ConvTrigger ownership without re-settling or clearing it.
+		if trigger != "" && snapshot.RuntimeError && snapshot.LastFailedTrigger == trigger && snapshot.ResumeAt.IsZero() {
+			keepTrigger = true
+			return
+		}
 		// An extension conversation's agent: its turn's last message is the
 		// answer, sent back to that chat, not a report for the Router.
 		// Only its own words go out: never the screen, and never Duomu's
@@ -262,8 +268,17 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				}
 				sp.mu.Unlock()
 			}
-			if isConvAutoFallbackError(msg, kind, hardQuota) && sp.tryAutoFallbackConv(w, request, msg) {
-				return
+			if isConvAutoFallbackError(msg, kind, hardQuota) {
+				switched, stopBlocked := sp.tryAutoFallbackConvWithStop(ctx, w, request, msg)
+				if switched {
+					return
+				}
+				if stopBlocked {
+					keepTrigger = true
+					sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
+					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
+					return
+				}
 			}
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
 			sp.markWorkerConvError(w, msg, trigger)

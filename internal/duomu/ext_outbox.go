@@ -31,7 +31,10 @@ type runInfo struct {
 	StartedAt                                  time.Time
 }
 
-var footerVarRe = regexp.MustCompile(`\{[a-z]+\}`)
+var (
+	footerVarRe   = regexp.MustCompile(`\{[a-z]+\}`)
+	footerBreakRe = regexp.MustCompile(`\s*[\n\v\f\r\x1c-\x1e\x{85}\x{2028}\x{2029}]\s*`)
+)
 
 // renderFooter fills the template; unknown {names} stay as written.
 func renderFooter(tpl string, vars map[string]string) string {
@@ -281,7 +284,21 @@ func (h *extHost) renderExtFooterWithTemplate(ext, tpl string, ri runInfo, by st
 		"by":      strings.TrimSpace(by),
 		"elapsed": elapsed,
 	}
+	if h != nil && h.rainbowFooter(ext) {
+		for k, v := range vars {
+			vars[k] = footerBreakRe.ReplaceAllString(v, " ")
+		}
+	}
 	return renderFooterCompact(tpl, vars)
+}
+
+// rainbowFooter reports whether ext colors its footers. Each footer line is
+// then drawn on its own, so a value must not add lines the template lacks.
+// It is also called with sp.mu held, hence not h.setting.
+func (h *extHost) rainbowFooter(ext string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.settingLocked(ext).Config["footer_color"] == "rainbow"
 }
 
 func elapsedText(d time.Duration) string {
