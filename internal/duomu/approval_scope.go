@@ -11,9 +11,8 @@ var (
 	approvalAgyQuestionHeaderRe   = regexp.MustCompile(`(?i)^\s{0,2}Question\s+\d+\s*/\s*\d+\s*:\s*\S`)
 	approvalCodexFooterRe         = regexp.MustCompile(`(?i)(?:\benter\s+(?:to\s+)?submit\b|[⌃^]\]\s*skip\b|(?:⇧|shift\+)→\s*main prompt\b|(?:⇧|shift\+)←\s*to answer\b|enter\s*提交|[⌃^]\]\s*跳过|主输入框)`)
 	approvalCommandFooterRe       = regexp.MustCompile(`(?i)(?:^\s*(?:Do you want to proceed\??|Run this command\??)\s*$|\btab to amend\b|\bpress enter to confirm or esc to cancel\b|\bctrl\+e to explain\b|\bctrl\+g edit/expand command\b)`)
-	approvalHintContRe            = regexp.MustCompile(`(?i)^\s*(?:·\s*)?(?:ctrl\+[a-z0-9]|shift\+[a-z←→↑↓]|tab\b|esc\b|enter\b|space\b|[⌃^]\]|[↑↓←→⇧])`)
-	approvalHintSplitRe           = regexp.MustCompile(`\s*[·•|]\s*|\s{2,}`)
-	approvalEnglishHintSegRe      = regexp.MustCompile(`(?i)^(?:press\s+)?(?:enter|return|esc|escape|tab|space|shift\+tab|shift\+[←→↑↓]|ctrl\+[a-z0-9]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|y/n)\s+(?:to\s+)?(?:confirm|cancel|select(?:\s+reasoning\s+effort)?|navigate|continue|back|go\s+back|skip|close|review|amend|dismiss|submit|toggle|explain|save|quit|retry|interrupt|disable|main\s+prompt|edit/expand(?:\s+command)?)(?:,?\s+or\s+(?:press\s+)?(?:enter|return|esc|escape|ctrl\+c|tab)\s+(?:to\s+)?(?:confirm|cancel|skip|back|go\s+back|quit|close|dismiss|interrupt|disable))?\.?$`)
+	approvalHintSplitRe           = regexp.MustCompile(`\s*[·•|,，]\s*|\s{2,}`)
+	approvalEnglishHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:press\s+)?(?:enter|return|esc|escape|tab|space|shift\+tab|shift\+[←→↑↓]|ctrl\+[a-z0-9]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|y/n)\s+(?:to\s+)?(?:confirm|cancel|select(?:\s+reasoning\s+effort)?|navigate|continue|back|go\s+back|skip|close|review|amend|dismiss|submit|toggle|explain|save|quit|retry|interrupt|disable|main\s+prompt|edit/expand(?:\s+command)?)(?:,?\s+or\s+(?:press\s+)?(?:enter|return|esc|escape|ctrl\+c|tab)\s+(?:to\s+)?(?:confirm|cancel|skip|back|go\s+back|quit|close|dismiss|interrupt|disable))?\.?|f\s+full\s+diff)$`)
 	approvalChineseHintSegRe      = regexp.MustCompile(`(?i)^(?:(?:按\s*)?(?:enter|return|esc|escape|tab|space|shift\+[←→↑↓]|[⌃^]\]|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格|方向键|上下键)\s*(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航|主输入框)|(?:确认|取消|选择|切换|继续|返回|跳过|关闭|提交|修改|导航)\s*[（(]\s*(?:enter|return|esc|escape|tab|space|⇧[←→↑↓]|[↑↓←→⇧](?:/[↑↓←→])*|回车|空格)\s*[）)])$`)
 	approvalStatusFooterRe        = regexp.MustCompile(`(?i)(?:^esc to (?:cancel|interrupt)\b|⚠\s*\d+\s+warnings?|\bf2 to view\b|\bweekly\s+\d+%\s+left\b|\b\d+%\s+left\b.*·|^[⏸⏵])`)
 	approvalFreeformPlaceholderRe = regexp.MustCompile(`(?i)^(?:type your answer|enter your answer|请输入你的回答)`)
@@ -34,7 +33,7 @@ func isStandaloneApprovalHintLine(line string) bool {
 		return false
 	}
 	// Strip a trailing separator when a hint bar wraps onto the next line.
-	body := strings.TrimSpace(strings.TrimRight(trimmed, "·•|"))
+	body := strings.TrimSpace(strings.TrimRight(trimmed, "·•|,，"))
 	if body == "" {
 		return false
 	}
@@ -44,6 +43,12 @@ func isStandaloneApprovalHintLine(line string) bool {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
+		}
+		if matched > 0 {
+			low := strings.ToLower(p)
+			if strings.HasPrefix(low, "or ") {
+				p = strings.TrimSpace(p[3:])
+			}
 		}
 		if !approvalEnglishHintSegRe.MatchString(p) && !approvalChineseHintSegRe.MatchString(p) {
 			return false
@@ -265,7 +270,8 @@ func isApprovalFooterLine(line string) bool {
 	}
 	return agyDialogFooterRe.MatchString(trimmed) ||
 		approvalStatusFooterRe.MatchString(trimmed) ||
-		claudeApprovalCountdown.MatchString(line)
+		claudeApprovalCountdown.MatchString(line) ||
+		isAgyProxyError(trimmed)
 }
 
 func claudeCountdownSpan(lines []string, idx int) int {
@@ -321,6 +327,15 @@ func numberedOptionTextIndent(line string) int {
 		return approvalIndent(line) + 3
 	}
 	return cells(line[:loc[6]])
+}
+
+// trimOptionBaseIndent strips at most baseIndent leading spaces (the column
+// where the option's own label begins) while preserving any deeper indentation
+// and internal spacing verbatim.
+func trimOptionBaseIndent(line string, baseIndent int) string {
+	s := strings.TrimRight(line, " ")
+	strip := min(approvalIndent(s), max(0, baseIndent))
+	return s[strip:]
 }
 
 // extendNumberedLastChoice advances end across continuation or description
@@ -393,11 +408,12 @@ func approvalPostMenuStart(lines []string, end int, numbered bool, width int) in
 			continue
 		}
 		wrappedFromPrev := wrappedFromPrevLine(lines[i-1], l, width)
-		if prevWasHint && !approvalEndsWithQuestion(trimmed) &&
-			(wrappedFromPrev || approvalIndent(l) > approvalIndent(lines[i-1]) || approvalHintContRe.MatchString(l)) {
+		endsWithColon := strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：")
+		if prevWasHint && !approvalEndsWithQuestion(trimmed) && !endsWithColon &&
+			isStandaloneApprovalHintLine(strings.TrimSpace(lines[i-1])+" "+trimmed) {
 			continue
 		}
-		if prevWasFooter && !approvalEndsWithQuestion(trimmed) &&
+		if prevWasFooter && !approvalEndsWithQuestion(trimmed) && !endsWithColon &&
 			(wrappedFromPrev || approvalIndent(l) > approvalIndent(lines[i-1]) ||
 				strings.HasSuffix(strings.TrimSpace(lines[i-1]), "·")) {
 			continue

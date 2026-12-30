@@ -936,6 +936,7 @@ type Choice struct {
 	Desc    string   `json:"desc,omitempty"` // a line under the option that explains it
 	Current bool     `json:"current,omitempty"`
 	Family  string   `json:"family,omitempty"` // Duomu-managed grant; submit this choice as allow-once
+	raw     string   // verbatim screen lines for this option (cursor stripped), used in askSig
 }
 
 type Approval struct {
@@ -1270,38 +1271,49 @@ func parseApproval(screen string) Approval {
 			a.cursors++
 		}
 	}
+	curTextIndent := 0
 	for i, l := range opts {
 		if numbered {
 			m := numberedRe.FindStringSubmatch(l)
 			if m == nil {
 				if n := len(a.Choices); n > 0 && start+i > lastNumbered {
 					// Keep trailing continuation lines under the last option verbatim
-					// in Desc with original line breaks and spacing instead of guessing
-					// whether a break is a soft wrap: resizing asks for the choice again.
+					// in raw/Desc with relative indentation and line breaks instead of
+					// guessing soft wraps: resizing asks for the choice again.
 					c := &a.Choices[n-1]
 					rawLine := strings.TrimRight(l, " ")
+					c.raw += "\n" + rawLine
+					rel := trimOptionBaseIndent(rawLine, curTextIndent)
 					if c.Desc == "" {
-						c.Desc = strings.TrimSpace(rawLine)
+						c.Desc = rel
 					} else {
-						c.Desc += "\n" + rawLine
+						c.Desc += "\n" + rel
 					}
 				} else if n := len(a.Choices); n > 0 && wrapped(start+i) {
 					// The terminal wraps a line only when the next word/rune does
 					// not fit; a line that would have fit explains the option.
-					c, t := &a.Choices[n-1], strings.TrimSpace(l)
+					c := &a.Choices[n-1]
+					rawLine := strings.TrimRight(l, " ")
+					c.raw += "\n" + rawLine
 					above := strings.TrimRight(opts[i-1], " ")
 					switch {
 					case c.Desc != "":
-						c.Desc += " " + t
+						c.Desc += "\n" + trimOptionBaseIndent(rawLine, curTextIndent)
 					case !wrappedFromPrevLine(above, l, width):
-						c.Desc = t
+						c.Desc = trimOptionBaseIndent(rawLine, curTextIndent)
 					default:
-						c.Label += " " + t
+						c.Label += " " + strings.TrimSpace(l)
 					}
 				}
 				continue
 			}
-			a.Choices = append(a.Choices, Choice{Label: m[3], Text: m[2], Current: m[1] != ""})
+			curTextIndent = numberedOptionTextIndent(l)
+			a.Choices = append(a.Choices, Choice{
+				Label:   m[3],
+				Text:    m[2],
+				Current: m[1] != "",
+				raw:     m[2] + ". " + strings.TrimRight(m[3], " "),
+			})
 			continue
 		}
 		label := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "❯›>▸●➜→"))
@@ -1314,7 +1326,7 @@ func parseApproval(screen string) Approval {
 		} else {
 			keys = []string{"enter"}
 		}
-		a.Choices = append(a.Choices, Choice{Label: label, Keys: keys, Current: i == cur})
+		a.Choices = append(a.Choices, Choice{Label: label, Keys: keys, Current: i == cur, raw: label})
 	}
 	if numbered {
 		curChoice := -1

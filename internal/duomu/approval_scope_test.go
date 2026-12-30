@@ -627,6 +627,198 @@ func TestQuotedOptionsAndCursorInCodeOrFreeformPrompt(t *testing.T) {
 func TestDialogLocalizationWrappedLastChoiceAndFooters(t *testing.T) {
 	t.Parallel()
 
+	t.Run("comma-separated standalone key hint preserves dialog choices", func(t *testing.T) {
+		t.Parallel()
+		a, visible := visibleApproval(routineContinueMenu)
+		if !visible {
+			t.Fatalf("routineContinueMenu rejected: choices=%+v hint=%q after=%d q=%q", a.Choices, a.Hint, a.after, a.Question)
+		}
+		if !slices.Equal(choiceLabels(a), []string{"Continue", "Cancel"}) {
+			t.Fatalf("choices = %v, want [Continue Cancel]", choiceLabels(a))
+		}
+	})
+
+	t.Run("new prompt starting with Enter immediately below old key hint is not absorbed as hint continuation", func(t *testing.T) {
+		q1 := strings.Join([]string{
+			"Which environment?",
+			"  › 1. A",
+			"    2. B",
+			"  enter submit   ⌃] skip   ⇧→ main prompt",
+		}, "\n")
+		a1, ok := visibleApproval(q1)
+		if !ok {
+			t.Fatal("initial dialog must be visible")
+		}
+		sig1 := askSig(a1)
+
+		for _, tc := range []struct {
+			name   string
+			prompt string
+		}{
+			{"colon freeform prompt starting with Enter", "Enter the branch name:"},
+			{"plain freeform prompt starting with Enter", "Enter the branch name"},
+			{"indented colon prompt starting with Enter", "    Enter the branch name:"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				nextScreen := strings.Join([]string{
+					"Which environment?",
+					"  › 1. A",
+					"    2. B",
+					"  enter submit   ⌃] skip   ⇧→ main prompt",
+					tc.prompt,
+					"  enter submit   ⌃] skip   ⇧→ main prompt",
+				}, "\n")
+				sp, f, w, _ := decisionTestSuper(t)
+				f.mu.Lock()
+				f.panes[w.PaneID].kind = "codex"
+				f.panes[w.PaneID].screen = nextScreen
+				f.mu.Unlock()
+
+				if a, visible := visibleApproval(nextScreen); visible || len(a.Choices) != 0 {
+					t.Fatalf("stale menu survived under %q: visible=%v choices=%+v", tc.prompt, visible, a.Choices)
+				}
+				code, out := decide(t, sp, map[string]any{"pane": w.PaneID, "choice": "A", "sig": sig1})
+				if code != http.StatusConflict {
+					t.Fatalf("stale A under %q = %d (%v), want 409 Conflict", tc.prompt, code, out)
+				}
+				if writes := f.count("pane.send_keys"); writes != 0 {
+					t.Fatalf("sent %d keystrokes under %q, want 0", writes, tc.prompt)
+				}
+			})
+		}
+	})
+
+	t.Run("choice continuation preserves leading indentation, line breaks, and double spaces for both last and non-last options", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			screenA string
+			screenB string
+			choice  string
+		}{
+			{
+				name: "last option first continuation indent 7 vs 11",
+				screenA: strings.Join([]string{
+					"Which target should we use?",
+					"  › 1. A",
+					"    2. B",
+					"       staging",
+					"",
+					"  Enter to confirm · Esc to cancel",
+				}, "\n"),
+				screenB: strings.Join([]string{
+					"Which target should we use?",
+					"  › 1. A",
+					"    2. B",
+					"           staging",
+					"",
+					"  Enter to confirm · Esc to cancel",
+				}, "\n"),
+				choice: "B",
+			},
+			{
+				name: "last option two lines with double spaces in filenames",
+				screenA: strings.Join([]string{
+					"Which command should we run?",
+					"  › 1. A",
+					"    2. B",
+					"       cat 'one  file'",
+					"       and  more",
+					"",
+					"  Enter to confirm · Esc to cancel",
+				}, "\n"),
+				screenB: strings.Join([]string{
+					"Which command should we run?",
+					"  › 1. A",
+					"    2. B",
+					"       cat 'one file' and more",
+					"",
+					"  Enter to confirm · Esc to cancel",
+				}, "\n"),
+				choice: "B",
+			},
+			{
+				name: "non-last option description line break changes",
+				screenA: strings.Join([]string{
+					"Which command should we run?",
+					"  › 1. A",
+					"       echo git push origin main",
+					"    2. B",
+					"",
+					"  Enter to confirm · Esc to cancel",
+				}, "\n"),
+				screenB: strings.Join([]string{
+					"Which command should we run?",
+					"  › 1. A",
+					"       echo",
+					"       git push origin main",
+					"    2. B",
+					"",
+					"  Enter to confirm · Esc to cancel",
+				}, "\n"),
+				choice: "A",
+			},
+			{
+				name: "non-last option description indent 7 vs 11",
+				screenA: strings.Join([]string{
+					"Which command should we run?",
+					"  › 1. A",
+					"       echo ok",
+					"    2. B",
+					"",
+					"  Enter to confirm · Esc to cancel",
+				}, "\n"),
+				screenB: strings.Join([]string{
+					"Which command should we run?",
+					"  › 1. A",
+					"           echo ok",
+					"    2. B",
+					"",
+					"  Enter to confirm · Esc to cancel",
+				}, "\n"),
+				choice: "A",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				sp, f, w, _ := decisionTestSuper(t)
+				f.mu.Lock()
+				f.panes[w.PaneID].kind = "codex"
+				f.panes[w.PaneID].screen = tc.screenA
+				f.mu.Unlock()
+
+				sigA, a := readAsk(t, sp, w.PaneID)
+				if len(a.Choices) != 2 {
+					t.Fatalf("choices = %+v", a.Choices)
+				}
+				if tc.name == "last option two lines with double spaces in filenames" {
+					wantDesc := "cat 'one  file'\nand  more"
+					if a.Choices[1].Desc != wantDesc {
+						t.Fatalf("last desc = %q, want %q", a.Choices[1].Desc, wantDesc)
+					}
+				}
+				if tc.name == "last option first continuation indent 7 vs 11" {
+					bParsed := parseApproval(tc.screenB)
+					if bParsed.Choices[1].Desc != "    staging" {
+						t.Fatalf("indented desc = %q, want %q", bParsed.Choices[1].Desc, "    staging")
+					}
+				}
+
+				f.mu.Lock()
+				f.panes[w.PaneID].screen = tc.screenB
+				f.mu.Unlock()
+
+				code, out := decide(t, sp, map[string]any{"pane": w.PaneID, "choice": tc.choice, "sig": sigA})
+				if code != http.StatusConflict {
+					t.Fatalf("stale %s = %d (%v), want 409 Conflict", tc.choice, code, out)
+				}
+				if writes := f.count("pane.send_keys"); writes != 0 {
+					t.Fatalf("sent %d keystrokes, want 0", writes)
+				}
+			})
+		}
+	})
+
 	t.Run("Chinese dialog with wrapped last choice and localized hints stays visible", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
