@@ -306,15 +306,16 @@ func (h *extHost) clearConvLaunchFailureStateLocked(w *Worker, key string, t *Tr
 			saveWorker = w
 		}
 		if cur := h.sp.st.trigger(t.ID); cur != nil {
-			h.sp.updateDeliveryStateLocked([]*Trigger{cur}, nil, saveWorker, nil, func(tr *Trigger) {
+			if h.sp.updateDeliveryStateLocked([]*Trigger{cur}, nil, saveWorker, nil, func(tr *Trigger) {
 				tr.ConvChannel = nil
 				if retryBind != nil {
 					tr.ConvRetryWorker = cloneConvRetryWorkerBinding(retryBind)
 				}
-			})
-			t.ConvChannel = nil
-			if retryBind != nil {
-				t.ConvRetryWorker = cloneConvRetryWorkerBinding(retryBind)
+			}) {
+				t.ConvChannel = nil
+				if retryBind != nil {
+					t.ConvRetryWorker = cloneConvRetryWorkerBinding(retryBind)
+				}
 			}
 		} else {
 			t.ConvChannel = nil

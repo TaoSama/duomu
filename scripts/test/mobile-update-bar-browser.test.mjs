@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { appStarted, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -46,6 +46,7 @@ async function openApp(t, { width, height, mobile = false, lang = "zh", theme = 
   page.on("pageerror", (err) => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, [], `zero pageerrors at ${width}x${height} ${route}`));
   await page.goto(DEMO_ORIGIN + route, { waitUntil: "networkidle" });
+  await appStarted(page);
   return page;
 }
 

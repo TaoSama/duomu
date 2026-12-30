@@ -345,6 +345,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		// is stopped before requeuing any fallback, so two sessions never run in
 		// parallel when teardown fails, times out, or the machine is offline.
 		w.stopping = true
+		snapshot := *w
 		sp.mu.Unlock()
 
 		var (
@@ -378,33 +379,22 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 				} else {
 					tailText, tailLines = captured, capturedLines
 				}
-				_ = sp.s.herdr.SendKeys(closeCtx, targetPane, "esc")
-				if sp.workerMatchesGeneration(name, w, createdAt) {
-					if err := sp.s.herdr.closeWorkerPane(closeCtx, targetPane, name, instance); err != nil && !notFound(err) {
+				// In the worker's workspace, the check below decides which panes
+				// are its own before touching any.
+				if pane != "" && workspaceOfPane(pane) != workspace {
+					closable, err := sp.s.paneClosableFor(closeCtx, snapshot, pane, workspace == "")
+					if err == nil && closable && sp.workerMatchesGeneration(name, w, createdAt) {
+						err = sp.s.interruptAndClosePane(closeCtx, snapshot, pane)
+					}
+					if err != nil {
 						log.Printf("worker %s: close pane after hard quota: %v", name, err)
 						stopErr = err
 					}
 				}
-				// When only WorkspaceID was recorded (no PaneID), also verify no
-				// other pane in that workspace remains alive (e.g. a non-root pane).
-				if stopErr == nil && pane == "" && workspace != "" && sp.workerMatchesGeneration(name, w, createdAt) {
-					panes, answered, perr := sp.s.herdr.PanesListed(closeCtx, machine)
-					if perr != nil {
-						stopErr = fmt.Errorf("verify workspace %s panes: %w", workspace, perr)
-					} else if !answered[machine] {
-						stopErr = fmt.Errorf("machine %q did not answer pane.list for workspace %s", machine, workspace)
-					} else {
-						for _, p := range panes {
-							if p.WorkspaceID != workspace {
-								continue
-							}
-							_ = sp.s.herdr.SendKeys(closeCtx, p.ID, "esc")
-							if err := sp.s.herdr.closeWorkerPane(closeCtx, p.ID, name, instance); err != nil && !notFound(err) {
-								log.Printf("worker %s: close workspace pane %s after hard quota: %v", name, p.ID, err)
-								stopErr = err
-								break
-							}
-						}
+				if stopErr == nil && workspace != "" && sp.workerMatchesGeneration(name, w, createdAt) {
+					if werr := sp.s.closeRemainingWorkspacePanes(closeCtx, snapshot); werr != nil {
+						log.Printf("worker %s: close workspace %s panes after hard quota: %v", name, workspace, werr)
+						stopErr = werr
 					}
 				}
 			}

@@ -5,9 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1187,4 +1191,1056 @@ func TestConvRetryHardQuotaWorkspaceOnlyRequiresStop(t *testing.T) {
 			t.Fatalf("replacement pane %s must receive message ONCE, got %d: %q", newPaneID, len(said), said)
 		}
 	})
+}
+
+// TestConvRetryUpgradeFromLegacyUnboundRecord covers upgrading from an older
+// release (e.g. v2026.1231.1) where a retried trigger had ConvRetried=true,
+// ConvChannel=nil, and no ConvRetryWorker binding persisted in SQLite.
+func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
+	t.Run("provable replacement backfills binding and delivers once after upgrade", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+
+		dir := t.TempDir()
+		home := t.TempDir()
+		srv1 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp1, err := newSuper(srv1, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv1.sup = sp1
+		h1 := newExtHost(srv1, sp1, dir)
+		srv1.ext = h1
+
+		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_upgrade_provable", larkOwner)
+		const wantMsg = "升级重启前已发起换通道重试的原问题"
+		newPane := f.add("wN1", "label", "larkx-upgrade-me", "claude", t.TempDir())
+		f.mu.Lock()
+		f.panes[newPane].sim = true
+		f.panes[newPane].status = "idle"
+		f.mu.Unlock()
+
+		// Simulate exact v2026.1231.1 post-launch pre-delivery DB state:
+		// old worker stopped, fresh replacement worker spawned & recorded on conv,
+		// ConvChannel cleared, ConvRetried=true, ConvRetryWorker=nil.
+		sp1.mu.Lock()
+		r.Text, r.LarkText = wantMsg, wantMsg
+		r.Status = "queued"
+		r.WaitForConvWorker = true
+		r.ConvRetried = true
+		r.ConvChannel = nil
+		r.ConvRetryWorker = nil
+		wNew := &Worker{
+			Name: "larkx-upgrade-me", InstanceID: "inst-legacy-new", Kind: "claude",
+			Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+			PaneID: newPane, WorkspaceID: "wN1", Status: "idle",
+			CreatedAt: r.At.Add(2 * time.Second),
+		}
+		sp1.st.Workers[wNew.Name] = wNew
+		h1.store.update(c.ID, func(x *InboxConv) {
+			x.setAsk("", func(a *ConvAsk) { a.OwnerWorker = wNew.Name })
+		})
+		if err := sp1.flushLocked(); err != nil {
+			sp1.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp1.mu.Unlock()
+		_ = sp1.db.Close()
+		_ = h1.store.db.Close()
+
+		// Upgrade & restart onto the new version.
+		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp2, err := newSuper(srv2, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sp2.db.Close() })
+		srv2.sup = sp2
+		h2 := newExtHost(srv2, sp2, dir)
+		t.Cleanup(func() { _ = h2.store.db.Close() })
+		srv2.ext = h2
+
+		// Run 3 ticks: must backfill ConvRetryWorker and deliver original message ONCE.
+		sp2.tick(t.Context())
+		sp2.tick(t.Context())
+		sp2.tick(t.Context())
+
+		f.mu.Lock()
+		said := append([]string(nil), f.panes[newPane].said...)
+		f.mu.Unlock()
+		if len(said) != 1 || !strings.Contains(said[0], wantMsg) {
+			t.Fatalf("upgraded hub must deliver legacy unbound retry ONCE, got %d prompts: %q", len(said), said)
+		}
+		sp2.mu.Lock()
+		r2 := sp2.st.trigger(r.ID)
+		if r2 == nil || r2.Status != "delivered" || !r2.ConvRetryWorker.matches(sp2.st.Workers[wNew.Name]) {
+			sp2.mu.Unlock()
+			t.Fatalf("expected delivered trigger with backfilled binding, got r2=%+v", r2)
+		}
+		sp2.mu.Unlock()
+	})
+
+	t.Run("unprovable live old session fails explicitly instead of stalling silently and allows retry after stop", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+
+		dir := t.TempDir()
+		home := t.TempDir()
+		srv1 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp1, err := newSuper(srv1, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv1.sup = sp1
+		h1 := newExtHost(srv1, sp1, dir)
+		srv1.ext = h1
+
+		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_upgrade_unprovable", larkOwner)
+		const wantMsg = "无法确证时转明确失败再允许重试"
+		oldPane := f.add("ws-leg-old", "label", "worker-leg-old", "codex", t.TempDir())
+		f.mu.Lock()
+		f.panes[oldPane].sim = true
+		f.panes[oldPane].status = "idle"
+		f.panes[oldPane].screen = workerIdleScreen("codex")
+		f.mu.Unlock()
+
+		// Legacy queued retry record, but the live worker is an older/retiring session
+		// (created before t and still BotAgentRetiring): cannot prove it's a fresh replacement.
+		sp1.mu.Lock()
+		r.Text, r.LarkText = wantMsg, wantMsg
+		r.Status = "queued"
+		r.WaitForConvWorker = true
+		r.ConvRetried = true
+		r.ConvChannel = nil
+		r.ConvRetryWorker = nil
+		old := &Worker{
+			Name: "worker-leg-old", InstanceID: "inst-leg-old", Kind: "codex",
+			Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+			PaneID: oldPane, WorkspaceID: "ws-leg-old", Status: "idle",
+			ConvTrigger: r.ID, BotAgentRetiring: true, CreatedAt: r.At.Add(-time.Minute),
+		}
+		sp1.st.Workers[old.Name] = old
+		h1.store.update(c.ID, func(x *InboxConv) {
+			x.setAsk("", func(a *ConvAsk) { a.OwnerWorker = old.Name })
+		})
+		if err := sp1.flushLocked(); err != nil {
+			sp1.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp1.mu.Unlock()
+		_ = sp1.db.Close()
+		_ = h1.store.db.Close()
+
+		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp2, err := newSuper(srv2, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sp2.db.Close() })
+		srv2.sup = sp2
+		h2 := newExtHost(srv2, sp2, dir)
+		t.Cleanup(func() { _ = h2.store.db.Close() })
+		srv2.ext = h2
+
+		sp2.tick(t.Context())
+		sp2.tick(t.Context())
+
+		f.mu.Lock()
+		oldSaid := len(f.panes[oldPane].said)
+		f.mu.Unlock()
+		if oldSaid != 0 {
+			t.Fatalf("unprovable legacy worker must receive 0 prompts, got %d", oldSaid)
+		}
+
+		sp2.mu.Lock()
+		r2 := sp2.st.trigger(r.ID)
+		if r2 == nil || r2.Status != "failed" || !r2.WaitForConvWorker || len(r2.Targets) != 0 {
+			sp2.mu.Unlock()
+			t.Fatalf("unprovable legacy trigger must fail explicitly (not stall queued or leak to router): %+v", r2)
+		}
+		hasNotice := false
+		for _, e := range sp2.st.Entries {
+			if e.RetryTrigger == r.ID && strings.Contains(e.Text, convRetryOldSessionRunningMsg) {
+				hasNotice = true
+				break
+			}
+		}
+		sp2.mu.Unlock()
+		if !hasNotice {
+			t.Fatal("expected visible old-session-running notice for unprovable legacy trigger")
+		}
+
+		// User can now click manual retry (which stops the idle old session cleanly)
+		// and the new replacement worker delivers ONCE.
+		body := fmt.Sprintf(`{"trigger_id":%q,"channel_id":"default","worker":"worker-leg-old"}`, r.ID)
+		rec := httptest.NewRecorder()
+		srv2.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", strings.NewReader(body)))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("manual retry after explicit legacy failure: status=%d body=%s, want 202", rec.Code, rec.Body.String())
+		}
+		sp2.tick(t.Context())
+		waitConvStartClear(h2, c.ID)
+		sp2.tick(t.Context())
+		sp2.tick(t.Context())
+
+		sp2.mu.Lock()
+		c2, _ := h2.store.conv(c.ID)
+		newW := sp2.convWorkerForLocked(c2, "", true)
+		newPane := ""
+		if newW != nil {
+			newPane = newW.PaneID
+		}
+		sp2.mu.Unlock()
+		f.mu.Lock()
+		var newSaid []string
+		if p := f.panes[newPane]; p != nil {
+			newSaid = append([]string(nil), p.said...)
+		}
+		f.mu.Unlock()
+		if len(newSaid) != 1 || !strings.Contains(newSaid[0], wantMsg) {
+			t.Fatalf("manual retry after explicit failure must deliver ONCE, got %d: %q", len(newSaid), newSaid)
+		}
+	})
+
+	t.Run("already delivered legacy record never resends after upgrade", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+
+		dir := t.TempDir()
+		home := t.TempDir()
+		srv1 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp1, err := newSuper(srv1, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv1.sup = sp1
+		h1 := newExtHost(srv1, sp1, dir)
+		srv1.ext = h1
+
+		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_upgrade_delivered", larkOwner)
+		pane := f.add("wN2", "label", "larkx-delivered-me", "claude", t.TempDir())
+		f.mu.Lock()
+		f.panes[pane].sim = true
+		f.panes[pane].status = "idle"
+		f.mu.Unlock()
+
+		sp1.mu.Lock()
+		r.Status = "delivered"
+		r.WaitForConvWorker = true
+		r.ConvRetried = true
+		r.ConvChannel = nil
+		r.ConvRetryWorker = nil
+		w := &Worker{
+			Name: "larkx-delivered-me", InstanceID: "inst-deliv", Kind: "claude",
+			Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+			PaneID: pane, WorkspaceID: "wN2", Status: "idle",
+			CreatedAt: r.At.Add(2 * time.Second),
+		}
+		sp1.st.Workers[w.Name] = w
+		h1.store.update(c.ID, func(x *InboxConv) {
+			x.setAsk("", func(a *ConvAsk) { a.OwnerWorker = w.Name })
+		})
+		if err := sp1.flushLocked(); err != nil {
+			sp1.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp1.mu.Unlock()
+		_ = sp1.db.Close()
+		_ = h1.store.db.Close()
+
+		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp2, err := newSuper(srv2, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sp2.db.Close() })
+		srv2.sup = sp2
+		h2 := newExtHost(srv2, sp2, dir)
+		t.Cleanup(func() { _ = h2.store.db.Close() })
+		srv2.ext = h2
+
+		sp2.tick(t.Context())
+		sp2.tick(t.Context())
+		sp2.tick(t.Context())
+
+		f.mu.Lock()
+		got := len(f.panes[pane].said)
+		f.mu.Unlock()
+		if got != 0 {
+			t.Fatalf("already-delivered legacy record must NEVER resend, got %d prompts", got)
+		}
+		sp2.mu.Lock()
+		defer sp2.mu.Unlock()
+		if r2 := sp2.st.trigger(r.ID); r2 == nil || r2.Status != "delivered" {
+			t.Fatalf("already-delivered legacy record status corrupted: %+v", r2)
+		}
+	})
+
+	t.Run("already answered legacy queued record retires without resending", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+
+		dir := t.TempDir()
+		home := t.TempDir()
+		srv1 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp1, err := newSuper(srv1, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv1.sup = sp1
+		h1 := newExtHost(srv1, sp1, dir)
+		srv1.ext = h1
+
+		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_upgrade_answered", larkOwner)
+		pane := f.add("wN3", "label", "larkx-answered-me", "claude", t.TempDir())
+		f.mu.Lock()
+		f.panes[pane].sim = true
+		f.panes[pane].status = "idle"
+		f.mu.Unlock()
+
+		sp1.mu.Lock()
+		r.Status = "queued"
+		r.WaitForConvWorker = true
+		r.ConvRetried = true
+		r.ConvChannel = nil
+		r.ConvRetryWorker = nil
+		w := &Worker{
+			Name: "larkx-answered-me", InstanceID: "inst-ans", Kind: "claude",
+			Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+			PaneID: pane, WorkspaceID: "wN3", Status: "idle",
+			CreatedAt: r.At.Add(2 * time.Second),
+		}
+		sp1.st.Workers[w.Name] = w
+		h1.store.update(c.ID, func(x *InboxConv) {
+			x.setAsk("", func(a *ConvAsk) { a.OwnerWorker = w.Name })
+		})
+		if _, err := sp1.db.Exec(`INSERT INTO ext_trigger_answers(conv, trigger_id, ref, state, at) VALUES(?, ?, 'ref-1', 'sent', ?)`, c.ID, r.ID, time.Now().Unix()); err != nil {
+			sp1.mu.Unlock()
+			t.Fatal(err)
+		}
+		if err := sp1.flushLocked(); err != nil {
+			sp1.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp1.mu.Unlock()
+		_ = sp1.db.Close()
+		_ = h1.store.db.Close()
+
+		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp2, err := newSuper(srv2, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sp2.db.Close() })
+		srv2.sup = sp2
+		h2 := newExtHost(srv2, sp2, dir)
+		t.Cleanup(func() { _ = h2.store.db.Close() })
+		srv2.ext = h2
+
+		sp2.tick(t.Context())
+		sp2.tick(t.Context())
+
+		f.mu.Lock()
+		got := len(f.panes[pane].said)
+		f.mu.Unlock()
+		if got != 0 {
+			t.Fatalf("already-answered legacy record must NEVER resend, got %d prompts", got)
+		}
+		sp2.mu.Lock()
+		defer sp2.mu.Unlock()
+		if r2 := sp2.st.trigger(r.ID); r2 == nil || r2.Status != "delivered" {
+			t.Fatalf("already-answered legacy record must retire to delivered, got %+v", r2)
+		}
+	})
+
+	t.Run("binding write failure then restart fails explicitly instead of stalling or blocking manual retry with 409", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+
+		dir := t.TempDir()
+		home := t.TempDir()
+		srv1 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp1, err := newSuper(srv1, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv1.sup = sp1
+		h1 := newExtHost(srv1, sp1, dir)
+		srv1.ext = h1
+
+		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_bind_write_fail", larkOwner)
+		const wantMsg = "绑定写库失败重启后可重新点重试"
+		orphanPane := f.add("wBindFail", "label", "larkx-bindfail-me", "claude", t.TempDir())
+		f.mu.Lock()
+		f.panes[orphanPane].sim = true
+		f.panes[orphanPane].status = "idle"
+		f.panes[orphanPane].screen = workerIdleScreen("claude")
+		f.mu.Unlock()
+
+		// Simulate binding persistence failing right after Spawn: worker is persisted,
+		// but trigger still has ConvChannel!=nil and ConvRetryWorker=nil on disk.
+		sp1.mu.Lock()
+		r.Text, r.LarkText = wantMsg, wantMsg
+		r.Status = "queued"
+		r.WaitForConvWorker = true
+		r.ConvRetried = true
+		r.ConvChannel = &convChannelTarget{Kind: "claude", Manual: true}
+		r.ConvRetryWorker = nil
+		orphan := &Worker{
+			Name: "larkx-bindfail-me", InstanceID: "inst-bindfail", Kind: "claude",
+			Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+			PaneID: orphanPane, WorkspaceID: "wBindFail", Status: "idle",
+			CreatedAt: r.At.Add(2 * time.Second),
+		}
+		sp1.st.Workers[orphan.Name] = orphan
+		h1.store.update(c.ID, func(x *InboxConv) {
+			x.setAsk("", func(a *ConvAsk) { a.OwnerWorker = orphan.Name })
+		})
+		if err := sp1.flushLocked(); err != nil {
+			sp1.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp1.mu.Unlock()
+		_ = sp1.db.Close()
+		_ = h1.store.db.Close()
+
+		srv2 := &Server{herdr: hrd, dataDir: dir, home: home}
+		sp2, err := newSuper(srv2, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sp2.db.Close() })
+		srv2.sup = sp2
+		h2 := newExtHost(srv2, sp2, dir)
+		t.Cleanup(func() { _ = h2.store.db.Close() })
+		srv2.ext = h2
+
+		// Tick immediately fails explicitly (clearing ConvChannel) instead of stalling 6+ ticks.
+		sp2.tick(t.Context())
+		sp2.mu.Lock()
+		r2 := sp2.st.trigger(r.ID)
+		if r2 == nil || r2.Status != "failed" || !r2.WaitForConvWorker || r2.ConvChannel != nil || r2.ConvRetryWorker != nil {
+			sp2.mu.Unlock()
+			t.Fatalf("binding-write-failed trigger must fail explicitly with ConvChannel cleared: %+v", r2)
+		}
+		sp2.mu.Unlock()
+
+		// Manual retry is NOT stuck on 409 "正在换通道重试中": stops orphan, returns 202, delivers ONCE.
+		body := fmt.Sprintf(`{"trigger_id":%q,"channel_id":"default","worker":"larkx-bindfail-me"}`, r.ID)
+		rec := httptest.NewRecorder()
+		srv2.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", strings.NewReader(body)))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("manual retry after binding-write failure recovery: status=%d body=%s, want 202", rec.Code, rec.Body.String())
+		}
+		sp2.tick(t.Context())
+		waitConvStartClear(h2, c.ID)
+		sp2.tick(t.Context())
+		sp2.tick(t.Context())
+
+		sp2.mu.Lock()
+		c2, _ := h2.store.conv(c.ID)
+		newW := sp2.convWorkerForLocked(c2, "", true)
+		newPane := ""
+		if newW != nil {
+			newPane = newW.PaneID
+		}
+		sp2.mu.Unlock()
+		f.mu.Lock()
+		var said []string
+		if p := f.panes[newPane]; p != nil {
+			said = append([]string(nil), p.said...)
+		}
+		f.mu.Unlock()
+		if len(said) != 1 || !strings.Contains(said[0], wantMsg) {
+			t.Fatalf("manual retry after binding-write failure must deliver ONCE, got %d: %q", len(said), said)
+		}
+	})
+}
+
+// TestConvRetryWorkspaceNonRootPaneMustStopBeforeRetry covers the shared
+// stop path when a worker has WorkspaceID != "", PaneID == "", root :p1 is
+// already gone, and a non-root pane (:p2) is still running. Manual retry
+// (default and explicit backup slot), hard-quota-fail-then-manual, and
+// auto-fallback must all refuse to requeue/spawn while :p2 cannot be closed,
+// preserve the old worker association, and succeed cleanly (1 new session,
+// delivered once) once :p2 actually closes.
+func TestConvRetryWorkspaceNonRootPaneMustStopBeforeRetry(t *testing.T) {
+	setupP2 := func(t *testing.T, chat string, closeErr *HerdrError) (*fakeHerdr, *Super, *extHost, *Server, InboxConv, *Trigger, *Worker) {
+		t.Helper()
+		f := newFakeHerdr(t)
+		f.closeError = closeErr
+		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+		sp, h, srv := newConvRetryTestEnvWithHerdr(t, hrd)
+		now := time.Now()
+		sp.nowFn = func() time.Time { return now }
+		seedDispatchFailover(sp, []RouterFallbackTarget{
+			{ID: "d1", Enabled: true, Kind: "claude"},
+		})
+		c, r := seedDedicatedLarkConv(t, sp, h, chat, larkOwner)
+		const wantMsg = "非根窗格 p2 停掉前不能重开"
+		f.mu.Lock()
+		f.ws["w-p2"] = "label"
+		f.panes["w-p2:p2"] = &fakePane{ws: "w-p2", name: "old-p2", kind: "codex", status: "working"}
+		f.mu.Unlock()
+
+		sp.mu.Lock()
+		r.Text, r.LarkText, r.Status, r.WaitForConvWorker = wantMsg, wantMsg, "delivered", false
+		old := &Worker{
+			Name: "old-p2", Kind: "codex", Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+			PaneID: "", WorkspaceID: "w-p2", Status: "working", ConvTrigger: r.ID,
+			RuntimeError: true, LastFailedTrigger: r.ID, CreatedAt: now.Add(-time.Minute),
+		}
+		sp.st.Workers[old.Name] = old
+		h.store.update(c.ID, func(x *InboxConv) {
+			x.setAsk("", func(a *ConvAsk) { a.OwnerWorker = old.Name })
+		})
+		if err := sp.flushLocked(); err != nil {
+			sp.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp.mu.Unlock()
+		return f, sp, h, srv, c, r, old
+	}
+
+	assertP2BlocksAndRecovers := func(t *testing.T, channelID string) {
+		t.Helper()
+		f, sp, h, srv, c, r, old := setupP2(t, "oc_p2_manual_"+channelID, &HerdrError{Code: "pane_busy", Message: "cannot stop"})
+
+		body := fmt.Sprintf(`{"trigger_id":%q,"channel_id":%q,"worker":"old-p2"}`, r.ID, channelID)
+		rec := httptest.NewRecorder()
+		srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", strings.NewReader(body)))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), convRetryOldSessionRunningCode) {
+			t.Fatalf("channel %s while p2 close fails: status=%d body=%s, want 409 %s", channelID, rec.Code, rec.Body.String(), convRetryOldSessionRunningCode)
+		}
+		if !strings.Contains(rec.Body.String(), `"pane_id":"w-p2:p2"`) {
+			t.Fatalf("409 response should link directly to blocking pane w-p2:p2, got %s", rec.Body.String())
+		}
+		sp.mu.Lock()
+		if old.Ended || old.Stopped || old.WorkspaceID != "w-p2" || r.Status == "queued" || liveConvWorkersCount(sp, c.ID, true) != 1 {
+			sp.mu.Unlock()
+			t.Fatalf("failed p2 stop must preserve old worker and not requeue: old=%+v r=%+v", old, r)
+		}
+		sp.mu.Unlock()
+
+		// Once p2 can be closed cleanly, retrying closes w-p2:p2, opens ONE new worker,
+		// and delivers the original message ONCE.
+		f.mu.Lock()
+		f.closeError = nil
+		f.mu.Unlock()
+
+		rec2 := httptest.NewRecorder()
+		srv.superConvRetryChannel(rec2, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", strings.NewReader(body)))
+		if rec2.Code != http.StatusAccepted {
+			t.Fatalf("channel %s after p2 close allowed: status=%d body=%s, want 202", channelID, rec2.Code, rec2.Body.String())
+		}
+		f.mu.Lock()
+		p2Gone := f.panes["w-p2:p2"] == nil
+		f.mu.Unlock()
+		if !p2Gone {
+			t.Fatal("expected w-p2:p2 to be closed before 202")
+		}
+
+		sp.tick(t.Context())
+		waitConvStartClear(h, c.ID)
+		sp.tick(t.Context())
+		sp.tick(t.Context())
+
+		sp.mu.Lock()
+		newW := sp.convWorkerForLocked(c, "", true)
+		if newW == nil || newW.PaneID == "" || liveConvWorkersCount(sp, c.ID, true) != 1 || r.Status != "delivered" {
+			sp.mu.Unlock()
+			t.Fatalf("post-recovery state mismatch: newW=%+v live=%d status=%q", newW, liveConvWorkersCount(sp, c.ID, true), r.Status)
+		}
+		newPane := newW.PaneID
+		sp.mu.Unlock()
+		f.mu.Lock()
+		said := append([]string(nil), f.panes[newPane].said...)
+		f.mu.Unlock()
+		if len(said) != 1 || !strings.Contains(said[0], "非根窗格 p2 停掉前不能重开") {
+			t.Fatalf("new pane %s must receive original message ONCE, got %d: %q", newPane, len(said), said)
+		}
+	}
+
+	t.Run("manual retry default channel blocks while p2 close fails then succeeds once", func(t *testing.T) {
+		assertP2BlocksAndRecovers(t, "default")
+	})
+
+	t.Run("manual retry explicit backup channel d1 blocks while p2 close fails then succeeds once", func(t *testing.T) {
+		assertP2BlocksAndRecovers(t, "d1")
+	})
+
+	t.Run("hard quota fail then manual retry still blocks while p2 alive", func(t *testing.T) {
+		_, sp, _, srv, c, r, old := setupP2(t, "oc_p2_hq_then_manual", &HerdrError{Code: "pane_busy", Message: "cannot stop"})
+
+		sp.failWorkerHardQuota(context.Background(), old, "API Error: 429 quota exceeded")
+		sp.mu.Lock()
+		if old.Ended || old.Stopped || old.WorkspaceID != "w-p2" || r.Status == "queued" {
+			sp.mu.Unlock()
+			t.Fatalf("hard quota with p2 close error must keep old intact: old=%+v r=%+v", old, r)
+		}
+		sp.mu.Unlock()
+
+		body := fmt.Sprintf(`{"trigger_id":%q,"channel_id":"default","worker":"old-p2"}`, r.ID)
+		rec := httptest.NewRecorder()
+		srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", strings.NewReader(body)))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), convRetryOldSessionRunningCode) {
+			t.Fatalf("manual retry after hard-quota p2 failure: status=%d body=%s, want 409 %s", rec.Code, rec.Body.String(), convRetryOldSessionRunningCode)
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if old.Ended || old.Stopped || old.WorkspaceID != "w-p2" || r.Status == "queued" || liveConvWorkersCount(sp, c.ID, true) != 1 {
+			t.Fatalf("manual retry after hard-quota p2 failure must not spawn duplicate: old=%+v r=%+v", old, r)
+		}
+	})
+
+	t.Run("auto fallback blocks while p2 close fails then delivers once when p2 closes", func(t *testing.T) {
+		f, sp, h, _, c, r, old := setupP2(t, "oc_p2_auto", &HerdrError{Code: "pane_busy", Message: "cannot stop"})
+		sp.mu.Lock()
+		old.RuntimeError = false
+		old.LastFailedTrigger = ""
+		sp.mu.Unlock()
+
+		switched, stopBlocked := sp.tryAutoFallbackConvWithStop(context.Background(), old, r, "API Error: 429 quota exceeded")
+		if switched || !stopBlocked {
+			t.Fatalf("auto fallback while p2 close fails: switched=%v stopBlocked=%v, want false/true", switched, stopBlocked)
+		}
+		sp.mu.Lock()
+		if old.Ended || old.Stopped || old.WorkspaceID != "w-p2" || r.Status == "queued" || liveConvWorkersCount(sp, c.ID, true) != 1 {
+			sp.mu.Unlock()
+			t.Fatalf("auto fallback p2 failure must preserve old worker: old=%+v r=%+v", old, r)
+		}
+		sp.mu.Unlock()
+
+		// Allow close and retry auto-fallback: must close w-p2:p2, spawn ONE worker, deliver ONCE.
+		f.mu.Lock()
+		f.closeError = nil
+		f.mu.Unlock()
+		sp.mu.Lock()
+		old.RuntimeError = false
+		old.LastFailedTrigger = ""
+		sp.mu.Unlock()
+
+		switched, stopBlocked = sp.tryAutoFallbackConvWithStop(context.Background(), old, r, "API Error: 429 quota exceeded")
+		if !switched || stopBlocked {
+			t.Fatalf("auto fallback after p2 close allowed: switched=%v stopBlocked=%v, want true/false", switched, stopBlocked)
+		}
+		f.mu.Lock()
+		p2Gone := f.panes["w-p2:p2"] == nil
+		f.mu.Unlock()
+		if !p2Gone {
+			t.Fatal("expected w-p2:p2 closed by auto fallback")
+		}
+		sp.tick(t.Context())
+		waitConvStartClear(h, c.ID)
+		sp.tick(t.Context())
+		sp.tick(t.Context())
+
+		sp.mu.Lock()
+		newW := sp.convWorkerForLocked(c, "", true)
+		if newW == nil || newW.PaneID == "" || liveConvWorkersCount(sp, c.ID, true) != 1 || r.Status != "delivered" {
+			sp.mu.Unlock()
+			t.Fatalf("auto fallback post-p2 recovery mismatch: newW=%+v live=%d status=%q", newW, liveConvWorkersCount(sp, c.ID, true), r.Status)
+		}
+		newPane := newW.PaneID
+		sp.mu.Unlock()
+		f.mu.Lock()
+		said := append([]string(nil), f.panes[newPane].said...)
+		f.mu.Unlock()
+		if len(said) != 1 || !strings.Contains(said[0], "非根窗格 p2 停掉前不能重开") {
+			t.Fatalf("auto fallback new pane %s must receive message ONCE, got %d: %q", newPane, len(said), said)
+		}
+	})
+}
+
+// Stopping for a retry closes only panes that are provably the old session's.
+// All four ways to stop (retry button, picked channel, automatic switch, hard
+// quota) follow the same rule.
+func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
+	const rootPane, userPane, agentPane = "w-user:p1", "w-user:p2", "w-user:p3"
+	type env struct {
+		f    *fakeHerdr
+		sp   *Super
+		srv  *Server
+		h    *extHost
+		conv InboxConv
+		trig *Trigger
+		old  *Worker
+	}
+	setup := func(t *testing.T, agent, root *fakePane) env {
+		t.Helper()
+		f := newFakeHerdr(t)
+		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+		sp, h, srv := newConvRetryTestEnvWithHerdr(t, hrd)
+		t.Cleanup(func() { waitRouterLaunch(t, sp) })
+		seedDispatchFailover(sp, []RouterFallbackTarget{{ID: "d1", Enabled: true, Kind: "claude"}})
+		c, r := seedDedicatedLarkConv(t, sp, h, "oc_own_panes", larkOwner)
+		f.mu.Lock()
+		f.ws["w-user"] = "old-user"
+		f.panes[userPane] = &fakePane{ws: "w-user", foregroundPID: 4242}
+		if agent != nil {
+			agent.ws = "w-user"
+			f.panes[agentPane] = agent
+		}
+		if root != nil {
+			root.ws = "w-user"
+			f.panes[rootPane] = root
+		}
+		f.mu.Unlock()
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		r.Status, r.WaitForConvWorker = "delivered", false
+		old := &Worker{
+			Name: "old-user", Kind: "codex", Session: "own-session", Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+			WorkspaceID: "w-user", Status: "working", ConvTrigger: r.ID, CreatedAt: time.Now().Add(-time.Minute),
+		}
+		sp.st.Workers[old.Name] = old
+		h.store.update(c.ID, func(x *InboxConv) {
+			x.setAsk("", func(a *ConvAsk) { a.OwnerWorker = old.Name })
+		})
+		if err := sp.flushLocked(); err != nil {
+			t.Fatal(err)
+		}
+		return env{f, sp, srv, h, c, r, old}
+	}
+	click := func(channel string) func(*testing.T, env, bool) {
+		return func(t *testing.T, e env, wantStopped bool) {
+			t.Helper()
+			e.sp.mu.Lock()
+			e.old.RuntimeError, e.old.LastFailedTrigger = true, e.trig.ID
+			e.sp.mu.Unlock()
+			body := fmt.Sprintf(`{"trigger_id":%q,"channel_id":%q,"worker":"old-user"}`, e.trig.ID, channel)
+			rec := httptest.NewRecorder()
+			e.srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", strings.NewReader(body)))
+			if wantStopped && rec.Code != http.StatusAccepted {
+				t.Fatalf("status=%d body=%s, want 202", rec.Code, rec.Body.String())
+			}
+			if !wantStopped && (rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), convRetryOldSessionRunningCode)) {
+				t.Fatalf("status=%d body=%s, want 409 %s", rec.Code, rec.Body.String(), convRetryOldSessionRunningCode)
+			}
+		}
+	}
+	stops := map[string]func(*testing.T, env, bool){
+		"button":  click("default"),
+		"channel": click("d1"),
+		"auto": func(t *testing.T, e env, wantStopped bool) {
+			switched, blocked := e.sp.tryAutoFallbackConvWithStop(t.Context(), e.old, e.trig, "API Error: 429 quota exceeded")
+			if switched != wantStopped || blocked == wantStopped {
+				t.Fatalf("switched=%v blocked=%v, want stopped=%v", switched, blocked, wantStopped)
+			}
+		},
+		"hard quota": func(t *testing.T, e env, _ bool) {
+			e.sp.failWorkerHardQuota(t.Context(), e.old, "API Error: 429 quota exceeded")
+		},
+	}
+	idleShell := func() *fakePane { return &fakePane{status: "unknown", screen: "user@host:~$ ", shellPID: 100} }
+	busyShell := func() *fakePane {
+		return &fakePane{status: "unknown", screen: "user@host:~$ make", shellPID: 100, foregroundPID: 200}
+	}
+	cases := []struct {
+		name        string
+		agent       func() *fakePane
+		wantStopped bool
+		root        func() *fakePane // nil: the root pane is gone
+		plain       bool             // agent is a terminal left by an agent that exited
+		recorded    bool             // only when the record points at the agent pane
+		remembered  string           // pane still remembered under the worker's name
+	}{
+		{name: "user terminal only", agent: func() *fakePane { return nil }, wantStopped: true},
+		{name: "same session by name", agent: func() *fakePane { return &fakePane{name: "old-user", kind: "codex", status: "working"} }, wantStopped: true},
+		{name: "same session by id", agent: func() *fakePane { return &fakePane{kind: "codex", session: "own-session", status: "working"} }, wantStopped: true},
+		{name: "unnamed agent", agent: func() *fakePane { return &fakePane{kind: "codex", status: "working"} }},
+		{name: "other session under the same name", agent: func() *fakePane {
+			return &fakePane{name: "old-user", kind: "codex", session: "other-session", status: "working"}
+		}},
+		{name: "other engine", agent: func() *fakePane { return &fakePane{kind: "claude", status: "idle"} }},
+		{name: "exited to a plain terminal", agent: idleShell, wantStopped: true, plain: true},
+		{name: "same session beside an idle root shell", agent: func() *fakePane {
+			return &fakePane{name: "old-user", kind: "codex", status: "working"}
+		}, wantStopped: true, root: idleShell, recorded: true},
+		{name: "same engine reopened by the user in the root pane", agent: func() *fakePane { return nil },
+			root: func() *fakePane { return &fakePane{kind: "codex", status: "working"} }, remembered: rootPane},
+		{name: "same engine reopened by the user in the followed pane", agent: func() *fakePane {
+			return &fakePane{kind: "codex", status: "working"}
+		}, remembered: agentPane, recorded: true},
+		{name: "own session in the root pane", agent: func() *fakePane { return nil },
+			root: func() *fakePane { return &fakePane{name: "old-user", kind: "codex", status: "idle"} }, wantStopped: true},
+		{name: "same session with an unsent draft", agent: func() *fakePane {
+			return &fakePane{name: "old-user", kind: "codex", status: "idle", screen: "› 还没发出去的话"}
+		}},
+		{name: "same session beside a root shell in use", agent: func() *fakePane {
+			return &fakePane{name: "old-user", kind: "codex", status: "working"}
+		}, root: busyShell, recorded: true},
+	}
+	// The record can follow a session to another pane than the root.
+	recorded := map[string]func(*testing.T, env, bool){}
+	for name, stop := range stops {
+		recorded[name+" with a recorded pane"] = func(t *testing.T, e env, wantStopped bool) {
+			t.Helper()
+			e.sp.mu.Lock()
+			e.old.PaneID = agentPane
+			e.sp.mu.Unlock()
+			stop(t, e, wantStopped)
+		}
+	}
+	maps.Copy(stops, recorded)
+	for name, stop := range stops {
+		for _, tc := range cases {
+			if _, ok := recorded[name]; tc.recorded && !ok {
+				continue
+			}
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				var root *fakePane
+				if tc.root != nil {
+					root = tc.root()
+				}
+				e := setup(t, tc.agent(), root)
+				if tc.remembered != "" {
+					e.sp.s.herdr.Remember(tc.remembered, "old-user")
+				}
+				stop(t, e, tc.wantStopped)
+				for range 2 {
+					e.sp.tick(t.Context())
+					waitConvStartClear(e.h, e.conv.ID)
+				}
+				e.sp.tick(t.Context())
+
+				creates := e.f.count("workspace.create")
+				e.f.mu.Lock()
+				defer e.f.mu.Unlock()
+				if p := e.f.panes[userPane]; p == nil || len(p.sentKeys) != 0 {
+					t.Fatalf("the user's terminal must stay open and untouched, got %+v", p)
+				}
+				prompts := 0
+				for id, p := range e.f.panes {
+					if id != userPane && id != agentPane && id != rootPane {
+						prompts += len(p.said)
+					}
+				}
+				agent := e.f.panes[agentPane]
+				if tc.remembered == rootPane {
+					agent = e.f.panes[rootPane]
+				}
+				if tc.wantStopped {
+					if tc.plain != (agent != nil && len(agent.sentKeys) == 0) || e.f.panes[rootPane] != nil || prompts != 1 || creates != 1 {
+						t.Fatalf("want the old session closed and one replacement asked once: agent=%+v prompts=%d creates=%d", agent, prompts, creates)
+					}
+					return
+				}
+				if agent == nil || len(agent.sentKeys) != 0 || creates != 0 {
+					t.Fatalf("an unidentified agent must be left alone with no replacement: agent=%+v creates=%d", agent, creates)
+				}
+				e.sp.mu.Lock()
+				defer e.sp.mu.Unlock()
+				if e.old.Stopped || e.old.WorkspaceID != "w-user" || e.trig.Status == "queued" {
+					t.Fatalf("the old association must be kept: old=%+v trigger=%+v", e.old, e.trig)
+				}
+				if !slices.ContainsFunc(e.sp.st.Entries, func(x *Entry) bool { return strings.Contains(x.Text, convRetryOldSessionRunningMsg) }) &&
+					!strings.HasPrefix(name, "button") && !strings.HasPrefix(name, "channel") { // those get the 409
+					t.Fatal("want a visible notice that the old session was not stopped")
+				}
+			})
+		}
+	}
+}
+
+// A retry accepted before a restart must not ask again once the original
+// request has an answer, even when no replacement worker has started yet.
+func TestConvRetryAnsweredBeforeReplacementStarts(t *testing.T) {
+	setup := func(t *testing.T) (*fakeHerdr, *Super, *extHost, InboxConv, *Trigger) {
+		t.Helper()
+		f := newFakeHerdr(t)
+		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+		sp, h, _ := newConvRetryTestEnvWithHerdr(t, hrd)
+		t.Cleanup(func() { waitRouterLaunch(t, sp) })
+		c, r := seedDedicatedLarkConv(t, sp, h, "oc_answered_first", larkOwner)
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		r.Status, r.WaitForConvWorker, r.ConvRetried = "queued", true, true
+		r.ConvChannel = &convChannelTarget{Kind: "claude", Manual: true}
+		if err := sp.flushLocked(); err != nil {
+			t.Fatal(err)
+		}
+		return f, sp, h, c, r
+	}
+	exec := func(t *testing.T, sp *Super, query string, args ...any) {
+		t.Helper()
+		if _, err := sp.db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer := func(t *testing.T, sp *Super, c InboxConv, r *Trigger) {
+		t.Helper()
+		exec(t, sp, `INSERT INTO ext_trigger_answers(conv, trigger_id, ref, state, at) VALUES(?, ?, 'ref-1', 'sent', ?)`, c.ID, r.ID, time.Now().Unix())
+	}
+	run := func(t *testing.T, sp *Super, h *extHost, c InboxConv) {
+		t.Helper()
+		for range 4 {
+			sp.tick(t.Context())
+			waitConvStartClear(h, c.ID)
+		}
+	}
+	prompts := func(f *fakeHerdr) int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		n := 0
+		for _, p := range f.panes {
+			n += len(p.said)
+		}
+		return n
+	}
+	status := func(sp *Super, r *Trigger) string {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return r.Status
+	}
+
+	t.Run("answered request starts nothing", func(t *testing.T) {
+		f, sp, h, c, r := setup(t)
+		answer(t, sp, c, r)
+		run(t, sp, h, c)
+		if n, s := prompts(f), status(sp, r); n != 0 || s != "delivered" {
+			t.Fatalf("prompts=%d status=%q, want 0 and delivered", n, s)
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if n := liveConvWorkersCount(sp, c.ID, true); n != 0 {
+			t.Fatalf("started %d workers for an answered request", n)
+		}
+	})
+	t.Run("unreadable answers hold delivery until they can be read", func(t *testing.T) {
+		f, sp, h, c, r := setup(t)
+		exec(t, sp, `ALTER TABLE ext_trigger_answers RENAME TO ext_trigger_answers_away`)
+		run(t, sp, h, c)
+		if n, s := prompts(f), status(sp, r); n != 0 || s != "queued" {
+			t.Fatalf("prompts=%d status=%q, want 0 and queued", n, s)
+		}
+		exec(t, sp, `ALTER TABLE ext_trigger_answers_away RENAME TO ext_trigger_answers`)
+		run(t, sp, h, c)
+		if n := prompts(f); n != 1 {
+			t.Fatalf("prompts=%d after recovery, want 1", n)
+		}
+	})
+	t.Run("answer arriving after routing stops the delivery", func(t *testing.T) {
+		_, sp, _, c, r := setup(t)
+		w := &Worker{Name: "larkx-late-me", InstanceID: "inst-late", Kind: "claude", Thread: r.Thread, Conv: c.ID,
+			OwnerSession: true, PaneID: "w-late:p1", WorkspaceID: "w-late", Status: "idle", CreatedAt: time.Now()}
+		sp.mu.Lock()
+		sp.st.Workers[w.Name] = w
+		r.ConvChannel, r.ConvRetryWorker, r.Targets = nil, newConvRetryWorkerBinding(w), []string{w.Name}
+		sp.mu.Unlock()
+		answer(t, sp, c, r)
+		if _, _, _, ok := sp.prepareDelivery(w.Name, w.PaneID, []*Trigger{r}); ok || len(r.Deliveries) != 0 || status(sp, r) != "delivered" {
+			t.Fatalf("answered request must be settled, not submitted: ok=%v trigger=%+v", ok, r)
+		}
+
+		exec(t, sp, `DELETE FROM ext_trigger_answers`)
+		sp.mu.Lock()
+		r.Status, r.Targets = "queued", []string{w.Name}
+		sp.mu.Unlock()
+		exec(t, sp, `ALTER TABLE ext_trigger_answers RENAME TO ext_trigger_answers_away`)
+		if _, _, _, ok := sp.prepareDelivery(w.Name, w.PaneID, []*Trigger{r}); ok || status(sp, r) != "queued" {
+			t.Fatalf("unreadable answers must hold the request: ok=%v trigger=%+v", ok, r)
+		}
+		exec(t, sp, `ALTER TABLE ext_trigger_answers_away RENAME TO ext_trigger_answers`)
+		if _, _, _, ok := sp.prepareDelivery(w.Name, w.PaneID, []*Trigger{r}); !ok {
+			t.Fatal("the same request without an answer must be submitted")
+		}
+	})
+}
+
+// Copying attachments to another computer can take long enough for an answer to
+// arrive after delivery has begun. Nothing may be typed then.
+func TestConvRetryAnsweredWhileAttachmentsUpload(t *testing.T) {
+	for _, tc := range []struct{ name, during, wantStatus string }{
+		{"answered", `INSERT INTO ext_trigger_answers(conv, trigger_id, ref, state, at) SELECT ?, ?, 'ref-1', 'sent', 1`, "delivered"},
+		{"answers unreadable", `ALTER TABLE ext_trigger_answers RENAME TO ext_trigger_answers_away`, "queued"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			hrd := newHerdr("", "test", t.TempDir())
+			hrd.local.Online = true
+			hrd.local.conn.dial = newFakeHerdr(t).dial
+			sp, h, _ := newConvRetryTestEnvWithHerdr(t, hrd)
+			c, r := seedDedicatedLarkConv(t, sp, h, "oc_upload", larkOwner)
+			pane := f.add("w-up", "larkx-up-me", "larkx-up-me", "claude", t.TempDir())
+			f.panes[pane].sim, f.panes[pane].status = true, "idle"
+			image := filepath.Join(t.TempDir(), "image.png")
+			if err := os.WriteFile(image, []byte("test"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			uploads := 0
+			hrd.attach(&Machine{ID: "node", Online: true, conn: &herdrConn{dial: f.dial}, client: &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					if req.URL.Path != "/api/uploads" {
+						writeJSON(rec, http.StatusOK, map[string]any{})
+						return rec.Result(), nil
+					}
+					uploads++
+					var args []any
+					if strings.Contains(tc.during, "?") {
+						args = []any{c.ID, r.ID}
+					}
+					if _, err := sp.db.Exec(tc.during, args...); err != nil {
+						t.Error(err)
+					}
+					writeJSON(rec, http.StatusOK, map[string]any{"path": "/tmp/image.png"})
+					return rec.Result(), nil
+				}),
+			}})
+			w := &Worker{Name: "larkx-up-me", InstanceID: "inst-up", Kind: "claude", Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+				PaneID: join(pane, "node"), WorkspaceID: join("w-up", "node"), Machine: "node", Status: "idle", CreatedAt: time.Now()}
+			sp.mu.Lock()
+			sp.st.Workers[w.Name] = w
+			r.Status, r.WaitForConvWorker, r.ConvRetried = "queued", true, true
+			r.ConvRetryWorker, r.Targets, r.LarkImages = newConvRetryWorkerBinding(w), []string{w.Name}, []string{image}
+			err := sp.flushLocked()
+			sp.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp.deliverWithoutCompact(t.Context(), w.Name, []*Trigger{r})
+
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			if uploads != 1 || len(f.panes[pane].said) != 0 {
+				t.Fatalf("uploads=%d prompts=%q, want 1 upload and nothing typed", uploads, f.panes[pane].said)
+			}
+			if r.Status != tc.wantStatus || len(r.Deliveries) != 0 || w.ConvTrigger != "" {
+				t.Fatalf("want status %s with the attempt released: trigger=%+v ConvTrigger=%q", tc.wantStatus, r, w.ConvTrigger)
+			}
+		})
+	}
 }

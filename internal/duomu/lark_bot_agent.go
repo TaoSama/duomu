@@ -118,6 +118,16 @@ func (s *Server) validBotAgentMachine(id string) bool {
 	return id == "" || s != nil && s.auths != nil && s.auths.hasMachine(id)
 }
 
+// botRouteAccepts reports whether w still fits route and runs on a machine the
+// bot may use. A fallback worker is judged by its own machine.
+func (s *Server) botRouteAccepts(route larkBotRoute, w *Worker) bool {
+	machine := route.machine
+	if w.FollowedFallback {
+		machine = w.Machine
+	}
+	return route.matches(w) && (!route.profile.Enabled || s.validBotAgentMachine(machine))
+}
+
 func (s *Server) larkBotAgent(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := r.URL.Query().Get("bot_id")

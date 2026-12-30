@@ -107,6 +107,135 @@ func (sp *Super) convRetryBindingOwnedLocked(t *Trigger) bool {
 	return false
 }
 
+// updateConvTriggerLocked persists update on the stored trigger, or applies it
+// to t alone when t is not in the store. It reports false if saving failed.
+func (sp *Super) updateConvTriggerLocked(t *Trigger, update func(*Trigger)) bool {
+	if cur := sp.st.trigger(t.ID); cur != nil {
+		return sp.updateDeliveryLocked([]*Trigger{cur}, nil, update)
+	}
+	update(t)
+	return true
+}
+
+// failConvRetryOldSessionLocked fails a queued retry that would have to start
+// beside a session not confirmed stopped, and tells the human. The trigger can
+// be retried again. The notice waits for a successful save so that a failing
+// database does not add one on every tick.
+func (sp *Super) failConvRetryOldSessionLocked(t *Trigger, w *Worker, convID string) {
+	if sp.updateConvTriggerLocked(t, func(tr *Trigger) {
+		tr.Status = "failed"
+		tr.Targets = nil
+		tr.ConvChannel = nil
+		tr.ConvRetryWorker = nil
+	}) {
+		sp.notifyConvOldSessionStillRunningLocked(w, convID, t.ID)
+	}
+}
+
+// convRetryAnsweredLocked reports whether t is a retried or switched request that
+// already has an answer sent or on its way.
+func (sp *Super) convRetryAnsweredLocked(t *Trigger) (bool, error) {
+	if !t.WaitForConvWorker || (!t.ConvRetried && t.ConvChannel == nil) {
+		return false, nil
+	}
+	_, convID, _ := channelOf(t.Thread)
+	return hasActiveTriggerAnswerExec(sp.db, convID, t.ID)
+}
+
+// recallAnsweredConvRetries is the last check before the prompt is typed:
+// copying attachments can take long enough for an answer to arrive. Nothing has
+// been sent yet, so the whole batch gives up its delivery attempt; answered
+// requests are settled and the others wait for the next tick.
+func (sp *Super) recallAnsweredConvRetries(target string, list []*Trigger) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if !slices.ContainsFunc(list, func(t *Trigger) bool {
+		answered, err := sp.convRetryAnsweredLocked(t)
+		return answered || err != nil
+	}) {
+		return false
+	}
+	sp.finishDeliveryUnreachedLocked(target, list)
+	for _, t := range list {
+		sp.holdAnsweredConvRetryLocked(t)
+	}
+	return true
+}
+
+// holdAnsweredConvRetryLocked reports whether a retried or switched request must
+// not go to a worker, whether or not one is live: it already has an answer sent
+// or on its way, which settles it, or that could not be read, which leaves it
+// queued for the next tick.
+func (sp *Super) holdAnsweredConvRetryLocked(t *Trigger) bool {
+	answered, err := sp.convRetryAnsweredLocked(t)
+	if err != nil {
+		log.Printf("conv retry %s: check for a sent answer: %v", t.ID, err)
+		return true
+	}
+	if !answered {
+		return false
+	}
+	if sp.updateConvTriggerLocked(t, func(tr *Trigger) {
+		tr.Status = "delivered"
+		tr.Targets = nil
+		tr.ConvChannel = nil
+	}) {
+		sp.clearConvTriggerFailureLocked(strings.TrimPrefix(t.Thread, extThreadPrefix), t.ID)
+	}
+	return true
+}
+
+// reconcileLegacyUnboundConvRetryLocked handles an unbound queued retry
+// trigger (ConvRetryWorker=nil, Deliveries empty) that encounters live
+// conversation workers after a restart or upgrade from a release that did not
+// persist ConvRetryWorker. The caller has ruled out a sent answer. When
+// ConvChannel is already nil and the single live worker is provably the
+// untouched replacement spawned for this retry, it durably backfills
+// ConvRetryWorker so delivery proceeds once. Otherwise (including binding write failures where ConvChannel remained
+// non-nil, or unprovable/retiring old workers), it marks the trigger explicitly
+// failed (clearing ConvChannel, keeping WaitForConvWorker=true) and notifies
+// the human so the trigger never stalls silently or blocks manual retry.
+func (sp *Super) reconcileLegacyUnboundConvRetryLocked(c InboxConv, topic string, forOwner bool, t *Trigger, liveWorkers []*Worker) bool {
+	if sp == nil || t == nil || t.Status != "queued" || len(t.Deliveries) > 0 || (!t.ConvRetried && t.ConvChannel == nil) || t.ConvRetryWorker != nil || len(liveWorkers) == 0 {
+		return false
+	}
+	var provable *Worker
+	if t.ConvRetried && t.ConvChannel == nil && len(liveWorkers) == 1 {
+		cand := liveWorkers[0]
+		ask := c.askOf(topic)
+		expectedName := ask.Worker
+		if forOwner {
+			expectedName = ask.OwnerWorker
+		}
+		if cand != nil && c.Ext == larkBotID && sp.s != nil && sp.s.ext != nil {
+			botRoute := sp.s.ext.larkBotRoute(c, sp.s.ext.settingWithSuperLocked(larkBotID))
+			if !sp.s.botRouteAccepts(botRoute, cand) {
+				cand = nil
+			}
+		}
+		if cand != nil && cand.Name == expectedName &&
+			!cand.Ended && !cand.Stopped && !cand.BotAgentRetiring && !cand.stopping && !cand.Restricted &&
+			cand.ConvTrigger == "" && !cand.RuntimeError && cand.LastFailedTrigger == "" && cand.LastTurnOutcome == "" &&
+			!cand.CreatedAt.Before(t.At) &&
+			(t.FirstDeliveryAttemptAt.IsZero() || !cand.CreatedAt.Before(t.FirstDeliveryAttemptAt)) &&
+			newConvRetryWorkerBinding(cand) != nil {
+			provable = cand
+		}
+	}
+	if provable == nil {
+		sp.failConvRetryOldSessionLocked(t, liveWorkers[0], c.ID)
+		return false
+	}
+	bind := newConvRetryWorkerBinding(provable)
+	bindTo := func(tr *Trigger) { tr.ConvRetryWorker = cloneConvRetryWorkerBinding(bind) }
+	if !sp.updateConvTriggerLocked(t, bindTo) {
+		return false
+	}
+	bindTo(t) // the caller may hold a copy of the stored trigger
+	sp.changed()
+	return true
+}
+
 // convWorkerHasLiveSessionLocked reports whether w may still have an unstopped
 // underlying session. Any worker that is running, retiring, launching, stopping,
 // or still attached to a pane/workspace is treated as not confirmed stopped.
@@ -242,11 +371,16 @@ func (sp *Super) stopConvWorkersForRetry(ctx context.Context, targets []convRetr
 		cancel()
 		if err != nil {
 			log.Printf("conv retry %s: stop old worker %s failed: %v", triggerID, target.Name, err)
-			sp.mu.Lock()
-			if live := sp.st.Workers[target.Name]; live != nil && live.PaneID != "" {
-				paneID = live.PaneID
+			var wpe *workspacePaneStopError
+			if errors.As(err, &wpe) && wpe.pane != "" {
+				paneID = wpe.pane
+			} else {
+				sp.mu.Lock()
+				if live := sp.st.Workers[target.Name]; live != nil && live.PaneID != "" {
+					paneID = live.PaneID
+				}
+				sp.mu.Unlock()
 			}
-			sp.mu.Unlock()
 			return convStopResult{
 				Stopped: false,
 				Worker:  target.Name,

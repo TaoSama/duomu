@@ -190,6 +190,8 @@ test("worker recovery is visible and chat search opens live and historical tasks
 });
 
 async function verifySearchRestarts(page) {
+  // Local matches show before the hub is asked. Let that request finish, or it is counted below.
+  await page.locator("#super-search").getByText("正在搜索…").waitFor({ state: "hidden" });
   await page.evaluate(() => {
     const fetchDemo = window.fetch;
     window.searchAttempts = {};
