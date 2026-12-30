@@ -38,11 +38,12 @@ function sharedHub() {
       if (body.undoes && body.undoes !== revs.get(body.id)) {
         return { status: 409, data: { error: "稍后的时间已在别处改过，没有撤销", code: "snooze_changed", wb_snoozes: hub.view() } };
       }
+      const replaced = until.get(body.id) || 0;
       if (!(body.migrate && until.has(body.id))) {
         put(body.id, body.cancel ? 0 : body.until || Date.now() + body.for_sec * 1000);
         setTimeout(() => hub.push().catch(() => {}), 0); // pages may have closed
       }
-      return { status: 200, data: hub.view() };
+      return { status: 200, data: { ...hub.view(), replaced } };
     },
     async open(t, lang, width, height, marks, query = "") {
       const context = await browser.newContext({ viewport: { width, height }, hasTouch: width < 760, isMobile: width < 600,
@@ -165,6 +166,20 @@ test("a terminal dialog is put off in this browser only", async (t) => {
   await counts(here, all - 1);
 });
 
+test("a dialog this browser has no room to remember stays put and says so", async (t) => {
+  const page = await sharedHub().open(t, "en", 390, 844, null, "?worker-dialog");
+  await page.evaluate(() => {
+    const real = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "duomu.wbReview") throw new DOMException("full", "QuotaExceededError");
+      return real.call(this, key, value);
+    };
+  });
+  await snooze(page, "e190");
+  await page.getByText("Not saved. Please try again later").waitFor();
+  assert.match(await page.evaluate(() => location.hash), /item\/e190$/);
+});
+
 test("a save that fails keeps the item and says so", async (t) => {
   const hub = sharedHub(), page = await hub.open(t, "en", 390, 844), id = await firstItem(page);
   hub.failing = true;
@@ -218,9 +233,10 @@ test("a saved snooze always returns to Today on a phone", async (t) => {
   }
 });
 
-// The last one stands in for a phone whose font runs a little wider than this machine's.
-for (const [lang, width, spacing] of [["zh", 360], ["en", 360], ["zh", 390], ["en", 390], ["en", 360, "0.2px"]]) {
-  test(`every action under an item shows its whole label (${width}px ${lang}${spacing ? ", wider font" : ""})`, async (t) => {
+// The last ones stand in for phones whose font runs wider than this machine's: up
+// to a point the bar stays on one line, and past that it wraps.
+for (const [lang, width, spacing] of [["zh", 360], ["en", 360], ["zh", 390], ["en", 390], ["en", 360, "0.2px"], ["en", 360, "0.6px"]]) {
+  test(`every action under an item shows its whole label (${width}px ${lang}${spacing ? `, ${spacing} wider font` : ""})`, async (t) => {
     const page = await sharedHub().open(t, lang, width, 844);
     if (spacing) await page.addStyleTag({ content: `.wb-triage-actions .btn { letter-spacing: ${spacing}; }` });
     await show(page, await firstItem(page));
@@ -231,7 +247,7 @@ for (const [lang, width, spacing] of [["zh", 360], ["en", 360], ["zh", 390], ["e
         range.selectNodeContents(button);
         const { left, right, top, bottom } = button.getBoundingClientRect(), text = range.getBoundingClientRect();
         const tap = getComputedStyle(button, "::after");
-        return { label: button.textContent, left, right, font: getComputedStyle(button).fontSize, textWidth: text.width,
+        return { label: button.textContent, left, right, top, font: getComputedStyle(button).fontSize, textWidth: text.width,
           room: Math.min(text.left - left, right - text.right), tap: bottom - top - parseFloat(tap.top) - parseFloat(tap.bottom) };
       });
       return { left: box.left, right: box.right, buttons };
@@ -241,9 +257,12 @@ for (const [lang, width, spacing] of [["zh", 360], ["en", 360], ["zh", 390], ["e
     bar.buttons.forEach((button, i) => {
       assert.ok(button.room >= 3, `${button.label} touches its edge: ${seen}`);
       assert.ok(button.tap >= 44, `${button.label} is too low to tap: ${seen}`);
-      assert.ok(button.left >= (bar.buttons[i - 1]?.right ?? bar.left) - 0.01, `${button.label} overlaps: ${seen}`);
+      const before = bar.buttons[i - 1], sameRow = before?.top === button.top;
+      assert.ok(button.left >= (sameRow ? before.right : bar.left) - 0.01, `${button.label} overlaps: ${seen}`);
+      assert.ok(!before || sameRow || button.top >= before.top + 44, `${button.label} shares a tap area with the row above: ${seen}`);
+      assert.ok(button.right <= bar.right, `${button.label} is cut off: ${seen}`);
     });
     assert.ok(bar.buttons[0].room >= 6, `the filled button is cramped: ${seen}`);
-    assert.ok(bar.buttons.at(-1).right <= bar.right, `the last button is cut off: ${seen}`);
+    if (spacing !== "0.6px") assert.equal(new Set(bar.buttons.map((button) => button.top)).size, 1, `more than one row: ${seen}`);
   });
 }

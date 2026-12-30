@@ -14,7 +14,11 @@
     let migrating = false, retryAt = 0;
     const stored = () => Object.entries(storage.read() || {})
       .filter(([, mark]) => mark?.state === "snoozed" && mark.at > Date.now() - localLifetime);
-    const keep = (entries) => entries.length ? storage.write(Object.fromEntries(entries)) : storage.clear();
+    function keep(entries) {
+      const next = entries.length ? Object.fromEntries(entries) : null;
+      const kept = next ? storage.write(next) !== false : (storage.clear(), !storage.read());
+      if (!kept) throw Object.assign(new Error("没有保存成功，请稍后重试"), { code: "snooze_save" });
+    }
 
     function read() {
       const marks = {};
@@ -27,9 +31,9 @@
     const take = (view) => { if (view && !(hub.read()?.rev >= view.rev)) hub.write(view); };
     async function post(body) {
       try {
-        const view = await api("/api/wb/snooze", { body });
+        const { replaced = 0, ...view } = await api("/api/wb/snooze", { body });
         take(view);
-        return view.items[body.id];
+        return { ...view.items[body.id], replaced };
       } catch (err) { take(err.data?.wb_snoozes); throw err; }
     }
 
@@ -44,9 +48,8 @@
         put(id, until);
         return { until, undo: async () => { if (read()[id]?.here?.at === until) put(id, previous); } };
       }
-      const previous = hub.read()?.items[id]?.until;
-      const { until, rev } = await post({ id, ...when });
-      return { until, undo: () => post({ id, undoes: rev, ...(previous > Date.now() ? { until: previous } : { cancel: true }) }) };
+      const { until, rev, replaced } = await post({ id, ...when });
+      return { until, undo: () => post({ id, undoes: rev, ...(replaced ? { until: replaced } : { cancel: true }) }) };
     }
 
     // Resolves to whether anything moved to the hub.

@@ -474,13 +474,15 @@ function snoozeHub(now) {
       assert.equal(path, "/api/wb/snooze");
       calls.push(body);
       if (broken) throw Object.assign(new Error("没有保存成功，请稍后重试"), { status: 503, code: "snooze_save" });
-      const until = body.cancel ? 0 : body.until || now() + body.for_sec * 1000;
-      if (!body.cancel && until <= now()) throw Object.assign(new Error("past"), { status: 400, code: "snooze_time" });
+      let until = body.cancel ? 0 : body.until || now() + body.for_sec * 1000;
+      if (body.undoes && until <= now()) until = 0;
+      else if (!body.cancel && until <= now()) throw Object.assign(new Error("past"), { status: 400, code: "snooze_time" });
       if (body.id === "settled") throw Object.assign(new Error("已经处理过了"), { status: 409, code: "snooze_settled" });
       if (body.id.startsWith("dialog")) refuse(409, "snooze_local");
       if (body.undoes && body.undoes !== revs[body.id]) refuse(409, "snooze_changed", { wb_snoozes: view() });
+      const replaced = items[body.id] || 0;
       if (!(body.migrate && body.id in items)) { items = { ...items, [body.id]: until }; rev += 1; revs = { ...revs, [body.id]: rev }; }
-      return JSON.parse(JSON.stringify(view()));
+      return JSON.parse(JSON.stringify({ ...view(), replaced }));
     },
   };
 }
@@ -491,7 +493,7 @@ function snoozePage(hub, now, marks = null, item = (id) => ({ id })) {
   let shown = hub.view(), stored = marks;
   const store = duomuWorkbenchSnooze.mount({
     api: hub.api, hub: { read: () => shown, write: (view) => { shown = view; } },
-    storage: { read: () => stored, write: (next) => { stored = next; }, clear: () => { stored = null; } },
+    storage: { read: () => stored, write: (next) => { if (page.full) return false; stored = next; return true; }, clear: () => { if (!page.full) stored = null; } },
   });
   const nodes = new Map(), toasts = [];
   const $ = (key) => {
@@ -586,6 +588,41 @@ test("a save's answer does not replace a newer snapshot", async () => {
   });
   await store.save("e1", { until: now() + hour });
   assert.equal(shown.items.e1.until, now() + 3 * hour);
+});
+
+test("an undo never brings back a time cancelled on another device", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime();
+  const hub = snoozeHub(now), a = snoozePage(hub, now), b = snoozePage(hub, now);
+  await a.snooze("e1", { wbSnoozeAt: now() + hour });
+  b.sync();
+  await hub.api("/api/wb/snooze", { body: { id: "e1", cancel: true } }); // on B; A has not heard
+  assert.equal(a.store.read().e1.at, now() + hour);
+  await a.snooze("e1", { wbSnoozeAt: now() + 2 * hour });
+  await a.toasts.at(-1).undo();
+  assert.equal(hub.items().e1, 0);
+
+  // Whether the earlier time has come is for the hub's clock, not a slow page's.
+  let ahead = 0;
+  const later = snoozeHub(() => now() + ahead), slow = snoozePage(later, now);
+  await slow.snooze("e2", { wbSnoozeAt: now() + hour });
+  ahead = 2 * hour;
+  await slow.snooze("e2", { wbSnoozeAt: now() + 5 * hour });
+  await slow.toasts.at(-1).undo();
+  assert.equal(later.items().e2, 0);
+});
+
+test("a snooze this browser could not keep says so and leaves the item", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime(), hub = snoozeHub(now);
+  const page = snoozePage(hub, now, null, (id) => ({ id, snoozeHere: true }));
+  page.full = true;
+  await page.snooze("dialog1", { wbSnoozeAt: now() + hour });
+  assert.deepEqual([page.home, page.toasts.map(({ tone, undo }) => [tone, !!undo])], [0, [["attn", false]]]);
+  page.full = false;
+  await page.snooze("dialog1", { wbSnoozeAt: now() + hour });
+  assert.equal(page.home, 1);
+  page.full = true;
+  await page.toasts.at(-1).undo();
+  assert.equal(page.toasts.at(-1).tone, "attn", "nor does an undo that was not kept pass for done");
 });
 
 test("this browser's old snoozes move to the hub once and never replace its records", async () => {

@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -26,6 +27,16 @@ CREATE TABLE IF NOT EXISTS wb_snoozes (
 );
 `
 
+// migrateWbSnoozes adds rev to a table made before undo named its write.
+func migrateWbSnoozes(db *sql.DB) error {
+	has, err := tableHasColumn(db, "wb_snoozes", "rev")
+	if err != nil || has {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE wb_snoozes ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`)
+	return err
+}
+
 type wbSnooze struct{ until, updatedAt, rev int64 }
 
 // wbSnoozes is the workbench's "later" for open decisions, guarded by Super.mu.
@@ -50,6 +61,9 @@ type wbSnoozeItem struct {
 type wbSnoozeView struct {
 	Rev   int64                   `json:"rev"`
 	Items map[string]wbSnoozeItem `json:"items"`
+	// Replaced, in the answer to a save, is the time it took the place of: what
+	// an undo goes back to, whatever the page had heard of.
+	Replaced int64 `json:"replaced,omitempty"`
 }
 
 func (sp *Super) loadWbSnoozes() error {
@@ -157,6 +171,9 @@ func (q wbSnoozeRequest) time(now time.Time) (int64, error) {
 		}
 		until = from + q.ForSec*1000
 	}
+	if q.Undoes != 0 && until <= from {
+		return 0, nil // the time it goes back to has come
+	}
 	if until <= from || until > limit {
 		return 0, errWbSnoozeTime
 	}
@@ -207,7 +224,9 @@ func (sp *Super) setWbSnooze(q wbSnoozeRequest) (wbSnoozeView, error) {
 	ensureMap(&sp.wbSnoozes.items)
 	sp.wbSnoozes.items[q.ID] = s
 	sp.wbSnoozesChangedLocked()
-	return sp.wbSnoozeViewLocked(), nil
+	v := sp.wbSnoozeViewLocked()
+	v.Replaced = old.until
+	return v, nil
 }
 
 func (sp *Super) dropWbSnoozeLocked(id string) error {

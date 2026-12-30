@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -432,5 +433,59 @@ func TestWbSnoozeFollowsADeferredQuestionsEnd(t *testing.T) {
 	d.sweepWbSnoozes()
 	if _, ok := d.seen(id); ok {
 		t.Fatal("hidden until after it expires")
+	}
+}
+
+// A page that missed another device's cancel must not undo back to the time
+// that was cancelled, so the hub says what a save replaced.
+func TestWbSnoozeSaysWhatItReplaced(t *testing.T) {
+	d := newSnoozeHub(t)
+	id := d.ask()
+	if v := d.post(map[string]any{"id": id, "for_sec": 3600}, http.StatusOK); v.Replaced != 0 {
+		t.Fatalf("replaced %d", v.Replaced)
+	}
+	if v := d.post(map[string]any{"id": id, "for_sec": 7200}, http.StatusOK); v.Replaced != d.at.Add(time.Hour).UnixMilli() {
+		t.Fatalf("replaced %d", v.Replaced)
+	}
+	d.post(map[string]any{"id": id, "cancel": true}, http.StatusOK)
+	if v := d.post(map[string]any{"id": id, "for_sec": 3600}, http.StatusOK); v.Replaced != 0 {
+		t.Fatalf("a cancelled time came back: %d", v.Replaced)
+	}
+}
+
+func TestWbSnoozeUndoGoesByTheHubsClock(t *testing.T) {
+	d := newSnoozeHub(t)
+	id := d.ask()
+	d.post(map[string]any{"id": id, "for_sec": 3600}, http.StatusOK)
+	d.at = d.at.Add(2 * time.Hour)
+	v := d.post(map[string]any{"id": id, "for_sec": 3600}, http.StatusOK)
+	d.post(map[string]any{"id": id, "until": v.Replaced, "undoes": v.Items[id].Rev}, http.StatusOK)
+	if _, ok := d.seen(id); ok {
+		t.Fatal("still put off")
+	}
+}
+
+func TestWbSnoozeOpensAnEarlierTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "herd.db")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE wb_snoozes;
+		CREATE TABLE wb_snoozes (id TEXT PRIMARY KEY, until INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+		INSERT INTO wb_snoozes VALUES('e1', 5, 5)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for range 2 {
+		if db, err = openDB(path); err != nil {
+			t.Fatal(err)
+		}
+		sp := &Super{db: db, nowFn: time.Now}
+		err = sp.loadWbSnoozes()
+		db.Close()
+		if err != nil || sp.wbSnoozes.items["e1"] != (wbSnooze{until: 5, updatedAt: 5}) {
+			t.Fatalf("loaded %+v, %v", sp.wbSnoozes.items, err)
+		}
 	}
 }

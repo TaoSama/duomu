@@ -2696,11 +2696,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (body.undoes && wbSnoozes.items[id]?.rev !== body.undoes) {
         return json({ error: "稍后的时间已在别处改过，没有撤销", code: "snooze_changed", wb_snoozes: wbSnoozeView() }, 409);
       }
-      if (!body.cancel && !(until > Date.now())) return json({ error: "稍后的时间要在将来，最多 30 天", code: "snooze_time" }, 400);
+      if (!body.cancel && !body.undoes && !(until > Date.now())) return json({ error: "稍后的时间要在将来，最多 30 天", code: "snooze_time" }, 400);
       if (!(body.migrate && wbSnoozes.items[id])) {
-        const rev = wbSnoozes.rev + 1;
-        wbSnoozes = { rev, items: { ...wbSnoozes.items, [id]: { until, rev } } };
+        const rev = wbSnoozes.rev + 1, replaced = wbSnoozes.items[id]?.until || 0;
+        wbSnoozes = { rev, items: { ...wbSnoozes.items, [id]: { until: until > Date.now() ? until : 0, rev } } };
         pushAll();
+        return json({ ...wbSnoozeView(), replaced });
       }
       return json(wbSnoozeView());
     }

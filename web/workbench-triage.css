@@ -200,8 +200,11 @@
 }
 /* The English labels nearly fill a phone: give the bar's side space to the buttons. */
 @media (max-width: 400px) {
-  .wb-triage-actions:lang(en) { gap: 0; padding-inline: 8px; }
+  .wb-triage-actions:lang(en) { flex-wrap: wrap; gap: 12px 0; padding-inline: 8px; }
   .wb-triage-actions:lang(en) .btn { flex: 1 0 auto; padding-inline: 3px; }
   .wb-triage-actions:lang(en) .btn.primary { padding-inline: 7px; }
   .wb-triage-actions:lang(en) .wb-triage-actions-spacer { display: none; }
+}
+@media (max-width: 374px) {
+  .wb-triage-actions:lang(en) { padding-inline: 2px; }
 }
