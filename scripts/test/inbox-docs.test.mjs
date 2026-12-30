@@ -325,7 +325,7 @@ test("an account switch observed on inbox refresh clears mounted and cached docu
   const app = readAppSource();
   const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
   const { fetchAuto, activeRequest } = vm.runInContext([
-    'const AUTO_PATH = { inbox: "/api/inbox" }; const autoInflight = {}, autoErr = {}; const view = "auto";',
+    'const AUTO_PATH = { inbox: "/api/inbox" }; const autoInflight = {}, autoErr = {}; const view = "auto", hostedPage = null;',
     'let inboxDocAccount, inboxKnown = {}, inboxLoading = { id: inboxCur }; const tabShell = undefined;',
     part("  function forgetInboxDocAccount()", "  function forgetInboxExtension("),
     part("  function fetchAuto(", "  let activeInboxLink"),

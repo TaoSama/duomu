@@ -186,7 +186,7 @@ duomuApp.register(function* (shared) {
     }
     const r = shared.autoData.inbox;
     if (r?.convs) shared.autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
-    if (shared.view === "wb") shared.workbench.refreshInboxCount();
+    if (shared.view === "wb" || shared.hostedPage) shared.workbench.refreshInboxCount();
     shared.tabShell?.recheck();
   }
   const inboxFilters = duomuInboxFilters.bind((0, shared.$)("#auto-body"), shared.narrow);

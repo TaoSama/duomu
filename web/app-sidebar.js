@@ -855,7 +855,7 @@ duomuApp.register(function* (shared) {
       ? (globalThis.DuomuI18n?.t("demo.title", null, "Duomu 演示") ?? "Duomu 演示")
       : (globalThis.DuomuI18n?.t("app.title", null, "Duomu") ?? "Duomu");
     const wantDocTitle = blocked.length ? `(${blocked.length}) ${baseDocTitle}` : baseDocTitle;
-    if (shared.view !== "file" && shared.view !== "wb" && document.title !== wantDocTitle) document.title = wantDocTitle;
+    if (shared.view !== "file" && shared.view !== "wb" && !shared.hostedPage && document.title !== wantDocTitle) document.title = wantDocTitle;
 
     const r = shared.sup.router || {};
     const active = shared.sup.workers.filter((w) => !w.ended);

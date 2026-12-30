@@ -392,7 +392,7 @@ duomuApp.register(function* (shared) {
       if (src === "ext") window.duomuLarkReader?.applyExtensionState?.(r.extensions);
       delete autoErr[src];
       if (src === "ext" || src === "inbox") duomuExt.learn(r);
-      if (src === "inbox" && (changed || recovered) && shared.view === "wb") shared.workbench.refreshInboxCount();
+      if (src === "inbox" && (changed || recovered) && (shared.view === "wb" || shared.hostedPage)) shared.workbench.refreshInboxCount();
       if ((src === "inbox" || src === "timers" || src === "ext") && typeof shared.updateMobileBadges === "function") shared.updateMobileBadges();
       if (changed && (src === "inbox" || src === "timers" || src === "ext")) shared.tabShell?.recheck();
       if (src === "memory") (window.requestIdleCallback || setTimeout)(() => (0, shared.memHTML)(r));
@@ -405,7 +405,7 @@ duomuApp.register(function* (shared) {
         return autoData[src];
       }
       autoErr[src] = err?.message || (globalThis.DuomuI18n?.t("inbox.loadFailed") ?? "加载失败");
-      if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
+      if (src === "inbox" && (shared.view === "wb" || shared.hostedPage)) shared.workbench.refreshInboxCount();
       throw err;
     }).finally(() => {
       if (autoInflight[src] === p) delete autoInflight[src];

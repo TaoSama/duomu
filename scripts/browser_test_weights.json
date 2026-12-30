@@ -172,6 +172,7 @@
 "unread-window-browser.test.mjs": 162,
 "workbench-daily-brief-browser.test.mjs": 55,
 "workbench-fused-v3-browser.test.mjs": 63,
+"workbench-hosted-pages-browser.test.mjs": 28,
 "workbench-messages-foldable-browser.test.mjs": 6,
 "worker-search-ui.test.mjs": 15,
 "worker-startup-ui.test.mjs": 63,
