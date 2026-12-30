@@ -250,7 +250,8 @@ func (sp *Super) commitRouterCallerLaunchLocked(launch *routerLaunch, id, pane, 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	sp.routerCallerTokens, sp.routerLaunched = next, launch
+	sp.routerCallerTokens = next
+	sp.setRouterLaunchedLocked(launch)
 	sp.invalidateRouterLiveLocked()
 	return nil
 }

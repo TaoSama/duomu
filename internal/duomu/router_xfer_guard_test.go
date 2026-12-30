@@ -341,6 +341,101 @@ func TestRouterStorageNoticeEndsWithTheMove(t *testing.T) {
 	}
 }
 
+// The same for the ways Duomu really moves: a switch, a cold switch, and back
+// to the hub, where no sync comes along later to take the notice back.
+func TestRouterStorageNoticeEndsWithARealMove(t *testing.T) {
+	isolateHistory(t)
+	for _, tc := range []struct {
+		name, to string
+		cold     bool
+	}{{"switch", "new", false}, {"switch home", "", false}, {"cold switch", "new", true}, {"cold switch home", "", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub, old, dst := newFakeHerdr(t), newFakeHerdr(t), newFakeHerdr(t)
+			sp := newRouterTestSuper(t, hub)
+			attachFakeRemoteMachine(t, sp, "old", t.TempDir(), "", old, t.TempDir())
+			attachFakeRemoteMachine(t, sp, "new", t.TempDir(), "", dst, t.TempDir())
+			sp.st.Settings.RouterMachine = "old"
+			sp.setRouterOn("old", "")
+			must(t, sp.syncRouter(t.Context()))
+			told := func(want int) {
+				t.Helper()
+				if got := routerNotices(sp, "读写文件出错"); len(got) != want {
+					t.Fatalf("notices: %q, want %d", got, want)
+				}
+			}
+			// The old computer cannot read its disk any more. The first request
+			// to the new one shows what the move itself left behind.
+			var atFirst []string
+			asked := false
+			remote := sp.s.herdr.remote
+			next := remote["new"].client.Transport
+			remote["old"].client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "input/output error"})
+				return w.Result(), nil
+			})}
+			remote["new"].client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if !asked {
+					asked, atFirst = true, routerNotices(sp, "读写文件出错")
+				}
+				return next.RoundTrip(r)
+			})}
+			for range routerIOFailures {
+				if err := sp.syncRouter(t.Context()); err == nil {
+					t.Fatal("synced with a broken disk")
+				}
+			}
+			told(1)
+			if tc.cold {
+				settings := sp.st.Settings
+				settings.RouterMachine = tc.to
+				must(t, sp.planRouterPrimaryRecoveryLocked(settings, "", ""))
+				// The sync with the destination takes the notice back as well:
+				// one that came after it still has to go.
+				for _, f := range []*fakeHerdr{hub, dst} {
+					f.onStart = func() { must(t, sp.setRouterStorage("old", "io old", "old 读写文件出错")) }
+				}
+				must(t, coldRouterPass(t, sp))
+			} else {
+				// Online, it would have to hand over its files first.
+				sp.s.herdr.detach("old", remote["old"])
+				if w := requestTestRouterSwitch(sp, tc.to); w.Code != http.StatusAccepted {
+					t.Fatalf("switch: %d %s", w.Code, w.Body)
+				}
+				sp.tick(t.Context())
+				waitRouterLaunch(t, sp)
+				if len(atFirst) != 0 {
+					t.Fatalf("still said after the move: %q", atFirst)
+				}
+			}
+			if got := sp.routerOn(); got != tc.to || hub.count("agent.start")+dst.count("agent.start") != 1 {
+				t.Fatalf("Duomu did not move: on %q", got)
+			}
+			told(0)
+		})
+	}
+}
+
+// Killed between saving the move and taking the notice back.
+func TestRouterStorageNoticeEndsAfterARestart(t *testing.T) {
+	sp, _, _ := remoteRig(t)
+	must(t, sp.setRouterStorage("mac", "io mac", "mac 读写文件出错"))
+	_, err := sp.db.Exec(`UPDATE kv SET v='{"machine":""}' WHERE k='router_on'`)
+	must(t, err)
+	st, err := loadState(sp.db)
+	must(t, err)
+	again := &Super{s: sp.s, db: sp.db, dir: sp.dir, st: st}
+	if got := routerNotices(again, "读写文件出错"); len(got) != 1 {
+		t.Fatalf("saved notices: %q", got)
+	}
+	if got := again.routerOn(); got != "" {
+		t.Fatalf("on %q", got)
+	}
+	if got := routerNotices(again, "读写文件出错"); len(got) != 0 {
+		t.Fatalf("still said: %q", got)
+	}
+}
+
 // A lost connection is not a fault of a disk.
 func TestRouterLostConnectionIsNotAStorageError(t *testing.T) {
 	sp, hub, _ := remoteRig(t)

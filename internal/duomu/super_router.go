@@ -1245,13 +1245,17 @@ type routerLaunchOptions struct {
 // by it until a new launch has named its own.
 func (sp *Super) setRouterOn(machine, alias string) {
 	launch := sp.routerLaunchLocked()
-	if launch.Machine != machine { // no more syncs with that one
-		if err := sp.setRouterStorageLocked("", ""); err != nil {
-			log.Printf("router storage notice: %v", err)
-		}
-	}
 	launch.Machine, launch.Alias, launch.StrictAlias = machine, alias, false
 	sp.saveRouterLaunchLocked(launch)
+}
+
+// setRouterLaunchedLocked is where every new record of the launch goes, saved
+// or read back, so that no storage notice outlasts the syncs it is about.
+func (sp *Super) setRouterLaunchedLocked(l *routerLaunch) {
+	sp.routerLaunched = l
+	if err := sp.endRouterStorageLocked(l.Machine); err != nil {
+		log.Printf("router storage notice: %v", err)
+	}
 }
 
 func (sp *Super) saveRouterLaunchLocked(l routerLaunch) {
@@ -1259,7 +1263,7 @@ func (sp *Super) saveRouterLaunchLocked(l routerLaunch) {
 	if prev == nil || prev.Machine != l.Machine || prev.Name != l.Name || prev.Alias != l.Alias || prev.CallerID != l.CallerID {
 		sp.invalidateRouterLiveLocked()
 	}
-	sp.routerLaunched = &l
+	sp.setRouterLaunchedLocked(&l)
 	if sp.db == nil {
 		return
 	}
@@ -1284,7 +1288,7 @@ func (sp *Super) routerLaunchLocked() routerLaunch {
 		if json.Unmarshal([]byte(raw), &l) != nil {
 			l.Machine = raw
 		}
-		sp.routerLaunched = &l
+		sp.setRouterLaunchedLocked(&l)
 	}
 	return *sp.routerLaunched
 }

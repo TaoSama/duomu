@@ -504,9 +504,10 @@ func (sp *Super) routerSyncDone(machine string, err error) error {
 
 // routerStorageNotice is the one notice about storage that the human sees.
 type routerStorageNotice struct {
-	Said  string `json:"said"`
-	Entry string `json:"entry"`
-	saved bool
+	Machine string `json:"machine"` // the one that Duomu was on
+	Said    string `json:"said"`
+	Entry   string `json:"entry"`
+	saved   bool
 }
 
 const routerStorageKey = "router_storage"
@@ -519,32 +520,48 @@ func (sp *Super) setRouterStorage(machine, said, text string) error {
 	if said != "" && sp.routerLaunchLocked().Machine != machine {
 		return nil
 	}
-	return sp.setRouterStorageLocked(said, text)
+	return sp.setRouterStorageLocked(machine, said, text)
 }
 
-func (sp *Super) setRouterStorageLocked(said, text string) error {
-	if sp.db == nil {
-		return nil
+// endRouterStorageLocked takes back a notice from before Duomu was on machine.
+func (sp *Super) endRouterStorageLocked(machine string) error {
+	told, err := sp.routerStorageLocked()
+	if err != nil || told.Said == "" || told.Machine == machine {
+		return err
 	}
-	told := sp.rsync.notice
-	if told == nil {
+	return sp.setRouterStorageLocked(machine, "", "")
+}
+
+func (sp *Super) routerStorageLocked() (*routerStorageNotice, error) {
+	if sp.rsync.notice == nil {
+		told := &routerStorageNotice{saved: true}
+		if sp.db == nil {
+			return told, nil
+		}
 		raw, err := kbKVString(sp.db, routerStorageKey)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		told = &routerStorageNotice{saved: true}
 		if raw != "" {
 			if err := json.Unmarshal([]byte(raw), told); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		sp.rsync.notice = told
+	}
+	return sp.rsync.notice, nil
+}
+
+func (sp *Super) setRouterStorageLocked(machine, said, text string) error {
+	told, err := sp.routerStorageLocked()
+	if err != nil || sp.db == nil {
+		return err
 	}
 	if told.Said != said {
 		if err := sp.removeNoticeLocked(told.Entry); err != nil {
 			return err
 		}
-		told = &routerStorageNotice{Said: said}
+		told = &routerStorageNotice{Machine: machine, Said: said}
 		if said != "" {
 			told.Entry = sp.addEntryLocked("event", mainThread, text, "", "error").ID
 		}

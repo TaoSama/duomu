@@ -79,6 +79,7 @@ func (p routerProgress) publish(sp *Super) {
 	}
 	if p.launch != nil {
 		sp.invalidateRouterLiveLocked()
-		sp.routerLaunched, sp.routerRun = p.launch, p.run
+		sp.routerRun = p.run
+		sp.setRouterLaunchedLocked(p.launch)
 	}
 }
