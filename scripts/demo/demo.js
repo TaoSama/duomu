@@ -15,6 +15,13 @@
   const now = Date.now();
   const ago = (min) => new Date(now - min * 60000).toISOString();
   const later = (min) => new Date(Date.now() + min * 60000).toISOString();
+  // Like ago, but always today, for what the page counts by the day: in the
+  // first minutes after midnight the steps shrink to fit, in the same order.
+  const TODAY_SPAN_MIN = 15;
+  const agoToday = (min) => {
+    const sinceMidnight = (now - new Date(now).setHours(0, 0, 0, 0)) / 60000;
+    return ago(min * Math.min(1, sinceMidnight / TODAY_SPAN_MIN));
+  };
 
   // A computer's last hour, the same every time for the same computer.
   function demoSysmon(machine, since) {
@@ -1385,8 +1392,8 @@
     "tasks/db-cleanup.md": [shopAPI],
   };
   const demoCompletedTasks = [
-    { path: "tasks/done/dark-mode-fix.md", title: "首页暗色模式修复", projects: [shopWeb], at: ago(5) },
-    { path: "tasks/done/ci-cache.md", title: "CI 缓存提速", projects: [shopAPI], at: ago(10) },
+    { path: "tasks/done/dark-mode-fix.md", title: "首页暗色模式修复", projects: [shopWeb], at: agoToday(5) },
+    { path: "tasks/done/ci-cache.md", title: "CI 缓存提速", projects: [shopAPI], at: agoToday(10) },
   ];
   const taskDecision = entries.find((e) => e.options?.includes("直接开 PR"));
   const taskFollowup = {
