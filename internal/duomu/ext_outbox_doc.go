@@ -22,7 +22,7 @@ func (h *extHost) queueDocReply(c InboxConv, o *OutboxItem, route *larkDocReplyR
 	o.DocReply, o.ReplyTo = route, route.Comment
 	o.Ref = "doc-" + o.answers()
 	// Retain a recognizable marker even with a custom footer or uncertain receipt.
-	if !endsInFooter(footer, docEchoMarker) {
+	if !isBuiltinAIFooterLine(lastPlainFooterLine(footer)) {
 		footer = strings.TrimSpace(footer + "\n" + docEchoMarker)
 	}
 	o.Footer = footer

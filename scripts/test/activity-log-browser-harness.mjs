@@ -62,6 +62,20 @@ export function installDemoRoute(context, originOrOpts = "http://collie-test.loc
   });
 }
 
+// The demo answers /api without the network, so an idle network does not mean the app has
+// started. Until it has, a click on a link is not handled and leaves the page.
+export const appStarted = (page) => page.waitForFunction(() => document.querySelector("#app")?.hidden === false);
+
+// Taps an option in the open value picker. On a phone the picker slides up half a row as it
+// opens: a finger that lands during the slide can lift over the next option.
+export async function tapPickOption(page, index) {
+  await page.waitForFunction(() => {
+    const pop = document.querySelector("#pick-pop");
+    return pop && !pop.hidden && !pop.getAnimations().length;
+  });
+  await page.locator("#pick-pop [role=option]").nth(index).tap();
+}
+
 export async function openDemoPage(browser, options = {}) {
   const {
     width = 1280, height = 900, mobile = false, locale = "zh-CN",
@@ -80,8 +94,7 @@ export async function openDemoPage(browser, options = {}) {
   const page = await context.newPage();
   const suffix = query ? `?${query}` : "";
   await page.goto(`http://collie-test.local/${suffix}${hash}`, { waitUntil: "networkidle" });
-  // The demo answers /api without the network, so an idle network does not mean the app has started.
-  await page.waitForFunction(() => !document.querySelector("#app").hidden);
+  await appStarted(page);
   return { context, page };
 }
 

@@ -260,9 +260,21 @@ func (h *extHost) trySendOne(r *extRun, o *OutboxItem) trySendOutcome {
 			// suffix before rendering the footer once as its own quote.
 			send.Text = withBigFileLinks(send.Text, o.Footer, inlineLinks)
 		}
+		inFlight := h.beginOutboxSend(conv.Ext, send)
+		// Runs once the outcome is saved, so a held echo finds its receipt.
+		defer func() { h.endInFlightSend(inFlight, map[string]bool{o.MessageID: o.MessageID != ""}) }()
 		sendCtx, cancel := context.WithTimeout(ctx, extSendWait(r.man.ID, send))
 		err = r.callWithStart(sendCtx, extproto.MChannelSend, send, &res, start)
 		cancel()
+		if o.RenderedText = h.renderedTextOf(inFlight); err != nil && o.RenderedText != "" {
+			// It may have gone out: leave the text for its echo even if the row stays pending.
+			if cur, rerr := h.store.readOut(o.Ref); rerr == nil && cur != nil && cur.State == outPending {
+				cur.RenderedText = o.RenderedText
+				if serr := h.store.putOutIf(cur, outPending); serr != nil {
+					log.Printf("ext %s: keep rendered text of %s: %v", r.man.ID, o.Ref, serr)
+				}
+			}
+		}
 	} else {
 		var out extproto.ActionResult
 		args := map[string]any{"chat": conv.Chat, "text": o.Text}

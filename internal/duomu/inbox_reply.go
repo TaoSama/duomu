@@ -136,22 +136,7 @@ func (h *extHost) extNoFooter(ext string) bool {
 }
 
 func (h *extHost) inboxAIFooter(c InboxConv, ri runInfo) string {
-	if h.extNoFooter(c.Ext) {
-		return ""
-	}
-	vars := map[string]string{
-		"agent": ri.Agent, "model": ri.Model, "effort": ri.Effort, "machine": ri.Machine, "worker": ri.Worker,
-		"ctx": ri.Ctx, "time": time.Now().Format("15:04"), "by": "你", "elapsed": "—",
-	}
-	for k, v := range vars {
-		if v == "" {
-			vars[k] = "默认"
-			if k == "by" || k == "ctx" || k == "worker" || k == "machine" {
-				vars[k] = "—"
-			}
-		}
-	}
-	return renderFooter(h.footer(), vars)
+	return h.renderExtFooter(c.Ext, ri, "你", time.Time{})
 }
 
 func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string) (*OutboxItem, error) {

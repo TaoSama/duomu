@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,9 @@ type TranscriptLoc struct {
 
 // codexCommentary is the phase of what Codex says on its way to an answer.
 const codexCommentary = "commentary"
+
+// codexFinal is the phase of its answer.
+const codexFinal = "final_answer"
 
 // Message is one entry of the conversation view that wraps an agent terminal.
 type Message struct {
@@ -304,6 +308,11 @@ func textOf(raw json.RawMessage) string {
 	return b.String()
 }
 
+// claudeTurnOver: a stop for a tool or a pause has more to come.
+func claudeTurnOver(reason string) bool {
+	return reason != "" && reason != "tool_use" && reason != "pause_turn"
+}
+
 func (t *transcript) claudeLine(line []byte) bool {
 	var e struct {
 		Type             string          `json:"type"`
@@ -351,6 +360,11 @@ func (t *transcript) claudeLine(line []byte) bool {
 	}
 	t.setTurnCwd(e.Cwd)
 	if e.Type == "system" && e.Subtype == "turn_duration" {
+		if t.replyLast && t.claudeReason == "" {
+			t.replyTurn = turnUnmarked
+		} else if claudeTurnOver(t.claudeReason) {
+			t.cutReply() // it stopped without saying anything more
+		}
 		return t.endTurn(e.DurationMS)
 	}
 	// What the human typed while the agent was busy is logged as a queued
@@ -381,6 +395,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		default:
 			t.claudeStop = turnUnmarked
 		}
+		t.claudeReason = e.Message.StopReason
 		if e.APIError && t.claudeStop != turnRefused {
 			return false
 		}
@@ -485,6 +500,9 @@ func (t *transcript) claudeLine(line []byte) bool {
 				} else {
 					t.add(&Message{Kind: "assistant", Text: b.Text, LoggedAt: msgTime})
 				}
+				if claudeTurnOver(t.claudeReason) {
+					t.replyTurn = turnUnmarked
+				}
 				changed = true
 			case "tool_use":
 				if m := askOf(b.Name, b.Input); m != nil {
@@ -539,6 +557,7 @@ func (t *transcript) codexLine(line []byte) bool {
 			Cwd        string          `json:"cwd"`
 			Output     json.RawMessage `json:"output"`
 			DurationMS int64           `json:"duration_ms"` // event_msg task_complete: how long the turn took
+			LastReply  json.RawMessage `json:"last_agent_message"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &e) != nil {
@@ -549,6 +568,14 @@ func (t *transcript) codexLine(line []byte) bool {
 		t.setTurnCwd(p.Cwd)
 	}
 	if e.Type == "event_msg" && p.Type == "task_complete" {
+		silent := string(p.LastReply) == "null" || string(p.LastReply) == `""`
+		// Without a phase, only the last thing it did can be the answer.
+		answered := t.replyLast || t.turnReply != nil && t.turnReply.Phase == codexFinal
+		if answered && !silent {
+			t.replyTurn = turnUnmarked
+		} else if silent || t.turnReply == nil {
+			t.cutReply() // compacting after an answer also ends a turn without one
+		}
 		return t.endTurn(p.DurationMS)
 	}
 	if e.Type != "response_item" {
@@ -693,12 +720,14 @@ func (t *transcript) addAgyError(content string, at time.Time) bool {
 		// settled; other attempt errors keep the turn open for a retry.
 		if quotaReachedRe.MatchString(content) && len(t.pending) == 0 {
 			t.finishAgyTurn(at)
+			t.cutReply()
 		}
 		return true
 	}
 	t.add(&Message{Kind: "assistant", Text: "⚠ " + content, Error: true})
 	if quotaReachedRe.MatchString(content) {
 		t.finishAgyTurn(at)
+		t.cutReply()
 	}
 	return true
 }
@@ -709,6 +738,7 @@ func (t *transcript) agyLine(line []byte) bool {
 		Type      string `json:"type"`
 		Source    string `json:"source"`
 		StepIndex *int   `json:"step_index"`
+		Status    string `json:"status"`
 		Content   string `json:"content"`
 		Error     string `json:"error"`
 		CreatedAt string `json:"created_at"`
@@ -754,7 +784,12 @@ func (t *transcript) agyLine(line []byte) bool {
 			// An answer that calls no tools ends the turn.
 			if len(e.ToolCalls) == 0 {
 				t.finishAgyTurn(agyTime(e.CreatedAt))
+				if e.Status == "" || e.Status == "DONE" {
+					t.replyTurn = turnUnmarked
+				}
 			}
+		} else if len(e.ToolCalls) == 0 && e.Status != "ERROR" {
+			t.cutReply()
 		}
 		for _, c := range e.ToolCalls {
 			m := &Message{Kind: "tool", Name: c.Name, Input: agyToolSummary(c.Args)}
@@ -1780,11 +1815,28 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	trigger := r.URL.Query().Get("trigger")
 	wantOutcome := r.URL.Query().Get("outcome") == "1"
+	after := r.URL.Query().Get("after") // where the request was delivered, not checked against the reply
 	reqSession := strings.TrimSpace(r.URL.Query().Get("session"))
 	screen := trigger == "" && r.URL.Query().Get("screen") != "0" && !s.privateWorkbenchPane(id)
 	var cwd string
 	knownPublic := false
-	if s.herdr.Call(r.Context(), "agent.get", map[string]any{"target": id}, &info) == nil {
+	// An agent that has exited is known only to the hub. Its log is read just
+	// for the answer to one numbered request.
+	kind := r.URL.Query().Get("exited")
+	exited := kind != "" && trigger != "" && reqSession != ""
+	var since int64
+	if exited {
+		if v := r.URL.Query().Get("since"); v != "" {
+			var err error
+			if since, err = strconv.ParseInt(v, 10, 64); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad since"})
+				return
+			}
+		}
+		dir := r.URL.Query().Get("cwd")
+		info.Agent = agentDetail{Agent: &kind, Cwd: &dir, Session: &agentSession{Kind: "id", Value: reqSession}}
+	}
+	if exited || s.herdr.Call(r.Context(), "agent.get", map[string]any{"target": id}, &info) == nil {
 		cwd = deref(info.Agent.Cwd)
 		actualSession := ""
 		if info.Agent.Session != nil {
@@ -1819,17 +1871,27 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			turn = tr.loadedTurnState(trigger, turn)
+			answer := trigger != "" || r.URL.Query().Get("screen") == "0"
+			var reply turnAnswer
+			switch {
+			case exited:
+				reply = tr.exitedAnswer(trigger, since, turn)
+			case answer:
+				reply = tr.answerFor(trigger, after, turn)
+			}
+			if answer {
+				turn = reply.turn
+			}
+			text, noReply := reply.text, reply.noReply
 			if turn != turnUnmarked && loadErr == nil {
 				w.Header().Set(nodeTurnHeader, string(turn))
 			}
-			text, noReply := "", false
 			toolErr := false
-			if trigger != "" {
-				text, noReply = tr.replyStateForTrigger(trigger)
-			} else {
+			if trigger == "" {
 				page, _ := tr.publicPage()
-				text = latestAssistant(page.Messages)
+				if !answer {
+					text = latestAssistant(page.Messages)
+				}
 				if loadErr == nil {
 					toolErr = transcriptLastTurnToolError(page.Messages)
 				}
@@ -1838,6 +1900,12 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				out := map[string]any{"text": text}
 				if trigger != "" {
 					out["trigger"] = trigger
+				}
+				if exited {
+					out["exited"] = true
+				}
+				if reply.past {
+					out["past"] = true
 				}
 				if toolErr {
 					out["last_turn_tool_error"] = true

@@ -22,6 +22,7 @@ from lark_inbox import (
 import message_view
 import reply_view
 from peer import Error
+from read_ahead import carried
 from user_profile import is_profile_sender
 
 RECENT_COUNT = 12
@@ -199,6 +200,9 @@ class History:
         self.older_previews = collections.OrderedDict()
         self.older_revision = 0
         self.active = {}
+        # Of windows in the cache that were read for nobody yet: the window and its
+        # originals, not written down. Gone when the window is.
+        self.unkept = {}
         self.receipt_reads = set()
         self.receipts = Receipts(adapter)
         # Recent pushed comments can be newer than the last replies returned by a
@@ -240,6 +244,8 @@ class History:
             for key in list(windows):
                 if key[0] == chat:
                     del windows[key]
+        for key in [key for key in self.unkept if key[0] == chat]:
+            del self.unkept[key]
 
     def changed_receipts(self, pairs):
         self.receipts.changed(pairs)
@@ -253,14 +259,19 @@ class History:
     def recent(self, chat, *, locale=""):
         return self.page(chat, locale=locale)[0]
 
-    def page(self, chat, before="", *, locale=""):
+    def page(self, chat, before="", *, locale="", keep=True):
+        """keep=False reads ahead for someone who has not opened the chat: nothing
+        is written to this computer until a read with keep=True uses the window."""
         if not chat.isdigit():
             return [], None, False
         if before:
             return self._older_page(chat, before, locale)
         key = (chat, locale)
-        receipt_changes = None
+        receipt_changes = originals = None
         with self.lock:
+            now = time.monotonic()
+            for old in [k for k in self.unkept if k not in self.active and self.cache[k][0] <= now]:
+                del self.unkept[old]
             cached = self.cache.get(key)
             siblings = {k: v for k, v in self.cache.items() if k[0] == chat}
             fetch = reading = None
@@ -280,11 +291,16 @@ class History:
             # With no window to show yet, an empty one would pass for an empty chat.
             try:
                 window, topic_mode, history = reading.result(timeout=ACTIVE_READ_WAIT)
+                originals = getattr(reading, "originals", None)
             except FutureTimeout as exc:
                 raise Error("timeout", "读取飞书消息超时") from exc
         if fetch is not None:
             try:
-                window, topic_mode, history = self._read(chat, locale=locale)
+                if keep:
+                    window, topic_mode, history = self._read(chat, locale=locale)
+                else:
+                    originals = fetch.originals = []
+                    window, topic_mode, history = self._read(chat, locale=locale, unkept=originals)
                 fetch.set_result((window, topic_mode, history))
                 with self.lock:
                     if self.active.get(key) is fetch:
@@ -293,8 +309,12 @@ class History:
                                 self._merge_cached_receipts(siblings, receipt_key, updates)
                         self.cache[key] = (time.monotonic() + RECENT_TTL, window, topic_mode, history)
                         self.cache.move_to_end(key)
+                        if keep:
+                            self.unkept.pop(key, None)
+                        else:
+                            self.unkept[key] = (window, originals)
                         while len(self.cache) > RECENT_CHATS:
-                            self.cache.popitem(last=False)
+                            self.unkept.pop(self.cache.popitem(last=False)[0], None)
             except Exception as exc:
                 if not fetch.done():
                     fetch.set_exception(exc)
@@ -304,6 +324,8 @@ class History:
                     if self.active.get(key) is fetch:
                         del self.active[key]
 
+        if keep:
+            self._keep_window(key, window, originals)
         if receipt_changes:
             batch, owner, other, client = receipt_changes
             try:
@@ -320,6 +342,22 @@ class History:
                     self.receipt_reads.remove(chat)
 
         return (self._shown(chat, window, locale=locale), history, topic_mode) if self is self.adapter.history else ([], None, False)
+
+    def _keep_window(self, key, window, originals):
+        with self.lock:
+            if (held := self.unkept.get(key)) and held[0] is window:
+                originals = self.unkept.pop(key)[1]
+        if originals:
+            self._remember_all(key[0], originals, key[1])
+
+    def _remember_all(self, chat, originals, locale):
+        adapter = self.adapter
+        commit = getattr(adapter, "_chat_commit_lock", None)
+        with commit(chat) if commit else nullcontext():
+            if self is getattr(adapter, "history", self):
+                for mid, view, text in originals:
+                    if not reply_view.known_recalled(adapter, chat, mid):
+                        remember(adapter, mid, view, text, locale=locale)
 
     def _merge_cached_receipts(self, siblings, receipt_key, updates):
         # Receipts apply to every translation, provided its window did not change
@@ -486,7 +524,7 @@ class History:
         rows = sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))
         return [{**raw, "_inbox_position": inbox_position("m", position, raw)} for position, raw in rows], history
 
-    def _read(self, chat, before="", *, locale=""):
+    def _read(self, chat, before="", *, locale="", unkept=None):
         adapter = self.adapter
         sample = read_sample()
         info = adapter.chats_now([chat]).get(chat) or {}
@@ -496,7 +534,8 @@ class History:
             boundary.update(sample)
         if locale and not before and (name := adapter.inbox_chat_name(chat, info, locale)):
             history["chat_name"] = name
-        window = self._render(chat, raws, topic_counts=not topic_mode, topic_mode=topic_mode, locale=locale)
+        window = self._render(chat, raws, topic_counts=not topic_mode, topic_mode=topic_mode, locale=locale,
+                              unkept=unkept)
         group = info.get("type") == adapter.U.L.entities.Chat.GROUP
         if receipts := self.receipts.fetch(chat, info, window, bool(before), group=group):
             history["group_reads" if group else "peer_reads"] = receipts
@@ -550,7 +589,8 @@ class History:
     def render_rows(self, chat, raws, *, locale=""):
         return self._shown(chat, self._render(chat, sorted(raws, key=_raw_time_key), locale=locale), locale=locale)
 
-    def _render(self, chat, raws, topic_counts=False, topic_mode=False, *, locale=""):
+    def _render(self, chat, raws, topic_counts=False, topic_mode=False, *, locale="", unkept=None):
+        """Given a list, unkept receives the originals that would be written down."""
         adapter = self.adapter
         messages = []
         authors = []
@@ -626,7 +666,7 @@ class History:
             messages.append((link_msg, entry))
             if view and view.get("kind") == "calendar":
                 cal_pairs.append((msg, entry))
-        calendars = READ_POOL.submit(actions.enrich_calendars, adapter, cal_pairs) if cal_pairs else None
+        calendars = READ_POOL.submit(carried(actions.enrich_calendars), adapter, cal_pairs) if cal_pairs else None
         topics = READ_POOL.submit(copy_context().run, self._normal_topic_counts, chat, messages) if topic_counts else None
         pictures = adapter.user_pictures(chat, {m["sender"] for m, _, _, _ in authors})
         M = adapter.U.L.entities.Message
@@ -647,14 +687,12 @@ class History:
         if topics is not None:
             ids = {entry["id"] for _, entry in messages}
             replies = [row for row in topics.result() if str(row.get("id")) not in ids]
-            messages.extend(self._render(chat, replies, locale=locale) if replies else [])
+            messages.extend(self._render(chat, replies, locale=locale, unkept=unkept) if replies else [])
             messages.sort(key=lambda item: item[1]["at"])
-        commit = getattr(adapter, "_chat_commit_lock", None)
-        with commit(chat) if commit else nullcontext():
-            if self is getattr(adapter, "history", self):
-                for mid, view, text in seen:
-                    if not reply_view.known_recalled(adapter, chat, mid):
-                        remember(adapter, mid, view, text, locale=locale)
+        if unkept is None:
+            self._remember_all(chat, seen, locale)
+        else:
+            unkept.extend(seen)
         return messages
 
     def media(self, chat, mid, key, max_bytes=MEDIA_MOST):

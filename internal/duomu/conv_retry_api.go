@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,7 +11,10 @@ import (
 )
 
 func (sp *Super) convWorkerBusyLocked(w *Worker, retryingTriggerID, thread string) bool {
-	if w != nil && !w.Ended && !w.Stopped && !w.stopping {
+	if w != nil && !w.Ended && !w.Stopped {
+		if w.stopping {
+			return true
+		}
 		if w.ConvTrigger != "" && w.ConvTrigger != retryingTriggerID {
 			return true
 		}
@@ -219,7 +221,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	key, forOwner := conv.convKey(topic), servesOwner(conv, trig)
 	_, convStarting := s.ext.starting.Load(key)
-	if sp.convRetryInFlight[trig.ID] || convStarting || (trig.Status == "queued" && trig.WaitForConvWorker && trig.ConvChannel != nil) {
+	if sp.convRetryInFlight[trig.ID] || convStarting || (trig.Status == "queued" && trig.WaitForConvWorker && (trig.ConvChannel != nil || sp.convRetryBindingActiveLocked(trig))) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该请求正在换通道重试中，请稍候")
 		return
@@ -263,6 +265,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			"error":         formatOwnerConfirmNoPendingMsg(plan),
 			"confirm_items": plan.Items,
 		})
+		return
+	}
+	if sp.convRetryBindingOwnedLocked(trig) {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该请求正在换通道重试中，请稍候")
 		return
 	}
 	old := sp.convWorkerForLocked(conv, topic, forOwner)
@@ -316,7 +323,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		sp.mu.Lock()
 		// Re-check latest trigger/channel state after releasing lock for alias probe.
 		curTrig, curErr := sp.deliveryTriggerLocked(body.TriggerID)
-		if curErr != nil || curTrig == nil || len(curTrig.Deliveries) > 0 || (curTrig.Status == "queued" && curTrig.WaitForConvWorker && curTrig.ConvChannel != nil) {
+		if curErr != nil || curTrig == nil || len(curTrig.Deliveries) > 0 || (curTrig.Status == "queued" && curTrig.WaitForConvWorker && (curTrig.ConvChannel != nil || sp.convRetryBindingActiveLocked(curTrig))) || sp.convRetryBindingOwnedLocked(curTrig) {
 			delete(sp.convRetryInFlight, trig.ID)
 			inFlightHeld = false
 			sp.mu.Unlock()
@@ -341,50 +348,78 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	type stoppedErrBackup struct {
+		name              string
+		w                 *Worker
+		createdAt         time.Time
+		runtimeErr        bool
+		lastErr           string
+		lastFailedTrigger string
+	}
 	var oldName string
 	var oldCreatedAt time.Time
-	var oldRetryRuntimeErr bool
-	var oldRetryLastErr, oldRetryFailedTrig string
-	var stopName string
-	var stopCreatedAt time.Time
+	var cleanupRef, cleanupMsgID string
 	if old != nil {
 		oldName, oldCreatedAt = old.Name, old.CreatedAt
-		oldRetryRuntimeErr = old.RuntimeError
-		oldRetryLastErr = old.LastError
-		oldRetryFailedTrig = old.LastFailedTrigger
-		if !old.Ended {
-			online := s.herdr == nil
-			if s.herdr != nil {
-				_, merr := s.herdr.machine(old.Machine)
-				online = merr == nil
-			}
-			if online && old.PaneID != "" {
-				stopName, stopCreatedAt = old.Name, old.CreatedAt
-				sp.retireBotAgentLocked(old)
-			}
+		if old.ConvTrigger == trig.ID {
+			cleanupRef, cleanupMsgID = old.ConvProgressRef, old.ConvProgressMsgID
 		}
+	}
+	liveBeforeStop := sp.convLiveWorkersForRetryLocked(conv, topic, forOwner, old, reqWorker)
+	stopTargets := make([]convRetryStopTarget, 0, len(liveBeforeStop))
+	var errBackups []stoppedErrBackup
+	for _, lw := range liveBeforeStop {
+		if lw.ConvTrigger == trig.ID && cleanupRef == "" {
+			cleanupRef, cleanupMsgID = lw.ConvProgressRef, lw.ConvProgressMsgID
+		}
+		if lw.LastFailedTrigger != "" {
+			errBackups = append(errBackups, stoppedErrBackup{
+				name:              lw.Name,
+				w:                 lw,
+				createdAt:         lw.CreatedAt,
+				runtimeErr:        lw.RuntimeError,
+				lastErr:           lw.LastError,
+				lastFailedTrigger: lw.LastFailedTrigger,
+			})
+		}
+		stopTargets = append(stopTargets, convRetryStopTarget{
+			Name:      lw.Name,
+			CreatedAt: lw.CreatedAt,
+			PaneID:    lw.PaneID,
+			Machine:   lw.Machine,
+		})
 	}
 	sp.mu.Unlock()
 
-	if stopName != "" {
-		stopCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		if err := s.stopWorkerWithReason(stopCtx, stopName, true, stopCreatedAt, workerStopReasonRetry); err != nil {
-			log.Printf("conv retry %s: stop old worker %s: %v", trig.ID, stopName, err)
-		}
-		cancel()
-	}
+	stopRes := sp.stopConvWorkersForRetry(r.Context(), stopTargets, trig.ID)
 
 	sp.mu.Lock()
 	delete(sp.convRetryInFlight, trig.ID)
 	inFlightHeld = false
+	if !stopRes.Stopped {
+		paneID := stopRes.PaneID
+		if paneID == "" && stopRes.Worker != "" {
+			if cur := sp.st.Workers[stopRes.Worker]; cur != nil {
+				paneID = cur.PaneID
+			}
+		}
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   convRetryOldSessionRunningMsg,
+			"code":    convRetryOldSessionRunningCode,
+			"worker":  stopRes.Worker,
+			"pane_id": paneID,
+		})
+		return
+	}
 	// Worker stop clears resume errors. Restore the stopped generation's
 	// marker so only an accepted replay can clear the matching trigger below.
-	if stopName != "" && oldRetryFailedTrig != "" {
-		if curOld, ok := sp.workerMatchesGenerationLocked(oldName, old, oldCreatedAt); ok &&
+	for _, b := range errBackups {
+		if curOld, ok := sp.workerMatchesGenerationLocked(b.name, b.w, b.createdAt); ok &&
 			curOld.Conv == key && curOld.Stopped && curOld.LastFailedTrigger == "" {
-			curOld.RuntimeError = oldRetryRuntimeErr
-			curOld.LastError = oldRetryLastErr
-			curOld.LastFailedTrigger = oldRetryFailedTrig
+			curOld.RuntimeError = b.runtimeErr
+			curOld.LastError = b.lastErr
+			curOld.LastFailedTrigger = b.lastFailedTrigger
 			sp.changed()
 		}
 	}
@@ -397,6 +432,17 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	if sp.convBusyForRetryLocked(key, trig.ID, trig.Thread, sp.convWorkerForLocked(conv, topic, forOwner), curReqWorker) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该会话正在处理其他请求，请等待当前回合完成后再试")
+		return
+	}
+	if stillLive := sp.convLiveWorkersForRetryLocked(conv, topic, forOwner, curReqWorker); len(stillLive) > 0 {
+		lw := stillLive[0]
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   convRetryOldSessionRunningMsg,
+			"code":    convRetryOldSessionRunningCode,
+			"worker":  lw.Name,
+			"pane_id": lw.PaneID,
+		})
 		return
 	}
 	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, trig.ID); err != nil {
@@ -465,19 +511,16 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		sp.addEntryLocked("event", mainThread, confirmSummary, trig.ID, "info")
 	}
 	sp.clearConvTriggerFailureLocked(key, trig.ID)
-	var cleanupRef, cleanupMsgID string
 	if old != nil {
 		if curOld, ok := sp.workerMatchesGenerationLocked(oldName, old, oldCreatedAt); ok && curOld.Conv == key {
 			if curOld.ConvTrigger == trig.ID {
-				cleanupRef, cleanupMsgID = curOld.ConvProgressRef, curOld.ConvProgressMsgID
+				if cleanupRef == "" {
+					cleanupRef, cleanupMsgID = curOld.ConvProgressRef, curOld.ConvProgressMsgID
+				}
 				curOld.ConvTrigger = ""
 				curOld.clearConvProgressState()
 			}
-			if !curOld.Ended {
-				sp.retireBotAgentLocked(curOld)
-			} else {
-				sp.changed()
-			}
+			sp.changed()
 		}
 	}
 	sp.mu.Unlock()
