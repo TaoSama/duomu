@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { test, before, after } from "node:test";
+import { appStarted } from "./activity-log-browser-harness.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DEMO = process.env.COLLIE_DEMO_DIR ? path.resolve(process.env.COLLIE_DEMO_DIR) : path.join(ROOT, "docs", "demo");
@@ -68,6 +69,7 @@ async function openPage(t, { width, height, mobile = true, lang = "zh", theme = 
   }, { lang, theme });
   if (initFn) await page.addInitScript(initFn);
   await page.goto(`${baseUrl}/${query}`, { waitUntil: "networkidle" });
+  await appStarted(page);
   if (customHA) {
     await page.evaluate((patch) => {
       const origFetch = window.fetch;
