@@ -594,7 +594,14 @@ func TestRouterScanSeesSameSizeRewrite(t *testing.T) {
 func TestRouterXferRandomFaults(t *testing.T) {
 	for _, seed := range []uint64{7, 20261230} {
 		rnd := rand.New(rand.NewPCG(seed, seed))
-		sp, hub, node := remoteRig(t)
+		var serving atomic.Int32
+		sp, hub, node := remoteRigWith(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				serving.Add(1)
+				defer serving.Add(-1)
+				next.ServeHTTP(w, r)
+			})
+		})
 		dirs := []string{hub, node}
 		paths := []string{"memory/a.md", "memory/notes/b.md", "memory/tasks/c.md", "memory/large.bin"}
 		fresh := [2]map[string]string{{}, {}}
@@ -667,6 +674,9 @@ func TestRouterXferRandomFaults(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 			_ = sp.syncRouter(ctx) // faults are the point
 			cancel()
+			// The node finishes what a sync gave up on. Unless that is waited
+			// for, an edit of the version it brings looks like the loss of it.
+			waitFor(t, "the node to finish", func() bool { return serving.Load() == 0 })
 			check(round)
 			switch rnd.IntN(6) {
 			case 0:
