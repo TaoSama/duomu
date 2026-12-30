@@ -192,8 +192,8 @@ func (s *Server) sessionSearchIndexDB() *sql.DB {
 	if s.sessionSearchDB != nil {
 		return s.sessionSearchDB
 	}
-	if s.sup != nil {
-		return s.sup.db
+	if sup := s.currentSuper(); sup != nil {
+		return sup.db
 	}
 	return nil
 }

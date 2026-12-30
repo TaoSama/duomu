@@ -233,9 +233,9 @@ func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
 	owned := false
 	var workerCreatedAt time.Time
 	reason := ""
-	if s.sup != nil {
-		s.sup.mu.Lock()
-		w := s.sup.st.Workers[a.Name]
+	if sup := s.currentSuper(); sup != nil {
+		sup.mu.Lock()
+		w := sup.st.Workers[a.Name]
 		owned = w != nil && w.PaneID == a.PaneID && w.Machine == a.Machine && (w.Session == "" || w.Session == a.Session)
 		if owned {
 			workerCreatedAt = w.CreatedAt
@@ -243,7 +243,7 @@ func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
 				reason = "runtime_error"
 			}
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 	}
 	if workerCreatedAt.IsZero() && previous != nil && previous.Name == a.Name {
 		workerCreatedAt = previous.WorkerCreatedAt

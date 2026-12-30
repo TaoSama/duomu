@@ -153,22 +153,23 @@ func (s *Server) searchWorkerTasksFiltered(q string, mode workerSearchMode, stat
 			return []WorkerSearchHit{}
 		}
 	}
-	s.sup.mu.Lock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
 	var projResolver searchProjectResolver
 	if strictProject != "" {
-		projResolver = s.sup.snapshotSearchProjectResolverLocked()
+		projResolver = sup.snapshotSearchProjectResolverLocked()
 	}
 	var candidates []Worker
-	for _, worker := range s.sup.st.Workers {
+	for _, worker := range sup.st.Workers {
 		if !worker.searchableTask() {
 			continue
 		}
 		if strictProject != "" && !strings.EqualFold(projResolver.forWorker(worker), strictProject) {
 			continue
 		}
-		candidates = append(candidates, *s.sup.snapshotWorkerLocked(worker))
+		candidates = append(candidates, *sup.snapshotWorkerLocked(worker))
 	}
-	s.sup.mu.Unlock()
+	sup.mu.Unlock()
 
 	history.Lock()
 	s.loadHistory()
