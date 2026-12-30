@@ -73,6 +73,8 @@ type Trigger struct {
 	OwnerGoesOn            bool                `json:"owner_goes_on,omitempty"`          // the assistant has more to do once they ran
 	OwnerEpoch             uint64              `json:"owner_epoch,omitempty"`            // the hub lease the approval came in under
 	OwnerResults           []string            `json:"owner_results,omitempty"`          // what became of the calls already run
+	OwnerDone              []ownerConfirm      `json:"owner_done,omitempty"`             // the calls that ran, or may have
+	OwnerTold              string              `json:"owner_told,omitempty"`             // the send that told the owner so, while the assistant goes on
 	OwnerRun               *runInfo            `json:"owner_run,omitempty"`              // what wrote the last of them, for the footer
 	OwnerNoFooter          bool                `json:"owner_no_footer,omitempty"`        // the rule they came in under has the footer off
 	LarkImages             []string            `json:"lark_images,omitempty"`            // saved request images on the hub

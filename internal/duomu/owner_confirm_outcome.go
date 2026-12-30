@@ -21,30 +21,24 @@ type uncertainConfirm struct{ error }
 
 func (u uncertainConfirm) Unwrap() error { return u.error }
 
-const (
-	confirmReasonRunes = 80
-	confirmUnclear     = "没有得到明确结果"
-)
+const confirmReasonRunes = 80
 
 var (
 	confirmPlainReason = regexp.MustCompile(`^[\p{Han}0-9，。、；：！？（）“”「」… ]+$`)
 	confirmLongNumber  = regexp.MustCompile(`[0-9]{4}`) // an ID
-	// Anything not listed, or not plain, is told as confirmUnclear or 没能执行.
+	// What to say when an error's own words will not do. Codes not listed say
+	// nothing the owner could use, whatever their words.
 	confirmReasons = map[string]string{
-		extproto.ErrInvalidParams:     "内容或参数不符合要求",
-		extproto.ErrCannotSend:        "飞书没有接受",
-		extproto.ErrMessageRecalled:   "目标消息已撤回",
-		extproto.ErrMessageNotFound:   "找不到目标消息",
-		extproto.ErrMessageUnreadable: "看不到目标消息",
-		extproto.ErrTimeout:           "等飞书答复超时",
-		extproto.ErrUncertain:         confirmUnclear,
-		errAccountChanged:             "飞书账号换过了",
-		errRefused:                    "没有权限或已被拦下",
-		errScopeRefused:               "没有权限或已被拦下",
-		"forbidden":                   "没有权限或已被拦下",
-		"disabled":                    "这个动作没有开启",
-		"unsupported":                 "飞书扩展不支持这个动作",
-		errUnknownAction:              "飞书扩展不支持这个动作",
+		extproto.ErrInvalidParams:     "参数无效",
+		extproto.ErrCannotSend:        "飞书拒收",
+		extproto.ErrMessageRecalled:   "该消息已撤回或移除",
+		extproto.ErrMessageNotFound:   "该消息不存在或已被移除",
+		extproto.ErrMessageUnreadable: "当前飞书用户无权读取此内容",
+		extproto.ErrTimeout:           "没收到飞书的答复",
+		extproto.ErrUncertain:         "没收到飞书的答复",
+		errAccountChanged:             "飞书本人账号已变更",
+		errRefused:                    "",
+		errScopeRefused:               "",
 	}
 )
 
@@ -54,24 +48,17 @@ type confirmTold string
 func (r confirmTold) Error() string { return string(r) }
 func (r confirmTold) Unwrap() error { return extproto.Errorf(errRefused, "%s", string(r)) }
 
-// confirmReason says why in words fit for the chat.
+// confirmReason says why in words fit for the chat, or nothing.
 func confirmReason(err error) string {
-	fallback := "没能执行"
-	if errors.As(err, new(uncertainConfirm)) {
-		fallback = confirmUnclear
-	}
 	if told := confirmTold(""); errors.As(err, &told) {
 		return string(told)
 	}
 	var e *extproto.Error
 	if !errors.As(err, &e) {
-		return fallback
+		return ""
 	}
 	known, ok := confirmReasons[e.Code]
-	if !ok {
-		return fallback
-	}
-	if confirmPlainReason.MatchString(e.Message) && !confirmLongNumber.MatchString(e.Message) && utf8.RuneCountInString(e.Message) <= confirmReasonRunes {
+	if ok && confirmPlainReason.MatchString(e.Message) && !confirmLongNumber.MatchString(e.Message) && utf8.RuneCountInString(e.Message) <= confirmReasonRunes {
 		return e.Message
 	}
 	return known
@@ -139,15 +126,20 @@ func (h *extHost) confirmWhatWhere(c ownerConfirm) (what, where string) {
 
 func (h *extHost) confirmResult(c ownerConfirm, err error) string {
 	what, _ := h.confirmLabel(c)
-	switch {
-	case err == nil:
+	if err == nil {
 		return what + "：已成功"
-	case errors.As(err, new(uncertainConfirm)):
-		return what + "：结果不明，可能已经执行，不会自动重试，请到飞书核对。原因：" + confirmReason(err)
-	case extproto.IsCode(err, errNeedsConfirm):
-		return what + "：失败，没有执行。原因：确认已撤回或过期"
 	}
-	return what + "：失败，没有执行。原因：" + confirmReason(err)
+	outcome, reason := "失败，没有执行。", confirmReason(err)
+	switch {
+	case errors.As(err, new(uncertainConfirm)):
+		outcome = "结果不明，可能已经执行，不会自动重试，请到飞书核对。"
+	case extproto.IsCode(err, errNeedsConfirm):
+		reason = confirmWithdrawn
+	}
+	if reason != "" {
+		reason = "原因：" + reason
+	}
+	return what + "：" + outcome + reason
 }
 
 func ownerConfirmSummary(results []string) string {

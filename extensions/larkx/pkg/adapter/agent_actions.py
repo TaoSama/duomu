@@ -699,7 +699,7 @@ def _run_confirmed(ext, call, rid, footer, footer_prefix):
         except peer.Error as exc:
             raise peer.Error("not_connected", exc.message) from exc
         if backend.personal_account() != account:
-            raise peer.Error("account_changed", "飞书账号换过了")
+            raise peer.Error("account_changed", "飞书本人账号已变更")
         if name in MEDIA_SENDS:
             return HANDLERS[name](ext, args, rid, footer=footer, digests=_require(call, "digests"))
         return execute(ext, name, args, rid, footer=footer, footer_prefix=footer_prefix)

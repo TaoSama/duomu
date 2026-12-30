@@ -53,7 +53,7 @@ func newDirectConfirm(t *testing.T) *directConfirm {
 					return nil, d.refuses
 				}
 				if req.Args["account"] != d.account {
-					return nil, extproto.Errorf(errAccountChanged, "飞书账号换过了")
+					return nil, extproto.Errorf(errAccountChanged, "飞书本人账号已变更")
 				}
 				digests := req.Args["digests"]
 				req.Name, req.Args = req.Args["action"].(string), req.Args["args"].(map[string]any)
@@ -376,3 +376,71 @@ func TestOwnerConfirmFooterIsTheAnswers(t *testing.T) {
 }
 
 var footerElapsed = regexp.MustCompile(` · \d+秒$`)
+
+// The assistant that goes on cannot run again what the hub ran, by the same
+// approval or anew, while the rest of the task is still its to do.
+func TestOwnerConfirmTheAssistantCannotRunItAgain(t *testing.T) {
+	d := newDirectConfirm(t)
+	d.fail["二"] = extproto.Errorf(extproto.ErrTimeout, "no answer")
+	d.asks("/ai 整理一下，发给另一个群", sendElsewhere("一"), sendElsewhere("二"))
+	got := d.waitStatus(d.arrives("/ai 确认"), "queued")
+	d.waitReply()
+	if len(got.OwnerDone) != 2 {
+		t.Fatalf("remembers %+v", got.OwnerDone)
+	}
+	d.forget()
+	for _, c := range got.OwnerDone {
+		for _, args := range []map[string]any{c.Args, {confirmArg: c.ID}} {
+			if rec := d.do(assistantFor(&got), c.Action, args); rec.Code == 200 {
+				t.Errorf("%v ran again: %s", args, rec.Body)
+			}
+		}
+	}
+	if len(d.texts()) != 0 || len(d.pending()) != 0 {
+		t.Fatalf("ran %v, asks again for %+v", d.texts(), d.pending())
+	}
+	d.do(assistantFor(&got), "send_message", sendElsewhere("三").args)
+	if left := d.pending(); len(left) != 1 || left[0].Args["text"] != "三" {
+		t.Errorf("another call must still be asked for: %+v", left)
+	}
+}
+
+// Nor does its closing message repeat what the owner has been told.
+func TestOwnerConfirmTheAssistantDoesNotRepeatTheOutcome(t *testing.T) {
+	const outcome = "按你的确认处理完了。\n\n发消息（elsewhere群）：已成功"
+	for answer, sent := range map[string]bool{
+		ownerNothingLeft:              false,
+		"「" + ownerNothingLeft + "」。": false,
+		outcome:                       false,
+		"发消息（elsewhere群）：已成功": false,
+		outcome + "\n\n表也收齐了": true,
+		"表收齐了，共 12 份":         true,
+	} {
+		d := newDirectConfirm(t)
+		d.asks("/ai 整理一下，发给另一个群", sendElsewhere("一"))
+		got := d.waitStatus(d.arrives("/ai 确认"), "queued")
+		if reply := d.waitReply(); reply != outcome {
+			t.Fatalf("told %q", reply)
+		}
+		waitFor(t, "the send remembered", func() bool { return d.request(got.Ref).OwnerTold != "" })
+		waitFor(t, "the outcome delivered", func() bool {
+			o := d.h.store.out(d.request(got.Ref).OwnerTold)
+			return o != nil && o.State == extproto.DeliverySent
+		})
+		o, err := d.h.sendOut(got.Thread, answer, extproto.KindAnswer, runInfo{}, got.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sent {
+			waitFor(t, "the answer sent", func() bool { d.mu.Lock(); defer d.mu.Unlock(); return len(d.replies) == 2 })
+		} else if o.Ref != d.request(got.Ref).OwnerTold {
+			t.Errorf("%q went out as %s", answer, o.Ref)
+		}
+		if answered, err := hasActiveTriggerAnswerExec(d.sp.db, o.Conv, got.ID); err != nil || !answered {
+			t.Errorf("%q: the request still reads as unanswered (%v)", answer, err)
+		}
+		if n := len(d.replies); !sent && n != 1 {
+			t.Errorf("%q: %d messages in the chat", answer, n)
+		}
+	}
+}

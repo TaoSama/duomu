@@ -2,9 +2,13 @@ package duomu
 
 import (
 	"cmp"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // Whether the task that asked for a call has more to it once the call ran. Only
@@ -73,4 +77,46 @@ func confirmRequestGoesOn(action, text string) bool {
 		return true
 	}
 	return rest == "" && confirmVerbs[action] == nil // to whom was said elsewhere
+}
+
+// The assistant goes on with what is left. What the hub ran is over, and the
+// owner has heard of it.
+
+const (
+	ownerNothingLeft     = "没有别的要做"
+	ownerConfirmToldNote = "上面的结果已经发给本人，不要重复，也不要再执行已经办过的动作。接着办原请求里剩下的事；没有剩下的，只回「" + ownerNothingLeft + "」。"
+)
+
+// ranForRequest reports whether the hub already ran this very call, or may
+// have, for the request the caller is on.
+func (h *extHost) ranForRequest(ext, action string, args map[string]any, request string) bool {
+	h.sp.mu.Lock()
+	defer h.sp.mu.Unlock()
+	t := h.sp.callerTriggerLocked(request)
+	return t != nil && slices.ContainsFunc(t.OwnerDone, func(c ownerConfirm) bool {
+		return c.Ext == ext && c.Action == action && reflect.DeepEqual(c.Args, args)
+	})
+}
+
+// toldAlready finds the send that already told the owner all text says. It
+// becomes the answer to the request, so nothing goes out twice.
+func (h *extHost) toldAlready(t *Trigger, text string) (*OutboxItem, error) {
+	if t == nil || t.OwnerTold == "" {
+		return nil, nil
+	}
+	told := h.store.out(t.OwnerTold)
+	if told == nil || told.State == extproto.DeliveryFailed || told.State == extproto.DeliveryExpired {
+		return nil, nil
+	}
+	lines := map[string]bool{ownerNothingLeft: true}
+	for _, l := range strings.Split(told.Text, "\n") {
+		lines[oneLine(l)] = true
+	}
+	for _, l := range strings.Split(text, "\n") {
+		if l = oneLine(l); l != "" && !lines[l] && !lines[strings.Trim(l, "「」。.")] {
+			return nil, nil
+		}
+	}
+	told.Kind = extproto.KindAnswer
+	return told, h.store.putOut(told)
 }

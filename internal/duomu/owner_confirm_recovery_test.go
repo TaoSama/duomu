@@ -158,7 +158,7 @@ func TestOwnerConfirmStaysWithItsAccount(t *testing.T) {
 			d.reads = func() error { return extproto.Errorf(extproto.ErrMessageNotFound, "这个账号看不到") }
 			meet(d, approved)
 			reply := d.waitReply()
-			if strings.Count(reply, "没有执行。原因：飞书账号换过了") != 2 || len(d.texts()) != 0 || len(d.pending()) != 0 {
+			if strings.Count(reply, "没有执行。原因：飞书本人账号已变更") != 2 || len(d.texts()) != 0 || len(d.pending()) != 0 {
 				t.Fatalf("told %q, ran %v, still approved %v", reply, d.texts(), d.pending())
 			}
 			d.account = "feishu:u1" // back again: it is over all the same

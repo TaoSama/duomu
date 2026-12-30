@@ -544,6 +544,10 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		confirmNote, confirmIDs = h.ownerConfirmText(conv.askOf(confirmTopic), trig)
 		if confirmNote != "" && docRoute == nil {
 			text = strings.TrimSpace(text + "\n\n" + confirmNote)
+		} else if confirmNote == "" && len(files) == 0 && wakePlan == nil {
+			if told, err := h.toldAlready(t, text); err != nil || told != nil {
+				return told, told != nil, nil, err
+			}
 		}
 	}
 	started := ask.AskAt
@@ -582,7 +586,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 		docOut, docErr := h.queueDocReply(conv, o, docRoute, text, confirmNote, footer, settle)
 		if docErr == nil {
-			h.markOwnerConfirmsShown(convID, confirmTopic, docOut.Ref, confirmIDs)
+			h.markOwnerConfirmsShown(convID, confirmTopic, docOut.Ref, ri, confirmIDs)
 		}
 		return docOut, false, nil, docErr
 	}

@@ -180,11 +180,15 @@ func (h *extHost) runOwnerConfirmBatch(id string, resumed bool) bool {
 			return h.wakeForOwnerConfirms(&t, strings.Join(t.OwnerResults, "\n"), true)
 		}
 		noFooter := h.actionFooterSuppressed(c.Ext, nil, c)
+		outcome, _ := findConfirmState(h.threadAsk(t.Thread).ConfirmStates, c.ID)
 		if err := h.saveOwnerConfirms(id, func(t *Trigger) {
 			t.OwnerApproved = slices.Clone(t.OwnerApproved[1:])
 			t.OwnerResults = append(slices.Clone(t.OwnerResults), result)
 			t.OwnerRun, t.OwnerNoFooter = &c.Run, t.OwnerNoFooter || noFooter
-			if h.confirmWasWithdrawn(t, c.ID) {
+			switch {
+			case outcome.State == ownerConfirmStateSucceeded, outcome.State == ownerConfirmStateUncertain:
+				t.OwnerDone = append(slices.Clone(t.OwnerDone), c)
+			case outcome.Reason == confirmWithdrawn:
 				t.OwnerGoesOn = false // so was the rest of the task
 			}
 		}); err != nil {
@@ -309,11 +313,6 @@ func (sp *Super) runsAfterLocked(thread string, a ConvAsk, approved []ownerConfi
 	return hub, assistant
 }
 
-func (h *extHost) confirmWasWithdrawn(t *Trigger, confirm string) bool {
-	st, ok := findConfirmState(h.threadAsk(t.Thread).ConfirmStates, confirm)
-	return ok && st.Reason == confirmWithdrawn
-}
-
 // definitelyNotSent reports whether err leaves an approved call free to run
 // again. In a call the hub runs, the connector has said so itself when it is
 // not connected, so any other word on that may come from halfway through.
@@ -337,7 +336,7 @@ func (h *extHost) confirmReceipt(claim *claimedOwnerConfirm, cause error) error 
 			if err != nil {
 				log.Printf("ext %s: receipt of confirmed send %s: %v", c.Ext, c.ID, err)
 			}
-			h.recordLarkActionReceipt(c.Ext, c.Action, c.ID, c.Args, "", []json.RawMessage{item})
+			h.finishActionSend(c.Ext, c.Action, c.ID, c.Args, "", nil, []json.RawMessage{item}, nil)
 			h.finishOwnerConfirm(claim, ownerConfirmStateSucceeded, "")
 			return nil
 		}
@@ -371,15 +370,24 @@ func (h *extHost) finishOwnerConfirms(t *Trigger) bool {
 // calls so far, and with those still approved. tell also shows that to the owner,
 // since the assistant's answer is still to come.
 func (h *extHost) wakeForOwnerConfirms(t *Trigger, summary string, tell bool) bool {
+	tell = tell && summary != ""
+	note := summary
+	if tell {
+		note += "\n\n" + ownerConfirmToldNote
+	}
 	if err := h.saveOwnerConfirms(t.ID, func(t *Trigger) {
-		t.Status, t.OwnerDirect, t.PromptNote = "queued", false, summary
+		t.Status, t.OwnerDirect, t.PromptNote = "queued", false, note
 		t.OwnerAfter = false
 	}); err != nil {
 		log.Printf("ext: continue confirmed request %s: %v", t.ID, err)
 		return false
 	}
-	if tell && summary != "" {
-		if _, err := h.sendOut(t.Thread, summary, extproto.KindProgress, runInfo{}, t.ID); err != nil {
+	if tell {
+		told, err := h.sendOut(t.Thread, summary, extproto.KindProgress, runInfo{}, t.ID)
+		if err == nil {
+			err = h.saveOwnerConfirms(t.ID, func(t *Trigger) { t.OwnerTold = told.Ref })
+		}
+		if err != nil {
 			log.Printf("ext: tell the owner about %s: %v", t.ID, err)
 		}
 	}

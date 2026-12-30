@@ -20,7 +20,7 @@ import (
 // more. Both hold the store's lock, so a call is either dropped or taken. One
 // already taken has gone out, and is reported as such.
 
-const confirmWithdrawn = "确认消息已撤回或改过"
+const confirmWithdrawn = "确认已撤回或过期"
 
 func (a *ConvAsk) dropConfirm(i int, reason string, now time.Time) {
 	a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
