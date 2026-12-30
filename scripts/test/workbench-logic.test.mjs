@@ -17,7 +17,7 @@ function loadWorkbench(files, globals = {}) {
 }
 
 test("Today classifies pending decisions, reviews, timers and errors in time order", () => {
-  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
   const now = new Date(2026, 10, 30, 12);
   const at = (hours) => new Date(now.getTime() + hours * hour).toISOString();
   const snapshot = {
@@ -74,7 +74,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
 });
 
 test("Today keeps routine timers on the timeline and surfaces active unified alerts and decisions", () => {
-  const wb = loadWorkbench(["text", "today-data", "today-status"]);
+  const wb = loadWorkbench(["text", "snooze", "today-data", "today-status"]);
   wb.duomuWorkbenchShell = { inboxPath: "#/auto/inbox", messagesPath: "#/wb/_/messages" };
   const now = new Date(2026, 10, 30, 12);
   const at = now.toISOString();
@@ -207,7 +207,7 @@ test("Today keeps running sessions with the same ID from different agent kinds",
 });
 
 test("Today distinguishes recorded outcomes from progress and a planned release", () => {
-  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
   const start = new Date(2026, 10, 30);
   const end = new Date(2026, 11, 1);
   const at = (hours) => new Date(start.getTime() + hours * hour).toISOString();
@@ -238,7 +238,7 @@ test("Today distinguishes recorded outcomes from progress and a planned release"
 });
 
 test("Today renders an empty archive and ignores outcomes without text", () => {
-  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
   const start = new Date(2026, 10, 30);
   const end = new Date(2026, 11, 1);
   const at = new Date(start.getTime() + hour).toISOString();
@@ -274,7 +274,7 @@ test("snooze offers future times only", () => {
 test("workbench readouts count visible unread conversations, today-only data and active tasks", () => {
   const now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };
-  const { duomuWorkbenchReadouts, duomuWorkbenchShell } = loadWorkbench(["shell", "readouts"], { Date: Clock });
+  const { duomuWorkbenchReadouts, duomuWorkbenchShell } = loadWorkbench(["shell", "snooze", "readouts"], { Date: Clock });
   const { project } = duomuWorkbenchReadouts.mount({});
   const modules = [
     { id: "inbox", url: "auto:inbox" },
@@ -316,7 +316,7 @@ test("workbench readouts count visible unread conversations, today-only data and
 });
 
 test("workbench shows extension readiness while home feeds are still loading", async () => {
-  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "snooze", "readouts"], {
     AbortController, setInterval: () => 1, clearInterval() {},
   });
   const calls = [];
@@ -365,7 +365,7 @@ test("workbench shows extension readiness while home feeds are still loading", a
 test("workbench refreshes only when a home summary source changes", async () => {
   let now = 0, changes = 0;
   const Clock = class extends Date { static now() { return now; } };
-  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "snooze", "readouts"], {
     Date: Clock, AbortController, setInterval: () => 1,
     console: { warn() {} },
   });
@@ -406,7 +406,7 @@ test("workbench refreshes only when a home summary source changes", async () => 
 });
 
 test("Today holds a line for each reading and summary the hub is going to answer for", async () => {
-  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "snooze", "readouts"], {
     AbortController, setInterval: () => 1, clearInterval() {}, console: { warn() {} },
   });
   const view = (key, name, state = "ready") => ({ key, name, state, capabilities: ["render"] });
@@ -447,24 +447,28 @@ test("Today holds a line for each reading and summary the hub is going to answer
 
 // A hub shared by every page that is given it, as the snoozes API behaves.
 function snoozeHub(now) {
-  let rev = 1, items = {}, broken = false;
-  const view = () => ({ rev, items: Object.fromEntries(Object.entries(items).filter(([, until]) => until).map(([id, until]) => [id, { until, due: until <= now() }])) });
+  let rev = 1, items = {}, revs = {}, broken = false;
+  const calls = [], refuse = (status, code, data) => { throw Object.assign(new Error(code), { status, code, data }); };
+  const view = () => ({ rev, items: Object.fromEntries(Object.entries(items).map(([id, until]) => [id, { until, rev: revs[id], due: until > 0 && until <= now() }])) });
   return {
-    view, items: () => items, break: (on) => { broken = on; },
+    view, calls, items: () => items, break: (on) => { broken = on; },
     api: async (path, { body }) => {
       assert.equal(path, "/api/wb/snooze");
+      calls.push(body);
       if (broken) throw Object.assign(new Error("没有保存成功，请稍后重试"), { status: 503, code: "snooze_save" });
       const until = body.cancel ? 0 : body.until || now() + body.for_sec * 1000;
       if (!body.cancel && until <= now()) throw Object.assign(new Error("past"), { status: 400, code: "snooze_time" });
       if (body.id === "settled") throw Object.assign(new Error("已经处理过了"), { status: 409, code: "snooze_settled" });
-      if (!(body.migrate && body.id in items)) { items = { ...items, [body.id]: until }; rev += 1; }
+      if (body.id.startsWith("dialog")) refuse(409, "snooze_local");
+      if (body.undoes && body.undoes !== revs[body.id]) refuse(409, "snooze_changed", { wb_snoozes: view() });
+      if (!(body.migrate && body.id in items)) { items = { ...items, [body.id]: until }; rev += 1; revs = { ...revs, [body.id]: rev }; }
       return JSON.parse(JSON.stringify(view()));
     },
   };
 }
 
-function snoozePage(hub, now, marks = null) {
-  const Clock = class extends Date { static now() { return now(); } };
+function snoozePage(hub, now, marks = null, item = (id) => ({ id })) {
+  const Clock = class extends Date { constructor(...args) { super(...(args.length ? args : [now()])); } static now() { return now(); } };
   const { duomuWorkbenchSnooze, duomuWorkbenchTools } = loadWorkbench(["snooze", "tools"], { Date: Clock, console: { warn() {} } });
   let shown = hub.view(), stored = marks;
   const store = duomuWorkbenchSnooze.mount({
@@ -484,11 +488,13 @@ function snoozePage(hub, now, marks = null) {
   const page = { store, toasts, home: 0, stored: () => stored, sync: (view = hub.view()) => { shown = view; } };
   const tools = duomuWorkbenchTools.mount({
     $, esc: String, busy() {}, viewport: { addEventListener() {} }, storage: store,
-    item: (id) => ({ id }), active: () => true, goHome() { page.home += 1; }, refresh() {},
+    item, active: () => true, goHome() { page.home += 1; }, refresh() {},
     toast: (text, tone, opts) => toasts.push({ text, tone, undo: opts?.action.onClick }),
   });
   page.snooze = async (id, dataset) => {
     await tools.handleReview({ dataset: { wbItem: id, wbTriageAction: "snooze" } });
+    page.offered = $("#wb-snooze-options").innerHTML || "";
+    if (!$("#wb-snooze").open) return;
     const option = { dataset: Object.fromEntries(Object.entries(dataset).map(([k, v]) => [k, String(v)])) };
     await $("#wb-snooze").listeners.get("click")({ target: { closest: () => option } });
   };
@@ -509,6 +515,19 @@ test("a snooze is saved on the hub, undone there, and never undoes another devic
   assert.equal(a.store.read().e1.at, now() + 2 * hour);
   await a.toasts[0].undo();
   assert.equal(hub.items().e1, now() + 2 * hour, "the later change stands");
+  assert.equal(a.toasts.at(-1).tone, "attn", "and says it was not undone");
+
+  // The same when this page has not heard of the change, or it picked the same time.
+  await a.snooze("e3", { wbSnoozeAt: now() + hour });
+  await b.snooze("e3", { wbSnoozeAt: now() + hour });
+  await a.toasts.at(-1).undo();
+  assert.equal(hub.items().e3, now() + hour, "an unseen change stands");
+  await b.snooze("e3", { wbSnoozeAt: now() + 3 * hour });
+  await a.snooze("e3", { wbSnoozeAt: now() + 4 * hour });
+  const undoA = a.toasts.at(-1).undo;
+  await b.snooze("e3", { wbSnoozeAt: now() + 5 * hour });
+  await undoA();
+  assert.equal(a.store.read().e3.at, now() + 5 * hour, "the refusal brings this page up to date");
 
   await b.toasts[0].undo();
   assert.equal(hub.items().e1, now() + hour, "undo goes back to the earlier time");
@@ -559,7 +578,7 @@ test("this browser's old snoozes move to the hub once and never replace its reco
   const mark = (at, state = "snoozed") => ({ at, state });
   const page = snoozePage(hub, now, { keep: mark(now() + hour), newer: mark(now() + hour), cancelled: mark(now() + hour),
     settled: mark(now() + hour), past: mark(now() - 1), done: mark(now(), "done") });
-  assert.equal(page.store.read().keep.at, now() + hour, "still put off before it has moved");
+  assert.equal(page.store.read().keep.state, undefined, "shown until it has moved: a missed reminder is worse than an extra one");
   hub.break(true);
   await page.store.migrate();
   assert.ok(page.stored().keep, "kept for another try");
@@ -572,8 +591,75 @@ test("this browser's old snoozes move to the hub once and never replace its reco
   assert.equal(page.stored(), null);
 });
 
+test("putting off a dialog or a required choice stays in this browser", async () => {
+  let clock = new Date(2026, 10, 30, 12).getTime();
+  const now = () => clock, hub = snoozeHub(now);
+  const { duomuWorkbenchSnooze: { markOf, isLater } } = loadWorkbench(["snooze"]);
+  const item = (id) => ({ id, snoozeHere: true, expiresAt: new Date(now() + 60_000).toISOString() });
+  const later = (page, id, here = true) => isLater(markOf(page.store.read(), id, here), now());
+  // One left by an earlier version, and one put off now.
+  const page = snoozePage(hub, now, { dialog0: { state: "snoozed", at: now() + 3 * hour } }, item), other = snoozePage(hub, now, null, item);
+  assert.ok(later(page, "dialog0"));
+  await page.store.migrate();
+  await page.store.migrate();
+  assert.equal(hub.calls.length, 1, "asked once whether the hub takes it");
+  assert.ok(later(page, "dialog0"), "kept as it was");
+
+  await page.snooze("dialog1", { wbSnoozeAt: 0, wbSnoozeFor: 3600 });
+  assert.equal(page.home, 1);
+  assert.ok(later(page, "dialog1"));
+  await page.store.migrate();
+  assert.equal(hub.calls.length, 1, "nothing is sent to the hub");
+  other.sync();
+  assert.equal(later(other, "dialog1"), false);
+  assert.equal(later(page, "dialog1", false), false, "a mark kept here never hides an ordinary item");
+  await page.snooze("dialog1", { wbSnoozeAt: now() + 2 * hour });
+  await page.toasts.at(-1).undo();
+  assert.equal(page.store.read().dialog1.here.at, now() + hour);
+  await page.toasts[0].undo();
+  assert.equal(later(page, "dialog1"), false);
+  clock += 4 * hour;
+  assert.equal(later(page, "dialog0"), false, "due by this browser's clock");
+});
+
+test("Today keeps local and shared snoozes to the items they are for", () => {
+  const { duomuWorkbenchTodayData, duomuWorkbenchReadouts } = loadWorkbench(["text", "snooze", "today-data", "shell", "readouts"]);
+  const now = new Date(2026, 10, 30, 12), at = new Date(now.getTime() - hour).toISOString(), shared = { state: "snoozed", at: now.getTime() + hour };
+  const mark = { ...shared, here: true };
+  const active = (triageReview) => duomuWorkbenchTodayData.agendaItems({
+    pending: [{ id: "plain", summary: "看结果", at }, { id: "must", summary: "选方案", at, options: ["甲"], require_choice: true }],
+    entries: [{ id: "dialog", role: "event", ref: "w", text: "等你确认", at, ask: { pane: "p1", choices: ["Yes"] } }],
+    workers: [{ name: "w", status: "blocked" }], triageReview,
+  }, [], now);
+  assert.equal(active({}).active, 3);
+  const all = (value) => Object.fromEntries(["plain", "must", "dialog"].map((id) => [id, value]));
+  const synced = active(all(shared));
+  assert.deepEqual([...synced.pending.values()].filter((item) => !item.review).map((item) => item.id).sort(), ["dialog", "must"]);
+  assert.equal(synced.active, 2);
+  const local = active(all({ here: mark }));
+  assert.deepEqual([...local.pending.values()].filter((item) => !item.review).map((item) => item.id), ["plain"]);
+  assert.equal(local.pending.get("dialog").review.here, true);
+  const count = (triageReview) => duomuWorkbenchReadouts.mount({}).project({}, { triageReview: Object.fromEntries(Object.entries(triageReview).map(([id, m]) =>
+    [id, { ...m, at: Date.now() + hour, ...(m.here ? { here: { ...m.here, at: Date.now() + hour } } : {}) }])),
+  pending: [{ id: "plain" }, { id: "must", require_choice: true }] }).collie.pending;
+  assert.equal(count(all(shared)), 1);
+  assert.equal(count(all({ here: mark })), 1);
+});
+
+test("no time past a question's own end is offered", async () => {
+  const now = () => new Date(2026, 10, 30, 12).getTime(), hub = snoozeHub(now); // Monday noon
+  const until = (ms) => snoozePage(hub, now, null, (id) => ({ id, expiresAt: ms && new Date(now() + ms).toISOString() }));
+  const offered = async (page) => { await page.snooze("e1", { wbSnoozeAt: now() + hour }); return (page.offered.match(/data-wb-snooze-at/g) || []).length; };
+  assert.equal(await offered(until(null)), 4);
+  assert.equal(await offered(until(day)), 3);
+  assert.equal(await offered(until(2 * hour)), 1);
+  const late = until(hour / 2);
+  assert.equal(await offered(late), 0);
+  assert.deepEqual([late.home, late.toasts.map((toast) => toast.tone)], [0, ["attn"]]);
+});
+
 test("Today shows a snoozed item again when the hub says it is due, even on a slow clock", () => {
-  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "snooze", "today-data"]);
   const now = new Date(2026, 10, 30, 12), until = now.getTime() + 5 * 60_000;
   const at = (due, when = now) => duomuWorkbenchTodayData.agendaItems({
     pending: [{ id: "e1", summary: "选部署方式", at: new Date(now.getTime() - hour).toISOString() }], entries: [], workers: [],
@@ -585,7 +671,7 @@ test("Today shows a snoozed item again when the hub says it is due, even on a sl
 });
 
 test("a triage answer goes to the shared decision, never to this browser's marks", async () => {
-  const { duomuWorkbenchTools } = loadWorkbench(["text", "today-data", "tools"]);
+  const { duomuWorkbenchTools } = loadWorkbench(["text", "snooze", "today-data", "tools"]);
   const calls = [], writes = [], toasts = [];
   let home = 0, settles = true, release;
   const draft = { value: "请核对后说明", focus() {} };
@@ -631,7 +717,7 @@ test("a triage answer goes to the shared decision, never to this browser's marks
 });
 
 test("triage offers the same settling buttons as the chat card", () => {
-  const { duomuWorkbenchTriage } = loadWorkbench(["text", "today-data", "triage"]);
+  const { duomuWorkbenchTriage } = loadWorkbench(["text", "snooze", "today-data", "triage"]);
   const actions = (extra) => {
     const html = duomuWorkbenchTriage.render({ esc: String, ico: () => "", item: { id: "e1", title: "事项", context: [], href: "#/d/e1", ...extra } });
     return Array.from(html.matchAll(/data-wb-triage-action="([a-z]+)"/g), (m) => m[1]).sort();

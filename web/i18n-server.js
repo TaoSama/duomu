@@ -489,6 +489,9 @@
   const SERVER_ERROR_CODES = {
     snooze_settled: ["已经处理过了", "Already resolved"],
     snooze_time: ["稍后的时间要在将来，最多 30 天", "Pick a time within the next 30 days"],
+    snooze_local: ["这件事只能在当前设备上稍后", "This can only be snoozed on this device"],
+    snooze_changed: ["稍后的时间已在别处改过，没有撤销", "Snooze was changed elsewhere, so it was not undone"],
+    snooze_expires: ["到那时这件事已经过期，请选早一点的时间", "It will have expired by then. Pick an earlier time"],
     snooze_save: ["没有保存成功，请稍后重试", "Not saved. Please try again later"],
     invalid_request: ["请求格式无效", "Invalid request format"],
     missing_pane_id: ["缺少会话窗格标识，请刷新后再试", "Missing session pane ID — refresh and try again"],

@@ -3,7 +3,8 @@
   const hour = 60 * 60 * 1000;
   const validID = (id) => /^[a-z0-9-]+$/.test(id || "");
 
-  function snoozeOptions(now) {
+  // Times from now on, leaving out those the item would not live to see.
+  function snoozeOptions(now, end = Infinity) {
     const dateAt = (days, hour) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour).getTime();
     const options = [
       [tx("wb.snooze1h", "一小时后"), now.getTime() + hour, hour / 1000],
@@ -11,7 +12,7 @@
       [tx("wb.snoozeTomorrow", "明早"), dateAt(1, 9)],
       [tx("wb.snoozeSat", "周六"), dateAt((6 - now.getDay() + 7) % 7 || 7, 9)],
     ];
-    return options.filter(([, at]) => at > now.getTime());
+    return options.filter(([, at]) => at > now.getTime() && at < end);
   }
 
   const askStorageKey = "duomu.workbench.asks";
@@ -169,12 +170,6 @@
 
     const failed = (err) => toast(globalThis.DuomuI18n?.localizeServerError?.(err) ?? err.message, "attn");
 
-    async function undoSnooze(id, at, previous) {
-      if (storage.read()[id]?.at !== at) return; // changed since, maybe on another device
-      await storage.save(id, previous?.at > Date.now() ? { until: previous.at } : { cancel: true });
-      refresh();
-    }
-
     async function handleReview(button) {
       const id = button.dataset.wbItem;
       const current = validID(id) ? item(id) : null;
@@ -198,8 +193,9 @@
         }
         case "snooze": {
           if (snooze().open) return;
+          const choices = snoozeOptions(new Date(), current.snoozeHere ? undefined : Date.parse(current.expiresAt) || undefined);
+          if (!choices.length) { toast(tx("wb.snoozeTooLate", "这件事快过期了，不能再稍后"), "attn"); return; }
           snoozing = id;
-          const choices = snoozeOptions(new Date());
           $("#wb-snooze-options").innerHTML = choices.map(([label, at, seconds]) =>
             `<button class="wb-item" type="button" data-wb-snooze-at="${at}"${seconds ? ` data-wb-snooze-for="${seconds}"` : ""}><span>${label}</span><time>${esc(formatDate(at))}</time></button>`
           ).join("");
@@ -226,21 +222,21 @@
 
     async function chooseSnooze(event) {
       const option = event.target.closest("[data-wb-snooze-at]"), id = snoozing;
-      if (!option || !validID(id) || !active(id) || !item(id) || acting.has(id)) return;
+      const current = option && validID(id) && active(id) && !acting.has(id) ? item(id) : null;
+      if (!current) return;
       const { wbSnoozeAt, wbSnoozeFor } = option.dataset;
       const when = wbSnoozeFor ? { for_sec: Number(wbSnoozeFor) } : { until: Number(wbSnoozeAt) };
       const button = $(`[data-wb-triage-action="snooze"][data-wb-item="${id}"]`);
-      const previous = storage.read()[id];
       snooze().close();
       acting.add(id);
       busy(button, true);
       try {
         // Every device follows the hub, so nothing changes here until it has saved.
-        const { until } = await storage.save(id, when);
+        const { until, undo } = await storage.save(id, when, current.snoozeHere);
         refresh();
         afterOverlayBack(() => { if (active(id)) goHome(); });
         toast(tx("wb.snoozedUntil", "{time} 再显示", { time: formatDate(until) }), "", { ms: 5000, action: { label: tx("common.undo", "撤销"),
-          onClick: () => undoSnooze(id, until, previous).catch(failed) } });
+          onClick: () => undo().catch(failed).finally(refresh) } });
       } catch (err) { failed(err); } finally { acting.delete(id); busy(button, false); }
     }
 

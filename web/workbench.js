@@ -779,7 +779,7 @@
     }
     function runRefreshAgenda() {
       cancelAgendaRAF();
-      void review.migrate?.();
+      void review.migrate?.().then((moved) => { if (moved) refreshAgenda(); });
       if (cfg && (isOverview() || cur === "_/settings")) { render(); return; }
       const today = onAgenda();
       const prepared = agenda.prepare(today ? snapshot() : agendaInputs(), today);

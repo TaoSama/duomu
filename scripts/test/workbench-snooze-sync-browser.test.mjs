@@ -21,24 +21,30 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // One store behind every page opened on it, pushed to all of them on a change.
+// Its clock decides what is due, as the hub's does.
 function sharedHub() {
-  const pages = [], until = new Map();
+  const pages = [], until = new Map(), revs = new Map();
   let rev = 10;
+  const put = (id, at) => { until.set(id, at); rev += 1; revs.set(id, rev); };
   const hub = {
-    until, failing: false,
-    view: () => ({ rev, items: Object.fromEntries([...until].filter(([, at]) => at).map(([id, at]) => [id, { until: at }])) }),
+    until, failing: false, ahead: 0, saves: [],
+    view: () => ({ rev, items: Object.fromEntries([...until].map(([id, at]) => [id, { until: at, rev: revs.get(id), due: at > 0 && at <= Date.now() + hub.ahead }])) }),
     push: () => Promise.all(pages.map((page) => page.evaluate((view) => window.demoWbSnoozes(view), hub.view()))),
-    async set(id, at) { until.set(id, at); rev += 1; await hub.push(); },
+    async set(id, at) { put(id, at); await hub.push(); },
+    async tick(ahead) { hub.ahead = ahead; rev += 1; await hub.push(); },
     async save(body) {
+      hub.saves.push(body);
       if (hub.failing) return { status: 503, data: { error: "没有保存成功，请稍后重试", code: "snooze_save" } };
+      if (body.undoes && body.undoes !== revs.get(body.id)) {
+        return { status: 409, data: { error: "稍后的时间已在别处改过，没有撤销", code: "snooze_changed", wb_snoozes: hub.view() } };
+      }
       if (!(body.migrate && until.has(body.id))) {
-        until.set(body.id, body.cancel ? 0 : body.until || Date.now() + body.for_sec * 1000);
-        rev += 1;
+        put(body.id, body.cancel ? 0 : body.until || Date.now() + body.for_sec * 1000);
         setTimeout(() => hub.push().catch(() => {}), 0); // pages may have closed
       }
       return { status: 200, data: hub.view() };
     },
-    async open(t, lang, width, height, marks) {
+    async open(t, lang, width, height, marks, query = "") {
       const context = await browser.newContext({ viewport: { width, height }, hasTouch: width < 760, isMobile: width < 600,
         serviceWorkers: "block", reducedMotion: "reduce" });
       t.after(() => context.close());
@@ -61,7 +67,7 @@ function sharedHub() {
       const page = await context.newPage();
       page.setDefaultTimeout(8000);
       page.on("pageerror", (err) => errors.push(err.message));
-      await page.goto(`${DEMO}#/wb`, { waitUntil: "networkidle" });
+      await page.goto(`${DEMO}${query}#/wb`, { waitUntil: "networkidle" });
       await page.waitForSelector("#wb-today-attention");
       await page.addStyleTag({ content: ".demo-badge { display: none !important; }" }); // it covers the toast on a phone
       pages.push(page);
@@ -118,10 +124,46 @@ for (const [lang, width, height] of SIZES) {
     await there.waitForFunction((text) => [...document.querySelectorAll(".wb-triage-source > span")].some((n) => n.textContent === text), lang === "en" ? "Snoozed" : "已稍后");
     await back(there);
 
-    await hub.set(id, Date.now() - 1);
+    // The hub's clock says it is due, though its time is still ahead by both pages'.
+    const at = hub.until.get(id);
+    await hub.tick(2 * HOUR);
     await Promise.all([listed(here, id), listed(there, id)]);
+    assert.equal(hub.until.get(id), at);
   });
 }
+
+test("an undo that another browser has overtaken says so and follows that change", async (t) => {
+  const hub = sharedHub(), page = await hub.open(t, "en", 390, 844), id = await firstItem(page);
+  await snooze(page, id);
+  const undo = page.locator(".toast-act").first();
+  await undo.waitFor();
+  const at = hub.until.get(id);
+  await hub.set(id, at); // the same time, picked elsewhere
+  await undo.click();
+  await page.getByText("Snooze was changed elsewhere, so it was not undone").waitFor();
+  assert.equal(hub.until.get(id), at);
+  await hidden(page, id);
+});
+
+test("a terminal dialog is put off in this browser only", async (t) => {
+  const hub = sharedHub(), id = "e190";
+  const [here, there] = await Promise.all([hub.open(t, "zh", 390, 844, null, "?worker-dialog"), hub.open(t, "en", 1280, 800, null, "?worker-dialog")]);
+  const waiting = (page) => page.locator("[data-wb-today-count]").first().textContent();
+  const counts = (page, n) => page.waitForFunction((want) => document.querySelector("[data-wb-today-count]")?.textContent === want, String(n));
+  const all = Number(await waiting(here));
+  await counts(there, all);
+  await snooze(here, id);
+  await counts(here, all - 1);
+  await show(here, id);
+  await here.waitForFunction(() => [...document.querySelectorAll(".wb-triage-source > span")].some((n) => n.textContent === "本机已稍后"));
+  await hub.push();
+  await counts(there, all);
+  await show(there, id);
+  await there.locator(".wb-triage .ask .choice").first().waitFor();
+  assert.deepEqual(hub.saves, [], "nothing was sent to the hub");
+  await here.reload({ waitUntil: "networkidle" });
+  await counts(here, all - 1);
+});
 
 test("a save that fails keeps the item and says so", async (t) => {
   const hub = sharedHub(), page = await hub.open(t, "en", 390, 844), id = await firstItem(page);
@@ -132,6 +174,16 @@ test("a save that fails keeps the item and says so", async (t) => {
   assert.equal(await page.locator('[data-wb-triage-action="snooze"]').isEnabled(), true);
   await back(page);
   await listed(page, id);
+});
+
+test("an old browser's snooze hides nothing the hub has cancelled or could not take", async (t) => {
+  const hub = sharedHub(), other = await hub.open(t, "zh", 1280, 800), id = await firstItem(other);
+  hub.failing = true;
+  const mark = { [id]: { state: "snoozed", at: Date.now() + 2 * HOUR } };
+  const page = await hub.open(t, "zh", 390, 844, mark);
+  await listed(page, id); // the hub could not take it
+  await hub.set(id, 0);
+  await Promise.all([listed(page, id), listed(other, id)]);
 });
 
 test("an old browser's snooze moves to the hub and then hides everywhere", async (t) => {
@@ -166,9 +218,11 @@ test("a saved snooze always returns to Today on a phone", async (t) => {
   }
 });
 
-for (const [lang, width] of [["zh", 360], ["en", 360], ["zh", 390], ["en", 390]]) {
-  test(`every action under an item shows its whole label (${width}px ${lang})`, async (t) => {
+// The last one stands in for a phone whose font runs a little wider than this machine's.
+for (const [lang, width, spacing] of [["zh", 360], ["en", 360], ["zh", 390], ["en", 390], ["en", 360, "0.2px"]]) {
+  test(`every action under an item shows its whole label (${width}px ${lang}${spacing ? ", wider font" : ""})`, async (t) => {
     const page = await sharedHub().open(t, lang, width, 844);
+    if (spacing) await page.addStyleTag({ content: `.wb-triage-actions .btn { letter-spacing: ${spacing}; }` });
     await show(page, await firstItem(page));
     const bar = await page.evaluate(() => {
       const box = document.querySelector(".wb-triage-actions").getBoundingClientRect();
@@ -190,6 +244,6 @@ for (const [lang, width] of [["zh", 360], ["en", 360], ["zh", 390], ["en", 390]]
       assert.ok(button.left >= (bar.buttons[i - 1]?.right ?? bar.left) - 0.01, `${button.label} overlaps: ${seen}`);
     });
     assert.ok(bar.buttons[0].room >= 6, `the filled button is cramped: ${seen}`);
-    assert.ok(bar.buttons.at(-1).right <= bar.right, seen);
+    assert.ok(bar.buttons.at(-1).right <= bar.right, `the last button is cut off: ${seen}`);
   });
 }

@@ -484,7 +484,7 @@ function mountTodayHarness({ nowMs, intlSpy }) {
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["list-fold.js", "workbench-shell.js", "workbench-text.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+  for (const file of ["list-fold.js", "workbench-shell.js", "workbench-text.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   return {
@@ -762,7 +762,7 @@ test("#9 s12#3: workbench.refreshAgenda coalesces multiple SSE calls within one 
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   let agendaCalls = 0;
@@ -816,7 +816,7 @@ test("#10 s12#7: workbench remembers and restores scroll positions for modules, 
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const wbMain = doc.querySelector("#wb-main");
@@ -1189,7 +1189,7 @@ test("R1 P1#3 (#9): runtime timezone change invalidates cached Intl.DateTimeForm
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const fixedNowMs = RealDate.parse("2026-12-21T10:00:00Z"); // 18:00 Asia/Shanghai, 10:00 UTC
@@ -1245,7 +1245,7 @@ test("R1 P1#4 (#10): interrupted async extension load keeps 650px snapshot, asyn
   });
   ctx.globalThis = ctx;
   ctx.window.duomuTasks = { projectLabels: () => (p) => p };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const wbMain = doc.querySelector("#wb-main");
@@ -1562,7 +1562,7 @@ test("R2 P1#1 (#9): switching same-winter-offset timezones (America/Chicago -> A
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
 

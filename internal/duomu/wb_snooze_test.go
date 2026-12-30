@@ -39,6 +39,16 @@ func (d *snoozeHub) ask() string {
 	return e.ID
 }
 
+// check asks for an acknowledgement, which never expires.
+func (d *snoozeHub) check() string {
+	d.t.Helper()
+	e, _, err := d.reply(mainThread, "看一下部署结果", "", nil, true, nil, nil, "", "", "")
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return e.ID
+}
+
 func (d *snoozeHub) send(token string, body any, want int) wbSnoozeView {
 	d.t.Helper()
 	raw, err := json.Marshal(body)
@@ -74,7 +84,7 @@ func (d *snoozeHub) seen(id string) (wbSnoozeItem, bool) {
 		d.t.Fatalf("snapshots differ: %+v, %+v", full, compact)
 	}
 	item, ok := full.Items[id]
-	return item, ok
+	return item, ok && item.Until > 0
 }
 
 func (d *snoozeHub) stored() int {
@@ -88,12 +98,12 @@ func (d *snoozeHub) stored() int {
 
 func TestWbSnoozeComesDueByTheHubsClock(t *testing.T) {
 	d := newSnoozeHub(t)
-	id := d.ask()
+	id := d.check()
 	ch, stop := d.subscribe()
 	defer stop()
 	v := d.post(map[string]any{"id": id, "for_sec": 3600}, http.StatusOK)
 	until := d.at.Add(time.Hour).UnixMilli()
-	if v.Items[id] != (wbSnoozeItem{Until: until}) {
+	if item := v.Items[id]; item.Until != until || item.Due {
 		t.Fatalf("saved %+v, want until %d", v, until)
 	}
 	select {
@@ -263,7 +273,7 @@ func TestWbSnoozeReachesTheStandby(t *testing.T) {
 	defer old.releaseHubLiveLock()
 	h.srv.setSuper(old)
 	until := time.Now().Add(time.Hour).UnixMilli()
-	if _, err := h.ha.db.Exec(`INSERT INTO wb_snoozes(id, until, updated_at) VALUES('e1', ?, ?)`, until, until); err != nil {
+	if _, err := h.ha.db.Exec(`INSERT INTO wb_snoozes(id, until, updated_at, rev) VALUES('e1', ?, ?, 1)`, until, until); err != nil {
 		t.Fatal(err)
 	}
 	path, _, sha, cleanup, err := h.ha.buildConsistentDBSnapshotFile(t.Context())
@@ -280,5 +290,147 @@ func TestWbSnoozeReachesTheStandby(t *testing.T) {
 	<-next.searchBackfillDone
 	if got := next.wbSnoozeViewLocked().Items["e1"].Until; got != until {
 		t.Fatalf("standby has until %d, want %d", got, until)
+	}
+}
+
+// An agent waits on a dialog or a required choice, so neither is put off on
+// every device; a mark left from before one became that is let go.
+func TestWbSnoozeNeverHidesWhatAnAgentWaitsOn(t *testing.T) {
+	for name, wait := range map[string]func(*Super, *Entry){
+		"dialog": func(sp *Super, e *Entry) {
+			sp.st.Workers["w1"] = &Worker{Name: "w1", PaneID: "p1", Status: "blocked"}
+			e.Ref, e.Ask = "w1", &DialogAsk{Pane: "p1", Choices: []string{"Yes", "No"}}
+		},
+		"required choice": func(sp *Super, e *Entry) {
+			e.Ref, e.Tone = "run", "leader-decision"
+			sp.leaders.runs = map[string]leaderRun{"run": {State: "waiting_human", Decision: e.ID}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newSnoozeHub(t)
+			id := d.ask()
+			d.post(map[string]any{"id": id, "for_sec": 3600}, http.StatusOK)
+			d.mu.Lock()
+			ensureMap(&d.st.Workers)
+			for _, e := range d.st.Entries {
+				if e.ID == id {
+					wait(d.Super, e)
+				}
+			}
+			if got := d.decisionLocked(id); got == nil || got.Status != decisionOpen || got.Kind != kindDialog && !got.RequireChoice {
+				t.Fatalf("fixture is %+v", got)
+			}
+			d.mu.Unlock()
+			d.sweepWbSnoozes()
+			if _, ok := d.seen(id); ok || d.stored() != 0 {
+				t.Fatal("still put off on every device")
+			}
+			until := d.at.Add(time.Hour).UnixMilli()
+			d.post(map[string]any{"id": id, "for_sec": 3600}, http.StatusConflict)
+			d.post(map[string]any{"id": id, "until": until, "migrate": true}, http.StatusConflict)
+			if d.stored() != 0 {
+				t.Fatal("a refused request was saved")
+			}
+			d.post(map[string]any{"id": id, "cancel": true}, http.StatusOK)
+		})
+	}
+}
+
+func TestWbSnoozeUndoTakesBackOnlyItsOwnWrite(t *testing.T) {
+	d := newSnoozeHub(t)
+	id := d.ask()
+	until := d.at.Add(time.Hour).UnixMilli()
+	save := func() int64 {
+		return d.post(map[string]any{"id": id, "until": until}, http.StatusOK).Items[id].Rev
+	}
+	first, second := save(), save() // two devices picking the same time
+	if first == 0 || second <= first {
+		t.Fatalf("revs %d, %d", first, second)
+	}
+	d.post(map[string]any{"id": id, "cancel": true, "undoes": first}, http.StatusConflict)
+	if item, _ := d.seen(id); item.Until != until || item.Rev != second {
+		t.Fatalf("an older undo changed it: %+v", item)
+	}
+	d.at = d.at.Add(-time.Hour) // a clock set back must not reuse a rev
+	if err := d.loadWbSnoozes(); err != nil {
+		t.Fatal(err)
+	}
+	if third := save(); third <= second {
+		t.Fatalf("rev %d after %d", third, second)
+	} else {
+		d.post(map[string]any{"id": id, "cancel": true, "undoes": third}, http.StatusOK)
+	}
+	if _, ok := d.seen(id); ok {
+		t.Fatal("not undone")
+	}
+}
+
+func TestWbSnoozeCancelOutlastsAnOldBrowsersCopy(t *testing.T) {
+	d := newSnoozeHub(t)
+	id := d.check()
+	old := map[string]any{"id": id, "until": d.at.Add(8 * 24 * time.Hour).UnixMilli(), "migrate": true}
+	v := d.post(map[string]any{"id": id, "cancel": true}, http.StatusOK)
+	if item, ok := v.Items[id]; !ok || item.Until != 0 || item.Due {
+		t.Fatalf("devices are not told it was cancelled: %+v", v)
+	}
+	d.at = d.at.Add(7*24*time.Hour + time.Minute)
+	d.sweepWbSnoozes()
+	d.post(old, http.StatusOK)
+	if _, ok := d.seen(id); ok {
+		t.Fatal("an old copy put a cancelled item off again")
+	}
+	if wbSnoozeKeep <= wbSnoozeMax {
+		t.Fatal("a copy may outlive the record of its cancellation")
+	}
+}
+
+func TestWbSnoozeEndsBeforeTheQuestionDoes(t *testing.T) {
+	d := newSnoozeHub(t)
+	id, check := d.ask(), d.check()
+	d.mu.Lock()
+	var end *time.Time
+	for _, p := range d.pendingForScopeLocked(d.at, true) {
+		if p.ID == id {
+			end = p.ExpiresAt
+		} else if p.ExpiresAt != nil {
+			t.Errorf("%s is said to expire", p.ID)
+		}
+	}
+	d.mu.Unlock()
+	if end == nil {
+		t.Fatal("the page is not told when it expires")
+	}
+	for _, body := range []map[string]any{
+		{"id": id, "until": end.UnixMilli()},
+		{"id": id, "until": end.UnixMilli() + 1, "migrate": true},
+		{"id": id, "for_sec": int64(wbSnoozeMax / time.Second)},
+	} {
+		d.post(body, http.StatusBadRequest)
+	}
+	d.post(map[string]any{"id": id, "until": end.UnixMilli() - 1}, http.StatusOK)
+	d.post(map[string]any{"id": check, "for_sec": int64(wbSnoozeMax / time.Second)}, http.StatusOK)
+}
+
+// A deferred question does not expire, so any time up to the limit will do;
+// once it is back on the clock, a time past its end no longer hides it.
+func TestWbSnoozeFollowsADeferredQuestionsEnd(t *testing.T) {
+	d := newSnoozeHub(t)
+	id := d.ask()
+	month := map[string]any{"id": id, "for_sec": int64(wbSnoozeMax / time.Second)}
+	d.post(month, http.StatusBadRequest)
+	if status, _, err := d.setDeferredPending(id, true); err != nil || status != http.StatusOK {
+		t.Fatalf("defer: %v, %v", status, err)
+	}
+	d.post(month, http.StatusOK)
+	d.sweepWbSnoozes()
+	if _, ok := d.seen(id); !ok {
+		t.Fatal("not put off")
+	}
+	if status, _, err := d.setDeferredPending(id, false); err != nil || status != http.StatusOK {
+		t.Fatalf("resume: %v, %v", status, err)
+	}
+	d.sweepWbSnoozes()
+	if _, ok := d.seen(id); ok {
+		t.Fatal("hidden until after it expires")
 	}
 }

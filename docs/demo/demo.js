@@ -777,8 +777,9 @@
   };
 
   let wbSnoozes = { rev: 1, items: {} };
+  // An item pushed in with its own due keeps it: the hub's clock may differ from this page's.
   const wbSnoozeView = () => ({ rev: wbSnoozes.rev, items: Object.fromEntries(Object.entries(wbSnoozes.items)
-    .map(([id, { until }]) => [id, { until, ...(until <= Date.now() ? { due: true } : {}) }])) });
+    .map(([id, item]) => [id, { due: item.until > 0 && item.until <= Date.now(), ...item }])) });
   // Stands in for another device's change arriving from the hub.
   window.demoWbSnoozes = (view) => { wbSnoozes = view; pushAll(); };
 
@@ -2691,10 +2692,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (!target || !(target.ask ? !target.ask.done : [true, false].some((main) => computePending(true, main).some((item) => item.id === id)))) {
         return json({ error: "已经处理过了", code: "snooze_settled" }, 409);
       }
+      if (target.ask || target.tone === "leader-decision") return json({ error: "这件事只能在当前设备上稍后", code: "snooze_local" }, 409);
+      if (body.undoes && wbSnoozes.items[id]?.rev !== body.undoes) {
+        return json({ error: "稍后的时间已在别处改过，没有撤销", code: "snooze_changed", wb_snoozes: wbSnoozeView() }, 409);
+      }
       if (!body.cancel && !(until > Date.now())) return json({ error: "稍后的时间要在将来，最多 30 天", code: "snooze_time" }, 400);
       if (!(body.migrate && wbSnoozes.items[id])) {
-        const { [id]: _, ...items } = wbSnoozes.items;
-        wbSnoozes = { rev: wbSnoozes.rev + 1, items: until ? { ...items, [id]: { until } } : items };
+        const rev = wbSnoozes.rev + 1;
+        wbSnoozes = { rev, items: { ...wbSnoozes.items, [id]: { until, rev } } };
         pushAll();
       }
       return json(wbSnoozeView());

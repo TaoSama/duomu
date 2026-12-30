@@ -696,7 +696,7 @@ test("R1 P1-2: minute clock ticks do not poll /api/wb/day-summary when date and 
   });
   ctx.globalThis = ctx;
   ctx.window = ctx;
-  for (const f of ["main-route.js", "i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
+  for (const f of ["main-route.js", "i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
   }
   const today = ctx.window.duomuWorkbenchToday.mount({
@@ -809,7 +809,7 @@ test("R2 P1-1 & P2-1: Today retries failed first load on online/visibility/snaps
   });
   ctx.globalThis = ctx;
   ctx.window = ctx;
-  for (const f of ["main-route.js", "i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
+  for (const f of ["main-route.js", "i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
   }
 
@@ -1075,7 +1075,7 @@ test("R3 P1-1 (continuous failure): 20 snapshot pushes during continuous 500s tr
   });
   ctx.globalThis = ctx;
   ctx.window = ctx;
-  for (const f of ["main-route.js", "i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
+  for (const f of ["main-route.js", "i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
   }
   const snap = { day_summary_rev: 1, pending: [], entries: [], workers: [], inbox: { convs: [] } };
@@ -1139,7 +1139,7 @@ test("R3 P1-1 (slow API): rapid snapshot pushes never abort an in-flight retry G
   });
   ctx.globalThis = ctx;
   ctx.window = ctx;
-  for (const f of ["main-route.js", "i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
+  for (const f of ["main-route.js", "i18n.js", "i18n-workbench.js", "workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-snooze.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today-brief.js", "workbench-today.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${f}`, import.meta.url), "utf8"), ctx);
   }
   const snap = { day_summary_rev: 1, pending: [], entries: [], workers: [], inbox: { convs: [] } };

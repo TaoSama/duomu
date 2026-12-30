@@ -12,6 +12,7 @@ const inboxSettingsSrc = fs.readFileSync(path.join(ROOT, "web/app-inbox-search-s
 const authStateSrc = fs.readFileSync(path.join(ROOT, "web/app-auth-state.js"), "utf8");
 const autoViewsSrc = fs.readFileSync(path.join(ROOT, "web/app-automation-views.js"), "utf8");
 const readoutsSrc = fs.readFileSync(path.join(ROOT, "web/workbench-readouts.js"), "utf8");
+const snoozeSrc = fs.readFileSync(path.join(ROOT, "web/workbench-snooze.js"), "utf8");
 const todayDataSrc = fs.readFileSync(path.join(ROOT, "web/workbench-today-data.js"), "utf8");
 
 function makeTimersHarness() {
@@ -385,6 +386,7 @@ test("workbench reloadTimers and readouts refreshTimers fetch fresh data on Toda
     setInterval: () => 1,
     clearInterval() {},
   });
+  vm.runInContext(snoozeSrc, todayCtx);
   vm.runInContext(todayDataSrc, todayCtx);
   vm.runInContext(todaySrc, todayCtx);
   const agenda = todayWin.duomuWorkbenchToday.mount({
@@ -433,6 +435,7 @@ test("workbench reloadTimers and readouts refreshTimers fetch fresh data on Toda
     Date, Map, Set, Array, Object, String, Number, Promise, console,
     setInterval: () => 1, clearInterval() {},
   });
+  vm.runInContext(snoozeSrc, roCtx);
   vm.runInContext(readoutsSrc, roCtx);
   const now = new Date();
   const laterToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 0).toISOString();
@@ -471,6 +474,7 @@ test("workbench readouts and today agenda exclude paused timers from upcoming co
   // workbench-today-data.js: paused timer's next_run must NOT produce a future event row, while its past last_run remains done.
   const todayWin = {};
   const todayCtx = vm.createContext({ window: todayWin, globalThis: todayWin, Date, Map, Set, Array, Object, String, Number, encodeURIComponent });
+  vm.runInContext(snoozeSrc, todayCtx);
   vm.runInContext(todayDataSrc, todayCtx);
   const { ordered } = todayWin.duomuWorkbenchTodayData.agendaItems(
     { entries: [], workers: [], pending: [], triageReview: {} },
@@ -494,6 +498,7 @@ test("workbench readouts and today agenda exclude paused timers from upcoming co
     setInterval: () => 0,
     clearInterval() {},
   });
+  vm.runInContext(snoozeSrc, roCtx);
   vm.runInContext(readoutsSrc, roCtx);
   const realNow = Date.now;
   Date.now = () => now.getTime();

@@ -32,11 +32,30 @@ func askEntry(e *Entry) bool {
 // askExpired: a --opt question nobody answered for a week is dropped; a
 // --check waits until it is seen.
 func askExpired(e *Entry, now time.Time) bool {
+	at := askExpiresAt(e)
+	return at != nil && !now.IsZero() && now.After(*at)
+}
+
+// askExpiresAt is when askExpired drops the question; nil if it never does.
+func askExpiresAt(e *Entry) *time.Time {
 	at := e.At
 	if e.ResumedAt != nil {
 		at = *e.ResumedAt
 	}
-	return !e.Check && !now.IsZero() && !at.IsZero() && now.Sub(at) > pendingMaxAge
+	if e.Check || at.IsZero() {
+		return nil
+	}
+	at = at.Add(pendingMaxAge)
+	return &at
+}
+
+// askExpiresAtLocked is when e stops waiting if nobody answers: never while it
+// is deferred, nor for a card that is settled by its own rules.
+func (sp *Super) askExpiresAtLocked(e *Entry) *time.Time {
+	if sp.st.isDeferred(e.ID) || e.Tone == dreamSkillCard || e.Tone == "leader-decision" {
+		return nil
+	}
+	return askExpiresAt(e)
 }
 
 // waitsLocked: the message at Entries[i] asks and is still unsettled.
