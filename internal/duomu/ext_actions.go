@@ -261,16 +261,24 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	}
 	callArgs := args
 	footer := ""
+	footerPref := ""
+	var takenConfirm ownerConfirm
+	if confirmClaim != nil {
+		takenConfirm = confirmClaim.confirm
+	}
 	if id == larkxID && larkActionSupportsFooter(name) {
-		if larkActionWantsFooter(args) && !h.extNoFooter(id) {
-			ri, by, started := h.actionFooterMeta(ctx, scope)
-			footer = h.renderExtFooter(id, ri, by, started)
-			if larkCredentialType(footer) != "" {
-				return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
-			}
-		} else if h.extNoFooter(id) && larkActionWantsFooter(args) {
+		suppressed := h.actionFooterSuppressed(id, scope, takenConfirm)
+		if suppressed {
 			callArgs = maps.Clone(args)
 			callArgs["ai_footer"] = false
+		} else if larkActionWantsFooter(args) {
+			ri, by, started := h.actionFooterMeta(ctx, scope, takenConfirm)
+			footer = h.renderExtFooter(id, ri, by, started)
+			if larkCredentialType(footer) != "" {
+				restoreConfirm()
+				return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
+			}
+			footerPref = footerEchoPrimaryPrefix(h.footer())
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.wait())
@@ -282,6 +290,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		Name:         name,
 		Args:         callArgs,
 		Footer:       footer,
+		FooterPrefix: footerPref,
 		RequestID:    ref,
 	}, &out)
 	h.audit(id, name, time.Since(started), err)
@@ -293,6 +302,9 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		if err := h.verifyExtActionResultScope(ctx, id, name, args, *scope, &out); err != nil {
 			return nil, err
 		}
+	}
+	if id == larkxID && larkActionSupportsFooter(name) {
+		h.recordLarkActionReceipt(id, name, ref, callArgs, footer, out.Items)
 	}
 	return &actionOut{ActionResult: out, Untrusted: a.Untrusted}, nil
 }
@@ -306,6 +318,58 @@ func larkActionSupportsFooter(name string) bool {
 	}
 }
 
+// recordLarkActionReceipt saves the sent/edited message_id from a larkx action
+// result into ext_outbox so oursAt recognizes Duomu's own outbound messages on
+// live echo or offline backfill even when custom or disabled footers are used.
+func (h *extHost) recordLarkActionReceipt(ext, action, ref string, args map[string]any, footer string, items []json.RawMessage) {
+	if h == nil || h.store == nil || ref == "" || action == "reply_doc_comment" {
+		return
+	}
+	chat := strings.TrimSpace(actionString(args, "chat"))
+	if chat == "" {
+		return
+	}
+	now := time.Now()
+	if h.sp != nil {
+		now = h.sp.now()
+	}
+	conv := convID(ext, chat)
+	text := strings.TrimSpace(actionString(args, "text"))
+	seen := map[string]bool{}
+	idx := 0
+	for _, raw := range items {
+		var item struct {
+			MessageID string `json:"message_id"`
+		}
+		if json.Unmarshal(raw, &item) != nil {
+			continue
+		}
+		mid := strings.TrimSpace(item.MessageID)
+		if mid == "" || seen[mid] {
+			continue
+		}
+		seen[mid] = true
+		itemRef := ref
+		if idx > 0 {
+			itemRef = fmt.Sprintf("%s-%d", ref, idx)
+		}
+		idx++
+		if err := h.store.putOut(&OutboxItem{
+			Ref:       itemRef,
+			Conv:      conv,
+			Kind:      extproto.KindPush,
+			Text:      text,
+			Footer:    footer,
+			MessageID: mid,
+			State:     extproto.DeliverySent,
+			At:        now,
+			DoneAt:    now,
+		}); err != nil {
+			log.Printf("ext %s: record action receipt %s (%s): %v", ext, action, mid, err)
+		}
+	}
+}
+
 func larkActionWantsFooter(args map[string]any) bool {
 	v, ok := args["ai_footer"]
 	if !ok || v == nil {
@@ -315,7 +379,84 @@ func larkActionWantsFooter(args map[string]any) bool {
 	return !ok || b
 }
 
-func (h *extHost) actionFooterMeta(ctx context.Context, scope *extCallerScope) (runInfo, string, time.Time) {
+func (h *extHost) actionFooterSuppressed(ext string, scope *extCallerScope, confirm ownerConfirm) bool {
+	if h == nil {
+		return false
+	}
+	if h.extNoFooter(ext) {
+		return true
+	}
+	if h.sp == nil {
+		return false
+	}
+	sp := h.sp
+	var (
+		ruleID       string
+		fallback     bool
+		hasWatchMeta bool
+	)
+	checkTrigger := func(t *Trigger) {
+		if t == nil || hasWatchMeta {
+			return
+		}
+		if t.WatchRuleID != "" || t.WatchNoAIFooter {
+			ruleID = t.WatchRuleID
+			fallback = t.WatchNoAIFooter
+			hasWatchMeta = true
+		}
+	}
+	sp.mu.Lock()
+	if confirm.ID != "" {
+		if confirm.Request != "" {
+			if t, err := sp.deliveryTriggerLocked(confirm.Request); err == nil && t != nil {
+				checkTrigger(t)
+			}
+		}
+		if !hasWatchMeta && (confirm.WatchRuleID != "" || confirm.WatchNoAIFooter) {
+			ruleID = confirm.WatchRuleID
+			fallback = confirm.WatchNoAIFooter
+			hasWatchMeta = true
+		}
+	} else if scope != nil {
+		for _, id := range []string{scope.OwnerRequest, scope.DefaultTrigger} {
+			if id == "" || hasWatchMeta {
+				continue
+			}
+			if t, err := sp.deliveryTriggerLocked(id); err == nil && t != nil {
+				checkTrigger(t)
+			}
+		}
+		if !hasWatchMeta && scope.IsWorker && scope.Who != "" {
+			if w := sp.st.Workers[scope.Who]; w != nil {
+				for _, id := range []string{w.ConvTrigger, w.LarkRequestTrigger} {
+					if id == "" || hasWatchMeta {
+						continue
+					}
+					if t, err := sp.deliveryTriggerLocked(id); err == nil && t != nil {
+						checkTrigger(t)
+					}
+				}
+			}
+		}
+		if !hasWatchMeta && scope.Who == routerName && sp.routerTurn != nil {
+			for _, id := range sp.routerTurn.Triggers {
+				if id == "" || hasWatchMeta {
+					continue
+				}
+				if t, err := sp.deliveryTriggerLocked(id); err == nil && t != nil {
+					checkTrigger(t)
+				}
+			}
+		}
+	}
+	sp.mu.Unlock()
+	if !hasWatchMeta {
+		return false
+	}
+	return sp.resolveWatchNoAIFooter(ruleID, fallback)
+}
+
+func (h *extHost) actionFooterMeta(ctx context.Context, scope *extCallerScope, confirm ownerConfirm) (runInfo, string, time.Time) {
 	if h == nil || h.sp == nil {
 		return runInfo{}, "你", time.Time{}
 	}
@@ -348,6 +489,9 @@ func (h *extHost) actionFooterMeta(ctx context.Context, scope *extCallerScope) (
 		} else if scope.Who == routerName {
 			isRtr = true
 		}
+	}
+	if trigID == "" && confirm.Request != "" {
+		trigID = confirm.Request
 	}
 	if trigID != "" {
 		if t := sp.callerTriggerLocked(trigID); t != nil {

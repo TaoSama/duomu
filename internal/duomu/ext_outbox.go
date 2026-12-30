@@ -54,6 +54,137 @@ func footerPrefix(tpl string) string {
 	return tpl
 }
 
+const footerSepTrimSet = " \t\r\n·•|/-—:："
+
+func trimFooterSeps(s string) string {
+	return strings.Trim(s, footerSepTrimSet)
+}
+
+// footerEchoPrimaryPrefix returns the normalized fixed prefix of tpl (with
+// trailing separators like " · " removed) when tpl starts with >= 2 static runes.
+func footerEchoPrimaryPrefix(tpl string) string {
+	p := trimFooterSeps(footerPrefix(tpl))
+	if len([]rune(p)) < 2 {
+		return ""
+	}
+	return p
+}
+
+// footerEchoSegments returns normalized static literal segments of tpl (each at
+// least 2 runes) for templates that start with a placeholder such as
+// "{agent} 为你代答".
+func footerEchoSegments(tpl string) []string {
+	parts := footerVarRe.Split(tpl, -1)
+	var out []string
+	for _, part := range parts {
+		clean := trimFooterSeps(part)
+		if len([]rune(clean)) >= 2 {
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+// footerTemplateMatchesLine reports whether a plain single line matches a
+// custom footer template that starts with a placeholder (e.g. "{agent} 为你代答"
+// or "{agent} · {model} · AI分身"), matching both populated and omitted vars
+// without false-matching unrelated sentences containing the phrase mid-line.
+func footerTemplateMatchesLine(line, tpl string) bool {
+	if line == "" || !strings.ContainsRune(tpl, '{') {
+		return false
+	}
+	segs := footerEchoSegments(tpl)
+	if len(segs) == 0 {
+		return false
+	}
+	// Build an anchored pattern from literal segments and placeholders.
+	locs := footerVarRe.FindAllStringIndex(tpl, -1)
+	var pat strings.Builder
+	pat.WriteString(`^`)
+	pos := 0
+	for i, loc := range locs {
+		lit := trimFooterSeps(tpl[pos:loc[0]])
+		if lit != "" {
+			if i > 0 {
+				pat.WriteString(`[\s·•|/\-—:：]*`)
+			}
+			pat.WriteString(regexp.QuoteMeta(lit))
+			pat.WriteString(`[\s·•|/\-—:：]*`)
+		}
+		// Each placeholder may be populated or omitted along with its separator.
+		pat.WriteString(`(?:[^\n]+?[\s·•|/\-—:：]*)?`)
+		pos = loc[1]
+	}
+	if tail := trimFooterSeps(tpl[pos:]); tail != "" {
+		pat.WriteString(regexp.QuoteMeta(tail))
+	}
+	pat.WriteString(`$`)
+	re, err := regexp.Compile(pat.String())
+	if err != nil {
+		return false
+	}
+	return re.MatchString(line)
+}
+
+var (
+	emptyFooterParensRe = regexp.MustCompile(`\(\s*\)|（\s*）`)
+	multiSpaceRe        = regexp.MustCompile(`\s{2,}`)
+)
+
+// renderFooterCompact fills known placeholders from vars while omitting any
+// empty placeholder together with its adjacent separator so missing metadata
+// never produces "助手未知 · 模型未知 · —".
+func renderFooterCompact(tpl string, vars map[string]string) string {
+	// Detect primary structured separator used in the template.
+	sep := ""
+	for _, cand := range []string{"·", "•", "|"} {
+		if strings.Contains(tpl, cand) {
+			sep = cand
+			break
+		}
+	}
+	renderSegment := func(seg string) (string, bool) {
+		hadKnownVar := false
+		hadNonEmptyKnownVar := false
+		replaced := footerVarRe.ReplaceAllStringFunc(seg, func(k string) string {
+			name := strings.Trim(k, "{}")
+			v, ok := vars[name]
+			if !ok {
+				return k // keep unknown {names} literal
+			}
+			hadKnownVar = true
+			if v != "" {
+				hadNonEmptyKnownVar = true
+			}
+			return v
+		})
+		if hadKnownVar && !hadNonEmptyKnownVar {
+			// Drop segments that only carried missing placeholders (and empty parens).
+			cleaned := emptyFooterParensRe.ReplaceAllString(replaced, "")
+			if strings.TrimSpace(cleaned) == "" {
+				return "", false
+			}
+			// Keep static text in mixed segments, stripping empty parens/spaces.
+			cleaned = multiSpaceRe.ReplaceAllString(strings.TrimSpace(cleaned), " ")
+			return cleaned, cleaned != ""
+		}
+		cleaned := multiSpaceRe.ReplaceAllString(strings.TrimSpace(replaced), " ")
+		return cleaned, cleaned != ""
+	}
+	if sep != "" {
+		rawParts := strings.Split(tpl, sep)
+		kept := make([]string, 0, len(rawParts))
+		for _, part := range rawParts {
+			if out, ok := renderSegment(part); ok {
+				kept = append(kept, out)
+			}
+		}
+		return strings.Join(kept, " "+sep+" ")
+	}
+	out, _ := renderSegment(tpl)
+	return out
+}
+
 // renderExtFooter builds the rendered AI footer for ext using the configured
 // ExtFooter template (falling back to defaultFooter) and run metadata.
 // Returns "" when the extension suppresses footers (NoFooter).
@@ -69,30 +200,22 @@ func (h *extHost) renderExtFooterWithTemplate(ext, tpl string, ri runInfo, by st
 	if h != nil && h.sp != nil {
 		now = h.sp.now()
 	}
+	elapsed := ""
+	if !started.IsZero() && now.Sub(started) >= 0 {
+		elapsed = elapsedText(now.Sub(started))
+	}
 	vars := map[string]string{
-		"agent": ri.Agent, "model": ri.Model, "effort": ri.Effort, "machine": ri.Machine, "worker": ri.Worker,
-		"ctx": ri.Ctx, "time": now.Format("15:04"), "by": by, "elapsed": "—",
+		"agent":   strings.TrimSpace(ri.Agent),
+		"model":   strings.TrimSpace(ri.Model),
+		"effort":  strings.TrimSpace(ri.Effort),
+		"machine": strings.TrimSpace(ri.Machine),
+		"worker":  strings.TrimSpace(ri.Worker),
+		"ctx":     strings.TrimSpace(ri.Ctx),
+		"time":    now.Format("15:04"),
+		"by":      strings.TrimSpace(by),
+		"elapsed": elapsed,
 	}
-	for k, v := range vars {
-		if v == "" {
-			vars[k] = "默认"
-			if k == "by" || k == "ctx" || k == "worker" || k == "machine" {
-				vars[k] = "—"
-			}
-		}
-	}
-	if isLarkExtension(ext) {
-		if ri.Model == "" {
-			vars["model"] = "模型未知"
-		}
-		if ri.Agent == "" {
-			vars["agent"] = "助手未知"
-		}
-	}
-	if !started.IsZero() {
-		vars["elapsed"] = elapsedText(now.Sub(started))
-	}
-	return renderFooter(tpl, vars)
+	return renderFooterCompact(tpl, vars)
 }
 
 func elapsedText(d time.Duration) string {

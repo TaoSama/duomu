@@ -515,11 +515,37 @@ var knownAIFooterMarkers = []string{
 	"AI 代发（Collie）",
 }
 
-// endsInFooter: the text's last line starts as the footer does, as Duomu's answers end.
+func plainFooterLine(line string) string {
+	s := strings.TrimSpace(line)
+	for strings.HasPrefix(s, ">") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, ">"))
+	}
+	s = strings.Trim(s, "*_~` ")
+	return strings.TrimSpace(s)
+}
+
+// endsInFooter: the text's last non-empty line matches the footer template's
+// static prefix (or static segment when the template begins with a placeholder).
 func endsInFooter(text, footer string) bool {
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	prefix := strings.TrimSpace(footerPrefix(footer))
-	return prefix != "" && strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), prefix)
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	lines := strings.Split(trimmed, "\n")
+	last := ""
+	for i := len(lines) - 1; i >= 0; i-- {
+		if cand := plainFooterLine(lines[i]); cand != "" {
+			last = cand
+			break
+		}
+	}
+	if last == "" {
+		return false
+	}
+	if prefix := footerEchoPrimaryPrefix(footer); prefix != "" {
+		return strings.HasPrefix(last, prefix)
+	}
+	return footerTemplateMatchesLine(last, footer)
 }
 
 // endsInAIFooter reports whether text ends with Duomu's configured footer

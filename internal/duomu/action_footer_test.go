@@ -13,10 +13,11 @@ import (
 )
 
 type capturedActionCall struct {
-	Name      string         `json:"name"`
-	Args      map[string]any `json:"args"`
-	Footer    string         `json:"footer"`
-	RequestID string         `json:"request_id"`
+	Name         string         `json:"name"`
+	Args         map[string]any `json:"args"`
+	Footer       string         `json:"footer"`
+	FooterPrefix string         `json:"footer_prefix"`
+	RequestID    string         `json:"request_id"`
 }
 
 func newActionFooterFixture(t *testing.T) (*Super, *extHost, *http.ServeMux, *[]capturedActionCall) {
@@ -30,7 +31,10 @@ func newActionFooterFixture(t *testing.T) (*Super, *extHost, *http.ServeMux, *[]
 			}
 			calls = append(calls, call)
 		}
-		return extproto.ActionResult{Text: "ok"}, nil
+		return extproto.ActionResult{
+			Text:  "ok",
+			Items: []json.RawMessage{json.RawMessage(`{"message_id":"om_action_receipt_1"}`)},
+		}, nil
 	})
 	for _, chat := range []string{"group", "elsewhere"} {
 		putLarkActionConv(t, sp, h, InboxConv{
@@ -232,7 +236,7 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("direct %s = %d %s", act.name, rec.Code, rec.Body)
 			}
-			want := "🤖 AI 代答，仅供参考 · Claude Code · Opus 4.6 · —"
+			want := "🤖 AI 代答，仅供参考 · Claude Code · Opus 4.6"
 			if len(*calls) != 1 || (*calls)[0].Footer != want {
 				t.Fatalf("footer = %q, want %q (calls=%+v)", (*calls)[0].Footer, want, *calls)
 			}
@@ -279,6 +283,105 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 			t.Fatalf("unexpected call when ai_footer=false: %+v", *calls)
 		}
 	})
+
+	t.Run("watch WatchNoAIFooter suppresses footer on all 5 actions (confirmed and direct)", func(t *testing.T) {
+		for _, act := range actions {
+			t.Run("confirmed/"+act.name, func(t *testing.T) {
+				sp, h, mux, calls := newActionFooterFixture(t)
+				sp.nowFn = func() time.Time { return baseNow }
+				no, yes := false, true
+				_, asked, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+					Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: true,
+					SenderName: "示例本人", Topic: "root_1", Text: "/ai 按规则执行",
+					At: baseNow.Add(-time.Minute), Live: true, OtherMention: &no, HumanSender: &yes,
+				})
+				if err != nil || asked == nil {
+					t.Fatalf("file asked: trig=%v err=%v", asked, err)
+				}
+				sp.mu.Lock()
+				asked.WatchNoAIFooter = true
+				if err := sp.flushLocked(); err != nil {
+					sp.mu.Unlock()
+					t.Fatal(err)
+				}
+				w := Worker{
+					Name: "w-watch-confirm", PaneID: "w-watch-confirm:p1", InstanceID: uuid.NewString(),
+					Kind: "codex", Model: "gpt-5.4", Thread: confirmThread,
+					Conv: "larkx:group#root_1", ConvTrigger: asked.ID, OwnerSession: true,
+				}
+				sp.st.Workers[w.Name] = &w
+				sp.mu.Unlock()
+				token := issueWorkerTokenForTest(t, sp, &w)
+
+				if rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+					"action": act.name, "args": act.args,
+				}); rec.Code != http.StatusForbidden {
+					t.Fatalf("initial %s = %d %s, want 403", act.name, rec.Code, rec.Body)
+				}
+				o, err := h.sendOut(confirmThread, "请确认", extproto.KindAnswer, runInfo{}, asked.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) {
+					if cur := h.store.out(o.Ref); cur != nil && cur.State != outPending {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				settled := h.store.out(o.Ref)
+				settled.State, settled.DoneAt, settled.MessageID = extproto.DeliverySent, baseNow.Add(-15*time.Second), "sent_watch_1"
+				if err := h.store.putOut(settled); err != nil {
+					t.Fatal(err)
+				}
+				_, agreed, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+					Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: true,
+					SenderName: "示例本人", Topic: "root_1", Text: "/ai 确认",
+					At: baseNow.Add(-10 * time.Second), Live: true, OtherMention: &no, HumanSender: &yes,
+				})
+				if err != nil || agreed == nil || len(agreed.OwnerApproved) != 1 {
+					t.Fatalf("file agree: trig=%+v err=%v", agreed, err)
+				}
+				sp.mu.Lock()
+				w.ConvTrigger = agreed.ID
+				sp.st.Workers[w.Name] = &w
+				sp.mu.Unlock()
+
+				rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+					"action": act.name,
+					"args":   map[string]any{confirmArg: agreed.OwnerApproved[0].ID},
+				})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("confirmed %s = %d %s", act.name, rec.Code, rec.Body)
+				}
+				if len(*calls) != 1 || (*calls)[0].Footer != "" || (*calls)[0].Args["ai_footer"] != false {
+					t.Fatalf("confirmed %s with WatchNoAIFooter=true must suppress footer and set ai_footer=false: %+v", act.name, *calls)
+				}
+			})
+
+			t.Run("direct/"+act.name, func(t *testing.T) {
+				sp, _, mux, calls := newActionFooterFixture(t)
+				sp.nowFn = func() time.Time { return baseNow }
+				sp.mu.Lock()
+				trig, th := sp.prepareTriggerLocked("watch", mainThread, "watch", "规则触发", "", "", "")
+				trig.WatchNoAIFooter = true
+				sp.publishTriggerLocked(trig, th)
+				sp.routerTurn = &routerTurn{Pane: "router:p1", StartedAt: turnAt, Triggers: []string{trig.ID}}
+				sp.mu.Unlock()
+				token := issueRouterTokenForTest(t, sp)
+
+				rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+					"action": act.name, "args": act.args,
+				})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("direct %s = %d %s", act.name, rec.Code, rec.Body)
+				}
+				if len(*calls) != 1 || (*calls)[0].Footer != "" || (*calls)[0].Args["ai_footer"] != false {
+					t.Fatalf("direct %s with WatchNoAIFooter=true must suppress footer and set ai_footer=false: %+v", act.name, *calls)
+				}
+			})
+		}
+	})
 }
 
 func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
@@ -296,6 +399,8 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 		wantEcho bool
 	}{
 		{"custom configured footer", "/ai 正文\n\n✨ 自定义尾标 · Codex · GPT-5.4 · 12秒", true},
+		{"custom footer with all vars omitted (no trailing dot)", "/ai 正文\n\n✨ 自定义尾标", true},
+		{"custom footer in blockquote", "/ai 正文\n\n> ✨ 自定义尾标 · Codex", true},
 		{"new default footer after template changed", "/ai 正文\n\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒", true},
 		{"fallback default prefix", "/ai 正文\n\n🤖 AI 代答，仅供参考", true},
 		{"legacy Duomu action footer", "/ai 正文\n\nAI 代发（Duomu）", true},
@@ -334,6 +439,61 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 			}
 		})
 	}
+	t.Run("custom template starting with placeholder still recognized on offline backfill", func(t *testing.T) {
+		varTpl := "{agent} 为你代答"
+		sp.mu.Lock()
+		sp.st.Settings.ExtFooter = varTpl
+		sp.mu.Unlock()
+		msg := "/ai hello\n\nCodex 为你代答"
+		if !endsInAIFooter(msg, varTpl) {
+			t.Fatalf("endsInAIFooter(%q, %q) = false, want true", msg, varTpl)
+		}
+		if !endsInAIFooter("/ai hello\n\n为你代答", varTpl) {
+			t.Fatalf("endsInAIFooter omitted-var fallback = false, want true")
+		}
+		if endsInAIFooter("/ai 聊聊为你代答这件事", varTpl) {
+			t.Fatalf("human sentence mentioning phrase mid-line wrongly matched varTpl")
+		}
+		no, yes := false, true
+		_, trig, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+			Chat: "group", ChatKind: chatGroup, ID: "om_offline_var_tpl",
+			Mine: true, Topic: "root_1", Text: msg, At: now, Live: true,
+			OtherMention: &no, HumanSender: &yes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trig != nil {
+			t.Fatalf("offline backfill with placeholder-leading custom footer triggered self-reply: %+v", trig)
+		}
+	})
+
+	t.Run("action receipt message_id prevents self-reply even with no footer or placeholder-only template", func(t *testing.T) {
+		sp2, h2, mux2, _ := newActionFooterFixture(t)
+		sp2.mu.Lock()
+		sp2.st.Settings.ExtFooter = "{agent}"
+		sp2.mu.Unlock()
+		token := issueRouterTokenForTest(t, sp2)
+		rec := scopedCall(mux2, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+			"action": "send_message",
+			"args":   map[string]any{"chat": "group", "text": "/ai hello", "ai_footer": false},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("send_message = %d %s", rec.Code, rec.Body)
+		}
+		no, yes := false, true
+		_, trig, err := h2.fileIncoming(h2.cat[larkxID], incomingMsg{
+			Chat: "group", ChatKind: chatGroup, ID: "om_action_receipt_1",
+			Mine: true, Topic: "root_1", Text: "/ai hello", At: time.Now(), Live: true,
+			OtherMention: &no, HumanSender: &yes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trig != nil {
+			t.Fatalf("backfilled action receipt message_id wrongly triggered self-reply: %+v", trig)
+		}
+	})
 }
 
 func TestInboxAIFooterUsesUnifiedRenderer(t *testing.T) {
@@ -341,19 +501,19 @@ func TestInboxAIFooterUsesUnifiedRenderer(t *testing.T) {
 	conv := InboxConv{ID: convID(larkxID, "group"), Ext: larkxID, Chat: "group"}
 
 	gotDefault := h.inboxAIFooter(conv, runInfo{Agent: "Codex", Model: "GPT-5.4"})
-	wantDefault := "🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · —"
+	wantDefault := "🤖 AI 代答，仅供参考 · Codex · GPT-5.4"
 	if gotDefault != wantDefault {
 		t.Fatalf("inboxAIFooter default = %q, want %q", gotDefault, wantDefault)
 	}
 
 	gotUnknown := h.inboxAIFooter(conv, runInfo{})
-	wantUnknown := "🤖 AI 代答，仅供参考 · 助手未知 · 模型未知 · —"
+	wantUnknown := "🤖 AI 代答，仅供参考"
 	if gotUnknown != wantUnknown {
 		t.Fatalf("inboxAIFooter unknown = %q, want %q", gotUnknown, wantUnknown)
 	}
 
 	sp.mu.Lock()
-	sp.st.Settings.ExtFooter = "AI 定制 · {agent} · {by}"
+	sp.st.Settings.ExtFooter = "AI 定制 · {agent} · {model} · {by}"
 	sp.mu.Unlock()
 	gotCustom := h.inboxAIFooter(conv, runInfo{Agent: "Claude Code"})
 	if gotCustom != "AI 定制 · Claude Code · 你" {

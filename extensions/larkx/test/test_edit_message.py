@@ -61,12 +61,13 @@ class EditMessage(unittest.TestCase):
         return self.U.P.Packet(cmd=packet.cmd, status=self.status if packet.cmd != 8 else 0,
                                payload=reply.SerializeToString()).SerializeToString()
 
-    def edit(self, footer=None, **params):
+    def edit(self, footer=None, footer_prefix=None, **params):
         args = {"chat": CHAT, "message_id": MID, "text": "改到周一", **params}
         with patch.object(lark_edit.time, "time", return_value=NOW):
-            if footer is None:
+            if footer is None and footer_prefix is None:
                 return agent_actions.execute(self.ext, "edit_message", args, "ref")
-            return agent_actions.execute(self.ext, "edit_message", args, "ref", footer=footer)
+            return agent_actions.execute(self.ext, "edit_message", args, "ref",
+                                         footer=footer, footer_prefix=footer_prefix)
 
     def test_edit_uses_host_rendered_footer_verbatim(self):
         custom = "🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒"
@@ -84,6 +85,36 @@ class EditMessage(unittest.TestCase):
         self.writes.clear()
         self.edit(text="无尾标", ai_footer=False, footer=custom)
         self.assertEqual(self.writes[0].content.richText.innerText, "无尾标")
+
+    def test_edit_replaces_trailing_footer_across_elapsed_legacy_custom_and_styled_text(self):
+        new_default = "🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 13秒"
+        # 1. Elapsed changed from 12秒 -> 13秒 (must replace, never leave two footers)
+        self.edit(text="更新内容\n\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒", footer=new_default)
+        self.assertEqual(self.writes[0].content.richText.innerText, "更新内容\n\n" + new_default)
+
+        # 2. Legacy footer replaced by new unified footer (both Duomu and Collie)
+        for legacy in ("AI 代发（Duomu）", "AI 代发（Collie）"):
+            self.writes.clear()
+            self.edit(text="旧消息正文\n\n" + legacy, footer=new_default)
+            self.assertEqual(self.writes[0].content.richText.innerText, "旧消息正文\n\n" + new_default)
+
+        # 3. Styled / rainbow HTML tags or blockquote around old footer are matched by plain text
+        self.writes.clear()
+        styled_old = '> <font color="#DC3B65">🤖</font> <font color="#C95A24">AI 代答</font>，仅供参考 · Codex · 12秒'
+        self.edit(text="正文\n\n" + styled_old, footer=new_default)
+        self.assertEqual(self.writes[0].content.richText.innerText, "正文\n\n" + new_default)
+
+        # 4. Custom template footer whose elapsed/model changed (and rich POST)
+        self.writes.clear()
+        old = self.U.L.entities.PostContent(text="原文")
+        self.raw.update(type=self.M.POST, content=old.SerializeToString())
+        new_custom = "✨ 飞书代答 · Codex · 13秒"
+        self.edit(text="富文本更新\n\n✨ 飞书代答 · Claude Code · 12秒",
+                  footer=new_custom, footer_prefix="✨ 飞书代答")
+        rt = self.writes[0].content.richText
+        self.assertEqual(rt.innerText, "富文本更新\n" + new_custom)
+        self.assertEqual(rt.innerText.count("✨ 飞书代答"), 1)
+        self.assertEqual(rt.elements.dictionary[rt.elementIds[-1]].tag, richtext.TAG_QUOTE)
 
     def test_text_stays_plain_and_uses_default_footer(self):
         result = self.edit(text="**原样**\n下一行")
