@@ -22,14 +22,14 @@ import (
 // them. Each is complete as kept, and repeating it by its ID, or repeating it at
 // all, changes nothing more; a forward relies on being taken only once. Calls that
 // cost money, disturb or add people, change every conversation, or have effects
-// only the target defines stay with the assistant.
+// only the target defines stay with the assistant. So does edit_message, until
+// replacing an old footer can no longer take the last sentence with it.
 var directConfirmActions = map[string]string{
 	"send_message":           "发消息",
 	"send_images":            "发图片",
 	"send_files":             "发文件",
 	"forward_message":        "转发消息",
 	"forward_topic":          "转发话题",
-	"edit_message":           "编辑消息",
 	"recall_message":         "撤回消息",
 	"reply_doc_comment":      "回复文档评论",
 	"set_doc_comment_status": "更新文档评论状态",
@@ -273,7 +273,6 @@ func (h *extHost) answerOwnerConfirms(t *Trigger, summary string) error {
 
 var (
 	confirmVerbs = map[string]*regexp.Regexp{
-		"edit_message":           regexp.MustCompile(`(?i)编辑|改|edit`),
 		"recall_message":         regexp.MustCompile(`(?i)撤|recall`),
 		"set_doc_comment_status": regexp.MustCompile(`(?i)解决|关|重开|resolve|reopen`),
 	}

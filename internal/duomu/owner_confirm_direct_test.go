@@ -240,12 +240,17 @@ func TestOwnerConfirmWakesTheAssistantForTheRest(t *testing.T) {
 
 // Calls the hub does not run itself, alone or among others, go to the assistant.
 func TestOwnerConfirmLeavesOtherActionsToTheAssistant(t *testing.T) {
-	d := newDirectConfirm(t)
-	d.asks("/ai 发给另一个群并加急", sendElsewhere("你好"), directCall{"urgent_message", map[string]any{"chat": "group", "message_id": "m1"}})
-	got := d.request(d.arrives("/ai 确认"))
-	prompt := d.sp.deliveryPrompt("w", "duomu", []*Trigger{&got}, larkDelivery{}, false, 1)
-	if got.Status != "queued" || strings.Count(prompt, confirmArg+"=") != 2 || len(d.texts()) != 0 {
-		t.Fatalf("%s, ran %v:\n%s", got.Status, d.texts(), prompt)
+	for _, other := range []directCall{
+		{"urgent_message", map[string]any{"chat": "group", "message_id": "m1"}},
+		{"edit_message", map[string]any{"chat": "elsewhere", "message_id": "m1", "text": "改后"}},
+	} {
+		d := newDirectConfirm(t)
+		d.asks("/ai 发给另一个群", sendElsewhere("你好"), other)
+		got := d.request(d.arrives("/ai 确认"))
+		prompt := d.sp.deliveryPrompt("w", "duomu", []*Trigger{&got}, larkDelivery{}, false, 1)
+		if got.Status != "queued" || strings.Count(prompt, confirmArg+"=") != 2 || len(d.texts()) != 0 {
+			t.Fatalf("%s: %s, ran %v:\n%s", other.action, got.Status, d.texts(), prompt)
+		}
 	}
 }
 
