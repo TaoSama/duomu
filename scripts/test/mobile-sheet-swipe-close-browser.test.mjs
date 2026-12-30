@@ -742,14 +742,16 @@ test("Real-entry E2E: EVERY mobile bottom panel opens and closes via real touch 
     });
     sheetIds.push("synthetic-future-sheet");
 
-    await page.evaluate(() => {
+    const expectedScroll = await page.evaluate(() => {
       const v = document.querySelector("#v-duomu > .viewer");
-      if (v) v.scrollTop = Math.min(80, Math.max(0, v.scrollHeight - v.clientHeight));
+      if (!v) return 0;
+      v.scrollTop = Math.min(80, Math.max(0, v.scrollHeight - v.clientHeight));
+      return Math.round(v.scrollTop);
     });
+    assert.ok(expectedScroll > 0, `expected scrollable #v-duomu > .viewer, got ${expectedScroll}`);
+    const baseIdx = await page.evaluate(() => history.state?.duomuIdx ?? 0);
 
-    for (const id of sheetIds) {
-      if (id === "ha-pop") continue;
-      const scrollBefore = await page.evaluate(() => Math.round(document.querySelector("#v-duomu > .viewer")?.scrollTop || 0));
+    const openSheet = async (id, waitAnimations = true) => {
       const opened = await page.evaluate((dlgId) => {
         const d = document.getElementById(dlgId);
         if (!d) return false;
@@ -761,40 +763,78 @@ test("Real-entry E2E: EVERY mobile bottom panel opens and closes via real touch 
         return d.open && d.getBoundingClientRect().height >= 40;
       }, id);
       assert.equal(opened, true, `could not open dialog.sheet#${id}`);
-      await page.waitForTimeout(160);
-
-      const start = await page.evaluate((dlgId) => {
+      await page.waitForFunction(({ dlgId, waitAnim }) => {
         const d = document.getElementById(dlgId);
-        const r = d.getBoundingClientRect();
-        const handle = d.querySelector(".sheet-handle, .sh-grab, .sheet-head h3, .sheet-head");
-        const hr = handle?.getBoundingClientRect();
-        if (hr && hr.width > 0 && hr.height > 0 && !handle.matches("input, textarea, select")) {
-          return {
-            x: Math.min(r.right - 12, Math.max(r.left + 12, hr.left + Math.min(40, hr.width / 2))),
-            y: Math.min(r.bottom - 8, Math.max(r.top + 8, hr.top + hr.height / 2)),
-          };
-        }
-        const nonInput = d.querySelector(".wb-command-results, .sheet-body");
-        if (nonInput && nonInput.getBoundingClientRect().height >= 24) {
-          const nr = nonInput.getBoundingClientRect();
-          return { x: nr.left + nr.width / 2, y: nr.top + 14 };
-        }
-        return { x: r.left + 10, y: r.top + 10 };
-      }, id);
-      await touchSwipe(page, cdp, { x: start.x, fromY: start.y, toY: Math.min(840, start.y + 220), steps: 8, pause: 12 });
-      const closed = await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 })
-        .then(() => true).catch(() => false);
-      assert.equal(closed, true, `dialog.sheet#${id} failed to close via swipe-down`);
-      if (id !== "share-sheet") {
-        const scrollAfter = await page.evaluate(() => Math.round(document.querySelector("#v-duomu > .viewer")?.scrollTop || 0));
-        assert.equal(scrollAfter, scrollBefore, `scroll preserved after swiping #${id}`);
-      }
+        if (!d?.open || d.getBoundingClientRect().height < 40) return false;
+        if (!history.state?.overlays?.length) return false;
+        return !waitAnim || d.getAnimations().every((a) => a.playState !== "running");
+      }, { dlgId: id, waitAnim: waitAnimations }, { timeout: 3000 });
+    };
 
-      // Escape still closes it
-      await page.evaluate((dlgId) => { const d = document.getElementById(dlgId); if (d && !d.open) d.showModal(); }, id);
-      await page.waitForTimeout(50);
+    const swipePoint = (id) => page.evaluate((dlgId) => {
+      const d = document.getElementById(dlgId);
+      const r = d.getBoundingClientRect();
+      const handle = d.querySelector(".sheet-handle, .sh-grab, .sheet-head h3, .sheet-head");
+      const hr = handle?.getBoundingClientRect();
+      if (hr && hr.width > 0 && hr.height > 0 && !handle.matches("input, textarea, select")) {
+        return {
+          x: Math.min(r.right - 12, Math.max(r.left + 12, hr.left + Math.min(40, hr.width / 2))),
+          y: Math.min(r.bottom - 8, Math.max(r.top + 8, hr.top + hr.height / 2)),
+        };
+      }
+      const nonInput = d.querySelector(".wb-command-results, .sheet-body");
+      if (nonInput && nonInput.getBoundingClientRect().height >= 24) {
+        const nr = nonInput.getBoundingClientRect();
+        return { x: nr.left + nr.width / 2, y: nr.top + 14 };
+      }
+      return { x: r.left + 10, y: r.top + 10 };
+    }, id);
+
+    // #share-sheet navigates away via leave() on cancel, so test it after all
+    // in-place dialogs that verify #v-duomu scroll preservation on #/collie.
+    const inPlaceIds = sheetIds.filter((id) => id !== "ha-pop" && id !== "share-sheet");
+    for (const id of inPlaceIds) {
+      const scrollBefore = await page.evaluate(() => Math.round(document.querySelector("#v-duomu > .viewer")?.scrollTop || 0));
+      assert.equal(scrollBefore, expectedScroll, `pre-open scroll intact before #${id}`);
+      await openSheet(id, true);
+
+      const start = await swipePoint(id);
+      await touchSwipe(page, cdp, { x: start.x, fromY: start.y, toY: Math.min(840, start.y + 220), steps: 8, pause: 12 });
+      const closed = await page.waitForFunction((dlgId) => {
+        const d = document.getElementById(dlgId);
+        return !d?.open && !d?.classList.contains("sheet-pulling");
+      }, id, { timeout: 3000 }).then(() => true).catch(() => false);
+      assert.equal(closed, true, `dialog.sheet#${id} failed to close via swipe-down`);
+      const scrollAfter = await page.evaluate(() => Math.round(document.querySelector("#v-duomu > .viewer")?.scrollTop || 0));
+      assert.equal(scrollAfter, scrollBefore, `scroll preserved after swiping #${id}`);
+
+      // Escape still closes it and settles the overlay history entry before the next sheet opens.
+      await openSheet(id, false);
       await page.keyboard.press("Escape");
-      await page.waitForFunction((dlgId) => !document.getElementById(dlgId)?.open, id, { timeout: 3000 });
+      await page.waitForFunction(({ dlgId, idx }) => (
+        !document.getElementById(dlgId)?.open
+        && history.state?.duomuIdx === idx
+        && !(history.state?.overlays?.length)
+      ), { dlgId: id, idx: baseIdx }, { timeout: 3000 });
+    }
+
+    if (sheetIds.includes("share-sheet")) {
+      await openSheet("share-sheet", true);
+      const start = await swipePoint("share-sheet");
+      await touchSwipe(page, cdp, { x: start.x, fromY: start.y, toY: Math.min(840, start.y + 220), steps: 8, pause: 12 });
+      const closed = await page.waitForFunction(() => {
+        const d = document.getElementById("share-sheet");
+        return !d?.open && !d?.classList.contains("sheet-pulling");
+      }, null, { timeout: 3000 }).then(() => true).catch(() => false);
+      assert.equal(closed, true, "dialog.sheet#share-sheet failed to close via swipe-down");
+
+      await openSheet("share-sheet", false);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction((idx) => (
+        !document.getElementById("share-sheet")?.open
+        && history.state?.duomuIdx === idx
+        && !(history.state?.overlays?.length)
+      ), baseIdx, { timeout: 3000 });
     }
 
     // 2. Real #pick-pop.sheet (390px)
