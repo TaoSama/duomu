@@ -105,47 +105,57 @@ test("R1 P1-3: Mobile 390px Inbox detail & Timers interactive controls meet >=44
     await page.locator("#inbox-rows .inbox-row").first().click();
     await page.locator("#v-auto.inbox-detail-open .conv-mode").first().waitFor({ state: "visible" });
     const inboxMetrics = await page.evaluate(() => {
-      const modes = [...document.querySelectorAll(".conv-mode")].map((el) => {
+      const hitOf = (el) => {
         const r = el.getBoundingClientRect();
-        return { text: el.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) };
-      });
-      const icons = [...document.querySelectorAll(".conv-cbar .icon-btn")].filter((el) => !el.hidden && el.offsetParent !== null).map((el) => {
-        const r = el.getBoundingClientRect();
-        return { label: el.getAttribute("aria-label") || "", w: Math.round(r.width), h: Math.round(r.height) };
-      });
+        const af = getComputedStyle(el, "::after");
+        const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+        return { w: Math.round(r.width), h: Math.round(r.height), hitH: Math.round(Math.max(r.height, ah)) };
+      };
+      const modes = [...document.querySelectorAll(".conv-mode")].map((el) => ({
+        text: el.textContent.trim(), ...hitOf(el),
+      }));
+      const icons = [...document.querySelectorAll(".conv-cbar .icon-btn")].filter((el) => !el.hidden && el.offsetParent !== null).map((el) => ({
+        label: el.getAttribute("aria-label") || "", ...hitOf(el),
+      }));
       return { modes, icons, tabbarVisible: getComputedStyle(document.getElementById("mob-tabbar")).display !== "none" };
     });
     assert.equal(inboxMetrics.tabbarVisible, false, "tabbar hidden inside inbox detail");
     assert.ok(inboxMetrics.modes.length >= 2);
     for (const m of inboxMetrics.modes) {
-      assert.ok(m.h >= 44, `mobile inbox reply mode '${m.text}' height >= 44px (got ${m.w}x${m.h})`);
+      assert.ok(m.h >= 31 && m.h <= 34 && m.hitH >= 44, `mobile inbox reply mode '${m.text}' compact + >=44px hit (got ${m.w}x${m.h}, hitH=${m.hitH})`);
     }
     assert.ok(inboxMetrics.icons.length >= 1);
     for (const ic of inboxMetrics.icons) {
-      assert.ok(ic.w >= 44 && ic.h >= 44, `mobile inbox toolbar icon '${ic.label}' >= 44x44 (got ${ic.w}x${ic.h})`);
+      assert.ok(ic.w >= 31 && ic.w <= 34 && ic.h >= 31 && ic.h <= 34 && ic.hitH >= 44,
+        `mobile inbox toolbar icon '${ic.label}' compact + >=44px hit (got ${ic.w}x${ic.h}, hitH=${ic.hitH})`);
     }
   }
   {
     const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/auto/timers");
     await page.locator("#timer-form .tm-mode button").first().waitFor({ state: "visible" });
     const tmMetrics = await page.evaluate(() => {
-      const modes = [...document.querySelectorAll("#timer-form .tm-mode button")].map((el) => {
+      const hitOf = (el) => {
         const r = el.getBoundingClientRect();
-        return { text: el.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) };
-      });
-      const submit = document.querySelector("#timer-form button[type='submit']")?.getBoundingClientRect();
+        const af = getComputedStyle(el, "::after");
+        const ah = af.content && af.content !== "none" && af.position === "absolute" ? (parseFloat(af.height) || 0) : 0;
+        return { w: Math.round(r.width), h: Math.round(r.height), hitH: Math.round(Math.max(r.height, ah)) };
+      };
+      const modes = [...document.querySelectorAll("#timer-form .tm-mode button")].map((el) => ({
+        text: el.textContent.trim(), ...hitOf(el),
+      }));
+      const subEl = document.querySelector("#timer-form button[type='submit']");
       return {
         modes,
-        submit: submit ? { w: Math.round(submit.width), h: Math.round(submit.height) } : null,
+        submit: subEl ? hitOf(subEl) : null,
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
       };
     });
     assert.equal(tmMetrics.overflowX, false, "Timers page 0 horizontal overflow on 390px");
     assert.equal(tmMetrics.modes.length, 6);
     for (const m of tmMetrics.modes) {
-      assert.ok(m.w >= 44 && m.h >= 44, `mobile timer mode '${m.text}' >= 44x44 (got ${m.w}x${m.h})`);
+      assert.ok(m.h >= 26 && m.h <= 30 && m.hitH >= 44, `mobile timer mode '${m.text}' keeps ~28px visible box with >=44px hit (got ${m.w}x${m.h}, hitH=${m.hitH})`);
     }
-    assert.ok(tmMetrics.submit && tmMetrics.submit.h >= 44 && tmMetrics.submit.w >= 44, `mobile timer submit >= 44x44 (got ${JSON.stringify(tmMetrics.submit)})`);
+    assert.ok(tmMetrics.submit && tmMetrics.submit.h >= 30 && tmMetrics.submit.h <= 34 && tmMetrics.submit.hitH >= 44, `mobile timer submit keeps ~32px visible box with >=44px hit (got ${JSON.stringify(tmMetrics.submit)})`);
   }
   {
     const { page } = await openDemo(t, { width: 1440, height: 900, mobile: false }, "#/auto/timers");

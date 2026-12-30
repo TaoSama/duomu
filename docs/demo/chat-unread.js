@@ -62,6 +62,9 @@
         // never sit below it, or already-read rows would count as unread again.
         if (next.id && !atOrAfter(seen, next.id)) seen = next.id;
         if (!next.unread || atOrAfter(seen, next.latest)) skipped = null;
+        else if (skipped && next.first_unread && !atOrAfter(skipped.unreadFirstId, next.first_unread)) {
+          skipped = { anchorId: next.id || next.first_unread, unreadFirstId: next.first_unread };
+        }
         return true;
       },
       get read() { return read; },

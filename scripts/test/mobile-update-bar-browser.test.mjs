@@ -239,13 +239,14 @@ test("Short landscape (568x390) with/without #update-bar preserves all header/co
           return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), height: Math.round(b.height), width: Math.round(b.width) };
         };
         // Pixel-by-pixel vertical hit height along center column using elementFromPoint
+        // (includes transparent ::before/::after hit expansion outside the visible box)
         const hitHeight = (el) => {
           if (!el) return 0;
           const b = el.getBoundingClientRect();
           if (b.width < 4 || b.height < 4) return 0;
           const cx = Math.min(window.innerWidth - 1, Math.max(0, Math.round((b.left + b.right) / 2)));
-          const y0 = Math.max(0, Math.floor(b.top));
-          const y1 = Math.min(window.innerHeight - 1, Math.ceil(b.bottom));
+          const y0 = Math.max(0, Math.floor(b.top) - 10);
+          const y1 = Math.min(window.innerHeight - 1, Math.ceil(b.bottom) + 10);
           let hits = 0;
           for (let y = y0; y < y1; y++) {
             const h = document.elementFromPoint(cx, y);
@@ -296,7 +297,7 @@ test("Short landscape (568x390) with/without #update-bar preserves all header/co
       if (withBar) {
         assert.ok(pre.bar && pre.bar.top === 0 && pre.barHitH >= 44, `${cfg.name}: #update-bar visible at y=0 with >=44px hit height (got ${pre.barHitH}px)`);
       }
-      assert.ok(pre.hdrTrigger && pre.hdrTrigger.height >= 44 && pre.hdrTriggerHitH >= 44, `${cfg.name}: .hdr-slots trigger visible & >=44px hit height (got ${pre.hdrTriggerHitH}px)`);
+      assert.ok(pre.hdrTrigger && pre.hdrTrigger.height >= 30 && pre.hdrTriggerHitH >= 44, `${cfg.name}: .hdr-slots trigger visible & >=44px hit height (got box=${pre.hdrTrigger?.height}px, hit=${pre.hdrTriggerHitH}px)`);
       assert.ok(pre.dMeta && pre.dMeta.height > 0, `${cfg.name}: .d-meta visible`);
       assert.ok(pre.routerApply && pre.routerApply.width > 0 && pre.routerApply.height > 0, `${cfg.name}: #router-apply ("Restart to apply") visible`);
       assert.ok(pre.promptCount >= 3 && pre.promptHitHs.every((h) => h >= 44), `${cfg.name}: .prompt-buttons-dock buttons visible & >=44px hit height (${pre.promptHitHs})`);

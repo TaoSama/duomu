@@ -13,6 +13,15 @@
   :is(.side-views, .side-chips) button { position: relative; min-width: 0; }
   :is(.side-views, .side-chips) button::after { content: ""; position: absolute; inset: -8px 0; }
 }
+@media (max-width: 599.98px) and (pointer: coarse) {
+  /* Phone drawer sits 4px below #side-search-input; shift transparent hit expansion downward so it keeps 44px without stealing search-input taps. */
+  :is(.side-views, .side-chips) {
+    padding: 4px 2px 12px;
+    margin-block: -2px -10px;
+    background-position: center 2px;
+  }
+  :is(.side-views, .side-chips) button::after { inset: -4px 0 -12px; }
+}
 @media (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
   /* Clamp the rendered width only, so folding or rotating preserves the preference. */
   .app {
@@ -39,7 +48,7 @@
   .side-grip.on::after { color: var(--pin); }
   .side-head { padding-inline: 8px; }
   .side-head .brand { gap: 4px; }
-  .side-search-row { gap: 2px; }
+  .side-search-row { row-gap: 12px; column-gap: 2px; }
   .side-search-row > .icon-btn::after { inset: -6px 0; }
   .side-search-field { gap: 4px; padding-inline: 8px; }
   #side-groups { container-type: inline-size; container-name: compact-groups; }
@@ -110,7 +119,7 @@
 
   body.show-main .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); --view-safe-left: env(safe-area-inset-left); }
   body.show-main .app.sidebar-collapsed > .side { display: none; }
-  .sidebar-toggle { display: inline-grid; width: 44px; height: 44px; }
+  .sidebar-toggle { display: inline-grid; }
   body.reading-file .app:not(.sidebar-collapsed) { --reader-columns: var(--compact-columns); --reader-side: flex; }
 
   /* Keep the surfaces full width and inset their controls and content. */
@@ -159,7 +168,7 @@
   }
   .view .hs-wrap { position: static; flex: 1; }
   .view .hs-desktop { display: none; }
-  .view .hs-trigger { width: 100%; min-height: 36px; padding: 0 4px; }
+  .view .hs-trigger { position: relative; width: 100%; min-height: var(--ctl-h); padding: 0 4px; }
   .view .hs-mobile {
     display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
     font-size: var(--fs-small); text-align: left;
@@ -168,7 +177,6 @@
   .view .hs-mobile-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .view .hs-chev { width: 14px; height: 14px; }
   .view .hs-panel { max-width: 100%; }
-  .d-head .icon-btn { width: 44px; height: 44px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
        (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
@@ -194,6 +202,16 @@
 }
 
 @media (min-width: 600px) and (max-width: 760px) and (min-height: 501px) and (pointer: coarse) {
+  .sidebar-toggle { width: 44px; height: 44px; }
+  .view .hs-trigger { min-height: 36px; }
+  .d-head > .seg { height: 40px; }
+  .d-head > .seg button { height: 36px; }
+  .d-head > #mode-seg { --hit-gap-top: 8px; --hit-gap-bottom: 8px; }
+  .d-head > #x-mode-seg { height: auto; }
+  .d-head > #x-mode-seg button { min-height: 44px; padding: 0 10px; }
+  .side-search-row { margin-bottom: 0; }
+  .side-search-row > .side-search-field { height: 44px; }
+  .side-search-row > .side-search-field > input { height: calc(100% + 2px); line-height: normal; padding-block: 0; margin-block: -1px; }
   .app:not(.sidebar-collapsed) .ta-row[data-alert-source="failover"] .ta-title {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer;
   }

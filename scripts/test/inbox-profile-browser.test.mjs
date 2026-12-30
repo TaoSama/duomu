@@ -154,14 +154,19 @@ test("mobile 390px: DM and group message avatars open bottom sheet with 44px tou
   await page.waitForSelector("dialog.inbox-profile .profile-fields");
   assert.equal(await sheet.locator(".profile-name").textContent(), "李四");
   const mobileMetrics = await page.evaluate(() => {
-    const closeBtn = document.querySelector('dialog.inbox-profile [data-profile-action="close"]').getBoundingClientRect();
+    const closeEl = document.querySelector('dialog.inbox-profile [data-profile-action="close"]');
+    const closeBtn = closeEl.getBoundingClientRect();
+    const af = getComputedStyle(closeEl, "::after");
+    const hasAf = af.content && af.content !== "none" && af.position === "absolute";
     const dlg = document.querySelector("dialog.inbox-profile").getBoundingClientRect();
     return {
       closeW: closeBtn.width, closeH: closeBtn.height,
+      closeHitH: Math.max(closeBtn.height, hasAf ? (parseFloat(af.height) || 0) : 0),
       fits: dlg.left >= 0 && dlg.right <= window.innerWidth + 1 && dlg.bottom <= window.innerHeight + 1,
     };
   });
-  assert.ok(mobileMetrics.closeW >= 44 && mobileMetrics.closeH >= 44, `mobile close button < 44px: ${JSON.stringify(mobileMetrics)}`);
+  assert.ok(mobileMetrics.closeW <= 34 && mobileMetrics.closeH <= 34 && mobileMetrics.closeHitH >= 44,
+    `mobile close button compact + >=44px hit: ${JSON.stringify(mobileMetrics)}`);
   assert.ok(mobileMetrics.fits, `mobile sheet overflowed: ${JSON.stringify(mobileMetrics)}`);
   await assertNoOverflow(page);
   if (screenshots) await page.screenshot({ path: join(screenshots, "dm-bubble-390.png") });

@@ -498,6 +498,7 @@ duomuApp.register(function* (shared) {
         : `<span class="ha-kv ok">${esc(t("ha.statusOnline", { ms: pMs }))}</span>`;
 
     const warmUnsynced = !!(warm && (warm.synced === false || (warm.sync_lag_sec ?? 0) < 0));
+    const warmRouterStatus = renderRouterStatus(warm?.router);
     const warmSubline = warm
       ? `<div class="ha-subline"><span class="mono">${esc(hostOfUrl(warm.url))}</span><span>·</span><span class="ha-kv ${isLagging ? "attn" : isStandby ? "ok" : ""}">${esc(
           isSwitching
@@ -553,36 +554,41 @@ duomuApp.register(function* (shared) {
         </ul>
         ${isSwitching ? renderStepsHTML(st) : ""}
 
-        <div class="pref" id="ha-warm-row">
+        <div class="pref set-row-group" id="ha-warm-row">
           <div class="pl">
-            <b>${esc(t("ha.warmTitle"))}</b>
+            <b class="set-row-head-title">${esc(t("ha.warmTitle"))}</b>
             ${warmSubline}
-            ${renderRouterStatus(warm?.router)}
+            ${warmRouterStatus}
           </div>
           <div class="ha-pref-val">
             <div class="ha-pick-wrap">
-              ${renderWarmSelectHTML(st)}
-              <button type="button" class="btn small" id="ha-add-warm-btn" data-ha-act="open-warm-add" ${isSwitching ? "disabled" : ""}>${esc(t("ha.btnAddWarm"))}</button>
-              ${warm ? `<button type="button" class="btn small ghost" id="ha-edit-warm-btn" data-ha-act="open-warm-edit" ${isSwitching ? "disabled" : ""}>${esc(t("common.edit"))}</button>` : ""}
+              <div class="set-row-field">
+                <span class="set-row-key">${esc(t("ha.warmStandbyLabel"))}</span>
+                <div class="set-row-val">${renderWarmSelectHTML(st)}</div>
+              </div>
+              <div class="set-row-acts">
+                <button type="button" class="btn small" id="ha-add-warm-btn" data-ha-act="open-warm-add" ${isSwitching ? "disabled" : ""}>${esc(t("ha.btnAddWarm"))}</button>
+                ${warm ? `<button type="button" class="btn small ghost" id="ha-edit-warm-btn" data-ha-act="open-warm-edit" ${isSwitching ? "disabled" : ""}>${esc(t("common.edit"))}</button>` : ""}
+              </div>
             </div>
           </div>
         </div>
         ${renderWarmFormHTML(st)}
 
         ${warm ? `
-        <div class="pref">
-          <div class="pl"><b>${esc(t("ha.healthTitle"))}</b></div>
+        <div class="pref set-row-group" id="ha-health-row">
+          <div class="pl"><b class="set-row-head-title">${esc(t("ha.healthTitle"))}</b></div>
           <div class="ha-pref-val">
             <span class="ha-kv${isLagging ? " attn" : ""}">${esc(isLagging ? t("ha.healthLagVal") : t("ha.healthOkVal"))}</span>
             <button type="button" class="btn small" id="ha-health-btn" data-ha-act="health-check" ${probingHealth || isSwitching ? "disabled" : ""}${probingHealth ? ' aria-busy="true"' : ""}>${esc(probingHealth ? t("ha.checking") : (isLagging ? t("ha.btnCatchup") : t("ha.btnCheck")))}</button>
           </div>
         </div>
-        <div class="pref">
+        <div class="pref set-row set-row-has-seg" id="ha-grace-row">
           <div class="pl">
-            <b>${esc(t("ha.graceTitle"))}</b>
-            <small>${esc(graceDesc)}</small>
+            <b class="set-row-title">${esc(t("ha.graceTitle"))}</b>
+            <small class="set-row-desc">${esc(graceDesc)}</small>
           </div>
-          <div class="ha-pref-val">
+          <div class="ha-pref-val set-row-ctrl">
             <div class="seg" role="radiogroup" id="ha-grace-seg" aria-label="${esc(t("ha.graceTitle"))}">
               <button type="button" role="radio" data-ha-grace="0" aria-checked="${graceMin === 0}" class="${graceMin === 0 ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.graceManual"))}</button>
               <button type="button" role="radio" data-ha-grace="5" aria-checked="${graceMin === 5}" class="${graceMin === 5 ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.grace5"))}</button>
@@ -591,27 +597,35 @@ duomuApp.register(function* (shared) {
             </div>
           </div>
         </div>
-        <div class="pref">
-          <div class="pl"><b>${esc(t("ha.leaseTitle"))}</b></div>
-          <div class="ha-pref-val"><span class="ha-kv mono">${esc(leaseText)}</span></div>
+        <div class="pref set-row set-row-wrap" id="ha-lease-row">
+          <div class="pl"><b class="set-row-title">${esc(t("ha.leaseTitle"))}</b></div>
+          <div class="ha-pref-val set-row-ctrl"><span class="ha-kv mono">${esc(leaseText)}</span></div>
         </div>` : ""}
 
-        <div class="pref" id="ha-cold-row">
+        <div class="pref set-row-group" id="ha-cold-row">
           <div class="pl">
-            <b>${esc(coldTitle)}</b>
+            <b class="set-row-head-title">${esc(coldTitle)}</b>
             <small>${esc(t("ha.coldDesc"))}</small>
             ${coldMetaLine}
           </div>
           <div class="ha-pref-val">
             <div class="ha-pick-wrap">
-              ${renderColdSelectHTML(st)}
-              ${coldId ? `
-                <div class="seg" role="radiogroup" id="ha-cold-seg" aria-label="${esc(coldTitle)}">
-                  <button type="button" role="radio" data-ha-cold-sched="daily" aria-checked="${st.cold?.schedule !== "weekly"}" class="${st.cold?.schedule !== "weekly" ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.coldDailyOpt"))}</button>
-                  <button type="button" role="radio" data-ha-cold-sched="weekly" aria-checked="${st.cold?.schedule === "weekly"}" class="${st.cold?.schedule === "weekly" ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.coldWeeklyOpt"))}</button>
+              <div class="set-row-field">
+                <span class="set-row-key">${esc(t("ha.coldSaveTo"))}</span>
+                <div class="set-row-val">${renderColdSelectHTML(st)}</div>
+              </div>
+              ${coldId ? `<div class="set-row-field set-row-has-seg">
+                <span class="set-row-key">${esc(t("ha.coldHowOften"))}</span>
+                <div class="set-row-val">
+                  <div class="seg" role="radiogroup" id="ha-cold-seg" aria-label="${esc(coldTitle)}">
+                    <button type="button" role="radio" data-ha-cold-sched="daily" aria-checked="${st.cold?.schedule !== "weekly"}" class="${st.cold?.schedule !== "weekly" ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.coldDailyOpt"))}</button>
+                    <button type="button" role="radio" data-ha-cold-sched="weekly" aria-checked="${st.cold?.schedule === "weekly"}" class="${st.cold?.schedule === "weekly" ? "on" : ""}" ${isSwitching ? "disabled" : ""}>${esc(t("ha.coldWeeklyOpt"))}</button>
+                  </div>
                 </div>
+              </div>
+              <div class="set-row-acts">
                 <button type="button" class="btn small" id="ha-cold-snap-btn" data-ha-act="cold-snap" ${coldSnapping || isSwitching ? "disabled" : ""}${coldSnapping ? ' aria-busy="true"' : ""}>${esc(coldSnapping ? t("ha.coldSnapping") : t("ha.coldSnapBtn"))}</button>
-              ` : ""}
+              </div>` : ""}
             </div>
           </div>
         </div>

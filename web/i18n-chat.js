@@ -292,6 +292,7 @@ globalThis.DuomuI18n?.add({
     "chat.loadOlder": ["加载更早消息", "Load older messages"],
     "chat.loadNewerFail": ["加载更新消息失败，重试", "Failed to load newer messages — retry"],
     "chat.loadNewer": ["加载更新消息", "Load newer messages"],
+    "chat.loadUnreadFail": ["加载未读历史失败，已保留未读状态，请稍后重试", "Failed to load unread history — unread count preserved, please retry"],
     "chat.quoteBarAria": ["选中的原文", "Selected text"],
     "chat.quoteToInput": ["引用到输入框", "Quote to input"],
     "chat.quoteToMain": ["引用到 Duomu 主会话", "Quote to Duomu main chat"],

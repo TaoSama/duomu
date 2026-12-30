@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { launch, withServer } from "./harness-server.mjs";
+import { measureTouchHit } from "../touch-hit-helper.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const canRunBrowser = !!playwrightPath;
@@ -123,12 +124,21 @@ test("citation jump: mobile width keeps the link tappable and opens full-screen 
       await page.evaluate(() => window.__e2e.setFileScenario("match"));
       await seedQuote(page, "hub");
       const link = page.locator("#super-thread a[data-cite-path]").first();
+      await link.scrollIntoViewIfNeeded();
       const box = await link.boundingBox();
-      // The mobile tap target reaches the 44px touch minimum and stays on the link.
-      assert.ok(box.height >= 44, `tap height ${box.height} below 44px`);
-      const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("a[data-cite-path]") !== null,
-        [box.x + box.width / 2, box.y + box.height / 2]);
-      assert.equal(hit, true);
+      // Keep the inline link's compact visual height while expanding its real touch hit target to >=44px
+      // without stealing taps from the adjacent excerpt text.
+      assert.ok(box.height <= 24, `inline cite link visual height ${box.height} should stay compact`);
+      const tapInfo = await link.evaluate((el, fnSrc) => {
+        const measure = eval("(" + fnSrc + ")");
+        const m = measure(el);
+        const ex = el.closest(".qs")?.querySelector(".q-excerpt");
+        const er = ex?.getBoundingClientRect();
+        const exHit = er && er.height > 2 ? document.elementFromPoint(er.left + 12, er.top + er.height / 2) : null;
+        return { m, exStolen: !!exHit && (exHit === el || el.contains(exHit)) };
+      }, measureTouchHit.toString());
+      assert.ok(tapInfo.m.hitH >= 44 && !tapInfo.m.clipped, `real tap height ${JSON.stringify(tapInfo.m)} below 44px`);
+      assert.equal(tapInfo.exStolen, false, "expanded link hit area must not steal adjacent excerpt text");
       await link.click();
       await page.waitForSelector("#app.has-file .fv-line[data-located-line]", { timeout: 5000 });
       assert.equal(await page.locator("#fv-body .fv-line[data-located-line]").count(), 3);

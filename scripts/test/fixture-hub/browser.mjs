@@ -31,11 +31,22 @@ async function checkDecisionLayout(page, mobile) {
     try {
       const source = fixture.querySelector(".approval-context-source");
       const text = fixture.querySelector(".approval-context-text");
+      source.scrollIntoView({ block: "center", behavior: "instant" });
       const range = document.createRange();
       range.selectNodeContents(source);
+      const after = getComputedStyle(source, "::after");
+      const hitHeight = after.content && after.content !== "none" && after.position === "absolute"
+        ? Math.max(source.offsetHeight, parseFloat(after.height) || 0)
+        : source.offsetHeight;
+      const r = source.getBoundingClientRect();
+      const midX = r.left + r.width / 2;
+      const edgeHit = source.contains(document.elementFromPoint(midX, r.top - 5))
+        && source.contains(document.elementFromPoint(midX, r.bottom + 5));
       return {
         indent: range.getBoundingClientRect().x - text.getBoundingClientRect().x,
         height: source.offsetHeight,
+        hitHeight,
+        edgeHit,
         overflow: [...fixture.querySelectorAll(".q, .approval-context-text, .choice .l")]
           .map(node => node.scrollWidth - node.clientWidth),
       };
@@ -43,7 +54,14 @@ async function checkDecisionLayout(page, mobile) {
       fixture.remove();
     }
   });
-  assert.deepEqual(layout, { indent: 0, height: mobile ? 44 : 32, overflow: [0, 0, 0] });
+  assert.deepEqual(
+    { indent: layout.indent, height: layout.height, overflow: layout.overflow },
+    { indent: 0, height: 32, overflow: [0, 0, 0] },
+  );
+  if (mobile) {
+    assert.ok(layout.hitHeight >= 43.9, `mobile source button touch hit >= 44px, got ${layout.hitHeight}`);
+    assert.equal(layout.edgeHit, true, "mobile source button outer vertical touch band hits control");
+  }
 }
 
 async function checkThreadQuestionLayout(page, mobile) {
@@ -52,7 +70,7 @@ async function checkThreadQuestionLayout(page, mobile) {
     const longToken = "long_option_without_breaks_".repeat(12);
     const longLabel = "Review the source and keep the existing configuration. ".repeat(8);
     thread.className = "thread";
-    thread.style.cssText = "position:fixed;inset:0 auto auto 0;width:min(100vw,760px);overflow:auto";
+    thread.style.cssText = "position:fixed;inset:0 auto auto 0;width:min(100vw,760px);max-height:100vh;overflow:auto";
     thread.innerHTML = `<div class="ask-card open">
       <div class="recap">${longToken}</div>
       <div class="q"><span class="dot blocked"></span>${longToken}</div>
@@ -64,20 +82,34 @@ async function checkThreadQuestionLayout(page, mobile) {
     document.body.append(thread);
     try {
       const buttons = [...thread.querySelectorAll(".opts .btn")];
+      const shortBtn = buttons.at(-1);
+      shortBtn.scrollIntoView({ block: "center", behavior: "instant" });
+      const after = getComputedStyle(shortBtn, "::after");
+      const shortOptionHitHeight = after.content && after.content !== "none" && after.position === "absolute"
+        ? Math.max(shortBtn.offsetHeight, parseFloat(after.height) || 0)
+        : shortBtn.offsetHeight;
+      const r = shortBtn.getBoundingClientRect();
+      const midX = r.left + r.width / 2;
+      const shortOptionEdgeHit = shortBtn.contains(document.elementFromPoint(midX, r.top - 5))
+        && shortBtn.contains(document.elementFromPoint(midX, r.bottom + 5));
       return {
         overflow: Math.max(...[thread, ...thread.querySelectorAll(".ask-card, .opts, .opt, .btn")]
           .map(node => node.scrollWidth - node.clientWidth)),
-        shortOptionHeight: buttons.at(-1).offsetHeight,
-        shortOptionWidth: buttons.at(-1).offsetWidth,
-        longOptionsWrap: buttons.slice(0, -1).every(button => button.offsetHeight > buttons.at(-1).offsetHeight),
+        shortOptionHeight: shortBtn.offsetHeight,
+        shortOptionHitHeight,
+        shortOptionEdgeHit,
+        longOptionsWrap: buttons.slice(0, -1).every(button => button.offsetHeight > shortBtn.offsetHeight),
       };
     } finally {
       thread.remove();
     }
   });
   assert.equal(layout.overflow, 0);
-  assert.equal(layout.shortOptionHeight, mobile ? 44 : 32);
-  if (mobile) assert.ok(layout.shortOptionWidth >= 44);
+  assert.equal(layout.shortOptionHeight, 32);
+  if (mobile) {
+    assert.ok(layout.shortOptionHitHeight >= 43.9, `mobile option touch hit >= 44px, got ${layout.shortOptionHitHeight}`);
+    assert.equal(layout.shortOptionEdgeHit, true, "mobile option outer vertical touch band hits control");
+  }
   assert.equal(layout.longOptionsWrap, true);
 }
 

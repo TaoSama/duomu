@@ -33,12 +33,12 @@ duomuApp.register(function* (shared) {
 
   function primaryHTML(policy = {}) {
     const isPool = policy.primary_account_mode === "pool";
-    return `<label>${esc(t("primaryAccount"))}<select data-fallback-primary-mode name="failover_primary_mode" data-title="${esc(t("primaryAccount"))}">
+    return `<div class="set-row-field-wrap"><label class="set-row-field"><span class="set-row-key">${esc(t("primaryAccount"))}</span><span class="set-row-val"><select data-fallback-primary-mode name="failover_primary_mode" data-title="${esc(t("primaryAccount"))}">
         ${opts([["single", t("single")], ["pool", t("pool")]], isPool ? "pool" : "single")}
-      </select><small data-fallback-primary-hint hidden>${esc(t("spotPool"))}</small></label>
-      <label>${esc(t("retries"))}<select data-fallback-primary-retry name="failover_primary_retry" data-title="${esc(t("retries"))}"${isPool ? "" : " disabled"}>
+      </select></span></label><small class="set-row-desc" data-fallback-primary-hint hidden>${esc(t("spotPool"))}</small></div>
+      <label class="set-row-field"><span class="set-row-key">${esc(t("retries"))}</span><span class="set-row-val"><select data-fallback-primary-retry name="failover_primary_retry" data-title="${esc(t("retries"))}"${isPool ? "" : " disabled"}>
         ${retryOptions(retryValue(policy.primary_same_alias_retries, isPool), isPool ? poolRetries : [0])}
-      </select></label>`;
+      </select></span></label>`;
   }
 
   function slotHTML(slot, index) {
@@ -68,9 +68,9 @@ duomuApp.register(function* (shared) {
     const chain = policy.chain || [];
     const headers = [t("order"), "Agent", "Alias", globalThis.DuomuI18n.t("set.computer"), t("retries"), t("status"), t("actions")];
     return `<section class="card set-sec" id="router-failover-settings">
-      <header class="set-head fb-head">
+      <header class="set-head fb-head set-row-head">
         <label class="check"><input type="checkbox" name="failover_enabled"${checked(policy.enabled)}><span>${esc(t("title"))}</span></label>
-        <div class="fb-head-actions">
+        <div class="fb-head-actions set-row-acts">
           <button type="button" class="btn small" data-slot-action="check">${esc(t("check"))}</button>
           <button type="button" class="btn small" data-slot-action="add"${chain.length >= MAX_SLOTS ? " disabled" : ""}>${icon("plus")}${esc(t("add"))}</button>
         </div>
@@ -81,11 +81,11 @@ duomuApp.register(function* (shared) {
         <div class="fb-chain">${chain.map(slotHTML).join("")}</div>
         <div class="fb-empty"${chain.length ? " hidden" : ""}>${esc(t("empty"))}</div>
       </div>
-      <div class="set-grid fb-policy">
-        <label>${esc(t("backoff"))}<select name="failover_base_cooldown" data-title="${esc(t("backoff"))}">${opts(choices.map((n) => [n, t("backoffMinutes", { n })]), base)}</select></label>
-        <label>${esc(t("afterCooldown"))}<select name="failover_auto_restore" data-title="${esc(t("afterCooldown"))}">
+      <div class="set-grid set-row-fields set-row-divided fb-policy">
+        <label class="set-row-field"><span class="set-row-key">${esc(t("backoff"))}</span><span class="set-row-val"><select name="failover_base_cooldown" data-title="${esc(t("backoff"))}">${opts(choices.map((n) => [n, t("backoffMinutes", { n })]), base)}</select></span></label>
+        <label class="set-row-field"><span class="set-row-key">${esc(t("afterCooldown"))}</span><span class="set-row-val"><select name="failover_auto_restore" data-title="${esc(t("afterCooldown"))}">
           ${opts([["prompt", t("prompt")], ["auto", t("auto")]], policy.auto_restore ? "auto" : "prompt")}
-        </select></label>
+        </select></span></label>
       </div>
     </section>`;
   }

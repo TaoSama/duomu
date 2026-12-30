@@ -277,5 +277,6 @@
   .lk-doc-meta { display: none; }
   .lk-doc-title:has(+ .lk-doc-meta) { margin-bottom: 28px; } /* the title's own gap (.lk-doc-title) */
   .lk-toc button { min-height: 44px; }
-  .lk-doc .lk-chat-open, .lk-ph .lk-open { min-height: 44px; display: inline-grid; place-items: center; }
+  .lk-doc .lk-chat-open, .lk-ph .lk-open { position: relative; min-height: var(--ctl-h); display: inline-grid; place-items: center; }
+  .lk-doc .lk-chat-open::after, .lk-ph .lk-open::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }
 }

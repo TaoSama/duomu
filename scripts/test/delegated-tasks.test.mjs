@@ -174,11 +174,12 @@ test("clipboard denial selects the displayed excerpt and offers manual copy", as
   assert.equal(f.dialog.querySelector(".vc-copy-status").textContent, "delegated.copyFallback");
 });
 
-test("mobile segmented controls let the track enclose its touch targets", () => {
+test("mobile segmented controls inherit shared --seg-h track and transparent vertical ::after hit area", () => {
   const css = readFileSync(new URL("../../web/app-delegated-tasks.css", import.meta.url), "utf8");
+  const appCss = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
   const mobile = css.slice(css.indexOf("@media (max-width: 760px)"));
-  assert.match(mobile, /\.vc-toolbar \.seg\s*\{\s*height:\s*auto;\s*\}/);
-  assert.match(mobile, /\.vc-toolbar \.seg button\s*\{\s*min-height:\s*44px;\s*\}/);
+  assert.doesNotMatch(mobile, /\.vc-toolbar \.seg button\s*\{[^}]*min-height:\s*44px/);
+  assert.match(appCss, /@media \(pointer: coarse\)[\s\S]*?\.seg > button/);
 });
 
 test("delegated detail constrains its offset to the free viewport width", async () => {

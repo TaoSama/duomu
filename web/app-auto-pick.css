@@ -70,7 +70,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-block-size: 32px;
+  min-block-size: var(--ctl-h);
   margin-inline-start: 2px;
   padding: 0 2px;
   border: 0;
@@ -202,19 +202,22 @@
 /* Mobile / coarse pointers: the visual link stays small, its transparent
    pseudo-element expands the hit area to at least 44px without changing layout. */
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .auto-pick-setting .pick {
-    min-block-size: 44px;
-  }
   .auto-link-btn::before {
     content: "";
     position: absolute;
     inset: -6px -5px;
   }
   .auto-correct-opt {
-    min-block-size: 44px;
-    padding: 8px 15px;
-    border-radius: calc(22px * var(--round));
-    font-size: var(--fs-body);
+    position: relative;
+    min-block-size: var(--chip-h);
+    padding: 4px 12px;
+    border-radius: calc(16px * var(--round));
+    font-size: var(--fs-meta);
+  }
+  .auto-correct-opt::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--chip-h) - var(--hit-min)) / 2) 0;
   }
   .auto-line {
     padding: 4px 2px;

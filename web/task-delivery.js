@@ -193,7 +193,7 @@
         const label = unavailable ? tx("deliv.rebindPR", "重新绑定 GitHub PR") : off ? tx("deliv.noBranchPR", "当前分支无 PR，点击可手动绑定") : tx("deliv.noPR", "暂无关联 PR，点击可手动绑定");
         return `<button type="button" class="task-delivery-state" data-delivery-link aria-controls="task-delivery-link" aria-expanded="false">${glyph("git-pull-request", off)}<span>${esc(label)}</span></button>
           <form id="task-delivery-link" class="task-delivery-link" hidden>
-            <input type="url" id="task-delivery-url" aria-label="${esc(tx("deliv.prUrlAria", "GitHub PR 链接"))}" placeholder="${esc(tx("deliv.prUrlPlaceholder", "PR 链接"))}" value="${esc(result?.candidate || "")}" required>
+            <label class="input-hit"><input type="url" id="task-delivery-url" aria-label="${esc(tx("deliv.prUrlAria", "GitHub PR 链接"))}" placeholder="${esc(tx("deliv.prUrlPlaceholder", "PR 链接"))}" value="${esc(result?.candidate || "")}" required></label>
             <button class="btn small" type="submit">${esc(tx("deliv.bind", "绑定"))}</button>
             <p class="form-error" role="alert" hidden></p>
           </form>`;
