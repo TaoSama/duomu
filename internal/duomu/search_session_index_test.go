@@ -19,6 +19,13 @@ import (
 	"time"
 )
 
+// skipAliasShell keeps srv from asking the account's login shell for its aliases.
+// It would do so in the background, and a shell that starts after the test may
+// still write its files, such as .zcompdump, into a HOME that is being removed.
+func skipAliasShell(srv *Server) {
+	srv.aliases.put("", aliasReport{}, nil)
+}
+
 func newTestSessionSearchServer(t *testing.T) (*Server, *Super) {
 	t.Helper()
 	dir := t.TempDir()
@@ -28,6 +35,7 @@ func newTestSessionSearchServer(t *testing.T) (*Server, *Super) {
 	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude-home"))
 	srv := &Server{token: "secret-test-token", home: dir}
+	skipAliasShell(srv)
 	sp, err := openTestSuper(t, srv, dir)
 	if err != nil {
 		t.Fatalf("newSuper: %v", err)
