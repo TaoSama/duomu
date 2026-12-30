@@ -294,6 +294,134 @@ func TestConvReplay1NoChainOnlyPrompts(t *testing.T) {
 	})
 }
 
+// A session that cannot start borrows a row of the main backup chain only while
+// that chain is on, checked again right before the replacement starts. With it
+// off the request may only follow the main channel.
+func TestConvReplayFailedLaunchObeysMainSwitch(t *testing.T) {
+	const mainSlot = "d2"
+	setup := func(t *testing.T, on bool) *replayEnv {
+		e := newReplayEnv(t, "")
+		e.sp.mu.Lock()
+		defer e.sp.mu.Unlock()
+		st := &e.sp.st.Settings
+		st.DispatchFailover.Enabled = false
+		st.RouterFailover = RouterFailoverPolicy{Enabled: on, Chain: []RouterFallbackTarget{{ID: mainSlot, Enabled: true, Kind: "codex"}}}
+		delete(e.sp.st.Workers, e.w.Name)
+		e.trig.Status, e.trig.WaitForConvWorker = "queued", true
+		return e
+	}
+	set := func(e *replayEnv, change func(*Settings)) {
+		e.sp.mu.Lock()
+		defer e.sp.mu.Unlock()
+		change(&e.sp.st.Settings)
+	}
+	failFirstStart := func(e *replayEnv) {
+		failed := false
+		e.f.mu.Lock()
+		defer e.f.mu.Unlock()
+		e.f.onStart = func() {
+			e.f.startError = nil
+			if !failed {
+				failed = true
+				e.f.startError = &HerdrError{Code: "agent_name_invalid", Message: "claude: command not found"} // a code herdrStart does not retry
+			}
+			for id, p := range e.f.panes {
+				if id == e.pane || p.kind != "" {
+					continue
+				}
+				if p.status = "idle"; e.f.startError != nil {
+					p.sim, p.status, p.shellPID, p.screen = false, "unknown", 100, "claude: command not found\nuser@host:~$ "
+				}
+			}
+		}
+	}
+	wantKind := func(e *replayEnv, kind string) {
+		t := e.t
+		t.Helper()
+		e.wantOneSession()
+		e.sp.mu.Lock()
+		defer e.sp.mu.Unlock()
+		if w := e.sp.convWorkerForLocked(e.conv, "", true); w.Kind != kind {
+			t.Fatalf("request went to %s, want %s", w.Kind, kind)
+		}
+	}
+	wantCard := func(e *replayEnv) {
+		t := e.t
+		t.Helper()
+		if live, said := e.launch(); live != 0 || len(said) != 0 || e.retryCards() != 1 || e.trig.Status != "failed" {
+			t.Fatalf("live = %d, said = %q, cards = %d, request is %s; want one failure card only", live, said, e.retryCards(), e.trig.Status)
+		}
+	}
+	pick := func(e *replayEnv) {
+		e.t.Helper()
+		if !e.sp.tryAutoFallbackConvLaunch(e.conv, e.trig, routerTargetRef{Kind: "claude"}, "claude: command not found") ||
+			e.trig.ConvChannel == nil || e.trig.ConvChannel.SlotID != mainSlot {
+			e.t.Fatalf("no backup picked: %+v", e.trig.ConvChannel)
+		}
+	}
+
+	t.Run("switch off", func(t *testing.T) {
+		e := setup(t, false)
+		failFirstStart(e)
+		wantCard(e)
+	})
+	t.Run("switch on", func(t *testing.T) {
+		e := setup(t, true)
+		failFirstStart(e)
+		wantKind(e, "codex")
+	})
+	t.Run("switch off follows another main channel", func(t *testing.T) {
+		e := setup(t, false)
+		set(e, func(st *Settings) { st.RouterKind = "codex" })
+		failFirstStart(e)
+		wantKind(e, "codex")
+	})
+	t.Run("switch off follows the row the main channel is on", func(t *testing.T) {
+		e := setup(t, false)
+		set(e, func(st *Settings) {
+			st.RouterFailover.Chain[0].Args = []string{"--search"}
+			e.sp.routerFallback.Active, e.sp.routerFallback.Current = true, st.RouterFailover.Chain[0].target()
+		})
+		failFirstStart(e)
+		wantKind(e, "codex")
+	})
+	t.Run("switched off after the pick", func(t *testing.T) {
+		e := setup(t, true)
+		pick(e)
+		set(e, func(st *Settings) { st.RouterFailover.Enabled = false })
+		failFirstStart(e)
+		wantCard(e)
+	})
+	t.Run("switched off after the pick, own channel is back", func(t *testing.T) {
+		e := setup(t, true)
+		pick(e)
+		set(e, func(st *Settings) { st.RouterFailover.Enabled = false })
+		wantKind(e, "claude")
+		if e.trig.ConvAutoSwitched != "" {
+			t.Fatalf("request still says it moved to %s", e.trig.ConvAutoSwitched)
+		}
+	})
+	t.Run("switch off, chosen by hand", func(t *testing.T) {
+		e := setup(t, false)
+		failFirstStart(e)
+		wantCard(e)
+		if code, body := e.clickOn(mainSlot); code != http.StatusAccepted {
+			t.Fatalf("click = %d %s", code, body)
+		}
+		wantKind(e, "codex")
+	})
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("asked for an alias, switch on = %t", on), func(t *testing.T) {
+			e := setup(t, on)
+			e.trig.Alias = "cx"
+			handled, wake := e.h.handleConvStartError(e.conv, e.trig, convLaunchPlan{}, routerTargetRef{Kind: "codex", Alias: "cx"}, errAliasMissing, false)
+			if handled || wake || e.trig.ConvChannel != nil {
+				t.Fatalf("handled = %t, wake = %t, channel = %+v; want the alias kept", handled, wake, e.trig.ConvChannel)
+			}
+		})
+	}
+}
+
 // 2. Take away any one condition and the switch is left to the human. A click
 // goes ahead once the old session has stopped.
 func TestConvReplay2MissingEvidenceOnlyPrompts(t *testing.T) {

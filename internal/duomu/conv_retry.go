@@ -720,7 +720,8 @@ func (sp *Super) convRestrictMachineLocked(c InboxConv) *string {
 // pickDedicatedFallbackTargetLocked picks a fallback target for a dedicated
 // conversation. When DispatchFailover is configured it walks DispatchFailover.Chain
 // (#1 -> #2 -> #3) without touching sp.routerFallback; otherwise it preserves
-// the legacy read-only borrow from main active / RouterFailover slot #1.
+// the legacy read-only borrow from main active / RouterFailover slot #1, the
+// latter only while RouterFailover is enabled.
 func (sp *Super) pickDedicatedFallbackTargetLocked(failed routerTargetRef, now time.Time) (convChannelTarget, bool) {
 	return sp.pickDedicatedFallbackTargetForConvLocked(failed, nil, nil, now)
 }
@@ -755,6 +756,9 @@ func (sp *Super) pickDedicatedFallbackTargetForConvLocked(failed routerTargetRef
 			sp.convTargetAvailableLocked(active, now) {
 			return toTarget(active), true
 		}
+	}
+	if !sp.st.Settings.RouterFailover.Enabled {
+		return convChannelTarget{}, false // only following the main channel needs no switch
 	}
 	for _, s := range sp.st.Settings.RouterFailover.Chain {
 		if !s.Enabled {
