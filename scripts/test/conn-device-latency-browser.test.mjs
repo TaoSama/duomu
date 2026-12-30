@@ -202,7 +202,7 @@ describe("device latency", { concurrency: 3 }, () => {
       const later = window.setTimeout;
       window.setTimeout = (run, ms, ...args) => {
         if (run?.name !== "measure") return later(run, ms, ...args);
-        window.nextRound = () => { window.setTimeout = later; run(); };
+        window.nextRound = () => { window.setTimeout = later; return run(); };
         return 0;
       };
       location.hash = "#/devices/connect";
@@ -218,8 +218,9 @@ describe("device latency", { concurrency: 3 }, () => {
     await show(page);
     await page.waitForTimeout(300);
     assert.equal(await calls(page), 4, "opening the popover does not start another round");
-    await page.evaluate(() => { window.probe.delays = [240]; window.nextRound(); });
-    await page.waitForFunction((s) => parseInt(document.querySelector(s).textContent, 10) >= 239, `${CARD} [data-device-latency]`);
+    // Until the round is over: the number of the round before may be as high.
+    await page.evaluate(() => { window.probe.delays = [240]; return window.nextRound(); });
+    assert.ok(parseInt(await text(page, `${CARD} [data-device-latency]`), 10) >= 239, "the card shows the new round");
     assert.equal(await text(page, PRIMARY), await text(page, `${CARD} [data-device-latency]`));
     assert.equal(await calls(page), 8, "one round serves both places");
     await page.keyboard.press("Escape");
