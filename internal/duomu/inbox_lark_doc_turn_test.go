@@ -12,10 +12,15 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
+const docGoneComment = "gone" // Feishu refuses replies in this thread
+
 func docTurnFixture(t *testing.T, settings docAISettings) (*Super, *extHost, InboxConv, <-chan extproto.LarkDocRequest) {
 	t.Helper()
 	sent := make(chan extproto.LarkDocRequest, 8)
 	sp, h, _, c := docAIHub(t, func(req extproto.LarkDocRequest) (any, error) {
+		if req.Comment == docGoneComment {
+			return nil, extproto.Errorf("missing", "原评论已删除")
+		}
 		sent <- req
 		return extproto.LarkDocResult{Reply: &extproto.LarkDocReply{ID: "sent-" + req.Ref}}, nil
 	})
@@ -86,13 +91,17 @@ func docTurnWorker(t *testing.T, sp *Super, h *extHost, node *fakeAliasNode, c I
 	t.Helper()
 	waitFor(t, "document worker routing", func() bool { return routeDocTurn(sp, node, task) })
 	current, _ := h.store.conv(c.ID)
-	if current.Worker == "" || len(task.Targets) != 1 || task.Targets[0] != current.Worker {
-		t.Fatalf("document association = %q, targets = %v", current.Worker, task.Targets)
+	name := current.Worker
+	if task.LarkRequest.Actor == larkOwner {
+		name = current.OwnerWorker
+	}
+	if name == "" || len(task.Targets) != 1 || task.Targets[0] != name {
+		t.Fatalf("document association = %q, targets = %v", name, task.Targets)
 	}
 	if len(current.Topics) != 0 {
 		t.Fatalf("document created topic workers: %v", current.Topics)
 	}
-	return sp.st.Workers[current.Worker]
+	return sp.st.Workers[name]
 }
 
 func deliverDocTurn(t *testing.T, sp *Super, worker *Worker, task *Trigger) {
@@ -190,7 +199,7 @@ func TestLarkDocAIWorkerReusesOrdinaryLaunch(t *testing.T) {
 	fileDocTurns(t, h, c,
 		docTurnComment("owner", docFloor("one", "1001", "/ai 本人请求", now)),
 		docTurnComment("member", docFloor("two", "2002", "/ai fast 受限请求", now.Add(time.Second))),
-		docTurnComment("owner-again", docFloor("three", "1001", "/ai 本人继续", now.Add(2*time.Second))))
+		docTurnComment("member-again", docFloor("three", "2002", "/ai 继续", now.Add(2*time.Second))))
 	first, second, third := sp.st.Triggers[0], sp.st.Triggers[1], sp.st.Triggers[2]
 	owner := docTurnWorker(t, sp, h, node, c, first)
 	owner.Session = "owner-session"
@@ -198,15 +207,15 @@ func TestLarkDocAIWorkerReusesOrdinaryLaunch(t *testing.T) {
 	sp.workerSettled(t.Context(), owner, false)
 	expectDocTurn(t, sent, first, "答复 "+first.ID)
 
-	// Non-owner document turn reuses the ordinary document worker (without
+	// Everyone else's turns get an ordinary worker of their own (without
 	// consuming alias from message text or entering an ext-sandbox) while
 	// preserving prompt-level restricted mode.
 	if second.Alias != "" {
 		t.Fatalf("non-owner doc turn consumed alias: %q", second.Alias)
 	}
 	member := docTurnWorker(t, sp, h, node, c, second)
-	if member != owner || member.Restricted || member.RestrictedLaunch || member.AskPermissions {
-		t.Fatalf("non-owner doc turn did not reuse ordinary worker: member=%+v owner=%+v", member, owner)
+	if member == owner || member.Session == owner.Session || member.Restricted || member.RestrictedLaunch || member.AskPermissions {
+		t.Fatalf("non-owner doc turn did not get an ordinary worker: member=%+v owner=%+v", member, owner)
 	}
 	if strings.Contains(member.Cwd, "ext-sandbox") {
 		t.Fatalf("doc worker unexpectedly used ext-sandbox cwd: %q", member.Cwd)
@@ -319,4 +328,36 @@ func (n *fakeAliasNode) lastTyped() string {
 		return ""
 	}
 	return n.typed[len(n.typed)-1]
+}
+
+func TestLarkDocMemberQueueDoesNotHoldTheOwner(t *testing.T) {
+	anyone := true
+	sp, h, c, sent := docTurnFixture(t, docAISettings{Anyone: &anyone})
+	node := docTurnNode(t, sp, h)
+	now := time.Now().Add(5 * time.Second)
+	fileDocTurns(t, h, c,
+		docTurnComment("mine", docFloor("one", "1001", "/ai 本人请求", now)),
+		docTurnComment("theirs", docFloor("two", "2002", "/ai 慢请求", now.Add(time.Second))))
+	first, slow := sp.st.Triggers[0], sp.st.Triggers[1]
+	owner := docTurnWorker(t, sp, h, node, c, first)
+	deliverDocTurn(t, sp, owner, first)
+	sp.workerSettled(t.Context(), owner, false)
+	expectDocTurn(t, sent, first, "答复 "+first.ID)
+	member := docTurnWorker(t, sp, h, node, c, slow)
+	deliverDocTurn(t, sp, member, slow)
+
+	fileDocTurns(t, h, c,
+		docTurnComment("theirs", docFloor("three", "2002", "/ai 又一个", now.Add(2*time.Second))),
+		docTurnComment("mine", docFloor("four", "1001", "/ai 本人又问", now.Add(3*time.Second))))
+	waiting, mine := sp.st.Triggers[2], sp.st.Triggers[3]
+	sp.unanswered = map[string]time.Time{}
+	sp.tick(t.Context())
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if len(mine.Targets) != 1 || mine.Targets[0] != owner.Name {
+		t.Errorf("the owner waits behind a member: %v", mine.Targets)
+	}
+	if len(waiting.Targets) != 0 {
+		t.Errorf("the member's next request skipped their own turn: %v", waiting.Targets)
+	}
 }
