@@ -20,6 +20,7 @@ duomuApp.register(function* (shared) {
     get sessionGroupTitle() { return sessionGroupTitle; },
     get renderSessions() { return renderSessions; },
     get repoOf() { return repoOf; },
+    get allProjectNames() { return allProjectNames; },
     get sideAllRows() { return lastRows; },
     get sideVisibleRows() { return visibleRows; },
   };
@@ -541,7 +542,26 @@ duomuApp.register(function* (shared) {
     });
     return row.offlineCache ? (0, shared.unlinkRow)(html) : html;
   }
-  function labelLeaderSessions(groups, rows, grouping = sideView) {
+  // Reuse the displayed groups when possible. A filtered sidebar only needs
+  // a second grouping when the settings page requests the unfiltered order.
+  let projectNames = null;
+  function namesFromGroups(groups) {
+    const names = [];
+    for (const group of groups) {
+      for (const project of group.project ? [group] : group.projects || []) {
+        if (project.rootPath) names.push(project.baseLabel);
+      }
+    }
+    return names;
+  }
+  function allProjectNames() {
+    if (projectNames) return projectNames;
+    const { movedIds } = shared.partitionLarkTaskRows(shared.sup.workers, lastRows, Date.now(), undefined, isWorkerPinned);
+    const rows = lastRows.filter((row) => !movedIds.has(row.id));
+    projectNames = namesFromGroups(labelLeaderSessions(sideGroups(rows, "all"), rows, "all", false));
+    return projectNames;
+  }
+  function labelLeaderSessions(groups, rows, grouping = sideView, render = true) {
     const byPane = new Map(rows.map((row) => [row.id, row]));
     const byRun = new Map();
     const isStatus = grouping === "status";
@@ -549,6 +569,8 @@ duomuApp.register(function* (shared) {
     for (const run of shared.sup.leaders || []) {
       const row = byPane.get(run.pane);
       if (!row?.presentation) continue;
+      byRun.set(run.id, { run, row, children: [] });
+      if (!render) continue;
       row.presentation.name = run.title;
       row.presentation.owned = true;
       const sentAgo = (0, shared.ago)(run.created_at || run.started_at);
@@ -556,7 +578,6 @@ duomuApp.register(function* (shared) {
       row.presentation.subTime = sentAgo || undefined;
       row.html = renderSideRowHTML(row, { inMergedStatus: inMerged(row) });
       row._leaderRendered = true;
-      byRun.set(run.id, { run, row, children: [] });
     }
     const moved = new Set();
     for (const { run, row } of byRun.values()) {
@@ -569,7 +590,7 @@ duomuApp.register(function* (shared) {
       moved.add(row.id);
     }
     for (const { run, row, children } of byRun.values()) {
-      if (!children.length) continue;
+      if (!render || !children.length) continue;
       if (isStatus && inMerged(row)) children.sort(shared.compareStatusRows);
       const id = shared.esc(run.id), collapsed = foldedLeaders.has(run.id), tree = "leader-tree-" + id;
       const childHTML = children.map((child) => renderSideRowHTML(child, { inMergedStatus: inMerged(child) })).join("");
@@ -870,7 +891,10 @@ duomuApp.register(function* (shared) {
         groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label: groupLabel(key, label), rows: cold, count, total: shared.lifecycleCounts.counts.archived_total });
       }
     }
-    const groupDescs = labelLeaderSessions(groups, regularRows, sideView).map(groupDesc);
+    const labeled = labelLeaderSessions(groups, regularRows, sideView);
+    projectNames = sideView === "all" && !sideKind && !query ? namesFromGroups(labeled) : null;
+    if (typeof shared.refreshScopeProjects === "function") shared.refreshScopeProjects();
+    const groupDescs = labeled.map(groupDesc);
     const emptyText = query
       ? tSide("side.searchEmpty", `未找到匹配「${query}」的项目或会话。`, { q: query })
       : sideKind === "term" ? (globalThis.DuomuI18n?.t("side.emptyTerm") ?? "没有开着的终端。")
