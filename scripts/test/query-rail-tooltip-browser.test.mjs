@@ -394,3 +394,63 @@ test("held query rail tooltip updates its index badge from 5/5 to 39/39 after re
     assert.deepEqual(errors, [], `${label}: no page errors`);
   }
 });
+
+test("wheel on a non-scrolling held query rail syncs tooltip with the dot under cursor or hides on gap", async (t) => {
+  const { page, errors } = await openApp(t, { width: 1440, height: 900, hash: "#/p/w3%3Ap1", lang: "zh" });
+  await page.locator("#pane-rail").waitFor({ state: "visible" });
+  const dots = page.locator("#pane-rail .tr-dot");
+  assert.equal(await dots.count(), 5);
+
+  const lastDotBox = await dots.last().boundingBox();
+  const cx = lastDotBox.x + lastDotBox.width / 2;
+  const cy = lastDotBox.y + lastDotBox.height / 2;
+  await page.mouse.move(cx, cy);
+
+  const tip = page.locator("#pane-rail .tr-tip");
+  await tip.waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.querySelectorAll("#pane-rail .tr-dot").length === 39);
+  await page.waitForTimeout(250);
+
+  const scrollable = await page.evaluate(() => {
+    const d = document.querySelector("#pane-rail .tr-dots");
+    return d.scrollHeight > d.clientHeight;
+  });
+  assert.equal(scrollable, false, "1440x900 rail must not be scrollable");
+  assert.equal((await tip.locator(".tr-tip-idx").textContent() || "").trim(), "39/39");
+
+  const underIdx = await page.evaluate(({ x, y }) => {
+    const btn = document.elementFromPoint(x, y)?.closest?.("[data-query-idx]");
+    return btn ? Number(btn.dataset.queryIdx) : -1;
+  }, { x: cx, y: cy });
+  assert.ok(underIdx >= 0 && underIdx < 34);
+
+  // Wheel without moving mouse: even though .tr-dots does not scroll, tooltip must switch to the dot under cursor.
+  await page.mouse.wheel(0, 60);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await tip.locator(".tr-tip-h.is-solo").count(), 1, "wheel on held rail must update tooltip to earlier dot under cursor");
+  assert.equal((await tip.locator(".tr-tip-idx").textContent() || "").trim(), `${underIdx + 1}/39`);
+
+  // Clicking now jumps to that exact earlier dot shown in the tooltip.
+  await page.mouse.click(cx, cy);
+  await page.waitForFunction((n) => {
+    const el = document.querySelector("#thread .msg.user.flash");
+    return !!el && el.textContent.includes(`历史提问 ${n}：`);
+  }, underIdx + 1);
+
+  // Wheel over a non-dot gap inside .tr-dots while held must hide the tooltip.
+  const { page: page2, errors: errors2 } = await openApp(t, { width: 1440, height: 900, hash: "#/x/x1", lang: "zh" });
+  await page2.locator("#ext-rail").waitFor({ state: "visible" });
+  const extLastBox = await page2.locator("#ext-rail .tr-dot").last().boundingBox();
+  await page2.mouse.move(extLastBox.x + extLastBox.width / 2, extLastBox.y + extLastBox.height / 2);
+  const extTip = page2.locator("#ext-rail .tr-tip");
+  await extTip.waitFor({ state: "visible" });
+  await page2.waitForFunction(() => document.querySelectorAll("#ext-rail .tr-dot").length === 39);
+  await page2.waitForTimeout(250);
+  await page2.evaluate(() => {
+    document.querySelector("#ext-rail .tr-sep-hist").dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 60 }));
+  });
+  assert.equal(await extTip.isVisible(), false, "wheel on non-dot gap while held must hide tooltip");
+
+  assert.deepEqual(errors, []);
+  assert.deepEqual(errors2, []);
+});

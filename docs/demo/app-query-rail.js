@@ -456,7 +456,14 @@ duomuApp.register(function* (shared) {
       if (dotsTouching && tipHeld >= 0) return;
       tipHeld = -1; tipPointer = null; startPrefetch(); showTip(ev.target.closest("[data-query-idx]"));
     });
-    dots.addEventListener("wheel", () => { tipHeld = -1; dotsManualUntil = Date.now() + 1500; }, { passive: true });
+    dots.addEventListener("wheel", (ev) => {
+      dotsManualUntil = Date.now() + 1500;
+      if (tipHeld < 0) return;
+      tipHeld = -1;
+      const b = ev.target.closest("[data-query-idx]");
+      if (b) showTip(b);
+      else tip.hidden = true;
+    }, { passive: true });
     dots.addEventListener("pointerdown", () => { dotsTouching = true; dotsManualUntil = Date.now() + 1500; }, { passive: true });
     addEventListener("pointerup", () => { if (dotsTouching) { dotsTouching = false; dotsManualUntil = Date.now() + 1500; } }, { passive: true });
     addEventListener("pointercancel", () => { if (dotsTouching) { dotsTouching = false; dotsManualUntil = Date.now() + 1500; } }, { passive: true });
