@@ -23,6 +23,7 @@ RECENT_EMOJI_TTL = 60
 REACTION_NAMES_MAX = 2
 REACTION_BATCH = 50
 INBOX_READ_TTL = 10
+FAILED_READ_TTL = 1
 INBOX_READ_MAX = 64
 TOPIC_WINDOW = 50
 TOPIC_PREVIEW_REPLIES = 3
@@ -395,7 +396,7 @@ class Inbox:
         mru = READ_POOL.submit(carried(self._recent_emoji))
         try:
             with gateway_locale(locale):
-                messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep)
+                messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep, reactions=True)
             self.enrich_reactions(chat, messages)
             result = {"messages": messages, "history": history,
                       "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}
@@ -432,12 +433,29 @@ class Inbox:
             self.mru = (time.monotonic() + RECENT_EMOJI_TTL, keys)
             return list(keys)
 
-    def enrich_reactions(self, chat, messages):
+    @staticmethod
+    def _reaction_batches(messages):
         by_id = {row["id"]: row for row in messages if raw_id(row["id"])
                  and (row.get("view") or {}).get("kind") not in ("system", "recalled")}
         ids = sorted(by_id)
-        for i in range(0, len(ids), REACTION_BATCH):
-            batch = ids[i:i + REACTION_BATCH]
+        return by_id, [ids[i:i + REACTION_BATCH] for i in range(0, len(ids), REACTION_BATCH)]
+
+    def prime_reactions(self, chat, messages):
+        """Reads what enrich_reactions is about to use, for everyone waiting for this window."""
+        for batch in self._reaction_batches(messages)[1]:
+            key = ("reactions", chat, tuple(batch))
+            try:
+                self._cached(key, lambda: self._reactions(chat, batch))
+            except peer.Error:
+                return  # signed out: enrich_reactions says so
+            except Exception as e:
+                log.warning("reactions in %s: %s", chat, e)
+                with self.lock:  # none this time, rather than the same request again at once
+                    self.reads[key] = (time.monotonic() + FAILED_READ_TTL, {})
+
+    def enrich_reactions(self, chat, messages):
+        by_id, batches = self._reaction_batches(messages)
+        for batch in batches:
             try:
                 rows = self._cached(("reactions", chat, tuple(batch)), lambda: self._reactions(chat, batch))
                 for mid, reactions in rows.items():

@@ -20,6 +20,7 @@
   - `adapter/lark_ws.py`：维护 WebSocket 连接，解码并分派推送。使用上游的地址、心跳、应答（`build_ws_url`、`heartbeat_loop`、`send_ack`）和消息解码。
   - `adapter/richtext.py`：Markdown 和飞书富文本互转。
   - `adapter/history.py`、`adapter/message_view.py`：按需读取最近消息，生成正文结构和预览，以及按消息资源键读取附件。
+  - `adapter/read_ahead.py`：提前读的标记和限流信号。打开会话时，引用和话题回复同时取，已读回执和表情回应同时取（`beside`）；飞书限流后 5 分钟内退回一个一个取。限流只在统一收包口判断一次。
   - `adapter/fake.py`：不联网的假飞书，测试用（`DUOMU_LARKX_FAKE=1`）。
   - `requirements.txt`：上游用到的包，带 hash 锁定（`uv pip compile requirements.in --generate-hashes --universal --python-version 3.9`）。
 - `test/test_adapter.py`：适配层的测试。

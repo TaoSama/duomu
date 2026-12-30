@@ -164,6 +164,7 @@ class PrefetchTest(unittest.TestCase):
         self.assertIn("ValueError", out.getvalue())
         self.assertNotIn(TEXT, out.getvalue())
         self.assertNotIn(" %s:" % CHAT, out.getvalue())
+        self.adapter.native_inbox.invalidate(CHAT)  # a failure stands for a second
         self.read()
         self.assertIn("reactions in %s: bad answer" % CHAT, out.getvalue(), "an opening logs as before")
 

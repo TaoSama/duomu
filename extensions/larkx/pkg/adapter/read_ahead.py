@@ -1,12 +1,16 @@
 """Marks work done for a chat nobody has opened, so its log lines say what failed and nothing of the chat.
-Also notes when Feishu limits a read: parts of a window that fail are left out of it without an error."""
+Also notes when Feishu limits a read: parts of a window that fail are left out of it without an error.
+The parts are asked for beside each other, and one after another for a while after a limit."""
 import logging
+import time
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 
 _AHEAD = ContextVar("reading_ahead", default=False)
 _LIMITS = ContextVar("rate_limits", default=None)
 TOO_MANY_REQUESTS = 429
+LIMITED_FOR = 300  # seconds of one after another
+_limited_until = 0
 
 
 @contextmanager
@@ -30,9 +34,19 @@ def noting_limits():
 
 
 def note_status(status):
-    limits = _LIMITS.get()
-    if status == TOO_MANY_REQUESTS and limits is not None:
+    global _limited_until
+    if status != TOO_MANY_REQUESTS:
+        return
+    _limited_until = time.monotonic() + LIMITED_FOR
+    if (limits := _LIMITS.get()) is not None:
         limits.append(status)
+
+
+def beside(pool, fn, *args, **kwargs):
+    """A function that returns fn's result: under way in the pool already, or made when it is called."""
+    if time.monotonic() < _limited_until:
+        return lambda: fn(*args, **kwargs)
+    return pool.submit(copy_context().run, fn, *args, **kwargs).result
 
 
 def carried(fn):
