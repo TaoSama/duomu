@@ -177,3 +177,80 @@ func TestMidTurnWatchBatchReadBack(t *testing.T) {
 		t.Fatalf("head echo did not confirm the whole batch: %+v", sp.routerTurn)
 	}
 }
+
+func TestMidTurnOwnerWatchScope(t *testing.T) {
+	sp, _, p := questionRouter(t, "codex")
+	setupQuestionInbox(t, sp)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+	own := questionWatch(sp, watchReplyModeAuto, larkOwner)
+	sp.tick(t.Context())
+	if own.Status != "delivered" || sp.routerCallerScopeLocked().Tier != callerTierOwner {
+		t.Fatal("owner watch did not open an owner turn")
+	}
+	regular := questionReport(t, sp, "progress", "")
+	member := questionWatch(sp, watchReplyModeApproval, larkMember)
+	sp.tick(t.Context())
+	if member.Status != "queued" || sp.routerCallerScopeLocked().Tier != callerTierOwner || sp.routerSearchBlockedLocked() {
+		t.Fatalf("member watch changed owner turn: %s, tier=%v", member.Status, sp.routerCallerScopeLocked().Tier)
+	}
+	now = now.Add(time.Minute)
+	p.status = "idle"
+	sp.tick(t.Context())
+	if member.Status != "delivered" || regular.Status != "queued" || sp.routerCallerScopeLocked().Tier != callerTierScopedExt {
+		t.Fatalf("idle priority: member=%s regular=%s", member.Status, regular.Status)
+	}
+}
+
+func TestMidTurnChatDuringReadBack(t *testing.T) {
+	old := promptConfirmWait
+	promptConfirmWait = 500 * time.Millisecond
+	t.Cleanup(func() { promptConfirmWait = old })
+	for _, kind := range []string{"question", "watch", "typed"} {
+		t.Run(kind, func(t *testing.T) {
+			sp, f, p := questionRouter(t, "codex")
+			var q *Trigger
+			if kind == "watch" {
+				setupQuestionInbox(t, sp)
+				q = questionWatch(sp, watchReplyModeApproval, larkMember)
+			} else {
+				q = questionReport(t, sp, "BLOCKED: choose one", "")
+			}
+			if kind == "typed" {
+				p.dropEnters = 10
+			} else {
+				p.dropPrompts = 1
+			}
+			sp.tick(t.Context())
+			a := q.Deliveries[routerName]
+			if a.ReadBack == nil || a.MidTurnPosition == 0 || (a.ReadBack.Reason == promptTyped.why()) != (kind == "typed") {
+				t.Fatalf("unexpected pending delivery: %+v", a.ReadBack)
+			}
+			// Drive reconciliation synchronously, keeping the same busy pane.
+			sp.receiptReconciling = true
+			live := map[string]liveAgent{routerName: {Pane: a.Pane, Kind: "codex", Status: "working"}}
+			if kind != "typed" {
+				sp.reconcilePendingReceipts(t.Context(), time.Now().Add(6*time.Minute), live, nil)
+				if rb := q.Deliveries[routerName].ReadBack; rb == nil || !rb.Until.IsZero() {
+					t.Fatal("expected read-back paused on busy Router")
+				}
+			}
+			other := questionReport(t, sp, "BLOCKED: second question", "")
+			chat := sp.Ingest("chat", mainThread, "you", "my message", "", routerName, "")
+			trackReceipt(sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, At: time.Now(), Text: chat.Text}), chat, routerName, "")
+			start := time.Now()
+			sp.tick(t.Context())
+			if kind == "typed" {
+				if chat.Status != "queued" || f.count("agent.prompt") != 1 || !strings.Contains(p.box, "#"+q.ID+" · ") || strings.Contains(p.box, chat.Text) {
+					t.Fatalf("chat overwrote pending input: %q", p.box)
+				}
+				return
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second || chat.Status != "delivered" || len(p.said) != 1 ||
+				!strings.Contains(p.said[0], "#"+chat.ID+" · ") || strings.Contains(p.said[0], "#"+q.ID+" · ") ||
+				other.Status != "queued" || q.Deliveries[routerName].ReadBack == nil || f.count("agent.prompt") != 2 {
+				t.Fatalf("expected separate chat in one tick, elapsed=%v status=%s prompts=%v", elapsed, chat.Status, p.said)
+			}
+		})
+	}
+}

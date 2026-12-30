@@ -26,7 +26,7 @@ func (sp *Super) beginDeliveryAttemptLocked(target string, list []*Trigger, base
 		(len(list) > 1 && slices.ContainsFunc(list, (*Trigger).scopedDraft))) {
 		return false
 	}
-	if sp.deliveryBlockedLocked(target, pane) {
+	if sp.deliveryBlockedLocked(target, pane, list[0]) {
 		return false
 	}
 	if w := sp.st.Workers[target]; w != nil {
@@ -592,10 +592,20 @@ func (sp *Super) saveDeliveryWithRecallLocked(list []Trigger, notice *Entry, wor
 
 const maxTimeoutDeliveryRetries = 2
 
-func (sp *Super) deliveryBlockedLocked(target, pane string) bool {
+func (sp *Super) deliveryBlockedLocked(target, pane string, next *Trigger) bool {
+	mainChat := target == routerName && next.Source == "chat" && next.Thread == mainThread &&
+		!externalDelivery(next) && tracksDelivery(next, target)
 	for _, t := range sp.st.Triggers {
 		for to, a := range t.Deliveries {
-			if (a.ReadBack != nil || a.Outcome != "") && (to == target || (pane != "" && a.Pane == pane)) {
+			if to != target && (pane == "" || a.Pane != pane) {
+				continue
+			}
+			// A busy pane can pause read-back indefinitely. Main chat can
+			// pass a mid-turn send unless its text is still in the input box.
+			if mainChat && to == routerName && a.MidTurnPosition > 0 && a.ReadBack != nil && a.ReadBack.Reason != promptTyped.why() {
+				continue
+			}
+			if a.ReadBack != nil || a.Outcome != "" {
 				return true
 			}
 		}

@@ -102,11 +102,11 @@ func (sp *Super) routerPriorityQueueLocked(list []*Trigger, deferNonOwner bool) 
 }
 
 // Permissions apply to the whole turn. A restricted watch cannot join
-// internal work, even if its own delivery would be authorized.
+// internal work or an owner request, even if its own delivery is authorized.
 func (sp *Super) routerHasInternalWorkLocked() bool {
 	for _, id := range sp.routerUnsettledTriggersLocked() {
 		t := sp.callerTriggerLocked(id)
-		if t == nil || !externalDelivery(t) {
+		if t == nil || !externalDelivery(t) || (t.LarkRequest != nil && t.LarkRequest.Actor == larkOwner) {
 			return true
 		}
 	}

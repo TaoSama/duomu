@@ -486,16 +486,16 @@ func (sp *Super) deliverBatch(ctx context.Context, target string, list []*Trigge
 	// cannot touch this target while the send is in flight.
 	sp.beginDeliveryInFlightLocked(target)
 	defer sp.endDeliveryInFlight(target)
-	if sp.deliveryBlockedLocked(target, "") {
-		sp.mu.Unlock()
-		return
-	}
 	list, retrying := sp.pendingRejectedDeliveryLocked(target, list)
 	var tracked bool
 	if target == routerName {
 		list, tracked = sp.routerDeliveryBatchLocked(list, retrying)
 	} else {
 		list, tracked = deliveryBatch(list, target)
+	}
+	if len(list) == 0 || sp.deliveryBlockedLocked(target, "", list[0]) {
+		sp.mu.Unlock()
+		return
 	}
 	sp.mu.Unlock()
 	h := sp.s.herdr
@@ -556,7 +556,8 @@ func (sp *Super) deliverBatch(ctx context.Context, target string, list []*Trigge
 	}
 	if target == routerName {
 		sp.mu.Lock()
-		if pane != sp.listedRouterPaneLocked() || sp.routerBusySendingLocked() || !sp.routerDeliveryReadyLocked(pane, list[0]) {
+		if pane != sp.listedRouterPaneLocked() || sp.routerSending || sp.deliveryBlockedLocked(target, pane, list[0]) ||
+			!sp.routerDeliveryReadyLocked(pane, list[0]) {
 			sp.mu.Unlock()
 			return
 		}
