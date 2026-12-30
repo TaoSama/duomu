@@ -105,7 +105,7 @@ func (h *extHost) trySendQueued(r *extRun, o *OutboxItem) trySendOutcome {
 		}
 		return trySendSaved(saveErr)
 	}
-	if isLarkAutoProgressItem(conv, o) {
+	if o.CapacityRequest || isLarkAutoProgressItem(conv, o) {
 		// Another retry pass may have stopped this ref after our pending scan.
 		current, err := h.store.readOut(o.Ref)
 		if err != nil {
@@ -193,6 +193,16 @@ func (h *extHost) trySendQueued(r *extRun, o *OutboxItem) trySendOutcome {
 	}
 	var err error
 	var res extproto.SendResult
+	if o.CapacityRequest {
+		ok, err := h.capacitySendCurrent(o)
+		if err != nil {
+			log.Printf("ext %s: recheck capacity notice %s: %v", r.man.ID, o.Ref, err)
+			return trySendItemDeferred
+		}
+		if !ok {
+			return failPending(extproto.DeliveryExpired, "请求已撤回或排队状态已变更")
+		}
+	}
 	if o.Decision != nil {
 		if err := h.prepareLarkCard(r, o); err != nil {
 			return failPending(extproto.DeliveryFailed, err.Error())

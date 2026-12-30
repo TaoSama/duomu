@@ -38,6 +38,7 @@ type OutboxItem struct {
 	Personal           *larkBotPersonalRoute `json:"personal,omitempty"`
 	ManualHuman        bool                  `json:"manual_human,omitempty"`
 	NoAnswer           bool                  `json:"no_answer,omitempty"`
+	CapacityRequest    bool                  `json:"capacity_request,omitempty"`
 	AutoProgress       bool                  `json:"auto_progress,omitempty"`
 	ProgressRecalled   bool                  `json:"progress_recalled,omitempty"`
 	LegacyDupProgress  bool                  `json:"legacy_dup_progress,omitempty"`
@@ -862,7 +863,7 @@ func (sp *Super) needsTriggerAnswerDedupLocked(o *OutboxItem) bool {
 	if err != nil || t == nil {
 		return false
 	}
-	if t.ConvFallbackTried || len(t.ConvTriedChannels) > 0 || t.ConvRetried || t.ConvManualChannel || t.ConvSameChannelRetries > 0 || t.ConvChannel != nil {
+	if !t.ConvCapacitySince.IsZero() || t.ConvFallbackTried || len(t.ConvTriedChannels) > 0 || t.ConvRetried || t.ConvManualChannel || t.ConvSameChannelRetries > 0 || t.ConvChannel != nil {
 		return true
 	}
 	if t.WatchRuleID != "" || t.WatchOriginSource != "" {
@@ -883,7 +884,7 @@ func (sp *Super) putProgressOnceLocked(o *OutboxItem) (*OutboxItem, bool, error)
 	}
 	defer tx.Rollback()
 	where := autoProgressLookupWhere
-	if o.NoAnswer {
+	if o.NoAnswer || o.CapacityRequest {
 		// An ordinary progress update can precede a missing answer. Only a
 		// final reply or a previous failure notice suppresses this send.
 		answered, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.Trigger)
@@ -894,6 +895,10 @@ func (sp *Super) putProgressOnceLocked(o *OutboxItem) (*OutboxItem, bool, error)
 			return nil, true, nil
 		}
 		where = `conv = ? AND json_extract(data, '$.trigger') = ? AND json_extract(data, '$.no_answer') = 1`
+		if !o.NoAnswer {
+			// Never publish a waiting notice after a terminal notice.
+			where = `conv = ? AND json_extract(data, '$.trigger') = ? AND (json_extract(data, '$.capacity_request') = 1 OR json_extract(data, '$.no_answer') = 1)`
+		}
 	}
 	existing, err := progressOutExec(tx, o.Conv, o.Trigger, where)
 	if err != nil {
@@ -918,7 +923,7 @@ func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) e
 }
 
 func (h *extHost) saveThreadReplyOrReuse(o *OutboxItem, thread string, anchored bool) (*OutboxItem, bool, error) {
-	needProgressDedup := (o.AutoProgress || o.NoAnswer) && o.Kind == extproto.KindProgress && o.Trigger != ""
+	needProgressDedup := (o.AutoProgress || o.NoAnswer || o.CapacityRequest) && o.Kind == extproto.KindProgress && o.Trigger != ""
 	needTriggerDedup := o.WatchRuleID == "" && o.Trigger != "" && o.Kind == extproto.KindAnswer
 	if !anchored && o.WatchRuleID == "" && !needTriggerDedup && !needProgressDedup {
 		return o, false, h.store.putOut(o)
@@ -932,6 +937,9 @@ func (h *extHost) saveThreadReplyOrReuse(o *OutboxItem, thread string, anchored 
 		}
 		if t == nil || t.effectiveExtThread() != thread {
 			return nil, false, fmt.Errorf("request %s is outside this conversation", o.Trigger)
+		}
+		if ok, err := h.checkCapacitySendLocked(o, t); err != nil || !ok {
+			return nil, true, err
 		}
 	}
 	if needProgressDedup {
@@ -960,6 +968,9 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		}
 		if t == nil || t.effectiveExtThread() != thread {
 			return nil, false, nil, fmt.Errorf("request %s is outside this conversation", o.Trigger)
+		}
+		if _, err := h.checkCapacitySendLocked(o, t); err != nil {
+			return nil, false, nil, err
 		}
 	}
 	batch, err := sp.watchReplyBatchLocked(o)

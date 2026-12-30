@@ -152,7 +152,7 @@ func (wb *workbench) companionPages(modules []WBModule) map[string]string {
 			views[i].ExtView = &target.wbExtensionView
 		}
 	}
-	setWBHomeAssistantWeb(views, wb.ext.setting(wbHomeAssistantExtension).Config["base_url"])
+	setWBHomeAssistantWeb(views, wb.ext.setting(wbHomeAssistantExtension).Config)
 	for _, v := range views {
 		if v.OpenWebID != "" {
 			out[v.OpenWebID] = v.ID

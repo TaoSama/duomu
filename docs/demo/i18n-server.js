@@ -561,6 +561,7 @@
     snooze_changed: ["稍后的时间已在别处改过，没有撤销", "Snooze was changed elsewhere, so it was not undone"],
     snooze_expires: ["到那时这件事已经过期，请选早一点的时间", "It will have expired by then. Pick an earlier time"],
     snooze_save: ["没有保存成功，请稍后重试", "Not saved. Please try again later"],
+    bad_web_url: ["网页地址要填 https 地址或本机地址，可以带路径，不带 ? 和 # 后面的内容，例如 https://home.example.com", "Enter an https address or one on this computer. A path is fine, without anything after ? or #. Example: https://home.example.com"],
     invalid_request: ["请求格式无效", "Invalid request format"],
     missing_pane_id: ["缺少会话窗格标识，请刷新后再试", "Missing session pane ID — refresh and try again"],
     terminal_unavailable: ["暂时无法连接终端服务，请稍后再试", "Terminal service unavailable — please try again later"],
