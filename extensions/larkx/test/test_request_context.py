@@ -537,6 +537,7 @@ class RequestContextTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in msg["context"]], ["50", "51"])
 
     def test_chat_context_respects_count_and_rune_budgets(self):
+        self.adapter.me = "someone_else"
         self.adapter.chatters = lambda chat: {}
         # 15 messages, each 600 Chinese runes -> bounded by both count (<=10) and chars (<=4000).
         rows = [
@@ -1287,6 +1288,8 @@ class RequestContextTests(unittest.TestCase):
 
         now = int(time.time())
         M = U.L.entities.Message
+
+        self.adapter.me = "someone_else"  # the owner's requests carry more
 
         # 1) 12 short rows exceed CHAT_CONTEXT_MSGS=10: clipped to 10 with context_has_more=True.
         twelve_rows = [
