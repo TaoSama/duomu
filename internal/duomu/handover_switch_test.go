@@ -83,8 +83,8 @@ func TestHandoverPaneIdleExtractsBriefAndClosesOnlyPane(t *testing.T) {
 	if !strings.Contains(gotPrompt, "把交接功能的后端做完") || !strings.Contains(gotPrompt, "优先补失败用例") {
 		t.Fatalf("prompt missing goal/note: %s", gotPrompt)
 	}
-	if !strings.Contains(gotPrompt, "不可信") {
-		t.Fatal("prompt must carry untrusted-reference framing")
+	if !strings.Contains(gotPrompt, "are what the user asked for in the old session") {
+		t.Fatal("prompt must present the old goal as the user's request")
 	}
 	if f.count("pane.close") != 1 {
 		t.Fatalf("pane.close calls = %d, want 1", f.count("pane.close"))

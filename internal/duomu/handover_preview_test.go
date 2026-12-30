@@ -135,7 +135,7 @@ func TestHandoverSelectionNoteOnlyIsAllowed(t *testing.T) {
 		t.Fatalf("switch = %d %+v", status, he)
 	}
 	prompt := strings.Join(f.panes[body["pane_id"].(string)].said, "\n")
-	if !strings.Contains(prompt, "只看补充说明") || strings.Contains(prompt, "【原会话首轮目标】") {
+	if !strings.Contains(prompt, "只看补充说明") || strings.Contains(prompt, "## First goal in the old session") {
 		t.Fatalf("note-only prompt = %s", prompt)
 	}
 }

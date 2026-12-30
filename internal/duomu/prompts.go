@@ -23,6 +23,11 @@ var dreamDoc string
 //go:embed templates/worker_brief.md
 var workerBriefDoc string
 
+// workerBriefWechatDoc joins the brief of a task that links a WeChat article.
+//
+//go:embed templates/worker_brief_wechat.md
+var workerBriefWechatDoc string
+
 //go:embed templates/leader.md
 var leaderDoc string
 
@@ -128,6 +133,7 @@ const (
 	workerBriefStart  = "You are worker "
 	workerBriefTask   = "{{TASK}}"
 	workerBriefFooter = "\n\nHow this works:\n"
+	wechatArticleHost = "mp.weixin.qq.com"
 )
 
 func workerBriefHeader(name, thread string) string {
@@ -137,6 +143,9 @@ func workerBriefHeader(name, thread string) string {
 
 func workerBrief(bin string, w *Worker) string {
 	_, tail, _ := strings.Cut(workerBriefDoc, workerBriefTask)
+	if strings.Contains(w.Task, wechatArticleHost) {
+		tail += workerBriefWechatDoc
+	}
 	return workerBriefHeader(w.Name, w.Thread) + "\n\n" + strings.TrimSpace(w.Task) +
 		fillPrompt(strings.TrimRight(tail, "\n"), "{{BIN}}", shellQuote(bin), "{{NAME}}", shellQuote(w.Name))
 }
