@@ -86,6 +86,7 @@ func (f *kbRouteFixture) wantHits(want map[string]int) {
 func newKBRouteFixture(t *testing.T, remote bool, backups ...string) *kbRouteFixture {
 	t.Helper()
 	sp, p, node, machine, _ := kbTestPlacement(t)
+	sp.kb.stop() // its worker reads the hub's extension host replaced below
 	f := &kbRouteFixture{t: t, sp: sp, p: p, owner: p.local, machine: machine, provider: map[string]SmallModelProvider{},
 		handler: map[string]http.HandlerFunc{}, keys: map[string][]string{}}
 	service := httptest.NewServer(http.HandlerFunc(f.serve))
@@ -110,7 +111,6 @@ func newKBRouteFixture(t *testing.T, remote bool, backups ...string) *kbRouteFix
 	if _, err := f.sm.saveFailoverPolicy(policy); err != nil {
 		t.Fatal(err)
 	}
-	sp.kb.stop()
 	sp.kb.mu.Lock()
 	sp.kb.settings = kbSettings{Enabled: true, ProviderID: f.provider["main"].ID, Model: "main"}
 	sp.kb.mu.Unlock()
