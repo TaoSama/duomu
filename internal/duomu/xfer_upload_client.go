@@ -47,6 +47,14 @@ func isXferSessionGone(resp *http.Response) bool {
 		strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json")
 }
 
+func isXferRetryableStatus(code int) bool {
+	return code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout ||
+		code == http.StatusRequestTimeout ||
+		code == http.StatusTooManyRequests
+}
+
 var errXferSessionRestart = errors.New("upload session missing on server, restarting")
 
 func (c xferPushClient) pushFile(ctx context.Context, filePath, key, name, sha string) (map[string]any, error) {
@@ -115,7 +123,7 @@ func (c xferPushClient) pushFileOnce(ctx context.Context, f *os.File, size int64
 		}
 		if resp.StatusCode != http.StatusOK {
 			err := fmt.Errorf("create upload session: %s %s", resp.Status, strings.TrimSpace(nodeErrorBody(resp, 512)))
-			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			if isXferRetryableStatus(resp.StatusCode) {
 				return &xferNetworkError{err}
 			}
 			return err
@@ -185,7 +193,7 @@ func (c xferPushClient) pushFileOnce(ctx context.Context, f *os.File, size int64
 			}
 			errMsg := strings.TrimSpace(nodeErrorBody(resp, 512))
 			httpErr := fmt.Errorf("upload chunk at %d: %s %s", off, resp.Status, errMsg)
-			if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+			if resp.StatusCode == http.StatusUnprocessableEntity || isXferRetryableStatus(resp.StatusCode) {
 				return &xferNetworkError{httpErr}
 			}
 			return httpErr
@@ -225,7 +233,7 @@ func (c xferPushClient) pushFileOnce(ctx context.Context, f *os.File, size int64
 		}
 		if resp.StatusCode != http.StatusOK {
 			err := fmt.Errorf("commit upload: %s %s", resp.Status, strings.TrimSpace(nodeErrorBody(resp, 512)))
-			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+			if isXferRetryableStatus(resp.StatusCode) {
 				return &xferNetworkError{err}
 			}
 			return err

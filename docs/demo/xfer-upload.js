@@ -53,7 +53,7 @@
   }
 
   function isRetryableStatus(status) {
-    return status === 408 || status === 422 || status === 429 || (status >= 500 && status <= 599 && status !== 507);
+    return status === 408 || status === 422 || status === 429 || status === 502 || status === 503 || status === 504;
   }
 
   async function withRetry(fn, { signal, delays = DEFAULT_RETRY_DELAYS, onRetry } = {}) {
@@ -217,6 +217,7 @@
       return gotSha === knownFullSha;
     };
 
+    let lastRestartError = "";
     for (let restart = 0; restart < 3; restart++) {
       let session;
       try {
@@ -392,7 +393,8 @@
         }
         if (res.status === 422) {
           // Server-side checksum mismatch (e.g. stale server prefix): restart cleanly.
-          return { _restart: true, _freshKey: true };
+          const msg = await readErrorMessage(res);
+          return { _restart: true, _freshKey: true, _error: msg };
         }
         if (!res.ok) {
           const msg = await readErrorMessage(res);
@@ -402,6 +404,7 @@
       }, { signal, delays });
 
       if (commitRes?._restart) {
+        if (commitRes._error) lastRestartError = commitRes._error;
         if (commitRes._freshKey) key = `${key}-${randomKey().slice(0, 8)}`;
         continue;
       }
@@ -409,7 +412,7 @@
       onProgress?.({ loaded: file.size, total: file.size, percent: 100 });
       return commitRes;
     }
-    throw new Error("upload restarted too many times");
+    throw new Error(lastRestartError || "upload restarted too many times");
   }
 
   globalThis.duomuXfer = {

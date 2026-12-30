@@ -10,8 +10,28 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
+
+func writeXferUploadError(w http.ResponseWriter, err error, expectedOffset *int64) {
+	if errors.Is(err, syscall.ENOSPC) {
+		log.Printf("xfer: storage full: %v", err)
+		writeJSON(w, http.StatusInsufficientStorage, map[string]any{"error": "no space left on server"})
+		return
+	}
+	var maxBytesErr *http.MaxBytesError
+	if errors.Is(err, errXferChecksumMismatch) || errors.As(err, &maxBytesErr) {
+		body := map[string]any{"error": err.Error()}
+		if expectedOffset != nil {
+			body["expected_offset"] = *expectedOffset
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, body)
+		return
+	}
+	log.Printf("xfer: storage I/O error: %v", err)
+	writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "upload storage I/O error"})
+}
 
 func (s *Server) serveXferUpload(w http.ResponseWriter, r *http.Request, prefix string, cfg xferUploadConfig) {
 	owner := s.xferPrincipal(r)
@@ -25,7 +45,7 @@ func (s *Server) serveXferUpload(w http.ResponseWriter, r *http.Request, prefix 
 		return
 	}
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	rel := strings.TrimPrefix(r.URL.Path, prefix)
@@ -281,7 +301,7 @@ func (s *Server) xferCreateSession(w http.ResponseWriter, r *http.Request, stage
 		return
 	}
 	if err := writeXferMeta(stageDir, meta); err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -483,10 +503,7 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 		if r.Context().Err() != nil {
 			return
 		}
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
-			"error":           err.Error(),
-			"expected_offset": curOff,
-		})
+		writeXferUploadError(w, err, &curOff)
 		return
 	}
 
@@ -498,7 +515,7 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 	meta.ChunkHashes[idx] = sum
 	meta.UpdatedAt = time.Now()
 	if err := writeXferMeta(stageDir, meta); err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -570,6 +587,9 @@ func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stage
 	}
 	finalSHA, err := verifyAndSyncXferPart(r.Context(), part, expectedSHA, meta.ChunkHashes)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		var inc *xferIncompleteError
 		if errors.As(err, &inc) {
 			writeJSON(w, http.StatusConflict, map[string]any{
@@ -578,13 +598,13 @@ func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stage
 			})
 			return
 		}
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+		writeXferUploadError(w, err, nil)
 		return
 	}
 
 	res, err := cfg.publish(part.path, meta, finalSHA)
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	meta.Committed = true

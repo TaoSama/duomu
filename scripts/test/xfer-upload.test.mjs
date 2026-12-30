@@ -1486,3 +1486,136 @@ test("R4: Worker mid-stream runtime error and unresponsive timeout preserve alre
   assert.equal(await h2.hex(), wantSHA);
   assert.equal(hangCounter.creates, 1);
 });
+
+test("SE30-03: uploadFile stops immediately with reason on 507/500 and preserves server reason on repeated commit 422", async () => {
+  const xfer = loadXfer();
+  const chunkSize = 4096;
+  const payload = crypto.randomBytes(chunkSize * 2);
+  const file = new File([payload], "disk-err.bin", { lastModified: 1700000300001 });
+
+  // 1. Commit 507 (disk full) stops immediately without restarting from byte 0.
+  {
+    let createCalls = 0, commitCalls = 0;
+    await assert.rejects(
+      () => xfer.uploadFile(file, {
+        chunkSize,
+        retryDelays: [1, 1, 1, 1],
+        fetch: async (url, opts) => {
+          const u = new URL(url, "http://localhost");
+          if (opts.method === "POST" && u.pathname.endsWith("/sessions")) {
+            createCalls++;
+            return new Response(JSON.stringify({ id: "0123456789abcdef0123456789abcdef", offset: 0, size: payload.length, chunk_size: chunkSize, chunk_hashes: [] }), {
+              status: 200, headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (opts.method === "PUT") {
+            const off = Number(u.searchParams.get("offset"));
+            return new Response(JSON.stringify({ offset: off + chunkSize, size: payload.length }), {
+              status: 200, headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (opts.method === "POST" && u.pathname.endsWith("/commit")) {
+            commitCalls++;
+            return new Response(JSON.stringify({ error: "no space left on server" }), {
+              status: 507, headers: { "Content-Type": "application/json" },
+            });
+          }
+          throw new Error(`unexpected ${opts.method} ${url}`);
+        },
+      }),
+      /暂存空间已满|space.*full/i,
+    );
+    assert.equal(createCalls, 1, "commit 507 must not restart upload session");
+    assert.equal(commitCalls, 1, "commit 507 must fail immediately without retries");
+  }
+
+  // 2. PUT 500 (storage I/O error) stops immediately with server reason.
+  {
+    let putCalls = 0;
+    await assert.rejects(
+      () => xfer.uploadFile(file, {
+        chunkSize,
+        retryDelays: [1, 1, 1, 1],
+        fetch: async (url, opts) => {
+          if (opts.method === "POST") {
+            return new Response(JSON.stringify({ id: "0123456789abcdef0123456789abcdef", offset: 0, size: payload.length, chunk_size: chunkSize, chunk_hashes: [] }), {
+              status: 200, headers: { "Content-Type": "application/json" },
+            });
+          }
+          putCalls++;
+          return new Response(JSON.stringify({ error: "upload storage I/O error" }), {
+            status: 500, headers: { "Content-Type": "application/json" },
+          });
+        },
+      }),
+      /upload storage I\/O error/,
+    );
+    assert.equal(putCalls, 1, "PUT 500 must fail immediately without retrying");
+  }
+
+  // 3. Commit 500 (storage I/O error) stops immediately with server reason.
+  {
+    let createCalls = 0, commitCalls = 0;
+    await assert.rejects(
+      () => xfer.uploadFile(file, {
+        chunkSize,
+        retryDelays: [1, 1, 1, 1],
+        fetch: async (url, opts) => {
+          const u = new URL(url, "http://localhost");
+          if (opts.method === "POST" && u.pathname.endsWith("/sessions")) {
+            createCalls++;
+            return new Response(JSON.stringify({ id: "0123456789abcdef0123456789abcdef", offset: 0, size: payload.length, chunk_size: chunkSize, chunk_hashes: [] }), {
+              status: 200, headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (opts.method === "PUT") {
+            const off = Number(u.searchParams.get("offset"));
+            return new Response(JSON.stringify({ offset: off + chunkSize, size: payload.length }), {
+              status: 200, headers: { "Content-Type": "application/json" },
+            });
+          }
+          commitCalls++;
+          return new Response(JSON.stringify({ error: "upload storage I/O error" }), {
+            status: 500, headers: { "Content-Type": "application/json" },
+          });
+        },
+      }),
+      /upload storage I\/O error/,
+    );
+    assert.equal(createCalls, 1, "commit 500 must not restart upload session");
+    assert.equal(commitCalls, 1, "commit 500 must fail immediately without retries");
+  }
+
+  // 4. Repeated commit 422 (real checksum mismatch) restarts up to 3 times and surfaces server reason.
+  {
+    let createCalls = 0, commitCalls = 0;
+    await assert.rejects(
+      () => xfer.uploadFile(file, {
+        chunkSize,
+        retryDelays: [1],
+        fetch: async (url, opts) => {
+          const u = new URL(url, "http://localhost");
+          if (opts.method === "POST" && u.pathname.endsWith("/sessions")) {
+            createCalls++;
+            return new Response(JSON.stringify({ id: `0123456789abcdef0123456789abcde${createCalls}`, offset: 0, size: payload.length, chunk_size: chunkSize, chunk_hashes: [] }), {
+              status: 200, headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (opts.method === "PUT") {
+            const off = Number(u.searchParams.get("offset"));
+            return new Response(JSON.stringify({ offset: off + chunkSize, size: payload.length }), {
+              status: 200, headers: { "Content-Type": "application/json" },
+            });
+          }
+          commitCalls++;
+          return new Response(JSON.stringify({ error: "file checksum mismatch, restarting transfer" }), {
+            status: 422, headers: { "Content-Type": "application/json" },
+          });
+        },
+      }),
+      /file checksum mismatch/,
+    );
+    assert.equal(createCalls, 3, "commit 422 should still attempt clean restarts");
+    assert.equal(commitCalls, 3, "commit 422 should run once per restart attempt");
+  }
+});
