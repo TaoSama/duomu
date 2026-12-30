@@ -74,6 +74,7 @@ duomuApp.register(function* (shared) {
     get shownInboxConvs() { return shownInboxConvs; },
     get inboxFilters() { return inboxFilters; },
     get wbInboxFilters() { return wbInboxFilters; },
+    get wbFilterMenu() { return wbFilterMenu; },
     get inboxList() { return inboxList; },
     get scheduleInboxReads() { return scheduleInboxReads; },
     get resetInboxReads() { return resetInboxReads; },
@@ -191,6 +192,9 @@ duomuApp.register(function* (shared) {
   }
   const inboxFilters = duomuInboxFilters.bind((0, shared.$)("#auto-body"), shared.narrow);
   const wbInboxFilters = duomuInboxFilters.bind((0, shared.$)("#wb-messages-overview"), shared.narrow);
+  const wbFilterMenu = duomuInboxFilters.bindMenu((0, shared.$)("#wb-messages-overview"), "wb-messages-filter-menu", () => {
+    if (shared.autoData.inbox) (0, shared.updateWorkbenchInboxHeader)(shared.inboxList.present(shared.autoData.inbox), true);
+  });
   const inboxList = duomuInboxList.bind((0, shared.$)("#auto-body"), {
     data: () => shared.autoData.inbox, api:shared.api, toast:shared.toast,
     active: () => inboxOpen() ? inboxCur : "",

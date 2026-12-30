@@ -539,18 +539,28 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function updateWorkbenchInboxHeader(r) {
+  // filtersOnly: a new width moves only the filters, so a search being typed keeps its field, focus and keyboard.
+  function updateWorkbenchInboxHeader(r, filtersOnly = false) {
     const el = (0, shared.$)("#wb-messages-overview");
     const html = shared.wbMessages.header(r, shared.wbInboxFilter, { esc:shared.esc, when: shared.fullTime }, {
       scope: shared.wbInboxChannel, query: shared.inboxQuery, matches: shared.inboxSearchMatches, helpOpen: shared.inboxHelpOpen,
-      searchOpen: shared.wbInboxSearchOpen,
+      searchOpen: shared.wbInboxSearchOpen, compact: shared.wbFilterMenu.compact(),
     });
-    if (el._markup === html || el.querySelector("#wb-messages-menu:not([hidden])") || shared.wbInboxFilters.dragging() || el.querySelector("[data-inbox-search]:focus")) return;
+    if (filtersOnly) {
+      const next = document.createElement("template"), filters = ".wb-messages-filters, .inbox-filter-rail";
+      next.innerHTML = html;
+      const saved = shared.wbInboxFilters.capture();
+      el.querySelector(filters)?.replaceWith(next.content.querySelector(filters));
+      shared.wbInboxFilters.mount(saved);
+      el._markup = ""; // the rest is drawn with the next update
+      return;
+    }
+    if (el._markup === html || el.querySelector(".wb-messages-menu:not([hidden])") || shared.wbInboxFilters.dragging() || el.querySelector("[data-inbox-search]:focus")) return;
     const saved = shared.wbInboxFilters.capture();
-    const restoreMenuFocus = el.contains(document.activeElement) && document.activeElement.matches("[data-menu=wb-messages-menu]");
+    const focusedMenu = el.contains(document.activeElement) && document.activeElement.dataset.menu;
     el.innerHTML = el._markup = html;
     shared.wbInboxFilters.mount(saved);
-    if (restoreMenuFocus) el.querySelector("[data-menu=wb-messages-menu]").focus({ preventScroll: true });
+    if (focusedMenu) el.querySelector(`[data-menu="${focusedMenu}"]`)?.focus({ preventScroll: true });
   }
   function selectWorkbenchInboxFirst(r) {
     if (!shared.wbInboxSelectFirst || !r) return;
@@ -732,6 +742,7 @@ duomuApp.register(function* (shared) {
     const button = e.target.closest("button");
     if (!button) return;
     if (button.dataset.wbInboxFilter) {
+      shared.wbFilterMenu.close();
       shared.wbInboxFilter = button.dataset.wbInboxFilter;
       shared.wbInboxSelectFirst = !(0, shared.narrow)();
       chooseInboxChannel(shared.wbInboxChannel);

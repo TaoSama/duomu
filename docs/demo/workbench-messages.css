@@ -14,6 +14,19 @@
 .wb-messages-toolbar { position: relative; display: flex; align-items: center; gap: 4px; }
 .wb-messages-toolbar > .inbox-filter-rail { flex: 1; }
 .wb-messages-tools { flex: none; }
+/* Phones and foldables: the filters wrap instead of scrolling, so none is cut off. */
+.wb-messages-toolbar:has(> .wb-messages-filters) { align-items: flex-start; }
+.wb-messages-filters ~ :is(.icon-btn, .wb-messages-tools) { margin-top: 2px; }
+.wb-messages-filters { position: relative; display: flex; flex: 1; flex-wrap: wrap; gap: 12px 6px; min-width: 0; padding: 2px 3px; }
+.wb-messages-filters > .inbox-filter-rail, .wb-messages-filters .inbox-chips { display: contents; }
+.wb-messages-filters .inbox-filter-arrow { display: none; }
+.wb-messages-filters .inbox-chip { position: relative; gap: 3px; padding: 0 8px; font-size: var(--fs-small); }
+.wb-messages-filters [data-menu] > svg { width: 14px; height: 14px; }
+#wb-messages-filter-menu { min-width: 180px; }
+#wb-messages-filter-menu > button { display: flex; align-items: center; gap: 8px; }
+#wb-messages-filter-menu > button > svg { flex: none; width: 16px; height: 16px; color: var(--t-icon); }
+#wb-messages-filter-menu > button > .inbox-nav-n { margin-inline-start: auto; }
+#wb-messages-filter-menu > .on, #wb-messages-filter-menu > .on > svg { color: var(--info); }
 .wb-messages-tools button[data-menu]:has(span) { display: flex; gap: 4px; width: auto; padding-inline: 8px; }
 .wb-messages-menu { min-width: min(280px, calc(100vw - 24px)); top: calc(100% + 4px); max-height: min(48dvh, 420px); overflow: auto; }
 .wb-messages-menu .inbox-chs { display: grid; padding: 0; border: 0; }
@@ -72,12 +85,17 @@
   #v-wb.wb-messages-open.inbox-detail-open .wb-messages-page > .auto-body { padding: 0; }
   .wb-messages-head { padding: 0 12px; }
   .wb-messages-menu { max-height: 65dvh; }
+  .wb-messages-filters .inbox-chip { gap: 4px; padding: 0 9px; font-size: var(--btn-fs); }
+  /* The button can sit at either end of a wrapped row; the menu lines up with the filters. */
+  .wb-messages-filters > .menu-wrap { position: static; }
+  #wb-messages-filter-menu { inset-inline: 0 auto; width: min(320px, 100%); }
   .wb-messages-menu button { min-height: 44px; }
   .wb-messages-page .inbox-split { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 }
 @media (pointer: coarse) {
   .wb-messages-head .inbox-filter-rail > .inbox-chips { padding-block: 2px 12px; margin-block: 0 -10px; }
   .wb-messages-head .inbox-filter-rail .inbox-chip::after { inset: -3px -2px -12px; }
+  .wb-messages-head .wb-messages-filters .inbox-chip::after { content: ""; position: absolute; inset: -3px -2px -11px; }
   .wb-messages-toolbar > .icon-btn, .wb-messages-tools > .icon-btn { --hit-inset-top: -2px; --hit-inset-bottom: -10px; }
   .wb-messages-menu > button.inbox-read-all { --hit-inset-top: 0px; --hit-inset-bottom: -10px; }
 }
