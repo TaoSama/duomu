@@ -49,7 +49,25 @@ func bufferLocalReport(r *http.Request) error {
 // nodeUI is this node's local UI address, told to the hub when connecting.
 var nodeUI string
 
-func nodeUIPath() string { return filepath.Join(collieDir(), "node-ui") }
+const nodeUIFile = "node-ui"
+
+func nodeUIPath() string { return filepath.Join(collieDir(), nodeUIFile) }
+
+// workerProcessEnv already supplies <node>/worker-homes/<instance> to both
+// shell and shared app-server workers. Only discover the live address there;
+// credentials and the report outbox must stay scoped to the worker.
+func isolatedNodeDir() string {
+	id := workerInstanceIDFromCallerToken(duomuEnv("CALLER_TOKEN"))
+	if id == "" {
+		return ""
+	}
+	home := filepath.Clean(duomuEnv("HOME"))
+	homes := filepath.Dir(home)
+	if !filepath.IsAbs(home) || filepath.Base(home) != id || filepath.Base(homes) != "worker-homes" {
+		return ""
+	}
+	return filepath.Dir(homes)
+}
 
 func publishNodeUI(hub, local string) {
 	if local == "" {
@@ -64,13 +82,17 @@ func publishNodeUI(hub, local string) {
 }
 
 func localNodeProxy(hub string) string {
-	b, err := os.ReadFile(nodeUIPath())
+	dir := isolatedNodeDir()
+	if dir == "" {
+		dir = collieDir()
+	}
+	b, err := os.ReadFile(filepath.Join(dir, nodeUIFile))
 	target, local, found := strings.Cut(string(b), "\n")
 	if err != nil || !found || target != hub {
 		return ""
 	}
 	u, err := url.Parse(local)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" {
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || local != "http://127.0.0.1:"+u.Port() {
 		return ""
 	}
 	return local
