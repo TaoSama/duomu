@@ -59,6 +59,8 @@ type SpawnSpec struct {
 	OwnerSession       bool
 	FollowedFallback   bool
 	FallbackGen        uint64
+	ExplicitMachine    bool
+	StrictAlias        bool
 	BotAgentLaunch     string
 	Topic              string
 	SummaryTitle       string
@@ -67,6 +69,7 @@ type SpawnSpec struct {
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
+	sp.resolveDefaultDispatchSpec(&spec)
 	kind, cwd, task, thread, name, by, machine, model, effort := spec.Kind, spec.Cwd, spec.Task, spec.Thread, spec.Name, normalizeWorkerCreatedBy(spec.By), spec.Machine, spec.Model, spec.Effort
 	resume := spec.Resume
 	subscribeThreads := slices.Clone(spec.SubscribeThreads)
@@ -85,7 +88,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		if resume != "" {
 			return nil, nil, launchError("configuration", errors.New("--worktree cannot be combined with --resume"))
 		}
-		if spec.BotAgentLaunch != "" {
+		if spec.BotAgentLaunch != "" && (!spec.FollowedFallback || cwd != "") {
 			return nil, nil, launchError("configuration", errors.New("--worktree is not supported for bot-agent launches"))
 		}
 	}
@@ -142,7 +145,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 	}
 	var dir string
-	if spec.BotAgentLaunch != "" {
+	if spec.BotAgentLaunch != "" && (!spec.FollowedFallback || cwd != "") {
 		if m.Local {
 			dir, err = launchDir(m.Home, cwd)
 		} else {
@@ -559,8 +562,11 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		var pane, ws string
 		var err error
 		attemptedCreate := false
-		if spec.BotAgentLaunch != "" && aliasName != "" {
+		if (spec.BotAgentLaunch != "" || spec.StrictAlias) && aliasName != "" {
 			alias, err = sp.s.aliasOn(ctx, m.ID, aliasName, kinds[kind])
+			if err != nil {
+				err = launchError("unavailable", err)
+			}
 		} else {
 			alias = sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
 		}

@@ -375,6 +375,8 @@ func cloneTrigger(t *Trigger) *Trigger {
 	tc.LarkImages = slices.Clone(t.LarkImages)
 	tc.LarkFiles = slices.Clone(t.LarkFiles)
 	tc.LarkMediaRefs = slices.Clone(t.LarkMediaRefs)
+	tc.ConvTriedChannels = slices.Clone(t.ConvTriedChannels)
+	tc.ConvChannel = cloneConvChannelTarget(t.ConvChannel)
 	if t.Deliveries != nil {
 		tc.Deliveries = make(map[string]deliveryAttempt, len(t.Deliveries))
 		for k, v := range t.Deliveries {
@@ -410,6 +412,7 @@ func cloneTrigger(t *Trigger) *Trigger {
 func cloneSettings(st Settings) Settings {
 	st.RouterArgs = slices.Clone(st.RouterArgs)
 	st.RouterFailover = st.RouterFailover.clone()
+	st.DispatchFailover = st.DispatchFailover.clone()
 	st.CommandFamilies = slices.Clone(st.CommandFamilies)
 	st.MachineMaxWorkers = maps.Clone(st.MachineMaxWorkers)
 	return st

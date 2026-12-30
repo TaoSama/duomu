@@ -131,6 +131,7 @@ duomuApp.register(function* (shared) {
       router_model: f.router_model.value === "__custom" ? "" : f.router_model.value, router_effort: f.router_effort.value,
       router_alias: f.router_alias.value,
       ...(f.failover_enabled ? { router_failover: shared.routerFailoverValues(f, cur.router_failover) } : {}),
+      ...(f.dispatch_failover_enabled ? { dispatch_failover: shared.dispatchFailoverValues(f, cur.dispatch_failover) } : {}),
       ...workerAgentValues(f, cur),
       reply_chars: +f.reply_chars.value, quiet_chat: f.quiet_chat.checked, notify_stash: f.notify_stash.checked,
       mobile_quickview: f.mobile_quickview.checked, stall_minutes: +f.stall_minutes.value,
@@ -216,6 +217,7 @@ duomuApp.register(function* (shared) {
     updateActions();
     for (const who of ["router", "worker"]) bindAgentSettings(form, who);
     if (form.failover_enabled) shared.bindRouterFailoverSettings(form, () => ({ ...saved, ...values() }));
+    if (form.dispatch_failover_enabled) shared.bindDispatchFailoverSettings(form, () => ({ ...saved, ...values() }));
     form.auto_archive.addEventListener("change", () => {
       form.auto_archive_hours.disabled = !form.auto_archive.checked;
       (0, shared.syncPick)(form.auto_archive_hours);
@@ -362,7 +364,12 @@ duomuApp.register(function* (shared) {
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("send")}${globalThis.DuomuI18n?.t("set.workerTitle") ?? "派活默认"}</h4><p>${globalThis.DuomuI18n?.t("set.workerDesc") ?? "Duomu 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。"}</p></header>
         ${settingsWorkerAgentFields(s)}
+        <div class="set-grid fb-primary set-row-fields set-row-divided">
+          ${shared.dispatchFailoverPrimaryHTML?.(s.dispatch_failover) || ""}
+        </div>
       </section>
+
+      ${shared.dispatchFailoverSettingsHTML?.(s.dispatch_failover) || ""}
 
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("brain")}${globalThis.DuomuI18n?.t("set.memTitle") ?? "记忆与会话"}</h4><p>${globalThis.DuomuI18n?.t("set.memDesc") ?? "Duomu 换新会话时会带上已有记忆，并在晚上回顾当天的对话。"}</p></header>

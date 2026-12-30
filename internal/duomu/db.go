@@ -997,6 +997,14 @@ func loadState(db *sql.DB) (*State, error) {
 	}
 	if v, ok := kv["settings"]; ok {
 		json.Unmarshal([]byte(v), &st.Settings)
+		var rawFields map[string]json.RawMessage
+		if json.Unmarshal([]byte(v), &rawFields) == nil {
+			if _, hasDispatch := rawFields["dispatch_failover"]; !hasDispatch {
+				if backup := kv[dispatchFailoverPolicyKVKey]; backup != "" {
+					_ = json.Unmarshal([]byte(backup), &st.Settings.DispatchFailover)
+				}
+			}
+		}
 		st.Settings.migrateReply()
 		st.Settings.WorkerTitle = normalizeWorkerTitle(st.Settings.WorkerTitle)
 	}
@@ -1580,6 +1588,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	err = writeStateSeq(tx, st.Seq)
 	putKV("chat_revision", strconv.Itoa(st.ChatRevision))
 	putKV("settings", js(st.Settings))
+	putKV(dispatchFailoverPolicyKVKey, js(st.Settings.DispatchFailover))
 	putKV("retired_routers", js(st.retiredRouters))
 	putKV("policies", js(st.Policies))
 	dismissed := make([]string, 0, len(st.Dismissed))
