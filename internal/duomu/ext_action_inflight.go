@@ -20,13 +20,14 @@ import (
 const actionEchoHoldTimeout = 5 * time.Second
 
 type inFlightActionSend struct {
-	ref       string
-	conv      string
-	comment   string
-	fullText  string
-	normTexts []string
-	footer    string
-	startedAt time.Time
+	ref          string
+	conv         string
+	comment      string
+	fullText     string
+	renderedText string
+	normTexts    []string
+	footer       string
+	startedAt    time.Time
 }
 
 func (f *inFlightActionSend) matchesNorm(normText string) bool {
@@ -140,10 +141,14 @@ func actionEchoNormTexts(action string, args map[string]any, footer string) []st
 }
 
 // outboxMatchesNorm reports whether an outbox item's full message (body + footer)
-// matches norm verbatim in either plain form or larkx POST quoted-footer form.
+// matches norm verbatim in connector-rendered form, plain form, or larkx POST
+// quoted-footer form.
 func outboxMatchesNorm(o *OutboxItem, norm string) bool {
 	if o == nil || norm == "" {
 		return false
+	}
+	if o.RenderedText != "" && normalizeActionEchoText(o.RenderedText) == norm {
+		return true
 	}
 	if normalizeActionEchoText(o.Text) == norm {
 		return true
@@ -394,6 +399,38 @@ func (h *extHost) beginActionSend(ext, action, ref string, args map[string]any, 
 	return entry
 }
 
+// recordActionSendingRendered attaches the connector's actual rendered visible
+// text (e.g. from larkx richtext.build -> richtext.to_text) to an active
+// in-flight send BEFORE the remote platform submission, so an early live echo
+// containing rendered Markdown (bold, links, lists, code, quotes, etc.) is
+// held and reconciled by receipt message_id.
+func (h *extHost) recordActionSendingRendered(ext, ref, chatID, renderedText string) {
+	if h == nil || ext != larkxID {
+		return
+	}
+	ref = strings.TrimSpace(ref)
+	renderedText = strings.TrimSpace(renderedText)
+	norm := normalizeActionEchoText(renderedText)
+	if ref == "" || norm == "" {
+		return
+	}
+	chatID = strings.TrimSpace(chatID)
+	conv := convID(ext, chatID)
+	h.actionEchoMu.Lock()
+	defer h.actionEchoMu.Unlock()
+	entry := h.inFlightActions[ref]
+	if entry == nil {
+		return
+	}
+	if chatID != "" && entry.conv != conv {
+		return
+	}
+	entry.renderedText = renderedText
+	if !entry.matchesNorm(norm) {
+		entry.normTexts = append(entry.normTexts, norm)
+	}
+}
+
 // finishActionSend records any confirmed receipt message/reply ID(s) into
 // ext_outbox, removes the in-flight send entry, and immediately reconciles or
 // releases held messages/doc replies for this target/content.
@@ -403,6 +440,12 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 	}
 	// 1. Persist confirmed receipt ID(s) BEFORE releasing any held echoes
 	// so oursAt / docAIEcho sees the authoritative ID immediately.
+	renderedText := ""
+	if inFlight != nil {
+		h.actionEchoMu.Lock()
+		renderedText = inFlight.renderedText
+		h.actionEchoMu.Unlock()
+	}
 	confirmedIDs := map[string]bool{}
 	if callErr == nil && ref != "" && h.store != nil {
 		now := time.Now()
@@ -486,15 +529,16 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 					}
 					idx++
 					if err := h.store.putOut(&OutboxItem{
-						Ref:       itemRef,
-						Conv:      conv,
-						Kind:      extproto.KindPush,
-						Text:      fullText,
-						Footer:    strings.TrimSpace(footer),
-						MessageID: mid,
-						State:     extproto.DeliverySent,
-						At:        now,
-						DoneAt:    now,
+						Ref:          itemRef,
+						Conv:         conv,
+						Kind:         extproto.KindPush,
+						Text:         fullText,
+						RenderedText: renderedText,
+						Footer:       strings.TrimSpace(footer),
+						MessageID:    mid,
+						State:        extproto.DeliverySent,
+						At:           now,
+						DoneAt:       now,
 					}); err != nil {
 						log.Printf("ext %s: record action receipt %s (%s): %v", ext, action, mid, err)
 					}

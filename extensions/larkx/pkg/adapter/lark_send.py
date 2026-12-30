@@ -15,7 +15,7 @@ log = logging.getLogger("larkx")
 class FeishuSending:
     rainbow_footer = False
 
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link=""):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=(), files=(), link="", on_rendered=None):
         """Sends the files as file messages and the text/images as one post.
 
         Uploads finish before any message goes out. If a later send fails, the
@@ -46,7 +46,8 @@ class FeishuSending:
                     topic_root = mid
             if body or footer or images:
                 sent_ids.append(self._post_rich(client, U, chat, body, footer,
-                                                 reply_to, reply_mode, images, topic_root))
+                                                 reply_to, reply_mode, images, topic_root,
+                                                 on_rendered=on_rendered))
         except (NotSent, Unsure):
             # Both outcomes need the confirmed messages recalled; the original
             # exception type still decides the delivery state upstream.
@@ -74,13 +75,20 @@ class FeishuSending:
             self.history.invalidate(chat)
             self.native_inbox.invalidate(chat)
 
-    def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images, topic_root):
+    def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images, topic_root, *, on_rendered=None):
         req = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, topic_root)
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
         rich = richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded,
                               rainbow_footer=self.rainbow_footer)
+        if callable(on_rendered):
+            try:
+                rendered = richtext.rendered_text(U.L, rich, emojis=self.emojis)
+                if rendered:
+                    on_rendered(rendered)
+            except Exception as e:
+                log.debug("report rendered post text: %s", e)
         req.content.richText.CopyFrom(rich)
         at_property = U.L.entities.RichTextElement.AtProperty
         req.atUserIdList.extend(dict.fromkeys(

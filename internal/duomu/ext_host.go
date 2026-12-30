@@ -1011,6 +1011,13 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 		return r.respondDecision(ctx, params)
 	case extproto.MWebhookEndpoint:
 		return r.webhookEndpoint(params)
+	case extproto.MChannelSending:
+		var in extproto.ChannelSending
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad sending notice")
+		}
+		r.h.recordActionSendingRendered(r.man.ID, in.Ref, in.ChatID, in.Text)
+		return struct{}{}, nil
 	case extproto.MChannelReceive:
 		r.h.rememberActivity(r.man.ID)
 		if !r.man.has(capReceive) {

@@ -32,6 +32,7 @@ class Peer:
         self._waiting = {}
         self._wmu = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=workers)
+        self._serving = False
         self.closed = threading.Event()
 
     def _write(self, frame):
@@ -66,6 +67,7 @@ class Peer:
 
     def serve(self):
         """Reads frames until stdin closes."""
+        self._serving = True
         try:
             for line in self._rd:
                 line = line.strip()

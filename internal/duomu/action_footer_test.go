@@ -1648,3 +1648,170 @@ func TestDocCommentActionReceiptAndInFlightEcho(t *testing.T) {
 		}
 	})
 }
+
+func TestActionInFlightMarkdownRenderedEcho(t *testing.T) {
+	no, yes := false, true
+	triggerCount := func(sp *Super) int {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return len(sp.st.Triggers)
+	}
+	waitTriggers := func(t *testing.T, sp *Super, want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if triggerCount(sp) == want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("trigger count = %d, want %d", triggerCount(sp), want)
+	}
+
+	// Exact rendered outputs produced by larkx richtext.build -> richtext.to_text
+	// with custom footer "Codex 为你代答" across all 5 Markdown kinds.
+	cases := []struct {
+		name         string
+		markdown     string
+		renderedEcho string
+	}{
+		{
+			name:         "bold",
+			markdown:     "/ai **请核对预算**",
+			renderedEcho: "/ai 请核对预算\n> Codex 为你代答",
+		},
+		{
+			name:         "link",
+			markdown:     "/ai 查看[https://example.com/budget](https://example.com/budget)",
+			renderedEcho: "/ai 查看https://example.com/budget\n> Codex 为你代答",
+		},
+		{
+			name:         "list",
+			markdown:     "/ai 待办：\n- 第一项\n- [x] 第二项",
+			renderedEcho: "/ai 待办：\n• 第一项\n☑ 第二项\n> Codex 为你代答",
+		},
+		{
+			name:         "code",
+			markdown:     "/ai 检查 `go test`：\n```go\nfmt.Println(1)\n```",
+			renderedEcho: "/ai 检查 `go test`：\n```\nfmt.Println(1)\n```\n> Codex 为你代答",
+		},
+		{
+			name:         "quote",
+			markdown:     "/ai 处理一下：\n> 原始需求说明\n补充结论",
+			renderedEcho: "/ai 处理一下：\n> 原始需求说明\n补充结论\n> Codex 为你代答",
+		},
+	}
+
+	for _, tc := range cases {
+		for _, order := range []string{"echo_first", "receipt_first"} {
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				announced := make(chan struct{}, 1)
+				rpcRelease := make(chan struct{})
+				var hostRef *extHost
+				sp, h, _, mux, _ := newContextAPITestEnv(t, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+					if method == extproto.MActionsDo {
+						var call extproto.ActionsDo
+						if err := json.Unmarshal(raw, &call); err != nil {
+							return nil, err
+						}
+						// Simulate larkx sending channel.sending with its exact
+						// richtext.rendered_text output strictly BEFORE submitting to Feishu.
+						payload, _ := json.Marshal(extproto.ChannelSending{
+							Contribution: larkxID,
+							Ref:          call.RequestID,
+							ChatID:       "group",
+							Text:         tc.renderedEcho,
+						})
+						if _, err := hostRef.run(larkxID).handle(ctx, extproto.MChannelSending, payload); err != nil {
+							return nil, err
+						}
+						announced <- struct{}{}
+						if order == "echo_first" {
+							<-rpcRelease
+						}
+						return extproto.ActionResult{
+							Text:  "已发送",
+							Items: []json.RawMessage{json.RawMessage(`{"message_id":"om_md_bot"}`)},
+						}, nil
+					}
+					return extproto.ActionResult{}, nil
+				})
+				hostRef = h
+				sp.mu.Lock()
+				sp.st.Settings.ExtFooter = "{agent} 为你代答"
+				sp.st.Settings.RouterKind = "codex"
+				sp.mu.Unlock()
+				token := issueRouterTokenForTest(t, sp)
+
+				done := make(chan int, 1)
+				go func() {
+					rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+						"action": "send_message",
+						"args":   map[string]any{"chat": "group", "text": tc.markdown},
+					})
+					done <- rec.Code
+				}()
+				<-announced
+
+				if order == "echo_first" {
+					// Bot's rendered Markdown echo arrives BEFORE receipt via real channel.receive -> held!
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_md_bot", Owner: &yes,
+						Thread: "root_1", Text: tc.renderedEcho, At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					// User hand-types the EXACT same rendered text (different ID) while RPC is in flight.
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_md_human", Owner: &yes,
+						Thread: "root_1", Text: tc.renderedEcho, At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					if got := triggerCount(sp); got != 0 {
+						t.Fatalf("%s/%s: messages should be held before receipt, got %d triggers", tc.name, order, got)
+					}
+
+					// Receipt returns om_md_bot -> bot echo suppressed (0), human identical text released (1)!
+					close(rpcRelease)
+					if code := <-done; code != http.StatusOK {
+						t.Fatalf("send_message status = %d", code)
+					}
+					waitTriggers(t, sp, 1)
+					sp.mu.Lock()
+					gotRef := sp.st.Triggers[0].Ref
+					sp.mu.Unlock()
+					if gotRef != "om_md_human" {
+						t.Fatalf("%s/%s: trigger ref = %q, want om_md_human", tc.name, order, gotRef)
+					}
+				} else {
+					if code := <-done; code != http.StatusOK {
+						t.Fatalf("send_message status = %d", code)
+					}
+					// Bot's rendered Markdown echo arrives AFTER receipt -> 0 triggers!
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_md_bot", Owner: &yes,
+						Thread: "root_1", Text: tc.renderedEcho, At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					if got := triggerCount(sp); got != 0 {
+						t.Fatalf("%s/%s: bot echo triggered %d time(s), want 0", tc.name, order, got)
+					}
+					// User hand-types the EXACT same rendered text (different ID) -> 1 trigger!
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_md_human", Owner: &yes,
+						Thread: "root_1", Text: tc.renderedEcho, At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					if got := triggerCount(sp); got != 1 {
+						t.Fatalf("%s/%s: human identical text triggers = %d, want 1", tc.name, order, got)
+					}
+					sp.mu.Lock()
+					gotRef := sp.st.Triggers[0].Ref
+					sp.mu.Unlock()
+					if gotRef != "om_md_human" {
+						t.Fatalf("%s/%s: trigger ref = %q, want om_md_human", tc.name, order, gotRef)
+					}
+				}
+			})
+		}
+	}
+}

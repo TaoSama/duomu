@@ -344,3 +344,82 @@ class EditMessage(unittest.TestCase):
         self.assertEqual(list(history.topic_replies[CHAT]), ["91"])
         self.assertNotIn(old_preview, history.older_previews)
         self.assertIn(other_preview, history.older_previews)
+
+
+class ChannelSendingRenderedTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.data = work.name
+        self.U = lark.load_upstream(UPSTREAM, work.name, "feishu")
+        self.M = self.U.L.entities.Message
+        self.adapter = lark.Feishu(self.U, "feishu", lambda _: None)
+        self.adapter.me = OWNER
+        self.adapter.client = SimpleNamespace(auth=SimpleNamespace(user_id=OWNER))
+
+    def test_channel_sending_reports_exact_rendered_markdown_before_submit(self):
+        import main as ext_main
+
+        footer = "Codex 为你代答"
+        cases = [
+            ("bold", "/ai **请核对预算**"),
+            ("link_named", "/ai 查看[预算表](https://example.com/budget)"),
+            ("link_same_url", "/ai 查看[https://example.com/budget](https://example.com/budget)"),
+            ("list", "/ai 待办：\n- 第一项\n- [x] 第二项"),
+            ("code", "/ai 检查 `go test`：\n```go\nfmt.Println(1)\n```"),
+            ("quote", "/ai 处理一下：\n> 原始需求说明\n补充结论"),
+        ]
+        for idx, (name, md) in enumerate(cases, 1):
+            with self.subTest(name=name):
+                events = []
+                sent_reqs = []
+
+                ext = ext_main.Extension()
+                ext.data = self.data
+                ext.backend = self.adapter
+                ext.account = "示例本人"
+                ext.loaded.set()
+
+                def fake_peer_call(method, params):
+                    events.append(("peer", method, params))
+                    return {}
+
+                ext.peer = SimpleNamespace(call=fake_peer_call)
+
+                def fake_submit(client, U, chat, req, reply_mode):
+                    events.append(("submit", chat))
+                    sent_reqs.append(req)
+                    return f"m_md_{idx}"
+
+                with patch.object(self.adapter, "_submit_post", side_effect=fake_submit):
+                    out = ext.handle("connector.actions.do", {
+                        "name": "send_message",
+                        "args": {"chat": CHAT, "text": md},
+                        "footer": footer,
+                        "request_id": f"ref_md_{idx}",
+                    })
+
+                self.assertEqual(out["items"][0]["message_id"], f"m_md_{idx}")
+                self.assertEqual(len(sent_reqs), 1)
+                self.assertEqual(len(events), 2)
+                self.assertEqual(events[0][0], "peer")
+                self.assertEqual(events[0][1], "channel.sending")
+                self.assertEqual(events[1][0], "submit")
+
+                sending_params = events[0][2]
+                self.assertEqual(sending_params["ref"], f"ref_md_{idx}")
+                self.assertEqual(sending_params["chat_id"], CHAT)
+
+                # Decode the EXACT protobuf submitted to Feishu through the
+                # real receive pipeline and verify byte-for-byte identity.
+                raw_echo = dict(
+                    id=f"m_md_{idx}", chatId=CHAT, fromId=OWNER, fromType=self.M.USER,
+                    chatType=self.M.GROUP, type=self.M.POST, status=self.M.NORMAL,
+                    createTime=NOW,
+                    content=self.U.L.entities.PostContent(
+                        richText=sent_reqs[0].content.richText
+                    ).SerializeToString(),
+                )
+                decoded = lark.message_view.decode(self.U, raw_echo)
+                echoed_text, _ = self.adapter._written(OWNER, decoded["content_data"])
+                self.assertEqual(sending_params["text"], echoed_text)
