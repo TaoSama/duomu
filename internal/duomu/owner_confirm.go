@@ -110,19 +110,17 @@ func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time) map[string]str
 	return saw
 }
 
-// writeApprovedConfirms tells the assistant, which may be a new one, what to run.
-func writeApprovedConfirms(b *strings.Builder, list []*Trigger, bin string) {
-	var approved []ownerConfirm
-	for _, t := range list {
-		approved = append(approved, t.OwnerApproved...)
-	}
-	if len(approved) == 0 {
+// writeApprovedConfirms tells the assistant, which may be a new one, what to
+// run. It goes under the event's own header line, which transcripts are read by.
+func writeApprovedConfirms(b *strings.Builder, t *Trigger, bin string) {
+	if len(t.OwnerApproved) == 0 {
 		return
 	}
 	b.WriteString("\n本人刚确认了下面的动作，逐条原样执行，内容以 Duomu 存下的为准：\n")
-	for _, c := range approved {
+	for _, c := range t.OwnerApproved {
 		fmt.Fprintf(b, "- `%s`\n", c.command(bin))
 	}
+	b.WriteByte('\n')
 }
 
 // ownerActionNeedsConfirm follows the action's own declaration. Answering in
