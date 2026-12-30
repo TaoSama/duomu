@@ -135,3 +135,20 @@ func TestWorkerBriefWechatOnlyWhenLinked(t *testing.T) {
 		t.Error("the rule belongs below the task")
 	}
 }
+
+// A Feishu brief leaves sending, merging and releasing to the rules in each
+// delivery. WeChat has no such rules, so its brief keeps forbidding them.
+func TestConvBriefLeavesFeishuActionsToEachDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		ext, want, not string
+	}{
+		{larkxID, convBriefLarkActions, convBriefActions},
+		{larkBotID, convBriefLarkActions, convBriefActions},
+		{wechatExt, convBriefActions, convBriefLarkActions},
+	} {
+		brief := convBrief("测试", InboxConv{Ext: tc.ext, Name: "测试群"})
+		if !strings.HasSuffix(brief, "\n"+tc.want) || strings.Contains(brief, tc.not) {
+			t.Errorf("%s brief has the wrong rules on sending and merging:\n%s", tc.ext, brief)
+		}
+	}
+}

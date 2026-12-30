@@ -270,7 +270,7 @@ func TestLarkPromptTuning(t *testing.T) {
 }
 
 func TestLarkGuardContextHintByMode(t *testing.T) {
-	const wantPrefix = "For earlier messages in this chat (up to 2 pages / 7 days in restricted mode), run `"
+	const wantPrefix = "For earlier messages in this chat (up to 2 pages / 7 days), run `"
 	const ownerPrefix = "For earlier messages in this chat, run `"
 
 	for _, tc := range []struct {
