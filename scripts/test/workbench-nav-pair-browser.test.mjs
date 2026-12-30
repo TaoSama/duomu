@@ -122,23 +122,44 @@ test("the keyboard reaches the name and the page link apart, in both languages",
   await page.waitForFunction(() => /^打开网页/.test(document.querySelector("#wb-nav .wb-pair-open")?.getAttribute("aria-label")));
 });
 
-test("on a foldable both targets are 44px tall and leave their neighbours alone", async (t) => {
-  const { page } = await openPair(t, { width: 712, height: 790, touch: true });
+for (const lang of ["zh", "en"]) test(`on a foldable the whole name shows and both targets are 44px tall and apart (${lang})`, async (t) => {
+  const fold = { width: 712, height: 790, touch: true, lang };
+  // The width of the letters that show, over all lines. The current page's name is the widest.
+  const shown = async (page, id) => {
+    await page.evaluate((target) => { location.hash = "#/wb/" + target; }, id);
+    await page.locator("#wb-nav .wb-item.on").filter({ hasText: "Home Assistant" }).waitFor();
+    return rows(page).first().evaluate((row) => {
+      const label = row.children[1], box = label.getBoundingClientRect(), text = label.firstChild, letter = document.createRange();
+      const boxes = [...text.data].flatMap((char, i) => {
+        letter.setStart(text, i);
+        letter.setEnd(text, i + 1);
+        return char.trim() ? [letter.getBoundingClientRect()] : [];
+      });
+      const visible = boxes.filter((r) => r.right <= box.right + 1 && r.bottom <= box.bottom + 2);
+      return { width: visible.reduce((sum, r) => sum + r.width, 0), cut: visible.length < boxes.length };
+    });
+  };
+  // A second page with the title keeps the rows apart, as they were before.
+  const apart = await openPair(t, { ...fold, ext: { share: "read" }, extra: [{ id: "home-two", title: "Home Assistant", kind: "web", group: "life", url: site + "two", embed: "tab", share: "off" }] });
+  const alone = await shown(apart.page, apart.id);
+  const { page, id } = await openPair(t, { ...fold, ext: { share: "read" } });
+  const together = await shown(page, id);
+  assert.equal(together.cut, false);
+  assert.ok(together.width >= alone.width, JSON.stringify({ alone, together }));
+
   const hits = await pair(page).evaluate((el) => {
-    const arrow = el.querySelector(".wb-pair-open"), name = el.querySelector(".wb-item");
-    const reach = (target, x) => {
-      const box = target.getBoundingClientRect(), mid = box.top + box.height / 2;
-      let top = mid, bottom = mid;
-      while (target.contains(document.elementFromPoint(x, top - 1))) top--;
-      while (target.contains(document.elementFromPoint(x, bottom + 1))) bottom++;
-      return bottom - top;
-    };
-    const boxes = [...document.querySelectorAll("#wb-nav .wb-item")].filter((row) => row !== name);
+    const arrow = el.querySelector(".wb-pair-open"), name = el.querySelector(".wb-item"), row = el.getBoundingClientRect();
+    const owner = (x, y) => document.elementFromPoint(x, y)?.closest("a");
+    const tall = (link, x) => { let n = 0; for (let y = row.top - 12; y < row.bottom + 12; y++) if (owner(x, y + .5) === link) n++; return n; };
+    const icon = arrow.querySelector("svg").getBoundingClientRect(), dot = el.querySelector(".wb-dot").getBoundingClientRect();
+    const others = [...document.querySelectorAll("#wb-nav .wb-item")].filter((item) => item !== name && item.getBoundingClientRect().bottom < innerHeight);
     return {
-      arrow: reach(arrow, arrow.getBoundingClientRect().left + 14), name: reach(name, name.getBoundingClientRect().left + 40),
-      stolen: boxes.filter((row) => { const r = row.getBoundingClientRect(); return r.bottom < innerHeight && !row.contains(document.elementFromPoint(r.right - 12, r.top + 1)); }).length,
+      arrow: tall(arrow, icon.left + 8), name: tall(name, row.left + 40),
+      apart: owner(dot.left, dot.top) === name && owner(icon.left, icon.top) === arrow && owner(row.right - 1, icon.top) === arrow,
+      stolen: others.filter((item) => { const r = item.getBoundingClientRect(); return owner(r.right - 12, r.top + 1) !== item && item.tagName === "A"; }).length,
     };
   });
   assert.ok(hits.arrow >= 43 && hits.name >= 43, JSON.stringify(hits));
+  assert.equal(hits.apart, true);
   assert.equal(hits.stolen, 0);
 });
