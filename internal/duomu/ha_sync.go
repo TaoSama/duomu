@@ -370,6 +370,11 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		m.mu.RUnlock()
 		if sameFP && sameEpoch && lastSHA != "" && haETagMatches(ifNoneMatch, lastSHA) &&
 			prior.poll.check(ctx, filepath.Join(m.dataDir, "router"), true) == nil {
+			if published, err := readHARouterState(m.dataDir, haRouterPublishedName); err == nil && published != nil {
+				if err := refreshHARouterPublishedDirs(m.dataDir, published); err != nil {
+					return versionedSnapshotFile{}, false, err
+				}
+			}
 			return versionedSnapshotFile{
 				sha256: lastSHA,
 				epoch:  curEpoch,

@@ -26,10 +26,91 @@ func checkpointHARouterTree(dataDir string, data []byte) error {
 	return saveHARouterManifest(dataDir, haRouterBaseName, data)
 }
 
-// A routine publication can detect subsequent disk loss but is not a
-// shared merge base: the peer may never have received that generation.
+// A routine publication can detect subsequent disk loss and directory
+// replacements, but is not a shared merge base: the peer may never have
+// received that generation.
 func recordHARouterPublication(dataDir string, data []byte) error {
-	return saveHARouterManifest(dataDir, haRouterPublishedName, data)
+	m, _, err := readHARouterManifest(data)
+	if err != nil {
+		return err
+	}
+	dirs, err := snapshotHARouterDirs(filepath.Join(dataDir, "router"), m.Files, m.Deleted)
+	if err != nil {
+		return err
+	}
+	m.Dirs = dirs
+	encoded, _, err := encodeHARouterManifestBytes(m, 0)
+	if err != nil {
+		return err
+	}
+	return saveHARouterState(dataDir, haRouterPublishedName, encoded)
+}
+
+func refreshHARouterPublishedDirs(dataDir string, published []byte) error {
+	m, body, err := readHARouterManifest(published)
+	if err != nil || len(body) != 0 {
+		return err
+	}
+	dirs, err := snapshotHARouterDirs(filepath.Join(dataDir, "router"), m.Files, m.Deleted)
+	if err != nil {
+		return err
+	}
+	if maps.Equal(m.Dirs, dirs) {
+		return nil
+	}
+	m.Dirs = dirs
+	encoded, _, err := encodeHARouterManifestBytes(m, 0)
+	if err != nil {
+		return err
+	}
+	return saveHARouterState(dataDir, haRouterPublishedName, encoded)
+}
+
+func snapshotHARouterDirs(dir string, files map[string]haRouterEntry, deleted map[string]string) (map[string]routerDirectoryID, error) {
+	rootID, err := routerDirectoryIdentity(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	dirs := map[string]routerDirectoryID{".": rootID}
+	addDir := func(rel string, optional bool) error {
+		if _, ok := dirs[rel]; ok {
+			return nil
+		}
+		id, err := routerDirectoryIdentity(filepath.Join(dir, rel))
+		if errors.Is(err, fs.ErrNotExist) && optional {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		dirs[rel] = id
+		return nil
+	}
+	if err := addDir("memory", true); err != nil {
+		return nil, err
+	}
+	for name := range files {
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			if err := addDir(parent, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for name := range deleted {
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			if err := addDir(parent, true); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return dirs, nil
+}
+
+func haRouterPathInDir(name, relDir string) bool {
+	return relDir == "." || strings.HasPrefix(name, relDir+"/")
 }
 
 func saveHARouterManifest(dataDir, name string, data []byte) error {
@@ -41,6 +122,7 @@ func saveHARouterManifest(dataDir, name string, data []byte) error {
 }
 
 func checkHARouterHistory(dataDir string, files map[string]routerFile, deleted map[string]string) error {
+	routerDir := filepath.Join(dataDir, "router")
 	for _, state := range []string{haRouterBaseName, haRouterPublishedName} {
 		data, err := readHARouterState(dataDir, state)
 		if err != nil {
@@ -55,6 +137,42 @@ func checkHARouterHistory(dataDir string, files map[string]routerFile, deleted m
 		}
 		if len(body) != 0 {
 			return fmt.Errorf("unexpected data after %s manifest", state)
+		}
+		// Reject a replaced router/ or subdirectory whose contents differ from
+		// the published generation (e.g. restoring an older backup): we cannot
+		// tell whether replaced content is older or newer than the peer.
+		for _, relDir := range slices.Sorted(maps.Keys(m.Dirs)) {
+			wantID := m.Dirs[relDir]
+			full := routerDir
+			if relDir != "." {
+				full = filepath.Join(routerDir, relDir)
+			}
+			curID, err := routerDirectoryIdentity(full)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if curID == wantID {
+				continue
+			}
+			for _, name := range slices.Sorted(maps.Keys(m.Files)) {
+				if !haRouterPathInDir(name, relDir) {
+					continue
+				}
+				if f, ok := files[name]; ok && hashOf(f, true) != m.Files[name].SHA {
+					return fmt.Errorf("Router directory %q was replaced and %q differs from %s; refusing to overwrite newer peer content", relDir, name, state)
+				}
+			}
+			for _, name := range slices.Sorted(maps.Keys(m.Deleted)) {
+				if !haRouterPathInDir(name, relDir) {
+					continue
+				}
+				if _, ok := files[name]; ok {
+					return fmt.Errorf("Router directory %q was replaced and deleted file %q reappeared since %s; refusing to overwrite newer peer content", relDir, name, state)
+				}
+			}
 		}
 		for name := range m.Files {
 			if _, ok := files[name]; !ok && deleted[name] == "" {
@@ -178,7 +296,7 @@ func finishHARouterInstall(ctx context.Context, dataDir string, data []byte) (er
 	if err := resetRouterDeletionSnapshot(dir, next, deleted); err != nil {
 		return err
 	}
-	if err := saveHARouterState(dataDir, haRouterPublishedName, merged); err != nil {
+	if err := recordHARouterPublication(dataDir, merged); err != nil {
 		return err
 	}
 	if err := checkpointHARouterTree(dataDir, data); err != nil {

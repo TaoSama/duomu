@@ -29,9 +29,10 @@ type haRouterEntry struct {
 }
 
 type haRouterManifest struct {
-	Version int                      `json:"version"`
-	Files   map[string]haRouterEntry `json:"files"`
-	Deleted map[string]string        `json:"deleted,omitempty"`
+	Version int                          `json:"version"`
+	Files   map[string]haRouterEntry     `json:"files"`
+	Deleted map[string]string            `json:"deleted,omitempty"`
+	Dirs    map[string]routerDirectoryID `json:"dirs,omitempty"`
 }
 
 func validHARouterPath(name string) bool {
@@ -39,21 +40,12 @@ func validHARouterPath(name string) bool {
 	return err == nil && !strings.ContainsRune(name, 0)
 }
 
-func encodeHARouterManifest(files map[string]routerFile, deleted map[string]string) ([]byte, int, error) {
-	m := haRouterManifest{Version: haRouterTreeVersion, Files: make(map[string]haRouterEntry, len(files)), Deleted: deleted}
-	size := 0
-	for name, f := range files {
-		if !validHARouterPath(name) || f.Big || f.SHA != "" {
-			return nil, 0, fmt.Errorf("invalid or incomplete Router file %q", name)
-		}
-		m.Files[name] = haRouterEntry{SHA: uploadDigest(f.Data), Size: len(f.Data), Mod: f.Mod.UTC()}
-		size += len(f.Data)
-	}
+func encodeHARouterManifestBytes(m haRouterManifest, bodySize int) ([]byte, int, error) {
 	header, err := json.Marshal(m)
 	if err != nil {
 		return nil, 0, err
 	}
-	size += len(header) + sha256.Size*2 + 2
+	size := bodySize + len(header) + sha256.Size*2 + 2
 	if size > haMaxSnapshotBytes {
 		return nil, 0, errors.New("Router tree exceeds HA snapshot limit")
 	}
@@ -63,6 +55,19 @@ func encodeHARouterManifest(files map[string]routerFile, deleted map[string]stri
 	data = append(data, header...)
 	data = append(data, '\n')
 	return data, size, nil
+}
+
+func encodeHARouterManifest(files map[string]routerFile, deleted map[string]string) ([]byte, int, error) {
+	m := haRouterManifest{Version: haRouterTreeVersion, Files: make(map[string]haRouterEntry, len(files)), Deleted: deleted}
+	bodySize := 0
+	for name, f := range files {
+		if !validHARouterPath(name) || f.Big || f.SHA != "" {
+			return nil, 0, fmt.Errorf("invalid or incomplete Router file %q", name)
+		}
+		m.Files[name] = haRouterEntry{SHA: uploadDigest(f.Data), Size: len(f.Data), Mod: f.Mod.UTC()}
+		bodySize += len(f.Data)
+	}
+	return encodeHARouterManifestBytes(m, bodySize)
 }
 
 func encodeHARouterTree(files map[string]routerFile, deleted map[string]string) ([]byte, error) {
@@ -104,6 +109,11 @@ func readHARouterManifest(data []byte) (haRouterManifest, []byte, error) {
 		_, exists := m.Files[name]
 		if exists || !validHARouterPath(name) || !validHARouterDigest(hash) {
 			return m, nil, fmt.Errorf("invalid Router deletion record %q", name)
+		}
+	}
+	for name, id := range m.Dirs {
+		if (name != "." && !validHARouterPath(name)) || id.Ino == 0 {
+			return m, nil, fmt.Errorf("invalid Router directory record %q", name)
 		}
 	}
 	return m, body, nil

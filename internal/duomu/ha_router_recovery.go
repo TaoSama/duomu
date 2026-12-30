@@ -41,14 +41,15 @@ func (m *haManager) recheckRouter(ctx context.Context, request *routerRecheck) e
 	unlock := m.lockRouterSnapshot()
 	defer unlock()
 	m.mu.RLock()
-	active := m.acceptsBusinessWritesLocked() && m.routerStatus.ReadOnly
+	active := m.acceptsBusinessWritesLocked() && (m.routerStatus.ReadOnly || m.routerStatus.Error != "")
 	epoch := m.cfg.Lease.Epoch
+	requireBase := m.opts.Standby
 	m.mu.RUnlock()
 	if !active {
-		return errors.New("Router verification requires an active primary with a read-only Router")
+		return errors.New("Router verification requires an active primary with a read-only or errored Router")
 	}
 	var status HARouterStatus
-	err := m.verifyActiveRouter(ctx, &status, true, request)
+	err := m.verifyActiveRouter(ctx, &status, requireBase, request)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.acceptsBusinessWritesLocked() || m.cfg.Lease.Epoch != epoch {
@@ -73,8 +74,25 @@ func verifyRouterInventory(ctx context.Context, dataDir string, published []byte
 		return err
 	}
 	err = checkHARouterHistory(dataDir, files, deleted)
-	if err == nil || request == nil {
+	if err == nil {
+		if request != nil {
+			return refreshHARouterPublishedDirs(dataDir, published)
+		}
+		return nil
+	}
+	if request == nil {
 		return err
+	}
+	// If a directory was replaced with identical content, previously published
+	// tombstones lost their parent inode in router-deletions.json. Re-seed them
+	// ONLY when full history + replaced-dir content checks pass cleanly.
+	if recovered, changed, recErr := collectPublishedDeletions(dataDir, files, deleted); recErr == nil && changed {
+		if checkHARouterHistory(dataDir, files, recovered) == nil {
+			if err := resetRouterDeletionSnapshot(dir, files, recovered); err != nil {
+				return err
+			}
+			return refreshHARouterPublishedDirs(dataDir, published)
+		}
 	}
 	// A matching copy alone is not proof of deletion. Only an administrator
 	// may authorize a specific old path after an offline task archive.
@@ -113,8 +131,35 @@ func verifyRouterInventory(ctx context.Context, dataDir string, published []byte
 		deleted[name] = prior
 		err = checkHARouterHistory(dataDir, files, deleted)
 		if err == nil {
-			return nil
+			return refreshHARouterPublishedDirs(dataDir, published)
 		}
 	}
 	return err
+}
+
+func collectPublishedDeletions(dataDir string, files map[string]routerFile, deleted map[string]string) (map[string]string, bool, error) {
+	recovered := make(map[string]string, len(deleted))
+	maps.Copy(recovered, deleted)
+	changed := false
+	for _, state := range []string{haRouterBaseName, haRouterPublishedName} {
+		data, err := readHARouterState(dataDir, state)
+		if err != nil {
+			return nil, false, err
+		}
+		if data == nil {
+			continue
+		}
+		m, body, err := readHARouterManifest(data)
+		if err != nil || len(body) != 0 {
+			return nil, false, err
+		}
+		for name, prior := range m.Deleted {
+			if _, present := files[name]; present || recovered[name] != "" {
+				continue
+			}
+			recovered[name] = prior
+			changed = true
+		}
+	}
+	return recovered, changed, nil
 }
