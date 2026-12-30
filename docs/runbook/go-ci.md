@@ -65,7 +65,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 编译测试时用 `-vet=off`：只要选中 Go 测试，build 组件就会对全仓库运行 `go vet ./...`，已包含 `go test` 默认的检查子集。
 
-浏览器用例按文件分六片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。
+浏览器用例按文件分六片，每片同时跑三个文件，耗时记录在 `scripts/browser_test_weights.json`。日志会打印每个文件和每个测试进程的用时，用来更新这两份记录。每片先跑最长的文件。没有记录的浏览器用例按最长的一条计算并最先开始，跑完打印一条警告，写明实际用时；看到警告就把它补进记录。
 
 其他受影响 Go 包也通过同一 runner 逐包并发执行，每包为 1/1 单片；无测试包由 other 组件显式传 `--allow-empty` 跳过。`internal/duomu` 不允许空枚举，避免分片器失效时静默漏测。
 
