@@ -63,6 +63,7 @@ duomuApp.register(function* (shared) {
     if (!live()) return;
     mount.innerHTML = `${generalCardHTML(data)}
       ${modelCardHTML()}
+      ${shared.kbGroupCardHTML()}
       <div id="kb-rules-mount"></div>`;
     globalThis.DuomuI18n?.applyDOM(mount);
     const refreshPlacement = shared.bindKBPlacement(mount.querySelector("#kb-placement"), data);
@@ -97,6 +98,7 @@ duomuApp.register(function* (shared) {
     });
     refreshSettings(data);
     void hydrateModelCard(mount.querySelector("#kb-model-card"), data, refreshSettings);
+    void shared.hydrateKBGroupCard(mount.querySelector("#kb-group-card"));
     await shared.hydrateKBRules(mount.querySelector("#kb-rules-mount"));
   }
 

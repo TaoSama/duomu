@@ -223,6 +223,13 @@ CREATE TABLE IF NOT EXISTS kb_items (
   next_tag_at INTEGER NOT NULL DEFAULT 0,
   content_hash TEXT NOT NULL DEFAULT ''
 );
+-- What the model said about an entry colleagues may ask for; reason '' allows it.
+CREATE TABLE IF NOT EXISTS kb_group_marks (
+  ref TEXT PRIMARY KEY,
+  digest TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  marked_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS kb_items_untagged ON kb_items(tagged_at, next_tag_at);
 CREATE TRIGGER IF NOT EXISTS kb_delete_items AFTER DELETE ON kb_objects BEGIN
   DELETE FROM kb_items WHERE object_id=OLD.object_id;

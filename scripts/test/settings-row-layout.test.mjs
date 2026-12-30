@@ -61,6 +61,7 @@ test("all 16+ settings areas adopt shared .set-row / .set-row-group / .set-row-f
     "web/app-project-scope.js",
     "web/ext-prompt-buttons.js",
     "web/app-kb-placement.js",
+    "web/app-kb-group.js",
     "web/app-kb-settings-page.js",
     "web/ext.js",
     "web/ext-conv.js",

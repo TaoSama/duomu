@@ -78,6 +78,11 @@ function settingsHarness() {
     placement.register(sel, makeRichEl(sel));
   }
   mount.register("#kb-placement", placement);
+  const group = makeRichEl("kb-group-card");
+  for (const sel of ["#kb-group-departments", "#kb-group-enabled", "#kb-group-mentions", "#kb-group-names", "#kb-group-save", ".kb-group-status"]) {
+    group.register(sel, makeRichEl(sel));
+  }
+  mount.register("#kb-group-card", group);
   f.mount = mount;
   f.card = card;
   f.clock = clock;
@@ -101,6 +106,7 @@ function settingsHarness() {
   };
   let version = 0;
   f.shared.api = async (path) => {
+    if (path === "/api/super/kb/group") return { enabled: false, version: 0, block: [] };
     f.calls.push([path]);
     if (path === PROVIDERS_PATH) {
       if (f.providerGate) {

@@ -253,6 +253,7 @@ func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.
 			Ext:     r.man.ID,
 			Chat:    react.ChatID,
 			Name:    react.Chat,
+			Named:   strings.TrimSpace(react.Chat) != "",
 			Kind:    react.ChatKind,
 			Handler: handler,
 			Tags:    slices.Clone(react.ChatTags),
@@ -355,7 +356,9 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 			c.On, c.Owner = true, true
 		}
 	}
-	if in.ChatName != "" {
+	// A message that comes without the chat's name leaves the old one to be
+	// shown, but nobody can tell any more whether it still is the name.
+	if c.Named = strings.TrimSpace(in.ChatName) != ""; c.Named {
 		c.Name = in.ChatName
 	}
 	if c.Name == "" {

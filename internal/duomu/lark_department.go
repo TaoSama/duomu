@@ -28,7 +28,14 @@ const (
 type larkDepartments struct {
 	started time.Time
 	wait    time.Duration // zero is larkDepartmentWait
-	answers sync.Map      // trigger id to *larkDepartmentAnswer
+	answers sync.Map      // larkDepartmentQuestion to *larkDepartmentAnswer
+}
+
+// larkDepartmentQuestion is what an answer holds for: a request, under one list
+// of departments, since the last switch between the main and the standby hub.
+type larkDepartmentQuestion struct {
+	trigger, list string
+	takeover      uint64
 }
 
 type larkDepartmentAnswer struct {
@@ -44,14 +51,20 @@ func (d *larkDepartments) asked(sent time.Time) bool {
 }
 
 // askerInDepartment reports whether the person behind another person's request
-// belongs to a department on the owner's list. It is asked only when the answer
-// decides something. Every doubt, failure and delay answers no, and that no
-// also holds for the rest of the request.
-func (h *extHost) askerInDepartment(t *Trigger) bool {
+// belongs to a department on the owner's list, given as it is stored and with
+// the takeover it was read under. It is asked only when the answer decides
+// something. Every doubt, failure and delay answers no, and that no also holds
+// for the rest of the request.
+func (h *extHost) askerInDepartment(t *Trigger, departments string, takeover uint64) bool {
 	if h == nil || t == nil || t.ID == "" || t.LarkRequest == nil {
 		return false
 	}
 	d, q := &h.departments, t.LarkRequest
+	// Also for a request that has had its answer.
+	list, err := decodeAskerDepartments(departments)
+	if err != nil || len(list.Departments) == 0 {
+		return false
+	}
 	if !d.asked(t.At) || time.Since(t.At) > larkDepartmentLife {
 		return false
 	}
@@ -61,14 +74,15 @@ func (h *extHost) askerInDepartment(t *Trigger) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cmp.Or(d.wait, larkDepartmentWait))
 	defer cancel()
+	question := larkDepartmentQuestion{trigger: t.ID, list: sha256Hex([]byte(departments)), takeover: takeover}
 	answer := &larkDepartmentAnswer{asked: t.At, done: make(chan struct{})}
-	if first, known := d.answers.LoadOrStore(t.ID, answer); known {
+	if first, known := d.answers.LoadOrStore(question, answer); known {
 		answer = first.(*larkDepartmentAnswer)
 	} else {
 		d.forgetOld()
 		go func() {
 			defer close(answer.done)
-			inside, err := h.lookUpDepartment(ctx, conv, q.Sender)
+			inside, err := h.lookUpDepartment(ctx, conv, q.Sender, list)
 			if err != nil {
 				log.Printf("ext %s: department of the asker unknown: %s", larkxID, larkDepartmentFailure(err))
 			}
@@ -95,11 +109,7 @@ func (d *larkDepartments) forgetOld() {
 	})
 }
 
-func (h *extHost) lookUpDepartment(ctx context.Context, conv, sender string) (bool, error) {
-	list, err := loadAskerDepartments(ctx, h.sp.db, askerDepartmentsKey)
-	if err != nil || len(list.Departments) == 0 {
-		return false, err
-	}
+func (h *extHost) lookUpDepartment(ctx context.Context, conv, sender string, list askerDepartmentList) (bool, error) {
 	c, ok, err := h.store.convContext(ctx, conv)
 	if err != nil {
 		return false, err

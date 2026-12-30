@@ -85,13 +85,17 @@ func (l askerDepartmentList) without(other askerDepartmentList) []string {
 func loadAskerDepartments(ctx context.Context, db *sql.DB, key string) (askerDepartmentList, error) {
 	var raw string
 	err := db.QueryRowContext(ctx, `SELECT v FROM kv WHERE k=?`, key).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return askerDepartmentList{}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return askerDepartmentList{}, err
 	}
+	return decodeAskerDepartments(raw)
+}
+
+func decodeAskerDepartments(raw string) (askerDepartmentList, error) {
 	var l askerDepartmentList
+	if raw == "" {
+		return l, nil
+	}
 	if json.Unmarshal([]byte(raw), &l) != nil || l.check() != nil || l.At.IsZero() {
 		return askerDepartmentList{}, errors.New("the stored department list is damaged")
 	}
@@ -106,10 +110,21 @@ type askerDepartmentsProposal struct {
 	Digest  string    `json:"digest"`
 }
 
+// askerDepartmentsDigest stands for the current list as it is stored, readable
+// or not; it is empty if there is none.
+func askerDepartmentsDigest(db *sql.DB) (string, error) {
+	raw, err := kbKVString(db, askerDepartmentsKey)
+	if err != nil || raw == "" {
+		return "", err
+	}
+	return sha256Hex([]byte(raw)), nil
+}
+
 type askerDepartmentsView struct {
 	At       *time.Time                `json:"at,omitempty"`
 	Count    int                       `json:"count"`
-	Problem  string                    `json:"problem,omitempty"` // why nobody is let through
+	Digest   string                    `json:"digest,omitempty"`  // askerDepartmentsDigest of the current list
+	Problem  string                    `json:"problem,omitempty"` // why nobody is let through: damaged or none
 	Proposed *askerDepartmentsProposal `json:"proposed,omitempty"`
 }
 
@@ -121,14 +136,21 @@ func (s *Server) askerDepartmentsRoutes(mux *http.ServeMux) {
 
 func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView, error) {
 	var v askerDepartmentsView
+	// Read before the list: if that changes in between, the digest is of none
+	// that the page shows and saving with it is refused.
+	digest, err := askerDepartmentsDigest(s.sup.db)
+	if err != nil {
+		return v, err
+	}
+	v.Digest = digest
 	current, err := loadAskerDepartments(ctx, s.sup.db, askerDepartmentsKey)
 	switch {
 	case ctx.Err() != nil:
 		return v, ctx.Err()
 	case err != nil:
-		v.Problem = "名单读不出来，现在谁都不放行"
+		v.Problem = "damaged"
 	case len(current.Departments) == 0:
-		v.Problem = "还没有名单，现在谁都不放行"
+		v.Problem = "none"
 	default:
 		v.At, v.Count = &current.At, len(current.Departments)
 	}
@@ -136,12 +158,12 @@ func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView
 	if err != nil || len(proposed.Departments) == 0 {
 		return v, err
 	}
-	digest, err := proposed.digest()
+	proposal, err := proposed.digest()
 	if err != nil {
 		return v, err
 	}
 	v.Proposed = &askerDepartmentsProposal{At: proposed.At, Count: len(proposed.Departments),
-		Added: proposed.without(current), Removed: current.without(proposed), Digest: digest}
+		Added: proposed.without(current), Removed: current.without(proposed), Digest: proposal}
 	return v, nil
 }
 
@@ -220,7 +242,7 @@ func (s *Server) confirmAskerDepartments(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if len(proposed.Departments) == 0 || in.Digest != digest {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "名单又变了，请重新看一遍再确认"})
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the proposed list was changed", "code": "changed"})
 		return
 	}
 	proposed.At = sp.now().UTC()

@@ -411,6 +411,7 @@ func isScopedWorkerAllowedRoute(r *http.Request) bool {
 	case http.MethodGet:
 		return p == "/api/super/report" ||
 			p == "/api/super/context" ||
+			p == kbGroupSearchPath ||
 			isSingleSegmentPath(p, "/api/super/show/", "") ||
 			p == "/api/super/ext-actions" ||
 			p == "/api/ext-actions"
@@ -501,9 +502,8 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 		}
 		sp := s.sup
 		sp.mu.Lock()
-		w := sp.st.Workers[bc.WorkerName]
-		active := w != nil && !w.Ended && w.InstanceID == bc.InstanceID && workerGeneration(w) == bc.Generation
-		if !active {
+		w := sp.boundWorkerLocked(bc)
+		if w == nil {
 			sp.mu.Unlock()
 			if isWorkerReportReplayRoute(r) {
 				return 0

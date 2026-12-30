@@ -28,6 +28,7 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 		mux.Handle("POST /api/super/kb/recovery", s.auth(http.HandlerFunc(s.recoverKBPlacement)))
 		mux.Handle("POST /api/super/kb/machine", s.auth(http.HandlerFunc(s.moveKBMachine)))
 	}
+	s.kbGroupRoutes(mux)
 	s.kbResourceRoutes(mux)
 }
 

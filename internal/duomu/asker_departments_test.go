@@ -50,7 +50,7 @@ func TestAskerInDepartmentNeedsAGoodList(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := h.askerInDepartment(departmentQuestion("t1", "u1")); got != tc.want {
+			if got := askerInside(h, departmentQuestion("t1", "u1")); got != tc.want {
 				t.Errorf("allowed = %v", got)
 			}
 			if (len(asked) == 1) != tc.want {

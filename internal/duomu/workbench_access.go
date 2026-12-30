@@ -23,8 +23,8 @@ func (s *Server) classifyPaneCaller(r *http.Request, pane string, extensionWrite
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		if bc.Kind == "worker" {
-			w := sp.st.Workers[bc.WorkerName]
-			if w == nil || w.Ended || w.InstanceID != bc.InstanceID || workerGeneration(w) != bc.Generation {
+			w := sp.boundWorkerLocked(bc)
+			if w == nil {
 				return "", true, true
 			}
 			return w.Name, sp.workerOnExternalLocked(w, extensionWrite), true
