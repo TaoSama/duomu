@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	convNoticeMaxFailures   = 3
 	convCapacityRetry       = 5 * time.Second
 	convCapacityTimeout     = 30 * time.Minute
 	convCapacityNoticeDelay = 10 * time.Second
@@ -27,20 +28,9 @@ func (sp *Super) waitForConvCapacity(t *Trigger, err error) (handled, wake bool)
 		sp.mu.Unlock()
 		return true, false
 	}
-	now := sp.now()
-	t.convCapacityRetryAt = now.Add(convCapacityRetry)
-	if !t.ConvCapacityNotified && !t.ConvCapacitySince.IsZero() {
-		due := t.ConvCapacitySince.Add(convCapacityNoticeDelay)
-		if now.Before(due) && t.convCapacityRetryAt.After(due) {
-			t.convCapacityRetryAt = due
-		}
-	}
-	if t.ConvCapacitySince.IsZero() {
-		if !sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) { cur.ConvCapacitySince = now }) {
-			sp.mu.Unlock()
-			return true, false
-		}
-		log.Printf("ext: trigger %s waiting for worker slot on %q", t.ID, full.machine)
+	if !sp.recordCapacityWaitLocked(t, full.machine) {
+		sp.mu.Unlock()
+		return true, false
 	}
 	sp.mu.Unlock()
 
@@ -55,7 +45,123 @@ func (sp *Super) waitForConvCapacity(t *Trigger, err error) (handled, wake bool)
 	return true, true
 }
 
+func (sp *Super) recordCapacityWaitLocked(t *Trigger, machine string) bool {
+	now := sp.now()
+	t.convCapacityRetryAt = now.Add(convCapacityRetry)
+	if !t.ConvCapacityNotified && !t.ConvCapacitySince.IsZero() {
+		due := t.ConvCapacitySince.Add(convCapacityNoticeDelay)
+		if now.Before(due) && t.convCapacityRetryAt.After(due) {
+			t.convCapacityRetryAt = due
+		}
+	}
+	if t.ConvCapacitySince.IsZero() || t.ConvCapacityMachine != machine {
+		if !sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) {
+			if cur.ConvCapacitySince.IsZero() {
+				cur.ConvCapacitySince = now
+			}
+			cur.ConvCapacityMachine = machine
+		}) {
+			return false
+		}
+		log.Printf("ext: trigger %s waiting for worker slot on %q", t.ID, machine)
+	}
+	return true
+}
+
+// A new launch must not take a slot while an older request on this machine
+// is backing off. Reusing an existing worker never needs a slot.
+func (sp *Super) yieldToCapacityWaiter(t *Trigger, machine string) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	// A replay keeps its position in the thread but starts waiting again.
+	// Give every request in a thread the same priority across threads.
+	now := sp.now()
+	waiting := func(q *Trigger) bool {
+		return !q.ConvCapacitySince.IsZero() && q.ConvCapacityMachine == machine && q.Status == "queued" &&
+			q.WaitForConvWorker && len(q.Deliveries) == 0 && now.Sub(q.ConvCapacitySince) < convCapacityTimeout
+	}
+	earliest := make(map[string]time.Time)
+	for _, q := range sp.st.Triggers {
+		if waiting(q) {
+			if since := earliest[q.Thread]; since.IsZero() || q.ConvCapacitySince.Before(since) {
+				earliest[q.Thread] = q.ConvCapacitySince
+			}
+		}
+	}
+	mine := earliest[t.Thread]
+	before := true
+	for _, prior := range sp.st.Triggers {
+		if prior == t {
+			before = false
+			continue
+		}
+		if !waiting(prior) {
+			continue
+		}
+		if since := earliest[prior.Thread]; !mine.IsZero() && (since.After(mine) || since.Equal(mine) && !before) {
+			continue
+		}
+		_, id, _ := channelOf(prior.Thread)
+		c, ok := sp.s.ext.store.conv(id)
+		if !ok {
+			continue
+		}
+		w := sp.convWorkerForLocked(c, topicOf(prior.Thread), servesOwner(c, prior))
+		if w != nil && !w.Ended && !w.BotAgentRetiring && workerMatchesAlias(w, prior.Alias) {
+			continue
+		}
+		if t.Status == "queued" && t.WaitForConvWorker && sp.st.trigger(t.ID) == t {
+			if !sp.recordCapacityWaitLocked(t, machine) {
+				return true
+			}
+			prior.convCapacityRetryAt = time.Time{}
+			sp.wakeRouterLoop()
+		}
+		return true
+	}
+	return false
+}
+
+// A follow-up can launch on another node while a retry waits. Only a
+// session created after queueing can be that follow-up, never the old one.
+// Keep the channel override until the new session has finished and stopped.
+func (sp *Super) holdCapacityFollowUpLocked(t *Trigger, live []*Worker) bool {
+	if t.ConvChannel == nil || t.ConvCapacitySince.IsZero() || len(live) != 1 {
+		return false
+	}
+	w := live[0]
+	if !w.CreatedAt.After(t.ConvCapacitySince) || w.Ended || w.ConvTrigger == t.ID {
+		return false
+	}
+	if w.BotAgentRetiring || sp.convWorkerBusyLocked(w, t.ID, t.Thread) {
+		return true
+	}
+	if w.TurnAt.IsZero() {
+		// The new worker may be live one tick before its first delivery.
+		for _, other := range sp.st.Triggers {
+			if other != t && other.Thread == t.Thread && other.Status == "queued" && other.WaitForConvWorker && other.ConvChannel == nil {
+				return true
+			}
+		}
+		return false
+	}
+	sp.retireBotAgentLocked(w)
+	return true
+}
+
+// A failed queued retry needs a terminal notice even if a slot opened
+// before the waiting notice was due. The tick clears the flag after enqueue.
+func (t *Trigger) failConvLaunch() {
+	t.Status = "failed"
+	t.ConvChannel = nil
+	t.ConvRetryWorker = nil
+	if t.ConvRetried && !t.ConvCapacitySince.IsZero() {
+		t.ConvCapacityNotified = true
+	}
+}
+
 func (t *Trigger) resetCapacityWait() {
+	t.ConvCapacityMachine = ""
 	t.ConvCapacityReplayed = t.hasWaitedForCapacity()
 	t.ConvCapacitySince, t.ConvCapacityNotified = time.Time{}, false
 	t.convCapacityRetryAt, t.convCapacityNoticeRetryAt = time.Time{}, time.Time{}
@@ -97,6 +203,13 @@ func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool)
 	if t.ConvCapacitySince.IsZero() {
 		return false
 	}
+	if expired && t.ConvTerminalFailures >= convNoticeMaxFailures {
+		sp.cancelCapacityWaitLocked(t, "capacity-timeout")
+		return true
+	}
+	if !expired && t.ConvNoticeFailures >= convNoticeMaxFailures {
+		return false
+	}
 	if sp.now().Before(t.convCapacityNoticeRetryAt) {
 		return expired
 	}
@@ -122,6 +235,7 @@ func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool)
 		}
 		if err != nil {
 			log.Printf("ext: queue capacity notice for %s: %v", id, err)
+			sp.noteCapacityNoticeFailureLocked(t, expired)
 			t.convCapacityNoticeRetryAt = sp.now().Add(convCapacityRetry)
 			sp.wakeRouterLoop()
 			return
@@ -136,13 +250,18 @@ func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool)
 }
 
 func (sp *Super) notifyCapacityFailureLocked(t *Trigger) {
-	if t == nil || !t.ConvCapacityNotified || sp.s == nil || sp.s.ext == nil || sp.now().Before(t.convCapacityRetryAt) {
+	if t == nil || !t.ConvCapacityNotified || t.ConvTerminalFailures >= convNoticeMaxFailures || sp.s == nil || sp.s.ext == nil || sp.now().Before(t.convCapacityRetryAt) {
 		return
 	}
 	t.convCapacityRetryAt = sp.now().Add(convCapacityRetry)
 	go func(thread, id string) {
 		if err := sp.s.ext.sendLarkNoAnswer(thread, id); err != nil {
 			log.Printf("ext: queue failure notice for %s: %v", id, err)
+			sp.mu.Lock()
+			if sp.st.trigger(id) == t {
+				sp.noteCapacityNoticeFailureLocked(t, true)
+			}
+			sp.mu.Unlock()
 			return
 		}
 		sp.mu.Lock()
@@ -160,4 +279,14 @@ func (sp *Super) cancelCapacityWaitLocked(t *Trigger, reason string) {
 	}) {
 		sp.changed()
 	}
+}
+
+func (sp *Super) noteCapacityNoticeFailureLocked(t *Trigger, terminal bool) {
+	sp.updateDeliveryLocked([]*Trigger{t}, nil, func(cur *Trigger) {
+		if terminal {
+			cur.ConvTerminalFailures++
+		} else {
+			cur.ConvNoticeFailures++
+		}
+	})
 }
