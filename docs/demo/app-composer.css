@@ -406,11 +406,11 @@ a.pending-jump { padding-right: 10px; }
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .paste-head { gap: 6px; padding: 2px 2px 2px 4px; }
   .paste-toggle { min-height: var(--ctl-h); padding: 5px 6px; position: relative; }
-  .paste-toggle::after { content: ""; position: absolute; inset: -6px 0; }
+  .paste-toggle::after { content: ""; position: absolute; inset: -2.5px 0 0; }
   .paste-rm { width: var(--icon-btn-h); height: var(--icon-btn-h); position: relative; }
-  .paste-rm::after { content: ""; position: absolute; inset: -6px -8px -6px -4px; }
+  .paste-rm::after { content: ""; position: absolute; inset: -8px -8px -4px -4px; }
   .paste-act { min-height: var(--ctl-h); padding: 0 10px; font-size: var(--fs-meta); position: relative; }
-  .paste-act::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) -2px; }
+  .paste-act::after { content: ""; position: absolute; inset: -6px -2px -8px; }
 }
 @media (pointer: coarse) {
   .composer .paste-editor { font-size: var(--fs-lead); }

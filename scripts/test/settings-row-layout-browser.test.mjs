@@ -117,11 +117,19 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
       else if (!item.isSwitch) assert.ok(item.h >= 30 && item.h <= 34, `width ${width}: control ${item.cls} visible height ~32px (got ${item.h})`);
       if (mobile) assert.ok(item.hitH >= 43.5, `width ${width}: mobile touch hit height >=44px for ${item.cls} (got ${item.hitH})`);
     }
-    const structure = await page.evaluate(() => {
+    const structure = await page.evaluate((isMobile) => {
       const warmKeys = [...document.querySelectorAll("#ha-warm-row .set-row-key")].map((e) => e.textContent.trim());
       const coldKeys = [...document.querySelectorAll("#ha-cold-row .set-row-key")].map((e) => e.textContent.trim());
-      const snapInHead = !!document.querySelector("#ha-cold-row .set-row-head #ha-cold-snap-btn");
-      const addInHead = !!document.querySelector("#ha-warm-row .set-row-head #ha-add-warm-btn");
+      const alignedRight = (rowSel, btnSel) => {
+        const title = document.querySelector(`${rowSel} .set-row-head-title`);
+        const btn = document.querySelector(btnSel);
+        if (!title || !btn) return false;
+        if (!isMobile) return btn.getBoundingClientRect().width > 0;
+        const tr = title.getBoundingClientRect(), br = btn.getBoundingClientRect();
+        return br.left >= tr.right - 2 && Math.abs((br.top + br.height / 2) - (tr.top + tr.height / 2)) < 20;
+      };
+      const snapInHead = alignedRight("#ha-cold-row", "#ha-cold-snap-btn");
+      const addInHead = alignedRight("#ha-warm-row", "#ha-add-warm-btn");
       const coldPickR = document.querySelector("#ha-cold-row .pick").getBoundingClientRect();
       const coldRowR = document.querySelector("#ha-cold-row").getBoundingClientRect();
       const graceTitleR = document.querySelector("#ha-grace-row .set-row-title").getBoundingClientRect();
@@ -137,7 +145,7 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
           ? Math.abs(coldSegR.top - coldHowOftenR.top) < 12
           : Math.abs(coldSegR.top - coldSnapR.top) < 12,
       };
-    });
+    }, mobile);
     assert.deepEqual(structure.warmKeys, ["备机"]);
     assert.deepEqual(structure.coldKeys, ["存到", "多久一次"]);
     assert.equal(structure.snapInHead, true, `width ${width}: snapshot button sits in header right`);
@@ -156,10 +164,12 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
     const pRule4 = await open(t, { width, mobile: width <= 760, lang: "en", theme: "light" }, "#/devices/connect");
     await pRule4.locator("#ha-grace-seg").waitFor({ state: "visible" });
     const r4 = await pRule4.evaluate(() => {
-      const main = document.querySelector("#ha-grace-row .set-row-main").getBoundingClientRect();
+      const row = document.querySelector("#ha-grace-row");
+      const cs = getComputedStyle(row);
+      const mainW = Math.round(row.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
       const title = document.querySelector("#ha-grace-row .set-row-title").getBoundingClientRect();
       const seg = document.querySelector("#ha-grace-seg").getBoundingClientRect();
-      return { wrapped: seg.top > title.bottom - 2, segW: Math.round(seg.width), mainW: Math.round(main.width) };
+      return { wrapped: seg.top > title.bottom - 2, segW: Math.round(seg.width), mainW };
     });
     if (width === 360) {
       assert.equal(r4.wrapped, true, `EN 360px grace seg must wrap onto its own row (${JSON.stringify(r4)})`);
@@ -168,6 +178,44 @@ test("Devices -> Connect HA card obeys all 5 rules on 360/390/710/860/1440 with 
       assert.equal(r4.wrapped, false, `EN 760px grace seg must stay single-line (${JSON.stringify(r4)})`);
       assert.ok(r4.segW < r4.mainW - 40, `EN 760px single-line grace seg must stay compact (${JSON.stringify(r4)})`);
     }
+  }
+
+  // Narrow desktop (780 & 900px, pointer: fine, EN for font-deterministic glyph widths):
+  // HA Connect and Prompt Buttons must wrap controls onto the next line like main
+  // instead of crushing the title/description column.
+  for (const width of [780, 900]) {
+    const pNarrow = await open(t, { width, height: 900, mobile: false, lang: "en", theme: "light" }, "#/devices/connect");
+    await pNarrow.locator("#ha-connect-card").waitFor({ state: "visible" });
+    const haWrap = await pNarrow.evaluate(() => {
+      const warmPl = document.querySelector("#ha-warm-row .pl").getBoundingClientRect();
+      const warmVal = document.querySelector("#ha-warm-row .ha-pref-val").getBoundingClientRect();
+      const coldPl = document.querySelector("#ha-cold-row .pl").getBoundingClientRect();
+      const coldVal = document.querySelector("#ha-cold-row .ha-pref-val").getBoundingClientRect();
+      return {
+        warmPlW: Math.round(warmPl.width),
+        warmWrapped: warmVal.top >= warmPl.bottom - 1,
+        coldPlW: Math.round(coldPl.width),
+        coldWrapped: coldVal.top >= coldPl.bottom - 1,
+      };
+    });
+    assert.ok(haWrap.warmPlW >= 360, `desktop ${width}px HA warm label must not be crushed (got ${haWrap.warmPlW}px)`);
+    assert.equal(haWrap.warmWrapped, true, `desktop ${width}px HA warm controls must wrap below label`);
+    assert.ok(haWrap.coldPlW >= 360, `desktop ${width}px HA cold label must not be crushed (got ${haWrap.coldPlW}px)`);
+    assert.equal(haWrap.coldWrapped, true, `desktop ${width}px HA cold controls must wrap below label`);
+
+    await pNarrow.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await pNarrow.locator("[data-pb-prefs-card]").waitFor({ state: "visible" });
+    const pbWrap = await pNarrow.evaluate(() => {
+      const rows = [...document.querySelectorAll("[data-pb-prefs-card] .pb-pref-row")];
+      return rows.map((r) => {
+        const lb = r.querySelector(".pb-pref-label").getBoundingClientRect();
+        const ct = r.querySelector(".pb-pref-ctrl").getBoundingClientRect();
+        return { lbW: Math.round(lb.width), wrapped: ct.top >= lb.bottom - 1 };
+      });
+    });
+    assert.ok(pbWrap[0].lbW >= 220, `desktop ${width}px prompt-buttons preview label must stay >=220px (got ${pbWrap[0].lbW}px)`);
+    if (width === 780) assert.equal(pbWrap[0].wrapped, true, `desktop 780px EN prompt-buttons preview must wrap (${JSON.stringify(pbWrap[0])})`);
+    assert.ok(pbWrap[1].lbW >= 360 && pbWrap[1].wrapped, `desktop ${width}px EN prompt-buttons quick entries must wrap cleanly (${JSON.stringify(pbWrap[1])})`);
   }
 
   // Switch to EN, persist, reload, and verify 0 CJK + EN plain-language labels

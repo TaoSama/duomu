@@ -964,10 +964,43 @@ test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 res
       assert.equal(metrics.hitRmIsRm, true, `${theme}: left edge of rm must hit delete`);
       assert.equal(metrics.hitEditorBottomIsEditor, true, `${theme}: paste-editor bottom edge must not be stolen by action buttons`);
 
+      // Real touchscreen tap on expanded .paste-editor top/bottom inner 1px must not trigger toggle/inline actions
+      const editorEdges = await page.evaluate(() => {
+        const er = document.querySelector("#super-composer .paste-editor").getBoundingClientRect();
+        const act = document.querySelector("#super-composer .paste-act").getBoundingClientRect();
+        return {
+          topX: er.left + er.width / 2,
+          topY: er.top + 1,
+          botX: act.left + act.width / 2,
+          botY: er.bottom - 1,
+        };
+      });
+      await page.touchscreen.tap(editorEdges.topX, editorEdges.topY);
+      assert.equal(await page.locator("#super-composer .paste-card.expanded").count(), 1, `${theme}: tapping .paste-editor top 1px must not collapse card`);
+      await page.touchscreen.tap(editorEdges.botX, editorEdges.botY);
+      assert.equal(await page.locator("#super-composer .paste-card").count(), 2, `${theme}: tapping .paste-editor bottom 1px must not inline/remove card`);
+      assert.equal(await page.locator("#super-composer .paste-card.expanded").count(), 1, `${theme}: tapping .paste-editor bottom 1px must not collapse card`);
+
       // Real touchscreen tap 2px inside right edge of toggle collapses card 1 without deleting it!
       await page.touchscreen.tap(metrics.tapX, metrics.tapY);
       assert.equal(await page.locator("#super-composer .paste-card").count(), 2, `${theme}: tapping toggle right edge must not delete card`);
       assert.equal(await page.locator("#super-composer .paste-card.expanded").count(), 0, `${theme}: tapping toggle right edge should collapse card`);
+
+      // Real touchscreen tap near #super-input top edge (3.5px inside, under collapsed card toggle & rm) must not expand or delete cards
+      const inputTopPts = await page.evaluate(() => {
+        const ir = document.querySelector("#super-input").getBoundingClientRect();
+        const lastCard = [...document.querySelectorAll("#super-composer .paste-card")].at(-1);
+        const rmR = lastCard.querySelector(".paste-rm").getBoundingClientRect();
+        return {
+          midX: ir.left + ir.width / 2,
+          rmX: rmR.left + rmR.width / 2,
+          y: ir.top + 3.5,
+        };
+      });
+      await page.touchscreen.tap(inputTopPts.midX, inputTopPts.y);
+      assert.equal(await page.locator("#super-composer .paste-card.expanded").count(), 0, `${theme}: tapping #super-input top edge (3.5px) must not expand paste card`);
+      await page.touchscreen.tap(inputTopPts.rmX, inputTopPts.y);
+      assert.equal(await page.locator("#super-composer .paste-card").count(), 2, `${theme}: tapping #super-input top-right edge (3.5px) must not delete paste card`);
     }
     assert.deepEqual(pageErrors, []);
   }

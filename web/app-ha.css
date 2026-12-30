@@ -108,8 +108,7 @@ button.update-note:focus-visible {
 }
 @media (min-width: 761px) and (max-width: 1000px) and ((height > 500px) or (not (pointer: coarse))) {
   .pref:has(> .ha-pref-val) { flex-wrap: wrap; }
-  .pref:has(> .ha-pref-val) > .pl,
-  #ha-connect-card .pref.set-row-group > .set-row-head { flex: 1 0 240px; }
+  .pref:has(> .ha-pref-val) > .pl { flex: 1 0 240px; }
 }
 .ha-pick-wrap {
   display: inline-flex;

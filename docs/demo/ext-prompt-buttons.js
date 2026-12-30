@@ -340,26 +340,26 @@
           <span class="pb-h-title">${esc(tx("pb.prefsTitle", null, "预览与入口"))}</span>
         </div>
         <div class="pb-pref-row set-row set-row-has-seg">
-          <div class="set-row-main">
+          <div class="pb-pref-label">
             <b class="set-row-title">${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}</b>
-            <div class="set-row-ctrl">
-              <div class="seg" role="group" aria-label="${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}">
-                <button type="button" class="${previewEngine === "" ? "on" : ""}" data-pb-engine="">${esc(tx("pb.previewEngineRouter", null, "跟随调度模型"))}</button>
-                <button type="button" class="${previewEngine === "auto" ? "on" : ""}" data-pb-engine="auto">${esc(tx("pb.previewEngineAuto", null, "自动优选"))}</button>
-                <button type="button" class="${previewEngine === "small-model" ? "on" : ""}" data-pb-engine="small-model">${esc(tx("pb.previewEngineSmall", null, "小模型扩展"))}</button>
-              </div>
+            <small class="set-row-desc">${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容，按所选模式路由；仅在明确选择「自动优选」或「小模型扩展」时使用小模型，不可用时安全回退调度模型。"))}</small>
+          </div>
+          <div class="pb-pref-ctrl set-row-ctrl">
+            <div class="seg" role="group" aria-label="${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}">
+              <button type="button" class="${previewEngine === "" ? "on" : ""}" data-pb-engine="">${esc(tx("pb.previewEngineRouter", null, "跟随调度模型"))}</button>
+              <button type="button" class="${previewEngine === "auto" ? "on" : ""}" data-pb-engine="auto">${esc(tx("pb.previewEngineAuto", null, "自动优选"))}</button>
+              <button type="button" class="${previewEngine === "small-model" ? "on" : ""}" data-pb-engine="small-model">${esc(tx("pb.previewEngineSmall", null, "小模型扩展"))}</button>
             </div>
           </div>
-          <small class="set-row-desc">${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容，按所选模式路由；仅在明确选择「自动优选」或「小模型扩展」时使用小模型，不可用时安全回退调度模型。"))}</small>
         </div>
         ${smallModelDetail}
         <div class="pb-pref-row set-row set-row-wrap">
-          <div class="set-row-main">
+          <div class="pb-pref-label">
             <b class="set-row-title">${esc(tx("pb.quickEntriesLabel", null, "快捷入口"))}</b>
-            <div class="set-row-ctrl">
-              <button type="button" class="btn ghost small" data-pb-open-finder>${esc(tx("pb.openFinderBtn", null, "快捷按钮面板"))}<kbd class="pb-kbd">Ctrl+.</kbd></button>
-              <button type="button" class="btn ghost small" data-pb-open-library>${esc(tx("pb.openLibraryBtn", null, "常用提示词库"))}<kbd class="pb-kbd">:</kbd></button>
-            </div>
+          </div>
+          <div class="pb-pref-ctrl set-row-ctrl">
+            <button type="button" class="btn ghost small" data-pb-open-finder>${esc(tx("pb.openFinderBtn", null, "快捷按钮面板"))}<kbd class="pb-kbd">Ctrl+.</kbd></button>
+            <button type="button" class="btn ghost small" data-pb-open-library>${esc(tx("pb.openLibraryBtn", null, "常用提示词库"))}<kbd class="pb-kbd">:</kbd></button>
           </div>
         </div>
       </section>

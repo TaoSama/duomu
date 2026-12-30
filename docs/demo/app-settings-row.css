@@ -40,84 +40,49 @@
   }
   #kb-model-card :is(select, .pick) { width: 100%; min-width: 0; }
 
-  /* Settings -> General, HA Grace/Lease, KB Auto-fade, Scopes Strict, Prompt Buttons rows:
-     2-column grid matching original left (title + desc) / right (control) geometry */
-  .pref.set-row {
+  /* Settings -> General, KB Auto-fade, Scopes Strict rows:
+     2-column grid matching original left (title + desc) / right (control) geometry.
+     Exclude #ha-connect-card .pref (retains native flex + 761-1000px wrap from app-ha.css). */
+  .pref.set-row:not(#ha-connect-card .pref) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     row-gap: 0;
     column-gap: 16px;
     align-items: center;
   }
-  .pref.set-row > .set-row-main { display: contents; }
-  .pref.set-row > .set-row-main > .set-row-title {
+  .pref.set-row:not(#ha-connect-card .pref) > .set-row-main { display: contents; }
+  .pref.set-row:not(#ha-connect-card .pref) > .set-row-main > .set-row-title {
     grid-column: 1; grid-row: 1; align-self: end;
     font-weight: var(--fw-medium); font-size: var(--fs-row-title); color: var(--fg);
   }
-  .pref.set-row > .set-row-desc {
+  .pref.set-row:not(#ha-connect-card .pref) > .set-row-desc {
     grid-column: 1; grid-row: 2; align-self: start;
     display: block; color: var(--t-desc); font-size: var(--fs-row-desc);
     margin-top: 2px; line-height: var(--lh-ui);
   }
-  .pref.set-row > .set-row-main > .set-row-ctrl {
+  .pref.set-row:not(#ha-connect-card .pref) > .set-row-main > .set-row-ctrl {
     grid-column: 2; grid-row: 1 / span 2; align-self: center;
     display: inline-flex; align-items: center; gap: 8px; flex: none;
   }
-  .pref.set-row:not(:has(> .set-row-desc)) > .set-row-main > .set-row-title { align-self: center; grid-row: 1 / span 2; }
-  #ha-lease-row > .set-row-main > .set-row-ctrl { max-width: 100%; overflow: hidden; }
-  #ha-lease-row .ha-kv { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pref.set-row:not(#ha-connect-card .pref):not(:has(> .set-row-desc)) > .set-row-main > .set-row-title { align-self: center; grid-row: 1 / span 2; }
 
-  /* Devices -> Connect HA grouped rows (Warm / Health / Cold): original 2-column .pref + inline .ha-pref-val */
-  #ha-connect-card .pref.set-row-group {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    row-gap: 0;
-    column-gap: 6px;
-    align-items: center;
-  }
-  #ha-connect-card .pref.set-row-group > .set-row-head { display: contents; }
-  #ha-connect-card .pref.set-row-group > .set-row-head > .set-row-head-title {
-    grid-column: 1; grid-row: 1; align-self: end; padding-right: 10px;
-    font-weight: var(--fw-medium); font-size: var(--fs-row-title); color: var(--fg);
-  }
-  #ha-connect-card .pref.set-row-group > .set-row-meta {
-    grid-column: 1; grid-row: 2; align-self: start; padding-right: 10px;
-    display: flex; flex-direction: column; gap: 0;
-  }
-  #ha-connect-card .pref.set-row-group > .set-row-meta > small {
-    display: block; color: var(--t-desc); font-size: var(--fs-row-desc);
-    margin-top: 2px; line-height: var(--lh-ui);
-  }
-  #ha-connect-card .pref.set-row-group > .set-row-fields {
-    grid-column: 2; grid-row: 1 / span 2; align-self: center;
-    display: inline-flex; flex-direction: row; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end;
-  }
-  #ha-connect-card .pref.set-row-group > .set-row-fields > .set-row-field { display: contents; }
-  #ha-connect-card .pref.set-row-group > .set-row-fields > .set-row-field > .set-row-key { display: none; }
-  #ha-connect-card .pref.set-row-group > .set-row-fields > .set-row-field > .set-row-val { display: contents; }
-  #ha-connect-card .pref.set-row-group > .set-row-head > .set-row-acts {
-    grid-column: 3; grid-row: 1 / span 2; align-self: center;
-    display: inline-flex; align-items: center; gap: 6px; flex: none;
-  }
-  #ha-connect-card #ha-health-row.pref.set-row-group { grid-template-rows: auto; }
-  #ha-connect-card #ha-health-row.pref.set-row-group > .set-row-head > .set-row-head-title { grid-row: 1; align-self: center; }
-  #ha-connect-card #ha-health-row.pref.set-row-group > .set-row-meta {
-    grid-column: 2; grid-row: 1; align-self: center; padding-right: 2px;
-  }
-  #ha-connect-card #ha-health-row.pref.set-row-group > .set-row-head > .set-row-acts { grid-row: 1; }
+  /* Devices -> Connect HA rows: native .pref / .pl / .ha-pref-val flex & 761-1000px wrap */
+  #ha-connect-card .pref.set-row-group .set-row-field,
+  #ha-connect-card .pref.set-row-group .set-row-val,
+  #ha-connect-card .pref.set-row-group .set-row-acts { display: contents; }
+  #ha-connect-card .pref.set-row-group .set-row-key { display: none; }
 
-  /* KB placement & auto-fade */
-  #kb-placement.set-row-group { display: grid; grid-template-columns: auto auto minmax(0, 1fr); row-gap: 0; column-gap: 10px; align-items: center; }
+  /* KB placement & auto-fade: native flex-wrap flow matching .ext-status */
+  #kb-placement.set-row-group { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   #kb-placement.set-row-group > .set-row-head { display: contents; }
   #kb-placement.set-row-group > .set-row-head > .set-row-head-title {
-    grid-column: 1; grid-row: 1;
-    font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); white-space: nowrap;
+    order: 1; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); white-space: nowrap;
   }
-  #kb-placement.set-row-group > .set-row-fields { grid-column: 2; grid-row: 1; display: inline-flex; align-items: center; margin-left: 2px; }
+  #kb-placement.set-row-group > .set-row-fields { order: 2; display: inline-flex; align-items: center; margin-left: 2px; }
   #kb-placement.set-row-group > .set-row-fields > .ext-field { display: contents; }
   #kb-placement.set-row-group > .set-row-fields .set-row-key { display: none; }
-  #kb-placement.set-row-group > .set-row-head > .set-row-acts { grid-column: 3; grid-row: 1; justify-self: start; }
-  #kb-placement.set-row-group > .set-row-meta { grid-column: 1 / -1; grid-row: 2; display: flex; flex-direction: column; gap: 0; }
+  #kb-placement.set-row-group > .set-row-head > .set-row-acts { order: 3; display: inline-flex; align-items: center; }
+  #kb-placement.set-row-group > .set-row-meta { order: 4; flex: 1 0 100%; display: flex; flex-direction: column; gap: 0; margin-top: -10px; }
   .kb-set-row.set-row {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; column-gap: 12px; align-items: center;
   }
@@ -146,22 +111,7 @@
   .scopes-field.set-row-field { display: flex; flex-direction: column; gap: 6px; }
   .scopes-field.set-row-field > .set-row-val { display: contents; }
 
-  /* Prompt Buttons settings card */
-  .pb-pref-row.set-row {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; column-gap: 12px; align-items: center;
-  }
-  .pb-pref-row.set-row > .set-row-main { display: contents; }
-  .pb-pref-row.set-row > .set-row-main > .set-row-title {
-    grid-column: 1; grid-row: 1; font-size: var(--fs-row-title); font-weight: var(--fw-medium); color: var(--fg);
-  }
-  .pb-pref-row.set-row > .set-row-desc {
-    grid-column: 1; grid-row: 2; font-size: var(--fs-row-desc); color: var(--t-meta); margin-top: 2px;
-  }
-  .pb-pref-row.set-row > .set-row-main > .set-row-ctrl {
-    grid-column: 2; grid-row: 1 / span 2; align-self: center;
-    display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  }
-  .pb-pref-row.set-row:not(:has(> .set-row-desc)) > .set-row-main > .set-row-title { grid-row: 1 / span 2; align-self: center; }
+  /* Prompt Buttons settings card: native flex-wrap from ext-prompt-buttons.css */
   .pb-pref-sub.set-row-fields > label.set-row-field { display: flex; flex-direction: column; gap: 4px; min-width: 180px; flex: 1 1 180px; }
   .pb-pref-sub.set-row-fields > label.set-row-field > .set-row-val,
   .pb-pref-sub.set-row-fields > label.set-row-field > .set-row-key { display: contents; }
@@ -264,8 +214,41 @@
   .form .tm-target.set-row-field > .set-row-key { flex: none; }
   .form .tm-target.set-row-field > .set-row-val { max-width: min(100%, 76%); }
   .scopes-pref-row.set-row { padding: 12px 14px; border-top: var(--bw) solid var(--line); }
-  #ha-lease-row > .set-row-main > .set-row-ctrl { justify-content: flex-start; max-width: 100%; overflow: hidden; }
+  #ha-lease-row > .set-row-ctrl { justify-content: flex-start; max-width: 100%; overflow: hidden; }
   #ha-lease-row .ha-kv { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Mobile regrouping for native desktop flex-wrap rows (HA Connect & Prompt Buttons) */
+  #ha-connect-card .pref.set-row-group {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+    column-gap: var(--set-row-gap-x); row-gap: 0;
+  }
+  #ha-connect-card .pref.set-row-group > :is(.pl, .ha-pref-val),
+  #ha-connect-card .pref.set-row-group .ha-pick-wrap { display: contents; }
+  #ha-connect-card .pref.set-row-group .set-row-head-title { grid-column: 1; grid-row: 1; }
+  #ha-connect-card .pref.set-row-group .set-row-acts,
+  #ha-connect-card #ha-health-row #ha-health-btn { grid-column: 2; grid-row: 1; justify-self: end; }
+  #ha-connect-card .pref.set-row-group .pl > :not(.set-row-head-title),
+  #ha-connect-card #ha-health-row .ha-kv { grid-column: 1 / -1; margin-top: 3px; }
+  #ha-connect-card .pref.set-row-group .pl > small { display: block; font-size: var(--fs-row-desc); color: var(--t-desc); line-height: var(--lh-ui); overflow-wrap: anywhere; }
+  #ha-connect-card .pref.set-row-group .set-row-field { grid-column: 1 / -1; margin-top: 10px; }
+  #ha-connect-card .pref.set-row-group .set-row-field + .set-row-field { margin-top: var(--set-row-field-gap-touch); }
+  #ha-connect-card .pref.set-row,
+  .pb-pref-row.set-row {
+    display: flex; flex-direction: row; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: var(--set-row-gap-y) var(--set-row-gap-x);
+  }
+  #ha-connect-card .pref.set-row > .pl,
+  .pb-pref-row.set-row > .pb-pref-label { display: contents; }
+  :is(#ha-connect-card .pref.set-row, .pb-pref-row.set-row).set-row-has-seg > :is(.pl, .pb-pref-label) > .set-row-title {
+    order: 1; flex: 9999 0 auto; max-width: 100%;
+  }
+  :is(#ha-connect-card .pref.set-row, .pb-pref-row.set-row).set-row-has-seg > .set-row-ctrl {
+    order: 2; flex: 1 0 auto; width: auto; max-width: 100%; display: flex; justify-content: flex-end;
+  }
+  :is(#ha-connect-card .pref.set-row, .pb-pref-row.set-row) > :is(.pl, .pb-pref-label) > .set-row-desc {
+    order: 3; flex: 1 0 100%; margin-top: calc(4px - var(--set-row-gap-y));
+  }
+  :is(#ha-connect-card .pref.set-row, .pb-pref-row.set-row).set-row-wrap > :is(.pl, .pb-pref-label) > .set-row-title { flex: 1 0 auto; }
+  :is(#ha-connect-card .pref.set-row, .pb-pref-row.set-row).set-row-wrap > .set-row-ctrl { width: auto; }
   .set-sec .set-row-field-wrap.auto-pick-setting { display: flex; flex-direction: column; gap: 0; }
   .set-sec .set-row-field-wrap.auto-pick-setting .pick { max-width: 100%; }
   :is(.form, .set-sec) .ext-field.set-row-field { display: flex; flex-direction: row; justify-content: space-between; white-space: normal; }

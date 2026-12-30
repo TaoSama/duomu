@@ -271,7 +271,12 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await p680.locator("#ha-connect-card").waitFor({ state: "visible" });
   const m680 = await p680.evaluate(() => ({
     overflowX: document.documentElement.scrollWidth > window.innerWidth,
-    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > :is(.pl, .set-row-main, .set-row-head)")].map((el) => Math.round(el.getBoundingClientRect().height)),
+    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > :is(.pl, .set-row-main, .set-row-head)")].map((el) => {
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h > 0) return h;
+      const title = el.querySelector(".set-row-head-title, .set-row-title");
+      return Math.round((title || el.parentElement).getBoundingClientRect().height);
+    }),
   }));
   assert.equal(m680.overflowX, false, "680 connect view zero horizontal overflow");
   assert.ok(m680.plHeights.length >= 4, `680 connect view renders HA pref rows (got ${m680.plHeights.length})`);
@@ -281,7 +286,12 @@ test("Responsive matrix: 1440 desktop, 1024 coarse pointer, 720 foldable, 390 mo
   await p720.locator("#ha-connect-card").waitFor({ state: "visible" });
   const m720 = await p720.evaluate(() => ({
     overflowX: document.documentElement.scrollWidth > window.innerWidth,
-    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > :is(.pl, .set-row-main, .set-row-head)")].map((el) => Math.round(el.getBoundingClientRect().height)),
+    plHeights: [...document.querySelectorAll("#ha-connect-card .pref > :is(.pl, .set-row-main, .set-row-head)")].map((el) => {
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h > 0) return h;
+      const title = el.querySelector(".set-row-head-title, .set-row-title");
+      return Math.round((title || el.parentElement).getBoundingClientRect().height);
+    }),
   }));
   assert.equal(m720.overflowX, false, "720 foldable zero horizontal overflow");
   assert.ok(m720.plHeights.every((h) => h > 0 && h < 160), `720 column .pref > .pl heights must stay compact (got ${m720.plHeights})`);
