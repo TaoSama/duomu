@@ -1,0 +1,243 @@
+/* Daily summary card body & quiet footer inside .wb-agenda-brief.
+   Does NOT touch .wb-agenda-brief outer box or .wb-agenda-brief-label so the
+   existing title stays pixel-identical to briefHTML() across all viewports. */
+
+.wb-agenda-brief .wb-brief-body p {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+  margin: 0 0 6px;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.wb-agenda-brief .wb-brief-body p:last-child {
+  margin-bottom: 0;
+}
+.wb-agenda-brief .wb-brief-body p.wb-brief-muted {
+  color: var(--t-meta);
+}
+
+.wb-agenda-brief .wb-brief-list {
+  margin: 6px 0 0;
+  padding-inline-start: 1.15em;
+  font-size: var(--fs-meta);
+  line-height: 1.65;
+  color: var(--t-secondary);
+}
+.wb-agenda-brief .wb-brief-list li {
+  margin: 3px 0;
+  overflow-wrap: anywhere;
+}
+.wb-agenda-brief .wb-brief-list a {
+  color: var(--fg);
+  font-weight: var(--fw-medium);
+  text-decoration: underline;
+  text-decoration-color: var(--wb-timeline-accent-line);
+  text-underline-offset: 3px;
+}
+.wb-agenda-brief .wb-brief-list a:hover {
+  text-decoration-color: currentColor;
+}
+
+/* Quiet bottom metadata, notice & error row (fixed min-height prevents jumps) */
+.wb-agenda-brief .wb-brief-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+  margin-top: 8px;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--t-meta);
+}
+.wb-agenda-brief .wb-brief-foot.is-hint {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: var(--bw) solid var(--line);
+}
+.wb-agenda-brief .wb-brief-stamp {
+  font-size: var(--fs-small);
+  line-height: 20px;
+  color: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+.wb-agenda-brief .wb-brief-stamp.is-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-agenda-brief .wb-brief-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--info);
+  animation: wb-brief-pulse 1.4s ease-in-out infinite;
+  flex: none;
+}
+@keyframes wb-brief-pulse {
+  50% { opacity: .35; }
+}
+.wb-agenda-brief .wb-brief-foot-txt {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wb-agenda-brief .wb-brief-foot-txt.is-err {
+  color: var(--danger);
+}
+.wb-agenda-brief .wb-brief-foot-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+}
+
+.wb-agenda-brief .wb-brief-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--ctl-h);
+  margin: -6px -6px -6px 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: calc(6px * var(--round));
+  background: transparent;
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-normal);
+  cursor: pointer;
+  white-space: nowrap;
+  position: relative;
+  flex: none;
+}
+.wb-agenda-brief .wb-brief-foot-btn:hover {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.wb-agenda-brief .wb-brief-foot-btn.is-accent {
+  color: var(--wb-timeline-ink);
+  font-weight: var(--fw-medium);
+}
+.wb-agenda-brief .wb-brief-foot-btn svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.wb-agenda-brief .wb-brief-foot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--ctl-h);
+  margin: -6px 0;
+  padding: 0 6px;
+  border-radius: calc(6px * var(--round));
+  color: var(--wb-timeline-ink);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  text-decoration: none;
+  white-space: nowrap;
+  position: relative;
+  flex: none;
+}
+.wb-agenda-brief .wb-brief-foot-link:hover {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.wb-agenda-brief .wb-brief-foot > .wb-brief-foot-link:last-child {
+  margin-inline-end: -6px;
+}
+
+.wb-agenda-brief .wb-brief-foot-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: var(--ctl-h);
+  margin: -6px -6px -6px 0;
+  padding: 0;
+  border: 0;
+  border-radius: calc(6px * var(--round));
+  background: transparent;
+  color: var(--t-meta);
+  cursor: pointer;
+  position: relative;
+  flex: none;
+}
+.wb-agenda-brief .wb-brief-foot-dismiss:hover {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.wb-agenda-brief .wb-brief-foot-dismiss svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Single-row empty/updating state (height-matched across none/writing/error) */
+.wb-agenda-brief .wb-brief-state-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 20px;
+  padding: 2px 0 0;
+  font-size: var(--fs-meta);
+  line-height: 20px;
+  color: var(--t-meta);
+}
+
+/* Cold-load placeholder while /api/wb/day-summary is still in flight on a new hub */
+.wb-agenda-brief .wb-brief-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0 4px;
+  min-height: 112px;
+}
+.wb-agenda-brief .wb-brief-loading .skel-line {
+  display: block;
+  height: 12px;
+  border-radius: calc(6px * var(--round));
+}
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .wb-agenda-brief .wb-brief-foot-btn::after,
+  .wb-agenda-brief .wb-brief-foot-link::after,
+  .wb-agenda-brief .wb-brief-foot-dismiss::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-agenda-brief .wb-brief-dot {
+    animation: none;
+  }
+}
+
+/* Workbench Settings -> Daily Brief small-model selector card (mirrors #kb-model-card) */
+#wb-brief-model-card {
+  margin: 0 0 18px;
+}
+#wb-brief-model-card[hidden] {
+  display: none;
+}
+#wb-brief-model-card .wb-brief-model-ext {
+  margin-inline-start: 6px;
+  color: var(--wb-timeline-ink);
+  font-weight: var(--fw-medium);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+#wb-brief-model-card .wb-brief-model-ext:hover {
+  color: var(--fg);
+}
+@media (min-width: 760.02px) and (min-height: 500.02px), (min-width: 760.02px) and (pointer: fine) {
+  #wb-brief-model-card :is(select, .pick) {
+    width: 100%;
+    min-width: 0;
+  }
+}

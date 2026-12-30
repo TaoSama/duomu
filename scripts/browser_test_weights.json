@@ -146,6 +146,7 @@
 "ui-probes-browser.test.mjs": 19,
 "unified-settings-browser.test.mjs": 24,
 "unread-window-browser.test.mjs": 83,
+"workbench-daily-brief-browser.test.mjs": 15,
 "workbench-fused-v3-browser.test.mjs": 65,
 "workbench-messages-foldable-browser.test.mjs": 9,
 "worker-search-ui.test.mjs": 20,
