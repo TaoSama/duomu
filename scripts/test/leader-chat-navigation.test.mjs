@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const source = readFileSync(new URL("../../web/app-navigation.js", import.meta.url), "utf8");
 function section(start, end) {
@@ -15,13 +15,13 @@ function section(start, end) {
 
 function fixture(leaderChat) {
   const entries = [{ duomuIdx: 0 }, { duomuIdx: 1, ...(leaderChat ? { leaderChat: true } : {}) }];
-  const navTrail = new Map([[0, "#/collie"], [1, "#/collie?entry=e1"]]);
+  const navTrail = new Map([[0, "#/duomu"], [1, "#/duomu?entry=e1"]]);
   const counts = { push: 0, replace: 0, route: 0 };
   const env = {
     navCur: 1,
-    navHash: "#/collie?entry=e1",
+    navHash: "#/duomu?entry=e1",
     navTrail,
-    location: { hash: "#/collie?entry=e1" },
+    location: { hash: "#/duomu?entry=e1" },
     normHash: (hash) => hash,
     discardForwardFiles() {},
     syncFileSwipeState() {},
@@ -90,27 +90,27 @@ test("Leader chat entries start without the source route's page layers", () => {
     file: { path: "source.md" }, run: "e0", reader: { kind: "topic", name: "source" },
     delivery: { path: "source.md" }, overlays: [1], taskPanel: { layer: 1 },
   });
-  env.pushHash("#/collie?entry=e2", { leaderChat: true, leaderChatHash: "#/collie?entry=e2" }, true);
+  env.pushHash("#/duomu?entry=e2", { leaderChat: true, leaderChatHash: "#/duomu?entry=e2" }, true);
   assert.equal(env.navCur, 2);
   assert.equal(counts.push, 1);
   for (const key of ["file", "run", "reader", "delivery", "overlays", "taskPanel"]) {
     assert.equal(env.history.state[key], undefined, `${key} must not leak into the Leader chat`);
   }
-  assert.equal(env.history.state.duomuPrev, "#/collie?entry=e1");
+  assert.equal(env.history.state.duomuPrev, "#/duomu?entry=e1");
 });
 
 test("reopening the current Leader chat replaces it with clean state", () => {
   const { env, counts } = fixture(true);
   env.history.state.file = { path: "source.md" };
-  env.history.state.duomuPrev = "#/collie";
+  env.history.state.duomuPrev = "#/duomu";
   env.replaceHash(env.location.hash, {
-    duomuPrev: "#/collie", leaderChat: true, leaderChatHash: env.location.hash,
+    duomuPrev: "#/duomu", leaderChat: true, leaderChatHash: env.location.hash,
   }, [], true);
   assert.equal(env.navCur, 1);
   assert.equal(counts.push, 0);
   assert.equal(counts.replace, 1);
   assert.equal(env.history.state.file, undefined);
-  assert.equal(env.history.state.duomuPrev, "#/collie");
+  assert.equal(env.history.state.duomuPrev, "#/duomu");
 });
 
 test("Leader task panels and status overlays retain ordinary history steps", () => {
@@ -128,7 +128,7 @@ test("Leader task panels and status overlays retain ordinary history steps", () 
 
 test("delivery close stays in a Leader conversation without consuming its entry", () => {
   const env = {
-    navCur: 1, taskAuthenticated: true, location: { hash: "#/collie?entry=e1" },
+    navCur: 1, taskAuthenticated: true, location: { hash: "#/duomu?entry=e1" },
     narrow: () => true, clearDeliveryLink() {}, backCount: 0,
     layerStep(state) {
       state.delivery.start = env.navCur;
@@ -159,17 +159,17 @@ test("delivery close stays in a Leader conversation without consuming its entry"
 });
 
 test("a delivery deep link closes back to its replaced Leader conversation", async () => {
-  const hash = "#/collie?delivery=tasks%2Freview.md";
+  const hash = "#/duomu?delivery=tasks%2Freview.md";
   const env = {
     navCur: 1, navHash: hash, navTrail: new Map(), location: { hash }, normHash: (h) => h,
-    deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "tasks/review.md",
+    deliveryLink: /^#\/duomu\?delivery=/, deliveryPath: () => "tasks/review.md",
     taskAuthenticated: true, findDeliveryTitle: async () => "Review", narrow: () => true,
-    deliveryVisit: null, prevHistoryHash: () => "#/collie", toggleTaskPanel() {}, toast() {}, backCount: 0, routes: 0,
+    deliveryVisit: null, prevHistoryHash: () => "#/duomu", toggleTaskPanel() {}, toast() {}, backCount: 0, routes: 0,
     route() { env.routes++; },
     history: {
-      state: { duomuIdx: 1, leaderChat: true, leaderChatHash: "#/collie?entry=e1" },
+      state: { duomuIdx: 1, leaderChat: true, leaderChatHash: "#/duomu?entry=e1" },
       replaceState(state, _unused, next) { env.history.state = state; if (next !== undefined) env.location.hash = next; },
-      back() { env.backCount++; env.navCur--; env.location.hash = "#/collie"; },
+      back() { env.backCount++; env.navCur--; env.location.hash = "#/duomu"; },
     },
     taskDelivery: { reset() {}, open(_path, _title, _panel, close) { env.close = close; } },
   };
@@ -180,7 +180,7 @@ test("a delivery deep link closes back to its replaced Leader conversation", asy
   env.close();
   assert.equal(env.backCount, 0);
   assert.equal(env.navCur, 1);
-  assert.equal(env.location.hash, "#/collie?entry=e1");
+  assert.equal(env.location.hash, "#/duomu?entry=e1");
   assert.equal(env.routes, 1);
   assert.equal(env.history.state.leaderChat, true);
 });

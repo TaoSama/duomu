@@ -2,7 +2,7 @@ import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const app = readAppSource();
 const markdown = readFileSync(new URL("../../web/markdown.js", import.meta.url), "utf8");
@@ -101,7 +101,7 @@ test("both approval cards render escaped origin, source, family and boundary", (
     const html = ctx[name](approval, where, "sig");
     assert.match(html, /触发背景/);
     assert.match(html, /&lt;source&gt; &amp; why/);
-    assert.match(html, /href="#\/collie\?entry=e9"/);
+    assert.match(html, /href="#\/duomu\?entry=e9"/);
     assert.match(html, /允许，以后 lark-cli base 命令不再问/);
     assert.match(html, /可识别的非外发命令跨会话有效/);
     assert.match(html, /这是外发操作，每次都需要确认/);
@@ -111,7 +111,7 @@ test("both approval cards render escaped origin, source, family and boundary", (
   const plain = ctx.askHTML({ choices: [] }, "agent", "sig");
   assert.doesNotMatch(plain, /approval-context/);
   const remote = ctx.superAskHTML(approval, { pane_id: "w1:p1!other" }, "sig");
-  assert.doesNotMatch(remote, /href="#\/collie\?entry=e9"/);
+  assert.doesNotMatch(remote, /href="#\/duomu\?entry=e9"/);
 });
 
 test("outbound message preview shows the real target, mentions and body on both cards", () => {

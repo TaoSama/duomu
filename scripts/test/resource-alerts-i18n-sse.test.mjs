@@ -4,7 +4,7 @@
 // node --test scripts/test/resource-alerts-i18n-sse.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 import { alert, loadAlerts, readWeb } from "./resource-alerts-harness.mjs";
 
 test("English localization strips Chinese from real alert templates and all Go failover reset_hint variants including title attr", () => {

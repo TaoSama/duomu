@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const timersSrc = fs.readFileSync(path.join(ROOT, "web/app-timers.js"), "utf8");

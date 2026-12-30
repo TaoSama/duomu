@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const navSource = readFileSync(new URL("../../web/app-navigation.js", import.meta.url), "utf8");
 
@@ -26,7 +26,7 @@ function parseRoute(id) {
   };
 }
 
-function fixture({ hash = "#/collie" } = {}) {
+function fixture({ hash = "#/duomu" } = {}) {
   const storeData = new Map([["autoTab", "events"], ["eventsSub", "logs"]]);
   const location = { hash, pathname: "/", search: "" };
   const history = {
@@ -89,7 +89,7 @@ function fixture({ hash = "#/collie" } = {}) {
       },
     },
     duomuShare: { request: () => false },
-    duomuTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "" },
+    duomuTaskDelivery: { deliveryLink: /^#\/duomu\?delivery=/, deliveryPath: () => "" },
     location, history,
     document: { body: { classList: { toggle() {} } }, addEventListener() {} },
     performance: { now: () => 1000 },
@@ -108,7 +108,7 @@ function fixture({ hash = "#/collie" } = {}) {
 }
 
 test("cold navigation to a logs deep link selects events tab and applies the route", () => {
-  const { shared, calls, navigate } = fixture({ hash: "#/collie" });
+  const { shared, calls, navigate } = fixture({ hash: "#/duomu" });
   navigate("#/auto/events/logs?cat=alert&q=oom");
   assert.equal(shared.view, "auto");
   assert.equal(shared.autoTab, "events");

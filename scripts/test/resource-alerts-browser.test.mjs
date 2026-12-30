@@ -20,7 +20,7 @@ after(async () => {
 async function alertPage(options = {}) {
   return openDemoPage(browser, {
     width: 1280, height: 900, mobile: false,
-    query: "resource-alert=1", hash: "#/collie", ...options,
+    query: "resource-alert=1", hash: "#/duomu", ...options,
   });
 }
 

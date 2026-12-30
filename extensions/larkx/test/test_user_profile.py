@@ -183,8 +183,11 @@ class ProfileSourceTest(unittest.TestCase):
         inbox = SimpleNamespace(adapter=adapter)
         adapter.native_inbox = inbox
         action = ProfileAction(inbox)
-        action.profiles.get = Mock(return_value={"name": "真实姓名"})
-        for anon in ({"isAnonymous": True, "anonymousChatterId": "88"}, {"isAnonymous": True}):
+        action.profiles.get = Mock(return_value={"name": "示例姓名"})
+        for anon in (
+            {"isAnonymous": True, "anonymousChatterId": "88"},
+            {"anonymousChatterId": "88"},
+        ):
             with self.subTest(anonymousInfo=anon):
                 raw = {"id": "501", "chatId": "12", "fromId": "41", "fromType": M.USER,
                        "type": 4, "status": 1, "anonymousInfo": anon}
@@ -192,6 +195,24 @@ class ProfileSourceTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "名片暂不可用"):
                         action.read("12", "501", [])
         action.profiles.get.assert_not_called()
+
+        # Live Feishu sends field 54 bytes 08011000 -> {"isAnonymous": True, "isSender": False}
+        # with no anonymousChatterId on 100% of normal messages (group, DM, self, topic reply).
+        for normal_anon in (
+            {"isAnonymous": True, "isSender": False},
+            {"isAnonymous": True},
+            {"isAnonymous": True, "isSender": False, "anonymousChatterId": "0"},
+        ):
+            action.profiles.get.reset_mock()
+            with self.subTest(normal_anonymousInfo=normal_anon):
+                raw = {"id": "501", "chatId": "12", "fromId": "41", "fromType": M.USER,
+                       "type": 4, "status": 1, "anonymousInfo": normal_anon}
+                with patch.object(lark_inbox, "pull_message", return_value=raw), \
+                     patch.object(lark_inbox, "_request", return_value={"chatterChatMap": {"41": "21"}}):
+                    res = action.read("12", "501", [])
+                self.assertEqual(res["profile"]["name"], "示例姓名")
+                self.assertEqual(res["profile"]["dm_id"], "21")
+                action.profiles.get.assert_called_once_with("41", "zh_cn")
 
     def test_group_message_without_from_type_handles_int_keyed_chatter_without_type(self):
         client = SimpleNamespace(auth=SimpleNamespace(user_id="11", region=SimpleNamespace(locale="zh_CN")))
@@ -341,7 +362,7 @@ class ProfileSourceTest(unittest.TestCase):
             _, _, msg_resp_cls = sdk.gateway.resolve_cmd("messages.PullMessagesByIdsRequest")
             _, _, by_ids_cls = sdk.gateway.resolve_cmd("chats.PullChatChattersByIDsRequest")
 
-            def wire_msg(*, from_type=None, msg_type=4):
+            def wire_msg(*, from_type=None, msg_type=4, anon_wire=b"\x08\x01\x10\x00", anon_chatter_id=""):
                 pb = msg_resp_cls()
                 m = pb.messages["501"]
                 m.id = "501"
@@ -352,6 +373,10 @@ class ProfileSourceTest(unittest.TestCase):
                 m.chatType = 2
                 if from_type is not None:
                     m.fromType = from_type
+                if anon_wire:
+                    m.anonymousInfo.ParseFromString(anon_wire)
+                if anon_chatter_id:
+                    m.anonymousInfo.anonymousChatterId = anon_chatter_id
                 return sdk.gateway.response_to_dict(msg_resp_cls, pb.SerializeToString())["messages"]["501"]
 
             def wire_by_ids(*, chatter_type=None, in_bot_info=False, has_bot_config=False, anonymous=False):
@@ -400,6 +425,9 @@ class ProfileSourceTest(unittest.TestCase):
                 ("explicit-bot-chatter", wire_msg(from_type=0), wire_by_ids(chatter_type=2), False),
                 ("explicit-ai-chatter", wire_msg(from_type=0), wire_by_ids(chatter_type=3), False),
                 ("explicit-system-msg", wire_msg(from_type=1, msg_type=6), wire_by_ids(chatter_type=1), False),
+                # Live-captured field 54 wire bytes 08011000 on normal message vs real anonymousChatterId
+                ("live-normal-anon-info", wire_msg(from_type=1), wire_by_ids(chatter_type=1), True),
+                ("live-real-anon-chatter-id", wire_msg(from_type=1, anon_chatter_id="88"), wire_by_ids(chatter_type=1), False),
             ]
             for label, raw_msg, by_ids_resp, allowed in cases:
                 action.profiles.get.reset_mock()

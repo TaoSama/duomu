@@ -142,7 +142,7 @@ test("cold refresh renders centered Duomu Logo loader without spinner across vie
       },
     });
 
-    await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+    await page.goto(origin + "/#/duomu", { waitUntil: "domcontentloaded" });
     await page.locator("#boot-screen").waitFor({ state: "visible" });
     await page.locator("#boot-logo").waitFor({ state: "visible" });
     await page.evaluate(() => {
@@ -247,7 +247,7 @@ test("retrying recovery keeps Duomu Logo, enforces desktop/mobile button heights
       },
     });
 
-    await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+    await page.goto(origin + "/#/duomu", { waitUntil: "domcontentloaded" });
     await page.locator("#boot-screen").waitFor({ state: "visible" });
     assert.equal(await page.evaluate(() => document.getElementById("boot-screen").getAttribute("aria-busy")), "true", `${cfg.name}: initial loading sets aria-busy="true"`);
     releasePending();
@@ -309,7 +309,7 @@ test("warm refresh from snapshot never flashes #boot-screen and 401 transitions 
     });
     obs.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
   });
-  await warm.page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+  await warm.page.goto(origin + "/#/duomu", { waitUntil: "domcontentloaded" });
   await warm.page.locator("#app").waitFor({ state: "visible" });
   assert.equal(await warm.page.evaluate(() => window.__bootWasEverShown), false, "warm snapshot reload never flashes #boot-screen");
 
@@ -320,7 +320,7 @@ test("warm refresh from snapshot never flashes #boot-screen and 401 transitions 
       return route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"unauthorized"}' });
     },
   });
-  await unauth.page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+  await unauth.page.goto(origin + "/#/duomu", { waitUntil: "domcontentloaded" });
   await unauth.page.locator("#login").waitFor({ state: "visible" });
   assert.equal(await unauth.page.evaluate(() => document.getElementById("boot-screen").hidden), true, "401 hides #boot-screen for #login");
 });
@@ -358,7 +358,7 @@ test("all 4 skins respect reduced-motion and real offline state keeps logo stati
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+    await page.goto(origin + "/#/duomu", { waitUntil: "domcontentloaded" });
     await page.locator("#boot-logo").waitFor({ state: "visible" });
     const res = await page.evaluate(() => {
       const logo = document.getElementById("boot-logo");
@@ -398,7 +398,7 @@ test("all 4 skins respect reduced-motion and real offline state keeps logo stati
       },
     });
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+    await page.goto(origin + "/#/duomu", { waitUntil: "domcontentloaded" });
     await page.locator('#boot-screen[data-state="loading"]').waitFor({ state: "visible" });
     const loadingAnim = await page.evaluate(() => getComputedStyle(document.getElementById("boot-logo")).animationName);
     assert.equal(loadingAnim, "boot-logo-breathe", `${cfg.lang}: loading breathes under no-preference`);

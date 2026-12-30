@@ -58,7 +58,7 @@ async function openDemo(t, {
   height,
   touch = false,
   lang = "zh",
-  hash = "#/collie",
+  hash = "#/duomu",
   sidebarCollapsed,
   extraAgents = false,
   longQuota = false,

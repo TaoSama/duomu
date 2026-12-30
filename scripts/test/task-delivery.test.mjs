@@ -2,7 +2,7 @@ import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const ctx = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/icons.js", import.meta.url), "utf8"), ctx);
@@ -40,7 +40,7 @@ function deliveryPanel(result, linked, reader, draftGap) {
   const context = vm.createContext({
     window: { duomuIcons: ctx.window.duomuIcons, duomuLarkReader: reader },
     document: { querySelector: selector => selector === "#task-delivery" ? sheet : { classList: { contains: () => false } } },
-    location: { hash: "#/collie" }, AbortController, URL, URLSearchParams, CSS: { escape: String },
+    location: { hash: "#/duomu" }, AbortController, URL, URLSearchParams, CSS: { escape: String },
     MutationObserver: class {
       constructor(callback) { onReaderClose = callback; }
       observe() {}

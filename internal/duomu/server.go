@@ -117,6 +117,9 @@ type Server struct {
 	timersDigestSeq     uint64
 	timersDigestAt      time.Time
 	timersDigestVal     string
+	inboxVersionMu       sync.Mutex
+	inboxVersionAt       time.Time
+	inboxVersionVal      string
 	superFrameMu        sync.Mutex
 	superFrames         map[superFrameKey]*superFrameEntry
 	superFrameBuilt     atomic.Int64

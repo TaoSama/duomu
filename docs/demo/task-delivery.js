@@ -4,10 +4,10 @@
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const svg = window.duomuIcons.svg;
   let markdown;
-  const deliveryLink = /^#\/collie\?delivery=/;
-  const chatRoute = () => /^#\/collie(?:\?entry=e\d+)?$/.test(location.hash) || deliveryLink.test(location.hash);
+  const { home, entryLink, deliveryLink, deliveryPrefix } = duomuMainRoute;
+  const chatRoute = () => location.hash === home || entryLink.test(location.hash) || deliveryLink.test(location.hash);
   function deliveryPath(hash) {
-    const value = hash.slice("#/collie?delivery=".length);
+    const value = hash.slice(deliveryPrefix.length);
     if (value.includes("&")) return "";
     let path;
     try { path = decodeURIComponent(value); } catch { return ""; }

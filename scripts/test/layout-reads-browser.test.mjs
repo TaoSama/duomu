@@ -57,7 +57,7 @@ for (const viewport of [{ width: 390, height: 844, mobile: true }, { width: 1440
     assert.deepEqual(await readsOnAdding(page, "div", "zz-menu"), [], "adding a menu to the page measures nothing");
     assert.ok((await readsOnAdding(page, "button", "update-bar")).includes("update-bar"), "the update bar is still measured when it appears");
 
-    for (const hash of ["#/settings/general", "#/collie"]) {
+    for (const hash of ["#/settings/general", "#/duomu"]) {
       const reads = await readsDuring(page, (h) => { location.hash = h; }, hash);
       assert.deepEqual(reads.filter((name) => String(name).split(" ").includes("cbox")), [], `${hash} reuses the input box width`);
     }

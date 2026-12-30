@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 test("confirming a document handoff sends the selected notification source ID", async () => {
   const handlers = new Map(), requests = [], toasts = [];

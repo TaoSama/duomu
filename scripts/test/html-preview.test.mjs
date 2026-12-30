@@ -83,7 +83,7 @@ test("HTML reports use the Duomu reader and isolate their scripts", { skip: !end
         });
         const page = await context.newPage();
         const home = origin + "/demo/?clean";
-        await page.goto(home + "#/collie");
+        await page.goto(home + "#/duomu");
         const link = path => page.locator(`a.fpath[data-path="${path}"]`).first();
         await link("~/code/shop-web/docs/preview-dark.png").click();
         await page.locator("#lightbox[open] #lb-open:not([aria-disabled=true])").waitFor();
@@ -377,7 +377,7 @@ async function verifyLauncherEdits(page, name, mobile) {
     await page.locator('#launch button[value="cancel"]').last().click();
   } finally {
     await page.evaluate(() => window.restoreLauncherFetch());
-    if (mobile) await page.evaluate(() => { location.hash = "#/collie"; });
+    if (mobile) await page.evaluate(() => { location.hash = "#/duomu"; });
   }
 }
 

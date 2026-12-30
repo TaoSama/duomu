@@ -24,7 +24,7 @@ test("5-Tab bottom bar: exact order, 44px hit targets, SafeArea, >=16px inputs, 
     { platform: "ios", name: "344-ios-en-dark", width: 344, height: 748, lang: "en", theme: "dark", safeBottom: 0 },
     { name: "412-android-en-light", width: 412, height: 915, lang: "en", theme: "light", safeBottom: 16 },
   ]) {
-    const { page } = await openDemo(t, vp, "#/collie");
+    const { page } = await openDemo(t, vp, "#/duomu");
     await page.locator("#mob-tabbar").waitFor({ state: "visible" });
     const ios = vp.platform === "ios";
     const metrics = await page.evaluate((platform) => {
@@ -54,7 +54,7 @@ test("5-Tab bottom bar: exact order, 44px hit targets, SafeArea, >=16px inputs, 
       vp.lang === "en" ? ["Today", "Tasks", "Chat", "Inbox", "More"] : ["今日", "任务", "对话", "收件箱", "更多"],
       `${vp.name}: exact tab labels`,
     );
-    assert.equal(metrics.active, "chat", `${vp.name}: Chat tab active on #/collie`);
+    assert.equal(metrics.active, "chat", `${vp.name}: Chat tab active on #/duomu`);
     for (const box of metrics.boxes) {
       assert.ok(box.w >= 44 && box.h >= 44, `${vp.name}: tab hit target >= 44x44 (got ${box.w}x${box.h})`);
     }
@@ -112,7 +112,7 @@ test("Foldable unfolded (720px / 768px) and desktop (1440px): 0 bottom bar and u
     { name: "768-foldable-landscape", width: 768, height: 670, mobile: true, expectSide: false },
     { name: "1440-desktop", width: 1440, height: 900, mobile: false, expectSide: true },
   ]) {
-    const { page } = await openDemo(t, vp, "#/collie");
+    const { page } = await openDemo(t, vp, "#/duomu");
     await page.locator("#v-duomu").waitFor({ state: "visible" });
     const state = await page.evaluate(() => {
       const bar = document.getElementById("mob-tabbar");
@@ -142,12 +142,12 @@ test("Foldable unfolded (720px / 768px) and desktop (1440px): 0 bottom bar and u
       assert.ok(state.taskBtnW >= 30 && state.taskBtnW <= 36, `${vp.name}: desktop icon button stays 32-34px (got ${state.taskBtnW})`);
     }
     await page.evaluate(() => { location.hash = "#/more"; });
-    await page.waitForFunction(() => location.hash === "#/collie");
+    await page.waitForFunction(() => location.hash === "#/duomu");
   }
 });
 
 test("All 5 Tabs real flows: Today single bar, Tasks 5 sub-tabs, Chat drawer + launcher, Inbox Read-All Undo, More single Timers entry", async (t) => {
-  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", quickview: true }, "#/collie");
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", quickview: true }, "#/duomu");
 
   // 1. Tab 1: Today (#/wb) — single bottom bar (#wb-tabs hidden!)
   await page.locator('#mob-tabbar [data-mob-tab="today"]').click();
@@ -165,7 +165,7 @@ test("All 5 Tabs real flows: Today single bar, Tasks 5 sub-tabs, Chat drawer + l
   await page.locator("#v-tasks #tp-tab-bookmarks").click();
   assert.equal(await page.locator("#v-tasks #tp-tab-bookmarks").getAttribute("aria-selected"), "true");
 
-  // 3. Tab 3: Chat (#/collie) — session drawer with search, + launcher (focus return), quickview
+  // 3. Tab 3: Chat (#/duomu) — session drawer with search, + launcher (focus return), quickview
   await page.locator('#mob-tabbar [data-mob-tab="chat"]').click();
   await page.locator("#v-duomu").waitFor({ state: "visible" });
   await page.locator("#v-duomu > .d-head > .back").click();
@@ -217,13 +217,13 @@ test("All 5 Tabs real flows: Today single bar, Tasks 5 sub-tabs, Chat drawer + l
 
 test("Mobile quickview 4-form compatibility + 768->1440 resize closes quickview without empty history step", async (t) => {
   {
-    const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, quickview: false }, "#/collie");
+    const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, quickview: false }, "#/duomu");
     await page.locator("#v-duomu > .d-head > .back").click();
     await page.locator("body.mob-drawer-open #session-sidebar").waitFor({ state: "visible" });
     assert.equal(await page.locator("#quickview-btn").isHidden(), true, "quickview hidden when setting OFF");
   }
   {
-    const { page } = await openDemo(t, { width: 768, height: 670, mobile: true, quickview: true }, "#/collie");
+    const { page } = await openDemo(t, { width: 768, height: 670, mobile: true, quickview: true }, "#/duomu");
     await page.locator("#v-duomu .sidebar-toggle").tap();
     await page.locator("#quickview-btn").waitFor({ state: "visible" });
     await page.locator("#quickview-btn").click();
@@ -240,7 +240,7 @@ test("Mobile quickview 4-form compatibility + 768->1440 resize closes quickview 
 });
 
 test("Soft keyboard detection distinguishes editing shrink from non-editing short viewport and restores layout", async (t) => {
-  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/collie");
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true }, "#/duomu");
   await page.locator("#mob-tabbar").waitFor({ state: "visible" });
 
   await page.setViewportSize({ width: 390, height: 420 });
@@ -281,7 +281,7 @@ test("Live zh -> en language switch leaves zero Han characters across More and 5
 });
 
 test("Chat uses the Duomu mark in all skins, themes and selection states", async (t) => {
-  const { page } = await openDemo(t, { safeBottom: 34 }, "#/collie");
+  const { page } = await openDemo(t, { safeBottom: 34 }, "#/duomu");
   for (const active of ["chat", "more"]) {
     await page.locator('[data-mob-tab="' + active + '"]').click();
     await page.locator('[data-mob-tab="' + active + '"][aria-current="page"]').waitFor();

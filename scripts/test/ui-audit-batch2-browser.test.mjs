@@ -21,7 +21,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function withDemo({ width = 800, height = 360, os = "android", dpr = 1, safe = null, lang = "zh", theme = "light", hash = "#/collie" } = {}, run) {
+async function withDemo({ width = 800, height = 360, os = "android", dpr = 1, safe = null, lang = "zh", theme = "light", hash = "#/duomu" } = {}, run) {
   const mobile = Boolean(os);
   const context = await browser.newContext({
     viewport: { width, height }, deviceScaleFactor: dpr, isMobile: mobile, hasTouch: mobile,
@@ -62,7 +62,7 @@ async function withDemo({ width = 800, height = 360, os = "android", dpr = 1, sa
 }
 
 test("landscape rail + P1-1: 52px rail, 44x44 targets, 99+ badge, rotation, drawer search >100px, absent on foldable/desktop", async () => {
-  await withDemo({ width: 800, height: 360, os: "android", hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 800, height: 360, os: "android", hash: "#/duomu" }, async (page) => {
     const checkRail = () => page.evaluate(() => {
       const bar = document.getElementById("mob-tabbar"), br = bar?.getBoundingClientRect();
       const tabs = [...document.querySelectorAll("#mob-tabbar .mob-tab")].map((el) => {
@@ -112,7 +112,7 @@ test("landscape rail + P1-1: 52px rail, 44x44 targets, 99+ badge, rotation, draw
 
     // P1-1: landscape left drawer keeps single-column search box (> 100px) and accepts typing.
     await page.setViewportSize({ width: 667, height: 375 });
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator("#v-duomu > .d-head > .back").click();
     await page.waitForFunction(() => document.body.classList.contains("mob-drawer-open"));
     const drawerSearch = await page.evaluate(() => {
@@ -213,7 +213,7 @@ test("item 1: landscape chat shows messages at rest and expands composer on tap 
 });
 
 test("item 2: keyboard keeps composer & send visible on S24 746x99, restores header on back dismiss, and keeps portrait header + 24% draft scroll", async () => {
-  await withDemo({ width: 746, height: 297, os: "android", hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 746, height: 297, os: "android", hash: "#/duomu" }, async (page) => {
     await page.locator("#super-input").click();
     await page.setViewportSize({ width: 746, height: 99 });
     await page.waitForFunction(() => document.documentElement.classList.contains("kb-open"));
@@ -232,7 +232,7 @@ test("item 2: keyboard keeps composer & send visible on S24 746x99, restores hea
     assert.ok(restored.headH >= 40, `header returns when keyboard closes (${restored.headH}px)`);
   });
 
-  await withDemo({ width: 360, height: 700, os: "android", hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 360, height: 700, os: "android", hash: "#/duomu" }, async (page) => {
     await page.locator("#super-input").click();
     await page.setViewportSize({ width: 360, height: 355 });
     await page.waitForFunction(() => document.documentElement.classList.contains("kb-open"));
@@ -244,7 +244,7 @@ test("item 2: keyboard keeps composer & send visible on S24 746x99, restores hea
     assert.ok(port.headH >= 40 && port.slotsH === 0 && port.ptxH === 0 && port.viewerH >= 70 && port.sendB <= 355 && port.railW === 0, `portrait 360x355 (${JSON.stringify(port)})`);
   });
 
-  await withDemo({ width: 390, height: 844, os: "ios", hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 390, height: 844, os: "ios", hash: "#/duomu" }, async (page) => {
     await page.locator("#super-input").click();
     await page.locator("#super-input").fill(Array.from({ length: 14 }, (_, i) => `Line ${i + 1}: long mobile draft content`).join("\n"));
     const m = await page.evaluate(() => {
@@ -259,7 +259,7 @@ test("item 2: keyboard keeps composer & send visible on S24 746x99, restores hea
 
 test("items 6 & 7 + P1-2: foldable & touch tablets (710/800/1024/1180/1280) use resizes-visual, keep split columns, never show landscape rail, and skip auto-focus", async () => {
   for (const [width, height] of [[800, 680], [710, 790]]) {
-    await withDemo({ width, height, os: "android", hash: "#/collie" }, async (page) => {
+    await withDemo({ width, height, os: "android", hash: "#/duomu" }, async (page) => {
       const initial = await page.evaluate(() => ({
         activeId: document.activeElement?.id || "",
         meta: document.querySelector("meta[name=viewport]")?.content || "",
@@ -277,7 +277,7 @@ test("items 6 & 7 + P1-2: foldable & touch tablets (710/800/1024/1180/1280) use 
       await page.locator("#input").waitFor({ state: "visible" });
       assert.notEqual(await page.evaluate(() => document.activeElement?.id || ""), "input", `foldable ${width}x${height} does not auto-focus #input`);
 
-      await page.evaluate(() => { location.hash = "#/collie"; });
+      await page.evaluate(() => { location.hash = "#/duomu"; });
       await page.locator("#super-input").waitFor({ state: "visible" });
       await page.locator("#super-input").click();
       await page.evaluate(() => {
@@ -316,7 +316,7 @@ test("items 6 & 7 + P1-2: foldable & touch tablets (710/800/1024/1180/1280) use 
   }
 
   // P1-2 + Follow-up #1/#2: tablets >1000px stay out of landscape rail, keep picker open, and give inbox messages room.
-  await withDemo({ width: 1280, height: 800, os: "android", hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 1280, height: 800, os: "android", hash: "#/duomu" }, async (page) => {
     await page.locator("#super-input").click();
     await page.evaluate(() => {
       document.documentElement.style.setProperty("--vh", "440px"); document.documentElement.classList.add("kb-open");
@@ -349,7 +349,7 @@ test("items 6 & 7 + P1-2: foldable & touch tablets (710/800/1024/1180/1280) use 
     assert.equal(inboxKb.tabsH, 0, "1280x800 inbox typing hides #auto-tabs");
     assert.ok(inboxKb.stageH >= 150, `1280x800 inbox messages >=150px (got ${inboxKb.stageH})`);
 
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     for (const [w, h, kbH] of [[1280, 800, 440], [1180, 820, 470], [1024, 768, 430]]) {
       await page.evaluate(() => document.activeElement?.blur());
       await page.setViewportSize({ width: w, height: h });
@@ -363,7 +363,7 @@ test("items 6 & 7 + P1-2: foldable & touch tablets (710/800/1024/1180/1280) use 
   });
 
   // Desktop 1440x900 still auto-focuses #super-input and #input.
-  await withDemo({ width: 1440, height: 900, os: null, hash: "#/collie" }, async (page) => {
+  await withDemo({ width: 1440, height: 900, os: null, hash: "#/duomu" }, async (page) => {
     assert.equal(await page.evaluate(() => document.activeElement?.id || ""), "super-input", "desktop auto-focuses #super-input");
     await page.locator(".side a[href^='#/p/']").first().click();
     await page.locator("#input").waitFor({ state: "visible" });

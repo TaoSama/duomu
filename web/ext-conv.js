@@ -141,7 +141,7 @@
       const closeBannerLabel = esc(tx("inbox.closeBanner", null, "关闭提示"));
       const outAlert = failed && failed.ref !== opts.dismissedOutRef && !(sent && outTime(sent) > outTime(failed))
         ? `<div class="conv-banner warn">${outLine(failed)}<button type="button" class="icon-btn" data-conv-out-alert-close="${esc(failed.ref)}" aria-label="${closeOutLabel}" data-tip="${closeOutLabel}">${ico("x")}</button></div>` : "";
-      const sentBanner = opts.sentBanner ? `<div class="conv-banner info"><span>${esc(opts.sentBanner)}</span><a href="#/collie">${esc(tx("inbox.viewChatLink", null, "查看对话 →"))}</a><button type="button" class="icon-btn" data-conv-banner-close aria-label="${closeBannerLabel}" data-tip="${closeBannerLabel}">${ico("x")}</button></div>` : "";
+      const sentBanner = opts.sentBanner ? `<div class="conv-banner info"><span>${esc(opts.sentBanner)}</span><a href="${duomuMainRoute.home}">${esc(tx("inbox.viewChatLink", null, "查看对话 →"))}</a><button type="button" class="icon-btn" data-conv-banner-close aria-label="${closeBannerLabel}" data-tip="${closeBannerLabel}">${ico("x")}</button></div>` : "";
 
       const commentSummaries = lark && !topicFeed && !topicRoot ? duomuInboxLark.commentSummaries(msgs) : null;
       let indexedList, quoteIndex;

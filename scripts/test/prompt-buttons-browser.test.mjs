@@ -14,7 +14,7 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 async function withPage(opts, run) {
-  const { width = 1440, height = 900, mobile = false, hash = "#/collie", withHub = false } = opts;
+  const { width = 1440, height = 900, mobile = false, hash = "#/duomu", withHub = false } = opts;
   const context = await browser.newContext({
     viewport: { width, height }, isMobile: mobile, hasTouch: mobile,
     locale: "zh-CN", deviceScaleFactor: 2, serviceWorkers: "block",
@@ -64,7 +64,7 @@ test("default-on shortcuts can be disabled and restored independently of colon p
     await capture(page, "extension-disable-1440");
     await page.locator("#ask-ok").click();
     await page.locator(".ext-danger [data-ext-enable]").waitFor();
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator("#super-input").waitFor();
     assert.equal(await page.locator("[data-prompt-button]:visible").count(), 0);
     await page.fill("#super-input", "");
@@ -87,7 +87,7 @@ test("default-on shortcuts can be disabled and restored independently of colon p
     await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
     await page.locator(".ext-danger [data-ext-enable]").click();
     await page.locator("[data-ext-disable]").waitFor();
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await summary.waitFor();
     if (screenshots) {
       await page.fill("#super-input", "");
@@ -505,7 +505,7 @@ test("extension settings panel manages all 15 defaults, edits, resets, custom bu
     // Toggle built-in "plan" off and verify it vanishes in #super-composer.
     await mount.locator('[data-pb-toggle="plan"]').click();
     await page.waitForFunction(() => !document.querySelector('[data-pb-toggle="plan"]').checked);
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     await page.locator("#super-composer").waitFor();
     assert.equal(await action(page, "#super-composer", "拆方案").count(), 0);
     await action(page, "#super-composer", "总结进展").waitFor();
@@ -526,7 +526,7 @@ test("extension settings panel manages all 15 defaults, edits, resets, custom bu
     await mount.locator('[data-pb-reset-one="plain"]').click();
     await mount.locator('[data-pb-item="plain"] .pb-row-name', { hasText: "大白话重讲" }).waitFor();
 
-    // Create a custom button on composer top bar and trigger it in #/collie.
+    // Create a custom button on composer top bar and trigger it in #/duomu.
     await mount.locator("[data-pb-new]").click();
     await editor.waitFor();
     await editor.locator("#pb-ed-label").fill("周报提炼");
@@ -536,7 +536,7 @@ test("extension settings panel manages all 15 defaults, edits, resets, custom bu
     await editor.waitFor({ state: "hidden" });
     await mount.locator("[data-pb-custom-card] .pb-row-name", { hasText: "周报提炼" }).waitFor();
 
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     const customBtn = action(page, "#super-composer", "周报提炼");
     await customBtn.waitFor();
     await customBtn.click();
@@ -606,7 +606,7 @@ test("extension settings panel manages all 15 defaults, edits, resets, custom bu
   }));
 
 test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, and inbox chip modes", { skip: !playwright }, async () => {
-  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  await withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     // P1-1: incremental SSE chunk 1 renders BEFORE chunk 2 is released.
     await page.evaluate(() => {
       const orig = window.fetch.bind(window);
@@ -666,7 +666,7 @@ test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, 
   });
 
   // Mobile coarse-pointer touch target check across all four skins (including Kami).
-  await withPage({ width: 390, height: 844, mobile: true, hash: "#/collie" }, async (page) => {
+  await withPage({ width: 390, height: 844, mobile: true, hash: "#/duomu" }, async (page) => {
     await page.addStyleTag({ content: ".demo-badge{display:none!important}" });
     const planBtn = action(page, "#super-composer", "拆方案");
     await planBtn.waitFor();
@@ -719,7 +719,7 @@ test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, 
 });
 
 test("default continue button appears in main and external composers with hover tooltip, direct send, and Ctrl+click draft", { skip: !playwright }, async () => {
-  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  await withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     const cont = action(page, "#super-composer", "是的，继续");
     await cont.waitFor();
     await cont.hover();
@@ -808,7 +808,7 @@ test("extension settings layout stays overflow-free across 1440/960/390 in light
 });
 
 test("R2 P1-2: truncated SSE stream blocks send/copy and offers retry until done arrives", { skip: !playwright }, () =>
-  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     await page.evaluate(() => {
       const orig = window.fetch.bind(window);
       let attempt = 0;
@@ -845,7 +845,7 @@ test("R2 P1-2: truncated SSE stream blocks send/copy and offers retry until done
   }));
 
 test("R2 P1-3: composer buttons support direct drag re-docking, invalid drop no-op, and keyboard move", { skip: !playwright }, () =>
-  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     const id = await page.evaluate(async () => {
       const res = await fetch("/api/prompt-buttons", {
         method: "POST",
@@ -863,7 +863,7 @@ test("R2 P1-3: composer buttons support direct drag re-docking, invalid drop no-
     });
     await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
     await page.locator("#pb-panel-mount").waitFor();
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     const leftBtn = page.locator(`#super-composer .prompt-buttons-left [data-prompt-button="${id}"]`);
     await leftBtn.waitFor();
     assert.equal(await leftBtn.getAttribute("draggable"), "true");
@@ -909,7 +909,7 @@ test("R2 P1-3: composer buttons support direct drag re-docking, invalid drop no-
   }));
 
 test("R2 P1-4 + R3 P1-3/P1-4: Pro Feishu brief/GIF enforce zero pre-selection, media filtering, identity confirm, and uncertain status", { skip: !playwright }, () =>
-  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     await page.evaluate(async () => {
       await fetch("/api/prompt-buttons", { method: "POST", body: JSON.stringify({ action: "add_starter", starter_id: "pro-team-brief", enabled: true }) });
       const res = await fetch("/api/prompt-buttons", { method: "POST", body: JSON.stringify({ action: "add_starter", starter_id: "pro-gif-intro", enabled: true }) });
@@ -1075,7 +1075,7 @@ test("R2 P1-6: GitHub issue dock hot-syncs on revision push while preserving dra
   }));
 
 test("R2 P1-7 + R3 P1-7: main-session latest-reply and Finder strictly isolate from other topics even when main has zero replies", { skip: !playwright }, () =>
-  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     await page.evaluate(async () => {
       const res = await fetch("/api/prompt-buttons", {
         method: "POST",
@@ -1092,7 +1092,7 @@ test("R2 P1-7 + R3 P1-7: main-session latest-reply and Finder strictly isolate f
     });
     await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
     await page.locator("#pb-panel-mount").waitFor();
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
 
     // Case 1 (R3 P1-7): Main timeline has ONLY topic-tagged entries and ZERO untagged main-session replies.
     await page.evaluate(async () => {
@@ -1153,7 +1153,7 @@ test("R2 P1-8: 7 labelled left/right side-dock buttons preserve editable textare
     { width: 390, height: 844, mobile: true, minTa: 200, shot: "r3-side-docks-390-light" },
     { width: 960, height: 900, mobile: false, minTa: 240, shot: "r3-side-docks-960-light" },
   ]) {
-    await withPage({ width, height, mobile, hash: "#/collie" }, async (page) => {
+    await withPage({ width, height, mobile, hash: "#/duomu" }, async (page) => {
       await page.evaluate(async () => {
         for (let i = 1; i <= 4; i++) {
           await fetch("/api/prompt-buttons", {
@@ -1185,7 +1185,7 @@ test("R2 P1-8: 7 labelled left/right side-dock buttons preserve editable textare
       });
       await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
       await page.locator("#pb-panel-mount").waitFor();
-      await page.evaluate(() => { location.hash = "#/collie"; });
+      await page.evaluate(() => { location.hash = "#/duomu"; });
       await page.locator("#super-composer [data-prompt-button]").first().waitFor();
 
       const metrics = await page.evaluate(() => {
@@ -1222,7 +1222,7 @@ test("R2 P1-8: 7 labelled left/right side-dock buttons preserve editable textare
 });
 
 test("prompt buttons: review quotes earlier message natively, waiting UX streams with cancel, and msg-acts UI matches native icons", { skip: !playwright }, () =>
-  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     await page.locator("#super-thread .msg.assistant").first().waitFor();
     await page.evaluate(async () => {
       const snapshot = await (await fetch("/api/super")).json();
@@ -1533,7 +1533,7 @@ test("prompt buttons settings: opening prompt library loads templates, creates n
 
 test("defaults sync: no reply preset, edit uses native quote without modal on desktop & mobile, and English has zero hanzi leaks", { skip: !playwright }, async () => {
   // 1. Desktop 1440x900: selecting chat text and clicking "只改这一段" mounts native quote + prefills input with no modal.
-  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  await withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     const para = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last().locator(".chat-quote-body p").first();
     await para.waitFor();
     const expectedText = await para.evaluate((node) => {
@@ -1616,7 +1616,7 @@ test("defaults sync: no reply preset, edit uses native quote without modal on de
   });
 
   // 3. Mobile 390x844: selection -> "只改这一段" mounts native quote, fills input without modal, zero overflow.
-  await withPage({ width: 390, height: 844, mobile: true, hash: "#/collie" }, async (page) => {
+  await withPage({ width: 390, height: 844, mobile: true, hash: "#/duomu" }, async (page) => {
     const para = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last().locator(".chat-quote-body p").first();
     await para.waitFor();
     await selectMessage(para);
@@ -1655,7 +1655,7 @@ test("defaults sync: no reply preset, edit uses native quote without modal on de
     await page.keyboard.press("Escape");
 
     // In main chat English mode: "Edit only this passage" uses native quote + English prompt; "Yes, continue" & "Summarize progress" direct-send English prompts.
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     const para = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last().locator(".chat-quote-body p").first();
     await para.waitFor();
     await selectMessage(para);
@@ -1704,7 +1704,7 @@ test("R1 regressions: standalone wide file relay prefills composer, fill cancel 
   };
 
   // 1. Standalone wide file page (#/file?...) relays native file quote AND prefills target composer input with "只改这一段" / "Edit only this passage".
-  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (mainPage) => {
+  await withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (mainPage) => {
     const context = mainPage.context();
     await mainPage.evaluate(patchFileVersionFetch);
     await mainPage.locator("#super-composer").waitFor();
@@ -1719,7 +1719,7 @@ test("R1 regressions: standalone wide file relay prefills composer, fill cancel 
     await widePage.addInitScript(demoHooks, { withHub: false });
     await widePage.goto(`http://collie-test.local/${wideHref}`);
     await widePage.evaluate(patchFileVersionFetch);
-    await widePage.evaluate((h) => { location.hash = "#/collie"; location.hash = h; }, wideHref);
+    await widePage.evaluate((h) => { location.hash = "#/duomu"; location.hash = h; }, wideHref);
     await widePage.locator("#rv-body [data-source-line]").first().waitFor({ state: "visible" });
     await widePage.evaluate(selectFirstFileLine, "#rv-body [data-source-line]");
     const wideEditBtn = widePage.locator('.qbar:not(.chat-quote-bar):not([hidden]) [data-prompt-button="edit"]');
@@ -1744,7 +1744,7 @@ test("R1 regressions: standalone wide file relay prefills composer, fill cancel 
   });
 
   // 2. Customized parameterized "edit" (fill mode) opens fill dialog BEFORE attaching native quote; Esc/Cancel leaves ZERO quote chips; Confirm attaches quote + filled text.
-  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+  await withPage({ width: 1440, height: 900, hash: "#/duomu" }, async (page) => {
     await page.evaluate(patchFileVersionFetch);
     // Customize "edit" via API to mode=fill with required parameter.
     await page.evaluate(async () => {
@@ -1958,7 +1958,7 @@ test("R2 regression: English Add disabled starter -> open Edit -> Save unchanged
         }),
       });
       window.duomuPromptButtons.applyConfig(await res.json());
-      location.hash = "#/collie";
+      location.hash = "#/duomu";
       location.hash = "#/auto/hooks/ext/prompt-buttons";
     });
     await mount.locator('[data-pb-edit="pb_go_multi"]').waitFor({ state: "visible" });
@@ -2007,7 +2007,7 @@ test("English edits to built-in and starter fill parameters persist across reope
     await dlg.waitFor({ state: "hidden" });
 
     // Trigger "Break down a plan" fill modal from main chat composer in EN.
-    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
     const planBtn = action(page, "#super-composer", "Break down a plan");
     await planBtn.click();
     const fillDlg = page.locator("#prompt-library[open]");
@@ -2063,7 +2063,7 @@ test("English edits to built-in and starter fill parameters persist across reope
         }),
       });
       window.duomuPromptButtons.applyConfig(await res.json());
-      location.hash = "#/collie";
+      location.hash = "#/duomu";
       location.hash = "#/auto/hooks/ext/prompt-buttons";
     });
     await mount.locator('[data-pb-edit="pb_en_multi_edit"]').waitFor({ state: "visible" });

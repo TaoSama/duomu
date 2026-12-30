@@ -116,7 +116,7 @@ async function serveRelease(t, slow, { deferTakeover = false } = {}) {
     });
   });
   return {
-    url: `http://127.0.0.1:${server.address().port}/#/collie`,
+    url: `http://127.0.0.1:${server.address().port}/#/duomu`,
     release: () => { build = "new"; },
     allowPrecache: precache.resolve,
     failNextPrecache: () => { failPrecache = true; },

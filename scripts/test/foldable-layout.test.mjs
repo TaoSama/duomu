@@ -59,7 +59,7 @@ async function openDemo(context, { width, right = 0, savedSide, withRun = false 
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right, rightMax: right } });
   }
-  await page.goto(origin + "/#/collie");
+  await page.goto(origin + "/#/duomu");
   await page.locator("#v-duomu .hs-trigger").waitFor();
   await page.waitForFunction((w) => {
     const crew = document.querySelector("#crew");

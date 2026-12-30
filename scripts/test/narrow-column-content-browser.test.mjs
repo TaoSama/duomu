@@ -65,7 +65,7 @@ test("the branch of the open session uses the whole line beside its sidebar", ()
   }
 }));
 
-test("the pending bar shows its counts in full beside the sidebar", () => withPage({ ...FOLDABLE, hash: "#/collie" }, async (page) => {
+test("the pending bar shows its counts in full beside the sidebar", () => withPage({ ...FOLDABLE, hash: "#/duomu" }, async (page) => {
   await page.locator("#pending-wrap .pending-sum").waitFor({ state: "visible" });
   await expandSidebar(page);
   const look = await page.locator("#pending-wrap").evaluate((el) => {
@@ -75,7 +75,7 @@ test("the pending bar shows its counts in full beside the sidebar", () => withPa
   assert.deepEqual(look, { full: true, stray: false });
 }));
 
-test("the pending bar drops its summary by the room it has, not by the screen", () => withPage({ width: 800, height: 900, mobile: true, hash: "#/collie" }, async (page) => {
+test("the pending bar drops its summary by the room it has, not by the screen", () => withPage({ width: 800, height: 900, mobile: true, hash: "#/duomu" }, async (page) => {
   await page.locator("#pending-wrap .pending-sum").waitFor({ state: "visible" });
   await expandSidebar(page);
   const look = (side) => page.evaluate((side) => {
@@ -88,7 +88,7 @@ test("the pending bar drops its summary by the room it has, not by the screen", 
   assert.deepEqual(await look("360px"), { full: true, summary: false });
 }));
 
-test("the floating task panel stays clear of a widened foldable sidebar", () => withPage({ ...FOLDABLE, hash: "#/collie" }, async (page) => {
+test("the floating task panel stays clear of a widened foldable sidebar", () => withPage({ ...FOLDABLE, hash: "#/duomu" }, async (page) => {
   await page.evaluate(() => {
     localStorage.setItem("duomu.sidebarCollapsed", "false");
     localStorage.setItem("duomu.compactSideW", "330");
@@ -110,7 +110,7 @@ test("the floating task panel stays clear of a widened narrow desktop sidebar", 
     { width: 740, sideW: 320 },
     { width: 760, sideW: 340 },
   ]) {
-    await withPage({ width, height: 800, mobile: false, hash: "#/collie" }, async (page) => {
+    await withPage({ width, height: 800, mobile: false, hash: "#/duomu" }, async (page) => {
       await page.evaluate((sw) => {
         localStorage.setItem("duomu.sidebarCollapsed", "false");
         localStorage.setItem("duomu.sideW", String(sw));
@@ -147,7 +147,7 @@ test("the floating task panel stays clear of a widened narrow desktop sidebar", 
 test("sheets on a phone held sideways stay clear of the navigation rail", async () => {
   const clear = (page, selector) => page.locator(selector).evaluate((el) =>
     el.getBoundingClientRect().left >= document.querySelector("#mob-tabbar").getBoundingClientRect().right);
-  await withPage({ width: 800, height: 360, mobile: true, hash: "#/collie" }, async (page) => {
+  await withPage({ width: 800, height: 360, mobile: true, hash: "#/duomu" }, async (page) => {
     await page.locator("#duomu-hdr-slots .hs-trigger").click();
     await page.locator("#duomu-hdr-slots .hs-panel").waitFor({ state: "visible" });
     await page.waitForTimeout(250);

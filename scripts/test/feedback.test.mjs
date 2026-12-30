@@ -9,7 +9,7 @@ const read = (name) => readFileSync(new URL(`../../web/${name}`, import.meta.url
 function diagnosticsEnvironment(ua = "Mozilla/5.0 Chrome/149.0.0.0 Safari/537.36 Linux") {
   const listeners = {};
   const context = {
-    console, Date, navigator: { userAgent: ua }, location: { hash: "#/collie?access_token=route-secret" },
+    console, Date, navigator: { userAgent: ua }, location: { hash: "#/duomu?access_token=route-secret" },
     innerWidth: 390, innerHeight: 844,
     document: { documentElement: { dataset: { theme: "dark", skin: "linear" } } },
     addEventListener: (name, fn) => { listeners[name] = fn; },
@@ -112,7 +112,7 @@ test("diagnostics uses a closed whitelist, bounded workers, and no route query",
     workerStatus: (w) => w.status,
   });
   assert.deepEqual(Object.keys(result).sort(), ["errors", "online_nodes", "route", "router", "skin", "theme", "user_agent", "version", "viewport", "workers"]);
-  assert.equal(result.route, "#/collie");
+  assert.equal(result.route, "#/duomu");
   assert.equal(result.viewport, "390×844");
   assert.equal(result.version, "Web build-1 · Hub v1.2.3");
   assert.equal(result.online_nodes, 2);

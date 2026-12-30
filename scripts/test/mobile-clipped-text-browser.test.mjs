@@ -27,7 +27,7 @@ async function withPage(shape, hash, run) {
 }
 
 for (const [width, height] of [[844, 390], [667, 375]]) {
-  test(`${width}x${height}: a phone on its side names each pending item`, () => withPage({ width, height, mobile: true }, "#/collie", async (page) => {
+  test(`${width}x${height}: a phone on its side names each pending item`, () => withPage({ width, height, mobile: true }, "#/duomu", async (page) => {
     await page.locator("#pending-bar .pending-main").click();
     const titles = page.locator("#pending-list .pending-sum");
     await titles.first().waitFor({ state: "visible" });

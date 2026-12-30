@@ -93,7 +93,7 @@ test("More Timers badge matches Extensions green style across themes/skins, expo
 });
 
 test("Router queue count stays aligned across top bar, paw badge, and sidebar (3 router + 2 worker, worker-only 0, topic switch, SSE reconnect, standby)", async (t) => {
-  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "#/collie");
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "#/duomu");
   await page.waitForFunction(() => window.__testEventsES?.readyState === 1);
   await page.locator("#mob-tabbar").waitFor({ state: "visible" });
 
@@ -174,7 +174,7 @@ test("Router queue count stays aligned across top bar, paw badge, and sidebar (3
   await emitAndCheck(0, 4, "post-reconnect worker-only 4");
 
   // 6. Standby page (warm standby role via /api/ha/status) -> stays aligned.
-  const standby = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "#/collie");
+  const standby = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "#/duomu");
   await standby.page.evaluate(() => {
     const origFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {

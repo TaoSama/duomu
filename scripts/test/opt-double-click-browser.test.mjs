@@ -155,7 +155,7 @@ async function openFixture(browser, viewport, { lang = "zh" } = {}) {
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push("console.error: " + msg.text());
   });
-  await page.goto(origin + "/?clean#/collie", { waitUntil: "domcontentloaded" });
+  await page.goto(origin + "/?clean#/duomu", { waitUntil: "domcontentloaded" });
   await page.locator('#super-thread .reply-opts[data-entry="e77810"] .reply-opt').first().waitFor();
   return { page, context, errors, mobile };
 }

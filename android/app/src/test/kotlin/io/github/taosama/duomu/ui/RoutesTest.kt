@@ -41,6 +41,17 @@ class RoutesTest {
         assertTrue(Routes.valid(Routes.delivery("tasks/阶段 (一).md")!!))
     }
 
+    @Test fun acceptsTheMainChatUnderBothNames() {
+        for (main in listOf("#/collie", "#/duomu")) {
+            for (rest in listOf("", "?entry=e12", "?delivery=tasks%2Fa%20b.md")) {
+                assertTrue(main + rest, Routes.valid(main + rest))
+            }
+            for (rest in listOf("x", "/x", "?entry=x", "?entry=e1&delivery=a", "?delivery=tasks%2F..%2Fa.md")) {
+                assertFalse(main + rest, Routes.valid(main + rest))
+            }
+        }
+    }
+
     @Test fun taskDeliveryRequiresEvidenceAndKeepsTheDeliveryDeepLink() {
         val task = TaskItem("tasks/a b.md")
         assertNull(Routes.deliveryFor(task))

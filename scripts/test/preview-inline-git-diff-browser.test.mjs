@@ -209,7 +209,7 @@ const FIXTURES = {
   },
 };
 
-async function openFixturePage({ width, height, theme, lang, touch = false, hash = "#/collie" }) {
+async function openFixturePage({ width, height, theme, lang, touch = false, hash = "#/duomu" }) {
   const context = await browser.newContext({
     viewport: { width, height },
     isMobile: touch,
@@ -509,7 +509,7 @@ test("Markdown drawer and standalone wide reader preserve inner code-block and t
       height: 900,
       theme: "light",
       lang: "zh",
-      hash: "#/collie",
+      hash: "#/duomu",
     });
     try {
       await openSideFile(page, "~/code/shop-api/docs/guide.md", 4);

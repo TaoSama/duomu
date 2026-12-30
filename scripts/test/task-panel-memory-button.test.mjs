@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 import { readAppSource } from "./app-source.cjs";
 
 const readWeb = (name) => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8");

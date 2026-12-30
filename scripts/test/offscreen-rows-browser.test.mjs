@@ -24,7 +24,7 @@ async function openPage(t, viewport, touch, { motion = false } = {}) {
   await slowDown(page);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(DEMO_URL + "?clean#/collie");
+  await page.goto(DEMO_URL + "?clean#/duomu");
   await page.locator("#super-thread .msg").first().waitFor();
   t.after(() => assert.deepEqual(errors, []));
   return page;

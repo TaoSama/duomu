@@ -12,7 +12,6 @@ duomuApp.register(function* (shared) {
   const expanded = new Set();
   const runs = () => shared.sup.leaders || [];
   const find = (id) => runs().find((run) => run.id === id);
-  const entryURL = (id) => "#/collie?entry=" + encodeURIComponent(id);
   const status = {
     creating: ["leader.st.creating", "正在启动", "work", "working"], booting: ["leader.st.booting", "正在启动", "work", "working"],
     ready: ["leader.st.ready", "等待会话就绪", "work", "working"], activating: ["leader.st.activating", "正在核对", "work", "working"],
@@ -76,7 +75,7 @@ duomuApp.register(function* (shared) {
     return (message ? `<p class="leader-evidence">${esc(message)}${esc(observed)}</p>` : "") +
       (rows ? `<div class="leader-steps">${rows}</div>` : "");
   }
-  const viewChat = (run) => `<a class="btn small${run.decision ? " primary" : ""}" href="${entryURL(run.decision || run.card)}">${esc(run.decision ? (globalThis.DuomuI18n?.t("leader.goConfirm") ?? "去对话确认") : (globalThis.DuomuI18n?.t("leader.viewChat") ?? "查看对话"))}</a>`;
+  const viewChat = (run) => `<a class="btn small${run.decision ? " primary" : ""}" href="${duomuMainRoute.entry(run.decision || run.card)}">${esc(run.decision ? (globalThis.DuomuI18n?.t("leader.goConfirm") ?? "去对话确认") : (globalThis.DuomuI18n?.t("leader.viewChat") ?? "查看对话"))}</a>`;
   let detail = "";
 
   function cardHTML(entry) {
@@ -170,7 +169,7 @@ duomuApp.register(function* (shared) {
   }, true);
 
   document.addEventListener("click", async (event) => {
-    const chat = event.target.closest('a[href^="#/collie?entry="]');
+    const chat = event.target.closest(`a[href^="${duomuMainRoute.entryPrefix}"]`);
     if (chat && chat.closest("#task-panel") && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       event.stopPropagation();

@@ -50,7 +50,7 @@ const overflows = [];
 async function shoot(name, { width, height, touch, scenario, node, bare = false, hubs = false, action }) {
   const context = await browser.newContext({ locale: "zh-CN", viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 2 });
   const page = await context.newPage();
-  await page.goto(origin + (hubs ? "/?e2e_hubs=1" : "") + "/#/collie", { waitUntil: "load" });
+  await page.goto(origin + (hubs ? "/?e2e_hubs=1" : "") + "/#/duomu", { waitUntil: "load" });
   await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden);
   if (hubs) await page.waitForFunction(() => window.__e2eES.instances.length >= 2);
   await page.evaluate((s) => window.__e2e.setFileScenario(s), scenario);
