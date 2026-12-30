@@ -23,6 +23,7 @@ type ownerConfirmFixture struct {
 	mux  *http.ServeMux
 	sent []extproto.ActionsDo
 
+	terminal *fakeHerdr
 	settled int // answers delivered, as messages sent_1, sent_2…
 }
 
@@ -30,7 +31,7 @@ const confirmThread = "ext:larkx:group#root_1"
 
 func newOwnerConfirmFixture(t *testing.T) *ownerConfirmFixture {
 	f := &ownerConfirmFixture{t: t}
-	f.sp, f.h, _, f.mux, _ = newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	f.sp, f.h, f.terminal, f.mux, _ = newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		if method == extproto.MActionsDo {
 			var req extproto.ActionsDo
 			if err := json.Unmarshal(raw, &req); err != nil {

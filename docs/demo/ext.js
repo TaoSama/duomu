@@ -510,7 +510,7 @@
       </div></div>` : ""}
       ${kb && !v.setting.enabled ? `<p class="kb-sets-off">${esc(tx("kb.offBanner", null, "关闭时也可编辑和保存采集规则。"))}</p>` : ""}
       ${kb ? `<div id="kb-panel-mount" data-ext-custom="kb"></div>` : ""}
-      ${m.id === "small-model" ? `<div id="sm-panel-mount" data-ext-custom="small-model"></div>` : ""}
+      ${m.id === "small-model" ? `<div id="sm-panel-mount" data-ext-custom="small-model"></div><div id="sm-failover-mount" data-ext-custom="small-model"></div>` : ""}
       ${m.id === "larkx" ? `<div id="mt-panel-mount" data-ext-custom="larkx"></div>` : ""}
       ${m.id === "prompt-buttons" ? `<div id="pb-panel-mount" data-ext-custom="prompt-buttons"></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>

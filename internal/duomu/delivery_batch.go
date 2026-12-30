@@ -140,6 +140,7 @@ func sameLarkActor(a, b *Trigger) bool {
 		a.LarkRequest.Grant == b.LarkRequest.Grant &&
 		a.LarkRequest.PublicEpoch == b.LarkRequest.PublicEpoch &&
 		a.LarkRequest.OtherTrigger == b.LarkRequest.OtherTrigger &&
+		(!a.LarkRequest.OtherTrigger || a.LarkRequest.Sender == b.LarkRequest.Sender) &&
 		(a.LarkRequest.Doc == nil) == (b.LarkRequest.Doc == nil)
 }
 

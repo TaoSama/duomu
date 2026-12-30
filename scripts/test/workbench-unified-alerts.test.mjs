@@ -30,6 +30,7 @@ function loadWorkbenchStatus(globals = {}) {
     "top-alert-model.js",
     "workbench-shell.js",
     "workbench-text.js",
+    "workbench-snooze.js",
     "workbench-today-data.js",
     "workbench-today-status.js",
   ]) {
