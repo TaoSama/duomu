@@ -130,7 +130,7 @@ for (const width of [1440, 960, 390]) {
       }
       async function waitStablePosition(locator) {
         await locator.scrollIntoViewIfNeeded();
-        await locator.evaluate((el) => new Promise((resolve) => {
+        await page.waitForFunction((el) => new Promise((resolve) => {
           const scroller = el.closest(".viewer, .thread");
           let last = null;
           let stable = 0;
@@ -140,11 +140,11 @@ for (const width of [1440, 960, 390]) {
             const key = `${top}:${st}`;
             if (key === last) stable += 1;
             else { last = key; stable = 0; }
-            if (stable >= 2) resolve();
+            if (stable >= 2) resolve(true);
             else requestAnimationFrame(step);
           };
           requestAnimationFrame(step);
-        }));
+        }), await locator.elementHandle());
       }
       async function enterQuote(messageBody = body, quoteButton = quote) {
         await waitStablePosition(messageBody);

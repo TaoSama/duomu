@@ -757,9 +757,11 @@ test("Idle pane (#/p/w3:p1 without decision card) lifts #pane-jump above stuck c
     await waitFrames(page);
 
     // Baseline when NOT stuck: scrolling up shows #pane-jump at bottom: 12px.
+    // Not all the way up: within 40px of the top the page before is loaded, and
+    // when it lands the file list is drawn again under the click below.
     const baseJump = await page.evaluate(() => {
       const thread = document.querySelector("#thread");
-      thread.scrollTop = 0;
+      thread.scrollTop = 60;
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
         const tr = thread.getBoundingClientRect();
         const jump = document.querySelector("#pane-jump");
