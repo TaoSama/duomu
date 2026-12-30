@@ -328,10 +328,24 @@
       return;
     }
     const card = stage.parentElement, nextCard = nextStage.parentElement;
+    const prevInput = card.querySelector?.("[data-conv-input], [data-conv-draft-text]");
+    const prevSel = prevInput ? {
+      attr: prevInput.hasAttribute("data-conv-draft-text") ? "[data-conv-draft-text]" : "[data-conv-input]",
+      value: prevInput.value,
+      start: prevInput.selectionStart,
+      end: prevInput.selectionEnd,
+    } : null;
     card.className = nextCard.className;
     patchRows(list, nextList);
     replaceAround(stage, list, nextList);
     replaceAround(card, stage, nextStage);
+    if (prevSel && prevSel.start != null) {
+      const nextInput = card.querySelector?.(prevSel.attr);
+      if (nextInput && nextInput.value === prevSel.value) {
+        nextInput.selectionStart = prevSel.start;
+        nextInput.selectionEnd = prevSel.end;
+      }
+    }
   }
 
   function merge(older, recent) {
