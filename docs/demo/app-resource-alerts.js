@@ -276,7 +276,7 @@ duomuApp.register(function* (shared) {
     if (startupCancelledView && ["switching", "rotating_same_alias"].includes(fallback.phase)) {
       return { fallback, failoverView: null };
     }
-    const view = recovery.failoverBar(fallback, { esc, ico: (n) => (0, shared.ico)(n), labels: agentLabels() });
+    const view = recovery.failoverBar(fallback, { narrow: isNarrow(), esc, ico: (n) => (0, shared.ico)(n), labels: agentLabels() });
     if (!view) return { fallback, failoverView: null };
     const localizedHint = fallback.reset_hint ? localize(fallback.reset_hint) : "";
     const hint = localizedHint ? globalThis.DuomuI18n?.t?.("fallback.primaryResetHint", { hint: localizedHint }) || "" : "";
@@ -315,7 +315,7 @@ duomuApp.register(function* (shared) {
 
   function renderRow(item) {
     const barSnoozeId = inlineSnoozeScope === "wb" ? null : inlineSnoozeId;
-    return model()?.renderRowHTML?.(item, { inlineSnoozeId: barSnoozeId, esc, ico, tx }) || "";
+    return model()?.renderRowHTML?.(item, { inlineSnoozeId: barSnoozeId, narrow: isNarrow(), esc, ico, tx }) || "";
   }
 
   function syncHeadRecallButton(snoozed) {
@@ -420,7 +420,7 @@ duomuApp.register(function* (shared) {
       reconciled.visible.map((i) => [i.id, i.sev, i.title, i.reason, i.titleAttr, i.muted, i.canMute, i.canDismiss, i.actions || null]),
       reconciled.snoozed.map((i) => [i.id, i.sev, i.title, i.snooze?.mode, i.snooze?.until]),
     ]);
-    const signature = JSON.stringify([inlineSnoozeScope, inlineSnoozeId, dataSignature]);
+    const signature = JSON.stringify([isNarrow(), inlineSnoozeScope, inlineSnoozeId, dataSignature]);
     if (signature === lastSignature) return;
     const wbSignature = JSON.stringify([inlineSnoozeScope === "wb" ? inlineSnoozeId : null, dataSignature]);
     const wbChanged = wbSignature !== lastWbSignature;
@@ -451,6 +451,13 @@ duomuApp.register(function* (shared) {
 
   async function handleTopAlertClick(event) {
     const scope = event.currentTarget || event.target?.closest?.("#resource-alert-bar, #v-wb") || barEl;
+    const main = event.target.closest("#resource-alert-bar .ta-main");
+    if (main && isNarrow() && !event.target.closest("a")) {
+      const item = lastItems.find((i) => i.id === main.closest(".ta-row").dataset.alertId);
+      if (!item) return false;
+      (0, shared.toast)([item.title, item.reason, item.titleAttr].filter(Boolean).join(" · "), "", { ms: 6000 });
+      return true;
+    }
     const title = event.target.closest('#resource-alert-bar .ta-row[data-alert-source="failover"] .ta-title');
     if (title && title.scrollHeight > title.clientHeight && getComputedStyle(title).webkitLineClamp === "2") {
       (0, shared.toast)(title.textContent);
@@ -533,6 +540,13 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
+  shared.narrowMQ?.addEventListener("change", () => renderResourceAlerts());
+  for (const selector of ["#ha-router-alert", "#worker-error"]) {
+    (0, shared.$)(selector)?.addEventListener("click", (event) => {
+      const title = event.target.closest(".banner-detail");
+      if (title) (0, shared.toast)(title.innerText.trim(), "", { ms: 6000 });
+    });
+  }
   const barEl = (0, shared.$)("#resource-alert-bar");
   barEl?.addEventListener("click", handleTopAlertClick);
 

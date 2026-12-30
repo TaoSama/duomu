@@ -263,6 +263,7 @@
         rank: SEV_RANK[sev],
         icon: SEV_ICON[sev],
         order: order++,
+        shortTitle: failoverView.shortText,
         title: failoverView.text || "",
         reason: hintText,
         titleAttr: failoverView.hint && failoverView.at ? failoverView.hint : "",
@@ -458,11 +459,11 @@
     return { ...reconciled, changed: reconciled.changed || mapMutated };
   }
 
-  function resourceActionsHTML(item, { esc, tx }) {
+  function resourceActionsHTML(item, { esc, tx, narrow }) {
     if (item.href) return "";
     const actions = [];
     if (item.kind === "small_model_fail") {
-      actions.push(`<a class="btn small ghost ta-biz" href="#/auto/hooks/ext/small-model">${esc(tx("alert.switchModel", "去换模型"))}</a>`);
+      actions.push(`<a class="btn small ghost ta-biz" href="#/auto/hooks/ext/small-model">${esc(narrow ? tx("alert.modelShort", "换模型") : tx("alert.switchModel", "去换模型"))}</a>`);
     }
     if (item.entryId || NON_MUTABLE_KINDS.has(item.kind)) {
       const href = item.entryId ? duomuMainRoute.entry(item.entryId) : duomuMainRoute.home;
@@ -470,7 +471,7 @@
       return actions.join("");
     }
     const logClass = item.sev === "fatal" ? "btn small primary danger" : "btn small ghost ta-biz";
-    actions.push(`<a class="${logClass}" href="#/auto/events/logs?cat=alert">${esc(tx("alert.viewLogs", "查看日志"))}</a>`);
+    actions.push(`<a class="${logClass}" href="#/auto/events/logs?cat=alert">${esc(narrow && item.kind === "small_model_fail" ? tx("alert.logsShort", "日志") : tx("alert.viewLogs", "查看日志"))}</a>`);
     return actions.join("");
   }
 
@@ -511,7 +512,7 @@
     const snoozeAria = esc(tx("alert.snoozeAria", "暂隐显示：{summary}", { summary: item.title }));
     const snoozeBtn = item.canSnooze === false
       ? ""
-      : `<button type="button" class="btn small ghost ta-snooze-btn" data-ta-snooze-open="${esc(item.id)}" aria-expanded="false" aria-label="${snoozeAria}">${ico("clock")}<span>${esc(tx("alert.snooze", "暂隐"))}</span></button>`;
+      : `<button type="button" class="btn small ghost ta-snooze-btn" data-ta-snooze-open="${esc(item.id)}" aria-expanded="false" aria-label="${snoozeAria}">${ico("clock")}<span class="narrow-hide">${esc(tx("alert.snooze", "暂隐"))}</span></button>`;
     const dismissTitle = item.source === "failover"
       ? tx("alert.dismissNotice", "关闭提示")
       : tx("alert.dismiss", "关闭告警");
@@ -531,15 +532,16 @@
       : "";
     const titleHTML = item.href
       ? `<a class="ta-title" href="${esc(item.href)}">${esc(tx("alert.extensionTitle", "{summary}，点击查看设置", { summary: item.title }))}</a>`
-      : `<strong class="ta-title">${esc(item.title)}</strong>`;
+      : `<strong class="ta-title">${esc(ctx.narrow && item.shortTitle || item.title)}</strong>`;
     const reasonHTML = item.reason ? `<span class="ta-reason">${esc(item.reason)}</span>` : "";
     const titleAttr = item.titleAttr ? ` title="${esc(item.titleAttr)}"` : "";
+    const mainTag = ctx.narrow && !item.href ? "button" : "div";
     const iconHTML = item.icon ? ico(item.icon, "ta-ico") : "";
     return `<div class="ta-row" data-sev="${esc(item.sev)}" data-alert-id="${esc(item.id)}" data-alert-source="${esc(item.source)}">
-      <div class="ta-main"${titleAttr}>
+      <${mainTag} ${mainTag === "button" ? 'type="button" class="ta-main touch-hit"' : 'class="ta-main"'}${titleAttr}>
         ${iconHTML}
-        <div class="ta-text">${titleHTML}${reasonHTML}${mutedBadge}</div>
-      </div>
+        <span class="ta-text">${titleHTML}${reasonHTML}${mutedBadge}</span>
+      </${mainTag}>
       <div class="ta-acts">${rowActionsHTML(item, ctx)}</div>
     </div>`;
   }

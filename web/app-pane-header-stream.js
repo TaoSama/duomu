@@ -90,7 +90,8 @@ duomuApp.register(function* (shared) {
       const retryLabel = retries === 1
         ? (globalThis.DuomuI18n?.t("pane.errorRetryOne") ?? "自动重试 1 次后仍失败")
         : retries > 1 ? (globalThis.DuomuI18n?.t("pane.errorRetryMany", { n: retries }) ?? `自动重试 ${retries} 次后仍失败`) : "";
-      (0, shared.$)("#worker-error-title").textContent = [shared.STATUS_LABEL[status] || status, retryLabel].filter(Boolean).join(" · ");
+      const title = (0, shared.esc)([shared.STATUS_LABEL[status] || status, retryLabel].filter(Boolean).join(" · "));
+      (0, shared.$)("#worker-error-title").innerHTML = `<span class="narrow-hide">${title}</span><button type="button" class="narrow-only banner-detail touch-hit"><span class="banner-label">${title}</span></button>`;
       const errPre = (0, shared.$)("#worker-error-text");
       errPre.textContent = errorText;
       errPre.hidden = !errorText;
@@ -105,7 +106,9 @@ duomuApp.register(function* (shared) {
           retryBtn.dataset.ext = worker.conv ? String(worker.conv).split(":")[0] : "";
           retryBtn.dataset.conv = worker.conv || "";
           const label = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
-          retryBtn.innerHTML = `${(0, shared.esc)(label)}${(0, shared.ico)("chevron-down")}`;
+          const shortLabel = globalThis.DuomuI18n?.t("conv.retryChannelShort") ?? label;
+          retryBtn.setAttribute("aria-label", label);
+          retryBtn.innerHTML = `<span class="narrow-hide">${(0, shared.esc)(label)}</span><span class="narrow-only">${(0, shared.esc)(shortLabel)}</span>${(0, shared.ico)("chevron-down")}`;
         }
       }
     }
