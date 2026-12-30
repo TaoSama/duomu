@@ -123,10 +123,8 @@ func (sp *Super) updateConvTriggerLocked(t *Trigger, update func(*Trigger)) bool
 // database does not add one on every tick.
 func (sp *Super) failConvRetryOldSessionLocked(t *Trigger, w *Worker, convID string) {
 	if sp.updateConvTriggerLocked(t, func(tr *Trigger) {
-		tr.Status = "failed"
+		tr.failConvLaunch()
 		tr.Targets = nil
-		tr.ConvChannel = nil
-		tr.ConvRetryWorker = nil
 	}) {
 		sp.notifyConvOldSessionStillRunningLocked(w, convID, t.ID)
 	}
