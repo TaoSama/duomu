@@ -244,10 +244,28 @@ duomuApp.register(function* (shared) {
     };
     input.addEventListener("compositionend", endComposition);
     input.addEventListener("blur", endComposition);
+    // A quote takes the shortcuts' row in the main chat, and the space above and below the text
+    // changes with it. The height set for the old space would cut a line or leave a gap.
+    let space;
+    const refit = () => {
+      const { paddingTop, paddingBottom } = getComputedStyle(input);
+      const now = parseFloat(paddingTop) + parseFloat(paddingBottom);
+      if (space !== undefined && now !== space) {
+        // At its full height the box cannot take the new space: a reader at the end stays at the end.
+        const atEnd = input.scrollTop + input.clientHeight + Math.max(0, now - space) >= input.scrollHeight - 1;
+        requestAnimationFrame(() => {
+          input._len = Infinity;
+          grow(input);
+          if (atEnd) input.scrollTop = input.scrollHeight;
+        });
+      }
+      space = now;
+    };
     new ResizeObserver(() => {
       // ResizeObserver runs before paint, after this frame's animation callbacks.
       cancelAnimationFrame(frame);
       draw();
+      if (input.id === "super-input") refit();
     }).observe(input);
   }
 
