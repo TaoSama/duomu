@@ -20,7 +20,7 @@
     const retry = { label: tx("common.retry", "重试"), attr: "data-wb-card-retry", value: id };
     const hooks = (label) => ({ label, attr: "data-wb-link", value: "auto:hooks" });
     const settings = (label, field) => ({ label, attr: "data-wb-edit", value: id, field });
-    const old = card?.at && card.metrics?.length ? ago(card.at, now) : "";
+    const old = card?.at && card.metrics?.length ? ago(newestAt(card), now) : "";
     const showing = old ? tx("wb.cardShowing", "，数据是{ago}的", { ago: old }) : "";
     const viaExtension = m.kind === "extension" || !m.feed;
     switch (card?.state) {

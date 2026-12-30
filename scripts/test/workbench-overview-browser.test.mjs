@@ -202,6 +202,18 @@ test("when the hub does not answer, the figures stay, say so, and recover", asyn
   assert.equal(await page.evaluate(() => window.cardReads[0]), "?refresh=ledger", "a card's retry reads that card");
 });
 
+test("a card that fails tells the age of its figures, not of the last read", async (t) => {
+  const old = "2026-12-19T15:50:00Z", metric = { label: "New", value: "7" };
+  const page = await openOverview(t, {
+    books: { state: "failed", at: "2026-12-30T15:57:00Z", metrics: [{ ...metric, at: old }] },
+    ledger: { state: "signin", at: "2026-12-30T15:57:00Z", source_at: old, metrics: [metric] },
+    router: { state: "failed", at: "2026-12-30T15:57:00Z", metrics: [metric] } });
+  const says = (id, text) => page.locator(`[data-wb-tile="${id}"] .is-bad`, { hasText: text }).waitFor();
+  await says("books", "暂时连不上，数据是11 天前的");
+  await says("ledger", "密钥已失效，数据是11 天前的");
+  await says("router", "暂时连不上，数据是1 分钟前的"); // the source tells no time
+});
+
 test("a hidden page asks for nothing until it shows again", async (t) => {
   const page = await openOverview(t, { books: { state: "loading" } });
   await page.waitForSelector('[data-wb-tile="books"] .spinner');
@@ -252,9 +264,11 @@ for (const [width, height] of [[768, 1000], [360, 780], [390, 844], [1440, 900]]
   const long = (n) => ({ state: "ready", at, metrics: Array.from({ length: n }, (_, i) => ({ label: "Meter " + i, value: "-99999.99 kWh" })) });
   const plain = (n) => ({ state: "ready", at, metrics: Array.from({ length: n }, (_, i) => ({ label: "Reading " + i, value: `${20 + i}.5 °C` })) });
   const sets = [{ books: plain(6), ledger: { ...long(4), state: "signin" }, router: { state: "unset" } },
-    { books: { ...long(5), state: "signin" }, ledger: plain(2), router: { ...plain(3), state: "failed" } }];
+    { books: { ...long(5), state: "signin" }, ledger: plain(2), router: { ...plain(3), state: "failed" } },
+    { books: plain(2), ledger: plain(1), router: { state: "unset" } }];
+  const modules = { books: { title: "Home Assistant" }, ledger: { title: "模型网关用量统计" }, router: { title: "Router Proxy 路由代理" } };
   for (const lang of ["zh", "en"]) for (const cards of sets) {
-    const page = await openOverview(t, cards, { lang, width, height });
+    const page = await openOverview(t, cards, { lang, width, height, modules });
     await page.waitForSelector('[data-wb-tile="ledger"] .wb-fig');
     const bad = await page.evaluate(() => {
       const seen = (el) => !!el && getComputedStyle(el).display !== "none" && el.getClientRects().length > 0;
@@ -268,7 +282,7 @@ for (const [width, height] of [[768, 1000], [360, 780], [390, 844], [1440, 900]]
           if (Math.min(p.r, q.r) - Math.max(p.x, q.x) > 1 && Math.min(p.b, q.b) - Math.max(p.y, q.y) > 1) out.push(`${id}: ${p.is} over ${q.is}`);
         }));
         const name = tile.querySelector(".wb-tile-name > span:last-child");
-        if (name.clientWidth < Math.min(name.scrollWidth, 48)) out.push(`${id}: name ${name.clientWidth}px`);
+        if (name.scrollWidth > name.clientWidth) out.push(`${id}: name ${name.clientWidth}px of ${name.scrollWidth}`);
         const problem = tile.querySelector(".is-bad > span");
         if (problem && problem.scrollWidth > problem.clientWidth + 1) out.push(`${id}: cut "${problem.textContent}"`);
       }
@@ -276,5 +290,35 @@ for (const [width, height] of [[768, 1000], [360, 780], [390, 844], [1440, 900]]
     });
     assert.deepEqual(bad, [], lang);
     await page.context().close();
+  }
+});
+
+for (const width of [768, 820, 900]) test(`the sample cards show names, states and shortcuts in full at ${width}`, async (t) => {
+  for (const lang of ["zh", "en"]) {
+    const context = await browser.newContext({ viewport: { width, height: 1000 }, locale: lang === "en" ? "en-US" : "zh-CN", serviceWorkers: "block", reducedMotion: "reduce" });
+    t.after(() => context.close());
+    await context.route("**/*", (route) => route.abort());
+    await installDemoRoute(context);
+    await context.addInitScript((lg) => localStorage.setItem("duomu.lang", JSON.stringify(lg)), lang);
+    const page = await context.newPage();
+    await page.goto("http://collie-test.local/#/wb/_/modules");
+    await page.locator('[data-wb-shortcut="machines"] .wb-fig').first().waitFor();
+    const bad = await page.evaluate(() => {
+      const out = [...document.querySelectorAll(".wb-tile-name > span:last-child, .wb-tile .wb-card-state > span, .wb-shortcut-title")]
+        .filter((el) => el.scrollWidth > el.clientWidth).map((el) => `cut "${el.textContent}"`);
+      for (const card of document.querySelectorAll(".wb-shortcut-card")) {
+        const texts = [...card.querySelectorAll(".wb-shortcut-title, .wb-fig dt > :not(.visually-hidden), .wb-fig dd > *")].map((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return { text: el.textContent, box: range.getBoundingClientRect() };
+        });
+        texts.forEach((a, i) => texts.slice(i + 1).forEach((b) => {
+          const beside = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1;
+          if (beside && Math.max(a.box.left, b.box.left) - Math.min(a.box.right, b.box.right) < 2) out.push(`"${a.text}" runs into "${b.text}"`);
+        }));
+      }
+      return out;
+    });
+    assert.deepEqual(bad, [], lang);
   }
 });

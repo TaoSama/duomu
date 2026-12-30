@@ -3777,7 +3777,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           { label: t("本周累计", "This week"), value: "18.4 km" },
         ]),
         books: card(8, [{ label: t("本周新增", "New this week"), value: "7" }, { label: t("待整理", "To sort"), value: "3" }]),
-        ledger: card(4 * 60, [{ label: t("本月支出", "Spent"), value: t("2,340 元", "$320") }, { label: t("预算剩余", "Left"), value: "41%" }]),
+        ledger: card(4 * 60, [{ label: t("本月支出", "Spent"), value: t("2,340 元", "320 USD") }, { label: t("预算剩余", "Left"), value: "41%" }]),
         router: { state: "unset" },
       } });
     }
