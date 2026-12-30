@@ -1,7 +1,6 @@
 // Root tabs on the phone stay drawn when left: coming back must not rebuild
 // them, move their scroll position or disturb the tab on screen.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { launchChromium, openMobile5TabDemo } from "./mobile-5tab-browser-harness.mjs";
 
@@ -200,52 +199,6 @@ test("a parked chat waits for a quiet moment to redraw, and is current in the fi
   await receive(page, ["second late message"]);
   await page.waitForFunction(() => document.querySelector("#super-thread").textContent.includes("second late message"));
   assert.deepEqual(await visible(page), ["v-more"]);
-});
-
-// Opens the page on More with a long chat behind it; touchAt: slice after which a finger comes down.
-async function warmLongChat(t, touchAt) {
-  const { context, page } = await openMobile5TabDemo(browser, t);
-  const demo = await readFile(new URL("demo.js", process.env.DUOMU_TEST_DEMO_DIR ? `file://${process.env.DUOMU_TEST_DEMO_DIR}/` : new URL("../../docs/demo/", import.meta.url)), "utf8");
-  const long = 'Array.from({ length: 150 }, (_, i) => ({ id: "e9" + (1000 + i), role: "collie", thread: "chat:main", text: "long chat " + i, at: new Date().toISOString() }))';
-  const body = demo.replace("    entries, read: readPosition(),", `    entries: [...entries, ...${long}], read: { id: "e91149", latest: "e91149", unread: 0, first_unread: "" },`);
-  assert.notEqual(body, demo);
-  await context.route("**/demo.js*", (route) => route.fulfill({ contentType: "text/javascript; charset=utf-8", body }));
-  await context.addInitScript((at) => {
-    window.__rows = [];
-    addEventListener("DOMContentLoaded", () => {
-      const thread = document.querySelector("#super-thread");
-      new MutationObserver(() => {
-        window.__rows.push(thread.querySelectorAll(".msg").length);
-        if (window.__rows.length !== at) return;
-        const touch = () => dispatchEvent(new Event("pointerdown"));
-        touch();
-        setInterval(touch, 100);
-      }).observe(thread, { childList: true });
-    });
-  }, touchAt);
-  await page.goto(page.url().replace(/#.*/, "&long#/more"));
-  return page;
-}
-const lastRow = (page) => page.evaluate(() => document.querySelector("#super-thread").textContent.includes("long chat 149"));
-
-test("a long chat is drawn ahead of time in slices", async (t) => {
-  const page = await warmLongChat(t, 0);
-  await page.waitForFunction(() => document.querySelector("#super-thread").textContent.includes("long chat 149"));
-  const rows = await page.evaluate(() => window.__rows), steps = rows.map((n, i) => n - (rows[i - 1] || 0));
-  assert.ok(Math.max(...steps) <= 45, `rows per slice: ${steps}`);
-  assert.deepEqual(await visible(page), ["v-more"]);
-});
-
-test("a finger on the page holds the next slice back, and the chat is whole when opened then", async (t) => {
-  const page = await warmLongChat(t, 2);
-  await page.waitForFunction(() => window.__rows.length >= 2);
-  await page.waitForTimeout(1500);
-  assert.equal(await page.evaluate(() => window.__rows.length), 2);
-  assert.equal(await lastRow(page), false);
-  await tap(page, "chat");
-  assert.deepEqual([await visible(page), await lastRow(page)], [["v-duomu"], true]);
-  const end = await page.evaluate(() => { const list = document.querySelector("#super-thread").parentElement; return list.scrollHeight - list.scrollTop - list.clientHeight; });
-  assert.ok(end < 40, `opened ${end}px above the newest message`);
 });
 
 for (const unread of [false, true]) {

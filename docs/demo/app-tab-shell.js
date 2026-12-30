@@ -171,7 +171,6 @@ duomuApp.register(function* (shared) {
         const left = lastInput + QUIET_MS - performance.now();
         wait = left > 0 ? left : -1;
       }
-      return version === epoch;
     };
     for (const id of WARM_ORDER) {
       await idle();
@@ -182,7 +181,7 @@ duomuApp.register(function* (shared) {
         const node = viewNode(rootView(id));
         if (!node?.hidden) continue;
         park(id, node);
-        const drawn = await methods.warm({ idle });
+        const drawn = await methods.warm();
         if (version !== epoch || !nodes.has(id)) continue;
         if (drawn === false) { unpark(id); continue; }
         await idle();

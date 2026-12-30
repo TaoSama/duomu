@@ -237,7 +237,6 @@ duomuApp.register(function* (shared) {
     if (shared.view === "collie") renderSuper(opts); else shared.tabShell?.parkedStale("chat");
   }
   function renderSuper(opts) {
-    if (opts?.first) { renderSuperMain(opts); return; } // the rest comes with the last slice
     typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
     (0, shared.discardCoveredDraw)(drawLiveChat);
     shared.renderRouterFailover?.();
@@ -365,7 +364,7 @@ duomuApp.register(function* (shared) {
   }
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) return;
-    drawnSup = opts?.first ? null : shared.sup;
+    drawnSup = shared.sup;
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     const wasReadingHistory = shared.readingHistory;
@@ -374,8 +373,7 @@ duomuApp.register(function* (shared) {
     const box = (0, shared.$)("#super-thread"), wk = (0, shared.$)("#super-working"), crew = crewStrip;
     const scroller = box.parentElement;
     const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= shared.AT_BOTTOM_PX;
-    // first: only so many messages from the top, while the chat is drawn ahead of time.
-    const allEntries = opts?.first ? (0, shared.chatEntries)().slice(0, opts.first) : (0, shared.chatEntries)();
+    const allEntries = (0, shared.chatEntries)();
     const read = shared.superRead.read;
     const water = shared.superRead.waterline(allEntries);
     const unread = water.unread;

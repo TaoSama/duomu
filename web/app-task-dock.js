@@ -271,5 +271,5 @@ duomuApp.register(function* (shared) {
   syncLayoutMetrics();
   narrowMQ.addEventListener("change", syncSize);
 
-  const taskDock = { get pinned() { return pinned; }, get collapsed() { return collapsed; }, get pinHTML() { return pinMarkup(); }, canRestore, dockSpace, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, syncLayoutMetrics, focusPinned, activate };
+  const taskDock = { get pinned() { return pinned; }, get collapsed() { return collapsed; }, get pinHTML() { return pinMarkup(); }, canRestore, dockSpace, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
 });
