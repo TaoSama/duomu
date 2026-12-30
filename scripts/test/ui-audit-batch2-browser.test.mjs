@@ -80,14 +80,16 @@ test("landscape rail + P1-1: 52px rail, 44x44 targets, 99+ badge, rotation, draw
     assert.equal(m.tabs.find((x) => x.id === "chat")?.current, "page");
     assert.equal(m.overflowX, false);
 
-    // 99+ badge and icon remain inside the 52px rail without clipping.
+    // 99+ badge and icon remain inside the 52px rail without clipping, and inbox badge stays neutral gray with or without @me.
     const badgeFit = await page.evaluate(() => {
-      const badge = document.getElementById("mob-badge-inbox");
+      const badge = document.getElementById("mob-badge-inbox"), rail = document.getElementById("mob-tabbar").getBoundingClientRect();
       badge.hidden = false; badge.classList.remove("is-dot"); badge.textContent = "99+";
-      const rail = document.getElementById("mob-tabbar").getBoundingClientRect();
-      return { railL: rail.left, railR: rail.right, icoL: badge.closest(".mob-tab-ico").getBoundingClientRect().left, badgeR: badge.getBoundingClientRect().right };
+      const probe = document.createElement("span"); probe.style.cssText = "background:var(--fg-3);color:var(--bg)"; document.body.append(probe);
+      const p = getComputedStyle(probe), isGray = () => { const cs = getComputedStyle(badge); return cs.backgroundColor === p.backgroundColor && cs.color === p.color; };
+      badge.classList.remove("is-info"); const grayMention = isGray(); badge.classList.add("is-info"); const grayPlain = isGray(); probe.remove();
+      return { railL: rail.left, railR: rail.right, icoL: badge.closest(".mob-tab-ico").getBoundingClientRect().left, badgeR: badge.getBoundingClientRect().right, gray: grayMention && grayPlain };
     });
-    assert.ok(badgeFit.icoL >= badgeFit.railL && badgeFit.badgeR <= badgeFit.railR + 1, `99+ badge fits (${JSON.stringify(badgeFit)})`);
+    assert.ok(badgeFit.icoL >= badgeFit.railL && badgeFit.badgeR <= badgeFit.railR + 1 && badgeFit.gray, `99+ badge fits and is gray (${JSON.stringify(badgeFit)})`);
 
     // Rail stays visible on file view and inbox detail.
     for (const route of ["#/file?path=list.go", "#/tasks", "#/more", "#/wb"]) {
