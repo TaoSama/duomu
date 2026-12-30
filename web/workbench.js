@@ -220,7 +220,7 @@
       if (!viewReady && pendingScroll) return;
       markUserScroll();
     }, { passive: true });
-    const { messagesPage, completedTasksPage, pages, shell } = window.duomuWorkbenchShell;
+    const { messagesPage, completedTasksPage, pages, shell, webCompanion } = window.duomuWorkbenchShell;
     const views = window.duomuWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     $("#wb-switcher [data-wb-close-switcher]").innerHTML = ico("x");
@@ -271,6 +271,7 @@
     // the frame, or a new tab, gets its address when it opens.
     async function enterURL(m) { return (await api("/api/wb/enter", { body: { id: m.id } })).url; }
     async function openTab(m) {
+      if (!/^https?:\/\//i.test(m.url) || !host(m.url)) { toast(tx("wb.badAddress", "这个网址打不开，去设置里改一下"), "attn"); return; }
       if (!m.hub_login) { window.open(m.url, "_blank", "noopener,noreferrer"); return; }
       const w = window.open("", "_blank"); // before the await, or it counts as a popup
       if (w) w.opener = null;
@@ -694,6 +695,10 @@
       }
       const openModBtn = e.target.closest("[data-wb-open-mod]");
       if (openModBtn) {
+        if (openModBtn.matches("a")) {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+        }
         const target = mod(openModBtn.dataset.wbOpenMod);
         if (target?.kind === "web") openTab(target);
         return;
@@ -755,7 +760,7 @@
       else if (t.hasAttribute("data-wb-newgroup")) guard(newGroup)();
       else if (t.hasAttribute("data-wb-open")) {
         const current = mod(cur);
-        const web = current?.kind === "web" ? current : mod(current?.open_web_id);
+        const web = current?.kind === "web" ? current : webCompanion(cfg.modules, current);
         if (web?.kind === "web") openTab(web);
       } else if (t.hasAttribute("data-wb-fit")) frame?.fit();
       else if (t.hasAttribute("data-wb-full")) frame?.fullscreen();

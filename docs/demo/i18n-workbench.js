@@ -31,6 +31,7 @@
     "wb.searchResultsAria": ["搜索结果", "Search results"],
     "wb.kindReadings": ["读数", "Readings"],
     "wb.openWeb": ["打开网页", "Open website"],
+    "wb.badAddress": ["这个网址打不开，去设置里改一下", "This address can't be opened. Fix it in Settings"],
     "wb.agentReadable": ["Agent 可读", "Readable by agents"],
     "wb.searchWorkbench": ["搜索工作台", "Search workbench"],
     "wb.search": ["搜索", "Search"],
