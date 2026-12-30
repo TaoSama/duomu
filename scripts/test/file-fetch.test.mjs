@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import http from "node:http";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 function fileFetch(fetch, options = {}) {
   let shared;

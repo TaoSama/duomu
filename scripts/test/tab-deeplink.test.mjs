@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const navSource = readFileSync(new URL("../../web/app-navigation.js", import.meta.url), "utf8");
 const shellViewsSource = readFileSync(new URL("../../web/shell-views.js", import.meta.url), "utf8");
 
-function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/collie", narrow = true } = {}) {
+function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/duomu", narrow = true } = {}) {
   const storeData = new Map([["autoTab", autoTab], ["devTab", devTab]]);
   const location = { hash, pathname: "/", search: "" };
   const pushCalls = [], replaceCalls = [];
@@ -110,7 +110,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
       },
     },
     duomuShare: { request: () => false },
-    duomuTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "" },
+    duomuTaskDelivery: { deliveryLink: /^#\/duomu\?delivery=/, deliveryPath: () => "" },
     location,
     history,
     document: { body: { classList: { toggle() {} } }, addEventListener() {} },
@@ -284,7 +284,7 @@ test("canonical and legacy map links keep the main KB tab while the engine is on
   const off = navigationFixture({ autoTab: "inbox" });
   off.shared.kbTabAvailable = () => false;
   off.navigate("#/kb");
-  assert.equal(off.location.hash, "#/collie");
+  assert.equal(off.location.hash, "#/duomu");
 });
 
 test("desktop restores the extension for a saved legacy settings route while off", () => {
@@ -314,10 +314,10 @@ test("sidebar footer devices icon button always targets #/devices/machines and f
     for (const savedTab of ["connect", "stats"]) {
       const { shared, calls, storeData, navigate } = navigationFixture({
         devTab: savedTab,
-        hash: narrow ? "#/" : "#/collie",
+        hash: narrow ? "#/" : "#/duomu",
         narrow,
       });
-      navigate(narrow ? "#/" : "#/collie");
+      navigate(narrow ? "#/" : "#/duomu");
       navigate(href);
       assert.equal(shared.view, "devices");
       assert.equal(shared.devTab, "machines");
@@ -357,7 +357,7 @@ test("sidebar footer devices icon button always targets #/devices/machines and f
 test("changelog deep link renders on desktop and mobile, restores on desktop, and closes cleanly", () => {
   for (const narrow of [false, true]) {
     const { shared, calls, storeData, navigate } = navigationFixture({ narrow });
-    navigate(narrow ? "#/" : "#/collie");
+    navigate(narrow ? "#/" : "#/duomu");
     navigate("#/changelog");
     assert.equal(shared.view, "changelog");
     assert.equal(storeData.get("last"), "#/changelog");

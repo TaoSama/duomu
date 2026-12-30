@@ -1158,7 +1158,7 @@ duomuApp.register(function* (shared) {
     if (target.fallback) {
       if (shared.topicReaderName) shared.dismissRun();
       if (shared.view !== "collie") {
-        location.hash = "#/collie";
+        location.hash = duomuMainRoute.home;
         shared.route();
       }
     }

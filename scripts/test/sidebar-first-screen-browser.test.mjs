@@ -25,7 +25,7 @@ async function openSidebar(t, name) {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(DEMO_URL + "?clean#/collie");
+  await page.goto(DEMO_URL + "?clean#/duomu");
   await page.locator("#super-thread .msg").first().waitFor();
   t.after(() => assert.deepEqual(errors, []));
   if (name === "phone") await page.evaluate(() => window.__app.openMobileDrawer());

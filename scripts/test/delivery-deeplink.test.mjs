@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 import { readAppSource } from "./app-source.cjs";
 
-const hashFor = (path) => "#/collie?delivery=" + encodeURIComponent(path);
+const hashFor = (path) => "#/duomu?delivery=" + encodeURIComponent(path);
 const app = readAppSource();
 const routeSource = app.slice(app.indexOf("  const duomuEntryLink"), app.indexOf("  function route()"));
 const deliverySource = readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8");
@@ -14,7 +14,7 @@ function routeFixture() {
   const reads = [], opened = [], notices = [];
   const state = {
     window: { duomuIcons: {} },
-    location: { hash: "#/collie" }, taskAuthenticated: true, active: null, panelOpen: false,
+    location: { hash: "#/duomu" }, taskAuthenticated: true, active: null, panelOpen: false,
     narrow: () => false,
     history: { state: null },
     prevHistoryHash: () => "",
@@ -104,8 +104,8 @@ test("delivery hash decodes once and rejects unsafe paths before reading tasks",
   const invalid = [
     ...["/tasks/review.md", "C:/tasks/review.md", "tasks/../review.md", "tasks/done/../review.md",
       "tasks/with\\slash.md", "tasks/line\n.md", "tasks/null\0.md", "tasks/del\u007f.md", "tasks/nel\u0085.md"].map(hashFor),
-    "#/collie?delivery=%FF", "#/collie?delivery=tasks%2Freview.md&delivery=tasks%2Fother.md",
-    "#/collie?delivery=tasks%252Freview.md",
+    "#/duomu?delivery=%FF", "#/duomu?delivery=tasks%2Freview.md&delivery=tasks%2Fother.md",
+    "#/duomu?delivery=tasks%252Freview.md",
   ];
   for (const hash of invalid) await visit(hash);
   assert.deepEqual(reads, []);
@@ -151,14 +151,14 @@ test("switching tasks, closing and Back ignore old delivery requests", async () 
   assert.deepEqual(opened.map(({ title }) => title), ["Second"]);
 
   state.active.close();
-  assert.equal(state.location.hash, "#/collie");
+  assert.equal(state.location.hash, "#/duomu");
   await visit();
   assert.equal(opened.length, 1);
 
   const third = visit(hashFor("tasks/third.md"));
   reads[2].resolve("Third");
   await third;
-  await visit("#/collie");
+  await visit("#/duomu");
   assert.equal(state.active, null);
   assert.equal(opened.length, 2);
 
@@ -177,14 +177,14 @@ test("unlisted paths and a delivery 404 leave the task panel open with a readabl
   assert.deepEqual(opened, []);
   assert.equal(state.panelOpen, true);
   assert.match(notices[0], /找不到这项交付/);
-  assert.equal(state.location.hash, "#/collie");
+  assert.equal(state.location.hash, "#/duomu");
 
   const archived = visit(hashFor("tasks/done/review.md"));
   reads[1].resolve("Review");
   await archived;
   state.active.close({ status: 404 });
   assert.equal(notices[1], notices[0]);
-  assert.equal(state.location.hash, "#/collie");
+  assert.equal(state.location.hash, "#/duomu");
 });
 
 test("failed and closed delivery links pop their history entry when chat is underneath", async () => {
@@ -192,7 +192,7 @@ test("failed and closed delivery links pop their history entry when chat is unde
     const { state, reads, notices, visit } = routeFixture();
     const hash = hashFor("tasks/review.md");
     let wentBack = false;
-    state.prevHistoryHash = () => "#/collie";
+    state.prevHistoryHash = () => "#/duomu";
     state.history = { back() {
       assert.equal(state.location.hash, hash);
       assert.equal(state.panelOpen, failure);
@@ -204,7 +204,7 @@ test("failed and closed delivery links pop their history entry when chat is unde
     await pending;
     if (!failure) state.active.close();
     assert.equal(wentBack, true);
-    await visit("#/collie"); // The popstate and hashchange arrive after history.back().
+    await visit("#/duomu"); // The popstate and hashchange arrive after history.back().
     await visit();
     assert.equal(state.active, null);
     assert.equal(state.panelOpen, failure);
@@ -232,7 +232,7 @@ test("closing a valid mobile delivery link returns to its previous page", async 
 });
 
 test("invalid and missing mobile deliveries keep the task panel open after arriving from another page", async () => {
-  for (const prev of ["#/", "#/wb", "#/p/worker", "#/collie?entry=e12"]) {
+  for (const prev of ["#/", "#/wb", "#/p/worker", "#/duomu?entry=e12"]) {
     // Invalid paths fail before lookup; a 404 can still follow a successful lookup.
     for (const missing of [false, true]) {
       const { state, reads, notices, visit } = routeFixture();
@@ -248,7 +248,7 @@ test("invalid and missing mobile deliveries keep the task panel open after arriv
         await visit(hashFor("notes/review.md"));
         assert.deepEqual(reads, []);
       }
-      assert.equal(state.location.hash, "#/collie");
+      assert.equal(state.location.hash, "#/duomu");
       assert.equal(state.panelOpen, true);
       assert.equal(notices.length, 1);
       assert.match(notices[0], missing ? /找不到这项交付/ : /路径无效/);

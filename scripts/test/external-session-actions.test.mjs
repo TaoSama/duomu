@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const webRoot = new URL("../../web/", import.meta.url);
 const source = readFileSync(new URL("app-external-session-actions.js", webRoot), "utf8");
@@ -63,7 +63,7 @@ function fixture({ realI18n = false, lang = "zh-CN" } = {}) {
     setReply: (value, opts) => { reply = { ...value, _opts: opts }; },
     replayClass: (el, name) => el.classList.add(name),
     route() {
-      if (location.hash === "#/collie") { shared.view = "collie"; shared.extCur = null; return; }
+      if (location.hash === "#/duomu") { shared.view = "collie"; shared.extCur = null; return; }
       if (location.hash === "#/x/x1") { shared.view = "ext"; shared.extCur = "x1"; }
     },
   };
@@ -160,7 +160,7 @@ test("quoteMessageToMain stages a source-labeled main draft without leaving the 
   assert.equal(f.toasts[0].msg, "已引用到主会话");
   assert.equal(f.toasts[0].options.action.label, "前往 →");
   f.toasts[0].options.action.onClick();
-  assert.equal(f.location.hash, "#/collie");
+  assert.equal(f.location.hash, "#/duomu");
   assert.equal(f.shared.view, "collie");
   f.runTimers();
   assert.equal(f.shared.isQuotedToMain("nm:9"), false);
@@ -183,7 +183,7 @@ test("a pane selection is carried to the Duomu composer under its session name",
   const f = fixture();
   f.shared.view = "pane";
   f.shared.quoteSelectionToDuomu("连接池片段");
-  assert.equal(f.location.hash, "#/collie");
+  assert.equal(f.location.hash, "#/duomu");
   assert.equal(f.reply().who, "终端会话 · 订单履约重构");
   assert.equal(f.reply().text, "连接池片段");
 });
@@ -273,7 +273,7 @@ function revealTarget() {
 
 test("result jump waits for a live render, centers the conclusion and clears transient state", () => {
   const f = fixture();
-  f.shared.view = "collie"; f.shared.extCur = null; f.location.hash = "#/collie";
+  f.shared.view = "collie"; f.shared.extCur = null; f.location.hash = "#/duomu";
   f.shared.showExternalResult("x1");
   assert.equal(f.location.hash, "#/x/x1");
   const { wrap, target } = revealTarget();
@@ -329,9 +329,9 @@ test("a pending result reports instead of waiting forever when no compatible con
 
 test("leaving the target route cancels a pending result reveal", () => {
   const f = fixture();
-  f.shared.view = "collie"; f.shared.extCur = null; f.location.hash = "#/collie";
+  f.shared.view = "collie"; f.shared.extCur = null; f.location.hash = "#/duomu";
   f.shared.showExternalResult("x1");
-  f.location.hash = "#/collie";
+  f.location.hash = "#/duomu";
   f.listeners.get("hashchange")();
   const { target } = revealTarget();
   assert.equal(f.shared.revealExternalResultInThread("x1", { _renderedMsgs: [], querySelectorAll: () => [target] }), false);

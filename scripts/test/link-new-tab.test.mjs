@@ -70,7 +70,7 @@ function app({ platform = "Linux x86_64", shared: extra = {}, selection = "" } =
   const context = {
     Element, URL, URLSearchParams,
     navigator: { platform },
-    location: { href: "https://collie.test/#/collie" },
+    location: { href: "https://collie.test/#/duomu" },
     // `selection` is the element the selected text sits in.
     getSelection: () => ({ isCollapsed: !selection,
       containsNode: (node) => { for (let n = selection; n; n = n.parent) if (n === node) return true; return false; } }),

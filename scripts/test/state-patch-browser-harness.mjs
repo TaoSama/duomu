@@ -58,7 +58,7 @@ export function createStatePatchHarness() {
 
   // account.hold(path) keeps answers back until the function it returns is called.
   const STORAGE_FULL = "the test's storage is full";
-  async function open(t, { hash = "#/collie", hubs = [], external = [], history = [], tasks = { files: [] }, completed = { tasks: [] }, hold = [], agents = [], prepare } = {}) {
+  async function open(t, { hash = "#/duomu", hubs = [], external = [], history = [], tasks = { files: [] }, completed = { tasks: [] }, hold = [], agents = [], prepare } = {}) {
     const state = { ...hubState, agents };
     const held = new Map(), asked = [];
     const streams = [], account = {
@@ -145,7 +145,7 @@ export function createStatePatchHarness() {
     };
     const shown = (text) => page.locator("#super-thread", { hasText: text }).first().waitFor({ timeout: 8000 });
     await until(() => streams.length === 1, "the page follows the hub");
-    if (hash === "#/collie") await shown("第一条 😀");
+    if (hash === "#/duomu") await shown("第一条 😀");
     return { page, streams, until, shown, account };
   }
   async function signOutElsewhere(page, account) {

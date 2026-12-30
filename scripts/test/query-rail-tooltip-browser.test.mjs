@@ -16,7 +16,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openApp(t, { width = 1440, height = 900, hash = "#/collie", lang = "zh" } = {}) {
+async function openApp(t, { width = 1440, height = 900, hash = "#/duomu", lang = "zh" } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -111,7 +111,7 @@ test("desktop pane and external session query rail tooltips show both question a
 });
 
 test("Feishu doc reader #fv-wide tooltip stays 'Open in browser' across zh/en language switches without enlarging button", async (t) => {
-  const { page, errors } = await openApp(t, { width: 1440, height: 900, hash: "#/collie", lang: "zh" });
+  const { page, errors } = await openApp(t, { width: 1440, height: 900, hash: "#/duomu", lang: "zh" });
   await page.waitForFunction(() => !!window.duomuLarkReader?.openTask);
   await page.evaluate(() => window.duomuLarkReader.openTask({ task: "demo", artifact: "a1", share: "s1" }));
 

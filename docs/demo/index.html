@@ -10,6 +10,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Duomu">
   <title>Duomu 演示</title>
+  <!-- Before anything is painted: an old address must not show. -->
+  <script src="main-route.js"></script>
   <link rel="icon" href="icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
   <link rel="icon" href="icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="icon-512.png">
@@ -271,7 +273,7 @@
     <!-- ── workbench: pinned pages and Duomu's own, and what agents may read (workbench.js) ── -->
     <section class="view" id="v-wb" hidden>
       <aside class="wb-sidebar">
-        <div class="wb-brand"><span class="wb-mark" aria-hidden="true" data-i18n="wb.mark">工</span><span data-i18n="wb.title">工作台</span><a href="#/collie" data-i18n-title="wb.backDuomu" title="回到 Duomu">Duomu</a></div>
+        <div class="wb-brand"><span class="wb-mark" aria-hidden="true" data-i18n="wb.mark">工</span><span data-i18n="wb.title">工作台</span><a href="#/duomu" data-i18n-title="wb.backDuomu" title="回到 Duomu">Duomu</a></div>
         <nav class="wb-nav" id="wb-nav" data-i18n-aria="wb.navAria" aria-label="工作台"></nav>
         <nav class="wb-side-foot" id="wb-side-foot" data-i18n-aria="wb.settingsAria" aria-label="工作台设置"></nav>
       </aside>
@@ -299,7 +301,7 @@
             <button class="btn small ghost" id="wb-assistant-share" type="button" data-i18n="wb.assistantShare">发送摘要</button>
             <div id="wb-assistant-sent" class="wb-assistant-sent" hidden>
               <div id="wb-assistant-turns"></div>
-              <a class="btn small ghost" href="#/collie" data-wb-exit data-i18n="wb.assistantContinue">在 Duomu 里继续</a>
+              <a class="btn small ghost" href="#/duomu" data-wb-exit data-i18n="wb.assistantContinue">在 Duomu 里继续</a>
             </div>
             <section class="wb-assistant-suggestions">
               <h4 data-i18n="wb.assistantCanAsk">可以问</h4>

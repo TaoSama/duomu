@@ -554,7 +554,7 @@ test("Router standby verification, lag, read-only reason, and legacy status on m
 });
 
 test("single primary shows read-only Router in chat and Connect, confirms each archive before recovery", async (t) => {
-  const page = await open(t, { width: 390, height: 844, mobile: true }, "?ha=single&clean#/collie");
+  const page = await open(t, { width: 390, height: 844, mobile: true }, "?ha=single&clean#/duomu");
   const reason = "Missing <img src=x> " + "a".repeat(100);
   await page.evaluate((reason) => {
     const original = window.fetch;
@@ -584,7 +584,7 @@ test("single primary shows read-only Router in chat and Connect, confirms each a
   assert.ok((await card.innerText()).includes(reason));
   assert.equal(await card.locator("img").count(), 0);
   assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await page.evaluate(() => { location.hash = "#/collie"; });
+  await page.evaluate(() => { location.hash = "#/duomu"; });
   const banner = page.locator("#ha-router-alert");
   await banner.waitFor();
   assert.ok((await banner.innerText()).includes(reason));

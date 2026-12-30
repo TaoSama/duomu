@@ -653,7 +653,7 @@ test("browser E2E (desktop 1280x800 & mobile 390x844): long paste collapse, expa
     const pageErrors = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(`${demoOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${demoOrigin}/#/duomu`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 }).catch((err) => {
       throw new Error(`${cfg.name}: #super-input not visible (${err.message}); pageErrors=${JSON.stringify(pageErrors)}`);
     });
@@ -769,7 +769,7 @@ test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 res
     const pageErrors = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(`${demoOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${demoOrigin}/#/duomu`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
     await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
 
@@ -834,7 +834,7 @@ test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 res
     const pageErrors = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(`${demoOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${demoOrigin}/#/duomu`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#super-thread [data-run]", { state: "visible", timeout: 10000 });
     await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
 
@@ -906,7 +906,7 @@ test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 res
     const pageErrors = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(`${demoOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${demoOrigin}/#/duomu`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
     await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
 

@@ -27,7 +27,7 @@ async function openDemo(t, {
   width,
   height,
   touch = true,
-  hash = "#/collie",
+  hash = "#/duomu",
   lang = "zh",
   theme = "light",
   textSize = "",

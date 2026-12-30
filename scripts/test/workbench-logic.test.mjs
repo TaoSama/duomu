@@ -2,7 +2,7 @@ import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import vm from "./page-vm.mjs";
 
 const hour = 60 * 60 * 1000;
 const day = 24 * hour;
@@ -58,7 +58,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
     ["snoozed", "最近部署"],
     ["event", "定时检查"],
   ]);
-  assert.equal(result.ordered.find((row) => row.kind === "alert").href, "#/collie?entry=e42");
+  assert.equal(result.ordered.find((row) => row.kind === "alert").href, "#/duomu?entry=e42");
   assert.equal(result.ordered.find((row) => row.title === "已触发的定时").href, "#/auto");
   const due = result.ordered.find((row) => row.id === "due");
   assert.equal(due.href, "#/wb/_/item/due");
@@ -119,7 +119,7 @@ test("Today keeps routine timers on the timeline and surfaces active unified ale
   assert.doesNotMatch(html, /正常预定时|正常已触发/);
   assert.match(html, /#\/wb\/_\/item\/e8/);
   assert.match(html, /定时结果待确认/);
-  assert.match(html, /#\/collie\?entry=e9/);
+  assert.match(html, /#\/duomu\?entry=e9/);
   assert.match(html, /定时执行出错/);
   assert.match(html, /data-resource-dismiss="dismiss-e9"/);
   assert.match(html, /data-ta-snooze-open="delivery:collie"/);
@@ -224,10 +224,10 @@ test("Today distinguishes recorded outcomes from progress and a planned release"
   }];
   const results = duomuWorkbenchTodayData.outcomeItems(state, closed, start, end);
   assert.deepEqual(Array.from(results, ({ tag, href }) => [tag, href]), [
-    ["已上线", "#/collie?entry=e4"],
-    ["已发布", "#/collie?entry=e7"],
+    ["已上线", "#/duomu?entry=e4"],
+    ["已发布", "#/duomu?entry=e7"],
     ["已结案", "#/auto/memory?file=tasks%2Fdone%2Fdocs.md"],
-    ["结论", "#/collie?entry=e3"],
+    ["结论", "#/duomu?entry=e3"],
   ]);
   assert.equal(results[2].detail, "已由值班人归档。");
 });

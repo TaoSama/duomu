@@ -21,7 +21,7 @@ duomuApp.register(function* (shared) {
   let decidedTimer = null;
   let pendingDecision;
   let closeDecisionToast = null;
-  const sameChatDecision = (spec) => location.hash === "#/collie" && !spec.startsWith("pane/");
+  const sameChatDecision = (spec) => location.hash === duomuMainRoute.home && !spec.startsWith("pane/");
   function showDecisionError(msg) {
     closeDecisionToast?.();
     closeDecisionToast = (0, shared.toast)(msg, "attn");
@@ -62,7 +62,7 @@ duomuApp.register(function* (shared) {
       } catch (err) {
         if (!current()) return;
         if (err.status !== 404) { lookupFailed(err); return; }
-        if (!byPane) { go("#/collie"); showDecisionError(globalThis.DuomuI18n?.t("dec.notFound") ?? "找不到这个决策"); return; }
+        if (!byPane) { go(duomuMainRoute.home); showDecisionError(globalThis.DuomuI18n?.t("dec.notFound") ?? "找不到这个决策"); return; }
       }
       if (!current()) return;
       const pane = d?.pane || (byPane ? key : "");
@@ -86,7 +86,7 @@ duomuApp.register(function* (shared) {
       if (d && d.kind !== "dialog") {
         // Open directly at the message and keep the target for Forward.
         const alreadyOpen = shared.view === "collie" && shared.current === d.id;
-        go(entryLink ? "#/collie?entry=" + encodeURIComponent(d.id) : "#/collie");
+        go(entryLink ? duomuMainRoute.entry(d.id) : duomuMainRoute.home);
         if (d.status !== "open") showDecided(d);
         if (!entryLink || alreadyOpen) (0, shared.jumpToEntry)(d.id);
         return;
@@ -94,7 +94,7 @@ duomuApp.register(function* (shared) {
       // A dialog no longer on screen: its session if still there, else the chat.
       const session = pane && (0, shared.find)(pane);
       if (session && !paneMissing) go(paneHash(pane));
-      else go("#/collie");
+      else go(duomuMainRoute.home);
       const dialog = d || { kind: "dialog", task: session ? (0, shared.title)(session) : "", status: "done" };
       showDecided(paneMissing ? { ...dialog, status: "gone" } : dialog);
     } finally {

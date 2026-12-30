@@ -367,7 +367,7 @@ test("Item 9.3: attach popover, pending list, mobile drawer, and KB detail more 
       closeBtn,
       () => {},
       { body, activeElement: opener },
-      { hash: "#/collie" },
+      { hash: "#/duomu" },
       (fn) => fn(),
     );
 

@@ -40,8 +40,8 @@ const UNSERVED_PICTURES = new Set(["agent.webp", "architecture-light.svg", "hero
 export const isPageError = (message) => message.type() === "error"
   && !(message.text().startsWith("Failed to load resource") && UNSERVED_PICTURES.has(message.location().url));
 
-export function installDemoRoute(context) {
-  return context.route("http://collie-test.local/**", (route) => {
+export function installDemoRoute(context, origin = "http://collie-test.local") {
+  return context.route(origin + "/**", (route) => {
     const url = new URL(route.request().url());
     const rel = url.pathname === "/" ? "/index.html" : url.pathname;
     const full = path.join(demoDir, rel);
@@ -59,7 +59,7 @@ export function installDemoRoute(context) {
 export async function openDemoPage(browser, options = {}) {
   const {
     width = 1280, height = 900, mobile = false, locale = "zh-CN",
-    query = "", hash = "#/collie",
+    query = "", hash = "#/duomu",
   } = options;
   const context = await browser.newContext({
     viewport: { width, height },

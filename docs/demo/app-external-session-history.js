@@ -659,7 +659,7 @@ duomuApp.register(function* (shared) {
     hist = hist.filter((x) => x.id !== hid);
     lastHistSig = "";
     renderHist();
-    if (shared.store.get("last") === location.hash) shared.store.set("last", "#/collie");
+    if (shared.store.get("last") === location.hash) shared.store.set("last", duomuMainRoute.home);
     (0, shared.goBack)(true);
   });
   const extName = (e) => e.title || (e.cwd ? e.cwd.split("/").filter(Boolean).pop() : "") || shared.KIND_LABEL[e.kind] || e.kind;

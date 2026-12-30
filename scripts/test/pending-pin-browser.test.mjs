@@ -57,7 +57,7 @@ async function openFixture(browser, viewport, theme, lang, { topic = false, skin
   });
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(origin + (topic ? "/?clean&topic#/collie" : "/?clean#/collie"), { waitUntil: "domcontentloaded" });
+  await page.goto(origin + (topic ? "/?clean&topic#/duomu" : "/?clean#/duomu"), { waitUntil: "domcontentloaded" });
   await page.locator("#super-thread .reply-check").waitFor();
   return { page, context, errors, mobile };
 }

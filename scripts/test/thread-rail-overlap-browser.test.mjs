@@ -140,7 +140,7 @@ function rectsOverlap(a, b, tol = 0.5) {
   return !(a.right <= b.left + tol || a.left >= b.right - tol || a.bottom <= b.top + tol || a.top >= b.bottom - tol);
 }
 
-async function openPatchedDemo(t, { width, height, touch = false, hash = "#/collie", enrich = true }) {
+async function openPatchedDemo(t, { width, height, touch = false, hash = "#/duomu", enrich = true }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: touch ? 2 : 1,

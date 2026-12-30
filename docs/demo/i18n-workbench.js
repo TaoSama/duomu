@@ -212,7 +212,7 @@
     "wb.briefViewPending": ["查看待确认事项", "View pending item"],
     "wb.briefPending": ["时间线有 {n} 件待你确认，最早的一件来自 {time}，可以先看 {link}", "{n} items awaiting confirmation on the timeline (earliest at {time}): {link}"],
     "wb.briefNoPending": ["这天的时间线暂无待确认记录", "No pending confirmations on this day"],
-    "wb.briefEarlier": ["，另有 <a href=\"#/collie\">{n} 件较早的事</a>待确认。", "; plus <a href=\"#/collie\">{n} earlier items</a>."],
+    "wb.briefEarlier": ["，另有 <a href=\"{href}\">{n} 件较早的事</a>待确认。", "; plus <a href=\"{href}\">{n} earlier items</a>."],
     "wb.briefTimersLoading": ["正在读取定时安排。", "Loading scheduled timers."],
     "wb.briefTimersErr": ["暂时无法读取定时安排。", "Couldn't load scheduled timers."],
     "wb.briefTimersTomorrow": ["明天有 {n} 项定时，最近的一项 {time} 触发：{link}。", "{n} timers scheduled tomorrow; next at {time}: {link}."],

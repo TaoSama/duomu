@@ -368,6 +368,7 @@ function loadApp(expose, extra = {}, local = {}) {
   boot.source = boot.source.replace(marker, "\n  globalThis.__duomuTest = { " + bindings + " };\n});");
   // The scripts app.js uses go first, as on the page.
   vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(root, "web/main-route.js"), "utf8"), ctx, { filename: "web/main-route.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/icons.js"), "utf8"), ctx, { filename: "web/icons.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/tasks.js"), "utf8"), ctx, { filename: "web/tasks.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/task-delivery.js"), "utf8"), ctx, { filename: "web/task-delivery.js" });

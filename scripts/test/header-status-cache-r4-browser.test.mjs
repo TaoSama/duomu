@@ -137,7 +137,7 @@ test("Browser R4 P1-1 full localStorage quota preserves valid 82% cache when 86%
     const tabA = await ctx.newPage();
     tabA.on("pageerror", (e) => errors.push(e.stack || e.message));
 
-    await tabA.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await tabA.goto(`${srv.origin}/#/duomu`, { waitUntil: "domcontentloaded" });
     await tabA.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith("duomu.header-status-cache.") && (localStorage.getItem(k) || "").includes("82%")));
 
     // Fill remaining same-origin localStorage quota so a new cache key hits real QuotaExceededError.
@@ -171,7 +171,7 @@ test("Browser R4 P1-1 full localStorage quota preserves valid 82% cache when 86%
     // Cold Tab B with hanging request must still hydrate 82% (never blank).
     const tabB = await ctx.newPage();
     tabB.on("pageerror", (e) => errors.push(e.stack || e.message));
-    await tabB.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await tabB.goto(`${srv.origin}/#/duomu`, { waitUntil: "domcontentloaded" });
     await tabB.waitForFunction(() => (document.querySelector("#v-duomu [data-hdr-slots]")?.textContent || "").includes("82%"));
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -227,14 +227,14 @@ test("Browser R4 P1-2 cold load on plain LAN HTTP re-enumerates vanished key and
       const t = setTimeout(() => rej(new Error("Tab A did not pause before getItem")), 10_000);
       cdpA.once("Debugger.paused", () => { clearTimeout(t); res(); });
     });
-    const gotoA = tabA.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    const gotoA = tabA.goto(`${srv.lanOrigin}/#/duomu`, { waitUntil: "domcontentloaded" });
     await Promise.race([paused, gotoA.catch((e) => { throw e; }).then(() => paused)]);
 
     // While Tab A is frozen between key enumeration and value read, Tab B writes 86% and deletes old-82.
     const tabB = await ctx.newPage();
     tabB.on("pageerror", (e) => errors.push(e.stack || e.message));
     serveFresh = true;
-    await tabB.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await tabB.goto(`${srv.lanOrigin}/#/duomu`, { waitUntil: "domcontentloaded" });
     const envB = await tabB.evaluate(() => ({ secure: window.isSecureContext, locks: typeof navigator.locks }));
     assert.equal(envB.secure, false);
     assert.equal(envB.locks, "undefined");
@@ -313,14 +313,14 @@ test("Browser R5 snapshot key enumeration never calls Storage.key(i) and survive
       const t = setTimeout(() => rej(new Error("Tab A did not pause after Object.keys(localStorage) snapshot")), 10_000);
       cdpA.once("Debugger.paused", () => { clearTimeout(t); res(); });
     });
-    const gotoA = tabA.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    const gotoA = tabA.goto(`${srv.lanOrigin}/#/duomu`, { waitUntil: "domcontentloaded" });
     await Promise.race([paused, gotoA.catch((e) => { throw e; }).then(() => paused)]);
 
     // While Tab A is frozen right after taking its key snapshot, Tab B replaces old-82 with 86%.
     const tabB = await ctx.newPage();
     tabB.on("pageerror", (e) => errors.push(e.stack || e.message));
     serveFresh = true;
-    await tabB.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
+    await tabB.goto(`${srv.lanOrigin}/#/duomu`, { waitUntil: "domcontentloaded" });
     const envB = await tabB.evaluate(() => ({ secure: window.isSecureContext, locks: typeof navigator.locks }));
     assert.equal(envB.secure, false);
     assert.equal(envB.locks, "undefined");

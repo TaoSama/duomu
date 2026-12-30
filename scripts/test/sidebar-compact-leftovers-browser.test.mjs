@@ -79,7 +79,7 @@ function buildPatchedDemo() {
   return body;
 }
 
-async function openDemo(t, { width, height, mobile = true, lang = "zh", compactSideW = 0, hash = "#/collie" } = {}) {
+async function openDemo(t, { width, height, mobile = true, lang = "zh", compactSideW = 0, hash = "#/duomu" } = {}) {
   const context = await browser.newContext({
     viewport: { width, height }, deviceScaleFactor: mobile ? 2 : 1, isMobile: mobile, hasTouch: mobile,
     locale: lang === "en" ? "en-US" : "zh-CN", colorScheme: "light", serviceWorkers: "block", reducedMotion: "reduce",
@@ -114,8 +114,8 @@ async function openDemo(t, { width, height, mobile = true, lang = "zh", compactS
   page.setDefaultTimeout(15000);
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(origin + "/" + hash, { waitUntil: "domcontentloaded" });
-  if (hash === "#/collie") await page.locator("#v-duomu .hs-trigger").waitFor({ state: "visible" });
-  if (hash === "#/collie" && (!mobile || width >= 600)) {
+  if (hash === "#/duomu") await page.locator("#v-duomu .hs-trigger").waitFor({ state: "visible" });
+  if (hash === "#/duomu" && (!mobile || width >= 600)) {
     const toggle = page.locator("#v-duomu .sidebar-toggle");
     if (await page.locator("#app.sidebar-collapsed").count() && await toggle.isVisible()) await toggle.click();
   }

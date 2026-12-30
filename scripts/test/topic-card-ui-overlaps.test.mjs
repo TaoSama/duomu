@@ -289,7 +289,7 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
       return route.fulfill({ status: 200, contentType: MIME[path.extname(full)] || "application/octet-stream", body: readFileSync(full) });
     });
     const page = await ctx.newPage();
-    await page.goto("http://collie-test.local/#/collie", { waitUntil: "networkidle" });
+    await page.goto("http://collie-test.local/#/duomu", { waitUntil: "networkidle" });
     await page.waitForSelector("#duomu-hdr-slots:not([hidden])");
     return { ctx, page };
   }

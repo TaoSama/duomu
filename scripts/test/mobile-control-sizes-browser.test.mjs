@@ -20,7 +20,7 @@ after(async () => {
 });
 
 async function withDemo({
-  hash = "#/collie",
+  hash = "#/duomu",
   width = 1440,
   height = 900,
   lang = "zh",
@@ -70,7 +70,7 @@ test("phone 390 and foldable 709: Task tab & Topic panel Config buttons stay 32p
     { name: "foldable-709-zh-dark", width: 709, height: 760, lang: "zh", theme: "dark", coarse: true },
     { name: "phone-390-en-dark", width: 390, height: 844, lang: "en", theme: "dark", mobile: true },
   ]) {
-    await withDemo({ ...vp, hash: "#/collie" }, async (page) => {
+    await withDemo({ ...vp, hash: "#/duomu" }, async (page) => {
       // 1. Topic panel Config (.pt-row-cfg) and adjacent action (.pt-row-act)
       await page.locator("#ptx-bar [data-ptx-bar-toggle]").click();
       await page.locator("#ptx-bar .ptx-bar-panel .pt-row-cfg").first().waitFor({ state: "visible" });
@@ -142,7 +142,7 @@ test("phone 390 and foldable 709: Task tab & Topic panel Config buttons stay 32p
 });
 
 test("foldable 709x760: opening topic panel hides #collie-rail so right-side stats and checkmarks are never occluded", () =>
-  withDemo({ hash: "#/collie", width: 709, height: 760, lang: "zh", theme: "light", coarse: true }, async (page) => {
+  withDemo({ hash: "#/duomu", width: 709, height: 760, lang: "zh", theme: "light", coarse: true }, async (page) => {
     await page.locator("#ptx-bar [data-ptx-bar-toggle]").click();
     await page.locator("#ptx-bar .ptx-bar-panel").waitFor({ state: "visible" });
 
@@ -190,7 +190,7 @@ test("foldable 709x760: opening topic panel hides #collie-rail so right-side sta
 
 test("user constraints & iOS anti-zoom: compact 32px inputs with >=16px font, 44px phone bottom nav, 32px/44px foldable sidebar search", async () => {
   // Phone 390: Global Search field 32px + 16px input, bottom nav >=44px, phone drawer search & filter 32px.
-  await withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
     const tabH = await page.locator("#mob-tabbar .mob-tab").first().evaluate((el) => Math.round(el.getBoundingClientRect().height));
     assert.ok(tabH >= 44, `phone bottom nav tab stays >= 44px, got ${tabH}`);
 
@@ -294,7 +294,7 @@ test("desktop 1440px control geometry stays unchanged across all 4 skins and mob
 
   // 150% root font scaling on 390 mobile (ZH + EN) keeps zero horizontal overflow and readable controls.
   for (const lang of ["zh", "en"]) {
-    await withDemo({ hash: "#/collie", width: 390, height: 844, lang, mobile: true }, async (page) => {
+    await withDemo({ hash: "#/duomu", width: 390, height: 844, lang, mobile: true }, async (page) => {
       await page.addStyleTag({ content: "html { font-size: 150% !important; }" });
       await page.locator("#ptx-bar [data-ptx-bar-toggle]").click();
       await page.locator("#ptx-bar .ptx-bar-panel .pt-row-cfg").first().waitFor({ state: "visible" });
@@ -318,7 +318,7 @@ test("desktop 1440px control geometry stays unchanged across all 4 skins and mob
 });
 
 test("phone 390 real elementFromPoint: consecutive pending rows never steal clicks and composer/drawer/task controls reach >=44px hit", () =>
-  withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+  withDemo({ hash: "#/duomu", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
     // 1. Composer & pending bar controls hit >= 44px via real elementFromPoint (not clipped by scroll ancestors)
     const composerHits = await page.evaluate(() => {
       const sels = ["#t-router", ".pending-main", ".pending-clear-all", ".prompt-buttons-dock [data-prompt-button]"];
@@ -450,7 +450,7 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
     if (hubIn) assert.ok(hubIn.visH === 32 && hubIn.hitH >= 43, `add-hub input 32px vis + >=44px hit: ${JSON.stringify(hubIn)}`);
   });
 
-  await withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
     await page.locator("#super-search-btn").click();
     await page.locator("#super-search-input").waitFor({ state: "visible" });
     const gs = await page.evaluate(`(${probeSel})("#super-search-input")`);
@@ -497,7 +497,7 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
     assert.ok(sc && sc.visH === 32 && sc.hitH >= 43, `scopes input 32px vis + >=44px hit: ${JSON.stringify(sc)}`);
   });
 
-  await withDemo({ hash: "#/collie", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, lang: "zh", mobile: true }, async (page) => {
     await page.locator("#super-search-btn").click();
     await page.locator('[data-search-scope="all"]').click();
     await page.locator(".ts-chip").first().waitFor({ state: "visible" });
@@ -532,7 +532,7 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
     assert.equal(desk.knobLeft, "3px", `desktop timer switch knob left matches main 38x22 (3px), got ${desk.knobLeft}`);
   });
 
-  await withDemo({ hash: "#/collie", width: 960, height: 900, lang: "zh", mobile: false }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 960, height: 900, lang: "zh", mobile: false }, async (page) => {
     const desk960 = await page.evaluate(() => {
       const back = document.createElement("button");
       back.className = "conv-back";
@@ -562,7 +562,7 @@ test("R2 regressions: phone 390 search/input/device/wb touch hits >=44px and des
 
   // R3 P1-1: unfolded foldable & touch tablet (600/710/900/1000) search field bottom inner 1px/3px must hit #side-search-input, never #side-select-btn
   for (const w of [600, 710, 900, 1000]) {
-    await withDemo({ hash: "#/collie", width: w, height: 800, lang: "zh", mobile: true }, async (page) => {
+    await withDemo({ hash: "#/duomu", width: w, height: 800, lang: "zh", mobile: true }, async (page) => {
       if (!(await page.locator(".side-search-field").isVisible())) {
         await page.locator("#v-duomu .sidebar-toggle").tap();
       }
@@ -730,7 +730,7 @@ test("followup parity: .input-hit causes 0px layout shift across 390/600/710/144
     { width: 1440, height: 900, mobile: false },
   ]) {
     // 1. #ask, #github-settings, #launch modals: zero layout shift from label.input-hit + preserved AX names.
-    await withDemo({ hash: "#/collie", ...vp, lang: "zh" }, async (page) => {
+    await withDemo({ hash: "#/duomu", ...vp, lang: "zh" }, async (page) => {
       await page.evaluate(() => {
         const d = document.querySelector("#ask");
         document.querySelector("#ask-title").textContent = "重命名会话";
@@ -780,7 +780,7 @@ test("followup parity: .input-hit causes 0px layout shift across 390/600/710/144
     });
 
     // 3. Small-model picker dropdown: keeps baseline 4px gap, no .input-hit wrapper on search, AX name preserved.
-    await withDemo({ hash: "#/collie", ...vp, lang: "zh" }, async (page) => {
+    await withDemo({ hash: "#/duomu", ...vp, lang: "zh" }, async (page) => {
       await page.evaluate(() => {
         const orig = window.fetch;
         window.fetch = async (input, opts) => {

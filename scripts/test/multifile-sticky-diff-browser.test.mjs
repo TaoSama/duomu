@@ -311,7 +311,7 @@ test("writable external session quotes into external composer", async (t) => {
   assert.deepEqual(errors, []);
 });
 
-test("read-only external session quotes into main composer and toast jump navigates to #/collie with focus", async (t) => {
+test("read-only external session quotes into main composer and toast jump navigates to #/duomu with focus", async (t) => {
   const { page, errors } = await openPane(t, { width: 1440, height: 900, mobile: false, lang: "zh", readOnlyExt: true }, "#/x/cd-2");
   const xComposerHidden = await page.evaluate(() => !!document.querySelector("#x-composer")?.hidden);
   assert.equal(xComposerHidden, true);
@@ -331,13 +331,13 @@ test("read-only external session quotes into main composer and toast jump naviga
   assert.ok(quoted.toastAct.length > 0, "expected toast jump button (.toast-act)");
 
   await page.locator(".toast .toast-act").click();
-  await page.waitForFunction(() => location.hash === "#/collie");
+  await page.waitForFunction(() => location.hash === "#/duomu");
   const landed = await page.evaluate(() => ({
     hash: location.hash,
     activeId: document.activeElement?.id || "",
     superInput: document.querySelector("#super-input")?.value || "",
   }));
-  assert.equal(landed.hash, "#/collie");
+  assert.equal(landed.hash, "#/duomu");
   assert.equal(landed.activeId, "super-input");
   assert.match(landed.superInput, /^> src\/store\/useCart\.ts\n/);
   assert.deepEqual(errors, []);

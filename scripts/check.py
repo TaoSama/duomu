@@ -32,6 +32,7 @@ DEFAULT_BROWSER_WEIGHT = 20
 BROWSER_PROCS = 3
 BROWSER_TESTS = (
     "scripts/test/global-search-browser.test.mjs",
+    "scripts/test/main-route-browser.test.mjs",
     "scripts/test/message-toolbar-browser.test.mjs",
     "scripts/test/side-message-toolbar-browser.test.mjs",
     "scripts/test/inbox-message-hotspots-browser.test.mjs",

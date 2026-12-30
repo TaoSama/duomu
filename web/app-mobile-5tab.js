@@ -37,7 +37,7 @@ duomuApp.register(function* (shared) {
   let drawerOpen = false;
   let drawerOpener = null;
   let drawerRouteHash = "";
-  let lastChatHash = "#/collie";
+  let lastChatHash = duomuMainRoute.home;
   let lastActiveTab = "";
   let inboxPrimedAuth = null;
 
@@ -61,7 +61,7 @@ duomuApp.register(function* (shared) {
     tabbar.className = "mob-tabbar";
     tabbar.setAttribute("aria-label", t("mob.navLabel", "主导航"));
     tabbar.innerHTML = TAB_DEFS.map((tab) => `
-      <a class="mob-tab" href="#/collie" data-mob-tab="${tab.id}">
+      <a class="mob-tab" href="${duomuMainRoute.home}" data-mob-tab="${tab.id}">
         <span class="mob-tab-ico">${tab.icon ? shared.ico(tab.icon) : ""}<span class="mob-tab-badge" id="mob-badge-${tab.id}" hidden></span></span>
       </a>`).join("");
     // Reuse the inline brand artwork so theme changes need no image reload.
@@ -104,7 +104,7 @@ duomuApp.register(function* (shared) {
   function tabHref(id) {
     if (id === "today") return shared.wbOn?.() ? "#/wb" : "#/today";
     if (id === "tasks") return "#/tasks";
-    if (id === "chat") return lastChatHash || "#/collie";
+    if (id === "chat") return lastChatHash || duomuMainRoute.home;
     if (id === "inbox") return "#/auto/inbox";
     return "#/more";
   }
@@ -149,7 +149,7 @@ duomuApp.register(function* (shared) {
 
   function rememberChatRoute() {
     const h = shared.normHash?.(location.hash) || location.hash;
-    if (shared.view === "collie") lastChatHash = "#/collie";
+    if (shared.view === "collie") lastChatHash = duomuMainRoute.home;
     else if (shared.view === "pane" && h.startsWith("#/p/")) lastChatHash = h;
     else if (shared.view === "ext" && (h.startsWith("#/x/") || h.startsWith("#/h/"))) lastChatHash = h;
   }
@@ -300,7 +300,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (id === "chat" && (shared.view === "pane" || shared.view === "ext")) {
-      dest = "#/collie";
+      dest = duomuMainRoute.home;
     }
     if (id === "inbox" && shared.view === "auto" && shared.autoTab === "inbox" && shared.inboxCur) {
       dest = "#/auto/inbox";
@@ -410,8 +410,8 @@ duomuApp.register(function* (shared) {
     if (view === "auto" && shared.autoTab !== "inbox") return "#/more";
     if (view === "devices" || view === "settings" || view === "changelog") return "#/more";
     if (view === "wb" && shared.current) return "#/wb";
-    if (view === "pane" || view === "ext") return "#/collie";
-    return "#/collie";
+    if (view === "pane" || view === "ext") return duomuMainRoute.home;
+    return duomuMainRoute.home;
   }
 
   function syncMobile5Tab() {
@@ -468,14 +468,14 @@ duomuApp.register(function* (shared) {
       syncAutoHeader();
       syncWorkbenchRootMarker();
       if (wasTasks) {
-        shared.replaceHash?.("#/collie");
+        shared.replaceHash?.(duomuMainRoute.home);
         shared.route?.();
         shared.toggleTaskPanel?.(true);
       } else if (shared.view === "more") {
-        shared.replaceHash?.("#/collie");
+        shared.replaceHash?.(duomuMainRoute.home);
         shared.route?.();
       } else if (shared.view === "today") {
-        shared.replaceHash?.(shared.wbOn?.() ? "#/wb" : "#/collie");
+        shared.replaceHash?.(shared.wbOn?.() ? "#/wb" : duomuMainRoute.home);
         shared.route?.();
       }
     } else {

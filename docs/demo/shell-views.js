@@ -9,7 +9,7 @@
   const brandIcon = document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
   app.insertAdjacentHTML("afterbegin", `  <aside class="side" id="session-sidebar">
     <header class="side-head">
-      <a class="brand" href="#/collie">
+      <a class="brand" href="${duomuMainRoute.home}">
         <img src="${brandIcon}" alt="">
         <span>Duomu</span>
       </a>
@@ -23,7 +23,7 @@
 
     <nav class="side-nav">
       <div class="nav-duomu-wrap">
-        <a class="nav-item" id="nav-duomu" href="#/collie">
+        <a class="nav-item" id="nav-duomu" href="${duomuMainRoute.home}">
           <span class="nav-ico"><img src="${brandIcon}" alt=""></span>
           <span class="body"><div class="name" data-i18n="side.chatDuomu">和 Duomu 对话</div><div class="sub" id="nav-duomu-sub" data-i18n="collie.asleep">休眠中</div></span>
           <span class="nav-right"><span class="count-pill attn" id="nav-pending" hidden></span><span class="count-pill" id="nav-queue" hidden></span><span class="dot" id="nav-duomu-dot"></span></span>
@@ -446,7 +446,7 @@
             <button type="button" class="icon-btn fv-act-btn" id="rv-wrap" aria-pressed="false" data-i18n-aria="reader.wrapToggle" data-i18n-tip="reader.wrapToggle" aria-label="软换行" data-tip="软换行" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 16-3 3 3 3"/><path d="M3 12h14.5a1 1 0 0 1 0 7H13"/><path d="M3 19h6"/><path d="M3 5h18"/></svg>
             </button>
-            <a class="btn small rv-home-btn" id="rv-home" href="#/collie" data-i18n-title="reader.backHomeTitle" title="返回 Duomu 主界面">
+            <a class="btn small rv-home-btn" id="rv-home" href="${duomuMainRoute.home}" data-i18n-title="reader.backHomeTitle" title="返回 Duomu 主界面">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
               <span data-i18n="reader.backHome">返回主界面</span>
             </a>

@@ -72,10 +72,10 @@
 
   function alertHref(item) {
     if (item.href) return item.href;
-    if (item.entryId) return "#/collie?entry=" + encodeURIComponent(item.entryId);
+    if (item.entryId) return duomuMainRoute.entry(item.entryId);
     if (item.kind === "small_model_fail") return "#/auto/hooks/ext/small-model";
     if (item.source === "resource" && !RUNTIME_ALERT_KINDS.has(item.kind)) return "#/auto/events/logs?cat=alert";
-    return "#/collie";
+    return duomuMainRoute.home;
   }
 
   function alertTag(sev) {

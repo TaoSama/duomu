@@ -139,8 +139,8 @@
         }) : [],
       })).filter((group) => group.rows.length || group.summaries.length);
       const counts = [
-        { duomuKey: "pending", title: tx("wb.glancePending", "待你确认"), value: tx("wb.glanceItems", "{n} 项", { n: pending }), href: "#/collie" },
-        { duomuKey: "running", title: tx("wb.glanceRunning", "正在运行"), value: tx("wb.glanceItems", "{n} 项", { n: activeCount(state) }), href: "#/collie" },
+        { duomuKey: "pending", title: tx("wb.glancePending", "待你确认"), value: tx("wb.glanceItems", "{n} 项", { n: pending }), href: duomuMainRoute.home },
+        { duomuKey: "running", title: tx("wb.glanceRunning", "正在运行"), value: tx("wb.glanceItems", "{n} 项", { n: activeCount(state) }), href: duomuMainRoute.home },
       ];
       const collie = domain.find((group) => group.id === "collie");
       if (collie) {
@@ -203,7 +203,7 @@
       const least = first
         ? tx("wb.briefPending", "时间线有 {n} 件待你确认，最早的一件来自 {time}，可以先看 {link}", { n: needs.length, time: timeFormat(first.date, tz), link: shortLink(first) })
         : tx("wb.briefNoPending", "这天的时间线暂无待确认记录");
-      const pendingSentence = least + (earlier ? tx("wb.briefEarlier", '，另有 <a href="#/collie">{n} 件较早的事</a>待确认。', { n: earlier }) : end);
+      const pendingSentence = least + (earlier ? tx("wb.briefEarlier", '，另有 <a href="{href}">{n} 件较早的事</a>待确认。', { n: earlier, href: duomuMainRoute.home }) : end);
 
       const scheduled = rows.filter((row) => row.kind === "event" && (row.sourceKind === "timer" || row.source === "定时") && row.date > now);
       const next = scheduled[0] || future.find((row) => row.kind === "event");
@@ -322,7 +322,7 @@
               <button type="button" class="icon-btn wb-icon-btn wb-agenda-search" data-wb-switch aria-label="${esc(tx("wb.searchOrRun", "搜索或执行"))}" aria-haspopup="dialog">${ico("search")}</button>
             </header>
             <p class="wb-agenda-sub">${sub}</p>
-            ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="#/collie" aria-label="${esc(tx("wb.captureAria", "打开 Duomu 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Duomu")}</span></a>` : ""}
+            ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="${duomuMainRoute.home}" aria-label="${esc(tx("wb.captureAria", "打开 Duomu 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Duomu")}</span></a>` : ""}
             ${taskResults}
             ${briefHTML(rows, active, now, future, state, date?.state || "loading", tz)}
             ${day === 0 ? window.duomuWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,

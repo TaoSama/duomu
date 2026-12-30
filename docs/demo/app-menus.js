@@ -318,7 +318,7 @@ duomuApp.register(function* (shared) {
         if (!(await (0, shared.ask)({ title: globalThis.DuomuI18n?.t("menu.closeWsTitle", { name: ws }) ?? `关闭工作区「${ws}」？`, text: globalThis.DuomuI18n?.t("menu.closeWsText") ?? "里面的进程会被结束。", ok: globalThis.DuomuI18n?.t("common.close") ?? "关闭", warn: true }))) return;
         await (0, shared.postPaneChecked)(v.pane_id, `/api/workspaces/${encodeURIComponent(v.workspace_id)}/close`, { pane: v.pane_id }, "close");
         shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => a.workspace_id !== v.workspace_id), shells: shared.state.shells.filter((a) => a.workspace_id !== v.workspace_id) };
-        if (shared.store.get("last") === location.hash) shared.store.set("last", "#/collie");
+        if (shared.store.get("last") === location.hash) shared.store.set("last", duomuMainRoute.home);
         (0, shared.goBack)(true);
       }
       if (act === "router-open") {

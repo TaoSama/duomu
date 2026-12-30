@@ -50,7 +50,7 @@ async function toPreview(page) {
 }
 
 test("mobile: handover sheet keeps the note and footer reachable without overflow", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 390, height: 844, mobile: true, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 390, height: 844, mobile: true, hash: "#/duomu" });
   try {
     await openPane(page, "w2:p1@macbook");
     await openHandover(page);
@@ -84,7 +84,7 @@ test("mobile: handover sheet keeps the note and footer reachable without overflo
 });
 
 test("running source requires the exact interrupt confirm and cancel sends nothing", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/duomu" });
   try {
     await openPane(page, "w2:p1@macbook");
     await openHandover(page);
@@ -116,7 +116,7 @@ test("running source requires the exact interrupt confirm and cancel sends nothi
 });
 
 test("idle source hands over directly and lands on the returned full pane id", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/duomu" });
   try {
     await openPane(page, "w8:p1");
     await openHandover(page);
@@ -134,7 +134,7 @@ test("idle source hands over directly and lands on the returned full pane id", {
 });
 
 test("shell panes and history/external headers expose the right entry", { skip }, async () => {
-  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/collie" });
+  const { context, page } = await openDemoPage(browser, { width: 1440, height: 960, hash: "#/duomu" });
   try {
     await openPane(page, "w7:p1", { handover: false });
     assert.equal(await page.evaluate(() => document.querySelector("#more-menu [data-handover-open]").hidden), true);

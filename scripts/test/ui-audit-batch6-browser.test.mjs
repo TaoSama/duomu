@@ -33,7 +33,7 @@ after(async () => {
   await browser?.close();
 });
 
-async function withDemo({ hash = "#/collie", width = 884, height = 1104, mobile = true, lang = "zh", theme = "light" }, run) {
+async function withDemo({ hash = "#/duomu", width = 884, height = 1104, mobile = true, lang = "zh", theme = "light" }, run) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -225,7 +225,7 @@ async function findAllowButtonPoint(page) {
 }
 
 test("P1-1 (#30): unfolded foldable long-press dismiss tap on '允许' only closes menu without dimming; second tap submits", async () => {
-  await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
     await instrumentActions(page);
     await page.locator("#v-duomu .sidebar-toggle").tap();
     const row = page.locator("#side-groups .item[data-row]").first();
@@ -270,7 +270,7 @@ test("P1-1 (#30): unfolded foldable long-press dismiss tap on '允许' only clos
 });
 
 test("P1-1 (#30): unfolded foldable dismiss tap on another session row or topbar '...' never triggers them", async () => {
-  await withDemo({ hash: "#/collie", width: 800, height: 680, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 800, height: 680, mobile: true, lang: "zh" }, async (page) => {
     await page.locator("#v-duomu .sidebar-toggle").tap();
     const rows = page.locator("#side-groups .item[data-row]");
     await rows.nth(1).waitFor({ state: "visible" });
@@ -288,7 +288,7 @@ test("P1-1 (#30): unfolded foldable dismiss tap on another session row or topbar
       hash: location.hash,
     }));
     assert.equal(afterRowTap.popHidden, true);
-    assert.equal(afterRowTap.hash, "#/collie", "tapping another session row to dismiss must NOT navigate");
+    assert.equal(afterRowTap.hash, "#/duomu", "tapping another session row to dismiss must NOT navigate");
 
     await realTouchLongPress(page, row0Box.x + 50, row0Box.y + row0Box.height / 2);
     assert.equal(await page.evaluate(() => document.getElementById("ctx-pop").hidden), false);
@@ -333,9 +333,9 @@ test("P1-1 (R2): KB detail '...' menu (.kb-more-menu) touch tap outside on '问 
       assert.equal(afterFirst.menuCount, 0, `${vp.name}: first outside tap closes .kb-more-menu`);
       assert.equal(afterFirst.hash, hashBefore, `${vp.name}: first outside tap must NOT trigger '问 Duomu' navigation`);
 
-      // Tap 2 on "问 Duomu": now navigates to #/collie.
+      // Tap 2 on "问 Duomu": now navigates to #/duomu.
       await realTouchTap(page, askBox.x + askBox.width / 2, askBox.y + askBox.height / 2);
-      await page.waitForFunction(() => location.hash === "#/collie");
+      await page.waitForFunction(() => location.hash === "#/duomu");
     });
   }
 });
@@ -346,7 +346,7 @@ test("P1-2 (R2): touch tap on Send button (pointerup) while prompt-btn, bookmark
     { name: "foldable-884", width: 884, height: 1104 },
     { name: "phone-390", width: 390, height: 844 },
   ]) {
-    await withDemo({ hash: "#/collie", ...vp, mobile: true, lang: "zh" }, async (page) => {
+    await withDemo({ hash: "#/duomu", ...vp, mobile: true, lang: "zh" }, async (page) => {
       await instrumentActions(page);
       const input = page.locator("#super-input");
       await input.waitFor({ state: "visible" });
@@ -383,7 +383,7 @@ test("P1-2 (R2): touch tap on Send button (pointerup) while prompt-btn, bookmark
   }
 
   // 2) Bookmark popover (.bm-pop) opened immediately after typing at 390x844
-  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
     await instrumentActions(page);
     // e109 is already saved as a bookmark in demo.js; tap its message body (avoiding links) to reveal mobile .msg-acts.
     const msg = page.locator('#super-thread .msg[data-id="e109"], #super-thread [data-id="e109"] .msg').first();
@@ -417,7 +417,7 @@ test("P1-2 (R2): touch tap on Send button (pointerup) while prompt-btn, bookmark
   });
 
   // 3) #duomu-menu open while composer still has focus at 884x1104
-  await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
     await instrumentActions(page);
     await page.locator('[data-menu="duomu-menu"]').tap();
     await page.locator("#duomu-menu:not([hidden])").waitFor();
@@ -439,7 +439,7 @@ test("P1-2 (R2): touch tap on Send button (pointerup) while prompt-btn, bookmark
 });
 
 test("P1-1 (popup audit): touch tap outside #duomu-menu and #proj-more-pop never clicks through to '允许'", async () => {
-  await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
     await instrumentActions(page);
     const allow = await findAllowButtonPoint(page);
     await page.locator('[data-menu="duomu-menu"]').tap();
@@ -472,7 +472,7 @@ test("P1-1 (popup audit): touch tap outside #duomu-menu and #proj-more-pop never
 
 test("P1-3 (R2): desktop mouse, right-click switch, wheel scroll, keyboard Enter, foldable scroll, and bookmark swipe preserve main behavior", async () => {
   // 1) Desktop 1440x900 mouse + keyboard parity with main
-  await withDemo({ hash: "#/collie", width: 1440, height: 900, mobile: false, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 1440, height: 900, mobile: false, lang: "zh" }, async (page) => {
     await instrumentActions(page);
     const rows = page.locator("#side-groups .item[data-row]");
     await rows.nth(1).waitFor({ state: "visible" });
@@ -519,7 +519,7 @@ test("P1-3 (R2): desktop mouse, right-click switch, wheel scroll, keyboard Enter
   });
 
   // 2) Touch 390x844 bookmark popover closes when swiping to scroll conversation
-  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
     const msg = page.locator('#super-thread .msg[data-id="e109"], #super-thread [data-id="e109"] .msg').first();
     await msg.waitFor({ state: "visible" });
     await msg.evaluate((node) => node.scrollIntoView({ block: "center" }));
@@ -538,7 +538,7 @@ test("P1-3 (R2): desktop mouse, right-click switch, wheel scroll, keyboard Enter
   });
 
   // 3) Foldable 884x1104: #proj-more-pop open does NOT block conversation touch scrolling
-  await withDemo({ hash: "#/collie", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 884, height: 1104, mobile: true, lang: "zh" }, async (page) => {
     await page.locator("#v-duomu .sidebar-toggle").tap();
     const projMore = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first();
     await projMore.waitFor({ state: "visible" });
@@ -561,7 +561,7 @@ test("P1-3 (R2): desktop mouse, right-click switch, wheel scroll, keyboard Enter
 
 test("P2-2 (R3): touch tap with 12px drift while menu is open closes menu without triggering '允许' or Send; second tap works", async () => {
   // 1) '允许' button with #duomu-menu open at 390x844
-  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
     await instrumentActions(page);
     const allow = await findAllowButtonPoint(page);
     await page.locator('[data-menu="duomu-menu"]').tap();
@@ -591,7 +591,7 @@ test("P2-2 (R3): touch tap with 12px drift while menu is open closes menu withou
   });
 
   // 2) Send button with .prompt-btn-ctx-menu open at 390x844
-  await withDemo({ hash: "#/collie", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 390, height: 844, mobile: true, lang: "zh" }, async (page) => {
     await instrumentActions(page);
     const input = page.locator("#super-input");
     await input.waitFor({ state: "visible" });
@@ -629,7 +629,7 @@ test("P1-2 (#34): mobile empty workbench '添加模块' button stays 34px (not 4
     { name: "portrait-390x844", width: 390, height: 844 },
     { name: "landscape-844x390", width: 844, height: 390 },
   ]) {
-    await withDemo({ hash: "#/collie", ...vp, mobile: true, lang: "zh" }, async (page) => {
+    await withDemo({ hash: "#/duomu", ...vp, mobile: true, lang: "zh" }, async (page) => {
       await page.evaluate(() => {
         const origFetch = window.fetch;
         window.fetch = async function (input, init) {
@@ -673,7 +673,7 @@ test("P1-2 (#34): mobile empty workbench '添加模块' button stays 34px (not 4
 });
 
 test("P2-3 (#32): pause/resume delivery button swaps pause <-> play icon and updates label across ZH/EN", async () => {
-  await withDemo({ hash: "#/collie", width: 1440, height: 900, mobile: false, lang: "zh" }, async (page) => {
+  await withDemo({ hash: "#/duomu", width: 1440, height: 900, mobile: false, lang: "zh" }, async (page) => {
     await page.locator('[data-menu="duomu-menu"]').click();
     await page.locator("#duomu-menu:not([hidden])").waitFor();
 
