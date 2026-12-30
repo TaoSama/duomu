@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import { launch, withServer } from "./harness-server.mjs";
+import { launch, readerSettled, withServer } from "./harness-server.mjs";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 
@@ -94,7 +94,7 @@ test("Feishu reader: selected sheet cells quote by their sheet rows", { skip: !p
       });
       await page.waitForSelector("#lark-artifact-reader [data-lk-cell='B3']", { timeout: 5000 });
       // The reader slides in; drag only once it has settled.
-      await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+      await readerSettled(page);
       const from = await page.locator("[data-lk-cell='A2']").boundingBox(), to = await page.locator("[data-lk-cell='B3']").boundingBox();
       await page.mouse.move(from.x + 4, from.y + from.height / 2);
       await page.mouse.down();
@@ -128,7 +128,7 @@ for (const touch of [true, false]) {
           window.duomuLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/docx/D1", title: "Doc", kind: "docx" });
         });
         await page.getByText("第一段").waitFor({ timeout: 5000 });
-        await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+        await readerSettled(page);
         const actions = page.locator(".lk-actions");
         assert.equal(await actions.isVisible(), true);
         await page.evaluate(() => {
