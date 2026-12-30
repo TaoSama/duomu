@@ -732,4 +732,25 @@ test("table header_column marks only true column-0 cells even with rowspan", () 
   assert.match(html, /<td rowspan="2" class="lk-th-col"><p>PRD<\/p><\/td><td><p>第一行<\/p><\/td>/);
   assert.match(html, /<tr><td><p>第二行<\/p><\/td><\/tr>/);
   assert.match(html, /<td class="lk-tint lk-th-col" style="--lk-bg:rgb\(255,245,157\)"><p>备注<\/p><\/td>/);
+  assert.match(html, /<div class="lk-table-box" data-lk-block="tbl1"><div class="lk-table-wrap"><table class="lk-table"/);
+});
+
+test("neutral gray text and callout map to semantic classes while h7-h9 keep headings and outline", () => {
+  const xml = '<callout id="co1" background-color="rgb(245,246,247)" border-color="rgb(239,240,241)" emoji="📋">' +
+    '<h5 id="h5"><span text-color="rgb(143,149,158)">灰字标题</span></h5>' +
+    '<p><span text-color="rgb(216,57,49)">红字</span></p></callout>' +
+    '<callout id="co2" background-color="rgb(240,244,255)" border-color="rgb(186,206,253)" emoji="💡"><p>蓝框</p></callout>' +
+    '<h7 id="h7" seq="auto" seq-marker="1.1.1.">七级标题</h7><h9 id="h9">九级标题</h9>';
+  const html = C.xmlToSafeHTML(xml, { icon: () => "", t: (k, zh) => zh, docURL: "https://team.feishu.cn/docx/D1" });
+  assert.match(html, /<div class="lk-callout" data-lk-block="co1">/);
+  assert.match(html, /<span class="lk-ink-muted">灰字标题<\/span>/);
+  assert.match(html, /<span class="lk-ink" style="--lk-fg:rgb\(216,57,49\)">红字<\/span>/);
+  assert.match(html, /<div class="lk-callout" data-lk-block="co2" style="--lk-bg:rgb\(240,244,255\);--lk-line:rgb\(186,206,253\)">/);
+  assert.match(html, /<div class="lk-h lk-h7" role="heading" aria-level="7" data-lk-block="h7"><span class="lk-h-seq">1\.1\.1\.<\/span> 七级标题<\/div>/);
+  assert.match(html, /<div class="lk-h lk-h9" role="heading" aria-level="9" data-lk-block="h9">九级标题<\/div>/);
+  assert.deepEqual(C.docOutline(xml), [
+    { level: 5, id: "h5", text: "灰字标题" },
+    { level: 7, id: "h7", text: "1.1.1. 七级标题" },
+    { level: 9, id: "h9", text: "九级标题" },
+  ]);
 });

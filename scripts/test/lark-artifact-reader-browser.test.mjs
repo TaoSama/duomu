@@ -231,21 +231,27 @@ browserTest("opening at the top keeps the title in view when the owner row wraps
   assert.equal(state.top, 0, "the page stays at its top");
 });
 
-browserTest("a phone keeps the owner row out of the page and group names on one line", async (t) => {
+browserTest("a phone shows the owner row on one compact line and keeps group names on one line", async (t) => {
   const { page, release } = await setup(t, { width: 390, height: 844 });
   release();
   await open(page, "s");
   await page.waitForFunction(() => document.querySelectorAll(".lk-meta-person").length === 2);
   const phone = await page.evaluate(() => {
     const name = document.querySelector('[data-lk-chat="oc_out"] .lk-chat-head strong');
+    const metaEl = document.querySelector(".lk-doc-meta");
+    const sc = document.querySelector(".lk-scroll");
     return {
-      meta: getComputedStyle(document.querySelector(".lk-doc-meta")).display,
-      titleGap: getComputedStyle(document.querySelector(".lk-doc-title")).marginBottom,
+      meta: getComputedStyle(metaEl).display,
+      metaFs: getComputedStyle(metaEl).fontSize,
+      metaH: Math.round(metaEl.getBoundingClientRect().height),
+      overflow: sc.scrollWidth - sc.clientWidth,
       nameHeight: name.offsetHeight, cut: name.scrollWidth > name.clientWidth, title: name.title,
     };
   });
-  assert.equal(phone.meta, "none");
-  assert.equal(phone.titleGap, "28px");
+  assert.equal(phone.meta, "flex");
+  assert.equal(phone.metaFs, "13px");
+  assert.ok(phone.metaH > 0 && phone.metaH <= 24, `expected compact single-line meta, got ${phone.metaH}px`);
+  assert.equal(phone.overflow, 0);
   assert.equal(phone.nameHeight, 24, "one line");
   assert.ok(phone.cut, "the long name is cut with an ellipsis");
   assert.equal(phone.title, "Other group whose name is far too long for a phone");
@@ -1259,4 +1265,115 @@ browserTest("attachments, auto-numbered headings, bare prose URLs, and table hea
     await page.close();
   }
   assert.equal(mediaHits, 0, "attachment cards must not fetch media endpoint");
+});
+
+browserTest("callout spacing, gray contrast, H1-H9 scale, wide table edge fades, and wide layout without TOC hold across 390/673/1440 and light/dark", async (t) => {
+  const { chromium } = createRequire(import.meta.url)(pwPath);
+  const xml = '<title id="D5">样式对齐验证文档</title>' +
+    '<callout id="co1" background-color="rgb(245,246,247)" border-color="rgb(239,240,241)" emoji="📋">' +
+      '<h5 id="h5in"><span text-color="rgb(143,149,158)">参考资料</span></h5>' +
+      '<ol><li id="l1"><span text-color="rgb(143,149,158)">第一条说明</span></li></ol>' +
+    '</callout>' +
+    '<h1 id="topH1">一级标题</h1>' +
+    '<h4 id="topH4">四级标题</h4><h5 id="topH5">五级标题</h5><h7 id="topH7">七级标题</h7>' +
+    '<table id="wideTbl"><colgroup><col width="300"/><col width="300"/><col width="300"/></colgroup><tbody>' +
+      '<tr><td><p>列一</p></td><td><p>列二</p></td><td><p>列三</p></td></tr>' +
+    '</tbody></table>' +
+    '<table id="narrowTbl"><colgroup><col width="100"/><col width="100"/></colgroup><tbody>' +
+      '<tr><td><p>短一</p></td><td><p>短二</p></td></tr>' +
+    '</tbody></table>';
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const send = (code, type, body) => { res.writeHead(code, { "Content-Type": type }); res.end(body); };
+    if (url.pathname === "/") {
+      const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
+      return send(200, "text/html; charset=utf-8",
+        `<!doctype html><html lang="zh-CN" data-theme="${theme}"><head><meta name="viewport" content="width=device-width">` +
+        `<style>* { overflow-anchor: none; } #lark-artifact-reader { position: fixed; inset: 0; }</style>` +
+        `${STYLES.map((s) => `<link rel="stylesheet" href="/${s}">`).join("")}</head><body>` +
+        `<script>globalThis.DuomuI18n={getLang:()=>"zh",t:(k,v,zh)=>zh||k};</script>` +
+        `${SCRIPTS.map((s) => `<script src="/${s}"></script>`).join("")}</body></html>`);
+    }
+    if (url.pathname === "/api/super/lark-artifact/read") {
+      return send(200, "application/json", JSON.stringify({
+        artifact: "a", share: "s", kind: "docx", format: "xml",
+        url: "https://team.feishu.cn/docx/D5", browser_url: "https://team.feishu.cn/docx/D5",
+        document_id: "D5", title: "样式对齐验证文档", content: xml,
+      }));
+    }
+    if (url.pathname === "/api/super/lark-artifact/lookup") return send(200, "application/json", JSON.stringify({ users: {}, chats: {} }));
+    const name = url.pathname.slice(1);
+    if ([...SCRIPTS, ...STYLES].includes(name)) return send(200, name.endsWith(".css") ? "text/css" : "text/javascript", web(name));
+    send(404, "text/plain", "");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  let browser;
+  t.after(async () => {
+    await browser?.close().catch(() => {});
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined, args: ["--no-sandbox"] });
+  for (const [width, theme] of [[390, "light"], [673, "dark"], [1440, "light"]]) {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    await page.goto(`http://127.0.0.1:${server.address().port}/?theme=${theme}`);
+    await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/D5" }));
+    const m = await page.evaluate(() => {
+      const co = document.querySelector('[data-lk-block="co1"]');
+      const em = co.querySelector(".lk-callout-emoji");
+      const h5 = co.querySelector("h5");
+      const li = co.querySelector(".lk-li");
+      const muted = h5.querySelector(".lk-ink-muted");
+      const coR = co.getBoundingClientRect(), emR = em.getBoundingClientRect(), h5R = h5.getBoundingClientRect(), liR = li.getBoundingClientRect();
+      const wideBox = document.querySelector('[data-lk-block="wideTbl"]');
+      const wideWrap = wideBox.querySelector(".lk-table-wrap");
+      const wideTblW = wideBox.querySelector("table").getBoundingClientRect().width;
+      const startLeft = wideBox.classList.contains("more-left");
+      const startRight = wideBox.classList.contains("more-right");
+      wideWrap.scrollLeft = 200;
+      wideWrap.dispatchEvent(new Event("scroll"));
+      const midLeft = wideBox.classList.contains("more-left");
+      const midRight = wideBox.classList.contains("more-right");
+      wideWrap.scrollLeft = wideWrap.scrollWidth;
+      wideWrap.dispatchEvent(new Event("scroll"));
+      const endLeft = wideBox.classList.contains("more-left");
+      const endRight = wideBox.classList.contains("more-right");
+      const narrowBox = document.querySelector('[data-lk-block="narrowTbl"]');
+      return {
+        titleFs: parseFloat(getComputedStyle(document.querySelector(".lk-doc-title")).fontSize),
+        h1Fs: parseFloat(getComputedStyle(document.querySelector('[data-lk-block="topH1"]')).fontSize),
+        h4Fs: parseFloat(getComputedStyle(document.querySelector('[data-lk-block="topH4"]')).fontSize),
+        h5Fs: parseFloat(getComputedStyle(document.querySelector('[data-lk-block="topH5"]')).fontSize),
+        h7Fs: parseFloat(getComputedStyle(document.querySelector('[data-lk-block="topH7"]')).fontSize),
+        mutedColor: getComputedStyle(muted).color,
+        coBg: getComputedStyle(co).backgroundColor,
+        topGap: Math.round(h5R.top - coR.top),
+        bottomGap: Math.round(coR.bottom - liR.bottom),
+        emojiDelta: Math.round(Math.abs((emR.top + emR.bottom) / 2 - (h5R.top + h5R.bottom) / 2)),
+        wideTblW: Math.round(wideTblW),
+        fades: { startLeft, startRight, midLeft, midRight, endLeft, endRight },
+        narrowFades: [narrowBox.classList.contains("more-left"), narrowBox.classList.contains("more-right")],
+      };
+    });
+    assert.equal(m.titleFs, width <= 600 ? 28 : 34, `${width} titleFs=${m.titleFs}`);
+    assert.ok(m.titleFs > m.h1Fs, `${width} title (${m.titleFs}) must be larger than H1 (${m.h1Fs})`);
+    assert.equal(m.h4Fs, 18);
+    assert.equal(m.h5Fs, 16);
+    assert.equal(m.h7Fs, 16);
+    assert.equal(m.mutedColor, theme === "dark" ? "rgb(180, 185, 194)" : "rgb(100, 106, 115)");
+    assert.equal(m.coBg, theme === "dark" ? "rgb(35, 36, 39)" : "rgb(245, 246, 247)");
+    assert.ok(Math.abs(m.topGap - m.bottomGap) <= 2, `${width} topGap=${m.topGap} bottomGap=${m.bottomGap}`);
+    assert.ok(m.emojiDelta <= 3, `${width} emojiDelta=${m.emojiDelta}`);
+    assert.ok(m.wideTblW >= 900 && m.wideTblW <= 902, `wide table must not be scaled down (${m.wideTblW})`);
+    assert.deepEqual(m.narrowFades, [false, false]);
+    if (width < 900) {
+      assert.equal(m.fades.startLeft, false);
+      assert.equal(m.fades.startRight, true, `${width} wide table should show right edge fade`);
+      assert.equal(m.fades.midLeft, true);
+      assert.equal(m.fades.endLeft, true);
+      assert.equal(m.fades.endRight, false, `${width} right edge fade should vanish at scroll end`);
+    }
+    await page.close();
+  }
 });

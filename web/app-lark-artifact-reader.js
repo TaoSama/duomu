@@ -538,6 +538,7 @@
     scrollEl.scrollTop = current.scrollY || 0;
     if (!isSheet) {
       C.mountHTMLBlocks(body);
+      C.mountTableFades?.(body);
       mountBodyMedia(body);
       lookup?.fill();
     } else {

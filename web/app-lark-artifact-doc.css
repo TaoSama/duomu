@@ -38,7 +38,7 @@
 .lk-html-block { margin: 0 0 8px; }
 .lk-html-frame { display: block; width: 100%; border: 0; color-scheme: light; background: var(--lark-board); }
 .lk-html-overflow { outline: var(--bw) solid var(--lark-line); }
-.lk-doc h1, .lk-doc h2, .lk-doc h3, .lk-doc h4, .lk-doc h5, .lk-doc h6 {
+.lk-doc h1, .lk-doc h2, .lk-doc h3, .lk-doc h4, .lk-doc h5, .lk-doc h6, .lk-doc .lk-h {
   font-weight: var(--fw-medium);
   letter-spacing: 0;
   overflow-wrap: anywhere;
@@ -46,13 +46,15 @@
 .lk-doc h1 { font-size: 26px; line-height: 1.4; margin: 26px 0 10px; }
 .lk-doc h2 { font-size: 22px; line-height: 1.4; margin: 22px 0 8px; }
 .lk-doc h3 { font-size: 20px; line-height: 1.4; margin: 20px 0 8px; }
-.lk-doc h4, .lk-doc h5, .lk-doc h6 { font-size: 18px; line-height: 1.4; margin: 18px 0 8px; }
+.lk-doc h4 { font-size: 18px; line-height: 1.4; margin: 18px 0 8px; }
+.lk-doc h5, .lk-doc h6, .lk-doc .lk-h { font-size: 16px; line-height: 1.4; margin: 16px 0 8px; }
 .lk-h-seq { color: var(--lark-link); }
 .lk-doc b, .lk-doc strong { font-weight: 600; }
 .lk-doc a { color: var(--lark-link); text-decoration: none; }
 .lk-doc a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .lk-doc hr { border: 0; border-top: 1px solid var(--lark-line); margin: 16px 0; }
-.lk-ink { color: color-mix(in srgb, var(--lk-fg) var(--lark-tint-mix), var(--lark-fg)); }
+.lk-ink { color: color-mix(in srgb, var(--lk-fg) var(--lark-ink-mix), var(--lark-fg)); }
+.lk-ink-muted { color: var(--lark-fg-muted); }
 .lk-tint { background-color: color-mix(in srgb, var(--lk-bg) var(--lark-tint-mix), var(--bg)); }
 
 /* Lists: Feishu-blue markers; nested bullets go • • ◦, numbers 1. a. i. */
@@ -112,25 +114,58 @@
 
 /* Quote: a grey rule only. Callout: the author's fill and border. */
 .lk-doc blockquote { margin: 0 0 8px; padding: 0 0 0 14px; border-left: 2px solid var(--lark-line); color: var(--lark-fg-2); }
-.lk-doc blockquote > :last-child { margin-bottom: 0; }
 .lk-callout {
   position: relative;
   margin: 0 0 8px;
   padding: 12px 16px 12px 46px;
-  border: 1px solid color-mix(in srgb, var(--lk-line, var(--lark-line)) var(--lark-tint-mix), var(--lark-line));
+  border: 1px solid var(--lark-callout-line);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--lk-bg, var(--lark-bg-2)) var(--lark-tint-mix), var(--bg));
+  background: var(--lark-bg-2);
+}
+.lk-callout[style*="--lk-bg"] {
+  background: color-mix(in srgb, var(--lk-bg) var(--lark-tint-mix), var(--bg));
+}
+.lk-callout[style*="--lk-line"] {
+  border-color: color-mix(in srgb, var(--lk-line) var(--lark-tint-mix), var(--lark-line));
 }
 .lk-callout-emoji { position: absolute; left: 16px; top: 12px; font-size: 18px; line-height: 26px; }
-.lk-callout-body > :last-child { margin-bottom: 0; }
+.lk-callout:has(> .lk-callout-body > h1:first-child) > .lk-callout-emoji { line-height: 36.4px; }
+.lk-callout:has(> .lk-callout-body > h2:first-child) > .lk-callout-emoji { line-height: 30.8px; }
+.lk-callout:has(> .lk-callout-body > h3:first-child) > .lk-callout-emoji { line-height: 28px; }
+.lk-callout:has(> .lk-callout-body > h4:first-child) > .lk-callout-emoji { line-height: 25.2px; }
+.lk-callout:has(> .lk-callout-body > :is(h5, h6, .lk-h):first-child) > .lk-callout-emoji { line-height: 22.4px; }
+.lk-callout-body { min-width: 0; }
+/* Shared container edge collapse: headings at the top of a container do not
+   add an extra top gap, and trailing lists do not leave dangling .lk-li margin. */
+:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th, .lk-col) > :first-child { margin-top: 0; }
+:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :last-child,
+:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :is(ul, ol):last-child > li:last-child > .lk-li:last-child,
+:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > .lk-li:last-child,
+:is(.lk-callout-body, .lk-doc blockquote, .lk-table td, .lk-table th) > :is(ul, ol):last-child > li:last-child > .lk-fold:not([open]):last-child > summary {
+  margin-bottom: 0;
+}
 
 /* Tables: fixed column widths, scroll sideways when wider than the page */
-.lk-table-wrap { margin: 0 0 8px; overflow-x: auto; }
+.lk-table-box { position: relative; margin: 0 0 8px; }
+.lk-table-box::before, .lk-table-box::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 24px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .12s;
+}
+.lk-table-box::before { left: 0; background: linear-gradient(to right, var(--bg), transparent); }
+.lk-table-box::after { right: 0; background: linear-gradient(to left, var(--bg), transparent); }
+.lk-table-box.more-left::before, .lk-table-box.more-right::after { opacity: 1; }
+.lk-table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
 .lk-table { border-collapse: collapse; table-layout: fixed; max-width: none; font-size: 14px; line-height: 23px; }
 .lk-table th, .lk-table td { padding: 8px; border: 1px solid var(--lark-line); vertical-align: top; text-align: left; font-weight: inherit; }
 .lk-table :is(th, .lk-th-row, .lk-th-col):not(.lk-tint) { background: var(--lark-bg-2); }
 .lk-table p, .lk-table .lk-li { margin: 0 0 4px; }
-.lk-table td > :last-child, .lk-table th > :last-child { margin-bottom: 0; }
 .lk-synced { margin: 0 0 8px; }
 
 /* @person and @document mentions */
@@ -270,19 +305,39 @@
 .lk-toc-fold { margin: 12px 0 0; padding: 4px 8px; border: 1px solid var(--lark-line); border-radius: 8px; }
 .lk-toc-fold > summary { padding: 4px 0; cursor: pointer; color: var(--lark-fg); }
 @container (min-width: 1040px) {
-  .lk-doc-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; }
+  .lk-doc-layout:has(> .lk-toc-side) { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; }
   .lk-toc-side { display: block; position: sticky; top: 16px; align-self: start; max-height: calc(var(--vh) - 160px); overflow-y: auto; margin-top: 28px; }
   .lk-toc-fold { display: none; }
 }
 @container (max-width: 600px) {
-  .lk-doc-title { font-size: 26px; }
+  .lk-doc-title { font-size: 28px; line-height: 40px; }
   .lk-doc h1 { line-height: 39px; }
   .lk-doc h2 { line-height: 33px; }
+  .lk-doc h3 { line-height: 30px; }
+  .lk-doc h4 { line-height: 27px; }
+  .lk-doc h5, .lk-doc h6, .lk-doc .lk-h { line-height: 24px; }
+  .lk-callout:has(> .lk-callout-body > h1:first-child) > .lk-callout-emoji { line-height: 39px; }
+  .lk-callout:has(> .lk-callout-body > h2:first-child) > .lk-callout-emoji { line-height: 33px; }
+  .lk-callout:has(> .lk-callout-body > h3:first-child) > .lk-callout-emoji { line-height: 30px; }
+  .lk-callout:has(> .lk-callout-body > h4:first-child) > .lk-callout-emoji { line-height: 27px; }
+  .lk-callout:has(> .lk-callout-body > :is(h5, h6, .lk-h):first-child) > .lk-callout-emoji { line-height: 24px; }
 }
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
-  /* Feishu's phone page keeps the owner and last change in its menu, not under the title. */
-  .lk-doc-meta { display: none; }
-  .lk-doc-title:has(+ .lk-doc-meta) { margin-bottom: 28px; } /* the title's own gap (.lk-doc-title) */
+  /* Compact single-line author & modified time row under the title, matching Feishu mobile H5. */
+  .lk-doc-meta {
+    flex-wrap: nowrap;
+    overflow: hidden;
+    gap: 8px;
+    min-height: 20px;
+    margin: 0 0 16px;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .lk-meta-person { flex: 0 1 auto; overflow: hidden; }
+  .lk-meta-person .lk-avatar { width: 18px; height: 18px; }
+  .lk-meta-person > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lk-meta-person ~ .lk-meta-time { padding-left: 8px; }
+  .lk-meta-time { flex: none; white-space: nowrap; }
   .lk-toc button { min-height: 44px; }
   .lk-doc .lk-chat-open, .lk-ph .lk-open { position: relative; min-height: var(--ctl-h); display: inline-grid; place-items: center; }
   .lk-doc .lk-chat-open::after, .lk-ph .lk-open::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2) 0; }

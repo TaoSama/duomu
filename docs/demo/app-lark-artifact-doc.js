@@ -25,6 +25,15 @@
   const AVATAR_TONES = ["#3370ff", "#7f3bf5", "#f54a45", "#ff8800", "#2ea121", "#00b2b2", "#d136d1", "#4954e6"];
 
   const color = (value) => (typeof value === "string" && COLOR.test(value.trim()) ? value.trim() : "");
+  // Match Feishu's neutral light-mode palette literals so they map cleanly to
+  // semantic --lark-* tokens in both light and dark themes.
+  const isPaletteRGB = (value, r, g, b, hex) => {
+    const v = value.toLowerCase().replace(/\s+/g, "");
+    return v === `rgb(${r},${g},${b})` || v === hex;
+  };
+  const isLarkMutedGray = (value) => isPaletteRGB(value, 143, 149, 158, "#8f959e");
+  const isLarkNeutralBg = (value) => isPaletteRGB(value, 245, 246, 247, "#f5f6f7");
+  const isLarkNeutralLine = (value) => isPaletteRGB(value, 239, 240, 241, "#eff0f1");
   const blockAttr = (attrs) => (attrs.id && BLOCK_ID.test(attrs.id) ? ` data-lk-block="${esc(attrs.id)}"` : "");
   const int = (value, lo, hi) => {
     const n = Number.parseInt(value, 10);
@@ -295,7 +304,7 @@
       return sec.tag === "thead" ? `<thead>${body}</thead>` : `<tbody>${body}</tbody>`;
     }).join("");
     const width = cols.length ? ` style="width:${total}px"` : "";
-    return `<div class="lk-table-wrap"${blockAttr(attrs)}><table class="lk-table"${width}>${colgroup}${sections}</table></div>`;
+    return `<div class="lk-table-box"${blockAttr(attrs)}><div class="lk-table-wrap"><table class="lk-table"${width}>${colgroup}${sections}</table></div></div>`;
   }
 
   // A list item: its own line, then nested blocks; a folded item hides them.
@@ -352,8 +361,9 @@
       case "code": return `<code>${inLink ? esc(textOf(node)) : linkifyCode(textOf(node))}</code>`;
       case "span": {
         const fg = color(attrs["text-color"]), bg = color(attrs["background-color"]);
-        const style = [fg && `--lk-fg:${fg}`, bg && `--lk-bg:${bg}`].filter(Boolean).join(";");
-        const cls = [fg && "lk-ink", bg && "lk-tint"].filter(Boolean).join(" ");
+        const muted = fg && isLarkMutedGray(fg);
+        const style = [!muted && fg && `--lk-fg:${fg}`, bg && `--lk-bg:${bg}`].filter(Boolean).join(";");
+        const cls = [muted ? "lk-ink-muted" : (fg && "lk-ink"), bg && "lk-tint"].filter(Boolean).join(" ");
         return `<span${cls ? ` class="${cls}"` : ""}${style ? ` style="${style}"` : ""}>${renderChildren(node, ctx, inLink)}</span>`;
       }
       case "b": case "strong": case "i": case "em": case "u": case "s": case "del":
@@ -365,7 +375,9 @@
       case "li": return `<ul>${listItem(node, ctx, false)}</ul>`;
       case "blockquote": return `<blockquote${blockAttr(attrs)}>${renderChildren(node, ctx, inLink)}</blockquote>`;
       case "callout": {
-        const bg = color(attrs["background-color"]), line = color(attrs["border-color"]);
+        const rawBg = color(attrs["background-color"]), rawLine = color(attrs["border-color"]);
+        const bg = rawBg && !isLarkNeutralBg(rawBg) ? rawBg : "";
+        const line = rawLine && !isLarkNeutralLine(rawLine) ? rawLine : "";
         const style = [bg && `--lk-bg:${bg}`, line && `--lk-line:${line}`].filter(Boolean).join(";");
         const emoji = Array.from(String(attrs.emoji || "")).slice(0, 4).join("");
         return `<div class="lk-callout"${blockAttr(attrs)}${style ? ` style="${style}"` : ""}>` +
@@ -425,6 +437,12 @@
           const prefix = marker ? `<span class="lk-h-seq">${esc(marker)}</span> ` : "";
           return `<${tag}${blockAttr(attrs)}>${prefix}${renderChildren(node, ctx, inLink)}</${tag}>`;
         }
+        if (/^h([7-9])$/.test(tag)) {
+          const level = tag[1];
+          const marker = headingMarker(attrs);
+          const prefix = marker ? `<span class="lk-h-seq">${esc(marker)}</span> ` : "";
+          return `<div class="lk-h lk-h${level}" role="heading" aria-level="${level}"${blockAttr(attrs)}>${prefix}${renderChildren(node, ctx, inLink)}</div>`;
+        }
         if (tag === "div" || tag === "section") return `<div${blockAttr(attrs)}>${renderChildren(node, ctx, inLink)}</div>`;
         // Unknown tags: keep their (escaped) content, drop the wrapper.
         return renderChildren(node, ctx, inLink);
@@ -447,7 +465,7 @@
     (function walk(nodes) {
       for (const n of nodes) {
         if (n.type !== "element") continue;
-        const m = /^h([1-6])$/.exec(n.tag);
+        const m = /^h([1-9])$/.exec(n.tag);
         if (m && n.attrs.id && BLOCK_ID.test(n.attrs.id)) {
           const raw = textOf(n).trim();
           const marker = headingMarker(n.attrs);
@@ -500,5 +518,28 @@
     }
   }
 
-  Object.assign(C, { xmlToSafeHTML, docTitle, docOutline, mountHTMLBlocks });
+  // Show subtle horizontal scroll edge fades on wide tables; fade out cleanly at either end.
+  function mountTableFades(body) {
+    if (!body?.querySelectorAll) return;
+    const EDGE = 2;
+    for (const box of body.querySelectorAll(".lk-table-box")) {
+      const wrap = box.querySelector(".lk-table-wrap");
+      if (!wrap) continue;
+      const update = () => {
+        box.classList.toggle("more-right", wrap.scrollLeft + wrap.clientWidth < wrap.scrollWidth - EDGE);
+        box.classList.toggle("more-left", wrap.scrollLeft > EDGE);
+      };
+      wrap.addEventListener("scroll", update, { passive: true });
+      if (typeof globalThis.ResizeObserver === "function") {
+        const ro = new globalThis.ResizeObserver(() => {
+          if (!box.isConnected) { ro.disconnect(); return; }
+          update();
+        });
+        ro.observe(wrap);
+      }
+      update();
+    }
+  }
+
+  Object.assign(C, { xmlToSafeHTML, docTitle, docOutline, mountHTMLBlocks, mountTableFades });
 })();
