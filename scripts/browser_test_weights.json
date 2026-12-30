@@ -124,6 +124,7 @@
 "resource-alerts-browser.test.mjs": 18,
 "rich-text.test.mjs": 41,
 "router-failover-banner-browser.test.mjs": 74,
+"router-failover-row-browser.test.mjs": 12,
 "run-pane-readers-browser.test.mjs": 37,
 "scroll-e2e.test.mjs": 41,
 "scroll-yank-browser.test.mjs": 17,
