@@ -1706,6 +1706,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         { name: "set_personal_tone", description: "更新或增量补充飞书个人口吻设置；不重启飞书扩展。", readonly: false, destructive: false, open_world: false },
       ] }, channel: { format: "markdown" } },
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
+      footer_color: { type: "string", title: "回复尾标颜色", default: "default", enum: ["default", "rainbow"], "x-labels": ["默认", "七彩"] },
       personal_tone: { type: "string", title: "个人口吻", description: "AI 帮回草稿和代你起草飞书消息时参考的个人表达习惯，留空则不额外约束。", default: "", "x-multiline": true, "x-placeholder": "例如：简短直接、少用感叹号、熟人偏口语…" },
       instructions: { type: "string", title: "附加规则", description: "随飞书请求送入目标助手及对应会话记录，勿填密钥；留空不生效。", default: "", "x-multiline": true, "x-collie-only": true, "x-placeholder": "例如：允许自动处理的范围、答复约定…" },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true, "x-ui-hidden": true },
