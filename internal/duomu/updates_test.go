@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -586,4 +587,105 @@ func TestStandbyUpdatesOnlyItself(t *testing.T) {
 			t.Fatalf("%s reached %q with %d, want %q", target, reached, rec.Code, want)
 		}
 	}
+}
+
+// Review #4: A slow Hub download (>90s browser abort or reverse-proxy 502)
+// cancels the HTTP request context, but selfUpdate must continue downloading,
+// verify, replace the binary, and restart instead of aborting and marking failed.
+func TestSelfUpdateContinuesAfterClientDisconnect(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "duomu")
+	oldTag := "v2026.1230.1"
+	newTag := "v2026.1230.2"
+	oldScript := "#!/bin/sh\necho duomu " + oldTag + "\n"
+	if err := os.WriteFile(exe, []byte(oldScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newScript := "#!/bin/sh\necho duomu " + newTag + "\n"
+	sum := sha256.Sum256([]byte(newScript))
+	goodSum := hex.EncodeToString(sum[:])
+	asset := "duomu-" + runtime.GOOS + "-" + runtime.GOARCH
+
+	inDownload := make(chan struct{})
+	releaseDownload := make(chan struct{})
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/download/" + newTag + "/checksums.txt":
+			fmt.Fprintf(w, "%s  %s\n", goodSum, asset)
+		case "/releases/download/" + newTag + "/" + asset:
+			close(inDownload)
+			select {
+			case <-releaseDownload:
+			case <-r.Context().Done():
+				return
+			}
+			w.Write([]byte(newScript))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	srv, _, _, _ := newUpgradeProgressTestServer(t, oldTag)
+	origURL, origExe, origExec := releaseRepoURL, executablePath, execUpdated
+	restarted := make(chan string, 1)
+	releaseRepoURL = ts.URL
+	executablePath = func() (string, error) { return exe, nil }
+	execUpdated = func(p string) { restarted <- p }
+	t.Cleanup(func() {
+		releaseRepoURL, executablePath, execUpdated = origURL, origExe, origExec
+		if !selfUpdateMu.TryLock() {
+			selfUpdateMu.Unlock()
+		} else {
+			selfUpdateMu.Unlock()
+		}
+	})
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/api/update?run=web-slow-1&tag="+newTag, nil).WithContext(reqCtx)
+	rec := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.selfUpdate(rec, req)
+	}()
+
+	<-inDownload
+	// Simulate 90s browser AbortController timeout or reverse-proxy 502 disconnect.
+	cancelReq()
+	time.Sleep(40 * time.Millisecond)
+
+	// While download is still in flight, Hub progress must still report downloading (not failed).
+	if snap := srv.upgradeSnapshot(); snap == nil {
+		t.Fatalf("expected active downloading snapshot after client disconnect, got nil")
+	} else if hubItem := findSnapItem(snap, ""); hubItem == nil || hubItem.Status != upgradeStatusDownloading {
+		t.Fatalf("hub status during download after client disconnect = %+v, want downloading", hubItem)
+	}
+
+	close(releaseDownload)
+	<-done
+
+	select {
+	case gotExe := <-restarted:
+		if gotExe != exe {
+			t.Fatalf("execUpdated path = %q, want %q", gotExe, exe)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("selfUpdate aborted on client disconnect instead of finishing download and restarting (status=%d body=%s)", rec.Code, rec.Body.String())
+	}
+
+	gotBin, err := os.ReadFile(exe)
+	if err != nil || string(gotBin) != newScript {
+		t.Fatalf("binary after slow download = %q (err=%v), want new script", string(gotBin), err)
+	}
+	snap := srv.upgradeSnapshot()
+	if snap == nil {
+		t.Fatalf("expected restarting snapshot after slow download finished")
+	}
+	if hubItem := findSnapItem(snap, ""); hubItem == nil || hubItem.Status != upgradeStatusRestarting {
+		t.Fatalf("hub item after slow download = %+v, want restarting", hubItem)
+	}
+	selfUpdateMu.Unlock()
 }

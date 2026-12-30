@@ -234,6 +234,7 @@
       };
     });
     return {
+      run: String(raw.run || "").trim(),
       latest,
       targetVersion: latest,
       active: raw.active !== false,
@@ -457,7 +458,7 @@
     return { progress: false, html: `<span class="ha-pop-ver" id="ha-pop-ver"><span>${esc(verText)}</span></span>${connectBtn(false)}` };
   }
 
-  function renderFleetUpgradeBannerHTML({ rollout, rolloutActive, rolloutBusy, outdated, latestVer, t, esc }) {
+  function renderFleetUpgradeBannerHTML({ rollout, rolloutActive, rolloutBusy, outdated, latestVer, outdatedFresh = true, t, esc }) {
     const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
     const old = Array.isArray(outdated) ? outdated : [];
     if (rollout && rolloutActive) {
@@ -476,7 +477,7 @@
         const msg = t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`);
         return `<div class="fleet-up failed"><p class="pair-hint">${esc(msg)}</p><button type="button" class="btn small primary" data-fleet-up="retry"${rolloutBusy ? " disabled" : ""}>${esc(t("upd.retryFailed", null, "重试失败"))}</button><button type="button" class="btn small ghost" data-fleet-up="stop">${esc(t("upd.doneBtn", null, "完成"))}</button></div>`;
       }
-      if (s.allDone && !isCompletedRolloutSuperseded(rollout, { latestVer, hasOutdated: old.length > 0 })) {
+      if (s.allDone && !isCompletedRolloutSuperseded(rollout, { latestVer, machines: outdatedFresh ? old : null })) {
         const doneMsg = formatRolloutDoneText(s, rollout.latest || latestVer, t);
         return `<div class="fleet-up"><p class="pair-hint">${esc(doneMsg)}</p><button type="button" class="btn small ghost" data-fleet-up="stop">${esc(t("upd.doneBtn", null, "完成"))}</button></div>`;
       }

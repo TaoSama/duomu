@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -561,5 +562,75 @@ func TestUpgradeProgress_CompletedWaveClearsOnNewerReleaseOrNewOutdatedNode(t *t
 
 	if snap := srv2.upgradeSnapshot(); snap != nil {
 		t.Fatalf("completed wave must clear when an outdated machine joins online, got %+v", snap)
+	}
+}
+
+// Review #5 & #6: Upgrade snapshot persists and exposes the initiating run ID so
+// refreshed browsers only resume their own run; /api/version exposes ha_role
+// when the hub is standby/fenced so clients abort waits promptly.
+func TestUpgradeProgress_SnapshotRunIDAndStandbyVersionRole(t *testing.T) {
+	const oldVer = "v2026.1230.1"
+	const newVer = "v2026.1230.2"
+	srv, _, db, _ := newUpgradeProgressTestServer(t, oldVer)
+
+	// Exercise Hub's selfUpdate path up to beginMachineUpgrade by using a failing download with ?run=web-run-42.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	origURL := releaseRepoURL
+	releaseRepoURL = ts.URL
+	t.Cleanup(func() { releaseRepoURL = origURL })
+
+	rec := httptest.NewRecorder()
+	srv.selfUpdate(rec, httptest.NewRequest(http.MethodPost, "/api/update?run=web-run-42&tag="+newVer, nil))
+
+	snap := srv.upgradeSnapshot()
+	if snap == nil {
+		t.Fatalf("expected active snapshot after selfUpdate")
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["run"] != "web-run-42" {
+		t.Fatalf("snapshot json run = %v, want web-run-42 (json=%s)", m["run"], string(b))
+	}
+
+	// Reload from persisted DB (simulating Hub restart) -> run ID must survive.
+	srv.resetUpgradeTracker()
+	_ = db
+	snap2 := srv.upgradeSnapshot()
+	if snap2 == nil {
+		t.Fatalf("expected persisted snapshot after reset")
+	}
+	b2, _ := json.Marshal(snap2)
+	var m2 map[string]any
+	_ = json.Unmarshal(b2, &m2)
+	if m2["run"] != "web-run-42" {
+		t.Fatalf("reloaded snapshot json run = %v, want web-run-42", m2["run"])
+	}
+
+	// Part B: When Hub role is standby or fenced, GET /api/version reports ha_role.
+	for _, role := range []string{"standby", "fenced"} {
+		srv.ha.mu.Lock()
+		srv.ha.role = role
+		srv.ha.mu.Unlock()
+		vRec := httptest.NewRecorder()
+		srv.getVersion(vRec, httptest.NewRequest(http.MethodGet, "/api/version", nil))
+		if vRec.Code != 200 {
+			t.Fatalf("getVersion (%s) code = %d", role, vRec.Code)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(vRec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["ha_role"] != role {
+			t.Fatalf("getVersion (%s) ha_role = %v, want %q", role, body["ha_role"], role)
+		}
 	}
 }

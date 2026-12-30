@@ -261,6 +261,11 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	if upgradeSnap != nil {
 		resp["upgrade"] = upgradeSnap
 	}
+	if s.ha != nil {
+		if role := s.ha.Role(); role != "" && role != "primary" {
+			resp["ha_role"] = role
+		}
+	}
 	writeJSON(w, 200, resp)
 }
 
@@ -388,7 +393,7 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "version": version, "latest": true})
 		return
 	}
-	s.beginMachineUpgrade("", latest)
+	s.beginMachineUpgradeForRun("", latest, strings.TrimSpace(r.URL.Query().Get("run")))
 	exe, err := executablePath()
 	if err != nil {
 		msg := "找不到自己的程序文件：" + err.Error()
@@ -397,7 +402,17 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !installStaged(latest, exe) {
-		if err := downloadRelease(r.Context(), latest, exe); err != nil {
+		// Detach download from client disconnect / 90s browser abort / proxy 502 so
+		// slow downloads finish and restart cleanly; still honor HA lease fencing.
+		dlCtx, dlCancel := context.WithTimeout(context.WithoutCancel(r.Context()), upgradeDownloadTimeout)
+		defer dlCancel()
+		if s.ha != nil {
+			if lease := s.ha.businessLease(); lease != nil {
+				stop := context.AfterFunc(lease.ctx, dlCancel)
+				defer stop()
+			}
+		}
+		if err := downloadRelease(dlCtx, latest, exe); err != nil {
 			msg := "更新失败：" + err.Error()
 			s.failMachineUpgrade("", "", msg)
 			writeJSON(w, 502, map[string]any{"error": msg, "code": updateFailedCode})

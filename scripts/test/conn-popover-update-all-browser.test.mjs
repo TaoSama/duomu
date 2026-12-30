@@ -675,8 +675,9 @@ test("R1 P1-2: Page refresh after clicking Update All auto-resumes remaining wai
     lang: "zh",
     theme: "light",
     initScript: () => {
-      sessionStorage.setItem("duomu.upgradeDispatch.v1", JSON.stringify({ target: "v0.2.42", startedAt: Date.now() }));
+      sessionStorage.setItem("duomu.upgradeDispatch.v1", JSON.stringify({ target: "v0.2.42", run: "web-r1-owner", startedAt: Date.now() }));
       window.__duomuDemoUpgrade = {
+        run: "web-r1-owner",
         target_version: "v0.2.42",
         updated_at: new Date().toISOString(),
         items: [

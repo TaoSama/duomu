@@ -155,7 +155,7 @@ duomuApp.register(function* (shared) {
     n.title = outdated.length ? (globalThis.DuomuI18n?.t("dev.updateNoteTitle", { ver: r.latest, names: outdated.join(sep) }) ?? `Duomu ${r.latest} 已发布，可以更新：${outdated.join("、")}（看「设备」页）`) : "";
     if (!versionTip.hidden) versionTip.innerHTML = renderVersionTip(versionCache);
     if (typeof shared.syncConnUpdateFooterUI === "function") {
-      shared.syncConnUpdateFooterUI({ latest: r.latest || "", machines: list, outdatedCount: outdated.length });
+      shared.syncConnUpdateFooterUI({ raw: r, latest: r.latest || "", machines: list, outdatedCount: outdated.length });
     }
   }
 
