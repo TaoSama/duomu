@@ -3458,7 +3458,6 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 			log.Printf("ha standby: persist pulled policy: %v", err)
 		}
 	}
-	synced := false // the peer is the primary whose snapshot this hub has
 	if pulled.NotModified {
 		if !pulled.Fenced {
 			// Re-verify the exact same on-disk snapshot generation before refreshing lastSync.
@@ -3472,7 +3471,6 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 				(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
 				m.routerStatus = replica
 				m.standbySyncAt = m.now()
-				synced = true
 				if err := m.saveLocalStateLocked(); err != nil {
 					log.Printf("ha standby: persist snapshot metadata: %v", err)
 				} else {
@@ -3491,12 +3489,13 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 		if !pulled.Fenced {
 			if rerr := m.commitStagedSyncSnapshot(ctx, standbyDir, pulled.FilePath, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.SizeBytes); rerr != nil {
 				log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
-			} else {
-				synced = true
 			}
 		}
 	}
-	if synced {
+	m.mu.RLock()
+	synced := !pulled.Fenced && m.standbySnapEpoch == pulled.Epoch && strings.EqualFold(m.standbySnapSHA, pulled.SHA256)
+	m.mu.RUnlock()
+	if synced { // or the peer may not be the primary any more
 		if err := m.pullKeys(pctx, primaryURL, peerTok); err != nil {
 			log.Printf("ha standby: %v", err)
 		}
