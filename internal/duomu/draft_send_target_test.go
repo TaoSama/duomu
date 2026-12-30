@@ -177,3 +177,25 @@ func TestDraftSeesYourAnswerInTheTopic(t *testing.T) {
 		}
 	}
 }
+
+// The page looked the message up while it was a plain one. As a topic it is
+// answered another way, and you may have answered in it.
+func TestDraftMessageThatBecameATopic(t *testing.T) {
+	x := newDraftEnv(t)
+	id := x.draft("#/inbox/larkx/g1/m1", "草稿")
+	yes := true
+	x.threads = map[string]string{"m1": "t1"}
+	x.topic = []extproto.Message{{ID: "mine", At: time.Now().Add(time.Second).Format(time.RFC3339), Owner: &yes}}
+	press := func(mode string) *httptest.ResponseRecorder {
+		return x.reply(map[string]any{"id": x.conv, "text": "草稿", "reminder_entry_id": id, "draft_direct": true, "reply_to": "m1", "reply_mode": mode})
+	}
+	if rec := press("quote"); rec.Code != 409 || !strings.Contains(rec.Body.String(), draftCodeTarget) || !strings.Contains(rec.Body.String(), "刷新") {
+		t.Fatalf("quote: %d %s", rec.Code, rec.Body)
+	}
+	if rec := press("comment"); rec.Code != 409 || !strings.Contains(rec.Body.String(), draftCodeReplied) {
+		t.Fatalf("comment: %d %s", rec.Code, rec.Body)
+	}
+	if state, _ := x.state(id); state != "" || len(x.refs()) != 0 {
+		t.Fatalf("state %q, sent %q", state, x.refs())
+	}
+}

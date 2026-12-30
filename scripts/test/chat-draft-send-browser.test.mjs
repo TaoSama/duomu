@@ -372,3 +372,45 @@ test("the inbox sends a draft only on the text the hub still holds", { skip, tim
   assert.match(await old.locator(".toast").last().innerText(), /请刷新后再发/);
   assert.equal(await old.evaluate(() => [...document.querySelectorAll("textarea")].some((x) => x.offsetParent && x.value === "收到，今晚 20:00 我来盯。")), true);
 });
+
+test("a refused edit never lands in the editor of another comment that holds the same text", { skip, timeout: 60000 }, async (t) => {
+  const page = await openDraft(t, DESKTOP);
+  const got = await page.evaluate(async () => {
+    const docs = window.duomuInboxDocs, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const box = document.body.appendChild(document.createElement("div"));
+    const comment = (id) => ({ id, replies: [{ id: "r-" + id, text: "评论 " + id }] });
+    const detail = { conv: { id: "larkx:doc1", name: "方案文档", ext: "larkx", kind: "doc" }, msgs: [],
+      doc: { url: "https://example.test/doc", result: { status: "ok", can_reply: true, comments: [comment("a"), comment("b")] } } };
+    box.innerHTML = docs.render(detail);
+    const editor = () => box.querySelector("[data-doc-input]"), go = (id) => box.querySelector(`[data-doc-thread="${id}"]`).click();
+    const open = (thread, id) => {
+      go(thread);
+      docs.prefill(detail, "原稿", id);
+      testShared.noteReminderDraft(id, { draft: "原稿", text_rev: 0 });
+    };
+    const type = (text) => { editor().focus(); editor().value = text; editor().dispatchEvent(new Event("input", { bubbles: true })); };
+    const saves = [];
+    hub.reply = (body, answer) => new Promise((done) => saves.push({ body, done: (...args) => done(answer(...args)) }));
+    open("a", "e990011");
+    open("b", "e990012");
+    type("相同的文字");
+    while (!saves.length) await wait(20);
+    saves[0].done({ ok: true, text_rev: 1 });
+    go("a");
+    type("相同的文字");
+    while (saves.length < 2) await wait(20);
+    go("b"); // before the answer for comment a
+    const refused = { error: "x", code: "draft_changed", draft: "a 的新稿", text_rev: 5 };
+    saves[1].done(refused, 409);
+    await wait(700); // longer than an edit waits before it is saved
+    const other = editor().value, sent = saves.map((s) => s.body.id);
+    go("a"); // its own editor still takes the newer text
+    type("再改一次");
+    while (saves.length < 3) await wait(20);
+    saves[2].done(refused, 409);
+    await wait(100);
+    return { other, sent, own: editor().value, toast: document.querySelector(".toast:last-child")?.textContent };
+  });
+  assert.match(got.toast, /草稿在别处改过/);
+  assert.deepEqual([got.other, got.sent, got.own], ["相同的文字", ["e990012", "e990011"], "a 的新稿"]);
+});

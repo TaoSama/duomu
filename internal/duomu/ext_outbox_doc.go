@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -218,6 +219,17 @@ func docDraftText(text, footer string) string {
 		return text
 	}
 	return text + "\n\n" + footer
+}
+
+// docReplyReadBack says whether the comment, read again after the write, holds the
+// reply as it was sent. Reply alone does not tell: when that reading fails, the
+// connector fills it with the text of the request.
+func docReplyReadBack(res extproto.LarkDocResult, req extproto.LarkDocRequest) bool {
+	return res.Reply != nil && res.Reply.ID != "" && slices.ContainsFunc(res.Comments, func(c extproto.LarkDocComment) bool {
+		return c.ID == req.Comment && slices.ContainsFunc(c.Replies, func(r extproto.LarkDocReply) bool {
+			return r.ID == res.Reply.ID && sameDocText(r.Text, req.Text)
+		})
+	})
 }
 
 // sameDocText compares a comment read back with the one sent; a document may

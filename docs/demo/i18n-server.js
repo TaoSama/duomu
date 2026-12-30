@@ -268,6 +268,7 @@
       "要发往的位置和草稿上写的不一致，没有发出": "This would go somewhere other than the draft says, so nothing was sent",
       "草稿在别处改过，这次修改没有存上": "The draft was changed elsewhere, so this edit was not saved",
       "草稿刚被改过，请核对后再发": "The draft has just been changed — check it before sending",
+      "原消息已变成话题，请刷新后再发": "The original message has become a topic — refresh the page before sending",
       "草稿在别处改过，请刷新后再发": "The draft was changed elsewhere — refresh the page before sending",
       "扩展没在运行，无法发送": "The extension is not running, so nothing was sent",
       "找不到对应的失败请求": "Failed request not found",

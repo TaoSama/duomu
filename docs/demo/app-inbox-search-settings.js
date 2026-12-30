@@ -93,7 +93,7 @@ duomuApp.register(function* (shared) {
     if (e.target.matches("[data-conv-input]")) {
       if (shared.activeInboxLink) shared.activeInboxLink.edited = true;
       shared.inboxInput = e.target.value;
-      if (shared.activeInboxLink?.prefilled && shared.inboxMode === "reply") {
+      if (shared.activeInboxLink?.prefilled && e.target.dataset.reminder === shared.activeInboxLink.draft) {
         if (typeof shared.editReminderDraft === "function") (0, shared.editReminderDraft)(shared.activeInboxLink.draft, (0, shared.inboxWireText)(shared.inboxCur, "reply", e.target.value));
       }
       const direct = e.target.closest(".conv-cbox")?.querySelector("[data-conv-ai-direct]");

@@ -270,7 +270,7 @@ duomuApp.register(function* (shared) {
 
   // ── Edits made in the inbox, kept with the message. Each names the text it was
   // made on, so one that arrives late cannot replace what another page saved.
-  const edits = new Map(); // entry id → { text, editor, timer, queued }; an empty text drops the draft
+  const edits = new Map(); // entry id → { text, timer, queued }; an empty text drops the draft
   const saves = new Map(); // entry id → its saves, one after another
   const saved = new Map(); // entry id → { text, rev }: what the hub holds, as this page last knew
   const unanswered = new Map(); // entry id → text of a save that got no answer
@@ -282,8 +282,7 @@ duomuApp.register(function* (shared) {
     const text = raw?.trim() || "";
     if (!id || (!edits.has(id) && saved.get(id)?.text === text)) return;
     clearTimeout(edits.get(id)?.timer);
-    const typing = document.activeElement;
-    edits.set(id, { text, editor: typing?.matches("textarea") ? typing : null, timer: setTimeout(() => void flushReminderDrafts(), SAVE_DELAY_MS) });
+    edits.set(id, { text, timer: setTimeout(() => void flushReminderDrafts(), SAVE_DELAY_MS) });
     if (!text) void flushReminderDrafts(); // an emptied draft must not be sent from the chat
   }
   const discardReminderDraft = (id) => editReminderDraft(id, "");
@@ -334,13 +333,12 @@ duomuApp.register(function* (shared) {
     }
     want(id, true);
   }
-  // Shows the newer text in the editor that lost, and offers what it held.
+  // Shows the newer text in the draft's own editor, and offers what it held.
   function changedElsewhere(id, edit, now) {
     clearTimeout(edit.timer);
     edits.delete(id);
     unanswered.delete(id);
-    const kept = edit.editor, kind = kept && ["data-conv-draft-text", "data-conv-input", "data-doc-input", "data-gh-input"].find((name) => kept.hasAttribute(name));
-    const editor = kept?.isConnected ? kept : kind && [...document.querySelectorAll(`[${kind}]`)].find((el) => el.value === kept.value);
+    const editor = document.querySelector(`textarea[data-reminder="${CSS.escape(id)}"]`); // it may show another draft by now
     if (editor) {
       saved.set(id, { text: heldText(now), rev: now.text_rev });
       editor.value = heldText(now);

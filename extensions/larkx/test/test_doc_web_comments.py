@@ -272,6 +272,13 @@ class WebCommentsTest(unittest.TestCase):
         identity = docs.load()
         self.assertEqual(docs.list("", None, identity), {"comments": [], "status": "ok", "next": "", "target_type": "sheets"})
 
+    def test_reply_without_a_refresh_carries_no_comments(self):
+        req = Mock(side_effect=[broadcast(row("root")), response({"code": 0, "data": {"reply_id": "new"}}), response(status=401)])
+        docs = WebDocs(legacy(csrf_token="csrf_example"), {**SOURCE, "url": "https://team.feishu.cn/sheets/sheet_sample"}, "", req)
+        result = docs.reply_result("sheet_sample", "thread", "回复", docs.load())
+        self.assertEqual((result["status"], result["reply"]["id"]), ("refresh_failed", "new"))
+        self.assertNotIn("comments", result)  # the hub takes these as proof that the reply is there
+
     def test_write_forms_and_confirmed_refresh_failure(self):
         sheet = {**SOURCE, "url": "https://team.feishu.cn/sheets/sheet_sample"}
         req = Mock(side_effect=[broadcast(row("root")), response({"code": 0, "data": {"reply_id": "new"}}),

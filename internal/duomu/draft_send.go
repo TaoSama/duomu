@@ -47,7 +47,7 @@ type draftSend struct {
 	State string    `json:"state,omitempty"`
 	At    time.Time `json:"at,omitzero"`
 	Error string    `json:"error,omitempty"`
-	Try   int       `json:"try,omitempty"` // counts claims, so a receipt is matched to its own
+	Try   int       `json:"try,omitempty"` // counts claims, never back, so a receipt is matched to its own
 }
 
 type draftSendError struct{ Code, Message string }
@@ -58,6 +58,7 @@ var (
 	errDraftMissing = &draftSendError{draftCodeMissing, "找不到这条草稿"}
 	errDraftReplied = &draftSendError{draftCodeReplied, "起草之后你已经回复过，还要发就再点一次"}
 	errDraftTarget  = &draftSendError{draftCodeTarget, "要发往的位置和草稿上写的不一致，没有发出"}
+	errDraftMoved   = &draftSendError{draftCodeTarget, "原消息已变成话题，请刷新后再发"}
 	errDraftChanged = &draftSendError{draftCodeChanged, "草稿刚被改过，请核对后再发"}
 	errDraftStale   = &draftSendError{draftCodeChanged, "草稿在别处改过，请刷新后再发"}
 	errDraftUnclear = &draftSendError{"draft_" + draftUncertain, "这条草稿可能已经发出，请先到原会话核对"}
@@ -144,6 +145,7 @@ func (sp *Super) updateDraftLocked(id string, change func(*inboxReminder) error)
 	if err := change(next.InboxReminder); err != nil {
 		return err
 	}
+	next.InboxReminder.Send.Try = max(next.InboxReminder.Send.Try, e.InboxReminder.Send.Try) // a used ref is never used again
 	if *next.InboxReminder == *e.InboxReminder {
 		return nil
 	}
@@ -221,7 +223,15 @@ func (s *Server) draftGoesTo(ctx context.Context, e *Entry, direct bool, to draf
 	case to.Reply == t.topic && to.Mode == "comment":
 		root = t.topic
 	case to.Reply == t.topic:
-		ok = to.Mode == "quote" && !t.conv.TopicGroup
+		if ok = to.Mode == "quote" && !t.conv.TopicGroup; ok {
+			m, err := s.linkedMessage(ctx, t) // the page may have looked it up before it became a topic
+			if err != nil {
+				log.Printf("draft %s: read the message it answers: %v", e.ID, err)
+			}
+			if m.ThreadID != "" {
+				return "", errDraftMoved
+			}
+		}
 	default:
 		if root, err = s.draftTopicRoot(ctx, t); err != nil {
 			log.Printf("draft %s: read the message it answers: %v", e.ID, err)
@@ -241,13 +251,20 @@ func (s *Server) draftTopicRoot(ctx context.Context, t draftTarget) (string, err
 	if err != nil || root != "" {
 		return root, err
 	}
+	m, err := s.linkedMessage(ctx, t)
+	return m.RootID, err
+}
+
+// linkedMessage is the message the draft answers as Feishu has it now, empty
+// when it cannot be read.
+func (s *Server) linkedMessage(ctx context.Context, t draftTarget) (extproto.Message, error) {
 	msgs, err := s.readLarkMessages(ctx, t.conv, "read_message", t.topic)
 	for _, m := range msgs {
 		if m.ID == t.topic {
-			return m.RootID, nil
+			return m, nil
 		}
 	}
-	return "", err
+	return extproto.Message{}, err
 }
 
 // readLarkMessages asks Feishu for a message, or for the topic it starts.
@@ -446,18 +463,19 @@ func (sp *Super) doubtAbandonedDraft(id string) {
 }
 
 // doubtUnsentDrafts runs when a standby takes over from a hub that is gone: its
-// copy may be older than what that hub sent, so no draft in it counts as unsent.
+// copy may be older than what that hub sent, so no draft in it counts as unsent,
+// nor does a discarded one, which editing would bring back.
 func (sp *Super) doubtUnsentDrafts() error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	ids, err := kbStringColumn(sp.db.Query(`SELECT id FROM entries WHERE COALESCE(data->>'$.inbox_reminder.draft', '') <> ''
-		AND COALESCE(data->>'$.inbox_reminder.send.state', '') IN ('', ?, ?)`, draftSending, draftFailed))
+		AND COALESCE(data->>'$.inbox_reminder.send.state', '') NOT IN (?, ?)`, draftSent, draftUncertain))
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
 		err := sp.updateDraftLocked(id, func(rem *inboxReminder) error {
-			rem.Send = draftSend{State: draftUncertain, At: sp.now(), Try: rem.Send.Try}
+			rem.Send = draftSend{State: draftUncertain, At: sp.now()}
 			return nil
 		})
 		if err != nil && !errors.Is(err, errDraftMissing) {

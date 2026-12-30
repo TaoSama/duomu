@@ -117,9 +117,12 @@ func TestDraftsAreNotSentAfterALostHub(t *testing.T) {
 	}
 	sent := len(x.refs())
 	takeOver()
-	for _, id := range []string{fresh, claimed, refused} {
+	for _, id := range []string{fresh, claimed, refused, dropped} {
 		if v := x.view(id); v.Send.State != draftUncertain {
 			t.Errorf("after the takeover: %+v, want uncertain", v.Send)
+		}
+		if rec := x.edit(fmt.Sprintf(`{"id":%q,"draft":"再写","text_rev":1}`, id)); rec.Code != 409 {
+			t.Errorf("edit: %d %s", rec.Code, rec.Body)
 		}
 		if rec := x.press(id, "草稿"); rec.Code != 409 || !strings.Contains(rec.Body.String(), "draft_uncertain") {
 			t.Errorf("press: %d %s", rec.Code, rec.Body)
@@ -128,10 +131,8 @@ func TestDraftsAreNotSentAfterALostHub(t *testing.T) {
 	if len(x.refs()) != sent {
 		t.Errorf("sent %d more", len(x.refs())-sent)
 	}
-	for id, want := range map[string]string{dropped: draftDiscarded, done: draftSent} {
-		if state, _ := x.state(id); state != want {
-			t.Errorf("state = %q, want %q", state, want)
-		}
+	if state, _ := x.state(done); state != draftSent {
+		t.Errorf("state = %q, want sent", state)
 	}
 	if rec := again(x.draft(href, "新草稿"), "新草稿"); rec.Code != 200 {
 		t.Errorf("a draft written after the takeover: %d %s", rec.Code, rec.Body)
@@ -320,7 +321,11 @@ func TestDraftDocCommentAfterALostHub(t *testing.T) {
 	}
 	// Feishu shows another text than the one sent: nobody knows what is there.
 	for name, change := range map[string]func(*extproto.LarkDocResult){
-		"cut": func(res *extproto.LarkDocResult) { res.Reply.Text = "正" }, "no reply": func(res *extproto.LarkDocResult) { res.Reply = nil }} {
+		"cut":      func(res *extproto.LarkDocResult) { res.Comments[0].Replies[0].Text = "正" },
+		"no reply": func(res *extproto.LarkDocResult) { res.Reply = nil },
+		// The connector fills the reply with the request's own text then.
+		"not read again":         func(res *extproto.LarkDocResult) { res.Status, res.Comments = "refresh_failed", nil },
+		"not in the comment yet": func(res *extproto.LarkDocResult) { res.Comments[0].Replies[0].ID = "older" }} {
 		answer = func(req extproto.LarkDocRequest) extproto.LarkDocResult {
 			res := fakeDocReply(req)
 			change(&res)

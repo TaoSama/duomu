@@ -25,8 +25,9 @@ type draftEnv struct {
 	out  []extproto.Send
 	fail string // the error code the fake Feishu answers sends with
 
-	roots map[string]string  // comment → first message of its topic, as the fake Feishu knows it
-	topic []extproto.Message // what the fake Feishu has in any topic
+	roots   map[string]string  // comment → first message of its topic, as the fake Feishu knows it
+	threads map[string]string  // message → its topic, once it has one
+	topic   []extproto.Message // what the fake Feishu has in any topic
 }
 
 // newDraftEnv is a hub with a fake Feishu that has one group with one message.
@@ -43,7 +44,7 @@ func newDraftEnv(t *testing.T) *draftEnv {
 			if req.Action == "topic" {
 				return extproto.InboxLarkActionResult{Messages: x.topic}, nil
 			}
-			return extproto.InboxLarkActionResult{Messages: []extproto.Message{{ID: req.MessageID, LarkMessage: extproto.LarkMessage{RootID: x.roots[req.MessageID]}}}}, nil
+			return extproto.InboxLarkActionResult{Messages: []extproto.Message{{ID: req.MessageID, LarkMessage: extproto.LarkMessage{RootID: x.roots[req.MessageID], ThreadID: x.threads[req.MessageID]}}}}, nil
 		}
 		if method != extproto.MChannelSend {
 			return nil, nil
@@ -370,7 +371,8 @@ func (x *draftEnv) sendDoc(id, text, reply string) (rec *httptest.ResponseRecord
 
 // fakeDocReply is Feishu's answer to a comment it added.
 func fakeDocReply(req extproto.LarkDocRequest) extproto.LarkDocResult {
-	return extproto.LarkDocResult{Status: "ok", Reply: &extproto.LarkDocReply{ID: "reply1", Text: req.Text}}
+	reply := extproto.LarkDocReply{ID: "reply1", Text: req.Text}
+	return extproto.LarkDocResult{Status: "ok", Reply: &reply, Comments: []extproto.LarkDocComment{{ID: req.Comment, Replies: []extproto.LarkDocReply{reply}}}}
 }
 
 func TestDraftSendDocCommentOnce(t *testing.T) {
@@ -603,6 +605,47 @@ func TestDraftSendIsForTheOwnersPagesOnly(t *testing.T) {
 	for _, path := range []string{"/api/inbox/reply", "/api/inbox/reminder", "/api/inbox/channel/github/comment", "/api/inbox/lark-doc"} {
 		if isSuperOrExtActionRoute(httptest.NewRequest("POST", path, nil)) {
 			t.Errorf("%s is open to agents", path)
+		}
+	}
+}
+
+// A connector ties a ref to its text, so a refused draft that was emptied and
+// written again needs a ref of its own.
+func TestDraftWrittenAgainAfterARefusalIsANewSend(t *testing.T) {
+	texts := map[string]string{} // as the connector remembers them
+	refuse := true
+	sp, h, _, c := docAIHub(t, func(req extproto.LarkDocRequest) (any, error) {
+		if req.Action != "reply" {
+			return fixtureSnapshot(), nil
+		}
+		if text, known := texts[req.Ref]; known && text != req.Text {
+			return nil, extproto.Errorf(extproto.ErrInvalidParams, "操作目标已变更")
+		} else if known {
+			return nil, extproto.Errorf(extproto.ErrUncertain, "这条回复可能已经发出，请到飞书确认")
+		}
+		texts[req.Ref] = req.Text
+		if refuse {
+			return nil, extproto.Errorf("rejected", "飞书拒绝了这条回复")
+		}
+		return fakeDocReply(req), nil
+	})
+	x := &draftEnv{t: t, sp: sp, h: h, conv: c.ID}
+	for _, again := range []string{"原稿", "改过的稿"} {
+		id := x.draft("#/inbox/larkx/"+url.QueryEscape(strings.TrimPrefix(c.ID, "larkx:"))+"/second", "原稿")
+		refuse = true
+		x.sendDoc(id, "原稿", "原稿")
+		if state, _ := x.state(id); state != draftFailed {
+			t.Fatalf("refused: state %q", state)
+		}
+		for rev, change := range []string{`"discard":true`, fmt.Sprintf(`"draft":%q`, again)} {
+			if rec := x.edit(fmt.Sprintf(`{"id":%q,%s,"text_rev":%d}`, id, change, rev)); rec.Code != 200 {
+				t.Fatalf("%s: %d %s", change, rec.Code, rec.Body)
+			}
+		}
+		refuse = false
+		rec := x.sendDoc(id, again, again)
+		if state, _ := x.state(id); rec.Code != 200 || state != draftSent {
+			t.Fatalf("%s: %d %s, state %q", again, rec.Code, rec.Body, state)
 		}
 	}
 }

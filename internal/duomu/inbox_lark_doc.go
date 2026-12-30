@@ -298,7 +298,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.callLarkDoc(ctx, c, req)
 	if draftRef != "" {
-		confirmed := err == nil && res.Reply != nil && res.Reply.ID != "" && sameDocText(res.Reply.Text, req.Text) // Feishu names the reply it added
+		confirmed := err == nil && docReplyReadBack(res, req)
 		err = draftCallError(body.ReminderEntryID, err, confirmed, docReplyRefused)
 		s.settleDraftCall(body.ReminderEntryID, draftRef, err)
 	}

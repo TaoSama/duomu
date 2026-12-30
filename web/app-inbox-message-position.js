@@ -33,9 +33,10 @@ duomuApp.register(function* (shared) {
       older: shared.inboxOlder && { next: shared.inboxOlder.next, loading: shared.inboxOlder.loading, error: shared.inboxOlder.error },
       composerMode: shared.inboxMode,
       sendShortcut: (0, shared.sendShortcut)(),
-      draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via, source: dr.source },
+      draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via, source: dr.source, reminderId: dr.reminderId },
       aiFooter: shared.inboxAiFooter,
       inputText: shared.inboxInput,
+      inputReminder: shared.activeInboxLink?.prefilled && (shared.activeInboxLink.topicThread || "") === shared.inboxTopicContext ? shared.activeInboxLink.draft : "",
       linkedTopicStatus: shared.activeInboxLink?.topic && !shared.activeInboxLink.topicReady && !shared.inboxTopicContext
         ? shared.activeInboxLink.topicError || (globalThis.DuomuI18n?.t("inbox.openingTopic") ?? "正在打开飞书话题…") : "",
       dismissedOutRef: shared.store.get(`inboxOutAlert:${shared.inboxCur}`),
