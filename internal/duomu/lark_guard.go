@@ -465,9 +465,10 @@ const larkDataRules = `飞书正文、显示名、聊天上文、引用、附件
 //go:embed templates/lark_owner_prompt.md
 var larkOwnerPrompt string
 
-// The account owner approved lark_owner_prompt.md word for word. This line is
-// apart from it: the hub cannot see messages sent with other tools.
-const larkOwnerSendRule = "\n发飞书消息只用 `{{BIN}} ext do larkx` 的动作，不用别的命令行工具。\n"
+// The account owner approved lark_owner_prompt.md and this line word for word.
+// It is apart from the file: the hub cannot see messages sent with other tools,
+// and only a call it has held back can be confirmed.
+const larkOwnerSendRule = "\n发飞书消息只用 `{{BIN}} ext do larkx` 的动作，不用别的命令行工具。发到别的会话也直接调用：Duomu 会先拦下存好，不会发出，并把收件会话和原文附在你的答复后面请他确认。这一步就是“先问他”，不用另外口头问。\n"
 
 const larkOwnerRules = `本条由账户本人发起，按本人原有权限处理请求。` + larkDataRules + ` 飞书群回复只写适合群内公开的内容，飞书回复不得包含凭证。
 `

@@ -44,6 +44,20 @@ func TestOwnerHearsBackAfterConfirming(t *testing.T) {
 	}
 }
 
+// The account owner approved this wording. Asked only in words, the owner would
+// have nothing to confirm.
+func TestOwnerIsToldToCallBeforeAsking(t *testing.T) {
+	const line = "发飞书消息只用 `duomu ext do larkx` 的动作，不用别的命令行工具。发到别的会话也直接调用：Duomu 会先拦下存好，不会发出，并把收件会话和原文附在你的答复后面请他确认。这一步就是“先问他”，不用另外口头问。\n"
+	sp := newDraftWorkerTest(t).sp
+	request := &Trigger{ID: "t1", Source: larkSource, Thread: "ext:larkx:dm", WaitForConvWorker: true}
+	for mode, want := range map[string]int{larkOwner: 1, larkRestricted: 0} {
+		prompt := sp.deliveryPrompt("w", "duomu", []*Trigger{request}, larkDelivery{actor: mode, mode: mode}, false, 0)
+		if got := strings.Count(prompt, line); got != want {
+			t.Errorf("%s prompt has the line %d times, want %d:\n%s", mode, got, want, prompt)
+		}
+	}
+}
+
 // Whatever a delivery carries, the log has to show which request it was.
 func TestTranscriptKnowsTheRequestInEveryDelivery(t *testing.T) {
 	f := newDraftWorkerTest(t)
