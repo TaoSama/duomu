@@ -133,7 +133,7 @@ button.update-note:focus-visible {
 .ha-health-detail { white-space: normal; overflow-wrap: anywhere; }
 
 /* In-place disclosure buttons & compact card refinements (#ha-connect-card only) */
-#ha-connect-card .dev-row .text.mono { white-space: normal; }
+#ha-connect-card .dev-row .text.mono { white-space: normal; overflow: visible; }
 #ha-connect-card [hidden] { display: none !important; }
 .ha-fold-btn {
   appearance: none;
@@ -793,8 +793,20 @@ html[lang="zh-CN"] .ha-pop-sec-head {
 @media (pointer: coarse) {
   button.update-note { position: relative; padding: 0 6px; }
   button.update-note::after { content: ""; position: absolute; inset: -10px 0; }
-  .ha-fold-btn { position: relative; }
-  .ha-fold-btn::after { content: ""; position: absolute; inset: -8px -4px -2px -4px; }
+  .ha-fold-btn { position: relative; z-index: 1; }
+  .ha-fold-btn::after { content: ""; position: absolute; inset: -14px 0; }
+  #ha-warm-row .ha-fold-btn::after { inset: -12px 0 -14px 0; }
+  #ha-grace-row .ha-fold-btn::after { inset: -13px 0 -10px 0; }
+  #ha-cold-row .ha-fold-btn::after { inset: -14px 0 -12px 0; }
+  #ha-warm-row .set-row-acts .btn.small {
+    --hit-inset-top: calc(-10px - var(--bw));
+    --hit-inset-bottom: calc(-2px - var(--bw));
+  }
+  #ha-warm-row .set-row-field .pick,
+  #ha-warm-row #ha-health-btn {
+    --hit-inset-top: calc(-2px - var(--bw));
+    --hit-inset-bottom: calc(-10px - var(--bw));
+  }
   .ha-form input { font-size: var(--fs-lead); }
   .ha-pop #ha-pop-more::after { inset-inline: -11px -5px; }
   .ha-pop-link, .ha-pop-ver-new { position: relative; }
@@ -925,6 +937,12 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-oob-check { min-height: 48px; }
   .ha-oob-foot { flex-wrap: wrap; padding: 10px 16px max(16px, env(safe-area-inset-bottom)); }
   .ha-oob-foot .btn { flex: 1 1 auto; }
+}
+@media (max-width: 760px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
+  #ha-connect-card #ha-warm-row .pl > .ha-subline { margin-top: 15px; }
+  #ha-connect-card #ha-warm-row .pl > .ha-subline + .ha-subline { margin-top: 3px; }
+  #ha-connect-card #ha-warm-row:has(.ha-fold-btn) .set-row-field { margin-top: 17px; }
+  #ha-connect-card #ha-grace-row.pref.set-row { row-gap: 17px; }
 }
 
 @keyframes ha-sheet-up { from { transform: translateY(24px); opacity: .7; } }

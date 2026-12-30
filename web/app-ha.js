@@ -33,6 +33,7 @@ duomuApp.register(function* (shared) {
   let coldSnapping = false;
   let bannerDismissed = false;
   const openFolds = new Set(); // user-expanded sections in #ha-connect-card; preserved across refresh
+  const dismissedAutoFolds = new Map(); // fold key -> issue signature explicitly collapsed by user
   let outageActive = false;
   let outageSince = 0;
   let outageAttempt = 1;
@@ -452,18 +453,20 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function isRouterIssue(router, { standby = false, lagThreshold = 180 } = {}) {
+  function isRouterIssue(router, { expectReadOnly = false, checkLag = false, lagThreshold = 180 } = {}) {
     if (!router || typeof router.supported !== "boolean") return false;
     if (!router.supported || !router.verified || router.error) return true;
-    if (!standby && router.read_only) return true;
-    if (standby && Number.isFinite(router.lag_sec) && (router.lag_sec < 0 || router.lag_sec > lagThreshold)) return true;
+    if (!expectReadOnly && router.read_only) return true;
+    if (checkLag && Number.isFinite(router.lag_sec) && (router.lag_sec < 0 || router.lag_sec > lagThreshold)) return true;
     return false;
   }
 
-  function renderRouterStatus(router, { standby = false, primaryRouter = null, lagThreshold = 180, forceWarn = false, hidden = false } = {}) {
+  function renderRouterStatus(router, { standby = false, expectReadOnly = standby, checkLag = standby, primaryRouter = null, lagThreshold = 180, forceWarn = false, hidden = false } = {}) {
     if (!router || typeof router.supported !== "boolean") return "";
+    const warn = forceWarn || isRouterIssue(router, { expectReadOnly, checkLag, lagThreshold });
     const sameGenFiles = Boolean(
       standby
+      && !warn
       && primaryRouter
       && primaryRouter.supported
       && router.supported
@@ -489,7 +492,6 @@ duomuApp.register(function* (shared) {
         : t("ha.routerLagUnknown"));
     }
     if (router.error) parts.push(router.error);
-    const warn = forceWarn || isRouterIssue(router, { standby, lagThreshold });
     return `<div class="ha-subline ha-kv ha-router-status${warn ? " attn" : ""}"${hidden ? " hidden" : ""}>${esc(parts.join(" · "))}</div>`;
   }
 
@@ -540,43 +542,67 @@ duomuApp.register(function* (shared) {
         ? `<span class="ha-kv">${esc(t("ha.statusPrimaryStandby", { latency: "—" }))}</span>`
         : `<span class="ha-kv ok">${t("ha.statusOnline", { latency: hubLatencyHTML(st) })}</span>`;
 
+    const primaryExpectReadOnly = isStandby || isSwitching || st.role === "fenced" || st.role === "standby" || Boolean(st.lease?.fenced);
     const showPrimaryRouter = Boolean(
       (st.mode !== "single" || warm || st.router?.read_only || st.router?.error)
       && st.router && typeof st.router.supported === "boolean"
     );
-    const primaryAutoOpen = showPrimaryRouter && isRouterIssue(st.router, { standby: false, lagThreshold });
-    const primaryOpen = primaryAutoOpen || openFolds.has("primary");
+    const primaryAutoOpen = showPrimaryRouter && isRouterIssue(st.router, { expectReadOnly: primaryExpectReadOnly, checkLag: false, lagThreshold });
+    const primaryIssueSig = primaryAutoOpen
+      ? JSON.stringify([!st.router.supported, !st.router.verified, !primaryExpectReadOnly && Boolean(st.router.read_only), st.router.error || ""])
+      : "";
+    if (!primaryAutoOpen) dismissedAutoFolds.delete("primary");
+    const primaryOpen = (primaryAutoOpen && dismissedAutoFolds.get("primary") !== primaryIssueSig) || openFolds.has("primary");
     const primaryHostHTML = showPrimaryRouter
-      ? `<div class="text mono"><button type="button" class="ha-fold-btn is-sub" data-ha-fold="primary"${primaryAutoOpen ? ' data-ha-auto-open="1"' : ""} aria-expanded="${primaryOpen}"><span class="mono">${esc(pHost)}</span>${ico("chevron-down")}</button></div>`
+      ? `<div class="text mono"><button type="button" class="ha-fold-btn is-sub" data-ha-fold="primary"${primaryIssueSig ? ` data-ha-issue-sig="${esc(primaryIssueSig)}"` : ""} aria-expanded="${primaryOpen}"><span class="mono">${esc(pHost)}</span>${ico("chevron-down")}</button></div>`
       : `<div class="text mono">${esc(pHost)}</div>`;
     const primaryRouterHTML = showPrimaryRouter
-      ? renderRouterStatus(st.router, { standby: false, lagThreshold, hidden: !primaryOpen })
+      ? renderRouterStatus(st.router, { standby: false, expectReadOnly: primaryExpectReadOnly, checkLag: false, lagThreshold, hidden: !primaryOpen })
       : "";
 
     const warmUnsynced = !!(warm && (warm.synced === false || (warm.sync_lag_sec ?? 0) < 0));
-    const warmSyncIssue = !!(warm && !isSwitching && !isStandby && (isLagging || !warm.reachable || warmUnsynced || (warm.sync_lag_sec ?? 0) > lagThreshold));
-    const warmRouterIssue = isRouterIssue(warm?.router, { standby: true, lagThreshold });
+    const warmUnreachable = Boolean(warm && !isSwitching && !warm.reachable);
+    const warmLastError = String(warm?.last_error || "").trim();
+    const warmLagging = Boolean(warm && !isSwitching && !isStandby && (isLagging || warmUnsynced || (warm.sync_lag_sec ?? 0) > lagThreshold));
+    const warmSyncIssue = Boolean(warm && !isSwitching && (warmUnreachable || warmLagging || Boolean(warmLastError)));
+    const warmExpectReadOnly = !isStandby;
+    const warmRouterIssue = isRouterIssue(warm?.router, { expectReadOnly: warmExpectReadOnly, checkLag: !isStandby, lagThreshold });
     const warmAutoOpen = warmSyncIssue || warmRouterIssue;
-    const warmOpen = warmAutoOpen || openFolds.has("warm");
-    const warmStatusHTML = !warm ? ""
-      : (!isSwitching && isStandby)
-        ? t("ha.statusStandbyActive", { latency: hubLatencyHTML(st) })
-        : esc(
-            isSwitching
-              ? (st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 }))
-              : !warm.reachable ? t("ha.statusUnreachable")
-              : warmUnsynced ? t("ha.statusUnsyncedNoMs")
-              : warmSyncIssue ? t("ha.statusSyncLagNoMs", { sec: warm.sync_lag_sec || 0 })
-              : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 })
-          );
-    const warmSubline = warm
-      ? `<div class="ha-subline"><button type="button" class="ha-fold-btn is-sub" data-ha-fold="warm"${warmAutoOpen ? ' data-ha-auto-open="1"' : ""} aria-expanded="${warmOpen}"><span class="mono">${esc(hostOfUrl(warm.url))}</span><span>·</span><span class="ha-kv ${warmSyncIssue ? "attn" : isStandby ? "ok" : ""}">${warmStatusHTML}</span>${ico("chevron-down")}</button></div>`
+    const warmIssueSig = warmAutoOpen
+      ? JSON.stringify([warmUnreachable, warmLagging, warmUnsynced, warmLastError, warmRouterIssue, warm?.router?.error || ""])
       : "";
+    if (!warmAutoOpen) dismissedAutoFolds.delete("warm");
+    const warmOpen = (warmAutoOpen && dismissedAutoFolds.get("warm") !== warmIssueSig) || openFolds.has("warm");
+    const warmStatusHTML = !warm ? ""
+      : isSwitching
+        ? esc(st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 }))
+        : !warm.reachable
+          ? esc(t("ha.statusUnreachable"))
+          : isStandby
+            ? t("ha.statusStandbyActive", { latency: hubLatencyHTML(st) })
+            : esc(
+                warmUnsynced ? t("ha.statusUnsyncedNoMs")
+                : warmLagging ? t("ha.statusSyncLagNoMs", { sec: warm.sync_lag_sec || 0 })
+                : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 })
+              );
+    const warmSubline = warm
+      ? `<div class="ha-subline"><button type="button" class="ha-fold-btn is-sub" data-ha-fold="warm"${warmIssueSig ? ` data-ha-issue-sig="${esc(warmIssueSig)}"` : ""} aria-expanded="${warmOpen}"><span class="mono">${esc(hostOfUrl(warm.url))}</span><span>·</span><span class="ha-kv ${warmSyncIssue ? "attn" : isStandby ? "ok" : ""}">${warmStatusHTML}</span>${ico("chevron-down")}</button></div>`
+      : "";
+    const warmHealthText = !warm ? ""
+      : warmUnreachable
+        ? `${t("ha.healthTitle")} · ${t("haBanner.unreachableReason")}${warmLastError ? ` · ${warmLastError}` : ""}`
+        : warmLagging
+          ? `${t("ha.healthTitle")} · ${t("ha.healthLagVal")}${warmLastError ? ` · ${warmLastError}` : ""}`
+          : warmLastError
+            ? `${t("ha.healthTitle")} · ${warmLastError}`
+            : `${t("ha.healthTitle")} · ${t("ha.healthOkVal")}`;
     const warmHealthDetail = warm
-      ? `<div class="ha-subline ha-kv ha-health-detail${warmSyncIssue ? " attn" : ""}"${warmOpen ? "" : " hidden"}>${esc(`${t("ha.healthTitle")} · ${warmSyncIssue ? t("ha.healthLagVal") : t("ha.healthOkVal")}`)}</div>`
+      ? `<div class="ha-subline ha-kv ha-health-detail${warmSyncIssue ? " attn" : ""}"${warmOpen ? "" : " hidden"}>${esc(warmHealthText)}</div>`
       : "";
     const warmRouterStatus = renderRouterStatus(warm?.router, {
       standby: true,
+      expectReadOnly: warmExpectReadOnly,
+      checkLag: !isStandby,
       primaryRouter: st.router,
       lagThreshold,
       forceWarn: warmSyncIssue,
@@ -1823,11 +1849,17 @@ duomuApp.register(function* (shared) {
   document.addEventListener("click", async (e) => {
     const foldBtn = e.target.closest("[data-ha-fold]");
     if (foldBtn) {
-      if (foldBtn.dataset.haAutoOpen === "1") return;
       const key = foldBtn.dataset.haFold;
       if (key) {
-        if (openFolds.has(key)) openFolds.delete(key);
-        else openFolds.add(key);
+        const isOpen = foldBtn.getAttribute("aria-expanded") === "true";
+        const issueSig = foldBtn.dataset.haIssueSig || "";
+        if (isOpen) {
+          openFolds.delete(key);
+          if (issueSig) dismissedAutoFolds.set(key, issueSig);
+        } else {
+          dismissedAutoFolds.delete(key);
+          openFolds.add(key);
+        }
         rerenderHaCardInPlace();
       }
       return;
