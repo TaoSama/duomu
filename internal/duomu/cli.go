@@ -9,13 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -189,62 +187,6 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 		return nil, httpErr
 	}
 	return out, nil
-}
-
-// cliConnect retries only before the transport has acquired a connection. A
-// non-nil dialGuard is checked before every physical dial (local proxy, first
-// hub dial and the pre-connection retry); once it reports false the request
-// stops without its body ever reaching the wire.
-func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*http.Response, error) {
-	dialAllowed := func() bool { return dialGuard == nil || dialGuard() }
-	client := &http.Client{}
-	attempt := func(base string) (*http.Response, bool, error) {
-		var connecting, connected atomic.Bool
-		trace := &httptrace.ClientTrace{
-			GetConn: func(string) { connecting.Store(true) },
-			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
-		}
-		r := req.Clone(httptrace.WithClientTrace(req.Context(), trace))
-		u, err := url.Parse(base + req.URL.RequestURI())
-		if err != nil {
-			return nil, false, err
-		}
-		r.URL, r.Host = u, u.Host
-		if req.Body != nil && req.Body != http.NoBody {
-			// The caller owns the reader. A failed dial can close the
-			// request body, but cannot consume any of its bytes.
-			r.Body = io.NopCloser(req.Body)
-		}
-		resp, err := client.Do(r)
-		return resp, err != nil && connecting.Load() && !connected.Load() && req.Context().Err() == nil, err
-	}
-	if local != "" {
-		if !dialAllowed() {
-			return nil, errCLIPairingChanged
-		}
-		if resp, retry, err := attempt(local); !retry {
-			return resp, err
-		}
-	}
-	if !dialAllowed() {
-		return nil, errCLIPairingChanged
-	}
-	resp, retry, err := attempt(hub)
-	if !retry {
-		return resp, err
-	}
-	timer := time.NewTimer(200 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-req.Context().Done():
-		return nil, req.Context().Err()
-	case <-timer.C:
-	}
-	if !dialAllowed() {
-		return nil, errCLIPairingChanged
-	}
-	resp, _, err = attempt(hub)
-	return resp, err
 }
 
 // cliTarget finds the paired hub, or the hub on this machine.
