@@ -26,7 +26,7 @@ func TestHAWarmUploadsIncrementalRetryAndSwitch(t *testing.T) {
 	ctx := t.Context()
 	p := newTestHAHub(t, "primary", randomToken(), HAOptions{})
 	s := newTestHAHub(t, "standby", randomToken(), HAOptions{Standby: true, PrimaryURL: p.ts.URL, PeerToken: p.peerToken})
-	if _, err := p.ha.AddWarmStandby(ctx, "standby", s.ts.URL, p.peerToken, true); err != nil {
+	if _, err := p.ha.AddWarmStandby(ctx, "standby", s.ts.URL, p.peerToken, true, false); err != nil {
 		t.Fatal(err)
 	}
 	a, rel := writeTimedUpload(t, p.dir, "20261201", "abc123-a.png", 3, time.Now())

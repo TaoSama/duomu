@@ -28,7 +28,7 @@ var (
 	errHALeaseLocked    = errors.New("standby holds active lease; fail back to primary first")
 	errHAProbeFailed    = errors.New("standby probe unreachable")
 	errHANeedCatchup    = errors.New("standby replication is not caught up; run sync and recheck first")
-	errHASwitchBusy     = errors.New("failover already in progress")
+	errHASwitchBusy     = errors.New("a switch or a change of the standbys is in progress")
 	errHANoWarmActive   = errors.New("no active warm standby configured")
 	errHAColdNotWorker  = errors.New("cold backup target must be a connected working machine")
 	errHAColdOffline    = errors.New("selected cold backup machine is offline")
@@ -39,7 +39,10 @@ var (
 	errHARouterUpgrade  = errors.New("HA peer lacks Router snapshot support; upgrade both hubs before failover")
 )
 
-const haPeerTokenHeader = "X-Duomu-HA-Token"
+const (
+	haPeerTokenHeader = "X-Duomu-HA-Token"
+	haPrimaryHeader   = "X-Duomu-HA-Primary" // which hub the snapshot is from, see haOwner
+)
 
 const (
 	haRouterCapabilityHeader = "X-Duomu-HA-Router"
@@ -583,6 +586,10 @@ func (m *haManager) pushPolicyToStandbys(ctx context.Context) error {
 // dedicated long transfer timeout and streaming gzip compression (falling back
 // cleanly to uncompressed for older peers that do not accept gzip pushes).
 func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStandby, epoch uint64) (int64, int64, uint64, string, error) {
+	self, err := m.identity()
+	if err != nil {
+		return 0, 0, 0, "", err
+	}
 	snap, _, err := m.buildVersionedDBSnapshotFile(ctx, "", 0)
 	if err != nil {
 		return 0, 0, 0, "", err
@@ -655,6 +662,7 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 			req.ContentLength = snap.size
 		}
 		req.Header.Set(haPeerTokenHeader, m.peerTokenFor(standby))
+		req.Header.Set(haPrimaryHeader, self.ID)
 		req.Header.Set("X-Duomu-HA-Epoch", strconv.FormatUint(epoch, 10))
 		if final {
 			req.Header.Set("X-Duomu-HA-Final", "1")
@@ -731,6 +739,7 @@ type pulledSnapshotFile struct {
 	Epoch        uint64
 	Seq          uint64
 	SHA256       string
+	From         string // see haOwner
 	Compressed   bool
 	HasPolicy    bool
 	PolicyVer    uint64
@@ -798,6 +807,7 @@ func (m *haManager) pullSnapshotOnce(ctx context.Context, peerURL, peerTok, ifNo
 		Epoch:  ep,
 		Seq:    seq,
 		SHA256: wantSHA,
+		From:   resp.Header.Get(haPrimaryHeader),
 	}
 	if rawVer := strings.TrimSpace(resp.Header.Get("X-Duomu-HA-Policy-Ver")); rawVer != "" {
 		out.HasPolicy = true
@@ -819,6 +829,11 @@ func (m *haManager) pullSnapshotOnce(ctx context.Context, peerURL, peerTok, ifNo
 			return pulledSnapshotFile{}, errors.New(eb.Error)
 		}
 		return pulledSnapshotFile{}, fmt.Errorf("peer snapshot returned HTTP %d", resp.StatusCode)
+	}
+	if m.Role() == "standby" { // checked again when it is committed
+		if err := m.takesDataFrom(out.From); err != nil {
+			return pulledSnapshotFile{}, err
+		}
 	}
 
 	var (
@@ -948,14 +963,14 @@ func (m *haManager) ReceiveSyncSnapshot(ctx context.Context, epoch, seq uint64, 
 	if len(data) == 0 {
 		return 0, errors.New("empty snapshot payload")
 	}
-	return m.receiveSyncSnapshotStream(ctx, epoch, seq, wantSHA, bytes.NewReader(data), nil)
+	return m.receiveSyncSnapshotStream(ctx, "", epoch, seq, wantSHA, bytes.NewReader(data), nil)
 }
 
 // receiveSyncSnapshotStream streams a snapshot into an exclusive temp file
 // inside a verified non-symlink ha-standby directory, checks uncompressed
 // checksum and SQLite integrity, and commits it under strict monotonic
 // (epoch, seq) ordering.
-func (m *haManager) receiveSyncSnapshotStream(ctx context.Context, epoch, seq uint64, wantSHA string, r io.Reader, closeSrc func() error) (int64, error) {
+func (m *haManager) receiveSyncSnapshotStream(ctx context.Context, from string, epoch, seq uint64, wantSHA string, r io.Reader, closeSrc func() error) (int64, error) {
 	if seq == 0 {
 		return 0, errors.New("snapshot sequence number is required")
 	}
@@ -1009,7 +1024,7 @@ func (m *haManager) receiveSyncSnapshotStream(ctx context.Context, epoch, seq ui
 	if wantSHA != "" && !strings.EqualFold(gotHex, strings.TrimSpace(wantSHA)) {
 		return 0, errors.New("snapshot checksum mismatch")
 	}
-	if err := m.commitStagedSyncSnapshot(ctx, standbyDir, tmpPath, epoch, seq, gotHex, n); err != nil {
+	if err := m.commitStagedSyncSnapshot(ctx, from, standbyDir, tmpPath, epoch, seq, gotHex, n); err != nil {
 		return 0, err
 	}
 	cleanup = false
@@ -1118,8 +1133,9 @@ func (m *haManager) verifyLocalStandbySnapshot(ctx context.Context, snapPath, wa
 
 // commitStagedSyncSnapshot verifies SQLite integrity of an already-staged temp
 // file inside standbyDir and atomically publishes it as herd.db.snap under
-// strict monotonic (epoch, seq) ordering.
-func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tmpPath string, epoch, seq uint64, gotHex string, sizeBytes int64) error {
+// strict monotonic (epoch, seq) ordering. from is the hub that it is from, see
+// haOwner.
+func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, from, standbyDir, tmpPath string, epoch, seq uint64, gotHex string, sizeBytes int64) error {
 	if seq == 0 {
 		return errors.New("snapshot sequence number is required")
 	}
@@ -1154,13 +1170,16 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	if m.role == "primary" {
 		return errors.New("cannot apply standby snapshot while acting as active primary")
 	}
+	if err := m.takesDataFromLocked(from); err != nil { // it may have changed since the data came
+		return err
+	}
 	if epoch < m.cfg.Lease.Epoch {
 		return fmt.Errorf("stale epoch %d < %d", epoch, m.cfg.Lease.Epoch)
 	}
 	if epoch < m.standbySnapEpoch {
 		return fmt.Errorf("stale snapshot epoch %d < %d", epoch, m.standbySnapEpoch)
 	}
-	if epoch == m.standbySnapEpoch && seq <= m.standbySyncSeq {
+	if epoch == m.standbySnapEpoch && seq <= m.standbySyncSeq && (from == "" || from == m.standbySnapFrom) { // each hub counts for itself
 		return fmt.Errorf("stale snapshot sequence %d <= %d for epoch %d", seq, m.standbySyncSeq, epoch)
 	}
 	snapshotOwner, err := m.checkKBSnapshotOwner(tmpPath, finalPath)
@@ -1174,6 +1193,7 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	m.standbySyncBytes = sizeBytes
 	m.routerStatus = router
 	m.kbSnapshotOwner = snapshotOwner
+	m.standbySnapFrom = from
 	m.standbySnapPath = finalPath
 	m.standbySnapSHA = gotHex
 	m.standbySnapEpoch = epoch
@@ -1223,12 +1243,35 @@ func (m *haManager) PromoteLocal(epoch uint64, action, holderName, holderURL str
 //  3. Persists Role="primary", Lease, and LastTransition into local journal + DB.
 //  4. Starts active runtime loops.
 func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, holderURL, expectedSnapSHA string, expectedSnapSeq uint64) (HALease, error) {
+	m.syncCommitMu.Lock()
+	defer m.syncCommitMu.Unlock()
+	return m.promoteUnasked(epoch, action, holderName, holderURL, expectedSnapSHA, expectedSnapSeq)
+}
+
+// promoteUnasked is for a promotion that no switch of the primary asked for, so
+// nothing that one still has on the way may follow. Needs syncCommitMu.
+func (m *haManager) promoteUnasked(epoch uint64, action, holderName, holderURL, expectedSnapSHA string, expectedSnapSeq uint64) (HALease, error) {
+	m.mu.RLock()
+	free := m.unpairedLocked()
+	m.mu.RUnlock()
+	if free {
+		return HALease{}, errHAUnpaired
+	}
+	lease, err := m.promoteLocalLocked(epoch, action, holderName, holderURL, expectedSnapSHA, expectedSnapSeq, "")
+	if err == nil {
+		m.mu.Lock()
+		m.claim.id = randomToken()
+		m.mu.Unlock()
+	}
+	return lease, err
+}
+
+// promoteLocalLocked needs syncCommitMu. With a keysVersion the hub that wrote
+// until now can go on, so this fails if the API keys cannot be used here.
+func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderURL, expectedSnapSHA string, expectedSnapSeq uint64, keysVersion string) (HALease, error) {
 	if action == "" {
 		action = "promote"
 	}
-	m.syncCommitMu.Lock()
-	defer m.syncCommitMu.Unlock()
-
 	m.mu.Lock()
 	if epoch == 0 {
 		epoch = m.cfg.Lease.Epoch + 1
@@ -1269,6 +1312,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	snapSHA := m.standbySnapSHA
 	snapSeq := m.standbySyncSeq
 	snapEpoch := m.standbySnapEpoch
+	foreign := m.cfg.Owner != nil && m.cfg.Owner.ID != "" && snapSHA != "" && m.standbySnapFrom != m.cfg.Owner.ID
 	curEpoch := m.cfg.Lease.Epoch
 	if action == "auto-promote" && (!m.autoEligible || m.policyVersion == 0 || m.cfg.GraceMin <= 0 || strings.TrimSpace(m.opts.LeaseURL) == "") {
 		m.mu.Unlock()
@@ -1285,6 +1329,9 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 			m.unlockLeaseOp()
 		}
 	}()
+	if foreign {
+		return HALease{}, errHAForeignSnap
+	}
 	if snapPath == "" || snapSHA == "" || snapEpoch == 0 || snapEpoch < curEpoch {
 		return HALease{}, errHANoVerifiedSnap
 	}
@@ -1360,9 +1407,22 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 		return HALease{}, fmt.Errorf("acquire exclusive lease for promotion: %w", errHALeaseExpired)
 	}
 
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
 	m.mu.Lock()
 	now := m.now()
+	if err := m.useKeysLocked(); err != nil { // under m.mu too, or a sync could still put some aside
+		if keysVersion != "" {
+			m.mu.Unlock()
+			if !promotedDeadline.IsZero() {
+				_ = m.releaseArbiterLease(context.Background(), epoch)
+			}
+			return HALease{}, err
+		}
+		log.Printf("ha: taking over without all API keys, enter them again: %v", err)
+	}
 	m.cancelActiveStandbyPullLocked()
+	cfg, routerStatus := m.cfg, m.routerStatus
 	m.primaryDownSince = time.Time{}
 	m.role = "primary"
 	m.routerStatus = router.status
@@ -1390,7 +1450,15 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 		CommittedAt: now,
 	}
 	if err := m.saveConfigLocked(); err != nil {
+		m.stopLeaseTimerLocked()
+		m.setCommitLeaseLocked(time.Time{})
+		m.leaseExpiresAt = time.Time{}
+		m.role, m.cfg, m.routerStatus = "standby", cfg, routerStatus
+		err = errors.Join(err, m.saveLocalStateLocked())
 		m.mu.Unlock()
+		if !promotedDeadline.IsZero() {
+			_ = m.releaseArbiterLease(context.Background(), epoch)
+		}
 		return HALease{}, fmt.Errorf("persist promoted primary lease: %w", err)
 	}
 	lease := m.cfg.Lease
@@ -1408,11 +1476,17 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 // concurrent attach race), stops active runtime loops, releases any arbiter
 // lease, and persists PersistedRole="standby" + epoch.
 func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease, error) {
+	m.syncCommitMu.Lock()
+	defer m.syncCommitMu.Unlock()
+	return m.demoteLocalLocked(epoch, action, newHolder, "")
+}
+
+// demoteLocalLocked leaves this Hub active if its API keys are not those of
+// keysVersion, which the new holder has. Needs syncCommitMu.
+func (m *haManager) demoteLocalLocked(epoch uint64, action, newHolder, keysVersion string) (HALease, error) {
 	if action == "" {
 		action = "demote"
 	}
-	m.syncCommitMu.Lock()
-	defer m.syncCommitMu.Unlock()
 
 	m.mu.Lock()
 	if epoch == 0 {
@@ -1449,6 +1523,12 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	if m.srv != nil {
 		m.srv.haWriteMu.Lock()
 	}
+	if err := m.checkKeys(keysVersion); err != nil {
+		if m.srv != nil {
+			m.srv.haWriteMu.Unlock()
+		}
+		return HALease{}, err
+	}
 	m.mu.Lock()
 	now := m.now()
 	m.stopLeaseTimerLocked()
@@ -1459,6 +1539,8 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	if m.role == "primary" {
 		m.kbSnapshotOwner = nil
 	}
+	last := m.cfg.LastTransition
+	wasActive := m.role == "primary" || last != nil && last.WasActive && m.standbySnapSHA == "" // demoted again
 	m.kbPeerOwner, m.kbPeerID = nil, ""
 	m.role = "standby"
 	m.cfg.PersistedRole = "standby"
@@ -1471,6 +1553,7 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	m.standbySyncAt = time.Time{}
 	m.standbySyncBytes = 0
 	m.standbySnapPath = ""
+	m.standbySnapFrom = ""
 	m.standbySnapSHA = ""
 	m.standbySnapEpoch = 0
 	m.standbySyncSeq = 0
@@ -1489,6 +1572,7 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 		Holder:      newHolder,
 		Stage:       "committed",
 		CommittedAt: now,
+		WasActive:   wasActive,
 	}
 	persistErr := m.saveConfigLocked()
 	lease := m.cfg.Lease
@@ -1511,7 +1595,11 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 // When enable=true, binds the dedicated HA peer token, runs an initial snapshot
 // sync so the standby has verified data, and distributes updated Hub candidates
 // to connected working nodes.
-func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok string, enable bool) (WarmStandby, error) {
+func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok string, enable, oldOff bool) (WarmStandby, error) {
+	if !m.switchMu.TryLock() {
+		return WarmStandby{}, errHASwitchBusy
+	}
+	defer m.switchMu.Unlock()
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return WarmStandby{}, errors.New("standby name is required")
@@ -1526,7 +1614,7 @@ func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok st
 	peerTok = strings.TrimSpace(peerTok)
 
 	m.mu.RLock()
-	if m.isLeaseHeldByStandbyLocked() && enable {
+	if m.switchOpenLocked() && enable {
 		m.mu.RUnlock()
 		return WarmStandby{}, errHALeaseLocked
 	}
@@ -1561,6 +1649,9 @@ func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok st
 
 	// After the user confirms saving/enabling, verify peer HA auth & push an initial snapshot.
 	if enable && ws.Reachable {
+		if err := m.claimToEnable(ctx, &ws); err != nil {
+			return WarmStandby{}, err
+		}
 		pushMS, _, _, _, pushErr := m.pushSnapshotToStandby(ctx, ws, epoch)
 		if errors.Is(pushErr, errHARouterUpgrade) {
 			return WarmStandby{}, pushErr
@@ -1587,9 +1678,14 @@ func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok st
 			ws.LastError = pushErr.Error()
 		}
 	}
+	if enable {
+		if err := m.changeStandby(ctx, &ws, oldOff); err != nil {
+			return WarmStandby{}, err
+		}
+	}
 
 	m.mu.Lock()
-	if m.isLeaseHeldByStandbyLocked() && enable {
+	if m.switchOpenLocked() && enable {
 		m.mu.Unlock()
 		return WarmStandby{}, errHALeaseLocked
 	}
@@ -1621,7 +1717,11 @@ func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok st
 }
 
 // UpdateWarmStandby edits a warm standby entry with configVersion CAS guard.
-func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, peerTok string) (WarmStandby, error) {
+func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, peerTok string, oldOff bool) (WarmStandby, error) {
+	if !m.switchMu.TryLock() {
+		return WarmStandby{}, errHASwitchBusy
+	}
+	defer m.switchMu.Unlock()
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return WarmStandby{}, errors.New("standby name is required")
@@ -1642,7 +1742,7 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 	}
 	existing := m.cfg.WarmStandbys[idx]
 	cfgVer := m.configVersion
-	if m.isLeaseHeldByStandbyLocked() && m.cfg.ActiveWarmID == id {
+	if m.switchOpenLocked() && m.cfg.ActiveWarmID == id {
 		m.mu.RUnlock()
 		return WarmStandby{}, errHALeaseLocked
 	}
@@ -1652,7 +1752,7 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 			return WarmStandby{}, fmt.Errorf("standby %q already exists", name)
 		}
 	}
-	urlChanged := existing.URL != cleanURL
+	urlChanged, inUse := existing.URL != cleanURL, m.cfg.ActiveWarmID == id
 	m.mu.RUnlock()
 
 	updated := existing
@@ -1665,6 +1765,11 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 		probe, probeErr := m.ProbeStandby(ctx, cleanURL)
 		if probeErr != nil || !probe.Reachable {
 			return WarmStandby{}, fmt.Errorf("%w: %s", errHAProbeFailed, probe.Error)
+		}
+		if inUse {
+			if err := m.claimToEnable(ctx, &updated); err != nil {
+				return WarmStandby{}, err
+			}
 		}
 		updated.Reachable = true
 		updated.Synced = false
@@ -1687,6 +1792,11 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 	} else if !existing.Reachable {
 		return WarmStandby{}, fmt.Errorf("%w: %s", errHAProbeFailed, existing.LastError)
 	}
+	if urlChanged && inUse {
+		if err := m.changeStandby(ctx, &updated, oldOff); err != nil {
+			return WarmStandby{}, err
+		}
+	}
 
 	m.mu.Lock()
 	if m.configVersion != cfgVer {
@@ -1698,7 +1808,7 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 		m.mu.Unlock()
 		return WarmStandby{}, errors.New("warm standby not found")
 	}
-	if m.isLeaseHeldByStandbyLocked() && m.cfg.ActiveWarmID == id {
+	if m.switchOpenLocked() && m.cfg.ActiveWarmID == id {
 		m.mu.Unlock()
 		return WarmStandby{}, errHALeaseLocked
 	}
@@ -1728,19 +1838,36 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 }
 
 // DeleteWarmStandby deletes a standby entry unless it currently holds the active lease.
-func (m *haManager) DeleteWarmStandby(id string) error {
+func (m *haManager) DeleteWarmStandby(id string, oldOff bool) error {
+	if !m.switchMu.TryLock() {
+		return errHASwitchBusy
+	}
+	defer m.switchMu.Unlock()
 	m.mu.Lock()
 	idx := m.findWarmLocked(id)
 	if idx < 0 {
 		m.mu.Unlock()
 		return errors.New("warm standby not found")
 	}
-	if m.isLeaseHeldByStandbyLocked() && m.cfg.ActiveWarmID == id {
+	wasActive := m.cfg.ActiveWarmID == id
+	if m.switchOpenLocked() && wasActive {
 		m.mu.Unlock()
 		return errHALeaseLocked
 	}
-	wasActive := m.cfg.ActiveWarmID == id
 	removed := m.cfg.WarmStandbys[idx]
+	m.mu.Unlock()
+	if wasActive {
+		if err := m.changeStandby(context.Background(), nil, oldOff); err != nil {
+			return err
+		}
+	} else if err := m.releaseStandby(context.Background(), removed); err != nil {
+		log.Printf("ha: release the removed standby: %v", err) // nobody uses it
+	}
+	m.mu.Lock()
+	if idx = m.findWarmLocked(id); idx < 0 {
+		m.mu.Unlock()
+		return errors.New("warm standby not found")
+	}
 	m.cfg.WarmStandbys = append(m.cfg.WarmStandbys[:idx], m.cfg.WarmStandbys[idx+1:]...)
 	if wasActive {
 		m.cfg.ActiveWarmID = ""
@@ -1768,13 +1895,22 @@ func (m *haManager) DeleteWarmStandby(id string) error {
 
 // SetActiveWarmStandby selects an existing warm standby (or "" to disable),
 // enforcing configVersion + URL CAS verification after probing outside lock.
-func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string) error {
+func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string, oldOff bool) error {
+	if !m.switchMu.TryLock() {
+		return errHASwitchBusy
+	}
+	defer m.switchMu.Unlock()
 	m.mu.Lock()
-	if m.isLeaseHeldByStandbyLocked() {
+	if m.switchOpenLocked() {
 		m.mu.Unlock()
 		return errHALeaseLocked
 	}
 	if id == "" {
+		m.mu.Unlock()
+		if err := m.changeStandby(ctx, nil, oldOff); err != nil {
+			return err
+		}
+		m.mu.Lock()
 		m.cfg.ActiveWarmID = ""
 		m.configVersion++
 		m.bumpPolicyLocked()
@@ -1800,6 +1936,9 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string) error {
 	if err != nil || !probe.Reachable {
 		return fmt.Errorf("%w: %s", errHAProbeFailed, probe.Error)
 	}
+	if err := m.claimToEnable(ctx, &target); err != nil {
+		return err
+	}
 	pushMS, _, _, _, pushErr := m.pushSnapshotToStandby(ctx, target, epoch)
 	if pushErr != nil {
 		return fmt.Errorf("standby sync failed: %w", pushErr)
@@ -1811,9 +1950,12 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string) error {
 	if !ph.Router.Supported {
 		return errHARouterUpgrade
 	}
+	if err := m.changeStandby(ctx, &target, oldOff); err != nil {
+		return err
+	}
 
 	m.mu.Lock()
-	if m.isLeaseHeldByStandbyLocked() {
+	if m.switchOpenLocked() {
 		m.mu.Unlock()
 		return errHALeaseLocked
 	}
@@ -1830,6 +1972,7 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string) error {
 	m.cfg.WarmStandbys[idx].Reachable = true
 	m.cfg.WarmStandbys[idx].Synced = true
 	m.cfg.WarmStandbys[idx].LatencyMS = pushMS
+	m.cfg.WarmStandbys[idx].HubID = target.HubID
 	m.cfg.WarmStandbys[idx].Router = ph.Router
 	m.cfg.WarmStandbys[idx].SyncLagSec = 0
 	m.cfg.WarmStandbys[idx].LastProbeAt = now
@@ -1970,149 +2113,134 @@ func (m *haManager) recordRouterHealthLocked(ws *WarmStandby, status HARouterSta
 //   - "failback": demote & freeze standby -> reverse-pull final snapshot from
 //     standby & atomically install/reload into primary -> un-fence primary &
 //     restart active runtime.
-func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStatus HAStatusResponse, retErr error) {
+//
+// One switch runs at a time, from before it looks at the state of the standby.
+// It claims the standby first (claimStandby), which rules out what earlier
+// switches may still have on the way.
+func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatusResponse, error) {
+	if !m.switchMu.TryLock() {
+		return m.Status(), errHASwitchBusy
+	}
+	defer m.switchMu.Unlock()
+	st, err := m.switchOnce(ctx, action)
+	if errors.Is(err, errHASwitchChanged) {
+		st, err = m.switchOnce(ctx, action)
+	}
+	return st, err
+}
+
+func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HAStatusResponse, retErr error) {
 	action = strings.TrimSpace(strings.ToLower(action))
 	if action != "drill" && action != "failback" && action != "promote" {
 		return m.Status(), errors.New("action must be drill, failback, or promote")
 	}
 
-	// For failback, inspect authoritative arbiter + standby state BEFORE choosing
-	// the transition epoch or replaying a persisted Pending transition so an
-	// outage auto-failover (which bumped standby/arbiter epoch while primary was
-	// fenced) never traps failback in a stale conflicting epoch.
-	var (
-		reconciledFailback    bool
-		reconciledNextEpoch   uint64
-		reconciledResumeStage string
-		reconciledDiscardPend bool
-	)
-	if action == "failback" {
-		m.mu.RLock()
-		activePre := m.activeWarmLocked()
-		var standbyPre WarmStandby
-		hasStandbyPre := activePre != nil
-		if hasStandbyPre {
-			standbyPre = *activePre
-		}
-		localEpoch := m.cfg.Lease.Epoch
-		var pendingCopy *HATransition
-		if m.cfg.Pending != nil {
-			cp := *m.cfg.Pending
-			pendingCopy = &cp
-		}
-		m.mu.RUnlock()
-
-		if hasStandbyPre {
-			authoritativeEpoch := localEpoch
-			var (
-				arbGrant HALeaseGrant
-				arbErr   error
-			)
-			if strings.TrimSpace(m.opts.LeaseURL) != "" {
-				qctx, qcancel := context.WithTimeout(ctx, 4*time.Second)
-				arbGrant, arbErr = m.queryArbiterStatus(qctx)
-				qcancel()
-				if arbErr == nil && arbGrant.Epoch > authoritativeEpoch {
-					authoritativeEpoch = arbGrant.Epoch
-				}
-			}
-			pctx, pcancel := context.WithTimeout(ctx, 4*time.Second)
-			ph, _, phErr := m.queryConfirmedPeerHealth(pctx, standbyPre)
-			pcancel()
-			if phErr == nil && !ph.Router.Supported {
-				return m.Status(), errHARouterUpgrade
-			}
-			if phErr == nil && ph.Epoch > authoritativeEpoch {
-				authoritativeEpoch = ph.Epoch
-			}
-
-			reconciledFailback = true
-			if pendingCopy != nil && pendingCopy.Action == "failback" {
-				switch pendingCopy.Stage {
-				case "failback_installing", "failback_installed":
-					reconciledResumeStage = pendingCopy.Stage
-					reconciledNextEpoch = pendingCopy.Epoch
-					if authoritativeEpoch > reconciledNextEpoch {
-						reconciledNextEpoch = authoritativeEpoch
-					}
-					if arbErr == nil && !arbGrant.Expired && arbGrant.HolderID != "" && arbGrant.HolderID != m.leaseHolderID() {
-						reconciledNextEpoch = authoritativeEpoch + 1
-					}
-				case "failback_sync_pending":
-					if phErr == nil && ph.Role == "primary" {
-						reconciledDiscardPend = true
-						reconciledResumeStage = ""
-						reconciledNextEpoch = authoritativeEpoch + 1
-					} else {
-						reconciledResumeStage = "failback_sync_pending"
-						reconciledNextEpoch = pendingCopy.Epoch
-					}
-				default: // demoting_standby, failback_uncertain, etc.
-					if phErr == nil && ph.Role == "standby" && ph.Epoch >= pendingCopy.Epoch {
-						reconciledResumeStage = "failback_sync_pending"
-						reconciledNextEpoch = pendingCopy.Epoch
-					} else {
-						reconciledDiscardPend = true
-						reconciledResumeStage = ""
-						reconciledNextEpoch = authoritativeEpoch + 1
-					}
-				}
-			} else {
-				reconciledNextEpoch = authoritativeEpoch + 1
-			}
-		}
-	}
-
-	m.mu.Lock()
-	if m.failover.State == "switching" {
-		m.mu.Unlock()
-		return m.Status(), errHASwitchBusy
-	}
+	m.mu.RLock()
 	active := m.activeWarmLocked()
 	if active == nil {
-		m.mu.Unlock()
+		m.mu.RUnlock()
 		return m.Status(), errHANoWarmActive
 	}
 	standby := *active
 	pName := m.primaryName()
+	localEpoch := m.cfg.Lease.Epoch
+	primaryWrites := m.role == "primary"
+	lease := m.cfg.Lease
 	onStandby := m.isLeaseHeldByStandbyLocked()
 	isFenced := m.role == "fenced" || m.cfg.Lease.Fenced
 	pending := m.cfg.Pending
+	if pending != nil {
+		cp := *pending
+		pending = &cp
+	}
+	m.mu.RUnlock()
 
-	var nextEpoch uint64
-	if action == "drill" || action == "promote" {
+	if onStandby && (lease.HolderID != standby.ID || lease.HolderURL != "" && lease.HolderURL != standby.URL) {
+		return m.Status(), fmt.Errorf("%s takes writes, but the selected standby is %s at %s", lease.Holder, standby.Name, standby.URL)
+	}
+	if pending != nil && (pending.TargetID != standby.ID || pending.TargetURL != standby.URL) {
+		return m.Status(), fmt.Errorf("the unfinished switch is with another standby than the selected %s at %s", standby.Name, standby.URL)
+	}
+	if action == "failback" {
+		if !onStandby && !isFenced && (pending == nil || pending.Action != "failback") {
+			return m.Status(), errors.New("already running on primary")
+		}
+	} else {
 		if !standby.Router.Supported {
-			m.mu.Unlock()
 			return m.Status(), errHARouterUpgrade
 		}
-		if onStandby && (pending == nil || pending.Action != action) {
-			m.mu.Unlock()
+		if onStandby && (pending == nil || pending.Action != action) || pending != nil && pending.Action == "failback" {
 			return m.Status(), errors.New("already running on standby")
 		}
 		if action == "drill" && pending == nil && (!standby.Reachable || !standby.Synced || standby.SyncLagSec < 0 || standby.SyncLagSec > haLagThresholdSec) {
-			m.mu.Unlock()
 			return m.Status(), errHANeedCatchup
 		}
-		if pending != nil && (pending.Action == "drill" || pending.Action == "promote") {
-			nextEpoch = pending.Epoch
-		} else {
-			nextEpoch = m.cfg.Lease.Epoch + 1
+	}
+
+	// From here on the role of the standby is known, and changes only by what
+	// this switch asks for.
+	cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
+	peer, err := m.claimStandby(cctx, standby)
+	cancel()
+	if err != nil {
+		return m.Status(), m.switchNotStarted(err)
+	}
+	if primaryWrites && peer.Role == "primary" {
+		return m.Status(), m.twoHubsWrite(standby, peer.Epoch)
+	}
+
+	// For failback, inspect the authoritative arbiter state too BEFORE choosing
+	// the transition epoch or replaying a persisted Pending transition so an
+	// outage auto-failover (which bumped standby/arbiter epoch while primary was
+	// fenced) never traps failback in a stale conflicting epoch.
+	var (
+		resumeStage      string
+		nextEpoch        = max(localEpoch, peer.Epoch) + 1
+		standbyIsPassive = peer.Role != "primary"
+	)
+	next := haNextPromote
+	if !primaryWrites {
+		next = nextOfSwitch(action, lease, pending, peer)
+	}
+	if next == haNextNone {
+		return m.Status(), m.stayUncertain(action, standby, 1, peer.Role, fmt.Errorf("%s is %s from epoch %d, which does not fit what is known here: check which hub has the latest data, see the runbook", standby.Name, peer.Role, peer.Epoch))
+	}
+	if action != "failback" {
+		switch {
+		case next == haNextDone: // an earlier try got through
+			return m.finishPromotion(ctx, standby, action, peer.Epoch, 0)
+		default:
+			pending = nil
 		}
-	} else { // failback
-		if !onStandby && !isFenced && (pending == nil || pending.Action != "failback") {
-			m.mu.Unlock()
-			return m.Status(), errors.New("already running on primary")
-		}
-		if reconciledFailback {
-			nextEpoch = reconciledNextEpoch
-			if reconciledDiscardPend {
-				m.cfg.Pending = nil
-				pending = nil
+	} else {
+		var (
+			arbGrant HALeaseGrant
+			arbErr   error
+		)
+		if strings.TrimSpace(m.opts.LeaseURL) != "" {
+			qctx, qcancel := context.WithTimeout(ctx, 4*time.Second)
+			arbGrant, arbErr = m.queryArbiterStatus(qctx)
+			qcancel()
+			if arbErr == nil {
+				nextEpoch = max(nextEpoch, arbGrant.Epoch+1)
 			}
-		} else if pending != nil && pending.Action == "failback" {
+		}
+		switch {
+		case next == haNextDemote:
+		case next == haNextWrite:
+			// A drill or promotion broke off. This claim has ruled it out.
+			if pending != nil {
+				nextEpoch = max(nextEpoch, pending.Epoch)
+			}
+			return m.Status(), m.takeWritesAgain(ctx, peer.ID, standby, nextEpoch, nil)
+		case next == haNextPull && (pending.Stage == "failback_installing" || pending.Stage == "failback_installed"):
+			resumeStage = pending.Stage
+			if arbErr != nil || arbGrant.Expired || arbGrant.HolderID == "" || arbGrant.HolderID == m.leaseHolderID() {
+				nextEpoch = max(pending.Epoch, nextEpoch-1)
+			}
+		case next == haNextPull:
+			resumeStage = "failback_sync_pending"
 			nextEpoch = pending.Epoch
-		} else {
-			nextEpoch = m.cfg.Lease.Epoch + 1
 		}
 	}
 
@@ -2121,8 +2249,8 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		fromName, toName = standby.Name, pName
 	}
 	now := m.now()
-	m.failoverOpSeq++
-	opSeq := m.failoverOpSeq
+	m.mu.Lock()
+	before := m.failover
 	m.failover = HAFailoverState{
 		State:     "switching",
 		Action:    action,
@@ -2142,7 +2270,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		}
 		updated := false
 		m.mu.Lock()
-		if m.failoverOpSeq == opSeq && m.failover.State == "switching" {
+		if m.failover.State == "switching" {
 			m.failover.State = "uncertain"
 			m.failover.Error = retErr.Error()
 			m.failover.UpdatedAt = m.now()
@@ -2163,16 +2291,52 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		}
 	}
 
+	// Make sure of the API keys while one hub still takes writes, and leave it
+	// at that if they cannot be had. With none left a switch is the way out, and
+	// missing keys do not stop it.
+	var (
+		keysErr     error
+		keysVersion string
+	)
+	notSwitched := func(err error) (HAStatusResponse, error) {
+		before.Error, before.UpdatedAt = err.Error(), m.now()
+		m.mu.Lock()
+		m.failover = before
+		m.mu.Unlock()
+		return m.Status(), fmt.Errorf("not switched: %w", err)
+	}
+	if action == "failback" {
+		keysVersion, keysErr = m.pullKeys(ctx, standby.URL, m.peerTokenFor(standby))
+	} else {
+		keysVersion, keysErr = m.giveKeys(ctx, standby)
+	}
+	if standbyIsPassive && !primaryWrites {
+		keysVersion = "" // nor does it matter if they changed
+		if keysErr != nil {
+			log.Printf("ha: switching without the API keys: %v", keysErr)
+		}
+	} else if keysErr != nil {
+		return notSwitched(keysErr)
+	}
+
 	// ───────────────────────────── DRILL / PROMOTE (primary -> standby)
 	if action == "drill" || action == "promote" {
 		if err := m.syncRouterBeforeFence(ctx); err != nil {
-			return m.Status(), err
+			return notSwitched(err)
 		}
 		// Step 1: Acquire haWriteMu.Lock(), flip role to fenced + persist local
 		// journal, and disconnect remote node tunnels INSIDE haWriteMu.Lock() so
 		// no concurrent nodeConnect can attach after DisconnectAllRemotes().
 		if m.srv != nil {
 			m.srv.haWriteMu.Lock()
+		}
+		if primaryWrites {
+			if err := m.checkKeys(keysVersion); err != nil {
+				if m.srv != nil {
+					m.srv.haWriteMu.Unlock()
+				}
+				return notSwitched(err)
+			}
 		}
 		m.mu.Lock()
 		prevEpoch := m.cfg.Lease.Epoch
@@ -2181,6 +2345,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		m.role = "fenced"
 		m.cfg.PersistedRole = "fenced"
 		m.cfg.Lease.Fenced = true
+		m.cfg.Lease.Epoch = max(m.cfg.Lease.Epoch, nextEpoch-1) // what the standby has is not from a later one
 		m.leaseExpiresAt = time.Time{}
 		m.cfg.Pending = &HATransition{
 			Epoch:     nextEpoch,
@@ -2202,8 +2367,29 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			m.srv.haWriteMu.Unlock()
 			m.srv.stopActiveRuntime()
 		}
+		// giveUp has this hub take writes again once another claim has ruled out
+		// the promotion. Without that both stay as they are, whatever the reason.
+		giveUp := func(step int, cause error) (HAStatusResponse, error) {
+			uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), haUndoTimeout)
+			defer cancel()
+			peer, err := m.claimStandby(uctx, standby)
+			if err == nil && peer.Role == "primary" {
+				st, err := m.finishPromotion(uctx, standby, action, max(nextEpoch, peer.Epoch), 0)
+				if err == nil && step < 3 {
+					err = fmt.Errorf("%s has taken over without the last changes: %w", standby.Name, cause)
+				}
+				return st, err
+			}
+			if err != nil {
+				return m.Status(), m.stayUncertain(action, standby, step, "", fmt.Errorf("%w; %w", cause, err))
+			}
+			if err := m.takeWritesAgain(uctx, peer.ID, standby, nextEpoch, cause); err != nil {
+				return m.Status(), err
+			}
+			return m.Status(), cause
+		}
 		if persistErr != nil {
-			return m.Status(), fmt.Errorf("step 1 persist fence: %w", persistErr)
+			return giveUp(1, fmt.Errorf("step 1 persist fence: %w", persistErr))
 		}
 		_ = m.releaseArbiterLease(ctx, prevEpoch)
 		waitStep()
@@ -2213,8 +2399,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		var pushMS int64
 		var finalSeq uint64
 		var finalSHA string
-		needPush := pending == nil || pending.Stage != "promote_uncertain"
-		if needPush {
+		if pending == nil || pending.Stage != "promote_uncertain" {
 			snapEpoch := nextEpoch
 			if snapEpoch > 1 {
 				snapEpoch = nextEpoch - 1
@@ -2222,61 +2407,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			var err error
 			pushMS, _, finalSeq, finalSHA, err = m.pushSnapshotToStandby(ctx, standby, snapEpoch)
 			if err != nil {
-				// Standby has NOT been promoted yet; check standby health to verify before deciding.
-				ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
-				if herr == nil && ph.Role == "standby" && ph.Epoch < nextEpoch {
-					// Safe rollback: standby confirmed still passive at older epoch.
-					var rollbackDeadline time.Time
-					var rollbackLeaseLocked bool
-					if strings.TrimSpace(m.opts.LeaseURL) != "" {
-						if lerr := m.lockLeaseOp(ctx); lerr != nil {
-							return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, lerr)
-						}
-						rollbackLeaseLocked = true
-						ttl := m.effectiveLeaseTTL(m.cfg.GraceMin)
-						if grant, dl, aerr := m.acquireArbiterLeaseBounded(ctx, prevEpoch, ttl, "rollback", 0); aerr == nil {
-							rollbackDeadline = dl
-							m.mu.Lock()
-							m.cfg.Lease.Epoch = grant.Epoch
-							m.mu.Unlock()
-						} else {
-							m.unlockLeaseOp()
-							return m.Status(), fmt.Errorf("%w: %w", errHAUncertainState, aerr)
-						}
-					}
-					m.mu.Lock()
-					m.role = "primary"
-					m.cfg.PersistedRole = "primary"
-					m.cfg.Lease.Fenced = false
-					m.cfg.Pending = nil
-					m.primaryDownSince = time.Time{}
-					if !rollbackDeadline.IsZero() {
-						m.setLeaseDeadlineLocked(rollbackDeadline)
-					}
-					m.failover = HAFailoverState{State: "idle", Error: err.Error(), UpdatedAt: m.now()}
-					saveErr := m.saveConfigLocked()
-					m.mu.Unlock()
-					if rollbackLeaseLocked {
-						m.unlockLeaseOp()
-					}
-					if saveErr != nil {
-						return m.Status(), fmt.Errorf("step 2 rollback persist: %w", saveErr)
-					}
-					if m.srv != nil {
-						m.srv.startActiveRuntime()
-					}
-					return m.Status(), fmt.Errorf("step 2 snapshot push: %w", err)
-				}
-				// Uncertain standby state: stay fenced!
-				m.mu.Lock()
-				m.cfg.Pending.Stage = "fenced"
-				m.failover = HAFailoverState{State: "uncertain", Action: action, TargetID: standby.ID, Error: err.Error(), UpdatedAt: m.now()}
-				if saveErr := m.saveConfigLocked(); saveErr != nil {
-					m.mu.Unlock()
-					return m.Status(), fmt.Errorf("step 2 persist uncertain state: %w", saveErr)
-				}
-				m.mu.Unlock()
-				return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, err)
+				return giveUp(2, fmt.Errorf("step 2 snapshot push: %w", err))
 			}
 		}
 
@@ -2286,123 +2417,48 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		m.cfg.Pending.Stage = "promote_sent"
 		m.failover.Step = 3
 		m.failover.UpdatedAt = m.now()
-		if err := m.saveConfigLocked(); err != nil {
-			m.mu.Unlock()
-			return m.Status(), fmt.Errorf("step 3 persist pending promote: %w", err)
-		}
+		persistErr = m.saveConfigLocked()
 		m.mu.Unlock()
+		if persistErr != nil {
+			return giveUp(3, fmt.Errorf("step 3 persist pending promote: %w", persistErr))
+		}
 		waitStep()
 
 		promotePayload := map[string]any{
-			"epoch":      nextEpoch,
-			"action":     action,
-			"holder":     standby.Name,
-			"holder_url": standby.URL,
+			"epoch":        nextEpoch,
+			"action":       action,
+			"holder":       standby.Name,
+			"holder_url":   standby.URL,
+			"keys_version": keysVersion,
+			"switch_id":    peer.ID,
 		}
 		if finalSHA != "" {
 			promotePayload["expected_snap_sha"] = finalSHA
 			promotePayload["expected_snap_seq"] = finalSeq
 		}
-		promoteErr := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/promote", promotePayload)
-		if promoteErr != nil {
-			// Response lost or error: reconcile by checking standby health. NEVER un-fence primary blindly!
-			ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
-			if herr == nil && ph.Role == "primary" && ph.Epoch >= nextEpoch {
-				// Standby DID commit promotion before response was lost! Proceed to finalize.
-				promoteErr = nil
-			} else {
-				m.mu.Lock()
-				m.cfg.Pending.Stage = "promote_uncertain"
-				m.failover = HAFailoverState{
-					State:     "uncertain",
-					Action:    action,
-					FromName:  fromName,
-					ToName:    toName,
-					TargetID:  standby.ID,
-					Step:      3,
-					Error:     promoteErr.Error(),
-					UpdatedAt: m.now(),
-				}
-				if saveErr := m.saveConfigLocked(); saveErr != nil {
-					m.mu.Unlock()
-					return m.Status(), fmt.Errorf("step 3 persist uncertain promote: %w", saveErr)
-				}
-				m.mu.Unlock()
-				return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, promoteErr)
-			}
-		}
-
-		// Step 4: Observe REAL connected node count on the promoted standby Hub!
-		waitStep()
-		reconnected, total := 0, 0
-		if ph, lat, herr := m.queryConfirmedPeerHealth(ctx, standby); herr == nil {
-			standby.Router = ph.Router
-			reconnected = ph.ConnectedNodes
-			total = ph.TotalNodes
-			if pushMS == 0 {
-				pushMS = lat
-			}
-		} else if m.srv != nil && m.srv.auths != nil {
-			total = m.srv.auths.machineCount()
-		}
-
-		m.mu.Lock()
-		doneAt := m.now()
-		m.role = "fenced"
-		m.cfg.PersistedRole = "fenced"
-		m.cfg.Pending = nil
-		m.cfg.Lease = HALease{
-			Epoch:     nextEpoch,
-			Holder:    standby.Name,
-			HolderID:  standby.ID,
-			HolderURL: standby.URL,
-			Fenced:    true,
-			UpdatedAt: doneAt,
-		}
-		m.cfg.LastTransition = &HATransition{
-			Epoch:       nextEpoch,
-			Action:      action,
-			TargetID:    standby.ID,
-			Holder:      standby.Name,
-			Stage:       "committed",
-			CommittedAt: doneAt,
-		}
-		if idx := m.findWarmLocked(standby.ID); idx >= 0 {
-			m.cfg.WarmStandbys[idx].Router = standby.Router
-			m.cfg.WarmStandbys[idx].Reachable = true
-			m.cfg.WarmStandbys[idx].Synced = true
-			if pushMS > 0 {
-				m.cfg.WarmStandbys[idx].LatencyMS = pushMS
-			}
-			m.cfg.WarmStandbys[idx].SyncLagSec = 0
-			m.cfg.WarmStandbys[idx].LastSyncAt = doneAt
-		}
-		m.failover = HAFailoverState{
-			State:            "standby",
-			Action:           action,
-			FromName:         fromName,
-			ToName:           toName,
-			TargetID:         standby.ID,
-			Step:             4,
-			ReconnectedNodes: reconnected,
-			TotalNodes:       total,
-			UpdatedAt:        doneAt,
-		}
-		if err := m.saveConfigLocked(); err != nil {
+		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/promote", promotePayload); err != nil {
+			// The answer may be lost. It may even be promoted later.
+			m.mu.Lock()
+			m.cfg.Pending.Stage = "promote_uncertain"
+			saveErr := m.saveConfigLocked()
 			m.mu.Unlock()
-			return m.Status(), fmt.Errorf("step 4 persist standby lease: %w", err)
+			return giveUp(3, errors.Join(fmt.Errorf("step 3 promote standby: %w", err), saveErr))
 		}
-		m.mu.Unlock()
-		return m.Status(), nil
+
+		waitStep()
+		return m.finishPromotion(ctx, standby, action, nextEpoch, pushMS)
 	}
 
 	// ───────────────────────────── FAILBACK (standby -> primary with crash-safe reverse sync)
-	resumeStage := reconciledResumeStage
-	if !reconciledFailback && pending != nil && pending.Action == "failback" {
-		resumeStage = pending.Stage
-	}
-	needDemote := resumeStage != "failback_sync_pending" && resumeStage != "failback_installing" && resumeStage != "failback_installed"
+	needDemote := resumeStage == ""
 	needReverseSync := resumeStage != "failback_installed"
+	demoted := !needDemote
+	defer func() {
+		if retErr != nil && demoted && m.Role() != "primary" {
+			retErr = m.undoFailback(ctx, standby, retErr)
+			retStatus = m.Status()
+		}
+	}()
 	if !needReverseSync {
 		// The process may have stopped after installing both trees, before
 		// reclaiming the lease. Do not trust the journal alone on resume.
@@ -2418,6 +2474,13 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 	}
 
 	if needDemote {
+		notDemoted := func(err error) (HAStatusResponse, error) {
+			m.mu.Lock()
+			m.cfg.Pending = nil
+			saveErr := m.saveConfigLocked()
+			m.mu.Unlock()
+			return notSwitched(errors.Join(err, saveErr))
+		}
 		m.mu.Lock()
 		m.cfg.Pending = &HATransition{
 			Epoch:     nextEpoch,
@@ -2436,38 +2499,35 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 
 		// Step 1: Demote & freeze standby so standby stops accepting writes and drains in-flight requests.
 		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/demote", map[string]any{
-			"epoch":  nextEpoch,
-			"action": "failback",
-			"holder": pName,
+			"epoch":        nextEpoch,
+			"action":       "failback",
+			"holder":       pName,
+			"keys_version": keysVersion,
+			"switch_id":    peer.ID,
 		}); err != nil {
-			// Reconcile whether standby actually demoted before response was lost.
-			ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
-			if herr != nil || ph.Role != "standby" || ph.Epoch < nextEpoch {
-				m.mu.Lock()
-				m.cfg.Pending.Stage = "failback_uncertain"
-				m.failover = HAFailoverState{State: "uncertain", Action: "failback", Error: err.Error(), UpdatedAt: m.now()}
-				if saveErr := m.saveConfigLocked(); saveErr != nil {
-					m.mu.Unlock()
-					return m.Status(), fmt.Errorf("step 1 persist uncertain failback: %w", saveErr)
-				}
-				m.mu.Unlock()
-				return m.Status(), fmt.Errorf("step 1 demote standby: %w", err)
+			if err.Error() == errHAKeysChanged.Error() {
+				return notDemoted(err)
+			}
+			// The answer may be lost, or it may be demoted later.
+			m.mu.Lock()
+			m.cfg.Pending.Stage = "failback_uncertain"
+			saveErr := m.saveConfigLocked()
+			m.mu.Unlock()
+			err = errors.Join(fmt.Errorf("step 1 demote standby: %w", err), saveErr)
+			var claimErr error
+			peer, claimErr = m.claimStandby(ctx, standby)
+			if claimErr != nil || peer.Role != "primary" && peer.Epoch < nextEpoch {
+				return m.Status(), m.stayUncertain("failback", standby, 1, peer.Role, errors.Join(err, claimErr))
+			}
+			if peer.Role == "primary" {
+				return notDemoted(err)
 			}
 		}
+		demoted = true
 	}
 
 	if needReverseSync {
 		m.mu.Lock()
-		if m.cfg.Pending == nil {
-			m.cfg.Pending = &HATransition{
-				Epoch:     nextEpoch,
-				Action:    "failback",
-				TargetID:  standby.ID,
-				TargetURL: standby.URL,
-				Holder:    pName,
-				StartedAt: now,
-			}
-		}
 		m.cfg.Pending.Stage = "failback_sync_pending"
 		m.failover.Step = 2
 		m.failover.UpdatedAt = m.now()
@@ -2492,7 +2552,6 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			m.role = "fenced"
 			m.cfg.PersistedRole = "fenced"
 			m.cfg.Pending.Stage = "failback_sync_pending"
-			m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: pullErr.Error(), UpdatedAt: m.now()}
 			if saveErr := m.saveConfigLocked(); saveErr != nil {
 				m.mu.Unlock()
 				return m.Status(), fmt.Errorf("step 2 persist failback sync failure: %w", saveErr)
@@ -2515,9 +2574,6 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		}
 
 		if err := m.pullUploads(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
-			m.mu.Lock()
-			m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: err.Error(), UpdatedAt: m.now()}
-			m.mu.Unlock()
 			return m.Status(), fmt.Errorf("reverse uploads: %w", err)
 		}
 		// Persist failback_installing into local HA journal (outside herd.db!) BEFORE swapping herd.db.
@@ -2537,7 +2593,6 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 				m.role = "fenced"
 				m.cfg.PersistedRole = "fenced"
 				m.cfg.Pending.Stage = "failback_sync_pending"
-				m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: err.Error(), UpdatedAt: m.now()}
 				if saveErr := m.saveConfigLocked(); saveErr != nil {
 					m.mu.Unlock()
 					return m.Status(), fmt.Errorf("step 2 persist failback reload failure: %w", saveErr)
@@ -2545,6 +2600,14 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 				m.mu.Unlock()
 				return m.Status(), fmt.Errorf("step 2 install reverse snapshot: %w", err)
 			}
+		}
+		m.keysMu.Lock()
+		err = m.useKeysLocked()
+		m.keysMu.Unlock()
+		if err != nil && keysVersion != "" {
+			return m.Status(), err
+		} else if err != nil {
+			log.Printf("ha: taking writes again without all API keys, enter them again: %v", err)
 		}
 
 		// Immediately persist failback_installed into local HA journal so a crash
@@ -2562,69 +2625,22 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 	m.mu.Lock()
 	m.failover.Step = 3
 	m.failover.UpdatedAt = m.now()
-	graceMin := m.cfg.GraceMin
 	m.mu.Unlock()
 	waitStep()
 
 	// Step 3 & 4: Reclaim exclusive lease (if arbiter configured) and primary role on restored DB.
-	var newLeaseExpires time.Time
-	var failbackLeaseLocked bool
-	if strings.TrimSpace(m.opts.LeaseURL) != "" {
-		if lerr := m.lockLeaseOp(ctx); lerr != nil {
-			return m.Status(), fmt.Errorf("step 3 acquire arbiter lease for failback: %w", lerr)
+	// The answer to the claim may be old. The demoted standby has no snapshot, so nobody can have it take over.
+	if _, err := m.startWriting(ctx, nextEpoch, "failback", 0, m.switchUnchanged(peer.ID, standby, "failback_installed"), func(epoch uint64) {
+		m.cfg.LastTransition = &HATransition{
+			Epoch:       epoch,
+			Action:      "failback",
+			TargetID:    "primary",
+			Holder:      pName,
+			Stage:       "committed",
+			CommittedAt: m.now(),
 		}
-		failbackLeaseLocked = true
-		ttl := m.effectiveLeaseTTL(graceMin)
-		grant, deadline, err := m.acquireArbiterLeaseBounded(ctx, nextEpoch, ttl, "failback", 0)
-		if err != nil {
-			m.unlockLeaseOp()
-			return m.Status(), fmt.Errorf("step 3 acquire arbiter lease for failback: %w", err)
-		}
-		if grant.Epoch > nextEpoch {
-			nextEpoch = grant.Epoch
-		}
-		newLeaseExpires = deadline
-	}
-
-	m.mu.Lock()
-	doneAt := m.now()
-	m.role = "primary"
-	m.cfg.PersistedRole = "primary"
-	m.cfg.Pending = nil
-	m.needsBootArbitration = false
-	m.primaryDownSince = time.Time{}
-
-	m.cfg.Lease = HALease{
-		Epoch:     nextEpoch,
-		Holder:    pName,
-		HolderID:  "primary",
-		HolderURL: m.primaryURL(),
-		Fenced:    false,
-		UpdatedAt: doneAt,
-	}
-	m.setLeaseDeadlineLocked(newLeaseExpires)
-	m.cfg.LastTransition = &HATransition{
-		Epoch:       nextEpoch,
-		Action:      "failback",
-		TargetID:    "primary",
-		Holder:      pName,
-		Stage:       "committed",
-		CommittedAt: doneAt,
-	}
-	if err := m.saveConfigLocked(); err != nil {
-		m.mu.Unlock()
-		if failbackLeaseLocked {
-			m.unlockLeaseOp()
-		}
-		return m.Status(), fmt.Errorf("step 3 persist reclaimed primary lease: %w", err)
-	}
-	m.mu.Unlock()
-	if failbackLeaseLocked {
-		m.unlockLeaseOp()
-	}
-
-	if m.srv != nil {
-		m.srv.startActiveRuntime()
+	}); err != nil {
+		return m.Status(), fmt.Errorf("step 3: %w", err)
 	}
 	waitStep()
 
@@ -2656,6 +2672,71 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 	return m.Status(), nil
 }
 
+// finishPromotion records that the standby takes writes at epoch.
+func (m *haManager) finishPromotion(ctx context.Context, standby WarmStandby, action string, nextEpoch uint64, pushMS int64) (HAStatusResponse, error) {
+	// Step 4: Observe REAL connected node count on the promoted standby Hub!
+	reconnected, total := 0, 0
+	if ph, lat, herr := m.queryConfirmedPeerHealth(ctx, standby); herr == nil {
+		standby.Router = ph.Router
+		reconnected = ph.ConnectedNodes
+		total = ph.TotalNodes
+		if pushMS == 0 {
+			pushMS = lat
+		}
+	} else if m.srv != nil && m.srv.auths != nil {
+		total = m.srv.auths.machineCount()
+	}
+
+	m.mu.Lock()
+	doneAt := m.now()
+	m.role = "fenced"
+	m.cfg.PersistedRole = "fenced"
+	m.cfg.Pending = nil
+	m.cfg.Lease = HALease{
+		Epoch:     nextEpoch,
+		Holder:    standby.Name,
+		HolderID:  standby.ID,
+		HolderURL: standby.URL,
+		Fenced:    true,
+		UpdatedAt: doneAt,
+	}
+	m.cfg.LastTransition = &HATransition{
+		Epoch:       nextEpoch,
+		Action:      action,
+		TargetID:    standby.ID,
+		Holder:      standby.Name,
+		Stage:       "committed",
+		CommittedAt: doneAt,
+	}
+	if idx := m.findWarmLocked(standby.ID); idx >= 0 {
+		m.cfg.WarmStandbys[idx].Router = standby.Router
+		m.cfg.WarmStandbys[idx].Reachable = true
+		m.cfg.WarmStandbys[idx].Synced = true
+		if pushMS > 0 {
+			m.cfg.WarmStandbys[idx].LatencyMS = pushMS
+		}
+		m.cfg.WarmStandbys[idx].SyncLagSec = 0
+		m.cfg.WarmStandbys[idx].LastSyncAt = doneAt
+	}
+	m.failover = HAFailoverState{
+		State:            "standby",
+		Action:           action,
+		FromName:         m.primaryName(),
+		ToName:           standby.Name,
+		TargetID:         standby.ID,
+		Step:             4,
+		ReconnectedNodes: reconnected,
+		TotalNodes:       total,
+		UpdatedAt:        doneAt,
+	}
+	if err := m.saveConfigLocked(); err != nil {
+		m.mu.Unlock()
+		return m.Status(), fmt.Errorf("step 4 persist standby lease: %w", err)
+	}
+	m.mu.Unlock()
+	return m.Status(), nil
+}
+
 func (m *haManager) sendStandbyPolicy(ctx context.Context, ws WarmStandby, version uint64, eligible bool, grace int) error {
 	method := http.MethodPut
 	if !eligible {
@@ -2669,7 +2750,27 @@ func (m *haManager) sendStandbyPolicy(ctx context.Context, ws WarmStandby, versi
 	})
 }
 
+// haPeerStatusError is a peer answering, but not with 200.
+type haPeerStatusError struct {
+	code  int
+	msg   string
+	owner string // of a standby that refused a claim
+}
+
+func (e haPeerStatusError) Error() string { return e.msg }
+
+// isPeerTooOld tells an answer of a peer that does not know the request.
+func isPeerTooOld(err error) bool {
+	var status haPeerStatusError
+	return errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
+}
+
 func (m *haManager) callPeerJSONWithClient(ctx context.Context, client *http.Client, ws WarmStandby, method, endpoint string, payload any) error {
+	return m.callPeer(ctx, client, ws, method, endpoint, payload, nil)
+}
+
+// callPeer decodes the answer into out, if there is one.
+func (m *haManager) callPeer(ctx context.Context, client *http.Client, ws WarmStandby, method, endpoint string, payload, out any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -2687,11 +2788,19 @@ func (m *haManager) callPeerJSONWithClient(ctx context.Context, client *http.Cli
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		var eb struct{ Error string }
+		var eb struct{ Error, Owner string }
+		msg := fmt.Sprintf("peer %s returned HTTP %d", endpoint, resp.StatusCode)
 		if json.Unmarshal(body, &eb) == nil && eb.Error != "" {
-			return errors.New(eb.Error)
+			msg = eb.Error
 		}
-		return fmt.Errorf("peer %s returned HTTP %d", endpoint, resp.StatusCode)
+		return haPeerStatusError{resp.StatusCode, msg, eb.Owner}
+	}
+	if out != nil {
+		b, err := readBoundedHA(resp.Body, 64<<10)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, out)
 	}
 	return nil
 }
@@ -3034,6 +3143,9 @@ func (m *haManager) fenceSelfLocked(epoch uint64, holderID, holderName, reason s
 		m.cfg.Lease.Epoch = epoch
 	}
 	if holderID != "" {
+		if holderID != m.cfg.Lease.HolderID {
+			m.cfg.Lease.HolderURL = ""
+		}
 		m.cfg.Lease.HolderID = holderID
 	}
 	if holderName != "" {
@@ -3205,31 +3317,7 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 	// Mode 2: 2-node direct mode without external arbiter — on old-primary
 	// reboot/re-entry with an active warm standby, arbitrate before opening writes.
 	if needBoot {
-		if active == nil {
-			m.mu.Lock()
-			m.needsBootArbitration = false
-			_ = m.saveLocalStateLocked()
-			m.mu.Unlock()
-			if m.srv != nil {
-				m.srv.startActiveRuntime()
-			}
-			return nil
-		}
-		ph, _, err := m.queryConfirmedPeerHealth(ctx, standbyCopy)
-		if err != nil {
-			return fmt.Errorf("boot arbitration failed (standby unreachable): %w", err)
-		}
-		if ph.Role == "primary" || ph.Epoch > epoch {
-			m.fenceSelf(ph.Epoch, standbyCopy.ID, ph.Name, "standby already promoted at higher epoch")
-			return errHALeaseHeld
-		}
-		m.mu.Lock()
-		m.needsBootArbitration = false
-		_ = m.saveLocalStateLocked()
-		m.mu.Unlock()
-		if m.srv != nil {
-			m.srv.startActiveRuntime()
-		}
+		return m.startAfterClaim(ctx)
 	}
 	return nil
 }
@@ -3532,12 +3620,14 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 			curStamp, statErr := statLocalRegularFile(snapPath)
 			replicaErr := replica.checkReplica(ctx, snapPath, haveEpoch, snapSeq)
 			m.mu.Lock()
-			if replicaErr == nil && statErr == nil && curStamp == preStamp &&
+			if err := m.takesDataFromLocked(pulled.From); err != nil {
+				log.Printf("ha standby: %v", err)
+			} else if replicaErr == nil && statErr == nil && curStamp == preStamp &&
 				m.role == "standby" && m.standbySnapPath == snapPath &&
 				m.standbySnapSHA == ifNoneMatch && m.standbySnapEpoch == haveEpoch &&
 				ifNoneMatch != "" &&
 				(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
-				m.routerStatus = replica
+				m.routerStatus, m.standbySnapFrom = replica, pulled.From
 				if err := m.recordSyncLocked(m.saveLocalStateLocked); err != nil {
 					log.Printf("ha standby: persist snapshot metadata: %v", err)
 				}
@@ -3552,9 +3642,17 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 			defer os.Remove(pulled.FilePath)
 		}
 		if !pulled.Fenced {
-			if rerr := m.commitStagedSyncSnapshot(ctx, standbyDir, pulled.FilePath, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.SizeBytes); rerr != nil {
+			if rerr := m.commitStagedSyncSnapshot(ctx, pulled.From, standbyDir, pulled.FilePath, pulled.Epoch, pulled.Seq, pulled.SHA256, pulled.SizeBytes); rerr != nil {
 				log.Printf("ha standby: commit pulled snapshot failed: %v", rerr)
 			}
+		}
+	}
+	m.mu.RLock()
+	synced := !pulled.Fenced && m.standbySnapEpoch == pulled.Epoch && strings.EqualFold(m.standbySnapSHA, pulled.SHA256)
+	m.mu.RUnlock()
+	if synced { // or the peer may not be the primary any more
+		if _, err := m.pullKeys(pctx, primaryURL, peerTok); err != nil {
+			log.Printf("ha standby: %v", err)
 		}
 	}
 	m.mu.Lock()

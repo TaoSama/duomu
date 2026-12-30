@@ -650,7 +650,7 @@ func TestHADrillLostPromoteResponseStaysFenced(t *testing.T) {
 	var dropPromoteResp atomic.Bool
 	var failHealth atomic.Bool
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/ha/health" && failHealth.Load() {
+		if (r.URL.Path == "/api/ha/health" || r.URL.Path == haSwitchPath && !dropPromoteResp.Load()) && failHealth.Load() {
 			http.Error(w, "transient network partition", http.StatusBadGateway)
 			return
 		}
@@ -999,7 +999,8 @@ func TestHAOutagePromoteStandbyAutoFailoverAndNodeHubSync(t *testing.T) {
 		t.Fatalf("outage-promote without arbiter or out_of_band_fenced = %d, want 409", respNoOOB.StatusCode)
 	}
 
-	reqOK, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(`{"out_of_band_fenced":true}`))
+	standby.ha.claim.at -= haClaimQuiet // the primary was there long ago
+	reqOK, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(confirmed(takeoverTicket(t, standby.ts.URL, st.OutagePromoteToken))))
 	reqOK.Header.Set("X-Duomu-Outage-Token", st.OutagePromoteToken)
 	respOK, err := http.DefaultClient.Do(reqOK)
 	if err != nil {
@@ -1092,6 +1093,7 @@ func TestHAColdBackupInitialScheduleBundleAndEmptyDirRestore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(primary.dir, "ext", "demo", "config-secrets.json"), []byte(`{"api_key":"demo"}`), 0o600); err != nil {
 		t.Fatalf("write ext secret: %v", err)
 	}
+	must(t, writePrivate(filepath.Join(primary.dir, "ext", "small-model", "provider-secrets.json"), map[string]string{"prov": "key"}))
 	if code, _ := primary.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "cold_k", "val": "cold_v"}); code != http.StatusOK {
 		t.Fatalf("biz-write = %d", code)
 	}
@@ -1231,6 +1233,13 @@ func TestHAColdBackupInitialScheduleBundleAndEmptyDirRestore(t *testing.T) {
 		t.Fatalf("restored ext secret mismatch: err=%v val=%q", err, string(b))
 	}
 
+	keys := filepath.Join(emptyRestoreDir, "ext", "small-model", "provider-secrets.json")
+	if b, err := os.ReadFile(keys); err != nil || string(b) != `{"prov":"key"}` {
+		t.Errorf("restored small-model keys: %q %v", b, err)
+	} else if fi, err := os.Stat(keys); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("restored small-model keys: %v %v", fi, err)
+	}
+
 	// Advance clock by 3 days: daily becomes overdue; switching to weekly preserves last_ok_at & clears overdue!
 	primary.nowVal = primary.nowVal.Add(72 * time.Hour)
 	if !primary.ha.Status().Cold.Overdue {
@@ -1277,6 +1286,10 @@ func TestHAConcurrentPollEditCAS(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/ha/probe":
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ready": true, "protocol": haProtocolVersion, "role": "standby", "name": "standby-a"})
+		case haSwitchPath:
+			writeJSON(w, http.StatusOK, haSwitchState{ID: "claim", Role: "standby", Epoch: 1})
+		case haReleasePath:
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		case "/api/ha/sync/push":
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		case "/api/ha/health":
@@ -1611,7 +1624,8 @@ func TestHAR2PartitionAndExclusiveLeaseNoSplitBrain(t *testing.T) {
 
 		// Simulate sudden power-off of primary (without running graceful fence!) and out-of-band standby promotion.
 		primary.ts.Close()
-		req, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(`{"out_of_band_fenced":true}`))
+		standby.ha.claim.at -= haClaimQuiet // the primary was there long ago
+		req, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(confirmed(takeoverTicket(t, standby.ts.URL, outageTok))))
 		req.Header.Set("X-Duomu-Outage-Token", outageTok)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -1733,9 +1747,10 @@ func TestHAR2FailbackCrashAfterReverseInstallResumesCleanly(t *testing.T) {
 	ws := primary.ha.Status().WarmStandbys[0]
 	nextEpoch := primary.ha.Status().Lease.Epoch + 1
 	if err := primary.ha.callPeerJSONWithClient(context.Background(), primary.ha.httpClient, ws, http.MethodPut, ws.URL+"/api/ha/demote", map[string]any{
-		"epoch":  nextEpoch,
-		"action": "failback",
-		"holder": "hub-primary",
+		"switch_id": standby.ha.claim.id,
+		"epoch":     nextEpoch,
+		"action":    "failback",
+		"holder":    "hub-primary",
 	}); err != nil {
 		t.Fatalf("demote standby: %v", err)
 	}
@@ -2160,7 +2175,7 @@ func TestHAR2ProductionRoutesTwoOriginCORSPreflight(t *testing.T) {
 	}
 
 	// 2. Follow with actual cross-origin POST /api/ha/outage-promote carrying X-Duomu-Outage-Token!
-	postReq, _ := http.NewRequest(http.MethodPost, sTS.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote","out_of_band_fenced":true}`))
+	postReq, _ := http.NewRequest(http.MethodPost, sTS.URL+"/api/ha/outage-promote", strings.NewReader(confirmed(takeoverTicket(t, sTS.URL, outageTok))))
 	postReq.Header.Set("Origin", primaryOrigin)
 	postReq.Header.Set("Content-Type", "application/json")
 	postReq.Header.Set("X-Duomu-Outage-Token", outageTok)
@@ -2431,7 +2446,8 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 	}
 
 	// Primary still holds lease -> arbiter MUST reject outage-promote even if out_of_band_fenced:true!
-	req2, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote","out_of_band_fenced":true}`))
+	outageTok2 := pArb.ha.OutagePromoteToken(peerTok)
+	req2, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(confirmed(takeoverTicket(t, sTS2.URL, outageTok2))))
 	req2.Header.Set("Content-Type", "application/json")
 	req2.Header.Set("X-Duomu-Outage-Token", pArb.ha.OutagePromoteToken(peerTok))
 	resp2, err := http.DefaultClient.Do(req2)
@@ -2447,7 +2463,7 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 	clockMu.Lock()
 	sharedNow = sharedNow.Add(6 * time.Minute)
 	clockMu.Unlock()
-	req3, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote"}`))
+	req3, _ := http.NewRequest(http.MethodPost, sTS2.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote","ticket":"`+takeoverTicket(t, sTS2.URL, outageTok2)+`"}`))
 	req3.Header.Set("Content-Type", "application/json")
 	req3.Header.Set("X-Duomu-Outage-Token", pArb.ha.OutagePromoteToken(peerTok))
 	resp3, err := http.DefaultClient.Do(req3)
@@ -2680,10 +2696,13 @@ func TestHAR3FailbackAfterOutageAutoFailover(t *testing.T) {
 	cutPrimaryFromArbiter.Store(false)
 	cutStandbyFromPrimary.Store(false)
 	primary.ha.mu.Lock()
+	target := primary.ha.activeWarmLocked()
 	primary.ha.cfg.Pending = &HATransition{
-		Epoch:  2,
-		Action: "failback",
-		Stage:  "failback_uncertain",
+		Epoch:     2,
+		Action:    "failback",
+		TargetID:  target.ID,
+		TargetURL: target.URL,
+		Stage:     "failback_uncertain",
 	}
 	_ = primary.ha.saveLocalStateLocked()
 	primary.ha.mu.Unlock()

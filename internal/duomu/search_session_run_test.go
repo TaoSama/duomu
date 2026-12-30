@@ -214,7 +214,7 @@ func TestSwitchLeavesStuckBackfillBehind(t *testing.T) {
 	standby := newSearchPromoteHubWith(t, HAOptions{Standby: true, PrimaryURL: primaryURL, PeerToken: peerToken})
 	standbyURL := serve(standby)
 	primary.startActiveRuntime()
-	if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-stuck", standbyURL, peerToken, true); err != nil {
+	if _, err := primary.ha.AddWarmStandby(t.Context(), "standby-stuck", standbyURL, peerToken, true, false); err != nil {
 		t.Fatal(err)
 	}
 

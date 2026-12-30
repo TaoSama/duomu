@@ -47,7 +47,7 @@ func TestHARouterLegacyStandbyIsNotEligible(t *testing.T) {
 		}
 	}))
 	defer legacy.Close()
-	if _, err := p.ha.AddWarmStandby(t.Context(), "unsupported", legacy.URL, peer, true); err == nil {
+	if _, err := p.ha.AddWarmStandby(t.Context(), "unsupported", legacy.URL, peer, true, false); err == nil {
 		t.Error("enabled a DB-only standby")
 	}
 	if authorized.Load() {
@@ -56,13 +56,13 @@ func TestHARouterLegacyStandbyIsNotEligible(t *testing.T) {
 	if p.ha.Status().ActiveWarmID != "" {
 		t.Fatal("legacy standby left active")
 	}
-	ws, err := p.ha.AddWarmStandby(t.Context(), "registered", legacy.URL, peer, false)
+	ws, err := p.ha.AddWarmStandby(t.Context(), "registered", legacy.URL, peer, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, strict := range []bool{false, true} {
 		postOnly.Store(strict)
-		if err := p.ha.SetActiveWarmStandby(t.Context(), ws.ID); !errors.Is(err, errHARouterUpgrade) {
+		if err := p.ha.SetActiveWarmStandby(t.Context(), ws.ID, false); !errors.Is(err, errHAPeerTooOld) {
 			t.Fatalf("selecting legacy standby (POST-only=%v): %v", strict, err)
 		}
 	}
@@ -173,7 +173,7 @@ func TestHARouterPeerHealthReflectsVerifiedGenerationAndDowngrade(t *testing.T) 
 		s.mux.ServeHTTP(w, r)
 	}))
 	defer peerURL.Close()
-	ws, err := p.ha.AddWarmStandby(t.Context(), "standby", peerURL.URL, peer, true)
+	ws, err := p.ha.AddWarmStandby(t.Context(), "standby", peerURL.URL, peer, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
