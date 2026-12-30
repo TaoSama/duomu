@@ -969,6 +969,7 @@ type Choice struct {
 	Desc    string   `json:"desc,omitempty"` // a line under the option that explains it
 	Current bool     `json:"current,omitempty"`
 	Family  string   `json:"family,omitempty"` // Duomu-managed grant; submit this choice as allow-once
+	raw     string   // verbatim screen lines for this option (cursor stripped), used in askSig
 }
 
 type Approval struct {
@@ -1062,11 +1063,14 @@ func isApprovalToolOutputLine(line string) bool {
 // Without a boundary only the last lines are kept, and complete is false
 // unless that is the whole screen, starting at the margin: an indented first
 // row is the middle of a dialog whose top scrolled away.
-func approvalQuestion(lines []string, rules []approvalRule, limit int) (question string, complete bool) {
+func approvalQuestion(lines []string, rules []approvalRule, limit int, scoped, explicitBoundary bool) (question string, complete bool) {
 	limit = max(0, min(limit, len(lines)))
-	from := max(0, limit-18)
+	from := 0
+	if !scoped {
+		from = max(0, limit-18)
+	}
 	ruleTitle := ""
-	bounded := false
+	bounded := scoped
 	for i := len(rules) - 1; i >= 0; i-- {
 		rule := rules[i]
 		if rule.idx > limit {
@@ -1085,49 +1089,7 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) (question
 		break
 	}
 
-	if !bounded {
-		for i := 0; i < limit; i++ {
-			// The first heading: a later one may be quoted by the command itself.
-			if approvalHeadingRe.MatchString(lines[i]) {
-				from, bounded = i, true
-				break
-			}
-		}
-	}
-
-	foundBoundary := false
-	for i := limit - 1; i >= from; i-- {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "• Queued follow-up inputs" {
-			from = i + 1
-			ruleTitle = ""
-			foundBoundary = true
-			break
-		}
-		if strings.HasPrefix(trimmed, "Welcome to Codex") {
-			from = i
-			ruleTitle = ""
-			foundBoundary = true
-			break
-		}
-	}
-	if !foundBoundary {
-		for i := limit - 1; i >= from; i-- {
-			if !approvalTabLineRe.MatchString(lines[i]) {
-				continue
-			}
-			tabStart := i
-			for tabStart > from && approvalTabLineRe.MatchString(lines[tabStart-1]) {
-				tabStart--
-			}
-			if tabStart > from {
-				from = tabStart
-				ruleTitle = ""
-			}
-			foundBoundary = true
-			break
-		}
-	}
+	foundBoundary := explicitBoundary
 	if !foundBoundary && ruleTitle == "" {
 		for i := limit - 1; i >= from; i-- {
 			if !isApprovalToolOutputLine(lines[i]) {
@@ -1138,8 +1100,7 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) (question
 				resultIndent := approvalIndent(lines[i])
 				for cut < limit && strings.TrimSpace(lines[cut]) != "" &&
 					!approvalTabLineRe.MatchString(lines[cut]) &&
-					!strings.HasSuffix(strings.TrimSpace(lines[cut]), "?") &&
-					!strings.HasSuffix(strings.TrimSpace(lines[cut]), "？") &&
+					!approvalEndsWithQuestion(strings.TrimSpace(lines[cut])) &&
 					approvalIndent(lines[cut]) > resultIndent &&
 					len(trimBlank(lines[cut+1:limit])) > 0 {
 					cut++
@@ -1225,6 +1186,8 @@ func parseApproval(screen string) Approval {
 		lines = append(lines, l)
 	}
 	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n"), width: width}
+	var scoped, explicitBoundary bool
+	lines, rules, scoped, explicitBoundary = approvalDialogScope(lines, rules)
 
 	// Find the menu block: the last run of numbered or cursor-style options.
 	// Tool/subagent status rows (e.g. Antigravity's "● Agent(...)" lines) can
@@ -1236,26 +1199,25 @@ func parseApproval(screen string) Approval {
 			end = i
 			break
 		}
-		if hintRe.MatchString(lines[i]) && a.Hint == "" && !approvalRunningBarRe.MatchString(lines[i]) {
+		if isStandaloneApprovalHintLine(lines[i]) && a.Hint == "" {
 			a.Hint = strings.TrimSpace(lines[i])
 		}
 	}
 	if end < 0 {
-		a.Question = strings.Join(tailSlice(trimBlank(lines), 6), "\n")
+		a.Question = approvalQuestionTail(lines)
 		return a
 	}
 	start := end
 	numbered := numberedRe.MatchString(lines[end])
 	wrapped := func(i int) bool {
 		line := lines[i]
-		words := strings.Fields(line)
-		if len(words) == 0 || numberedRe.MatchString(line) {
+		if strings.TrimSpace(line) == "" || numberedRe.MatchString(line) {
 			return false
 		}
-		// Some terminals wrap options flush left. A word that would not
-		// have fit on the preceding line can continue the option there.
+		// Some terminals wrap options flush left. A word or wide rune that would
+		// not have fit on the preceding line can continue the option there.
 		return approvalIndent(line) >= 4 ||
-			i > 0 && lines[i-1] != "" && cells(lines[i-1])+1+cells(words[0]) > width
+			i > 0 && wrappedFromPrevLine(lines[i-1], line, width)
 	}
 	digit := func(l string) int {
 		if m := numberedRe.FindStringSubmatch(l); m != nil {
@@ -1297,7 +1259,9 @@ func parseApproval(screen string) Approval {
 		// Tool/subagent rows are status output, not sibling options.
 		if !numbered && strings.TrimSpace(prev) != "" && !isApprovalToolOutputLine(prev) &&
 			(cursorRe.MatchString(prev) || strings.HasPrefix(prev, "  ")) &&
-			len(strings.TrimSpace(prev)) <= 90 && !strings.HasSuffix(strings.TrimSpace(prev), "?") && !strings.HasSuffix(strings.TrimSpace(prev), "？") {
+			len(strings.TrimSpace(prev)) <= 90 &&
+			!approvalEndsWithQuestion(strings.TrimSpace(prev)) &&
+			!strings.HasSuffix(strings.TrimSpace(prev), ":") && !strings.HasSuffix(strings.TrimSpace(prev), "：") {
 			start--
 			continue
 		}
@@ -1309,9 +1273,13 @@ func parseApproval(screen string) Approval {
 	// Cursor menus may continue below the ❯ line. Tool/subagent status rows
 	// terminate the menu instead of becoming extra choices.
 	for !numbered && end+1 < len(lines) && strings.HasPrefix(lines[end+1], "  ") && strings.TrimSpace(lines[end+1]) != "" &&
-		!hintRe.MatchString(lines[end+1]) && !idleRe.MatchString(lines[end+1]) &&
+		!isStandaloneApprovalHintLine(lines[end+1]) && !idleRe.MatchString(lines[end+1]) &&
 		!isApprovalToolOutputLine(lines[end+1]) {
 		end++
+	}
+	lastNumbered := end
+	if numbered {
+		end = extendNumberedLastChoice(lines, end, width)
 	}
 	multiSelect := false
 	for _, l := range lines[end+1:] {
@@ -1319,9 +1287,13 @@ func parseApproval(screen string) Approval {
 		if idleRe.MatchString(l) {
 			a.idleBelow = true
 		}
-		if strings.TrimSpace(l) != "" && !hintRe.MatchString(l) {
+		if strings.TrimSpace(l) != "" && !isStandaloneApprovalHintLine(l) {
 			a.after++
 		}
+	}
+	if postMenu := approvalPostMenuStart(lines, end, numbered, width); postMenu >= 0 {
+		a.Question = approvalQuestionTail(lines[postMenu:])
+		return a
 	}
 
 	cur := -1
@@ -1332,27 +1304,49 @@ func parseApproval(screen string) Approval {
 			a.cursors++
 		}
 	}
+	curTextIndent := 0
 	for i, l := range opts {
 		if numbered {
 			m := numberedRe.FindStringSubmatch(l)
 			if m == nil {
-				if n := len(a.Choices); n > 0 && wrapped(start+i) {
-					// The terminal wraps a line only when the next word does
+				if n := len(a.Choices); n > 0 && start+i > lastNumbered {
+					// Keep trailing continuation lines under the last option verbatim
+					// in raw/Desc with relative indentation and line breaks instead of
+					// guessing soft wraps: resizing asks for the choice again.
+					c := &a.Choices[n-1]
+					rawLine := strings.TrimRight(l, " ")
+					c.raw += "\n" + rawLine
+					rel := trimOptionBaseIndent(rawLine, curTextIndent)
+					if c.Desc == "" {
+						c.Desc = rel
+					} else {
+						c.Desc += "\n" + rel
+					}
+				} else if n := len(a.Choices); n > 0 && wrapped(start+i) {
+					// The terminal wraps a line only when the next word/rune does
 					// not fit; a line that would have fit explains the option.
-					c, t := &a.Choices[n-1], strings.TrimSpace(l)
+					c := &a.Choices[n-1]
+					rawLine := strings.TrimRight(l, " ")
+					c.raw += "\n" + rawLine
 					above := strings.TrimRight(opts[i-1], " ")
 					switch {
 					case c.Desc != "":
-						c.Desc += " " + t
-					case cells(above)+1+cells(strings.Fields(t)[0]) <= width:
-						c.Desc = t
+						c.Desc += "\n" + trimOptionBaseIndent(rawLine, curTextIndent)
+					case !wrappedFromPrevLine(above, l, width):
+						c.Desc = trimOptionBaseIndent(rawLine, curTextIndent)
 					default:
-						c.Label += " " + t
+						c.Label += " " + strings.TrimSpace(l)
 					}
 				}
 				continue
 			}
-			a.Choices = append(a.Choices, Choice{Label: m[3], Text: m[2], Current: m[1] != ""})
+			curTextIndent = numberedOptionTextIndent(l)
+			a.Choices = append(a.Choices, Choice{
+				Label:   m[3],
+				Text:    m[2],
+				Current: m[1] != "",
+				raw:     m[2] + ". " + strings.TrimRight(m[3], " "),
+			})
 			continue
 		}
 		label := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "❯›>▸●➜→"))
@@ -1365,7 +1359,7 @@ func parseApproval(screen string) Approval {
 		} else {
 			keys = []string{"enter"}
 		}
-		a.Choices = append(a.Choices, Choice{Label: label, Keys: keys, Current: i == cur})
+		a.Choices = append(a.Choices, Choice{Label: label, Keys: keys, Current: i == cur, raw: label})
 	}
 	if numbered {
 		curChoice := -1
@@ -1388,7 +1382,7 @@ func parseApproval(screen string) Approval {
 	if len(a.Choices) < 2 || len(a.Choices) > 9 {
 		a.Choices = nil
 	}
-	question, complete := approvalQuestion(lines, rules, start)
+	question, complete := approvalQuestion(lines, rules, start, scoped, explicitBoundary)
 	a.Question = question
 	_, quota := agyQuotaExhaustedDialog(a) // its options say all of it
 	a.Truncated = (!complete || strings.TrimSpace(question) == "") && !quota

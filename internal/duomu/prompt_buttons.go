@@ -38,6 +38,10 @@ const (
 	promptPreviewSmallModelTO   = 45 * time.Second
 )
 
+// promptPreviewSmallModelBudget is the internal wall-clock budget for small-model
+// prompt preview calls (overridable in unit tests to avoid sleeping 45s).
+var promptPreviewSmallModelBudget = promptPreviewSmallModelTO
+
 func normalizePreviewEngine(v string) (string, bool) {
 	switch strings.TrimSpace(v) {
 	case promptPreviewEngineRouter, promptPreviewEngineForceRtr:
@@ -1996,28 +2000,39 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 	if !ready {
 		return "", "", false, nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, promptPreviewSmallModelTO)
-	defer cancel()
 	payload, merr := json.Marshal(map[string]any{"quote": quote, "question": question})
 	if merr != nil {
 		return "", "", true, merr
 	}
-	machine := s.ext.smallModel.defaultMachine()
-	reply, err = s.ext.smallModel.callProtocol(callCtx, smallModelCall{
-		proto:      p.Protocol,
-		baseURL:    p.BaseURL,
-		proxyURL:   p.ProxyURL,
-		machine:    machine,
-		apiKey:     apiKey,
-		model:      chosenModel,
-		sysPrompt:  asidePreamble,
-		userPrompt: string(payload),
-		maxTokens:  promptPreviewMaxTokens,
-	})
-	if err != nil {
-		return "", chosenModel, true, err
+	totalTO := promptPreviewSmallModelBudget
+	if totalTO <= 0 {
+		totalTO = promptPreviewSmallModelTO
 	}
-	return strings.TrimSpace(reply), chosenModel, true, nil
+	machine := s.ext.smallModel.defaultMachine()
+	var perAttempt, backupAttempt time.Duration
+	hasConfigured := s.ext.smallModel.hasConfiguredBackup(p.ID, chosenModel)
+	if s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel) {
+		perAttempt = min(20*time.Second, max(totalTO*4/9, 20*time.Millisecond))
+		backupAttempt = max(totalTO-perAttempt, 20*time.Millisecond)
+	}
+	res, callErr := s.ext.smallModel.callWithFallback(ctx, smallModelFallbackOpts{
+		primaryProvider:      p,
+		primaryAPIKey:        apiKey,
+		primaryModel:         chosenModel,
+		machine:              machine,
+		caller:               "快捷按钮预览",
+		sysPrompt:            asidePreamble,
+		userPrompt:           string(payload),
+		maxTokens:            promptPreviewMaxTokens,
+		perAttemptTimeout:    perAttempt,
+		backupAttemptTimeout: backupAttempt,
+		totalBudget:          totalTO,
+		alertOnAllFailed:     hasConfigured,
+	})
+	if callErr != nil {
+		return "", chosenModel, true, callErr
+	}
+	return strings.TrimSpace(res.Reply), res.Model, true, nil
 }
 
 func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question string, prefs promptButtonsPreviewPrefs, onStart func(model string) error, onDelta func(string) error) (reply, model string, tried bool, emitted bool, err error) {
@@ -2025,46 +2040,39 @@ func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question
 	if !ready {
 		return "", "", false, false, nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, promptPreviewSmallModelTO)
-	defer cancel()
 	payload, merr := json.Marshal(map[string]any{"quote": quote, "question": question})
 	if merr != nil {
 		return "", chosenModel, true, false, merr
 	}
-	machine := s.ext.smallModel.defaultMachine()
-	started := false
-	reply, err = s.ext.smallModel.callProtocolStream(callCtx, smallModelCall{
-		proto:      p.Protocol,
-		baseURL:    p.BaseURL,
-		proxyURL:   p.ProxyURL,
-		machine:    machine,
-		apiKey:     apiKey,
-		model:      chosenModel,
-		sysPrompt:  asidePreamble,
-		userPrompt: string(payload),
-		maxTokens:  promptPreviewMaxTokens,
-	}, func(delta string) error {
-		if delta == "" {
-			return nil
-		}
-		if !started {
-			started = true
-			if onStart != nil {
-				if serr := onStart(chosenModel); serr != nil {
-					return serr
-				}
-			}
-		}
-		emitted = true
-		if onDelta != nil {
-			return onDelta(delta)
-		}
-		return nil
-	})
-	if err != nil {
-		return strings.TrimSpace(reply), chosenModel, true, emitted, err
+	totalTO := promptPreviewSmallModelBudget
+	if totalTO <= 0 {
+		totalTO = promptPreviewSmallModelTO
 	}
-	return strings.TrimSpace(reply), chosenModel, true, emitted, nil
+	machine := s.ext.smallModel.defaultMachine()
+	var perAttempt, backupAttempt time.Duration
+	hasConfigured := s.ext.smallModel.hasConfiguredBackup(p.ID, chosenModel)
+	if s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel) {
+		perAttempt = min(20*time.Second, max(totalTO*4/9, 20*time.Millisecond))
+		backupAttempt = max(totalTO-perAttempt, 20*time.Millisecond)
+	}
+	res, streamEmitted, callErr := s.ext.smallModel.callStreamWithFallback(ctx, smallModelFallbackOpts{
+		primaryProvider:      p,
+		primaryAPIKey:        apiKey,
+		primaryModel:         chosenModel,
+		machine:              machine,
+		caller:               "快捷按钮预览",
+		sysPrompt:            asidePreamble,
+		userPrompt:           string(payload),
+		maxTokens:            promptPreviewMaxTokens,
+		perAttemptTimeout:    perAttempt,
+		backupAttemptTimeout: backupAttempt,
+		totalBudget:          totalTO,
+		alertOnAllFailed:     hasConfigured,
+	}, onStart, onDelta)
+	if callErr != nil {
+		return strings.TrimSpace(res.Reply), res.Model, true, streamEmitted, callErr
+	}
+	return strings.TrimSpace(res.Reply), res.Model, true, streamEmitted, nil
 }
 
 // superPromptPreview is a dedicated read-only preview endpoint for prompt
@@ -2195,14 +2203,16 @@ func (s *Server) streamPromptPreview(ctx context.Context, w http.ResponseWriter,
 		if emitted {
 			// Stream already emitted partial small-model chunks; report stream interruption rather than mixing engines.
 			msg := "流式预览中断，请重试"
-			if smErr != nil && strings.TrimSpace(smErr.Error()) != "" {
-				msg = smErr.Error()
+			if smErr != nil {
+				if safe := summarizeSmallModelErrorForNotice(smErr, "", ""); safe != "" {
+					msg = safe
+				}
 			}
 			_ = writeEvent("error", map[string]string{"error": msg})
 			return
 		}
 		if tried && smErr != nil {
-			log.Printf("prompt-preview stream: small-model failed (%v), falling back to router", smErr)
+			log.Printf("prompt-preview stream: small-model failed (%s), falling back to router", summarizeSmallModelErrorForNotice(smErr, "", ""))
 		}
 		if !autoSmall || tried {
 			fallback = true
@@ -2360,7 +2370,7 @@ func (s *Server) executePromptPreview(ctx context.Context, a asideRequest, promp
 			return smReply, smModel, promptPreviewEngineSmall, false, http.StatusOK, "", ""
 		}
 		if tried && smErr != nil {
-			log.Printf("prompt-preview: small-model failed (%v), falling back to router", smErr)
+			log.Printf("prompt-preview: small-model failed (%s), falling back to router", summarizeSmallModelErrorForNotice(smErr, "", ""))
 		}
 		if !autoSmall || tried {
 			fallback = true
