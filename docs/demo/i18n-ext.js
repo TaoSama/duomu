@@ -372,6 +372,7 @@
       warning: "Uses Feishu web APIs which may break after upstream changes; sign-in stays on the host computer. Check company policy before using a work account.",
       props: {
         region: { title: "Region", description: "Changing region requires scanning again; sessions are region-specific.", labels: ["Feishu", "Lark (International)"] },
+        footer_color: { title: "Reply footer color", labels: ["Default", "Rainbow"] },
         personal_tone: { title: "Personal tone", description: "Style reference used when drafting Feishu replies for you. Leave blank for no extra tone constraint.", placeholder: "e.g., Brief and direct, avoid exclamation marks, casual with teammates…" },
         instructions: { title: "Additional rules", description: "Sent with Feishu requests to the target agent and its session logs (avoid secrets). Leave blank for none.", placeholder: "e.g., Allowed scope for requests, reply conventions…" },
         self_mention: { title: "Trigger on @self", description: "Mentioning yourself in a message also triggers the agent." },

@@ -1670,7 +1670,7 @@ func (sp *Super) routerSearchBlockedLocked() bool {
 	if sp.routerOnExternalLocked(false) {
 		return true
 	}
-	triggers := sp.routerUnsettledTriggersLocked()
+	triggers := sp.routerScopeTriggersLocked()
 	if len(triggers) == 0 {
 		return false
 	}
