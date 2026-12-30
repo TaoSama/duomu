@@ -228,30 +228,31 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		anchorExcludeIDs []string
 	)
 	if reParam != "" {
-		s.sup.mu.Lock()
-		t := s.sup.lookupTriggerLocked(reParam)
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		t := sup.lookupTriggerLocked(reParam)
 		if t != nil {
 			orig := t
 			if !strings.HasPrefix(orig.effectiveExtThread(), extThreadPrefix) {
 				if orig.LarkRequestTrigger != "" {
-					if linked := s.sup.lookupTriggerLocked(orig.LarkRequestTrigger); linked != nil {
+					if linked := sup.lookupTriggerLocked(orig.LarkRequestTrigger); linked != nil {
 						orig = linked
 					}
 				} else if orig.DraftRequest != nil && orig.DraftRequest.ID != "" {
-					if linked := s.sup.lookupTriggerLocked(orig.DraftRequest.ID); linked != nil {
+					if linked := sup.lookupTriggerLocked(orig.DraftRequest.ID); linked != nil {
 						orig = linked
 					}
 				}
 			}
 			cp := *orig
 			anchorTrigger = &cp
-			if caller.enforceConvScope() && !s.sup.canScopeShowTriggerLocked(orig, caller) {
-				s.sup.mu.Unlock()
+			if caller.enforceConvScope() && !sup.canScopeShowTriggerLocked(orig, caller) {
+				sup.mu.Unlock()
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话无权读取该事件的上下文"})
 				return
 			}
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 
 		if anchorTrigger == nil {
 			if caller.Tier == callerTierScopedExt || (caller.Tier == callerTierOwnerExt && caller.IsWorker) {

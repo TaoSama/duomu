@@ -6,7 +6,11 @@ import (
 )
 
 func (s *Server) addLifecycleSearchCandidates(ctx context.Context, add func(sessionIndexCandidate, int)) {
-	rows, err := s.sup.db.QueryContext(ctx, `SELECT id, kind, session, name, title, cwd, stopped, archived, native
+	sup := s.currentSuper()
+	if sup == nil || sup.db == nil {
+		return
+	}
+	rows, err := sup.db.QueryContext(ctx, `SELECT id, kind, session, name, title, cwd, stopped, archived, native
 		FROM session_lifecycle WHERE machine = '' ORDER BY max(stopped, archived, native) DESC`)
 	if err != nil {
 		if ctx.Err() == nil {

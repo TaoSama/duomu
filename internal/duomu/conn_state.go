@@ -166,10 +166,11 @@ func (s *Server) machineConnStatus(machineID string, online bool, now time.Time)
 		return MachineConnStatus{State: connStateOffline}
 	}
 
-	s.sup.nodes.mu.Lock()
-	st := s.sup.nodes.machines[machineID]
+	sup := s.currentSuper()
+	sup.nodes.mu.Lock()
+	st := sup.nodes.machines[machineID]
 	if st == nil {
-		s.sup.nodes.mu.Unlock()
+		sup.nodes.mu.Unlock()
 		if online {
 			return MachineConnStatus{State: connStateOnline}
 		}
@@ -183,7 +184,7 @@ func (s *Server) machineConnStatus(machineID string, online bool, now time.Time)
 	plannedReason := st.plannedReason
 	plannedAt := st.plannedAt
 	plannedEpoch := st.plannedEpoch
-	s.sup.nodes.mu.Unlock()
+	sup.nodes.mu.Unlock()
 
 	if online {
 		// Explicit planned restart armed on the current connection epoch right
@@ -290,25 +291,26 @@ func (s *Server) reportNodePlannedRestart(machineID, reason string, now time.Tim
 	var remaining time.Duration
 	deduplicated := false
 
-	s.sup.nodes.mu.Lock()
-	if s.sup.nodes.shuttingDown {
-		s.sup.nodes.mu.Unlock()
+	sup := s.currentSuper()
+	sup.nodes.mu.Lock()
+	if sup.nodes.shuttingDown {
+		sup.nodes.mu.Unlock()
 		return 0, false, nil
 	}
-	st := s.sup.nodeIncidentLocked(machineID)
+	st := sup.nodeIncidentLocked(machineID)
 	if st.offline && st.plannedRestart && !st.offlineAt.IsZero() {
 		exp := st.offlineAt.Add(nodeUpgradeGrace)
 		if now.Before(exp) {
 			remaining = exp.Sub(now)
 			deduplicated = true
-			s.sup.nodes.mu.Unlock()
+			sup.nodes.mu.Unlock()
 			return remaining, true, nil
 		}
 	}
 	if !st.offline && !st.upgradingUntil.IsZero() && now.Before(st.upgradingUntil) && st.plannedEpoch == st.epoch {
 		remaining = st.upgradingUntil.Sub(now)
 		deduplicated = true
-		s.sup.nodes.mu.Unlock()
+		sup.nodes.mu.Unlock()
 		return remaining, true, nil
 	}
 
@@ -326,7 +328,7 @@ func (s *Server) reportNodePlannedRestart(machineID, reason string, now time.Tim
 	if remaining < 0 {
 		remaining = 0
 	}
-	s.sup.nodes.mu.Unlock()
+	sup.nodes.mu.Unlock()
 
 	if !deduplicated {
 		s.scheduleConnStateExpiry(machineID, now, deadline)
