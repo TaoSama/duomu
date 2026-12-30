@@ -215,6 +215,13 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
 		return nil, h.askOwnerConfirm(id, name, args, scope)
 	}
+	if !a.Readonly && a.Name != "download_media" && scope != nil && scope.OwnerRequest != "" && h.sp != nil {
+		_, convID, _ := channelOf(scope.OwnerThread)
+		if err := recordTriggerSideEffect(h.sp.db, scope.OwnerRequest, convID, scope.Who, "ext_action", id+"."+name, h.sp.now()); err != nil {
+			restoreConfirm()
+			return nil, extproto.Errorf(extproto.ErrInternal, "无法记录外部动作审计，已阻止继续执行：%v", err)
+		}
+	}
 	if m.Runtime.Feature == featureUsage {
 		ctx, cancel := context.WithTimeout(ctx, h.usageActionWait(a, name, args))
 		defer cancel()

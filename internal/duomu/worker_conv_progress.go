@@ -37,6 +37,8 @@ func (w *Worker) clearConvProgressState() {
 	w.ConvProgressAt = time.Time{}
 	w.ConvProgressRef = ""
 	w.ConvProgressMsgID = ""
+	w.ConvFirstTokenSeen = false
+	w.ConvTimeoutNotifiedTrigger = ""
 }
 
 // sendConvProgress reports active external-conversation turns through the

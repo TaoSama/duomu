@@ -764,6 +764,12 @@
 .event > .dot { justify-self: center; }
 a.event:hover { background: var(--bg-2); color: var(--fg); }
 .event > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.event.conv-switch-ev { cursor: pointer; }
+.event.conv-switch-ev:hover { background: var(--bg-2); color: var(--fg); }
+.event.conv-switch-ev.expanded { align-items: start; }
+.event.conv-switch-ev.expanded > .dot { margin-top: 6px; }
+.event.conv-switch-ev.expanded > .when { margin-top: 1px; }
+.event.conv-switch-ev.expanded > span:last-child { white-space: normal; overflow-wrap: anywhere; line-height: var(--lh-ui); }
 .event.error {
   align-items: start; border-radius: calc(12px * var(--round)); padding: 8px;
   color: var(--attn); border-color: color-mix(in srgb, var(--attn) 30%, var(--line)); background: color-mix(in srgb, var(--attn) 6%, var(--bg));

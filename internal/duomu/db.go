@@ -203,6 +203,16 @@ CREATE TABLE IF NOT EXISTS ext_trigger_answers (
     at         INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (conv, trigger_id)
 );
+CREATE TABLE IF NOT EXISTS trigger_side_effects (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    trigger_id TEXT NOT NULL,
+    conv       TEXT NOT NULL DEFAULT '',
+    worker     TEXT NOT NULL DEFAULT '',
+    kind       TEXT NOT NULL,
+    summary    TEXT NOT NULL DEFAULT '',
+    at         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_trigger_side_effects_trigger ON trigger_side_effects(trigger_id);
 `
 
 const searchDocumentSchema = `

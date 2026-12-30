@@ -259,6 +259,12 @@ func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCaller
 	if args == nil || claim == nil || !saved {
 		return nil, nil, extproto.Errorf(errNeedsConfirm, "本人还没有确认 %s，不能执行", confirm)
 	}
+	if h.sp != nil && scope.OwnerRequest != "" {
+		if err := recordTriggerSideEffect(h.sp.db, scope.OwnerRequest, conv, scope.Who, "owner_confirm", ext+"."+action, now); err != nil {
+			h.restoreOwnerConfirm(claim)
+			return nil, nil, extproto.Errorf(extproto.ErrInternal, "无法记录确认执行审计，已阻止继续执行：%v", err)
+		}
+	}
 	return args, claim, nil
 }
 

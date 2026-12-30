@@ -374,6 +374,9 @@ func (t *transcript) startTurnTool(m *Message, raw json.RawMessage, at time.Time
 	t.recordPlan(m.Name, raw)
 	t.rememberTurnTool(m)
 	m.turnFiles = turnToolFiles(t.turnScope, m.Name, raw)
+	if m.Name == "apply_patch" && patchHasDelete(raw) {
+		m.hasDelete = true
+	}
 	if !at.IsZero() {
 		m.ToolAt = at.UnixMilli()
 	}

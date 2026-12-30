@@ -166,7 +166,7 @@ func TestDispatchFailoverNeverSelectsDisabledSlotOrMissingAlias(t *testing.T) {
 		}
 	}
 
-	okBody, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "channel_id": "d3"})
+	okBody, _ := json.Marshal(map[string]any{"trigger_id": trig.ID, "channel_id": "d3", "force": true})
 	rec := httptest.NewRecorder()
 	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(okBody)))
 	if rec.Code != http.StatusAccepted {
@@ -244,9 +244,9 @@ func TestDispatchFailoverMultiSlotProgressionAndNoLoop(t *testing.T) {
 	sp.mu.Unlock()
 
 	// Step 2: disp-1 hits hard quota -> hops to disp-2 (macbook/cxm).
-	w1 := &Worker{Name: "larkx-1", Kind: "claude", Machine: "", Alias: strPtr("ccf"), Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, Status: "idle", CreatedAt: now.Add(time.Second)}
 	sp.mu.Lock()
 	trig.ConvChannel = nil
+	w1 := &Worker{Name: "larkx-1", Kind: "claude", Machine: "", Alias: strPtr("ccf"), Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, ConvAttempt: trig.ConvAttempt, Status: "idle", CreatedAt: now.Add(time.Second)}
 	sp.st.Workers[w1.Name] = w1
 	sp.mu.Unlock()
 	if !sp.tryAutoFallbackConv(w1, trig, "API Error: 429 weekly limit reached") {
@@ -260,9 +260,9 @@ func TestDispatchFailoverMultiSlotProgressionAndNoLoop(t *testing.T) {
 	sp.mu.Unlock()
 
 	// Step 3: disp-2 hits hard quota -> hops to disp-3 (hub/agp).
-	w2 := &Worker{Name: "larkx-2", Kind: "codex", Machine: "macbook", Alias: strPtr("cxm"), Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, Status: "idle", CreatedAt: now.Add(2 * time.Second)}
 	sp.mu.Lock()
 	trig.ConvChannel = nil
+	w2 := &Worker{Name: "larkx-2", Kind: "codex", Machine: "macbook", Alias: strPtr("cxm"), Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, ConvAttempt: trig.ConvAttempt, Status: "idle", CreatedAt: now.Add(2 * time.Second)}
 	sp.st.Workers[w2.Name] = w2
 	sp.mu.Unlock()
 	if !sp.tryAutoFallbackConv(w2, trig, "API Error: 429 usage limit") {
@@ -276,9 +276,9 @@ func TestDispatchFailoverMultiSlotProgressionAndNoLoop(t *testing.T) {
 	sp.mu.Unlock()
 
 	// Step 4: disp-3 fails -> exhausted, must NOT loop or borrow router-b1.
-	w3 := &Worker{Name: "larkx-3", Kind: "antigravity", Machine: "", Alias: strPtr("agp"), Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, Status: "idle", CreatedAt: now.Add(3 * time.Second)}
 	sp.mu.Lock()
 	trig.ConvChannel = nil
+	w3 := &Worker{Name: "larkx-3", Kind: "antigravity", Machine: "", Alias: strPtr("agp"), Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, ConvAttempt: trig.ConvAttempt, Status: "idle", CreatedAt: now.Add(3 * time.Second)}
 	sp.st.Workers[w3.Name] = w3
 	sp.mu.Unlock()
 	if sp.tryAutoFallbackConv(w3, trig, "API Error: 429 quota exhausted") {
@@ -370,7 +370,7 @@ func TestDispatchFailoverLarkBotProfileAndLimitToCwd(t *testing.T) {
 		t.Fatalf("LimitToCwd cross-machine manual retry status=%d body=%s, want 400 with LimitToCwd error", rec.Code, rec.Body.String())
 	}
 
-	localBody, _ := json.Marshal(map[string]string{"trigger_id": trigA.ID, "worker": wA.Name, "channel_id": "local-2"})
+	localBody, _ := json.Marshal(map[string]any{"trigger_id": trigA.ID, "worker": wA.Name, "channel_id": "local-2", "force": true})
 	rec = httptest.NewRecorder()
 	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(localBody)))
 	if rec.Code != http.StatusAccepted {
@@ -632,7 +632,7 @@ func TestDispatchFailoverMenuAPIRejectsRouterSlotsAndSnapshotView(t *testing.T) 
 		}
 	}
 
-	okBody, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "channel_id": "disp-1"})
+	okBody, _ := json.Marshal(map[string]any{"trigger_id": trig.ID, "channel_id": "disp-1", "force": true})
 	rec := httptest.NewRecorder()
 	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(okBody)))
 	if rec.Code != http.StatusAccepted {

@@ -84,11 +84,23 @@ type Worker struct {
 	Conv              string    `json:"conv,omitempty"`
 	BotAgentLaunch    string    `json:"bot_agent_launch,omitempty"`
 	BotAgentRetiring  bool      `json:"bot_agent_retiring,omitempty"`
-	ConvTrigger       string    `json:"conv_trigger,omitempty"`
-	ConvStartedAt     time.Time `json:"conv_started_at,omitzero"`
-	ConvProgressAt    time.Time `json:"conv_progress_at,omitzero"`
-	ConvProgressRef   string    `json:"conv_progress_ref,omitempty"`
-	ConvProgressMsgID string    `json:"conv_progress_msg_id,omitempty"`
+	ConvTrigger                string    `json:"conv_trigger,omitempty"`
+	ConvAttempt                uint64    `json:"conv_attempt,omitempty"`
+	ConvFirstTokenSeen         bool      `json:"conv_first_token_seen,omitempty"`
+	ConvTimeoutNotifiedTrigger string    `json:"conv_timeout_notified_trigger,omitempty"`
+	ConvStartedAt              time.Time `json:"conv_started_at,omitzero"`
+	ConvProgressAt             time.Time `json:"conv_progress_at,omitzero"`
+	ConvProgressRef            string    `json:"conv_progress_ref,omitempty"`
+	ConvProgressMsgID          string    `json:"conv_progress_msg_id,omitempty"`
+	DispatchTrigger            string    `json:"dispatch_trigger,omitempty"`
+	DispatchManualChannel      bool      `json:"dispatch_manual_channel,omitempty"`
+	DispatchAttempt            uint64    `json:"dispatch_attempt,omitempty"`
+	DispatchTriedChannels      []string  `json:"dispatch_tried_channels,omitempty"`
+	DispatchAutoSwitchReason   string    `json:"dispatch_auto_switch_reason,omitempty"`
+	DispatchAutoSwitchTarget   string    `json:"dispatch_auto_switch_target,omitempty"`
+	DispatchStartedAt          time.Time `json:"dispatch_started_at,omitzero"`
+	DispatchFirstTokenSeen     bool      `json:"dispatch_first_token_seen,omitempty"`
+	DispatchTimeoutNotified    bool      `json:"dispatch_timeout_notified,omitempty"`
 	FollowedFallback  bool      `json:"followed_fallback,omitempty"`
 	FallbackGen       uint64    `json:"fallback_gen,omitempty"`
 	LastFailedTrigger string    `json:"last_failed_trigger,omitempty"`

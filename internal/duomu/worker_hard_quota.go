@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -304,6 +305,59 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	if sp == nil || w == nil {
 		return
 	}
+	// Pre-check side effects and recovered answer outside sp.mu for dedicated
+	// conversation workers so hard-quota failover obeys unified rules a-e.
+	sp.mu.Lock()
+	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.stopping || w.Ended {
+		sp.mu.Unlock()
+		return
+	}
+	var convSafety convTurnSafety
+	var convSafetyChecked bool
+	var convAnswerWritten bool
+	var convAnswerDelivered bool
+	var convAnswerErr error
+	var convSnap Worker
+	var convID, convTopic string
+	var convReq *Trigger
+	var ordinarySnap *Worker
+	var ordinaryAutoEligible bool
+	if w.Conv != "" && w.ConvTrigger != "" && sp.s != nil && sp.s.ext != nil {
+		convSnap = *w
+		_, convID, _ = channelOf(w.Thread)
+		if convID == "" {
+			convID = w.Conv
+		}
+		convTopic = topicOf(w.Thread)
+		if req, err := sp.deliveryTriggerLocked(w.ConvTrigger); err == nil && req != nil {
+			convReq = cloneTrigger(req)
+		}
+	} else if w.Conv == "" && !w.DispatchManualChannel && sp.dispatchFailoverConfiguredLocked() {
+		cp := *w
+		ordinarySnap = &cp
+		ordinaryAutoEligible = true
+	}
+	sp.mu.Unlock()
+
+	if convReq != nil {
+		convSafety = sp.inspectConvTriggerSafety(ctx, &convSnap, convID, convTopic, convReq, nil)
+		convSafetyChecked = true
+		if convSafety.HasAnswer {
+			convAnswerWritten = true
+			convAnswerDelivered, convAnswerErr = sp.deliverRecoveredConvAnswer(ctx, w, convID, convReq, convSafety.AnswerText)
+			if convAnswerErr != nil && !errors.Is(convAnswerErr, errDuplicateTriggerReply) {
+				log.Printf("worker %s: deliver recovered answer on hard quota: %v", convSnap.Name, convAnswerErr)
+			}
+		}
+	}
+	var ordinarySwitched bool
+	if ordinaryAutoEligible && ordinarySnap != nil {
+		ordSafety := sp.inspectOrdinaryWorkerSafety(ctx, ordinarySnap)
+		if ordSafety.Level.safeToAutoSwitch() && !ordSafety.HasAssistantText && !ordSafety.HasAnswer {
+			ordinarySwitched, _ = sp.tryAutoSwitchOrdinaryWorker(ctx, w, *ordinarySnap, convReasonQuota, msg, false)
+		}
+	}
+
 	sp.mu.Lock()
 	// A worker already being stopped by an explicit user/Router action owns
 	// its own teardown; the hard-quota path must not race that cleanup.
@@ -324,27 +378,60 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	var fallbackActivity *ActivityLogInput
 	if w.Conv != "" {
 		// Dedicated conversation workers stay strictly isolated from the main
-		// Router: never ingest a worker trigger back to chat:main. Try one
-		// automatic fallback to the active/backup channel; otherwise surface a
-		// human-visible error entry with retry_trigger for manual switching.
+		// Router: never ingest a worker trigger back to chat:main. Try
+		// automatic fallback to the dispatch backup chain (respecting safety
+		// rules); otherwise surface a plain-language error card for manual decision.
 		convTrigger := w.ConvTrigger
+		dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
 		var switched bool
-		fallbackActivity, switched = sp.tryAutoFallbackConvHardQuotaLocked(w, convTrigger, msg)
-		if !switched {
-			w.LastFailedTrigger = convTrigger
-			sp.failWorkerConvTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
-			label := w.Conv
-			if sp.s != nil && sp.s.ext != nil {
-				label = sp.s.ext.convLabel(w.Conv)
+		if convAnswerWritten {
+			// Answer was already written and verified: NEVER re-run on another
+			// channel even if outbox insertion failed.
+			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
+			if !convAnswerDelivered && !errors.Is(convAnswerErr, errDuplicateTriggerReply) && convTrigger != "" {
+				label := w.Conv
+				if sp.s != nil && sp.s.ext != nil {
+					label = sp.s.ext.convLabel(w.Conv)
+				}
+				sp.notifyConvErrorLocked(w, "", formatConvAnswerNotSentMessage(label, convID))
 			}
-			sp.notifyConvErrorLocked(w, convTrigger, fmt.Sprintf("专属助手 %s（%s）额度已耗尽，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
+			w.ConvTrigger = ""
+			w.ConvAttempt = 0
+			w.clearConvProgressState()
+		} else {
+			blockedBySideEffect := dispatchConfigured && convSafetyChecked && !convSafety.AlreadySent &&
+				(!convSafety.Level.safeToAutoSwitch() || convSafety.HasAssistantText)
+			if !blockedBySideEffect && !convSafety.AlreadySent && convTrigger != "" {
+				fallbackActivity, switched = sp.tryAutoFallbackConvHardQuotaLocked(w, convTrigger, msg)
+			} else if convTrigger != "" {
+				sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
+			}
+			if !switched && !convSafety.AlreadySent && convTrigger != "" {
+				w.LastFailedTrigger = convTrigger
+				sp.failWorkerConvTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
+				label := w.Conv
+				if sp.s != nil && sp.s.ext != nil {
+					label = sp.s.ext.convLabel(w.Conv)
+				}
+				var triedLabels []string
+				if req, err := sp.deliveryTriggerLocked(convTrigger); err == nil && req != nil {
+					triedLabels = append([]string(nil), req.ConvTriedLabels...)
+				}
+				if blockedBySideEffect {
+					sp.notifyConvErrorLocked(w, convTrigger, formatConvSideEffectBlockedMessage(label, convID, convSafety))
+				} else {
+					sp.notifyConvErrorLocked(w, convTrigger, formatConvQuotaFailure(label, convID, triedLabels, msg))
+				}
+			}
 		}
 	} else {
 		sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
-		// A dedicated document worker must settle its pending extension turn so
-		// the external conversation is not left waiting forever.
-		sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
-		sp.ingestWorkerEventLocked(thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), name+" 的额度已耗尽，已停止，请换一个引擎继续", "error")
+		if !ordinarySwitched {
+			// A dedicated document worker must settle its pending extension turn so
+			// the external conversation is not left waiting forever.
+			sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
+			sp.ingestWorkerEventLocked(thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), name+" 的额度已耗尽，已停止，请换一个引擎继续", "error")
+		}
 	}
 	sp.changed()
 	sp.mu.Unlock()

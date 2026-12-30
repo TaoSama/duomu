@@ -74,6 +74,9 @@ globalThis.DuomuI18n?.add({
     "conv.channelSettings": ["配置备用通道…", "Backup settings…"],
     "conv.channelDispatchSettings": ["配置派活备用…", "Dispatch fallback settings…"],
     "conv.retryStarted": ["已切至 {channel} 重试", "Retrying on {channel}"],
+    "conv.retryRecoveredAnswer": ["找到刚才写好的回答，已直接发回，没有重跑", "Found the completed answer and sent it back without re-running"],
+    "conv.retryConfirmTitle": ["这一轮可能已经执行过操作", "This turn may have already taken action"],
+    "conv.retryConfirmOk": ["仍然换通道重试", "Switch channel & retry anyway"],
     "conv.retryAlreadyAnswered": ["该请求已发出或正在发送答复，无法重复重试", "This request was already answered or is being sent"],
     "conv.retryFailed": ["换通道重试失败", "Failed to switch channel and retry"],
 

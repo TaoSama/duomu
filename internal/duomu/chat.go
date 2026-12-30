@@ -61,6 +61,8 @@ type Message struct {
 	compact     bool // synthetic context summary, not a new user turn
 	keepFullOut bool
 	fullOutput  string
+	rawInput    string
+	hasDelete   bool
 }
 
 // line parses one complete log line.
@@ -248,12 +250,12 @@ func isClaudeCompactContinuation(s string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
-func toolSummary(name string, raw json.RawMessage) string {
+func toolRawInput(name string, raw json.RawMessage) string {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
 		var s string
 		if json.Unmarshal(raw, &s) == nil && json.Unmarshal([]byte(s), &m) != nil {
-			return clip(s, maxInput)
+			return s
 		}
 	}
 	for _, k := range []string{"command", "cmd", "CommandLine", "file_path", "path", "Path", "AbsolutePath", "TargetFile", "pattern", "Query", "query", "url", "Url", "description", "prompt"} {
@@ -264,7 +266,7 @@ func toolSummary(name string, raw json.RawMessage) string {
 			if json.Unmarshal([]byte(v), &inner) == nil {
 				v = inner
 			}
-			return clip(v, maxInput)
+			return v
 		case []any:
 			parts := make([]string, 0, len(v))
 			for _, p := range v {
@@ -272,11 +274,18 @@ func toolSummary(name string, raw json.RawMessage) string {
 					parts = append(parts, s)
 				}
 			}
-			return clip(strings.Join(parts, " "), maxInput)
+			return strings.Join(parts, " ")
 		}
 	}
+	if m == nil {
+		return strings.TrimSpace(string(raw))
+	}
 	b, _ := json.Marshal(m)
-	return clip(string(b), maxInput)
+	return string(b)
+}
+
+func toolSummary(name string, raw json.RawMessage) string {
+	return clip(toolRawInput(name, raw), maxInput)
 }
 
 // textOf flattens string-or-blocks content into plain text.
@@ -433,17 +442,25 @@ func (t *transcript) claudeLine(line []byte) bool {
 		return changed
 	case "assistant":
 		var blocks []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			ID    string          `json:"id"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
+			Type     string          `json:"type"`
+			Text     string          `json:"text"`
+			Thinking string          `json:"thinking"`
+			ID       string          `json:"id"`
+			Name     string          `json:"name"`
+			Input    json.RawMessage `json:"input"`
 		}
 		json.Unmarshal(e.Message.Content, &blocks)
 		changed := false
 		msgTime := timestampMillis(e.Timestamp)
 		for _, b := range blocks {
 			switch b.Type {
+			case "thinking":
+				if strings.TrimSpace(b.Thinking) != "" || b.Type == "thinking" {
+					t.turnThinkingLatest = true
+					if t.replyTrigger != "" {
+						t.turnThinkingTrigger = t.replyTrigger
+					}
+				}
 			case "text":
 				if strings.TrimSpace(b.Text) == "" {
 					continue
@@ -467,7 +484,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 					changed = true
 					continue
 				}
-				m := &Message{Kind: "tool", Name: b.Name, Input: toolSummary(b.Name, b.Input)}
+				m := &Message{Kind: "tool", Name: b.Name, Input: toolSummary(b.Name, b.Input), rawInput: toolRawInput(b.Name, b.Input)}
 				t.startTurnTool(m, b.Input, agyTime(e.Timestamp))
 				t.tools[b.ID] = m
 				t.add(m)
@@ -518,7 +535,26 @@ func (t *transcript) codexLine(line []byte) bool {
 	if e.Type == "session_meta" || e.Type == "turn_context" {
 		t.setTurnCwd(p.Cwd)
 	}
+	if e.Type == "event_msg" && p.Type == "task_started" {
+		t.turnActiveLatest = true
+		if t.replyTrigger != "" {
+			t.turnActiveTrigger = t.replyTrigger
+		}
+		return false
+	}
+	if e.Type == "event_msg" && (p.Type == "turn_aborted" || p.Type == "error") {
+		t.turnActiveLatest = false
+		if t.turnActiveTrigger == t.replyTrigger {
+			t.turnActiveTrigger = ""
+		}
+		t.turnComplete = false
+		return false
+	}
 	if e.Type == "event_msg" && p.Type == "task_complete" {
+		t.turnActiveLatest = false
+		if t.turnActiveTrigger == t.replyTrigger {
+			t.turnActiveTrigger = ""
+		}
 		return t.endTurn(p.DurationMS)
 	}
 	if e.Type != "response_item" {
@@ -528,6 +564,12 @@ func (t *transcript) codexLine(line []byte) bool {
 		return false
 	}
 	switch p.Type {
+	case "reasoning":
+		t.turnThinkingLatest = true
+		if t.replyTrigger != "" {
+			t.turnThinkingTrigger = t.replyTrigger
+		}
+		return false
 	case "message":
 		if p.Role != "user" && p.Role != "assistant" {
 			return false
@@ -562,7 +604,7 @@ func (t *transcript) codexLine(line []byte) bool {
 		if len(args) == 0 {
 			args = p.Input
 		}
-		m := &Message{Kind: "tool", Name: p.Name, Input: toolSummary(p.Name, args), compact: e.Metadata.CompactionOutput}
+		m := &Message{Kind: "tool", Name: p.Name, Input: toolSummary(p.Name, args), rawInput: toolRawInput(p.Name, args), compact: e.Metadata.CompactionOutput}
 		if m.Name == "" {
 			m.Name = "shell"
 		}
@@ -616,6 +658,7 @@ func (t *transcript) endTurn(ms int64) bool {
 	}
 	t.msgs[n-1].TurnDone = true
 	t.msgs[n-1].TurnMS = max(ms, t.msgs[n-1].TurnMS)
+	t.turnComplete = true
 	return true
 }
 
@@ -680,6 +723,7 @@ func (t *transcript) agyLine(line []byte) bool {
 		Source    string `json:"source"`
 		StepIndex *int   `json:"step_index"`
 		Content   string `json:"content"`
+		Thinking  string `json:"thinking"`
 		Error     string `json:"error"`
 		CreatedAt string `json:"created_at"`
 		ToolCalls []struct {
@@ -718,6 +762,12 @@ func (t *transcript) agyLine(line []byte) bool {
 		return true
 	case "PLANNER_RESPONSE":
 		changed := false
+		if strings.TrimSpace(e.Thinking) != "" {
+			t.turnThinkingLatest = true
+			if t.replyTrigger != "" {
+				t.turnThinkingTrigger = t.replyTrigger
+			}
+		}
 		if strings.TrimSpace(e.Content) != "" {
 			t.add(&Message{Kind: "assistant", Text: e.Content, LoggedAt: timestampMillis(e.CreatedAt)})
 			changed = true
@@ -727,7 +777,7 @@ func (t *transcript) agyLine(line []byte) bool {
 			}
 		}
 		for _, c := range e.ToolCalls {
-			m := &Message{Kind: "tool", Name: c.Name, Input: agyToolSummary(c.Args)}
+			m := &Message{Kind: "tool", Name: c.Name, Input: agyToolSummary(c.Args), rawInput: toolRawInput(c.Name, c.Args)}
 			t.startTurnTool(m, c.Args, agyTime(e.CreatedAt))
 			t.add(m)
 			t.pending = append(t.pending, m)
@@ -1778,6 +1828,31 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			if turn != turnUnmarked && loadErr == nil {
 				w.Header().Set(nodeTurnHeader, string(turn))
 			}
+			var insp triggerTurnInspect
+			if loadErr == nil {
+				if trigger != "" {
+					insp = tr.inspectTriggerTurn(trigger)
+				} else {
+					insp = tr.inspectLatestTurn()
+				}
+				if insp.Matched {
+					if insp.FirstToken {
+						w.Header().Set(nodeFirstTokenHeader, "1")
+					} else {
+						w.Header().Set(nodeFirstTokenHeader, "0")
+					}
+				}
+				if insp.HasAssistantText {
+					w.Header().Set(nodeAssistantProgressHeader, "1")
+				}
+				if insp.TurnActive {
+					w.Header().Set(nodeTurnActiveHeader, "1")
+				}
+				w.Header().Set(nodeSideEffectHeader, string(insp.Level))
+				if hdr := encodeSideEffectHeader(insp.ReasonCode, insp.Summary); hdr != "" {
+					w.Header().Set(nodeSideEffectReasonHeader, hdr)
+				}
+			}
 			text, noReply := "", false
 			toolErr := false
 			if trigger != "" {
@@ -1789,6 +1864,9 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					toolErr = transcriptLastTurnToolError(page.Messages)
 				}
 			}
+			if loadErr == nil && turn == turnUnmarked && insp.TurnComplete && text != "" {
+				w.Header().Set(nodeTurnCompleteHeader, "1")
+			}
 			if text != "" {
 				out := map[string]any{"text": text}
 				if trigger != "" {
@@ -1797,8 +1875,10 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				if toolErr {
 					out["last_turn_tool_error"] = true
 				}
-				if wantOutcome {
-					out["pane"] = id
+				if wantOutcome || trigger != "" {
+					if wantOutcome {
+						out["pane"] = id
+					}
 					if actualSession != "" {
 						out["session"] = actualSession
 					}
@@ -1819,7 +1899,11 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if noReply && loadErr == nil {
-				writeJSON(w, 200, map[string]any{"trigger": trigger, "no_reply": true})
+				out := map[string]any{"trigger": trigger, "no_reply": true}
+				if actualSession != "" {
+					out["session"] = actualSession
+				}
+				writeJSON(w, 200, out)
 				return
 			}
 			if tr.wbTurn {

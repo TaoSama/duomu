@@ -164,9 +164,103 @@
       .replace(/；/g, "; ");
   }
 
+  function localizeConvPlatform(p) {
+    if (p === "飞书") return "Feishu";
+    if (p === "微信") return "WeChat";
+    return "the external chat";
+  }
+
+  function localizeConvBackupList(list) {
+    return String(list || "")
+      .replace(/备用 #(\d+)（([^）]+)）/g, "Backup #$1 ($2)")
+      .replace(/备用 #(\d+)/g, "Backup #$1")
+      .replace(/、/g, ", ");
+  }
+
+  function localizeConvSwitchReason(reason) {
+    return {
+      "出错": "an error",
+      "额度用完了": "running out of quota",
+      "没有答上来": "no reply",
+      "等首字超过 60 秒": "waiting over 60s for a response",
+      "启动失败": "startup failed",
+      "自动续跑失败": "auto-resume failed",
+    }[reason] || reason;
+  }
+
+  function localizeConvStep(step) {
+    const exact = {
+      "发过消息": "sent a message",
+      "改过共享文档": "edited a shared document",
+      "删过文件": "deleted files",
+      "做过对外操作": "performed an external action",
+      "执行过无法确认后果的操作": "ran an action with uncertain external effects",
+    };
+    const s = String(step || "");
+    if (Object.prototype.hasOwnProperty.call(exact, s)) return exact[s];
+    return s;
+  }
+
+  function localizeConvErrorReason(reason) {
+    return {
+      "账号登录已失效": "account sign-in expired",
+      "内容太长超出了上限": "request exceeded length limit",
+      "网络或服务暂时不可用": "network or service temporarily unavailable",
+    }[reason] || "";
+  }
+
+  function localizeConvDispatchEvent(s) {
+    let m;
+    if ((m = s.match(/^已自动换到(.+?)答完 · 「(.+?)」（原通道(.+?)）$/))) {
+      return `${localizeConvBackupList(m[1])} answered · "${m[2]}" (after ${localizeConvSwitchReason(m[3])})`;
+    }
+    if ((m = s.match(/^「(.+?)」原通道(.+?)，已自动换到(.+?)答完$/))) {
+      return `${localizeConvBackupList(m[3])} answered · "${m[1]}" (after ${localizeConvSwitchReason(m[2])})`;
+    }
+    if ((m = s.match(/^「(.+?)」等首字超过 60 秒，因记录状态无法确认未自动换通道，请查看原会话$/))) {
+      return `"${m[1]}" waited over 60s, but its log couldn't be verified so auto-switch was skipped; check the original session`;
+    }
+    if ((m = s.match(/^「(.+?)」等第一个字超过 60 秒没有回应，没有可用备用通道$/))) {
+      return `"${m[1]}" waited over 60s with no response and no backup channel is available`;
+    }
+    if ((m = s.match(/^「(.+?)」这条没有答上来，(?:(.+?)也试过了，)?没有发回(飞书|微信|外部会话)$/))) {
+      const tried = m[2] ? ` — tried ${localizeConvBackupList(m[2])} too` : "";
+      return `"${m[1]}" did not get an answer${tried}; not sent back to ${localizeConvPlatform(m[3])}`;
+    }
+    if ((m = s.match(/^「(.+?)」处理时出错(?:（([^）]+)）)?，(?:(.+?)也试过了，)?没有发回(飞书|微信|外部会话)$/))) {
+      const reason = m[2] ? localizeConvErrorReason(m[2]) : "";
+      const reasonPart = reason ? ` (${reason})` : "";
+      const tried = m[3] ? ` — tried ${localizeConvBackupList(m[3])} too` : "";
+      return `"${m[1]}" ran into an error${reasonPart}${tried}; not sent back to ${localizeConvPlatform(m[4])}`;
+    }
+    if ((m = s.match(/^「(.+?)」额度用完了，(?:(.+?)也试过了，)?没有发回(飞书|微信|外部会话)$/))) {
+      const tried = m[2] ? ` — tried ${localizeConvBackupList(m[2])} too` : "";
+      return `"${m[1]}" ran out of quota${tried}; not sent back to ${localizeConvPlatform(m[3])}`;
+    }
+    if ((m = s.match(/^「(.+?)」等第一个字超过 60 秒没有回应，(?:(.+?)也试过了，)?没有发回(飞书|微信|外部会话)$/))) {
+      const tried = m[2] ? ` — tried ${localizeConvBackupList(m[2])} too` : "";
+      return `"${m[1]}" waited over 60s with no response${tried}; not sent back to ${localizeConvPlatform(m[3])}`;
+    }
+    if ((m = s.match(/^「(.+?)」的回答已经写好，但没能发回(飞书|微信|外部会话)；请打开原会话查看$/))) {
+      return `"${m[1]}" already wrote the answer, but it couldn't be sent back to ${localizeConvPlatform(m[2])}; open the original session to view it`;
+    }
+    if ((m = s.match(/^「(.+?)」没读到这一轮的完整记录，不确定有没有发过消息或删过东西，所以没有自动重答；请打开原会话看一眼$/))) {
+      return `"${m[1]}" couldn't read this turn's full log, so it's unclear whether anything was sent or deleted and auto-retry was skipped; open the original session to check`;
+    }
+    if ((m = s.match(/^「(.+?)」这一轮(.+?)，不确定有没有影响到外面，所以没有自动重答；请看一眼再决定要不要换通道重试$/))) {
+      return `"${m[1]}" ${localizeConvStep(m[2])} in this turn and it's unclear whether anything outside was affected, so auto-retry was skipped; check before deciding whether to switch channel and retry`;
+    }
+    if ((m = s.match(/^「(.+?)」这一轮(.+?)，没有自动重答，避免重复执行，也没有发回(飞书|微信|外部会话)；请(?:看一眼|确认后)再决定要不要换通道重试$/))) {
+      return `"${m[1]}" already ${localizeConvStep(m[2])} in this turn, so auto-retry was skipped to avoid duplicates and nothing was sent back to ${localizeConvPlatform(m[3])}; check before deciding whether to switch channel and retry`;
+    }
+    return s;
+  }
+
   function localizeEventText(text) {
     if (I.getLang() !== "en" || !text) return String(text ?? "");
     let s = String(text);
+    const convLocalized = localizeConvDispatchEvent(s);
+    if (convLocalized !== s) return convLocalized;
     s = s.replace(/^(?:Duomu|Collie) 正在重启/, "Duomu is restarting");
     s = s.replace(/^已取消\s+(.+?)\s+启动$/, "Cancelled $1 startup");
     s = s.replace(/^定时任务触发：/, "Timer triggered: ");
@@ -278,6 +372,14 @@
       "目标通道未配置有效的 Agent": "Target channel has no valid agent configured",
       "无法加载待重放请求": "Could not load the request to replay",
       "重放队列保存失败": "Failed to save retry queue",
+      "找到刚才写好的回答，已直接发回，没有重跑": "Found the completed answer and sent it back without re-running",
+      "找到写好的回答但发回失败，请查看原会话": "Found the completed answer, but sending it back failed — open the original session to view it",
+      "这一轮已经发过消息，再试可能重发。确认继续换通道重试吗？": "This turn already sent a message, so retrying may send it again. Switch channel and retry anyway?",
+      "这一轮已经改过共享文档，再试可能重复写入。确认继续换通道重试吗？": "This turn already edited a shared document, so retrying may write it again. Switch channel and retry anyway?",
+      "这一轮已经做过对外操作，再试可能重发或重复执行。确认继续换通道重试吗？": "This turn already performed an external action, so retrying may repeat it. Switch channel and retry anyway?",
+      "这一轮已经删过文件，再试可能重复删除。确认继续换通道重试吗？": "This turn already deleted files, so retrying may delete again. Switch channel and retry anyway?",
+      "这一轮执行过无法确认后果的操作，再试可能重发或重复执行。确认继续换通道重试吗？": "This turn ran an action with uncertain external effects, so retrying may repeat it. Switch channel and retry anyway?",
+      "没法确认这一轮有没有发过消息或删过东西，再试可能重发。确认继续换通道重试吗？": "Cannot confirm whether this turn sent a message or deleted anything, so retrying may duplicate actions. Switch channel and retry anyway?",
       "Token 统计未启用": "Token stats are not enabled",
       "无法读取注意力汇总": "Could not load the attention summary",
     };

@@ -390,8 +390,8 @@ func TestConvWorkerInternalErrorsStayInCollie(t *testing.T) {
 	entries = append([]*Entry(nil), sp.st.Entries...)
 	sp.mu.Unlock()
 	if len(entries) != 2 || entries[1].Thread != mainThread || entries[1].Tone != "error" ||
-		!strings.Contains(entries[1].Text, "出错") || !strings.Contains(entries[1].Text, "Verification Required") ||
-		strings.Contains(entries[1].Text, "找不到会话记录") {
+		!strings.Contains(entries[1].Text, "出错") || !strings.Contains(entries[1].Text, "账号登录已失效") ||
+		strings.Contains(entries[1].Text, "Error ID") || strings.Contains(entries[1].Text, "没读到这一轮的完整记录") {
 		t.Fatalf("expected verification error notice in chat:main, got %+v", entries)
 	}
 

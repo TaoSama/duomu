@@ -501,10 +501,10 @@ duomuApp.register(function* (shared) {
   async function runConvRetry(ctx, btn, channelID, label) {
     if (!ctx?.trigger || !channelID) return;
     if (btn?.isConnected) (0, shared.busy)(btn, true);
-    try {
+    const submitRetry = async (force) => {
       const res = await (0, shared.api)("/api/super/conv/retry-channel", {
         method: "POST",
-        body: { trigger_id: ctx.trigger, worker: ctx.worker || "", channel_id: channelID },
+        body: { trigger_id: ctx.trigger, worker: ctx.worker || "", channel_id: channelID, ...(force ? { force: true } : {}) },
       });
       for (const w of shared.sup?.workers || []) {
         if (!w) continue;
@@ -517,9 +517,14 @@ duomuApp.register(function* (shared) {
       }
       if (shared.view === "pane") shared.renderHead?.();
       if (shared.view === "collie") shared.renderSuper?.(); else shared.tabShell?.parkedStale("chat");
+      if (res?.recovered_answer) {
+        (0, shared.toast)(globalThis.DuomuI18n?.t("conv.retryRecoveredAnswer") ?? "找到刚才写好的回答，已直接发回，没有重跑");
+        return;
+      }
       const shown = res?.channel || label;
       (0, shared.toast)(globalThis.DuomuI18n?.t("conv.retryStarted", { channel: shown }) ?? `已切至 ${shown} 重试`);
-    } catch (err) {
+    };
+    const showRetryErr = (err) => {
       const fallbackMsg = err?.status === 409
         ? (globalThis.DuomuI18n?.t("conv.retryAlreadyAnswered") ?? "该请求已发出或正在发送答复，无法重复重试")
         : (globalThis.DuomuI18n?.t("conv.retryFailed") ?? "换通道重试失败");
@@ -527,6 +532,29 @@ duomuApp.register(function* (shared) {
         ? (globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message)
         : "";
       (0, shared.toast)(localized || fallbackMsg, "attn");
+    };
+    try {
+      await submitRetry(false);
+    } catch (err) {
+      if (err?.data?.needs_confirm) {
+        const rawWarn = err.data.warning || err.message || "";
+        const text = globalThis.DuomuI18n?.localizeServerText?.(rawWarn) ?? rawWarn;
+        const ok = await (0, shared.ask)({
+          title: globalThis.DuomuI18n?.t("conv.retryConfirmTitle") ?? "这一轮可能已经执行过操作",
+          text,
+          ok: globalThis.DuomuI18n?.t("conv.retryConfirmOk") ?? "仍然换通道重试",
+          warn: true,
+        });
+        if (ok) {
+          try {
+            await submitRetry(true);
+          } catch (err2) {
+            showRetryErr(err2);
+          }
+        }
+        return;
+      }
+      showRetryErr(err);
     } finally {
       if (btn?.isConnected) (0, shared.busy)(btn, false);
     }

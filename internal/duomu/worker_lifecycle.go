@@ -206,6 +206,15 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		reply := sp.convLastReplyDetails(ctx, &snapshot, replyTrigger)
 		text := reply.text
 		label := sp.s.ext.convLabel(snapshot.Conv)
+		_, convID, _ := channelOf(snapshot.Thread)
+		if convID == "" {
+			convID = snapshot.Conv
+		}
+		topic := topicOf(snapshot.Thread)
+		var triedLabels []string
+		if request != nil {
+			triedLabels = append([]string(nil), request.ConvTriedLabels...)
+		}
 		msg := sp.workerAgentError(ctx, &snapshot, text)
 		if reply.turn != turnOpen || msg != "" {
 			sp.mu.Lock()
@@ -253,13 +262,63 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				}
 				sp.mu.Unlock()
 			}
-			if isConvAutoFallbackError(msg, kind, hardQuota) && sp.tryAutoFallbackConv(w, request, msg) {
-				return
+			sp.mu.Lock()
+			canAutoFallback := sp.isConvAutoFallbackErrorLocked(msg, kind, hardQuota)
+			dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+			sp.mu.Unlock()
+			if canAutoFallback {
+				safety := sp.inspectConvTriggerSafety(ctx, &snapshot, convID, topic, request, &reply)
+				if safety.AlreadySent {
+					return
+				}
+				if safety.HasAnswer {
+					delivered, derr := sp.deliverRecoveredConvAnswer(ctx, w, convID, request, safety.AnswerText)
+					if derr == nil && delivered {
+						answerQueued = true
+						return
+					}
+					if errors.Is(derr, errDuplicateTriggerReply) {
+						return
+					}
+					// Answer was already written and verified: NEVER re-run on
+					// another channel just because outbox insertion failed.
+					log.Printf("worker %s: recovered answer delivery failed on error settlement: %v", snapshot.Name, derr)
+					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "发回外部会话失败", fmt.Sprint(derr))
+					sp.notifyConvErrorNoRetry(w, formatConvAnswerNotSentMessage(label, convID))
+					return
+				}
+				autoSafe := safety.Level.safeToAutoSwitch() && !safety.HasAssistantText
+				if !dispatchConfigured || autoSafe {
+					autoReason := convReasonError
+					if hardQuota || kind == stopQuota || classifyRouterQuotaError(msg) != quotaNone {
+						autoReason = convReasonQuota
+					}
+					if switched, stateChanged := sp.tryAutoFallbackConvChecked(w, snapshot, request, autoReason, msg, false, false); switched || stateChanged {
+						return
+					}
+				} else {
+					sp.s.ext.failDocTurn(request, "这一轮已有外部动作或无法确认，未自动重答，请在 Duomu 查看会话")
+					sp.markWorkerConvError(w, msg, trigger)
+					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
+					sp.notifyConvErrorForTrigger(w, trigger, formatConvSideEffectBlockedMessage(label, convID, safety))
+					return
+				}
 			}
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
 			sp.markWorkerConvError(w, msg, trigger)
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
-			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
+			if hardQuota || kind == stopQuota || classifyRouterQuotaError(msg) != quotaNone {
+				sp.notifyConvErrorForTrigger(w, trigger, formatConvQuotaFailure(label, convID, triedLabels, msg))
+			} else {
+				sp.notifyConvErrorForTrigger(w, trigger, formatConvErrorFailure(label, convID, triedLabels, msg))
+			}
+			return
+		}
+		if reply.turn == turnOpen {
+			keepTrigger = true
+			sp.mu.Lock()
+			sp.awaitOpenTurnLocked(w, &snapshot)
+			sp.mu.Unlock()
 			return
 		}
 		if reply.turn == turnOpen {
@@ -270,42 +329,87 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			return
 		}
 		if text == "" {
-			if reply.noReply {
-				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
-				sp.markWorkerConvError(w, "本轮助手没有答复", trigger)
-				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "本轮助手没有答复", "no assistant reply produced")
-				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
-				return
+			// Rule a: reread the transcript once before treating the turn as empty.
+			if replyTrigger != "" {
+				reread := sp.convFreshRereadDetails(ctx, &snapshot, replyTrigger)
+				if reread.turn == turnOpen {
+					keepTrigger = true
+					sp.mu.Lock()
+					sp.awaitOpenTurnLocked(w, &snapshot)
+					sp.mu.Unlock()
+					return
+				}
+				if strings.TrimSpace(reread.text) != "" {
+					reply = reread
+					text = reread.text
+				} else if reread.hasTranscript || reread.readErr != "" {
+					reply = reread
+				}
 			}
+		}
+		if text == "" {
+			if reply.noReply {
+				safety := sp.inspectConvTriggerSafety(ctx, &snapshot, convID, topic, request, &reply)
+				if safety.AlreadySent {
+					return
+				}
+				if safety.HasAnswer {
+					text = safety.AnswerText
+				} else {
+					sp.mu.Lock()
+					dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+					sp.mu.Unlock()
+					if dispatchConfigured {
+						if !safety.Level.safeToAutoSwitch() || safety.HasAssistantText {
+							sp.s.ext.failDocTurn(request, "这一轮已有外部动作或无法确认，未自动重答，请在 Duomu 查看会话")
+							sp.markWorkerConvError(w, "这一轮未自动重答", trigger)
+							sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "未自动重答", safety.StepSummary)
+							sp.notifyConvErrorForTrigger(w, trigger, formatConvSideEffectBlockedMessage(label, convID, safety))
+							return
+						}
+						if sp.trySameChannelRetryConv(w, request) {
+							return
+						}
+						if switched, stateChanged := sp.tryAutoFallbackConvChecked(w, snapshot, request, convReasonNoReply, "no_reply", false, false); switched || stateChanged {
+							return
+						}
+					}
+					sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
+					sp.markWorkerConvError(w, "本轮助手没有答复", trigger)
+					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "本轮助手没有答复", "no assistant reply produced")
+					sp.notifyConvErrorForTrigger(w, trigger, formatConvNoReplyFailure(label, convID, triedLabels))
+					return
+				}
+			}
+		}
+		if text == "" {
 			if reply.readErr != "" {
 				sp.s.ext.failDocTurn(request, "读取会话记录失败，请在 Duomu 查看会话")
 				log.Printf("worker %s: read conversation transcript: %s", w.Name, reply.readErr)
 				sp.markWorkerConvError(w, "读取会话记录失败："+reply.readErr, trigger)
 				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "读取会话记录失败", reply.readErr)
-				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("没取到专属助手 %s（%s）的回答（读取会话记录失败），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
+				sp.notifyConvErrorForTrigger(w, trigger, formatConvSideEffectBlockedMessage(label, convID, convTurnSafety{
+					Level:      convSideEffectUnknown,
+					ReasonCode: "unreadable_transcript",
+				}))
 				return
 			}
 			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Duomu 查看会话")
 			sp.markWorkerConvError(w, "找不到会话记录", trigger)
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "找不到会话记录", "conversation transcript not found")
-			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
+			sp.notifyConvErrorForTrigger(w, trigger, formatConvSideEffectBlockedMessage(label, convID, convTurnSafety{
+				Level:      convSideEffectUnknown,
+				ReasonCode: "unmatched_turn",
+			}))
 			return
 		}
 		sp.mu.Lock()
-		// Re-check the live generation after the transcript IO. Only a real
-		// generation change (the worker was replaced, its pane/session moved)
-		// means a newer turn owns the pane and this transcript read would
-		// answer the wrong request. A same-turn settled refresh (done -> idle)
-		// or a CompletionSeq advance does not supersede the read, so Status and
-		// CompletionSeq are deliberately excluded. An unregistered worker
-		// (transient harness call) keeps the branch's trust-the-caller behavior.
-		cur := sp.st.Workers[snapshot.Name]
-		staleness := cur != nil && (cur != w || !cur.CreatedAt.Equal(snapshot.CreatedAt) || cur.Ended ||
-			cur.PaneID != snapshot.PaneID || cur.Session != snapshot.Session)
+		// Re-check the live generation and active attempt after transcript IO.
+		// Late answers from a worker we already switched away from are silently
+		// discarded so the user never receives duplicate answers.
+		currentAttempt := sp.isConvTurnAttemptCurrentLocked(snapshot, w, trigger)
 		sp.mu.Unlock()
-		if staleness {
-			// A newer turn already owns the pane: publishing this transcript
-			// read would answer the wrong request. The new turn settles itself.
+		if !currentAttempt {
 			return
 		}
 		if out, err := sp.s.ext.sendOutMessage(snapshot.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
@@ -317,10 +421,20 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
 			}
 			if !errors.Is(err, errLarkCredential) && !errors.Is(err, errDuplicateTriggerReply) {
-				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", w.Name))
+				// Answer was already written; omit retry_trigger so clicking
+				// retry cannot cause a duplicate answer.
+				sp.notifyConvErrorNoRetry(w, formatConvAnswerNotSentMessage(label, convID))
 			}
 		} else {
 			answerQueued = true
+			sp.mu.Lock()
+			targetLabel := sp.convSlotDisplayLabelLocked(workerTargetRef(&snapshot))
+			if liveTrig := sp.st.trigger(trigger); liveTrig != nil {
+				sp.emitConvAutoSwitchSuccessLocked(convID, liveTrig, targetLabel)
+			} else {
+				sp.emitConvAutoSwitchSuccessLocked(convID, request, targetLabel)
+			}
+			sp.mu.Unlock()
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, text, "")
 			sp.clearWorkerConvSuccess(w, trigger)
 		}
@@ -384,6 +498,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		return
 	}
 	sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusOK, orStr(summary, timerRunFallbackSummary), "", sp.now())
+	sp.emitOrdinaryAutoSwitchSuccessLocked(w)
 	if sp.shouldSuppressSettledByReportLocked(w, snapshot.ReportAt, reply, screenEvidence) {
 		return
 	}

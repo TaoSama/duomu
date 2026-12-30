@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"maps"
@@ -86,14 +87,19 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 		if draft == "" && list[0].effectiveExtThread() == w.Thread && list[0].effectiveExtSource() == extThreadPrefix+ext {
 			convTrigger = list[0].ID
 		}
-		if w.DraftTrigger != draft || w.ConvTrigger != convTrigger {
+		if w.DraftTrigger != draft || w.ConvTrigger != convTrigger || (convTrigger != "" && w.ConvAttempt != list[0].ConvAttempt) {
 			next := *w
 			next.DraftTrigger, next.ConvTrigger = draft, convTrigger
 			if next.ConvTrigger != w.ConvTrigger {
 				next.clearConvProgressState()
 				if next.ConvTrigger != "" {
 					next.ConvStartedAt = baseAttempt.At
+					next.ConvAttempt = list[0].ConvAttempt
+				} else {
+					next.ConvAttempt = 0
 				}
+			} else if next.ConvTrigger != "" {
+				next.ConvAttempt = list[0].ConvAttempt
 			}
 			worker = &next
 		}
@@ -234,14 +240,26 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 		}
 		if next.ConvTrigger == list[0].ID && (retry || (failure != "" && isDocWorker(w))) {
 			next.ConvTrigger = ""
+			next.ConvAttempt = 0
 			next.clearConvProgressState()
 		}
 		if !retry && failure == "" {
 			if next.Conv == "" || next.LastFailedTrigger == "" || deliveryListContainsTrigger(list, next.LastFailedTrigger) {
 				next.clearResume()
 			}
-			if turnAt := deliveryTurnAt(list, target, sp.now()); turnAt.After(next.TurnAt) {
+			turnAt := deliveryTurnAt(list, target, sp.now())
+			if turnAt.After(next.TurnAt) {
 				next.TurnAt = turnAt
+			}
+			if next.Conv != "" && next.ConvTrigger == list[0].ID {
+				next.ConvStartedAt = turnAt
+			} else if next.Conv == "" {
+				if next.DispatchTrigger == "" {
+					next.DispatchTrigger = list[0].ID
+				}
+				next.DispatchStartedAt = turnAt
+				next.DispatchFirstTokenSeen = false
+				next.DispatchTimeoutNotified = false
 			}
 			worker = &next
 		} else if !retry && next.RetryBrief == list[0].ID {
@@ -479,17 +497,23 @@ func (sp *Super) updateDeliveryStateLocked(list []*Trigger, notice *Entry, worke
 }
 
 func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entry, worker *Worker, progress *routerProgress, rows []*Entry, update func(*Trigger)) bool {
+	return sp.updateDeliveryStateCheckedLocked(list, notice, worker, progress, rows, nil, update)
+}
+
+func (sp *Super) updateDeliveryStateCheckedLocked(list []*Trigger, notice *Entry, worker *Worker, progress *routerProgress, rows []*Entry, txCheck func(*sql.Tx) error, update func(*Trigger)) bool {
 	updated := make([]Trigger, len(list))
 	for i, t := range list {
 		updated[i] = *t
 		updated[i].Deliveries = maps.Clone(t.Deliveries)
 		updated[i].DeliveryFailures = cloneDeliveryFailures(t.DeliveryFailures)
 		updated[i].ConvTriedChannels = slices.Clone(t.ConvTriedChannels)
+		updated[i].ConvTriedLabels = slices.Clone(t.ConvTriedLabels)
 		updated[i].ConvChannel = cloneConvChannelTarget(t.ConvChannel)
+		updated[i].OwnerApproved = slices.Clone(t.OwnerApproved)
 		update(&updated[i])
 	}
 	recall := sp.nextRouterRecallState(list, updated)
-	if err := sp.saveDeliveryWithRecallLocked(updated, notice, worker, progress, recall, rows...); err != nil {
+	if err := sp.saveDeliveryWithCheckLocked(updated, notice, worker, progress, recall, txCheck, rows...); err != nil {
 		log.Printf("save delivery for %s: %v", list[0].ID, err)
 		return false
 	}
@@ -507,11 +531,17 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.PendingWorking = updated[i].PendingWorking
 		t.ConvFallbackTried = updated[i].ConvFallbackTried
 		t.ConvTriedChannels = slices.Clone(updated[i].ConvTriedChannels)
+		t.ConvTriedLabels = slices.Clone(updated[i].ConvTriedLabels)
+		t.ConvAttempt = updated[i].ConvAttempt
+		t.ConvNoReplyRetries = updated[i].ConvNoReplyRetries
+		t.ConvAutoSwitchReason = updated[i].ConvAutoSwitchReason
+		t.ConvAutoSwitchTarget = updated[i].ConvAutoSwitchTarget
 		t.ConvRetried = updated[i].ConvRetried
 		t.ConvManualChannel = updated[i].ConvManualChannel
 		t.ConvSameChannelKey = updated[i].ConvSameChannelKey
 		t.ConvSameChannelRetries = updated[i].ConvSameChannelRetries
 		t.ConvChannel = cloneConvChannelTarget(updated[i].ConvChannel)
+		t.OwnerApproved = slices.Clone(updated[i].OwnerApproved)
 	}
 	if recall != nil {
 		sp.routerRecall = *recall
@@ -546,11 +576,20 @@ func (sp *Super) saveDeliveryProgressLocked(list []Trigger, notice *Entry, worke
 }
 
 func (sp *Super) saveDeliveryWithRecallLocked(list []Trigger, notice *Entry, worker *Worker, progress *routerProgress, recall *routerRecallState, rows ...*Entry) error {
+	return sp.saveDeliveryWithCheckLocked(list, notice, worker, progress, recall, nil, rows...)
+}
+
+func (sp *Super) saveDeliveryWithCheckLocked(list []Trigger, notice *Entry, worker *Worker, progress *routerProgress, recall *routerRecallState, txCheck func(*sql.Tx) error, rows ...*Entry) error {
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if txCheck != nil {
+		if err := txCheck(tx); err != nil {
+			return err
+		}
+	}
 	for i := range list {
 		if err := writeTrigger(tx, &list[i]); err != nil {
 			return err

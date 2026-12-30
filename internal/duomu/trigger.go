@@ -96,6 +96,18 @@ type Trigger struct {
 	// conversation trigger so multi-slot dispatch failover progresses #1->#2->#3
 	// without looping back to previously attempted channels.
 	ConvTriedChannels []string `json:"conv_tried_channels,omitempty"`
+	// ConvTriedLabels records human-readable backup labels tried for failure copy.
+	ConvTriedLabels []string `json:"conv_tried_labels,omitempty"`
+	// ConvAttempt monotonically increments on every switch/retry attempt so
+	// late answers from superseded channels are discarded.
+	ConvAttempt uint64 `json:"conv_attempt,omitempty"`
+	// ConvNoReplyRetries counts confirmed no-reply in-place retries.
+	ConvNoReplyRetries int `json:"conv_no_reply_retries,omitempty"`
+	// ConvAutoSwitchReason and ConvAutoSwitchTarget record why and where the
+	// trigger auto-switched, persisted across launch cleanup so the quiet gray
+	// main-chat notice still emits once the fallback channel answers.
+	ConvAutoSwitchReason string `json:"conv_auto_switch_reason,omitempty"`
+	ConvAutoSwitchTarget string `json:"conv_auto_switch_target,omitempty"`
 	// ConvRetried records that this dedicated conversation trigger has been
 	// replayed via automatic fallback or manual channel retry.
 	ConvRetried bool `json:"conv_retried,omitempty"`

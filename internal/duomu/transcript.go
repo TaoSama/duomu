@@ -35,9 +35,14 @@ type transcript struct {
 	linePart       int        // next part index for messages added on lineAt
 	hasLinePart    bool       // whether linePartAt has been initialized
 	captureFullOut bool       // keep bounded full tool output during search walks
-	replyTrigger   string     // request in the latest non-compaction user message
-	turnReply      *Message   // last assistant message for replyTrigger, independent of the page
-	asked          time.Time  // agy: when the turn being read began
+	replyTrigger         string     // request in the latest non-compaction user message
+	turnReply            *Message   // last assistant message for replyTrigger, independent of the page
+	turnComplete         bool       // latest turn received an explicit completion marker (task_complete / turn_duration / agy final response)
+	turnThinkingTrigger  string     // replyTrigger that has emitted reasoning/thinking tokens
+	turnActiveTrigger    string     // replyTrigger that has seen an active turn-start event (e.g. Codex task_started)
+	turnThinkingLatest   bool       // latest user turn (even without #trigger) has emitted reasoning/thinking tokens
+	turnActiveLatest     bool       // latest user turn has seen an active turn-start event
+	asked                time.Time  // agy: when the turn being read began
 	limit          int64      // stop reading here (0: at the end)
 	ordinary       bool       // trusted pane, history or external session metadata excludes the Router
 	visibleOlder   []*Message // a private turn can push public messages out of the raw view
@@ -273,6 +278,9 @@ func (t *transcript) add(m *Message) {
 		t.wbBoundary = true
 		t.wbSeen = t.wbSeen || t.wbTurn
 		t.replyTrigger, t.turnReply = "", nil
+		t.turnComplete = false
+		t.turnThinkingLatest = false
+		t.turnActiveLatest = false
 		if !t.wbTurn {
 			const marker = singleEventMark
 			header, found := strings.CutPrefix(m.Text, marker)
@@ -305,8 +313,18 @@ func (t *transcript) add(m *Message) {
 	}
 	m.wbHidden = t.wbTurn || m.compact && (t.wbSeen || !t.ordinary)
 	t.msgs = append(t.msgs, m)
-	if t.replyTrigger != "" && !m.wbHidden && !m.compact && m.Kind == "assistant" && m.Phase != codexCommentary && m.Text != "" && !m.Error {
-		t.turnReply = m
+	if !m.wbHidden && !m.compact {
+		switch m.Kind {
+		case "assistant":
+			if t.replyTrigger != "" && m.Phase != codexCommentary && m.Text != "" && !m.Error {
+				t.turnReply = m
+			}
+		case "tool", "ask":
+			// Any assistant text spoken before a tool call or approval prompt is
+			// intermediate progress, never the turn's final answer.
+			t.turnReply = nil
+			t.turnComplete = false
+		}
 	}
 }
 

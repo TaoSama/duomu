@@ -112,7 +112,8 @@ func testConvRetryHistoricalRequest(t *testing.T, worker string, live, busyDurin
 		TriggerID string `json:"trigger_id"`
 		Worker    string `json:"worker,omitempty"`
 		ChannelID string `json:"channel_id"`
-	}{TriggerID: older.ID, Worker: worker, ChannelID: "backup1"})
+		Force     bool   `json:"force,omitempty"`
+	}{TriggerID: older.ID, Worker: worker, ChannelID: "backup1", Force: true})
 	if err != nil {
 		t.Fatal(err)
 	}

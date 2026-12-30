@@ -62,7 +62,7 @@ func TestDispatchReview1_LimitToCwdRevalidatedBeforeSpawn(t *testing.T) {
 	conv, trig := seedLarkBotProfileConv(t, sp, h, "bot-tighten", profile)
 
 	// Step 1: while LimitToCwd=false, user manually selects remote-1 slot d1 (202).
-	body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "channel_id": "d1"})
+	body, _ := json.Marshal(map[string]any{"trigger_id": trig.ID, "channel_id": "d1", "force": true})
 	rec := httptest.NewRecorder()
 	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
 	if rec.Code != http.StatusAccepted {
@@ -143,7 +143,7 @@ func TestDispatchReview2_ManualChoiceNeverAutoSwitchesOn429(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "channel_id": "d1"})
+	body, _ := json.Marshal(map[string]any{"trigger_id": trig.ID, "channel_id": "d1", "force": true})
 	rec := httptest.NewRecorder()
 	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
 	if rec.Code != http.StatusAccepted {
@@ -214,7 +214,7 @@ func TestDispatchReview3_OldNodeAlias404NeverFallsBackToPlainCLI(t *testing.T) {
 	sp.mu.Unlock()
 
 	// Manual pick of d1 on old-node whose /api/aliases returns 404 MUST return error (not 202).
-	body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "channel_id": "d1"})
+	body, _ := json.Marshal(map[string]any{"trigger_id": trig.ID, "channel_id": "d1", "force": true})
 	rec := httptest.NewRecorder()
 	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
 	if rec.Code == http.StatusAccepted {
@@ -254,6 +254,8 @@ func TestDispatchReview4_PoolSameChannelRetriesHonoredBeforeSwitch(t *testing.T)
 
 	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_pool_retry", larkOwner)
 	makeWorker := func(name string) *Worker {
+		sp.mu.Lock()
+		trig.ConvChannel = nil
 		w := &Worker{
 			Name:        name,
 			Kind:        "codex",
@@ -261,9 +263,9 @@ func TestDispatchReview4_PoolSameChannelRetriesHonoredBeforeSwitch(t *testing.T)
 			Conv:        conv.convKey(""),
 			Thread:      conv.threadOf(""),
 			ConvTrigger: trig.ID,
+			ConvAttempt: trig.ConvAttempt,
 			Status:      "working",
 		}
-		sp.mu.Lock()
 		sp.st.Workers[w.Name] = w
 		sp.mu.Unlock()
 		return w
@@ -477,7 +479,7 @@ func TestDispatchReview7_ConcurrentManualRetryOnlyOne202(t *testing.T) {
 	// then fire request 2 (d2) concurrently!
 	res1Ch := make(chan int, 1)
 	go func() {
-		body, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "channel_id": "d1"})
+		body, _ := json.Marshal(map[string]any{"trigger_id": trig.ID, "channel_id": "d1", "force": true})
 		rec := httptest.NewRecorder()
 		srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
 		res1Ch <- rec.Code
@@ -486,7 +488,7 @@ func TestDispatchReview7_ConcurrentManualRetryOnlyOne202(t *testing.T) {
 	<-aliasEntered
 
 	// While request 1 is probing remote aliases, request 2 MUST immediately get 409!
-	body2, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "channel_id": "d2"})
+	body2, _ := json.Marshal(map[string]any{"trigger_id": trig.ID, "channel_id": "d2", "force": true})
 	rec2 := httptest.NewRecorder()
 	srv.superConvRetryChannel(rec2, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body2)))
 	if rec2.Code != http.StatusConflict {
@@ -523,7 +525,7 @@ func TestDispatchReview7_ConcurrentManualRetryOnlyOne202(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("missing alias retry status=%d body=%s, want 400", badRec.Code, badRec.Body.String())
 	}
-	okBody, _ := json.Marshal(map[string]string{"trigger_id": trig2.ID, "channel_id": "d1"})
+	okBody, _ := json.Marshal(map[string]any{"trigger_id": trig2.ID, "channel_id": "d1", "force": true})
 	okRec := httptest.NewRecorder()
 	srv.superConvRetryChannel(okRec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(okBody)))
 	if okRec.Code != http.StatusAccepted {

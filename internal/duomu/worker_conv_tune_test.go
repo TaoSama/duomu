@@ -216,7 +216,7 @@ func TestConvWorkerExhaustedResumeSendClearsAnchorAndAlerts(t *testing.T) {
 		t.Fatalf("exhausted resume send retained active turn state: %+v", w)
 	}
 	if len(sp.st.Entries) != 1 || sp.st.Entries[0].Role != "collie" || !sp.st.Entries[0].Check ||
-		!strings.Contains(sp.st.Entries[0].Text, "自动续跑失败") {
+		!strings.Contains(sp.st.Entries[0].Text, "处理时出错") {
 		t.Fatalf("exhausted resume send did not alert the owner: %+v", sp.st.Entries)
 	}
 }

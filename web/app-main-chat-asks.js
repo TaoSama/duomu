@@ -233,10 +233,24 @@ duomuApp.register(function* (shared) {
     </div>`;
   }
 
+  (0, shared.$)("#super-thread").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const expEv = e.target.closest?.("[data-expand-event]");
+    if (!expEv) return;
+    e.preventDefault();
+    const open = expEv.classList.toggle("expanded");
+    expEv.setAttribute("aria-expanded", open ? "true" : "false");
+  });
   (0, shared.$)("#super-thread").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
   (0, shared.$)("#super-thread").addEventListener("click", async (e) => {
     if (e.target.closest("[data-load-older]")) return (0, shared.loadOlder)();
     if (e.target.closest("[data-load-newer]")) return (0, shared.loadNewer)(true);
+    const expEv = e.target.closest("[data-expand-event]");
+    if (expEv) {
+      const open = expEv.classList.toggle("expanded");
+      expEv.setAttribute("aria-expanded", open ? "true" : "false");
+      return;
+    }
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
     if (idea) { (0, shared.$)("#super-input").value = idea; (0, shared.$)("#super-composer")._saveDraft(); (0, shared.grow)((0, shared.$)("#super-input")); (0, shared.$)("#super-input").focus(); }
     const unmuteBtn = e.target.closest("[data-unmute-ask]");

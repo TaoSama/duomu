@@ -121,10 +121,39 @@ async function mountConvRetryDemo(context) {
     at: "2026-12-23T08:05:00Z",
   };
 
+  const injectedConfirmErr = {
+    id: "e-conv-err-confirm",
+    role: "collie",
+    thread: "chat:main",
+    text: "「Dev Group」这一轮发过消息，没有自动重答，避免重复执行，也没有发回飞书；请看一眼再决定要不要换通道重试",
+    ref: "larkx-confirm-demo",
+    tone: "error",
+    retry_trigger: "t9500",
+    retry_ext: "larkx",
+    at: "2026-12-23T08:03:30Z",
+  };
+  const injectedAutoSwitched = {
+    id: "e-conv-autoswitched",
+    role: "event",
+    thread: "chat:main",
+    text: "已自动换到备用 #1（ccf）答完 · 「Dev Group Release Duty Chat」（原通道等首字超过 60 秒）",
+    tone: "info",
+    at: "2026-12-23T08:04:00Z",
+  };
+  const injectedNotSent = {
+    id: "e-conv-notsent",
+    role: "collie",
+    thread: "chat:main",
+    text: "「Dev Group」的回答已经写好，但没能发回飞书；请打开原会话查看",
+    ref: "larkx-dev-chat",
+    tone: "error",
+    at: "2026-12-23T08:04:30Z",
+  };
+
   let fixture = demo.replace("  const pinnedIds", `
     agents.push(agent(${JSON.stringify(injectedAgent)}));
     workers.unshift(${JSON.stringify(injectedWorker)}, ${JSON.stringify(injectedEndedHardQuotaWorker)});
-    entries.push(${JSON.stringify(injectedCollieErr)}, ${JSON.stringify(injectedEventErr)}, ${JSON.stringify(injectedConflictErr)}, ${JSON.stringify(injectedOrdinaryOpt)}, ${JSON.stringify(injectedOrdinaryCheck)});
+    entries.push(${JSON.stringify(injectedCollieErr)}, ${JSON.stringify(injectedEventErr)}, ${JSON.stringify(injectedConflictErr)}, ${JSON.stringify(injectedConfirmErr)}, ${JSON.stringify(injectedAutoSwitched)}, ${JSON.stringify(injectedNotSent)}, ${JSON.stringify(injectedOrdinaryOpt)}, ${JSON.stringify(injectedOrdinaryCheck)});
     window.__convRetryCalls = [];
     const pinnedIds`);
   fixture = fixture.replace(
@@ -133,6 +162,15 @@ async function mountConvRetryDemo(context) {
       window.__convRetryCalls.push(body);
       if (body.trigger_id === "t9409") {
         return json({ error: "该请求已发出或正在发送答复，无法重复重试" }, 409);
+      }
+      if (body.trigger_id === "t9500" && !body.force) {
+        return json({
+          error: "这一轮已经发过消息，再试可能重发。确认继续换通道重试吗？",
+          needs_confirm: true,
+          reason_code: "outbound_action",
+          step_summary: "发过消息",
+          warning: "这一轮已经发过消息，再试可能重发。确认继续换通道重试吗？",
+        }, 409);
       }`,
   );
   fixture = fixture.replace(
@@ -354,6 +392,57 @@ for (const vp of viewports) {
         assert.ok(eventHit.h <= 34 && eventHit.hitH >= 43.5 && !eventHit.clipped, `mobile event-row retry compact + >=44px hit: ${JSON.stringify(eventHit)}`);
       }
 
+      // Verify quiet auto-switch .event line leads with target + outcome (visible even on 360px/390px)
+      // and expands on click to reveal the full reason; verify answer-written-not-sent has zero retry button.
+      const autoLine = page.locator('.event.conv-switch-ev[data-id="e-conv-autoswitched"]');
+      await autoLine.waitFor({ state: "visible" });
+      const autoText = (await autoLine.textContent()).trim();
+      const leadCheck = await autoLine.evaluate((el, isEn) => {
+        const span = el.querySelector("span:last-child");
+        const r = span.getBoundingClientRect();
+        const cs = getComputedStyle(span);
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        const lead = isEn ? "Backup #1 (ccf) answered" : "已自动换到备用 #1（ccf）答完";
+        const leadW = ctx.measureText(lead).width;
+        return { text: span.textContent.trim(), lead, leadW: Math.ceil(leadW), boxW: Math.floor(r.width), startsWithLead: span.textContent.trim().startsWith(lead) };
+      }, lang === "en");
+      assert.equal(leadCheck.startsWithLead, true, `${vp.name}/${lang}: auto-switch row must lead with target+outcome: ${leadCheck.text}`);
+      assert.ok(leadCheck.leadW <= leadCheck.boxW, `${vp.name}/${lang}: target+outcome "${leadCheck.lead}" (${leadCheck.leadW}px) must fit inside visible row (${leadCheck.boxW}px)`);
+      // Clicking expands to multi-line full reason.
+      await autoLine.click();
+      assert.equal(await autoLine.getAttribute("aria-expanded"), "true", `${vp.name}/${lang}: clicking auto-switch row should expand`);
+      const expandedWhiteSpace = await autoLine.locator("span:last-child").evaluate((el) => getComputedStyle(el).whiteSpace);
+      assert.equal(expandedWhiteSpace, "normal", `${vp.name}/${lang}: expanded row must wrap full reason`);
+      await autoLine.click();
+      assert.equal(await autoLine.getAttribute("aria-expanded"), "false");
+
+      const notSentCard = page.locator('.say [data-id="e-conv-notsent"]');
+      await notSentCard.waitFor({ state: "visible" });
+      assert.equal(await notSentCard.locator("button[data-conv-retry-menu]").count(), 0, "answer-written-not-sent must have no retry button");
+      const notSentText = (await notSentCard.textContent()).trim();
+      if (lang === "en") {
+        assert.equal(hasChinese(autoText), false, `EN auto-switch line leaked Chinese: ${autoText}`);
+        assert.equal(hasChinese(notSentText), false, `EN not-sent card leaked Chinese: ${notSentText}`);
+      }
+
+      // Verify manual retry side-effect confirmation dialog (needs_confirm -> confirm -> force:true).
+      const confirmRetry = page.locator('.say [data-id="e-conv-err-confirm"] button[data-conv-retry-menu][data-trigger="t9500"]');
+      await confirmRetry.waitFor({ state: "visible" });
+      await confirmRetry.click();
+      await menu.waitFor({ state: "visible" });
+      await menu.locator('.po[role="option"]').nth(1).click();
+      await menu.waitFor({ state: "hidden" });
+      const dlg = page.locator("#ask-dlg[open], dialog[open]");
+      await dlg.waitFor({ state: "visible" });
+      const dlgText = (await dlg.textContent()).trim();
+      if (lang === "en") {
+        assert.equal(hasChinese(dlgText), false, `EN confirm dialog leaked Chinese: ${dlgText}`);
+      }
+      await page.locator("#ask-ok").click();
+      await page.waitForFunction(() => window.__convRetryCalls.length === 2);
+
       // P1-8: Trigger 409 server error and verify English toast has zero Chinese leakage!
       const conflictRetry = page.locator('.event[data-id="e-conv-err-409"] button[data-conv-retry-menu][data-trigger="t9409"]');
       await conflictRetry.waitFor({ state: "visible" });
@@ -361,7 +450,7 @@ for (const vp of viewports) {
       await menu.waitFor({ state: "visible" });
       await menu.locator('.po[role="option"]').nth(2).click();
       await menu.waitFor({ state: "hidden" });
-      await page.waitForFunction(() => window.__convRetryCalls.length === 1);
+      await page.waitForFunction(() => window.__convRetryCalls.length === 3);
       const toastEl = page.locator(".toast.attn").last();
       await toastEl.waitFor({ state: "visible" });
       const toastText409 = await toastEl.textContent();
@@ -409,14 +498,16 @@ for (const vp of viewports) {
       await menu.waitFor({ state: "visible" });
       await menu.locator('.po[role="option"]').nth(1).click();
       await menu.waitFor({ state: "hidden" });
-      await page.waitForFunction(() => window.__convRetryCalls.length === 2);
+      await page.waitForFunction(() => window.__convRetryCalls.length === 4);
       // P1-10: Error banner MUST disappear immediately after retry succeeds!
       await endedBanner.waitFor({ state: "hidden" });
 
       const calls = await page.evaluate(() => window.__convRetryCalls);
-      assert.equal(calls.length, 2, `${vp.name}/${lang}: expected 2 retry POST calls`);
-      assert.deepEqual(calls[0], { trigger_id: "t9409", worker: "", channel_id: "dfb_2" });
-      assert.deepEqual(calls[1], { trigger_id: "t9001", worker: "larkx-dev-chat", channel_id: "dfb_1" });
+      assert.equal(calls.length, 4, `${vp.name}/${lang}: expected 4 retry POST calls`);
+      assert.deepEqual(calls[0], { trigger_id: "t9500", worker: "larkx-confirm-demo", channel_id: "dfb_1" });
+      assert.deepEqual(calls[1], { trigger_id: "t9500", worker: "larkx-confirm-demo", channel_id: "dfb_1", force: true });
+      assert.deepEqual(calls[2], { trigger_id: "t9409", worker: "", channel_id: "dfb_2" });
+      assert.deepEqual(calls[3], { trigger_id: "t9001", worker: "larkx-dev-chat", channel_id: "dfb_1" });
     });
   }
 }

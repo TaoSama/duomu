@@ -364,7 +364,15 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 		w.planStop(msg, time.Now())
 		w.LastFailedTrigger = convTrigger
 		sp.failWorkerConvTurnLocked(w, "专属助手自动续跑失败，请在 Duomu 查看会话")
-		convFailure = fmt.Sprintf("专属助手 %s 自动续跑失败，未发回外部会话：%s", w.Name, clip(msg, 200))
+		label := w.Conv
+		if sp.s != nil && sp.s.ext != nil {
+			label = sp.s.ext.convLabel(w.Conv)
+		}
+		_, convID, _ := channelOf(w.Thread)
+		if convID == "" {
+			convID = w.Conv
+		}
+		convFailure = formatConvErrorFailure(label, convID, nil, msg)
 	} else {
 		stopActivity = sp.workerStoppedLocked(w, "Duomu could not tell it to carry on: "+err.Error(), "", time.Now())
 	}

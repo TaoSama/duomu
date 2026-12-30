@@ -100,7 +100,7 @@ func TestConvWorkerEmptyTurnReportsNoAnswer(t *testing.T) {
 	entries := append([]*Entry(nil), sp.st.Entries...)
 	sp.mu.Unlock()
 	if len(entries) != 1 || entries[0].Tone != "error" ||
-		!strings.Contains(entries[0].Text, "本轮没有答复") || strings.Contains(entries[0].Text, "找不到会话记录") {
+		!strings.Contains(entries[0].Text, "这条没有答上来") || strings.Contains(entries[0].Text, "没读到这一轮的完整记录") {
 		t.Fatalf("empty turn notice = %+v, want a distinct no-answer error", entries)
 	}
 }
@@ -116,9 +116,9 @@ func TestRemoteEmptyTurnSettlementReportsNoAnswer(t *testing.T) {
 		omitTrigger  bool
 		want, reject string
 	}{
-		{name: "matching trigger", want: "本轮没有答复", reject: "找不到会话记录"},
-		{name: "wrong trigger", nodeTrigger: "t-other", want: "找不到会话记录", reject: "本轮没有答复"},
-		{name: "missing trigger", omitTrigger: true, want: "找不到会话记录", reject: "本轮没有答复"},
+		{name: "matching trigger", want: "这条没有答上来", reject: "没读到这一轮的完整记录"},
+		{name: "wrong trigger", nodeTrigger: "t-other", want: "没读到这一轮的完整记录", reject: "这条没有答上来"},
+		{name: "missing trigger", omitTrigger: true, want: "没读到这一轮的完整记录", reject: "这条没有答上来"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBotTestFixture(t)

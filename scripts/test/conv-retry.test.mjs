@@ -426,6 +426,57 @@ test("web/i18n-chat.js has no duplicate keys", () => {
   assert.deepEqual(dups, [], `duplicate keys in web/i18n-chat.js: ${dups.join(", ")}`);
 });
 
+test("plain-language dispatch auto-switch events, failure cards, and needs_confirm warnings localize cleanly to English", () => {
+  const i18n = loadI18n("en");
+  let localizers = null;
+  i18n.getLang = () => "en";
+  i18n.registerLocalizers = (l) => { localizers = l; };
+  const ctx = vm.createContext({ globalThis: { DuomuI18n: i18n }, Object, String });
+  vm.runInContext(readWeb("i18n-server.js"), ctx);
+
+  const eventSamples = [
+    "已自动换到备用 #1（ccf）答完 · 「Dev Group」（原通道等首字超过 60 秒）",
+    "「Dev Group」原通道等首字超过 60 秒，已自动换到备用 #1（ccf）答完",
+    "「Dev Group」这条没有答上来，备用 #1（ccf）、备用 #2（cxm）也试过了，没有发回飞书",
+    "「Dev Group」处理时出错（网络或服务暂时不可用），备用 #1（ccf）也试过了，没有发回飞书",
+    "「Dev Group」处理时出错，备用 #1（ccf）也试过了，没有发回飞书",
+    "「Dev Group」额度用完了，备用 #1（ccf）也试过了，没有发回飞书",
+    "「Dev Group」等第一个字超过 60 秒没有回应，备用 #1（ccf）也试过了，没有发回飞书",
+    "「Dev Group」的回答已经写好，但没能发回飞书；请打开原会话查看",
+    "「Dev Group」没读到这一轮的完整记录，不确定有没有发过消息或删过东西，所以没有自动重答；请打开原会话看一眼",
+    "「Dev Group」这一轮发过消息，没有自动重答，避免重复执行，也没有发回飞书；请看一眼再决定要不要换通道重试",
+    "「Dev Group」这一轮改过共享文档，没有自动重答，避免重复执行，也没有发回飞书；请看一眼再决定要不要换通道重试",
+    "「Dev Group」这一轮删过文件，没有自动重答，避免重复执行，也没有发回飞书；请看一眼再决定要不要换通道重试",
+    "「Dev Group」这一轮执行过无法确认后果的操作，不确定有没有影响到外面，所以没有自动重答；请看一眼再决定要不要换通道重试",
+  ];
+  for (const s of eventSamples) {
+    const out = localizers.localizeEventText(s);
+    assert.equal(hasChinese(out), false, `EN localizeEventText leaked Chinese: ${s} -> ${out}`);
+    assert.notEqual(out, s);
+  }
+  const enAuto = localizers.localizeEventText(eventSamples[0]);
+  assert.match(enAuto, /^Backup #1 \(ccf\) answered\b/, `EN auto-switch must lead with target channel and outcome: ${enAuto}`);
+
+  const warnSamples = [
+    "找到刚才写好的回答，已直接发回，没有重跑",
+    "这一轮已经发过消息，再试可能重发。确认继续换通道重试吗？",
+    "这一轮已经改过共享文档，再试可能重复写入。确认继续换通道重试吗？",
+    "这一轮已经做过对外操作，再试可能重发或重复执行。确认继续换通道重试吗？",
+    "这一轮已经删过文件，再试可能重复删除。确认继续换通道重试吗？",
+    "这一轮执行过无法确认后果的操作，再试可能重发或重复执行。确认继续换通道重试吗？",
+    "没法确认这一轮有没有发过消息或删过东西，再试可能重发。确认继续换通道重试吗？",
+  ];
+  for (const s of warnSamples) {
+    const out = localizers.localizeServerText(s);
+    assert.equal(hasChinese(out), false, `EN localizeServerText leaked Chinese: ${s} -> ${out}`);
+    assert.notEqual(out, s);
+  }
+
+  // Quiet mode suppresses the quiet gray auto-switch success event line.
+  const histSrc = readWeb("app-main-chat-history.js");
+  assert.match(histSrc, /已自动换到\.\+答完/);
+});
+
 test("convRetryOptions consumes backend dispatch_fallback.retry_channels as single source of truth (including all-disabled chain -> main fallback)", () => {
   const labels = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
   const supAllDisabled = {

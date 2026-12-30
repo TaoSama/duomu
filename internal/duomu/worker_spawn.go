@@ -64,11 +64,24 @@ type SpawnSpec struct {
 	BotAgentLaunch     string
 	Topic              string
 	SummaryTitle       string
-	Worktree           bool
-	WorktreeBranch     string
+	Worktree                 bool
+	WorktreeBranch           string
+	DispatchManualChannel    bool
+	DispatchAttempt          uint64
+	DispatchTriedChannels    []string
+	DispatchAutoSwitchReason string
+	DispatchAutoSwitchTarget string
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
+	sp.mu.Lock()
+	explicitChan := spec.Conv != "" || spec.Resume != "" || spec.BotAgentLaunch != "" ||
+		spec.Kind != "" || spec.Alias != nil || spec.Model != "" || spec.ExplicitMachine ||
+		spec.Machine != sp.st.Settings.WorkerMachine
+	sp.mu.Unlock()
+	if !spec.DispatchManualChannel && explicitChan && !spec.FollowedFallback {
+		spec.DispatchManualChannel = true
+	}
 	sp.resolveDefaultDispatchSpec(&spec)
 	kind, cwd, task, thread, name, by, machine, model, effort := spec.Kind, spec.Cwd, spec.Task, spec.Thread, spec.Name, normalizeWorkerCreatedBy(spec.By), spec.Machine, spec.Model, spec.Effort
 	resume := spec.Resume
@@ -376,6 +389,11 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	w.Conv, w.OwnerSession = spec.Conv, spec.OwnerSession
 	w.FollowedFallback = spec.FollowedFallback
 	w.FallbackGen = spec.FallbackGen
+	w.DispatchManualChannel = spec.DispatchManualChannel
+	w.DispatchAttempt = spec.DispatchAttempt
+	w.DispatchTriedChannels = slices.Clone(spec.DispatchTriedChannels)
+	w.DispatchAutoSwitchReason = spec.DispatchAutoSwitchReason
+	w.DispatchAutoSwitchTarget = spec.DispatchAutoSwitchTarget
 	w.SummaryTitle = spec.SummaryTitle
 	w.AskPermissions = sp.st.Settings.AskPermissions
 	if workerInherentlySearchExcluded(w) ||
@@ -402,6 +420,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		trackReceipt(e, t, name, m.ID)
 		t.Receipt.State = "launching"
+		w.DispatchTrigger = t.ID
 		if err := sp.commitTriggerLocked(t, th, e, w); err != nil {
 			sp.mu.Unlock()
 			releaseSession()

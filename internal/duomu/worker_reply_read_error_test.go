@@ -272,8 +272,8 @@ func TestRemoteReplyReadErrorsReachSettlement(t *testing.T) {
 				t.Fatal("read failure produced no error notice")
 			}
 			text := entries[len(entries)-1].Text
-			if !strings.Contains(text, "读取会话记录失败") || strings.Contains(text, tc.want) ||
-				strings.Contains(text, "本轮没有答复") || strings.Contains(text, "找不到会话记录") {
+			if !strings.Contains(text, "没读到这一轮的完整记录") || strings.Contains(text, tc.want) ||
+				strings.Contains(text, "这条没有答上来") {
 				t.Fatalf("remote read failure notice = %q, want a generic diagnostic without %q", text, tc.want)
 			}
 		})

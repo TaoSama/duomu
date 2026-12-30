@@ -670,7 +670,10 @@ duomuApp.register(function* (shared) {
           seenTalkKeys.add(rk);
           let cached = talkRowCache.get(rk);
           if (!cached || cached.depKey !== depKey) {
-            const html = (0, shared.talkHTML)(e, { selectable: true, quote: qHTML, cont, pinned, opts: optsHTML, workers: wLinks, more: moreHTML });
+            const entry = e.tone === "error" && e.text && globalThis.DuomuI18n?.localizeEventText
+              ? { ...e, text: globalThis.DuomuI18n.localizeEventText(e.text) }
+              : e;
+            const html = (0, shared.talkHTML)(entry, { selectable: true, quote: qHTML, cont, pinned, opts: optsHTML, workers: wLinks, more: moreHTML });
             cached = { depKey, html, sig: rowHashSig(html) };
             talkRowCache.set(rk, cached);
           }
@@ -743,6 +746,9 @@ duomuApp.register(function* (shared) {
               || "";
             if (recoveryRow) {
               push(recoveryRow, KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
+            } else if (e.tone === "info" && !e.ref && !tag.startsWith("a ") && /^(?:已自动换到.+答完 · 「.+?」（原通道.+）$|「.+?」原通道.+，已自动换到.+答完$)/.test(e.text || "")) {
+              push(`<div class="event conv-switch-ev" data-expand-event="" role="button" tabindex="0" aria-expanded="false" title="${(0, shared.esc)(evText)}" ${anchor}>${contents}${text}</div>`,
+                KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             } else {
               push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}${originHTML ? " has-source" : ""}${workerState ? " has-state" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
                 KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});

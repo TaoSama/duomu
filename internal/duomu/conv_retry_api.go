@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -163,6 +164,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		TriggerID string `json:"trigger_id"`
 		Worker    string `json:"worker,omitempty"`
 		ChannelID string `json:"channel_id"`
+		Force     bool   `json:"force,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeConvRetryError(w, http.StatusBadRequest, "invalid JSON")
@@ -341,6 +343,59 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var oldSnapshot *Worker
+	if old != nil {
+		cp := *old
+		oldSnapshot = &cp
+	}
+	trigSnapshot := cloneTrigger(trig)
+	sp.mu.Unlock()
+
+	// Always preserve duplicate-answer protection and verified completed-answer
+	// recovery. The new side-effect confirmation gate applies when dispatch
+	// failover is configured so unconfigured legacy setups keep parent behavior.
+	safety := sp.inspectConvTriggerSafety(r.Context(), oldSnapshot, convID, topic, trigSnapshot, nil)
+	if safety.AlreadySent {
+		releaseInFlight()
+		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
+		return
+	}
+	if safety.HasAnswer {
+		delivered, err := sp.deliverRecoveredConvAnswer(r.Context(), old, convID, trigSnapshot, safety.AnswerText)
+		if err != nil {
+			releaseInFlight()
+			if errors.Is(err, errDuplicateTriggerReply) {
+				writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
+				return
+			}
+			writeConvRetryError(w, http.StatusInternalServerError, "找到写好的回答但发回失败，请查看原会话")
+			return
+		}
+		if delivered {
+			releaseInFlight()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":               true,
+				"recovered_answer": true,
+				"trigger_id":       trig.ID,
+				"message":          "找到刚才写好的回答，已直接发回，没有重跑",
+			})
+			return
+		}
+	}
+	if dispatchConfigured && !body.Force && !safety.Level.safeToAutoSwitch() {
+		releaseInFlight()
+		warning := formatConvManualConfirmWarning(safety)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         warning,
+			"needs_confirm": true,
+			"reason_code":   safety.ReasonCode,
+			"step_summary":  safety.StepSummary,
+			"warning":       warning,
+		})
+		return
+	}
+
+	sp.mu.Lock()
 	var oldName string
 	var oldCreatedAt time.Time
 	var oldRetryRuntimeErr bool
@@ -471,6 +526,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			if curOld.ConvTrigger == trig.ID {
 				cleanupRef, cleanupMsgID = curOld.ConvProgressRef, curOld.ConvProgressMsgID
 				curOld.ConvTrigger = ""
+				curOld.ConvAttempt = 0
 				curOld.clearConvProgressState()
 			}
 			if !curOld.Ended {

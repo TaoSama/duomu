@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -182,6 +183,19 @@ func isConvAuthError(msg string) bool {
 		return true
 	}
 	return convAuthOnlyErrRe.MatchString(s)
+}
+
+func (sp *Super) isConvAutoFallbackErrorLocked(msg string, kind agentStop, hardQuota bool) bool {
+	if isConvAutoFallbackError(msg, kind, hardQuota) {
+		return true
+	}
+	// When dispatch fallback is explicitly configured, any non-auth,
+	// non-payload runtime error after transient retries may auto-switch.
+	if sp != nil && sp.dispatchFailoverConfiguredLocked() &&
+		strings.TrimSpace(msg) != "" && !isConvAuthError(msg) && kind != stopPayload {
+		return true
+	}
+	return false
 }
 
 func isConvAutoFallbackError(msg string, kind agentStop, hardQuota bool) bool {
@@ -372,10 +386,18 @@ func (sp *Super) shouldReturnConvWorkerToDispatchLocked(w *Worker, c InboxConv) 
 }
 
 func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, markFallbackTried bool) bool {
-	return sp.requeueConvTriggerWithTriedLocked(t, target, markFallbackTried, nil)
+	return sp.requeueConvTriggerWithOptionsLocked(t, target, markFallbackTried, nil, "", "", false)
 }
 
 func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string) bool {
+	return sp.requeueConvTriggerWithOptionsLocked(t, target, markFallbackTried, triedKeys, "", "", false)
+}
+
+func (sp *Super) requeueConvTriggerWithOptionsLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string, autoReason, triedLabel string, sameChannelRetry bool) bool {
+	return sp.requeueConvTriggerCheckedLocked(t, target, markFallbackTried, triedKeys, autoReason, triedLabel, sameChannelRetry, nil, nil)
+}
+
+func (sp *Super) requeueConvTriggerCheckedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string, autoReason, triedLabel string, sameChannelRetry bool, worker *Worker, txCheck func(*sql.Tx) error) bool {
 	if t == nil {
 		return false
 	}
@@ -385,7 +407,14 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 	} else {
 		sp.st.Triggers = append(sp.st.Triggers, t)
 	}
-	ok := sp.updateDeliveryLocked([]*Trigger{t}, nil, func(tr *Trigger) {
+	var keptApproved []ownerConfirm
+	hasApproved := len(t.OwnerApproved) > 0
+	if hasApproved {
+		if _, convID, ok := channelOf(t.Thread); ok {
+			keptApproved, _ = sp.filterPendingOwnerApprovedLocked(convID, topicOf(t.Thread), t.OwnerApproved)
+		}
+	}
+	ok := sp.updateDeliveryStateCheckedLocked([]*Trigger{t}, nil, worker, nil, nil, txCheck, func(tr *Trigger) {
 		tr.Status = "queued"
 		tr.Targets = nil
 		tr.Deliveries = nil
@@ -394,18 +423,38 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 		tr.RetryCount = 0
 		tr.RetryAt = time.Time{}
 		tr.RetryHoldUntil = time.Time{}
+		tr.ConvAttempt++
+		if hasApproved {
+			tr.OwnerApproved = keptApproved
+		}
 		if markFallbackTried {
 			tr.ConvFallbackTried = true
 		}
 		if len(triedKeys) > 0 {
 			tr.ConvTriedChannels = slices.Clone(triedKeys)
 		}
-		tr.ConvRetried = true
-		if target.Manual {
-			tr.ConvManualChannel = true
+		if sameChannelRetry {
+			tr.ConvNoReplyRetries++
+		} else {
+			tr.ConvSameChannelKey = ""
+			tr.ConvSameChannelRetries = 0
 		}
-		tr.ConvSameChannelKey = ""
-		tr.ConvSameChannelRetries = 0
+		if target.Manual {
+			tr.ConvAutoSwitchReason = ""
+			tr.ConvAutoSwitchTarget = ""
+			tr.ConvManualChannel = true
+		} else if autoReason != "" {
+			if tr.ConvAutoSwitchReason == "" {
+				tr.ConvAutoSwitchReason = autoReason
+			}
+			if triedLabel != "" {
+				tr.ConvAutoSwitchTarget = triedLabel
+				if !slices.Contains(tr.ConvTriedLabels, triedLabel) {
+					tr.ConvTriedLabels = append(slices.Clone(tr.ConvTriedLabels), triedLabel)
+				}
+			}
+		}
+		tr.ConvRetried = true
 		cp := target
 		tr.ConvChannel = &cp
 	})
@@ -421,6 +470,10 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 }
 
 func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarget, sameKey string, nextAttempt int) bool {
+	return sp.requeueConvSameChannelCheckedLocked(t, target, sameKey, nextAttempt, nil, nil)
+}
+
+func (sp *Super) requeueConvSameChannelCheckedLocked(t *Trigger, target convChannelTarget, sameKey string, nextAttempt int, worker *Worker, txCheck func(*sql.Tx) error) bool {
 	if t == nil {
 		return false
 	}
@@ -430,7 +483,14 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 	} else {
 		sp.st.Triggers = append(sp.st.Triggers, t)
 	}
-	ok := sp.updateDeliveryLocked([]*Trigger{t}, nil, func(tr *Trigger) {
+	var keptApproved []ownerConfirm
+	hasApproved := len(t.OwnerApproved) > 0
+	if hasApproved {
+		if _, convID, ok := channelOf(t.Thread); ok {
+			keptApproved, _ = sp.filterPendingOwnerApprovedLocked(convID, topicOf(t.Thread), t.OwnerApproved)
+		}
+	}
+	ok := sp.updateDeliveryStateCheckedLocked([]*Trigger{t}, nil, worker, nil, nil, txCheck, func(tr *Trigger) {
 		tr.Status = "queued"
 		tr.Targets = nil
 		tr.Deliveries = nil
@@ -439,6 +499,10 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 		tr.RetryCount = 0
 		tr.RetryAt = time.Time{}
 		tr.RetryHoldUntil = time.Time{}
+		tr.ConvAttempt++
+		if hasApproved {
+			tr.OwnerApproved = keptApproved
+		}
 		tr.ConvRetried = true
 		tr.ConvSameChannelKey = sameKey
 		tr.ConvSameChannelRetries = nextAttempt
@@ -494,34 +558,49 @@ func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
 }
 
 func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Trigger, failed routerTargetRef, msg string) (*ActivityLogInput, bool) {
+	act, switched, _, _ := sp.tryAutoFallbackConvDetailedLocked(w, convID, request, failed, convReasonError, msg)
+	return act, switched
+}
+
+func (sp *Super) tryAutoFallbackConvDetailedLocked(w *Worker, convID string, request *Trigger, failed routerTargetRef, autoReason, msg string) (*ActivityLogInput, bool, string, time.Time) {
 	if sp.s == nil || sp.s.ext == nil || request == nil || isConvAuthError(msg) {
-		return nil, false
+		return nil, false, "", time.Time{}
 	}
 	c, ok := sp.s.ext.store.conv(convID)
 	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		return nil, false
+		return nil, false, "", time.Time{}
 	}
 	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); err != nil || dup {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		if err == nil && dup {
 			sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
 		}
-		return nil, false
+		return nil, false, "", time.Time{}
 	}
 	if plan := sp.ownerConfirmRetryPlanLocked(c, topicOf(request.Thread), request); plan.allSucceeded() {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
-		return nil, false
+		return nil, false, "", time.Time{}
 	} else if plan.noPending() || plan.Uncertain > 0 {
 		// Never auto-replay when no pending confirmed actions remain (e.g.
 		// canceled/expired/mixed) or when any action has an uncertain outcome.
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		return nil, false
+		return nil, false, "", time.Time{}
 	} else if plan.hasPartialHistory() {
 		sp.trimTriggerOwnerApprovedLocked(request, plan.Pending)
 	}
 	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+	if dispatchConfigured && sp.db != nil {
+		if recs, err := lookupTriggerSideEffects(sp.db, request.ID); err != nil || len(recs) > 0 {
+			sp.recordDispatchQuotaCooldownLocked(failed, msg)
+			return nil, false, "", time.Time{}
+		}
+	}
+	var txCheck func(*sql.Tx) error
+	if w != nil {
+		txCheck = convRequeueTxCheck(convID, request.ID, request.ConvAttempt, dispatchConfigured)
+	}
 	failedNorm := normalizedConvTarget(failed)
 	// Multi-account pool same-channel retries: retry fresh sessions on the same
 	// pool channel up to SameAliasMaxRetries before cooling down and switching.
@@ -551,17 +630,21 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 				if w != nil {
 					sameTarget.FallbackGen = w.FallbackGen
 				}
-				if !sp.requeueConvSameChannelLocked(request, sameTarget, failedNorm.key(), used+1) {
+				if !sp.requeueConvSameChannelCheckedLocked(request, sameTarget, failedNorm.key(), used+1, nil, txCheck) {
 					sp.recordDispatchQuotaCooldownLocked(failed, msg)
-					return nil, false
+					return nil, false, "", time.Time{}
 				}
+				var stopName string
+				var stopCreatedAt time.Time
 				if w != nil {
 					progressRef, progressMsgID := w.ConvProgressRef, w.ConvProgressMsgID
 					trigID := w.ConvTrigger
 					w.ConvTrigger = ""
+					w.ConvAttempt = 0
 					w.clearConvProgressState()
 					w.clearResume()
 					if !w.Ended {
+						stopName, stopCreatedAt = w.Name, w.CreatedAt
 						sp.retireBotAgentLocked(w)
 					}
 					sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
@@ -589,7 +672,7 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 						"target":  toLabel,
 						"raw":     clip(msg, 200),
 					},
-				}, true
+				}, true, stopName, stopCreatedAt
 			}
 		}
 	}
@@ -602,18 +685,23 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 	}
 	target, ok := sp.pickDedicatedFallbackTargetForConvLocked(failed, tried, restrictMachine, sp.now())
 	if !ok {
-		return nil, false
+		return nil, false, "", time.Time{}
 	}
-	if !sp.requeueConvTriggerWithTriedLocked(request, target, true, tried) {
-		return nil, false
+	slotLabel := sp.convSlotDisplayLabelLocked(target.targetRef())
+	if !sp.requeueConvTriggerCheckedLocked(request, target, true, tried, autoReason, slotLabel, false, nil, txCheck) {
+		return nil, false, "", time.Time{}
 	}
+	var stopName string
+	var stopCreatedAt time.Time
 	if w != nil {
 		progressRef, progressMsgID := w.ConvProgressRef, w.ConvProgressMsgID
 		trigID := w.ConvTrigger
 		w.ConvTrigger = ""
+		w.ConvAttempt = 0
 		w.clearConvProgressState()
 		w.clearResume()
 		if !w.Ended {
+			stopName, stopCreatedAt = w.Name, w.CreatedAt
 			sp.retireBotAgentLocked(w)
 		}
 		sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
@@ -641,28 +729,256 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 			"target":  toLabel,
 			"raw":     clip(msg, 200),
 		},
-	}, true
+	}, true, stopName, stopCreatedAt
 }
 
 func (sp *Super) tryAutoFallbackConv(w *Worker, request *Trigger, msg string) bool {
+	return sp.tryAutoFallbackConvWithReason(w, request, convReasonError, msg)
+}
+
+func (sp *Super) tryAutoFallbackConvWithReason(w *Worker, request *Trigger, autoReason, msg string) bool {
+	if w == nil || request == nil {
+		return false
+	}
+	snap := *w
+	// Preserve the trigger's attempt captured before any concurrent mutation.
+	snap.ConvAttempt = request.ConvAttempt
+	snap.ConvTrigger = request.ID
+	checkFirstToken := autoReason == convReasonFirstToken
+	switched, _ := sp.tryAutoFallbackConvChecked(w, snap, request, autoReason, msg, checkFirstToken, false)
+	return switched
+}
+
+// tryAutoFallbackConvChecked atomically verifies worker generation, trigger
+// attempt (including 0), first-token/working constraints, and DB answer/action
+// ledgers, stops the old worker before requeuing, and commits the requeue with
+// an in-transaction check so concurrent state transitions never race.
+func (sp *Super) tryAutoFallbackConvChecked(w *Worker, snapshot Worker, request *Trigger, autoReason, msg string, checkFirstToken, requireWorking bool) (switched bool, stateChanged bool) {
 	if sp == nil || w == nil || w.Conv == "" || request == nil || sp.s == nil || sp.s.ext == nil || isConvAuthError(msg) {
+		return false, false
+	}
+	_, convID, ok := channelOf(snapshot.Thread)
+	if !ok {
+		_, convID, ok = channelOf(w.Thread)
+		if !ok {
+			return false, false
+		}
+	}
+	sp.mu.Lock()
+	if sp.convRetryInFlight[request.ID] {
+		sp.mu.Unlock()
+		return false, true
+	}
+	if !sp.isConvTurnAttemptCurrentLocked(snapshot, w, request.ID) {
+		sp.mu.Unlock()
+		return false, true
+	}
+	cur := sp.st.Workers[snapshot.Name]
+	if checkFirstToken && cur.ConvFirstTokenSeen {
+		sp.mu.Unlock()
+		return false, true
+	}
+	if requireWorking && cur.Status != "working" {
+		sp.mu.Unlock()
+		return false, true
+	}
+	liveReq, err := sp.deliveryTriggerLocked(request.ID)
+	if err != nil || liveReq == nil || liveReq.ConvAttempt != snapshot.ConvAttempt {
+		sp.mu.Unlock()
+		return false, true
+	}
+	if liveReq.ConvManualChannel || (liveReq.ConvChannel != nil && liveReq.ConvChannel.Manual) {
+		sp.mu.Unlock()
+		return false, true
+	}
+	if dup, derr := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); derr != nil || dup {
+		sp.mu.Unlock()
+		return false, true
+	}
+	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+	if dispatchConfigured && sp.db != nil {
+		if recs, rerr := lookupTriggerSideEffects(sp.db, request.ID); rerr != nil || len(recs) > 0 {
+			sp.mu.Unlock()
+			return false, true
+		}
+	}
+	c, ok := sp.s.ext.store.conv(convID)
+	if !ok || !sp.convAllowsAutoFallbackLocked(c, liveReq) {
+		sp.recordDispatchQuotaCooldownLocked(workerTargetRef(cur), msg)
+		sp.mu.Unlock()
+		return false, false
+	}
+	// Pre-check whether a backup target or same-channel pool retry exists
+	// before stopping the old worker so we do not stop on exhaustion.
+	failed := workerTargetRef(cur)
+	failedNorm := normalizedConvTarget(failed)
+	hasCandidate := false
+	isQuotaErr := classifyRouterQuotaError(msg) != quotaNone || hardQuotaLineMatches(msg)
+	if dispatchConfigured && isQuotaErr {
+		maxSame := sp.dispatchSameAliasMaxRetriesLocked(failedNorm)
+		capLimit := maxSame
+		if maxSame == SameAliasRetriesUnlimited {
+			capLimit = SameAliasStormCap
+		}
+		used := 0
+		if liveReq.ConvSameChannelKey == failedNorm.key() {
+			used = liveReq.ConvSameChannelRetries
+		}
+		if capLimit > 0 && used < capLimit {
+			hasCandidate = true
+		}
+	}
+	if !hasCandidate {
+		var tried []string
+		var restrictMachine *string
+		if dispatchConfigured {
+			tried = appendTriedChannel(liveReq.ConvTriedChannels, failed)
+			restrictMachine = sp.convRestrictMachineLocked(c)
+		}
+		_, hasCandidate = sp.pickDedicatedFallbackTargetForConvLocked(failed, tried, restrictMachine, sp.now())
+	}
+	if !hasCandidate {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.mu.Unlock()
+		return false, false
+	}
+
+	ensureMap(&sp.convRetryInFlight)
+	sp.convRetryInFlight[request.ID] = true
+	stopName, stopCreatedAt := "", time.Time{}
+	if !cur.Ended && cur.PaneID != "" {
+		stopName, stopCreatedAt = cur.Name, cur.CreatedAt
+		sp.retireBotAgentLocked(cur)
+	}
+	sp.mu.Unlock()
+
+	if stopName != "" {
+		sp.stopRetiredConvWorkerSync(stopName, stopCreatedAt, request.ID)
+	}
+
+	sp.mu.Lock()
+	delete(sp.convRetryInFlight, request.ID)
+	liveReq, err = sp.deliveryTriggerLocked(request.ID)
+	if err != nil || liveReq == nil || liveReq.ConvAttempt != snapshot.ConvAttempt ||
+		(liveReq.Status == "queued" && liveReq.WaitForConvWorker && liveReq.ConvChannel != nil) {
+		sp.mu.Unlock()
+		return false, true
+	}
+	if cur, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt); ok {
+		if checkFirstToken && cur.ConvFirstTokenSeen {
+			sp.mu.Unlock()
+			return false, true
+		}
+		if cur.ConvTrigger != "" && cur.ConvTrigger != request.ID {
+			sp.mu.Unlock()
+			return false, true
+		}
+	}
+	act, didSwitch, _, _ := sp.tryAutoFallbackConvDetailedLocked(w, convID, liveReq, failed, autoReason, msg)
+	sp.mu.Unlock()
+	if didSwitch {
+		sp.recordWorkerStopActivity(act)
+		return true, false
+	}
+	return false, false
+}
+
+func (sp *Super) trySameChannelRetryConv(w *Worker, request *Trigger) bool {
+	if sp == nil || w == nil || w.Conv == "" || request == nil || sp.s == nil || sp.s.ext == nil {
 		return false
 	}
 	_, convID, ok := channelOf(w.Thread)
 	if !ok {
 		return false
 	}
+	snap := *w
+	snap.ConvAttempt = request.ConvAttempt
+	snap.ConvTrigger = request.ID
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Ended || w.Stopped || w.stopping {
+	if sp.convRetryInFlight[request.ID] {
 		sp.mu.Unlock()
 		return false
 	}
-	act, switched := sp.tryAutoFallbackConvLocked(w, convID, request, workerTargetRef(w), msg)
-	sp.mu.Unlock()
-	if switched {
-		sp.recordWorkerStopActivity(act)
+	if !sp.isConvTurnAttemptCurrentLocked(snap, w, request.ID) {
+		sp.mu.Unlock()
+		return false
 	}
-	return switched
+	if !sp.dispatchFailoverConfiguredLocked() {
+		sp.mu.Unlock()
+		return false
+	}
+	liveReq, err := sp.deliveryTriggerLocked(request.ID)
+	if err != nil || liveReq == nil || liveReq.ConvAttempt != snap.ConvAttempt || liveReq.ConvNoReplyRetries >= 1 {
+		sp.mu.Unlock()
+		return false
+	}
+	c, ok := sp.s.ext.store.conv(convID)
+	if !ok || !sp.convAllowsAutoFallbackLocked(c, liveReq) {
+		sp.mu.Unlock()
+		return false
+	}
+	if dup, derr := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); derr != nil || dup {
+		sp.mu.Unlock()
+		return false
+	}
+	if sp.db != nil {
+		if recs, rerr := lookupTriggerSideEffects(sp.db, request.ID); rerr != nil || len(recs) > 0 {
+			sp.mu.Unlock()
+			return false
+		}
+	}
+	curTarget := workerTargetRef(w)
+	if !sp.dispatchTargetAvailableLocked(curTarget, sp.now()) {
+		sp.mu.Unlock()
+		return false
+	}
+	target := convChannelTarget{
+		SlotID:      curTarget.SlotID,
+		Kind:        curTarget.Kind,
+		Machine:     curTarget.Machine,
+		Alias:       curTarget.Alias,
+		Model:       curTarget.Model,
+		Effort:      curTarget.Effort,
+		Followed:    w.FollowedFallback,
+		FallbackGen: w.FallbackGen,
+	}
+	ensureMap(&sp.convRetryInFlight)
+	sp.convRetryInFlight[request.ID] = true
+	stopName, stopCreatedAt := "", time.Time{}
+	if !w.Ended && w.PaneID != "" {
+		stopName, stopCreatedAt = w.Name, w.CreatedAt
+		sp.retireBotAgentLocked(w)
+	}
+	sp.mu.Unlock()
+
+	if stopName != "" {
+		sp.stopRetiredConvWorkerSync(stopName, stopCreatedAt, request.ID)
+	}
+
+	sp.mu.Lock()
+	delete(sp.convRetryInFlight, request.ID)
+	liveReq, err = sp.deliveryTriggerLocked(request.ID)
+	if err != nil || liveReq == nil || liveReq.ConvAttempt != snap.ConvAttempt {
+		sp.mu.Unlock()
+		return false
+	}
+	txCheck := convRequeueTxCheck(convID, request.ID, snap.ConvAttempt, true)
+	if !sp.requeueConvTriggerCheckedLocked(liveReq, target, false, liveReq.ConvTriedChannels, "", "", true, nil, txCheck) {
+		sp.mu.Unlock()
+		return false
+	}
+	progressRef, progressMsgID := w.ConvProgressRef, w.ConvProgressMsgID
+	trigID := w.ConvTrigger
+	w.ConvTrigger = ""
+	w.ConvAttempt = 0
+	w.clearConvProgressState()
+	w.LastFailedTrigger = ""
+	if !w.Ended {
+		sp.retireBotAgentLocked(w)
+	}
+	sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
+	sp.mu.Unlock()
+	return true
 }
 
 func (sp *Super) tryAutoFallbackConvHardQuotaLocked(w *Worker, convTrigger, msg string) (*ActivityLogInput, bool) {
@@ -677,7 +993,8 @@ func (sp *Super) tryAutoFallbackConvHardQuotaLocked(w *Worker, convTrigger, msg 
 	if err != nil || request == nil {
 		return nil, false
 	}
-	return sp.tryAutoFallbackConvLocked(w, convID, request, workerTargetRef(w), msg)
+	act, switched, _, _ := sp.tryAutoFallbackConvDetailedLocked(w, convID, request, workerTargetRef(w), convReasonQuota, msg)
+	return act, switched
 }
 
 func (sp *Super) tryAutoFallbackConvLaunch(conv InboxConv, t *Trigger, failed routerTargetRef, reason string) bool {
@@ -685,7 +1002,7 @@ func (sp *Super) tryAutoFallbackConvLaunch(conv InboxConv, t *Trigger, failed ro
 		return false
 	}
 	sp.mu.Lock()
-	act, switched := sp.tryAutoFallbackConvLocked(nil, conv.ID, t, failed, reason)
+	act, switched, _, _ := sp.tryAutoFallbackConvDetailedLocked(nil, conv.ID, t, failed, convReasonLaunchFailed, reason)
 	sp.mu.Unlock()
 	if switched {
 		sp.recordWorkerStopActivity(act)
