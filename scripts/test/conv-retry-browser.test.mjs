@@ -104,6 +104,14 @@ async function mountConvRetryDemo(context) {
     retry_ext: "larkx",
     at: "2026-12-23T08:03:00Z",
   };
+  const injectedSwitched = {
+    id: "e-switched-1",
+    role: "event",
+    thread: "chat:main",
+    text: "已自动换到 cc1 答完 · 「A development group with quite a long conversation name」",
+    tone: "info",
+    at: "2026-12-23T08:03:30Z",
+  };
   const injectedOrdinaryOpt = {
     id: "e-ord-opt-1",
     role: "collie",
@@ -124,7 +132,7 @@ async function mountConvRetryDemo(context) {
   let fixture = demo.replace("  const pinnedIds", `
     agents.push(agent(${JSON.stringify(injectedAgent)}));
     workers.unshift(${JSON.stringify(injectedWorker)}, ${JSON.stringify(injectedEndedHardQuotaWorker)});
-    entries.push(${JSON.stringify(injectedCollieErr)}, ${JSON.stringify(injectedEventErr)}, ${JSON.stringify(injectedConflictErr)}, ${JSON.stringify(injectedOrdinaryOpt)}, ${JSON.stringify(injectedOrdinaryCheck)});
+    entries.push(${JSON.stringify(injectedCollieErr)}, ${JSON.stringify(injectedEventErr)}, ${JSON.stringify(injectedConflictErr)}, ${JSON.stringify(injectedSwitched)}, ${JSON.stringify(injectedOrdinaryOpt)}, ${JSON.stringify(injectedOrdinaryCheck)});
     window.__convRetryCalls = [];
     const pinnedIds`);
   fixture = fixture.replace(
@@ -139,6 +147,7 @@ async function mountConvRetryDemo(context) {
           pane_id: "w-lark:p1",
         }, 409);
       }
+      if (window.__answerSent) return json({ ok: true, trigger_id: body.trigger_id, answer_sent: true }, 202);
       if (body.trigger_id === "t9409") {
         return json({ error: "该请求已发出或正在发送答复，无法重复重试" }, 409);
       }`,
@@ -646,3 +655,37 @@ test("409 old_session_still_running shows clear copy and direct button to open t
     await page.waitForFunction(() => location.hash === "#/p/w-lark%3Ap1");
   }
 });
+
+for (const vp of viewports) {
+  for (const lang of ["zh", "en"]) {
+    test(`an automatic switch is one gray line, and a ready answer is only sent, at ${vp.name} (${lang})`, async (t) => {
+      const page = await openPage(t, { ...vp, lang });
+      await page.goto(origin + "/#/duomu", { waitUntil: "networkidle" });
+      const line = page.locator("#super-thread .event", { hasText: "cc1" });
+      await line.waitFor({ state: "visible" });
+      assert.equal(await line.count(), 1);
+      const text = (await line.innerText()).trim();
+      assert.match(text, lang === "en" ? /Switched to cc1, answered/ : /已自动换到 cc1 答完/);
+      if (lang === "en") assert.equal(hasChinese(text), false, text);
+      const box = await line.evaluate((el) => {
+        const label = el.querySelector(":scope > span:last-child");
+        const range = document.createRange();
+        const node = document.createTreeWalker(label, NodeFilter.SHOW_TEXT).nextNode();
+        range.setStart(node, 0);
+        range.setEnd(node, node.textContent.indexOf("·"));
+        return { outcome: range.getBoundingClientRect().right, right: label.getBoundingClientRect().right, height: el.offsetHeight, lineHeight: parseFloat(getComputedStyle(label).lineHeight) || 20, error: el.classList.contains("error"), page: document.documentElement.scrollWidth - innerWidth };
+      });
+      assert.ok(box.outcome <= box.right + 1, `target and outcome are cut off: ${JSON.stringify(box)}`);
+      assert.ok(box.height < box.lineHeight * 2.5, `more than one line: ${JSON.stringify(box)}`);
+      assert.equal(box.error, false);
+      assert.ok(box.page <= 0, "page scrolls sideways");
+
+      await page.evaluate(() => { window.__answerSent = true; });
+      await page.locator('.say [data-id="e-conv-err-1"] .reply-retry').click();
+      await page.locator('#pick-pop .po[role="option"]').first().click();
+      const toast = page.locator("#toasts .toast").last();
+      await toast.waitFor({ state: "visible" });
+      assert.match(await toast.innerText(), lang === "en" ? /The answer was ready and has been sent back/ : /回答已经写好，已直接发回/);
+    });
+  }
+}

@@ -284,6 +284,9 @@ func (t *transcript) add(m *Message) {
 		m.Kind = "retry"
 		m.Text = strings.TrimSpace(m.Text)
 	}
+	if m.Kind == "user" {
+		m.Text = hideConvPriorWorkNote(m.Text)
+	}
 	if m.Kind == "user" && !m.compact {
 		t.clearTurnTools()
 		t.wbTurn = isWBAskPrompt(m.Text)

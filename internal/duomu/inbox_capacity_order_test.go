@@ -147,7 +147,7 @@ func TestConvCapacityReplayDoesNotBlockQueue(t *testing.T) {
 	w.ConvTrigger = ""
 	w.markEnded(now)
 	w.PaneID, w.WorkspaceID = "", ""
-	ok := f.sp.requeueConvTriggerLocked(a, convChannelTarget{Kind: "claude"}, true)
+	ok := f.sp.requeueConvTriggerLocked(a, convChannelTarget{Kind: "claude"}, true, false)
 	f.sp.mu.Unlock()
 	if !ok {
 		t.Fatal("requeue A")
@@ -189,7 +189,7 @@ func TestConvCapacityRandomReplayProgress(t *testing.T) {
 			for _, i := range replay {
 				now = now.Add(time.Millisecond)
 				f.sp.mu.Lock()
-				ok := f.sp.requeueConvTriggerLocked(requests[i], convChannelTarget{Kind: "claude"}, true)
+				ok := f.sp.requeueConvTriggerLocked(requests[i], convChannelTarget{Kind: "claude"}, true, false)
 				f.sp.mu.Unlock()
 				if !ok {
 					t.Fatal("requeue")
@@ -254,7 +254,7 @@ func testCapacityFollowUp(t *testing.T, answered bool) {
 	delete(f.sp.st.Workers, "busy")
 	c, a := receive("x", "retry")
 	f.sp.mu.Lock()
-	ok := f.sp.requeueConvTriggerLocked(a, convChannelTarget{Kind: "claude"}, true) && f.sp.recordCapacityWaitLocked(a, "other")
+	ok := f.sp.requeueConvTriggerLocked(a, convChannelTarget{Kind: "claude"}, true, false) && f.sp.recordCapacityWaitLocked(a, "other")
 	f.sp.mu.Unlock()
 	if !ok {
 		t.Fatal("queue retry")

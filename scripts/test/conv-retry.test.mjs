@@ -492,6 +492,11 @@ test("old_session_still_running copy is localized cleanly in ZH and EN", () => {
   const ctx = vm.createContext({ globalThis: { DuomuI18n: en }, Object, String });
   vm.runInContext(readWeb("i18n-server.js"), ctx);
   assert.equal(localizers.localizeServerText("旧会话还在运行，先停掉它再重试"), "The previous session is still running — stop it first, then retry");
+  assert.equal(localizers.localizeEventText("已自动换到 cc1 答完 · 「Dev Group」"), "Switched to cc1, answered · “Dev Group”");
+  for (const text of ["这一轮已经对外执行过动作，不能再换通道重试", "回答已经写好，但没能发回，请稍后再试"]) {
+    assert.equal(hasChinese(localizers.localizeServerText(text)), false, text);
+  }
+  assert.equal(en.t("conv.retryAnswerSent"), "The answer was ready and has been sent back");
   assert.equal(
     localizers.localizeEventText("「研发群」的旧会话还在运行，先停掉它再重试"),
     "The previous session for “研发群” is still running — stop it first, then retry",

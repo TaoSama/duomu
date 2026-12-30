@@ -339,10 +339,16 @@ func writeApprovedConfirms(b *strings.Builder, t *Trigger, bin string) {
 	b.WriteByte('\n')
 }
 
+// actsOutside reports an action that changes something people can see.
+// download_media only replaces the extension's own copy of the file.
+func (a *ExtAction) actsOutside() bool {
+	return !a.Readonly && a.Name != "download_media"
+}
+
 // ownerActionNeedsConfirm follows the action's own declaration. Answering in
 // the chat, or the topic, the request came from is not reaching out.
 func (h *extHost) ownerActionNeedsConfirm(id string, a *ExtAction, args map[string]any, scope *extCallerScope) bool {
-	if a.Readonly || a.Name == "download_media" { // it only replaces the extension's own copy of the file
+	if !a.actsOutside() {
 		return false
 	}
 	if a.Destructive == nil || *a.Destructive || a.Name == larkActionSetTone { // the tone applies to every conversation

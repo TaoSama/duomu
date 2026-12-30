@@ -2294,34 +2294,70 @@ func TestHAR3LeaseReplyDelayNoDualWrite(t *testing.T) {
 		t.Fatalf("old primary did not fence runtime on expired reply: role=%s running=%v", primary.ha.Role(), primary.runtimeRunning.Load())
 	}
 
-	// Subtest 2: Real monotonic time.Now() with short TTL + pre-expiry timer fences
-	// both writes and active runtime BEFORE arbiter's TTL expires!
-	t.Run("realMonotonicPreExpiryTimerFencesRuntime", func(t *testing.T) {
-		mArbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nil, t.TempDir()))
-		defer mArbTS.Close()
+	// The old primary stops on its own before the arbiter gives the lease away.
+	t.Run("stopsBeforeTheArbiterExpiresTheLease", func(t *testing.T) {
+		p := newTestHAHub(t, "hub-margin", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: startLeaseArbiter(t, peerTok, getNow)})
+		p.ha.nowFn = getNow
+		ttl := p.ha.effectiveLeaseTTL(p.ha.cfg.GraceMin)
+		if err := p.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		const lastMoment = time.Second // of the lease, as the arbiter counts it
+		advance(ttl - leaseGuardMargin(ttl) - lastMoment)
+		if code, _ := p.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "m", "val": "ok"}); code != http.StatusOK {
+			t.Fatalf("write within the lease = %d, want 200", code)
+		}
+		advance(leaseGuardMargin(ttl)) // still a moment before the arbiter's end
+		if code, _ := p.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "m", "val": "late"}); code != http.StatusServiceUnavailable {
+			t.Fatalf("write just before the arbiter expires the lease = %d, want 503", code)
+		}
+	})
 
-		p2 := newTestHAHub(t, "hub-mono", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: mArbTS.URL})
-		p2.ha.nowFn = nil // real time.Now() with Go monotonic clock
-		p2.ha.mu.Lock()
-		p2.ha.leaseTTLOverride = 250 * time.Millisecond
-		p2.ha.mu.Unlock()
-		if err := p2.ha.ArbitrateLeaseOnce(context.Background()); err != nil {
+	// The next case renews its lease, which sets the timer anew, so it cannot tell.
+	t.Run("theFirstLeaseSetsATimer", func(t *testing.T) {
+		p := newTestHAHub(t, "hub-first", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: startLeaseArbiter(t, peerTok, nil)})
+		if err := p.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		p.ha.mu.Lock()
+		defer p.ha.mu.Unlock()
+		if p.ha.leaseFenceTimer == nil || !p.ha.leaseFenceTimer.Stop() { // stopping it is the only way to ask
+			t.Fatal("no timer is running after the first lease")
+		}
+	})
+
+	// Without any request, a timer on the real clock does it. How long that takes
+	// says more about the computer than about the hub, so only its result counts.
+	t.Run("realTimerFencesRuntime", func(t *testing.T) {
+		p := newTestHAHub(t, "hub-mono", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: startLeaseArbiter(t, peerTok, nil)})
+		p.ha.nowFn = nil // real time.Now() with Go monotonic clock
+		if err := p.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
 			t.Fatalf("initial monotonic acquire: %v", err)
 		}
-		p2.waitRuntimeRunning(t, true)
-		if code, _ := p2.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "m", "val": "ok"}); code != http.StatusOK {
+		p.waitRuntimeRunning(t, true)
+		if code, _ := p.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "m", "val": "ok"}); code != http.StatusOK {
 			t.Fatalf("write while lease valid = %d, want 200", code)
 		}
 
-		// Wait until pre-expiry timer fires (~225ms < 250ms arbiter TTL) -> BOTH writes & runtime must be fenced!
-		p2.waitRuntimeRunning(t, false)
-		if p2.ha.Role() != "fenced" {
-			t.Fatalf("expected pre-expiry timer to fence primary, got role=%s", p2.ha.Role())
+		p.ha.mu.Lock()
+		p.ha.leaseTTLOverride = 250 * time.Millisecond
+		p.ha.mu.Unlock()
+		if err := p.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+			t.Logf("the short lease was over before its reply: %v", err)
 		}
-		if code, _ := p2.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "m", "val": "late"}); code != http.StatusServiceUnavailable {
+		waitFor(t, "the timer to fence the primary", func() bool { return p.ha.Role() == "fenced" })
+		waitFor(t, "the runtime to stop", func() bool { return !p.runtimeRunning.Load() })
+		if code, _ := p.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "m", "val": "late"}); code != http.StatusServiceUnavailable {
 			t.Fatalf("write after pre-expiry timer = %d, want 503", code)
 		}
 	})
+}
+
+func startLeaseArbiter(t *testing.T, peerTok string, now func() time.Time) string {
+	t.Helper()
+	ts := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, now, t.TempDir()))
+	t.Cleanup(ts.Close)
+	return ts.URL
 }
 
 func TestHAR3OutagePromoteServerGate(t *testing.T) {

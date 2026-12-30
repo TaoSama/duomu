@@ -144,11 +144,15 @@ test("inbox filters scroll without moving the bulk read action", { skip: !endpoi
     assert(await page.getByRole("button", { name: "向右滚动筛选", includeHidden: true }).isHidden());
     const box = await chips.boundingBox(), x = box.x + box.width - 44, y = box.y + box.height / 2;
     const cdp = await context.newCDPSession(page);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-    for (let i = 1; i <= 10; i++) {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x - 26 * i, y }] });
+    // One swipe is shorter than the row, and how far the row glides on after it depends on
+    // how fast the events arrive. Two swipes cover the row without that.
+    for (let swipe = 0; swipe < 2; swipe++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let i = 1; i <= 10; i++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x - 26 * i, y }] });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     }
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await page.locator("[data-inbox-filters][data-overflow-left]:not([data-overflow-right])").waitFor();
     const doc = chips.locator('[data-inbox-sub="doc"]');
     await doc.tap();
