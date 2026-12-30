@@ -18,6 +18,7 @@ import sys
 import time
 from pathlib import Path
 
+from ci_reuse import green_push
 from ci_runs import main_runs, newest, output
 
 DATE_TAG = re.compile(r"v\d{4}\.\d{4}\.[1-9]\d*")
@@ -55,15 +56,30 @@ def covered_paths(workflow):
 
 
 def branch_pass(repo, workflow, commit):
-    """The URL of a green push run of exactly this commit on any branch, or "".
+    """The URL of a green push run of exactly this commit on another branch, or "".
 
     The same commit has the same workflow file and the same tests, so a branch that
     changed either cannot vouch for a main that did not. A merge commit is new.
+    Any doubt leaves the answer to main's own run: a run elsewhere that is not
+    green, whichever started first since either may be a re-run, or a main run that
+    was retried or has already ended.
     """
-    runs = json.loads(output(
-        "gh", "api", f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&event=push&status=success&per_page=1",
-    ))["workflow_runs"]
-    return runs[0]["html_url"] if runs else ""
+    listed = json.loads(output(
+        "gh", "api", f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&per_page=100",
+    ))
+    runs = listed["workflow_runs"]
+    if listed["total_count"] > len(runs):
+        return ""
+    passed = ""
+    for run in runs:
+        if run["head_branch"] == "main" and run["event"] == "push":
+            if run["run_attempt"] > 1 or run["status"] == "completed":
+                return ""
+        elif run["status"] != "completed" or run["conclusion"] != "success":
+            return ""
+        elif run["head_sha"] == commit and green_push(run, repo, f".github/workflows/{workflow}"):
+            passed = passed or run["html_url"]
+    return passed
 
 
 def check_state(repo, workflow, filtered, revision):
@@ -80,7 +96,11 @@ def check_state(repo, workflow, filtered, revision):
         commit, state, detail = revision, "missing", "no run covers the latest changes"
     # A main run that failed or was cancelled still stands in the way.
     if state in ("running", "missing"):
-        passed = branch_pass(repo, workflow, commit)
+        try:
+            passed = branch_pass(repo, workflow, commit)
+        except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+            print(f"::warning::Could not look up runs on other branches, relying on main: {error}", file=sys.stderr)
+            passed = ""
         if passed:
             return "success", passed
     return state, detail

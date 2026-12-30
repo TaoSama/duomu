@@ -599,7 +599,7 @@ class ReleaseGateTests(unittest.TestCase):
         code = self.change("web/app.js")
         self.release(code)
         self.branch_green = {code}
-        for runs in ({code: "failure"}, {code: "cancelled"}):
+        for runs in ({code: "failure"}, {code: "timed_out"}, {code: "cancelled"}):
             with self.subTest(runs):
                 self.states["web-e2e.yml"] = [runs]
                 with self.assertRaisesRegex(release_gate.Refused, "web-e2e.yml"):
@@ -627,12 +627,82 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaisesRegex(release_gate.Refused, "go.yml"):
             self.decide(self.commits[2], wait_seconds=-1)
 
-    def test_branch_runs_are_asked_for_by_commit_event_and_result(self):
-        with mock.patch.object(release_gate, "output", return_value='{"workflow_runs": []}') as asked:
-            self.assertEqual(release_gate.branch_pass("example/project", "web-e2e.yml", "abc"), "")
+    def replay(self, **changes):
+        return {
+            "html_url": "https://example.com/branch", "path": ".github/workflows/web-e2e.yml", "head_branch": "topic",
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+            "head_sha": "abc", "head_repository": {"full_name": "example/project"}, **changes,
+        }
+
+    def branch_pass(self, *runs, total=None):
+        answer = json.dumps({"total_count": len(runs) if total is None else total, "workflow_runs": runs})
+        with mock.patch.object(release_gate, "output", return_value=answer) as asked:
+            url = release_gate.branch_pass("example/project", "web-e2e.yml", "abc")
         path, query = asked.call_args.args[-1].split("?")
         self.assertEqual(path, "repos/example/project/actions/workflows/web-e2e.yml/runs")
-        self.assertLessEqual({"head_sha=abc", "event=push", "status=success"}, set(query.split("&")))
+        # A filter by result or branch would hide the runs that speak against the commit.
+        self.assertEqual(set(query.split("&")), {"head_sha=abc", "per_page=100"})
+        return url
+
+    def test_a_green_branch_run_counts_beside_the_first_main_run(self):
+        main = self.replay(head_branch="main", status="in_progress", conclusion=None)
+        for runs in ([self.replay()], [main, self.replay()], [self.replay(event="pull_request"), self.replay()]):
+            self.assertEqual(self.branch_pass(*runs), "https://example.com/branch")
+
+    def test_only_a_green_push_of_this_commit_and_workflow_counts(self):
+        self.assertEqual(self.branch_pass(), "")
+        for changes in (
+            {"path": ".github/workflows/go.yml"}, {"event": "pull_request"}, {"event": "workflow_dispatch"},
+            {"head_sha": "def"}, {"head_repository": {"full_name": "someone/fork"}},
+            {"conclusion": "failure"}, {"conclusion": "timed_out"}, {"conclusion": "cancelled"},
+            {"conclusion": "skipped"}, {"status": "in_progress", "conclusion": None},
+        ):
+            with self.subTest(changes):
+                self.assertEqual(self.branch_pass(self.replay(**changes)), "")
+
+    def test_any_other_run_that_is_not_green_leaves_it_to_main(self):
+        green = self.replay()
+        for changes in (
+            {"conclusion": "failure"}, {"conclusion": "timed_out"}, {"conclusion": "cancelled"},
+            {"status": "in_progress", "conclusion": None, "run_attempt": 2},
+            {"event": "pull_request", "conclusion": "failure"},
+        ):
+            other = self.replay(head_branch="second", **changes)
+            with self.subTest(changes):
+                self.assertEqual(self.branch_pass(other, green), "")
+                # Listed by first start, so a failed re-run may come after a newer green run.
+                self.assertEqual(self.branch_pass(green, other), "")
+        self.assertEqual(self.branch_pass(green, total=101), "")
+
+    def test_a_retried_or_finished_main_run_is_not_bypassed(self):
+        for changes in (
+            {"status": "in_progress", "conclusion": None, "run_attempt": 2},
+            {"status": "queued", "conclusion": None, "run_attempt": 2},
+            {"conclusion": "failure"}, {"conclusion": "timed_out"},
+        ):
+            with self.subTest(changes):
+                self.assertEqual(self.branch_pass(self.replay(head_branch="main", **changes), self.replay()), "")
+
+    def test_a_failed_branch_lookup_waits_for_main(self):
+        def check(state):
+            errors = io.StringIO()
+            with (
+                mock.patch.object(release_gate, "main_runs", return_value={self.commits[2]: (state, "main run")}),
+                mock.patch.object(release_gate, "newest", return_value=self.commits[2]),
+                mock.patch.object(release_gate, "output", side_effect=answers),
+                contextlib.redirect_stderr(errors),
+            ):
+                result = release_gate.check_state("example/project", "web-e2e.yml", True, self.commits[2])
+            self.assertIn("relying on main", errors.getvalue())
+            return result
+
+        for lookup in (
+            subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 120), "not json", "{}",
+            json.dumps({"total_count": 1, "workflow_runs": [self.replay(head_sha=self.commits[2], head_repository=None)]}),
+        ):
+            with self.subTest(lookup):
+                answers = ["", lookup]  # nothing changed since that run, then the lookup
+                self.assertEqual(check("running"), ("running", "main run"))
 
     def test_checks_accepted_from_a_branch_do_the_same_on_every_branch(self):
         for workflow, filtered in release_gate.CHECKS:
