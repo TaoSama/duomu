@@ -551,6 +551,25 @@ except ChildProcessError:
                 self.assertEqual(len(notices), 1, output.getvalue())
                 self.assertIn("scripts/test/new.mjs took 1s", notices[0])
 
+    def test_browser_times_far_from_the_recorded_ones_are_listed_worst_first(self):
+        recorded = {"steady": 200, "short": 4, "slower": 40, "faster": 100}
+        took = {"steady": 249, "short": 18, "slower": 160, "faster": 60}
+        self.assertEqual(check.drifted_browser_times(took, recorded), [
+            "  slower: recorded 40s, took 160s",
+            "  faster: recorded 100s, took 60s",
+        ])
+
+    def test_a_far_browser_time_is_a_hint_and_no_failure(self):
+        result = subprocess.CompletedProcess([], 0, stdout="# pass 1\n# skipped 0\n")
+        output = io.StringIO()
+        with (
+            self.with_browser_times({"long.mjs": 200, "mid.mjs": 1, "new.mjs": None, "short.mjs": 1}),
+            mock.patch.object(check, "run_browser_suite", return_value=result),
+            contextlib.redirect_stdout(output),
+        ):
+            check.run_browser_suites(check.BROWSER_TESTS, env={})
+        self.assertRegex(output.getvalue(), r"Far from the time in .*\n  scripts/test/long\.mjs: recorded 200s, took 0s\n$")
+
     def test_a_browser_time_that_is_no_positive_number_counts_as_missing(self):
         # json reads NaN and Infinity too.
         for value in (None, "90", True, False, 0, -5, float("nan"), float("inf"), [90]):

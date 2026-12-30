@@ -40,6 +40,8 @@ BROWSER_SUITE_SECONDS = 360
 BROWSER_SHARD_SECONDS = 480
 # Each suite drives its own Chromium. More of them starve a four-core runner.
 BROWSER_PROCS = 3
+# How far a suite may be from its recorded time, in share and in seconds, before the run says so.
+BROWSER_TIME_DRIFT, BROWSER_TIME_DRIFT_SECONDS = 0.25, 15
 BROWSER_TESTS = (
     "scripts/test/global-search-browser.test.mjs",
     "scripts/test/main-route-browser.test.mjs",
@@ -597,8 +599,17 @@ def check_cjk_font(env):
     return notice
 
 
+def drifted_browser_times(took, recorded):
+    """One line per suite that took far more or less than its recorded time, worst first."""
+    far = [
+        (abs(seconds - recorded[suite]), suite, seconds) for suite, seconds in took.items()
+        if abs(seconds - recorded[suite]) >= max(BROWSER_TIME_DRIFT_SECONDS, BROWSER_TIME_DRIFT * recorded[suite])
+    ]
+    return [f"  {suite}: recorded {recorded[suite]}s, took {seconds:.0f}s" for _, suite, seconds in sorted(far, reverse=True)]
+
+
 def run_browser_suites(suites, *, env):
-    _, unrecorded = browser_weights()
+    weights, unrecorded = browser_weights()
     end = time.monotonic() + (BROWSER_SHARD_SECONDS if env.get("GITHUB_ACTIONS") else math.inf)
 
     def run_suite(suite):
@@ -609,7 +620,7 @@ def run_browser_suites(suites, *, env):
         result = run_browser_suite(suite, min(BROWSER_SUITE_SECONDS, end - started), env=env)
         return suite, result, time.monotonic() - started
 
-    failures = []
+    failures, took = [], {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=BROWSER_PROCS) as executor:
         for future in concurrent.futures.as_completed([executor.submit(run_suite, suite) for suite in suites]):
             suite, result, seconds = future.result()
@@ -623,6 +634,11 @@ def run_browser_suites(suites, *, env):
                 failures.append(suite)
             elif idle:
                 failures.append(f"{suite} {idle}")
+            elif suite in weights and suite not in unrecorded:
+                took[suite] = seconds
+    if drifted := drifted_browser_times(took, weights):
+        print(f"Far from the time in {BROWSER_WEIGHTS.relative_to(ROOT)}; if several runs agree, update it:")
+        print("\n".join(drifted), flush=True)
     if failures:
         raise CheckError(f"browser suite(s) failed: {', '.join(sorted(failures))}")
 
