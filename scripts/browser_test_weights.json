@@ -143,7 +143,7 @@
  "sidebar-filter-row-browser.test.mjs": 4,
  "sidebar-first-screen-browser.test.mjs": 34,
  "sidebar-fresh-pin-browser.test.mjs": 21,
- "sidebar-layout-browser.test.mjs": 29,
+ "sidebar-layout-browser.test.mjs": 147,
  "sidebar-offline-browser.test.mjs": 11,
  "sidebar-search-browser.test.mjs": 16,
  "sidebar-sent-time-browser.test.mjs": 4,
