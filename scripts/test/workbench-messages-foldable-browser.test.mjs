@@ -166,6 +166,49 @@ test("one channel's name on the actions button does not cover the title or the s
   } finally { await context.close(); }
 });
 
+for (const locale of ["zh-CN", "en-US"]) {
+  for (const width of [600, 640, 712]) {
+    test(`${width}px ${locale}: every item of the filter menu can be tapped, wherever its button wraps to`, async () => {
+      const { context, page } = await openMessages({ width, height: 790, mobile: true, locale });
+      try {
+        const check = async (label) => {
+          await page.locator(FILTER_BUTTON).click();
+          await page.locator(FILTER_MENU).waitFor({ state: "visible" });
+          const found = await page.evaluate((selector) => {
+            const menu = document.querySelector(selector), box = menu.getBoundingClientRect();
+            const main = document.querySelector("#wb-messages").getBoundingClientRect();
+            const hidden = [...menu.querySelectorAll("button")].filter((el) => {
+              const item = el.getBoundingClientRect();
+              return ![0.02, 0.5, 0.98].every((x) => el.contains(document.elementFromPoint(item.left + item.width * x, item.top + item.height / 2)));
+            }).map((el) => el.textContent);
+            return { inside: box.left >= main.left && box.right <= main.right && box.bottom <= main.bottom, hidden };
+          }, FILTER_MENU);
+          assert.deepEqual(found, { inside: true, hidden: [] }, label);
+        };
+        await check("all channels");
+        await page.locator(`${FILTER_MENU} [data-wb-inbox-filter="group"]`).tap();
+        await check("a filter chosen");
+        await page.keyboard.press("Escape");
+        // The channel's name on the actions button takes room from the filters.
+        await page.locator('[data-menu="wb-messages-menu"]').click();
+        await page.locator("#wb-messages-menu .inbox-ch", { hasText: locale === "zh-CN" ? "已交给 AI" : "AI-handled" }).click();
+        await page.waitForFunction(() => document.querySelector('[data-menu="wb-messages-menu"] > span'));
+        await check("AI-handled only");
+        await page.keyboard.press("Escape");
+        // A chip's tap area is its ::after, placed from inside the border; rows may touch but not overlap.
+        const overlap = await page.locator("#wb-messages-overview .inbox-chip").evaluateAll((els) => {
+          const areas = els.map((el) => {
+            const box = el.getBoundingClientRect(), after = getComputedStyle(el, "::after"), border = parseFloat(getComputedStyle(el).borderTopWidth);
+            return { row: box.top, top: box.top + border + parseFloat(after.top), bottom: box.bottom - border - parseFloat(after.bottom) };
+          });
+          return areas.some((a) => areas.some((b) => b.row > a.row && b.top < a.bottom - 0.01) || a.bottom - a.top < 43.9);
+        });
+        assert.equal(overlap, false);
+      } finally { await context.close(); }
+    });
+  }
+}
+
 test("the filter menu works from the keyboard and closes on Escape or a tap outside", async () => {
   const { context, page } = await openMessages({ width: 390, height: 844, mobile: true });
   try {

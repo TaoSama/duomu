@@ -21,9 +21,11 @@
 .wb-messages-filters { position: relative; display: flex; flex: 1; flex-wrap: wrap; gap: 12px 6px; min-width: 0; padding: 2px 3px; }
 .wb-messages-filters > .inbox-filter-rail, .wb-messages-filters .inbox-chips { display: contents; }
 .wb-messages-filters .inbox-filter-arrow { display: none; }
-.wb-messages-filters .inbox-chip { position: relative; gap: 3px; padding: 0 8px; font-size: var(--fs-small); }
+.wb-messages-filters .inbox-chip { position: relative; gap: 3px; padding: 0 8px; font-size: var(--btn-fs); }
 .wb-messages-filters [data-menu] > svg { width: 14px; height: 14px; }
-#wb-messages-filter-menu { min-width: 180px; }
+/* The menu lines up with the filters, since its button can end up at either end of a row. */
+.wb-messages-filters > .menu-wrap { position: static; }
+#wb-messages-filter-menu { inset-inline: 3px auto; min-width: 180px; max-width: calc(100% - 6px); }
 #wb-messages-filter-menu > button { display: flex; align-items: center; gap: 8px; }
 #wb-messages-filter-menu > button > svg { flex: none; width: 16px; height: 16px; color: var(--t-icon); }
 #wb-messages-filter-menu > button > .inbox-nav-n { margin-inline-start: auto; }
@@ -102,15 +104,12 @@
     grid-template-columns: minmax(0, 6px) auto auto minmax(0, 6px);
     gap: 2px;
     padding: 0 1px;
-    font-size: var(--btn-fs);
   }
   .wb-messages-filters [data-menu] { grid-template-columns: minmax(0, 6px) auto auto auto minmax(0, 6px); margin-top: 2px; }
   .wb-messages-filters [data-menu] > svg { width: 12px; height: 12px; }
   .wb-messages-filters .inbox-chip > :first-child { grid-column: 2; }
   .wb-messages-filters .inbox-chip > .inbox-nav-n:not(.info, .attn) { padding: 0; }
   .wb-messages-filters > .menu-wrap { flex: 0 99 auto; }
-  /* The menu lines up with the filters, wherever its button ends up. */
-  .wb-messages-filters > .menu-wrap { position: static; }
   #wb-messages-filter-menu { inset-inline: 8px auto; width: min(320px, 100% - 16px); }
   .wb-messages-menu button { min-height: 44px; }
   .wb-messages-page .inbox-split { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
