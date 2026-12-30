@@ -71,7 +71,8 @@ func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
 	s.signupAvatars.removeExtension(signupAvatarScope(larkBotID, target.BotID))
 	run.refreshStatus(r.Context())
 	if profileKey != "" {
-		s.sup.mu.Lock()
+		sup := s.currentSuper()
+		sup.mu.Lock()
 		if err := s.ext.store.deleteKV(profileKey); err != nil {
 			log.Printf("lark-bot: remove agent settings: %v", err)
 		} else {
@@ -79,7 +80,7 @@ func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
 			delete(s.ext.botAgents, profileKey)
 			s.ext.mu.Unlock()
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 	}
 	run.signalPull()
 	writeJSON(w, 200, map[string]bool{"ok": true})

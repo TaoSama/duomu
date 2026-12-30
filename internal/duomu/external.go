@@ -703,10 +703,10 @@ func (s *Server) filterCollieExternal(list []*External) []*External {
 func (s *Server) collieDispatchedSessions(candidates []*External) map[string]bool {
 	owned := map[string]bool{}
 	var panes []string
-	if s.sup != nil {
-		s.sup.mu.Lock()
-		if s.sup.st != nil {
-			for _, w := range s.sup.st.Workers {
+	if sup := s.currentSuper(); sup != nil {
+		sup.mu.Lock()
+		if sup.st != nil {
+			for _, w := range sup.st.Workers {
 				if w == nil {
 					continue
 				}
@@ -718,12 +718,12 @@ func (s *Server) collieDispatchedSessions(candidates []*External) map[string]boo
 				}
 			}
 		}
-		if s.sup.s != nil && s.sup.s.herdr != nil {
-			if rp := s.sup.listedRouterPaneLocked(); rp != "" {
+		if sup.s != nil && sup.s.herdr != nil {
+			if rp := sup.listedRouterPaneLocked(); rp != "" {
 				panes = append(panes, rp)
 			}
 		}
-		s.sup.mu.Unlock()
+		sup.mu.Unlock()
 	}
 	for _, sess := range s.seen.sessionsFor(panes) {
 		owned[sess] = true

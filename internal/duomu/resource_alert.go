@@ -176,16 +176,17 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	} else {
-		s.sup.resGuard.mu.Lock()
-		st := s.sup.resGuard.machines[machineID]
-		staleTTL := guardDur(s.sup.resGuard.staleTTL, guardStaleTTL)
+		sup := s.currentSuper()
+		sup.resGuard.mu.Lock()
+		st := sup.resGuard.machines[machineID]
+		staleTTL := guardDur(sup.resGuard.staleTTL, guardStaleTTL)
 		if !st.criticalVisibleAt(now, staleTTL) {
-			s.sup.resGuard.mu.Unlock()
+			sup.resGuard.mu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}
 		st.mutedUntil = now.Add(resourceAlertMuteDuration)
-		s.sup.resGuard.mu.Unlock()
+		sup.resGuard.mu.Unlock()
 	}
 	s.sup.resourceAlertChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "muted_until": now.Add(resourceAlertMuteDuration)})

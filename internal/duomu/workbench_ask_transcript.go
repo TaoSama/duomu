@@ -46,12 +46,13 @@ func isWBAskPrompt(text string) bool {
 }
 
 func (s *Server) privateWorkbenchPane(id string) bool {
-	if s.sup == nil {
+	sup := s.currentSuper()
+	if sup == nil {
 		return false
 	}
-	s.sup.mu.Lock()
-	defer s.sup.mu.Unlock()
-	return s.sup.privateAskPane == id
+	sup.mu.Lock()
+	defer sup.mu.Unlock()
+	return sup.privateAskPane == id
 }
 
 func (s *Server) workbenchRouterDir() string {

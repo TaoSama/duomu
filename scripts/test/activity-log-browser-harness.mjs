@@ -106,4 +106,36 @@ export async function openLogs(browser, options = {}) {
   return opened;
 }
 
+const SETTLE_LIMIT_MS = 8000;
+
+// Runs measure(elements, arg) on the elements a CSS selector finds, once the fonts are in and
+// the same elements have kept their place for three frames. It all happens inside the page, in
+// one step: locator.evaluate() takes the element first and measures it later, and a page that
+// draws again in between leaves it with an old element that has no size.
+// measure() sees nothing from outside but arg.
+export async function measureSettled(page, selector, measure, arg = null) {
+  const measured = page.evaluate(`(async (selector, arg) => {
+    await document.fonts.ready;
+    for (let last = [], frames = 0; ; ) {
+      await new Promise(requestAnimationFrame);
+      const elements = [...document.querySelectorAll(selector)];
+      const now = elements.filter((el) => el.checkVisibility()).map((el) => ({ el, place: JSON.stringify(el.getBoundingClientRect()) }));
+      const same = now.length === last.length && now.every(({ el, place }, i) => el === last[i].el && place === last[i].place);
+      frames = same ? frames + 1 : 1;
+      last = now;
+      if (now.length && frames >= 3) return (${measure})(elements, arg);
+    }
+  })(${JSON.stringify(selector)}, ${JSON.stringify(arg)})`);
+  // Timed out here, the limit covers the fonts and a page too busy to draw as well.
+  let timer;
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${selector} did not settle in ${SETTLE_LIMIT_MS} ms`)), SETTLE_LIMIT_MS); });
+  try { return await Promise.race([measured, limit]); } finally { clearTimeout(timer); }
+}
+
+// The same for a selector that must find exactly one element: measure(element, arg).
+export const measureOneSettled = (page, selector, measure, arg = null) => measureSettled(page, selector, `(elements, arg) => {
+  if (elements.length !== 1) throw new Error("expected one element, found " + elements.length + ": " + ${JSON.stringify(selector)});
+  return (${measure})(elements[0], arg);
+}`, arg);
+
 export const flush = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms));
