@@ -454,6 +454,21 @@ test("foldable grip distinguishes scrolling, dragging and interrupted touches", 
       return el.scrollHeight > el.clientHeight;
     }));
   await check(268, null);
+  // Chromium gives a touch near two targets to the closer one, so a row that reaches under the grip takes its touches.
+  const edge = await page.evaluate(() => ({
+    grip: document.querySelector("#side-grip").getBoundingClientRect().left,
+    rows: Math.max(...[...document.querySelectorAll("#side-groups .item")].map((el) => el.getBoundingClientRect().right)),
+  }));
+  assert.ok(edge.rows <= edge.grip, `rows end before the grip (${edge.rows} <= ${edge.grip})`);
+  await page.evaluate(() => {
+    addEventListener("pointerdown", (e) => { window.__pressed = e.target.id; }, { capture: true });
+  });
+  for (let y = 300; y <= 430; y += 10) {
+    await touch("touchStart", edge.grip + 4, y);
+    await release("touchCancel");
+    assert.equal(await page.evaluate(() => window.__pressed), "side-grip", `a touch 4px inside the grip at y=${y} takes the grip`);
+  }
+  await check(268, null);
   for (const [x, selector] of [[266, ".side-scroll"], [272, "#v-duomu .viewer"]]) {
     const pane = page.locator(selector);
     await pane.evaluate(el => { el.scrollTop = 0; });

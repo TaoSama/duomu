@@ -15,7 +15,7 @@ body.workbench-active .app > .side { display: none; }
 }
 #v-wb.wb-agenda-open { grid-template: "side main" minmax(0, 1fr) / 240px minmax(0, 1fr); }
 #v-wb.wb-agenda-open .wb-head, #v-wb .sidebar-toggle { display: none; }
-.wb-sidebar { grid-area: side; display: flex; flex-direction: column; min-height: 0; padding: 14px 10px 10px; background: var(--wb-rail); }
+.wb-sidebar { --wb-nav-ico: 21px; grid-area: side; display: flex; flex-direction: column; min-height: 0; padding: 14px 10px 10px; background: var(--wb-rail); }
 .wb-brand { display: flex; align-items: center; gap: 9px; padding: 6px 8px 14px; font-size: var(--fs-body); font-weight: var(--fw-strong); }
 .wb-mark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: calc(5px * var(--round)); background: var(--fg); color: var(--bg); font-size: var(--fs-tiny); }
 .wb-mark[data-paw="1"] { background: transparent; color: var(--fg); }
@@ -32,6 +32,7 @@ body.workbench-active .app > .side { display: none; }
 .wb-item.on { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); font-weight: var(--fw-medium); }
 .wb-item.on .wb-ico { color: var(--t-secondary); }
 .wb-ico, .wb-chevron { display: inline-flex; align-items: center; justify-content: center; width: 16px; flex: none; color: var(--t-meta); }
+.wb-sidebar .wb-item > .wb-ico { width: var(--wb-nav-ico); }
 .wb-ico svg, .wb-out svg, .wb-icon-btn svg, .wb-search svg, .wb-share svg, .wb-assist svg, .wb-open-web svg, .wb-add svg { width: 16px; height: 16px; color: currentColor; stroke-width: calc(var(--stroke) * 1.5); }
 .wb-module-icon { filter: grayscale(1); font-size: var(--fs-lead); }
 .wb-module-icon img { width: 16px; height: 16px; object-fit: contain; }
