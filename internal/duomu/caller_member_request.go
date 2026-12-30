@@ -53,9 +53,10 @@ func (s *Server) memberTurn(r *http.Request) (extCallerScope, bool) {
 	if s.sup == nil || bound && (!valid || bc.Kind != "router") || !bound && pane == "" {
 		return extCallerScope{}, false
 	}
-	s.sup.mu.Lock()
-	sc, ok := s.sup.routerMemberTurnLocked()
-	s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	sc, ok := sup.routerMemberTurnLocked()
+	sup.mu.Unlock()
 	if !ok || !bound && s.resolveCallerScope(r, pane).Who != routerName {
 		return extCallerScope{}, false
 	}

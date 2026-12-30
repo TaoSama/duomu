@@ -489,10 +489,11 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	heldLock := false
 	if strings.EqualFold(filepath.ToSlash(rel), taskIndexPath) {
-		s.sup.mu.Lock()
-		defer s.sup.mu.Unlock()
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		defer sup.mu.Unlock()
 		heldLock = true
-		if s.sup.hasGeneratedTaskIndex(rel) {
+		if sup.hasGeneratedTaskIndex(rel) {
 			writeJSON(w, 400, map[string]any{"error": "任务索引由 Duomu 生成"})
 			return
 		}
@@ -552,10 +553,11 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	heldLock := false
 	if strings.EqualFold(filepath.ToSlash(rel), taskIndexPath) {
-		s.sup.mu.Lock()
-		defer s.sup.mu.Unlock()
+		sup := s.currentSuper()
+		sup.mu.Lock()
+		defer sup.mu.Unlock()
 		heldLock = true
-		if s.sup.hasGeneratedTaskIndex(rel) {
+		if sup.hasGeneratedTaskIndex(rel) {
 			writeJSON(w, 400, map[string]any{"error": "任务索引由 Duomu 生成"})
 			return
 		}

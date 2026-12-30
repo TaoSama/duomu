@@ -283,10 +283,10 @@ func (s *Server) superSearchAuth(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权检索历史与记忆"})
 			return
 		}
-		if s.sup != nil {
-			s.sup.mu.Lock()
-			isLeader := s.sup.isLeaderCapabilityLocked(r)
-			s.sup.mu.Unlock()
+		if sup := s.currentSuper(); sup != nil {
+			sup.mu.Lock()
+			isLeader := sup.isLeaderCapabilityLocked(r)
+			sup.mu.Unlock()
 			if isLeader {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "此命令超出当前任务的范围"})
 				return

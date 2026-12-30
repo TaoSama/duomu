@@ -117,9 +117,10 @@ func (sp *Super) wbAskPublicRef(ref string) (bool, error) {
 }
 
 func (s *Server) wbAskReply(w http.ResponseWriter, ref, text string) {
-	s.sup.mu.Lock()
-	err := s.sup.wbAskAppendReplyLocked(ref, text)
-	s.sup.mu.Unlock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
+	err := sup.wbAskAppendReplyLocked(ref, text)
+	sup.mu.Unlock()
 	switch {
 	case errors.Is(err, errWBAskReplyUnavailable):
 		writeJSON(w, 404, map[string]any{"error": "工作台私有回复引用不可用"})

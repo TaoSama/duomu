@@ -196,10 +196,19 @@ async function reload(page, server, input = MAIN) {
   await answered(server, () => page.reload({ waitUntil: "domcontentloaded" }));
   await page.locator(input).waitFor({ state: "visible" });
 }
+// The first page of another account clears up and then loads again by itself.
+const settled = (page, account) => page.waitForFunction((id) => localStorage.getItem("duomu.kept-account") === JSON.stringify(id), account);
 const hide = (page) => page.evaluate(() => {
   Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
   document.dispatchEvent(new Event("visibilitychange"));
 });
+// The page saves 250 ms after the last key. A slow machine can take longer than
+// that to reload, and then nothing is left to stage.
+const delaySaves = (page, delay) => page.evaluate((delay) => {
+  const later = window.setTimeout;
+  window.setTimeout = (run, ms, ...args) => later(run, ms === 250 ? delay : ms, ...args);
+}, delay);
+const NEVER = 2 ** 31 - 1; // the longest a timer can wait
 // The snapshot is what lets a page open without an answer about the account.
 const saveSnapshot = (page) => page.waitForFunction(() => localStorage.getItem("duomu.snap"));
 const shows = (page, text, input = MAIN) => page.waitForFunction(([input, text]) => document.querySelector(input).value === text, [input, text])
@@ -231,10 +240,7 @@ for (const [name, hash, input] of [["main chat", "#/duomu", MAIN], ["session", `
 test("text of a hidden page that another tab took over is not added twice", async (t) => {
   const { context, server } = await openContext(t);
   const hidden = await openPage(context, server);
-  await hidden.evaluate(() => {
-    const later = window.setTimeout;
-    window.setTimeout = (run, ms, ...args) => later(run, ms === 250 ? 2500 : ms, ...args);
-  });
+  await delaySaves(hidden, 2500);
   await hidden.locator(MAIN).fill("first");
   await hide(hidden);
   const other = await openPage(context, server);
@@ -269,6 +275,7 @@ test("what another account typed before the hub confirmed it never reaches the l
   await page.locator(MAIN).fill("bob only");
   server.sessionDelayMs = 0;
   await reload(page, server);
+  await settled(page, "bob");
   await shows(page, "");
   assert.equal(await staged(page), 0);
   server.principal = "alice";
@@ -294,7 +301,7 @@ test("a page still waiting for its account does not hand its text to one who sig
   server.principal = "bob";
   const other = await openPage(context, server);
   // It clears up after alice and loads again.
-  await other.waitForFunction(() => localStorage.getItem("duomu.kept-account") === '"bob"');
+  await settled(other, "bob");
   await other.locator(MAIN).waitFor({ state: "visible" });
   await page.locator(MAIN).fill("alice only");
   await page.close({ runBeforeUnload: true });
@@ -307,12 +314,14 @@ test("one failed session answer at the start does not leave the page unprotected
   const { context, server } = await openContext(t);
   const page = await openPage(context, server);
   await saveSnapshot(page);
+  await delaySaves(page, NEVER);
   await page.locator(MAIN).fill("before");
   server.sessionStatus = 503;
   await reload(page, server);
   await shows(page, "");
   server.sessionStatus = 200;
   await shows(page, "before"); // same page, no reload
+  await delaySaves(page, NEVER);
   await page.locator(MAIN).fill("before and after");
   await reload(page, server);
   await shows(page, "before and after");
@@ -324,6 +333,7 @@ test("another account neither sees nor keeps what the last one typed on leaving"
   await page.locator(MAIN).fill("alice only");
   server.principal = "bob";
   await reload(page, server);
+  await settled(page, "bob");
   await shows(page, "");
   assert.equal(await page.evaluate(() => Object.values(localStorage).some((v) => v.includes("alice only"))), false);
 });
@@ -417,7 +427,8 @@ for (const next of ["alice", "bob"]) {
     await Promise.all([page.waitForEvent("load"), other.waitForEvent("load"), other.evaluate(() => document.querySelector("#logout").click())]);
     server.principal = next;
     await reload(page, server);
-    await reload(page, server); // another account's first page clears up and loads again
+    await settled(page, next);
+    await reload(page, server);
     await shows(page, next === "alice" ? "almost saved" : "");
     if (next === "bob") assert.equal(await page.evaluate(() => Object.values(localStorage).some((v) => v.includes("almost saved"))), false);
   });

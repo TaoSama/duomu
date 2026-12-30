@@ -203,7 +203,8 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 	}
 	// Ingestion and the delivery journal take the same lock before reading
 	// the conversation, so they see either side of a committed change.
-	s.sup.mu.Lock()
+	sup := s.currentSuper()
+	sup.mu.Lock()
 	var previous InboxConv
 	c, ok, err := s.ext.store.changeConv(body.ID, func(c *InboxConv) error {
 		previous = *c
@@ -221,7 +222,7 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 		}
 		return c.setLarkAccess(previous, body.AllowDangerous)
 	})
-	s.sup.mu.Unlock()
+	sup.mu.Unlock()
 	if err == nil && ok && c.Ext == larkxID &&
 		(c.AllowDangerous != previous.AllowDangerous || c.larkPublic() != previous.larkPublic()) {
 		operator := "browser"
