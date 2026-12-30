@@ -61,13 +61,16 @@ class EditMessage(unittest.TestCase):
         return self.U.P.Packet(cmd=packet.cmd, status=self.status if packet.cmd != 8 else 0,
                                payload=reply.SerializeToString()).SerializeToString()
 
-    def edit(self, footer=None, footer_prefix=None, **params):
+    def edit(self, footer=None, footer_prefix=None, footer_template=None, recorded_footer=None, **params):
         args = {"chat": CHAT, "message_id": MID, "text": "改到周一", **params}
         with patch.object(lark_edit.time, "time", return_value=NOW):
-            if footer is None and footer_prefix is None:
+            if footer is None and footer_prefix is None and footer_template is None and recorded_footer is None:
                 return agent_actions.execute(self.ext, "edit_message", args, "ref")
-            return agent_actions.execute(self.ext, "edit_message", args, "ref",
-                                         footer=footer, footer_prefix=footer_prefix)
+            return agent_actions.execute(
+                self.ext, "edit_message", args, "ref",
+                footer=footer, footer_prefix=footer_prefix,
+                footer_template=footer_template, recorded_footer=recorded_footer,
+            )
 
     def test_edit_uses_host_rendered_footer_verbatim(self):
         custom = "🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒"
@@ -110,11 +113,72 @@ class EditMessage(unittest.TestCase):
         self.raw.update(type=self.M.POST, content=old.SerializeToString())
         new_custom = "✨ 飞书代答 · Codex · 13秒"
         self.edit(text="富文本更新\n\n✨ 飞书代答 · Claude Code · 12秒",
-                  footer=new_custom, footer_prefix="✨ 飞书代答")
+                  footer=new_custom, footer_prefix="✨ 飞书代答",
+                  footer_template="✨ 飞书代答 · {agent} · {elapsed}")
         rt = self.writes[0].content.richText
         self.assertEqual(rt.innerText, "富文本更新\n" + new_custom)
         self.assertEqual(rt.innerText.count("✨ 飞书代答"), 1)
         self.assertEqual(rt.elements.dictionary[rt.elementIds[-1]].tag, richtext.TAG_QUOTE)
+
+    def test_edit_never_deletes_user_body_and_replaces_strict_template_or_recorded_footer(self):
+        old_post = self.U.L.entities.PostContent(text="原文")
+        for msg_type in (self.M.TEXT, self.M.POST):
+            def reset_raw():
+                self.writes.clear()
+                if msg_type == self.M.TEXT:
+                    self.raw.pop("content", None)
+                    self.raw.update(type=self.M.TEXT)
+                else:
+                    self.raw.update(type=self.M.POST, content=old_post.SerializeToString())
+
+            # Case 1: "变更说明\n🤖 AI 代答功能下周上线" — MUST NOT delete user's last line!
+            reset_raw()
+            new_default = "🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 13秒"
+            self.edit(text="变更说明\n🤖 AI 代答功能下周上线", footer=new_default,
+                      footer_template=lark_edit.DEFAULT_FOOTER_TEMPLATE)
+            got = self.writes[0].content.richText.innerText
+            self.assertIn("🤖 AI 代答功能下周上线", got)
+            self.assertIn(new_default, got)
+
+            # Case 2: Template "备注 · {agent}" — MUST NOT delete "备注：周五前提交预算"!
+            reset_raw()
+            self.edit(text="预算通知\n备注：周五前提交预算",
+                      footer="备注 · Codex", footer_prefix="备注",
+                      footer_template="备注 · {agent}")
+            got = self.writes[0].content.richText.innerText
+            self.assertIn("备注：周五前提交预算", got)
+            self.assertIn("备注 · Codex", got)
+
+            # Case 2b: Template "备注 · {agent}" — DOES replace exact structural "备注 · Claude Code"!
+            reset_raw()
+            self.edit(text="预算通知\n\n备注 · Claude Code",
+                      footer="备注 · Codex", footer_prefix="备注",
+                      footer_template="备注 · {agent}")
+            got = self.writes[0].content.richText.innerText
+            self.assertNotIn("Claude Code", got)
+            self.assertEqual(got.count("备注 · Codex"), 1)
+
+            # Case 3: Template "{agent} 为你代答" — switching Claude Code -> Codex leaves ONE footer!
+            reset_raw()
+            self.edit(text="进展更新\n\nClaude Code 为你代答",
+                      footer="Codex 为你代答",
+                      footer_template="{agent} 为你代答")
+            got = self.writes[0].content.richText.innerText
+            self.assertNotIn("Claude Code 为你代答", got)
+            self.assertEqual(got.count("为你代答"), 1)
+            self.assertIn("Codex 为你代答", got)
+
+            # Case 4: Recorded footer exact match strips arbitrary previously recorded footer,
+            # while unrelated user text is preserved.
+            reset_raw()
+            self.edit(text="项目周报\n\n自定义历史标",
+                      footer="Codex 为你代答",
+                      footer_template="{agent} 为你代答",
+                      recorded_footer="自定义历史标")
+            got = self.writes[0].content.richText.innerText
+            self.assertNotIn("自定义历史标", got)
+            self.assertIn("项目周报", got)
+            self.assertIn("Codex 为你代答", got)
 
     def test_text_stays_plain_and_uses_default_footer(self):
         result = self.edit(text="**原样**\n下一行")

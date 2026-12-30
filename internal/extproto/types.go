@@ -196,9 +196,11 @@ type ActionsDo struct {
 	Contribution string         `json:"contribution,omitempty"`
 	Name         string         `json:"name"`
 	Args         map[string]any `json:"args"`
-	Footer       string         `json:"footer,omitempty"`
-	FooterPrefix string         `json:"footer_prefix,omitempty"`
-	RequestID    string         `json:"request_id"`
+	Footer         string         `json:"footer,omitempty"`
+	FooterPrefix   string         `json:"footer_prefix,omitempty"`
+	FooterTemplate string         `json:"footer_template,omitempty"`
+	RecordedFooter string         `json:"recorded_footer,omitempty"`
+	RequestID      string         `json:"request_id"`
 }
 
 type ActionResult struct {

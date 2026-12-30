@@ -262,6 +262,8 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	callArgs := args
 	footer := ""
 	footerPref := ""
+	footerTpl := ""
+	recordedFooter := ""
 	var takenConfirm ownerConfirm
 	if confirmClaim != nil {
 		takenConfirm = confirmClaim.confirm
@@ -278,7 +280,11 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 				restoreConfirm()
 				return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
 			}
-			footerPref = footerEchoPrimaryPrefix(h.footer())
+			footerTpl = h.footer()
+			footerPref = footerEchoPrimaryPrefix(footerTpl)
+			if name == "edit_message" {
+				recordedFooter = h.recordedFooterForMessage(id, actionString(callArgs, "chat"), actionString(callArgs, "message_id"))
+			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.wait())
@@ -286,12 +292,14 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	started := time.Now()
 	var out extproto.ActionResult
 	err = r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{
-		Contribution: m.Contributes.Connector.ID,
-		Name:         name,
-		Args:         callArgs,
-		Footer:       footer,
-		FooterPrefix: footerPref,
-		RequestID:    ref,
+		Contribution:   m.Contributes.Connector.ID,
+		Name:           name,
+		Args:           callArgs,
+		Footer:         footer,
+		FooterPrefix:   footerPref,
+		FooterTemplate: footerTpl,
+		RecordedFooter: recordedFooter,
+		RequestID:      ref,
 	}, &out)
 	h.audit(id, name, time.Since(started), err)
 	settleConfirm(err)
@@ -316,6 +324,29 @@ func larkActionSupportsFooter(name string) bool {
 	default:
 		return false
 	}
+}
+
+// recordedFooterForMessage looks up the exact footer stored in ext_outbox when
+// Duomu previously sent or edited message_id in chat.
+func (h *extHost) recordedFooterForMessage(ext, chat, mid string) string {
+	if h == nil || h.store == nil || h.store.db == nil {
+		return ""
+	}
+	chat, mid = strings.TrimSpace(chat), strings.TrimSpace(mid)
+	if chat == "" || mid == "" {
+		return ""
+	}
+	var footer string
+	err := h.store.db.QueryRow(
+		`SELECT COALESCE(json_extract(data, '$.footer'), '') FROM ext_outbox
+		 WHERE conv = ? AND json_extract(data, '$.message_id') = ?
+		 ORDER BY at DESC LIMIT 1`,
+		convID(ext, chat), mid,
+	).Scan(&footer)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(footer)
 }
 
 // recordLarkActionReceipt saves the sent/edited message_id from a larkx action

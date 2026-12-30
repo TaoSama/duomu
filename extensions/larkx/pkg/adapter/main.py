@@ -102,7 +102,9 @@ class Extension(PendingMessages):
 
             return agent_actions.execute(self, params.get("name") or "", params.get("args") or {},
                                          params.get("request_id") or "", footer=params.get("footer"),
-                                         footer_prefix=params.get("footer_prefix"))
+                                         footer_prefix=params.get("footer_prefix"),
+                                         footer_template=params.get("footer_template"),
+                                         recorded_footer=params.get("recorded_footer"))
         if method == "connector.bot_dm.verify":
             return {"verified": self._backend().verify_bot_dm(params.get("account") or "",
                                                             params.get("chat") or "", params.get("code") or "")}

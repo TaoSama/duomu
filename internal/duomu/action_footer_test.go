@@ -13,11 +13,13 @@ import (
 )
 
 type capturedActionCall struct {
-	Name         string         `json:"name"`
-	Args         map[string]any `json:"args"`
-	Footer       string         `json:"footer"`
-	FooterPrefix string         `json:"footer_prefix"`
-	RequestID    string         `json:"request_id"`
+	Name           string         `json:"name"`
+	Args           map[string]any `json:"args"`
+	Footer         string         `json:"footer"`
+	FooterPrefix   string         `json:"footer_prefix"`
+	FooterTemplate string         `json:"footer_template"`
+	RecordedFooter string         `json:"recorded_footer"`
+	RequestID      string         `json:"request_id"`
 }
 
 func newActionFooterFixture(t *testing.T) (*Super, *extHost, *http.ServeMux, *[]capturedActionCall) {
@@ -263,8 +265,20 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 			t.Fatalf("router direct send = %d %s", rec.Code, rec.Body)
 		}
 		want := "AI 规则尾标 · Codex · GPT-5.4 · 25秒"
-		if len(*calls) != 1 || (*calls)[0].Footer != want {
-			t.Fatalf("router footer = %q, want %q", (*calls)[0].Footer, want)
+		if len(*calls) != 1 || (*calls)[0].Footer != want || (*calls)[0].FooterTemplate != "AI 规则尾标 · {agent} · {model} · {elapsed}" {
+			t.Fatalf("router footer = %q tpl=%q, want %q", (*calls)[0].Footer, (*calls)[0].FooterTemplate, want)
+		}
+
+		// Subsequent edit_message on the sent message_id carries recorded_footer from ext_outbox.
+		rec = scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+			"action": "edit_message",
+			"args":   map[string]any{"chat": "elsewhere", "message_id": "om_action_receipt_1", "text": "编辑后的内容"},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("router edit_message = %d %s", rec.Code, rec.Body)
+		}
+		if len(*calls) != 2 || (*calls)[1].RecordedFooter != want || (*calls)[1].FooterTemplate != "AI 规则尾标 · {agent} · {model} · {elapsed}" {
+			t.Fatalf("edit_message missing recorded_footer/template: %+v", (*calls)[1])
 		}
 	})
 
