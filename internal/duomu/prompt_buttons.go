@@ -38,6 +38,10 @@ const (
 	promptPreviewSmallModelTO   = 45 * time.Second
 )
 
+// promptPreviewSmallModelBudget is the internal wall-clock budget for small-model
+// prompt preview calls (overridable in unit tests to avoid sleeping 45s).
+var promptPreviewSmallModelBudget = promptPreviewSmallModelTO
+
 func normalizePreviewEngine(v string) (string, bool) {
 	switch strings.TrimSpace(v) {
 	case promptPreviewEngineRouter, promptPreviewEngineForceRtr:
@@ -1996,20 +2000,22 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 	if !ready {
 		return "", "", false, nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, promptPreviewSmallModelTO)
-	defer cancel()
 	payload, merr := json.Marshal(map[string]any{"quote": quote, "question": question})
 	if merr != nil {
 		return "", "", true, merr
+	}
+	totalTO := promptPreviewSmallModelBudget
+	if totalTO <= 0 {
+		totalTO = promptPreviewSmallModelTO
 	}
 	machine := s.ext.smallModel.defaultMachine()
 	var perAttempt, backupAttempt time.Duration
 	hasConfigured := s.ext.smallModel.hasConfiguredBackup(p.ID, chosenModel)
 	if s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel) {
-		perAttempt = 20 * time.Second
-		backupAttempt = 25 * time.Second
+		perAttempt = min(20*time.Second, max(totalTO*4/9, 20*time.Millisecond))
+		backupAttempt = max(totalTO-perAttempt, 20*time.Millisecond)
 	}
-	res, callErr := s.ext.smallModel.callWithFallback(callCtx, smallModelFallbackOpts{
+	res, callErr := s.ext.smallModel.callWithFallback(ctx, smallModelFallbackOpts{
 		primaryProvider:      p,
 		primaryAPIKey:        apiKey,
 		primaryModel:         chosenModel,
@@ -2020,6 +2026,7 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 		maxTokens:            promptPreviewMaxTokens,
 		perAttemptTimeout:    perAttempt,
 		backupAttemptTimeout: backupAttempt,
+		totalBudget:          totalTO,
 		alertOnAllFailed:     hasConfigured,
 	})
 	if callErr != nil {
@@ -2033,20 +2040,22 @@ func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question
 	if !ready {
 		return "", "", false, false, nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, promptPreviewSmallModelTO)
-	defer cancel()
 	payload, merr := json.Marshal(map[string]any{"quote": quote, "question": question})
 	if merr != nil {
 		return "", chosenModel, true, false, merr
+	}
+	totalTO := promptPreviewSmallModelBudget
+	if totalTO <= 0 {
+		totalTO = promptPreviewSmallModelTO
 	}
 	machine := s.ext.smallModel.defaultMachine()
 	var perAttempt, backupAttempt time.Duration
 	hasConfigured := s.ext.smallModel.hasConfiguredBackup(p.ID, chosenModel)
 	if s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel) {
-		perAttempt = 20 * time.Second
-		backupAttempt = 25 * time.Second
+		perAttempt = min(20*time.Second, max(totalTO*4/9, 20*time.Millisecond))
+		backupAttempt = max(totalTO-perAttempt, 20*time.Millisecond)
 	}
-	res, streamEmitted, callErr := s.ext.smallModel.callStreamWithFallback(callCtx, smallModelFallbackOpts{
+	res, streamEmitted, callErr := s.ext.smallModel.callStreamWithFallback(ctx, smallModelFallbackOpts{
 		primaryProvider:      p,
 		primaryAPIKey:        apiKey,
 		primaryModel:         chosenModel,
@@ -2057,6 +2066,7 @@ func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question
 		maxTokens:            promptPreviewMaxTokens,
 		perAttemptTimeout:    perAttempt,
 		backupAttemptTimeout: backupAttempt,
+		totalBudget:          totalTO,
 		alertOnAllFailed:     hasConfigured,
 	}, onStart, onDelta)
 	if callErr != nil {

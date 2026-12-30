@@ -21,6 +21,13 @@ var daySummaryPrompt string
 const (
 	daySummaryTimeout   = 2 * time.Minute
 	daySummaryMaxTokens = 4000 // room for models that think before they answer
+)
+
+// daySummaryCallBudget is the internal wall-clock budget for day-summary
+// small-model calls (overridable in unit tests).
+var daySummaryCallBudget = daySummaryTimeout
+
+const (
 
 	daySummaryInputRunes = 60000 // all the material of one call
 	daySummaryItemRunes  = 140
@@ -303,16 +310,18 @@ func (sp *Super) composeDaySummary(ctx context.Context, job *daySummaryJob) (*da
 		language = "英文（English）"
 	}
 	system := strings.NewReplacer("{{DATE}}", job.row.Date, "{{MAX}}", strconv.Itoa(daySummaryMaxPoints), "{{LANG}}", language).Replace(daySummaryPrompt)
-	callCtx, cancel := context.WithTimeout(ctx, daySummaryTimeout)
-	defer cancel()
+	totalTO := daySummaryCallBudget
+	if totalTO <= 0 {
+		totalTO = daySummaryTimeout
+	}
 	sm := sp.s.ext.smallModel
 	var summary *daySummaryText
 	var perAttempt time.Duration
 	hasConfigured := sm.hasConfiguredBackup(job.model.provider.ID, job.model.model)
 	if sm.hasEligibleBackup(job.model.provider.ID, job.model.model) {
-		perAttempt = daySummaryTimeout / 2
+		perAttempt = max(totalTO/2, 20*time.Millisecond)
 	}
-	_, err = sm.callWithFallback(callCtx, smallModelFallbackOpts{
+	_, err = sm.callWithFallback(ctx, smallModelFallbackOpts{
 		primaryProvider:      job.model.provider,
 		primaryAPIKey:        job.model.key,
 		primaryModel:         job.model.model,
@@ -323,6 +332,7 @@ func (sp *Super) composeDaySummary(ctx context.Context, job *daySummaryJob) (*da
 		maxTokens:            daySummaryMaxTokens,
 		perAttemptTimeout:    perAttempt,
 		backupAttemptTimeout: perAttempt,
+		totalBudget:          totalTO,
 		validateReply: func(reply string) error {
 			var verr error
 			summary, verr = daySummaryFromReply(reply, input, given)

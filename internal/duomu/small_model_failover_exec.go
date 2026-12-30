@@ -284,7 +284,13 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 		if ctx.Err() != nil {
 			return smallModelFallbackResult{Provider: primary, APIKey: opts.primaryAPIKey, Model: primaryModel, Attempted: 0}, ctx.Err()
 		}
-		callCtx, cancel := sm.attemptBudgetContext(ctx, opts.machine, opts.perAttemptTimeout)
+		budgetCtx := ctx
+		budgetCancel := func() {}
+		if opts.totalBudget > 0 {
+			budgetCtx, budgetCancel = context.WithTimeout(ctx, opts.totalBudget)
+		}
+		defer budgetCancel()
+		callCtx, cancel := sm.attemptBudgetContext(budgetCtx, opts.machine, opts.perAttemptTimeout)
 		defer cancel()
 		reply, err := sm.callProtocol(callCtx, smallModelCall{
 			proto:           primary.Protocol,
@@ -306,7 +312,7 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			}
 		}
 		if err != nil {
-			if (opts.observeAlerts || opts.alertOnAllFailed) && ctx.Err() == nil {
+			if (opts.observeAlerts || opts.alertOnAllFailed) && !isContextCanceledOnly(ctx.Err()) {
 				sm.observeCallOutcome(smallModelOutcome{
 					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 					machine: opts.machine, caller: opts.caller,
@@ -423,7 +429,8 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			if opts.observeAlerts || opts.alertOnAllFailed {
 				sm.observeCallOutcome(smallModelOutcome{
 					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-					machine: opts.machine, caller: opts.caller, backupHandled: true,
+					machine: opts.machine, caller: opts.caller,
+					backupHandled: true, primaryFailed: firstPrimaryErr != nil,
 				})
 			}
 			return smallModelFallbackResult{
@@ -439,10 +446,9 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 		} else {
 			backupFailed++
 		}
-		// Never fail over or cool when the caller canceled, disconnected, or its
-		// own outer deadline expired, or when the overall failover budget ended
-		// before this attempt's own independent timeout.
-		if ctx.Err() != nil || budgetCtx.Err() != nil {
+		// Never fail over or cool when the caller itself canceled or its own
+		// outer deadline expired.
+		if ctx.Err() != nil {
 			break
 		}
 		if _, _, isTunnel := isSmallModelTunnelFailure(err); isTunnel {
@@ -454,6 +460,9 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 		}
 		forceCool := cand.IsPrimary && plan.PrimaryProbeReserved
 		sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, err, cand.ConfigEpoch, forceCool)
+		if budgetCtx.Err() != nil {
+			break
+		}
 	}
 
 	if lastErr == nil {
@@ -465,7 +474,7 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 			reportErr = newSmallModelAllFailedError(lastErr, backupFailed, lastKey, lastProv.ProxyURL)
 		}
 	}
-	if (opts.observeAlerts || opts.alertOnAllFailed) && attempted > 0 && ctx.Err() == nil {
+	if (opts.observeAlerts || opts.alertOnAllFailed) && attempted > 0 && !isContextCanceledOnly(ctx.Err()) {
 		alertErr := firstPrimaryErr
 		if _, _, lastIsTunnel := isSmallModelTunnelFailure(lastErr); lastIsTunnel {
 			alertErr = lastErr
@@ -505,7 +514,13 @@ func (sm *smallModelHost) callStreamWithFallback(
 		if ctx.Err() != nil {
 			return smallModelFallbackResult{Provider: primary, APIKey: opts.primaryAPIKey, Model: primaryModel, Attempted: 0}, false, ctx.Err()
 		}
-		callCtx, cancel := sm.attemptBudgetContext(ctx, opts.machine, opts.perAttemptTimeout)
+		budgetCtx := ctx
+		budgetCancel := func() {}
+		if opts.totalBudget > 0 {
+			budgetCtx, budgetCancel = context.WithTimeout(ctx, opts.totalBudget)
+		}
+		defer budgetCancel()
+		callCtx, cancel := sm.attemptBudgetContext(budgetCtx, opts.machine, opts.perAttemptTimeout)
 		defer cancel()
 		started := false
 		clientWriteErr := false
@@ -548,7 +563,7 @@ func (sm *smallModelHost) callStreamWithFallback(
 					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 					machine: opts.machine, caller: opts.caller,
 				})
-			} else if !emitted && !clientWriteErr && ctx.Err() == nil && !errors.Is(callErr, errSmallModelTruncated) {
+			} else if !emitted && !clientWriteErr && !isContextCanceledOnly(ctx.Err()) && !errors.Is(callErr, errSmallModelTruncated) {
 				sm.observeCallOutcome(smallModelOutcome{
 					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
 					machine: opts.machine, caller: opts.caller,
@@ -575,6 +590,13 @@ func (sm *smallModelHost) callStreamWithFallback(
 		}}
 	}
 
+	budgetCtx := ctx
+	budgetCancel := func() {}
+	if opts.totalBudget > 0 {
+		budgetCtx, budgetCancel = context.WithTimeout(ctx, opts.totalBudget)
+	}
+	defer budgetCancel()
+
 	primarySkipped := plan.PrimaryCooling || plan.PrimaryManual || plan.PrimaryProbeBusy
 	var firstPrimaryErr error
 	var lastErr error
@@ -591,10 +613,16 @@ func (sm *smallModelHost) callStreamWithFallback(
 			}
 			break
 		}
+		if budgetCtx.Err() != nil {
+			if lastErr == nil {
+				lastErr = budgetCtx.Err()
+			}
+			break
+		}
 		attempted++
 		lastModel = cand.Model
-		attemptTO := smallModelAttemptTimeout(ctx, opts.perAttemptTimeout, opts.backupAttemptTimeout, idx, len(candidates), cand.IsPrimary, primarySkipped)
-		callCtx, cancel := sm.attemptBudgetContext(ctx, opts.machine, attemptTO)
+		attemptTO := smallModelAttemptTimeout(budgetCtx, opts.perAttemptTimeout, opts.backupAttemptTimeout, idx, len(candidates), cand.IsPrimary, primarySkipped)
+		callCtx, cancel := sm.attemptBudgetContext(budgetCtx, opts.machine, attemptTO)
 		started := false
 		candEmitted := false
 		clientWriteErr := false
@@ -655,7 +683,8 @@ func (sm *smallModelHost) callStreamWithFallback(
 			if opts.observeAlerts || opts.alertOnAllFailed {
 				sm.observeCallOutcome(smallModelOutcome{
 					providerID: primary.ID, providerName: primary.Name, model: primaryModel,
-					machine: opts.machine, caller: opts.caller, backupHandled: true,
+					machine: opts.machine, caller: opts.caller,
+					backupHandled: true, primaryFailed: firstPrimaryErr != nil,
 				})
 			}
 			return smallModelFallbackResult{
@@ -695,12 +724,15 @@ func (sm *smallModelHost) callStreamWithFallback(
 		}
 		forceCool := cand.IsPrimary && plan.PrimaryProbeReserved
 		sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, callErr, cand.ConfigEpoch, forceCool)
+		if budgetCtx.Err() != nil {
+			break
+		}
 	}
 
 	if lastErr == nil {
 		lastErr = errors.New("小模型流式调用失败")
 	}
-	if (opts.observeAlerts || opts.alertOnAllFailed) && attempted > 0 && !emitted && !anyClientWriteErr && ctx.Err() == nil && !errors.Is(lastErr, errSmallModelTruncated) {
+	if (opts.observeAlerts || opts.alertOnAllFailed) && attempted > 0 && !emitted && !anyClientWriteErr && !isContextCanceledOnly(ctx.Err()) && !errors.Is(lastErr, errSmallModelTruncated) {
 		alertErr := firstPrimaryErr
 		if _, _, lastIsTunnel := isSmallModelTunnelFailure(lastErr); lastIsTunnel {
 			alertErr = lastErr

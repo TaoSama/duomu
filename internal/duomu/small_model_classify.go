@@ -737,7 +737,8 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 			// without falsely marking a cooling primary as recovered.
 			sm.observeCallOutcome(smallModelOutcome{
 				providerID: in.primary.ID, providerName: in.primary.Name, model: in.model,
-				machine: in.execMachine, caller: in.caller, backupHandled: true,
+				machine: in.execMachine, caller: in.caller,
+				backupHandled: true, primaryFailed: firstPrimaryErr != nil,
 			})
 		}
 		verdict := watchActionIgnore
@@ -845,7 +846,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 		} else {
 			backupFailed++
 		}
-		if ctx.Err() != nil || budgetCtx.Err() != nil {
+		if ctx.Err() != nil {
 			stoppedEarly = true
 			break
 		}
@@ -860,6 +861,10 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 		}
 		forceCool := cand.IsPrimary && in.plan.PrimaryProbeReserved
 		sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, err, cand.ConfigEpoch, forceCool)
+		if budgetCtx.Err() != nil {
+			stoppedEarly = true
+			break
+		}
 	}
 
 	// All vision-capable candidates exhausted; consider text-only candidates in
@@ -917,7 +922,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 					} else {
 						backupFailed++
 					}
-					if ctx.Err() != nil || budgetCtx.Err() != nil {
+					if ctx.Err() != nil {
 						break
 					}
 					if _, _, isTunnel := isSmallModelTunnelFailure(err); isTunnel {
@@ -929,6 +934,9 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 					}
 					forceCool := cand.IsPrimary && in.plan.PrimaryProbeReserved
 					sm.recordTargetFailureWithEpoch(cand.Provider.ID, cand.Model, cand.APIKey, cand.Provider.ProxyURL, err, cand.ConfigEpoch, forceCool)
+					if budgetCtx.Err() != nil {
+						break
+					}
 				}
 			}
 		} else if primaryImageOnlySkip && lastErr == nil {
@@ -947,7 +955,7 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 		}
 	}
 	_, _, lastIsTunnel := isSmallModelTunnelFailure(lastErr)
-	if realCallFailed && ctx.Err() == nil {
+	if realCallFailed && !isContextCanceledOnly(ctx.Err()) {
 		alertErr := firstPrimaryErr
 		if lastIsTunnel {
 			alertErr = lastErr

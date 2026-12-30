@@ -69,6 +69,7 @@ type smallModelOutcome struct {
 	proxyURL      string
 	err           error
 	backupHandled bool
+	primaryFailed bool // true when primary actually ran & failed before backup caught the call
 }
 
 type smallModelAlertState struct {
@@ -786,9 +787,15 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 	st.samples = append(st.samples, smallModelCallSample{at: now, failed: false})
 	st.consecutiveFailures = 0
 	if out.backupHandled {
-		// A backup channel handled this call while the primary was bypassed/cooling:
-		// break any consecutive-failure streak without falsely marking the primary
-		// itself as recovered (small_model_ok requires real primary successes).
+		// A backup channel handled this call: break any consecutive-failure streak
+		// silently without marking primary recovered. If primary actually failed on
+		// this call before backup caught it, reset primary's consecutive-success
+		// counter so 2x primary OK -> primary fail/backup OK -> 1x primary OK does
+		// not falsely emit small_model_ok. When primary was skipped due to cooldown,
+		// simply do not increment consecutiveSuccesses.
+		if out.primaryFailed {
+			st.consecutiveSuccesses = 0
+		}
 		if !st.alerting {
 			if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
 				st.incidentFirstFailAt = time.Time{}

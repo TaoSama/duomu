@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -576,5 +577,330 @@ func TestSmallModelFailoverExecR2_P2_ClassifyTotalBudgetMatchesMainTimeout(t *te
 	// With main-aligned 1x classifyTO (180ms), elapsed stays <= 220ms.
 	if elapsed > 220*time.Millisecond {
 		t.Fatalf("classify with failover exceeded 1x classifyTO (180ms): elapsed=%v", elapsed)
+	}
+}
+
+// R3 P1: Internal preview budget expiry (45s in production, scaled here to 180ms)
+// MUST be separated from user active cancel: 3 concurrent all-hanging preview
+// calls (both non-stream & stream) MUST record tracker state and emit EXACTLY 1
+// small_model_fail alert; user context.Canceled MUST record 0 failures & 0 alerts.
+func TestSmallModelFailoverExecR3_PreviewConcurrentAllHangAlertsExactlyOnceAndUserCancelDoesNot(t *testing.T) {
+	oldBudget := promptPreviewSmallModelBudget
+	promptPreviewSmallModelBudget = 180 * time.Millisecond
+	t.Cleanup(func() { promptPreviewSmallModelBudget = oldBudget })
+
+	var httpHits atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer mock.Close()
+
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	sm := h.smallModel
+	now := time.Date(2026, 12, 30, 23, 30, 0, 0, time.UTC)
+	sm.failoverNow = func() time.Time { return now }
+
+	pPrim, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "PrimHang", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Models: []string{"prim-hang"}, DefaultModel: "prim-hang", APIKey: "sk-1",
+	})
+	pBak, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "BakHang", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Models: []string{"bak-hang"}, DefaultModel: "bak-hang", APIKey: "sk-2",
+	})
+	if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
+		Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+		Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "bak-hang"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Three concurrent non-streaming previews hitting internal totalBudget expiry.
+	prefs := promptButtonsPreviewPrefs{
+		PreviewEngine:     promptPreviewEngineSmall,
+		PreviewProviderID: pPrim.ID,
+		PreviewModel:      "prim-hang",
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	for i := 0; i < 3; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, ok, err := sp.s.runSmallModelPreview(context.Background(), "quote", "question", prefs)
+			if !ok {
+				errs[i] = context.Canceled
+				return
+			}
+			errs[i] = err
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err == nil {
+			t.Fatalf("concurrent preview %d expected timeout error, got nil", i)
+		}
+	}
+	if got := httpHits.Load(); got != 6 {
+		t.Fatalf("expected 6 upstream sends (3x primary + 3x backup), got %d", got)
+	}
+
+	key := smallModelAlertKey{providerID: pPrim.ID, model: "prim-hang"}
+	sp.smallModelAlerts.mu.Lock()
+	st := sp.smallModelAlerts.states[key]
+	var failCount int
+	var alerting bool
+	if st != nil {
+		failCount = st.incidentFailCount
+		alerting = st.alerting
+	}
+	sp.smallModelAlerts.mu.Unlock()
+	if failCount != 3 || !alerting {
+		t.Fatalf("expected tracker failCount=3 alerting=true, got failCount=%d alerting=%v", failCount, alerting)
+	}
+
+	logs, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alertCount := 0
+	wantDedup := smallModelAlertTag(key)
+	for _, l := range logs {
+		if l.Kind == smallModelAlertLogFail && l.DedupKey == wantDedup {
+			alertCount++
+		}
+	}
+	if alertCount != 1 {
+		t.Fatalf("expected EXACTLY 1 small_model_fail alert for 3 concurrent hanging previews, got %d", alertCount)
+	}
+
+	// 2. Three concurrent streaming previews hitting internal totalBudget expiry -> EXACTLY 1 alert.
+	pPrimStream, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "PrimStreamHang", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Models: []string{"prim-stream-hang"}, DefaultModel: "prim-stream-hang", APIKey: "sk-3",
+	})
+	prefsStream := promptButtonsPreviewPrefs{
+		PreviewEngine:     promptPreviewEngineSmall,
+		PreviewProviderID: pPrimStream.ID,
+		PreviewModel:      "prim-stream-hang",
+	}
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, _, _, _ = sp.s.runSmallModelPreviewStream(context.Background(), "quote", "question", prefsStream, nil, nil)
+		}()
+	}
+	wg.Wait()
+	logsStream, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamAlerts := 0
+	wantStreamDedup := smallModelAlertTag(smallModelAlertKey{providerID: pPrimStream.ID, model: "prim-stream-hang"})
+	for _, l := range logsStream {
+		if l.Kind == smallModelAlertLogFail && l.DedupKey == wantStreamDedup {
+			streamAlerts++
+		}
+	}
+	if streamAlerts != 1 {
+		t.Fatalf("expected EXACTLY 1 small_model_fail alert for 3 concurrent hanging stream previews, got %d", streamAlerts)
+	}
+
+	// 3. User active cancel (context.Canceled) x3 MUST record 0 tracker failures, 0 alerts, 0 cooldown.
+	pPrimCancel, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "PrimCancel", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Models: []string{"prim-cancel"}, DefaultModel: "prim-cancel", APIKey: "sk-4",
+	})
+	prefsCancel := promptButtonsPreviewPrefs{
+		PreviewEngine:     promptPreviewEngineSmall,
+		PreviewProviderID: pPrimCancel.ID,
+		PreviewModel:      "prim-cancel",
+	}
+	for i := 0; i < 3; i++ {
+		cctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(25*time.Millisecond, cancel)
+		_, _, _, _ = sp.s.runSmallModelPreview(cctx, "quote", "question", prefsCancel)
+	}
+	cancelKey := smallModelAlertKey{providerID: pPrimCancel.ID, model: "prim-cancel"}
+	sp.smallModelAlerts.mu.Lock()
+	cancelSt := sp.smallModelAlerts.states[cancelKey]
+	sp.smallModelAlerts.mu.Unlock()
+	if cancelSt != nil && (cancelSt.incidentFailCount > 0 || cancelSt.alerting) {
+		t.Fatalf("user cancel must NOT record failure or alert, got %+v", cancelSt)
+	}
+	sm.mu.Lock()
+	cancelEntry := sm.failoverRuntime.Targets[smallModelTargetKey(pPrimCancel.ID, "prim-cancel")]
+	sm.mu.Unlock()
+	if !cancelEntry.CooldownEnd.IsZero() {
+		t.Fatalf("user cancel must NOT cool primary, got cooldown %v", cancelEntry.CooldownEnd)
+	}
+}
+
+// R3 P2: While an alert is active, sequence [primary OK x2] -> [primary fails
+// and backup catches it] -> [primary OK x1] MUST reset primary's consecutive
+// success counter on the primary failure so it does NOT falsely emit small_model_ok
+// until primary genuinely succeeds 3 consecutive times.
+func TestSmallModelFailoverExecR3_P2_PrimaryFailCaughtByBackupResetsRecoveryStreak(t *testing.T) {
+	var primMode atomic.Int32 // 0=ok, 1=503
+	var bakMode atomic.Int32  // 0=ok, 1=503
+	var primHits atomic.Int32
+	var bakHits atomic.Int32
+
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model, _ := body["model"].(string)
+		switch model {
+		case "prim-seq":
+			primHits.Add(1)
+			if primMode.Load() == 1 {
+				http.Error(w, `{"error":{"message":"prim 503"}}`, http.StatusServiceUnavailable)
+				return
+			}
+		case "bak-seq":
+			bakHits.Add(1)
+			if bakMode.Load() == 1 {
+				http.Error(w, `{"error":{"message":"bak 503"}}`, http.StatusServiceUnavailable)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": `{"match":true,"reason":"ok"}`}}},
+		})
+	}))
+	defer mock.Close()
+
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	sm := h.smallModel
+	now := time.Date(2026, 12, 30, 23, 30, 0, 0, time.UTC)
+	sm.failoverNow = func() time.Time { return now }
+
+	pPrim, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "PrimSeq", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Models: []string{"prim-seq"}, DefaultModel: "prim-seq", APIKey: "sk-1",
+	})
+	pBak, _ := sm.upsertProvider(SmallModelUpsert{
+		Name: "BakSeq", Protocol: smallModelProtoOpenAIChat, BaseURL: mock.URL + "/v1",
+		Models: []string{"bak-seq"}, DefaultModel: "bak-seq", APIKey: "sk-2",
+	})
+	if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
+		Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+		Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "bak-seq"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := ExtWatchRule{
+		ID: "r-seq", Name: "SeqRule", Action: watchActionSemantic,
+		Semantic: map[string]any{
+			"provider_id": pPrim.ID, "model": "prim-seq",
+			"filter_prompt": "match", "llm_prompt": "reply",
+		},
+	}
+	ev := IngressEvent{Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1", Text: "hello"}
+
+	// Step 1: Both fail 3x -> active small_model_fail alert.
+	primMode.Store(1)
+	bakMode.Store(1)
+	for i := 0; i < 3; i++ {
+		if _, err := sm.classify(context.Background(), rule, ev); err == nil {
+			t.Fatalf("all-fail round %d: expected error", i+1)
+		}
+	}
+	logsFail, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFail := false
+	for _, l := range logsFail {
+		if l.Kind == smallModelAlertLogFail {
+			foundFail = true
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected active small_model_fail alert after 3 all-fail rounds")
+	}
+
+	// Advance past exponential backoff cooldown (15m -> 30m -> 60m); primary succeeds 2x.
+	now = now.Add(65 * time.Minute)
+	primMode.Store(0)
+	bakMode.Store(0)
+	primBefore := primHits.Load()
+	bakBefore := bakHits.Load()
+	for i := 0; i < 2; i++ {
+		if _, err := sm.classify(context.Background(), rule, ev); err != nil {
+			t.Fatalf("primary ok %d failed: %v", i+1, err)
+		}
+	}
+	if primHits.Load()-primBefore != 2 || bakHits.Load()-bakBefore != 0 {
+		t.Fatalf("expected 2 primary hits and 0 backup hits, got prim=%d bak=%d",
+			primHits.Load()-primBefore, bakHits.Load()-bakBefore)
+	}
+
+	// Step 2: Primary actually fails (1st transient 503, not yet cooled), backup catches it ->
+	// primary's consecutiveSuccesses MUST reset from 2 to 0.
+	primMode.Store(1)
+	primBefore, bakBefore = primHits.Load(), bakHits.Load()
+	if _, err := sm.classify(context.Background(), rule, ev); err != nil {
+		t.Fatalf("backup catch failed: %v", err)
+	}
+	if primHits.Load()-primBefore != 1 || bakHits.Load()-bakBefore != 1 {
+		t.Fatalf("step 2 expected 1 primary fail + 1 backup catch, got prim=%d bak=%d",
+			primHits.Load()-primBefore, bakHits.Load()-bakBefore)
+	}
+
+	// Step 3: Primary succeeds 1x -> MUST NOT emit small_model_ok yet
+	// (only 1 genuine consecutive primary success; on old code 2+1=3 falsely emitted small_model_ok).
+	primMode.Store(0)
+	primBefore, bakBefore = primHits.Load(), bakHits.Load()
+	if _, err := sm.classify(context.Background(), rule, ev); err != nil {
+		t.Fatalf("primary ok after fail failed: %v", err)
+	}
+	if primHits.Load()-primBefore != 1 || bakHits.Load()-bakBefore != 0 {
+		t.Fatalf("step 3 expected 1 primary hit + 0 backup hits, got prim=%d bak=%d",
+			primHits.Load()-primBefore, bakHits.Load()-bakBefore)
+	}
+	logsMid, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range logsMid {
+		if l.Kind == smallModelAlertLogOK {
+			t.Fatalf("must NOT emit small_model_ok after [ok, ok, prim-fail/bak-ok, ok]")
+		}
+	}
+
+	// Step 4: Two more consecutive primary OKs (total 3 consecutive) -> NOW emits small_model_ok!
+	primBefore, bakBefore = primHits.Load(), bakHits.Load()
+	for i := 0; i < 2; i++ {
+		if _, err := sm.classify(context.Background(), rule, ev); err != nil {
+			t.Fatalf("final primary ok %d failed: %v", i+1, err)
+		}
+	}
+	if primHits.Load()-primBefore != 2 || bakHits.Load()-bakBefore != 0 {
+		t.Fatalf("step 4 expected 2 primary hits + 0 backup hits, got prim=%d bak=%d",
+			primHits.Load()-primBefore, bakHits.Load()-bakBefore)
+	}
+	logsEnd, err := sp.loadStoredActivityLogs(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundOK := false
+	for _, l := range logsEnd {
+		if l.Kind == smallModelAlertLogOK {
+			foundOK = true
+		}
+	}
+	if !foundOK {
+		t.Fatalf("expected small_model_ok after 3 genuine consecutive primary successes")
 	}
 }
