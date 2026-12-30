@@ -23,6 +23,7 @@ duomuApp.register(function* (shared) {
   const TOP_PAD = 20;
   const CENTER_MIN = 24;
   const ANCHOR_EDGE = 4;
+  const PROGRAMMATIC_TOLERANCE_PX = 2;
   const IDLE_MS = 200;
   const STABLE_MS = 180;
   const NAV_TIMEOUT_MS = 3000;
@@ -33,6 +34,7 @@ duomuApp.register(function* (shared) {
   let nav = null; // { token, kind, targetId }
   let navSeq = 0;
   let userActive = false;
+  let userGesture = false;
   let userScrolled = false;
   let idleTimer = 0;
   let ro = null;
@@ -42,6 +44,7 @@ duomuApp.register(function* (shared) {
   // writes must not drive progressive-read, paging or skip-anchor release,
   // which only react to real user scrolling.
   let programmaticPending = 0;
+  let programmaticTop = null;
   let programmaticRAF = 0;
   // Last observed scroller client height, used to only pull the linked option
   // card back when the viewport actually shrinks (input growth, keyboard).
@@ -68,12 +71,14 @@ duomuApp.register(function* (shared) {
 
   // Scroll events are dispatched as a separate task before the next animation
   // frame, so a rAF sweep clears the flag if a write produced no scroll event.
-  function armProgrammatic() {
+  function armProgrammatic(top = null) {
     programmaticPending++;
+    programmaticTop = top;
     if (programmaticRAF || typeof requestAnimationFrame !== "function") return;
     programmaticRAF = requestAnimationFrame(() => {
       programmaticRAF = 0;
       programmaticPending = 0;
+      programmaticTop = null;
     });
   }
 
@@ -85,8 +90,9 @@ duomuApp.register(function* (shared) {
     // Keep the generic view-level scroll capture and the cross-view
     // _loadMore gate aware that this write is programmatic.
     shared.markProgrammaticScroll?.();
-    armProgrammatic();
+    armProgrammatic(clamped);
     el.scrollTop = clamped;
+    if (programmaticPending > 0) programmaticTop = el.scrollTop;
   }
 
   // First talk row crossing the top edge; the anchor for quiet reading.
@@ -115,6 +121,7 @@ duomuApp.register(function* (shared) {
   function followBottom() {
     clearIdle();
     userActive = false;
+    userGesture = false;
     mode = "following-bottom";
     anchor = null;
     const el = sc();
@@ -142,6 +149,7 @@ duomuApp.register(function* (shared) {
     if (!inDuomu()) return;
     if (!userActive) userScrolled = false;
     userActive = true;
+    userGesture = true;
     if (nav) {
       // Only the user cancels a navigation; SSE frames, read acks and timer
       // ticks never do.
@@ -159,6 +167,7 @@ duomuApp.register(function* (shared) {
       idleTimer = 0;
       if (!userActive) return;
       userActive = false;
+      userGesture = false;
       if (nav) return;
       // An input at either boundary can produce no scroll event, even if
       // content grows while the gesture temporarily suppresses pinning.
@@ -238,6 +247,7 @@ duomuApp.register(function* (shared) {
     mode = "navigating-to-target";
     anchor = null;
     userActive = false;
+    userGesture = false;
     clearIdle();
     return token;
   }
@@ -380,11 +390,12 @@ duomuApp.register(function* (shared) {
   // Called once after every keyed DOM patch. followBottom mirrors the
   // reader's intent computed by the renderer; revealTopId is a genuinely new
   // tall tail reply whose start should stay on screen.
-  function handleRender({ followBottom: stickBottom = false, revealTopId = "" } = {}) {
+  function handleRender({ followBottom: stickBottom = false, revealTopId = "", explicit = false } = {}) {
     const el = sc();
     if (!el || !inDuomu() || el.clientHeight <= 0) return;
     if (mode === "navigating-to-target") return;
     if (stickBottom) {
+      if (userGesture && !explicit) return;
       const revealEl = revealTopId ? entryEl(revealTopId) : null;
       if (revealEl) {
         const sr = el.getBoundingClientRect(), er = revealEl.getBoundingClientRect();
@@ -528,6 +539,8 @@ duomuApp.register(function* (shared) {
     }, { passive: true });
     el.addEventListener("touchstart", markUserIntent, { passive: true });
     el.addEventListener("touchmove", markUserIntent, { passive: true });
+    el.addEventListener("touchend", scheduleIdle, { passive: true });
+    el.addEventListener("touchcancel", scheduleIdle, { passive: true });
     // Only a press directly on the scroller (scrollbar drag / empty track)
     // marks intent: clicks on message buttons, links or cards must not latch
     // userActive, since a plain click fires no scroll event to release it.
@@ -544,8 +557,12 @@ duomuApp.register(function* (shared) {
     });
     el.addEventListener("scroll", () => {
       // Smooth navigation scrolls are programmatic too; instant writes arm
-      // the flag directly in writeTop.
-      const programmatic = programmaticPending > 0 || !!nav || performance.now() < resizedUntil;
+      // the flag directly in writeTop. If a user gesture moved the scroller
+      // away from the programmatic target before the coalesced scroll event
+      // arrived, treat it as a real user scroll instead of yanking back.
+      const movedAway = userGesture && programmaticTop !== null &&
+        Math.abs(el.scrollTop - programmaticTop) > PROGRAMMATIC_TOLERANCE_PX;
+      const programmatic = (programmaticPending > 0 && !movedAway) || !!nav || performance.now() < resizedUntil;
       if (!programmatic && !nav) {
         userScrolled = true;
         userActive = true;
@@ -555,6 +572,7 @@ duomuApp.register(function* (shared) {
         try { fn(programmatic); } catch (err) { console.warn("main chat scroll listener:", err); }
       }
       programmaticPending = 0;
+      programmaticTop = null;
     }, { passive: true });
     addEventListener("resize", () => {
       expectClampScroll();
