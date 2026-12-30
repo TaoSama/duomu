@@ -53,7 +53,9 @@
   }
 
   function isRetryableStatus(status) {
-    return status === 408 || status === 422 || status === 429 || status === 502 || status === 503 || status === 504;
+    return status === 408 || status === 422 || status === 429 ||
+      status === 502 || status === 503 || status === 504 ||
+      (status >= 520 && status <= 530);
   }
 
   async function withRetry(fn, { signal, delays = DEFAULT_RETRY_DELAYS, onRetry } = {}) {
@@ -90,13 +92,35 @@
     return (base || "") + path + (qs ? "?" + qs : "");
   }
 
+  const SERVER_PATH_RE = /(?:^|[\s"'(])(?:\/[A-Za-z0-9._-]+(?:\/[^\s:"')]*)+|[A-Za-z]:\\[^\s:"')]+)/;
+  const SPACE_FULL_RE = /no space left|disk full|enospc|edquot|disk quota exceeded|quota exceeded/i;
+
+  function quotaExceededMessage() {
+    return globalThis.DuomuI18n?.t("upload.quotaExceeded") ?? "服务器暂存空间已满，请稍后再试";
+  }
+
+  function storageErrorMessage() {
+    return globalThis.DuomuI18n?.t("upload.storageError") ?? "服务器读写文件失败，请检查目标电脑磁盘后重试";
+  }
+
+  function sanitizeErrorMessage(msg) {
+    if (typeof msg !== "string" || !msg) return msg;
+    if (SERVER_PATH_RE.test(msg)) {
+      return SPACE_FULL_RE.test(msg) ? quotaExceededMessage() : storageErrorMessage();
+    }
+    return msg;
+  }
+
   async function readErrorMessage(res, fallback) {
     if (res.status === 507) {
-      return globalThis.DuomuI18n?.t("upload.quotaExceeded") ?? "服务器暂存空间已满，请稍后再试";
+      return quotaExceededMessage();
+    }
+    if (res.status === 500) {
+      return storageErrorMessage();
     }
     try {
       const d = await res.json();
-      if (d?.error) return d.error;
+      if (d?.error) return sanitizeErrorMessage(d.error);
     } catch {}
     return res.statusText || fallback || `HTTP ${res.status}`;
   }
@@ -189,8 +213,8 @@
         credentials,
         headers: { ...headers },
       });
+      if (!res.ok) throw Object.assign(new Error(await readErrorMessage(res)), { status: res.status });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) throw Object.assign(new Error(d.error || res.statusText || `HTTP ${res.status}`), { status: res.status });
       if (typeof d.path !== "string" || !d.path) throw new Error("missing upload path");
       if (typeof d.size === "number" && d.size !== file.size) {
         const msg = globalThis.DuomuI18n?.t("upload.incomplete") ?? "上传不完整，请重试";

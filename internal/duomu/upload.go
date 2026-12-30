@@ -152,19 +152,22 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	name := uploadName(r.URL.Query().Get("name"))
 	stageDir, err := uploadStageDir()
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	dst, n, err := writeAtomicToUniqueDest(w, stageDir, func() (string, error) {
 		return newUploadDest(name)
 	}, r.Body, r.ContentLength, maxUpload)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSON(w, 413, map[string]any{"error": "文件太大了（最多 25 MB）"})
 			return
 		}
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"path": dst, "name": name, "size": n})

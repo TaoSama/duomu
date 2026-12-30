@@ -39,6 +39,7 @@
     "reader.downloadResuming": ["断网续传中…", "Resuming download…"],
     "reader.downloadNoOpfsTooBig": ["当前浏览器不支持大文件离线暂存，跨节点直接下载上限为 {mb} MB", "This browser lacks large-file local staging; cross-hub fallback is capped at {mb} MB"],
     "upload.quotaExceeded": ["服务器暂存空间已满，请稍后再试", "Server temporary transfer space is full. Please try again later."],
+    "upload.storageError": ["服务器读写文件失败，请检查目标电脑磁盘后重试", "Server file read/write failed. Check disk status on the target computer and try again."],
     "upload.incomplete": ["上传不完整，请重试", "Upload incomplete, please retry."],
     "reader.copyFetchFail": ["拉取完整原文失败", "Failed to fetch full text"],
     "reader.copyTooLarge": ["文件超过 20 MB，请点下载按钮获取完整原件", "File exceeds 20 MB; use the download button for the full original"],

@@ -15,7 +15,7 @@ import (
 )
 
 func writeXferUploadError(w http.ResponseWriter, err error, expectedOffset *int64) {
-	if errors.Is(err, syscall.ENOSPC) {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 		log.Printf("xfer: storage full: %v", err)
 		writeJSON(w, http.StatusInsufficientStorage, map[string]any{"error": "no space left on server"})
 		return
@@ -41,7 +41,7 @@ func (s *Server) serveXferUpload(w http.ResponseWriter, r *http.Request, prefix 
 	}
 	stageDir, err := cfg.stageDir()
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
@@ -319,7 +319,8 @@ func (s *Server) loadOwnedActiveSession(stageDir, owner, id string, limit int64)
 		if errors.Is(err, os.ErrNotExist) {
 			return xferSessionMeta{}, http.StatusNotFound, "upload session not found"
 		}
-		return xferSessionMeta{}, http.StatusInternalServerError, err.Error()
+		log.Printf("xfer: read session metadata %s: %v", id, err)
+		return xferSessionMeta{}, http.StatusInternalServerError, "upload storage I/O error"
 	}
 	if meta.Owner != owner {
 		return xferSessionMeta{}, http.StatusNotFound, "upload session not found"
@@ -369,12 +370,12 @@ func (s *Server) xferGetSession(w http.ResponseWriter, r *http.Request, stageDir
 	}
 	part, err := xferSessionPart(stageDir, meta, cfg.limit())
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	off, err := part.offset()
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -434,7 +435,7 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 	}
 	part, err := xferSessionPart(stageDir, meta, limit)
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	n, err := part.chunkSize(off)
@@ -444,7 +445,7 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 	}
 	curOff, err := part.offset()
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	idx := int(off / xferChunk)
@@ -466,13 +467,13 @@ func (s *Server) xferPutChunk(w http.ResponseWriter, r *http.Request, stageDir, 
 		if idx >= len(meta.ChunkHashes) || meta.ChunkHashes[idx] == "" {
 			f, oerr := part.openPart(false)
 			if oerr != nil {
-				fail(w, oerr)
+				writeXferUploadError(w, oerr, nil)
 				return
 			}
 			prevSum, derr := xferDigest(r.Context(), io.NewSectionReader(f, off, n))
 			_ = f.Close()
 			if derr != nil {
-				fail(w, derr)
+				writeXferUploadError(w, derr, nil)
 				return
 			}
 			if prevSum != sum {
@@ -582,7 +583,7 @@ func (s *Server) xferCommitSession(w http.ResponseWriter, r *http.Request, stage
 
 	part, err := xferSessionPart(stageDir, meta, limit)
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	finalSHA, err := verifyAndSyncXferPart(r.Context(), part, expectedSHA, meta.ChunkHashes)

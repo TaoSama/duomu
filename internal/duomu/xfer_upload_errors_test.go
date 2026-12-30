@@ -12,10 +12,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestXferStorageErrorsReturn507Or500Not422(t *testing.T) {
@@ -325,6 +327,13 @@ func TestWriteXferUploadErrorClassification(t *testing.T) {
 			wantSubstr:     "no space left",
 		},
 		{
+			name:           "EDQUOT_direct",
+			err:            &os.PathError{Op: "write", Path: "/secret/dir/a.part", Err: syscall.EDQUOT},
+			expectedOffset: &off,
+			wantCode:       http.StatusInsufficientStorage,
+			wantSubstr:     "no space left",
+		},
+		{
 			name:       "ENOSPC_joined_with_close",
 			err:        errors.Join(&os.PathError{Op: "write", Path: "/secret/dir/a.part", Err: syscall.ENOSPC}, errors.New("close failed")),
 			wantCode:   http.StatusInsufficientStorage,
@@ -371,6 +380,222 @@ func TestWriteXferUploadErrorClassification(t *testing.T) {
 			}
 			if strings.Contains(body, "/secret/dir") {
 				t.Fatalf("body leaked local path: %s", body)
+			}
+		})
+	}
+}
+
+func TestXferMidUploadDiskBecomesReadOnlyReturns500WithoutPathLeak(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod read-only tests require non-root user")
+	}
+	home := t.TempDir()
+	bindXferTestHome(t, home)
+	s := &Server{token: "tok", home: home, dataDir: home}
+	ts := httptest.NewServer(s.Routes())
+	defer ts.Close()
+
+	chunk0 := bytes.Repeat([]byte("A"), xferChunk)
+	chunk1 := []byte("tail-chunk-after-readonly")
+	full := append(append([]byte{}, chunk0...), chunk1...)
+	fullSum := sha256.Sum256(full)
+	fullSHA := hex.EncodeToString(fullSum[:])
+	sum0 := sha256.Sum256(chunk0)
+	sha0 := hex.EncodeToString(sum0[:])
+	sum1 := sha256.Sum256(chunk1)
+	sha1 := hex.EncodeToString(sum1[:])
+
+	createBody, _ := json.Marshal(map[string]any{"key": "mid-ro", "name": "big.bin", "size": len(full), "sha256": fullSHA})
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/uploads/xfer/sessions", bytes.NewReader(createBody))
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess struct{ ID string }
+	_ = json.NewDecoder(resp.Body).Decode(&sess)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || sess.ID == "" {
+		t.Fatalf("create = %d id=%q", resp.StatusCode, sess.ID)
+	}
+
+	// Upload chunk 0 cleanly so .part exists on disk.
+	put0, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/uploads/xfer/sessions/"+sess.ID+"?offset=0", bytes.NewReader(chunk0))
+	put0.Header.Set("Authorization", "Bearer tok")
+	put0.Header.Set(xferHashHeader, sha0)
+	r0, err := ts.Client().Do(put0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r0.Body.Close()
+	if r0.StatusCode != http.StatusOK {
+		t.Fatalf("chunk 0 PUT = %d, want 200", r0.StatusCode)
+	}
+
+	// Simulate disk remounting read-only mid-upload: existing .part & stage dir lose write permission.
+	stageDir, err := uploadStageDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, _ := filepath.Glob(filepath.Join(stageDir, "*.part"))
+	if len(parts) != 1 {
+		t.Fatalf("expected 1 part file, got %v", parts)
+	}
+	if err := os.Chmod(parts[0], 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stageDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(stageDir, 0o700)
+		_ = os.Chmod(parts[0], 0o600)
+	})
+
+	// Chunk 1 hits part.offset() -> openPart(O_RDWR) on read-only .part: must return 500, NOT 502, and leak no path.
+	put1, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/uploads/xfer/sessions/"+sess.ID+"?offset="+strconv.Itoa(xferChunk), bytes.NewReader(chunk1))
+	put1.Header.Set("Authorization", "Bearer tok")
+	put1.Header.Set(xferHashHeader, sha1)
+	r1, err := ts.Client().Do(put1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, _ := io.ReadAll(r1.Body)
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("mid-upload read-only PUT status = %d body=%s, want 500", r1.StatusCode, b1)
+	}
+	if strings.Contains(string(b1), home) {
+		t.Fatalf("mid-upload read-only PUT leaked local path: %s", b1)
+	}
+
+	// GET session status also hits part.offset(): must return 500 without path leak.
+	getReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/uploads/xfer/sessions/"+sess.ID, nil)
+	getReq.Header.Set("Authorization", "Bearer tok")
+	gResp, err := ts.Client().Do(getReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gb, _ := io.ReadAll(gResp.Body)
+	gResp.Body.Close()
+	if gResp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("mid-upload read-only GET status = %d body=%s, want 500", gResp.StatusCode, gb)
+	}
+	if strings.Contains(string(gb), home) {
+		t.Fatalf("mid-upload read-only GET leaked local path: %s", gb)
+	}
+}
+
+func TestXferDirectUploadStorageErrorReturns500WithoutPathLeak(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod read-only tests require non-root user")
+	}
+
+	t.Run("ReadOnlyStageDir", func(t *testing.T) {
+		home := t.TempDir()
+		bindXferTestHome(t, home)
+		s := &Server{token: "tok", home: home, dataDir: home}
+		ts := httptest.NewServer(s.Routes())
+		defer ts.Close()
+
+		stageDir, err := uploadStageDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(stageDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(stageDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(stageDir, 0o700) })
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/uploads?name=small.txt", strings.NewReader("small file body"))
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("direct upload read-only stage status = %d body=%s, want 500", resp.StatusCode, body)
+		}
+		if strings.Contains(string(body), home) {
+			t.Fatalf("direct upload leaked local path: %s", body)
+		}
+	})
+
+	t.Run("ReadOnlyDestDir", func(t *testing.T) {
+		home := t.TempDir()
+		bindXferTestHome(t, home)
+		s := &Server{token: "tok", home: home, dataDir: home}
+		ts := httptest.NewServer(s.Routes())
+		defer ts.Close()
+
+		destDir := filepath.Join(collieDir(), "uploads", time.Now().Format("20060102"))
+		if err := os.MkdirAll(destDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(destDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(destDir, 0o700) })
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/uploads?name=small.txt", strings.NewReader("small file body"))
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("direct upload read-only dest status = %d body=%s, want 500", resp.StatusCode, body)
+		}
+		if strings.Contains(string(body), home) {
+			t.Fatalf("direct upload leaked local path: %s", body)
+		}
+	})
+}
+
+func TestXferPushClientRetriesProxy520To530(t *testing.T) {
+	for _, status := range []int{520, 522, 524, 530} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			tmp := filepath.Join(t.TempDir(), "file.bin")
+			payload := []byte("proxy retry payload")
+			if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var putCalls atomic.Int32
+			client := xferPushClient{
+				prefix: uploadXferPath,
+				do: func(ctx context.Context, method, path string, body io.Reader, size int64, headers map[string]string) (*http.Response, error) {
+					if method == http.MethodPost && strings.HasSuffix(path, "sessions") {
+						b, _ := json.Marshal(map[string]any{"id": "0123456789abcdef0123456789abcdef", "offset": 0, "chunk_size": xferChunk})
+						return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
+					}
+					if method == http.MethodPut {
+						if putCalls.Add(1) == 1 {
+							return &http.Response{StatusCode: status, Status: strconv.Itoa(status), Header: http.Header{}, Body: io.NopCloser(strings.NewReader("proxy glitch"))}, nil
+						}
+						b, _ := json.Marshal(map[string]any{"offset": len(payload), "size": len(payload)})
+						return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
+					}
+					if method == http.MethodPost && strings.HasSuffix(path, "/commit") {
+						b, _ := json.Marshal(map[string]any{"path": "/uploads/ok.bin", "size": len(payload)})
+						return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
+					}
+					t.Fatalf("unexpected %s %s", method, path)
+					return nil, nil
+				},
+			}
+			if _, err := client.pushFile(context.Background(), tmp, "k", "file.bin", ""); err != nil {
+				t.Fatalf("expected retry success after HTTP %d, got: %v", status, err)
+			}
+			if got := putCalls.Load(); got != 2 {
+				t.Fatalf("PUT calls for status %d = %d, want 2", status, got)
 			}
 		})
 	}

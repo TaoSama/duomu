@@ -134,12 +134,12 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 	}
 	stageDir, err := s.ext.replyFilesStageDir()
 	if err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	dir := s.ext.stagedDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	id := randomToken()[:32]
@@ -151,12 +151,15 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 	}, r.Body, r.ContentLength, replyFileMost)
 	_ = dst
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSON(w, 413, map[string]any{"error": fmt.Sprintf("文件太大了（最多 %d MB）", replyFileMost>>20)})
 			return
 		}
-		fail(w, err)
+		writeXferUploadError(w, err, nil)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"id": id, "size": n})

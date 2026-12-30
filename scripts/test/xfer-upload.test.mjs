@@ -7,6 +7,8 @@ import vm from "node:vm";
 const shaSource = readFileSync(new URL("../../web/xfer-sha256.js", import.meta.url), "utf8");
 const xferSource = readFileSync(new URL("../../web/xfer-upload.js", import.meta.url), "utf8");
 const dlSource = readFileSync(new URL("../../web/xfer-download.js", import.meta.url), "utf8");
+const i18nSource = readFileSync(new URL("../../web/i18n.js", import.meta.url), "utf8");
+const i18nReaderSource = readFileSync(new URL("../../web/i18n-reader.js", import.meta.url), "utf8");
 
 function loadXfer(overrides = {}) {
   const ctx = {
@@ -1548,7 +1550,7 @@ test("SE30-03: uploadFile stops immediately with reason on 507/500 and preserves
           });
         },
       }),
-      /upload storage I\/O error/,
+      /读写文件失败|read\/write failed/i,
     );
     assert.equal(putCalls, 1, "PUT 500 must fail immediately without retrying");
   }
@@ -1580,7 +1582,7 @@ test("SE30-03: uploadFile stops immediately with reason on 507/500 and preserves
           });
         },
       }),
-      /upload storage I\/O error/,
+      /读写文件失败|read\/write failed/i,
     );
     assert.equal(createCalls, 1, "commit 500 must not restart upload session");
     assert.equal(commitCalls, 1, "commit 500 must fail immediately without retries");
@@ -1617,5 +1619,161 @@ test("SE30-03: uploadFile stops immediately with reason on 507/500 and preserves
     );
     assert.equal(createCalls, 3, "commit 422 should still attempt clean restarts");
     assert.equal(commitCalls, 3, "commit 422 should run once per restart attempt");
+  }
+});
+
+test("SE30-03 review: 500 i18n (zh/en) for chunked & direct uploads, 520-530 retry, and old-node path sanitization", async () => {
+  function loadXferWithI18n(lang) {
+    const store = new Map([["duomu_lang", lang]]);
+    const ctx = {
+      Uint8Array, Uint32Array, DataView, ArrayBuffer, TextEncoder, TextDecoder, Blob, File,
+      URLSearchParams, AbortController, DOMException, Promise, Number, Math, JSON,
+      Object, String, Error, Boolean, RegExp, setTimeout, clearTimeout,
+      console,
+      navigator: { onLine: true, language: lang === "en" ? "en-US" : "zh-CN" },
+      localStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+      },
+      document: { documentElement: { lang: "", dataset: {} }, querySelectorAll: () => [] },
+      CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+      dispatchEvent: () => {},
+    };
+    ctx.globalThis = ctx;
+    ctx.window = ctx;
+    vm.runInNewContext(i18nSource, ctx);
+    vm.runInNewContext(i18nReaderSource, ctx);
+    vm.runInNewContext(shaSource, ctx);
+    vm.runInNewContext(xferSource, ctx);
+    vm.runInNewContext(dlSource, ctx);
+    return { xfer: ctx.duomuXfer, i18n: ctx.DuomuI18n };
+  }
+
+  const chunkSize = 4096;
+  const bigPayload = crypto.randomBytes(chunkSize * 2);
+  const bigFile = new File([bigPayload], "big.bin", { lastModified: 1700000400001 });
+  const smallFile = new File([Buffer.from("small")], "small.txt", { lastModified: 1700000400002 });
+
+  // 1. HTTP 500 shows Chinese in zh and English in en (both chunked and <= 16 MiB direct).
+  {
+    const { xfer, i18n } = loadXferWithI18n("zh");
+    const mock500Chunked = async (url, opts) => {
+      if (opts.method === "POST") {
+        return new Response(JSON.stringify({ id: "0123456789abcdef0123456789abcdef", offset: 0, size: bigPayload.length, chunk_size: chunkSize, chunk_hashes: [] }), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "upload storage I/O error" }), {
+        status: 500, headers: { "Content-Type": "application/json" },
+      });
+    };
+    await assert.rejects(
+      () => xfer.uploadFile(bigFile, { chunkSize, retryDelays: [1], fetch: mock500Chunked }),
+      (err) => {
+        assert.match(err.message, /读写.*失败|存储.*失败/);
+        assert.doesNotMatch(err.message, /upload storage I\/O error/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      () => xfer.uploadFile(smallFile, {
+        fetch: async () => new Response(JSON.stringify({ error: "upload storage I/O error" }), {
+          status: 500, headers: { "Content-Type": "application/json" },
+        }),
+      }),
+      (err) => {
+        assert.match(err.message, /读写.*失败|存储.*失败/);
+        return true;
+      },
+    );
+
+    // Switch language to English -> 500 message switches to English!
+    i18n.setLang("en");
+    await assert.rejects(
+      () => xfer.uploadFile(bigFile, { chunkSize, retryDelays: [1], fetch: mock500Chunked }),
+      (err) => {
+        assert.match(err.message, /read\/write failed|storage/i);
+        assert.doesNotMatch(err.message, /失败/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      () => xfer.uploadFile(smallFile, {
+        fetch: async () => new Response(JSON.stringify({ error: "no space left on server" }), {
+          status: 507, headers: { "Content-Type": "application/json" },
+        }),
+      }),
+      (err) => {
+        assert.match(err.message, /space is full/i);
+        return true;
+      },
+    );
+  }
+
+  // 2. Proxy transient statuses 520-530 must be retried automatically.
+  {
+    const { xfer } = loadXferWithI18n("zh");
+    for (const status of [520, 522, 524, 530]) {
+      assert.equal(xfer._internal.isRetryableStatus(status), true, `HTTP ${status} must be retryable`);
+    }
+    let putCalls = 0;
+    const wantSHA = sha256Hex(bigPayload);
+    const res = await xfer.uploadFile(bigFile, {
+      chunkSize,
+      retryDelays: [1, 1],
+      fetch: async (url, opts) => {
+        const u = new URL(url, "http://localhost");
+        if (opts.method === "POST" && u.pathname.endsWith("/sessions")) {
+          return new Response(JSON.stringify({ id: "0123456789abcdef0123456789abcdef", offset: 0, size: bigPayload.length, chunk_size: chunkSize, chunk_hashes: [] }), {
+            status: 200, headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (opts.method === "PUT") {
+          putCalls++;
+          if (putCalls === 1) {
+            return new Response("origin unreachable", { status: 522 });
+          }
+          const off = Number(u.searchParams.get("offset"));
+          return new Response(JSON.stringify({ offset: off + chunkSize, size: bigPayload.length }), {
+            status: 200, headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ path: "/uploads/ok.bin", size: bigPayload.length, sha256: wantSHA }), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+    assert.equal(res.path, "/uploads/ok.bin");
+    assert.equal(putCalls, 3, "should retry 522 once and finish both chunks");
+  }
+
+  // 3. Old-node errors leaking local paths must be sanitized on browser side (chunked & direct).
+  {
+    const { xfer } = loadXferWithI18n("zh");
+    await assert.rejects(
+      () => xfer.uploadFile(smallFile, {
+        fetch: async () => new Response(JSON.stringify({ error: "open /data00/home/user/.duomu/.xfer/uploads/abc.part: read-only file system" }), {
+          status: 502, headers: { "Content-Type": "application/json" },
+        }),
+      }),
+      (err) => {
+        assert.doesNotMatch(err.message, /\/data00\/home|\.xfer/);
+        assert.match(err.message, /读写.*失败|存储.*失败/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      () => xfer.uploadFile(smallFile, {
+        fetch: async () => new Response(JSON.stringify({ error: "write /home/u/.duomu/uploads/20261230/f.bin: no space left on device" }), {
+          status: 502, headers: { "Content-Type": "application/json" },
+        }),
+      }),
+      (err) => {
+        assert.doesNotMatch(err.message, /\/home\/u|\.duomu/);
+        assert.match(err.message, /空间已满/);
+        return true;
+      },
+    );
   }
 });

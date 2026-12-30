@@ -51,6 +51,7 @@ func isXferRetryableStatus(code int) bool {
 	return code == http.StatusBadGateway ||
 		code == http.StatusServiceUnavailable ||
 		code == http.StatusGatewayTimeout ||
+		(code >= 520 && code <= 530) ||
 		code == http.StatusRequestTimeout ||
 		code == http.StatusTooManyRequests
 }
