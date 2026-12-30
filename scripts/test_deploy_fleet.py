@@ -23,6 +23,8 @@ class FakeFleet:
         self.lock = threading.Lock()
         self.versions = {"local": OLD, "a": OLD, "b": OLD, "r": OLD, "standby": OLD}
         self.offline = set()
+        self.agents = []  # (pane, name, machine)
+        self.workers = []
         self.events = []
         self.stage_error = {}  # target -> HTTP status
         self.switch_error = {}  # target -> (HTTP status, body)
@@ -51,17 +53,19 @@ class FakeFleet:
                 return {"version": self.versions["standby"], "machines": []}
             return {"version": self.versions["local"], "machines": [
                 {"id": name, "name": name, "local": name == "local", "online": name not in self.offline,
-                 "version": self.versions[name]} for name in ("local", "a", "b", "r")]}
+                 "version": self.versions[name]} for name in self.versions if name != "standby"]}
         if path == "/api/super/kb/settings" and self.versions["a"] == NEW:
             self.kb_reads += 1
             self.on_kb_read(self.kb_reads)
         if path == "/api/super":
             self.on_router_read()
-            return {"queued_router": self.queued, "router": self.router}
+            return {"queued_router": self.queued, "router": self.router, "workers": self.workers}
         return {"/api/ha/probe": {"role": self.standby_role}, 
                 "/api/ha/status": {"cold": {"machine_id": "a"}, "active_warm_id": self.active_warm,
                                    "warm_standbys": [{**row, "last_sync_at": self.syncs if row["id"] == "s" else 0} for row in self.warm]},
-                "/api/state": {"ok": True, "machines": [
+                "/api/state": {"ok": True, "agents": [
+                    {"pane_id": pane, "name": name, "machine": machine, "is_router": pane == self.router.get("pane_id")}
+                    for pane, name, machine in self.agents], "machines": [
                     {"id": name, "online": name not in self.offline, "version": version, "since": self.since.get(name, "t0")}
                     for name, version in self.versions.items()]},
                 "/api/super/kb/settings": {
@@ -84,6 +88,8 @@ class FakeFleet:
             return (400, {"error": self.snapshot_errors.pop(0)}) if self.snapshot_errors else (200, {})
         if side == "standby" and self.standby_claim not in (None, run):
             return 409, {"error": "正在升级", "code": "upgrade_running"}
+        if side == "standby":
+            self.standby_claim = run  # and it cannot be released
         action = {"/api/update/stage": "stage", "/api/update": "switch"}[path]
         self.events.append((action, target))
         if action == "stage" and target in self.stage_error:
@@ -148,7 +154,7 @@ class DeployFleetTests(unittest.TestCase):
         self.token = Path(directory.name, "token")
         self.token.write_text("secret\n", encoding="utf-8")
         for name, value in (("POLL_SECONDS", 0.01), ("KB_POLL_SECONDS", 0.02), ("KB_STEADY_SECONDS", 0.3), ("KB_TIMEOUT", 1.5),
-                            ("STEADY_SECONDS", 0.05), ("CLAIM_RENEW_SECONDS", 0.05), ("CLAIM_WAIT_SECONDS", 0.3), ("ROUTER_TIMEOUT", 2), ("SWITCH_TIMEOUT", 2), ("HUB_TIMEOUT", 2)):
+                            ("STEADY_SECONDS", 0.05), ("CLAIM_RENEW_SECONDS", 0.05), ("CLAIM_WAIT_SECONDS", 0.3), ("ROUTER_TIMEOUT", 2), ("SESSION_TIMEOUT", 0.2), ("SWITCH_TIMEOUT", 2), ("HUB_TIMEOUT", 2)):
             patch = mock.patch.object(deploy_fleet, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -179,6 +185,133 @@ class DeployFleetTests(unittest.TestCase):
         self.assertEqual(sorted(self.switched()[:2]), ["a", "b"])
         self.assertEqual(self.switched()[2:], ["r", "standby", "local"])
         self.assertEqual(set(self.fleet.versions.values()), {NEW})
+
+    def add_nodes(self, *names):
+        self.fleet.versions.update(dict.fromkeys(names, OLD))
+
+    def test_nodes_restart_in_batches(self):
+        for count, extra, sizes in ((6, (), [3, 3]), (4, (), [3, 1]), (2, (), [2]), (5, ("--batch-size", "2"), [2, 2, 1])):
+            with self.subTest(count=count, extra=extra):
+                self.fleet.__init__()
+                names = list("abcdef")[:count]
+                self.add_nodes(*names)
+                # Whatever restarts at once sees the same computers done before it.
+                batches, post = [], self.fleet.post
+
+                def record(side, path, query):
+                    if path == "/api/update" and query.get("machine", ["r"])[0] != "r":
+                        done = frozenset(name for name in names if self.fleet.since.get(name) == "back")
+                        batches.append((done, query["machine"][0]))
+                    return post(side, path, query)
+                self.fleet.post = record
+                states = deploy_fleet.Deployment.lost_sessions
+
+                def settled(deployment, nodes, before):
+                    self.fleet.since.update(dict.fromkeys(nodes, "back"))
+                    return states(deployment, nodes, before)
+                with mock.patch.object(deploy_fleet.Deployment, "lost_sessions", settled):
+                    code, output = self.deploy(*extra)
+                self.fleet.post = post
+                self.assertEqual(code, 0, output)
+                groups = {}
+                for done, name in batches:
+                    groups.setdefault(done, []).append(name)
+                self.assertEqual([len(group) for group in groups.values()], sizes)
+                self.assertEqual(self.switched()[-3:], ["r", "standby", "local"])
+                self.assertEqual(set(self.fleet.versions.values()), {NEW})
+
+        with self.assertRaises(SystemExit):
+            self.deploy("--batch-size", "0")
+
+    def test_a_failure_in_a_batch_stops_everything_after_it(self):
+        for broken, restarted in (("b", 3), ("e", 6)):
+            with self.subTest(broken):
+                self.fleet.__init__()
+                self.add_nodes(*"cdef")
+                self.fleet.switch_error[broken] = (500, {"error": "no"})
+                code, output = self.deploy()
+                self.assertEqual(code, 20, output)
+                self.assertIn(f"{broken}: HTTP 500", output)
+                self.assertEqual(sorted(self.switched()), list("abcdef")[:restarted])
+
+                # The same command, at once: the standby still holds the first run.
+                self.fleet.switch_error.clear()
+                self.fleet.events.clear()
+                started = time.monotonic()
+                with mock.patch.object(deploy_fleet, "CLAIM_WAIT_SECONDS", 0):
+                    code, output = self.deploy()
+                self.assertEqual(code, 0, output)
+                self.assertEqual(sorted(self.switched()[:-3]), sorted({*"abcdef"} - ({*"abcdef"[:restarted]} - {broken})))
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_batch_that_loses_a_session_stops_the_deployment(self):
+        gone = {"name": "task", "pane_id": "p9@b", "ended": True, "status": "gone"}
+        for name, worker, expected in (
+            ("a person's session", [], 20), ("a worker that disappeared", [gone], 20),
+            ("stopped", [{**gone, "stopped": True}], 0), ("asleep", [{**gone, "pane_id": "", "hibernated": True}], 0),
+            ("resumed elsewhere", [{**gone, "pane_id": "p10@b"}], 0),
+        ):
+            with self.subTest(name):
+                self.fleet.__init__()
+                self.add_nodes(*"cd")
+                self.fleet.agents = [("p8@a", "other", "a"), ("p9@b", "task", "b"), ("p1", "duomu", "r")]
+                self.fleet.workers = worker
+
+                def lose(target):
+                    if target == "b":
+                        self.fleet.agents.pop(1)
+                self.fleet.on_switch = lose
+                code, output = self.deploy()
+                self.assertEqual(code, expected, output)
+                if expected:
+                    self.assertIn("sessions are gone: task (p9@b)", output)
+                    self.assertEqual(sorted(self.switched()), list("abc"))
+
+    def test_a_session_listed_late_is_not_lost(self):
+        self.fleet.agents = [("p9@b", "task", "b")]
+
+        def hide(target):
+            if target == "b":
+                agents, self.fleet.agents = self.fleet.agents, []
+                self.later("agents", agents)
+        self.fleet.on_switch = hide
+        with mock.patch.object(deploy_fleet, "SESSION_TIMEOUT", 2):
+            code, output = self.deploy()
+        self.assertEqual(code, 0, output)
+
+    def test_the_knowledge_base_settles_while_later_batches_restart(self):
+        self.add_nodes(*"cdefg")
+        self.fleet.kb["machine"] = "g"
+
+        def read(count):
+            self.fleet.syncs = count
+        self.fleet.on_kb_read = read
+        code, output = self.deploy()
+        self.assertEqual(code, 0, output)
+        self.assertIn("g", self.switched()[:3])
+        times = json.loads(output.split('{"seconds": ')[1].split("}")[0] + "}")
+        self.assertLess(times["knowledge base settling"], 0.25)  # the window is 0.3 s
+
+    def test_a_rerun_still_waits_for_the_knowledge_base(self):
+        def broken(count):
+            self.fleet.syncs = count
+            self.fleet.kb["pending"] = 1
+        self.fleet.versions["a"] = NEW  # by the run that failed
+        self.fleet.kb["machine"] = "a"
+        self.fleet.on_kb_read = broken
+        with mock.patch.object(deploy_fleet, "KB_TIMEOUT", 0.6):
+            code, output = self.deploy()
+        self.assertEqual(code, 20, output)
+        self.assertIn("the knowledge base did not settle", output)
+        self.assertEqual(self.switched(), ["b", "r", "standby"])
+
+        self.fleet.kb["pending"] = 0
+        self.fleet.on_kb_read = lambda count: setattr(self.fleet, "syncs", count)
+        started = time.monotonic()
+        code, output = self.deploy()
+        self.assertEqual(code, 0, output)
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        self.assertEqual(self.switched()[-1], "local")
 
     def test_a_failed_download_or_backup_restarts_nothing(self):
         for name, prepare in (
@@ -366,7 +499,7 @@ class DeployFleetTests(unittest.TestCase):
                 code, output = self.deploy()
                 self.assertEqual(code, 30, output)
                 self.assertIn(expected, output)
-                self.assertEqual(self.fleet.events, [])
+                self.assertEqual(self.switched(), [])
 
     def test_only_the_standby_in_use_has_to_sync(self):
         def syncs(count):
@@ -488,7 +621,7 @@ class DeployFleetTests(unittest.TestCase):
         del self.fleet.router["pane_id"]
         code, output = self.deploy()
         self.assertEqual(code, 10, output)
-        self.assertEqual(self.fleet.events, [])
+        self.assertEqual(self.switched(), [])
 
     def test_a_different_public_page_fails_the_deployment(self):
         self.fleet.public_body = b"old page"
