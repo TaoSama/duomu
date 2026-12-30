@@ -76,6 +76,7 @@ globalThis.DuomuI18n?.add({
     "conv.retryStarted": ["已切至 {channel} 重试", "Retrying on {channel}"],
     "conv.retryAlreadyAnswered": ["该请求已发出或正在发送答复，无法重复重试", "This request was already answered or is being sent"],
     "conv.retryFailed": ["换通道重试失败", "Failed to switch channel and retry"],
+    "conv.retryAnswerSent": ["回答已经写好，已直接发回", "The answer was ready and has been sent back"],
     "conv.retryOldSessionRunning": ["旧会话还在运行，先停掉它再重试", "The previous session is still running — stop it first, then retry"],
     "conv.retryOpenOldSession": ["打开旧会话", "Open session"],
 

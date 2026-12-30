@@ -718,7 +718,8 @@ func (sp *Super) convRestrictMachineLocked(c InboxConv) *string {
 // pickDedicatedFallbackTargetLocked picks a fallback target for a dedicated
 // conversation. When DispatchFailover is configured it walks DispatchFailover.Chain
 // (#1 -> #2 -> #3) without touching sp.routerFallback; otherwise it preserves
-// the legacy read-only borrow from main active / RouterFailover slot #1.
+// the legacy read-only borrow from main active / RouterFailover slot #1, the
+// latter only while RouterFailover is enabled.
 func (sp *Super) pickDedicatedFallbackTargetLocked(failed routerTargetRef, now time.Time) (convChannelTarget, bool) {
 	return sp.pickDedicatedFallbackTargetForConvLocked(failed, nil, nil, now)
 }
@@ -753,6 +754,9 @@ func (sp *Super) pickDedicatedFallbackTargetForConvLocked(failed routerTargetRef
 			sp.convTargetAvailableLocked(active, now) {
 			return toTarget(active), true
 		}
+	}
+	if !sp.st.Settings.RouterFailover.Enabled {
+		return convChannelTarget{}, false // only following the main channel needs no switch
 	}
 	for _, s := range sp.st.Settings.RouterFailover.Chain {
 		if !s.Enabled {
@@ -792,11 +796,11 @@ func (sp *Super) shouldReturnConvWorkerToDispatchLocked(w *Worker, c InboxConv) 
 	return !sp.targetKnownQuotaLimitedLocked(dispatch, sp.now())
 }
 
-func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, markFallbackTried bool) bool {
-	return sp.requeueConvTriggerWithTriedLocked(t, target, markFallbackTried, nil)
+func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, markFallbackTried, priorWork bool) bool {
+	return sp.requeueConvTriggerWithTriedLocked(t, target, markFallbackTried, nil, priorWork)
 }
 
-func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string) bool {
+func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string, priorWork bool) bool {
 	if t == nil {
 		return false
 	}
@@ -822,7 +826,13 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 		if len(triedKeys) > 0 {
 			tr.ConvTriedChannels = slices.Clone(triedKeys)
 		}
+		tr.ConvPriorWork = tr.ConvPriorWork || priorWork // only a click passes priorWork
+		tr.ConvAutoSwitched = ""
+		if !target.Manual {
+			tr.ConvAutoSwitched = routerFallbackLabel(target.targetRef())
+		}
 		tr.ConvRetried = true
+		tr.ConvAttempt++
 		if target.Manual {
 			tr.ConvManualChannel = true
 		}
@@ -864,6 +874,7 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 		tr.RetryAt = time.Time{}
 		tr.RetryHoldUntil = time.Time{}
 		tr.ConvRetried = true
+		tr.ConvAttempt++
 		tr.ConvSameChannelKey = sameKey
 		tr.ConvSameChannelRetries = nextAttempt
 		tr.ConvRetryWorker = nil
@@ -879,6 +890,16 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 	sp.changed()
 	sp.wakeRouterLoop()
 	return true
+}
+
+// convAutoSwitchOnLocked reports whether the person turned on a backup chain a
+// running request may switch to by itself: the dispatch one, or the main one it
+// borrows from. Starting a session on the main channel is not a switch and does
+// not ask.
+func (sp *Super) convAutoSwitchOnLocked() bool {
+	main := sp.st.Settings.RouterFailover
+	return sp.dispatchFailoverConfiguredLocked() ||
+		main.Enabled && slices.ContainsFunc(main.Chain, func(s RouterFallbackTarget) bool { return s.Enabled })
 }
 
 func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
@@ -925,6 +946,9 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 	if sp.s == nil || sp.s.ext == nil || request == nil || isConvAuthError(msg) {
 		return nil, false
 	}
+	if w != nil && !sp.convAutoSwitchOnLocked() { // w is nil while a session starts
+		return nil, false
+	}
 	c, ok := sp.s.ext.store.conv(convID)
 	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
@@ -948,6 +972,10 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		return nil, false
 	} else if plan.hasPartialHistory() {
 		sp.trimTriggerOwnerApprovedLocked(request, plan.Pending)
+	}
+	if sp.convAutoReplayBlockedLocked(request) {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		return nil, false
 	}
 	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
 	failedNorm := normalizedConvTarget(failed)
@@ -1032,7 +1060,7 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 	if !ok {
 		return nil, false
 	}
-	if !sp.requeueConvTriggerWithTriedLocked(request, target, true, tried) {
+	if !sp.requeueConvTriggerWithTriedLocked(request, target, true, tried, false) {
 		return nil, false
 	}
 	if w != nil {
@@ -1092,15 +1120,26 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 	}
 	topic := topicOf(request.Thread)
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Ended || w.Stopped || w.stopping {
-		sp.mu.Unlock()
-		return false, false
-	}
-	if sp.convRetryInFlight[request.ID] {
-		sp.mu.Unlock()
-		return false, false
-	}
 	failed := workerTargetRef(w)
+	turn, current := sp.bindConvTurnLocked(w, request)
+	on := sp.convAutoSwitchOnLocked()
+	seen := *w
+	seen.ConvTrigger = request.ID
+	sp.mu.Unlock()
+	if !current || !on {
+		return false, false
+	}
+	unstarted := sp.proveConvTurn(ctx, turn).failedBeforeWork()
+	sp.mu.Lock()
+	if w.Ended || w.Stopped || w.stopping || sp.convRetryInFlight[request.ID] || !sp.convTurnCurrentLocked(turn) {
+		sp.mu.Unlock()
+		return false, false
+	}
+	if !unstarted {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.mu.Unlock()
+		return false, false
+	}
 	c, ok := sp.s.ext.store.conv(convID)
 	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
@@ -1121,6 +1160,11 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 		sp.mu.Unlock()
 		return false, false
 	} else if plan.noPending() || plan.Uncertain > 0 {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.mu.Unlock()
+		return false, false
+	}
+	if sp.convAutoReplayBlockedLocked(request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		sp.mu.Unlock()
 		return false, false
@@ -1165,6 +1209,11 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 	sp.mu.Unlock()
 
 	res := sp.stopConvWorkersForRetry(ctx, stopTargets, request.ID)
+	var last turnProof
+	answer := ""
+	if res.Stopped {
+		last, answer = sp.readStoppedConvTurn(ctx, turn, seen)
+	}
 
 	sp.mu.Lock()
 	delete(sp.convRetryInFlight, request.ID)
@@ -1185,6 +1234,26 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 		sp.notifyConvOldSessionStillRunningLocked(stillLive[0], convID, request.ID)
 		sp.mu.Unlock()
 		return false, true
+	}
+	// The lock is held from here through the requeue, so this is also the check
+	// at commit.
+	if !sp.convTurnCurrentLocked(turn) {
+		sp.mu.Unlock()
+		return false, false
+	}
+	if !last.failedBeforeWork() {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		w.RuntimeError, w.LastError, w.LastFailedTrigger = true, msg, request.ID
+		sp.changed()
+		if answer == "" {
+			sp.mu.Unlock()
+			return false, false
+		}
+		answered := sp.convAnsweringLocked(request.ID)
+		sp.mu.Unlock()
+		defer answered()
+		sp.sendConvAnswer(ctx, w, &seen, request, answer)
+		return true, false // settled: the answer went out, or its own card is up
 	}
 	liveReq := request
 	if reloaded, err := sp.deliveryTriggerLocked(request.ID); err == nil && reloaded != nil {

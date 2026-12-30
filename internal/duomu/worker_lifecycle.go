@@ -206,11 +206,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		// answer, sent back to that chat, not a report for the Router.
 		// Only its own words go out: never the screen, and never Duomu's
 		// internal errors (which stay in Duomu for the human).
-		replyTrigger := ""
-		if request != nil && request.LarkRequest != nil {
-			replyTrigger = request.ID
-		}
-		reply := sp.convLastReplyDetails(ctx, &snapshot, replyTrigger)
+		reply := sp.convLastReplyDetails(ctx, &snapshot, request.replyAnchor())
 		text, _ := reply.finalAnswer()
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		msg := ""
@@ -304,6 +300,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		cur := sp.st.Workers[snapshot.Name]
 		staleness := cur != nil && (cur != w || !cur.CreatedAt.Equal(snapshot.CreatedAt) || cur.Ended ||
 			cur.PaneID != snapshot.PaneID || cur.Session != snapshot.Session || cur.ConvTrigger != trigger)
+		if !staleness {
+			defer sp.convAnsweringLocked(trigger)()
+		}
 		sp.mu.Unlock()
 		if staleness {
 			// A newer turn already owns the pane: publishing this transcript
@@ -437,6 +436,9 @@ func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *T
 		log.Printf("worker %s: send the answer back: %v", seen.Name, err)
 		sp.settleTimerRunForWorker(seen.Name, trigger, timerRunStatusFailed, "发回外部会话失败", err.Error())
 		if out == nil {
+			if !errors.Is(err, errDuplicateTriggerReply) && !errors.Is(err, errLarkCredential) {
+				sp.keepUnsentConvAnswer(trigger, text)
+			}
 			sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
 		}
 		if !errors.Is(err, errLarkCredential) && !errors.Is(err, errDuplicateTriggerReply) {
@@ -446,6 +448,7 @@ func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *T
 	}
 	sp.settleTimerRunForWorker(seen.Name, trigger, timerRunStatusOK, text, "")
 	sp.clearWorkerConvSuccess(w, trigger)
+	sp.noteConvAutoSwitched(seen.Conv, trigger)
 	return true
 }
 
@@ -474,6 +477,9 @@ func (sp *Super) settleExitedConvTurn(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
 	_, current := sp.workerMatchesGenerationLocked(seen.Name, w, seen.CreatedAt)
 	current = current && w.ConvTrigger == seen.ConvTrigger && w.Session == seen.Session
+	if current {
+		defer sp.convAnsweringLocked(seen.ConvTrigger)()
+	}
 	sp.mu.Unlock()
 	if current {
 		queued := sp.sendConvAnswer(ctx, w, &seen, request, text)

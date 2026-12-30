@@ -175,6 +175,7 @@
     s = s.replace(/^该外部会话在回复前已停止，这条请求未发回外部会话。$/, "This external conversation was stopped before replying, so this request was not sent back.");
     s = s.replace(/^「(.+?)」的旧会话还在运行，先停掉它再重试$/, "The previous session for “$1” is still running — stop it first, then retry");
     s = s.replace(/^旧会话还在运行，先停掉它再重试$/, "The previous session is still running — stop it first, then retry");
+    s = s.replace(/^已自动换到 (.+) 答完 · 「(.+)」$/, "Switched to $1, answered · “$2”");
     const partialRetry = s.match(/^已切至 (.+?) 只重试未办确认动作（([^）]+)）：(.+)$/);
     if (partialRetry) {
       return `Switched to ${partialRetry[1]} to retry pending confirmed actions only (${localizeConfirmCounts(partialRetry[2])}): ${localizeConfirmItems(partialRetry[3])}`;
@@ -300,6 +301,8 @@
       "所选备用通道已变更，请重新选择": "The selected backup channel changed — please choose another",
       "该请求已发出或正在发送答复，无法重复重试": "A reply for this request has already been sent or is in progress",
       "旧会话还在运行，先停掉它再重试": "The previous session is still running — stop it first, then retry",
+      "回答已经写好，但没能发回，请稍后再试": "The answer is ready but couldn't be sent back. Try again shortly",
+      "这一轮已经对外执行过动作，不能再换通道重试": "This turn already took an outside action, so it can't be retried on another channel",
       "这个确认动作已经办过了，无需再重试": "This confirmed action has already been completed — no need to retry",
       "这个确认动作结果不明，暂不重放，请先到飞书核对是否已发出": "Outcome of this confirmed action is uncertain — not replaying. Please check Feishu first.",
       "未知通道，请刷新后重试": "Unknown channel — refresh and try again",

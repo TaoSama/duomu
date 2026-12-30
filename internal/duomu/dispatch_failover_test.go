@@ -230,6 +230,7 @@ func TestDispatchFailoverMultiSlotProgressionAndNoLoop(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Workers[w0.Name] = w0
 	sp.mu.Unlock()
+	proveConvTurn(sp, w0, trig)
 	if !sp.tryAutoFallbackConv(w0, trig, "API Error: 429 quota exceeded") {
 		t.Fatal("hop 1 (default -> disp-1) failed")
 	}
@@ -254,6 +255,7 @@ func TestDispatchFailoverMultiSlotProgressionAndNoLoop(t *testing.T) {
 	trig.ConvChannel = nil
 	sp.st.Workers[w1.Name] = w1
 	sp.mu.Unlock()
+	proveConvTurn(sp, w1, trig)
 	if !sp.tryAutoFallbackConv(w1, trig, "API Error: 429 weekly limit reached") {
 		t.Fatal("hop 2 (disp-1 -> disp-2) failed")
 	}
@@ -270,6 +272,7 @@ func TestDispatchFailoverMultiSlotProgressionAndNoLoop(t *testing.T) {
 	trig.ConvChannel = nil
 	sp.st.Workers[w2.Name] = w2
 	sp.mu.Unlock()
+	proveConvTurn(sp, w2, trig)
 	if !sp.tryAutoFallbackConv(w2, trig, "API Error: 429 usage limit") {
 		t.Fatal("hop 3 (disp-2 -> disp-3) failed")
 	}
@@ -286,6 +289,7 @@ func TestDispatchFailoverMultiSlotProgressionAndNoLoop(t *testing.T) {
 	trig.ConvChannel = nil
 	sp.st.Workers[w3.Name] = w3
 	sp.mu.Unlock()
+	proveConvTurn(sp, w3, trig)
 	if sp.tryAutoFallbackConv(w3, trig, "API Error: 429 quota exhausted") {
 		t.Fatalf("hop 4 must stop after all dispatch slots tried, got ConvChannel=%+v", trig.ConvChannel)
 	}
@@ -351,6 +355,7 @@ func TestDispatchFailoverLarkBotProfileAndLimitToCwd(t *testing.T) {
 	sp.st.Workers[wA.Name] = wA
 	sp.mu.Unlock()
 
+	proveConvTurn(sp, wA, trigA)
 	if !sp.tryAutoFallbackConv(wA, trigA, "API Error: 429 quota exceeded") {
 		t.Fatal("lark-bot with LimitToCwd must auto-fallback to same-machine dispatch slot local-2")
 	}

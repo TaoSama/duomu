@@ -176,7 +176,11 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 			confirmSettled = true
 		}
 	}
+	var recorded int64
 	settleConfirm := func(execErr error) {
+		if recorded != 0 && ownerConfirmErrIsDefiniteNotSent(execErr) {
+			dropTriggerAction(h.sp.db, recorded)
+		}
 		if confirmClaim == nil || confirmSettled {
 			return
 		}
@@ -216,6 +220,12 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	}
 	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
 		return nil, h.askOwnerConfirm(id, name, args, scope)
+	}
+	if !confirmed && a.actsOutside() && scope != nil && scope.OwnerRequest != "" {
+		var err error
+		if recorded, err = recordTriggerAction(h.sp.db, scope.OwnerRequest, id+"."+name, h.sp.now()); err != nil {
+			return nil, extproto.Errorf(extproto.ErrInternal, "没能记下这个动作，已停止执行：%v", err)
+		}
 	}
 	if m.Runtime.Feature == featureUsage {
 		ctx, cancel := context.WithTimeout(ctx, h.usageActionWait(a, name, args))

@@ -85,6 +85,7 @@ type Worker struct {
 	BotAgentLaunch    string    `json:"bot_agent_launch,omitempty"`
 	BotAgentRetiring  bool      `json:"bot_agent_retiring,omitempty"`
 	ConvTrigger       string    `json:"conv_trigger,omitempty"`
+	ConvAttempt       uint64    `json:"conv_attempt,omitempty"`
 	ConvStartedAt     time.Time `json:"conv_started_at,omitzero"`
 	ConvProgressAt    time.Time `json:"conv_progress_at,omitzero"`
 	ConvProgressRef   string    `json:"conv_progress_ref,omitempty"`

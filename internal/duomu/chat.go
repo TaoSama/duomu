@@ -355,7 +355,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		return false
 	}
 	if e.Type == "queue-operation" {
-		t.updateClaudeQueue(e.Operation, e.CommandUUID, promptText(e.Content))
+		t.updateClaudeQueue(e.Operation, e.CommandUUID, hideConvPriorWorkNote(promptText(e.Content)))
 		return false // Live queue entries do not enter transcript history.
 	}
 	t.setTurnCwd(e.Cwd)
@@ -1817,6 +1817,10 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 	wantOutcome := r.URL.Query().Get("outcome") == "1"
 	after := r.URL.Query().Get("after") // where the request was delivered, not checked against the reply
 	reqSession := strings.TrimSpace(r.URL.Query().Get("session"))
+	if r.URL.Query().Get("proof") == "1" {
+		writeJSON(w, http.StatusOK, map[string]any{"proof": s.localTurnProof(r.Context(), id, r.URL.Query().Get("kind"), reqSession, trigger)})
+		return
+	}
 	screen := trigger == "" && r.URL.Query().Get("screen") != "0" && !s.privateWorkbenchPane(id)
 	var cwd string
 	knownPublic := false

@@ -517,6 +517,10 @@ duomuApp.register(function* (shared) {
       }
       if (shared.view === "pane") shared.renderHead?.();
       if (shared.view === "collie") shared.renderSuper?.(); else shared.tabShell?.parkedStale("chat");
+      if (res?.answer_sent) {
+        (0, shared.toast)(globalThis.DuomuI18n?.t("conv.retryAnswerSent") ?? "回答已经写好，已直接发回");
+        return;
+      }
       const shown = res?.channel || label;
       (0, shared.toast)(globalThis.DuomuI18n?.t("conv.retryStarted", { channel: shown }) ?? `已切至 ${shown} 重试`);
     } catch (err) {
