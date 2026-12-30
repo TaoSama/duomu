@@ -169,19 +169,23 @@ test("the rest is drawn in pieces, and a key pressed between two of them starts 
     let clock = 0;
     performance.now = () => clock += 1000;
     side.type("");
-    let turns = 0, sizes = new Set();
-    while (side.box.style.height) { await side.frame(); turns++; sizes.add(side.box.querySelectorAll("li").length); }
+    // Each piece is its own task, and this hears of every one however long a frame takes.
+    const sizes = [], pieces = new MutationObserver(() => sizes.push(side.box.querySelectorAll("li").length));
+    pieces.observe(side.box, { subtree: true, childList: true });
+    await side.rest();
+    pieces.disconnect();
     const whole = side.all();
     side.type("7"); await side.rest();
-    side.type(""); await side.frame(); await side.frame();
+    side.type("");
+    await new Promise((done) => new MutationObserver((_, piece) => { piece.disconnect(); done(); }).observe(side.box, { subtree: true, childList: true }));
     const partial = side.box.style.height !== "";
     side.type("a"); await side.rest();
     performance.now = now;
     const next = side.all(), fresh = side.fresh();
     side.type(""); await side.rest();
-    return { turns, sizes: sizes.size, partial, next, fresh, whole, wholeFresh: side.fresh() };
+    return { sizes, partial, next, fresh, whole, wholeFresh: side.fresh() };
   });
-  assert.ok(seen.turns > 2 && seen.sizes > 2, `drawn in ${seen.sizes} pieces`);
+  assert.ok(new Set(seen.sizes).size > 2, `the list grew like this: ${seen.sizes}`);
   assert.equal(seen.partial, true);
   assert.deepEqual(seen.next, seen.fresh);
   assert.deepEqual(seen.whole, seen.wholeFresh);
