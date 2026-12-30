@@ -119,6 +119,9 @@ func TestLaunchHerdrServerLeavesItToHerdrHost(t *testing.T) {
 	started := filepath.Join(dir, "herdr.args")
 	bin := writeHerdrTestCommand(t, dir, "herdr", "printf '%s\\n' \"$@\" > herdr.args\n")
 
+	wasGrace := herdrHostGrace
+	t.Cleanup(func() { herdrHostGrace = wasGrace })
+	herdrHostGrace = time.Hour // never reach the real launchctl
 	herdrHostInstalled = func(string) bool { return true }
 	if !launchHerdrServer(bin, dir) {
 		t.Fatal("caller must wait for the herdr that herdr-host starts")
@@ -215,6 +218,51 @@ func TestHerdrHostOwnsHerdrWhileItsPlistExists(t *testing.T) {
 	}
 	if herdrHostPlistExists(home) {
 		t.Fatal("still counted as set up after removal")
+	}
+}
+
+func TestReviveHerdrHost(t *testing.T) {
+	was := launchctl
+	t.Cleanup(func() { launchctl = was; herdrHostTrouble.Store("") })
+	failed := errors.New("exit status 5")
+	for _, tc := range []struct {
+		name      string
+		dial      error
+		loaded    []bool // at each `launchctl print`
+		bootstrap error
+		want      string // launchctl commands
+		trouble   bool
+	}{
+		{name: "herdr came up", want: ""},
+		{name: "not loaded", dial: syscall.ENOENT, loaded: []bool{false}, want: "print bootstrap"},
+		{name: "disabled", dial: syscall.ENOENT, loaded: []bool{false, false}, bootstrap: failed, want: "print bootstrap print", trouble: true},
+		{name: "loaded late at login", dial: syscall.ENOENT, loaded: []bool{true}, want: "print"},
+		{name: "loaded in between", dial: syscall.ECONNREFUSED, loaded: []bool{false, true}, bootstrap: failed, want: "print bootstrap print"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			prints := 0
+			launchctl = func(args ...string) error {
+				calls = append(calls, args[0])
+				if args[0] == "bootstrap" {
+					return tc.bootstrap
+				}
+				prints++
+				if !tc.loaded[prints-1] {
+					return errors.New("exit status 113")
+				}
+				return nil
+			}
+			herdrHostTrouble.Store("from before")
+			reviveHerdrHost("/home/user", func() error { return tc.dial })
+			if got := strings.Join(calls, " "); got != tc.want {
+				t.Fatalf("launchctl %q, want %q", got, tc.want)
+			}
+			err := withHerdrHostTrouble(syscall.ENOENT)
+			if !herdrNotListening(err) || strings.Contains(err.Error(), "登录项") != tc.trouble || strings.Contains(err.Error(), "from before") {
+				t.Fatalf("dial error = %v, want a hint: %v", err, tc.trouble)
+			}
+		})
 	}
 }
 

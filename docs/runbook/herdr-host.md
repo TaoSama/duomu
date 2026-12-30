@@ -149,4 +149,6 @@ launchctl bootout "gui/$(id -u)/com.duomu.herdr-host"
 rm ~/Library/LaunchAgents/com.duomu.herdr-host.plist
 ```
 
-两条都要执行：只要这个 plist 还在，node 和 hub 就不会自己启动 herdr。没加载时第一条会报错，不用管。用安装脚本换回不带 `herdr-host` 的旧版时，脚本会删掉 plist，但不卸载正在运行的任务。正在运行的 herdr 不受影响，以后仍由 node 或 hub 启动它。重跑 `install.sh node` 或 `hub` 会再装回来。最后在系统设置里关掉 `duomu` 的权限。
+两条都要执行：只要这个 plist 还在，node 和 hub 就不会自己启动 herdr。没加载时第一条会报错，不用管。降级到不带 `herdr-host` 的旧版时，要手动删除这个 plist。正在运行的 herdr 不受影响，以后仍由 node 或 hub 启动它。重跑 `install.sh node` 或 `hub` 会再装回来。最后在系统设置里关掉 `duomu` 的权限。
+
+plist 还在、任务却没加载时，node 和 hub 等 10 秒后会补加载一次。被停用等原因加载不了，会在日志和 herdr 连接错误里说明怎么处理，不会自己启动 herdr。

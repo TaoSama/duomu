@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -223,7 +225,48 @@ var herdrHostInstalled = func(home string) bool {
 	return runtime.GOOS == "darwin" && herdrHostPlistExists(home)
 }
 
+func herdrHostPlist(home string) string {
+	return filepath.Join(home, "Library", "LaunchAgents", herdrHostLabel+".plist")
+}
+
 func herdrHostPlistExists(home string) bool {
-	_, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", herdrHostLabel+".plist"))
+	_, err := os.Stat(herdrHostPlist(home))
 	return err == nil
+}
+
+// launchd may load herdr-host seconds after node at login.
+var herdrHostGrace = 10 * time.Second
+
+// herdrHostTrouble says why herdr-host isn't there to start herdr ("" if fine).
+var herdrHostTrouble atomic.Value
+
+func withHerdrHostTrouble(err error) error {
+	if trouble, _ := herdrHostTrouble.Load().(string); trouble != "" {
+		return fmt.Errorf("%w（%s）", err, trouble)
+	}
+	return err
+}
+
+var launchctl = func(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), herdrHostTimeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "/bin/launchctl", args...).Run()
+}
+
+// reviveHerdrHost loads herdr-host when herdr is still down after launchd had
+// time to do so. It never starts herdr itself: that would miss the permission.
+func reviveHerdrHost(home string, dial func() error) {
+	trouble := ""
+	domain, plist := "gui/"+strconv.Itoa(os.Getuid()), herdrHostPlist(home)
+	loaded := func() bool { return launchctl("print", domain+"/"+herdrHostLabel) == nil }
+	if herdrNotListening(dial()) && !loaded() {
+		// Fails when it is disabled, or when launchd got to it just now.
+		if err := launchctl("bootstrap", domain, plist); err == nil {
+			log.Print("herdr-host was not loaded: loaded it")
+		} else if !loaded() {
+			trouble = "herdr-host 没有运行，也加载不了，可能在系统设置的「登录项」里被停用。请重新允许它并重跑安装脚本，或删除 " + plist + " 改由 Duomu 直接启动 herdr"
+			log.Printf("herdr-host: %v: %s", err, trouble)
+		}
+	}
+	herdrHostTrouble.Store(trouble)
 }
