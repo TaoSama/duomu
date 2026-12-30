@@ -780,6 +780,9 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 			if !in.hasMeaningfulText && len(loadedImages) == 0 {
 				return "", errSmallModelPureImageLoadFailed
 			}
+			if !sm.verifyCandidateBeforeSend(cand) {
+				return "", errSmallModelCandidateStale
+			}
 			cctx, cancel = newAttemptCtx(attemptTO, false)
 			call.localImagePaths = nil
 			call.localImageBudget = 0
@@ -807,6 +810,9 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 			stoppedEarly = true
 			break
 		}
+		if !sm.verifyCandidateBeforeSend(cand) {
+			continue
+		}
 		attempted++
 		lastKey, lastProxy = cand.APIKey, cand.Provider.ProxyURL
 		attemptTO := smallModelAttemptTimeout(budgetCtx, primaryTO, backupTO, idx, len(visionCandidates), cand.IsPrimary, primarySkipped)
@@ -815,6 +821,9 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 		reply, err := callOne(cand, attemptTO, true, prompt)
 		if errors.Is(err, errSmallModelPureImageLoadFailed) {
 			return IngressSemanticResult{LatencyMs: time.Since(start).Milliseconds()}, errSmallModelPureImageLoadFailed
+		}
+		if errors.Is(err, errSmallModelCandidateStale) {
+			continue
 		}
 
 		if err != nil && smallModelFailoverShouldFallbackTextOnly(err) && ctx.Err() == nil && budgetCtx.Err() == nil {
@@ -899,6 +908,9 @@ func (sm *smallModelHost) classifyWithFailover(ctx context.Context, in classifyF
 							lastErr = budgetCtx.Err()
 						}
 						break
+					}
+					if !sm.verifyCandidateBeforeSend(cand) {
+						continue
 					}
 					attempted++
 					lastKey, lastProxy = cand.APIKey, cand.Provider.ProxyURL

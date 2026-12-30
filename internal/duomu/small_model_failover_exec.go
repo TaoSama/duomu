@@ -273,6 +273,61 @@ func smallModelAttemptTimeout(budgetCtx context.Context, base, backup time.Durat
 	return attemptTO
 }
 
+var errSmallModelCandidateStale = errors.New("小模型候选通道配置已变更")
+
+// verifyCandidateBeforeSend re-checks live failover policy, provider existence,
+// model availability, API key equality, and provider config epoch right before
+// an outbound attempt is dispatched. Callers skip any candidate that no longer
+// matches so credentials disabled, deleted, or rotated while an earlier attempt
+// was in flight are never sent.
+func (sm *smallModelHost) verifyCandidateBeforeSend(cand smallModelCandidate) bool {
+	if sm == nil {
+		return false
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if cand.ConfigEpoch != 0 && sm.currentProviderEpochLocked(cand.Provider.ID) != cand.ConfigEpoch {
+		return false
+	}
+	var liveProv SmallModelProvider
+	found := false
+	for _, p := range sm.providers {
+		if p.ID == cand.Provider.ID {
+			liveProv = p
+			found = true
+			break
+		}
+	}
+	if !found ||
+		liveProv.Protocol != cand.Provider.Protocol ||
+		liveProv.BaseURL != cand.Provider.BaseURL ||
+		liveProv.ProxyURL != cand.Provider.ProxyURL ||
+		!providerSupportsModel(liveProv, cand.Model) {
+		return false
+	}
+	secrets := sm.readSecretsLocked()
+	liveKey := strings.TrimSpace(secrets[cand.Provider.ID])
+	if liveKey == "" || liveKey != strings.TrimSpace(cand.APIKey) {
+		return false
+	}
+	if !cand.IsPrimary {
+		if !sm.failoverPolicy.Enabled {
+			return false
+		}
+		matched := false
+		for _, slot := range sm.failoverPolicy.Chain {
+			if slot.Enabled && slot.ID == cand.SlotID && slot.ProviderID == cand.Provider.ID && slot.Model == cand.Model {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
 // callWithFallback runs a non-streaming small-model call with the global
 // fallback chain when enabled and at least one runnable distinct backup exists.
 // Otherwise it executes the exact single-provider call path with zero extra state.
@@ -373,6 +428,9 @@ func (sm *smallModelHost) callWithFallback(ctx context.Context, opts smallModelF
 				lastErr = budgetCtx.Err()
 			}
 			break
+		}
+		if !sm.verifyCandidateBeforeSend(cand) {
+			continue
 		}
 		attempted++
 		lastProv, lastKey = cand.Provider, cand.APIKey
@@ -618,6 +676,9 @@ func (sm *smallModelHost) callStreamWithFallback(
 				lastErr = budgetCtx.Err()
 			}
 			break
+		}
+		if !sm.verifyCandidateBeforeSend(cand) {
+			continue
 		}
 		attempted++
 		lastModel = cand.Model

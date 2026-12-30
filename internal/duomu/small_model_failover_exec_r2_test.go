@@ -904,3 +904,162 @@ func TestSmallModelFailoverExecR3_P2_PrimaryFailCaughtByBackupResetsRecoveryStre
 		t.Fatalf("expected small_model_ok after 3 genuine consecutive primary successes")
 	}
 }
+
+// R4: Re-verify backup eligibility (failover/slot enabled, provider & model
+// still exist, API key & config epoch unchanged) right before every outbound
+// backup send across non-stream, stream, and classify paths.
+func TestSmallModelFailoverExecR4_RecheckBackupBeforeSend(t *testing.T) {
+	modes := []string{"disable", "delete", "rotate_key", "unchanged"}
+	paths := []string{"non_stream", "stream", "classify"}
+
+	for _, pathName := range paths {
+		for _, mode := range modes {
+			t.Run(pathName+"/"+mode, func(t *testing.T) {
+				primEntered := make(chan struct{})
+				releasePrim := make(chan struct{})
+				var primHits atomic.Int32
+				var bakHits atomic.Int32
+
+				primSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if primHits.Add(1) == 1 {
+						close(primEntered)
+						<-releasePrim
+					}
+					http.Error(w, `{"error":{"message":"insufficient quota"}}`, http.StatusPaymentRequired)
+				}))
+				defer primSrv.Close()
+
+				bakSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					bakHits.Add(1)
+					if pathName == "stream" {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"backup-ok\"}}]}\n\n"))
+						_, _ = w.Write([]byte("data: [DONE]\n\n"))
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					content := `{"match":true,"reason":"ok"}`
+					if pathName == "non_stream" {
+						content = "backup-ok"
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+					})
+				}))
+				defer bakSrv.Close()
+
+				_, h, _ := newExtTestHub(t)
+				enableSmallModelForTest(t, h)
+				sm := h.smallModel
+
+				pPrim, err := sm.upsertProvider(SmallModelUpsert{
+					Name: "PrimR4", Protocol: smallModelProtoOpenAIChat, BaseURL: primSrv.URL + "/v1",
+					Models: []string{"prim-r4"}, DefaultModel: "prim-r4", APIKey: "sk-prim-r4",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				pBak, err := sm.upsertProvider(SmallModelUpsert{
+					Name: "BakR4", Protocol: smallModelProtoOpenAIChat, BaseURL: bakSrv.URL + "/v1",
+					Models: []string{"bak-r4"}, DefaultModel: "bak-r4", APIKey: "sk-bak-old",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				savedPol, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
+					Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+					Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "bak-r4"}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				done := make(chan error, 1)
+				go func() {
+					switch pathName {
+					case "non_stream":
+						_, cerr := sm.callWithFallback(context.Background(), smallModelFallbackOpts{
+							primaryProvider: pPrim,
+							primaryAPIKey:   "sk-prim-r4",
+							primaryModel:    "prim-r4",
+							sysPrompt:       "sys",
+							userPrompt:      "hi",
+							maxTokens:       64,
+							caller:          "快捷按钮预览",
+						})
+						done <- cerr
+					case "stream":
+						_, _, cerr := sm.callStreamWithFallback(context.Background(), smallModelFallbackOpts{
+							primaryProvider: pPrim,
+							primaryAPIKey:   "sk-prim-r4",
+							primaryModel:    "prim-r4",
+							sysPrompt:       "sys",
+							userPrompt:      "hi",
+							maxTokens:       64,
+							caller:          "快捷按钮预览",
+						}, nil, func(string) error { return nil })
+						done <- cerr
+					case "classify":
+						imgPath := writeR2TestPNG(t)
+						rule := ExtWatchRule{
+							ID: "r-r4", Name: "R4Rule", Action: watchActionSemantic,
+							Semantic: map[string]any{
+								"provider_id": pPrim.ID, "model": "prim-r4",
+								"filter_prompt": "match", "llm_prompt": "reply",
+							},
+						}
+						ev := IngressEvent{
+							Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1",
+							Text: "看一下这张图", Images: []string{imgPath},
+						}
+						_, cerr := sm.classify(context.Background(), rule, ev)
+						done <- cerr
+					}
+				}()
+
+				<-primEntered
+
+				switch mode {
+				case "disable":
+					if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
+						Version: savedPol.Version, Enabled: false, BaseCooldownMinutes: 15, AutoRestore: true,
+						Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "bak-r4"}},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				case "delete":
+					if _, err := sm.deleteProvider(pBak.ID); err != nil {
+						t.Fatal(err)
+					}
+				case "rotate_key":
+					if _, err := sm.upsertProvider(SmallModelUpsert{
+						ID: pBak.ID, Name: "BakR4", Protocol: smallModelProtoOpenAIChat, BaseURL: bakSrv.URL + "/v1",
+						Models: []string{"bak-r4"}, DefaultModel: "bak-r4", APIKey: "sk-bak-new",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				case "unchanged":
+				}
+
+				close(releasePrim)
+				callErr := <-done
+
+				if mode == "unchanged" {
+					if callErr != nil {
+						t.Fatalf("unchanged failover failed: %v", callErr)
+					}
+					if got := bakHits.Load(); got != 1 {
+						t.Fatalf("unchanged failover backup hits = %d, want 1", got)
+					}
+				} else {
+					if callErr == nil {
+						t.Fatalf("mode=%s expected error when backup invalidated mid-flight, got nil", mode)
+					}
+					if got := bakHits.Load(); got != 0 {
+						t.Fatalf("mode=%s backup server received %d requests after mid-flight invalidation, want 0", mode, got)
+					}
+				}
+			})
+		}
+	}
+}
