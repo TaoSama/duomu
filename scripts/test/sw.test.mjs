@@ -64,6 +64,19 @@ test("installation revalidates the shell before skipping waiting", async () => {
   assert.deepEqual(calls, ["precached", "skipWaiting"]);
 });
 
+test("a skip-waiting message calls self.skipWaiting and extends the message event", async () => {
+  const sw = loadSW();
+  let skipped = 0;
+  let awaited;
+  sw.ctx.self.skipWaiting = async () => { skipped += 1; };
+  sw.handlers.message({
+    data: { type: "skip-waiting" },
+    waitUntil: (pending) => { awaited = pending; },
+  });
+  await awaited;
+  assert.equal(skipped, 1);
+});
+
 const dialog = { title: "Duomu", body: "readme 需要你选：Yes / No", tag: "w1:p1", hash: "#/d/e7", answer: { id: "e7" }, choices: ["Yes", "No"] };
 
 test("a push shows the decision, with buttons that answer it", async () => {
