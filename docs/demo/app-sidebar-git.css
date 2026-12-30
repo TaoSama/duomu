@@ -6,7 +6,7 @@
 .srow-with-git > .item-with-git { padding-block-end: calc(var(--row-py) + var(--git-line-h)); }
 .srow-with-git > .row-acts { top: calc((100% - var(--git-line-h)) / 2); }
 .session-git {
-  position: absolute; inset-inline: calc(var(--row-px) + 36px) var(--git-right);
+  position: absolute; inset-inline: var(--side-text-indent, calc(var(--row-px) + 36px)) var(--git-right);
   inset-block-end: var(--row-py);
   height: var(--git-line-h); display: flex; align-items: center; gap: 7px;
   min-width: 0; pointer-events: none;

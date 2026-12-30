@@ -123,12 +123,13 @@ test("a leader's parent row keeps the usual status slot width and right edge", (
 });
 
 test("load-more and the git line start where row text does, on a foldable too", () => {
+  const layout = readWeb("app-layout.css");
   const states = readWeb("app-session-states.css");
-  // A row's text starts after its inset, the 26px glyph and the 10px gap.
-  assert.match(states, /\.more-row \{[^}]*padding: 6px 10px 6px calc\(var\(--row-px\) \+ 36px\)/);
-  const compact = readWeb("app-compact-layout.css");
-  // The compact layout insets 6px, draws a 20px glyph and leaves 6px.
-  assert.match(compact, /\.side \.session-git \{ inset-inline-start: 32px; \}/);
+  const git = readWeb("app-sidebar-git.css");
+  // Row text, load-more and git line share --side-text-indent from the sidebar grid tokens.
+  assert.match(layout, /--side-text-indent:\s*calc\(var\(--row-px\) \+ var\(--side-ico-col\) \+ var\(--side-ico-gap\)\);/);
+  assert.match(states, /\.more-row \{[^}]*padding: 6px 10px 6px var\(--side-text-indent,/);
+  assert.match(git, /\.session-git \{[^}]*inset-inline:\s*var\(--side-text-indent,/);
   for (const [file, rule] of [
     ["app-sidebar-projects.css", /\.proj-pin-flag\s*\{[^}]*color:\s*var\(--pin-accent\);/],
     ["app-sidebar-projects.css", /\.proj-more-pop \.po\.on,\s*\.ctx-menu \.po\.on\s*\{\s*color:\s*var\(--pin-accent\);\s*\}/],
@@ -140,18 +141,17 @@ test("load-more and the git line start where row text does, on a foldable too", 
 
 test("group heads sit on the rows' grid and unread rows carry no rail", () => {
   const projects = readWeb("app-sidebar-projects.css");
-  // A head icon takes the 26px glyph column and the 10px gap, like a row.
-  assert.match(projects, /#side-groups \.group > summary h2 > \.gico \{ width: 26px; margin-right: 10px; \}/);
+  // A head icon shares --side-ico-col and --side-ico-gap with the rows and top nav.
+  assert.match(projects, /#side-groups \.group > summary h2 > \.gico \{ width: var\(--side-ico-col, 26px\); margin-right: var\(--side-ico-gap, 10px\); \}/);
   assert.match(projects, /\.group h2 \.grp-ico \.pin-body \{ fill:/, "置顶's pin is filled like a pinned row's");
   assert.match(readWeb("app-layout.css"), /padding: 0 var\(--row-px\) 6px; list-style: none;/);
-  assert.match(readWeb("app-sidebar-lark-tasks.css"), /\.lark-task-fold \.src-logo \{[^}]*margin: -2px 16\.5px -2px 6\.5px;/);
+  assert.match(readWeb("app-sidebar-lark-tasks.css"), /\.lark-task-fold \.src-logo \{[^}]*margin-inline-start: calc\(\(var\(--side-ico-col, 26px\) - 13px\) \/ 2\);/);
   const states = readWeb("app-session-states.css");
-  assert.match(states, /\.list \.status-sublabel \{[^}]*padding: 8px var\(--row-px\) 3px calc\(var\(--row-px\) \+ 36px\)/);
+  assert.match(states, /\.list \.status-sublabel \{[^}]*padding: 8px var\(--row-px\) 3px var\(--side-text-indent,/);
   assert.doesNotMatch(states, /\.status-unread::before/);
-  // The compact foldable grid: 6px inset, a 20px glyph column, text at 32px.
+  // Compact foldable layout keeps the same --row-px left rail and shared column tokens.
   const compact = readWeb("app-compact-layout.css");
-  assert.match(compact, /#side-groups \.group > summary h2 > \.gico \{ width: 20px; margin-right: 6px; \}/);
-  assert.match(compact, /#side-groups \.list \.status-sublabel \{ padding-left: 32px; \}/);
+  assert.match(compact, /:is\(\.side-nav, #side-groups\) > \* \{[^}]*--side-ico-col: clamp\(16px,[^;]+26px\);[^}]*--side-ico-gap: clamp\(4px,[^;]+10px\);/);
   // No gap beyond the fold chevron's slot before a project's actions.
   assert.match(projects, /\.proj-acts \{[^}]*margin-left: 0;/);
   assert.match(projects, /\.group\.proj > summary h2::after \{ margin-left: 4px; \}/);
