@@ -298,7 +298,23 @@ a.pending-jump { padding-right: 10px; }
 .composer-editor.is-composing .composer-link-preview { visibility: hidden; }
 @media (forced-colors: active) { .composer-link-preview { display: none; } }
 .cbar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 8px; }
-@media (pointer: coarse) { .cbar { padding: 8px 8px 6px; } }
+/* Coarse touch needs 44px vertical room in .cbar so 28px/32px controls don't
+   steal textarea taps. Foldable/wide touch keeps 8px/6px; portrait phone omits
+   stacked block padding when .send.has-circle already spans --hit-min (44px)
+   and trims textarea top padding + slack once .prompt-buttons-dock is above. */
+@media (min-width: 600px) and (pointer: coarse) { .cbar { padding: 8px 8px 6px; } }
+@media (max-width: 559.98px) and (pointer: coarse), (max-width: 599.98px) and (min-height: 500.02px) and (pointer: coarse) {
+  .cbox { --quote-above-h: 138; }
+  .cbox:has(> .cbar > .send.has-circle) { --quote-above-h: 126; }
+  .cbar { padding: 6px 8px; }
+  .cbar:has(> .send.has-circle) { padding: 0 8px; }
+  :where(:root:not(.prompt-buttons-off)) .composer :where(.cbox:has(> .prompt-buttons-dock:not(:empty)):not(:has(> :is(.re-draft, .opt-link-bar, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .composer-editor) :is(textarea[rows], .composer-link-preview) {
+    padding-block: 4px;
+  }
+  :where(:root:not(.prompt-buttons-off)) .composer :where(.cbox:has(> .prompt-buttons-dock:not(:empty)):not(:has(> :is(.re-draft, .opt-link-bar, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .composer-editor) textarea[rows] {
+    min-height: var(--ctl-h);
+  }
+}
 .cbar .spacer { flex: 1; }
 /* The dispatch chips scroll sideways on narrow screens; send stays put. */
 .cbar .chips { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; }
