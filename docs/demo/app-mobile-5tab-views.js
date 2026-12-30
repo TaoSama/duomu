@@ -267,7 +267,7 @@ duomuApp.register(function* (shared) {
       for (const p of shared.activePending()) {
         pending.push({
           href: "#/d/" + encodeURIComponent(p.id),
-          title: p.summary || p.task || p.id,
+          title: (shared.noticeText?.(p.summary) ?? p.summary) || p.task || p.id,
           sub: [p.task, shared.when?.(p.at)].filter(Boolean).join(" · "),
         });
       }

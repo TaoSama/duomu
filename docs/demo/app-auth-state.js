@@ -822,6 +822,7 @@ duomuApp.register(function* (shared) {
       if (view === "pane") (0, shared.renderHead)();
       if (view !== "collie") shared.renderTaskPanel();
       shared.tabShell?.parkedStale("chat", "today");
+      shared.syncWaitingDraft?.();
       if (view === "collie") {
         const followBase = bgWantFollow && bgFollowPrev ? bgFollowPrev : previous;
         const keepFollowing = !document.hidden && !readOpenPending && !shared.readingHistory && superRead.follow(followBase, follow) &&

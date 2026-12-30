@@ -548,7 +548,7 @@ duomuApp.register(function* (shared) {
       if (typeof shared.flushReminderDrafts === "function") await (0, shared.flushReminderDrafts)(link.draft);
       const res = await (0, shared.api)("/api/inbox/reminder?id=" + link.draft, { hub: false });
       if (!active() || usedInboxReminders().includes(link.draft)) return;
-      if (["sending", "sent", "uncertain"].includes(res.send?.state)) { markInboxReminderUsed(link.draft); return; }
+      if (["sending", "sent", "uncertain", "replaced"].includes(res.send?.state)) { markInboxReminderUsed(link.draft); return; }
       if (res.href !== link.href || !res.draft) throw new Error((globalThis.DuomuI18n?.t("inbox.reminderNotFound") ?? "找不到这个收件箱链接对应的草稿"));
       if (loaded) {
         await loaded;

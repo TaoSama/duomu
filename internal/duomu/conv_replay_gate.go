@@ -80,13 +80,13 @@ func (sp *Super) convReplayBlockLocked(trigger string) (string, error) {
 }
 
 // convAutoReplayBlockedLocked also holds back a request whose answer is ready:
-// a person sends that one.
+// a person sends that one. So it does one whose draft is its answer.
 func (sp *Super) convAutoReplayBlockedLocked(t *Trigger) bool {
 	reason, err := sp.convReplayBlockLocked(t.ID)
 	if err != nil {
 		log.Printf("conv replay %s: %v", t.ID, err)
 	}
-	return err != nil || reason != "" || t.ConvUnsentAnswer != ""
+	return err != nil || reason != "" || t.ConvUnsentAnswer != "" || sp.draftedLocked(t)
 }
 
 // convReplacingLocked reports whether w is about to be stopped for a replay of

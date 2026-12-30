@@ -446,7 +446,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	fromWorker := false
 	var t, report *Trigger
 	var lookupErr error
-	anchored := false
+	anchored, silent := false, false
 	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress || kind == extproto.KindResult) {
 		h.sp.mu.Lock()
 		t, lookupErr = h.sp.deliveryTriggerLocked(trig)
@@ -464,7 +464,11 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			trig = report.LarkRequestTrigger
 			t, lookupErr = h.sp.deliveryTriggerLocked(trig)
 		}
+		silent = anchored && t.draftSilences(conv)
 		h.sp.mu.Unlock()
+	}
+	if silent {
+		return nil, false, nil, errDraftToMain
 	}
 	if anchored {
 		switch {

@@ -37,7 +37,7 @@ async function openDraft(t, viewport, { href = "#/inbox/larkx/71/7001", draft = 
     hub.show = () => { s.sup.entries = [...s.sup.entries.filter((e) => e.id !== row.id), row]; s.renderSuper({ force: true }); };
     hub.show();
   }, { href, draft, target, lang, entry });
-  await page.waitForFunction(() => hub.reads);
+  if (!entry.tone) await page.waitForFunction(() => hub.reads);
   await settle(page);
   return page;
 }
@@ -317,6 +317,144 @@ const openEditor = async (page, text) => {
   return editor;
 };
 const FLAT = { href: "#/inbox/larkx/oc_5", target: { ...GROUP, conv: "larkx:oc_5", topic: "" } };
+
+test("a draft with a newer one says so and has no button", { skip, timeout: 60000 }, async (t) => {
+  const page = await openDraft(t, DESKTOP, { ...FLAT, entry: { check: true } });
+  assert.equal((await card(page)).button, "直接发送");
+  await push(page, { send: { state: "replaced", at: new Date().toISOString() } });
+  const old = await card(page);
+  assert.deepEqual([old.button, old.footer, old.hint, !!old.link], [undefined, undefined, "已有新的草稿，这一份不再发送", true]);
+  assert.equal(await page.locator('.msg[data-id="e990001"] .draft-acts button').count(), 0);
+  await page.evaluate(() => DuomuI18n.setLang("en"));
+  await settle(page);
+  assert.equal((await card(page)).hint, "There is a newer draft, so this one won't be sent");
+});
+
+test("a draft your assistant wrote can be opened from its conversation until it is sent", { skip, timeout: 60000 }, async (t) => {
+  for (const [viewport, lang, label] of [[DESKTOP, "zh", "打开收件箱草稿"], [PHONE, "en", "Open inbox draft"]]) {
+    const href = "#/inbox/larkx/oc_5", draft = "接口已联调完，明天上午提测。";
+    const page = await openDraft(t, viewport, { href, draft, lang, target: { ...GROUP, conv: "larkx:oc_5", topic: "" }, entry: { check: true, inbox_reminder: { href, draft, draft_id: "d1", direct_send: true } } });
+    const entry = page.locator("[data-draft-waiting] a");
+    await page.addStyleTag({ content: ".demo-badge { display: none }" });
+    await page.evaluate((href) => { location.hash = href; }, href);
+    await entry.waitFor();
+    assert.equal((await entry.textContent()).trim(), label);
+    // Sent from the chat and drafted again while the conversation stays open; then the language changes.
+    const arrives = (send) => page.evaluate((send) => {
+      testShared.sup.entries = testShared.sup.entries.map((e) => (e.id === "e990001" ? { ...e, inbox_reminder: { ...e.inbox_reminder, rev: ++hub.draft.rev, send } } : e));
+      testShared.syncWaitingDraft();
+    }, send);
+    await arrives({ state: "sent", at: new Date().toISOString() });
+    await entry.waitFor({ state: "detached" });
+    await arrives({});
+    await entry.waitFor();
+    for (const [now, words] of [["en", ["A draft is waiting for you", "Open inbox draft"]], ["zh", ["有一份草稿等你确认", "打开收件箱草稿"]]]) {
+      await page.evaluate((now) => DuomuI18n.setLang(now), now);
+      await settle(page);
+      assert.deepEqual(await page.locator("[data-draft-waiting] > *").allTextContents(), words);
+    }
+    await page.evaluate((lang) => DuomuI18n.setLang(lang), lang);
+    await entry.click();
+    await page.waitForFunction((draft) => [...document.querySelectorAll("#inbox-detail textarea[data-reminder='e990001']")].some((x) => x.value === draft), draft);
+    assert.equal(await entry.count(), 0, "it is open already");
+    await push(page, { send: { state: "sent", at: new Date().toISOString() } });
+    await page.evaluate(() => { location.hash = "#/duomu"; });
+    await settle(page);
+    await page.evaluate((href) => { location.hash = href; }, href);
+    await page.waitForSelector("#inbox-detail .conv-dock");
+    await settle(page);
+    assert.equal(await entry.count(), 0, "it went out");
+  }
+});
+
+test("the card of a draft your assistant wrote follows the language", { skip, timeout: 60000 }, async (t) => {
+  const href = "#/inbox/larkx/oc_5", draft = "接口已联调完，明天上午提测。\n客户侧窗口待确认。";
+  const page = await openDraft(t, DESKTOP, { ...FLAT, draft, entry: { text: "回复草稿", check: true, inbox_reminder: { href, draft, draft_id: "d1", direct_send: true } } });
+  await page.evaluate(() => {
+    const at = new Date().toISOString(), text = "你要的回复草稿没写成：AI 起草超时，请重试";
+    testShared.sup.entries = [...testShared.sup.entries, { id: "e990002", role: "collie", thread: "chat:main", text, at, check: true, inbox_reminder: { href: "#/inbox/larkx/oc_5", draft_id: "d2" } }];
+    testShared.sup.pending = testShared.sup.entries.filter((e) => e.inbox_reminder?.draft_id).map((e) => ({ id: e.id, at, summary: e.text, check: true }));
+    testShared.renderSuper({ force: true });
+  });
+  await waitCard(page, "[data-draft-send]:enabled");
+  const words = () => page.evaluate(() => ({
+    said: ["e990001", "e990002"].map((id) => document.querySelector(`.msg[data-id="${id}"] p`).textContent),
+    draft: document.querySelector('.msg[data-id="e990001"] .draft-card .approval-context-text').innerText,
+    send: document.querySelector('.msg[data-id="e990001"] [data-draft-send]').textContent,
+    links: ["e990001", "e990002"].map((id) => { const a = document.querySelector(`.msg[data-id="${id}"] a[href^="#/inbox/"]`); return [a.textContent, a.getAttribute("href")]; }),
+    waiting: document.querySelector(".pending-main .pending-sum").textContent,
+  }));
+  const zh = { said: ["回复草稿", "你要的回复草稿没写成：AI 起草超时，请重试"], draft, send: "直接发送",
+    links: [["打开收件箱草稿", href + "?draft=e990001"], ["打开收件箱", href]], waiting: "你要的回复草稿没写成：AI 起草超时，请重试" };
+  const en = { said: ["Reply draft", "Couldn't write the reply draft you asked for: AI drafting timed out — try again"], draft, send: "Send now",
+    links: [["Open inbox draft", href + "?draft=e990001"], ["Open inbox", href]], waiting: "Couldn't write the reply draft you asked for: AI drafting timed out — try again" };
+  for (const [lang, want] of [["zh", zh], ["en", en], ["zh", zh]]) {
+    await page.evaluate((lang) => DuomuI18n.setLang(lang), lang);
+    await settle(page);
+    assert.deepEqual(await words(), want);
+  }
+  // Once it is out, only the card's own line says how it stands.
+  for (const [lang, title, pill] of [["zh", "回复草稿", "已发送"], ["en", "Reply draft", "Sent"]]) {
+    await page.evaluate((lang) => DuomuI18n.setLang(lang), lang);
+    if (lang === "zh") await page.locator("[data-draft-send]").click();
+    await waitCard(page, ".settled-pill");
+    await settle(page);
+    assert.equal(await page.locator('.msg[data-id="e990001"] p').first().textContent(), title);
+    assert.equal((await card(page)).pill, pill);
+  }
+});
+
+test("a new draft says how the previous one went out", { skip, timeout: 60000 }, async (t) => {
+  for (const [lang, sent, unclear] of [["zh", "上一份草稿已发出", "上一份可能已发出，请先核对"],
+    ["en", "The previous draft was sent", "The previous draft may have been sent. Check before sending this one"]]) {
+    for (const [prior, words] of [["sent", sent], ["uncertain", unclear]]) {
+      const page = await openDraft(t, PHONE, { ...FLAT, lang, target: { ...FLAT.target, sendable: false, prior }, entry: { check: true } });
+      const shown = await card(page);
+      assert.deepEqual([shown.button, shown.hint, !!shown.link], [undefined, words, true]);
+      if (process.env.SHOT) await page.locator('.msg[data-id="e990001"]').screenshot({ path: `${process.env.SHOT}-${prior}-${lang}.png` });
+    }
+  }
+});
+
+test("a retry that wrote no new draft says so in the page's language", { skip, timeout: 60000 }, async (t) => {
+  const text = "这次没有写出新草稿。助手说：\n\n上次那份就可以，不用再写。";
+  const page = await openDraft(t, PHONE, { entry: { text, tone: "error", check: true, retry_trigger: "t1", inbox_reminder: undefined } });
+  const shown = () => page.locator('.msg[data-id="e990001"]').innerText();
+  assert.match(await shown(), /这次没有写出新草稿。助手说：\s+上次那份就可以，不用再写。/);
+  await page.evaluate(() => DuomuI18n.setLang("en"));
+  await settle(page);
+  assert.match(await shown(), /No new draft was written this time\. The assistant said:\s+上次那份就可以，不用再写。/);
+  assert.equal(await page.evaluate(() => testShared.noticeText("这次没有写出新草稿。助手说： 不用再写。")), "No new draft was written this time. The assistant said: 不用再写。");
+  if (process.env.SHOT) await page.locator('.msg[data-id="e990001"]').screenshot({ path: process.env.SHOT + "-none-en.png" });
+});
+
+test("the hub knows the language each page's pushes are read in", { skip, timeout: 60000 }, async (t) => {
+  const page = await openDraft(t, DESKTOP);
+  await page.evaluate(async () => {
+    const sub = { endpoint: "https://push.example/1", options: {}, toJSON: () => ({ endpoint: "https://push.example/1", keys: {} }) };
+    const pushManager = { getSubscription: async () => sub };
+    Object.defineProperty(window, "isSecureContext", { value: true });
+    Object.defineProperty(navigator, "serviceWorker", { value: { ready: Promise.resolve({ pushManager }) } });
+    window.PushManager ||= class {};
+    window.Notification = { permission: "granted" };
+    testShared.prefs.notify = () => true;
+    const real = window.fetch;
+    hub.told = [];
+    window.fetch = async (input, init = {}) => {
+      const { pathname } = new URL(typeof input === "string" ? input : input.url, location.origin);
+      const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+      if (pathname === "/api/push") return json({ key: "k", subscribed: true, lang: hub.told.at(-1) || "" });
+      if (pathname === "/api/push/subscribe") { hub.told.push(JSON.parse(init.body).lang); return json({ ok: true }); }
+      return real(input, init);
+    };
+    await testShared.syncPush(); // a subscription from before this was kept
+    await testShared.syncPush(); // told already
+  });
+  assert.deepEqual(await page.evaluate(() => hub.told), ["zh"]);
+  await page.evaluate(() => DuomuI18n.setLang("en"));
+  await page.waitForFunction(() => hub.told.length === 2);
+  assert.deepEqual(await page.evaluate(() => hub.told), ["zh", "en"]);
+});
 
 test("a draft emptied in the inbox is dropped, not left half typed", { skip, timeout: 60000 }, async (t) => {
   const page = await openDraft(t, DESKTOP, FLAT);

@@ -86,6 +86,13 @@ type Trigger struct {
 	WatchOriginSender   string              `json:"watch_origin_sender,omitempty"`
 	DraftRequest        *draftRequestAnchor `json:"draft_request,omitempty"`
 	DraftAuthScope      *draftAuthScope     `json:"draft_auth_scope,omitempty"`
+	// DraftToMain: its assistant asked for a draft, which goes to the owner in
+	// the main chat; a chat with others gets nothing more (assistant_draft.go).
+	DraftToMain bool `json:"draft_to_main,omitempty"`
+	// DraftAttempt is the ConvAttempt that asked for the latest one.
+	DraftAttempt uint64 `json:"draft_attempt,omitempty"`
+	// DraftCards are the main chat messages that carry its drafts, oldest first.
+	DraftCards []string `json:"draft_cards,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
 	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`
