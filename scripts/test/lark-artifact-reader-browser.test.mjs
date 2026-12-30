@@ -899,15 +899,26 @@ browserTest("downloadable docs reuse browser cache across tab switch/reopen (3/3
     if (url.pathname === "/api/super/lark-artifact/lookup") return send(200, "application/json", JSON.stringify({ users: {}, chats: {} }));
     if (url.pathname === "/api/super/lark-artifact/media") {
       const tok = url.searchParams.get("token") || "";
+      const baseHeaders = {
+        "Content-Disposition": "inline",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      };
       if (tok.startsWith("DL")) {
         counts.dl++;
-        return send(200, "image/png", imgBytes, { "Cache-Control": "private, max-age=3600", "Content-Disposition": "inline" });
+        return send(200, "image/png", imgBytes, { ...baseHeaders, "Cache-Control": "private, max-age=3600" });
+      }
+      const mode = String(req.headers["sec-fetch-mode"] || "").toLowerCase();
+      const dest = String(req.headers["sec-fetch-dest"] || "").toLowerCase();
+      if (mode === "navigate" || (dest && dest !== "empty" && dest !== "image")) {
+        return send(403, "application/json", JSON.stringify({ error: "此图片仅支持在阅读器中预览，不支持直接打开" }));
       }
       counts.pv++;
       return send(200, "image/png", imgBytes, {
+        ...baseHeaders,
         "X-Duomu-Lark-Preview-Only": "1",
         "Cache-Control": "private, no-store",
-        "Content-Disposition": "inline",
+        "Pragma": "no-cache",
       });
     }
     const name = url.pathname.slice(1);
@@ -927,13 +938,14 @@ browserTest("downloadable docs reuse browser cache across tab switch/reopen (3/3
   const page = await browser.newPage({ viewport: { width: 1000, height: 844 } });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
 
-  // 1. Downloadable doc: open -> 3, switch tab & back -> 3, close & reopen -> 3.
+  // 1. Downloadable doc: open -> 3, lightbox -> 3, switch tab & back -> 3, close & reopen -> 3.
   await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/DL" }));
   await page.waitForFunction(() => [...document.querySelectorAll(".lk-figure img[data-lk-media]")].filter((i) => i.naturalWidth > 0).length === 3);
   const dlOpen = counts.dl;
-  // Verify lightbox download filename carries real file name (not random blob UUID).
+  // Verify lightbox loads from browser HTTP cache (no 4th fetch) and carries real file name.
   await page.locator('[data-lk-block="d1"] img[data-lk-media]').click();
-  await page.waitForFunction(() => document.querySelector("#lightbox")?.open && document.querySelector("#lb-dl").getAttribute("download"));
+  await page.waitForFunction(() => document.querySelector("#lightbox")?.open && document.querySelector("#lb-img")?.naturalWidth > 0 && document.querySelector("#lb-dl").getAttribute("download"));
+  const dlLightbox = counts.dl;
   const lbFile = await page.evaluate(() => ({
     dl: document.querySelector("#lb-dl").getAttribute("download"),
     name: document.querySelector("#lb-name").textContent,
@@ -954,12 +966,18 @@ browserTest("downloadable docs reuse browser cache across tab switch/reopen (3/3
   await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/DL" }));
   await page.waitForFunction(() => [...document.querySelectorAll(".lk-figure img[data-lk-media]")].filter((i) => i.naturalWidth > 0).length === 3);
   const dlReopen = counts.dl;
-  assert.deepEqual([dlOpen, dlTabBack, dlReopen], [3, 3, 3], `downloadable counts=${[dlOpen, dlTabBack, dlReopen]}`);
+  assert.deepEqual([dlOpen, dlLightbox, dlTabBack, dlReopen], [3, 3, 3, 3], `downloadable counts=${[dlOpen, dlLightbox, dlTabBack, dlReopen]}`);
 
   // 2. Preview-only doc: open -> 3, switch tab & back while reader stays open -> 3 (in-memory), close & reopen -> 6 (cleared on close, never cached on disk).
   await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m3", url: "https://team.feishu.cn/docx/PV" }));
   await page.waitForFunction(() => [...document.querySelectorAll(".lk-figure img[data-lk-media]")].filter((i) => i.naturalWidth > 0).length === 3);
   const pvOpen = counts.pv;
+
+  // Direct address-bar navigation to preview-only media URL must still be rejected (403).
+  const navPage = await browser.newPage();
+  const navRes = await navPage.goto(`http://127.0.0.1:${server.address().port}/api/super/lark-artifact/media?type=image&token=PV1`);
+  assert.equal(navRes.status(), 403, "direct navigation to preview-only media must return 403");
+  await navPage.close();
 
   await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m2", url: "https://team.feishu.cn/docx/OT" }));
   await page.waitForFunction(() => document.querySelector('[data-lk-block="p1"]'));
@@ -974,13 +992,14 @@ browserTest("downloadable docs reuse browser cache across tab switch/reopen (3/3
   assert.deepEqual([pvOpen, pvTabBack, pvReopen], [3, 3, 6], `preview counts=${[pvOpen, pvTabBack, pvReopen]}`);
 });
 
-browserTest("fast scroll across 116 images cancels offscreen fetches and loads the bottom image first", async (t) => {
+browserTest("step wheel, slow continuous scroll, and fast fling across 116 images behave properly", async (t) => {
   const { chromium } = createRequire(import.meta.url)(pwPath);
   const imgBytes = png(300, 400, [51, 112, 255]);
-  const xml = '<title id="LONG116">长图快速滑动文档</title>' +
-    Array.from({ length: 116 }, (_, i) => `<img id="im${i}" src="L${i}" width="600" height="800"/>`).join("");
+  const xml = '<title id="LONG116">长图滑动文档</title>' +
+    Array.from({ length: 116 }, (_, i) => `<img id="im${i}" src="L${i}" width="600" height="320"/>`).join("");
 
   let started = 0, aborted = 0, completed = 0;
+  let latencyMs = 80;
   const server = createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const send = (code, type, body) => { res.writeHead(code, { "Content-Type": type }); res.end(body); };
@@ -996,7 +1015,7 @@ browserTest("fast scroll across 116 images cancels offscreen fetches and loads t
       return send(200, "application/json", JSON.stringify({
         artifact: "a", share: "s", kind: "docx", format: "xml",
         url: "https://team.feishu.cn/docx/LONG116", browser_url: "https://team.feishu.cn/docx/LONG116",
-        document_id: "LONG116", title: "长图快速滑动文档", content: xml,
+        document_id: "LONG116", title: "长图滑动文档", content: xml,
       }));
     }
     if (url.pathname === "/api/super/lark-artifact/lookup") return send(200, "application/json", JSON.stringify({ users: {}, chats: {} }));
@@ -1008,7 +1027,7 @@ browserTest("fast scroll across 116 images cancels offscreen fetches and loads t
         completed++;
         res.writeHead(200, { "Content-Type": "image/png", "X-Duomu-Lark-Preview-Only": "1", "Cache-Control": "private, no-store" });
         res.end(imgBytes);
-      }, 150);
+      }, latencyMs);
       req.on("close", () => {
         if (!done) {
           clearTimeout(timer);
@@ -1029,30 +1048,103 @@ browserTest("fast scroll across 116 images cancels offscreen fetches and loads t
     await new Promise((resolve) => server.close(resolve));
   });
   browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined, args: ["--no-sandbox"] });
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/LONG116" }));
-  // Wait briefly until initial top requests are in-flight.
-  await new Promise((r) => setTimeout(r, 40));
 
-  // Rapidly scroll across all 116 images to the very bottom.
-  const t0 = Date.now();
-  await page.evaluate(async () => {
-    const sc = document.querySelector("[data-lk-scroll]");
-    const maxY = sc.scrollHeight - sc.clientHeight;
-    for (let step = 1; step <= 10; step++) {
-      sc.scrollTop = Math.round((maxY * step) / 10);
-      await new Promise((r) => setTimeout(r, 12));
+  // Mode 1: Step-by-step wheel loads visible images as user scrolls notch by notch.
+  {
+    started = aborted = completed = 0;
+    latencyMs = 40;
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/LONG116" }));
+    await page.waitForFunction(() => document.querySelector('[data-lk-block="im0"] img')?.naturalWidth > 0, { timeout: 3000 });
+    await page.mouse.move(195, 420);
+    for (let i = 0; i < 8; i++) {
+      await page.mouse.wheel(0, 180);
+      await new Promise((r) => setTimeout(r, 120));
     }
-  });
-  await page.waitForFunction(() => document.querySelector('[data-lk-block="im115"] img')?.naturalWidth > 0, { timeout: 5000 });
-  const lastImgMs = Date.now() - t0;
+    const wheelRes = await page.evaluate(() => {
+      const sc = document.querySelector("[data-lk-scroll]");
+      const vp = sc.getBoundingClientRect();
+      const imgs = [...document.querySelectorAll("img[data-lk-media]")];
+      const loadedTotal = imgs.filter((i) => i.naturalWidth > 0).length;
+      const visibleLoaded = imgs.filter((i) => {
+        const r = i.getBoundingClientRect();
+        return r.bottom > vp.top && r.top < vp.bottom && i.naturalWidth > 0;
+      }).length;
+      return { scrollTop: sc.scrollTop, loadedTotal, visibleLoaded };
+    });
+    assert.ok(wheelRes.scrollTop > 800, `wheel should scroll: ${JSON.stringify(wheelRes)}`);
+    assert.ok(wheelRes.visibleLoaded >= 1 && wheelRes.loadedTotal >= 4, `step wheel should load visible images: ${JSON.stringify(wheelRes)}`);
+    await page.close();
+  }
 
-  assert.ok(aborted >= 1, `expected offscreen in-flight fetches to abort, got aborted=${aborted} started=${started}`);
-  assert.ok(started <= 30, `fast scroll should dequeue passed images, got started=${started} completed=${completed}`);
-  assert.ok(lastImgMs < 1200, `bottom image should load promptly (${lastImgMs}ms, started=${started}, aborted=${aborted})`);
+  // Mode 2: Slow continuous scroll (~150px/s, scroll events every 33ms) MUST keep loading visible images during scroll.
+  {
+    started = aborted = completed = 0;
+    latencyMs = 60;
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/LONG116" }));
+    await page.waitForFunction(() => [...document.querySelectorAll("img[data-lk-media]")].filter((i) => i.naturalWidth > 0).length >= 5, { timeout: 3000 });
+    const slowRes = await page.evaluate(async () => {
+      const sc = document.querySelector("[data-lk-scroll]");
+      const countLoaded = () => [...document.querySelectorAll("img[data-lk-media]")].filter((i) => i.naturalWidth > 0).length;
+      const beforeLoaded = countLoaded();
+      let y = 0;
+      const samples = [];
+      for (let tick = 1; tick <= 120; tick++) { // ~4s at ~150px/s (5px / 33ms -> 600px)
+        y += 5;
+        sc.scrollTop = y;
+        await new Promise((r) => setTimeout(r, 33));
+        if (tick % 30 === 0) {
+          const vp = sc.getBoundingClientRect();
+          const imgs = [...document.querySelectorAll("img[data-lk-media]")];
+          samples.push({
+            tick,
+            loadedTotal: countLoaded(),
+            visibleLoaded: imgs.filter((i) => {
+              const r = i.getBoundingClientRect();
+              return r.bottom > vp.top && r.top < vp.bottom && i.naturalWidth > 0;
+            }).length,
+          });
+        }
+      }
+      return { beforeLoaded, afterLoaded: countLoaded(), endScrollTop: sc.scrollTop, samples };
+    });
+    const lastSample = slowRes.samples[slowRes.samples.length - 1];
+    assert.ok(lastSample.visibleLoaded >= 3, `slow continuous scroll must load visible images during scroll: ${JSON.stringify(slowRes)}`);
+    assert.ok(slowRes.afterLoaded - slowRes.beforeLoaded >= 2, `slow continuous scroll must load newly entering images while moving (${JSON.stringify(slowRes)}, started=${started})`);
+    await page.close();
+  }
 
-  // Scrolling back to top recovers previously cancelled top image cleanly.
-  await page.evaluate(() => { document.querySelector("[data-lk-scroll]").scrollTop = 0; });
-  await page.waitForFunction(() => document.querySelector('[data-lk-block="im0"] img')?.naturalWidth > 0, { timeout: 5000 });
+  // Mode 3: Fast fling across 116 images aborts offscreen fetches and loads the bottom image promptly.
+  {
+    started = aborted = completed = 0;
+    latencyMs = 150;
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.evaluate(() => globalThis.duomuLarkReader.openMessage({ conv: "larkx:c1", messageId: "m1", url: "https://team.feishu.cn/docx/LONG116" }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    const t0 = Date.now();
+    await page.evaluate(async () => {
+      const sc = document.querySelector("[data-lk-scroll]");
+      const maxY = sc.scrollHeight - sc.clientHeight;
+      for (let step = 1; step <= 10; step++) {
+        sc.scrollTop = Math.round((maxY * step) / 10);
+        await new Promise((r) => setTimeout(r, 12));
+      }
+    });
+    await page.waitForFunction(() => document.querySelector('[data-lk-block="im115"] img')?.naturalWidth > 0, { timeout: 5000 });
+    const lastImgMs = Date.now() - t0;
+
+    assert.ok(aborted >= 1, `expected offscreen in-flight fetches to abort, got aborted=${aborted} started=${started}`);
+    assert.ok(started <= 30, `fast fling should dequeue passed images, got started=${started} completed=${completed}`);
+    assert.ok(lastImgMs < 1200, `bottom image should load promptly (${lastImgMs}ms, started=${started}, aborted=${aborted})`);
+
+    // Scrolling back to top recovers previously cancelled top image cleanly.
+    await page.evaluate(() => { document.querySelector("[data-lk-scroll]").scrollTop = 0; });
+    await page.waitForFunction(() => document.querySelector('[data-lk-block="im0"] img')?.naturalWidth > 0, { timeout: 5000 });
+    await page.close();
+  }
 });

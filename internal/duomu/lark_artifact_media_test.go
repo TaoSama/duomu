@@ -908,13 +908,17 @@ func TestLarkMediaPreviewRejectsDirectNavigationAndAllowsImageFetch(t *testing.T
 		}
 	}
 
-	// Normal downloadable image still allows direct open in new tab (Sec-Fetch-Dest: document).
+	// Normal downloadable image still allows direct open in new tab (Sec-Fetch-Dest: document)
+	// and must not set Vary: Sec-Fetch-Dest/Sec-Fetch-Mode so fetch() and <img> lightbox share HTTP cache.
 	rec := doReq("/api/super/lark-artifact/media?type=image&token=IMG_DL_NAV", map[string]string{
 		"Sec-Fetch-Dest": "document",
 		"Sec-Fetch-Mode": "navigate",
 	})
 	if rec.Code != http.StatusOK || rec.Body.String() != string(dlPNG) || rec.Header().Get(larkMediaPreviewHeader) != "" {
 		t.Fatalf("downloadable direct open = %d %q headers=%v", rec.Code, rec.Body.String(), rec.Header())
+	}
+	if vary := rec.Header().Values("Vary"); len(vary) != 0 {
+		t.Fatalf("downloadable response must not set Vary (breaks fetch/img lightbox cache sharing), got %v", vary)
 	}
 
 	// LRU touch in preview cache keeps recently accessed entries over newer unused ones.
