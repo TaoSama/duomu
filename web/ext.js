@@ -148,7 +148,7 @@
     }
     if (info.newer) {
       return `<div class="ext-update-bar" data-update-bar="${esc(id)}">
-        <div class="ext-update-bar-t"><span class="pill info">${esc(tx("ext.upPillUpdatable", null, "可更新"))}</span><b>${esc(tx("ext.upDetailNew", { ver: target }, "发现新版本 " + target))}</b><span class="muted mono">${esc(tx("ext.upDetailCurrent", { ver: info.have }, "当前 " + info.have))}</span></div>
+        <div class="ext-update-bar-t"><span class="pill info">${esc(tx("ext.upPillUpdatable", null, "可更新"))}</span><b class="narrow-hide">${esc(tx("ext.upDetailNew", { ver: target }, "发现新版本 " + target))}</b><span class="narrow-hide muted mono">${esc(tx("ext.upDetailCurrent", { ver: info.have }, "当前 " + info.have))}</span><span class="narrow-only ver-diff">${esc(info.have)} → <span class="ver-new">${esc(target)}</span></span></div>
         <button type="button" class="btn small primary" data-market-install="${esc(id)}"${dis}>${esc(tx("ext.marketUpdateTo", { ver: target }, "更新到 " + target))}</button></div>`;
     }
     return "";
@@ -639,9 +639,9 @@
     };
     const market = (m) => `<div class="card market" data-market="${esc(m.repo)}">
         <div class="card-h market-h">${symTile("folder-git-2")}<div class="market-t"><b>${esc(m.name || m.repo)}</b><span class="muted mono" title="${esc(m.repo)}">${esc(m.repo)}${m.ref ? "@" + esc(m.ref) : ""}${m.commit ? " · " + esc(m.commit.slice(0, 7)) : ""}</span>${/[:@]/.test(m.repo) ? `<span class="muted">${esc(tx("ext.marketFetchedOn", { machine: machineName(fetchMachines, m.fetch_machine) }, "拉取电脑 " + machineName(fetchMachines, m.fetch_machine)))}</span>` : ""}</div>
-          ${m.disabled ? `<span class="pill off">${esc(tx("ext.marketDisabled", null, "已停用"))}</span>` : m.error ? `<span class="pill bad">${esc(tx("ext.stError", null, "出错"))}</span>` : `<span class="pill ok">${esc(tx("ext.marketAvail", null, "可用"))}</span>`}${m.has_token ? `<span class="pill plain off">${esc(tx("ext.marketHasToken", null, "有 token"))}</span>` : ""}
+          ${m.disabled ? `<span class="pill off">${esc(tx("ext.marketDisabled", null, "已停用"))}</span>` : m.error ? `<span class="pill bad">${esc(tx("ext.stError", null, "出错"))}</span>` : `<span class="pill ok">${esc(tx("ext.marketAvail", null, "可用"))}</span>`}<span class="market-h-acts">${m.has_token ? `<span class="pill plain off">${esc(tx("ext.marketHasToken", null, "有 token"))}</span>` : ""}
           <button class="btn small" data-market-disable="${!m.disabled}">${esc(m.disabled ? tx("ext.marketEnable", null, "启用") : tx("ext.marketDisable", null, "停用"))}</button>
-          <button class="btn small danger" data-market-remove>${esc(tx("common.remove", null, "移除"))}</button></div>
+          <button class="btn small danger" data-market-remove>${esc(tx("common.remove", null, "移除"))}</button></span></div>
         ${!m.disabled && m.error ? `<p class="ext-warn bad market-err">${esc(m.error)}</p>` : ""}
         <ul class="rows">${(m.index || []).map((e) => entry(m, e)).join("") || (m.disabled || m.error ? "" : `<li class="empty-row">${esc(tx("ext.marketEmpty", null, "这个市场里还没有扩展"))}</li>`)}</ul></div>`;
     const checkAt = model.auto.last_check_at || ms.map((m) => m.checked).filter(Boolean).sort().pop() || "";

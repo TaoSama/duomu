@@ -196,6 +196,14 @@
     .policy [data-f=allow], .policy .pick { grid-column: span 2; }
   }
 }
+@media (max-width: 599.98px) {
+  /* Source and handling, then the allowlist and delete. */
+  .policy { display: flex; flex-wrap: wrap; gap: 12px 8px; }
+  .policy > :has(> [data-f=source]) { flex: 1 1 100px; min-width: 0; }
+  .policy > .pick.compact { flex: 0 1 auto; width: auto; max-width: 58%; }
+  .policy > :has(> [data-f=allow]) { flex: 1 1 calc(100% - 48px); min-width: 0; }
+  .policy > .icon-btn { flex: none; }
+}
 
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }

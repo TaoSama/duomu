@@ -228,6 +228,7 @@
 .ext-warn.bad { background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
 .market-entry .meta b { font-family: var(--sans); font-size: var(--fs-row-title); color: var(--fg); }
 .market-act { display: inline-flex; align-items: center; gap: 8px; }
+.market-h-acts { display: contents; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .market-h { flex-wrap: wrap; }
   .market-h .market-t { flex-basis: calc(100% - 42px); }
@@ -330,4 +331,17 @@
 @media (prefers-reduced-motion: reduce) {
   .skel-box, .skel-line, .skel-pill { animation: none; opacity: .7; }
   .update-log-summary-r > svg { transition: none; }
+}
+@media (max-width: 599.98px) {
+  .ext-update-bar { flex-wrap: nowrap; }
+  .ext-update-bar-t { flex: 1 1 0; }
+  .market-entry .market-act { grid-column: 1 / -1; justify-self: end; flex-wrap: nowrap; }
+  /* Name and state, the repository, then the actions. */
+  .card.market[data-market] > .market-h { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 1px 10px; }
+  .card.market[data-market] > .market-h > .ext-icon { grid-row: 1 / 3; }
+  .card.market[data-market] > .market-h > .market-t { display: contents; }
+  .card.market[data-market] > .market-h .muted { grid-column: 2 / -1; }
+  .card.market[data-market] > .market-h > .pill { grid-area: 1 / 3; }
+  .market-h-acts { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 7px; }
+  .market-h-acts > .pill { margin-inline-end: auto; }
 }

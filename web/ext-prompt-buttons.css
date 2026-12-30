@@ -197,3 +197,21 @@
   .pb-icon-opt { position: relative; height: var(--icon-btn-h); }
   .pb-icon-opt::after { content: ""; position: absolute; inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2) 0; }
 }
+.pb-mount-count { display: none; }
+@media (max-width: 599.98px) {
+  /* Two lines per button: name and tags, then the prompt with the actions beside it. */
+  .pb-row[data-pb-item] { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; padding-block: 8px; }
+  .pb-row[data-pb-item] > .pb-ico { grid-row: 1 / 3; }
+  .pb-row[data-pb-item] > .pb-row-main { display: contents; }
+  .pb-row[data-pb-item].is-off :is(.pb-row-top, .pb-row-snippet) { opacity: 0.62; }
+  .pb-row[data-pb-item] .pb-row-top { grid-column: 2 / -1; }
+  /* The end padding holds the touch area of the switch. */
+  .pb-row[data-pb-item] > .pb-row-acts { width: auto; flex-wrap: nowrap; gap: 4px; margin-inline-end: -3px; padding: 0 3px 0 0; }
+  .pb-row[data-pb-item] > .pb-row-acts > .btn { padding-inline: 8px; }
+  /* One line: the first place stands for the others and gives way first. A changed button carries one more tag, so it may take a second line. */
+  .pb-row .pb-row-top { flex-wrap: nowrap; }
+  .pb-row .pb-row-top:has(> .pill.info) { flex-wrap: wrap; gap: 3px 6px; }
+  .pb-row-top > .pill { display: block; flex: none; line-height: var(--pill-h); overflow: hidden; text-overflow: ellipsis; }
+  .pb-row-top > .pb-mount { flex: 0 999 auto; min-width: 2.6em; }
+  .pb-row-top > .pb-mount-rest { display: none; }
+}

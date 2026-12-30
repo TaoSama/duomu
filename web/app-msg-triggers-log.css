@@ -424,4 +424,23 @@
 @media (max-width: 599.98px) {
   .mt-chat-pick { gap: 8px; }
   .mt-chat-pick .mt-msel-pop { margin-top: 8px; }
+  /* The title shares its line with the main action; the period and the model link share the next. */
+  .mt-root .card-h { gap: 6px 8px; }
+  .mt-root .card-h .h-t { flex: 1 1 0; }
+  .mt-root .card-h:has(> .mt-head-tools)::after { content: ""; order: 2; flex-basis: 100%; }
+  .mt-head-tools { display: contents; }
+  .mt-head-tools > .btn.primary { order: 1; }
+  .mt-head-tools > .seg { order: 3; }
+  .mt-head-tools > .btn.ghost { order: 4; margin-inline: auto -8px; padding-inline: 8px; }
+  /* Counts beside the actions of a rule. */
+  .mt-rule-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; }
+  .mt-rule-row-main { grid-column: 1 / -1; }
+  .mt-row-metrics { gap: 2px 12px; }
+  .mt-row-ops { width: auto; }
+  .mt-sheet-head { flex-wrap: nowrap; }
+  .mt-sheet-title h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  .mt-row-ops > .btn.ghost { width: var(--icon-btn-h); padding: 0; justify-content: center; }
+  .mt-row-ops > .btn.ghost > svg { width: 15px; height: 15px; }
 }

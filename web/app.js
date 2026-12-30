@@ -282,13 +282,16 @@ duomuApp.register(function* (shared) {
     const delivery = duomuTaskDelivery.deliveryLink.test(deep);
     if ((delivery || (0, shared.narrow)()) && typeof history.state?.duomuIdx !== "number" && deep.length > 2) {
       const parent = delivery ? duomuMainRoute.home : "#/";
+      // A page inside Integrations goes back to Integrations first.
+      const steps = [parent, ...(deep.startsWith("#/auto/hooks/") ? ["#/auto/hooks"] : []), (0, shared.normHash)(deep)];
       history.replaceState({ duomuIdx: 0 }, "", parent);
       shared.navTrail.clear();
-      shared.navTrail.set(0, parent);
-      history.pushState({ duomuIdx: 1, duomuPrev: parent }, "", deep);
-      shared.navCur = 1;
-      shared.navHash = (0, shared.normHash)(deep);
-      shared.navTrail.set(1, shared.navHash);
+      steps.forEach((hash, i) => {
+        if (i) history.pushState({ duomuIdx: i, duomuPrev: steps[i - 1] }, "", i === steps.length - 1 ? deep : hash);
+        shared.navTrail.set(i, hash);
+      });
+      shared.navCur = steps.length - 1;
+      shared.navHash = steps.at(-1);
     }
     (0, shared.route)();
     (0, shared.renderSessions)();

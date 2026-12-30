@@ -93,7 +93,8 @@
         const topicAttrs = topic ? ` data-kb-topic-root="${esc(topic)}" data-kb-topic-thread="${esc(m.thread_id || "")}"` : "";
         const locateLabel = tx("larkReader.locateMessage", null, "在会话中定位来源消息");
         const origin = c.ext === "larkx" && c.id?.startsWith("larkx:") && m.id
-          ? `<button type="button" class="conv-chip-btn" data-kb-locate-message${topicAttrs} title="${esc(locateLabel)}">${ico(topic ? "message-square-text" : "search")}<span>${esc(topic ? tx("lark.topicFallback", null, "话题") : locateLabel)}</span></button>` : "";
+          ? `<button type="button" class="conv-chip-btn" data-kb-locate-message${topicAttrs} title="${esc(locateLabel)}"${topic ? "" : ` aria-label="${esc(locateLabel)}"`}>${ico(topic ? "message-square-text" : "search")}${topic ? `<span>${esc(tx("lark.topicFallback", null, "话题"))}</span>`
+            : `<span class="narrow-hide">${esc(locateLabel)}</span><span class="narrow-only">${esc(tx("larkReader.locateMessageShort", null, "定位原消息"))}</span>`}</button>` : "";
         const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}${m.at ? `<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time>` : ""}</div>` : "";
         return `${dayEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-conv-id="${esc(c.id || "")}" data-msg-id="${esc(m.id || "")}"${forwardAttr}${readerAttr}>
           ${mine ? "" : senderAvatar(c, head, ai, pic, name)}
