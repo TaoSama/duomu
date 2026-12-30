@@ -1,0 +1,39 @@
+name: Set up Go
+description: Install Go and restore the modules and compiled dependencies that main saved. Only go-cache.yml writes that cache.
+
+outputs:
+  cache-hit:
+    description: Whether the cache for these dependencies exists
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-key:
+    description: The key to save it under
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  cache-paths:
+    description: What to save
+    value: ${{ steps.key.outputs.paths }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: false
+    - id: key
+      shell: bash
+      run: |
+        set -euo pipefail
+        printf 'prefix=go-deps-%s-%s\n' "$ImageOS" "$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+        printf 'paths<<END\n%s\n%s\nEND\n' "$(go env GOMODCACHE)" "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.prefix }}-${{ hashFiles('go.mod', 'go.sum', 'scripts/go-deps.sh') }}
+    # Go drops results nothing used for five days, checking once a day. Without
+    # this the first command here would drop what the next ones are about to use.
+    - shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$(go env GOCACHE)"
+        date +%s > "$(go env GOCACHE)/trim.txt"

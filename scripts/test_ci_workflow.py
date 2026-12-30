@@ -190,6 +190,8 @@ class WorkflowTests(unittest.TestCase):
             pushes = re.search(r"^  push:\n(.*?)(?=^  \S|\Z)", triggers, re.M | re.S)
             if not pushes:
                 continue
+            if path.name == "go-cache.yml":
+                continue  # see the next test
             with self.subTest(path.name):
                 branches = re.search(r"^    branches: \[(.+)\]$", pushes.group(1), re.M).group(1)
                 self.assertEqual(
@@ -198,6 +200,21 @@ class WorkflowTests(unittest.TestCase):
                     sorted(shared + ["release"] * (path.name == "go.yml")),
                 )
         self.assertIn("\n  pull_request:\n", WORKFLOW)
+
+    def test_only_main_writes_the_dependency_cache(self):
+        self.assertEqual(WORKFLOW.count("- uses: ./.github/actions/setup-go\n"), 4)
+        outside = WORKFLOW.replace(job("candidate"), "")  # it caches the release targets
+        for saving in ("actions/setup-go@", "cache: true", "actions/cache"):
+            self.assertNotIn(saving, outside)
+        action = (check.ROOT / ".github/actions/setup-go/action.yml").read_text(encoding="utf-8")
+        self.assertIn("        cache: false\n", action)
+        self.assertNotIn("actions/cache/save", action)
+        self.assertNotIn("actions/cache@", action)
+        writer = (check.ROOT / ".github/workflows/go-cache.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: [main]\n", writer)
+        # A manual run can name any branch.
+        self.assertIn("    if: github.ref_name == github.event.repository.default_branch\n", writer)
+        self.assertNotIn("pull_request", writer)
 
 
 if __name__ == "__main__":
