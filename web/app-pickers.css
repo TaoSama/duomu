@@ -73,6 +73,8 @@ select.picked { display: none; }
 .po .ck.pn { color: var(--t-icon); }
 .po.pk { color: var(--t-secondary); }
 .po.on { font-weight: var(--fw-medium); }
+.po.muted { color: var(--t-meta); }
+.po.muted .pi { opacity: .6; }
 .po.queued-opt { color: var(--info); font-weight: var(--fw-medium); }
 .po .opt-badge {
   flex: none; font-size: var(--fs-tiny); padding: 1px 6px; border-radius: 999px;
