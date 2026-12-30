@@ -36,7 +36,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -50,7 +52,9 @@ class BackgroundKeepAliveRecoveryTest {
     private val completedCalls = AtomicInteger()
     @Volatile private var failNextSessionCount = 0
     @Volatile private var failSuperRequests = false
-    @Volatile private var inboxDelayMillis = 0L
+    /** While set, INBOX requests stay unanswered until the latch opens. */
+    @Volatile private var inboxGate: CountDownLatch? = null
+    private val inboxHeld = CountDownLatch(1)
     @Volatile private var onSessionFailureHook: (() -> Unit)? = null
     private var stream = Pipe(1 shl 16)
     private var streamSink = stream.sink.buffer()
@@ -114,12 +118,9 @@ class BackgroundKeepAliveRecoveryTest {
                     json(JSONObject().put("tasks", JSONArray()))
                 }
                 "/api/inbox" -> {
-                    if (inboxDelayMillis > 0L) {
-                        try {
-                            Thread.sleep(inboxDelayMillis)
-                        } catch (_: InterruptedException) {
-                            throw IOException("inbox interrupted")
-                        }
+                    inboxGate?.let { gate ->
+                        inboxHeld.countDown()
+                        gate.await()
                     }
                     json(JSONObject().put("convs", JSONArray()).put("channels", JSONArray()))
                 }
@@ -148,8 +149,16 @@ class BackgroundKeepAliveRecoveryTest {
             rt.stayConnected(session, resyncCadence = DecisionResyncCadence.fixed(60_000))
         }
         try {
-            // Wait until the first failure has happened and stayConnected enters reconnect backoff.
-            withTimeout(10_000) { while (sessionCalls.get() < 1 || rt.state.value.status != SyncStatus.OFFLINE) delay(20) }
+            // Wait until the first failure has been handled: the status turns OFFLINE first, the transport rotates after it.
+            withTimeout(10_000) {
+                while (
+                    sessionCalls.get() < 1 ||
+                    rt.state.value.status != SyncStatus.OFFLINE ||
+                    rt.api.syncConnectionPool() === initialPool
+                ) {
+                    delay(20)
+                }
+            }
             assertNotSame("IOException must rotate sync transport pool before retry", initialPool, rt.api.syncConnectionPool())
 
             // Bring app to foreground while stayConnected is sleeping in backoff -> must wake immediately.
@@ -290,8 +299,9 @@ class BackgroundKeepAliveRecoveryTest {
         assertEquals(SyncStatus.SYNCED, rt.state.value.status)
 
         failSuperRequests = true
-        rt.overviewRecoveryFeedTimeoutMillis = 250L
-        inboxDelayMillis = 2_000L
+        // Keep the default feed limit here: it applies to every feed, so a short one can also drop a
+        // healthy answer on a busy machine, and the next recovery is only allowed 30 seconds later.
+        val gate = CountDownLatch(1).also { inboxGate = it }
         val stateBefore = stateCalls.get()
         val resync = launch(Dispatchers.IO) {
             rt.resyncDecisions(session, cadence = DecisionResyncCadence.fixed(50))
@@ -299,6 +309,7 @@ class BackgroundKeepAliveRecoveryTest {
         try {
             withTimeout(5_000) {
                 while (
+                    rt.state.value.dashboard.stateFetchedAt == freshAt ||
                     rt.state.value.dashboard.tasksFetchedAt == null ||
                     rt.state.value.dashboard.completedFetchedAt == null
                 ) {
@@ -317,9 +328,17 @@ class BackgroundKeepAliveRecoveryTest {
                 "healthy COMPLETED response must survive the unrelated INBOX timeout",
                 rt.state.value.dashboard.completedFetchedAt != null,
             )
+            assertTrue("INBOX must still be unanswered while the healthy feeds are shown", inboxHeld.await(5, TimeUnit.SECONDS))
+
+            // Once INBOX runs out of time, recovery ends and the healthy feeds stay.
+            rt.overviewRecoveryFeedTimeoutMillis = 250L
+            withTimeout(5_000) { rt.recoverOverviewFeeds(session) }
+            assertEquals("INBOX was never answered", null, rt.state.value.dashboard.inboxFetchedAt)
+            assertTrue("TASKS must stay after the INBOX timeout", rt.state.value.dashboard.tasksFetchedAt != null)
+            assertTrue("COMPLETED must stay after the INBOX timeout", rt.state.value.dashboard.completedFetchedAt != null)
         } finally {
+            gate.countDown()
             resync.cancelAndJoin()
-            inboxDelayMillis = 0L
         }
     }
 
