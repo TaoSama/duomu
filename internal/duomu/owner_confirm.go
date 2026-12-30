@@ -35,12 +35,13 @@ const (
 )
 
 type ownerConfirmState struct {
-	ID     string    `json:"id"`
-	State  string    `json:"state"` // claimed | succeeded | uncertain | canceled
-	Reason string    `json:"reason,omitempty"`
-	What   string    `json:"what,omitempty"`  // of an uncertain one: which call it was
-	Where  string    `json:"where,omitempty"` // and where the owner can look
-	At     time.Time `json:"at,omitzero"`
+	AnswerMessage string    `json:"answer_message,omitempty"` // native ID of the answer that showed this call
+	ID            string    `json:"id"`
+	State         string    `json:"state"` // claimed | succeeded | uncertain | canceled
+	Reason        string    `json:"reason,omitempty"`
+	What          string    `json:"what,omitempty"`  // of an uncertain one: which call it was
+	Where         string    `json:"where,omitempty"` // and where the owner can look
+	At            time.Time `json:"at,omitzero"`
 	// Of a claimed one: when the owner called it off while it ran. It is over
 	// unless the call goes out, see restoreOwnerConfirm.
 	StopAt time.Time `json:"stop_at,omitzero"`
@@ -58,6 +59,9 @@ func upsertConfirmState(list []ownerConfirmState, rec ownerConfirmState) []owner
 	}
 	out := slices.Clone(list)
 	if i := slices.IndexFunc(out, func(p ownerConfirmState) bool { return p.ID == rec.ID }); i >= 0 {
+		if rec.AnswerMessage == "" {
+			rec.AnswerMessage = out[i].AnswerMessage
+		}
 		out[i] = rec
 		return out
 	}
@@ -123,7 +127,7 @@ var (
 	// Only spaces, softeners and these marks go; any other mark or emoji stays,
 	// and the message is no plain yes.
 	ownerYesNoise  = regexp.MustCompile(`[\s，,。.、！!；;～~吧啊呀哈啦哦]+`)
-	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|\b(?:no|stop|cancel|wait)\b`)
+	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|算了|作废|\b(?:no|stop|cancel|wait)\b`)
 )
 
 // expired reports whether the owner's word on c is too old to act on.
@@ -152,45 +156,62 @@ func (in incomingMsg) nothingAttached() bool {
 	return !slices.ContainsFunc(in.MediaRefs, func(r extproto.MediaRef) bool { return r.MessageID == in.ID })
 }
 
-// settleOwnerConfirms applies anything the owner says in the conversation to
-// the calls shown there before. Agreement approves them; the rest drops them.
-// An approved call waits for its turn unless the owner holds back. Quoting an
-// answer agrees to that one only, and quoting any other message to none.
-// If the reply could refer to another answer whose receipt is still missing,
-// leave the lists intact and tell the assistant how to resolve it.
+// A quoted yes can only approve the named answer. An unrelated yes must
+// never turn into a refusal of the answers that are still waiting.
 func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, receipts map[string]ownerReceipt) (approved []ownerConfirm, note string) {
 	holds := ownerHoldsBack.MatchString(text)
+	var matched, awaiting, alreadyApproved bool
+	if quoted != "" {
+		for _, c := range a.Confirms {
+			if r := receipts[c.Answer]; !c.expired(now) && r.message == quoted {
+				matched, awaiting, alreadyApproved = true, r.missing, c.Approved
+				break
+			}
+		}
+	}
+	handled := quoted != "" && slices.ContainsFunc(a.ConfirmStates, func(s ownerConfirmState) bool { return s.AnswerMessage == quoted })
 	if agrees {
-		matched := quoted != "" && slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool { return receipts[c.Answer].message == quoted })
 		n, late, missing := a.answersWaiting(now, receipts)
+		const retry = "发送回执还没到，请稍后再试。若一直收不到回执，请重新提出请求，引用新的确认单再确认。"
 		switch {
+		case handled || alreadyApproved:
+			return nil, "请告诉本人，这条确认单已处理，不会重复执行。"
 		case quoted == "" && n > 1:
 			note = "没有批准任何动作。请告诉本人，有多条待确认答复，请引用要确认的那一条再回复。"
 			if missing {
-				note += "还有发送回执没到，请稍后再试。"
+				note += retry
 			}
 			return nil, note
-		case !matched && missing:
-			return nil, "没有批准任何动作。请告诉本人，确认单的发送回执还没到，请稍后再试。"
+		case awaiting || !matched && missing:
+			return nil, "没有批准任何动作。请告诉本人，" + retry
+		case quoted != "" && !matched:
+			return nil, "没有批准任何动作。请告诉本人，没找到对应的待确认单，请重新引用要确认的那一条。"
 		case quoted == "" && late:
 			return nil, "没有批准任何动作。请引用待确认的答复再回复，把这一步告知本人。"
 		}
-		agrees = quoted == "" || matched
 	}
 	var kept []ownerConfirm
+	var canceled []string
+	unresolved := quoted != "" && !matched && !handled
 	for _, c := range a.Confirms {
-		receipt := receipts[c.Answer]
+		receipt, waiting := receipts[c.Answer]
+		selected := quoted == "" || quoted == receipt.message
 		switch {
 		case c.expired(now):
 			continue
-		case c.Approved && holds:
-			a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
-				ID: c.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now,
-			})
+		case holds && (c.Approved || c.Answer != "") && (selected || unresolved && waiting && receipt.message == ""):
+			if c.Approved {
+				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{ID: c.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now, AnswerMessage: receipt.message})
+			}
+			label := c.Action + "（" + c.ID + "）"
+			if text := oneLine(actionString(c.Args, "text")); text != "" {
+				label += "“" + showLiteral.Replace(clip(text, confirmExcerptRunes)) + "”"
+			}
+			canceled = append(canceled, label)
 			continue
-		case !c.Approved && receipt.seen && !agrees:
+		case !holds && !c.Approved && receipt.seen && !agrees:
 			continue
-		case !c.Approved && receipt.seen && (quoted == "" || quoted == receipt.message):
+		case agrees && !c.Approved && receipt.seen && selected:
 			c.Approved, c.By, c.ByText = true, message, text
 			approved = append(approved, c)
 		}
@@ -198,9 +219,15 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 	}
 	a.Confirms = kept
 	if holds {
-		a.stopClaimed(now)
+		a.stopClaimed(now, quoted)
+		if len(canceled) > 0 {
+			note = "请告诉本人，以下待确认动作已作废：" + strings.Join(canceled, "、") + "。"
+			if unresolved {
+				note += "因发送回执尚无编号，无法分辨引用的是哪一条，已作废所有缺编号的待确认单。仍要发送的请重新提出请求。"
+			}
+		}
 	}
-	return approved, ""
+	return approved, note
 }
 
 // answersWaiting counts distinct answers, including ones the owner may have
@@ -213,8 +240,8 @@ func (a *ConvAsk) answersWaiting(now time.Time, receipts map[string]ownerReceipt
 		}
 		if receipt, ok := receipts[c.Answer]; ok {
 			answers[c.Answer] = true
-			late = late || !receipt.seen && receipt.message != ""
-			missing = missing || !receipt.seen && receipt.message == ""
+			late = late || !receipt.seen && !receipt.missing
+			missing = missing || receipt.missing
 		}
 	}
 	return len(answers), late, missing
@@ -225,10 +252,10 @@ const confirmCanceled = "本人已取消"
 
 // stopClaimed marks the calls under way as called off. Whether one goes out
 // is up to the connector by now; one that does not is over.
-func (a *ConvAsk) stopClaimed(now time.Time) {
+func (a *ConvAsk) stopClaimed(now time.Time, quoted string) {
 	states := slices.Clone(a.ConfirmStates)
 	for i, s := range states {
-		if s.State == ownerConfirmStateClaimed && s.StopAt.IsZero() {
+		if s.State == ownerConfirmStateClaimed && s.StopAt.IsZero() && (quoted == "" || s.AnswerMessage == quoted) {
 			states[i].StopAt = now
 		}
 	}
@@ -242,6 +269,7 @@ func (a ConvAsk) running() bool {
 
 type ownerReceipt struct {
 	message string
+	missing bool
 	seen    bool
 }
 
@@ -259,7 +287,11 @@ func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string)
 		case o != nil && (o.State == extproto.DeliveryFailed || o.State == extproto.DeliveryExpired):
 			continue
 		case o == nil || o.State != extproto.DeliverySent || (o.MessageID == "" && o.DocReply == nil):
-			receipts[c.Answer] = ownerReceipt{}
+			r := ownerReceipt{missing: true}
+			if o != nil {
+				r.message = o.MessageID
+			}
+			receipts[c.Answer] = r
 		default:
 			receipts[c.Answer] = ownerReceipt{
 				message: o.MessageID,
@@ -270,11 +302,16 @@ func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string)
 	return receipts
 }
 
+type docConfirmResult struct {
+	approved []ownerConfirm
+	note     string
+}
+
 // settleDocConfirms is settleOwnerConfirms for a document: what the owner newly
 // wrote in a comment thread decides the calls shown in that thread. It returns
 // the calls each reply agreed to, and changes c.
-func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[docFloorKey][]ownerConfirm {
-	approved := map[docFloorKey][]ownerConfirm{}
+func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[docFloorKey]docConfirmResult {
+	approved := map[docFloorKey]docConfirmResult{}
 	for _, reply := range owned {
 		pending := c.askOf(reply.floor.comment).Confirms
 		if len(pending) == 0 {
@@ -282,7 +319,8 @@ func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[doc
 		}
 		receipts := h.ownerSaw(pending, reply.at, "")
 		c.setAsk(reply.floor.comment, func(a *ConvAsk) {
-			approved[reply.floor], _ = a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), receipts) // a comment is not withdrawn by message
+			calls, note := a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), receipts) // a comment is not withdrawn by message
+			approved[reply.floor] = docConfirmResult{calls, note}
 		})
 	}
 	return approved
@@ -375,9 +413,13 @@ func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCaller
 				kept.Args = maps.Clone(kept.Args)
 				args = maps.Clone(kept.Args)
 				claim = &claimedOwnerConfirm{conv: conv, topic: topic, confirm: kept}
+				var answerMessage string
+				if o := h.store.out(kept.Answer); o != nil {
+					answerMessage = o.MessageID
+				}
 				a.Confirms = slices.Delete(slices.Clone(a.Confirms), i, i+1)
 				a.ConfirmStates = upsertConfirmState(a.ConfirmStates, ownerConfirmState{
-					ID: confirm, State: ownerConfirmStateClaimed, At: now,
+					ID: confirm, State: ownerConfirmStateClaimed, At: now, AnswerMessage: answerMessage,
 				})
 			}
 		})

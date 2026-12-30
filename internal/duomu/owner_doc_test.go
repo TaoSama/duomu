@@ -183,6 +183,31 @@ func TestOwnerDocConfirmsStayInTheirThread(t *testing.T) {
 	}
 }
 
+func TestOwnerDocConfirmMissingReceiptNote(t *testing.T) {
+	f := newOwnerDocFixture(t)
+	const comment = "first"
+	asked := f.writes(comment, true, "/ai 给另一个会话发通知")
+	token := f.assistant("mine", asked)
+	if code, body := f.send(token, map[string]any{"chat": "7000000000000000001", "text": "示例通知"}); code != http.StatusForbidden || !strings.Contains(body, "等本人确认") {
+		t.Fatalf("send = %d %s", code, body)
+	}
+	f.answers("请确认", asked.ID)
+	pending := f.pending(comment)[0]
+	out := f.h.store.out(pending.Answer)
+	out.State, out.MessageID, out.DoneAt = extproto.DeliveryUncertain, "", time.Time{}
+	if err := f.h.store.putOut(out); err != nil {
+		t.Fatal(err)
+	}
+
+	agreed := f.writes(comment, true, "/ai 确认")
+	if agreed == nil || len(agreed.OwnerApproved) != 0 || !strings.Contains(agreed.PromptNote, "稍后再试") {
+		t.Fatalf("missing receipt did not explain how to retry: %+v", agreed)
+	}
+	if left := f.pending(comment); len(left) != 1 || left[0].ID != pending.ID || left[0].Approved {
+		t.Fatalf("missing receipt changed the pending confirmation: %+v", left)
+	}
+}
+
 func TestMemberDocRequestStaysRestricted(t *testing.T) {
 	f := newOwnerDocFixture(t)
 	mine, theirs := f.writes("first", true, "/ai 看一下"), f.writes("first", false, "/ai 看一下")

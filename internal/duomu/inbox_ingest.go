@@ -223,8 +223,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		larkText = reqStr
 	}
 
-	pendingConfirms := c.askOf(topic).Confirms
-	ownerSpoke := (len(pendingConfirms) > 0 || c.askOf(topic).running()) && larkReq != nil && larkReq.Actor == larkOwner
+	ask := c.askOf(topic)
+	pendingConfirms := ask.Confirms
+	quoted := in.LarkMessage.QuotedID
+	ownerSpoke := (len(pendingConfirms) > 0 || ask.running() || quoted != "" && len(ask.ConfirmStates) > 0 && in.agreesPlainly(reqStr)) && larkReq != nil && larkReq.Actor == larkOwner
 	if ownerSpoke {
 		echo, err := isOurs()
 		if err != nil {
@@ -232,7 +234,6 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 		ownerSpoke = !echo
 	}
-	quoted := in.LarkMessage.QuotedID
 	receipts := h.ownerSaw(pendingConfirms, in.At, quoted)
 	var goesOn map[string]bool
 	if ownerSpoke && in.agreesPlainly(reqStr) {
@@ -369,7 +370,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 	}
 	if ownerSpoke { // not a request, so it agrees to nothing
-		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, "", in.ID, in.Text, now, receipts) })
+		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, quoted, in.ID, in.Text, now, receipts) })
 	}
 	if err := putInboxConv(tx, &c); err != nil {
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)
