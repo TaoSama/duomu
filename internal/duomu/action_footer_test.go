@@ -3,8 +3,10 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -415,11 +417,16 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 		wantEcho bool
 	}{
 		{"new default footer with engine model elapsed", "/ai 正文\n\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒", true},
-		{"new default footer in blockquote", "/ai 正文\n\n> 🤖 AI 代答，仅供参考 · Claude Code · Opus 4.6", true},
+		{"new default footer with engine and model", "/ai 正文\n\n🤖 AI 代答，仅供参考 · Claude Code · Opus 4.6", true},
 		{"fallback default head", "/ai 正文\n\n🤖 AI 代答，仅供参考", true},
 		{"doc echo marker exact", "/ai 正文\n\n🤖 AI 代答", true},
 		{"legacy Duomu action footer", "/ai 正文\n\nAI 代发（Duomu）", true},
 		{"legacy Collie action footer", "/ai 正文\n\nAI 代发（Collie）", true},
+		{"quoted full footer must not be treated as echo", "/ai 引用示例\n\n> 🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒", false},
+		{"fenced code block footer must not be treated as echo", "/ai 代码示例\n```\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒\n```", false},
+		{"model name followed by Chinese prose must not match", "/ai 请翻译下列文字\n🤖 AI 代答，仅供参考 · GPT-5 下周上线", false},
+		{"model name followed by English prose must not match", "/ai 请翻译下列文字\n🤖 AI 代答，仅供参考 · GPT-5 migration plan", false},
+		{"duplicate elapsed segments must not match", "/ai 计时说明\n\n🤖 AI 代答，仅供参考 · 12秒 · 12秒", false},
 		{"prose starting with built-in prefix", "变更说明\n🤖 AI 代答功能下周上线", false},
 		{"built-in head followed by prose segment", "/ai 说明\n\n🤖 AI 代答，仅供参考 · 周五前提交预算", false},
 		{"ordinary human message", "/ai 帮我看一下今天安排", false},
@@ -490,24 +497,68 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 			}
 		}
 
-		// Verbatim recorded footer in ext_outbox IS recognized on offline backfill,
-		// while prose merely ending with a suffix of it is NOT.
+		// P1-1: Never match by last-line footer alone!
+		// Even if an unrelated sent message in the same chat had Footer="Codex"
+		// (template "{agent}"), a user message "/ai 推荐哪个\nCodex" with a
+		// different message_id MUST trigger normally.
+		sp.mu.Lock()
+		sp.st.Settings.ExtFooter = "{agent}"
+		sp.mu.Unlock()
+		if err := h.store.putOut(&OutboxItem{
+			Ref: "ref_unrelated_codex", Conv: conv, Kind: extproto.KindAnswer,
+			Text: "旧消息\n\nCodex", Footer: "Codex", MessageID: "om_old_codex",
+			State: extproto.DeliverySent, At: now.Add(-time.Minute), DoneAt: now.Add(-time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ours, err := h.oursAt(conv, "om_new_question", "/ai 推荐哪个\nCodex", "{agent}", now); err != nil || ours {
+			t.Fatalf("unrelated outbox footer swallowed new question: (%v, %v)", ours, err)
+		}
+		_, trigCodex, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+			Chat: "group", ChatKind: chatGroup, ID: "om_new_question",
+			Mine: true, Topic: "root_1", Text: "/ai 推荐哪个\nCodex", At: now, Live: true,
+			OtherMention: &no, HumanSender: &yes,
+		})
+		if err != nil || trigCodex == nil {
+			t.Fatalf("/ai 推荐哪个\\nCodex must trigger: trig=%+v err=%v", trigCodex, err)
+		}
+
+		// When BOTH incoming message and outbox row have non-empty DIFFERENT IDs,
+		// release immediately even if text+built-in footer is identical.
+		sameBuiltin := "/ai 重复发送测试\n\n🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒"
+		if err := h.store.putOut(&OutboxItem{
+			Ref: "ref_same_builtin_id", Conv: conv, Kind: extproto.KindAnswer,
+			Text: sameBuiltin, Footer: "🤖 AI 代答，仅供参考 · Codex · GPT-5.4 · 12秒",
+			MessageID: "om_sent_builtin_1", State: extproto.DeliverySent,
+			At: now.Add(-30 * time.Second), DoneAt: now.Add(-30 * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ours, err := h.oursAt(conv, "om_sent_builtin_1", sameBuiltin, defaultFooter, now); err != nil || !ours {
+			t.Fatalf("matching message_id must be recognized as ours: (%v, %v)", ours, err)
+		}
+		if ours, err := h.oursAt(conv, "om_different_id_2", sameBuiltin, defaultFooter, now); err != nil || ours {
+			t.Fatalf("different message_id must NOT be swallowed even with identical text: (%v, %v)", ours, err)
+		}
+
+		// When outbox row has NO message_id yet, ONLY whole-message verbatim match
+		// (body + footer) matches — never a different body sharing the same last line.
 		varTpl := "{agent} 为你代答"
 		sp.mu.Lock()
 		sp.st.Settings.ExtFooter = varTpl
 		sp.mu.Unlock()
 		if err := h.store.putOut(&OutboxItem{
-			Ref: "ref_recorded_footer_custom", Conv: conv, Kind: extproto.KindAnswer,
+			Ref: "ref_no_id_whole_msg", Conv: conv, Kind: extproto.KindAnswer,
 			Text: "旧消息\n\nCodex 为你代答", Footer: "Codex 为你代答", State: extproto.DeliverySent,
 			At: now.Add(-time.Minute), DoneAt: now.Add(-time.Minute),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if ours, err := h.oursAt(conv, "om_unrecorded_id", "离线回灌\n\nCodex 为你代答", varTpl, now); err != nil || !ours {
-			t.Fatalf("oursAt with exact recorded outbox footer = (%v, %v), want (true, nil)", ours, err)
+		if ours, err := h.oursAt(conv, "om_unrecorded_id", "旧消息\nCodex 为你代答", varTpl, now); err != nil || !ours {
+			t.Fatalf("oursAt with whole-message verbatim match (no outbox ID) = (%v, %v), want (true, nil)", ours, err)
 		}
-		if ours, err := h.oursAt(conv, "om_human_after_rec", "/ai 翻译下面这句话\n\n我可以为你代答", varTpl, now); err != nil || ours {
-			t.Fatalf("oursAt on human prose = (%v, %v), want (false, nil)", ours, err)
+		if ours, err := h.oursAt(conv, "om_diff_body_same_last", "完全不同的正文\n\nCodex 为你代答", varTpl, now); err != nil || ours {
+			t.Fatalf("oursAt must NOT match different body sharing only last line: (%v, %v)", ours, err)
 		}
 
 		// Non-owner doc comments must NEVER be filtered out as our own echo, and
@@ -530,8 +581,9 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 			}
 		}
 
-		// End-to-end docCandidates: non-owner comment and owner questions trigger
-		// normally, while confirmed receipt ID and verbatim recorded footer are skipped.
+		// End-to-end docCandidates: non-owner comment, owner questions, and
+		// different-ID reply sharing only last line trigger normally; confirmed
+		// receipt ID and whole-message no-ID match are skipped.
 		docConv := InboxConv{
 			ID: convID(larkxID, "doc:token_echo"), Ext: larkxID, Chat: "doc:token_echo", Kind: "doc",
 			On: true, Anyone: true, Handler: handlerAgent,
@@ -540,7 +592,15 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 		}
 		if err := h.store.putOut(&OutboxItem{
 			Ref: "ref_doc_receipt", Conv: docConv.ID, Kind: extproto.KindAnswer,
-			Text: "机器人回复", Footer: "Codex 为你代答", MessageID: "r_receipt_1",
+			Text: "机器人回复\n\nCodex 为你代答", Footer: "Codex 为你代答", MessageID: "r_receipt_1",
+			DocReply: &larkDocReplyRoute{Comment: "c1"}, State: extproto.DeliverySent,
+			At: now.Add(-time.Minute), DoneAt: now.Add(-time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.store.putOut(&OutboxItem{
+			Ref: "ref_doc_no_id", Conv: docConv.ID, Kind: extproto.KindAnswer,
+			Text: "/ai 回灌整条\n\nCodex 为你代答", Footer: "Codex 为你代答",
 			DocReply: &larkDocReplyRoute{Comment: "c1"}, State: extproto.DeliverySent,
 			At: now.Add(-time.Minute), DoneAt: now.Add(-time.Minute),
 		}); err != nil {
@@ -552,7 +612,8 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 			{comment: "c1", reply: "r_owner_q1"}:  {},
 			{comment: "c1", reply: "r_owner_q2"}:  {},
 			{comment: "c1", reply: "r_receipt_1"}: {},
-			{comment: "c1", reply: "r_rec_foot"}:  {},
+			{comment: "c1", reply: "r_whole_msg"}: {},
+			{comment: "c1", reply: "r_last_only"}: {},
 		}
 		res := extproto.LarkDocResult{
 			Target: &docConv.DocAI.Target,
@@ -563,7 +624,8 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 					{ID: "r_owner_q1", AuthorID: "u_owner", Author: "本人", Text: "/ai 请告诉我谁会为你代答", At: fresh + 1},
 					{ID: "r_owner_q2", AuthorID: "u_owner", Author: "本人", Text: "/ai 翻译下面这句话\n\n我可以为你代答", At: fresh + 2},
 					{ID: "r_receipt_1", AuthorID: "u_owner", Author: "本人", Text: "/ai 任意内容", At: fresh + 3},
-					{ID: "r_rec_foot", AuthorID: "u_owner", Author: "本人", Text: "/ai 回灌\n\nCodex 为你代答", At: fresh + 4},
+					{ID: "r_whole_msg", AuthorID: "u_owner", Author: "本人", Text: "/ai 回灌整条\n\nCodex 为你代答", At: fresh + 4},
+					{ID: "r_last_only", AuthorID: "u_owner", Author: "本人", Text: "/ai 新问题\n\nCodex 为你代答", At: fresh + 5},
 				},
 			}},
 		}
@@ -571,8 +633,8 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("docCandidates: %v", err)
 		}
-		if len(cands) != 3 {
-			t.Fatalf("docCandidates returned %d candidates (%+v), want 3 (2 owner questions + 1 non-owner, excluding receipt & recorded footer)", len(cands), cands)
+		if len(cands) != 4 {
+			t.Fatalf("docCandidates returned %d candidates (%+v), want 4 (3 questions + last-line-only, excluding receipt & whole-msg match)", len(cands), cands)
 		}
 	})
 
@@ -643,6 +705,24 @@ func TestInboxAIFooterUsesUnifiedRenderer(t *testing.T) {
 		t.Fatalf("inboxAIFooter pipe missing agent = %q, want %q", got, "GPT-5.4")
 	}
 
+	// Mixed separators ("{agent}|{effort} · {model}") must drop only the separator
+	// adjacent to the omitted segment without leaving "Codex| · GPT".
+	sp.mu.Lock()
+	sp.st.Settings.ExtFooter = "{agent}|{effort} · {model}"
+	sp.mu.Unlock()
+	if got := h.inboxAIFooter(conv, runInfo{Agent: "Codex", Model: "GPT"}); got != "Codex · GPT" {
+		t.Fatalf("inboxAIFooter mixed sep missing effort = %q, want %q", got, "Codex · GPT")
+	}
+	if got := h.inboxAIFooter(conv, runInfo{Agent: "Codex", Effort: "high", Model: "GPT"}); got != "Codex|high · GPT" {
+		t.Fatalf("inboxAIFooter mixed sep all present = %q, want %q", got, "Codex|high · GPT")
+	}
+	if got := h.inboxAIFooter(conv, runInfo{Agent: "Codex", Effort: "high"}); got != "Codex|high" {
+		t.Fatalf("inboxAIFooter mixed sep missing model = %q, want %q", got, "Codex|high")
+	}
+	if got := h.inboxAIFooter(conv, runInfo{Effort: "high", Model: "GPT"}); got != "high · GPT" {
+		t.Fatalf("inboxAIFooter mixed sep missing agent = %q, want %q", got, "high · GPT")
+	}
+
 	// Preserve intentional double spaces inside user templates verbatim.
 	sp.mu.Lock()
 	sp.st.Settings.ExtFooter = "AI  定制  {agent}  {model}"
@@ -658,4 +738,771 @@ func TestInboxAIFooterUsesUnifiedRenderer(t *testing.T) {
 	if got := h.inboxAIFooter(conv, runInfo{Agent: "Codex"}); got != "" {
 		t.Fatalf("inboxAIFooter with NoFooter = %q, want empty", got)
 	}
+}
+
+func TestActionInFlightEchoHoldAndReconcile(t *testing.T) {
+	no, yes := false, true
+	triggerCount := func(sp *Super) int {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return len(sp.st.Triggers)
+	}
+	waitTriggers := func(t *testing.T, sp *Super, want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if triggerCount(sp) == want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("trigger count = %d, want %d", triggerCount(sp), want)
+	}
+
+	// 1 & 2: Live echo arriving BEFORE receipt returns is held and reconciled by ID
+	// for both disabled footer (ai_footer=false) and custom footer ("{agent} 为你代答").
+	for _, tc := range []struct {
+		name      string
+		extFooter string
+		args      map[string]any
+		echoText  string
+	}{
+		{
+			name:      "no_footer_echo_before_receipt",
+			extFooter: defaultFooter,
+			args:      map[string]any{"chat": "group", "text": "/ai 无尾标先到", "ai_footer": false},
+			echoText:  "/ai 无尾标先到",
+		},
+		{
+			name:      "custom_footer_echo_before_receipt",
+			extFooter: "{agent} 为你代答",
+			args:      map[string]any{"chat": "group", "text": "/ai 自定义尾标先到"},
+			echoText:  "/ai 自定义尾标先到\n\nCodex 为你代答",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rpcStarted := make(chan struct{}, 1)
+			rpcRelease := make(chan struct{})
+			sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				if method == extproto.MActionsDo {
+					rpcStarted <- struct{}{}
+					<-rpcRelease
+					return extproto.ActionResult{
+						Text:  "已发送",
+						Items: []json.RawMessage{json.RawMessage(`{"message_id":"om_early_1"}`)},
+					}, nil
+				}
+				return extproto.ActionResult{}, nil
+			})
+			sp.mu.Lock()
+			sp.st.Settings.ExtFooter = tc.extFooter
+			sp.st.Settings.RouterKind = "codex"
+			sp.mu.Unlock()
+			token := issueRouterTokenForTest(t, sp)
+
+			done := make(chan int, 1)
+			go func() {
+				rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+					"action": "send_message", "args": tc.args,
+				})
+				done <- rec.Code
+			}()
+			<-rpcStarted
+
+			// Live echo arrives while RPC is still in flight -> must be held, 0 triggers.
+			if err := h.incoming(h.cat[larkxID], incomingMsg{
+				Chat: "group", ChatKind: chatGroup, ID: "om_early_1", Mine: true,
+				Topic: "root_1", Text: tc.echoText, At: time.Now(), Live: true,
+				OtherMention: &no, HumanSender: &yes,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := triggerCount(sp); got != 0 {
+				t.Fatalf("held echo unexpectedly created %d trigger(s)", got)
+			}
+
+			// Receipt returns matching message_id -> reconciled as echo, still 0 triggers.
+			close(rpcRelease)
+			if code := <-done; code != http.StatusOK {
+				t.Fatalf("send_message status = %d", code)
+			}
+			if got := triggerCount(sp); got != 0 {
+				t.Fatalf("reconciled echo created %d trigger(s), want 0", got)
+			}
+		})
+	}
+
+	// 3: Two concurrent identical sends — echoes arrive out-of-order before receipts;
+	// first receipt reconciles its own ID while second echo stays held until second receipt.
+	t.Run("two_concurrent_sends", func(t *testing.T) {
+		var mu sync.Mutex
+		callIdx := 0
+		started := []chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
+		release := []chan struct{}{make(chan struct{}), make(chan struct{})}
+		mids := []string{"om_conc_1", "om_conc_2"}
+
+		sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			if method == extproto.MActionsDo {
+				mu.Lock()
+				idx := callIdx
+				callIdx++
+				mu.Unlock()
+				started[idx] <- struct{}{}
+				<-release[idx]
+				return extproto.ActionResult{
+					Text:  "已发送",
+					Items: []json.RawMessage{json.RawMessage(`{"message_id":"` + mids[idx] + `"}`)},
+				}, nil
+			}
+			return extproto.ActionResult{}, nil
+		})
+		token := issueRouterTokenForTest(t, sp)
+
+		done := make(chan int, 2)
+		for range 2 {
+			go func() {
+				rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+					"action": "send_message",
+					"args":   map[string]any{"chat": "group", "text": "/ai 并发同文", "ai_footer": false},
+				})
+				done <- rec.Code
+			}()
+		}
+		<-started[0]
+		<-started[1]
+
+		// Both echoes arrive out of order while both RPCs are in flight.
+		for _, mid := range []string{"om_conc_2", "om_conc_1"} {
+			if err := h.incoming(h.cat[larkxID], incomingMsg{
+				Chat: "group", ChatKind: chatGroup, ID: mid, Mine: true,
+				Topic: "root_1", Text: "/ai 并发同文", At: time.Now(), Live: true,
+				OtherMention: &no, HumanSender: &yes,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := triggerCount(sp); got != 0 {
+			t.Fatalf("both echoes should be held, got %d triggers", got)
+		}
+
+		// First RPC returns om_conc_1 -> om_conc_1 reconciled, om_conc_2 MUST stay held!
+		close(release[0])
+		if code := <-done; code != http.StatusOK {
+			t.Fatalf("first send status = %d", code)
+		}
+		if got := triggerCount(sp); got != 0 {
+			t.Fatalf("second echo released prematurely while second send still in flight: %d triggers", got)
+		}
+
+		// Second RPC returns om_conc_2 -> om_conc_2 reconciled -> still 0 triggers!
+		close(release[1])
+		if code := <-done; code != http.StatusOK {
+			t.Fatalf("second send status = %d", code)
+		}
+		if got := triggerCount(sp); got != 0 {
+			t.Fatalf("both concurrent sends reconciled should produce 0 triggers, got %d", got)
+		}
+	})
+
+	// 4: User hand-types the EXACT same message while bot send is in flight ->
+	// receipt reconciles bot's ID and immediately releases user's different ID!
+	t.Run("user_hand_typed_identical_message_released_immediately", func(t *testing.T) {
+		rpcStarted := make(chan struct{}, 1)
+		rpcRelease := make(chan struct{})
+		sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			if method == extproto.MActionsDo {
+				rpcStarted <- struct{}{}
+				<-rpcRelease
+				return extproto.ActionResult{
+					Text:  "已发送",
+					Items: []json.RawMessage{json.RawMessage(`{"message_id":"om_bot_identical"}`)},
+				}, nil
+			}
+			return extproto.ActionResult{}, nil
+		})
+		token := issueRouterTokenForTest(t, sp)
+
+		done := make(chan int, 1)
+		go func() {
+			rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+				"action": "send_message",
+				"args":   map[string]any{"chat": "group", "text": "/ai 一模一样的话", "ai_footer": false},
+			})
+			done <- rec.Code
+		}()
+		<-rpcStarted
+
+		// Both user's hand-typed message and bot's echo arrive while RPC is in flight.
+		for _, mid := range []string{"om_human_identical", "om_bot_identical"} {
+			if err := h.incoming(h.cat[larkxID], incomingMsg{
+				Chat: "group", ChatKind: chatGroup, ID: mid, Mine: true,
+				Topic: "root_1", Text: "/ai 一模一样的话", At: time.Now(), Live: true,
+				OtherMention: &no, HumanSender: &yes,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := triggerCount(sp); got != 0 {
+			t.Fatalf("both messages should be held before receipt, got %d triggers", got)
+		}
+
+		// Receipt arrives with om_bot_identical -> om_bot reconciled, om_human released!
+		close(rpcRelease)
+		if code := <-done; code != http.StatusOK {
+			t.Fatalf("send status = %d", code)
+		}
+		waitTriggers(t, sp, 1)
+		sp.mu.Lock()
+		gotRef := sp.st.Triggers[0].Ref
+		sp.mu.Unlock()
+		if gotRef != "om_human_identical" {
+			t.Fatalf("released trigger ref = %q, want %q", gotRef, "om_human_identical")
+		}
+	})
+
+	// 5a: Receipt lost (RPC returns ok without message_id or fails) -> held message released immediately!
+	for _, tc := range []struct {
+		name string
+		res  extproto.ActionResult
+		err  error
+	}{
+		{"receipt_missing_message_id", extproto.ActionResult{Text: "已发送"}, nil},
+		{"receipt_rpc_error", extproto.ActionResult{}, errors.New("network lost")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rpcStarted := make(chan struct{}, 1)
+			rpcRelease := make(chan struct{})
+			sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				if method == extproto.MActionsDo {
+					rpcStarted <- struct{}{}
+					<-rpcRelease
+					return tc.res, tc.err
+				}
+				return extproto.ActionResult{}, nil
+			})
+			token := issueRouterTokenForTest(t, sp)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+					"action": "send_message",
+					"args":   map[string]any{"chat": "group", "text": "/ai 回执丢失", "ai_footer": false},
+				})
+			}()
+			<-rpcStarted
+
+			if err := h.incoming(h.cat[larkxID], incomingMsg{
+				Chat: "group", ChatKind: chatGroup, ID: "om_lost_1", Mine: true,
+				Topic: "root_1", Text: "/ai 回执丢失", At: time.Now(), Live: true,
+				OtherMention: &no, HumanSender: &yes,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := triggerCount(sp); got != 0 {
+				t.Fatalf("expected hold before receipt settles, got %d triggers", got)
+			}
+			close(rpcRelease)
+			<-done
+			waitTriggers(t, sp, 1)
+		})
+	}
+
+	// 5b: Receipt timeout (stalled RPC exceeds bounded hold duration) -> released automatically, never lost!
+	t.Run("receipt_timeout_releases_held_message", func(t *testing.T) {
+		rpcStarted := make(chan struct{}, 1)
+		rpcRelease := make(chan struct{})
+		defer close(rpcRelease)
+		sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			if method == extproto.MActionsDo {
+				rpcStarted <- struct{}{}
+				<-rpcRelease
+				return extproto.ActionResult{
+					Text:  "已发送",
+					Items: []json.RawMessage{json.RawMessage(`{"message_id":"om_late_receipt"}`)},
+				}, nil
+			}
+			return extproto.ActionResult{}, nil
+		})
+		h.actionHoldTimeout = 120 * time.Millisecond
+		token := issueRouterTokenForTest(t, sp)
+
+		go func() {
+			_ = scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+				"action": "send_message",
+				"args":   map[string]any{"chat": "group", "text": "/ai 回执超时", "ai_footer": false},
+			})
+		}()
+		<-rpcStarted
+
+		if err := h.incoming(h.cat[larkxID], incomingMsg{
+			Chat: "group", ChatKind: chatGroup, ID: "om_timeout_1", Mine: true,
+			Topic: "root_1", Text: "/ai 回执超时", At: time.Now(), Live: true,
+			OtherMention: &no, HumanSender: &yes,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := triggerCount(sp); got != 0 {
+			t.Fatalf("expected hold before timeout, got %d triggers", got)
+		}
+		waitTriggers(t, sp, 1)
+	})
+
+	// 6: Process restart while message is held in SQLite -> recovered on startup and never lost!
+	t.Run("restart_recovers_persisted_hold", func(t *testing.T) {
+		home := t.TempDir()
+
+		// Process 1: holds two incoming messages durably while sends are in flight,
+		// persists receipt for om_restart_echo only, then "crashes" before releasing.
+		sp1, err := newSuper(nil, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h1 := newExtHost(nil, sp1, home)
+
+		if h1.beginActionSend(larkxID, "send_message", "ref_crash_1", map[string]any{
+			"chat": "group", "text": "/ai 重启恢复测试",
+		}, "") == nil {
+			t.Fatal("expected in-flight send registration")
+		}
+		if err := h1.incoming(h1.cat[larkxID], incomingMsg{
+			Chat: "group", ChatKind: chatGroup, ID: "om_restart_1", Mine: true,
+			Topic: "root_1", Text: "/ai 重启恢复测试", At: time.Now(), Live: true,
+			OtherMention: &no, HumanSender: &yes,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h1.incoming(h1.cat[larkxID], incomingMsg{
+			Chat: "group", ChatKind: chatGroup, ID: "om_restart_echo", Mine: true,
+			Topic: "root_1", Text: "/ai 重启恢复测试", At: time.Now(), Live: true,
+			OtherMention: &no, HumanSender: &yes,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate receipt persisted for om_restart_echo right before crash.
+		if err := h1.store.putOut(&OutboxItem{
+			Ref: "ref_crash_echo", Conv: convID(larkxID, "group"), Kind: extproto.KindPush,
+			Text: "/ai 重启恢复测试", MessageID: "om_restart_echo", State: extproto.DeliverySent,
+			At: time.Now(), DoneAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := triggerCount(sp1); got != 0 {
+			t.Fatalf("process 1 should still hold messages, got %d triggers", got)
+		}
+		// Simulate abrupt exit: stop timers without clearing persisted SQLite holds.
+		h1.stopActionEchoTimers()
+		_ = sp1.db.Close()
+
+		// Process 2: opens the same SQLite DB -> recoverActionEchoHolds replays both:
+		// om_restart_echo reconciles by MessageID (0 triggers), om_restart_1 triggers!
+		sp2, err := newSuper(nil, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sp2.db.Close()
+		h2 := newExtHost(nil, sp2, home)
+		defer h2.stopActionEchoTimers()
+
+		if got := triggerCount(sp2); got != 1 {
+			t.Fatalf("restarted process recovered %d triggers, want 1", got)
+		}
+		if sp2.st.Triggers[0].Ref != "om_restart_1" {
+			t.Fatalf("recovered trigger ref = %q, want om_restart_1", sp2.st.Triggers[0].Ref)
+		}
+		var remaining int
+		if err := sp2.db.QueryRow(`SELECT COUNT(*) FROM ext_action_echo_holds`).Scan(&remaining); err != nil || remaining != 0 {
+			t.Fatalf("remaining holds after recovery = %d (err=%v), want 0", remaining, err)
+		}
+	})
+}
+
+func TestDocCommentActionReceiptAndInFlightEcho(t *testing.T) {
+	triggerCount := func(sp *Super) int {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return len(sp.st.Triggers)
+	}
+	waitTriggers := func(t *testing.T, sp *Super, want int) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if triggerCount(sp) == want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("trigger count = %d, want %d", triggerCount(sp), want)
+	}
+	setupDocEnv := func(t *testing.T, handler func(context.Context, string, json.RawMessage) (any, error)) (*Super, *extHost, *http.ServeMux, InboxConv, time.Time) {
+		t.Helper()
+		sp, h, _, mux, _ := newContextAPITestEnv(t, handler)
+		r := h.run(larkxID)
+		if r == nil {
+			t.Fatal("missing larkx run")
+		}
+		man := r.man
+		if !man.has(capLarkDoc) {
+			man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capLarkDoc)
+		}
+		if !man.has(capLarkDocAI) {
+			man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capLarkDocAI)
+		}
+		baseAt := time.Now().Add(-2 * time.Minute)
+		notice := fixtureLarkDoc(baseAt)
+		if err := h.receiveLarkDocNotice(notice); err != nil {
+			t.Fatal(err)
+		}
+		c, ok := h.store.conv(convID(larkxID, notice.ChatID))
+		if !ok || c.Doc == nil {
+			t.Fatal("missing fixture doc conv")
+		}
+		r.mu.Lock()
+		r.status.AccountID = c.Doc.Account
+		r.mu.Unlock()
+
+		// Enable DocAI in full-comment mode (DocAIAll=true) so ANY owner reply
+		// without echo suppression would self-trigger.
+		allOn := true
+		on := true
+		snap := fixtureSnapshot()
+		snap.Comments = []extproto.LarkDocComment{{
+			ID:    "comment_1",
+			Quote: "批注原文",
+			Replies: []extproto.LarkDocReply{
+				docFloor("r_base", "1001", "历史楼层", baseAt),
+			},
+		}}
+		if err := h.fileDocSnapshotWithSettings(c, snap, baseAt, "", true, &docAISettings{On: &on, All: &allOn}); err != nil {
+			t.Fatal(err)
+		}
+		c, _ = h.store.conv(c.ID)
+		if c.DocAI == nil || !c.DocAIAll {
+			t.Fatalf("expected DocAIAll enabled, got %+v", c)
+		}
+		return sp, h, mux, c, baseAt
+	}
+
+	footerModes := []struct {
+		name      string
+		customTpl string
+		noFooter  bool
+	}{
+		{name: "default_footer"},
+		{name: "custom_footer", customTpl: "{agent} 为你代答"},
+		{name: "footer_disabled", noFooter: true},
+	}
+
+	for _, mode := range footerModes {
+		for _, order := range []string{"receipt_first", "echo_first"} {
+			t.Run(mode.name+"/"+order, func(t *testing.T) {
+				rpcStarted := make(chan struct{}, 1)
+				rpcRelease := make(chan struct{})
+				var capturedFooter string
+				var capturedMu sync.Mutex
+
+				sp, h, mux, c, baseAt := setupDocEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+					if method == extproto.MActionsDo {
+						var call extproto.ActionsDo
+						if err := json.Unmarshal(raw, &call); err != nil {
+							return nil, err
+						}
+						capturedMu.Lock()
+						capturedFooter = call.Footer
+						capturedMu.Unlock()
+						rpcStarted <- struct{}{}
+						if order == "echo_first" {
+							<-rpcRelease
+						}
+						replyText := "好的，已记录结论"
+						if call.Footer != "" {
+							replyText += "\n\n" + call.Footer
+						}
+						item, _ := json.Marshal(map[string]any{
+							"status": "ok",
+							"reply": map[string]any{
+								"id":     "r_bot_sent",
+								"text":   replyText,
+								"author": "示例成员",
+								"mine":   true,
+							},
+						})
+						return extproto.ActionResult{
+							Text:  "已回复文档评论 comment_1",
+							Items: []json.RawMessage{item},
+						}, nil
+					}
+					return extproto.ActionResult{}, nil
+				})
+				if mode.customTpl != "" {
+					sp.mu.Lock()
+					sp.st.Settings.ExtFooter = mode.customTpl
+					sp.mu.Unlock()
+				}
+				token := issueRouterTokenForTest(t, sp)
+
+				args := map[string]any{
+					"account": c.Doc.Account,
+					"token":   c.Doc.Token,
+					"feed_id": c.Doc.FeedID,
+					"comment": "comment_1",
+					"text":    "好的，已记录结论",
+				}
+				if mode.noFooter {
+					args["ai_footer"] = false
+				}
+
+				type httpRes struct {
+					code int
+					body string
+				}
+				done := make(chan httpRes, 1)
+				go func() {
+					rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+						"action": "reply_doc_comment",
+						"args":   args,
+					})
+					done <- httpRes{code: rec.Code, body: rec.Body.String()}
+				}()
+				select {
+				case <-rpcStarted:
+				case res := <-done:
+					t.Fatalf("reply_doc_comment exited before RPC: status=%d body=%s", res.code, res.body)
+				}
+
+				capturedMu.Lock()
+				sentText := "好的，已记录结论"
+				if capturedFooter != "" {
+					sentText += "\n\n" + capturedFooter
+				}
+				capturedMu.Unlock()
+				if mode.noFooter && capturedFooter != "" {
+					t.Fatalf("footer_disabled should not pass footer, got %q", capturedFooter)
+				}
+				if !mode.noFooter && capturedFooter == "" {
+					t.Fatalf("%s should render non-empty footer", mode.name)
+				}
+
+				fresh := time.Now().Add(2 * time.Second)
+				makeSnap := func(replies ...extproto.LarkDocReply) extproto.LarkDocResult {
+					s := fixtureSnapshot()
+					all := append([]extproto.LarkDocReply{docFloor("r_base", "1001", "历史楼层", baseAt)}, replies...)
+					s.Comments = []extproto.LarkDocComment{{ID: "comment_1", Quote: "批注原文", Replies: all}}
+					return s
+				}
+
+				if order == "receipt_first" {
+					if res := <-done; res.code != http.StatusOK {
+						t.Fatalf("reply_doc_comment status = %d body = %s", res.code, res.body)
+					}
+					// Snapshot containing our own reply arrives AFTER receipt -> must NOT self-trigger!
+					if err := h.fileDocSnapshot(c, makeSnap(docFloor("r_bot_sent", "1001", sentText, fresh)), baseAt, "", false); err != nil {
+						t.Fatal(err)
+					}
+					if got := triggerCount(sp); got != 0 {
+						t.Fatalf("%s/%s: own doc reply self-triggered (%d triggers)", mode.name, order, got)
+					}
+					// A human reply with the exact same text and a DIFFERENT reply.id MUST trigger!
+					if err := h.fileDocSnapshot(c, makeSnap(
+						docFloor("r_bot_sent", "1001", sentText, fresh),
+						docFloor("r_human_same", "1001", sentText, fresh.Add(time.Second)),
+					), baseAt, "", false); err != nil {
+						t.Fatal(err)
+					}
+					if got := triggerCount(sp); got != 1 {
+						t.Fatalf("%s/%s: human reply with different ID triggers = %d, want 1", mode.name, order, got)
+					}
+					sp.mu.Lock()
+					gotRef := sp.st.Triggers[0].Ref
+					sp.mu.Unlock()
+					if gotRef != "r_human_same" {
+						t.Fatalf("trigger ref = %q, want r_human_same", gotRef)
+					}
+				} else {
+					// Snapshot arrives BEFORE receipt with both our echo and a concurrent identical user reply!
+					if err := h.fileDocSnapshot(c, makeSnap(
+						docFloor("r_bot_sent", "1001", sentText, fresh),
+						docFloor("r_human_same", "1001", sentText, fresh.Add(time.Second)),
+					), baseAt, "", false); err != nil {
+						t.Fatal(err)
+					}
+					if got := triggerCount(sp); got != 0 {
+						t.Fatalf("%s/%s: replies should be held before receipt, got %d triggers", mode.name, order, got)
+					}
+					// Receipt arrives with reply.id = r_bot_sent -> r_bot_sent suppressed, r_human_same released!
+					close(rpcRelease)
+					if res := <-done; res.code != http.StatusOK {
+						t.Fatalf("reply_doc_comment status = %d body = %s", res.code, res.body)
+					}
+					waitTriggers(t, sp, 1)
+					sp.mu.Lock()
+					gotRef := sp.st.Triggers[0].Ref
+					sp.mu.Unlock()
+					if gotRef != "r_human_same" {
+						t.Fatalf("%s/%s: released trigger ref = %q, want r_human_same", mode.name, order, gotRef)
+					}
+					var seenBot int
+					if err := h.store.db.QueryRow(
+						`SELECT count(*) FROM lark_doc_floors WHERE comment='comment_1' AND reply='r_bot_sent'`,
+					).Scan(&seenBot); err != nil || seenBot != 1 {
+						t.Fatalf("%s/%s: r_bot_sent should be recorded in lark_doc_floors (count=%d, err=%v)", mode.name, order, seenBot, err)
+					}
+				}
+			})
+		}
+	}
+
+	t.Run("hold_timeout_releases_doc_comment", func(t *testing.T) {
+		rpcStarted := make(chan struct{}, 1)
+		rpcRelease := make(chan struct{})
+		defer close(rpcRelease)
+		sp, h, mux, c, baseAt := setupDocEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			if method == extproto.MActionsDo {
+				rpcStarted <- struct{}{}
+				<-rpcRelease
+				return extproto.ActionResult{}, nil
+			}
+			return extproto.ActionResult{}, nil
+		})
+		h.actionHoldTimeout = 60 * time.Millisecond
+		token := issueRouterTokenForTest(t, sp)
+
+		type httpRes struct {
+			code int
+			body string
+		}
+		done := make(chan httpRes, 1)
+		go func() {
+			rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+				"action": "reply_doc_comment",
+				"args": map[string]any{
+					"account":   c.Doc.Account,
+					"token":     c.Doc.Token,
+					"feed_id":   c.Doc.FeedID,
+					"comment":   "comment_1",
+					"text":      "超时释放验证",
+					"ai_footer": false,
+				},
+			})
+			done <- httpRes{code: rec.Code, body: rec.Body.String()}
+		}()
+		select {
+		case <-rpcStarted:
+		case res := <-done:
+			t.Fatalf("reply_doc_comment exited before RPC: status=%d body=%s", res.code, res.body)
+		}
+
+		fresh := time.Now().Add(2 * time.Second)
+		snap := fixtureSnapshot()
+		snap.Comments = []extproto.LarkDocComment{{
+			ID:    "comment_1",
+			Quote: "批注原文",
+			Replies: []extproto.LarkDocReply{
+				docFloor("r_base", "1001", "历史楼层", baseAt),
+				docFloor("r_timeout_doc", "1001", "超时释放验证", fresh),
+			},
+		}}
+		if err := h.fileDocSnapshot(c, snap, baseAt, "", false); err != nil {
+			t.Fatal(err)
+		}
+		if got := triggerCount(sp); got != 0 {
+			t.Fatalf("should be held before timeout, got %d triggers", got)
+		}
+		waitTriggers(t, sp, 1)
+		sp.mu.Lock()
+		gotRef := sp.st.Triggers[0].Ref
+		sp.mu.Unlock()
+		if gotRef != "r_timeout_doc" {
+			t.Fatalf("timeout trigger ref = %q, want r_timeout_doc", gotRef)
+		}
+	})
+
+	t.Run("restart_recovers_held_doc_comment", func(t *testing.T) {
+		home := t.TempDir()
+		sp1, err := newSuper(nil, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h1 := newExtHost(nil, sp1, home)
+		baseAt := time.Now().Add(-2 * time.Minute)
+		notice := fixtureLarkDoc(baseAt)
+		if err := h1.receiveLarkDocNotice(notice); err != nil {
+			t.Fatal(err)
+		}
+		c, _ := h1.store.conv(convID(larkxID, notice.ChatID))
+		man := fakeManifest(larkxID, "receive")
+		man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capLarkDoc, capLarkDocAI)
+		r1 := &extRun{h: h1, man: man, proc: extProcState{State: extRunning},
+			status: extproto.Status{State: extproto.StateOK, AccountID: c.Doc.Account}}
+		h1.mu.Lock()
+		h1.cat[larkxID], h1.runs[larkxID] = man, r1
+		h1.mu.Unlock()
+
+		on, allOn := true, true
+		snap := fixtureSnapshot()
+		snap.Comments = []extproto.LarkDocComment{{
+			ID:      "comment_1",
+			Quote:   "批注原文",
+			Replies: []extproto.LarkDocReply{docFloor("r_base", "1001", "历史楼层", baseAt)},
+		}}
+		if err := h1.fileDocSnapshotWithSettings(c, snap, baseAt, "", true, &docAISettings{On: &on, All: &allOn}); err != nil {
+			t.Fatal(err)
+		}
+		c, _ = h1.store.conv(c.ID)
+
+		// Register in-flight reply_doc_comment and hold two floors before simulated crash.
+		inFlight := h1.beginActionSend(larkxID, "reply_doc_comment", "ref_doc_restart", map[string]any{
+			"account":   c.Doc.Account,
+			"token":     c.Doc.Token,
+			"feed_id":   c.Doc.FeedID,
+			"comment":   "comment_1",
+			"text":      "文档重启恢复测试",
+			"ai_footer": false,
+		}, "")
+		if inFlight == nil {
+			t.Fatal("expected in-flight doc send")
+		}
+		fresh := time.Now().Add(2 * time.Second)
+		snap.Comments[0].Replies = append(snap.Comments[0].Replies,
+			docFloor("r_doc_human", "1001", "文档重启恢复测试", fresh),
+			docFloor("r_doc_echo", "1001", "文档重启恢复测试", fresh.Add(time.Second)),
+		)
+		if err := h1.fileDocSnapshot(c, snap, baseAt, "", false); err != nil {
+			t.Fatal(err)
+		}
+		// Persist receipt for r_doc_echo right before crash.
+		if err := h1.store.putOut(&OutboxItem{
+			Ref: "ref_doc_restart", Conv: larkDocActionConv(c.Doc.Account, c.Doc.Token),
+			Kind: extproto.KindPush, Text: "文档重启恢复测试", MessageID: "r_doc_echo",
+			ReplyTo: "comment_1", DocReply: &larkDocReplyRoute{Source: *c.Doc, Comment: "comment_1"},
+			State: extproto.DeliverySent, At: time.Now(), DoneAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := triggerCount(sp1); got != 0 {
+			t.Fatalf("process 1 should still hold doc floors, got %d triggers", got)
+		}
+		h1.stopActionEchoTimers()
+		_ = sp1.db.Close()
+
+		// Process 2 reopens the DB -> r_doc_echo reconciled, r_doc_human recovered!
+		sp2, err := newSuper(nil, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sp2.db.Close()
+		h2 := newExtHost(nil, sp2, home)
+		defer h2.stopActionEchoTimers()
+
+		if got := triggerCount(sp2); got != 1 {
+			t.Fatalf("restarted process recovered %d doc triggers, want 1", got)
+		}
+		if sp2.st.Triggers[0].Ref != "r_doc_human" {
+			t.Fatalf("recovered doc trigger ref = %q, want r_doc_human", sp2.st.Triggers[0].Ref)
+		}
+		var remaining int
+		if err := sp2.db.QueryRow(`SELECT COUNT(*) FROM ext_action_echo_holds`).Scan(&remaining); err != nil || remaining != 0 {
+			t.Fatalf("remaining doc holds after recovery = %d (err=%v), want 0", remaining, err)
+		}
+	})
 }

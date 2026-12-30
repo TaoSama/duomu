@@ -283,6 +283,10 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 			}
 		}
 	}
+	var inFlight *inFlightActionSend
+	if id == larkxID && larkActionSupportsFooter(name) {
+		inFlight = h.beginActionSend(id, name, ref, callArgs, footer)
+	}
 	ctx, cancel := context.WithTimeout(ctx, a.wait())
 	defer cancel()
 	started := time.Now()
@@ -297,6 +301,9 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	}, &out)
 	h.audit(id, name, time.Since(started), err)
 	settleConfirm(err)
+	if id == larkxID && larkActionSupportsFooter(name) {
+		h.finishActionSend(id, name, ref, callArgs, footer, inFlight, out.Items, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -304,9 +311,6 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		if err := h.verifyExtActionResultScope(ctx, id, name, args, *scope, &out); err != nil {
 			return nil, err
 		}
-	}
-	if id == larkxID && larkActionSupportsFooter(name) {
-		h.recordLarkActionReceipt(id, name, ref, callArgs, footer, out.Items)
 	}
 	return &actionOut{ActionResult: out, Untrusted: a.Untrusted}, nil
 }
@@ -341,58 +345,6 @@ func (h *extHost) recordedFooterForMessage(ext, chat, mid string) string {
 		return ""
 	}
 	return strings.TrimSpace(footer)
-}
-
-// recordLarkActionReceipt saves the sent/edited message_id from a larkx action
-// result into ext_outbox so oursAt recognizes Duomu's own outbound messages on
-// live echo or offline backfill even when custom or disabled footers are used.
-func (h *extHost) recordLarkActionReceipt(ext, action, ref string, args map[string]any, footer string, items []json.RawMessage) {
-	if h == nil || h.store == nil || ref == "" || action == "reply_doc_comment" {
-		return
-	}
-	chat := strings.TrimSpace(actionString(args, "chat"))
-	if chat == "" {
-		return
-	}
-	now := time.Now()
-	if h.sp != nil {
-		now = h.sp.now()
-	}
-	conv := convID(ext, chat)
-	text := strings.TrimSpace(actionString(args, "text"))
-	seen := map[string]bool{}
-	idx := 0
-	for _, raw := range items {
-		var item struct {
-			MessageID string `json:"message_id"`
-		}
-		if json.Unmarshal(raw, &item) != nil {
-			continue
-		}
-		mid := strings.TrimSpace(item.MessageID)
-		if mid == "" || seen[mid] {
-			continue
-		}
-		seen[mid] = true
-		itemRef := ref
-		if idx > 0 {
-			itemRef = fmt.Sprintf("%s-%d", ref, idx)
-		}
-		idx++
-		if err := h.store.putOut(&OutboxItem{
-			Ref:       itemRef,
-			Conv:      conv,
-			Kind:      extproto.KindPush,
-			Text:      text,
-			Footer:    footer,
-			MessageID: mid,
-			State:     extproto.DeliverySent,
-			At:        now,
-			DoneAt:    now,
-		}); err != nil {
-			log.Printf("ext %s: record action receipt %s (%s): %v", ext, action, mid, err)
-		}
-	}
 }
 
 func larkActionWantsFooter(args map[string]any) bool {

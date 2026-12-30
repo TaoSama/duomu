@@ -74,8 +74,9 @@ type incomingMsg struct {
 	Files                     []string            // saved on the hub
 	Images                    []string            // larkx request images saved on the hub
 	MediaRefs                 []extproto.MediaRef // lazy larkx attachments fetched via connector.inbox.media
-	rawImages                 []extproto.Blob     // inline images materialized lazily inside fileIncoming
-	rawFiles                  []extproto.Blob     // inline files materialized lazily inside fileIncoming
+	rawImages            []extproto.Blob // inline images materialized lazily inside fileIncoming
+	rawFiles             []extproto.Blob // inline files materialized lazily inside fileIncoming
+	bypassActionEchoHold bool            // true when replaying a released action-echo hold
 }
 
 func (in incomingMsg) hasAttachments() bool {
@@ -453,7 +454,7 @@ func (h *extHost) ours(conv, id, text, footer string) (bool, error) {
 }
 
 func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, error) {
-	norm := oneLine(text)
+	norm := normalizeActionEchoText(text)
 	refNow := time.Now()
 	since := refNow.Add(-24 * time.Hour)
 	if !msgAt.IsZero() && msgAt.Add(-24*time.Hour).Before(since) {
@@ -467,27 +468,30 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 	if checkAt.IsZero() {
 		checkAt = refNow
 	}
-	var recordedFooters []string
-	for _, o := range outs {
-		if id != "" && o.MessageID != "" && o.MessageID == id {
-			return true, nil
+	// Pass 1: exact confirmed receipt message_id match always wins.
+	if id != "" {
+		for _, o := range outs {
+			if o.MessageID != "" && o.MessageID == id {
+				return true, nil
+			}
 		}
+	}
+	// Pass 2: when message_id is unavailable on either side, allow whole-message
+	// verbatim match (body + footer) within the delivery time window. Never match
+	// by last-line footer alone, and if both IDs exist and differ, skip the row
+	// and never fall back to text matching for that identical content.
+	sawDifferentIDForSameText := false
+	for _, o := range outs {
 		if o.State == extproto.DeliveryFailed || o.State == extproto.DeliveryExpired {
 			continue
 		}
-		if o.State != outPending {
-			if f := strings.TrimSpace(o.Footer); f != "" {
-				recordedFooters = append(recordedFooters, f)
-			}
-		} else if _, inFlight := h.sendAttempts.Load(o.Ref); inFlight {
-			if f := strings.TrimSpace(o.Footer); f != "" {
-				recordedFooters = append(recordedFooters, f)
-			}
-		}
 		if id != "" && o.MessageID != "" && o.MessageID != id {
+			if norm != "" && normalizeActionEchoText(o.Text) == norm {
+				sawDifferentIDForSameText = true
+			}
 			continue
 		}
-		if norm == "" || oneLine(o.Text) != norm {
+		if norm == "" || normalizeActionEchoText(o.Text) != norm {
 			continue
 		}
 		// Pending rows require an active connector send, including the interval
@@ -516,16 +520,10 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 		}
 		return true, nil
 	}
-	return endsInAIFooterWithRecorded(text, recordedFooters), nil
-}
-
-func plainFooterLine(line string) string {
-	s := strings.TrimSpace(line)
-	for strings.HasPrefix(s, ">") {
-		s = strings.TrimSpace(strings.TrimPrefix(s, ">"))
+	if sawDifferentIDForSameText {
+		return false, nil
 	}
-	s = strings.Trim(s, "*_~` ")
-	return strings.TrimSpace(s)
+	return endsInAIFooter(text, footer), nil
 }
 
 func lastPlainFooterLine(text string) string {
@@ -534,32 +532,43 @@ func lastPlainFooterLine(text string) string {
 		return ""
 	}
 	lines := strings.Split(trimmed, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if cand := plainFooterLine(lines[i]); cand != "" {
-			return cand
+	end := len(lines) - 1
+	for end >= 0 && strings.TrimSpace(lines[end]) == "" {
+		end--
+	}
+	if end < 0 {
+		return ""
+	}
+	// Do not touch lines inside an unclosed fenced code block or markdown quote.
+	rawLast := lines[end]
+	if strings.HasPrefix(strings.TrimLeft(rawLast, " \t"), ">") {
+		return ""
+	}
+	fence := ""
+	for i := 0; i < end; i++ {
+		s := strings.TrimLeft(lines[i], " \t")
+		if fence == "" {
+			if strings.HasPrefix(s, "```") {
+				fence = "```"
+			} else if strings.HasPrefix(s, "~~~") {
+				fence = "~~~"
+			}
+		} else if strings.HasPrefix(s, fence) {
+			fence = ""
 		}
 	}
-	return ""
+	if fence != "" {
+		return ""
+	}
+	return strings.TrimSpace(rawLast)
 }
 
 // endsInAIFooter reports whether text ends with one of Duomu's built-in fixed
-// AI footers (never guessing from custom templates).
+// AI footers (never guessing from custom templates or matching quotes/code).
 func endsInAIFooter(text, _ string) bool {
-	return endsInAIFooterWithRecorded(text, nil)
-}
-
-// endsInAIFooterWithRecorded checks the last non-empty line against exact
-// verbatim footers recorded in ext_outbox, or Duomu's built-in fixed AI footer
-// format. Never infers or guesses from custom templates.
-func endsInAIFooterWithRecorded(text string, recorded []string) bool {
 	last := lastPlainFooterLine(text)
 	if last == "" {
 		return false
-	}
-	for _, rf := range recorded {
-		if pf := lastPlainFooterLine(rf); len([]rune(pf)) >= 2 && last == pf {
-			return true
-		}
 	}
 	return isBuiltinAIFooterLine(last)
 }

@@ -299,7 +299,7 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 		target = c.DocAI.Target
 	}
 	footer := h.footer()
-	sends, err := h.store.recentOuts(c.ID, time.Now().Add(-outboxKeep))
+	sends, err := h.docRecentOuts(c, result.Target, time.Now().Add(-outboxKeep))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -423,6 +423,29 @@ func docPromptURL(raw string) string {
 	return u.String()
 }
 
+func (h *extHost) docRecentOuts(c InboxConv, target *extproto.LarkDocTarget, since time.Time) ([]*OutboxItem, error) {
+	convs := append([]string{c.ID}, docActionConvs(c, target)...)
+	seen := make(map[string]bool)
+	var out []*OutboxItem
+	for _, conv := range convs {
+		if conv == "" {
+			continue
+		}
+		items, err := h.store.recentOuts(conv, since)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item == nil || seen[item.Ref] {
+				continue
+			}
+			seen[item.Ref] = true
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
 func docAIEcho(comment string, reply extproto.LarkDocReply, owner bool, sends []*OutboxItem, footer string) bool {
 	// 1. Confirmed receipt ID from our own outbox always identifies our reply.
 	for _, send := range sends {
@@ -435,17 +458,25 @@ func docAIEcho(comment string, reply extproto.LarkDocReply, owner bool, sends []
 	if !owner {
 		return false
 	}
-	var recorded []string
+	replyNorm := normalizeActionEchoText(reply.Text)
+	sawDifferentID := false
 	for _, send := range sends {
 		if route := send.DocReply; route != nil && route.Comment == comment &&
 			send.State != extproto.DeliveryFailed && send.State != extproto.DeliveryExpired {
-			if strings.TrimSpace(send.Text) != "" && strings.TrimSpace(send.Text) == strings.TrimSpace(reply.Text) {
-				return true
+			sendNorm := normalizeActionEchoText(send.Text)
+			if reply.ID != "" && send.MessageID != "" && send.MessageID != reply.ID {
+				if replyNorm != "" && sendNorm == replyNorm {
+					sawDifferentID = true
+				}
+				continue
 			}
-			if f := strings.TrimSpace(send.Footer); f != "" {
-				recorded = append(recorded, f)
+			if replyNorm != "" && sendNorm == replyNorm {
+				return true
 			}
 		}
 	}
-	return endsInAIFooterWithRecorded(reply.Text, recorded)
+	if sawDifferentID {
+		return false
+	}
+	return endsInAIFooter(reply.Text, footer)
 }

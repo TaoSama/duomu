@@ -96,6 +96,14 @@ CREATE TABLE IF NOT EXISTS ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL,
 CREATE INDEX IF NOT EXISTS ext_outbox_conv ON ext_outbox(conv, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_state ON ext_outbox(state, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_watch_rule ON ext_outbox(json_extract(data, '$.watch_rule_id'), at) WHERE json_extract(data, '$.watch_rule_id') IS NOT NULL;
+CREATE TABLE IF NOT EXISTS ext_action_echo_holds (
+    id      TEXT PRIMARY KEY,
+    conv    TEXT NOT NULL,
+    msg_id  TEXT NOT NULL,
+    held_at INTEGER NOT NULL,
+    data    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ext_action_echo_holds_at ON ext_action_echo_holds(held_at);
 CREATE TABLE IF NOT EXISTS ext_progress_recalls (
     conv       TEXT NOT NULL,
     msg_id     TEXT NOT NULL,

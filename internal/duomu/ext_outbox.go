@@ -73,30 +73,43 @@ var (
 		docActionEchoMarker: {},
 		"AI 代发（Collie）":     {},
 	}
-	footerElapsedRe = regexp.MustCompile(`^(?:\d+秒|\d+分(?:\d+秒)?|\d+小时\d+分|—)$`)
-	footerModelRe   = regexp.MustCompile(`^(?:(?:Opus|Sonnet|Haiku)(?: \d[\w.-]*)?|GPT-[\dA-Za-z][\w .-]*|Gemini \d[\w .-]*|o[134](?:-[\w.-]+)?|claude-[\w.-]+|gpt-[\w.-]+|gemini-[\w.-]+|小模型)$`)
+	footerElapsedRe = regexp.MustCompile(`^(?:[0-9]+秒|[0-9]+分(?:[0-9]+秒)?|[0-9]+小时[0-9]+分|—)$`)
+	// Strict known model full names only: closed allowlist of real model tier
+	// suffixes (never matches free-form words like "GPT-5 migration plan" or
+	// non-ASCII prose like "GPT-5 下周上线").
+	footerKnownModelRe = regexp.MustCompile(`^(?:(?:Opus|Sonnet|Haiku)(?: [0-9]+(?:\.[0-9]+)*)?|GPT-[0-9]+(?:\.[0-9]+)*(?: (?:Codex|Mini|Nano|Turbo|Pro|Max|Spark|Astra|Sol|Preview|High|Medium|Low|XHigh|Fast))?|Gemini [0-9]+(?:\.[0-9]+)*(?: (?:Pro|Flash|Ultra|Lite|Preview|Experimental|Neon|Carbon|Helium|Hydrogen|Argon|High|Medium|Low|XHigh|Minimal)){1,3}|o[134](?:-(?:mini|pro|high|medium|low))?|(?:claude|gpt|gemini)-[a-z0-9]+(?:[.-][a-z0-9]+)*)$`)
 )
 
-func isBuiltinFooterMetaSegment(seg string) bool {
+func isKnownFooterModel(seg string) bool {
+	if seg == "小模型" {
+		return true
+	}
+	return footerKnownModelRe.MatchString(seg)
+}
+
+func builtinFooterSlot(seg string) int {
 	seg = strings.TrimSpace(seg)
 	if seg == "" {
-		return false
+		return -1
 	}
 	if _, ok := knownFooterAgentSet()[seg]; ok {
-		return true
+		return 0 // {agent}
+	}
+	if isKnownFooterModel(seg) {
+		return 1 // {model}
 	}
 	if footerElapsedRe.MatchString(seg) {
-		return true
+		return 2 // {elapsed}
 	}
-	return footerModelRe.MatchString(seg)
+	return -1
 }
 
 // isBuiltinAIFooterLine reports whether a plain last line is one of Duomu's
-// built-in fixed AI footer formats (exact built-in phrase, or built-in phrase
-// followed by ·-separated real engine names, known model names, or elapsed
-// durations). Never guesses from custom ExtFooter templates.
+// built-in fixed AI footer formats (exact built-in phrase, or "🤖 AI 代答，仅供参考"
+// followed by ordered non-repeating ·-separated {agent}, {model}, {elapsed}
+// segments). Never guesses from custom ExtFooter templates.
 func isBuiltinAIFooterLine(line string) bool {
-	line = plainFooterLine(line)
+	line = strings.TrimSpace(line)
 	if line == "" {
 		return false
 	}
@@ -107,28 +120,26 @@ func isBuiltinAIFooterLine(line string) bool {
 		return false
 	}
 	parts := strings.Split(line, "·")
-	if len(parts) < 2 || len(parts) > 5 {
+	if len(parts) < 2 || len(parts) > 4 {
 		return false
 	}
-	head := strings.TrimSpace(parts[0])
-	if _, ok := builtinFooterHeads[head]; !ok {
+	if strings.TrimSpace(parts[0]) != "🤖 AI 代答，仅供参考" {
 		return false
 	}
+	lastSlot := -1
 	for _, p := range parts[1:] {
-		if !isBuiltinFooterMetaSegment(p) {
+		slot := builtinFooterSlot(p)
+		if slot <= lastSlot {
 			return false
 		}
+		lastSlot = slot
 	}
 	return true
 }
 
 var (
 	emptyFooterParensRe = regexp.MustCompile(`\(\s*\)|（\s*）`)
-	footerSepTokenRes   = map[string]*regexp.Regexp{
-		"·": regexp.MustCompile(`[ \t]*·[ \t]*`),
-		"•": regexp.MustCompile(`[ \t]*•[ \t]*`),
-		"|": regexp.MustCompile(`[ \t]*\|[ \t]*`),
-	}
+	footerAnySepTokenRe = regexp.MustCompile(`[ \t]*(?:·|•|\|)[ \t]*`)
 )
 
 // renderFooterCompact fills known placeholders from vars while omitting any
@@ -207,17 +218,10 @@ func renderFooterCompact(tpl string, vars map[string]string) string {
 		return out, true
 	}
 
-	// Detect primary structured separator used in the template and preserve each
-	// separator token's exact surrounding whitespace.
-	sep := ""
-	for _, cand := range []string{"·", "•", "|"} {
-		if strings.Contains(tpl, cand) {
-			sep = cand
-			break
-		}
-	}
-	if sep != "" {
-		locs := footerSepTokenRes[sep].FindAllStringIndex(tpl, -1)
+	// Split on each structured separator token ("·", "•", "|") in place,
+	// preserving every separator's exact surrounding whitespace even when a
+	// template mixes multiple separator characters (e.g. "{agent}|{effort} · {model}").
+	if locs := footerAnySepTokenRe.FindAllStringIndex(tpl, -1); len(locs) > 0 {
 		segs := make([]string, 0, len(locs)+1)
 		seps := make([]string, 0, len(locs))
 		pos := 0

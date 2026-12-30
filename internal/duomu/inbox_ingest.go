@@ -17,6 +17,11 @@ import (
 // fileIncoming commits the message, conversation and any resulting trigger
 // together. The scheduler and the inbox see the new state only after commit.
 func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trigger, error) {
+	if held, err := h.holdActionEchoIfInFlight(m, in); err != nil {
+		return InboxConv{}, nil, err
+	} else if held {
+		return InboxConv{}, nil, nil
+	}
 	reqAlias, aliasWord, aliasRest := h.resolveConvAlias(m, in)
 
 	sp, store := h.sp, h.store

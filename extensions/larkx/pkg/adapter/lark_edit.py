@@ -1,6 +1,5 @@
 """Edit the signed-in user's messages through the Feishu Web Gateway."""
 import base64
-import re
 import time
 
 import lark_inbox
@@ -37,89 +36,79 @@ def _check_editable(message, raw, owner):
         raise ValueError("已超过飞书消息的 24 小时编辑窗口")
 
 
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
-_BUILTIN_AI_FOOTER_HEADS = frozenset((
-    "🤖 AI 代答，仅供参考",
-    "🤖 AI 代答",
-    "AI 代发（Duomu）",
-    "AI 代发（Collie）",
-))
-_KNOWN_FOOTER_AGENTS = frozenset(("Antigravity", "Claude Code", "Codex", "固定回复"))
-_FOOTER_ELAPSED_RE = re.compile(r"^(?:\d+秒|\d+分(?:\d+秒)?|\d+小时\d+分|—)$")
-_FOOTER_MODEL_RE = re.compile(
-    r"^(?:(?:Opus|Sonnet|Haiku)(?: \d[\w.-]*)?|GPT-[\dA-Za-z][\w .-]*|Gemini \d[\w .-]*|o[134](?:-[\w.-]+)?|claude-[\w.-]+|gpt-[\w.-]+|gemini-[\w.-]+|小模型)$"
-)
+def _last_nonempty_line(text):
+    lines = str(text or "").rstrip().splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return ""
+    return lines[-1].strip()
 
 
-def _plain_footer_line(line):
-    """Reduce a styled/quoted footer line (including rainbow spans) to plain text."""
-    s = _HTML_TAG_RE.sub("", str(line or "")).strip()
-    while s.startswith(">"):
-        s = s[1:].strip()
-    prev = None
-    while prev != s:
-        prev = s
-        s = s.strip("*_~` ")
-    return s.strip()
+def _in_fenced_code_block(lines):
+    """Report whether the last line in lines sits inside an open fenced code block."""
+    fence = None
+    for line in lines[:-1]:
+        stripped = line.lstrip()
+        if fence is None:
+            if stripped.startswith("```"):
+                fence = "```"
+            elif stripped.startswith("~~~"):
+                fence = "~~~"
+        elif stripped.startswith(fence):
+            fence = None
+    return fence is not None
 
 
-def _is_builtin_footer_meta_segment(seg):
-    s = str(seg or "").strip()
-    if not s:
-        return False
-    if s in _KNOWN_FOOTER_AGENTS:
-        return True
-    if _FOOTER_ELAPSED_RE.match(s):
-        return True
-    return bool(_FOOTER_MODEL_RE.match(s))
+def _original_last_line(U, raw, msg_type):
+    """Read the last non-empty line of the original message, or None if unreadable."""
+    from google.protobuf.message import DecodeError
+
+    original = raw.get("content")
+    if not original:
+        return None
+    try:
+        if msg_type == U.L.entities.Message.TEXT:
+            msg = U.L.entities.TextContent.FromString(original)
+            raw_text = msg.text or (msg.richText.innerText if msg.HasField("richText") else "")
+            return _last_nonempty_line(raw_text)
+        post = U.L.entities.PostContent.FromString(original)
+        raw_text = (post.richText.innerText if post.HasField("richText") else "") or post.text
+        return _last_nonempty_line(raw_text)
+    except DecodeError:
+        return None
 
 
-def _is_builtin_ai_footer_line(plain):
-    """Match ONLY Duomu's built-in fixed AI footer formats (never custom templates)."""
-    if not plain:
-        return False
-    if plain in _BUILTIN_AI_FOOTER_HEADS:
-        return True
-    if "·" not in plain:
-        return False
-    parts = [p.strip() for p in plain.split("·")]
-    if len(parts) < 2 or len(parts) > 5:
-        return False
-    if parts[0] not in _BUILTIN_AI_FOOTER_HEADS:
-        return False
-    return all(_is_builtin_footer_meta_segment(p) for p in parts[1:])
+def _strip_trailing_footer(text, footer="", recorded_footer="", original_last=None):
+    """Strip at most ONE trailing footer line verbatim (no regex / format guessing).
 
-
-def _is_confirmed_footer_line(plain, footer="", recorded_footer=""):
-    """Strip ONLY verbatim recorded/current footer or Duomu's built-in fixed format.
-
-    Never infers or guesses from custom templates; unrecorded custom-template
-    lines are kept intact so user body text is never deleted.
-    """
-    if not plain:
-        return False
-    for exact in (recorded_footer, footer):
-        p = _plain_footer_line(exact)
-        if p and plain == p:
-            return True
-    return _is_builtin_ai_footer_line(plain)
-
-
-def _strip_trailing_footer(text, footer="", recorded_footer=""):
-    """Strip at most ONE confirmed trailing AI footer line by plain text.
-
-    When uncertain, leave the user's text completely untouched.
+    Strips ONLY when:
+    - The last non-empty line of text is not a quote (`>`) and not in a code block, AND
+    - Either:
+      1. `recorded_footer` (from send history) is non-empty and equals that line verbatim, OR
+      2. Original message was readable (`original_last is not None`), `original_last == footer`,
+         and that line equals `footer` verbatim.
+    In all other cases, leave user text completely untouched.
     """
     lines = str(text or "").rstrip().splitlines()
     while lines and not lines[-1].strip():
         lines.pop()
     if not lines:
         return ""
-    if _is_confirmed_footer_line(
-        _plain_footer_line(lines[-1]),
-        footer=footer,
-        recorded_footer=recorded_footer,
-    ):
+    raw_last = lines[-1]
+    if raw_last.lstrip().startswith(">") or _in_fenced_code_block(lines):
+        return "\n".join(lines).rstrip()
+    last_line = raw_last.strip()
+
+    recorded = str(recorded_footer or "").strip()
+    new_footer = str(footer or "").strip()
+    should_strip = False
+    if recorded and last_line == recorded:
+        should_strip = True
+    elif original_last is not None and new_footer and original_last == new_footer and last_line == new_footer:
+        should_strip = True
+
+    if should_strip:
         lines.pop()
         while lines and not lines[-1].strip():
             lines.pop()
@@ -130,9 +119,10 @@ def _content(U, raw, request, text, footer, emojis, *,
              footer_prefix="", recorded_footer="", rainbow_footer=False):
     from google.protobuf.message import DecodeError
 
+    original_last = _original_last_line(U, raw, request.type)
     if footer:
         text = _strip_trailing_footer(
-            text, footer=footer, recorded_footer=recorded_footer
+            text, footer=footer, recorded_footer=recorded_footer, original_last=original_last
         )
     if request.type == U.L.entities.Message.TEXT:
         request.content.richText.CopyFrom(richtext.build_plain(U.L, "\n\n".join(filter(None, (text, footer)))))
