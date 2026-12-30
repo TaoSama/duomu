@@ -380,6 +380,9 @@ type InboxRecentRequest struct {
 	ChatID string `json:"chat_id"`
 	Before string `json:"before,omitempty"` // opaque cursor from history.next
 	Lang   string `json:"lang,omitempty"`   // requested display language, zh or en
+	// Prefetch asks for a chat nobody has opened: the extension must not write
+	// what it read to its computer. Only sent where the running program offers it.
+	Prefetch bool `json:"prefetch,omitempty"`
 	// Known lists saved messages missing a name or avatar. Newer extensions
 	// fill their identities without reading group history; older extensions
 	// ignore the field.

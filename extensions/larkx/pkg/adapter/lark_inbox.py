@@ -378,7 +378,7 @@ class Inbox:
                     self.reads.popitem(last=False)
         return found
 
-    def recent(self, chat, before="", lang=""):
+    def recent(self, chat, before="", lang="", keep=True):
         adapter = self.adapter
         locale = inbox_locale(lang)
         require_client(adapter)
@@ -393,7 +393,7 @@ class Inbox:
         mru = READ_POOL.submit(self._recent_emoji)
         try:
             with gateway_locale(locale):
-                messages, history, topic_mode = adapter.history.page(chat, locale=locale)
+                messages, history, topic_mode = adapter.history.page(chat, locale=locale, keep=keep)
             self.enrich_reactions(chat, messages)
             result = {"messages": messages, "history": history,
                       "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}

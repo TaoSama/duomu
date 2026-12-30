@@ -45,7 +45,7 @@ for line in sys.stdin:
     f = json.loads(line)
     if not f.get("id"): continue
     r = {"protocol": 1, "extension": {"id": "long-answer", "version": "0.0.1"}}
-    if f["method"] == "long": r = "`+text+`" * 2000
+    if f["method"] in ("long", "connector.inbox.media"): r = "`+text+`" * 2000
     print(json.dumps({"id": f["id"], "result": r}), flush=True)
 '
 `), 0o755); err != nil {
@@ -62,7 +62,7 @@ for line in sys.stdin:
 		}
 	})
 	want := strings.Repeat(text, 2000)
-	ask := func(newHub, newNode bool) int64 {
+	ask := func(newHub, newNode bool, method string) int64 {
 		t.Helper()
 		hubConn, nodeConn := net.Pipe()
 		defer hubConn.Close()
@@ -82,7 +82,7 @@ for line in sys.stdin:
 		for {
 			before := counted.read.Load()
 			var got string
-			err := peer.Call(ctx, "long", nil, &got)
+			err := peer.Call(ctx, method, nil, &got)
 			if extproto.IsCode(err, extproto.ErrNotRunning) { // still starting
 				time.Sleep(20 * time.Millisecond)
 				continue
@@ -93,12 +93,16 @@ for line in sys.stdin:
 			return counted.read.Load() - before
 		}
 	}
-	whole := ask(false, true)
-	if n := ask(true, false); n < whole*9/10 {
+	whole := ask(false, true, "long")
+	if n := ask(true, false, "long"); n < whole*9/10 {
 		t.Errorf("an old node sent %d of %d bytes", n, whole)
 	}
-	if n := ask(true, true); n > whole/10 {
+	if n := ask(true, true, "long"); n > whole/10 {
 		t.Errorf("between new ends %d of %d bytes", n, whole)
+	}
+	// Pictures and files are compressed already.
+	if n := ask(true, true, extproto.MInboxMedia); n < whole*9/10 {
+		t.Errorf("a file went through the compressor: %d of %d bytes", n, whole)
 	}
 	if whole < int64(len(want)) {
 		t.Errorf("an old hub got %d bytes for %d", whole, len(want))

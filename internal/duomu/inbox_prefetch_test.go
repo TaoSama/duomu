@@ -31,10 +31,15 @@ func TestInboxPrefetchLeavesReadStateAlone(t *testing.T) {
 	at := time.Now().Truncate(time.Second)
 	var mu sync.Mutex
 	var calls []string
+	var ahead []bool // what each read was asked as
 	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
-	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		var req extproto.InboxRecentRequest
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
 		mu.Lock()
-		calls = append(calls, method)
+		calls, ahead = append(calls, method), append(ahead, req.Prefetch)
 		mu.Unlock()
 		last := int64(9)
 		return extproto.InboxRecentResult{
@@ -50,7 +55,8 @@ func TestInboxPrefetchLeavesReadStateAlone(t *testing.T) {
 	go remote.Serve(t.Context())
 	h.mu.Lock()
 	h.cat[larkxID] = m
-	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
+	run := &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning, Capabilities: []string{capInboxPrefetch}}}
+	h.runs[larkxID] = run
 	h.mu.Unlock()
 	seed, _, err := h.fileIncoming(m, incomingMsg{Chat: chat, ID: "8", Text: "未读消息", At: at, Live: true})
 	if err != nil {
@@ -137,6 +143,29 @@ func TestInboxPrefetchLeavesReadStateAlone(t *testing.T) {
 	mu.Unlock()
 	if !slices.Equal(got, slices.Repeat([]string{extproto.MInboxRecent}, 4)) {
 		t.Fatalf("prefetch of a closed chat asked the extension for %v", got)
+	}
+	asked := func() []bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(ahead)
+	}
+	if got := asked(); !slices.Equal(got, []bool{false, false, true, true}) {
+		t.Fatalf("reads told not to write: %v, want those of the closed chat", got)
+	}
+	// A program still running from before would write the messages to its
+	// computer: the chat is not read ahead, whatever the manifest says, and opens as ever.
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capInboxPrefetch)
+	run.mu.Lock()
+	run.proc.Capabilities = []string{capLarkReadMessageStatus}
+	run.mu.Unlock()
+	old := httptest.NewRecorder()
+	sp.s.inboxConv(old, httptest.NewRequest(http.MethodGet, "/api/inbox/conv?prefetch=1&id="+url.QueryEscape(seed.ID), nil))
+	if old.Code != http.StatusNoContent || old.Body.Len() != 0 || len(asked()) != 4 {
+		t.Fatalf("prefetch through an older extension: %d %q, asked %v", old.Code, old.Body, asked())
+	}
+	get("")
+	if got := asked(); len(got) != 5 || got[4] {
+		t.Fatalf("opening through an older extension asked %v", got)
 	}
 	// Of other apps such a chat is not even asked for.
 	other, _, err := h.fileIncoming(fakeManifest("wechat", "receive"), incomingMsg{Chat: "x", ID: "1", Text: "消息", At: at, Live: true})

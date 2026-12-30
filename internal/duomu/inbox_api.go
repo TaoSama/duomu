@@ -107,10 +107,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": page.msgs, "history": page.history})
 		return
 	}
-	// Nobody has opened it. Of the chats Duomu does not handle only Feishu's are
-	// read ahead, straight from there: the answer goes to the page and stays nowhere.
+	// Nobody has opened it. A chat Duomu does not handle is read ahead only where
+	// the extension keeps nothing either: the answer goes to the page and stays nowhere.
 	prefetch := query.Get("prefetch") == "1"
-	if prefetch && !c.On && c.Ext != larkxID {
+	if prefetch && !c.On && !s.ext.run(c.Ext).prefetches() {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

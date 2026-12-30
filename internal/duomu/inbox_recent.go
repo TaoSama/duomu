@@ -24,6 +24,7 @@ import (
 
 const (
 	capInboxRecent     = "inbox_recent"
+	capInboxPrefetch   = "inbox_prefetch" // offered by the running program, not its manifest
 	inboxRecentWait    = 8 * time.Second
 	inboxOpenWait      = 12 * time.Second // the page waits a little longer: INBOX_CONV_TRY_MS
 	inboxActionWait    = 15 * time.Second
@@ -68,6 +69,17 @@ func (r *extRun) historyConnecting(err error, now time.Time) bool {
 		extproto.IsCode(err, extproto.ErrNotSignedIn)
 }
 
+// prefetches reports whether the program now running can read a chat without
+// writing it to its computer. After an upgrade an older one may still be running.
+func (r *extRun) prefetches() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.proc.State == extRunning && slices.Contains(r.proc.Capabilities, capInboxPrefetch)
+}
+
 func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) inboxRecentResult {
 	return s.inboxRecentWindow(ctx, c, stored, outs, "", "", false)
 }
@@ -95,7 +107,8 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	defer func() {
 		logInboxRead(c.Ext, before != "", time.Since(started), result, inboxReadOutcome(ctx, readErr))
 	}()
-	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before}
+	unopened := prefetch && !c.On // nothing of it is written down, here or by the extension
+	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before, Prefetch: unopened}
 	if c.Ext == larkxID {
 		req.Lang = lang
 	}
@@ -111,7 +124,11 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			result.cursorInvalid = true
 			return result
 		}
-		log.Printf("ext %s: inbox history: %v", c.Ext, err)
+		if unopened { // its text can quote the chat
+			log.Printf("ext %s: inbox history read ahead failed", c.Ext)
+		} else {
+			log.Printf("ext %s: inbox history: %v", c.Ext, err)
+		}
 		result.unavailable = true
 		result.connecting = run.historyConnecting(err, time.Now())
 		return result
@@ -124,7 +141,6 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		s.backfillInboxIdentities(*c, stored, outs, recent.Messages)
 	}
 	canonical := recent.Messages
-	unopened := prefetch && !c.On // nothing of it is written down here
 	if req.Lang != "" {
 		if !unopened {
 			s.syncRecentMessageViews(c, recent.Messages, false)

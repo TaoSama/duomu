@@ -111,6 +111,9 @@ type lineWriter struct {
 	send chan extHubSend // optional bounded queue for async program->hub frames
 	stop chan struct{}   // closed when this hub attachment ends
 	gzip bool            // the hub reads compressed answers
+	// Requests for pictures and files, under extProc.mu: compressing those
+	// again takes time and gains nothing.
+	media map[string]struct{}
 }
 
 func (l *lineWriter) frame(f extproto.Frame) error {
@@ -496,6 +499,14 @@ func (p *extProc) toProgram(hub *lineWriter, f extproto.Frame) {
 		}
 	}
 	if prog != nil && (state == extRunning || f.Method == "") {
+		if f.Method == extproto.MInboxMedia && f.ID != "" {
+			p.mu.Lock()
+			if hub.media == nil {
+				hub.media = map[string]struct{}{}
+			}
+			hub.media[f.ID] = struct{}{}
+			p.mu.Unlock()
+		}
 		if prog.frame(f) == nil {
 			return
 		}
@@ -579,7 +590,13 @@ func (p *extProc) drainHubSend(hub *lineWriter) {
 }
 
 func (p *extProc) writeToHub(hub, prog *lineWriter, f extproto.Frame, req bool) {
-	if hub.gzip {
+	p.mu.Lock()
+	_, media := hub.media[f.ID]
+	if f.Method == "" {
+		delete(hub.media, f.ID)
+	}
+	p.mu.Unlock()
+	if hub.gzip && !media {
 		f = f.Compressed()
 	}
 	if hub.frame(f) == nil {
