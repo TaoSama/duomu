@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TaoSama/duomu/internal/snapdelta"
 	"golang.org/x/sys/unix"
 )
 
@@ -259,14 +260,22 @@ func (m *haManager) buildConsistentDBSnapshotFile(ctx context.Context) (string, 
 	return m.buildDBSnapshotFile(ctx, nil)
 }
 
-func (m *haManager) buildDBSnapshotFile(ctx context.Context, router *haRouterSnapshot) (string, int64, string, func(), error) {
+func (m *haManager) buildDBSnapshotFile(ctx context.Context, router *haRouterSnapshot) (_ string, _ int64, _ string, _ func(), err error) {
 	m.mu.RLock()
 	db := m.db
 	m.mu.RUnlock()
 	if db == nil {
 		return "", 0, "", nil, errors.New("database unavailable")
 	}
-	tmpDir, err := os.MkdirTemp("", "duomu-ha-snap-*")
+	parent := ""
+	if m.dataDir != "" {
+		// Where sendDelta can keep it without a copy, and a restart cleans up.
+		if parent, err = ensureNoSymlinkSubdir(m.dataDir, haDeltaDir); err != nil {
+			log.Printf("ha: make the snapshot in the temporary folder: %v", err)
+			parent = ""
+		}
+	}
+	tmpDir, err := os.MkdirTemp(parent, haSnapTempPrefix+"*")
 	if err != nil {
 		return "", 0, "", nil, err
 	}
@@ -303,8 +312,13 @@ func (m *haManager) buildDBSnapshotFile(ctx context.Context, router *haRouterSna
 	return snapPath, n, hex.EncodeToString(h.Sum(nil)), cleanup, nil
 }
 
-// buildConsistentDBSnapshot creates an integrity-checked SQLite snapshot of herd.db.
+// buildConsistentDBSnapshot creates an integrity-checked SQLite snapshot of
+// herd.db for a cold backup. It takes turns with the syncs of the standby, so
+// that the disk does not need room for one more copy.
 func (m *haManager) buildConsistentDBSnapshot(ctx context.Context) ([]byte, error) {
+	m.snapshotGenMu.Lock()
+	defer m.snapshotGenMu.Unlock()
+	m.tidyDeltaBases()
 	snapPath, _, _, cleanup, err := m.buildConsistentDBSnapshotFile(ctx)
 	if err != nil {
 		return nil, err
@@ -347,6 +361,7 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		}
 	}()
 
+	m.tidyDeltaBases()
 	unlock := m.lockRouterSnapshot()
 	defer unlock()
 	m.mu.RLock()
@@ -378,6 +393,7 @@ func (m *haManager) buildVersionedDBSnapshotFile(ctx context.Context, ifNoneMatc
 		}
 	}
 
+	m.forgetDeltaBases(haHaveSnapshot(ifNoneMatch))
 	tree, err := captureHARouterTree(ctx, m.dataDir)
 	if err != nil {
 		return versionedSnapshotFile{}, false, fmt.Errorf("capture router: %w", err)
@@ -726,7 +742,23 @@ type pulledSnapshotFile struct {
 // peer Hub directly into an exclusive temp file inside destDir using the
 // dedicated long transfer timeout, Accept-Encoding: gzip negotiation, and
 // optional If-None-Match 304 skipping.
+//
+// A standby may get only the changes to the snapshot it has. If they do not
+// give the snapshot of the peer, it gets the whole one.
 func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, ifNoneMatch string, haveEpoch uint64, destDir string) (pulledSnapshotFile, error) {
+	base := m.openPullBase(ifNoneMatch)
+	if base != nil {
+		defer base.Close()
+	}
+	out, err := m.pullSnapshotOnce(ctx, peerURL, peerTok, ifNoneMatch, haveEpoch, destDir, base)
+	if errors.Is(err, errHADelta) {
+		log.Printf("ha standby: %v; getting the whole snapshot", err)
+		return m.pullSnapshotOnce(ctx, peerURL, peerTok, "", 0, destDir, nil)
+	}
+	return out, err
+}
+
+func (m *haManager) pullSnapshotOnce(ctx context.Context, peerURL, peerTok, ifNoneMatch string, haveEpoch uint64, destDir string, base *os.File) (pulledSnapshotFile, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerURL+"/api/ha/sync/snapshot", nil)
 	if err != nil {
 		return pulledSnapshotFile{}, err
@@ -734,6 +766,9 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 	req.Header.Set(haPeerTokenHeader, peerTok)
 	req.Header.Set(haRouterCapabilityHeader, haRouterCapability)
 	req.Header.Set("Accept-Encoding", "gzip")
+	if m.Role() == "standby" {
+		req.Header.Set(haDeltaHeader, haDeltaFormat)
+	}
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", `"`+ifNoneMatch+`"`)
 		if haveEpoch > 0 {
@@ -791,6 +826,13 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 		gzr       *gzip.Reader
 		gzrClosed bool
 	)
+	delta := resp.Header.Get(haDeltaHeader) != ""
+	if delta {
+		if base == nil || wantSHA == "" {
+			return pulledSnapshotFile{}, fmt.Errorf("%w: not asked for or without a checksum", errHADelta)
+		}
+		src = snapdelta.NewReader(resp.Body, base)
+	}
 	ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
 	switch ce {
 	case "", "identity":
@@ -829,6 +871,9 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(src, haMaxSnapshotBytes+1))
 	if copyErr != nil {
 		_ = f.Close()
+		if errors.Is(copyErr, snapdelta.ErrCorrupt) {
+			copyErr = fmt.Errorf("%w: %v", errHADelta, copyErr)
+		}
 		return pulledSnapshotFile{}, copyErr
 	}
 	if n > haMaxSnapshotBytes {
@@ -855,8 +900,12 @@ func (m *haManager) pullSnapshotToFile(ctx context.Context, peerURL, peerTok, if
 	}
 	gotHex := hex.EncodeToString(h.Sum(nil))
 	if wantSHA != "" && !strings.EqualFold(gotHex, wantSHA) {
+		if delta {
+			return pulledSnapshotFile{}, fmt.Errorf("%w: checksum mismatch", errHADelta)
+		}
 		return pulledSnapshotFile{}, errors.New("peer snapshot checksum mismatch")
 	}
+	m.logPullKind(delta)
 	out.FilePath = tmpPath
 	out.SizeBytes = n
 	out.SHA256 = gotHex
@@ -1122,7 +1171,6 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 		return err
 	}
 
-	m.standbySyncAt = m.now()
 	m.standbySyncBytes = sizeBytes
 	m.routerStatus = router
 	m.kbSnapshotOwner = snapshotOwner
@@ -1143,11 +1191,23 @@ func (m *haManager) commitStagedSyncSnapshot(ctx context.Context, standbyDir, tm
 	if epoch > m.cfg.Lease.Epoch {
 		m.cfg.Lease.Epoch = epoch
 	}
-	if err := m.saveConfigLocked(); err != nil {
+	if err := m.recordSyncLocked(m.saveConfigLocked); err != nil {
 		return fmt.Errorf("persist standby snapshot metadata: %w", err)
 	}
-	m.standbySyncs++
 	prune = router.Verified
+	return nil
+}
+
+// recordSyncLocked counts a sync only if it can be saved. Otherwise the lag
+// goes on growing.
+func (m *haManager) recordSyncLocked(save func() error) error {
+	before := m.standbySyncAt
+	m.standbySyncAt = m.now()
+	if err := save(); err != nil {
+		m.standbySyncAt = before
+		return err
+	}
+	m.standbySyncs++
 	return nil
 }
 
@@ -3250,6 +3310,7 @@ func (m *haManager) Run(ctx context.Context) {
 		case <-ticker.C:
 			m.RefreshNodeLatencies(ctx)
 			m.pollActiveStandbyOnce(ctx)
+			m.tidyDeltaBases()
 
 			m.mu.RLock()
 			role := m.role
@@ -3468,11 +3529,8 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 				ifNoneMatch != "" &&
 				(pulled.SHA256 == "" || strings.EqualFold(pulled.SHA256, ifNoneMatch)) {
 				m.routerStatus = replica
-				m.standbySyncAt = m.now()
-				if err := m.saveLocalStateLocked(); err != nil {
+				if err := m.recordSyncLocked(m.saveLocalStateLocked); err != nil {
 					log.Printf("ha standby: persist snapshot metadata: %v", err)
-				} else {
-					m.standbySyncs++
 				}
 			} else if m.role == "standby" && m.standbySnapSHA == ifNoneMatch && ctx.Err() == nil {
 				m.verifiedSnap = verifiedSnapStamp{}
@@ -3657,6 +3715,7 @@ func (m *haManager) runStandbyLoop(ctx context.Context) {
 	go m.runUploadLoop(ctx, primaryURL)
 	var plan standbyPullPlan
 	for {
+		m.tidyDeltaBases()
 		m.standbyPullWhenDue(ctx, primaryURL, &plan, time.Now)
 		timer := time.NewTimer(min(m.effectiveStandbySyncInterval(), haStandbyRetryInterval))
 		select {
