@@ -359,7 +359,7 @@ func cleanXferPulls(stageDir string, now time.Time, active map[string]bool) (idl
 			_ = os.Remove(filepath.Join(stageDir, name))
 			continue
 		}
-		if name == id+".part" && now.Sub(fi.ModTime()) > xferBetweenChunks {
+		if strings.HasSuffix(name, ".part") && now.Sub(fi.ModTime()) > xferBetweenChunks {
 			idle = append(idle, xferIdle{stageDir, fi.ModTime(), fi.Size(), []string{name, id + ".pull.json"}})
 		}
 	}
@@ -571,6 +571,10 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				return &xferNetworkError{err}
 			}
 			defer resp.Body.Close()
+			body := io.Reader(resp.Body)
+			if src.sha != "" { // one request for all that is missing
+				body = &xferPaced{ctx: attemptCtx, src: body}
+			}
 
 			if resp.Header.Get(xferCapHeader) == "1" {
 				sourceModern = true
@@ -630,7 +634,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				for offset <= end {
 					want := min(end+1-offset, xferChunk)
 					chunkHash := sha256.New()
-					n, copyErr := io.Copy(io.MultiWriter(f, chunkHash), xferReader{attemptCtx, io.LimitReader(resp.Body, want)})
+					n, copyErr := io.Copy(io.MultiWriter(f, chunkHash), xferReader{attemptCtx, io.LimitReader(body, want)})
 					if copyErr != nil || n != want {
 						_ = f.Truncate(offset)
 						if copyErr == nil {
@@ -672,7 +676,7 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 					return err
 				}
 				defer f.Close()
-				n, copyErr := io.Copy(f, xferReader{attemptCtx, io.LimitReader(resp.Body, limit+1)})
+				n, copyErr := io.Copy(f, xferReader{attemptCtx, io.LimitReader(body, limit+1)})
 				if copyErr != nil {
 					offset, totalKnown, meta = 0, false, xferPullMeta{}
 					_ = os.Remove(partPath)
@@ -813,7 +817,11 @@ func (s *Server) startXferHousekeep(ctx context.Context, dataDir string) {
 		return
 	}
 	root := filepath.Join(dataDir, ".xfer")
-	s.xferUploads.maybeClean(root, true)
+	sweep := func() {
+		s.xferUploads.maybeClean(root, true)
+		packagePulls.maybeClean(packageStageDir(dataDir), true)
+	}
+	sweep()
 	go func() {
 		t := time.NewTicker(15 * time.Minute)
 		defer t.Stop()
@@ -822,7 +830,7 @@ func (s *Server) startXferHousekeep(ctx context.Context, dataDir string) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				s.xferUploads.maybeClean(root, true)
+				sweep()
 			}
 		}
 	}()

@@ -37,11 +37,7 @@ func (r xferReader) Read(b []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
-	n, err := r.src.Read(b)
-	if stall, ok := r.ctx.Value(xferStallKey{}).(*time.Timer); ok && n > 0 {
-		stall.Reset(xferStallTime)
-	}
-	return n, err
+	return r.src.Read(b)
 }
 
 func xferDigest(ctx context.Context, r io.Reader) (string, error) {
@@ -238,10 +234,29 @@ func xferCopyError(err error) error {
 	return &xferNetworkError{err}
 }
 
-// xferStallTime is how long an attempt may go without receiving a byte.
-var xferStallTime = time.Minute
+// xferStallTime is what an attempt may take, or, read through xferPaced, how
+// long it may take for the next xferPace bytes.
+var (
+	xferStallTime       = time.Minute
+	xferPace      int64 = 64 << 10
+)
 
-type xferStallKey struct{}
+type xferLimitKey struct{}
+
+type xferPaced struct {
+	ctx context.Context
+	src io.Reader
+	got int64
+}
+
+func (r *xferPaced) Read(b []byte) (int, error) {
+	n, err := r.src.Read(b)
+	if r.got += int64(n); r.got >= xferPace {
+		r.got = 0
+		r.ctx.Value(xferLimitKey{}).(*time.Timer).Reset(xferStallTime)
+	}
+	return n, err
+}
 
 // Replay only idempotent chunk requests, never a commit.
 func xferRetry(ctx context.Context, fn func(context.Context) error) error {
@@ -250,13 +265,16 @@ func xferRetry(ctx context.Context, fn func(context.Context) error) error {
 			return err
 		}
 		chunk, cancel := context.WithCancel(ctx)
-		stall := time.AfterFunc(xferStallTime, cancel)
-		err := fn(context.WithValue(chunk, xferStallKey{}, stall))
+		limit := time.AfterFunc(xferStallTime, cancel)
+		err := fn(context.WithValue(chunk, xferLimitKey{}, limit))
 		timeout := chunk.Err() != nil
-		stall.Stop()
+		limit.Stop()
 		cancel()
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if timeout && err != nil {
+			err = fmt.Errorf("too slow for %s: %w", xferStallTime, context.DeadlineExceeded)
 		}
 		var transport *xferNetworkError
 		if err == nil || attempt >= 4 || (!timeout && !errors.As(err, &transport)) {

@@ -2,8 +2,12 @@ package duomu
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,9 +16,9 @@ import (
 // Time counts from the last byte: a slow answer may take as long as it needs,
 // with or without ranges, and one that stands still is given up soon.
 func TestPackageSlowIsNotStalled(t *testing.T) {
-	old := xferStallTime
-	xferStallTime = 300 * time.Millisecond
-	t.Cleanup(func() { xferStallTime = old })
+	old, pace := xferStallTime, xferPace
+	xferStallTime, xferPace = 300*time.Millisecond, 1000
+	t.Cleanup(func() { xferStallTime, xferPace = old, pace })
 	data := bytes.Repeat([]byte("slow"), 5000)
 	for _, ranges := range []bool{true, false} {
 		var hang atomic.Bool
@@ -38,12 +42,8 @@ func TestPackageSlowIsNotStalled(t *testing.T) {
 		pull := func() time.Duration {
 			t.Helper()
 			start := time.Now()
-			part, _, release, err := pullPackage(t.Context(), t.TempDir(), xferPullSource{url: s.URL, sha: sha256Hex(data)}, 1<<20)
+			_, err := pullPackage(t.Context(), t.TempDir(), xferPullSource{url: s.URL, sha: sha256Hex(data)}, 1<<20, func(io.Reader) error { return nil })
 			must(t, err)
-			release()
-			if !bytes.Equal(readTestFile(t, "/", part), data) {
-				t.Fatal("other content")
-			}
 			return time.Since(start)
 		}
 		if took := pull(); requests.Load() != 1 || took < 2*xferStallTime {
@@ -55,5 +55,44 @@ func TestPackageSlowIsNotStalled(t *testing.T) {
 			t.Errorf("ranges %v: %d requests for one that stood still", ranges, requests.Load())
 		}
 		s.Close()
+	}
+}
+
+// However steadily it arrives, one package has an end.
+func TestPackageHasATotalLimit(t *testing.T) {
+	old := packagePullWait
+	packagePullWait = 300 * time.Millisecond
+	t.Cleanup(func() { packagePullWait = old })
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for r.Context().Err() == nil {
+			w.Write(make([]byte, 1000))
+			w.(http.Flusher).Flush()
+			time.Sleep(10 * time.Millisecond)
+		}
+	}))
+	defer s.Close()
+	_, err := pullPackage(t.Context(), t.TempDir(), xferPullSource{url: s.URL, sha: sha256Hex(nil)}, 1<<30, func(io.Reader) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ended with %v", err)
+	}
+}
+
+// What is put in place is checked itself, not only the staged file before.
+func TestPackageChangedWhileItIsUsed(t *testing.T) {
+	data, sum := randomBytes(t, 1<<20)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+	}))
+	defer s.Close()
+	home := t.TempDir()
+	src := xferPullSource{url: s.URL, sha: sum}
+	part, _ := xferPullKeys(packageStageDir(home), packagePullScope, s.URL)
+	if _, err := pullPackage(t.Context(), home, src, 1<<20, func(io.Reader) error { return os.Truncate(part, 1000) }); !errors.Is(err, errPackageDigest) {
+		t.Fatalf("a shortened file: %v", err)
+	}
+	var got bytes.Buffer
+	_, err := pullPackage(t.Context(), home, src, 1<<20, func(r io.Reader) error { _, err := got.ReadFrom(r); return err })
+	if err != nil || !bytes.Equal(got.Bytes(), data) {
+		t.Fatalf("the next attempt: %d bytes, %v", got.Len(), err)
 	}
 }

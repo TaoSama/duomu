@@ -221,7 +221,7 @@ func packageTargets(t *testing.T) []*packageTarget {
 func (p *packageTarget) size() int64 { return int64(len(*p.host.data.Load())) }
 
 func (p *packageTarget) staged() (files []string) {
-	left, _ := os.ReadDir(filepath.Join(p.home, ".xfer", "packages"))
+	left, _ := os.ReadDir(filepath.Join(p.home, ".packages"))
 	for _, e := range left {
 		files = append(files, e.Name())
 	}

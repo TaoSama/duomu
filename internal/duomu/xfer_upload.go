@@ -254,7 +254,6 @@ func (m *xferUploadManager) cleanRoot(root string, now time.Time, quota int64) {
 			filepath.Join(root, "copy"),
 			filepath.Join(root, routerXferScope),
 			filepath.Join(root, routerPullScope),
-			filepath.Join(root, packagePullScope),
 		}
 	}
 	m.mu.Lock() // no transfer can start on what is being removed

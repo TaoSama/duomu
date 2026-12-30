@@ -477,20 +477,7 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 	if want == "" {
 		return "", "", fmt.Errorf("%s 没有 %s 的版本", tag, primary)
 	}
-	// What arrived stays in the data folder for the next attempt.
-	part, _, release, err := pullPackage(ctx, collieDir(), xferPullSource{url: base + asset, sha: want}, releaseAssetMost)
-	if errors.Is(err, errXferPullVerifyRetry) {
-		return "", "", errors.New("下载的文件校验不对，再试一次")
-	}
-	if err != nil {
-		return "", "", fmt.Errorf("下载 %s：%w", asset, err)
-	}
-	defer release()
-	src, err := os.Open(part)
-	if err != nil {
-		return "", "", err
-	}
-	defer src.Close()
+	want = strings.ToLower(want)
 	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return "", "", err
@@ -501,7 +488,16 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 			os.Remove(tmp)
 		}
 	}()
-	_, err = io.Copy(f, src)
+	// What arrived stays in the data folder for the next attempt.
+	part, err := pullPackage(ctx, collieDir(), xferPullSource{url: base + asset, sha: want}, releaseAssetMost, func(r io.Reader) error {
+		_, err := io.Copy(f, r)
+		return err
+	})
+	if errors.Is(err, errPackageDigest) {
+		err = errors.New("下载的文件校验不对，再试一次")
+	} else if err != nil {
+		err = fmt.Errorf("下载 %s：%w", asset, err)
+	}
 	if cerr := f.Chmod(0o755); err == nil {
 		err = cerr
 	}

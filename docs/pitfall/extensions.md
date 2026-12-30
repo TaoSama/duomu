@@ -18,7 +18,7 @@ LarkAgentX 锁 commit、一行不改，适配层（`extensions/larkx/pkg/`）只
 
 codeload 的 tar 包是整个仓库（几十 MB），代理出口吞吐低时下载容易超时。清单改为逐个文件锁定：`source.base`（锁 commit 的 raw 地址）+ `source.files`（路径 → sha256），只列运行需要的文件。算 sha256 时排序要用 `LC_ALL=C sort`，否则中文 locale 下顺序和 Go 的字节序不同。
 
-更新包和扩展包（Release 里的 `package`、逐个锁定的文件、node 从 hub 取的包）都走 `pullPackage`：一条请求下完，断了从最后一个 4 MiB 检查点用 `Range` + `If-Range` 接着下，下次再装也接着下。文件变了或对方不支持 `Range` 就从头下。整包 sha256 对上才放到位。超时按「一分钟没收到新数据」算，不限总时长。git 市场和仓库 tar 包由对方现生成，断了只能重下，限两分钟；但也先落盘，不占内存。
+更新包和扩展包（Release 里的 `package`、逐个锁定的文件、node 从 hub 取的包）都走 `pullPackage`：一条请求下完，断了从最后一个 4 MiB 检查点用 `Range` + `If-Range` 接着下，下次再装也接着下。文件变了或对方不支持 `Range` 就从头下。整包 sha256 对上才放到位。一分钟收不到 64 KB 就断开重试，单个包最多等 30 分钟。git 市场和仓库 tar 包由对方现生成，断了只能重下，限两分钟；但也先落盘，不占内存。
 
 ## 扩展拿不到 Duomu 的环境变量
 

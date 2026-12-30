@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,7 +43,7 @@ func TestExtMarketAnonymousQuota(t *testing.T) {
 }
 
 func TestExtMarketPublicRelease(t *testing.T) {
-	const payload = "release archive bytes"
+	payload := string(makeTgz(t, tarEntry{name: "bin/run", body: "example", mode: 0o755}))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("direct download sent authorization")
@@ -67,21 +66,20 @@ func TestExtMarketPublicRelease(t *testing.T) {
 	t.Cleanup(func() { marketWeb = oldWeb })
 	pkg := &MarketPackage{URL: "release:v1/example.tar.gz", Size: int64(len(payload)), SHA256: sha256Hex([]byte(payload))}
 	home := t.TempDir()
-	part, release, err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg)
-	if err != nil {
+	dst := t.TempDir()
+	if err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg, dst); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(part); err != nil || string(got) != payload {
-		t.Fatalf("public release: %q, %v", got, err)
+	if got := readTestFile(t, dst, "bin/run"); string(got) != "example" {
+		t.Fatalf("public release: %q", got)
 	}
-	release()
 	pkg.SHA256 = strings.Repeat("0", 64)
-	if _, _, err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg); err == nil || !strings.Contains(err.Error(), "sha256") {
+	if err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg, t.TempDir()); err == nil || !strings.Contains(err.Error(), "sha256") {
 		t.Fatalf("wrong checksum: %v", err)
 	}
 	pkg.SHA256 = sha256Hex([]byte(payload))
 	pkg.Size++
-	if _, _, err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg); err == nil || !strings.Contains(err.Error(), "字节") {
+	if err := downloadMarketRelease(context.Background(), home, "example/tools", "", pkg, t.TempDir()); err == nil || !strings.Contains(err.Error(), "字节") {
 		t.Fatalf("wrong size: %v", err)
 	}
 }

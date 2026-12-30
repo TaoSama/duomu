@@ -88,52 +88,44 @@ func (h *extHost) fetchEntry(ctx context.Context, mk ExtMarket, e *MarketEntry, 
 			return nil
 		}, func(f *os.File) error { return extractSubdir(f, e.Path, dst) })
 	}
-	part, release, err := downloadMarketRelease(ctx, h.home, repoPath, token, e.Package)
-	if err != nil {
+	if err := downloadMarketRelease(ctx, h.home, repoPath, token, e.Package, dst); err != nil {
 		return fmt.Errorf("下载 %s：%w", e.Package.URL, err)
 	}
-	defer release()
-	defer dropXferPull(part)
-	f, err := os.Open(part)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return extractMarketArchive(f, dst)
+	return nil
 }
 
-// downloadMarketRelease checks the size and sha256 of the public or private asset.
-// The caller has the file until release.
-func downloadMarketRelease(ctx context.Context, home, repoPath, token string, p *MarketPackage) (part string, release func(), err error) {
+// downloadMarketRelease unpacks the public or private asset into dst, checking
+// its size and sha256. After an error dst is not to be used.
+func downloadMarketRelease(ctx context.Context, home, repoPath, token string, p *MarketPackage, dst string) error {
 	tag, file, ok := p.release()
 	if !ok || !p.valid() {
-		return "", nil, fmt.Errorf("索引里的 package 不对")
+		return fmt.Errorf("索引里的 package 不对")
 	}
 	src := xferPullSource{sha: p.SHA256}
 	if token == "" {
 		src.url = marketWeb + "/" + repoPath + "/releases/download/" + url.PathEscape(tag) + "/" + url.PathEscape(file)
 	} else {
+		var err error
 		if src.url, err = privateMarketReleaseURL(ctx, marketAPI+"/repos/"+repoPath, tag, file, token, p.Size); err != nil {
-			return "", nil, err
+			return err
 		}
 		src.header = http.Header{"Accept": {"application/octet-stream"}, "Authorization": {"Bearer " + token}}
 	}
-	part, size, release, err := pullPackage(ctx, home, src, p.Size)
+	part, err := pullPackage(ctx, home, src, p.Size, func(r io.Reader) error { return extractMarketArchive(r, dst) })
 	var status *nodeStatusError
 	switch {
-	case errors.Is(err, errXferPullVerifyRetry):
-		return "", nil, fmt.Errorf("sha256 和索引不一致")
+	case errors.Is(err, errPackageDigest):
+		return fmt.Errorf("sha256 和索引不一致")
 	case errors.As(err, &status) && (status.Code == http.StatusNotFound || status.Code == http.StatusUnauthorized):
-		return "", nil, fmt.Errorf("%d %s（私有仓库要填 token）", status.Code, http.StatusText(status.Code))
+		return fmt.Errorf("%d %s（私有仓库要填 token）", status.Code, http.StatusText(status.Code))
 	case err != nil:
-		return "", nil, err
+		return err
 	}
-	if size != p.Size {
-		dropXferPull(part)
-		release()
-		return "", nil, fmt.Errorf("下载到 %d 字节，索引写的是 %d", size, p.Size)
+	defer dropXferPull(part)
+	if size := fileSizeOrZero(part); size != p.Size {
+		return fmt.Errorf("下载到 %d 字节，索引写的是 %d", size, p.Size)
 	}
-	return part, release, nil
+	return nil
 }
 
 func privateMarketReleaseURL(ctx context.Context, repoAPI, tag, file, token string, size int64) (string, error) {

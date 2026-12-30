@@ -155,6 +155,8 @@ func ensureInstalled(ctx context.Context, home string, m *ExtManifest) error {
 			return nil
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, packagePullWait)
+	defer cancel()
 	if err := os.MkdirAll(filepath.Join(extDir(home, m.ID), "pkg"), 0o700); err != nil {
 		return err
 	}
@@ -243,7 +245,7 @@ func fetchPinned(ctx context.Context, home, url, want, dst string) (part string,
 		local := filepath.Join(marketPackagesDir(home), filepath.FromSlash(rest))
 		if f, err := os.Open(local); err == nil {
 			defer f.Close()
-			return "", writePinned(f, want, dst)
+			return "", useVerified(f, want, func(r io.Reader) error { return writePkgFile(dst, r) })
 		}
 		cfg, ok := loadNodeConfig()
 		if !ok {
@@ -256,33 +258,11 @@ func fetchPinned(ctx context.Context, home, url, want, dst string) (part string,
 }
 
 func fetchURL(ctx context.Context, home string, src xferPullSource, dst string) (string, error) {
-	part, _, release, err := pullPackage(ctx, home, src, extFileMost)
-	if errors.Is(err, errXferPullVerifyRetry) {
-		return "", errPinnedDigest
-	}
+	part, err := pullPackage(ctx, home, src, extFileMost, func(r io.Reader) error { return writePkgFile(dst, r) })
 	if err != nil {
-		return "", fmt.Errorf("download: %v", err)
+		return "", fmt.Errorf("download: %w", err)
 	}
-	defer release()
-	f, err := os.Open(part)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	return part, writePkgFile(dst, f)
-}
-
-var errPinnedDigest = errors.New("does not match its pinned sha256")
-
-func writePinned(r io.Reader, want, dst string) error {
-	h := sha256.New()
-	if err := writePkgFile(dst, io.TeeReader(r, h)); err != nil {
-		return err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != strings.ToLower(want) {
-		return errPinnedDigest
-	}
-	return nil
+	return part, nil
 }
 
 func writePkgFile(dst string, r io.Reader) error {
