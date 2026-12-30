@@ -137,7 +137,7 @@ func TestTopicColorPersistsNoDriftAcrossMutationsAndRestart(t *testing.T) {
 	}
 
 	// Simulate full hub restart from herd.db.
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestTopicColorRetriesPersistAfterTransientDBError(t *testing.T) {
 		t.Fatalf("expected pending topic colors flushed, remaining=%d", remaining)
 	}
 
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestTopicColorReopenAfterSlotReuseResolvesActiveCollision(t *testing.T) {
 	topic01Reassigned := activeColors["topic-01"]
 
 	// 4. Reassigned color persists across hub restart and never drifts back.
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +477,7 @@ func TestTopicColorActiveDropFromOver12ResolvesCollision(t *testing.T) {
 	}
 
 	// Persist across restart without drift.
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}

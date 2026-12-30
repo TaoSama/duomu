@@ -6,6 +6,7 @@ import (
 )
 
 type routerProgress struct {
+	fairness     *routerFairness
 	turn         *routerTurn
 	fresh        bool
 	clearPrivate bool
@@ -28,6 +29,11 @@ func (p routerProgress) write(tx *sql.Tx) error {
 	}
 	if err != nil {
 		return err
+	}
+	if p.fairness != nil {
+		if err := writeRouterProgressKV(tx, routerFairnessKey, *p.fairness); err != nil {
+			return err
+		}
 	}
 	if p.fallback != nil {
 		if err := writeRouterProgressKV(tx, routerFallbackKey, *p.fallback); err != nil {
@@ -64,6 +70,9 @@ func writeRouterProgressKV(tx *sql.Tx, key string, value any) error {
 
 func (p routerProgress) publish(sp *Super) {
 	sp.routerTurn, sp.routerFresh = p.turn, p.fresh
+	if p.fairness != nil {
+		sp.publishRouterFairnessLocked(*p.fairness)
+	}
 	if p.clearPrivate {
 		sp.privateAskPane = ""
 	}

@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"log"
 	"maps"
@@ -324,7 +325,7 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 
 func (sp *Super) needsDeliveryReadBackLocked(target string, list []*Trigger) bool {
 	return slices.ContainsFunc(list, func(t *Trigger) bool {
-		return routerHandoffDelivery(t, target) || target == routerName && t.scopedDraft() ||
+		return routerHandoffDelivery(t, target) || target == routerName && (t.scopedDraft() || t.Deliveries[target].MidTurnPosition > 0) ||
 			tracksDelivery(t, target) && t.Receipt.Confirmed == nil ||
 			sp.retryingDeliveryLocked(target, t) ||
 			t.Deliveries[target].TailGen != 0 ||
@@ -423,6 +424,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 		readBack *deliveryReadBack
 		baseline *deliveryBaseline
 		outcome  string
+		position int
 	}
 	pending := map[string]map[batchKey][]item{}
 	sp.mu.Lock()
@@ -443,7 +445,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				}
 				key := batchKey{target, attempt.At}
 				baseline := sp.effectiveDeliveryBaselineLocked(target, t, attempt)
-				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline, attempt.Outcome})
+				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline, attempt.Outcome, attempt.MidTurnPosition})
 			}
 		}
 	}
@@ -525,6 +527,9 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 		for _, c := range items {
 			rb := c.trigger.Deliveries[target].ReadBack
 			if rb == c.readBack && rb != nil && !rb.EnterSent {
+				if c.position > 0 && !sp.workerDecisionReadyLocked(c.trigger) {
+					return time.Time{}, false
+				}
 				list = append(list, c.trigger)
 			}
 		}
@@ -556,6 +561,9 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			var kind string
 			baselines := map[string]*deliveryBaseline{}
 			for key, items := range batches {
+				if items[0].position > 0 {
+					slices.SortFunc(items, func(a, b item) int { return cmp.Compare(a.position, b.position) })
+				}
 				if a := live[key.target]; a.Pane == pane {
 					// The first event is the probe for the original prompt payload.
 					id := items[0].trigger.ID

@@ -609,7 +609,7 @@ func launchRouter(t *testing.T, sp *Super) {
 	waitRouterLaunch(t, sp)
 }
 
-func waitRouterLaunch(t *testing.T, sp *Super) {
+func waitRouterLaunch(t testing.TB, sp *Super) {
 	t.Helper()
 	for until := time.Now().Add(10 * time.Second); ; {
 		sp.mu.Lock()

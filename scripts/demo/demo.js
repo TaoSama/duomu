@@ -783,6 +783,36 @@
   // Stands in for another device's change arriving from the hub.
   window.demoWbSnoozes = (view) => { wbSnoozes = view; pushAll(); };
 
+  const dispatchFailoverChain = [
+    { id: "dfb_1", enabled: true, kind: "claude", alias: "ccf", machine: "", account_mode: "pool", same_alias_max_retries: 2 },
+    { id: "dfb_2", enabled: true, kind: "codex", alias: "cxm", machine: "macbook", account_mode: "single", same_alias_max_retries: 0 },
+    { id: "dfb_3", enabled: true, kind: "antigravity", alias: "agp", machine: "", account_mode: "single", same_alias_max_retries: 0 },
+  ];
+  function demoDispatchFallbackView() {
+    const df = settings.settings.dispatch_failover || {};
+    const primary = { kind: settings.settings.worker_kind || "claude", machine: settings.settings.worker_machine || "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" };
+    const slots = df.enabled ? (df.chain || []).filter((slot) => slot.enabled).map((slot, i) => ({
+      id: slot.id, kind: slot.kind, machine: slot.machine || "", alias: slot.alias || "", model: slot.model || "",
+      number: i + 1, status: i === 2 ? "limited" : "healthy",
+      ...(i === 2 ? { cooldown_end: soonestReset, cooldown_until: soonestReset, cooldown_reason: "quota" } : {}),
+    })) : [];
+    return {
+      enabled: !!df.enabled,
+      primary,
+      slots,
+      policy: {
+        enabled: !!df.enabled,
+        primary_account_mode: df.primary_account_mode || "single",
+        primary_same_alias_retries: df.primary_same_alias_retries || 0,
+        base_cooldown_minutes: df.base_cooldown_minutes || 15,
+        respect_reset: df.respect_reset ?? true,
+        max_cooldown_hours: df.max_cooldown_hours || 168,
+        chain: df.chain || [],
+      },
+      available_machines: ["", "macbook"],
+    };
+  }
+
   const sup = () => ({
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5", ...demoFailoverView() },
     entries, read: readPosition(), pending: computePending(), other_pending: failoverDemo ? [] : computePending(false, false),
@@ -793,6 +823,7 @@
       larkx: { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
       "lark-bot": { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
     },
+    dispatch_fallback: demoDispatchFallbackView(),
     workbench: true, ...(new URLSearchParams(location.search).get("wbOldHub") === "1" ? {} : { day_summary_rev: 1, wb_snoozes: wbSnoozeView() }), prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
@@ -1430,7 +1461,9 @@
   if (failoverDemo) {
     const policy = { enabled: true, primary_account_mode: "pool", primary_same_alias_retries: -1,
       base_cooldown_minutes: 15, respect_reset: true, max_cooldown_hours: 168, auto_restore: false, chain: failoverChain };
-    Object.assign(settings.settings, { router_alias: failoverPrimary.alias, router_machine: "", router_model: "", router_failover: policy });
+    const dispatchPolicy = { enabled: true, primary_account_mode: "pool", primary_same_alias_retries: 2,
+      base_cooldown_minutes: 15, respect_reset: true, max_cooldown_hours: 168, chain: dispatchFailoverChain };
+    Object.assign(settings.settings, { router_alias: failoverPrimary.alias, router_machine: "", router_model: "", router_failover: policy, dispatch_failover: dispatchPolicy });
   }
   // Launcher aliases from each computer's shell rc file.
   const al = (name, kind, model, effort, base_url, command) => ({ name, kind, model, effort, base_url, command });
@@ -1713,6 +1746,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         { name: "set_personal_tone", description: "更新或增量补充飞书个人口吻设置；不重启飞书扩展。", readonly: false, destructive: false, open_world: false },
       ] }, channel: { format: "markdown" } },
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
+      footer_color: { type: "string", title: "回复尾标颜色", default: "default", enum: ["default", "rainbow"], "x-labels": ["默认", "七彩"] },
       personal_tone: { type: "string", title: "个人口吻", description: "AI 帮回草稿和代你起草飞书消息时参考的个人表达习惯，留空则不额外约束。", default: "", "x-multiline": true, "x-placeholder": "例如：简短直接、少用感叹号、熟人偏口语…" },
       instructions: { type: "string", title: "附加规则", description: "随飞书请求送入目标助手及对应会话记录，勿填密钥；留空不生效。", default: "", "x-multiline": true, "x-collie-only": true, "x-placeholder": "例如：允许自动处理的范围、答复约定…" },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true, "x-ui-hidden": true },
@@ -2453,6 +2487,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       if (changed) pushAll();
       return json({ ok: true, trigger_id: trig, channel_id: ch, channel: ch });
+    }
+    if (p === "/api/super/dispatch/fallback/probe" && method === "POST") {
+      return json({
+        primary: { status: "healthy" },
+        chain: (body.settings?.dispatch_failover?.chain || []).map((slot) => ({
+          id: slot.id, status: slot.enabled ? "healthy" : "disabled",
+        })),
+      });
     }
     if (p.startsWith("/api/super/router/fallback/") && method === "POST") {
       const action = p.split("/").at(-1);

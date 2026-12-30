@@ -209,7 +209,7 @@ func TestRemoteSpawnResolvesCodexAliasEffort(t *testing.T) {
 	h, machine := remoteNode(t, f, api, true)
 	seedRemoteWatchCache(t, machine)
 	s := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(s, t.TempDir())
+	sp, err := openTestSuper(t, s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

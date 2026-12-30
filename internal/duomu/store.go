@@ -275,9 +275,10 @@ type Settings struct {
 	RouterEffort string `json:"router_effort,omitempty"`
 	// A launcher alias in the shell of the computer it runs on, "" for the
 	// agent's own command: it brings the alias's endpoint, keys and model.
-	RouterAlias    string               `json:"router_alias,omitempty"`
-	RouterFailover RouterFailoverPolicy `json:"router_failover"`
-	NotifyWebhook  string               `json:"notify_webhook,omitempty"`
+	RouterAlias      string               `json:"router_alias,omitempty"`
+	RouterFailover   RouterFailoverPolicy `json:"router_failover"`
+	DispatchFailover RouterFailoverPolicy `json:"dispatch_failover"`
+	NotifyWebhook    string               `json:"notify_webhook,omitempty"`
 	// Also send them from the hub's lark-cli (its bot, to whoever is logged in).
 	NotifyLark   bool   `json:"notify_lark,omitempty"`
 	NotifyLevel  string `json:"notify_level"` // quiet | normal
@@ -411,7 +412,8 @@ func defaultState() *State {
 		Settings: Settings{
 			RouterKind: "claude", WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude", WorkerCwd: "~"},
 			NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 200,
-			RouterFailover: defaultRouterFailoverPolicy(),
+			RouterFailover:   defaultRouterFailoverPolicy(),
+			DispatchFailover: defaultDispatchFailoverPolicy(),
 			WorkerTitle:    workerTitleTopic, AutoArchiveHours: defaultAutoArchiveHours,
 			AutoPickSeconds:    defaultAutoPickSeconds,
 			AutoApproveCommand: true,

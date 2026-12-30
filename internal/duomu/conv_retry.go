@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,15 +12,16 @@ import (
 // convChannelTarget carries a single-launch channel override for a dedicated
 // extension conversation (auto-fallback or manual "switch channel and retry").
 type convChannelTarget struct {
-	SlotID      string `json:"slot_id,omitempty"`
-	Kind        string `json:"kind"`
-	Machine     string `json:"machine,omitempty"`
-	Alias       string `json:"alias,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Effort      string `json:"effort,omitempty"`
-	Manual      bool   `json:"manual,omitempty"`
-	Followed    bool   `json:"followed,omitempty"`
-	FallbackGen uint64 `json:"fallback_gen,omitempty"`
+	SlotID       string `json:"slot_id,omitempty"`
+	Kind         string `json:"kind"`
+	Machine      string `json:"machine,omitempty"`
+	Alias        string `json:"alias,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	Manual       bool   `json:"manual,omitempty"`
+	Followed     bool   `json:"followed,omitempty"`
+	FromDispatch bool   `json:"from_dispatch,omitempty"`
+	FallbackGen  uint64 `json:"fallback_gen,omitempty"`
 }
 
 func cloneConvChannelTarget(in *convChannelTarget) *convChannelTarget {
@@ -199,9 +201,15 @@ func isConvLaunchUnavailableErr(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, errAliasMissing) {
+		return true
+	}
 	msg := err.Error()
 	if isConvAuthError(msg) {
 		return false
+	}
+	if strings.Contains(msg, "读不到这台电脑的 alias") || strings.Contains(msg, "太旧，读不了 alias") {
+		return true
 	}
 	if classifyLaunch(err, "", "").Category == "unavailable" {
 		return true
@@ -211,7 +219,24 @@ func isConvLaunchUnavailableErr(err error) bool {
 		hardQuotaLineMatches(msg)
 }
 
+func appendTriedChannel(existing []string, target routerTargetRef) []string {
+	key := normalizedConvTarget(target).key()
+	if key == "" {
+		return slices.Clone(existing)
+	}
+	if slices.Contains(existing, key) {
+		return slices.Clone(existing)
+	}
+	out := make([]string, len(existing)+1)
+	copy(out, existing)
+	out[len(existing)] = key
+	return out
+}
+
 func (sp *Super) targetKnownQuotaLimitedLocked(target routerTargetRef, now time.Time) bool {
+	if sp.dispatchFailoverConfiguredLocked() {
+		return sp.dispatchTargetCoolingLocked(target, now)
+	}
 	rt := sp.routerFallback
 	if len(rt.Cooldowns) == 0 {
 		return false
@@ -222,6 +247,9 @@ func (sp *Super) targetKnownQuotaLimitedLocked(target routerTargetRef, now time.
 }
 
 func (sp *Super) dedicatedOfflineFallbackEnabledLocked() bool {
+	if sp.dispatchFailoverConfiguredLocked() {
+		return true
+	}
 	return sp.st.Settings.RouterFailover.Enabled ||
 		sp.routerFallback.Active ||
 		len(sp.st.Settings.RouterFailover.Chain) > 0
@@ -234,6 +262,9 @@ func (sp *Super) dedicatedOfflineFallbackEnabled() bool {
 }
 
 func (sp *Super) convTargetAvailableLocked(target routerTargetRef, now time.Time) bool {
+	if sp.dispatchFailoverConfiguredLocked() {
+		return sp.dispatchTargetAvailableLocked(target, now)
+	}
 	norm := normalizedConvTarget(target)
 	k := kinds[norm.Kind]
 	if k == "" || sp.targetKnownQuotaLimitedLocked(norm, now) {
@@ -251,13 +282,30 @@ func (sp *Super) convTargetAvailableLocked(target routerTargetRef, now time.Time
 	return true
 }
 
-// pickDedicatedFallbackTargetLocked picks a single-shot fallback target for a
-// dedicated conversation without mutating sp.routerFallback:
-//  1. Main session's current active channel (currentRouterTargetLocked), if it
-//     differs from failed, is online, and is not in cooldown.
-//  2. Otherwise, read-only borrow backup chain slot #1 (the first enabled slot).
-//     If slot #1 is offline, cooled down, or same as failed, do NOT skip to #2.
+func (sp *Super) convRestrictMachineLocked(c InboxConv) *string {
+	if c.Ext != larkBotID || sp.s == nil || sp.s.ext == nil {
+		return nil
+	}
+	route := sp.s.ext.larkBotRoute(c, sp.s.ext.settingWithSuperLocked(larkBotID))
+	if route.profile.Enabled && route.profile.LimitToCwd {
+		m := route.machine
+		return &m
+	}
+	return nil
+}
+
+// pickDedicatedFallbackTargetLocked picks a fallback target for a dedicated
+// conversation. When DispatchFailover is configured it walks DispatchFailover.Chain
+// (#1 -> #2 -> #3) without touching sp.routerFallback; otherwise it preserves
+// the legacy read-only borrow from main active / RouterFailover slot #1.
 func (sp *Super) pickDedicatedFallbackTargetLocked(failed routerTargetRef, now time.Time) (convChannelTarget, bool) {
+	return sp.pickDedicatedFallbackTargetForConvLocked(failed, nil, nil, now)
+}
+
+func (sp *Super) pickDedicatedFallbackTargetForConvLocked(failed routerTargetRef, triedKeys []string, restrictMachine *string, now time.Time) (convChannelTarget, bool) {
+	if sp.dispatchFailoverConfiguredLocked() {
+		return sp.pickDispatchFallbackTargetLocked(failed, triedKeys, restrictMachine, now)
+	}
 	rt := sp.routerFallback
 	failedNorm := normalizedConvTarget(failed)
 	var activeGen uint64
@@ -301,13 +349,10 @@ func (sp *Super) pickDedicatedFallbackTargetLocked(failed routerTargetRef, now t
 }
 
 // shouldReturnConvWorkerToDispatchLocked reports whether an idle dedicated
-// worker spawned during an active main-session fallback should now retire so
-// the conversation naturally returns to the default dispatch channel.
+// worker running on a fallback channel should retire so the next turn returns
+// to the default dispatch channel.
 func (sp *Super) shouldReturnConvWorkerToDispatchLocked(w *Worker, c InboxConv) bool {
 	if w == nil || w.Ended || w.BotAgentRetiring || !w.FollowedFallback || w.FallbackGen == 0 {
-		return false
-	}
-	if sp.routerFallback.Active {
 		return false
 	}
 	if w.ConvTrigger != "" || (w.Status != "idle" && w.Status != "done") {
@@ -317,10 +362,20 @@ func (sp *Super) shouldReturnConvWorkerToDispatchLocked(w *Worker, c InboxConv) 
 		return false
 	}
 	dispatch, _ := sp.convDispatchTargetLocked(c)
+	if sp.dispatchFailoverConfiguredLocked() {
+		return sp.dispatchTargetAvailableLocked(dispatch, sp.now())
+	}
+	if sp.routerFallback.Active {
+		return false
+	}
 	return !sp.targetKnownQuotaLimitedLocked(dispatch, sp.now())
 }
 
 func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, markFallbackTried bool) bool {
+	return sp.requeueConvTriggerWithTriedLocked(t, target, markFallbackTried, nil)
+}
+
+func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string) bool {
 	if t == nil {
 		return false
 	}
@@ -342,7 +397,51 @@ func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, 
 		if markFallbackTried {
 			tr.ConvFallbackTried = true
 		}
+		if len(triedKeys) > 0 {
+			tr.ConvTriedChannels = slices.Clone(triedKeys)
+		}
 		tr.ConvRetried = true
+		if target.Manual {
+			tr.ConvManualChannel = true
+		}
+		tr.ConvSameChannelKey = ""
+		tr.ConvSameChannelRetries = 0
+		cp := target
+		tr.ConvChannel = &cp
+	})
+	if !ok {
+		if inMem == nil && len(sp.st.Triggers) > 0 && sp.st.Triggers[len(sp.st.Triggers)-1] == t {
+			sp.st.Triggers = sp.st.Triggers[:len(sp.st.Triggers)-1]
+		}
+		return false
+	}
+	sp.changed()
+	sp.wakeRouterLoop()
+	return true
+}
+
+func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarget, sameKey string, nextAttempt int) bool {
+	if t == nil {
+		return false
+	}
+	inMem := sp.st.trigger(t.ID)
+	if inMem != nil {
+		t = inMem
+	} else {
+		sp.st.Triggers = append(sp.st.Triggers, t)
+	}
+	ok := sp.updateDeliveryLocked([]*Trigger{t}, nil, func(tr *Trigger) {
+		tr.Status = "queued"
+		tr.Targets = nil
+		tr.Deliveries = nil
+		tr.WaitForConvWorker = true
+		tr.PendingWorking = false
+		tr.RetryCount = 0
+		tr.RetryAt = time.Time{}
+		tr.RetryHoldUntil = time.Time{}
+		tr.ConvRetried = true
+		tr.ConvSameChannelKey = sameKey
+		tr.ConvSameChannelRetries = nextAttempt
 		cp := target
 		tr.ConvChannel = &cp
 	})
@@ -358,16 +457,32 @@ func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, 
 }
 
 func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
-	if t == nil || t.ID == "" || t.Alias != "" || t.ConvFallbackTried {
+	if t == nil || t.ID == "" || t.Alias != "" {
+		return false
+	}
+	if t.ConvManualChannel || (t.ConvChannel != nil && t.ConvChannel.Manual) {
 		return false
 	}
 	if sp.s == nil || sp.s.ext == nil {
 		return false
 	}
-	if c.Ext == larkBotID {
-		route := sp.s.ext.larkBotRoute(c, sp.s.ext.settingWithSuperLocked(larkBotID))
-		if route.profile.Enabled {
+	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+	if dispatchConfigured {
+		if t.ConvFallbackTried && len(t.ConvTriedChannels) == 0 {
 			return false
+		}
+		if len(t.ConvTriedChannels) >= 1+routerFallbackMaxSlots {
+			return false
+		}
+	} else {
+		if t.ConvFallbackTried {
+			return false
+		}
+		if c.Ext == larkBotID {
+			route := sp.s.ext.larkBotRoute(c, sp.s.ext.settingWithSuperLocked(larkBotID))
+			if route.profile.Enabled {
+				return false
+			}
 		}
 	}
 	if c.Ext == larkxID {
@@ -384,29 +499,112 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 	}
 	c, ok := sp.s.ext.store.conv(convID)
 	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		return nil, false
 	}
 	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); err != nil || dup {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		if err == nil && dup {
 			sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
 		}
 		return nil, false
 	}
 	if plan := sp.ownerConfirmRetryPlanLocked(c, topicOf(request.Thread), request); plan.allSucceeded() {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
 		return nil, false
 	} else if plan.noPending() || plan.Uncertain > 0 {
 		// Never auto-replay when no pending confirmed actions remain (e.g.
 		// canceled/expired/mixed) or when any action has an uncertain outcome.
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		return nil, false
 	} else if plan.hasPartialHistory() {
 		sp.trimTriggerOwnerApprovedLocked(request, plan.Pending)
 	}
-	target, ok := sp.pickDedicatedFallbackTargetLocked(failed, sp.now())
+	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
+	failedNorm := normalizedConvTarget(failed)
+	// Multi-account pool same-channel retries: retry fresh sessions on the same
+	// pool channel up to SameAliasMaxRetries before cooling down and switching.
+	isQuotaErr := classifyRouterQuotaError(msg) != quotaNone || hardQuotaLineMatches(msg)
+	if dispatchConfigured && isQuotaErr {
+		maxSame := sp.dispatchSameAliasMaxRetriesLocked(failedNorm)
+		capLimit := maxSame
+		if maxSame == SameAliasRetriesUnlimited {
+			capLimit = SameAliasStormCap
+		}
+		if capLimit > 0 {
+			used := 0
+			if request.ConvSameChannelKey == failedNorm.key() {
+				used = request.ConvSameChannelRetries
+			}
+			if used < capLimit {
+				sameTarget := convChannelTarget{
+					SlotID:      failedNorm.SlotID,
+					Kind:        failedNorm.Kind,
+					Machine:     failedNorm.Machine,
+					Alias:       failedNorm.Alias,
+					Model:       failedNorm.Model,
+					Effort:      failedNorm.Effort,
+					Followed:    w != nil && w.FollowedFallback,
+					FallbackGen: 0,
+				}
+				if w != nil {
+					sameTarget.FallbackGen = w.FallbackGen
+				}
+				if !sp.requeueConvSameChannelLocked(request, sameTarget, failedNorm.key(), used+1) {
+					sp.recordDispatchQuotaCooldownLocked(failed, msg)
+					return nil, false
+				}
+				if w != nil {
+					progressRef, progressMsgID := w.ConvProgressRef, w.ConvProgressMsgID
+					trigID := w.ConvTrigger
+					w.ConvTrigger = ""
+					w.clearConvProgressState()
+					w.clearResume()
+					if !w.Ended {
+						sp.retireBotAgentLocked(w)
+					}
+					sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
+				}
+				sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
+				label := sp.s.ext.convLabel(convID)
+				toLabel := routerFallbackLabel(failedNorm)
+				session := convID
+				if w != nil && w.Name != "" {
+					session = w.Name
+				}
+				return &ActivityLogInput{
+					Category: "auto",
+					Kind:     "conv_channel_fallback",
+					Severity: "info",
+					Machine:  orStr(failedNorm.Machine, "hub"),
+					Session:  session,
+					Summary:  fmt.Sprintf("专属会话「%s」在 %s 同通道新会话重试（%d/%d）", label, toLabel, used+1, capLimit),
+					Surfaced: "仅留痕（无需 Duomu 处理）",
+					RefID:    fmt.Sprintf("conv-same-retry:%s:%s:%d", convID, request.ID, used+1),
+					Detail: map[string]string{
+						"source":  "专属会话多账号池重试",
+						"action":  "同通道新开会话并重放请求",
+						"trigger": request.ID,
+						"target":  toLabel,
+						"raw":     clip(msg, 200),
+					},
+				}, true
+			}
+		}
+	}
+	sp.recordDispatchQuotaCooldownLocked(failed, msg)
+	var tried []string
+	var restrictMachine *string
+	if dispatchConfigured {
+		tried = appendTriedChannel(request.ConvTriedChannels, failed)
+		restrictMachine = sp.convRestrictMachineLocked(c)
+	}
+	target, ok := sp.pickDedicatedFallbackTargetForConvLocked(failed, tried, restrictMachine, sp.now())
 	if !ok {
 		return nil, false
 	}
-	if !sp.requeueConvTriggerLocked(request, target, true) {
+	if !sp.requeueConvTriggerWithTriedLocked(request, target, true, tried) {
 		return nil, false
 	}
 	if w != nil {

@@ -117,6 +117,9 @@ type Super struct {
 	routerFresh                   bool
 	routerTurn                    *routerTurn
 	routerFallback                routerFallbackRuntime
+	dispatchFailover              dispatchFailoverRuntime
+	dispatchCooldownSeq           uint64
+	dispatchCooldownVer           map[string]uint64
 	routerProbeCache              *routerPrimaryProbeCache
 	routerProbeRunning            bool
 	routerCascadeRunning          bool
@@ -126,7 +129,8 @@ type Super struct {
 	// auto-compact handoffs). recoverDeliveries leaves their ReadBack-less
 	// journal attempts alone until the dispatch settles.
 	delivering                map[string]int
-	convRetryInFlight         map[string]bool      // trigger IDs with a manual channel retry in flight (guarded by mu)
+	convRetryInFlight         map[string]bool // trigger IDs with a manual channel retry in flight (guarded by mu)
+	routerPriorityStreak      int
 	routerConsecutiveExternal int                  // consecutive external dispatches since the last ordinary background turn
 	selfReplyAt               map[string]time.Time // latest manual self-reply timestamp per conv[/topic]
 	routerWakeCh              chan struct{}
@@ -246,7 +250,7 @@ type Super struct {
 	watchPruneAt            time.Time
 	semanticHook            IngressSemanticHook // optional Layer-1 small-model classifier hook
 	superGuard
-	runtimeAlerts         runtimeAlertTracker
+	runtimeAlerts runtimeAlertTracker
 
 	snapshotSeq           atomic.Uint64
 	resourceDismissMu     sync.Mutex
@@ -350,6 +354,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	if err := sp.loadRouterFallback(); err != nil {
 		return nil, fmt.Errorf("load Router failover: %w", err)
+	}
+	if err := sp.loadDispatchFailover(); err != nil {
+		return nil, fmt.Errorf("load dispatch failover: %w", err)
 	}
 	if err := sp.loadTopicChatAt(); err != nil {
 		return nil, fmt.Errorf("load topic chat times: %w", err)

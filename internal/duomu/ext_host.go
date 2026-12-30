@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"sort"
 	"sync"
@@ -652,12 +653,17 @@ func (r *extRun) session(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
-	cfg := map[string]any{}
-	for k, v := range r.set.Config {
-		if r.man.ID == larkxID && (k == larkPersonalToneKey || k == larkInstructionsKey) {
-			continue
-		}
-		cfg[k] = v
+	var cfg map[string]any
+	if r.man.Configuration != nil {
+		// Upgrades preserve saved settings. Apply the current defaults just as programConfig does.
+		cfg = r.man.configWithDefaults(r.set.Config)
+	} else {
+		cfg = map[string]any{}
+		maps.Copy(cfg, r.set.Config)
+	}
+	if r.man.ID == larkxID {
+		delete(cfg, larkPersonalToneKey)
+		delete(cfg, larkInstructionsKey)
 	}
 	secrets := r.h.configSecrets(r.man.ID)
 	if r.man.hasManagedWebhook() {

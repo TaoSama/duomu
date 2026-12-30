@@ -314,7 +314,7 @@ func TestWorkbenchIndexAtStartupAndExtensionToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := &Server{herdr: newHerdr("", "test", dir)}
-	sp, err := newSuper(srv, dir)
+	sp, err := openTestSuper(t, srv, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

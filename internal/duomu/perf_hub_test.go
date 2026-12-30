@@ -53,7 +53,7 @@ func TestPerfHub(t *testing.T) {
 	if root := duomuEnv("PERF_WEB"); root != "" {
 		srv.web = os.DirFS(root)
 	}
-	sp, err := newSuper(srv, dir)
+	sp, err := openTestSuper(t, srv, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
