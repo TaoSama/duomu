@@ -901,7 +901,7 @@ func TestConvRetryOwnerConfirmThreeStatesAndMultiStep(t *testing.T) {
 		h.store.update(conv.ID, func(c *InboxConv) {
 			c.setAsk("", func(a *ConvAsk) {
 				a.Confirms = []ownerConfirm{confirm}
-				a.settleOwnerConfirms(false, "", "", "取消，别发", now, map[string]string{})
+				a.settleOwnerConfirms(false, "", "", "取消，别发", now, nil)
 			})
 		})
 		freshConv, _ := h.store.conv(conv.ID)

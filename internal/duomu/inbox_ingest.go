@@ -232,7 +232,8 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 		ownerSpoke = !echo
 	}
-	ownerSaw := h.ownerSaw(pendingConfirms, in.At)
+	quoted := in.LarkMessage.QuotedID
+	receipts := h.ownerSaw(pendingConfirms, in.At, quoted)
 	var goesOn map[string]bool
 	if ownerSpoke && in.agreesPlainly(reqStr) {
 		goesOn = h.confirmsGoOnLocked(pendingConfirms)
@@ -322,7 +323,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			applyTriggerContextWindow(t, &ctxWin)
 			if ownerSpoke && t.Status != "ignored" {
 				c.setAsk(topic, func(a *ConvAsk) {
-					t.OwnerApproved = a.settleOwnerConfirms(in.agreesPlainly(reqStr), in.LarkMessage.QuotedID, in.ID, in.Text, now, ownerSaw)
+					t.OwnerApproved, t.PromptNote = a.settleOwnerConfirms(in.agreesPlainly(reqStr), quoted, in.ID, in.Text, now, receipts)
 				})
 				ownerSpoke = false
 			}
@@ -368,7 +369,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 	}
 	if ownerSpoke { // not a request, so it agrees to nothing
-		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, "", in.ID, in.Text, now, ownerSaw) })
+		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, "", in.ID, in.Text, now, receipts) })
 	}
 	if err := putInboxConv(tx, &c); err != nil {
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)

@@ -155,19 +155,31 @@ func (in incomingMsg) nothingAttached() bool {
 // settleOwnerConfirms applies anything the owner says in the conversation to
 // the calls shown there before. Agreement approves them; the rest drops them.
 // An approved call waits for its turn unless the owner holds back. Quoting an
-// answer agrees to that one only, and quoting any other message to none. A yes
-// that quotes nothing is for one answer: with more of them waiting it approves
-// none and drops none, and the assistant asks which. saw maps the answers the
-// owner has seen to their messages; message is the one that says it.
-func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, saw map[string]string) (approved []ownerConfirm) {
+// answer agrees to that one only, and quoting any other message to none.
+// If the reply could refer to another answer whose receipt is still missing,
+// leave the lists intact and tell the assistant how to resolve it.
+func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string, now time.Time, receipts map[string]ownerReceipt) (approved []ownerConfirm, note string) {
 	holds := ownerHoldsBack.MatchString(text)
-	agrees = agrees && (quoted == "" || slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool { return saw[c.Answer] == quoted }))
-	if agrees && quoted == "" && a.answersWaiting(now, saw) > 1 {
-		return nil
+	if agrees {
+		matched := quoted != "" && slices.ContainsFunc(a.Confirms, func(c ownerConfirm) bool { return receipts[c.Answer].message == quoted })
+		n, late, missing := a.answersWaiting(now, receipts)
+		switch {
+		case quoted == "" && n > 1:
+			note = "没有批准任何动作。请告诉本人，有多条待确认答复，请引用要确认的那一条再回复。"
+			if missing {
+				note += "还有发送回执没到，请稍后再试。"
+			}
+			return nil, note
+		case !matched && missing:
+			return nil, "没有批准任何动作。请告诉本人，确认单的发送回执还没到，请稍后再试。"
+		case quoted == "" && late:
+			return nil, "没有批准任何动作。请引用待确认的答复再回复，把这一步告知本人。"
+		}
+		agrees = quoted == "" || matched
 	}
 	var kept []ownerConfirm
 	for _, c := range a.Confirms {
-		shownBy, seen := saw[c.Answer]
+		receipt := receipts[c.Answer]
 		switch {
 		case c.expired(now):
 			continue
@@ -176,9 +188,9 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 				ID: c.ID, State: ownerConfirmStateCanceled, Reason: confirmCanceled, At: now,
 			})
 			continue
-		case !c.Approved && seen && !agrees:
+		case !c.Approved && receipt.seen && !agrees:
 			continue
-		case !c.Approved && seen && (quoted == "" || quoted == shownBy):
+		case !c.Approved && receipt.seen && (quoted == "" || quoted == receipt.message):
 			c.Approved, c.By, c.ByText = true, message, text
 			approved = append(approved, c)
 		}
@@ -188,18 +200,24 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 	if holds {
 		a.stopClaimed(now)
 	}
-	return approved
+	return approved, ""
 }
 
-// answersWaiting counts the answers the owner has seen with calls still to approve.
-func (a *ConvAsk) answersWaiting(now time.Time, saw map[string]string) int {
+// answersWaiting counts distinct answers, including ones the owner may have
+// seen before the hub recorded their delivery. A batch still counts as one.
+func (a *ConvAsk) answersWaiting(now time.Time, receipts map[string]ownerReceipt) (count int, late, missing bool) {
 	answers := map[string]bool{}
 	for _, c := range a.Confirms {
-		if _, seen := saw[c.Answer]; seen && !c.Approved && !c.expired(now) {
+		if c.Approved || c.expired(now) {
+			continue
+		}
+		if receipt, ok := receipts[c.Answer]; ok {
 			answers[c.Answer] = true
+			late = late || !receipt.seen && receipt.message != ""
+			missing = missing || !receipt.seen && receipt.message == ""
 		}
 	}
-	return len(answers)
+	return len(answers), late, missing
 }
 
 // confirmCanceled is why a call the owner called off did not run.
@@ -222,20 +240,34 @@ func (a ConvAsk) running() bool {
 	return slices.ContainsFunc(a.ConfirmStates, func(s ownerConfirmState) bool { return s.State == ownerConfirmStateClaimed })
 }
 
-// ownerSaw maps the answers holding confirmations that reached the chat before
-// at to their messages. Call it before opening a write transaction.
-func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time) map[string]string {
-	saw := map[string]string{}
+type ownerReceipt struct {
+	message string
+	seen    bool
+}
+
+// Read the outbox before opening a write transaction. A missing receipt
+// counts towards ambiguity but cannot authorize a call. DoneAt is the hub's
+// bookkeeping time, so a matching native reply takes precedence over it.
+func (h *extHost) ownerSaw(confirms []ownerConfirm, at time.Time, quoted string) map[string]ownerReceipt {
+	receipts := make(map[string]ownerReceipt)
 	for _, c := range confirms {
-		if _, known := saw[c.Answer]; known || c.Answer == "" {
+		if _, known := receipts[c.Answer]; known || c.Answer == "" {
 			continue
 		}
-		// Feishu stamps messages by the second.
-		if o := h.store.out(c.Answer); o != nil && o.State == extproto.DeliverySent && !at.Before(o.DoneAt.Truncate(time.Second)) {
-			saw[c.Answer] = o.MessageID
+		o := h.store.out(c.Answer)
+		switch {
+		case o != nil && (o.State == extproto.DeliveryFailed || o.State == extproto.DeliveryExpired):
+			continue
+		case o == nil || o.State != extproto.DeliverySent || (o.MessageID == "" && o.DocReply == nil):
+			receipts[c.Answer] = ownerReceipt{}
+		default:
+			receipts[c.Answer] = ownerReceipt{
+				message: o.MessageID,
+				seen:    quoted != "" && o.MessageID == quoted || !at.Before(o.DoneAt.Truncate(time.Second)),
+			}
 		}
 	}
-	return saw
+	return receipts
 }
 
 // settleDocConfirms is settleOwnerConfirms for a document: what the owner newly
@@ -248,9 +280,9 @@ func (h *extHost) settleDocConfirms(c *InboxConv, owned []docOwnerReply) map[doc
 		if len(pending) == 0 {
 			continue
 		}
-		saw := h.ownerSaw(pending, reply.at)
+		receipts := h.ownerSaw(pending, reply.at, "")
 		c.setAsk(reply.floor.comment, func(a *ConvAsk) {
-			approved[reply.floor] = a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), saw) // a comment is not withdrawn by message
+			approved[reply.floor], _ = a.settleOwnerConfirms(reply.agrees, "", "", reply.text, h.sp.now(), receipts) // a comment is not withdrawn by message
 		})
 	}
 	return approved
