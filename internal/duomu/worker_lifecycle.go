@@ -565,6 +565,7 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	}
 	decision := entry.ID
 	if last == entry {
+		sp.restoreWorkerDecisionLocked(w, decision)
 		sp.surfaceWorkerAskLocked(w, entry, time.Now())
 		return // a redraw reopened the existing decision
 	}

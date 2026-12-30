@@ -17,6 +17,11 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 }
 
 func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigger, sessionStart bool, tailGen uint64, baseline ...*deliveryBaseline) bool {
+	return sp.beginDeliveryAttemptLocked(target, list, deliveryAttempt{Pane: pane, SessionStart: sessionStart, TailGen: tailGen}, false, baseline...)
+}
+
+func (sp *Super) beginDeliveryAttemptLocked(target string, list []*Trigger, baseAttempt deliveryAttempt, midTurn bool, baseline ...*deliveryBaseline) bool {
+	pane := baseAttempt.Pane
 	if target == routerName && (!sp.routerDeliveryReadyLocked(pane, list[0]) ||
 		(len(list) > 1 && slices.ContainsFunc(list, (*Trigger).scopedDraft))) {
 		return false
@@ -48,7 +53,7 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 			return false
 		}
 	}
-	baseAttempt := deliveryAttempt{Pane: pane, At: sp.now(), SessionStart: sessionStart, TailGen: tailGen}
+	baseAttempt.At = sp.now()
 	var worker *Worker
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
 		// A Feishu answer is read and queued using the current trigger ID.
@@ -146,6 +151,9 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 			base = baseline[0]
 		}
 		idx++
+		if midTurn {
+			attempt.MidTurnPosition = idx
+		}
 		if base != nil {
 			cp := *base
 			attempt.Baseline = &cp
@@ -648,7 +656,7 @@ func (sp *Super) beginDeliveryInFlightLocked(target string) {
 	sp.delivering[target]++
 }
 
-// endDeliveryInFlight releases one reservation. Every deliverWithCompact
+// endDeliveryInFlight releases one reservation. Every deliverBatch
 // exit path calls it, including panics unwinding through the deferred call.
 func (sp *Super) endDeliveryInFlight(target string) {
 	sp.mu.Lock()

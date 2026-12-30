@@ -442,13 +442,12 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 	return who, external, nil
 }
 
-// routerOnExternalLocked checks only events delivered to the Router's unsettled turn
-// (including Failed/retrying turns on the same pane).
+// Include in-flight reply watches as well as the unsettled Router turn.
 func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 	if sp.routerDraftLocked() != nil {
 		return true
 	}
-	for _, id := range sp.routerUnsettledTriggersLocked() {
+	for _, id := range sp.routerScopeTriggersLocked() {
 		t, err := sp.deliveryTriggerLocked(id)
 		if err != nil {
 			log.Printf("check Router turn trigger %s: %v", id, err)

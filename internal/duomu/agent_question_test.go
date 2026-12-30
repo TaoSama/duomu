@@ -90,7 +90,7 @@ func TestAgentQuestionReloadAndClassification(t *testing.T) {
 	a := questionReport(t, sp, "need a decision", "blocked")
 	b := questionReport(t, sp, "BLOCKED: need help", "")
 	watch := questionWatch(sp, watchReplyModeApproval, larkMember)
-	reloadWorkerTestState(t, sp)
+	reloadQuestionRouter(t, sp)
 	batch, tracked := sp.routerDeliveryBatchLocked(sp.st.Triggers, false)
 	if tracked || !slices.Equal(triggerIDs(batch), []string{a.ID, b.ID}) || routerDeliveryWait(batch, time.Time{}, now) != 0 {
 		t.Fatalf("reloaded batch %v; ordinary=%s", triggerIDs(batch), ordinary.ID)
@@ -114,11 +114,7 @@ func TestAgentQuestionFairness(t *testing.T) {
 	for range 30 {
 		questionReport(t, sp, "BLOCKED: another", "")
 	}
-	reloadWorkerTestState(t, sp)
-	sp.routerTurn, sp.routerPriorityStreak = nil, 0
-	if err := sp.loadRouterTurn(); err != nil {
-		t.Fatal(err)
-	}
+	reloadQuestionRouter(t, sp)
 	sp.tick(t.Context())
 	if len(p.said) != 2 {
 		t.Fatal("busy router did not yield")
@@ -199,11 +195,7 @@ func TestAgentQuestionWatchPriority(t *testing.T) {
 		a.WatchDeliveryGroup == "" || a.WatchDeliveryGroup != b.WatchDeliveryGroup || notify.Status != "queued" || ordinary.Status != "queued" {
 		t.Fatalf("four tiers or group changed: %v", p.said)
 	}
-	reloadWorkerTestState(t, sp)
-	sp.routerTurn, sp.routerPriorityStreak, sp.routerConsecutiveExternal = nil, 0, 0
-	if err := sp.loadRouterTurn(); err != nil {
-		t.Fatal(err)
-	}
+	reloadQuestionRouter(t, sp)
 	if sp.routerPriorityStreak != 2 || sp.routerConsecutiveExternal != 1 {
 		t.Fatalf("reloaded counters = %d / %d", sp.routerPriorityStreak, sp.routerConsecutiveExternal)
 	}
@@ -225,6 +217,17 @@ func TestAgentQuestionWatchPriority(t *testing.T) {
 
 func TestAgentQuestionRestrictedWatch(t *testing.T) {
 	sp, _, p := questionRouter(t, "codex")
+	setupQuestionInbox(t, sp)
+	q := questionWatch(sp, watchReplyModeApproval, larkMember)
+	expected := sp.deliveryPrompt(routerName, sp.promptBin(""), []*Trigger{q}, larkDelivery{mode: larkRestricted, actor: larkMember}, false, sp.st.Settings.ReplyChars)
+	sp.tick(t.Context())
+	if len(p.said) != 1 || p.said[0] != expected || !strings.Contains(expected, "Duomu 飞书投递标记（v2） source=larkx actor=member mode=restricted trigger="+q.ID+" thread=\"ext:larkx:oc_question\"\n") {
+		t.Fatalf("restricted prompt differs: %v", p.said)
+	}
+}
+
+func setupQuestionInbox(t *testing.T, sp *Super) {
+	t.Helper()
 	h := newExtHost(sp.s, sp, sp.dir)
 	sp.s.ext = h
 	t.Cleanup(func() {
@@ -235,10 +238,16 @@ func TestAgentQuestionRestrictedWatch(t *testing.T) {
 	if _, _, err := h.fileIncoming(fakeManifest(larkxID, "archive"), incomingMsg{Chat: "oc_question", ChatKind: watchScopeDM, ID: "msg", Sender: "other", Text: "question", At: time.Now(), Live: true}); err != nil {
 		t.Fatal(err)
 	}
-	q := questionWatch(sp, watchReplyModeApproval, larkMember)
-	expected := sp.deliveryPrompt(routerName, sp.promptBin(""), []*Trigger{q}, larkDelivery{mode: larkRestricted, actor: larkMember}, false, sp.st.Settings.ReplyChars)
-	sp.tick(t.Context())
-	if len(p.said) != 1 || p.said[0] != expected || !strings.Contains(expected, "Duomu 飞书投递标记（v2） source=larkx actor=member mode=restricted trigger="+q.ID+" thread=\"ext:larkx:oc_question\"\n") {
-		t.Fatalf("restricted prompt differs: %v", p.said)
+}
+
+// A tick may leave the resource sampler reading the worker map.
+func reloadQuestionRouter(t *testing.T, sp *Super) {
+	t.Helper()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	reloadWorkerTestState(t, sp)
+	sp.routerTurn, sp.routerPriorityStreak, sp.routerConsecutiveExternal = nil, 0, 0
+	if err := sp.loadRouterTurn(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -57,6 +57,19 @@ func (sp *Super) routerUnsettledTriggersLocked() []string {
 	return sp.routerTurn.Triggers
 }
 
+// Use the durable attempt for access checks before confirmation. Do not
+// add an unconfirmed event to the turn ledger or a handoff transcript.
+func (sp *Super) routerScopeTriggersLocked() []string {
+	ids := slices.Clip(sp.routerUnsettledTriggersLocked())
+	for _, t := range sp.st.Triggers {
+		a := t.Deliveries[routerName]
+		if a.MidTurnPosition > 0 && a.Outcome != deliveryOutcomeUnreached && !slices.Contains(ids, t.ID) {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids
+}
+
 // Scope a draft from the time its terminal attempt is journaled.
 func (sp *Super) routerDraftLocked() *Trigger {
 	for _, t := range sp.st.Triggers {

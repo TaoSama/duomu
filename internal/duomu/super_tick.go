@@ -263,7 +263,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		if t.WorkerDecision != "" && len(t.Deliveries) == 0 {
 			if !sp.workerDecisionCurrentLocked(t) {
-				t.Status = "ignored"
+				t.Status, t.CancelReason = "ignored", workerDecisionClosed
 				sp.changed()
 				continue
 			}
@@ -491,6 +491,7 @@ func (sp *Super) tick(parent context.Context) {
 		if a.stillStarting() || a.Kind == "" || (a.Status == compacting && (target == routerName || !sp.workerCompactBypassCompacting(target, a.Pane))) || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
 			continue
 		}
+		midTurn := false
 		if a.Status == "working" {
 			if w := settled[target]; w != nil && (strings.HasPrefix(w.Conv, convID(larkxID, "")) || strings.HasPrefix(w.Conv, convID(larkBotID, ""))) {
 				continue // a dedicated Feishu agent finishes its turn before the next request
@@ -504,6 +505,7 @@ func (sp *Super) tick(parent context.Context) {
 					list = nil // finish the isolated Workbench turn first
 				} else {
 					list = sp.routerMidTurnLocked(list, releaseStash)
+					midTurn = len(list) > 0 && routerPriorityEvent(list[0])
 				}
 				sp.mu.Unlock()
 			} else {
@@ -538,9 +540,13 @@ func (sp *Super) tick(parent context.Context) {
 		sending.Add(1)
 		go func() {
 			defer sending.Done()
-			dctx, cancel := context.WithTimeout(parent, deliverWait)
+			wait := deliverWait
+			if midTurn {
+				wait = routerMidTurnWait
+			}
+			dctx, cancel := context.WithTimeout(parent, wait)
 			defer cancel()
-			sp.deliverWithoutCompact(dctx, target, list)
+			sp.deliverBatch(dctx, target, list, deliveryOptions{midTurn: midTurn})
 		}()
 	}
 	sp.joinFastWorkerCompactProbes(parent, probing, &sending)
@@ -560,8 +566,9 @@ func (sp *Super) tick(parent context.Context) {
 }
 
 const (
-	tickListWait = 3 * time.Second
-	deliverWait  = 30 * time.Second // a send, read back, and its retries
+	tickListWait      = 3 * time.Second
+	routerMidTurnWait = 5 * time.Second  // includes attachment transfer and synchronous read-back
+	deliverWait       = 30 * time.Second // a send, read back, and its retries
 	// awayGrace: how long a computer that doesn't answer (reconnecting,
 	// hanging) pauses delivery rerouting, receipt timeouts, router failover,
 	// and task offline notices. Workers themselves are only marked gone after

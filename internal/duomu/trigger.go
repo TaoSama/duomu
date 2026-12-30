@@ -227,10 +227,13 @@ const (
 )
 
 type deliveryAttempt struct {
-	Pane                  string               `json:"pane"`
-	At                    time.Time            `json:"at"`
-	SessionStart          bool                 `json:"session_start,omitempty"`
-	TailGen               uint64               `json:"tail_gen,omitempty"`
+	Pane         string    `json:"pane"`
+	At           time.Time `json:"at"`
+	SessionStart bool      `json:"session_start,omitempty"`
+	TailGen      uint64    `json:"tail_gen,omitempty"`
+	// One-based position in a busy Router prompt. The first ID is the
+	// evidence probe, even if watch source order differs from insertion order.
+	MidTurnPosition       int                  `json:"mid_turn_position,omitempty"`
 	NewWatchDeliveryGroup bool                 `json:"new_watch_delivery_group,omitempty"`
 	ReadBack              *deliveryReadBack    `json:"read_back,omitempty"`
 	Baseline              *deliveryBaseline    `json:"baseline,omitempty"`

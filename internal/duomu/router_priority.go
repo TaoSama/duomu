@@ -8,6 +8,7 @@ import (
 const (
 	routerMaxPriorityBatches = routerMaxConsecutiveExternal
 	routerFairnessKey        = "router_fairness"
+	workerDecisionClosed     = "worker-decision-closed"
 )
 
 // Both counters influence the next batch, including after a restart.
@@ -56,7 +57,7 @@ func routerBatchBoundary(t *Trigger) bool {
 
 // Keep the full queue until the yield decision. A busy Router cannot take
 // background work, so it must stop accepting interruptions when that work is due.
-func (sp *Super) routerPriorityQueueLocked(list []*Trigger) ([]*Trigger, bool) {
+func (sp *Super) routerPriorityQueueLocked(list []*Trigger, deferNonOwner bool) ([]*Trigger, bool) {
 	var questions []*Trigger
 	watch := -1
 	boundary := len(list)
@@ -79,7 +80,7 @@ func (sp *Super) routerPriorityQueueLocked(list []*Trigger) ([]*Trigger, bool) {
 				questions = append(questions, t)
 			}
 		case replyWatch(t):
-			if watch < 0 {
+			if watch < 0 && (!deferNonOwner || (t.LarkRequest != nil && t.LarkRequest.Actor == larkOwner)) {
 				watch = i
 			}
 		default:
@@ -100,13 +101,25 @@ func (sp *Super) routerPriorityQueueLocked(list []*Trigger) ([]*Trigger, bool) {
 	return coalesceWatchBatch(list[:boundary], watch), true
 }
 
+// Permissions apply to the whole turn. A restricted watch cannot join
+// internal work, even if its own delivery would be authorized.
+func (sp *Super) routerHasInternalWorkLocked() bool {
+	for _, id := range sp.routerUnsettledTriggersLocked() {
+		t := sp.callerTriggerLocked(id)
+		if t == nil || !externalDelivery(t) {
+			return true
+		}
+	}
+	return false
+}
+
 func (sp *Super) routerMidTurnLocked(list []*Trigger, releaseStash bool) []*Trigger {
 	if human := fromHumanDelivery(list, releaseStash); len(human) > 0 {
 		return human
 	}
 	// Select the same anchor as idle delivery, including after recovery.
 	slices.SortStableFunc(list, func(a, b *Trigger) int { return a.At.Compare(b.At) })
-	queue, priority := sp.routerPriorityQueueLocked(list)
+	queue, priority := sp.routerPriorityQueueLocked(list, sp.routerHasInternalWorkLocked())
 	if !priority {
 		return nil
 	}
@@ -140,6 +153,23 @@ func (sp *Super) workerDecisionCurrentLocked(t *Trigger) bool {
 
 func (sp *Super) workerDecisionReadyLocked(t *Trigger) bool {
 	return sp.workerDecisionCurrentLocked(t) && !sp.workerDecisionPendingLocked(t)
+}
+
+// A transient working frame can close an unsubmitted decision. Only undo
+// our own stale cancellation; a delivered, ambiguous or policy-ignored event
+// must never be submitted again when the same card reopens.
+func (sp *Super) restoreWorkerDecisionLocked(w *Worker, decision string) {
+	for _, t := range sp.st.Triggers {
+		if t.WorkerDecision != decision || t.Ref != w.Name {
+			continue
+		}
+		if t.Status == "ignored" && t.CancelReason == workerDecisionClosed && len(t.Deliveries) == 0 && len(t.DeliveryFailures) == 0 {
+			t.Status, t.CancelReason = "queued", ""
+			sp.changed()
+			sp.wakeRouterLoop()
+		}
+		return
+	}
 }
 
 func (sp *Super) ingestWorkerDecisionLocked(w *Worker, decision, text string) {

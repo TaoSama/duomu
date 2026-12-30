@@ -292,7 +292,7 @@ func (sp *Super) selectRouterDeliveryBatchLocked(list []*Trigger, retrying bool)
 	if retrying || len(batch) == 0 || tracked || routerHandoffDelivery(batch[0], routerName) {
 		return batch, tracked
 	}
-	queue, priority := sp.routerPriorityQueueLocked(list)
+	queue, priority := sp.routerPriorityQueueLocked(list, false)
 	if priority {
 		return queue, false
 	}
