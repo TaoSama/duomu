@@ -175,6 +175,9 @@ func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProg
 	if t == nil || t.effectiveExtThread() != w.Thread || t.Status != "delivered" {
 		return convProgressNotice{}, time.Time{}, false
 	}
+	if t.DraftToMain && sp.draftSilences(t) {
+		return convProgressNotice{}, time.Time{}, false
+	}
 	if isLarkx && (t.Source == watchSource || t.WatchRuleID != "") {
 		return convProgressNotice{}, time.Time{}, false
 	}

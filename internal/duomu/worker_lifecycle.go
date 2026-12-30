@@ -312,8 +312,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		if text == "" {
 			if reply.noReply {
-				if sp.s.ext.draftAnswers(trigger) {
-					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, "已交给 AI 起草", "")
+				if sp.draftSilences(request) || sp.s.ext.draftAnswers(trigger) {
+					sp.settleDraftedTurn(w, trigger)
 					return
 				}
 				sp.notifyLarkNoAnswer(request)
@@ -409,6 +409,19 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
 }
 
+// settleDraftedTurn ends a turn whose answer is the draft it asked for.
+func (sp *Super) settleDraftedTurn(w *Worker, trigger string) {
+	sp.settleTimerRunForWorker(w.Name, trigger, timerRunStatusOK, "已交给 AI 起草", "")
+	sp.clearWorkerConvSuccess(w, trigger)
+}
+
+// draftSilences is Trigger.draftSilences for the conversation request came from.
+func (sp *Super) draftSilences(request *Trigger) bool {
+	_, convID, _ := channelOf(request.effectiveExtThread())
+	conv, _ := sp.s.ext.store.conv(convID)
+	return request.draftSilences(conv)
+}
+
 // sendConvAnswer queues text as the answer to the request seen holds, and
 // reports whether it was queued.
 func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *Trigger, text string) bool {
@@ -416,6 +429,10 @@ func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *T
 	out, err := sp.s.ext.sendOutMessage(seen.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
 		return sp.workerRunInfo(ctx, seen)
 	})
+	if errors.Is(err, errDraftToMain) {
+		sp.settleDraftedTurn(w, trigger)
+		return false
+	}
 	if err != nil {
 		log.Printf("worker %s: send the answer back: %v", seen.Name, err)
 		sp.settleTimerRunForWorker(seen.Name, trigger, timerRunStatusFailed, "发回外部会话失败", err.Error())

@@ -514,6 +514,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.ConvFallbackTried = updated[i].ConvFallbackTried
 		t.ConvTriedChannels = slices.Clone(updated[i].ConvTriedChannels)
 		t.ConvRetried = updated[i].ConvRetried
+		t.DraftToMain = updated[i].DraftToMain
 		t.ConvManualChannel = updated[i].ConvManualChannel
 		t.ConvSameChannelKey = updated[i].ConvSameChannelKey
 		t.ConvSameChannelRetries = updated[i].ConvSameChannelRetries

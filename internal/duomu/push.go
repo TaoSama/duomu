@@ -28,6 +28,7 @@ type pushSub struct {
 	Auth     string    `json:"auth"`
 	Device   string    `json:"device"` // the paired browser it belongs to, "" for the master token
 	At       time.Time `json:"at"`
+	Lang     string    `json:"lang,omitempty"` // the language its page shows, "" until the page says
 }
 
 // pushNote is what sw.js shows for a push (its "push" handler).
@@ -41,6 +42,7 @@ type pushNote struct {
 	// Shown even with a page in front of you: the settings page's test,
 	// pressed with that page open.
 	Always         bool       `json:"always,omitempty"`
+	bodyEN         string     // Body for a page in English, "" when it is the same
 	dialog         *pushedAsk // set after reading a non-worker dialog
 	routerDialog   bool       // set when dialog belongs to the Router pane
 	routerAgyQuota bool       // set when dialog is an AGY Router quota-exhaustion prompt
@@ -189,6 +191,9 @@ func (wp *webPush) dropDevice(id string) {
 // deliver sends a note to one subscription, and forgets it when the push
 // service says it is gone (404, 410: unsubscribed, the app uninstalled).
 func (wp *webPush) deliver(ctx context.Context, subject string, s pushSub, n pushNote) error {
+	if s.Lang == "en" && n.bodyEN != "" {
+		n.Body = n.bodyEN
+	}
 	b, _ := json.Marshal(n)
 	code, err := sendPush(ctx, wp.client, wp.key, subject, s, pushMessage{payload: b, topic: pushTopic(n.Tag)})
 	res := pushResult{At: time.Now(), Status: code}
@@ -425,6 +430,9 @@ func noticeNote(n notice) *pushNote {
 	}
 	p := &pushNote{Title: pushTitle, Body: n.line(), Hash: "#/d/" + url.PathEscape(n.decision),
 		Answer: map[string]string{"id": n.decision}, Choices: n.options}
+	if n.summaryEN != "" {
+		p.bodyEN = p.Body + "\n" + n.summaryEN
+	}
 	if n.summary != "" {
 		p.Body += "\n" + n.summary
 	}

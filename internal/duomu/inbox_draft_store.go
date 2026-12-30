@@ -69,7 +69,13 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 }
 
 func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, card *Entry, receipt string) error {
-	var canceled *Trigger
+	var canceled, asked *Trigger
+	if d.Status == "pending" {
+		var err error
+		if asked, err = sp.ownerDraftRequestLocked(d.continuation); err != nil {
+			return err
+		}
+	}
 	if d.Status == "error" && (d.Error == draftExpired || d.Error == draftThreadCanceled || d.Error == draftAuthCanceled) {
 		generation, err := sp.deliveryTriggerLocked(d.triggerID)
 		if err != nil {
@@ -111,6 +117,13 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 			return err
 		}
 	}
+	if asked != nil {
+		next := *asked
+		next.DraftToMain = true
+		if err := writeTrigger(tx, &next); err != nil {
+			return err
+		}
+	}
 	if canceled != nil {
 		next := *canceled
 		next.Status = "ignored"
@@ -120,6 +133,9 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if asked != nil {
+		asked.DraftToMain = true
 	}
 	if canceled != nil {
 		canceled.Status = "ignored"

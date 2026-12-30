@@ -464,6 +464,9 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 		}
 		h.sp.mu.Unlock()
 	}
+	if anchored && t.draftSilences(conv) {
+		return nil, false, nil, errDraftToMain
+	}
 	if anchored {
 		switch {
 		case lookupErr != nil:

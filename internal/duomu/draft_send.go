@@ -293,7 +293,8 @@ func (s *Server) repliedInTopic(ctx context.Context, e *Entry, root string) bool
 	if !ok || t.conv.ID == "" {
 		return false
 	}
-	replied, err := s.repliedSince(t.conv, root, e.At)
+	since := e.draftSince(t.conv)
+	replied, err := s.repliedSince(t.conv, root, since)
 	if err != nil {
 		log.Printf("draft %s: your replies in %s: %v", e.ID, t.conv.ID, err)
 	}
@@ -305,7 +306,7 @@ func (s *Server) repliedInTopic(ctx context.Context, e *Entry, root string) bool
 		log.Printf("draft %s: read the topic: %v", e.ID, err)
 	}
 	return slices.ContainsFunc(msgs, func(m extproto.Message) bool {
-		return m.Owner != nil && *m.Owner && parseAt(m.At).After(e.At)
+		return m.Owner != nil && *m.Owner && parseAt(m.At).After(since)
 	})
 }
 
@@ -595,8 +596,18 @@ func (s *Server) draftView(id string) (draftView, bool) {
 	return v, true
 }
 
+// draftSince is when what happened in c starts to matter to the draft in e. An
+// assistant's draft is written while the conversation goes on, so from its
+// start. In your chat with yourself its own words come in meanwhile.
+func (e *Entry) draftSince(c InboxConv) time.Time {
+	if rem := e.InboxReminder; rem.DraftID != "" && !rem.Run.StartedAt.IsZero() && c.Kind != chatSelf {
+		return rem.Run.StartedAt
+	}
+	return e.At
+}
+
 func (s *Server) convDraftView(v *draftView, t draftTarget, e *Entry) {
-	c, since, rem := t.conv, e.At, e.InboxReminder
+	c, since, rem := t.conv, e.draftSince(t.conv), e.InboxReminder
 	v.Conv, v.Kind, v.Name, v.Label = c.ID, c.Kind, orStr(c.Name, c.Chat), extLabelOrID(s.ext.manifest(c.Ext), c.Ext)
 	if c.Kind == "doc" {
 		v.Sendable = c.Ext == larkxID && t.topic != "" && s.ext.showLarkDoc(c)

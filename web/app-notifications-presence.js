@@ -132,16 +132,17 @@ duomuApp.register(function* (shared) {
       const reg = await swReady();
       if (!reg) { pushWhy = globalThis.DuomuI18n?.t("push.noSW") ?? "后台脚本没有启动，刷新页面再试"; return; }
       let sub = await reg.pushManager.getSubscription();
-      const { key, subscribed, last } = await (0, shared.api)("/api/push?" + new URLSearchParams({ endpoint: sub?.endpoint || "" }));
+      const { key, subscribed, lang: told, last } = await (0, shared.api)("/api/push?" + new URLSearchParams({ endpoint: sub?.endpoint || "" }));
       pushLast = last || null;
       if (sub && sub.options.applicationServerKey && b64url(sub.options.applicationServerKey) !== key) {
         await (0, shared.api)("/api/push/unsubscribe", { body: { endpoint: sub.endpoint } }).catch(() => {});
         await sub.unsubscribe();
         sub = null;
       }
-      if (!sub || !subscribed) {
+      const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
+      if (!sub || !subscribed || told !== lang) {
         sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64url(key) });
-        await (0, shared.api)("/api/push/subscribe", { body: sub.toJSON() });
+        await (0, shared.api)("/api/push/subscribe", { body: { ...sub.toJSON(), lang } });
       }
       pushSub = sub;
     } catch (err) {
@@ -149,6 +150,7 @@ duomuApp.register(function* (shared) {
       console.warn("push subscription:", err);
     } finally { updatePrefs(); }
   }
+  globalThis.DuomuI18n?.onChange?.(() => { if (pushSub) void syncPush(); }); // pushes follow the page's language
   // Whether the push service took the latest push: past it, a notification
   // that never shows is the device's doing (no route to FCM, battery rules).
   function pushLastLine() {

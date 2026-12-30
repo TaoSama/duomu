@@ -185,7 +185,7 @@
   // What the hub says of a draft your assistant asked for (assistant_draft.go).
   function localizeDraftNotice(text) {
     if (I.getLang() !== "en" || !text) return String(text ?? "");
-    if (text === "你要的回复草稿写好了，还没发出，确认后再发。") return "The reply draft you asked for is ready. It hasn't been sent — check it first.";
+    if (text === "回复草稿") return "Reply draft";
     const failed = String(text).match(/^你要的回复草稿没写成：(.+)$/s);
     return failed ? "Couldn't write the reply draft you asked for: " + localizeServerText(failed[1]) : text;
   }
@@ -270,6 +270,7 @@
       "Antigravity 桌面版": "Antigravity Desktop",
       "找不到这条草稿": "Draft not found",
       "这条草稿只能到收件箱里发送": "This draft can only be sent from the inbox",
+      "没有内容": "It came back empty",
       "AI 起草超时，请重试": "AI drafting timed out — try again",
       "当前会话授权已变更，草稿已取消": "Access to this conversation changed, so the draft was cancelled",
       "起草之后你已经回复过，还要发就再点一次": "You have replied since this was drafted. Press again to send it anyway",
