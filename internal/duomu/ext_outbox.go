@@ -54,6 +54,236 @@ func footerPrefix(tpl string) string {
 	return tpl
 }
 
+// knownFooterAgentSet returns Duomu's real engine display labels so built-in
+// footer matching only accepts actual engine names (never arbitrary prose).
+func knownFooterAgentSet() map[string]struct{} {
+	set := map[string]struct{}{"固定回复": {}}
+	for _, name := range agentNames {
+		if n := strings.TrimSpace(name); n != "" {
+			set[n] = struct{}{}
+		}
+	}
+	return set
+}
+
+var (
+	builtinFooterHeads = map[string]struct{}{
+		"🤖 AI 代答，仅供参考":   {},
+		docEchoMarker:       {},
+		docActionEchoMarker: {},
+		"AI 代发（Collie）":     {},
+	}
+	footerElapsedRe = regexp.MustCompile(`^(?:[0-9]+秒|[0-9]+分(?:[0-9]+秒)?|[0-9]+小时[0-9]+分|—)$`)
+	// Strict known model full names only: closed allowlist of real model tier
+	// suffixes (never matches free-form words like "GPT-5 migration plan" or
+	// non-ASCII prose like "GPT-5 下周上线").
+	footerKnownModelRe = regexp.MustCompile(`^(?:(?:Opus|Sonnet|Haiku)(?: [0-9]+(?:\.[0-9]+)*)?|GPT-[0-9]+(?:\.[0-9]+)*(?: (?:Codex|Mini|Nano|Turbo|Pro|Max|Spark|Astra|Sol|Preview|High|Medium|Low|XHigh|Fast))?|Gemini [0-9]+(?:\.[0-9]+)*(?: (?:Pro|Flash|Ultra|Lite|Preview|Experimental|Neon|Carbon|Helium|Hydrogen|Argon|High|Medium|Low|XHigh|Minimal)){1,3}|o[134](?:-(?:mini|pro|high|medium|low))?|(?:claude|gpt|gemini)-[a-z0-9]+(?:[.-][a-z0-9]+)*)$`)
+)
+
+func isKnownFooterModel(seg string) bool {
+	if seg == "小模型" {
+		return true
+	}
+	return footerKnownModelRe.MatchString(seg)
+}
+
+func builtinFooterSlot(seg string) int {
+	seg = strings.TrimSpace(seg)
+	if seg == "" {
+		return -1
+	}
+	if _, ok := knownFooterAgentSet()[seg]; ok {
+		return 0 // {agent}
+	}
+	if isKnownFooterModel(seg) {
+		return 1 // {model}
+	}
+	if footerElapsedRe.MatchString(seg) {
+		return 2 // {elapsed}
+	}
+	return -1
+}
+
+// isBuiltinAIFooterLine reports whether a plain last line is one of Duomu's
+// built-in fixed AI footer formats (exact built-in phrase, or "🤖 AI 代答，仅供参考"
+// followed by ordered non-repeating ·-separated {agent}, {model}, {elapsed}
+// segments). Never guesses from custom ExtFooter templates.
+func isBuiltinAIFooterLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return false
+	}
+	if _, ok := builtinFooterHeads[line]; ok {
+		return true
+	}
+	if !strings.Contains(line, "·") {
+		return false
+	}
+	parts := strings.Split(line, "·")
+	if len(parts) < 2 || len(parts) > 4 {
+		return false
+	}
+	if strings.TrimSpace(parts[0]) != "🤖 AI 代答，仅供参考" {
+		return false
+	}
+	lastSlot := -1
+	for _, p := range parts[1:] {
+		slot := builtinFooterSlot(p)
+		if slot <= lastSlot {
+			return false
+		}
+		lastSlot = slot
+	}
+	return true
+}
+
+var (
+	emptyFooterParensRe = regexp.MustCompile(`\(\s*\)|（\s*）`)
+	footerAnySepTokenRe = regexp.MustCompile(`[ \t]*(?:·|•|\|)[ \t]*`)
+)
+
+// renderFooterCompact fills known placeholders from vars while omitting any
+// empty placeholder together with its adjacent separator so missing metadata
+// never produces "助手未知 · 模型未知 · —". Non-empty segments, custom separators
+// (e.g. "{agent}|{model}"), and intentional whitespace (e.g. double spaces) are
+// preserved verbatim.
+func renderFooterCompact(tpl string, vars map[string]string) string {
+	renderSegment := func(seg string) (string, bool) {
+		locs := footerVarRe.FindAllStringIndex(seg, -1)
+		if len(locs) == 0 {
+			return seg, strings.TrimSpace(seg) != ""
+		}
+		hadEmptyKnown := false
+		hadNonEmptyKnown := false
+		var b strings.Builder
+		pos := 0
+		for _, loc := range locs {
+			b.WriteString(seg[pos:loc[0]])
+			token := seg[loc[0]:loc[1]]
+			name := strings.Trim(token, "{}")
+			v, ok := vars[name]
+			if !ok {
+				b.WriteString(token) // keep unknown {names} literal
+			} else if v != "" {
+				hadNonEmptyKnown = true
+				b.WriteString(v)
+			} else {
+				hadEmptyKnown = true
+			}
+			pos = loc[1]
+		}
+		b.WriteString(seg[pos:])
+		replaced := b.String()
+		if !hadEmptyKnown {
+			return replaced, strings.TrimSpace(replaced) != ""
+		}
+		cleaned := emptyFooterParensRe.ReplaceAllString(replaced, "")
+		if !hadNonEmptyKnown && strings.TrimSpace(cleaned) == "" {
+			return "", false
+		}
+		// Only remove whitespace left dangling at the exact site of an omitted
+		// placeholder, preserving intentional spacing elsewhere in static text.
+		var trimmed strings.Builder
+		pos = 0
+		for _, loc := range locs {
+			before := seg[pos:loc[0]]
+			token := seg[loc[0]:loc[1]]
+			name := strings.Trim(token, "{}")
+			v, ok := vars[name]
+			if !ok {
+				trimmed.WriteString(before)
+				trimmed.WriteString(token)
+			} else if v != "" {
+				trimmed.WriteString(before)
+				trimmed.WriteString(v)
+			} else {
+				// Empty placeholder: drop leading space if at end or followed by space.
+				after := seg[loc[1]:]
+				if strings.TrimSpace(after) == "" || strings.HasPrefix(after, " ") || strings.HasPrefix(after, "\t") {
+					before = strings.TrimRight(before, " \t")
+				}
+				trimmed.WriteString(before)
+			}
+			pos = loc[1]
+		}
+		tail := seg[pos:]
+		if trimmed.Len() == 0 {
+			tail = strings.TrimLeft(tail, " \t")
+		}
+		trimmed.WriteString(tail)
+		out := emptyFooterParensRe.ReplaceAllString(trimmed.String(), "")
+		if strings.TrimSpace(out) == "" {
+			return "", false
+		}
+		return out, true
+	}
+
+	// Split on each structured separator token ("·", "•", "|") in place,
+	// preserving every separator's exact surrounding whitespace even when a
+	// template mixes multiple separator characters (e.g. "{agent}|{effort} · {model}").
+	if locs := footerAnySepTokenRe.FindAllStringIndex(tpl, -1); len(locs) > 0 {
+		segs := make([]string, 0, len(locs)+1)
+		seps := make([]string, 0, len(locs))
+		pos := 0
+		for _, loc := range locs {
+			segs = append(segs, tpl[pos:loc[0]])
+			seps = append(seps, tpl[loc[0]:loc[1]])
+			pos = loc[1]
+		}
+		segs = append(segs, tpl[pos:])
+
+		var out strings.Builder
+		keptAny := false
+		for i, seg := range segs {
+			rendered, ok := renderSegment(seg)
+			if !ok {
+				continue
+			}
+			if keptAny {
+				out.WriteString(seps[i-1])
+			}
+			out.WriteString(rendered)
+			keptAny = true
+		}
+		return out.String()
+	}
+	out, _ := renderSegment(tpl)
+	return out
+}
+
+// renderExtFooter builds the rendered AI footer for ext using the configured
+// ExtFooter template (falling back to defaultFooter) and run metadata.
+// Returns "" when the extension suppresses footers (NoFooter).
+func (h *extHost) renderExtFooter(ext string, ri runInfo, by string, started time.Time) string {
+	if h == nil || h.extNoFooter(ext) {
+		return ""
+	}
+	return h.renderExtFooterWithTemplate(ext, h.footer(), ri, by, started)
+}
+
+func (h *extHost) renderExtFooterWithTemplate(ext, tpl string, ri runInfo, by string, started time.Time) string {
+	now := time.Now()
+	if h != nil && h.sp != nil {
+		now = h.sp.now()
+	}
+	elapsed := ""
+	if !started.IsZero() && now.Sub(started) >= 0 {
+		elapsed = elapsedText(now.Sub(started))
+	}
+	vars := map[string]string{
+		"agent":   strings.TrimSpace(ri.Agent),
+		"model":   strings.TrimSpace(ri.Model),
+		"effort":  strings.TrimSpace(ri.Effort),
+		"machine": strings.TrimSpace(ri.Machine),
+		"worker":  strings.TrimSpace(ri.Worker),
+		"ctx":     strings.TrimSpace(ri.Ctx),
+		"time":    now.Format("15:04"),
+		"by":      strings.TrimSpace(by),
+		"elapsed": elapsed,
+	}
+	return renderFooterCompact(tpl, vars)
+}
+
 func elapsedText(d time.Duration) string {
 	if d < 0 {
 		return "—"
@@ -283,26 +513,6 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if text = strings.TrimSpace(text); text == "" && !imageOnly {
 		text = "（这一轮没有文字回复）"
 	}
-	vars := map[string]string{
-		"agent": ri.Agent, "model": ri.Model, "effort": ri.Effort, "machine": ri.Machine, "worker": ri.Worker,
-		"ctx": ri.Ctx, "time": time.Now().Format("15:04"), "by": ask.AskBy, "elapsed": "—",
-	}
-	for k, v := range vars {
-		if v == "" {
-			vars[k] = "默认"
-			if k == "by" || k == "ctx" || k == "worker" || k == "machine" {
-				vars[k] = "—"
-			}
-		}
-	}
-	if isLarkExtension(conv.Ext) {
-		if ri.Model == "" {
-			vars["model"] = "模型未知"
-		}
-		if ri.Agent == "" {
-			vars["agent"] = "助手未知"
-		}
-	}
 	var confirmNote string
 	var confirmIDs []string
 	confirmTopic := topic
@@ -318,9 +528,6 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	started := ask.AskAt
 	if conv.Ext == larkxID && !fromWorker && ri.StartedAt.After(started) {
 		started = ri.StartedAt
-	}
-	if !started.IsZero() {
-		vars["elapsed"] = elapsedText(time.Since(started))
 	}
 	ref, err := newRef()
 	if err != nil {
@@ -340,7 +547,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	}
 	footer := ""
 	if withFooter {
-		footer = renderFooter(h.footer(), vars)
+		footer = h.renderExtFooter(conv.Ext, ri, ask.AskBy, started)
 	}
 	if conv.Kind == "doc" {
 		if wakePlan != nil {
@@ -534,19 +741,8 @@ func (h *extHost) prepareFixedWatchReply(rule ExtWatchRule, ev IngressEvent, cfg
 		if who == "" {
 			who = strings.TrimSpace(ev.Sender)
 		}
-		if who == "" {
-			who = "—"
-		}
-		elapsed := "—"
-		if !ev.At.IsZero() {
-			elapsed = elapsedText(time.Since(ev.At))
-		}
-		vars := map[string]string{
-			"agent": "固定回复", "model": modelName, "effort": "默认",
-			"machine": "—", "worker": "—", "ctx": "—",
-			"time": time.Now().Format("15:04"), "by": who, "elapsed": elapsed,
-		}
-		footer = renderFooter(h.footerLocked(), vars)
+		footer = h.renderExtFooterWithTemplate(conv.Ext, h.footerLocked(),
+			runInfo{Agent: "固定回复", Model: modelName, Effort: "默认"}, who, ev.At)
 	}
 	ref, err := newRef()
 	if err != nil {
