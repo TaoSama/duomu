@@ -25,7 +25,7 @@ duomuApp.register(function* (shared) {
   let lastPopTrigger = null;
   let popRestoreBodyAction = false;
   const haSheetMQ = typeof matchMedia === "function"
-    ? matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)")
+    ? matchMedia("(max-width: 599.98px), (max-height: 500px) and (pointer: coarse)")
     : { matches: false };
   let probingHealth = false;
   let verifyingRouter = false;
@@ -632,9 +632,45 @@ duomuApp.register(function* (shared) {
       </div>`;
   }
 
+  let popModeWaitObserver = null;
+
+  function otherOpenDialogAbove(pop) {
+    if (typeof document === "undefined") return null;
+    for (const d of document.querySelectorAll("dialog[open]")) {
+      if (d === pop) continue;
+      try { if (d.matches(":modal")) return d; } catch {}
+    }
+    return null;
+  }
+
+  function clearPopModeWait() {
+    if (!popModeWaitObserver) return;
+    popModeWaitObserver.disconnect();
+    popModeWaitObserver = null;
+  }
+
+  function deferHaPopDialogMode(pop) {
+    if (popModeWaitObserver || typeof MutationObserver !== "function" || typeof document === "undefined") return;
+    const flush = () => {
+      if (!popOpen) { clearPopModeWait(); return; }
+      const curPop = (0, shared.$)("#ha-pop") || pop;
+      if (otherOpenDialogAbove(curPop)) return;
+      clearPopModeWait();
+      syncHaPopDialogMode(curPop, (0, shared.$)("#ha-pop-scrim"));
+    };
+    popModeWaitObserver = new MutationObserver(flush);
+    popModeWaitObserver.observe(document.documentElement, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open"],
+      childList: true,
+    });
+  }
+
   function syncHaPopDialogMode(pop, scrim) {
     if (!pop) return;
     if (!popOpen) {
+      clearPopModeWait();
       if (pop.open && typeof pop.close === "function") pop.close();
       pop.hidden = true;
       if (scrim) scrim.hidden = true;
@@ -649,6 +685,13 @@ duomuApp.register(function* (shared) {
     }
     let isModal = false;
     try { isModal = pop.open && pop.matches(":modal"); } catch {}
+    // Defer switching #ha-pop between modal/non-modal while another modal dialog
+    // sits above it, so #ha-pop never leaps over the confirmation dialog in the top layer.
+    if (pop.open && wantModal !== isModal && otherOpenDialogAbove(pop)) {
+      deferHaPopDialogMode(pop);
+      return;
+    }
+    clearPopModeWait();
     if (wantModal) {
       if (scrim) scrim.hidden = true;
       if (pop.open && !isModal) pop.close();
@@ -896,6 +939,7 @@ duomuApp.register(function* (shared) {
     }
 
     // Focus preservation (R1 P2-2): never steal keyboard focus if user Tabbed to another live control inside #ha-pop
+    if (otherOpenDialogAbove(pop)) return;
     const cur = document.activeElement;
     const lostFocus = !cur || cur === document.body || !pop.contains(cur);
     if (wasInPop && prevFocus !== pop) {
@@ -1642,7 +1686,7 @@ duomuApp.register(function* (shared) {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && popOpen) {
+    if (e.key === "Escape" && popOpen && !otherOpenDialogAbove((0, shared.$)("#ha-pop"))) {
       e.preventDefault();
       closeHaPopover(true);
       return;
