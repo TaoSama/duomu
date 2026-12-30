@@ -114,7 +114,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 6-Column Asymmetric Bento Grid */
+/* Bento grid: a wide first card, then rows that always fill the width (--span) */
 .wb-bento {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -122,22 +122,19 @@
 }
 .wb-tile {
   position: relative;
-  grid-column: span 2;
+  grid-column: span var(--span, 2);
   order: 3;
   border-radius: calc(20px * var(--round));
   background: var(--tile-bg, var(--bg-2));
   color: var(--fg);
   border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--fg)) 14%, transparent);
-  padding: 15px 16px;
-  min-height: 140px;
+  padding: 14px 18px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: center;
+  gap: 12px;
   overflow: hidden;
-  text-align: start;
-  text-decoration: none;
   isolation: isolate;
   transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 190ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease;
 }
@@ -151,54 +148,23 @@
   border-color: color-mix(in srgb, var(--tile-ink, var(--wb-accent)) 45%, transparent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--tile-ink, var(--wb-accent)) 18%, transparent);
 }
-.wb-tile.is-hero {
-  grid-column: span 4;
-  order: 0;
-  min-height: 168px;
-  padding: 18px 20px;
-}
-.wb-tile.is-row1 {
-  order: 1;
-}
-.wb-tile.is-tall {
-  grid-column: span 2;
-  grid-row: span 2;
-  min-height: 168px;
-}
-.wb-tile.is-span-4 {
-  grid-column: span 4;
-}
+.wb-tile.is-hero { order: 0; padding: 16px 20px; }
+.wb-tile.is-hero + .wb-tile, .wb-peek-panel + .wb-tile { order: 1; }
 
-.wb-tile-hit {
-  width: 100%;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  text-align: start;
-  text-decoration: none;
-  color: inherit;
-  z-index: 2;
-}
-.wb-tile-top {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  z-index: 2;
-}
 .wb-tile-name {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: var(--fs-body);
   font-weight: var(--fw-strong);
   color: var(--fg);
   min-width: 0;
+  text-decoration: none;
 }
+/* The whole card opens the module; its buttons sit above this. */
+a.wb-tile-name::after { content: ""; position: absolute; inset: 0; z-index: 2; }
+a.wb-tile-name:focus-visible { outline: none; }
+.wb-tile:has(a.wb-tile-name:focus-visible) { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
 .wb-tile-name > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -210,7 +176,6 @@
   border-radius: calc(7px * var(--round));
   background: color-mix(in srgb, var(--bg) 74%, transparent);
   color: var(--tile-ink, var(--fg-2));
-  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--fg)) 14%, transparent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -220,105 +185,22 @@
 }
 .wb-tile-ico-chip svg { width: 13px; height: 13px; color: currentColor; }
 .wb-tile-ico-chip img { width: 14px; height: 14px; object-fit: contain; }
-.wb-tile-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-}
-.wb-tile-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--bg) 74%, transparent);
-  border: var(--bw) solid color-mix(in srgb, var(--tile-ink, var(--fg)) 12%, transparent);
-  color: var(--tile-ink, var(--fg-2));
-  font-size: var(--fs-tiny);
-  font-weight: var(--fw-strong);
-  white-space: nowrap;
-}
-.wb-tile-badge svg { width: 11px; height: 11px; }
-.wb-tile-badge.sticker {
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
-  border-color: color-mix(in srgb, var(--tile-ink, var(--fg)) 18%, transparent);
-}
-.wb-tile-badge.lock {
-  color: var(--attn);
-  background: var(--attn-soft);
-  border-color: transparent;
-}
-.wb-tile-badge.err {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 12%, var(--bg));
-  border-color: transparent;
-}
-
-.wb-tile-body {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  z-index: 2;
-  max-width: calc(100% - 118px);
-}
-.wb-tile:not(.is-hero) .wb-tile-body { max-width: calc(100% - 76px); }
-.wb-tile.is-tall .wb-tile-body { max-width: 100%; padding-bottom: 62px; }
-.wb-tile-headline {
-  font-size: var(--fs-title);
-  font-weight: var(--fw-bold);
-  letter-spacing: var(--ls-title);
-  line-height: 1.28;
-  color: var(--fg);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: normal;
-}
-.wb-tile:not(.is-hero) .wb-tile-headline { font-size: var(--fs-lead); }
-.wb-tile-sub {
-  font-size: var(--fs-small);
-  color: var(--tile-ink, var(--t-secondary));
-  font-weight: var(--fw-medium);
+.wb-tile-note {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--t-secondary);
   line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.wb-tile-meter-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  z-index: 2;
-}
-.wb-tile-meter-row .wb-tile-badge { display: none; }
-.wb-meter {
-  height: 5.5px;
-  width: 104px;
-  max-width: 44%;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--tile-ink, var(--fg)) 18%, transparent);
-  overflow: hidden;
-  flex: none;
-}
-.wb-meter i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--tile-ink, var(--accent));
-}
-.wb-tile-count {
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-strong);
-  font-variant-numeric: tabular-nums;
-  color: var(--tile-ink, var(--fg-2));
-}
-.wb-spark { width: 68px; height: 22px; color: var(--tile-ink, var(--wb-accent)); flex: none; }
+/* Name, state and buttons share one line. */
+.wb-tile-head { display: flex; align-items: center; gap: 6px 14px; min-height: var(--seg-h); min-width: 0; }
+.wb-tile-head > .wb-tile-name { flex: 0 1 auto; }
+.wb-tile-head > .wb-card-state { flex: none; }
+.wb-tile-head > .wb-tile-acts { flex: none; margin-inline-start: auto; }
+.wb-tile .wb-figs { padding-inline-end: 84px; } /* the picture */
 
 /* Figures (workbench-reading.js): a number as large as a card's headline,
    its name and unit small. Where they stand can set another size. */
@@ -332,18 +214,61 @@
 .wb-fig dd span { color: var(--t-secondary); font-size: var(--fs-small); }
 .wb-fig dd.is-missing b { color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-normal); line-height: 1.7; }
 .wb-fig-spark { width: 68px; height: 22px; margin-top: 2px; color: var(--tile-ink, var(--wb-accent)); }
+.wb-tile.is-hero .wb-fig dd b { font-size: var(--fs-title); }
+/* All zero: name and number side by side, one line. */
+.wb-figs[data-zero] { gap: 4px 16px; }
+.wb-figs[data-zero] .wb-fig { flex-direction: row; align-items: baseline; gap: 5px; }
 
-/* Hero inline quick-action pills */
-.wb-tile-hero-acts {
-  width: 100%;
-  max-width: calc(100% - 122px);
+.wb-card-state {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  z-index: 3;
-  margin-top: 2px;
+  gap: 2px 10px;
+  color: var(--t-secondary);
+  font-size: var(--fs-small);
 }
+.wb-card-state.is-bad > span { color: var(--attn); }
+.wb-card-act {
+  position: relative;
+  z-index: 3;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-weight: var(--fw-strong);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.wb-card-act::after { content: ""; position: absolute; inset: -9px -6px; }
+.wb-tile-acts { display: flex; flex-wrap: wrap; gap: 6px; position: relative; z-index: 3; }
+
+/* The same figures above an embedded page */
+.wb-frame-figures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding: 4px 2px 12px;
+}
+.wb-frame-figures[hidden] { display: none; }
+.wb-link-card .wb-frame-figures { justify-content: center; }
+
+/* and on an extension's page */
+.wb-ext-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 20px 24px;
+  padding-block: 12px 18px;
+  border-top: var(--bw) solid var(--line-2);
+}
+.wb-ext-figures .wb-fig dd b { color: var(--t-secondary); font-size: var(--fs-body); font-weight: var(--fw-normal); }
+.wb-ext-figures .wb-fig dd[data-tone] b { color: inherit; }
+.wb-ext-figures .wb-trend { max-width: 100%; }
+.wb-ext-figures .wb-trend svg { margin-inline: 0; }
+
+/* Hero inline quick-action pills */
 .wb-sticker-btn {
   display: inline-flex;
   align-items: center;
@@ -378,16 +303,16 @@
   position: absolute;
   right: 8px;
   bottom: 6px;
-  width: 90px;
-  height: 74px;
+  width: 78px;
+  height: 64px;
   z-index: 1;
   pointer-events: none;
   opacity: .94;
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .wb-tile:hover .wb-tile-art { transform: translateY(-3px) rotate(1.5deg); }
-.wb-tile.is-hero .wb-tile-art { width: 122px; height: 100px; right: 12px; bottom: 8px; }
-.wb-tile.is-tall .wb-tile-art { width: 102px; height: 84px; right: 10px; bottom: 10px; }
+.wb-tile:is(.is-bare, :has([data-zero])) .wb-tile-art { width: 48px; height: 40px; }
+.wb-tile.is-hero .wb-tile-art { width: 84px; height: 70px; right: 12px; }
 
 /* In-Place Quick Peek Panel (strictly Duomu theme --bg surface + tinted border) */
 .wb-peek-panel {
@@ -496,7 +421,7 @@
 }
 .wb-quick-btn.primary:hover { filter: brightness(1.06); }
 
-/* Shortcut Cards Row (strictly Duomu theme --bg card + pastel icon chip) */
+/* Duomu's own pages: the same figures on plain cards */
 .wb-shortcuts-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -505,9 +430,9 @@
 .wb-shortcut-card {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  padding: 12px 14px;
+  min-height: 66px;
+  padding: 10px 14px;
   border-radius: calc(14px * var(--round));
   background: var(--bg);
   border: var(--bw) solid var(--line);
@@ -521,7 +446,6 @@
   border-color: var(--line-2);
   background: var(--bg-2);
 }
-.wb-shortcut-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .wb-shortcut-ico {
   width: 34px;
   height: 34px;
@@ -534,16 +458,11 @@
   flex: none;
 }
 .wb-shortcut-ico svg { width: 16px; height: 16px; color: currentColor; }
-.wb-shortcut-copy { display: flex; flex-direction: column; min-width: 0; }
-.wb-shortcut-title { font-size: var(--fs-body); font-weight: var(--fw-strong); color: var(--fg); }
-.wb-shortcut-meta { font-size: var(--fs-small); color: var(--t-meta); }
-.wb-shortcut-val {
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-strong);
-  color: var(--tile-ink, var(--t-secondary));
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+.wb-shortcut-title { flex: 1 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-body); font-weight: var(--fw-strong); }
+.wb-shortcut-card .wb-figs { flex-wrap: nowrap; gap: 20px; text-align: end; }
+.wb-shortcut-card .wb-fig { flex-direction: column-reverse; align-items: end; }
+.wb-shortcut-card .wb-fig dd:not([data-tone]) :is(b, span) { color: var(--tile-ink, var(--t-secondary)); }
+.wb-shortcut-card .wb-fig dd b { font-size: var(--fs-meta); font-weight: var(--fw-strong); }
 
 /* Duomu Status Strip (clean Duomu card style) */
 .wb-collage-page .wb-duomu-status {
@@ -616,12 +535,14 @@
 /* Tablet / Half-screen / Unfolded foldable (761px - 1000px) */
 @media (min-width: 761px) and (max-width: 1000px) {
   .wb-tile { grid-column: span 3; }
-  .wb-tile.is-hero { grid-column: span 6; }
-  .wb-tile.is-row1 { order: 2; }
-  .wb-peek-panel { order: 1; }
-  .wb-tile.is-tall { grid-column: span 3; grid-row: span 1; }
-  .wb-tile.is-tall .wb-tile-body { max-width: calc(100% - 90px); padding-bottom: 0; }
-  .wb-tile.is-span-4 { grid-column: span 6; }
+  .wb-tile.is-hero, .wb-tile.is-alone { grid-column: span 6; }
+  .wb-shortcut-card .wb-figs { gap: 11px; }
+  .wb-tile.is-hero .wb-figs { gap: 12px 18px; padding: 0; }
+  .wb-tile:not(.is-hero) { padding-inline: 14px; }
+  .wb-tile .wb-figs[data-zero] { gap: 2px 6px; padding: 0; }
+  .wb-tile:is(.is-bare, :has([data-zero])) .wb-tile-art { display: none; }
+  .wb-tile.is-hero .wb-tile-art { width: 64px; height: 53px; }
+  .wb-shortcut-card .wb-figs + .wb-chevron { display: none; }
 }
 
 /* Mobile single-column breakpoint (DESIGN_SYSTEM.md: >=44px touch targets) */
@@ -630,35 +551,37 @@
   .wb-hero-h h1 { display: none; }
   .wb-filter-row { padding-inline-end: 8px; }
   .wb-bento { gap: 10px; }
-  .wb-tile { grid-column: span 3; min-height: 136px; padding: 13px; border-radius: calc(18px * var(--round)); }
-  .wb-tile.is-hero { grid-column: span 6; min-height: 160px; padding: 16px; }
-  .wb-tile.is-row1 { order: 2; }
-  .wb-peek-panel { order: 1; }
-  .wb-tile.is-tall { grid-column: span 3; grid-row: span 2; }
-  .wb-tile.is-span-4 { grid-column: span 3; }
-  .wb-tile.is-hero .wb-tile-body { max-width: calc(100% - 92px); }
-  .wb-tile:not(.is-hero):not(.is-tall) .wb-tile-body { max-width: 100%; padding-inline-end: 4px; padding-bottom: 6px; }
-  .wb-tile.is-tall .wb-tile-body { max-width: 100%; padding-bottom: 58px; }
-  .wb-tile.is-hero .wb-tile-headline { font-size: var(--fs-title); line-height: 1.28; }
-  .wb-tile:not(.is-hero) .wb-tile-headline { font-size: var(--fs-body); line-height: 1.32; }
-  .wb-tile.is-hero .wb-tile-art { width: 92px; height: 76px; right: 8px; bottom: 6px; }
-  .wb-tile:not(.is-hero) .wb-tile-art { width: 48px; height: 40px; right: 6px; bottom: 6px; }
-  .wb-tile:not(.is-hero) .wb-tile-top .wb-tile-badge:not(.lock):not(.err) { display: none; }
-  .wb-tile-meter-row .wb-tile-badge { display: inline-flex; }
-  .wb-tile:not(.is-hero) .wb-tile-meter-row { flex-wrap: wrap; align-items: center; gap: 3px 5px; max-width: calc(100% - 54px); }
-  .wb-tile-hero-acts { max-width: calc(100% - 88px); }
+  .wb-tile, .wb-tile.is-hero { grid-column: span 3; padding: 12px 13px; gap: 9px; border-radius: calc(16px * var(--round)); }
+  .wb-tile:is(.is-hero, .is-alone) { grid-column: 1 / -1; }
+  .wb-tile-head { flex-wrap: wrap; gap: 4px 10px; }
+  .wb-tile-head > .wb-tile-acts { gap: 6px; }
+  .wb-tile .wb-sticker-btn:not(.solid) { width: var(--seg-h); padding: 0; }
+  .wb-tile .wb-sticker-btn:not(.solid) > span { display: none; }
+  .wb-tile-peek:not(:only-child) { display: none; } /* the row under the cards has it too */
+  .wb-tile .wb-figs { padding: 0; gap: 6px 14px; }
+  .wb-tile .wb-fig dt span { overflow: hidden; text-overflow: ellipsis; }
+  .wb-tile .wb-fig-spark { width: 0; min-width: 100%; }
+  .wb-tile .wb-figs[data-zero] { gap: 2px 14px; padding: 0 0 2px; }
+  .wb-tile .wb-tile-art { display: none; }
   .wb-shortcuts-row { grid-template-columns: 1fr; }
+  .wb-shortcut-card { min-height: 0; padding: 7px 12px; }
+  .wb-shortcut-card .wb-figs { gap: 16px; }
   .wb-chip { padding: 0 10px; }
   .wb-sticker-btn { padding: 0 13px; font-size: var(--fs-meta); }
-  .wb-shortcut-card { min-height: 54px; }
+  /* One line above the page, sliding sideways when it is longer. */
+  .wb-frame-figures { flex-wrap: nowrap; justify-content: flex-start; align-items: baseline; gap: 16px; padding: 6px 14px; overflow-x: auto; scrollbar-width: none; }
+  .wb-frame-figures > * { flex: none; }
+  .wb-frame-figures .wb-figs, .wb-frame-figures .wb-card-state { flex-wrap: nowrap; }
+  .wb-frame-figures .wb-figs { gap: 16px; }
+  .wb-frame-figures .wb-fig { flex-direction: row; align-items: baseline; gap: 5px; }
+  .wb-frame-figures .wb-fig-spark { display: none; }
+  .wb-ext-figures { grid-template-columns: repeat(3, minmax(0, auto)); gap: 12px; padding-block: 8px 12px; }
 }
 
 @media (max-width: 360px) {
   .wb-collage-page { padding: 8px 10px 24px; }
   .wb-bento { gap: 8px; }
-  .wb-tile { padding: 11px; min-height: 126px; }
-  .wb-tile:not(.is-hero) .wb-tile-art { width: 44px; height: 37px; right: 4px; bottom: 4px; opacity: .88; }
-  .wb-tile:not(.is-hero) .wb-tile-meter-row { gap: 4px; max-width: calc(100% - 44px); }
+  .wb-shortcut-card .wb-figs { gap: 12px; }
 }
 
 @media (pointer: coarse) {

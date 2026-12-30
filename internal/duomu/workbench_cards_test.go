@@ -39,6 +39,7 @@ func TestWorkbenchFeedCard(t *testing.T) {
 		{"fenced lines ignored", "```\n- Trips: 3 items\n```", false, wbCardEmpty, ""},
 		{"table counted", emptyFeedFixture + "| 第一条 | 2026-11-01 |", false, wbCardReady, "记录=1"},
 		{"named figures", `{"metrics":[{"label":"Requests","value":1204},{"label":"Cost","value":3.5,"unit":"USD"},{"label":"Bad","value":null}]}`, true, wbCardReady, "Requests=1204|Cost=3.5 USD"},
+		{"a day still to come", `{"metrics":[{"label":"Power","value":null,"unit":"kWh","date":"2026-12-29"},{"label":"Power","value":0,"unit":"kWh","date":"2026-12-28"}]}`, true, wbCardReady, "Power=|Power=0 kWh"},
 		{"records", `{"records":[],"total":9}`, true, wbCardReady, "记录=9"},
 		{"malformed", `{"records":`, true, wbCardFailed, ""},
 	} {
@@ -57,9 +58,13 @@ func TestWorkbenchViewCard(t *testing.T) {
 	view := func(status string, rows ...extproto.WorkbenchRow) extproto.WorkbenchView {
 		return extproto.WorkbenchView{Version: 1, Status: status, Sections: []extproto.WorkbenchSection{{Rows: rows}}}
 	}
-	full := wbViewCard(view("已连接", row("电表 A", "0.00 kWh"), row("电表 B", "8.32 kWh"), row("电表 C", "11.50 kWh"), row("温度", "25.1 °C"), row("湿度", "25 %")))
-	if got := cardFigures(full); got != "电表 B=8.32 kWh|电表 C=11.50 kWh|温度=25.1 °C|湿度=25 %" {
+	rows := []extproto.WorkbenchRow{row("电表 A", "0.00 kWh"), row("电表 B", "8.32 kWh"), row("电表 C", "11.50 kWh"), row("温度", "25.1 °C"), row("湿度", "25 %"), row("气压", "101 kPa")}
+	full := wbViewCard(view("已连接", rows...))
+	if got := cardFigures(full); got != "电表 A=0.00 kWh|电表 B=8.32 kWh|电表 C=11.50 kWh|温度=25.1 °C|湿度=25 %|气压=101 kPa" {
 		t.Fatalf("picked %s", got)
+	}
+	if got := cardFigures(wbViewCard(view("", append(rows, row("光照", "80 lx"))...))); got != "电表 B=8.32 kWh|电表 C=11.50 kWh|温度=25.1 °C|湿度=25 %|气压=101 kPa|光照=80 lx" {
+		t.Fatalf("picked %s of one too many", got)
 	}
 	if want := time.Date(2026, 12, 29, 23, 43, 0, 0, time.UTC); !full.Metrics[0].At.Equal(want) {
 		t.Fatalf("source time %v", full.Metrics[0].At)
@@ -67,6 +72,14 @@ func TestWorkbenchViewCard(t *testing.T) {
 	lights := wbViewCard(view("", extproto.WorkbenchRow{Kind: "text", Label: "台灯", Value: "开启"}, extproto.WorkbenchRow{Kind: "text", Label: "场景"}, row("温度", "暂无数据")))
 	if got := cardFigures(lights); got != "台灯=开启" {
 		t.Fatalf("text rows gave %s", got)
+	}
+	day := func(value, detail string) extproto.WorkbenchRow {
+		return extproto.WorkbenchRow{Kind: "metric", Label: "用电", Value: value, Detail: detail}
+	}
+	daily := wbViewCard(view("", day("暂无数据", "数据日期 · 2026-12-29"), day("0 kWh", "数据日期 · 2026-12-28"), day("暂无数据", "")))
+	if got := daily.Metrics; daily.State != wbCardReady || len(got) != 2 || got[0].Date != "2026-12-29" || got[0].Value != "" ||
+		got[1].Date != "2026-12-28" || got[1].Value != "0 kWh" || !got[1].At.IsZero() {
+		t.Fatalf("daily figures %+v", daily)
 	}
 	for status, want := range map[string]string{"授权过期": wbCardSignIn, "连接中断": wbCardFailed, "已连接": wbCardEmpty} {
 		if got := wbViewCard(view(status)); got.State != want {
@@ -103,6 +116,13 @@ func TestWorkbenchCardTrend(t *testing.T) {
 	e.keep(wbCard{State: wbCardFailed}, at)
 	if got := e.view(at); got.State != wbCardFailed || cardFigures(got) != "温度=30 °C" || got.At.IsZero() {
 		t.Fatalf("a failed read left %+v", got)
+	}
+	for range 2 * wbCardTrendMin { // reading a day's total again draws no line
+		at = at.Add(wbCardSampleEvery)
+		e.keep(wbCard{State: wbCardReady, Metrics: []wbCardMetric{{Label: "用电", Value: "8 kWh", Date: "2026-12-01"}}}, at)
+	}
+	if got := e.view(at); len(e.Samples) != 0 || got.Metrics[0].Trend != nil {
+		t.Fatalf("a daily total grew a trend: %+v", got)
 	}
 	e.keep(wbCard{State: "disabled"}, at)
 	if got := e.view(at); len(got.Metrics) != 0 || len(e.Samples) != 0 {
@@ -172,14 +192,15 @@ func TestWorkbenchCards(t *testing.T) {
 	view := WBModule{ID: wbExtensionID(viewKey), Group: "fav", Kind: wbKindExtension, Extension: viewKey, Share: wbShareRead}
 	good := webModule("trips", feed.URL+"/ok", wbShareRead)
 	slow := webModule("slow", feed.URL+"/slow", wbShareRead)
-	private := webModule("private", feed.URL+"/ok", wbShareOff)
+	private := webModule("private", feed.URL+"/ok", wbShareOff) // Duomu may not read it; its owner still sees the figures
+	bare := webModule("bare", "", wbShareOff)
 	save := func(modules ...WBModule) {
 		t.Helper()
 		if err := wb.save(wbConfig{Groups: []WBGroup{{ID: "fav", Title: "收藏"}}, Modules: modules}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	save(view, good, slow, private)
+	save(view, good, slow, private, bare)
 
 	mux := http.NewServeMux()
 	sp.s.wbRoutes(mux)
@@ -223,15 +244,15 @@ func TestWorkbenchCards(t *testing.T) {
 	if w := get("/api/wb/cards", machine); w.Code != http.StatusUnauthorized {
 		t.Fatalf("a computer's token read the cards: %d", w.Code)
 	}
-	if first := ask(""); first.Cards["trips"].State != wbCardLoading || len(first.Reading) != 3 {
+	if first := ask(""); first.Cards["trips"].State != wbCardLoading || len(first.Reading) != 4 {
 		t.Fatalf("first answer %+v", first)
 	}
 	// A source that hangs holds up nothing else.
 	got := until("figures", func(r reply) bool {
-		return r.Cards["trips"].State == wbCardReady && r.Cards[view.ID].State == wbCardReady
+		return r.Cards["trips"].State == wbCardReady && r.Cards["private"].State == wbCardReady && r.Cards[view.ID].State == wbCardReady
 	})
 	if cardFigures(got.Cards["trips"]) != "Trips=3" || cardFigures(got.Cards[view.ID]) != "温度=22 °C" ||
-		got.Cards["slow"].State != wbCardLoading || got.Cards["private"].State != wbCardUnset || !slices.Contains(got.Reading, "slow") {
+		got.Cards["slow"].State != wbCardLoading || got.Cards["bare"].State != wbCardUnset || !slices.Contains(got.Reading, "slow") {
 		t.Fatalf("cards %+v", got)
 	}
 
@@ -274,8 +295,8 @@ func TestWorkbenchCards(t *testing.T) {
 	if cardFigures(cards["trips"]) != "Trips=3" {
 		t.Fatalf("after a restart: %+v", cards["trips"])
 	}
-	// Turning a module's sharing off drops what was read under it.
-	good.Share = wbShareOff
+	// Without a source its figures go too.
+	good.Feed, good.Share = "", wbShareOff
 	save(view, good)
 	if b, err := os.ReadFile(wb.cardsPath()); err != nil || strings.Contains(string(b), "Trips") {
 		t.Fatalf("figures outlived their source: %s %v", b, err)

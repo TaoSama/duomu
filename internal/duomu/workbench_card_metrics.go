@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	wbCardMetricMax = 4
+	wbCardMetricMax = 6
 	wbCardLabelMax  = 120 // bytes
 	wbCardValueMax  = 24
 )
@@ -20,6 +20,7 @@ const (
 var (
 	wbNumberHead   = regexp.MustCompile(`^[-+]?\d[\d,]*(?:\.\d+)?`)
 	wbTimestamp    = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)`)
+	wbReadingDay   = regexp.MustCompile(`(?:^|·)\s*(\d{4}-\d\d-\d\d)\s*$`) // as in web/time.js readingDay
 	wbCountDetail  = regexp.MustCompile(`[（(]([^（）()]+)[）)]\s*$`)
 	wbDetailFigure = regexp.MustCompile(`^(\D{1,20}?)\s*(\d[\d,]*)$`)
 )
@@ -47,7 +48,15 @@ func wbViewCard(view extproto.WorkbenchView) wbCard {
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
 			m := wbCardMetric{Label: clip(oneLine(row.Label), wbCardLabelMax), Value: oneLine(row.Value), Tone: row.Tone, Trend: row.Trend}
-			if m.Label == "" || wbNoValue(m.Value) || len([]rune(m.Value)) > wbCardValueMax {
+			if day := wbReadingDay.FindStringSubmatch(row.Detail); day != nil {
+				m.Date = day[1]
+			}
+			if m.Date != "" && wbNoValue(m.Value) {
+				m.Value = "" // that day's figure is still to come: the card says so
+			} else if wbNoValue(m.Value) || len([]rune(m.Value)) > wbCardValueMax {
+				continue
+			}
+			if m.Label == "" {
 				continue
 			}
 			if at, err := time.Parse(time.RFC3339Nano, wbTimestamp.FindString(row.Detail)); err == nil {
@@ -142,10 +151,10 @@ func wbJSONMetrics(root any) []wbCardMetric {
 		if n, ok := fields["value"].(float64); ok {
 			m.Value = strconv.FormatFloat(n, 'f', -1, 64)
 		}
-		if m.Label == "" || wbNoValue(m.Value) {
+		if m.Label == "" || wbNoValue(m.Value) && text("date") == "" {
 			continue
 		}
-		if unit := text("unit"); unit != "" {
+		if unit := text("unit"); unit != "" && m.Value != "" {
 			m.Value += " " + unit
 		}
 		if len([]rune(m.Value)) > wbCardValueMax {
@@ -157,6 +166,9 @@ func wbJSONMetrics(root any) []wbCardMetric {
 		}
 		if at, err := time.Parse(time.RFC3339Nano, text("at")); err == nil {
 			m.At = at
+		}
+		if day, err := time.Parse(time.DateOnly, text("date")); err == nil {
+			m.Date = day.Format(time.DateOnly)
 		}
 		points, _ := fields["trend"].([]any)
 		for _, p := range points[max(0, len(points)-extproto.WorkbenchMaxTrend):] {

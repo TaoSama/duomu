@@ -13,7 +13,7 @@ function loadCollage(lang = "zh") {
     Intl,
   });
   ctx.globalThis = ctx;
-  for (const file of ["i18n.js", "i18n-core.js", "i18n-workbench.js", "icons.js", "workbench-collage.js"]) {
+  for (const file of ["i18n.js", "i18n-core.js", "i18n-workbench.js", "icons.js", "time.js", "workbench-reading.js", "workbench-cards.js", "workbench-collage.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
   }
   ctx.DuomuI18n.setLang(lang, { persist: false, notify: false });
@@ -61,15 +61,17 @@ test("workbench-collage renders all user modules (web, extension, link) without 
           sections: [{ rows: [{ kind: "metric", label: "岛屿的形状", value: "3 / 5 本", trend: [2, 3, 5], action: { id: "mark-read", label: "标记读完" } }] }],
         },
       },
-      moduleMetrics: {
-        inbox: { kind: "metric", label: "未读会话", value: "4" },
-        timers: { kind: "metric", label: "今日定时", value: "3" },
-        machines: { kind: "metric", label: "电脑在线", value: "3/3" },
+      linkFigures: {
+        "auto:inbox": [{ label: "未读会话", value: "4" }],
+        "auto:timers": [{ label: "今日定时", value: "3" }],
+        "devices:machines": [{ label: "电脑在线", value: "3 / 3" }],
       },
-      moduleSummaries: {
-        "custom-site": { text: "运行正常 · 99.9%" },
-        ledger: { text: "共 12 条记录" },
-      },
+      cards: (id) => ({
+        "ext-reading": { state: "ready", at: new Date().toISOString(), metrics: [{ label: "本月读完", value: "3 / 5 本", trend: [2, 3, 5] }] },
+        "custom-site": { state: "ready", at: new Date().toISOString(), note: "运行正常 · 99.9%" },
+        ledger: { state: "empty", metrics: [{ key: "records", label: "记录", value: "0" }] },
+        "custom-tool": { state: "unset" },
+      })[id],
       collie: { running: 2, pending: 1, href: "#/duomu" },
     },
     state: { groupFilter: "all", peekModId: "ext-reading", heroId: "ext-reading" },
@@ -101,19 +103,21 @@ test("workbench-collage renders all user modules (web, extension, link) without 
   assert.match(html, /data-wb-shortcut="timers"/);
   assert.match(html, /data-wb-shortcut="machines"/);
   // Hero has quick peek, primary action, meter, sparkline, and expanded peek panel right after hero.
-  assert.match(html, /class="wb-tile is-hero is-peeked"/);
+  assert.match(html, /class="wb-tile is-hero is-peeked" /);
   assert.match(html, /data-wb-collage-action="mark-read"/);
-  assert.match(html, /class="wb-spark"/);
+  assert.match(html, /class="wb-fig-spark"/);
   assert.match(html, /data-wb-peek-panel="ext-reading"/);
   assert.ok(
     html.indexOf('data-wb-peek-panel="ext-reading"') < html.indexOf('data-wb-tile="custom-site"'),
     "quick peek panel is placed immediately after hero tile before remaining tiles",
   );
-  // Sensitive lock badge rendered on ledger.
-  assert.match(html, /wb-tile-badge lock/);
-  // Existing custom module summaries preserved.
-  assert.match(html, /运行正常 · 99\.9%/);
-  assert.match(html, /共 12 条记录/);
+  // A card says its own figures and state; what it cannot show names a way to fix it.
+  const tile = (id) => html.slice(html.indexOf(`data-wb-tile="${id}"`)).split("</article>")[0];
+  assert.match(tile("custom-site"), /运行正常 · 99\.9%/);
+  assert.match(tile("ledger"), /<b>0<\/b>/);
+  assert.match(tile("ledger"), /还没有记录/);
+  assert.match(tile("custom-tool"), /还没连接数据[\s\S]*data-wb-edit="custom-tool" data-wb-field="feed">去连接/);
+  assert.match(html, /data-wb-shortcut="inbox"[\s\S]*?未读会话[\s\S]*?<b>4<\/b>/);
 });
 
 test("workbench-collage supports group and Agent-readable filters and English mode with zero Han chars", () => {
@@ -133,7 +137,7 @@ test("workbench-collage supports group and Agent-readable filters and English mo
     groups,
     title: "Overview",
     dateText: "Mon, Dec 28",
-    options: { moduleSummaries: { m1: { text: "3 books read" } } },
+    options: { cards: (id) => id === "m1" ? { state: "ready", at: new Date().toISOString(), metrics: [{ label: "Read", value: "3 books" }] } : undefined },
     state: { groupFilter: "agent", peekModId: "", heroId: "" },
     esc: (s) => String(s ?? ""),
     ico: () => "",

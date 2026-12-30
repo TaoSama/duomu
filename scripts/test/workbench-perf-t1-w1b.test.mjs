@@ -755,6 +755,8 @@ test("#9 s12#3: workbench.refreshAgenda coalesces multiple SSE calls within one 
     CSS: { escape: (s) => String(s) },
     setInterval: () => 0,
     clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
     requestAnimationFrame(fn) { rafQueue.push(fn); return rafQueue.length; },
     cancelAnimationFrame(id) { rafQueue[id - 1] = null; },
     location: { hash: "#/wb", replace() {} },
@@ -762,7 +764,7 @@ test("#9 s12#3: workbench.refreshAgenda coalesces multiple SSE calls within one 
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   let agendaCalls = 0;
@@ -809,6 +811,8 @@ test("#10 s12#7: workbench remembers and restores scroll positions for modules, 
     CSS: { escape: (s) => String(s) },
     setInterval: () => 0,
     clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
     requestAnimationFrame: (fn) => { fn(); return 1; },
     cancelAnimationFrame() {},
     location: { hash: "#/wb/_/modules", replace() {} },
@@ -816,7 +820,7 @@ test("#10 s12#7: workbench remembers and restores scroll positions for modules, 
     console,
   });
   ctx.globalThis = ctx;
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const wbMain = doc.querySelector("#wb-main");
@@ -922,7 +926,7 @@ test("#21 s12#2: workbench messages renders bounded window for 3000 matches whil
     duomuInboxMessage: { legacyPreview: (s) => s || "" },
   });
   ctx.globalThis = ctx;
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const ext = ctx.window.duomuExt;
@@ -969,7 +973,7 @@ test("#21 s12#2: workbench messages search controller skips Chinese IME composit
     cancelAnimationFrame() {},
   });
   ctx.globalThis = ctx;
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const messages = ctx.window.duomuWorkbenchMessages;
@@ -1236,7 +1240,7 @@ test("R1 P1#4 (#10): interrupted async extension load keeps 650px snapshot, asyn
     document: doc,
     URL, URLSearchParams, AbortController,
     CSS: { escape: (s) => String(s) },
-    setInterval: () => 0, clearInterval() {},
+    setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
     requestAnimationFrame: (fn) => { fn(); return 1; },
     cancelAnimationFrame() {},
     location: { hash: "#/wb", replace() {} },
@@ -1245,7 +1249,7 @@ test("R1 P1#4 (#10): interrupted async extension load keeps 650px snapshot, asyn
   });
   ctx.globalThis = ctx;
   ctx.window.duomuTasks = { projectLabels: () => (p) => p };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const wbMain = doc.querySelector("#wb-main");
@@ -1355,7 +1359,7 @@ test("R1 P1#5 (#21): clicking filter/channel before search debounce fires preser
   });
   ctx.globalThis = ctx;
   ctx.window.duomuWorkbench = { mount: () => ({}) };
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js", "app-workbench.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js", "app-workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   ctx.window.duomuExt.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });
@@ -1421,7 +1425,7 @@ test("R1 P1#6 (#21): distant selected conversation keeps list bounded and does n
     duomuInboxMessage: { legacyPreview: (s) => s || "" },
   });
   ctx.globalThis = ctx;
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const ext = ctx.window.duomuExt;
@@ -1463,7 +1467,7 @@ test("R1 P1#7 (#21): keyboard load-more preserves focus (in-place button or firs
     duomuInboxMessage: { legacyPreview: (s) => s || "" },
   });
   ctx.globalThis = ctx;
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   const ext = ctx.window.duomuExt;
@@ -1632,7 +1636,7 @@ test("R2 P1#2 (#21): delayed server search response before or after keyboard loa
   ctx.window = ctx;
   ctx.globalThis = ctx;
   ctx.duomuWorkbench = { mount: () => ({}) };
-  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js", "app-inbox-search-settings.js", "app-workbench.js"]) {
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "time.js", "workbench-reading.js", "workbench-messages.js", "app-inbox-search-settings.js", "app-workbench.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
   ctx.window.duomuExt.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });

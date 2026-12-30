@@ -382,7 +382,7 @@ func (c *wbConfig) normalize() error {
 			return fmt.Errorf("「%s」的共享档 %q 无效", m.Title, m.Share)
 		}
 		if m.Share != wbShareOff && m.Feed == "" && m.Kind != wbKindExtension {
-			return fmt.Errorf("「%s」没有数据地址，不能给 Agent", m.Title)
+			return fmt.Errorf("「%s」没有数据地址，Duomu 看不到。填上地址，或选「不允许」", m.Title)
 		}
 		if m.Every < 0 || m.Every > 24*7 {
 			return fmt.Errorf("「%s」的快照间隔最多 168 小时（不填是 24）", m.Title)
@@ -440,7 +440,7 @@ const wbHuman = "human"
 // wbAllowed: may this caller read module m?
 func wbAllowed(m WBModule, human, external bool) error {
 	if !human && m.Share == wbShareOff {
-		return fmt.Errorf("「%s」没有共享给 Agent（在工作台里打开「给 Agent」）", m.Title)
+		return fmt.Errorf("「%s」没有允许 Duomu 查看（在工作台里打开「允许 Duomu 查看」）", m.Title)
 	}
 	if m.Sensitive && external {
 		return fmt.Errorf("「%s」是敏感模块，不能在和外部的会话里读取", m.Title)

@@ -7,6 +7,14 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 
+function loadViews(ctx) {
+  ctx.window.addEventListener ||= () => {};
+  ctx.document.addEventListener ||= () => {};
+  for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js"]) {
+    vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
+  }
+}
+
 test("wb-edit close and cancel buttons have type=button and error banner is outside sheet-body", () => {
   const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
   const dlg = html.slice(html.indexOf('id="wb-edit"'), html.indexOf("</dialog>", html.indexOf('id="wb-edit"')));
@@ -46,7 +54,7 @@ test("a palette action only executes after confirmation and announces the result
     window: {}, document: { querySelector: () => dialog }, AbortController,
     setInterval: () => 0, clearInterval() {},
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
+  loadViews(viewCtx);
 
   const renders = [], operations = [];
   const views = viewCtx.window.duomuWorkbenchViews.mount({
@@ -131,7 +139,7 @@ test("extension view consumes one prefetch and only reuses fresh, non-sensitive 
     window: {}, document: { querySelector: () => ({}) }, AbortController,
     Date: { now: () => now }, setInterval: () => 0, clearInterval() {},
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
+  loadViews(viewCtx);
   const main = { innerHTML: "", contains: () => false };
   const views = viewCtx.window.duomuWorkbenchViews.mount({
     esc: (x) => String(x ?? ""),
@@ -180,7 +188,7 @@ test("extension trend refreshes reuse the default two-digit number formatter", a
       constructor(...args) { super(...args); constructions++; }
     } },
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
+  loadViews(viewCtx);
   const views = viewCtx.window.duomuWorkbenchViews.mount({
     esc: (value) => String(value ?? ""),
     async api() { return { state: "ready", view: { sections: [{ rows: [{ trend: values }] }] } }; },
@@ -225,7 +233,7 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
     setTimeout(fn, ms) { assert.equal(ms, 12000); timeout = fn; },
     clearTimeout() { timeout = undefined; },
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
+  loadViews(viewCtx);
   const views = viewCtx.window.duomuWorkbenchViews.mount({
     async api(path) {
       probes++;
@@ -277,7 +285,7 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
 
     mounted.help();
     await new Promise(setImmediate);
-    assert.match(details.textContent, /匿名检测.*X-Frame-Options/);
+    assert.match(details.textContent, /^这个网站不允许在工作台里打开，请在新标签打开$/);
     assert.equal(probes, 1);
     assert.equal(page.dataset.state, "error");
     frameListeners.load();

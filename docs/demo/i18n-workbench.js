@@ -160,8 +160,7 @@
     "wb.extIncompat": ["更新 Duomu 后就能看", "Update Duomu to see this"],
     "wb.extOnline": ["扩展在线", "Extension online"],
     "wb.extRunOn": ["运行在 {machine}", "Running on {machine}"],
-    "wb.extDataTime": ["数据时间 ", "Data from "],
-    "wb.extShowingCached": ["当前显示上次读取的数据。", "Showing last cached data."],
+    "wb.extShowingCached": ["显示的是{ago}的数据", "Showing data from {ago}"],
     "wb.extTrend": ["最近变化", "Recent values"],
     "wb.extReloading": ["正在重新读取…", "Reloading…"],
     "wb.extLoading": ["正在读取…", "Loading…"],
@@ -182,11 +181,6 @@
     "wb.frameError": ["网站没有打开，可以在新标签里试试", "The site didn't open. Try it in a new tab"],
     "wb.frameHelpLoaded": ["网站已有回应。如果是空白，可能需要登录，或它不允许在这里打开", "The site responded. If it's blank, you may need to sign in, or it may not allow opening here"],
     "wb.frameHelpPending": ["网站还没回应，可以再等等", "The site hasn't responded yet. You can wait a little longer"],
-
-    "wb.probeOwnSite": ["。这像是你自己的站点：让它的响应头带上 frame-ancestors {origin} 就能嵌进来", ". If this is your site, add frame-ancestors {origin} to allow embedding"],
-    "wb.settingsDesc": ["模块、分组和给 Agent 的数据", "Modules, groups, and agent data access"],
-    "wb.frameProbePrefix": ["Hub 匿名检测：{reason}", "Hub anonymous check: {reason}"],
-    "wb.frameProbeFail": ["{msg} Hub 暂时无法检测。", "{msg} Hub couldn't check right now."],
 
     // Module figures and their state (workbench-cards.js)
     "wb.frameBlocked": ["这个网站不允许在工作台里打开，请在新标签打开", "This site doesn't allow opening in Workbench. Open it in a new tab"],
@@ -442,9 +436,6 @@
     "wb.syncHealthy": ["正常", "OK"],
     "wb.syncLogin": ["未登录", "Not signed in"],
     "wb.syncError": ["出错", "Error"],
-    "wb.checkedJustNow": ["刚刚检查", "Just checked"],
-    "wb.checkedMinsAgo": ["{m} 分钟前检查", "Checked {m}m ago"],
-    "wb.checkedAt": ["检查于 {time}", "Checked {time}"],
     "wb.syncStatusAria": ["渠道同步状态", "Channel sync status"],
     "wb.msgMoreFilters": ["更多筛选", "More filters"],
     "wb.msgFilterAria": ["筛选消息", "Filter messages"],

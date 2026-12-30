@@ -236,11 +236,12 @@ for (const locale of ["en-US", "zh-CN"]) {
       setInterval: () => 0,
       clearInterval() {},
     });
-    vm.runInContext(readWeb("workbench-views.js"), ctx);
+    ctx.window.addEventListener = ctx.document.addEventListener = () => {};
+    for (const file of ["time.js", "workbench-reading.js", "workbench-cards.js", "workbench-views.js"]) vm.runInContext(readWeb(file), ctx);
 
     for (const [d, expectedDisplay, expectedTitle] of [
-      [midnight, "00:05", "00:05:09"],
-      [yesterday, "14:54:07", "14:54:07"],
+      [midnight, "14 小时前", "00:05:09"],
+      [yesterday, "1 天前", "14:54:07"],
     ]) {
       const views = ctx.window.duomuWorkbenchViews.mount({
         esc: (x) => String(x ?? ""),

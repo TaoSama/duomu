@@ -77,15 +77,16 @@
   }
 
   // figuresHTML draws figures: {label, value, tone?, at?, date?, trend?}. A
-  // value that has not arrived is said in words, never as 0.
-  function figuresHTML(metrics, esc, { max = CARD_FIGURES, now = Date.now() } = {}) {
+  // value that has not arrived is said in words, never as 0. previous is the
+  // figure drawn just before these, when they are drawn one by one.
+  function figuresHTML(metrics, esc, { max = CARD_FIGURES, now = Date.now(), previous } = {}) {
     const shown = (metrics || []).slice(0, max);
     if (!shown.length) return "";
     return `<dl class="wb-figs" data-count="${shown.length}"${shown.length > 1 && shown.every(isZero) ? " data-zero" : ""}>${shown.map((m, i) => {
       const missing = NO_VALUE.test(String(m.value ?? "").trim());
       const { number, unit } = missing ? { number: tx("wb.figNoData", "暂无数据"), unit: "" } : splitValue(m.value);
       return `<div class="wb-fig">
-        <dt>${headHTML(m, shown[i - 1], esc, now)}</dt>
+        <dt>${headHTML(m, shown[i - 1] || previous, esc, now)}</dt>
         <dd${m.tone ? ` data-tone="${esc(m.tone)}"` : ""}${missing ? ' class="is-missing"' : ""}><b>${esc(number)}</b>${unit ? `<span>${esc(unit)}</span>` : ""}</dd>
         ${sparkSVG(m.trend)}</div>`;
     }).join("")}</dl>`;

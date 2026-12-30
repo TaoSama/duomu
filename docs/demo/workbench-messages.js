@@ -418,14 +418,8 @@
       const label = channelName(id);
       const state = Object.hasOwn(stateDefs, status.state) ? status.state : "pending";
       const checked = status.checked_at;
-      const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(checked)) / 60_000));
-      let checkedHTML = "";
-      if (Number.isFinite(minutes)) {
-        const age = minutes < 1 ? tx("wb.checkedJustNow", "刚刚检查")
-          : minutes < 60 ? tx("wb.checkedMinsAgo", "{m} 分钟前检查", { m: minutes })
-          : tx("wb.checkedAt", "检查于 {time}", { time: shortTime(checked) });
-        checkedHTML = ` · <time datetime="${esc(checked)}" title="${esc(when(checked))}">${esc(age)}</time>`;
-      }
+      const age = window.duomuWorkbenchReading.ago(checked);
+      const checkedHTML = age ? ` · <time datetime="${esc(checked)}" title="${esc(when(checked))}">${esc(age)}</time>` : "";
       const labelHTML = esc(`${label} · ${tx(...stateDefs[state])}`);
       const statusHTML = stateTone[state] ? `<span class="pill ${stateTone[state]}">${labelHTML}</span>` : `<span>${labelHTML}</span>`;
       return `<span class="wb-messages-channel" data-state="${state}">${statusHTML}${checkedHTML}</span>`;

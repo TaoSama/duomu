@@ -51,7 +51,8 @@ type wbCardMetric struct {
 	Label string    `json:"label"`
 	Value string    `json:"value"`
 	Tone  string    `json:"tone,omitempty"`
-	At    time.Time `json:"at,omitzero"` // when the source last changed it
+	At    time.Time `json:"at,omitzero"`    // when the source last changed it
+	Date  string    `json:"date,omitempty"` // the day it counts, "2006-01-02"; with no Value it is still to come
 	Trend []float64 `json:"trend,omitempty"`
 }
 
@@ -87,6 +88,7 @@ type wbCards struct {
 
 // wbCardSource is where a module's figures come from: an extension view, a
 // feed, or nowhere ("").
+// Sharing with agents is another matter: these are the human's own pages.
 type wbCardSource struct {
 	view, feed string
 }
@@ -123,7 +125,7 @@ func (wb *workbench) cardSources(modules []WBModule) map[string]wbCardSource {
 			out[m.ID] = wbCardSource{view: m.Extension}
 		case m.Kind == wbKindWeb && webViews[m.ID] != "":
 			out[m.ID] = wbCardSource{view: webViews[m.ID]}
-		case m.Kind == wbKindWeb && m.Feed != "" && m.Share != wbShareOff:
+		case m.Kind == wbKindWeb && m.Feed != "":
 			out[m.ID] = wbCardSource{feed: m.Feed}
 		case m.Kind == wbKindWeb:
 			out[m.ID] = wbCardSource{}
@@ -275,6 +277,9 @@ func (e *wbCardEntry) keep(card wbCard, now time.Time) {
 	e.Card = card
 	kept := map[string][]wbCardSample{}
 	for _, m := range card.Metrics {
+		if m.Date != "" {
+			continue // a day's total: reading it again draws no line
+		}
 		points := e.Samples[m.Label]
 		for len(points) > 0 && now.Sub(points[0].At) > wbCardSampleKeep {
 			points = points[1:]
@@ -363,7 +368,7 @@ func (s *Server) wbCards(w http.ResponseWriter, r *http.Request) {
 
 // sampleCards keeps the trends going while nobody has the overview open.
 func (wb *workbench) sampleCards(now time.Time) {
-	if wb.ext == nil || !wb.ext.featureOn(featureWorkbench) {
+	if wb == nil || wb.ext == nil || !wb.ext.featureOn(featureWorkbench) {
 		return
 	}
 	if now.Sub(wb.sampledAt) < wbCardSampleEvery {

@@ -4,6 +4,7 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
+  const MEMORY_MS = 10 * 60_000;
   const running = new Set(["starting", "working", "waiting", "compacting"]);
 
   function dayBounds(now) {
@@ -68,6 +69,7 @@
     const native = new Map();
     const nativeViews = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
+    let memory, memoryAt = 0;
     let home = false, moduleSummaries = {}, workerProgress = {};
     // How each first read went: "ready" or "error", nothing while it is under way.
     // Today holds the line of a reading that has yet to arrive.
@@ -75,6 +77,36 @@
     const nativeLoads = new Map();
 
     const inboxUnread = (inbox) => unreadCount(inbox) ?? inbox?.unread ?? loadedUnread;
+
+    // The figures of Duomu's own pages, by shortcut target.
+    function linkFigures(state, timers, { from, end, online, machines }) {
+      const out = {};
+      const add = (url, label, value, extra) => (out[url] ||= []).push({ label, value: String(value), ...extra });
+      const convs = state.inbox?.convs?.filter((conv) => !conv.hidden && !conv.muted && conv.unread > 0);
+      const unread = inboxUnread(state.inbox);
+      if (Number.isFinite(unread)) add("auto:inbox", tx("wb.figUnreadChats", "未读会话"), unread);
+      if (convs) add("auto:inbox", tx("wb.figUnreadMsgs", "未读消息"), convs.reduce((sum, conv) => sum + conv.unread, 0));
+      if (timers) {
+        const next = timers.filter((timer) => timer.enabled && !timer.paused).map((timer) => Date.parse(timer.next_run))
+          .filter((at) => at >= Date.now()).sort((a, b) => a - b);
+        add("auto:timers", tx("wb.figTimersLeft", "今天还有"), next.filter((at) => at >= from && at < end).length);
+        add("auto:timers", tx("wb.figTimersOn", "启用中"), timers.filter((timer) => timer.enabled && !timer.paused).length);
+        if (next[0] < end) {
+          add("auto:timers", tx("wb.figTimersNext", "下一项"),
+            new Date(next[0]).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
+        }
+      }
+      if (Array.isArray(memory?.files)) {
+        add("auto:memory", tx("wb.figNotes", "笔记"), memory.files.length);
+        if (Date.parse(memory.last_dream) > 0) add("auto:memory", tx("wb.figDreamt", "上次整理"), window.duomuWorkbenchReading.ago(memory.last_dream));
+      }
+      if (machines?.length) {
+        add("devices:machines", tx("wb.figOnline", "在线"), online + "/" + machines.length, online < machines.length ? { tone: "warn" } : {});
+        const working = state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length;
+        if (Number.isFinite(working)) add("devices:machines", tx("wb.figRunning", "正在处理"), working);
+      }
+      return out;
+    }
 
     function project(cfg, state = snapshot?.() || {}) {
       const now = Date.now();
@@ -154,6 +186,7 @@
       const moduleViews = Object.create(null);
       for (const [id, view] of nativeViews.entries()) moduleViews[id] = view;
       return {
+        linkFigures: linkFigures(state, timers, { from, end, online, machines: fetchedMachines }),
         metrics, moduleMetrics, moduleSummaries: summaries, moduleViews, timers, readings, summaryWaits,
         collie: { pending, running: state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length,
           context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: duomuMainRoute.home },
@@ -176,6 +209,20 @@
         if (loads[name]) return;
         loads[name] = "error";
         onChange?.();
+      }
+    }
+
+    // The overview's notes count: the list is long, so not on every poll.
+    async function loadMemory(request, force) {
+      if (!force && Date.now() - memoryAt < MEMORY_MS) return;
+      try {
+        const data = await load("memory");
+        if (active !== request) return;
+        memory = data;
+        memoryAt = Date.now();
+        onChange?.();
+      } catch (err) {
+        if (active === request) console.warn("读取笔记数失败", err);
       }
     }
 
@@ -255,6 +302,7 @@
       if (load) {
         tasks.push(source("inbox", request));
         tasks.push(source("timers", request));
+        if (!today && cfg.modules?.some((module) => module.url === "auto:memory")) tasks.push(loadMemory(request, opts.force));
       }
       if (home) {
         tasks.push(loadHomeSummaries("extension", request));
@@ -286,7 +334,8 @@
       nativeViews.clear();
       nativeLoads.clear();
       loads = {};
-      loadedUnread = loadedTimers = undefined;
+      loadedUnread = loadedTimers = memory = undefined;
+      memoryAt = 0;
       moduleSummaries = {};
       workerProgress = {};
     }
