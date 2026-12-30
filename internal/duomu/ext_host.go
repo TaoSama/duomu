@@ -678,7 +678,7 @@ func (r *extRun) session(ctx context.Context) error {
 	if bundled, berr := bundledFiles(r.man); berr == nil && len(bundled) > 0 {
 		bundledHash = sourceKey(r.man, bundled)
 	}
-	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, BundledHash: bundledHash, HostCapabilities: r.man.hostCapabilities(), Proxy: r.set.Proxy, MemoryLimitMB: r.set.MemoryLimitMB})
+	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, BundledHash: bundledHash, HostCapabilities: r.man.hostCapabilities(), Proxy: r.set.Proxy, MemoryLimitMB: r.set.MemoryLimitMB, Gzip: isYamuxConn(conn)})
 	if _, err := conn.Write(append(hdr, '\n')); err != nil {
 		return err
 	}

@@ -70,6 +70,9 @@ type extStartHeader struct {
 	Proxy string `json:"proxy,omitempty"`
 	// MemoryLimitMB optionally overrides the default soft memory limit (0: default, -1: off).
 	MemoryLimitMB int `json:"memory_limit_mb,omitempty"`
+	// Gzip: this hub reads compressed answers (extproto.Frame.ResultGzip). About
+	// the connection, not the program, so it is not part of extKey.
+	Gzip bool `json:"gzip,omitempty"`
 	// Purge: stop it and delete its folder on this computer, then answer
 	// "purged" and close (uninstalling).
 	Purge bool `json:"purge,omitempty"`
@@ -107,6 +110,7 @@ type lineWriter struct {
 	w    io.Writer
 	send chan extHubSend // optional bounded queue for async program->hub frames
 	stop chan struct{}   // closed when this hub attachment ends
+	gzip bool            // the hub reads compressed answers
 }
 
 func (l *lineWriter) frame(f extproto.Frame) error {
@@ -200,6 +204,7 @@ func (ps *extProcs) serve(conn io.ReadWriteCloser, home string) {
 		w:    conn,
 		send: make(chan extHubSend, extHubSendQueue),
 		stop: make(chan struct{}),
+		gzip: h.Gzip,
 	}
 	p := ps.attach(home, h, hub)
 	defer close(hub.stop)
@@ -574,6 +579,9 @@ func (p *extProc) drainHubSend(hub *lineWriter) {
 }
 
 func (p *extProc) writeToHub(hub, prog *lineWriter, f extproto.Frame, req bool) {
+	if hub.gzip {
+		f = f.Compressed()
+	}
 	if hub.frame(f) == nil {
 		return
 	}
