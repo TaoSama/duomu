@@ -21,8 +21,9 @@ import (
 const (
 	confirmArg        = "confirm" // duomu ext do … --arg confirm=ID runs an approved call
 	errNeedsConfirm   = "needs_confirm"
-	ownerConfirmsMost = 20
-	ownerConfirmRunes = 4000 // what one answer can show in full
+	ownerConfirmsMost        = 20
+	ownerConfirmHistoryMost  = 64
+	ownerConfirmRunes        = 4000 // what one answer can show in full
 	ownerConfirmKeep  = 24 * time.Hour
 )
 
@@ -80,7 +81,10 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, text string, now time
 	for _, c := range a.Confirms {
 		message, seen := saw[c.Answer]
 		switch {
-		case c.expired(now), c.Approved && holds:
+		case c.expired(now):
+			continue
+		case c.Approved && holds:
+			a.CanceledConfirms = appendBoundedConfirmID(a.CanceledConfirms, c.ID)
 			continue
 		case !c.Approved && seen && !agrees:
 			continue
@@ -179,6 +183,7 @@ func (h *extHost) takeOwnerConfirm(ext, action, confirm string, scope *extCaller
 			if i >= 0 {
 				args = a.Confirms[i].Args
 				a.Confirms = slices.Delete(slices.Clone(a.Confirms), i, i+1)
+				a.ExecutedConfirms = appendBoundedConfirmID(a.ExecutedConfirms, confirm)
 			}
 		})
 	})

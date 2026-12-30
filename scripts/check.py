@@ -52,6 +52,7 @@ BROWSER_TESTS = (
     "scripts/test/state-patch-signout-browser.test.mjs",
     "scripts/test/dock-badge-browser.test.mjs",
     "scripts/test/conv-retry-browser.test.mjs",
+    "scripts/test/stale-error-state-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
     "scripts/test/mobile-topbar-layout-browser.test.mjs",
     "scripts/test/foldable-source-policies-browser.test.mjs",

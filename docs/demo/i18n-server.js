@@ -240,6 +240,7 @@
       "飞书会话授权已变更，无法重试": "Feishu conversation authorization changed and cannot be retried",
       "该飞书机器人已配置独立专属通道": "This Feishu bot uses its own dedicated channel",
       "该请求已发出或正在发送答复，无法重复重试": "A reply for this request has already been sent or is in progress",
+      "这个确认动作已经办过了，无需再重试": "This confirmed action has already been completed — no need to retry",
       "未知通道，请刷新后重试": "Unknown channel — refresh and try again",
       "目标通道未配置有效的 Agent": "Target channel has no valid agent configured",
       "无法加载待重放请求": "Could not load the request to replay",

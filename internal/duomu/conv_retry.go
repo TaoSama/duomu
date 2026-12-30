@@ -387,7 +387,16 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		return nil, false
 	}
 	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, request.ID); err != nil || dup {
+		if err == nil && dup {
+			sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
+		}
 		return nil, false
+	}
+	if allExec, anyExec, remaining := sp.ownerConfirmExecutionStateLocked(c, topicOf(request.Thread), request); allExec {
+		sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
+		return nil, false
+	} else if anyExec {
+		sp.trimTriggerOwnerApprovedLocked(request, remaining)
 	}
 	target, ok := sp.pickDedicatedFallbackTargetLocked(failed, sp.now())
 	if !ok {
@@ -401,12 +410,13 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		trigID := w.ConvTrigger
 		w.ConvTrigger = ""
 		w.clearConvProgressState()
-		w.LastFailedTrigger = ""
+		w.clearResume()
 		if !w.Ended {
 			sp.retireBotAgentLocked(w)
 		}
 		sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
 	}
+	sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
 	label := sp.s.ext.convLabel(convID)
 	toLabel := routerFallbackLabel(target.targetRef())
 	session := convID

@@ -212,8 +212,17 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
 		return
 	} else if dup {
+		sp.clearConvTriggerFailureLocked(key, trig.ID)
+		_ = sp.flushLocked()
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
+		return
+	}
+	if allExec, _, _ := sp.ownerConfirmExecutionStateLocked(conv, topic, trig); allExec {
+		sp.clearConvTriggerFailureLocked(key, trig.ID)
+		_ = sp.flushLocked()
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, convRetryAlreadyExecutedMsg)
 		return
 	}
 	old := sp.convWorkerForLocked(conv, topic, forOwner)
@@ -276,7 +285,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 
 	if stopName != "" {
 		stopCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		if err := s.stopWorkerGeneration(stopCtx, stopName, true, stopCreatedAt); err != nil {
+		if err := s.stopWorkerGenerationWithOpts(stopCtx, stopName, true, stopCreatedAt, true); err != nil {
 			log.Printf("conv retry %s: stop old worker %s: %v", trig.ID, stopName, err)
 		}
 		cancel()
@@ -312,6 +321,8 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
 		return
 	} else if dup {
+		sp.clearConvTriggerFailureLocked(key, trig.ID)
+		_ = sp.flushLocked()
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
 		return
@@ -322,19 +333,24 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusInternalServerError, "无法加载待重放请求")
 		return
 	}
+	if freshConv, ok := s.ext.store.conv(convID); ok {
+		conv = freshConv
+	}
+	if allExec, anyExec, remaining := sp.ownerConfirmExecutionStateLocked(conv, topic, reloaded); allExec {
+		sp.clearConvTriggerFailureLocked(key, trig.ID)
+		_ = sp.flushLocked()
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, convRetryAlreadyExecutedMsg)
+		return
+	} else if anyExec {
+		sp.trimTriggerOwnerApprovedLocked(reloaded, remaining)
+	}
 	if !sp.requeueConvTriggerLocked(reloaded, target, false) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, "重放队列保存失败")
 		return
 	}
-	for _, cand := range sp.st.Workers {
-		if cand != nil && cand.Conv == key && cand.LastFailedTrigger == trig.ID {
-			cand.LastFailedTrigger = ""
-			cand.RuntimeError = false
-			cand.LastError = ""
-			sp.changed()
-		}
-	}
+	sp.clearConvTriggerFailureLocked(key, trig.ID)
 	var cleanupRef, cleanupMsgID string
 	if old != nil {
 		if curOld, ok := sp.workerMatchesGenerationLocked(oldName, old, oldCreatedAt); ok && curOld.Conv == key {

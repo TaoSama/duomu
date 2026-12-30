@@ -453,6 +453,10 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 }
 
 func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bool, expectedCreatedAt time.Time) error {
+	return s.stopWorkerGenerationWithOpts(ctx, name, force, expectedCreatedAt, false)
+}
+
+func (s *Server) stopWorkerGenerationWithOpts(ctx context.Context, name string, force bool, expectedCreatedAt time.Time, preserveRetryEntries bool) error {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[name]
@@ -557,16 +561,24 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 				sp.markWorkerPaneClosedByStopLocked(wk)
 			}
 		}
+		var droppedConvTrigs []string
+		if wk.Conv != "" && !preserveRetryEntries && wk.ConvTrigger != "" {
+			droppedConvTrigs = append(droppedConvTrigs, wk.ConvTrigger)
+		}
 		sp.failWorkerConvTurnLocked(wk, "专属助手已停止，请在 Duomu 查看会话")
 		sp.invalidateBypassVerificationLocked(wk.PaneID)
-		wk.markEnded(time.Now())
+		wk.markEnded(sp.now())
 		wk.Stopped, wk.Status = true, "gone"
 		wk.PaneID, wk.WorkspaceID = "", ""
 		if wk.ShellCleanup == shellCleanupPending {
 			wk.ShellCleanup = shellCleanupDone
 		}
 		wk.Background, wk.BotAgentRetiring = nil, false
+		prevFailed := wk.LastFailedTrigger
 		wk.clearResume()
+		if !preserveRetryEntries {
+			sp.clearStoppedWorkerRetryEntriesLocked(wk, prevFailed)
+		}
 		wk.resumeSending = false
 		delete(sp.noAgent, name)
 		delete(sp.lastScreen, name)
@@ -583,10 +595,20 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 		for _, t := range sp.st.Triggers {
 			if t.Status == "queued" && slices.Contains(t.Targets, name) && t.Deliveries[name].Pane == "" {
 				t.cancelWorkerDelivery(name)
+				if wk.Conv != "" && !preserveRetryEntries && len(t.Targets) == 0 && !slices.Contains(droppedConvTrigs, t.ID) {
+					droppedConvTrigs = append(droppedConvTrigs, t.ID)
+				}
 				if t.Source == "timer" && len(t.Targets) == 0 {
 					sp.settleTimerRunByTriggerLocked(t.ID, timerRunStatusFailed, timerRunWorkerStoppedSummary, timerRunWorkerStoppedSummary, "", sp.now())
 				}
 			}
+		}
+		for _, trigID := range droppedConvTrigs {
+			label := wk.Conv
+			if s.ext != nil {
+				label = s.ext.convLabel(wk.Conv)
+			}
+			sp.notifyConvErrorLocked(wk, trigID, fmt.Sprintf("专属助手 %s（%s）在回复前已停止，未发回外部会话。请在 Duomu 里查看 %s。", wk.Name, label, wk.Name))
 		}
 		sp.settleTimerRunForWorkerLocked(name, "", timerRunStatusFailed, timerRunWorkerStoppedSummary, timerRunWorkerStoppedSummary, sp.now())
 		sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")

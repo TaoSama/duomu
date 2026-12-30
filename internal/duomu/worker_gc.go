@@ -403,7 +403,9 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 	sp.invalidateBypassVerificationLocked(w.PaneID)
 	w.PaneID, w.WorkspaceID = "", ""
 	w.Background = nil
+	prevFailed := w.LastFailedTrigger
 	w.clearResume()
+	sp.clearStoppedWorkerRetryEntriesLocked(w, prevFailed)
 	w.resumeSending = false
 	delete(sp.noAgent, c.name)
 	delete(sp.lastScreen, c.name)

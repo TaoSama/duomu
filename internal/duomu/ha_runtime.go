@@ -275,6 +275,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		if s.ext != nil {
 			s.ext.reloadFromDB(newSup)
 			newSup.wb.ext = s.ext
+			newSup.reconcileStaleConvErrors()
 		}
 		s.ha.mu.Lock()
 		s.ha.db = newSup.db

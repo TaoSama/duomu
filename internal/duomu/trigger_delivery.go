@@ -227,7 +227,9 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 		}
 	}
 	var worker *Worker
+	var prevConvFailed string
 	if w := sp.st.Workers[target]; w != nil {
+		prevConvFailed = w.LastFailedTrigger
 		next := *w
 		if retry && next.DraftTrigger == list[0].ID {
 			next.DraftTrigger = ""
@@ -407,9 +409,16 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	for _, t := range staged {
 		sp.rememberReceiptLocked(t)
 	}
-	if failure == "" && len(staged) > 0 {
+	if !retry && failure == "" {
 		if w := sp.st.Workers[target]; w != nil {
-			w.clearResume()
+			if w.Conv != "" {
+				if prevConvFailed != "" {
+					w.LastFailedTrigger = prevConvFailed
+				}
+				sp.clearConvDeliveryErrorsLocked(w, list)
+			} else if len(staged) > 0 {
+				w.clearResume()
+			}
 		}
 	}
 	sp.syncRouterProblemLocked(progress, clearRegion)
