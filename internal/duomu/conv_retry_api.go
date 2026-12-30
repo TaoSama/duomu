@@ -3,11 +3,15 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 func (sp *Super) convWorkerBusyLocked(w *Worker, retryingTriggerID, thread string) bool {
@@ -160,6 +164,39 @@ func writeConvRetryError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
+// sendUnsentConvAnswer sends the answer the request already has instead of
+// running it again. The failure card stays until the answer is queued.
+func (s *Server) sendUnsentConvAnswer(w http.ResponseWriter, r *http.Request, worker *Worker, trig *Trigger, answer string) {
+	sp := s.sup
+	snapshot := Worker{}
+	if worker != nil {
+		sp.mu.Lock()
+		snapshot = *worker
+		sp.mu.Unlock()
+	}
+	_, err := s.ext.sendOutMessage(trig.Thread, answer, extproto.KindAnswer, runInfo{}, trig.ID, nil, func() runInfo {
+		return sp.workerRunInfo(r.Context(), &snapshot)
+	})
+	switch {
+	case errors.Is(err, errDuplicateTriggerReply):
+		writeConvRetryError(w, http.StatusConflict, convRetryAnsweredMsg)
+		return
+	case err != nil:
+		log.Printf("conv retry %s: send the kept answer: %v", trig.ID, err)
+		sp.keepUnsentConvAnswer(trig.ID, answer)
+		writeConvRetryError(w, http.StatusBadGateway, convRetryAnswerUnsentMsg)
+		return
+	}
+	sp.keepUnsentConvAnswer(trig.ID, "")
+	sp.clearWorkerConvSuccess(worker, trig.ID)
+	sp.mu.Lock()
+	if _, conv, ok := channelOf(trig.Thread); ok {
+		sp.clearConvTriggerFailureLocked(conv, trig.ID)
+	}
+	sp.mu.Unlock()
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "trigger_id": trig.ID, "answer_sent": true})
+}
+
 func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TriggerID string `json:"trigger_id"`
@@ -247,7 +284,16 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		sp.clearConvTriggerFailureLocked(key, trig.ID)
 		_ = sp.flushLocked()
 		sp.mu.Unlock()
-		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
+		writeConvRetryError(w, http.StatusConflict, convRetryAnsweredMsg)
+		return
+	}
+	if reason, err := sp.convReplayBlockLocked(trig.ID); err != nil {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if reason != "" {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, reason)
 		return
 	}
 	if plan := sp.ownerConfirmRetryPlanLocked(conv, topic, trig); plan.allSucceeded() {
@@ -293,7 +339,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, status, errMsg)
 		return
 	}
-	origTarget := target
+	origTarget, attempt := target, trig.ConvAttempt
 	ensureMap(&sp.convRetryInFlight)
 	sp.convRetryInFlight[trig.ID] = true
 	inFlightHeld := true
@@ -346,6 +392,18 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			writeConvRetryError(w, http.StatusConflict, "所选备用通道已变更，请重新选择")
 			return
 		}
+	}
+
+	priorWork := false
+	if old != nil || trig.ConvUnsentAnswer != "" {
+		sp.mu.Unlock()
+		answer, worked := sp.convTurnLeftovers(r.Context(), old, trig)
+		priorWork = worked
+		if answer != "" {
+			s.sendUnsentConvAnswer(w, r, old, trig, answer)
+			return
+		}
+		sp.mu.Lock()
 	}
 
 	type stoppedErrBackup struct {
@@ -453,7 +511,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		sp.clearConvTriggerFailureLocked(key, trig.ID)
 		_ = sp.flushLocked()
 		sp.mu.Unlock()
-		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
+		writeConvRetryError(w, http.StatusConflict, convRetryAnsweredMsg)
 		return
 	}
 	dispatch, botRoute = sp.convDispatchTargetLocked(conv)
@@ -473,6 +531,20 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	if err != nil || reloaded == nil {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, "无法加载待重放请求")
+		return
+	}
+	if reloaded.ConvAttempt != attempt || reloaded.Status == "queued" || len(reloaded.Deliveries) > 0 {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该请求正在换通道重试中，请稍候")
+		return
+	}
+	if reason, err := sp.convReplayBlockLocked(trig.ID); err != nil {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if reason != "" {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, reason)
 		return
 	}
 	if freshConv, ok := s.ext.store.conv(convID); ok {
@@ -502,7 +574,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		sp.trimTriggerOwnerApprovedLocked(reloaded, confirmPlan.Pending)
 		confirmSummary = formatOwnerConfirmRetrySummary(confirmPlan, label)
 	}
-	if !sp.requeueConvTriggerLocked(reloaded, target, false) {
+	if !sp.requeueConvTriggerLocked(reloaded, target, false, priorWork) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, "重放队列保存失败")
 		return

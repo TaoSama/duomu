@@ -43,6 +43,10 @@ func deleteTerminalTriggerBatch(tx *sql.Tx, ids []string) error {
 		if _, err := stmt.Exec(id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM trigger_actions WHERE trigger_id = ?1
+			AND NOT EXISTS(SELECT 1 FROM triggers WHERE id = ?1)`, id); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -267,6 +267,7 @@ func TestConvAutoFallbackSingleShotNoLoopAndAuthStaysManual(t *testing.T) {
 		t.Fatal("hard quota error must be eligible for automatic fallback")
 	}
 
+	proveConvTurn(sp, w, trig)
 	if !sp.tryAutoFallbackConv(w, trig, "API Error: 429 quota exceeded") {
 		t.Fatal("first hard-quota failure should auto-fallback once")
 	}
@@ -301,6 +302,7 @@ func TestConvAutoFallbackSingleShotNoLoopAndAuthStaysManual(t *testing.T) {
 	trig.Status = "delivered"
 	sp.mu.Unlock()
 
+	proveConvTurn(sp, w2, trig)
 	if sp.tryAutoFallbackConv(w2, trig, "API Error: 429 quota exceeded again") {
 		t.Fatal("second hard-quota failure must not auto-fallback again")
 	}
@@ -449,6 +451,7 @@ func TestFailWorkerHardQuotaDedicatedAutoFallback(t *testing.T) {
 	beforeTriggers := len(sp.st.Triggers)
 	sp.mu.Unlock()
 
+	proveConvTurn(sp, w, trig)
 	sp.failWorkerHardQuota(context.Background(), w, "API Error: 429 quota reached")
 
 	sp.mu.Lock()

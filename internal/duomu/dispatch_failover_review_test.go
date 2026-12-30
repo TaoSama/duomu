@@ -168,6 +168,7 @@ func TestDispatchReview2_ManualChoiceNeverAutoSwitchesOn429(t *testing.T) {
 	sp.mu.Unlock()
 
 	// Now worker hits 429: MUST NOT auto-switch to d2!
+	proveConvTurn(sp, w, trig)
 	if sp.tryAutoFallbackConv(w, trig, "API Error: 429 quota exceeded") {
 		t.Fatalf("manual channel pick must NOT auto-switch on 429; got ConvChannel=%+v", trig.ConvChannel)
 	}
@@ -272,6 +273,7 @@ func TestDispatchReview4_PoolSameChannelRetriesHonoredBeforeSwitch(t *testing.T)
 	// Attempts 1, 2, 3 must stay on cx-pool (same channel) and NOT cool it down!
 	for attempt := 1; attempt <= 3; attempt++ {
 		w := makeWorker("pool-w-" + string(rune('0'+attempt)))
+		proveConvTurn(sp, w, trig)
 		if !sp.tryAutoFallbackConv(w, trig, "API Error: 429 quota exceeded") {
 			t.Fatalf("attempt %d: expected same-channel pool retry", attempt)
 		}
@@ -288,6 +290,7 @@ func TestDispatchReview4_PoolSameChannelRetriesHonoredBeforeSwitch(t *testing.T)
 
 	// Attempt 4 exhausts the 3 same-channel retries -> cools down cx-pool and switches to d1!
 	w4 := makeWorker("pool-w-4")
+	proveConvTurn(sp, w4, trig)
 	if !sp.tryAutoFallbackConv(w4, trig, "API Error: 429 quota exceeded") {
 		t.Fatal("attempt 4: expected failover to d1 after pool retries exhausted")
 	}

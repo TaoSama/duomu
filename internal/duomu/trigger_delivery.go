@@ -30,7 +30,7 @@ func (sp *Super) beginDeliveryAttemptLocked(target string, list []*Trigger, base
 		return false
 	}
 	if w := sp.st.Workers[target]; w != nil {
-		if w.Stopped || w.stopping || w.Ended || sp.isPendingStartingRecoveryLocked(w) {
+		if w.Stopped || w.stopping || w.Ended || sp.convReplacingLocked(w) || sp.isPendingStartingRecoveryLocked(w) {
 			return false
 		}
 		if w.PaneID != "" {
@@ -91,9 +91,13 @@ func (sp *Super) beginDeliveryAttemptLocked(target string, list []*Trigger, base
 		if draft == "" && list[0].effectiveExtThread() == w.Thread && list[0].effectiveExtSource() == extThreadPrefix+ext {
 			convTrigger = list[0].ID
 		}
-		if w.DraftTrigger != draft || w.ConvTrigger != convTrigger {
+		var attempt uint64
+		if convTrigger != "" {
+			attempt = list[0].ConvAttempt
+		}
+		if w.DraftTrigger != draft || w.ConvTrigger != convTrigger || w.ConvAttempt != attempt {
 			next := *w
-			next.DraftTrigger, next.ConvTrigger = draft, convTrigger
+			next.DraftTrigger, next.ConvTrigger, next.ConvAttempt = draft, convTrigger, attempt
 			if next.ConvTrigger != w.ConvTrigger {
 				next.clearConvProgressState()
 				if next.ConvTrigger != "" {
@@ -519,6 +523,10 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.ConvFallbackTried = updated[i].ConvFallbackTried
 		t.ConvTriedChannels = slices.Clone(updated[i].ConvTriedChannels)
 		t.ConvRetried = updated[i].ConvRetried
+		t.ConvAttempt = updated[i].ConvAttempt
+		t.ConvAutoSwitched = updated[i].ConvAutoSwitched
+		t.ConvPriorWork = updated[i].ConvPriorWork
+		t.ConvUnsentAnswer = updated[i].ConvUnsentAnswer
 		t.ConvManualChannel = updated[i].ConvManualChannel
 		t.ConvSameChannelKey = updated[i].ConvSameChannelKey
 		t.ConvSameChannelRetries = updated[i].ConvSameChannelRetries
