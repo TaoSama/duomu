@@ -104,12 +104,11 @@ class ReadSyncMessageIdsTest(unittest.TestCase):
             "104": _msg("104", chat, "peer", 104, msg_type=lark_conversations.MSG_SYSTEM),  # system (filtered)
             "105": _msg("105", chat, "peer", 105, removed=True),  # recalled (filtered)
             "106": _msg("106", chat, "peer", 106),  # seen peer message #2 (target)
-            "107": _msg("107", chat, "peer", 107),  # beyond target maxPosition (filtered)
             "999": _msg("999", chat, "peer", -3, thread_type=M.THREAD_REPLY_MESSAGE),  # topic reply (filtered)
             "888": _msg("888", "other-chat", "peer", 101),  # wrong chat (filtered)
         }
         gw = FakeFeishuReadGateway(
-            {chat: {"chatMode": 1, "readPosition": 100, "lastMessagePosition": 107}},
+            {chat: {"chatMode": 1, "readPosition": 100, "lastMessagePosition": 106}},
             msgs,
         )
         f = _make_adapter(gw)
@@ -118,17 +117,46 @@ class ReadSyncMessageIdsTest(unittest.TestCase):
             chat,
             "123",
             106,
-            message_ids=["101", "103", "104", "105", "106", "107", "999", "888", "not-a-num"],
+            message_ids=["101", "103", "104", "105", "106", "999", "888", "not-a-num"],
         )
 
         self.assertEqual(gw.chats[chat]["readPosition"], 106)
         self.assertEqual(gw.pull_pos_calls, [], "must never backfill unseen messages by position range")
         self.assertEqual(gw.peer_read_ids, {"101", "106"})
         self.assertNotIn("102", gw.peer_read_ids, "unseen middle message must not be marked read")
-        self.assertNotIn("107", gw.peer_read_ids, "message past target position must not be marked read")
         self.assertEqual(len(gw.put_calls), 1)
         self.assertEqual(gw.put_calls[0]["maxPosition"], 106)
         self.assertEqual(gw.put_calls[0]["messageIds"], ["101", "106"])
+
+    def test_mark_read_through_keeps_seen_ids_past_contiguous_position(self):
+        # Offline merge: contiguous read reached 12 (111,112), then user viewed 14,15 (114,115) while 13 unseen.
+        # Adapter must submit all 4 seen IDs without advancing maxPosition past 12 or dropping 114/115.
+        chat = "7001"
+        msgs = {str(100 + p): _msg(str(100 + p), chat, "peer", p) for p in range(11, 16)}
+        gw = FakeFeishuReadGateway(
+            {chat: {"chatMode": 1, "readPosition": 10, "lastMessagePosition": 15}},
+            msgs,
+        )
+        f = _make_adapter(gw)
+
+        f.mark_read_through(chat, "123", 12, message_ids=["111", "112", "114", "115"])
+
+        self.assertEqual(gw.chats[chat]["readPosition"], 12)
+        self.assertEqual(gw.peer_read_ids, {"111", "112", "114", "115"})
+        self.assertNotIn("113", gw.peer_read_ids, "unseen middle message 113 must stay unread")
+        self.assertEqual(gw.put_calls, [{"chatId": chat, "maxPosition": 12, "messageIds": ["111", "112", "114", "115"]}])
+
+    def test_adapter_rpc_connector_read_seen_dispatches_without_max_position(self):
+        import main as adapter_main
+        ext = adapter_main.Extension(types.SimpleNamespace())
+        calls = []
+        ext.account = "user"
+        ext.backend = types.SimpleNamespace(
+            mark_read_through=lambda chat, account, pos, message_ids=None: calls.append((chat, account, pos, list(message_ids or [])))
+        )
+        res = ext.handle("connector.read.seen", {"chat": "7001", "account": "123", "message_ids": ["114", "115"]})
+        self.assertEqual(res, {})
+        self.assertEqual(calls, [("7001", "123", -1, ["114", "115"])])
 
     def test_mark_read_through_message_ids_only_keeps_max_position_unchanged(self):
         # Direct reply while unseen messages exist above: position=-1 reports only seen/replied IDs.
@@ -183,7 +211,7 @@ class ReadSyncMessageIdsTest(unittest.TestCase):
 
         self.assertEqual(len(gw.put_calls), 2)
         self.assertEqual(len(gw.put_calls[0]["messageIds"]), 100)
-        self.assertEqual(gw.put_calls[0]["maxPosition"], 100, "first chunk must not advance maxPosition past its own IDs")
+        self.assertIsNone(gw.put_calls[0]["maxPosition"], "first chunk must not advance maxPosition early")
         self.assertEqual(len(gw.put_calls[1]["messageIds"]), 40)
         self.assertEqual(gw.put_calls[1]["maxPosition"], 140)
         self.assertEqual(len(gw.peer_read_ids), 140)

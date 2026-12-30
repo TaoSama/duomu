@@ -137,7 +137,7 @@ type extRun struct {
 	pull              chan struct{}
 	pulling           sync.Mutex
 	readSyncGate        chan struct{}
-	readThroughInflight map[string]bool
+	readThroughInflight map[string]struct{}
 	readPass            uint64
 	readHotSeen       map[string]uint64
 	readHotCycle      uint64

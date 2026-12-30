@@ -204,9 +204,11 @@ duomuApp.register(function* (shared) {
   async function writeInboxRead(id, message, seenIds = [], seenOnly = false) {
     const body = { id, message_id: message.id, position: message.inbox_position };
     if (Array.isArray(seenIds) && seenIds.length) body.seen_ids = seenIds;
-    if (seenOnly) body.seen_only = true;
+    if (seenOnly) {
+      await (0, shared.api)("/api/inbox/read-seen", { body });
+      return {};
+    }
     const { conv } = await (0, shared.api)("/api/inbox/read-through", { body });
-    if (seenOnly) return conv;
     const apply = (current) => duomuInboxReadProgress.apply(current, conv);
     if (inboxDetail?.conv.id === id) {
       inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };

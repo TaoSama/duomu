@@ -686,31 +686,20 @@ func (r *extRun) markReadThrough(c InboxConv) {
 	r.markReadThroughCtx(ctx, c)
 }
 
-func (r *extRun) acquireReadThrough(convID string) (func(retryIfDirty bool) bool, bool) {
+func (r *extRun) acquireReadThrough(convID string) (func(), bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.readThroughInflight == nil {
-		r.readThroughInflight = map[string]bool{}
+		r.readThroughInflight = map[string]struct{}{}
 	}
 	if _, busy := r.readThroughInflight[convID]; busy {
-		r.readThroughInflight[convID] = true
 		return nil, false
 	}
-	r.readThroughInflight[convID] = false
-	released := false
-	return func(retryIfDirty bool) bool {
+	r.readThroughInflight[convID] = struct{}{}
+	return func() {
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		if released {
-			return false
-		}
-		if retryIfDirty && r.readThroughInflight[convID] {
-			r.readThroughInflight[convID] = false
-			return true
-		}
 		delete(r.readThroughInflight, convID)
-		released = true
-		return false
+		r.mu.Unlock()
 	}, true
 }
 
@@ -718,11 +707,11 @@ func (r *extRun) markReadThroughCtx(ctx context.Context, c InboxConv) bool {
 	if !r.running() || !r.h.readBackEnabled(r.man.ID) {
 		return false
 	}
-	finish, ok := r.acquireReadThrough(c.ID)
+	release, ok := r.acquireReadThrough(c.ID)
 	if !ok {
 		return false
 	}
-	defer finish(false)
+	defer release()
 
 	sent := false
 	for ctx.Err() == nil && r.running() && r.h.readBackEnabled(r.man.ID) {
@@ -738,22 +727,31 @@ func (r *extRun) markReadThroughCtx(ctx context.Context, c InboxConv) bool {
 			return sent
 		}
 		sentIDs := slices.Clone(pending.MessageIDs)
-		in := extproto.ReadThrough{
-			Contribution: r.man.Contributes.Connector.ID,
-			Chat:         cur.Chat,
-			Account:      pending.Account,
-			Position:     pending.Position,
-			MessageIDs:   sentIDs,
+		var err error
+		if pending.Position >= 0 {
+			err = r.call(ctx, extproto.MReadThrough, extproto.ReadThrough{
+				Contribution: r.man.Contributes.Connector.ID,
+				Chat:         cur.Chat,
+				Account:      pending.Account,
+				Position:     pending.Position,
+				MessageIDs:   sentIDs,
+			}, nil)
+		} else {
+			err = r.call(ctx, extproto.MReadSeen, extproto.ReadSeen{
+				Contribution: r.man.Contributes.Connector.ID,
+				Chat:         cur.Chat,
+				Account:      pending.Account,
+				MessageIDs:   sentIDs,
+			}, nil)
 		}
-		if err := r.call(ctx, extproto.MReadThrough, in, nil); err != nil {
+		if err != nil {
 			log.Printf("ext %s: mark read through chat=%s position=%d ids=%d: %v",
 				r.man.ID, cur.Chat, pending.Position, len(sentIDs), err)
 			r.notePendingReadThroughFailure(cur.ID, pending.Account)
 			return sent
 		}
 		sent = true
-		hasMore := r.settlePendingReadThrough(cur.ID, pending.Account, pending.Position, sentIDs)
-		if !hasMore && !finish(true) {
+		if !r.settlePendingReadThrough(cur.ID, pending.Account, pending.Position, sentIDs) {
 			return true
 		}
 	}

@@ -268,7 +268,6 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 		MessageID string                 `json:"message_id"`
 		Position  extproto.InboxPosition `json:"position"`
 		SeenIDs   []string               `json:"seen_ids"`
-		SeenOnly  bool                   `json:"seen_only"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -287,30 +286,14 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 			}
 			return errInboxReadUnchanged
 		}
-		if body.SeenOnly {
-			if wantReadBack && pos.Stream == "m" && c.ReadSource.Stream == "m" && c.ReadSource.Account != "" && len(seenIDs) > 0 {
-				changed := mergePendingReadThrough(c, c.ReadSource.Account, -1, seenIDs, time.Now())
-				shouldSend = c.PendingReadThrough != nil
-				if changed {
-					return nil
-				}
-			}
-			return errInboxReadUnchanged
-		}
 		advanced := pos.Stream == c.ReadSource.Stream && (pos.Badge > c.ReadSource.Badge ||
 			c.ReadSource.LastPosition != nil && pos.Position > c.ReadSource.Position) && c.advanceInboxRead(pos)
-		if wantReadBack && pos.Stream == "m" && c.ReadSource.Stream == "m" && c.ReadSource.Account != "" {
-			writePos := int64(-1)
-			if pos.Position > c.ReadSource.Position {
-				writePos = pos.Position
-			}
-			if (writePos >= 0 || len(seenIDs) > 0) &&
-				(advanced || len(seenIDs) > 0 || (c.PendingReadThrough != nil && c.PendingReadThrough.Account == c.ReadSource.Account)) {
-				merged := mergePendingReadThrough(c, c.ReadSource.Account, writePos, seenIDs, time.Now())
-				shouldSend = c.PendingReadThrough != nil
-				if merged && !advanced {
-					return nil
-				}
+		if wantReadBack && pos.Stream == "m" && c.ReadSource.Stream == "m" && c.ReadSource.Account != "" &&
+			pos.Position > c.ReadSource.Position && (advanced || len(seenIDs) > 0 || c.PendingReadThrough != nil) {
+			merged := mergePendingReadThrough(c, c.ReadSource.Account, pos.Position, seenIDs, time.Now())
+			shouldSend = c.PendingReadThrough != nil
+			if merged || advanced {
+				return nil
 			}
 		}
 		if advanced {
@@ -331,6 +314,57 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 			s.dispatchReadThrough(c)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"conv": s.convView(c)})
+	}
+}
+
+// inboxReadSeen mirrors explicitly viewed peer message IDs to Feishu without
+// advancing local unread or Feishu's maxPosition. Separate from read-through
+// so an older Hub returns 404 instead of misinterpreting bottom messages as read-all.
+func (s *Server) inboxReadSeen(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID        string                 `json:"id"`
+		MessageID string                 `json:"message_id"`
+		Position  extproto.InboxPosition `json:"position"`
+		SeenIDs   []string               `json:"seen_ids"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	seenIDs := sanitizeLarkReadIDs(body.SeenIDs)
+	if len(seenIDs) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	pos := body.Position
+	wantReadBack := s.ext.readBackEnabled(larkxID)
+	shouldSend := false
+	c, found, err := s.ext.store.changeConv(body.ID, func(c *InboxConv) error {
+		if c.Ext != larkxID || c.ReadSource == nil || pos.Stream != "m" || c.ReadSource.Stream != "m" ||
+			pos.Proof == "" || !hmac.Equal([]byte(pos.Proof), []byte(s.inboxReadProof(*c, body.MessageID, pos))) {
+			return errInboxReadProof
+		}
+		if wantReadBack && c.ReadSource.Account != "" {
+			changed := mergePendingReadThrough(c, c.ReadSource.Account, -1, seenIDs, time.Now())
+			shouldSend = c.PendingReadThrough != nil
+			if changed {
+				return nil
+			}
+		}
+		return errInboxReadUnchanged
+	})
+	switch {
+	case !found:
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有这个会话"})
+	case errors.Is(err, errInboxReadProof):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case err != nil && !errors.Is(err, errInboxReadUnchanged):
+		log.Printf("inbox: persist seen read ids: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "未能保存已读记录"})
+	default:
+		if shouldSend {
+			s.dispatchReadThrough(c)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
 }
 

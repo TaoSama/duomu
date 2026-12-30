@@ -66,22 +66,13 @@
     return RAW_MSG_ID.test(String(m.id || ""));
   }
 
-  function seenMessageIds(rows, from, throughPos = null) {
+  function seenMessageIds(rows, exclude = null) {
     const out = [];
     const seen = new Set();
-    const sorted = [...rows]
-      .filter((row) => row?.inbox_position?.stream === "m")
-      .sort((a, b) => a.inbox_position.position - b.inbox_position.position);
-    for (const row of sorted) {
-      const point = row.inbox_position;
-      if (from) {
-        if (from.position != null && point.position <= from.position) continue;
-        if (from.position == null && point.badge <= from.badge) continue;
-      }
-      if (throughPos != null && point.position > throughPos) break;
-      if (!isSyncablePeerMessage(row)) continue;
+    for (const row of rows) {
+      if (row?.inbox_position?.stream !== "m" || !isSyncablePeerMessage(row)) continue;
       const id = String(row.id);
-      if (seen.has(id)) continue;
+      if ((exclude && exclude.has(id)) || seen.has(id)) continue;
       seen.add(id);
       out.push(id);
     }
@@ -152,23 +143,8 @@
       return reading.pending;
     }
 
-    function collectSeenIds(visibleNow, candidate, from, reading, skipReported) {
-      const ids = [];
-      const seen = new Set();
-      const add = (id) => {
-        const s = String(id || "");
-        if (RAW_MSG_ID.test(s) && (!skipReported || !reading.reportedIds.has(s)) && !seen.has(s)) {
-          seen.add(s);
-          ids.push(s);
-        }
-      };
-      if (candidate) {
-        for (const id of seenMessageIds(reading.seen.values(), from, candidate.inbox_position.position)) add(id);
-      }
-      for (const m of visibleNow) {
-        if (m.inbox_position?.stream === "m" && isSyncablePeerMessage(m)) add(m.id);
-      }
-      return { ids, add };
+    function seenUpTo(reading, pos) {
+      return [...reading.seen.values()].filter((m) => m.inbox_position.position <= pos);
     }
 
     function check() {
@@ -182,7 +158,7 @@
       const candidate = sourceUnread(boundary, from) ? visibleThrough(session.seen.values(), from) : null;
       const advances = !!(candidate && sourceUnread(boundary, candidate.inbox_position) < sourceUnread(boundary, from));
       const newSeenIds = boundary.stream === "m"
-        ? collectSeenIds(visibleNow, advances ? candidate : null, from, session, true).ids
+        ? seenMessageIds(advances ? [...seenUpTo(session, candidate.inbox_position.position), ...visibleNow] : visibleNow, session.reportedIds)
         : [];
       const target = advances
         ? candidate
@@ -207,13 +183,9 @@
       if (nextState && session === currentSession) {
         const { boundary, from } = currentFrom(nextState.detail, currentSession);
         collectVisible(nextState, currentSession, from, boundary);
-        let seenIds = [];
-        if (boundary.stream === "m" && message?.inbox_position?.stream === "m") {
-          seenIds = seenMessageIds(currentSession.seen.values(), from, message.inbox_position.position);
-          if (isSyncablePeerMessage(message) && !seenIds.includes(String(message.id))) {
-            seenIds.push(String(message.id));
-          }
-        }
+        const seenIds = boundary.stream === "m" && message?.inbox_position?.stream === "m"
+          ? seenMessageIds([...seenUpTo(currentSession, message.inbox_position.position), message])
+          : [];
         await submit(message, nextState, true, seenIds, false);
       }
     }
@@ -224,10 +196,11 @@
       const { boundary, from } = currentFrom(state.detail, session);
       const visibleNow = collectVisible(state, session, from, boundary);
       const candidate = sourceUnread(boundary, from) ? visibleThrough(session.seen.values(), from) : null;
-      const { ids, add } = collectSeenIds(visibleNow, candidate, from, session, false);
-      if (RAW_MSG_ID.test(String(replyTo || ""))) {
-        const target = (state.detail.msgs || []).find((m) => String(m.id) === String(replyTo));
-        if (!target || isSyncablePeerMessage(target)) add(replyTo);
+      const ids = seenMessageIds(candidate ? [...seenUpTo(session, candidate.inbox_position.position), ...visibleNow] : visibleNow);
+      const replyID = String(replyTo || "");
+      if (RAW_MSG_ID.test(replyID) && !ids.includes(replyID)) {
+        const target = (state.detail.msgs || []).find((m) => String(m.id) === replyID);
+        if (!target || isSyncablePeerMessage(target)) ids.push(replyID);
       }
       return {
         message: candidate && sourceUnread(boundary, candidate.inbox_position) < sourceUnread(boundary, from) ? candidate : null,

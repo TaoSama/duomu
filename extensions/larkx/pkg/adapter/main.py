@@ -162,11 +162,12 @@ class Extension(PendingMessages):
                 return backend.mark_read_batch(chats, max_unread, targets=targets)
             marked, failed = backend.mark_read(chats, max_unread)
             return {"marked": marked, "failed": failed}
-        if method == "connector.read.through":
+        if method in ("connector.read.through", "connector.read.seen"):
+            position = params.get("position") if method == "connector.read.through" else -1
             self._backend().mark_read_through(
                 params.get("chat"),
                 params.get("account"),
-                params.get("position"),
+                position,
                 message_ids=params.get("message_ids"),
             )
             return {}

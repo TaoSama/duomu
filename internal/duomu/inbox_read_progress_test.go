@@ -409,6 +409,7 @@ func TestInboxReplyMarksOnlyVisibleAndRepliedMessagesWithoutSwallowingUnseen(t *
 	t.Cleanup(func() { hubConn.Close(); connectorConn.Close() })
 
 	readThroughs := make(chan extproto.ReadThrough, 4)
+	readSeens := make(chan extproto.ReadSeen, 4)
 	readMarks := make(chan extproto.ReadChats, 4)
 	client := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
 	connector := extproto.NewPeer(connectorConn, connectorConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
@@ -419,6 +420,11 @@ func TestInboxReplyMarksOnlyVisibleAndRepliedMessagesWithoutSwallowingUnseen(t *
 			var req extproto.ReadThrough
 			_ = json.Unmarshal(raw, &req)
 			readThroughs <- req
+			return struct{}{}, nil
+		case extproto.MReadSeen:
+			var req extproto.ReadSeen
+			_ = json.Unmarshal(raw, &req)
+			readSeens <- req
 			return struct{}{}, nil
 		case extproto.MReadMark:
 			var req extproto.ReadChats
@@ -504,19 +510,21 @@ func TestInboxReplyMarksOnlyVisibleAndRepliedMessagesWithoutSwallowingUnseen(t *
 		t.Fatalf("reply B: %d %s", w.Code, w.Body)
 	}
 	select {
-	case req := <-readThroughs:
-		if req.Position != -1 || len(req.MessageIDs) != 1 || req.MessageIDs[0] != "115" {
-			t.Fatalf("reply B read-through = %+v, want pos=-1 ids=[115]", req)
+	case req := <-readSeens:
+		if !reflect.DeepEqual(req.MessageIDs, []string{"115"}) {
+			t.Fatalf("reply B read-seen = %+v, want ids=[115]", req)
 		}
+	case req := <-readThroughs:
+		t.Fatalf("reply B must use MReadSeen, not MReadThrough: %+v", req)
 	case <-time.After(2 * time.Second):
-		t.Fatal("reply B did not trigger messageIds-only read-through")
+		t.Fatal("reply B did not trigger messageIds-only read-seen")
 	}
 	saved, _ = host.store.conv(conv.ID)
 	if saved.Unread != 2 {
 		t.Fatalf("reply B without contiguous position should not clear unread 14..15: unread=%d", saved.Unread)
 	}
 
-	// Case C: read_back disabled -> reply must send ZERO read-through or read-mark requests.
+	// Case C: read_back disabled -> reply must send ZERO read-through, read-seen, or read-mark requests.
 	host.mu.Lock()
 	host.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"read_back": false}}
 	host.mu.Unlock()
@@ -528,6 +536,8 @@ func TestInboxReplyMarksOnlyVisibleAndRepliedMessagesWithoutSwallowingUnseen(t *
 	select {
 	case req := <-readThroughs:
 		t.Fatalf("reply C with read_back=false sent %+v", req)
+	case req := <-readSeens:
+		t.Fatalf("reply C with read_back=false sent seen %+v", req)
 	case req := <-readMarks:
 		t.Fatalf("reply C with read_back=false sent mark %+v", req)
 	case <-time.After(50 * time.Millisecond):
@@ -690,39 +700,41 @@ func postSignedReadThrough(t *testing.T, s *Server, conv InboxConv, p int64, see
 		Stream: "m", Position: p, Badge: p, Badged: true,
 	}}}
 	s.signInboxRead(conv, &m)
-	body := map[string]any{"id": conv.ID, "message_id": m.ID, "position": m.InboxPosition, "seen_ids": ids}
-	if seenOnly {
-		body["seen_only"] = true
-	}
-	b, _ := json.Marshal(body)
+	b, _ := json.Marshal(map[string]any{"id": conv.ID, "message_id": m.ID, "position": m.InboxPosition, "seen_ids": ids})
 	w := httptest.NewRecorder()
-	s.inboxReadThrough(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-through", bytes.NewReader(b)))
+	if seenOnly {
+		s.inboxReadSeen(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-seen", bytes.NewReader(b)))
+	} else {
+		s.inboxReadThrough(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-through", bytes.NewReader(b)))
+	}
 	if w.Code != http.StatusOK {
-		t.Fatalf("read-through: %d %s", w.Code, w.Body)
+		t.Fatalf("read-through(seenOnly=%v): %d %s", seenOnly, w.Code, w.Body)
 	}
 }
 
 // P1-3: Read fails once, then own reply/mobile read moves Feishu's position to tail;
-// undelivered messageIds must survive with Position=-1 and be delivered on replay.
+// undelivered messageIds must survive with Position=-1 and be delivered via MReadSeen on replay.
 func TestInboxReadThroughFailedIDsSurviveSourceAdvance(t *testing.T) {
-	calls := make(chan extproto.ReadThrough, 9)
-	failNext := make(chan bool, 4)
-	failNext <- true
-	failNext <- false
+	throughCalls := make(chan extproto.ReadThrough, 9)
+	seenCalls := make(chan extproto.ReadSeen, 9)
 	s, host, run, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
-		if m != extproto.MReadThrough {
+		switch m {
+		case extproto.MReadThrough:
+			var r extproto.ReadThrough
+			_ = json.Unmarshal(raw, &r)
+			throughCalls <- r
+			return nil, extproto.Errorf("x", "429")
+		case extproto.MReadSeen:
+			var r extproto.ReadSeen
+			_ = json.Unmarshal(raw, &r)
+			seenCalls <- r
+			return struct{}{}, nil
+		default:
 			return extproto.ReadStates{}, nil
 		}
-		var r extproto.ReadThrough
-		_ = json.Unmarshal(raw, &r)
-		calls <- r
-		if <-failNext {
-			return nil, extproto.Errorf("x", "429")
-		}
-		return struct{}{}, nil
 	})
 	postSignedReadThrough(t, s, conv, 13, false, "111", "112", "113")
-	<-calls
+	<-throughCalls
 	for i := 0; i < 100; i++ {
 		c, _ := host.store.conv(conv.ID)
 		if c.PendingReadThrough != nil && c.PendingReadThrough.Attempts == 1 {
@@ -745,10 +757,12 @@ func TestInboxReadThroughFailedIDsSurviveSourceAdvance(t *testing.T) {
 	})
 	run.syncRead(t.Context())
 	select {
-	case req := <-calls:
-		if req.Position != -1 || !reflect.DeepEqual(req.MessageIDs, []string{"111", "112", "113"}) {
-			t.Fatalf("replayed %+v, want pos=-1 ids=[111 112 113]", req)
+	case req := <-seenCalls:
+		if !reflect.DeepEqual(req.MessageIDs, []string{"111", "112", "113"}) {
+			t.Fatalf("replayed %+v, want ids=[111 112 113]", req)
 		}
+	case req := <-throughCalls:
+		t.Fatalf("trimmed replay must use MReadSeen, not MReadThrough: %+v", req)
 	case <-time.After(2 * time.Second):
 		t.Fatal("undelivered message IDs were not replayed after source advance")
 	}
@@ -828,13 +842,13 @@ func TestInboxReadThroughConcurrentSerializeRace(t *testing.T) {
 func TestInboxReadThroughCoalescesInflightAndKeepsNewestIDs(t *testing.T) {
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
-	calls := make(chan extproto.ReadThrough, 4)
+	calls := make(chan extproto.ReadSeen, 4)
 	callNum := 0
 	s, _, _, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
-		if m != extproto.MReadThrough {
+		if m != extproto.MReadSeen {
 			return struct{}{}, nil
 		}
-		var r extproto.ReadThrough
+		var r extproto.ReadSeen
 		_ = json.Unmarshal(raw, &r)
 		callNum++
 		calls <- r
@@ -850,13 +864,13 @@ func TestInboxReadThroughCoalescesInflightAndKeepsNewestIDs(t *testing.T) {
 	close(releaseFirst)
 
 	got1 := <-calls
-	if got1.Position != -1 || !reflect.DeepEqual(got1.MessageIDs, []string{"112"}) {
-		t.Fatalf("first call = %+v, want pos=-1 ids=[112]", got1)
+	if !reflect.DeepEqual(got1.MessageIDs, []string{"112"}) {
+		t.Fatalf("first call = %+v, want ids=[112]", got1)
 	}
 	select {
 	case got2 := <-calls:
-		if got2.Position != -1 || !reflect.DeepEqual(got2.MessageIDs, []string{"114"}) {
-			t.Fatalf("second coalesced call = %+v, want pos=-1 ids=[114]", got2)
+		if !reflect.DeepEqual(got2.MessageIDs, []string{"114"}) {
+			t.Fatalf("second coalesced call = %+v, want ids=[114]", got2)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("in-flight seen IDs did not drain immediately after settlement")
@@ -874,6 +888,102 @@ func TestInboxReadThroughCoalescesInflightAndKeepsNewestIDs(t *testing.T) {
 	}
 }
 
+// r2 P1-1 + P2-1 + P1-2: /api/inbox/read-seen leaves local unread intact and uses
+// dedicated MReadSeen RPC so an older extension returning unknown_method preserves backlog;
+// offline merge delivers contiguous position plus later seen IDs together; off/on survives DB reload.
+func TestInboxReadSeenMixedVersionsAndOfflineMerge(t *testing.T) {
+	// 1. /api/inbox/read-seen on bottom messages leaves unseen unread=5 and uses MReadSeen.
+	seenCalls := make(chan extproto.ReadSeen, 4)
+	throughCalls := make(chan extproto.ReadThrough, 4)
+	s, host, _, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		switch m {
+		case extproto.MReadSeen:
+			var r extproto.ReadSeen
+			_ = json.Unmarshal(raw, &r)
+			seenCalls <- r
+			return struct{}{}, nil
+		case extproto.MReadThrough:
+			var r extproto.ReadThrough
+			_ = json.Unmarshal(raw, &r)
+			throughCalls <- r
+			return struct{}{}, nil
+		default:
+			return struct{}{}, nil
+		}
+	})
+	postSignedReadThrough(t, s, conv, 15, true, "114", "115")
+	select {
+	case req := <-seenCalls:
+		if !reflect.DeepEqual(req.MessageIDs, []string{"114", "115"}) {
+			t.Fatalf("read-seen sent %+v, want [114 115]", req)
+		}
+	case req := <-throughCalls:
+		t.Fatalf("read-seen must not call MReadThrough: %+v", req)
+	case <-time.After(2 * time.Second):
+		t.Fatal("read-seen did not dispatch MReadSeen")
+	}
+	if c, _ := host.store.conv(conv.ID); c.Unread != 5 {
+		t.Fatalf("unseen 11..13 marked read: unread=%d, want 5", c.Unread)
+	}
+
+	// 2. Old extension returning unknown_method for MReadSeen preserves backlog (never drops or sends -1).
+	oldExtMethods := make(chan string, 4)
+	s2, host2, _, conv2 := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		oldExtMethods <- m
+		if m == extproto.MReadSeen {
+			return nil, extproto.Errorf("unknown_method", "%s", m)
+		}
+		return struct{}{}, nil
+	})
+	postSignedReadThrough(t, s2, conv2, 15, true, "114", "115")
+	if got := <-oldExtMethods; got != extproto.MReadSeen {
+		t.Fatalf("old extension received %s, want %s", got, extproto.MReadSeen)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if c, _ := host2.store.conv(conv2.ID); c.PendingReadThrough != nil && c.PendingReadThrough.Attempts == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c, _ := host2.store.conv(conv2.ID); c.PendingReadThrough == nil || !reflect.DeepEqual(c.PendingReadThrough.MessageIDs, []string{"114", "115"}) {
+		t.Fatalf("old extension unknown_method dropped backlog: %+v", c.PendingReadThrough)
+	}
+
+	// 3. Offline merge: contiguous 12 + later bottom 14,15 merges cleanly and delivers all 4 IDs on reconnect.
+	mergedCalls := make(chan extproto.ReadThrough, 4)
+	s3, host3, run3, conv3 := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		if m == extproto.MReadThrough {
+			var r extproto.ReadThrough
+			_ = json.Unmarshal(raw, &r)
+			mergedCalls <- r
+			return struct{}{}, nil
+		}
+		return extproto.ReadStates{}, nil
+	})
+	run3.mu.Lock()
+	run3.proc.State = extStarting
+	run3.mu.Unlock()
+	postSignedReadThrough(t, s3, conv3, 12, false, "111", "112")
+	postSignedReadThrough(t, s3, conv3, 15, true, "114", "115")
+	run3.mu.Lock()
+	run3.proc.State = extRunning
+	run3.mu.Unlock()
+	run3.syncRead(t.Context())
+	select {
+	case req := <-mergedCalls:
+		if req.Position != 12 || !reflect.DeepEqual(req.MessageIDs, []string{"111", "112", "114", "115"}) {
+			t.Fatalf("offline merge sent %+v, want pos=12 ids=[111 112 114 115]", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("offline merged backlog was not flushed on reconnect")
+	}
+	// Reload from DB confirms cleared backlog stays cleared.
+	if c, _ := newExtStore(host3.store.db).conv(conv3.ID); c.PendingReadThrough != nil {
+		t.Fatalf("backlog survived in DB after delivery: %+v", c.PendingReadThrough)
+	}
+}
+
 // P2-4: Reply without read snapshot fields (e.g. prompt-button preview) clears local
 // unread immediately without triggering a Feishu read-mark RPC.
 func TestInboxReplyWithoutSnapshotClearsLocalUnreadWithoutFeishuRPC(t *testing.T) {
@@ -882,7 +992,7 @@ func TestInboxReplyWithoutSnapshotClearsLocalUnreadWithoutFeishuRPC(t *testing.T
 		switch m {
 		case extproto.MChannelSend:
 			return extproto.SendResult{MessageID: "9002"}, nil
-		case extproto.MReadThrough, extproto.MReadMark:
+		case extproto.MReadThrough, extproto.MReadSeen, extproto.MReadMark:
 			readRPCs <- m
 			return struct{}{}, nil
 		default:

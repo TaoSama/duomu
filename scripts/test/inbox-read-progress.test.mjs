@@ -58,23 +58,22 @@ test("a newer source sample replaces provisional unread counts in the same inbox
   assert.equal(apply(conv, receipt).unread, 0);
 });
 
-test("seenMessageIds keeps only displayed peer main-stream messages up to target position", () => {
+test("seenMessageIds keeps only displayed peer main-stream messages and skips excluded IDs", () => {
   const mk = (id, pos, extra = {}) => ({
     id: String(id),
     inbox_position: { stream: "m", position: pos, badge: pos, badged: true },
     ...extra,
   });
   const rows = [
-    mk("100", 100), // already read
+    mk("100", 100), // already reported
     mk("101", 101), // peer seen
     mk("102", 102, { mine: true }), // own
     mk("103", 103, { view: { kind: "recalled" } }), // recalled
     mk("104", 104, { view: { kind: "system" } }), // system
     mk("105", 105, { thread_id: "t1", root_id: "99" }), // topic comment
     mk("106", 106), // peer seen
-    mk("107", 107), // past target
   ];
-  assert.deepEqual([...seenMessageIds(rows, { position: 100, badge: 100 }, 106)], ["101", "106"]);
+  assert.deepEqual([...seenMessageIds(rows, new Set(["100"]))], ["101", "106"]);
 });
 
 test("snapshot for direct reply collects visible messages and replyTo without skipping unseen messages", () => {
@@ -174,4 +173,92 @@ test("control: contiguous 11,12 advances read position and reports seenIds", asy
   assert.equal(writes[0].seenOnly, false);
   assert.equal(writes[0].msgId, "112");
   assert.deepEqual(writes[0].seenIds, ["111", "112"]);
+});
+
+test("bottom then scroll up reports only viewed ranges and never middle unseen messages", async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const st = { vis: [37, 38, 39, 40], focus: true, visible: "visible", w: [] };
+  const wnd = { addEventListener() {} };
+  const doc = { get visibilityState() { return st.visible; }, hasFocus: () => st.focus, addEventListener() {} };
+  vm.runInNewContext(readFileSync(new URL("../../web/inbox-read-progress.js", import.meta.url), "utf8"), {
+    window: wnd, document: doc, setTimeout, clearTimeout, console,
+  });
+  const mk = (p) => ({ id: String(100 + p), inbox_position: { stream: "m", position: p, badge: p, badged: true, proof: "p" + p } });
+  const detail = {
+    conv: { id: "c", read_source: { stream: "m", account: "u", position: 10, last_position: 40, badge: 10, last_badge: 40 } },
+    msgs: Array.from({ length: 40 }, (_, i) => mk(i + 1)),
+  };
+  const ctrl = wnd.duomuInboxReadProgress.bind({
+    current: () => ({
+      detail,
+      list: {
+        getBoundingClientRect: () => ({ top: 0, bottom: 300, height: 300 }),
+        children: st.vis.map((p, i) => ({ dataset: { msgId: String(100 + p) }, getBoundingClientRect: () => ({ top: i * 60, bottom: i * 60 + 60, height: 60 }) })),
+      },
+    }),
+    write: async (id, m, s, o) => { st.w.push({ s: [...s], o: !!o }); return {}; },
+    notify() {},
+  });
+  ctrl.schedule();
+  await wait(350);
+  st.vis = [30, 31];
+  ctrl.schedule();
+  await wait(350);
+  assert.deepEqual(st.w, [
+    { s: ["137", "138", "139", "140"], o: true },
+    { s: ["130", "131"], o: true },
+  ]);
+
+  // Fast scroll reports only rest position; blur/hide before dwell suppresses report.
+  st.w.length = 0;
+  for (let p = 29; p > 20; p--) {
+    st.vis = [p, p + 1];
+    ctrl.schedule();
+    await wait(15);
+  }
+  await wait(350);
+  assert.deepEqual(st.w, [{ s: ["121", "122"], o: true }]);
+
+  for (const [k, v] of [["focus", false], ["visible", "hidden"]]) {
+    st.w.length = 0;
+    st.vis = [18, 19];
+    ctrl.schedule();
+    st[k] = v;
+    await wait(350);
+    assert.equal(st.w.length, 0);
+    assert.equal(ctrl.snapshot("119"), null);
+    st.focus = true;
+    st.visible = "visible";
+  }
+});
+
+test("seenOnly write uses dedicated /api/inbox/read-seen endpoint and ignores 404 on old Hub", async () => {
+  const src = readFileSync(new URL("../../web/app-inbox-state-composer.js", import.meta.url), "utf8");
+  const start = src.indexOf("  async function writeInboxRead(");
+  const end = src.indexOf("  const inboxReadProgress =", start);
+  assert.ok(start >= 0 && end > start, "missing writeInboxRead");
+  const calls = [];
+  const ctx = {
+    shared: {
+      api: async (path, opts) => {
+        calls.push({ path, body: opts?.body });
+        if (path === "/api/inbox/read-seen") {
+          const err = new Error("404 Not Found");
+          err.status = 404;
+          throw err;
+        }
+        return { conv: {} };
+      },
+      refreshInboxUnread() {}, resolveInboxUnread() {}, drawAuto() {}, $: () => null,
+    },
+    duomuInboxReadProgress: { apply: (c) => c },
+    duomuExt: { syncInboxUnreadBadge() {} },
+    inboxDetail: null, inboxCur: "", inboxOpen: () => false,
+    inboxList: { present: () => null },
+    commitInboxConv: async () => {},
+  };
+  const writeInboxRead = vm.runInNewContext(`(() => {\n${src.slice(start, end)}\nreturn writeInboxRead;\n})()`, ctx);
+  const msg15 = { id: "115", inbox_position: { stream: "m", position: 15, badge: 15, badged: true, proof: "p15" } };
+  await assert.rejects(() => writeInboxRead("larkx:123", msg15, ["114", "115"], true), (e) => e.status === 404);
+  assert.deepEqual(calls.map((c) => c.path), ["/api/inbox/read-seen"]);
 });
