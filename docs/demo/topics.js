@@ -446,11 +446,16 @@
     }
     return `<div class="ptt">${body}</div>${manage}`;
   }
+  function orderBarChips(list, filter) {
+    if (!filter || list.length < 2) return list;
+    const idx = list.findIndex((t) => t.name === filter);
+    return idx > 0 ? [list[idx], ...list.slice(0, idx), ...list.slice(idx + 1)] : list;
+  }
   function barHTML(topics, { filter = "", open = false, washes = true, shown = 0, formatTime = null, nowMs = null }, esc) {
     if (!topics.size) return "";
     const current = activeTopics(topics, filter);
     const doneOnly = !current.some((t) => t.state !== "done");
-    const chips = doneOnly ? doneTopics(topics) : current;
+    const chips = orderBarChips(doneOnly ? doneTopics(topics) : current, filter);
     const chip = (t) => {
       const on = filter === t.name;
       const xMark = on ? `<span class="ptx-chip-x" aria-hidden="true">${icon("x")}</span>` : "";
