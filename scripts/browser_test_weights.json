@@ -54,6 +54,7 @@
 "inbox-emoji-doc-card-browser.test.mjs": 23,
 "inbox-emoji-panel-browser.test.mjs": 13,
 "inbox-filters.test.mjs": 9,
+"inbox-load-failure-browser.test.mjs": 36,
 "inbox-loading-shift-browser.test.mjs": 21,
 "inbox-message-hotspots-browser.test.mjs": 14,
 "inbox-profile-browser.test.mjs": 16,
