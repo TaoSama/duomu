@@ -573,7 +573,7 @@ async function openBrowser() {
 
 async function mountDemo(context) {
   const demoJs = await readFile(new URL("demo.js", demoAssets), "utf8");
-  let instrumented = demoJs.replace(
+  const threaded = demoJs.replace(
     '  const pinnedIds = [entries[1].id];',
     `  entries.push(
     entry("user", "回复串 A 首条追问", { at: ago(0.9), re: { entry: entries[0].id, who: "你", text: entries[0].text } }),
@@ -583,16 +583,12 @@ async function mountDemo(context) {
   );
   const pinnedIds = [entries[1].id];`,
   );
-  instrumented = instrumented.replace(
-    'if (p === "/api/super/say") return json({ ok: true, entry: duomuSay(body.text || "", body.re, body.client_id, !!body.answer) });',
-    `if (p === "/api/super/say") {
-      window.__sentSays = window.__sentSays || [];
-      window.__sentSays.push(body);
-      if (typeof window.__onSuperSay === "function") return await window.__onSuperSay(body, json);
-      return json({ ok: true, entry: duomuSay(body.text || "", body.re, body.client_id, !!body.answer) });
-    }`,
-  );
-  assert.notEqual(instrumented, demoJs, "demo.js should expose /api/super/say hook");
+  assert.notEqual(threaded, demoJs, "demo.js no longer has the pinned line that the reply threads go before");
+  const sayRoute = 'if (p === "/api/super/say") {';
+  const instrumented = threaded.replace(sayRoute, `${sayRoute}
+      (window.__sentSays ||= []).push(body);
+      if (typeof window.__onSuperSay === "function") return await window.__onSuperSay(body, json);`);
+  assert.notEqual(instrumented, threaded, "demo.js no longer has the /api/super/say route to watch");
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== demoOrigin) return route.abort();
@@ -625,6 +621,13 @@ async function dispatchPasteText(page, selector, text) {
       el.dispatchEvent(new Event("input", { bubbles: true }));
     }
   }, { selector, text });
+}
+
+// Text typed right before a reload comes back once the hub has confirmed the account, after the cards.
+async function textRestored(page, text) {
+  const input = page.locator("#super-input");
+  for (const end = Date.now() + 5000; await input.inputValue() !== text && Date.now() < end;) await page.waitForTimeout(20);
+  assert.equal(await input.inputValue(), text);
 }
 
 test("browser E2E (desktop 1280x800 & mobile 390x844): long paste collapse, expand/edit, inline, delete, multi-card submit, image paste, zero overflow", { skip: !canRunBrowser }, async (t) => {
@@ -705,7 +708,7 @@ test("browser E2E (desktop 1280x800 & mobile 390x844): long paste collapse, expa
     await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
     await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
     await page.waitForFunction(() => document.querySelectorAll("#super-composer .paste-card").length === 2);
-    assert.equal(await page.locator("#super-input").inputValue(), "请帮我对比这两段日志并查明原因");
+    await textRestored(page, "请帮我对比这两段日志并查明原因");
 
     // Verify bilingual live switch on rendered paste cards
     await page.evaluate(() => window.DuomuI18n.setLang("en"));
@@ -769,13 +772,13 @@ test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 res
     await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
     await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
 
-    // Abort ONLY the first IDB draftFiles.put containing pastes
+    // Abort ONLY the first IndexedDB write that holds a paste card
     await page.evaluate(() => {
       const origPut = IDBObjectStore.prototype.put;
       window.__idbAborted = false;
       IDBObjectStore.prototype.put = function (value, key) {
         const req = origPut.call(this, value, key);
-        if (!window.__idbAborted && this.name === "draftFiles" && value?.pastes?.length) {
+        if (!window.__idbAborted && this.name === "draftParts" && key?.[1] === "pastes" && value.length) {
           window.__idbAborted = true;
           const tx = this.transaction;
           queueMicrotask(() => tx.abort());
@@ -798,7 +801,7 @@ test("browser E2E r1 regressions: P0-1 IDB abort, P0-2 reply-thread HTTP 400 res
     await page.waitForSelector("#super-input", { state: "visible", timeout: 10000 });
     await page.addStyleTag({ content: ".demo-badge { display: none !important; }" });
     await page.waitForFunction(() => document.querySelectorAll("#super-composer .paste-card").length === 1);
-    assert.equal(await page.locator("#super-input").inputValue(), "后续键入不丢卡");
+    await textRestored(page, "后续键入不丢卡");
 
     // P1-1: attach a file and send exact 805-char paste card with no typed text
     await page.locator("#super-input").fill("");

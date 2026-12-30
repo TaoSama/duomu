@@ -83,6 +83,7 @@
 "p0-headless-e2e.test.mjs": 2,
 "page-refresh-browser.test.mjs": 31,
 "page-state-classes-browser.test.mjs": 38,
+"paste-cards.test.mjs": 14,
 "pending-pin-browser.test.mjs": 69,
 "preview-inline-git-diff-browser.test.mjs": 26,
 "project-menu-launch-browser.test.mjs": 10,
