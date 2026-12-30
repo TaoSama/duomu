@@ -359,12 +359,13 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 				// In the worker's workspace, the check below decides which panes
 				// are its own before touching any.
 				if pane != "" && workspaceOfPane(pane) != workspace {
-					_ = sp.s.herdr.SendKeys(closeCtx, pane, "esc")
-					if sp.workerMatchesGeneration(name, w, createdAt) {
-						if err := sp.s.herdr.closeWorkerPane(closeCtx, pane, name, instance); err != nil {
-							log.Printf("worker %s: close pane after hard quota: %v", name, err)
-							stopErr = err
-						}
+					closable, err := sp.s.paneClosableFor(closeCtx, snapshot, pane, workspace == "")
+					if err == nil && closable && sp.workerMatchesGeneration(name, w, createdAt) {
+						err = sp.s.interruptAndClosePane(closeCtx, snapshot, pane)
+					}
+					if err != nil {
+						log.Printf("worker %s: close pane after hard quota: %v", name, err)
+						stopErr = err
 					}
 				}
 				if stopErr == nil && workspace != "" && sp.workerMatchesGeneration(name, w, createdAt) {

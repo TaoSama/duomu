@@ -433,7 +433,7 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 				return larkDelivery{}, false, 0, false
 			}
 			// An answer can arrive after routing.
-			if sp.holdAnsweredConvRetryLocked(t, w.Conv) {
+			if sp.holdAnsweredConvRetryLocked(t) {
 				return larkDelivery{}, false, 0, false
 			}
 		}
@@ -674,6 +674,9 @@ func (sp *Super) deliverBatch(ctx context.Context, target string, list []*Trigge
 		if sp.checkBeforeRetry(ctx, target, pane, list) {
 			return
 		}
+	}
+	if sp.recallAnsweredConvRetries(target, list) {
+		return
 	}
 	var evidence deliveryReceipt
 	var err error

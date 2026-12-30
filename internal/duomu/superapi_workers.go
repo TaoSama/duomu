@@ -559,12 +559,13 @@ func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bo
 						tailText, tailLines = captured, capturedLines
 					}
 				}
-				session, err := s.stopWorkerSessionGuarded(ctx, old, func() bool {
+				stop := s.stopWorkerSessionGuarded
+				if reason == workerStopReasonRetry {
+					stop = s.stopWorkerSessionForRetry
+				}
+				session, err := stop(ctx, old, func() bool {
 					return sp.workerMatchesGeneration(name, wk, createdAt)
 				})
-				if err == nil && reason == workerStopReasonRetry && old.WorkspaceID != "" && sp.workerMatchesGeneration(name, wk, createdAt) {
-					err = s.closeRemainingWorkspacePanes(ctx, old)
-				}
 				sp.mu.Lock()
 				if _, ok := sp.workerMatchesGenerationLocked(name, wk, createdAt); !ok {
 					wk.stopping = false

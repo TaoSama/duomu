@@ -132,13 +132,42 @@ func (sp *Super) failConvRetryOldSessionLocked(t *Trigger, w *Worker, convID str
 	}
 }
 
+// convRetryAnsweredLocked reports whether t is a retried or switched request that
+// already has an answer sent or on its way.
+func (sp *Super) convRetryAnsweredLocked(t *Trigger) (bool, error) {
+	if !t.WaitForConvWorker || (!t.ConvRetried && t.ConvChannel == nil) {
+		return false, nil
+	}
+	_, convID, _ := channelOf(t.Thread)
+	return hasActiveTriggerAnswerExec(sp.db, convID, t.ID)
+}
+
+// recallAnsweredConvRetries is the last check before the prompt is typed:
+// copying attachments can take long enough for an answer to arrive. Nothing has
+// been sent yet, so the whole batch gives up its delivery attempt; answered
+// requests are settled and the others wait for the next tick.
+func (sp *Super) recallAnsweredConvRetries(target string, list []*Trigger) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if !slices.ContainsFunc(list, func(t *Trigger) bool {
+		answered, err := sp.convRetryAnsweredLocked(t)
+		return answered || err != nil
+	}) {
+		return false
+	}
+	sp.finishDeliveryUnreachedLocked(target, list)
+	for _, t := range list {
+		sp.holdAnsweredConvRetryLocked(t)
+	}
+	return true
+}
+
 // holdAnsweredConvRetryLocked reports whether a retried or switched request must
 // not go to a worker, whether or not one is live: it already has an answer sent
 // or on its way, which settles it, or that could not be read, which leaves it
 // queued for the next tick.
-func (sp *Super) holdAnsweredConvRetryLocked(t *Trigger, key string) bool {
-	_, convID, _ := channelOf(t.Thread)
-	answered, err := hasActiveTriggerAnswerExec(sp.db, convID, t.ID)
+func (sp *Super) holdAnsweredConvRetryLocked(t *Trigger) bool {
+	answered, err := sp.convRetryAnsweredLocked(t)
 	if err != nil {
 		log.Printf("conv retry %s: check for a sent answer: %v", t.ID, err)
 		return true
@@ -151,7 +180,7 @@ func (sp *Super) holdAnsweredConvRetryLocked(t *Trigger, key string) bool {
 		tr.Targets = nil
 		tr.ConvChannel = nil
 	}) {
-		sp.clearConvTriggerFailureLocked(key, t.ID)
+		sp.clearConvTriggerFailureLocked(strings.TrimPrefix(t.Thread, extThreadPrefix), t.ID)
 	}
 	return true
 }
@@ -345,12 +374,13 @@ func (sp *Super) stopConvWorkersForRetry(ctx context.Context, targets []convRetr
 			var wpe *workspacePaneStopError
 			if errors.As(err, &wpe) && wpe.pane != "" {
 				paneID = wpe.pane
+			} else {
+				sp.mu.Lock()
+				if live := sp.st.Workers[target.Name]; live != nil && live.PaneID != "" {
+					paneID = live.PaneID
+				}
+				sp.mu.Unlock()
 			}
-			sp.mu.Lock()
-			if live := sp.st.Workers[target.Name]; live != nil && live.PaneID != "" {
-				paneID = live.PaneID
-			}
-			sp.mu.Unlock()
 			return convStopResult{
 				Stopped: false,
 				Worker:  target.Name,

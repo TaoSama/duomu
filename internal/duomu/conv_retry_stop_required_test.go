@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1867,7 +1870,7 @@ func TestConvRetryWorkspaceNonRootPaneMustStopBeforeRetry(t *testing.T) {
 // All four ways to stop (retry button, picked channel, automatic switch, hard
 // quota) follow the same rule.
 func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
-	const userPane, agentPane = "w-user:p2", "w-user:p3"
+	const rootPane, userPane, agentPane = "w-user:p1", "w-user:p2", "w-user:p3"
 	type env struct {
 		f    *fakeHerdr
 		sp   *Super
@@ -1877,7 +1880,7 @@ func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
 		trig *Trigger
 		old  *Worker
 	}
-	setup := func(t *testing.T, agent *fakePane) env {
+	setup := func(t *testing.T, agent, root *fakePane) env {
 		t.Helper()
 		f := newFakeHerdr(t)
 		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
@@ -1895,6 +1898,10 @@ func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
 		if agent != nil {
 			agent.ws = "w-user"
 			f.panes[agentPane] = agent
+		}
+		if root != nil {
+			root.ws = "w-user"
+			f.panes[rootPane] = root
 		}
 		f.mu.Unlock()
 		sp.mu.Lock()
@@ -1943,30 +1950,71 @@ func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
 			e.sp.failWorkerHardQuota(t.Context(), e.old, "API Error: 429 quota exceeded")
 		},
 	}
+	idleShell := func() *fakePane { return &fakePane{status: "unknown", screen: "user@host:~$ ", shellPID: 100} }
+	busyShell := func() *fakePane {
+		return &fakePane{status: "unknown", screen: "user@host:~$ make", shellPID: 100, foregroundPID: 200}
+	}
 	cases := []struct {
 		name        string
 		agent       func() *fakePane
 		wantStopped bool
+		root        func() *fakePane // nil: the root pane is gone
+		plain       bool             // agent is a terminal left by an agent that exited
+		recorded    bool             // only when the record points at the agent pane
+		remembered  string           // pane still remembered under the worker's name
 	}{
-		{"user terminal only", func() *fakePane { return nil }, true},
-		{"same session by name", func() *fakePane { return &fakePane{name: "old-user", kind: "codex", status: "working"} }, true},
-		{"same session by id", func() *fakePane { return &fakePane{kind: "codex", session: "own-session", status: "working"} }, true},
-		{"unnamed agent", func() *fakePane { return &fakePane{kind: "codex", status: "working"} }, false},
-		{"other session under the same name", func() *fakePane {
+		{name: "user terminal only", agent: func() *fakePane { return nil }, wantStopped: true},
+		{name: "same session by name", agent: func() *fakePane { return &fakePane{name: "old-user", kind: "codex", status: "working"} }, wantStopped: true},
+		{name: "same session by id", agent: func() *fakePane { return &fakePane{kind: "codex", session: "own-session", status: "working"} }, wantStopped: true},
+		{name: "unnamed agent", agent: func() *fakePane { return &fakePane{kind: "codex", status: "working"} }},
+		{name: "other session under the same name", agent: func() *fakePane {
 			return &fakePane{name: "old-user", kind: "codex", session: "other-session", status: "working"}
-		}, false},
-		{"other engine", func() *fakePane { return &fakePane{kind: "claude", status: "idle"} }, false},
+		}},
+		{name: "other engine", agent: func() *fakePane { return &fakePane{kind: "claude", status: "idle"} }},
+		{name: "exited to a plain terminal", agent: idleShell, wantStopped: true, plain: true},
+		{name: "same session beside an idle root shell", agent: func() *fakePane {
+			return &fakePane{name: "old-user", kind: "codex", status: "working"}
+		}, wantStopped: true, root: idleShell, recorded: true},
+		{name: "same engine reopened by the user in the root pane", agent: func() *fakePane { return nil },
+			root: func() *fakePane { return &fakePane{kind: "codex", status: "working"} }, remembered: rootPane},
+		{name: "same engine reopened by the user in the followed pane", agent: func() *fakePane {
+			return &fakePane{kind: "codex", status: "working"}
+		}, remembered: agentPane, recorded: true},
+		{name: "own session in the root pane", agent: func() *fakePane { return nil },
+			root: func() *fakePane { return &fakePane{name: "old-user", kind: "codex", status: "idle"} }, wantStopped: true},
+		{name: "same session with an unsent draft", agent: func() *fakePane {
+			return &fakePane{name: "old-user", kind: "codex", status: "idle", screen: "› 还没发出去的话"}
+		}},
+		{name: "same session beside a root shell in use", agent: func() *fakePane {
+			return &fakePane{name: "old-user", kind: "codex", status: "working"}
+		}, root: busyShell, recorded: true},
 	}
-	stops["hard quota with a recorded pane"] = func(t *testing.T, e env, _ bool) {
-		e.sp.mu.Lock()
-		e.old.PaneID = agentPane
-		e.sp.mu.Unlock()
-		e.sp.failWorkerHardQuota(t.Context(), e.old, "API Error: 429 quota exceeded")
+	// The record can follow a session to another pane than the root.
+	recorded := map[string]func(*testing.T, env, bool){}
+	for name, stop := range stops {
+		recorded[name+" with a recorded pane"] = func(t *testing.T, e env, wantStopped bool) {
+			t.Helper()
+			e.sp.mu.Lock()
+			e.old.PaneID = agentPane
+			e.sp.mu.Unlock()
+			stop(t, e, wantStopped)
+		}
 	}
+	maps.Copy(stops, recorded)
 	for name, stop := range stops {
 		for _, tc := range cases {
+			if _, ok := recorded[name]; tc.recorded && !ok {
+				continue
+			}
 			t.Run(name+"/"+tc.name, func(t *testing.T) {
-				e := setup(t, tc.agent())
+				var root *fakePane
+				if tc.root != nil {
+					root = tc.root()
+				}
+				e := setup(t, tc.agent(), root)
+				if tc.remembered != "" {
+					e.sp.s.herdr.Remember(tc.remembered, "old-user")
+				}
 				stop(t, e, tc.wantStopped)
 				for range 2 {
 					e.sp.tick(t.Context())
@@ -1982,13 +2030,16 @@ func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
 				}
 				prompts := 0
 				for id, p := range e.f.panes {
-					if id != userPane && id != agentPane {
+					if id != userPane && id != agentPane && id != rootPane {
 						prompts += len(p.said)
 					}
 				}
 				agent := e.f.panes[agentPane]
+				if tc.remembered == rootPane {
+					agent = e.f.panes[rootPane]
+				}
 				if tc.wantStopped {
-					if agent != nil || prompts != 1 || creates != 1 {
+					if tc.plain != (agent != nil && len(agent.sentKeys) == 0) || e.f.panes[rootPane] != nil || prompts != 1 || creates != 1 {
 						t.Fatalf("want the old session closed and one replacement asked once: agent=%+v prompts=%d creates=%d", agent, prompts, creates)
 					}
 					return
@@ -2002,7 +2053,7 @@ func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
 					t.Fatalf("the old association must be kept: old=%+v trigger=%+v", e.old, e.trig)
 				}
 				if !slices.ContainsFunc(e.sp.st.Entries, func(x *Entry) bool { return strings.Contains(x.Text, convRetryOldSessionRunningMsg) }) &&
-					name != "button" && name != "channel" {
+					!strings.HasPrefix(name, "button") && !strings.HasPrefix(name, "channel") { // those get the 409
 					t.Fatal("want a visible notice that the old session was not stopped")
 				}
 			})
@@ -2117,4 +2168,71 @@ func TestConvRetryAnsweredBeforeReplacementStarts(t *testing.T) {
 			t.Fatal("the same request without an answer must be submitted")
 		}
 	})
+}
+
+// Copying attachments to another computer can take long enough for an answer to
+// arrive after delivery has begun. Nothing may be typed then.
+func TestConvRetryAnsweredWhileAttachmentsUpload(t *testing.T) {
+	for _, tc := range []struct{ name, during, wantStatus string }{
+		{"answered", `INSERT INTO ext_trigger_answers(conv, trigger_id, ref, state, at) SELECT ?, ?, 'ref-1', 'sent', 1`, "delivered"},
+		{"answers unreadable", `ALTER TABLE ext_trigger_answers RENAME TO ext_trigger_answers_away`, "queued"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			hrd := newHerdr("", "test", t.TempDir())
+			hrd.local.Online = true
+			hrd.local.conn.dial = newFakeHerdr(t).dial
+			sp, h, _ := newConvRetryTestEnvWithHerdr(t, hrd)
+			c, r := seedDedicatedLarkConv(t, sp, h, "oc_upload", larkOwner)
+			pane := f.add("w-up", "larkx-up-me", "larkx-up-me", "claude", t.TempDir())
+			f.panes[pane].sim, f.panes[pane].status = true, "idle"
+			image := filepath.Join(t.TempDir(), "image.png")
+			if err := os.WriteFile(image, []byte("test"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			uploads := 0
+			hrd.attach(&Machine{ID: "node", Online: true, conn: &herdrConn{dial: f.dial}, client: &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					if req.URL.Path != "/api/uploads" {
+						writeJSON(rec, http.StatusOK, map[string]any{})
+						return rec.Result(), nil
+					}
+					uploads++
+					var args []any
+					if strings.Contains(tc.during, "?") {
+						args = []any{c.ID, r.ID}
+					}
+					if _, err := sp.db.Exec(tc.during, args...); err != nil {
+						t.Error(err)
+					}
+					writeJSON(rec, http.StatusOK, map[string]any{"path": "/tmp/image.png"})
+					return rec.Result(), nil
+				}),
+			}})
+			w := &Worker{Name: "larkx-up-me", InstanceID: "inst-up", Kind: "claude", Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+				PaneID: join(pane, "node"), WorkspaceID: join("w-up", "node"), Machine: "node", Status: "idle", CreatedAt: time.Now()}
+			sp.mu.Lock()
+			sp.st.Workers[w.Name] = w
+			r.Status, r.WaitForConvWorker, r.ConvRetried = "queued", true, true
+			r.ConvRetryWorker, r.Targets, r.LarkImages = newConvRetryWorkerBinding(w), []string{w.Name}, []string{image}
+			err := sp.flushLocked()
+			sp.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp.deliverWithoutCompact(t.Context(), w.Name, []*Trigger{r})
+
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			if uploads != 1 || len(f.panes[pane].said) != 0 {
+				t.Fatalf("uploads=%d prompts=%q, want 1 upload and nothing typed", uploads, f.panes[pane].said)
+			}
+			if r.Status != tc.wantStatus || len(r.Deliveries) != 0 || w.ConvTrigger != "" {
+				t.Fatalf("want status %s with the attempt released: trigger=%+v ConvTrigger=%q", tc.wantStatus, r, w.ConvTrigger)
+			}
+		})
+	}
 }
