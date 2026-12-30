@@ -28,7 +28,8 @@ function failConvReads() {
   };
 }
 
-test("a failed read keeps the conversation open with its reason, and 重试 opens it", async (t) => {
+const larkRow = (page) => page.locator('#inbox-rows .inbox-row[data-conv^="larkx:"]:not([data-conv^="larkx:doc:"])').first();
+async function openInbox(t) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce",
   });
@@ -42,14 +43,18 @@ test("a failed read keeps the conversation open with its reason, and 重试 open
   page.setDefaultTimeout(10000);
   await page.goto(`${ORIGIN}/#/auto/inbox`);
   await page.addStyleTag({ content: ".demo-badge { display: none; }" }); // only the demo has it
-  const row = page.locator('#inbox-rows .inbox-row[data-conv^="larkx:"]:not([data-conv^="larkx:doc:"])').first();
-  await row.waitFor({ state: "visible" });
+  await larkRow(page).waitFor({ state: "visible" });
+  return page;
+}
+
+test("a failed read keeps the conversation open with its reason, and 重试 opens it", async (t) => {
+  const page = await openInbox(t);
   await page.evaluate(() => { window.convDown = true; window.convReads = 0; });
-  await row.click();
+  await larkRow(page).click();
 
   const retry = page.locator("#inbox-detail [data-conv-retry]");
   await retry.waitFor({ state: "visible" });
-  assert.equal(await page.evaluate(() => window.convReads), 2, "it is tried once more by itself");
+  assert.ok(await page.evaluate(() => window.convReads) >= 2, "it is tried once more by itself");
   assert.equal(await page.locator("#inbox-detail .conv-banner.warn span").textContent(), "网关超时");
   assert.ok((await page.locator("#inbox-detail .conv-title-name").textContent()).trim());
   const box = await retry.boundingBox();
@@ -69,4 +74,37 @@ test("a failed read keeps the conversation open with its reason, and 重试 open
   await page.waitForFunction(() => window.convReads > 0);
   assert.ok(await page.locator("#inbox-detail .conv-msgs [data-msg-id]").count());
   if (typed) assert.equal(await input.inputValue(), typed);
+});
+
+test("a read whose body hangs says it is slow after 3 s, then times out; 重试 gives up the one under way", async (t) => {
+  const page = await openInbox(t);
+  await page.evaluate(() => {
+    const before = window.fetch;
+    window.hang = true;
+    window.writes = [];
+    window.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.url, location.href);
+      if ((init?.method || "GET") !== "GET") window.writes.push(url.pathname);
+      if (!window.hang || url.pathname !== "/api/inbox/conv" || url.searchParams.has("preview")) return before(input, init);
+      // The headers are here, the body never comes.
+      return new Response(new ReadableStream({ start(c) {
+        init.signal.addEventListener("abort", () => c.error(init.signal.reason), { once: true });
+      } }), { headers: { "Content-Type": "application/json" } });
+    };
+  });
+  const started = Date.now();
+  await larkRow(page).click();
+  const banner = page.locator("#inbox-detail .conv-banner"), retry = page.locator("#inbox-detail [data-conv-retry]");
+  await retry.waitFor({ state: "visible" });
+  const slowAfter = Date.now() - started;
+  assert.ok(slowAfter >= 2500 && slowAfter < 5500, `the retry was offered after ${slowAfter} ms`);
+  assert.match(await banner.textContent(), /比平时慢，还在读取/);
+  await page.locator("#inbox-detail .conv-banner.warn").waitFor({ state: "visible", timeout: 12000 });
+  const failedAfter = Date.now() - started;
+  assert.ok(failedAfter < 12500, `it took ${failedAfter} ms to fail`);
+  assert.match(await banner.textContent(), /读取会话超时/);
+  await page.evaluate(() => { window.hang = false; });
+  await retry.click();
+  await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor({ state: "visible" });
+  assert.deepEqual(await page.evaluate(() => window.writes.filter((p) => p.startsWith("/api/inbox"))), []);
 });

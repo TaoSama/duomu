@@ -173,6 +173,8 @@ duomuApp.register(function* (shared) {
     if (b.hasAttribute("data-conv-close")) { (0, shared.leaveInboxLink)(); (0, shared.closeInboxConv)(); return; }
     if (b.hasAttribute("data-conv-retry")) {
       shared.inboxLoadError = "";
+      shared.inboxLoadSlow = false;
+      shared.inboxLoading = null; // one still on its way is given up
       (0, shared.drawAuto)(shared.autoData.inbox);
       await (0, shared.loadConv)(true);
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true);

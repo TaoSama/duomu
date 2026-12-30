@@ -395,9 +395,11 @@ test("conversation banner distinguishes connecting from history failure", () => 
   const failed = ext.convHTML({ conv, msgs: [], history_unavailable: true }, "/ai");
   assert.match(failed, /<div class="conv-banner warn">暂时无法从飞书读取最近消息<\/div>/);
   assert.doesNotMatch(failed, /正在连接飞书/);
+  assert.doesNotMatch(connecting + failed, /暂无消息/, "unread history is not an empty conversation");
 
   const ok = ext.convHTML({ conv, msgs: [], history_unavailable: false }, "/ai");
   assert.doesNotMatch(ok, /正在连接飞书|暂时无法从飞书读取最近消息/);
+  assert.match(ok, /暂无消息/);
 });
 
 test("lark-bot group header shows the dedicated Agent label without the worker technical name", () => {

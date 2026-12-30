@@ -103,7 +103,16 @@ duomuApp.register(function* (shared) {
     if (res.ok && opts.progress && res.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
       data = await readProgressFrames(res.body, opts.progress, opts.incomplete);
     } else if (res.status !== 204) {
-      try { data = await res.json(); } catch { badJSON = true; }
+      try { data = await res.json(); } catch (err) {
+        // The headers came, the rest did not: that is a timeout or a lost line, not a bad answer.
+        const cut = opts.signal?.aborted ? opts.signal.reason : res.ok && err instanceof TypeError ? err : null;
+        if (cut) {
+          if (cut.name !== "AbortError") globalThis.duomuFeedbackDiagnostics?.recordAPI(path, method, 0, now() - started);
+          if (cut === err) err.message = globalThis.DuomuI18n?.t("hub.unreachable") ?? "连不上 hub，请检查网络后重试";
+          throw cut;
+        }
+        badJSON = true;
+      }
     }
     if (typeof opts.bootGen === "number" && typeof shared.authChanged === "function" && shared.authChanged()) throw new Error("the sign-in changed meanwhile"); // boot starts over
     if (res.status === 401) {

@@ -709,3 +709,23 @@ test("boot retry button enforces desktop 32-34px floor across all skins and shar
   assert.match(css, /\.boot-actions\s+\.btn\s*\{\s*height:\s*clamp\(32px,\s*var\(--btn-h\),\s*34px\);/, "desktop boot retry height clamps --btn-h to 32-34px (Linear included)");
   assert.match(css, /@media\s*\(pointer:\s*coarse\)[\s\S]*?\.btn[\s\S]*?::after/, "mobile boot retry inherits shared coarse transparent ::after hit target");
 });
+
+test("a body that never arrives is a timeout or a lost connection, not a malformed answer", async () => {
+  const start = app.indexOf("  let hubsLoaded;"), finish = app.indexOf("  async function readProgressFrames", start);
+  let body;
+  const recorded = [];
+  const context = vm.createContext({
+    fetch: async () => ({ ok: true, status: 200, statusText: "OK", headers: { get: () => "application/json" }, json: () => body() }),
+    noteBuild() {}, showLogin() {}, TypeError, duomuFeedbackDiagnostics: { recordAPI: (path, method, status) => recorded.push(status) },
+  });
+  const api = vm.runInContext(app.slice(start, finish) + "\napi;", context);
+  const ctl = new AbortController();
+  body = async () => { ctl.abort(new DOMException("signal timed out", "TimeoutError")); throw new DOMException("aborted", "AbortError"); };
+  await assert.rejects(api("/api/state", { signal: ctl.signal }), (err) => err.name === "TimeoutError" && err.status === undefined);
+  const left = new AbortController();
+  body = async () => { left.abort(); throw new TypeError("network error"); };
+  await assert.rejects(api("/api/state", { signal: left.signal }), { name: "AbortError" });
+  body = async () => { throw new TypeError("network error"); };
+  await assert.rejects(api("/api/state"), (err) => err instanceof TypeError && /连不上 hub/.test(err.message));
+  assert.deepEqual(recorded, [0, 0], "what the page gave up itself is not an error");
+});

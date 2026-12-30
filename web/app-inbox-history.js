@@ -12,6 +12,7 @@ duomuApp.register(function* (shared) {
     get inboxLoading() { return inboxLoading; }, set inboxLoading(value) { inboxLoading = value; },
     get invalidateInboxConvs() { return invalidateInboxConvs; },
     get loadConv() { return loadConv; },
+    get openingReadsAll() { return openingReadsAll; },
     get setConv() { return setConv; },
     get extConfigure() { return extConfigure; },
     get refreshExtAvatar() { return refreshExtAvatar; },
@@ -201,28 +202,42 @@ duomuApp.register(function* (shared) {
       }
     }
   }
-  // The hub gives the extension 8 s and then answers with what it has. A request
-  // still open after this was lost on the way and would never settle.
-  const INBOX_CONV_TIMEOUT_MS = 12_000;
-  const INBOX_CONV_RETRY_MS = 500;
+  // Usually a read takes 1–1.5 s and rarely 4 s (docs/pitfall/web-latency.md);
+  // one still open long after that was held up on the way. Someone waiting at
+  // an empty page gets two short tries: the extension keeps reading when the
+  // first is given up, so the second finds its answer.
+  const INBOX_CONV_TRY_MS = [6000, 4000];
+  const INBOX_CONV_RETRY_MS = 300;
   const INBOX_CONV_SLOW_MS = 3000;
+  // Behind messages already shown the hub's own 8 s limit may run out first.
+  const INBOX_CONV_REFRESH_MS = 12_000;
   const retryableRead = (err) => !err.status || err.status >= 500 || err.status === 429;
   const readErrorText = (err) => err.name === "TimeoutError"
     ? (globalThis.DuomuI18n?.t("inbox.loadConvTimeout") ?? "读取会话超时") : err.message;
-  async function readConv(url, options, retry) {
+  // Nothing of the conversation is on screen. One that is really empty was read, and stays.
+  const inboxConvBlank = () => !shared.inboxDetail || !!shared.inboxDetail.history_unavailable && !shared.inboxDetail.msgs?.length;
+  async function readConv(url, options, retry, tries = [INBOX_CONV_REFRESH_MS]) {
     const started = Date.now();
     try {
-      const d = await (0, shared.api)(url, { ...options, signal: AbortSignal.timeout(INBOX_CONV_TIMEOUT_MS) });
+      const d = await (0, shared.api)(url, { ...options, signal: AbortSignal.timeout(tries[0]) });
       const elapsed = Date.now() - started;
       if (elapsed >= INBOX_CONV_SLOW_MS) globalThis.duomuFeedbackDiagnostics?.recordAPI(url, options.method || "GET", "slow", elapsed);
+      if (d.history_unavailable && !d.history_connecting && !d.msgs?.length && inboxConvBlank()) {
+        throw new Error(globalThis.DuomuI18n?.t("inbox.larkHistUnavail") ?? "暂时无法从飞书读取最近消息");
+      }
       return d;
     } catch (err) {
-      if (!retryableRead(err) || !retry()) throw err;
+      if (tries.length < 2 || !retryableRead(err) || !retry()) throw err;
       await (0, shared.sleep)(INBOX_CONV_RETRY_MS);
       if (!retry()) throw err;
-      return readConv(url, options, () => false);
+      return { ...await readConv(url, options, retry, tries.slice(1)), retried: true };
     }
   }
+  // Without a read boundary, opening a conversation marks all of it read. That
+  // takes messages on screen, and an answer that came at once: after a second
+  // try nobody can say the reader was still looking.
+  const openingReadsAll = (d) => !!d?.msgs?.length && !d.retried && d.conv.kind !== "doc" && !d.history_unavailable &&
+    (!d.history?.read || !d.conv.read_source);
   let inboxLoading = null;
   let inboxConvEpoch = 0;
   const inboxConvVersions = new Map();
@@ -252,10 +267,15 @@ duomuApp.register(function* (shared) {
     const stale = () => id !== shared.inboxCur || inboxLoading !== request || (inboxConvVersions.get(id) || 0) !== version;
     inboxLoading = request;
     const url = inboxConvURL(id, lang);
-    const entering = !shared.inboxDetail && !shared.inboxLoadError;
+    const waiting = inboxConvBlank() && !shared.inboxLoadError;
+    const slow = waiting && setTimeout(() => {
+      if (stale() || shared.inboxDetail) return;
+      shared.inboxLoadSlow = true;
+      if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
+    }, INBOX_CONV_SLOW_MS);
     const fresh = openDoc
-      ? readConv(url.replace("/conv?", "/conv/open?"), { method: "POST" }, () => false)
-      : readConv(url, {}, () => entering && !stale());
+      ? readConv(url.replace("/conv?", "/conv/open?"), { method: "POST" }, () => false, waiting ? INBOX_CONV_TRY_MS.slice(0, 1) : undefined)
+      : readConv(url, {}, () => !stale(), waiting ? INBOX_CONV_TRY_MS : undefined);
     // The list preview paints immediately. A small local window can arrive
     // next while the history request waits for the extension.
     if (preview && !shared.inboxDetail && (!shared.inboxPreview || shared.inboxPreview.conv.on)) {
@@ -317,11 +337,17 @@ duomuApp.register(function* (shared) {
         if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
         return false;
       }
-      if (shared.inboxDetail) console.debug("refreshing conversation:", err.message);
-      else shared.inboxLoadError = readErrorText(err);
+      if (inboxConvBlank()) {
+        if (shared.inboxDetail) shared.inboxPreview = { conv: shared.inboxDetail.conv };
+        shared.inboxDetail = null;
+        shared.inboxLoadError = readErrorText(err);
+      } else console.debug("refreshing conversation:", err.message);
       return false;
     }).finally(() => {
-      if (inboxLoading === request) inboxLoading = null;
+      clearTimeout(slow);
+      if (inboxLoading !== request) return;
+      inboxLoading = null;
+      shared.inboxLoadSlow = false;
     });
     return request.promise;
   }

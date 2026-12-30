@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
     get inboxCur() { return inboxCur; }, set inboxCur(value) { inboxCur = value; },
     get inboxDetail() { return inboxDetail; }, set inboxDetail(value) { inboxDetail = value; },
     get inboxLoadError() { return inboxLoadError; }, set inboxLoadError(value) { inboxLoadError = value; },
+    get inboxLoadSlow() { return inboxLoadSlow; }, set inboxLoadSlow(value) { inboxLoadSlow = value; },
     get inboxPreview() { return inboxPreview; }, set inboxPreview(value) { inboxPreview = value; },
     get extLogin() { return extLogin; }, set extLogin(value) { extLogin = value; },
     get inboxPreviewSelection() { return inboxPreviewSelection; }, set inboxPreviewSelection(value) { inboxPreviewSelection = value; },
@@ -118,7 +119,7 @@ duomuApp.register(function* (shared) {
   // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
   let inboxCur = "", inboxDetail = null, inboxPreview = null, extLogin = null;
   let inboxPreviewSelection = false;
-  let inboxLoadError = ""; // why the open conversation has nothing to show
+  let inboxLoadError = "", inboxLoadSlow = false; // why the open conversation has nothing to show, or not yet
   let botWizard = null;
   const botPersonal = new Map(), botAgents = new Map();
   let signupAvatar = null;
@@ -258,8 +259,7 @@ duomuApp.register(function* (shared) {
   function engageInboxPreview() {
     if (!inboxPreviewSelection) return;
     inboxPreviewSelection = false;
-    if (inboxDetail && !inboxDetail.history_unavailable &&
-        (!inboxDetail.history?.read || !inboxDetail.conv.read_source)) inboxList.seen(inboxCur);
+    if ((0, shared.openingReadsAll)(inboxDetail)) inboxList.seen(inboxCur);
     scheduleInboxReads();
   }
   const showGitHubInbox = () => inboxOpen() && selectedInboxChannel() === "github" && !!shared.autoData.inbox?.channels?.github;

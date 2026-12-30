@@ -179,7 +179,7 @@
 .conv-banner.info a:hover { text-decoration: underline; }
 .conv-banner.warn { background: var(--attn-soft); color: var(--attn); }
 .conv-banner.warn > .ext-out { margin-top: 0; overflow-wrap: anywhere; }
-.conv-banner.warn :is(.icon-btn, [data-conv-retry]) { margin-inline-start: auto; }
+.conv-banner.warn .icon-btn, .conv-banner > [data-conv-retry] { margin-inline-start: auto; }
 .inbox-channel-banner {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
   gap: 4px 8px; flex: none; border: 0; border-radius: calc(9px * var(--round));

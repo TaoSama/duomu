@@ -54,6 +54,7 @@ duomuApp.register(function* (shared) {
     shared.inboxCfgOpen = false;
     shared.inboxSentBanner = "";
     shared.inboxLoadError = "";
+    shared.inboxLoadSlow = false;
     if (switching) {
       if (prevId) globalThis.duomuInboxMention?.clear?.(prevId);
       globalThis.duomuInboxMention?.clear?.(id);
@@ -112,8 +113,7 @@ duomuApp.register(function* (shared) {
         return;
       }
       (0, shared.resolveInboxUnread)(shared.inboxDetail, true);
-      if (!shared.inboxPreviewSelection && !legacySeen && shared.inboxDetail && shared.inboxDetail.conv.kind !== "doc" && !shared.inboxDetail.history_unavailable &&
-          (!shared.inboxDetail.history?.read || !shared.inboxDetail.conv.read_source)) shared.inboxList.seen(id);
+      if (!shared.inboxPreviewSelection && !legacySeen && (0, shared.openingReadsAll)(shared.inboxDetail)) shared.inboxList.seen(id);
       if (openDoc && shared.inboxDetail?.conv.kind === "doc") {
         void fetchAuto("inbox").then(() => {
           if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox, null, true);

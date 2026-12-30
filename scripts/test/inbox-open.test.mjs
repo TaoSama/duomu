@@ -11,7 +11,7 @@ const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a
 function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
   const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [], merges = [], progress = [];
-  const previewDelays = [];
+  const previewDelays = [], slowTimers = [];
   let messages = null;
   const makeButton = () => {
     const classes = new Set();
@@ -44,7 +44,7 @@ function fixture(ids = ["one", "two"]) {
       return new Promise((resolve, reject) => requests.push({ path, options, resolve, reject }));
     },
     autoTimer: null, wbInboxSelectFirst: false, inboxSearchRequest: null,
-    inboxSearchTimer: null, clearInterval() {}, clearTimeout() {},
+    inboxSearchTimer: null, clearInterval() {}, clearTimeout() {}, setTimeout: (fn, ms) => slowTimers.push({ fn, ms }),
     $: (selector) => {
       if (selector === "#inbox-detail .lark-topic-feed") return messages?.classList.contains("lark-topic-feed") ? messages : null;
       if (selector === "#inbox-detail .conv-msgs") return messages;
@@ -89,12 +89,12 @@ function fixture(ids = ["one", "two"]) {
     section("  function closeWorkbenchInbox(", "  // Warm the other tabs"),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, detailNow: () => inboxDetail, loadErrorNow: () => inboxLoadError, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, detailNow: () => inboxDetail, loadErrorNow: () => inboxLoadError, loadSlowNow: () => inboxLoadSlow, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton, mentionButton, bottomButton, previewDelays,
+  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton, mentionButton, bottomButton, previewDelays, slowTimers,
     showMention: (id) => { hasMention = true; run.setMention(id); },
     delayScroll: () => { holdScroll = true; },
     finishScroll: () => { holdScroll = false; finishScroll(); },
@@ -633,13 +633,18 @@ test("connecting transitions to failure and recovers to full history on initial 
 
   const fail = f.loadConv();
   f.reads[1].resolve({ conv: { ...f.convs[0] }, msgs: [], history_unavailable: true });
+  await tick();
+  f.previewDelays.shift()();
+  await tick();
+  f.reads[2].resolve({ conv: { ...f.convs[0] }, msgs: [], history_unavailable: true });
   await fail;
+  assert.equal(f.detailNow(), null, "with nothing to show it is a failure with a retry");
+  assert.match(f.loadErrorNow(), /暂时无法/);
   f.openInboxConv("one");
-  assert.equal(f.draws.at(-1).detail.history_connecting, undefined);
-  assert.equal(f.draws.at(-1).detail.history_unavailable, true);
+  assert.equal(f.loadErrorNow(), "");
 
   const recover = f.loaded();
-  f.reads[2].resolve(f.detail(0, "已恢复", true));
+  f.reads[3].resolve(f.detail(0, "已恢复", true));
   await recover;
   assert.equal(f.draws.at(-1).detail.msgs[0].text, "已恢复");
   assert.equal(f.draws.at(-1).detail.history_unavailable, undefined);
@@ -758,7 +763,56 @@ test("a retry that succeeds opens the conversation as usual", async () => {
   f.reads[1].resolve(f.detail(0, "history"));
   await opening;
   assert.equal(f.draws.at(-1).detail.msgs[0].text, "history");
+  assert.deepEqual(f.seen, [], "a second try must not mark the whole conversation read");
+});
+
+test("an empty conversation without a read boundary is not marked read by opening it", async () => {
+  const f = fixture();
+  const opening = f.openInboxConv("one");
+  f.reads[0].resolve({ ...f.detail(0, ""), msgs: [] });
+  await opening;
+  assert.deepEqual(f.seen, []);
+  assert.equal(f.loadErrorNow(), "");
+  assert.equal(f.draws.at(-1).detail.msgs.length, 0, "a conversation that is really empty shows as empty");
+  const poll = f.loadConv();
+  f.reads[1].reject(new TypeError("Failed to fetch"));
+  await poll;
+  assert.equal(f.detailNow().msgs.length, 0, "and still does when a poll fails");
+  assert.equal(f.loadErrorNow(), "");
+});
+
+test("an unavailable answer with nothing to show is a failure: tried again, then a reason", async () => {
+  const f = fixture();
+  const nothing = () => ({ conv: { ...f.convs[0] }, msgs: [], history_unavailable: true });
+  const opening = f.openInboxConv("one");
+  f.reads[0].resolve(nothing());
+  await tick();
+  assert.equal(f.draws.at(-1).detail, null);
+  f.previewDelays.shift()();
+  await tick();
+  assert.equal(f.reads.length, 2);
+  f.reads[1].resolve(nothing());
+  await opening;
+  assert.match(f.loadErrorNow(), /暂时无法/);
+  assert.equal(f.detailNow(), null);
+  assert.deepEqual(f.seen, []);
+});
+
+test("a slow read says so after a while and stops saying it once it lands", async () => {
+  const f = fixture();
+  const opening = f.openInboxConv("one");
+  assert.equal(f.loadSlowNow(), false);
+  f.slowTimers[0].fn();
+  assert.equal(f.slowTimers[0].ms, 3000);
+  assert.equal(f.loadSlowNow(), true);
+  f.reads[0].resolve(f.detail(0, "history"));
+  await opening;
+  assert.equal(f.loadSlowNow(), false);
   assert.deepEqual(f.seen, ["one"]);
+  f.openInboxConv("two");
+  f.openInboxConv("one");
+  f.slowTimers[1].fn();
+  assert.equal(f.loadSlowNow(), false, "the timer of a conversation that was left does nothing");
 });
 
 test("a failed refresh keeps the messages on screen and never marks the conversation read", async () => {
