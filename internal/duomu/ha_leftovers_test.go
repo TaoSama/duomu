@@ -23,7 +23,9 @@ func standbyLeftovers(t *testing.T, dir string) []string {
 // next start removes that, but not while the snapshot is still being written.
 func TestHAStandbyRemovesTheSnapshotOfAKilledPull(t *testing.T) {
 	if dir := os.Getenv(standbyPullChildEnv); dir != "" {
-		must(t, (&Super{dir: dir}).acquireHubLiveLock()) // as every running hub does
+		sp := &Super{dir: dir}
+		must(t, sp.acquireHubLiveLock()) // as every running hub does
+		defer sp.releaseHubLiveLock()    // keeps it, and with it the lock, from being collected
 		m := newHAManager(nil, nil, dir, HAOptions{Standby: true, PeerToken: "peer"})
 		to, err := ensureNoSymlinkSubdir(dir, haStandbySubdir)
 		must(t, err)
