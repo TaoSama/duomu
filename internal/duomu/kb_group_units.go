@@ -335,7 +335,9 @@ func kbGroupUnits(ctx context.Context, db *sql.DB, now time.Time, policy *kbGrou
 				sources = append(sources, s.ID)
 			}
 			r := kbGroupResult{Title: title, Text: text, Day: p.When}
-			units = append(units, l.unit("point:"+id+"/"+p.ID, id, r, sources))
+			u := l.unit("point:"+id+"/"+p.ID, id, r, sources)
+			u.written = []string{p.Text, p.Why}
+			units = append(units, u)
 		}
 	}
 
@@ -365,29 +367,39 @@ func kbGroupUnits(ctx context.Context, db *sql.DB, now time.Time, policy *kbGrou
 // kbGroupArchives reads conversations, each at most once per question.
 type kbGroupArchives struct {
 	store *kbStore
-	read  map[string]string
+	read  map[string]kbGroupArchive // by path
 }
 
-// quoted tells whether the text is something a person wrote in one of the
-// conversations it came from: some lines of a project are stored word for word.
-func (a *kbGroupArchives) quoted(u *kbGroupUnit) (bool, error) {
-	text := kbNormName(u.Text)
-	if text == "" {
-		return false, nil // a document without a summary
+type kbGroupArchive struct {
+	body string
+	err  error
+}
+
+// withhold tells whether the text is something a person wrote in one of the
+// conversations it came from: some lines are stored word for word.
+func (a *kbGroupArchives) withhold(u *kbGroupUnit) string {
+	var written []string
+	for _, s := range append(slices.Clone(u.written), u.Text) {
+		if s = kbNormName(s); s != "" { // a document can be without a summary
+			written = append(written, s)
+		}
+	}
+	if len(written) == 0 {
+		return ""
 	}
 	for _, path := range u.paths {
-		body, ok := a.read[path]
+		archive, ok := a.read[path]
 		if !ok {
 			raw, err := a.store.readText(path)
-			if err != nil {
-				return false, err
-			}
-			body = kbNormName(string(raw))
-			a.read[path] = body
+			archive = kbGroupArchive{kbNormName(string(raw)), err}
+			a.read[path] = archive
 		}
-		if strings.Contains(body, text) {
-			return true, nil
+		if archive.err != nil {
+			return kbGroupUnreadable
+		}
+		if slices.ContainsFunc(written, func(s string) bool { return strings.Contains(archive.body, s) }) {
+			return kbGroupQuoted
 		}
 	}
-	return false, nil
+	return ""
 }

@@ -580,6 +580,60 @@ func TestKBGroupLinksToDocumentsThatAreNotGiven(t *testing.T) {
 	})
 }
 
+// The checks that read the conversations count for the links as well.
+func TestKBGroupLinksToDocumentsRefusedByTheirConversation(t *testing.T) {
+	const said = "压测这事我先说两句" // in every conversation of the rig
+	for name, tc := range map[string]struct {
+		from, note, reason string
+		change             func(kbGroupRig)
+	}{
+		"quoted from the same group": {"open", said, kbGroupQuoted, func(kbGroupRig) {}},
+		"another group's conversation is gone": {"second", "压测方案摘要", kbGroupUnreadable, func(r kbGroupRig) {
+			r.exec(`UPDATE kb_objects SET path='chats/gone.md' WHERE object_id=?`, kbGroupChatID("second"))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newKBGroupRig(t)
+			r.chat("second", "group", "另一个群")
+			open := kbGroupChatID("open")
+			r.doc("doc", "压测方案", kbGroupTestDoc, tc.note, tc.from)
+			// Links to the document only by way of another one.
+			r.doc("other", "压测报告", "https://example.feishu.cn/docx/DocTokenExample02", "压测报告，方案见 "+kbGroupTestDoc, "open")
+			r.project("p", "压测", [2]string{open, "压测公开进展"}, [2]string{open, "压测整理好的进展见 " + kbGroupTestDoc},
+				[2]string{open, "压测报告见 https://example.feishu.cn/docx/DocTokenExample02"})
+			r.topic("t", "压测经验", map[string][]string{"压测要点见 " + kbGroupTestDoc: {open}})
+			tc.change(r)
+			r.mark("")
+			body := r.search("压测")
+			if !strings.Contains(body, "压测公开进展") {
+				t.Errorf("the line without a link is missing: %s", body)
+			}
+			for _, hidden := range []string{"DocTokenExample", tc.note, "整理好的进展", "压测要点", "压测报告"} {
+				if strings.Contains(body, hidden) {
+					t.Errorf("%q is given: %s", hidden, body)
+				}
+			}
+			if _, raw := r.lastLog(); !strings.Contains(raw, tc.reason) {
+				t.Errorf("the log does not tell %q:\n%s", tc.reason, raw)
+			}
+		})
+	}
+}
+
+// The heading and the reason next to a quotation don't make it another text.
+func TestKBGroupQuotedPoint(t *testing.T) {
+	const said = "压测这事我先说两句"
+	r := newKBGroupRig(t)
+	open := kbGroupChatID("open")
+	r.topic("t", "压测经验", map[string][]string{said: {open}, "压测整理好的要点": {open}, "压测另一个要点": {open}})
+	r.exec(`UPDATE kb_topic_points SET why=? WHERE point_id='压测另一个要点'`, said)
+	r.mark("")
+	body := r.search("压测")
+	if !strings.Contains(body, "压测整理好的要点") || strings.Contains(body, said) {
+		t.Errorf("given %s", body)
+	}
+}
+
 // A title that isn't given can still be what a group itself wrote. That line is
 // given if all it comes from may be, and not at all otherwise.
 func TestKBGroupWordsOfAWithheldTitle(t *testing.T) {
