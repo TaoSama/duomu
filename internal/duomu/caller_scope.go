@@ -47,6 +47,9 @@ type extCallerScope struct {
 	Restricted             bool
 	External               bool // matches paneCaller(r, pane, true)
 	HasNonOwnerLarkRequest bool
+	OwnerRequest           string // the owner's own Feishu request it works on, see ownerFeishuRequestLocked
+	OwnerThread            string // the conversation OwnerRequest came from
+	OwnerTurn              bool   // it is the assistant answering OwnerRequest
 	draftMachine           string
 	draft                  *Trigger
 	AllowedConvs           map[string]bool            // conv IDs e.g. "larkx:chat_example_123"
@@ -330,6 +333,9 @@ func (sp *Super) workerCallerScopeLocked(w *Worker) extCallerScope {
 		if strings.HasPrefix(id, extThreadPrefix) && slices.Contains(th.Subscribers, w.Name) {
 			sc.allowThread(id)
 		}
+	}
+	if t := sp.ownerFeishuRequestLocked(w); t != nil {
+		sc.Tier, sc.OwnerRequest, sc.OwnerThread, sc.OwnerTurn = callerTierOwner, t.ID, t.Thread, w.ConvTrigger != ""
 	}
 	return sc
 }
@@ -1063,9 +1069,23 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 	return nil
 }
 
+// isPrivateAsk: questions asked privately in the workbench never leave it.
+func (sp *Super) isPrivateAsk(id string) bool {
+	if id == wbAskThread || strings.HasPrefix(id, wbAskIDPrefix) {
+		return true
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	t := sp.lookupTriggerLocked(id)
+	return t != nil && (t.Thread == wbAskThread || t.Source == wbAskSource)
+}
+
 // ShowForScope enforces caller session boundaries on GET /api/super/show/{id}.
 // Returns (output, HTTP status code).
 func (sp *Super) ShowForScope(ctx context.Context, id string, before int64, scope extCallerScope) (string, int) {
+	if scope.OwnerRequest != "" && sp.isPrivateAsk(id) {
+		return "", http.StatusForbidden
+	}
 	if scope.Tier == callerTierOwner || (scope.Tier == callerTierOwnerExt && !scope.IsWorker) {
 		if out, ok := sp.Show(ctx, id, before); ok {
 			return out, http.StatusOK

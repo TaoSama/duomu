@@ -293,6 +293,13 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 			vars["agent"] = "助手未知"
 		}
 	}
+	var confirmIDs []string
+	if conv.Ext == larkxID && kind == extproto.KindAnswer && anchorErr == nil && trig != "" {
+		var note string
+		if note, confirmIDs = h.ownerConfirmText(conv.askOf(topic), trig); note != "" {
+			text = strings.TrimSpace(text + "\n\n" + note)
+		}
+	}
 	started := ask.AskAt
 	if conv.Ext == larkxID && !workerRequest && ri.StartedAt.After(started) {
 		started = ri.StartedAt
@@ -400,6 +407,7 @@ func (h *extHost) sendOutMessageInternal(thread, text, kind string, ri runInfo, 
 	if reused {
 		return saved, true, wakeTimer, nil
 	}
+	h.markOwnerConfirmsShown(convID, topic, saved.Ref, confirmIDs)
 	display := full
 	if imageOnly {
 		text = inboxFilesSummary(files)

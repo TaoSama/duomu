@@ -65,7 +65,7 @@ func TestDedicatedConvExtHintsAndBoundaries(t *testing.T) {
 		mode     string
 		wantHint bool
 	}{
-		{name: "owner Feishu dedicated worker gets read-only ext hint", mode: larkOwner, wantHint: true},
+		{name: "owner Feishu dedicated worker gets its own prompt", mode: larkOwner, wantHint: true},
 		{name: "restricted third-party dedicated worker does not get ext hint", mode: larkRestricted, wantHint: false},
 		{name: "allowed non-owner dedicated worker does not get ext hint", mode: larkAllowed, wantHint: false},
 	} {
@@ -83,13 +83,13 @@ func TestDedicatedConvExtHintsAndBoundaries(t *testing.T) {
 			}
 			d.writePromptForAnchor(&b, tr, tr.ID, nil, "larkx-test", "duomu")
 			prompt := b.String()
-			hasExt := strings.Contains(prompt, "ext list") && strings.Contains(prompt, "ext do")
+			hasExt := strings.Contains(prompt, "ext do")
 			if hasExt != tc.wantHint {
 				t.Fatalf("mode=%s hasExt=%v, want %v\nprompt:\n%s", tc.mode, hasExt, tc.wantHint, prompt)
 			}
 			if tc.wantHint {
-				if !strings.Contains(prompt, "只读") || strings.Contains(prompt, "写动作") {
-					t.Fatalf("owner Feishu ext hint must stay strictly read-only:\n%s", prompt)
+				if !strings.Contains(prompt, "要确认的会先被拦下") {
+					t.Fatalf("owner Feishu prompt must say that sending elsewhere is confirmed first:\n%s", prompt)
 				}
 			}
 			if tc.mode == larkRestricted && !strings.Contains(prompt, "当前是受限请求") {

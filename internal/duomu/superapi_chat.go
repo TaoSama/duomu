@@ -342,6 +342,9 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		}
 		body.Thread = c.thread()
 	}
+	if !s.ownerMayAddress(w, r, body.Thread) {
+		return
+	}
 	if draftID, ok := strings.CutPrefix(body.Thread, draftThreadPrefix); ok && s.ext != nil {
 		accepted, err := s.ext.settleDraft(draftID, body.Text, "")
 		if errors.Is(err, errDraftResultConflict) {

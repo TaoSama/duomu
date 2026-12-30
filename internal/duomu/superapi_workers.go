@@ -89,6 +89,10 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	if sc, ok := s.ownerFeishuScope(r); ok {
+		// The result finds its way back to the message being answered.
+		body.By, body.Re = sc.Who, &sc.OwnerRequest
+	}
 	if body.Parent != "" {
 		leaderHTTPError(w, http.StatusForbidden, "请在当前 Leader 会话内使用 --parent")
 		return

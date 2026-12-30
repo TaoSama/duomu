@@ -438,6 +438,31 @@ func isMachineResourceRoute(r *http.Request) bool {
 	return false
 }
 
+// isDispatchRoute is the part of the control plane the owner's own Feishu
+// assistant shares with the Router.
+func isDispatchRoute(r *http.Request) bool {
+	switch p := r.URL.Path; p {
+	case "/api/super/spawn", "/api/super/send", "/api/super/stop", "/api/super/timers":
+		return true
+	default: // not editing: that could point a timer at another chat
+		return isSingleSegmentPath(p, "/api/super/timers/", "/pause") || isSingleSegmentPath(p, "/api/super/timers/", "/resume") ||
+			isSingleSegmentPath(p, "/api/super/timers/", "/delete")
+	}
+}
+
+// isOwnerRequestWrite lists what a worker on the owner's Feishu request may
+// change. The rest includes speaking or deciding as the owner in the main
+// chat, which would get around owner_confirm.go, and rules, notes and settings.
+func isOwnerRequestWrite(r *http.Request) bool {
+	switch p := r.URL.Path; p {
+	case "/api/super/reply", "/api/super/reply-files", "/api/super/task", "/api/super/task/delivery",
+		"/api/super/kb/note", "/api/super/lark-artifact/read", "/api/super/lark-artifact/lookup":
+		return true
+	default:
+		return isScopedWorkerAllowedRoute(r) || strings.HasPrefix(p, replyFilesXferPath)
+	}
+}
+
 func isRouterControlPlaneRoute(r *http.Request) bool {
 	p := r.URL.Path
 	switch {
@@ -494,9 +519,14 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 			return http.StatusForbidden
 		}
 		sc := sp.workerCallerScopeLocked(w)
-		isolated := workerUsesIsolatedHomeLocked(w)
 		sp.mu.Unlock()
-		if sc.enforceConvScope() || isolated {
+		if sc.OwnerRequest != "" && r.Method != http.MethodGet {
+			if isOwnerRequestWrite(r) || (sc.OwnerTurn && isDispatchRoute(r)) {
+				return 0
+			}
+			return http.StatusForbidden
+		}
+		if sc.enforceConvScope() {
 			if isScopedWorkerAllowedRoute(r) {
 				return 0
 			}

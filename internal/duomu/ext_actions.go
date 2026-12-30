@@ -102,7 +102,7 @@ func (s *Server) extDoForMachine(w http.ResponseWriter, r *http.Request, draftMa
 			switch e.Code {
 			case extproto.ErrInvalidParams, errRefused, extproto.ErrMessageRecalled:
 				code = 400
-			case errScopeRefused:
+			case errScopeRefused, errNeedsConfirm:
 				code = http.StatusForbidden
 			}
 		}
@@ -153,6 +153,14 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		return nil, extproto.Errorf(errRefused, "%s's actions that change something are turned off in 接入", id)
 	}
 	ensureMap(&args)
+	confirmed := false
+	if confirm := actionString(args, confirmArg); confirm != "" && scope != nil && scope.OwnerRequest != "" {
+		var err error
+		if args, err = h.takeOwnerConfirm(id, name, confirm, scope); err != nil {
+			return nil, err
+		}
+		confirmed = true
+	}
 	if scope != nil {
 		if err := h.checkExtActionScope(id, name, args, *scope); err != nil {
 			return nil, err
@@ -165,6 +173,12 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		if err := h.precheckExtActionMessageTopic(ctx, r, id, name, args, *scope); err != nil {
 			return nil, err
 		}
+	}
+	if isLarkExtension(id) && !a.Readonly && larkCredentialType(fmt.Sprint(args)) != "" {
+		return nil, extproto.Errorf(errRefused, "%v", errLarkCredential)
+	}
+	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
+		return nil, h.askOwnerConfirm(id, name, args, scope)
 	}
 	if m.Runtime.Feature == featureUsage {
 		ctx, cancel := context.WithTimeout(ctx, h.usageActionWait(a, name, args))

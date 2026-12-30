@@ -556,6 +556,12 @@ class RequestContextTests(unittest.TestCase):
         self.assertEqual(ctx[-1]["id"], "24")
         self.assertTrue(all(int(ctx[i]["id"]) < int(ctx[i + 1]["id"]) for i in range(len(ctx) - 1)))
 
+        # The account owner's own request carries more of the chat.
+        self.adapter.me = str(raw["from_id"])
+        ctx = self.adapter.normalize({**raw, "msg_id": "95"})["context"]
+        self.assertEqual(len(ctx), 15)
+        self.adapter.me = "someone_else"
+
         # Single oversized message must strictly stay within the per-row rune limit.
         self.adapter.history.recent = lambda chat: [
             {"id": "88", "sender": "u_a", "sender_name": "甲", "owner": False,

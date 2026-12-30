@@ -209,6 +209,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		larkText = reqStr
 	}
 
+	ownerSaw := h.ownerSaw(c.askOf(topic).Confirms, in.At)
 	prevSeq := sp.st.Seq
 	// Resolve classifier gates before opening the transaction: hook lookup
 	// takes extension/provider locks whose holders may need this DB connection.
@@ -292,6 +293,9 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		t, th = sp.prepareTriggerLocked("ext:"+c.Ext, c.threadOf(topic), from, text, "ext:"+c.ID+":"+in.ID, "", in.ID)
 		if t != nil {
 			applyTriggerContextWindow(t, &ctxWin)
+			if c.Ext == larkxID && larkReq.Actor == larkOwner && t.Status != "ignored" {
+				c.setAsk(topic, func(a *ConvAsk) { t.OwnerApproved = a.settleOwnerConfirms(reqStr, now, ownerSaw) })
+			}
 			if larkReq != nil {
 				reqCopy := *larkReq
 				t.LarkRequest = &reqCopy

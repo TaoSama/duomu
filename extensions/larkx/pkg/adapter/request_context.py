@@ -16,6 +16,8 @@ log = logging.getLogger("larkx")
 REQUEST_IMAGES = 4
 CHAT_CONTEXT_MSGS = 10
 CHAT_CONTEXT_CHARS = 4000
+OWNER_CONTEXT_MSGS = 50
+OWNER_CONTEXT_CHARS = 20000
 CHAT_CONTEXT_ROW_CHARS = 1000
 GROUP_TIMELINE_MSGS = 6
 GROUP_TIMELINE_CHARS = 1500
@@ -407,12 +409,13 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
             if rid:
                 excluded.add(rid)
         group_timeline = in_topic or topic_mode
+        chat_limits = (OWNER_CONTEXT_MSGS, OWNER_CONTEXT_CHARS) if out.get("owner") else (CHAT_CONTEXT_MSGS, CHAT_CONTEXT_CHARS)
         timeline, omitted = _chat_context_rows(
             chat_rows, excluded, M=M, adapter=adapter, chat=chat,
             exclude_root=root if in_topic else "", p2p=False if group_timeline else p2p,
             topic_mode=group_timeline, cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
-            max_msgs=GROUP_TIMELINE_MSGS if group_timeline else CHAT_CONTEXT_MSGS,
-            max_chars=GROUP_TIMELINE_CHARS if group_timeline else CHAT_CONTEXT_CHARS,
+            max_msgs=GROUP_TIMELINE_MSGS if group_timeline else chat_limits[0],
+            max_chars=GROUP_TIMELINE_CHARS if group_timeline else chat_limits[1],
             row_chars=GROUP_TIMELINE_ROW_CHARS if group_timeline else CHAT_CONTEXT_ROW_CHARS,
             scope="chat" if group_timeline else "",
             max_age=GROUP_TIMELINE_MAX_AGE if group_timeline else 0,

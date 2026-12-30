@@ -221,6 +221,9 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	if !s.ownerMayAddress(w, r, body.Thread) {
+		return
+	}
 	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, s.sup.now())
 	if err != nil || strings.TrimSpace(body.Text) == "" {
 		msg := "text is required"

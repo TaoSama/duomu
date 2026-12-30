@@ -92,6 +92,8 @@ type Worker struct {
 	FallbackGen       uint64    `json:"fallback_gen,omitempty"`
 	LastFailedTrigger string    `json:"last_failed_trigger,omitempty"`
 	Restricted        bool      `json:"restricted,omitempty"`
+	// OwnerSession answers only the account owner in its Feishu conversation, see servesOwner.
+	OwnerSession bool `json:"owner_session,omitempty"`
 	AskPermissions   bool      `json:"ask_permissions,omitempty"`
 	RestrictedLaunch bool      `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions
 	// DraftTrigger identifies a dedicated draft turn independently of the in-memory draft's lifetime.
