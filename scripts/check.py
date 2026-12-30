@@ -229,6 +229,7 @@ BROWSER_TESTS = (
     "scripts/test/page-scripts-browser.test.mjs",
     "scripts/test/today-inline-capture-browser.test.mjs",
     "scripts/test/mobile-composer-spacing-browser.test.mjs",
+    "scripts/test/mobile-composer-tighter-gaps-browser.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
