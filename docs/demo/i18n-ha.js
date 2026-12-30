@@ -114,7 +114,7 @@ globalThis.DuomuI18n?.add({
   "ha.graceShortAuto": ["{min}m 容忍", "{min}m grace"],
   "ha.graceDescAuto": ["持续不可达满 {min} 分钟且取得租约后才切备。", "Switches only after {min}m sustained outage and lease acquisition."],
   "ha.graceDescManual": ["仅手动触发切备，失联时不自动切换。", "Manual cutover only; never switches automatically."],
-  "ha.coldDesc": ["定时保存 herd.db 与配置快照（目标 RPO 天/周级），静置不启服务，仅手动冷启恢复。", "Saves scheduled herd.db and config snapshots (daily/weekly RPO target); stays idle until manual cold start."],
+  "ha.coldDesc": ["定时保存 herd.db 与配置快照，静置不启服务，仅手动冷启恢复。", "Saves scheduled herd.db and config snapshots; stays idle until manual cold start."],
   "ha.coldDailyOpt": ["每天", "Daily"],
   "ha.coldWeeklyOpt": ["每周", "Weekly"],
   "ha.coldSnapBtn": ["立即快照", "Snapshot now"],
