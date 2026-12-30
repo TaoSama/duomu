@@ -207,7 +207,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		text := reply.text
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		msg := sp.workerAgentError(ctx, &snapshot, text)
-		if !reply.running || msg != "" {
+		if reply.turn != turnOpen || msg != "" {
 			sp.mu.Lock()
 			endWait()
 			sp.mu.Unlock()
@@ -262,7 +262,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
 			return
 		}
-		if reply.running {
+		if reply.turn == turnOpen {
 			keepTrigger = true
 			sp.mu.Lock()
 			sp.awaitOpenTurnLocked(w, &snapshot)
@@ -360,7 +360,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		w.CompletionSeq != snapshot.CompletionSeq || w.Background != snapshot.Background {
 		return
 	}
-	if stop == "" && reply.running {
+	if stop == "" && reply.turn == turnOpen {
 		sp.awaitOpenTurnLocked(w, &snapshot)
 		return
 	}

@@ -2,6 +2,8 @@ package duomu
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,12 @@ const (
 	codexTurnStarted = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"1"}}` + "\n"
 	codexTurnEnded   = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"1"}}` + "\n"
 	codexTurnAborted = `{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"1"}}` + "\n"
+	codexTurnFailed  = `{"type":"event_msg","payload":{"type":"error","message":"boom"}}` + "\n"
 )
+
+func codexCommentaryLine(text string) string {
+	return strings.Replace(codexAssistantLine(text), `"assistant"`, `"assistant","phase":"commentary"`, 1)
+}
 
 func codexAssistantLine(text string) string {
 	return `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + text + `"}]}}` + "\n"
@@ -44,10 +51,16 @@ func TestCodexConversationWaitsForOpenTurn(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, during, end, want string
+		silent                  bool // the log then stays untouched past codexRunningAge
 	}{
 		{name: "nothing written yet", end: codexAssistantLine("the answer") + codexTurnEnded, want: "the answer"},
 		{name: "a progress line", during: codexAssistantLine("looking"), end: codexAssistantLine("the answer") + codexTurnEnded, want: "the answer"},
 		{name: "aborted without an answer", end: codexTurnAborted},
+		{name: "aborted after commentary", during: codexCommentaryLine("still looking"), end: codexTurnAborted},
+		{name: "aborted after unmarked progress", during: codexAssistantLine("still looking"), end: codexTurnAborted},
+		{name: "failed after progress", during: codexAssistantLine("still looking"), end: codexTurnFailed},
+		{name: "silent after progress", during: codexAssistantLine("still looking"), silent: true},
+		{name: "ended on commentary", during: codexCommentaryLine("still looking"), end: codexTurnEnded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conv := larkxID + ":c_open"
@@ -74,6 +87,13 @@ func TestCodexConversationWaitsForOpenTurn(t *testing.T) {
 			}
 
 			write(log + tc.end)
+			if tc.silent {
+				logs, err := filepath.Glob(filepath.Join(sp.s.home, "sessions/2026/12/12/*.jsonl"))
+				old := time.Now().Add(-codexRunningAge - time.Minute)
+				if err != nil || len(logs) != 1 || os.Chtimes(logs[0], old, old) != nil {
+					t.Fatalf("age the log: %v %v", logs, err)
+				}
+			}
 			w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
 			sp.workerSettled(t.Context(), w, false)
 			outs := h.store.outs("conv = ?", conv)
@@ -94,7 +114,7 @@ func TestRemoteOpenTurnKeepsRequest(t *testing.T) {
 	f := newBotTestFixture(t)
 	node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/panes/pane/last" {
-			w.Header().Set(nodeTurnOpenHeader, "1")
+			w.Header().Set(nodeTurnHeader, string(turnOpen))
 			if r.URL.Query().Get("trigger") == "" { // nothing written yet
 				writeJSON(w, http.StatusNotFound, map[string]any{"error": "no transcript"})
 				return
@@ -118,8 +138,35 @@ func TestRemoteOpenTurnKeepsRequest(t *testing.T) {
 	if got := workerDisplayStatus(w); got != "waiting" {
 		t.Errorf("shown as %q, want waiting", got)
 	}
-	if reply := f.sp.convLastReplyDetails(t.Context(), w, ""); !reply.running {
+	if reply := f.sp.convLastReplyDetails(t.Context(), w, ""); reply.turn != turnOpen {
 		t.Errorf("a turn without a request id = %+v, want running", reply)
+	}
+}
+
+// A turn that stopped short leaves only what it said on the way.
+func TestRemoteCutTurnIsNoAnswer(t *testing.T) {
+	f := newBotTestFixture(t)
+	node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/panes/pane/last" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set(nodeTurnHeader, string(turnCut))
+		out := map[string]any{"text": "still looking"}
+		if trigger := r.URL.Query().Get("trigger"); trigger != "" {
+			out["trigger"] = trigger
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	f.sp.s.herdr, _ = remoteNode(t, f.terminal, node, true)
+	oldRetries, oldWait := convReplyRetries, convReplyWait
+	convReplyRetries, convReplyWait = 0, time.Millisecond
+	t.Cleanup(func() { convReplyRetries, convReplyWait = oldRetries, oldWait })
+	w := &Worker{Name: "bot-cut", PaneID: "pane@mac"}
+	for _, trigger := range []string{"", "t2"} {
+		if reply := f.sp.convLastReplyDetails(t.Context(), w, trigger); reply.text != "" || !reply.noReply || reply.turn == turnOpen {
+			t.Errorf("trigger %q = %+v, want no reply", trigger, reply)
+		}
 	}
 }
 

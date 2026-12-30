@@ -147,7 +147,7 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
 			sp.markWorkerRuntimeError(w)
 			failure = "agent 出错：" + clip(msg, 200)
-		} else if reply.running {
+		} else if reply.turn == turnOpen {
 			sp.mu.Lock()
 			sp.awaitOpenTurnLocked(w, &snapshot)
 			sp.mu.Unlock()
