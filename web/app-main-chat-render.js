@@ -826,6 +826,7 @@ duomuApp.register(function* (shared) {
       if (shared.superRead.skippedUnread) {
         if ((0, shared.reachedSkippedAnchor)(sc)) {
           shared.superRead.clearSkipped();
+          if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
           (0, shared.updateSuperJump)();
         }
         return;
@@ -854,9 +855,9 @@ duomuApp.register(function* (shared) {
           const id = stage === "unread-return"
             ? (held?.unreadFirstId || shared.superRead.read.first_unread)
             : shared.superRead.read.first_unread;
-          await (0, shared.loadSuperReadAnchor)(id, current);
+          const loaded = await (0, shared.loadSuperReadAnchor)(id, current);
           const divider = (0, shared.$)("#super-unread-separator");
-          if (divider && current() && (!shared.olderFailedBefore || (0, shared.superMessage)(id))) {
+          if (loaded !== false && divider && current() && (!shared.olderFailedBefore || (0, shared.superMessage)(id))) {
             // Clear the held waterline only once the jump actually lands, so a
             // failed or interrupted history load keeps the protected anchor.
             if (stage === "unread-return") shared.superRead.clearSkipped();
@@ -900,6 +901,7 @@ duomuApp.register(function* (shared) {
           markRead = true;
         }
         if (settled) {
+          if (typeof shared.unreadLoadPending !== "undefined") shared.unreadLoadPending = false;
           // An unread jump that clamps to the end lands on the latest row, so
           // it can mark everything read; an unread-return jump heads back up.
           if (markRead) (0, shared.markSuperRead)();

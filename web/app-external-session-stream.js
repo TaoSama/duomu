@@ -251,6 +251,13 @@ duomuApp.register(function* (shared) {
         shared.store.set("sideFold", shared.sideFold);
       }
       if (!folded && lifecyclePage) (0, shared.loadLifecycle)(group);
+      // A project holds the same rows open or folded.
+      if (det.classList?.contains("proj")) {
+        (0, shared.flipGroup)(det);
+        shared.syncSideSelect();
+        det.firstElementChild.focus({ preventScroll: true });
+        return;
+      }
     } else if (ev.target.closest("[data-archive-delete]")) {
       (0, shared.deleteArchivedSession)(null, ev.target.closest("[data-archive-delete]")).catch((err) => (0, shared.toast)(err.message, "attn"));
       return;
