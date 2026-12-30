@@ -34,6 +34,9 @@ func (s *Server) pushStatus(w http.ResponseWriter, r *http.Request) {
 	ep := r.URL.Query().Get("endpoint")
 	sub := wp.get(ep)
 	out := map[string]any{"key": wp.key.publicKey(), "subscribed": sub != nil && sub.Device == s.pushDevice(r)}
+	if sub != nil {
+		out["lang"] = sub.Lang
+	}
 	if last := wp.lastResult(ep); last != nil {
 		out["last"] = last
 	}
@@ -49,9 +52,10 @@ type pushSubBody struct {
 		P256dh string `json:"p256dh"`
 		Auth   string `json:"auth"`
 	} `json:"keys"`
+	Lang string `json:"lang"`
 }
 
-// pushSubscribe keeps this browser's PushSubscription (its toJSON()).
+// pushSubscribe keeps this browser's PushSubscription (its toJSON(), and the page's language).
 func (s *Server) pushSubscribe(w http.ResponseWriter, r *http.Request) {
 	var body pushSubBody
 	if !decode(w, r, &body) {
@@ -71,6 +75,9 @@ func (s *Server) pushSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := pushSub{Endpoint: body.Endpoint, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth, Device: s.pushDevice(r), At: time.Now()}
+	if validInboxLanguage(body.Lang) {
+		sub.Lang = body.Lang
+	}
 	if err := s.sup.push.add(sub); err != nil {
 		fail(w, err)
 		return

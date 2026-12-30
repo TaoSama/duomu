@@ -241,7 +241,7 @@ duomuApp.register(function* (shared) {
         const meta = [t("chat.pendingConfirmShort", "待你确认"), p.task, (0, shared.when)(p.at)].filter(Boolean);
         out.push({
           key: "e:" + p.id, href: "#/d/" + encodeURIComponent(p.id), icon: "triangle-alert", kind: "confirm",
-          title: p.summary || p.task || p.id, meta,
+          title: (shared.noticeText?.(p.summary) ?? p.summary) || p.task || p.id, meta,
         });
       }
     }

@@ -358,6 +358,7 @@
             <button type="button" class="conv-jump conv-jump-bottom" data-conv-jump-bottom aria-label="${esc(tx("inbox.jumpBottom", null, "跳到最新消息"))}" data-tip="${esc(tx("inbox.jumpBottom", null, "跳到最新消息"))}" hidden>${ico("arrow-down")}</button>
           </div>
         </div>
+        ${opts.waitingDraft ? `<div class="conv-banner info" data-draft-waiting><span>${esc(tx("inbox.draftWaiting", null, "有一份草稿等你确认"))}</span><a href="${esc(opts.waitingDraft)}">${esc(tx("msg.openInboxDraft", null, "打开收件箱草稿"))}</a></div>` : ""}
         ${opts.linkedTopicStatus ? `<div class="conv-banner" role="status">${esc(opts.linkedTopicStatus)}</div>` : `<div class="conv-dock" data-mode="${esc(mode)}">${modeTabs}<div class="conv-dock-body">${assistHead}${dockBody}</div></div>`}
       </div>`;
     }

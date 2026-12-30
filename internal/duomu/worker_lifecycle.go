@@ -311,6 +311,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		if text == "" {
 			if reply.noReply {
+				if sp.draftSilences(request) || sp.s.ext.draftAnswers(trigger) {
+					sp.settleDraftedTurn(w, request, "")
+					return
+				}
 				sp.notifyLarkNoAnswer(request)
 				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
 				sp.markWorkerConvError(w, "本轮助手没有答复", trigger)
@@ -404,6 +408,32 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
 }
 
+// settleDraftedTurn ends a turn whose answer is the draft it asked for. A retry
+// that asked for none said only text, which goes to the owner in the main chat.
+func (sp *Super) settleDraftedTurn(w *Worker, request *Trigger, text string) {
+	sp.mu.Lock()
+	noDraft := request.DraftToMain && request.DraftAttempt != request.ConvAttempt
+	sp.mu.Unlock()
+	if noDraft {
+		sp.markWorkerConvError(w, assistantNoNewDraft, request.ID)
+		sp.settleTimerRunForWorker(w.Name, request.ID, timerRunStatusFailed, assistantNoNewDraft, text)
+		if text != "" {
+			text = assistantSaid + text
+		}
+		sp.notifyConvErrorForTrigger(w, request.ID, assistantNoNewDraft+text)
+		return
+	}
+	sp.settleTimerRunForWorker(w.Name, request.ID, timerRunStatusOK, "已交给 AI 起草", "")
+	sp.clearWorkerConvSuccess(w, request.ID)
+}
+
+// draftSilences is Trigger.draftSilences for the conversation request came from.
+func (sp *Super) draftSilences(request *Trigger) bool {
+	_, convID, _ := channelOf(request.effectiveExtThread())
+	conv, _ := sp.s.ext.store.conv(convID)
+	return request.draftSilences(conv)
+}
+
 // sendConvAnswer queues text as the answer to the request seen holds, and
 // reports whether it was queued.
 func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *Trigger, text string) bool {
@@ -411,6 +441,10 @@ func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *T
 	out, err := sp.s.ext.sendOutMessage(seen.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
 		return sp.workerRunInfo(ctx, seen)
 	})
+	if errors.Is(err, errDraftToMain) {
+		sp.settleDraftedTurn(w, request, text)
+		return false
+	}
 	if err != nil {
 		log.Printf("worker %s: send the answer back: %v", seen.Name, err)
 		sp.settleTimerRunForWorker(seen.Name, trigger, timerRunStatusFailed, "发回外部会话失败", err.Error())

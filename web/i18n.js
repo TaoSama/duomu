@@ -313,6 +313,7 @@
     onChange,
     localizeQuotaText: pass,
     localizeEventText: pass,
+    localizeDraftNotice: pass,
     localizeServerText: pass,
     localizeAlertText: pass,
     registerLocalizers(fns) {

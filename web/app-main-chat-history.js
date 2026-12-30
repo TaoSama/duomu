@@ -45,6 +45,7 @@ duomuApp.register(function* (shared) {
     get openSuperRead() { return openSuperRead; },
     get unreadLoadPending() { return unreadLoadPending; }, set unreadLoadPending(value) { unreadLoadPending = value; },
     get activePending() { return activePending; },
+    get noticeText() { return noticeText; },
     get deferPending() { return deferPending; },
     get deferPinButton() { return deferPinButton; },
     get answersPending() { return answersPending; },
@@ -593,6 +594,9 @@ duomuApp.register(function* (shared) {
     const all = includeOther ? [...pending, ...(shared.sup.other_pending || [])] : pending;
     return all.filter((p) => p?.id && !optimisticallyResolved(p));
   }
+  // Your assistant's draft card is worded by the hub, so its line follows the language here.
+  const noticeText = (text) => globalThis.DuomuI18n?.localizeDraftNotice?.(text) ?? text;
+  const noticeShown = (p) => ({ ...p, summary: noticeText(p.summary) });
   function clientPinSummary(e) {
     if (!e) return "";
     let t = String(e.text || "");
@@ -739,7 +743,7 @@ duomuApp.register(function* (shared) {
       if (jump) updateSuperJump();
       return;
     }
-    const pend = activePending(), pinsAll = activePinned();
+    const pend = activePending().map(noticeShown), pinsAll = activePinned().map(noticeShown);
     const pendIds = new Set(pend.map((p) => p.id));
     const pinIds = new Set(pinsAll.map((p) => p.id));
     const pinsOnly = pinsAll.filter((p) => !pendIds.has(p.id));
@@ -954,7 +958,7 @@ duomuApp.register(function* (shared) {
   }
 
   function clearablePendingItems() {
-    const pend = activePending();
+    const pend = activePending().map(noticeShown);
     let requiredCount = 0;
     const confirms = [];
     for (const p of [...pend].reverse()) {

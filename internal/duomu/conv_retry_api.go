@@ -399,7 +399,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		sp.mu.Unlock()
 		answer, worked := sp.convTurnLeftovers(r.Context(), old, trig)
 		priorWork = worked
-		if answer != "" {
+		if answer != "" && !trig.DraftToMain { // its draft is the answer, not these words
 			s.sendUnsentConvAnswer(w, r, old, trig, answer)
 			return
 		}
@@ -492,7 +492,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			sp.changed()
 		}
 	}
-	if answer != "" && sp.convTurnCurrentLocked(turn) {
+	if answer != "" && !trig.DraftToMain && sp.convTurnCurrentLocked(turn) {
 		sp.mu.Unlock()
 		s.sendUnsentConvAnswer(w, r, old, trig, answer)
 		return

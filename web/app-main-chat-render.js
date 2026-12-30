@@ -175,7 +175,7 @@ duomuApp.register(function* (shared) {
     };
     const replyOpts = (e, idx, scope = "main") => {
       if (e.ask || e.removed) return "";
-      if (e.inbox_reminder?.draft && typeof shared.draftSendState === "function" && (0, shared.draftSendState)(e) === "sent") return "";
+      if (e.inbox_reminder?.draft && typeof shared.draftSendState === "function" && ["sent", "replaced"].includes((0, shared.draftSendState)(e))) return "";
       const deferred = deferredIDs.has(e.id);
       const deferBtn = typeof shared.deferPinButton === "function" ? (0, shared.deferPinButton)(e.id, deferred, false, "pin") : "";
       const opts = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];

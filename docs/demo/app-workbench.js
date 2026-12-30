@@ -120,7 +120,7 @@ duomuApp.register(function* (shared) {
     const open = new Set((0, shared.activePending)());
     return (shared.sup.pending || []).flatMap((item) => {
       const unsent = open.has(item) ? null : unsentPick(item.id);
-      return open.has(item) ? [item] : unsent ? [{ ...item, unsent: unsent.text }] : [];
+      return open.has(item) ? [{ ...item, summary: shared.noticeText?.(item.summary) ?? item.summary }] : unsent ? [{ ...item, unsent: unsent.text }] : [];
     });
   }
 

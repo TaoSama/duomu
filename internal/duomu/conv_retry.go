@@ -912,6 +912,9 @@ func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
 	if sp.s == nil || sp.s.ext == nil {
 		return false
 	}
+	if sp.draftedLocked(t) {
+		return false
+	}
 	dispatchConfigured := sp.dispatchFailoverConfiguredLocked()
 	if dispatchConfigured {
 		if t.ConvFallbackTried && len(t.ConvTriedChannels) == 0 {

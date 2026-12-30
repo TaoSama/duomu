@@ -166,7 +166,7 @@
 
   function localizeEventText(text) {
     if (I.getLang() !== "en" || !text) return String(text ?? "");
-    let s = String(text);
+    let s = localizeDraftNotice(text);
     s = s.replace(/^(?:Duomu|Collie) 正在重启/, "Duomu is restarting");
     s = s.replace(/^已取消\s+(.+?)\s+启动$/, "Cancelled $1 startup");
     s = s.replace(/^定时任务触发：/, "Timer triggered: ");
@@ -181,6 +181,15 @@
       return `Switched to ${partialRetry[1]} to retry pending confirmed actions only (${localizeConfirmCounts(partialRetry[2])}): ${localizeConfirmItems(partialRetry[3])}`;
     }
     return localizeRouterSyncText(s);
+  }
+
+  // What the hub says of a draft your assistant asked for (assistant_draft.go).
+  function localizeDraftNotice(text) {
+    if (I.getLang() !== "en" || !text) return String(text ?? "");
+    if (text === "回复草稿") return "Reply draft";
+    const failed = String(text).match(/^你要的回复草稿没写成：(.+)$/s);
+    return failed ? "Couldn't write the reply draft you asked for: " + localizeServerText(failed[1])
+      : String(text).replace(/^这次没有写出新草稿。(助手说：)?/, (_, said) => "No new draft was written this time." + (said ? " The assistant said:" : ""));
   }
 
   // Notices of directory sync: a heading, then a line per file. The names of
@@ -262,7 +271,11 @@
       "Codex 桌面版": "Codex Desktop",
       "Antigravity 桌面版": "Antigravity Desktop",
       "找不到这条草稿": "Draft not found",
+      "已有新的草稿，这一份不再发送": "There is a newer draft, so this one won't be sent",
       "这条草稿只能到收件箱里发送": "This draft can only be sent from the inbox",
+      "没有内容": "It came back empty",
+      "AI 起草超时，请重试": "AI drafting timed out — try again",
+      "当前会话授权已变更，草稿已取消": "Access to this conversation changed, so the draft was cancelled",
       "起草之后你已经回复过，还要发就再点一次": "You have replied since this was drafted. Press again to send it anyway",
       "这条草稿正在发送": "This draft is being sent",
       "这条草稿已经发送过了": "This draft has already been sent",
@@ -578,7 +591,7 @@
     return localizeServerText(msg);
   }
 
-  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeServerError, localizeAlertText, extensionSummary });
+  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeDraftNotice, localizeServerText, localizeServerError, localizeAlertText, extensionSummary });
 
   if (typeof document !== "undefined" && document.body) {
     I.applyDOM(document);

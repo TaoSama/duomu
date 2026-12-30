@@ -24,7 +24,7 @@ func (sp *Super) queueNotifyLocked(e *Entry) {
 	case e.Ask != nil: // a dialog's screen stays on the page
 		n.decision, n.task, n.options, n.pane, n.sig = e.ID, entryTask(e), e.Ask.Choices, e.Ask.Pane, e.Ask.Sig
 	case isDecision(e):
-		n.decision, n.task, n.summary = e.ID, entryTask(e), pendingSummary(e.Text, nil)
+		n.decision, n.task, n.summary, n.summaryEN = e.ID, entryTask(e), pendingSummary(e.Text, nil), assistantDraftEnglish(e)
 	case e.Tone == toneRemind:
 		n.remind = e.Ref
 	case e.Ref == resourceGuardRef:
@@ -47,6 +47,7 @@ type notice struct {
 	task            string // the worker it is about, or Duomu
 	link            string // set when it goes out
 	summary         string // a --opt/--check message's first line
+	summaryEN       string // summary for a browser in English, when the hub worded it
 	pane            string // a dialog's pane
 	sig             string // the dialog shown when the notice was made
 	remind          string // the daily reminder: the oldest thing it lists
