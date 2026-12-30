@@ -174,6 +174,7 @@ BROWSER_TESTS = (
     "scripts/test/fold-sidebar-restore-browser.test.mjs",
     "scripts/test/thread-rail-browser.test.mjs",
     "scripts/test/touch-hit-browser.test.mjs",
+    "scripts/test/demo-midnight-browser.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {

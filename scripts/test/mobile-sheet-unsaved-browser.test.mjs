@@ -388,4 +388,103 @@ describe("filled in, out of sight, pulled", { concurrency: 3 }, () => {
     await page.evaluate((p) => { location.hash = `#/p/${encodeURIComponent(p)}`; }, id);
     await page.waitForFunction(() => document.querySelector("#composer textarea")?.value === "half a message");
   });
+
+  // Same-tick Back right after an edit must never beat dirty detection: icon button
+  // (including when propagation stops at the dialog), switch, select, and text input.
+  // Reverting to the original value still prompts; the close (x) button still closes.
+  test("same-tick Back after icon, switch, select, or text edit asks before closing", async (t) => {
+    const { page, tap, shown } = await open(t, "?clean#/changelog");
+    const route = "#/auto/hooks/ext/prompt-buttons", dlg = ".pb-editor-sheet";
+    await page.evaluate((h) => { location.hash = h; }, route);
+    await page.waitForFunction((h) => location.hash === h, route);
+    const openNew = async () => {
+      await page.waitForFunction(() => !history.state?.overlays?.length);
+      await tap("[data-pb-new]");
+      await shown(`${dlg}[open]`);
+      await page.waitForFunction(() => history.state?.overlays?.length === 1);
+    };
+    const cases = [
+      {
+        name: "icon button (including stopPropagation)",
+        mutate: () => {
+          const d = document.querySelector(".pb-editor-sheet[open]");
+          const orig = d.querySelector("[data-pb-ed-icon].on").dataset.pbEdIcon;
+          d.addEventListener("click", (e) => e.stopPropagation(), { once: true });
+          d.querySelector("[data-pb-ed-icon]:not(.on)").click();
+          return orig;
+        },
+        revert: (orig) => document.querySelector(`.pb-editor-sheet[open] [data-pb-ed-icon="${orig}"]`).click(),
+      },
+      {
+        name: "switch checkbox",
+        mutate: () => {
+          const el = document.querySelector(".pb-editor-sheet[open] [data-pb-ed-show-label]");
+          const orig = el.checked;
+          el.checked = !orig;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          return orig;
+        },
+        revert: (orig) => {
+          const el = document.querySelector(".pb-editor-sheet[open] [data-pb-ed-show-label]");
+          el.checked = orig;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+      },
+      {
+        name: "select dropdown",
+        mutate: () => {
+          const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-dock");
+          const orig = el.value;
+          const next = [...el.options].find((o) => o.value !== orig).value;
+          el.value = next;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          return orig;
+        },
+        revert: (orig) => {
+          const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-dock");
+          el.value = orig;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+      },
+      {
+        name: "text input",
+        mutate: () => {
+          const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-label");
+          const orig = el.value;
+          el.value = "same-tick";
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          return orig;
+        },
+        revert: (orig) => {
+          const el = document.querySelector(".pb-editor-sheet[open] #pb-ed-label");
+          el.value = orig;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+      },
+    ];
+    for (const c of cases) {
+      await openNew();
+      const { dirty, orig } = await page.evaluate((fnSrc) => {
+        const origVal = eval(`(${fnSrc})`)();
+        const el = document.querySelector(".pb-editor-sheet[open]");
+        const dirtyNow = globalThis.duomuSheetGuard.hasUnsavedSheetEdits(el);
+        history.back();
+        return { dirty: dirtyNow, orig: origVal };
+      }, c.mutate.toString());
+      assert.equal(dirty, true, `${c.name}: dirty synchronously on the same tick`);
+      await shown("#ask[open]");
+      await tap("#ask [data-ask-cancel]");
+      await page.waitForFunction(() => !document.querySelector("#ask[open]"));
+      await page.waitForFunction(() => history.state?.overlays?.length === 1);
+      // Reverting back to the initial value must still prompt on Back.
+      await page.evaluate(({ fnSrc, origVal }) => { eval(`(${fnSrc})`)(origVal); history.back(); }, { fnSrc: c.revert.toString(), origVal: orig });
+      await shown("#ask[open]");
+      await tap("#ask [data-ask-cancel]");
+      await page.waitForFunction(() => !document.querySelector("#ask[open]"));
+      // Explicit close (x) still closes immediately without asking.
+      await tap(`${dlg} .sheet-head [data-pb-ed-close]`);
+      await page.waitForFunction(() => !document.querySelector(".pb-editor-sheet[open]"));
+      assert.equal(await page.locator("#ask[open]").count(), 0, `${c.name}: close (x) closes without asking`);
+    }
+  });
 });

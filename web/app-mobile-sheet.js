@@ -171,10 +171,12 @@ duomuApp.register(function* (shared) {
         (btn.type === "submit" || btn.classList.contains("primary"))));
   }
 
-  document.addEventListener("input", (e) => {
+  function markFieldEdit(e) {
     const dlg = e.target.closest?.("dialog[open]");
     if (dlg?.tagName === "DIALOG" && (e.target.matches(FILLED) || (e.target.matches(PICKED) && hasSaveAction(dlg)))) edited.add(dlg);
-  }, true);
+  }
+  document.addEventListener("input", markFieldEdit, true);
+  document.addEventListener("change", markFieldEdit, true);
 
   const nodeKey = (node) => node.id || node.name ||
     [...node.attributes].filter((a) => /^data-(?!i18n|tip)/.test(a.name)).map((a) => `${a.name}=${a.value}`)[0] || "";
@@ -203,19 +205,39 @@ duomuApp.register(function* (shared) {
     return choices;
   }
 
+  // Flush pending button-click snapshots synchronously when the click bubbles
+  // and before any guard reads edited state, so same-tick Back/swipe never races.
+  const pendingChecks = new Set();
+  function checkPendingItem(item, finalize) {
+    if (!item.dlg.open || !item.dlg.isConnected) { pendingChecks.delete(item); clearTimeout(item.tid); return false; }
+    const now = readChoices(item.dlg, item.button);
+    const changed = [...item.before].some(([k, v]) => now.has(k) && now.get(k) !== v);
+    if (changed) edited.add(item.dlg);
+    if (changed || finalize) { pendingChecks.delete(item); clearTimeout(item.tid); }
+    return changed;
+  }
+  const flushPendingEdits = (target = null, finalize = true) => {
+    for (const item of [...pendingChecks]) if (!target || item.dlg === target) checkPendingItem(item, finalize);
+  };
+  const dropPendingEdits = (target) => {
+    for (const item of [...pendingChecks]) if (item.dlg === target) { pendingChecks.delete(item); clearTimeout(item.tid); }
+  };
+
   document.addEventListener("click", (e) => {
     const dlg = e.target.closest?.("dialog[open]");
     // The value picker raises an input event of its own.
-    if (dlg?.tagName !== "DIALOG" || edited.has(dlg) || dlg.matches(SHEET_KEEPS_EDITS) || e.target.closest("#pick-pop")) return;
-    const button = e.target.closest("button"), before = readChoices(dlg, button);
-    setTimeout(() => {
-      if (!dlg.open || !dlg.isConnected) return;
-      const now = readChoices(dlg, button);
-      if ([...before].some(([key, value]) => now.has(key) && now.get(key) !== value)) edited.add(dlg);
-    }, 0);
+    if (dlg?.tagName !== "DIALOG" || dlg.matches(SHEET_KEEPS_EDITS) || e.target.closest("#pick-pop")) return;
+    flushPendingEdits(dlg, true);
+    if (edited.has(dlg)) return;
+    const button = e.target.closest("button"), item = { dlg, button, before: readChoices(dlg, button), tid: 0 };
+    pendingChecks.add(item);
+    item.tid = setTimeout(() => checkPendingItem(item, true), 0);
   }, true);
+  document.addEventListener("click", () => flushPendingEdits(null, false), false);
 
-  document.addEventListener("close", (e) => { if (!e.target.open) edited.delete(e.target); }, true);
+  document.addEventListener("close", (e) => {
+    if (!e.target.open) { dropPendingEdits(e.target); edited.delete(e.target); }
+  }, true);
 
   // A page redraw can replace an open dialog with a new node: same edits.
   const dialogName = (el) => el.id || `${el.className.replace(/\s*sheet-pulling/, "")}|${el.getAttribute("aria-labelledby") || ""}`;
@@ -234,12 +256,16 @@ duomuApp.register(function* (shared) {
   // For a dialog that closes and comes back as it was, or hands over to another.
   // Call the result once the next dialog is open.
   function holdSheetEdits(dlg) {
+    flushPendingEdits(dlg, true);
     const held = edited.has(dlg);
     return (next = dlg) => { if (held && next.open) edited.add(next); };
   }
 
   // Submitted or discarded while the dialog stays open.
-  function resetSheetEdits(dlg) { edited.delete(dlg); }
+  function resetSheetEdits(dlg) {
+    dropPendingEdits(dlg);
+    edited.delete(dlg);
+  }
 
   function isSheetSubmitting(el) {
     if (!el || el.tagName !== "DIALOG") return false;
@@ -255,6 +281,7 @@ duomuApp.register(function* (shared) {
     if (!el?.open || el.tagName !== "DIALOG" || el.matches(SHEET_KEEPS_EDITS)) return false;
     // Keeps its own record of what is unsaved.
     if (el.querySelector("[data-mt-dirty-note], [data-sheet-guard]")) return false;
+    flushPendingEdits(el, false);
     adoptEdits(el);
     return edited.has(el);
   }
