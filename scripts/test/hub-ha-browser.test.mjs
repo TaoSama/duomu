@@ -1025,34 +1025,30 @@ test("R2-2: transparent touch targets avoid overlap, warm chevron +7px above nev
       await page.waitForTimeout(50);
     }
 
-    // Real tap edge audit across every visible button in normal state (capture listener prevents side effects)
-    await page.evaluate(() => {
-      window.__edgeHits = [];
-      document.addEventListener("click", (e) => {
-        const b = e.target.closest("button");
-        window.__edgeHits.push(b ? (b.dataset.haFold ? `FOLD:${b.dataset.haFold}` : (b.dataset.haAct || b.id || b.textContent.trim().slice(0, 12))) : "NONE");
-        e.preventDefault();
-        e.stopImmediatePropagation();
-      }, true);
-    });
-    const edgeBtns = await page.evaluate(() =>
-      [...document.querySelectorAll("#ha-connect-card button")]
-        .filter((b) => b.getBoundingClientRect().height > 0)
-        .map((b) => {
+    // Real taps on the edges of every visible button; the capture listener prevents side effects
+    const singlePage = await open(t, { width, height: 960, mobile, lang: "zh", theme: "light" }, "?ha=single&clean#/devices/connect");
+    await singlePage.locator("#ha-connect-card").waitFor({ state: "visible" });
+    for (const [state, p] of [["normal", page], ["single", singlePage]]) {
+      const edgeBtns = await p.evaluate(() => {
+        const visible = () => [...document.querySelectorAll("#ha-connect-card button")].filter((b) => b.getBoundingClientRect().height > 0);
+        document.addEventListener("click", (e) => {
+          // A background refresh redraws the card, so look the buttons up again on every tap
+          window.__edgeHit = visible().indexOf(e.target.closest("button"));
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }, true);
+        return visible().map((b) => {
           const r = b.getBoundingClientRect();
-          return {
-            label: b.dataset.haFold ? `FOLD:${b.dataset.haFold}` : (b.dataset.haAct || b.id || b.textContent.trim().slice(0, 12)),
-            cx: r.left + Math.min(r.width / 2, 24),
-            top: r.top,
-            h: r.height,
-          };
-        }));
-    for (const b of edgeBtns) {
-      for (const dy of [1, 3, Math.floor(b.h / 2), b.h - 3, b.h - 1]) {
-        await page.evaluate(() => { window.__edgeHits = []; });
-        await page.touchscreen.tap(b.cx, b.top + dy);
-        const hit = await page.evaluate(() => window.__edgeHits[0]);
-        assert.equal(hit, b.label, `width ${width} normal edge tap on ${b.label} dy=${dy.toFixed(1)} hit ${hit}`);
+          return { label: b.dataset.haFold || b.dataset.haAct || b.id || b.textContent.trim().slice(0, 12), cx: r.left + Math.min(r.width / 2, 24), top: r.top, h: r.height };
+        });
+      });
+      assert.ok(edgeBtns.length >= 4, `width ${width} ${state}: buttons present`);
+      for (const [i, b] of edgeBtns.entries()) {
+        for (const dy of [1, 3, Math.floor(b.h / 2), b.h - 3, b.h - 1]) {
+          await p.touchscreen.tap(b.cx, b.top + dy);
+          const hit = await p.evaluate(() => { const h = window.__edgeHit; window.__edgeHit = null; return h; });
+          assert.equal(hit, i, `width ${width} ${state}: tap on ${b.label} dy=${dy.toFixed(1)} hit ${edgeBtns[hit]?.label ?? "nothing"}`);
+        }
       }
     }
 
@@ -1110,7 +1106,7 @@ test("R2-4: collapsed warning stays amber, same issue stays collapsed across ref
     const origSetInterval = window.setInterval;
     window.__haPolls = [];
     window.setInterval = function (fn, ms, ...rest) {
-      if (ms === 15_000) window.__haPolls.push(fn);
+      if (ms === 15_000) return window.__haPolls.push(fn); // run only by pollRefresh
       return origSetInterval.call(this, fn, ms, ...rest);
     };
     window.__r24State = {
@@ -1140,7 +1136,7 @@ test("R2-4: collapsed warning stays amber, same issue stays collapsed across ref
             synced: true,
             sync_lag_sec: 2,
             latency_ms: 42,
-            last_error: "",
+            last_error: s.warmError || "",
             router: s.warmRouter,
           }];
           return Response.json(body);
@@ -1155,8 +1151,14 @@ test("R2-4: collapsed warning stays amber, same issue stays collapsed across ref
   const warmFold = page.locator('#ha-connect-card [data-ha-fold="warm"]');
   const warmKv = page.locator("#ha-warm-row .ha-subline .ha-kv");
   const pollRefresh = async () => {
-    await page.evaluate(() => { for (const fn of window.__haPolls) fn(); });
-    await page.waitForTimeout(120);
+    await page.evaluate(() => {
+      window.__cardBeforePoll = document.querySelector("#ha-connect-card");
+      for (const fn of window.__haPolls) fn();
+    });
+    await page.waitForFunction(() => {
+      const card = document.querySelector("#ha-connect-card");
+      return card && card !== window.__cardBeforePoll;
+    });
   };
 
   // 1. Promoted standby with unexpected read_only=true -> auto-expanded & amber (NOT green)
@@ -1230,6 +1232,19 @@ test("R2-4: collapsed warning stays amber, same issue stays collapsed across ref
   });
   await pollRefresh();
   assert.equal(await warmFold.getAttribute("aria-expanded"), "true", "switching back to standby A must re-expand because prior dismissal was cleared");
+
+  // 5. The same network error carries a new local port on every poll; only a different error re-expands
+  const setError = (msg) => page.evaluate((m) => { window.__r24State.warmError = m; }, msg);
+  await setError("read tcp 10.0.0.1:43210->203.0.113.7:443: connection reset by peer");
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true");
+  await warmFold.click();
+  await setError("read tcp 10.0.0.1:51884->203.0.113.7:443: connection reset by peer");
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "false", "same network error with another local port stays collapsed");
+  await setError("read tcp 10.0.0.1:51890->203.0.113.7:443: i/o timeout");
+  await pollRefresh();
+  assert.equal(await warmFold.getAttribute("aria-expanded"), "true", "a different network error must re-expand");
 });
 
 test("R2-3: lagging standby Router still shows generation and file count when they match primary", async (t) => {

@@ -472,6 +472,9 @@ duomuApp.register(function* (shared) {
     };
   }
 
+  // Each connection gets a new local port; without it a repeated network error stays the same issue.
+  const issueErrorKey = (err) => String(err || "").replace(/:\d+->/g, "->");
+
   function isRouterIssue(router, opts = {}) {
     return Boolean(routerIssueParts(router, opts)?.any);
   }
@@ -573,7 +576,7 @@ duomuApp.register(function* (shared) {
           primaryRouterParts.unsupported,
           primaryRouterParts.unverified,
           primaryRouterParts.unexpectedReadOnly,
-          primaryRouterParts.err,
+          issueErrorKey(primaryRouterParts.err),
         ])
       : "";
     if (!primaryAutoOpen || dismissedAutoFolds.get("primary") !== primaryIssueSig) {
@@ -603,13 +606,13 @@ duomuApp.register(function* (shared) {
           warmUnreachable,
           warmUnsynced,
           warmLagging,
-          warmLastError,
+          issueErrorKey(warmLastError),
           Boolean(warmRouterParts?.unsupported),
           Boolean(warmRouterParts?.unverified),
           Boolean(warmRouterParts?.unexpectedReadOnly),
           Boolean(warmRouterParts?.lagUnknown),
           Boolean(warmRouterParts?.lagOver),
-          warmRouterParts?.err || "",
+          issueErrorKey(warmRouterParts?.err),
         ])
       : "";
     if (!warmAutoOpen || dismissedAutoFolds.get("warm") !== warmIssueSig) {

@@ -807,7 +807,7 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   }
   #ha-warm-row .ha-fold-btn::after { inset: -2px 0 -10px 0; }
   #ha-grace-row .ha-fold-btn::after { inset: -13px 0 -10px 0; }
-  #ha-cold-row .ha-fold-btn::after { inset: -12px 0; }
+  #ha-cold-row .ha-fold-btn::after { inset: -14px 0 -10px 0; }
   #ha-warm-row .set-row-acts .btn.small {
     z-index: 2;
     --hit-inset-top: calc(-12px - var(--bw));
