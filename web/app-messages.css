@@ -480,7 +480,7 @@
 .reply-ack.reply-retry { gap: 4px; padding: 3px 9px 3px 8px; font-weight: var(--fw-normal); white-space: nowrap; }
 .reply-ack.reply-retry svg:last-child { width: 12px; height: 12px; opacity: .72; }
 .reply-ack.reply-retry[aria-expanded="true"] { background: var(--bg-2); border-color: var(--fg-4); color: var(--fg); }
-.reply-check .lbl-short { display: none; }
+.reply-check.has-retry .lbl-short { display: none; }
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .reply-ack { position: relative; min-block-size: var(--ctl-h); }
   .reply-ack::after { content: ""; position: absolute; inset: calc((var(--ctl-h) - var(--hit-min)) / 2 - var(--bw)) 0; }

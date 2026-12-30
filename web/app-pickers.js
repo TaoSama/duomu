@@ -130,6 +130,13 @@ duomuApp.register(function* (shared) {
   const CHEVRON_NEXT = `<svg class="ck pn" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>`;
   function openPick(sel, group) {
     if (!sel.isConnected) return false;
+    if (sel._pick?.isConnected === false) {
+      sel._rebindPick?.();
+      if (sel._pick?.isConnected === false) {
+        if (pickOpen === sel) closePick(false);
+        return false;
+      }
+    }
     if (pickOpen !== sel) closePick();
     (0, shared.closeAttach)();
     pickOpen = sel;
@@ -238,8 +245,9 @@ duomuApp.register(function* (shared) {
   }
   globalThis.DuomuI18n?.onChange?.(() => {
     if (pickOpen && pickOpen.isConnected) {
-      pickOpen._onLangChange?.();
-      openPick(pickOpen, pickOpen._group);
+      const keep = pickOpen._onLangChange?.();
+      if (keep === false || pickOpen._pick?.isConnected === false) closePick(false);
+      else openPick(pickOpen, pickOpen._group);
     } else if (pickPop.hidden) pickPop.innerHTML = "";
     (0, shared.$$)("select.picked").forEach(syncPick);
   });
@@ -300,7 +308,7 @@ duomuApp.register(function* (shared) {
   addEventListener("resize", () => closePick());
   document.addEventListener("scroll", (e) => {
     if (!pickOpen || pickOpen.closest("[data-pick-local]") || pickPop.classList.contains("sheet") || pickPop.contains(e.target)) return;
-    if (Date.now() - pickOpenedAt < 150) return;
+    if (pickOpen._openScrollGraceMs && Date.now() - pickOpenedAt < pickOpen._openScrollGraceMs) return;
     closePick();
   }, true);
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });

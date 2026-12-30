@@ -11,7 +11,6 @@ globalThis.DuomuI18n?.add({
     "fallback.settingsShort": ["备用设置", "Settings"],
     "fallback.readyShort": ["主通道已就绪", "Ready"],
     "fallback.noQuota": ["额度已耗尽", "No quota"],
-    "conv.retryChannelShort": ["换通道重试", "Switch & retry"],
     "fallback.backup": ["备用 #{n}", "Backup #{n}"],
     "fallback.backupChannel": ["{backup}（{name}）", "{backup} ({name})"],
     "fallback.rotating": ["额度已满，正在同通道换新会话（{count}）…", "Quota reached. Starting a new session in this channel ({count})…"],

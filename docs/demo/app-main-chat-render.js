@@ -225,7 +225,10 @@ duomuApp.register(function* (shared) {
             ? (globalThis.duomuRouterRecovery?.convRetryInlineButton?.({ event: e, esc: shared.esc, ico: shared.ico }) ?? "")
             : "";
           const rowCls = retryBtn ? "reply-opts reply-check has-retry" : "reply-opts reply-check";
-          return `<div class="${rowCls}" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.ack") ?? "已看")}</button>${retryBtn}${dismissButtonHTML(e.id)}${deferBtn}</div>`;
+          const checkDeferBtn = retryBtn && typeof shared.deferPinButton === "function"
+            ? (0, shared.deferPinButton)(e.id, deferred, false, true)
+            : deferBtn;
+          return `<div class="${rowCls}" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.ack") ?? "已看")}</button>${retryBtn}${dismissButtonHTML(e.id)}${checkDeferBtn}</div>`;
         }
         return renderSettledCheck(e, findSettledReply(idx, e.id, opts));
       }

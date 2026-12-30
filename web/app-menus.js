@@ -392,6 +392,7 @@ duomuApp.register(function* (shared) {
     convRetrySelect.dataset.native = "";
     convRetrySelect.hidden = true;
     convRetrySelect._allowReselect = true;
+    convRetrySelect._openScrollGraceMs = 150;
     convRetrySelect.addEventListener("change", () => {
       const opt = convRetrySelect.selectedOptions[0];
       const ctx = convRetryCtx;
@@ -442,6 +443,28 @@ duomuApp.register(function* (shared) {
     }).join("");
     return true;
   }
+  function findConvRetryOpener(anchor) {
+    if (!anchor) return null;
+    const sameKey = (el) => el && el.isConnected && !el.hidden
+      && (el.dataset.trigger || "") === anchor.trigger
+      && (el.dataset.convRetryMenu || "") === anchor.worker
+      && (!anchor.conv || !el.dataset.conv || el.dataset.conv === anchor.conv);
+    if (anchor.id) {
+      const byID = document.getElementById(anchor.id);
+      if (sameKey(byID)) return byID;
+    }
+    const all = [...document.querySelectorAll("[data-conv-retry-menu]")].filter(sameKey);
+    if (!all.length) return null;
+    if (anchor.inCrew) {
+      const inCrew = all.find((el) => Boolean(el.closest("#crew")));
+      if (inCrew) return inCrew;
+    }
+    if (anchor.entryId) {
+      const inEntry = all.find((el) => (el.closest("[data-id]")?.dataset?.id || el.closest("[data-entry]")?.dataset?.entry || "") === anchor.entryId);
+      if (inEntry) return inEntry;
+    }
+    return all[0];
+  }
   function openConvRetryMenu(opener) {
     const sel = ensureConvRetrySelect();
     if (shared.pickOpen === sel && sel._pick === opener) {
@@ -451,9 +474,26 @@ duomuApp.register(function* (shared) {
     const trigger = opener.dataset.trigger || "";
     const workerName = opener.dataset.convRetryMenu || "";
     if (!fillConvRetrySelect(sel, opener)) return;
+    const anchor = {
+      id: opener.id || "",
+      inCrew: Boolean(opener.closest?.("#crew")),
+      entryId: opener.closest?.("[data-id]")?.dataset?.id || opener.closest?.("[data-entry]")?.dataset?.entry || "",
+      trigger,
+      worker: workerName,
+      conv: opener.dataset.conv || "",
+    };
+    const rebind = () => {
+      const live = sel._pick?.isConnected && !sel._pick.hidden ? sel._pick : findConvRetryOpener(anchor);
+      if (!live) return null;
+      sel._pick = live;
+      return live;
+    };
     sel._pick = opener;
+    sel._rebindPick = () => Boolean(rebind());
     sel._onLangChange = () => {
-      if (opener.isConnected) fillConvRetrySelect(sel, opener);
+      const live = rebind();
+      if (!live) return false;
+      return fillConvRetrySelect(sel, live);
     };
     convRetryCtx = { trigger, worker: workerName };
     (0, shared.openPick)(sel);
