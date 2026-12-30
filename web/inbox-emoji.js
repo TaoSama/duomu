@@ -3,7 +3,19 @@
   const esc = (value) => window.duomuMarkdown.esc(value);
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const proxyURL = (url) => typeof url === "string" && url.startsWith("/api/inbox/avatar?");
+  const coarsePointer = () => typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  const EAGER_ALL_COUNT = 36;
+  const HYDRATE_MARGIN = 120;
+  const WARM_DELAY_MS = 120;
+  const WARM_BATCH = 6;
+
   const labels = new WeakMap();
+  const warmedURLs = new Set();
+  let cachedPicker = null;
+  let activePicker = null;
+  let warmTimer = 0;
+  let warmIdle = 0;
+  let warmEpoch = 0;
 
   function byLabel(lark) {
     if (!labels.has(lark)) {
@@ -16,12 +28,12 @@
     return labels.get(lark);
   }
 
-  function icon(label, url, lark, { decorative = false } = {}) {
+  function icon(label, url, lark, { decorative = false, eager = false } = {}) {
     if (lark && !proxyURL(url)) url = byLabel(lark).get(label)?.url;
     const token = esc(`[${label}]`);
     const fallback = `<span class="im-emoji-alt">${token}</span>`;
     return proxyURL(url)
-      ? `<img class="im-emoji" src="${esc(url)}" alt="${decorative ? "" : token}"${decorative ? "" : ` title="${esc(label)}"`} loading="lazy" decoding="async">${fallback}`
+      ? `<img class="im-emoji" src="${esc(url)}" alt="${decorative ? "" : token}"${decorative ? "" : ` title="${esc(label)}"`}${eager ? "" : ' loading="lazy"'} decoding="async">${fallback}`
       : fallback;
   }
 
@@ -41,33 +53,168 @@
     return html + renderText(source.slice(at));
   }
 
+  function firstScreenItems(lark) {
+    const items = byLabel(lark), keys = new Map([...items.values()].map((item) => [item.key, item]));
+    const recent = [...new Set([...(lark.recent_emoji || []), ...keys.keys()])]
+      .filter((key) => keys.has(key)).slice(0, 6).map((key) => keys.get(key));
+    const all = [...items.values()];
+    return { recent, all };
+  }
+
+  function cancelWarm() {
+    warmEpoch++;
+    if (warmTimer && typeof clearTimeout === "function") clearTimeout(warmTimer);
+    if (warmIdle && typeof cancelIdleCallback === "function") cancelIdleCallback(warmIdle);
+    warmTimer = 0;
+    warmIdle = 0;
+  }
+
+  function scheduleWarm(lark) {
+    if (typeof Image !== "function" || typeof setTimeout !== "function") return;
+    if (typeof navigator !== "undefined" && navigator.connection?.saveData) return;
+    if (!lark?.emoji?.length) return;
+    const { recent, all } = firstScreenItems(lark);
+    const urls = [];
+    const seen = new Set();
+    for (const item of [...recent, ...all.slice(0, EAGER_ALL_COUNT)]) {
+      if (!proxyURL(item?.url) || warmedURLs.has(item.url) || seen.has(item.url)) continue;
+      seen.add(item.url);
+      urls.push(item.url);
+    }
+    if (!urls.length) return;
+    cancelWarm();
+    const epoch = warmEpoch;
+    const run = () => {
+      warmIdle = 0;
+      let cursor = 0;
+      const step = () => {
+        if (epoch !== warmEpoch) return;
+        if (activePicker) {
+          warmTimer = setTimeout(step, 300);
+          return;
+        }
+        const batch = urls.slice(cursor, cursor + WARM_BATCH);
+        cursor += batch.length;
+        if (!batch.length) return;
+        let pending = batch.length;
+        const done = () => {
+          if (--pending > 0 || epoch !== warmEpoch || cursor >= urls.length) return;
+          warmTimer = setTimeout(step, 0);
+        };
+        for (const url of batch) {
+          warmedURLs.add(url);
+          const img = new Image();
+          img.decoding = "async";
+          img.onload = done;
+          img.onerror = done;
+          img.src = url;
+        }
+      };
+      step();
+    };
+    warmTimer = setTimeout(() => {
+      warmTimer = 0;
+      if (epoch !== warmEpoch) return;
+      if (typeof requestIdleCallback === "function") warmIdle = requestIdleCallback(run, { timeout: 600 });
+      else run();
+    }, WARM_DELAY_MS);
+  }
+
   const button = (lark, disabled = false) => {
+    if (!disabled && lark?.emoji?.length) scheduleWarm(lark);
     const label = esc(tx("lark.insertEmoji", "插入表情"));
     return `<button type="button" class="icon-btn" data-inline-emoji aria-label="${label}" data-tip="${label}" aria-haspopup="dialog" aria-expanded="false"${disabled || !lark?.emoji?.length ? " disabled" : ""}>${window.duomuIcons.svg("smile")}</button>`;
   };
 
-  function panel(lark) {
-    const items = byLabel(lark), keys = new Map([...items.values()].map((item) => [item.key, item]));
-    const recent = [...new Set([...(lark.recent_emoji || []), ...keys.keys()])]
-      .filter((key) => keys.has(key)).slice(0, 6).map((key) => keys.get(key));
-    const buttons = (values) => [...values].map(({ label, url }) =>
-      `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(label, url, null, { decorative: true })}</button>`).join("");
+  function catalogSignature(lark) {
+    const emoji = lark?.emoji || [];
+    const recent = lark?.recent_emoji || [];
+    const first = emoji[0], mid = emoji[emoji.length >> 1], last = emoji[emoji.length - 1];
+    return [
+      tx("lark.recentEmoji", "常用表情"),
+      tx("lark.allEmoji", "全部表情"),
+      recent.join(","),
+      emoji.length,
+      first?.key, first?.label, first?.url,
+      mid?.key, mid?.label, mid?.url,
+      last?.key, last?.label, last?.url,
+    ].join("|");
+  }
+
+  const eagerButton = ({ label, url }) =>
+    `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(label, url, null, { decorative: true, eager: true })}</button>`;
+
+  const deferredButton = (item) => {
+    if (!proxyURL(item.url)) return eagerButton(item);
+    const label = esc(item.label);
+    return `<button type="button" data-emoji-label="${label}" data-emoji-src="${esc(item.url)}" aria-label="${label}" data-tip="${label}"></button>`;
+  };
+
+  function panel(lark, deferTail) {
+    const { recent, all } = firstScreenItems(lark);
+    const head = all.slice(0, EAGER_ALL_COUNT);
+    const tail = all.slice(EAGER_ALL_COUNT);
+    const allButtons = head.map(eagerButton).join("") + (deferTail ? "" : tail.map(deferredButton).join(""));
     const recentHTML = recent.length
-      ? `<h3>${tx("lark.recentEmoji", "常用表情")}</h3><div class="inline-emoji-grid inline-emoji-recent">${buttons(recent)}</div>`
+      ? `<h3>${tx("lark.recentEmoji", "常用表情")}</h3><div class="inline-emoji-grid inline-emoji-recent">${recent.map(eagerButton).join("")}</div>`
       : "";
-    return `${recentHTML}<h3>${tx("lark.allEmoji", "全部表情")}</h3><div class="inline-emoji-all-wrap"><div class="inline-emoji-all"><div class="inline-emoji-grid">${buttons(items.values())}</div></div></div>`;
+    return {
+      html: `${recentHTML}<h3>${tx("lark.allEmoji", "全部表情")}</h3><div class="inline-emoji-all-wrap"${tail.length ? ' data-more-bottom="true"' : ""}><div class="inline-emoji-all"><div class="inline-emoji-grid">${allButtons}</div></div></div>`,
+      tail: deferTail ? tail : [],
+    };
+  }
+
+  function hydrateButton(btn) {
+    const src = btn?.dataset?.emojiSrc;
+    if (!src) return;
+    delete btn.dataset.emojiSrc;
+    btn.innerHTML = icon(btn.dataset.emojiLabel || "", src, null, { decorative: true, eager: true });
+    warmedURLs.add(src);
+  }
+
+  function hydrateVisible(picker) {
+    const scroller = picker?.querySelector?.(".inline-emoji-all");
+    if (!scroller || typeof scroller.getBoundingClientRect !== "function") return;
+    const pending = scroller.querySelectorAll?.("button[data-emoji-src]");
+    if (!pending?.length) return;
+    const sr = scroller.getBoundingClientRect();
+    const top = sr.top - HYDRATE_MARGIN;
+    const bottom = sr.bottom + HYDRATE_MARGIN;
+    for (const btn of pending) {
+      const r = btn.getBoundingClientRect();
+      if (r.bottom >= top && r.top <= bottom) hydrateButton(btn);
+    }
+  }
+
+  function appendTail(picker) {
+    const tail = picker?._tail;
+    if (!tail?.length) return;
+    picker._tail = null;
+    const scroller = picker.querySelector?.(".inline-emoji-all");
+    const grid = scroller?.querySelector?.(".inline-emoji-grid");
+    if (!grid || typeof grid.insertAdjacentHTML !== "function") return;
+    const startIdx = grid.children.length;
+    grid.insertAdjacentHTML("beforeend", tail.map(deferredButton).join(""));
+    if (picker._observer) {
+      for (let i = startIdx; i < grid.children.length; i++) {
+        const btn = grid.children[i];
+        if (btn.hasAttribute?.("data-emoji-src")) picker._observer.observe(btn);
+      }
+    }
+    syncFade(picker);
   }
 
   function syncFade(picker) {
     const scroller = picker?.querySelector?.(".inline-emoji-all");
     const wrap = scroller?.parentElement;
     if (!scroller || !wrap) return;
-    const more = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 2;
+    const more = !!picker._tail?.length || (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 2);
     wrap.dataset.moreBottom = more ? "true" : "false";
   }
 
-  function place(picker, trigger, input, viewport) {
-    const rect = trigger.getBoundingClientRect();
+  function place(picker, trigger, input, viewport, preRead) {
+    const rect = preRead?.rect || trigger.getBoundingClientRect();
+    const aboveInput = preRead ? preRead.aboveInput : input.getBoundingClientRect().top;
     const cssVH = Number.parseFloat(document.documentElement?.style?.getPropertyValue?.("--vh"));
     const cssVTop = Number.parseFloat(document.documentElement?.style?.getPropertyValue?.("--vtop"));
     const x = viewport?.offsetLeft || 0;
@@ -77,55 +224,139 @@
     if (Number.isFinite(cssVH) && cssVH > 0) height = Math.min(height, cssVH);
     const pad = 8;
     const maxH = Math.max(0, height - pad * 2);
-    const aboveInput = input.getBoundingClientRect().top;
     const above = Math.max(0, Math.min(aboveInput, y + height) - y - pad * 2);
     const below = Math.max(0, y + height - Math.max(rect.bottom, y) - pad * 2);
     const openAbove = above >= Math.min(260, below);
     const side = openAbove ? above : below;
     const avail = Math.min(maxH, side < 160 ? Math.max(side, Math.min(maxH, 240)) : side);
-    picker.style.maxHeight = `${avail}px`;
-    picker.style.maxWidth = `${Math.max(0, width - pad * 2)}px`;
-    picker.style.left = `${Math.max(x + pad, Math.min(rect.left, x + width - (picker.offsetWidth || 0) - pad))}px`;
-    const desiredTop = openAbove ? aboveInput - (picker.offsetHeight || 0) - pad : rect.bottom + pad;
-    const top = Math.max(y + pad, Math.min(desiredTop, y + height - (picker.offsetHeight || 0) - pad));
+    const nextMaxH = `${avail}px`;
+    const nextMaxW = `${Math.max(0, width - pad * 2)}px`;
+    if (picker.style.maxHeight !== nextMaxH) picker.style.maxHeight = nextMaxH;
+    if (picker.style.maxWidth !== nextMaxW) picker.style.maxWidth = nextMaxW;
+    // Batch all layout reads in a single pass before writing position & fade state.
+    const pw = picker.offsetWidth || 0;
+    const ph = picker.offsetHeight || 0;
+    const scroller = picker.querySelector?.(".inline-emoji-all");
+    const wrap = scroller?.parentElement;
+    const more = !!picker._tail?.length || (scroller ? scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 2 : false);
+    picker.style.left = `${Math.max(x + pad, Math.min(rect.left, x + width - pw - pad))}px`;
+    const desiredTop = openAbove ? aboveInput - ph - pad : rect.bottom + pad;
+    const top = Math.max(y + pad, Math.min(desiredTop, y + height - ph - pad));
     picker.style.top = `${top}px`;
-    syncFade(picker);
+    if (wrap) wrap.dataset.moreBottom = more ? "true" : "false";
   }
 
-  function open(trigger, input, lark) {
+  function createPicker(lark, sig) {
     const picker = document.createElement("div");
     picker.className = "inline-emoji-picker";
     picker.setAttribute("popover", "auto");
     picker.setAttribute("role", "dialog");
     picker.setAttribute("aria-label", tx("lark.insertEmoji", "插入表情"));
-    picker.innerHTML = panel(lark);
-    trigger.after(picker);
-    trigger.popoverTargetElement = picker;
-    picker.showPopover({ source: trigger });
-    trigger.setAttribute("aria-expanded", "true");
-    place(picker, trigger, input, window.visualViewport);
-    picker.querySelector?.(".inline-emoji-all")?.addEventListener?.("scroll", () => syncFade(picker), { passive: true });
+    const deferTail = typeof requestAnimationFrame === "function";
+    const built = panel(lark, deferTail);
+    picker.innerHTML = built.html;
+    picker._sig = sig;
+    picker._tail = built.tail;
+    picker._state = null;
+
+    const scroller = picker.querySelector?.(".inline-emoji-all");
+    if (scroller) {
+      scroller.addEventListener?.("scroll", () => {
+        if (picker._tail?.length) appendTail(picker);
+        syncFade(picker);
+        hydrateVisible(picker);
+      }, { passive: true });
+      if (typeof IntersectionObserver === "function") {
+        const observer = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            hydrateButton(entry.target);
+            observer.unobserve(entry.target);
+          }
+        }, { root: scroller, rootMargin: "0px" });
+        for (const btn of scroller.querySelectorAll?.("button[data-emoji-src]") || []) observer.observe(btn);
+        picker._observer = observer;
+      }
+    }
+
     picker.addEventListener("beforetoggle", (event) => {
-      if (event.newState === "closed" && trigger.popoverTargetElement === picker) {
-        trigger.setAttribute("aria-expanded", "false");
+      const state = picker._state;
+      if (event.newState === "closed" && state && state.trigger.popoverTargetElement === picker) {
+        state.trigger.setAttribute("aria-expanded", "false");
       }
     });
     picker.addEventListener("toggle", (event) => {
       if (event.newState !== "closed") return;
-      if (trigger.popoverTargetElement === picker) trigger.popoverTargetElement = null;
-      picker.remove();
+      const state = picker._state;
+      const stillCurrent = activePicker === picker || !activePicker;
+      const keepMounted = Boolean(stillCurrent && state?.trigger?.isConnected);
+      if (state && state.trigger.popoverTargetElement === picker) state.trigger.popoverTargetElement = null;
+      picker._state = null;
+      if (activePicker === picker) activePicker = null;
+      if (picker._sig && stillCurrent) {
+        if (cachedPicker && cachedPicker !== picker) {
+          cachedPicker._observer?.disconnect?.();
+          cachedPicker.remove();
+        }
+        cachedPicker = picker;
+        // Keep the closed popover attached to its trigger so reopening skips DOM re-attachment and full style recalc.
+        if (!keepMounted) picker.remove();
+      } else {
+        picker._observer?.disconnect?.();
+        picker.remove();
+      }
     });
     picker.addEventListener("pointerdown", (event) => {
       if (event.target.closest("[data-emoji-label]")) event.preventDefault();
     });
     picker.addEventListener("click", (event) => {
       const item = event.target.closest("[data-emoji-label]");
-      if (!item) return;
-      input.setRangeText(`[${item.dataset.emojiLabel}]`, input.selectionStart, input.selectionEnd, "end");
-      input.focus({ preventScroll: true });
+      const state = picker._state;
+      if (!item || !state) return;
+      const { input, hadInputFocus } = state;
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      input.setRangeText(`[${item.dataset.emojiLabel}]`, start, end, "end");
       input.dispatchEvent(new Event("input", { bubbles: true }));
+      if (picker.matches(".inline-emoji-picker:popover-open")) picker.hidePopover();
+      if (hadInputFocus || !coarsePointer()) {
+        if (document.activeElement !== input) input.focus({ preventScroll: true });
+      }
     });
-    picker.querySelector("button")?.focus({ preventScroll: true });
+    return picker;
+  }
+
+  function open(trigger, input, lark, event) {
+    const sig = catalogSignature(lark);
+    const hadInputFocus = document.activeElement === input;
+    const fromKeyboard = event?.detail === 0;
+    const preRead = {
+      rect: trigger.getBoundingClientRect(),
+      aboveInput: input.getBoundingClientRect().top,
+    };
+    let picker;
+    if (cachedPicker && cachedPicker._sig === sig && !cachedPicker._state) {
+      picker = cachedPicker;
+      cachedPicker = null;
+    } else {
+      picker = createPicker(lark, sig);
+    }
+    picker._state = { trigger, input, hadInputFocus };
+    activePicker = picker;
+    const alreadyInPlace = Boolean(picker.isConnected && picker.previousElementSibling === trigger);
+    if (!alreadyInPlace) trigger.after(picker);
+    trigger.popoverTargetElement = picker;
+    picker.showPopover({ source: trigger });
+    trigger.setAttribute("aria-expanded", "true");
+    const scroller = picker.querySelector?.(".inline-emoji-all");
+    if (scroller && scroller.scrollTop) scroller.scrollTop = 0;
+    place(picker, trigger, input, window.visualViewport, preRead);
+    if (picker._tail?.length && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => appendTail(picker));
+    }
+    if (fromKeyboard || !coarsePointer()) {
+      picker.querySelector("button")?.focus({ preventScroll: true });
+    }
   }
 
   function click(trigger, lark, input, event) {
@@ -134,19 +365,24 @@
     event.preventDefault();
     const picker = trigger.popoverTargetElement;
     if (picker?.matches(".inline-emoji-picker:popover-open")) picker.hidePopover();
-    else open(trigger, input, lark);
+    else open(trigger, input, lark, event);
     return true;
   }
 
   function reposition() {
     const picker = document.querySelector(".inline-emoji-picker:popover-open");
-    const input = picker?.closest(".conv-cbox, .conv-dock")?.querySelector("textarea");
-    if (input) place(picker, picker.previousElementSibling, input, window.visualViewport);
+    const state = picker?._state;
+    const trigger = state?.trigger || picker?.previousElementSibling;
+    const input = state?.input || picker?.closest(".conv-cbox, .conv-dock")?.querySelector("textarea");
+    if (input && trigger) place(picker, trigger, input, window.visualViewport);
   }
   window.addEventListener("resize", reposition);
   window.visualViewport?.addEventListener("resize", reposition);
   window.visualViewport?.addEventListener("scroll", reposition);
 
+  document.addEventListener("pointerdown", (event) => {
+    if (event.target.closest?.("[data-inline-emoji]")) event.preventDefault();
+  });
   document.addEventListener("error", (event) => {
     if (event.target.matches?.("img.im-emoji")) event.target.classList.add("failed");
   }, true);

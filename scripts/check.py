@@ -74,6 +74,7 @@ BROWSER_TESTS = (
     "scripts/test/hidden-parts-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/inbox-emoji-doc-card-browser.test.mjs",
+    "scripts/test/inbox-emoji-panel-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",
     "scripts/test/file-reader-rich-markdown-browser.test.mjs",

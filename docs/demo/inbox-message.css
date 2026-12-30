@@ -148,6 +148,7 @@
   --emoji-gap: 3px;
   --emoji-peek: 16px;
   position: fixed; inset: auto; margin: 0; width: 294px; overflow: hidden; overscroll-behavior: contain;
+  contain: layout style;
   padding: 10px; border: var(--bw) solid var(--line-2); border-radius: calc(12px * var(--round));
   background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop);
 }
