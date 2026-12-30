@@ -8,7 +8,6 @@ import io.github.taosama.duomu.data.HubApi
 import io.github.taosama.duomu.data.HubCredentials
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,7 +68,7 @@ class BackgroundKeepAliveRecoveryTest {
     @After
     fun tearDown() {
         runCatching { streamSink.close() }
-        runtime?.appScope?.cancel()
+        runtime?.shutDown()
     }
 
     private fun fakeHub() = HubApi(
