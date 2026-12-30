@@ -20,10 +20,11 @@ duomuApp.register(function* (shared) {
   let timer = 0;
   const onScreen = new Map();
   const isOnScreen = () => [...onScreen.values()].includes(true);
-  const watcher = new IntersectionObserver((entries) => {
+  let watcher = null;
+  function seen(entries) {
     for (const { target, isIntersecting } of entries) if (onScreen.has(target)) onScreen.set(target, isIntersecting);
     update();
-  });
+  }
 
   // The slot stays empty in the markup: the Devices page redraws whenever its markup changes.
   function deviceLatencyHTML(id, url) {
@@ -36,6 +37,7 @@ duomuApp.register(function* (shared) {
   }
   function watch() {
     const shown = isOnScreen(); // a redraw keeps the round going until the watcher reports
+    watcher ??= new IntersectionObserver(seen);
     watcher.disconnect();
     onScreen.clear();
     for (const el of document.querySelectorAll(SLOT)) {
