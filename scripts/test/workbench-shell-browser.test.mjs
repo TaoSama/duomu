@@ -70,7 +70,11 @@ test("on a 360px phone a long module title is cut before the buttons, and Overvi
     return web.id;
   });
   const heading = page.locator("#wb-name .wb-cur.wb-mobile-only");
-  const cut = () => heading.evaluate((el) => el.scrollWidth > el.clientWidth);
+  // Found and measured in one step: a redraw may replace the title at any time.
+  const cut = () => page.evaluate(() => {
+    const el = document.querySelector("#wb-name .wb-cur.wb-mobile-only");
+    return el.scrollWidth > el.clientWidth;
+  });
   for (const lang of ["zh", "en"]) {
     await page.evaluate((next) => window.DuomuI18n.setLang(next), lang);
     await go(page, `#/wb/${id}`);
