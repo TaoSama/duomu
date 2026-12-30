@@ -21,7 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -92,7 +92,7 @@ class DecisionResyncTest {
     @After
     fun tearDown() {
         streamSink.close()
-        runtime?.appScope?.cancel()
+        runtime?.shutDown()
     }
 
     private fun superPayload(ids: List<String>) = JSONObject().put(
@@ -173,7 +173,7 @@ class DecisionResyncTest {
             assertEquals("a failed re-read keeps the stream", 1, streamOpens.get())
             assertTrue(connection.isActive)
         } finally {
-            connection.cancel()
+            connection.cancelAndJoin()
         }
     }
 
@@ -398,7 +398,7 @@ class DecisionResyncTest {
     fun tieredResyncVirtualClockCoversAllTransitionsAndCancelsInFlightRead() {
         hubPending = emptyList()
         val (runtime, session) = runBlocking { pairedRuntime() }
-        runtime.appScope.cancel() // Isolate virtual-clock resync from background observeForeground I/O.
+        runtime.shutDown() // Isolate virtual-clock resync from background observeForeground I/O.
         runBlocking {
             runtime.applyDecisions(session, runtime.nextVersion(session), superPayload(emptyList()), DecisionSource.STREAM)
         }

@@ -10,7 +10,7 @@ import io.github.taosama.duomu.data.HubCredentials
 import io.github.taosama.duomu.data.HubHttpException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -91,7 +91,7 @@ class UnauthorizedKeepAliveTest {
     @After
     fun tearDown() {
         streamSink.close()
-        runtime?.appScope?.cancel()
+        runtime?.shutDown()
         if (installedKeyStoreProvider) {
             Security.removeProvider(ANDROID_KEYSTORE)
             installedKeyStoreProvider = false
@@ -229,7 +229,7 @@ class UnauthorizedKeepAliveTest {
             assertTrue("COMPLETED feed recovered on retry", rt.state.value.dashboard.completed.isNotEmpty())
             assertTrue(connection.isActive)
         } finally {
-            connection.cancel()
+            connection.cancelAndJoin()
         }
     }
 
@@ -265,7 +265,7 @@ class UnauthorizedKeepAliveTest {
             assertSame(session, rt.paired.value)
             assertTrue(connection.isActive)
         } finally {
-            connection.cancel()
+            connection.cancelAndJoin()
         }
     }
 
@@ -332,7 +332,7 @@ class UnauthorizedKeepAliveTest {
             assertEquals(1, streamOpens.get())
             assertTrue("initial 401 + recheck 200 + reconnect verify", sessionCalls.get() >= 3)
         } finally {
-            connection.cancel()
+            connection.cancelAndJoin()
         }
     }
 
@@ -363,7 +363,7 @@ class UnauthorizedKeepAliveTest {
             assertEquals(SyncStatus.UNPAIRED, rt.state.value.status)
             assertEquals(app.getString(R.string.runtime_pair_expired), rt.state.value.message)
         } finally {
-            connection.cancel()
+            connection.cancelAndJoin()
         }
     }
 
@@ -394,7 +394,7 @@ class UnauthorizedKeepAliveTest {
             assertEquals(SyncStatus.UNPAIRED, rt.state.value.status)
             assertEquals(app.getString(R.string.runtime_pair_expired), rt.state.value.message)
         } finally {
-            connection.cancel()
+            connection.cancelAndJoin()
         }
     }
 
