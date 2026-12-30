@@ -166,7 +166,7 @@
 
   function localizeEventText(text) {
     if (I.getLang() !== "en" || !text) return String(text ?? "");
-    let s = String(text);
+    let s = localizeDraftNotice(text);
     s = s.replace(/^(?:Duomu|Collie) 正在重启/, "Duomu is restarting");
     s = s.replace(/^已取消\s+(.+?)\s+启动$/, "Cancelled $1 startup");
     s = s.replace(/^定时任务触发：/, "Timer triggered: ");
@@ -188,7 +188,8 @@
     if (I.getLang() !== "en" || !text) return String(text ?? "");
     if (text === "回复草稿") return "Reply draft";
     const failed = String(text).match(/^你要的回复草稿没写成：(.+)$/s);
-    return failed ? "Couldn't write the reply draft you asked for: " + localizeServerText(failed[1]) : text;
+    return failed ? "Couldn't write the reply draft you asked for: " + localizeServerText(failed[1])
+      : String(text).replace(/^这次没有写出新草稿。(助手说：)?/, (_, said) => "No new draft was written this time." + (said ? " The assistant said:" : ""));
   }
 
   // Notices of directory sync: a heading, then a line per file. The names of

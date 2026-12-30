@@ -203,6 +203,8 @@
     "draft.uncertain": ["不确定有没有发出，请到 {app} 看一眼；不会自动重发", "Not sure whether this was sent. Check {app}; it won't be sent again automatically"],
     "draft.source": ["原会话", "the conversation"],
     "draft.discarded": ["草稿已在收件箱放弃", "Draft discarded in the inbox"],
+    "draft.priorSent": ["上一份草稿已发出", "The previous draft was sent"],
+    "draft.priorUncertain": ["上一份可能已发出，请先核对", "The previous draft may have been sent. Check before sending this one"],
     "draft.replaced": ["已有新的草稿，这一份不再发送", "There is a newer draft, so this one won't be sent"],
     "draft.unsaved": ["刚才的修改还没存上，没有发出", "Your latest edit is not saved yet, so nothing was sent"],
     "draft.changedElsewhere": ["草稿在别处改过，这次修改没有存上", "The draft was changed elsewhere, so this edit was not saved"],

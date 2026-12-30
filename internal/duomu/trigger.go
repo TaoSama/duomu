@@ -89,6 +89,8 @@ type Trigger struct {
 	// DraftToMain: its assistant asked for a draft, which goes to the owner in
 	// the main chat; a chat with others gets nothing more (assistant_draft.go).
 	DraftToMain bool `json:"draft_to_main,omitempty"`
+	// DraftAttempt is the ConvAttempt that asked for the latest one.
+	DraftAttempt uint64 `json:"draft_attempt,omitempty"`
 	// DraftCards are the main chat messages that carry its drafts, oldest first.
 	DraftCards []string `json:"draft_cards,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.

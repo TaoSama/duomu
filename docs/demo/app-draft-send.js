@@ -121,7 +121,9 @@ duomuApp.register(function* (shared) {
     if (send.state === "uncertain") return tx("draft.uncertain", "不确定有没有发出，请到 {app} 看一眼；不会自动重发", { app: view?.label ? globalThis.DuomuI18n?.localizeExtLabel?.(view.channel, view.label) || view.label : tx("draft.source", "原会话") });
     if (send.state === "discarded") return tx("draft.discarded", "草稿已在收件箱放弃");
     if (send.state === "replaced") return tx("draft.replaced", "已有新的草稿，这一份不再发送");
-    if (send.state === "sending" || send.state === "sent" || !view?.sendable) return "";
+    if (send.state === "sending" || send.state === "sent") return "";
+    if (view?.prior) return view.prior === "sent" ? tx("draft.priorSent", "上一份草稿已发出") : tx("draft.priorUncertain", "上一份可能已发出，请先核对");
+    if (!view?.sendable) return "";
     const lines = [];
     if (send.state === "failed") {
       const reason = send.error ? globalThis.DuomuI18n?.localizeServerText?.(send.error) ?? send.error : "";

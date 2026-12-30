@@ -400,9 +400,9 @@ func (sp *Super) claimDraftSend(c draftClaim, text string) (ref string, err erro
 			return errDraftStale
 		}
 		if c.DraftDirect {
-			if out, err := sp.draftOutLocked(id, rem); err != nil {
+			if prior, err := sp.priorDraftLocked(id, rem); err != nil {
 				return err
-			} else if out {
+			} else if prior != "" {
 				return errDraftManual
 			}
 		}
@@ -578,6 +578,7 @@ type draftView struct {
 	Rev   int       `json:"rev,omitempty"`
 	Draft string    `json:"draft"`
 	Send  draftSend `json:"send,omitzero"`
+	Prior string    `json:"prior,omitempty"` // how an older draft for the same request went out (priorDraftLocked)
 
 	Sendable bool   `json:"sendable"`
 	Channel  string `json:"channel,omitempty"`
@@ -597,6 +598,10 @@ func (s *Server) draftView(id string) (draftView, bool) {
 	sup.doubtAbandonedDraft(id)
 	sup.mu.Lock()
 	e, err := sup.draftEntryLocked(id)
+	prior := ""
+	if err == nil {
+		prior, err = sup.priorDraftLocked(e.ID, e.InboxReminder)
+	}
 	sup.mu.Unlock()
 	if err != nil {
 		if !errors.Is(err, errDraftMissing) {
@@ -605,7 +610,7 @@ func (s *Server) draftView(id string) (draftView, bool) {
 		return draftView{}, false
 	}
 	rem := e.InboxReminder
-	v := draftView{ID: e.ID, Rev: rem.Rev, Draft: rem.Draft, Send: rem.Send}
+	v := draftView{ID: e.ID, Rev: rem.Rev, Draft: rem.Draft, Send: rem.Send, Prior: prior}
 	t, ok := s.draftTarget(rem.Href)
 	if !ok || s.ext == nil {
 		return v, true
@@ -616,7 +621,7 @@ func (s *Server) draftView(id string) (draftView, bool) {
 	} else if t.conv.ID != "" {
 		s.convDraftView(&v, t, e)
 	}
-	v.Sendable = v.Sendable && rem.DirectSend
+	v.Sendable = v.Sendable && rem.DirectSend && prior == ""
 	return v, true
 }
 

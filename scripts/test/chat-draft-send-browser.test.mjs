@@ -37,7 +37,7 @@ async function openDraft(t, viewport, { href = "#/inbox/larkx/71/7001", draft = 
     hub.show = () => { s.sup.entries = [...s.sup.entries.filter((e) => e.id !== row.id), row]; s.renderSuper({ force: true }); };
     hub.show();
   }, { href, draft, target, lang, entry });
-  await page.waitForFunction(() => hub.reads);
+  if (!entry.tone) await page.waitForFunction(() => hub.reads);
   await settle(page);
   return page;
 }
@@ -402,6 +402,30 @@ test("the card of a draft your assistant wrote follows the language", { skip, ti
     assert.equal(await page.locator('.msg[data-id="e990001"] p').first().textContent(), title);
     assert.equal((await card(page)).pill, pill);
   }
+});
+
+test("a new draft says how the previous one went out", { skip, timeout: 60000 }, async (t) => {
+  for (const [lang, sent, unclear] of [["zh", "上一份草稿已发出", "上一份可能已发出，请先核对"],
+    ["en", "The previous draft was sent", "The previous draft may have been sent. Check before sending this one"]]) {
+    for (const [prior, words] of [["sent", sent], ["uncertain", unclear]]) {
+      const page = await openDraft(t, PHONE, { ...FLAT, lang, target: { ...FLAT.target, sendable: false, prior }, entry: { check: true } });
+      const shown = await card(page);
+      assert.deepEqual([shown.button, shown.hint, !!shown.link], [undefined, words, true]);
+      if (process.env.SHOT) await page.locator('.msg[data-id="e990001"]').screenshot({ path: `${process.env.SHOT}-${prior}-${lang}.png` });
+    }
+  }
+});
+
+test("a retry that wrote no new draft says so in the page's language", { skip, timeout: 60000 }, async (t) => {
+  const text = "这次没有写出新草稿。助手说：\n\n上次那份就可以，不用再写。";
+  const page = await openDraft(t, PHONE, { entry: { text, tone: "error", check: true, retry_trigger: "t1", inbox_reminder: undefined } });
+  const shown = () => page.locator('.msg[data-id="e990001"]').innerText();
+  assert.match(await shown(), /这次没有写出新草稿。助手说：\s+上次那份就可以，不用再写。/);
+  await page.evaluate(() => DuomuI18n.setLang("en"));
+  await settle(page);
+  assert.match(await shown(), /No new draft was written this time\. The assistant said:\s+上次那份就可以，不用再写。/);
+  assert.equal(await page.evaluate(() => testShared.noticeText("这次没有写出新草稿。助手说： 不用再写。")), "No new draft was written this time. The assistant said: 不用再写。");
+  if (process.env.SHOT) await page.locator('.msg[data-id="e990001"]').screenshot({ path: process.env.SHOT + "-none-en.png" });
 });
 
 test("the hub knows the language each page's pushes are read in", { skip, timeout: 60000 }, async (t) => {

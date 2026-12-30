@@ -54,6 +54,12 @@ func (x *draftEnv) writes(request *Trigger, text string) string {
 	x.t.Helper()
 	d := x.queueFor(request)
 	x.h.completeDraft(d, text, "")
+	return x.cardOf(d)
+}
+
+// cardOf is the main chat message that carries draft d.
+func (x *draftEnv) cardOf(d string) string {
+	x.t.Helper()
 	x.sp.mu.Lock()
 	defer x.sp.mu.Unlock()
 	for _, e := range x.sp.st.Entries {
@@ -113,6 +119,7 @@ func TestDraftedRequestIsNotReplayedByItself(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			x, request, w := newDraftRetryEnv(t)
 			tc.draft(x, request)
+			proveConvTurn(x.sp, w, request)
 			if got := x.sp.tryAutoFallbackConv(w, request, "API Error: 429 quota exceeded"); got != tc.switched {
 				t.Errorf("switched %v, want %v", got, tc.switched)
 			}
@@ -121,6 +128,7 @@ func TestDraftedRequestIsNotReplayedByItself(t *testing.T) {
 	}
 	t.Run("no draft", func(t *testing.T) {
 		x, request, w := newDraftRetryEnv(t)
+		proveConvTurn(x.sp, w, request)
 		if !x.sp.tryAutoFallbackConv(w, request, "API Error: 429 quota exceeded") {
 			t.Fatal("a request without a draft is no longer tried on another channel")
 		}
@@ -173,13 +181,40 @@ func TestDraftRetriedAfterTheOlderOneWentOut(t *testing.T) {
 			if got, _ := x.state(older); got != state {
 				t.Fatalf("the older one is %q, want %q", got, state)
 			}
-			if x.view(newer).Sendable {
-				t.Error("the new draft has a button")
+			if v := x.view(newer); v.Sendable || v.Prior != state {
+				t.Errorf("the new draft's view: %+v", v)
 			}
 			if rec := x.press(newer, "进度说明"); rec.Code != 409 || len(x.sentTexts()) != 1 {
 				t.Errorf("newer: %d %s, sent %q", rec.Code, rec.Body, x.sentTexts())
 			}
+			// You may still send it yourself from the inbox.
+			if rec := x.reply(map[string]any{"id": x.conv, "text": "进度说明", "reminder_entry_id": newer}); rec.Code != 200 {
+				t.Errorf("newer, by hand: %d %s", rec.Code, rec.Body)
+			}
 		})
+	}
+}
+
+// The older draft was still being written when the request was tried again, and
+// is done after the new one: it stays behind it.
+func TestDraftThatComesLateDoesNotReplaceTheNewerOne(t *testing.T) {
+	x, request, _ := newDraftRetryEnv(t)
+	late := x.queueFor(request)
+	x.retryByHand(request)
+	newer := x.writes(request, "新的说明")
+	x.h.completeDraft(late, "旧的说明", "")
+	older := x.cardOf(late)
+	if state, _ := x.state(older); state != "replaced" || x.pending(older) {
+		t.Errorf("the late card: state %q, waits %v", state, x.pending(older))
+	}
+	if state, _ := x.state(newer); state != "" || !x.pending(newer) || !x.view(newer).Sendable {
+		t.Errorf("the newer card: state %q, waits %v", state, x.pending(newer))
+	}
+	if rec := x.press(older, "旧的说明"); rec.Code != 409 {
+		t.Errorf("late: %d %s", rec.Code, rec.Body)
+	}
+	if rec := x.press(newer, "新的说明"); rec.Code != 200 || len(x.sentTexts()) != 1 || x.sentCount("新的说明") != 1 {
+		t.Errorf("newer: %d %s, sent %q", rec.Code, rec.Body, x.sentTexts())
 	}
 }
 

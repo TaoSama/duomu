@@ -83,6 +83,9 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 	if asked != nil {
 		askedNext = *asked
 		askedNext.DraftToMain = true
+		if d.Status == "pending" {
+			askedNext.DraftAttempt = asked.ConvAttempt
+		}
 		if written {
 			var err error
 			if replaced, err = sp.replaceDraftsLocked(asked, card); err != nil {
@@ -153,7 +156,7 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 		return err
 	}
 	if asked != nil {
-		asked.DraftToMain, asked.DraftCards = true, askedNext.DraftCards
+		*asked = askedNext
 	}
 	if canceled != nil {
 		canceled.Status = "ignored"
@@ -161,7 +164,7 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 	}
 	sp.publishTriggerLocked(t, th)
 	if card != nil {
-		sp.appendEntryLocked(card)
+		sp.appendEntryWithNotifyLocked(card, card.InboxReminder.Send.State != draftReplaced)
 	}
 	sp.applyAutoPickChangesLocked(&autoPickChanges{Entries: replaced})
 	for _, e := range replaced {

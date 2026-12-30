@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// silentTurn is a Claude turn that ends without a word.
+const silentTurn = `{"type":"assistant","message":{"stop_reason":"refusal","content":[]}}` + "\n"
+
 const assistantDraftThread = "ext:larkx:group#1001"
 
 // assistantDraft has a group's assistant ask for a draft in its turn, which then
@@ -157,7 +160,6 @@ func (f *settleFixture) chatKind(kind string) {
 // does every chat when no draft was asked for.
 func TestDraftRequestSaysNothingToOthers(t *testing.T) {
 	const words = "正在起草，稍后给你看。"
-	silent := `{"type":"assistant","message":{"stop_reason":"refusal","content":[]}}` + "\n"
 	settle := func(t *testing.T, f *settleFixture) { f.settle(t) }
 	exit := func(t *testing.T, f *settleFixture) {
 		f.pane.kind = ""
@@ -173,7 +175,7 @@ func TestDraftRequestSaysNothingToOthers(t *testing.T) {
 		{"words", ended("claude", words), "", words, settle},
 		{"words after the draft failed", ended("claude", words), "起草失败", words, settle},
 		{"exit", ended("claude", words), "", words, exit},
-		{"nothing after the draft failed", silent, "起草失败", "这次模型没有回答", settle},
+		{"nothing after the draft failed", silentTurn, "起草失败", "这次模型没有回答", settle},
 	} {
 		for _, chat := range []struct {
 			kind   string
@@ -235,7 +237,7 @@ func TestDraftRequestReplyAndRetry(t *testing.T) {
 		t.Fatalf("a restart would forget it: %+v, %v", saved, err)
 	}
 	f.sp.mu.Lock()
-	ok := f.sp.requeueConvTriggerLocked(f.request, convChannelTarget{}, false)
+	ok := f.sp.requeueConvTriggerLocked(f.request, convChannelTarget{}, false, false)
 	f.sp.mu.Unlock()
 	if !ok || !f.request.DraftToMain {
 		t.Fatal("a retry may speak in the group again")

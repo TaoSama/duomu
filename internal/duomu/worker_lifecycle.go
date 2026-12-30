@@ -312,7 +312,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if text == "" {
 			if reply.noReply {
 				if sp.draftSilences(request) || sp.s.ext.draftAnswers(trigger) {
-					sp.settleDraftedTurn(w, trigger)
+					sp.settleDraftedTurn(w, request, "")
 					return
 				}
 				sp.notifyLarkNoAnswer(request)
@@ -408,10 +408,23 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
 }
 
-// settleDraftedTurn ends a turn whose answer is the draft it asked for.
-func (sp *Super) settleDraftedTurn(w *Worker, trigger string) {
-	sp.settleTimerRunForWorker(w.Name, trigger, timerRunStatusOK, "已交给 AI 起草", "")
-	sp.clearWorkerConvSuccess(w, trigger)
+// settleDraftedTurn ends a turn whose answer is the draft it asked for. A retry
+// that asked for none said only text, which goes to the owner in the main chat.
+func (sp *Super) settleDraftedTurn(w *Worker, request *Trigger, text string) {
+	sp.mu.Lock()
+	noDraft := request.DraftToMain && request.DraftAttempt != request.ConvAttempt
+	sp.mu.Unlock()
+	if noDraft {
+		sp.markWorkerConvError(w, assistantNoNewDraft, request.ID)
+		sp.settleTimerRunForWorker(w.Name, request.ID, timerRunStatusFailed, assistantNoNewDraft, text)
+		if text != "" {
+			text = assistantSaid + text
+		}
+		sp.notifyConvErrorForTrigger(w, request.ID, assistantNoNewDraft+text)
+		return
+	}
+	sp.settleTimerRunForWorker(w.Name, request.ID, timerRunStatusOK, "已交给 AI 起草", "")
+	sp.clearWorkerConvSuccess(w, request.ID)
 }
 
 // draftSilences is Trigger.draftSilences for the conversation request came from.
@@ -429,7 +442,7 @@ func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *T
 		return sp.workerRunInfo(ctx, seen)
 	})
 	if errors.Is(err, errDraftToMain) {
-		sp.settleDraftedTurn(w, trigger)
+		sp.settleDraftedTurn(w, request, text)
 		return false
 	}
 	if err != nil {
