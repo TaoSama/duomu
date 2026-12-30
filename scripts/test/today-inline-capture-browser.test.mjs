@@ -1580,3 +1580,48 @@ for (const order of ["input, compositionend", "compositionend, input"]) {
     }
   });
 }
+
+test("a reply that arrives while an own answer waits for its word shows up without dropping the answer", { skip: !playwrightPath }, async () => {
+  const hub = await startMockHub();
+  const { context, page } = await lossPage(hub);
+  const own = "[data-wb-cap-custom-input]", ownSend = "[data-wb-cap-custom-send]";
+  const replyShown = (text) => page.waitForFunction((t) => document.querySelector("[data-wb-cap-reply-region]")?.textContent.includes(t), text);
+  try {
+    await compose(page, "text");
+    await press(page);
+    await page.waitForSelector(DELIVERED);
+    const id = new URLSearchParams((await page.locator("[data-wb-cap-open-chat]").getAttribute("href")).split("?")[1]).get("entry");
+    const ask = async (text) => {
+      hub.pushEntry({ role: "collie", text, turn_reply_to: id, options: ["甲", "乙"] }, { addPending: true });
+      await replyShown(text);
+      await page.locator("[data-wb-cap-write]").last().click();
+    };
+    const expected = [TEXT];
+
+    for (const [name, early] of [["补充：点发送之后才到", false], ["补充：还在输入时就到", true]]) {
+      const push = () => hub.pushEntry({ role: "collie", text: name, turn_reply_to: id });
+      await ask(`问题（${name}）`);
+      await composeWord(page, own, { commitAfter: 600, order: "input, compositionend" });
+      if (early) { push(); await pause(300); }
+      await tapOn(page, ownSend);
+      if (!early) push();
+      expected.push(WORD);
+      assert.deepEqual(await arrived(hub, expected.length), expected, name);
+      await replyShown(name);
+    }
+
+    await ask("不落词的问题");
+    await composeWord(page, own, { commitAfter: null });
+    await tapOn(page, ownSend);
+    hub.pushEntry({ role: "collie", text: "补充：一直不落词", turn_reply_to: id });
+    await replyShown("补充：一直不落词"); // though the word never comes
+    assert.equal(await page.locator(own).inputValue(), SPELLING, "the answer stays");
+    assert.deepEqual(received(hub).map((m) => m.text), expected);
+    await tapOn(page, ownSend);
+    expected.push(SPELLING);
+    assert.deepEqual(await arrived(hub, expected.length), expected);
+  } finally {
+    await context.close();
+    await hub.close();
+  }
+});
