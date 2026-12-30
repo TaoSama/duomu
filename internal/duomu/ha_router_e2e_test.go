@@ -94,7 +94,7 @@ func (r *haRouterRig) switchTo(t *testing.T, dst *testHAHub, online bool) *Super
 	}
 	r.api(t, "POST", "failover", map[string]any{"action": action})
 	sp := dst.srv.currentSuper()
-	waitSearchBackfillEnd(sp)
+	waitSearchBackfillEnd(t, sp)
 	if got := sp.routerOn(); got != handoverNode {
 		t.Fatalf("%s: router_on=%q", action, got)
 	}
