@@ -30,15 +30,19 @@ def covers(earlier, needed):
     )
 
 
-def trusted_run(run, tree, repo):
+def green_push(run, repo, path):
+    """A push to this repository, not a fork, passed the workflow at path as a whole."""
     return (
-        run["path"] == WORKFLOW_PATH
+        run["path"] == path
         and run["event"] == "push"
         and run["status"] == "completed"
         and run["conclusion"] == "success"
         and run["head_repository"]["full_name"] == repo
-        and run["head_commit"]["tree_id"] == tree
     )
+
+
+def trusted_run(run, tree, repo):
+    return green_push(run, repo, WORKFLOW_PATH) and run["head_commit"]["tree_id"] == tree
 
 
 def gh(*args):
