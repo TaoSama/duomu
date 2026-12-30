@@ -295,7 +295,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 
 	if stopName != "" {
 		stopCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		if err := s.stopWorkerGenerationWithOpts(stopCtx, stopName, true, stopCreatedAt, true); err != nil {
+		if err := s.stopWorkerWithReason(stopCtx, stopName, true, stopCreatedAt, workerStopReasonRetry); err != nil {
 			log.Printf("conv retry %s: stop old worker %s: %v", trig.ID, stopName, err)
 		}
 		cancel()

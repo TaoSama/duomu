@@ -2,12 +2,16 @@ package duomu
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 const (
@@ -277,10 +281,61 @@ func (sp *Super) isPendingExternalConvReplyLocked(wk *Worker, trigID string) boo
 	if convID != baseConv {
 		return false
 	}
-	if dup, err := hasActiveTriggerAnswerExec(sp.db, baseConv, trigID); err == nil && dup {
+	if sp.hasConvReplyInOutboxLocked(baseConv, trigID) {
 		return false
 	}
 	return true
+}
+
+func (sp *Super) hasConvReplyInOutboxLocked(conv, trigID string) bool {
+	if sp == nil || conv == "" || trigID == "" {
+		return false
+	}
+	var db *sql.DB
+	if sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil && sp.s.ext.store.db != nil {
+		db = sp.s.ext.store.db
+	} else {
+		db = sp.db
+	}
+	if db == nil {
+		return false
+	}
+	hit, err := hasConvReplyInOutboxExec(db, conv, trigID)
+	return err == nil && hit
+}
+
+// hasConvReplyInOutboxExec reports whether a final answer/result for triggerID
+// has already entered the outbox (pending, deferred, sent, or uncertain) or
+// been recorded in ext_trigger_answers. Progress placeholders do not count.
+func hasConvReplyInOutboxExec(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, conv, triggerID string) (bool, error) {
+	if q == nil || conv == "" || triggerID == "" {
+		return false, nil
+	}
+	var hit int
+	err := q.QueryRow(`
+		SELECT 1 FROM ext_trigger_answers
+		WHERE conv = ? AND trigger_id = ?
+		UNION ALL
+		SELECT 1 FROM ext_outbox
+		WHERE conv = ?
+		  AND state IN (?, ?, ?, ?)
+		  AND (json_extract(data, '$.trigger') = ? OR COALESCE(json_extract(data, '$.report'), '') = ?)
+		  AND json_extract(data, '$.kind') IN (?, ?)
+		LIMIT 1`,
+		conv, triggerID,
+		conv, outPending, extproto.DeliverySent, extproto.DeliveryDeferred, extproto.DeliveryUncertain,
+		triggerID, triggerID,
+		extproto.KindAnswer, extproto.KindResult,
+	).Scan(&hit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // convStoppedBeforeReplyMsgLocked builds a user-facing stop-before-reply card
@@ -306,9 +361,11 @@ func (sp *Super) clearConvRetryEntriesLocked(triggerIDs []string) bool {
 		return false
 	}
 	want := make(map[string]bool, len(triggerIDs))
+	uniqueIDs := make([]string, 0, len(triggerIDs))
 	for _, id := range triggerIDs {
-		if id != "" {
+		if id != "" && !want[id] {
 			want[id] = true
+			uniqueIDs = append(uniqueIDs, id)
 		}
 	}
 	if len(want) == 0 {
@@ -325,12 +382,8 @@ func (sp *Super) clearConvRetryEntriesLocked(triggerIDs []string) bool {
 			changed = true
 		}
 	}
-	if sp.db != nil {
-		for id := range want {
-			if sp.clearConvRetryEntriesInDBLocked(id, inMem) {
-				changed = true
-			}
-		}
+	if sp.db != nil && sp.clearConvRetryEntriesInDBLocked(uniqueIDs, inMem) {
+		changed = true
 	}
 	if changed {
 		sp.changed()
@@ -338,33 +391,62 @@ func (sp *Super) clearConvRetryEntriesLocked(triggerIDs []string) bool {
 	return changed
 }
 
-func (sp *Super) clearConvRetryEntriesInDBLocked(triggerID string, skipIDs map[string]bool) bool {
-	if sp == nil || sp.db == nil || triggerID == "" {
+func (sp *Super) clearConvRetryEntriesInDBLocked(triggerIDs []string, skipIDs map[string]bool) bool {
+	if sp == nil || sp.db == nil || len(triggerIDs) == 0 {
 		return false
 	}
-	rows, err := sp.db.Query(`SELECT id FROM entries WHERE COALESCE(json_extract(data, '$.retry_trigger'), '') = ?`, triggerID)
-	if err != nil {
-		log.Printf("clear conv retry entries in db (%s): %v", triggerID, err)
-		return false
-	}
+	const chunkSize = 500
 	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil && id != "" && !skipIDs[id] {
-			ids = append(ids, id)
+	for start := 0; start < len(triggerIDs); start += chunkSize {
+		chunk := triggerIDs[start:min(start+chunkSize, len(triggerIDs))]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
 		}
+		rows, err := sp.db.Query(
+			`SELECT id FROM entries WHERE json_extract(data, '$.retry_trigger') IS NOT NULL AND json_extract(data, '$.retry_trigger') != '' AND json_extract(data, '$.retry_trigger') IN (`+placeholders+`)`,
+			args...,
+		)
+		if err != nil {
+			log.Printf("clear conv retry entries in db: %v", err)
+			return false
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err == nil && id != "" && !skipIDs[id] {
+				ids = append(ids, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			log.Printf("clear conv retry entries scan: %v", err)
+		}
+		rows.Close()
 	}
-	if err := rows.Err(); err != nil {
-		log.Printf("clear conv retry entries scan (%s): %v", triggerID, err)
+	if len(ids) == 0 {
+		return false
 	}
-	rows.Close()
 	updated := false
-	for _, id := range ids {
-		if _, err := sp.db.Exec(`UPDATE entries SET data = json_remove(data, '$.retry_trigger', '$.retry_ext', '$.retry_conv') WHERE id = ?`, id); err != nil {
-			log.Printf("clear conv retry entry %s in db: %v", id, err)
+	for start := 0; start < len(ids); start += chunkSize {
+		chunk := ids[start:min(start+chunkSize, len(ids))]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		res, err := sp.db.Exec(
+			`UPDATE entries SET data = json_remove(data, '$.retry_trigger', '$.retry_ext', '$.retry_conv') WHERE id IN (`+placeholders+`)`,
+			args...,
+		)
+		if err != nil {
+			log.Printf("clear conv retry entries batch update: %v", err)
 			continue
 		}
-		updated = true
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			updated = true
+		}
 	}
 	return updated
 }
@@ -610,7 +692,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 	// Collect and close the cursor BEFORE running any secondary DB query so
 	// db.SetMaxOpenConns(1) can never deadlock.
 	if sp.db != nil && ctx.Err() == nil {
-		rows, err := sp.db.QueryContext(ctx, `SELECT id, data FROM entries WHERE COALESCE(json_extract(data, '$.retry_trigger'), '') != ''`)
+		rows, err := sp.db.QueryContext(ctx, `SELECT id, data FROM entries WHERE json_extract(data, '$.retry_trigger') IS NOT NULL AND json_extract(data, '$.retry_trigger') != ''`)
 		if err != nil {
 			log.Printf("reconcile stale conv retry entries: %v", err)
 		} else {

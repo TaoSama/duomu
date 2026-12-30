@@ -452,11 +452,25 @@ func (s *Server) stopWorkerForce(ctx context.Context, name string, force bool) e
 	return s.stopWorkerGeneration(ctx, name, force, time.Time{})
 }
 
+type workerStopReason string
+
+const (
+	workerStopReasonManual   workerStopReason = "manual"
+	workerStopReasonIdle     workerStopReason = "idle"
+	workerStopReasonRetry    workerStopReason = "retry"
+	workerStopReasonHandover workerStopReason = "handover"
+)
+
 func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bool, expectedCreatedAt time.Time) error {
-	return s.stopWorkerGenerationWithOpts(ctx, name, force, expectedCreatedAt, false)
+	return s.stopWorkerWithReason(ctx, name, force, expectedCreatedAt, workerStopReasonManual)
 }
 
-func (s *Server) stopWorkerGenerationWithOpts(ctx context.Context, name string, force bool, expectedCreatedAt time.Time, preserveRetryEntries bool) error {
+func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bool, expectedCreatedAt time.Time, reason workerStopReason) error {
+	if reason == "" {
+		reason = workerStopReasonManual
+	}
+	notifyStoppedBeforeReply := reason == workerStopReasonManual
+	preserveRetryEntries := reason == workerStopReasonRetry || reason == workerStopReasonIdle
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[name]
@@ -562,7 +576,7 @@ func (s *Server) stopWorkerGenerationWithOpts(ctx context.Context, name string, 
 			}
 		}
 		var droppedConvTrigs []string
-		if wk.Conv != "" && !preserveRetryEntries && wk.ConvTrigger != "" && sp.isPendingExternalConvReplyLocked(wk, wk.ConvTrigger) {
+		if wk.Conv != "" && notifyStoppedBeforeReply && wk.ConvTrigger != "" && sp.isPendingExternalConvReplyLocked(wk, wk.ConvTrigger) {
 			droppedConvTrigs = append(droppedConvTrigs, wk.ConvTrigger)
 		}
 		sp.failWorkerConvTurnLocked(wk, "专属助手已停止，请在 Duomu 查看会话")
@@ -595,7 +609,7 @@ func (s *Server) stopWorkerGenerationWithOpts(ctx context.Context, name string, 
 		for _, t := range sp.st.Triggers {
 			if t.Status == "queued" && slices.Contains(t.Targets, name) && t.Deliveries[name].Pane == "" {
 				t.cancelWorkerDelivery(name)
-				if wk.Conv != "" && !preserveRetryEntries && len(t.Targets) == 0 &&
+				if wk.Conv != "" && notifyStoppedBeforeReply && len(t.Targets) == 0 &&
 					sp.isPendingExternalConvReplyLocked(wk, t.ID) && !slices.Contains(droppedConvTrigs, t.ID) {
 					droppedConvTrigs = append(droppedConvTrigs, t.ID)
 				}

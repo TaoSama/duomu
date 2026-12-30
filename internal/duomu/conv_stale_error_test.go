@@ -983,10 +983,16 @@ func TestOwnerConfirmDoActionFinalizesThreeStates(t *testing.T) {
 		sp.mu.Unlock()
 
 		token := issueWorkerTokenForTest(t, sp, &w)
-		_ = scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+		rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
 			"action": "send_message",
 			"args":   map[string]any{confirmArg: c.ID},
 		})
+		if extErr != nil {
+			var pe *extproto.Error
+			if errors.As(extErr, &pe) && pe.Code == extproto.ErrInvalidParams && rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected HTTP 400 for invalid_params, got %d (%s)", rec.Code, rec.Body.String())
+			}
+		}
 
 		fresh, _ := h.store.conv(conv.ID)
 		ask := fresh.askOf("")
@@ -1002,10 +1008,30 @@ func TestOwnerConfirmDoActionFinalizesThreeStates(t *testing.T) {
 		} else if !hasState || st.State != wantState {
 			t.Fatalf("confirm state = (%v, %+v), want %q", hasState, st, wantState)
 		}
+
+		sp.mu.Lock()
+		plan := sp.ownerConfirmRetryPlanLocked(fresh, "", trig)
+		sp.mu.Unlock()
+		if wantPending {
+			if plan.allSucceeded() || len(plan.Pending) != 1 || plan.Pending[0].ID != c.ID {
+				t.Fatalf("definite-not-sent confirm must stay retryable: plan=%+v", plan)
+			}
+		} else if wantState == ownerConfirmStateSucceeded {
+			if !plan.allSucceeded() {
+				t.Fatalf("succeeded confirm plan should be allSucceeded: plan=%+v", plan)
+			}
+		} else if wantState == ownerConfirmStateUncertain {
+			if !plan.blockedByUncertain() || plan.allSucceeded() {
+				t.Fatalf("uncertain confirm plan should block replay: plan=%+v", plan)
+			}
+		}
 	}
 
 	t.Run("success marks succeeded", func(t *testing.T) {
 		run(t, nil, false, ownerConfirmStateSucceeded)
+	})
+	t.Run("invalid_params HTTP 400 restores pending and stays retryable", func(t *testing.T) {
+		run(t, extproto.Errorf(extproto.ErrInvalidParams, "没发出去"), true, "")
 	})
 	t.Run("cannot_send restores pending", func(t *testing.T) {
 		run(t, extproto.Errorf("cannot_send", "offline"), true, "")
@@ -1016,4 +1042,236 @@ func TestOwnerConfirmDoActionFinalizesThreeStates(t *testing.T) {
 	t.Run("transport error marks uncertain", func(t *testing.T) {
 		run(t, errors.New("connection reset"), false, ownerConfirmStateUncertain)
 	})
+}
+
+func TestConvStopWorkerIdleAndOutboxSuppressStopCard(t *testing.T) {
+	t.Run("auto-sleep idle stop never emits stop-before-reply card", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"codex"}
+		hrd.local.conn.dial = f.dial
+		sp, h, _ := newConvRetryTestEnvWithHerdr(t, hrd)
+		now := time.Now()
+		sp.nowFn = func() time.Time { return now }
+
+		conv, tOldFail := seedDedicatedLarkConv(t, sp, h, "oc_idle_sleep", larkOwner)
+		h.store.update(conv.ID, func(c *InboxConv) { c.Name = "Idle Chat" })
+		thread := conv.threadOf("")
+		pane := f.add("ws-idle", "label", "larkx-idle-sleep", "codex", t.TempDir())
+
+		sp.mu.Lock()
+		tQueued, th := sp.prepareTriggerLocked(larkSource, thread, "owner", "刚排进来的请求", "om_idle_q", "", "")
+		tQueued.Status = "queued"
+		tQueued.WaitForConvWorker = true
+		tQueued.Targets = []string{"larkx-idle-sleep"}
+		tQueued.LarkRequest = &larkRequest{Actor: larkOwner, Sender: "u_owner"}
+		sp.publishTriggerLocked(tQueued, th)
+
+		w := &Worker{
+			Name: "larkx-idle-sleep", Kind: "codex", Thread: thread, Conv: conv.ID, OwnerSession: true,
+			Status: "idle", PaneID: pane, WorkspaceID: "ws-idle",
+			RuntimeError: true, LastError: "旧失败", LastFailedTrigger: tOldFail.ID,
+			CreatedAt: now.Add(-14 * time.Hour),
+		}
+		sp.st.Workers[w.Name] = w
+		sp.notifyConvErrorLocked(w, tOldFail.ID, "旧失败未处理")
+		oldCard := sp.st.Entries[len(sp.st.Entries)-1]
+		if err := sp.flushLocked(); err != nil {
+			sp.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp.mu.Unlock()
+
+		h.stopIdleConvWorker(w.Name, now.Add(-(convWorkerIdle + time.Hour)))
+
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if !w.Stopped {
+			t.Fatalf("expected idle worker to be stopped")
+		}
+		for _, e := range sp.st.Entries {
+			if e != nil && e.RetryTrigger == tQueued.ID {
+				t.Fatalf("auto-sleep idle stop wrongly emitted stop-before-reply card: %+v", e)
+			}
+		}
+		if oldCard.RetryTrigger != tOldFail.ID {
+			t.Fatalf("auto-sleep idle stop wrongly cleared unresolved failure card: %q", oldCard.RetryTrigger)
+		}
+	})
+
+	t.Run("manual stop skips stop card when final reply is already in outbox", func(t *testing.T) {
+		for _, kind := range []string{extproto.KindAnswer, extproto.KindResult} {
+			t.Run(kind, func(t *testing.T) {
+				f := newFakeHerdr(t)
+				hrd := newHerdr("", "test", t.TempDir())
+				hrd.local.Online = true
+				hrd.local.Agents = []string{"codex"}
+				hrd.local.conn.dial = f.dial
+				sp, h, srv := newConvRetryTestEnvWithHerdr(t, hrd)
+				now := time.Now()
+				sp.nowFn = func() time.Time { return now }
+
+				conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_outbox_"+kind, larkOwner)
+				h.store.update(conv.ID, func(c *InboxConv) { c.Name = "Outbox Chat" })
+				thread := conv.threadOf("")
+				pane := f.add("ws-ob-"+kind, "label", "larkx-ob-"+kind, "codex", t.TempDir())
+
+				// Reply already entered ext_outbox (still pending), while wk.ConvTrigger was not cleared yet.
+				if err := h.store.putOut(&OutboxItem{
+					Ref: "ref-ob-" + kind, Conv: conv.ID, Kind: kind,
+					Text: "答复已入发件箱", Trigger: trig.ID, State: outPending, At: now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+
+				sp.mu.Lock()
+				trig.Status = "delivered"
+				w := &Worker{
+					Name: "larkx-ob-" + kind, Kind: "codex", Thread: thread, Conv: conv.ID, OwnerSession: true,
+					Status: "working", PaneID: pane, WorkspaceID: "ws-ob-" + kind,
+					ConvTrigger: trig.ID, CreatedAt: now.Add(-time.Minute),
+				}
+				sp.st.Workers[w.Name] = w
+				if err := sp.flushLocked(); err != nil {
+					sp.mu.Unlock()
+					t.Fatal(err)
+				}
+				sp.mu.Unlock()
+
+				if err := srv.stopWorkerGeneration(context.Background(), w.Name, true, w.CreatedAt); err != nil {
+					t.Fatalf("stopWorkerGeneration: %v", err)
+				}
+
+				sp.mu.Lock()
+				defer sp.mu.Unlock()
+				for _, e := range sp.st.Entries {
+					if e != nil && e.RetryTrigger == trig.ID {
+						t.Fatalf("manual stop wrongly emitted stop card when %s reply already in outbox: %+v", kind, e)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("manual stop still emits stop card when outbox only has progress placeholder", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"codex"}
+		hrd.local.conn.dial = f.dial
+		sp, h, srv := newConvRetryTestEnvWithHerdr(t, hrd)
+		now := time.Now()
+		sp.nowFn = func() time.Time { return now }
+
+		conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_progress_only", larkOwner)
+		h.store.update(conv.ID, func(c *InboxConv) { c.Name = "Progress Chat" })
+		thread := conv.threadOf("")
+		pane := f.add("ws-prog", "label", "larkx-prog", "codex", t.TempDir())
+
+		if err := h.store.putOut(&OutboxItem{
+			Ref: "ref-prog-1", Conv: conv.ID, Kind: extproto.KindProgress,
+			Text: "正在处理中...", Trigger: trig.ID, State: extproto.DeliverySent, At: now, DoneAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		sp.mu.Lock()
+		trig.Status = "delivered"
+		w := &Worker{
+			Name: "larkx-prog", Kind: "codex", Thread: thread, Conv: conv.ID, OwnerSession: true,
+			Status: "working", PaneID: pane, WorkspaceID: "ws-prog",
+			ConvTrigger: trig.ID, CreatedAt: now.Add(-time.Minute),
+		}
+		sp.st.Workers[w.Name] = w
+		if err := sp.flushLocked(); err != nil {
+			sp.mu.Unlock()
+			t.Fatal(err)
+		}
+		sp.mu.Unlock()
+
+		if err := srv.stopWorkerGeneration(context.Background(), w.Name, true, w.CreatedAt); err != nil {
+			t.Fatalf("stopWorkerGeneration: %v", err)
+		}
+
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		found := false
+		for _, e := range sp.st.Entries {
+			if e != nil && e.RetryTrigger == trig.ID && strings.Contains(e.Text, "Progress Chat") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("manual stop failed to emit stop card when outbox only had progress placeholder")
+		}
+	})
+}
+
+func TestConvRetryEntriesUsePartialIndexAndBatchClear(t *testing.T) {
+	sp, _, _ := newConvRetryTestEnv(t)
+	checkPlan := func(name, query string, args ...any) {
+		t.Helper()
+		rows, err := sp.db.Query("EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			t.Fatalf("%s explain: %v", name, err)
+		}
+		defer rows.Close()
+		var plan strings.Builder
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatalf("%s scan: %v", name, err)
+			}
+			plan.WriteString(detail)
+			plan.WriteByte('\n')
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s rows err: %v", name, err)
+		}
+		got := plan.String()
+		if !strings.Contains(got, "entries_retry_trigger") {
+			t.Fatalf("%s did not use entries_retry_trigger index:\n%s", name, got)
+		}
+	}
+
+	checkPlan("batch lookup",
+		`SELECT id FROM entries WHERE json_extract(data, '$.retry_trigger') IS NOT NULL AND json_extract(data, '$.retry_trigger') != '' AND json_extract(data, '$.retry_trigger') IN (?, ?)`,
+		"t1", "t2",
+	)
+	checkPlan("reconcile scan",
+		`SELECT id, data FROM entries WHERE json_extract(data, '$.retry_trigger') IS NOT NULL AND json_extract(data, '$.retry_trigger') != ''`,
+	)
+
+	now := time.Now()
+	insert := func(id, retryTrig string) {
+		raw, _ := json.Marshal(Entry{
+			ID: id, Role: "collie", Thread: mainThread, Text: "card " + id,
+			Tone: "error", RetryTrigger: retryTrig, RetryExt: larkxID, RetryConv: "larkx:oc_idx", At: now,
+		})
+		if _, err := sp.db.Exec(`INSERT INTO entries(id,n,at,thread,data,topic_key) VALUES(?,?,?,?,?,?)`,
+			id, idNum(id), now.UnixNano(), mainThread, string(raw), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("e910001", "t9101")
+	insert("e910002", "t9102")
+	insert("e910003", "t9103")
+
+	sp.mu.Lock()
+	changed := sp.clearConvRetryEntriesLocked([]string{"t9101", "t9102"})
+	sp.mu.Unlock()
+	if !changed {
+		t.Fatalf("expected batch clear to report changed=true")
+	}
+	if got := loadEntryRetryTriggerFromDB(t, sp, "e910001"); got != "" {
+		t.Fatalf("e910001 not cleared: %q", got)
+	}
+	if got := loadEntryRetryTriggerFromDB(t, sp, "e910002"); got != "" {
+		t.Fatalf("e910002 not cleared: %q", got)
+	}
+	if got := loadEntryRetryTriggerFromDB(t, sp, "e910003"); got != "t9103" {
+		t.Fatalf("unrelated e910003 wrongly cleared: %q", got)
+	}
 }

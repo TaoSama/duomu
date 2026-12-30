@@ -321,7 +321,11 @@ func ownerConfirmErrIsDefiniteNotSent(err error) bool {
 	}
 	switch e.Code {
 	case extproto.ErrInvalidParams, errRefused, errScopeRefused, extproto.ErrMessageRecalled,
-		"cannot_send", "forbidden", "not_signed_in", "unknown_action", "disabled", "not_ready":
+		extproto.ErrNotInitialized, extproto.ErrUnknownMethod, extproto.ErrWrongProtocol,
+		extproto.ErrNoContribution, extproto.ErrNotRunning, extproto.ErrNotReady,
+		extproto.ErrNotSignedIn, extproto.ErrCannotSend,
+		extproto.ErrMessageNotFound, extproto.ErrMessageUnreadable,
+		errNeedsConfirm, "forbidden", "unknown_action", "disabled", "unsupported":
 		return true
 	default:
 		return false
