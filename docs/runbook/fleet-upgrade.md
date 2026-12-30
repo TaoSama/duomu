@@ -32,6 +32,18 @@ python3 scripts/deploy_fleet.py "$V"
 
 1. **预检**。所有电脑在线，版本不高于目标，备站仍是备站。
 2. **下载、备份和其余预检同时进行**。每台电脑下载、校验并试跑新版，但不切换。主站同时做一次在线冷备，由冷备电脑验完才算完成。其余预检确认 Router 在运行、知识库就绪；主站说不清知识库在哪台电脑、或缺那台的版本和连接时间时也停下。任何一项失败就停下，此时还没有程序重启。下载断了会自己接着下；这一步整体失败后重跑，已下载的部分还在数据目录的 `.packages` 里，接着用。
+
+   某台电脑到 GitHub 很慢时，可以提前把正式包传到它的数据目录 `incoming/` 下，文件名用 Release 里的原名：
+
+   ```bash
+   ssh HOST 'mkdir -p -m 700 .duomu/incoming'
+   scp duomu-linux-amd64 HOST:.duomu/incoming/.duomu-linux-amd64.part
+   ssh HOST 'cd .duomu/incoming && chmod 600 .duomu-linux-amd64.part && sha256sum .duomu-linux-amd64.part'
+   # 和 Release 的 checksums.txt 一致后再改名
+   ssh HOST 'cd .duomu/incoming && mv .duomu-linux-amd64.part duomu-linux-amd64'
+   ```
+
+   改名后再开始升级。升级程序仍从 GitHub 取 `checksums.txt` 核对：一致就用，装好后删掉；不一致就删掉，照常下载。只认普通文件，不跟软链。别提前放下一个版本的包，会被当成不一致删掉。
 3. **分批切换节点**。Router 所在电脑以外的节点每批 3 台，同批一起切换，不足 3 台就是最后一批。用 `--batch-size` 改每批几台。第一批就是试水，不用再单独先升一台。
 
    一批里每台都上线、版本正确、稳定 10 秒，并且切换前的会话都在，马上切下一批，中间没有固定等待。稳定指没有断开、没有重连。有一台拒绝、没起来、版本不对、反复重启（重连 3 次）或少了会话就停下，后面的批次、Router 所在电脑、备站和主站都不动。
