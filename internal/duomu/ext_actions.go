@@ -221,6 +221,11 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		return nil, extproto.Errorf(errRefused, "这个动作已经按本人的确认执行过，不要再执行")
 	}
 	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
+		if id == larkxID {
+			if err := h.normalizeLarkConfirmChatArgs(args); err != nil {
+				return nil, err
+			}
+		}
 		digests, err := h.confirmDigests(ctx, r, name, args)
 		if extproto.IsCode(err, errUnknownAction) { // an extension from before it could tell
 			err = nil

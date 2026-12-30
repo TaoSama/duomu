@@ -143,7 +143,7 @@ func TestOwnerDocConfirmsStayInTheirThread(t *testing.T) {
 	for _, comment := range []string{"first", "second"} {
 		asked[comment] = f.writes(comment, true, "/ai 跟产品群说一声")
 		token := f.assistant("mine", asked[comment])
-		if code, body := f.send(token, map[string]any{"chat": "product", "text": comment + " 的通知"}); code != http.StatusForbidden || !strings.Contains(body, "等本人确认") {
+		if code, body := f.send(token, map[string]any{"chat": "7000000000000000001", "text": comment + " 的通知"}); code != http.StatusForbidden || !strings.Contains(body, "等本人确认") {
 			t.Fatalf("send = %d %s", code, body)
 		}
 		// However long the answer, the owner sees all of what waits.
