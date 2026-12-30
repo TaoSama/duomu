@@ -198,7 +198,7 @@ func writeApprovedConfirms(b *strings.Builder, t *Trigger, bin string) {
 	if len(t.OwnerApproved) == 0 {
 		return
 	}
-	b.WriteString("\n本人刚确认了下面的动作，逐条原样执行，内容以 Duomu 存下的为准：\n")
+	b.WriteString("\nThe owner just confirmed the actions below. Run each one exactly as written. The content Duomu saved is authoritative.\n")
 	for _, c := range t.OwnerApproved {
 		fmt.Fprintf(b, "- `%s`\n", c.command(bin))
 	}
