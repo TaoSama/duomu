@@ -91,3 +91,127 @@ test("More Timers badge matches Extensions green style across themes/skins, expo
   assert.ok(await page.locator('#tm-list-region li.tm-card.is-paused').count() >= 1, "paused timer still present");
   await backMore(0);
 });
+
+test("Router queue count stays aligned across top bar, paw badge, and sidebar (3 router + 2 worker, worker-only 0, topic switch, SSE reconnect, standby)", async (t) => {
+  const { page } = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "#/collie");
+  await page.waitForFunction(() => window.__testEventsES?.readyState === 1);
+  await page.locator("#mob-tabbar").waitFor({ state: "visible" });
+
+  await page.evaluate(async () => {
+    const state = await fetch("/api/state").then((r) => r.json());
+    const sup = await fetch("/api/super").then((r) => r.json());
+    const quietAgents = (state.agents || []).map((a) => (a.status === "blocked" ? { ...a, ask_muted: true } : a));
+    window.__emitQueueScope = (queuedRouter, queuedTotal) => {
+      window.__testEventsES.emit("state", { ...state, agents: quietAgents });
+      window.__testEventsES.emit("super", {
+        ...sup,
+        pending: [],
+        other_pending: [],
+        paused: false,
+        queued: queuedTotal,
+        queued_router: queuedRouter,
+        router: { ...sup.router, status: "working" },
+      });
+    };
+  });
+
+  const readCounts = () => page.evaluate(() => {
+    const paw = document.getElementById("mob-badge-chat");
+    const side = document.getElementById("nav-queue");
+    return {
+      header: document.getElementById("router-queue")?.textContent?.trim() || "",
+      pawText: paw?.hidden ? "" : (paw?.textContent?.trim() || ""),
+      pawBlue: !!paw && !paw.hidden && paw.classList.contains("is-info"),
+      sideText: side?.hidden ? "" : (side?.textContent?.trim() || ""),
+    };
+  });
+
+  const emitAndCheck = async (queuedRouter, queuedTotal, label) => {
+    await page.evaluate(([qr, qt]) => window.__emitQueueScope(qr, qt), [queuedRouter, queuedTotal]);
+    await page.waitForTimeout(80);
+    const got = await readCounts();
+    if (queuedRouter > 0) {
+      assert.equal(got.header, `${queuedRouter} 条事件排队中`, `${label}: header`);
+      assert.equal(got.pawText, String(queuedRouter), `${label}: paw badge`);
+      assert.equal(got.pawBlue, true, `${label}: paw stays blue`);
+      assert.equal(got.sideText, String(queuedRouter), `${label}: sidebar #nav-queue`);
+    } else {
+      assert.doesNotMatch(got.header, /条事件排队中/, `${label}: header has no queued text`);
+      assert.equal(got.pawText, "", `${label}: paw hidden when only worker events queued`);
+      assert.equal(got.sideText, "", `${label}: sidebar #nav-queue hidden`);
+    }
+  };
+
+  // 1. 3 waiting for Duomu + 2 waiting for other agents -> all show 3.
+  await emitAndCheck(3, 5, "3 router + 2 worker");
+
+  // 2. Only worker events queued (0 router, 2 worker) -> paw & sidebar hide badge.
+  await emitAndCheck(0, 2, "worker-only 2");
+
+  // 3. queued_router changes while total queued stays 5 (verifies supSideSig dirty-check).
+  await emitAndCheck(3, 5, "back to 3 router + 2 worker");
+  await emitAndCheck(1, 5, "1 router + 4 worker (same total 5)");
+  await emitAndCheck(3, 5, "restore 3 router + 2 worker");
+
+  // 4. Switch topic and return -> counts stay consistent at 3.
+  const topicChip = page.locator("#ptx-bar [data-ptx-filter]").first();
+  if (await topicChip.count()) {
+    await topicChip.click();
+    await page.waitForTimeout(80);
+    const afterTopic = await readCounts();
+    assert.deepEqual(afterTopic, { header: "3 条事件排队中", pawText: "3", pawBlue: true, sideText: "3" }, "topic switch keeps 3");
+    await topicChip.click();
+    await page.waitForTimeout(80);
+  }
+
+  // 5. SSE disconnect & reconnect -> new snapshot counts stay aligned.
+  await page.evaluate(() => {
+    window.__testEventsES.dispatchEvent?.(new Event("error"));
+    window.__testEventsES.onerror?.(new Event("error"));
+  });
+  await page.waitForTimeout(60);
+  await emitAndCheck(2, 6, "post-reconnect 2 router + 4 worker");
+  await emitAndCheck(0, 4, "post-reconnect worker-only 4");
+
+  // 6. Standby page (warm standby role via /api/ha/status) -> stays aligned.
+  const standby = await openDemo(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "#/collie");
+  await standby.page.evaluate(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(String(input?.url || input), location.href);
+      if (url.pathname === "/api/ha/status") {
+        return new Response(JSON.stringify({
+          mode: "warm", sys: "standby", role: "standby", grace_min: 10,
+          primary: { name: "hub", url: "https://primary.example", online: false },
+          active_warm_id: "w1",
+          warm_standbys: [{ id: "w1", name: "standby-1", url: "https://standby.example", reachable: true, sync_lag_sec: 1, latency_ms: 12 }],
+          lease: { epoch: 2, holder: "standby-1", holder_id: "w1" },
+          failover: { state: "idle" },
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return origFetch(input, init);
+    };
+  });
+  await standby.page.waitForFunction(() => window.__testEventsES?.readyState === 1);
+  await standby.page.evaluate(async () => {
+    const state = await fetch("/api/state").then((r) => r.json());
+    const sup = await fetch("/api/super").then((r) => r.json());
+    const quietAgents = (state.agents || []).map((a) => (a.status === "blocked" ? { ...a, ask_muted: true } : a));
+    window.__testEventsES.emit("state", { ...state, agents: quietAgents });
+    window.__testEventsES.emit("super", {
+      ...sup, pending: [], other_pending: [], paused: false,
+      queued: 5, queued_router: 3, router: { ...sup.router, status: "working" },
+    });
+  });
+  await standby.page.waitForTimeout(100);
+  const sbGot = await standby.page.evaluate(() => {
+    const paw = document.getElementById("mob-badge-chat");
+    const side = document.getElementById("nav-queue");
+    return {
+      header: document.getElementById("router-queue")?.textContent?.trim() || "",
+      pawText: paw?.hidden ? "" : (paw?.textContent?.trim() || ""),
+      sideText: side?.hidden ? "" : (side?.textContent?.trim() || ""),
+    };
+  });
+  assert.deepEqual(sbGot, { header: "3 条事件排队中", pawText: "3", sideText: "3" }, "standby page matches 3");
+});

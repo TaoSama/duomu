@@ -373,7 +373,7 @@ duomuApp.register(function* (shared) {
     return inboxBadge().total;
   }
 
-  function renderMobileChatBadge(pending, queued = Number(shared.sup?.queued || 0)) {
+  function renderMobileChatBadge(pending, queued = (0, shared.routerQueued)()) {
     if (!isMobile5Tab()) return;
     const chat = tabbar?.querySelector('[data-mob-tab="chat"]');
     if (!chat) return;

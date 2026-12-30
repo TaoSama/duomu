@@ -11,6 +11,13 @@ const layoutCss = readFileSync(join(ROOT, "web/app-layout.css"), "utf8");
 const devicesCss = readFileSync(join(ROOT, "web/app-devices.css"), "utf8");
 const appSrc = readAppSource();
 
+const routerQueuedSlice = (() => {
+  const start = appSrc.indexOf("  const routerQueued =");
+  const end = appSrc.indexOf("  let freshnessSeq =", start);
+  assert.ok(start >= 0 && end > start, "expected routerQueued helper");
+  return appSrc.slice(start, end);
+})();
+
 const sidebarBadgeSlice = (() => {
   const start = appSrc.indexOf("  const NAV_BADGE_CAP = ");
   const end = appSrc.indexOf("  // A column edge dragged", start);
@@ -56,7 +63,7 @@ function makeNode(id = "") {
   };
 }
 
-function createFixture({ touch = false, pending = [], queued = 0, queuedRouter = 0, status = "working" } = {}) {
+function createFixture({ touch = false, pending = [], queued = 0, queuedRouter, status = "working" } = {}) {
   const nodes = new Map();
   const $ = (sel) => {
     if (!nodes.has(sel)) nodes.set(sel, makeNode(sel.startsWith("#") ? sel.slice(1) : ""));
@@ -72,7 +79,7 @@ function createFixture({ touch = false, pending = [], queued = 0, queuedRouter =
     router: { status },
     workers: [],
     queued,
-    queued_router: queuedRouter,
+    ...(queuedRouter !== undefined ? { queued_router: queuedRouter } : {}),
     follow: null,
   };
   const ctx = {
@@ -107,7 +114,7 @@ function createFixture({ touch = false, pending = [], queued = 0, queuedRouter =
     globalThis: {},
   };
   ctx.globalThis = ctx;
-  vm.runInNewContext(sidebarBadgeSlice, ctx);
+  vm.runInNewContext(routerQueuedSlice + "\n" + sidebarBadgeSlice, ctx);
   return {
     ctx,
     doc,
@@ -162,7 +169,7 @@ test("CSS renders the hover card above the row, aligns long-press margins, and s
     "coarse pointers suppress the system callout and text selection");
 });
 
-test("renderSide handles state matrix, preserves sup.queued semantics, caps counts above 99 and labels pills for screen readers", () => {
+test("renderSide handles state matrix, aligns with queued_router scope, caps counts above 99 and labels pills for screen readers", () => {
   const f = createFixture({ pending: [{ id: "p1" }, { id: "p2" }], queued: 5, queuedRouter: 2 });
   f.render();
   assert.deepEqual(f.discardedDraws, [f.ctx.renderSide]);
@@ -171,13 +178,13 @@ test("renderSide handles state matrix, preserves sup.queued semantics, caps coun
   assert.equal(f.pendingEl.title, "2 条待你确认");
   assert.equal(f.pendingEl.getAttribute("aria-label"), "2 条待你确认");
   assert.equal(f.queueEl.hidden, false);
-  // Keeps all queued events (sup.queued = 5), not queued_router (2).
-  assert.equal(f.queueEl.textContent, "5");
-  assert.equal(f.queueEl.title, "5 条事件排队中");
-  assert.equal(f.queueEl.getAttribute("aria-label"), "5 条事件排队中");
+  // Counts only events waiting for Duomu itself (queued_router = 2), not worker-only queued (5).
+  assert.equal(f.queueEl.textContent, "2");
+  assert.equal(f.queueEl.title, "2 条事件排队中");
+  assert.equal(f.queueEl.getAttribute("aria-label"), "2 条事件排队中");
 
-  // Only pending
-  f.sup.queued = 0;
+  // Worker-only queued events (queued_router = 0, queued = 5) -> badge hidden
+  f.sup.queued_router = 0;
   f.render();
   assert.equal(f.pendingEl.hidden, false);
   assert.equal(f.queueEl.hidden, true);
@@ -185,8 +192,9 @@ test("renderSide handles state matrix, preserves sup.queued semantics, caps coun
   assert.equal(f.queueEl.title, "");
   assert.equal(f.queueEl.getAttribute("aria-label"), null);
 
-  // Only queued
+  // Older hub fallback (no queued_router field) uses queued
   f.setPending([]);
+  delete f.sup.queued_router;
   f.sup.queued = 99;
   f.render();
   assert.equal(f.pendingEl.hidden, true);
@@ -198,7 +206,8 @@ test("renderSide handles state matrix, preserves sup.queued semantics, caps coun
 
   // Both > 99 -> 99+ with exact numbers in title and aria-label
   f.setPending(Array.from({ length: 128 }, (_, i) => ({ id: "p" + i })));
-  f.sup.queued = 142;
+  f.sup.queued = 160;
+  f.sup.queued_router = 142;
   f.render();
   assert.equal(f.pendingEl.textContent, "99+");
   assert.equal(f.pendingEl.title, "128 条待你确认");
@@ -210,6 +219,7 @@ test("renderSide handles state matrix, preserves sup.queued semantics, caps coun
   // Neither
   f.setPending([]);
   f.sup.queued = 0;
+  f.sup.queued_router = 0;
   f.render();
   assert.equal(f.pendingEl.hidden, true);
   assert.equal(f.queueEl.hidden, true);
