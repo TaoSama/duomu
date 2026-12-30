@@ -803,7 +803,7 @@ duomuApp.register(function* (shared) {
     }
     if (changed) {
       if (restore) controller.restoreSnapshot(restore);
-      else controller.handleRender({ followBottom: stickBottom, revealTopId: revealTailId });
+      else controller.handleRender({ followBottom: stickBottom, revealTopId: revealTailId, explicit: forceBottom && !opts?.background });
     }
     (0, shared.updateSuperJump)();
   }

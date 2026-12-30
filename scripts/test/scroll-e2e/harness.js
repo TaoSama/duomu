@@ -115,6 +115,20 @@
         newer: false,
       });
     }
+    if (p === "/api/super/say") {
+      const entry = talkEntry("user", body.text || "", { client_id: body.client_id });
+      state.entries = [...state.entries, entry];
+      state.read = buildRead(entry.id);
+      pushSuper();
+      return json({ ok: true, entry: entry.id, text: entry.text });
+    }
+    if (p === "/api/super/search") {
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      const matched = state.entries
+        .filter((e) => !q || String(e.text || "").toLowerCase().includes(q) || e.id.toLowerCase() === q)
+        .map((e) => ({ id: e.id, role: e.role, text: e.text, snippet: e.text, at: e.at, topic: e.topic || "" }));
+      return json({ results: matched, total: matched.length, has_more: false });
+    }
     if (p === "/api/super/seen" || p === "/api/super/typing" || p === "/api/super/pin" ||
         p === "/api/super/dismiss" || p === "/api/super/decide") return json({ ok: true });
     if (p === "/api/ext/header-status") return json({ slots: [] });

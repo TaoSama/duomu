@@ -165,6 +165,7 @@ BROWSER_TESTS = (
     "scripts/test/topic-card-message-actions-browser.test.mjs",
     "scripts/test/xfer-worker-fallback-browser.test.mjs",
     "scripts/test/scroll-e2e/scroll-e2e.test.mjs",
+    "scripts/test/scroll-e2e/scroll-yank-browser.test.mjs",
     "scripts/test/foldable-layout.test.mjs",
     "scripts/test/today-summary-shift-browser.test.mjs",
     "scripts/test/today-fold-toggle-browser.test.mjs",
