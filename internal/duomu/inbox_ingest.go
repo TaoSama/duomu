@@ -154,7 +154,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return ours, nil
 	})
 	ours := false
-	if in.Mine && (keep || sp.hasIncludeSelfWatchLocked(now)) {
+	if isSelfActionEchoCandidate(c.Ext, in) && (keep || sp.hasIncludeSelfWatchLocked(now)) {
 		var err error
 		if ours, err = isOurs(); err != nil {
 			return InboxConv{}, nil, err

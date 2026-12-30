@@ -24,9 +24,146 @@ type inFlightActionSend struct {
 	conv      string
 	comment   string
 	fullText  string
-	normText  string
+	normTexts []string
 	footer    string
 	startedAt time.Time
+}
+
+func (f *inFlightActionSend) matchesNorm(normText string) bool {
+	if f == nil || normText == "" {
+		return false
+	}
+	for _, n := range f.normTexts {
+		if n == normText {
+			return true
+		}
+	}
+	return false
+}
+
+// isSelfActionEchoCandidate reports whether an incoming message was sent by the
+// extension's own account. For larkx, live channel.receive sets Owner (personal
+// account) rather than Mine, whereas archive catch-up sets Mine. Non-larkx
+// extensions (e.g. lark_bot, where Owner is the human bound to the bot) keep
+// checking Mine only.
+func isSelfActionEchoCandidate(ext string, in incomingMsg) bool {
+	return in.Mine || (ext == larkxID && in.Owner)
+}
+
+func quoteFooterLines(footer string) string {
+	footer = strings.ReplaceAll(footer, "\r\n", "\n")
+	footer = strings.ReplaceAll(footer, "\r", "\n")
+	lines := strings.Split(strings.TrimSpace(footer), "\n")
+	quoted := make([]string, 0, len(lines))
+	for _, line := range lines {
+		quoted = append(quoted, "> "+line)
+	}
+	return strings.Join(quoted, "\n")
+}
+
+func actionImageCount(action string, args map[string]any) int {
+	if action != "send_images" || args == nil {
+		return 0
+	}
+	switch v := args["paths"].(type) {
+	case []any:
+		n := 0
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				n++
+			}
+		}
+		return n
+	case []string:
+		n := 0
+		for _, s := range v {
+			if strings.TrimSpace(s) != "" {
+				n++
+			}
+		}
+		return n
+	case string:
+		n := 0
+		for _, line := range strings.FieldsFunc(v, func(r rune) bool { return r == '\n' || r == '\r' || r == ',' }) {
+			if strings.TrimSpace(line) != "" {
+				n++
+			}
+		}
+		return n
+	default:
+		return 0
+	}
+}
+
+// actionEchoNormTexts returns the normalized full-message text(s) that a sent
+// larkx action can appear as when read back via channel.receive or archive.
+// Chat POST messages with a footer render the footer as a quote block
+// ("> <footer_line>"), while doc comments and plain TEXT keep unquoted text.
+func actionEchoNormTexts(action string, args map[string]any, footer string) []string {
+	var out []string
+	add := func(s string) {
+		n := normalizeActionEchoText(s)
+		if n == "" {
+			return
+		}
+		for _, prev := range out {
+			if prev == n {
+				return
+			}
+		}
+		out = append(out, n)
+	}
+	if action != "reply_doc_comment" {
+		body := strings.TrimSpace(actionString(args, "text"))
+		f := strings.TrimSpace(footer)
+		if f != "" && strings.HasSuffix(body, f) {
+			body = strings.TrimSpace(strings.TrimSuffix(body, f))
+		}
+		var parts []string
+		if body != "" {
+			parts = append(parts, body)
+		}
+		if n := actionImageCount(action, args); n > 0 {
+			for range n {
+				parts = append(parts, "[图片]")
+			}
+		}
+		if f != "" {
+			parts = append(parts, quoteFooterLines(f))
+		}
+		if len(parts) > 0 {
+			add(strings.Join(parts, "\n"))
+		}
+	}
+	add(actionFullText(action, args, footer))
+	return out
+}
+
+// outboxMatchesNorm reports whether an outbox item's full message (body + footer)
+// matches norm verbatim in either plain form or larkx POST quoted-footer form.
+func outboxMatchesNorm(o *OutboxItem, norm string) bool {
+	if o == nil || norm == "" {
+		return false
+	}
+	if normalizeActionEchoText(o.Text) == norm {
+		return true
+	}
+	f := strings.TrimSpace(o.Footer)
+	if f == "" {
+		return false
+	}
+	body := strings.TrimSpace(o.Text)
+	if strings.HasSuffix(body, f) {
+		body = strings.TrimSpace(strings.TrimSuffix(body, f))
+	}
+	qFooter := quoteFooterLines(f)
+	rendered := qFooter
+	plain := f
+	if body != "" {
+		rendered = body + "\n" + qFooter
+		plain = body + "\n\n" + f
+	}
+	return normalizeActionEchoText(rendered) == norm || normalizeActionEchoText(plain) == norm
 }
 
 type persistedDocEchoHold struct {
@@ -231,8 +368,8 @@ func (h *extHost) beginActionSend(ext, action, ref string, args map[string]any, 
 		return nil
 	}
 	fullText := actionFullText(action, args, footer)
-	normText := normalizeActionEchoText(fullText)
-	if normText == "" {
+	normTexts := actionEchoNormTexts(action, args, footer)
+	if len(normTexts) == 0 {
 		return nil
 	}
 	now := time.Now()
@@ -244,7 +381,7 @@ func (h *extHost) beginActionSend(ext, action, ref string, args map[string]any, 
 		conv:      conv,
 		comment:   comment,
 		fullText:  fullText,
-		normText:  normText,
+		normTexts: normTexts,
 		footer:    strings.TrimSpace(footer),
 		startedAt: now,
 	}
@@ -374,12 +511,11 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 	var toRelease []*heldActionEcho
 	h.actionEchoMu.Lock()
 	delete(h.inFlightActions, inFlight.ref)
-	otherInFlight := h.hasInFlightActionLocked(inFlight.conv, inFlight.comment, inFlight.normText)
 	for key, held := range h.heldActionEchoes {
-		if held.conv != inFlight.conv || held.comment != inFlight.comment || held.normText != inFlight.normText {
+		if held.conv != inFlight.conv || held.comment != inFlight.comment || !inFlight.matchesNorm(held.normText) {
 			continue
 		}
-		if confirmedIDs[held.msgID] || !otherInFlight {
+		if confirmedIDs[held.msgID] || !h.hasInFlightActionLocked(held.conv, held.comment, held.normText) {
 			if held.timer != nil {
 				held.timer.Stop()
 			}
@@ -389,16 +525,17 @@ func (h *extHost) finishActionSend(ext, action, ref string, args map[string]any,
 	}
 	h.actionEchoMu.Unlock()
 
-	// 3. Delete released holds from SQLite and replay them through incoming/doc snapshot.
+	// 3. Replay released holds and delete their SQLite rows only after replay succeeds.
 	for _, held := range toRelease {
-		h.deleteActionEchoHoldDB(held.id)
-		h.releaseHeldActionEcho(held)
+		if err := h.releaseHeldActionEcho(held); err == nil {
+			h.deleteActionEchoHoldDB(held.id)
+		}
 	}
 }
 
 func (h *extHost) hasInFlightActionLocked(conv, comment, normText string) bool {
 	for _, f := range h.inFlightActions {
-		if f.conv == conv && f.comment == comment && f.normText == normText {
+		if f.conv == conv && f.comment == comment && f.matchesNorm(normText) {
 			return true
 		}
 	}
@@ -458,7 +595,7 @@ func (h *extHost) hasOutboxDocReplyID(convs []string, comment, replyID string) b
 // text verbatim-matches an active in-flight action send until the receipt's
 // message_id arrives, the hold timeout expires, or the process restarts.
 func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool, error) {
-	if h == nil || m == nil || m.ID != larkxID || !in.Live || !in.Mine || in.Updated || in.bypassActionEchoHold || in.ID == "" {
+	if h == nil || m == nil || m.ID != larkxID || !in.Live || !isSelfActionEchoCandidate(m.ID, in) || in.Updated || in.bypassActionEchoHold || in.ID == "" {
 		return false, nil
 	}
 	conv := convID(m.ID, in.Chat)
@@ -476,6 +613,15 @@ func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool
 	}
 
 	holdKey := conv + ":" + in.ID
+	// Duplicate delivery for an already-held message keeps its original deadline
+	// (first-seen + timeout) so repeated pushes can never extend the hold past 5s.
+	h.actionEchoMu.Lock()
+	if h.heldActionEchoes[holdKey] != nil {
+		h.actionEchoMu.Unlock()
+		return true, nil
+	}
+	h.actionEchoMu.Unlock()
+
 	now := time.Now()
 	if h.sp != nil {
 		now = h.sp.now()
@@ -506,8 +652,10 @@ func (h *extHost) holdActionEchoIfInFlight(m *ExtManifest, in incomingMsg) (bool
 	if h.heldActionEchoes == nil {
 		h.heldActionEchoes = map[string]*heldActionEcho{}
 	}
-	if prev := h.heldActionEchoes[holdKey]; prev != nil && prev.timer != nil {
-		prev.timer.Stop()
+	if h.heldActionEchoes[holdKey] != nil {
+		// Another goroutine already registered this holdKey; preserve its earlier deadline.
+		h.actionEchoMu.Unlock()
+		return true, nil
 	}
 	held.timer = time.AfterFunc(timeout, func() {
 		h.releaseHeldActionEchoByTimeout(holdKey)
@@ -544,6 +692,14 @@ func (h *extHost) holdDocEchoIfInFlight(c InboxConv, target *extproto.LarkDocTar
 	}
 
 	holdKey := matchedConv + ":" + comment.ID + ":" + reply.ID
+	// Duplicate snapshot seeing an already-held floor keeps its original deadline.
+	h.actionEchoMu.Lock()
+	if h.heldActionEchoes[holdKey] != nil {
+		h.actionEchoMu.Unlock()
+		return true, nil
+	}
+	h.actionEchoMu.Unlock()
+
 	now := time.Now()
 	if h.sp != nil {
 		now = h.sp.now()
@@ -582,8 +738,9 @@ func (h *extHost) holdDocEchoIfInFlight(c InboxConv, target *extproto.LarkDocTar
 	if h.heldActionEchoes == nil {
 		h.heldActionEchoes = map[string]*heldActionEcho{}
 	}
-	if prev := h.heldActionEchoes[holdKey]; prev != nil && prev.timer != nil {
-		prev.timer.Stop()
+	if h.heldActionEchoes[holdKey] != nil {
+		h.actionEchoMu.Unlock()
+		return true, nil
 	}
 	held.timer = time.AfterFunc(timeout, func() {
 		h.releaseHeldActionEchoByTimeout(holdKey)
@@ -603,36 +760,38 @@ func (h *extHost) releaseHeldActionEchoByTimeout(holdKey string) {
 	delete(h.heldActionEchoes, holdKey)
 	h.actionEchoMu.Unlock()
 
-	h.deleteActionEchoHoldDB(holdKey)
-	h.releaseHeldActionEcho(held)
+	if err := h.releaseHeldActionEcho(held); err == nil {
+		h.deleteActionEchoHoldDB(holdKey)
+	}
 }
 
-func (h *extHost) releaseHeldActionEcho(held *heldActionEcho) {
+func (h *extHost) releaseHeldActionEcho(held *heldActionEcho) error {
 	if h == nil || held == nil {
-		return
+		return nil
 	}
 	if held.docHold != nil {
-		h.releaseHeldDocEcho(held.docHold)
-		return
+		return h.releaseHeldDocEcho(held.docHold)
 	}
 	m := h.manifest(held.ext)
 	if m == nil {
-		return
+		return nil
 	}
 	in := held.in
 	in.bypassActionEchoHold = true
 	if err := h.incoming(m, in); err != nil {
 		log.Printf("ext %s: release held action echo %s: %v", held.ext, held.id, err)
+		return err
 	}
+	return nil
 }
 
-func (h *extHost) releaseHeldDocEcho(docHold *persistedDocEchoHold) {
+func (h *extHost) releaseHeldDocEcho(docHold *persistedDocEchoHold) error {
 	if h == nil || h.store == nil || docHold == nil || docHold.DocConvID == "" || docHold.Comment.ID == "" || docHold.ReplyID == "" {
-		return
+		return nil
 	}
 	c, ok := h.store.conv(docHold.DocConvID)
 	if !ok || c.Doc == nil {
-		return
+		return nil
 	}
 	target := docHold.Target
 	snap := extproto.LarkDocResult{
@@ -646,7 +805,9 @@ func (h *extHost) releaseHeldDocEcho(docHold *persistedDocEchoHold) {
 		onlyFloor:      &floor,
 	}); err != nil {
 		log.Printf("ext %s: release held doc action echo %s/%s: %v", larkxID, docHold.Comment.ID, docHold.ReplyID, err)
+		return err
 	}
+	return nil
 }
 
 func (h *extHost) saveActionEchoHoldDB(held *heldActionEcho) error {
@@ -734,15 +895,15 @@ func (h *extHost) recoverActionEchoHolds() {
 	_ = rows.Close()
 
 	for _, r := range pending {
-		h.deleteActionEchoHoldDB(r.id)
 		var rec persistedActionEchoHold
 		if err := json.Unmarshal([]byte(r.data), &rec); err != nil {
 			log.Printf("ext: decode action echo hold %s: %v", r.id, err)
+			h.deleteActionEchoHoldDB(r.id)
 			continue
 		}
 		rec.In.rawImages = rec.RawImages
 		rec.In.rawFiles = rec.RawFiles
-		h.releaseHeldActionEcho(&heldActionEcho{
+		if err := h.releaseHeldActionEcho(&heldActionEcho{
 			id:       r.id,
 			ext:      rec.Ext,
 			conv:     rec.Conv,
@@ -752,6 +913,8 @@ func (h *extHost) recoverActionEchoHolds() {
 			in:       rec.In,
 			docHold:  rec.DocHold,
 			heldAt:   rec.HeldAt,
-		})
+		}); err == nil {
+			h.deleteActionEchoHoldDB(r.id)
+		}
 	}
 }

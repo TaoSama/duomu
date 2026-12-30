@@ -24,6 +24,31 @@ type capturedActionCall struct {
 	RequestID      string         `json:"request_id"`
 }
 
+func receiveLarkxMessage(t *testing.T, h *extHost, m extproto.Message) {
+	t.Helper()
+	r := h.run(larkxID)
+	if r == nil {
+		t.Fatal("missing larkx run for channel.receive")
+	}
+	if err := h.received(context.Background(), r, m); err != nil {
+		t.Fatalf("h.received(%s): %v", m.ID, err)
+	}
+}
+
+func receiveLarkxTrigger(t *testing.T, sp *Super, h *extHost, m extproto.Message) *Trigger {
+	t.Helper()
+	sp.mu.Lock()
+	before := len(sp.st.Triggers)
+	sp.mu.Unlock()
+	receiveLarkxMessage(t, h, m)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if len(sp.st.Triggers) == before {
+		return nil
+	}
+	return sp.st.Triggers[len(sp.st.Triggers)-1]
+}
+
 func newActionFooterFixture(t *testing.T) (*Super, *extHost, *http.ServeMux, *[]capturedActionCall) {
 	t.Helper()
 	var calls []capturedActionCall
@@ -126,14 +151,13 @@ func TestConfirmedLarkActionsUseUnifiedFooter(t *testing.T) {
 			h.cat[larkxID].Contributes.Channel.NoFooter = tc.noFooter
 
 			no, yes := false, true
-			askedIn := incomingMsg{
-				Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: true,
-				SenderName: "示例本人", Topic: "root_1", Text: "/ai 帮我执行这个动作",
-				At: confirmAt.Add(-time.Minute), Live: true, OtherMention: &no, HumanSender: &yes,
-			}
-			_, asked, err := h.fileIncoming(h.cat[larkxID], askedIn)
-			if err != nil || asked == nil {
-				t.Fatalf("file asked: trig=%v err=%v", asked, err)
+			asked := receiveLarkxTrigger(t, sp, h, extproto.Message{
+				ChatID: "group", ChatKind: chatGroup, ID: uuid.NewString(), Owner: &yes,
+				SenderName: "示例本人", Thread: "root_1", Text: "/ai 帮我执行这个动作",
+				At: confirmAt.Add(-time.Minute).Format(time.RFC3339), OtherMention: &no, HumanSender: &yes,
+			})
+			if asked == nil {
+				t.Fatal("receive asked: expected trigger")
 			}
 
 			w := Worker{
@@ -170,14 +194,13 @@ func TestConfirmedLarkActionsUseUnifiedFooter(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			agreeIn := incomingMsg{
-				Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: true,
-				SenderName: "示例本人", Topic: "root_1", Text: "/ai 确认",
-				At: confirmAt, Live: true, OtherMention: &no, HumanSender: &yes,
-			}
-			_, agreed, err := h.fileIncoming(h.cat[larkxID], agreeIn)
-			if err != nil || agreed == nil || len(agreed.OwnerApproved) != 1 {
-				t.Fatalf("file agree: trig=%+v err=%v", agreed, err)
+			agreed := receiveLarkxTrigger(t, sp, h, extproto.Message{
+				ChatID: "group", ChatKind: chatGroup, ID: uuid.NewString(), Owner: &yes,
+				SenderName: "示例本人", Thread: "root_1", Text: "/ai 确认",
+				At: confirmAt.Format(time.RFC3339), OtherMention: &no, HumanSender: &yes,
+			})
+			if agreed == nil || len(agreed.OwnerApproved) != 1 {
+				t.Fatalf("receive agree: trig=%+v", agreed)
 			}
 			sp.mu.Lock()
 			agreed.At = confirmAt
@@ -306,13 +329,13 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 				sp, h, mux, calls := newActionFooterFixture(t)
 				sp.nowFn = func() time.Time { return baseNow }
 				no, yes := false, true
-				_, asked, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
-					Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: true,
-					SenderName: "示例本人", Topic: "root_1", Text: "/ai 按规则执行",
-					At: baseNow.Add(-time.Minute), Live: true, OtherMention: &no, HumanSender: &yes,
+				asked := receiveLarkxTrigger(t, sp, h, extproto.Message{
+					ChatID: "group", ChatKind: chatGroup, ID: uuid.NewString(), Owner: &yes,
+					SenderName: "示例本人", Thread: "root_1", Text: "/ai 按规则执行",
+					At: baseNow.Add(-time.Minute).Format(time.RFC3339), OtherMention: &no, HumanSender: &yes,
 				})
-				if err != nil || asked == nil {
-					t.Fatalf("file asked: trig=%v err=%v", asked, err)
+				if asked == nil {
+					t.Fatal("receive asked: expected trigger")
 				}
 				sp.mu.Lock()
 				asked.WatchNoAIFooter = true
@@ -350,13 +373,13 @@ func TestDirectLarkActionsUseUnifiedFooter(t *testing.T) {
 				if err := h.store.putOut(settled); err != nil {
 					t.Fatal(err)
 				}
-				_, agreed, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
-					Chat: "group", ChatKind: chatGroup, ID: uuid.NewString(), Mine: true,
-					SenderName: "示例本人", Topic: "root_1", Text: "/ai 确认",
-					At: baseNow.Add(-10 * time.Second), Live: true, OtherMention: &no, HumanSender: &yes,
+				agreed := receiveLarkxTrigger(t, sp, h, extproto.Message{
+					ChatID: "group", ChatKind: chatGroup, ID: uuid.NewString(), Owner: &yes,
+					SenderName: "示例本人", Thread: "root_1", Text: "/ai 确认",
+					At: baseNow.Add(-10 * time.Second).Format(time.RFC3339), OtherMention: &no, HumanSender: &yes,
 				})
-				if err != nil || agreed == nil || len(agreed.OwnerApproved) != 1 {
-					t.Fatalf("file agree: trig=%+v err=%v", agreed, err)
+				if agreed == nil || len(agreed.OwnerApproved) != 1 {
+					t.Fatalf("receive agree: trig=%+v", agreed)
 				}
 				sp.mu.Lock()
 				w.ConvTrigger = agreed.ID
@@ -445,14 +468,11 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 			}
 			if strings.HasPrefix(tc.text, "/ai ") {
 				no, yes := false, true
-				_, trig, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
-					Chat: "group", ChatKind: chatGroup, ID: "om_" + uuid.NewString()[:8],
-					Mine: true, Topic: "root_1", Text: tc.text, At: now, Live: true,
+				trig := receiveLarkxTrigger(t, sp, h, extproto.Message{
+					ChatID: "group", ChatKind: chatGroup, ID: "om_" + uuid.NewString()[:8],
+					Owner: &yes, Thread: "root_1", Text: tc.text, At: now.Format(time.RFC3339),
 					OtherMention: &no, HumanSender: &yes,
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
 				if tc.wantEcho && trig != nil {
 					t.Fatalf("echo %q triggered new request %+v", tc.text, trig)
 				}
@@ -483,14 +503,11 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 				if endsInAIFooter(humanText, tpl) {
 					t.Fatalf("endsInAIFooter(%q, %q) = true, want false", humanText, tpl)
 				}
-				_, trig, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
-					Chat: "group", ChatKind: chatGroup, ID: "om_human_" + uuid.NewString()[:8],
-					Mine: true, Topic: "root_1", Text: humanText, At: now, Live: true,
+				trig := receiveLarkxTrigger(t, sp, h, extproto.Message{
+					ChatID: "group", ChatKind: chatGroup, ID: "om_human_" + uuid.NewString()[:8],
+					Owner: &yes, Thread: "root_1", Text: humanText, At: now.Format(time.RFC3339),
 					OtherMention: &no, HumanSender: &yes,
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
 				if trig == nil {
 					t.Fatalf("human question %q was wrongly dropped as echo under %q", humanText, tpl)
 				}
@@ -514,13 +531,13 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 		if ours, err := h.oursAt(conv, "om_new_question", "/ai 推荐哪个\nCodex", "{agent}", now); err != nil || ours {
 			t.Fatalf("unrelated outbox footer swallowed new question: (%v, %v)", ours, err)
 		}
-		_, trigCodex, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
-			Chat: "group", ChatKind: chatGroup, ID: "om_new_question",
-			Mine: true, Topic: "root_1", Text: "/ai 推荐哪个\nCodex", At: now, Live: true,
+		trigCodex := receiveLarkxTrigger(t, sp, h, extproto.Message{
+			ChatID: "group", ChatKind: chatGroup, ID: "om_new_question",
+			Owner: &yes, Thread: "root_1", Text: "/ai 推荐哪个\nCodex", At: now.Format(time.RFC3339),
 			OtherMention: &no, HumanSender: &yes,
 		})
-		if err != nil || trigCodex == nil {
-			t.Fatalf("/ai 推荐哪个\\nCodex must trigger: trig=%+v err=%v", trigCodex, err)
+		if trigCodex == nil {
+			t.Fatal("/ai 推荐哪个\\nCodex must trigger")
 		}
 
 		// When BOTH incoming message and outbox row have non-empty DIFFERENT IDs,
@@ -652,14 +669,11 @@ func TestActionFooterAntiEchoRecognizesNewAndLegacy(t *testing.T) {
 			t.Fatalf("send_message = %d %s", rec.Code, rec.Body)
 		}
 		no, yes := false, true
-		_, trig, err := h2.fileIncoming(h2.cat[larkxID], incomingMsg{
-			Chat: "group", ChatKind: chatGroup, ID: "om_action_receipt_1",
-			Mine: true, Topic: "root_1", Text: "/ai hello", At: time.Now(), Live: true,
+		trig := receiveLarkxTrigger(t, sp2, h2, extproto.Message{
+			ChatID: "group", ChatKind: chatGroup, ID: "om_action_receipt_1",
+			Owner: &yes, Thread: "root_1", Text: "/ai hello", At: time.Now().Format(time.RFC3339),
 			OtherMention: &no, HumanSender: &yes,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		if trig != nil {
 			t.Fatalf("backfilled action receipt message_id wrongly triggered self-reply: %+v", trig)
 		}
@@ -759,80 +773,154 @@ func TestActionInFlightEchoHoldAndReconcile(t *testing.T) {
 		t.Fatalf("trigger count = %d, want %d", triggerCount(sp), want)
 	}
 
-	// 1 & 2: Live echo arriving BEFORE receipt returns is held and reconciled by ID
-	// for both disabled footer (ai_footer=false) and custom footer ("{agent} 为你代答").
-	for _, tc := range []struct {
+	// 1: Full 3x2 matrix through the REAL channel.receive (h.received with Owner=&yes,
+	// never Mine=true) using real Feishu POST "> " quoted footer formatting:
+	//   (default_footer / custom_footer / footer_disabled) x (receipt_first / echo_first)
+	// Also verifies human hand-typed identical POST (different ID -> triggers) and
+	// human hand-typed different message while RPC is in flight (immediate trigger, 0 hold).
+	for _, mode := range []struct {
 		name      string
 		extFooter string
-		args      map[string]any
-		echoText  string
+		noFooter  bool
 	}{
-		{
-			name:      "no_footer_echo_before_receipt",
-			extFooter: defaultFooter,
-			args:      map[string]any{"chat": "group", "text": "/ai 无尾标先到", "ai_footer": false},
-			echoText:  "/ai 无尾标先到",
-		},
-		{
-			name:      "custom_footer_echo_before_receipt",
-			extFooter: "{agent} 为你代答",
-			args:      map[string]any{"chat": "group", "text": "/ai 自定义尾标先到"},
-			echoText:  "/ai 自定义尾标先到\n\nCodex 为你代答",
-		},
+		{name: "default_footer", extFooter: defaultFooter},
+		{name: "custom_footer", extFooter: "{agent} 为你代答"},
+		{name: "footer_disabled", extFooter: defaultFooter, noFooter: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rpcStarted := make(chan struct{}, 1)
-			rpcRelease := make(chan struct{})
-			sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
-				if method == extproto.MActionsDo {
-					rpcStarted <- struct{}{}
-					<-rpcRelease
-					return extproto.ActionResult{
-						Text:  "已发送",
-						Items: []json.RawMessage{json.RawMessage(`{"message_id":"om_early_1"}`)},
-					}, nil
-				}
-				return extproto.ActionResult{}, nil
-			})
-			sp.mu.Lock()
-			sp.st.Settings.ExtFooter = tc.extFooter
-			sp.st.Settings.RouterKind = "codex"
-			sp.mu.Unlock()
-			token := issueRouterTokenForTest(t, sp)
-
-			done := make(chan int, 1)
-			go func() {
-				rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
-					"action": "send_message", "args": tc.args,
+		for _, order := range []string{"receipt_first", "echo_first"} {
+			t.Run(mode.name+"/"+order, func(t *testing.T) {
+				rpcStarted := make(chan struct{}, 1)
+				rpcRelease := make(chan struct{})
+				var capturedFooter string
+				var capturedMu sync.Mutex
+				sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+					if method == extproto.MActionsDo {
+						var call extproto.ActionsDo
+						if err := json.Unmarshal(raw, &call); err != nil {
+							return nil, err
+						}
+						capturedMu.Lock()
+						capturedFooter = call.Footer
+						capturedMu.Unlock()
+						rpcStarted <- struct{}{}
+						if order == "echo_first" {
+							<-rpcRelease
+						}
+						return extproto.ActionResult{
+							Text:  "已发送",
+							Items: []json.RawMessage{json.RawMessage(`{"message_id":"om_real_recv_1"}`)},
+						}, nil
+					}
+					return extproto.ActionResult{}, nil
 				})
-				done <- rec.Code
-			}()
-			<-rpcStarted
+				sp.mu.Lock()
+				sp.st.Settings.ExtFooter = mode.extFooter
+				sp.st.Settings.RouterKind = "codex"
+				sp.mu.Unlock()
+				token := issueRouterTokenForTest(t, sp)
 
-			// Live echo arrives while RPC is still in flight -> must be held, 0 triggers.
-			if err := h.incoming(h.cat[larkxID], incomingMsg{
-				Chat: "group", ChatKind: chatGroup, ID: "om_early_1", Mine: true,
-				Topic: "root_1", Text: tc.echoText, At: time.Now(), Live: true,
-				OtherMention: &no, HumanSender: &yes,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if got := triggerCount(sp); got != 0 {
-				t.Fatalf("held echo unexpectedly created %d trigger(s)", got)
-			}
+				bodyText := "/ai 真实入口验证"
+				args := map[string]any{"chat": "group", "text": bodyText}
+				if mode.noFooter {
+					args["ai_footer"] = false
+				}
 
-			// Receipt returns matching message_id -> reconciled as echo, still 0 triggers.
-			close(rpcRelease)
-			if code := <-done; code != http.StatusOK {
-				t.Fatalf("send_message status = %d", code)
-			}
-			if got := triggerCount(sp); got != 0 {
-				t.Fatalf("reconciled echo created %d trigger(s), want 0", got)
-			}
-		})
+				done := make(chan int, 1)
+				go func() {
+					rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+						"action": "send_message", "args": args,
+					})
+					done <- rec.Code
+				}()
+				<-rpcStarted
+
+				capturedMu.Lock()
+				f := capturedFooter
+				capturedMu.Unlock()
+				if mode.noFooter && f != "" {
+					t.Fatalf("footer_disabled rendered non-empty footer %q", f)
+				}
+				if !mode.noFooter && f == "" {
+					t.Fatalf("%s rendered empty footer", mode.name)
+				}
+				// Real Feishu POST read-back puts "> " before each footer line.
+				postEchoText := bodyText
+				if f != "" {
+					postEchoText = bodyText + "\n> " + f
+				}
+
+				if order == "receipt_first" {
+					if code := <-done; code != http.StatusOK {
+						t.Fatalf("send_message status = %d", code)
+					}
+					// Bot echo via real channel.receive (Owner=&yes, Mine=false) -> 0 triggers!
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_real_recv_1", Owner: &yes,
+						Thread: "root_1", Text: postEchoText, At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					if got := triggerCount(sp); got != 0 {
+						t.Fatalf("%s/%s: bot echo via channel.receive triggered %d time(s)", mode.name, order, got)
+					}
+					// Human hand-typed exact same text with different message_id -> MUST trigger!
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_human_same_after", Owner: &yes,
+						Thread: "root_1", Text: postEchoText, At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					if got := triggerCount(sp); got != 1 {
+						t.Fatalf("%s/%s: human identical message triggers = %d, want 1", mode.name, order, got)
+					}
+				} else {
+					// While RPC is in flight:
+					// (a) Human hand-typed DIFFERENT message -> triggers IMMEDIATELY without waiting!
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_human_diff", Owner: &yes,
+						Thread: "root_1", Text: "/ai 本人手打不同内容", At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					if got := triggerCount(sp); got != 1 {
+						t.Fatalf("%s/%s: human different message was wrongly held (triggers=%d, want 1)", mode.name, order, got)
+					}
+
+					// (b) Bot's own POST echo (with "> " footer) arrives BEFORE receipt -> held!
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_real_recv_1", Owner: &yes,
+						Thread: "root_1", Text: postEchoText, At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					if got := triggerCount(sp); got != 1 {
+						t.Fatalf("%s/%s: early bot echo should be held, got %d triggers", mode.name, order, got)
+					}
+
+					// (c) Human hand-typed EXACT SAME POST text (different ID) arrives while in flight -> held briefly!
+					receiveLarkxMessage(t, h, extproto.Message{
+						ChatID: "group", ChatKind: chatGroup, ID: "om_human_same_inflight", Owner: &yes,
+						Thread: "root_1", Text: postEchoText, At: time.Now().Format(time.RFC3339),
+						OtherMention: &no, HumanSender: &yes,
+					})
+					if got := triggerCount(sp); got != 1 {
+						t.Fatalf("%s/%s: identical message should be held until receipt, got %d triggers", mode.name, order, got)
+					}
+
+					// Receipt returns om_real_recv_1 -> om_real_recv_1 suppressed, om_human_same_inflight released!
+					close(rpcRelease)
+					if code := <-done; code != http.StatusOK {
+						t.Fatalf("send_message status = %d", code)
+					}
+					waitTriggers(t, sp, 2)
+					sp.mu.Lock()
+					refs := []string{sp.st.Triggers[0].Ref, sp.st.Triggers[1].Ref}
+					sp.mu.Unlock()
+					if refs[0] != "om_human_diff" || refs[1] != "om_human_same_inflight" {
+						t.Fatalf("%s/%s: trigger refs = %v, want [om_human_diff om_human_same_inflight]", mode.name, order, refs)
+					}
+				}
+			})
+		}
 	}
 
-	// 3: Two concurrent identical sends — echoes arrive out-of-order before receipts;
+	// 2: Two concurrent identical sends — echoes arrive out-of-order via channel.receive before receipts;
 	// first receipt reconciles its own ID while second echo stays held until second receipt.
 	t.Run("two_concurrent_sends", func(t *testing.T) {
 		var mu sync.Mutex
@@ -873,13 +961,11 @@ func TestActionInFlightEchoHoldAndReconcile(t *testing.T) {
 
 		// Both echoes arrive out of order while both RPCs are in flight.
 		for _, mid := range []string{"om_conc_2", "om_conc_1"} {
-			if err := h.incoming(h.cat[larkxID], incomingMsg{
-				Chat: "group", ChatKind: chatGroup, ID: mid, Mine: true,
-				Topic: "root_1", Text: "/ai 并发同文", At: time.Now(), Live: true,
+			receiveLarkxMessage(t, h, extproto.Message{
+				ChatID: "group", ChatKind: chatGroup, ID: mid, Owner: &yes,
+				Thread: "root_1", Text: "/ai 并发同文", At: time.Now().Format(time.RFC3339),
 				OtherMention: &no, HumanSender: &yes,
-			}); err != nil {
-				t.Fatal(err)
-			}
+			})
 		}
 		if got := triggerCount(sp); got != 0 {
 			t.Fatalf("both echoes should be held, got %d triggers", got)
@@ -904,63 +990,7 @@ func TestActionInFlightEchoHoldAndReconcile(t *testing.T) {
 		}
 	})
 
-	// 4: User hand-types the EXACT same message while bot send is in flight ->
-	// receipt reconciles bot's ID and immediately releases user's different ID!
-	t.Run("user_hand_typed_identical_message_released_immediately", func(t *testing.T) {
-		rpcStarted := make(chan struct{}, 1)
-		rpcRelease := make(chan struct{})
-		sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
-			if method == extproto.MActionsDo {
-				rpcStarted <- struct{}{}
-				<-rpcRelease
-				return extproto.ActionResult{
-					Text:  "已发送",
-					Items: []json.RawMessage{json.RawMessage(`{"message_id":"om_bot_identical"}`)},
-				}, nil
-			}
-			return extproto.ActionResult{}, nil
-		})
-		token := issueRouterTokenForTest(t, sp)
-
-		done := make(chan int, 1)
-		go func() {
-			rec := scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
-				"action": "send_message",
-				"args":   map[string]any{"chat": "group", "text": "/ai 一模一样的话", "ai_footer": false},
-			})
-			done <- rec.Code
-		}()
-		<-rpcStarted
-
-		// Both user's hand-typed message and bot's echo arrive while RPC is in flight.
-		for _, mid := range []string{"om_human_identical", "om_bot_identical"} {
-			if err := h.incoming(h.cat[larkxID], incomingMsg{
-				Chat: "group", ChatKind: chatGroup, ID: mid, Mine: true,
-				Topic: "root_1", Text: "/ai 一模一样的话", At: time.Now(), Live: true,
-				OtherMention: &no, HumanSender: &yes,
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if got := triggerCount(sp); got != 0 {
-			t.Fatalf("both messages should be held before receipt, got %d triggers", got)
-		}
-
-		// Receipt arrives with om_bot_identical -> om_bot reconciled, om_human released!
-		close(rpcRelease)
-		if code := <-done; code != http.StatusOK {
-			t.Fatalf("send status = %d", code)
-		}
-		waitTriggers(t, sp, 1)
-		sp.mu.Lock()
-		gotRef := sp.st.Triggers[0].Ref
-		sp.mu.Unlock()
-		if gotRef != "om_human_identical" {
-			t.Fatalf("released trigger ref = %q, want %q", gotRef, "om_human_identical")
-		}
-	})
-
-	// 5a: Receipt lost (RPC returns ok without message_id or fails) -> held message released immediately!
+	// 3: Receipt lost (RPC returns ok without message_id or fails) -> held message released immediately!
 	for _, tc := range []struct {
 		name string
 		res  extproto.ActionResult
@@ -992,13 +1022,11 @@ func TestActionInFlightEchoHoldAndReconcile(t *testing.T) {
 			}()
 			<-rpcStarted
 
-			if err := h.incoming(h.cat[larkxID], incomingMsg{
-				Chat: "group", ChatKind: chatGroup, ID: "om_lost_1", Mine: true,
-				Topic: "root_1", Text: "/ai 回执丢失", At: time.Now(), Live: true,
+			receiveLarkxMessage(t, h, extproto.Message{
+				ChatID: "group", ChatKind: chatGroup, ID: "om_lost_1", Owner: &yes,
+				Thread: "root_1", Text: "/ai 回执丢失", At: time.Now().Format(time.RFC3339),
 				OtherMention: &no, HumanSender: &yes,
-			}); err != nil {
-				t.Fatal(err)
-			}
+			})
 			if got := triggerCount(sp); got != 0 {
 				t.Fatalf("expected hold before receipt settles, got %d triggers", got)
 			}
@@ -1008,7 +1036,7 @@ func TestActionInFlightEchoHoldAndReconcile(t *testing.T) {
 		})
 	}
 
-	// 5b: Receipt timeout (stalled RPC exceeds bounded hold duration) -> released automatically, never lost!
+	// 4: Receipt timeout (stalled RPC exceeds bounded hold duration) -> released automatically, never lost!
 	t.Run("receipt_timeout_releases_held_message", func(t *testing.T) {
 		rpcStarted := make(chan struct{}, 1)
 		rpcRelease := make(chan struct{})
@@ -1035,50 +1063,164 @@ func TestActionInFlightEchoHoldAndReconcile(t *testing.T) {
 		}()
 		<-rpcStarted
 
-		if err := h.incoming(h.cat[larkxID], incomingMsg{
-			Chat: "group", ChatKind: chatGroup, ID: "om_timeout_1", Mine: true,
-			Topic: "root_1", Text: "/ai 回执超时", At: time.Now(), Live: true,
+		receiveLarkxMessage(t, h, extproto.Message{
+			ChatID: "group", ChatKind: chatGroup, ID: "om_timeout_1", Owner: &yes,
+			Thread: "root_1", Text: "/ai 回执超时", At: time.Now().Format(time.RFC3339),
 			OtherMention: &no, HumanSender: &yes,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		if got := triggerCount(sp); got != 0 {
 			t.Fatalf("expected hold before timeout, got %d triggers", got)
 		}
 		waitTriggers(t, sp, 1)
 	})
 
-	// 6: Process restart while message is held in SQLite -> recovered on startup and never lost!
+	// 4b: Duplicate delivery of the same message_id must NOT reset the hold timer.
+	t.Run("duplicate_delivery_does_not_extend_hold_timer", func(t *testing.T) {
+		rpcStarted := make(chan struct{}, 1)
+		rpcRelease := make(chan struct{})
+		defer close(rpcRelease)
+		sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			if method == extproto.MActionsDo {
+				rpcStarted <- struct{}{}
+				<-rpcRelease
+				return extproto.ActionResult{Text: "已发送"}, nil
+			}
+			return extproto.ActionResult{}, nil
+		})
+		h.actionHoldTimeout = 250 * time.Millisecond
+		token := issueRouterTokenForTest(t, sp)
+
+		go func() {
+			_ = scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+				"action": "send_message",
+				"args":   map[string]any{"chat": "group", "text": "/ai 重复投递不延期", "ai_footer": false},
+			})
+		}()
+		<-rpcStarted
+
+		firstAt := time.Now()
+		receiveLarkxMessage(t, h, extproto.Message{
+			ChatID: "group", ChatKind: chatGroup, ID: "om_dup_timer", Owner: &yes,
+			Thread: "root_1", Text: "/ai 重复投递不延期", At: firstAt.Format(time.RFC3339),
+			OtherMention: &no, HumanSender: &yes,
+		})
+		holdKey := convID(larkxID, "group") + ":om_dup_timer"
+		h.actionEchoMu.Lock()
+		firstHeld := h.heldActionEchoes[holdKey]
+		h.actionEchoMu.Unlock()
+		if firstHeld == nil {
+			t.Fatal("expected initial hold entry")
+		}
+		firstHeldAt := firstHeld.heldAt
+		firstTimer := firstHeld.timer
+
+		for range 3 {
+			time.Sleep(25 * time.Millisecond)
+			receiveLarkxMessage(t, h, extproto.Message{
+				ChatID: "group", ChatKind: chatGroup, ID: "om_dup_timer", Owner: &yes,
+				Thread: "root_1", Text: "/ai 重复投递不延期", At: firstAt.Format(time.RFC3339),
+				OtherMention: &no, HumanSender: &yes,
+			})
+			h.actionEchoMu.Lock()
+			cur := h.heldActionEchoes[holdKey]
+			h.actionEchoMu.Unlock()
+			if cur != nil && (cur != firstHeld || cur.timer != firstTimer || !cur.heldAt.Equal(firstHeldAt)) {
+				t.Fatalf("duplicate delivery replaced hold timer/heldAt: cur=%p first=%p", cur, firstHeld)
+			}
+		}
+		waitTriggers(t, sp, 1)
+	})
+
+	// 4c: If replay fails to commit to SQLite, keep the hold row so retry/recovery never drops the message.
+	t.Run("replay_failure_preserves_hold_for_retry", func(t *testing.T) {
+		rpcStarted := make(chan struct{}, 1)
+		rpcRelease := make(chan struct{})
+		sp, h, _, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			if method == extproto.MActionsDo {
+				rpcStarted <- struct{}{}
+				<-rpcRelease
+				return extproto.ActionResult{}, errors.New("network lost")
+			}
+			return extproto.ActionResult{}, nil
+		})
+		token := issueRouterTokenForTest(t, sp)
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = scopedCall(mux, http.MethodPost, "/api/super/ext/larkx/do", token, map[string]any{
+				"action": "send_message",
+				"args":   map[string]any{"chat": "group", "text": "/ai 回放失败保留重试", "ai_footer": false},
+			})
+		}()
+		<-rpcStarted
+
+		receiveLarkxMessage(t, h, extproto.Message{
+			ChatID: "group", ChatKind: chatGroup, ID: "om_replay_fail_1", Owner: &yes,
+			Thread: "root_1", Text: "/ai 回放失败保留重试", At: time.Now().Format(time.RFC3339),
+			OtherMention: &no, HumanSender: &yes,
+		})
+
+		// Inject a transient DB write failure during trigger insertion before receipt settles.
+		if _, err := sp.db.Exec(`CREATE TRIGGER fail_replay_trigger BEFORE INSERT ON triggers BEGIN SELECT RAISE(ABORT, 'transient write failure'); END`); err != nil {
+			t.Fatal(err)
+		}
+		close(rpcRelease)
+		<-done
+
+		if got := triggerCount(sp); got != 0 {
+			t.Fatalf("failed replay should not publish trigger, got %d", got)
+		}
+		var kept int
+		if err := sp.db.QueryRow(`SELECT COUNT(*) FROM ext_action_echo_holds`).Scan(&kept); err != nil || kept != 1 {
+			t.Fatalf("hold row must be preserved on replay failure: count=%d err=%v", kept, err)
+		}
+
+		// Clear transient failure and retry via recoverActionEchoHolds -> succeeds and deletes hold row.
+		if _, err := sp.db.Exec(`DROP TRIGGER fail_replay_trigger`); err != nil {
+			t.Fatal(err)
+		}
+		h.recoverActionEchoHolds()
+		if got := triggerCount(sp); got != 1 {
+			t.Fatalf("retried recovery trigger count = %d, want 1", got)
+		}
+		if err := sp.db.QueryRow(`SELECT COUNT(*) FROM ext_action_echo_holds`).Scan(&kept); err != nil || kept != 0 {
+			t.Fatalf("hold row should be deleted after successful retry: count=%d err=%v", kept, err)
+		}
+	})
+
+	// 5: Process restart while message is held in SQLite -> recovered on startup and never lost!
 	t.Run("restart_recovers_persisted_hold", func(t *testing.T) {
 		home := t.TempDir()
 
-		// Process 1: holds two incoming messages durably while sends are in flight,
-		// persists receipt for om_restart_echo only, then "crashes" before releasing.
+		// Process 1: holds two incoming messages via channel.receive (Owner=&yes) while
+		// send is in flight, persists receipt for om_restart_echo only, then "crashes".
 		sp1, err := newSuper(nil, home)
 		if err != nil {
 			t.Fatal(err)
 		}
 		h1 := newExtHost(nil, sp1, home)
+		man1 := h1.cat[larkxID]
+		r1 := &extRun{h: h1, man: man1, proc: extProcState{State: extRunning}}
+		h1.mu.Lock()
+		h1.runs[larkxID] = r1
+		h1.mu.Unlock()
 
 		if h1.beginActionSend(larkxID, "send_message", "ref_crash_1", map[string]any{
 			"chat": "group", "text": "/ai 重启恢复测试",
 		}, "") == nil {
 			t.Fatal("expected in-flight send registration")
 		}
-		if err := h1.incoming(h1.cat[larkxID], incomingMsg{
-			Chat: "group", ChatKind: chatGroup, ID: "om_restart_1", Mine: true,
-			Topic: "root_1", Text: "/ai 重启恢复测试", At: time.Now(), Live: true,
+		receiveLarkxMessage(t, h1, extproto.Message{
+			ChatID: "group", ChatKind: chatGroup, ID: "om_restart_1", Owner: &yes,
+			Thread: "root_1", Text: "/ai 重启恢复测试", At: time.Now().Format(time.RFC3339),
 			OtherMention: &no, HumanSender: &yes,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := h1.incoming(h1.cat[larkxID], incomingMsg{
-			Chat: "group", ChatKind: chatGroup, ID: "om_restart_echo", Mine: true,
-			Topic: "root_1", Text: "/ai 重启恢复测试", At: time.Now(), Live: true,
+		})
+		receiveLarkxMessage(t, h1, extproto.Message{
+			ChatID: "group", ChatKind: chatGroup, ID: "om_restart_echo", Owner: &yes,
+			Thread: "root_1", Text: "/ai 重启恢复测试", At: time.Now().Format(time.RFC3339),
 			OtherMention: &no, HumanSender: &yes,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		// Simulate receipt persisted for om_restart_echo right before crash.
 		if err := h1.store.putOut(&OutboxItem{
 			Ref: "ref_crash_echo", Conv: convID(larkxID, "group"), Kind: extproto.KindPush,

@@ -486,12 +486,12 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 			continue
 		}
 		if id != "" && o.MessageID != "" && o.MessageID != id {
-			if norm != "" && normalizeActionEchoText(o.Text) == norm {
+			if outboxMatchesNorm(o, norm) {
 				sawDifferentIDForSameText = true
 			}
 			continue
 		}
-		if norm == "" || normalizeActionEchoText(o.Text) != norm {
+		if !outboxMatchesNorm(o, norm) {
 			continue
 		}
 		// Pending rows require an active connector send, including the interval
