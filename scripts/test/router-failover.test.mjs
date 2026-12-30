@@ -409,7 +409,7 @@ test("failover and sibling status banners keep compact content-width buttons wit
 
   // Settings cooldown banner inherits compact wrapping without 100% stretched action bar.
   assert.doesNotMatch(settingsCss, /\.fb-cooldown\s+\.fb-bar-actions\s*\{[^}]*width:\s*100%/);
-  assert.match(settingsCss, /#router-failover-settings\s+\.fb-cooldown\s+\.fb-bar-actions\s+\.btn\.small\s*\{\s*height:\s*var\(--ctl-h\);\s*\}/);
+  assert.match(settingsCss, /\.fb-section\s+\.fb-cooldown\s+\.fb-bar-actions\s+\.btn\.small\s*\{\s*height:\s*var\(--ctl-h\);\s*\}/);
 
   // Sibling top status banners (.ext-update-bar, .market-bar, .mon-banner) follow the same compact pattern on coarse and mobile.
   assert.doesNotMatch(inboxDetailCss, /\.market-bar-acts\s+\.btn\s*\{[^}]*flex:\s*1/);
@@ -1053,4 +1053,53 @@ test("complex_alias probe error distinguishes active backup from exhausted and s
   assert.ok(zhKeep && enKeep, "fallback.complexAliasKeepBackup must exist in zh and en");
   assert.match(zhKeep, /备用/);
   assert.match(enKeep, /backup/i);
+});
+
+test("dispatch failover section reuses .fb-section without auto_restore, uses .pick, and probes dispatch API", async () => {
+  const { exports } = fixture({
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    aliasKind: (kind) => kind === "agy" ? "antigravity" : kind,
+    aliasOpts: (_list, alias) => `<option value="${esc(alias)}" selected>${esc(alias || "-")}</option>`,
+    machineChoices: () => [{ id: "", name: "hub" }],
+    machineOptions: () => `<option value="" selected>hub</option>`,
+  });
+  const primary = exports.dispatchFailoverPrimaryHTML({ primary_account_mode: "pool", primary_same_alias_retries: 2 });
+  const settings = exports.dispatchFailoverSettingsHTML({
+    enabled: true,
+    base_cooldown_minutes: 15,
+    chain: [{ id: "dfb_1", enabled: true, kind: "claude", alias: "ccf", machine: "", account_mode: "pool", same_alias_max_retries: 2 }],
+  });
+  assert.match(primary, /name="dispatch_failover_primary_mode"/);
+  assert.match(primary, /name="dispatch_failover_primary_retry"/);
+  assert.match(settings, /id="dispatch-failover-settings"/);
+  assert.match(settings, /class="card set-sec fb-section"/);
+  assert.match(settings, /name="dispatch_failover_enabled"/);
+  assert.match(settings, /name="dispatch_failover_base_cooldown"/);
+  assert.doesNotMatch(settings, /dispatch_failover_auto_restore/, "dispatch fallback must omit auto_restore");
+  assert.doesNotMatch(settings, /\bdata-native\b/, "dispatch fallback must use .pick");
+  assert.doesNotMatch(primary, /\bdata-native\b/, "dispatch primary row must use .pick");
+
+  // values() omits auto_restore and reads dispatch_failover_* form fields cleanly.
+  const option = (value) => ({ value: String(value) });
+  const fields = { enabled: { checked: true }, kind: option("claude"), alias: option("ccf"), machine: option(""), retry: option(2) };
+  const row = {
+    dataset: { slotId: "dfb_1", initial: JSON.stringify({ kind: "claude", alias: "ccf" }) },
+    querySelector: (selector) => fields[selector.match(/"([^"]+)"/)?.[1]],
+  };
+  const section = { querySelectorAll: () => [row] };
+  const form = {
+    querySelector: (sel) => sel === "#dispatch-failover-settings" ? section : null,
+    dispatch_failover_enabled: { checked: true },
+    dispatch_failover_primary_mode: option("pool"),
+    dispatch_failover_primary_retry: option(2),
+    dispatch_failover_base_cooldown: option(30),
+  };
+  const val = exports.dispatchFailoverValues(form);
+  assert.equal(val.enabled, true);
+  assert.equal(val.primary_account_mode, "pool");
+  assert.equal(val.primary_same_alias_retries, 2);
+  assert.equal(val.base_cooldown_minutes, 30);
+  assert.equal("auto_restore" in val, false);
+  assert.equal(val.chain.length, 1);
+  assert.equal(val.chain[0].id, "dfb_1");
 });

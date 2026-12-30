@@ -99,7 +99,7 @@ func TestTopicRecomputeFailureInvalidatesCacheAndRecoversAfterDBRestored(t *test
 	}
 
 	// Restarting from SQLite must load the recomputed prevAt, never the withdrawn removedAt.
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestTopicRecomputeFailureMergesSQLiteHistoryEvenWithEarlierMemoryChat(t *te
 			}
 
 			// Persisted kv must also carry dbHistoryAt.
-			restarted, err := newSuper(sp.s, sp.dir)
+			restarted, err := openTestSuper(t, sp.s, sp.dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -257,7 +257,7 @@ func TestTopicRecomputeFailureWhenNoRemainingChatClearsPersistedCache(t *testing
 	if len(views) != 1 || !views[0].LastChatAt.IsZero() {
 		t.Fatalf("views after clearing only chat = %+v, want zero LastChatAt", views)
 	}
-	restarted, err := newSuper(sp.s, sp.dir)
+	restarted, err := openTestSuper(t, sp.s, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func TestTopicRestartBeforeCacheRecoveryUsesValidHistory(t *testing.T) {
 			var restarted *Super
 			var err error
 			if restoreBeforeRestart {
-				restarted, err = newSuper(sp.s, sp.dir)
+				restarted, err = openTestSuper(t, sp.s, sp.dir)
 				if err != nil {
 					t.Fatal(err)
 				}

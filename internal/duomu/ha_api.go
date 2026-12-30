@@ -502,6 +502,9 @@ func (s *Server) haPeerSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	w.Header().Set("Content-Type", "application/octet-stream")
+	if r.Header.Get(haDeltaHeader) == haDeltaFormat && ha.Role() == "primary" && ha.sendDelta(w, r, f, snap) {
+		return
+	}
 	if acceptsGzipEncoding(r.Header.Get("Accept-Encoding")) {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.WriteHeader(http.StatusOK)

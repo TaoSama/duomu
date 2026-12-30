@@ -247,6 +247,11 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 			return smFailoverNone, "", 0
 		case code == http.StatusRequestTimeout:
 			return smFailoverTransient, "timeout", callErr.retryAfter
+		case code >= 400 && code < 500:
+			if smallModelIsQuotaMessage(callErr.message) {
+				return smFailoverImmediateCool, "quota", callErr.retryAfter
+			}
+			return smFailoverNone, "", 0
 		case code >= 500:
 			return smFailoverTransient, "server", callErr.retryAfter
 		}

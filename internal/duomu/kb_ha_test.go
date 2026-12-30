@@ -41,8 +41,7 @@ func kbHAInstall(t *testing.T, s *Server, src string) {
 		t.Fatal(err)
 	}
 	active := s.sup
-	active.stopSearchBackfill()
-	<-active.searchBackfillDone
+	waitSearchBackfillEnd(active)
 	t.Cleanup(func() {
 		active.releaseHubLiveLock()
 		if err := active.db.Close(); err != nil {

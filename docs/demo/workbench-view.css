@@ -219,6 +219,10 @@ body.wb-hosted .main > :is(#v-auto, #v-devices) > .d-head > .sidebar-toggle { di
   body.wb-hosted .wb-sidebar { padding-block-start: calc(14px + env(safe-area-inset-top)); padding-inline-start: calc(10px + env(safe-area-inset-left)); }
   body.wb-hosted .main > .decided { grid-area: notice; }
   body.wb-hosted .main > :is(#v-auto, #v-devices) { grid-area: page; }
+  /* The title starts where the contents do, scrollbar room included. */
+  body.wb-hosted .main > :is(#v-auto, #v-devices) > .d-head { overflow: hidden; scrollbar-gutter: stable both-edges; }
+  body.wb-hosted #v-auto:not(.th-drawer-open) > .d-head { padding-inline: max(16px, calc((100% - 820px) / 2)); }
+  body.wb-hosted #v-auto.th-drawer-open > .d-head { padding-inline-start: 24px; }
 }
 @media (min-width: 600px) and (max-width: 760px) and ((height > 500px) or (not (pointer: coarse))) {
   body.wb-hosted .main { grid-template-columns: 184px minmax(0, 1fr) auto; }

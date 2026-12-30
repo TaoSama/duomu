@@ -313,6 +313,35 @@ class Post(unittest.TestCase):
         self.assertIn(req.cid, f.own_cids)
         self.assertIsNone(f.normalize({"msg_id": "7001", "chat_id": "oc_1", "from_id": "u", "msg_type": 2, "cid": req.cid}))
 
+    def test_post_rainbow_colors_only_footer_and_preserves_text(self):
+        body = "**正文**\n> 引用"
+        footer = "👩‍💻 **AI** 代答 é 123"
+        expected = "👩‍💻 AI 代答 é 123"
+        for enabled, suffix in [(False, footer), (True, footer), (True, "")]:
+            with self.subTest(enabled=enabled, footer=bool(suffix)):
+                feishu = self.feishu(answer("7001"))
+                feishu.rainbow_footer = enabled
+                feishu.post("oc_1", body, suffix)
+                _, request = self.sent(feishu)
+                rich = request.content.richText
+                elements = rich.elements.dictionary
+                quotes = [elements[eid] for eid in rich.elementIds if elements[eid].tag == E.QUOTE]
+                self.assertEqual(len(quotes), 1 + bool(suffix))
+                self.assertEqual(elements[elements[quotes[0].childIds[0]].childIds[0]].style, {})
+                colored = [element for element in elements.values() if "color" in element.style]
+                if enabled and suffix:
+                    paragraph = elements[quotes[-1].childIds[0]]
+                    runs = [elements[eid] for eid in paragraph.childIds]
+                    colors = [element.style["color"] for element in runs if "color" in element.style]
+                    self.assertEqual(colors, list(richtext.RAINBOW_COLORS) + [richtext.RAINBOW_COLORS[0]])
+                    self.assertEqual(len(colored), len(colors))
+                    self.assertEqual(E.TextProperty.FromString(runs[0].property).content, "👩‍💻 ")
+                    self.assertEqual(runs[1].style["fontWeight"], "bold")
+                else:
+                    self.assertFalse(colored)
+                rendered = richtext.to_text(U.L, protobuf_to_dict(rich))
+                self.assertEqual(rendered, "正文\n> 引用" + ("\n> " + expected if suffix else ""))
+
     def test_post_serializes_only_explicit_mentions_outside_code(self):
         import agent_actions
         from main import Extension

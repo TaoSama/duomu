@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 )
 
 const (
@@ -35,52 +36,49 @@ func (h *extHost) marketGitNode(machine string) (*Machine, error) {
 	return m, nil
 }
 
-func (h *extHost) marketGitFetch(ctx context.Context, machine string, req marketGitRequest) ([]byte, error) {
+func (h *extHost) marketGitFetch(ctx context.Context, machine string, req marketGitRequest, dst io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, marketWait)
 	defer cancel()
 	if err := req.validate(); err != nil {
-		return nil, err
+		return err
 	}
 	if machine == "" {
-		return executeMarketGit(ctx, req)
+		return executeMarketGit(ctx, req, dst)
 	}
 	m, err := h.marketGitNode(machine)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c, err := m.marketGit(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	if err := json.NewEncoder(c).Encode(req); err != nil {
-		return nil, err
+		return err
 	}
 	r := bufio.NewReader(c)
 	line, err := readLineConn(r)
 	if err != nil {
-		return nil, fmt.Errorf("读取 Git 节点响应：%w", err)
+		return fmt.Errorf("读取 Git 节点响应：%w", err)
 	}
 	var reply marketGitResponse
 	if err := json.Unmarshal([]byte(line), &reply); err != nil {
-		return nil, errors.New("Git 节点响应无效")
+		return errors.New("Git 节点响应无效")
 	}
 	if reply.Error != "" {
-		return nil, errors.New(reply.Error)
+		return errors.New(reply.Error)
 	}
 	if reply.Size <= 0 || reply.Size > req.limit() {
-		return nil, errors.New("Git 节点响应大小无效")
+		return errors.New("Git 节点响应大小无效")
 	}
-	b, err := io.ReadAll(io.LimitReader(r, int64(reply.Size)))
-	if err != nil {
-		return nil, err
+	_, err = io.CopyN(dst, r, int64(reply.Size))
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
 	}
-	if len(b) != reply.Size {
-		return nil, io.ErrUnexpectedEOF
-	}
-	return b, nil
+	return err
 }
 
 func serveMarketGit(ctx context.Context, c net.Conn) {
@@ -94,30 +92,37 @@ func serveMarketGit(ctx context.Context, c net.Conn) {
 	if err != nil {
 		return
 	}
-	var req marketGitRequest
-	reply := marketGitResponse{}
-	var payload []byte
-	if err := json.Unmarshal([]byte(line), &req); err != nil {
-		reply.Error = "Git 节点请求无效"
-	} else {
-		// EOF or unexpected extra input cancels the single in-flight operation.
-		go func() {
-			var extra [1]byte
-			_, _ = c.Read(extra[:])
-			cancel()
-		}()
-		payload, err = executeMarketGit(ctx, req)
-		if err != nil {
-			reply.Error = err.Error()
-		}
-		reply.Size = len(payload)
+	reply := func(r marketGitResponse) bool {
+		return json.NewEncoder(c).Encode(r) == nil
 	}
-	if err := json.NewEncoder(c).Encode(reply); err != nil {
+	var req marketGitRequest
+	if err := json.Unmarshal([]byte(line), &req); err != nil {
+		reply(marketGitResponse{Error: "Git 节点请求无效"})
 		return
 	}
-	if len(payload) > 0 {
-		if _, err := c.Write(payload); err != nil && ctx.Err() == nil {
+	// EOF or unexpected extra input cancels the single in-flight operation.
+	go func() {
+		var extra [1]byte
+		_, _ = c.Read(extra[:])
+		cancel()
+	}()
+	// The size goes first, so the output is complete before any of it is sent.
+	err = spoolPackage(collieDir(), func(w io.Writer) error {
+		return executeMarketGit(ctx, req, w)
+	}, func(f *os.File) error {
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if !reply(marketGitResponse{Size: int(fi.Size())}) {
+			return nil
+		}
+		if _, err := io.Copy(c, f); err != nil && ctx.Err() == nil {
 			log.Printf("ext: write Git node response: %v", err)
 		}
+		return nil
+	})
+	if err != nil {
+		reply(marketGitResponse{Error: err.Error()})
 	}
 }

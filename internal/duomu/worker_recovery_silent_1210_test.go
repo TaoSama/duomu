@@ -204,7 +204,7 @@ func TestSilent1210RecoveryRemoteRealHomeWiring(t *testing.T) {
 	m.RealHome = "/data00/home/alice"
 
 	srv := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(srv, t.TempDir())
+	sp, err := openTestSuper(t, srv, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestSilent1210RecoveryRemoteConflictClassifiedRetry(t *testing.T) {
 	m.RealHome = "/data00/home/alice"
 
 	srv := &Server{herdr: h, home: t.TempDir()}
-	sp, err := newSuper(srv, t.TempDir())
+	sp, err := openTestSuper(t, srv, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

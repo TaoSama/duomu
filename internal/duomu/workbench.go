@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // The workbench (工作台) is a page of modules the human pins: web pages
@@ -107,6 +108,9 @@ type workbench struct {
 	tokensUnbound bool                     // it failed the first time ever: tokens are still in use as they were
 
 	jars map[string]*wbJar // module → its current proxy host and login, guarded by mu
+
+	cards     wbCards   // the figures on the overview (workbench_cards.go)
+	sampledAt time.Time // only the tick reads and sets it
 
 	snapping  atomic.Bool
 	lastCheck atomic.Int64 // unix seconds of the last due-check
@@ -254,6 +258,9 @@ func (wb *workbench) save(c wbConfig, purge []string) error {
 		return err
 	}
 	wb.dropTokens()
+	if err := wb.pruneCards(); err != nil {
+		return err
+	}
 	for _, id := range purge {
 		if err := wb.purge(id); err != nil {
 			return err
@@ -375,7 +382,7 @@ func (c *wbConfig) normalize() error {
 			return fmt.Errorf("「%s」的共享档 %q 无效", m.Title, m.Share)
 		}
 		if m.Share != wbShareOff && m.Feed == "" && m.Kind != wbKindExtension {
-			return fmt.Errorf("「%s」没有数据地址，不能给 Agent", m.Title)
+			return fmt.Errorf("「%s」没有数据地址，Duomu 看不到。填上地址，或选「不允许」", m.Title)
 		}
 		if m.Every < 0 || m.Every > 24*7 {
 			return fmt.Errorf("「%s」的快照间隔最多 168 小时（不填是 24）", m.Title)
@@ -399,13 +406,12 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 	return who, external, nil
 }
 
-// routerOnExternalLocked checks only events delivered to the Router's unsettled turn
-// (including Failed/retrying turns on the same pane).
+// Include in-flight reply watches as well as the unsettled Router turn.
 func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 	if sp.routerDraftLocked() != nil {
 		return true
 	}
-	for _, id := range sp.routerUnsettledTriggersLocked() {
+	for _, id := range sp.routerScopeTriggersLocked() {
 		t, err := sp.deliveryTriggerLocked(id)
 		if err != nil {
 			log.Printf("check Router turn trigger %s: %v", id, err)
@@ -433,7 +439,7 @@ const wbHuman = "human"
 // wbAllowed: may this caller read module m?
 func wbAllowed(m WBModule, human, external bool) error {
 	if !human && m.Share == wbShareOff {
-		return fmt.Errorf("「%s」没有共享给 Agent（在工作台里打开「给 Agent」）", m.Title)
+		return fmt.Errorf("「%s」没有允许 Duomu 查看（在工作台里打开「允许 Duomu 查看」）", m.Title)
 	}
 	if m.Sensitive && external {
 		return fmt.Errorf("「%s」是敏感模块，不能在和外部的会话里读取", m.Title)

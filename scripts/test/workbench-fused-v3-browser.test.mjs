@@ -189,7 +189,7 @@ test("iOS vs Android 390x844 bottom Tab renders distinct native-feel styles and 
     const r = bar.getBoundingClientRect();
     const icoR = activeIco.getBoundingClientRect();
     const minItemH = Math.min(...[...bar.querySelectorAll(itemSel)].map((el) => el.getBoundingClientRect().height));
-    const chips = [...document.querySelectorAll(".wb-chip, .wb-sticker-btn, .wb-quick-btn")];
+    const chips = [...document.querySelectorAll(".wb-chip, .wb-sticker-btn, .wb-quick-btn")].filter((el) => el.offsetParent);
     const minChipH = Math.min(...chips.map((el) => el.getBoundingClientRect().height));
     const minChipHitH = Math.min(...chips.map((el) => {
       const r = el.getBoundingClientRect();
@@ -284,7 +284,7 @@ test("switching ZH <-> EN syncs document.title and workbench UI cleanly with zer
   assert.doesNotMatch(titles.enTitle, /[\u4e00-\u9fff]/);
 });
 
-test("R2 P1-1: Overview renders companion open_web_id web modules and custom auto:inbox links while sidebar keeps dedup", async (t) => {
+test("R2 P1-1: Overview puts a companion web module on its extension's card and renders custom auto:inbox links while sidebar keeps dedup", async (t) => {
   const page = await openWb(t, { width: 1440, height: 900 });
   await page.evaluate(() => {
     const origFetch = window.fetch.bind(window);
@@ -308,15 +308,17 @@ test("R2 P1-1: Overview renders companion open_web_id web modules and custom aut
   await page.evaluate(() => { location.hash = "#/wb"; });
   await page.waitForTimeout(80);
   await page.evaluate(() => { location.hash = "#/wb/_/modules"; });
-  await page.waitForSelector('[data-wb-tile="companion-web"]');
+  await page.waitForSelector('.wb-tile [data-wb-companion="companion-web"]');
 
   const res = await page.evaluate(() => ({
-    tileHref: document.querySelector('[data-wb-tile="companion-web"]')?.getAttribute("href"),
+    tileHref: document.querySelector('[data-wb-companion="companion-web"]')?.getAttribute("href"),
+    ownTile: !!document.querySelector('[data-wb-tile="companion-web"]'),
     inboxHref: document.querySelector('[data-wb-shortcut="inbox"]')?.getAttribute("href"),
     customInboxHref: document.querySelector('[data-wb-shortcut="custom-inbox"]')?.getAttribute("href"),
     navHasCompanion: !!document.querySelector('#wb-nav a[href="#/wb/companion-web"]'),
   }));
-  assert.equal(res.tileHref, "#/wb/companion-web", "companion open_web_id web module is rendered and clickable in overview");
+  assert.equal(res.tileHref, "#/wb/companion-web", "the web page opens from its extension's card");
+  assert.equal(res.ownTile, false, "and has no second card");
   assert.equal(res.inboxHref, "#/wb/_/messages", "default auto:inbox shortcut renders and links to workbench messages");
   assert.equal(res.customInboxHref, "#/wb/_/messages", "custom auto:inbox shortcut renders and links to workbench messages");
   assert.equal(res.navHasCompanion, false, "sidebar navigation preserves baseline companion dedup");
@@ -325,10 +327,10 @@ test("R2 P1-1: Overview renders companion open_web_id web modules and custom aut
 test("R2 P1-2: 390x844 mobile Quick Peek opens inside viewport and stays synced when cycling hero", async (t) => {
   for (const [label, ua] of [["iOS", IOS_UA], ["Android", ANDROID_UA]]) {
     const page = await openWb(t, { width: 390, height: 844, mobile: true, userAgent: ua });
-    await page.waitForSelector(".wb-tile.is-hero [data-wb-peek]");
+    await page.waitForSelector(".wb-bento-dock [data-wb-peek]");
 
     const initialHero = await page.getAttribute(".wb-tile.is-hero", "data-wb-tile");
-    await page.click(".wb-tile.is-hero [data-wb-peek]");
+    await page.click(".wb-bento-dock [data-wb-peek]");
     await page.waitForSelector(`[data-wb-peek-panel="${initialHero}"]`);
 
     const geom = await page.evaluate(() => {
@@ -367,13 +369,13 @@ test("R2 P1-3: ZH cold-open switched in-place to EN refreshes card copy & peek t
   await page.waitForSelector(".wb-tile.is-hero");
   const zhBefore = await page.textContent("#wb-main");
   assert.match(zhBefore, /阅读书单/);
-  assert.match(zhBefore, /岛屿的形状/);
+  assert.match(zhBefore, /本月读完/);
 
   // Switch in-place from ZH -> EN without page reload.
   await page.evaluate(() => window.DuomuI18n.setLang("en"));
   await page.waitForFunction(() => {
     const t = document.querySelector("#wb-main")?.innerText || "";
-    return t.includes("Reading List") && t.includes("The Shape of Islands") && t.includes("Mark read") && !/[\u4e00-\u9fff]/.test(t);
+    return t.includes("Reading List") && t.includes("Finished") && t.includes("Mark read") && !/[\u4e00-\u9fff]/.test(t);
   }, { timeout: 4000 });
 
   // Open Quick Peek after live ZH -> EN switch and verify zero Han chars across #v-wb & title.
@@ -480,21 +482,22 @@ test("R2/R3 P1-4: 720/760 unfolded foldables use navigation rail (left 5-tab rai
   }
 });
 
-test("R3 P1-2: same-page background home-summaries refresh does NOT abort in-flight /prepare and still opens #wb-confirm", async (t) => {
+test("R3 P1-2: same-page background card refresh does NOT abort in-flight /prepare and still opens #wb-confirm", async (t) => {
   const page = await openWb(t, { width: 1440, height: 900, hash: "#/duomu" });
 
   await page.evaluate(() => {
-    window.__releaseFeed = null;
+    window.__releaseCards = null;
     window.__releasePrepare = null;
     window.__prepareAborted = false;
     const origFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       const url = new URL(typeof input === "string" ? input : input.url, location.href);
-      if (url.pathname.endsWith("/api/wb/home-summaries") && url.searchParams.get("source") === "feed") {
-        await new Promise((resolve) => { window.__releaseFeed = resolve; });
-        return new Response(JSON.stringify({ summaries: { books: { text: "Updated" }, ledger: { text: "共 12 条记录 · 2 项近期续费" } } }), {
-          headers: { "Content-Type": "application/json" },
-        });
+      if (url.pathname.endsWith("/api/wb/cards") && !window.__cardsReleased) {
+        await new Promise((resolve) => { window.__releaseCards = resolve; });
+        window.__cardsReleased = true;
+        const data = await (await origFetch(input, init)).json();
+        data.cards.books.metrics[0].label = "Updated";
+        return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
       }
       if (url.pathname.endsWith("/prepare")) {
         if (init?.signal) {
@@ -507,17 +510,17 @@ test("R3 P1-2: same-page background home-summaries refresh does NOT abort in-fli
     };
   });
 
-  // Enter Overview while feed summary is held back.
+  // Enter Overview while the cards are held back.
   await page.evaluate(() => { location.hash = "#/wb/_/modules"; });
   await page.waitForSelector('.wb-tile.is-hero [data-wb-collage-action="mark-read"]');
-  await page.waitForFunction(() => typeof window.__releaseFeed === "function");
+  await page.waitForFunction(() => typeof window.__releaseCards === "function");
 
   // Click Hero action -> /prepare starts and waits.
   await page.click('.wb-tile.is-hero [data-wb-collage-action="mark-read"]');
   await page.waitForFunction(() => typeof window.__releasePrepare === "function");
 
-  // Release background summary update first -> triggers same-page Overview re-render.
-  await page.evaluate(() => window.__releaseFeed());
+  // Release the background card update first -> triggers same-page Overview re-render.
+  await page.evaluate(() => window.__releaseCards());
   await page.waitForFunction(() => document.querySelector('[data-wb-tile="books"]')?.textContent.includes("Updated"));
 
   // 200ms later release /prepare -> confirm modal MUST still open and allow execution.
@@ -529,8 +532,8 @@ test("R3 P1-2: same-page background home-summaries refresh does NOT abort in-fli
     aborted: window.__prepareAborted,
     confirmOpen: !!document.querySelector("#wb-confirm")?.open,
   }));
-  assert.equal(beforeConfirm.aborted, false, "same-page summary refresh must NOT abort in-flight /prepare");
-  assert.equal(beforeConfirm.confirmOpen, true, "#wb-confirm must open after same-page summary refresh");
+  assert.equal(beforeConfirm.aborted, false, "same-page card refresh must NOT abort in-flight /prepare");
+  assert.equal(beforeConfirm.confirmOpen, true, "#wb-confirm must open after same-page card refresh");
 
   // Confirming executes cleanly and updates reading progress.
   await page.click('#wb-confirm button[value="ok"]');

@@ -519,13 +519,14 @@ func hashFiles(dir string) (map[string]string, error) {
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("%s 不是普通文件", p)
 		}
-		b, err := os.ReadFile(p)
+		f, err := os.Open(p)
 		if err != nil {
 			return err
 		}
+		defer f.Close()
 		rel, _ := filepath.Rel(dir, p)
-		out[filepath.ToSlash(rel)] = sha256Hex(b)
-		return nil
+		out[filepath.ToSlash(rel)], err = xferDigest(context.Background(), f)
+		return err
 	})
 	return out, err
 }

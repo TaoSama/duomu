@@ -144,7 +144,7 @@ test("card pin order, labels, contrast, live keyboard focus and tray geometry", 
         for (const id of ["e301", "e302"]) {
           const control = pin(id);
           assert.deepEqual(await control.evaluate((el) =>
-            [...el.parentElement.children].slice(el.parentElement.classList.contains("reply-check") ? 0 : 2)
+            [...el.closest(".reply-opts").querySelectorAll("button")].slice(el.closest(".reply-check") ? 0 : 2)
               .map((b) => b.className.split(" ").at(-1))),
           id === "e301"
             ? ["reply-opt-write", "reply-opt-delegate", "reply-dismiss", "reply-defer"]

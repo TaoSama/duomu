@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -436,26 +437,56 @@ func downloadRelease(ctx context.Context, tag, exe string) error {
 	return nil
 }
 
-// fetchRelease downloads release tag's binary for this platform into dir,
+const releaseAssetMost = 256 << 20
+
+// localReleaseDir, in the data folder, is where a release's binary can be put
+// beforehand, under the name it has in the release, to save the download.
+const localReleaseDir = "incoming"
+
+// useLocalRelease has use read the binary at path if it matches want, the
+// release's own sha256, and removes what is there if it does not.
+func useLocalRelease(path, want string, use func(io.Reader) error) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	reject := func(why error) error { return errors.Join(why, os.Remove(path)) }
+	if errors.Is(err, syscall.ELOOP) { // a symbolic link
+		return reject(err)
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > releaseAssetMost {
+		return reject(fmt.Errorf("it is no file of at most %d bytes", releaseAssetMost))
+	}
+	err = useVerified(f, want, use)
+	if errors.Is(err, errPackageDigest) {
+		return reject(err)
+	}
+	return err
+}
+
+// fetchRelease gets release tag's binary for this platform into dir,
 // checked against the release's checksums and by running it once. It returns
 // the file and its SHA-256.
 func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum string, err error) {
 	primary := "duomu-" + runtime.GOOS + "-" + runtime.GOARCH
 	legacy := "collie-" + runtime.GOOS + "-" + runtime.GOARCH
 	base := releaseRepoURL + "/releases/download/" + tag + "/"
-	c := &http.Client{Timeout: 5 * time.Minute}
-	get := func(name string) (*http.Response, error) {
-		req, _ := http.NewRequestWithContext(ctx, "GET", base+name, nil)
-		resp, err := c.Do(req)
-		if err == nil && resp.StatusCode != 200 {
-			resp.Body.Close()
-			return nil, fmt.Errorf("下载 %s：%s", name, resp.Status)
-		}
-		return resp, err
-	}
-	resp, err := get("checksums.txt")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"checksums.txt", nil)
 	if err != nil {
 		return "", "", err
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("下载 checksums.txt：%s", resp.Status)
 	}
 	wantPrimary, wantLegacy := "", ""
 	sc := bufio.NewScanner(resp.Body)
@@ -469,7 +500,6 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 			}
 		}
 	}
-	resp.Body.Close()
 	asset, want := primary, wantPrimary
 	if want == "" && wantLegacy != "" {
 		asset, want = legacy, wantLegacy
@@ -477,11 +507,7 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 	if want == "" {
 		return "", "", fmt.Errorf("%s 没有 %s 的版本", tag, primary)
 	}
-	resp, err = get(asset)
-	if err != nil {
-		return "", "", err
-	}
-	defer resp.Body.Close()
+	want = strings.ToLower(want)
 	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return "", "", err
@@ -492,10 +518,34 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 			os.Remove(tmp)
 		}
 	}()
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
+	put := func(r io.Reader) error {
+		if err := f.Truncate(0); err != nil { // what a wrong package left
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		_, err := io.Copy(f, r)
+		return err
+	}
+	local, part := filepath.Join(collieDir(), localReleaseDir, asset), ""
+	if err = useLocalRelease(local, want, put); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("update: %s is not used: %v", local, err)
+		}
+		// What arrived stays in the data folder for the next attempt.
+		part, err = pullPackage(ctx, collieDir(), xferPullSource{url: base + asset, sha: want}, releaseAssetMost, put)
+	}
+	if errors.Is(err, errPackageDigest) {
+		err = errors.New("下载的文件校验不对，再试一次")
+	} else if err != nil {
+		err = fmt.Errorf("下载 %s：%w", asset, err)
+	}
 	if cerr := f.Chmod(0o755); err == nil {
 		err = cerr
+	}
+	if err == nil {
+		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -503,12 +553,17 @@ func fetchRelease(ctx context.Context, tag, dir, pattern string) (path, sum stri
 	if err != nil {
 		return "", "", err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != want {
-		return "", "", fmt.Errorf("下载的文件校验不对，再试一次")
-	}
 	out, rerr := exec.CommandContext(ctx, tmp, "version").Output()
 	if rerr != nil || !strings.Contains(string(out), tag) {
 		return "", "", fmt.Errorf("新版本在这台电脑上跑不起来：%v %s", rerr, strings.TrimSpace(string(out)))
+	}
+	if part != "" {
+		dropXferPull(part)
+	} else {
+		log.Printf("update: %s comes from the local package %s", tag, local)
+		if err := os.Remove(local); err != nil {
+			log.Printf("update: remove the used package: %v", err)
+		}
 	}
 	path, tmp = tmp, ""
 	return path, want, nil

@@ -8,7 +8,6 @@ import threading
 import time
 
 import doc_comments
-import doc_draft
 import doc_web_comments
 import peer
 from pending_messages import RETRYABLE_RECEIVE
@@ -26,7 +25,6 @@ class DocumentInbox:
     def __init__(self, ext, config):
         self.ext = ext
         self.enabled_read = config.get(READ_BACK) is not False
-        self.drafts = doc_draft.Drafts()
         self.mu = threading.Lock()
         self._web_session = None
         self.needs_reconcile = False
@@ -300,14 +298,10 @@ class DocumentInbox:
         token, feed_id = source.get("token") or "", source.get("feed_id") or ""
         if not doc_comments.ID.fullmatch(token) or not re.fullmatch(r"[1-9][0-9]{0,19}", feed_id):
             raise peer.Error("invalid_params", "文档标识无效")
-        if action in ("generate", "cancel_draft"):
-            ref = request.get("ref") or ""
-            if not doc_comments.ID.fullmatch(ref):
-                raise peer.Error("invalid_params", "草稿标识无效")
-            if action == "cancel_draft":
-                self.drafts.cancel(ref)
-                return {}
-            return self.drafts.generate(ref, request.get("text") or "", request.get("draft_context") or "")
+        if action == "generate":
+            raise peer.Error("hub_upgrade_required", "文档评论 AI 起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用")
+        if action == "cancel_draft":
+            return {}
         if action in ("read", "read_many"):
             if not self.enabled_read:
                 raise peer.Error("disabled", "文档已读同步未开启")
@@ -346,7 +340,7 @@ class DocumentInbox:
         caps["can_reply_whole"] = identity.get("can_reply_whole", False)
         if action == "list":
             return {**docs.list(token, req.get("cursor"), identity), **caps, "target": docs.target,
-                    "account": identity["name"], "can_draft": self.drafts.available(),
+                    "account": identity["name"], "can_draft": True,
                     "lark": backend.emoji_picker()}
         if not doc_comments.ID.fullmatch(cid):
             raise peer.Error("invalid_params", "请选择一条评论")

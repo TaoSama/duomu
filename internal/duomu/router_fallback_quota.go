@@ -351,6 +351,7 @@ func agyLastNumberedChoiceText(c Choice, screen string) string {
 		return base
 	}
 	joined := base
+	extra := ""
 	for j := matchIdx + 1; j < len(lines) && j <= matchIdx+3; j++ {
 		next := lines[j]
 		trimmed := strings.TrimSpace(next)
@@ -360,10 +361,12 @@ func agyLastNumberedChoiceText(c Choice, screen string) string {
 			approvalIndent(next) < 2 {
 			break
 		}
-		part := oneLine(trimmed)
-		if part != "" && !strings.HasSuffix(strings.ToLower(joined), strings.ToLower(part)) {
-			joined = joinWrappedChoiceLine(joined, part)
+		if part := oneLine(trimmed); part != "" {
+			extra = joinWrappedChoiceLine(extra, part)
 		}
+	}
+	if extra != "" && !strings.HasSuffix(strings.ToLower(collapseCJKSpaces(joined)), strings.ToLower(collapseCJKSpaces(extra))) {
+		joined = joinWrappedChoiceLine(joined, extra)
 	}
 	return collapseCJKSpaces(joined)
 }

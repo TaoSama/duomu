@@ -87,6 +87,7 @@
   #v-wb.wb-messages-open.inbox-detail-open :is(.wb-head, .wb-tabs, .wb-messages-overview, .inbox-help-bar) { display: none; }
   #v-wb.wb-messages-open.inbox-detail-open .wb-messages-page > .auto-body { padding: 0; }
   .wb-messages-head { padding: 0 12px; }
+  .wb-messages-sync { column-gap: 12px; }
   .wb-messages-menu { max-height: 65dvh; }
   /* Search and actions sit beside the page title, which leaves the filters the full width. */
   .wb-messages-actions { position: absolute; inset: calc((-48px - var(--icon-btn-h)) / 2) 0 auto auto; display: flex; gap: 4px; }

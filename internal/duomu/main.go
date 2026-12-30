@@ -43,6 +43,9 @@ func Main(v string) {
 			fmt.Print(licenseText)
 			return
 		}
+		if os.Args[1] == haDeltaCommand {
+			os.Exit(runHADelta())
+		}
 		if os.Args[1] == "node" {
 			runNode(os.Args[2:])
 			return
@@ -128,6 +131,9 @@ func serve() {
 	srv.herdr.logged = srv.promptLogged
 	if *publicURL != "" {
 		srv.publicURLs = strings.Split(*publicURL, ",")
+	}
+	if *standby {
+		removeStandbyLeftovers(dir)
 	}
 	sup, err := newSuper(srv, dir)
 	if err != nil {

@@ -112,6 +112,7 @@ func (sp *Super) tick(parent context.Context) {
 	if sp.s.workbenchOn() {
 		sp.wb.snapshotDue() // feeds are read over the web: herdr need not be up
 		sp.checkDaySummary(parent)
+		sp.wb.sampleCards(time.Now())
 	}
 	if sp.hasStartingRecoveryPending() {
 		sp.startStartingRecovery(parent)
@@ -237,7 +238,11 @@ func (sp *Super) tick(parent context.Context) {
 	sp.retryReadyHeldSelfMentionsLocked()
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
-	docTurns := map[string]bool{}
+	type docTurn struct {
+		thread string
+		owner  bool // the owner and everyone else have their own assistants
+	}
+	docTurns := map[docTurn]bool{}
 	var pendingMediaIDs, expiredMediaIDs, canceledDraftIDs []string
 	releaseStash := sp.notifyStashReleaseLocked()
 	for _, t := range sp.st.Triggers {
@@ -260,6 +265,16 @@ func (sp *Super) tick(parent context.Context) {
 				if t.Status != "queued" || !t.Receipt.RoutedBack {
 					continue
 				}
+			}
+		}
+		if t.WorkerDecision != "" && len(t.Deliveries) == 0 {
+			if !sp.workerDecisionCurrentLocked(t) {
+				t.Status, t.CancelReason = "ignored", workerDecisionClosed
+				sp.changed()
+				continue
+			}
+			if sp.workerDecisionPendingLocked(t) {
+				continue
 			}
 		}
 		if sp.taskTriggerDeferredLocked(t) {
@@ -322,10 +337,11 @@ func (sp *Super) tick(parent context.Context) {
 			continue
 		}
 		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && req.Doc != nil {
-			if docTurns[t.Thread] {
+			key := docTurn{t.Thread, req.Actor == larkOwner}
+			if docTurns[key] {
 				continue // an alias change applies in request order
 			}
-			docTurns[t.Thread] = true
+			docTurns[key] = true
 		}
 		if !sp.routeExtensionLocked(t, live, away, paused) {
 			continue
@@ -357,7 +373,7 @@ func (sp *Super) tick(parent context.Context) {
 			if target != routerName && sp.isPendingStartingRecoveryLocked(sp.st.Workers[target]) {
 				continue
 			}
-			if _, pending := t.Deliveries[target]; !pending && !sp.deliveryBlockedLocked(target, "") {
+			if _, pending := t.Deliveries[target]; !pending && !sp.deliveryBlockedLocked(target, "", t) {
 				deliveries[target] = append(deliveries[target], t)
 			}
 		}
@@ -477,11 +493,12 @@ func (sp *Super) tick(parent context.Context) {
 			sp.clearWorkerCompactBypass(target, a.Pane)
 		}
 		// Never type over a dialog or into an agent that's still starting.
-		// Claude and Codex can take a human's next message mid-turn. The agy
+		// Claude and Codex accept chat, worker questions and reply watches mid-turn. The agy
 		// Router takes its next batch after the current turn.
 		if a.stillStarting() || a.Kind == "" || (a.Status == compacting && (target == routerName || !sp.workerCompactBypassCompacting(target, a.Pane))) || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
 			continue
 		}
+		midTurn := false
 		if a.Status == "working" {
 			if w := settled[target]; w != nil && (strings.HasPrefix(w.Conv, convID(larkxID, "")) || strings.HasPrefix(w.Conv, convID(larkBotID, ""))) {
 				continue // a dedicated Feishu agent finishes its turn before the next request
@@ -491,12 +508,13 @@ func (sp *Super) tick(parent context.Context) {
 					continue
 				}
 				sp.mu.Lock()
-				private := sp.privateAskPane == a.Pane
-				sp.mu.Unlock()
-				if private {
-					continue // finish the isolated Workbench turn first
+				if sp.privateAskPane == a.Pane {
+					list = nil // finish the isolated Workbench turn first
+				} else {
+					list = sp.routerMidTurnLocked(list, releaseStash)
+					midTurn = len(list) > 0 && routerPriorityEvent(list[0])
 				}
-				list = fromHumanDelivery(list, releaseStash)
+				sp.mu.Unlock()
 			} else {
 				list = withoutLarkRequests(list)
 			}
@@ -529,9 +547,13 @@ func (sp *Super) tick(parent context.Context) {
 		sending.Add(1)
 		go func() {
 			defer sending.Done()
-			dctx, cancel := context.WithTimeout(parent, deliverWait)
+			wait := deliverWait
+			if midTurn {
+				wait = routerMidTurnWait
+			}
+			dctx, cancel := context.WithTimeout(parent, wait)
 			defer cancel()
-			sp.deliverWithoutCompact(dctx, target, list)
+			sp.deliverBatch(dctx, target, list, deliveryOptions{midTurn: midTurn})
 		}()
 	}
 	sp.joinFastWorkerCompactProbes(parent, probing, &sending)
@@ -551,8 +573,9 @@ func (sp *Super) tick(parent context.Context) {
 }
 
 const (
-	tickListWait = 3 * time.Second
-	deliverWait  = 30 * time.Second // a send, read back, and its retries
+	tickListWait      = 3 * time.Second
+	routerMidTurnWait = 5 * time.Second  // includes attachment transfer and synchronous read-back
+	deliverWait       = 30 * time.Second // a send, read back, and its retries
 	// awayGrace: how long a computer that doesn't answer (reconnecting,
 	// hanging) pauses delivery rerouting, receipt timeouts, router failover,
 	// and task offline notices. Workers themselves are only marked gone after

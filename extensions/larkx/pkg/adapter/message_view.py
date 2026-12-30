@@ -275,7 +275,18 @@ class Tree(CardTree):
                 self.left -= 1
                 el = obj(elements.get(eid)) if isinstance(eid, str) else {}
                 kids = walk(el.get("childIds"), depth + 1)
-                result.extend(self.rich_element(el, kids))
+                nodes = self.rich_element(el, kids)
+                # Color changes are invisible in the inbox. Charge adjacent
+                # text with the same visible marks as one view node.
+                if result and len(nodes) == 1:
+                    prev, cur = result[-1], nodes[0]
+                    if (prev["kind"] == cur["kind"] == "text" and not prev.get("children")
+                            and not cur.get("children") and prev.get("tone") == cur.get("tone")
+                            and len(prev["text"]) + len(cur["text"]) <= TEXT_MOST):
+                        prev["text"] += cur["text"]
+                        self.left += 1
+                        continue
+                result.extend(nodes)
             return result
 
         out = walk(roots) or ([node("text", content(data))] if content(data) else [])

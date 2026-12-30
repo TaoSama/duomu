@@ -102,7 +102,7 @@ func (h *extHost) prepareConvDeliveryLocked(c InboxConv, topic string, t *Trigge
 // own. It holds what those turns read, so nobody else's request may ever run in
 // it. Sessions from before the split stay with everyone else.
 func servesOwner(c InboxConv, t *Trigger) bool {
-	return c.Ext == larkxID && c.Kind != "doc" && t.LarkRequest != nil && t.LarkRequest.Actor == larkOwner
+	return c.Ext == larkxID && t.LarkRequest != nil && t.LarkRequest.Actor == larkOwner
 }
 
 func (sp *Super) convWorkerLocked(c InboxConv, topic string) *Worker {
@@ -188,8 +188,12 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	}
 	if c.Ext == larkBotID {
 		botRoute = h.larkBotRoute(c, h.setting(larkBotID))
+		targetMachine := botRoute.machine
+		if w != nil && w.FollowedFallback {
+			targetMachine = w.Machine
+		}
 		canUseWorker = w != nil && botRoute.matches(w) &&
-			(!botRoute.profile.Enabled || h.s.validBotAgentMachine(botRoute.machine))
+			(!botRoute.profile.Enabled || h.s.validBotAgentMachine(targetMachine))
 	}
 	if canUseWorker && sp.retireConvWorkerForChannelSwitchLocked(w, c, t, botRoute) {
 		canUseWorker = false
@@ -246,6 +250,10 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 		sameAlias = sameAlias && botRoute.matches(&old)
 	}
 	plan := h.planConvWorkerLaunch(conv, old, t, botRoute, sameAlias)
+	if plan.blockedErr != "" {
+		h.failConvStart(conv, t, plan.blockedErr)
+		return
+	}
 	owner := servesOwner(conv, t)
 	spec := SpawnSpec{
 		Thread:       conv.threadOf(topic),
@@ -290,6 +298,25 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 	if isLarkExtension(conv.Ext) {
 		if title := strings.TrimSpace(larkThreadText(t)); title != "" {
 			spec.SummaryTitle = capRunes(title, larkTaskTitleCap)
+		}
+	}
+	if conv.Ext == larkBotID {
+		latestRoute := h.larkBotRoute(conv, h.setting(larkBotID))
+		if latestRoute.profile.Enabled && latestRoute.profile.LimitToCwd &&
+			(spec.Machine != latestRoute.machine || spec.Cwd != latestRoute.profile.WorkerCwd) {
+			h.sp.mu.Lock()
+			if cur := h.sp.st.trigger(t.ID); cur != nil {
+				h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) { tr.ConvChannel = nil })
+			} else {
+				t.ConvChannel = nil
+			}
+			h.sp.mu.Unlock()
+			if t.ConvManualChannel || (plan.convCh != nil && plan.convCh.Manual) {
+				h.failConvStart(conv, t, "该飞书机器人已限制工作目录，不能切换至其他电脑")
+			} else {
+				wakeAfterClear = true
+			}
+			return
 		}
 	}
 	w, started, err := h.sp.Spawn(spec)
