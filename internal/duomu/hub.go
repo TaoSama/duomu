@@ -69,19 +69,28 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		case r.URL.Path == "/api/file" && r.Header.Get("Sec-Fetch-Dest") == "document" && isHTMLFileRequest(r.URL.Query()):
 			h(w, r)
 			return
-		case r.URL.Path == fileDirectoryPath, r.URL.Path == fileDiffPath, r.URL.Path == "/api/dirs", r.URL.Path == fsCompletePath, r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", strings.HasPrefix(r.URL.Path, uploadXferPath), r.URL.Path == "/api/transcript", r.URL.Path == "/api/transcript/search", r.URL.Path == "/api/models", r.URL.Path == "/api/commands", r.URL.Path == "/api/trust", r.URL.Path == "/api/update", r.URL.Path == "/api/sysmon", r.URL.Path == tokenBucketsPath, r.URL.Path == "/api/sub-usage", r.URL.Path == "/api/sub-usage/inventory", r.URL.Path == "/api/sub-usage/probe":
+		case r.URL.Path == fileDirectoryPath, r.URL.Path == fileDiffPath, r.URL.Path == "/api/dirs", r.URL.Path == fsCompletePath, r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", strings.HasPrefix(r.URL.Path, uploadXferPath), r.URL.Path == "/api/transcript", r.URL.Path == "/api/transcript/search", r.URL.Path == "/api/models", r.URL.Path == "/api/commands", r.URL.Path == "/api/trust", r.URL.Path == "/api/update", r.URL.Path == stageUpdatePath, r.URL.Path == "/api/sysmon", r.URL.Path == tokenBucketsPath, r.URL.Path == "/api/sub-usage", r.URL.Path == "/api/sub-usage/inventory", r.URL.Path == "/api/sub-usage/probe":
 			machine = r.URL.Query().Get("machine")
 			if r.URL.Path == "/api/update" {
 				// The hub already knows the latest release; a node that reaches
 				// GitHub badly then only has to download it. Keep an explicit
 				// caller-provided tag instead of overwriting it with cached state.
+				// The tag may be up to an hour old: a computer already there
+				// gets none and asks GitHub itself.
 				q := r.URL.Query()
 				if strings.TrimSpace(q.Get("tag")) == "" {
-					if tag := latestVersion(false); tag != "" {
+					if tag := latestVersion(false); tag != "" && !reachedTargetVersion(s.machineVersion(machine), tag) {
 						q.Set("tag", tag)
 						r.URL.RawQuery = q.Encode()
 					}
 				}
+			}
+			if r.URL.Path == "/api/update" || r.URL.Path == stageUpdatePath {
+				leave, ok := s.enterUpgradeRun(w, r)
+				if !ok {
+					return
+				}
+				defer leave()
 			}
 		case (r.URL.Path == "/api/agents" || r.URL.Path == nodeLaunchAgentPath) && r.Method == "POST":
 			body, _ = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -129,6 +138,21 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		}
 		s.forward(w, r, machine, path, body, legacy)
 	}
+}
+
+// machineVersion is the Duomu version on a computer, "" when unknown.
+func (s *Server) machineVersion(machine string) string {
+	if machine == "" {
+		return version
+	}
+	if s.herdr != nil {
+		for _, m := range s.herdr.Machines() {
+			if m.ID == machine {
+				return m.Version
+			}
+		}
+	}
+	return ""
 }
 
 var errMissingNodeRoute = errors.New("node does not serve this route")

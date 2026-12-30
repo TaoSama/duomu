@@ -173,6 +173,7 @@ BROWSER_TESTS = (
     "scripts/test/worker-search-ui.test.mjs",
     "scripts/test/worker-startup-ui.test.mjs",
     "scripts/test/inbox-loading-shift-browser.test.mjs",
+    "scripts/test/unread-window-browser.test.mjs",
     "scripts/test/layout-shift-hooks-browser.test.mjs",
     "scripts/test/layout-shift-devices-browser.test.mjs",
     "scripts/test/conn-row-hit-browser.test.mjs",
@@ -180,6 +181,7 @@ BROWSER_TESTS = (
     "scripts/test/thread-rail-browser.test.mjs",
     "scripts/test/touch-hit-browser.test.mjs",
     "scripts/test/demo-midnight-browser.test.mjs",
+    "scripts/test/paste-cards.test.mjs",
 )
 # These connect to a running Chromium instead of starting one.
 CDP_BROWSER_TESTS = {
@@ -209,8 +211,7 @@ UNREGISTERED_BROWSER_TESTS = {
     "scripts/test/update-toast-browser.test.mjs": WEB_REPLAY,
     "scripts/test/sidebar-git-browser.test.mjs": WEB_REPLAY,
     "scripts/test/lark-artifact-reader-browser.test.mjs": WEB_REPLAY,
-    "scripts/test/paste-cards.test.mjs": "the app loses text typed just before a reload; fix/composer-draft-flush-v2 repairs it",
-    "scripts/test/topic-card-ui-overlaps.test.mjs": "the decided bar covers the task strip; fix/decided-crew-overlap repairs it. The sideways part is outdated",
+    "scripts/test/topic-card-ui-overlaps.test.mjs": "on a sideways phone the pending list shrinks to nothing over the header once a topic is picked; fix/landscape-pending-filtered repairs it",
 }
 # Suites that may skip a case here, each with its reason. Any other skip fails the gate.
 ALLOWED_BROWSER_SKIPS = {
@@ -557,9 +558,11 @@ def execute(plan, component, *, shard_index=0, shard_count=1):
         env = isolated_test_env(temp_home=temp_home)
         if component in ("all", "build") and plan["build"]:
             run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_go_ci.py"], env=env)
+            run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_find_candidate.py"], env=env)
             run(["go", "build", "./..."], env=env)
             run(["go", "vet", "./..."], env=env)
             run(["go", "test", "-count=1", "./internal/testenv"], env=env)
+            run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_deploy_fleet.py"], env=env)
         if component in ("all", "internal") and plan["internal_duomu"]:
             run_internal_tests(env=env)
         if component in ("all", "other") and plan["go_packages"]:

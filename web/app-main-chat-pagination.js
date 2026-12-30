@@ -7,6 +7,7 @@ duomuApp.register(function* (shared) {
     get olderPrefetch() { return olderPrefetch; },
     get inboxOlderPrefetch() { return inboxOlderPrefetch; },
     get prefetchOlder() { return prefetchOlder; },
+    get liveEntries() { return liveEntries; },
     get chatEntries() { return chatEntries; },
     get receiptAttemptIsNewer() { return receiptAttemptIsNewer; },
     get canLoadOlder() { return canLoadOlder; },
@@ -18,6 +19,11 @@ duomuApp.register(function* (shared) {
     get newerPagerHTML() { return newerPagerHTML; },
     get readingHistory() { return !!historyWindow; },
     get leaveHistory() { return leaveHistory; },
+    get segmentsConnect() { return segmentsConnect; },
+    get viewerAboveBottom() { return viewerAboveBottom; },
+    get reconcileLiveEntries() { return reconcileLiveEntries; },
+    get syncHistoryWithLive() { return syncHistoryWithLive; },
+    get bridgeUnreadHistory() { return bridgeUnreadHistory; },
     get chatHistoryRevisionChanged() { return invalidatePagedHistory; },
     get updateHistoricalEntries() { return updateHistoricalEntries; },
     get centerTop() { return centerTop; },
@@ -27,6 +33,13 @@ duomuApp.register(function* (shared) {
 
   let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "";
   let historyWindow = null, historyEpoch = 0;
+  let liveSnapshotSeen = false, unreadBridging = false;
+  const MAX_UNREAD_BRIDGE_PAGES = 2;
+  const entryNum = (id) => {
+    const m = /^e(\d+)$/.exec(String(id || ""));
+    return m ? Number(m[1]) : 0;
+  };
+  const isEntryId = (id) => entryNum(id) > 0;
   const HISTORY_PREFETCH_MS = 10_000;
   function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
@@ -153,20 +166,224 @@ duomuApp.register(function* (shared) {
     historyWindow = null;
     olderPrefetch.cancel();
   }
-  function joinLive() {
-    const { entries, more, newer, before, after } = historyWindow;
-    const first = liveEntries()[0]?.id;
-    if (newer && (!first || !duomuChatUnread.atOrAfter(after, first))) return;
-    const prefix = entries.filter((e) => !first || !duomuChatUnread.atOrAfter(e.id, first));
+  // Single source of truth for whether an older contiguous segment (`left`)
+  // connects seamlessly onto a newer contiguous segment (`right`) with zero
+  // missing server entries between them and without regressing `left`'s tail.
+  // Two segments connect only when:
+  //   1. `left` reaches or overlaps `right`'s start (and `right` covers `left`'s end), OR
+  //   2. the server explicitly guarantees nothing exists before `right` (`right.more === false`), OR
+  //   3. `right` is empty and `left.newer === false`.
+  function segmentsConnect(left, right) {
+    const leftEntries = Array.isArray(left?.entries) ? left.entries : [];
+    const rightEntries = Array.isArray(right?.entries) ? right.entries : [];
+    if (!leftEntries.length) return false;
+    if (!rightEntries.length) return left.newer === false;
+    const rightIds = new Set(rightEntries.map((e) => e?.id).filter(Boolean));
+    const leftLastId = leftEntries.at(-1)?.id || "";
+    if (leftLastId && rightIds.has(leftLastId)) return true;
+    const leftEnd = left.after || leftLastId;
+    const rightStart = right.before || rightEntries[0]?.id || "";
+    const rightEnd = right.after || rightEntries.at(-1)?.id || "";
+    if (isEntryId(leftEnd) && isEntryId(rightStart)) {
+      const lEnd = entryNum(leftEnd);
+      const rStart = entryNum(rightStart);
+      const rEnd = entryNum(rightEnd);
+      if (rEnd && rEnd < lEnd) return false;
+      if (lEnd >= rStart) return true;
+      return right.more === false;
+    }
+    if (leftEntries.some((e) => e?.id && rightIds.has(e.id))) return true;
+    return !right.more || left.newer === false;
+  }
+  function prefixBefore(leftEntries, rightEntries, rightStart) {
+    if (!leftEntries.length) return [];
+    if (!rightEntries.length) return [...leftEntries];
+    const rightIds = new Set(rightEntries.map((e) => e?.id).filter(Boolean));
+    if (isEntryId(rightStart)) {
+      const rStart = entryNum(rightStart);
+      return leftEntries.filter((e) => e?.id && !rightIds.has(e.id) && (!isEntryId(e.id) || entryNum(e.id) < rStart));
+    }
+    return leftEntries.filter((e) => !e?.id || !rightIds.has(e.id));
+  }
+  function liveSegment(supObj = shared.sup) {
+    const supEntries = Array.isArray(supObj?.entries) ? supObj.entries : [];
+    const have = new Set(supEntries.map((e) => e?.id).filter(Boolean));
+    const entries = older.length
+      ? [...older.filter((e) => !e?.id || !have.has(e.id)), ...supEntries]
+      : supEntries;
+    return {
+      entries,
+      before: older.length ? (olderBefore || entries[0]?.id || "") : (supEntries[0]?.id || ""),
+      after: entries.at(-1)?.id || "",
+      more: older.length ? (olderMore ?? !!supObj?.earlier) : !!supObj?.earlier,
+      newer: false,
+    };
+  }
+  function snapshotSegment(supObj) {
+    const entries = Array.isArray(supObj?.entries) ? supObj.entries : [];
+    return {
+      entries,
+      before: entries[0]?.id || "",
+      after: entries.at(-1)?.id || "",
+      more: !!supObj?.earlier,
+      newer: false,
+    };
+  }
+  function clearOlder() {
+    older = [];
+    olderMore = null;
+    olderBefore = "";
+    olderFailedBefore = "";
+  }
+  function setOlderFromPrefix(prefix, more, before) {
+    older = prefix;
+    if (prefix.length) {
+      olderMore = more;
+      olderBefore = before || prefix[0]?.id || "";
+    } else {
+      olderMore = null;
+      olderBefore = "";
+    }
+  }
+  function viewerAboveBottom() {
+    const sc = typeof shared.$ === "function" ? (0, shared.$)("#super-thread")?.parentElement : null;
+    if (typeof shared.view !== "undefined" && shared.view === "collie") {
+      if (typeof shared.jumpPinned !== "undefined" && shared.jumpPinned) return true;
+      if (sc && sc.clientHeight > 0) {
+        const pad = (typeof shared.optCompose !== "undefined" && shared.optCompose?.collapsePad?.()) || 0;
+        return (sc.scrollHeight - pad) - sc.scrollTop - sc.clientHeight > 4;
+      }
+      return false;
+    }
+    return typeof shared.scrollByRoute !== "undefined" && shared.scrollByRoute?.get?.("collie")?.atBottom === false;
+  }
+  function joinLive(supObj = shared.sup) {
+    if (!historyWindow) return false;
+    const live = liveSegment(supObj);
+    if (!segmentsConnect(historyWindow, live)) {
+      const hEnd = entryNum(historyWindow.after || historyWindow.entries?.at(-1)?.id);
+      const lEnd = entryNum(live.after);
+      if (hEnd && lEnd && lEnd > hEnd) historyWindow.newer = true;
+      return false;
+    }
+    const prefix = prefixBefore(historyWindow.entries, live.entries, live.before);
     if (prefix.length) {
       older = [...prefix, ...older];
-      olderMore = more;
-      olderBefore = before;
+      olderMore = historyWindow.more;
+      olderBefore = historyWindow.before || prefix[0]?.id || "";
     }
     leaveHistory();
+    return true;
+  }
+  async function bridgeUnreadHistory() {
+    if (unreadBridging || !liveSnapshotSeen || !historyWindow?.forUnread || !historyWindow.newer ||
+        historyWindow.newerFailed || shared.mainChatScroll?.navigating) return false;
+    if (shared.view !== "collie" && !shared.tabShell?.isParked?.("chat")) return false;
+    unreadBridging = true;
+    try {
+      while (historyWindow?.forUnread && historyWindow.newer && !historyWindow.newerFailed &&
+          (historyWindow.unreadBridgePages || 0) < MAX_UNREAD_BRIDGE_PAGES &&
+          !shared.mainChatScroll?.navigating &&
+          (shared.view === "collie" || !!shared.tabShell?.isParked?.("chat"))) {
+        const h = historyWindow;
+        if (olderBusy || h.newerBusy) break;
+        h.unreadBridgePages = (h.unreadBridgePages || 0) + 1;
+        await loadNewer();
+        if (historyWindow !== h) return true;
+      }
+      return !historyWindow;
+    } finally {
+      unreadBridging = false;
+    }
+  }
+  // Reconcile the three segments (historyWindow, older, sup.entries) through
+  // `segmentsConnect` whenever a new snapshot replaces `prevSup`:
+  // - `older` is ALWAYS kept strictly contiguous with `nextSup.entries` (never gapped).
+  // - A contiguous view that becomes disjoint from `nextSup` (>200 gap) is preserved
+  //   as a detached `historyWindow` with `newer: true` ("加载更新消息") instead of
+  //   jumping to the tail or leaving a silent hole.
+  function reconcileHistory(prevSup, nextSup, {
+    live = false,
+    fromSnap = false,
+    allowBridge = true,
+    prevUnread,
+    prevAboveBottom,
+  } = {}) {
+    if (live) liveSnapshotSeen = true;
+    const prevObj = Array.isArray(prevSup) ? { entries: prevSup, earlier: true } : prevSup;
+    const prevEntries = Array.isArray(prevObj?.entries) ? prevObj.entries : [];
+    const nextSeg = snapshotSegment(nextSup);
+    const hasPrev = older.length > 0 || prevEntries.length > 0;
+    const aboveBottom = typeof prevAboveBottom === "boolean" ? prevAboveBottom : viewerAboveBottom();
+
+    if (historyWindow) {
+      if (older.length) {
+        const prevLive = liveSegment(prevObj);
+        if (nextSeg.entries.length && segmentsConnect(prevLive, nextSeg)) {
+          const prefix = prefixBefore(prevLive.entries, nextSeg.entries, nextSeg.before);
+          setOlderFromPrefix(prefix, prevLive.more, prevLive.before);
+        } else {
+          clearOlder();
+        }
+      }
+      if (joinLive(nextSup)) return true;
+      if (allowBridge && historyWindow?.forUnread && historyWindow.newer && liveSnapshotSeen &&
+          !shared.mainChatScroll?.navigating) {
+        void bridgeUnreadHistory();
+      }
+      return false;
+    }
+
+    if (!hasPrev || !nextSeg.entries.length) return false;
+    const prevLive = liveSegment(prevObj);
+    if (segmentsConnect(prevLive, nextSeg)) {
+      const keepPrefix = older.length > 0 || olderBusy || olderFailedBefore || aboveBottom;
+      if (keepPrefix) {
+        const prefix = prefixBefore(prevLive.entries, nextSeg.entries, nextSeg.before);
+        setOlderFromPrefix(prefix, prevLive.more, prevLive.before);
+      } else {
+        clearOlder();
+      }
+      return false;
+    }
+
+    const prevEnd = entryNum(prevLive.after);
+    const nextEnd = entryNum(nextSeg.after);
+    if (prevEnd && nextEnd && nextEnd < prevEnd) return false;
+    // Judge using pre-snapshot state (never the incoming snapshot's unread count):
+    // a reader sitting at the bottom with 0 unread before reconnect follows live
+    // to the latest tail; someone scrolled up or already holding unread keeps
+    // their reading anchor in a detached history window.
+    const hadUnread = (typeof prevUnread === "number"
+      ? prevUnread
+      : Number(prevObj?.read?.unread || 0)) > 0;
+    const preserveReading = olderBusy || olderFailedBefore || aboveBottom || hadUnread;
+    clearOlder();
+    if (!preserveReading) return false;
+
+    historyWindow = {
+      entries: prevLive.entries,
+      before: prevLive.before,
+      after: prevLive.after,
+      more: prevLive.more,
+      newer: !prevEnd || !nextEnd || nextEnd > prevEnd,
+      forUnread: !!(fromSnap && hadUnread),
+      unreadBridgePages: 0,
+    };
+    if (allowBridge && historyWindow.forUnread && historyWindow.newer && liveSnapshotSeen &&
+        !shared.mainChatScroll?.navigating) {
+      void bridgeUnreadHistory();
+    }
+    return true;
+  }
+  function reconcileLiveEntries(prevSup, nextSup, { live = false, prevUnread, prevAboveBottom } = {}) {
+    return reconcileHistory(prevSup, nextSup, { live, allowBridge: false, prevUnread, prevAboveBottom });
+  }
+  function syncHistoryWithLive(prevSup, { live = false, fromSnap = false, prevUnread, prevAboveBottom } = {}) {
+    return reconcileHistory(prevSup, shared.sup, { live, fromSnap, allowBridge: true, prevUnread, prevAboveBottom });
   }
   // A missing target returns null. A failed or superseded request returns false.
-  async function loadAround(id, current, nearest = false) {
+  async function loadAround(id, current, nearest = false, { forUnread = false } = {}) {
     if (!id) return false;
     const epoch = historyEpoch;
     if (liveEntries().some((e) => e.id === id)) {
@@ -187,6 +404,10 @@ duomuApp.register(function* (shared) {
       olderPrefetch.cancel();
       olderFailedBefore = "";
       mergeTopicColors(r.topic_colors);
+      if (forUnread) {
+        r.forUnread = true;
+        r.unreadBridgePages = 0;
+      }
       historyWindow = r;
       joinLive();
     }
@@ -210,11 +431,15 @@ duomuApp.register(function* (shared) {
       mergeTopicColors(r.topic_colors);
       anchor = shared.mainChatScroll?.captureSnapshot?.({ allowBottom: false }) || null;
       if (history) {
-        history.entries = [...r.entries, ...history.entries];
+        const seen = new Set(history.entries.map((e) => e?.id).filter(Boolean));
+        const added = r.entries.filter((e) => !e?.id || !seen.has(e.id));
+        history.entries = [...added, ...history.entries];
         history.before = r.before || before;
         history.more = r.more;
       } else {
-        older = [...r.entries, ...older];
+        const seen = new Set(older.map((e) => e?.id).filter(Boolean));
+        const added = r.entries.filter((e) => !e?.id || !seen.has(e.id));
+        older = [...added, ...older];
         olderBefore = r.before || before;
         olderMore = r.more;
       }
@@ -243,7 +468,9 @@ duomuApp.register(function* (shared) {
       if (history !== historyWindow) return;
       mergeTopicColors(r.topic_colors);
       restore = shared.mainChatScroll?.captureSnapshot?.({ allowBottom: false }) || null;
-      history.entries = [...history.entries, ...r.entries];
+      const seen = new Set(history.entries.map((e) => e?.id).filter(Boolean));
+      const added = r.entries.filter((e) => !e?.id || !seen.has(e.id));
+      if (added.length) history.entries = [...history.entries, ...added];
       history.after = r.after || history.after;
       history.newer = r.newer;
       history.newerFailed = false;

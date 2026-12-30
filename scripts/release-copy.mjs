@@ -89,7 +89,10 @@ const PATH_PATTERNS = [
   /(?:^|[\s"'(（【\[])(?:\/(?:home|Users|data00|root|tmp|var|etc|usr|opt|mnt|Volumes|private)\/|~\/)[^\s"'）)】\]]+/,
   /[A-Za-z0-9_@.-]+\/[A-Za-z0-9_@./-]*\.[A-Za-z0-9]{1,10}(?=$|[\s"'）)】\].,;:!?])/, // file with extension
 ];
-const RELEASE_MARKER_RE = /duomu-release\s*:/i;
+export const RELEASE_MARKER_RE = /duomu-release\s*:/i;
+// Opens a release body that still lists commit titles where copy belongs. The
+// hub keeps such a body for a short time only (internal/duomu/releases.go).
+export const PENDING_MARKER = "<!-- duomu-release:pending -->";
 const BRANCH_RE =
   /\b(?:feat|fix|hotfix|bugfix|chore|docs|refactor|test|ci|build|perf|merge|wip|release)\/[A-Za-z0-9._/-]+/i;
 const FORBIDDEN_TERM_RE =
@@ -192,7 +195,7 @@ export function buildReleasePrompt(entries) {
   return lines.join("\n");
 }
 
-function scanForbidden(text, location) {
+export function scanForbidden(text, location) {
   const checks = [
     [SHA_RE, "提交号/SHA"],
     [HASH_LABEL_RE, "提交号/SHA"],

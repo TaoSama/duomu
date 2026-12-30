@@ -52,6 +52,11 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	sp.mu.Lock()
 	pending := sp.routerSwitch != nil
 	sp.expireAgentSwitchLocked(time.Now())
+	// The handover prompt instructs an existing pane to write memory directly.
+	if sp.checkRouterWritable() != nil {
+		sp.mu.Unlock()
+		return
+	}
 	h, target := sp.handover, sp.routerSwitch
 	if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe || (target == nil && sp.routerFallback.Intent != nil) {
 		sp.mu.Unlock()

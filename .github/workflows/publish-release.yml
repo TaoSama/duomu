@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: publish-desktop-release
-  cancel-in-progress: false
-
 jobs:
   # Nothing in the released commit is trusted until this job, which runs main's
   # scripts without secrets or write access, has accepted it.
@@ -57,11 +53,21 @@ jobs:
   publish:
     needs: gate
     if: needs.gate.outputs.state == 'ready'
+    # One at a time, because the version is chosen from the tags here. All of them
+    # wait their turn: by default a later one, even a stale re-run, replaces the
+    # one that waits.
+    concurrency:
+      group: publish-desktop-release
+      cancel-in-progress: false
+      queue: max
     runs-on: macos-latest
     timeout-minutes: 25
     environment: desktop-release
     permissions:
+      actions: read # the candidate belongs to another run
       contents: write
+    outputs:
+      released: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,15 +81,87 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # The branch may have moved on while this job waited for its turn.
+          tip=$(git ls-remote origin refs/heads/release | cut -f1)
+          if [[ "$tip" != "$(git rev-parse HEAD)" ]]; then
+            echo 'A newer release tip superseded this one'
+            exit 0
+          fi
           version=$(node scripts/release-ci.mjs --revision "$(git rev-parse HEAD)")
           echo "value=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # The copy is written while the release is built: a background process outlives
+      # its step. The commit titles stand in for it, never the installation notes alone.
+      - name: Start bilingual release notes
         if: steps.version.outputs.value != ''
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          GH_TOKEN: ${{ github.token }}
+          DUOMU_RELEASE_OPENAI_API_KEY: ${{ secrets.DUOMU_RELEASE_OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          REVISION=$(git rev-parse HEAD)
+          export REVISION
+          notes="$RUNNER_TEMP/duomu-release-notes.md"
+          node scripts/release-ai-notes.mjs --version "$VERSION" --revision "$REVISION" --titles > "$notes"
+          nohup bash -c '
+            node scripts/release-ai-notes.mjs --version "$VERSION" --revision "$REVISION" > "$1.new" && mv "$1.new" "$1"
+            touch "$1.done"
+          ' notes "$notes" < /dev/null > /dev/null 2> "$notes.log" &
+      - name: Find the candidate built during the checks
+        id: found
+        timeout-minutes: 2
+        if: steps.version.outputs.value != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          found=$(python3 scripts/find_candidate.py --repo "$GITHUB_REPOSITORY" --version "$VERSION" --revision "$(git rev-parse HEAD)")
+          read -r run artifact <<< "$found"
+          printf 'run=%s\nartifact=%s\n' "$run" "$artifact" >> "$GITHUB_OUTPUT"
+      - name: Fetch the candidate
+        timeout-minutes: 2
+        if: steps.found.outputs.run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.found.outputs.artifact }}
+          path: dist
+          run-id: ${{ steps.found.outputs.run }}
+          github-token: ${{ github.token }}
+      # Reading build metadata takes any Go. The macOS image has one that is not on
+      # PATH and meets this range; the exact version in go.mod is a download.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.found.outputs.run != ''
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          go-version: '1.x'
+          cache: false
+      - name: Verify the candidate
+        id: candidate
+        if: steps.version.outputs.value != ''
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          # Version, commit, checksums and build metadata must all match this release.
+          if sh scripts/release-candidate.sh "$VERSION"; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::No usable candidate from the checks, building it here'
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.version.outputs.value != '' && steps.candidate.outputs.ready != 'true'
         with:
           go-version-file: go.mod
           cache: false
       - name: Build candidate
-        if: steps.version.outputs.value != ''
+        if: steps.version.outputs.value != '' && steps.candidate.outputs.ready != 'true'
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: sh scripts/release.sh "$VERSION" --dry
@@ -114,15 +192,8 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: sh scripts/release-smoke.sh "$VERSION"
-      - name: Generate bilingual release notes
-        if: steps.version.outputs.value != ''
-        env:
-          VERSION: ${{ steps.version.outputs.value }}
-          GH_TOKEN: ${{ github.token }}
-          DUOMU_RELEASE_OPENAI_API_KEY: ${{ secrets.DUOMU_RELEASE_OPENAI_API_KEY }}
-        run: |
-          node scripts/release-ai-notes.mjs --version "$VERSION" --revision "$(git rev-parse HEAD)" > "$RUNNER_TEMP/duomu-release-notes.md"
       - name: Publish release
+        id: release
         if: steps.version.outputs.value != ''
         env:
           VERSION: ${{ steps.version.outputs.value }}
@@ -138,6 +209,8 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config credential.helper '!gh auth git-credential'
           DUOMU_RELEASE_NOTES_FILE="$RUNNER_TEMP/duomu-release-notes.md" sh scripts/release.sh "$VERSION" --publish
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/duomu-release-notes.md.log" >&2 || echo 'The notes left no log'
       - name: Remove the public certificate file
         if: always() && steps.version.outputs.value != ''
         shell: bash
@@ -146,8 +219,42 @@ jobs:
           source scripts/release-ci-macos.sh
           remove_release_leaf
 
+  # Release notes must be real copy. While the release still shows commit titles,
+  # try three more times and fail, so that this job can be run again on its own.
+  notes:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.outputs.released != '' }}
+    # Shared with backfill, so that two writers never work on the same notes, and
+    # apart from publish, so that slow notes never hold the next release.
+    concurrency:
+      group: publish-desktop-notes
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: desktop-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Complete the release notes
+        timeout-minutes: 20 # ends as a failure; the job's own limit would only cancel
+        env:
+          VERSION: ${{ needs.publish.outputs.released }}
+          GH_TOKEN: ${{ github.token }}
+          DUOMU_RELEASE_OPENAI_API_KEY: ${{ secrets.DUOMU_RELEASE_OPENAI_API_KEY }}
+        run: node scripts/release-ai-notes.mjs --version "$VERSION" --backfill
+
   backfill:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: publish-desktop-notes
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: desktop-release

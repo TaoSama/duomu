@@ -35,6 +35,10 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("message", (e) => {
   if (e.data?.type === "get-web-build") e.source?.postMessage({ type: "web-build", build: BUILD });
+  else if (e.data?.type === "skip-waiting") {
+    const skipping = self.skipWaiting();
+    if (e.waitUntil) e.waitUntil(skipping);
+  }
 });
 
 // The cache key a request is answered from, or null to leave it to the

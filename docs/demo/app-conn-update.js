@@ -47,7 +47,7 @@ duomuApp.register(function* (shared) {
       return parsed;
     } catch { return null; }
   }
-  const markDispatchOwner = (target) => { try { globalThis.sessionStorage?.setItem(DISPATCH_OWNER_KEY, JSON.stringify({ target: String(target || ""), startedAt: Date.now() })); } catch {} };
+  const markDispatchOwner = (target, run) => { try { globalThis.sessionStorage?.setItem(DISPATCH_OWNER_KEY, JSON.stringify({ target: String(target || ""), run, startedAt: Date.now() })); } catch {} };
   const clearDispatchOwner = () => { try { globalThis.sessionStorage?.removeItem(DISPATCH_OWNER_KEY); } catch {} };
 
   function setFooterConnStyleOverride(style) {
@@ -329,11 +329,14 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  async function triggerSingleUpdate(item, targetVer) {
-    const qs = new URLSearchParams();
+  // The hub runs one upgrade at a time and answers this to any other run.
+  const isOtherUpgrade = (err) => err?.code === "upgrade_running";
+
+  async function triggerSingleUpdate(item, targetVer, run) {
+    const qs = new URLSearchParams({ run });
     if (!item.local) qs.set("machine", item.id);
     if (targetVer) qs.set("tag", targetVer);
-    const url = "/api/update" + (qs.toString() ? `?${qs.toString()}` : "");
+    const url = `/api/update?${qs}`;
 
     try {
       const res = await apiWithTimeout(url, { method: "POST", body: {} }, UPDATE_POST_TIMEOUT_MS);
@@ -344,6 +347,7 @@ duomuApp.register(function* (shared) {
       if (item.local) shared.notePlannedHubRestart?.();
       return await waitForMachineSettled(item, targetVer);
     } catch (err) {
+      if (isOtherUpgrade(err)) throw err;
       if (err?.status === 409) {
         if (item.local) shared.notePlannedHubRestart?.();
         return await waitForMachineSettled(item, targetVer);
@@ -369,12 +373,14 @@ duomuApp.register(function* (shared) {
   async function dispatchPhases(items, targetVer) {
     if (!items.length || dispatchBusy) return;
     dispatchBusy = true;
-    markDispatchOwner(targetVer);
+    // A reloaded tab goes on with the run it started.
+    const run = readDispatchOwner()?.run || `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    markDispatchOwner(targetVer, run);
     refreshAllSurfaces();
     try {
       const p1 = items.filter((x) => x.phase === 1);
       for (const item of p1) {
-        const ok = await triggerSingleUpdate(item, targetVer);
+        const ok = await triggerSingleUpdate(item, targetVer, run);
         if (!ok) {
           try { await probeVersion(); } catch {}
           clearDispatchOwner();
@@ -382,17 +388,26 @@ duomuApp.register(function* (shared) {
         }
       }
       const p2 = items.filter((x) => x.phase === 2);
-      if (p2.length) await Promise.allSettled(p2.map((item) => triggerSingleUpdate(item, targetVer)));
+      const results = await Promise.allSettled(p2.map((item) => triggerSingleUpdate(item, targetVer, run)));
+      const refused = results.find((x) => isOtherUpgrade(x.reason));
+      if (refused) throw refused.reason;
       const p3 = items.filter((x) => x.phase === 3);
-      for (const item of p3) await triggerSingleUpdate(item, targetVer);
+      for (const item of p3) await triggerSingleUpdate(item, targetVer, run);
       try { await probeVersion(); } catch {}
       const s = hubUpgrade ? MODEL().rolloutStats(hubUpgrade) : null;
       if (s && s.failed > 0) {
         toastIfCollapsed(t("upd.failSummary", { ok: s.done, target: s.target, fail: s.failed }, `${s.done}/${s.target} 完成 · ${s.failed} 失败`), "attn");
       }
       if (!s || s.allDone || s.failed > 0 || s.waiting === 0) clearDispatchOwner();
+    } catch (err) {
+      if (!isOtherUpgrade(err)) throw err;
+      clearDispatchOwner();
+      (0, shared.toast)(err.message, "attn");
     } finally {
       dispatchBusy = false;
+      // Without this the hub keeps the run for a while after its last request.
+      apiWithTimeout(`/api/update/run?${new URLSearchParams({ run })}`, { method: "DELETE" }, VERSION_TIMEOUT_MS)
+        .catch((err) => console.warn("release upgrade run", err));
       refreshAllSurfaces();
     }
   }

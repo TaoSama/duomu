@@ -79,7 +79,7 @@ async function launchBrowser(chromium, viewport, theme, mobile = false) {
     context, page, errors,
     async goto(origin) {
       await page.goto(origin + "/#/collie", { waitUntil: "load" });
-      await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+      await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
       await page.evaluate(() => window.__e2e.nextFrame());
     },
     close: () => browser.close(),
@@ -187,7 +187,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
 
         // 7. Decided banner toggle does not shift the anchored card.
         await page.reload({ waitUntil: "load" });
-        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
         await nf(page);
         const bIds = await page.evaluate(() => window.__e2e.dom.seedConversation(30));
         await nf(page);
@@ -205,7 +205,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
 
         // 8. loadOlder prepends history without moving the watched card.
         await page.reload({ waitUntil: "load" });
-        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
         await nf(page);
         const oIds = await page.evaluate(() => window.__e2e.dom.seedConversation(30));
         await nf(page);
@@ -227,18 +227,17 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         assert.ok(Math.abs(oa.top - ob.top) <= 1, "prepended history keeps the card in place");
 
         // 9. A real iframe inside a managed row must never reload on SSE frames.
+        await page.reload({ waitUntil: "load" });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
+        await nf(page);
         const pIds = await page.evaluate(() => window.__e2e.dom.seedConversation(24));
         await nf(page);
         await page.evaluate((id) => window.__e2e.dom.injectProbeIframe(id), pIds[10]);
-        await page.waitForFunction(() => {
-          const f = document.querySelector("iframe.e2e-probe-frame");
-          if (!f) return false;
-          if (!window.__e2eProbe) {
-            window.__e2eProbe = { loads: 0, frame: f };
-            f.addEventListener("load", () => { window.__e2eProbe.loads++; });
-          }
-          return window.__e2eProbe.loads >= 1;
-        }, { timeout: 4000 });
+        await page.waitForFunction(
+          () => Boolean(window.__e2eProbe?.frame?.isConnected && window.__e2eProbe.loads >= 1),
+          null,
+          { timeout: 4000 },
+        );
         const loadsBefore = await page.evaluate(() => window.__e2eProbe.loads);
         const frameRef = await page.evaluateHandle(() => document.querySelector("iframe.e2e-probe-frame"));
         // Real structural change ABOVE the probe row (edit one message) plus a
@@ -272,7 +271,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
 
         // 10. Topic headers and washes render on the first paint of one push.
         await page.reload({ waitUntil: "load" });
-        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, null, { timeout: 8000 });
         await nf(page);
         await page.evaluate(() => {
           const e = window.__e2e; const list = [];
@@ -311,7 +310,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         // the local jumped state; no read POST fires until the user scrolls.
         await page.click("#super-jump");
         await page.waitForFunction(() => document.querySelector("#super-jump").dataset.stage === "bottom",
-          { timeout: 5000 });
+          null, { timeout: 5000 });
         const jumpedState = await page.evaluate(() => {
           const btn = document.querySelector("#super-jump");
           return { stage: btn.dataset.stage, pointsUp: btn.classList.contains("points-up") };
@@ -337,7 +336,7 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
           }
         });
         await page.waitForFunction(() => document.querySelector("#super-unread-count").textContent === "6",
-          { timeout: 5000 });
+          null, { timeout: 5000 });
         const jumpState = await page.evaluate(() => {
           const btn = document.querySelector("#super-jump");
           const badge = document.querySelector("#super-unread-count");

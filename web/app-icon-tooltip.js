@@ -48,6 +48,7 @@
   let activeSource = "";
   let dismissedAnchor = null;
   let dismissedAtPoint = null;
+  let dismissedText = "";
   let lastMousePoint = null;
   let lastPointerTouch = false;
   let suppressFocus = false;
@@ -68,9 +69,18 @@
     return typeof el.getClientRects === "function" && el.getClientRects().length === 0;
   }
 
+  // A redraw can put the same button back under the pointer as a new element.
+  function replacesDismissed(anchor) {
+    if (!dismissedAtPoint || !dismissedAnchor || !isGone(dismissedAnchor)) return false;
+    if (tipText(anchor) !== dismissedText) return false;
+    const r = anchor.getBoundingClientRect();
+    return dismissedAtPoint.x >= r.left && dismissedAtPoint.x <= r.right && dismissedAtPoint.y >= r.top && dismissedAtPoint.y <= r.bottom;
+  }
+
   function clearDismissed() {
     dismissedAnchor = null;
     dismissedAtPoint = null;
+    dismissedText = "";
   }
 
   function findModalDialog(anchor) {
@@ -177,18 +187,29 @@
     tip.dataset.placement = pos.placement;
   }
 
+  // The anchor left the page. Carry on with the button now under the pointer if
+  // a redraw put the same one back, else the tooltip has nothing to point at.
+  function followReplacement() {
+    const pt = activeSource === "hover" ? lastMousePoint : null;
+    const next = pt && document.elementFromPoint(pt.x, pt.y)?.closest("[data-tip]");
+    if (next && tipText(next) === strongEl.textContent) show(next, "hover");
+    else hide();
+  }
+
   function watchAnchor(anchor) {
     if (observer) observer.disconnect();
     if (typeof MutationObserver !== "function" || !anchor) return;
-    observer = new MutationObserver(() => {
+    observer = new MutationObserver((records) => {
       if (activeAnchor !== anchor) return;
-      if (!anchor.isConnected) return hide();
-      positionFor(anchor);
+      if (!anchor.isConnected) return followReplacement();
+      if (records.some((record) => record.type === "attributes")) positionFor(anchor);
     });
+    // Its own attributes, and the page's tree: the anchor may be removed with any ancestor.
     observer.observe(anchor, {
       attributes: true,
       attributeFilter: ["data-tip", "aria-label", "disabled", "aria-disabled", "aria-busy", "class"],
     });
+    observer.observe(document.body, { childList: true, subtree: true });
   }
 
   function show(anchor, source = "hover") {
@@ -222,7 +243,7 @@
         return;
       }
       if (anchor === dismissedAnchor) return;
-      if (dismissedAnchor && isGone(dismissedAnchor) && dismissedAtPoint && samePoint(ev, dismissedAtPoint)) {
+      if (dismissedAnchor && isGone(dismissedAnchor) && (samePoint(ev, dismissedAtPoint) || replacesDismissed(anchor))) {
         dismissedAnchor = anchor;
         return;
       }
@@ -270,6 +291,7 @@
       const target = activeAnchor || ev.target?.closest?.("[data-tip]");
       if (target) {
         dismissedAnchor = target;
+        dismissedText = tipText(target);
         dismissedAtPoint = !lastPointerTouch ? (pointOf(ev) || lastMousePoint) : null;
       }
       if (activeAnchor) hide();
@@ -279,6 +301,7 @@
       const target = activeAnchor || ev.target?.closest?.("[data-tip]");
       if (target) {
         dismissedAnchor = target;
+        dismissedText = tipText(target);
         if (ev.detail > 0) dismissedAtPoint = pointOf(ev) || dismissedAtPoint || lastMousePoint;
       }
       if (activeAnchor) hide();
@@ -310,6 +333,7 @@
         suppressFocus = true;
         if (activeAnchor) {
           dismissedAnchor = activeAnchor;
+          dismissedText = tipText(activeAnchor);
           dismissedAtPoint = activeSource === "hover" ? lastMousePoint : null;
         }
         hide();

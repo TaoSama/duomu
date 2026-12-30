@@ -208,6 +208,8 @@
       frame = document.createElement("iframe");
       frame.className = "e2e-probe-frame";
       frame.srcdoc = "<body>probe</body>";
+      window.__e2eProbe = { loads: 0, frame };
+      frame.addEventListener("load", () => { window.__e2eProbe.loads++; });
       host.append(frame);
       return true;
     },

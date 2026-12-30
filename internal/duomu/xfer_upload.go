@@ -34,6 +34,10 @@ var (
 	xferUploadMax       int64 = 512 << 20
 	xferDirectUploadMax int64 = 16 << 20
 	xferStageQuota      int64 = 2 << 30
+	// xferVerifyTimeout caps on-disk SHA-256 verification of a committed file
+	// before reuse so slow storage never stalls or times out an upload request;
+	// on timeout the caller falls back to a fresh upload.
+	xferVerifyTimeout = 3 * time.Second
 )
 
 var (
@@ -61,8 +65,35 @@ type xferUploadConfig struct {
 	scope      string
 	stageDir   func() (string, error)
 	limit      func() int64
-	stillValid func(res map[string]any) bool
+	stillValid func(ctx context.Context, meta xferSessionMeta) bool
 	publish    func(partPath string, meta xferSessionMeta, finalSHA string) (map[string]any, error)
+}
+
+// xferPublishedFileValid verifies that a previously published file still exists
+// on disk as a regular file with the exact committed size and SHA-256 content.
+// Size mismatch fails in O(1); hashing runs under xferVerifyTimeout so slow I/O
+// degrades cleanly to a fresh upload without failing the request.
+func xferPublishedFileValid(ctx context.Context, path string, meta xferSessionMeta) bool {
+	if path == "" || meta.Size < 0 {
+		return false
+	}
+	wantSHA := xferCommittedSHA(meta)
+	if wantSHA == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != meta.Size {
+		return false
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, xferVerifyTimeout)
+	defer cancel()
+	gotSHA, err := xferDigest(verifyCtx, f)
+	return err == nil && gotSHA == wantSHA
 }
 
 type xferLockEntry struct {
@@ -516,7 +547,7 @@ func verifyAndSyncXferPart(ctx context.Context, part xferPart, expectedSHA strin
 			return "", err
 		}
 		if copied != n || hex.EncodeToString(chunkHash.Sum(nil)) != chunkHashes[idx] {
-			return "", errors.Join(errors.New("chunk verification failed, restarting transfer"), f.Truncate(0))
+			return "", errors.Join(xferChecksumError{"chunk verification failed, restarting transfer"}, f.Truncate(0))
 		}
 	}
 	if err := f.Sync(); err != nil {

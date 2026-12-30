@@ -701,3 +701,43 @@ test("R1 P1-2: Page refresh after clicking Update All auto-resumes remaining wai
   assert.equal(byRes.macVer, "v0.2.41", "bystander tab must never auto-dispatch macbook upgrade");
   assert.equal(byRes.macStatus, "waiting", "macbook must remain waiting on bystander tab");
 });
+
+test("Update All sends one run id throughout, and stops when another upgrade holds the fleet", async (t) => {
+  const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
+  await page.evaluate(() => {
+    window.__calls = [];
+    window.__busy = "hub";
+    const orig = window.fetch;
+    window.fetch = (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input?.url || "", location.origin);
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.pathname.startsWith("/api/update") && method !== "GET") {
+        const target = url.searchParams.get("machine") || "hub";
+        window.__calls.push({ method, target, path: url.pathname, run: url.searchParams.get("run") });
+        if (method === "POST" && window.__busy === target) {
+          return Promise.resolve(new Response(JSON.stringify({ error: "正在升级到 v0.2.42，等它结束后再试", code: "upgrade_running" }),
+            { status: 409, headers: { "Content-Type": "application/json" } }));
+        }
+      }
+      return orig(input, init);
+    };
+  });
+  await page.locator("#update-note").click();
+  const updateAll = page.locator('#ha-pop [data-ha-act="update-all"]');
+  await updateAll.click();
+  await page.locator(".toast", { hasText: "正在升级" }).waitFor({ state: "visible" });
+  await page.waitForFunction(() => window.__calls.some((c) => c.method === "DELETE"));
+  const refused = await page.evaluate(() => window.__calls.splice(0));
+  assert.deepEqual(refused.map((c) => `${c.method} ${c.target}`), ["POST hub", "DELETE hub"], "a refused run must not touch the nodes");
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("duomu.upgradeDispatch.v1")), null);
+
+  await page.evaluate(() => { window.__busy = ""; });
+  await updateAll.click();
+  await page.locator('#ha-pop [data-ha-act="update-done-dismiss"]').waitFor({ state: "visible", timeout: 7000 });
+  await page.waitForFunction(() => window.__calls.some((c) => c.method === "DELETE"));
+  const calls = await page.evaluate(() => window.__calls);
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path} ${c.target}`),
+    ["POST /api/update hub", "POST /api/update macbook", "DELETE /api/update/run hub"]);
+  assert.equal(new Set(calls.map((c) => c.run)).size, 1);
+  assert.ok(calls[0].run && calls[0].run !== refused[0].run);
+});
