@@ -268,6 +268,7 @@
     "log.kind.worker_gc": ["自动休眠", "Hibernated"],
     "log.kind.worker_resume": ["自动重试", "Auto-retried"],
     "log.kind.worker_compact": ["自动压缩", "Auto-compacted"],
+    "log.kind.kb_group_search": ["同事搜知识库", "Colleague search"],
     "log.kind.auto_archive": ["自动归档", "Auto-archived"],
     "stats.viewFacts": ["查看事实记录", "View activity logs"],
     "alert.dismiss": ["关闭告警", "Dismiss alert"],

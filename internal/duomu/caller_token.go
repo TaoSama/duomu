@@ -444,6 +444,16 @@ func (s *Server) boundCaller(r *http.Request) (bc boundCaller, isBound, valid bo
 	return bc, isBound, isBound && status == 0
 }
 
+// boundWorkerLocked returns the assistant a worker's credential was made for,
+// or nil once it ended or was started again.
+func (sp *Super) boundWorkerLocked(bc boundCaller) *Worker {
+	w := sp.st.Workers[bc.WorkerName]
+	if w == nil || w.Ended || w.InstanceID != bc.InstanceID || workerGeneration(w) != bc.Generation {
+		return nil
+	}
+	return w
+}
+
 func (s *Server) boundCallerStatus(r *http.Request) (boundCaller, bool, int) {
 	if s == nil || r == nil {
 		return boundCaller{}, false, 0

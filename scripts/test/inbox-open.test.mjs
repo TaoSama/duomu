@@ -756,6 +756,35 @@ test("a conversation that cannot be read is tried once more, then says why and s
   assert.equal(f.detailNow().msgs[0].text, "recovered");
 });
 
+test("a timeout is told with the next read of the same app and account only, once", async () => {
+  const f = fixture(["larkx:1", "wechat:1", "larkx:2"]);
+  const late = async (id) => {
+    const opening = f.openInboxConv(id);
+    f.reads.at(-1).reject(new DOMException("signal timed out", "TimeoutError"));
+    await tick();
+    f.previewDelays.shift()();
+    await tick();
+    f.reads.at(-1).reject(new DOMException("signal timed out", "TimeoutError"));
+    await opening;
+  };
+  const told = () => f.reads.at(-1).path.includes("timed_out=1");
+  f.setAccount("a");
+  await late("larkx:1");
+  assert.ok(told(), "the second try tells of the first");
+  f.openInboxConv("wechat:1");
+  assert.match(f.reads.at(-1).path, /id=wechat/);
+  assert.ok(!told(), "WeChat was not late");
+  f.setAccount("b");
+  f.openInboxConv("larkx:1");
+  assert.ok(!told(), "nor was the other account");
+  f.setAccount("a");
+  f.openInboxConv("larkx:2");
+  assert.ok(told());
+  f.openInboxConv("larkx:1");
+  assert.equal(f.reads.length, 6);
+  assert.ok(!told(), "once");
+});
+
 test("a retry that succeeds opens the conversation as usual", async () => {
   const f = fixture();
   const opening = f.openInboxConv("one");

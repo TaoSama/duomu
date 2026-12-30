@@ -107,13 +107,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": page.msgs, "history": page.history})
 		return
 	}
-	// Nobody has opened it. A chat Duomu does not handle is read ahead only where
-	// the extension keeps nothing either: the answer goes to the page and stays nowhere.
-	prefetch := query.Get("prefetch") == "1"
-	if prefetch && !c.On && !s.ext.run(c.Ext).prefetches() {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
+	prefetch := query.Get("prefetch") == "1" // nobody has opened it
 	outs := map[string]*OutboxItem{}
 	for _, o := range s.ext.store.outs(`conv = ?`, id) {
 		outs[o.Ref] = o
@@ -130,7 +124,19 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs = sent
 	}
-	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, prefetch)
+	var recent inboxRecentResult
+	if prefetch {
+		var read bool
+		if recent, read = s.inboxReadAhead(r.Context(), &c, msgs, outs, lang); !read {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	} else {
+		if query.Get("timed_out") == "1" {
+			s.ext.preloadLine(c.Ext).single()
+		}
+		recent = s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, false)
+	}
 	if now, ok := s.ext.store.conv(id); prefetch && (!ok || c.On && !now.On) { // switched off meanwhile
 		w.WriteHeader(http.StatusNoContent)
 		return

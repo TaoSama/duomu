@@ -5,10 +5,13 @@ const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.
 
 function makeI18n(lang) {
   const messages = new Map();
+  const listeners = [];
   return {
-    add(dict) { for (const [k, pair] of Object.entries(dict)) messages.set(k, pair[lang === "en" ? 1 : 0]); },
+    add(dict) { for (const [k, pair] of Object.entries(dict)) messages.set(k, pair); },
+    onChange(fn) { listeners.push(fn); },
+    setLang(next) { lang = next; for (const fn of listeners) fn({ lang }); },
     t(key, vars, fallback) {
-      const v = messages.get(key) ?? fallback;
+      const v = messages.get(key)?.[lang === "en" ? 1 : 0] ?? fallback;
       if (typeof v === "string" && vars) return v.replace(/\{(\w+)\}/g, (_, m) => String(vars[m] ?? ""));
       return v;
     },
@@ -73,7 +76,7 @@ export function rulesFixture({ schedule = () => 0, lang = "en" } = {}) {
   sandbox.window.duomuI18n = sandbox.globalThis.DuomuI18n;
   sandbox.window.duomuIcons = { svg: shared.ico };
   for (const file of ["i18n-kb.js", "machines.js", "ext.js", "kb-map-layout.js"]) vm.runInNewContext(readWeb(file), sandbox);
-  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-placement.js", "app-kb-settings-page.js"]) {
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-placement.js", "app-kb-group.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
   for (const fn of modules) {
@@ -100,6 +103,7 @@ export function rulesFixture({ schedule = () => 0, lang = "en" } = {}) {
         retention: { text_days: 365, attachment_days: 30 },
       } };
     }
+    if (path === "/api/super/kb/group") return { enabled: false, version: 0, block: [] };
     if (path === "/api/super/kb/settings") {
       return { settings: { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" }, status: "on" };
     }
@@ -117,8 +121,8 @@ export function rulesFixture({ schedule = () => 0, lang = "en" } = {}) {
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const panel = shared.$("#kb-panel-mount");
   panel.querySelector = (selector) => shared.$(selector);
-  for (const selector of ["#kb-model-card", "#kb-placement"]) {
+  for (const selector of ["#kb-model-card", "#kb-placement", "#kb-group-card"]) {
     shared.$(selector).querySelector = (child) => shared.$(child);
   }
-  return { shared, calls, hosts, history, click, change, ruleDays, settle, panel };
+  return { shared, i18n: sandbox.globalThis.DuomuI18n, calls, hosts, history, click, change, ruleDays, settle, panel };
 }

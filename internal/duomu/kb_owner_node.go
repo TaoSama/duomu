@@ -114,6 +114,12 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out, err = o.ingest(epoch, batch)
+	case "group-search":
+		var in kbGroupQuery
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err = o.groupSearch(ctx, epoch, in)
 	case "reingest-failed":
 		var in kbReingestFailedRequest
 		if !decode(w, r, &in) {

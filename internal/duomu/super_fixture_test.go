@@ -15,6 +15,10 @@ func openTestSuper(t testing.TB, s *Server, dir string) (*Super, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The hub gives the lists of a tick 150 ms and leaves a late answer to the next
+	// tick. A test reads the result of one tick, so on a busy computer it has to
+	// wait for them. Tests about slow lists set this back to 0.
+	sp.tickAgentPolls.wait = tickListWait
 	db := sp.db // a test may take sp.db away
 	t.Cleanup(func() {
 		sp.routerFilesWG.Wait()

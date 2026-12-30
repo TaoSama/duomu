@@ -7,14 +7,16 @@ duomuApp.register(function* (shared) {
     get inboxPreload() { return inboxPreload; },
   };
 
-  const MOST_IN_VIEW = 4, MOST = 8;
+  const MOST = 8; // with those off the screen; every chat on it is read
+  const MOST_ON_SCREEN = 16; // what the extension remembers for half a minute, should the page be loaded again
   const SETTLE_MS = 300;
-  const TIMEOUT_MS = 16_000; // the hub gives up a little earlier (inboxOpenWait)
+  // The hub says how many of an account's reads go on at a time, for all pages, and
+  // when to stop (inbox_preload.go). More than that would only hold connections.
+  const SENT_AT_ONCE = 2;
+  const TIMEOUT_MS = 60_000; // with the wait for its turn
   const AGAIN_MS = 60_000; // a busy chat is not read again for every message
   const PAUSE_MS = 30_000; // after a failure: the line is slow or down
 
-  // One at a time: whatever has left the extension reaches the hub before the
-  // answer to an opening does (docs/pitfall/web-latency.md).
   const running = new Map(); // id → { controller, on: whether Duomu handled it when asked }
   const tried = new Map(); // id → when
   let queue = [], timer, pausedUntil = 0, pressed = false;
@@ -52,7 +54,7 @@ duomuApp.register(function* (shared) {
   function pump() {
     if (!queue.length) return;
     if (!allowed()) { queue = []; return; }
-    while (queue.length && !running.size) {
+    while (queue.length && running.size < SENT_AT_ONCE) {
       const c = convOf(queue.shift());
       if (readable(c)) read(c.id);
     }
@@ -96,10 +98,10 @@ duomuApp.register(function* (shared) {
     const inView = rows.filter((row) => within(row, view.top, bottom));
     const convs = (some) => some.map((row) => convOf(row.dataset.conv)).filter(Boolean);
     const wanted = new Set([
-      ...convs(inView).slice(0, MOST_IN_VIEW).filter((c) => aheadOfView(c) || inViewOnly(c)),
+      ...convs(inView).filter((c) => aheadOfView(c) || inViewOnly(c)),
       ...convs(rows).filter((c) => aheadOfView(c) && c.unread && !c.muted),
     ]);
-    queue = [...wanted].slice(0, MOST)
+    queue = [...wanted].slice(0, Math.min(MOST_ON_SCREEN, Math.max(MOST, inView.length)))
       .filter((c) => readable(c) && outdated(c) && Date.now() - (tried.get(c.id) || 0) > AGAIN_MS).map((c) => c.id);
     pump();
   }
