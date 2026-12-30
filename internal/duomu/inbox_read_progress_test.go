@@ -978,9 +978,62 @@ func TestInboxReadSeenMixedVersionsAndOfflineMerge(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("offline merged backlog was not flushed on reconnect")
 	}
-	// Reload from DB confirms cleared backlog stays cleared.
+	// Wait for settlement (syncRead or async dispatch) and confirm cleared backlog in DB.
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if c, _ := host3.store.conv(conv3.ID); c.PendingReadThrough == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if c, _ := newExtStore(host3.store.db).conv(conv3.ID); c.PendingReadThrough != nil {
 		t.Fatalf("backlog survived in DB after delivery: %+v", c.PendingReadThrough)
+	}
+}
+
+// r3 P1: Page still has old boundary (10) while Hub's 30s sync already moved ReadSource
+// to 16 (e.g. own reply or phone read). Seen IDs reported via /api/inbox/read-through
+// must still be delivered via MReadSeen without altering local ReadThrough or Unread.
+func TestInboxReadThroughStaleBoundaryKeepsSeenIDs(t *testing.T) {
+	seenCalls := make(chan extproto.ReadSeen, 4)
+	throughCalls := make(chan extproto.ReadThrough, 4)
+	s, host, _, conv := setupR1ReadSync(t, func(_ context.Context, m string, raw json.RawMessage) (any, error) {
+		switch m {
+		case extproto.MReadSeen:
+			var r extproto.ReadSeen
+			_ = json.Unmarshal(raw, &r)
+			seenCalls <- r
+			return struct{}{}, nil
+		case extproto.MReadThrough:
+			var r extproto.ReadThrough
+			_ = json.Unmarshal(raw, &r)
+			throughCalls <- r
+			return struct{}{}, nil
+		default:
+			return extproto.ReadStates{}, nil
+		}
+	})
+	tail := int64(16)
+	s.observeInboxRead(conv, &extproto.InboxReadBoundary{
+		Stream: "m", Account: "456", Position: 16, LastPosition: &tail, Badge: 15, LastBadge: 15,
+	})
+	before, _ := host.store.conv(conv.ID)
+	postSignedReadThrough(t, s, conv, 13, false, "111", "112", "113")
+	select {
+	case req := <-seenCalls:
+		if !reflect.DeepEqual(req.MessageIDs, []string{"111", "112", "113"}) {
+			t.Fatalf("stale boundary read-through sent %+v, want ids=[111 112 113]", req)
+		}
+	case req := <-throughCalls:
+		t.Fatalf("stale boundary must use MReadSeen, not MReadThrough: %+v", req)
+	case <-time.After(time.Second):
+		c, _ := host.store.conv(conv.ID)
+		t.Fatalf("http=200 but seen IDs dropped; pending=%+v", c.PendingReadThrough)
+	}
+	after, _ := host.store.conv(conv.ID)
+	if after.Unread != before.Unread || !sameInboxPosition(after.ReadThrough, before.ReadThrough) {
+		t.Fatalf("stale boundary changed local read state: before=(unread=%d through=%+v) after=(unread=%d through=%+v)",
+			before.Unread, before.ReadThrough, after.Unread, after.ReadThrough)
 	}
 }
 

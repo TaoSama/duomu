@@ -288,9 +288,13 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 		}
 		advanced := pos.Stream == c.ReadSource.Stream && (pos.Badge > c.ReadSource.Badge ||
 			c.ReadSource.LastPosition != nil && pos.Position > c.ReadSource.Position) && c.advanceInboxRead(pos)
+		writePos := pos.Position
+		if writePos <= c.ReadSource.Position {
+			writePos = -1
+		}
 		if wantReadBack && pos.Stream == "m" && c.ReadSource.Stream == "m" && c.ReadSource.Account != "" &&
-			pos.Position > c.ReadSource.Position && (advanced || len(seenIDs) > 0 || c.PendingReadThrough != nil) {
-			merged := mergePendingReadThrough(c, c.ReadSource.Account, pos.Position, seenIDs, time.Now())
+			(writePos >= 0 && (advanced || c.PendingReadThrough != nil) || len(seenIDs) > 0) {
+			merged := mergePendingReadThrough(c, c.ReadSource.Account, writePos, seenIDs, time.Now())
 			shouldSend = c.PendingReadThrough != nil
 			if merged || advanced {
 				return nil
