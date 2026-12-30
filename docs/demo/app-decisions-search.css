@@ -454,3 +454,21 @@ a.ta-title:is(:hover, :focus-visible) { text-decoration: underline; }
   color: var(--t-secondary); font-size: var(--fs-meta); transition: border-color .15s, color .15s;
 }
 .ideas button:hover { border-color: var(--line-2); color: var(--fg); }
+
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  .ta-row:not(:has(.ta-inline-snooze)) {
+    flex-wrap: nowrap; gap: 6px; padding-block: 6px;
+  }
+  button.ta-main { padding: 0; border: 0; background: none; text-align: start; height: var(--ctl-h); }
+  .ta-main { flex: 1 1 0; align-items: center; gap: 6px; cursor: pointer; }
+  .ta-main .ta-ico { margin-top: 0; }
+  .ta-text { flex-wrap: nowrap; }
+  .ta-row .ta-reason { display: block; flex: 1 1 0; }
+  .ta-row .ta-muted-badge span { display: none; }
+  .ta-title { white-space: nowrap; }
+  .ta-row .ta-acts { flex-wrap: nowrap; gap: 12px; }
+  .ta-row .ta-acts:has(.ta-inline-snooze) { flex-basis: 100%; }
+  .ta-row .ta-acts .btn.small { padding-inline: 5px; white-space: nowrap; }
+  .ta-row .ta-acts .ta-snooze-btn { width: var(--icon-btn-h); }
+  .ta-row .ta-acts .ta-snooze-btn::after { inset-inline: calc(-6px - var(--bw)); }
+}

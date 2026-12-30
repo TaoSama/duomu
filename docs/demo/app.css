@@ -611,3 +611,9 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 @media (max-height: 500px) and (pointer: coarse) {
   .boot-logo { width: 52px; height: 52px; border-radius: calc(13px * var(--round)); }
 }
+
+.narrow-only { display: none; }
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  .narrow-hide { display: none; }
+  .narrow-only { display: inline; }
+}

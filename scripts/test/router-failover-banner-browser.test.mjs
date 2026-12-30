@@ -253,3 +253,48 @@ test("foldable failover banner reveals the full clipped title on tap", async (t)
   await title.tap();
   await page.locator("#toasts .toast").filter({ hasText: full }).waitFor();
 });
+
+test("phone alert keeps the attempt and actions on one line and reveals the failure reason", async (t) => {
+  for (const lang of ["zh", "en"]) {
+    const page = await open(t, { ...viewports[3], lang }, "?failover=same_alias_active#/duomu");
+    const row = page.locator('#resource-alert-bar [data-alert-source="failover"]');
+    await page.evaluate(() => {
+      const render = window.duomuRouterRecovery.failoverBar;
+      window.duomuRouterRecovery.failoverBar = (state, opts) =>
+        render({ ...state, same_alias_attempts: 2, same_alias_max: 2 }, opts);
+      window.demoFailoverPhase("same_alias_active");
+    });
+    await row.locator(".ta-title").filter({ hasText: "2/2" }).waitFor();
+    for (const width of [360, 375, 390, 412, 430]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const scale of [1, 1.2]) {
+        await page.evaluate(scale => {
+          const root = document.documentElement;
+          for (const [token, size] of [["--fs-meta", 13], ["--fs-small", 12]]) {
+            root.style.setProperty(token, size * scale + "px");
+          }
+        }, scale);
+        const metrics = await row.evaluate(el => {
+          const title = el.querySelector(".ta-title");
+          const buttons = [...el.querySelectorAll(".ta-acts button")];
+          const center = node => node.getBoundingClientRect().top + node.getBoundingClientRect().height / 2;
+          return {
+            height: el.offsetHeight, fits: title.scrollWidth <= title.clientWidth,
+            actions: buttons.length,
+            aligned: buttons.every(b => Math.abs(center(b) - center(title)) < 1 &&
+              b.getBoundingClientRect().right <= innerWidth && parseFloat(getComputedStyle(b, "::after").height) >= 44),
+          };
+        });
+        assert.deepEqual(metrics, { height: 45, fits: true, actions: 3, aligned: true }, lang + "/" + width + "/" + scale);
+      }
+    }
+    await row.locator(".ta-title").tap();
+    await page.locator("#toasts .toast").filter({ hasText: lang === "zh" ? "第 2/2 次" : "Attempt 2/2" }).waitFor();
+    const reason = "Backup connection timed out";
+    await page.evaluate(reason => window.demoResourceAlerts([{
+      id: "failure", kind: "router_problem", severity: "error", summary: "Switch failed", reason,
+    }]), reason);
+    await page.locator('[data-alert-id="failure"] .ta-title').tap();
+    await page.locator("#toasts .toast").filter({ hasText: reason }).waitFor();
+  }
+});

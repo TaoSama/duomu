@@ -105,7 +105,9 @@ duomuApp.register(function* (shared) {
           retryBtn.dataset.ext = worker.conv ? String(worker.conv).split(":")[0] : "";
           retryBtn.dataset.conv = worker.conv || "";
           const label = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
-          retryBtn.innerHTML = `${(0, shared.esc)(label)}${(0, shared.ico)("chevron-down")}`;
+          const shortLabel = globalThis.DuomuI18n?.t("conv.retryChannelShort") ?? label;
+          retryBtn.setAttribute("aria-label", label);
+          retryBtn.innerHTML = `<span class="narrow-hide">${(0, shared.esc)(label)}</span><span class="narrow-only">${(0, shared.esc)(shortLabel)}</span>${(0, shared.ico)("chevron-down")}`;
         }
       }
     }

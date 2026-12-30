@@ -329,3 +329,10 @@
 }
 .hard-reload-row { display: inline-flex; align-items: center; gap: 10px; font-size: var(--fs-body); font-weight: var(--fw-medium); }
 .hard-reload-sub { color: var(--t-meta); font-size: var(--fs-small); text-align: center; }
+
+@media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
+  .worker-error-head, .worker-error-acts { flex-wrap: nowrap; gap: 6px; }
+  .worker-error-acts { flex: none; }
+  #worker-error-title { white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .worker-error-acts .btn.small { padding-inline: 6px; }
+}
