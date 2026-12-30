@@ -168,6 +168,9 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	}
 	forOwner := servesOwner(c, t)
 	if t.ConvRetried || t.ConvChannel != nil {
+		if sp.holdAnsweredConvRetryLocked(t, key) {
+			return false
+		}
 		// Never skip a live or retiring old session to launch a retry/fallback
 		// replacement (including after a Hub restart with persisted retiring state).
 		// Once a replacement worker has been launched and durably bound on t,

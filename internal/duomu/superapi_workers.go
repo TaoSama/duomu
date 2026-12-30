@@ -554,7 +554,7 @@ func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bo
 					return sp.workerMatchesGeneration(name, wk, createdAt)
 				})
 				if err == nil && reason == workerStopReasonRetry && old.WorkspaceID != "" && sp.workerMatchesGeneration(name, wk, createdAt) {
-					err = s.closeRemainingWorkspacePanes(ctx, old.Machine, old.WorkspaceID, name, old.InstanceID)
+					err = s.closeRemainingWorkspacePanes(ctx, old)
 				}
 				sp.mu.Lock()
 				if _, ok := sp.workerMatchesGenerationLocked(name, wk, createdAt); !ok {

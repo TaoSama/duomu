@@ -132,13 +132,37 @@ func (sp *Super) failConvRetryOldSessionLocked(t *Trigger, w *Worker, convID str
 	}
 }
 
+// holdAnsweredConvRetryLocked reports whether a retried or switched request must
+// not go to a worker, whether or not one is live: it already has an answer sent
+// or on its way, which settles it, or that could not be read, which leaves it
+// queued for the next tick.
+func (sp *Super) holdAnsweredConvRetryLocked(t *Trigger, key string) bool {
+	_, convID, _ := channelOf(t.Thread)
+	answered, err := hasActiveTriggerAnswerExec(sp.db, convID, t.ID)
+	if err != nil {
+		log.Printf("conv retry %s: check for a sent answer: %v", t.ID, err)
+		return true
+	}
+	if !answered {
+		return false
+	}
+	if sp.updateConvTriggerLocked(t, func(tr *Trigger) {
+		tr.Status = "delivered"
+		tr.Targets = nil
+		tr.ConvChannel = nil
+	}) {
+		sp.clearConvTriggerFailureLocked(key, t.ID)
+	}
+	return true
+}
+
 // reconcileLegacyUnboundConvRetryLocked handles an unbound queued retry
 // trigger (ConvRetryWorker=nil, Deliveries empty) that encounters live
 // conversation workers after a restart or upgrade from a release that did not
-// persist ConvRetryWorker. When ConvChannel is already nil and the single live
-// worker is provably the untouched replacement spawned for this retry (and no
-// answer was sent), it durably backfills ConvRetryWorker so delivery proceeds
-// once. Otherwise (including binding write failures where ConvChannel remained
+// persist ConvRetryWorker. The caller has ruled out a sent answer. When
+// ConvChannel is already nil and the single live worker is provably the
+// untouched replacement spawned for this retry, it durably backfills
+// ConvRetryWorker so delivery proceeds once. Otherwise (including binding write failures where ConvChannel remained
 // non-nil, or unprovable/retiring old workers), it marks the trigger explicitly
 // failed (clearing ConvChannel, keeping WaitForConvWorker=true) and notifies
 // the human so the trigger never stalls silently or blocks manual retry.
@@ -146,21 +170,8 @@ func (sp *Super) reconcileLegacyUnboundConvRetryLocked(c InboxConv, topic string
 	if sp == nil || t == nil || t.Status != "queued" || len(t.Deliveries) > 0 || (!t.ConvRetried && t.ConvChannel == nil) || t.ConvRetryWorker != nil || len(liveWorkers) == 0 {
 		return false
 	}
-	dup, err := hasActiveTriggerAnswerExec(sp.db, c.ID, t.ID)
-	if err == nil && dup {
-		if !sp.updateConvTriggerLocked(t, func(tr *Trigger) {
-			tr.Status = "delivered"
-			tr.Targets = nil
-			tr.ConvChannel = nil
-		}) {
-			return false
-		}
-		sp.clearConvTriggerFailureLocked(c.convKey(topic), t.ID)
-		return false
-	}
-
 	var provable *Worker
-	if err == nil && t.ConvRetried && t.ConvChannel == nil && len(liveWorkers) == 1 {
+	if t.ConvRetried && t.ConvChannel == nil && len(liveWorkers) == 1 {
 		cand := liveWorkers[0]
 		ask := c.askOf(topic)
 		expectedName := ask.Worker

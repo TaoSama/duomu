@@ -322,6 +322,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		// is stopped before requeuing any fallback, so two sessions never run in
 		// parallel when teardown fails, times out, or the machine is offline.
 		w.stopping = true
+		snapshot := *w
 		sp.mu.Unlock()
 
 		var (
@@ -355,17 +356,19 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 				} else {
 					tailText, tailLines = captured, capturedLines
 				}
-				_ = sp.s.herdr.SendKeys(closeCtx, targetPane, "esc")
-				if sp.workerMatchesGeneration(name, w, createdAt) {
-					if err := sp.s.herdr.closeWorkerPane(closeCtx, targetPane, name, instance); err != nil && !notFound(err) {
-						log.Printf("worker %s: close pane after hard quota: %v", name, err)
-						stopErr = err
+				// In the worker's workspace, the check below decides which panes
+				// are its own before touching any.
+				if pane != "" && workspaceOfPane(pane) != workspace {
+					_ = sp.s.herdr.SendKeys(closeCtx, pane, "esc")
+					if sp.workerMatchesGeneration(name, w, createdAt) {
+						if err := sp.s.herdr.closeWorkerPane(closeCtx, pane, name, instance); err != nil {
+							log.Printf("worker %s: close pane after hard quota: %v", name, err)
+							stopErr = err
+						}
 					}
 				}
-				// Also verify no remaining pane in that workspace is still alive
-				// (e.g. a non-root :p2/:p3 pane when root :p1 is already gone).
 				if stopErr == nil && workspace != "" && sp.workerMatchesGeneration(name, w, createdAt) {
-					if werr := sp.s.closeRemainingWorkspacePanes(closeCtx, machine, workspace, name, instance); werr != nil {
+					if werr := sp.s.closeRemainingWorkspacePanes(closeCtx, snapshot); werr != nil {
 						log.Printf("worker %s: close workspace %s panes after hard quota: %v", name, workspace, werr)
 						stopErr = werr
 					}

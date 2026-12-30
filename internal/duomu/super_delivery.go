@@ -432,6 +432,10 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			if !t.ConvRetryWorker.matches(w) || (pane != "" && w.PaneID != pane) {
 				return larkDelivery{}, false, 0, false
 			}
+			// An answer can arrive after routing.
+			if sp.holdAnsweredConvRetryLocked(t, w.Conv) {
+				return larkDelivery{}, false, 0, false
+			}
 		}
 	}
 	if midTurn && replyWatch(first) && lark.mode != larkOwner && sp.routerHasInternalWorkLocked() {

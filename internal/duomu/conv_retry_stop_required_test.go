@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1858,6 +1859,262 @@ func TestConvRetryWorkspaceNonRootPaneMustStopBeforeRetry(t *testing.T) {
 		f.mu.Unlock()
 		if len(said) != 1 || !strings.Contains(said[0], "非根窗格 p2 停掉前不能重开") {
 			t.Fatalf("auto fallback new pane %s must receive message ONCE, got %d: %q", newPane, len(said), said)
+		}
+	})
+}
+
+// Stopping for a retry closes only panes that are provably the old session's.
+// All four ways to stop (retry button, picked channel, automatic switch, hard
+// quota) follow the same rule.
+func TestConvRetryStopsOnlyItsOwnPanes(t *testing.T) {
+	const userPane, agentPane = "w-user:p2", "w-user:p3"
+	type env struct {
+		f    *fakeHerdr
+		sp   *Super
+		srv  *Server
+		h    *extHost
+		conv InboxConv
+		trig *Trigger
+		old  *Worker
+	}
+	setup := func(t *testing.T, agent *fakePane) env {
+		t.Helper()
+		f := newFakeHerdr(t)
+		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+		sp, h, srv := newConvRetryTestEnvWithHerdr(t, hrd)
+		t.Cleanup(func() { waitRouterLaunch(t, sp) })
+		seedDispatchFailover(sp, []RouterFallbackTarget{{ID: "d1", Enabled: true, Kind: "claude"}})
+		c, r := seedDedicatedLarkConv(t, sp, h, "oc_own_panes", larkOwner)
+		f.mu.Lock()
+		f.ws["w-user"] = "old-user"
+		f.panes[userPane] = &fakePane{ws: "w-user", foregroundPID: 4242}
+		if agent != nil {
+			agent.ws = "w-user"
+			f.panes[agentPane] = agent
+		}
+		f.mu.Unlock()
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		r.Status, r.WaitForConvWorker = "delivered", false
+		old := &Worker{
+			Name: "old-user", Kind: "codex", Session: "own-session", Thread: r.Thread, Conv: c.ID, OwnerSession: true,
+			WorkspaceID: "w-user", Status: "working", ConvTrigger: r.ID, CreatedAt: time.Now().Add(-time.Minute),
+		}
+		sp.st.Workers[old.Name] = old
+		h.store.update(c.ID, func(x *InboxConv) {
+			x.setAsk("", func(a *ConvAsk) { a.OwnerWorker = old.Name })
+		})
+		if err := sp.flushLocked(); err != nil {
+			t.Fatal(err)
+		}
+		return env{f, sp, srv, h, c, r, old}
+	}
+	click := func(channel string) func(*testing.T, env, bool) {
+		return func(t *testing.T, e env, wantStopped bool) {
+			t.Helper()
+			e.sp.mu.Lock()
+			e.old.RuntimeError, e.old.LastFailedTrigger = true, e.trig.ID
+			e.sp.mu.Unlock()
+			body := fmt.Sprintf(`{"trigger_id":%q,"channel_id":%q,"worker":"old-user"}`, e.trig.ID, channel)
+			rec := httptest.NewRecorder()
+			e.srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", strings.NewReader(body)))
+			if wantStopped && rec.Code != http.StatusAccepted {
+				t.Fatalf("status=%d body=%s, want 202", rec.Code, rec.Body.String())
+			}
+			if !wantStopped && (rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), convRetryOldSessionRunningCode)) {
+				t.Fatalf("status=%d body=%s, want 409 %s", rec.Code, rec.Body.String(), convRetryOldSessionRunningCode)
+			}
+		}
+	}
+	stops := map[string]func(*testing.T, env, bool){
+		"button":  click("default"),
+		"channel": click("d1"),
+		"auto": func(t *testing.T, e env, wantStopped bool) {
+			switched, blocked := e.sp.tryAutoFallbackConvWithStop(t.Context(), e.old, e.trig, "API Error: 429 quota exceeded")
+			if switched != wantStopped || blocked == wantStopped {
+				t.Fatalf("switched=%v blocked=%v, want stopped=%v", switched, blocked, wantStopped)
+			}
+		},
+		"hard quota": func(t *testing.T, e env, _ bool) {
+			e.sp.failWorkerHardQuota(t.Context(), e.old, "API Error: 429 quota exceeded")
+		},
+	}
+	cases := []struct {
+		name        string
+		agent       func() *fakePane
+		wantStopped bool
+	}{
+		{"user terminal only", func() *fakePane { return nil }, true},
+		{"same session by name", func() *fakePane { return &fakePane{name: "old-user", kind: "codex", status: "working"} }, true},
+		{"same session by id", func() *fakePane { return &fakePane{kind: "codex", session: "own-session", status: "working"} }, true},
+		{"unnamed agent", func() *fakePane { return &fakePane{kind: "codex", status: "working"} }, false},
+		{"other session under the same name", func() *fakePane {
+			return &fakePane{name: "old-user", kind: "codex", session: "other-session", status: "working"}
+		}, false},
+		{"other engine", func() *fakePane { return &fakePane{kind: "claude", status: "idle"} }, false},
+	}
+	stops["hard quota with a recorded pane"] = func(t *testing.T, e env, _ bool) {
+		e.sp.mu.Lock()
+		e.old.PaneID = agentPane
+		e.sp.mu.Unlock()
+		e.sp.failWorkerHardQuota(t.Context(), e.old, "API Error: 429 quota exceeded")
+	}
+	for name, stop := range stops {
+		for _, tc := range cases {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				e := setup(t, tc.agent())
+				stop(t, e, tc.wantStopped)
+				for range 2 {
+					e.sp.tick(t.Context())
+					waitConvStartClear(e.h, e.conv.ID)
+				}
+				e.sp.tick(t.Context())
+
+				creates := e.f.count("workspace.create")
+				e.f.mu.Lock()
+				defer e.f.mu.Unlock()
+				if p := e.f.panes[userPane]; p == nil || len(p.sentKeys) != 0 {
+					t.Fatalf("the user's terminal must stay open and untouched, got %+v", p)
+				}
+				prompts := 0
+				for id, p := range e.f.panes {
+					if id != userPane && id != agentPane {
+						prompts += len(p.said)
+					}
+				}
+				agent := e.f.panes[agentPane]
+				if tc.wantStopped {
+					if agent != nil || prompts != 1 || creates != 1 {
+						t.Fatalf("want the old session closed and one replacement asked once: agent=%+v prompts=%d creates=%d", agent, prompts, creates)
+					}
+					return
+				}
+				if agent == nil || len(agent.sentKeys) != 0 || creates != 0 {
+					t.Fatalf("an unidentified agent must be left alone with no replacement: agent=%+v creates=%d", agent, creates)
+				}
+				e.sp.mu.Lock()
+				defer e.sp.mu.Unlock()
+				if e.old.Stopped || e.old.WorkspaceID != "w-user" || e.trig.Status == "queued" {
+					t.Fatalf("the old association must be kept: old=%+v trigger=%+v", e.old, e.trig)
+				}
+				if !slices.ContainsFunc(e.sp.st.Entries, func(x *Entry) bool { return strings.Contains(x.Text, convRetryOldSessionRunningMsg) }) &&
+					name != "button" && name != "channel" {
+					t.Fatal("want a visible notice that the old session was not stopped")
+				}
+			})
+		}
+	}
+}
+
+// A retry accepted before a restart must not ask again once the original
+// request has an answer, even when no replacement worker has started yet.
+func TestConvRetryAnsweredBeforeReplacementStarts(t *testing.T) {
+	setup := func(t *testing.T) (*fakeHerdr, *Super, *extHost, InboxConv, *Trigger) {
+		t.Helper()
+		f := newFakeHerdr(t)
+		f.onCreate = func(p *fakePane) { p.sim = true; p.status = "idle" }
+		hrd := newHerdr("", "test", t.TempDir())
+		hrd.local.Online = true
+		hrd.local.Agents = []string{"claude", "codex"}
+		hrd.local.conn.dial = f.dial
+		sp, h, _ := newConvRetryTestEnvWithHerdr(t, hrd)
+		t.Cleanup(func() { waitRouterLaunch(t, sp) })
+		c, r := seedDedicatedLarkConv(t, sp, h, "oc_answered_first", larkOwner)
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		r.Status, r.WaitForConvWorker, r.ConvRetried = "queued", true, true
+		r.ConvChannel = &convChannelTarget{Kind: "claude", Manual: true}
+		if err := sp.flushLocked(); err != nil {
+			t.Fatal(err)
+		}
+		return f, sp, h, c, r
+	}
+	exec := func(t *testing.T, sp *Super, query string, args ...any) {
+		t.Helper()
+		if _, err := sp.db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer := func(t *testing.T, sp *Super, c InboxConv, r *Trigger) {
+		t.Helper()
+		exec(t, sp, `INSERT INTO ext_trigger_answers(conv, trigger_id, ref, state, at) VALUES(?, ?, 'ref-1', 'sent', ?)`, c.ID, r.ID, time.Now().Unix())
+	}
+	run := func(t *testing.T, sp *Super, h *extHost, c InboxConv) {
+		t.Helper()
+		for range 4 {
+			sp.tick(t.Context())
+			waitConvStartClear(h, c.ID)
+		}
+	}
+	prompts := func(f *fakeHerdr) int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		n := 0
+		for _, p := range f.panes {
+			n += len(p.said)
+		}
+		return n
+	}
+	status := func(sp *Super, r *Trigger) string {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return r.Status
+	}
+
+	t.Run("answered request starts nothing", func(t *testing.T) {
+		f, sp, h, c, r := setup(t)
+		answer(t, sp, c, r)
+		run(t, sp, h, c)
+		if n, s := prompts(f), status(sp, r); n != 0 || s != "delivered" {
+			t.Fatalf("prompts=%d status=%q, want 0 and delivered", n, s)
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if n := liveConvWorkersCount(sp, c.ID, true); n != 0 {
+			t.Fatalf("started %d workers for an answered request", n)
+		}
+	})
+	t.Run("unreadable answers hold delivery until they can be read", func(t *testing.T) {
+		f, sp, h, c, r := setup(t)
+		exec(t, sp, `ALTER TABLE ext_trigger_answers RENAME TO ext_trigger_answers_away`)
+		run(t, sp, h, c)
+		if n, s := prompts(f), status(sp, r); n != 0 || s != "queued" {
+			t.Fatalf("prompts=%d status=%q, want 0 and queued", n, s)
+		}
+		exec(t, sp, `ALTER TABLE ext_trigger_answers_away RENAME TO ext_trigger_answers`)
+		run(t, sp, h, c)
+		if n := prompts(f); n != 1 {
+			t.Fatalf("prompts=%d after recovery, want 1", n)
+		}
+	})
+	t.Run("answer arriving after routing stops the delivery", func(t *testing.T) {
+		_, sp, _, c, r := setup(t)
+		w := &Worker{Name: "larkx-late-me", InstanceID: "inst-late", Kind: "claude", Thread: r.Thread, Conv: c.ID,
+			OwnerSession: true, PaneID: "w-late:p1", WorkspaceID: "w-late", Status: "idle", CreatedAt: time.Now()}
+		sp.mu.Lock()
+		sp.st.Workers[w.Name] = w
+		r.ConvChannel, r.ConvRetryWorker, r.Targets = nil, newConvRetryWorkerBinding(w), []string{w.Name}
+		sp.mu.Unlock()
+		answer(t, sp, c, r)
+		if _, _, _, ok := sp.prepareDelivery(w.Name, w.PaneID, []*Trigger{r}); ok || len(r.Deliveries) != 0 || status(sp, r) != "delivered" {
+			t.Fatalf("answered request must be settled, not submitted: ok=%v trigger=%+v", ok, r)
+		}
+
+		exec(t, sp, `DELETE FROM ext_trigger_answers`)
+		sp.mu.Lock()
+		r.Status, r.Targets = "queued", []string{w.Name}
+		sp.mu.Unlock()
+		exec(t, sp, `ALTER TABLE ext_trigger_answers RENAME TO ext_trigger_answers_away`)
+		if _, _, _, ok := sp.prepareDelivery(w.Name, w.PaneID, []*Trigger{r}); ok || status(sp, r) != "queued" {
+			t.Fatalf("unreadable answers must hold the request: ok=%v trigger=%+v", ok, r)
+		}
+		exec(t, sp, `ALTER TABLE ext_trigger_answers_away RENAME TO ext_trigger_answers`)
+		if _, _, _, ok := sp.prepareDelivery(w.Name, w.PaneID, []*Trigger{r}); !ok {
+			t.Fatal("the same request without an answer must be submitted")
 		}
 	})
 }
