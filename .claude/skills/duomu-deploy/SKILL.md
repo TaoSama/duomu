@@ -12,13 +12,7 @@ description: |
 
 切换前等现有单队列完成当时的发布与部署。合并代码和本流程后，在 Linux 部署机上准备发布说明定时任务，再开启仓库变量 `DUOMU_CI_RELEASE_ENABLED=true`。此后，合入 `main` 不会自动发版。发版时把 `release` 分支快进到选定的 `main` 提交（`git push origin "$TARGET":refs/heads/release`），它的 Go workflow 通过后，由 Publish desktop release 核对该提交已在 `main` 上检查通过，再串行构建、签名、装包核验并发布。`release` 上的新提交会替代尚未发布的旧提交。同一提交的公开 Release 已有六项完整资产时跳过。若只推了标签、留下草稿或资产不全，仅当该提交仍是 `release` 的最新提交时，重跑原作业才会复用该版本并补齐资产。例如创建请求返回 500 时，先查询现有草稿，再继续上传。CI 启用后停止手工打标签。单队列继续从已发布版本部署。
 
-**先选部署路径**。默认按第 2–3 节手动顺序经内置 API 原地升级（先各台节点、再备站、最后主站），跳过下方 SSH 部署脚本。禁止修改 hub 的 `sshd_config`，严禁读取 hub 的 `journalctl`。下文发布说明定时任务的日志命令仅限独立部署机。
-
-- **可选分批脚本（`scripts/deploy_fleet.py`，见 `docs/runbook/fleet-upgrade.md`）**：按「非 Router 节点并行 → Router 节点 → 备站 → 主站」经 API 原地 `exec`（同时切换全部非 Router 节点）。**仅在主站本机跑时** `--hub` 用 `http://$HUB_ADDR`（主备同令牌时可经第 2.1 节 `hub` 用 `setsid nohup` 脱离终端在主站跑以防断连）；在其他机器跑时 `--hub` 须传公网 `"$URL"`。有备站时**必须**同时传 `--standby` 与 `--standby-token-file`（省略会跳过备站且切主站前不校验备站版本）。失败或被杀后主备各保留 90 秒升级锁，满 90 秒后再原样重跑：
-  ```sh
-  # 主站本机用 --hub "http://$HUB_ADDR"，其他机器改 "$URL"；先加 --dry-run 预检
-  python3 scripts/deploy_fleet.py "$V" --hub "http://$HUB_ADDR" --token-file "$HUB_TOKEN_FILE" --standby "$STANDBY_URL" --standby-token-file "$STANDBY_TOKEN_FILE" --public-url "$URL" --dry-run
-  ```
+**先选部署路径**。**首选**第 3.1 节分批脚本 `scripts/deploy_fleet.py`（在主站本机后台按「非 Router 节点 → Router 节点 → 备站 → 主站」经内置 API 原地升级），**备用**第 3.2 节手动顺序，跳过下方 SSH 部署脚本。禁止修改 hub 的 `sshd_config`，严禁读取 hub 的 `journalctl`。下文发布说明定时任务的日志命令仅限独立部署机。
 
 有备站时不用下方 `scripts/deploy.sh`，它会先切主站且不升备站。需要通过 SSH 替换并重启 hub 时，从部署机仓库目录执行。预置 `DUOMU_DEPLOY_SSH`、`DUOMU_DEPLOY_HUB_ADDR` 和 `DUOMU_DEPLOY_URL`。SSH 别名用现有本机配置，地址和凭证走本地配置或授权的凭证存储。临时覆盖可传 `--ssh`、`--hub-addr`、`--url`。
 
@@ -220,7 +214,7 @@ done
   - **确认 Release 不存在**：`view` 与 REST 都返回 404 时才允许重新创建。标签仍在且指向 `$TARGET` 就用同一 `$V` 重跑发布；标签也缺失时重跑 `release.sh "$V" --publish`，脚本会重推标签再创建。
   - **归属不清就停下**：标签解引用不是 `$TARGET`、Release 属于并发部署，或状态反复查不到时，不动任何远端对象，先核对再继续。
 
-  发布后的独立下载复验可在升节点前完成，或与第 3.1 节节点升级并行启动，但必须在第 3.3 节切主站和第 4 步线上核对前收敛：`gh release download "$V"` 后 `shasum -a 256 -c checksums.txt`，四个二进制逐个 `go version -m` 核对 revision、`vcs.modified=false` 与 GOOS/GOARCH，再用 `gh release view` 断言 `isDraft=false` 且六个资产均 `state=uploaded`，并确认 `gh api repos/TaoSama/duomu/releases/latest --jq .tag_name` 等于 `$V`。校验不通过时停止后续升级并按失败处理，不允许带疑问继续铺开。
+  发布后的独立下载复验可在升级前完成，或与第 3 节节点阶段并行启动，但必须在切主站和第 4 步线上核对前收敛：`gh release download "$V"` 后 `shasum -a 256 -c checksums.txt`，四个二进制逐个 `go version -m` 核对 revision、`vcs.modified=false` 与 GOOS/GOARCH，再用 `gh release view` 断言 `isDraft=false` 且六个资产均 `state=uploaded`，并确认 `gh api repos/TaoSama/duomu/releases/latest --jq .tag_name` 等于 `$V`。校验不通过时停止后续升级并按失败处理，不允许带疑问继续铺开。
 
   确认故障出在代理上传、执行机又能直连 GitHub API 和资产上传入口时，可只让 `gh` 直连，Git 推标签继续走已验证的路由。这与上面的发布路由探测是同一个包装函数，下面给出故障恢复时的手动等价形式，续传分支在子 shell 里同样走 `gh release upload` / `gh release edit`；只有「确认 Release 不存在」的分支才重跑发布脚本：
 
@@ -272,7 +266,7 @@ api() {
 ```
 
 ### 2.2 升级与退回顺序、升级前预检
-- **升级顺序**：`预检与备份 → 非 Router 节点 → Router 节点 → 备站 → 主站 → 线上核对`（上游任一步未确认前不推进下游）。**退回程序顺序相反**：`主站 → 备站 → 节点`（详见第 3.4 节）。
+- **升级顺序**：`预检与备份 → 非 Router 节点 → Router 节点 → 备站 → 主站 → 线上核对`（上游任一步未确认前不推进下游）。**退回程序顺序相反**：`主站 → 备站 → 节点`（详见第 3.3 节）。
 - **升级前预检**（在部署机执行；只有 SSH 替换主站路径检查 systemd、MainPID 和启动参数）：
 ```bash
 api '/api/version?refresh=1'   # latest 应为 $V，所有在线机器版本 <= $V
@@ -282,92 +276,74 @@ api /api/ha/status | jq '{role, active_warm_id, warm: [(.warm_standbys // [])[] 
 hub 'systemctl --user show duomu-hub -p MainPID; ~/.local/bin/duomu version; uname -m; systemctl --user cat duomu-hub | grep ExecStart'
 ```
 
-- 记下 MainPID（仅 SSH 替换路径）、当前版本 `$OLD_V`、Router 的 `pane_id` 和 `machine`；触发在线冷备 `api /api/ha/cold/snapshot POST` 并确认返回 `ok:true`（或确认已有已验备份），并在主站与备站各留存当前旧程序 `$OLD_BIN`、官方 SHA-256 `$OLD_SHA` 与运行路径 `$BIN`（如 `readlink -e /proc/<pid>/exe`）供退回使用。
+- 记下 MainPID（仅 SSH 替换路径）、当前版本 `$OLD_V`、Router 的 `pane_id` 和 `machine`；确认已有已验备份（手动路径或无自动冷备时先执行 `api /api/ha/cold/snapshot POST` 并确认返回 `ok:true`），并在主站与备站各留存当前旧程序 `$OLD_BIN`、官方 SHA-256 `$OLD_SHA` 与运行路径 `$BIN`（如 `readlink -e /proc/<pid>/exe`）供退回使用。
 - 切换门禁分两级（升 Router 节点与升主站前均需复核），先存档 `/api/super` 快照再判定：
   - **硬阻塞（命中就等）**：`queued_router > 0`、`handover == true`、`dreaming == true`。这三种状态下重启会丢队列或打断交接/做梦，必须等清零。
   - **允许放行**：`queued_router == 0` 且无 handover/dreaming 时，即使 Router `status == "working"` 也可切换。重启只打断当前轮次，Router 的 transient 重试会重新投递，pane 短暂 exited 后自动恢复；历史上 working 中重启未产生确认危害。该放宽的前提是快照留痕，报告里要写明切换瞬间的 status。
   - 切换前再读一次快照做最终预检：两次快照之间出现任一硬阻塞条件就回到等待，条件仍满足才执行切换。
 
 ## 3. 按顺序升级与程序退回
-### 3.1 先升各台节点（非 Router 节点 → Router 节点）
 
-除 Router 所在电脑外，对已在线且版本低于 `$V` 的远端机器**并行发起原地 exec**，再统一轮询收敛；Router 所在的电脑（第 2.2 节记下的 `machine`）排除在本批次外，放到最后单独升级（在部署机执行）：
+### 3.1 首选：分批脚本（`scripts/deploy_fleet.py`，主站本机后台）
+
+把 `scripts/deploy_fleet.py` 传到主站本机后台执行（详见 `docs/runbook/fleet-upgrade.md`）：**令牌只在主站本机读取、不外传，SSH 断线不影响执行**。脚本按「预检 → 全机并行下载校验 + 在线冷备 → 非 Router 节点并行 → Router 节点 → 备站 → 主站 → 核对」经内置 API 原地 `exec`；切 Router 节点与主站前**默认等 Router 空闲**（`idle`/`done` 且无队列、交接、做梦，各最多 10 分钟；急切时可加 `--ignore-busy-router` 跳过“正在工作”检查，队列/交接/做梦仍会等待）；遇前一次单机升级或失败残留的 90 秒升级锁时，**主备两端都会自动等够（上限 100 秒）**，不用手动干等。已有已验备份时加 `--backup-done`（不加则由脚本触发在线冷备）；先 `git fetch --tags` 确认 `$V` 已拉取，先传 `--dry-run` 预检再正式执行：
 
 ```bash
-# router_machine 取第 2.2 节 /api/super 的 .router.machine（机器 ID，对应 state 的 .id）
-router_machine='<第 2.2 节记下的 machine>'
-# 先确认全部机器在线、版本可比较且无高于目标者。Router 在 hub 本机时无需另升。
-ids=$(api /api/state | jq -r --arg m "$router_machine" --arg V "$V" \
-  '.machines[] | select(.local == false and .id != $m and .online == true and .version != $V) | .id')
-
-# 并行发起，每台机器的响应各自留日志；单个请求失败不取消其他机器
-for id in $ids; do
-  machine_query=$(jq -nr --arg id "$id" '$id | @uri') || exit 1
-  ( api "/api/update?machine=$machine_query&tag=$V" POST >"/tmp/duomu-update-$id.log" 2>&1 ) &
-done
-wait
-
-# 收敛轮询：上限 5 分钟，对齐 node 掉线自动重连的最长退避
-deadline=$(( $(date +%s) + 300 ))
-while [ "$(date +%s)" -lt "$deadline" ]; do
-  pending=$(api /api/state | jq --arg V "$V" --arg m "$router_machine" \
-    '[.machines[] | select(.local == false and .id != $m
-       and (.online != true or .version != $V))] | length')
-  [ "$pending" = 0 ] && break
-  sleep 10
-done
-api /api/state | jq --arg V "$V" --arg m "$router_machine" \
-  '.machines[] | select(.local == false and .id != $m) | {id, name, online, version}'
+# 在部署机执行：先设 FLEET_EXTRA="--dry-run" 预检，正式跑改 FLEET_EXTRA=""（已有已验备份加 --backup-done，急切时加 --ignore-busy-router）
+run_dir=".duomu-release-ops/fleet-$V-$(date +%H%M%S)-$$"
+hub "set -euo pipefail; d=\"\$HOME/$run_dir\"; install -d -m 700 \"\$d\"
+base64 -d > \"\$d/deploy_fleet.py\" <<'EOF_FLEET'
+$(base64 < scripts/deploy_fleet.py)
+EOF_FLEET
+htok=\"${HUB_TOKEN_FILE:-\$HOME/.duomu/token}\"; stok=\"${STANDBY_TOKEN_FILE:-\$htok}\"
+hval=\$(cat \"\$htok\"); [ -n \"\$hval\" ]; sb=\"${STANDBY_URL:-}\"
+[ -n \"\$sb\" ] || sb=\$(printf 'Authorization: Bearer %s\n' \"\$hval\" | curl --noproxy '*' -fsS --max-time 15 -H @- 'http://$HUB_ADDR/api/ha/status' | jq -r '.active_warm_id as \$id | (.warm_standbys // [])[] | select(.id == \$id) | .url // empty')
+args=(\"$V\" --hub 'http://$HUB_ADDR' --token-file \"\$htok\" --public-url '$URL' ${FLEET_EXTRA:-})
+if [ -n \"\$sb\" ]; then sval=\$(cat \"\$stok\"); [ -n \"\$sval\" ]; args+=(--standby \"\$sb\" --standby-token-file \"\$stok\"); fi
+setsid nohup bash -c 'd=\$1; shift; python3 \"\$d/deploy_fleet.py\" \"\$@\" >\"\$d/log\" 2>&1; echo \$? >\"\$d/rc\"' _ \"\$d\" \"\${args[@]}\" </dev/null >/dev/null 2>&1 &"
+rc=; for _ in $(seq 1 450); do rc=$(hub "cat \"\$HOME/$run_dir/rc\"" 2>/dev/null) && break; hub_up || true; sleep 2; done
+hub "cat \"\$HOME/$run_dir/log\""; [ "$rc" = 0 ]
 ```
 
-- 批次结束后仍未到 `$V` 的机器，停在本步按下面的单台规则逐个补升并列明，其他已收敛的机器不重发。
-- 确认所有非 Router 节点均已在线且达到目标版本后，复查 Router 门禁、机器 ID 与 pane。仅当 Router 位于仍待升级的远端节点时，将其 ID 按上例编码为 `machine_query`，单独调用 `api "/api/update?machine=$machine_query&tag=$V" POST`，等它 `online == true` 且 `version == $V`。全部节点到 `$V` 前不推进备站和主站。
+- 有备站时 `--standby` 与 `--standby-token-file` 必须成对传入（上段会自动从主站查在用备站，未配温备时自动省略）；退出码非 0（`10` Router 忙或已有进行中升级、`20` 网络/下载/备份失败、`30` 预检或终检不通过）先看 `/api/version` 与日志再决定重跑或按第 3.3 节退回，中途失败可原样重跑。
 
-- 升级后进程原地 exec 成新版本，herdr 和里面的 agent 继续运行。轮询 `/api/state`，直到这台 `online == true` 且 `version == $V`。
-- 返回 `EOF` 或空响应不一定是失败：node 可能已经升好并 exec，只是没来得及回话。先等它重新上线，看 `/api/state` 里这台的 `version`，已经是 `$V` 就算完成，不要再发一次升级。
-- **Linux node 升级禁止用 `systemctl restart/stop duomu-node`（含 `--user`），也不要跑 `install.sh node`**。安装器的 node 模式会停启服务。旧 unit 若仍是 `KillMode=control-group`，停服务会连同同一 cgroup 里的 herdr 和 worker 一起结束。
-- node 自更新超时或失败时，先看 `/api/state`，确认是否已经切换。确认未切换且现有 node 进程能访问 GitHub 时，再用 `/api/update` 重试原地 exec。返回 409 时等正在进行的升级结束，再查状态。
-- **自更新遇 GitHub 超时 / HTTP 502，或重试仍失败 / 返回 400（源码编译 `dev` 版本）时的签名资产补升**：
-  1. 确认没有进行中的自更新且 `/api/state` 仍为旧版本。
-  2. 从同一 Release `$V`（可由部署机经已验证代理下载后再 `scp` 到目标 node 当前二进制所在目录的临时文件，如 `~/.local/bin/duomu-darwin-arm64`，权限 `0755`）准备匹配目标平台的二进制与 `checksums.txt`，**在目标 node 上 `scp` 后、`mv` 前**完成全部校验：
-     - `checksums.txt` 含全部资产，单资产校验先过滤对应行再核对 SHA-256（如 `grep "  $(basename "$bin")$" checksums.txt | shasum -a 256 -c -`，Linux 可用 `sha256sum -c -`；跨机传输前也可先在部署机过滤单行校验一次）；
-     - macOS（`duomu-darwin-*`）必须在目标 macOS node 上额外验签：`codesign --verify --strict -R='identifier "<id>" and certificate leaf = H"<sha1>"' "$bin"`（与 `scripts/release.sh` 相同要求），且 `codesign -dvv "$bin"` 与 `codesign -dr - "$bin"` 含预期 `Identifier` 与 `Authority`；
-     - 在目标 node 上执行 `"$bin" version` 确认输出为 `duomu $V`。
-  3. 校验全部通过后，在同一目录用 `mv` 将该临时可执行文件原子替换到原路径（如 `~/.local/bin/duomu`）。
-  4. **仅重启 node 进程，绝不杀 `herdr` PID**：
-     - 先记录目标机 `herdr` PID（`pgrep -x herdr`）与 `duomu node` PID，确认两者不同；
-     - macOS（`launchd` `com.duomu.node`，plist 带 `KeepAlive=true`）：不要跑 `install.sh node`，仅向旧 `duomu node` PID 发 `kill -TERM <node-pid>`，由 `launchd` 自动拉起新二进制（`ThrottleInterval=30`）；
-     - Linux：始终严禁 `systemctl restart/stop duomu-node` 与 `install.sh node`；仅当已核实 `systemctl --user show duomu-node -p KillMode --value` 为 `process`、`Restart=always` 且 `Transient=no` 时，才可向旧 `duomu node` PID 发 `kill -TERM <node-pid>` 由 systemd 自动拉起（`RestartSec=5`）；否则不杀进程，保留磁盘已替换的新二进制并在报告中标注待切换，绝不触碰 `herdr` 进程；
-     - 拉起后核对目标机 `herdr` PID 未变，并轮询 hub `/api/state` 与 `/api/version` 确认该 node `online == true` 且 `version == $V` 才算完成。
-- 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`）。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`。父进程是 duomu 时，记录 PID 和 PPID，等下一次可用的原地自更新由新版本的 `reapInherited` 回收。
-- node 掉线后自动重连有退避，最长约 5 分钟会自己恢复。先等，不要反复重启。
+### 3.2 备用：手动按顺序升级（节点 → 备站 → 主站）
 
-### 3.2 再升备站（全部节点完成后）
+仅在分批脚本不可用、单升某台机器或分步排障时使用（均在部署机经 `hub`/`api` 执行；上游未全部确认前不推进下游）：
 
-未配置温备时跳过本节。全程不切主备，原地保留备站 `ha_local_state.json` 与 `ha-standby/herd.db.snap`。
-- **内置 API 原地升级（首选，在部署机经 `hub` 于主站本机执行）**：备站允许不传 `machine` 调用 `POST /api/update`（主备同令牌复用 `$HUB_TOKEN_FILE`，不同时传 `$STANDBY_TOKEN_FILE`）；遇 EOF/超时/409 先轮询勿盲重发（409 等备站内存锁满 90 秒）：
-  ```bash
-  hub "set -euo pipefail
-    htok=\"${HUB_TOKEN_FILE:-\$HOME/.duomu/token}\"; stok=\"${STANDBY_TOKEN_FILE:-\$htok}\"
-    hval=\$(cat \"\$htok\"); sval=\$(cat \"\$stok\"); [ -n \"\$hval\" ]; [ -n \"\$sval\" ]
-    sb=\"${STANDBY_URL:-}\"
-    [ -n \"\$sb\" ] || sb=\$(printf 'Authorization: Bearer %s\n' \"\$hval\" | curl --noproxy '*' -fsS --max-time 15 -H @- 'http://$HUB_ADDR/api/ha/status' | jq -er '.active_warm_id as \$id | (.warm_standbys // [])[] | select(.id == \$id) | .url')
-    cur=\$(curl --noproxy '*' -fsS --max-time 15 \"\$sb/api/ha/probe\" | jq -er 'select(.ok == true and .ready == true and .role == \"standby\" and (.version | test(\"^v[0-9]+\\\\.[0-9]+\\\\.[0-9]+\$\"))) | .version')
-    if [ \"\$cur\" = '$V' ]; then echo \"standby already at $V\"; exit 0; fi
-    [ \"\$(printf '%s\n%s\n' \"\$cur\" '$V' | sort -V | tail -1)\" = '$V' ]
-    printf 'Authorization: Bearer %s\n' \"\$sval\" | curl --noproxy '*' -sS --max-time 330 -H @- -X POST \"\$sb/api/update?tag=$V\""
-  ```
-- **兜底换包（旧版 `/api/update` 返 503 或备站连不上 GitHub 时，在备站本机执行）**：按 `CLAUDE.local.md` 核对 `STANDBY_SERVICE_SCOPE`（备站可能是系统级 `/etc/systemd/system/duomu-hub.service`，用 `systemctl` 而非 `systemctl --user`，且可能无 `jq` 需用 `python3`；勿跑 `install.sh hub` 或 `duomu-node` 命令）。确认 `role == "standby"` 后，下载 `$V` 校验 SHA-256 与 `version`，同目录原子替换并单次重启 `duomu-hub.service`。
-- **双端验收（通过才切主站，在部署机执行）**：先取 `STANDBY_URL="${STANDBY_URL:-$(api /api/ha/status | jq -r '.active_warm_id as $id | (.warm_standbys // [])[] | select(.id == $id) | .url // empty')}"`；仍为空即未配温备，跳过探测不报错：`[ -z "$STANDBY_URL" ] || hub "curl --noproxy '*' -fsS --max-time 15 '${STANDBY_URL%/}/api/ha/probe'"` 确认备站端 `ok:true`、`ready:true`、`role:"standby"`、`version:"$V"`（记下切版时刻）；主站端 `api /api/ha/status | jq '.active_warm_id as $id | (.warm_standbys // [])[] | select(.id == $id) | {reachable, synced, last_sync_at, policy_sync_pending}'` 确认 `reachable:true`、`synced:true`、`policy_sync_pending!=true` 且 `last_sync_at` 晚于切版时刻（最多等 90 秒）。
+1. **先升各台节点（非 Router 节点 → Router 节点）**：除第 2.2 节记下的 `router_machine` 外，对在线且版本低于 `$V` 的远端节点并行调用 `api "/api/update?machine=$(jq -nr --arg id "$id" '$id | @uri')&tag=$V" POST`，轮询 `/api/state`（上限 5 分钟，匹配 node 掉线重连退避）直到全员 `online == true` 且 `version == $V`（未收敛的逐台补升，已到 `$V` 的不重发）。确认后复查 Router 门禁，若 Router 位于待升远端节点则再单独调 `POST /api/update?machine=...&tag=$V` 等其到 `$V`；全部节点到 `$V` 前不推进备站和主站。
+   - 进程原地 `exec` 后 herdr 和 agent 继续运行；返回 `EOF`/空响应不一定是失败，先轮询 `/api/state` 确认版本，409 等进行中的升级结束；node 掉线最长约 5 分钟自动重连，先等勿反复重启。
+   - **Linux node 升级禁止用 `systemctl restart/stop duomu-node`（含 `--user`），也不要跑 `install.sh node`**。安装器的 node 模式会停启服务。旧 unit 若仍是 `KillMode=control-group`，停服务会连同同一 cgroup 里的 herdr 和 worker 一起结束。
+   - **自更新遇 GitHub 超时 / HTTP 502，或重试仍失败 / 返回 400（源码编译 `dev` 版本）时的签名资产补升**：
+     1. 确认没有进行中的自更新且 `/api/state` 仍为旧版本。
+     2. 从同一 Release `$V`（可由部署机经已验证代理下载后再 `scp` 到目标 node 当前二进制所在目录的临时文件，如 `~/.local/bin/duomu-darwin-arm64`，权限 `0755`）准备匹配目标平台的二进制与 `checksums.txt`，**在目标 node 上 `scp` 后、`mv` 前**完成全部校验：
+        - `checksums.txt` 含全部资产，单资产校验先过滤对应行再核对 SHA-256（如 `grep "  $(basename "$bin")$" checksums.txt | shasum -a 256 -c -`，Linux 可用 `sha256sum -c -`；跨机传输前也可先在部署机过滤单行校验一次）；
+        - macOS（`duomu-darwin-*`）必须在目标 macOS node 上额外验签：`codesign --verify --strict -R='identifier "<id>" and certificate leaf = H"<sha1>"' "$bin"`（与 `scripts/release.sh` 相同要求），且 `codesign -dvv "$bin"` 与 `codesign -dr - "$bin"` 含预期 `Identifier` 与 `Authority`；
+        - 在目标 node 上执行 `"$bin" version` 确认输出为 `duomu $V`。
+     3. 校验全部通过后，在同一目录用 `mv` 将该临时可执行文件原子替换到原路径（如 `~/.local/bin/duomu`）。
+     4. **仅重启 node 进程，绝不杀 `herdr` PID**：
+        - 先记录目标机 `herdr` PID（`pgrep -x herdr`）与 `duomu node` PID，确认两者不同；
+        - macOS（`launchd` `com.duomu.node`，plist 带 `KeepAlive=true`）：不要跑 `install.sh node`，仅向旧 `duomu node` PID 发 `kill -TERM <node-pid>`，由 `launchd` 自动拉起新二进制（`ThrottleInterval=30`）；
+        - Linux：始终严禁 `systemctl restart/stop duomu-node` 与 `install.sh node`；仅当已核实 `systemctl --user show duomu-node -p KillMode --value` 为 `process`、`Restart=always` 且 `Transient=no` 时，才可向旧 `duomu node` PID 发 `kill -TERM <node-pid>` 由 systemd 自动拉起（`RestartSec=5`）；否则不杀进程，保留磁盘已替换的新二进制并在报告中标注待切换，绝不触碰 `herdr` 进程；
+        - 拉起后核对目标机 `herdr` PID 未变，并轮询 hub `/api/state` 与 `/api/version` 确认该 node `online == true` 且 `version == $V` 才算完成。
+   - 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`）。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`。父进程是 duomu 时，记录 PID 和 PPID，等下一次可用的原地自更新由新版本的 `reapInherited` 回收。
 
-### 3.3 最后升主站（全部节点与备站验收后）
-先确认全节点已到 `$V`、备站通过第 3.2 节双端验收、Router 门禁无硬阻塞（知识库在本次升级节点上时，按 `docs/runbook/fleet-upgrade.md` 确认稳定再切主站）。
+2. **再升备站（全部节点完成后；未配温备跳过）**：全程不切主备，保留 `ha_local_state.json` 与 `ha-standby/herd.db.snap`；首选在部署机经 `hub` 于主站本机原地升级（遇 EOF/超时/409 先轮询，409 等备站内存锁满 90 秒）：
+   ```bash
+   hub "set -euo pipefail
+     htok=\"${HUB_TOKEN_FILE:-\$HOME/.duomu/token}\"; stok=\"${STANDBY_TOKEN_FILE:-\$htok}\"
+     hval=\$(cat \"\$htok\"); sval=\$(cat \"\$stok\"); [ -n \"\$hval\" ]; [ -n \"\$sval\" ]
+     sb=\"${STANDBY_URL:-}\"
+     [ -n \"\$sb\" ] || sb=\$(printf 'Authorization: Bearer %s\n' \"\$hval\" | curl --noproxy '*' -fsS --max-time 15 -H @- 'http://$HUB_ADDR/api/ha/status' | jq -er '.active_warm_id as \$id | (.warm_standbys // [])[] | select(.id == \$id) | .url')
+     cur=\$(curl --noproxy '*' -fsS --max-time 15 \"\$sb/api/ha/probe\" | jq -er 'select(.ok == true and .ready == true and .role == \"standby\" and (.version | test(\"^v[0-9]+\\\\.[0-9]+\\\\.[0-9]+\$\"))) | .version')
+     if [ \"\$cur\" = '$V' ]; then echo \"standby already at $V\"; exit 0; fi
+     [ \"\$(printf '%s\n%s\n' \"\$cur\" '$V' | sort -V | tail -1)\" = '$V' ]
+     printf 'Authorization: Bearer %s\n' \"\$sval\" | curl --noproxy '*' -sS --max-time 330 -H @- -X POST \"\$sb/api/update?tag=$V\""
+   ```
+   - **兜底换包（旧版 `/api/update` 返 503 或备站连不上 GitHub 时，在备站本机执行）**：按 `CLAUDE.local.md` 核对 `STANDBY_SERVICE_SCOPE`（备站可能是系统级 `/etc/systemd/system/duomu-hub.service`，用 `systemctl` 而非 `systemctl --user`，且可能无 `jq` 需用 `python3`；勿跑 `install.sh hub` 或 `duomu-node` 命令）。确认 `role == "standby"` 后，下载 `$V` 校验 SHA-256 与 `version`，同目录原子替换并单次重启 `duomu-hub.service`。
+   - **双端验收（通过才切主站，在部署机执行）**：先取 `STANDBY_URL="${STANDBY_URL:-$(api /api/ha/status | jq -r '.active_warm_id as $id | (.warm_standbys // [])[] | select(.id == $id) | .url // empty')}"`；仍为空即未配温备，跳过探测不报错：`[ -z "$STANDBY_URL" ] || hub "curl --noproxy '*' -fsS --max-time 15 '${STANDBY_URL%/}/api/ha/probe'"` 确认备站端 `ok:true`、`ready:true`、`role:"standby"`、`version:"$V"`（记下切版时刻）；主站端 `api /api/ha/status | jq '.active_warm_id as $id | (.warm_standbys // [])[] | select(.id == $id) | {reachable, synced, last_sync_at, policy_sync_pending}'` 确认 `reachable:true`、`synced:true`、`policy_sync_pending!=true` 且 `last_sync_at` 晚于切版时刻（最多等 90 秒）。
 
-#### 内置 API 原地升级（受限 hub 首选，在部署机执行）
-
-1. 确认 `$V` 是已发布的有效新版本，等于目标就跳过，高于目标或版本不明则暂停核实。`/api/update?tag=` 对格式无效返回 400、对不高于当前版本返回 200（`latest: true`）跳过，不能降级。
-2. 复查 Router 门禁后调用 **`POST /api/update?tag=<VERSION>`**，即 `api "/api/update?tag=$V" POST`，不传 `machine`。hub 下载对应平台资产，按 `checksums.txt` 校验 SHA-256，验证版本后同目录原子替换，再通过 `syscall.Exec` 在原进程内切换。无需另行重启，PID 通常不变。
-3. HTTP 成功仅表示已受理。即使遇到 EOF、超时或 409，也先用 `hub_up` 确认连接正常，再轮询 `/api/state` 和 `/api/version`（最多等 90 秒），确认 `.ok == true` 且 hub 的 `.version == $V`，再核对 `/api/super` 中 Router 存活、机器和 pane 未变。超时未确认就停在本步，排查下载、目录写权限和版本，禁止盲目重发。
+3. **最后升主站（全部节点与备站验收后）**：确认全节点已到 `$V`、备站双端验收通过、Router 门禁无硬阻塞（知识库在本次升级节点上时，按 `docs/runbook/fleet-upgrade.md` 确认稳定），调 `api "/api/update?tag=$V" POST`（不传 `machine`；`/api/update?tag=` 格式错返回 400，不高于当前版本返回 200 `latest: true` 跳过，不能降级）。hub 校验 SHA-256 后同目录原子替换并 `syscall.Exec`，PID 通常不变。遇 EOF、超时或 409 先用 `hub_up` 重连，再轮询 `/api/state` 与 `/api/version`（最多等 90 秒）确认 `.ok == true`、`.version == $V`，并核对 `/api/super` 中 Router 存活且机器/pane 未变；超时停下排查下载、目录写权限和版本，禁止盲目重发。
 
 #### 仅 SSH 替换路径（仅当主站无法走内置 API 时，在部署机执行）
 
@@ -387,7 +363,7 @@ hub 'DUOMU_BINARY=/tmp/duomu-linux-amd64 DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh /tm
 - 由 systemd 用户 unit 只重启一次。用 `hub 'systemctl --user is-active duomu-hub && systemctl --user show duomu-hub -p MainPID'` 确认返回 `active`，且新 MainPID 非零并与切换前不同。然后轮询 `/api/state` 直到 `ok: true`，用 `/api/version` 确认 `version` 为 `$V`，用 `/api/super` 确认 Router 的 `pane_id` 与切换前一致且 `alive: true`。
 - 重启期间所有 pane 会短暂显示 exited，随后恢复，这是正常现象。
 
-### 3.4 程序退回（逆序：主站 → 备站 → 节点）
+### 3.3 程序退回（逆序：主站 → 备站 → 节点）
 
 升级中途失败先停下保留现场并报告，不擅自退回。确认需退回程序时按**升级逆序**，**只退已升级的机器**（如备站失败时主站仍在旧版，不要动主站），**只换程序、不动数据库**；主库无版本号校验，旧程序不会自动拒绝新库，退回前须用 `git diff "$OLD_V".."$V" -- internal/duomu/` 比对建表/迁移改动（`CREATE`/`ALTER`/`DROP TABLE`、`migrate*`）与 `kbSchemaVersion`，有变化或拿不准就立刻停下报告，不要换程序。**严禁覆盖、移走或删除主备各自的 `ha_local_state.json`**；`/api/update?tag=<旧版本>` 不会降级。
 
