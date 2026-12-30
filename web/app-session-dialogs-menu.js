@@ -240,7 +240,7 @@ duomuApp.register(function* (shared) {
   const sideBox = (0, shared.$)("#side-groups");
   const projSummaryFromTarget = (target) => {
     if (target.closest?.(".proj-act-btn, [data-row-act]")) return null;
-    return target.closest?.('details.group.proj[data-fold^="p:"]:not(.lark-task-fold) > summary') || null;
+    return target.closest?.('details.group.proj[data-fold^="p:"] > summary') || null;
   };
   const projKeyOfSummary = (sum) => {
     const fold = sum?.closest("details.group.proj")?.dataset?.fold || "";

@@ -129,8 +129,8 @@ duomuApp.register(function* (shared) {
     body._kbMapMode = st.map.mode;
     body.innerHTML = `<div class="kb-map-shell">
       <div class="kb-map-bar">
-        <button type="button" class="btn small ghost" id="kb-map-back">${ico("chevron-left")}<span>${esc(h().tt("kb.backToLibrary", "返回档案库"))}</span></button>
-        <h2>${esc(h().tt("kb.mapTitle", "知识导图"))}</h2>
+        <button type="button" class="btn small ghost" id="kb-map-back" aria-label="${esc(h().tt("kb.backToLibrary", "返回档案库"))}">${ico("chevron-left")}<span class="narrow-hide">${esc(h().tt("kb.backToLibrary", "返回档案库"))}</span><span class="narrow-only">${esc(h().tt("kb.backToLibraryShort", "返回档案库"))}</span></button>
+        <h2><span class="narrow-hide">${esc(h().tt("kb.mapTitle", "知识导图"))}</span><span class="narrow-only">${esc(h().tt("kb.mapTitleShort", "知识导图"))}</span></h2>
         <span class="kb-map-sub">${esc(h().tt(st.map.mode === "topics" ? "kb.mapTopicsSub" : "kb.mapTreeSub", ""))}</span>
         <span style="flex:1"></span>
         <div class="seg" role="radiogroup" aria-label="${esc(h().tt("kb.mapTitle", "知识导图"))}">

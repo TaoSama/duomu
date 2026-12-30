@@ -309,7 +309,7 @@
     <!-- ── workbench: pinned pages and Duomu's own, and what agents may read (workbench.js) ── -->
     <section class="view" id="v-wb" hidden>
       <aside class="wb-sidebar">
-        <div class="wb-brand"><span class="wb-mark" aria-hidden="true" data-i18n="wb.mark">工</span><span data-i18n="wb.title">工作台</span><a href="#/duomu" data-i18n-title="wb.backDuomu" title="回到 Duomu">Duomu</a></div>
+        <div class="wb-brand"><span class="wb-mark" aria-hidden="true"></span><span data-i18n="wb.title">工作台</span><a href="#/duomu" data-i18n-title="wb.backDuomu" title="回到 Duomu">Duomu</a></div>
         <nav class="wb-nav" id="wb-nav" data-i18n-aria="wb.navAria" aria-label="工作台"></nav>
         <nav class="wb-side-foot" id="wb-side-foot" data-i18n-aria="wb.settingsAria" aria-label="工作台设置"></nav>
       </aside>
@@ -326,7 +326,7 @@
       <dialog class="wb-assistant" id="wb-assistant" aria-labelledby="wb-assistant-title">
         <form class="wb-assistant-form">
           <header class="wb-assistant-head">
-            <div class="wb-assistant-title"><h3 id="wb-assistant-title" data-i18n="wb.pageAssistant">本页助手</h3><button class="icon-btn" id="wb-assistant-close" type="button" data-i18n-aria="wb.assistantCloseAria" aria-label="关闭本页助手"></button></div>
+            <div class="wb-assistant-title"><h3 id="wb-assistant-title" data-i18n="wb.askDuomu">问 Duomu</h3><button class="icon-btn" id="wb-assistant-close" type="button" data-i18n-aria="common.close" aria-label="关闭"></button></div>
           </header>
           <div class="wb-assistant-context">
             <p><span data-i18n="wb.assistantCtx">上下文 · </span><b id="wb-assistant-source"></b><span id="wb-assistant-read-mark"> · workbench.read</span><span id="wb-assistant-time" hidden> · <time></time></span></p>
@@ -334,17 +334,17 @@
           </div>
           <div class="wb-assistant-body">
             <p class="wb-assistant-preview" id="wb-assistant-preview" role="status"></p>
-            <button class="btn small ghost" id="wb-assistant-share" type="button" data-i18n="wb.assistantShare">发送摘要</button>
+            <button class="btn small" id="wb-assistant-retry" type="button" data-i18n="common.retry" hidden>重试</button>
             <div id="wb-assistant-sent" class="wb-assistant-sent" hidden>
               <div id="wb-assistant-turns"></div>
               <a class="btn small ghost" href="#/duomu" data-wb-exit data-i18n="wb.assistantContinue">在 Duomu 里继续</a>
             </div>
-            <section class="wb-assistant-suggestions">
-              <h4 data-i18n="wb.assistantCanAsk">可以问</h4>
-              <button id="wb-assistant-suggestion" type="button"></button>
-            </section>
           </div>
           <footer class="wb-assistant-foot">
+            <fieldset class="wb-assistant-suggestions" id="wb-assistant-suggestions" aria-labelledby="wb-assistant-can-ask" disabled>
+              <span id="wb-assistant-can-ask" data-i18n="wb.assistantCanAsk">可以问</span>
+              <div id="wb-assistant-questions"></div>
+            </fieldset>
             <div class="wb-assistant-composer">
               <textarea id="wb-assistant-question" rows="1" data-i18n-placeholder="wb.assistantPhMod" data-i18n-aria="wb.assistantQuestionAria" placeholder="问这个模块，或让 Duomu 处理…" aria-label="问题" required></textarea>
               <button class="icon-btn" id="wb-assistant-send" type="submit" data-i18n-aria="inbox.modeDuomu" data-i18n-tip="inbox.modeDuomu" aria-label="发给 Duomu" data-tip="发给 Duomu"></button>
@@ -798,6 +798,7 @@
 <script src="/app-mobile-quickview-return.js"></script>
 <script src="/app-mobile-quickview.js"></script>
 <script src="/app-tab-shell.js"></script>
+<script src="/app-inbox-preload.js"></script>
 <script src="/app-inbox-tab.js"></script>
 <script src="/app-mobile-5tab.js"></script>
 <script src="/app-mobile-keyboard.js"></script>

@@ -16,7 +16,24 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openApp(t, { width = 1440, height = 900, hash = "#/duomu", lang = "zh" } = {}) {
+// Hovering the rail asks for the older questions, which grow it from 5 to 39
+// dots. The answer waits here until the test has read the rail as it was before.
+function holdHistoryAnswer() {
+  const fetchDemo = window.fetch.bind(window);
+  const released = new Promise((resolve) => { window.releaseHistory = resolve; });
+  window.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.origin);
+    if (url.searchParams.get("queries") === "1") await released;
+    return fetchDemo(input, init);
+  };
+}
+
+async function growRail(page, railSel) {
+  await page.evaluate(() => window.releaseHistory());
+  await page.waitForFunction((sel) => document.querySelectorAll(`${sel} .tr-dot`).length === 39, railSel);
+}
+
+async function openApp(t, { width = 1440, height = 900, hash = "#/duomu", lang = "zh", holdHistory = false } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -66,6 +83,13 @@ async function openApp(t, { width = 1440, height = 900, hash = "#/duomu", lang =
     }, 5);
   }, lang);
   await installDemoRoute(context);
+  if (holdHistory) {
+    const demoJs = await readFile(path.join(demoDir, "demo.js"), "utf8");
+    await context.route(`${ORIGIN}/demo.js`, (route) => route.fulfill({
+      contentType: "application/javascript; charset=utf-8",
+      body: `${demoJs}\n;(${holdHistoryAnswer})();`,
+    }));
+  }
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const errors = [];
@@ -231,7 +255,7 @@ test("query rail tooltip stays on original item across history reflow until poin
     ["pane", "#/p/w3%3Ap1", "#pane-rail"],
     ["external", "#/x/x1", "#ext-rail"],
   ]) {
-    const { page, errors } = await openApp(t, { width: 1440, height: 900, hash, lang: "zh" });
+    const { page, errors } = await openApp(t, { width: 1440, height: 900, hash, lang: "zh", holdHistory: true });
     await page.locator(railSel).waitFor({ state: "visible" });
     const dots = page.locator(`${railSel} .tr-dot`);
     assert.equal(await dots.count(), 5, `${label}: expected 5 initial dots before prefetch`);
@@ -252,7 +276,7 @@ test("query rail tooltip stays on original item across history reflow until poin
 
     // Wait for lazy history prefetch to expand 5 -> 39 dots under the stationary pointer,
     // plus enough time for Chromium's synthetic hover-update pointerover (~65-100ms).
-    await page.waitForFunction((sel) => document.querySelectorAll(`${sel} .tr-dot`).length === 39, railSel);
+    await growRail(page, railSel);
     await page.waitForTimeout(250);
 
     // Without moving the pointer, tooltip must stay on the original hovered item and not jump vertically.
@@ -292,7 +316,7 @@ test("query rail tooltip stays on original item across history reflow until poin
 });
 
 test("clicking a held query rail tooltip jumps to the shown item, then cursor item after real move", async (t) => {
-  const { page, errors } = await openApp(t, { width: 1440, height: 900, hash: "#/p/w3%3Ap1", lang: "zh" });
+  const { page, errors } = await openApp(t, { width: 1440, height: 900, hash: "#/p/w3%3Ap1", lang: "zh", holdHistory: true });
   await page.locator("#pane-rail").waitFor({ state: "visible" });
   const dots = page.locator("#pane-rail .tr-dot");
   assert.equal(await dots.count(), 5);
@@ -305,7 +329,7 @@ test("clicking a held query rail tooltip jumps to the shown item, then cursor it
   const tip = page.locator("#pane-rail .tr-tip");
   await tip.waitFor({ state: "visible" });
   const beforeQ = (await tip.locator(".tr-tip-q").textContent() || "").trim();
-  await page.waitForFunction(() => document.querySelectorAll("#pane-rail .tr-dot").length === 39);
+  await growRail(page, "#pane-rail");
   await page.waitForTimeout(250);
 
   // Clicking without moving must jump to the original shown item (last mounted message), not the earlier dot under cursor.
@@ -332,7 +356,7 @@ test("clicking a held query rail tooltip jumps to the shown item, then cursor it
 });
 
 test("wheel scrolling a dense query rail releases the held tooltip in a short viewport", async (t) => {
-  const { page, errors } = await openApp(t, { width: 1440, height: 420, hash: "#/p/w3%3Ap1", lang: "zh" });
+  const { page, errors } = await openApp(t, { width: 1440, height: 420, hash: "#/p/w3%3Ap1", lang: "zh", holdHistory: true });
   await page.locator("#pane-rail").waitFor({ state: "visible" });
   const dots = page.locator("#pane-rail .tr-dot");
   assert.equal(await dots.count(), 5);
@@ -345,7 +369,7 @@ test("wheel scrolling a dense query rail releases the held tooltip in a short vi
   const tip = page.locator("#pane-rail .tr-tip");
   await tip.waitFor({ state: "visible" });
   const beforeQ = (await tip.locator(".tr-tip-q").textContent() || "").trim();
-  await page.waitForFunction(() => document.querySelectorAll("#pane-rail .tr-dot").length === 39);
+  await growRail(page, "#pane-rail");
   await page.waitForTimeout(250);
 
   const scrollable = await page.evaluate(() => {
@@ -375,7 +399,7 @@ test("held query rail tooltip updates its index badge from 5/5 to 39/39 after re
     ["pane", "#/p/w3%3Ap1", "#pane-rail"],
     ["external", "#/x/x1", "#ext-rail"],
   ]) {
-    const { page, errors } = await openApp(t, { width: 1440, height: 900, hash, lang: "zh" });
+    const { page, errors } = await openApp(t, { width: 1440, height: 900, hash, lang: "zh", holdHistory: true });
     await page.locator(railSel).waitFor({ state: "visible" });
     const dots = page.locator(`${railSel} .tr-dot`);
     assert.equal(await dots.count(), 5);
@@ -386,7 +410,7 @@ test("held query rail tooltip updates its index badge from 5/5 to 39/39 after re
     await tip.waitFor({ state: "visible" });
     assert.equal((await tip.locator(".tr-tip-idx").textContent() || "").trim(), "5/5", `${label}: initial badge must be 5/5`);
 
-    await page.waitForFunction((sel) => document.querySelectorAll(`${sel} .tr-dot`).length === 39, railSel);
+    await growRail(page, railSel);
     await page.waitForTimeout(250);
 
     assert.equal(await tip.locator(".tr-tip-h.is-solo").count(), 0, `${label}: held tooltip must keep reply`);
@@ -396,7 +420,7 @@ test("held query rail tooltip updates its index badge from 5/5 to 39/39 after re
 });
 
 test("wheel on a non-scrolling held query rail syncs tooltip with the dot under cursor or hides on gap", async (t) => {
-  const { page, errors } = await openApp(t, { width: 1440, height: 900, hash: "#/p/w3%3Ap1", lang: "zh" });
+  const { page, errors } = await openApp(t, { width: 1440, height: 900, hash: "#/p/w3%3Ap1", lang: "zh", holdHistory: true });
   await page.locator("#pane-rail").waitFor({ state: "visible" });
   const dots = page.locator("#pane-rail .tr-dot");
   assert.equal(await dots.count(), 5);
@@ -408,7 +432,7 @@ test("wheel on a non-scrolling held query rail syncs tooltip with the dot under 
 
   const tip = page.locator("#pane-rail .tr-tip");
   await tip.waitFor({ state: "visible" });
-  await page.waitForFunction(() => document.querySelectorAll("#pane-rail .tr-dot").length === 39);
+  await growRail(page, "#pane-rail");
   await page.waitForTimeout(250);
 
   const scrollable = await page.evaluate(() => {
@@ -438,13 +462,13 @@ test("wheel on a non-scrolling held query rail syncs tooltip with the dot under 
   }, underIdx + 1);
 
   // Wheel over a non-dot gap inside .tr-dots while held must hide the tooltip.
-  const { page: page2, errors: errors2 } = await openApp(t, { width: 1440, height: 900, hash: "#/x/x1", lang: "zh" });
+  const { page: page2, errors: errors2 } = await openApp(t, { width: 1440, height: 900, hash: "#/x/x1", lang: "zh", holdHistory: true });
   await page2.locator("#ext-rail").waitFor({ state: "visible" });
   const extLastBox = await page2.locator("#ext-rail .tr-dot").last().boundingBox();
   await page2.mouse.move(extLastBox.x + extLastBox.width / 2, extLastBox.y + extLastBox.height / 2);
   const extTip = page2.locator("#ext-rail .tr-tip");
   await extTip.waitFor({ state: "visible" });
-  await page2.waitForFunction(() => document.querySelectorAll("#ext-rail .tr-dot").length === 39);
+  await growRail(page2, "#ext-rail");
   await page2.waitForTimeout(250);
   await page2.evaluate(() => {
     document.querySelector("#ext-rail .tr-sep-hist").dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 60 }));

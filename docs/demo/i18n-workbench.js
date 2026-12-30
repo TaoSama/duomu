@@ -6,7 +6,6 @@
 
   I.add({
     // Workbench shell, brand, navigation & dialogs
-    "wb.mark": ["工", "W"],
     "wb.title": ["工作台", "Workbench"],
     "wb.backDuomu": ["回到 Duomu", "Back to Duomu"],
     "wb.navAria": ["工作台", "Workbench"],
@@ -32,6 +31,7 @@
     "wb.searchResultsAria": ["搜索结果", "Search results"],
     "wb.kindReadings": ["读数", "Readings"],
     "wb.openWeb": ["打开网页", "Open website"],
+    "wb.badAddress": ["这个网址打不开，去设置里改一下", "This address can't be opened. Fix it in Settings"],
     "wb.agentReadable": ["Agent 可读", "Readable by agents"],
     "wb.searchWorkbench": ["搜索工作台", "Search workbench"],
     "wb.search": ["搜索", "Search"],
@@ -129,10 +129,7 @@
     "wb.snapFailCount": ["{n} 个快照失败", "{n} snapshots failed"],
     "wb.noStatusUpdate": ["暂无状态更新", "No status updates"],
     "wb.settingsDesc": ["模块、分组和给 Agent 的数据", "Modules, groups, and agent data access"],
-    "wb.assistant": ["助手", "Assistant"],
-    "wb.pageAssistant": ["本页助手", "Page assistant"],
     "wb.askDuomu": ["问 Duomu", "Ask Duomu"],
-    "wb.assistantCloseAria": ["关闭本页助手", "Close assistant"],
     "wb.assistantCtx": ["上下文 · ", "Context · "],
     "wb.assistantShare": ["发送摘要", "Send summary"],
     "wb.assistantContinue": ["在 Duomu 里继续", "Continue in Duomu"],
@@ -144,6 +141,8 @@
     "wb.assistantManual": ["（你仍可手动发送）", " (you can still send manually)"],
     "wb.assistantSensitive": [" · 敏感模块：只在你和 Duomu 的对话里可读", " · Sensitive: readable only in your Duomu chat"],
     "wb.assistantSummarize": ["总结一下{title}", "Summarize {title}"],
+    "wb.assistantUnusual": ["有没有异常", "Anything unusual?"],
+    "wb.assistantTodo": ["要我做什么", "What should I do?"],
     "wb.assistantLoading": ["正在读取模块摘要…", "Loading module summary…"],
     "wb.assistantEmpty": ["模块没有返回可读摘要", "No readable summary returned"],
     "wb.assistantDataAt": ["数据时间 {time}", "Data from {time}"],
@@ -394,7 +393,6 @@
     "wb.askLoading": ["正在读取问题…", "Loading question…"],
     "wb.askUncertainErr": ["发送结果未确认，可再次发送同一问题以核对。", "Delivery unconfirmed—send again to verify."],
     "wb.sendSummaryAsk": ["发送摘要给 Duomu？", "Send summary to Duomu?"],
-    "wb.sentDuomuToast": ["已发给 Duomu", "Sent to Duomu"],
     "wb.fileFallback": ["文件", "file"],
 
     // Workbench Messages overview

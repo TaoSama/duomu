@@ -454,3 +454,7 @@ a.kb-src-row:hover { background: var(--bg-2); }
     transform: translate(-50%, -50%);
   }
 }
+@media (max-width: 599.98px) {
+  .kb-set-actions { flex-wrap: nowrap; }
+  .kb-set-actions > .muted { min-width: 0; }
+}

@@ -715,7 +715,7 @@ function populateWorkbenchShell(doc) {
   const ids = [
     "v-wb", "wb-name", "wb-meta", "wb-acts", "wb-nav", "wb-main", "wb-edit", "wb-side-foot", "wb-tabs",
     "wb-switcher", "wb-assistant", "wb-assistant-close",
-    "wb-assistant-question", "wb-assistant-send", "wb-assistant-suggestion", "wb-assistant-share",
+    "wb-assistant-question", "wb-assistant-send", "wb-assistant-suggestions", "wb-assistant-questions", "wb-assistant-retry",
     "wb-assistant-source", "wb-assistant-preview", "wb-assistant-sharing", "wb-assistant-sent",
     "wb-assistant-turns", "wb-assistant-time", "wb-assistant-read-mark",
     "wb-confirm", "wb-extensions", "wb-snooze", "wb-snooze-options",

@@ -314,9 +314,11 @@ test("an account switch observed on inbox refresh clears mounted and cached docu
   const inboxDetails = new Map([
     [id, { detail }],
     ["chat", { detail: { conv: { id: "chat" } } }],
+    ["larkx:chat", { detail: { conv: { id: "larkx:chat", ext: "larkx" } } }],
   ]);
   const closed = [];
   Object.assign(f.context, {
+    inboxPreload: { stop() {} }, forgetClosedInboxConvs() {},
     inboxDetails, inboxCur: id, autoData: { inbox: { channel_sync: { larkx: channel } } },
     api: async () => ({ channel_sync: { larkx: channel } }),
     duomuExt: { learn() {} },
@@ -326,8 +328,8 @@ test("an account switch observed on inbox refresh clears mounted and cached docu
   const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
   const { fetchAuto, activeRequest } = vm.runInContext([
     'const AUTO_PATH = { inbox: "/api/inbox" }; const autoInflight = {}, autoErr = {}; const view = "auto";',
-    'let inboxDocAccount, inboxKnown = {}, inboxLoading = { id: inboxCur }; const tabShell = undefined;',
-    part("  function forgetInboxDocAccount()", "  function forgetInboxExtension("),
+    'let inboxDocAccount, signedInAccount, inboxKnown = {}, inboxLoading = { id: inboxCur }; const tabShell = undefined;',
+    part("  function forgetInboxAccount(", "  function forgetInboxExtension("),
     part("  function fetchAuto(", "  let activeInboxLink"),
     "({fetchAuto, activeRequest: () => inboxLoading})",
   ].join("\n"), f.context);

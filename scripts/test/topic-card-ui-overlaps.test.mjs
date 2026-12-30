@@ -340,9 +340,9 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
       });
       const settle = async () => {
         await page.waitForTimeout(60);
-        await page.evaluate(() => Promise.all(
+        await page.waitForFunction(() => Promise.all(
           [...document.querySelectorAll("#update-bar, #decided")].flatMap((el) => el.getAnimations().map((a) => a.finished.catch(() => {}))),
-        ));
+        ).then(() => true));
         await page.waitForTimeout(40);
       };
       await page.evaluate(() => {

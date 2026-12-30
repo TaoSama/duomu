@@ -632,6 +632,19 @@ func TestDaySummaryMaterialAndLinks(t *testing.T) {
 	}
 }
 
+// The page shortens a decision's title the way it does in the waiting list, so
+// both must start from the same words.
+func TestDaySummaryDecisionTitleIsTheWaitingListsSummary(t *testing.T) {
+	d := newDaySummaryHub(t)
+	text := "Move the nightly export to the morning shift or keep it at night: mornings are quieter"
+	d.st.Entries = []*Entry{{ID: "e1", Role: "collie", Thread: mainThread, Text: text, Options: []string{"Move", "Keep"}, At: daySummaryAt(9, 11, 0)}}
+	d.now = daySummaryAt(9, 12, 0)
+	got := d.daySummaryDecisions(daySummaryDate(d.now))
+	if len(got) != 1 || got[0].Title != text {
+		t.Errorf("got %+v, want one titled %q", got, text)
+	}
+}
+
 func TestDaySummaryCited(t *testing.T) {
 	given := map[string]daySummaryItem{"t1": {id: "t1"}, "c2": {id: "c2"}, "t7": {id: "t7"}, "c7": {id: "c7"}}
 	for source, want := range map[string]string{"t1": "t1", "c1": "t1", "t2": "c2", "[c2]": "c2", "2": "c2",

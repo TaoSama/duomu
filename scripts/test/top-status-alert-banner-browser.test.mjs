@@ -86,6 +86,8 @@ test("4-tier ordering, visuals without text pills, light/dark themes, and 3 view
       assert.ok(info.btnHeights.every((h) => h === 32), `${vp.name}: mobile small buttons match unified 32px (${info.btnHeights})`);
       assert.ok(info.mobileAfterHeights.every((h) => h >= 43.9), `${vp.name}: mobile ::after hit height >=44px (${info.mobileAfterHeights})`);
     }
+    // A page left open keeps working and slows down the start of the next one.
+    await page.context().close();
   }
 });
 
@@ -125,7 +127,10 @@ test("per-row mute, inline snooze capsule 4 presets, reload persistence, escalat
 
   // 4. Reload persistence: both snoozed rows stay hidden across page reload
   await page.reload({ waitUntil: "networkidle" });
-  await page.locator("#top-alert-recall-btn").waitFor({ state: "visible" });
+  // The page first draws a saved snapshot, which keeps the snoozed backup channel but
+  // no resource alerts. The rows and the second snooze come with the hub's answer.
+  for (const sev of ["fatal", "error"]) await page.locator(`#resource-alert-bar .ta-row[data-sev="${sev}"]`).waitFor({ state: "visible" });
+  await page.locator("#top-alert-recall-btn .ta-recall-badge").getByText("2", { exact: true }).waitFor({ state: "visible" });
   assert.equal(await page.locator("#resource-alert-bar .ta-row").count(), 2);
   const sevsAfterReload = await page.locator("#resource-alert-bar .ta-row").evaluateAll((els) => els.map((e) => e.dataset.sev));
   assert.deepEqual(sevsAfterReload, ["fatal", "error"]);

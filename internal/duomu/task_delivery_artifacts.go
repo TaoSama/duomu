@@ -347,7 +347,7 @@ func (a *deliveryArtifacts) read(row []byte, format, cwd string) {
 		p := entry.Payload
 		switch p.Type {
 		case "message":
-			if p.Role == "assistant" && p.Phase != "commentary" {
+			if p.Role == "assistant" && p.Phase != codexCommentary {
 				a.references(cwd, textOf(p.Content))
 			}
 		case "custom_tool_call", "function_call":

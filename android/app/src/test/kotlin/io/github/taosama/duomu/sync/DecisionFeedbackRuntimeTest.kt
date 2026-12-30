@@ -9,7 +9,6 @@ import io.github.taosama.duomu.data.HubApi
 import io.github.taosama.duomu.data.HubCredentials
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -22,6 +21,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -40,6 +40,7 @@ class DecisionFeedbackRuntimeTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val manager get() = requireNotNull(app.getSystemService(NotificationManager::class.java))
     private val options = listOf("继续", "取消")
+    private val runtimes = mutableListOf<CompanionRuntime>()
 
     @Before
     fun setUp() {
@@ -49,6 +50,11 @@ class DecisionFeedbackRuntimeTest {
         if (!WorkManager.isInitialized()) {
             WorkManager.initialize(app, Configuration.Builder().setExecutor(idle).setTaskExecutor(idle).build())
         }
+    }
+
+    @After
+    fun tearDown() {
+        runtimes.forEach { it.shutDown() }
     }
 
     private fun fakeHub() = HubApi(
@@ -68,7 +74,7 @@ class DecisionFeedbackRuntimeTest {
     private fun feedbackCount() = manager.activeNotifications.count { it.tag?.startsWith("collie-decision-feedback/") == true }
 
     private suspend fun pairedRuntime(): Pair<CompanionRuntime, PairedSession> {
-        val runtime = CompanionRuntime(app, fakeHub())
+        val runtime = CompanionRuntime(app, fakeHub()).also { runtimes += it }
         withTimeout(10_000) { runtime.awaitReady() }
         val session = PairedSession(HubCredentials("https://hub.example", "device", "token"))
         runtime.paired.value = session
@@ -100,7 +106,7 @@ class DecisionFeedbackRuntimeTest {
             runtime.lock.unlock()
             withTimeout(10_000) { joinAll(report, unpair) }
             assertEquals("resultFirst=$resultFirst", 0, feedbackCount())
-            runtime.appScope.cancel()
+            runtime.shutDown()
         }
     }
 
@@ -121,7 +127,6 @@ class DecisionFeedbackRuntimeTest {
         // The earlier SuperX tap reporting late cannot bring it back.
         feedback.report(session.scope, "e12", superXTap, DecisionResult.STILL_OPEN, session.scope)
         assertTrue(manager.activeNotifications.none { it.tag?.startsWith("collie-decision-feedback/") == true })
-        runtime.appScope.cancel()
     }
 
     @Test
@@ -137,6 +142,5 @@ class DecisionFeedbackRuntimeTest {
         runtime.renderSurfaces()
 
         assertEquals(0, feedbackCount())
-        runtime.appScope.cancel()
     }
 }

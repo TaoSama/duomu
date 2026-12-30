@@ -49,7 +49,7 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		return now.Sub(m.clearAt) < backgroundFooterGrace
 	}
 	sp.markWorkerPostReportWorkLocked(name)
-	m.clearAt = time.Time{}
+	m.clearAt, m.Open = time.Time{}, false
 	m.StopAt = time.Time{} // active background progress invalidates the earlier turn-stop anchor
 	if h := progressHash(r.Text); h != m.Hash {
 		m.Hash, m.Since = h, now
@@ -142,10 +142,16 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 	if interrupted {
 		failure = "AI 起草已中断"
 	} else {
-		text = sp.convLastReply(ctx, &snapshot, "")
+		reply := sp.convLastReplyDetails(ctx, &snapshot, "")
+		text = reply.text
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
 			sp.markWorkerRuntimeError(w)
 			failure = "agent 出错：" + clip(msg, 200)
+		} else if reply.turn == turnOpen {
+			sp.mu.Lock()
+			sp.awaitOpenTurnLocked(w, &snapshot)
+			sp.mu.Unlock()
+			return
 		} else if strings.TrimSpace(text) == "" {
 			failure = "没取到 agent 生成的草稿"
 		}

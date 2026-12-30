@@ -20,6 +20,9 @@ type TranscriptLoc struct {
 	Slot string `json:"slot,omitempty"` // "" (body) | "tool_in" | "tool_out"
 }
 
+// codexCommentary is the phase of what Codex says on its way to an answer.
+const codexCommentary = "commentary"
+
 // Message is one entry of the conversation view that wraps an agent terminal.
 type Message struct {
 	Kind string `json:"kind"` // user | assistant | tool | ask | compaction | retry
@@ -1781,6 +1784,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			actualSession = reqSession
 		}
 		if tr := s.transcriptFor("last:"+id, id, info.Agent, map[string]*transcript{}); tr != nil {
+			turn := tr.turnState()
 			loadErr := tr.load(r.Context(), nil, false)
 			if loadErr != nil {
 				log.Printf("duomu: read latest message: %v", loadErr)
@@ -1790,6 +1794,9 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					})
 					return
 				}
+			}
+			if turn != turnUnmarked && loadErr == nil {
+				w.Header().Set(nodeTurnHeader, string(turn))
 			}
 			text, noReply := "", false
 			toolErr := false

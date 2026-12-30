@@ -173,6 +173,7 @@ function barRuntimeFixture() {
       if (sel === ":focus-visible") return this.focusVisible;
       if (sel === "#ptx-bar") return this.id === "ptx-bar";
       if (sel === ".ptx-bar-panel") return this.classList.contains("ptx-bar-panel");
+      if (sel === ".ptx-chip-x") return this.classList.contains("ptx-chip-x");
       if (/^\[data-[a-z-]+\]$/.test(sel)) return this.attrs.has(sel.slice(1, -1));
       return false;
     }
@@ -182,17 +183,22 @@ function barRuntimeFixture() {
   }
 
   let chipsEl = null, chipMap = new Map(), eyeEl = null, toggleEl = null, panelEl = null, panelAllEl = null, panelRows = new Map();
-  const chipLayout = { scrollWidth: 520, clientWidth: 240, chipOffsets: { "话题甲": [0, 80], "话题乙": [260, 340], "远端话题": [420, 500] } };
+  const chipLayout = { scrollWidth: 520, clientWidth: 240, slotOffsets: [[0, 80], [260, 340], [420, 500]] };
   function syncBarDOM(barEl) {
     barEl.children = [];
     chipsEl = new El("div"); chipsEl.className = "ptx-chips";
     chipsEl.scrollWidth = chipLayout.scrollWidth; chipsEl.clientWidth = chipLayout.clientWidth;
     chipsEl._rect = { left: 0, right: chipLayout.clientWidth, top: 0, bottom: 44, width: chipLayout.clientWidth, height: 44 };
     chipMap = new Map();
+    let idx = 0;
     for (const m of barEl._innerHTML.matchAll(/<button type="button" class="(ptx-chip[^"]*)" data-ptx-filter="([^"]*)"/g)) {
       const btn = new El("button"); btn.className = m[1]; btn.setAttribute("data-ptx-filter", m[2]); btn.dataset.ptxFilter = m[2];
-      const [l, r] = chipLayout.chipOffsets[m[2]] || [0, 80];
+      const [l, r] = chipLayout.slotOffsets[idx++] || [0, 80];
       btn._rectFn = () => ({ left: l - chipsEl.scrollLeft, right: r - chipsEl.scrollLeft, top: 0, bottom: 44, width: r - l, height: 44 });
+      if (btn.classList.contains("on")) {
+        const xSpan = new El("span"); xSpan.className = "ptx-chip-x";
+        btn.append(xSpan); btn._xSpan = xSpan;
+      }
       chipsEl.append(btn); chipMap.set(m[2], btn);
     }
     chipsEl._q = (sel) => sel === ".ptx-chip.on" ? [...chipMap.values()].find((b) => b.classList.contains("on")) || null : null;
@@ -308,10 +314,11 @@ function barRuntimeFixture() {
   shared.paintTopics();
 
   const bar = composer.children.find((c) => c.id === "ptx-bar");
-  const click = (target) => {
-    const ev = { target, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} };
+  const click = (target, extra = {}) => {
+    const ev = { target, detail: 0, clientX: 0, clientY: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...extra };
     for (const fn of listeners.get("click:true") || []) fn(ev);
     for (const fn of listeners.get("click:false") || []) fn(ev);
+    return ev;
   };
   return {
     El, bar, row1, row2, opt1, chipLayout, shared, click,
@@ -412,20 +419,24 @@ test("topic bar runtime: keyboard exit from panel or note focuses visible origin
   assert.equal(f.chips.scrollLeft, 0);
   assert.equal(f.activeEl, f.chipMap.get("话题甲"), "keyboard exit from panel top row must focus original chip when fully visible");
 
-  // 2. Scroll right so 话题乙 (260..340) is visible (at 60..140) and 话题甲 (0..80) is off-screen to the left.
+  // 2. Scroll right so 话题乙 (slot 1: 260..340) is visible (at 60..140); keyboard Enter promotes it to slot 0, resets scrollLeft to 0, and keeps focus on 话题乙.
   f.chips.scrollLeft = 200;
   f.chips.fireScroll();
   const chipB = f.chipMap.get("话题乙");
   f.setActive(chipB, true);
   f.click(chipB);
-  assert.equal(f.chips.scrollLeft, 200);
-  assert.equal(f.activeEl, f.chipMap.get("话题乙"));
+  assert.equal(f.chips.scrollLeft, 0, "selecting a scrolled-right topic must scroll bar back to reveal leftmost selected chip");
+  assert.equal([...f.chipMap.keys()][0], "话题乙");
+  assert.equal(f.activeEl, f.chipMap.get("话题乙"), "keyboard focus must follow selected chip to leftmost position");
 
-  // Panel top "全部对话" while 话题乙 is fully visible -> returns focus to 话题乙 and preserves scrollLeft=200.
+  // Scroll right to 200 so 话题乙's original slot (260..340) will be visible on exit, then clear via panel top "全部对话".
+  f.chips.scrollLeft = 200;
+  f.chips.fireScroll();
   f.click(f.toggleEl);
   f.setActive(f.panelAllEl, true);
   f.click(f.panelAllEl);
   assert.equal(f.chips.scrollLeft, 200);
+  assert.equal([...f.chipMap.keys()][1], "话题乙");
   assert.equal(f.activeEl, f.chipMap.get("话题乙"), "keyboard exit from panel top row must focus scrolled-right visible original chip");
 
   // 3. Select 话题甲, scroll right so 话题甲 is off-screen (-280..-200), keyboard Enter on panel top "全部对话" -> falls back to fixed-visible toggle.
@@ -454,6 +465,46 @@ test("topic bar runtime: keyboard exit from panel or note focuses visible origin
   f.chips.clientWidth = 240;
   f.resize();
   assert.equal(f.chips.classList.contains("at-end"), true);
+});
+
+test("topic bar runtime: double-click and rapid clicks after chip shift never trigger the newly shifted-in chip", () => {
+  const f = barRuntimeFixture();
+  // Click 话题乙 at slot 1 (x=290, y=22): it promotes to slot 0 and 话题甲 shifts into slot 1.
+  f.click(f.chipMap.get("话题乙"), { detail: 1, clientX: 290, clientY: 22 });
+  assert.equal(f.shared.topicFilter, "话题乙");
+  assert.deepEqual([...f.chipMap.keys()].slice(0, 2), ["话题乙", "话题甲"]);
+
+  // Immediate 2nd click at same pointer spot hits 话题甲 (shifted into slot 1) -> must be ignored.
+  const ev2 = f.click(f.chipMap.get("话题甲"), { detail: 2, clientX: 292, clientY: 23 });
+  assert.equal(ev2.defaultPrevented, true);
+  assert.equal(f.shared.topicFilter, "话题乙");
+
+  // Moving >8px onto another chip (even just 12px away, adjacent chip) succeeds immediately.
+  f.click(f.chipMap.get("话题甲"), { detail: 1, clientX: 304, clientY: 22 });
+  assert.equal(f.shared.topicFilter, "话题甲");
+
+  // Select 话题乙 again, then double-click 话题乙 at slot 0 (x=40) to clear: 话题甲 slides into slot 0 and must not be triggered by click 2.
+  f.click(f.chipMap.get("话题乙"), { detail: 1, clientX: 290, clientY: 22 });
+  assert.equal(f.shared.topicFilter, "话题乙");
+  f.click(f.chipMap.get("话题乙"), { detail: 1, clientX: 40, clientY: 22 });
+  assert.equal(f.shared.topicFilter, "");
+  const evClear2 = f.click(f.chipMap.get("话题甲"), { detail: 2, clientX: 42, clientY: 22 });
+  assert.equal(evClear2.defaultPrevented, true);
+  assert.equal(f.shared.topicFilter, "");
+
+  // When a scrolled chip shifts left and its new box still overlaps the tap point, rapid second tap in place on chip body is blocked,
+  // while explicitly clicking .ptx-chip-x (×) always passes through.
+  const f2 = barRuntimeFixture();
+  f2.chips.scrollLeft = 220;
+  f2.chips.fireScroll();
+  f2.click(f2.chipMap.get("话题乙"), { detail: 1, clientX: 65, clientY: 22 });
+  assert.equal(f2.shared.topicFilter, "话题乙");
+  const evOverlap2 = f2.click(f2.chipMap.get("话题乙"), { detail: 1, clientX: 66, clientY: 22 });
+  assert.equal(evOverlap2.defaultPrevented, true);
+  assert.equal(f2.shared.topicFilter, "话题乙");
+  const evX = f2.click(f2.chipMap.get("话题乙")._xSpan, { detail: 1, clientX: 66, clientY: 22 });
+  assert.equal(evX.defaultPrevented, false);
+  assert.equal(f2.shared.topicFilter, "");
 });
 
 test("topic bar CSS: matches target tokens, restores droplet fill, caps panel height at 300px, and enforces 44x44px touch targets", () => {

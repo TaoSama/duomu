@@ -10,8 +10,11 @@ duomuApp.register(function* (shared) {
     get jumpToInboxUnread() { return jumpToInboxUnread; },
     get highlightInboxMessage() { return highlightInboxMessage; },
     get inboxLoading() { return inboxLoading; }, set inboxLoading(value) { inboxLoading = value; },
+    get expireClosedInboxConvs() { return expireClosedInboxConvs; },
+    get forgetClosedInboxConvs() { return forgetClosedInboxConvs; },
     get invalidateInboxConvs() { return invalidateInboxConvs; },
     get loadConv() { return loadConv; },
+    get preloadInboxConv() { return preloadInboxConv; },
     get openingReadsAll() { return openingReadsAll; },
     get retryInboxConv() { return retryInboxConv; },
     get setConv() { return setConv; },
@@ -19,7 +22,7 @@ duomuApp.register(function* (shared) {
     get refreshExtAvatar() { return refreshExtAvatar; },
     get clearInboxDetails() { return clearInboxDetails; },
     get forgetInboxExtension() { return forgetInboxExtension; },
-    get forgetInboxDocAccount() { return forgetInboxDocAccount; },
+    get forgetInboxAccount() { return forgetInboxAccount; },
     get hooksSub() { return hooksSub; },
     get botSettingsOpen() { return botSettingsOpen; },
     get refreshBotAgent() { return refreshBotAgent; },
@@ -237,8 +240,8 @@ duomuApp.register(function* (shared) {
   }
   // Without a read boundary, opening a conversation marks all of it read. That
   // takes messages on screen, and an answer that came at once: after a second
-  // try nobody can say the reader was still looking.
-  const openingReadsAll = (d) => !!d?.msgs?.length && !d.retried && d.conv.kind !== "doc" && !d.history_unavailable &&
+  // try nobody can say the reader was still looking. A kept copy is no answer.
+  const openingReadsAll = (d) => !!d?.msgs?.length && !d.retried && !d.kept && d.conv.kind !== "doc" && !d.history_unavailable &&
     (!d.history?.read || !d.conv.read_source);
   let inboxLoading = null;
   let inboxConvEpoch = 0;
@@ -255,6 +258,65 @@ duomuApp.register(function* (shared) {
       }
     }
     return invalidatedLoadingCur;
+  }
+  const KEPT_CONVS = 30, KEPT_CHARS = 4_000_000;
+  // A chat Duomu does not handle is never read ahead. One the person opened stays
+  // in this page's memory for a few minutes, and nowhere else.
+  const CLOSED_KEEP_MS = 5 * 60_000;
+  let closedTimer = 0;
+  function expireClosedInboxConvs() {
+    clearTimeout(closedTimer);
+    closedTimer = 0;
+    let oldest = -1;
+    for (const [id, entry] of shared.inboxDetails) {
+      if (entry.detail.conv.on) continue;
+      const age = Date.now() - entry.at;
+      if (age >= CLOSED_KEEP_MS) shared.inboxDetails.delete(id);
+      else oldest = Math.max(oldest, age);
+    }
+    if (oldest >= 0) closedTimer = setTimeout(expireClosedInboxConvs, CLOSED_KEEP_MS - oldest);
+  }
+  // account: who was signed in when the read began.
+  function keepInboxDetail(id, detail, sourceName, account) {
+    const kept = shared.inboxDetails;
+    kept.delete(id);
+    // The answer may be from before the switch was turned, or another account signed in.
+    if (account !== (0, shared.inboxAccount)(id) || !!detail.conv.on !== !!(listed(id) || detail.conv).on) return;
+    kept.set(id, { detail, sourceName, account, at: Date.now(), chars: JSON.stringify(detail).length });
+    let chars = 0;
+    for (const entry of kept.values()) chars += entry.chars;
+    for (const [oldest, entry] of kept) {
+      if (kept.size <= KEPT_CONVS && chars <= KEPT_CHARS) break;
+      kept.delete(oldest);
+      chars -= entry.chars;
+    }
+    if (!detail.conv.on && !closedTimer) expireClosedInboxConvs();
+  }
+  function forgetInboxConv(id) {
+    shared.inboxDetails.delete(id);
+    shared.inboxPreload.drop(id);
+  }
+  // The list just read may say that a chat was switched off, here or on another device.
+  function forgetClosedInboxConvs(convs) {
+    for (const { id, on } of convs || []) {
+      if (on) continue;
+      shared.inboxPreload.drop(id);
+      if (shared.inboxDetails.get(id)?.detail.conv.on) shared.inboxDetails.delete(id);
+    }
+  }
+  const listed = (id) => shared.autoData.inbox?.convs?.find((conv) => conv.id === id);
+  const listName = (id) => listed(id)?.name;
+  // Reads a conversation nobody has opened. The hub answers without taking note
+  // of it, and nothing but the kept copy changes here.
+  async function preloadInboxConv(id, signal) {
+    const lang = localizedLarkConv(id) ? inboxLang() : "", version = inboxConvVersions.get(id) || 0, account = (0, shared.inboxAccount)(id);
+    const d = await (0, shared.api)(inboxConvURL(id, lang) + "&prefetch=1", { signal });
+    if (d.history_unavailable) throw new Error("history unavailable"); // it pauses, as after any failure
+    if (signal.aborted || d.conv?.id !== id || !d.conv.on || (inboxConvVersions.get(id) || 0) !== version ||
+        (lang && lang !== inboxLang())) return;
+    d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
+    if (lang) d.inboxLang = lang;
+    keepInboxDetail(id, d, lang ? listName(id) : undefined, account);
   }
   // 重试: the read under way is given up, and what the new one brings came of a second try.
   function retryInboxConv() {
@@ -275,7 +337,7 @@ duomuApp.register(function* (shared) {
     const lang = localizedLarkConv(id) ? inboxLang() : "";
     const version = inboxConvVersions.get(id) || 0;
     if (inboxLoading?.id === id && inboxLoading.lang === lang && inboxLoading.version === version && (!openDoc || inboxLoading.openDoc)) return inboxLoading.promise;
-    const sourceName = lang ? shared.autoData.inbox?.convs?.find((conv) => conv.id === id)?.name : undefined;
+    const sourceName = lang ? listName(id) : undefined, account = (0, shared.inboxAccount)(id);
     const request = { id, openDoc, lang, version, controller: new AbortController() };
     const { signal } = request.controller;
     const stale = () => id !== shared.inboxCur || inboxLoading !== request || (inboxConvVersions.get(id) || 0) !== version;
@@ -287,6 +349,7 @@ duomuApp.register(function* (shared) {
       shared.inboxLoadSlow = true;
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
     }, INBOX_CONV_SLOW_MS);
+    shared.inboxPreload.drop(id); // from here on only this read may keep what it brings
     const fresh = openDoc
       ? readConv(url.replace("/conv?", "/conv/open?"), { method: "POST", signal }, () => false, waiting ? INBOX_CONV_TRY_MS.slice(0, 1) : undefined)
       : readConv(url, { signal }, () => !stale(), waiting ? INBOX_CONV_TRY_MS : undefined);
@@ -324,8 +387,7 @@ duomuApp.register(function* (shared) {
       if (lang) d.inboxLang = lang;
       shared.inboxDetails.delete(id);
       if (!d.history_unavailable || d.history_loaded) { // a kept window reopens with the failure still shown
-        shared.inboxDetails.set(id, { detail: d, sourceName, until: Date.now() + shared.INBOX_DETAIL_TTL_MS });
-        if (shared.inboxDetails.size > shared.INBOX_DETAIL_CACHE_SIZE) shared.inboxDetails.delete(shared.inboxDetails.keys().next().value);
+        keepInboxDetail(id, d, sourceName, account);
       }
       if (!shared.inboxOlder?.paged && !shared.inboxOlder?.loading && !d.history_unavailable && shared.inboxOlder?.next !== d.history?.next) {
         shared.inboxOlderPrefetch.cancel();
@@ -357,7 +419,11 @@ duomuApp.register(function* (shared) {
         if (shared.inboxDetail) shared.inboxPreview = { conv: shared.inboxDetail.conv };
         shared.inboxDetail = null;
         shared.inboxLoadError = readErrorText(err);
-      } else console.debug("refreshing conversation:", err.message);
+      } else {
+        console.debug("refreshing conversation:", err.message);
+        // The list already shows something newer than this copy: say that it is missing.
+        if (shared.inboxDetail.behind) shared.inboxDetail = { ...shared.inboxDetail, history_unavailable: true, history_loaded: true };
+      }
       return false;
     }).finally(() => {
       clearTimeout(slow);
@@ -371,8 +437,11 @@ duomuApp.register(function* (shared) {
     const id = shared.inboxCur;
     try {
       await (0, shared.api)("/api/inbox/conv", { body: { id, ...body } });
-      shared.inboxDetails.delete(id);
-      if (id === shared.inboxCur) inboxLoading = null;
+      forgetInboxConv(id);
+      if (id === shared.inboxCur) {
+        inboxLoading?.controller?.abort();
+        inboxLoading = null;
+      }
       await Promise.all([id === shared.inboxCur && loadConv(), (0, shared.fetchAuto)("inbox")]);
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, id !== shared.inboxCur);
     } catch (err) { (0, shared.toast)(err.message, "attn"); }
@@ -408,6 +477,7 @@ duomuApp.register(function* (shared) {
     (0, shared.drawAuto)(shared.autoData.settings);
   }
   function clearInboxDetails(ext) {
+    shared.inboxPreload.stop();
     for (const [id, cached] of shared.inboxDetails) {
       if (cached.detail.conv.ext === ext) shared.inboxDetails.delete(id);
     }
@@ -449,17 +519,20 @@ duomuApp.register(function* (shared) {
       }
     });
   });
-  function forgetInboxDocAccount() {
-    for (const [id, cached] of shared.inboxDetails) {
-      if (cached.detail.conv.kind === "doc") shared.inboxDetails.delete(id);
-    }
+  function forgetInboxAccount(switched = false) {
+    shared.inboxPreload.stop();
+    // Chats too: both accounts may be in the same one.
+    for (const id of [...shared.inboxDetails.keys()]) if (id.startsWith("larkx:")) shared.inboxDetails.delete(id);
     window.duomuInboxDocs?.clear();
-    if (inboxLoading?.id.startsWith("larkx:doc:")) inboxLoading = null;
-    if (shared.inboxCur.startsWith("larkx:doc:")) (0, shared.closeInboxConv)(true, false);
+    if (inboxLoading?.id.startsWith("larkx:")) {
+      inboxLoading.controller?.abort();
+      inboxLoading = null;
+    }
+    if (shared.inboxCur.startsWith(switched ? "larkx:" : "larkx:doc:")) (0, shared.closeInboxConv)(true, false);
   }
   function forgetInboxExtension(ext) {
     clearInboxDetails(ext);
-    if (ext === "larkx") forgetInboxDocAccount();
+    if (ext === "larkx") forgetInboxAccount();
     if (inboxLoading?.id.startsWith(ext + ":")) inboxLoading = null;
     if (shared.inboxCur.startsWith(ext + ":")) (0, shared.closeInboxConv)(true);
   }

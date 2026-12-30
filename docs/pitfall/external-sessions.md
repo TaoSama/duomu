@@ -52,6 +52,13 @@ Antigravity 桌面 App 的 `conversation_summaries.db` 也列出 agy CLI 起的�
 
 新版 Codex CLI 与 Codex 桌面版共享 `~/.codex` 和共享 `app-server` 后台（`app-server-control.sock`）。rollout 由后台进程打开写入，CLI TUI 进程不持有 `.jsonl` 写句柄，`locateExternal` 没法通过 `lsof` 绑定到 session ID；同时共享后台在 `state_*.sqlite` 里给该线程记的是 `source = 'vscode'` 与后台启动者的 `originator`（如 `Codex Desktop`、旧客户端标识或空值），因此 `codexAppRows` 会把它识别成「Codex 桌面版」，并因 `codexDaemonHas` 命中而直接走共享后台与 CLI 实时收发。独立运行的 Codex CLI 记为 `source = 'cli'`，`codexAppRows` 同时读 `source IN ('vscode', 'cli')` 并把 `source = 'cli'` 标为 `codex` / `surface = "cli"`，有共享后台时走 `send_via = "queue-cli"`，无共享后台时只读并保留手动接管。
 
+Mac 上由 Duomu 启动的 Codex 都带 `--no-daemon`（`codex_mac.go`）。共享后台执行的命令不在 herdr 的启动链里，系统会按 `fd`、`rg` 逐个弹文件夹授权。herdr 重启后自己拼的 `codex resume` 不带这个参数，所以 Duomu 每次看到新的会话 ID，都用 `pane.report_agent_session` 把恢复命令告诉它。注意：
+
+- 参数写两次，或和 `--remote` 一起用，Codex 都会报错退出；写在 `--` 后面则变成提示词。启动前按 shell 实际展开的顺序检查别名，嵌套别名也算。别名里有 `--`、变量，或读不到别名时就不加，照旧启动，系统可能再弹授权。
+- 只给 Duomu 启动、前台确实是带这个参数的 Codex 的面板写恢复命令；对不上就等下一轮再查，用户自己开的会话不动。
+- 需要认识这个参数的 Codex：0.172.0 支持，0.153.4 不支持，启动会直接报错。Mac 上的旧版要先升级。
+- 共享后台打开过的会话，关掉界面后几分钟内仍被它占着。这时用 `--no-daemon` 恢复会提示在别处打开，等它放开后按 `r`。
+
 ## 没有 Antigravity App 的电脑读 CLI 自己的索引
 
 App 的 `~/.gemini/antigravity/conversation_summaries.db` 也列出 CLI 起的会话，所以有它的电脑只读它，不再读 CLI 的，免得同一个会话列两次。Linux 上没有 App，`agyDesktopRows`（`internal/duomu/desktop.go`）改读 CLI 自己的 `~/.gemini/antigravity-cli/conversation_summaries.db`。这样在 herdr 外起的、已经结束的 CLI 会话也能列出来，并能在 herdr 里继续。两份索引的表结构相同，但 CLI 在自己的索引里不填 `source`，所以从它读出的行都按 CLI 的会话算。空会话（`step_count = 0`）照样不列。CLI 的索引里还可能留着会话已被删掉的行，这种行既打不开也续不上，所以找不到 `brain/<id>/…/transcript.jsonl` 的行也不列。

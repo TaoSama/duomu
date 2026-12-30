@@ -332,7 +332,7 @@ func TestWorkbenchSaveTokensAndPurge(t *testing.T) {
 	if err := wb.save(cfg, []string{"books"}); err != nil {
 		t.Fatal(err)
 	}
-	if tok, _ := wb.token("books"); tok != "" {
+	if tok, _ := wb.token(books); tok != "" {
 		t.Fatal("token kept for a removed module")
 	}
 	if _, err := os.Stat(wb.modDir("books")); !os.IsNotExist(err) {

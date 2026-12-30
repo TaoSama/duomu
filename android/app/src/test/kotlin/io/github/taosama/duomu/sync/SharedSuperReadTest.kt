@@ -58,7 +58,7 @@ class SharedSuperReadTest {
 
     @After
     fun tearDown() {
-        runtime?.appScope?.cancel()
+        runtime?.shutDown()
     }
 
     private fun superPayload(ids: List<String>) = JSONObject().put(

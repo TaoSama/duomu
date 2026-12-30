@@ -2,7 +2,7 @@
 // computers, long names, larger text and any sidebar width.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { SCREENS, eachPage, kind, launch, openApp, settle } from "./ui-invariants/crawl.mjs";
+import { SCREENS, eachPage, kind, launch, openApp, openTabs, settle } from "./ui-invariants/crawl.mjs";
 import { COMPUTERS, crowd, scaleText } from "./ui-invariants/crowded.mjs";
 import { finish, reached, report } from "./ui-invariants/pages.mjs";
 
@@ -33,7 +33,7 @@ for (const width of [222, 268, 360]) {
 
 for (const name of ["phone", "foldable", "desktop"]) {
   test(`${name}: no page hides an option when it is crowded`, async (t) => {
-    const opened = await Promise.all([1, 2, 3].map(() => openApp(app, SCREENS[name])));
+    const opened = await openTabs(app, SCREENS[name], 3);
     t.after(() => Promise.all(opened.map((o) => o.context.close())));
     await Promise.all(opened.map((o) => scaleText(o.page, TEXT_SCALES.at(-1))));
     const found = [];

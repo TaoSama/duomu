@@ -20,8 +20,6 @@ duomuApp.register(function* (shared) {
     get signupAvatar() { return signupAvatar; }, set signupAvatar(value) { signupAvatar = value; },
     get inboxDetails() { return inboxDetails; },
     get inboxOlder() { return inboxOlder; }, set inboxOlder(value) { inboxOlder = value; },
-    get INBOX_DETAIL_CACHE_SIZE() { return INBOX_DETAIL_CACHE_SIZE; },
-    get INBOX_DETAIL_TTL_MS() { return INBOX_DETAIL_TTL_MS; },
     get inboxQuery() { return inboxQuery; }, set inboxQuery(value) { inboxQuery = value; },
     get inboxHelpOpen() { return inboxHelpOpen; }, set inboxHelpOpen(value) { inboxHelpOpen = value; },
     get inboxCfgOpen() { return inboxCfgOpen; }, set inboxCfgOpen(value) { inboxCfgOpen = value; },
@@ -123,10 +121,9 @@ duomuApp.register(function* (shared) {
   let botWizard = null;
   const botPersonal = new Map(), botAgents = new Map();
   let signupAvatar = null;
+  // Conversations read before, by id, oldest first. Only in this page's memory: gone on reload and sign-out.
   const inboxDetails = new Map();
   let inboxOlder = null;
-  const INBOX_DETAIL_CACHE_SIZE = 20;
-  const INBOX_DETAIL_TTL_MS = 5 * 60_000;
   let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
   let inboxSearchTimer, inboxSearchRequest, inboxSearchMatches = new Set();
   let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "", inboxAiFooter = true, inboxAiFooterManual = false;
@@ -200,10 +197,13 @@ duomuApp.register(function* (shared) {
     },
     commit: commitInboxConv,
   });
+  // Everything that tells the source how far someone read goes through here. A
+  // kept copy is not what the conversation holds now, so it counts for nothing,
+  // and neither does the answer to the read until it is drawn over that copy.
   function inboxReadView() {
-    if (!inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
+    if (!shared.inboxShown || shared.inboxShown.kept || !inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
     const list = (0, shared.$)("#inbox-detail .conv-msgs");
-    return list && inboxDetail ? { detail: inboxDetail, list } : null;
+    return list ? { detail: inboxDetail, list } : null;
   }
   async function writeInboxRead(id, message, seenIds = [], seenOnly = false) {
     const body = { id, message_id: message.id, position: message.inbox_position };
@@ -259,7 +259,7 @@ duomuApp.register(function* (shared) {
   function engageInboxPreview() {
     if (!inboxPreviewSelection) return;
     inboxPreviewSelection = false;
-    if ((0, shared.openingReadsAll)(inboxDetail)) inboxList.seen(inboxCur);
+    if ((0, shared.openingReadsAll)(shared.inboxShown)) inboxList.seen(inboxCur);
     scheduleInboxReads();
   }
   const showGitHubInbox = () => inboxOpen() && selectedInboxChannel() === "github" && !!shared.autoData.inbox?.channels?.github;

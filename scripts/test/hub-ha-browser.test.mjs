@@ -9,6 +9,7 @@
 // - Design System: 1440 desktop 32-34px controls, 1024 coarse pointer >=44px & 16px inputs,
 //   720 foldable, 390 mobile bottom drawer & form >=44px & 0 horizontal overflow, light/dark themes
 // - Outage recovery shell with 4-step out-of-band cold start guide
+import { measureBannerRow } from "./touch-hit-helper.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -592,7 +593,11 @@ test("single primary shows read-only Router in chat and Connect, confirms each a
   assert.ok((await banner.innerText()).includes(reason));
   assert.equal(await banner.locator("img").count(), 0);
   assert.ok(await banner.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await banner.locator("button").click();
+  assert.deepEqual(await banner.locator(".ha-ta-row").evaluate(measureBannerRow),
+    { ellipsis: true, oneRow: true, separate: true });
+  await banner.locator(".ha-ta-main").tap();
+  await page.locator("#toasts .toast").filter({ hasText: reason }).waitFor();
+  await banner.locator('[data-ha-act="pop-goto-connect"]').click();
   const verify = page.locator('#ha-connect-card [data-ha-act="verify-router"]');
   await verify.click();
   const prompt = page.locator("#ask[open] #ask-text");

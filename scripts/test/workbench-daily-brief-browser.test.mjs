@@ -22,7 +22,10 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
+// One page at a time: those left open keep running and slow every later one.
+let shown;
 async function openToday(t, { width = 390, height = 844, mobile = width < 600, touch = width <= 760, lang = "zh", query = "" } = {}) {
+  await shown?.close();
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -32,6 +35,7 @@ async function openToday(t, { width = 390, height = 844, mobile = width < 600, t
     serviceWorkers: "block",
     reducedMotion: "reduce",
   });
+  shown = context;
   t.after(() => context.close());
   const errors = [];
   await context.route("**/*", (route) => route.abort());
@@ -49,6 +53,31 @@ async function openToday(t, { width = 390, height = 844, mobile = width < 600, t
   t.after(() => assert.deepEqual(errors, [], "unexpected page errors"));
   return page;
 }
+
+// When the hub's answer was last put on the card: the card keeps it for the next visit.
+const lastAnswer = () => Math.max(0, ...Object.keys(localStorage)
+  .filter((k) => k.startsWith("duomu.wbDayBrief.v1:"))
+  .flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).views).map((v) => v.at)));
+
+// The height of the card once an answer later than the given one is drawn.
+async function heightAfterAnswer(page, since = 0) {
+  await page.waitForFunction(`(${lastAnswer})() > ${since}`);
+  return page.locator(".wb-agenda-brief:not(.is-brief-loading)").evaluate((card) => +card.getBoundingClientRect().height.toFixed(2));
+}
+
+// Keeps the refresh going until page.evaluate(() => window.endRefresh()): then it
+// is refused with that text, or without one the connection is lost.
+const holdRefresh = (page, refusal = "") => page.evaluate((error) => {
+  const held = new Promise((resolve) => { window.endRefresh = resolve; });
+  const orig = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const u = typeof input === "string" ? input : input.url;
+    if (!u.includes("/api/wb/day-summary/refresh")) return orig(input, init);
+    await held;
+    if (!error) throw new TypeError("Failed to fetch while offline on this device");
+    return Response.json({ code: "too_soon", error }, { status: 429 });
+  };
+}, refusal);
 
 test("daily brief title row stays pixel-identical to legacy briefHTML across 390, 673, and 1440", async (t) => {
   for (const [width, height] of [[390, 844], [673, 740], [1440, 900]]) {
@@ -91,8 +120,7 @@ test("interactive flows: refresh, yesterday final, unconfigured dismiss & config
   assert.match(await page.locator(".wb-brief-stamp").innerText(), /^截至 \d{2}:\d{2}$/);
   assert.equal(await page.locator(".wb-brief-list li").count(), 3);
   await page.click("[data-wb-brief-refresh]");
-  await page.waitForTimeout(80);
-  assert.match(await page.locator(".wb-brief-stamp").innerText(), /^截至 \d{2}:\d{2}$/);
+  assert.match(await page.locator(".wb-brief-stamp:not(.is-busy)").innerText(), /^截至 \d{2}:\d{2}$/);
 
   // Yesterday: finalized time, zero refresh buttons
   await page.click('.wb-agenda-mobile-days [data-wb-agenda-day="-1"]');
@@ -254,21 +282,12 @@ test("workbench settings model card: 去选择 jump, save clears Today reminder,
 test("R1 P1-4/P1-5/P1-6/P1-7/P2-3: 0px height jumps, non-overlapping mobile touch targets, long-word wrap, old-hub 0px settings jump, EN wrap", async (t) => {
   // P1-4: 0px height jump across ready -> writing -> 429 cooldown & error
   const pH = await openToday(t, { width: 390, height: 844, lang: "zh" });
-  const hReady = await pH.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
-  await pH.evaluate(() => {
-    const orig = window.fetch.bind(window);
-    window.fetch = async (input, init) => {
-      const u = typeof input === "string" ? input : input.url;
-      if (u.includes("/api/wb/day-summary/refresh")) {
-        await new Promise((r) => setTimeout(r, 120));
-        return new Response(JSON.stringify({ code: "too_soon", error: "刚更新过，稍后再试" }), { status: 429, headers: { "Content-Type": "application/json" } });
-      }
-      return orig(input, init);
-    };
-  });
+  const hReady = await heightAfterAnswer(pH);
+  await holdRefresh(pH, "刚更新过，稍后再试");
   await pH.click("[data-wb-brief-refresh]");
   await pH.waitForSelector(".wb-brief-stamp.is-busy");
   const hWriting = await pH.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
+  await pH.evaluate(() => window.endRefresh());
   await pH.waitForSelector("[data-wb-brief-refresh]");
   const hAfter429 = await pH.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
   assert.ok(Math.abs(hWriting - hReady) <= 0.5, `ready->writing height jump: ${hReady} -> ${hWriting}`);
@@ -276,18 +295,8 @@ test("R1 P1-4/P1-5/P1-6/P1-7/P2-3: 0px height jumps, non-overlapping mobile touc
 
   // P1-4 empty none -> writing -> 429: 0px height jump
   const pEmpty = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbBriefState=none" });
-  const hNone = await pEmpty.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
-  await pEmpty.evaluate(() => {
-    const orig = window.fetch.bind(window);
-    window.fetch = async (input, init) => {
-      const u = typeof input === "string" ? input : input.url;
-      if (u.includes("/api/wb/day-summary/refresh")) {
-        await new Promise((r) => setTimeout(r, 120));
-        return new Response(JSON.stringify({ code: "too_soon", error: "刚更新过" }), { status: 429, headers: { "Content-Type": "application/json" } });
-      }
-      return orig(input, init);
-    };
-  });
+  const hNone = await heightAfterAnswer(pEmpty);
+  await holdRefresh(pEmpty, "刚更新过");
   await pEmpty.click("[data-wb-brief-refresh]");
   await pEmpty.waitForSelector(".wb-brief-stamp.is-busy");
   const hNoneWriting = await pEmpty.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(1));
@@ -345,21 +354,12 @@ test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold l
     for (const query of ["", "?wbBriefState=none"]) {
       const p = await openToday(t, { width, height, lang: "en", query });
       await p.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
-      const hBefore = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
-      await p.evaluate(() => {
-        const orig = window.fetch.bind(window);
-        window.fetch = async (input, init) => {
-          const u = typeof input === "string" ? input : input.url;
-          if (u.includes("/api/wb/day-summary/refresh")) {
-            await new Promise((r) => setTimeout(r, 80));
-            throw new TypeError("Failed to fetch while offline on this device");
-          }
-          return orig(input, init);
-        };
-      });
+      const hBefore = await heightAfterAnswer(p);
+      await holdRefresh(p);
       await p.click("[data-wb-brief-refresh]");
       await p.waitForSelector(".wb-brief-stamp.is-busy");
       const hWriting = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+      await p.evaluate(() => window.endRefresh());
       await p.waitForSelector("[data-wb-brief-refresh]");
       const hAfter = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
       assert.ok(Math.abs(hWriting - hBefore) <= 0.5, `${width} EN ${query || "ready"} writing jump: ${hBefore} -> ${hWriting}`);
@@ -367,16 +367,17 @@ test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold l
     }
   }
 
-  // 2. Cold reload with 400ms delayed GET after visiting once -> 0px jump (both full cache AND height-only placeholder)
+  // 2. Cold reload with the GET held back after visiting once -> 0px jump (both full cache AND height-only placeholder)
   for (const query of ["", "?wbBriefState=none", "?wbBriefState=no_model"]) {
     const p = await openToday(t, { width: 390, height: 844, lang: "zh", query });
-    const hSettled = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
-    // Reload with slow GET: cached view renders on frame 0 -> 0px jump
+    const hSettled = await heightAfterAnswer(p);
+    // Reload with the GET held back: cached view renders on frame 0 -> 0px jump
     await p.addInitScript(() => {
+      const answer = new Promise((resolve) => { window.giveAnswer = resolve; });
       let currentFetch = window.fetch.bind(window);
       const wrap = (fn) => async (input, init) => {
         const u = typeof input === "string" ? input : input?.url || "";
-        if (u.includes("/api/wb/day-summary?")) await new Promise((r) => setTimeout(r, 350));
+        if (u.includes("/api/wb/day-summary?")) await answer;
         return fn(input, init);
       };
       currentFetch = wrap(currentFetch);
@@ -389,8 +390,9 @@ test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold l
     await p.reload({ waitUntil: "domcontentloaded" });
     await p.waitForSelector(".wb-agenda-brief");
     const hCachedDuring = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
-    await p.waitForTimeout(450);
-    const hCachedAfter = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+    const sinceCached = await p.evaluate(lastAnswer);
+    await p.evaluate(() => window.giveAnswer());
+    const hCachedAfter = await heightAfterAnswer(p, sinceCached);
     assert.ok(Math.abs(hCachedDuring - hSettled) <= 0.5, `cached cold load during jump (${query || "ready"}): ${hSettled} -> ${hCachedDuring}`);
     assert.ok(Math.abs(hCachedAfter - hSettled) <= 0.5, `cached cold load after jump (${query || "ready"}): ${hSettled} -> ${hCachedAfter}`);
 
@@ -408,8 +410,9 @@ test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold l
     await p.reload({ waitUntil: "domcontentloaded" });
     await p.waitForSelector(".wb-agenda-brief.is-brief-loading");
     const hSizedDuring = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
-    await p.waitForTimeout(450);
-    const hSizedAfter = await p.evaluate(() => +document.querySelector(".wb-agenda-brief").getBoundingClientRect().height.toFixed(2));
+    const sinceSized = await p.evaluate(lastAnswer);
+    await p.evaluate(() => window.giveAnswer());
+    const hSizedAfter = await heightAfterAnswer(p, sinceSized);
     assert.ok(Math.abs(hSizedDuring - hSettled) <= 0.5, `height-only cold load during jump (${query || "ready"}): ${hSettled} -> ${hSizedDuring}`);
     assert.ok(Math.abs(hSizedAfter - hSettled) <= 0.5, `height-only cold load after jump (${query || "ready"}): ${hSettled} -> ${hSizedAfter}`);
   }
@@ -455,6 +458,7 @@ test("R2 P1-1/P1-2/P2-1/Item4: EN offline 0px jump, cached & saved-height cold l
     window.dispatchEvent(new Event("online"));
   });
   await pRec.waitForSelector(".wb-brief-list");
+  await ctxRec.close();
 
   // 4. Old hub clicking Yesterday sends 0 /api/wb/day-summary GETs (P2-1)
   const pOldY = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbOldHub=1" });

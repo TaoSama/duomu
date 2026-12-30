@@ -165,7 +165,13 @@ type workerBackgroundWait struct {
 	Since   time.Time `json:"since"`
 	StopAt  time.Time `json:"stop_at,omitempty"` // turn-stop time when live working was seen recently
 	Stalled bool      `json:"stalled,omitempty"`
+	Open    bool      `json:"open,omitempty"` // the agent's log says its turn is not over
 	clearAt time.Time // require a fresh confirmation after a restart
+}
+
+// working: something still runs, beyond the short settle wait every turn ends with.
+func (b *workerBackgroundWait) working() bool {
+	return b != nil && (b.Open || b.clearAt.IsZero())
 }
 
 // SearchHit is one matched item across chat, worker, topic, memory, or file search.

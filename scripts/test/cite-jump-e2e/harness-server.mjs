@@ -66,3 +66,9 @@ export async function launch(chromium, viewport, touch = false) {
   };
 }
 
+// The reader has slid in: over the page in a narrow window, as a column of the page in
+// a wide one. Only these two, because a transition of something out of sight, such as
+// the scrollbar colour of the closed sidebar, may never end.
+export const readerSettled = (page) => page.waitForFunction(
+  () => ["#app", "#file-view"].every((selector) => !document.querySelector(selector).getAnimations().length),
+  null, { timeout: 5000 });

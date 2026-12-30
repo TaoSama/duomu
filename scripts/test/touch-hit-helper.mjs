@@ -68,3 +68,22 @@ export function measureTouchHit(el) {
     clipped,
   };
 }
+
+// Evaluate on the title/action row with a deliberately long title.
+export function measureBannerRow(row) {
+  const label = row.querySelector(".banner-label");
+  const style = getComputedStyle(label);
+  const buttons = [...row.querySelectorAll("button")];
+  const boxes = buttons.map(button => button.getBoundingClientRect());
+  const edgesHit = buttons.every((button, i) => {
+    const r = boxes[i];
+    const y = r.top + r.height / 2;
+    return [r.left + 1, r.right - 1].every(x => button.contains(document.elementFromPoint(x, y)));
+  });
+  return {
+    ellipsis: label.scrollWidth > label.clientWidth && style.textOverflow === "ellipsis" &&
+      style.overflowX === "hidden" && style.whiteSpace === "nowrap",
+    oneRow: boxes.every(r => Math.abs(r.top - boxes[0].top) < 1 && r.height === 32),
+    separate: edgesHit && boxes.every((r, i) => r.right <= innerWidth && (!i || r.left >= boxes[i - 1].right)),
+  };
+}

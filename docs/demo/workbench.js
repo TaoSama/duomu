@@ -220,7 +220,7 @@
       if (!viewReady && pendingScroll) return;
       markUserScroll();
     }, { passive: true });
-    const { messagesPage, completedTasksPage, pages, shell } = window.duomuWorkbenchShell;
+    const { messagesPage, completedTasksPage, pages, shell, webCompanion } = window.duomuWorkbenchShell;
     const views = window.duomuWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     $("#wb-switcher [data-wb-close-switcher]").innerHTML = ico("x");
@@ -260,8 +260,7 @@
       storage: app.review, decisions: app.decisions, item: (id) => agenda.prepare(agendaInputs(), false).items.pending.get(id),
       module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, afterOverlayBack: app.afterOverlayBack, refresh: runRefreshAgenda,
       read: (id, signal) => api(`/api/super/wb/read/${encodeURIComponent(id)}?human=1`, { signal }),
-      send: (m, text) => api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${text}` } }),
-      confirm: views.confirm,
+      confirmSummary: views.confirmSummary,
     });
     function updateShell(m, todayCount, unread) {
       review.syncPage(readable(m) ? m : null);
@@ -272,6 +271,7 @@
     // the frame, or a new tab, gets its address when it opens.
     async function enterURL(m) { return (await api("/api/wb/enter", { body: { id: m.id } })).url; }
     async function openTab(m) {
+      if (!/^https?:\/\//i.test(m.url) || !host(m.url)) { toast(tx("wb.badAddress", "这个网址打不开，去设置里改一下"), "attn"); return; }
       if (!m.hub_login) { window.open(m.url, "_blank", "noopener,noreferrer"); return; }
       const w = window.open("", "_blank"); // before the await, or it counts as a popup
       if (w) w.opener = null;
@@ -576,7 +576,7 @@
       void askDuomu(query);
       if (query) $("#wb-assistant-question").dispatchEvent(new Event("input", { bubbles: true }));
     };
-    const palette = window.duomuWorkbenchTools.bindSearch(switcher, {
+    const palette = window.duomuWorkbenchShell.bindSearch(switcher, {
       enabled: () => !!cfg && !!$("#v-wb:not([hidden])"), open: openPalette,
       ask: askTyped,
       command(button, query) {
@@ -695,6 +695,10 @@
       }
       const openModBtn = e.target.closest("[data-wb-open-mod]");
       if (openModBtn) {
+        if (openModBtn.matches("a")) {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+        }
         const target = mod(openModBtn.dataset.wbOpenMod);
         if (target?.kind === "web") openTab(target);
         return;
@@ -745,7 +749,7 @@
         location.hash = "#/wb/_/settings";
         return;
       }
-      const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open],[data-wb-fit],[data-wb-full],[data-wb-frame-help]");
+      const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-reload],[data-wb-open],[data-wb-fit],[data-wb-full],[data-wb-frame-help]");
       if (!t || (t.hasAttribute("data-wb-exit") && (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey))) return;
       e.preventDefault();
       if (t.getAttribute("aria-disabled") === "true") return;
@@ -754,10 +758,9 @@
       else if (t.dataset.wbEdit) editor.editModule(mod(t.dataset.wbEdit));
       else if (t.dataset.wbGroup) guard(groupMenu)(t.dataset.wbGroup);
       else if (t.hasAttribute("data-wb-newgroup")) guard(newGroup)();
-      else if (t.hasAttribute("data-wb-send")) guard(review.sendCurrent)();
       else if (t.hasAttribute("data-wb-open")) {
         const current = mod(cur);
-        const web = current?.kind === "web" ? current : mod(current?.open_web_id);
+        const web = current?.kind === "web" ? current : webCompanion(cfg.modules, current);
         if (web?.kind === "web") openTab(web);
       } else if (t.hasAttribute("data-wb-fit")) frame?.fit();
       else if (t.hasAttribute("data-wb-full")) frame?.fullscreen();

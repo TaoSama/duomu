@@ -1375,7 +1375,7 @@
     }
     return { total: list.length, active, paused, closed };
   };
-  const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
+  const memFile = (name, text, min, size) => ({ name, title: /^#{1,2}\s+(.+)$/.exec(text.trim().split("\n")[0])?.[1] || "", text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
     dir: "~/.duomu", up_front: 5734, messages: 2867, loaded: 8601, budget: 10240, dreaming: false, last_dream: ago(60 * 9), next_dream: later(60 * 15), dreams: [
       { name: "2026-11-18.md", text: "从 fix-flaky-test 里记下了分页测试的坑，写进 shop-api.md；合并了两条重复的笔记\n\n- shop-api.md：同一秒内的订单按 created_at 排序不稳定，要加 id 兜底\n- agents.md：Codex 在 devbox 上跑 shop-api 的测试更稳\n- 你更喜欢先在 devbox 上跑测试，再在 Mac 上看界面（inferred）" },
@@ -3713,7 +3713,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const id = "ask-demo-" + ++wbAskSequence;
         ask = {
           id, trigger: "t-demo-" + wbAskSequence, clientID: body.client_id, question: body.question,
-          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是本页助手的演示回复。",
+          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是「问 Duomu」的演示回复。",
         };
         wbAsks.set(id, ask);
       }
