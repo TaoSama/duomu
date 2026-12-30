@@ -269,6 +269,7 @@
     function pageHTML(cfg, cur, options = {}) {
       if (cur === "_/settings") return `<div class="wb-page wb-manage">
         <header class="wb-page-heading"><div><h1>${tx("wb.pageSettings", "设置")}</h1><p>${tx("wb.settingsDesc", "模块、分组和给 Agent 的数据")}</p></div>${openAdd()}</header>
+        ${window.duomuWorkbenchTodayBrief?.modelCardHTML?.({ esc, ico }) || ""}
         ${arrange(cfg).map((group) => groupHTML(group, true)).join("") || `<p class="wb-empty">${tx("wb.emptyGroups", "还没有分组")}</p>`}
         <div class="wb-foot"><button type="button" class="btn ghost" data-wb-newgroup>${ico("plus")}${tx("wb.newGroup", "新建分组")}</button></div>
       </div>`;

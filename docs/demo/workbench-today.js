@@ -41,7 +41,7 @@
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
   const rowAnchorKey = (row) => row.key || (row.id ? `id:${row.id}` : `${row.kind}:${row.date.getTime()}:${row.title}`);
 
-  function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
+  function mount({ api, esc, ico, toast, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
     const { messagesPath } = window.duomuWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
@@ -53,6 +53,23 @@
     let agendaRoot = null, scrollEl = null, glanceEl = null, statusEl = null, triageEl = null;
     let lastScrollHTML = "", lastGlanceHTML = "";
     let pendingRestore = null, programmaticScrollActual = null;
+    const dailyBrief = window.duomuWorkbenchTodayBrief?.createController?.({ api, toast, onChange: () => paint() }) || null;
+    let lastBriefRev = null, lastBriefPendingSig = null, lastBriefLang = null;
+    const currentBriefDateKey = (now = new Date()) =>
+      window.duomuWorkbenchTodayBrief?.dateKeyOf?.(dayStart(now, day)) || "";
+    const formatBriefTime = (raw, tz) => {
+      if (typeof raw === "string" && /^\d{1,2}:\d{2}$/.test(raw.trim())) return raw.trim();
+      const d = raw instanceof Date ? raw : new Date(raw);
+      return Number.isFinite(d.getTime()) ? timeFormat(d, tz) : String(raw || "");
+    };
+    const formatBriefFinalized = (raw, tz) => {
+      const d = raw instanceof Date ? raw : new Date(raw);
+      if (!Number.isFinite(d.getTime())) return String(raw || "");
+      const datePart = globalThis.DuomuI18n?.isEn?.()
+        ? getFmt("en-US", "md", { month: "short", day: "numeric" }, tz).format(d)
+        : `${d.getMonth() + 1}月${d.getDate()}日`;
+      return `${datePart} ${timeFormat(d, tz)}`;
+    };
 
     const hasRealDOM = () => !!(target && typeof document?.createElement === "function" && typeof target.replaceChildren === "function");
 
@@ -236,10 +253,27 @@
       const activitySentence = [daySummary, currentWork, unread, alerts ? tx("wb.briefAlerts", "时间线记录了 {n} 条运行异常", { n: alerts }) : ""].filter(Boolean).join(comma);
       const briefTitles = [tx("wb.briefYesterday", "Duomu · 昨日简报"), tx("wb.briefToday", "Duomu · 今日简报"), tx("wb.briefTomorrow", "Duomu · 明日简报")];
       const briefPaw = window.duomuWorkbenchCollage?.PAW_SVG ? window.duomuWorkbenchCollage.PAW_SVG(15) : "";
+      const fallbackHTML = `<p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + end : ""}</p>
+        <button type="button" data-wb-agenda-brief aria-expanded="${briefOpen}" hidden>${tx("common.more", "更多")}</button>`;
+      const briefMod = window.duomuWorkbenchTodayBrief;
+      if (briefMod && dailyBrief) {
+        const key = currentBriefDateKey(now);
+        return briefMod.renderCard({
+          day,
+          briefPaw,
+          title: briefTitles[day + 1],
+          fallbackHTML,
+          briefOpen,
+          view: dailyBrief.getView(key, day),
+          esc,
+          ico,
+          formatTime: (v) => formatBriefTime(v, tz),
+          formatFinalized: (v) => formatBriefFinalized(v, tz),
+        });
+      }
       return `<section class="wb-agenda-brief${briefOpen ? " is-expanded" : ""}" aria-label="${esc(tx("wb.briefAria", "Duomu 概况"))}">
         <div class="wb-agenda-brief-label">${briefPaw}<span>${briefTitles[day + 1]}</span></div>
-        <p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + end : ""}</p>
-        <button type="button" data-wb-agenda-brief aria-expanded="${briefOpen}" hidden>${tx("common.more", "更多")}</button>
+        ${fallbackHTML}
       </section>`;
     }
 
@@ -276,6 +310,7 @@
       return JSON.stringify([
         lang, tz, day, start.getTime(), detail, briefOpen, hideDone, futureOpen, completionsFirst,
         timerState, filesState, cut,
+        dailyBrief ? dailyBrief.signature(currentBriefDateKey(now), day) : "",
         items.sig || "",
         date ? [
           date.from,
@@ -416,6 +451,8 @@
       if (active.matches("[data-wb-agenda-done]")) return () => scope.querySelector("[data-wb-agenda-done]");
       if (active.dataset.wbSummary) return () => scope.querySelector(`[data-wb-summary="${CSS.escape(active.dataset.wbSummary)}"]`);
       if (active.matches("[data-wb-agenda-later]")) return () => scope.querySelector("[data-wb-agenda-later]");
+      if (active.matches("[data-wb-brief-refresh]")) return () => scope.querySelector("[data-wb-brief-refresh]");
+      if (active.matches("[data-wb-brief-dismiss]")) return () => scope.querySelector("[data-wb-brief-dismiss]");
       if (active.matches("[data-wb-agenda-panel] > summary")) {
         const panel = active.parentElement.dataset.wbAgendaPanel;
         return () => scope.querySelector(`[data-wb-agenda-panel="${panel}"] > summary`);
@@ -469,11 +506,26 @@
     function paint({ resetDay = false, focusDetail = false, focusTasks = false, prepared } = {}) {
       if (!target) return;
       const prep = prepared || prepare();
-      const { now, state, items: { ordered } } = prep;
+      const { now, state, items: { ordered, pending } } = prep;
       const start = dayStart(now, day), end = dayStart(now, day + 1);
       const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
       const rows = dayRows(ordered, date?.rows, start, end, day === 1);
       const taskSummary = completionsFirst && day === 0 && !detail ? completedTasks?.() : null;
+
+      if (dailyBrief && day !== 1) {
+        const rev = Number.isFinite(state.day_summary_rev) ? state.day_summary_rev : null;
+        const pendingKey = pending ? [...pending.keys()].sort().join("\x1f") : "";
+        const curLang = globalThis.DuomuI18n?.getLang?.() || "zh";
+        const revChanged = rev !== null && lastBriefRev !== null && rev !== lastBriefRev;
+        const pendingChanged = lastBriefPendingSig !== null && pendingKey !== lastBriefPendingSig;
+        const langChanged = lastBriefLang !== null && curLang !== lastBriefLang;
+        lastBriefRev = rev;
+        lastBriefPendingSig = pendingKey;
+        lastBriefLang = curLang;
+        if (revChanged || pendingChanged || langChanged) {
+          void dailyBrief.load(currentBriefDateKey(now), day, { force: true });
+        }
+      }
 
       const tz = readTzKey();
       const sig = displaySignature(prep, rows, taskSummary, tz);
@@ -655,6 +707,7 @@
         pendingRestore = null;
         paint({ resetDay: true });
         loadDateAgenda();
+        dailyBrief?.load(currentBriefDateKey(), day);
         if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       } else if (event.target.closest("[data-wb-agenda-done]")) {
         hideDone = !hideDone;
@@ -668,6 +721,11 @@
         briefOpen = true;
         paint();
         target.querySelector(".wb-agenda-brief p")?.focus({ preventScroll: true });
+      } else if (event.target.closest("[data-wb-brief-refresh]")) {
+        void dailyBrief?.refresh(currentBriefDateKey(), day);
+      } else if (event.target.closest("[data-wb-brief-dismiss]")) {
+        const btn = event.target.closest("[data-wb-brief-dismiss]");
+        void dailyBrief?.dismissHint(currentBriefDateKey(), day, btn.dataset.wbBriefDismiss || "unconfigured");
       }
     }
 
@@ -777,6 +835,7 @@
         loadTimers();
         loadDateAgenda();
         loadClosed();
+        dailyBrief?.load(currentBriefDateKey(), day);
         if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       }, 60_000);
     }
@@ -794,6 +853,7 @@
       startClock();
       loadTimers();
       loadClosed();
+      dailyBrief?.load(currentBriefDateKey(), day);
     }
 
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
@@ -827,9 +887,11 @@
       if (newTarget) {
         loadTimers();
         loadClosed();
+        dailyBrief?.load(currentBriefDateKey(), day);
         if (day !== 0) loadDateAgenda();
       } else if (restoredSameShell && day !== 0) {
         loadDateAgenda();
+        dailyBrief?.load(currentBriefDateKey(), day);
       }
     }
 
@@ -840,6 +902,8 @@
       dateRequest = dateAgenda = null;
       filesRequest?.abort();
       filesRequest = null;
+      dailyBrief?.reset();
+      lastBriefRev = lastBriefPendingSig = lastBriefLang = null;
       files = [];
       filesState = "loading";
       target?.removeEventListener("click", handleClick);
@@ -871,6 +935,12 @@
 
     return {
       show, hide, park, resume, prepare, captureState,
+      prefetchBrief() {
+        return dailyBrief && day !== 1 ? dailyBrief.load(currentBriefDateKey(), day) : null;
+      },
+      invalidateBrief() {
+        dailyBrief?.invalidate?.();
+      },
       reloadTimers() {
         if (!target) return;
         void loadTimers(true);

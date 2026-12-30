@@ -1,0 +1,284 @@
+/* Daily summary card body & quiet footer inside .wb-agenda-brief.
+   Does NOT touch .wb-agenda-brief outer box or .wb-agenda-brief-label so the
+   existing title stays pixel-identical to briefHTML() across all viewports. */
+
+.wb-agenda-brief .wb-brief-body p {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+  margin: 0 0 6px;
+  color: var(--fg);
+}
+.wb-agenda-brief .wb-brief-body p:last-child {
+  margin-bottom: 0;
+}
+.wb-agenda-brief .wb-brief-body p.wb-brief-muted {
+  color: var(--t-meta);
+}
+
+.wb-agenda-brief .wb-brief-list {
+  margin: 6px 0 0;
+  padding-inline-start: 1.15em;
+  font-size: var(--fs-meta);
+  line-height: 1.65;
+  color: var(--t-secondary);
+}
+.wb-agenda-brief .wb-brief-list li {
+  margin: 3px 0;
+}
+.wb-agenda-brief .wb-brief-list a {
+  color: var(--fg);
+  font-weight: var(--fw-medium);
+  text-decoration: underline;
+  text-decoration-color: var(--wb-timeline-accent-line);
+  text-underline-offset: 3px;
+}
+.wb-agenda-brief .wb-brief-list a:hover {
+  text-decoration-color: currentColor;
+}
+
+.wb-agenda-brief .wb-brief-addenda {
+  margin: 8px 0 0;
+  padding-top: 7px;
+  border-top: var(--bw) solid var(--line);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  color: var(--t-secondary);
+}
+.wb-agenda-brief .wb-brief-addenda a {
+  color: var(--fg);
+  font-weight: var(--fw-medium);
+  text-decoration: underline;
+  text-decoration-color: var(--wb-timeline-accent-line);
+  text-underline-offset: 3px;
+}
+
+/* Quiet bottom metadata & action row */
+.wb-agenda-brief .wb-brief-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  color: var(--t-meta);
+}
+.wb-agenda-brief .wb-brief-foot.is-hint {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: var(--bw) solid var(--line);
+}
+.wb-agenda-brief .wb-brief-stamp {
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+.wb-agenda-brief .wb-brief-stamp.is-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-agenda-brief .wb-brief-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--info);
+  animation: wb-brief-pulse 1.4s ease-in-out infinite;
+  flex: none;
+}
+@keyframes wb-brief-pulse {
+  50% { opacity: .35; }
+}
+.wb-agenda-brief .wb-brief-foot-txt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-agenda-brief .wb-brief-foot-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.wb-agenda-brief .wb-brief-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--ctl-h);
+  margin: -6px -6px -6px 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: calc(6px * var(--round));
+  background: transparent;
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-normal);
+  cursor: pointer;
+  white-space: nowrap;
+  position: relative;
+}
+.wb-agenda-brief .wb-brief-foot-btn:hover {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.wb-agenda-brief .wb-brief-foot-btn.is-accent {
+  color: var(--wb-timeline-ink);
+  font-weight: var(--fw-medium);
+}
+.wb-agenda-brief .wb-brief-foot-btn svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.wb-agenda-brief .wb-brief-foot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--ctl-h);
+  margin: -6px 0;
+  padding: 0 6px;
+  border-radius: calc(6px * var(--round));
+  color: var(--wb-timeline-ink);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  text-decoration: none;
+  white-space: nowrap;
+  position: relative;
+}
+.wb-agenda-brief .wb-brief-foot-link:hover {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.wb-agenda-brief .wb-brief-foot > .wb-brief-foot-link:last-child {
+  margin-inline-end: -6px;
+}
+
+.wb-agenda-brief .wb-brief-foot-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: var(--ctl-h);
+  margin: -6px -6px -6px 0;
+  padding: 0;
+  border: 0;
+  border-radius: calc(6px * var(--round));
+  background: transparent;
+  color: var(--t-meta);
+  cursor: pointer;
+  position: relative;
+}
+.wb-agenda-brief .wb-brief-foot-dismiss:hover {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.wb-agenda-brief .wb-brief-foot-dismiss svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Empty, generating & error states */
+.wb-agenda-brief .wb-brief-state-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0 0;
+  font-size: var(--fs-meta);
+  color: var(--t-meta);
+}
+
+.wb-agenda-brief .wb-brief-skel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 6px;
+}
+.wb-agenda-brief .wb-brief-skel .skel-line {
+  display: block;
+  height: 12px;
+  border-radius: calc(6px * var(--round));
+}
+
+.wb-agenda-brief .wb-brief-err {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border-radius: calc(8px * var(--round));
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+.wb-agenda-brief .wb-brief-err:last-child {
+  margin-bottom: 0;
+}
+.wb-agenda-brief .wb-brief-err .wb-brief-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--ctl-h);
+  padding: 0 var(--btn-small-px);
+  border: var(--bw) solid var(--line-2);
+  border-radius: calc(8px * var(--round));
+  background: var(--bg);
+  color: var(--fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  position: relative;
+}
+.wb-agenda-brief .wb-brief-err .wb-brief-retry:hover {
+  background: var(--bg-2);
+}
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .wb-agenda-brief .wb-brief-foot-btn::after,
+  .wb-agenda-brief .wb-brief-foot-link::after,
+  .wb-agenda-brief .wb-brief-foot-dismiss::after,
+  .wb-agenda-brief .wb-brief-err .wb-brief-retry::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-agenda-brief .wb-brief-dot {
+    animation: none;
+  }
+}
+
+/* Workbench Settings -> Daily Brief small-model selector card (mirrors #kb-model-card) */
+#wb-brief-model-card {
+  margin: 0 0 18px;
+}
+#wb-brief-model-card[hidden] {
+  display: none;
+}
+#wb-brief-model-card .wb-brief-model-ext {
+  margin-inline-start: 6px;
+  color: var(--wb-timeline-ink);
+  font-weight: var(--fw-medium);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+#wb-brief-model-card .wb-brief-model-ext:hover {
+  color: var(--fg);
+}
+@media (min-width: 760.02px) and (min-height: 500.02px), (min-width: 760.02px) and (pointer: fine) {
+  #wb-brief-model-card :is(select, .pick) {
+    width: 100%;
+    min-width: 0;
+  }
+}

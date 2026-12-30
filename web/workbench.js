@@ -123,7 +123,7 @@
     const busy = app.busy || (() => {});
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
-    let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false, loadErr = null;
+    let cfg = null, cur = "", seq = 0, frame = null, settingsModelCard = null, focusBriefModel = false, coldView, saving = false, loadErr = null;
     function renderLoadError(focusRetry = false) {
       const main = $("#wb-main");
       if (!main) return;
@@ -200,6 +200,12 @@
       programmaticScrollActual = main.scrollTop;
     }
     const wbMainEl = $("#wb-main");
+    wbMainEl?.addEventListener?.("click", (e) => {
+      const link = e.target?.closest?.("a[data-wb-brief-config]");
+      if (link && String(link.getAttribute("href") || "").startsWith("#/wb/_/settings")) {
+        focusBriefModel = true;
+      }
+    });
     const markUserScroll = () => {
       userScrolled = true;
       pendingScroll = null;
@@ -245,7 +251,7 @@
     };
     const agendaAPI = (path, options) => path === "/api/super/timers" && app.load ? app.load("timers") : api(path, options);
     const agenda = window.duomuWorkbenchToday.mount({
-      api: agendaAPI, esc, ico, snapshot, arrange, href, linkAttr,
+      api: agendaAPI, esc, ico, toast, snapshot, arrange, href, linkAttr,
       completedTasks: app.completedTasks, loadCompletedTasks: app.loadCompletedTasks, openTaskFile: app.openTaskFile,
     });
     const review = window.duomuWorkbenchTools.mount({
@@ -328,7 +334,14 @@
       const tz = readTzKey();
       const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cfg, overview && collageState, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries, overview && data?.moduleViews]);
       if (main._key === key) {
-        if (viewReady && pendingScroll) applyPendingScroll(main);
+        if (cur === "_/settings" && focusBriefModel) {
+          focusBriefModel = false;
+          pendingScroll = null;
+          main.scrollTop = 0;
+          main.querySelector("#wb-brief-model-card")?.scrollIntoView?.({ block: "start" });
+        } else if (viewReady && pendingScroll) {
+          applyPendingScroll(main);
+        }
         return;
       }
       const keepScroll = main._wbPage === cur && viewReady;
@@ -359,13 +372,24 @@
         if (!viewReady && !pendingScroll) main.scrollTop = 0;
       } else {
         main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...(data || {}), collageState });
+        if (cur === "_/settings") {
+          settingsModelCard = window.duomuWorkbenchTodayBrief?.mountModelCard?.(main, {
+            api, toast, syncPick: app.syncPick, esc,
+            onSaved: () => agenda.invalidateBrief?.(),
+          }) || null;
+        }
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL, {
           fitButton: () => $("#wb-acts [data-wb-fit]"),
           menuButton: () => $("#wb-acts [data-menu]"),
           trackOverlay: app.trackOverlay, untrackOverlay: app.untrackOverlay,
         });
         viewReady = true;
-        if (pendingScroll) {
+        if (cur === "_/settings" && focusBriefModel) {
+          focusBriefModel = false;
+          pendingScroll = null;
+          main.scrollTop = 0;
+          main.querySelector("#wb-brief-model-card")?.scrollIntoView?.({ block: "start" });
+        } else if (pendingScroll) {
           applyPendingScroll(main);
           if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => applyPendingScroll(main));
         } else if (keepScroll) {
@@ -379,11 +403,16 @@
       agenda.hide();
       frame?.close();
       frame = null;
+      settingsModelCard?.destroy();
+      settingsModelCard = null;
       views.hideExtension();
     }
 
     async function open(id, saved = null) {
-      const nextCur = id || "";
+      const rawId = id || "";
+      const isBriefSettingsTarget = rawId.startsWith("_/settings#") || rawId.startsWith("_/settings?");
+      const nextCur = isBriefSettingsTarget ? "_/settings" : rawId;
+      if (isBriefSettingsTarget) focusBriefModel = true;
       if (nextCur !== cur) cancelCollageAction();
       if (switcher.open) switcher.close();
       add.close();
@@ -391,11 +420,11 @@
       cancelAgendaRAF();
       saveCurrentScroll();
       const previous = cur;
-      cur = id || "";
+      cur = nextCur;
       activeIdx = currentHistoryIdx();
       userScrolled = false;
       programmaticScrollActual = null;
-      pendingScroll = resolveSavedScroll(cur, saved);
+      pendingScroll = focusBriefModel ? null : resolveSavedScroll(cur, saved);
       const mine = ++seq;
       const restoreRetryFocus = !!document.activeElement?.closest?.("#wb-main [data-wb-retry]");
       loadErr = null;
@@ -415,7 +444,13 @@
         if (/^ext-[a-f0-9]{28}$/.test(cur)) prefetched = coldView = views.prefetch(cur);
       }
       try {
+        const briefPrefetch = onAgenda() ? agenda.prefetchBrief?.() : null;
         const next = await api("/api/wb");
+        if (briefPrefetch) {
+          await (typeof setTimeout === "function"
+            ? Promise.race([briefPrefetch.catch(() => {}), new Promise((r) => setTimeout(r, 80))])
+            : briefPrefetch.catch(() => {}));
+        }
         if (mine === seq) {
           loadErr = null;
           cfg = next;

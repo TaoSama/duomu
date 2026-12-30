@@ -115,6 +115,7 @@ duomuApp.register(function* (shared) {
 
   const workbenchAgendaInputs = () => ({
     pending: (0, shared.activePending)(), entries: shared.sup.entries, workers: shared.sup.workers,
+    day_summary_rev: shared.sup.day_summary_rev,
   });
 
   function workbenchAgenda(workerProgress) {
@@ -137,7 +138,7 @@ duomuApp.register(function* (shared) {
   const workbench = window.duomuWorkbench.mount({
     // The assistant needs room for a third column in addition to navigation and content.
     narrowViewport: globalThis.matchMedia?.("(max-width: 760px), (max-height: 500px) and (pointer: coarse)") ?? shared.narrowMQ,
-    api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
+    api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, syncPick: shared.syncPick, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
     onAlertAction: (event) => shared.handleTopAlertClick?.(event),
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
     loadCompletedTasks: () => { if (shared.taskAuthenticated && shared.sup.workbench === true) shared.taskCompletions.refresh(); },
