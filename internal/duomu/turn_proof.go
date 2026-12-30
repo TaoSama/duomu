@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // turnOutcome is how a request's turn ended, by its own log. Anything the log
@@ -31,7 +32,7 @@ type turnProof struct {
 	Session string      `json:"session"`
 	Trigger string      `json:"trigger"`
 	Outcome turnOutcome `json:"outcome"`
-	Tools   int         `json:"tools"`
+	Tools   bool        `json:"tools"`
 	Output  bool        `json:"output"`  // answer text, narration or thinking
 	Unknown bool        `json:"unknown"` // a record this version cannot read
 }
@@ -43,7 +44,7 @@ func (p turnProof) matches(session, trigger string) bool {
 // failedBeforeWork reports a turn that ended in a stated failure without a
 // tool call or a word of output, so running it elsewhere repeats nothing.
 func (p turnProof) failedBeforeWork() bool {
-	return p.Outcome == turnOutcomeFailed && p.Tools == 0 && !p.Output && !p.Unknown
+	return p.Outcome == turnOutcomeFailed && !p.Tools && !p.Output && !p.Unknown
 }
 
 // turnProofRequest names a turn. Without a live pane its log is found by kind
@@ -53,6 +54,9 @@ type turnProofRequest struct {
 }
 
 const noPane = "-"
+
+// turnProofWait keeps one stuck computer from using up the tick.
+const turnProofWait = 5 * time.Second
 
 // readTurnProof asks the computer that owns the session. A failure proves
 // nothing.
@@ -136,10 +140,11 @@ func proveTurn(path, format, trigger string) turnProof {
 		return turnProof{} // the agent is still writing
 	}
 	tr := newTranscript(path, format)
-	proof := turnProof{Version: turnProofVersion, Trigger: trigger}
+	probe := []byte(receiptProbe(trigger))
+	var proof turnProof
 	found := false
 	for line := range bytes.SplitSeq(body, []byte("\n")) {
-		if !found && !bytes.Contains(line, []byte(receiptProbe(trigger))) {
+		if !found && !bytes.Contains(line, probe) {
 			continue
 		}
 		if !json.Valid(line) {
@@ -149,11 +154,7 @@ func proveTurn(path, format, trigger string) turnProof {
 			continue
 		}
 		n := len(tr.msgs)
-		if format == "codex" {
-			tr.codexLine(line)
-		} else {
-			tr.claudeLine(line)
-		}
+		tr.line(line)
 		for _, m := range tr.msgs[n:] {
 			if m.Kind != "user" || m.compact {
 				continue
@@ -165,7 +166,7 @@ func proveTurn(path, format, trigger string) turnProof {
 				continue
 			}
 			found = true
-			proof = turnProof{Version: turnProofVersion, Trigger: trigger, Outcome: turnOutcomeOpen}
+			proof = turnProof{Trigger: trigger, Outcome: turnOutcomeOpen}
 		}
 		if !found {
 			continue
@@ -185,14 +186,8 @@ func proveTurn(path, format, trigger string) turnProof {
 	return proof
 }
 
-func (p *turnProof) used(tool bool) {
-	p.Outcome = turnOutcomeOpen
-	if tool {
-		p.Tools++
-	} else {
-		p.Output = true
-	}
-}
+func (p *turnProof) usedTool() { p.Outcome, p.Tools = turnOutcomeOpen, true }
+func (p *turnProof) wrote()    { p.Outcome, p.Output = turnOutcomeOpen, true }
 
 func (p *turnProof) addClaude(line []byte) {
 	var e struct {
@@ -209,7 +204,7 @@ func (p *turnProof) addClaude(line []byte) {
 		return
 	}
 	if e.Sidechain {
-		p.used(true) // only a tool starts a subagent
+		p.usedTool() // only a tool starts a subagent
 		return
 	}
 	switch {
@@ -234,12 +229,12 @@ func (p *turnProof) addClaude(line []byte) {
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
-			p.used(false)
+			p.wrote()
 			answered = answered || strings.TrimSpace(b.Text) != ""
 		case "thinking", "redacted_thinking":
-			p.used(false)
+			p.wrote()
 		default:
-			p.used(true)
+			p.usedTool()
 		}
 	}
 	if answered && e.Message.StopReason == "end_turn" {
@@ -271,7 +266,7 @@ func (p *turnProof) addCodex(line []byte) {
 		case "task_started":
 			p.Outcome = turnOutcomeOpen
 		case "agent_message", "agent_reasoning":
-			p.used(false)
+			p.wrote()
 		case "error":
 			p.Outcome = turnOutcomeFailed
 		case "turn_aborted":
@@ -290,9 +285,9 @@ func (p *turnProof) addCodex(line []byte) {
 			switch e.Payload.Item.Type {
 			case "UserMessage":
 			case "AgentMessage", "Reasoning":
-				p.used(false)
+				p.wrote()
 			default:
-				p.used(true)
+				p.usedTool()
 			}
 		default:
 			p.Unknown = true
@@ -301,12 +296,12 @@ func (p *turnProof) addCodex(line []byte) {
 		switch e.Payload.Type {
 		case "message":
 			if e.Payload.Role == "assistant" {
-				p.used(false)
+				p.wrote()
 			}
 		case "reasoning":
-			p.used(false)
+			p.wrote()
 		default:
-			p.used(true)
+			p.usedTool()
 		}
 	case "session_meta", "turn_context", "token_usage_record", "world_state":
 	default:

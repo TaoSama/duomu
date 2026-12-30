@@ -719,6 +719,7 @@ func TestConvRetryEndToEndDeliveryAllPaths(t *testing.T) {
 		sp.st.Workers[old.Name] = old
 		sp.mu.Unlock()
 
+		proveConvTurn(sp, old, r)
 		switched, stopBlocked := sp.tryAutoFallbackConvWithStop(context.Background(), old, r, "API Error: 429 quota exceeded")
 		if !switched || stopBlocked {
 			t.Fatalf("expected switched=true stopBlocked=false, got %v/%v", switched, stopBlocked)
@@ -756,6 +757,7 @@ func TestConvRetryEndToEndDeliveryAllPaths(t *testing.T) {
 		sp.st.Workers[old.Name] = old
 		sp.mu.Unlock()
 
+		proveConvTurn(sp, old, r)
 		sp.failWorkerHardQuota(context.Background(), old, "API Error: 429 quota exceeded")
 		newW := runLaunchAndDeliverOnce(t, sp, h, f, c.ID, wantMsg, r)
 		if newW.Kind != "claude" {
@@ -1002,6 +1004,7 @@ func TestConvRetryAutoSettleStopBlockedPreservesConvTrigger(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
+	proveConvTurn(sp, old, r)
 	sp.workerSettled(context.Background(), old, false)
 
 	sp.mu.Lock()
@@ -1150,6 +1153,7 @@ func TestConvRetryHardQuotaWorkspaceOnlyRequiresStop(t *testing.T) {
 		sp.st.Workers[old.Name] = old
 		sp.mu.Unlock()
 
+		proveConvTurn(sp, old, r)
 		sp.failWorkerHardQuota(context.Background(), old, "API Error: 429 quota exceeded")
 
 		f.mu.Lock()

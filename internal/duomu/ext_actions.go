@@ -219,7 +219,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	if !confirmed && scope != nil && scope.OwnerRequest != "" && h.ownerActionNeedsConfirm(id, a, args, scope) {
 		return nil, h.askOwnerConfirm(id, name, args, scope)
 	}
-	if !confirmed && !a.Readonly && a.Name != "download_media" && scope != nil && scope.OwnerRequest != "" {
+	if !confirmed && a.actsOutside() && scope != nil && scope.OwnerRequest != "" {
 		var err error
 		if recorded, err = recordTriggerAction(h.sp.db, scope.OwnerRequest, id+"."+name, h.sp.now()); err != nil {
 			return nil, extproto.Errorf(extproto.ErrInternal, "没能记下这个动作，已停止执行：%v", err)

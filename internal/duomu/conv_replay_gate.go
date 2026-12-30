@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 )
@@ -14,6 +15,8 @@ type convTurnBinding struct {
 	instance  string
 	pane      string
 	session   string
+	machine   string
+	kind      string
 	trigger   string
 	attempt   uint64
 }
@@ -22,7 +25,7 @@ func (sp *Super) bindConvTurnLocked(w *Worker, t *Trigger) (convTurnBinding, boo
 	if w == nil || t == nil {
 		return convTurnBinding{}, false
 	}
-	b := convTurnBinding{w: w, createdAt: w.CreatedAt, instance: w.InstanceID, pane: w.PaneID, session: w.Session, trigger: t.ID, attempt: t.ConvAttempt}
+	b := convTurnBinding{w: w, createdAt: w.CreatedAt, instance: w.InstanceID, pane: w.PaneID, session: w.Session, machine: w.Machine, kind: w.Kind, trigger: t.ID, attempt: t.ConvAttempt}
 	return b, sp.convTurnCurrentLocked(b)
 }
 
@@ -48,6 +51,32 @@ func (sp *Super) convTurnCurrentLocked(b convTurnBinding) bool {
 	return t != nil && t.ConvAttempt == b.attempt && t.Status == "delivered" && len(t.Deliveries) == 0
 }
 
+// convReplayBlockLocked says why a request must not run again: its answer is
+// going out, or it already acted outside. "" lets it.
+func (sp *Super) convReplayBlockLocked(trigger string) (string, error) {
+	if sp.convAnswering[trigger] {
+		return convRetryAnsweredMsg, nil
+	}
+	acted, err := hasTriggerAction(sp.db, trigger)
+	if err != nil {
+		return "", fmt.Errorf("read action notes: %w", err)
+	}
+	if acted {
+		return convRetryActedMsg, nil
+	}
+	return "", nil
+}
+
+// convAutoReplayBlockedLocked also holds back a request whose answer is ready:
+// a person sends that one.
+func (sp *Super) convAutoReplayBlockedLocked(t *Trigger) bool {
+	reason, err := sp.convReplayBlockLocked(t.ID)
+	if err != nil {
+		log.Printf("conv replay %s: %v", t.ID, err)
+	}
+	return err != nil || reason != "" || t.ConvUnsentAnswer != ""
+}
+
 // convReplacingLocked reports whether w is about to be stopped for a replay of
 // its request. A request handed to it now would be lost with it.
 func (sp *Super) convReplacingLocked(w *Worker) bool {
@@ -55,7 +84,12 @@ func (sp *Super) convReplacingLocked(w *Worker) bool {
 		return false
 	}
 	for id := range sp.convRetryInFlight {
-		if t := sp.st.trigger(id); t != nil && t.Thread == w.Thread {
+		t, err := sp.deliveryTriggerLocked(id)
+		if err != nil {
+			log.Printf("conv replay %s: read request: %v", id, err)
+			return true
+		}
+		if t != nil && t.Thread == w.Thread {
 			return true
 		}
 	}
@@ -68,7 +102,9 @@ func (sp *Super) readConvTurn(ctx context.Context, b convTurnBinding) turnProof 
 	if read == nil {
 		read = sp.s.readTurnProof
 	}
-	return read(ctx, turnProofRequest{machine: b.w.Machine, pane: b.pane, kind: kinds[b.w.Kind], session: b.session, trigger: b.trigger})
+	ctx, cancel := context.WithTimeout(ctx, turnProofWait)
+	defer cancel()
+	return read(ctx, turnProofRequest{machine: b.machine, pane: b.pane, kind: kinds[b.kind], session: b.session, trigger: b.trigger})
 }
 
 // proveConvTurn is readConvTurn, dropping a log that answers for another turn.
@@ -95,14 +131,10 @@ func (sp *Super) convTurnLeftovers(ctx context.Context, w *Worker, t *Trigger) (
 		return answer, false
 	}
 	proof := sp.readConvTurn(ctx, b)
-	worked = proof.matches(b.session, b.trigger) && proof.Tools > 0
+	worked = proof.matches(b.session, b.trigger) && proof.Tools
 	// A node that sends no proof cannot tell an answer from narration.
 	if proof.Version == turnProofVersion && b.pane != "" {
-		trigger := ""
-		if t.LarkRequest != nil {
-			trigger = t.ID
-		}
-		answer, _ = sp.lastReplyDetails(ctx, &snapshot, 0, false, trigger, time.Time{}).finalAnswer()
+		answer, _ = sp.lastReplyDetails(ctx, &snapshot, 0, false, t.replyAnchor(), time.Time{}).finalAnswer()
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

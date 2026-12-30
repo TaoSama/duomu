@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,7 +137,8 @@ func (e *replayEnv) launch() (live int, said []string) {
 	return live, said
 }
 
-// wantOneSession checks that one new session got the original request, once.
+// wantOneSession checks that one new session, the one the request is bound to,
+// got the original request, once.
 func (e *replayEnv) wantOneSession() string {
 	e.t.Helper()
 	live, said := e.launch()
@@ -145,6 +147,15 @@ func (e *replayEnv) wantOneSession() string {
 	}
 	if e.trig.Status != "delivered" {
 		e.t.Fatalf("request is %s", e.trig.Status)
+	}
+	e.sp.mu.Lock()
+	defer e.sp.mu.Unlock()
+	w := e.sp.convWorkerForLocked(e.conv, "", true)
+	if w == nil || w == e.w || !e.trig.ConvRetryWorker.matches(w) || w.ConvTrigger != e.trig.ID || w.ConvAttempt != e.trig.ConvAttempt {
+		e.t.Fatalf("request is bound to %+v, session is %+v", e.trig.ConvRetryWorker, w)
+	}
+	if got := e.f.panes[w.PaneID]; got == nil || len(got.said) != 1 {
+		e.t.Fatalf("the bound session did not get the request: %+v", got)
 	}
 	return said[0]
 }
@@ -400,6 +411,9 @@ func TestConvReplay3UnconfirmedStopBlocks(t *testing.T) {
 		proveConvTurn(e.sp, e.w, e.trig)
 		read := e.sp.turnProofFn
 		e.sp.turnProofFn = func(ctx context.Context, req turnProofRequest) turnProof {
+			if end, ok := ctx.Deadline(); !ok || time.Until(end) > turnProofWait {
+				t.Error("one stuck computer can hold up the tick")
+			}
 			next := *e.w
 			next.CreatedAt = time.Now()
 			e.sp.mu.Lock()
@@ -509,6 +523,11 @@ func TestConvReplay4ReplacedSessionTakesNoRequest(t *testing.T) {
 				defer e.sp.mu.Unlock()
 				next, th := e.sp.prepareTriggerLocked(larkSource, e.trig.Thread, "owner", "second", "om_second", "", "")
 				e.sp.publishTriggerLocked(next, th)
+				// An old request is only in the database.
+				if err := e.sp.flushLocked(); err != nil {
+					t.Error(err)
+				}
+				e.sp.st.Triggers = slices.DeleteFunc(e.sp.st.Triggers, func(tr *Trigger) bool { return tr == e.trig })
 				stopping := e.w.stopping
 				e.w.stopping = false // the mark must hold on its own
 				fired, taken = true, e.sp.beginDeliveryLocked(e.w.Name, e.pane, []*Trigger{next}, false)
@@ -619,6 +638,7 @@ func TestConvReplay5ActedOrUncertainNeverReplays(t *testing.T) {
 				e.t.Error(err)
 			}
 		},
+		"being answered":             func(e *replayEnv) { e.sp.convAnswering = map[string]bool{e.trig.ID: true} },
 		"confirmed action done":      confirm(ownerConfirmStateSucceeded),
 		"confirmed action uncertain": confirm(ownerConfirmStateUncertain),
 	} {
@@ -637,6 +657,9 @@ func TestConvReplay5ActedOrUncertainNeverReplays(t *testing.T) {
 					e.sp.mu.Unlock()
 					if mode != "click" {
 						e.auto(mode)
+						if mode == "settle" && e.w.Stopped {
+							t.Fatal("stopped a session whose request may not run again")
+						}
 					} else {
 						e.failed()
 						body := fmt.Sprintf(`{"trigger_id":%q,"worker":"old","channel_id":%q}`, e.trig.ID, channel)
@@ -839,4 +862,49 @@ func TestConvReplay4FinishedAnswerIsOnlySent(t *testing.T) {
 			t.Fatalf("sent %d times", n)
 		}
 	})
+}
+
+// The notes go with the request, never before it.
+func TestConvReplayActionNotesGoWithRequest(t *testing.T) {
+	e := newReplayEnv(t, "")
+	db := e.sp.db
+	note := func(id string) {
+		if _, err := recordTriggerAction(db, id, "larkx.send_message", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.sp.mu.Lock()
+	defer e.sp.mu.Unlock()
+	if err := e.sp.flushLocked(); err != nil {
+		t.Fatal(err)
+	}
+	prune := func() (kept bool) {
+		note(e.trig.ID)
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := deleteTerminalTriggerBatch(tx, []string{e.trig.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if kept, err = hasTriggerAction(db, e.trig.ID); err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
+	if _, err := db.Exec(`UPDATE triggers SET status = 'queued' WHERE id = ?`, e.trig.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !prune() {
+		t.Fatal("a request still kept lost its notes")
+	}
+	if _, err := db.Exec(`UPDATE triggers SET status = 'delivered' WHERE id = ?`, e.trig.ID); err != nil {
+		t.Fatal(err)
+	}
+	if prune() {
+		t.Fatal("notes outlived their request")
+	}
 }

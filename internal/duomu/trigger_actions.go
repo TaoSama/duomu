@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	convRetryAnsweredMsg     = "该请求已发出或正在发送答复，无法重复重试"
 	convRetryActedMsg        = "这一轮已经对外执行过动作，不能再换通道重试"
 	convRetryAnswerUnsentMsg = "回答已经写好，但没能发回，请稍后再试"
 )

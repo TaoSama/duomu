@@ -205,11 +205,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		// answer, sent back to that chat, not a report for the Router.
 		// Only its own words go out: never the screen, and never Duomu's
 		// internal errors (which stay in Duomu for the human).
-		replyTrigger := ""
-		if request != nil && request.LarkRequest != nil {
-			replyTrigger = request.ID
-		}
-		reply := sp.convLastReplyDetails(ctx, &snapshot, replyTrigger)
+		reply := sp.convLastReplyDetails(ctx, &snapshot, request.replyAnchor())
 		text, _ := reply.finalAnswer()
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		msg := sp.workerAgentError(ctx, &snapshot, text)

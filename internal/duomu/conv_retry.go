@@ -311,7 +311,6 @@ type convChannelTarget struct {
 	Followed     bool   `json:"followed,omitempty"`
 	FromDispatch bool   `json:"from_dispatch,omitempty"`
 	FallbackGen  uint64 `json:"fallback_gen,omitempty"`
-	PriorWork    bool   `json:"prior_work,omitempty"` // the session being replaced had used tools
 }
 
 func cloneConvChannelTarget(in *convChannelTarget) *convChannelTarget {
@@ -661,11 +660,11 @@ func (sp *Super) shouldReturnConvWorkerToDispatchLocked(w *Worker, c InboxConv) 
 	return !sp.targetKnownQuotaLimitedLocked(dispatch, sp.now())
 }
 
-func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, markFallbackTried bool) bool {
-	return sp.requeueConvTriggerWithTriedLocked(t, target, markFallbackTried, nil)
+func (sp *Super) requeueConvTriggerLocked(t *Trigger, target convChannelTarget, markFallbackTried, priorWork bool) bool {
+	return sp.requeueConvTriggerWithTriedLocked(t, target, markFallbackTried, nil, priorWork)
 }
 
-func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string) bool {
+func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChannelTarget, markFallbackTried bool, triedKeys []string, priorWork bool) bool {
 	if t == nil {
 		return false
 	}
@@ -690,7 +689,7 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 		if len(triedKeys) > 0 {
 			tr.ConvTriedChannels = slices.Clone(triedKeys)
 		}
-		tr.ConvPriorWork = target.Manual && (tr.ConvPriorWork || target.PriorWork)
+		tr.ConvPriorWork = target.Manual && (tr.ConvPriorWork || priorWork)
 		tr.ConvAutoSwitched = ""
 		if !target.Manual {
 			tr.ConvAutoSwitched = routerFallbackLabel(target.targetRef())
@@ -820,14 +819,7 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 	} else if plan.hasPartialHistory() {
 		sp.trimTriggerOwnerApprovedLocked(request, plan.Pending)
 	}
-	if sp.convAnswering[request.ID] || request.ConvUnsentAnswer != "" {
-		sp.recordDispatchQuotaCooldownLocked(failed, msg)
-		return nil, false
-	}
-	if acted, err := hasTriggerAction(sp.db, request.ID); err != nil || acted {
-		if err != nil {
-			log.Printf("conv replay %s: read action notes: %v", request.ID, err)
-		}
+	if sp.convAutoReplayBlockedLocked(request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		return nil, false
 	}
@@ -914,7 +906,7 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 	if !ok {
 		return nil, false
 	}
-	if !sp.requeueConvTriggerWithTriedLocked(request, target, true, tried) {
+	if !sp.requeueConvTriggerWithTriedLocked(request, target, true, tried, false) {
 		return nil, false
 	}
 	if w != nil {
@@ -1011,6 +1003,11 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 		sp.mu.Unlock()
 		return false, false
 	} else if plan.noPending() || plan.Uncertain > 0 {
+		sp.recordDispatchQuotaCooldownLocked(failed, msg)
+		sp.mu.Unlock()
+		return false, false
+	}
+	if sp.convAutoReplayBlockedLocked(request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		sp.mu.Unlock()
 		return false, false

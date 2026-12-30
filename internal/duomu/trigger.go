@@ -227,6 +227,15 @@ func (t *Trigger) watchLatestMsgAt() time.Time {
 	return t.At
 }
 
+// replyAnchor names the request the answer must follow in the agent's log, ""
+// when any newest answer will do.
+func (t *Trigger) replyAnchor() string {
+	if t == nil || t.LarkRequest == nil {
+		return ""
+	}
+	return t.ID
+}
+
 func (t *Trigger) effectiveExtSource() string {
 	if t == nil {
 		return ""
