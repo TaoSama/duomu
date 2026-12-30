@@ -207,6 +207,10 @@ function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, full
           }
           return res.end(JSON.stringify(readObj()));
         }
+        if (p === "/api/super/decision") {
+          const id = url.searchParams.get("id") || "";
+          return res.end(JSON.stringify({ kind: "opt", status: "open", id }));
+        }
         if (p === "/api/external") return res.end(JSON.stringify({ sessions: [] }));
         if (p === "/api/history") return res.end(JSON.stringify({ history: [] }));
         if (p === "/api/hubs") return res.end(JSON.stringify({ hubs: [] }));
@@ -234,10 +238,11 @@ function startMockHub(initialEntries, initialReadCursor, { sseDelayMs = 80, full
         url: `http://127.0.0.1:${server.address().port}`,
         requests,
         readObj,
-        appendTalk(text, role = "collie", { push = true } = {}) {
+        appendTalk(text, role = "collie", { push = true, markRead = false } = {}) {
           const id = "e" + (entryNum(entries.at(-1)?.id) + 1);
           const item = { id, role, thread: "chat:main", text, at: new Date().toISOString() };
           entries.push(item);
+          if (markRead) readCursor = entryNum(id);
           if (push) {
             const payload = `event: super\ndata: ${JSON.stringify(superSnap(false))}\n\n`;
             for (const c of sseClients) if (!c.writableEnded) c.write(payload);
@@ -1034,6 +1039,143 @@ test("R2 self-check: background/lock-screen return and reload/reopen use pre-sna
       } finally {
         await ctx.close();
         await hub.close();
+      }
+    }
+  });
+
+test("parked on old message when >1 page (+260) arrives: jump-to-latest, search/notification jump, and manual scroll-down all reach target",
+  { skip, timeout: 120000 }, async (t) => {
+    const setupParked = async (devCfg, { markReadOnBurst = false } = {}) => {
+      const { entries, readCursor } = makeConversation({ readCount: 700, unreadTalk: 0 });
+      const hub = await startMockHub(entries, readCursor, { sseDelayMs: 40, fullSuperDelayMs: 40 });
+      const { ctx, page, errors } = await openContext(browser, t, devCfg);
+      await page.goto(hub.url + "/#/collie", { waitUntil: "load" });
+      await page.waitForFunction(
+        () => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === "e700",
+        null,
+        { timeout: 5000 },
+      );
+      // Park reader on an older message and prepend one older page (same shape as real reading).
+      await page.evaluate(() => { location.hash = "#/collie?entry=e550"; });
+      await page.waitForTimeout(250);
+      await page.evaluate(() => document.querySelector("#super-thread")._loadMore());
+      await page.waitForFunction(() => !!document.querySelector('#super-thread .msg[data-id="e381"]'), null, { timeout: 4000 });
+      // Disconnect, burst +260 messages (>1 live page), reconnect -> detaches into historyWindow.
+      hub.disconnectAll();
+      let latest;
+      for (let i = 1; i <= 260; i++) {
+        latest = hub.appendTalk(`parked-burst-${i}`, i % 2 === 1 ? "user" : "collie", {
+          push: false,
+          markRead: markReadOnBurst && i === 260,
+        });
+      }
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await page.waitForFunction(() => !!document.querySelector("#super-thread [data-load-newer]"), null, { timeout: 4000 });
+      return { hub, ctx, page, errors, latest };
+    };
+
+    const isVisibleInThread = (page, id) => page.evaluate((targetId) => {
+      const sc = document.querySelector("#super-thread")?.parentElement;
+      const el = document.querySelector(`#super-thread .msg[data-id="${targetId}"]`);
+      if (!sc || !el) return false;
+      const sr = sc.getBoundingClientRect(), mr = el.getBoundingClientRect();
+      return mr.bottom > sr.top && mr.top < sr.bottom;
+    }, id);
+
+    for (const [devName, devCfg] of [["desktop", DESKTOP], ["mobile", MOBILE]]) {
+      // 1a. Click "jump to latest" directly when unread === 0.
+      {
+        const s = await setupParked(devCfg, { markReadOnBurst: true });
+        try {
+          await s.page.click("#super-jump");
+          await s.page.waitForFunction(
+            (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id &&
+              !document.querySelector("#super-thread [data-load-newer]"),
+            s.latest.id,
+            { timeout: 5000 },
+          );
+          const st = await domContiguity(s.page);
+          assert.deepEqual(st.gaps, [], `${devName} jump-latest(unread=0): zero gaps`);
+          assert.equal(await isVisibleInThread(s.page, s.latest.id), true, `${devName} jump-latest(unread=0): latest visible`);
+          assert.ok(st.distBottom <= 4, `${devName} jump-latest(unread=0): landed at bottom (dist=${st.distBottom})`);
+          assert.deepEqual(s.errors, []);
+        } finally { await s.ctx.close(); await s.hub.close(); }
+      }
+
+      // 1b. Click jump button with 260 unread: 1st click -> unread start e701, 2nd click -> latest e960.
+      {
+        const s = await setupParked(devCfg, { markReadOnBurst: false });
+        try {
+          await s.page.click("#super-jump");
+          await s.page.waitForFunction(() => !!document.querySelector('#super-thread .msg[data-id="e701"]'), null, { timeout: 5000 });
+          assert.equal(await isVisibleInThread(s.page, "e701"), true, `${devName} jump-unread: e701 visible`);
+          await s.page.click("#super-jump");
+          await s.page.waitForFunction(
+            (id) => [...document.querySelectorAll("#super-thread .msg[data-id]")].at(-1)?.dataset.id === id &&
+              !document.querySelector("#super-thread [data-load-newer]"),
+            s.latest.id,
+            { timeout: 5000 },
+          );
+          await s.page.waitForTimeout(120);
+          const st = await domContiguity(s.page);
+          assert.deepEqual(st.gaps, [], `${devName} jump-unread->latest: zero gaps`);
+          assert.equal(await isVisibleInThread(s.page, s.latest.id), true, `${devName} jump-unread->latest: latest visible`);
+          assert.equal(s.hub.readObj().id, s.latest.id, `${devName} jump-unread->latest: read cursor caught up`);
+          assert.deepEqual(s.errors, []);
+        } finally { await s.ctx.close(); await s.hub.close(); }
+      }
+
+      // 2. Search/entry jump (#/collie?entry=e950 in live, #/collie?entry=e730 in gap) and notification link (#/d/e950).
+      for (const [tag, hash, targetId] of [
+        ["entry-live", "#/collie?entry=e950", "e950"],
+        ["entry-gap", "#/collie?entry=e730", "e730"],
+        ["decision-notify", "#/d/e950", "e950"],
+      ]) {
+        const s = await setupParked(devCfg, { markReadOnBurst: false });
+        try {
+          await s.page.evaluate((h) => { location.hash = h; }, hash);
+          await s.page.waitForFunction(
+            (id) => {
+              const sc = document.querySelector("#super-thread")?.parentElement;
+              const el = document.querySelector(`#super-thread .msg[data-id="${id}"]`);
+              if (!sc || !el) return false;
+              const sr = sc.getBoundingClientRect(), mr = el.getBoundingClientRect();
+              return mr.bottom > sr.top && mr.top < sr.bottom;
+            },
+            targetId,
+            { timeout: 5000 },
+          );
+          const st = await domContiguity(s.page);
+          assert.deepEqual(st.gaps, [], `${devName} ${tag}: zero gaps`);
+          assert.deepEqual(s.errors, []);
+        } finally { await s.ctx.close(); await s.hub.close(); }
+      }
+
+      // 3. Manual scroll down after >1 page burst auto-loads newer pages and joins live seamlessly.
+      {
+        const s = await setupParked(devCfg, { markReadOnBurst: false });
+        try {
+          for (let step = 0; step < 12; step++) {
+            const done = await s.page.evaluate((latestId) => {
+              const sc = document.querySelector("#super-thread").parentElement;
+              sc.scrollTop = sc.scrollHeight;
+              sc.dispatchEvent(new Event("scroll"));
+              const msgs = [...document.querySelectorAll("#super-thread .msg[data-id]")];
+              return msgs.at(-1)?.dataset.id === latestId &&
+                !document.querySelector("#super-thread [data-load-newer]") &&
+                Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight) <= 4;
+            }, s.latest.id);
+            await s.page.waitForTimeout(250);
+            if (done) break;
+          }
+          const st = await domContiguity(s.page);
+          assert.deepEqual(st.gaps, [], `${devName} scroll-down: zero gaps after joining live`);
+          assert.equal(st.last, Number(s.latest.id.slice(1)), `${devName} scroll-down: reached latest`);
+          assert.equal(st.hasNewerBtn, false, `${devName} scroll-down: load-newer button cleared`);
+          assert.equal(await isVisibleInThread(s.page, s.latest.id), true, `${devName} scroll-down: latest visible`);
+          assert.equal(s.hub.readObj().id, s.latest.id, `${devName} scroll-down: read cursor caught up`);
+          assert.deepEqual(s.errors, []);
+        } finally { await s.ctx.close(); await s.hub.close(); }
       }
     }
   });
