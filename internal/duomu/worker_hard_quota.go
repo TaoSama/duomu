@@ -314,6 +314,31 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	createdAt, pane, workspace, kind, name, thread := w.CreatedAt, w.PaneID, w.WorkspaceID, w.Kind, w.Name, w.Thread
 	machine, session, instance := w.Machine, w.Session, w.InstanceID
 	convKey, convTrigger, ownerSession := w.Conv, w.ConvTrigger, w.OwnerSession
+	var turn convTurnBinding
+	unstarted := false
+	var request *Trigger
+	if convTrigger != "" {
+		var err error
+		request, err = sp.deliveryTriggerLocked(convTrigger)
+		if err != nil {
+			log.Printf("worker %s: read request %s after hard quota: %v", name, convTrigger, err)
+		}
+		if bound, ok := sp.bindConvTurnLocked(w, request); ok {
+			turn = bound
+			sp.mu.Unlock()
+			proof := sp.proveConvTurn(ctx, turn)
+			unstarted = proof.failedBeforeWork()
+			sp.mu.Lock()
+			if proof.Outcome == turnOutcomeComplete {
+				sp.mu.Unlock()
+				return // it has answered: settlement sends that
+			}
+			if w.Stopped || w.stopping || w.Ended || !sp.convTurnCurrentLocked(turn) {
+				sp.mu.Unlock()
+				return // the message was about a turn that is over
+			}
+		}
+	}
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
 	errMsg := "额度已耗尽：" + clip(msg, 200)
@@ -381,6 +406,12 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 			}
 		}
 		cancel()
+		answer := ""
+		if stopErr == nil && turn.w != nil {
+			var last turnProof
+			last, answer = sp.readStoppedConvTurn(ctx, turn, snapshot)
+			unstarted = unstarted && last.failedBeforeWork()
+		}
 
 		sp.mu.Lock()
 		w.stopping = false
@@ -427,14 +458,23 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		}
 		var fallbackActivity *ActivityLogInput
 		switched := false
+		if answer != "" && !sp.convTurnCurrentLocked(turn) {
+			answer = ""
+		}
 		switch {
+		case answer != "":
+			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
+			w.LastFailedTrigger = convTrigger
+			defer sp.convAnsweringLocked(convTrigger)()
 		case len(otherLive) > 0:
 			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
 			sp.notifyConvOldSessionStillRunningLocked(otherLive[0], convID, convTrigger)
+		case !unstarted, !sp.convTurnCurrentLocked(turn):
+			sp.recordDispatchQuotaCooldownLocked(workerTargetRef(w), msg)
 		default:
 			fallbackActivity, switched = sp.tryAutoFallbackConvHardQuotaLocked(w, convTrigger, msg)
 		}
-		if !switched && len(otherLive) == 0 {
+		if !switched && answer == "" && len(otherLive) == 0 {
 			w.LastFailedTrigger = convTrigger
 			sp.failWorkerConvTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
 			label := convKey
@@ -446,6 +486,10 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		sp.changed()
 		sp.mu.Unlock()
 		sp.recordWorkerStopActivity(fallbackActivity)
+		if answer != "" {
+			queued := sp.sendConvAnswer(ctx, w, &snapshot, request, answer)
+			sp.clearConvTriggerWithCleanup(w, convTrigger, !queued)
+		}
 		if tailText != "" && sp.s != nil {
 			if key, ok := terminalTailKey(machine, kind, session); ok {
 				if err := sp.s.saveTerminalTail(key, tailText, terminalTailReasonStopped, tailLines, sp.now()); err != nil {

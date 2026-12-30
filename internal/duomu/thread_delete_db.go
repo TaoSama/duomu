@@ -123,6 +123,7 @@ func deleteThreadRows(tx *sql.Tx, id string, affectedTopics, affectedFiles map[s
 		`DELETE FROM lark_doc_floors WHERE trigger IN ` + threadTriggers +
 			` OR outref IN ` + threadOutbox,
 		`DELETE FROM ext_outbox WHERE data->>'trigger' IN ` + threadTriggers,
+		`DELETE FROM trigger_actions WHERE trigger_id IN ` + threadTriggers,
 		`DELETE FROM timers WHERE data->>'thread' = :thread`,
 		`DELETE FROM triggers WHERE thread = :thread`,
 		`DELETE FROM threads WHERE id = :thread`,
