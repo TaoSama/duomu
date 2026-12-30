@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -40,6 +41,8 @@ type transcript struct {
 	replyTrigger   string     // request in the latest non-compaction user message
 	turnReply      *Message   // last assistant message of the current turn, independent of the page
 	replyTurn      turnState  // unmarked once the log shows turnReply ended its turn
+	replyLast      bool       // nothing was done after turnReply was said
+	claudeReason   string     // stop reason on the last assistant line
 	asked          time.Time  // agy: when the turn being read began
 	limit          int64      // stop reading here (0: at the end)
 	ordinary       bool       // trusted pane, history or external session metadata excludes the Router
@@ -54,7 +57,18 @@ type transcript struct {
 	agyLineHasStep       bool
 	agyErrorSteps        map[int]struct{}
 	agyErrorNext         time.Time
+
+	passed []passedTurn // turns before the current one, oldest first
 }
+
+// passedTurn is a turn that a later message has followed.
+type passedTurn struct {
+	trigger string // request that began it
+	answer  string // what it had finished on by then, or ""
+}
+
+// maxPassedTurns bounds how far past a request its answer is still looked for.
+const maxPassedTurns = 32
 
 const (
 	maxMessages         = 60 // what a viewer gets first; older ones load on demand
@@ -275,7 +289,7 @@ func (t *transcript) add(m *Message) {
 		t.wbTurn = isWBAskPrompt(m.Text)
 		t.wbBoundary = true
 		t.wbSeen = t.wbSeen || t.wbTurn
-		t.replyTrigger, t.turnReply, t.replyTurn, t.claudeStop = "", nil, turnUnmarked, turnUnmarked
+		t.passTurn()
 		if !t.wbTurn {
 			const marker = singleEventMark
 			header, found := strings.CutPrefix(m.Text, marker)
@@ -308,12 +322,75 @@ func (t *transcript) add(m *Message) {
 	}
 	m.wbHidden = t.wbTurn || m.compact && (t.wbSeen || !t.ordinary)
 	t.msgs = append(t.msgs, m)
-	if !m.compact && m.Kind != "user" {
+	if !m.compact && m.Kind != "user" && !m.Error {
 		t.replyTurn = turnOpen
-		if !m.wbHidden && m.Kind == "assistant" && m.Phase != codexCommentary && m.Text != "" && !m.Error {
+		t.replyLast = !m.wbHidden && m.Kind == "assistant" && m.Phase != codexCommentary && m.Text != ""
+		if t.replyLast {
 			t.turnReply = m
 		}
 	}
+}
+
+// passTurn puts the current turn aside for the message that follows it.
+func (t *transcript) passTurn() {
+	turn := passedTurn{trigger: t.replyTrigger}
+	if t.turnReply != nil && t.replyTurn == turnUnmarked {
+		turn.answer = t.turnReply.Text
+	}
+	if turn.trigger != "" || turn.answer != "" && len(t.passed) != 0 { // lookups start at a request
+		if len(t.passed) == maxPassedTurns {
+			t.passed = t.passed[1:]
+		}
+		t.passed = append(t.passed, turn)
+	}
+	t.replyTrigger, t.turnReply, t.replyLast = "", nil, false
+	t.replyTurn, t.claudeStop = turnUnmarked, turnUnmarked
+}
+
+// cutReply records that the turn is over without an answer.
+func (t *transcript) cutReply() {
+	if t.replyTurn == turnOpen {
+		t.replyTurn = turnCut
+	}
+}
+
+// passedAnswer is what a request's turn finished on when another message has
+// followed it, or "". With trigger, only that request's own turn counts. The
+// number in after only marks where a request without that check was delivered:
+// its answer is the first one finished from there on.
+func (t *transcript) passedAnswer(trigger, after string) string {
+	start := cmp.Or(trigger, after)
+	if start == "" || t.replyTrigger == start {
+		return ""
+	}
+	i := len(t.passed) - 1
+	for i >= 0 && t.passed[i].trigger != start {
+		i--
+	}
+	if i < 0 {
+		return ""
+	}
+	for _, turn := range t.passed[i:] {
+		if trigger != "" || turn.answer != "" {
+			return turn.answer
+		}
+	}
+	return ""
+}
+
+// answerFor is the reply to send for a request, and how its turn stands: text
+// is an answer only when that is unmarked. See passedAnswer for trigger and
+// after, and turnState for before.
+func (t *transcript) answerFor(trigger, after string, before turnState) (text string, noReply bool, turn turnState) {
+	if text := t.passedAnswer(trigger, after); text != "" {
+		return text, false, turnUnmarked
+	}
+	if trigger != "" {
+		text, noReply = t.replyStateForTrigger(trigger)
+	} else {
+		text, noReply = t.currentReply()
+	}
+	return text, noReply, t.loadedTurnState(trigger, true, before)
 }
 
 func (t *transcript) replyForTrigger(trigger string) string {
@@ -358,7 +435,7 @@ func (t *transcript) loadedTurnState(trigger string, answer bool, before turnSta
 	if answer && t.claudeStop != turnUnmarked {
 		return t.claudeStop
 	}
-	if !answer || before != turnUnmarked || t.turnReply == nil {
+	if !answer || before != turnUnmarked {
 		return before
 	}
 	if t.replyTurn == turnOpen && time.Since(t.sourceUpdated) > codexRunningAge {
