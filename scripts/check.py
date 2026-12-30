@@ -177,6 +177,7 @@ BROWSER_TESTS = (
     "scripts/test/layout-shift-hooks-browser.test.mjs",
     "scripts/test/layout-shift-devices-browser.test.mjs",
     "scripts/test/conn-row-hit-browser.test.mjs",
+    "scripts/test/conn-sheet-consistency-browser.test.mjs",
     "scripts/test/fold-sidebar-restore-browser.test.mjs",
     "scripts/test/thread-rail-browser.test.mjs",
     "scripts/test/touch-hit-browser.test.mjs",
