@@ -34,7 +34,7 @@ function watchInbox() {
   };
 }
 
-async function openInbox(t) {
+async function openInbox(t, setup) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce",
   });
@@ -42,7 +42,7 @@ async function openInbox(t) {
   await installDemoRoute(context, { separateScripts: true });
   await context.route(`${ORIGIN}/${LAST_FETCH_SCRIPT}`, (route) => route.fulfill({
     contentType: "application/javascript; charset=utf-8",
-    body: `${readFileSync(path.join(demoDir, LAST_FETCH_SCRIPT), "utf8")}\n;(${watchInbox})();`,
+    body: `${readFileSync(path.join(demoDir, LAST_FETCH_SCRIPT), "utf8")}\n;(${watchInbox})();${typeof setup === "string" ? setup : setup ? `(${setup})();` : ""}`,
   }));
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
@@ -57,15 +57,155 @@ test("reading ahead leaves badges and read state alone, and the conversation ope
   const page = await openInbox(t);
   const before = await badges(page);
   assert.ok(before.some(([, n]) => n), "the list has unread conversations");
-  const unread = before.find(([id, n]) => n && id.startsWith("larkx:") && !id.startsWith("larkx:doc:"))[0];
-  await page.waitForFunction((id) => window.ahead.includes(id), unread);
+  const handled = await page.evaluate(() => fetch("/api/inbox").then((r) => r.json()).then((d) => d.convs.filter((c) => c.on).map((c) => c.id)));
+  const [ready] = before.find(([id]) => id.startsWith("larkx:") && handled.includes(id));
+  await page.waitForFunction((id) => window.ahead.includes(id), ready);
   await page.waitForTimeout(500); // any write it caused would be on its way
   assert.deepEqual(await page.evaluate(() => window.writes), []);
   assert.deepEqual(await badges(page), before);
 
   await page.evaluate(() => { window.held = new Promise((resolve) => { window.release = resolve; }); });
-  await page.locator(`#inbox-rows .inbox-row[data-conv="${unread}"]`).tap();
+  await page.locator(`#inbox-rows .inbox-row[data-conv="${ready}"]`).tap();
   await page.locator("#inbox-detail .conv-msgs [data-msg-id]").first().waitFor({ state: "visible" });
   assert.equal(await page.locator("#inbox-detail [data-conv-retry]").count(), 0);
   await page.evaluate(() => window.release());
+});
+
+// The real answer takes 2.4 s. Until it is on screen the copy read ahead is all there is,
+// and looking at that tells Feishu nothing: not by position, not on the way out.
+test("a copy read ahead never reports a read position; the real answer does once it shows", async (t) => {
+  const page = await openInbox(t, () => {
+    const before = window.fetch;
+    const source = { stream: "m", account: "me", position: 1, last_position: 60, badge: 1, last_badge: 60, sample_source: "s", sampled_ms: 1 };
+    window.reports = [];
+    window.realAt = 0;
+    window.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.url, location.href), method = init?.method || "GET";
+      if (url.pathname.startsWith("/api/inbox/read")) {
+        window.reports.push([performance.now(), url.pathname]);
+        return new Response(JSON.stringify({ conv: { read_source: source } }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.pathname === "/api/inbox" && method === "GET") {
+        const list = await (await before(input, init)).json();
+        list.convs = list.convs.map((c) => c.id === "larkx:oc_1" ? { ...c, read_source: source, unread: 59, app_unread: 59 } : c);
+        return new Response(JSON.stringify(list), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.pathname !== "/api/inbox/conv" || method !== "GET" || url.searchParams.has("preview")) return before(input, init);
+      const real = !url.searchParams.has("prefetch");
+      if (real) await new Promise((resolve) => setTimeout(resolve, 2400));
+      const data = await (await before(input, init)).json();
+      if (data.msgs && data.conv) {
+        data.conv = { ...data.conv, read_source: source };
+        data.history = { ...data.history, read: source };
+        data.msgs = data.msgs.map((m, i) => ({ ...m, id: String(9000 + i), mine: false, owner: false, view: undefined,
+          inbox_position: { stream: "m", position: 2 + i, badge: 2 + i, badged: true, proof: "p" } }));
+        if (real) window.realAt = performance.now();
+      }
+      return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+    };
+  });
+  const row = page.locator('#inbox-rows .inbox-row[data-conv="larkx:oc_1"]'), messages = page.locator("#inbox-detail .conv-msgs [data-msg-id]");
+  await page.waitForFunction(() => window.ahead.includes("larkx:oc_1"));
+  await page.waitForTimeout(300);
+  await row.tap();
+  await messages.first().waitFor({ state: "visible" });
+  assert.equal(await page.evaluate(() => window.realAt), 0, "what shows is the copy");
+  await page.waitForTimeout(900);
+  await page.locator("#inbox-detail [data-conv-close]").tap();
+  await page.waitForTimeout(400);
+  assert.deepEqual(await page.evaluate(() => window.reports), [], "looking at the copy and leaving reports nothing");
+
+  await page.waitForTimeout(2000); // the first opening's answer arrives after it was left
+  assert.deepEqual(await page.evaluate(() => window.reports), []);
+  await page.evaluate(() => { window.realAt = 0; });
+  await row.tap();
+  await page.waitForFunction(() => window.reports.length > 0);
+  const [reported, answered] = await page.evaluate(() => [window.reports[0][0], window.realAt]);
+  assert.ok(answered && reported - answered >= 290, `reported ${Math.round(reported - answered)} ms after the real answer`);
+});
+
+test("a chat Duomu does not handle leaves nothing in the page: not from the list, not after opening it", async (t) => {
+  const page = await openInbox(t);
+  const closed = await page.evaluate(() => fetch("/api/inbox").then((r) => r.json()).then((d) => d.convs.filter((c) => !c.on && c.kind !== "doc").map((c) => c.id)));
+  assert.ok(closed.length, "the demo has such chats");
+  await page.waitForTimeout(2500);
+  const ahead = await page.evaluate(() => window.ahead);
+  assert.deepEqual(ahead.filter((id) => closed.includes(id)), []);
+});
+
+// Reads of larkx:oc_1 say who they were made for; the real one waits for window.release.
+function twoAccounts() {
+  const before = window.fetch;
+  window.account = "A";
+  window.answers = [];
+  window.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href), method = init?.method || "GET";
+    const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+    if (url.pathname === "/api/inbox" && method === "GET") {
+      const list = await (await before(input, init)).json();
+      return json({ ...list, channel_sync: { ...list.channel_sync, larkx: { ...list.channel_sync?.larkx, state: "ok", account_key: window.account } } });
+    }
+    if (url.pathname !== "/api/inbox/conv" || method !== "GET" || url.searchParams.has("preview")) return before(input, init);
+    const text = `${url.searchParams.has("prefetch") ? "kept" : "real"} of ${window.account}`;
+    if (!url.searchParams.has("prefetch")) await new Promise((resolve) => window.answers.push(resolve));
+    else if (window.slowAhead) await new Promise((resolve) => setTimeout(resolve, 4500)); // cancelled or not, it answers
+    const data = await (await before(input, init)).json();
+    delete data.history;
+    if (data.msgs) data.msgs = data.msgs.slice(0, 1).map((m) => ({ ...m, view: undefined, text }));
+    return json(data);
+  };
+}
+
+test("after switching the Feishu account nothing of the one before is shown", async (t) => {
+  const page = await openInbox(t, twoAccounts);
+  await page.waitForFunction(() => window.ahead.includes("larkx:oc_1"));
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { window.account = "B"; });
+  await page.waitForTimeout(4500); // the list is polled
+  await page.evaluate(() => {
+    window.texts = new Set();
+    new MutationObserver(() => window.texts.add(document.querySelector("#inbox-detail")?.textContent || "")).observe(document.body, { childList: true, subtree: true });
+  });
+  await page.locator('#inbox-rows .inbox-row[data-conv="larkx:oc_1"]').tap();
+  await page.waitForTimeout(500);
+  await page.evaluate(() => { for (const answer of window.answers) answer(); });
+  await page.locator("#inbox-detail .conv-msgs").getByText("real of B").waitFor();
+  const texts = await page.evaluate(() => [...window.texts]);
+  assert.ok(!texts.some((text) => text.includes("of A")), "A's messages were on screen");
+});
+
+test("typing over the kept copy: the new messages are not marked read until they show", async (t) => {
+  const page = await openInbox(t, twoAccounts);
+  await page.waitForFunction(() => window.ahead.includes("larkx:oc_1"));
+  await page.waitForTimeout(300);
+  await page.locator('#inbox-rows .inbox-row[data-conv="larkx:oc_1"]').tap();
+  const list = page.locator("#inbox-detail .conv-msgs"), input = page.locator("#inbox-detail [data-conv-input]");
+  await list.getByText("kept of A").waitFor();
+  await input.click();
+  await input.pressSequentially("draft-42");
+  await page.evaluate(() => { for (const answer of window.answers) answer(); });
+  await page.waitForTimeout(700);
+  assert.equal(await list.getByText("real of A").count(), 0, "the screen waits for the typing to end");
+  assert.deepEqual(await page.evaluate(() => window.writes), []);
+  await input.blur();
+  await list.getByText("real of A").waitFor();
+  await page.waitForFunction(() => window.writes.includes("POST /api/inbox/conv"));
+  assert.equal(await input.inputValue(), "draft-42");
+});
+
+test("a read ahead that answers after the real one does not bring the old messages back", async (t) => {
+  const page = await openInbox(t, `(${twoAccounts})(); window.slowAhead = true;`);
+  await page.waitForTimeout(700); // the read ahead is out
+  const row = page.locator('#inbox-rows .inbox-row[data-conv="larkx:oc_1"]'), list = page.locator("#inbox-detail .conv-msgs");
+  const release = setInterval(() => page.evaluate(() => { for (const answer of window.answers.splice(0)) answer(); }).catch(() => {}), 100);
+  t.after(() => clearInterval(release));
+  await row.tap();
+  await list.getByText("real of A").waitFor();
+  await page.waitForFunction(() => window.ahead.includes("larkx:oc_1"));
+  await page.waitForTimeout(300);
+  clearInterval(release);
+  await page.locator("#inbox-detail [data-conv-close]").tap();
+  await row.tap();
+  await list.locator("[data-msg-id]").first().waitFor();
+  assert.match(await list.textContent(), /real of A/);
 });

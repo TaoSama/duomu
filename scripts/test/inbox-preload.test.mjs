@@ -8,7 +8,7 @@ const source = readFileSync(new URL("../../web/app-inbox-preload.js", import.met
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 // Twelve rows of 100px in a 600px list: six are in view.
-function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, last_at: "1", preview: "p" }))) {
+function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, on: true, last_at: "1", preview: "p" }))) {
   const reads = [], timers = new Set(), listeners = {};
   let now = 1_000_000;
   const row = (c, i) => ({ dataset: { conv: c.id }, getBoundingClientRect: () => ({ top: i * 100, bottom: i * 100 + 100, height: 100 }) });
@@ -45,7 +45,6 @@ function fixture(convs = Array.from({ length: 12 }, (_, i) => ({ id: "c" + i, la
     expire: () => fire(10_000),
     wait: (ms) => { now += ms; },
     async landAll() { for (let i = 0; i < reads.length; i++) { reads[i].land(); await tick(); } },
-    press: (id, extra = {}) => listeners.pointerdown({ button: 0, target: { closest: (s) => s.includes("[data-conv]") ? { dataset: { conv: id } } : extra.action ? {} : null } }),
   };
 }
 
@@ -60,7 +59,7 @@ test("the first rows in view and unread ones are read, two at a time, eight at m
 });
 
 test("a kept conversation is read again only when the list moved on, and not every time", async () => {
-  const f = fixture([{ id: "c0", last_at: "1", preview: "p" }]);
+  const f = fixture([{ id: "c0", on: true, last_at: "1", preview: "p" }]);
   f.look();
   await f.landAll();
   f.wait(120_000);
@@ -81,9 +80,8 @@ test("a kept conversation is read again only when the list moved on, and not eve
 });
 
 test("documents are never read ahead: their request can mark them read", () => {
-  const f = fixture([{ id: "d", kind: "doc", unread: 1 }]);
+  const f = fixture([{ id: "d", kind: "doc", on: true, unread: 1 }]);
   f.look();
-  f.press("d");
   assert.deepEqual(f.ids(), []);
 });
 
@@ -98,7 +96,6 @@ test("leaving the list stops everything, and nothing starts off the list", async
     () => { f.shared.inboxCur = ""; f.shared.github = true; }, () => { f.shared.github = false; f.document.hidden = true; }]) {
     away();
     f.look();
-    f.press("c0");
     assert.equal(f.reads.length, 2);
   }
   f.document.hidden = false;
@@ -125,29 +122,31 @@ test("a failed or endless read is given up quietly and pauses reading ahead", as
   }
 });
 
-test("data saver turns reading ahead off but leaves the press", () => {
+test("data saver turns reading ahead off", () => {
   const f = fixture();
   f.navigator.connection = { saveData: true };
   f.look();
   assert.deepEqual(f.ids(), []);
-  f.press("c3");
-  assert.deepEqual(f.ids(), ["c3"]);
 });
 
-test("a pressed row goes first, and opening it takes the read over and stops the rest", async () => {
+test("a chat Duomu does not handle is not read ahead", async () => {
+  const f = fixture();
+  for (const i of [0, 2, 8]) f.convs[i].on = false;
+  f.convs[8].unread = 1;
+  f.look();
+  await f.landAll();
+  assert.deepEqual(f.ids(), ["c1", "c3"]);
+});
+
+test("switching a chat off cancels its read under way and leaves the others", () => {
   const f = fixture();
   f.look();
-  f.press("c5");
-  assert.deepEqual(f.ids(), ["c0", "c1", "c5"]);
-  f.press("c4", { action: true });
-  assert.equal(f.reads.length, 3, "a row's own buttons do not open it");
-  const taken = f.shared.inboxPreload.take("c5");
-  assert.ok(taken);
-  assert.deepEqual(f.reads.map((r) => r.signal.aborted), [true, true, false]);
-  f.reads[2].land();
-  await taken;
-  assert.ok(f.shared.inboxDetails.has("c5"));
-  assert.equal(f.shared.inboxPreload.take("c5"), undefined);
-  f.press("c5");
-  assert.equal(f.reads.length, 3, "one already kept shows without another read");
+  f.shared.inboxPreload.drop("c0");
+  assert.deepEqual(f.reads.map((r) => r.signal.aborted), [true, false]);
+});
+
+
+test("a finger on the list, scrolling or pressing, starts no read of its own", () => {
+  const f = fixture();
+  assert.deepEqual(Object.keys(f.listeners).sort(), ["scroll", "visibilitychange"]);
 });

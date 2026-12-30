@@ -107,6 +107,12 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": page.msgs, "history": page.history})
 		return
 	}
+	// Nobody has opened it: a chat Duomu does not handle is not read ahead.
+	prefetch := query.Get("prefetch") == "1"
+	if prefetch && !c.On {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	outs := map[string]*OutboxItem{}
 	for _, o := range s.ext.store.outs(`conv = ?`, id) {
 		outs[o.Ref] = o
@@ -123,8 +129,11 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs = sent
 	}
-	prefetch := query.Get("prefetch") == "1"
 	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, prefetch)
+	if now, ok := s.ext.store.conv(id); prefetch && (!ok || !now.On) { // switched off meanwhile
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	msgs = recent.msgs
 	if recent.history != nil && recent.history.Read != nil && !prefetch {
 		c = s.observeInboxRead(c, recent.history.Read)

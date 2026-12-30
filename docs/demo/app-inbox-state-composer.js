@@ -197,10 +197,13 @@ duomuApp.register(function* (shared) {
     },
     commit: commitInboxConv,
   });
+  // Everything that tells the source how far someone read goes through here. A
+  // kept copy is not what the conversation holds now, so it counts for nothing,
+  // and neither does the answer to the read until it is drawn over that copy.
   function inboxReadView() {
-    if (!inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
+    if (!shared.inboxShown || shared.inboxShown.kept || !inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
     const list = (0, shared.$)("#inbox-detail .conv-msgs");
-    return list && inboxDetail ? { detail: inboxDetail, list } : null;
+    return list ? { detail: inboxDetail, list } : null;
   }
   async function writeInboxRead(id, message, seenIds = [], seenOnly = false) {
     const body = { id, message_id: message.id, position: message.inbox_position };
@@ -256,7 +259,7 @@ duomuApp.register(function* (shared) {
   function engageInboxPreview() {
     if (!inboxPreviewSelection) return;
     inboxPreviewSelection = false;
-    if ((0, shared.openingReadsAll)(inboxDetail)) inboxList.seen(inboxCur);
+    if ((0, shared.openingReadsAll)(shared.inboxShown)) inboxList.seen(inboxCur);
     scheduleInboxReads();
   }
   const showGitHubInbox = () => inboxOpen() && selectedInboxChannel() === "github" && !!shared.autoData.inbox?.channels?.github;

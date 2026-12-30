@@ -93,7 +93,7 @@ duomuApp.register(function* (shared) {
     } else if (shared.inboxNeedBottom || previous.atBottom) {
       if (shared.inboxNeedBottom) msgs.style.removeProperty(inboxHistoryTail);
       shared.inboxNeedBottom = false;
-      if (inboxBottomDistance(msgs) > 1) msgs.scrollTop = msgs.scrollHeight;
+      if (inboxBottomDistance(msgs) >= 1) msgs.scrollTop = msgs.scrollHeight;
     } else if (previous.position) {
       restoreInboxMessagePosition(msgs, previous.position, previous.keepAnchor);
     }

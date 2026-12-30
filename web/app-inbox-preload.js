@@ -13,15 +13,16 @@ duomuApp.register(function* (shared) {
   const AGAIN_MS = 60_000; // a busy chat is not read again for every message
   const PAUSE_MS = 30_000; // after a failure: the line is slow or down
 
-  const running = new Map(); // id → { controller, promise }
+  const running = new Map(); // id → AbortController
   const tried = new Map(); // id → when
   let queue = [], timer, pausedUntil = 0;
 
-  const listShown = () => !document.hidden && (0, shared.inboxOpen)() && !(shared.inboxCur && (0, shared.inboxOneColumn)()) &&
-    !(0, shared.showGitHubInbox)();
+  const allowed = () => Date.now() >= pausedUntil && !navigator.connection?.saveData && !document.hidden &&
+    (0, shared.inboxOpen)() && !(shared.inboxCur && (0, shared.inboxOneColumn)()) && !(0, shared.showGitHubInbox)();
   const convOf = (id) => shared.autoData.inbox?.convs?.find((c) => c.id === id);
   // Documents are read through their own request, which can mark them read.
-  const readable = (c) => !!c && c.kind !== "doc" && !running.has(c.id);
+  // A chat Duomu does not handle is not read until someone opens it.
+  const readable = (c) => !!c?.on && c.kind !== "doc" && !running.has(c.id);
   function outdated(c) {
     const kept = shared.inboxDetails.get(c.id)?.detail.conv;
     return !kept || kept.last_at !== c.last_at || kept.preview !== c.preview;
@@ -31,26 +32,26 @@ duomuApp.register(function* (shared) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
     tried.set(id, Date.now());
-    const promise = (0, shared.preloadInboxConv)(id, controller.signal).catch((err) => {
-      if (running.get(id)?.controller === controller) pausedUntil = Date.now() + PAUSE_MS;
+    running.set(id, controller);
+    (0, shared.preloadInboxConv)(id, controller.signal).catch((err) => {
+      if (running.get(id) === controller) pausedUntil = Date.now() + PAUSE_MS;
       console.debug("reading a conversation ahead:", err.message);
     }).finally(() => {
       clearTimeout(timeout);
-      if (running.get(id)?.controller === controller) running.delete(id);
+      if (running.get(id) === controller) running.delete(id);
       pump();
     });
-    running.set(id, { controller, promise });
   }
   function pump() {
     if (!queue.length) return;
-    if (!listShown() || Date.now() < pausedUntil) { queue = []; return; }
+    if (!allowed()) { queue = []; return; }
     while (queue.length && running.size < AT_ONCE) {
       const c = convOf(queue.shift());
       if (readable(c)) read(c.id);
     }
   }
   function choose() {
-    if (!listShown() || Date.now() < pausedUntil || navigator.connection?.saveData) return;
+    if (!allowed()) return;
     const list = (0, shared.$)("#auto-body .inbox-list");
     if (!list) return;
     const view = list.getBoundingClientRect(), bottom = Math.min(view.bottom, innerHeight);
@@ -73,36 +74,21 @@ duomuApp.register(function* (shared) {
       else choose();
     }, SETTLE_MS);
   }
-  function press(id) {
-    const c = convOf(id);
-    // One already kept shows at once, and opening it reads it anyway.
-    if (!listShown() || !readable(c) || shared.inboxDetails.has(id)) return;
-    queue = [];
-    read(id);
+  function drop(id) {
+    const controller = running.get(id);
+    if (!controller) return;
+    running.delete(id);
+    tried.delete(id);
+    controller.abort();
   }
-  function stop(except = "") {
+  function stop() {
     clearTimeout(timer);
     queue = [];
-    for (const [id, { controller }] of running) {
-      if (id === except) continue;
-      running.delete(id);
-      tried.delete(id);
-      controller.abort();
-    }
-  }
-  // The conversation is being opened: the rest can wait, and its own read is handed over.
-  function take(id) {
-    stop(id);
-    return running.get(id)?.promise;
+    for (const id of [...running.keys()]) drop(id);
   }
 
-  document.addEventListener("pointerdown", (e) => {
-    if (e.button || e.target.closest?.("[data-inbox-row-act]")) return;
-    const row = e.target.closest?.("#inbox-rows .inbox-row[data-conv]");
-    if (row) press(row.dataset.conv);
-  }, { capture: true, passive: true });
   document.addEventListener("scroll", (e) => { if (e.target.classList?.contains("inbox-list")) look(); }, { capture: true, passive: true });
   document.addEventListener("visibilitychange", () => (document.hidden ? stop() : look()));
 
-  const inboxPreload = { look, take, stop, reset() { stop(); tried.clear(); pausedUntil = 0; } };
+  const inboxPreload = { look, drop, stop, reset() { stop(); tried.clear(); pausedUntil = 0; } };
 });

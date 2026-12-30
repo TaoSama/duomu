@@ -7,7 +7,7 @@ test("opening a document replaces an in-flight preview with the explicit read re
   const { source } = readAppFiles().find(({ name }) => name === "app-inbox-history.js");
   const requests = [], id = "larkx:doc:sample";
   const ctx = {
-    inboxCur: id, inboxDetail: null, inboxPreview: null, inboxOlder: null, inboxDetails: new Map(), inboxPreload: { look() {}, take() {}, stop() {}, reset() {} },
+    autoData: {}, inboxCur: id, inboxDetail: null, inboxPreview: null, inboxOlder: null, inboxDetails: new Map(), inboxPreload: { look() {}, drop() {}, stop() {}, reset() {} }, inboxAccount: () => undefined,
     inboxLark: { async refreshTopic() {} },
     api: (path, opts) => new Promise((resolve) => requests.push({ path, opts, resolve })),
   };

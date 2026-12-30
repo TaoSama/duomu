@@ -53,7 +53,7 @@ func TestInboxPrefetchLeavesReadStateAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.store.update(seed.ID, func(c *InboxConv) { c.Unread, c.AppUnread = 3, 3 })
+	h.store.update(seed.ID, func(c *InboxConv) { c.On, c.Unread, c.AppUnread = true, 3, 3 })
 	before, _ := h.store.conv(seed.ID)
 
 	get := func(extra string) {
@@ -77,6 +77,17 @@ func TestInboxPrefetchLeavesReadStateAlone(t *testing.T) {
 	if want := []string{extproto.MInboxRecent, extproto.MInboxRecent}; !slices.Equal(got, want) {
 		t.Fatalf("prefetch asked the extension for %v, want one plain read each", got)
 	}
+	// A chat Duomu does not handle is not even asked for.
+	h.store.update(seed.ID, func(c *InboxConv) { c.On = false })
+	rec := httptest.NewRecorder()
+	sp.s.inboxConv(rec, httptest.NewRequest(http.MethodGet, "/api/inbox/conv?prefetch=1&id="+url.QueryEscape(seed.ID), nil))
+	mu.Lock()
+	asked := len(calls)
+	mu.Unlock()
+	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || asked != len(got) {
+		t.Fatalf("prefetch of a closed chat: %d %q, %d calls", rec.Code, rec.Body, asked)
+	}
+	h.store.update(seed.ID, func(c *InboxConv) { c.On = true })
 	// The same answer to a real read does move the state, so the test can fail.
 	get("&lang=zh")
 	if after, _ := h.store.conv(seed.ID); after.Unread != 0 || !after.LastAt.After(before.LastAt) {
