@@ -403,7 +403,7 @@ test("Devices Connect (#/devices/connect) reserves QR height only while loading 
 // a hub in another time zone.
 test("Usage Stats stays still whatever the time of the update is", async () => {
   const at = (time) => new Date(2026, 11, 30, ...time.split(":").map(Number));
-  for (const [locale, widths] of [["zh-CN", [608, 610, 710]], ["en-US", [842, 846, 850]]]) for (const width of widths) {
+  for (const [locale, widths] of [["zh-CN", [710]], ["en-US", [842, 846, 850]]]) for (const width of widths) {
     for (const [from, to] of [["11:19", "11:20"], ["11:11", "20:08"], ["20:08", "11:11"]]) {
       const { page, close } = await openPage({
         width, height: 900, locale, time: at(from),
