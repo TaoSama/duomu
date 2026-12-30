@@ -59,7 +59,7 @@ func routerNotices(sp *Super, part string) (out []string) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for _, e := range sp.st.Entries {
-		if strings.Contains(e.Text, part) {
+		if !e.Removed && strings.Contains(e.Text, part) {
 			out = append(out, e.Text)
 		}
 	}
@@ -459,6 +459,9 @@ func TestRouterXferDiskFull(t *testing.T) {
 					t.Fatal("not synced after the disk was cleaned")
 				}
 			}
+			if got := routerNotices(sp, "空间不足"); len(got) != 0 {
+				t.Fatalf("still said: %q", got)
+			}
 			mustSyncRouter(t, sp)
 			if err := sp.rsync.heldPhase(background, 0); err != nil {
 				t.Fatal(err)
@@ -498,13 +501,20 @@ func TestRouterXferOldNode(t *testing.T) {
 			t.Fatalf("not exchanged on %s", d)
 		}
 	}
-	writeTestFile(t, hub, largeNote, largeContent(3, 80<<20))
+	// The largest file is the same as without chunks, and one that is larger
+	// no longer keeps the rest of the folder from syncing.
+	writeTestFile(t, hub, largeNote, largeContent(3, 74<<20))
+	writeTestFile(t, hub, "memory/over.bin", largeContent(4, 80<<20))
 	writeTestFile(t, hub, peerNote, []byte("small"))
-	if err := sp.syncRouter(t.Context()); err == nil {
-		t.Fatal("80 MiB fitted one request")
-	}
+	mustSyncRouter(t, sp)
 	if got := readTestFile(t, node, peerNote); string(got) != "small" {
 		t.Fatalf("note not sent: %q", got)
+	}
+	if len(readTestFile(t, node, largeNote)) != 74<<20 {
+		t.Fatal("74 MiB did not arrive")
+	}
+	if _, err := os.Lstat(filepath.Join(node, "memory/over.bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("80 MiB arrived: %v", err)
 	}
 }
 
@@ -685,11 +695,11 @@ func TestRouterXferRandomFaults(t *testing.T) {
 // The real limit: a file of exactly that size travels, one more byte stays
 // where it is, and outgrowing the limit leaves the other computer's copy alone.
 func TestRouterXferLimitBoundary(t *testing.T) {
-	const limit = 128 << 20
+	const limit = 78_639_104
 	if routerXferMax != limit || xferUploadMax != 512<<20 {
 		t.Fatalf("limits: folder %d, uploads %d", routerXferMax, xferUploadMax)
 	}
-	const atLimit, over = "memory/notes/at.bin", "memory/notes/over.bin"
+	const atLimit, over, usual = "memory/notes/at.bin", "memory/notes/over.bin", "memory/notes/usual.bin"
 	for _, side := range []string{"push", "pull"} {
 		t.Run(side, func(t *testing.T) {
 			sp, from, to := remoteRig(t)
@@ -713,7 +723,12 @@ func TestRouterXferLimitBoundary(t *testing.T) {
 			}
 			resize(atLimit, limit)
 			resize(over, limit+1)
+			resize(usual, 74<<20)
+			writeTestFile(t, from, peerNote, []byte("note"))
 			mustSyncRouter(t, sp)
+			if got := size(to, usual); got != 74<<20 || string(readTestFile(t, to, peerNote)) != "note" {
+				t.Fatalf("the rest of the folder was held up: %d bytes", got)
+			}
 			if got := size(to, atLimit); got != limit {
 				t.Fatalf("file at the limit arrived with %d bytes", got)
 			}
@@ -721,7 +736,7 @@ func TestRouterXferLimitBoundary(t *testing.T) {
 				t.Fatalf("file over the limit: %d bytes here, %d there", a, b)
 			}
 			got := routerNotices(sp, "跳过")
-			if len(got) != 1 || !strings.Contains(got[0], "超过 128 MB") || !strings.Contains(got[0], label+" 上的 router/"+over) || strings.Contains(got[0], atLimit) {
+			if len(got) != 1 || !strings.Contains(got[0], "超过 75 MB") || !strings.Contains(got[0], label+" 上的 router/"+over+"（75 MB）") || strings.Contains(got[0], atLimit) {
 				t.Fatalf("notices: %q", got)
 			}
 			resize(atLimit, limit+1)
@@ -732,6 +747,24 @@ func TestRouterXferLimitBoundary(t *testing.T) {
 			}
 			if got := routerNotices(sp, "跳过"); len(got) != 2 || !strings.Contains(got[1], label+" 上的 router/"+atLimit) || strings.Contains(got[1], over) {
 				t.Fatalf("second notice: %q", got)
+			}
+			// What the other side does not have, or no longer has, does not
+			// count against a file that is only too large to send.
+			digest := hashOf(routerFile{Data: readTestFile(t, to, atLimit)}, true)
+			must(t, os.Remove(filepath.Join(to, atLimit)))
+			must(t, recordRouterDeletion(to, atLimit, digest))
+			for range 2 {
+				mustSyncRouter(t, sp)
+				sp.rsync = routerSync{}
+			}
+			if _, err := sp.db.Exec(`DELETE FROM kv WHERE k='router_sync:mac'`); err != nil {
+				t.Fatal(err)
+			}
+			mustSyncRouter(t, sp)
+			for _, p := range []string{atLimit, over} {
+				if got := size(from, p); got != limit+1 {
+					t.Fatalf("%s was taken for deleted: %d bytes", p, got)
+				}
 			}
 		})
 	}

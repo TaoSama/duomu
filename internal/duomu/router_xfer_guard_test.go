@@ -220,3 +220,193 @@ func TestPlaceRouterFileLeavesNothingBeside(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// One failed sync is only logged. A computer that keeps failing to read or
+// write is named once, over restarts too, until a sync goes through again.
+func TestRouterStorageErrorIsTold(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	for _, side := range []string{"node", "hub", "node folder"} {
+		t.Run(side, func(t *testing.T) {
+			sp, hub, node := remoteRig(t)
+			from, name, locked := hub, "mac", routerStageDir(node, routerXferScope)
+			switch side {
+			case "hub":
+				from, name, locked = node, hubLabel, routerStageDir(hub, routerPullScope)
+			case "node folder":
+				locked = filepath.Join(node, "memory", "locked")
+			}
+			must(t, os.MkdirAll(locked, 0o700))
+			mode := func(m os.FileMode) { t.Helper(); must(t, os.Chmod(locked, m)) }
+			t.Cleanup(func() { mode(0o700) })
+			said := func(want int) {
+				t.Helper()
+				got := routerNotices(sp, "读写文件出错")
+				if len(got) != want || want > 0 && !strings.HasPrefix(got[0], name+" ") {
+					t.Fatalf("notices: %q, want %d", got, want)
+				}
+			}
+			fail := func(n int) {
+				t.Helper()
+				for range n {
+					if err := sp.syncRouter(t.Context()); err == nil {
+						t.Fatal("synced without access")
+					}
+				}
+			}
+			writeTestFile(t, from, largeNote, largeContent(1, 9<<20))
+			mode(0)
+			fail(2)
+			said(0)
+			fail(1)
+			said(1)
+			fail(2)
+			sp.rsync = routerSync{} // restarted
+			fail(4)
+			said(1)
+			sp.rsync = routerSync{}
+			mode(0o700)
+			mustSyncRouter(t, sp)
+			said(0)
+			writeTestFile(t, from, largeNote, largeContent(2, 9<<20))
+			mode(0)
+			fail(2)
+			said(0)
+			fail(1)
+			said(1)
+			var saved int
+			must(t, sp.db.QueryRow(`SELECT count(*) FROM entries WHERE data LIKE '%读写文件出错%' AND data LIKE '%"removed":true%'`).Scan(&saved))
+			if saved != 1 {
+				t.Fatalf("%d notices saved as taken back, want 1", saved)
+			}
+		})
+	}
+}
+
+// The hub's own disk may refuse to save the notice: it is saved later, so
+// that a restart neither repeats it nor leaves it behind.
+func TestRouterStorageNoticeSurvivesAFailedSave(t *testing.T) {
+	sp, hub, _ := remoteRig(t)
+	writeTestFile(t, hub, largeNote, largeContent(1, 9<<20))
+	full := true
+	faultRouterNode(sp, func(r *http.Request, next http.RoundTripper) (*http.Response, error) {
+		if full && r.Method == http.MethodPut {
+			w := httptest.NewRecorder()
+			writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "no space left on server"})
+			return w.Result(), nil
+		}
+		return next.RoundTrip(r)
+	})
+	sync := func() {
+		t.Helper()
+		if err := sp.syncRouter(t.Context()); err == nil {
+			t.Fatal("synced to a full disk")
+		}
+		if got := routerNotices(sp, "空间不足"); len(got) != 1 {
+			t.Fatalf("notices: %q", got)
+		}
+	}
+	_, err := sp.db.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON kv WHEN NEW.k='router_storage' BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	must(t, err)
+	sync()
+	sync()
+	_, err = sp.db.Exec(`DROP TRIGGER refuse`)
+	must(t, err)
+	sync()
+	sp.rsync = routerSync{}
+	sync()
+	sp.rsync = routerSync{}
+	full = false
+	mustSyncRouter(t, sp)
+	if got := routerNotices(sp, "空间不足"); len(got) != 0 {
+		t.Fatalf("still said: %q", got)
+	}
+}
+
+// Moving Duomu away ends the syncs with a computer, and its notice.
+func TestRouterStorageNoticeEndsWithTheMove(t *testing.T) {
+	sp, _, _ := remoteRig(t)
+	must(t, sp.setRouterStorage("mac", "io mac", "mac 读写文件出错"))
+	must(t, sp.setRouterStorage("other", "io other", "other 读写文件出错"))
+	if got := routerNotices(sp, "读写文件出错"); len(got) != 1 || got[0] != "mac 读写文件出错" {
+		t.Fatalf("notices: %q", got)
+	}
+	sp.rsync = routerSync{}
+	sp.mu.Lock()
+	sp.setRouterOn("", "")
+	sp.mu.Unlock()
+	if got := routerNotices(sp, "读写文件出错"); len(got) != 0 {
+		t.Fatalf("still said: %q", got)
+	}
+}
+
+// A lost connection is not a fault of a disk.
+func TestRouterLostConnectionIsNotAStorageError(t *testing.T) {
+	sp, hub, _ := remoteRig(t)
+	writeTestFile(t, hub, peerNote, []byte("note"))
+	faultRouterNode(sp, func(*http.Request, http.RoundTripper) (*http.Response, error) { return nil, io.ErrUnexpectedEOF })
+	for range 5 {
+		if err := sp.syncRouter(t.Context()); err == nil {
+			t.Fatal("synced without a connection")
+		}
+	}
+	if got := routerNotices(sp, "出错"); len(got) != 0 {
+		t.Fatalf("notices: %q", got)
+	}
+}
+
+// Pulling treats errors as pushing does: a node that cannot read answers 500
+// and is asked once, a file that is not the wanted one answers 409.
+func TestRouterPullReadErrors(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file modes")
+	}
+	sp, _, node := remoteRig(t)
+	data := largeContent(1, 9<<20)
+	writeTestFile(t, node, largeNote, data)
+	digest := hashOf(routerFile{Data: data}, true)
+	client := sp.s.herdr.remote["mac"].client
+	ask := func(raw, p, sha string) int {
+		t.Helper()
+		resp, err := client.Get("http://node" + routerPeerURL + raw + "&file=" + p + "&sha=" + sha)
+		must(t, err)
+		must(t, resp.Body.Close())
+		return resp.StatusCode
+	}
+	for _, raw := range []string{"", "&raw=1"} {
+		if got := ask(raw, largeNote, strings.Repeat("0", 64)); got != http.StatusConflict {
+			t.Errorf("%s other content: %d, want 409", raw, got)
+		}
+		if got := ask(raw, "memory/none.bin", digest); got != http.StatusConflict {
+			t.Errorf("%s missing: %d, want 409", raw, got)
+		}
+		must(t, os.Chmod(filepath.Join(node, largeNote), 0))
+		if got := ask(raw, largeNote, digest); got != http.StatusInternalServerError {
+			t.Errorf("%s unreadable: %d, want 500", raw, got)
+		}
+		must(t, os.Chmod(filepath.Join(node, largeNote), 0o600))
+	}
+	tries := 0
+	faultRouterNode(sp, func(r *http.Request, next http.RoundTripper) (*http.Response, error) {
+		if isRouterChunk(r) {
+			tries++
+			w := httptest.NewRecorder()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "input/output error"})
+			return w.Result(), nil
+		}
+		return next.RoundTrip(r)
+	})
+	if err := sp.syncRouter(t.Context()); err == nil || tries != 1 {
+		t.Fatalf("pull: %d tries, want 1, %v", tries, err)
+	}
+	heads := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		heads++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	if _, err := fetchRemoteFileSHA(t.Context(), ts.Client(), ts.URL); err == nil || heads != 1 {
+		t.Fatalf("checksum: %d tries, want 1, %v", heads, err)
+	}
+}

@@ -160,6 +160,7 @@
     [/^目录同步跳过了 (\d+) 份超过 (\d+) MB 的文件，两边都保持原样：$/, (_, n, mb) => `Directory sync skipped ${n} ${n === "1" ? "file" : "files"} over ${mb} MB. Both computers keep what they have:`],
     [/^(.+) 的磁盘空间不足，目录同步已暂停。请清理这台电脑，之后每 (\d+) 分钟自动再试。$/, (_, name, min) => `${routerSyncComputer(name)} is out of disk space. Directory sync is paused. Free up space there; it retries every ${min} minutes.`],
     [/^(.+) 的磁盘空间不足，超过 (\d+) MB 的文件暂停同步，其余文件照常。请清理这台电脑，之后每 (\d+) 分钟自动再试。$/, (_, name, mb, min) => `${routerSyncComputer(name)} is out of disk space. Files over ${mb} MB are paused, the rest still sync. Free up space there; it retries every ${min} minutes.`],
+    [/^(.+) 读写文件出错，目录同步连续 (\d+) 次没有完成。请检查这台电脑的磁盘和目录权限，恢复后会自动继续。$/, (_, name, n) => `${routerSyncComputer(name)} cannot read or write files. Directory sync failed ${n} times in a row. Check the disk and folder permissions there; it resumes by itself.`],
   ];
   const routerSyncLines = [
     [/^- router\/(.+)：原位置是 (.+) 的版本，(.+) 的版本在 router\/(.+)$/, (_, p, kept, other, archive) => `- router/${p}: has the version from ${routerSyncComputer(kept)}; the one from ${routerSyncComputer(other)} is in router/${archive}`],

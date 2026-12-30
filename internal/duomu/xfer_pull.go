@@ -432,8 +432,8 @@ func fetchRemoteFileSHA(ctx context.Context, client *http.Client, rawURL string)
 			return nil
 		}
 		if resp.StatusCode != http.StatusOK {
-			httpErr := fmt.Errorf("verify remote file checksum: %s", resp.Status)
-			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+			httpErr := &nodeStatusError{Code: resp.StatusCode, msg: "verify remote file checksum: " + resp.Status}
+			if isXferRetryableStatus(resp.StatusCode) {
 				return &xferNetworkError{httpErr}
 			}
 			return httpErr
@@ -699,8 +699,8 @@ func xferPullOnce(ctx context.Context, mgr *xferUploadManager, client *http.Clie
 				return fmt.Errorf("pull %s: %s", rawURL, resp.Status)
 
 			default:
-				httpErr := fmt.Errorf("read remote file: %s", resp.Status)
-				if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests {
+				httpErr := &nodeStatusError{Code: resp.StatusCode, msg: "read remote file: " + resp.Status}
+				if isXferRetryableStatus(resp.StatusCode) {
 					return &xferNetworkError{httpErr}
 				}
 				return httpErr

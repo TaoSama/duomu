@@ -1245,6 +1245,11 @@ type routerLaunchOptions struct {
 // by it until a new launch has named its own.
 func (sp *Super) setRouterOn(machine, alias string) {
 	launch := sp.routerLaunchLocked()
+	if launch.Machine != machine { // no more syncs with that one
+		if err := sp.setRouterStorageLocked("", ""); err != nil {
+			log.Printf("router storage notice: %v", err)
+		}
+	}
 	launch.Machine, launch.Alias, launch.StrictAlias = machine, alias, false
 	sp.saveRouterLaunchLocked(launch)
 }

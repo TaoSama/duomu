@@ -86,7 +86,7 @@ func readRouterPayload(dir, p, digest string) (routerFile, error) {
 	if err != nil {
 		return f, err
 	}
-	if fi.Size() > maxRouterSyncBody*3/4-4096 {
+	if fi.Size() > routerPayloadMax {
 		return f, fmt.Errorf("router file %q exceeds single-request budget", p)
 	}
 	root, err := os.OpenRoot(dir)

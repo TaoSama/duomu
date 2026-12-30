@@ -31,9 +31,10 @@ const (
 	routerPullScope = "router-pull" // stage of a hub
 )
 
-// routerXferMax bounds one file of the folder. It is lower than for uploads
-// because HA snapshots hold the whole folder in memory.
-var routerXferMax int64 = 128 << 20 // tests lower it
+// routerXferMax bounds one file of the folder: 78,639,104 bytes, just what a
+// sync could carry before it had chunks. Chunks could carry more, but every
+// HA snapshot holds the whole folder in memory several times over.
+var routerXferMax int64 = routerPayloadMax // tests lower it
 
 var errRouterFileChanged = errors.New("router file changed during transfer")
 
@@ -67,38 +68,38 @@ func (s *Server) routerXfer(w http.ResponseWriter, r *http.Request) {
 
 // serveRouterFile streams one large file of the node's folder with ranges.
 func (s *Server) serveRouterFile(w http.ResponseWriter, r *http.Request, dir, p, digest string) {
-	conflict := func(err error) {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	refuse := func(err error) {
+		writeJSON(w, routerErrorStatus(err, http.StatusConflict), map[string]string{"error": err.Error()})
 	}
 	full, err := routerCheckedPath(dir, p)
 	if err != nil {
-		conflict(err)
+		refuse(err)
 		return
 	}
 	f, err := os.OpenFile(full, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		conflict(err)
+		refuse(err)
 		return
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		conflict(err)
+		refuse(err)
 		return
 	}
 	if !fi.Mode().IsRegular() {
-		conflict(fmt.Errorf("not a regular router file: %s", p))
+		refuse(fmt.Errorf("not a regular router file: %s", p))
 		return
 	}
 	// Stop at the first chunk after an edit: the next sync has the new digest.
 	// The hub verifies the whole, so a digest just taken is good enough here.
 	now, err := routerEntryDigest(full, p, fi, false)
 	if err != nil {
-		conflict(err)
+		refuse(err)
 		return
 	}
 	if hashOf(now, true) != digest {
-		conflict(fmt.Errorf("%w: %s", errRouterFileChanged, p))
+		refuse(fmt.Errorf("%w: %s", errRouterFileChanged, p))
 		return
 	}
 	// The cache fills itself the same way, one full read per file later. Were
@@ -199,7 +200,7 @@ func (sp *Super) stageRouterFile(ctx context.Context, client *http.Client, p str
 			return nil, err
 		}
 		resp, err := do(ctx, method, path, body, size, headers)
-		if err == nil && resp.StatusCode == http.StatusInsufficientStorage {
+		if err == nil && (resp.StatusCode == http.StatusInsufficientStorage || resp.StatusCode == http.StatusInternalServerError) {
 			err = errors.Join(&nodeStatusError{Code: resp.StatusCode, msg: "node: " + resp.Status}, resp.Body.Close())
 			cancel(err)
 			return nil, err
@@ -358,7 +359,7 @@ func (sp *Super) holdOversizeRouterFiles(machine string, local, remote map[strin
 			if f.Size > routerXferMax {
 				f.Big = true
 				side.files[p] = f
-				line[side.name+"\x00"+p] = fmt.Sprintf("- %s 上的 router/%s（%d MB）", side.name, p, f.Size>>20)
+				line[side.name+"\x00"+p] = fmt.Sprintf("- %s 上的 router/%s（%d MB）", side.name, p, roundMiB(f.Size))
 			}
 		}
 	}
@@ -399,14 +400,19 @@ func (sp *Super) holdOversizeRouterFiles(machine string, local, remote map[strin
 	defer sp.mu.Unlock()
 	if len(lines) > 0 {
 		sp.addEntryLocked("event", mainThread, fmt.Sprintf("目录同步跳过了 %d 份超过 %d MB 的文件，两边都保持原样：\n%s",
-			len(lines), routerXferMax>>20, routerNoticeList(lines)), "", "info")
+			len(lines), roundMiB(routerXferMax), routerNoticeList(lines)), "", "info")
 	}
 	if err := sp.saveStateDeltaLocked(sp.st, map[string]string{key: string(raw)}); err != nil {
 		log.Printf("router oversize files: %v", err)
 	}
 }
 
-const routerFullRetry = 10 * time.Minute
+func roundMiB(n int64) int64 { return (n + 1<<19) >> 20 }
+
+const (
+	routerFullRetry  = 10 * time.Minute
+	routerIOFailures = 3 // syncs in a row before the human hears of it
+)
 
 type routerBackgroundSync struct{}
 
@@ -434,8 +440,8 @@ func (rs *routerSync) heldPhase(ctx context.Context, phase int) error {
 	return nil
 }
 
-// routerPhaseFailed says which computer is out of space, once until a sync
-// goes through again.
+// routerPhaseFailed holds a phase whose files do not fit and says which
+// computer is out of space.
 func (sp *Super) routerPhaseFailed(machine string, phase int, err error) error {
 	var full string
 	var status *nodeStatusError
@@ -450,42 +456,131 @@ func (sp *Super) routerPhaseFailed(machine string, phase int, err error) error {
 	rs := &sp.rsync
 	rs.mu.Lock()
 	rs.fullFor[phase] = time.Now().Add(routerFullRetry)
-	same := rs.full == full
-	rs.full = full
 	rs.mu.Unlock()
-	if same {
-		return err
-	}
-	key := "router_full:" + machine
-	told, qerr := kbKVString(sp.db, key)
-	if qerr != nil {
-		return errors.Join(err, qerr)
-	}
-	if told == full {
-		return err
-	}
 	what := "目录同步已暂停"
 	if phase > 0 {
 		what = fmt.Sprintf("超过 %d MB 的文件暂停同步，其余文件照常", xferChunk>>20)
 	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	sp.addEntryLocked("event", mainThread, fmt.Sprintf("%s 的磁盘空间不足，%s。请清理这台电脑，之后每 %d 分钟自动再试。", full, what, int(routerFullRetry.Minutes())), "", "error")
-	return errors.Join(err, sp.saveStateDeltaLocked(sp.st, map[string]string{key: full}))
+	return errors.Join(err, sp.setRouterStorage(machine, fmt.Sprintf("full %d %s", phase, full),
+		fmt.Sprintf("%s 的磁盘空间不足，%s。请清理这台电脑，之后每 %d 分钟自动再试。", full, what, int(routerFullRetry.Minutes()))))
 }
 
-func (sp *Super) routerSpaceBack(machine string) {
+// routerSyncDone takes the storage notice back after a sync that went
+// through, and gives one when a computer keeps failing to read or write.
+func (sp *Super) routerSyncDone(machine string, err error) error {
 	rs := &sp.rsync
+	if err == nil {
+		rs.mu.Lock()
+		rs.fullFor, rs.ioOn, rs.ioFails = [2]time.Time{}, "", 0
+		rs.mu.Unlock()
+		if err := sp.setRouterStorage(machine, "", ""); err != nil {
+			log.Printf("router storage notice: %v", err)
+		}
+		return nil
+	}
+	var on string
+	var status *nodeStatusError
+	switch {
+	case errors.As(err, &status) && status.Code == http.StatusInternalServerError:
+		on = sp.machineLabel(machine)
+	case routerErrorStatus(err, 0) == http.StatusInternalServerError:
+		on = hubLabel
+	default: // says nothing about the disk, so the count stays
+		return err
+	}
 	rs.mu.Lock()
-	known := rs.full == "-"
-	rs.full, rs.fullFor = "-", [2]time.Time{}
+	if rs.ioOn != on {
+		rs.ioOn, rs.ioFails = on, 0
+	}
+	rs.ioFails++
+	fails := rs.ioFails
 	rs.mu.Unlock()
-	if known {
-		return
+	if fails < routerIOFailures {
+		return err
 	}
-	if _, err := sp.db.Exec(`DELETE FROM kv WHERE k=?`, "router_full:"+machine); err != nil {
-		log.Printf("router space notice: %v", err)
+	return errors.Join(err, sp.setRouterStorage(machine, "io "+on,
+		fmt.Sprintf("%s 读写文件出错，目录同步连续 %d 次没有完成。请检查这台电脑的磁盘和目录权限，恢复后会自动继续。", on, routerIOFailures)))
+}
+
+// routerStorageNotice is the one notice about storage that the human sees.
+type routerStorageNotice struct {
+	Said  string `json:"said"`
+	Entry string `json:"entry"`
+	saved bool
+}
+
+const routerStorageKey = "router_storage"
+
+// setRouterStorage replaces the notice, or takes it back for an empty said.
+// Only the computer that Duomu is on has one.
+func (sp *Super) setRouterStorage(machine, said, text string) error {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if said != "" && sp.routerLaunchLocked().Machine != machine {
+		return nil
 	}
+	return sp.setRouterStorageLocked(said, text)
+}
+
+func (sp *Super) setRouterStorageLocked(said, text string) error {
+	if sp.db == nil {
+		return nil
+	}
+	told := sp.rsync.notice
+	if told == nil {
+		raw, err := kbKVString(sp.db, routerStorageKey)
+		if err != nil {
+			return err
+		}
+		told = &routerStorageNotice{saved: true}
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), told); err != nil {
+				return err
+			}
+		}
+		sp.rsync.notice = told
+	}
+	if told.Said != said {
+		if err := sp.removeNoticeLocked(told.Entry); err != nil {
+			return err
+		}
+		told = &routerStorageNotice{Said: said}
+		if said != "" {
+			told.Entry = sp.addEntryLocked("event", mainThread, text, "", "error").ID
+		}
+		sp.rsync.notice = told
+	}
+	if told.saved {
+		return nil
+	}
+	// A full disk here may refuse this. The next sync tries again.
+	raw, err := json.Marshal(told)
+	if err != nil {
+		return err
+	}
+	if err := sp.saveStateDeltaLocked(sp.st, map[string]string{routerStorageKey: string(raw)}); err != nil {
+		return err
+	}
+	told.saved = true
+	return nil
+}
+
+func (sp *Super) removeNoticeLocked(id string) error {
+	if id == "" {
+		return nil
+	}
+	e, idx, err := sp.lookupEntryLocked(id)
+	if err != nil || e == nil || e.Removed {
+		return err
+	}
+	row := *e
+	row.Removed = true
+	if idx < 0 { // no longer in memory
+		return sp.saveDeliveryStateLocked(nil, nil, nil, &row)
+	}
+	sp.st.Entries[idx] = &row
+	sp.changed()
+	return nil
 }
 
 // noteRouterConflicts tells the human where both versions are. A sync that

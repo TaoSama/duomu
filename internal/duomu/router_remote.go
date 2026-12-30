@@ -89,11 +89,13 @@ type routerSync struct {
 	machine  string
 	dir      string // the folder on that computer, once a sync has told us
 	base     map[string]string
-	oversize string       // as router_oversize in kv, likewise
-	full     string       // as router_full in kv, "-" for none: a full disk may not take that row
-	fullFor  [2]time.Time // until when background syncs leave each phase alone
-	last     time.Time    // last attempt
-	again    bool         // a trigger arrived while a sync was running or within minGap
+	oversize string               // as router_oversize in kv, likewise
+	notice   *routerStorageNotice // as in kv; nil: not read yet; guarded by sp.mu instead
+	ioOn     string               // the computer that cannot read or write
+	ioFails  int                  // and for how many syncs in a row
+	fullFor  [2]time.Time         // until when background syncs leave each phase alone
+	last     time.Time            // last attempt
+	again    bool                 // a trigger arrived while a sync was running or within minGap
 	minGap   time.Duration
 	timer    *time.Timer
 	timerGen uint64
@@ -368,11 +370,12 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	if err := sp.checkRouterWritable(); err != nil {
 		return err
 	}
+	defer func() { err = sp.routerSyncDone(machine, err) }()
 	rs := &sp.rsync
 	rs.mu.Lock()
 	if rs.machine != machine {
 		rs.machine, rs.dir, rs.base = machine, "", nil
-		rs.full, rs.fullFor = "", [2]time.Time{}
+		rs.fullFor, rs.ioOn, rs.ioFails = [2]time.Time{}, "", 0
 	}
 	base := rs.base
 	rs.mu.Unlock()
@@ -492,7 +495,6 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	rs.mu.Lock()
 	rs.dir, rs.base = remote.Dir, next
 	rs.mu.Unlock()
-	sp.routerSpaceBack(machine)
 	return nil
 }
 

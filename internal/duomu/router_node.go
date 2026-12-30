@@ -41,7 +41,7 @@ func (s *Server) getRouterFiles(w http.ResponseWriter, r *http.Request) {
 		f, err := readRouterPayload(dir, p, r.URL.Query().Get("sha"))
 		s.routerFilesMu.Unlock()
 		if err != nil {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			writeJSON(w, routerErrorStatus(err, http.StatusConflict), map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, f)
@@ -50,7 +50,7 @@ func (s *Server) getRouterFiles(w http.ResponseWriter, r *http.Request) {
 	snapshot, err := routerPeerSnapshot(dir)
 	s.routerFilesMu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, routerErrorStatus(err, http.StatusConflict), map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, snapshot)
@@ -84,6 +84,10 @@ func routerPeerSnapshot(dir string) (routerFiles, error) {
 }
 
 const maxRouterSyncBody = 100 << 20
+
+// routerPayloadMax is the largest file that fits one sync request: base64
+// takes 4 bytes for 3, and 4 KiB are left for the rest of the JSON.
+const routerPayloadMax = maxRouterSyncBody*3/4 - 4096
 
 // putRouterFiles applies the hub's side of a sync here.
 func (s *Server) putRouterFiles(w http.ResponseWriter, r *http.Request) {

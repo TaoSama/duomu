@@ -316,15 +316,17 @@ test("server localizers preserve zh and translate quota, event and server string
 test("directory sync notices are English in en, with file and computer names untouched", () => {
   const { I } = createI18nEnv();
   const conflict = "目录同步发现 2 份文件在两台电脑上改得不一样，两份都留着，需要合并：\n- router/memory/周报.md：原位置是 主站 的版本，书房 Mac 的版本在 router/.conflicts/ab/memory/周报.md\n- router/memory/b.md：在 主站 上被删，但 mac 上改过，已留下改过的版本\n- 另有 3 份";
-  const skipped = "目录同步跳过了 1 份超过 128 MB 的文件，两边都保持原样：\n- mac 上的 router/memory/big.bin（200 MB）";
+  const skipped = "目录同步跳过了 1 份超过 75 MB 的文件，两边都保持原样：\n- mac 上的 router/memory/big.bin（200 MB）";
   const full = "主站 的磁盘空间不足，目录同步已暂停。请清理这台电脑，之后每 10 分钟自动再试。";
   const fullLarge = "mac 的磁盘空间不足，超过 4 MB 的文件暂停同步，其余文件照常。请清理这台电脑，之后每 10 分钟自动再试。";
-  for (const text of [conflict, skipped, full, fullLarge]) assert.equal(I.localizeEventText(text), text);
+  const io = "mac 读写文件出错，目录同步连续 3 次没有完成。请检查这台电脑的磁盘和目录权限，恢复后会自动继续。";
+  for (const text of [conflict, skipped, full, fullLarge, io]) assert.equal(I.localizeEventText(text), text);
 
   I.setLang("en");
   assert.equal(I.localizeEventText(conflict), "Directory sync: 2 files were edited on both computers. Both versions are kept and need merging:\n- router/memory/周报.md: has the version from Hub; the one from 书房 Mac is in router/.conflicts/ab/memory/周报.md\n- router/memory/b.md: deleted on Hub but edited on mac; the edited version is kept\n- and 3 more");
-  assert.equal(I.localizeEventText(skipped), "Directory sync skipped 1 file over 128 MB. Both computers keep what they have:\n- router/memory/big.bin on mac (200 MB)");
+  assert.equal(I.localizeEventText(skipped), "Directory sync skipped 1 file over 75 MB. Both computers keep what they have:\n- router/memory/big.bin on mac (200 MB)");
   assert.equal(I.localizeEventText(full), "Hub is out of disk space. Directory sync is paused. Free up space there; it retries every 10 minutes.");
+  assert.equal(I.localizeEventText(io), "mac cannot read or write files. Directory sync failed 3 times in a row. Check the disk and folder permissions there; it resumes by itself.");
   assert.equal(I.localizeEventText(fullLarge), "mac is out of disk space. Files over 4 MB are paused, the rest still sync. Free up space there; it retries every 10 minutes.");
 });
 
