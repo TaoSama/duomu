@@ -121,6 +121,7 @@ BROWSER_TESTS = (
     "scripts/test/query-rail-tooltip-browser.test.mjs",
     "scripts/test/ui-audit-batch6-browser.test.mjs",
     "scripts/test/mobile-clipped-text-browser.test.mjs",
+    "scripts/test/mobile-dense-chat-browser.test.mjs",
     "scripts/test/mobile-load-states-browser.test.mjs",
     "scripts/test/sidebar-compact-leftovers-browser.test.mjs",
     "scripts/test/sidebar-compact-followup-browser.test.mjs",

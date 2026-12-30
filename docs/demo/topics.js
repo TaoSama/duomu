@@ -461,13 +461,13 @@
     let noteClose = "";
     if (t) {
       if (t.state === "done" && t.manual_closed) {
-        noteClose = `<button type="button" class="pt-link pt-close-link" data-pt-reopen="${esc(t.name)}"><span class="ico" aria-hidden="true">${icon("undo-2")}</span><span>${esc(tx("topic.reopen", "重新打开"))}</span></button>`;
+        noteClose = `<button type="button" class="pt-link pt-close-link" data-pt-reopen="${esc(t.name)}" title="${esc(tx("topic.reopen", "重新打开"))}" aria-label="${esc(tx("topic.reopen", "重新打开"))}"><span class="ico" aria-hidden="true">${icon("undo-2")}</span><span>${esc(tx("topic.reopen", "重新打开"))}</span></button>`;
       } else if (t.state !== "done") {
-        noteClose = `<button type="button" class="pt-link pt-close-link" data-pt-close="${esc(t.name)}"><span class="ico" aria-hidden="true">${icon("circle-check")}</span><span>${esc(tx("topic.markDone", "标记已完成"))}</span></button>`;
+        noteClose = `<button type="button" class="pt-link pt-close-link" data-pt-close="${esc(t.name)}" title="${esc(tx("topic.markDone", "标记已完成"))}" aria-label="${esc(tx("topic.markDone", "标记已完成"))}"><span class="ico" aria-hidden="true">${icon("circle-check")}</span><span>${esc(tx("topic.markDone", "标记已完成"))}</span></button>`;
       }
     }
     const noteCfg = t ? `<button type="button" class="pt-link" data-scope-sheet-open="topic:${esc(t.name)}">${esc(tx("topic.config", "配置"))}</button>` : "";
-    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">${esc(tx("topic.readInPanel", "在面板里读"))}</button>${noteCfg}${noteClose}</span></div>` : "";
+    const note = t ? `<div class="ptx-bar-note" ${tone(t)}><span class="ptx-bar-note-main">${dot(t)}<span class="ptx-bar-note-t"><span class="narrow-hide">${esc(tx("topic.onlyViewing", "只看「{name}」· {n} 条", { name: t.name, n: shown }))}</span><span class="narrow-only"><span class="ptx-bar-note-name" title="${esc(t.name)}">${esc(t.name)}</span><span>${esc(tx("topic.viewingCount", " · {n} 条", { n: shown }))}</span></span></span></span><span class="ptx-bar-note-acts"><button type="button" class="pt-link" data-pt-open="${esc(t.name)}"><span class="narrow-hide">${esc(tx("topic.readInPanel", "在面板里读"))}</span><span class="narrow-only">${esc(tx("topic.readInPanelShort", "在面板里读"))}</span></button>${noteCfg}${noteClose}</span></div>` : "";
     const panel = open ? `<div class="ptx-bar-panel" role="region" aria-label="${esc(tx("topic.allTopicsLabel", "全部话题"))}">${topicListHTML(topics, { filter, formatTime, nowMs }, esc)}</div>` : "";
     const eyeLbl = esc(washes ? tx("topic.hideWash", "隐藏话题底色") : tx("topic.showWash", "显示话题底色"));
     const moreAria = esc(tx("topic.allTopicsAria", "全部话题（共 {n} 个）", { n: topics.size }));

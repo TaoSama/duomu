@@ -37,9 +37,10 @@ duomuApp.register(function* (shared) {
     main: "tsearch.scopeMainChat", all: "tsearch.scopeAgentSessions",
     bookmarks: "search.bookmarks", current: "tsearch.scopeCurrent",
   };
+  const shortKeys = { "tsearch.scopeMainChat": "tsearch.scopeMainChatShort", "tsearch.scopeAgentSessions": "tsearch.scopeAgentSessionsShort" };
   const roleKeys = { "": "tsearch.roleAll", user: "tsearch.roleUser", assistant: "tsearch.roleAssistant", tool: "tsearch.roleTool" };
   const scopeHTML = Object.entries(scopeKeys).map(([value, key]) =>
-    `<button type="button" data-search-scope="${value}" data-i18n="${key}" aria-pressed="false">${label(key)}</button>`).join("");
+    `<button type="button" data-search-scope="${value}" aria-pressed="false"><span class="narrow-hide" data-i18n="${key}">${label(key)}</span><span class="narrow-only" data-i18n="${shortKeys[key] || key}">${label(shortKeys[key] || key)}</span></button>`).join("");
   const roleHTML = Object.entries(roleKeys).map(([value, key]) =>
     `<button type="button" class="ts-chip" data-search-role="${value}" data-i18n="${key}" aria-pressed="false">${label(key)}</button>`).join("");
   const option = (value, key) => `<option value="${value}" data-i18n="${key}">${label(key)}</option>`;
@@ -59,7 +60,7 @@ duomuApp.register(function* (shared) {
       <div class="search-scope-row">
         <div class="seg search-scopes" role="group" data-i18n-aria="search.scope">${scopeHTML}</div>
         <div class="search-strict-wrap">
-          <button type="button" class="search-strict-btn" data-search-strict aria-pressed="false" data-i18n-aria="search.strictAria" aria-label="${label("search.strictAria")}">${ico("lock")}<span data-search-strict-label></span></button>
+          <button type="button" class="search-strict-btn" data-search-strict aria-pressed="false" >${ico("lock")}<span class="narrow-hide" data-search-strict-label></span><span class="narrow-only" data-search-strict-short></span></button>
         </div>
       </div>
       <div class="ts-filters search-filters" hidden>
@@ -149,21 +150,17 @@ duomuApp.register(function* (shared) {
     setPressed(caseButton, criteria.caseSensitive);
     const strictBtn = $("[data-search-strict]", dialog);
     if (strictBtn) {
-      const strictLabelEl = strictBtn.querySelector("[data-search-strict-label]");
       const disabled = onAgentScope() || !strictProject;
       const activeStrict = !disabled && strictEnabled;
       strictBtn.disabled = disabled;
       strictBtn.setAttribute("aria-disabled", String(disabled));
       setPressed(strictBtn, activeStrict);
-      if (strictLabelEl) {
-        strictLabelEl.textContent = !strictProject
-          ? t("search.strictNone")
-          : activeStrict
-            ? t("search.strictOnly", { project: strictProject })
-            : t("search.strictAll");
-      }
-      if (onAgentScope()) strictBtn.title = t("search.strictAgentBoundary");
-      else strictBtn.removeAttribute("title");
+      const state = !strictProject ? t("search.strictNone") : activeStrict ? t("search.strictOnly", { project: strictProject }) : t("search.strictAll");
+      const name = t("search.strictState", { state });
+      $("[data-search-strict-label]", strictBtn).textContent = state;
+      $("[data-search-strict-short]", strictBtn).textContent = !strictProject ? t("search.strictNoneShort") : activeStrict ? strictProject : t("search.strictAllShort");
+      strictBtn.title = onAgentScope() ? t("search.strictAgentBoundary") : name;
+      strictBtn.setAttribute("aria-label", name);
     }
     $("#super-search-clear").hidden = !input.value;
     const notice = $("[data-search-notice]", dialog);
