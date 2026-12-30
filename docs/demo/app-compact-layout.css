@@ -177,17 +177,17 @@
   .side-foot .foot-status .foot-pill-narrow { display: inline; overflow: hidden; text-overflow: ellipsis; }
   .side-foot .foot-status .foot-pill-wide { display: none; overflow: hidden; text-overflow: ellipsis; }
   .side-foot .foot-actions { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; gap: 0; }
-  .side-foot .foot-actions > #nav-changelog { display: none; }
+  .side-foot:not(.has-fold-changelog) .foot-actions > #nav-changelog { display: none; }
   html[lang="en"] .side-foot.has-update-pill .icon-btn { width: var(--icon-btn-h); height: var(--icon-btn-h); }
   /* Scope touch sticky-hover suppression strictly to sidebar footer */
   .side-foot .icon-btn:hover:not(.on):not(.active):not([aria-expanded="true"]) {
     background: transparent; color: var(--t-secondary);
   }
   .side-foot .icon-btn:active { background: var(--bg-3); color: var(--fg); }
-  .side-foot .foot-menu-folded,
-  .side-foot .foot-menu-folded-sep { display: block; }
-  .side-foot .foot-menu-folded > :not(#menu-fold-changelog) { display: none; }
-  .side-foot .foot-menu-folded > #menu-fold-changelog { display: flex; }
+  .side-foot:not(.has-fold-changelog) .foot-menu-folded,
+  .side-foot:not(.has-fold-changelog) .foot-menu-folded-sep { display: block; }
+  .side-foot:not(.has-fold-changelog) .foot-menu-folded > :not(#menu-fold-changelog) { display: none; }
+  .side-foot:not(.has-fold-changelog) .foot-menu-folded > #menu-fold-changelog { display: flex; }
   /* Narrow sidebar (222-255px): tighten spacing first so 2/3-digit counts never clip while keeping all 4 32px icons */
   @container side-foot (max-width: 255px) {
     .side-foot .foot-devices > .foot-status[data-pill-mode="update"],

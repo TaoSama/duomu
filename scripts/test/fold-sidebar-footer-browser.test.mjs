@@ -316,10 +316,13 @@ test("foldable unfolded (673px, 222-360px, zh/en, light/dark, large text): singl
     assert.equal(m.footOverflowY, false, `${tag}: no footer Y overflow`);
     assert.equal(m.docOverflowX, false, `${tag}: no page X overflow`);
     assert.ok(m.footH >= 46 && m.footH <= 52, `${tag}: single-row footer height ~49px (got ${m.footH}px)`);
+    const expectedIcons = cfg.compactSideW >= 293
+      ? ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"]
+      : ["nav-wb", "nav-machines", "nav-prefs", "foot-more"];
     assert.deepEqual(
       m.icons.map((b) => b.id),
-      ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
-      `${tag}: exact 4 icons in order (changelog moved to More)`,
+      expectedIcons,
+      `${tag}: expected ${expectedIcons.length} icons in order`,
     );
     assert.equal(m.updVisible, false, `${tag}: separate #update-note hidden on foldable`);
     assert.equal(m.pill.ownHit, true, `${tag}: pill center hits itself`);
@@ -795,6 +798,206 @@ test("footer transition/updating text matches normal online font-weight on deskt
       assert.ok(trans.transitText.length > 0, `${vp.name}: expected .foot-transit-part during transition (got "${trans.text}")`);
       assert.equal(trans.transitWeight, norm.baseWeight, `${vp.name}: "${trans.transitText}" must not bold vs normal (${trans.transitWeight} vs ${norm.baseWeight})`);
       assert.equal(trans.transitColor, trans.colorAttn, `${vp.name}: transit text keeps --attn color`);
+    }
+  }
+});
+
+test("foldable unfolded: dragging sidebar wider reveals #nav-changelog (deduping More), dragging narrower folds it back, and longest status texts never clip", async (t) => {
+  const readMoreItems = async (page) => {
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
+    const info = await page.evaluate(() => {
+      const menu = document.querySelector("#foot-menu");
+      const vis = [...menu.querySelectorAll('[role="menuitem"]')].filter(
+        (el) => getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0,
+      );
+      const sep = menu.querySelector(".foot-menu-folded-sep");
+      return {
+        firstId: vis[0]?.id || "",
+        hasFoldChangelog: vis.some((el) => el.id === "menu-fold-changelog"),
+        sepVisible: Boolean(sep && getComputedStyle(sep).display !== "none" && sep.getBoundingClientRect().height > 0),
+      };
+    });
+    await page.locator("#foot-more").tap();
+    await page.locator("#foot-menu").waitFor({ state: "hidden" });
+    return info;
+  };
+
+  const setCompactW = async (page, w) => {
+    await page.evaluate((val) => {
+      document.querySelector("#app").style.setProperty("--compact-side-w", `${val}px`);
+    }, w);
+    await page.waitForTimeout(30);
+  };
+
+  // 1) Drag wider & drag narrower via real pointer drag on #side-grip (820x900, zh)
+  {
+    const page = await openDemo(t, { width: 820, height: 900, mobile: true, compactSideW: 222, lang: "zh" });
+    const narrow = await readFooterLayout(page);
+    assert.deepEqual(narrow.icons.map((b) => b.id), ["nav-wb", "nav-machines", "nav-prefs", "foot-more"], "narrow 222px hides #nav-changelog");
+    const moreNarrow = await readMoreItems(page);
+    assert.equal(moreNarrow.firstId, "menu-fold-changelog", "narrow More puts changelog first");
+    assert.equal(moreNarrow.hasFoldChangelog, true);
+    assert.equal(moreNarrow.sepVisible, true);
+
+    // Drag #side-grip right from 222px to ~356px
+    const grip = await page.locator("#side-grip").boundingBox();
+    assert.ok(grip, "side-grip exists");
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    for (let dx = 16; dx <= 140; dx += 16) {
+      await page.mouse.move(grip.x + grip.width / 2 + dx, grip.y + grip.height / 2);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(60);
+
+    const wide = await readFooterLayout(page);
+    assert.ok(wide.footW >= 340, `dragged wider (got footW=${wide.footW})`);
+    assert.equal(wide.footH, 49, "row height stays 49px after dragging wider");
+    assert.equal(wide.footOverflowX, false);
+    assert.equal(wide.pill.textClipped, false);
+    assert.deepEqual(
+      wide.icons.map((b) => b.id),
+      ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
+      "wide sidebar reveals #nav-changelog in exact order",
+    );
+    // Check identical icon size and uniform gaps across all 5 icons
+    const gaps = [];
+    for (let i = 0; i < wide.icons.length; i++) {
+      const b = wide.icons[i];
+      assert.ok(Math.abs(b.width - 32) <= 0.5 && Math.abs(b.height - 32) <= 0.5, `${b.id} stays 32x32`);
+      assert.ok(b.hitH >= 43.5, `${b.id} keeps >=44px vertical touch hit`);
+      if (i > 0) gaps.push(Math.round((b.left - wide.icons[i - 1].right) * 10) / 10);
+    }
+    assert.ok(gaps.every((g) => Math.abs(g - gaps[0]) <= 0.5), `uniform icon spacing across all 5 icons: ${JSON.stringify(gaps)}`);
+
+    const moreWide = await readMoreItems(page);
+    assert.equal(moreWide.hasFoldChangelog, false, "wide More must NOT duplicate changelog");
+    assert.equal(moreWide.sepVisible, false, "wide More hides folded separator");
+    assert.equal(moreWide.firstId, "menu-connect", "wide More starts directly with Connect");
+
+    // Drag #side-grip back narrower to ~230px -> changelog hides and reappears in More
+    const grip2 = await page.locator("#side-grip").boundingBox();
+    await page.mouse.move(grip2.x + grip2.width / 2, grip2.y + grip2.height / 2);
+    await page.mouse.down();
+    for (let dx = -16; dx >= -130; dx -= 16) {
+      await page.mouse.move(grip2.x + grip2.width / 2 + dx, grip2.y + grip2.height / 2);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(60);
+
+    const backNarrow = await readFooterLayout(page);
+    assert.deepEqual(
+      backNarrow.icons.map((b) => b.id),
+      ["nav-wb", "nav-machines", "nav-prefs", "foot-more"],
+      "dragging narrower hides #nav-changelog again",
+    );
+    assert.equal(backNarrow.footH, 49);
+    const moreBack = await readMoreItems(page);
+    assert.equal(moreBack.firstId, "menu-fold-changelog", "dragging narrower restores changelog in More");
+  }
+
+  // 2) Threshold hysteresis / zero-flicker check when dragging back and forth around reveal width (zh & en, update-ready)
+  {
+    const page = await openDemo(t, {
+      width: 820, height: 900, mobile: true, compactSideW: 268, lang: "en",
+      query: "ha=update&clean",
+    });
+    await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    let revealW = 0;
+    for (let w = 270; w <= 360; w++) {
+      await setCompactW(page, w);
+      const m = await readFooterLayout(page);
+      assert.equal(m.pill.textClipped, false, `en update @${w}px pill "${m.pill.text}" must never clip`);
+      assert.equal(m.footOverflowX, false, `en update @${w}px no overflow`);
+      if (!revealW && m.icons.some((b) => b.id === "nav-changelog")) {
+        revealW = w;
+        break;
+      }
+    }
+    assert.ok(revealW >= 289 && revealW <= 330, `en update reveals changelog at reasonable width (got ${revealW}px)`);
+
+    // Jitter -1px / -2px / -1px / 0px around revealW: must stay revealed without flickering or clipping
+    for (const w of [revealW - 1, revealW - 2, revealW - 1, revealW]) {
+      await setCompactW(page, w);
+      const m = await readFooterLayout(page);
+      assert.ok(m.icons.some((b) => b.id === "nav-changelog"), `hysteresis keeps changelog steady at ${w}px (reveal=${revealW}px)`);
+      assert.equal(m.pill.textClipped, false, `no pill clip during hysteresis at ${w}px`);
+    }
+  }
+
+  // 3) Longest status texts (connecting/syncing, transitioning/updating, update available, failed) in both ZH and EN
+  const scenarios = [
+    { name: "syncing-zh", lang: "zh", setup: "syncing" },
+    { name: "syncing-en", lang: "en", setup: "syncing" },
+    { name: "updating-10of12-zh", lang: "zh", setup: "updating", total: 12, upgradeProgress: { done: 10 } },
+    { name: "updating-10of12-en", lang: "en", setup: "updating", total: 12, upgradeProgress: { done: 10 } },
+    { name: "update-12of12-zh", lang: "zh", setup: "update", total: 12, query: "ha=update&clean" },
+    { name: "update-12of12-en", lang: "en", setup: "update", total: 12, query: "ha=update&clean" },
+    { name: "failed-en", lang: "en", setup: "failed", total: 8, query: "ha=update&clean" },
+  ];
+
+  for (const sc of scenarios) {
+    const page = await openDemo(t, {
+      width: 820, height: 900, mobile: true, compactSideW: 222,
+      lang: sc.lang,
+      total: sc.total || 8,
+      query: sc.query || "clean",
+      upgradeProgress: sc.upgradeProgress || null,
+      initScript: sc.setup === "failed"
+        ? () => { window.__duomuDemoUpdateFail = new Set([""]); }
+        : sc.setup === "syncing"
+          ? () => {
+              const origES = window.EventSource;
+              window.EventSource = class extends origES {
+                constructor() { super("about:blank"); }
+              };
+            }
+          : null,
+    });
+    if (sc.setup === "syncing") {
+      // Force syncing pill state cleanly via real waiting text if demo already booted
+      await page.evaluate(() => {
+        const dev = document.querySelector("#nav-devices");
+        dev.dataset.pillMode = "syncing";
+        dev.dataset.pillTone = "";
+        document.querySelector("#foot-pill-narrow").textContent = "…";
+        document.querySelector("#foot-pill-wide").textContent = document.documentElement.lang === "en" ? "Syncing…" : "同步中…";
+      });
+    } else if (sc.setup === "update") {
+      await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+    } else if (sc.setup === "updating") {
+      await page.waitForFunction(() => document.querySelector("#nav-devices")?.dataset.pillMode === "updating");
+    } else if (sc.setup === "failed") {
+      await page.waitForFunction(() => !document.querySelector("#update-note")?.hidden);
+      await page.locator("#nav-devices").tap();
+      await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+      await page.locator('#ha-pop [data-ha-act="retry-failed"]').waitFor({ state: "visible", timeout: 8000 });
+      await page.keyboard.press("Escape");
+    }
+
+    // Sweep narrow -> mid -> max: pill NEVER clips at any width, and at 360px #nav-changelog IS visible & deduped in More
+    for (const w of [222, 268, 293, 315, 360]) {
+      await setCompactW(page, w);
+      const m = await readFooterLayout(page);
+      assert.equal(m.footOverflowX, false, `${sc.name}@${w}: no footer X overflow`);
+      assert.equal(m.pill.textClipped, false, `${sc.name}@${w}: pill "${m.pill.text}" must never clip to ellipsis`);
+      assert.equal(m.pill.pillClipped, false, `${sc.name}@${w}: pill box not clipped`);
+      assert.equal(m.footH, 49, `${sc.name}@${w}: row height stays 49px`);
+      assert.ok(m.pill.right <= m.icons[0].left + 0.5, `${sc.name}@${w}: pill never overlaps first icon`);
+      if (w === 222) {
+        assert.deepEqual(m.icons.map((b) => b.id), ["nav-wb", "nav-machines", "nav-prefs", "foot-more"], `${sc.name}@222: narrow keeps 4 icons`);
+      }
+      if (w === 360) {
+        assert.deepEqual(
+          m.icons.map((b) => b.id),
+          ["nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more"],
+          `${sc.name}@360: wide shows all 5 icons including changelog`,
+        );
+        const more = await readMoreItems(page);
+        assert.equal(more.hasFoldChangelog, false, `${sc.name}@360: More must not duplicate changelog`);
+        assert.equal(more.sepVisible, false, `${sc.name}@360: More hides folded separator`);
+      }
     }
   }
 });
