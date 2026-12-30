@@ -92,6 +92,74 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  # Build the release while the checks run. Publish desktop release signs and
+  # publishes it only after its gate, and builds its own copy when there is none,
+  # so a failure here only costs time. A ship/ branch holds the commit main will
+  # be fast-forwarded to, so main and release find its build and make their own
+  # only if another release took the version meanwhile.
+  candidate:
+    if: >-
+      github.event_name == 'push' && vars.DUOMU_CI_RELEASE_ENABLED == 'true' &&
+      (github.ref_name == github.event.repository.default_branch || github.ref_name == 'release' ||
+      startsWith(github.ref_name, 'ship/'))
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    # A job that runs out of time cancels the whole run whatever continue-on-error
+    # says. A step that does so only fails, so the steps end before the job would.
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Select the version this commit would get
+        id: version
+        timeout-minutes: 1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          version=$(node scripts/release-ci.mjs --revision "$revision")
+          if [[ -n "$version" && -n "$(python3 scripts/find_candidate.py --repo "$GITHUB_REPOSITORY" \
+            --version "$version" --revision "$revision" --own-run "$GITHUB_RUN_ID")" ]]; then
+            echo "A candidate for $version at this commit exists"
+            version=""
+          fi
+          printf 'value=%s\nrevision=%s\n' "$version" "$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        timeout-minutes: 3
+        if: steps.version.outputs.value != ''
+        with:
+          go-version-file: go.mod
+          cache: true
+          # Hashing release.sh too gives the four release targets their own build cache.
+          cache-dependency-path: |
+            go.sum
+            scripts/release.sh
+      - name: Build the unsigned candidate
+        timeout-minutes: 5
+        if: steps.version.outputs.value != ''
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: sh scripts/release.sh "$VERSION" --dry
+      - if: steps.version.outputs.value != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 2
+        with:
+          name: unsigned-candidate-${{ steps.version.outputs.value }}-${{ steps.version.outputs.revision }}
+          path: |
+            dist/
+            !dist/collie-*
+          retention-days: 7
+          compression-level: 1
+          if-no-files-found: error
+
   build:
     needs: plan
     if: needs.plan.outputs.build == 'true'
