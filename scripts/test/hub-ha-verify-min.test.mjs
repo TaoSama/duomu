@@ -46,6 +46,7 @@ function createRouterAlertHarness({ lang = "zh", apiImpl } = {}) {
 
   const routerAlert = makeEl("ha-router-alert");
   makeEl("ha-connect-card", { hidden: false });
+  const topAlert = makeEl("dev-top-alert");
 
   const document = {
     hidden: false,
@@ -136,6 +137,7 @@ function createRouterAlertHarness({ lang = "zh", apiImpl } = {}) {
     i18n: ctx.DuomuI18n,
     toasts,
     routerAlert,
+    topAlert,
     get haCard() { return elements.get("#ha-connect-card"); },
     setApi(fn) { currentApi = fn; },
     clickAct,
@@ -316,4 +318,45 @@ test("read-only primary keeps read-only alert copy in zh and en", async () => {
   h.i18n.setLang("en", { persist: false });
   h.exports.renderHaTopAlert();
   assert.match(h.routerAlert.innerHTML, /read-only/i);
+});
+
+test("a switch that did not finish shows the state of both hubs and what to click", async () => {
+  const status = (failover) => ({
+    mode: "ha",
+    sys: "switching",
+    role: "fenced",
+    primary: { name: "hub-main", url: "https://primary.example.com" },
+    warm_standbys: [{ id: "ws-1", name: "standby-a", url: "https://standby-a.example.com", reachable: true, synced: true }],
+    active_warm_id: "ws-1",
+    grace_min: 10,
+    lease: { epoch: 2, holder: "hub-main", holder_id: "primary", fenced: true },
+    router: { supported: true, verified: true },
+    failover: { step: 3, error: "no answer", ...failover },
+    machines: [],
+  });
+  const h = createRouterAlertHarness();
+  const acts = (html) => [...html.matchAll(/data-ha-act="(ask-[^"]+)"([^>]*)>/g)].map((m) => m[1] + m[2]);
+  for (const [failover, text, buttons] of [
+    [{ state: "uncertain", action: "drill", standby_role: "standby" }, /hub-main 和 standby-a 都已停止写入/, ["ask-failback", "ask-drill"]],
+    [{ state: "uncertain", action: "drill" }, /standby-a 还没有确认是否在写入/, ["ask-failback", "ask-drill"]],
+    [{ state: "uncertain", action: "drill", standby_role: "primary" }, /standby-a 正在写入，hub-main 已停止写入/, ["ask-failback"]],
+    [{ state: "uncertain", action: "failback", standby_role: "standby" }, /hub-main 和 standby-a 都已停止写入/, ["ask-failback"]],
+  ]) {
+    h.setApi(async () => status(failover));
+    await h.exports.loadHAStatus();
+    for (const html of [h.topAlert.innerHTML, h.haCard.innerHTML]) {
+      assert.match(html, /切换没有完成/);
+      assert.match(html, text);
+      assert.deepEqual(acts(html), buttons);
+      assert.doesNotMatch(html, /切换中|loader-circle/);
+    }
+    assert.match(h.haCard.innerHTML, /no answer/);
+    await h.clickAct("dismiss-banner");
+    assert.equal(h.topAlert.hidden, false, "it cannot be dismissed");
+  }
+
+  h.setApi(async () => status({ state: "switching", action: "drill", error: "" }));
+  await h.exports.loadHAStatus();
+  assert.match(h.haCard.innerHTML, /切换中 3\/4/);
+  assert.deepEqual(acts(h.haCard.innerHTML), []);
 });

@@ -1405,6 +1405,8 @@ func (m *haManager) demoteLocal(epoch uint64, action, newHolder, keysVersion str
 	if m.role == "primary" {
 		m.kbSnapshotOwner = nil
 	}
+	last := m.cfg.LastTransition
+	wasActive := m.role == "primary" || last != nil && last.WasActive && m.standbySnapSHA == "" // demoted again
 	m.kbPeerOwner, m.kbPeerID = nil, ""
 	m.role = "standby"
 	m.cfg.PersistedRole = "standby"
@@ -1435,6 +1437,7 @@ func (m *haManager) demoteLocal(epoch uint64, action, newHolder, keysVersion str
 		Holder:      newHolder,
 		Stage:       "committed",
 		CommittedAt: now,
+		WasActive:   wasActive,
 	}
 	persistErr := m.saveConfigLocked()
 	lease := m.cfg.Lease
@@ -1931,8 +1934,23 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		reconciledNextEpoch   uint64
 		reconciledResumeStage string
 		reconciledDiscardPend bool
-		standbyWrites         bool // it has to be demoted for a failback
+		standbyRole           string // "" if it does not answer. "primary": it has to be demoted for a failback.
+		ruledOut              uint64 // no promotion of the standby up to this epoch
 	)
+	if action != "failback" {
+		m.mu.RLock()
+		active, again := m.activeWarmLocked(), m.cfg.Pending != nil
+		var standbyPre WarmStandby
+		if active != nil {
+			standbyPre = *active
+		}
+		m.mu.RUnlock()
+		if active != nil && again {
+			if ph, _, err := m.queryConfirmedPeerHealth(ctx, standbyPre); err == nil && ph.Role == "standby" {
+				ruledOut = ph.Epoch
+			}
+		}
+	}
 	if action == "failback" {
 		m.mu.RLock()
 		activePre := m.activeWarmLocked()
@@ -1969,7 +1987,9 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			if phErr == nil && !ph.Router.Supported {
 				return m.Status(), errHARouterUpgrade
 			}
-			standbyWrites = phErr == nil && ph.Role == "primary"
+			if phErr == nil {
+				standbyRole = ph.Role
+			}
 			if phErr == nil && ph.Epoch > authoritativeEpoch {
 				authoritativeEpoch = ph.Epoch
 			}
@@ -1986,6 +2006,9 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 					if arbErr == nil && !arbGrant.Expired && arbGrant.HolderID != "" && arbGrant.HolderID != m.leaseHolderID() {
 						reconciledNextEpoch = authoritativeEpoch + 1
 					}
+				case haStageUndoing:
+					reconciledDiscardPend = true
+					reconciledNextEpoch = max(authoritativeEpoch, pendingCopy.Epoch+1) + 1
 				case "failback_sync_pending":
 					if phErr == nil && ph.Role == "primary" {
 						reconciledDiscardPend = true
@@ -2041,7 +2064,9 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			m.mu.Unlock()
 			return m.Status(), errHANeedCatchup
 		}
-		if pending != nil && (pending.Action == "drill" || pending.Action == "promote") {
+		if pending != nil && ruledOut >= pending.Epoch {
+			pending, nextEpoch = nil, ruledOut+1
+		} else if pending != nil && (pending.Action == "drill" || pending.Action == "promote") {
 			nextEpoch = pending.Epoch
 		} else {
 			nextEpoch = m.cfg.Lease.Epoch + 1
@@ -2127,18 +2152,29 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		m.mu.Unlock()
 		return m.Status(), fmt.Errorf("not switched: %w", err)
 	}
+	if action == "failback" && pending != nil && pending.Action != "failback" && standbyRole != "primary" {
+		// A drill or promotion broke off. It is enough to rule it out.
+		promoted, err := m.confirmNotPromoted(ctx, standby, pending.Epoch)
+		if err != nil {
+			return m.Status(), m.stayUncertain(pending.Action, standby, 3, "", err)
+		}
+		if !promoted {
+			return m.Status(), m.takeWritesAgain(ctx, pending.Epoch, nil)
+		}
+		standbyRole = "primary"
+	}
 	if action == "failback" {
 		keysVersion, keysErr = m.pullKeys(ctx, standby.URL, m.peerTokenFor(standby))
 	} else {
 		keysVersion, keysErr = m.giveKeys(ctx, standby)
 	}
-	if keysErr != nil && (action == "failback" && standbyWrites || action != "failback" && primaryWrites) {
+	if keysErr != nil && (action == "failback" && standbyRole == "primary" || action != "failback" && primaryWrites) {
 		return notSwitched(keysErr)
 	}
 	if keysErr != nil {
 		log.Printf("ha: switching without the API keys: %v", keysErr)
 	}
-	if !standbyWrites && !primaryWrites {
+	if standbyRole != "primary" && !primaryWrites {
 		keysVersion = "" // nor does it matter if they changed
 	}
 
@@ -2168,6 +2204,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		m.role = "fenced"
 		m.cfg.PersistedRole = "fenced"
 		m.cfg.Lease.Fenced = true
+		m.cfg.Lease.Epoch = max(m.cfg.Lease.Epoch, nextEpoch-1) // later than what the standby has ruled out
 		m.leaseExpiresAt = time.Time{}
 		m.cfg.Pending = &HATransition{
 			Epoch:     nextEpoch,
@@ -2189,8 +2226,41 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			m.srv.haWriteMu.Unlock()
 			m.srv.stopActiveRuntime()
 		}
+		// giveUp has this hub take writes again once the standby rules out that
+		// it does. Without that both stay as they are, whatever the reason.
+		sent := pending != nil // a promotion, now or by an earlier try
+		giveUp := func(step int, cause error) (promoted bool, err error) {
+			uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), haUndoTimeout)
+			defer cancel()
+			ph, _, err := m.queryConfirmedPeerHealth(uctx, standby)
+			if err != nil {
+				return false, m.stayUncertain(action, standby, step, "", cause)
+			}
+			if ph.Role == "primary" && ph.Epoch >= nextEpoch {
+				return true, nil
+			}
+			epoch, role := nextEpoch, ph.Role
+			if sent { // it may still arrive
+				role = ""
+			}
+			promoted, err = m.confirmNotPromoted(uctx, standby, epoch)
+			if promoted {
+				return true, nil
+			}
+			if isPeerTooOld(err) && role == "standby" && ph.Epoch < nextEpoch {
+				epoch, err = prevEpoch, nil // there is no promotion to rule out
+			}
+			if err != nil {
+				return false, m.stayUncertain(action, standby, step, role, fmt.Errorf("%w; %v", cause, err))
+			}
+			if err := m.takeWritesAgain(uctx, epoch, cause); err != nil {
+				return false, err
+			}
+			return false, cause
+		}
 		if persistErr != nil {
-			return m.Status(), fmt.Errorf("step 1 persist fence: %w", persistErr)
+			_, err := giveUp(1, fmt.Errorf("step 1 persist fence: %w", persistErr))
+			return m.Status(), err
 		}
 		_ = m.releaseArbiterLease(ctx, prevEpoch)
 		waitStep()
@@ -2200,8 +2270,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		var pushMS int64
 		var finalSeq uint64
 		var finalSHA string
-		needPush := pending == nil || pending.Stage != "promote_uncertain"
-		if needPush {
+		if pending == nil || pending.Stage != "promote_uncertain" {
 			snapEpoch := nextEpoch
 			if snapEpoch > 1 {
 				snapEpoch = nextEpoch - 1
@@ -2209,61 +2278,12 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			var err error
 			pushMS, _, finalSeq, finalSHA, err = m.pushSnapshotToStandby(ctx, standby, snapEpoch)
 			if err != nil {
-				// Standby has NOT been promoted yet; check standby health to verify before deciding.
-				ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
-				if herr == nil && ph.Role == "standby" && ph.Epoch < nextEpoch {
-					// Safe rollback: standby confirmed still passive at older epoch.
-					var rollbackDeadline time.Time
-					var rollbackLeaseLocked bool
-					if strings.TrimSpace(m.opts.LeaseURL) != "" {
-						if lerr := m.lockLeaseOp(ctx); lerr != nil {
-							return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, lerr)
-						}
-						rollbackLeaseLocked = true
-						ttl := m.effectiveLeaseTTL(m.cfg.GraceMin)
-						if grant, dl, aerr := m.acquireArbiterLeaseBounded(ctx, prevEpoch, ttl, "rollback", 0); aerr == nil {
-							rollbackDeadline = dl
-							m.mu.Lock()
-							m.cfg.Lease.Epoch = grant.Epoch
-							m.mu.Unlock()
-						} else {
-							m.unlockLeaseOp()
-							return m.Status(), fmt.Errorf("%w: %w", errHAUncertainState, aerr)
-						}
-					}
-					m.mu.Lock()
-					m.role = "primary"
-					m.cfg.PersistedRole = "primary"
-					m.cfg.Lease.Fenced = false
-					m.cfg.Pending = nil
-					m.primaryDownSince = time.Time{}
-					if !rollbackDeadline.IsZero() {
-						m.setLeaseDeadlineLocked(rollbackDeadline)
-					}
-					m.failover = HAFailoverState{State: "idle", Error: err.Error(), UpdatedAt: m.now()}
-					saveErr := m.saveConfigLocked()
-					m.mu.Unlock()
-					if rollbackLeaseLocked {
-						m.unlockLeaseOp()
-					}
-					if saveErr != nil {
-						return m.Status(), fmt.Errorf("step 2 rollback persist: %w", saveErr)
-					}
-					if m.srv != nil {
-						m.srv.startActiveRuntime()
-					}
-					return m.Status(), fmt.Errorf("step 2 snapshot push: %w", err)
+				err = fmt.Errorf("step 2 snapshot push: %w", err)
+				promoted, undoErr := giveUp(2, err)
+				if promoted { // by somebody else
+					undoErr = m.stayUncertain(action, standby, 2, "primary", err)
 				}
-				// Uncertain standby state: stay fenced!
-				m.mu.Lock()
-				m.cfg.Pending.Stage = "fenced"
-				m.failover = HAFailoverState{State: "uncertain", Action: action, TargetID: standby.ID, Error: err.Error(), UpdatedAt: m.now()}
-				if saveErr := m.saveConfigLocked(); saveErr != nil {
-					m.mu.Unlock()
-					return m.Status(), fmt.Errorf("step 2 persist uncertain state: %w", saveErr)
-				}
-				m.mu.Unlock()
-				return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, err)
+				return m.Status(), undoErr
 			}
 		}
 
@@ -2273,11 +2293,12 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		m.cfg.Pending.Stage = "promote_sent"
 		m.failover.Step = 3
 		m.failover.UpdatedAt = m.now()
-		if err := m.saveConfigLocked(); err != nil {
-			m.mu.Unlock()
-			return m.Status(), fmt.Errorf("step 3 persist pending promote: %w", err)
-		}
+		persistErr = m.saveConfigLocked()
 		m.mu.Unlock()
+		if persistErr != nil {
+			_, err := giveUp(3, fmt.Errorf("step 3 persist pending promote: %w", persistErr))
+			return m.Status(), err
+		}
 		waitStep()
 
 		promotePayload := map[string]any{
@@ -2290,32 +2311,15 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			promotePayload["expected_snap_sha"] = finalSHA
 			promotePayload["expected_snap_seq"] = finalSeq
 		}
-		promoteErr := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/promote", promotePayload)
-		if promoteErr != nil {
-			// Response lost or error: reconcile by checking standby health. NEVER un-fence primary blindly!
-			ph, _, herr := m.queryConfirmedPeerHealth(ctx, standby)
-			if herr == nil && ph.Role == "primary" && ph.Epoch >= nextEpoch {
-				// Standby DID commit promotion before response was lost! Proceed to finalize.
-				promoteErr = nil
-			} else {
-				m.mu.Lock()
-				m.cfg.Pending.Stage = "promote_uncertain"
-				m.failover = HAFailoverState{
-					State:     "uncertain",
-					Action:    action,
-					FromName:  fromName,
-					ToName:    toName,
-					TargetID:  standby.ID,
-					Step:      3,
-					Error:     promoteErr.Error(),
-					UpdatedAt: m.now(),
-				}
-				if saveErr := m.saveConfigLocked(); saveErr != nil {
-					m.mu.Unlock()
-					return m.Status(), fmt.Errorf("step 3 persist uncertain promote: %w", saveErr)
-				}
-				m.mu.Unlock()
-				return m.Status(), fmt.Errorf("%w: %v", errHAUncertainState, promoteErr)
+		sent = true
+		if err := m.callPeerJSONWithClient(ctx, m.transferClient(), standby, http.MethodPut, standby.URL+"/api/ha/promote", promotePayload); err != nil {
+			// The answer may be lost. It may even be promoted later.
+			m.mu.Lock()
+			m.cfg.Pending.Stage = "promote_uncertain"
+			saveErr := m.saveConfigLocked()
+			m.mu.Unlock()
+			if _, err := giveUp(3, errors.Join(fmt.Errorf("step 3 promote standby: %w", err), saveErr)); err != nil {
+				return m.Status(), err
 			}
 		}
 
@@ -2390,6 +2394,13 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 	}
 	needDemote := resumeStage != "failback_sync_pending" && resumeStage != "failback_installing" && resumeStage != "failback_installed"
 	needReverseSync := resumeStage != "failback_installed"
+	demoted := !needDemote
+	defer func() {
+		if retErr != nil && demoted && m.Role() != "primary" {
+			retErr = m.undoFailback(ctx, standby, 2, retErr)
+			retStatus = m.Status()
+		}
+	}()
 	if !needReverseSync {
 		// The process may have stopped after installing both trees, before
 		// reclaiming the lease. Do not trust the journal alone on resume.
@@ -2440,15 +2451,12 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			if herr != nil || ph.Role != "standby" || ph.Epoch < nextEpoch {
 				m.mu.Lock()
 				m.cfg.Pending.Stage = "failback_uncertain"
-				m.failover = HAFailoverState{State: "uncertain", Action: "failback", Error: err.Error(), UpdatedAt: m.now()}
-				if saveErr := m.saveConfigLocked(); saveErr != nil {
-					m.mu.Unlock()
-					return m.Status(), fmt.Errorf("step 1 persist uncertain failback: %w", saveErr)
-				}
+				saveErr := m.saveConfigLocked()
 				m.mu.Unlock()
-				return m.Status(), fmt.Errorf("step 1 demote standby: %w", err)
+				return m.Status(), m.stayUncertain("failback", standby, 1, ph.Role, errors.Join(fmt.Errorf("step 1 demote standby: %w", err), saveErr))
 			}
 		}
+		demoted = true
 	}
 
 	if needReverseSync {
@@ -2487,7 +2495,6 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 			m.role = "fenced"
 			m.cfg.PersistedRole = "fenced"
 			m.cfg.Pending.Stage = "failback_sync_pending"
-			m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: pullErr.Error(), UpdatedAt: m.now()}
 			if saveErr := m.saveConfigLocked(); saveErr != nil {
 				m.mu.Unlock()
 				return m.Status(), fmt.Errorf("step 2 persist failback sync failure: %w", saveErr)
@@ -2510,9 +2517,6 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 		}
 
 		if err := m.pullUploads(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
-			m.mu.Lock()
-			m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: err.Error(), UpdatedAt: m.now()}
-			m.mu.Unlock()
 			return m.Status(), fmt.Errorf("reverse uploads: %w", err)
 		}
 		// Persist failback_installing into local HA journal (outside herd.db!) BEFORE swapping herd.db.
@@ -2532,7 +2536,6 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (retStat
 				m.role = "fenced"
 				m.cfg.PersistedRole = "fenced"
 				m.cfg.Pending.Stage = "failback_sync_pending"
-				m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: err.Error(), UpdatedAt: m.now()}
 				if saveErr := m.saveConfigLocked(); saveErr != nil {
 					m.mu.Unlock()
 					return m.Status(), fmt.Errorf("step 2 persist failback reload failure: %w", saveErr)

@@ -32,7 +32,9 @@ func noKeys(w http.ResponseWriter, req *http.Request) bool {
 	return true
 }
 
-func newKeysRig(t *testing.T) *keysRig {
+func newKeysRig(t *testing.T) *keysRig { return newKeysRigWithLease(t, "") }
+
+func newKeysRigWithLease(t *testing.T, leaseURL string) *keysRig {
 	t.Helper()
 	r := &keysRig{}
 	front := func(hub **testHAHub) string {
@@ -45,8 +47,12 @@ func newKeysRig(t *testing.T) *keysRig {
 		t.Cleanup(ts.Close)
 		return ts.URL
 	}
-	r.primary = newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: "peer"})
-	r.standby = newTestHAHub(t, "standby", "s-tok", HAOptions{Standby: true, PrimaryURL: front(&r.primary), PeerToken: "peer"})
+	r.primary = newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: "peer", LeaseURL: leaseURL})
+	r.standby = newTestHAHub(t, "standby", "s-tok", HAOptions{Standby: true, PrimaryURL: front(&r.primary), PeerToken: "peer", LeaseURL: leaseURL})
+	if leaseURL != "" {
+		r.primary.ha.nowFn, r.standby.ha.nowFn = nil, nil
+		must(t, r.primary.ha.ArbitrateLeaseOnce(t.Context()))
+	}
 	if code, body := r.primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{"name": "standby", "url": front(&r.standby), "enable": true}); code != http.StatusOK {
 		t.Fatalf("add standby: %d %v", code, body)
 	}
@@ -392,7 +398,7 @@ func TestHAKeysMissingWithNoHubWriting(t *testing.T) {
 	setTestKeys(t, r.primary, "first")
 	r.sync(t)
 	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
-		if req.URL.Path != "/api/ha/promote" {
+		if req.URL.Path != "/api/ha/promote" && req.URL.Path != haUndoPath {
 			return false
 		}
 		http.Error(w, "", http.StatusBadGateway)

@@ -111,6 +111,7 @@ type HATransition struct {
 	Stage       string    `json:"stage,omitempty"` // "fenced" | "promote_uncertain" | "demoting_standby" | "failback_sync_pending" | "committed"
 	StartedAt   time.Time `json:"started_at,omitempty"`
 	CommittedAt time.Time `json:"committed_at,omitempty"`
+	WasActive   bool      `json:"was_active,omitempty"` // the demoted hub has all writes
 }
 
 // HAFailoverState tracks an in-progress or completed failover transition.
@@ -124,6 +125,7 @@ type HAFailoverState struct {
 	ReconnectedNodes int       `json:"reconnected_nodes,omitempty"`
 	TotalNodes       int       `json:"total_nodes,omitempty"`
 	Error            string    `json:"error,omitempty"`
+	StandbyRole      string    `json:"standby_role,omitempty"` // when uncertain: "standby", "primary" or "" for no answer
 	StartedAt        time.Time `json:"started_at,omitempty"`
 	UpdatedAt        time.Time `json:"updated_at,omitempty"`
 }

@@ -49,6 +49,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	peer("PUT /api/ha/sync/push", s.haPeerSyncPush)
 	peer("PUT /api/ha/promote", s.haPeerPromote)
 	peer("PUT /api/ha/demote", s.haPeerDemote)
+	peer("PUT "+haUndoPath, s.haPeerUndo)
 	peer("PUT /api/ha/policy", s.haPeerPolicy)
 	// Rollouts must still be able to revoke a legacy authorization.
 	peer("POST /api/ha/policy", s.haPeerPolicy)

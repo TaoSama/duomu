@@ -488,6 +488,12 @@ duomuApp.register(function* (shared) {
       narrowText = t("side.pillDown", null, "断开");
       wideText = t("haFoot.downShort", null, "主服失联");
       ariaLabel = joinNotes(t("haFoot.down", null, "主服失联"), multi ? fleetLabel : "");
+    } else if (haSys === "switching" && shared.haStatus?.failover?.state === "uncertain") {
+      mode = "switching";
+      tone = "attn";
+      narrowText = t("side.pillSwitch", null, "切换");
+      wideText = t("haFoot.unfinishedShort", null, "切换中断");
+      ariaLabel = joinNotes(statusFull || wideText, multi ? fleetLabel : "");
     } else if (haSys === "switching") {
       mode = "switching";
       tone = "info";

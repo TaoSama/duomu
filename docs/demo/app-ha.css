@@ -79,6 +79,8 @@ button.update-note:focus-visible {
   gap: 6px;
   flex: none;
 }
+/* Two buttons go below the text when there is no room beside it. */
+#ha-connect-card .card-h.unfinished { flex-wrap: wrap; }
 .ha-kv {
   font-size: var(--fs-small);
   color: var(--t-meta);
@@ -794,6 +796,7 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-form input { font-size: var(--fs-lead); }
   .ha-ta-row { flex-wrap: wrap; padding: 8px 12px; gap: 6px 10px; }
   .ha-ta-acts { margin-inline-start: auto; }
+  .ha-ta-row.unfinished .ha-ta-main { flex-basis: calc(100% - 25px); }
   .ha-recovery-row { flex-wrap: wrap; }
   .ha-recovery-actions-row { flex-direction: column; gap: 10px; }
   .ha-recovery-actions-row .btn { width: 100%; flex: none; }
