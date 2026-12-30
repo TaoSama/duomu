@@ -102,6 +102,12 @@ func latestVersion(soon bool) string {
 	return latestRel.tag
 }
 
+func cachedLatestVersion() string {
+	latestRel.Lock()
+	defer latestRel.Unlock()
+	return strings.TrimSpace(latestRel.tag)
+}
+
 func refreshLatest() {
 	latestRel.Lock()
 	if latestRel.busy {
@@ -213,8 +219,12 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("refresh") == "1" && !fresh {
 		if t := fetchLatestTag(); t != "" {
 			latestRel.Lock()
+			changed := latestRel.tag != t
 			latestRel.tag, latestRel.checked = t, time.Now()
 			latestRel.Unlock()
+			if changed {
+				s.onMachineUpgradeReconcile("")
+			}
 		}
 	}
 	latest := latestVersion(false)

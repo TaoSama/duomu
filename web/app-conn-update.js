@@ -37,6 +37,9 @@ duomuApp.register(function* (shared) {
   let footerStyleOverride = "";
   let lastAllDoneKey = "";
   let donePillTimer = 0;
+  let knownLatestVer = "";
+  let rolloutOwnsUpdateBtn = false;
+  let lastRolloutActive = false;
   const liveConnById = new Map();
 
   function readDispatchOwner() {
@@ -58,13 +61,73 @@ duomuApp.register(function* (shared) {
   const isHaPopOpen = () => { const pop = (0, shared.$)("#ha-pop"); return Boolean(pop && !pop.hidden); };
   const toastIfCollapsed = (msg, tone) => { if (!isHaPopOpen()) (0, shared.toast)(msg, tone); };
 
+  function noteKnownLatest(ver) {
+    const v = String(ver || "").trim();
+    if (v) knownLatestVer = v;
+  }
+
+  function currentKnownLatest() {
+    let best = knownLatestVer;
+    for (const cand of [shared.haStatus?.primary?.latest, shared.lastDevices?.latest, hubUpgrade?.latest]) {
+      const v = String(cand || "").trim();
+      if (v && (!best || MODEL().isReleaseOutdated(best, v))) best = v;
+    }
+    return best;
+  }
+
+  function currentKnownMachines() {
+    const byId = new Map();
+    if (shared.lastDevices && typeof shared.machineList === "function") {
+      for (const m of shared.machineList(shared.lastDevices)) {
+        const id = (m.local || m.hub || m.id === "") ? "" : String(m.id || "");
+        byId.set(id, { id, online: (m.local || m.hub) ? true : Boolean(m.online), version: String(m.version || "") });
+      }
+    }
+    if (shared.haStatus?.primary) {
+      const cur = byId.get("") || { id: "", online: true, version: "" };
+      byId.set("", {
+        id: "",
+        online: shared.haStatus.primary.online !== false,
+        version: String(shared.haStatus.primary.version || cur.version || ""),
+      });
+    }
+    if (Array.isArray(shared.haStatus?.machines)) {
+      for (const m of shared.haStatus.machines) {
+        const id = String(m.id || "");
+        const cur = byId.get(id);
+        byId.set(id, { id, online: Boolean(m.online), version: String(m.version || cur?.version || "") });
+      }
+    }
+    for (const [id, info] of liveConnById.entries()) {
+      const cur = byId.get(id);
+      byId.set(id, {
+        id,
+        online: Boolean(info.online),
+        version: String(info.version || cur?.version || ""),
+      });
+    }
+    return [...byId.values()];
+  }
+
+  function hasLiveOutdatedMachine(latest = currentKnownLatest()) {
+    if (!latest) return false;
+    return currentKnownMachines().some((m) => m.online && MODEL().isReleaseOutdated(m.version, latest));
+  }
+
   const getActiveRolloutItem = (machineId) => (
     hubUpgrade?.items?.find((x) => x.id === (machineId ? String(machineId) : "")) || null
   );
   const isFleetRolloutActive = () => {
     if (!hubUpgrade) return false;
     const s = MODEL().rolloutStats(hubUpgrade);
-    return s.running || s.failed > 0 || s.allDone;
+    if (s.running || s.failed > 0) return true;
+    if (s.allDone) {
+      return !MODEL().isCompletedRolloutSuperseded(hubUpgrade, {
+        latestVer: currentKnownLatest(),
+        machines: currentKnownMachines(),
+      });
+    }
+    return false;
   };
   const refreshAllSurfaces = () => {
     syncConnUpdateFooterUI();
@@ -128,15 +191,22 @@ duomuApp.register(function* (shared) {
     void dispatchPhases(waitingItems, hubUpgrade.latest || owner.target || "");
   }
 
-  function recordLiveVersionMachines(machines) {
-    if (!Array.isArray(machines)) return;
+  function recordLiveVersionMachines(machines, latest) {
     let changed = false;
-    for (const m of machines) {
-      const id = m.local ? "" : String(m.id || "");
-      const st = MODEL().normalizeConnState(m);
-      const prev = liveConnById.get(id);
-      if (!prev || prev.conn_state !== st || prev.online !== Boolean(m.online)) changed = true;
-      liveConnById.set(id, { online: Boolean(m.online), conn_state: st });
+    if (latest) {
+      const prevLatest = knownLatestVer;
+      noteKnownLatest(latest);
+      if (knownLatestVer !== prevLatest) changed = true;
+    }
+    if (Array.isArray(machines)) {
+      for (const m of machines) {
+        const id = m.local ? "" : String(m.id || "");
+        const st = MODEL().normalizeConnState(m);
+        const ver = String(m.version || "");
+        const prev = liveConnById.get(id);
+        if (!prev || prev.conn_state !== st || prev.online !== Boolean(m.online) || (ver && prev.version !== ver)) changed = true;
+        liveConnById.set(id, { online: Boolean(m.online), conn_state: st, version: ver || prev?.version || "" });
+      }
     }
     if (changed) refreshAllSurfaces();
   }
@@ -214,13 +284,16 @@ duomuApp.register(function* (shared) {
   }
 
   function renderHaPopFooterHTML(st, hasUpdate) {
+    let latestVer = currentKnownLatest();
+    const stLatest = String(st?.primary?.latest || "").trim();
+    if (stLatest && (!latestVer || MODEL().isReleaseOutdated(latestVer, stLatest))) latestVer = stLatest;
     return MODEL().renderHaPopFooterHTML({
       rollout: hubUpgrade,
       rolloutActive: isFleetRolloutActive(),
       rolloutBusy: dispatchBusy,
       hasUpdate, t, esc, ico,
       verText: st?.primary?.version || shared.lastDevices?.hub?.version || "",
-      latestVer: st?.primary?.latest || shared.lastDevices?.latest || hubUpgrade?.latest || "",
+      latestVer,
     });
   }
 
@@ -235,54 +308,89 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  function syncConnUpdateFooterUI() {
-    const updBtn = (0, shared.$)("#update-note");
-    const sideFoot = (0, shared.$)(".side-foot");
-    if (!updBtn) return;
-    updBtn.classList.remove("is-updating", "is-failed", "is-done");
-    let wide = false;
-    if (donePillTimer) { clearTimeout(donePillTimer); donePillTimer = 0; }
-
-    if (hubUpgrade && isFleetRolloutActive()) {
-      const s = MODEL().rolloutStats(hubUpgrade);
-      if (s.running) {
-        updBtn.hidden = false;
-        updBtn.classList.add("is-updating");
-        updBtn.textContent = t("side.updating", { done: s.done, target: s.target }, `升级中 ${s.done}/${s.target}`);
-        wide = true;
-      } else if (s.failed > 0) {
-        updBtn.hidden = false;
-        updBtn.classList.add("is-failed");
-        updBtn.textContent = t("side.updateFail", null, "更新失败");
-        wide = true;
-      } else if (s.allDone) {
-        // Keep a brief green completion pill visible for fast restarts (1-4s) so
-        // users watching a collapsed footer clearly see the upgrade finished.
-        const doneAt = hubUpgrade.updatedAt ? Date.parse(hubUpgrade.updatedAt) : 0;
-        const rem = doneAt > 0 ? (doneAt + RECENT_DONE_PILL_MS - Date.now()) : RECENT_DONE_PILL_MS;
-        if (rem > 0) {
-          const tag = MODEL().shortVerTag(hubUpgrade.latest);
-          updBtn.hidden = false;
-          updBtn.classList.add("is-done");
-          updBtn.textContent = tag
-            ? t("upd.stDone", { ver: tag }, `已升至 ${tag}`)
-            : t("upd.stDonePlain", null, "已完成");
-          wide = true;
-          donePillTimer = setTimeout(() => { donePillTimer = 0; syncConnUpdateFooterUI(); shared.updateMobileBadges?.(); }, rem);
-          donePillTimer?.unref?.();
-        } else {
-          updBtn.hidden = true;
-          updBtn.textContent = t("side.updateNote", null, "有新版");
+  function syncConnUpdateFooterUI(devicesInfo) {
+    if (devicesInfo && typeof devicesInfo === "object") {
+      noteKnownLatest(devicesInfo.latest);
+      if (Array.isArray(devicesInfo.machines)) {
+        const keepConn = Boolean(hubUpgrade && MODEL().rolloutStats(hubUpgrade).running);
+        for (const m of devicesInfo.machines) {
+          const id = (m.local || m.hub || m.id === "") ? "" : String(m.id || "");
+          const prev = liveConnById.get(id);
+          const online = (m.local || m.hub) ? true : Boolean(m.online);
+          liveConnById.set(id, {
+            online,
+            conn_state: keepConn && prev?.conn_state ? prev.conn_state : MODEL().normalizeConnState({ ...m, online }),
+            version: String(m.version || prev?.version || ""),
+          });
         }
       }
-    } else {
-      updBtn.textContent = t("side.updateNote", null, "有新版");
     }
 
-    if (sideFoot) {
-      const sum = getFleetConnSummary();
-      sideFoot.classList.toggle("has-update-pill", !updBtn.hidden);
-      sideFoot.classList.toggle("has-wide-foot", wide || sum.isSplit);
+    const updBtn = (0, shared.$)("#update-note");
+    const sideFoot = (0, shared.$)(".side-foot");
+    const active = Boolean(hubUpgrade && isFleetRolloutActive());
+    const activeChanged = active !== lastRolloutActive;
+    lastRolloutActive = active;
+
+    if (updBtn) {
+      updBtn.classList.remove("is-updating", "is-failed", "is-done");
+      let wide = false;
+      if (donePillTimer) { clearTimeout(donePillTimer); donePillTimer = 0; }
+
+      if (active) {
+        const s = MODEL().rolloutStats(hubUpgrade);
+        if (s.running) {
+          rolloutOwnsUpdateBtn = true;
+          updBtn.hidden = false;
+          updBtn.classList.add("is-updating");
+          updBtn.textContent = t("side.updating", { done: s.done, target: s.target }, `升级中 ${s.done}/${s.target}`);
+          wide = true;
+        } else if (s.failed > 0) {
+          rolloutOwnsUpdateBtn = true;
+          updBtn.hidden = false;
+          updBtn.classList.add("is-failed");
+          updBtn.textContent = t("side.updateFail", null, "更新失败");
+          wide = true;
+        } else if (s.allDone) {
+          rolloutOwnsUpdateBtn = true;
+          // Keep a brief green completion pill visible for fast restarts (1-4s) so
+          // users watching a collapsed footer clearly see the upgrade finished.
+          const doneAt = hubUpgrade.updatedAt ? Date.parse(hubUpgrade.updatedAt) : 0;
+          const rem = doneAt > 0 ? (doneAt + RECENT_DONE_PILL_MS - Date.now()) : RECENT_DONE_PILL_MS;
+          if (rem > 0) {
+            const tag = MODEL().shortVerTag(hubUpgrade.latest);
+            updBtn.hidden = false;
+            updBtn.classList.add("is-done");
+            updBtn.textContent = tag
+              ? t("upd.stDone", { ver: tag }, `已升至 ${tag}`)
+              : t("upd.stDonePlain", null, "已完成");
+            wide = true;
+            donePillTimer = setTimeout(() => { donePillTimer = 0; syncConnUpdateFooterUI(); shared.updateMobileBadges?.(); }, rem);
+            donePillTimer?.unref?.();
+          } else {
+            updBtn.hidden = true;
+            updBtn.textContent = t("side.updateNote", null, "有新版");
+          }
+        }
+      } else {
+        updBtn.textContent = t("side.updateNote", null, "有新版");
+        if (rolloutOwnsUpdateBtn || (devicesInfo == null && hasLiveOutdatedMachine())) {
+          rolloutOwnsUpdateBtn = false;
+          updBtn.hidden = !hasLiveOutdatedMachine();
+        }
+      }
+
+      if (sideFoot) {
+        const sum = getFleetConnSummary();
+        sideFoot.classList.toggle("has-update-pill", !updBtn.hidden);
+        sideFoot.classList.toggle("has-wide-foot", wide || sum.isSplit);
+      }
+    }
+
+    if (activeChanged) {
+      shared.renderHaPopover?.();
+      shared.drawFleetUp?.();
+      shared.updateMobileBadges?.();
     }
   }
 
@@ -301,30 +409,73 @@ duomuApp.register(function* (shared) {
 
   async function probeVersion(timeoutMs = VERSION_TIMEOUT_MS) {
     const v = await apiWithTimeout("/api/version", {}, timeoutMs);
-    recordLiveVersionMachines(v?.machines);
+    recordLiveVersionMachines(v?.machines, v?.latest);
     if (v && "upgrade" in v) applyHubUpgrade(v.upgrade, { fromSSE: false });
-    else if (v) clearDispatchOwner();
+    else if (v) {
+      if (hubUpgrade) applyHubUpgrade(null, { fromSSE: false });
+      if (!dispatchBusy) clearDispatchOwner();
+    }
     return v;
   }
 
-  async function waitForMachineSettled(item, targetVer) {
+  function isTargetReached(live, targetVer) {
+    if (!live?.online || !targetVer || !live.version) return false;
+    return MODEL().isVersionAtLeast(live.version, targetVer);
+  }
+
+  // A 502 with code "update_failed" means the computer kept its old version;
+  // other 502/503/504 responses, aborted slow downloads, and network/stream
+  // drops leave the outcome unknown until /api/version confirms it.
+  function isUncertainUpdateError(err) {
+    if (!err || isOtherUpgrade(err)) return false;
+    if (err.code === "update_failed") return false;
+    if (err.status === 401 || err.message === "unauthorized") return false;
+    if (err.name === "AbortError") return true;
+    if (err.status === 502 || err.status === 503 || err.status === 504) return true;
+    if (err.name === "TypeError") return true;
+    return !err.status && err.message !== "the sign-in changed meanwhile" && err.message !== "signed out meanwhile";
+  }
+
+  async function waitForMachineSettled(item, targetVer, { uncertain = false, immediate = false } = {}) {
     const deadline = Date.now() + WAIT_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      await (0, shared.sleep)(POLL_INTERVAL_MS);
+    let first = true;
+    while (true) {
+      if (!(first && immediate)) {
+        const waitRem = deadline - Date.now();
+        if (waitRem <= 0) break;
+        await (0, shared.sleep)(Math.min(POLL_INTERVAL_MS, waitRem));
+      }
+      first = false;
       const rem = deadline - Date.now();
-      if (rem <= 0) break;
+      if (rem <= 0 && !immediate) break;
       try {
         const v = await probeVersion(Math.min(VERSION_TIMEOUT_MS, Math.max(1000, rem)));
         const live = findVersionEntry(v, item);
         const upItem = getActiveRolloutItem(item.id);
-        if (upItem?.status === "done" || (live?.online && targetVer && live.version === targetVer)) {
+        if (upItem?.status === "done" || isTargetReached(live, targetVer)) {
           if (item.local) shared.clearPlannedHubRestart?.();
           return true;
         }
-        if (upItem?.status === "failed") return false;
+        if (upItem?.status === "failed") {
+          if (item.local) shared.clearPlannedHubRestart?.();
+          return false;
+        }
+        if (upItem?.status === "restarting" && item.local) {
+          shared.notePlannedHubRestart?.();
+        }
+        if (uncertain) {
+          const inProgress = upItem?.status === "downloading"
+            || upItem?.status === "restarting"
+            || (item.local && shared.primarySSEConnState?.() === "restarting");
+          if (!inProgress && live?.online) {
+            if (item.local) shared.clearPlannedHubRestart?.();
+            return false;
+          }
+        }
       } catch (err) {
         if (err?.status === 401 || err?.message === "unauthorized") throw err;
       }
+      if (Date.now() >= deadline) break;
     }
     return false;
   }
@@ -352,20 +503,31 @@ duomuApp.register(function* (shared) {
         if (item.local) shared.notePlannedHubRestart?.();
         return await waitForMachineSettled(item, targetVer);
       }
+      const fallbackMsg = () => (err?.name === "AbortError"
+        ? t("upd.errRequestTimeout", null, "更新请求超时")
+        : (err?.message || t("side.updateFail", null, "更新失败")));
+      if (isUncertainUpdateError(err)) {
+        const ok = await waitForMachineSettled(item, targetVer, { uncertain: true, immediate: true });
+        if (ok) return true;
+        const upItem = getActiveRolloutItem(item.id);
+        const msg = (upItem?.status === "failed" && MODEL().formatUpgradeError(upItem, t)) || fallbackMsg();
+        if (item.local || upItem?.status !== "failed") (0, shared.toast)(msg, "attn");
+        return false;
+      }
       try {
         const v = await probeVersion();
         const live = findVersionEntry(v, item);
         const upItem = getActiveRolloutItem(item.id);
-        if (upItem?.status === "done" || (live?.online && targetVer && live.version === targetVer)) return true;
-        if (upItem?.status === "restarting" || (item.local && shared.primarySSEConnState?.() === "restarting")) {
+        if (upItem?.status === "done" || isTargetReached(live, targetVer)) return true;
+        if (upItem?.status === "downloading" || upItem?.status === "restarting" || (item.local && shared.primarySSEConnState?.() === "restarting")) {
           return await waitForMachineSettled(item, targetVer);
         }
-        if (upItem?.status === "failed") return false;
+        if (upItem?.status === "failed") {
+          if (item.local) (0, shared.toast)(MODEL().formatUpgradeError(upItem, t) || fallbackMsg(), "attn");
+          return false;
+        }
       } catch {}
-      const msg = err?.name === "AbortError"
-        ? t("upd.errRequestTimeout", null, "更新请求超时")
-        : (err?.message || t("side.updateFail", null, "更新失败"));
-      (0, shared.toast)(msg, "attn");
+      (0, shared.toast)(fallbackMsg(), "attn");
       return false;
     }
   }
@@ -418,7 +580,7 @@ duomuApp.register(function* (shared) {
     refreshAllSurfaces();
     try {
       const v = await apiWithTimeout("/api/version?refresh=1", {}, VERSION_TIMEOUT_MS);
-      recordLiveVersionMachines(v?.machines);
+      recordLiveVersionMachines(v?.machines, v?.latest);
       if (v && "upgrade" in v) applyHubUpgrade(v.upgrade, { fromSSE: false });
       const plan = MODEL().planFleetRollout(v.machines || [], v.latest || "", shared.sup?.router?.machine || "");
       const queued = plan.items.filter((x) => x.status === "waiting");
@@ -459,6 +621,7 @@ duomuApp.register(function* (shared) {
 
   async function dismissDone() {
     clearDispatchOwner(); liveConnById.clear(); hubUpgrade = null; lastAllDoneKey = "";
+    rolloutOwnsUpdateBtn = false; lastRolloutActive = false;
     if (shared.state && "upgrade" in shared.state) shared.state.upgrade = null;
     if (donePillTimer) { clearTimeout(donePillTimer); donePillTimer = 0; }
     const updBtn = (0, shared.$)("#update-note");
@@ -474,7 +637,12 @@ duomuApp.register(function* (shared) {
     if (list) {
       for (const m of list) {
         const id = m.local ? "" : String(m.id || "");
-        liveConnById.set(id, { online: Boolean(m.online), conn_state: MODEL().normalizeConnState(m) });
+        const prev = liveConnById.get(id);
+        liveConnById.set(id, {
+          online: Boolean(m.online),
+          conn_state: MODEL().normalizeConnState(m),
+          version: String(m.version || prev?.version || ""),
+        });
       }
     }
     if (shared.state && shared.state !== shared.initialPaneState) {

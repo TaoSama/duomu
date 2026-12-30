@@ -486,3 +486,80 @@ func TestUpgradeProgress_R3_FollowupP2(t *testing.T) {
 		t.Fatalf("after online machines finished with offline node-d: snap=%+v, want allDone 3/3 skipped=2", done)
 	}
 }
+
+func TestUpgradeProgress_CompletedWaveClearsOnNewerReleaseOrNewOutdatedNode(t *testing.T) {
+	const v17 = "v2026.1229.17"
+	const v18 = "v2026.1229.18"
+	const v19 = "v2026.1229.19"
+
+	// Part A: Within 15m of completion, a newer release (v19) is discovered -> completed wave clears immediately.
+	srv, clock, _, ms := newUpgradeProgressTestServer(t, v17)
+	latestRel.Lock()
+	origTag, origChecked := latestRel.tag, latestRel.checked
+	latestRel.tag = v18
+	latestRel.checked = time.Now()
+	latestRel.Unlock()
+	t.Cleanup(func() {
+		latestRel.Lock()
+		latestRel.tag, latestRel.checked = origTag, origChecked
+		latestRel.Unlock()
+	})
+
+	for _, id := range []string{"", "node-a", "node-c", "node-d"} {
+		srv.beginMachineUpgrade(id, v18)
+		srv.markMachineUpgradeRestarting(id, v18)
+		if id == "" {
+			version = v18
+		} else {
+			srv.herdr.mu.Lock()
+			ms[id].Version = v18
+			srv.herdr.mu.Unlock()
+		}
+		srv.onMachineUpgradeReconcile(id)
+	}
+	if snap := srv.upgradeSnapshot(); snap == nil || !snap.AllDone {
+		t.Fatalf("baseline after v18 rollout = %+v, want allDone", snap)
+	}
+
+	clock.Advance(3 * time.Minute)
+	latestRel.Lock()
+	latestRel.tag = v19
+	latestRel.checked = time.Now()
+	latestRel.Unlock()
+
+	if snap := srv.upgradeSnapshot(); snap != nil {
+		t.Fatalf("completed wave must clear immediately when newer release %s appears, got %+v", v19, snap)
+	}
+
+	// Part B: Within 15m of completion, a newly connected outdated machine joins -> completed wave clears immediately.
+	srv2, clock2, _, ms2 := newUpgradeProgressTestServer(t, v17)
+	latestRel.Lock()
+	latestRel.tag = v18
+	latestRel.Unlock()
+
+	for _, id := range []string{"", "node-a", "node-c", "node-d"} {
+		srv2.beginMachineUpgrade(id, v18)
+		srv2.markMachineUpgradeRestarting(id, v18)
+		if id == "" {
+			version = v18
+		} else {
+			srv2.herdr.mu.Lock()
+			ms2[id].Version = v18
+			srv2.herdr.mu.Unlock()
+		}
+		srv2.onMachineUpgradeReconcile(id)
+	}
+	if snap := srv2.upgradeSnapshot(); snap == nil || !snap.AllDone {
+		t.Fatalf("baseline part B = %+v, want allDone", snap)
+	}
+
+	clock2.Advance(2 * time.Minute)
+	srv2.herdr.mu.Lock()
+	srv2.herdr.remote["node-late"] = &Machine{ID: "node-late", Name: "node-late", Online: true, Version: v17, epoch: 1, snap: &listSnap{}}
+	srv2.herdr.mu.Unlock()
+	srv2.onMachineUpgradeReconcile("node-late")
+
+	if snap := srv2.upgradeSnapshot(); snap != nil {
+		t.Fatalf("completed wave must clear when an outdated machine joins online, got %+v", snap)
+	}
+}

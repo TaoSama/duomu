@@ -210,7 +210,7 @@ func itemTargetVersion(it *MachineUpgradeItem, waveTarget string) string {
 	return strings.TrimSpace(waveTarget)
 }
 
-func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine, bootAt, now time.Time) (changed bool, clearWave bool, timers []upgradeTimerReq) {
+func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine, bootAt, now time.Time, latestTag string) (changed bool, clearWave bool, timers []upgradeTimerReq) {
 	if wave == nil || len(wave.Items) == 0 {
 		return false, false, nil
 	}
@@ -227,7 +227,20 @@ func reconcileWaveLocked(wave *persistedUpgradeState, live []upgradeLiveMachine,
 		byID[m.id] = m
 	}
 	waveTarget := strings.TrimSpace(wave.TargetVersion)
+	latestTag = strings.TrimSpace(latestTag)
 	waveCompleted := !wave.CompletedAt.IsZero()
+	if waveCompleted {
+		if waveTarget != "" && latestTag != "" && outdated(waveTarget, latestTag) {
+			return true, true, nil
+		}
+		if waveTarget != "" {
+			for _, m := range live {
+				if !m.standby && m.online && m.version != "" && outdated(m.version, waveTarget) {
+					return true, true, nil
+				}
+			}
+		}
+	}
 	var workChanged, hasActive, hasWaiting, hasFailed bool
 	var doneCount int
 
