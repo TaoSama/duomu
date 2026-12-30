@@ -813,6 +813,7 @@ func (sp *Super) requeueConvTriggerWithTriedLocked(t *Trigger, target convChanne
 		tr.Targets = nil
 		tr.Deliveries = nil
 		tr.WaitForConvWorker = true
+		tr.resetCapacityWait()
 		tr.PendingWorking = false
 		tr.RetryCount = 0
 		tr.RetryAt = time.Time{}
@@ -859,6 +860,7 @@ func (sp *Super) requeueConvSameChannelLocked(t *Trigger, target convChannelTarg
 		tr.Targets = nil
 		tr.Deliveries = nil
 		tr.WaitForConvWorker = true
+		tr.resetCapacityWait()
 		tr.PendingWorking = false
 		tr.RetryCount = 0
 		tr.RetryAt = time.Time{}

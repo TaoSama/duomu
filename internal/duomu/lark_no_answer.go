@@ -16,8 +16,12 @@ func (sp *Super) notifyLarkNoAnswer(request *Trigger) {
 	if !larkChatRequest(request) || sp.s.ext == nil {
 		return
 	}
-	_, _, _, err := sp.s.ext.sendOutMessageInternal(request.Thread, "这次模型没有回答，可以换个说法再试。", extproto.KindProgress, runInfo{}, request.ID, nil, nil, nil, "", 0, progressNoAnswer)
-	if err != nil {
+	if err := sp.s.ext.sendLarkNoAnswer(request.Thread, request.ID); err != nil {
 		log.Printf("lark: queue no-answer notice for %s: %v", request.ID, err)
 	}
+}
+
+func (h *extHost) sendLarkNoAnswer(thread, trigger string) error {
+	_, _, _, err := h.sendOutMessageInternal(thread, "这次模型没有回答，可以换个说法再试。", extproto.KindProgress, runInfo{}, trigger, nil, nil, nil, "", 0, progressNoAnswer)
+	return err
 }
