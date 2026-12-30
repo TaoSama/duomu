@@ -111,12 +111,24 @@ func TestOwnerConfirmReplies(t *testing.T) {
 		"确认？": false, "确认一下": false, "确定": false,
 		"发了": false, "好了": false, "已经发了": false, "执行了": false, "发送了。": false,
 		"发了啊": false, "发了呀": false, "好了吧": false, "发了哈": false, "已发": false, "发过了": false,
+		"可以❓": false, "发❌": false, "发🚫": false, "可以⁉️": false, "可以⁉": false, "好的❔": false, "发⛔": false, "同意👎": false, "同意👍": false, "好的👍": false,
+		"好的。": true, "可以！": true, "确认，发送": true,
 	} {
 		d := newDirectConfirm(t)
 		d.asks("/ai 发给elsewhere群", sendElsewhere("一"))
 		got := d.request(d.arrives("/ai " + reply))
 		if got.OwnerDirect != direct {
 			t.Errorf("%q: run by the hub %v, want %v", reply, got.OwnerDirect, direct)
+		}
+		if !direct {
+			if len(got.OwnerApproved) != 0 || len(d.texts()) != 0 {
+				t.Errorf("%q: approved %d, sent %v", reply, len(got.OwnerApproved), d.texts())
+			}
+			continue
+		}
+		d.waitReply()
+		if len(d.texts()) != 1 {
+			t.Errorf("%q: sent %v", reply, d.texts())
 		}
 	}
 }

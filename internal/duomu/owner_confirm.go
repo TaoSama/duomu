@@ -120,7 +120,9 @@ var (
 		"发": true, "发送": true, "执行": true,
 		"ok": true, "okay": true, "yes": true, "confirm": true, "confirmed": true, "approve": true, "approved": true,
 	}
-	ownerYesNoise  = regexp.MustCompile(`[\s\p{P}\p{S}吧啊呀哈啦嘛哦呢]+`)
+	// Only spaces, softeners and these marks go; any other mark or emoji stays,
+	// and the message is no plain yes.
+	ownerYesNoise  = regexp.MustCompile(`[\s，,。.、！!；;～~吧啊呀哈啦嘛哦呢]+`)
 	ownerHoldsBack = regexp.MustCompile(`(?i)不|别|停|取消|撤|等|\b(?:no|stop|cancel|wait)\b`)
 )
 
@@ -128,8 +130,7 @@ var (
 func (c ownerConfirm) expired(now time.Time) bool { return now.Sub(c.At) > ownerConfirmKeep }
 
 func ownerApproves(text string) bool {
-	return !strings.ContainsAny(text, "?？") && // asks rather than agrees
-		ownerYes[strings.ToLower(ownerYesNoise.ReplaceAllString(text, ""))]
+	return ownerYes[strings.ToLower(ownerYesNoise.ReplaceAllString(text, ""))]
 }
 
 func (c ownerConfirm) command(bin string) string {
