@@ -1586,7 +1586,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 
 		routerPane = routerPane || s.isWorkbenchRouterDir(cwd)
 		private := s.privateWorkbenchPane(id)
-		needBoundary := routerPane || cwd == "" && (s.node || s.sup != nil)
+		needBoundary := routerPane || cwd == "" && (s.node || s.currentSuper() != nil)
 		var nextTr *transcript
 		if err == nil && kind != "" {
 			nextTr = s.transcriptFor(id, id, info.Agent, cache)
@@ -1886,7 +1886,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		cwd = deref(pane.Cwd)
 	}
-	if !knownPublic && (s.isWorkbenchRouterDir(cwd) || cwd == "" && (s.node || s.sup != nil)) {
+	if !knownPublic && (s.isWorkbenchRouterDir(cwd) || cwd == "" && (s.node || s.currentSuper() != nil)) {
 		writeJSON(w, 404, map[string]any{"error": "no transcript"})
 		return
 	}

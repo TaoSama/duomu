@@ -124,7 +124,7 @@ func (s *Server) stopActiveRuntime() {
 	done := s.haRuntimeDone
 	s.haRuntimeCancel = nil
 	// Under the lock, so that this never ends the work of a later activation.
-	sup, sessionRun := s.currentSuper(), s.getSessionIndexer().stop()
+	sup, sessionRunOver := s.currentSuper(), s.getSessionIndexer().stop()
 	sup.stopSearchBackfill()
 	s.haRuntimeMu.Unlock()
 	if cancel != nil {
@@ -148,7 +148,7 @@ func (s *Server) stopActiveRuntime() {
 			<-done
 		}
 		sup.waitSearchBackfill()
-		sessionRun.wait()
+		<-sessionRunOver
 	})
 	if done != nil {
 		s.haRuntimeMu.Lock()
@@ -283,6 +283,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 			return fmt.Errorf("reload super from snapshot: %w", err)
 		}
 		s.setSuper(newSup)
+		oldSup.endLifetime()
 		s.resetUpgradeTracker()
 		oldSup.releaseHubLiveLock()
 		if p := s.kbPlacement; p != nil {

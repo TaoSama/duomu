@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -215,7 +216,11 @@ type sessionStateSnapshot struct {
 	archived map[string]bool
 }
 
+// sessionSearchIndexer indexes the database of one Super. The Super of the next
+// database gets an indexer of its own, so work that is stuck on the old one
+// holds up neither its locks nor its runs.
 type sessionSearchIndexer struct {
+	sup              *Super // nil on a node, which has only sessionSearchDB
 	mu               sync.Mutex
 	fgActive         atomic.Int32
 	indexing         atomic.Bool
@@ -251,19 +256,43 @@ type sessionSearchIndexer struct {
 }
 
 // sessionIndexRun is one lifetime of the indexing work: a hub that steps down
-// ends it, and becoming active again begins another. The caches and deletion
-// marks around it outlive the run, so readers may keep their indexer.
+// ends it, and becoming active again on the same database begins another.
 type sessionIndexRun struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	prev    *sessionIndexRun
-	looping bool           // guarded by runMu
-	wg      sync.WaitGroup // Add only under runMu, before cancel
+	ctx      context.Context
+	cancel   context.CancelFunc
+	looping  bool          // guarded by runMu
+	active   int           // work launched and not over yet; guarded by runMu
+	previous chan struct{} // closed once the run before is over
+	over     chan struct{} // closed once this run is stopped and nothing of it is left
 }
 
-func newSessionIndexRun(prev *sessionIndexRun) *sessionIndexRun {
+func newSessionIndexRun(previous chan struct{}) *sessionIndexRun {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &sessionIndexRun{ctx: ctx, cancel: cancel, prev: prev}
+	return &sessionIndexRun{ctx: ctx, cancel: cancel, previous: previous, over: make(chan struct{})}
+}
+
+// newSessionSearchIndexer returns the indexer for the database of sup. It takes
+// over from old what holds for any copy of the data, deletion marks and result
+// cursors, and stays stopped if old was: only an active hub writes.
+func newSessionSearchIndexer(sup *Super, old *sessionSearchIndexer) *sessionSearchIndexer {
+	nothing := make(chan struct{})
+	close(nothing)
+	idx := &sessionSearchIndexer{sup: sup, run: newSessionIndexRun(nothing)}
+	if old == nil {
+		return idx
+	}
+	if old.stopped() {
+		idx.stop()
+	}
+	old.stop()
+	old.deletedMu.Lock()
+	idx.deleted = maps.Clone(old.deleted)
+	old.deletedMu.Unlock()
+	old.recoveryMu.Lock()
+	idx.recoveryNodes, idx.recoveryLRU, idx.recoveryTotalTurns = old.recoveryNodes, old.recoveryLRU, old.recoveryTotalTurns
+	old.recoveryNodes, old.recoveryLRU, old.recoveryTotalTurns = nil, nil, 0
+	old.recoveryMu.Unlock()
+	return idx
 }
 
 const (
@@ -499,29 +528,23 @@ func (idx *sessionSearchIndexer) isBackfilling() bool {
 	return idx.bgStarted.Load() && !idx.initialPassDone.Load()
 }
 
-// stop ends the current run without waiting for it.
-func (idx *sessionSearchIndexer) stop() *sessionIndexRun {
-	if idx == nil {
-		return nil
-	}
+// stop ends the current run without waiting for it. The channel it returns is
+// closed once nothing of that run, or of one before it, is left.
+func (idx *sessionSearchIndexer) stop() <-chan struct{} {
 	idx.runMu.Lock()
 	defer idx.runMu.Unlock()
-	idx.run.cancel()
-	return idx.run
+	return idx.stopLocked()
 }
 
-func (idx *sessionSearchIndexer) waitStop() {
-	if idx == nil {
-		return
+func (idx *sessionSearchIndexer) stopLocked() chan struct{} {
+	run := idx.run
+	if run.ctx.Err() == nil {
+		run.cancel()
+		if run.active == 0 {
+			run.over = run.previous
+		}
 	}
-	idx.stop().wait()
-}
-
-// wait returns once nothing of a stopped run, or of one before it, is left.
-func (r *sessionIndexRun) wait() {
-	for ; r != nil; r = r.prev {
-		r.wg.Wait()
-	}
+	return run.over
 }
 
 func (idx *sessionSearchIndexer) runContext() context.Context {
@@ -531,7 +554,7 @@ func (idx *sessionSearchIndexer) runContext() context.Context {
 }
 
 func (idx *sessionSearchIndexer) stopped() bool {
-	return idx != nil && idx.runContext().Err() != nil
+	return idx.runContext().Err() != nil
 }
 
 // launch runs fn in the background as part of the current run. It reports
@@ -547,10 +570,16 @@ func (idx *sessionSearchIndexer) launchLocked(fn func(context.Context)) bool {
 	if run.ctx.Err() != nil {
 		return false
 	}
-	run.wg.Add(1)
+	run.active++
 	go func() {
-		defer run.wg.Done()
-		run.prev.wait() // the run before may still be finishing a write
+		defer func() {
+			idx.runMu.Lock()
+			defer idx.runMu.Unlock()
+			if run.active--; run.active == 0 && run.ctx.Err() != nil {
+				close(run.over)
+			}
+		}()
+		<-run.previous // the run before may still be finishing a write
 		fn(run.ctx)
 	}()
 	return true
@@ -562,7 +591,7 @@ func (idx *sessionSearchIndexer) startLoop(loop func(context.Context)) {
 	idx.runMu.Lock()
 	defer idx.runMu.Unlock()
 	if idx.run.ctx.Err() != nil {
-		idx.run = newSessionIndexRun(idx.run)
+		idx.run = newSessionIndexRun(idx.run.over)
 	}
 	if idx.run.looping {
 		return
@@ -572,18 +601,25 @@ func (idx *sessionSearchIndexer) startLoop(loop func(context.Context)) {
 	idx.launchLocked(loop)
 }
 
+// getSessionIndexer returns the indexer for the database in use.
 func (s *Server) getSessionIndexer() *sessionSearchIndexer {
-	s.sessionIndexerOnce.Do(func() {
-		s.sessionIndexer = &sessionSearchIndexer{run: newSessionIndexRun(nil)}
-	})
+	s.restart.mu.Lock() // guards s.sup, see currentSuper
+	defer s.restart.mu.Unlock()
+	if s.sessionIndexer == nil || s.sessionIndexer.sup != s.sup {
+		s.sessionIndexer = newSessionSearchIndexer(s.sup, s.sessionIndexer)
+	}
 	return s.sessionIndexer
 }
 
-func (s *Server) searchSessionStopped() bool {
-	if s == nil {
-		return true
+// sessionIndexDB is the database idx writes to.
+func (s *Server) sessionIndexDB(idx *sessionSearchIndexer) *sql.DB {
+	if s.sessionSearchDB != nil {
+		return s.sessionSearchDB
 	}
-	return s.getSessionIndexer().stopped()
+	if idx.sup != nil {
+		return idx.sup.db
+	}
+	return nil
 }
 
 func (idx *sessionSearchIndexer) beginForeground() func() {
@@ -633,9 +669,10 @@ func (s *Server) isSessionSearchDeleted(key string) bool {
 	if s == nil || strings.TrimSpace(key) == "" {
 		return false
 	}
-	if s.sessionIndexer != nil && s.sessionIndexer.isDeletedLeaf(key) {
-		return true
-	}
+	return s.getSessionIndexer().isDeletedLeaf(key) || s.isArchiveEnding(key)
+}
+
+func (s *Server) isArchiveEnding(key string) bool {
 	now := time.Now()
 	ok := false
 	s.archiveEndingsMu.Lock()
@@ -1050,17 +1087,17 @@ var (
 // filesystem) STRICTLY BEFORE opening a SQLite transaction so we never invert
 // lock order with callers that hold memory locks before DB. Archived sessions
 // remain eligible so historical archived sessions stay searchable.
-func (s *Server) isSessionSearchEligiblePreTx(cand sessionIndexCandidate, resolvedPath string) (bool, uint64) {
+func (idx *sessionSearchIndexer) isSessionSearchEligiblePreTx(s *Server, cand sessionIndexCandidate, resolvedPath string) (bool, uint64) {
 	if cand.SessionKey == "" {
 		return false, 0
 	}
 	var ver uint64
 	if s != nil {
 		ver = s.lifecycleVersion.Load()
-		if s.isSessionSearchDeleted(cand.SessionKey) {
+		if idx.isDeletedLeaf(cand.SessionKey) || s.isArchiveEnding(cand.SessionKey) {
 			return false, ver
 		}
-		if s.isRouterSessionDir(cand.Cwd) || s.workerBlockedForSessionIndex("", cand.PaneID, cand.SessionID) {
+		if s.isRouterSessionDir(cand.Cwd) || idx.sup.blockedForSessionIndex("", cand.PaneID, cand.SessionID) {
 			return false, ver
 		}
 	}
@@ -1075,12 +1112,12 @@ func (s *Server) isSessionSearchEligiblePreTx(cand sessionIndexCandidate, resolv
 // isSessionSearchEligibleTx verifies deletion state inside the SQLite commit
 // transaction without acquiring any outer mutex (no Super.mu, no marks.Lock,
 // no archiveEndingsMu), eliminating AB-BA lock-order deadlocks.
-func (s *Server) isSessionSearchEligibleTx(ctx context.Context, tx *sql.Tx, cand sessionIndexCandidate, preVer uint64) (bool, error) {
+func (idx *sessionSearchIndexer) isSessionSearchEligibleTx(ctx context.Context, s *Server, tx *sql.Tx, cand sessionIndexCandidate, preVer uint64) (bool, error) {
 	if cand.SessionKey == "" {
 		return false, nil
 	}
 	if s != nil {
-		if s.sessionIndexer != nil && s.sessionIndexer.isDeletedLeaf(cand.SessionKey) {
+		if idx.isDeletedLeaf(cand.SessionKey) {
 			return false, nil
 		}
 		if s.lifecycleVersion.Load() != preVer {
@@ -1172,7 +1209,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		((!compressed && existing.IndexedOffset >= size) || (compressed && existing.IndexedEOF == searchSessionEOFComplete))
 	if upToDate {
 		// Verify lifecycle fence before opening tx (never invert lock order).
-		preOK, preVer := owner.isSessionSearchEligiblePreTx(cand, resolved)
+		preOK, preVer := idx.isSessionSearchEligiblePreTx(owner, cand, resolved)
 		needsMetaUpdate := existing.Title != title || existing.SourceType != cand.SourceType ||
 			existing.PaneID != cand.PaneID || existing.ExtID != cand.ExtID || existing.HistoryID != cand.HistoryID ||
 			existing.Archived != cand.Archived
@@ -1183,7 +1220,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 			eligible := preOK
 			var eligErr error
 			if eligible {
-				eligible, eligErr = owner.isSessionSearchEligibleTx(ctx, tx, cand, preVer)
+				eligible, eligErr = idx.isSessionSearchEligibleTx(ctx, owner, tx, cand, preVer)
 			}
 			if eligErr == nil && !eligible {
 				_ = deleteSessionSearchStateTx(ctx, tx, cand.SessionKey)
@@ -1304,14 +1341,14 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 			return nil
 		}
 		for attempt := 0; attempt < 2; attempt++ {
-			preOK, preVer := owner.isSessionSearchEligiblePreTx(cand, resolved)
+			preOK, preVer := idx.isSessionSearchEligiblePreTx(owner, cand, resolved)
 			tx, err := db.BeginTx(ctx, nil)
 			if err != nil {
 				return err
 			}
 			eligible := preOK
 			if eligible {
-				eligible, err = owner.isSessionSearchEligibleTx(ctx, tx, cand, preVer)
+				eligible, err = idx.isSessionSearchEligibleTx(ctx, owner, tx, cand, preVer)
 			}
 			if errors.Is(err, errSessionIndexRetryCheck) {
 				tx.Rollback()
@@ -1540,29 +1577,32 @@ func (s *Server) tapRemoteChatSearchIndex(ctx context.Context, body io.ReadClose
 }
 
 func (s *Server) workerBlockedForSessionIndex(name, paneID, sessionID string) bool {
-	sup := s.currentSuper()
-	if sup == nil {
+	return s.currentSuper().blockedForSessionIndex(name, paneID, sessionID)
+}
+
+func (sp *Super) blockedForSessionIndex(name, paneID, sessionID string) bool {
+	if sp == nil {
 		return false
 	}
-	sup.mu.Lock()
-	defer sup.mu.Unlock()
-	if sup.st == nil {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
 		return false
 	}
-	if sessionID != "" && sup.sessionIDSearchExcludedLocked(sessionID) {
+	if sessionID != "" && sp.sessionIDSearchExcludedLocked(sessionID) {
 		return true
 	}
 	if name != "" {
-		if w := sup.st.Workers[name]; w != nil {
-			return sup.workerContentSearchExcludedLocked(w)
+		if w := sp.st.Workers[name]; w != nil {
+			return sp.workerContentSearchExcludedLocked(w)
 		}
 	}
-	for _, w := range sup.st.Workers {
+	for _, w := range sp.st.Workers {
 		if w == nil {
 			continue
 		}
 		if (paneID != "" && w.PaneID == paneID) || (sessionID != "" && (w.Session == sessionID || w.StopSession == sessionID)) {
-			if sup.workerContentSearchExcludedLocked(w) {
+			if sp.workerContentSearchExcludedLocked(w) {
 				return true
 			}
 		}
@@ -1577,19 +1617,18 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 	if s == nil {
 		return blocked
 	}
-	sup := s.currentSuper()
+	idx := s.getSessionIndexer()
+	sup := idx.sup
 	now := time.Now()
-	if s.sessionIndexer != nil {
-		s.sessionIndexer.deletedMu.Lock()
-		for k, until := range s.sessionIndexer.deleted {
-			if now.Before(until) {
-				blocked[k] = true
-			} else {
-				delete(s.sessionIndexer.deleted, k)
-			}
+	idx.deletedMu.Lock()
+	for k, until := range idx.deleted {
+		if now.Before(until) {
+			blocked[k] = true
+		} else {
+			delete(idx.deleted, k)
 		}
-		s.sessionIndexer.deletedMu.Unlock()
 	}
+	idx.deletedMu.Unlock()
 	s.archiveEndingsMu.Lock()
 	for k, until := range s.archiveEndings {
 		if now.Before(until) {
@@ -1597,7 +1636,7 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 		}
 	}
 	s.archiveEndingsMu.Unlock()
-	if db := s.sessionSearchIndexDB(); db != nil {
+	if db := s.sessionIndexDB(idx); db != nil {
 		if rows, err := db.Query(`SELECT session_key FROM search_session_deleted`); err == nil {
 			for rows.Next() {
 				var k string
@@ -1653,7 +1692,7 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 // sessions, local history/session_lifecycle records, and local on-disk
 // transcripts across Claude, Codex, and Antigravity (including >40, >30d, and
 // archived sessions).
-func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIndexCandidate, map[string]bool) {
+func (s *Server) collectLocalSessionCandidates(ctx context.Context, idx *sessionSearchIndexer) ([]sessionIndexCandidate, map[string]bool) {
 	type rankedCand struct {
 		cand sessionIndexCandidate
 		rank int
@@ -1751,7 +1790,7 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 					TerminalTitle:         a.TerminalTitle,
 					TerminalTitleStripped: a.TerminalTitle,
 				}
-				if s.workerBlockedForSessionIndex(name, a.PaneID, sessID) {
+				if idx.sup.blockedForSessionIndex(name, a.PaneID, sessID) {
 					if sessID != "" {
 						blockedSessIDs[sessID] = true
 					}
@@ -1792,7 +1831,7 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 			if e == nil || e.path == "" || !s.ordinaryExternalTranscript(e) {
 				continue
 			}
-			if s.workerBlockedForSessionIndex("", "", e.Session) {
+			if idx.sup.blockedForSessionIndex("", "", e.Session) {
 				continue
 			}
 			kind := e.Kind
@@ -1847,7 +1886,7 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 			if s.isRouterSessionDir(cwd) {
 				continue
 			}
-			if s.workerBlockedForSessionIndex(e.Name, "", e.Session) {
+			if idx.sup.blockedForSessionIndex(e.Name, "", e.Session) {
 				continue
 			}
 			kind := e.Kind
@@ -1882,14 +1921,14 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 	// 4. Local session_lifecycle records (unbounded beyond 40 history.list rows,
 	// no 30-day cutoff, includes archived sessions with Archived=true).
 	if ctx.Err() == nil && !s.node {
-		s.addLifecycleSearchCandidates(ctx, add)
+		s.addLifecycleSearchCandidates(ctx, idx.sup, add)
 	}
 
 	// 5. Local disk transcript sources across Claude, Codex, and Antigravity
 	// (covers all historical and archived sessions on both Nodes and Hub).
 	var incomplete map[string]bool
 	if ctx.Err() == nil {
-		diskCands, diskInc := s.collectLocalDiskSessionCandidatesCached(ctx)
+		diskCands, diskInc := s.collectLocalDiskSessionCandidatesCached(ctx, idx)
 		incomplete = diskInc
 		for _, dc := range diskCands {
 			if ctx.Err() != nil {
@@ -1929,7 +1968,7 @@ func (s *Server) startSessionSearchIndexer() {
 			}
 		}
 		for delay := searchSessionBgFirstDelay; wait(delay); {
-			more := s.runSessionSearchIndexPassCtx(ctx, searchSessionBgSliceBudget, true, searchSessionBgCatchupBatch)
+			more := s.runSessionSearchIndexPassCtx(ctx, idx, searchSessionBgSliceBudget, true, searchSessionBgCatchupBatch)
 			delay = searchSessionBgInterval
 			if more {
 				delay = searchSessionBgCatchupDelay
@@ -1950,18 +1989,18 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 	if s == nil {
 		return false
 	}
-	return s.runSessionSearchIndexPassCtx(s.getSessionIndexer().runContext(), sliceBudget, respectFG, maxIndexed)
+	idx := s.getSessionIndexer()
+	return s.runSessionSearchIndexPassCtx(idx.runContext(), idx, sliceBudget, respectFG, maxIndexed)
 }
 
-// runSessionSearchIndexPassCtx is one pass as part of the run ctx belongs to.
-func (s *Server) runSessionSearchIndexPassCtx(ctx context.Context, sliceBudget time.Duration, respectFG bool, maxIndexed int) bool {
-	db := s.sessionSearchIndexDB()
-	// ctx after db: a run that was stopped must not pick up the database that
-	// replaced its own.
+// runSessionSearchIndexPassCtx is one pass of idx as part of the run ctx belongs
+// to. From beginning to end it uses the Super and database of idx, also when the
+// hub changes to another one meanwhile.
+func (s *Server) runSessionSearchIndexPassCtx(ctx context.Context, idx *sessionSearchIndexer, sliceBudget time.Duration, respectFG bool, maxIndexed int) bool {
+	db := s.sessionIndexDB(idx)
 	if db == nil || ctx.Err() != nil {
 		return false
 	}
-	idx := s.getSessionIndexer()
 	if respectFG {
 		if !idx.mu.TryLock() {
 			return false
@@ -1973,9 +2012,9 @@ func (s *Server) runSessionSearchIndexPassCtx(ctx context.Context, sliceBudget t
 	idx.indexing.Store(true)
 	defer idx.indexing.Store(false)
 
-	s.retryPurgeRemoteSessionSearchDocs(db)
+	s.retryPurgeRemoteSessionSearchDocs(idx, db)
 
-	candidates, incompleteKinds := s.collectLocalSessionCandidatesCached(ctx)
+	candidates, incompleteKinds := s.collectLocalSessionCandidatesCached(ctx, idx)
 	progressed := 0
 	yieldedAny := false
 	failedAny := false
@@ -1986,7 +2025,7 @@ func (s *Server) runSessionSearchIndexPassCtx(ctx context.Context, sliceBudget t
 		}
 	}()
 	for i, cand := range candidates {
-		if ctx.Err() != nil || s.searchSessionStopped() {
+		if ctx.Err() != nil {
 			return false
 		}
 		if respectFG && idx.fgBusy() {
@@ -2032,10 +2071,10 @@ func (s *Server) runSessionSearchIndexPassCtx(ctx context.Context, sliceBudget t
 			}
 		}
 	}
-	if !yieldedAny && ctx.Err() == nil && !s.searchSessionStopped() {
+	if !yieldedAny && ctx.Err() == nil {
 		hadPending := idx.pendingBackfill.Swap(0) > 0
 		idx.initialPassDone.Store(true)
-		s.reconcileRemovedLocalSessionIndexes(ctx, db, candidates, incompleteKinds)
+		s.reconcileRemovedLocalSessionIndexes(ctx, idx, db, candidates, incompleteKinds)
 		if failedAny || len(incompleteKinds) > 0 {
 			idx.backfillClean = false
 		} else {
@@ -2056,11 +2095,10 @@ func (s *Server) runSessionSearchIndexPassCtx(ctx context.Context, sliceBudget t
 // remote-machine transcript copies if the initial attempt during openDB failed.
 // Failures are logged and retained for subsequent retries without blocking startup
 // or local indexing.
-func (s *Server) retryPurgeRemoteSessionSearchDocs(db *sql.DB) {
+func (s *Server) retryPurgeRemoteSessionSearchDocs(idx *sessionSearchIndexer, db *sql.DB) {
 	if s == nil || s.node || db == nil {
 		return
 	}
-	idx := s.getSessionIndexer()
 	if idx.remotePurgeDone.Load() {
 		return
 	}
@@ -2081,6 +2119,7 @@ func (s *Server) retryPurgeRemoteSessionSearchDocs(db *sql.DB) {
 // only for engines whose full discovery completed without read errors.
 func (s *Server) reconcileRemovedLocalSessionIndexes(
 	ctx context.Context,
+	idx *sessionSearchIndexer,
 	db *sql.DB,
 	candidates []sessionIndexCandidate,
 	incompleteKinds map[string]bool,
@@ -2137,12 +2176,11 @@ func (s *Server) reconcileRemovedLocalSessionIndexes(
 		}
 	}
 	if removed > 0 {
-		s.getSessionIndexer().invalidateStatsCache()
+		idx.invalidateStatsCache()
 	}
 }
 
-func (s *Server) collectLocalSessionCandidatesCached(ctx context.Context) ([]sessionIndexCandidate, map[string]bool) {
-	idx := s.getSessionIndexer()
+func (s *Server) collectLocalSessionCandidatesCached(ctx context.Context, idx *sessionSearchIndexer) ([]sessionIndexCandidate, map[string]bool) {
 	now := time.Now()
 	idx.candCacheMu.Lock()
 	if len(idx.candCache) > 0 && now.Sub(idx.candCacheAt) < searchSessionCandCacheTTL {
@@ -2156,7 +2194,7 @@ func (s *Server) collectLocalSessionCandidatesCached(ctx context.Context) ([]ses
 	}
 	idx.candCacheMu.Unlock()
 
-	cands, inc := s.collectLocalSessionCandidates(ctx)
+	cands, inc := s.collectLocalSessionCandidates(ctx, idx)
 	if ctx.Err() == nil {
 		idx.candCacheMu.Lock()
 		idx.candCache = append([]sessionIndexCandidate(nil), cands...)
@@ -2173,10 +2211,13 @@ func (s *Server) collectLocalSessionCandidatesCached(ctx context.Context) ([]ses
 // triggerSessionSearchRefresh kicks off a bounded, coalesced background index
 // refresh without blocking foreground SearchSessions queries.
 func (s *Server) triggerSessionSearchRefresh() {
-	if s == nil || s.sessionSearchIndexDB() == nil || s.searchSessionStopped() {
+	if s == nil {
 		return
 	}
 	idx := s.getSessionIndexer()
+	if s.sessionIndexDB(idx) == nil || idx.stopped() {
+		return
+	}
 	now := time.Now()
 	idx.refreshMu.Lock()
 	if idx.refreshInFly || (!idx.refreshLastAt.IsZero() && now.Sub(idx.refreshLastAt) < searchSessionRefreshCooldown) {
@@ -2195,7 +2236,7 @@ func (s *Server) triggerSessionSearchRefresh() {
 		}()
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		s.syncSessionSearchQuick(ctx, searchSessionQuickSyncBudget)
+		s.syncSessionSearchQuickWith(ctx, idx, searchSessionQuickSyncBudget)
 	})
 	if !launched {
 		idx.refreshMu.Lock()
@@ -2207,11 +2248,16 @@ func (s *Server) triggerSessionSearchRefresh() {
 // syncSessionSearchQuick performs a bounded pass over local sessions so recent
 // messages become searchable promptly.
 func (s *Server) syncSessionSearchQuick(ctx context.Context, budget time.Duration) {
-	db := s.sessionSearchIndexDB()
-	if s == nil || db == nil || ctx.Err() != nil || s.searchSessionStopped() {
+	if s != nil {
+		s.syncSessionSearchQuickWith(ctx, s.getSessionIndexer(), budget)
+	}
+}
+
+func (s *Server) syncSessionSearchQuickWith(ctx context.Context, idx *sessionSearchIndexer, budget time.Duration) {
+	db := s.sessionIndexDB(idx)
+	if db == nil || ctx.Err() != nil || idx.stopped() {
 		return
 	}
-	idx := s.getSessionIndexer()
 	if !idx.mu.TryLock() {
 		return
 	}
@@ -2219,15 +2265,15 @@ func (s *Server) syncSessionSearchQuick(ctx context.Context, budget time.Duratio
 	idx.indexing.Store(true)
 	defer idx.indexing.Store(false)
 
-	s.retryPurgeRemoteSessionSearchDocs(db)
+	s.retryPurgeRemoteSessionSearchDocs(idx, db)
 
 	passCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	deadline := time.Now().Add(budget)
-	candidates, _ := s.collectLocalSessionCandidatesCached(passCtx)
+	candidates, _ := s.collectLocalSessionCandidatesCached(passCtx, idx)
 	for _, cand := range candidates {
 		rem := time.Until(deadline)
-		if rem <= 10*time.Millisecond || passCtx.Err() != nil || s.searchSessionStopped() {
+		if rem <= 10*time.Millisecond || passCtx.Err() != nil || idx.stopped() {
 			return
 		}
 		_, _ = idx.indexSessionCandidate(passCtx, db, cand, rem, false, s)
@@ -2505,7 +2551,7 @@ func (s *Server) loadSessionStateSnapshot(ctx context.Context, db *sql.DB) (*ses
 	}
 
 	idx.statsMu.Lock()
-	if idx.statsGen == gen {
+	if idx.statsGen == gen && s.sessionIndexDB(idx) == db {
 		idx.statsSnap = snap
 		idx.statsAt = time.Now()
 	}
@@ -2515,10 +2561,14 @@ func (s *Server) loadSessionStateSnapshot(ctx context.Context, db *sql.DB) (*ses
 
 func (s *Server) loadHubArchivedLifecycleKeys(ctx context.Context) map[string]bool {
 	out := map[string]bool{}
-	if s == nil || s.node || s.sup == nil || s.sup.db == nil {
+	if s == nil || s.node {
 		return out
 	}
-	if rows, err := s.sup.db.QueryContext(ctx, `SELECT key FROM session_lifecycle WHERE archived > 0 OR native > 0`); err == nil {
+	sup := s.currentSuper()
+	if sup == nil || sup.db == nil {
+		return out
+	}
+	if rows, err := sup.db.QueryContext(ctx, `SELECT key FROM session_lifecycle WHERE archived > 0 OR native > 0`); err == nil {
 		for rows.Next() {
 			var key string
 			if rows.Scan(&key) == nil && key != "" {
@@ -2534,7 +2584,7 @@ func (s *Server) sessionSearchCoverageInfo(indexedCount, matchedSessions int) se
 	cov := sessionSearchCoverage{
 		IndexedSessions: indexedCount,
 		MatchedSessions: matchedSessions,
-		Indexing:        s.sessionIndexer != nil && s.sessionIndexer.isBackfilling(),
+		Indexing:        s.getSessionIndexer().isBackfilling(),
 	}
 	if !s.node && s.herdr != nil {
 		for _, m := range s.herdr.Machines() {

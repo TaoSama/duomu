@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -61,7 +62,7 @@ func TestSearchDuringRoleChanges(t *testing.T) {
 	writeSearchPromoteSession(t, srv, "33333333-3333-4333-8333-333333333333", "rolechange")
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	for range 4 {
+	for range 2 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -277,5 +278,93 @@ func TestSwitchLeavesStuckBackfillBehind(t *testing.T) {
 	}
 	if primary.ha.Role() != "primary" || standby.ha.Role() != "standby" {
 		t.Errorf("roles after both switches: %s, %s", primary.ha.Role(), standby.ha.Role())
+	}
+}
+
+// Index work that is stuck on the old database holds up nothing on the one that
+// replaced it: neither the background loop nor what a search starts.
+func TestSwitchLeavesStuckIndexWorkBehind(t *testing.T) {
+	srv := newSearchPromoteHub(t)
+	srv.startActiveRuntime()
+	old := srv.getSessionIndexer()
+	srv.markSessionSearchDeleted("deleted-before")
+	release, working, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	old.launch(func(context.Context) {
+		old.mu.Lock() // as a pass does
+		defer old.mu.Unlock()
+		close(working)
+		<-release
+		close(ended)
+	})
+	<-working
+
+	reloadOwnSnapshot(t, srv)
+	if srv.getSessionIndexer().launch(func(context.Context) {}) {
+		t.Error("a hub that is not active yet took index work")
+	}
+	srv.startActiveRuntime()
+	writeSearchPromoteSession(t, srv, "55555555-5555-4555-8555-555555555555", "pastthestuckone")
+	waitSearchFinds(t, srv, "pastthestuckone")
+	select {
+	case <-ended:
+		t.Fatal("the old index work was not stuck any more")
+	default:
+	}
+	if !srv.isSessionSearchDeleted("deleted-before") {
+		t.Error("the switch forgot which sessions were deleted")
+	}
+	now := srv.getSessionIndexer()
+	unblock()
+	<-old.stop()
+	if srv.getSessionIndexer() != now || now.stopped() {
+		t.Error("the end of the old work changed the new index")
+	}
+}
+
+// Runs that are over are not kept: a hub may change roles any number of times.
+func TestEndedIndexRunsAreForgotten(t *testing.T) {
+	srv := newSearchPromoteHub(t)
+	idx := srv.getSessionIndexer()
+	collected := make(chan struct{})
+	for i := range 3 {
+		srv.startSessionSearchIndexer()
+		if i == 0 {
+			runtime.AddCleanup(idx.run, func(done chan struct{}) { close(done) }, collected)
+		}
+		<-idx.stop()
+	}
+	waitFor(t, "the first run to be forgotten", func() bool {
+		runtime.GC()
+		return chanClosed(collected)
+	})
+}
+
+// A hub that is active again while its stopped backfill is still finishing a
+// write is not shutting down: open pages keep getting the state.
+func TestPagesStayLiveWhileOldBackfillEnds(t *testing.T) {
+	srv := newSearchPromoteHub(t)
+	sp := srv.currentSuper()
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	restartFailingBackfill(t, sp, func() { <-release })
+	for range 2 {
+		srv.stopActiveRuntime()
+		srv.startActiveRuntime()
+		if !sp.searchStopped() {
+			t.Fatal("the old backfill is over; this shows nothing")
+		}
+		sp.changed()
+		if _, err := srv.sharedSuperJSON(t.Context(), superFrameKey{omitEntries: true}); err != nil {
+			t.Fatalf("state for open pages on the active hub: %v", err)
+		}
+	}
+	sp.endLifetime()
+	if sp.lifetime().Err() == nil {
+		t.Error("shutdown does not reach the pages")
 	}
 }

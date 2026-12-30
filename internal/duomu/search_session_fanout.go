@@ -234,8 +234,8 @@ func (s *Server) loadHubSessionEnrichment(ctx context.Context) hubSessionEnrichm
 	if s == nil {
 		return en
 	}
-	if s.sup != nil && s.sup.db != nil {
-		rows, err := s.sup.db.QueryContext(ctx, `SELECT key, id, archived, native FROM session_lifecycle`)
+	if sup := s.currentSuper(); sup != nil && sup.db != nil {
+		rows, err := sup.db.QueryContext(ctx, `SELECT key, id, archived, native FROM session_lifecycle`)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -572,7 +572,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		localRes, err := s.searchLocalSessionIndex(ctx, req, opts)
 		return localRes.sessionSearchResponse, err
 	}
-	if s.sup == nil || s.sup.db == nil {
+	if s.sessionSearchIndexDB() == nil {
 		return resp, nil
 	}
 

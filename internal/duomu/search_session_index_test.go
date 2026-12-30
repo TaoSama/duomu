@@ -1703,7 +1703,11 @@ func TestSessionSearchBackfillCompletionLogScope(t *testing.T) {
 	// The search above also started a background pass. Let it end, or it takes
 	// one of the sessions written below before the pass under test does.
 	idx := srv.getSessionIndexer()
-	idx.run.wg.Wait()
+	waitFor(t, "the background pass to end", func() bool {
+		idx.runMu.Lock()
+		defer idx.runMu.Unlock()
+		return idx.run.active == 0
+	})
 
 	// 3. Draining a real pending backlog logs completion again once pending reaches 0.
 	logs.Reset()

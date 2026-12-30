@@ -260,6 +260,7 @@ func (srv *Server) shutdownSuper(ephemeral bool) {
 	sup := srv.sup
 	srv.getSessionIndexer().stop()
 	sup.stopSearchBackfill()
+	sup.endLifetime()
 	if ephemeral {
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		log.Printf("ephemeral hub: closed %d workspace(s) it started", sup.closeOwnAgents(cctx))
