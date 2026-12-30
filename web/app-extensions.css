@@ -7,6 +7,10 @@
 .ext-st { display: grid; justify-items: end; gap: 4px; }
 .ext-st-on { max-width: 12em; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-tiny); color: var(--t-meta); }
 .ext-row .chev { margin-left: 6px; color: var(--t-icon); font-size: var(--fs-title); line-height: 1; }
+@media (max-width: 599.98px) {
+  .ext-row .meta b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ext-st-on { max-width: 7em; }
+}
 /* A logo fills its tile as it is (an app icon brings its own margin), on
    a light backing in every theme so its colors stay clear; the tile says
    how the extension is. */
