@@ -19,6 +19,7 @@
 .wb-agenda-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; margin-bottom: 2px; }
 .wb-agenda-head h1 { font-size: 28px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
 .wb-agenda-search { display: none; }
+.wb-agenda-head:not(:has(+ .wb-agenda-sub)) { margin-bottom: 14px; }
 .wb-agenda-sub { margin: 0 0 20px; color: var(--t-meta); font-size: 13px; }
 .wb-agenda svg { width: 16px; height: 16px; stroke-width: 1.5; }
 

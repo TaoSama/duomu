@@ -172,6 +172,7 @@
 "workbench-fused-v3-browser.test.mjs": 63,
 "workbench-messages-foldable-browser.test.mjs": 6,
 "workbench-triage-answers-browser.test.mjs": 19,
+"workbench-today-copy-browser.test.mjs": 12,
 "worker-search-ui.test.mjs": 15,
 "worker-startup-ui.test.mjs": 63,
 "xfer-worker-fallback-browser.test.mjs": 12
