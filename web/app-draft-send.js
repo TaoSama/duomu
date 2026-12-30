@@ -16,7 +16,8 @@ duomuApp.register(function* (shared) {
   // The hub claims the draft for each send. What went out and came back without a
   // word this page knows is never offered again, whatever a later reading says.
   const VIEW_STALE_MS = 20e3, VIEW_BATCH = 50, SAVE_DELAY_MS = 400;
-  const views = new Map(); // entry id → { at, view, loading }
+  const views = new Map(); // entry id → { at, view, loading }, loading being the newest reading under way
+  const confirmed = new Map(); // entry id → when the hub answered that it went out; holds until its record is read
   const problems = new Map(); // entry id → { kind: "unsent" or "uncertain", try }, try being the draft's last send before it
   const targets = new Map(); // entry id → where in Feishu the draft goes, asked for before the click
   const sending = new Set(), expanded = new Set(), wanted = new Set();
@@ -30,7 +31,8 @@ duomuApp.register(function* (shared) {
   function current(entry) {
     const reminder = entry?.inbox_reminder || {}, view = views.get(entry?.id)?.view;
     const newest = view && (view.rev || 0) >= (reminder.rev || 0) ? view : reminder;
-    const send = newest.send || {}, problem = problems.get(entry?.id), unclear = problem?.kind === "uncertain" && !answers(send, problem);
+    const recorded = newest.send || {}, at = confirmed.get(entry?.id);
+    const send = at && recorded.state !== "sent" ? { state: "sent", at } : recorded, problem = problems.get(entry?.id), unclear = problem?.kind === "uncertain" && !answers(send, problem);
     return { draft: newest.draft || "", send: unclear ? { state: "uncertain" } : send, view };
   }
 
@@ -43,10 +45,10 @@ duomuApp.register(function* (shared) {
   }
   async function loadViews() {
     wantTimer = 0;
-    const ids = [...wanted].slice(0, VIEW_BATCH);
+    const ids = [...wanted].slice(0, VIEW_BATCH), reading = {};
     for (const id of ids) {
       wanted.delete(id);
-      views.set(id, { ...views.get(id), loading: true });
+      views.set(id, { ...views.get(id), loading: reading });
     }
     if (wanted.size) wantTimer = setTimeout(loadViews);
     let changed = false, drafts = null;
@@ -56,7 +58,8 @@ duomuApp.register(function* (shared) {
       console.debug("reading drafts:", err.message);
     }
     for (const id of ids) {
-      const old = views.get(id)?.view;
+      if (views.get(id).loading !== reading) continue; // asked for again since: this one may be older
+      const old = views.get(id).view;
       const view = drafts ? drafts.find((d) => d.id === id) || { id, sendable: false } : old;
       changed ||= JSON.stringify(view) !== JSON.stringify(old);
       views.set(id, { at: Date.now(), view });
@@ -240,12 +243,9 @@ duomuApp.register(function* (shared) {
       const res = await (0, shared.api)(path, { body, hub: false });
       if (sent(res)) {
         (0, shared.markInboxReminderUsed)?.(id);
-        const known = views.get(id).view;
         // Only the hub's record, read below, tells the footer it went out with.
-        if (known.send?.state !== "sent") {
-          views.set(id, { at: Date.now(), view: { ...known, send: { state: "sent", at: new Date().toISOString() } } });
-          redraw();
-        }
+        confirmed.set(id, new Date().toISOString());
+        redraw();
       } else {
         failedAs("uncertain"); // until the hub says how this send went
         if (res?.reason) (0, shared.toast)(res.reason, "attn");

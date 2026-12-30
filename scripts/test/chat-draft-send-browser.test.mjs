@@ -19,7 +19,7 @@ async function openDraft(t, viewport, { href = "#/inbox/larkx/71/7001", draft = 
     window.fetch = async (input, init = {}) => {
       const url = new URL(typeof input === "string" ? input : input.url, location.origin), body = init.body ? JSON.parse(init.body) : null;
       if (hub.offline && url.pathname.startsWith("/api/inbox/")) throw new TypeError("Failed to fetch");
-      if (url.pathname === "/api/inbox/reminders") { hub.reads++; await hub.hold; return answer({ drafts: [hub.draft] }); }
+      if (url.pathname === "/api/inbox/reminders") { hub.reads++; const drafts = [hub.draft]; await hub.hold; return answer({ drafts }); }
       if (url.pathname === "/api/inbox/reminder" && !body) return answer({ href, draft: hub.draft.draft });
       if (url.pathname === "/api/inbox/conv") return answer({ conv: { id: target.conv, ext: "larkx", kind: target.kind }, lark: { topic_mode: false }, msgs: [{ id: "7001", at: new Date().toISOString(), text: "今晚谁盯？", sender_name: "同事甲" }] });
       if (url.pathname === "/api/inbox/lark-action") { hub.lookups.push(body.action); return body.action === "read_message" ? answer({ msgs: [{ id: body.message_id, at: new Date().toISOString(), text: "更早的一条" }] }) : answer({ error: "不是话题" }, 502); }
@@ -124,6 +124,24 @@ test("the footer of a sent draft comes from the hub's record, whatever arrives f
     }
     await page.close();
   }
+});
+
+test("a reading from before the send that arrives late does not offer the draft again", { skip, timeout: 60000 }, async (t) => {
+  const page = await openDraft(t, DESKTOP);
+  await page.evaluate(() => { // a reading leaves with the unsent draft and is held
+    hub.hold = new Promise((r) => { hub.unhold = r; });
+    hub.before = hub.reads;
+    dispatchEvent(new Event("online"));
+  });
+  await page.waitForFunction(() => hub.reads > hub.before);
+  await settle(page);
+  await page.evaluate(() => { hub.show(); hub.hold = null; document.querySelector("[data-draft-send]").click(); });
+  await waitCard(page, ".settled-pill");
+  await waitCard(page, ".approval-preview-truncated");
+  await page.evaluate(() => hub.unhold());
+  await settle(page);
+  const shown = await card(page);
+  assert.deepEqual([shown.pill, shown.button, shown.footer], ["已发送", undefined, GROUP.footer]);
 });
 
 test("a GitHub draft goes out as a comment", { skip, timeout: 60000 }, async (t) => {
