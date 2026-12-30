@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -142,6 +143,49 @@ func TestHASlowTransferSurvivesShortControlTimeout(t *testing.T) {
 	if gotFailback != "from_standby_v4" {
 		t.Fatalf("primary missing standby write after failback: got %q", gotFailback)
 	}
+}
+
+// A peer that takes the request and never answers must not hold up the probe,
+// or an outage is noticed late.
+func TestHAProbeOfAHungPeerEndsAtItsDeadline(t *testing.T) {
+	const peer = "http://127.0.0.1:1"
+	const longestProbe = 10 * time.Second
+	const longestHealthTick = 4 * time.Second
+
+	standby := newTestHAHub(t, "hub-standby", "s-master", HAOptions{Standby: true, PrimaryURL: peer, PeerToken: "hung-peer-tok"})
+	// Only the transport is replaced: the time limits are the ones in use.
+	standby.ha.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	standby.ha.mu.Lock()
+	standby.ha.standbySnapPath, standby.ha.standbySnapSHA, standby.ha.standbySnapEpoch = "snapshot.db", "sha", max(1, standby.ha.cfg.Lease.Epoch)
+	standby.ha.mu.Unlock()
+
+	synctest.Test(t, func(t *testing.T) {
+		limit := standby.ha.httpClient.Timeout
+		if limit <= 0 || limit > longestProbe {
+			t.Fatalf("control requests may take %s, want at most %s", limit, longestProbe)
+		}
+		started := time.Now()
+		if _, err := standby.ha.ProbeStandby(t.Context(), peer); !errors.Is(err, errHAProbeFailed) {
+			t.Fatalf("probe of a hung peer: %v", err)
+		}
+		if took := time.Since(started); took != limit {
+			t.Fatalf("probe of a hung peer took %s, want %s", took, limit)
+		}
+
+		started = time.Now()
+		standby.ha.standbyHealthTickOnce(t.Context(), peer)
+		if took := time.Since(started); took > longestHealthTick {
+			t.Fatalf("health check of a hung primary took %s, want at most %s", took, longestHealthTick)
+		}
+		standby.ha.mu.RLock()
+		defer standby.ha.mu.RUnlock()
+		if standby.ha.primaryDownSince.IsZero() {
+			t.Fatal("a hung primary was not recorded as down")
+		}
+	})
 }
 
 func TestHASnapshotNoChangeSkipsVacuumWith304AndSingleFlight(t *testing.T) {
