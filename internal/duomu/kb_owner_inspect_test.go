@@ -3,12 +3,14 @@ package duomu
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -164,4 +166,131 @@ func TestKBOwnerInspectRejectsInvalidTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	reject(2, errKBCatalogOpen)
+}
+
+func TestKBOwnerInspectSchemaVersions(t *testing.T) {
+	newOwner := func(t *testing.T) (*kbOwnerRuntime, string) {
+		t.Helper()
+		owner := &kbOwnerRuntime{root: t.TempDir()}
+		live := owner.livePath()
+		db := openTestKBRuntimeDB(t, live)
+		if err := writeKBOwnerRecord(live, kbOwnerRecord{Epoch: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO kb_objects(object_id,kind,path,updated_at) VALUES('o1','topic','t1',1)`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return owner, live
+	}
+
+	setSchema := func(t *testing.T, live string, value *string, dropV10Col bool) {
+		t.Helper()
+		db, err := openTestRawSQLite(filepath.Join(live, kbRuntimeDBFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if dropV10Col {
+			if _, err := db.Exec(`ALTER TABLE kb_entity_meta DROP COLUMN compress_partial`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if value == nil {
+			if _, err := db.Exec(`DELETE FROM kv WHERE k=?`, kbSchemaKey); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := db.Exec(`UPDATE kv SET v=? WHERE k=?`, *value, kbSchemaKey); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("older valid schema allowed read-only", func(t *testing.T) {
+		owner, live := newOwner(t)
+		older := strconv.Itoa(kbSchemaVersion - 1)
+		setSchema(t, live, &older, true)
+		before := kbInspectionHashes(t, live)
+		got, err := owner.inspect(t.Context(), 2)
+		if err != nil {
+			t.Fatalf("inspect older schema %s failed: %v", older, err)
+		}
+		if got != (kbOwnerInspection{Epoch: 2, Objects: 1}) {
+			t.Fatalf("got %+v, want epoch=2 objects=1", got)
+		}
+		if owner.engine != nil {
+			t.Fatal("inspection activated the owner")
+		}
+		if !reflect.DeepEqual(before, kbInspectionHashes(t, live)) {
+			t.Fatal("inspection modified live files")
+		}
+	})
+
+	t.Run("same schema allowed", func(t *testing.T) {
+		owner, _ := newOwner(t)
+		got, err := owner.inspect(t.Context(), 2)
+		if err != nil {
+			t.Fatalf("inspect same schema failed: %v", err)
+		}
+		if got != (kbOwnerInspection{Epoch: 2, Objects: 1}) {
+			t.Fatalf("got %+v, want epoch=2 objects=1", got)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		val   string
+		unset bool
+	}{
+		{name: "newer schema rejected", val: strconv.Itoa(kbSchemaVersion + 1)},
+		{name: "zero schema rejected", val: "0"},
+		{name: "negative schema rejected", val: "-1"},
+		{name: "non-numeric schema rejected", val: "invalid"},
+		{name: "missing schema rejected", unset: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner, live := newOwner(t)
+			var v *string
+			if !tc.unset {
+				v = &tc.val
+			}
+			setSchema(t, live, v, false)
+			if _, err := owner.inspect(t.Context(), 2); !errors.Is(err, errKBCatalogOpen) {
+				t.Fatalf("got %v, want %v", err, errKBCatalogOpen)
+			}
+		})
+	}
+
+	t.Run("corrupted database rejected", func(t *testing.T) {
+		owner, live := newOwner(t)
+		path := filepath.Join(live, kbRuntimeDBFile)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Corrupt payload pages after the SQLite header so quick_check/read fails.
+		for i := len(raw) / 2; i < len(raw); i++ {
+			raw[i] ^= 0xff
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := owner.inspect(t.Context(), 2); !errors.Is(err, errKBCatalogOpen) {
+			t.Fatalf("corrupted db: got %v, want %v", err, errKBCatalogOpen)
+		}
+	})
+}
+
+func openTestRawSQLite(path string) (*sql.DB, error) {
+	dsn, err := kbSQLiteDSN(path, "rw")
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("sqlite", dsn)
 }
