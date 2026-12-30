@@ -279,6 +279,9 @@ type Message struct {
 	OtherMention *bool `json:"other_mention,omitempty"`
 	// HumanSender is nil when the adapter could not verify the sender type.
 	HumanSender *bool `json:"human_sender,omitempty"`
+	// NotPerson: Feishu says the sender is no person, or hides who it is. It
+	// stands also when HumanSender, which can come from a cache, says otherwise.
+	NotPerson   bool  `json:"not_person,omitempty"`
 	Mention     bool  `json:"mention,omitempty"`
 	// Mentions preserves structured mention positions for directed requests.
 	Mentions    []MessageMention `json:"mentions,omitempty"`

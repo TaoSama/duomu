@@ -172,6 +172,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		larkReq = newLarkRequest(c, in)
 		if c.Ext == larkxID {
 			larkReq.OtherTrigger = otherWake
+			// Without a sender nobody is looked up: the request stays public.
+			if otherWake && !in.NotPerson && h.departments.asked(in.SentAt) && (in.HumanSender == nil || *in.HumanSender) {
+				larkReq.Sender = in.Sender
+			}
 		}
 		if c.Ext == larkBotID {
 			larkReq.Sender = in.Sender

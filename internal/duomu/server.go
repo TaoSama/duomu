@@ -193,6 +193,7 @@ func (s *Server) Routes() http.Handler {
 	s.extRoutes(mux)
 	s.wbRoutes(mux)
 	s.kbRoutes(mux)
+	s.askerDepartmentsRoutes(mux)
 	if s.kbPlacement != nil {
 		s.kbPlacement.registerSources(mux)
 	}
@@ -438,7 +439,7 @@ func isMachineResourceRoute(r *http.Request) bool {
 			isSingleSegmentPath(p, "/api/super/wb/read/", "") ||
 			strings.HasPrefix(p, "/api/super/ext-pkg/") // a node installs marketplace extensions from the hub
 	case http.MethodPost:
-		return p == "/api/super/kb/note" || p == "/api/super/lark-artifact/read"
+		return p == "/api/super/kb/note" || p == "/api/super/lark-artifact/read" || p == askerDepartmentsPath+"/proposal"
 	}
 	return false
 }

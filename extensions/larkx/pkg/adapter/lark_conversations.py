@@ -474,7 +474,8 @@ class FeishuConversations:
         self.history.invalidate(chat)
         self.native_inbox.invalidate(chat)
 
-    def _lookup_chat_info(self, client, chat):
+    def read_chat_info(self, client, chat):
+        """The chat as Feishu has it now."""
         lark_client_cls = getattr(getattr(self.U, "client", None), "LarkClient", None)
         if (lark_client_cls is not None
                 and getattr(type(client), "get_chat_info", None) is lark_client_cls.get_chat_info
@@ -490,7 +491,7 @@ class FeishuConversations:
         client = self.client
         if client is None:
             return {}
-        return self.names.get("chatinfo:" + chat, lambda: self._lookup_chat_info(client, chat)) or {}
+        return self.names.get("chatinfo:" + chat, lambda: self.read_chat_info(client, chat)) or {}
 
     def folded(self, chat):
         """The chat is in 折叠的会话: its feed card sits in a box (parentCardId). None when not known."""
