@@ -251,7 +251,7 @@ func (a *ConvAsk) settleOwnerConfirms(agrees bool, quoted, message, text string,
 			}
 			canceled = append(canceled, store.canceledConfirmLabel(m, c))
 			continue
-		case !holds && !c.Approved && receipt.seen && !agrees && selected:
+		case !holds && !c.Approved && receipt.seen && !agrees:
 			continue
 		case agrees && !c.Approved && receipt.seen && selected:
 			c.Approved, c.By, c.ByText = true, message, text

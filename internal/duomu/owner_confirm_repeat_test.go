@@ -125,3 +125,42 @@ func TestOwnerConfirmCancelUnknownAnswers(t *testing.T) {
 		t.Fatal("reported C canceled")
 	}
 }
+
+func TestOwnerConfirmQuotedNewRequestDropsOtherAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		completed bool
+	}{
+		{"first pending", false},
+		{"first completed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDirectConfirm(t)
+			d.twoAnswers()
+			if tc.completed {
+				d.replyToAnswer("sent_1", "/ai 确认")
+				d.h.resumeOwnerConfirms()
+				d.waitReply()
+				if got := strings.Join(d.texts(), ""); got != "第一件" {
+					t.Fatalf("first approval ran %q", got)
+				}
+				d.forget()
+			}
+			next := d.replyToAnswer("sent_1", "/ai 请给出英文译文")
+			d.answer(next)
+			d.waitReply()
+			if left := d.pending(); len(left) != 0 {
+				t.Errorf("%d calls still waiting after a new request", len(left))
+			}
+			yes := d.says(true, "/ai 好的")
+			approved := len(yes.OwnerApproved)
+			if yes.OwnerDirect {
+				d.h.runOwnerConfirms(yes.Thread, yes.ID)
+				d.waitReplies(2)
+			}
+			if approved != 0 || len(d.texts()) != 0 {
+				t.Fatalf("later yes approved %d calls, ran %v", approved, d.texts())
+			}
+		})
+	}
+}
