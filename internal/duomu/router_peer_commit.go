@@ -70,10 +70,15 @@ func checkRouterPrior(dir, p, expected string) error {
 	if err != nil {
 		return err
 	}
-	fi, err := os.Lstat(full)
+	err = checkRouterVersion(full, p, expected)
 	if expected == "" && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	return err
+}
+
+func checkRouterVersion(full, p, expected string) error {
+	fi, err := os.Lstat(full)
 	if err != nil {
 		return err
 	}
@@ -162,6 +167,28 @@ func applyRouterCommit(dir string, req routerCommit) (routerReceipt, error) {
 	return next, nil
 }
 
+// routerBeforeReplace lets tests save a file between the last check of its
+// content and its replacement.
+var routerBeforeReplace = func(full string) {}
+
+// replaceRouterFile puts tmp at full only over the version old. What was
+// there is checked after it was swapped out, when a save can no longer slip
+// in between, and goes back if it is anything else.
+func replaceRouterFile(tmp, full, rel, old string) error {
+	routerBeforeReplace(full)
+	err := exchangeFiles(tmp, full)
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOTSUP) {
+		return os.Rename(tmp, full) // this filesystem cannot swap
+	}
+	if err != nil {
+		return err
+	}
+	if err := checkRouterVersion(tmp, rel, old); err != nil {
+		return errors.Join(err, exchangeFiles(tmp, full))
+	}
+	return nil
+}
+
 // Stage writes with a file sync. Recheck the snapshot immediately before
 // publication; on first creation use an exclusive hard link to avoid
 // overwriting a peer edit made during staging.
@@ -191,6 +218,7 @@ func publishRouterFile(dir, rel string, f routerFile, expect map[string]string) 
 				if old == "" {
 					return os.Link(tmp, dest)
 				}
+				return replaceRouterFile(tmp, dest, rel, old)
 			}
 			return os.Rename(tmp, dest)
 		})
