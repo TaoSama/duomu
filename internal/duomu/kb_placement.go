@@ -115,6 +115,7 @@ func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 	// and comparing it would publish a change on every heartbeat.
 	owner.Generation.Response = nil
 	owner.ModelOutcomes = nil
+	owner.FailoverEvents = nil
 	next := &kbPlacementView{kbPlacementRecord: p.record, HAUnverified: p.verifyHAOwner, Status: status, Owner: owner, LeaseUntil: owner.leaseUntil, Rev: last.Rev}
 	if next.Status != last.Status || next.Owner.Rev != last.Owner.Rev || next.Owner.Generation != last.Owner.Generation ||
 		next.Owner.Ingestion != last.Owner.Ingestion || next.Owner.Issue != last.Owner.Issue || next.Owner.Error != last.Owner.Error ||
@@ -146,6 +147,21 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 		if provider, key, ok := host.providerWithSecret(settings.ProviderID); ok {
 			cfg.Provider = &provider
 			cfg.Key = key
+		}
+		if pol := host.failoverPolicySnapshot(); pol.Enabled && len(pol.Chain) > 0 {
+			cfg.FallbackPolicy = &pol
+			seen := map[string]bool{}
+			for _, slot := range pol.Chain {
+				if !slot.Enabled || slot.ProviderID == "" || seen[slot.ProviderID] {
+					continue
+				}
+				if fp, fkey, ok := host.providerWithSecret(slot.ProviderID); ok && fp.HasAPIKey {
+					seen[slot.ProviderID] = true
+					cfg.FallbackProviders = append(cfg.FallbackProviders, fp)
+					ensureMap(&cfg.FallbackKeys)
+					cfg.FallbackKeys[fp.ID] = fkey
+				}
+			}
 		}
 	}
 	if recovery := p.record.Recovery; recovery != nil {
@@ -229,29 +245,46 @@ func (p *kbPlacement) step(ctx context.Context) error {
 }
 
 func (p *kbPlacement) observeRemoteModelOutcomes(owner kbOwnerView) {
-	if p == nil || p.host == nil || p.host.sup == nil || owner.ModelOutcomeInstance == "" || len(owner.ModelOutcomes) == 0 {
+	if p == nil || p.host == nil || p.host.sup == nil || owner.ModelOutcomeInstance == "" ||
+		(len(owner.ModelOutcomes) == 0 && len(owner.FailoverEvents) == 0) {
 		return
 	}
 	if p.outcomeInstance != owner.ModelOutcomeInstance {
 		p.outcomeInstance = owner.ModelOutcomeInstance
 		p.outcomeAck = 0
 	}
+	maxAck := p.outcomeAck
 	for _, ev := range owner.ModelOutcomes {
 		if ev.Seq <= p.outcomeAck {
 			continue
 		}
-		p.outcomeAck = ev.Seq
+		if ev.Seq > maxAck {
+			maxAck = ev.Seq
+		}
 		out := smallModelOutcome{
-			providerID:   ev.ProviderID,
-			providerName: ev.ProviderName,
-			model:        ev.Model,
-			caller:       "知识库整理",
+			providerID:    ev.ProviderID,
+			providerName:  ev.ProviderName,
+			model:         ev.Model,
+			caller:        "知识库整理",
+			backupHandled: ev.BackupHandled,
 		}
 		if ev.Failed {
 			out.err = &smallModelRemoteError{safe: ev.SafeError, raw: ev.RawError}
 		}
 		p.host.sup.observeSmallModelOutcome(out)
 	}
+	if sm := p.host.kbModelHost(); sm != nil {
+		for _, ev := range owner.FailoverEvents {
+			if ev.Seq <= p.outcomeAck {
+				continue
+			}
+			if ev.Seq > maxAck {
+				maxAck = ev.Seq
+			}
+			sm.applyRemoteFailoverEvent(ev)
+		}
+	}
+	p.outcomeAck = maxAck
 }
 
 // publishUnavailable reports offline only when a remote owner could not be

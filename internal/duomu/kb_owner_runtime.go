@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,25 +23,44 @@ var errKBOwnerOffline = errors.New("知识库所在电脑离线")
 var errKBOwnerMoving = errors.New("知识库正在迁移")
 
 type kbOwnerConfig struct {
-	Recovery             *kbRecoveryBudget   `json:"recovery,omitempty"`
-	Epoch                uint64              `json:"epoch"`
-	Settings             kbSettings          `json:"settings"`
-	Rules                kbRules             `json:"rules"`
-	Provider             *SmallModelProvider `json:"provider,omitempty"`
-	Key                  string              `json:"key,omitempty"`
-	SourceGrant          string              `json:"source_grant,omitempty"`
-	ModelOutcomeInstance string              `json:"model_outcome_instance,omitempty"`
-	ModelOutcomeAck      uint64              `json:"model_outcome_ack,omitempty"`
+	Recovery             *kbRecoveryBudget         `json:"recovery,omitempty"`
+	Epoch                uint64                    `json:"epoch"`
+	Settings             kbSettings                `json:"settings"`
+	Rules                kbRules                   `json:"rules"`
+	Provider             *SmallModelProvider       `json:"provider,omitempty"`
+	Key                  string                    `json:"key,omitempty"`
+	FallbackPolicy       *SmallModelFailoverPolicy `json:"fallback_policy,omitempty"`
+	FallbackProviders    []SmallModelProvider      `json:"fallback_providers,omitempty"`
+	FallbackKeys         map[string]string         `json:"fallback_keys,omitempty"`
+	SourceGrant          string                    `json:"source_grant,omitempty"`
+	ModelOutcomeInstance string                    `json:"model_outcome_instance,omitempty"`
+	ModelOutcomeAck      uint64                    `json:"model_outcome_ack,omitempty"`
+}
+
+type kbFailoverEvent struct {
+	Seq               uint64    `json:"seq"`
+	Kind              string    `json:"kind"` // switch | restore
+	PolicyVersion     uint64    `json:"policy_version,omitempty"`
+	PrimaryProviderID string    `json:"primary_provider_id"`
+	PrimaryModel      string    `json:"primary_model"`
+	SlotID            string    `json:"slot_id,omitempty"`
+	SlotNumber        int       `json:"slot_number,omitempty"`
+	BackupProviderID  string    `json:"backup_provider_id,omitempty"`
+	BackupModel       string    `json:"backup_model,omitempty"`
+	Reason            string    `json:"reason,omitempty"`
+	ErrorSummary      string    `json:"error_summary,omitempty"`
+	CooldownEnd       time.Time `json:"cooldown_end,omitzero"`
 }
 
 type kbModelOutcomeEvent struct {
-	Seq          uint64 `json:"seq"`
-	ProviderID   string `json:"provider_id"`
-	ProviderName string `json:"provider_name,omitempty"`
-	Model        string `json:"model"`
-	Failed       bool   `json:"failed,omitempty"`
-	SafeError    string `json:"safe_error,omitempty"`
-	RawError     string `json:"raw_error,omitempty"`
+	Seq           uint64 `json:"seq"`
+	ProviderID    string `json:"provider_id"`
+	ProviderName  string `json:"provider_name,omitempty"`
+	Model         string `json:"model"`
+	Failed        bool   `json:"failed,omitempty"`
+	BackupHandled bool   `json:"backup_handled,omitempty"`
+	SafeError     string `json:"safe_error,omitempty"`
+	RawError      string `json:"raw_error,omitempty"`
 }
 
 const kbModelOutcomeMaxQueued = 256
@@ -56,6 +76,7 @@ type kbOwnerView struct {
 	Generation           kbGenerationStatus    `json:"generation"`
 	ModelOutcomeInstance string                `json:"model_outcome_instance,omitempty"`
 	ModelOutcomes        []kbModelOutcomeEvent `json:"model_outcomes,omitempty"`
+	FailoverEvents       []kbFailoverEvent     `json:"failover_events,omitempty"`
 }
 
 type kbOwnerRuntime struct {
@@ -88,6 +109,9 @@ type kbOwnerModel struct {
 	mu       sync.RWMutex
 	provider SmallModelProvider
 	key      string
+	fbPolicy SmallModelFailoverPolicy
+	fbProvs  []SmallModelProvider
+	fbKeys   map[string]string
 	client   *smallModelHost
 	hub      *smallModelHost
 
@@ -95,6 +119,26 @@ type kbOwnerModel struct {
 	outcomeInstance string
 	outcomeSeq      uint64
 	outcomes        []kbModelOutcomeEvent
+	failoverEvents  []kbFailoverEvent
+}
+
+func (m *kbOwnerModel) recordRemoteFailover(ev kbFailoverEvent) {
+	if m == nil || m.hub != nil {
+		return
+	}
+	m.outcomeMu.Lock()
+	defer m.outcomeMu.Unlock()
+	if m.outcomeInstance == "" {
+		m.outcomeInstance = randomToken()
+	}
+	m.outcomeSeq++
+	ev.Seq = m.outcomeSeq
+	m.failoverEvents = append(m.failoverEvents, ev)
+	if len(m.failoverEvents) > kbModelOutcomeMaxQueued {
+		trimmed := make([]kbFailoverEvent, kbModelOutcomeMaxQueued)
+		copy(trimmed, m.failoverEvents[len(m.failoverEvents)-kbModelOutcomeMaxQueued:])
+		m.failoverEvents = trimmed
+	}
 }
 
 func (m *kbOwnerModel) observeOutcome(out smallModelOutcome) {
@@ -115,15 +159,16 @@ func (m *kbOwnerModel) observeOutcome(out smallModelOutcome) {
 	}
 	m.outcomeSeq++
 	ev := kbModelOutcomeEvent{
-		Seq:          m.outcomeSeq,
-		ProviderID:   out.providerID,
-		ProviderName: out.providerName,
-		Model:        out.model,
+		Seq:           m.outcomeSeq,
+		ProviderID:    out.providerID,
+		ProviderName:  out.providerName,
+		Model:         out.model,
+		BackupHandled: out.backupHandled,
 	}
 	if out.err != nil {
 		ev.Failed = true
 		ev.SafeError = summarizeSmallModelErrorForNotice(out.err, out.apiKey, out.proxyURL)
-		ev.RawError = sanitizeSmallModelError(out.err, out.apiKey, out.proxyURL, smallModelAlertRawErrMax)
+		ev.RawError = ev.SafeError
 	}
 	m.outcomes = append(m.outcomes, ev)
 	if len(m.outcomes) > kbModelOutcomeMaxQueued {
@@ -139,35 +184,124 @@ func (m *kbOwnerModel) ackOutcomes(instance string, seq uint64) {
 	}
 	m.outcomeMu.Lock()
 	defer m.outcomeMu.Unlock()
-	if m.outcomeInstance != instance || len(m.outcomes) == 0 {
+	if m.outcomeInstance != instance {
 		return
 	}
-	keep := 0
-	for keep < len(m.outcomes) && m.outcomes[keep].Seq <= seq {
-		keep++
+	if len(m.outcomes) > 0 {
+		keep := 0
+		for keep < len(m.outcomes) && m.outcomes[keep].Seq <= seq {
+			keep++
+		}
+		if keep >= len(m.outcomes) {
+			m.outcomes = nil
+		} else if keep > 0 {
+			rem := make([]kbModelOutcomeEvent, len(m.outcomes)-keep)
+			copy(rem, m.outcomes[keep:])
+			m.outcomes = rem
+		}
 	}
-	if keep == 0 {
-		return
+	if len(m.failoverEvents) > 0 {
+		keep := 0
+		for keep < len(m.failoverEvents) && m.failoverEvents[keep].Seq <= seq {
+			keep++
+		}
+		if keep >= len(m.failoverEvents) {
+			m.failoverEvents = nil
+		} else if keep > 0 {
+			rem := make([]kbFailoverEvent, len(m.failoverEvents)-keep)
+			copy(rem, m.failoverEvents[keep:])
+			m.failoverEvents = rem
+		}
 	}
-	if keep >= len(m.outcomes) {
-		m.outcomes = nil
-		return
-	}
-	rem := make([]kbModelOutcomeEvent, len(m.outcomes)-keep)
-	copy(rem, m.outcomes[keep:])
-	m.outcomes = rem
 }
 
-func (m *kbOwnerModel) snapshotOutcomes() (string, []kbModelOutcomeEvent) {
+func (m *kbOwnerModel) snapshotOutcomes() (string, []kbModelOutcomeEvent, []kbFailoverEvent) {
 	if m == nil {
-		return "", nil
+		return "", nil, nil
 	}
 	m.outcomeMu.Lock()
 	defer m.outcomeMu.Unlock()
-	if len(m.outcomes) == 0 {
-		return m.outcomeInstance, nil
+	var outs []kbModelOutcomeEvent
+	if len(m.outcomes) > 0 {
+		outs = slices.Clone(m.outcomes)
 	}
-	return m.outcomeInstance, slices.Clone(m.outcomes)
+	var fbs []kbFailoverEvent
+	if len(m.failoverEvents) > 0 {
+		fbs = slices.Clone(m.failoverEvents)
+	}
+	return m.outcomeInstance, outs, fbs
+}
+
+func (m *kbOwnerModel) failoverHost() *smallModelHost {
+	if m == nil {
+		return nil
+	}
+	if m.hub != nil {
+		return m.hub
+	}
+	return m.client
+}
+
+func (m *kbOwnerModel) syncClientFailover(primary SmallModelProvider, key string, pol SmallModelFailoverPolicy, fbProvs []SmallModelProvider, fbKeys map[string]string) {
+	if m.client == nil {
+		return
+	}
+	m.client.mu.Lock()
+	defer m.client.mu.Unlock()
+	seen := map[string]bool{}
+	var providers []SmallModelProvider
+	secrets := map[string]string{}
+	if primary.ID != "" {
+		cp := primary
+		cp.Models = slices.Clone(primary.Models)
+		providers = append(providers, cp)
+		seen[cp.ID] = true
+		if strings.TrimSpace(key) != "" {
+			secrets[cp.ID] = key
+		}
+	}
+	for _, p := range fbProvs {
+		if p.ID == "" || seen[p.ID] {
+			continue
+		}
+		cp := p
+		cp.Models = slices.Clone(p.Models)
+		providers = append(providers, cp)
+		seen[cp.ID] = true
+		if k := strings.TrimSpace(fbKeys[cp.ID]); k != "" {
+			secrets[cp.ID] = k
+		}
+	}
+	prevByID := make(map[string]SmallModelProvider, len(m.client.providers))
+	for _, p := range m.client.providers {
+		prevByID[p.ID] = p
+	}
+	prevSecrets := m.client.memSecrets
+
+	m.client.providers = providers
+	m.client.memSecrets = secrets
+	for _, p := range providers {
+		prev, existed := prevByID[p.ID]
+		if !existed || prev.Protocol != p.Protocol || prev.BaseURL != p.BaseURL || prev.ProxyURL != p.ProxyURL || prevSecrets[p.ID] != secrets[p.ID] {
+			m.client.bumpProviderEpochLocked(p.ID)
+			if existed {
+				m.client.clearFailoverRuntimeForProviderLocked(p.ID)
+			}
+		} else if len(p.Models) > 0 {
+			m.client.pruneFailoverRuntimeForProviderModelsLocked(p.ID, p.Models)
+		}
+	}
+	for id := range prevByID {
+		if !seen[id] {
+			m.client.bumpProviderEpochLocked(id)
+			m.client.clearFailoverRuntimeForProviderLocked(id)
+		}
+	}
+	m.client.failoverPolicy = pol.clone()
+	m.client.pruneInvalidTakeoversLocked()
+	if !pol.Enabled {
+		m.client.failoverRuntime.Takeovers = nil
+	}
 }
 
 func (m *kbOwnerModel) providerWithSecret(id string) (SmallModelProvider, string, bool) {
@@ -337,12 +471,21 @@ func (o *kbOwnerRuntime) liveLease() (context.Context, bool) {
 func (m *kbOwnerModel) clear() {
 	m.mu.Lock()
 	m.provider, m.key = SmallModelProvider{}, ""
+	m.fbPolicy = defaultSmallModelFailoverPolicy()
+	m.fbProvs, m.fbKeys = nil, nil
 	m.mu.Unlock()
+	if m.client == nil {
+		return
+	}
 	m.client.mu.Lock()
 	for _, client := range m.client.proxyClients {
 		client.CloseIdleConnections()
 	}
 	m.client.proxyClients = nil
+	m.client.providers = nil
+	m.client.memSecrets = nil
+	m.client.failoverPolicy = defaultSmallModelFailoverPolicy()
+	m.client.failoverRuntime = smallModelFailoverRuntime{}
 	m.client.mu.Unlock()
 }
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"reflect"
+	"slices"
 )
 
 func (o *kbOwnerRuntime) activate(ctx context.Context, cfg kbOwnerConfig, promote bool) (kbOwnerView, error) {
@@ -91,7 +93,7 @@ func (o *kbOwnerRuntime) refreshLocked(ctx context.Context, cfg kbOwnerConfig, a
 	if cfg.Recovery != nil {
 		view.Recovery = o.model.recovery.current.Load()
 	}
-	view.ModelOutcomeInstance, view.ModelOutcomes = o.model.snapshotOutcomes()
+	view.ModelOutcomeInstance, view.ModelOutcomes, view.FailoverEvents = o.model.snapshotOutcomes()
 	return view, nil
 }
 
@@ -111,7 +113,10 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 	applied := o.applied
 	o.leaseMu.Unlock()
 	if applied == nil || applied.Settings != cfg.Settings || applied.Rules.Version != cfg.Rules.Version ||
-		!reflect.DeepEqual(applied.Provider, cfg.Provider) || applied.Key != cfg.Key {
+		!reflect.DeepEqual(applied.Provider, cfg.Provider) || applied.Key != cfg.Key ||
+		!reflect.DeepEqual(applied.FallbackPolicy, cfg.FallbackPolicy) ||
+		!reflect.DeepEqual(applied.FallbackProviders, cfg.FallbackProviders) ||
+		!maps.Equal(applied.FallbackKeys, cfg.FallbackKeys) {
 		o.leaseMu.Lock()
 		o.applied = nil
 		o.leaseMu.Unlock()
@@ -192,10 +197,17 @@ func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {
 	if cfg.Provider != nil {
 		provider = *cfg.Provider
 	}
+	fbPolicy := defaultSmallModelFailoverPolicy()
+	if cfg.FallbackPolicy != nil {
+		fbPolicy = cfg.FallbackPolicy.clone()
+	}
 	o.model.mu.RLock()
 	providerChanged := !reflect.DeepEqual(o.model.provider, provider) || o.model.key != cfg.Key
+	failoverChanged := !reflect.DeepEqual(o.model.fbPolicy, fbPolicy) ||
+		!reflect.DeepEqual(o.model.fbProvs, cfg.FallbackProviders) ||
+		!reflect.DeepEqual(o.model.fbKeys, cfg.FallbackKeys)
 	o.model.mu.RUnlock()
-	if e.settings == cfg.Settings && e.rules.Version == cfg.Rules.Version && !providerChanged {
+	if e.settings == cfg.Settings && e.rules.Version == cfg.Rules.Version && !providerChanged && !failoverChanged {
 		return nil
 	}
 	tx, err := e.db.Begin()
@@ -231,6 +243,12 @@ func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {
 	o.model.mu.Lock()
 	o.model.provider = provider
 	o.model.key = cfg.Key
+	o.model.fbPolicy = fbPolicy
+	o.model.fbProvs = slices.Clone(cfg.FallbackProviders)
+	o.model.fbKeys = maps.Clone(cfg.FallbackKeys)
 	o.model.mu.Unlock()
+	if o.model.hub == nil {
+		o.model.syncClientFailover(provider, cfg.Key, fbPolicy, cfg.FallbackProviders, cfg.FallbackKeys)
+	}
 	return nil
 }

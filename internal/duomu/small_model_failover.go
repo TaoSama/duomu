@@ -208,7 +208,7 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 	if _, _, isTunnel := isSmallModelTunnelFailure(err); isTunnel {
 		return smFailoverNone, "", 0
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errKBModelUnbound) || errors.Is(err, errKBRecoveryConflict) {
 		return smFailoverNone, "", 0
 	}
 	var callErr *smallModelCallError
@@ -881,6 +881,122 @@ func (sm *smallModelHost) recordBackupSuccess(primaryProviderID, primaryModel st
 		}
 	}
 	return newlySwitched
+}
+
+// applyRemoteFailoverEvent mirrors a remote KB owner's failover transition
+// into Hub's runtime state and quiet Activity Log without triggering alerts.
+// Stale events whose policy version or slot/provider bindings no longer match
+// Hub's current configuration are silently ignored.
+func (sm *smallModelHost) applyRemoteFailoverEvent(ev kbFailoverEvent) {
+	if sm == nil || ev.PrimaryProviderID == "" || ev.PrimaryModel == "" {
+		return
+	}
+	pKey := smallModelTargetKey(ev.PrimaryProviderID, ev.PrimaryModel)
+	switch ev.Kind {
+	case "switch":
+		now := sm.now()
+		sm.mu.Lock()
+		if ev.PolicyVersion != 0 && ev.PolicyVersion != sm.failoverPolicy.Version {
+			sm.mu.Unlock()
+			return
+		}
+		errSummary := clip(oneLine(ev.ErrorSummary), 120)
+		tk := smallModelTakeoverEntry{
+			PrimaryProviderID: ev.PrimaryProviderID,
+			PrimaryModel:      ev.PrimaryModel,
+			SlotID:            ev.SlotID,
+			BackupProviderID:  ev.BackupProviderID,
+			BackupModel:       ev.BackupModel,
+			SwitchedAt:        now,
+			Reason:            ev.Reason,
+			ErrorSummary:      errSummary,
+		}
+		slotNum, matchesPolicy := slotMatchesTakeover(sm.failoverPolicy, tk)
+		if !matchesPolicy {
+			sm.mu.Unlock()
+			return
+		}
+		secrets := sm.readSecretsLocked()
+		var pName, bName string
+		var bProv SmallModelProvider
+		var bFound bool
+		for _, p := range sm.providers {
+			if p.ID == ev.PrimaryProviderID {
+				pName = p.Name
+			}
+			if p.ID == ev.BackupProviderID {
+				bName = p.Name
+				bProv = p
+				bFound = true
+			}
+		}
+		if !bFound || strings.TrimSpace(secrets[ev.BackupProviderID]) == "" || !providerSupportsModel(bProv, ev.BackupModel) {
+			sm.mu.Unlock()
+			return
+		}
+
+		ensureMap(&sm.failoverRuntime.Targets)
+		tEntry := sm.failoverRuntime.Targets[pKey]
+		tEntry.ProviderID = ev.PrimaryProviderID
+		tEntry.Model = ev.PrimaryModel
+		if ev.Reason != "" {
+			tEntry.Reason = ev.Reason
+		}
+		if errSummary != "" {
+			tEntry.ErrorSummary = errSummary
+		}
+		cdEnd := ev.CooldownEnd
+		if cdEnd.After(now.Add(smallModelRetryAfterMax)) {
+			cdEnd = now.Add(smallModelRetryAfterMax)
+		}
+		if cdEnd.After(tEntry.CooldownEnd) && cdEnd.After(now) {
+			tEntry.CooldownEnd = cdEnd
+			tEntry.FailedAt = now
+		}
+		sm.failoverRuntime.Targets[pKey] = tEntry
+
+		ensureMap(&sm.failoverRuntime.Takeovers)
+		prev, existed := sm.failoverRuntime.Takeovers[pKey]
+		newly := !existed || prev.SlotID != ev.SlotID || prev.BackupProviderID != ev.BackupProviderID || prev.BackupModel != ev.BackupModel
+		if newly {
+			sm.failoverRuntime.Takeovers[pKey] = tk
+		}
+		if err := sm.saveFailoverRuntimeLocked(); err != nil {
+			log.Printf("small-model: save failover runtime after remote switch: %v", err)
+		}
+		sm.mu.Unlock()
+		if newly {
+			summary := fmt.Sprintf("小模型已切至备用 #%d（%s / %s）：原主通道 %s / %s（%s）",
+				max(1, slotNum), orStr(bName, ev.BackupProviderID), ev.BackupModel,
+				orStr(pName, ev.PrimaryProviderID), ev.PrimaryModel, orStr(errSummary, "主通道冷却中"))
+			sm.logFailoverActivity(smallModelFailoverLogSwitch, summary, map[string]string{
+				"primary_provider_id": ev.PrimaryProviderID,
+				"primary_model":       ev.PrimaryModel,
+				"slot_id":             ev.SlotID,
+				"backup_provider_id":  ev.BackupProviderID,
+				"backup_model":        ev.BackupModel,
+				"source":              "kb_remote",
+			})
+		}
+	case "restore":
+		sm.mu.Lock()
+		if ev.PolicyVersion != 0 && ev.PolicyVersion != sm.failoverPolicy.Version {
+			sm.mu.Unlock()
+			return
+		}
+		sm.mu.Unlock()
+		restored := sm.recordPrimarySuccess(ev.PrimaryProviderID, ev.PrimaryModel)
+		if restored != nil {
+			prov, _, _ := sm.providerWithSecret(ev.PrimaryProviderID)
+			sm.logFailoverActivity(smallModelFailoverLogRestore,
+				fmt.Sprintf("小模型主通道已恢复并切回：%s / %s", orStr(prov.Name, ev.PrimaryProviderID), ev.PrimaryModel),
+				map[string]string{
+					"provider_id": ev.PrimaryProviderID,
+					"model":       ev.PrimaryModel,
+					"source":      "kb_remote",
+				})
+		}
+	}
 }
 
 func (sm *smallModelHost) logFailoverActivity(kind, summary string, detail map[string]string) {

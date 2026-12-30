@@ -100,6 +100,7 @@ type smallModelHost struct {
 	nodeDataDir           string
 	mu                    sync.Mutex
 	providers             []SmallModelProvider
+	memSecrets            map[string]string // in-memory secrets for remote KB owner (when h == nil)
 	failoverPolicy        SmallModelFailoverPolicy
 	failoverRuntime       smallModelFailoverRuntime
 	failoverNow           func() time.Time // optional test clock hook
@@ -224,6 +225,12 @@ func (sm *smallModelHost) saveProvidersLocked() error {
 
 func (sm *smallModelHost) readSecretsLocked() map[string]string {
 	out := map[string]string{}
+	if sm.h == nil {
+		for k, v := range sm.memSecrets {
+			out[k] = v
+		}
+		return out
+	}
 	b, err := os.ReadFile(sm.secretsFile())
 	if err != nil {
 		return out
