@@ -32,6 +32,16 @@ function loadController() {
     scrollTo({ top }) { if (typeof top === "number") this.scrollTop = top; },
     maxTop() { return this.scrollHeight - this.clientHeight; },
   };
+  const addMsg = (id, docTop, height = 80) => {
+    msgs.set(id, {
+      dataset: { id },
+      isConnected: true,
+      getBoundingClientRect: () => {
+        const top = 100 + docTop - sc.scrollTop;
+        return { top, bottom: top + height, height };
+      },
+    });
+  };
   const thread = {
     parentElement: sc,
     querySelector(sel) {
@@ -87,6 +97,7 @@ function loadController() {
     sc,
     shared,
     roInstances,
+    addMsg,
     advance(ms) { now += ms; },
     flushRAF() { for (const fn of rafQueue.splice(0)) fn(); },
     flushTimers() { for (const [id, t] of [...timers]) { timers.delete(id); t.fn(); } },
@@ -192,5 +203,53 @@ test("programmatic scroll paths never misclassify as user scroll", async () => {
   assert.equal(ctrl.valid(token), true);
   ctrl.land(token, { mode: "anchor", id: "e10", viewportY: 200 });
   flushTimers();
+  assert.equal(ctrl.mode, "reading-anchored");
+});
+
+for (const [label, triggerGesture, releaseGesture] of [
+  ["End key at bottom", (sc) => sc.dispatch("keydown", { target: sc, key: "End" }), () => {}],
+  ["touch tap without movement", (sc) => sc.dispatch("touchstart"), (sc) => sc.dispatch("touchend")],
+]) {
+  test(`${label} without scroll restores tall-reply revealTopId after idle`, () => {
+    const { ctrl, sc, addMsg, flushTimers } = loadController();
+    ctrl.start();
+    ctrl.followBottom();
+    sc.dispatch("scroll");
+    assert.equal(sc.scrollTop, 1500);
+
+    // Non-scrolling user gesture at the bottom.
+    triggerGesture(sc);
+    // A 1800px tall reply arrives before idle / lift.
+    addMsg("e_tall", 2000, 1800);
+    sc.scrollHeight = 3800;
+    ctrl.handleRender({ followBottom: true, revealTopId: "e_tall", explicit: false });
+    // A follow-up status redraw (followBottom: false because height grew) must not drop pending reveal.
+    ctrl.handleRender({ followBottom: false, revealTopId: "", explicit: false });
+    releaseGesture(sc);
+
+    flushTimers();
+    assert.equal(ctrl.mode, "reading-anchored", `${label} must settle anchored to tall reply start`);
+    assert.equal(sc.scrollTop, 1980, `${label} must land at tall reply start (2000 - TOP_PAD=20), not bottom (3300)`);
+  });
+}
+
+test("pending revealTopId is discarded once the user actually scrolls away", () => {
+  const { ctrl, sc, addMsg, flushTimers } = loadController();
+  ctrl.start();
+  ctrl.followBottom();
+  sc.dispatch("scroll");
+
+  sc.dispatch("touchstart");
+  addMsg("e_tall", 2000, 1800);
+  sc.scrollHeight = 3800;
+  ctrl.handleRender({ followBottom: true, revealTopId: "e_tall", explicit: false });
+
+  // User decides to scroll upward instead of staying still.
+  sc.scrollTop = 1100;
+  sc.dispatch("scroll");
+  sc.dispatch("touchend");
+
+  flushTimers();
+  assert.equal(sc.scrollTop, 1100, "actual user scroll must discard pending revealTopId");
   assert.equal(ctrl.mode, "reading-anchored");
 });

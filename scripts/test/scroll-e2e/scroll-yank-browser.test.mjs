@@ -52,9 +52,12 @@ function withServer(run) {
   });
 }
 
-async function launchPage(chromium, viewport, { mobile = false, initScript = null } = {}) {
+async function launchPage(chromium, viewport, { mobile = false, initScript = null, nativeScrollbar = false } = {}) {
   const executablePath = process.env.COLLIE_TEST_CHROMIUM;
-  const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
+  const launchOpts = {};
+  if (executablePath) launchOpts.executablePath = executablePath;
+  if (nativeScrollbar) launchOpts.ignoreDefaultArgs = ["--hide-scrollbars"];
+  const browser = await chromium.launch(launchOpts);
   const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
   if (initScript) await context.addInitScript(initScript);
   const page = await context.newPage();
@@ -105,11 +108,43 @@ async function waitPastIdle(page) {
   }));
 }
 
+async function jumpToBottom(page) {
+  await page.locator("#super-jump:not([hidden])").click();
+  await page.waitForFunction(() => {
+    const s = window.__e2e.dom.scroller();
+    return s.scrollHeight - s.scrollTop - s.clientHeight <= 1;
+  }, null, { timeout: 4000 });
+  await waitPastIdle(page);
+}
+
+async function armSameFramePush(page, eventType, label, { focusScroller = false } = {}) {
+  await page.evaluate(({ evType, tag, focus }) => {
+    const s = window.__e2e.dom.scroller();
+    if (focus) { s.tabIndex = -1; s.focus({ preventScroll: true }); }
+    window.__sawUserMove = false;
+    const onScroll = () => {
+      if (s.scrollHeight - s.scrollTop - s.clientHeight > 120) {
+        window.__sawUserMove = true;
+        s.removeEventListener("scroll", onScroll);
+      }
+    };
+    s.addEventListener("scroll", onScroll, { passive: true });
+    s.addEventListener(evType, () => {
+      const e = window.__e2e;
+      const entry = e.talkEntry("collie", `同帧到达触发 writeTop 的消息（${tag}）。\n`.repeat(4));
+      e.setEntries([...e.raw.entries, entry]);
+      e.setRead(e.buildRead(entry.id));
+    }, { capture: true, once: true });
+  }, { evType: eventType, tag: label, focus: focusScroller });
+}
+
+const tallReplyText = (tag) => Array.from({ length: 100 }, (_, i) => `${tag} 第 ${i + 1} 行：长回复内容用于验证开头定位。`).join("\n");
+
 test("real wheel, keyboard PageUp, and scrollbar drag after followBottom writeTop are never yanked back",
   { skip: !canRunBrowser }, async () => {
     const { chromium } = createRequire(import.meta.url)(playwrightPath);
     await withServer(async (origin) => {
-      const h = await launchPage(chromium, { width: 1280, height: 800 });
+      const h = await launchPage(chromium, { width: 1280, height: 800 }, { nativeScrollbar: true });
       const { page } = h;
       try {
         await h.goto(origin);
@@ -124,84 +159,59 @@ test("real wheel, keyboard PageUp, and scrollbar drag after followBottom writeTo
         // 1. Real mouse wheel colliding in the same frame as a programmatic writeTop.
         const box = await page.locator("#v-duomu .viewer.chatbg").boundingBox();
         await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-        await page.evaluate(() => {
-          const s = window.__e2e.dom.scroller();
-          window.__sawUserMove = false;
-          const onScroll = () => {
-            if (s.scrollHeight - s.scrollTop - s.clientHeight > 120) {
-              window.__sawUserMove = true;
-              s.removeEventListener("scroll", onScroll);
-            }
-          };
-          s.addEventListener("scroll", onScroll, { passive: true });
-          s.addEventListener("wheel", () => {
-            const e = window.__e2e;
-            const entry = e.talkEntry("collie", "同帧到达触发 writeTop 的消息（wheel）。\n".repeat(4));
-            const list = [...e.raw.entries, entry];
-            e.setEntries(list);
-            e.setRead(e.buildRead(entry.id));
-          }, { capture: true, once: true });
-        });
+        await armSameFramePush(page, "wheel", "wheel");
         await page.mouse.wheel(0, -360);
         await page.waitForFunction(() => window.__sawUserMove === true, null, { timeout: 3000 });
         await waitPastIdle(page);
         await pushTailMessage(page, "用户滚走后再来的消息不应把视口拉回底部。");
         assert.ok(await distToBottom(page) > 120, `real wheel scroll was yanked back: dist=${await distToBottom(page)}`);
 
-        // Return to bottom via real jump button before next gesture check.
-        await page.locator("#super-jump:not([hidden])").click();
-        await page.waitForFunction(() => {
-          const s = window.__e2e.dom.scroller();
-          return s.scrollHeight - s.scrollTop - s.clientHeight <= 1;
-        }, null, { timeout: 4000 });
-        await waitPastIdle(page);
-
         // 2. Real keyboard PageUp colliding in the same frame as writeTop.
-        await page.evaluate(() => {
-          const s = window.__e2e.dom.scroller();
-          s.tabIndex = -1;
-          s.focus({ preventScroll: true });
-          window.__sawUserMove = false;
-          const onScroll = () => {
-            if (s.scrollHeight - s.scrollTop - s.clientHeight > 120) {
-              window.__sawUserMove = true;
-              s.removeEventListener("scroll", onScroll);
-            }
-          };
-          s.addEventListener("scroll", onScroll, { passive: true });
-          s.addEventListener("keydown", () => {
-            const e = window.__e2e;
-            const entry = e.talkEntry("collie", "同帧到达触发 writeTop 的消息（PageUp）。\n".repeat(4));
-            const list = [...e.raw.entries, entry];
-            e.setEntries(list);
-            e.setRead(e.buildRead(entry.id));
-          }, { capture: true, once: true });
-        });
+        await jumpToBottom(page);
+        await armSameFramePush(page, "keydown", "PageUp", { focusScroller: true });
         await page.keyboard.press("PageUp");
         await page.waitForFunction(() => window.__sawUserMove === true, null, { timeout: 3000 });
         await waitPastIdle(page);
         await pushTailMessage(page, "键盘翻页后再来的消息不应拉回底部。");
         assert.ok(await distToBottom(page) > 120, `PageUp scroll was yanked back: dist=${await distToBottom(page)}`);
 
-        // Return to bottom via real jump button before scrollbar drag check.
-        await page.locator("#super-jump:not([hidden])").click();
-        await page.waitForFunction(() => {
+        // 3a. Real mouse drag on the native scrollbar thumb (overlap with SSE push).
+        await jumpToBottom(page);
+        const sb = await page.evaluate(() => {
           const s = window.__e2e.dom.scroller();
-          return s.scrollHeight - s.scrollTop - s.clientHeight <= 1;
-        }, null, { timeout: 4000 });
+          const r = s.getBoundingClientRect();
+          const sbWidth = s.offsetWidth - s.clientWidth;
+          const thumbH = Math.max(24, (s.clientHeight / s.scrollHeight) * s.clientHeight);
+          return {
+            sbWidth,
+            x: r.right - sbWidth / 2,
+            startY: r.bottom - Math.min(28, thumbH / 2),
+            endY: r.bottom - Math.min(28, thumbH / 2) - 120,
+          };
+        });
+        assert.ok(sb.sbWidth >= 8, `expected visible native scrollbar, got ${sb.sbWidth}px`);
+        await armSameFramePush(page, "pointerdown", "native-scrollbar");
+        await page.mouse.move(sb.x, sb.startY);
+        await page.mouse.down();
+        await page.mouse.move(sb.x, sb.endY, { steps: 8 });
+        await page.waitForFunction(() => window.__sawUserMove === true, null, { timeout: 3000 });
+        const movedDist = await distToBottom(page);
+        assert.ok(movedDist > 120, `native scrollbar thumb drag must actually move scroller: dist=${movedDist}`);
+        await page.mouse.up();
         await waitPastIdle(page);
+        await pushTailMessage(page, "原生滚动条真鼠标拖动后再来的消息不应拉回底部。");
+        assert.ok(await distToBottom(page) > 120, `native scrollbar drag was yanked back: dist=${await distToBottom(page)}`);
 
-        // 3. Scrollbar drag starting right AFTER writeTop() in the same frame
-        // (before the programmatic scroll event dispatches) must not be yanked back.
+        // 3b. Deterministic same-frame scrollbar drag right after writeTop() before
+        // the programmatic scroll event dispatches (keeps programmaticPending > 0 path deterministic).
+        await jumpToBottom(page);
         await page.evaluate(() => new Promise((resolve) => {
           const s = window.__e2e.dom.scroller();
           const e = window.__e2e;
-          const entry = e.talkEntry("collie", "同帧到达触发 writeTop 的消息（scrollbar）。\n".repeat(4));
+          const entry = e.talkEntry("collie", "同帧到达触发 writeTop 的消息（scrollbar-det）。\n".repeat(4));
           e.raw.entries = [...e.raw.entries, entry];
           e.raw.read = e.buildRead(entry.id);
           e.push();
-          // Runs in the same rAF immediately after bgFrame's renderSuper -> writeTop(),
-          // while programmaticPending > 0 and before the async scroll task fires.
           requestAnimationFrame(async () => {
             s.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "mouse" }));
             const scrolled = new Promise((done) => s.addEventListener("scroll", done, { once: true }));
@@ -212,13 +222,77 @@ test("real wheel, keyboard PageUp, and scrollbar drag after followBottom writeTo
           });
         }));
         await waitPastIdle(page);
-        await pushTailMessage(page, "拖滚动条后再来的消息不应拉回底部。");
-        assert.ok(await distToBottom(page) > 120, `scrollbar drag was yanked back: dist=${await distToBottom(page)}`);
+        await pushTailMessage(page, "同帧滚动条拖动后再来的消息不应拉回底部。");
+        assert.ok(await distToBottom(page) > 120, `deterministic scrollbar drag was yanked back: dist=${await distToBottom(page)}`);
 
         assert.deepEqual(h.errors, []);
       } finally {
         await h.close();
       }
+    });
+  });
+
+test("non-scrolling End key and mobile tap at bottom preserve tall-reply start reveal",
+  { skip: !canRunBrowser }, async (t) => {
+    const { chromium } = createRequire(import.meta.url)(playwrightPath);
+    await withServer(async (origin) => {
+      await t.test("desktop End key at bottom", async () => {
+        const dh = await launchPage(chromium, { width: 1280, height: 800 });
+        try {
+          await dh.goto(origin);
+          await dh.page.evaluate(() => {
+            window.__e2e.dom.seedConversation(40);
+            const s = window.__e2e.dom.scroller();
+            s.tabIndex = -1;
+            s.focus({ preventScroll: true });
+          });
+          await dh.page.evaluate(() => window.__e2e.nextFrame());
+          await dh.page.keyboard.press("End");
+          const tallId = await pushTailMessage(dh.page, tallReplyText("End键长回复"));
+          await waitPastIdle(dh.page);
+          const pos = await dh.page.evaluate((id) => {
+            const sr = window.__e2e.dom.scroller().getBoundingClientRect();
+            const er = window.__e2e.dom.msgEl(id).getBoundingClientRect();
+            return { relTop: Math.round(er.top - sr.top), top: Math.round(er.top) };
+          }, tallId);
+          assert.ok(pos.relTop >= 0 && pos.relTop <= 48,
+            `End key with no scroll must reveal tall reply start near top, got relTop=${pos.relTop} (y=${pos.top})`);
+          assert.deepEqual(dh.errors, []);
+        } finally {
+          await dh.close();
+        }
+      });
+
+      await t.test("mobile tap at (2, 230) without movement", async () => {
+        const mh = await launchPage(chromium, { width: 390, height: 844 }, { mobile: true });
+        try {
+          await mh.goto(origin);
+          await mh.page.evaluate(() => window.__e2e.dom.seedConversation(40));
+          await mh.page.evaluate(() => window.__e2e.nextFrame());
+          await mh.cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 2, y: 230, id: 1 }] });
+          const tallId = await mh.page.evaluate((body) => {
+            const e = window.__e2e;
+            const entry = e.talkEntry("collie", body);
+            e.setEntries([...e.raw.entries, entry]);
+            e.setRead(e.buildRead(entry.id));
+            return entry.id;
+          }, tallReplyText("轻触长回复"));
+          await mh.page.evaluate(() => window.__e2e.nextFrame());
+          await mh.cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await mh.page.locator(`#super-thread .msg[data-id="${tallId}"]`).waitFor({ state: "attached" });
+          await waitPastIdle(mh.page);
+          const pos = await mh.page.evaluate((id) => {
+            const sr = window.__e2e.dom.scroller().getBoundingClientRect();
+            const er = window.__e2e.dom.msgEl(id).getBoundingClientRect();
+            return { relTop: Math.round(er.top - sr.top), top: Math.round(er.top) };
+          }, tallId);
+          assert.ok(pos.relTop >= 0 && pos.relTop <= 48,
+            `mobile tap with no scroll must reveal tall reply start near top, got relTop=${pos.relTop} (y=${pos.top})`);
+          assert.deepEqual(mh.errors, []);
+        } finally {
+          await mh.close();
+        }
+      });
     });
   });
 
@@ -257,20 +331,10 @@ test("real touch swipe & inertia on mobile 390x844 after followBottom writeTop i
 
         // 2. Return to bottom, then verify a real fast touch swipe + momentum
         // settles cleanly above the bottom and is never pulled back.
-        await page.locator("#super-jump:not([hidden])").click();
-        await page.waitForFunction(() => {
-          const s = window.__e2e.dom.scroller();
-          return s.scrollHeight - s.scrollTop - s.clientHeight <= 1;
-        }, null, { timeout: 4000 });
-        await cdp.send("Input.dispatchTouchEvent", {
-          type: "touchStart",
-          touchPoints: [{ x, y: startY, id: 2 }],
-        });
+        await jumpToBottom(page);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: startY, id: 2 }] });
         for (let i = 1; i <= 5; i++) {
-          await cdp.send("Input.dispatchTouchEvent", {
-            type: "touchMove",
-            touchPoints: [{ x, y: startY + i * 50, id: 2 }],
-          });
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: startY + i * 50, id: 2 }] });
         }
         await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
         await page.waitForFunction(() => {
