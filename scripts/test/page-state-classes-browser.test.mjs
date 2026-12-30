@@ -65,7 +65,7 @@ async function open(t, viewport, hash) {
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, locale: "zh-CN", serviceWorkers: "block", reducedMotion: "reduce" });
   t.after(() => context.close());
   await context.route("**/*", (route) => route.abort());
-  await installDemoRoute(context);
+  await installDemoRoute(context, { separateScripts: true });
   // The app keeps its functions private; publish them so a walk can start a
   // state the demo has no button for.
   const modules = readFileSync(`${demoDir}/app-modules.js`, "utf8").replace("const state = ", "const state = window.__app = ");

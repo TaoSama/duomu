@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import http from "node:http";
 import { createRequire } from "node:module";
 import { after, before } from "node:test";
+import { fileURLToPath } from "node:url";
+import { pageWithScripts } from "./inline-scripts.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -118,7 +120,7 @@ export function createStatePatchHarness() {
       }
       const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
       try {
-        const body = await readFile(new URL(file, webRoot));
+        const body = file === "index.html" ? pageWithScripts(fileURLToPath(webRoot)) : await readFile(new URL(file, webRoot));
         res.writeHead(200, { "Content-Type": MIME[file.split(".").pop()] || "application/octet-stream" });
         res.end(body);
       } catch {

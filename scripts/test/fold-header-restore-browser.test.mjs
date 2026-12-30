@@ -336,6 +336,8 @@ test("non-session pages and collapsed foldable views keep baseline header height
     const page = await openPage(t, { width: 710, height: 780, touch: true, lang: "zh", collapsed, sideW: 268 }, "#/collie");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
     if (collapsed) {
+      // The quota row, which arrives after the page, is part of this height.
+      await page.locator("#duomu-hdr-slots .hs-trigger").waitFor({ state: "visible" });
       const dm = await measureHeader(page, "#v-duomu > .d-head");
       assert.ok(Math.abs(dm.head.height - 102) <= 2, `710 collapsed duomu header keeps 102px baseline (got ${dm.head.height})`);
     }

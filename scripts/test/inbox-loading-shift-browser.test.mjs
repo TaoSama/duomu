@@ -52,7 +52,7 @@ async function openLoading(t, { width, height, mobile }, answer = {}) {
     viewport: { width, height }, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce",
   });
   t.after(() => context.close());
-  await installDemoRoute(context);
+  await installDemoRoute(context, { separateScripts: true });
   await context.route(`${ORIGIN}/${LAST_FETCH_SCRIPT}`, (route) => route.fulfill({
     contentType: "application/javascript; charset=utf-8",
     body: `${readFileSync(path.join(demoDir, LAST_FETCH_SCRIPT), "utf8")}\n;(${holdInbox})(${JSON.stringify(answer)});`,
