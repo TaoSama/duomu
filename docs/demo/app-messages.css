@@ -464,6 +464,18 @@
   .reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw,
   .reply-opt.reply-opt-delegate:not(:disabled):active .reply-delegate-paw { transform: none; }
 }
+.reply-more { display: contents; }
+/* A phone keeps the standing actions of a question on one line, under or beside its choices. */
+@media (max-width: 599.98px) {
+  .reply-more { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+  .reply-more > :is(.reply-opt-write, .reply-opt-delegate) { padding-block: 0; }
+  .reply-more > .reply-opt-write { padding-inline: 6px; }
+  .reply-more > .reply-opt-delegate { flex: 0 1 auto; min-width: 0; padding-inline: 4px; }
+  .reply-more > .reply-opt-delegate .narrow-only { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .reply-opts .reply-dismiss { padding-inline: 9px; }
+  .reply-opts .reply-dismiss > span, .reply-more .draft-preview { display: none; }
+  .reply-opts .reply-dismiss svg { width: 15px; height: 15px; }
+}
 /* Quiet acknowledgement pill under a --check message that has no options. */
 .reply-check { align-items: center; }
 .reply-ack {

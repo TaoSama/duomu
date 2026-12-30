@@ -58,6 +58,7 @@ duomuApp.register(function* (shared) {
       const record = dismissedAtMap?.get(id);
       return record?.kind === "reply" ? record : null;
     };
+    const phoneText = (text, short) => `<span class="narrow-hide">${(0, shared.esc)(text)}</span><span class="narrow-only">${(0, shared.esc)(short)}</span>`;
     const dismissButtonHTML = (id) => {
       const label = globalThis.DuomuI18n?.t("chat.clearHintOpt") ?? "忽略提醒（不代做选择）";
       const aria = globalThis.DuomuI18n?.t("chat.replyDismissAria") ?? "忽略这条回复提醒，不代做选择";
@@ -203,17 +204,17 @@ duomuApp.register(function* (shared) {
         const disAttr = isBusy ? " disabled" : "";
         const open = !requireChoice && optWrite?.entry === e.id && optWrite?.scope === scope;
         const savedDraft = !open && !requireChoice && typeof optDraftOf === "function" ? String(optDraftOf(e.id) || "").trim() : "";
-        const writeOwn = (0, shared.esc)(globalThis.DuomuI18n?.t("chat.writeOwn") ?? "自己写");
+        const writeOwn = phoneText(globalThis.DuomuI18n?.t("chat.writeOwn") ?? "自己写", globalThis.DuomuI18n?.t("chat.writeOwnShort") ?? "自己写");
         const writeBody = savedDraft
-          ? `<span class="draft-dot" aria-hidden="true"></span><span>${writeOwn}</span><span class="draft-preview">· ${(0, shared.esc)(clipDraft(savedDraft))}</span>`
-          : `<span>${writeOwn}</span>`;
+          ? `<span class="draft-dot" aria-hidden="true"></span>${writeOwn}<span class="draft-preview">· ${(0, shared.esc)(clipDraft(savedDraft))}</span>`
+          : writeOwn;
         const writeBtn = requireChoice ? "" : `<button type="button" class="reply-opt-write${savedDraft ? " has-draft" : ""}" data-opt-write="${(0, shared.esc)(e.id)}" aria-expanded="${open}"${disAttr}>${PEN_SVG}${writeBody}</button>`;
         const delegateBtn = requireChoice || !canDelegate(opts) ? ""
-          : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${(0, shared.esc)(DELEGATE_LABEL)}" data-delegate="1"${disAttr}>${PAW_SVG}<span>${(0, shared.esc)(DELEGATE_LABEL)}</span></button>`;
+          : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${(0, shared.esc)(DELEGATE_LABEL)}" data-delegate="1" title="${(0, shared.esc)(DELEGATE_LABEL)}"${disAttr}>${PAW_SVG}${phoneText(DELEGATE_LABEL, globalThis.DuomuI18n?.t("chat.delegateShort") ?? DELEGATE_LABEL)}</button>`;
         const dismissBtn = requireChoice ? "" : (isBusy ? dismissButtonHTML(e.id).replace("<button ", "<button disabled ") : dismissButtonHTML(e.id));
         const busyDeferBtn = isBusy && deferBtn ? deferBtn.replace("<button ", "<button disabled ") : deferBtn;
         const optsHTML = `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}"${isBusy ? ' data-busy="1"' : ""}>${opts.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}"${disAttr}>${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}${dismissBtn}${busyDeferBtn}</div>`;
+          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}"${disAttr}>${(0, shared.esc)(o)}</button>`).join("")}<span class="reply-more">${writeBtn}${delegateBtn}${dismissBtn}${busyDeferBtn}</span></div>`;
         const autoPickLine = autoPick && (autoPick.state === "scheduled" || autoPick.state === "waiting") && typeof shared.autoPickCountdownHTML === "function"
           ? (0, shared.autoPickCountdownHTML)(autoPick)
           : "";
