@@ -2298,6 +2298,19 @@ func TestHAR3LeaseReplyDelayNoDualWrite(t *testing.T) {
 		}
 	})
 
+	// The next case renews its lease, which sets the timer anew, so it cannot tell.
+	t.Run("theFirstLeaseSetsATimer", func(t *testing.T) {
+		p := newTestHAHub(t, "hub-first", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: startLeaseArbiter(t, peerTok, nil)})
+		if err := p.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		p.ha.mu.Lock()
+		defer p.ha.mu.Unlock()
+		if p.ha.leaseFenceTimer == nil || !p.ha.leaseFenceTimer.Stop() { // stopping it is the only way to ask
+			t.Fatal("no timer is running after the first lease")
+		}
+	})
+
 	// Without any request, a timer on the real clock does it. How long that takes
 	// says more about the computer than about the hub, so only its result counts.
 	t.Run("realTimerFencesRuntime", func(t *testing.T) {
@@ -2312,13 +2325,8 @@ func TestHAR3LeaseReplyDelayNoDualWrite(t *testing.T) {
 		}
 
 		p.ha.mu.Lock()
-		// The renewal below sets the timer anew, so look at the first one here.
-		armed := p.ha.leaseFenceTimer != nil && p.ha.leaseFenceTimer.Stop()
 		p.ha.leaseTTLOverride = 250 * time.Millisecond
 		p.ha.mu.Unlock()
-		if !armed {
-			t.Fatal("no timer is running after the first lease")
-		}
 		if err := p.ha.ArbitrateLeaseOnce(t.Context()); err != nil {
 			t.Logf("the short lease was over before its reply: %v", err)
 		}
