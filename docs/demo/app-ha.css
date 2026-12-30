@@ -783,16 +783,13 @@ html[lang="zh-CN"] .ha-pop-sec-head {
   .ha-pop > .ha-pop-handle { display: block; }
   .ha-pop > .ha-pop-mobile-head {
     display: flex;
-    padding: 10px var(--card-px);
+    padding: 10px calc(var(--card-px) - 7px) 10px var(--card-px);
   }
   .ha-pop > .ha-pop-mobile-head h3 {
     font-size: var(--fs-lead);
     font-weight: var(--fw-strong);
     letter-spacing: var(--ls-title);
     line-height: calc(var(--lh-ui) - 0.15);
-  }
-  .ha-pop > .ha-pop-mobile-head .icon-btn {
-    margin-inline-end: -7px;
   }
   .ha-pop-body { padding: 10px var(--card-px); }
   .ha-pop-divider { margin: 10px calc(var(--card-px) * -1); }
